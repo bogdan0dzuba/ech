@@ -1166,6 +1166,67 @@ export interface AdminClient {
   publishing_paused: { at: string; reason: string; by: "client" | "admin" | null } | null;
   /** Исходный срез показателей сайта (решение 85, Issue #625): состояние и сколько согласованных статей ждут его. */
   baseline: AdminClientBaseline;
+  /** Владелец клиента для связи (18.12): почта подтвержденная кодом или null, способы входа. null: у клиента нет участников. */
+  owner: AdminClientOwner | null;
+  /** Последняя активность владельца: вход или касание сессии. null: входов не было. */
+  last_activity_at: string | null;
+  /** Действующий пакет услуги: название тарифа. null: тариф не назначен (это не «бесплатно»). Оплата в разделе «ДДС и финансы». */
+  plan: { title: string } | null;
+  /** Этап подключения (docs/ADMIN.md, раздел 4а): от регистрации до готовности к работе. */
+  stage: ClientStage;
+  /** Состояние четырех источников чисел: подключение и свежесть, без чисел (числа Google админу не отдаются, решение 110). */
+  sources: Record<ClientSourceKey, ClientSourceState>;
+  /** Публикация статей: connected и manual это «работает»; null: проверка нужна только клиентам с подключенной аналитикой. */
+  publish: string | null;
+  /** Нужно внимание: источник в сбое или публикация сломана. */
+  problem: boolean;
+}
+export type ClientStage = "registered" | "site_added" | "connecting" | "analytics_connected" | "ready";
+export type ClientSourceKey = "metrika" | "webmaster" | "gsc" | "ga4";
+/** ok: числа свежие; stale: давние; waiting: выбрано, чисел еще нет; todo: клиент не выбрал счетчик, сайт или ресурс; problem: сбой или нужно действие; off: не подключено. */
+export type ClientSourceState = "ok" | "stale" | "waiting" | "todo" | "problem" | "off";
+export type ClientLoginMethod = "yandex" | "email" | "password";
+export interface AdminClientOwner {
+  email: string | null;
+  login_methods: ClientLoginMethod[];
+  /** Владелец клиента это сотрудник Echo AI (свой клиент админа). */
+  is_staff: boolean;
+  /** Сколько людей работает в кабинете клиента. */
+  members: number;
+}
+export interface AdminClientsQuery {
+  offset?: number;
+  q?: string;
+  stage?: ClientStage | null;
+  problem?: boolean;
+  noEmail?: boolean;
+  sort?: "created" | "activity" | "name" | "domain" | "stage" | "email";
+  dir?: "asc" | "desc";
+}
+/** Карточка клиента (GET /api/admin/clients/{id}/overview). */
+export interface AdminClientCard {
+  id: string;
+  name: string;
+  slug: string;
+  created_at: string;
+  site: { url: string; engine: string; blog_place: string | null } | null;
+  owner: (AdminClientOwner & { yandex_login: string | null; disabled: boolean; last_login_at: string | null; last_activity_at: string | null }) | null;
+  plan: { title: string; articles_per_month: number; term_months: number; started_on: string } | null;
+  stage: ClientStage;
+  sources: AdminClientSource[];
+  publish: { state: string | null; kind: string | null; reason: string | null; fix: string | null; handoff: string | null; blog_place: string | null } | null;
+  problems: { where: string; reason: string | null }[];
+  next_action: { code: string; who: "client" | "team" | "none"; reason?: string | null };
+  /** Строка списка с полями для действий: пауза, срез, slug. */
+  row: AdminClient;
+  can_rename_slug: boolean;
+}
+export interface AdminClientSource {
+  key: ClientSourceKey;
+  state: ClientSourceState;
+  reason: string | null;
+  /** Из каких частей состоит источник: подпись, статус, дата данных (у Google даты нет, решение 110), сколько показателей получено. */
+  parts: { key: string; title: string; status: string; reason: string | null; observed_at: string | null; have: number; total: number }[];
 }
 /** no_site: адреса нет; sealed: срез текущего адреса запечатан (и после первой статьи); late: не запечатан, а сайт уже менялся нашей стороной, срез «до» снять поздно, стоп не ставится; none, draft: срез не снят или не запечатан; unknown: ответ без состояния. */
 export type BaselineListState = "no_site" | "late" | "none" | "draft" | "sealed" | "unknown";
@@ -1351,6 +1412,10 @@ export interface AdminClientList {
   total: number;
   with_site: number;
   yandex_connected: number;
+  /** Сколько клиентов подошло под поиск и фильтры (страница показывает часть). */
+  matched: number;
+  /** По поиску, до фильтров: клиентов на каждом этапе, с проблемой, без почты. */
+  counts: Record<ClientStage, number> & { problem: number; no_email: number };
   /** Кнопка «Переименовать slug» только у super_admin; решение всегда у сервера. */
   can_rename_slug: boolean;
   items: AdminClient[];
@@ -1769,6 +1834,52 @@ export interface Insights {
   google_hidden: boolean;
   nothing_to_do: boolean;
 }
+
+/** Состояние числа сводки Главной: ok есть; partial только часть дней (Яндекс по адресам); no_data нет, причина в reason. */
+export type HomeStatus = "ok" | "partial" | "no_data";
+
+/**
+ * GET /api/home/results (решение 880, docs/HOME-RESULTS.md): что Echo AI сделал, какой результат, динамика, что дальше.
+ * null это «нет данных» с причиной, не ноль. Окно работ (from..to) по сегодня; окна чисел сервисов свои (results).
+ */
+export interface HomeResults {
+  period: MetricPeriod;
+  from: string | null;
+  to: string | null;
+  /** start_unknown, too_early (у «с начала»). */
+  reason: string | null;
+  started_on: string | null;
+  today: string;
+  work: {
+    published: { period: number | null; site: number | null; total: number };
+    in_search: {
+      yandex: { status: HomeStatus; reason: string | null; in_search: number | null; checked: number | null; total: number; checked_at: string | null; source: string };
+      google: { status: HomeStatus; reason: string | null; shown: number | null; checked: number | null; total: number; source: string };
+    };
+    improved: { status: HomeStatus; reason: string | null; period: number | null; total: number | null };
+  };
+  results: {
+    articles: ArticlesContribution;
+    yandex: { status: HomeStatus; reason: string | null; impressions: number | null; clicks: number | null; days: number | null; days_total: number | null; from: string | null; to: string | null; source: string };
+  };
+  history: { month: string; published: number; cumulative: number; before: number | null }[];
+  done: HomeDone[];
+  done_total: number;
+  planned: {
+    month: { from: string; to: string; due: number | null; published: number | null; remaining: number | null } | null;
+    package: boolean;
+    queue: { title: string; state: "scheduled" | "awaiting_merge" | "in_progress"; after: string | null }[];
+    queue_total: number;
+    revising: number;
+    edits_waiting: number;
+  };
+  google_hidden: boolean;
+}
+
+export type HomeDone =
+  | { kind: "published"; day: string; title: string; url: string | null; channels: string[] }
+  | { kind: "improved"; day: string; title: string | null; field: string }
+  | { kind: "plan_approved"; day: string; version: number };
 
 export interface MetricPeriods {
   source: string;
@@ -2574,6 +2685,8 @@ export interface Api {
   getMetricPeriods(source: MetricDaySource, period: MetricPeriod): Promise<MetricPeriods>;
   /** GET /api/site/health/insights: «Что изменилось и что делать» за период. 422 bad_period. */
   getInsights(period: MetricPeriod): Promise<Insights>;
+  /** Сводка результатов Echo AI для Главной (решение 880). */
+  getHomeResults(period: MetricPeriod): Promise<HomeResults>;
   /** GET /api/site/health/history: ряд источника по дням за weeks недель (4-156). 422 unknown_source, bad_weeks. */
   getMetricHistory(source: string, weeks?: number): Promise<MetricSeries>;
   /** GET /api/site/traffic-sources: визиты и заявки по источнику визита за 28 или 90 дней. */
@@ -2715,7 +2828,9 @@ export interface Api {
   /** POST /api/admin/audit-consent/off (только super_admin): выключить сбор контактов. */
   disableAuditConsent(): Promise<AuditConsent>;
   /** GET /api/admin/clients (admin с открытым разделом «Клиенты», super_admin). */
-  listClients(offset?: number): Promise<AdminClientList>;
+  listClients(query?: AdminClientsQuery): Promise<AdminClientList>;
+  /** GET /api/admin/clients/{id}/overview (раздел «Клиенты»): карточка клиента. */
+  getClientOverview(clientId: string): Promise<AdminClientCard>;
   /** POST /api/admin/clients/{id}/publishing/pause (раздел «Клиенты»): пауза публикаций клиента, причина обязательна. */
   pauseClientPublishing(clientId: string, reason: string): Promise<void>;
   /** POST /api/admin/clients/{id}/publishing/resume: снять паузу (свою, клиента или другого админа). */

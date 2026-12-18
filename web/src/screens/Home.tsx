@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import type { MetricPeriod } from "../api/types";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import { useApi } from "../api/context";
 import { useMe } from "../auth/session";
@@ -8,16 +9,22 @@ import { badgeOf as connBadge, connectionsSummary, publishKind, serviceViews, us
 import { type ArticlesLoad, headline, needFromYou, STEP_LINKS } from "../overview";
 import { useLoadable } from "./Connections";
 import { connectErrorText, githubConnectErrorText } from "../errors";
-import { googleAvailable, googleConnectErrorText, googleOffers, googleVisible } from "../google";
+import { google as googleConn, googleActive, googleAvailable, googleConnectErrorText, googleOffers, googleVisible } from "../google";
 import { githubReturnText, googleReturnText, markGithubChoose, pathWithReturn, returnProvider, takeReturn, wizardPath, yandexReturnNotice } from "../connectReturn";
 import { Badge, Banner, PageHead, Skeleton, useAsync } from "../ui/kit";
 import { isOwner } from "../roles";
-import { launchMode, launchProgress, siteHost } from "../home";
+import { launchMode, launchProgress, PERIOD_LABEL, siteHost, spanText } from "../home";
 import FirstDiagnostics from "./FirstDiagnostics";
-import PackageBlock from "./home/PackageBlock";
-import Results from "./home/Results";
-import TopArticles from "./home/TopArticles";
+import { useBlock } from "./home/block";
 import { AiBlock, PlanBlock } from "./home/PlanAndAi";
+import { SiteNow } from "./home/SiteNow";
+import { TopOfPeriod, WorkAndResults } from "./home/Summary";
+import { Done, History, Next } from "./home/WorkLog";
+import { Hint, Section } from "../ui/Hint";
+import { Segmented } from "../ui/Segmented";
+import "../styles/home.css";
+
+const PERIODS: MetricPeriod[] = ["28", "90", "start"];
 
 const STATE_LABEL: Record<SetupStep["state"], { label: string; tone?: "ok" | "warn" }> = {
   done: { label: "Готово", tone: "ok" },
@@ -105,11 +112,90 @@ export default function Home() {
   // Google в числах Главной: экран Google есть и Search Console предлагается или уже выдана (иначе тупик «подключите» без кнопки).
   // Режим поддержки чисел Google не видит (решение 110): адреса google_* не запрашиваем вовсе.
   const googleOn = googleVisible(me) && googleAvailable(me).gsc && !support;
+  // Плитки Google в сводке только у подключенного Google: Google по желанию (решение 110), а «не подключен» в трех рядах
+  // повторял бы шаг запуска (аудит #865). Без подключения о нем говорят карточка запуска и «Подключения».
+  const googleNums = googleOn && googleActive(googleConn(me));
+  // Один период на экран (Issue 865): сводка, весь сайт и выводы считаются за одни и те же 28, 90 дней или с начала работы.
+  const [period, setPeriod] = useState<MetricPeriod>("28");
+  const results = useBlock(() => api.getHomeResults(period), [api, period], Boolean(me.site));
+  const insights = useBlock(() => api.getInsights(period), [api, period], Boolean(me.site));
+  const res = results.status === "ready" ? results.data : results.status === "loading" ? results.data : undefined;
+  // «Нужно от вас» одним блоком (аудит #865: одно и то же не повторяется в трех местах): шаг запуска или статьи (need),
+  // цели-заявки из блока выводов (решение 871, DO-2; переподключение DO-1 уже есть в шагах), правки, ждущие согласия.
+  const extra: { key: string; title: string; note: string; link: string; linkText: string }[] = [];
+  if (insights.status === "ready") {
+    for (const a of insights.data.actions.filter((x) => x.kind === "client" && x.code === "lead_goals").slice(0, 1)) {
+      extra.push({ key: a.code, title: "Отметьте цели-заявки", note: a.text, link: a.link ?? "/settings", linkText: a.link_text ?? "Открыть" });
+    }
+  }
+  if (res && res.planned.edits_waiting > 0) {
+    const n = res.planned.edits_waiting;
+    extra.push({ key: "edits", title: `Правки статей ждут вашего согласия: ${n}`, note: "Посмотрите, что изменится на сайте, и согласуйте или отклоните.", link: "/edit", linkText: "Открыть правки" });
+  }
+  const needResolved = need !== "loading" && results.status !== "loading" && insights.status !== "loading";
+  // выводы или сводка не ответили: нужно ли что-то от клиента, неизвестно (нет данных), «ничего не нужно» не пишем
+  const needFailed = needResolved && (insights.status === "error" || results.status === "error");
+  const needCount = needResolved && !needFailed ? (need ? 1 : 0) + extra.length : null;
   const summaryLine = (
     <p className="small muted" data-testid="conn-summary">
       Подключения: {sum.title.charAt(0).toLowerCase() + sum.title.slice(1)}.
     </p>
   );
+  // Карточка запуска: без сайта она первая (чисел еще нет), с сайтом идет после результатов: результат виден сразу,
+  // а первый обязательный шаг и так стоит в «Нужно от вас» (пункт 7 поручения 18.12: на телефоне результаты высоко).
+  const launchCard = mode === "card" ? (
+    <>
+      <section className="sec stack" aria-labelledby="steps-h" data-launch="card" data-pending={String(pending)}>
+        <div className="panel-title" style={{ marginBottom: 0 }}>
+          <h2 id="steps-h">Запуск</h2>
+          <span className="small muted" data-testid="launch-progress">
+            выполнено {progress.done} из {progress.total}
+          </span>
+        </div>
+        {summaryLine}
+        <ol className="list" style={{ listStyle: "none", margin: 0, padding: 0 }}>
+          {/* только то, что осталось сделать: готовые шаги не повторяют экран «Подключения» (решение 134), обязательные первыми;
+              шаг, ответ о котором еще идет, не мелькает «Нет данных» */}
+          {[...steps.filter((s) => !s.optional), ...steps.filter((s) => s.optional)].filter((s) => s.state !== "done" && !(pending && s.state === "unknown")).map((s) => {
+            const label = badgeOf(s);
+            const link = STEP_LINKS[s.id];
+            return (
+              <li key={s.id} className="list-item" style={{ cursor: "default" }} data-step={s.id}>
+                <div className="grow">
+                  <div className="title">
+                    {s.title}
+                    {s.optional && (
+                      <>
+                        {" "}
+                        <Badge plain>По желанию</Badge>
+                      </>
+                    )}
+                  </div>
+                  <div className="small muted">{s.note}</div>
+                </div>
+                <div className="row" style={{ flexShrink: 0 }}>
+                  <Badge tone={label.tone}>{label.label}</Badge>
+                  {link && s.state !== "done" && s.state !== "not_offered" && (
+                    <Link className="btn sm" to={link}>
+                      Открыть
+                    </Link>
+                  )}
+                </div>
+              </li>
+            );
+          })}
+        </ol>
+        {needsYandexHint(me) && <p className="small muted">{EMAIL_USER_YANDEX_HINT}</p>}
+        <div className="row">
+          <Link className="btn sm" to="/connect">
+            Все подключения
+          </Link>
+        </div>
+      </section>
+      <FirstDiagnostics me={me} />
+    </>
+  ) : null;
+
   return (
     <>
       <PageHead
@@ -126,85 +212,94 @@ export default function Home() {
       />
       {notice && <Banner kind={notice.ok ? "info" : "crit"}>{notice.text}</Banner>}
       <div className="stack-lg home">
-        {need && need !== "loading" && (
-          <section className="card stack" aria-labelledby="need-h" data-need={need.kind}>
+        {((need && need !== "loading") || extra.length > 0) && (
+          <section className="sec stack hm-need" aria-labelledby="need-h" data-need={need && need !== "loading" ? need.kind : extra[0].key}>
             <div className="panel-title">
               <h2 id="need-h">Нужно от вас</h2>
             </div>
-            <div className="list-item" style={{ cursor: "default" }}>
-              <div className="grow">
-                <div className="title">
-                  {need.title}
-                  {need.kind === "step" && (
-                    <>
-                      {" "}
-                      <Badge plain>{need.required ? "Обязательно" : "По желанию"}</Badge>
-                    </>
-                  )}
+            {need && need !== "loading" && (
+              <div className="list-item" style={{ cursor: "default" }}>
+                <div className="grow">
+                  <div className="title">
+                    {need.title}
+                    {need.kind === "step" && (
+                      <>
+                        {" "}
+                        <Badge plain>{need.required ? "Обязательно" : "По желанию"}</Badge>
+                      </>
+                    )}
+                  </div>
+                  <div className="small muted">{need.note}</div>
                 </div>
-                <div className="small muted">{need.note}</div>
+                <div className="row" style={{ flexShrink: 0 }}>
+                  <Link className="btn" to={need.link}>
+                    {need.linkText}
+                  </Link>
+                </div>
               </div>
-              <div className="row" style={{ flexShrink: 0 }}>
-                <Link className="btn" to={need.link}>
-                  {need.linkText}
-                </Link>
+            )}
+            {extra.map((x) => (
+              <div key={x.key} className="list-item" style={{ cursor: "default" }} data-need-extra={x.key}>
+                <div className="grow">
+                  <div className="title">{x.title}</div>
+                  <div className="small muted">{x.note}</div>
+                </div>
+                <div className="row" style={{ flexShrink: 0 }}>
+                  <Link className="btn" to={x.link}>
+                    {x.linkText}
+                  </Link>
+                </div>
               </div>
-            </div>
+            ))}
           </section>
         )}
-        {mode === "card" ? (
+        {!me.site && launchCard}
+        {me.site ? (
           <>
-            <section className="card stack" aria-labelledby="steps-h" data-launch="card" data-pending={String(pending)}>
-              <div className="panel-title" style={{ marginBottom: 0 }}>
-                <h2 id="steps-h">Запуск</h2>
-                <span className="small muted" data-testid="launch-progress">
-                  выполнено {progress.done} из {progress.total}
-                </span>
+            <Section
+              title="Работа и результаты"
+              className="hm-main"
+              aside={<Segmented label="Период" value={period} options={PERIODS.map((p) => ({ id: p, label: PERIOD_LABEL[p] }))} onChange={setPeriod} size="sm" />}
+            >
+              <WorkAndResults q={results} google={googleNums} />
+              {res && (
+                <p className="hm-note">
+                  {res.from && res.to ? `Работы: ${spanText(res.from, res.to)}. ` : ""}
+                  Числа статей считаются только по адресам наших статей; рост остального сайта нам не приписывается.{" "}
+                  <Hint>Поисковые сервисы отдают окончательные числа с задержкой в 3 дня, поэтому даты чисел у плиток результата свои. Метрика, Google и Яндекс считают по-разному и не складываются.</Hint>
+                </p>
+              )}
+            </Section>
+            <Section title="Весь сайт" aside={<Link className="small" to="/analytics">Подробно в «Аналитике»</Link>}>
+              <SiteNow period={period} google={googleNums} insights={insights} />
+            </Section>
+            {res && (
+              <div className="hm-pair">
+                <Done data={res} />
+                <Next data={res} needCount={needCount} needFailed={needFailed} />
               </div>
-              {summaryLine}
-              <ol className="list" style={{ listStyle: "none", margin: 0, padding: 0 }}>
-                {/* только то, что осталось сделать: готовые шаги не повторяют экран «Подключения» (решение 134), обязательные первыми;
-                    шаг, ответ о котором еще идет, не мелькает «Нет данных» */}
-                {[...steps.filter((s) => !s.optional), ...steps.filter((s) => s.optional)].filter((s) => s.state !== "done" && !(pending && s.state === "unknown")).map((s) => {
-                  const label = badgeOf(s);
-                  const link = STEP_LINKS[s.id];
-                  return (
-                    <li key={s.id} className="list-item" style={{ cursor: "default" }} data-step={s.id}>
-                      <div className="grow">
-                        <div className="title">
-                          {s.title}
-                          {s.optional && (
-                            <>
-                              {" "}
-                              <Badge plain>По желанию</Badge>
-                            </>
-                          )}
-                        </div>
-                        <div className="small muted">{s.note}</div>
-                      </div>
-                      <div className="row" style={{ flexShrink: 0 }}>
-                        <Badge tone={label.tone}>{label.label}</Badge>
-                        {link && s.state !== "done" && s.state !== "not_offered" && (
-                          <Link className="btn sm" to={link}>
-                            Открыть
-                          </Link>
-                        )}
-                      </div>
-                    </li>
-                  );
-                })}
-              </ol>
-              {needsYandexHint(me) && <p className="small muted">{EMAIL_USER_YANDEX_HINT}</p>}
-              <div className="row">
-                <Link className="btn sm" to="/connect">
-                  Все подключения
-                </Link>
+            )}
+            {res && (
+              <div className="hm-pair">
+                <History data={res} />
+                <TopOfPeriod data={res} />
               </div>
-            </section>
-            <FirstDiagnostics me={me} />
+            )}
+            {launchCard}
           </>
         ) : (
-          // Обязательные шаги пройдены (или ответы еще идут): вместо большой карточки одна строка; шаги по желанию ее не держат.
+          <Section title="Работа и результаты">
+            <p className="small muted" data-testid="results-no-site">
+              Числа появятся после подключения сайта: статьи, визиты и заявки считаются по вашему сайту. <Link to="/connect?step=site">Указать сайт</Link>
+            </p>
+          </Section>
+        )}
+        <div className="home-pair">
+          <PlanBlock owner={isOwner(me)} />
+          <AiBlock support={support} />
+        </div>
+        {mode !== "card" && (
+          // Обязательные шаги пройдены (или ответы еще идут): вместо большой карточки одна строка внизу; шаги по желанию ее не держат.
           <div className="row-between home-conn" data-launch={mode} data-pending={String(pending)}>
             {mode === "loading" ? <Skeleton h={14} w="40%" /> : summaryLine}
             <Link className="small" to="/connect">
@@ -212,13 +307,6 @@ export default function Home() {
             </Link>
           </div>
         )}
-        <PackageBlock articles={articles} />
-        <Results google={googleOn} site={Boolean(me.site)} />
-        <TopArticles articles={articles} support={support} google={googleOn} />
-        <div className="home-pair">
-          <PlanBlock owner={isOwner(me)} />
-          <AiBlock support={support} />
-        </div>
       </div>
     </>
   );

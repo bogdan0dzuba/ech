@@ -80,8 +80,8 @@ export default function ServicePackagePanel({ clientId, name, onClose }: { clien
                 <option key={p.id} value={p.id}>{planLabel(p.title, p.articles_per_month, p.term_months)}</option>
               ))}
             </select>
-            <label className="small" htmlFor={`pkg-start-${clientId}`}>Дата начала работы (ГГГГ-ММ-ДД)</label>
-            <input id={`pkg-start-${clientId}`} value={start} maxLength={10} style={{ width: 110 }} onChange={(e) => setStart(e.target.value)} />
+            <label className="small" htmlFor={`pkg-start-${clientId}`}>Дата начала работы</label>
+            <input id={`pkg-start-${clientId}`} type="date" value={start} onChange={(e) => setStart(e.target.value)} />
           </div>
         )}
         {v.package && (

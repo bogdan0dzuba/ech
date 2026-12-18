@@ -931,6 +931,61 @@ export const scenarios = {
       await noYo(path);
     }
   },
+  async adminClients({ page, check, go, noYo, shot }) {
+    // «Клиенты» (18.12.2026): список с почтой владельца, этапом и источниками, поиск и фильтры, карточка клиента.
+    // На любой ширине без горизонтальной прокрутки страницы и без элементов, вышедших за рамку.
+    await go("/?mock=admin&mock_login=1");
+    await page.getByRole("heading", { name: /Здравствуйте/ }).waitFor();
+    await go("/admin/clients");
+    await page.getByRole("link", { name: "ВентПром (демо)" }).waitFor();
+    check(await page.getByText("director@ventprom.example").first().isVisible(), "в списке видна почта владельца");
+    check((await page.getByText("Почты нет").count()) >= 1, "у клиента без почты так и написано");
+    check((await page.getByRole("img", { name: "Яндекс Метрика: Данные идут" }).count()) >= 1, "состояние источника словами для чтения с экрана");
+    await shot("clients-list");
+    // поиск по почте оставляет одного клиента, счетчики и сброс работают
+    await page.getByRole("searchbox").fill("ventprom");
+    await page.getByRole("searchbox").press("Enter");
+    await page.getByText("Найдено: 1 из 2").waitFor();
+    check((await page.getByRole("link", { name: "Echo AI (демо)" }).count()) === 0, "поиск скрыл остальных");
+    await page.getByRole("button", { name: "Сбросить" }).first().click();
+    await page.getByRole("link", { name: "Echo AI (демо)" }).waitFor();
+    // карточка
+    await page.getByRole("link", { name: "ВентПром (демо)" }).click();
+    await page.getByRole("heading", { name: "ВентПром (демо)", level: 1 }).waitFor();
+    await page.getByText("Что дальше").first().waitFor();
+    check(await page.getByText("director@ventprom.example").first().isVisible(), "в карточке видна почта владельца");
+    check(await page.getByText("Публикация статей не подключена").first().isVisible(), "следующее действие названо словами");
+    check((await page.getByText("Числа и даты Google видит только сам клиент.").count()) === 0, "у отключенного Google пояснения про числа нет");
+    check(await page.getByRole("button", { name: "Войти как поддержка" }).isVisible(), "действия в карточке");
+    await shot("clients-card");
+    await go("/admin/clients/c1");
+    await page.getByRole("heading", { name: "Echo AI (демо)", level: 1 }).waitFor();
+    check(await page.getByText(/Почты клиента у нас нет/).first().isVisible(), "нет почты: честное предупреждение");
+    for (const w of [375, 768, 1024, 1440]) {
+      await page.setViewportSize({ width: w, height: 900 });
+      await page.waitForTimeout(150);
+      for (const path of ["/admin/clients", "/admin/clients/c2"]) {
+        await go(path);
+        await page.getByText("ВентПром (демо)").first().waitFor();
+        const r = await page.evaluate(() => {
+          const bad = [];
+          const over = document.documentElement.scrollWidth - window.innerWidth;
+          for (const box of document.querySelectorAll(".table-wrap, .sec")) {
+            const b = box.getBoundingClientRect();
+            if (box.scrollWidth > box.clientWidth + 1) bad.push(`рамка прокручивается ${box.scrollWidth} > ${box.clientWidth}`);
+            for (const el of box.querySelectorAll("button, a, input, select")) {
+              const e = el.getBoundingClientRect();
+              if (e.width > 0 && (e.right > b.right + 1 || e.left < b.left - 1)) bad.push(`${(el.textContent || el.tagName).trim().slice(0, 30)} вышло за рамку`);
+            }
+          }
+          return { over, bad };
+        });
+        check(r.over <= 1, `${path} на ${w} px: горизонтальная прокрутка ${r.over} px`);
+        check(r.bad.length === 0, `${path} на ${w} px: ${r.bad.slice(0, 3).join("; ")}`);
+      }
+    }
+    await noYo("клиенты");
+  },
   async adminReauth({ page, check, go, start, noYo, shot }) {
     // Изменения без свежего кода: плашка с полем кода из приложения (Issue #64), нового входа не нужно
     await start("admin", "/?mock_reauth=1"); // ждем готовый кабинет: вторая навигация сразу после первой давала гонку (флак)

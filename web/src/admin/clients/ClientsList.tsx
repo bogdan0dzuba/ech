@@ -1,0 +1,215 @@
+import { useEffect, useState } from "react";
+import { Link, useSearchParams } from "react-router-dom";
+import { useApi } from "../../api/context";
+import type { AdminClient, AdminClientList, AdminClientsQuery, ClientStage } from "../../api/types";
+import { useSessionOptional } from "../../auth/session";
+import { hasSection } from "../../roles";
+import { Segmented } from "../../ui/Segmented";
+import { Badge, Banner, EmptyState, ErrorState, fmtDate, LoadingBlock, useAsync } from "../../ui/kit";
+import { AdminOnlyNotice, SectionClosedNotice } from "../AdminOnly";
+import { aiKeyErrorText, isAdminOnly, isSectionClosed } from "../aiKeys";
+import { PlanCell, PublishBadge, Sources, StageBadge } from "./parts";
+import { useClientPayments } from "./useClientPayments";
+import { agoText, domainOf, loginText, STAGE, STAGES } from "./view";
+
+import "../../styles/clients.css";
+
+const PAGE = 50;
+const SORTS: { id: string; label: string; sort: NonNullable<AdminClientsQuery["sort"]>; dir: "asc" | "desc" }[] = [
+  { id: "created:desc", label: "Сначала новые", sort: "created", dir: "desc" },
+  { id: "created:asc", label: "Сначала старые", sort: "created", dir: "asc" },
+  { id: "activity:desc", label: "Недавно были в кабинете", sort: "activity", dir: "desc" },
+  { id: "name:asc", label: "По названию", sort: "name", dir: "asc" },
+  { id: "domain:asc", label: "По домену", sort: "domain", dir: "asc" },
+  { id: "email:asc", label: "По почте", sort: "email", dir: "asc" },
+  { id: "stage:asc", label: "По этапу: с начала", sort: "stage", dir: "asc" },
+  { id: "stage:desc", label: "По этапу: готовые сверху", sort: "stage", dir: "desc" },
+];
+
+/**
+ * Список клиентов (раздел «Клиенты», админка): основное сразу, подробности в карточке. Поиск, фильтры и сортировка
+ * на сервере по всем клиентам, они хранятся в адресе страницы (ссылкой можно поделиться, «Назад» возвращает поиск).
+ */
+export default function ClientsList() {
+  const api = useApi();
+  const session = useSessionOptional();
+  const me = session && session.state.status === "ready" ? session.state.me : null;
+  const payments = useClientPayments(me !== null && hasSection(me, "finance"));
+  const [params, setParams] = useSearchParams();
+  const urlQ = params.get("q") ?? "";
+  const stage = (STAGES as string[]).includes(params.get("stage") ?? "") ? (params.get("stage") as ClientStage) : null;
+  const problem = params.get("problem") === "1";
+  const noEmail = params.get("no_email") === "1";
+  const sortId = SORTS.some((s) => s.id === params.get("sort")) ? (params.get("sort") as string) : "created:desc";
+  const page = Math.max(0, Number(params.get("page") ?? 0) || 0);
+  const sort = SORTS.find((s) => s.id === sortId) ?? SORTS[0];
+
+  // строка поиска набирается свободно, в адрес и на сервер уходит через паузу или по Enter
+  const [typed, setTyped] = useState(urlQ);
+  useEffect(() => setTyped(urlQ), [urlQ]);
+  const patch = (changes: Record<string, string | null>, keepPage = false) => {
+    const next = new URLSearchParams(params);
+    for (const [k, v] of Object.entries(changes)) {
+      if (v === null || v === "") next.delete(k);
+      else next.set(k, v);
+    }
+    if (!keepPage) next.delete("page");
+    setParams(next, { replace: true });
+  };
+  useEffect(() => {
+    if (typed.trim() === urlQ.trim()) return;
+    const t = setTimeout(() => patch({ q: typed.trim() || null }), 350);
+    return () => clearTimeout(t);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [typed]);
+
+  const query: AdminClientsQuery = { offset: page * PAGE, q: urlQ, stage, problem, noEmail, sort: sort.sort, dir: sort.dir };
+  const q = useAsync(() => api.listClients(query), [api, urlQ, stage, problem, noEmail, sortId, page]);
+  const [last, setLast] = useState<AdminClientList | null>(null);
+  useEffect(() => {
+    if (q.status === "ready") setLast(q.data);
+  }, [q]);
+  const filtered = urlQ !== "" || stage !== null || problem || noEmail;
+  const reset = () => {
+    setTyped("");
+    setParams(new URLSearchParams(), { replace: true });
+  };
+
+  if (q.status === "error") {
+    if (isAdminOnly(q.error)) return <AdminOnlyNotice />;
+    if (isSectionClosed(q.error)) return <SectionClosedNotice />;
+    return <ErrorState title="Не удалось загрузить клиентов" hint={aiKeyErrorText(q.error)} onRetry={q.retry} />;
+  }
+  // пока грузится следующий ответ, прежний остается на экране: полоса фильтров не мигает, счетчики не пропадают
+  const data = q.status === "ready" ? q.data : last;
+  const counts = data?.counts;
+  const all = counts ? STAGES.reduce((n, k) => n + counts[k], 0) : null;
+  const waitingBaseline = data ? data.items.filter((c) => c.baseline.waiting > 0).length : 0;
+  const stageOptions = [
+    { id: "all", label: `Все${all === null ? "" : ` · ${all}`}` },
+    ...STAGES.map((k) => ({ id: k, label: `${STAGE[k].label}${counts ? ` · ${counts[k]}` : ""}` })),
+  ];
+
+  return (
+    <div className="stack">
+      <form className="cl-bar" role="search" onSubmit={(e) => { e.preventDefault(); patch({ q: typed.trim() || null }); }}>
+        <label className="cl-search">
+          <span className="sr-only">Поиск по названию, домену и почте</span>
+          <input type="search" value={typed} maxLength={100} placeholder="Поиск: название, домен или почта" onChange={(e) => setTyped(e.target.value)} />
+        </label>
+        <label className="cl-sort">
+          <span className="small muted">Сортировка</span>
+          <select value={sortId} onChange={(e) => patch({ sort: e.target.value === "created:desc" ? null : e.target.value })}>
+            {SORTS.map((s) => (
+              <option key={s.id} value={s.id}>{s.label}</option>
+            ))}
+          </select>
+        </label>
+      </form>
+      <div className="cl-filters">
+        <Segmented label="Этап подключения" value={stage ?? "all"} options={stageOptions} onChange={(v) => patch({ stage: v === "all" ? null : v })} size="sm" />
+        <label className="cl-check">
+          <input type="checkbox" checked={problem} onChange={(e) => patch({ problem: e.target.checked ? "1" : null })} />
+          <span>Нужно внимание{counts ? ` · ${counts.problem}` : ""}</span>
+        </label>
+        <label className="cl-check">
+          <input type="checkbox" checked={noEmail} onChange={(e) => patch({ no_email: e.target.checked ? "1" : null })} />
+          <span>Без почты{counts ? ` · ${counts.no_email}` : ""}</span>
+        </label>
+        {filtered && <button className="btn ghost sm" onClick={reset}>Сбросить</button>}
+      </div>
+
+      {!data ? (
+        <LoadingBlock rows={4} label="Загружаем клиентов" />
+      ) : data.items.length === 0 ? (
+        filtered ? (
+          <EmptyState title="Никого не нашли" action={<button className="btn" onClick={reset}>Сбросить поиск и фильтры</button>}>
+            Под этот поиск и фильтры клиентов нет. Всего в списке {data.total}.
+          </EmptyState>
+        ) : (
+          <EmptyState title="Клиентов пока нет">Первый клиент появится здесь после регистрации.</EmptyState>
+        )
+      ) : (
+        <>
+          <p className="small muted" role="status">
+            Найдено: {data.matched} из {data.total}. С сайтом: {data.with_site}. Яндекс подключен: {data.yandex_connected}.
+          </p>
+          {waitingBaseline > 0 && (
+            <Banner kind="warn">
+              Ждут исходного среза (на этой странице): {waitingBaseline}. Пока срез не запечатан, их первая статья на сайт не выходит. Кнопка «Срез» в карточке клиента; у клиента без сайта сначала нужен адрес сайта в его кабинете.
+            </Banner>
+          )}
+          <div className="table-wrap cards-sm" aria-busy={q.status === "loading"}>
+            <table className="t t-cards cl-table">
+              <caption className="sr-only">Клиенты Echo AI</caption>
+              <thead>
+                <tr>
+                  <th>Клиент</th>
+                  <th>Владелец</th>
+                  <th>Этап</th>
+                  <th>Подключено</th>
+                  <th>Тариф и оплата</th>
+                  <th>Активность</th>
+                </tr>
+              </thead>
+              <tbody>
+                {data.items.map((c) => (
+                  <Row key={c.id} c={c} payments={payments} />
+                ))}
+              </tbody>
+            </table>
+          </div>
+          <div className="row">
+            <button className="btn" disabled={page === 0} onClick={() => patch({ page: page > 1 ? String(page - 1) : null }, true)}>
+              Назад
+            </button>
+            <button className="btn" disabled={(page + 1) * PAGE >= data.matched} onClick={() => patch({ page: String(page + 1) }, true)}>
+              Дальше
+            </button>
+          </div>
+        </>
+      )}
+    </div>
+  );
+}
+
+function Row({ c, payments }: { c: AdminClient; payments: ReturnType<typeof useClientPayments> }) {
+  const domain = domainOf(c.site_url);
+  const email = c.owner?.email ?? null;
+  return (
+    <tr>
+      <td className="card-title" data-label="Клиент">
+        <span className="stack cl-tight">
+          <Link to={`/admin/clients/${c.id}`} className="cl-name">{c.name}</Link>
+          <span className="small muted">{domain ?? "сайт не указан"}</span>
+        </span>
+      </td>
+      <td data-label="Владелец">
+        <span className="stack cl-tight">
+          {email ? <span className="cl-email">{email}</span> : <span className="muted">Почты нет</span>}
+          <span className="xs muted">{c.owner ? `Вход: ${loginText(c.owner.login_methods)}` : "Людей в кабинете нет"}</span>
+        </span>
+      </td>
+      <td data-label="Этап">
+        <span className="stack cl-tight">
+          <StageBadge stage={c.stage} />
+          {c.problem && <Badge tone="crit">Нужно внимание</Badge>}
+          {c.publishing_paused && <Badge tone="warn">Публикации на паузе</Badge>}
+        </span>
+      </td>
+      <td data-label="Подключено">
+        <span className="stack cl-tight">
+          <Sources c={c} />
+          <span className="xs"><span className="muted">Публикация: </span><PublishBadge state={c.publish} /></span>
+        </span>
+      </td>
+      <td data-label="Тариф и оплата"><PlanCell c={c} payments={payments} /></td>
+      <td data-label="Активность">
+        <span className="stack cl-tight">
+          <span>{c.last_activity_at ? agoText(c.last_activity_at) : <span className="muted">Не входил</span>}</span>
+          <span className="xs muted">Регистрация: {fmtDate(c.created_at)}</span>
+        </span>
+      </td>
+    </tr>
+  );
+}

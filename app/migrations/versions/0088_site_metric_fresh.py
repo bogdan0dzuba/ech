@@ -8,19 +8,19 @@
 Откат (downgrade) сначала удаляет строки fresh (прежней проверке они не подходят), потом возвращает прежний список:
 оперативные числа пересоберутся при следующем открытии кабинета.
 
-Номер 0090 и родитель предварительные (координатор: миграции после 0089). Перед слиянием номер и down_revision
-сверяются с main, голова должна быть ровно одна (docs/COORDINATION.md, раздел 6).
+Номер 0088, родитель 0087 (PR 934, голова main на 18.12.2026 14:26 UTC; порядок координатора). Перед слиянием
+номер и down_revision сверяются с main, голова должна быть ровно одна (docs/COORDINATION.md, раздел 6).
 
-Revision ID: 0090
-Revises: 0086
+Revision ID: 0088
+Revises: 0087
 Create Date: 2026-12-18
 """
 from typing import Sequence, Union
 
 from alembic import op
 
-revision: str = '0090'
-down_revision: Union[str, Sequence[str], None] = '0086'
+revision: str = '0088'
+down_revision: Union[str, Sequence[str], None] = '0087'
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
 

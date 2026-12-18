@@ -154,8 +154,10 @@ def _pages_flags(db: Session, client_id, site: Site | None, row: SiteMetric | No
     pageblog= yes или no (есть страницы группы «Статьи блога»: внутри site.blog_url или, без него, раздела с обычным
     именем), -. Для разбора без значений (решение 872, уточнение после живой сверки на Лиде 18.12): pagenp= и pageoth=
     доля визитов без адреса входа и визитов на чужие имена сайта среди всех визитов окна (none: 0, low: меньше 10
-    процентов, some: меньше половины, most: от половины, -); pageseg= yes или no (есть ли строки внутри раздела с
-    обычным именем, BLOG_SEGMENTS, независимо от site.blog_url); pageblogby= site (раздел статей указан) или names;
+    процентов, some: меньше половины, most: от половины; - без итога и при обрезанном отчете, где адреса остатка
+    неизвестны); pageseg= yes или no (есть ли среди до 500 страниц снимка строки внутри раздела с обычным именем,
+    BLOG_SEGMENTS, независимо от site.blog_url; адреса, сведенные к «*», не считаются); pageblogby= site (раздел
+    статей указан) или names;
     pagerows= 0, 1-9, 10-99, 100+ (число страниц окна)."""
     out = {"pages": "-", "pagesum": "-", "pageown": "-", "pageblog": "-", "pagenp": "-", "pageoth": "-",
            "pageseg": "-", "pageblogby": "-", "pagerows": "-"}
@@ -190,7 +192,8 @@ def _pages_flags(db: Session, client_id, site: Site | None, row: SiteMetric | No
     if known > 0:
         share = own / known
         out["pageown"] = "all" if share >= 0.99 else "most" if share >= 0.5 else "some" if own else "none"
-    if total:
+    # обрезанный отчет: адреса входа остатка неизвестны (доля без адреса и чужих имен не ноль, а «нет данных»)
+    if total and cur.get("cut") is None and cur.get("no_page") is not None:
         out["pagenp"], out["pageoth"] = _share(no_page, total), _share(other, total)
     blog = sp._blog_prefix(site)
     out["pageblog"] = "yes" if any(sp._group(r[0], {}, blog) == "blog" for r in rows) else "no"

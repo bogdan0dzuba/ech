@@ -291,6 +291,19 @@ def test_report_over_the_row_limit_is_cut_not_failed(db, gw, world):
     assert body["cut"]["visits"] == (16 + 15 + 14 + 13 + 1 + 30) * 28 and body["no_page"] is None
     assert body["total"]["visits"] == (sum(20 - n for n in range(8)) + 31) * 28 and body["total"]["search"] is None
     assert row(body, "/blog/nasha")["visits"] is None
+    # сводка: доли без адреса и чужих имен в обрезанном отчете неизвестны, «-», а не none (Д1 приемки PR 910)
+    line = next(x for x in numbers_summary.run() if "metrika/pages:" in x)
+    assert "pageown=all" in line and "pagenp=- pageoth=-" in line, line
+
+
+def test_numbers_summary_masked_blog_address_is_not_a_blog_segment(db, gw, world):
+    """Адреса, сведенные к «*», в pageseg не считаются (Д2 приемки PR 910): pageseg=no не доказывает, что входов
+    на статьи блога нет."""
+    rows = days(28, lambda i: [("organic", SITE + "/blog/zakaz-9876543/", 7, {}), ("organic", SITE + "/", 1, {})])
+    cid = setup_client(db, world, picked=(), rows=rows, blog=None)
+    assert collect(gw, world, cid) == "ok"
+    line = next(x for x in numbers_summary.run() if "metrika/pages:" in x)
+    assert "pageblog=no pagenp=none pageoth=none pageseg=no pageblogby=names" in line, line
 
 
 def test_article_with_hidden_address_does_not_take_other_pages(db, gw, world):

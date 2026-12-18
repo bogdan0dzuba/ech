@@ -11,12 +11,12 @@
 Откат удаляет таблицу истории и колонки: история изменений, цены и отметки внутренних проектов теряются (прежний код
 их не читает).
 
-Номер 0092, родитель 0089 (автопубликация, влита 18.12.2026 15:15 UTC). 0090 («О компании») занят
-открытым PR: перед слиянием номер и down_revision сверяются с main, голова должна быть ровно одна
-(docs/COORDINATION.md, раздел 6). Следом идет 0093 (контакты клиента).
+Номер 0092, родитель 0090 («О компании», голова main 18.12.2026 16:00 UTC; 0089 автопубликация раньше). Перед
+слиянием номер и down_revision сверяются с main, голова должна быть ровно одна (docs/COORDINATION.md, раздел 6).
+Следом идет 0093 (контакты клиента).
 
 Revision ID: 0092
-Revises: 0089
+Revises: 0090
 Create Date: 2026-12-18
 """
 from typing import Sequence, Union
@@ -26,7 +26,7 @@ from alembic import op
 from sqlalchemy.dialects import postgresql
 
 revision: str = '0092'
-down_revision: Union[str, Sequence[str], None] = '0089'
+down_revision: Union[str, Sequence[str], None] = '0090'
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
 

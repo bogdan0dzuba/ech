@@ -10,11 +10,14 @@ import {
   normalizeOverview,
 } from "./ledger";
 import { normalizeArticleOpportunityExamples } from "./articleOpportunities";
+import { normalizeCompanyChanges, normalizeCompanyConfirm, normalizeCompanyProfile, normalizeCompanySource } from "./companyProfile";
 import {
   ApiRequestError,
   BRIEF_FIELDS,
   BRIEF_RECIPIENTS,
   type ApiErrorData,
+  type CompanyConfirmBody,
+  type CompanyDraftOp,
   type FinAccountInput,
   type FreshNumbers,
   type FreshSource,
@@ -120,6 +123,9 @@ import {
   type AuditValue,
   type AdminClient,
   type AdminClientCard,
+  type ClientProgress,
+  type ClientProgressState,
+  type ClientProgressWho,
   type AdminClientOwner,
   type ClientLoginMethod,
   type ClientSourceKey,
@@ -1028,6 +1034,44 @@ export function normalizeClientCard(raw: unknown): AdminClientCard {
     next_publish: { code: str(nextPub.code, "publish_unknown"), who: r.next_publish ? who(nextPub.who) : "team", reason: strOrNull(nextPub.reason) },
     row: normalizeAdminClient(r.row),
     can_rename_slug: r.can_rename_slug === true,
+    progress: normalizeClientProgress(r.progress),
+  };
+}
+
+const PROGRESS_STATES: ClientProgressState[] = ["done", "blocked", "wait"];
+const PROGRESS_WHO: ClientProgressWho[] = ["client", "team", "system"];
+
+/** Ход работы клиента. Нет поля (старый ответ) или сбой расчета: null, экран пишет «нет данных». */
+export function normalizeClientProgress(raw: unknown): ClientProgress | null {
+  if (!raw || typeof raw !== "object") return null;
+  const r = asObj(raw);
+  if (!Array.isArray(r.steps)) return null;
+  const counts = (v: unknown): Record<string, number> => {
+    const o = v && typeof v === "object" ? asObj(v) : {};
+    return Object.fromEntries(Object.entries(o).filter(([, n]) => typeof n === "number" && n > 0).map(([k, n]) => [k, n as number]));
+  };
+  const steps = r.steps.map((x) => {
+    const o = asObj(x);
+    const state = PROGRESS_STATES.includes(o.state as ClientProgressState) ? (o.state as ClientProgressState) : "wait";
+    return {
+      key: str(o.key),
+      title: str(o.title),
+      done: state === "done",
+      state,
+      who: PROGRESS_WHO.includes(o.who as ClientProgressWho) ? (o.who as ClientProgressWho) : null,
+      text: str(o.text),
+      code: str(o.code),
+      at: strOrNull(o.at),
+      after: Array.isArray(o.after) ? o.after.filter((a): a is string => typeof a === "string") : [],
+    };
+  });
+  return {
+    steps,
+    blockers: steps.filter((s) => s.state === "blocked").map((s) => s.key),
+    done: steps.filter((s) => s.done).length,
+    total: steps.length,
+    articles: counts(r.articles),
+    pubs: counts(r.pubs),
   };
 }
 
@@ -2459,6 +2503,7 @@ export function normalizeRepoFormatSuggestion(raw: unknown): AdminRepoFormatSugg
       workflows_total: typeof e.workflows_total === "number" ? e.workflows_total : null,
       any_branch_workflows: strs(e.any_branch_workflows),
       unparsed_workflows: strs(e.unparsed_workflows),
+      product_signs: strs(e.product_signs),
     },
   };
 }
@@ -2924,6 +2969,21 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
     getSitePlan: async () => normalizeSitePlan(await must<unknown>("GET", "/api/site/plan")),
     runSitePlan: async () => normalizeSitePlan(await must<unknown>("POST", "/api/site/plan")),
     autoSitePlan: async () => normalizeSitePlan(await must<unknown>("POST", "/api/site/plan/auto")),
+    // «О компании» (решение 935): за выключателем по клиентам, вне его сервер отвечает 404 feature_off
+    getCompanyProfile: async () => normalizeCompanyProfile(await must<unknown>("GET", "/api/company-profile")),
+    startCompanyProfile: async () => ({ status: str(asObj(await must<unknown>("POST", "/api/company-profile/start")).status) }),
+    patchCompanyDraft: async (version: number, ops: CompanyDraftOp[]) => {
+      const r = asObj(await must<unknown>("PATCH", "/api/company-profile/draft", { version, ops }));
+      return { version: posInt(r.version, version), saved_at: str(r.saved_at) };
+    },
+    confirmCompanyProfile: async (body: CompanyConfirmBody) => normalizeCompanyConfirm(await must<unknown>("POST", "/api/company-profile/confirm", body)),
+    refreshCompanyProfile: async () => ({ status: str(asObj(await must<unknown>("POST", "/api/company-profile/refresh")).status) }),
+    getCompanyChanges: async () => normalizeCompanyChanges(await must<unknown>("GET", "/api/company-profile/changes")),
+    decideCompanyChanges: async (version: number, ids: string[], accept: boolean) => {
+      const r = asObj(await must<unknown>("POST", "/api/company-profile/changes/decide", { version, ids, accept }));
+      return { version: posInt(r.version, version) };
+    },
+    getCompanySource: async (item: string) => normalizeCompanySource(await must<unknown>("GET", `/api/company-profile/sources?item=${encodeURIComponent(item)}`)),
     getStrategy: async () => normalizeStrategy(await must<unknown>("GET", "/api/strategy")),
     getPackage: async () => normalizePackageView(await must<unknown>("GET", "/api/package")),
     getPackageHistory: async (limit = 50, offset = 0) =>

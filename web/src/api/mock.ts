@@ -2,6 +2,7 @@
 // Сценарий выбирается параметром ?mock=<имя> и хранится в sessionStorage:
 //   fresh (по умолчанию) | connected | failing (Метрика не ответила) | empty (счетчиков и сайтов нет) | admin (суперадмин) | staff (обычный админ) | member (не владелец)
 //   | expired (доступ к Яндексу перестал работать: плашка «Подключить заново», Issue #111)
+// «О компании» (решение 935): ?mock_company=researching | ready (по умолчанию) | unavailable | browser_site | changes | price_conflict.
 // Google (Issue #333): по умолчанию настроен и не подключен; ?mock_google=0 выключает его (кнопки нет, как на сервере без ключей),
 //   connected (уже подключен), partial (выдан только Search Console), expired (нужно действие), denied (отказ в согласии),
 //   failing (GA4 не ответил), empty (сайтов и ресурсов нет), unconfirmed (Google не подтвердил отзыв при отключении),
@@ -20,6 +21,7 @@ import { createLedgerMock } from "./mockLedger";
 import { DEMO_ARTICLE_EXAMPLES, type ArticleOpportunityExamples } from "./articleOpportunities";
 import { demoContribution, demoInsights, demoMarkers, demoFresh, demoPeriods, demoSeries, demoSitePages, demoTrafficSources } from "./mockAnalytics";
 import { demoHomeResults } from "./mockHome";
+import { COMPANY_DEMO_KINDS, type CompanyDemoKind, companyDemoKind, demoCompanyChanges, demoCompanyProfile, demoCompanySource, setCompanyDemoKind } from "./mockCompanyProfile";
 import { GA4_SCOPE, GSC_SCOPE } from "../google";
 import {
   ApiRequestError,
@@ -76,6 +78,8 @@ import {
   type AuditReportSummary,
   type Brief,
   type BriefData,
+  type CompanyConfirmBody,
+  type CompanyDraftOp,
   type BriefField,
   type BriefExportItem,
   type BriefExports,
@@ -150,6 +154,8 @@ import {
   type AuditQuery,
   type AdminClient,
   type AdminClientCard,
+  type ClientProgress,
+  type ClientProgressStep,
   type AdminClientList,
   type PublishingState,
   type SiteOff,
@@ -1356,6 +1362,9 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
   state.googleMode ??= "on";
   applyMockGoogle(state, params.get("mock_google"));
   applyMockRepo(state, params.get("mock_repo"), params.get("mock_github"));
+  // ?mock_company=researching|ready|unavailable|browser_site|changes|price_conflict: состояние «О компании» (решение 935)
+  const mockCompany = params.get("mock_company");
+  if (mockCompany && (COMPANY_DEMO_KINDS as readonly string[]).includes(mockCompany)) setCompanyDemoKind(mockCompany as CompanyDemoKind);
   // ?mock_site=astro.example: сайт клиента с этим адресом, движок не указан, проба уже есть (как Лида до подключения блога)
   const mockSite = params.get("mock_site");
   if (mockSite && /^[a-z0-9.-]+$/.test(mockSite) && state.site && !state.site.url.includes(mockSite)) {
@@ -2422,6 +2431,51 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       await delay(120);
       return demoInsights({ scenario: state.scenario, site: state.site, connection: state.connection.status, google: state.google }, period, range);
     },
+    // «О компании» (решение 935): демо-состояние выбирает setCompanyDemoKind (mockCompanyProfile.ts); записи не меняют состояния
+    async getCompanyProfile() {
+      need();
+      await delay(150);
+      return demoCompanyProfile();
+    },
+    async startCompanyProfile() {
+      need();
+      await delay(150);
+      return { status: "running" };
+    },
+    async patchCompanyDraft(version: number, _ops: CompanyDraftOp[]) {
+      need();
+      await delay(120);
+      return { version: version + 1, saved_at: new Date().toISOString() };
+    },
+    async confirmCompanyProfile(body: CompanyConfirmBody) {
+      need();
+      await delay(200);
+      const fields = demoCompanyProfile().fields;
+      const left = fields.filter((f) => f.items.some((i) => i.status === "needs_input")).map((f) => f.id);
+      return { confirmed_at: new Date().toISOString(), fields: body.seen.filter((id) => !left.includes(id)), left, unseen: [] };
+    },
+    async refreshCompanyProfile() {
+      need();
+      await delay(150);
+      return { status: companyDemoKind() === "researching" ? "running" : "run" };
+    },
+    async getCompanyChanges() {
+      need();
+      await delay(120);
+      return demoCompanyChanges();
+    },
+    async decideCompanyChanges(version: number, _ids: string[], _accept: boolean) {
+      need();
+      await delay(150);
+      return { version: version + 1 };
+    },
+    async getCompanySource(item: string) {
+      need();
+      await delay(100);
+      const found = demoCompanySource(item);
+      if (!found) throw new ApiRequestError("item_not_found", 404);
+      return found;
+    },
     async getHomeResults(period) {
       need();
       await delay(140);
@@ -3378,7 +3432,7 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
         warnings: ["unfilled_keys"],
         evidence: {
           branch: "main", dir: DEMO_REPO_FORMAT.dir, dirs: [{ dir: DEMO_REPO_FORMAT.dir, count: 12 }], files: { md: 12 }, samples: 3,
-          unfilled_keys: ["heroImage"], url_confirmed: true, deploy_workflows: ["deploy.yml"], workflows_read: 1, workflows_total: 1, any_branch_workflows: [], unparsed_workflows: [],
+          unfilled_keys: ["heroImage"], url_confirmed: true, deploy_workflows: ["deploy.yml"], workflows_read: 1, workflows_total: 1, any_branch_workflows: [], unparsed_workflows: [], product_signs: [],
         },
       };
     },
@@ -3641,6 +3695,7 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
         next_publish: !c.site_url ? { code: "add_site", who: "client" } : c.publish === "connected" || c.publish === "manual" ? { code: "none", who: "none" } : { code: "publish_action_required", who: "client", reason: "no_access" },
         row: { ...c },
         can_rename_slug: state.scenario === "admin",
+        progress: demoProgress(c.site_url !== null, c.stage === "analytics_connected"),
       };
     },
     // Оплаты клиентов (Issue #93): демо только у суперадмина (у staff раздел «ДДС и финансы» закрыт), данные выдуманные.
@@ -3886,4 +3941,19 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       return { item: { ...k }, models: r.models };
     },
   };
+}
+
+/** Демо хода работы клиента (client_progress): слова как у сервера, данные выдуманные. */
+function demoProgress(hasSite: boolean, analytics: boolean): ClientProgress {
+  const step = (key: string, title: string, state: ClientProgressStep["state"], who: ClientProgressStep["who"], text: string, after: string[] = []): ClientProgressStep => ({ key, title, done: state === "done", state, who, text, code: "demo", at: null, after });
+  const steps: ClientProgressStep[] = [
+    step("service", "Работа по клиенту не остановлена", "done", null, ""),
+    hasSite ? step("site", "Сайт добавлен", "done", null, "") : step("site", "Сайт добавлен", "blocked", "client", "Клиент еще не сохранил адрес сайта в «Подключениях»."),
+    analytics ? step("yandex", "Яндекс подключен", "done", null, "Счетчик Метрики и сайт Вебмастера выбраны.") : step("yandex", "Яндекс подключен", hasSite ? "blocked" : "wait", hasSite ? "client" : null, "Клиент не подключил Яндекс.", hasSite ? [] : ["Сайт добавлен"]),
+    step("company", "Информация о компании подтверждена", "blocked", "team", "Клиент заполнил анкету, ждет одобрения облачного брифа командой («Облачный бриф» в «Действиях»)."),
+    step("package", "Пакет назначен", "done", null, "30 статей в месяц по тарифу «Демо»."),
+    step("plan", "План месяца согласован", "wait", null, "", ["Стратегия готова"]),
+    step("published", "Статьи выходят на сайте", "wait", null, "", ["Статьи подготовлены"]),
+  ];
+  return { steps, blockers: steps.filter((s) => s.state === "blocked").map((s) => s.key), done: steps.filter((s) => s.done).length, total: steps.length, articles: {}, pubs: {} };
 }

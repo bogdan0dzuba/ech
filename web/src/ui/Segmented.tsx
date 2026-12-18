@@ -10,6 +10,8 @@ export interface SegOption<T extends string> {
   label: string;
   /** Причина, почему вариант сейчас недоступен; вариант выключен. */
   unsupported?: string;
+  /** Короткая подпись для телефона (до 520 px), чтобы переключатель помещался в одну строку. */
+  short?: string;
 }
 
 export function Segmented<T extends string>({ label, value, options, onChange, size }: { label: string; value: T; options: SegOption<T>[]; onChange: (v: T) => void; size?: "sm" }) {
@@ -24,6 +26,7 @@ export function Segmented<T extends string>({ label, value, options, onChange, s
           type="button"
           aria-pressed={value === o.id}
           aria-disabled={o.unsupported ? true : undefined}
+          aria-label={o.short ? o.label : undefined}
           title={o.unsupported}
           onClick={() => {
             if (o.unsupported) {
@@ -34,7 +37,14 @@ export function Segmented<T extends string>({ label, value, options, onChange, s
             onChange(o.id);
           }}
         >
-          {o.label}
+          {o.short ? (
+            <>
+              <span className="seg-long">{o.label}</span>
+              <span className="seg-short">{o.short}</span>
+            </>
+          ) : (
+            o.label
+          )}
         </button>
       ))}
     </div>

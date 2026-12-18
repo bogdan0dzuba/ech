@@ -23,7 +23,7 @@ function Where() {
 async function open(path: string, role: Me["platform_role"], sections: string[]) {
   const api = {
     me: vi.fn().mockResolvedValue(me(role, sections)),
-    listClients: vi.fn().mockResolvedValue({ total: 0, with_site: 0, yandex_connected: 0, matched: 0, counts: { registered: 0, site_added: 0, connecting: 0, analytics_connected: 0, ready: 0, problem: 0, no_email: 0 }, items: [] }),
+    listClients: vi.fn().mockResolvedValue({ total: 0, with_site: 0, yandex_connected: 0, matched: 0, counts: { registered: 0, site_added: 0, connecting: 0, analytics_connected: 0, problem: 0, no_email: 0 }, items: [] }),
     listDeletionRequests: vi.fn().mockResolvedValue({ counts: { new: 0, approved: 0, done: 0, declined: 0, withdrawn: 0 }, response_working_days: 10, can_decide: false, items: [] }),
     listPaymentClients: vi.fn().mockResolvedValue({ total: 0, active: 0, status_unset: 0, paid_now: 0, expiring: 0, expired: 0, upcoming: 0, no_data: 0, today: "2026-12-11", items: [] }),
     listAiKeys: vi.fn().mockResolvedValue({ items: [], fresh_until: null }),

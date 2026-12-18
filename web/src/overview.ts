@@ -2,7 +2,7 @@
 // Правило честности: «все в порядке» только когда это известно; нет данных = «нет данных»; утвержденная статья, которой некуда выйти,
 // важнее любого подключения по желанию. Блок «Нужно от вас» по решению 134 (docs/SERVICE-CABINET.md): одно действие, только когда оно нужно.
 import type { ArticleSummary } from "./api/types";
-import type { SetupStep } from "./setup";
+import { type ReadinessTrack, type SetupStep, TRACK } from "./setup";
 import { formatPending, publishBlocked, publishBlockLink, publishBlockText, serverPending } from "./ui/status";
 
 /** Ответ сервера со списком статей: loading и failed = нет данных о статьях. */
@@ -53,6 +53,8 @@ export interface Need {
   stepId?: SetupStep["id"];
   /** Шаг обязательный (не «по желанию»). */
   required?: boolean;
+  /** К какой готовности относится шаг (решение DECNUM): для всего, для аналитики или для статей. */
+  track?: ReadinessTrack;
 }
 
 /** Почему статьи не выходят, коротко: подробно и с кнопкой на странице статьи. */
@@ -88,7 +90,8 @@ const isSkippedPublishing = (s: SetupStep) => s.id === "access" && s.state === "
  * Одно главное действие по порядку важности:
  * 1) утвержденные статьи не выходят (клиент уже сказал «да», а статьи стоят);
  * 2) нужно действие: доступ отозван или сломан (обязательные раньше);
- * 3) обязательный шаг не сделан;
+ * 3) не сделан шаг, нужный для всего (сайт); затем, пока не подключен ни один источник чисел, первый шаг аналитики
+ *    (решение DECNUM: блог, который еще не подключен, не загораживает Яндекс и Google); затем обязательный шаг статей;
  * 4) статьи ждут решения клиента;
  * 5) пропущен шаг публикации (доступ к сайту или блог): статьи не будут выходить, хотя клиент мог об этом забыть;
  * 6) обязательный шаг без данных (ответ не получен): просим открыть и проверить, не утверждаем «не сделано»;
@@ -110,10 +113,15 @@ export function needFromYou(steps: SetupStep[], articles: ArticlesLoad, pending:
     };
   }
   const step = (s: SetupStep | undefined): Need | null =>
-    s ? { kind: "step", title: s.title, note: s.note, link: STEP_LINKS[s.id] ?? "/connect", linkText: "Открыть", stepId: s.id, required: !s.optional } : null;
+    s ? { kind: "step", title: s.title, note: s.note, link: STEP_LINKS[s.id] ?? "/connect", linkText: "Открыть", stepId: s.id, required: !s.optional, track: TRACK[s.id] } : null;
   const pick = (f: (x: SetupStep) => boolean) => steps.find(f);
   const attention = step(pick((x) => !x.optional && x.state === "attention") ?? pick((x) => x.state === "attention"));
   if (attention) return attention;
+  const base = step(pick((x) => !x.optional && TRACK[x.id] === "base" && x.state === "todo"));
+  if (base) return base;
+  const noNumbers = !steps.some((x) => TRACK[x.id] === "analytics" && x.state === "done");
+  const analytics = noNumbers ? step(pick((x) => TRACK[x.id] === "analytics" && x.state === "todo")) : null;
+  if (analytics) return analytics;
   const todo = step(pick((x) => !x.optional && x.state === "todo"));
   if (todo) return todo;
   if (articles.status === "loading" || pending) return "loading";
@@ -140,7 +148,16 @@ export function headline(steps: SetupStep[], articles: ArticlesLoad, pending: bo
   const unknown = required.filter((s) => s.state === "unknown");
   const parts: string[] = [];
   if (blocked > 0) parts.push(`Утвержденные статьи не выходят: ${blocked}.`);
-  if (left.length > 0) parts.push(`Осталось шагов до запуска: ${left.length} (${left.map((s) => s.title).join(", ")}).`);
+  // Две готовности раздельно (решение DECNUM): шаги статей не называются «шагами до запуска», аналитика без них работает.
+  const leftBase = left.filter((s) => TRACK[s.id] !== "articles");
+  const leftArticles = left.filter((s) => TRACK[s.id] === "articles");
+  if (leftBase.length > 0) parts.push(`Осталось шагов до запуска: ${leftBase.length} (${leftBase.map((s) => s.title).join(", ")}).`);
+  const analytics = steps.filter((s) => TRACK[s.id] === "analytics" && s.state !== "not_offered");
+  const siteDone = steps.some((s) => s.id === "site" && s.state === "done");
+  if (siteDone && analytics.some((s) => s.state === "todo") && !analytics.some((s) => s.state === "done" || s.state === "attention")) {
+    parts.push(`Аналитика не подключена: ${analytics.filter((s) => s.state === "todo").map((s) => s.title).join(", ")}.`);
+  }
+  if (leftArticles.length > 0) parts.push(`Для публикации статей осталось: ${leftArticles.length} (${leftArticles.map((s) => s.title).join(", ")}).`);
   // Пропуск шага публикации не «пройдено»: статьи без него не выйдут, даже если сейчас ни одной утвержденной нет.
   const waitingForUs = formatPendingArticles(articles).length;
   if (waitingForUs > 0) parts.push(`${plural(waitingForUs, "Утвержденная статья ждет", "Утвержденные статьи ждут", "Утвержденных статей ждут")} настройки формата командой Echo AI: ${waitingForUs}.`);

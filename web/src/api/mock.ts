@@ -3464,7 +3464,7 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       needAdmin();
       const q = (query.q ?? "").trim().toLowerCase();
       const hit = demoClients.filter((c) => !q || [c.name, c.site_url ?? "", c.owner?.email ?? ""].some((t) => t.toLowerCase().includes(q)));
-      const counts = { registered: 0, site_added: 0, connecting: 0, analytics_connected: 0, ready: 0, problem: hit.filter((c) => c.problem).length, no_email: hit.filter((c) => !c.owner?.email).length };
+      const counts = { registered: 0, site_added: 0, connecting: 0, analytics_connected: 0, problem: hit.filter((c) => c.problem).length, no_email: hit.filter((c) => !c.owner?.email).length };
       for (const c of hit) counts[c.stage] += 1;
       const rows = hit.filter((c) => (!query.stage || c.stage === query.stage) && (!query.problem || c.problem) && (!query.noEmail || !c.owner?.email));
       const key = (c: AdminClient): string | null => (query.sort === "name" ? c.name.toLowerCase() : query.sort === "email" ? (c.owner?.email ?? null) : query.sort === "activity" ? c.last_activity_at : c.created_at);
@@ -3495,8 +3495,9 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
           { key: "ga4", state: c.sources.ga4, reason: null, parts: [] },
         ],
         publish: c.publish ? { state: c.publish, kind: "wordpress", reason: "no_access", fix: "no_access", handoff: null, blog_place: null } : null,
-        problems: c.publish === "action_required" ? [{ where: "publish", reason: "no_access" }] : [],
-        next_action: c.stage === "site_added" ? { code: "connect_yandex", who: "client" } : { code: "publish_action_required", who: "client", reason: "no_access" },
+        problems: c.publish === "error" ? [{ where: "publish", reason: "no_access" }] : [],
+        next_action: c.stage === "site_added" ? { code: "connect_yandex", who: "client" } : { code: "none", who: "none" },
+        next_publish: !c.site_url ? { code: "add_site", who: "client" } : c.publish === "connected" || c.publish === "manual" ? { code: "none", who: "none" } : { code: "publish_action_required", who: "client", reason: "no_access" },
         row: { ...c },
         can_rename_slug: state.scenario === "admin",
       };

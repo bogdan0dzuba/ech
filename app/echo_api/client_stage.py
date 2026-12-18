@@ -9,12 +9,13 @@
 нет: ждем сбор), todo (подключено, но клиент еще не выбрал счетчик, сайт или ресурс), problem (нужно действие или сбой
 сбора), off (не подключено). Нет данных не ноль: у `off` и `waiting` чисел нет, и они ничего не утверждают.
 
-Этапы (`STAGES`): registered (сайта нет), site_added (сайт есть, ни одно подключение не создано), connecting
-(подключение начато, счетчик Метрики или сайт Вебмастера не выбраны, права не подтверждены), analytics_connected
-(выбраны и счетчик, и сайт Вебмастера, права не опровергнуты), ready (аналитика подключена и публикация статей
-работает: автоматически или клиент ставит статьи сам). «Приглашен» этапом клиента не является: приглашение живет
-до регистрации (`client_invites`). Google (Search Console, GA4) в этапы не входит: он необязателен (решение 802);
-его состояние показывается отдельно.
+Этапы (`STAGES`) это готовность аналитики: registered (сайта нет), site_added (сайт есть, ни одно подключение не
+создано), connecting (подключение начато, счетчик Метрики или сайт Вебмастера не выбраны, права не подтверждены),
+analytics_connected (выбраны и счетчик, и сайт Вебмастера, права не опровергнуты). Готовность публикации статей
+отдельная (`publish`, состояние `publish_connection.status`) и этап не меняет (решение DECNUM): клиент с подключенной
+аналитикой готов к сбору чисел, даже если блог еще не подключен, а неподключенный блог не прячет проблем аналитики.
+«Приглашен» этапом клиента не является: приглашение живет до регистрации (`client_invites`). Google (Search Console,
+GA4) в этапы не входит: он необязателен (решение 802); его состояние показывается отдельно.
 """
 import uuid
 from collections import defaultdict
@@ -27,7 +28,7 @@ from echo_api import site_health as sh
 from echo_api import webmaster as wm
 from echo_api.models import Connection, Site, SiteMetric
 
-STAGES = ("registered", "site_added", "connecting", "analytics_connected", "ready")
+STAGES = ("registered", "site_added", "connecting", "analytics_connected")
 SOURCE_KEYS = ("metrika", "webmaster", "gsc", "ga4")
 STATES = ("ok", "stale", "waiting", "todo", "problem", "off")
 # источник админки -> ключ site_health, по строке которого видны свежесть и сбой
@@ -149,19 +150,20 @@ def _analytics_done(states: dict) -> bool:
     return all(states[k]["state"] in ("ok", "stale", "waiting") for k in ("metrika", "webmaster"))
 
 
-def stage_of(has_site: bool, has_connection: bool, states: dict, publish: str | None) -> str:
+def stage_of(has_site: bool, has_connection: bool, states: dict) -> str:
+    """Этап готовности аналитики. Публикация статей в этап не входит (решение DECNUM)."""
     if not has_site:
         return "registered"
     if not has_connection:
         return "site_added"
     if not _analytics_done(states):
         return "connecting"
-    return "ready" if publish in _PUBLISH_READY else "analytics_connected"
+    return "analytics_connected"
 
 
 def stages(db: Session, client_ids, publish_state=None) -> dict[uuid.UUID, dict]:
-    """{client_id: {stage, sources, publish}} для списка. `publish_state(db, client_id) -> str | None` вызывается только
-    для клиентов с подключенной аналитикой (проверка публикации дороже остальных): у остальных `publish` None."""
+    """{client_id: {stage, sources, publish}} для списка. `publish_state(db, client_id) -> str | None` вызывается у
+    каждого клиента с сайтом, независимо от аналитики (решение DECNUM): у клиента без сайта `publish` None."""
     ids = list(client_ids)
     if not ids:
         return {}
@@ -171,17 +173,15 @@ def stages(db: Session, client_ids, publish_state=None) -> dict[uuid.UUID, dict]
     out = {}
     for cid in ids:
         mine = states[cid]
-        publish = None
-        if cid in have_site and cid in have_conn and _analytics_done(mine) and publish_state is not None:
-            publish = publish_state(db, cid)
-        out[cid] = {"stage": stage_of(cid in have_site, cid in have_conn, mine, publish), "sources": mine,
-                    "publish": publish}
+        publish = publish_state(db, cid) if cid in have_site and publish_state is not None else None
+        out[cid] = {"stage": stage_of(cid in have_site, cid in have_conn, mine), "sources": mine, "publish": publish}
     return out
 
 
-# Что делать дальше (карточка): первый невыполненный шаг по порядку. who: client (ждем клиента), team (за нами),
-# none (все в порядке). Коды переводит экран; новых причин здесь не выдумываем, берем коды источников и публикации.
-def next_action(stage: str, sources: dict, publish: dict | None) -> dict:
+# Что делать дальше (карточка): первый невыполненный шаг по порядку, отдельно для аналитики (`next_action`) и для
+# публикации статей (`next_publish`, решение DECNUM). who: client (ждем клиента), team (за нами), none (все в порядке).
+# Коды переводит экран; новых причин здесь не выдумываем, берем коды источников и публикации.
+def next_action(stage: str, sources: dict) -> dict:
     s = {k: v["state"] for k, v in sources.items()}
     r = {k: v["reason"] for k, v in sources.items()}
     if stage == "registered":
@@ -195,10 +195,6 @@ def next_action(stage: str, sources: dict, publish: dict | None) -> dict:
         return {"code": "pick_counter", "who": "client"}
     if s["webmaster"] == "todo":
         return {"code": "pick_host", "who": "client"}
-    if publish is not None and publish.get("state") not in (None, *_PUBLISH_READY):
-        state = publish["state"]
-        who = "team" if state == "team_pending" else "client"
-        return {"code": "publish_" + state, "who": who, "reason": publish.get("fix") or publish.get("reason")}
     if "waiting" in (s["metrika"], s["webmaster"]):
         return {"code": "wait_first_data", "who": "team"}
     if "stale" in (s["metrika"], s["webmaster"]):
@@ -206,3 +202,17 @@ def next_action(stage: str, sources: dict, publish: dict | None) -> dict:
     if s["gsc"] == "problem" or s["ga4"] == "problem":
         return {"code": "fix_google", "who": "client", "reason": r["gsc"] if s["gsc"] == "problem" else r["ga4"]}
     return {"code": "none", "who": "none"}
+
+
+def next_publish(has_site: bool, publish: dict | None) -> dict:
+    """Следующее действие по публикации статей. Нет сайта: сначала сайт; проверка не прочиталась: unknown (нет данных,
+    а не «не подключена»); статьи выходят (сами или клиент ставит их сам): none."""
+    if not has_site:
+        return {"code": "add_site", "who": "client"}
+    state = (publish or {}).get("state")
+    if state is None:
+        return {"code": "publish_unknown", "who": "team"}
+    if state in _PUBLISH_READY:
+        return {"code": "none", "who": "none"}
+    who = "team" if state == "team_pending" else "client"
+    return {"code": "publish_" + state, "who": who, "reason": publish.get("fix") or publish.get("reason")}

@@ -41,13 +41,23 @@ describe("блок «Нужно от вас»", () => {
     const reqBad = st("access", "attention");
     expect(needFromYou([optBad, reqBad], ready(), false)).toMatchObject({ stepId: "access", required: true });
     expect(needFromYou([st("metrika", "todo", true), optBad, st("brief", "todo")], ready(), false)).toMatchObject({ stepId: "metrika", required: false });
-    expect(needFromYou([st("metrika", "todo", true), st("brief", "todo")], ready(art("in_review")), false)).toMatchObject({ stepId: "brief", required: true });
-    expect(needFromYou([st("metrika", "todo", true), st("access", "unknown")], ready(art("in_review"), art("in_review")), false)).toMatchObject({ kind: "review", title: "2 статьи ждут вашего решения" });
-    expect(needFromYou([st("metrika", "todo", true), st("access", "unknown")], ready(), false)).toMatchObject({ stepId: "access" });
-    expect(needFromYou([st("metrika", "todo", true), st("access", "done")], ready(), false)).toMatchObject({ stepId: "metrika", required: false });
+    expect(needFromYou([st("metrika", "done", true), st("webmaster", "todo", true), st("brief", "todo")], ready(art("in_review")), false)).toMatchObject({ stepId: "brief", required: true, track: "articles" });
+    expect(needFromYou([st("metrika", "done", true), st("webmaster", "todo", true), st("access", "unknown")], ready(art("in_review"), art("in_review")), false)).toMatchObject({ kind: "review", title: "2 статьи ждут вашего решения" });
+    expect(needFromYou([st("metrika", "done", true), st("webmaster", "todo", true), st("access", "unknown")], ready(), false)).toMatchObject({ stepId: "access" });
+    expect(needFromYou([st("metrika", "done", true), st("webmaster", "todo", true), st("access", "done")], ready(), false)).toMatchObject({ stepId: "webmaster", required: false });
+  });
+  it("решение DECNUM: пока не подключен ни один источник чисел, шаг аналитики раньше шагов статей; сайт раньше всего", () => {
+    const steps = [st("site", "done"), st("metrika", "todo", true), st("webmaster", "todo", true), st("access", "todo"), st("brief", "todo")];
+    expect(needFromYou(steps, ready(), false)).toMatchObject({ stepId: "metrika", required: false, track: "analytics" });
+    // один источник подключен: числа уже идут, дальше шаги статей, остальная аналитика по желанию в конце
+    const some = [st("site", "done"), st("metrika", "done", true), st("webmaster", "todo", true), st("access", "todo"), st("brief", "done")];
+    expect(needFromYou(some, ready(), false)).toMatchObject({ stepId: "access", track: "articles" });
+    expect(needFromYou([st("site", "todo"), st("metrika", "todo", true), st("access", "todo")], ready(), false)).toMatchObject({ stepId: "site", track: "base" });
+    // пропущенная аналитика не просится раньше статей
+    expect(needFromYou([st("site", "done"), st("metrika", "skipped", true), st("access", "todo")], ready(), false)).toMatchObject({ stepId: "access" });
   });
   it("пропущенный шаг публикации (доступ или блог) не «все в порядке»: действие после статей на решении, раньше шага без данных", () => {
-    const steps = [st("site", "done"), st("access", "skipped"), st("brief", "unknown"), st("metrika", "todo", true)];
+    const steps = [st("site", "done"), st("access", "skipped"), st("brief", "unknown"), st("metrika", "done", true), st("webmaster", "todo", true)];
     expect(needFromYou(steps, ready(), false)).toMatchObject({ stepId: "access", required: true, link: "/connect?step=access" });
     expect(needFromYou(steps, ready(art("in_review")), false)).toMatchObject({ kind: "review" });
     // пропуск по желанию (Метрика) обязательным действием не становится
@@ -90,9 +100,12 @@ describe("шапка «Обзора»", () => {
   });
   it("оставшиеся и без данных называются по имени; по желанию не считаются", () => {
     const steps = [st("site", "done"), st("metrika", "todo", true), st("access", "unknown"), st("brief", "todo")];
-    expect(headline(steps, ready(), false)).toBe("Осталось шагов до запуска: 1 (Шаг brief). Нет данных: Шаг access.");
+    expect(headline(steps, ready(), false)).toBe("Аналитика не подключена: Шаг metrika. Для публикации статей осталось: 1 (Шаг brief). Нет данных: Шаг access.");
     // пока ответы идут, «нет данных» не пишем
-    expect(headline(steps, ready(), true)).toBe("Осталось шагов до запуска: 1 (Шаг brief).");
+    expect(headline(steps, ready(), true)).toBe("Аналитика не подключена: Шаг metrika. Для публикации статей осталось: 1 (Шаг brief).");
+    // решение DECNUM: шаги статей не «до запуска», сайт да; подключенная аналитика в шапке не упоминается
+    expect(headline([st("site", "todo"), st("brief", "todo")], ready(), false)).toBe("Осталось шагов до запуска: 1 (Шаг site). Для публикации статей осталось: 1 (Шаг brief).");
+    expect(headline([st("site", "done"), st("metrika", "done", true), st("webmaster", "todo", true), st("access", "done"), st("brief", "done")], ready(), false)).toBe("Все обязательные шаги запуска пройдены.");
     expect(headline([st("access", "unknown")], ready(), true)).toBe("Загружаем…");
   });
   it("пропущенный шаг публикации: шапка не «все пройдены», а «статьи не будут выходить»", () => {
@@ -117,5 +130,26 @@ describe("канал «репозиторий сайта» в «Обзоре» (
     expect(blockedArticles(ready(art("approved", pendingFmt)))).toHaveLength(0);
     expect(needFromYou(allDone, ready(art("approved", pendingFmt)), false)).toBeNull();
     expect(headline(allDone, ready(art("approved", pendingFmt)), false)).toMatch(/настройки формата командой Echo AI/);
+  });
+});
+
+describe("две готовности (решение DECNUM)", () => {
+  it("аналитика и статьи считаются отдельно: блог не держит аналитику, аналитика не держит статьи", async () => {
+    const { readiness } = await import("./setup");
+    const r = readiness([st("site", "done"), st("metrika", "done", true), st("webmaster", "done", true), st("access", "todo"), st("brief", "done")]);
+    expect(r.analytics.state).toBe("ready");
+    expect(r.articles).toMatchObject({ state: "todo", text: "Осталось: Шаг access" });
+    const r2 = readiness([st("site", "done"), st("metrika", "todo", true), st("webmaster", "skipped", true), st("access", "done"), st("brief", "done")]);
+    expect(r2.analytics).toMatchObject({ state: "todo", text: "Не подключена: Шаг metrika" });
+    expect(r2.articles.state).toBe("ready");
+    expect(readiness([st("site", "done"), st("metrika", "done", true), st("webmaster", "todo", true), st("access", "skipped"), st("brief", "done")])).toMatchObject({
+      analytics: { state: "partial", text: "Подключено: Шаг metrika. Можно добавить: Шаг webmaster" },
+      articles: { state: "skipped" },
+    });
+    // нет сайта: обе «сначала укажите сайт»; нет ответа о доступе: «нет данных», а не «не готова»
+    expect(readiness([st("site", "todo")]).analytics.text).toBe("Сначала укажите сайт");
+    expect(readiness([st("site", "done"), st("access", "unknown"), st("brief", "done")]).articles.state).toBe("unknown");
+    // доступ к репозиторию есть, формат за нами: «настраиваем мы», не «готова»
+    expect(readiness([st("site", "done"), { ...st("access", "done"), waitingUs: true }, st("brief", "done")]).articles.state).toBe("waiting_us");
   });
 });

@@ -165,8 +165,8 @@ def rows_for(db: Session, client_ids) -> list[dict]:
 def build_rows(db: Session, q: str = "", stage: str | None = None, problem: bool = False, no_email: bool = False,
                sort: str = "created", desc: bool = True) -> tuple[list[dict], dict]:
     """Все подходящие клиенты с производными полями, отфильтрованные и отсортированные, и счетчики этапов по поиску.
-    Размер ограничен числом клиентов. Предел: проверка публикации (около 5 запросов) идет у каждого клиента с
-    подключенной аналитикой, а не только у страницы; для десятков клиентов терпимо, пакетная проверка в Issue #913."""
+    Размер ограничен числом клиентов. Предел: проверка публикации (около 5 запросов) идет у каждого клиента с сайтом
+    (решение DECNUM), а не только у страницы; для десятков клиентов терпимо, пакетная проверка в Issue #913."""
     rows = _derive(db, _matching(db, q))
     counts = {k: 0 for k in stage_mod.STAGES}
     for r in rows:
@@ -245,13 +245,14 @@ def card(db: Session, client: Client) -> dict:
         db.rollback()
         publish = None
     stage = stage_mod.stage_of(site is not None, bool(db.scalar(
-        select(func.count()).select_from(Connection).where(Connection.client_id == cid))), info["sources"],
-        publish["state"] if publish else None)
+        select(func.count()).select_from(Connection).where(Connection.client_id == cid))), info["sources"])
     parts = source_titles(db, cid)
     sources = [{"key": k, "state": v["state"], "reason": v["reason"], "parts": parts.get(k, [])}
                for k, v in info["sources"].items()]
     problems = [{"where": k, "reason": v["reason"]} for k, v in info["sources"].items() if v["state"] == "problem"]
-    if publish and publish["state"] in ("error", "action_required"):
+    # Неподключенный блог (action_required) проблемой не считается, как в списке (`problem_of`): это следующий шаг
+    # публикации (`next_publish`), а не сбой; сбой доступа (error) остается проблемой (решение DECNUM).
+    if publish and publish["state"] == "error":
         problems.append({"where": "publish", "reason": publish.get("fix") or publish.get("reason")})
     if client.publishing_paused_at is not None:
         problems.append({"where": "paused", "reason": client.publishing_paused_role})
@@ -270,5 +271,6 @@ def card(db: Session, client: Client) -> dict:
         "publish": None if publish is None else {
             k: publish.get(k) for k in ("state", "kind", "reason", "fix", "handoff", "blog_place")},
         "problems": problems,
-        "next_action": stage_mod.next_action(stage, info["sources"], publish),
+        "next_action": stage_mod.next_action(stage, info["sources"]),
+        "next_publish": stage_mod.next_publish(site is not None, publish),
     }

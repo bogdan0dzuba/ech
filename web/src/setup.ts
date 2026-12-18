@@ -13,6 +13,70 @@ export interface SetupStep {
   optional?: boolean;
   /** Что видит клиент под названием шага. */
   note: string;
+  /** Шаг клиента сделан, но дальше ждем команду Echo AI (формат статьи репозитория сайта): статьи пока не выходят. */
+  waitingUs?: boolean;
+}
+
+/**
+ * К какой готовности относится шаг (решение DECNUM): base нужен для всего (вход, сайт), analytics для чисел Яндекса и Google,
+ * articles для статей (бриф и место публикации). Готовность аналитики не ждет статей: блог, который еще не подключен,
+ * не держит ни подключение Яндекса и Google, ни «Нужно от вас» про них.
+ */
+export type ReadinessTrack = "base" | "analytics" | "articles";
+export const TRACK: Record<SetupStep["id"], ReadinessTrack> = {
+  login: "base",
+  site: "base",
+  metrika: "analytics",
+  webmaster: "analytics",
+  search_console: "analytics",
+  ga4: "analytics",
+  access: "articles",
+  brief: "articles",
+};
+
+/** Готовность одним словом и фразой для клиента. ready: готово; waiting_us: от клиента ничего не нужно, ждет команду Echo AI. */
+export interface Readiness {
+  state: "ready" | "partial" | "todo" | "attention" | "unknown" | "skipped" | "waiting_us";
+  text: string;
+}
+
+const titles = (xs: SetupStep[]) => xs.map((s) => s.title).join(", ");
+
+/**
+ * Две готовности (решение DECNUM): «Аналитика» и «Публикация статей» считаются отдельно, ни одна не ждет другую.
+ * Аналитика готова, когда подключены и Метрика, и Вебмастер (как этап «Аналитика подключена» в админке); любой
+ * подключенный источник уже дает числа (partial). Статьи готовы, когда сделаны бриф и место публикации.
+ * Нет ответа сервера = unknown («нет данных»), а не «не готово».
+ */
+export function readiness(steps: SetupStep[]): { analytics: Readiness; articles: Readiness } {
+  const site = steps.find((s) => s.id === "site");
+  const noSite = !site || site.state !== "done";
+  const an = steps.filter((s) => TRACK[s.id] === "analytics" && s.state !== "not_offered");
+  const ar = steps.filter((s) => TRACK[s.id] === "articles");
+  const of = (xs: SetupStep[], st: SetupStep["state"]) => xs.filter((s) => s.state === st);
+  let analytics: Readiness;
+  if (noSite) analytics = { state: "todo", text: "Сначала укажите сайт" };
+  else if (of(an, "attention").length > 0) analytics = { state: "attention", text: `Нужно действие: ${titles(of(an, "attention"))}` };
+  else {
+    const done = of(an, "done");
+    const yandexDone = ["metrika", "webmaster"].every((id) => done.some((s) => s.id === id));
+    const rest = an.filter((s) => s.state === "todo");
+    if (yandexDone) analytics = { state: "ready", text: `Подключена: ${titles(done)}` };
+    else if (done.length > 0) analytics = { state: "partial", text: `Подключено: ${titles(done)}${rest.length > 0 ? `. Можно добавить: ${titles(rest)}` : ""}` };
+    else if (rest.length > 0) analytics = { state: "todo", text: `Не подключена: ${titles(rest)}` };
+    else if (of(an, "unknown").length > 0) analytics = { state: "unknown", text: `Нет данных: ${titles(of(an, "unknown"))}` };
+    else analytics = { state: "skipped", text: "Пропущено: подключить можно позже" };
+  }
+  let articles: Readiness;
+  const access = ar.find((s) => s.id === "access");
+  if (noSite) articles = { state: "todo", text: "Сначала укажите сайт" };
+  else if (of(ar, "attention").length > 0) articles = { state: "attention", text: `Нужно действие: ${titles(of(ar, "attention"))}` };
+  else if (access?.state === "skipped") articles = { state: "skipped", text: `Статьи не будут выходить: пропущен шаг «${access.title}»` };
+  else if (of(ar, "todo").length > 0) articles = { state: "todo", text: `Осталось: ${titles(of(ar, "todo"))}` };
+  else if (of(ar, "unknown").length > 0) articles = { state: "unknown", text: `Нет данных: ${titles(of(ar, "unknown"))}` };
+  else if (access?.waitingUs) articles = { state: "waiting_us", text: access.note };
+  else articles = { state: "ready", text: "Готова: бриф заполнен, место для статей подключено" };
+  return { analytics, articles };
 }
 
 /**
@@ -151,14 +215,14 @@ const SKIPPED_PUBLISHING_REPO: Pick<SetupStep, "state" | "note"> = { state: "ski
  * Шаг «Доступ» у сайта из репозитория GitHub (решение 131): состояние по ответу сервера о токене, те же правила, что у строки
  * «Подключение блога» на «Подключениях» (решение 874). Нет ответа (не запрашивали, грузится, сбой) = unknown.
  */
-function repoStep(repo: RepoLoad | undefined, skipped: ReadonlySet<string> | undefined): Pick<SetupStep, "state" | "note"> {
+function repoStep(repo: RepoLoad | undefined, skipped: ReadonlySet<string> | undefined): Pick<SetupStep, "state" | "note" | "waitingUs"> {
   if (!repo || repo.status === "loading") return { state: "unknown", note: "Проверяем состояние доступа" };
   if (repo.status === "failed") return skipped?.has("access") ? SKIPPED_PUBLISHING_REPO : { state: "unknown", note: "Состояние доступа получить не удалось" };
   const s = repo.data.status;
   if (s === "active") return { state: "done", note: "Блог подключен: статьи приходят в файлы сайта на GitHub и выходят после вашего согласия" };
   if (s === "needs_action") return { state: "attention", note: "Подключение блога перестало работать: откройте «Подключение блога» и нажмите «Проверить подключение». Пока оно не работает, статьи на сайт не выйдут" };
   // Доступ выдан, дальше ждем нас (команда Echo AI подтверждает формат): шаг клиента сделан, но статьи пока не выходят, и это сказано в заметке
-  if (s === "no_format") return { state: "done", note: "Доступ сохранен; формат статьи подтверждает команда Echo AI, до этого статьи не выходят" };
+  if (s === "no_format") return { state: "done", waitingUs: true, note: "Доступ сохранен; формат статьи подтверждает команда Echo AI, до этого статьи не выходят" };
   if (skipped?.has("access")) return SKIPPED_PUBLISHING_REPO;
   return { state: "todo", note: "Блог не подключен: пока его не подключите, статьи на сайт сами не выйдут" };
 }

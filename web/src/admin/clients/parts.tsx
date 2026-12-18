@@ -4,10 +4,10 @@ import { stateText } from "../payments";
 import type { PaymentsView } from "./useClientPayments";
 import { publishLabel, SOURCE, STAGE, STATE } from "./view";
 
-/** Этап подключения плашкой. Цвет по смыслу: готов зеленый, остальное нейтральное; клиент с проблемой помечается отдельно. */
+/** Этап подключения аналитики плашкой. Цвет по смыслу: подключена зеленый, остальное нейтральное; клиент с проблемой помечается отдельно. */
 export function StageBadge({ stage }: { stage: ClientStage }) {
   return (
-    <Badge tone={stage === "ready" ? "ok" : stage === "analytics_connected" ? "accent" : undefined} plain={stage === "registered" || stage === "site_added"}>
+    <Badge tone={stage === "analytics_connected" ? "ok" : undefined} plain={stage === "registered" || stage === "site_added"}>
       {STAGE[stage].label}
     </Badge>
   );

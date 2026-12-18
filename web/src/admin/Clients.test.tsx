@@ -28,7 +28,7 @@ const item = (id: string, over = {}) => ({
   problem: false,
   ...over,
 });
-const counts = { registered: 0, site_added: 0, connecting: 0, analytics_connected: 0, ready: 0, problem: 0, no_email: 0 };
+const counts = { registered: 0, site_added: 0, connecting: 0, analytics_connected: 0, problem: 0, no_email: 0 };
 const list = (items: unknown[], over = {}) => ({ total: items.length, with_site: items.length, yandex_connected: 0, matched: items.length, counts, can_rename_slug: false, items, ...over });
 const card = (row: ReturnType<typeof item>, over = {}) => ({
   id: row.id,
@@ -43,6 +43,7 @@ const card = (row: ReturnType<typeof item>, over = {}) => ({
   publish: null,
   problems: [],
   next_action: { code: "connect_yandex", who: "client" },
+  next_publish: { code: "publish_action_required", who: "client", reason: null },
   row,
   can_rename_slug: false,
   ...over,
@@ -71,13 +72,13 @@ const openCard = (row: ReturnType<typeof item>, extra: Record<string, unknown> =
 
 describe("Клиенты: список", () => {
   it("основное сразу: компания, домен, почта, способ входа, этап, источники, публикация", async () => {
-    const row = item("1", { name: "Вентпром", site_url: "https://www.vent.ru/", stage: "ready", sources: { metrika: "ok", webmaster: "stale", gsc: "problem", ga4: "off" }, publish: "connected", plan: { title: "Старт" }, last_activity_at: new Date().toISOString() });
+    const row = item("1", { name: "Вентпром", site_url: "https://www.vent.ru/", stage: "analytics_connected", sources: { metrika: "ok", webmaster: "stale", gsc: "problem", ga4: "off" }, publish: "connected", plan: { title: "Старт" }, last_activity_at: new Date().toISOString() });
     mount({ listClients: vi.fn().mockResolvedValue(list([row])) });
     expect(await screen.findByRole("link", { name: "Вентпром" })).toBeTruthy();
     expect(screen.getByText("vent.ru")).toBeTruthy(); // без схемы и www
     expect(screen.getByText("owner@example.test")).toBeTruthy();
     expect(screen.getByText("Вход: Почта и одноразовый код")).toBeTruthy();
-    expect(screen.getAllByText("Готов к работе").length).toBeGreaterThan(0);
+    expect(screen.getAllByText("Аналитика подключена").length).toBeGreaterThan(0);
     expect(screen.getByRole("img", { name: "Яндекс Метрика: Данные идут" })).toBeTruthy();
     expect(screen.getByRole("img", { name: "Яндекс Вебмастер: Данные давние" })).toBeTruthy();
     expect(screen.getByRole("img", { name: "Google Search Console: Нужно действие" })).toBeTruthy();
@@ -95,7 +96,7 @@ describe("Клиенты: список", () => {
     expect(screen.getByText("сайт не указан")).toBeTruthy();
     expect(screen.getByText("Не входил")).toBeTruthy();
     expect(screen.getByText("Тариф не назначен")).toBeTruthy();
-    expect(screen.getByText("Не проверялась")).toBeTruthy();
+    expect(screen.getByText("Нет данных")).toBeTruthy(); // публикация без сайта: нет данных, а не «не подключена»
     expect(screen.getByText("Оплата: нужен раздел «ДДС и финансы»")).toBeTruthy();
   });
 
@@ -122,7 +123,7 @@ describe("Клиенты: список", () => {
   });
 
   it("фильтры по этапу, вниманию и почте, счетчики; сортировка", async () => {
-    const listClients = vi.fn().mockResolvedValue(list([item("1")], { counts: { ...counts, site_added: 3, ready: 1, problem: 2, no_email: 4 } }));
+    const listClients = vi.fn().mockResolvedValue(list([item("1")], { counts: { ...counts, site_added: 3, analytics_connected: 1, problem: 2, no_email: 4 } }));
     mount({ listClients });
     expect(await screen.findByRole("button", { name: "Добавил сайт · 3" })).toBeTruthy();
     expect(screen.getByRole("button", { name: "Все · 4" })).toBeTruthy();
@@ -223,6 +224,7 @@ describe("Клиенты: карточка", () => {
     const row = item("7", { name: "Ромашка", stage: "connecting", sources: { metrika: "problem", webmaster: "todo", gsc: "off", ga4: "off" }, last_activity_at: "2026-12-10T10:00:00Z" });
     openCard(row, {}, {
       next_action: { code: "fix_metrika", who: "client", reason: "refresh_rejected" },
+      next_publish: { code: "publish_action_required", who: "client", reason: "place_unknown" },
       problems: [{ where: "metrika", reason: "refresh_rejected" }],
       plan: { title: "Старт", articles_per_month: 8, term_months: 3, started_on: "2026-12-01" },
       owner: { ...owner, yandex_login: "romashka", disabled: false, last_login_at: null, last_activity_at: "2026-12-10T10:00:00Z" },
@@ -236,7 +238,12 @@ describe("Клиенты: карточка", () => {
     });
     expect(await screen.findByRole("heading", { name: "Ромашка" })).toBeTruthy();
     expect(screen.getByText("Подключение Метрики требует действия клиента")).toBeTruthy();
-    expect(screen.getByText("Ждем клиента")).toBeTruthy();
+    // решение DECNUM: аналитика и публикация своими строками, неподключенный блог не заслоняет Метрику
+    const an = document.querySelector('[data-next="analytics"]') as HTMLElement;
+    expect(within(an).getByText("Подключение Метрики требует действия клиента")).toBeTruthy();
+    expect(within(an).getByText("Ждем клиента")).toBeTruthy();
+    const pub = document.querySelector('[data-next="publish"]') as HTMLElement;
+    expect(within(pub).getByText("Публикация статей не подключена")).toBeTruthy();
     expect(screen.getByRole("list", { name: "Где проблема" }).textContent).toContain("Доступ к Яндексу истек, нужно подключить заново");
     expect(screen.getByText("owner@example.test")).toBeTruthy();
     expect(screen.getByText("romashka")).toBeTruthy();

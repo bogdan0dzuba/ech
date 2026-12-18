@@ -4,7 +4,7 @@ import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import { useApi } from "../api/context";
 import { useMe } from "../auth/session";
 import { briefFilled } from "../brief-fields";
-import { computeSteps, EMAIL_USER_YANDEX_HINT, needsYandexHint, type BlogLoad, type SetupStep } from "../setup";
+import { computeSteps, EMAIL_USER_YANDEX_HINT, needsYandexHint, readiness, type BlogLoad, type Readiness, type SetupStep } from "../setup";
 import { badgeOf as connBadge, connectionsSummary, publishKind, serviceViews, useSkipped } from "../connections";
 import { type ArticlesLoad, headline, needFromYou, STEP_LINKS } from "../overview";
 import { useLoadable } from "./Connections";
@@ -35,6 +35,47 @@ const STATE_LABEL: Record<SetupStep["state"], { label: string; tone?: "ok" | "wa
   // Сервер этот сервис пока не предлагает: не «не сделано» и не «нет данных».
   not_offered: { label: "Пока недоступно" },
 };
+
+/** Две готовности на Главной (решение DECNUM): аналитика и статьи отдельно, одна не ждет другую. */
+const READY_LABEL: Record<Readiness["state"], { label: string; tone?: "ok" | "warn" | "accent" }> = {
+  ready: { label: "Готова", tone: "ok" },
+  partial: { label: "Частично", tone: "accent" },
+  todo: { label: "Не готова" },
+  attention: { label: "Нужно действие", tone: "warn" },
+  unknown: { label: "Нет данных" },
+  skipped: { label: "Пропущено" },
+  waiting_us: { label: "Настраиваем мы", tone: "accent" },
+};
+
+/** К чему относится шаг в «Нужно от вас»; шаги по желанию так и называются. */
+function needBadge(track: string | undefined, required: boolean | undefined): string {
+  if (track === "analytics") return "Для аналитики";
+  if (track === "articles") return "Для статей";
+  return required ? "Обязательно" : "По желанию";
+}
+
+function ReadinessRows({ steps, pending }: { steps: SetupStep[]; pending: boolean }) {
+  const r = readiness(steps);
+  const rows: { id: string; title: string; v: Readiness }[] = [
+    { id: "analytics", title: "Аналитика", v: r.analytics },
+    // пока идет ответ о блоге или брифе, «нет данных» не мелькает
+    { id: "articles", title: "Публикация статей", v: pending && r.articles.state === "unknown" ? { state: "unknown", text: "Проверяем…" } : r.articles },
+  ];
+  return (
+    <ul className="list hm-ready" style={{ listStyle: "none", margin: 0, padding: 0 }} aria-label="Готовность">
+      {rows.map(({ id, title, v }) => (
+        <li key={id} className="row-between" data-ready={id} data-state={v.state}>
+          <span className="small">
+            <b>{title}:</b> <span className="muted">{v.text}</span>
+          </span>
+          <Badge tone={READY_LABEL[v.state].tone} plain={!READY_LABEL[v.state].tone}>
+            {READY_LABEL[v.state].label}
+          </Badge>
+        </li>
+      ))}
+    </ul>
+  );
+}
 
 export default function Home() {
   const me = useMe();
@@ -153,6 +194,7 @@ export default function Home() {
           </span>
         </div>
         {summaryLine}
+        {me.site && <ReadinessRows steps={steps} pending={pending} />}
         <ol className="list" style={{ listStyle: "none", margin: 0, padding: 0 }}>
           {/* только то, что осталось сделать: готовые шаги не повторяют экран «Подключения» (решение 134), обязательные первыми;
               шаг, ответ о котором еще идет, не мелькает «Нет данных» */}
@@ -225,7 +267,7 @@ export default function Home() {
                     {need.kind === "step" && (
                       <>
                         {" "}
-                        <Badge plain>{need.required ? "Обязательно" : "По желанию"}</Badge>
+                        <Badge plain>{needBadge(need.track, need.required)}</Badge>
                       </>
                     )}
                   </div>
@@ -300,11 +342,14 @@ export default function Home() {
         </div>
         {mode !== "card" && (
           // Обязательные шаги пройдены (или ответы еще идут): вместо большой карточки одна строка внизу; шаги по желанию ее не держат.
-          <div className="row-between home-conn" data-launch={mode} data-pending={String(pending)}>
-            {mode === "loading" ? <Skeleton h={14} w="40%" /> : summaryLine}
-            <Link className="small" to="/connect">
-              Все подключения
-            </Link>
+          <div className="stack home-conn-wrap">
+            {mode === "line" && me.site && <ReadinessRows steps={steps} pending={pending} />}
+            <div className="row-between home-conn" data-launch={mode} data-pending={String(pending)}>
+              {mode === "loading" ? <Skeleton h={14} w="40%" /> : summaryLine}
+              <Link className="small" to="/connect">
+                Все подключения
+              </Link>
+            </div>
           </div>
         )}
       </div>

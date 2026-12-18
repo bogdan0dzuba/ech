@@ -881,7 +881,7 @@ export function normalizeAdminBaseline(raw: unknown): AdminBaseline {
   };
 }
 
-const CLIENT_STAGES: ClientStage[] = ["registered", "site_added", "connecting", "analytics_connected", "ready"];
+const CLIENT_STAGES: ClientStage[] = ["registered", "site_added", "connecting", "analytics_connected"];
 const CLIENT_SOURCE_KEYS: ClientSourceKey[] = ["metrika", "webmaster", "gsc", "ga4"];
 const CLIENT_SOURCE_STATES: ClientSourceState[] = ["ok", "stale", "waiting", "todo", "problem", "off"];
 const LOGIN_METHODS: ClientLoginMethod[] = ["yandex", "email", "password"];
@@ -962,6 +962,8 @@ export function normalizeClientCard(raw: unknown): AdminClientCard {
   const site = r.site && typeof r.site === "object" ? asObj(r.site) : null;
   const pub = r.publish && typeof r.publish === "object" ? asObj(r.publish) : null;
   const next = asObj(r.next_action);
+  const nextPub = asObj(r.next_publish);
+  const who = (v: unknown) => (v === "client" || v === "team" ? v : "none");
   return {
     id: reqId(r.id),
     name: str(r.name),
@@ -985,7 +987,9 @@ export function normalizeClientCard(raw: unknown): AdminClientCard {
       })),
     publish: pub ? { state: strOrNull(pub.state), kind: strOrNull(pub.kind), reason: strOrNull(pub.reason), fix: strOrNull(pub.fix), handoff: strOrNull(pub.handoff), blog_place: strOrNull(pub.blog_place) } : null,
     problems: (Array.isArray(r.problems) ? r.problems : []).map((p) => ({ where: str(asObj(p).where), reason: strOrNull(asObj(p).reason) })),
-    next_action: { code: str(next.code, "none"), who: next.who === "client" || next.who === "team" ? next.who : "none", reason: strOrNull(next.reason) },
+    next_action: { code: str(next.code, "none"), who: who(next.who), reason: strOrNull(next.reason) },
+    // старый ответ без next_publish: «нет данных», а не «все в порядке»
+    next_publish: { code: str(nextPub.code, "publish_unknown"), who: r.next_publish ? who(nextPub.who) : "team", reason: strOrNull(nextPub.reason) },
     row: normalizeAdminClient(r.row),
     can_rename_slug: r.can_rename_slug === true,
   };

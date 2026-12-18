@@ -500,7 +500,37 @@ class RepoAccess(Base):
     auto_merge_version: Mapped[str | None] = mapped_column(String(32), nullable=True)
 
 
-TG_REASONS = ("token_invalid", "channel_not_found", "not_channel", "bot_not_admin", "no_post_right", "network",
+class RepoBlobApproval(Base):
+    """Решение человека по файлу репозитория статей, который выкладываем сами (блог echo-ai.tech из `echo-ai-blog`,
+    решение 895, docs/SITE-REPO-ISOLATION.md, раздел 3, часть 5; миграция 0095). Выкладка берет файл вершины, только
+    если его blob SHA совпал с нашей публикацией или одобрен человеком; удаление, только если наша статья снята или
+    удаление одобрено. Остальное держится, а сюда пишется строка `pending` (очередь «Ждет решения»).
+
+    blob_sha: 40 знаков, пусто = удаление файла path. state: pending (ждет), approved (выходит), rejected (держится,
+    пока файл в репозитории не вернут). Строка на репозиторий, путь и версию файла: новая правка того же пути это новая
+    строка. Номер репозитория, а не имя: переименование не переносит решения на чужой репозиторий."""
+
+    __tablename__ = "repo_blob_approval"
+    __table_args__ = (
+        UniqueConstraint("repository_id", "path", "blob_sha", name="uq_repo_blob_approval"),
+        CheckConstraint("state IN ('pending', 'approved', 'rejected')", name="ck_repo_blob_approval_state"),
+        CheckConstraint("length(blob_sha) IN (0, 40)", name="ck_repo_blob_approval_blob"),
+        CheckConstraint("(state = 'pending') = (decided_at IS NULL)", name="ck_repo_blob_approval_decided"),
+        Index("ix_repo_blob_approval_client", "client_id", "state"),
+    )
+    id: Mapped[uuid.UUID] = _id()
+    client_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("client.id", ondelete="CASCADE"))
+    repository_id: Mapped[int] = mapped_column(BigInteger)
+    path: Mapped[str] = mapped_column(String(200))
+    blob_sha: Mapped[str] = mapped_column(String(40), default="", server_default="")
+    state: Mapped[str] = mapped_column(String(16), default="pending", server_default="pending")
+    first_seen_at: Mapped[datetime] = _ts(default=now)
+    last_seen_at: Mapped[datetime] = _ts(default=now)
+    decided_at: Mapped[datetime | None] = _ts(nullable=True)
+    decided_by: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("app_user.id", ondelete="SET NULL"), nullable=True)
+
+
+TG_REASONS =("token_invalid", "channel_not_found", "not_channel", "bot_not_admin", "no_post_right", "network",
               "unexpected", "client", "bot_removed", "channel_released")
 
 

@@ -277,6 +277,7 @@ MERGE_RULES = {
     "site_baseline_item": BLOCK,
     "wp_credential": BLOCK,  # зашифрованные доступы WordPress (решение 76)
     "repo_access": BLOCK,  # зашифрованный токен репозитория сайта и формат статьи (решение 131)
+    "repo_blob_approval": BLOCK,  # решения по файлам репозитория статей (решение 895, часть 5а): как repo_access
     "tg_channel": BLOCK,  # зашифрованный токен бота клиента и его канал Telegram (Issue #109)
     # безопасная правка сайта (решение 109): разрешение, правки и журнал; каскад стер бы доказательство
     "site_edit_setting": BLOCK,

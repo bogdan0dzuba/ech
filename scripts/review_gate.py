@@ -31,6 +31,7 @@ from dataclasses import dataclass, field
 
 CHECK_NAME = "Приемка"  # контекст статуса коммита; это имя обязательно в ruleset main (источник ACTIONS_APP_ID)
 BEGIN = "пересчет: расчет начат"  # описание статуса pending в начале расчета (Reporter)
+RACE = "гонка расчетов: итог устарел, нужен пересчет (запуск «Ворота приемки» с номером PR)"  # Reporter.finish
 STATUS_DESCRIPTION_MAX = 140  # предел описания статуса коммита в API GitHub
 ACTIONS_APP_ID = 15368  # приложение GitHub Actions: так записан источник обязательных проверок в ruleset main
 # Кто может писать вердикты. До отдельной учетной записи агентов (docs/DEPLOY-SECURITY.md, раздел Б) это владелец
@@ -523,18 +524,37 @@ class Reporter:
     def begin(self, sha: str) -> int:
         return self._post(sha, "pending", BEGIN)
 
+    def _statuses_after(self, sha: str, my_id: int) -> list[dict]:
+        """Статусы «Приемка» этого SHA с id больше my_id. API отдает статусы от новых к старым: чтение идет по страницам
+        и останавливается на первой странице, где встретился id не больше my_id."""
+        out = []
+        for page in range(1, MAX_PAGES + 1):
+            chunk = self.api.get("/repos/%s/commits/%s/statuses" % (self.api.repo, sha), {"per_page": 100, "page": page}) or []
+            for st in chunk:
+                if st.get("context") == CHECK_NAME and int(st.get("id", 0)) > my_id:
+                    out.append(st)
+            if len(chunk) < 100 or any(int(st.get("id", 0)) <= my_id for st in chunk):
+                return out
+        raise ApiError("статусы %s: больше %d страниц" % (sha[:7], MAX_PAGES))
+
     def newer_begin(self, sha: str, my_id: int) -> bool:
-        """Есть ли BEGIN «Приемка» новее my_id (другой расчет начат позже). Статусы API отдает от новых к старым."""
-        for st in self.api.pages("/repos/%s/commits/%s/statuses" % (self.api.repo, sha)):
-            if st.get("context") == CHECK_NAME and st.get("description") == BEGIN and int(st.get("id", 0)) > my_id:
-                return True
-        return False
+        """Есть ли BEGIN «Приемка» новее my_id (другой расчет начат позже)."""
+        return any(st.get("description") == BEGIN for st in self._statuses_after(sha, my_id))
 
     def finish(self, sha: str, my_id: int, res: Result) -> bool:
-        """Итог расчета my_id. False: не записан, потому что начат более новый расчет."""
+        """Итог расчета my_id. False: не записан, потому что начат более новый расчет.
+
+        Между проверкой newer_begin и записью итога нет атомарности (запись к тому же повторяется при 5xx): более новый
+        расчет может успеть записать свой итог раньше, и тогда последним окажется устаревший итог этого расчета. После
+        записи это проверяется: если более новый расчет начат и уже записал итог до нашего, ставится pending «гонка
+        расчетов», а не устаревший итог (слияние ждет пересчета; приемка «сломай» PR 853, Ж1)."""
         if self.newer_begin(sha, my_id):
             return False
-        self._post(sha, res.state, res.title)
+        mine = self._post(sha, res.state, res.title)
+        later = self._statuses_after(sha, my_id)
+        begins = [int(st["id"]) for st in later if st.get("description") == BEGIN and int(st["id"]) < mine]
+        if begins and any(min(begins) < int(st["id"]) < mine and st.get("description") != BEGIN for st in later):
+            self._post(sha, "pending", RACE)
         return True
 
     def retire_legacy_check_runs(self, sha: str) -> list[str]:
@@ -554,11 +574,15 @@ class Reporter:
             if run.get("status") == "completed" and run.get("conclusion") in ("success", "neutral", "skipped"):
                 continue
             try:
-                self.api.patch("/repos/%s/check-runs/%d" % (self.api.repo, int(run["id"])), {
+                done = self.api.patch("/repos/%s/check-runs/%d" % (self.api.repo, int(run["id"])), {
                     "status": "completed", "conclusion": "neutral", "output": {
                         "title": "заменена статусом «Приемка»",
-                        "summary": "Итог ворот приемки теперь статус коммита «Приемка» (решение 853)."}})
-                notes.append("прежняя проверка %s закрыта как neutral" % run["id"])
+                        "summary": "Итог ворот приемки теперь статус коммита «Приемка» (решение 853)."}}) or {}
+                if done.get("conclusion") == "neutral":
+                    notes.append("прежняя проверка %s закрыта как neutral" % run["id"])
+                else:  # GitHub может молча не изменить завершенную проверку: тогда она держит PR, пишем это явно
+                    notes.append("прежняя проверка %s не изменилась (conclusion %s): она держит PR, нужен аварийный выход"
+                                 " или новый коммит" % (run["id"], done.get("conclusion")))
             except ApiError as e:
                 notes.append("прежняя проверка %s не закрыта: %s" % (run["id"], e))
         return notes

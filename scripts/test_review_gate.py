@@ -133,7 +133,8 @@ class FakeApi:
 
     def patch(self, path, body):
         self.calls.append(("PATCH", path, body))
-        return {}
+        r = self.responses.get("PATCH " + path)
+        return r if r is not None else {"conclusion": body.get("conclusion")}
 
 
 class ParseTest(unittest.TestCase):
@@ -826,7 +827,7 @@ class RunTest(unittest.TestCase):
     def test_long_title_is_cut_to_status_limit(self):
         rep = g.Reporter(FakeApi(), "u")
         rep.finish(HEAD, 1, g.Result("pending", "x" * 500))
-        self.assertEqual(len(rep.api.calls[-1][2]["description"]), 140)
+        self.assertEqual(len(self.statuses(rep.api)[-1][2]["description"]), 140)
 
     def test_head_changed_during_calculation_writes_nothing_final(self):
         api = self.setup_api([verdict_comment(1, "документы"), verdict_comment(2, "сломай", session=S2)], later_head="c" * 40)
@@ -865,6 +866,69 @@ class RunTest(unittest.TestCase):
         self.assertTrue(rep.finish(HEAD, y, gate_y.evaluate()))
         self.assertFalse(rep.finish(HEAD, x, gate_x.evaluate()))
         self.assertEqual([c[2]["state"] for c in self.statuses(api)], ["pending", "pending", "failure"])
+
+    def status_api(self, api):
+        """Статусы FakeApi из сделанных POST, от новых к старым, как отдает GitHub."""
+        key = "/repos/o/r/commits/%s/statuses" % HEAD
+        api.responses[key] = lambda: [{"id": c[3], "context": c[2]["context"], "description": c[2]["description"],
+                                       "state": c[2]["state"]} for c in reversed(self.statuses(api))]
+        return api
+
+    def test_late_write_after_newer_final_becomes_race_pending(self):
+        """Ж1 «сломай» PR 853: X прошел newer_begin, его запись задержалась; Y начат позже и записал failure; запись X
+        приходит последней. После записи X видит более новое начало с итогом до своего и ставит pending «гонка»."""
+        api = self.status_api(FakeApi())
+        rep = g.Reporter(api, "u")
+        x = rep.begin(HEAD)
+        real_post = api.post
+        def post_with_newer_round(path, body):  # прямо перед записью итога X проходит весь расчет Y
+            api.post = real_post
+            y = rep.begin(HEAD)
+            rep.finish(HEAD, y, g.Result("failure", "есть CHANGES REQUESTED"))
+            return real_post(path, body)
+        api.post = post_with_newer_round
+        self.assertTrue(rep.finish(HEAD, x, g.Result("success", "приемка набрана")))
+        self.assertEqual([(c[2]["state"], c[2]["description"]) for c in self.statuses(api)], [
+            ("pending", g.BEGIN), ("pending", g.BEGIN), ("failure", "есть CHANGES REQUESTED"),
+            ("success", "приемка набрана"), ("pending", g.RACE)])
+
+    def test_newer_begin_without_final_is_not_a_race(self):
+        """Более новый расчет начат, но итог еще не записал: он запишет после нас, гонки нет."""
+        api = self.status_api(FakeApi())
+        rep = g.Reporter(api, "u")
+        x = rep.begin(HEAD)
+        real_post = api.post
+        def post_with_newer_begin(path, body):
+            api.post = real_post
+            rep.begin(HEAD)
+            return real_post(path, body)
+        api.post = post_with_newer_begin
+        rep.finish(HEAD, x, g.Result("success", "ok"))
+        self.assertNotIn(g.RACE, [c[2]["description"] for c in self.statuses(api)])
+
+    def test_status_pages_stop_at_own_id(self):
+        api = FakeApi()
+        pages = {1: [{"id": 500 - i, "context": "Приемка", "description": "x"} for i in range(100)],
+                 2: [{"id": 300, "context": "Приемка", "description": g.BEGIN}] + [{"id": 10, "context": "Приемка", "description": "y"}]}
+        calls = []
+        def get(path, params=None):
+            calls.append(params["page"])
+            return pages[params["page"]]
+        api.get = get
+        self.assertTrue(g.Reporter(api, "u").newer_begin(HEAD, 200))
+        self.assertEqual(calls, [1, 2])
+        calls.clear()
+        self.assertFalse(g.Reporter(api, "u").newer_begin(HEAD, 450))
+        self.assertEqual(calls, [1])  # на первой странице уже есть id не больше своего
+
+    def test_unchanged_legacy_check_run_is_reported(self):
+        key = "/repos/o/r/commits/%s/check-runs" % HEAD
+        api = self.setup_api([verdict_comment(1, "документы"), verdict_comment(2, "сломай", session=S2)])
+        api.responses[key] = {"check_runs": [
+            {"id": 52, "name": "Приемка", "status": "completed", "conclusion": "failure", "app": {"id": 15368}}]}
+        api.responses["PATCH /repos/o/r/check-runs/52"] = {"conclusion": "failure"}
+        out = self.run_pr(api)
+        self.assertIn("52 не изменилась", out)
 
     def test_foreign_context_or_final_status_does_not_stop_writing(self):
         api = FakeApi({"/repos/o/r/commits/%s/statuses" % HEAD: [

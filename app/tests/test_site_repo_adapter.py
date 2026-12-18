@@ -167,7 +167,17 @@ def test_markdown_body_written_as_in_content_file():
                                       ("Абзац текста.\n{: onclick=\"alert(1)\"\n}", "attr_list"),
                                       ("[текст]{\nonclick=\"alert(1)\"}", "attr_list"),
                                       ("# Заголовок {\n#evil}", "attr_list"),
-                                      ("> цитата\n>\n>         {: onclick=\"x\"}", "attr_list")])
+                                      ("> цитата\n>\n>         {: onclick=\"x\"}", "attr_list"),
+                                      # код у markdown-it, но не у сборщика (дельта приемки 933): сведения ограждения,
+                                      # незакрытое ограждение, строка с отступом под сноской
+                                      ("~~~ {.c onclick=\"alert(1)\"}\nкод\n~~~", "attr_list"),
+                                      ("```python {onclick=\"alert(1)\"}\nx = 1\n```", "attr_list"),
+                                      ("``` {: onclick=\"alert(1)\"}\nкод\n```", "attr_list"),
+                                      ("~~~\nтекст\n{: onclick=\"alert(1)\"}", "attr_list"),
+                                      ("```\nтекст\n{: onclick=\"alert(1)\"}", "attr_list"),
+                                      ("- пункт\n\n  ~~~\n  текст\n  {: onclick=\"alert(1)\"}\n\nабзац", "attr_list"),
+                                      ("Текст[^1].\n\n[^1]: /snoska\n    {: onclick=\"alert(1)\"}", "attr_list"),
+                                      ("Текст\n\n    {: onclick=\"alert(1)\"}", "attr_list")])
 def test_markdown_body_rejected(bad, code):
     with pytest.raises(FormatError) as e:
         fmt(**CUSTOM).render(slug="s", title="t", description="", when=NOW, html="<p>x</p>", markdown=bad)
@@ -176,6 +186,7 @@ def test_markdown_body_rejected(bad, code):
 
 @pytest.mark.parametrize("ok", ["Код `{: .c }` в строке", "```\n{\"a\": 1}\n```", "Скобки {} и { } пустые",
                                 "Пусто {:} и { : }", "```\n{: .c }\n```",
+                                "- пункт\n\n  ```\n  {: .c }\n  ```", "~~~~\n{x}\n~~~~", "```python\nd = {1: 2}\n```",
                                 "Процент 5% и знак < 3"])
 def test_markdown_body_allows_inert_braces(ok):
     # код и пустые скобки инертны у любого сборщика: такие статьи не отклоняются

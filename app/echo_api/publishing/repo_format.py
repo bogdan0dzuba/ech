@@ -267,18 +267,18 @@ _TEMPLATE_TAGS = ("{{", "{%", "{#", "<%", "${")
 # текстом. Ищется как у сборщиков, а не строже: `{`, кроме пустой группы, и дальше `}` где угодно в том же абзаце, через
 # переводы строк и вложенные скобки (kramdown и pandoc переносят группу на другую строку, значения могут содержать `{}`).
 _ATTR_RE = re.compile(r"\{(?!\s*:?\s*\})[^\x01]*?\}")
-# Блок кода по отступу внутри списка или цитаты: markdown-it и Python-Markdown считают отступ по-разному (приемка 933, Б2),
-# у одного это код, у другого абзац с атрибутом. Такие блоки проверяются тем же правилом.
-_NESTING = ("bullet_list_open", "ordered_list_open", "blockquote_open")
-_NESTING_CLOSE = ("bullet_list_close", "ordered_list_close", "blockquote_close")
+# Код, который markdown-it видит кодом, а сборщик нет (приемки 933): блок кода по отступу (Python-Markdown считает отступ в
+# списке иначе, kramdown читает строку с отступом под сноской как ее продолжение) и незакрытое ограждение (Python-Markdown и
+# kramdown видят абзац) проверяются как текст; строка сведений ограждения с `{` отклоняется (fenced_code и pandoc читают
+# из нее атрибуты: ```` ``` {: onclick=...} ````).
 
 
 def _attr_list(text: str) -> bool:
     """Группа `{...}` в тексте статьи вне кода (Issue 925). Проверяется текст всех абзацев, заголовков и ячеек после
     разбора markdown одной строкой по порядку, с переводами строк (разметка, перенос и граница блока не разрывают
     группу: `{ *a* }`, `{:` на одной строке и `}` на другой, `# Заголовок {` и `#evil}` отклоняются), код в строке и
-    ограждения заменены разделителем: в коде такая группа инертна. Блоки кода по отступу внутри списка или цитаты
-    проверяются как текст. Сущности и `\\{` разбор уже снял, поэтому обходов через них нет."""
+    закрытые ограждения заменены разделителем: в коде такая группа инертна. Блоки кода по отступу и незакрытые ограждения
+    проверяются как текст, строка сведений ограждения с `{` отклоняется. Сущности и `\\{` разбор уже снял, поэтому обходов через них нет."""
     def inline_text(children) -> str:
         out = []
         for ch in children or ():
@@ -297,19 +297,27 @@ def _attr_list(text: str) -> bool:
         return True
     # весь текст статьи по порядку одной строкой: группа может начаться в заголовке и кончиться в следующем блоке (pandoc
     # `# Заголовок {` + `#evil}`); код между блоками разделяет, как код в строке
-    parts, depth = [], 0
+    lines = text.split("\n")
+    parts = []
     for tok in tokens:
-        if tok.type in _NESTING:
-            depth += 1
-        elif tok.type in _NESTING_CLOSE:
-            depth -= 1
-        elif tok.type == "inline":
+        if tok.type == "inline":
             parts.append(inline_text(tok.children))
-        elif tok.type == "code_block" and depth > 0:
+        elif tok.type == "code_block":
             parts.append(tok.content)
-        elif tok.type in ("code_block", "fence"):
-            parts.append("\x01")
+        elif tok.type == "fence":
+            if "{" in (tok.info or ""):
+                return True
+            parts.append("\x01" if _fence_closed(tok, lines) else tok.content)
     return bool(_ATTR_RE.search("\n".join(parts)))
+
+
+def _fence_closed(tok, lines: list[str]) -> bool:
+    """Ограждение закрыто своей строкой: последняя строка блока (tok.map) не первая и начинается с тех же знаков."""
+    start, end = tok.map or (0, 0)
+    if end - 1 <= start or end > len(lines):
+        return False
+    last = lines[end - 1].lstrip(" \t>")
+    return last.startswith(tok.markup) and not last.strip(tok.markup[0]).strip()
 
 
 def _template_syntax(text: str, *, markdown: bool = False) -> bool:

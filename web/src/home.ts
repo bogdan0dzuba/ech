@@ -137,6 +137,8 @@ export interface AiSystemLine {
 export type AiSummary =
   | { kind: "none" }
   | { kind: "no_conclusion"; date: string }
+  /** замеры есть, но только без поиска: сводка Главной считается по ответам с поиском */
+  | { kind: "no_search"; date: string }
   | { kind: "ok"; rows: AiSystemLine[] };
 
 /**
@@ -148,7 +150,11 @@ export type AiSummary =
 export function aiSummary(r: AiResults): AiSummary {
   if (r.panel_version === null) return { kind: "none" };
   const last = r.systems.filter((s) => s.kind === "search").map((s) => ({ s, run: s.history[0] })).filter((x) => x.run);
-  if (last.length === 0) return { kind: "none" };
+  if (last.length === 0) {
+    // замеры есть, но не с поиском: «замеры не запущены» было бы неверно
+    const any = r.systems.map((s) => s.history[0]?.measured_on).filter((d): d is string => Boolean(d)).sort().at(-1);
+    return any ? { kind: "no_search", date: any } : { kind: "none" };
+  }
   const rows: AiSystemLine[] = [];
   for (const { s, run } of last) {
     if (!run.conclusion) continue;

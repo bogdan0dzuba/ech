@@ -9,9 +9,10 @@ import { Badge, Banner, ErrorState, fmtDate, LoadingBlock, PageHead, useAsync } 
 import { AdminOnlyNotice, SectionClosedNotice } from "../AdminOnly";
 import { aiKeyErrorText, isAdminOnly, isSectionClosed } from "../aiKeys";
 import ClientActions from "./ClientActions";
+import { ContactsEditor, Duplicates } from "./ClientOwner";
 import { PlanCell, PublishBadge, StageBadge } from "./parts";
 import { useClientPayments } from "./useClientPayments";
-import { ARTICLE_STATUS, ASK_EMAIL_TEXT, countsText, domainOf, loginText, nextActionText, problemWhere, PROGRESS_WHO, PUB_STATUS, publishFixText, publishLabel, reasonText, SOURCE, STAGE, STATE } from "./view";
+import { activityText, ARTICLE_STATUS, ASK_EMAIL_TEXT, countsText, domainOf, loginText, nextActionText, OWNER_STATE, ownerStateOf, problemWhere, PROGRESS_WHO, PUB_STATUS, publishFixText, publishLabel, reasonText, SOURCE, STAGE, STATE, whenText } from "./view";
 
 import "../../styles/clients.css";
 
@@ -80,8 +81,14 @@ export default function ClientCard({ id }: { id: string }) {
         </div>
       </Section>
 
+      {(c.duplicates?.length ?? 0) > 0 && (
+        <Section title="Возможный дубль">
+          <Duplicates c={c} />
+        </Section>
+      )}
+
       <Section title="Кто клиент и как связаться">
-        <Who c={c} payments={payments} />
+        <Who c={c} payments={payments} onChanged={q.retry} />
       </Section>
 
       <Section title="Что подключено" aside={<UpdatedAt sources={c.sources} />}>
@@ -180,9 +187,10 @@ function NextRow({ id, title, text, who }: { id: string; title: string; text: { 
   );
 }
 
-function Who({ c, payments }: { c: AdminClientCard; payments: ReturnType<typeof useClientPayments> }) {
+function Who({ c, payments, onChanged }: { c: AdminClientCard; payments: ReturnType<typeof useClientPayments>; onChanged: () => void }) {
   const [copied, setCopied] = useState<string | null>(null);
   const o = c.owner;
+  const ownerState = ownerStateOf(c);
   async function copy(what: string, text: string) {
     try {
       await navigator.clipboard.writeText(text);
@@ -193,29 +201,46 @@ function Who({ c, payments }: { c: AdminClientCard; payments: ReturnType<typeof 
   }
   return (
     <div className="stack">
-      {o && !o.email && (
+      {o && (ownerState === "no_email" || ownerState === "pending") && (
         <Banner kind="warn">
-          Почты клиента у нас нет{o.login_methods.includes("yandex") ? ": он вошел через Яндекс ID и не привязал почту" : ""}. Написать ему по почте нельзя.
-          Пусть привяжет почту в «Настройках» кабинета: она подтверждается кодом из письма и после этого появится здесь.
+          {ownerState === "pending"
+            ? "Владелец ввел почту в «Настройках», но еще не ввел код из письма. Адрес появится здесь после подтверждения."
+            : `Почты владельца у нас нет${o.login_methods.includes("yandex") ? ": он вошел через Яндекс ID и не привязал почту" : ""}. Пусть привяжет ее в «Настройках» кабинета: она подтверждается кодом из письма и после этого появится здесь.`}
+          {c.contacts?.email ? " Пока можно написать на контактную почту ниже." : ""}
         </Banner>
       )}
       {!o && <Banner kind="warn">В кабинете этого клиента нет ни одного человека: связаться не с кем.</Banner>}
       <dl className="kv">
         <dt>Компания</dt>
         <dd>{c.name}</dd>
+        <dt>Владелец</dt>
+        <dd>{o ? (o.name ?? <span className="muted">имя не указано</span>) : <span className="muted">владельца нет</span>}</dd>
         <dt>Сайт</dt>
         <dd>{c.site ? <a href={c.site.url} target="_blank" rel="noreferrer noopener">{domainOf(c.site.url) ?? c.site.url}</a> : "не указан"}</dd>
         <dt>Почта владельца</dt>
         <dd>
           {o?.email ? (
             <span className="row">
-              <span className="cl-email">{o.email}</span>
+              <span className="cl-email" title={o.email}>{o.email}</span>
               <button className="btn ghost sm" onClick={() => void copy("email", o.email as string)}>{copied === "email" ? "Скопировано" : "Копировать"}</button>
             </span>
           ) : (
-            <span className="muted">нет данных: не указана</span>
+            <span className="muted">{OWNER_STATE[ownerState].label}</span>
           )}
+          {o?.email && <span className="xs muted"> подтверждена кодом</span>}
         </dd>
+        {o?.yandex_email && o.yandex_email !== o.email && (
+          <>
+            <dt>Почта из Яндекс ID</dt>
+            <dd>
+              <span className="row">
+                <span className="cl-email" title={o.yandex_email}>{o.yandex_email}</span>
+                <button className="btn ghost sm" onClick={() => void copy("ya", o.yandex_email as string)}>{copied === "ya" ? "Скопировано" : "Копировать"}</button>
+              </span>
+              <span className="xs muted">отдал Яндекс ID; кодом не подтверждена, для входа не используется</span>
+            </dd>
+          </>
+        )}
         <dt>Яндекс ID</dt>
         <dd>{o?.yandex_login ?? <span className="muted">не привязан</span>}</dd>
         <dt>Способ входа</dt>
@@ -223,12 +248,15 @@ function Who({ c, payments }: { c: AdminClientCard; payments: ReturnType<typeof 
         <dt>Людей в кабинете</dt>
         <dd>{o ? o.members : <span className="muted">нет данных</span>}{o?.is_staff ? " (владелец из команды Echo AI)" : ""}{o?.disabled ? ", вход отключен" : ""}</dd>
         <dt>Зарегистрирован</dt>
-        <dd>{fmtDate(c.created_at)}</dd>
-        <dt>Последняя активность</dt>
-        <dd>{o?.last_activity_at ? fmtDate(o.last_activity_at) : <span className="muted">входов не было</span>}</dd>
+        <dd>{whenText(o?.registered_at ?? c.created_at) ?? fmtDate(c.created_at)}</dd>
+        <dt>Последний вход</dt>
+        <dd>{whenText(o?.last_login_at) ?? <span className="muted">Еще не входил</span>}</dd>
+        <dt>Активность в кабинете</dt>
+        <dd>{activityText(o?.last_activity_at, o?.last_login_at)}</dd>
         <dt>Тариф и оплата</dt>
         <dd><PlanCell c={{ id: c.id, plan: c.plan }} payments={payments} /></dd>
       </dl>
+      <ContactsEditor c={c} onChanged={onChanged} />
       {o && !o.email && (
         <div className="stack cl-tight">
           <p className="small muted">Текст для клиента, если вы связываетесь с ним другим способом:</p>

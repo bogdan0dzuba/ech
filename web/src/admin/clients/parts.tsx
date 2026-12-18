@@ -1,5 +1,5 @@
 import type { AdminClient, ClientSourceKey, ClientSourceState, ClientStage, FinClient } from "../../api/types";
-import { Badge } from "../../ui/kit";
+import { Badge, fmtDate } from "../../ui/kit";
 import { stateText } from "../payments";
 import type { PaymentsView } from "./useClientPayments";
 import { publishLabel, READY_LABEL, SOURCE, STAGE, STATE } from "./view";
@@ -49,6 +49,12 @@ export function PlanCell({ c, payments }: { c: Pick<AdminClient, "id" | "plan">;
   return (
     <span className="stack cl-tight">
       <span>{c.plan ? c.plan.title : <span className="muted">Тариф не назначен</span>}</span>
+      {c.plan?.ends_on && (
+        <span className="xs muted">
+          {c.plan.kind === "trial" ? "Пробный, " : c.plan.kind === "free" ? "Бесплатно, " : ""}до {fmtDate(c.plan.ends_on)}
+          {c.plan.days_left !== undefined && (c.plan.days_left > 0 ? `, осталось ${c.plan.days_left} дн.` : ", срок прошел")}
+        </span>
+      )}
       {payments.status === "off" && <span className="xs muted">Оплата: нужен раздел «ДДС и финансы»</span>}
       {payments.status === "loading" && <span className="xs muted">Оплата загружается</span>}
       {payments.status === "error" && <span className="xs muted">Оплата не загрузилась</span>}

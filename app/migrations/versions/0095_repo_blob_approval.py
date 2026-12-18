@@ -7,12 +7,12 @@ docs/SITE-REPO-ISOLATION.md, раздел 3.
 echo-ai.tech (python -m echo_api.site_blog decide, вызов echo-ctl site-blog-decide), решение принимает человек.
 Причина публикации merged_held (часть 5в) хранится в publication.last_reason (текст без CHECK), миграции не требует.
 
-Номер 0095 выдан координатором (0092 у PR #945, 0093 у PR #949, 0094 у PR #956). Родитель = голова main при слиянии
-(сейчас 0090); голова одна (docs/COORDINATION.md, раздел 6).
+Номер 0095 выдан координатором (0092 у PR #945 и 0093 у PR #949 влиты, 0094 у PR #956). Родитель = голова main при
+слиянии (сейчас 0093; влит #956 раньше: 0094); голова одна (docs/COORDINATION.md, раздел 6).
 Откат: таблица удаляется (решения по файлам теряются; удержанные файлы останутся удержанными до нового решения).
 
 Revision ID: 0095
-Revises: 0090
+Revises: 0093
 Create Date: 2026-12-18
 """
 from typing import Sequence, Union
@@ -21,7 +21,7 @@ import sqlalchemy as sa
 from alembic import op
 
 revision: str = '0095'
-down_revision: Union[str, Sequence[str], None] = '0090'
+down_revision: Union[str, Sequence[str], None] = '0093'
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
 

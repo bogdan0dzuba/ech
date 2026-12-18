@@ -166,6 +166,32 @@ def test_markdown_changed_in_database_after_approval_never_reaches_repo(db):
     assert gh.writes() == [] and not gh.prs
 
 
+def test_markdown_swapped_to_javascript_link_with_same_html_never_reaches_repo(db):
+    """Приемка «сломай» 919, С3: ссылка javascript: в mdrender становится текстом, HTML совпадает с согласованным,
+    но Astro сделал бы из нее живую ссылку. Формат astro + markdown отказывает (unsafe_link) до записи."""
+    gh = FakeGitHub()
+    cid = make_client(db, slug="acme", site=SITE, site_daily_limit=2)
+    db.execute(text("UPDATE site SET engine = 'static' WHERE client_id = :c"), {"c": cid})
+    db.commit()
+    repo_access.connect(db, repo_access.Checker(transport=gh.transport()), cid, None, REPO, TOKEN, consent=True,
+                        limit=False, consent_version=repo_access.CONSENT_VERSION)
+    repo_access.set_format(db, cid, {**FORMAT, "body": "markdown"}, None)
+    md = "Первый абзац статьи про кухни, скидка и размеры, длиннее сорока знаков."
+    r = c.import_article(db, cid, c.ImportedArticle(
+        slug="kak-vybrat", title="Как выбрать кухню: таблица размеров", html=mdrender.render_markdown(md), body_md=md,
+        content_sha256=sha("kak-vybrat-md3"), merge_sha=MERGE), now=T0)
+    db.commit()
+    approve(db, cid, r.article_id)
+    swapped = md.replace("скидка", "[скидка](javascript:alert(document.cookie))")
+    assert mdrender.render_markdown(swapped) == mdrender.render_markdown(md)  # сверка по HTML разницы не видит
+    db.execute(text("UPDATE article SET body_md = :m WHERE id = :a"), {"m": swapped, "a": r.article_id})
+    db.commit()
+    Env(db, gh).run()
+    p = row(db, r.article_id)
+    assert p.status == "failed" and "unsafe_link" in p.last_reason
+    assert gh.writes() == [] and not gh.prs
+
+
 def test_owner_edited_title_is_checked_against_merged_file(db):
     """Issue #589, п. 1: правка заголовка в PR не дает ложного «не вышло»; вышла не согласованная версия."""
     cid, gh = setup_client(db)

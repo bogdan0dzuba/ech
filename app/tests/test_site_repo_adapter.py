@@ -139,7 +139,14 @@ def test_markdown_body_written_as_in_content_file():
                                       ("Текст \\{\\{ site.secret \\}\\}", "template_syntax"),
                                       ("Текст {&#123; site.secret }}", "template_syntax"),
                                       ("Текст &#123;&#123; x }}", "template_syntax"),
-                                      ("Текст &lbrace;% x %}", "template_syntax")])
+                                      ("Текст &lbrace;% x %}", "template_syntax"),
+                                      # адрес, который mdrender делает текстом, а сборщик ссылкой (приемка 919, С3)
+                                      ("Купите [скидка](javascript:alert(document.cookie))", "unsafe_link"),
+                                      ("См. [другую статью](drugaya-statya)", "unsafe_link"),
+                                      ("![схема](data:image/png;base64,AAAA)", "unsafe_link"),
+                                      ("Текст [x][r]\n\n[r]: vbscript:msgbox", "unsafe_link"),
+                                      ("Текст <javascript:alert(1)>", "unsafe_link"),
+                                      ("Текст [x](//evil.example/a)", "unsafe_link")])
 def test_markdown_body_rejected(bad, code):
     with pytest.raises(FormatError) as e:
         fmt(**CUSTOM).render(slug="s", title="t", description="", when=NOW, html="<p>x</p>", markdown=bad)
@@ -161,7 +168,9 @@ def test_markdown_format_rejects_template_syntax_in_header(field):
 
 def test_markdown_without_raw_html_passes():
     """Автоссылка, код и знаки сравнения не сырой HTML."""
-    ok = "Адрес <https://acme.example/a> и `<div>` в коде.\n\n```\n<p>пример</p>\n```\n\n2 < 3 и 5 > 4"
+    ok = ("Адрес <https://acme.example/a> и `<div>` в коде.\n\n```\n<p>пример</p>\n```\n\n2 < 3 и 5 > 4\n\n"
+          "[раздел](/blog/a/), [якорь](#tablica), [почта](mailto:a@acme.example), www.acme.example и "
+          "`[x](javascript:1)` в коде")
     assert fmt(**CUSTOM).render(slug="s", title="t", description="", when=NOW, html="", markdown=ok)
 
 

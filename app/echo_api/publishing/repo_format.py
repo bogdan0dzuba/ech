@@ -217,6 +217,8 @@ def _yaml_read(value: str) -> str:
 
 
 _RAW_HTML_MD = MarkdownIt("commonmark", {"html": True})
+_LINKS_MD = MarkdownIt("commonmark", {"html": False}).enable(["table", "strikethrough"])
+_LINKS_MD.validateLink = lambda url: True  # видеть все адреса, как их увидит сборщик клиента
 
 
 def markdown_body(markdown: str) -> str:
@@ -234,7 +236,25 @@ def markdown_body(markdown: str) -> str:
         raise FormatError("raw_html")
     if _template_syntax(text, markdown=True):
         raise FormatError("template_syntax")
+    if _unsafe_link(text):
+        raise FormatError("unsafe_link")
     return text
+
+
+def _unsafe_link(text: str) -> bool:
+    """Ссылка или картинка (обычная, ссылочная, автоссылка `<...>`) с адресом, который mdrender превращает в текст
+    (не http(s), не от корня, не якорь, не mailto/tel): сборщик клиента сделал бы из нее живую ссылку (Astro делает
+    и `javascript:`), и сверка markdown с согласованным HTML (публикатор) не заметила бы разницы (приемка 919, С3)."""
+    def bad(tokens) -> bool:
+        for t in tokens or ():
+            if t.type == "link_open" and not mdrender.safe_url(t.attrGet("href") or ""):
+                return True
+            if t.type == "image" and not mdrender.safe_url(t.attrGet("src") or ""):
+                return True
+            if bad(t.children):
+                return True
+        return False
+    return bad(_LINKS_MD.parse(text))
 
 
 _TEMPLATE_TAGS = ("{{", "{%", "{#")

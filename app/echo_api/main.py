@@ -45,6 +45,7 @@ from echo_api import (
     own_sites,
     package_routes,
     projects_routes,
+    publish_connection_routes,
     publisher_guard_routes,
     publishing_routes,
     repo_routes,
@@ -152,6 +153,7 @@ app.include_router(api_routes.router)
 app.include_router(projects_routes.router)  # проекты человека: список, создание, переключение (Issue #436)
 app.include_router(deletion_routes.router)  # заявка на удаление данных, клиент (Issue #195)
 app.include_router(wp_routes.router)  # доступ к сайту на WordPress (решение 76)
+app.include_router(publish_connection_routes.router)  # единый статус подключения публикации
 app.include_router(repo_routes.router)  # доступ к репозиторию сайта (решение 131, этап 3)
 app.include_router(github_app_routes.router)  # тот же доступ через GitHub App Echo AI (этап 5, Issue #757)
 app.include_router(tg_routes.router)  # бот и канал Telegram клиента (Issue #109)

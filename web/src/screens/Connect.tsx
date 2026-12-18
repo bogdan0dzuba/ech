@@ -8,18 +8,13 @@ import { checkSiteUrl, webmasterHostName } from "../domain/url";
 import { beginConnect } from "../auth/login";
 import { connectErrorText, errorText, githubConnectErrorText, sourceErrorText } from "../errors";
 import { type CheckOutcome, WebmasterVerify } from "./WebmasterVerify";
-import { RepoAccess } from "./RepoAccess";
-import { WordPressAccess } from "./WordPressAccess";
 import { engineFromProbe, hostOf, metrikaGuide, metrikaVerdict, type MetrikaVerdict, probeIsFor, webmasterGuide, webmasterVerdict, type WebmasterVerdict } from "../wizard";
 import { isOwner } from "../roles";
 import { publishingLine, publishKind, setSkipped, useSkipped, type Extras, type ServiceId } from "../connections";
-import { BlogCard } from "./BlogCard";
-import { BlogPlaceQuestion } from "./BlogPlace";
-import { placeExamples, placeFlow, sectionAiTask } from "../blogPlace";
-import { CopyForAi } from "./CopyForAi";
+import { BlogConnect } from "./BlogConnect";
 import { Connections } from "./Connections";
 import { QuickSite } from "./QuickSite";
-import { accessGuideFor, ENGINE_LABEL, GUIDE, guideUrl } from "../guides";
+import { ENGINE_LABEL, GUIDE, guideUrl } from "../guides";
 import { EMAIL_USER_YANDEX_HINT, needsYandexHint, WEBMASTER_RIGHTS, webmasterReadRefused, yandex } from "../setup";
 import { google, googleConnectErrorText, googleGrants, googleOffers, googleVisible, gscLabel } from "../google";
 import { githubReturnText, googleReturnText, markGithubChoose, returnProvider, RETURN_PARAMS, wizardPath, yandexReturnNotice } from "../connectReturn";
@@ -35,13 +30,13 @@ const ALL_STEPS = [
   { id: "metrika", title: "Метрика" },
   { id: "webmaster", title: "Вебмастер" },
   { id: "google", title: "Google" },
-  { id: "access", title: "Доступ" },
+  { id: "access", title: "Блог" },
   { id: "done", title: "Готово" },
 ] as const;
 type StepId = (typeof ALL_STEPS)[number]["id"];
 /** Шага «Google» нет, пока Google не настроен на сервере и не подключен: ни кнопки, ни «скоро». */
-const stepsFor = (showGoogle: boolean, otherEngine = false) =>
-  ALL_STEPS.filter((s) => s.id !== "google" || showGoogle).map((s) => (s.id === "access" && otherEngine ? { ...s, title: "Статьи" } : s));
+const stepsFor = (showGoogle: boolean) =>
+  ALL_STEPS.filter((s) => s.id !== "google" || showGoogle);
 
 const ENGINES: Engine[] = ["wordpress", "tilda", "bitrix", "static", "other", "unknown"];
 
@@ -323,9 +318,9 @@ function ConnectWizard({ notice }: { notice: { ok: boolean; text: string } | nul
   const nav = useNavigate();
   const [params, setParams] = useSearchParams();
   const showGoogle = googleVisible(me);
-  // Сайт не на WordPress и не из репозитория: шаг «Доступ» это «Как будут выходить статьи», пометка пропуска у него «blog» (Issue #567).
+  // Пометка пропуска шага «Блог»: blog у сайта без доступа в сайт, access у WordPress и репозитория (Issue #567).
   const otherEngine = Boolean(me.site) && publishKind(me.site?.engine, me.site?.blog_place, me.site?.repo_kept) === "blog";
-  const steps = stepsFor(showGoogle, otherEngine);
+  const steps = stepsFor(showGoogle);
   const asked = params.get("step") as StepId | null;
   const step: StepId = asked && steps.some((s) => s.id === asked) ? asked : "site";
   // «Пройти по шагам» (guided=1): помощник ведет дальше. Без него шаг открыт напрямую и после сохранения возвращает на экран «Подключения».
@@ -801,10 +796,9 @@ function ConnectWizard({ notice }: { notice: { ok: boolean; text: string } | nul
           />
         )}
 
-        {step === "access" && !me.site && <NeedSite id="s4" title="Доступ к сайту для публикации" skippable onSkip={() => skip("access", "done")} onBack={leave} />}
+        {step === "access" && !me.site && <NeedSite id="s4" title="Подключение блога" skippable onSkip={() => skip("access", "done")} onBack={leave} />}
         {step === "access" && me.site && (
           <AccessStep
-            engine={me.site.engine}
             guided={guided}
             onNext={() => advance("done", "Готово")}
             onSkip={() => skip(publishKind(me.site?.engine, me.site?.blog_place, me.site?.repo_kept) === "blog" ? "blog" : "access", "done")}
@@ -947,199 +941,23 @@ function WebmasterVerdictBanner({ verdict, listed }: { verdict: WebmasterVerdict
   return null;
 }
 
-/** «для Тильды», «на Битриксе»: падежи для текста шага «Доступ». Другие движки без названия. */
-const FOR_ENGINE: Partial<Record<Engine, { gen: string; prep: string }>> = {
-  wordpress: { gen: "WordPress", prep: "WordPress" },
-  tilda: { gen: "Тильды", prep: "Тильде" },
-  bitrix: { gen: "Битрикса", prep: "Битриксе" },
-};
-
-function AccessStep({ engine, guided, onNext, onSkip, onBack }: { engine: Engine | null; guided: boolean; onNext: () => void; onSkip: () => void; onBack: () => void }) {
-  const guide = engine ? accessGuideFor(engine) : null;
-  if (engine !== "wordpress") return <PublishStep engine={engine} guided={guided} onNext={onNext} onSkip={onSkip} onBack={onBack} />;
+/**
+ * Шаг «Блог» (поручение владельца 18.12.2026, docs/CONNECT-BLOG.md): один экран «Подключение блога» для любого движка.
+ * Адрес, статус, четыре действия и «Проверить подключение»; ответ «где выходят статьи», ключ доступа, блог на поддомене и
+ * ручная публикация свернуты внутри экрана. Внизу только навигация мастера.
+ */
+function AccessStep({ guided, onNext, onSkip, onBack }: { guided: boolean; onNext: () => void; onSkip: () => void; onBack: () => void }) {
   return (
-    <section className="card stack" aria-labelledby="s4">
-      <h2 id="s4" style={{ fontSize: 18 }}>
-        Доступ к сайту для публикации
-      </h2>
-      <p className="muted">
-        Чтобы публиковать утвержденные вами статьи, нам нужен доступ к блогу сайта. Для WordPress вы выдаете отдельный пароль приложения, он хранится у нас в зашифрованном виде.
-      </p>
-      <p className="small">
-        Движок вашего сайта: <b>{ENGINE_LABEL.wordpress}</b>. Если это не так, исправьте на первом шаге.
-      </p>
-      {guide && (
-        <p>
-          <Link className="btn" to={guideUrl(guide)}>
-            Инструкция для WordPress
-          </Link>
-        </p>
-      )}
-      <WordPressAccess />
-      <RepoAccess hideWhenNone />
+    <>
+      <BlogConnect onLater={onSkip} />
       <div className="row">
         <button className="btn primary" onClick={onNext}>
-          {guided ? "Понятно, дальше" : "Понятно"}
-        </button>
-        <button className="btn ghost" onClick={onSkip}>
-          Пропустить, подключу позже
+          {guided ? "Дальше" : "Готово"}
         </button>
         <button className="btn ghost" onClick={onBack}>
           {guided ? "Назад" : "К подключениям"}
         </button>
       </div>
-    </section>
-  );
-}
-
-/**
- * Шаг «Доступ» у сайта не на WordPress («Как будут выходить статьи», Issue #567, решение 768). Сначала вопрос «Где будут
- * выходить статьи?», шаги только по ответу: раздел сайта из репозитория GitHub (запрос на слияние, решение 131), раздел
- * сайта, куда сами мы класть статьи пока не умеем (публикует клиент, решение 94), или блог на поддомене, который ведем мы
- * (записи домена). Поддомен и записи домена не показываются, пока клиент не выбрал поддомен или «блога пока нет».
- */
-function PublishStep({ engine, guided, onNext, onSkip, onBack }: { engine: Engine | null; guided: boolean; onNext: () => void; onSkip: () => void; onBack: () => void }) {
-  const me = useMe();
-  const site = me.site;
-  const flow = placeFlow(engine, site?.blog_place, site?.repo_kept);
-  const name = engine ? FOR_ENGINE[engine] : undefined;
-  const label = engine ? ENGINE_LABEL[engine] : null;
-  // Инструкция про блог на поддомене нужна только тем, кто его выбрал; для «не знаю» отдельной нет, ведем в общую.
-  const guide = flow === "blog" ? ((engine ? accessGuideFor(engine) : null) ?? GUIDE.blogSubdomain) : null;
-  const blogUrl = site?.blog_place === "path" ? site.blog_url : null;
-  return (
-    <>
-      <section className="card stack" aria-labelledby="s4">
-        <h2 id="s4" style={{ fontSize: 18 }}>
-          Как будут выходить статьи
-        </h2>
-        <p className="muted">Мы не заходим в сайт и пароли у вас не просим. Статьи выходят только после вашего согласования.</p>
-        <BlogPlaceQuestion />
-        {engine && engine !== "unknown" && (
-          <p className="small">
-            Движок вашего сайта: <b>{ENGINE_LABEL[engine]}</b>. Если это не так, исправьте на первом шаге.
-          </p>
-        )}
-        {engine === "unknown" && <p className="small">Вы не знаете, на чем сделан сайт: это не мешает. Если узнаете, поправьте движок на первом шаге.</p>}
-        {guide && (
-          <p>
-            <Link className="btn" to={guideUrl(guide)}>
-              {name ? `Инструкция для ${name.gen}` : "Инструкция: блог на поддомене"}
-            </Link>
-          </p>
-        )}
-      </section>
-      {flow === "repo" && (
-        <>
-          <section className="card stack" aria-label="Статьи через репозиторий">
-            <p className="muted" style={{ margin: 0 }}>
-              Ваш сайт собирается из репозитория на GitHub: статья приходит в ваш репозиторий запросом на слияние (pull request){blogUrl ? <> в раздел <b>{blogUrl}</b></> : null}, сливаете его вы, сайт выкладывается вашей сборкой, а мы проверяем, что страница появилась. Для этого нужен токен GitHub на один репозиторий, он хранится у нас в зашифрованном виде.
-            </p>
-          </section>
-          <RepoAccess />
-        </>
-      )}
-      {flow === "manual" && blogUrl && me.site?.tilda_connected && (
-        <section className="card stack" aria-label="Статьи в блоге на Тильде">
-          <p className="muted" style={{ margin: 0 }}>Статьи будут выходить в блоге <b>{blogUrl}</b> на Тильде: их ставим мы со своей учетки, вам ставить статьи самим не нужно.</p>
-        </section>
-      )}
-      {/* «Другое» и «Не знаю» в скобках ничего не говорят о сайте: движок называем, только если он известен (Тильда, Битрикс) */}
-      {flow === "manual" && blogUrl && !me.site?.tilda_connected && <ManualSection blogUrl={blogUrl} engineLabel={engine === "tilda" || engine === "bitrix" ? label : null} />}
-      {/* ответ «раздел сайта» при включенном блоге на поддомене: блог виден и выключаем, публикатор ждет (решение 768) */}
-      {site?.blog_place === "path" && <BlogCard onlyIfEnabled />}
-      {flow === "blog" && (
-        <>
-          {site?.blog_place === "none" && (
-            <section className="card stack" aria-label="Блога нет">
-              <p className="muted" style={{ margin: 0 }}>
-                Блога нет, это не мешает: мы ведем блог для вас на поддомене вашего домена, например <b>{placeExamples(site?.url).subdomain}</b>. От вас одна запись домена, ниже готовое задание. Если позже появится раздел на сайте, поменяйте ответ.
-              </p>
-            </section>
-          )}
-          <BlogCard />
-        </>
-      )}
-      {/* остаток доступа к репозиторию после смены движка или ответа виден и отключаем (решение 736) */}
-      {flow !== "repo" && <RepoAccess hideWhenNone />}
-      <section className="card stack" aria-label="Дальше">
-        <div className="row">
-          <button className="btn primary" onClick={onNext}>
-            {guided ? "Дальше" : "Готово"}
-          </button>
-          <button className="btn ghost" onClick={onSkip}>
-            Пропустить, подключу позже
-          </button>
-          <button className="btn ghost" onClick={onBack}>
-            {guided ? "Назад" : "К подключениям"}
-          </button>
-        </div>
-        <p className="small muted">
-          {flow === "ask"
-            ? "Пока вы не ответили, где выходят статьи, мы ничего не настраиваем. Ответить можно позже, на экране «Подключения»."
-            : flow === "manual"
-              ? me.site?.tilda_connected
-                ? "Статьи готовятся и согласуются в кабинете, в блог на Тильде их ставим мы."
-                : "Статьи готовятся и согласуются в кабинете, на сайт их ставите вы."
-              : flow === "repo"
-                ? "Пока доступ не выдан, статьи на сайт не выйдут. Выдать его можно позже, на экране «Подключения»."
-                : "Пока блог не подключен, статьи в вашем блоге не выйдут. Подключить его можно позже, на экране «Подключения»."}
-        </p>
-      </section>
     </>
-  );
-}
-
-/**
- * Раздел основного сайта, куда сами класть статьи мы пока не умеем (Тильда, Битрикс, другое, «не знаю»): честно говорим,
- * что публикует клиент (решение 94), даем задание для ИИ про размещение в разделе и путь для сайта из GitHub. Записей домена нет.
- */
-function ManualSection({ blogUrl, engineLabel }: { blogUrl: string; engineLabel: string | null }) {
-  const api = useApi();
-  const me = useMe();
-  const { refresh } = useSession();
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const owner = isOwner(me);
-  async function toStatic() {
-    const site = me.site;
-    if (!site) return;
-    setBusy(true);
-    setError(null);
-    try {
-      await api.saveSite({ url: site.url, engine: "static", metrika_counter_id: site.metrika_counter_id, webmaster_host_id: site.webmaster_host_id });
-      await refresh();
-    } catch (e) {
-      setError(errorText(e));
-    } finally {
-      setBusy(false);
-    }
-  }
-  return (
-    <section className="card stack" aria-label="Статьи в разделе сайта">
-      <p className="muted" style={{ margin: 0 }}>
-        Статьи будут выходить в разделе <b>{blogUrl}</b>. Сами класть их в раздел сайта{engineLabel ? ` (${engineLabel})` : ""} мы пока не умеем: статья готовится и согласуется в кабинете, на сайт ее ставите вы или ваш помощник (в карточке статьи, блок «Публикация статьи») и указываете там адрес страницы: мы сверяем, что он на вашем сайте, и отмечаем статью вышедшей. Записи домена не нужны.
-      </p>
-      <CopyForAi text={sectionAiTask(blogUrl, engineLabel)}>
-        Объяснит, как поставить утвержденную статью в раздел {blogUrl} и вернуть адрес в кабинет. Паролей в задании нет.
-      </CopyForAi>
-      {owner && (
-        <div className="stack" style={{ gap: 6 }}>
-          <p className="small" style={{ margin: 0 }}>
-            Если вы или ваш помощник знаете, что сайт собирается из репозитория на GitHub генератором Astro, статьи будут приходить в этот раздел запросом на слияние, ставить их руками не придется. Если не знаете или генератор другой (Hugo, Next.js и прочие), этот вариант пропустите: другие генераторы мы пока не поддерживаем, статьи ставите вы.
-          </p>
-          <p style={{ margin: 0 }}>
-            <button type="button" className="btn sm" onClick={() => void toStatic()} disabled={busy}>
-              {busy ? "Сохраняем…" : "Да, сайт из репозитория GitHub"}
-            </button>
-          </p>
-          {error && (
-            <p className="error-text" role="alert" style={{ margin: 0 }}>
-              {error}
-            </p>
-          )}
-        </div>
-      )}
-    </section>
   );
 }

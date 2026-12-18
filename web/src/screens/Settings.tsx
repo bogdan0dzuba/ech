@@ -11,13 +11,12 @@ import { googleVisible } from "../google";
 import { EMAIL_USER_YANDEX_HINT, needsYandexHint, yandex } from "../setup";
 import { Badge, Banner, fmtDate, PageHead, toast } from "../ui/kit";
 import { CONNECTION_STATUS } from "../ui/status";
-import { BlogPlaceCard } from "./BlogPlace";
+import { BlogConnect } from "./BlogConnect";
 import { DeletionCard } from "./DeletionCard";
 import { GoogleCard } from "./GoogleAccess";
 import { LeadGoalsCard } from "./LeadGoals";
 import { PackageCard } from "./PackageCard";
 import { PublishingCard } from "./PublishingCard";
-import { WordPressAccess } from "./WordPressAccess";
 
 /** Права Яндекса простыми словами (Issue #569). Незнакомый код показываем как есть: не выдумываем, что он значит. */
 const YANDEX_SCOPE: Record<string, string> = {
@@ -197,7 +196,7 @@ export default function Settings() {
         )}
       </section>
       <PublishingCard />
-      {me.site && me.site.engine !== "wordpress" && <BlogPlaceCard />}
+      {me.site && <BlogConnect />}
       <section className="card stack" aria-labelledby="sess-h">
         <div className="panel-title">
           <h2 id="sess-h">Сессии</h2>
@@ -267,7 +266,6 @@ export default function Settings() {
       <LeadGoalsCard />
       <PackageCard />
       <GoogleCard />
-      {me.site?.engine === "wordpress" && <WordPressAccess />}
       {/* разрешение нам править сайт живет в «Настройках» (решение 134, раздел 3); сам экран правок у команды */}
       {me.site?.engine === "wordpress" && (
         <section className="card stack" aria-labelledby="edit-h">

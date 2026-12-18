@@ -76,6 +76,7 @@ def test_owner_probe_returns_short_view_and_stores_it(web, db, gw, prober):
         "status": "ok",
         "reason": None,
         "engine": "wordpress",
+        "generator": None,
         "counters": {"status": "found", "ids": ["114964106", "12345678"]},
         "ga4": {"status": "no_data", "ids": []},  # проба без блока GA4: нет данных, а не «нет»
         "verification": None,

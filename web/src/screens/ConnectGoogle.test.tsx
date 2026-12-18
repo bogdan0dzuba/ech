@@ -27,6 +27,7 @@ function Ready() {
 }
 async function show(me: Me, path: string) {
   const api = {
+    getPublishConnection: vi.fn().mockResolvedValue({ state: "action_required", kind: "blog", reason: "place_unknown", fix: "place_unknown", handoff: null, handoff_at: null, blog_place: null, blog_url: null }),
     me: vi.fn().mockResolvedValue(me),
     getProbe: vi.fn().mockResolvedValue(null),
     discover: vi.fn().mockResolvedValue({ metrika: { status: "none", items: [] }, webmaster: { status: "ok", items: [{ id: "h", url: "https://ventprom.example", verified: true }] } }),
@@ -52,13 +53,13 @@ const steps = () => within(screen.getByRole("list", { name: "Шаги подкл
 describe("мастер подключений: шаг Google", () => {
   it("Google не настроен и не подключен: шага в списке нет, адрес ?step=google открывает другой шаг, текст про пять шагов", async () => {
     await show({ ...base, site: { ...site, metrika_counter_id: null } }, "/connect?step=google&guided=1");
-    expect(steps()).toEqual(["Сайт", "Метрика", "Вебмастер", "Доступ", "Готово"]);
+    expect(steps()).toEqual(["Сайт", "Метрика", "Вебмастер", "Блог", "Готово"]);
     expect(screen.queryByText(/Google/)).toBeNull();
   });
 
   it("Google настроен: шаг между Вебмастером и доступом, по желанию, кнопка подключения", async () => {
     await show({ ...base, google_available: true }, "/connect?step=google&guided=1");
-    expect(steps()).toEqual(["Сайт", "Метрика", "Вебмастер", "Google", "Доступ", "Готово"]);
+    expect(steps()).toEqual(["Сайт", "Метрика", "Вебмастер", "Google", "Блог", "Готово"]);
     expect(screen.getByRole("heading", { name: "Google: Search Console и GA4" })).toBeTruthy();
     expect(screen.getByRole("button", { name: "Подключить Google" })).toBeTruthy();
   });

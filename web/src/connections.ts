@@ -265,7 +265,7 @@ export function serviceViews(me: Me, skipped: ReadonlySet<ServiceId>, extras: Ex
             ? "Статьи выходят в блоге вашего сайта на Тильде: их ставим мы со своей учетки, ставить статьи самим не нужно."
             : "Статьи выходят в разделе вашего сайта: ставите их вы, мы готовим текст; адрес страницы указываете вы, мы сверяем, что он на вашем сайте."
           : place === null
-            ? "Ответьте, где у вас будут выходить статьи: в разделе сайта, на поддомене или блога пока нет. Шаги покажем по ответу."
+            ? "Подключите блог: кабинет сам найдет его на сайте и предложит лучший способ."
             : "Статьи выходят в блоге на поддомене вашего домена, его ведем мы: доступ в сайт и пароли не нужны.",
       ...withSkip("blog", blogState(me, extras.blog), skipped),
       needsSite: !site,
@@ -495,7 +495,7 @@ export function publishingLine(me: Me, extras: Extras, skipped: ReadonlySet<Serv
     };
     return `Статьи: выходят на ваш сайт WordPress, ${tail[wp.state]}`;
   }
-  if (!site.blog_place) return "Статьи: не выбрано, где они выходят; ответьте на шаге «Как будут выходить статьи»";
+  if (!site.blog_place) return "Статьи: блог не подключен, откройте «Подключение блога»";
   if (site.blog_place === "path" && site.tilda_connected) return `Статьи: выходят в блоге ${site.blog_url ?? "вашего сайта"} на Тильде, их ставим мы`;
   if (site.blog_place === "path") return `Статьи: выходят в разделе ${site.blog_url ?? "вашего сайта"}, ставите их вы и указываете адрес страницы`;
   const b = blogState(me, extras.blog);

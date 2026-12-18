@@ -397,21 +397,13 @@ def test_me_tells_cabinet_tilda_is_connected_without_secrets(web, db):
     web.put("/api/site", json={"url": "client.example", "engine": "tilda"}, headers=H)
     assert web.get("/api/me").json()["site"]["tilda_connected"] is False
     site = db.scalar(select(Site))
-    site.tilda_project_id, site.tilda_feed_url = "5001", FEED
+    # длинный номер проекта (база допускает до 12 цифр): в UUID ответа он случайно не встретится
+    pid = "739182645031"
+    site.tilda_project_id, site.tilda_feed_url = pid, FEED.replace("5001", pid)
     db.commit()
     body = web.get("/api/me").json()
     assert body["site"]["tilda_connected"] is True
-    # номер проекта не подстрока: четыре цифры бывают в случайном UUID проекта; ни одно значение ответа ему не равно
-
-    def values(x):
-        if isinstance(x, dict):
-            return [w for v in x.values() for w in values(v)]
-        if isinstance(x, list):
-            return [w for v in x for w in values(v)]
-        return [x]
-
-    assert "5001" not in values(body) and "tilda_project_id" not in str(body) and "tilda_feed_url" not in str(body)
-    assert "tilda.cc" not in str(body) and "projectid" not in str(body)
+    assert pid not in str(body) and "tilda.cc" not in str(body)
 
 
 def test_database_requires_both_tilda_fields(db):

@@ -25,7 +25,6 @@ import { OtherAccount, OthersToggle, ResourceNote, StaleChoice } from "./Resourc
 import { Found } from "./Found";
 import { getDiscover, isYandexDiscover, putDiscover, withSelected } from "../discoverCache";
 import "../styles/flat.css";
-import "../styles/wizard.css";
 
 const ALL_STEPS = [
   { id: "site", title: "Сайт" },

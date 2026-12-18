@@ -133,8 +133,8 @@ export default function Settings() {
     <div className="scr scr-settings">
       <PageHead title="Аккаунт и вход" sub="Аккаунт, вход и разрешения." />
       {notice && <Banner kind={notice.ok ? "info" : "crit"}>{notice.text}</Banner>}
-      <h2 className="grp-title">Вход и безопасность</h2>
-      <div className="grp">
+      <p className="grp-title" id="grp-login">Вход и безопасность</p>
+      <div className="grp" role="group" aria-labelledby="grp-login">
       <section className="card stack" aria-labelledby="acc-h">
         <div className="panel-title">
           <h2 id="acc-h">Аккаунт</h2>
@@ -225,6 +225,15 @@ export default function Settings() {
           </Banner>
         )}
       </section>
+      </div>
+      <p className="grp-title" id="grp-pub">Публикации и тариф</p>
+      <div className="grp" role="group" aria-labelledby="grp-pub">
+        <PublishingCard />
+        {me.site && <BlogConnect />}
+        <PackageCard />
+      </div>
+      <p className="grp-title" id="grp-access">Доступы к сервисам</p>
+      <div className="grp" role="group" aria-labelledby="grp-access">
       <section className="card stack" aria-labelledby="ya-h">
         <div className="panel-title">
           <h2 id="ya-h">Яндекс ID</h2>
@@ -265,16 +274,7 @@ export default function Settings() {
           </Banner>
         )}
       </section>
-      </div>
-      <h2 className="grp-title">Публикации и тариф</h2>
-      <div className="grp">
-        <PublishingCard />
-        {me.site && <BlogConnect />}
-        <LeadGoalsCard />
-        <PackageCard />
-      </div>
-      <h2 className="grp-title">Доступы к сервисам</h2>
-      <div className="grp">
+      <LeadGoalsCard />
       <GoogleCard />
       {/* разрешение нам править сайт живет в «Настройках» (решение 134, раздел 3); сам экран правок у команды */}
       {me.site?.engine === "wordpress" && (

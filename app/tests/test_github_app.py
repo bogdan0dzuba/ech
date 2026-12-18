@@ -56,6 +56,9 @@ class FakeApp:
         self.issued = 0
         self.bad_tokens = set()  # ключи установки, которым репозиторий отвечает 401 (GitHub отозвал их раньше срока)
         self.whole = set()  # установки «All repositories»
+        self.suspended = set()  # приостановленные установки (сверка установок, Issue #824)
+        self.token_inst = {}  # ключ установки -> номер установки (GET /installation/repositories)
+        self.token_reply = None  # подмена ответа выпуска ключа: (статус, заголовки, текст)
 
     def __call__(self, request: httpx.Request) -> httpx.Response:
         host, path = request.url.host, request.url.path
@@ -74,6 +77,9 @@ class FakeApp:
             assert _jwt_ok(auth), "ключ установки без годного JWT"
             body = json.loads(request.content)
             self.token_requests.append((int(m.group(1)), body))
+            if self.token_reply:
+                status, headers, text = self.token_reply
+                return httpx.Response(status, headers=headers, text=text)
             if self.token_status:
                 return httpx.Response(self.token_status, json={"message": "x"})
             inst = self.installs.get(int(m.group(1)))
@@ -82,8 +88,25 @@ class FakeApp:
             if any(rid not in [r[0] for r in inst["repos"]] for rid in body.get("repository_ids", [])):
                 return httpx.Response(422, json={"message": "There is at least one repository that does not exist"})
             self.issued += 1
-            return httpx.Response(201, json={"token": "ghs_%04d" % self.issued + "T" * 36,
-                                             "expires_at": "2099-01-01T00:00:00Z"})
+            token = "ghs_%04d" % self.issued + "T" * 36
+            self.token_inst[token] = int(m.group(1))
+            return httpx.Response(201, json={"token": token, "expires_at": "2099-01-01T00:00:00Z"})
+        if path == "/app/installations" and request.method == "GET":
+            assert _jwt_ok(auth), "список установок без годного JWT"
+            mine = sorted(i for i in self.installs if self.installs[i]["app_id"] == int(APP_ID))
+            items = [{"id": i, "account": {"login": self.installs[i]["account"],
+                                           "id": self.installs[i].get("owner_id", 5001)},
+                      "repository_selection": "all" if i in self.whole else "selected",
+                      "suspended_at": "2026-12-18T00:00:00Z" if i in self.suspended else None} for i in mine]
+            per, page = int(request.url.params.get("per_page", 30)), int(request.url.params.get("page", 1))
+            return httpx.Response(200, json=items[(page - 1) * per:page * per])
+        if path == "/installation/repositories":
+            inst = self.installs[self.token_inst[auth.removeprefix("Bearer ").removeprefix("token ")]]
+            repos = [{"id": rid, "full_name": name, "owner": {"id": inst.get("owner_id", 5001)}}
+                     for rid, name, _ in inst["repos"]]
+            per, page = int(request.url.params.get("per_page", 30)), int(request.url.params.get("page", 1))
+            return httpx.Response(200, json={"total_count": len(repos),
+                                             "repositories": repos[(page - 1) * per:page * per]})
         if path == "/user/installations":
             assert auth == "Bearer " + self.codes["good"]
             items = [{"id": i, "app_id": self.installs[i]["app_id"], "account": {"login": self.installs[i]["account"]},
@@ -214,6 +237,22 @@ def test_installation_token_is_scoped_to_one_repo_and_step(appenv):
         with pytest.raises(app_gh.AppError) as e:
             app_gh.Gateway(transport=f.transport()).installation_token(INSTALL, REPO_ID, write=True)
         assert e.value.code == code and e.value.permanent == (code in app_gh.PERMANENT)
+
+
+@pytest.mark.parametrize("headers,text", [({"retry-after": "60"}, '{"message": "x"}'),
+                                          ({}, '{"message": "You have exceeded a secondary rate limit."}'),
+                                          ({"x-ratelimit-remaining": "0"}, '{"message": "API rate limit exceeded"}')])
+def test_secondary_rate_limit_is_transient_not_suspended(appenv, headers, text):
+    """403 вторичного предела GitHub (retry-after или текст) временный сбой, а не app_suspended (Issue #824, п. 3)."""
+    f = FakeApp()
+    f.token_reply = (403, headers, text)
+    with pytest.raises(app_gh.AppError) as e:
+        app_gh.Gateway(transport=f.transport()).installation_token(INSTALL, REPO_ID, write=True)
+    assert e.value.code == "rate_limited" and not e.value.permanent
+    f.token_reply = (403, {}, '{"message": "This installation has been suspended"}')
+    with pytest.raises(app_gh.AppError) as e:
+        app_gh.Gateway(transport=f.transport()).installation_token(INSTALL, REPO_ID, write=True)
+    assert e.value.code == "app_suspended" and e.value.permanent
 
 
 def test_candidates_only_own_app_writable_and_hint_narrows(appenv):

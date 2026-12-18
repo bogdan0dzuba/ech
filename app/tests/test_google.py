@@ -30,6 +30,7 @@ def _index_gate_stub(monkeypatch):
     подменена, поэтому шаг калитки подменен пустым итогом (его проверяет tests/test_index_gate.py)."""
     from collections import Counter as _Counter
     monkeypatch.setattr("echo_api.index_gate.run", lambda *a, **k: _Counter())
+    monkeypatch.setattr("echo_api.repo_health.run", lambda *a, **k: _Counter())  # доступы к репозиторию (#824)
 
 
 

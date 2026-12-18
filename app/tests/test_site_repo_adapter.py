@@ -456,6 +456,18 @@ def test_reconcile_finds_own_pr_or_reports_nothing():
     assert all(m == "GET" for m, _ in gh.calls[-6:])
 
 
+def test_reconcile_marks_access_problem_when_repo_became_guarded():
+    """Своего PR нет, а репозиторий оказался продуктом Echo AI (gh_guard): сверка отмечает доступ клиента
+    (needs_action), как follow и merge, и ничего не пишет (приемка «сломай» PR 944, п. 1)."""
+    gh = FakeGitHub()
+    gh.repo_id = 1488787173  # номер `ech` в запрете gh_guard
+    problems = []
+    ch = channel(gh, problems=problems)
+    r = ch.reconcile(item(), attempt_started_at=NOW, now=NOW)
+    assert r.outcome == AMBIGUOUS and "repo_protected" in r.detail
+    assert problems == ["repo_protected"] and all(m == "GET" for m, _ in gh.calls)
+
+
 def test_merged_pr_found_in_base_when_branch_deleted():
     """Автоудаление веток после слияния: свой слитый PR находится по истории пути и метке."""
     gh = FakeGitHub()

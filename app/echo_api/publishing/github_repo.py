@@ -695,6 +695,11 @@ class RepoChannel:
                 found = self._merged_in_base(item, base_branch, path, mark)
         except (_Transport, _Limited):
             raise ReconcileError("repo: сверка не удалась (сеть)") from None
+        except AccessProblem as e:
+            # как у follow и merge: доступ клиента в needs_action (охрана репозитория продукта, перенос, отзыв ключа;
+            # приемка «сломай» PR 944, п. 1), строка остается неясной до решения человека
+            self._access_problem(e.reason)
+            return Reconciled(AMBIGUOUS, detail=str(e)[:200])
         except Rejected as e:
             return Reconciled(AMBIGUOUS, detail=str(e)[:200])
         if found is None:

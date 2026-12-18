@@ -49,6 +49,7 @@ TOKEN_CACHE_SECONDS = 50 * 60  # ключ установки живет 60 ми�
 MAX_INSTALLATIONS = 20  # установок нашего приложения, видимых одному человеку, разбираем не больше
 MAX_CANDIDATES = 30  # вариантов «установка, репозиторий» в выборе кабинета (еще меньше, если не влезут в cookie)
 MAX_REPO_PAGES = 10  # страниц по 100 репозиториев на установку, дальше не читаем («All repositories» на 1000+)
+MAX_SCAN_PAGES = 20  # страниц по 100 установок приложения в суточной сверке
 READ = {"contents": "read", "pull_requests": "read", "metadata": "read"}
 WRITE = {"contents": "write", "pull_requests": "write", "metadata": "read"}
 
@@ -84,6 +85,15 @@ class Candidate:
     def to_json(self) -> dict:
         return {"installation_id": self.installation_id, "repository_id": self.repository_id, "repo": self.repo,
                 "account": self.account}
+
+
+@dataclass(frozen=True)
+class Installation:
+    """Установка нашего приложения для суточной сверки: номер, номер аккаунта, «All repositories», приостановлена."""
+    installation_id: int
+    account_id: int
+    whole_account: bool
+    suspended: bool
 
 
 def site_rank(repo: str, site_host: str) -> int:
@@ -170,6 +180,19 @@ def make_jwt(now: float | None = None) -> str:
     return "%s.%s" % (signing.decode(), _b64url(signature))
 
 
+def _rate_limited(r: httpx.Response) -> bool:
+    """403 предела частоты, а не отказа: основной предел (`x-ratelimit-remaining: 0`) или вторичный (заголовок
+    `retry-after` либо слова «secondary rate limit» в ответе). Вторичный раньше считался приостановкой установки
+    (`app_suspended`, постоянная причина) и требовал действия клиента (приемка PR 819, Н2; Issue #824, п. 3)."""
+    if r.headers.get("x-ratelimit-remaining") == "0" or r.headers.get("retry-after"):
+        return True
+    try:
+        text = r.text[:2000].lower()
+    except (UnicodeDecodeError, httpx.ResponseNotRead):
+        return False
+    return "secondary rate limit" in text or "abuse detection" in text
+
+
 class Gateway:
     """Обращения к GitHub от имени приложения. Тесты подменяют transport (поддельный GitHub). Хосты зашиты, редиректам
     не следуем, переменные окружения httpx не читает (trust_env=False). Ответы GitHub в коды не копируются."""
@@ -193,7 +216,7 @@ class Gateway:
                 r = http.request(method, path, **kw)
         except httpx.HTTPError:
             raise AppError("network") from None
-        if r.status_code == 429 or (r.status_code == 403 and r.headers.get("x-ratelimit-remaining") == "0"):
+        if r.status_code == 429 or (r.status_code == 403 and _rate_limited(r)):
             raise AppError("rate_limited")
         if r.status_code >= 500:
             raise AppError("network")
@@ -271,6 +294,70 @@ class Gateway:
         with self._lock:
             for k in [k for k in self._tokens if k[0] == installation_id]:
                 del self._tokens[k]
+
+    # --- суточная сверка установок (решение 895 (1), Issue #824) ---
+
+    def installations(self) -> list[Installation]:
+        """Все установки нашего приложения (`GET /app/installations`, JWT), до MAX_SCAN_PAGES страниц по 100."""
+        found: list[Installation] = []
+        for page in range(1, MAX_SCAN_PAGES + 1):
+            r = self._call(API, "GET", "/app/installations", params={"per_page": 100, "page": page},
+                           headers={"Authorization": "Bearer " + make_jwt()})
+            if r.status_code == 401:
+                raise AppError("app_config")
+            data = self._json(r)
+            if r.status_code != 200 or not isinstance(data, list):
+                raise AppError("unexpected")
+            for inst in data:
+                if not isinstance(inst, dict):
+                    continue
+                iid = inst.get("id")
+                account = inst.get("account") if isinstance(inst.get("account"), dict) else {}
+                aid = account.get("id")
+                if isinstance(iid, int) and iid > 0:
+                    found.append(Installation(iid, aid if isinstance(aid, int) and not isinstance(aid, bool) else 0,
+                                              inst.get("repository_selection") == "all",
+                                              inst.get("suspended_at") is not None))
+            if len(data) < 100:
+                return found
+        raise AppError("too_many")
+
+    def installation_repos(self, installation_id: int) -> list[tuple[int, int]]:
+        """Состав установки: (номер репозитория, номер владельца) по `GET /installation/repositories` ключом установки
+        только с правом metadata (без контента), до MAX_REPO_PAGES страниц. Ключ в память не кладется. AppError как у
+        installation_token; too_many: репозиториев больше, чем читаем (сверка считает это находкой)."""
+        if not (isinstance(installation_id, int) and 0 < installation_id < 10 ** 12):
+            raise AppError("unexpected")
+        r = self._call(API, "POST", "/app/installations/%d/access_tokens" % installation_id,
+                       headers={"Authorization": "Bearer " + make_jwt()}, json={"permissions": {"metadata": "read"}})
+        if r.status_code == 404:
+            raise AppError(APP_REMOVED)
+        if r.status_code == 403:
+            raise AppError(APP_SUSPENDED)
+        if r.status_code == 401:
+            raise AppError("app_config")
+        data = self._json(r)
+        token = data.get("token") if r.status_code == 201 and isinstance(data, dict) else None
+        if not isinstance(token, str) or not INSTALL_TOKEN_RE.match(token):
+            raise AppError("unexpected")
+        found: list[tuple[int, int]] = []
+        for page in range(1, MAX_REPO_PAGES + 1):
+            r = self._call(API, "GET", "/installation/repositories", params={"per_page": 100, "page": page},
+                           headers={"Authorization": "Bearer " + token})
+            data = self._json(r)
+            repos = data.get("repositories") if r.status_code == 200 and isinstance(data, dict) else None
+            if not isinstance(repos, list):
+                raise AppError("unexpected")
+            for repo in repos:
+                if not isinstance(repo, dict):
+                    continue
+                owner = repo.get("owner") if isinstance(repo.get("owner"), dict) else {}
+                rid, oid = repo.get("id"), owner.get("id")
+                found.append((rid if isinstance(rid, int) and not isinstance(rid, bool) else 0,
+                              oid if isinstance(oid, int) and not isinstance(oid, bool) else 0))
+            if len(repos) < 100:
+                return found
+        raise AppError("too_many")
 
     # --- от имени человека, один раз при подключении ---
 

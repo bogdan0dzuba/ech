@@ -10,6 +10,7 @@
 | Яндекс | стирание у нас; метода отзыва у Яндекса в коде нет (#137) | erased_client_must_revoke, none |
 | WordPress | удаление пароля приложения на сайте по uuid, стирание у нас | revoked, not_confirmed, none |
 | Репозиторий сайта | отзыв токена в GitHub, стирание у нас | revoked, not_confirmed, none |
+| Репозиторий сайта, приложение | стирание у нас, установку удаляет клиент | erased_client_must_revoke, none |
 | Канал клиента | стирание токена бота у нас, у Telegram его отзывает клиент | erased_client_must_revoke, none |
 | Telegram | бот выходит из групп и каналов, чаты отвязываются, сводки отменяются | {left, failed, private}, none |
 
@@ -114,7 +115,14 @@ def _repo(db: Session, client_id, gw: Gateways) -> str:
     if row is None or row.status == "revoked":
         db.rollback()
         return NONE
-    token = repo_access.revoke(db, client_id, None, reason="client")  # commit внутри; KeyUnavailable наружу
+    # commit внутри; KeyUnavailable наружу
+    had, token, method = repo_access._revoke(db, client_id, None, "client")  # noqa: SLF001 - нужен способ доступа
+    if had and method == repo_access.METHOD_APP:
+        # у приложения отзывать нечего: ключи установки живут час и у нас не хранятся, установку удаляет клиент
+        # (как канал клиента; приемка PR 819, Issue #824, п. 4)
+        return "erased_client_must_revoke"
+    if not had:
+        return NONE
     if not token:
         return "not_confirmed"
     try:

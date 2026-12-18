@@ -1,0 +1,220 @@
+"""Суточная проверка доступов к репозиторию сайта и сверка установок приложения GitHub (Issue #824, решение 895 (1))."""
+import time
+
+import pytest
+from sqlalchemy import select, text
+from test_github_app import INSTALL, REPO_ID, FakeApp, appenv, back, callback, fake, start  # noqa: F401 - фикстуры
+from test_github_app import owner_with_site as app_owner_with_site
+from test_github_app import row as app_row
+
+from echo_api import github_app as app_gh
+from echo_api import repo_access, repo_health
+from echo_api.database import session_factory
+from echo_api.models import AuditLog, Client
+
+ECH, OWNER = 1488787173, 90786425
+
+
+@pytest.fixture(autouse=True)
+def _clean_env(monkeypatch):
+    for name in ("ECHO_GH_GUARDED_ACCOUNTS", "ECHO_GH_GUARDED_REPO_IDS", "ECHO_GH_PROTECTED_REPO_IDS"):
+        monkeypatch.delenv(name, raising=False)
+
+
+class Notes(list):
+    def __init__(self, ok=True):
+        super().__init__()
+        self.ok = ok
+
+    def __call__(self, text):
+        self.append(text)
+        return self.ok
+
+
+def unlimit(db):
+    db.execute(text("UPDATE repo_access SET last_check_at = now() - interval '1 hour'"))
+    db.commit()
+
+
+def connected(web, db, fake):  # noqa: F811
+    app_owner_with_site(web)
+    assert back(callback(web, start(web)))["connected"] == "github"
+    unlimit(db)
+    return db.scalar(select(Client.slug))
+
+
+def recheck(fake, notes):  # noqa: F811
+    gw = app_gh.get_gateway()
+    checker = repo_access.Checker(transport=fake.transport(), app=gw)
+    return repo_health.recheck_all(session_factory(), checker, time.monotonic() + 60, notes)
+
+
+def test_daily_recheck_flags_guarded_repo_and_tells_team(web, db, fake):  # noqa: F811
+    slug = connected(web, db, fake)
+    notes = Notes()
+    assert recheck(fake, notes) == {"ok": 1}
+    assert notes == [] and app_row(db).status == "active"
+    unlimit(db)
+    fake.gh.owner_id = OWNER  # репозиторий перенесли в аккаунт под охраной
+    assert recheck(fake, notes) == {"needs_action": 1}
+    assert app_row(db).status == "needs_action" and app_row(db).reason == "repo_not_allowed"
+    assert len(notes) == 1 and "%s: repo_not_allowed" % slug in notes[0] and "acme-web" not in notes[0]
+    role = db.scalar(select(AuditLog.actor_role).where(AuditLog.action == "repo.check").order_by(AuditLog.id.desc()))
+    assert role == "system"
+    unlimit(db)
+    assert recheck(fake, notes) == {}  # needs_action ждет клиента и не проверяется каждый день
+
+
+def test_transient_failure_and_recent_check_do_not_change_status(web, db, fake):  # noqa: F811
+    connected(web, db, fake)
+    notes = Notes()
+    fake.token_status = 502
+    assert recheck(fake, notes) == {"transient": 1}
+    assert app_row(db).status == "active" and notes == []
+    fake.token_status = None
+    # клиент только что проверял сам: тот же предел частоты, строка пропускается
+    assert recheck(fake, notes) == {"recent": 1}
+
+
+def test_removed_app_found_daily_and_alert_failure_counted(web, db, fake):  # noqa: F811
+    connected(web, db, fake)
+    fake.token_status = 404
+    notes = Notes(ok=False)
+    counts = recheck(fake, notes)
+    assert counts == {"needs_action": 1, "alert_failed": 1} and repo_health.failed(counts)
+    assert app_row(db).reason == "app_removed"
+
+
+def test_held_client_is_not_checked(web, db, fake):  # noqa: F811
+    connected(web, db, fake)
+    db.execute(text("UPDATE client SET status = 'closed'"))
+    db.commit()
+    assert recheck(fake, Notes()) == {}
+
+
+def test_out_of_time_counts_not_checked(web, db, fake):  # noqa: F811
+    connected(web, db, fake)
+    checker = repo_access.Checker(transport=fake.transport(), app=app_gh.get_gateway())
+    counts = repo_health.recheck_all(session_factory(), checker, time.monotonic() - 1, Notes())
+    assert counts == {"not_checked": 1} and repo_health.failed(counts)
+
+
+# ---- сверка установок -------------------------------------------------------------------------------------------
+
+def scan(f, notes, deadline=60.0):
+    return repo_health.scan_installations(app_gh.Gateway(transport=f.transport()), time.monotonic() + deadline, notes)
+
+
+def test_scan_clean_installations_is_silent(appenv):  # noqa: F811
+    f = FakeApp()
+    notes = Notes()
+    assert scan(f, notes) == {"installations": 1}
+    assert notes == []
+    reqs = [body for _, body in f.token_requests]
+    assert reqs == [{"permissions": {"metadata": "read"}}]  # ключ только на чтение состава, без содержимого
+
+
+def test_scan_finds_whole_account_and_product_repos(appenv, monkeypatch):  # noqa: F811
+    f = FakeApp()
+    # установка владельца: «All repositories», внутри ech и репозиторий статей из разрешенного списка
+    f.installs[9100] = {"account": "owner", "owner_id": OWNER, "app_id": int(f.installs[INSTALL]["app_id"]),
+                        "repos": [(ECH, "owner/ech", True), (777, "owner/blog", True), (778, "owner/other", True)]}
+    f.whole.add(9100)
+    monkeypatch.setenv("ECHO_GH_GUARDED_REPO_IDS", "777")
+    # клиент: перенесенный к нему репозиторий продукта (запрет по номеру в любом аккаунте)
+    monkeypatch.setenv("ECHO_GH_PROTECTED_REPO_IDS", "4242")
+    f.installs[INSTALL]["repos"].append((4242, "acme-web/content", True))
+    notes = Notes()
+    counts = scan(f, notes)
+    assert counts == {"installations": 2, "guarded": 1, "whole_guarded": 1, "outside": 3}
+    assert len(notes) == 1
+    text_ = notes[0]
+    assert "установка 9100: все репозитории аккаунта, репозиториев продукта или вне разрешенного списка: 2" in text_
+    assert "установка %d: репозиториев продукта или вне разрешенного списка: 1" % INSTALL in text_
+    assert "Only select repositories" in text_
+    for name in ("ech", "acme-web", "owner/", str(ECH), "4242"):
+        assert name not in text_.replace("Echo AI", "").replace("Echo-AI-clients", "")
+
+
+def test_scan_selected_guarded_install_with_allowed_repo_only_is_clean(appenv, monkeypatch):  # noqa: F811
+    f = FakeApp()
+    f.installs[INSTALL]["owner_id"] = OWNER
+    monkeypatch.setenv("ECHO_GH_GUARDED_REPO_IDS", str(REPO_ID))
+    notes = Notes()
+    assert scan(f, notes) == {"installations": 1, "guarded": 1}
+    assert notes == []
+
+
+def test_scan_suspended_removed_and_failures(appenv):  # noqa: F811
+    f = FakeApp()
+    f.suspended.add(INSTALL)
+    notes = Notes()
+    assert scan(f, notes) == {"installations": 1, "suspended": 1} and notes == []
+    assert f.token_requests == []  # у приостановленной ключ не выпускаем
+    f.suspended.clear()
+    f.token_status = 404  # удалили между списком и чтением состава
+    assert scan(f, notes) == {"installations": 1, "gone": 1} and notes == []
+    f.token_status = 502
+    counts = scan(f, notes)
+    assert counts == {"installations": 1, "scan_failed": 1} and repo_health.failed({"app_scan_failed": 1})
+    assert "состав не прочитан (network)" in notes[-1]
+
+
+def test_scan_not_configured_and_list_failure(appenv, monkeypatch):  # noqa: F811
+    f = FakeApp()
+    monkeypatch.delenv("ECHO_GH_APP_PRIVATE_KEY_B64")
+    notes = Notes()
+    assert scan(f, notes) == {"not_configured": 1} and notes == []
+    assert not repo_health.failed({"app_not_configured": 1})
+
+
+def test_scan_out_of_time(appenv):  # noqa: F811
+    f = FakeApp()
+    notes = Notes()
+    assert scan(f, notes, deadline=-1) == {"not_checked": 1}
+    assert "не проверено установок: 1" in notes[0]
+
+
+def test_run_prefixes_scan_counters(web, db, fake):  # noqa: F811
+    connected(web, db, fake)
+    counts = repo_health.run(session_factory(), repo_access.Checker(transport=fake.transport(),
+                                                                    app=app_gh.get_gateway()),
+                             app_gh.get_gateway(), Notes())
+    assert counts == {"ok": 1, "app_installations": 1}
+    assert not repo_health.failed(counts)
+
+
+def test_deletion_revoke_of_app_access_says_client_must_remove_app(web, db, fake):  # noqa: F811
+    """Удаление данных: у доступа через приложение отзывать нечего, итог erased_client_must_revoke, а не
+    not_confirmed (Issue #824, п. 4); у нас привязка стерта."""
+    from echo_api import deletion_revoke
+
+    class NoRepo:
+        def revoke(self, token):
+            raise AssertionError("у приложения отзывать нечего")
+
+    connected(web, db, fake)
+    cid = db.scalar(select(Client.id))
+    gw = deletion_revoke.Gateways(repo=NoRepo())
+    assert deletion_revoke._repo(db, cid, gw) == "erased_client_must_revoke"  # noqa: SLF001
+    assert app_row(db).status == "revoked" and app_row(db).installation_id is None
+    assert deletion_revoke._repo(db, cid, gw) == "none"  # noqa: SLF001
+
+
+def test_token_health_main_runs_repo_health_and_reports_failure(monkeypatch, capsys):
+    from collections import Counter
+
+    from echo_api import token_health
+
+    for mod in ("index_gate", "article_contribution", "article_reading", "fresh_numbers", "article_results",
+                "google_metrics", "metrika_collect", "webmaster_collect", "metric_days"):
+        monkeypatch.setattr("echo_api.%s.run" % mod, lambda *a, **k: Counter())
+    monkeypatch.setattr(token_health, "run", lambda *a, **k: Counter(ok=1))
+    monkeypatch.setattr("echo_api.database.session_factory", lambda: None)
+    monkeypatch.setattr("echo_api.repo_health.run", lambda *a, **k: Counter(ok=2, app_installations=1))
+    assert token_health.main() == 0
+    assert "итог сверки репозиториев: app_installations=1, ok=2" in capsys.readouterr().out
+    monkeypatch.setattr("echo_api.repo_health.run", lambda *a, **k: Counter(app_scan_failed=1))
+    assert token_health.main() == 1
+    monkeypatch.setattr("echo_api.repo_health.run", lambda *a, **k: 1 / 0)
+    assert token_health.main() == 1

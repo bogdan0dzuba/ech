@@ -709,6 +709,7 @@ def test_token_health_runs_reading_last_and_alerts_only_on_our_failure(monkeypat
                       (metric_days, "d")):
         monkeypatch.setattr(mod, "run", lambda *a, _m=mark, **k: order.append(_m) or Counter())
     monkeypatch.setattr("echo_api.index_gate.run", lambda *a, **k: Counter())
+    monkeypatch.setattr("echo_api.repo_health.run", lambda *a, **k: Counter())  # доступы к репозиторию (#824)
     monkeypatch.setattr(ac, "run", lambda *a, **k: order.append("c") or Counter())
     monkeypatch.setattr("echo_api.fresh_numbers.run", lambda *a, **k: order.append("f") or Counter())  # решение 937
     monkeypatch.setattr(ar, "run", lambda *a, **k: order.append("r") or Counter(ok=2, failed_rate_limited=1))

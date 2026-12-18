@@ -305,7 +305,7 @@ class RepoChannel:
                  on_access_problem=None, auto_merge: bool = False, app_rules: bool = False):
         """live_check(url) -> ok | not_found | not_ready | mismatch (live_page.check без заголовка): до первого PR раунда
         адрес статьи должен быть свободен. on_access_problem(reason): доступ клиента в needs_action (LiveSource).
-        app_rules: доступ через приложение GitHub (решение DECNUM): правила наборов, которые приложение не обходит,
+        app_rules: доступ через приложение GitHub (решение 1024): правила наборов, которые приложение не обходит,
         автослиянию не мешают (_app_rules_enforced); у ключа клиента (администратор) по-прежнему мешает любое правило."""
         if not isinstance(marker_secret, bytes) or len(marker_secret) < 32:
             raise ValueError("marker_secret: ECHO_MARKER_SECRET не короче 32 байт")
@@ -494,7 +494,7 @@ class RepoChannel:
     # правила наборов (rulesets), которые слиянию PR не мешают и обойти их нечего: остальные (в том числе новые типы)
     # считаем защитой
     _HARMLESS_RULES = frozenset({"deletion", "non_fast_forward", "creation"})
-    # правила, которые GitHub сам применяет к слиянию от приложения, если приложение их не обходит (решение DECNUM)
+    # правила, которые GitHub сам применяет к слиянию от приложения, если приложение их не обходит (решение 1024)
     _APP_ENFORCED_RULES = frozenset({"required_status_checks", "pull_request"})
     MAX_RULESETS = 10  # больше наборов на ветке: не читаем, считаем защитой
 
@@ -517,7 +517,7 @@ class RepoChannel:
         return not (self._app_rules and self._app_rules_enforced(rules.data))
 
     def _app_rules_enforced(self, rules: list) -> bool:
-        """Только доступ через приложение (решение DECNUM, SITE-REPO-ISOLATION, раздел 4). Ключ приложения не
+        """Только доступ через приложение (решение 1024, SITE-REPO-ISOLATION, раздел 4). Ключ приложения не
         администратор: правила наборов GitHub применяет к его слиянию, если приложение не в списке обхода. True, если
         каждое правило безвредно или из совместимых (обязательные проверки; запрос на слияние без обязательных
         одобрений, без одобрения владельцев кода и последнего пуша), а каждый набор с такими правилами отвечает этому

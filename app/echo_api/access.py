@@ -7,7 +7,7 @@
 
 Кто может зарегистрироваться:
 1. владелец (ECHO_SUPERADMIN_YANDEX_LOGIN): всегда, иначе закрытая регистрация заперла бы его самого;
-2. человек с действующим приглашением в админы;
+2. человек с действующим приглашением в админы или приглашением клиента (раздел «Клиенты», echo_api.client_invites);
 3. по режиму: open всем; allowlist тем, кто в списке кабинета или в ECHO_SIGNUP_ALLOWLIST; closed никому.
 Режим из кабинета (platform_setting.signup_mode) важнее ECHO_SIGNUP; пока его не меняли, действует окружение.
 """
@@ -146,6 +146,22 @@ def active_invites(db: Session, keys, lock=False) -> list[AccessGrant]:
     return list(db.scalars(query.with_for_update() if lock else query))
 
 
+def client_invited(db: Session, keys, closed: bool = False) -> bool:
+    """Действующее приглашение клиента на один из ключей (решение 894). В режиме «закрыта» регистрацию открывает
+    только приглашение, чей автор сейчас super_admin и не отключен: «закрыта» остается выключателем на случай
+    инцидента, приглашения обычных админов при нем не действуют, пока режим не сменят.
+
+    Строка берется FOR SHARE до commit входа: отмена (DELETE) ждет конца регистрации и видит приглашение
+    использованным, а регистрация после отмены не находит строку (без окна между проверкой и погашением)."""
+    if not keys:
+        return False
+    query = _active(select(AccessGrant.id).where(AccessGrant.kind == "client_invite", AccessGrant.identity.in_(keys)))
+    if closed:
+        query = query.join(AppUser, AppUser.id == AccessGrant.created_by).where(
+            AppUser.platform_role == "super_admin", AppUser.disabled_at.is_(None))
+    return db.scalar(query.limit(1).with_for_update(read=True, of=AccessGrant)) is not None
+
+
 def is_owner_login(settings: Settings, login: str) -> bool:
     """Владелец: логин из ECHO_SUPERADMIN_YANDEX_LOGIN, а без переменной хэш из кода (решение 53). Одна проверка
     для входа (auth_service) и для допуска регистрации."""
@@ -168,7 +184,7 @@ def signup_allowed(db: Session, settings: Settings, keys) -> bool:
         return True
     if not keys:
         return False
-    if is_owner(settings, keys) or active_invites(db, keys):
+    if is_owner(settings, keys) or active_invites(db, keys) or client_invited(db, keys, closed=mode == "closed"):
         return True
     if mode != "allowlist":
         return False
@@ -190,8 +206,12 @@ def apply_on_login(db: Session, user: AppUser, created: bool) -> bool:
 
     Приглашение применяется и к уже существующему человеку: суперадмин мог пригласить его, пока тот входил впервые.
     Отключенный человек сюда не доходит (вход отказывает раньше). super_admin приглашение не понижает.
+    Приглашение клиента гасится здесь же (client_invites.apply_on_signup): новому аккаунту переносятся компания и
+    тариф из приглашения, существующего человека оно не меняет.
     Возвращает True, если по приглашению выдана роль admin (вызывающий после commit оповещает владельца, решение 112).
     """
+    from echo_api import client_invites  # не на уровне модуля: client_invites импортирует access
+
     keys = keys_for(user)
     if not keys:
         return False
@@ -201,6 +221,7 @@ def apply_on_login(db: Session, user: AppUser, created: bool) -> bool:
         for grant in db.scalars(select(AccessGrant).where(
                 AccessGrant.kind == "signup", AccessGrant.identity.in_(keys), AccessGrant.used_at.is_(None))):
             grant.used_at, grant.used_by = current, user.id
+    client_invites.apply_on_signup(db, user, keys, created)
     for invite in active_invites(db, keys, lock=True):
         invite.used_at, invite.used_by = current, user.id
         if user.platform_role == "client":

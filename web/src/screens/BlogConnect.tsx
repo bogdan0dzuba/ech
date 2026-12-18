@@ -1,13 +1,14 @@
 import { useCallback, useEffect, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { useApi } from "../api/context";
-import type { PublishConnection, PublishHandoff, SiteProbe } from "../api/types";
+import type { Engine, PublishConnection, PublishHandoff, SiteProbe } from "../api/types";
 import { useMe, useSession } from "../auth/session";
-import { bestMethod, blogAddress, checkNote, connectContext, effectiveEngine, hasAutoConnect, leadText, statusView, type Tone } from "../blogConnect";
+import { AUTO_LABEL, autoAvailable, bestMethod, blogAddress, checkNote, connectContext, effectiveEngine, engineSource, leadText, primaryAction, statusView, type Tone } from "../blogConnect";
 import { placeHint } from "../blogPlace";
 import { agentConnectPrompt, developerSpec, handoffLink, selfSteps } from "../connectPrompts";
 import { githubChoosePending } from "../connectReturn";
 import { errorText } from "../errors";
+import { ENGINE_LABEL } from "../guides";
 import { isOwner } from "../roles";
 import { Badge, toast, type Tone as BadgeTone } from "../ui/kit";
 import { BlogCard } from "./BlogCard";
@@ -16,6 +17,25 @@ import { RepoAccess } from "./RepoAccess";
 import { WordPressAccess } from "./WordPressAccess";
 
 type Panel = "auto" | "agent" | "developer" | null;
+
+/** Движки на выбор, когда наш не определил (поручение владельца 18.12.2026, пункт 3): от ответа зависит способ. */
+const CHOOSE: Engine[] = ["static", "wordpress", "tilda", "bitrix", "other"];
+
+/** «На чем сделан сайт?»: одно нажатие сохраняет движок у сайта, дальше его используют все шаги и задание помощнику. */
+function EngineChooser({ busy, current, onPick }: { busy: boolean; current: Engine | null; onPick: (e: Engine) => void }) {
+  return (
+    <div className="stack" style={{ gap: 8 }} data-engine-chooser>
+      <b className="small">На чем сделан сайт?</b>
+      <div className="row" style={{ flexWrap: "wrap" }}>
+        {CHOOSE.map((e) => (
+          <button key={e} type="button" className={e === current ? "btn primary sm" : "btn sm"} aria-pressed={e === current} disabled={busy} onClick={() => onPick(e)}>
+            {ENGINE_LABEL[e]}
+          </button>
+        ))}
+      </div>
+    </div>
+  );
+}
 
 /** Копирование не удалось: отметку «передано» клиент ставит сам, когда отправил текст. */
 function SentButton({ busy, onClick }: { busy: boolean; onClick: () => void }) {
@@ -89,7 +109,8 @@ export function BlogConnect({ onLater }: { onLater?: () => void }) {
   // статус перечитываем при каждой смене данных сайта (сохранили ответ, доступ, движок)
   useEffect(load, [load, me.site]);
 
-  const method = bestMethod(site ?? null, probe);
+  const tildaReady = pc?.tilda_ready === true;
+  const method = bestMethod(site ?? null, probe, tildaReady);
   // возврат с GitHub или WordPress: блок способа сразу открыт, иначе выбор репозитория или итог спрятаны
   useEffect(() => {
     if ((method === "github_app" && githubChoosePending()) || (method === "wordpress" && params.get("wordpress"))) setPanel("auto");
@@ -98,9 +119,12 @@ export function BlogConnect({ onLater }: { onLater?: () => void }) {
   if (!site) return null;
 
   const addr = blogAddress(site, probe);
-  const ctx = connectContext(site, probe, window.location.origin);
-  const view = pc ? statusView(pc) : null;
+  const ctx = connectContext(site, probe, window.location.origin, tildaReady);
+  const engine = effectiveEngine(site, probe);
+  const view = pc ? statusView(pc, Date.now(), engine) : null;
   const connected = pc?.state === "connected" || pc?.state === "team_pending";
+  const primary = primaryAction(method, engine);
+  const autoLabel = method === "github_app" || method === "wordpress" || method === "subdomain" || method === "tilda" ? AUTO_LABEL[method] : null;
 
   async function run(key: string, fn: () => Promise<void>) {
     setBusy(key);
@@ -117,7 +141,7 @@ export function BlogConnect({ onLater }: { onLater?: () => void }) {
 
   const handoff = (mode: PublishHandoff) => api.setPublishHandoff(mode).then(setPc);
 
-  // «Подключить автоматически»: найденный пробой раздел и распознанный движок сохраняем сами (нажатие и есть согласие клиента)
+  // главная кнопка способа: найденный пробой раздел и распознанный движок сохраняем сами (нажатие и есть согласие клиента)
   const auto = () =>
     run("auto", async () => {
       const cur = me.site!;
@@ -128,16 +152,34 @@ export function BlogConnect({ onLater }: { onLater?: () => void }) {
         await api.saveSite({ url: cur.url, engine: "static", metrika_counter_id: cur.metrika_counter_id, webmaster_host_id: cur.webmaster_host_id });
         changed = true;
       }
-      if ((method === "github_app" || method === "wordpress") && !cur.blog_place && hint?.place === "path" && hint.url) {
+      if ((method === "github_app" || method === "wordpress" || method === "tilda") && !cur.blog_place && hint?.place === "path" && hint.url) {
         await api.saveBlogPlace("path", hint.url);
         changed = true;
       }
       if (method === "subdomain" && !cur.blog_place) {
-        await api.saveBlogPlace("none", null);
+        // блог на сайте найден (Тильда без нашей учетки): ответ «на поддомене», а не неверное «блога пока нет»
+        await api.saveBlogPlace(hint?.place === "path" ? "subdomain" : "none", null);
+        changed = true;
+      }
+      // Тильда без нашей учетной записи: раздел сайта сменяем на поддомен (нажатие и есть ответ), иначе карточка блога не открылась бы
+      if (method === "subdomain" && cur.blog_place === "path") {
+        await api.saveBlogPlace("subdomain", null);
         changed = true;
       }
       if (changed) await refresh();
       setPanel("auto");
+    });
+
+  // выбор клиента сохраняется у сайта сразу: шаг «Сайт», этот экран и задание помощнику берут его, проба его не перекрывает
+  const pickEngine = (e: Engine) =>
+    run("engine", async () => {
+      const cur = me.site!;
+      if (cur.engine !== e) {
+        await api.saveSite({ url: cur.url, engine: e, metrika_counter_id: cur.metrika_counter_id, webmaster_host_id: cur.webmaster_host_id });
+        await refresh();
+      }
+      setPanel(null);
+      toast(`Сохранено: ${ENGINE_LABEL[e]}`);
     });
 
   const toAgent = () =>
@@ -189,7 +231,7 @@ export function BlogConnect({ onLater }: { onLater?: () => void }) {
       )}
       {loadError && <p className="error-text" role="alert" style={{ margin: 0 }}>{loadError}</p>}
       {view && view.text && <p style={{ margin: 0 }} data-status-text>{view.text}</p>}
-      {!connected && pc && pc.state !== "developer_pending" && <p className="muted" style={{ margin: 0 }}>{leadText(method, Boolean(addr?.found))}</p>}
+      {!connected && pc && pc.state !== "developer_pending" && pc.state !== "manual" && <p className="muted" style={{ margin: 0 }}>{leadText(method, Boolean(addr?.found), engine)}</p>}
 
       {owner && !connected && panel === "auto" && (
         <p style={{ margin: 0 }}>
@@ -198,14 +240,15 @@ export function BlogConnect({ onLater }: { onLater?: () => void }) {
           </button>
         </p>
       )}
+      {owner && !connected && panel !== "auto" && primary === "engine" && <EngineChooser busy={busy !== null} current={null} onPick={(e) => void pickEngine(e)} />}
       {owner && !connected && panel !== "auto" && (
         <div className="row" style={{ flexWrap: "wrap" }} data-blog-actions>
-          {hasAutoConnect(method) && (
-            <button type="button" className="btn primary" disabled={busy !== null} onClick={() => void auto()}>
-              {busy === "auto" ? "Готовим…" : "Подключить автоматически"}
+          {primary === "auto" && autoLabel && (
+            <button type="button" className="btn primary" disabled={busy !== null} onClick={() => void auto()} data-auto={method}>
+              {busy === "auto" ? "Готовим…" : autoLabel}
             </button>
           )}
-          <button type="button" className={hasAutoConnect(method) ? "btn" : "btn primary"} disabled={busy !== null} onClick={() => void toAgent()}>
+          <button type="button" className={primary === "agent" ? "btn primary" : "btn"} disabled={busy !== null} onClick={() => void toAgent()}>
             Передать задачу ИИ-агенту
           </button>
           <button type="button" className="btn" disabled={busy !== null} onClick={() => void toDeveloper()}>
@@ -220,7 +263,7 @@ export function BlogConnect({ onLater }: { onLater?: () => void }) {
       {panel === "agent" && (
         <div className="ai-task" data-handoff-panel="agent">
           <b>{copied ? "Задание скопировано" : "Скопируйте задание вручную"}</b>
-          <span className="small muted">Вставьте его в чат с вашим ИИ-агентом (ChatGPT, Claude, Cursor и др.). Агент сам изучит сайт и подготовит подключение, паролей в задании нет. Когда он закончит, нажмите «Проверить подключение».</span>
+          <span className="small muted">Вставьте его в чат с вашим ИИ-агентом (ChatGPT, Claude, Cursor и др.). Агент сам изучит сайт и подготовит подключение, паролей в задании нет. Когда он закончит, нажмите кнопку подключения, которую он назовет в отчете.</span>
           {!copied && <SentButton busy={busy !== null} onClick={() => run("agent", async () => { await handoff("agent"); setCopied(true); })} />}
           <details open={!copied}>
             <summary className="small">Показать задание</summary>
@@ -231,7 +274,7 @@ export function BlogConnect({ onLater }: { onLater?: () => void }) {
       {panel === "developer" && (
         <div className="ai-task" data-handoff-panel="developer">
           <b>{copied ? "Инструкция скопирована" : "Скопируйте инструкцию вручную"}</b>
-          <span className="small muted">Отправьте ее разработчику текстом или ссылкой. Паролей в ней нет. Когда он закончит, нажмите «Проверить подключение».</span>
+          <span className="small muted">Отправьте ее разработчику текстом или ссылкой. Паролей в ней нет. Когда он закончит, нажмите кнопку подключения, которую он назовет.</span>
           {!copied && <SentButton busy={busy !== null} onClick={() => run("developer", async () => { await handoff("developer"); setCopied(true); })} />}
           <div className="row">
             <button type="button" className="btn sm" onClick={() => void copy(handoffLink(window.location.origin, ctx, "dev"), "Ссылка скопирована: отправьте ее разработчику")}>
@@ -245,7 +288,8 @@ export function BlogConnect({ onLater }: { onLater?: () => void }) {
         </div>
       )}
 
-      {owner && (
+      {/* проверять есть что, только когда доступ сохранен (пункт 5): иначе кнопки нет, а не ответ «проверять нечего» */}
+      {owner && pc?.checkable && (
         <div className="row">
           <button type="button" className={connected ? "btn" : "btn ghost"} disabled={busy !== null} onClick={() => void check()}>
             {busy === "check" ? "Проверяем…" : "Проверить подключение"}
@@ -259,6 +303,15 @@ export function BlogConnect({ onLater }: { onLater?: () => void }) {
       <details data-blog-more>
         <summary className="small">Другие способы и настройки</summary>
         <div className="stack" style={{ marginTop: 12 }}>
+          {owner && !connected && primary !== "engine" && (
+            <div className="stack" style={{ gap: 4 }} data-engine-current>
+              <span className="small">
+                Сайт сделан на: <b>{ENGINE_LABEL[engine ?? "unknown"]}</b>
+                {engineSource(site, probe) === "probe" ? " (определили по коду сайта)" : ""}
+              </span>
+              <EngineChooser busy={busy !== null} current={site.engine === "unknown" ? null : site.engine} onPick={(e) => void pickEngine(e)} />
+            </div>
+          )}
           {owner && !connected && (
             <div className="stack" style={{ gap: 4 }}>
               <b className="small">Как подключить самому</b>
@@ -274,10 +327,13 @@ export function BlogConnect({ onLater }: { onLater?: () => void }) {
           {(panel !== "auto" || method !== "wordpress") && site.engine === "wordpress" && <WordPressAccess />}
           {site.blog_place === "path" && <BlogCard onlyIfEnabled />}
           {(panel !== "auto" || method !== "subdomain") && (site.blog_place === "subdomain" || site.blog_place === "none") && <BlogCard />}
-          {pc?.state === "manual" && (
-            <p className="small muted" style={{ margin: 0 }}>
-              Пока подключения нет, утвержденную статью на сайт ставите вы: откройте статью, блок «Публикация статьи», и вставьте адрес страницы. Мы сверим, что он на вашем сайте.
-            </p>
+          {pc && !autoAvailable(pc) && (
+            <div className="stack" style={{ gap: 4 }} data-manual-publishing>
+              <b className="small">Ручная публикация</b>
+              <p className="small muted" style={{ margin: 0 }}>
+                Пока статьи не выходят сами, утвержденную статью можно поставить на сайт самому: откройте статью, блок «Публикация статьи», и вставьте адрес страницы. Мы сверим, что он на вашем сайте.
+              </p>
+            </div>
           )}
         </div>
       </details>
@@ -285,12 +341,30 @@ export function BlogConnect({ onLater }: { onLater?: () => void }) {
   );
 }
 
-/** Блок «Подключить автоматически»: только выбранный способ. */
+/** Блок главного действия: только выбранный способ. */
 function AutoPanel({ method }: { method: ReturnType<typeof bestMethod> }) {
   if (method === "github_app") return <RepoAccess />;
   if (method === "wordpress") return <WordPressAccess />;
   if (method === "subdomain") return <BlogCard />;
+  if (method === "tilda") return <TildaPanel />;
   return null;
+}
+
+/**
+ * Тильда: поток блога подключает команда Echo AI после приглашения соавтора (docs/TILDA-PUBLISHER.md). Показывается только при
+ * включенной у нас учетной записи (tilda_ready): без нее главный способ Тильды = блог на поддомене (bestMethod, решение 911).
+ */
+function TildaPanel() {
+  return (
+    <div className="ai-task" data-tilda-panel="ready">
+      <b>Подключить блог Тильды</b>
+      <ol className="small" style={{ margin: 0, paddingLeft: 20 }}>
+        <li>Проверьте адрес блога выше: из этого раздела статьи будут открываться.</li>
+        <li>Пригласите соавтора Echo AI в свой проект Тильды с доступом только к разделу «Потоки»: адрес для приглашения пришлет команда Echo AI.</li>
+        <li>Когда мы подключим поток блога, статус здесь сменится сам.</li>
+      </ol>
+    </div>
+  );
 }
 
 /**
@@ -312,16 +386,16 @@ export function BlogStatusLine() {
       alive = false;
     };
   }, [api, me.site]);
-  if (!me.site || !pc || pc.state === "connected" || pc.state === "team_pending") return null;
-  const view = statusView(pc);
+  if (!me.site || !pc || autoAvailable(pc) || pc.state === "team_pending") return null;
+  const view = statusView(pc, Date.now(), me.site.engine);
   return (
     <div className="row" style={{ justifyContent: "space-between", flexWrap: "wrap", gap: 8 }} data-blog-status-line={pc.state}>
       <span className="small">
         <Badge tone={BADGE[view.tone]}>{view.title}</Badge>{" "}
-        {pc.state === "manual" ? "Статьи на сайт ставите вы." : "Пока блог не подключен, статьи на сайте сами не выйдут."}
+        {pc.state === "connected" ? "Подключение работает, но статьи сами пока не выходят." : "Пока блог не подключен, статьи на сайте сами не выйдут."}
       </span>
       <Link className="btn sm" to="/connect?step=access">
-        Подключить блог
+        {pc.state === "connected" ? "Подробнее" : "Подключить блог"}
       </Link>
     </div>
   );

@@ -29,6 +29,11 @@ import {
   type AdminGrantResult,
   type AdminInvite,
   type AdminInviteMailStatus,
+  type ClientInvite,
+  type ClientInviteInput,
+  type ClientInviteList,
+  type ClientInviteMailStatus,
+  type ClientInviteStatus,
   type AdminTeam,
   type AdminSection,
   type HealthSource,
@@ -551,6 +556,53 @@ export function normalizeAdminInvite(raw: unknown): AdminInvite {
   const known: AdminInviteMailStatus[] = ["accepted", "unknown", "rejected", "disabled", "rate_limited", "no_email", "inactive", "not_recorded"];
   const status = known.find((x) => x === r.mail_status) ?? "not_recorded";
   return { id: reqId(r.id), login: str(r.login), created_at: str(r.created_at), expires_at: str(r.expires_at), mail_status: status };
+}
+const CLIENT_INVITE_STATUSES: ClientInviteStatus[] = ["invited", "expired", "registered"];
+const CLIENT_INVITE_MAIL: ClientInviteMailStatus[] = ["accepted", "unknown", "rejected", "disabled", "rate_limited", "inactive"];
+export function normalizeClientInvite(raw: unknown): ClientInvite {
+  const r = asObj(raw);
+  const status = CLIENT_INVITE_STATUSES.find((x) => x === r.status);
+  if (!status || typeof r.email !== "string") throw new ApiRequestError("bad_response", 502);
+  const count = typeof r.mail_count === "number" && Number.isFinite(r.mail_count) && r.mail_count > 0 ? Math.floor(r.mail_count) : 0;
+  return {
+    id: reqId(r.id),
+    email: r.email,
+    company: strOrNull(r.company),
+    site_url: strOrNull(r.site_url),
+    plan_title: strOrNull(r.plan_title),
+    status,
+    created_at: str(r.created_at),
+    created_by: strOrNull(r.created_by),
+    expires_at: str(r.expires_at),
+    registered_at: strOrNull(r.registered_at),
+    client_id: strOrNull(r.client_id),
+    client_name: strOrNull(r.client_name),
+    mail_status: CLIENT_INVITE_MAIL.find((x) => x === r.mail_status) ?? null,
+    mail_sent_at: strOrNull(r.mail_sent_at),
+    mail_count: count,
+    can_resend: r.can_resend === true,
+    resend_after: strOrNull(r.resend_after),
+  };
+}
+export function normalizeClientInviteList(raw: unknown): ClientInviteList {
+  const r = asObj(raw);
+  if (!Array.isArray(r.items)) throw new ApiRequestError("bad_response", 502);
+  const plans = Array.isArray(r.plans)
+    ? r.plans.flatMap((x) => {
+        const p = asObj(x);
+        if (typeof p.id !== "string" || typeof p.title !== "string") return [];
+        return [{ id: p.id, title: p.title, articles_per_month: typeof p.articles_per_month === "number" ? p.articles_per_month : 0, term_months: typeof p.term_months === "number" ? p.term_months : 0 }];
+      })
+    : [];
+  return {
+    items: r.items.map(normalizeClientInvite),
+    can_set_plan: r.can_set_plan === true,
+    plans,
+    ttl_days: typeof r.ttl_days === "number" && r.ttl_days > 0 ? Math.floor(r.ttl_days) : 14,
+    fresh_until: strOrNull(r.fresh_until),
+    strict_fresh_until: strOrNull(r.strict_fresh_until),
+    signup_closed: r.signup_closed === true,
+  };
 }
 export function normalizeAdminTeam(raw: unknown): AdminTeam {
   const r = asObj(raw);
@@ -2994,6 +3046,14 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
     },
     cancelAdminInvite: async (inviteId: string) => {
       await call("DELETE", `/api/admin/admin-invites/${encodeURIComponent(inviteId)}`);
+    },
+    listClientInvites: async () => normalizeClientInviteList(await must<unknown>("GET", "/api/admin/client-invites")),
+    createClientInvite: async (input: ClientInviteInput) =>
+      normalizeClientInvite(asObj(await must<unknown>("POST", "/api/admin/client-invites", input)).item),
+    resendClientInvite: async (inviteId: string) =>
+      normalizeClientInvite(asObj(await must<unknown>("POST", `/api/admin/client-invites/${encodeURIComponent(inviteId)}/resend`)).item),
+    cancelClientInvite: async (inviteId: string) => {
+      await call("DELETE", `/api/admin/client-invites/${encodeURIComponent(inviteId)}`);
     },
     resetAdminTotp: async (userId: string) => normalizeAdminUser(await must<unknown>("POST", `/api/admin/admins/${encodeURIComponent(userId)}/totp/reset`)),
     totpState: async () => normalizeTotpState(await must<unknown>("GET", "/api/account/totp")),

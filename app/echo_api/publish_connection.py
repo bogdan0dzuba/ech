@@ -24,11 +24,11 @@
 
 Пароли, токены и ответы чужих сервисов сюда не попадают: в ответе только коды причин.
 """
+from datetime import timedelta
+
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
-
-from datetime import timedelta
 
 from echo_api import blog as blog_mod
 from echo_api import repo_access, service_hold, wp_credentials
@@ -113,7 +113,8 @@ def _checkable(db: Session, client_id, site: Site | None, kind: str | None) -> b
 
 
 def _merge(db: Session, client_id, kind: str | None) -> str | None:
-    """Только у сохраненного доступа к репозиторию: auto, клиент разрешил нам сливать PR статей; manual, PR сливает владелец сайта сам."""
+    """Только у сохраненного доступа к репозиторию: auto, клиент разрешил нам сливать PR статей; manual, PR сливает
+    владелец сайта сам."""
     row = repo_access.get(db, client_id) if kind == "repo" else None
     if row is None or row.status == "revoked":
         return None  # доступа к репозиторию нет: и сливать нечего

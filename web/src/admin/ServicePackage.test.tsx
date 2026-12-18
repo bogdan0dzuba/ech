@@ -39,7 +39,7 @@ describe("Тариф клиента (админка)", () => {
   it("предлагает только включенные тарифы и назначает с датой", async () => {
     const api = panel();
     const select = await screen.findByLabelText("Тариф");
-    expect(Array.from(select.querySelectorAll("option")).map((o) => o.textContent)).toEqual(["Старт: 10 в месяц, 3 мес."]);
+    expect(Array.from(select.querySelectorAll("option")).map((o) => o.textContent)).toEqual(["Старт: 10 в месяц, 3 мес"]);
     const date = screen.getByLabelText(/Дата начала/);
     await userEvent.clear(date);
     await userEvent.type(date, "2026-12-01");
@@ -47,7 +47,7 @@ describe("Тариф клиента (админка)", () => {
     expect(api.assignClientPackage).toHaveBeenCalledWith("c1", { plan_id: "p1", started_on: "2026-12-01", carry_over: true });
     expect(await screen.findByText("Тариф назначен.")).toBeTruthy();
     expect(screen.getByText(/Перенесено при назначении: 4/)).toBeTruthy();
-    expect(screen.getByText(/Старый: 5 в месяц, 1 мес\., начало .*заменен другим/)).toBeTruthy();
+    expect(screen.getByText(/Старый: 5 в месяц, 1 мес, начало .*заменен другим/)).toBeTruthy();
   });
 
   it("замена: можно не переносить остаток; снятие вызывает endClientPackage", async () => {

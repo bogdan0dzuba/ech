@@ -39,6 +39,19 @@ function GooglePolicyLink() {
   );
 }
 
+/** Экран Google «приложение не проверено» (Issue #557, проверка приложения Google идет параллельно, решение 108): без
+ * предупреждения клиент принимает его за опасный сайт и бросает подключение. Показывается рядом с кнопкой «Подключить Google». */
+export const GOOGLE_UNVERIFIED_NOTE =
+  "Google может показать экран «Приложение не проверено»: проверка нашего приложения в Google еще идет, это ожидаемо. Чтобы продолжить, нажмите внизу экрана «Дополнительные настройки» и затем переход на echo-ai.tech. Доступ только на чтение, отключить его можно в любой момент.";
+
+function GoogleUnverifiedNote() {
+  return (
+    <p className="small muted" data-google-unverified>
+      {GOOGLE_UNVERIFIED_NOTE}
+    </p>
+  );
+}
+
 /** Кнопка «Подключить Google»: уводит на согласие Google. Показывать только при `Me.google_available` или когда подключение уже есть. */
 function useGoogleConnect(back?: string | null) {
   const api = useApi();
@@ -178,6 +191,7 @@ export function GoogleCard() {
           )}
         </div>
       )}
+      {owner && !confirm && me.google_available && g?.status !== "connected" && <GoogleUnverifiedNote />}
       {confirm && (
         <Banner kind="warn">
           <b>Отключить Google?</b> {GOOGLE_DISCONNECT_ERASES}
@@ -705,6 +719,7 @@ export function GoogleStep({
           </button>
         </div>
       )}
+      {needConnect && canConnect && <GoogleUnverifiedNote />}
       {needConnect && !canConnect && <Banner kind="info">Подключение Google сейчас недоступно.</Banner>}
       {partial && <Banner kind="info">{partial}</Banner>}
 

@@ -114,6 +114,17 @@ describe("карточка Google в настройках", () => {
     expect(screen.getByRole("link", { name: "Выбрать сайт" }).getAttribute("href")).toBe("/connect?step=google");
   });
 
+  it("экран Google «Приложение не проверено» объяснен рядом с кнопкой, у подключенного Google пояснения нет (Issue #557)", async () => {
+    await show(<GoogleCard />, base);
+    expect(screen.getByText(/Google может показать экран «Приложение не проверено»/).textContent).toMatch(/«Дополнительные настройки».*echo-ai\.tech/);
+    cleanup();
+    await show(<GoogleCard />, withConn({}, { site: { ...site, gsc_site_url: "sc-domain:ventprom.example" } }));
+    expect(screen.queryByText(/Приложение не проверено/)).toBeNull();
+    cleanup();
+    await show(<GoogleCard />, { ...base, google_available: false });
+    expect(screen.queryByText(/Приложение не проверено/)).toBeNull();
+  });
+
   it("выдан только Search Console: это полное подключение, GA4 «по желанию», без «частично» и без совета подключить заново (решение 802)", async () => {
     await show(<GoogleCard />, withConn({ scopes: [GSC_SCOPE] }));
     expect(screen.getByText("Search Console: доступ выдан")).toBeTruthy();
@@ -273,6 +284,12 @@ describe("шаг мастера «Google»", () => {
   const step = () => <Wizard g />;
   // GA4 необязателен (решение 802): блок выбора GA4 открывается согласием клиента
   const consent = async () => userEvent.click(await screen.findByLabelText(GA4_CONSENT_LABEL));
+
+  it("шаг мастера без подключения: пояснение об экране «Приложение не проверено» под кнопкой (Issue #557)", async () => {
+    await show(step(), base);
+    expect(screen.getByRole("button", { name: "Подключить Google" })).toBeTruthy();
+    expect(screen.getByText(/Google может показать экран «Приложение не проверено»/)).toBeTruthy();
+  });
 
   it("не подключен: объяснение, что шаг необязательный, и кнопка подключения; поиска нет", async () => {
     const api = await show(step(), base);

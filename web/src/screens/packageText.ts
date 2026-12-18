@@ -48,7 +48,7 @@ export function remainingText(v: PackageView): string {
 }
 
 export function planLabel(title: string, perMonth: number, term: number): string {
-  return `${title}: ${perMonth} в месяц, ${term} мес.`;
+  return `${title}: ${perMonth} в месяц, ${term} мес`; // точку ставит фраза, куда вставлен тариф («6 мес. Начало …»)
 }
 
 /** Ошибки админки тарифов и пакета словами. */

@@ -335,7 +335,7 @@ def test_apply_pins_keeps_pinned_topic_when_cap_is_below_its_slot():
     assert st.apply_pins(keys, {"e": {"slot": 1}}, 3) == ["a", "e", "b"]
 
 
-def test_chain_of_swaps_is_undone_by_restoring_the_first_topic(web, db, gw, monkeypatch):
+def _chain(web, db, gw, monkeypatch):
     cid, _boss, v = make_plan(web, db, gw, monkeypatch, cap=3)
     plan = v["strategy"]["result"]["month_plan"]["topics"]
     reserve = v["strategy"]["plan"]["reserve"]
@@ -344,15 +344,27 @@ def test_chain_of_swaps_is_undone_by_restoring_the_first_topic(web, db, gw, monk
     web.post("/api/strategy", headers=H)
     r = web.post("/api/strategy/topics/swap", json={"key": b, "with_key": c}, headers=H)
     assert r.status_code == 200, r.text
-    pin = db.scalar(select(StrategyTopicPin))
-    assert (pin.topic_key, pin.replaces_key, pin.slot) == (c, a, 0)  # замена C наследует место A
+    pins = {p.topic_key: p.replaces_key for p in db.scalars(select(StrategyTopicPin)).all()}
+    assert pins == {b: a, c: b}  # B осталась закрепленной, но отклонена: сборка плана ее пропускает
     v3 = web.post("/api/strategy", headers=H).json()
     assert v3["strategy"]["result"]["month_plan"]["topics"][0] == c
-    # возврат A отменяет и замену C: план такой же, как был, закрепления нет
+    return plan, a, b, c
+
+
+def test_restoring_the_first_topic_undoes_the_whole_chain_of_swaps(web, db, gw, monkeypatch):
+    plan, a, b, c = _chain(web, db, gw, monkeypatch)
     r = web.post("/api/strategy/topics/restore", json={"key": a}, headers=H)
     assert r.status_code == 200 and db.scalars(select(StrategyTopicPin)).all() == []
-    v4 = web.post("/api/strategy", headers=H).json()
-    assert v4["strategy"]["result"]["month_plan"]["topics"] == plan
+    assert web.post("/api/strategy", headers=H).json()["strategy"]["result"]["month_plan"]["topics"] == plan
+
+
+def test_restoring_the_middle_topic_undoes_only_the_last_swap(web, db, gw, monkeypatch):
+    plan, a, b, c = _chain(web, db, gw, monkeypatch)
+    r = web.post("/api/strategy/topics/restore", json={"key": b}, headers=H)
+    assert r.status_code == 200
+    assert {p.topic_key for p in db.scalars(select(StrategyTopicPin)).all()} == {b}  # замена B на месте A действует
+    new_plan = web.post("/api/strategy", headers=H).json()["strategy"]["result"]["month_plan"]["topics"]
+    assert new_plan[0] == b and c not in new_plan and a not in new_plan
 
 
 def test_lone_surrogate_in_note_and_reject_reason_is_cleaned_not_500(web, db, gw, monkeypatch):

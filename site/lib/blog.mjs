@@ -154,13 +154,23 @@ ${list}
   };
 }
 
+// Граница текста статьи для контентной аналитики Метрики и разметки BlogPosting: @id и url указывают на этот блок,
+// mainEntityOfPage и canonical остаются адресом страницы. Имя с подчеркиванием не совпадает ни с одним якорем
+// заголовка (slugify здесь и _slugify в app/echo_api/publishing/mdrender.py дают только a-z, 0-9 и дефис), поэтому
+// «## Article» сохраняет свою ссылку #article, а имя блока одно у всех статей и не меняется при правках текста.
+export const ARTICLE_BODY_ID = 'echo_article';
+// Версия разметки границы статьи: 1 до блока echo_article (@id ...#article без элемента), 2 с ним. Смена версии
+// начинает новую серию чтения Метрики (дочтения, прокрутка): данные разных версий не смешивать.
+export const ARTICLE_MARKUP_VERSION = 2;
+
 export function postPage(p) {
   const url = abs(`/blog/${p.slug}/`);
+  const bodyUrl = `${url}#${ARTICLE_BODY_ID}`;
   const body = html`<article class="wrap prose">
 <nav class="crumbs" aria-label="Хлебные крошки"><a href="/">Главная</a> / <a href="/blog/">Блог</a></nav>
 <h1>${p.title}</h1>
 <p class="small muted"><time datetime="${p.date}">${p.dateRu}</time>${p.updated !== p.date ? html` · обновлено <time datetime="${p.updated}">${p.updatedRu}</time>` : ''} · Echo AI</p>
-${raw(p.content)}
+<div id="${ARTICLE_BODY_ID}">${raw(p.content)}</div>
 <hr>
 <p class="small muted">Echo AI не обещает позиции, трафик и упоминания в нейросетях. Нашли ошибку: <a href="/kontakty/">напишите нам</a>.</p>
 </article>`;
@@ -168,7 +178,7 @@ ${raw(p.content)}
     path: `/blog/${p.slug}/`, title: p.title, description: p.description, body, nav: '/blog/', ogType: 'article',
     breadcrumbs: [{ name: 'Главная', path: '/' }, { name: 'Блог', path: '/blog/' }, { name: p.title, path: `/blog/${p.slug}/` }],
     ld: [{
-      '@type': 'BlogPosting', '@id': url + '#article', mainEntityOfPage: url, url, headline: p.title, description: p.description,
+      '@type': 'BlogPosting', '@id': bodyUrl, mainEntityOfPage: url, url: bodyUrl, headline: p.title, description: p.description,
       datePublished: p.date, dateModified: p.updated, inLanguage: 'ru', wordCount: p.words,
       author: { '@id': abs('/#org') }, publisher: { '@id': abs('/#org') }, isPartOf: { '@id': abs('/blog/#blog') },
     }],

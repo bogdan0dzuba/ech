@@ -8,7 +8,7 @@ import {
 import { createHash, randomBytes } from 'node:crypto';
 import { join, dirname, relative, resolve, sep, basename } from 'node:path';
 import { esc, html, raw } from './html.mjs';
-import { parsePostFile, parseFrontMatter, sortPosts } from './blog.mjs';
+import { ARTICLE_BODY_ID, parsePostFile, parseFrontMatter, sortPosts } from './blog.mjs';
 
 const OWN_DOMAIN = 'echo-ai.tech';
 const LABEL = /^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$/;
@@ -180,6 +180,7 @@ function indexPage(cfg, posts, year) {
 
 function postPage(cfg, p, year) {
   const link = url(cfg, `/${p.slug}/`);
+  const bodyUrl = `${link}#${ARTICLE_BODY_ID}`; // граница текста статьи: blog.mjs, ARTICLE_BODY_ID
   return {
     path: `/${p.slug}/`, title: p.title, description: p.description, year, ogType: 'article',
     breadcrumbs: [{ name: `Блог ${cfg.name}`, path: '/' }, { name: p.title, path: `/${p.slug}/` }],
@@ -187,12 +188,12 @@ function postPage(cfg, p, year) {
 <nav class="crumbs" aria-label="Хлебные крошки"><a href="/">Блог</a></nav>
 <h1>${p.title}</h1>
 <p class="small muted"><time datetime="${p.date}">${p.dateRu}</time>${p.updated !== p.date ? html` · обновлено <time datetime="${p.updated}">${p.updatedRu}</time>` : ''}</p>
-${raw(p.content)}
+<div id="${ARTICLE_BODY_ID}">${raw(p.content)}</div>
 <hr>
 <p class="small muted"><a href="/">Все статьи блога</a></p>
 </article>`,
     ld: [{
-      '@type': 'BlogPosting', '@id': link + '#article', mainEntityOfPage: link, url: link, headline: p.title, description: p.description,
+      '@type': 'BlogPosting', '@id': bodyUrl, mainEntityOfPage: link, url: bodyUrl, headline: p.title, description: p.description,
       datePublished: p.date, dateModified: p.updated, inLanguage: 'ru', wordCount: p.words,
       author: { '@id': url(cfg, '/#org') }, publisher: { '@id': url(cfg, '/#org') }, isPartOf: { '@id': url(cfg, '/#blog') },
     }],

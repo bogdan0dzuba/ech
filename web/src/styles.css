@@ -322,7 +322,7 @@ table.t tbody tr.clickable:hover { background: var(--surface-2); }
   .side { display: none; }
   .burger { display: inline-flex; }
   .topbar .btn, .topbar .burger, .content .btn.sm, .seg button { min-height: 40px; } /* кнопка под палец: не ниже 40 px на телефоне и планшете */
-  .content details > summary { padding: 10px 0; cursor: pointer; } /* раскрытие «Подробнее», «Показать текст»: строка не 20 px высотой */
+  .content details:not(.help-q) > summary { padding: 10px 0; cursor: pointer; } /* раскрытие «Подробнее», «Показать текст»: строка не 20 px высотой */
   .content { padding: 20px max(16px, env(safe-area-inset-right, 0px)) 96px max(16px, env(safe-area-inset-left, 0px)); }
   .topbar { padding: 8px max(16px, env(safe-area-inset-right, 0px)) 8px max(16px, env(safe-area-inset-left, 0px)); top: env(safe-area-inset-top, 0px); }
   .mobile-nav { display: flex; position: fixed; left: 0; right: 0; bottom: 0; z-index: 30; background: var(--glass); backdrop-filter: blur(12px); border-top: 1px solid var(--line); padding: 4px max(4px, env(safe-area-inset-right, 0px)) calc(4px + env(safe-area-inset-bottom, 0px)) max(4px, env(safe-area-inset-left, 0px)); justify-content: space-around; }

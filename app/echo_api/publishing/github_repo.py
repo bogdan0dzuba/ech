@@ -413,7 +413,7 @@ class RepoChannel:
             raise Rejected("repo: slug")
         try:
             data = self._fmt.render(slug=item.slug, title=item.title, description=item.description,
-                                    when=_day(item.published_on), html=item.body)
+                                    when=_day(item.published_on), html=item.body, markdown=item.markdown)
         except FormatError as e:
             raise Rejected("repo: " + e.code) from None
         mark = mark_for(self._secret, item.key, item.repo_round)
@@ -741,7 +741,7 @@ class RepoChannel:
         if not data or len(data) > MAX_FILE_BYTES:
             return "", ""
         title, body = self._fmt.read_back(data)
-        return title[:300], live_page.fragment_of(body)
+        return title[:300], live_page.fragment_of(self._fmt.body_html(body))
 
     # ---------- ответы ----------
     @staticmethod

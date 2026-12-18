@@ -37,9 +37,9 @@ def fmt(**kw):
 
 
 def item(slug="kak-vybrat", title="Как выбрать кухню: таблица размеров", body="<p>Первый абзац статьи про кухни "
-         "и размеры, длиннее сорока знаков.</p>\n\n<p>Второй</p>", key="echo-k1", repo_round=0):
+         "и размеры, длиннее сорока знаков.</p>\n\n<p>Второй</p>", key="echo-k1", repo_round=0, markdown=""):
     return Outgoing(key=key, channel="site", slug=slug, title=title, body=body, published_on="2026-12-10",
-                    description="Описание", repo_round=repo_round)
+                    description="Описание", repo_round=repo_round, markdown=markdown)
 
 
 class Live:
@@ -75,6 +75,10 @@ def channel(gh, live=None, secret=SECRET, problems=None, **kw):
     ({"fields": {"description": "d"}}, "format_fields"),
     ({"fields": {"title": "t", "date": "t"}}, "format_fields"),
     ({"extra": 1}, "format_keys"),
+    ({"body": "mdx"}, "format_body"),
+    # свой сборщик может экранировать сырой HTML: только markdown (решение 895)
+    ({"generator": "custom"}, "format_body"),
+    ({"generator": "custom", "body": "html"}, "format_body"),
 ])
 def test_format_is_strict(change, code):
     with pytest.raises(FormatError) as e:
@@ -95,6 +99,72 @@ def test_format_roundtrip_and_read_back():
     assert f.read_back(b"---\ntitle: 'It''s new' \n---\n<p>x</p>\n")[0] == "It's new"
     assert f.read_back(b"---\ntitle: plain text # note\n---\n")[0] == "plain text"
     assert f.read_back(b"---\ntitle: |\n  multi\n---\n")[0] == ""
+
+
+MD = ("Первый абзац статьи про кухни и размеры, длиннее сорока знаков.\r\n\r\n## Таблица\r\n\r\n"
+      "| a | b |\n|---|---|\n| 1 | 2 |\n")
+CUSTOM = {"generator": "custom", "body": "markdown", "dir": "blog",
+          "fields": {"title": "title", "description": "description", "date": "date"}, "static": {"status": "published"}}
+
+
+def md_item(markdown=MD, **kw):
+    return item(markdown=markdown, **kw)
+
+
+def test_markdown_body_written_as_in_content_file():
+    """Решение 895, часть 2: тело markdown пишется как в файле контента (переводы строк к LF), HTML тела не нужен."""
+    f = fmt(**CUSTOM)
+    data = f.render(slug="kak-vybrat", title="Заголовок", description="Описание", when=NOW, html="<p>не он</p>",
+                    markdown=MD)
+    text = data.decode()
+    assert text == ('---\ntitle: "Заголовок"\ndescription: "Описание"\ndate: "2026-12-10"\nstatus: "published"\n---\n\n'
+                    "Первый абзац статьи про кухни и размеры, длиннее сорока знаков.\n\n## Таблица\n\n"
+                    "| a | b |\n|---|---|\n| 1 | 2 |\n")
+    assert "\r" not in text and "не он" not in text
+    title, body = f.read_back(data)
+    assert title == "Заголовок"
+    html = f.body_html(body)  # тот же разборщик, что у статей: таблица и заголовок, сырого HTML нет
+    assert '<h2 id="tablica">Таблица</h2>' in html and "<table>" in html
+    frag = live_page.fragment_of(html)
+    assert frag and frag in live_page.norm_text("Первый абзац статьи про кухни и размеры, длиннее сорока знаков.")
+    assert fmt(generator="astro", body="markdown").body == "markdown"  # Astro .md тоже может взять markdown
+
+
+@pytest.mark.parametrize("bad,code", [("", "no_markdown"), ("\n \n", "no_markdown"), ("a\x00b", "bad_text"),
+                                      ("a\u2028b", "bad_text"), ("<div>скрытое</div>", "raw_html"),
+                                      ("Текст <span hidden>x</span>", "raw_html"), ("<!-- note -->", "raw_html")])
+def test_markdown_body_rejected(bad, code):
+    with pytest.raises(FormatError) as e:
+        fmt(**CUSTOM).render(slug="s", title="t", description="", when=NOW, html="<p>x</p>", markdown=bad)
+    assert e.value.code == code
+
+
+def test_markdown_without_raw_html_passes():
+    """Автоссылка, код и знаки сравнения не сырой HTML."""
+    ok = "Адрес <https://acme.example/a> и `<div>` в коде.\n\n```\n<p>пример</p>\n```\n\n2 < 3 и 5 > 4"
+    assert fmt(**CUSTOM).render(slug="s", title="t", description="", when=NOW, html="", markdown=ok)
+
+
+def test_markdown_raw_html_stays_text_on_read_back():
+    """Сырой HTML в markdown не исполняется ни в сверке, ни на echo-ai.tech (site/lib/blog.mjs экранирует так же)."""
+    html = fmt(**CUSTOM).body_html("<script>alert(1)</script>\n\nАбзац")
+    assert "<script>" not in html and "&lt;script&gt;" in html
+
+
+def test_publish_markdown_format_writes_markdown_and_empty_is_rejected():
+    gh = FakeGitHub()
+    ch = channel(gh, **CUSTOM)
+    res = ch.publish(md_item())
+    data = gh.branches["echo/kak-vybrat"]["files"]["blog/kak-vybrat.md"]
+    assert res.revision == blob_sha(data) and "## Таблица" in data.decode() and "<p>" not in data.decode()
+    gh.merge(1)
+    fr = ch.follow(md_item(), "1")
+    assert fr.state == PR_MERGED and fr.files_ok and fr.base_title == "Как выбрать кухню: таблица размеров"
+    assert fr.base_fragment and fr.base_fragment in live_page.norm_text(MD)
+    writes = len(gh.writes())
+    with pytest.raises(Rejected, match="no_markdown"):
+        channel(gh, **CUSTOM).publish(md_item(markdown="", slug="pusto"))
+    assert len(gh.writes()) == writes  # отказ до любого запроса на запись
 
 
 def test_inert_body_keeps_pre_text():

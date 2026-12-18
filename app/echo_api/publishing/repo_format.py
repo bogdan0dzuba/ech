@@ -11,13 +11,19 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from urllib.parse import urlsplit
 
+from markdown_it import MarkdownIt
+
+from . import mdrender
+
 FILES = ("{slug}.md", "{slug}/index.md")  # .mdx до этапа 4 запрещен: тело в MDX компилируется как JSX (Б1)
 # соседние имена: Astro падает на повторе id коллекции, поэтому занят адрес, если есть любое из них
 NEIGHBORS = ("{slug}.md", "{slug}.mdx", "{slug}/index.md", "{slug}/index.mdx")
-GENERATORS = ("astro",)  # этап 2: только Astro .md, где тело статьи не исполняется шаблонизатором (Б1)
+# astro: Astro .md, где тело статьи не исполняется шаблонизатором (Б1). custom: свой сборщик без шаблонизатора тела
+# (echo-ai.tech, site/build.mjs; решение 895): только тело markdown, сырой HTML такой сборщик может экранировать.
+GENERATORS = ("astro", "custom")
 OUR_FIELDS = ("title", "description", "date", "updated", "slug")
 DATE_FORMATS = ("date", "datetime")
-BODIES = ("html",)  # markdown: этап 4 (Hugo по умолчанию вырезает HTML)
+BODIES = ("html", "markdown")  # markdown: текст статьи как в файле контента (article.body_md), решение 895
 PRE_RE = re.compile(r"(<pre\b.*?</pre>)", re.S | re.I)
 DIR_PART = re.compile(r"^[A-Za-z0-9_-][A-Za-z0-9._-]{0,59}$")
 FORBIDDEN_DIRS = frozenset({".github", ".git", "node_modules", ".gitlab", ".circleci"})
@@ -73,7 +79,7 @@ class RepoFormat:
         if file not in FILES:
             raise FormatError("format_file")
         body = raw.get("body", "html")
-        if body not in BODIES:
+        if body not in BODIES or (generator == "custom" and body != "markdown"):
             raise FormatError("format_body")
         date_format = raw.get("date_format", "date")
         if date_format not in DATE_FORMATS:
@@ -125,7 +131,7 @@ class RepoFormat:
         return self.url.replace("{slug}", slug)
 
     # ---------- файл ----------
-    def render(self, *, slug: str, title: str, description: str, when: datetime, html: str) -> bytes:
+    def render(self, *, slug: str, title: str, description: str, when: datetime, html: str, markdown: str = "") -> bytes:
         """Файл статьи. Ошибка (FormatError) до любого запроса к репозиторию, если файл получился бы испорченным."""
         if _bad_chars(title) or _bad_chars(description):
             raise FormatError("bad_text")
@@ -141,12 +147,21 @@ class RepoFormat:
         for key, value in self.static:
             lines.append("%s: %s" % (key, _yaml_scalar(value)))
         lines.append("---")
-        body = inert_body(html)
+        body = markdown_body(markdown) if self.body == "markdown" else inert_body(html)
         data = ("\n".join(lines) + "\n\n" + body + "\n").encode("utf-8")
         if len(data) > MAX_FILE_BYTES:
             raise FormatError("too_big")
         return data
 
+    def body_html(self, body: str) -> str:
+        """Тело из файла как HTML для сверки первого абзаца на живой странице. Markdown переводится тем же
+        разборщиком, что статьи; не разобралось: пусто (проверка идет по адресу и заголовку)."""
+        if self.body != "markdown":
+            return body
+        try:
+            return mdrender.render_markdown(body)
+        except Exception:  # noqa: BLE001 - файл мог поправить владелец сайта, разбор не должен ронять слежение
+            return ""
 
     def read_back(self, data: bytes) -> tuple[str, str]:
         """Заголовок и тело из файла статьи, как он слит в ветку сайта (владелец мог поправить их в PR). Разбор только
@@ -195,6 +210,31 @@ def _yaml_read(value: str) -> str:
     if not value or value[0] in "|>&*!{[#":
         return ""
     return value.split(" #", 1)[0].strip()
+
+
+_RAW_HTML_MD = MarkdownIt("commonmark", {"html": True})
+
+
+def markdown_body(markdown: str) -> str:
+    """Тело markdown как в файле контента: переводы строк к LF, без пустых строк по краям. Пустое тело и управляющие
+    знаки (кроме перевода строки и табуляции) отклоняются до любого запроса к репозиторию. Сырой HTML тоже: mdrender и
+    site/lib/blog.mjs его экранируют, а сборщик клиента (Astro и другие) пропустил бы как есть, и на сайте вышел бы
+    другой текст, чем согласован (правило «один текст для людей и роботов»)."""
+    text = (markdown or "").replace("\r\n", "\n").replace("\r", "\n").strip("\n")
+    if not text.strip():
+        raise FormatError("no_markdown")
+    if _bad_chars(text):
+        raise FormatError("bad_text")
+    if _has_raw_html(text):
+        raise FormatError("raw_html")
+    return text
+
+
+def _has_raw_html(text: str) -> bool:
+    for tok in _RAW_HTML_MD.parse(text):
+        if tok.type == "html_block" or any(ch.type == "html_inline" for ch in tok.children or ()):
+            return True
+    return False
 
 
 def inert_body(html: str) -> str:

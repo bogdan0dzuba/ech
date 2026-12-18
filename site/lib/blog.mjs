@@ -11,6 +11,23 @@ export function dateRu(iso) {
   return `${d} ${MONTHS[m - 1]} ${y}`;
 }
 
+// Значение в двойных кавычках как в YAML: \\ \" \n \t \/ снимаются (так пишет файлы публикатор Echo AI, решение 895),
+// другая последовательность и кавычка без косой внутри - ошибка, а не молча другой заголовок.
+const DQ_ESCAPES = { '\\': '\\', '"': '"', n: '\n', t: '\t', '/': '/' };
+function unquoteDouble(inner, file, line) {
+  let out = '';
+  for (let i = 0; i < inner.length; i++) {
+    const c = inner[i];
+    if (c === '"') throw new Error(`${file}: кавычка внутри значения без \\: ${line}`);
+    if (c !== '\\') { out += c; continue; }
+    const e = DQ_ESCAPES[inner[i + 1]];
+    if (e === undefined) throw new Error(`${file}: неизвестная последовательность \\${inner[i + 1] ?? ''} в front matter: ${line}`);
+    out += e;
+    i++;
+  }
+  return out;
+}
+
 // Простейший разбор front matter: строки «ключ: значение», значение может быть в кавычках.
 export function parseFrontMatter(text, file = '') {
   const m = text.replace(/^﻿/, '').match(/^---\r?\n([\s\S]*?)\r?\n---\r?\n?([\s\S]*)$/);
@@ -21,7 +38,8 @@ export function parseFrontMatter(text, file = '') {
     const kv = line.match(/^([a-z_]+):\s*(.*)$/);
     if (!kv) throw new Error(`${file}: не разобрана строка front matter: ${line}`);
     let v = kv[2].trim();
-    if ((v.startsWith('"') && v.endsWith('"')) || (v.startsWith("'") && v.endsWith("'"))) v = v.slice(1, -1);
+    if (v.length >= 2 && v.startsWith('"') && v.endsWith('"')) v = unquoteDouble(v.slice(1, -1), file, line);
+    else if (v.length >= 2 && v.startsWith("'") && v.endsWith("'")) v = v.slice(1, -1).replaceAll("''", "'");
     meta[kv[1]] = v;
   }
   return { meta, body: m[2] };

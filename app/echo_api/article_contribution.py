@@ -474,7 +474,11 @@ def run(factory, yandex=None, google=None, deadline: float | None = None, hard_s
             counts["not_collected"] = len(ids) - n
             break
         try:
-            counts.update(collect_client(factory, client_id, yandex, google, Budget(CLIENT_LIMIT, hard_stop)))
+            budget = Budget(CLIENT_LIMIT, hard_stop)
+            counts.update(collect_client(factory, client_id, yandex, google, budget))
+            # те же числа по дням для своих дат (article_days): после снимков периода, тем же пределом времени
+            from echo_api import article_days
+            counts.update(article_days.collect_client(factory, client_id, yandex, google, budget))
         except crypto.KeyUnavailable:
             counts["key_unavailable"] += 1
             log.error("ключ шифрования токенов недоступен: вклад статей не читался")

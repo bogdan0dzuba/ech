@@ -13,6 +13,7 @@ from echo_api import crypto
 from echo_api import google_oauth as g
 from echo_api import yandex_oauth as y
 from echo_api.models import (
+    ArticleDay,
     ArticleReadingWeek,
     ArticleResult,
     ArticleWindow,
@@ -295,7 +296,8 @@ def report_lock_key(client_id) -> int:
 def erase_google_data(db: Session, client_id) -> None:
     """Стереть данные Google проекта, не фиксируя транзакцию: строки site_metric источников Google (числа и отметки
     проверки no_rows) и их история по дням (site_metric_history, Issue #602), снимки вклада статей Google
-    (article_window, Issue #604), выбранный сайт Search Console и ресурс
+    (article_window, Issue #604) и вклад статей по дням (article_day, остаток Issue 865), выбранный сайт Search
+    Console и ресурс
     GA4 (Issue #502, решение владельца 15.12.2026).
     Только этот client_id; Яндекс (числа, счетчик, Вебмастер) и исходный срез (решение 85: Google в него вручную не
     пишется) не затрагиваются.
@@ -319,6 +321,7 @@ def erase_google_data(db: Session, client_id) -> None:
     # вклад статей по числам Google (Issue #604): снимки Search Console, строки статей уходят каскадом
     db.execute(delete(ArticleWindow).where(ArticleWindow.client_id == client_id,
                                            ArticleWindow.source == "google_search"))
+    db.execute(delete(ArticleDay).where(ArticleDay.client_id == client_id, ArticleDay.source == "google_search"))
     db.execute(update(Site).where(Site.client_id == client_id).values(gsc_site_url=None, ga4_property_id=None))
 
 

@@ -66,7 +66,11 @@ REASONS = {
     "before_first_article": "Прежний период начат до выхода первой статьи Echo AI, сравнивать его не с чем.",
     "days_not_final": "Яндекс еще пересматривает данные последних дней: числа по статьям появятся, когда дни станут "
                       "окончательными.",
+    "range_not_final": "Данные последних трех дней сервисы еще уточняют: числа по статьям за эти даты появятся, когда "
+                       "дни станут окончательными.",
     "no_articles": "У сайта пока нет вышедших статей Echo AI.",
+    "days_missing": "Числа статей по дням за эти даты еще собираются: сбор идет раз в сутки, недостающие дни "
+                    "добавятся в ближайшие запуски. Неполную сумму не показываем.",
     "start_unknown": "Дата начала работы не задана.",
     "no_source_split": "Источники визитов по группам материалов не считаются: сервис знает источник визита и страницу "
                        "входа только по отдельности.",
@@ -189,10 +193,15 @@ def _block_values(block: dict, scope: str, keys: tuple):
 
 
 def _from_snapshot(db: Session, client_id, out: dict, source: str, scope: str, period: str,
-                   hide_google: bool) -> dict:
+                   hide_google: bool, custom: tuple | None = None) -> dict:
     if period not in FIXED:
-        return _unsupported(out, "custom_range")
-    got = ac.view(db, client_id, period, hide_google=hide_google)
+        if custom is None:
+            return _unsupported(out, "custom_range")
+        # свои даты: вклад статей суммой дней (article_days, остаток Issue 865), та же форма блока
+        from echo_api import article_days
+        got = article_days.view(db, client_id, custom[0], custom[1], hide_google=hide_google)
+    else:
+        got = ac.view(db, client_id, period, hide_google=hide_google)
     block = got["google_search" if source == "google_search" else "metrika"]
     if block is None:
         return _empty(out, got.get("reason") or "not_collected_yet")
@@ -221,6 +230,10 @@ def _from_snapshot(db: Session, client_id, out: dict, source: str, scope: str, p
     out["scope"].update(basis=basis, unsupported_metrics=[{"key": k, "reason": r} for k, r in missing],
                         fetched_at=block["fetched_at"], stale=block["stale"], articles=block["articles"],
                         previous_reason="no_previous_snapshot")
+    if got.get("data_from"):
+        out["scope"]["data_from"] = got["data_from"]  # свои даты начаты до выхода первой статьи: дни до нее не наши
+    if got.get("data_to"):
+        out["scope"]["data_to"] = got["data_to"]  # свои даты по «сегодня»: сумма по data_to
     out["current"] = {"from": block["from"], "to": block["to"], "days": (date.fromisoformat(block["to"]) -
                                                                          date.fromisoformat(block["from"])).days + 1,
                       "values": values}
@@ -331,7 +344,7 @@ def _change(cur, prev) -> dict:
 
 
 def apply_scope(db: Session, client_id, key: str, period: str, scope: str, body: dict,
-                hide_google: bool = False) -> dict:
+                hide_google: bool = False, custom: tuple | None = None) -> dict:
     """Ответ под фильтром scope = echo или rest. body: ответ «весь сайт» за тот же период (даты и статус). Только
     чтение. Числа всего сайта в ответ не попадают."""
     out = _scoped_body(body, scope)
@@ -342,7 +355,7 @@ def apply_scope(db: Session, client_id, key: str, period: str, scope: str, body:
             return _unsupported(out, "other_basis")
         return _yandex_echo(db, client_id, out, body, period)
     # google_search и goals: снимки вклада статей
-    return _from_snapshot(db, client_id, out, key, scope, period, hide_google)
+    return _from_snapshot(db, client_id, out, key, scope, period, hide_google, custom)
 
 
 # ---------- общий вход ----------
@@ -360,7 +373,7 @@ def view(db: Session, client_id, key: str, period: str, scope: str = "all", date
         body["baseline"] = baseline_block(db, client_id, key, period, body)
     else:
         try:
-            body = apply_scope(db, client_id, key, period, scope, body, hide_google=hide_google)
+            body = apply_scope(db, client_id, key, period, scope, body, hide_google=hide_google, custom=custom)
         except Exception:  # noqa: BLE001 - сбой фильтра не должен отдавать 500 с текстом; значения не пишем
             log.warning("фильтр аналитики: %s не собран (%s)", key, type(sys.exc_info()[1]).__name__)
             db.rollback()

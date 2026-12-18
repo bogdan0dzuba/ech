@@ -1,4 +1,4 @@
-import { useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent, type PointerEvent } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent, type PointerEvent, type ReactNode } from "react";
 import { niceMax } from "./LineChart";
 
 /**
@@ -30,6 +30,8 @@ export interface DayChartProps {
   lowerIsBetter?: boolean;
   format?: (v: number) => string;
   markers?: DayMarker[];
+  /** Ссылка метки внутри приложения (Link роутера); по умолчанию обычная ссылка. */
+  renderMarkerLink?: (m: DayMarker) => ReactNode;
   height?: number;
 }
 
@@ -279,7 +281,7 @@ export function DayChart(p: DayChartProps) {
           <ul>
             {markers.map((m) => (
               <li key={`l${m.day}${m.label}`}>
-                <span className="muted">{dayShort(m.day)}</span> {m.href ? <a href={m.href}>{m.label}</a> : m.label}
+                <span className="muted">{dayShort(m.day)}</span> {m.href ? (p.renderMarkerLink ? p.renderMarkerLink(m) : <a href={m.href}>{m.label}</a>) : m.label}
               </li>
             ))}
           </ul>

@@ -34,14 +34,18 @@ on:
         options: [lida]
         required: false
       public_name:
-        description: 'set-public: только ECHO_SIGNUP, ECHO_GOOGLE_SCOPES или ECHO_ADMIN_INVITE_MAIL (логины списка допуска задаются только в консоли root: значения входов и env видны в публичном журнале)'
+        description: 'set-public: только ECHO_SIGNUP, ECHO_GOOGLE_SCOPES, ECHO_ADMIN_INVITE_MAIL или ECHO_COMPANY_PROFILE (логины списка допуска задаются только в консоли root: значения входов и env видны в публичном журнале)'
         type: choice
-        options: [ECHO_SIGNUP, ECHO_GOOGLE_SCOPES, ECHO_ADMIN_INVITE_MAIL]
+        options: [ECHO_SIGNUP, ECHO_GOOGLE_SCOPES, ECHO_ADMIN_INVITE_MAIL, ECHO_COMPANY_PROFILE]
         required: false
       public_value:
-        description: 'set-public: для ECHO_SIGNUP allowlist или closed (open запрещен); для ECHO_GOOGLE_SCOPES gsc или gsc,ga4; для ECHO_ADMIN_INVITE_MAIL on или off. Список выбора, чтобы логин нельзя было ввести в публичный вход'
+        description: 'set-public: для ECHO_SIGNUP allowlist или closed (open запрещен); для ECHO_GOOGLE_SCOPES gsc или gsc,ga4; для ECHO_ADMIN_INVITE_MAIL on или off; для ECHO_COMPANY_PROFILE off, all или clients (id клиентов во входе company_clients). Список выбора, чтобы логин нельзя было ввести в публичный вход'
         type: choice
-        options: [allowlist, closed, gsc, 'gsc,ga4', 'on', 'off']
+        options: [allowlist, closed, gsc, 'gsc,ga4', 'on', 'off', all, clients]
+        required: false
+      company_clients:
+        description: 'set-public ECHO_COMPANY_PROFILE=clients: id клиентов (UUID строчными) через запятую, не больше 20; больше нигде не используется. Это идентификаторы, не логины и не адреса: как у publication-decide они видны в публичном журнале запуска'
+        type: string
         required: false
 
 permissions:
@@ -67,6 +71,7 @@ jobs:
       PUBLICATION: ${{ inputs.publication }}
       DECISION: ${{ inputs.decision }}
       PROBE_SITE: ${{ inputs.probe_site }}
+      COMPANY_CLIENTS: ${{ inputs.company_clients }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -131,7 +136,17 @@ jobs:
                 ECHO_SIGNUP) [[ "$PUBLIC_VALUE" == allowlist || "$PUBLIC_VALUE" == closed ]] || { echo "::error::ECHO_SIGNUP: только allowlist или closed"; exit 1; } ;;
                 ECHO_GOOGLE_SCOPES) [[ "$PUBLIC_VALUE" == gsc || "$PUBLIC_VALUE" == gsc,ga4 ]] || { echo "::error::ECHO_GOOGLE_SCOPES: только gsc или gsc,ga4"; exit 1; } ;;
                 ECHO_ADMIN_INVITE_MAIL) [[ "$PUBLIC_VALUE" == on || "$PUBLIC_VALUE" == off ]] || { echo "::error::ECHO_ADMIN_INVITE_MAIL: только on или off"; exit 1; } ;;
-                *) echo "::error::через workflow задаются только ECHO_SIGNUP, ECHO_GOOGLE_SCOPES и ECHO_ADMIN_INVITE_MAIL; ECHO_SIGNUP_ALLOWLIST (логины) только в консоли root: echo-ctl set-public"; exit 1 ;;
+                ECHO_COMPANY_PROFILE)
+                  # «О компании» (решение 935): off, all или clients + id клиентов из company_clients (echo-ctl проверяет значение еще раз)
+                  case "$PUBLIC_VALUE" in
+                    off|all) ;;
+                    clients)
+                      uuid='[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}'
+                      [[ "$COMPANY_CLIENTS" =~ ^${uuid}(,${uuid}){0,19}$ ]] || { echo "::error::company_clients: от 1 до 20 id клиентов (UUID строчными) через запятую, без пробелов"; exit 1; }
+                      PUBLIC_VALUE="clients:$COMPANY_CLIENTS" ;;
+                    *) echo "::error::ECHO_COMPANY_PROFILE: только off, all или clients"; exit 1 ;;
+                  esac ;;
+                *) echo "::error::через workflow задаются только ECHO_SIGNUP, ECHO_GOOGLE_SCOPES, ECHO_ADMIN_INVITE_MAIL и ECHO_COMPANY_PROFILE; ECHO_SIGNUP_ALLOWLIST (логины) только в консоли root: echo-ctl set-public"; exit 1 ;;
               esac
               printf '%s\n' "$PUBLIC_VALUE" | ssh $SSH_OPTS echo "$ctl set-public $PUBLIC_NAME" ;;
             migrate)       ssh $SSH_OPTS echo "$ctl api-install $REL && $ctl migrate $REL" ;;

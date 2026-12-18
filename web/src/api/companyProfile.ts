@@ -1,0 +1,122 @@
+// «О компании» с автозаполнением с сайта (решение 935, docs/COMPANY-PROFILE.md, раздел 8.3): разбор ответов
+// /api/company-profile. Нет данных остается null или пустым списком, не нулем; неизвестный статус не придумывается:
+// элемент с непонятным статусом считается «нужно уточнить» (его не подтвердить молча), а непонятное состояние
+// изучения «не запускали».
+import {
+  ApiRequestError,
+  type CompanyAnalysisStatus,
+  type CompanyChange,
+  type CompanyConfirmResult,
+  type CompanyConflictOption,
+  type CompanyField,
+  type CompanyItem,
+  type CompanyItemOrigin,
+  type CompanyItemStatus,
+  type CompanyProfileState,
+  type CompanyQuestion,
+  type CompanySource,
+} from "./types";
+
+const bad = () => new ApiRequestError("bad_response", 502);
+const obj = (raw: unknown): Record<string, unknown> => {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) throw bad();
+  return raw as Record<string, unknown>;
+};
+const isObj = (x: unknown): x is Record<string, unknown> => !!x && typeof x === "object" && !Array.isArray(x);
+const str = (v: unknown): string => (typeof v === "string" ? v : "");
+const strOrNull = (v: unknown): string | null => (typeof v === "string" && v !== "" ? v : null);
+const int = (v: unknown): number => (typeof v === "number" && Number.isFinite(v) && v >= 0 ? Math.floor(v) : 0);
+const list = (v: unknown): unknown[] => (Array.isArray(v) ? v : []);
+const strings = (v: unknown): string[] => list(v).filter((x): x is string => typeof x === "string");
+
+const ANALYSIS: readonly CompanyAnalysisStatus[] = ["not_started", "queued", "running", "done", "partial", "unavailable", "skipped", "failed"];
+const ITEM_STATUS: readonly CompanyItemStatus[] = ["found", "suggested", "confirmed", "needs_input"];
+const ORIGIN: readonly CompanyItemOrigin[] = ["site", "system", "client", "brief"];
+
+function conflict(v: unknown): CompanyConflictOption[] | null {
+  if (!Array.isArray(v)) return null;
+  const out = v.filter(isObj).map((o) => ({ text: str(o.text), page_title: strOrNull(o.page_title), quote: str(o.quote) }));
+  return out.length ? out : null;
+}
+
+function item(o: Record<string, unknown>): CompanyItem {
+  const status = ITEM_STATUS.find((s) => s === o.status) ?? "needs_input";
+  const origin = ORIGIN.find((s) => s === o.origin) ?? "site";
+  return {
+    id: str(o.id),
+    text: str(o.text),
+    status,
+    origin,
+    sensitive: o.sensitive === true,
+    sources: list(o.sources).filter(isObj).map((s) => ({ page_title: strOrNull(s.page_title) })),
+    conflict: conflict(o.conflict),
+    ...(typeof o.priority === "boolean" ? { priority: o.priority } : {}),
+  };
+}
+
+function field(o: Record<string, unknown>): CompanyField {
+  return {
+    id: str(o.id),
+    required: o.required === true,
+    collapsed: o.collapsed === true,
+    items: list(o.items).filter(isObj).map(item),
+    empty_text: strOrNull(o.empty_text),
+  };
+}
+
+function question(o: Record<string, unknown>): CompanyQuestion {
+  return {
+    id: str(o.id),
+    text: str(o.text),
+    options: list(o.options).filter(isObj).map((x) => ({ id: str(x.id), label: str(x.label), preselected: x.preselected === true })),
+    multiple: o.multiple === true,
+  };
+}
+
+export function normalizeCompanyProfile(raw: unknown): CompanyProfileState {
+  const r = obj(raw);
+  const a = isObj(r.analysis) ? r.analysis : {};
+  return {
+    enabled: r.enabled === true,
+    analysis: {
+      status: ANALYSIS.find((s) => s === a.status) ?? "not_started",
+      pages_read: int(a.pages_read),
+      facts: int(a.facts),
+      finished_at: strOrNull(a.finished_at),
+      reason_text: strOrNull(a.reason_text),
+    },
+    fields: list(r.fields).filter(isObj).map(field),
+    questions: list(r.questions).filter(isObj).map(question),
+    changes_pending: int(r.changes_pending),
+    version: int(r.version),
+    saved_at: strOrNull(r.saved_at),
+    confirmed_at: strOrNull(r.confirmed_at),
+    needs_confirm: r.needs_confirm === true,
+    unseen: strings(r.unseen),
+    required_missing: strings(r.required_missing),
+  };
+}
+
+export function normalizeCompanyChanges(raw: unknown): CompanyChange[] {
+  const r = obj(raw);
+  return list(r.changes).filter(isObj).map((o) => ({
+    id: str(o.id),
+    field: str(o.field),
+    action: o.action === "replace" || o.action === "remove" ? o.action : "add",
+    item_id: strOrNull(o.item_id),
+    old_text: strOrNull(o.old_text),
+    new_text: strOrNull(o.new_text),
+    sources: list(o.sources).filter(isObj).map((s) => ({ page_title: strOrNull(s.page_title), quote: str(s.quote) })),
+  }));
+}
+
+export function normalizeCompanySource(raw: unknown): CompanySource {
+  const r = obj(raw);
+  if (typeof r.page_url !== "string" || !/^https?:\/\//.test(r.page_url)) throw bad();
+  return { page_url: r.page_url, page_title: strOrNull(r.page_title), quotes: strings(r.quotes), captured_at: str(r.captured_at) };
+}
+
+export function normalizeCompanyConfirm(raw: unknown): CompanyConfirmResult {
+  const r = obj(raw);
+  return { confirmed_at: str(r.confirmed_at), fields: strings(r.fields), left: strings(r.left), unseen: strings(r.unseen) };
+}

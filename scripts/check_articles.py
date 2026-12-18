@@ -1510,6 +1510,23 @@ def check_missing_variants(c: Client, targets: set, out: list):
                 out.append(Finding("error", art.rel, "variant-missing", f"для канала «{code}» нет файла {f.relative_to(art.path.parent.parent).as_posix()}"))
 
 
+def check_removed_articles(cdir: Path, changed: set, repo: Path | None, out: list):
+    """Удаленный или переименованный файл статьи (Issue #619, аудит A12-01). Тему снимают `status: draft`, а не удалением:
+    импорт полного снимка снимет статью без файла (`withdrawn file_removed`), но начатую не снимет (отказ, решает
+    человек), вышедшая останется вышедшей, а переименование дает новую статью на новое согласование. Смену поля `slug`
+    внутри файла эта строка не видит (ее ловит только импорт). Согласована
+    ли статья, CI не знает, поэтому строка проверяющему, а не блокирующая: до согласования удаление и переименование
+    обычны (пересборка плана)."""
+    prefix = rel_path(cdir, repo) + "/"
+    for x in sorted(changed):
+        tail = x[len(prefix):] if x.startswith(prefix) else ""
+        if re.fullmatch(r"\d{4}-\d{2}/[^/]+\.md", tail) and not ((repo or ROOT) / x).exists():
+            out.append(Finding("review", x, "article-removed",
+                               "файл статьи удален или переименован: тему снимают статусом draft; импорт снимет статью "
+                               "без файла, пока публикация не начата (начатую решает человек, вышедшая остается), "
+                               "переименованную клиент согласует заново"))
+
+
 # ---------- запуск ----------
 
 def changed_files(base: str, repo: Path | None = None) -> set:
@@ -1631,6 +1648,8 @@ def run(content: Path = CONTENT, changed: set | None = None, today: dt.date | No
         check_missing_variants(c, targets_a, findings)
         check_prices_files(c, changed, repo, findings)
         check_extra_briefs(c, changed, repo, findings)
+        if changed is not None:
+            check_removed_articles(cdir, changed, repo, findings)
         inputs = changed_inputs(cdir, content, changed, repo) if changed is not None else []
         if inputs:
             findings.append(Finding("review", rel_path(cdir, repo), "inputs-changed",

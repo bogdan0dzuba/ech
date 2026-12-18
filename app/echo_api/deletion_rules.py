@@ -74,6 +74,12 @@ DELETION_RULES: dict[str, Rule] = {
     "site_edit": Rule(DELETE, "Б", "правки сайта со снимками текста"),
     "site_edit_event": Rule(DELETE, "Б", "события правок сайта"),
     "site_edit_setting": Rule(DELETE, "Б", "настройки правок сайта"),
+    # В. «О компании» с автозаполнением (решение 935): черновик и найденное на сайте; анкета остается в `brief`
+    "company_profile_run": Rule(DELETE, "В", "запуски извлечения сведений о компании с сайта"),
+    "company_profile_fact": Rule(DELETE, "В", "факты с цитатами, найденные на страницах сайта"),
+    "company_profile_draft": Rule(DELETE, "В", "черновик «О компании»: тексты, ответы на вопросы"),
+    "company_profile_change": Rule(DELETE, "В", "предложения изменений «О компании» и решения по ним"),
+    "company_profile_confirm": Rule(DELETE, "В", "журнал подтверждений «О компании»: поля и источники, без значений"),
     "index_gate": Rule(DELETE, "Б", "калитка выпуска статей по индексации: пороги и итог расчета (#609)"),
     # контрольные вопросы к нейросетям (Issue #658): панель, замеры, ответы, расходы клиента. Расходы замеров клиента
     # уходят вместе с замерами (составной ключ на замер, каскад); итог расходов месяца по платформе их больше не видит
@@ -148,7 +154,9 @@ DELETE_ORDER: tuple[str, ...] = (
     "ai_brand_alias", "ai_probe_answer", "ai_probe_spend", "article_result", "article_search_day",
     "article_window_page", "article_window", "article_reading_page", "article_reading_week",
     "article_day_page", "article_day", "audit_log",
-    "audit_report", "brief", "client_blog", "connection", "index_gate", "indexnow_submission", "membership",
+    "audit_report", "brief", "client_blog", "company_profile_fact", "company_profile_run", "company_profile_draft",
+    "company_profile_change", "company_profile_confirm",
+    "connection", "index_gate", "indexnow_submission", "membership",
     "notify_link_code", "notify_message", "notify_report_message", "repo_access", "service_package_event",
     "service_package", "tg_channel",
     "site_baseline_item", "site_edit_event", "site_edit_setting",

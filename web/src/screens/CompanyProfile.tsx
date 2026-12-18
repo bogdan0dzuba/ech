@@ -362,11 +362,20 @@ function ChangesList({ draft, readOnly, onClose }: { draft: Draft; readOnly: boo
   const [list, setList] = useState<CompanyChange[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-  const load = () => api.getCompanyChanges().then(setList, (e) => setError(errorText(e)));
+  // Карточка уходит с сервера, когда ее основание устарело (автосохранение, подтверждение, принятие другой; решение
+  // 967): список перечитывается после каждого сохранения, а число на плашке сверяется со списком.
+  const load = () =>
+    api.getCompanyChanges().then(
+      (l) => {
+        setList(l);
+        if (l.length !== draft.view?.changes_pending) void draft.reload(null).catch(() => undefined);
+      },
+      (e) => setError(errorText(e)),
+    );
   useEffect(() => {
     void load();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [api]);
+  }, [api, draft.savedAt]);
   async function decide(ids: string[], accept: boolean) {
     setBusy(true);
     setError(null);

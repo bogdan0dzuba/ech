@@ -221,6 +221,33 @@ describe("«О компании»: экран и шаг мастера (реше
     await waitFor(() => expect(gets).toBe(2));
   });
 
+  it("карточка ушла после автосохранения (основание устарело, решение 967): список и число перечитаны", async () => {
+    let saved = false;
+    setup("changes", {
+      wrap: (api) => ({
+        patchCompanyDraft: async (v, ops) => {
+          saved = true;
+          return api.patchCompanyDraft(v, ops);
+        },
+        getCompanyChanges: async () => {
+          const l = await api.getCompanyChanges();
+          return saved ? l.filter((c) => c.id !== "c1") : l;
+        },
+        getCompanyProfile: async () => {
+          const s = await api.getCompanyProfile();
+          return saved ? { ...s, changes_pending: 1 } : s;
+        },
+      }),
+    });
+    await userEvent.click(await screen.findByRole("button", { name: "Посмотреть" }, SLOW));
+    expect(await screen.findByRole("button", { name: "Принять: Шумоглушение вентиляции" })).toBeTruthy();
+    await userEvent.click(screen.getByRole("button", { name: "Узнаваемость компании" }));
+    await waitFor(() => expect(screen.queryByRole("button", { name: "Принять: Шумоглушение вентиляции" })).toBeNull(), SLOW);
+    expect(screen.getByRole("button", { name: "Принять: Монтаж от 8 000 руб за точку" })).toBeTruthy();
+    await userEvent.click(screen.getByRole("button", { name: "Свернуть" }));
+    expect(await screen.findByText(/На сайте нашли изменения: 1/)).toBeTruthy();
+  });
+
   it("сайт недоступен: причина словами, вопросы работают, «Не нашли на сайте» с «Дополнить»", async () => {
     setup("unavailable", { wizard: true });
     expect(await screen.findByText("Сайт не открылся: сайт не отвечает. Ответьте на вопросы, а сайт мы проверим еще раз позже.")).toBeTruthy();

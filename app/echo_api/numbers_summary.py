@@ -160,9 +160,17 @@ def _pages_flags(db: Session, client_id, site: Site | None, row: SiteMetric | No
     pages= ok, error:<код> (основной код или подробность отчета), skipped:<причина>, - (не собирались для нынешнего
     счетчика); pagesum= ok (визиты всех страниц окна равны визитам без роботов источника goals за то же окно: страница
     входа не теряет визитов), differ, nocmp (окна разные или числа нет), -; pageown= all (не меньше 99 процентов
-    визитов на сайте клиента), most (от половины), some (меньше половины), none, -; pageblog= yes или no (есть
-    страницы группы «Статьи блога»: внутри site.blog_url или, без него, раздела с обычным именем), -."""
-    out = {"pages": "-", "pagesum": "-", "pageown": "-", "pageblog": "-"}
+    визитов с известным адресом входа на сайте клиента), most (от половины), some (меньше половины), none, -;
+    pageblog= yes или no (есть страницы группы «Статьи блога»: внутри site.blog_url или, без него, раздела с обычным
+    именем), -. Для разбора без значений (решение 872, уточнение после живой сверки на Лиде 18.12): pagenp= и pageoth=
+    доля визитов без адреса входа и визитов на чужие имена сайта среди всех визитов окна (none: 0, low: меньше 10
+    процентов, some: меньше половины, most: от половины; - без итога и при обрезанном отчете, где адреса остатка
+    неизвестны); pageseg= yes или no (есть ли среди до 500 страниц снимка строки внутри раздела с обычным именем,
+    BLOG_SEGMENTS, независимо от site.blog_url; адреса, сведенные к «*», не считаются); pageblogby= site (раздел
+    статей указан) или names;
+    pagerows= 0, 1-9, 10-99, 100+ (число страниц окна)."""
+    out = {"pages": "-", "pagesum": "-", "pageown": "-", "pageblog": "-", "pagenp": "-", "pageoth": "-",
+           "pageseg": "-", "pageblogby": "-", "pagerows": "-"}
     subject = sh.subject_of("goals", site) if site is not None else None
     win = db.get(SitePageWindow, (client_id, "28"))
     if win is None or subject is None or win.subject != subject:
@@ -186,14 +194,32 @@ def _pages_flags(db: Session, client_id, site: Site | None, row: SiteMetric | No
     out["pagesum"] = "nocmp" if humans is None or total is None or not same else (
         "ok" if humans == total else "differ")
     # обрезанный отчет (cut): остаток до итога считается своим, его страницы неизвестны
-    own = (sum(r[1] for r in cur.get("rows") or []) + ((cur.get("rest") or [0, 0])[1])
-           + ((cur.get("cut") or [0])[0] or 0))
-    if total:
-        share = own / total
+    rows = cur.get("rows") or []
+    own = sum(r[1] for r in rows) + ((cur.get("rest") or [0, 0])[1]) + ((cur.get("cut") or [0])[0] or 0)
+    no_page = (cur.get("no_page") or [0])[0] or 0
+    other = (cur.get("other") or [0])[0] or 0
+    known = (total or 0) - no_page  # визиты без адреса входа не «чужие»: их страница неизвестна
+    if known > 0:
+        share = own / known
         out["pageown"] = "all" if share >= 0.99 else "most" if share >= 0.5 else "some" if own else "none"
+    # обрезанный отчет: адреса входа остатка неизвестны (доля без адреса и чужих имен не ноль, а «нет данных»)
+    if total and cur.get("cut") is None and cur.get("no_page") is not None:
+        out["pagenp"], out["pageoth"] = _share(no_page, total), _share(other, total)
     blog = sp._blog_prefix(site)
-    out["pageblog"] = "yes" if any(sp._group(r[0], {}, blog) == "blog" for r in cur.get("rows") or []) else "no"
+    out["pageblog"] = "yes" if any(sp._group(r[0], {}, blog) == "blog" for r in rows) else "no"
+    out["pageseg"] = "yes" if any(sp._group(r[0], {}, None) == "blog" for r in rows) else "no"
+    out["pageblogby"] = "site" if blog else "names"
+    n = cur.get("pages")
+    if isinstance(n, int):
+        out["pagerows"] = "0" if n == 0 else "1-9" if n < 10 else "10-99" if n < 100 else "100+"
     return out
+
+
+def _share(part: int, whole: int) -> str:
+    """Доля словом без числа (решение 110: значений в публичном журнале нет)."""
+    if not part:
+        return "none"
+    return "low" if part * 10 < whole else "some" if part * 2 < whole else "most"
 
 
 def _source(key: str, built: dict | None, row: SiteMetric | None, wm: WmSync | None) -> dict:
@@ -307,7 +333,8 @@ DAY_KEYS = ("goals", "search", "google_search", "google_genai", "google_traffic"
 PERIOD_REASONS = frozenset({"not_collected_yet", "days_not_collected_yet", "incomplete_period", "history_short",
                             "support_hidden", "site_missing", "host_not_selected", "counter_not_selected",
                             "google_not_connected", "google_scope_not_granted", "gsc_not_selected", "ga4_not_selected",
-                            "subject_changed", "data_unreadable", "internal", *(sh.ERROR_CODES - {"no_rows"})})
+                            "subject_changed", "data_unreadable", "internal", "metrika_no_visits",
+                            *(sh.ERROR_CODES - {"no_rows"})})
 
 
 def _days(db: Session, client_id) -> list[dict]:
@@ -409,8 +436,8 @@ def _line(group: str, s: dict) -> str:
 def _pages_line(s: dict) -> str:
     """Признаки страниц сайта (решение 872) отдельной строкой: в строке metrika/goals они не помещались в предел
     echo-ctl (300 знаков) при длинных кодах сбоя."""
-    return "  metrika/pages: pages=%s pagesum=%s pageown=%s pageblog=%s" % (
-        s.get("pages", "-"), s.get("pagesum", "-"), s.get("pageown", "-"), s.get("pageblog", "-"))
+    keys = ("pages", "pagesum", "pageown", "pageblog", "pagenp", "pageoth", "pageseg", "pageblogby", "pagerows")
+    return "  metrika/pages: " + " ".join("%s=%s" % (k, s.get(k, "-")) for k in keys)
 
 
 def render(views: list[dict], moment: datetime) -> list[str]:

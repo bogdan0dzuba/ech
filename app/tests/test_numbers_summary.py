@@ -469,3 +469,16 @@ def test_publish_line_shows_engine_place_state_and_repo_codes_only(db):
                                "fix=no_access handoff=- repo=- format=-")
     assert "echo-ai.tech/blog" not in out and "static.example" not in out
     assert all(re.fullmatch(r"[A-Za-z0-9 _=:.,()/+-]{0,300}", ln) for ln in out.splitlines()), out
+
+
+def test_days_line_names_metrika_without_visits_not_other(db):
+    """Решение 876: окно Метрики без визитов печатается своей причиной (по ней проверяют выкат), а не other."""
+    client = full_lida(db)
+    db.execute(text("DELETE FROM site_metric WHERE client_id = :c AND source = 'goals'"), {"c": client.id})
+    db.commit()
+    sh.record_error(db, client.id, "goals", str(COUNTER), "no_rows", started_at=now())
+    db.commit()
+    out = summary(db)
+    goals = lines_of(out, "days goals:")[0]
+    assert "p28=no_data/metrika_no_visits p90=no_data/metrika_no_visits" in goals, goals
+    assert "reason=metrika_no_visits" in lines_of(out, "metrika/goals:")[0]

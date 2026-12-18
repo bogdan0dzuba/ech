@@ -1,0 +1,213 @@
+"""Админка «Клиенты» (18.12.2026): почта владельца и способы входа, поиск, фильтры, сортировка, этап подключения,
+карточка клиента. Числа Google админу не отдаются (решение 110), нет почты это null."""
+import uuid
+
+from fastapi.testclient import TestClient
+from helpers import ORIGIN, sign_in
+from sqlalchemy import select, update
+from test_client_stage import CHOSEN, make, rec
+
+from echo_api import yandex_oauth as y
+from echo_api.main import app
+from echo_api.models import AppUser, Client, Membership, ServicePackage, now
+
+H = {"Origin": ORIGIN}
+
+
+def boss(web, monkeypatch):
+    monkeypatch.setenv("ECHO_SUPERADMIN_YANDEX_LOGIN", "ivan")
+    sign_in(web)
+    return web
+
+
+def names(r):
+    return [i["name"] for i in r.json()["items"]]
+
+
+def set_email(db, cid, email):
+    """email=None: владелец вошел только через Яндекс ID (у человека обязан быть хотя бы один способ входа)."""
+    uid = db.scalar(select(Membership.user_id).where(Membership.client_id == cid))
+    values = {"email": email}
+    if email is None:
+        values.update(yandex_uid="y" + uuid.uuid4().hex[:10], yandex_login="login-" + uuid.uuid4().hex[:6])
+    db.execute(update(AppUser).where(AppUser.id == uid).values(**values))
+    db.commit()
+
+
+def test_owner_email_and_login_methods(web, db, gw, monkeypatch):
+    b = boss(web, monkeypatch)
+    cid = make(db, "С почтой")
+    set_email(db, cid, "owner.one@example.test")
+    items = {i["name"]: i for i in b.get("/api/admin/clients").json()["items"]}
+    mine = items["С почтой"]["owner"]
+    assert mine["email"] == "owner.one@example.test" and mine["login_methods"] == ["email"] and mine["members"] == 1
+    # владелец, вошедший через Яндекс ID и без почты: честно «нет почты», а не пустая строка
+    boss_item = next(i for n, i in items.items() if n != "С почтой")
+    assert boss_item["owner"]["email"] is None and boss_item["owner"]["login_methods"] == ["yandex"]
+    assert "yandex_login" not in b.get("/api/admin/clients").text
+
+
+def test_search_by_email_domain_name(web, db, gw, monkeypatch):
+    b = boss(web, monkeypatch)
+    a = make(db, "Вентпром", url="https://ventprom.example.test")
+    c = make(db, "Ромашка", url="https://romashka.example.test")
+    set_email(db, a, "Director.Vent@Example.test".lower())
+    set_email(db, c, "info@romashka.example.test")
+    assert names(b.get("/api/admin/clients", params={"q": "director.vent"})) == ["Вентпром"]  # почта
+    assert names(b.get("/api/admin/clients", params={"q": "ROMASHKA.example"})) == ["Ромашка"]  # домен, без регистра
+    assert names(b.get("/api/admin/clients", params={"q": "ромаш"})) == ["Ромашка"]  # название
+    assert names(b.get("/api/admin/clients", params={"q": "нет такого"})) == []
+    # знаки шаблона LIKE ищутся как есть и не находят всё подряд
+    assert names(b.get("/api/admin/clients", params={"q": "%"})) == []
+    assert names(b.get("/api/admin/clients", params={"q": "_"})) == []
+    assert b.get("/api/admin/clients", params={"q": "x" * 101}).status_code == 422
+    r = b.get("/api/admin/clients", params={"q": "vent"}).json()
+    assert r["matched"] == 1 and r["total"] == 3 and r["counts"]["site_added"] == 1
+
+
+def test_search_does_not_reveal_member_emails_and_rejects_control_chars(web, db, gw, monkeypatch):
+    b = boss(web, monkeypatch)
+    cid = make(db, "Команда", url="https://team.example.test")
+    set_email(db, cid, "owner@example.test")
+    member = AppUser(display_name="Участник", email="hidden.member@secret.test", email_verified_at=now())
+    db.add(member)
+    db.flush()
+    db.add(Membership(client_id=cid, user_id=member.id, role="member"))
+    db.commit()
+    assert names(b.get("/api/admin/clients", params={"q": "owner@example"})) == ["Команда"]
+    assert names(b.get("/api/admin/clients", params={"q": "hidden.member"})) == []  # почта участника не находится
+    assert b.get("/api/admin/clients", params={"q": "a\x00b"}).status_code == 422
+    assert b.get("/api/admin/clients", params={"q": "a\nb"}).status_code == 422
+
+
+def test_filters_counts_and_pages(web, db, gw, monkeypatch):
+    b = boss(web, monkeypatch)
+    for name, kw in (("Без сайта", {"site": False}), ("Только сайт", {}), ("Начато", {"yandex": "active"})):
+        set_email(db, make(db, name, **kw), None)
+    broken = make(db, "Сломано", yandex="needs_action", **CHOSEN)
+    set_email(db, broken, "broken@example.test")
+    out = b.get("/api/admin/clients").json()
+    assert out["counts"]["registered"] == 2 and out["counts"]["site_added"] == 1  # владелец без сайта и «Без сайта»
+    assert out["counts"]["connecting"] == 2 and out["counts"]["problem"] == 1
+    assert names(b.get("/api/admin/clients", params={"stage": "site_added"})) == ["Только сайт"]
+    assert names(b.get("/api/admin/clients", params={"problem": "true"})) == ["Сломано"]
+    no_mail = names(b.get("/api/admin/clients", params={"no_email": "true"}))
+    assert "Сломано" not in no_mail and {"Без сайта", "Только сайт", "Начато"} <= set(no_mail)
+    assert out["counts"]["no_email"] == len(no_mail) == 4  # три клиента и владелец, вошедший через Яндекс ID
+    assert b.get("/api/admin/clients", params={"stage": "bogus"}).status_code == 422
+    page = b.get("/api/admin/clients", params={"limit": 2, "offset": 2, "sort": "name", "dir": "asc"}).json()
+    assert page["matched"] == 5 and len(page["items"]) == 2
+
+
+def test_sort_puts_missing_last_in_both_directions(web, db, gw, monkeypatch):
+    b = boss(web, monkeypatch)
+    for name, email in (("Бета", "b@example.test"), ("Альфа", "a@example.test"), ("Гамма", None)):
+        set_email(db, make(db, name), email)
+    for direction in ("asc", "desc"):
+        got = names(b.get("/api/admin/clients", params={"sort": "email", "dir": direction}))
+        assert set(got[-2:]) == {"Гамма", next(n for n in got if n not in ("Бета", "Альфа", "Гамма"))}, direction
+    assert names(b.get("/api/admin/clients", params={"sort": "email", "dir": "asc"}))[:2] == ["Альфа", "Бета"]
+    assert names(b.get("/api/admin/clients", params={"sort": "email", "dir": "desc"}))[:2] == ["Бета", "Альфа"]
+    assert names(b.get("/api/admin/clients", params={"sort": "name", "dir": "asc"}))[:3] == ["Альфа", "Бета", "Гамма"]
+    assert b.get("/api/admin/clients", params={"sort": "hack"}).status_code == 422
+
+
+def test_plan_and_last_activity(web, db, gw, monkeypatch):
+    b = boss(web, monkeypatch)
+    cid = make(db, "С тарифом")
+    db.add(ServicePackage(client_id=cid, plan_title="Старт", articles_per_month=8, term_months=3,
+                          started_on=now().date()))
+    uid = db.scalar(select(Membership.user_id).where(Membership.client_id == cid))
+    db.execute(update(AppUser).where(AppUser.id == uid).values(last_login_at=now()))
+    db.commit()
+    item = next(i for i in b.get("/api/admin/clients").json()["items"] if i["name"] == "С тарифом")
+    assert item["plan"] == {"title": "Старт"} and item["last_activity_at"] is not None
+    other = next(i for i in b.get("/api/admin/clients", params={"q": "С тарифом"}).json()["items"])
+    assert other["id"] == item["id"]
+    quiet = make(db, "Без входов")
+    one = next(i for i in b.get("/api/admin/clients", params={"q": "Без входов"}).json()["items"])
+    assert one["id"] == str(quiet) and one["last_activity_at"] is None and one["plan"] is None  # нет данных = null
+
+
+def test_card_who_what_where_next(web, db, gw, monkeypatch):
+    b = boss(web, monkeypatch)
+    cid = make(db, "Карточка", yandex="needs_action", **CHOSEN)
+    set_email(db, cid, "card@example.test")
+    r = b.get("/api/admin/clients/%s/overview" % cid)
+    assert r.status_code == 200, r.text
+    card = r.json()
+    assert card["owner"]["email"] == "card@example.test" and "user_id" not in card["owner"]
+    assert "display_name" not in card["owner"]
+    assert card["stage"] == "connecting"
+    assert {s["key"]: s["state"] for s in card["sources"]}["metrika"] == "problem"
+    assert card["next_action"]["code"] == "fix_metrika" and card["next_action"]["who"] == "client"
+    assert {"where": "metrika", "reason": "refresh_rejected"} in card["problems"]
+    assert card["site"]["url"] == "https://example.test"
+    # поля строки списка для действий карточки (пауза, срез, slug) приходят тем же построителем, что у списка
+    row = card["row"]
+    assert row["id"] == str(cid) and row["slug"].startswith("c-") and row["stage"] == card["stage"]
+    assert {"publishing_paused", "baseline", "slug_locked"} <= set(row) and card["can_rename_slug"] is True
+
+
+def test_card_without_email_is_honest(web, db, gw, monkeypatch):
+    b = boss(web, monkeypatch)
+    cid = make(db, "Без почты", site=False)
+    uid = db.scalar(select(Membership.user_id).where(Membership.client_id == cid))
+    db.execute(update(AppUser).where(AppUser.id == uid).values(email=None, yandex_uid="777", yandex_login="someone"))
+    db.commit()
+    card = b.get("/api/admin/clients/%s/overview" % cid).json()
+    assert card["owner"]["email"] is None and card["owner"]["login_methods"] == ["yandex"]
+    assert card["owner"]["yandex_login"] == "someone"  # для связи: логин Яндекса только в карточке
+    assert card["stage"] == "registered" and card["next_action"]["code"] == "add_site" and card["site"] is None
+
+
+def test_card_never_shows_google_numbers(web, db, gw, monkeypatch):
+    b = boss(web, monkeypatch)
+    cid = make(db, "Google", google="active", gsc_site_url="sc-domain:example.test", ga4_property_id="1")
+    rec(db, cid, "google_search", {"impressions": 98765, "clicks": 4321, "ctr": 4.4, "avg_position": 7.7})
+    rec(db, cid, "google_traffic", {"sessions": 13579, "users": 2468})
+    text = b.get("/api/admin/clients/%s/overview" % cid).text
+    for number in ("98765", "4321", "13579", "2468"):
+        assert number not in text
+    card = b.get("/api/admin/clients/%s/overview" % cid).json()
+    parts = {p["key"]: p for s in card["sources"] for p in s["parts"]}
+    assert parts["google_search"]["observed_at"] is None  # ни даты, ни периода (решение 110)
+    assert {s["key"]: s["state"] for s in card["sources"]}["gsc"] == "ok"
+    assert "98765" not in b.get("/api/admin/clients").text
+
+
+def test_card_yandex_parts_have_date_and_counts_but_no_values(web, db, gw, monkeypatch):
+    b = boss(web, monkeypatch)
+    cid = make(db, "Яндекс", yandex="active", **CHOSEN)
+    rec(db, cid, "goals", {"visits": 24680, "visits_no_robots": 24000})
+    card = b.get("/api/admin/clients/%s/overview" % cid)
+    assert "24680" not in card.text and "24000" not in card.text  # числа клиента в админку не идут
+    goals = next(p for s in card.json()["sources"] for p in s["parts"] if p["key"] == "goals")
+    assert goals["observed_at"] is not None and goals["have"] == 2 and goals["status"] == "ok"
+
+
+def test_card_access_and_not_found(web, db, gw, monkeypatch):
+    b = boss(web, monkeypatch)
+    cid = make(db, "Чужой")
+    assert TestClient(app).get("/api/admin/clients/%s/overview" % cid).status_code == 401
+    assert b.get("/api/admin/clients/%s/overview" % uuid.uuid4()).status_code == 404
+    assert b.get("/api/admin/clients/not-a-uuid/overview").status_code == 404
+    gw.info = y.YandexUser("3003", "olga", "Ольга")
+    olga = TestClient(app, follow_redirects=False)
+    sign_in(olga, "code-2")
+    assert olga.get("/api/admin/clients/%s/overview" % cid).json() == {"error": "admin_only"}
+    b.post("/api/admin/admins", json={"login": "olga"}, headers=H)
+    assert olga.get("/api/admin/clients/%s/overview" % cid).status_code == 200  # «Клиенты» открыт по умолчанию
+    uid = db.scalar(select(AppUser.id).where(AppUser.yandex_login == "olga"))
+    b.put("/api/admin/admins/%s/sections" % uid, json={"sections": []}, headers=H)
+    assert olga.get("/api/admin/clients/%s/overview" % cid).json() == {"error": "section_closed"}
+    assert olga.get("/api/admin/clients").json() == {"error": "section_closed"}
+
+
+def test_list_has_no_secrets_or_finance(web, db, gw, monkeypatch):
+    b = boss(web, monkeypatch)
+    make(db, "Секреты", yandex="active", google="active", **CHOSEN)
+    text = b.get("/api/admin/clients").text + b.get("/api/admin/clients/%s/overview" % db.scalar(
+        select(Client.id).where(Client.name == "Секреты"))).text
+    for word in ("access_token", "refresh_token", "password", "amount", "payment", "provider_uid"):
+        assert word not in text, word

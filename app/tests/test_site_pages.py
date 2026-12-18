@@ -291,6 +291,19 @@ def test_report_over_the_row_limit_is_cut_not_failed(db, gw, world):
     assert body["cut"]["visits"] == (16 + 15 + 14 + 13 + 1 + 30) * 28 and body["no_page"] is None
     assert body["total"]["visits"] == (sum(20 - n for n in range(8)) + 31) * 28 and body["total"]["search"] is None
     assert row(body, "/blog/nasha")["visits"] is None
+    # сводка: доли без адреса и чужих имен в обрезанном отчете неизвестны, «-», а не none (Д1 приемки PR 910)
+    line = next(x for x in numbers_summary.run() if "metrika/pages:" in x)
+    assert "pageown=all" in line and "pagenp=- pageoth=-" in line, line
+
+
+def test_numbers_summary_masked_blog_address_is_not_a_blog_segment(db, gw, world):
+    """Адреса, сведенные к «*», в pageseg не считаются (Д2 приемки PR 910): pageseg=no не доказывает, что входов
+    на статьи блога нет."""
+    rows = days(28, lambda i: [("organic", SITE + "/blog/zakaz-9876543/", 7, {}), ("organic", SITE + "/", 1, {})])
+    cid = setup_client(db, world, picked=(), rows=rows, blog=None)
+    assert collect(gw, world, cid) == "ok"
+    line = next(x for x in numbers_summary.run() if "metrika/pages:" in x)
+    assert "pageblog=no pagenp=none pageoth=none pageseg=no pageblogby=names" in line, line
 
 
 def test_article_with_hidden_address_does_not_take_other_pages(db, gw, world):
@@ -584,6 +597,33 @@ def test_numbers_summary_flags_without_values(db, gw, world):
     assert "pages=error:bad_response" in line or "pages=error:shape" in line, line
 
 
+def test_numbers_summary_diagnostic_flags(db, gw, world):
+    """Признаки для разбора без значений (уточнение решения 872 после сверки на Лиде): доля визитов без адреса и на
+    чужие имена, строки в разделе с обычным именем, способ поиска раздела статей, число страниц словом."""
+    cid = setup_client(db, world, blog=None)
+    assert collect(gw, world, cid) == "ok"
+    line = next(x for x in numbers_summary.run() if "metrika/pages:" in x)
+    # в день: свои 15, чужое имя 1, без адреса 1; своя доля считается от визитов с известным адресом (15 из 16)
+    assert ("pageown=most pageblog=yes pagenp=low pageoth=low pageseg=yes pageblogby=names pagerows=1-9"
+            in line), line
+
+
+def test_numbers_summary_no_page_visits_do_not_lower_own_share(db, gw, world):
+    """Визиты без адреса входа не «чужие»: прежде доля своих считалась от всех визитов и давала most или some там,
+    где все визиты с известным адресом на сайте клиента."""
+    rows = days(28, lambda i: [("direct", SITE + "/", 3, {}), ("direct", None, 5, {})])
+    cid = setup_client(db, world, rows=rows)
+    assert collect(gw, world, cid) == "ok"
+    line = next(x for x in numbers_summary.run() if "metrika/pages:" in x)
+    assert ("pageown=all pageblog=no pagenp=most pageoth=none pageseg=no pageblogby=site pagerows=1-9"
+            in line), line
+
+
+def test_share_words():
+    assert [numbers_summary._share(p, 100) for p in (0, 9, 10, 49, 50, 100)] == [
+        "none", "low", "some", "some", "most", "most"]
+
+
 def test_numbers_lines_fit_echo_ctl_limit_with_longest_codes():
     """Строка metrika/goals с самыми длинными кодами не выходит за предел echo-ctl (300 знаков), признаки страниц
     идут отдельной строкой metrika/pages (приемка «документы» PR 872, Д2)."""
@@ -591,7 +631,8 @@ def test_numbers_lines_fit_echo_ctl_limit_with_longest_codes():
     s = {"key": "goals", "status": "error", "reason": longest, "values": 12, "total": 12, "data": "2026-12-15",
          "period": "2026-11-18..2026-12-15", "attempt": "2026-12-18T06:30Z", "result": longest, "robots": "differ",
          "leads": "not_chosen", "sources": "error:" + longest, "unknown": "-", "ai_ads": "-",
-         "pages": "error:" + "x" * 40, "pagesum": "nocmp", "pageown": "most", "pageblog": "yes"}
+         "pages": "error:" + "x" * 40, "pagesum": "nocmp", "pageown": "most", "pageblog": "yes",
+         "pagenp": "some", "pageoth": "none", "pageseg": "yes", "pageblogby": "names", "pagerows": "10-99"}
     goals, pages = numbers_summary._line("metrika", s), numbers_summary._pages_line(s)
     assert "pages=" not in goals and pages.startswith("  metrika/pages: pages=error:")
     assert all(re.fullmatch(r"[A-Za-z0-9 _=:.,()/+-]{0,300}", ln) for ln in (goals, pages)), (len(goals), len(pages))

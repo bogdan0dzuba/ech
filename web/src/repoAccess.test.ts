@@ -28,7 +28,7 @@ describe("срок токена", () => {
 
 describe("состояние для списков", () => {
   it.each([
-    ["none", null, "not_connected", /не выдан/],
+    ["none", null, "not_connected", /Блог не подключен/],
     ["none", "site_changed", "not_connected", /Адрес сайта изменился/],
     ["no_format", null, "in_progress", /ждем настройки формата/],
     ["active", null, "connected", /сливаете их вы/],

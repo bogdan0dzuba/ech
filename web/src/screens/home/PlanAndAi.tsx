@@ -10,7 +10,7 @@ export function PlanBlock({ owner }: { owner: boolean }) {
   const q = useBlock(() => api.getStrategy(), [api]);
   const s = q.status === "ready" ? planSummary(q.data) : null;
   return (
-    <section className="card stack" aria-labelledby="plan-h" data-block="plan">
+    <section className="sec stack" aria-labelledby="plan-h" data-block="plan">
       <div className="panel-title" style={{ marginBottom: 0 }}>
         <h2 id="plan-h">План следующего месяца</h2>
       </div>
@@ -49,7 +49,7 @@ export function AiBlock({ support }: { support: boolean }) {
   const q = useBlock(() => api.getAiResults(), [api], !support);
   const s = q.status === "ready" ? aiSummary(q.data) : null;
   return (
-    <section className="card stack" aria-labelledby="ai-home-h" data-block="ai">
+    <section className="sec stack" aria-labelledby="ai-home-h" data-block="ai">
       <div className="panel-title" style={{ marginBottom: 0 }}>
         <h2 id="ai-home-h">Нейросети</h2>
         <Link className="small" to="/ai">

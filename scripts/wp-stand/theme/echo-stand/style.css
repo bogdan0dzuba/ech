@@ -3,3 +3,6 @@ Theme Name: Echo stand
 Description: Минимальная тема тестового стенда (Issue 367): заголовок и содержимое записи, без внешних ресурсов.
 Version: 1.0
 */
+
+img { max-width: 100%; height: auto; }
+body { font-family: sans-serif; max-width: 760px; margin: 2rem auto; padding: 0 1rem; }

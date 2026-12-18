@@ -113,6 +113,12 @@ import {
   type AuditQuery,
   type AuditValue,
   type AdminClient,
+  type AdminClientCard,
+  type AdminClientOwner,
+  type ClientLoginMethod,
+  type ClientSourceKey,
+  type ClientSourceState,
+  type ClientStage,
   type AdminClientList,
   type AdminAttention,
   type AdminAttentionArticle,
@@ -195,6 +201,12 @@ import {
   type MetricChange,
   type MetricDaySource,
   type MetricPeriod,
+  type Insights,
+  type HomeResults,
+  type HomeDone,
+  type HomeStatus,
+  type InsightAction,
+  type InsightChange,
   type MetricDay,
   type MetricPeriods,
   type MetricPoint,
@@ -202,6 +214,8 @@ import {
   type MetricWindow,
   type TrafficLine,
   type TrafficSources,
+  type ArticlesContribution,
+  type ContributionBlock,
   type PageGroup,
   type PageNumbers,
   type SitePageGroupSum,
@@ -826,36 +840,113 @@ export function normalizeAdminBaseline(raw: unknown): AdminBaseline {
   };
 }
 
+const CLIENT_STAGES: ClientStage[] = ["registered", "site_added", "connecting", "analytics_connected", "ready"];
+const CLIENT_SOURCE_KEYS: ClientSourceKey[] = ["metrika", "webmaster", "gsc", "ga4"];
+const CLIENT_SOURCE_STATES: ClientSourceState[] = ["ok", "stale", "waiting", "todo", "problem", "off"];
+const LOGIN_METHODS: ClientLoginMethod[] = ["yandex", "email", "password"];
+
+/** Неизвестное состояние источника это «не подключено», а не «данные идут»: ничего хорошего не выдумываем. */
+const sourceState = (v: unknown): ClientSourceState => (CLIENT_SOURCE_STATES.includes(v as ClientSourceState) ? (v as ClientSourceState) : "off");
+const clientStage = (v: unknown): ClientStage => (CLIENT_STAGES.includes(v as ClientStage) ? (v as ClientStage) : "registered");
+
+function normalizeClientOwner(raw: unknown): AdminClientOwner | null {
+  if (!raw || typeof raw !== "object") return null;
+  const o = asObj(raw);
+  return {
+    // пустая строка не адрес: «нет почты» одно значение null
+    email: typeof o.email === "string" && o.email.trim() ? o.email : null,
+    login_methods: Array.isArray(o.login_methods) ? o.login_methods.filter((m): m is ClientLoginMethod => LOGIN_METHODS.includes(m as ClientLoginMethod)) : [],
+    is_staff: o.is_staff === true,
+    members: countOr0(o.members) || 1,
+  };
+}
+
+function normalizeAdminClient(x: unknown): AdminClient {
+  const o = asObj(x);
+  const YA = ["connected", "action_required", "revoked"];
+  const src = o.sources && typeof o.sources === "object" ? asObj(o.sources) : {};
+  const plan = o.plan && typeof o.plan === "object" ? asObj(o.plan) : null;
+  return {
+    id: reqId(o.id),
+    name: str(o.name),
+    slug: str(o.slug),
+    slug_locked: strOrNull(o.slug_locked),
+    site_url: strOrNull(o.site_url),
+    created_at: str(o.created_at),
+    last_login_at: strOrNull(o.last_login_at),
+    yandex: YA.includes(o.yandex as string) ? (o.yandex as AdminClient["yandex"]) : null,
+    baseline: normalizeClientBaseline(o.baseline),
+    owner: normalizeClientOwner(o.owner),
+    last_activity_at: strOrNull(o.last_activity_at),
+    plan: plan && typeof plan.title === "string" && plan.title ? { title: plan.title } : null,
+    stage: clientStage(o.stage),
+    sources: Object.fromEntries(CLIENT_SOURCE_KEYS.map((k) => [k, sourceState(src[k])])) as Record<ClientSourceKey, ClientSourceState>,
+    publish: strOrNull(o.publish),
+    problem: o.problem === true,
+    publishing_paused: o.publishing_paused
+      ? {
+          at: str(asObj(o.publishing_paused).at),
+          reason: str(asObj(o.publishing_paused).reason),
+          by: asObj(o.publishing_paused).by === "client" || asObj(o.publishing_paused).by === "admin" ? (asObj(o.publishing_paused).by as "client" | "admin") : null,
+        }
+      : null,
+  };
+}
+
 export function normalizeAdminClients(raw: unknown): AdminClientList {
   const r = asObj(raw);
   if (!Array.isArray(r.items)) throw new ApiRequestError("bad_response", 502);
-  const YA = ["connected", "action_required", "revoked"];
+  const counts = r.counts && typeof r.counts === "object" ? asObj(r.counts) : {};
   return {
     total: countOr0(r.total),
     with_site: countOr0(r.with_site),
     yandex_connected: countOr0(r.yandex_connected),
+    matched: typeof r.matched === "number" ? countOr0(r.matched) : r.items.length,
+    counts: {
+      ...(Object.fromEntries(CLIENT_STAGES.map((k) => [k, countOr0(counts[k])])) as Record<ClientStage, number>),
+      problem: countOr0(counts.problem),
+      no_email: countOr0(counts.no_email),
+    },
     can_rename_slug: r.can_rename_slug === true,
-    items: r.items.map((x): AdminClient => {
-      const o = asObj(x);
-      return {
-        id: reqId(o.id),
-        name: str(o.name),
-        slug: str(o.slug),
-        slug_locked: strOrNull(o.slug_locked),
-        site_url: strOrNull(o.site_url),
-        created_at: str(o.created_at),
-        last_login_at: strOrNull(o.last_login_at),
-        yandex: YA.includes(o.yandex as string) ? (o.yandex as AdminClient["yandex"]) : null,
-        baseline: normalizeClientBaseline(o.baseline),
-        publishing_paused: o.publishing_paused
-          ? {
-              at: str(asObj(o.publishing_paused).at),
-              reason: str(asObj(o.publishing_paused).reason),
-              by: asObj(o.publishing_paused).by === "client" || asObj(o.publishing_paused).by === "admin" ? (asObj(o.publishing_paused).by as "client" | "admin") : null,
-            }
-          : null,
-      };
-    }),
+    items: r.items.map(normalizeAdminClient),
+  };
+}
+
+export function normalizeClientCard(raw: unknown): AdminClientCard {
+  const r = asObj(raw);
+  if (!Array.isArray(r.sources)) throw new ApiRequestError("bad_response", 502);
+  const owner = normalizeClientOwner(r.owner);
+  const ro = asObj(r.owner);
+  const plan = r.plan && typeof r.plan === "object" ? asObj(r.plan) : null;
+  const site = r.site && typeof r.site === "object" ? asObj(r.site) : null;
+  const pub = r.publish && typeof r.publish === "object" ? asObj(r.publish) : null;
+  const next = asObj(r.next_action);
+  return {
+    id: reqId(r.id),
+    name: str(r.name),
+    slug: str(r.slug),
+    created_at: str(r.created_at),
+    site: site ? { url: str(site.url), engine: str(site.engine, "unknown"), blog_place: strOrNull(site.blog_place) } : null,
+    owner: owner && { ...owner, yandex_login: strOrNull(ro.yandex_login), disabled: ro.disabled === true, last_login_at: strOrNull(ro.last_login_at), last_activity_at: strOrNull(ro.last_activity_at) },
+    plan: plan && typeof plan.title === "string" ? { title: plan.title, articles_per_month: countOr0(plan.articles_per_month), term_months: countOr0(plan.term_months), started_on: str(plan.started_on) } : null,
+    stage: clientStage(r.stage),
+    sources: r.sources
+      .map((x) => asObj(x))
+      .filter((o) => CLIENT_SOURCE_KEYS.includes(o.key as ClientSourceKey))
+      .map((o) => ({
+        key: o.key as ClientSourceKey,
+        state: sourceState(o.state),
+        reason: strOrNull(o.reason),
+        parts: (Array.isArray(o.parts) ? o.parts : []).map((p) => {
+          const q = asObj(p);
+          return { key: str(q.key), title: str(q.title), status: str(q.status), reason: strOrNull(q.reason), observed_at: strOrNull(q.observed_at), have: countOr0(q.have), total: countOr0(q.total) };
+        }),
+      })),
+    publish: pub ? { state: strOrNull(pub.state), kind: strOrNull(pub.kind), reason: strOrNull(pub.reason), fix: strOrNull(pub.fix), handoff: strOrNull(pub.handoff), blog_place: strOrNull(pub.blog_place) } : null,
+    problems: (Array.isArray(r.problems) ? r.problems : []).map((p) => ({ where: str(asObj(p).where), reason: strOrNull(asObj(p).reason) })),
+    next_action: { code: str(next.code, "none"), who: next.who === "client" || next.who === "team" ? next.who : "none", reason: strOrNull(next.reason) },
+    row: normalizeAdminClient(r.row),
+    can_rename_slug: r.can_rename_slug === true,
   };
 }
 
@@ -1349,6 +1440,109 @@ export function normalizeMetricPeriods(raw: unknown, period: MetricPeriod): Metr
   };
 }
 
+const finite = (v: unknown): number | null => (typeof v === "number" && Number.isFinite(v) ? v : null);
+const system = (v: unknown): "yandex" | "google" => (v === "google" ? "google" : "yandex");
+const TRENDS = ["up", "down", "flat", "small_base"] as const;
+const CHANGE_CODES = ["volume", "leads", "position", "indexing"] as const;
+
+/** Выводы за период. Пункт без текста или без чисел отбрасывается: показывать нечего, «нет данных» не подменяем нулем. */
+export function normalizeInsights(raw: unknown, period: MetricPeriod): Insights {
+  const r = asObj(raw);
+  if (!Array.isArray(r.changes) || !Array.isArray(r.actions)) throw new ApiRequestError("bad_response", 502);
+  const changes: InsightChange[] = r.changes.filter(isRec).flatMap((c) => {
+    const now = finite(c.now);
+    const before = finite(c.before);
+    const delta = finite(c.delta);
+    const trend = TRENDS.find((t) => t === c.trend);
+    const code = CHANGE_CODES.find((k) => k === c.code);
+    if (now === null || before === null || delta === null || !trend || !code || typeof c.text !== "string") return [];
+    return [{ code, source: str(c.source), system: system(c.system), metric: str(c.metric), label: str(c.label), now, before, delta,
+      pct: finite(c.pct), trend, text: c.text, from: strOrNull(c.from), to: strOrNull(c.to) }];
+  });
+  const actions: InsightAction[] = r.actions.filter(isRec).flatMap((a) =>
+    typeof a.text === "string" && (a.kind === "client" || a.kind === "check")
+      ? [{ code: str(a.code), kind: a.kind, system: system(a.system), text: a.text, link: strOrNull(a.link), link_text: strOrNull(a.link_text) }]
+      : []);
+  const ctx = isRec(r.context) ? { articles_published: finite(r.context.articles_published) ?? 0, text: strOrNull(r.context.text) } : null;
+  return {
+    period: r.period === "28" || r.period === "90" || r.period === "start" ? r.period : period,
+    caption: str(r.caption),
+    status: r.status === "ok" ? "ok" : "no_data",
+    changes,
+    not_compared: (Array.isArray(r.not_compared) ? r.not_compared : []).filter(isRec).flatMap((m) =>
+      typeof m.text === "string" ? [{ source: str(m.source), system: system(m.system), title: str(m.title), reason: str(m.reason), status: m.status === "error" ? "error" as const : "no_data" as const, text: m.text }] : []),
+    context: ctx,
+    actions,
+    google_hidden: r.google_hidden === true,
+    nothing_to_do: r.nothing_to_do === true,
+  };
+}
+
+const homeStatus = (v: unknown): HomeStatus => (v === "ok" || v === "partial" ? v : "no_data");
+const nonNeg = (v: unknown): number | null => {
+  const n = finite(v);
+  return n === null || n < 0 ? null : n;
+};
+
+const QUEUE_STATES = ["scheduled", "awaiting_merge", "in_progress"] as const;
+
+/** Сводка Главной (решение 880). Неизвестное или битое поле это null («нет данных»), а не ноль. */
+export function normalizeHomeResults(raw: unknown, period: MetricPeriod): HomeResults {
+  const r = asObj(raw);
+  if (!isRec(r.work) || !isRec(r.results)) throw new ApiRequestError("bad_response", 502);
+  const w = r.work;
+  const pub = asObj(w.published);
+  const ins = asObj(w.in_search);
+  const ya = asObj(ins.yandex);
+  const g = asObj(ins.google);
+  const imp = asObj(w.improved);
+  const res = r.results;
+  const yr = asObj(res.yandex);
+  const pl = asObj(r.planned);
+  const month = isRec(pl.month) && typeof pl.month.from === "string" && typeof pl.month.to === "string"
+    ? { from: pl.month.from, to: pl.month.to, due: nonNeg(pl.month.due), published: nonNeg(pl.month.published), remaining: nonNeg(pl.month.remaining) }
+    : null;
+  const done: HomeDone[] = (Array.isArray(r.done) ? r.done : []).filter(isRec).flatMap((d): HomeDone[] => {
+    if (typeof d.day !== "string") return [];
+    if (d.kind === "published" && typeof d.title === "string") return [{ kind: "published", day: d.day, title: d.title, url: strOrNull(d.url), channels: stringList(d.channels) }];
+    if (d.kind === "improved") return [{ kind: "improved", day: d.day, title: strOrNull(d.title), field: str(d.field) }];
+    if (d.kind === "plan_approved" && finite(d.version) !== null) return [{ kind: "plan_approved", day: d.day, version: finite(d.version) as number }];
+    return [];
+  });
+  return {
+    period: r.period === "28" || r.period === "90" || r.period === "start" ? r.period : period,
+    from: strOrNull(r.from), to: strOrNull(r.to), reason: strOrNull(r.reason), started_on: strOrNull(r.started_on), today: str(r.today),
+    work: {
+      published: { period: nonNeg(pub.period), site: nonNeg(pub.site), total: nonNeg(pub.total) ?? 0 },
+      in_search: {
+        yandex: { status: homeStatus(ya.status), reason: strOrNull(ya.reason), in_search: nonNeg(ya.in_search), checked: nonNeg(ya.checked), total: nonNeg(ya.total) ?? 0, checked_at: strOrNull(ya.checked_at), source: str(ya.source, "Яндекс Вебмастер") },
+        google: { status: homeStatus(g.status), reason: strOrNull(g.reason), shown: nonNeg(g.shown), checked: nonNeg(g.checked), total: nonNeg(g.total) ?? 0, source: str(g.source, "Google Search Console") },
+      },
+      improved: { status: homeStatus(imp.status), reason: strOrNull(imp.reason), period: nonNeg(imp.period), total: nonNeg(imp.total) },
+    },
+    results: {
+      articles: normalizeArticlesContribution(res.articles, period),
+      yandex: { status: homeStatus(yr.status), reason: strOrNull(yr.reason), impressions: nonNeg(yr.impressions), clicks: nonNeg(yr.clicks), days: nonNeg(yr.days), days_total: nonNeg(yr.days_total), from: strOrNull(yr.from), to: strOrNull(yr.to), source: str(yr.source, "Яндекс Вебмастер") },
+    },
+    history: (Array.isArray(r.history) ? r.history : []).filter(isRec).flatMap((m) =>
+      typeof m.month === "string" && nonNeg(m.published) !== null && nonNeg(m.cumulative) !== null
+        ? [{ month: m.month, published: nonNeg(m.published) as number, cumulative: nonNeg(m.cumulative) as number, before: nonNeg(m.before) }]
+        : []),
+    done,
+    done_total: nonNeg(r.done_total) ?? done.length,
+    planned: {
+      month,
+      package: pl.package === true,
+      queue: (Array.isArray(pl.queue) ? pl.queue : []).filter(isRec).flatMap((q) =>
+        typeof q.title === "string" ? [{ title: q.title, state: QUEUE_STATES.find((s) => s === q.state) ?? "in_progress", after: strOrNull(q.after) }] : []),
+      queue_total: nonNeg(pl.queue_total) ?? 0,
+      revising: nonNeg(pl.revising) ?? 0,
+      edits_waiting: nonNeg(pl.edits_waiting) ?? 0,
+    },
+    google_hidden: r.google_hidden === true,
+  };
+}
+
 /**
  * Дни ряда графика (Issue #808). День без даты отбрасывается; неизвестное состояние или день без чисел это пропуск
  * (values null, state missing), а не ноль. Дни по порядку, без повторов.
@@ -1451,6 +1645,60 @@ export function normalizeSitePages(raw: unknown, period: MetricPeriod): SitePage
 }
 
 /** Визиты и заявки по источнику. Битая строка пропускается; неизвестный статус = no_data без строк. */
+const shareMap = (v: unknown): Record<string, number | null> => {
+  const out: Record<string, number | null> = {};
+  // сервер отдает проценты с одним знаком (article_contribution._share): 0..100, остальное = нет данных
+  for (const [k, x] of Object.entries(numMap(v))) out[k] = x !== null && x >= 0 && x <= 100 ? x : null;
+  return out;
+};
+const nonNegMap = (v: unknown): Record<string, number | null> => {
+  const out: Record<string, number | null> = {};
+  for (const [k, x] of Object.entries(numMap(v))) out[k] = x !== null && x >= 0 ? x : null;
+  return out;
+};
+const isoDay = (v: unknown): string | null => (typeof v === "string" && /^\d{4}-\d{2}-\d{2}$/.test(v) ? v : null);
+
+function contributionBlock(v: unknown): ContributionBlock | null {
+  if (!isRec(v)) return null;
+  const status = v.status === "ok" || v.status === "error" ? v.status : "no_data";
+  const ok = status === "ok";
+  return {
+    source: str(v.source),
+    status,
+    reason: strOrNull(v.reason),
+    from: isoDay(v.from),
+    to: isoDay(v.to),
+    fetched_at: strOrNull(v.fetched_at),
+    stale: v.stale === true ? true : v.stale === false ? false : null,
+    articles: nonNegOrNull(v.articles),
+    // числа только у ok: иначе «нет данных», а не ноль
+    values: ok ? nonNegMap(v.values) : {},
+    site: ok ? nonNegMap(v.site) : {},
+    share: ok ? shareMap(v.share) : {},
+    ...(v.leads_reason === "not_chosen" || v.leads_reason === "no_data" ? { leads_reason: v.leads_reason } : {}),
+  };
+}
+
+/** Вклад статей Echo AI (решение 864). Незнакомое значение = нет данных; строка «лучших статей» без адреса отбрасывается. */
+export function normalizeArticlesContribution(raw: unknown, period: MetricPeriod): ArticlesContribution {
+  const r = asObj(raw);
+  const num = (x: unknown) => { const n = finiteOrNull(x); return n !== null && n >= 0 ? n : null; };
+  const top = (Array.isArray(r.top) ? r.top.filter(isRec) : [])
+    .filter((t) => typeof t.url === "string" && t.url !== "" && typeof t.publication_id === "string")
+    .map((t) => ({
+      publication_id: str(t.publication_id), title: strOrNull(t.title), url: str(t.url), published_on: isoDay(t.published_on) ?? "",
+      impressions: num(t.impressions), clicks: num(t.clicks), visits: num(t.visits), leads: num(t.leads),
+    }));
+  return {
+    period: r.period === "28" || r.period === "90" || r.period === "start" ? r.period : period,
+    status: r.status === "ok" ? "ok" : "no_data",
+    reason: strOrNull(r.reason),
+    google_search: contributionBlock(r.google_search),
+    metrika: contributionBlock(r.metrika),
+    top,
+  };
+}
+
 export function normalizeTrafficSources(raw: unknown, days: 28 | 90): TrafficSources {
   const r = asObj(raw);
   if (!Array.isArray(r.rows)) throw new ApiRequestError("bad_response", 502);
@@ -2375,9 +2623,15 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
     getSiteHealth: async () => normalizeSiteHealth(await must<unknown>("GET", "/api/site/health")),
     getMetricPeriods: async (source: MetricDaySource, period: MetricPeriod) =>
       normalizeMetricPeriods(await must<unknown>("GET", `/api/site/health/periods?source=${encodeURIComponent(source)}&period=${encodeURIComponent(period)}`), period),
+    getInsights: async (period: MetricPeriod) =>
+      normalizeInsights(await must<unknown>("GET", `/api/site/health/insights?period=${encodeURIComponent(period)}`), period),
+    getHomeResults: async (period: MetricPeriod) =>
+      normalizeHomeResults(await must<unknown>("GET", `/api/home/results?period=${encodeURIComponent(period)}`), period),
     getMetricHistory: async (source: string, weeks = 13) =>
       normalizeMetricSeries(await must<unknown>("GET", `/api/site/health/history?source=${encodeURIComponent(source)}&weeks=${Math.floor(weeks)}`)),
     getTrafficSources: async (days: 28 | 90) => normalizeTrafficSources(await must<unknown>("GET", `/api/site/traffic-sources?days=${days}`), days),
+    getArticlesContribution: async (period: MetricPeriod) =>
+      normalizeArticlesContribution(await must<unknown>("GET", `/api/site/articles-contribution?period=${encodeURIComponent(period)}`), period),
     getSitePages: async (period: MetricPeriod) => normalizeSitePages(await must<unknown>("GET", `/api/site/pages?period=${period}`), period),
     getAiResults: async () => normalizeAiResults(await must<unknown>("GET", "/api/ai-panel/results")),
     getAiAnswers: async (key: string) => normalizeAiAnswers(await must<unknown>("GET", `/api/ai-panel/results/${encodeURIComponent(key)}`)),
@@ -2637,7 +2891,19 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
       normalizeBriefExports(await must<unknown>("POST", `/api/admin/brief-exports/${encodeURIComponent(exportId)}/copy-deleted`)),
     getBriefExportsByRef: async (clientRef: string) =>
       normalizeBriefExports(await must<unknown>("GET", `/api/admin/brief-exports?client_ref=${encodeURIComponent(clientRef)}`)),
-    listClients: async (offset = 0) => normalizeAdminClients(await must<unknown>("GET", `/api/admin/clients${offset > 0 ? `?offset=${Math.floor(offset)}` : ""}`)),
+    listClients: async (query = {}) => {
+      const p = new URLSearchParams();
+      if (query.offset && query.offset > 0) p.set("offset", String(Math.floor(query.offset)));
+      if (query.q?.trim()) p.set("q", query.q.trim().slice(0, 100));
+      if (query.stage) p.set("stage", query.stage);
+      if (query.problem) p.set("problem", "true");
+      if (query.noEmail) p.set("no_email", "true");
+      if (query.sort) p.set("sort", query.sort);
+      if (query.dir) p.set("dir", query.dir);
+      const qs = p.toString();
+      return normalizeAdminClients(await must<unknown>("GET", `/api/admin/clients${qs ? `?${qs}` : ""}`));
+    },
+    getClientOverview: async (clientId) => normalizeClientCard(await must<unknown>("GET", `/api/admin/clients/${encodeURIComponent(clientId)}/overview`)),
     listPaymentClients: async (offset = 0) => normalizeFinClients(await must<unknown>("GET", `/api/admin/finance/clients${offset > 0 ? `?offset=${Math.floor(offset)}` : ""}`)),
     getPaymentClient: async (clientId: string) => normalizeFinClientCard(await must<unknown>("GET", `/api/admin/finance/clients/${encodeURIComponent(clientId)}`)),
     setClientStatus: async (clientId: string, status: ClientStatus) => {

@@ -1,0 +1,42 @@
+/* Раздел «Клиенты» админки (18.12.2026): список и карточка клиента. Общие классы (.sec, .seg, .badge, .t, .kv) живут
+   в styles.css, здесь только свое. Таблица на узкой рамке превращается в карточки (.cards-sm из styles.css). */
+
+.cl-bar { display: flex; flex-wrap: wrap; gap: 10px 16px; align-items: end; }
+.cl-search { flex: 1 1 280px; min-width: 0; }
+.cl-search input { width: 100%; }
+.cl-sort { display: grid; gap: 4px; min-width: 0; }
+.cl-sort select { max-width: 100%; }
+.cl-filters { display: flex; flex-wrap: wrap; gap: 10px 18px; align-items: center; min-width: 0; }
+.cl-filters .seg-wrap { min-width: 0; max-width: 100%; }
+.cl-filters .seg { flex-wrap: wrap; height: auto; }
+.cl-check { display: inline-flex; gap: 8px; align-items: center; font-size: 14px; cursor: pointer; }
+
+.cl-table td { vertical-align: top; }
+.cl-tight { gap: 4px; justify-items: start; min-width: 0; }
+.cl-name { font-weight: 600; overflow-wrap: anywhere; }
+.cl-email { overflow-wrap: anywhere; }
+
+/* источники: четыре чипа в ряд, состояние значком и цветом */
+.cl-chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.cl-chip { display: inline-flex; gap: 5px; align-items: center; padding: 2px 8px; border-radius: var(--pill); font-size: 12px; font-weight: 500; background: var(--hover); color: var(--muted); white-space: nowrap; }
+.cl-chip.ok { background: var(--ok-soft); color: var(--ok); }
+.cl-chip.warn { background: var(--warn-soft); color: var(--warn); }
+.cl-chip.crit { background: var(--crit-soft); color: var(--crit); }
+
+.cl-back { font-size: 14px; justify-self: start; }
+.cl-problems { margin: 0; padding-left: 18px; display: grid; gap: 4px; font-size: 14px; }
+.cl-quote { margin: 0; padding: 10px 14px; border-left: 3px solid var(--line); background: var(--surface-2); border-radius: var(--r-sm); font-size: 14px; overflow-wrap: anywhere; }
+
+.cl-sources { list-style: none; margin: 0; padding: 0; display: grid; }
+.cl-source { padding: 12px 0; border-top: 1px solid var(--line); display: grid; gap: 4px; }
+.cl-source:first-child { border-top: 0; padding-top: 0; }
+.cl-source-head { display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: center; justify-content: space-between; }
+.cl-parts { list-style: none; margin: 4px 0 0; padding: 0; display: grid; gap: 4px; font-size: 13px; }
+.cl-parts li { display: flex; flex-wrap: wrap; gap: 2px 12px; justify-content: space-between; }
+
+/* действия: название и пояснение слева, кнопка справа; на телефоне друг под другом */
+.cl-actions { display: grid; }
+.cl-action { display: flex; flex-wrap: wrap; gap: 8px 16px; align-items: flex-start; justify-content: space-between; padding: 12px 0; border-top: 1px solid var(--line); min-width: 0; }
+.cl-action:first-child { border-top: 0; padding-top: 0; }
+.cl-action > div { min-width: 0; flex: 1 1 260px; }
+.cl-action .stack { min-width: min(100%, 260px); }

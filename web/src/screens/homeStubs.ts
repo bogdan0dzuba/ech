@@ -1,7 +1,7 @@
 // Заглушки API блоков Главной для тестов (B14.11): пустые, но честные ответы (нет сбора, тариф не назначен, плана нет).
 // Тесты шагов запуска подмешивают их, чтобы блоки результатов не превращались в «Нет данных: не удалось загрузить».
 import { vi } from "vitest";
-import type { MetricDaySource, MetricPeriod } from "../api/types";
+import type { HomeResults, MetricDaySource, MetricPeriod } from "../api/types";
 
 export function homeStubs() {
   return {
@@ -15,5 +15,35 @@ export function homeStubs() {
     listPublishedResults: vi.fn().mockResolvedValue({ google: "not_connected", min_age_days: 14, items: [] }),
     getStrategy: vi.fn().mockResolvedValue({ site: null, strategy: null, versions: [], topic_set: null, vetoes: [], stale: [], builds_left: 30 }),
     getAiResults: vi.fn().mockResolvedValue({ panel_version: null, next_planned: null, systems: [], questions: [] }),
+    getHomeResults: vi.fn((period: MetricPeriod) => Promise.resolve(emptyHomeResults(period))),
+    getInsights: vi.fn((period: MetricPeriod) =>
+      Promise.resolve({ period, caption: "", status: "no_data", changes: [], not_compared: [], context: null, actions: [], google_hidden: false, nothing_to_do: false }),
+    ),
+  };
+}
+
+/** Сводка Главной без работ и чисел: ничего не вышло, сборов нет (решение 880). */
+export function emptyHomeResults(period: MetricPeriod): HomeResults {
+  const none = (source: string, keys: string[], reason: string) => ({
+    source, status: "no_data" as const, reason, from: null, to: null, fetched_at: null, stale: null, articles: null,
+    values: Object.fromEntries(keys.map((k) => [k, null])), site: Object.fromEntries(keys.map((k) => [k, null])), share: Object.fromEntries(keys.map((k) => [k, null])),
+  });
+  return {
+    period, from: period === "start" ? null : "2026-11-18", to: period === "start" ? null : "2026-12-15", reason: period === "start" ? "start_unknown" : null, started_on: null, today: "2026-12-15",
+    work: {
+      published: { period: period === "start" ? null : 0, site: period === "start" ? null : 0, total: 0 },
+      in_search: {
+        yandex: { status: "no_data", reason: "no_articles", in_search: null, checked: null, total: 0, checked_at: null, source: "Яндекс Вебмастер" },
+        google: { status: "no_data", reason: "no_articles", shown: null, checked: null, total: 0, source: "Google Search Console" },
+      },
+      improved: { status: "no_data", reason: "not_enabled", period: null, total: null },
+    },
+    results: {
+      articles: { period, status: "no_data", reason: "no_articles", google_search: none("Google Search Console", ["impressions", "clicks"], "not_connected"), metrika: none("Яндекс Метрика", ["visits", "leads"], "not_collected_yet"), top: [] },
+      yandex: { status: "no_data", reason: "not_collected", impressions: null, clicks: null, days: null, days_total: null, from: null, to: null, source: "Яндекс Вебмастер, мониторинг запросов" },
+    },
+    history: [], done: [], done_total: 0,
+    planned: { month: null, package: false, queue: [], queue_total: 0, revising: 0, edits_waiting: 0 },
+    google_hidden: false,
   };
 }

@@ -294,6 +294,10 @@ class _Site:
             self.by_key.setdefault(_key(p["url"]), p)
             if p.get("requested"):
                 self.by_key.setdefault(_key(p["requested"]), p)
+        self.aliases = {}  # конечный адрес -> адреса, по которым к нему пришли через переадресацию (на них тоже ведут ссылки)
+        for p in self.got:
+            if p.get("requested"):
+                self.aliases.setdefault(_key(p["url"]), set()).add(_key(p["requested"]))
         self.has_links = any("links" in p for p in self.got)
         self.inbound = {}  # адрес -> страницы, с которых на него ведут ссылки
         for p in self.got:
@@ -455,6 +459,10 @@ def _c_links(site, src, engine, out, cover):
         for cid in ("orphans", "deep_pages"):
             cover.append(_cover(cid, TITLES[cid], "links", "no_data", reason))
         return
+    if _unread_reason(site):
+        for cid in ("orphans", "deep_pages"):
+            cover.append(_cover(cid, TITLES[cid], "links", "no_data", _unread_reason(site)))
+        return
     home_key = _key(site.home["url"])
     pool = [p for p in site.got if _indexable(p) and not p.get("requested") and _key(p["url"]) != home_key]
     orphans = [_short(p["url"]) for p in pool if not [s for s in site.inbound.get(_key(p["url"]), []) if _key(s["url"]) != _key(p["url"])]]
@@ -584,10 +592,10 @@ MAX_FROM = 10  # страниц-источников ссылок на стат�
 def _link_sources(site, page):
     """Страницы, ссылающиеся на page: индексируемые, не оболочки, не сама page. Ссылка на адрес до переадресации
     считается ссылкой на конечную страницу. Возвращает [(источник, адрес цели как он стоит в links источника)]."""
-    keys = {_key(page["url"])}
+    own = _key(page["url"])
+    keys = {own} | site.aliases.get(own, set())
     if page.get("requested"):
         keys.add(_key(page["requested"]))
-    own = _key(page["url"])
     found, seen = [], set()
     for k in sorted(keys):
         for s in site.inbound.get(k, []):
@@ -623,6 +631,8 @@ def _links_state(site):
         return "на сайте есть страницы, содержимое которых создается скриптом: ссылки с них робот не видит"
     if int(site.crawl.get("excluded") or 0) or site.crawl.get("exclude_paths"):
         return "часть путей исключена из обхода"
+    if _unread_reason(site):
+        return _unread_reason(site)
     if any(p.get("links_hidden") for p in site.got):
         return "у части страниц прочитаны не все ссылки (обрезаны по пределу чтения)"
     return None
@@ -835,6 +845,16 @@ def _index_text(value, limit):
 # окончательные ответы «это не своя страница»: ссылка ведет на другой сайт или запрещенный адрес (приемка PR 465, B4)
 _OFFSITE_ERRORS = audit_crawl.OFFSITE_ERRORS
 _UNREADABLE_CODES = frozenset({401, 403, 408, 429})
+
+
+def _unread_reason(site):
+    """Причина «нет данных» для проверок связей между страницами, если часть страниц своего сайта не прочитана (5xx, таймаут,
+    401, 403, 408, 429, страница защиты): их ссылки неизвестны, поэтому «на страницу никто не ссылается» утверждать нельзя
+    (Issue #970, #971; 404 не в счет: на битой странице ссылок нет на самом деле). None: все страницы прочитаны."""
+    n = _unreadable(site) + sum(1 for p in site.got if _blocked(p) and p["status"] not in _UNREADABLE_CODES and p["status"] < 500)
+    if n:
+        return "часть страниц сайта не прочитана (%d: ошибка сайта, таймаут или защита): их ссылки неизвестны" % n
+    return None
 
 
 def _unreadable(site):

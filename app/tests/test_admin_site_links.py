@@ -46,6 +46,12 @@ def test_published_articles_are_only_own_site_published_not_withdrawn(db):
     snapped = db.get(Article, db.scalar(select(Publication.article_id).where(Publication.url == "https://my.example/c")))
     snapped.withdrawn_at = NOW
     make_article(db, client_row(db, mine), "Черновик без публикации")
+    make_published(db, client_row(db, mine), "Ждет выхода", NOW, url="https://my.example/d")
+    make_published(db, client_row(db, mine), "Не вышла", NOW, url="https://my.example/e")
+    make_published(db, client_row(db, mine), "Без адреса", NOW, url="https://my.example/f")
+    for url, status in (("https://my.example/d", "pending"), ("https://my.example/e", "failed")):
+        db.execute(Publication.__table__.update().where(Publication.url == url).values(status=status))
+    db.execute(Publication.__table__.update().where(Publication.url == "https://my.example/f").values(url=None))
     db.commit()
     got = svc.published_articles(db, mine)
     assert [a["title"] for a in got] == ["Своя вышла"] and got[0]["url"] == "https://my.example/a"
@@ -123,12 +129,18 @@ def test_suggest_by_article_uses_its_title_and_skips_pages_that_already_link(web
     cid = make(db, "Клиент")
     pub = make_published(db, client_row(db, cid), "Как выбрать диван", NOW, url=H + "/blog/vybor-divana")
     article_id = db.scalar(select(Publication.article_id).where(Publication.url == H + "/blog/vybor-divana"))
-    plan, _ = build(articles=[{"id": str(article_id), "title": "Как выбрать диван", "url": H + "/blog/vybor-divana"}])
+    pages = dict(sample().pages)
+    pages[H + "/divany"] = (200, bad.page("Диваны в Москве с доставкой", h1="Купить диван", links=["/", "/blog/vybor-divana"]), [])
+    pages[H + "/divany-kupit"] = (200, bad.page("Диваны купить недорого", h1="Каталог диванов", links=["/"]), [])
+    pages[bad.HOME] = (200, bad.page("Мебельный магазин", h1="Главная", links=["/divany", "/divany-kupit", "/blog", "/kontakty"],
+                                     head="<link rel=canonical href='%s'>" % bad.HOME), [])
+    plan, _ = build(bad.BadSite(pages), articles=[{"id": str(article_id), "title": "Как выбрать диван", "url": H + "/blog/vybor-divana"}])
     put_plan(db, cid, plan)
     s = b.get("/api/admin/clients/%s/site-links/suggest" % cid, params={"article_id": str(article_id)}).json()
     got = [p["url"].replace(H, "") for p in s["pages"]]
-    assert s["topic"] == "Как выбрать диван" and "/blog/vybor-divana" not in got and "/blog" not in got  # /blog уже ссылается
-    assert "/divany" in got and pub is not None
+    assert s["topic"] == "Как выбрать диван" and "/blog/vybor-divana" not in got  # сама статья не предлагается
+    assert "/divany-kupit" in got and pub is not None
+    assert "/divany" not in got  # эта страница по словам подходит, но уже ссылается на статью
 
 
 def test_admin_route_errors_and_isolation(web, db, gw, monkeypatch):
@@ -200,3 +212,24 @@ def test_interrupted_marker_and_missing_site_are_no_data(web, db, gw, monkeypatc
         r = b.get("/api/admin/clients/%s/site-links" % client).json()
         assert r["status"] == "no_data" and r["pages"] == []
         assert b.get("/api/admin/clients/%s/site-links/suggest" % client, params={"topic": "диван"}).json()["status"] == "no_data"
+
+
+def test_each_address_condition_alone_hides_the_plan(web, db, gw, monkeypatch):
+    """Решение 987: чужой адрес в строке плана и чужой адрес внутри результата прячут план по отдельности."""
+    b = boss(web, monkeypatch)
+    row_changed, result_changed = make(db, "Адрес строки"), make(db, "Адрес в результате")
+    plan, _ = build(articles=ARTICLES)
+    put_plan(db, row_changed, plan, site_url="https://old.example")             # строка относится к другому адресу
+    put_plan(db, result_changed, {**plan, "site_url": "https://old.example"})   # строка своя, а итог внутри чужой
+    for client in (row_changed, result_changed):
+        r = b.get("/api/admin/clients/%s/site-links" % client).json()
+        assert r["status"] == "no_data" and "адрес сайта сменился" in r["reason"], client
+        assert b.get("/api/admin/clients/%s/site-links/suggest" % client, params={"topic": "диваны"}).json()["status"] == "no_data"
+
+
+def test_plan_without_ok_status_is_no_data(web, db, gw, monkeypatch):
+    b = boss(web, monkeypatch)
+    cid = make(db, "План без данных")
+    plan, _ = build(articles=ARTICLES)
+    put_plan(db, cid, {**plan, "status": "no_data"})
+    assert b.get("/api/admin/clients/%s/site-links" % cid).json()["status"] == "no_data"

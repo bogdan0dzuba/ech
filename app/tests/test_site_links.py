@@ -249,3 +249,78 @@ def test_public_view_strips_internal_blocks_even_without_a_baseline():
     plan = {"status": "ok", "links": {"status": "ok"}, "baseline": None, "items": []}
     assert ch.public(plan) == {"status": "ok", "items": []}
     assert ch.public({"status": "ok", "links": {"status": "ok"}}) == {"status": "ok"}   # неполный прогон: срез пуст, links есть
+
+
+# ---- приемка «сломай» PR 1003: страница, которую не прочитали, не дает «нет ссылок» -------------------------------
+
+import pytest  # noqa: E402
+
+from echo_api.site_probe import ProbeError  # noqa: E402
+
+
+@pytest.mark.parametrize("answer", [(500, "ошибка", []), (503, "занято", []), (408, "долго", []), ProbeError("timeout", "долго"),
+                                    (403, "закрыто", []), (401, "вход", []), (200, bad.WALL, [])],
+                         ids=["500", "503", "408", "timeout", "403", "401", "wall-200"])
+def test_unread_source_page_gives_no_data_and_no_false_article_finding(answer):
+    plan, crawl = build(sample({H + "/blog": answer}))
+    assert crawl["stop"] in (None, "limited"), crawl["stop"]
+    cov = {c["id"]: c for c in plan["coverage"]}
+    assert plan["links"]["status"] == "no_data" and plan["links"]["articles"] == [] and plan["links"]["pages"] == []
+    assert cov["article_no_inbound"]["status"] == "no_data" and not [i for i in plan["items"] if i["id"] == "article_no_inbound"]
+    # то же правило у сирот и глубины (решение 982): нет данных, а не «на страницу никто не ссылается»
+    assert cov["orphans"]["status"] == "no_data" and cov["deep_pages"]["status"] == "no_data"
+    assert ("не прочитана" in cov["orphans"]["reason"] or "неполный" in cov["orphans"]["reason"]) and not [i for i in plan["items"] if i["id"] == "orphans"]
+    assert site_links.suggest(plan, "диваны")["status"] == "no_data"
+
+
+def test_missing_page_404_is_not_an_unread_page():
+    plan, _ = build(sample({H + "/gone-link": (404, "нет", [])}, ), articles=ARTICLES)
+    # битая ссылка: страница отвечает 404 и ссылок на самом деле не имеет; остальные ссылки считаются как обычно
+    pages = dict(sample().pages)
+    pages[bad.HOME] = (200, bad.page("Мебельный магазин", h1="Главная", links=["/divany", "/blog", "/kontakty", "/gone-link"],
+                                     head="<link rel=canonical href='%s'>" % bad.HOME), [])
+    plan, _ = build(bad.BadSite(pages))
+    assert plan["links"]["status"] == "ok"
+    assert {a["id"]: a["state"] for a in plan["links"]["articles"]} == {"a1": "ok", "a2": "no_inbound"}
+    assert {c["id"]: c for c in plan["coverage"]}["orphans"]["status"] != "no_data"
+
+
+def test_foreign_host_redirect_error_is_not_an_unread_page():
+    pages = dict(sample().pages)
+    pages[H + "/kontakty"] = ("redirect", "https://elsewhere.example/")
+    plan, _ = build(bad.BadSite(pages))
+    assert plan["links"]["status"] == "ok" or "не прочитана" not in str(plan["links"]["reason"])
+
+
+def test_noindex_page_does_not_enter_the_links_block_and_a_noindex_source_is_ignored():
+    pages = dict(sample().pages)
+    pages[H + "/kontakty"] = (200, bad.page("Контакты магазина", h1="Как нас найти", links=["/", "/divany"],
+                                            head="<meta name=robots content=noindex>"), [])
+    plan, _ = build(bad.BadSite(pages))
+    got = link_pages(plan)
+    assert "/kontakty" not in got
+    pages[H + "/kontakty"] = (200, bad.page("Контакты магазина", h1="Как нас найти", links=["/", "/divany"]), [])
+    assert link_pages(build(bad.BadSite(pages))[0])["/divany"]["inbound"] == 2  # без noindex: главная и /kontakty
+    assert got["/divany"]["inbound"] == 1  # noindex-страница /kontakty источником не считается
+
+
+def test_links_block_limits(monkeypatch):
+    monkeypatch.setattr(site_plan, "MAX_LINK_PAGES", 2)
+    monkeypatch.setattr(site_plan, "MAX_ANCHORS_SHOWN", 1)
+    monkeypatch.setattr(site_plan, "MAX_FROM", 1)
+    pages = dict(sample().pages)
+    pages[H + "/blog"] = (200, bad.page("Блог магазина", h1="Статьи о мебели", links=["/", "/blog/vybor-divana"]), [])
+    pages[H + "/divany"] = (200, bad.page("Диваны в Москве с доставкой", h1="Купить диван", links=["/", "/blog/vybor-divana"]), [])
+    plan, _ = build(bad.BadSite(pages))
+    assert len(plan["links"]["pages"]) == 2
+    art = {a["id"]: a for a in plan["links"]["articles"]}["a1"]
+    assert art["inbound"] >= 2 and len(art["from"]) == 1 and len(art["anchors"]) <= 1
+
+
+def test_link_to_the_address_before_a_redirect_counts_for_the_final_page():
+    pages = dict(sample().pages)
+    pages[H + "/old-article"] = ("redirect", H + "/blog/uhod-za-divanom")
+    pages[H + "/kontakty"] = (200, bad.page("Контакты магазина", h1="Как нас найти", links=["/", "/old-article"]), [])
+    plan, _ = build(bad.BadSite(pages))
+    art = {a["id"]: a for a in plan["links"]["articles"]}["a2"]
+    assert art["state"] == "ok" and art["inbound"] == 1

@@ -6,11 +6,14 @@
 // Для каждого поля помнится и сохраненное значение, от которого начали править (base): если раздел тем временем сохранили
 // в другом месте, экран об этом скажет, а не заменит чужое молча.
 
+import { BRIEF_TOTAL_LIMIT } from "./brief-fields";
+
 const KEY = "echo.brief.drafts.v1";
 /** Дольше суток правки не возвращаем: человек давно ушел, анкета могла сильно измениться. */
 const TTL_MS = 24 * 60 * 60 * 1000;
-/** Поле анкеты длиннее не бывает (maxLength формы); больше не храним. */
-const MAX_VALUE = 4000;
+/** Больше не храним: предел всей анкеты (BRIEF_TOTAL_LIMIT), он больше предела любого поля (до 5000, PR #796). Законный
+ * ввод не режется, а текст длиннее предела поля сохраняется в черновике целиком: его покажет overLimitText у поля. */
+const MAX_VALUE = BRIEF_TOTAL_LIMIT;
 
 export type FieldDraft = { base: string; value: string };
 export type SectionDraft = Record<string, FieldDraft>;

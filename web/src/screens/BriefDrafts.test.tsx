@@ -66,6 +66,26 @@ describe("анкета: несохраненные правки (Issue #694)", (
     expect(screen.getAllByText("Есть несохраненные правки").length).toBe(2);
   });
 
+  it("правка длиннее 4000 знаков (предел поля 5000, PR #796) возвращается целиком; сохраненное длиннее 4000 не дает ложного «сохранили в другом месте»", async () => {
+    const long = "а".repeat(4500);
+    const first = open({});
+    fireEvent.change(await field("Опыт компании"), { target: { value: long } });
+    first.unmount();
+    const second = open({});
+    expect((await field("Опыт компании")).value).toBe(long);
+    second.unmount();
+
+    sessionStorage.clear();
+    clearBriefDrafts();
+    const saved = { experience: "б".repeat(4500) };
+    const third = open(saved);
+    fireEvent.change(await field("Опыт компании"), { target: { value: saved.experience + "в" } });
+    third.unmount();
+    open(saved);
+    expect((await field("Опыт компании")).value).toBe(saved.experience + "в");
+    expect(screen.queryByText(/сохранили в другом месте/)).toBeNull();
+  });
+
   it("закрытие или обновление вкладки с несохраненными правками: браузер переспрашивает; без правок нет", async () => {
     open({ tone: "Спокойно" });
     await field("Тон текстов");

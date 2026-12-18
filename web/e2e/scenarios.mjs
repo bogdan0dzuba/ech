@@ -663,10 +663,12 @@ export const scenarios = {
     await page.locator("#f-tone").fill("Спокойно, по делу");
     const isMobile = await page.locator(".burger").isVisible();
     if (isMobile) await page.getByRole("button", { name: "Открыть меню" }).click();
-    await (isMobile ? page.getByRole("dialog") : page.locator(".side")).getByRole("link", { name: "Обзор" }).click();
+    await (isMobile ? page.getByRole("dialog") : page.locator(".side")).getByRole("link", { name: "Главная" }).click();
     await page.getByRole("heading", { name: /Здравствуйте/ }).waitFor();
     if (isMobile) await page.getByRole("button", { name: "Открыть меню" }).click();
-    await (isMobile ? page.getByRole("dialog") : page.locator(".side")).getByRole("link", { name: "О компании" }).click();
+    // Меню решения 134: анкета во вкладке «О компании» раздела «Настройки»
+    await (isMobile ? page.getByRole("dialog") : page.locator(".side")).getByRole("link", { name: "Настройки" }).click();
+    await page.locator("nav.tabs").getByRole("link", { name: "О компании" }).click();
     await page.locator("#f-experience").waitFor();
     check((await page.locator("#f-experience").inputValue()) === "С 2010 года, 120 объектов", "правка «Опыт компании» вернулась после перехода в меню");
     check((await page.locator("#f-tone").inputValue()) === "Спокойно, по делу", "правка «Тон текстов» вернулась после перехода в меню");

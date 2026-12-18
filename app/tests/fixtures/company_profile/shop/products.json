@@ -1,0 +1,3002 @@
+[
+{
+"section": "zelenyj-chaj",
+"slug": "lunczin-50g",
+"name": "Лунцзин, 50 г",
+"price_text": "320 ₽"
+},
+{
+"section": "zelenyj-chaj",
+"slug": "lunczin-100g",
+"name": "Лунцзин, 100 г",
+"price_text": "620 ₽"
+},
+{
+"section": "zelenyj-chaj",
+"slug": "lunczin-250g",
+"name": "Лунцзин, 250 г",
+"price_text": "1 450 ₽"
+},
+{
+"section": "zelenyj-chaj",
+"slug": "lunczin-500g",
+"name": "Лунцзин, 500 г",
+"price_text": "2 800 ₽"
+},
+{
+"section": "zelenyj-chaj",
+"slug": "lunczin-1kg",
+"name": "Лунцзин, 1 кг",
+"price_text": "5 400 ₽"
+},
+{
+"section": "zelenyj-chaj",
+"slug": "bilochun-50g",
+"name": "Билочунь, 50 г",
+"price_text": "355 ₽"
+},
+{
+"section": "zelenyj-chaj",
+"slug": "bilochun-100g",
+"name": "Билочунь, 100 г",
+"price_text": "690 ₽"
+},
+{
+"section": "zelenyj-chaj",
+"slug": "bilochun-250g",
+"name": "Билочунь, 250 г",
+"price_text": "1 625 ₽"
+},
+{
+"section": "zelenyj-chaj",
+"slug": "bilochun-500g",
+"name": "Билочунь, 500 г",
+"price_text": "3 150 ₽"
+},
+{
+"section": "zelenyj-chaj",
+"slug": "bilochun-1kg",
+"name": "Билочунь, 1 кг",
+"price_text": "6 100 ₽"
+},
+{
+"section": "zelenyj-chaj",
+"slug": "sencha-50g",
+"name": "Сенча, 50 г",
+"price_text": "390 ₽"
+},
+{
+"section": "zelenyj-chaj",
+"slug": "sencha-100g",
+"name": "Сенча, 100 г",
+"price_text": "760 ₽"
+},
+{
+"section": "zelenyj-chaj",
+"slug": "sencha-250g",
+"name": "Сенча, 250 г",
+"price_text": "1 800 ₽"
+},
+{
+"section": "zelenyj-chaj",
+"slug": "sencha-500g",
+"name": "Сенча, 500 г",
+"price_text": "3 500 ₽"
+},
+{
+"section": "zelenyj-chaj",
+"slug": "sencha-1kg",
+"name": "Сенча, 1 кг",
+"price_text": "6 800 ₽"
+},
+{
+"section": "zelenyj-chaj",
+"slug": "gekuro-50g",
+"name": "Гекуро, 50 г",
+"price_text": "425 ₽"
+},
+{
+"section": "zelenyj-chaj",
+"slug": "gekuro-100g",
+"name": "Гекуро, 100 г",
+"price_text": "830 ₽"
+},
+{
+"section": "zelenyj-chaj",
+"slug": "gekuro-250g",
+"name": "Гекуро, 250 г",
+"price_text": "1 975 ₽"
+},
+{
+"section": "zelenyj-chaj",
+"slug": "gekuro-500g",
+"name": "Гекуро, 500 г",
+"price_text": "3 850 ₽"
+},
+{
+"section": "zelenyj-chaj",
+"slug": "gekuro-1kg",
+"name": "Гекуро, 1 кг",
+"price_text": "7 500 ₽"
+},
+{
+"section": "zelenyj-chaj",
+"slug": "maofen-50g",
+"name": "Маофэн, 50 г",
+"price_text": "460 ₽"
+},
+{
+"section": "zelenyj-chaj",
+"slug": "maofen-100g",
+"name": "Маофэн, 100 г",
+"price_text": "900 ₽"
+},
+{
+"section": "zelenyj-chaj",
+"slug": "maofen-250g",
+"name": "Маофэн, 250 г",
+"price_text": "2 150 ₽"
+},
+{
+"section": "zelenyj-chaj",
+"slug": "maofen-500g",
+"name": "Маофэн, 500 г",
+"price_text": "4 200 ₽"
+},
+{
+"section": "zelenyj-chaj",
+"slug": "maofen-1kg",
+"name": "Маофэн, 1 кг",
+"price_text": "8 200 ₽"
+},
+{
+"section": "zelenyj-chaj",
+"slug": "taj-pin-hou-kuj-50g",
+"name": "Тай Пин Хоу Куй, 50 г",
+"price_text": "495 ₽"
+},
+{
+"section": "zelenyj-chaj",
+"slug": "taj-pin-hou-kuj-100g",
+"name": "Тай Пин Хоу Куй, 100 г",
+"price_text": "970 ₽"
+},
+{
+"section": "zelenyj-chaj",
+"slug": "taj-pin-hou-kuj-250g",
+"name": "Тай Пин Хоу Куй, 250 г",
+"price_text": "2 325 ₽"
+},
+{
+"section": "zelenyj-chaj",
+"slug": "taj-pin-hou-kuj-500g",
+"name": "Тай Пин Хоу Куй, 500 г",
+"price_text": "4 550 ₽"
+},
+{
+"section": "zelenyj-chaj",
+"slug": "taj-pin-hou-kuj-1kg",
+"name": "Тай Пин Хоу Куй, 1 кг",
+"price_text": "8 900 ₽"
+},
+{
+"section": "zelenyj-chaj",
+"slug": "ganpauder-50g",
+"name": "Ганпаудер, 50 г",
+"price_text": "530 ₽"
+},
+{
+"section": "zelenyj-chaj",
+"slug": "ganpauder-100g",
+"name": "Ганпаудер, 100 г",
+"price_text": "1 040 ₽"
+},
+{
+"section": "zelenyj-chaj",
+"slug": "ganpauder-250g",
+"name": "Ганпаудер, 250 г",
+"price_text": "2 500 ₽"
+},
+{
+"section": "zelenyj-chaj",
+"slug": "ganpauder-500g",
+"name": "Ганпаудер, 500 г",
+"price_text": "4 900 ₽"
+},
+{
+"section": "zelenyj-chaj",
+"slug": "ganpauder-1kg",
+"name": "Ганпаудер, 1 кг",
+"price_text": "9 600 ₽"
+},
+{
+"section": "zelenyj-chaj",
+"slug": "genmajcha-50g",
+"name": "Генмайча, 50 г",
+"price_text": "565 ₽"
+},
+{
+"section": "zelenyj-chaj",
+"slug": "genmajcha-100g",
+"name": "Генмайча, 100 г",
+"price_text": "1 110 ₽"
+},
+{
+"section": "zelenyj-chaj",
+"slug": "genmajcha-250g",
+"name": "Генмайча, 250 г",
+"price_text": "2 675 ₽"
+},
+{
+"section": "zelenyj-chaj",
+"slug": "genmajcha-500g",
+"name": "Генмайча, 500 г",
+"price_text": "5 250 ₽"
+},
+{
+"section": "zelenyj-chaj",
+"slug": "genmajcha-1kg",
+"name": "Генмайча, 1 кг",
+"price_text": "10 300 ₽"
+},
+{
+"section": "zelenyj-chaj",
+"slug": "bancha-50g",
+"name": "Банча, 50 г",
+"price_text": "600 ₽"
+},
+{
+"section": "zelenyj-chaj",
+"slug": "bancha-100g",
+"name": "Банча, 100 г",
+"price_text": "1 180 ₽"
+},
+{
+"section": "zelenyj-chaj",
+"slug": "bancha-250g",
+"name": "Банча, 250 г",
+"price_text": "2 850 ₽"
+},
+{
+"section": "zelenyj-chaj",
+"slug": "bancha-500g",
+"name": "Банча, 500 г",
+"price_text": "5 600 ₽"
+},
+{
+"section": "zelenyj-chaj",
+"slug": "bancha-1kg",
+"name": "Банча, 1 кг",
+"price_text": "11 000 ₽"
+},
+{
+"section": "zelenyj-chaj",
+"slug": "hodzicha-50g",
+"name": "Ходзича, 50 г",
+"price_text": "635 ₽"
+},
+{
+"section": "zelenyj-chaj",
+"slug": "hodzicha-100g",
+"name": "Ходзича, 100 г",
+"price_text": "1 250 ₽"
+},
+{
+"section": "zelenyj-chaj",
+"slug": "hodzicha-250g",
+"name": "Ходзича, 250 г",
+"price_text": "3 025 ₽"
+},
+{
+"section": "zelenyj-chaj",
+"slug": "hodzicha-500g",
+"name": "Ходзича, 500 г",
+"price_text": "5 950 ₽"
+},
+{
+"section": "zelenyj-chaj",
+"slug": "hodzicha-1kg",
+"name": "Ходзича, 1 кг",
+"price_text": "11 700 ₽"
+},
+{
+"section": "zelenyj-chaj",
+"slug": "anczi-baj-cha-50g",
+"name": "Аньцзи Бай Ча, 50 г",
+"price_text": "670 ₽"
+},
+{
+"section": "zelenyj-chaj",
+"slug": "anczi-baj-cha-100g",
+"name": "Аньцзи Бай Ча, 100 г",
+"price_text": "1 320 ₽"
+},
+{
+"section": "zelenyj-chaj",
+"slug": "anczi-baj-cha-250g",
+"name": "Аньцзи Бай Ча, 250 г",
+"price_text": "3 200 ₽"
+},
+{
+"section": "zelenyj-chaj",
+"slug": "anczi-baj-cha-500g",
+"name": "Аньцзи Бай Ча, 500 г",
+"price_text": "6 300 ₽"
+},
+{
+"section": "zelenyj-chaj",
+"slug": "anczi-baj-cha-1kg",
+"name": "Аньцзи Бай Ча, 1 кг",
+"price_text": "12 400 ₽"
+},
+{
+"section": "zelenyj-chaj",
+"slug": "lyuan-guapyan-50g",
+"name": "Люань Гуапянь, 50 г",
+"price_text": "705 ₽"
+},
+{
+"section": "zelenyj-chaj",
+"slug": "lyuan-guapyan-100g",
+"name": "Люань Гуапянь, 100 г",
+"price_text": "1 390 ₽"
+},
+{
+"section": "zelenyj-chaj",
+"slug": "lyuan-guapyan-250g",
+"name": "Люань Гуапянь, 250 г",
+"price_text": "3 375 ₽"
+},
+{
+"section": "zelenyj-chaj",
+"slug": "lyuan-guapyan-500g",
+"name": "Люань Гуапянь, 500 г",
+"price_text": "6 650 ₽"
+},
+{
+"section": "zelenyj-chaj",
+"slug": "lyuan-guapyan-1kg",
+"name": "Люань Гуапянь, 1 кг",
+"price_text": "13 100 ₽"
+},
+{
+"section": "zelenyj-chaj",
+"slug": "sin-yan-mao-czyan-50g",
+"name": "Синь Ян Мао Цзянь, 50 г",
+"price_text": "740 ₽"
+},
+{
+"section": "zelenyj-chaj",
+"slug": "sin-yan-mao-czyan-100g",
+"name": "Синь Ян Мао Цзянь, 100 г",
+"price_text": "1 460 ₽"
+},
+{
+"section": "zelenyj-chaj",
+"slug": "sin-yan-mao-czyan-250g",
+"name": "Синь Ян Мао Цзянь, 250 г",
+"price_text": "3 550 ₽"
+},
+{
+"section": "zelenyj-chaj",
+"slug": "sin-yan-mao-czyan-500g",
+"name": "Синь Ян Мао Цзянь, 500 г",
+"price_text": "7 000 ₽"
+},
+{
+"section": "zelenyj-chaj",
+"slug": "sin-yan-mao-czyan-1kg",
+"name": "Синь Ян Мао Цзянь, 1 кг",
+"price_text": "13 800 ₽"
+},
+{
+"section": "zelenyj-chaj",
+"slug": "chzhu-e-cin-50g",
+"name": "Чжу Е Цин, 50 г",
+"price_text": "775 ₽"
+},
+{
+"section": "zelenyj-chaj",
+"slug": "chzhu-e-cin-100g",
+"name": "Чжу Е Цин, 100 г",
+"price_text": "1 530 ₽"
+},
+{
+"section": "zelenyj-chaj",
+"slug": "chzhu-e-cin-250g",
+"name": "Чжу Е Цин, 250 г",
+"price_text": "3 725 ₽"
+},
+{
+"section": "zelenyj-chaj",
+"slug": "chzhu-e-cin-500g",
+"name": "Чжу Е Цин, 500 г",
+"price_text": "7 350 ₽"
+},
+{
+"section": "zelenyj-chaj",
+"slug": "chzhu-e-cin-1kg",
+"name": "Чжу Е Цин, 1 кг",
+"price_text": "14 500 ₽"
+},
+{
+"section": "zelenyj-chaj",
+"slug": "czin-shan-cuj-ya-50g",
+"name": "Цзинь Шань Цуй Я, 50 г",
+"price_text": "810 ₽"
+},
+{
+"section": "zelenyj-chaj",
+"slug": "czin-shan-cuj-ya-100g",
+"name": "Цзинь Шань Цуй Я, 100 г",
+"price_text": "1 600 ₽"
+},
+{
+"section": "zelenyj-chaj",
+"slug": "czin-shan-cuj-ya-250g",
+"name": "Цзинь Шань Цуй Я, 250 г",
+"price_text": "3 900 ₽"
+},
+{
+"section": "zelenyj-chaj",
+"slug": "czin-shan-cuj-ya-500g",
+"name": "Цзинь Шань Цуй Я, 500 г",
+"price_text": "7 700 ₽"
+},
+{
+"section": "zelenyj-chaj",
+"slug": "czin-shan-cuj-ya-1kg",
+"name": "Цзинь Шань Цуй Я, 1 кг",
+"price_text": "15 200 ₽"
+},
+{
+"section": "zelenyj-chaj",
+"slug": "kukicha-50g",
+"name": "Кукича, 50 г",
+"price_text": "845 ₽"
+},
+{
+"section": "zelenyj-chaj",
+"slug": "kukicha-100g",
+"name": "Кукича, 100 г",
+"price_text": "1 670 ₽"
+},
+{
+"section": "zelenyj-chaj",
+"slug": "kukicha-250g",
+"name": "Кукича, 250 г",
+"price_text": "4 075 ₽"
+},
+{
+"section": "zelenyj-chaj",
+"slug": "kukicha-500g",
+"name": "Кукича, 500 г",
+"price_text": "8 050 ₽"
+},
+{
+"section": "zelenyj-chaj",
+"slug": "kukicha-1kg",
+"name": "Кукича, 1 кг",
+"price_text": "15 900 ₽"
+},
+{
+"section": "zelenyj-chaj",
+"slug": "tamarekutya-50g",
+"name": "Тамарекутя, 50 г",
+"price_text": "880 ₽"
+},
+{
+"section": "zelenyj-chaj",
+"slug": "tamarekutya-100g",
+"name": "Тамарекутя, 100 г",
+"price_text": "1 740 ₽"
+},
+{
+"section": "zelenyj-chaj",
+"slug": "tamarekutya-250g",
+"name": "Тамарекутя, 250 г",
+"price_text": "4 250 ₽"
+},
+{
+"section": "zelenyj-chaj",
+"slug": "tamarekutya-500g",
+"name": "Тамарекутя, 500 г",
+"price_text": "8 400 ₽"
+},
+{
+"section": "zelenyj-chaj",
+"slug": "tamarekutya-1kg",
+"name": "Тамарекутя, 1 кг",
+"price_text": "16 600 ₽"
+},
+{
+"section": "zelenyj-chaj",
+"slug": "machcha-ceremonialnaya-50g",
+"name": "Мачча церемониальная, 50 г",
+"price_text": "915 ₽"
+},
+{
+"section": "zelenyj-chaj",
+"slug": "machcha-ceremonialnaya-100g",
+"name": "Мачча церемониальная, 100 г",
+"price_text": "1 810 ₽"
+},
+{
+"section": "zelenyj-chaj",
+"slug": "machcha-ceremonialnaya-250g",
+"name": "Мачча церемониальная, 250 г",
+"price_text": "4 425 ₽"
+},
+{
+"section": "zelenyj-chaj",
+"slug": "machcha-ceremonialnaya-500g",
+"name": "Мачча церемониальная, 500 г",
+"price_text": "8 750 ₽"
+},
+{
+"section": "zelenyj-chaj",
+"slug": "machcha-ceremonialnaya-1kg",
+"name": "Мачча церемониальная, 1 кг",
+"price_text": "17 300 ₽"
+},
+{
+"section": "zelenyj-chaj",
+"slug": "machcha-kulinarnaya-50g",
+"name": "Мачча кулинарная, 50 г",
+"price_text": "950 ₽"
+},
+{
+"section": "zelenyj-chaj",
+"slug": "machcha-kulinarnaya-100g",
+"name": "Мачча кулинарная, 100 г",
+"price_text": "1 880 ₽"
+},
+{
+"section": "zelenyj-chaj",
+"slug": "machcha-kulinarnaya-250g",
+"name": "Мачча кулинарная, 250 г",
+"price_text": "4 600 ₽"
+},
+{
+"section": "zelenyj-chaj",
+"slug": "machcha-kulinarnaya-500g",
+"name": "Мачча кулинарная, 500 г",
+"price_text": "9 100 ₽"
+},
+{
+"section": "zelenyj-chaj",
+"slug": "machcha-kulinarnaya-1kg",
+"name": "Мачча кулинарная, 1 кг",
+"price_text": "18 000 ₽"
+},
+{
+"section": "zelenyj-chaj",
+"slug": "zhasminovyj-moli-hua-cha-50g",
+"name": "Жасминовый Моли Хуа Ча, 50 г",
+"price_text": "985 ₽"
+},
+{
+"section": "zelenyj-chaj",
+"slug": "zhasminovyj-moli-hua-cha-100g",
+"name": "Жасминовый Моли Хуа Ча, 100 г",
+"price_text": "1 950 ₽"
+},
+{
+"section": "zelenyj-chaj",
+"slug": "zhasminovyj-moli-hua-cha-250g",
+"name": "Жасминовый Моли Хуа Ча, 250 г",
+"price_text": "4 775 ₽"
+},
+{
+"section": "zelenyj-chaj",
+"slug": "zhasminovyj-moli-hua-cha-500g",
+"name": "Жасминовый Моли Хуа Ча, 500 г",
+"price_text": "9 450 ₽"
+},
+{
+"section": "zelenyj-chaj",
+"slug": "zhasminovyj-moli-hua-cha-1kg",
+"name": "Жасминовый Моли Хуа Ча, 1 кг",
+"price_text": "18 700 ₽"
+},
+{
+"section": "chernyj-chaj",
+"slug": "dyan-hun-50g",
+"name": "Дянь Хун, 50 г",
+"price_text": "290 ₽"
+},
+{
+"section": "chernyj-chaj",
+"slug": "dyan-hun-100g",
+"name": "Дянь Хун, 100 г",
+"price_text": "560 ₽"
+},
+{
+"section": "chernyj-chaj",
+"slug": "dyan-hun-250g",
+"name": "Дянь Хун, 250 г",
+"price_text": "1 300 ₽"
+},
+{
+"section": "chernyj-chaj",
+"slug": "dyan-hun-500g",
+"name": "Дянь Хун, 500 г",
+"price_text": "2 500 ₽"
+},
+{
+"section": "chernyj-chaj",
+"slug": "dyan-hun-1kg",
+"name": "Дянь Хун, 1 кг",
+"price_text": "4 800 ₽"
+},
+{
+"section": "chernyj-chaj",
+"slug": "kimun-50g",
+"name": "Кимун, 50 г",
+"price_text": "325 ₽"
+},
+{
+"section": "chernyj-chaj",
+"slug": "kimun-100g",
+"name": "Кимун, 100 г",
+"price_text": "630 ₽"
+},
+{
+"section": "chernyj-chaj",
+"slug": "kimun-250g",
+"name": "Кимун, 250 г",
+"price_text": "1 475 ₽"
+},
+{
+"section": "chernyj-chaj",
+"slug": "kimun-500g",
+"name": "Кимун, 500 г",
+"price_text": "2 850 ₽"
+},
+{
+"section": "chernyj-chaj",
+"slug": "kimun-1kg",
+"name": "Кимун, 1 кг",
+"price_text": "5 500 ₽"
+},
+{
+"section": "chernyj-chaj",
+"slug": "assam-50g",
+"name": "Ассам, 50 г",
+"price_text": "360 ₽"
+},
+{
+"section": "chernyj-chaj",
+"slug": "assam-100g",
+"name": "Ассам, 100 г",
+"price_text": "700 ₽"
+},
+{
+"section": "chernyj-chaj",
+"slug": "assam-250g",
+"name": "Ассам, 250 г",
+"price_text": "1 650 ₽"
+},
+{
+"section": "chernyj-chaj",
+"slug": "assam-500g",
+"name": "Ассам, 500 г",
+"price_text": "3 200 ₽"
+},
+{
+"section": "chernyj-chaj",
+"slug": "assam-1kg",
+"name": "Ассам, 1 кг",
+"price_text": "6 200 ₽"
+},
+{
+"section": "chernyj-chaj",
+"slug": "cejlon-nuvara-eliya-50g",
+"name": "Цейлон Нувара Элия, 50 г",
+"price_text": "395 ₽"
+},
+{
+"section": "chernyj-chaj",
+"slug": "cejlon-nuvara-eliya-100g",
+"name": "Цейлон Нувара Элия, 100 г",
+"price_text": "770 ₽"
+},
+{
+"section": "chernyj-chaj",
+"slug": "cejlon-nuvara-eliya-250g",
+"name": "Цейлон Нувара Элия, 250 г",
+"price_text": "1 825 ₽"
+},
+{
+"section": "chernyj-chaj",
+"slug": "cejlon-nuvara-eliya-500g",
+"name": "Цейлон Нувара Элия, 500 г",
+"price_text": "3 550 ₽"
+},
+{
+"section": "chernyj-chaj",
+"slug": "cejlon-nuvara-eliya-1kg",
+"name": "Цейлон Нувара Элия, 1 кг",
+"price_text": "6 900 ₽"
+},
+{
+"section": "chernyj-chaj",
+"slug": "dardzhiling-50g",
+"name": "Дарджилинг, 50 г",
+"price_text": "430 ₽"
+},
+{
+"section": "chernyj-chaj",
+"slug": "dardzhiling-100g",
+"name": "Дарджилинг, 100 г",
+"price_text": "840 ₽"
+},
+{
+"section": "chernyj-chaj",
+"slug": "dardzhiling-250g",
+"name": "Дарджилинг, 250 г",
+"price_text": "2 000 ₽"
+},
+{
+"section": "chernyj-chaj",
+"slug": "dardzhiling-500g",
+"name": "Дарджилинг, 500 г",
+"price_text": "3 900 ₽"
+},
+{
+"section": "chernyj-chaj",
+"slug": "dardzhiling-1kg",
+"name": "Дарджилинг, 1 кг",
+"price_text": "7 600 ₽"
+},
+{
+"section": "chernyj-chaj",
+"slug": "lapsang-sushong-50g",
+"name": "Лапсанг Сушонг, 50 г",
+"price_text": "465 ₽"
+},
+{
+"section": "chernyj-chaj",
+"slug": "lapsang-sushong-100g",
+"name": "Лапсанг Сушонг, 100 г",
+"price_text": "910 ₽"
+},
+{
+"section": "chernyj-chaj",
+"slug": "lapsang-sushong-250g",
+"name": "Лапсанг Сушонг, 250 г",
+"price_text": "2 175 ₽"
+},
+{
+"section": "chernyj-chaj",
+"slug": "lapsang-sushong-500g",
+"name": "Лапсанг Сушонг, 500 г",
+"price_text": "4 250 ₽"
+},
+{
+"section": "chernyj-chaj",
+"slug": "lapsang-sushong-1kg",
+"name": "Лапсанг Сушонг, 1 кг",
+"price_text": "8 300 ₽"
+},
+{
+"section": "chernyj-chaj",
+"slug": "czin-czyun-mej-50g",
+"name": "Цзинь Цзюнь Мэй, 50 г",
+"price_text": "500 ₽"
+},
+{
+"section": "chernyj-chaj",
+"slug": "czin-czyun-mej-100g",
+"name": "Цзинь Цзюнь Мэй, 100 г",
+"price_text": "980 ₽"
+},
+{
+"section": "chernyj-chaj",
+"slug": "czin-czyun-mej-250g",
+"name": "Цзинь Цзюнь Мэй, 250 г",
+"price_text": "2 350 ₽"
+},
+{
+"section": "chernyj-chaj",
+"slug": "czin-czyun-mej-500g",
+"name": "Цзинь Цзюнь Мэй, 500 г",
+"price_text": "4 600 ₽"
+},
+{
+"section": "chernyj-chaj",
+"slug": "czin-czyun-mej-1kg",
+"name": "Цзинь Цзюнь Мэй, 1 кг",
+"price_text": "9 000 ₽"
+},
+{
+"section": "chernyj-chaj",
+"slug": "te-lo-han-hun-cha-50g",
+"name": "Те Ло Хань Хун Ча, 50 г",
+"price_text": "535 ₽"
+},
+{
+"section": "chernyj-chaj",
+"slug": "te-lo-han-hun-cha-100g",
+"name": "Те Ло Хань Хун Ча, 100 г",
+"price_text": "1 050 ₽"
+},
+{
+"section": "chernyj-chaj",
+"slug": "te-lo-han-hun-cha-250g",
+"name": "Те Ло Хань Хун Ча, 250 г",
+"price_text": "2 525 ₽"
+},
+{
+"section": "chernyj-chaj",
+"slug": "te-lo-han-hun-cha-500g",
+"name": "Те Ло Хань Хун Ча, 500 г",
+"price_text": "4 950 ₽"
+},
+{
+"section": "chernyj-chaj",
+"slug": "te-lo-han-hun-cha-1kg",
+"name": "Те Ло Хань Хун Ча, 1 кг",
+"price_text": "9 700 ₽"
+},
+{
+"section": "chernyj-chaj",
+"slug": "in-de-hun-50g",
+"name": "Ин Дэ Хун, 50 г",
+"price_text": "570 ₽"
+},
+{
+"section": "chernyj-chaj",
+"slug": "in-de-hun-100g",
+"name": "Ин Дэ Хун, 100 г",
+"price_text": "1 120 ₽"
+},
+{
+"section": "chernyj-chaj",
+"slug": "in-de-hun-250g",
+"name": "Ин Дэ Хун, 250 г",
+"price_text": "2 700 ₽"
+},
+{
+"section": "chernyj-chaj",
+"slug": "in-de-hun-500g",
+"name": "Ин Дэ Хун, 500 г",
+"price_text": "5 300 ₽"
+},
+{
+"section": "chernyj-chaj",
+"slug": "in-de-hun-1kg",
+"name": "Ин Дэ Хун, 1 кг",
+"price_text": "10 400 ₽"
+},
+{
+"section": "chernyj-chaj",
+"slug": "keniya-milima-50g",
+"name": "Кения Милима, 50 г",
+"price_text": "605 ₽"
+},
+{
+"section": "chernyj-chaj",
+"slug": "keniya-milima-100g",
+"name": "Кения Милима, 100 г",
+"price_text": "1 190 ₽"
+},
+{
+"section": "chernyj-chaj",
+"slug": "keniya-milima-250g",
+"name": "Кения Милима, 250 г",
+"price_text": "2 875 ₽"
+},
+{
+"section": "chernyj-chaj",
+"slug": "keniya-milima-500g",
+"name": "Кения Милима, 500 г",
+"price_text": "5 650 ₽"
+},
+{
+"section": "chernyj-chaj",
+"slug": "keniya-milima-1kg",
+"name": "Кения Милима, 1 кг",
+"price_text": "11 100 ₽"
+},
+{
+"section": "chernyj-chaj",
+"slug": "cejlon-dimbula-50g",
+"name": "Цейлон Димбула, 50 г",
+"price_text": "640 ₽"
+},
+{
+"section": "chernyj-chaj",
+"slug": "cejlon-dimbula-100g",
+"name": "Цейлон Димбула, 100 г",
+"price_text": "1 260 ₽"
+},
+{
+"section": "chernyj-chaj",
+"slug": "cejlon-dimbula-250g",
+"name": "Цейлон Димбула, 250 г",
+"price_text": "3 050 ₽"
+},
+{
+"section": "chernyj-chaj",
+"slug": "cejlon-dimbula-500g",
+"name": "Цейлон Димбула, 500 г",
+"price_text": "6 000 ₽"
+},
+{
+"section": "chernyj-chaj",
+"slug": "cejlon-dimbula-1kg",
+"name": "Цейлон Димбула, 1 кг",
+"price_text": "11 800 ₽"
+},
+{
+"section": "chernyj-chaj",
+"slug": "nilgiri-50g",
+"name": "Нилгири, 50 г",
+"price_text": "675 ₽"
+},
+{
+"section": "chernyj-chaj",
+"slug": "nilgiri-100g",
+"name": "Нилгири, 100 г",
+"price_text": "1 330 ₽"
+},
+{
+"section": "chernyj-chaj",
+"slug": "nilgiri-250g",
+"name": "Нилгири, 250 г",
+"price_text": "3 225 ₽"
+},
+{
+"section": "chernyj-chaj",
+"slug": "nilgiri-500g",
+"name": "Нилгири, 500 г",
+"price_text": "6 350 ₽"
+},
+{
+"section": "chernyj-chaj",
+"slug": "nilgiri-1kg",
+"name": "Нилгири, 1 кг",
+"price_text": "12 500 ₽"
+},
+{
+"section": "chernyj-chaj",
+"slug": "assam-harmutti-50g",
+"name": "Ассам Хармутти, 50 г",
+"price_text": "710 ₽"
+},
+{
+"section": "chernyj-chaj",
+"slug": "assam-harmutti-100g",
+"name": "Ассам Хармутти, 100 г",
+"price_text": "1 400 ₽"
+},
+{
+"section": "chernyj-chaj",
+"slug": "assam-harmutti-250g",
+"name": "Ассам Хармутти, 250 г",
+"price_text": "3 400 ₽"
+},
+{
+"section": "chernyj-chaj",
+"slug": "assam-harmutti-500g",
+"name": "Ассам Хармутти, 500 г",
+"price_text": "6 700 ₽"
+},
+{
+"section": "chernyj-chaj",
+"slug": "assam-harmutti-1kg",
+"name": "Ассам Хармутти, 1 кг",
+"price_text": "13 200 ₽"
+},
+{
+"section": "chernyj-chaj",
+"slug": "yunnan-gold-50g",
+"name": "Юньнань Голд, 50 г",
+"price_text": "745 ₽"
+},
+{
+"section": "chernyj-chaj",
+"slug": "yunnan-gold-100g",
+"name": "Юньнань Голд, 100 г",
+"price_text": "1 470 ₽"
+},
+{
+"section": "chernyj-chaj",
+"slug": "yunnan-gold-250g",
+"name": "Юньнань Голд, 250 г",
+"price_text": "3 575 ₽"
+},
+{
+"section": "chernyj-chaj",
+"slug": "yunnan-gold-500g",
+"name": "Юньнань Голд, 500 г",
+"price_text": "7 050 ₽"
+},
+{
+"section": "chernyj-chaj",
+"slug": "yunnan-gold-1kg",
+"name": "Юньнань Голд, 1 кг",
+"price_text": "13 900 ₽"
+},
+{
+"section": "chernyj-chaj",
+"slug": "chzhen-shan-syao-chzhun-50g",
+"name": "Чжэн Шань Сяо Чжун, 50 г",
+"price_text": "780 ₽"
+},
+{
+"section": "chernyj-chaj",
+"slug": "chzhen-shan-syao-chzhun-100g",
+"name": "Чжэн Шань Сяо Чжун, 100 г",
+"price_text": "1 540 ₽"
+},
+{
+"section": "chernyj-chaj",
+"slug": "chzhen-shan-syao-chzhun-250g",
+"name": "Чжэн Шань Сяо Чжун, 250 г",
+"price_text": "3 750 ₽"
+},
+{
+"section": "chernyj-chaj",
+"slug": "chzhen-shan-syao-chzhun-500g",
+"name": "Чжэн Шань Сяо Чжун, 500 г",
+"price_text": "7 400 ₽"
+},
+{
+"section": "chernyj-chaj",
+"slug": "chzhen-shan-syao-chzhun-1kg",
+"name": "Чжэн Шань Сяо Чжун, 1 кг",
+"price_text": "14 600 ₽"
+},
+{
+"section": "chernyj-chaj",
+"slug": "cejlon-ruhuna-50g",
+"name": "Цейлон Рухуна, 50 г",
+"price_text": "815 ₽"
+},
+{
+"section": "chernyj-chaj",
+"slug": "cejlon-ruhuna-100g",
+"name": "Цейлон Рухуна, 100 г",
+"price_text": "1 610 ₽"
+},
+{
+"section": "chernyj-chaj",
+"slug": "cejlon-ruhuna-250g",
+"name": "Цейлон Рухуна, 250 г",
+"price_text": "3 925 ₽"
+},
+{
+"section": "chernyj-chaj",
+"slug": "cejlon-ruhuna-500g",
+"name": "Цейлон Рухуна, 500 г",
+"price_text": "7 750 ₽"
+},
+{
+"section": "chernyj-chaj",
+"slug": "cejlon-ruhuna-1kg",
+"name": "Цейлон Рухуна, 1 кг",
+"price_text": "15 300 ₽"
+},
+{
+"section": "chernyj-chaj",
+"slug": "gruzinskij-gornyj-50g",
+"name": "Грузинский горный, 50 г",
+"price_text": "850 ₽"
+},
+{
+"section": "chernyj-chaj",
+"slug": "gruzinskij-gornyj-100g",
+"name": "Грузинский горный, 100 г",
+"price_text": "1 680 ₽"
+},
+{
+"section": "chernyj-chaj",
+"slug": "gruzinskij-gornyj-250g",
+"name": "Грузинский горный, 250 г",
+"price_text": "4 100 ₽"
+},
+{
+"section": "chernyj-chaj",
+"slug": "gruzinskij-gornyj-500g",
+"name": "Грузинский горный, 500 г",
+"price_text": "8 100 ₽"
+},
+{
+"section": "chernyj-chaj",
+"slug": "gruzinskij-gornyj-1kg",
+"name": "Грузинский горный, 1 кг",
+"price_text": "16 000 ₽"
+},
+{
+"section": "chernyj-chaj",
+"slug": "krasnodarskij-chernyj-50g",
+"name": "Краснодарский черный, 50 г",
+"price_text": "885 ₽"
+},
+{
+"section": "chernyj-chaj",
+"slug": "krasnodarskij-chernyj-100g",
+"name": "Краснодарский черный, 100 г",
+"price_text": "1 750 ₽"
+},
+{
+"section": "chernyj-chaj",
+"slug": "krasnodarskij-chernyj-250g",
+"name": "Краснодарский черный, 250 г",
+"price_text": "4 275 ₽"
+},
+{
+"section": "chernyj-chaj",
+"slug": "krasnodarskij-chernyj-500g",
+"name": "Краснодарский черный, 500 г",
+"price_text": "8 450 ₽"
+},
+{
+"section": "chernyj-chaj",
+"slug": "krasnodarskij-chernyj-1kg",
+"name": "Краснодарский черный, 1 кг",
+"price_text": "16 700 ₽"
+},
+{
+"section": "chernyj-chaj",
+"slug": "anglijskij-zavtrak-50g",
+"name": "Английский завтрак, 50 г",
+"price_text": "920 ₽"
+},
+{
+"section": "chernyj-chaj",
+"slug": "anglijskij-zavtrak-100g",
+"name": "Английский завтрак, 100 г",
+"price_text": "1 820 ₽"
+},
+{
+"section": "chernyj-chaj",
+"slug": "anglijskij-zavtrak-250g",
+"name": "Английский завтрак, 250 г",
+"price_text": "4 450 ₽"
+},
+{
+"section": "chernyj-chaj",
+"slug": "anglijskij-zavtrak-500g",
+"name": "Английский завтрак, 500 г",
+"price_text": "8 800 ₽"
+},
+{
+"section": "chernyj-chaj",
+"slug": "anglijskij-zavtrak-1kg",
+"name": "Английский завтрак, 1 кг",
+"price_text": "17 400 ₽"
+},
+{
+"section": "chernyj-chaj",
+"slug": "erl-grej-50g",
+"name": "Эрл грей, 50 г",
+"price_text": "955 ₽"
+},
+{
+"section": "chernyj-chaj",
+"slug": "erl-grej-100g",
+"name": "Эрл грей, 100 г",
+"price_text": "1 890 ₽"
+},
+{
+"section": "chernyj-chaj",
+"slug": "erl-grej-250g",
+"name": "Эрл грей, 250 г",
+"price_text": "4 625 ₽"
+},
+{
+"section": "chernyj-chaj",
+"slug": "erl-grej-500g",
+"name": "Эрл грей, 500 г",
+"price_text": "9 150 ₽"
+},
+{
+"section": "chernyj-chaj",
+"slug": "erl-grej-1kg",
+"name": "Эрл грей, 1 кг",
+"price_text": "18 100 ₽"
+},
+{
+"section": "ulun",
+"slug": "te-guan-in-50g",
+"name": "Те Гуань Инь, 50 г",
+"price_text": "380 ₽"
+},
+{
+"section": "ulun",
+"slug": "te-guan-in-100g",
+"name": "Те Гуань Инь, 100 г",
+"price_text": "740 ₽"
+},
+{
+"section": "ulun",
+"slug": "te-guan-in-250g",
+"name": "Те Гуань Инь, 250 г",
+"price_text": "1 750 ₽"
+},
+{
+"section": "ulun",
+"slug": "te-guan-in-500g",
+"name": "Те Гуань Инь, 500 г",
+"price_text": "3 400 ₽"
+},
+{
+"section": "ulun",
+"slug": "te-guan-in-1kg",
+"name": "Те Гуань Инь, 1 кг",
+"price_text": "6 600 ₽"
+},
+{
+"section": "ulun",
+"slug": "da-hun-pao-50g",
+"name": "Да Хун Пао, 50 г",
+"price_text": "415 ₽"
+},
+{
+"section": "ulun",
+"slug": "da-hun-pao-100g",
+"name": "Да Хун Пао, 100 г",
+"price_text": "810 ₽"
+},
+{
+"section": "ulun",
+"slug": "da-hun-pao-250g",
+"name": "Да Хун Пао, 250 г",
+"price_text": "1 925 ₽"
+},
+{
+"section": "ulun",
+"slug": "da-hun-pao-500g",
+"name": "Да Хун Пао, 500 г",
+"price_text": "3 750 ₽"
+},
+{
+"section": "ulun",
+"slug": "da-hun-pao-1kg",
+"name": "Да Хун Пао, 1 кг",
+"price_text": "7 300 ₽"
+},
+{
+"section": "ulun",
+"slug": "shuj-syan-50g",
+"name": "Шуй Сянь, 50 г",
+"price_text": "450 ₽"
+},
+{
+"section": "ulun",
+"slug": "shuj-syan-100g",
+"name": "Шуй Сянь, 100 г",
+"price_text": "880 ₽"
+},
+{
+"section": "ulun",
+"slug": "shuj-syan-250g",
+"name": "Шуй Сянь, 250 г",
+"price_text": "2 100 ₽"
+},
+{
+"section": "ulun",
+"slug": "shuj-syan-500g",
+"name": "Шуй Сянь, 500 г",
+"price_text": "4 100 ₽"
+},
+{
+"section": "ulun",
+"slug": "shuj-syan-1kg",
+"name": "Шуй Сянь, 1 кг",
+"price_text": "8 000 ₽"
+},
+{
+"section": "ulun",
+"slug": "mi-lan-syan-50g",
+"name": "Ми Лань Сян, 50 г",
+"price_text": "485 ₽"
+},
+{
+"section": "ulun",
+"slug": "mi-lan-syan-100g",
+"name": "Ми Лань Сян, 100 г",
+"price_text": "950 ₽"
+},
+{
+"section": "ulun",
+"slug": "mi-lan-syan-250g",
+"name": "Ми Лань Сян, 250 г",
+"price_text": "2 275 ₽"
+},
+{
+"section": "ulun",
+"slug": "mi-lan-syan-500g",
+"name": "Ми Лань Сян, 500 г",
+"price_text": "4 450 ₽"
+},
+{
+"section": "ulun",
+"slug": "mi-lan-syan-1kg",
+"name": "Ми Лань Сян, 1 кг",
+"price_text": "8 700 ₽"
+},
+{
+"section": "ulun",
+"slug": "dun-din-50g",
+"name": "Дун Дин, 50 г",
+"price_text": "520 ₽"
+},
+{
+"section": "ulun",
+"slug": "dun-din-100g",
+"name": "Дун Дин, 100 г",
+"price_text": "1 020 ₽"
+},
+{
+"section": "ulun",
+"slug": "dun-din-250g",
+"name": "Дун Дин, 250 г",
+"price_text": "2 450 ₽"
+},
+{
+"section": "ulun",
+"slug": "dun-din-500g",
+"name": "Дун Дин, 500 г",
+"price_text": "4 800 ₽"
+},
+{
+"section": "ulun",
+"slug": "dun-din-1kg",
+"name": "Дун Дин, 1 кг",
+"price_text": "9 400 ₽"
+},
+{
+"section": "ulun",
+"slug": "ali-shan-50g",
+"name": "Али Шань, 50 г",
+"price_text": "555 ₽"
+},
+{
+"section": "ulun",
+"slug": "ali-shan-100g",
+"name": "Али Шань, 100 г",
+"price_text": "1 090 ₽"
+},
+{
+"section": "ulun",
+"slug": "ali-shan-250g",
+"name": "Али Шань, 250 г",
+"price_text": "2 625 ₽"
+},
+{
+"section": "ulun",
+"slug": "ali-shan-500g",
+"name": "Али Шань, 500 г",
+"price_text": "5 150 ₽"
+},
+{
+"section": "ulun",
+"slug": "ali-shan-1kg",
+"name": "Али Шань, 1 кг",
+"price_text": "10 100 ₽"
+},
+{
+"section": "ulun",
+"slug": "gaba-50g",
+"name": "Габа, 50 г",
+"price_text": "590 ₽"
+},
+{
+"section": "ulun",
+"slug": "gaba-100g",
+"name": "Габа, 100 г",
+"price_text": "1 160 ₽"
+},
+{
+"section": "ulun",
+"slug": "gaba-250g",
+"name": "Габа, 250 г",
+"price_text": "2 800 ₽"
+},
+{
+"section": "ulun",
+"slug": "gaba-500g",
+"name": "Габа, 500 г",
+"price_text": "5 500 ₽"
+},
+{
+"section": "ulun",
+"slug": "gaba-1kg",
+"name": "Габа, 1 кг",
+"price_text": "10 800 ₽"
+},
+{
+"section": "ulun",
+"slug": "molochnyj-ulun-50g",
+"name": "Молочный улун, 50 г",
+"price_text": "625 ₽"
+},
+{
+"section": "ulun",
+"slug": "molochnyj-ulun-100g",
+"name": "Молочный улун, 100 г",
+"price_text": "1 230 ₽"
+},
+{
+"section": "ulun",
+"slug": "molochnyj-ulun-250g",
+"name": "Молочный улун, 250 г",
+"price_text": "2 975 ₽"
+},
+{
+"section": "ulun",
+"slug": "molochnyj-ulun-500g",
+"name": "Молочный улун, 500 г",
+"price_text": "5 850 ₽"
+},
+{
+"section": "ulun",
+"slug": "molochnyj-ulun-1kg",
+"name": "Молочный улун, 1 кг",
+"price_text": "11 500 ₽"
+},
+{
+"section": "ulun",
+"slug": "zhou-guj-50g",
+"name": "Жоу Гуй, 50 г",
+"price_text": "660 ₽"
+},
+{
+"section": "ulun",
+"slug": "zhou-guj-100g",
+"name": "Жоу Гуй, 100 г",
+"price_text": "1 300 ₽"
+},
+{
+"section": "ulun",
+"slug": "zhou-guj-250g",
+"name": "Жоу Гуй, 250 г",
+"price_text": "3 150 ₽"
+},
+{
+"section": "ulun",
+"slug": "zhou-guj-500g",
+"name": "Жоу Гуй, 500 г",
+"price_text": "6 200 ₽"
+},
+{
+"section": "ulun",
+"slug": "zhou-guj-1kg",
+"name": "Жоу Гуй, 1 кг",
+"price_text": "12 200 ₽"
+},
+{
+"section": "ulun",
+"slug": "ci-lan-50g",
+"name": "Ци Лань, 50 г",
+"price_text": "695 ₽"
+},
+{
+"section": "ulun",
+"slug": "ci-lan-100g",
+"name": "Ци Лань, 100 г",
+"price_text": "1 370 ₽"
+},
+{
+"section": "ulun",
+"slug": "ci-lan-250g",
+"name": "Ци Лань, 250 г",
+"price_text": "3 325 ₽"
+},
+{
+"section": "ulun",
+"slug": "ci-lan-500g",
+"name": "Ци Лань, 500 г",
+"price_text": "6 550 ₽"
+},
+{
+"section": "ulun",
+"slug": "ci-lan-1kg",
+"name": "Ци Лань, 1 кг",
+"price_text": "12 900 ₽"
+},
+{
+"section": "ulun",
+"slug": "ba-syan-50g",
+"name": "Ба Сянь, 50 г",
+"price_text": "730 ₽"
+},
+{
+"section": "ulun",
+"slug": "ba-syan-100g",
+"name": "Ба Сянь, 100 г",
+"price_text": "1 440 ₽"
+},
+{
+"section": "ulun",
+"slug": "ba-syan-250g",
+"name": "Ба Сянь, 250 г",
+"price_text": "3 500 ₽"
+},
+{
+"section": "ulun",
+"slug": "ba-syan-500g",
+"name": "Ба Сянь, 500 г",
+"price_text": "6 900 ₽"
+},
+{
+"section": "ulun",
+"slug": "ba-syan-1kg",
+"name": "Ба Сянь, 1 кг",
+"price_text": "13 600 ₽"
+},
+{
+"section": "ulun",
+"slug": "huan-czin-guj-50g",
+"name": "Хуан Цзинь Гуй, 50 г",
+"price_text": "765 ₽"
+},
+{
+"section": "ulun",
+"slug": "huan-czin-guj-100g",
+"name": "Хуан Цзинь Гуй, 100 г",
+"price_text": "1 510 ₽"
+},
+{
+"section": "ulun",
+"slug": "huan-czin-guj-250g",
+"name": "Хуан Цзинь Гуй, 250 г",
+"price_text": "3 675 ₽"
+},
+{
+"section": "ulun",
+"slug": "huan-czin-guj-500g",
+"name": "Хуан Цзинь Гуй, 500 г",
+"price_text": "7 250 ₽"
+},
+{
+"section": "ulun",
+"slug": "huan-czin-guj-1kg",
+"name": "Хуан Цзинь Гуй, 1 кг",
+"price_text": "14 300 ₽"
+},
+{
+"section": "ulun",
+"slug": "baj-hao-50g",
+"name": "Бай Хао, 50 г",
+"price_text": "800 ₽"
+},
+{
+"section": "ulun",
+"slug": "baj-hao-100g",
+"name": "Бай Хао, 100 г",
+"price_text": "1 580 ₽"
+},
+{
+"section": "ulun",
+"slug": "baj-hao-250g",
+"name": "Бай Хао, 250 г",
+"price_text": "3 850 ₽"
+},
+{
+"section": "ulun",
+"slug": "baj-hao-500g",
+"name": "Бай Хао, 500 г",
+"price_text": "7 600 ₽"
+},
+{
+"section": "ulun",
+"slug": "baj-hao-1kg",
+"name": "Бай Хао, 1 кг",
+"price_text": "15 000 ₽"
+},
+{
+"section": "ulun",
+"slug": "dan-cun-50g",
+"name": "Дань Цун, 50 г",
+"price_text": "835 ₽"
+},
+{
+"section": "ulun",
+"slug": "dan-cun-100g",
+"name": "Дань Цун, 100 г",
+"price_text": "1 650 ₽"
+},
+{
+"section": "ulun",
+"slug": "dan-cun-250g",
+"name": "Дань Цун, 250 г",
+"price_text": "4 025 ₽"
+},
+{
+"section": "ulun",
+"slug": "dan-cun-500g",
+"name": "Дань Цун, 500 г",
+"price_text": "7 950 ₽"
+},
+{
+"section": "ulun",
+"slug": "dan-cun-1kg",
+"name": "Дань Цун, 1 кг",
+"price_text": "15 700 ₽"
+},
+{
+"section": "ulun",
+"slug": "sy-czi-chun-50g",
+"name": "Сы Цзи Чунь, 50 г",
+"price_text": "870 ₽"
+},
+{
+"section": "ulun",
+"slug": "sy-czi-chun-100g",
+"name": "Сы Цзи Чунь, 100 г",
+"price_text": "1 720 ₽"
+},
+{
+"section": "ulun",
+"slug": "sy-czi-chun-250g",
+"name": "Сы Цзи Чунь, 250 г",
+"price_text": "4 200 ₽"
+},
+{
+"section": "ulun",
+"slug": "sy-czi-chun-500g",
+"name": "Сы Цзи Чунь, 500 г",
+"price_text": "8 300 ₽"
+},
+{
+"section": "ulun",
+"slug": "sy-czi-chun-1kg",
+"name": "Сы Цзи Чунь, 1 кг",
+"price_text": "16 400 ₽"
+},
+{
+"section": "ulun",
+"slug": "lishan-50g",
+"name": "Лишань, 50 г",
+"price_text": "905 ₽"
+},
+{
+"section": "ulun",
+"slug": "lishan-100g",
+"name": "Лишань, 100 г",
+"price_text": "1 790 ₽"
+},
+{
+"section": "ulun",
+"slug": "lishan-250g",
+"name": "Лишань, 250 г",
+"price_text": "4 375 ₽"
+},
+{
+"section": "ulun",
+"slug": "lishan-500g",
+"name": "Лишань, 500 г",
+"price_text": "8 650 ₽"
+},
+{
+"section": "ulun",
+"slug": "lishan-1kg",
+"name": "Лишань, 1 кг",
+"price_text": "17 100 ₽"
+},
+{
+"section": "ulun",
+"slug": "czin-syuan-50g",
+"name": "Цзинь Сюань, 50 г",
+"price_text": "940 ₽"
+},
+{
+"section": "ulun",
+"slug": "czin-syuan-100g",
+"name": "Цзинь Сюань, 100 г",
+"price_text": "1 860 ₽"
+},
+{
+"section": "ulun",
+"slug": "czin-syuan-250g",
+"name": "Цзинь Сюань, 250 г",
+"price_text": "4 550 ₽"
+},
+{
+"section": "ulun",
+"slug": "czin-syuan-500g",
+"name": "Цзинь Сюань, 500 г",
+"price_text": "9 000 ₽"
+},
+{
+"section": "ulun",
+"slug": "czin-syuan-1kg",
+"name": "Цзинь Сюань, 1 кг",
+"price_text": "17 800 ₽"
+},
+{
+"section": "ulun",
+"slug": "zhenshenevyj-ulun-50g",
+"name": "Женьшеневый улун, 50 г",
+"price_text": "975 ₽"
+},
+{
+"section": "ulun",
+"slug": "zhenshenevyj-ulun-100g",
+"name": "Женьшеневый улун, 100 г",
+"price_text": "1 930 ₽"
+},
+{
+"section": "ulun",
+"slug": "zhenshenevyj-ulun-250g",
+"name": "Женьшеневый улун, 250 г",
+"price_text": "4 725 ₽"
+},
+{
+"section": "ulun",
+"slug": "zhenshenevyj-ulun-500g",
+"name": "Женьшеневый улун, 500 г",
+"price_text": "9 350 ₽"
+},
+{
+"section": "ulun",
+"slug": "zhenshenevyj-ulun-1kg",
+"name": "Женьшеневый улун, 1 кг",
+"price_text": "18 500 ₽"
+},
+{
+"section": "ulun",
+"slug": "te-lo-han-50g",
+"name": "Те Ло Хань, 50 г",
+"price_text": "1 010 ₽"
+},
+{
+"section": "ulun",
+"slug": "te-lo-han-100g",
+"name": "Те Ло Хань, 100 г",
+"price_text": "2 000 ₽"
+},
+{
+"section": "ulun",
+"slug": "te-lo-han-250g",
+"name": "Те Ло Хань, 250 г",
+"price_text": "4 900 ₽"
+},
+{
+"section": "ulun",
+"slug": "te-lo-han-500g",
+"name": "Те Ло Хань, 500 г",
+"price_text": "9 700 ₽"
+},
+{
+"section": "ulun",
+"slug": "te-lo-han-1kg",
+"name": "Те Ло Хань, 1 кг",
+"price_text": "19 200 ₽"
+},
+{
+"section": "ulun",
+"slug": "shuj-czin-guj-50g",
+"name": "Шуй Цзинь Гуй, 50 г",
+"price_text": "1 045 ₽"
+},
+{
+"section": "ulun",
+"slug": "shuj-czin-guj-100g",
+"name": "Шуй Цзинь Гуй, 100 г",
+"price_text": "2 070 ₽"
+},
+{
+"section": "ulun",
+"slug": "shuj-czin-guj-250g",
+"name": "Шуй Цзинь Гуй, 250 г",
+"price_text": "5 075 ₽"
+},
+{
+"section": "ulun",
+"slug": "shuj-czin-guj-500g",
+"name": "Шуй Цзинь Гуй, 500 г",
+"price_text": "10 050 ₽"
+},
+{
+"section": "ulun",
+"slug": "shuj-czin-guj-1kg",
+"name": "Шуй Цзинь Гуй, 1 кг",
+"price_text": "19 900 ₽"
+},
+{
+"section": "puer",
+"slug": "shu-puer-menhaj-50g",
+"name": "Шу пуэр Мэнхай, 50 г",
+"price_text": "410 ₽"
+},
+{
+"section": "puer",
+"slug": "shu-puer-menhaj-100g",
+"name": "Шу пуэр Мэнхай, 100 г",
+"price_text": "800 ₽"
+},
+{
+"section": "puer",
+"slug": "shu-puer-menhaj-250g",
+"name": "Шу пуэр Мэнхай, 250 г",
+"price_text": "1 900 ₽"
+},
+{
+"section": "puer",
+"slug": "shu-puer-menhaj-500g",
+"name": "Шу пуэр Мэнхай, 500 г",
+"price_text": "3 700 ₽"
+},
+{
+"section": "puer",
+"slug": "shu-puer-menhaj-1kg",
+"name": "Шу пуэр Мэнхай, 1 кг",
+"price_text": "7 200 ₽"
+},
+{
+"section": "puer",
+"slug": "shen-puer-iu-50g",
+"name": "Шэн пуэр Иу, 50 г",
+"price_text": "445 ₽"
+},
+{
+"section": "puer",
+"slug": "shen-puer-iu-100g",
+"name": "Шэн пуэр Иу, 100 г",
+"price_text": "870 ₽"
+},
+{
+"section": "puer",
+"slug": "shen-puer-iu-250g",
+"name": "Шэн пуэр Иу, 250 г",
+"price_text": "2 075 ₽"
+},
+{
+"section": "puer",
+"slug": "shen-puer-iu-500g",
+"name": "Шэн пуэр Иу, 500 г",
+"price_text": "4 050 ₽"
+},
+{
+"section": "puer",
+"slug": "shen-puer-iu-1kg",
+"name": "Шэн пуэр Иу, 1 кг",
+"price_text": "7 900 ₽"
+},
+{
+"section": "puer",
+"slug": "shu-puer-guntin-50g",
+"name": "Шу пуэр Гунтин, 50 г",
+"price_text": "480 ₽"
+},
+{
+"section": "puer",
+"slug": "shu-puer-guntin-100g",
+"name": "Шу пуэр Гунтин, 100 г",
+"price_text": "940 ₽"
+},
+{
+"section": "puer",
+"slug": "shu-puer-guntin-250g",
+"name": "Шу пуэр Гунтин, 250 г",
+"price_text": "2 250 ₽"
+},
+{
+"section": "puer",
+"slug": "shu-puer-guntin-500g",
+"name": "Шу пуэр Гунтин, 500 г",
+"price_text": "4 400 ₽"
+},
+{
+"section": "puer",
+"slug": "shu-puer-guntin-1kg",
+"name": "Шу пуэр Гунтин, 1 кг",
+"price_text": "8 600 ₽"
+},
+{
+"section": "puer",
+"slug": "shen-puer-bin-dao-50g",
+"name": "Шэн пуэр Бин Дао, 50 г",
+"price_text": "515 ₽"
+},
+{
+"section": "puer",
+"slug": "shen-puer-bin-dao-100g",
+"name": "Шэн пуэр Бин Дао, 100 г",
+"price_text": "1 010 ₽"
+},
+{
+"section": "puer",
+"slug": "shen-puer-bin-dao-250g",
+"name": "Шэн пуэр Бин Дао, 250 г",
+"price_text": "2 425 ₽"
+},
+{
+"section": "puer",
+"slug": "shen-puer-bin-dao-500g",
+"name": "Шэн пуэр Бин Дао, 500 г",
+"price_text": "4 750 ₽"
+},
+{
+"section": "puer",
+"slug": "shen-puer-bin-dao-1kg",
+"name": "Шэн пуэр Бин Дао, 1 кг",
+"price_text": "9 300 ₽"
+},
+{
+"section": "puer",
+"slug": "shu-puer-lao-cha-tou-50g",
+"name": "Шу пуэр Лао Ча Тоу, 50 г",
+"price_text": "550 ₽"
+},
+{
+"section": "puer",
+"slug": "shu-puer-lao-cha-tou-100g",
+"name": "Шу пуэр Лао Ча Тоу, 100 г",
+"price_text": "1 080 ₽"
+},
+{
+"section": "puer",
+"slug": "shu-puer-lao-cha-tou-250g",
+"name": "Шу пуэр Лао Ча Тоу, 250 г",
+"price_text": "2 600 ₽"
+},
+{
+"section": "puer",
+"slug": "shu-puer-lao-cha-tou-500g",
+"name": "Шу пуэр Лао Ча Тоу, 500 г",
+"price_text": "5 100 ₽"
+},
+{
+"section": "puer",
+"slug": "shu-puer-lao-cha-tou-1kg",
+"name": "Шу пуэр Лао Ча Тоу, 1 кг",
+"price_text": "10 000 ₽"
+},
+{
+"section": "puer",
+"slug": "shen-puer-nanno-50g",
+"name": "Шэн пуэр Наньно, 50 г",
+"price_text": "585 ₽"
+},
+{
+"section": "puer",
+"slug": "shen-puer-nanno-100g",
+"name": "Шэн пуэр Наньно, 100 г",
+"price_text": "1 150 ₽"
+},
+{
+"section": "puer",
+"slug": "shen-puer-nanno-250g",
+"name": "Шэн пуэр Наньно, 250 г",
+"price_text": "2 775 ₽"
+},
+{
+"section": "puer",
+"slug": "shen-puer-nanno-500g",
+"name": "Шэн пуэр Наньно, 500 г",
+"price_text": "5 450 ₽"
+},
+{
+"section": "puer",
+"slug": "shen-puer-nanno-1kg",
+"name": "Шэн пуэр Наньно, 1 кг",
+"price_text": "10 700 ₽"
+},
+{
+"section": "puer",
+"slug": "shu-puer-bu-lan-50g",
+"name": "Шу пуэр Бу Лан, 50 г",
+"price_text": "620 ₽"
+},
+{
+"section": "puer",
+"slug": "shu-puer-bu-lan-100g",
+"name": "Шу пуэр Бу Лан, 100 г",
+"price_text": "1 220 ₽"
+},
+{
+"section": "puer",
+"slug": "shu-puer-bu-lan-250g",
+"name": "Шу пуэр Бу Лан, 250 г",
+"price_text": "2 950 ₽"
+},
+{
+"section": "puer",
+"slug": "shu-puer-bu-lan-500g",
+"name": "Шу пуэр Бу Лан, 500 г",
+"price_text": "5 800 ₽"
+},
+{
+"section": "puer",
+"slug": "shu-puer-bu-lan-1kg",
+"name": "Шу пуэр Бу Лан, 1 кг",
+"price_text": "11 400 ₽"
+},
+{
+"section": "puer",
+"slug": "shen-puer-czin-maj-50g",
+"name": "Шэн пуэр Цзин Май, 50 г",
+"price_text": "655 ₽"
+},
+{
+"section": "puer",
+"slug": "shen-puer-czin-maj-100g",
+"name": "Шэн пуэр Цзин Май, 100 г",
+"price_text": "1 290 ₽"
+},
+{
+"section": "puer",
+"slug": "shen-puer-czin-maj-250g",
+"name": "Шэн пуэр Цзин Май, 250 г",
+"price_text": "3 125 ₽"
+},
+{
+"section": "puer",
+"slug": "shen-puer-czin-maj-500g",
+"name": "Шэн пуэр Цзин Май, 500 г",
+"price_text": "6 150 ₽"
+},
+{
+"section": "puer",
+"slug": "shen-puer-czin-maj-1kg",
+"name": "Шэн пуэр Цзин Май, 1 кг",
+"price_text": "12 100 ₽"
+},
+{
+"section": "puer",
+"slug": "shu-puer-lincan-50g",
+"name": "Шу пуэр Линцан, 50 г",
+"price_text": "690 ₽"
+},
+{
+"section": "puer",
+"slug": "shu-puer-lincan-100g",
+"name": "Шу пуэр Линцан, 100 г",
+"price_text": "1 360 ₽"
+},
+{
+"section": "puer",
+"slug": "shu-puer-lincan-250g",
+"name": "Шу пуэр Линцан, 250 г",
+"price_text": "3 300 ₽"
+},
+{
+"section": "puer",
+"slug": "shu-puer-lincan-500g",
+"name": "Шу пуэр Линцан, 500 г",
+"price_text": "6 500 ₽"
+},
+{
+"section": "puer",
+"slug": "shu-puer-lincan-1kg",
+"name": "Шу пуэр Линцан, 1 кг",
+"price_text": "12 800 ₽"
+},
+{
+"section": "puer",
+"slug": "shen-puer-hekaj-50g",
+"name": "Шэн пуэр Хэкай, 50 г",
+"price_text": "725 ₽"
+},
+{
+"section": "puer",
+"slug": "shen-puer-hekaj-100g",
+"name": "Шэн пуэр Хэкай, 100 г",
+"price_text": "1 430 ₽"
+},
+{
+"section": "puer",
+"slug": "shen-puer-hekaj-250g",
+"name": "Шэн пуэр Хэкай, 250 г",
+"price_text": "3 475 ₽"
+},
+{
+"section": "puer",
+"slug": "shen-puer-hekaj-500g",
+"name": "Шэн пуэр Хэкай, 500 г",
+"price_text": "6 850 ₽"
+},
+{
+"section": "puer",
+"slug": "shen-puer-hekaj-1kg",
+"name": "Шэн пуэр Хэкай, 1 кг",
+"price_text": "13 500 ₽"
+},
+{
+"section": "puer",
+"slug": "shu-puer-v-mandarine-50g",
+"name": "Шу пуэр в мандарине, 50 г",
+"price_text": "760 ₽"
+},
+{
+"section": "puer",
+"slug": "shu-puer-v-mandarine-100g",
+"name": "Шу пуэр в мандарине, 100 г",
+"price_text": "1 500 ₽"
+},
+{
+"section": "puer",
+"slug": "shu-puer-v-mandarine-250g",
+"name": "Шу пуэр в мандарине, 250 г",
+"price_text": "3 650 ₽"
+},
+{
+"section": "puer",
+"slug": "shu-puer-v-mandarine-500g",
+"name": "Шу пуэр в мандарине, 500 г",
+"price_text": "7 200 ₽"
+},
+{
+"section": "puer",
+"slug": "shu-puer-v-mandarine-1kg",
+"name": "Шу пуэр в мандарине, 1 кг",
+"price_text": "14 200 ₽"
+},
+{
+"section": "puer",
+"slug": "shen-puer-lao-ban-chzhan-50g",
+"name": "Шэн пуэр Лао Бань Чжан, 50 г",
+"price_text": "795 ₽"
+},
+{
+"section": "puer",
+"slug": "shen-puer-lao-ban-chzhan-100g",
+"name": "Шэн пуэр Лао Бань Чжан, 100 г",
+"price_text": "1 570 ₽"
+},
+{
+"section": "puer",
+"slug": "shen-puer-lao-ban-chzhan-250g",
+"name": "Шэн пуэр Лао Бань Чжан, 250 г",
+"price_text": "3 825 ₽"
+},
+{
+"section": "puer",
+"slug": "shen-puer-lao-ban-chzhan-500g",
+"name": "Шэн пуэр Лао Бань Чжан, 500 г",
+"price_text": "7 550 ₽"
+},
+{
+"section": "puer",
+"slug": "shen-puer-lao-ban-chzhan-1kg",
+"name": "Шэн пуэр Лао Бань Чжан, 1 кг",
+"price_text": "14 900 ₽"
+},
+{
+"section": "puer",
+"slug": "shu-puer-to-cha-50g",
+"name": "Шу пуэр То Ча, 50 г",
+"price_text": "830 ₽"
+},
+{
+"section": "puer",
+"slug": "shu-puer-to-cha-100g",
+"name": "Шу пуэр То Ча, 100 г",
+"price_text": "1 640 ₽"
+},
+{
+"section": "puer",
+"slug": "shu-puer-to-cha-250g",
+"name": "Шу пуэр То Ча, 250 г",
+"price_text": "4 000 ₽"
+},
+{
+"section": "puer",
+"slug": "shu-puer-to-cha-500g",
+"name": "Шу пуэр То Ча, 500 г",
+"price_text": "7 900 ₽"
+},
+{
+"section": "puer",
+"slug": "shu-puer-to-cha-1kg",
+"name": "Шу пуэр То Ча, 1 кг",
+"price_text": "15 600 ₽"
+},
+{
+"section": "puer",
+"slug": "shen-puer-man-sun-50g",
+"name": "Шэн пуэр Ман Сун, 50 г",
+"price_text": "865 ₽"
+},
+{
+"section": "puer",
+"slug": "shen-puer-man-sun-100g",
+"name": "Шэн пуэр Ман Сун, 100 г",
+"price_text": "1 710 ₽"
+},
+{
+"section": "puer",
+"slug": "shen-puer-man-sun-250g",
+"name": "Шэн пуэр Ман Сун, 250 г",
+"price_text": "4 175 ₽"
+},
+{
+"section": "puer",
+"slug": "shen-puer-man-sun-500g",
+"name": "Шэн пуэр Ман Сун, 500 г",
+"price_text": "8 250 ₽"
+},
+{
+"section": "puer",
+"slug": "shen-puer-man-sun-1kg",
+"name": "Шэн пуэр Ман Сун, 1 кг",
+"price_text": "16 300 ₽"
+},
+{
+"section": "puer",
+"slug": "shu-puer-fen-cin-50g",
+"name": "Шу пуэр Фэн Цин, 50 г",
+"price_text": "900 ₽"
+},
+{
+"section": "puer",
+"slug": "shu-puer-fen-cin-100g",
+"name": "Шу пуэр Фэн Цин, 100 г",
+"price_text": "1 780 ₽"
+},
+{
+"section": "puer",
+"slug": "shu-puer-fen-cin-250g",
+"name": "Шу пуэр Фэн Цин, 250 г",
+"price_text": "4 350 ₽"
+},
+{
+"section": "puer",
+"slug": "shu-puer-fen-cin-500g",
+"name": "Шу пуэр Фэн Цин, 500 г",
+"price_text": "8 600 ₽"
+},
+{
+"section": "puer",
+"slug": "shu-puer-fen-cin-1kg",
+"name": "Шу пуэр Фэн Цин, 1 кг",
+"price_text": "17 000 ₽"
+},
+{
+"section": "puer",
+"slug": "shen-puer-yu-lo-50g",
+"name": "Шэн пуэр Ю Ло, 50 г",
+"price_text": "935 ₽"
+},
+{
+"section": "puer",
+"slug": "shen-puer-yu-lo-100g",
+"name": "Шэн пуэр Ю Ло, 100 г",
+"price_text": "1 850 ₽"
+},
+{
+"section": "puer",
+"slug": "shen-puer-yu-lo-250g",
+"name": "Шэн пуэр Ю Ло, 250 г",
+"price_text": "4 525 ₽"
+},
+{
+"section": "puer",
+"slug": "shen-puer-yu-lo-500g",
+"name": "Шэн пуэр Ю Ло, 500 г",
+"price_text": "8 950 ₽"
+},
+{
+"section": "puer",
+"slug": "shen-puer-yu-lo-1kg",
+"name": "Шэн пуэр Ю Ло, 1 кг",
+"price_text": "17 700 ₽"
+},
+{
+"section": "puer",
+"slug": "shu-puer-syaguan-50g",
+"name": "Шу пуэр Сягуань, 50 г",
+"price_text": "970 ₽"
+},
+{
+"section": "puer",
+"slug": "shu-puer-syaguan-100g",
+"name": "Шу пуэр Сягуань, 100 г",
+"price_text": "1 920 ₽"
+},
+{
+"section": "puer",
+"slug": "shu-puer-syaguan-250g",
+"name": "Шу пуэр Сягуань, 250 г",
+"price_text": "4 700 ₽"
+},
+{
+"section": "puer",
+"slug": "shu-puer-syaguan-500g",
+"name": "Шу пуэр Сягуань, 500 г",
+"price_text": "9 300 ₽"
+},
+{
+"section": "puer",
+"slug": "shu-puer-syaguan-1kg",
+"name": "Шу пуэр Сягуань, 1 кг",
+"price_text": "18 400 ₽"
+},
+{
+"section": "puer",
+"slug": "shen-puer-gufen-50g",
+"name": "Шэн пуэр Гуфэн, 50 г",
+"price_text": "1 005 ₽"
+},
+{
+"section": "puer",
+"slug": "shen-puer-gufen-100g",
+"name": "Шэн пуэр Гуфэн, 100 г",
+"price_text": "1 990 ₽"
+},
+{
+"section": "puer",
+"slug": "shen-puer-gufen-250g",
+"name": "Шэн пуэр Гуфэн, 250 г",
+"price_text": "4 875 ₽"
+},
+{
+"section": "puer",
+"slug": "shen-puer-gufen-500g",
+"name": "Шэн пуэр Гуфэн, 500 г",
+"price_text": "9 650 ₽"
+},
+{
+"section": "puer",
+"slug": "shen-puer-gufen-1kg",
+"name": "Шэн пуэр Гуфэн, 1 кг",
+"price_text": "19 100 ₽"
+},
+{
+"section": "puer",
+"slug": "shu-puer-czin-ya-50g",
+"name": "Шу пуэр Цзинь Я, 50 г",
+"price_text": "1 040 ₽"
+},
+{
+"section": "puer",
+"slug": "shu-puer-czin-ya-100g",
+"name": "Шу пуэр Цзинь Я, 100 г",
+"price_text": "2 060 ₽"
+},
+{
+"section": "puer",
+"slug": "shu-puer-czin-ya-250g",
+"name": "Шу пуэр Цзинь Я, 250 г",
+"price_text": "5 050 ₽"
+},
+{
+"section": "puer",
+"slug": "shu-puer-czin-ya-500g",
+"name": "Шу пуэр Цзинь Я, 500 г",
+"price_text": "10 000 ₽"
+},
+{
+"section": "puer",
+"slug": "shu-puer-czin-ya-1kg",
+"name": "Шу пуэр Цзинь Я, 1 кг",
+"price_text": "19 800 ₽"
+},
+{
+"section": "puer",
+"slug": "shen-puer-bin-shan-50g",
+"name": "Шэн пуэр Бин Шань, 50 г",
+"price_text": "1 075 ₽"
+},
+{
+"section": "puer",
+"slug": "shen-puer-bin-shan-100g",
+"name": "Шэн пуэр Бин Шань, 100 г",
+"price_text": "2 130 ₽"
+},
+{
+"section": "puer",
+"slug": "shen-puer-bin-shan-250g",
+"name": "Шэн пуэр Бин Шань, 250 г",
+"price_text": "5 225 ₽"
+},
+{
+"section": "puer",
+"slug": "shen-puer-bin-shan-500g",
+"name": "Шэн пуэр Бин Шань, 500 г",
+"price_text": "10 350 ₽"
+},
+{
+"section": "puer",
+"slug": "shen-puer-bin-shan-1kg",
+"name": "Шэн пуэр Бин Шань, 1 кг",
+"price_text": "20 500 ₽"
+},
+{
+"section": "posuda",
+"slug": "gajvan-farforovaya-belyj",
+"name": "Гайвань фарфоровая, белый",
+"price_text": "350 ₽"
+},
+{
+"section": "posuda",
+"slug": "gajvan-farforovaya-chernyj",
+"name": "Гайвань фарфоровая, черный",
+"price_text": "390 ₽"
+},
+{
+"section": "posuda",
+"slug": "gajvan-farforovaya-seryj",
+"name": "Гайвань фарфоровая, серый",
+"price_text": "430 ₽"
+},
+{
+"section": "posuda",
+"slug": "gajvan-farforovaya-zelenyj",
+"name": "Гайвань фарфоровая, зеленый",
+"price_text": "470 ₽"
+},
+{
+"section": "posuda",
+"slug": "gajvan-farforovaya-sinij",
+"name": "Гайвань фарфоровая, синий",
+"price_text": "510 ₽"
+},
+{
+"section": "posuda",
+"slug": "chahaj-steklyannyj-belyj",
+"name": "Чахай стеклянный, белый",
+"price_text": "420 ₽"
+},
+{
+"section": "posuda",
+"slug": "chahaj-steklyannyj-chernyj",
+"name": "Чахай стеклянный, черный",
+"price_text": "460 ₽"
+},
+{
+"section": "posuda",
+"slug": "chahaj-steklyannyj-seryj",
+"name": "Чахай стеклянный, серый",
+"price_text": "500 ₽"
+},
+{
+"section": "posuda",
+"slug": "chahaj-steklyannyj-zelenyj",
+"name": "Чахай стеклянный, зеленый",
+"price_text": "540 ₽"
+},
+{
+"section": "posuda",
+"slug": "chahaj-steklyannyj-sinij",
+"name": "Чахай стеклянный, синий",
+"price_text": "580 ₽"
+},
+{
+"section": "posuda",
+"slug": "chajnik-isinskij-belyj",
+"name": "Чайник исинский, белый",
+"price_text": "490 ₽"
+},
+{
+"section": "posuda",
+"slug": "chajnik-isinskij-chernyj",
+"name": "Чайник исинский, черный",
+"price_text": "530 ₽"
+},
+{
+"section": "posuda",
+"slug": "chajnik-isinskij-seryj",
+"name": "Чайник исинский, серый",
+"price_text": "570 ₽"
+},
+{
+"section": "posuda",
+"slug": "chajnik-isinskij-zelenyj",
+"name": "Чайник исинский, зеленый",
+"price_text": "610 ₽"
+},
+{
+"section": "posuda",
+"slug": "chajnik-isinskij-sinij",
+"name": "Чайник исинский, синий",
+"price_text": "650 ₽"
+},
+{
+"section": "posuda",
+"slug": "piala-keramicheskaya-belyj",
+"name": "Пиала керамическая, белый",
+"price_text": "560 ₽"
+},
+{
+"section": "posuda",
+"slug": "piala-keramicheskaya-chernyj",
+"name": "Пиала керамическая, черный",
+"price_text": "600 ₽"
+},
+{
+"section": "posuda",
+"slug": "piala-keramicheskaya-seryj",
+"name": "Пиала керамическая, серый",
+"price_text": "640 ₽"
+},
+{
+"section": "posuda",
+"slug": "piala-keramicheskaya-zelenyj",
+"name": "Пиала керамическая, зеленый",
+"price_text": "680 ₽"
+},
+{
+"section": "posuda",
+"slug": "piala-keramicheskaya-sinij",
+"name": "Пиала керамическая, синий",
+"price_text": "720 ₽"
+},
+{
+"section": "posuda",
+"slug": "chaban-bambukovyj-belyj",
+"name": "Чабань бамбуковый, белый",
+"price_text": "630 ₽"
+},
+{
+"section": "posuda",
+"slug": "chaban-bambukovyj-chernyj",
+"name": "Чабань бамбуковый, черный",
+"price_text": "670 ₽"
+},
+{
+"section": "posuda",
+"slug": "chaban-bambukovyj-seryj",
+"name": "Чабань бамбуковый, серый",
+"price_text": "710 ₽"
+},
+{
+"section": "posuda",
+"slug": "chaban-bambukovyj-zelenyj",
+"name": "Чабань бамбуковый, зеленый",
+"price_text": "750 ₽"
+},
+{
+"section": "posuda",
+"slug": "chaban-bambukovyj-sinij",
+"name": "Чабань бамбуковый, синий",
+"price_text": "790 ₽"
+},
+{
+"section": "posuda",
+"slug": "sito-dlya-chaya-belyj",
+"name": "Сито для чая, белый",
+"price_text": "700 ₽"
+},
+{
+"section": "posuda",
+"slug": "sito-dlya-chaya-chernyj",
+"name": "Сито для чая, черный",
+"price_text": "740 ₽"
+},
+{
+"section": "posuda",
+"slug": "sito-dlya-chaya-seryj",
+"name": "Сито для чая, серый",
+"price_text": "780 ₽"
+},
+{
+"section": "posuda",
+"slug": "sito-dlya-chaya-zelenyj",
+"name": "Сито для чая, зеленый",
+"price_text": "820 ₽"
+},
+{
+"section": "posuda",
+"slug": "sito-dlya-chaya-sinij",
+"name": "Сито для чая, синий",
+"price_text": "860 ₽"
+},
+{
+"section": "posuda",
+"slug": "nabor-pial-belyj",
+"name": "Набор пиал, белый",
+"price_text": "770 ₽"
+},
+{
+"section": "posuda",
+"slug": "nabor-pial-chernyj",
+"name": "Набор пиал, черный",
+"price_text": "810 ₽"
+},
+{
+"section": "posuda",
+"slug": "nabor-pial-seryj",
+"name": "Набор пиал, серый",
+"price_text": "850 ₽"
+},
+{
+"section": "posuda",
+"slug": "nabor-pial-zelenyj",
+"name": "Набор пиал, зеленый",
+"price_text": "890 ₽"
+},
+{
+"section": "posuda",
+"slug": "nabor-pial-sinij",
+"name": "Набор пиал, синий",
+"price_text": "930 ₽"
+},
+{
+"section": "posuda",
+"slug": "termos-dlya-zavarki-belyj",
+"name": "Термос для заварки, белый",
+"price_text": "840 ₽"
+},
+{
+"section": "posuda",
+"slug": "termos-dlya-zavarki-chernyj",
+"name": "Термос для заварки, черный",
+"price_text": "880 ₽"
+},
+{
+"section": "posuda",
+"slug": "termos-dlya-zavarki-seryj",
+"name": "Термос для заварки, серый",
+"price_text": "920 ₽"
+},
+{
+"section": "posuda",
+"slug": "termos-dlya-zavarki-zelenyj",
+"name": "Термос для заварки, зеленый",
+"price_text": "960 ₽"
+},
+{
+"section": "posuda",
+"slug": "termos-dlya-zavarki-sinij",
+"name": "Термос для заварки, синий",
+"price_text": "1 000 ₽"
+},
+{
+"section": "posuda",
+"slug": "chajnik-chugunnyj-belyj",
+"name": "Чайник чугунный, белый",
+"price_text": "910 ₽"
+},
+{
+"section": "posuda",
+"slug": "chajnik-chugunnyj-chernyj",
+"name": "Чайник чугунный, черный",
+"price_text": "950 ₽"
+},
+{
+"section": "posuda",
+"slug": "chajnik-chugunnyj-seryj",
+"name": "Чайник чугунный, серый",
+"price_text": "990 ₽"
+},
+{
+"section": "posuda",
+"slug": "chajnik-chugunnyj-zelenyj",
+"name": "Чайник чугунный, зеленый",
+"price_text": "1 030 ₽"
+},
+{
+"section": "posuda",
+"slug": "chajnik-chugunnyj-sinij",
+"name": "Чайник чугунный, синий",
+"price_text": "1 070 ₽"
+},
+{
+"section": "posuda",
+"slug": "chasha-dlya-machcha-belyj",
+"name": "Чаша для мачча, белый",
+"price_text": "980 ₽"
+},
+{
+"section": "posuda",
+"slug": "chasha-dlya-machcha-chernyj",
+"name": "Чаша для мачча, черный",
+"price_text": "1 020 ₽"
+},
+{
+"section": "posuda",
+"slug": "chasha-dlya-machcha-seryj",
+"name": "Чаша для мачча, серый",
+"price_text": "1 060 ₽"
+},
+{
+"section": "posuda",
+"slug": "chasha-dlya-machcha-zelenyj",
+"name": "Чаша для мачча, зеленый",
+"price_text": "1 100 ₽"
+},
+{
+"section": "posuda",
+"slug": "chasha-dlya-machcha-sinij",
+"name": "Чаша для мачча, синий",
+"price_text": "1 140 ₽"
+},
+{
+"section": "posuda",
+"slug": "venchik-chasen-belyj",
+"name": "Венчик часэн, белый",
+"price_text": "1 050 ₽"
+},
+{
+"section": "posuda",
+"slug": "venchik-chasen-chernyj",
+"name": "Венчик часэн, черный",
+"price_text": "1 090 ₽"
+},
+{
+"section": "posuda",
+"slug": "venchik-chasen-seryj",
+"name": "Венчик часэн, серый",
+"price_text": "1 130 ₽"
+},
+{
+"section": "posuda",
+"slug": "venchik-chasen-zelenyj",
+"name": "Венчик часэн, зеленый",
+"price_text": "1 170 ₽"
+},
+{
+"section": "posuda",
+"slug": "venchik-chasen-sinij",
+"name": "Венчик часэн, синий",
+"price_text": "1 210 ₽"
+},
+{
+"section": "posuda",
+"slug": "sovok-dlya-chaya-belyj",
+"name": "Совок для чая, белый",
+"price_text": "1 120 ₽"
+},
+{
+"section": "posuda",
+"slug": "sovok-dlya-chaya-chernyj",
+"name": "Совок для чая, черный",
+"price_text": "1 160 ₽"
+},
+{
+"section": "posuda",
+"slug": "sovok-dlya-chaya-seryj",
+"name": "Совок для чая, серый",
+"price_text": "1 200 ₽"
+},
+{
+"section": "posuda",
+"slug": "sovok-dlya-chaya-zelenyj",
+"name": "Совок для чая, зеленый",
+"price_text": "1 240 ₽"
+},
+{
+"section": "posuda",
+"slug": "sovok-dlya-chaya-sinij",
+"name": "Совок для чая, синий",
+"price_text": "1 280 ₽"
+},
+{
+"section": "posuda",
+"slug": "chajnaya-para-belyj",
+"name": "Чайная пара, белый",
+"price_text": "1 190 ₽"
+},
+{
+"section": "posuda",
+"slug": "chajnaya-para-chernyj",
+"name": "Чайная пара, черный",
+"price_text": "1 230 ₽"
+},
+{
+"section": "posuda",
+"slug": "chajnaya-para-seryj",
+"name": "Чайная пара, серый",
+"price_text": "1 270 ₽"
+},
+{
+"section": "posuda",
+"slug": "chajnaya-para-zelenyj",
+"name": "Чайная пара, зеленый",
+"price_text": "1 310 ₽"
+},
+{
+"section": "posuda",
+"slug": "chajnaya-para-sinij",
+"name": "Чайная пара, синий",
+"price_text": "1 350 ₽"
+},
+{
+"section": "posuda",
+"slug": "podstavka-dlya-gajvani-belyj",
+"name": "Подставка для гайвани, белый",
+"price_text": "1 260 ₽"
+},
+{
+"section": "posuda",
+"slug": "podstavka-dlya-gajvani-chernyj",
+"name": "Подставка для гайвани, черный",
+"price_text": "1 300 ₽"
+},
+{
+"section": "posuda",
+"slug": "podstavka-dlya-gajvani-seryj",
+"name": "Подставка для гайвани, серый",
+"price_text": "1 340 ₽"
+},
+{
+"section": "posuda",
+"slug": "podstavka-dlya-gajvani-zelenyj",
+"name": "Подставка для гайвани, зеленый",
+"price_text": "1 380 ₽"
+},
+{
+"section": "posuda",
+"slug": "podstavka-dlya-gajvani-sinij",
+"name": "Подставка для гайвани, синий",
+"price_text": "1 420 ₽"
+},
+{
+"section": "posuda",
+"slug": "polotence-dlya-chajnoj-ceremonii-belyj",
+"name": "Полотенце для чайной церемонии, белый",
+"price_text": "1 330 ₽"
+},
+{
+"section": "posuda",
+"slug": "polotence-dlya-chajnoj-ceremonii-chernyj",
+"name": "Полотенце для чайной церемонии, черный",
+"price_text": "1 370 ₽"
+},
+{
+"section": "posuda",
+"slug": "polotence-dlya-chajnoj-ceremonii-seryj",
+"name": "Полотенце для чайной церемонии, серый",
+"price_text": "1 410 ₽"
+},
+{
+"section": "posuda",
+"slug": "polotence-dlya-chajnoj-ceremonii-zelenyj",
+"name": "Полотенце для чайной церемонии, зеленый",
+"price_text": "1 450 ₽"
+},
+{
+"section": "posuda",
+"slug": "polotence-dlya-chajnoj-ceremonii-sinij",
+"name": "Полотенце для чайной церемонии, синий",
+"price_text": "1 490 ₽"
+},
+{
+"section": "posuda",
+"slug": "kipyatilnik-belyj",
+"name": "Кипятильник, белый",
+"price_text": "1 400 ₽"
+},
+{
+"section": "posuda",
+"slug": "kipyatilnik-chernyj",
+"name": "Кипятильник, черный",
+"price_text": "1 440 ₽"
+},
+{
+"section": "posuda",
+"slug": "kipyatilnik-seryj",
+"name": "Кипятильник, серый",
+"price_text": "1 480 ₽"
+},
+{
+"section": "posuda",
+"slug": "kipyatilnik-zelenyj",
+"name": "Кипятильник, зеленый",
+"price_text": "1 520 ₽"
+},
+{
+"section": "posuda",
+"slug": "kipyatilnik-sinij",
+"name": "Кипятильник, синий",
+"price_text": "1 560 ₽"
+},
+{
+"section": "posuda",
+"slug": "chajnik-steklyannyj-belyj",
+"name": "Чайник стеклянный, белый",
+"price_text": "1 470 ₽"
+},
+{
+"section": "posuda",
+"slug": "chajnik-steklyannyj-chernyj",
+"name": "Чайник стеклянный, черный",
+"price_text": "1 510 ₽"
+},
+{
+"section": "posuda",
+"slug": "chajnik-steklyannyj-seryj",
+"name": "Чайник стеклянный, серый",
+"price_text": "1 550 ₽"
+},
+{
+"section": "posuda",
+"slug": "chajnik-steklyannyj-zelenyj",
+"name": "Чайник стеклянный, зеленый",
+"price_text": "1 590 ₽"
+},
+{
+"section": "posuda",
+"slug": "chajnik-steklyannyj-sinij",
+"name": "Чайник стеклянный, синий",
+"price_text": "1 630 ₽"
+},
+{
+"section": "posuda",
+"slug": "banka-dlya-hraneniya-belyj",
+"name": "Банка для хранения, белый",
+"price_text": "1 540 ₽"
+},
+{
+"section": "posuda",
+"slug": "banka-dlya-hraneniya-chernyj",
+"name": "Банка для хранения, черный",
+"price_text": "1 580 ₽"
+},
+{
+"section": "posuda",
+"slug": "banka-dlya-hraneniya-seryj",
+"name": "Банка для хранения, серый",
+"price_text": "1 620 ₽"
+},
+{
+"section": "posuda",
+"slug": "banka-dlya-hraneniya-zelenyj",
+"name": "Банка для хранения, зеленый",
+"price_text": "1 660 ₽"
+},
+{
+"section": "posuda",
+"slug": "banka-dlya-hraneniya-sinij",
+"name": "Банка для хранения, синий",
+"price_text": "1 700 ₽"
+},
+{
+"section": "posuda",
+"slug": "schipcy-dlya-pial-belyj",
+"name": "Щипцы для пиал, белый",
+"price_text": "1 610 ₽"
+},
+{
+"section": "posuda",
+"slug": "schipcy-dlya-pial-chernyj",
+"name": "Щипцы для пиал, черный",
+"price_text": "1 650 ₽"
+},
+{
+"section": "posuda",
+"slug": "schipcy-dlya-pial-seryj",
+"name": "Щипцы для пиал, серый",
+"price_text": "1 690 ₽"
+},
+{
+"section": "posuda",
+"slug": "schipcy-dlya-pial-zelenyj",
+"name": "Щипцы для пиал, зеленый",
+"price_text": "1 730 ₽"
+},
+{
+"section": "posuda",
+"slug": "schipcy-dlya-pial-sinij",
+"name": "Щипцы для пиал, синий",
+"price_text": "1 770 ₽"
+},
+{
+"section": "posuda",
+"slug": "kist-dlya-chabani-belyj",
+"name": "Кисть для чабани, белый",
+"price_text": "1 680 ₽"
+},
+{
+"section": "posuda",
+"slug": "kist-dlya-chabani-chernyj",
+"name": "Кисть для чабани, черный",
+"price_text": "1 720 ₽"
+},
+{
+"section": "posuda",
+"slug": "kist-dlya-chabani-seryj",
+"name": "Кисть для чабани, серый",
+"price_text": "1 760 ₽"
+},
+{
+"section": "posuda",
+"slug": "kist-dlya-chabani-zelenyj",
+"name": "Кисть для чабани, зеленый",
+"price_text": "1 800 ₽"
+},
+{
+"section": "posuda",
+"slug": "kist-dlya-chabani-sinij",
+"name": "Кисть для чабани, синий",
+"price_text": "1 840 ₽"
+}
+]

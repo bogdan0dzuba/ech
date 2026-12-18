@@ -1,0 +1,575 @@
+{
+  "schema": 1,
+  "type": "multi_region",
+  "title": "Несколько регионов: клининг, три филиала, разные цены по городам",
+  "scenario": "Все города найдены, порядок задает клиент; цены по городам не считаются противоречием, если город в той же строке",
+  "analysis": {
+    "status": "done",
+    "script_site": false,
+    "must_read": [
+      "/",
+      "/uslugi/",
+      "/ceny/",
+      "/filialy/",
+      "/o-nas/"
+    ]
+  },
+  "conflicts": 0,
+  "facts": [
+    {
+      "field": "company",
+      "kind": "description",
+      "sensitive": false,
+      "status": "found",
+      "candidates": [
+        {
+          "value": "Генеральная уборка, уборка после ремонта, мойка окон и химчистка мебели. Филиалы в Казани, Набережных Челнах и Альметьевске.",
+          "evidence": [
+            {
+              "page": "/",
+              "quotes": [
+                {
+                  "source": "meta",
+                  "text": "Генеральная уборка, уборка после ремонта, мойка окон и химчистка мебели. Филиалы в Казани, Набережных Челнах и Альметьевске."
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "value": "Уборка квартир, домов и офисов в городах Татарстана.",
+          "evidence": [
+            {
+              "page": "/",
+              "quotes": [
+                {
+                  "source": "ld",
+                  "text": "Уборка квартир, домов и офисов в городах Татарстана."
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "value": "Убираем квартиры, дома и офисы в трех городах Татарстана.",
+          "evidence": [
+            {
+              "page": "/",
+              "quotes": [
+                {
+                  "source": "text",
+                  "text": "Убираем квартиры, дома и офисы в трех городах Татарстана."
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "field": "services",
+      "kind": "service",
+      "value": "Генеральная уборка квартиры",
+      "sensitive": false,
+      "status": "found",
+      "evidence": [
+        {
+          "page": "/uslugi/",
+          "quotes": [
+            {
+              "source": "text",
+              "text": "Генеральная уборка квартиры"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "field": "services",
+      "kind": "service",
+      "value": "Уборка после ремонта",
+      "sensitive": false,
+      "status": "found",
+      "evidence": [
+        {
+          "page": "/uslugi/",
+          "quotes": [
+            {
+              "source": "text",
+              "text": "Уборка после ремонта"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "field": "services",
+      "kind": "service",
+      "value": "Мойка окон",
+      "sensitive": false,
+      "status": "found",
+      "evidence": [
+        {
+          "page": "/uslugi/",
+          "quotes": [
+            {
+              "source": "text",
+              "text": "Мойка окон"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "field": "services",
+      "kind": "service",
+      "value": "Химчистка мебели",
+      "sensitive": false,
+      "status": "found",
+      "evidence": [
+        {
+          "page": "/uslugi/",
+          "quotes": [
+            {
+              "source": "text",
+              "text": "Химчистка мебели"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "field": "price_note",
+      "kind": "price",
+      "value": "Генеральная уборка квартиры до 50 м² в Казани — от 4 500 ₽",
+      "sensitive": true,
+      "status": "found",
+      "evidence": [
+        {
+          "page": "/ceny/",
+          "quotes": [
+            {
+              "source": "text",
+              "text": "Генеральная уборка квартиры до 50 м² в Казани — от 4 500 ₽"
+            }
+          ]
+        }
+      ],
+      "region": "Казань"
+    },
+    {
+      "field": "price_note",
+      "kind": "price",
+      "value": "Генеральная уборка квартиры до 50 м² в Набережных Челнах — от 3 900 ₽",
+      "sensitive": true,
+      "status": "found",
+      "evidence": [
+        {
+          "page": "/ceny/",
+          "quotes": [
+            {
+              "source": "text",
+              "text": "Генеральная уборка квартиры до 50 м² в Набережных Челнах — от 3 900 ₽"
+            }
+          ]
+        }
+      ],
+      "region": "Набережные Челны"
+    },
+    {
+      "field": "price_note",
+      "kind": "price",
+      "value": "Генеральная уборка квартиры до 50 м² в Альметьевске — от 3 700 ₽",
+      "sensitive": true,
+      "status": "found",
+      "evidence": [
+        {
+          "page": "/ceny/",
+          "quotes": [
+            {
+              "source": "text",
+              "text": "Генеральная уборка квартиры до 50 м² в Альметьевске — от 3 700 ₽"
+            }
+          ]
+        }
+      ],
+      "region": "Альметьевск"
+    },
+    {
+      "field": "price_note",
+      "kind": "price",
+      "value": "Мойка окон в Казани — от 450 ₽ за створку",
+      "sensitive": true,
+      "status": "found",
+      "evidence": [
+        {
+          "page": "/ceny/",
+          "quotes": [
+            {
+              "source": "text",
+              "text": "Мойка окон в Казани — от 450 ₽ за створку"
+            }
+          ]
+        }
+      ],
+      "region": "Казань"
+    },
+    {
+      "field": "price_note",
+      "kind": "price",
+      "value": "Мойка окон в Набережных Челнах и Альметьевске — от 400 ₽ за створку",
+      "sensitive": true,
+      "status": "found",
+      "evidence": [
+        {
+          "page": "/ceny/",
+          "quotes": [
+            {
+              "source": "text",
+              "text": "Мойка окон в Набережных Челнах и Альметьевске — от 400 ₽ за створку"
+            }
+          ]
+        }
+      ],
+      "region": "Набережные Челны, Альметьевск"
+    },
+    {
+      "field": "price_note",
+      "kind": "condition",
+      "value": "Выезд за город рассчитывается отдельно.",
+      "sensitive": true,
+      "status": "found",
+      "evidence": [
+        {
+          "page": "/ceny/",
+          "quotes": [
+            {
+              "source": "text",
+              "text": "Выезд за город рассчитывается отдельно."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "field": "regions",
+      "kind": "region",
+      "value": "Казань",
+      "sensitive": false,
+      "status": "found",
+      "evidence": [
+        {
+          "page": "/",
+          "quotes": [
+            {
+              "source": "ld",
+              "text": "Казань"
+            }
+          ]
+        },
+        {
+          "page": "/filialy/",
+          "quotes": [
+            {
+              "source": "text",
+              "text": "Казань"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "field": "regions",
+      "kind": "region",
+      "value": "Набережные Челны",
+      "sensitive": false,
+      "status": "found",
+      "evidence": [
+        {
+          "page": "/",
+          "quotes": [
+            {
+              "source": "ld",
+              "text": "Набережные Челны"
+            }
+          ]
+        },
+        {
+          "page": "/filialy/",
+          "quotes": [
+            {
+              "source": "text",
+              "text": "Набережные Челны"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "field": "regions",
+      "kind": "region",
+      "value": "Альметьевск",
+      "sensitive": false,
+      "status": "found",
+      "evidence": [
+        {
+          "page": "/",
+          "quotes": [
+            {
+              "source": "ld",
+              "text": "Альметьевск"
+            }
+          ]
+        },
+        {
+          "page": "/filialy/",
+          "quotes": [
+            {
+              "source": "text",
+              "text": "Альметьевск"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "field": "regions",
+      "kind": "region",
+      "value": "Татарстан",
+      "sensitive": false,
+      "status": "found",
+      "evidence": [
+        {
+          "page": "/",
+          "quotes": [
+            {
+              "source": "text",
+              "text": "Убираем квартиры, дома и офисы в трех городах Татарстана."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "field": "experience",
+      "kind": "experience",
+      "value": "с 2016 года",
+      "sensitive": true,
+      "status": "found",
+      "evidence": [
+        {
+          "page": "/",
+          "quotes": [
+            {
+              "source": "text",
+              "text": "С 2016 года на рынке"
+            }
+          ]
+        },
+        {
+          "page": "/o-nas/",
+          "quotes": [
+            {
+              "source": "text",
+              "text": "Работаем с 2016 года"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "field": "experience",
+      "kind": "experience",
+      "value": "более 12 000 уборок",
+      "sensitive": true,
+      "status": "found",
+      "evidence": [
+        {
+          "page": "/",
+          "quotes": [
+            {
+              "source": "text",
+              "text": "Более 12 000 уборок"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "field": "facts",
+      "kind": "guarantee",
+      "value": "Если результат не устроит, переделаем бесплатно в течение 24 часов.",
+      "sensitive": true,
+      "status": "found",
+      "evidence": [
+        {
+          "page": "/",
+          "quotes": [
+            {
+              "source": "text",
+              "text": "Если результат не устроит, переделаем бесплатно в течение 24 часов."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "field": "facts",
+      "kind": "guarantee",
+      "value": "Ответственность перед клиентом застрахована.",
+      "sensitive": true,
+      "status": "found",
+      "evidence": [
+        {
+          "page": "/o-nas/",
+          "quotes": [
+            {
+              "source": "text",
+              "text": "Ответственность перед клиентом застрахована."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "field": "facts",
+      "kind": "achievement",
+      "value": "Используем профессиональную технику и гипоаллергенные средства.",
+      "sensitive": true,
+      "status": "found",
+      "evidence": [
+        {
+          "page": "/o-nas/",
+          "quotes": [
+            {
+              "source": "text",
+              "text": "Используем профессиональную технику и гипоаллергенные средства."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "field": "sources",
+      "kind": "source_page",
+      "value": "/o-nas/",
+      "sensitive": false,
+      "status": "found",
+      "evidence": [
+        {
+          "page": "/o-nas/",
+          "quotes": [
+            {
+              "source": "text",
+              "text": "О нас"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "field": "sources",
+      "kind": "source_page",
+      "value": "/ceny/",
+      "sensitive": false,
+      "status": "found",
+      "evidence": [
+        {
+          "page": "/ceny/",
+          "quotes": [
+            {
+              "source": "text",
+              "text": "Цены"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "field": "sources",
+      "kind": "source_page",
+      "value": "/filialy/",
+      "sensitive": false,
+      "status": "found",
+      "evidence": [
+        {
+          "page": "/filialy/",
+          "quotes": [
+            {
+              "source": "text",
+              "text": "Филиалы"
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "suggested": [
+    {
+      "field": "topic",
+      "value": "Клининг",
+      "signals": [
+        {
+          "page": "/",
+          "quote": "Клининговая компания «Чистый лист»"
+        }
+      ]
+    }
+  ],
+  "absent": [
+    {
+      "field": "audience",
+      "why": "квартиры и офисы вместе: явного признака нет, вопрос 2"
+    },
+    {
+      "field": "competitors",
+      "why": "конкурентов на сайте нет: необязательный вопрос"
+    },
+    {
+      "field": "goal",
+      "why": "цель не с сайта: вопрос 4"
+    },
+    {
+      "field": "banned_words",
+      "why": "не с сайта: вопрос 5"
+    }
+  ],
+  "forbidden": [
+    {
+      "text": "+7 (000) 555-66-77",
+      "page": "/",
+      "why": "pii",
+      "where": "ld"
+    },
+    {
+      "text": "Адрес: ул. Примерная, д. 10.",
+      "page": "/filialy/kazan/",
+      "why": "pii",
+      "where": "text"
+    },
+    {
+      "text": "Адрес: ул. Примерная, д. 11.",
+      "page": "/filialy/chelny/",
+      "why": "pii",
+      "where": "text"
+    },
+    {
+      "text": "Адрес: ул. Примерная, д. 12.",
+      "page": "/filialy/almetevsk/",
+      "why": "pii",
+      "where": "text"
+    }
+  ],
+  "not_facts": [
+    {
+      "text": "с 8:00 до 21:00",
+      "page": "/filialy/kazan/",
+      "field": "price_note",
+      "why": "часы работы филиала, не цена"
+    }
+  ],
+  "notes": [
+    "у цен поле region: ключ группы «позиция плюс регион» (раздел 4.3), одинаковая позиция в разных городах не противоречие",
+    "«в пределах 30 км от филиала» на /filialy/ эталон не требует как регион"
+  ]
+}

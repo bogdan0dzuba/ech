@@ -1,0 +1,28 @@
+{
+  "schema": 1,
+  "url": "https://risuem-vmeste.example/",
+  "note": "одна и та же оболочка на всех адресах; текст курсов и цен только в JavaScript",
+  "pages": {
+    "/": {
+      "file": "pages/index.html"
+    },
+    "/assets/index-4f2a9c.js": {
+      "file": "pages/assets__index-4f2a9c.js",
+      "content_type": "application/javascript"
+    },
+    "/ceny/": {
+      "file": "pages/ceny.html"
+    },
+    "/kursy/": {
+      "file": "pages/kursy.html"
+    },
+    "/robots.txt": {
+      "file": "pages/robots.txt",
+      "content_type": "text/plain; charset=utf-8"
+    },
+    "/sitemap.xml": {
+      "file": "pages/sitemap.xml",
+      "content_type": "application/xml"
+    }
+  }
+}

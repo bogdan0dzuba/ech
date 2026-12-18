@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "url": "https://kabluchok.example/",
+  "note": "robots.txt и sitemap.xml нет: ответ 404",
+  "pages": {
+    "/": {
+      "file": "pages/index.html"
+    }
+  }
+}

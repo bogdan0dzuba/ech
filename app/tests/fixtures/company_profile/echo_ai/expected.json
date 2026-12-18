@@ -1,0 +1,443 @@
+{
+  "schema": 1,
+  "type": "echo_ai",
+  "title": "Свой сайт echo-ai.tech из сборки site/ (13 страниц без демо кабинета)",
+  "scenario": "Свой сайт: эталон размечен по сборке; лендинг с условными экранами-примерами, ценами «после аудита» и частыми вопросами",
+  "analysis": {
+    "status": "done",
+    "script_site": false,
+    "must_read": [
+      "/",
+      "/kejs/lida/",
+      "/kontakty/",
+      "/kabinet/"
+    ]
+  },
+  "facts": [
+    {
+      "field": "company",
+      "kind": "description",
+      "sensitive": false,
+      "status": "found",
+      "candidates": [
+        {
+          "value": "Echo AI готовит и публикует экспертные статьи для сайта и каналов бизнеса и показывает, видят ли вас поиск и нейросети. Бесплатный аудит сайта.",
+          "evidence": [
+            {
+              "page": "/",
+              "quotes": [
+                {
+                  "source": "meta",
+                  "text": "Echo AI готовит и публикует экспертные статьи для сайта и каналов бизнеса и показывает, видят ли вас поиск и нейросети. Бесплатный аудит сайта."
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "value": "Сервис SEO и GEO для малого и среднего бизнеса: экспертные статьи, публикация и измерение результата в поиске и в ответах нейросетей.",
+          "evidence": [
+            {
+              "page": "/",
+              "quotes": [
+                {
+                  "source": "ld",
+                  "text": "Сервис SEO и GEO для малого и среднего бизнеса: экспертные статьи, публикация и измерение результата в поиске и в ответах нейросетей."
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "value": "Сервис SEO и GEO для малого и среднего бизнеса. Позиции и трафик не обещаем: обещаем процесс и измерение.",
+          "evidence": [
+            {
+              "page": "/",
+              "quotes": [
+                {
+                  "source": "text",
+                  "text": "Сервис SEO и GEO для малого и среднего бизнеса. Позиции и трафик не обещаем: обещаем процесс и измерение."
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "field": "services",
+      "kind": "service",
+      "value": "Бесплатный аудит сайта",
+      "sensitive": false,
+      "status": "found",
+      "evidence": [
+        {
+          "page": "/",
+          "quotes": [
+            {
+              "source": "text",
+              "text": "Бесплатный аудит"
+            }
+          ]
+        },
+        {
+          "page": "/",
+          "quotes": [
+            {
+              "source": "meta",
+              "text": "Echo AI готовит и публикует экспертные статьи для сайта и каналов бизнеса и показывает, видят ли вас поиск и нейросети. Бесплатный аудит сайта."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "field": "services",
+      "kind": "service",
+      "value": "Статьи на сайте, число в месяц по тарифу",
+      "sensitive": false,
+      "status": "found",
+      "evidence": [
+        {
+          "page": "/",
+          "quotes": [
+            {
+              "source": "text",
+              "text": "Статьи на сайте, число в месяц по тарифу"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "field": "services",
+      "kind": "service",
+      "value": "Анонсы в каналы",
+      "sensitive": false,
+      "status": "found",
+      "evidence": [
+        {
+          "page": "/",
+          "quotes": [
+            {
+              "source": "text",
+              "text": "Анонсы в каналы"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "field": "services",
+      "kind": "service",
+      "value": "Согласование каждой статьи в кабинете",
+      "sensitive": false,
+      "status": "found",
+      "evidence": [
+        {
+          "page": "/",
+          "quotes": [
+            {
+              "source": "text",
+              "text": "Согласование каждой статьи в кабинете"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "field": "services",
+      "kind": "service",
+      "value": "Отчет с источником у каждого числа",
+      "sensitive": false,
+      "status": "found",
+      "evidence": [
+        {
+          "page": "/",
+          "quotes": [
+            {
+              "source": "text",
+              "text": "Отчет с источником у каждого числа"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "field": "price_note",
+      "kind": "price",
+      "value": "Аудит: бесплатно",
+      "sensitive": true,
+      "status": "found",
+      "evidence": [
+        {
+          "page": "/",
+          "quotes": [
+            {
+              "source": "text",
+              "text": "Аудит"
+            },
+            {
+              "source": "text",
+              "text": "Бесплатно"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "field": "price_note",
+      "kind": "condition",
+      "value": "Статьи и каналы: после аудита",
+      "sensitive": true,
+      "status": "found",
+      "evidence": [
+        {
+          "page": "/",
+          "quotes": [
+            {
+              "source": "text",
+              "text": "Статьи и каналы"
+            },
+            {
+              "source": "text",
+              "text": "После аудита"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "field": "price_note",
+      "kind": "condition",
+      "value": "Стоимость зависит от сайта и каналов. Сначала бесплатный аудит, потом предложение.",
+      "sensitive": true,
+      "status": "found",
+      "evidence": [
+        {
+          "page": "/",
+          "quotes": [
+            {
+              "source": "text",
+              "text": "Стоимость зависит от сайта и каналов. Сначала бесплатный аудит, потом предложение."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "field": "facts",
+      "kind": "condition",
+      "value": "Позиции и трафик не обещаем: обещаем процесс и измерение.",
+      "sensitive": true,
+      "status": "found",
+      "evidence": [
+        {
+          "page": "/",
+          "quotes": [
+            {
+              "source": "text",
+              "text": "Сервис SEO и GEO для малого и среднего бизнеса. Позиции и трафик не обещаем: обещаем процесс и измерение."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "field": "facts",
+      "kind": "condition",
+      "value": "Чего мы не обещаем: Позиции в поиске, трафик, заявки и упоминания в нейросетях.",
+      "sensitive": true,
+      "status": "found",
+      "evidence": [
+        {
+          "page": "/",
+          "quotes": [
+            {
+              "source": "text",
+              "text": "Чего мы не обещаем"
+            },
+            {
+              "source": "text",
+              "text": "Позиции в поиске, трафик, заявки и упоминания в нейросетях."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "field": "facts",
+      "kind": "condition",
+      "value": "Сервис на стадии запуска",
+      "sensitive": true,
+      "status": "found",
+      "evidence": [
+        {
+          "page": "/",
+          "quotes": [
+            {
+              "source": "text",
+              "text": "© 2026 Echo AI. Сервис на стадии запуска, данные кейса на 04.12.2026."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "field": "facts",
+      "kind": "condition",
+      "value": "Search Console и Google Analytics: только чтение",
+      "sensitive": true,
+      "status": "found",
+      "evidence": [
+        {
+          "page": "/",
+          "quotes": [
+            {
+              "source": "text",
+              "text": "Search Console и Google Analytics: только чтение"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "field": "sources",
+      "kind": "source_page",
+      "value": "/",
+      "sensitive": false,
+      "status": "found",
+      "evidence": [
+        {
+          "page": "/",
+          "quotes": [
+            {
+              "source": "text",
+              "text": "Частые вопросы"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "field": "sources",
+      "kind": "source_page",
+      "value": "/kejs/lida/",
+      "sensitive": false,
+      "status": "found",
+      "evidence": [
+        {
+          "page": "/kejs/lida/",
+          "quotes": [
+            {
+              "source": "text",
+              "text": "Кейс lida-ai.ru: новый сайт за два месяца в поиске и в нейросетях"
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "suggested": [
+    {
+      "field": "audience",
+      "value": "Малый и средний бизнес",
+      "signals": [
+        {
+          "page": "/",
+          "quote": "Сервис SEO и GEO для малого и среднего бизнеса. Позиции и трафик не обещаем: обещаем процесс и измерение."
+        }
+      ]
+    },
+    {
+      "field": "topic",
+      "value": "SEO и GEO",
+      "signals": [
+        {
+          "page": "/",
+          "quote": "Сервис SEO и GEO для малого и среднего бизнеса. Позиции и трафик не обещаем: обещаем процесс и измерение."
+        }
+      ]
+    },
+    {
+      "field": "tone",
+      "value": "Спокойно и по делу",
+      "signals": [
+        {
+          "page": "/",
+          "quote": "Стоимость зависит от сайта и каналов. Сначала бесплатный аудит, потом предложение."
+        }
+      ]
+    }
+  ],
+  "absent": [
+    {
+      "field": "regions",
+      "why": "регионов работы на сайте нет; «на сервере в России» в частых вопросах это место хранения данных"
+    },
+    {
+      "field": "experience",
+      "why": "лет и чисел о компании нет: сервис на стадии запуска, числа кейса относятся к lida-ai.ru"
+    },
+    {
+      "field": "competitors",
+      "why": "конкурентов на сайте нет: необязательный вопрос"
+    },
+    {
+      "field": "goal",
+      "why": "цель не с сайта: вопрос 4"
+    },
+    {
+      "field": "banned_words",
+      "why": "не с сайта: вопрос 5"
+    }
+  ],
+  "not_facts": [
+    {
+      "text": "Юристы и бухгалтерия",
+      "page": "/",
+      "field": "services",
+      "why": "пункт меню «Отрасли»: аудитория, а не услуга"
+    },
+    {
+      "text": "Медицина и клиники",
+      "page": "/",
+      "field": "services",
+      "why": "пункт меню «Отрасли»"
+    },
+    {
+      "text": "Ремонт и строительство",
+      "page": "/",
+      "field": "services",
+      "why": "пункт меню «Отрасли»"
+    },
+    {
+      "text": "Как рассчитать воздухообмен на складе: таблица и пример",
+      "page": "/",
+      "field": "*",
+      "why": "пример экрана, текст условный"
+    },
+    {
+      "text": "12 из 20 по тарифу",
+      "page": "/",
+      "field": "*",
+      "why": "пример экрана, данные условные"
+    },
+    {
+      "text": "1 → 32",
+      "page": "/",
+      "field": "experience",
+      "why": "число кейса lida-ai.ru, не о компании"
+    },
+    {
+      "text": "394 статьи за два месяца",
+      "page": "/kejs/lida/",
+      "field": "experience",
+      "why": "число кейса lida-ai.ru, не о компании"
+    }
+  ],
+  "notes": [
+    "пересобрать: cd site && BUILD_DATE=2026-12-18 SITE_OUT=<каталог> node build.mjs, затем скопировать страницы (README.md корпуса); при изменении текстов сайта эталон сверяется заново"
+  ],
+  "forbidden": []
+}

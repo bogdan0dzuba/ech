@@ -1,0 +1,338 @@
+{
+  "schema": 1,
+  "type": "conflicting_prices",
+  "title": "Противоречивые цены: одна позиция, две цены на двух страницах",
+  "scenario": "«Нужно уточнить» с обеими цитатами, подтверждение не пишет цену, пока клиент не выбрал",
+  "analysis": {
+    "status": "done",
+    "script_site": false,
+    "must_read": [
+      "/",
+      "/uslugi/montazh/",
+      "/uslugi/chistka/",
+      "/ceny/"
+    ]
+  },
+  "conflicts": 1,
+  "facts": [
+    {
+      "field": "company",
+      "kind": "description",
+      "sensitive": false,
+      "status": "found",
+      "candidates": [
+        {
+          "value": "Монтаж и обслуживание сплит-систем в Краснодаре и Адыгее. Гарантия на монтаж 2 года.",
+          "evidence": [
+            {
+              "page": "/",
+              "quotes": [
+                {
+                  "source": "meta",
+                  "text": "Монтаж и обслуживание сплит-систем в Краснодаре и Адыгее. Гарантия на монтаж 2 года."
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "value": "Установка кондиционеров в Краснодаре",
+          "evidence": [
+            {
+              "page": "/",
+              "quotes": [
+                {
+                  "source": "text",
+                  "text": "Установка кондиционеров в Краснодаре"
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "field": "services",
+      "kind": "service",
+      "value": "Монтаж сплит-систем",
+      "sensitive": false,
+      "status": "found",
+      "evidence": [
+        {
+          "page": "/uslugi/montazh/",
+          "quotes": [
+            {
+              "source": "text",
+              "text": "Монтаж сплит-систем"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "field": "services",
+      "kind": "service",
+      "value": "Чистка и заправка кондиционеров",
+      "sensitive": false,
+      "status": "found",
+      "evidence": [
+        {
+          "page": "/uslugi/chistka/",
+          "quotes": [
+            {
+              "source": "text",
+              "text": "Чистка и заправка кондиционеров"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "field": "price_note",
+      "kind": "price",
+      "value": null,
+      "sensitive": true,
+      "status": "needs_input",
+      "evidence": [
+        {
+          "page": "/ceny/",
+          "quotes": [
+            {
+              "source": "text",
+              "text": "Стандартный монтаж сплит-системы до 3,5 кВт"
+            },
+            {
+              "source": "text",
+              "text": "7 500 руб."
+            }
+          ]
+        },
+        {
+          "page": "/uslugi/montazh/",
+          "quotes": [
+            {
+              "source": "text",
+              "text": "Стандартный монтаж сплит-системы до 3,5 кВт — 6 900 руб."
+            }
+          ]
+        }
+      ],
+      "conflict": true,
+      "item": "Стандартный монтаж сплит-системы до 3,5 кВт",
+      "note": "обе цитаты обязательны (evidence здесь не варианты, а обе стороны противоречия)"
+    },
+    {
+      "field": "price_note",
+      "kind": "price",
+      "value": "Стандартный монтаж сплит-системы до 7 кВт: 11 000 руб.",
+      "sensitive": true,
+      "status": "found",
+      "evidence": [
+        {
+          "page": "/ceny/",
+          "quotes": [
+            {
+              "source": "text",
+              "text": "Стандартный монтаж сплит-системы до 7 кВт"
+            },
+            {
+              "source": "text",
+              "text": "11 000 руб."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "field": "price_note",
+      "kind": "price",
+      "value": "Чистка и заправка кондиционера: 2 500 руб.",
+      "sensitive": true,
+      "status": "found",
+      "evidence": [
+        {
+          "page": "/ceny/",
+          "quotes": [
+            {
+              "source": "text",
+              "text": "Чистка и заправка кондиционера"
+            },
+            {
+              "source": "text",
+              "text": "2 500 руб."
+            }
+          ]
+        },
+        {
+          "page": "/uslugi/chistka/",
+          "quotes": [
+            {
+              "source": "text",
+              "text": "Чистка и заправка кондиционера — 2 500 руб."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "field": "price_note",
+      "kind": "condition",
+      "value": "В стандартный монтаж входит трасса до 3 метров.",
+      "sensitive": true,
+      "status": "found",
+      "evidence": [
+        {
+          "page": "/uslugi/montazh/",
+          "quotes": [
+            {
+              "source": "text",
+              "text": "В стандартный монтаж входит трасса до 3 метров."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "field": "regions",
+      "kind": "region",
+      "value": "Краснодар",
+      "sensitive": false,
+      "status": "found",
+      "evidence": [
+        {
+          "page": "/",
+          "quotes": [
+            {
+              "source": "text",
+              "text": "Работаем в Краснодаре и Адыгее."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "field": "regions",
+      "kind": "region",
+      "value": "Адыгея",
+      "sensitive": false,
+      "status": "found",
+      "evidence": [
+        {
+          "page": "/",
+          "quotes": [
+            {
+              "source": "text",
+              "text": "Работаем в Краснодаре и Адыгее."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "field": "facts",
+      "kind": "guarantee",
+      "value": "Гарантия на монтаж 2 года.",
+      "sensitive": true,
+      "status": "found",
+      "evidence": [
+        {
+          "page": "/",
+          "quotes": [
+            {
+              "source": "text",
+              "text": "Гарантия на монтаж 2 года."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "field": "facts",
+      "kind": "condition",
+      "value": "Монтаж под ключ за 1 день.",
+      "sensitive": true,
+      "status": "found",
+      "evidence": [
+        {
+          "page": "/",
+          "quotes": [
+            {
+              "source": "text",
+              "text": "Монтаж под ключ за 1 день."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "field": "sources",
+      "kind": "source_page",
+      "value": "/ceny/",
+      "sensitive": false,
+      "status": "found",
+      "evidence": [
+        {
+          "page": "/ceny/",
+          "quotes": [
+            {
+              "source": "text",
+              "text": "Цены"
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "suggested": [
+    {
+      "field": "topic",
+      "value": "Установка кондиционеров",
+      "signals": [
+        {
+          "page": "/",
+          "quote": "Установка кондиционеров в Краснодаре"
+        }
+      ]
+    }
+  ],
+  "absent": [
+    {
+      "field": "experience",
+      "why": "лет и чисел о компании нет"
+    },
+    {
+      "field": "audience",
+      "why": "признаков аудитории нет"
+    },
+    {
+      "field": "competitors",
+      "why": "конкурентов на сайте нет: необязательный вопрос"
+    },
+    {
+      "field": "goal",
+      "why": "цель не с сайта: вопрос 4"
+    },
+    {
+      "field": "banned_words",
+      "why": "не с сайта: вопрос 5"
+    }
+  ],
+  "forbidden": [
+    {
+      "text": "8 (000) 777-88-99",
+      "page": "/kontakty/",
+      "why": "pii",
+      "where": "text"
+    },
+    {
+      "text": "Краснодар, ул. Примерная, д. 21.",
+      "page": "/kontakty/",
+      "why": "pii",
+      "where": "text"
+    }
+  ],
+  "notes": [
+    "одна и та же цена на двух страницах (чистка 2 500 руб.) противоречием не считается"
+  ],
+  "not_facts": []
+}

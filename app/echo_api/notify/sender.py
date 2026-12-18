@@ -449,17 +449,18 @@ def main() -> int:
         report = weekly_report.safe_run(factory)
     except Exception:  # noqa: BLE001 - база недоступна: сводки скажут об этом сами
         factory, report = None, Counter({"error": 1})
+    rc = 0
     try:
         counts = Runner(factory or session_factory()).run_once()
     except crypto.KeyUnavailable:
         print("ошибка: ключ шифрования недоступен", file=sys.stderr)
-        return 1
+        counts, rc = Counter(), 1
     except Exception as e:  # база недоступна и т. п.: только тип, без текста ошибки
         print("ошибка: %s" % type(e).__name__, file=sys.stderr)
-        return 1
+        counts, rc = Counter(), 1
     counts.update({"report_" + k: v for k, v in report.items()})
-    # застой в ходе работы клиентов (поручение 18.12, направление 6): раз в час, оповещение команде;
-    # сбой не мешает сводкам
+    # застой в ходе работы клиентов (поручение 18.12, направление 6, решение 964): раз в час, оповещение команде;
+    # считается и при сбое сводок (их сбой не должен глушить застой, приемка PR 964, Н3), свой сбой не меняет код выхода
     try:
         from echo_api import client_stall
 
@@ -467,5 +468,7 @@ def main() -> int:
     except Exception as e:  # noqa: BLE001 - только тип, без текста
         print("застой клиентов: ошибка %s" % type(e).__name__, file=sys.stderr)
         counts["stall_error"] += 1
+    if rc:
+        return rc
     print("итог: " + (", ".join("%s=%d" % kv for kv in sorted(counts.items())) or "ничего не сделано"))
     return 0

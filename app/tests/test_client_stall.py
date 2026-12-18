@@ -1,15 +1,18 @@
 """Оповещение команды о застое в ходе работы клиента (echo_api.client_stall, поручение 18.12, направление 6).
 Telegram не вызывается: notify подменяется списком."""
+import uuid
+from collections import Counter
 from datetime import UTC, datetime, timedelta
 
 from helpers import sign_in
-from sqlalchemy import select, update
+from sqlalchemy import func, select, update
 from test_strategy_api import client_of, sign_boss
 from test_strategy_generation_input import H
 
-from echo_api import client_stall
+from echo_api import alerts, client_stall
 from echo_api.database import session_factory
 from echo_api.models import Client, PlatformAuditLog
+from echo_api.notify import sender
 
 T0 = datetime(2026, 12, 18, 12, 0, tzinfo=UTC)
 
@@ -23,8 +26,8 @@ class Box:
         return self.ok
 
 
-def go(box, at, force=True):
-    return client_stall.run(session_factory(), notify=box, now=at, force=force)
+def go(box, at, force=True, chat=True):
+    return client_stall.run(session_factory(), notify=box, now=at, force=force, ready=lambda: chat)
 
 
 def actions(db, cid):
@@ -87,17 +90,156 @@ def test_moved_step_is_cleared_and_new_reason_counts_again(web, db, gw, monkeypa
     assert all(slug not in t for t in box.sent)
 
 
+def failed_rows(db):
+    db.expire_all()
+    return db.scalar(select(func.count()).select_from(PlatformAuditLog)
+                     .where(PlatformAuditLog.action == client_stall.FAILED))
+
+
 def test_failed_send_retries_after_six_hours(web, db, gw, monkeypatch):
     new_client(web, db)
     bad = Box(ok=False)
     go(bad, T0)
     go(bad, T0 + timedelta(hours=25))
-    assert len(bad.sent) == 1
+    assert len(bad.sent) == 1 and failed_rows(db) == 1  # одна запись на проход, а не на застой
     go(bad, T0 + timedelta(hours=30, minutes=30))
     assert len(bad.sent) == 1  # повтор не раньше 6 часов
     good = Box()
     go(good, T0 + timedelta(hours=31, minutes=1))
     assert len(good.sent) == 1
+
+
+def fake_clients(db, n):
+    ids = []
+    for i in range(n):
+        cid = uuid.uuid4()
+        db.add(Client(id=cid, name="Клиент %d" % i, slug="c-%02d-%s" % (i, cid.hex[:6])))
+        ids.append(cid)
+    db.commit()
+    return ids
+
+
+def fake_progress(monkeypatch, steps_of):
+    """Подмена хода работы: steps_of(client) -> список (ключ, код, кто) мешающих шагов; исключение = сбой клиента."""
+    def build(db_, client):
+        return {"steps": [{"key": k, "state": "blocked", "code": c, "who": w, "title": k, "text": "Причина " + c}
+                          for k, c, w in steps_of(client)]}
+
+    monkeypatch.setattr(client_stall.progress, "build", build)
+
+
+def test_no_chat_means_no_attempts_and_no_rows(web, db, gw, monkeypatch):
+    fake_clients(db, 20)
+    fake_progress(monkeypatch, lambda c: [("package", "none", "team")])
+    box = Box(ok=False)
+    for h in range(0, 49):  # двое суток проходов раз в час
+        counts = go(box, T0 + timedelta(hours=h), chat=False)
+    assert box.sent == [] and failed_rows(db) == 0 and counts["no_chat"] == 20
+
+
+def test_failing_chat_with_many_stalls_tries_rarely(web, db, gw, monkeypatch):
+    fake_clients(db, 40)
+    fake_progress(monkeypatch, lambda c: [("package", "none", "team")])
+    bad = Box(ok=False)
+    for h in range(0, 49):
+        go(bad, T0 + timedelta(hours=h))
+    # порог 24 часа, затем попытка раз в 6 часов: часы 24, 30, 36, 42, 48
+    assert len(bad.sent) == 5 and failed_rows(db) == 5
+
+
+def test_message_holds_at_most_max_lines_and_rest_comes_next(web, db, gw, monkeypatch):
+    fake_clients(db, 20)
+    fake_progress(monkeypatch, lambda c: [("package", "none", "team")])
+    box = Box()
+    go(box, T0)
+    go(box, T0 + timedelta(hours=25))
+    assert box.sent[0].count("\n- ") == client_stall.MAX_LINES and "И еще застоев: 5" in box.sent[0]
+    go(box, T0 + timedelta(hours=26))
+    assert box.sent[1].count("\n- ") == 5 and "И еще" not in box.sent[1]
+    go(box, T0 + timedelta(hours=27))
+    assert len(box.sent) == 2
+
+
+def test_long_lines_are_cut_by_length_not_marked_sent(web, db, gw, monkeypatch):
+    fake_clients(db, 10)
+    fake_progress(monkeypatch, lambda c: [("package", "x" * 230, "team")])
+    monkeypatch.setattr(alerts, "MAX_TEXT", 1200)
+    box = Box()
+    go(box, T0)
+    go(box, T0 + timedelta(hours=25))
+    text = box.sent[0]
+    lines = text.count("\n- ")
+    assert len(text) <= 1200 and 0 < lines < 10 and "И еще застоев: %d" % (10 - lines) in text
+    db.expire_all()
+    alerted = db.scalar(select(func.count()).select_from(PlatformAuditLog)
+                        .where(PlatformAuditLog.action == client_stall.ALERT))
+    assert alerted == lines  # отмечены доставленными только вошедшие строки
+    go(box, T0 + timedelta(hours=26))
+    assert box.sent[1].count("\n- ") == 10 - lines or "И еще" in box.sent[1]
+
+
+def test_who_change_restarts_clock_code_change_does_not(web, db, gw, monkeypatch):
+    fake_clients(db, 1)
+    state = {"code": "a", "who": "team"}
+    fake_progress(monkeypatch, lambda c: [("package", state["code"], state["who"])])
+    box = Box()
+    go(box, T0)
+    state["code"] = "b"  # тот же исполнитель, другой код: отсчет идет (Н1)
+    go(box, T0 + timedelta(hours=12))
+    go(box, T0 + timedelta(hours=24))
+    assert len(box.sent) == 1 and "Причина b" in box.sent[0]
+    other = Box()
+    fake_clients(db, 1)
+    for k in ("code", "who"):
+        state[k] = {"code": "c", "who": "client"}[k]
+    go(other, T0 + timedelta(hours=30))  # исполнитель сменился: новая причина, отсчет заново (72 часа)
+    go(other, T0 + timedelta(hours=60))
+    assert other.sent == []
+    go(other, T0 + timedelta(hours=102))
+    assert len(other.sent) == 1 and other.sent[0].count("\n- ") == 2
+
+
+def test_one_client_failure_does_not_stop_others(web, db, gw, monkeypatch):
+    bad, good = fake_clients(db, 2)
+
+    def steps_of(client):
+        if client.id == bad:
+            raise RuntimeError("секрет")
+        return [("package", "none", "team")]
+
+    fake_progress(monkeypatch, steps_of)
+    box = Box()
+    assert go(box, T0)["failed"] == 1
+    go(box, T0 + timedelta(hours=24))  # ровно порог: уже застой
+    assert len(box.sent) == 1 and "секрет" not in box.sent[0]
+
+
+def test_parallel_run_is_skipped(web, db, gw, monkeypatch):
+    with session_factory()() as holder:
+        assert holder.scalar(select(func.pg_try_advisory_lock(client_stall.LOCK_KEY)))
+        try:
+            assert go(Box(), T0) == {"skipped_busy": 1}
+        finally:
+            holder.scalar(select(func.pg_advisory_unlock(client_stall.LOCK_KEY)))
+    assert "skipped_busy" not in go(Box(), T0)
+
+
+def test_notify_pass_runs_stall_even_when_summaries_fail(monkeypatch, capsys):
+    calls = []
+    monkeypatch.setattr(client_stall, "run", lambda factory: calls.append(1) or Counter({"seen": 2}))
+    monkeypatch.setattr(sender.Runner, "run_once", lambda self: Counter({"sent": 1}))
+    assert sender.main() == 0 and calls == [1] and "stall_seen=2" in capsys.readouterr().out
+
+    def broken(*a, **k):
+        raise RuntimeError("секрет")
+
+    monkeypatch.setattr(client_stall, "run", broken)
+    assert sender.main() == 0  # сбой застоя не меняет код выхода и сводки
+    out = capsys.readouterr()
+    assert "sent=1" in out.out and "stall_error=1" in out.out and "секрет" not in out.err
+    monkeypatch.setattr(sender.Runner, "run_once", broken)
+    monkeypatch.setattr(client_stall, "run", lambda factory: calls.append(2) or Counter())
+    assert sender.main() == 1 and calls == [1, 2]  # сводки упали, застой все равно посчитан (Н3)
 
 
 def test_service_hold_clears_and_stays_silent(web, db, gw, monkeypatch):
@@ -108,6 +250,8 @@ def test_service_hold_clears_and_stays_silent(web, db, gw, monkeypatch):
     db.commit()
     go(box, T0 + timedelta(hours=100))
     assert box.sent == [] and (client_stall.CLEARED, "package") in actions(db, cid)
+    go(box, T0 + timedelta(hours=130))  # второй проход после порога: остановленный клиент так и молчит
+    assert box.sent == [] and all(s != "service" for a, s in actions(db, cid))
 
 
 def test_scan_runs_once_an_hour(web, db, gw, monkeypatch):

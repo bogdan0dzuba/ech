@@ -3,32 +3,37 @@
 
 Источник правды о том, что мешает, один: `client_progress` (шаги blocked, их код и кто действует). Здесь только время
 и оповещение:
-- шаг стал blocked с кодом C: запись `client.stall_seen` (с этого момента считается застой);
-- шаг blocked с тем же кодом и тем же исполнителем дольше порога (`THRESHOLD`: ждем клиента 72 часа, команду или
-  сервер 24 часа): шаг попадает в общее сообщение команде в Telegram (`alerts.send`), после доставки запись
-  `client.stall_alert`; повторно по той же причине не шлется, пока шаг не сдвинется (один раз на причину);
-- шаг сдвинулся (сделан, ждет другого шага или код и исполнитель сменились): `client.stall_cleared` или новый
+- шаг стал blocked (или сменился исполнитель): запись `client.stall_seen` (с этого момента считается застой); смена
+  кода при том же исполнителе отсчет не сбрасывает, в сообщении код и слова текущие (приемка PR 964, Н1);
+- шаг blocked с тем же исполнителем дольше порога (`THRESHOLD`: ждем клиента 72 часа, команду или сервер 24 часа):
+  шаг попадает в общее сообщение команде в Telegram (`alerts.send`), после доставки запись `client.stall_alert`;
+  повторно не шлется, пока шаг не сдвинется (один раз на причину: шаг и исполнитель);
+- шаг сдвинулся (сделан, ждет другого шага или сменился исполнитель): `client.stall_cleared` или новый
   `client.stall_seen`; новая причина считается заново;
-- неудачная отправка (`client.stall_alert_failed`) повторяется не раньше, чем через 6 часов: пока на сервере не задан
-  чат оповещений (`TELEGRAM_ALERT_CHAT_ID`), журнал не растет на 15 строк каждый час.
+- чат оповещений не задан (`TELEGRAM_ALERT_CHAT_ID`): отправка не пробуется и записей о ней нет, застой виден в
+  карточке; неудачная отправка при заданном чате: одна запись `client.stall_alert_failed` на проход, следующая
+  попытка не раньше, чем через `RETRY_FAILED` (приемка PR 964, С1);
+- сообщение собирается по пределу длины `alerts.MAX_TEXT`: доставленными отмечаются только вошедшие строки (С2).
 Клиент с остановленным обслуживанием (`service_hold`: пауза, закрытие, удаление, сайт отключен) не оповещается: его
 открытые застои закрываются.
 
 Состояние хранится в журнале платформы (`platform_audit_log`, object_id = id клиента, detail: шаг, код, исполнитель),
 как у оповещений по заявкам на удаление (`deletion_alerts`): новых таблиц и миграции нет. В тексте сообщения только
-slug клиента (служебное имя папки), название шага и слова сервера о причине: без имен, почт, адресов сайтов
-(Telegram зарубежный сервис, 152-ФЗ; правило `alerts`). Одно сообщение на проход, не больше `MAX_LINES` строк: остальное
-уходит следующим проходом.
+slug клиента (служебное имя папки, по решению 825 может повторять имя сайта), название шага и слова сервера о
+причине: без имен, почт, телефонов и полных адресов сайтов (Telegram зарубежный сервис, 152-ФЗ; правило `alerts`).
+Одно сообщение на проход, не больше `MAX_LINES` строк: остальное уходит следующим проходом. Сбой публикации
+(`publish_problem`) публикатор сообщает сразу (решения 93 и 95); здесь он приходит через сутки напоминанием.
 
 Запускается проходом `echo-notify` (каждые 5 минут), но считает не чаще раза в час (`client.stall_scan`), и вручную:
 `python -m echo_api.client_stall`. Сбой здесь сводкам клиентам не мешает.
 """
 import logging
+import os
 import sys
 from collections import Counter
 from datetime import UTC, datetime, timedelta
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from echo_api import alerts, service_hold
@@ -39,11 +44,12 @@ log = logging.getLogger("echo_api.client_stall")
 
 SEEN, CLEARED, ALERT, FAILED, SCAN = ("client.stall_seen", "client.stall_cleared", "client.stall_alert",
                                       "client.stall_alert_failed", "client.stall_scan")
-STATE_ACTIONS = (SEEN, CLEARED, ALERT, FAILED)
+STATE_ACTIONS = (SEEN, CLEARED, ALERT)
 THRESHOLD = {"client": timedelta(hours=72), "team": timedelta(hours=24), "system": timedelta(hours=24)}
 SCAN_EVERY = timedelta(minutes=55)  # таймер раз в 5 минут, расчет хода работы раз в час
 RETRY_FAILED = timedelta(hours=6)
 MAX_LINES = 15
+LOCK_KEY = 964_001  # pg_try_advisory_lock: ручной запуск и таймер не шлют одно сообщение дважды (Н2)
 WHO_TEXT = {"client": "ждем клиента", "team": "за Echo AI", "system": "ждем сервер"}
 
 
@@ -52,8 +58,8 @@ def _aware(value: datetime) -> datetime:
 
 
 def open_stalls(db: Session, client_ids=None) -> dict[tuple[str, str], dict]:
-    """{(client_id, step): {code, who, since, alerted, failed_at}} для шагов, у которых последний `seen` не закрыт
-    `cleared`. Один запрос по журналу (только действия застоя), порядок по id: последнее событие решает."""
+    """{(client_id, step): {code, who, since, alerted}} для шагов, у которых последний `seen` не закрыт `cleared`.
+    Один запрос по журналу (только действия состояния застоя), порядок по id: последнее событие решает."""
     query = select(PlatformAuditLog.action, PlatformAuditLog.object_id, PlatformAuditLog.detail,
                    PlatformAuditLog.created_at).where(PlatformAuditLog.action.in_(STATE_ACTIONS))
     if client_ids is not None:
@@ -65,15 +71,11 @@ def open_stalls(db: Session, client_ids=None) -> dict[tuple[str, str], dict]:
             continue
         key = (obj, step)
         if action == SEEN:
-            out[key] = {"code": detail.get("code"), "who": detail.get("who"), "since": _aware(at), "alerted": False,
-                        "failed_at": None}
+            out[key] = {"code": detail.get("code"), "who": detail.get("who"), "since": _aware(at), "alerted": False}
         elif action == CLEARED:
             out.pop(key, None)
-        elif key in out and detail.get("code") == out[key]["code"]:
-            if action == ALERT:
-                out[key]["alerted"] = True
-            else:
-                out[key]["failed_at"] = _aware(at)
+        elif key in out:  # ALERT
+            out[key]["alerted"] = True
     return out
 
 
@@ -90,8 +92,6 @@ def _log(db: Session, action: str, client_id, moment: datetime, **detail) -> Non
 
 def _due(state: dict, moment: datetime) -> bool:
     if state["alerted"]:
-        return False
-    if state["failed_at"] is not None and moment - state["failed_at"] < RETRY_FAILED:
         return False
     limit = THRESHOLD.get(state["who"])
     return limit is not None and moment - state["since"] >= limit
@@ -129,7 +129,7 @@ def scan(db: Session, moment: datetime) -> tuple[Counter, list[dict]]:
             counts["cleared"] += 1
         for step, s in blocked.items():
             state = mine.get(step)
-            if state is None or state["code"] != s["code"] or state["who"] != s["who"]:
+            if state is None or state["who"] != s["who"]:  # смена кода при том же исполнителе не сброс (Н1)
                 _log(db, SEEN, cid, moment, step=step, code=s["code"], who=s["who"])
                 counts["seen"] += 1
                 continue
@@ -141,20 +141,58 @@ def scan(db: Session, moment: datetime) -> tuple[Counter, list[dict]]:
     return counts, due
 
 
+HEAD = ("Застой в работе с клиентами (одно сообщение на причину). Подробности: админка, «Клиенты», карточка клиента, "
+        "раздел «Ход работы».")
+MORE = "И еще застоев: %d (придут следующим сообщением)."
+
+
+def _line(x: dict) -> str:
+    return "- %s: «%s», %s, %s. %s" % (x["slug"], x["title"], WHO_TEXT.get(x["who"], x["who"]), _days(x["age"]),
+                                      x["text"])
+
+
 def message(items: list[dict], more: int) -> str:
-    lines = ["Застой в работе с клиентами (одно сообщение на причину). Подробности: админка, «Клиенты», карточка "
-             "клиента, раздел «Ход работы»."]
-    for x in items:
-        lines.append("- %s: «%s», %s, %s. %s" % (x["slug"], x["title"], WHO_TEXT.get(x["who"], x["who"]),
-                                                 _days(x["age"]), x["text"]))
-    if more:
-        lines.append("И еще застоев: %d (придут следующим сообщением)." % more)
-    return "\n".join(lines)
+    return "\n".join([HEAD, *(_line(x) for x in items)] + ([MORE % more] if more else []))
 
 
-def run(factory, notify=alerts.send, now: datetime | None = None, force: bool = False) -> Counter:
-    """Проход: не чаще раза в `SCAN_EVERY` (force: всегда), расчет, одно сообщение, отметки доставки."""
+def pack(due: list[dict], limit: int | None = None) -> tuple[list[dict], int]:
+    """Сколько застоев войдет в одно сообщение: не больше `MAX_LINES` и не длиннее `limit` вместе со строкой «И еще»
+    (alerts.send режет текст по `MAX_TEXT`: отрезанная строка считалась бы доставленной, приемка PR 964, С2)."""
+    limit = alerts.MAX_TEXT if limit is None else limit
+    sent: list[dict] = []
+    for x in due[:MAX_LINES]:
+        rest = len(due) - len(sent) - 1
+        if sent and len(message(sent + [x], rest)) > limit:
+            break
+        sent.append(x)
+    return sent, len(due) - len(sent)
+
+
+def chat_set() -> bool:
+    """Задан ли чат оповещений команды. Нет: отправку не пробуем и записей о ней не пишем (приемка PR 964, С1)."""
+    return bool((os.getenv("TELEGRAM_ALERT_CHAT_ID") or "").strip())
+
+
+def _send_blocked(db: Session, moment: datetime) -> bool:
+    """После неудачной отправки следующая попытка не раньше `RETRY_FAILED`: одна запись на проход, а не на застой."""
+    return db.scalar(select(PlatformAuditLog.id).where(
+        PlatformAuditLog.action == FAILED, PlatformAuditLog.created_at > moment - RETRY_FAILED).limit(1)) is not None
+
+
+def run(factory, notify=alerts.send, now: datetime | None = None, force: bool = False, ready=chat_set) -> Counter:
+    """Проход: не чаще раза в `SCAN_EVERY` (force: всегда), расчет, одно сообщение, отметки доставки. Один проход за
+    раз (advisory lock на время прохода): ручной запуск во время таймера пропускается."""
     moment = now or datetime.now(UTC)
+    with factory() as lock_db:
+        if not lock_db.scalar(select(func.pg_try_advisory_lock(LOCK_KEY))):
+            return Counter({"skipped_busy": 1})
+        try:
+            return _run(factory, notify, moment, force, ready)
+        finally:
+            lock_db.scalar(select(func.pg_advisory_unlock(LOCK_KEY)))
+
+
+def _run(factory, notify, moment: datetime, force: bool, ready) -> Counter:
     with factory() as db:
         if not force and db.scalar(select(PlatformAuditLog.id).where(
                 PlatformAuditLog.action == SCAN, PlatformAuditLog.created_at > moment - SCAN_EVERY).limit(1)):
@@ -162,18 +200,29 @@ def run(factory, notify=alerts.send, now: datetime | None = None, force: bool = 
         _log(db, SCAN, "", moment)
         db.commit()
         counts, due = scan(db, moment)
+        blocked_send = bool(due) and _send_blocked(db, moment)
+        db.rollback()
     if not due:
         return counts
+    if not ready():
+        counts["no_chat"] += len(due)
+        return counts
+    if blocked_send:
+        counts["send_waiting"] += len(due)
+        return counts
     due.sort(key=lambda x: (-x["age"], x["slug"], progress.STEPS.index(x["step"])))
-    sent, more = due[:MAX_LINES], len(due) - MAX_LINES
+    sent, more = pack(due)
     try:
-        ok = bool(notify(message(sent, max(0, more))))
+        ok = bool(notify(message(sent, more)))
     except Exception as exc:  # noqa: BLE001 - сбой транспорта: повтор через RETRY_FAILED
         log.error("Оповещение о застое не отправлено: %s", type(exc).__name__)
         ok = False
     with factory() as db:
-        for x in sent:
-            _log(db, ALERT if ok else FAILED, x["client_id"], moment, step=x["step"], code=x["code"])
+        if ok:
+            for x in sent:
+                _log(db, ALERT, x["client_id"], moment, step=x["step"], code=x["code"])
+        else:
+            _log(db, FAILED, "", moment, lines=len(sent))
         db.commit()
     counts["sent" if ok else "send_failed"] += len(sent)
     if more > 0:

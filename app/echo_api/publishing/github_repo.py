@@ -302,9 +302,11 @@ class RepoChannel:
     max_open = MAX_OPEN_PRS
 
     def __init__(self, client: GitHubClient, fmt: RepoFormat, *, marker_secret: bytes, live_check=None,
-                 on_access_problem=None, auto_merge: bool = False):
+                 on_access_problem=None, auto_merge: bool = False, app_rules: bool = False):
         """live_check(url) -> ok | not_found | not_ready | mismatch (live_page.check без заголовка): до первого PR раунда
-        адрес статьи должен быть свободен. on_access_problem(reason): доступ клиента в needs_action (LiveSource)."""
+        адрес статьи должен быть свободен. on_access_problem(reason): доступ клиента в needs_action (LiveSource).
+        app_rules: доступ через приложение GitHub (решение DECNUM): правила наборов, которые приложение не обходит,
+        автослиянию не мешают (_app_rules_enforced); у ключа клиента (администратор) по-прежнему мешает любое правило."""
         if not isinstance(marker_secret, bytes) or len(marker_secret) < 32:
             raise ValueError("marker_secret: ECHO_MARKER_SECRET не короче 32 байт")
         self._gh = client
@@ -314,6 +316,7 @@ class RepoChannel:
         self._live = live_check
         self._on_access = on_access_problem or (lambda reason: None)
         self.auto_merge = auto_merge  # клиент разрешил автослияние (снимок при открытии; публикатор перечитывает)
+        self._app_rules = app_rules
         self._repo_data = None  # ответ GET репозитория из последнего _base (способы слияния)
 
     def target(self) -> str:
@@ -491,10 +494,14 @@ class RepoChannel:
     # правила наборов (rulesets), которые слиянию PR не мешают и обойти их нечего: остальные (в том числе новые типы)
     # считаем защитой
     _HARMLESS_RULES = frozenset({"deletion", "non_fast_forward", "creation"})
+    # правила, которые GitHub сам применяет к слиянию от приложения, если приложение их не обходит (решение DECNUM)
+    _APP_ENFORCED_RULES = frozenset({"required_status_checks", "pull_request"})
+    MAX_RULESETS = 10  # больше наборов на ветке: не читаем, считаем защитой
 
     def _base_protected(self, branch: str) -> bool:
-        """Есть ли у ветки защита (branch protection) или правила наборов. Отказ в чтении: считаем, что есть (сбой GitHub
-        5xx: попытка позже, не остановка)."""
+        """Есть ли у ветки защита (branch protection) или правила наборов, которые мешают автослиянию. Отказ в чтении:
+        считаем, что есть (сбой GitHub 5xx: попытка позже, не остановка). Классическая защита (`protected: true`) мешает
+        всегда: ее подробности и список обхода без права Administration не прочитать."""
         r = self._gh.call("GET", self._gh.repo_path("/branches/" + _segments(branch)))
         if r.status >= 500:
             raise _Transport(sent=True)
@@ -505,7 +512,44 @@ class RepoChannel:
             raise _Transport(sent=True)
         if rules.status != 200 or not isinstance(rules.data, list):
             return True
-        return any(not isinstance(x, dict) or x.get("type") not in self._HARMLESS_RULES for x in rules.data)
+        if all(isinstance(x, dict) and x.get("type") in self._HARMLESS_RULES for x in rules.data):
+            return False
+        return not (self._app_rules and self._app_rules_enforced(rules.data))
+
+    def _app_rules_enforced(self, rules: list) -> bool:
+        """Только доступ через приложение (решение DECNUM, SITE-REPO-ISOLATION, раздел 4). Ключ приложения не
+        администратор: правила наборов GitHub применяет к его слиянию, если приложение не в списке обхода. True, если
+        каждое правило безвредно или из совместимых (обязательные проверки; запрос на слияние без обязательных
+        одобрений, без одобрения владельцев кода и последнего пуша), а каждый набор с такими правилами отвечает этому
+        ключу `current_user_can_bypass: never`. Иначе (другое правило, `always`, `pull_requests_only`, `exempt`, нет
+        поля, отказ в чтении набора, больше MAX_RULESETS наборов) False: сливает владелец. mergeable_state clean
+        проверяет вызывающий: пока проверки не прошли, GitHub отвечает blocked."""
+        ids = set()
+        for x in rules:
+            kind = x.get("type") if isinstance(x, dict) else None
+            if kind in self._HARMLESS_RULES:
+                continue
+            if kind not in self._APP_ENFORCED_RULES:
+                return False
+            if kind == "pull_request":
+                p = x.get("parameters")
+                if (not isinstance(p, dict) or type(p.get("required_approving_review_count")) is not int
+                        or p["required_approving_review_count"] != 0 or p.get("require_code_owner_review") is not False
+                        or p.get("require_last_push_approval") is not False):
+                    return False
+            rid = x.get("ruleset_id")
+            if type(rid) is not int or rid <= 0:
+                return False
+            ids.add(rid)
+        if len(ids) > self.MAX_RULESETS:
+            return False
+        for rid in sorted(ids):
+            r = self._gh.call("GET", self._gh.repo_path("/rulesets/%d" % rid))
+            if r.status >= 500:
+                raise _Transport(sent=True)
+            if r.status != 200 or not isinstance(r.data, dict) or r.data.get("current_user_can_bypass") != "never":
+                return False
+        return True
 
     def _contents(self, path: str, ref: str) -> dict | None:
         r = self._gh.call("GET", self._gh.repo_path("/contents/" + quote(path)), params={"ref": ref})

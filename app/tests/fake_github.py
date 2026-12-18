@@ -44,6 +44,7 @@ class FakeGitHub:
         self.mergeable_state = "clean"  # clean, blocked, behind, unstable, dirty, unknown, None
         self.protected = False  # защита ветки по умолчанию (GET branches/<ветка>)
         self.rules = []  # правила наборов для ветки по умолчанию (GET rules/branches/<ветка>)
+        self.rulesets = {}  # номер набора -> current_user_can_bypass в ответе GET rulesets/<номер> (нет: 404)
         self.repo_flags = {}
         self.merge_refuse = None
         self.merges = []
@@ -154,6 +155,15 @@ class FakeGitHub:
         m = re.fullmatch(r"/rules/branches/(.+)", rest)
         if m and method == "GET":
             return httpx.Response(200, json=self.rules if unquote(m.group(1)) == self.default else [])
+        m = re.fullmatch(r"/rulesets/([0-9]+)", rest)
+        if m and method == "GET":
+            rid = int(m.group(1))
+            if rid not in self.rulesets:
+                return httpx.Response(404, json={"message": "Not Found"})
+            body = {"id": rid, "enforcement": "active"}
+            if self.rulesets[rid] is not None:
+                body["current_user_can_bypass"] = self.rulesets[rid]
+            return httpx.Response(200, json=body)
         m = re.fullmatch(r"/git/ref/heads/(.+)", rest)
         if m and method == "GET":
             name = unquote(m.group(1))

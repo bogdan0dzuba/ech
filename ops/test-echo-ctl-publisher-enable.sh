@@ -23,11 +23,11 @@ FUNC=${FUNC//\/etc\/systemd\/system\//$T\/etc-systemd\/}
 SEC=$(printf 'k%.0s' {1..43}); printf 'ECHO_MARKER_SECRET=%s\n' "$SEC" > "$ETC/publisher.env"
 : > "$T/etc-systemd/echo-publisher.service"; : > "$T/etc-systemd/echo-publisher.timer"
 timeout() { shift 2; "$@"; }
-SC_START_RC=0 SC_COND=yes SC_RESULT=success SC_STATUS=0 SC_INV=0123456789abcdef0123456789abcdef SC_ENABLE_RC=0 SC_TIMER_ENABLED=disabled SC_TIMER_ACTIVE=inactive SC_ACTIVE=inactive SC_CODE=1 SC_NOCHANGE=0 SC_NDR=no SC_STATUS_TXT=''
+SC_START_RC=0 SC_COND=yes SC_RESULT=success SC_STATUS=0 SC_INV=0123456789abcdef0123456789abcdef SC_ENABLE_RC=0 SC_TIMER_ENABLED=disabled SC_TIMER_ACTIVE=inactive SC_ACTIVE=inactive SC_CODE=1 SC_NOCHANGE=0 SC_NDR=no SC_STATUS_TXT='' SC_EXEC=100
 systemctl() {
   echo "systemctl $*" >> "$T/calls"
   case "$1" in
-    start) [[ -z "${SC_NEWINV:-}" ]] || SC_INV=$SC_NEWINV; return "$SC_START_RC" ;;
+    start) [[ -z "${SC_NEWINV:-}" ]] || SC_INV=$SC_NEWINV; case "${SC_NOEXEC:-0}" in 1) ;; 2) SC_EXEC=0 ;; *) SC_EXEC=$((SC_EXEC+1)) ;; esac; return "$SC_START_RC" ;;
     enable) if [[ $SC_ENABLE_RC == 0 && $SC_NOCHANGE != 1 ]]; then SC_TIMER_ENABLED=enabled; SC_TIMER_ACTIVE=active; fi; return "$SC_ENABLE_RC" ;;
     disable) if [[ $SC_ENABLE_RC == 0 && $SC_NOCHANGE != 1 ]]; then SC_TIMER_ENABLED=disabled; SC_TIMER_ACTIVE=inactive; fi; return "$SC_ENABLE_RC" ;;
     status) printf '%s\n' "$SC_STATUS_TXT" ;;
@@ -35,12 +35,13 @@ systemctl() {
     is-enabled) echo "$SC_TIMER_ENABLED" ;;
     is-active) echo "$SC_TIMER_ACTIVE" ;;
     show) case "$3" in
-        ActiveState) echo "$SC_ACTIVE" ;; ExecMainCode) echo "$SC_CODE" ;; ConditionResult) echo "$SC_COND" ;; NeedDaemonReload) echo "$SC_NDR" ;; Result) echo "$SC_RESULT" ;; ExecMainStatus) echo "$SC_STATUS" ;; InvocationID) echo "$SC_INV" ;;
+        ActiveState) echo "$SC_ACTIVE" ;; ExecMainCode) echo "$SC_CODE" ;; ConditionResult) echo "$SC_COND" ;; NeedDaemonReload) echo "$SC_NDR" ;; ExecMainStartTimestampMonotonic) echo "$SC_EXEC" ;; Result) echo "$SC_RESULT" ;; ExecMainStatus) echo "$SC_STATUS" ;; InvocationID) echo "$SC_INV" ;;
       esac ;;
   esac
 }
 JOURNAL=''
-journalctl() { echo "journalctl $*" >> "$T/calls"; printf '%s\n' "$JOURNAL"; }
+JOURNAL_U=''
+journalctl() { echo "journalctl $*" >> "$T/calls"; if [[ "$1" == -u ]]; then printf '%s\n' "$JOURNAL_U"; else printf '%s\n' "$JOURNAL"; fi; }
 QUEUE=$'restore_hold no\nalerts_pending 0 oldest_age_s - max_tries 0\nattention_unknown_needs_human 0\nattention_failed 0\nalerts_overdue no'
 QUEUE_RC=0
 publisher_queue() { printf '%s\n' "$QUEUE"; return "$QUEUE_RC"; }
@@ -103,7 +104,8 @@ for fn in publisher_run publisher_enable; do
   rm -f "$ETC/publisher.env"; ln -s "$T/env.off" "$ETC/publisher.env"; [[ "$(run $fn)" == 3 ]] || fail "$fn: симлинк publisher.env принят"
   rm -f "$ETC/publisher.env"; mv "$T/env.off" "$ETC/publisher.env"
 done
-SC_COND=no SC_NDR=yes SC_STATUS_TXT=$'Condition: start condition failed\n           └─ ConditionPathExists=/var/lib/echo/x-flag was not met\nConditionPathExists=/a?b=secret was not met\n/bin/sh: secret-client token ConditionPathExists=/in-journal was not met\n/bin/sh: ConditionPathExists=/in-journal2 was not met'; [[ "$(run publisher_run)" == 3 ]] || fail "условие службы не выполнено: код не 3 (успех-пустышка)"
+SC_NOEXEC=1 JOURNAL_U=$'Condition check resulted in Echo AI: публикатор (secret-client) being skipped.\nsecret-client token leaked\nPython traceback secret' SC_COND=no SC_NDR=yes SC_STATUS_TXT=$'Condition: start condition failed\n           └─ ConditionPathExists=/var/lib/echo/x-flag was not met\nConditionPathExists=/a?b=secret was not met\n/bin/sh: secret-client token ConditionPathExists=/in-journal was not met\n/bin/sh: ConditionPathExists=/in-journal2 was not met'; [[ "$(run publisher_run)" == 3 ]] || fail "условие службы не выполнено: код не 3 (успех-пустышка)"
+grep -q 'условие службы не выполнено' "$T/log" || fail "нет объяснения про условие"
 grep -qxF 'publisher-run: служба загружена до последней замены unit-файла (NeedDaemonReload): yes' "$T/log" || fail "нет NeedDaemonReload: $(cat "$T/log")"
 grep -qxF 'publisher-run: systemd: не выполнено ConditionPathExists=/var/lib/echo/x-flag' "$T/log" || fail "не названо условие из status: $(cat "$T/log")"
 grep -qxF "publisher-run: условие $FLAG: путь есть" "$T/log" || fail "нет проверки пути флага"
@@ -115,8 +117,43 @@ grep -q '^systemctl status --no-pager --full --lines=0 echo-publisher.service' "
 SC_NDR='yes; secret' SC_STATUS_TXT=''; run publisher_run >/dev/null
 grep -qxF 'publisher-run: служба загружена до последней замены unit-файла (NeedDaemonReload): неизвестно' "$T/log" || fail "значение NeedDaemonReload не из yes|no не заменено: $(cat "$T/log")"
 grep -q secret "$T/log" && fail "посторонний текст NeedDaemonReload попал в журнал"
+grep -qxF 'publisher-run: systemd: запуск пропущен по условию (Condition check resulted in ... being skipped)' "$T/log" || fail "нет вывода журнала службы о пропуске: $(cat "$T/log")"
+grep -q '^journalctl -u echo-publisher.service --since ' "$T/calls" || fail "журнал службы не читается за время запуска: $(cat "$T/calls")"
+grep -q 'secret' "$T/log" && fail "текст журнала службы попал в журнал Actions"
+SC_NOEXEC=0 JOURNAL_U=''
+# systemd показывает ConditionResult=no (значение по умолчанию у ни разу не запускавшейся службы), но запуск был: итог по Result, код 0
+SC_COND=no JOURNAL='claimed 2'
+[[ "$(run publisher_run)" == 0 ]] || fail "ConditionResult=no при состоявшемся запуске: код не 0: $(cat "$T/log")"
+grep -qxF 'publisher-run: Result=success ExecMainStatus=0' "$T/log" || fail "нет итога при ConditionResult=no и запуске"
+grep -qxF 'publisher-run: счетчик claimed 2' "$T/log" || fail "нет счетчика при ConditionResult=no и запуске"
+grep -q 'ConditionResult=no, но основной процесс' "$T/log" || fail "нет пояснения про ConditionResult=no"
+# нового запуска нет, ConditionResult=yes: итог не выдается за новый, код 1
+SC_COND=yes SC_NOEXEC=1 JOURNAL='claimed 2' JOURNAL_U=$'Starting x\nFinished x\nFailed with result y'
+[[ "$(run publisher_run)" == 1 ]] || fail "нет нового запуска: код не 1"
+grep -q 'Result=' "$T/log" && fail "итог прошлого прохода показан как новый"
+grep -q 'нового запуска основного процесса нет' "$T/log" || fail "нет сообщения об отсутствии нового запуска"
+for w in 'служба стартовала' 'служба завершилась успешно' 'служба завершилась с ошибкой'; do grep -q "systemd: $w" "$T/log" || fail "нет фразы «$w»"; done
+# журнал службы: больше 8 фраз не выводится, запись «being skipped» не про условие не принимается
+SC_COND=no SC_NOEXEC=1 JOURNAL_U=$(echo 'Unit secret-x is being skipped by secret'; printf 'Starting x\n%.0s' {1..20})
+run publisher_run >/dev/null
+[[ "$(grep -c 'systemd: служба стартовала' "$T/log")" == 8 ]] || fail "предел фраз журнала службы не 8: $(cat "$T/log")"
+grep -q 'secret' "$T/log" && fail "запись «being skipped» не про условие принята"
+# служба уже шла до вызова (повтор после кода 2, проход таймера): start ждет тот же проход, его итог показывается, код по Result
+SC_ACTIVE=activating SC_NOEXEC=1 SC_COND=yes JOURNAL='claimed 3' JOURNAL_U=''
+[[ "$(run publisher_run)" == 0 ]] || fail "присоединение к идущему проходу: код не 0: $(cat "$T/log")"
+grep -qxF 'publisher-run: Result=success ExecMainStatus=0' "$T/log" || fail "нет итога идущего прохода"
+grep -q 'дождались прохода, начатого ранее' "$T/log" || fail "нет пояснения про идущий проход"
+grep -q 'нового запуска основного процесса нет' "$T/log" && fail "идущий проход принят за отсутствие запуска"
+SC_ACTIVE=inactive
+# значение запуска было пустым, стало 0: нового запуска нет (0 не число запуска)
+SC_EXEC='' SC_NOEXEC=2 SC_COND=no
+[[ "$(run publisher_run)" == 3 ]] || fail "пустое до и 0 после: код не 3"
+SC_EXEC=0
+[[ "$(run publisher_run)" == 3 ]] || fail "0 до и после: код не 3"
+SC_EXEC=100 SC_COND=yes
+SC_NOEXEC=0 JOURNAL_U='' JOURNAL=''
+
 SC_NDR=no SC_STATUS_TXT=''
-grep -q 'условие службы не выполнено' "$T/log" || fail "нет объяснения про условие"
 SC_COND=yes; [[ "$(run publisher_run)" == 0 ]] || fail "после возврата условий код не 0"
 
 # 5. publisher-enable: успех только при успешном проходе, restore_hold no, alerts_overdue no, нет «неясно, вышла ли»

@@ -265,7 +265,8 @@ def fetch(api, token: str, counter: int, first: date, last: date, hosts: frozens
     rest = None
     if cut:
         # строки за пределом отчета и визиты без адреса входа вместе: источник и страница неизвестны
-        rest, no_page = [gap[0], None, sum(gap[1:])], None
+        # прочитанные визиты без адреса входа сюда же: без полного отчета их не отделить от строк за пределом
+        rest, no_page = [gap[0] + no_page[0], None, sum(gap[1:]) + no_page[2]], None
     else:
         # строки, которых отчет не отдал (сумма меньше итога): визиты без адреса страницы входа, источник не разложен
         no_page[0] += gap[0]
@@ -419,8 +420,15 @@ def _titles(db: Session, client_id, keys: set) -> dict:
     return out
 
 
+def _hidden(key: str) -> bool:
+    """Ключ со скрытым сегментом пути («*», _masked): это несколько адресов сразу."""
+    return MASK in split_key(key)[1].split("?", 1)[0].split("/")
+
+
 def _ours(db: Session, client_id) -> dict:
-    """Наши вышедшие на сайт статьи: {ключ: (заголовок, адрес, день выхода)}."""
+    """Наши вышедшие на сайт статьи: {ключ: (заголовок, адрес, день выхода)}. Статья, чей адрес скрывается (_masked:
+    в нем 7 и больше цифр подряд или похожая на ключ часть), сюда не входит: ее ключ «/раздел/*» сложил бы визиты
+    всех скрытых адресов раздела и завысил бы ее числа; их число в out[None] (только если есть)."""
     rows = db.execute(
         select(Publication.url, Publication.published_at, Article.title)
         .join(Article, Article.id == Publication.article_id)
@@ -431,7 +439,9 @@ def _ours(db: Session, client_id) -> dict:
     out = {}
     for url, at, title in rows:
         key = page_key(url)
-        if key and key not in out:
+        if key and _hidden(key):
+            out[None] = out.get(None, 0) + 1
+        elif key and key not in out:
             out[key] = ((title or "")[:200], url, sh._aware(at).astimezone(sh.MSK).date())
     return out
 
@@ -449,6 +459,8 @@ def _group(key: str, ours: dict, blog: str | None) -> str:
     страница); без заданного раздела: внутри раздела с обычным именем (BLOG_SEGMENTS); иначе страница."""
     if key in ours:
         return "echo"
+    if _hidden(key):
+        return "pages"  # несколько адресов под «*»: ни статья блога, ни наша статья
     if blog:
         return "blog" if key.startswith(blog + "/") else "pages"
     path = split_key(key)[1].split("?", 1)[0].strip("/").split("/")
@@ -527,6 +539,7 @@ def report(db: Session, client_id, period: str = "28") -> dict:
         return v if leads_ok else [*v[:2], None]
 
     ours = _ours(db, client_id)
+    hidden_ours = ours.pop(None, 0)
     blog = _blog_prefix(site)
     main = _host(site.url)
     prev_rows = {r[0]: r[1:] for r in prev["rows"]} if prev else {}
@@ -552,6 +565,8 @@ def report(db: Session, client_id, period: str = "28") -> dict:
     for key, v in rows:
         g = _group(key, ours, blog)
         v = strip(v)
+        if cur.get("cut"):
+            v = [None if x == 0 else x for x in v]  # обрезанный отчет: строки за пределом могли быть, ноль не известен
         after = g == "echo" and row.prev_last is not None and ours[key][2] > row.prev_last
         if after:
             p = None  # статья вышла после прошлого периода: сравнивать не с чем, это не рост с нуля
@@ -561,6 +576,8 @@ def report(db: Session, client_id, period: str = "28") -> dict:
             p = [0, 0, 0 if leads_ok else None]
         else:
             p = None
+        if p is not None and prev.get("cut"):
+            p = [None if x == 0 else x for x in p]
         title = ours[key][0] if g == "echo" and ours[key][0] else titles.get(key)
         shown_as, full = _display(key, main)
         item = {"key": key, "path": shown_as, "url": full, "title": title, "group": g,
@@ -570,10 +587,11 @@ def report(db: Session, client_id, period: str = "28") -> dict:
         out.append(item)
         acc = groups[g]
         acc["pages"] += 1
-        acc["visits"] += v[0] or 0
-        acc["search"] += v[1] or 0
-        if leads_ok:
-            acc["leads"] += v[2] or 0
+        # число группы неизвестно, если неизвестно у одной ее страницы: иначе плитка показала бы ноль за «нет данных»
+        for i, name in enumerate(("visits", "search", "leads")):
+            if name == "leads" and not leads_ok:
+                continue
+            acc[name] = None if acc[name] is None or v[i] is None else acc[name] + v[i]
     body["rows"] = out
     body["groups"] = [groups[g] for g in GROUPS]
     total = strip(cur["total"])
@@ -584,6 +602,10 @@ def report(db: Session, client_id, period: str = "28") -> dict:
     body["other"] = _values(strip(cur["other"])) if cur["other"][0] else None
     body["no_page"] = _values(strip(cur["no_page"])) if cur.get("no_page") and cur["no_page"][0] else None
     body["cut"] = _values(strip(cur["cut"])) if cur.get("cut") and cur["cut"][0] else None
+    if hidden_ours:
+        body["notes"].append("Статей Echo AI, чей адрес нельзя отделить от других страниц (в нем длинный номер "
+                             "или код, такие адреса мы храним без этой части): %d. Их визиты в группе «Страницы»."
+                             % hidden_ours)
     body.update(status=status, reason=reason)
     return body
 

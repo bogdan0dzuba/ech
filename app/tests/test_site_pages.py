@@ -166,6 +166,9 @@ def test_collect_writes_all_periods_and_report_groups(db, gw, world):
     assert (ours["group"], ours["visits"], ours["title"]) == ("echo", None, "Наша статья") and ours["published_on"]
     groups = {g["key"]: g for g in body["groups"]}
     assert groups["blog"]["pages"] == 1 and groups["echo"]["pages"] == 1 and groups["pages"]["pages"] == 2
+    # число статьи неизвестно, значит и итог группы неизвестен, а не ноль (Н1 приемки «сломай»)
+    assert groups["echo"]["visits"] is None and groups["echo"]["search"] is None
+    assert groups["pages"]["visits"] == 10 * 28
     assert body["total"]["visits"] == 17 * 28 and body["total"]["search"] == 11 * 28
     assert body["other"]["visits"] == 28 and body["no_page"]["visits"] == 28
     assert sum(r["visits"] or 0 for r in body["rows"]) + body["other"]["visits"] + body["no_page"]["visits"] == \
@@ -274,18 +277,35 @@ def test_article_published_after_previous_window_has_no_comparison(db, gw, world
 def test_report_over_the_row_limit_is_cut_not_failed(db, gw, world):
     """Отчет больше MAX_PAGES страниц: строки по убыванию визитов до предела, остаток до итога одним числом (cut),
     визиты без адреса входа тогда не отделить (no_page null), статья без строки не 0 (С1 приемки «сломай»)."""
-    many = [("organic", SITE + "/p%d" % n, 20 - n, {}) for n in range(8)] + [("direct", None, 4, {})]
+    many = [("organic", SITE + "/p%d" % n, 20 - n, {}) for n in range(8)] + [("direct", None, 30, {}),
+                                                                             ("direct", SITE + "/p0", 1, {})]
     cid = setup_client(db, world, picked=(), rows=days(28, lambda i: many), pages_page=1)
     publish(db, cid, "nasha", SITE + "/blog/nasha/", last_day() - timedelta(days=80))
     assert collect(gw, world, cid) == "ok"
     db.expire_all()
     assert db.get(SitePageWindow, (cid, "28")).status == "ok"
     body = report(db, cid)
+    # прочитаны 5 строк по убыванию визитов: визиты без адреса (30), /p0..p3; строка /p0 direct ушла за предел
     assert body["status"] == "ok" and [r["path"] for r in body["rows"] if r["group"] == "pages"] == [
-        "/p%d" % n for n in range(5)]
-    assert body["cut"]["visits"] == (15 + 14 + 13 + 4) * 28 and body["no_page"] is None
-    assert body["total"]["visits"] == sum(20 - n for n in range(8)) * 28 + 4 * 28 and body["total"]["search"] is None
+        "/p%d" % n for n in range(4)]
+    assert body["cut"]["visits"] == (16 + 15 + 14 + 13 + 1 + 30) * 28 and body["no_page"] is None
+    assert body["total"]["visits"] == (sum(20 - n for n in range(8)) + 31) * 28 and body["total"]["search"] is None
     assert row(body, "/blog/nasha")["visits"] is None
+
+
+def test_article_with_hidden_address_does_not_take_other_pages(db, gw, world):
+    """Адрес статьи с длинным номером скрывается («/blog/*»): такая статья не опознается как наша, иначе к ней
+    прибавились бы визиты чужих скрытых адресов раздела (Н2 приемки «сломай»)."""
+    rows = days(56, lambda i: [("organic", SITE + "/blog/otchet-20241205/", 2, {}),
+                               ("organic", SITE + "/blog/zakaz-9876543/", 7, {}), ("organic", SITE + "/", 1, {})])
+    cid = setup_client(db, world, picked=(), rows=rows)
+    publish(db, cid, "otchet", SITE + "/blog/otchet-20241205/", last_day() - timedelta(days=80), title="Отчет")
+    assert collect(gw, world, cid) == "ok"
+    body = report(db, cid)
+    hidden = row(body, "/blog/*")
+    assert (hidden["group"], hidden["title"], hidden["url"], hidden["visits"]) == ("pages", None, None, 9 * 28)
+    assert all(r["group"] != "echo" for r in body["rows"])
+    assert any("нельзя отделить" in n and ": 1." in n for n in body["notes"])
 
 
 def test_long_address_cut_by_api_goes_to_other_without_duplicate_check(db, gw, world):

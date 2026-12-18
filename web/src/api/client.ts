@@ -1351,7 +1351,8 @@ function trafficLine(v: unknown): TrafficLine | null {
 /** Визиты и заявки по источнику. Битая строка пропускается; неизвестный статус = no_data без строк. */
 const shareMap = (v: unknown): Record<string, number | null> => {
   const out: Record<string, number | null> = {};
-  for (const [k, x] of Object.entries(numMap(v))) out[k] = x !== null && x >= 0 && x <= 1 ? x : null;
+  // сервер отдает проценты с одним знаком (article_contribution._share): 0..100, остальное = нет данных
+  for (const [k, x] of Object.entries(numMap(v))) out[k] = x !== null && x >= 0 && x <= 100 ? x : null;
   return out;
 };
 const nonNegMap = (v: unknown): Record<string, number | null> => {

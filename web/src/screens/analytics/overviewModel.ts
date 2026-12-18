@@ -44,9 +44,16 @@ export interface GoogleShown {
   ga4: boolean;
 }
 
+/**
+ * Плитки для положения переключателя систем. Визиты и заявки Метрики считаются по всем источникам (в них и Google),
+ * поэтому они только при «Все системы»; при «Яндекс» и «Google» экран говорит это словами.
+ */
 export function siteTileDefs(system: System, google: GoogleShown): TileDef[] {
-  return SITE_TILES.filter((t) => (system === "all" || t.system === system) && (t.source === "google_search" ? google.gsc : t.source === "google_traffic" ? google.ga4 : true));
+  return SITE_TILES.filter((t) => (t.source === "goals" ? system === "all" : system === "all" || t.system === system) && (t.source === "google_search" ? google.gsc : t.source === "google_traffic" ? google.ga4 : true));
 }
+
+/** Строки источников визитов Метрики для положения переключателя систем (как source=yandex|google у сервера, решение 879). */
+export const ENGINE_ROW: Record<Exclude<System, "all">, string> = { yandex: "search_yandex", google: "search_google" };
 
 export interface TileModel {
   id: string;
@@ -110,65 +117,112 @@ export interface SourceNote {
   connect: boolean;
 }
 
-/** Ключи показателей вклада статей по источнику. */
-const ECHO_KEYS: Record<"google_search" | "metrika", { key: string; label: Record<Exclude<Scope, "site">, string>; system: Exclude<System, "all"> }[]> = {
+/**
+ * Показатели вклада статей по источнику. У Метрики визиты из поиска считаются по всем поисковым системам вместе
+ * (lastTrafficSource organic), поэтому они видны только при «Все системы»: при «Яндекс» в них были бы визиты из Google.
+ * У «Остальных страниц» в Google только переходы (решение 879): сумма показов по страницам больше показов сайта.
+ */
+interface EchoKey {
+  key: string;
+  label: Record<Exclude<Scope, "site">, string>;
+  /** Какие положения переключателя систем показывают число. */
+  systems: System[];
+  /** Основа доли (решение 864): «N% от <число> <основа>». */
+  basis: string;
+  scopes: Exclude<Scope, "site">[];
+}
+const ECHO_KEYS: Record<"google_search" | "metrika", EchoKey[]> = {
   google_search: [
-    { key: "impressions", label: { echo: "Показы статей в Google", rest: "Показы остальных страниц в Google" }, system: "google" },
-    { key: "clicks", label: { echo: "Переходы на статьи из Google", rest: "Переходы на остальные страницы из Google" }, system: "google" },
+    { key: "impressions", label: { echo: "Показы статей в Google", rest: "" }, systems: ["all", "google"], basis: "показов страниц сайта в Google", scopes: ["echo"] },
+    { key: "clicks", label: { echo: "Переходы на статьи из Google", rest: "Переходы на остальные страницы из Google" }, systems: ["all", "google"], basis: "переходов на страницы сайта из Google", scopes: ["echo", "rest"] },
   ],
   metrika: [
-    { key: "visits", label: { echo: "Визиты из поиска через статьи", rest: "Визиты из поиска через остальные страницы" }, system: "yandex" },
-    { key: "leads", label: { echo: "Заявки в этих визитах", rest: "Заявки в этих визитах" }, system: "yandex" },
+    { key: "visits", label: { echo: "Визиты из поиска через статьи", rest: "Визиты из поиска через остальные страницы" }, systems: ["all"], basis: "визитов из поиска", scopes: ["echo", "rest"] },
+    { key: "leads", label: { echo: "Заявки в этих визитах", rest: "Заявки в этих визитах" }, systems: ["all"], basis: "заявок из поиска", scopes: ["echo", "rest"] },
   ],
 };
 
-const pct = (v: number) => `${(v * 100).toLocaleString("ru-RU", { maximumFractionDigits: v < 0.1 ? 1 : 0 })}%`;
+/** Доля в процентах с той же точностью, что у сервера (round(part*100/whole, 1), решение 864). */
+export const pct = (v: number) => `${v.toLocaleString("ru-RU", { maximumFractionDigits: 1 })}%`;
 
 const CONTRIB_REASON: Record<string, string> = {
   no_articles: "Статей Echo AI на сайте за этот период еще нет.",
   not_collected_yet: "Числа по статьям еще не собраны: первый сбор идет раз в сутки.",
-  google_not_connected: "Google не подключен.",
   start_unknown: "Дата начала работы не задана: период «С начала» не считается.",
   too_early: "С начала работы прошло слишком мало дней.",
-  start_before_history: "Search Console хранит около 16 месяцев: «С начала» длиннее не читается.",
   error: "Последний сбор не удался, повторим автоматически.",
   site_missing: "Адрес сайта не указан.",
 };
-export const contribReason = (r: string | null | undefined): string => (r && CONTRIB_REASON[r]) || reasonByCode(r ?? null) || "Данных пока нет.";
+/** Причины закрытого блока у сервера (article_contribution._google_gate и _metrika_gate): у каждого источника свои. */
+const SOURCE_REASON: Record<"google_search" | "metrika", Record<string, string>> = {
+  google_search: {
+    not_connected: "Google не подключен.",
+    action_required: "Нужно заново войти в Google.",
+    no_permission: "Нет права читать Search Console: выдайте его при входе в Google.",
+    no_site: "Сайт в Search Console не выбран.",
+    start_before_history: "Search Console хранит около 16 месяцев: «С начала» длиннее не читается.",
+    support_hidden: "Числа Google в режиме поддержки не показываются.",
+  },
+  metrika: {
+    not_connected: "Яндекс не подключен.",
+    action_required: "Нужно заново войти в Яндекс.",
+    counter_not_selected: "Счетчик Метрики не выбран.",
+  },
+};
+/** Эти причины снимаются на странице «Подключения»: рядом с текстом ссылка туда. */
+const CONNECT_REASONS = new Set(["not_connected", "action_required", "no_permission", "no_site", "counter_not_selected", "site_missing"]);
+export const contribReason = (r: string | null | undefined, src?: "google_search" | "metrika"): string =>
+  (r && src && SOURCE_REASON[src][r]) || (r && CONTRIB_REASON[r]) || reasonByCode(r ?? null) || "Данных пока нет.";
+export const contribConnect = (r: string | null | undefined): boolean => Boolean(r && CONNECT_REASONS.has(r));
 
 /**
  * Плитки охвата «Материалы Echo AI» и «Остальные страницы» по вкладу статей (решение 864): итог периода без ряда по
  * дням и без сравнения. «Остальные» это итог сайта минус статьи на той же основе (у Google страницы, у Метрики визиты
  * из поиска по странице входа); нет одного из чисел: нет данных.
  */
-export function scopeTiles(c: ArticlesContribution, scope: Exclude<Scope, "site">, system: System): { tiles: TileModel[]; notes: SourceNote[] } {
+export function scopeTiles(c: ArticlesContribution, scope: Exclude<Scope, "site">, system: System, google: GoogleShown = { gsc: true, ga4: true }): { tiles: TileModel[]; notes: SourceNote[] } {
   const tiles: TileModel[] = [];
   const notes: SourceNote[] = [];
   for (const src of ["metrika", "google_search"] as const) {
-    const defs = ECHO_KEYS[src].filter((d) => system === "all" || d.system === system);
+    // Google скрыт у клиента (решение 110 и права аккаунта): ни плиток, ни пояснений
+    if (src === "google_search" && !google.gsc) continue;
+    const all = ECHO_KEYS[src].filter((d) => d.scopes.includes(scope));
+    const defs = all.filter((d) => d.systems.includes(system));
+    const origin = src === "google_search" ? "Google Search Console" : "Яндекс Метрика";
+    if (src === "metrika" && system !== "all") {
+      notes.push({ source: origin, text: "визиты и заявки через страницы считаются по всем поисковым системам вместе, по системам не делятся. Они видны при «Все системы».", connect: false });
+      continue;
+    }
     if (!defs.length) continue;
     const b: ContributionBlock | null = c[src];
-    const origin = src === "google_search" ? "Google Search Console" : "Яндекс Метрика";
     if (!b || b.status !== "ok") {
-      notes.push({ source: origin, text: contribReason(b?.reason ?? c.reason), connect: b?.reason === "google_not_connected" });
+      const r = b ? b.reason : c.reason;
+      notes.push({ source: origin, text: contribReason(r, b ? src : undefined), connect: contribConnect(r) });
+      // закрытый источник одной плиткой, как на «Весь сайт», а не плиткой «нет данных» на каждый показатель
+      tiles.push({ id: src, label: origin, value: NO_DATA, delta: null, foot: "числа по страницам сайта", warn: "причина ниже", chartable: false, source: src, metric: "", blocked: true });
+      continue;
     }
     for (const d of defs) {
       const ok = b?.status === "ok";
       const site = ok ? (b!.site[d.key] ?? null) : null;
       const mine = ok ? (b!.values[d.key] ?? null) : null;
-      const v = scope === "echo" ? mine : site !== null && mine !== null ? Math.max(0, site - mine) : null;
+      // статей больше итога сайта (снимки разных дат, сбой): это не ноль, а нет данных
+      const v = scope === "echo" ? mine : site !== null && mine !== null && site >= mine ? site - mine : null;
       const share = ok ? (b!.share[d.key] ?? null) : null;
-      // доля подписывается своей основой (docs/CABINET.md, вклад статей): у Google страницы сайта, у Метрики визиты из поиска
-      const basis = src === "google_search" ? "от страниц сайта в Google" : "от визитов из поиска";
-      const shareText = share === null ? null : `${pct(scope === "echo" ? share : 1 - share)} ${basis}`;
+      // доля с сервера в процентах с одним знаком: у «остальных» 100 минус доля статей
+      const part = share === null || v === null ? null : scope === "echo" ? share : Math.round((100 - share) * 10) / 10;
+      const shareText = part === null || site === null ? null : `${pct(part)} от ${fmtValue(site)} ${d.basis}`;
       tiles.push({
         id: `${src}:${d.key}`, label: d.label[scope], value: fmtValue(v), delta: null, foot: shareText ? `${origin}, ${shareText}` : origin,
         warn: !ok ? "причина ниже" : d.key === "leads" && b?.leads_reason ? (b.leads_reason === "not_chosen" ? "цели-заявки не выбраны" : "нет данных") : b?.stale ? "данные устарели" : null,
         chartable: false, source: src, metric: d.key,
       });
     }
+    if (src === "google_search" && scope === "rest") {
+      notes.push({ source: "Показы остальных страниц в Google", text: "не считаем: сумма показов по страницам считается иначе, чем показы всего сайта, и разница была бы неверной.", connect: false });
+    }
   }
-  if (system !== "google") notes.push({ source: "Яндекс Вебмастер", text: "Показы и переходы Яндекса по отдельным страницам пока не собираем: для них выберите «Весь сайт».", connect: false });
+  if (system !== "google") notes.push({ source: "Яндекс Вебмастер", text: "показы и переходы Яндекса по отдельным страницам пока не собираем: для них выберите «Весь сайт».", connect: false });
   return { tiles, notes };
 }
 
@@ -179,11 +233,12 @@ export function moscowDay(isoTime: string): string | null {
   return new Date(t + 3 * 3600_000).toISOString().slice(0, 10);
 }
 
-/** Метки публикаций Echo AI на графике: только вышедшие и не снятые, в днях периода. */
+/** Метки публикаций Echo AI на графике: только статьи на сайте (канал site; соцсети и площадки на числа сайта не
+ * влияют), вышедшие и не снятые, в днях периода. */
 export function publicationMarkers(items: PublishedItem[], days: string[]): DayMarker[] {
   const set = new Set(days);
   return items
-    .filter((i) => !i.withdrawn && i.published_at)
+    .filter((i) => i.channel === "site" && !i.withdrawn && i.published_at)
     .map((i) => ({ day: moscowDay(i.published_at!) ?? "", label: i.title, href: `/articles/${encodeURIComponent(i.article_id)}` }))
     .filter((m) => set.has(m.day))
     .sort((a, b) => (a.day < b.day ? -1 : a.day > b.day ? 1 : 0));
@@ -192,6 +247,6 @@ export function publicationMarkers(items: PublishedItem[], days: string[]): DayM
 /** Подпись сравнения одной строкой: к чему плашки. */
 export function compareLine(period: MetricPeriod): string {
   return period === "start"
-    ? "Плашки: средний месяц с начала работы к срезу до начала, без контрольного сравнения."
+    ? "Плашки: средний месяц с начала работы к срезу до начала, без контрольного сравнения; пунктира прошлого периода здесь нет."
     : "Плашки: к прошлому периоду той же длины.";
 }

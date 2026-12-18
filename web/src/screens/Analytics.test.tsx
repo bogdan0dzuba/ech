@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { describe, expect, it, vi } from "vitest";
 import { ApiProvider } from "../api/context";
@@ -89,7 +89,7 @@ describe("Аналитика", () => {
     show();
     await waitFor(() => expect(val("search", "clicks")).toBeTruthy());
     fireEvent.click(screen.getByRole("button", { name: "С начала работы" }));
-    await waitFor(() => expect(within(chart()).getByText(/С начала работы: пунктира нет/)).toBeTruthy());
+    await waitFor(() => expect(within(chart()).getByText(/пунктира прошлого периода здесь нет/)).toBeTruthy());
     expect(tile("search", "clicks")!.textContent).toMatch(/в среднем за месяц/);
     expect(chart().querySelector('[data-role="previous"]')).toBeNull();
     expect(within(chart()).getByText(/срезу до начала, без контрольного сравнения/)).toBeTruthy();
@@ -128,44 +128,93 @@ describe("Аналитика", () => {
     expect(api.getMetricHistory).not.toHaveBeenCalled();
   });
 
-  it("Google выбран: плитки и график только Google, блоки Метрики говорят, что Google их не показывает", async () => {
+  it("Google выбран: плитки и график только Google, источники визитов только строкой поиска Google", async () => {
     const google = { status: "connected", scopes: ["https://www.googleapis.com/auth/webmasters.readonly"] } as unknown as Connection;
-    const api = show({ state: st({ google }) });
+    show({ state: st({ google }) });
     await waitFor(() => expect(val("google_search", "clicks")).toBeTruthy());
-    await waitFor(() => expect(api.getTrafficSources).toHaveBeenCalledTimes(1));
     fireEvent.click(screen.getByRole("button", { name: "Google" }));
     await waitFor(() => expect(within(chart()).getByRole("heading").textContent).toBe("Переходы из Google по дням"));
     expect(tile("search")).toBeNull();
     expect(tile("goals")).toBeNull();
-    expect(notes()).toMatch(/Визиты и заявки/);
+    expect(notes()).toMatch(/по всем источникам вместе/);
     const src = screen.getByRole("region", { name: "Откуда пришли" });
-    expect(within(src).getByText(/у Google такого разреза здесь нет/)).toBeTruthy();
-    expect(src.querySelector("[data-row]")).toBeNull();
+    await waitFor(() => expect(src.querySelector('[data-row="search_google"]')).toBeTruthy());
+    expect([...src.querySelectorAll("[data-row]")].map((r) => r.getAttribute("data-row"))).toEqual(["search_google"]);
+    expect(within(src).getByText(/визиты людей из поиска Google/)).toBeTruthy();
     const top = screen.getByRole("region", { name: "Лучшие статьи Echo AI" });
     await waitFor(() => expect(within(top).getAllByRole("columnheader").map((h) => h.textContent?.replace(/[↑↓↕]/g, ""))).toEqual(["Статья", "Вышла", "Показы в Google", "Переходы из Google"]));
-    expect(api.getTrafficSources).toHaveBeenCalledTimes(1);
   });
 
-  it("материалы Echo AI: итоги периода по статьям, график по дням явно не поддерживается", async () => {
+  it("Яндекс выбран: строки Google нигде нет, визиты и заявки Метрики только при «Все системы»", async () => {
+    const google = { status: "connected", scopes: ["https://www.googleapis.com/auth/webmasters.readonly"] } as unknown as Connection;
+    show({ state: st({ google }) });
+    await waitFor(() => expect(val("goals", "visits_no_robots")).toBeTruthy());
+    fireEvent.click(screen.getByRole("button", { name: "Яндекс" }));
+    await waitFor(() => expect(tile("goals")).toBeNull());
+    expect(tile("google_search")).toBeNull();
+    const src = screen.getByRole("region", { name: "Откуда пришли" });
+    await waitFor(() => expect(src.querySelector("[data-row]")).toBeTruthy());
+    expect([...src.querySelectorAll("[data-row]")].map((r) => r.getAttribute("data-row"))).toEqual(["search_yandex"]);
+    const top = screen.getByRole("region", { name: "Лучшие статьи Echo AI" });
+    await waitFor(() => expect(within(top).getAllByRole("columnheader").map((h) => h.textContent?.replace(/[↑↓↕]/g, ""))).toEqual(["Статья", "Вышла", "Визиты из поиска", "Заявки"]));
+  });
+
+  it("материалы Echo AI: итоги периода по статьям с основой доли, график по дням явно не поддерживается", async () => {
     const api = show();
     await waitFor(() => expect(val("search", "clicks")).toBeTruthy());
     fireEvent.click(screen.getByRole("button", { name: "Материалы Echo AI" }));
     await waitFor(() => expect(val("metrika", "visits")).toBeTruthy());
-    expect(tile("metrika", "visits")!.textContent).toMatch(/от визитов из поиска/);
-    expect(within(chart()).getByText(/график по дням пока не строим/)).toBeTruthy();
-    expect(notes()).toMatch(/Показы и переходы Яндекса по отдельным страницам пока не собираем/);
-    fireEvent.click(screen.getByRole("button", { name: "Остальные страницы" }));
     const c = (await api.getArticlesContribution.mock.results[0].value) as { metrika: { site: Record<string, number>; values: Record<string, number> } };
+    expect(tile("metrika", "visits")!.textContent).toContain(`от ${c.metrika.site.visits.toLocaleString("ru-RU")} визитов из поиска`);
+    expect(within(chart()).getByText(/график по дням пока не строим/)).toBeTruthy();
+    expect(notes()).toMatch(/показы и переходы Яндекса по отдельным страницам пока не собираем/);
+    fireEvent.click(screen.getByRole("button", { name: "Остальные страницы" }));
     await waitFor(() => expect(val("metrika", "visits")).toBe((c.metrika.site.visits - c.metrika.values.visits).toLocaleString("ru-RU")));
+  });
+
+  it("остальные страницы: у Google только переходы (решение 879); статей больше итога сайта = нет данных, не ноль", async () => {
+    const google = { status: "connected", scopes: ["https://www.googleapis.com/auth/webmasters.readonly"] } as unknown as Connection;
+    const state = st({ google });
+    const odd = (p: MetricPeriod) => {
+      const c = demoContribution(state, p);
+      return { ...c, metrika: { ...c.metrika!, values: { ...c.metrika!.values, visits: (c.metrika!.site.visits ?? 0) + 5 } } };
+    };
+    show({ state, api: { getArticlesContribution: vi.fn(async (p) => odd(p)) } });
+    await waitFor(() => expect(val("search", "clicks")).toBeTruthy());
+    fireEvent.click(screen.getByRole("button", { name: "Остальные страницы" }));
+    await waitFor(() => expect(val("google_search", "clicks")).toBeTruthy());
+    expect(tile("google_search", "impressions")).toBeNull();
+    expect(notes()).toMatch(/Показы остальных страниц в Google: не считаем/);
+    expect(val("metrika", "visits")).toBe("нет данных");
+  });
+
+  it("материалы Echo AI при «Яндекс»: визиты через статьи не делятся по системам, сказано словами", async () => {
+    show();
+    await waitFor(() => expect(val("search", "clicks")).toBeTruthy());
+    fireEvent.click(screen.getByRole("button", { name: "Материалы Echo AI" }));
+    fireEvent.click(screen.getByRole("button", { name: "Яндекс" }));
+    await waitFor(() => expect(notes()).toMatch(/по всем поисковым системам вместе/));
+    expect(tile("metrika", "visits")).toBeNull();
   });
 
   it("метка публикации в периоде ведет на статью", async () => {
     const state = st();
     const days = demoPeriods(state, "search", "28").days!;
     const day = days[10].day;
-    show({ state, api: { listPublished: vi.fn(async () => ({ site_host: null, items: [{ article_id: "a1", title: "Статья о сметах", channel: "wordpress", manual: false, published_at: `${day}T09:00:00Z`, url: null, host: null, withdrawn: false }] })) } });
+    const item = (id: string, title: string, at: string, over: Record<string, unknown> = {}) => ({ article_id: id, title, channel: "site", manual: false, published_at: at, url: null, host: null, withdrawn: false, ...over });
+    const before = days[0].day;
+    show({ state, api: { listPublished: vi.fn(async () => ({ site_host: null, items: [
+      item("a1", "Статья о сметах", `${day}T09:00:00Z`),
+      item("a2", "Снятая статья", `${day}T09:00:00Z`, { withdrawn: true }),
+      item("a3", "Пост в канале", `${day}T09:00:00Z`, { channel: "telegram" }),
+      item("a4", "Давняя статья", "2020-01-01T09:00:00Z"),
+      // 22:30 UTC накануне первого дня = первый день по Москве
+      item("a5", "Ночная статья", `${new Date(Date.parse(`${before}T00:00:00Z`) - 90 * 60_000).toISOString().slice(0, 19)}Z`),
+    ] })) } });
     const link = await screen.findByRole("link", { name: "Статья о сметах" });
     expect(link.getAttribute("href")).toBe("/articles/a1");
+    expect(screen.getByRole("link", { name: "Ночная статья" })).toBeTruthy();
+    for (const t of ["Снятая статья", "Пост в канале", "Давняя статья"]) expect(screen.queryByRole("link", { name: t })).toBeNull();
   });
 
   it("неполный период: итога нет (причина словами), а дни с числами на графике; пропуск не ноль", async () => {
@@ -220,6 +269,100 @@ describe("Аналитика", () => {
     expect(tile("search", "clicks")!.textContent).not.toMatch(/300/);
   });
 
+  it("доли с сервера в процентах (round(part*100/whole, 1)): «25,7%» и «0,7%», у остальных 100 минус доля", async () => {
+    const google = { status: "connected", scopes: ["https://www.googleapis.com/auth/webmasters.readonly"] } as unknown as Connection;
+    const state = st({ google });
+    const server = (p: MetricPeriod) => {
+      const c = demoContribution(state, p);
+      return {
+        ...c,
+        metrika: { ...c.metrika!, values: { visits: 257, leads: 7 }, site: { visits: 1000, leads: 1000 }, share: { visits: 25.7, leads: 0.7 } },
+      };
+    };
+    show({ state, api: { getArticlesContribution: vi.fn(async (p) => server(p)) } });
+    await waitFor(() => expect(val("search", "clicks")).toBeTruthy());
+    fireEvent.click(screen.getByRole("button", { name: "Материалы Echo AI" }));
+    await waitFor(() => expect(val("metrika", "visits")).toBe("257"));
+    expect(tile("metrika", "visits")!.textContent).toContain("25,7% от 1\u00a0000 визитов из поиска");
+    expect(tile("metrika", "leads")!.textContent).toContain("0,7% от 1\u00a0000 заявок из поиска");
+    fireEvent.click(screen.getByRole("button", { name: "Остальные страницы" }));
+    await waitFor(() => expect(val("metrika", "visits")).toBe("743"));
+    expect(tile("metrika", "visits")!.textContent).toContain("74,3% от 1\u00a0000");
+    expect(tile("metrika", "leads")!.textContent).toContain("99,3% от 1\u00a0000");
+  });
+
+  it("причины сервера по источнику: Google и Яндекс своими словами, ссылка на «Подключения»", async () => {
+    const google = { status: "connected", scopes: ["https://www.googleapis.com/auth/webmasters.readonly"] } as unknown as Connection;
+    const state = st({ google });
+    const closed = (src: string, reason: string) => ({ source: src, status: "no_data" as const, reason, from: null, to: null, fetched_at: null, stale: null, articles: null, values: {}, site: {}, share: {} });
+    const body = (p: MetricPeriod, g: string, m: string) => ({ ...demoContribution(state, p), google_search: closed("Google Search Console", g), metrika: closed("Яндекс Метрика", m), top: [] });
+    const cases: [string, string, RegExp, RegExp][] = [
+      ["not_connected", "not_connected", /Google Search Console: Google не подключен/, /Яндекс Метрика: Яндекс не подключен/],
+      ["no_permission", "counter_not_selected", /Нет права читать Search Console/, /Счетчик Метрики не выбран/],
+      ["no_site", "action_required", /Сайт в Search Console не выбран/, /Нужно заново войти в Яндекс/],
+      ["action_required", "site_missing", /Нужно заново войти в Google/, /Адрес сайта не указан/],
+    ];
+    for (const [g, m, gre, mre] of cases) {
+      cleanup();
+      show({ state, api: { getArticlesContribution: vi.fn(async (p) => body(p, g, m)) } });
+      fireEvent.click(screen.getByRole("button", { name: "Материалы Echo AI" }));
+      await waitFor(() => expect(notes()).toMatch(gre));
+      expect(notes()).toMatch(mre);
+      expect(notes()).not.toMatch(/Данных пока нет/);
+      expect(screen.getAllByRole("link", { name: "Открыть «Подключения»" }).length).toBeGreaterThan(0);
+    }
+  });
+
+  it("лучшие статьи: столбцы по выбранной системе; при «Остальных страницах» сказано, что таблица про статьи", async () => {
+    const google = { status: "connected", scopes: ["https://www.googleapis.com/auth/webmasters.readonly"] } as unknown as Connection;
+    show({ state: st({ google }) });
+    const top = () => screen.getByRole("region", { name: "Лучшие статьи Echo AI" });
+    const heads = () => [...top().querySelectorAll("thead th")].map((th) => th.textContent?.replace(/[↑↓↕]/g, "").trim());
+    await waitFor(() => expect(top().querySelector("table")).toBeTruthy());
+    expect(heads()).toEqual(["Статья", "Вышла", "Показы в Google", "Переходы из Google", "Визиты из поиска", "Заявки"]);
+    fireEvent.click(screen.getByRole("button", { name: "Google" }));
+    await waitFor(() => expect(heads()).toEqual(["Статья", "Вышла", "Показы в Google", "Переходы из Google"]));
+    fireEvent.click(screen.getByRole("button", { name: "Яндекс" }));
+    await waitFor(() => expect(heads()).toEqual(["Статья", "Вышла", "Визиты из поиска", "Заявки"]));
+    expect(top().querySelector("td")!.getAttribute("data-label")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Остальные страницы" }));
+    await waitFor(() => expect(top().querySelector('[data-role="scope-note"]')!.textContent).toMatch(/только статьи Echo AI/));
+  });
+
+  it("вклад статей перезапрашивается при смене периода", async () => {
+    const api = show();
+    fireEvent.click(screen.getByRole("button", { name: "Материалы Echo AI" }));
+    await waitFor(() => expect(api.getArticlesContribution).toHaveBeenCalledWith("28"));
+    fireEvent.click(screen.getByRole("button", { name: "90 дней" }));
+    await waitFor(() => expect(api.getArticlesContribution).toHaveBeenLastCalledWith("90"));
+  });
+
+  it("«Откуда пришли» на Обзоре: 90 дней запрашивают 90; при материалах Echo AI не поддерживается словами; «С начала» с пометкой", async () => {
+    const api = show();
+    const mini = () => screen.getByRole("region", { name: "Откуда пришли" });
+    await waitFor(() => expect(api.getTrafficSources).toHaveBeenCalledWith(28));
+    fireEvent.click(screen.getByRole("button", { name: "90 дней" }));
+    await waitFor(() => expect(api.getTrafficSources).toHaveBeenLastCalledWith(90));
+    fireEvent.click(screen.getByRole("button", { name: "С начала работы" }));
+    await waitFor(() => expect(within(mini()).getByRole("note").textContent).toMatch(/показаны 28 дней/));
+    expect(api.getTrafficSources).toHaveBeenLastCalledWith(28);
+    fireEvent.click(screen.getByRole("button", { name: "Материалы Echo AI" }));
+    await waitFor(() => expect(mini().querySelector('[data-role="unsupported"]')!.textContent).toMatch(/только для всего сайта/));
+  });
+
+  it("неполный период: плитка без дней остается на месте с «нет данных», источник не схлопывается", async () => {
+    const state = st();
+    const part = (p: MetricPeriod): MetricPeriods => {
+      const base = demoPeriods(state, "goals", p);
+      const days = (base.days ?? []).map((d) => (d.values ? { ...d, values: { ...d.values, leads: null } } : d));
+      return { ...base, status: "no_data", reason: "history_short", data_from: days[10].day, current: null, previous: null, changes: null, days };
+    };
+    show({ state, api: { getMetricPeriods: vi.fn(async (s, p) => (s === "goals" ? part(p) : demoPeriods(state, s, p))) } });
+    await waitFor(() => expect(tile("goals", "visits_no_robots")).toBeTruthy());
+    expect(val("goals", "leads")).toBe("нет данных");
+    expect(document.querySelector('[data-source="goals"][data-blocked]')).toBeNull();
+  });
+
   it("источники: период 90 дней запрашивает 90 дней", async () => {
     const api = show({ path: "/analytics?tab=sources" });
     await screen.findByText("Все источники");
@@ -228,14 +371,14 @@ describe("Аналитика", () => {
     expect(api.getTrafficSources).toHaveBeenCalledWith(28);
   });
 
-  it("источники при выборе Google: таблицы Яндекса нет, сказано прямо", async () => {
+  it("источники при выборе Google: только строка поиска Google, без итога и строк Яндекса", async () => {
     const google = { status: "connected", scopes: ["https://www.googleapis.com/auth/webmasters.readonly"] } as unknown as Connection;
-    const api = show({ state: st({ google }), path: "/analytics?tab=sources" });
+    show({ state: st({ google }), path: "/analytics?tab=sources" });
     await screen.findByText("Все источники");
     fireEvent.click(screen.getByRole("button", { name: "Google" }));
-    expect(await screen.findByText("Для Google этого разреза нет")).toBeTruthy();
-    expect(screen.queryByRole("table")).toBeNull();
-    expect(api.getTrafficSources).toHaveBeenCalledTimes(1);
+    await waitFor(() => expect(screen.queryByText("Все источники")).toBeNull());
+    expect([...document.querySelectorAll("tr[data-row]")].map((r) => r.getAttribute("data-row"))).toEqual(["search_google"]);
+    expect(screen.getByText(/Только визиты из поиска Google по Метрике/)).toBeTruthy();
   });
 
   it("вкладка из ?tab= открывается", async () => {

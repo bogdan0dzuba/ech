@@ -318,7 +318,7 @@ export function demoContribution(st: MockAnalyticsState, period: MetricPeriod): 
     const sh: Record<string, number | null> = {};
     for (const [k, v] of Object.entries(site)) {
       values[k] = v === null ? null : Math.round(v * share);
-      sh[k] = v === null || v === 0 ? null : (values[k] as number) / v;
+      sh[k] = v === null || v === 0 ? null : Math.round(((values[k] as number) * 1000) / v) / 10;
     }
     return {
       source: source === "google_search" ? "Google Search Console" : "Яндекс Метрика", status: "ok", reason: null, from, to,
@@ -335,7 +335,7 @@ export function demoContribution(st: MockAnalyticsState, period: MetricPeriod): 
     const gs = windowSum("google_search", START_BACK, n);
     google = block("google_search", { impressions: gs.impressions ?? null, clicks: gs.clicks ?? null }, 0.11);
   } else {
-    google = { source: "Google Search Console", status: "no_data", reason: "google_not_connected", from: null, to: null, fetched_at: null, stale: null, articles: null, values: {}, site: {}, share: {} };
+    google = { source: "Google Search Console", status: "no_data", reason: "not_connected", from: null, to: null, fetched_at: null, stale: null, articles: null, values: {}, site: {}, share: {} };
   }
   const titles = ["Сколько стоит ремонт кухни под ключ", "Как выбрать подрядчика: чек-лист", "Сроки ремонта ванной по этапам", "Смета на ремонт: образец", "Ошибки при приемке ремонта"];
   const top = titles.map((title, i) => ({

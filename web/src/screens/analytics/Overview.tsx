@@ -13,7 +13,7 @@ import { SortTable, type SortColumn } from "../../ui/SortTable";
 import { fmtValue, NO_DATA, periodNotes, periodRange, PERIOD_LABEL, trafficBlocked, type System } from "../analytics";
 import { needsConnectLink } from "../siteHealth";
 import {
-  compareLine, contribReason, publicationMarkers, scopeTiles, SCOPE_LABEL, seriesOf, siteTile, siteTileDefs,
+  compareLine, contribReason, ENGINE_ROW, publicationMarkers, scopeTiles, SCOPE_LABEL, seriesOf, siteTile, siteTileDefs,
   type GoogleShown, type Scope, type SiteSource, type SourceNote, type TileDef, type TileModel,
 } from "./overviewModel";
 
@@ -42,11 +42,11 @@ export function Overview({ period, system, scope, google, support, openTab }: { 
       {scope === "site" ? (
         <SiteOverview period={period} system={system} google={google} states={states} published={published.status === "ready" ? published.data : null} />
       ) : (
-        <ScopeOverview scope={scope} system={system} support={support} contrib={contrib} />
+        <ScopeOverview scope={scope} system={system} google={google} support={support} contrib={contrib} />
       )}
       <div className="an-bottom">
         <SourcesMini period={period} system={system} scope={scope} support={support} openTab={openTab} />
-        <TopArticles system={system} support={support} contrib={contrib} />
+        <TopArticles system={system} scope={scope} google={google} support={support} contrib={contrib} />
       </div>
     </div>
   );
@@ -101,7 +101,7 @@ function SiteOverview({ period, system, google, states, published }: { period: M
     if (n.blocked) notes.push({ source: SOURCE_TITLE[s], text: n.blocked, connect: needsConnectLink({ status: st.data.status, reason: st.data.reason }) });
     else if (n.compare) notes.push({ source: SOURCE_TITLE[s], text: n.compare, connect: false });
   }
-  if (system === "google") notes.push({ source: "Визиты и заявки", text: "их считает Яндекс Метрика, у Google таких чисел здесь нет. Они видны при «Все системы» и «Яндекс».", connect: false });
+  if (system !== "all") notes.push({ source: "Визиты и заявки", text: `Метрика считает их по всем источникам вместе, по системам они не делятся, поэтому видны при «Все системы». Визиты из поиска ${system === "google" ? "Google" : "Яндекса"} в блоке «Откуда пришли».`, connect: false });
   const p = sel ? states[sel.def.source] : null;
   const data = p && p.status === "ready" ? p.data : null;
   const ser = data && sel ? seriesOf(data, sel.def.key) : null;
@@ -112,8 +112,9 @@ function SiteOverview({ period, system, google, states, published }: { period: M
     <>
       <KpiRow label="Показатели за период">
         {models.map(({ def, m, state }, i) =>
-          // закрытый источник одной плиткой, а не тремя «нет данных» подряд
-          m?.blocked ? (
+          // закрытый источник одной плиткой, а не тремя «нет данных» подряд; только если закрыты все его плитки, иначе
+          // плитка без дней остается на месте с «нет данных» (неполный период: часть показателей с числами)
+          m?.blocked && models.every((x) => x.def.source !== def.source || x.m?.blocked) ? (
             models.findIndex((x) => x.def.source === def.source) === i ? (
               <KpiTile key={def.source} label={SOURCE_TITLE[def.source]} value={NO_DATA} foot={def.origin} warn="причина ниже" data={{ source: def.source, blocked: "true" }} />
             ) : null
@@ -168,7 +169,6 @@ function SiteOverview({ period, system, google, states, published }: { period: M
             />
             <p className="small muted an-foot" data-role="chart-note">
               {sel.def.origin}. {data?.current ? `${periodRange(data.current, fmtDate)}. ` : ""}
-              {period === "start" ? "С начала работы: пунктира нет, сравнение со срезом до начала в плашках. " : ""}
               {compareLine(period)}
             </p>
           </>
@@ -180,21 +180,23 @@ function SiteOverview({ period, system, google, states, published }: { period: M
   );
 }
 
-function ScopeOverview({ scope, system, support, contrib }: { scope: Exclude<Scope, "site">; system: System; support: boolean; contrib: Load<ArticlesContribution | null> }) {
+function ScopeOverview({ scope, system, google, support, contrib }: { scope: Exclude<Scope, "site">; system: System; google: GoogleShown; support: boolean; contrib: Load<ArticlesContribution | null> }) {
   if (support) return <EmptyState title="В режиме поддержки не показываются">Разделение по материалам Echo AI видит только клиент. Выберите «Весь сайт».</EmptyState>;
   if (contrib.status === "loading") return <LoadingBlock rows={3} label="Загружаем числа по материалам" />;
   if (contrib.status === "error") return <ErrorState title="Не удалось загрузить числа по материалам" hint={errorText(contrib.error)} onRetry={contrib.retry} />;
   const c = contrib.data;
   if (!c) return null;
-  const { tiles, notes } = scopeTiles(c, scope, system);
+  const { tiles, notes } = scopeTiles(c, scope, system, google);
   if (c.status !== "ok" && c.reason && !c.google_search && !c.metrika) notes.unshift({ source: SCOPE_LABEL[scope], text: contribReason(c.reason), connect: false });
   return (
     <>
-      <KpiRow label={`${SCOPE_LABEL[scope]}: итоги периода`}>
-        {tiles.map((t) => (
-          <KpiTile key={t.id} label={t.label} value={t.value} foot={t.foot} warn={t.warn} data={{ source: t.source, metric: t.metric, scope }} />
-        ))}
-      </KpiRow>
+      {tiles.length > 0 && (
+        <KpiRow label={`${SCOPE_LABEL[scope]}: итоги периода`}>
+          {tiles.map((t) => (
+            <KpiTile key={t.id} label={t.label} value={t.value} foot={t.foot} warn={t.warn} data={t.blocked ? { source: t.source, blocked: "true", scope } : { source: t.source, metric: t.metric, scope }} />
+          ))}
+        </KpiRow>
+      )}
       <Notes notes={notes} />
       <Section title="График по дням" label="График">
         <p className="small" data-role="chart-unsupported">
@@ -210,9 +212,7 @@ function SourcesMini({ period, system, scope, support, openTab }: { period: Metr
   const api = useApi();
   const unsupported =
     support ? "В режиме поддержки не показываются." :
-    system === "google" ? "Источники визитов считает Яндекс Метрика, у Google такого разреза здесь нет. Выберите «Все системы» или «Яндекс»." :
-    period === "start" ? "Для «С начала работы» источники не считаем. Выберите 28 или 90 дней." :
-    scope !== "site" ? "Источники визитов есть только для всего сайта. Выберите «Весь сайт»." : null;
+    scope !== "site" ? "Источники визитов есть только для всего сайта: по группам страниц они не делятся. Выберите «Весь сайт»." : null;
   const days: 28 | 90 = period === "90" ? 90 : 28;
   const q = useAsync<TrafficSources | null>(() => (unsupported ? Promise.resolve(null) : api.getTrafficSources(days)), [api, days, Boolean(unsupported)]);
   const more = (
@@ -229,19 +229,28 @@ function SourcesMini({ period, system, scope, support, openTab }: { period: Metr
       ) : q.status === "error" ? (
         <ErrorState title="Не удалось загрузить источники" hint={errorText(q.error)} onRetry={q.retry} />
       ) : q.data ? (
-        <SourceBars t={q.data} />
+        <>
+          {/* то же правило, что у вкладки «Источники и заявки»: для «С начала» показаны 28 дней с пометкой */}
+          {period === "start" && <p className="small" role="note">Для «С начала работы» источники не считаем: показаны 28 дней.</p>}
+          <SourceBars t={q.data} system={system} />
+        </>
       ) : null}
     </Section>
   );
 }
 
-function SourceBars({ t }: { t: TrafficSources }) {
+function SourceBars({ t, system }: { t: TrafficSources; system: System }) {
   const blocked = trafficBlocked(t);
   if (blocked) return <p className="small">{blocked}</p>;
+  // при «Яндекс» и «Google» только строка поиска этой системы (визиты по последнему переходу Метрики, решение 879)
+  const engine = system === "all" ? null : ENGINE_ROW[system];
   const total = t.total?.visits ?? null;
-  const rows = [...t.rows].filter((r) => r.visits !== null && r.visits > 0).sort((a, b) => (b.visits ?? 0) - (a.visits ?? 0)).slice(0, 6);
+  const rows = [...t.rows]
+    .filter((r) => (engine ? r.key === engine : r.visits !== null && r.visits > 0))
+    .sort((a, b) => (b.visits ?? 0) - (a.visits ?? 0))
+    .slice(0, 6);
   if (!rows.length) return <p className="small">За этот период визитов нет.</p>;
-  const max = Math.max(...rows.map((r) => r.visits ?? 0), 1);
+  const max = engine ? Math.max(total ?? 0, rows[0].visits ?? 0, 1) : Math.max(...rows.map((r) => r.visits ?? 0), 1);
   return (
     <>
       <ul className="an-bars">
@@ -257,13 +266,16 @@ function SourceBars({ t }: { t: TrafficSources }) {
         ))}
       </ul>
       <p className="small muted an-foot">
-        Яндекс Метрика, визиты людей{total !== null ? `, всего ${fmtValue(total)}` : ""}. {t.period ? periodRange(t.period, fmtDate) : ""}
+        {engine
+          ? `Яндекс Метрика: визиты людей из поиска ${system === "google" ? "Google" : "Яндекса"} (это визиты на сайт, а не показы в поиске)${total !== null ? `, всего визитов сайта ${fmtValue(total)}` : ""}. Остальные источники при «Все системы».`
+          : `Яндекс Метрика, визиты людей${total !== null ? `, всего ${fmtValue(total)}` : ""}.`}{" "}
+        {t.period ? periodRange(t.period, fmtDate) : ""}
       </p>
     </>
   );
 }
 
-function TopArticles({ system, support, contrib }: { system: System; support: boolean; contrib: Load<ArticlesContribution | null> }) {
+function TopArticles({ system, scope, google, support, contrib }: { system: System; scope: Scope; google: GoogleShown; support: boolean; contrib: Load<ArticlesContribution | null> }) {
   const body = (() => {
     if (support) return <p className="small muted">В режиме поддержки не показываются.</p>;
     if (contrib.status === "loading") return <LoadingBlock rows={4} label="Загружаем статьи" />;
@@ -271,10 +283,13 @@ function TopArticles({ system, support, contrib }: { system: System; support: bo
     const c = contrib.data;
     if (!c) return null;
     if (c.status !== "ok") return <p className="small">{contribReason(c.reason)}</p>;
-    const g = system !== "yandex" && c.google_search?.status === "ok";
+    const g = google.gsc && system !== "yandex" && c.google_search?.status === "ok";
     const m = system !== "google" && c.metrika?.status === "ok";
     if (!g && !m) {
-      return <p className="small" data-role="unsupported">{system === "google" ? "Числа Google по статьям пока не собраны или Google не подключен." : "Числа Метрики по статьям пока не собраны."}</p>;
+      const src = system === "google" ? "google_search" : "metrika";
+      const b = c[src];
+      const why = !b || b.status === "ok" ? "" : ` ${contribReason(b.reason, src)}`;
+      return <p className="small" data-role="unsupported">{system === "google" ? "Чисел Google по статьям нет." : "Чисел Метрики по статьям нет."}{why}</p>;
     }
     const cols: SortColumn<ContributionTop>[] = [
       { key: "title", label: "Статья", value: (r) => r.title ?? r.url, render: (r) => <a href={r.url} target="_blank" rel="noreferrer">{r.title ?? r.url}</a> },
@@ -282,7 +297,15 @@ function TopArticles({ system, support, contrib }: { system: System; support: bo
     ];
     if (g) cols.push({ key: "impressions", label: "Показы в Google", value: (r) => r.impressions, numeric: true }, { key: "clicks", label: "Переходы из Google", value: (r) => r.clicks, numeric: true });
     if (m) cols.push({ key: "visits", label: "Визиты из поиска", value: (r) => r.visits, numeric: true, title: "Визиты людей из поиска, вошедших на сайт через статью (Метрика)" }, { key: "leads", label: "Заявки", value: (r) => r.leads, numeric: true });
-    return <SortTable rows={c.top} columns={cols} rowKey={(r) => r.publication_id} caption="Лучшие статьи Echo AI за период" initial={{ key: m ? "visits" : "clicks", dir: "desc" }} limit={5} empty="Чисел по статьям за этот период еще нет." />;
+    const table = <SortTable rows={c.top} columns={cols} rowKey={(r) => r.publication_id} caption="Лучшие статьи Echo AI за период" initial={{ key: m ? "visits" : "clicks", dir: "desc" }} limit={5} empty="Чисел по статьям за этот период еще нет." />;
+    if (scope !== "rest") return table;
+    // при «Остальных страницах» таблица остается про статьи: своей таблицы у остальных страниц нет, говорим это прямо
+    return (
+      <>
+        <p className="small muted" data-role="scope-note">Здесь только статьи Echo AI: по остальным страницам таблицы пока нет.</p>
+        {table}
+      </>
+    );
   })();
   return (
     <Section title="Лучшие статьи Echo AI" className="an-top" aside={<Hint>Только то, что пришло через адреса наших статей: Google по странице статьи, Метрика по странице входа. Весь рост сайта статьям не приписываем.</Hint>}>

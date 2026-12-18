@@ -10,7 +10,7 @@ import { LineChart } from "../ui/LineChart";
 import { ScrollTabs } from "../ui/ScrollTabs";
 import { Segmented, type SegOption } from "../ui/Segmented";
 import { Overview } from "./analytics/Overview";
-import { SCOPE_LABEL, type GoogleShown, type Scope } from "./analytics/overviewModel";
+import { ENGINE_ROW, SCOPE_LABEL, type GoogleShown, type Scope } from "./analytics/overviewModel";
 import { PublishedList } from "./Published";
 import { SourceCard } from "./SiteHealth";
 import { needsConnectLink } from "./siteHealth";
@@ -58,27 +58,18 @@ function Row({ l, bold, indent }: { l: TrafficLine; bold?: boolean; indent?: boo
 function Sources({ period, system }: { period: MetricPeriod; system: System }) {
   const api = useApi();
   const days: 28 | 90 = period === "90" ? 90 : 28;
-  // источники визитов считает Яндекс Метрика: при «Google» таблицу Яндекса не показываем, а говорим прямо (Issue 865)
-  const google = system === "google";
-  const q = useAsync(() => (google ? Promise.resolve(null) : api.getTrafficSources(days)), [api, days, google]);
-  if (google) {
-    return (
-      <EmptyState title="Для Google этого разреза нет">
-        Источники визитов и заявки считает Яндекс Метрика. Выберите «Все системы» или «Яндекс», чтобы их увидеть.
-      </EmptyState>
-    );
-  }
+  const q = useAsync(() => api.getTrafficSources(days), [api, days]);
   return (
     <div className="stack-lg">
       {period === "start" && <p className="small" role="note">Для этой вкладки период «С начала работы» недоступен: показаны 28 дней. Выберите 28 или 90 дней.</p>}
       {q.status === "loading" && <LoadingBlock rows={6} label="Загружаем источники визитов" />}
       {q.status === "error" && <ErrorState title="Не удалось загрузить источники и заявки" hint={errorText(q.error)} onRetry={q.retry} />}
-      {q.status === "ready" && q.data && <SourcesBody t={q.data} />}
+      {q.status === "ready" && <SourcesBody t={q.data} system={system} />}
     </div>
   );
 }
 
-function SourcesBody({ t }: { t: import("../api/types").TrafficSources }) {
+function SourcesBody({ t, system }: { t: import("../api/types").TrafficSources; system: System }) {
   const blocked = trafficBlocked(t);
   if (blocked) {
     return (
@@ -88,10 +79,13 @@ function SourcesBody({ t }: { t: import("../api/types").TrafficSources }) {
     );
   }
   const notes = trafficNotes(t, fmtDate);
-  const rows = t.rows;
+  // при «Яндекс» и «Google» только строка поиска этой системы (решение 879): данные другой системы не показываем
+  const engine = system === "all" ? null : ENGINE_ROW[system];
+  const rows = engine ? t.rows.filter((r) => r.key === engine) : t.rows;
   return (
     <>
       <p className="small muted">
+        {engine ? `Только визиты из поиска ${system === "google" ? "Google" : "Яндекса"} по Метрике: это визиты на сайт, а не показы в поиске. Остальные источники при «Все системы». ` : ""}
         Источник: Яндекс Метрика, визиты без роботов. Период: {t.period ? periodRange(t.period, fmtDate) : "нет данных"}
         {t.previous_period ? `; прошлый период: ${periodRange(t.previous_period, fmtDate)}` : ""}.
       </p>
@@ -101,9 +95,9 @@ function SourcesBody({ t }: { t: import("../api/types").TrafficSources }) {
             <tr><th>Источник</th><th className="r">Визиты</th><th className="r">Заявки</th><th>Изменение к прошлому периоду</th></tr>
           </thead>
           <tbody>
-            {t.total && <Row l={t.total} bold />}
+            {!engine && t.total && <Row l={t.total} bold />}
             {rows.map((l) => <Row key={l.key} l={l} />)}
-            {t.ai.length > 0 && (
+            {!engine && t.ai.length > 0 && (
               <>
                 <tr><th colSpan={4} className="an-group">Нейросети по системам (входят в строку «Нейросети» выше, второй раз не считаются)</th></tr>
                 {t.ai.map((l) => <Row key={l.key} l={l} indent />)}

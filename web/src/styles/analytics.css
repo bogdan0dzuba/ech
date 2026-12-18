@@ -22,3 +22,18 @@
   .an-bars li { grid-template-columns: 120px minmax(40px, 1fr) 48px; }
   .an-bars li .delta { display: none; }
 }
+/* телефон: «Лучшие статьи» карточками, числа под заголовком с подписью столбца, без прокрутки вбок (заголовки
+   столбцов остаются для чтения с экрана, но визуально скрыты) */
+@media (max-width: 560px) {
+  .an-top .stable-wrap { overflow-x: visible; }
+  .an-top .stable thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+  /* сортировка с клавиатуры: строка заголовков видна, пока в ней фокус */
+  .an-top .stable thead:focus-within { position: static; width: auto; height: auto; clip: auto; display: block; }
+  .an-top .stable thead:focus-within tr { display: flex; flex-wrap: wrap; gap: 4px 12px; }
+  .an-top .stable, .an-top .stable tbody { display: block; }
+  .an-top .stable tr { display: flex; flex-wrap: wrap; gap: 2px 14px; padding: 8px 0; border-bottom: 1px solid var(--line); }
+  .an-top .stable th, .an-top .stable td { border: 0; padding: 0; }
+  .an-top .stable tbody th { flex: 1 1 100%; max-width: none; }
+  .an-top .stable td { display: inline-flex; gap: 4px; text-align: left; }
+  .an-top .stable td::before { content: attr(data-label); color: var(--muted); }
+}

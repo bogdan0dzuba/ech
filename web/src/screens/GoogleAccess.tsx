@@ -8,7 +8,7 @@ import { useMe, useSession } from "../auth/session";
 import { LEGAL } from "../config";
 import { googleErrorText } from "../errors";
 import type { GoogleOffers } from "../google";
-import { GA4_ABOUT, GA4_CONSENT_LABEL, GA4_ONLY_EXISTING, GA4_WHY_NOT_ALL, GOOGLE_DISCONNECT_ERASES, GOOGLE_NOW, GOOGLE_PERMISSIONS_URL, GOOGLE_REVOKE_OK, GOOGLE_REVOKE_UNCONFIRMED, google, googleActive, googleAddAdvice, googleAvailable, googleGrants, googleNotOfferedText, googleOffers, googlePartialText, googleReasonText, googleReconnectLoses, googleSourceErrorText, gscLabel } from "../google";
+import { GA4_ABOUT, GA4_CONSENT_LABEL, GA4_ONLY_EXISTING, GA4_WHY_NOT_ALL, GOOGLE_DISCONNECT_ERASES, GOOGLE_UNVERIFIED_NOTE, GOOGLE_NOW, GOOGLE_PERMISSIONS_URL, GOOGLE_REVOKE_OK, GOOGLE_REVOKE_UNCONFIRMED, google, googleActive, googleAddAdvice, googleAvailable, googleGrants, googleNotOfferedText, googleOffers, googlePartialText, googleReasonText, googleReconnectLoses, googleSourceErrorText, gscLabel } from "../google";
 import { isOwner } from "../roles";
 import { hostOf } from "../wizard";
 import { clearDiscoverCache, getDiscover, isGoogleDiscover, putDiscover, withSelectedGoogle } from "../discoverCache";
@@ -38,13 +38,6 @@ function GooglePolicyLink() {
     </p>
   );
 }
-
-/** Экран Google «приложение не проверено» (Issue #557): Google показывает его при чувствительном праве GA4
- * (`analytics.readonly`), пока приложение не прошло проверку прав (решение 108, Issue #359). Право Search Console
- * (`webmasters.readonly`) не чувствительное, поэтому без согласия на GA4 (решение 802) экрана нет и пояснения тоже.
- * Названия ссылок Google на этом экране не сверены живьем: называем только «Дополнительные настройки» и переход к Echo AI. */
-export const GOOGLE_UNVERIFIED_NOTE =
-  "С доступом к GA4 Google может показать экран о том, что приложение не прошло проверку Google: наше приложение ее еще не прошло. Чтобы продолжить, нажмите на этом экране «Дополнительные настройки» и ссылку перехода к Echo AI. Доступ только на чтение, отключить его можно в любой момент.";
 
 function GoogleUnverifiedNote() {
   return (

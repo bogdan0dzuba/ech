@@ -236,6 +236,7 @@ PAYMENTS = {("/api/admin/finance/clients", "GET"), ("/api/admin/finance/clients/
             ("/api/admin/tariffs", "GET"), ("/api/admin/tariffs", "POST"), ("/api/admin/tariffs/{plan_id}", "PATCH"),
             ("/api/admin/clients/{client_id}/package", "GET"), ("/api/admin/clients/{client_id}/package", "PUT"),
             ("/api/admin/clients/{client_id}/package/end", "POST"),
+            ("/api/admin/clients/{client_id}/package/activate", "POST"),
             # продление, история, приостановка и возобновление (решение 945): тоже «finance»
             ("/api/admin/clients/{client_id}/package/extend", "POST"),
             ("/api/admin/clients/{client_id}/package/history", "GET"),

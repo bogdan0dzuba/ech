@@ -43,7 +43,8 @@ DELETION_RULES: dict[str, Rule] = {
     "user_totp": Rule(PERSON, "А", "второй фактор входа"),
     "email_challenge": Rule(PERSON, "А", "коды входа по почте"),
     "user_password": Rule(PERSON, "А", "постоянный пароль входа: зашифрованный хеш (решение 900)"),
-    "access_grant": Rule(PERSON, "А", "допуск к регистрации и приглашения по почте или логину: адрес, компания, сайт"),
+    "access_grant": Rule(PERSON, "А", "допуск к регистрации и приглашения по почте или логину: адрес, компания, сайт, "
+                                     "контакт, комментарий, условия тарифа"),
     "membership": Rule(DELETE, "А", "членство людей в клиенте"),
     "platform_audit_log": Rule(ANONYMIZE, "А", "журнал платформы: подробности записей о клиенте"),
     # Б. Клиент, сайты, стратегия
@@ -101,6 +102,7 @@ DELETION_RULES: dict[str, Rule] = {
     "connection": Rule(DELETE, "Г", "подключения Яндекса и Google (токены)"),
     "wp_credential": Rule(DELETE, "Г", "доступ WordPress"),
     "repo_access": Rule(DELETE, "Г", "доступ к репозиторию сайта"),
+    "repo_blob_approval": Rule(DELETE, "Г", "решения по файлам репозитория статей: пути и blob SHA, без текста"),
     "tg_channel": Rule(DELETE, "Г", "бот клиента и его канал Telegram (токен бота)"),
     "notify_chat": Rule(DELETE, "Г", "чаты Telegram"),
     "notify_link_code": Rule(DELETE, "Г", "коды привязки чатов"),
@@ -157,7 +159,8 @@ DELETE_ORDER: tuple[str, ...] = (
     "audit_report", "brief", "client_blog", "company_profile_fact", "company_profile_run", "company_profile_draft",
     "company_profile_change", "company_profile_confirm",
     "connection", "index_gate", "indexnow_submission", "membership",
-    "notify_link_code", "notify_message", "notify_report_message", "repo_access", "service_package_event",
+    "notify_link_code", "notify_message", "notify_report_message", "repo_access", "repo_blob_approval",
+    "service_package_event",
     "service_package", "tg_channel",
     "site_baseline_item", "site_edit_event", "site_edit_setting",
     "site_index_page", "site_index", "site_metric", "site_metric_history", "site_plan", "site_probe",

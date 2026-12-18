@@ -143,8 +143,13 @@ export function paymentErrorText(e: unknown): string {
 }
 
 /** Финансовый статус клиента (решение 945, п. 4): назначенный тариф без оплаты на сегодня это «Ожидается оплата». */
-export function financeText(c: FinCommerce | null | undefined): { label: string; tone?: "ok" | "warn" | "crit"; next?: string } {
+export function financeText(c: FinCommerce | null | undefined): { label: string; tone?: "ok" | "warn" | "crit"; next?: string; beyond?: string } {
   if (!c) return { label: "Нет данных" };
+  const t = financeLabel(c);
+  return c.paid_beyond_term_until ? { ...t, beyond: `Оплачено сверх срока договора до ${fmtDay(c.paid_beyond_term_until)}` } : t;
+}
+
+function financeLabel(c: FinCommerce): { label: string; tone?: "ok" | "warn" | "crit"; next?: string } {
   const next = c.next_payment_on ? `Следующий платеж: ${fmtDay(c.next_payment_on)}` : undefined;
   switch (c.finance_status) {
     case "no_tariff":

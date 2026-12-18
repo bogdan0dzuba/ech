@@ -46,6 +46,9 @@ import {
   type ClientInviteList,
   type ClientInviteMailStatus,
   type ClientInviteStatus,
+  type InviteStartMode,
+  type PackageKind,
+  type PendingActivation,
   type AdminTeam,
   type BrowserAccount,
   type PlatformRole,
@@ -142,6 +145,7 @@ import {
   type OwnerState,
   type ClientLoginMethod,
   type ClientSourceKey,
+  type ClientSourceDetail,
   type ClientSourceState,
   type ClientCommerce,
   type ClientStage,
@@ -634,6 +638,7 @@ export function normalizeAdminInvite(raw: unknown): AdminInvite {
   return { id: reqId(r.id), login: str(r.login), created_at: str(r.created_at), expires_at: str(r.expires_at), mail_status: status };
 }
 const CLIENT_INVITE_STATUSES: ClientInviteStatus[] = ["invited", "expired", "registered"];
+const INVITE_START_MODES: InviteStartMode[] = ["signup", "admin", "date"];
 const CLIENT_INVITE_MAIL: ClientInviteMailStatus[] = ["accepted", "unknown", "rejected", "disabled", "rate_limited", "inactive"];
 export function normalizeClientInvite(raw: unknown): ClientInvite {
   const r = asObj(raw);
@@ -646,6 +651,16 @@ export function normalizeClientInvite(raw: unknown): ClientInvite {
     company: strOrNull(r.company),
     site_url: strOrNull(r.site_url),
     plan_title: strOrNull(r.plan_title),
+    contact_name: strOrNull(r.contact_name),
+    contact_phone: strOrNull(r.contact_phone),
+    note: strOrNull(r.note),
+    kind: PACKAGE_KINDS.find((k) => k === r.kind) ?? null,
+    ...("price_minor" in r ? { price_minor: posIntOrNull(r.price_minor) } : {}),
+    term_months: posIntOrNull(r.term_months),
+    trial_days: posIntOrNull(r.trial_days),
+    start_mode: INVITE_START_MODES.find((m) => m === r.start_mode) ?? null,
+    start_on: strOrNull(r.start_on),
+    package_applied_at: strOrNull(r.package_applied_at),
     status,
     created_at: str(r.created_at),
     created_by: strOrNull(r.created_by),
@@ -667,7 +682,7 @@ export function normalizeClientInviteList(raw: unknown): ClientInviteList {
     ? r.plans.flatMap((x) => {
         const p = asObj(x);
         if (typeof p.id !== "string" || typeof p.title !== "string") return [];
-        return [{ id: p.id, title: p.title, articles_per_month: typeof p.articles_per_month === "number" ? p.articles_per_month : 0, term_months: typeof p.term_months === "number" ? p.term_months : 0 }];
+        return [{ id: p.id, title: p.title, articles_per_month: typeof p.articles_per_month === "number" ? p.articles_per_month : 0, term_months: typeof p.term_months === "number" ? p.term_months : 0, price_minor: posIntOrNull(p.price_minor) }];
       })
     : [];
   return {
@@ -925,7 +940,15 @@ export function normalizeAdminBaseline(raw: unknown): AdminBaseline {
 
 const CLIENT_STAGES: ClientStage[] = ["registered", "site_added", "connecting", "analytics_connected"];
 const CLIENT_SOURCE_KEYS: ClientSourceKey[] = ["metrika", "webmaster", "gsc", "ga4"];
-const CLIENT_SOURCE_STATES: ClientSourceState[] = ["ok", "stale", "waiting", "todo", "problem", "off"];
+const CLIENT_SOURCE_STATES: ClientSourceState[] = ["ok", "stale", "waiting", "no_visits", "todo", "reauth", "problem", "error", "off"];
+/** Подробности значка: неизвестное или пустое = «нет данных» (null), а не выдумка. */
+function sourceDetail(raw: unknown, metrika: boolean): ClientSourceDetail {
+  const o = raw && typeof raw === "object" ? asObj(raw) : {};
+  const out: ClientSourceDetail = { reason: strOrNull(o.reason), checked_at: strOrNull(o.checked_at), checked: o.checked === "data" || o.checked === "access" ? o.checked : null };
+  if (o.grace === true) out.grace = true;
+  if (metrika) out.fresh_visits = typeof o.fresh_visits === "boolean" ? o.fresh_visits : null;
+  return out;
+}
 const LOGIN_METHODS: ClientLoginMethod[] = ["yandex", "email", "password"];
 
 /** Неизвестное состояние источника это «не подключено», а не «данные идут»: ничего хорошего не выдумываем. */
@@ -963,6 +986,7 @@ function normalizeAdminClient(x: unknown): AdminClient {
   const o = asObj(x);
   const YA = ["connected", "action_required", "revoked"];
   const src = o.sources && typeof o.sources === "object" ? asObj(o.sources) : {};
+  const det = o.source_details && typeof o.source_details === "object" ? asObj(o.source_details) : {};
   const plan = o.plan && typeof o.plan === "object" ? asObj(o.plan) : null;
   return {
     id: reqId(o.id),
@@ -989,6 +1013,7 @@ function normalizeAdminClient(x: unknown): AdminClient {
     ...(["registered", "trial", "active", "suspended", "ended", "internal"].includes(o.commerce as string) ? { commerce: o.commerce as ClientCommerce } : {}),
     stage: clientStage(o.stage),
     sources: Object.fromEntries(CLIENT_SOURCE_KEYS.map((k) => [k, sourceState(src[k])])) as Record<ClientSourceKey, ClientSourceState>,
+    source_details: Object.fromEntries(CLIENT_SOURCE_KEYS.map((k) => [k, sourceDetail(det[k], k === "metrika")])) as Record<ClientSourceKey, ClientSourceDetail>,
     publish: strOrNull(o.publish),
     ready: o.ready === true,
     problem: o.problem === true,
@@ -1052,7 +1077,7 @@ export function normalizeClientCard(raw: unknown): AdminClientCard {
       .map((o) => ({
         key: o.key as ClientSourceKey,
         state: sourceState(o.state),
-        reason: strOrNull(o.reason),
+        ...sourceDetail(o, o.key === "metrika"),
         parts: (Array.isArray(o.parts) ? o.parts : []).map((p) => {
           const q = asObj(p);
           return { key: str(q.key), title: str(q.title), status: str(q.status), reason: strOrNull(q.reason), observed_at: strOrNull(q.observed_at), have: countOr0(q.have), total: countOr0(q.total) };
@@ -1060,7 +1085,7 @@ export function normalizeClientCard(raw: unknown): AdminClientCard {
       })),
     ready: r.ready === true,
     publish: pub ? { state: strOrNull(pub.state), kind: strOrNull(pub.kind), reason: strOrNull(pub.reason), fix: strOrNull(pub.fix), handoff: strOrNull(pub.handoff), blog_place: strOrNull(pub.blog_place) } : null,
-    problems: (Array.isArray(r.problems) ? r.problems : []).map((p) => ({ where: str(asObj(p).where), reason: strOrNull(asObj(p).reason) })),
+    problems: (Array.isArray(r.problems) ? r.problems : []).map((p) => ({ where: str(asObj(p).where), reason: strOrNull(asObj(p).reason), state: CLIENT_SOURCE_STATES.includes(asObj(p).state as ClientSourceState) ? (asObj(p).state as ClientSourceState) : undefined })),
     next_action: { code: str(next.code, "none"), who: who(next.who), reason: strOrNull(next.reason) },
     // старый ответ без next_publish: «нет данных», а не «все в порядке»
     next_publish: { code: str(nextPub.code, "publish_unknown"), who: r.next_publish ? who(nextPub.who) : "team", reason: strOrNull(nextPub.reason) },
@@ -1229,6 +1254,7 @@ export function normalizeFinCommerce(raw: unknown): FinCommerce | null {
     days_paid_left: intOrNull(o.days_paid_left),
     next_payment_on: strOrNull(o.next_payment_on),
     last_paid_on: strOrNull(o.last_paid_on),
+    paid_beyond_term_until: strOrNull(o.paid_beyond_term_until),
   };
 }
 
@@ -2474,6 +2500,23 @@ function packageEvents(raw: unknown): PackageEvent[] {
 }
 
 /** Пакет услуги: неверное число или состояние не превращаем в ноль, у месяца без данных остается null. */
+const PACKAGE_KINDS: PackageKind[] = ["paid", "trial", "free"];
+const posIntOrNull = (v: unknown): number | null => (typeof v === "number" && Number.isInteger(v) && v > 0 ? v : null);
+export function normalizePendingActivation(raw: unknown): PendingActivation | null {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+  const r = raw as Record<string, unknown>;
+  if (typeof r.invite_id !== "string") return null;
+  return {
+    invite_id: r.invite_id,
+    plan_title: strOrNull(r.plan_title),
+    plan_active: r.plan_active === true,
+    kind: PACKAGE_KINDS.find((k) => k === r.kind) ?? "paid",
+    term_months: posIntOrNull(r.term_months),
+    trial_days: posIntOrNull(r.trial_days),
+    price_minor: posIntOrNull(r.price_minor),
+    registered_at: strOrNull(r.registered_at),
+  };
+}
 export function normalizePackageView(raw: unknown): PackageView {
   const r = asObj(raw);
   const objs = (v: unknown): Record<string, unknown>[] => (Array.isArray(v) ? v.filter((x): x is Record<string, unknown> => !!x && typeof x === "object" && !Array.isArray(x)) : []);
@@ -2505,6 +2548,7 @@ export function normalizePackageView(raw: unknown): PackageView {
     reasons: (Array.isArray(r.reasons) ? r.reasons : []).filter((x): x is PackageReason => PACKAGE_REASONS.includes(x as PackageReason)),
     previous: (Array.isArray(r.previous) ? r.previous : []).map(packageInfo).filter((x): x is PackageInfo => x !== null),
     plans: normalizePlans(r.plans),
+    ...(r.pending_activation !== undefined ? { pending_activation: normalizePendingActivation(r.pending_activation) } : {}),
     ...(r.client && typeof r.client === "object" && !Array.isArray(r.client)
       ? { client: { internal: asObj(r.client).internal === true, status: strOrNull(asObj(r.client).status), status_changed_at: strOrNull(asObj(r.client).status_changed_at) } }
       : {}),
@@ -3172,6 +3216,8 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
       normalizePackageView(await must<unknown>("GET", `/api/admin/clients/${encodeURIComponent(clientId)}/package`)),
     assignClientPackage: async (clientId: string, body: AssignPackageBody) =>
       normalizePackageView(await must<unknown>("PUT", `/api/admin/clients/${encodeURIComponent(clientId)}/package`, body)),
+    activateClientPackage: async (clientId: string) =>
+      normalizePackageView(await must<unknown>("POST", `/api/admin/clients/${encodeURIComponent(clientId)}/package/activate`)),
     endClientPackage: async (clientId: string) =>
       normalizePackageView(await must<unknown>("POST", `/api/admin/clients/${encodeURIComponent(clientId)}/package/end`)),
     extendClientPackage: async (clientId: string, body: { months?: number; days?: number; until?: string; reason?: string }) =>

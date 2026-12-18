@@ -36,13 +36,13 @@ log = logging.getLogger("echo.repo_health")
 # сроки берутся из общего срока сборщиков чисел echo-token-health (METRICS_DEADLINE от начала прогона), поэтому малые
 RECHECK_LIMIT = 120  # секунд на проверку доступов всех клиентов за прогон (одна проверка до 25 секунд)
 SCAN_LIMIT = 60  # секунд на сверку установок
-MAX_INSTALLATIONS = 200  # установок за прогон; список сдвигается по дням, все проходятся за несколько суток
+MAX_INSTALLATIONS = 200  # установок за прогон; больше: корзины по номеру установки, каждая раз в STALE_DAYS суток
 # доступ, не проверенный дольше этого срока (а при росте числа клиентов проверка за прогон идет не по всем: обход по
 # кругу от самых давних), значит, что предела RECHECK_LIMIT не хватает (Issue #1023)
 STALE_DAYS = 3
 # ошибки, после которых прогон считается неудачным (код 1 у echo-token-health). not_checked (не хватило времени
-# прогона) сам по себе не сбой: обход по кругу, сбой это stale (доступ не проверялся дольше STALE_DAYS), установок
-# больше, чем проходится за STALE_DAYS суток (too_many_installations), или окно установок не успело (scan_timeout)
+# прогона) сам по себе не сбой: обход по кругу, сбой это stale (доступ не проверялся дольше STALE_DAYS), корзина дня
+# больше MAX_INSTALLATIONS (too_many_installations) или корзина не успела за SCAN_LIMIT (scan_timeout)
 BAD = ("key_unavailable", "error", "alert_failed", "scan_failed", "stale", "too_many_installations", "scan_timeout")
 
 STEP = ("GitHub, Settings, Applications, Echo-AI-clients, Configure: «Only select repositories» и только репозиторий "
@@ -118,11 +118,12 @@ def scan_installations(gateway: app_gh.Gateway, deadline: float, notify=alerts.s
                        today: date | None = None) -> Counter:
     """Сверка состава установок (п. 2). Счетчики: installations, guarded (на аккаунтах под охраной), whole_guarded
     (там «All repositories»), outside (репозиториев вне правил gh_guard), suspended, gone (удалена во время прогона),
-    not_configured (у сервера нет ключа приложения: сверка не нужна), scan_failed, not_checked (установок больше
-    MAX_INSTALLATIONS: окно сдвигается по дням на MAX_INSTALLATIONS, за ceil(число / MAX_INSTALLATIONS) суток
-    проходятся все; не сбой), too_many_installations (установок больше, чем проходится за STALE_DAYS суток),
-    scan_timeout (SCAN_LIMIT кончился раньше окна: остаток окна в этот прогон не разобран, а сдвиг его не догонит;
-    сбой и находка в оповещении, поднять SCAN_LIMIT)."""
+    not_configured (у сервера нет ключа приложения: сверка не нужна), scan_failed, not_checked (не разобраны в этот
+    прогон; не сбой сам по себе), too_many_installations (корзина дня больше MAX_INSTALLATIONS), scan_timeout
+    (SCAN_LIMIT кончился раньше корзины). Установок больше MAX_INSTALLATIONS: в прогон берется корзина дня,
+    `installation_id % STALE_DAYS == номер дня % STALE_DAYS`: корзина установки не зависит от их числа, порядка и
+    ухода соседей, поэтому каждая разбирается раз в STALE_DAYS суток. Две последние находки уходят команде отдельным
+    оповещением (шаг поднять предел), владельцу установки делать нечего."""
     counts: Counter = Counter()
     if not app_gh.configured():
         counts["not_configured"] += 1
@@ -138,24 +139,23 @@ def scan_installations(gateway: app_gh.Gateway, deadline: float, notify=alerts.s
         return counts
     guarded = gh_guard.guarded_accounts()
     findings: list[str] = []
+    lag: list[str] = []  # отставание самой сверки: шаг у команды, не у владельца установки
     if len(items) > MAX_INSTALLATIONS:
-        # окно по дням: каждые сутки начинаем на MAX_INSTALLATIONS дальше, за ceil(len / MAX_INSTALLATIONS) суток
-        # проходятся все (если окно успевает целиком; не успело: scan_timeout)
-        shift = ((today or date.today()).toordinal() * MAX_INSTALLATIONS) % len(items)
-        items = items[shift:] + items[:shift]
-        if len(items) > MAX_INSTALLATIONS * STALE_DAYS:
+        day = (today or date.today()).toordinal() % STALE_DAYS
+        bucket = [i for i in items if i.installation_id % STALE_DAYS == day]
+        counts["not_checked"] += len(items) - len(bucket)  # их корзины в другие сутки
+        items = bucket
+        if len(items) > MAX_INSTALLATIONS:
             counts["too_many_installations"] += 1
-            findings.append("установок %d, за %d суток проходится не больше %d: поднимите MAX_INSTALLATIONS"
-                            % (len(items), STALE_DAYS, MAX_INSTALLATIONS * STALE_DAYS))
+            counts["not_checked"] += len(items) - MAX_INSTALLATIONS
+            lag.append("в корзине дня %d установок при пределе %d за прогон: поднимите MAX_INSTALLATIONS"
+                       % (len(items), MAX_INSTALLATIONS))
+            items = items[:MAX_INSTALLATIONS]
     for n, inst in enumerate(items):
-        if n >= MAX_INSTALLATIONS:
-            counts["not_checked"] += len(items) - n
-            break
         if time.monotonic() > deadline:
-            left = min(len(items), MAX_INSTALLATIONS) - n
             counts["scan_timeout"] += 1
             counts["not_checked"] += len(items) - n
-            findings.append("не хватило времени сверки (SCAN_LIMIT): не разобрано установок %d" % left)
+            lag.append("не хватило времени (SCAN_LIMIT): не разобрано установок %d" % (len(items) - n))
             break
         counts["installations"] += 1
         on_guarded = inst.account_id in guarded
@@ -188,6 +188,9 @@ def scan_installations(gateway: app_gh.Gateway, deadline: float, notify=alerts.s
     if findings and not notify("Echo AI, сверка установок приложения GitHub: %s. Шаг владельцу аккаунта: %s. Запись "
                                "в эти репозитории сервер и так не делает (gh_guard), сверка о лишнем доступе ключа "
                                "приложения." % ("; ".join(findings[:10]), STEP)):
+        counts["alert_failed"] += 1
+    if lag and not notify("Echo AI, сверка установок приложения GitHub не успевает: %s. Шаг команде: поднять предел в "
+                          "echo_api/repo_health.py; владельцам установок делать ничего не нужно." % "; ".join(lag)):
         counts["alert_failed"] += 1
     return counts
 

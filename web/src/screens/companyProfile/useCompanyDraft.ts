@@ -56,6 +56,14 @@ export function split422(e: ApiRequestError, ops: CompanyDraftOp[], known: Reado
   const ofField = (o: CompanyDraftOp) => !field || o.field === field;
   let guilty: CompanyDraftOp[] = [];
   let text = draftErrorText(e);
+  // too_long с маленьким пределом у поля с длинным текстом это предел числа строк (60 видимых, решение 967), а не знаков:
+  // виновата новая строка клиента (id от кабинета, которого сервер еще не знает).
+  const countLimit = e.code === "too_long" && !!field && !!e.data.limit && e.data.limit <= 100 && valueLimit(field) > 100;
+  if (countLimit) {
+    guilty = ops.filter((o) => o.field === field && (o.op === "add" || o.op === "set_text") && !!o.item_id && !known.has(o.item_id));
+    text = `В поле «${fieldLabel(field as string)}» не больше ${e.data.limit} строк. Новая строка не сохранена: уберите лишнее и добавьте ее снова.`;
+    return { fix: [], drop: guilty, rest: ops.filter((o) => !guilty.includes(o)), text };
+  }
   if (e.code === "item_not_found") {
     const added = new Set(ops.filter((o) => o.op === "add" && o.item_id).map((o) => o.item_id as string));
     guilty = ops.filter((o) => ofField(o) && o.item_id && o.op !== "add" && !known.has(o.item_id) && !added.has(o.item_id));

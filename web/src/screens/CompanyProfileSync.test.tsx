@@ -12,7 +12,7 @@ import { ApiRequestError, type Api, type CompanyConfirmBody, type CompanyDraftOp
 import { SessionProvider, useSession } from "../auth/session";
 import { applyOps } from "../companyForm";
 import CompanyProfileScreen, { CompanyStep } from "./CompanyProfile";
-import { useCompanyDraft } from "./companyProfile/useCompanyDraft";
+import { split422, useCompanyDraft } from "./companyProfile/useCompanyDraft";
 import { resetCompanyOnCache, useCompanyOn } from "./companyProfile/useCompanyOn";
 
 function memoryStorage(): Storage {
@@ -518,5 +518,34 @@ describe("синхронизация: защиты внутри хука", () =>
       await first;
     });
     expect(srv.log.filter((l) => l.op === "confirm")).toHaveLength(1);
+  });
+});
+
+describe("split422: какая правка виновата в отказе 422", () => {
+  const known = new Set(["i2", "i3"]);
+  const choose: CompanyDraftOp = { op: "choose", field: "q_goal", value: "brand" };
+  it("предел числа строк (too_long, limit 60): снимается новая строка, остальное уходит", () => {
+    const add: CompanyDraftOp = { op: "add", field: "services", item_id: "nabc", value: "Длинная строка ".repeat(10) };
+    const r = split422(new ApiRequestError("too_long", 422, { field: "services", limit: 60 }), [add, choose], known);
+    expect(r).toMatchObject({ fix: [], drop: [add], rest: [choose] });
+    expect(r.text).toBe("В поле «Услуги и товары» не больше 60 строк. Новая строка не сохранена: уберите лишнее и добавьте ее снова.");
+  });
+  it("предел знаков: набор текста держится для исправления, длинная новая строка снимается", () => {
+    const text: CompanyDraftOp = { op: "set_text", field: "company", item_id: "i1", value: "а".repeat(5001) };
+    const r = split422(new ApiRequestError("too_long", 422, { field: "company", limit: 5000 }), [text, choose], known);
+    expect(r).toMatchObject({ fix: [text], drop: [], rest: [choose] });
+    const add: CompanyDraftOp = { op: "add", field: "price_note", item_id: "nx", value: "ц".repeat(2001) };
+    expect(split422(new ApiRequestError("too_long", 422, { field: "price_note", limit: 2000 }), [add, choose], known)).toMatchObject({ fix: [], drop: [add], rest: [choose] });
+  });
+  it("item_not_found: снимается правка неизвестного элемента, но не правка строки, добавленной в той же пачке", () => {
+    const add: CompanyDraftOp = { op: "add", field: "services", item_id: "nnew", value: "Новая" };
+    const move: CompanyDraftOp = { op: "move", field: "services", item_id: "i4", value: "0" };
+    const prio: CompanyDraftOp = { op: "mark_priority", field: "services", item_id: "nnew", value: "1" };
+    const r = split422(new ApiRequestError("item_not_found", 422, { field: "services" }), [add, move, prio, choose], known);
+    expect(r).toMatchObject({ fix: [], drop: [move], rest: [add, prio, choose] });
+  });
+  it("виноватого не узнать: пусто, пачка снимается целиком вызывающим", () => {
+    const r = split422(new ApiRequestError("bad_value", 422), [choose], known);
+    expect(r.fix.length + r.drop.length).toBe(0);
   });
 });

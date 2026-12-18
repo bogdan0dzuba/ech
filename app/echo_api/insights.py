@@ -39,12 +39,12 @@ INDEX_MIN_DELTA = 3  # страниц в поиске: изменение мен
 INDEX_EDGE_DAYS = 7  # точка индексации у края периода: не дальше 7 дней от края
 MAX_EVENTS = 2
 # прошлое значение не меньше порога, иначе «было N, стало M» без процента (weekly_report.MIN_BASE, web/src/change.ts)
-MIN_BASE = {"clicks": 20, "impressions": 100, "visits_no_robots": 20, "sessions": 20, "leads": 5}
+MIN_BASE = {"clicks": 20, "impressions": 100, "visits_no_robots": 20, "visits": 20, "sessions": 20, "leads": 5}
 
 # (источник, система, кто дал числа, главный показатель, запасной показатель при малой базе главного)
 VOLUME = (
     ("search", "yandex", "Яндекс Вебмастер", "clicks", "impressions"),
-    ("goals", "yandex", "Яндекс Метрика", "visits_no_robots", None),
+    ("goals", "yandex", "Яндекс Метрика", "visits_no_robots", "visits"),
     ("google_search", "google", "Google Search Console", "clicks", "impressions"),
     ("google_traffic", "google", "Google Analytics 4", "sessions", None),
 )
@@ -53,6 +53,7 @@ METRIC_LABEL = {
     ("search", "impressions"): "Показы в поиске Яндекса",
     ("search", "avg_position"): "Средняя позиция в Яндексе",
     ("goals", "visits_no_robots"): "Визиты на сайт без роботов",
+    ("goals", "visits"): "Все визиты на сайт (без фильтра роботов)",
     ("goals", "leads"): "Заявки",
     ("google_search", "clicks"): "Переходы из поиска Google",
     ("google_search", "impressions"): "Показы в поиске Google",
@@ -79,6 +80,7 @@ NOT_COMPARED_TEXT = {
     "not_collected_yet": "числа еще не собирались",
     "first_collect": "идет первый сбор чисел",
     "internal": "числа не прочитаны из-за сбоя сервиса",
+    "no_main_metric": "у главного показателя источника нет числа за один из периодов",
 }
 # сбой чтения или сбора у подключенного источника: в «Не сравнивали», не молча (решение 871, п. (3))
 ERROR_TEXT = "числа не прочитаны: сервис отказал в чтении или сбор не прошел, состояние видно в «Подключениях»"
@@ -163,10 +165,12 @@ def _volume(source: str, system: str, origin: str, main: str, spare: str | None,
     cur = (body.get("current") or {}).get("values") or {}
     prev = (body.get("previous") or {}).get("values") or {}
     picked = classify(main, cur.get(main), prev.get(main))
-    if picked is not None and picked["trend"] == "small_base" and spare is not None:
+    if spare is not None and (picked is None or picked["trend"] == "small_base"):
         other = classify(spare, cur.get(spare), prev.get(spare))
-        if other is not None and other["trend"] != "small_base":
-            picked = other  # мало переходов для процента, а показов хватает: говорим о показах
+        # мало переходов для процента, а показов хватает: говорим о показах; визитов без роботов нет (фильтр роботов
+        # Метрика не дала), а все визиты есть: говорим о всех визитах с подписью
+        if other is not None and (picked is None or other["trend"] != "small_base"):
+            picked = other
     out = []
     if picked is not None:
         label = METRIC_LABEL[(source, picked["metric"])]
@@ -368,7 +372,7 @@ def build(db: Session, client_id, period: str, hide_google: bool = False, today:
                 first = first or date.fromisoformat(cur["from"])
                 last = last or date.fromisoformat(cur["to"])
             if not got:
-                miss = _not_compared(source, system, dict(body, status="no_data", reason="incomplete_period"))
+                miss = _not_compared(source, system, dict(body, status="no_data", reason="no_main_metric"))
                 if miss:
                     not_compared.append(miss)
         else:
@@ -387,7 +391,12 @@ def build(db: Session, client_id, period: str, hide_google: bool = False, today:
             idx = None
         if idx is not None:
             changes.append(idx)
-    health = sh.build(db, client_id)
+    try:
+        health = sh.build(db, client_id)
+    except Exception:  # noqa: BLE001 - без статусов источников пунктов DO-1, DO-2, DO-4 нет, изменения остаются
+        log.warning("выводы: здоровье сайта не прочитано (%s)", type(sys.exc_info()[1]).__name__)
+        db.rollback()
+        health = {"sources": []}
     actions = _actions(changes, health, site, hide_google)
     ctx = context(db, client_id, first, last, today) if period != "start" else None
     order = {"down": 0, "up": 1, "small_base": 2, "flat": 3}

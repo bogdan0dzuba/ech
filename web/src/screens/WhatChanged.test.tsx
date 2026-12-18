@@ -41,6 +41,16 @@ describe("Что изменилось и что делать", () => {
     expect(screen.getByText(/Совпадение по времени не доказывает причину/)).toBeTruthy();
   });
 
+  it("четвертое заметное изменение не называется «без заметных изменений» (С3)", () => {
+    const many = [0, 1, 2, 3].map((i) => change({ metric: `m${i}`, text: `Изменение ${i}: снизилось на 50%.` }));
+    draw(body({ changes: many }));
+    expect(screen.queryByText(/Остальное без заметных изменений/)).toBeNull();
+    const rest = document.querySelector('[data-role="rest"]') as HTMLElement;
+    expect(within(rest).getByText("Еще изменения и остальное (1)")).toBeTruthy();
+    expect(rest.querySelector('[data-trend="down"] .wc-down')).toBeTruthy();
+    expect(document.querySelectorAll(".wc-grid > div:first-child > .wc-list > li")).toHaveLength(3);
+  });
+
   it("что делать: от клиента и что проверить, со ссылками", () => {
     draw(body());
     const items = document.querySelectorAll(".wc-actions > li");

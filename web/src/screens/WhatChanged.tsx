@@ -62,9 +62,17 @@ export function WhatChangedBody({ data }: { data: Insights }) {
         {lines.length === 0 && rest.length > 0 && <p className="small">Заметных изменений нет.</p>}
         {rest.length > 0 && (
           <details className="small muted" data-role="rest">
-            <summary>Остальное без заметных изменений ({rest.length})</summary>
+            {/* С3 «сломай»: сверх трех строк могут остаться заметные изменения, их нельзя называть «без заметных» */}
+            <summary>
+              {rest.some(notable) ? `Еще изменения и остальное (${rest.length})` : `Остальное без заметных изменений (${rest.length})`}
+            </summary>
             <ul className="wc-list">
-              {rest.map((c) => <li key={`${c.code}-${c.source}-${c.metric}`} data-trend={c.trend}><span>{c.text}</span></li>)}
+              {rest.map((c) => (
+                <li key={`${c.code}-${c.source}-${c.metric}`} data-trend={c.trend}>
+                  {notable(c) && <span className={`wc-mark ${MARK[c.trend].cls}`} aria-label={MARK[c.trend].label}>{MARK[c.trend].sign}</span>}
+                  <span>{c.text}</span>
+                </li>
+              ))}
             </ul>
           </details>
         )}

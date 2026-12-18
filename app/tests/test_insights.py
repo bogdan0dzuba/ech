@@ -5,14 +5,14 @@ from datetime import datetime, time, timedelta
 
 import pytest
 from helpers import ORIGIN, sign_in
-from sqlalchemy import select
+from sqlalchemy import delete, select
 from test_metric_days import COUNTER, cid_of, put, today
 
 from echo_api import insights as ins
 from echo_api import lead_goals, search_updates
 from echo_api import site_health as sh
 from echo_api import yandex_oauth as y
-from echo_api.models import Connection, Site
+from echo_api.models import Connection, Site, SiteMetric, SiteMetricHistory
 
 H = {"Origin": ORIGIN}
 HOST = "https:example.ru:443"
@@ -301,3 +301,93 @@ def test_leads_drop_check_text(web, db, client):
         lambda i: {"visits": 100, "visits_no_robots": 90, "leads": 1, "leads_set": fp})
     drop = [a for a in insights(web)["actions"] if a["code"] == "drop_check" and a["source"] == "goals"]
     assert drop and drop[0]["text"].startswith("Число заявок снизилось на 50%. Причину")
+
+
+# ---- границы и защиты (приемка «сломай» PR 871, С5) ---------------------------------------------------------------
+
+def test_support_never_gets_google_reconnect():
+    """Решение 110: поддержке пункт переподключения Google не показывается, клиенту показывается."""
+    health = {"sources": [{"key": "google_search", "status": "action_required"},
+                          {"key": "search", "status": "action_required"}]}
+    seen = [(a["code"], a["system"]) for a in ins._actions([], health, None, hide_google=True)]
+    assert seen == [("reconnect", "yandex")]
+    own = [(a["code"], a["system"]) for a in ins._actions([], health, None, hide_google=False)]
+    assert ("reconnect", "google") in own and ("reconnect", "yandex") in own
+
+
+def test_withdrawn_article_not_counted_in_period(web, db, client):
+    from test_publisher import new_article, pub
+
+    from echo_api.models import Article
+    end = today() - timedelta(days=3)
+    for n, withdrawn in ((1, False), (2, True)):
+        aid = new_article(db, client, slug="st-%d" % n)
+        row = pub(db, aid)
+        row.status, row.url = "published", "https://example.ru/st-%d/" % n
+        row.published_at = datetime.combine(end - timedelta(days=5), time(9), sh.MSK)
+        if withdrawn:
+            db.get(Article, aid).withdrawn_at = datetime.combine(end, time(9), sh.MSK)
+    db.commit()
+    assert ins._published_in(db, client, end - timedelta(days=27), end) == 1
+
+
+def test_noise_boundary_is_strict():
+    # разница ровно на пороге шума не заметна: 2 * sqrt(было + стало) = 20 при было + стало = 100
+    assert ins.notable(60, 40) is False  # разница 20 = 2 * sqrt(100): не больше порога
+    assert ins.notable(61, 40) is True
+
+
+def test_small_base_boundary():
+    assert ins.classify("clicks", 40, 19)["trend"] == "small_base"
+    assert ins.classify("clicks", 40, 20)["trend"] != "small_base"  # ровно 20 в прошлом периоде: процент есть
+
+
+def test_drop_check_from_exactly_30_percent():
+    def ch(pct):
+        return {"code": "volume", "source": "search", "system": "yandex", "label": "Переходы из поиска Яндекса",
+                "trend": "down", "pct": pct}
+    assert [a["code"] for a in ins._actions([ch(-30.0)], {"sources": []}, None, False)] == ["drop_check"]
+    assert ins._actions([ch(-29.9)], {"sources": []}, None, False) == []
+
+
+def test_position_boundaries():
+    def pos(a, b, shows=(50, 50)):
+        return ins._position("search", "yandex", "x", {"avg_position": a, "impressions": shows[0]},
+                             {"avg_position": b, "impressions": shows[1]}, {})
+    assert pos(9.0, 10.0) is not None  # ровно 1,0 и ровно 50 показов: называется
+    assert pos(9.1, 10.0) is None
+    assert pos(9.0, 10.0, (50, 49)) is None
+
+
+def test_indexing_point_edge_days(web, db, client):
+    """Точка у края периода берется не дальше 7 дней от края: на 7-й день назад уже нет."""
+    site = db.scalar(select(Site))
+    subj = sh.subject_of("indexing", site)
+    end = today() - timedelta(days=3)
+    first = end - timedelta(days=27)
+
+    def points(back: int):
+        # сборы идут по порядку времени: запись старше легшей сборщик отбрасывает (record -> False)
+        db.execute(delete(SiteMetricHistory).where(SiteMetricHistory.client_id == client))
+        db.execute(delete(SiteMetric).where(SiteMetric.client_id == client))
+        db.commit()
+        assert sh.record(db, client, "indexing", subj, dict(INDEXING, pages_in_search=400),
+                         fetched_at=datetime.combine(first - timedelta(days=back), time(9), sh.MSK))
+        assert sh.record(db, client, "indexing", subj, dict(INDEXING, pages_in_search=300),
+                         fetched_at=datetime.combine(end, time(9), sh.MSK))
+        db.commit()
+        return ins.indexing_change(db, client, site, first, end)
+
+    assert points(7) is None
+    assert points(6)["before"] == 400
+
+
+def test_goals_without_robot_filter_uses_all_visits(web, db, client):
+    """Ж1 «сломай»: визитов без роботов нет (фильтр не прочитан), все визиты есть: сравниваются все визиты."""
+    end = today() - timedelta(days=3)
+    put(db, client, "goals", end - timedelta(days=55), end - timedelta(days=28), lambda i: {"visits": 100})
+    put(db, client, "goals", end - timedelta(days=27), end, lambda i: {"visits": 50})
+    body = insights(web)
+    ch = [c for c in body["changes"] if c["source"] == "goals"]
+    assert ch and ch[0]["metric"] == "visits" and ch[0]["label"] == "Все визиты на сайт (без фильтра роботов)"
+    assert not [m for m in body["not_compared"] if m["source"] == "goals"]

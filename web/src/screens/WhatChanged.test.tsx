@@ -141,8 +141,8 @@ describe("Что изменилось и что делать", () => {
     };
     render(<MemoryRouter initialEntries={["/analytics"]}><ApiProvider api={api as unknown as Api}><Analytics /></ApiProvider></MemoryRouter>);
     await screen.findByLabelText("Что изменилось и что делать");
-    await waitFor(() => expect(getInsights).toHaveBeenCalledWith("28"));
+    await waitFor(() => expect(getInsights).toHaveBeenCalledWith("28", undefined));
     fireEvent.click(screen.getByRole("button", { name: "90 дней" }));
-    await waitFor(() => expect(getInsights).toHaveBeenCalledWith("90"));
+    await waitFor(() => expect(getInsights).toHaveBeenCalledWith("90", undefined));
   });
 });

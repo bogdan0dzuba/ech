@@ -2227,10 +2227,10 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       await delay(100);
       return demoMarkers({ scenario: state.scenario, site: state.site, connection: state.connection.status, google: state.google }, period, range);
     },
-    async getInsights(period) {
+    async getInsights(period, range) {
       need();
       await delay(120);
-      return demoInsights({ scenario: state.scenario, site: state.site, connection: state.connection.status, google: state.google }, period);
+      return demoInsights({ scenario: state.scenario, site: state.site, connection: state.connection.status, google: state.google }, period, range);
     },
     async getHomeResults(period) {
       need();

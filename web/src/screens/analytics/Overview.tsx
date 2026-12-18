@@ -54,10 +54,8 @@ export function Overview({ period, range, system, scope, google, support, openTa
       {/* «Что изменилось и что делать» (решение 871) первым: числа всего сайта, поэтому только при «Весь сайт» */}
       {scope !== "site" ? (
         <p className="small muted" data-role="wc-note">«Что изменилось и что делать» считается по всему сайту: блок виден при «Весь сайт».</p>
-      ) : period === "custom" ? (
-        <p className="small muted" data-role="wc-note">«Что изменилось и что делать» считается за 28 дней, 90 дней и с начала работы: за свои даты выводов нет.</p>
       ) : (
-        <WhatChanged period={period} system={system} />
+        <WhatChanged period={period} range={range} system={system} />
       )}
       {scope === "site" ? (
         <SiteOverview period={period} range={r ?? null} system={system} google={google} states={states} markers={markers} />

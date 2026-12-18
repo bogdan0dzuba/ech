@@ -1466,7 +1466,7 @@ const TRENDS = ["up", "down", "flat", "small_base"] as const;
 const CHANGE_CODES = ["volume", "leads", "position", "indexing"] as const;
 
 /** Выводы за период. Пункт без текста или без чисел отбрасывается: показывать нечего, «нет данных» не подменяем нулем. */
-export function normalizeInsights(raw: unknown, period: MetricPeriod): Insights {
+export function normalizeInsights(raw: unknown, period: AnalyticsPeriod): Insights {
   const r = asObj(raw);
   if (!Array.isArray(r.changes) || !Array.isArray(r.actions)) throw new ApiRequestError("bad_response", 502);
   const changes: InsightChange[] = r.changes.filter(isRec).flatMap((c) => {
@@ -1485,7 +1485,8 @@ export function normalizeInsights(raw: unknown, period: MetricPeriod): Insights 
       : []);
   const ctx = isRec(r.context) ? { articles_published: finite(r.context.articles_published) ?? 0, text: strOrNull(r.context.text) } : null;
   return {
-    period: r.period === "28" || r.period === "90" || r.period === "start" ? r.period : period,
+    period: r.period === "28" || r.period === "90" || r.period === "start" || r.period === "custom" ? r.period : period,
+    ...(isRec(r.range) && isoDay(r.range.from) && isoDay(r.range.to) ? { range: { from: isoDay(r.range.from)!, to: isoDay(r.range.to)! } } : {}),
     caption: str(r.caption),
     status: r.status === "ok" ? "ok" : "no_data",
     changes,
@@ -2646,8 +2647,8 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
       normalizeMetricPeriods(await must<unknown>("GET", `/api/site/health/periods?${periodQuery({ source, period }, period, opts?.range, opts?.scope)}`), period),
     getChartMarkers: async (period: AnalyticsPeriod, range?: DateRange) =>
       normalizeChartMarkers(await must<unknown>("GET", `/api/site/health/markers?${periodQuery({}, period, range)}`)),
-    getInsights: async (period: MetricPeriod) =>
-      normalizeInsights(await must<unknown>("GET", `/api/site/health/insights?period=${encodeURIComponent(period)}`), period),
+    getInsights: async (period: AnalyticsPeriod, range?: DateRange) =>
+      normalizeInsights(await must<unknown>("GET", `/api/site/health/insights?${periodQuery({}, period, range)}`), period),
     getHomeResults: async (period: MetricPeriod) =>
       normalizeHomeResults(await must<unknown>("GET", `/api/home/results?period=${encodeURIComponent(period)}`), period),
     getMetricHistory: async (source: string, weeks = 13) =>

@@ -3,7 +3,7 @@ import { MemoryRouter } from "react-router-dom";
 import { describe, expect, it, vi } from "vitest";
 import { ApiProvider } from "../api/context";
 import { demoContribution, demoInsights, demoMarkers, demoPeriods, demoSeries, demoSitePages, demoTrafficSources, type MockAnalyticsState } from "../api/mockAnalytics";
-import { ApiRequestError, type Api, type Connection, type MetricPeriod, type MetricPeriods, type Site } from "../api/types";
+import { ApiRequestError, type AnalyticsPeriod, type Api, type Connection, type DateRange, type MetricPeriod, type MetricPeriods, type Site } from "../api/types";
 import Analytics, { rangeError } from "./Analytics";
 import { SessionProvider, useSession } from "../auth/session";
 import type { Me } from "../api/types";
@@ -14,7 +14,7 @@ function show(opts: { state?: MockAnalyticsState; path?: string; api?: Partial<R
   const state = opts.state ?? st();
   const api = {
     getMetricPeriods: vi.fn(async (s, p, o) => demoPeriods(state, s, p, o)),
-    getInsights: vi.fn(async (p: MetricPeriod) => demoInsights(state, p)),
+    getInsights: vi.fn(async (p: AnalyticsPeriod, r?: DateRange) => demoInsights(state, p, r)),
     getMetricHistory: vi.fn(async (s, w) => demoSeries(state, s, w)),
     getTrafficSources: vi.fn(async (d, o) => demoTrafficSources(state, d, o)),
     getChartMarkers: vi.fn(async (p, r) => demoMarkers(state, p, r)),
@@ -71,6 +71,9 @@ describe("Аналитика", () => {
     await waitFor(() => expect(api.getMetricPeriods).toHaveBeenCalledWith("search", "custom", { range: { from: first, to: last } }));
     expect(api.getMetricPeriods).toHaveBeenCalledWith("goals", "custom", { range: { from: first, to: last } });
     expect(api.getChartMarkers).toHaveBeenLastCalledWith("custom", { from: first, to: last });
+    // «Что изменилось» за те же даты (остаток Issue 865): запрос с диапазоном, блок на месте, подпись про свои даты
+    await waitFor(() => expect(api.getInsights).toHaveBeenLastCalledWith("custom", { from: first, to: last }));
+    await waitFor(() => expect(screen.getByRole("region", { name: "Что изменилось и что делать" }).textContent).toMatch(/за выбранные даты/));
     await waitFor(() => expect(api.getTrafficSources).toHaveBeenLastCalledWith(28, { range: { from: first, to: last }, source: "all" }));
     await waitFor(() => expect(chartRows()).toHaveLength(14));
     expect(screen.getByText(/Показан период: С /)).toBeTruthy();
@@ -780,7 +783,7 @@ describe("Аналитика в режиме поддержки", () => {
     const api = {
       me: vi.fn().mockResolvedValue(who),
       getMetricPeriods: vi.fn(async (s, p) => demoPeriods(state, s, p)),
-      getInsights: vi.fn(async (p: MetricPeriod) => demoInsights(state, p)),
+      getInsights: vi.fn(async (p: AnalyticsPeriod, r?: DateRange) => demoInsights(state, p, r)),
       getMetricHistory: vi.fn(async (s, w) => demoSeries(state, s, w)),
       // отметки поддержке открыты (префикс /api/site/health): числа Google в них не участвуют
       getChartMarkers: vi.fn(async (p, r) => demoMarkers(state, p, r)),
@@ -817,7 +820,7 @@ describe("Аналитика: сервер Google не предлагает", ()
     const api = {
       me: vi.fn().mockResolvedValue(who),
       getMetricPeriods: vi.fn(async (s, p) => demoPeriods(state, s, p)),
-      getInsights: vi.fn(async (p: MetricPeriod) => demoInsights(state, p)),
+      getInsights: vi.fn(async (p: AnalyticsPeriod, r?: DateRange) => demoInsights(state, p, r)),
       getMetricHistory: vi.fn(async (s, w) => demoSeries(state, s, w)),
       getSiteHealth: vi.fn(async () => ({ generated_at: "2026-12-16T10:00:00Z", site: "https://example.ru", sources: [] })),
       getTrafficSources: vi.fn(async (d) => demoTrafficSources(state, d)),
@@ -864,7 +867,7 @@ describe("Аналитика: GA4 только при выбранном рес�
     const api = {
       me: vi.fn().mockResolvedValue(who(ga4)),
       getMetricPeriods: vi.fn(async (s, p) => demoPeriods(state, s, p)),
-      getInsights: vi.fn(async (p: MetricPeriod) => demoInsights(state, p)),
+      getInsights: vi.fn(async (p: AnalyticsPeriod, r?: DateRange) => demoInsights(state, p, r)),
       getMetricHistory: vi.fn(async (s, w) => demoSeries(state, s, w)),
       getSiteHealth: vi.fn(async () => ({ generated_at: "2026-12-16T10:00:00Z", site: "https://example.ru", sources: [] })),
       getTrafficSources: vi.fn(async (d) => demoTrafficSources(state, d)),

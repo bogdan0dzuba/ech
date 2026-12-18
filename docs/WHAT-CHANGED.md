@@ -70,7 +70,7 @@
 
 ## 5. API
 
-`GET /api/site/health/insights?period=28|90|start` (422 `bad_period`). Видят участники проекта и поддержка (префикс `/api/site/health`, тот же список разрешенных адресов поддержки); поддержке числа и выводы Google не отдаются: периоды Google не читаются, пункт переподключения Google скрыт, `google_hidden: true` (решение 110).
+`GET /api/site/health/insights?period=28|90|start|custom` (422 `bad_period`); у `custom` даты `from` и `to` по Москве с той же проверкой, что у `/periods` (`analytics_scope.parse_range`, 422 `bad_range` и `range_too_long`, решение 879), числа те же, что у плиток за этот диапазон, сравнение с прошлым периодом той же длины, в ответе `range`. Видят участники проекта и поддержка (префикс `/api/site/health`, тот же список разрешенных адресов поддержки); поддержке числа и выводы Google не отдаются: периоды Google не читаются, пункт переподключения Google скрыт, `google_hidden: true` (решение 110).
 
 Ответ: `period`, `caption` (с чем сравнивали), `rules_version`, `status` (`ok`, если есть хоть одно изменение), `changes[]` (`code`, `source`, `system`, `metric`, `label`, `now`, `before`, `delta`, `pct`, `trend`, `text`, `from`, `to`, `prev_from`, `prev_to`), `not_compared[]` (`source`, `system`, `title`, `reason`, `status`: `error` или `no_data`, `text`), `context` (`articles_published`, `events[]`, `text`; у `start` null), `actions[]` (все пункты: `code`, `kind`, `system`, `source`, `text`, `link`, `link_text`), `google_hidden`, `nothing_to_do` (по всем системам; экран пересчитывает по выбранной).
 

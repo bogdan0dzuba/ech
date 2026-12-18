@@ -188,6 +188,45 @@ class EngineTests(ProbeCase):
         self.assertEqual(self.run_probe()['engine']['value'], 'unknown')
 
 
+    # приемка «сломай» PR 849, З1: /_astro/ и следы Gatsby сильны только в своих тегах; /wp-json/ спрашиваем и у static
+    def test_foreign_astro_image_does_not_turn_wordpress_into_static(self):
+        wp_weak = '<link rel=stylesheet href="/wp-content/themes/x/style.css"><script src="/wp-includes/js/jquery.js"></script>'
+        img = '<img src="https://cdn.other.dev/_astro/hero.webp">'
+        self.home(html(wp_weak + img))
+        self.assertEqual(self.run_probe()['engine']['value'], 'wordpress')
+        self.home(html(WP_HOME.replace('</head>', img + '</head>')))
+        self.assertEqual(self.run_probe()['engine']['value'], 'wordpress')
+
+    def test_gatsby_word_in_article_is_not_a_sign(self):
+        self.home(html(WP_HOME.replace('<body>hi', '<body><p>id ___gatsby в разметке</p>')))
+        self.assertEqual(self.run_probe()['engine']['value'], 'wordpress')
+        self.home(html('<html><body><div id="___gatsby"><p>x</p></div></body></html>'))
+        result = self.run_probe()
+        self.assertEqual((result['engine']['value'], result['engine']['generator']), ('static', 'gatsby'))
+
+    def test_bitrix_with_foreign_astro_stays_bitrix(self):
+        self.home(html('<meta name="generator" content="Bitrix"><img src="//x.example/_astro/y.png">'))
+        self.assertEqual(self.run_probe()['engine']['value'], 'bitrix')
+
+    def test_own_absolute_astro_asset_is_strong_foreign_is_not(self):
+        self.home(html('<script type="module" src="https://www.site.test/_astro/page.js"></script>'))
+        self.assertEqual(self.run_probe()['engine']['value'], 'static')
+        self.home(html('<script type="module" src="https://other.test/_astro/page.js"></script>'))
+        self.assertEqual(self.run_probe()['engine']['value'], 'unknown')
+
+    def test_two_generators_hugo_and_wordpress_conflict(self):
+        for a, b in (('Hugo 0.1', 'WordPress 6.5'), ('WordPress 6.5', 'Hugo 0.1')):
+            self.home(html('<meta name="generator" content="%s"><meta name="generator" content="%s">' % (a, b)))
+            self.assertEqual(self.run_probe()['engine']['value'], 'unknown')
+
+    def test_static_still_asks_wp_json_and_wordpress_api_wins_conflict(self):
+        self.home(html('<link rel="stylesheet" href="/_astro/a.css"><link href="/wp-content/a.css">'))
+        self.site.routes[('site.test', '/wp-json/')] = (
+            200, {'Content-Type': 'application/json'}, '{"name":"x","namespaces":["oembed/1.0","wp/v2"]}')
+        result = self.run_probe()
+        self.assertEqual(result['engine']['value'], 'unknown')  # оба сильные: спор, мастер спросит, в GitHub не ведем
+
+
 class MetrikaTests(ProbeCase):
     def test_several_counters_found(self):
         self.home(html(YM_HOME))

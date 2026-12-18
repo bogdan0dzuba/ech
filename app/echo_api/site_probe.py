@@ -457,6 +457,8 @@ class _Meta(html.parser.HTMLParser):
         super().__init__(convert_charrefs=True)
         self.metas = []  # (name, content)
         self.links = []  # (rel, href)
+        self.assets = []  # адреса скриптов и стилей: <script src>, <link href> (признаки генератора сайта, решение 849)
+        self.gatsby_root = False  # корневой блок id="___gatsby"
 
     def handle_starttag(self, tag, attrs):
         data = {k.lower(): (v or '') for k, v in attrs}
@@ -464,6 +466,12 @@ class _Meta(html.parser.HTMLParser):
             self.metas.append((data['name'].lower(), data.get('content', '')))
         elif tag == 'link' and 'rel' in data:
             self.links.append((data['rel'].lower(), data.get('href', '')))
+        if tag == 'script' and data.get('src') and len(self.assets) < 500:
+            self.assets.append(data['src'].strip())
+        elif tag == 'link' and data.get('href') and len(self.assets) < 500:
+            self.assets.append(data['href'].strip())
+        if data.get('id') == '___gatsby':
+            self.gatsby_root = True
 
 
 def parse_meta(text):
@@ -480,19 +488,37 @@ def _short(value, limit=80):
     return re.sub(r'\s+', ' ', value).strip()[:limit]
 
 
-def detect_engine(text, headers, meta, wp_json=None):
-    """Движок по признакам. Возвращает {'value', 'evidence'}. Неясно или конфликт признаков = unknown."""
+def _own_asset(value, prefix, origin):
+    """Адрес ресурса страницы на этом же сайте и начинается с prefix (/_astro/): относительный или своего хоста.
+    Чужие адреса (CDN другого сайта, картинка в статье) признаком генератора этого сайта не считаются."""
+    v = value.strip().lower()
+    if v.startswith(prefix) or v.startswith('.' + prefix):
+        return True
+    if not origin or not v.startswith(('http://', 'https://', '//')):
+        return False
+    parsed = urllib.parse.urlsplit(v if not v.startswith('//') else 'https:' + v)
+    own = urllib.parse.urlsplit(origin.lower()).hostname or ''
+    host = parsed.hostname or ''
+    return bool(own) and host.removeprefix('www.') == own.removeprefix('www.') and parsed.path.startswith(prefix)
+
+
+def detect_engine(text, headers, meta, wp_json=None, origin=None):
+    """Движок по признакам. Возвращает {'value', 'evidence'}. Неясно или конфликт признаков = unknown.
+    origin: адрес сайта, чтобы отличить свои ресурсы /_astro/ от чужих."""
     low = text.lower()
     header_map = {}
     for key, value in headers:
         header_map.setdefault(key, []).append(value)
-    generator = ' '.join(c for n, c in meta.metas if n == 'generator')
+    generators = [c for n, c in meta.metas if n == 'generator']
+    generator = ' '.join(generators)
     strong = {'wordpress': [], 'tilda': [], 'bitrix': [], 'static': []}
     weak = {'wordpress': [], 'tilda': [], 'bitrix': [], 'static': []}
     static_gens = []  # какие генераторы статических сайтов узнали (первый из сильных, затем слабые)
 
-    if generator.lower().startswith('wordpress'):
-        strong['wordpress'].append('generator: ' + _short(generator))
+    # каждый meta generator отдельно: два тега (Hugo и WordPress) дают два сильных признака и спор, а не первый по порядку
+    wp_gen = next((g for g in generators if g.lower().strip().startswith('wordpress')), None)
+    if wp_gen is not None:
+        strong['wordpress'].append('generator: ' + _short(wp_gen))
     if any('api.w.org' in v for v in header_map.get('link', [])) or \
             any('api.w.org' in rel + href for rel, href in meta.links):
         strong['wordpress'].append('ссылка на REST API WordPress (api.w.org)')
@@ -528,28 +554,37 @@ def detect_engine(text, headers, meta, wp_json=None):
         weak['bitrix'].append('скрипты ядра Битрикса (BX.*)')
 
     # сайт, собранный генератором из файлов (обычно хранится в git): Astro, Hugo, Next.js и другие
-    gen_low = generator.lower().strip()
-    for prefix, gen in _STATIC_GENERATORS:
-        if gen_low.startswith(prefix):
-            strong['static'].append('generator: ' + _short(generator))
-            static_gens.append(gen)
+    # сильные признаки только в своих тегах: meta generator, свои скрипты и стили /_astro/, корневой блок Gatsby;
+    # то же слово в тексте статьи или в чужом адресе картинки остается слабым признаком (приемка PR 849, З1)
+    for g in generators:
+        g_low = g.lower().strip()
+        hit = next((gen for prefix, gen in _STATIC_GENERATORS if g_low.startswith(prefix)), None)
+        if hit:
+            strong['static'].append('generator: ' + _short(g))
+            static_gens.append(hit)
             break
-    if '/_astro/' in low:
-        strong['static'].append('/_astro/ в коде')
+    if any(_own_asset(a, '/_astro/', origin) for a in meta.assets):
+        strong['static'].append('свои скрипты или стили /_astro/')
         static_gens.append('astro')
-    if '/_gatsby/' in low or '___gatsby' in low:
-        strong['static'].append('следы Gatsby в коде')
+    elif '/_astro/' in low:
+        weak['static'].append('/_astro/ в коде')
+        static_gens.append('astro')
+    if meta.gatsby_root or any(_own_asset(a, '/_gatsby/', origin) for a in meta.assets):
+        strong['static'].append('корневой блок или ресурсы Gatsby')
+        static_gens.append('gatsby')
+    elif '/_gatsby/' in low or '___gatsby' in low:
+        weak['static'].append('следы Gatsby в коде')
         static_gens.append('gatsby')
     if '/_next/static/' in low:
         weak['static'].append('/_next/static/ в коде')
         static_gens.append('next')
-    if gen_low.startswith('next.js'):
+    if any(g.lower().strip().startswith('next.js') for g in generators):
         weak['static'].append('generator: ' + _short(generator))
         static_gens.append('next')
     if '/_nuxt/' in low:
         weak['static'].append('/_nuxt/ в коде')
         static_gens.append('nuxt')
-    if gen_low.startswith('nuxt'):
+    if any(g.lower().strip().startswith('nuxt') for g in generators):
         weak['static'].append('generator: ' + _short(generator))
         static_gens.append('nuxt')
 
@@ -825,9 +860,10 @@ def _probe(url, result, fetcher, discovery=None):
     else:
         blog_reason = None
         wp_json = None
-        if detect_engine(text, page.headers, meta)['value'] in ('unknown', 'wordpress'):
+        # /wp-json/ спрашиваем и у «сайта из файлов»: WordPress без ссылки на REST API не должен уйти в GitHub
+        if detect_engine(text, page.headers, meta, origin=origin)['value'] in ('unknown', 'wordpress', 'static'):
             wp_json = _wp_json(fetcher, origin)
-        result['engine'] = detect_engine(text, page.headers, meta, wp_json)
+        result['engine'] = detect_engine(text, page.headers, meta, wp_json, origin=origin)
         result['metrika'] = find_counters(text, page.truncated)
         result['ga4'] = find_ga4(text, page.truncated)
         result['verification'] = find_verification(meta, page.truncated)

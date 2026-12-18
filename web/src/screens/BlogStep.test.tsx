@@ -150,6 +150,18 @@ describe("шаг «Блог»: экран «Подключение блога»"
     expect(screen.getByText(/Вы передали задачу ИИ-агенту/)).toBeTruthy();
   });
 
+  it("копирование не удалось: передачу не отмечаем, текст открыт, «Текст отправлен» отмечает", async () => {
+    Object.defineProperty(navigator, "clipboard", { value: { writeText: vi.fn().mockRejectedValue(new Error("denied")) }, configurable: true });
+    const api = await show(meWith("unknown", null), "/connect?step=access", { getProbe: vi.fn().mockResolvedValue(astroProbe) });
+    await userEvent.click(await screen.findByRole("button", { name: "Передать задачу ИИ-агенту" }));
+    expect(await screen.findByText("Скопируйте задание вручную")).toBeTruthy();
+    expect(api.setPublishHandoff).not.toHaveBeenCalled();
+    expect(document.querySelector("[data-handoff-panel=agent] details")?.hasAttribute("open")).toBe(true);
+    await userEvent.click(screen.getByRole("button", { name: "Текст отправлен" }));
+    await waitFor(() => expect(api.setPublishHandoff).toHaveBeenCalledWith("agent"));
+    expect(await screen.findByText("Задание скопировано")).toBeTruthy();
+  });
+
   it("«Инструкция для разработчика»: копирует ТЗ, отмечает передачу, есть «Скопировать ссылку»", async () => {
     const write = vi.fn().mockResolvedValue(undefined);
     Object.defineProperty(navigator, "clipboard", { value: { writeText: write }, configurable: true });

@@ -17,6 +17,17 @@ import { WordPressAccess } from "./WordPressAccess";
 
 type Panel = "auto" | "agent" | "developer" | null;
 
+/** Копирование не удалось: отметку «передано» клиент ставит сам, когда отправил текст. */
+function SentButton({ busy, onClick }: { busy: boolean; onClick: () => void }) {
+  return (
+    <div className="row">
+      <button type="button" className="btn sm" disabled={busy} onClick={onClick} data-handoff-sent>
+        Текст отправлен
+      </button>
+    </div>
+  );
+}
+
 const BADGE: Record<Tone, BadgeTone | undefined> = { ok: "ok", info: "accent", warn: "warn", crit: "crit", neutral: undefined };
 
 async function copy(text: string, ok: string): Promise<boolean> {
@@ -48,6 +59,7 @@ export function BlogConnect({ onLater }: { onLater?: () => void }) {
   const [pc, setPc] = useState<PublishConnection | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [panel, setPanel] = useState<Panel>(null);
+  const [copied, setCopied] = useState(true);
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [note, setNote] = useState<string | null>(null);
@@ -131,15 +143,18 @@ export function BlogConnect({ onLater }: { onLater?: () => void }) {
   const toAgent = () =>
     run("agent", async () => {
       setPanel("agent");
-      await copy(agentConnectPrompt(ctx), "Задание скопировано: вставьте его в чат с вашим ИИ-агентом");
-      await handoff("agent");
+      // отметку «передано» ставим, только когда текст у клиента: иначе статус ждал бы агента, которому ничего не ушло
+      const ok = await copy(agentConnectPrompt(ctx), "Задание скопировано: вставьте его в чат с вашим ИИ-агентом");
+      setCopied(ok);
+      if (ok) await handoff("agent");
     });
 
   const toDeveloper = () =>
     run("developer", async () => {
       setPanel("developer");
-      await copy(developerSpec(ctx), "Инструкция скопирована: отправьте ее разработчику");
-      await handoff("developer");
+      const ok = await copy(developerSpec(ctx), "Инструкция скопирована: отправьте ее разработчику");
+      setCopied(ok);
+      if (ok) await handoff("developer");
     });
 
   const later = () =>
@@ -204,9 +219,10 @@ export function BlogConnect({ onLater }: { onLater?: () => void }) {
       {panel === "auto" && <AutoPanel method={method} />}
       {panel === "agent" && (
         <div className="ai-task" data-handoff-panel="agent">
-          <b>Задание скопировано</b>
+          <b>{copied ? "Задание скопировано" : "Скопируйте задание вручную"}</b>
           <span className="small muted">Вставьте его в чат с вашим ИИ-агентом (ChatGPT, Claude, Cursor и др.). Агент сам изучит сайт и подготовит подключение, паролей в задании нет. Когда он закончит, нажмите «Проверить подключение».</span>
-          <details>
+          {!copied && <SentButton busy={busy !== null} onClick={() => run("agent", async () => { await handoff("agent"); setCopied(true); })} />}
+          <details open={!copied}>
             <summary className="small">Показать задание</summary>
             <pre className="ai-task-text mono small">{agentConnectPrompt(ctx)}</pre>
           </details>
@@ -214,14 +230,15 @@ export function BlogConnect({ onLater }: { onLater?: () => void }) {
       )}
       {panel === "developer" && (
         <div className="ai-task" data-handoff-panel="developer">
-          <b>Инструкция скопирована</b>
+          <b>{copied ? "Инструкция скопирована" : "Скопируйте инструкцию вручную"}</b>
           <span className="small muted">Отправьте ее разработчику текстом или ссылкой. Паролей в ней нет. Когда он закончит, нажмите «Проверить подключение».</span>
+          {!copied && <SentButton busy={busy !== null} onClick={() => run("developer", async () => { await handoff("developer"); setCopied(true); })} />}
           <div className="row">
             <button type="button" className="btn sm" onClick={() => void copy(handoffLink(window.location.origin, ctx, "dev"), "Ссылка скопирована: отправьте ее разработчику")}>
               Скопировать ссылку
             </button>
           </div>
-          <details>
+          <details open={!copied}>
             <summary className="small">Показать инструкцию</summary>
             <pre className="ai-task-text mono small">{developerSpec(ctx)}</pre>
           </details>

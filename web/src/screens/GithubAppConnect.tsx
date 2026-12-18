@@ -5,6 +5,9 @@ import { githubAppErrorText } from "../errors";
 import { APP_CONSENT_LABEL, APP_CONSENT_RISKS } from "../repoAccess";
 import { Banner, LoadingBlock } from "../ui/kit";
 
+/** Риск, который подпись согласия не покрывает (сборка на любой ветке выкладывает статью до слияния): виден всегда. */
+const BUILD_RISK = APP_CONSENT_RISKS.find((r) => r.includes("в любую ветку")) ?? null;
+
 /**
  * Подключение репозитория сайта через приложение Echo AI на GitHub (docs/GITHUB-APP.md, раздел 3): рекомендуемый способ, токен
  * создавать не нужно. Риски и согласие показываем до ухода на GitHub; кнопка «Установить» ведет на установку, «Приложение уже
@@ -16,7 +19,7 @@ export function GithubAppConnect({ stale, busy, onStart }: { stale: boolean; bus
     <div className="stack" data-github-app>
       <h3 style={{ fontSize: 16, margin: 0 }}>Подключить через GitHub (рекомендуем)</h3>
       <p className="small muted" style={{ margin: 0 }}>
-        Пароли и ключи не нужны. На GitHub выберите «Only select repositories», репозиторий сайта и нажмите «Install»: вы вернетесь сюда сами.
+        Пароли и ключи не нужны. На GitHub выберите аккаунт или организацию, где лежит сайт, затем «Only select repositories» и один репозиторий сайта, нажмите «Install» и «Authorize»: вы вернетесь сюда сами. В организацию приложение ставит ее владелец.
       </p>
       {stale ? (
         <Banner kind="warn">
@@ -27,15 +30,21 @@ export function GithubAppConnect({ stale, busy, onStart }: { stale: boolean; bus
         </Banner>
       ) : (
         <>
-          {/* риски свернуты (docs/CONNECT-BLOG.md, раздел 2): суть согласия в подписи галочки, подробности по раскрытию до нажатия */}
+          {/* решение 849: риски свернуты, суть согласия в подписи галочки; риск выхода статьи до слияния подпись не покрывает,
+              поэтому он виден над галочкой всегда */}
           <details className="stack" data-app-consent-risks>
             <summary className="small">Что получит приложение и что важно знать</summary>
             <ul className="stack small" style={{ margin: "8px 0 0", paddingLeft: 18 }}>
-              {APP_CONSENT_RISKS.map((r) => (
+              {APP_CONSENT_RISKS.filter((r) => r !== BUILD_RISK).map((r) => (
                 <li key={r}>{r}</li>
               ))}
             </ul>
           </details>
+          {BUILD_RISK && (
+            <p className="small" style={{ margin: 0 }} data-app-build-risk>
+              {BUILD_RISK}
+            </p>
+          )}
           <label className="row small" style={{ alignItems: "flex-start", gap: 8 }}>
             <input type="checkbox" checked={consent} onChange={(e) => setConsent(e.target.checked)} />
             <span>{APP_CONSENT_LABEL}</span>

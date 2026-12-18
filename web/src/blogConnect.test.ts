@@ -70,7 +70,8 @@ describe("статус", () => {
 
   it("ошибка называет способ исправить", () => {
     expect(statusView(pc({ state: "error", fix: "place_conflict" })).text).toMatch(/Поменяйте ответ или отключите лишний способ/);
-    expect(statusView(pc({ state: "error", fix: "engine_changed" })).text).toMatch(/Исправьте движок/);
+    expect(statusView(pc({ state: "error", fix: "engine_changed" })).text).toMatch(/сайт указан не на WordPress/);
+    expect(statusView(pc({ state: "error", fix: "engine_unknown" })).text).toMatch(/Не знаем, на чем сделан сайт/);
     expect(statusView(pc({ state: "error", kind: "repo", fix: "repo_needs_action" })).text).toMatch(/подключите его заново/);
     expect(statusView(pc({ state: "action_required", fix: "dns_pending" })).text).toMatch(/Добавьте запись домена/);
   });

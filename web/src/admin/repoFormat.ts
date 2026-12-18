@@ -62,3 +62,12 @@ export function repoFormatErrorText(e: unknown): string {
   }
   return aiKeyErrorText(e);
 }
+
+/** Признаки кода продукта рядом с сайтом (`evidence.product_signs`), чтобы админ видел, что сработало (приемка PR 953, Н1). */
+export const PRODUCT_SIGN: Record<string, string> = {
+  docker: "Dockerfile или compose",
+  migrations: "миграции базы",
+  server_code: "серверный код",
+  infra: "файлы инфраструктуры",
+  many_workflows: "больше 3 работ CI (слабый признак)",
+};

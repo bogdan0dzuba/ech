@@ -555,18 +555,80 @@ def test_admin_suggest_releases_github_slot_before_live_check(admin, db, detecto
     repo_access._SLOTS.release()  # noqa: SLF001
 
 
-def test_product_signs_by_paths_only():
+WORKFLOWS = [".github/workflows/w%d.yml" % i for i in range(5)]
+
+
+@pytest.mark.parametrize("paths", [
+    ["src/content/blog/a.md", "package.json", "astro.config.mjs", "src/pages/index.astro"],
+    ["Gemfile", "_config.yml", "_posts/2020-01-01-a.md"],  # Jekyll (GitHub Pages)
+    ["go.mod", "hugo.toml", "content/a.md"],  # Hugo с модулями
+    ["composer.json", "index.html"],
+    [".devcontainer/Dockerfile", "astro.config.mjs"],  # контейнер разработки
+    ["src/content/blog/migrations/index.md", "src/content/docs/migrations/v2.md"],  # раздел статей
+    ["docs/migrations/upgrade.py"],
+    ["src/data/app.yaml"],  # файл данных сайта, не конфигурация App Engine
+    ["app/page.tsx", "app/api/route.ts", "src/pages/api/form.ts"],  # Next.js и Astro: сам сайт
+    ["src/app.ts"] + WORKFLOWS[:3],  # три работы CI не признак
+    ["node_modules/x/server/index.js", "vendor/y/Dockerfile"],
+])
+def test_product_signs_static_sites_are_clean(paths):
+    """Приемка PR 953, С1: обычный статический сайт не получает «код продукта»."""
+    from echo_api.publishing.repo_detect import product_signs
+    assert product_signs(paths) == []
+
+
+@pytest.mark.parametrize("paths,signs", [
+    (["Dockerfile", "web/index.html"], ["docker"]),
+    (["Containerfile"], ["docker"]),
+    (["dockerfile"], ["docker"]),
+    (["deploy/docker-compose.prod.yml"], ["docker"]),
+    (["compose.yaml"], ["docker"]),
+    (["app/migrations/versions/0001_init.py"], ["migrations", "server_code"]),
+    (["alembic/versions/1.py"], ["migrations"]),
+    (["db/migrate/20200101_create.rb"], ["migrations"]),
+    (["prisma/migrations/1/migration.sql"], ["migrations"]),
+    (["server/index.js"], ["server_code"]),  # С2: серверный JS и TS
+    (["server/routes/users.ts"], ["server_code"]),
+    (["backend/src/main.ts"], ["server_code"]),  # NestJS
+    (["apps/api/src/main.ts"], ["server_code"]),  # монорепозиторий
+    (["product/backend/main.go"], ["server_code"]),  # на любой глубине
+    (["cmd/tool/main.go"], ["server_code"]),
+    (["manage.py"], ["server_code"]),
+    (["pom.xml"], ["server_code"]),
+    (["build.gradle"], ["server_code"]),
+    (["mix.exs"], ["server_code"]),
+    (["src/main.rs"], ["server_code"]),
+    (["infra/main.tf"], ["infra"]),
+    (["charts/app/Chart.yaml"], ["infra"]),
+    (["k8s/deploy.yaml"], ["infra"]),
+    (["ops/systemd/echo-api.service"], ["infra"]),
+    (["Procfile"], ["infra"]),
+    (["fly.toml"], ["infra"]),
+    (["app.yaml"], ["infra"]),
+    (WORKFLOWS, ["many_workflows"]),
+    (["app/echo_api/main.py", "app/migrations/versions/0001_init.py", "ops/systemd/echo-api.service",
+      "site/build.mjs"] + WORKFLOWS, ["migrations", "server_code", "infra", "many_workflows"]),
+])
+def test_product_signs_by_paths_only(paths, signs):
     """Часть 4 решения 895: код продукта рядом с сайтом виден по путям дерева, файлы не читаются."""
     from echo_api.publishing.repo_detect import product_signs
-    assert product_signs(["src/content/blog/a.md", "package.json", "astro.config.mjs", "src/pages/index.astro"]) == []
-    ech_like = ["app/echo_api/main.py", "app/migrations/versions/0001_init.py", "ops/systemd/echo-api.service",
-                "site/build.mjs"] + [".github/workflows/w%d.yml" % i for i in range(5)]
-    assert product_signs(ech_like) == ["migrations", "server_code", "infra", "many_workflows"]
-    assert product_signs(["Dockerfile", "web/index.html"]) == ["docker"]
-    assert product_signs(["deploy/docker-compose.prod.yml"]) == ["docker"]
-    assert product_signs(["go.mod", "cmd/server/main.go"]) == ["server_code"]
-    # статический сайт с ts в src и тремя работами CI не продукт (признак: больше трех)
-    assert product_signs(["src/app.ts"] + [".github/workflows/w%d.yml" % i for i in range(3)]) == []
+    assert product_signs(paths) == signs
+
+
+@pytest.mark.parametrize("files,signs", [
+    ({"alembic/versions/1.py": b"x = 1\n"}, ["migrations"]),
+    ({"infra/main.tf": b"terraform {}\n"}, ["infra"]),
+])
+def test_any_strong_sign_alone_warns(files, signs):
+    """Каждый сильный признак сам дает product_code (не только docker)."""
+    s = run(site(files))
+    assert s.evidence["product_signs"] == signs and "product_code" in s.warnings
+
+
+def test_weak_sign_alone_does_not_warn():
+    """Слабый признак (больше трех работ CI) записан, но предупреждения не дает."""
+    s = run(site({".github/workflows/w%d.yml" % i: b"on: workflow_dispatch\n" for i in range(4)}))
+    assert s.evidence["product_signs"] == ["many_workflows"] and "product_code" not in s.warnings
 
 
 def test_product_code_warning_in_suggestion():

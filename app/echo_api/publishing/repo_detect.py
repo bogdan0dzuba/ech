@@ -12,8 +12,8 @@
 - адрес: `https://<хост сайта>/<последняя часть каталога>/{slug}/` (или без слеша), подтверждается живой проверкой
   одного существующего адреса (`live_page.check` без заголовка: 200 на тот же путь);
 - код продукта рядом с сайтом (SITE-REPO-ISOLATION, раздел 5; часть 4а решения 895): признаки по путям дерева без
-  чтения файлов (`product_signs`): Dockerfile и compose, каталоги миграций, серверный код в `app/`, `server/`, `api/`,
-  `backend/`, файлы инфраструктуры; больше 3 работ CI это слабый признак. Признак дает предупреждение `product_code`:
+  чтения файлов и без каталогов содержимого (`product_signs`): Dockerfile и compose, код миграций, серверный код,
+  файлы инфраструктуры; больше 3 работ CI это слабый признак. Сильный признак дает предупреждение `product_code`:
   приложение получит запись во весь репозиторий; варианты для клиента в SITE-REPO-ISOLATION, раздел 5;
 - сборка сайта: работы `.github/workflows` с запуском по `push` (сайт пересобирается сам после слияния) и признак
   «запуск по push в любую ветку» (статья может выйти до слияния, SITE-REPO.md, раздел 2, риски).
@@ -54,28 +54,64 @@ MISSING_SLUG = "echo-missing-page-7f3a9c"  # заведомо несуществ
 SAFE_NAME = re.compile(r"^[A-Za-z0-9._/-]{1,100}$")
 SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,199}$")
 ARTICLE_RE = re.compile(r"^(?P<dir>.+)/(?P<name>[^/]+)\.(?P<ext>md|mdx)$")
-# признаки кода продукта по путям (product_signs): только имена, файлы не читаются
-_DOCKER = re.compile(r"(^|/)(Dockerfile(\.[A-Za-z0-9_-]+)?|[A-Za-z0-9_.-]+\.dockerfile|(docker-)?compose(\.[A-Za-z0-9_-]+)?\.ya?ml)$")
-_MIGRATIONS = re.compile(r"(^|/)(migrations|alembic|db/migrate|prisma/migrations)/")
-_SERVER = re.compile(r"^(app|server|api|backend|services|internal|cmd)/(.+/)?[^/]+\.(py|go|rb|java|kt|php|rs|cs|ex|exs)$")
-_SERVER_ROOT = frozenset({"go.mod", "Cargo.toml", "manage.py", "Gemfile", "pom.xml", "build.gradle", "mix.exs",
-                          "composer.json"})
-_INFRA = re.compile(r"(^|/)([^/]+\.tf|Chart\.yaml|Procfile|fly\.toml|app\.yaml|k8s/[^/]+\.ya?ml|systemd/[^/]+\.service)$")
+# признаки кода продукта по путям (product_signs): только имена, файлы не читаются. Правила узкие, чтобы обычный
+# статический сайт (Jekyll с Gemfile, Hugo с go.mod, контейнер разработки, раздел статей «migrations») не получал
+# «код продукта» (приемка PR 953, С1), а серверный JS и TS в server/ и backend/ был виден (С2). Скрытые каталоги
+# (`.devcontainer/`, `.github/` и др.) тоже не смотрятся.
+_CONTENT_DIRS = frozenset({"content", "docs", "doc", "_posts", "posts", "_drafts", "blog", "articles", "pages",
+                           "node_modules", "vendor", "public", "static", "assets", "themes"})
+_DOCKER = re.compile(r"^(dockerfile|containerfile)(\.[a-z0-9_-]+)?$|^[a-z0-9_.-]+\.dockerfile$"
+                     r"|^(docker-)?compose(\.[a-z0-9_-]+)?\.ya?ml$")
+_MIGRATION_DIRS = ("migrations/", "alembic/", "db/migrate/", "prisma/migrations/")
+_CODE_EXT = re.compile(r"\.(py|go|rb|java|kt|php|rs|cs|ex|exs|sql)$")
+_JS_EXT = re.compile(r"\.(js|mjs|cjs|ts|mts|cts)$")
+_SERVER_DIRS = frozenset({"server", "backend", "api", "services", "internal", "cmd", "app"})
+_JS_SERVER_DIRS = frozenset({"server", "backend"})  # app/, api/ с JS и TS это обычно сам сайт (Next.js, Astro)
+_APPS_SERVER = re.compile(r"(^|/)apps/(api|server|backend)/.+\.(js|mjs|cjs|ts|mts|cts|py|go|rb|java|kt|php|rs|cs)$")
+_SERVER_ROOT = frozenset({"manage.py", "pom.xml", "build.gradle", "build.gradle.kts", "mix.exs"})
+_INFRA = re.compile(r"(^|/)([^/]+\.tf|Chart\.yaml|k8s/[^/]+\.ya?ml|systemd/[^/]+\.service)$")
+_INFRA_ROOT = frozenset({"Procfile", "fly.toml", "app.yaml"})
 _WORKFLOW = re.compile(r"^\.github/workflows/[A-Za-z0-9._-]{1,100}\.ya?ml$")
 STRONG_SIGNS = ("docker", "migrations", "server_code", "infra")
 
 
+def _in_content(parts: list[str]) -> bool:
+    return any(d in _CONTENT_DIRS or d.startswith(".") for d in parts)
+
+
+def _server_file(path: str) -> bool:
+    parts = path.split("/")
+    dirs, name = parts[:-1], parts[-1]
+    if _in_content(dirs):
+        return False
+    if _APPS_SERVER.search(path):
+        return True
+    if path in _SERVER_ROOT:
+        return True
+    if path == "src/main.rs":
+        return True
+    if any(d in _SERVER_DIRS for d in dirs) and _CODE_EXT.search(name) and not name.endswith(".sql"):
+        return True
+    return any(d in _JS_SERVER_DIRS for d in dirs) and bool(_JS_EXT.search(name))
+
+
 def product_signs(paths: list[str]) -> list[str]:
     """Признаки кода программного продукта в репозитории сайта (по путям). Сильные: docker, migrations, server_code,
-    infra; слабый: many_workflows (больше 3 работ CI). Пусто: похоже на репозиторий только сайта."""
+    infra; слабый: many_workflows (больше 3 работ CI), сам предупреждения не дает. Каталоги содержимого сайта
+    (`content/`, `docs/`, `_posts/`, `.devcontainer/` и др.) не смотрятся. Пусто: похоже на репозиторий только сайта."""
     signs = []
-    if any(_DOCKER.search(p) for p in paths):
+
+    def outside(path: str) -> bool:
+        return not _in_content(path.split("/")[:-1])
+
+    if any(_DOCKER.match(p.rsplit("/", 1)[-1].lower()) and outside(p) for p in paths):
         signs.append("docker")
-    if any(_MIGRATIONS.search(p) for p in paths):
+    if any(outside(p) and _CODE_EXT.search(p) and any(("/" + p).find("/" + m) >= 0 for m in _MIGRATION_DIRS)
+           for p in paths):
         signs.append("migrations")
-    if any(_SERVER.match(p) for p in paths) or any(p in _SERVER_ROOT for p in paths):
+    if any(_server_file(p) for p in paths):
         signs.append("server_code")
-    if any(_INFRA.search(p) for p in paths):
+    if any((_INFRA.search(p) and outside(p)) or p in _INFRA_ROOT for p in paths):
         signs.append("infra")
     if sum(1 for p in paths if _WORKFLOW.match(p)) > 3:
         signs.append("many_workflows")

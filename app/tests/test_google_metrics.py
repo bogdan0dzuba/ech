@@ -790,7 +790,7 @@ def test_generative_zero_from_google_is_zero(genv, web, db, gw, ggw, api):
     cid = world(web, db, ggw)
     api.gen = {"impressions": 0, "clicks": 0, "ctr": 0.0}
     collect(cid, ggw, api)
-    # нули показов и кликов это числа Google, а CTR без показов нет (решение 874, как нулевой день решения 805)
+    # нули показов и кликов это числа Google, а CTR без показов нет (решение 876, как нулевой день решения 805)
     assert values(health(web)["google_genai"]) == {"impressions": 0, "clicks": 0, "ctr": None}
 
 
@@ -979,7 +979,7 @@ def test_generative_no_rows_without_old_numbers_is_no_data(genv, web, db, gw, gg
         "no_data", "google_no_rows", [], True)
 
 
-# ---- нулевые показы и позиция, которой нет (решение 874, echo-ai.tech 18.12.2026) -----------------------------
+# ---- нулевые показы и позиция, которой нет (решение 876, echo-ai.tech 18.12.2026) -----------------------------
 
 def _real_api(reply):
     """Настоящий разбор GoogleApi поверх ответа Search Console (без сети): так проверяется путь «ответ -> кабинет»."""

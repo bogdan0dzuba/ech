@@ -489,7 +489,7 @@ def test_api_accepts_only_known_report_filter():
 
 
 def test_window_without_visits_is_no_rows_not_zero_and_missing_numbers_are_not_numbers(db, gw, world):
-    # решение 874: итог 0 визитов за окно это «Метрика визитов не зафиксировала» (строк отчета нет; счетчик новый или
+    # решение 876: итог 0 визитов за окно это «Метрика визитов не зафиксировала» (строк отчета нет; счетчик новый или
     # его кода нет на сайте), а не ноль трафика: отметка проверки no_rows без чисел, на экране своя причина
     cid = make_client(db, picked=[1])
     world.add(111, "TOKEN-A", goals=[1], visits=0, reaches={1: 0})

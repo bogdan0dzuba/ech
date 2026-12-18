@@ -154,7 +154,7 @@ ERROR_CODES = frozenset({"error", "yandex_unavailable", "token_rejected", "rate_
                          # Google (google_metrics): код ApiError.code, без текста ответа
                          "unavailable", "scope_missing", "app_unavailable",
                          # Google ответил, но строк нет (новый сайт, ресурс без сеансов), или Метрика за окно не
-                         # насчитала ни одного визита (решение 874): проверка была, числа нет
+                         # насчитала ни одного визита (решение 876): проверка была, числа нет
                          "no_rows"})
 GOOGLE_KEYS = ("google_search", "google_genai", "google_traffic")
 GENAI_NOTE = ("Отдельный замер генеративного поиска Google: с показами и кликами поиска выше он не складывается. "
@@ -700,7 +700,7 @@ def _google_gate(key: str, spec: dict, site: Site, gconn) -> dict | None:
     return None
 
 
-# Сервис ответил без строк за период (отметка проверки no_rows): причина на экране по источнику (решение 874)
+# Сервис ответил без строк за период (отметка проверки no_rows): причина на экране по источнику (решение 876)
 NO_ROWS_REASON = {"goals": "metrika_no_visits", **{k: "google_no_rows" for k in GOOGLE_KEYS}}
 NO_ROWS_LAST = {"goals": "Последняя проверка Метрики (%s) визитов за период не нашла: показаны прежние числа с их "
                          "датой.",

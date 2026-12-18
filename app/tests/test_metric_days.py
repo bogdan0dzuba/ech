@@ -805,7 +805,7 @@ def test_empty_filtered_report_does_not_turn_humans_into_zero(web, db, client, g
     assert rows and all(r.data.get("visits_no_robots") is None for r in rows.values() if r.data)
 
 
-# ---- новый клиент без накопленной статистики (решение 874, echo-ai.tech 18.12.2026) --------------------------------
+# ---- новый клиент без накопленной статистики (решение 876, echo-ai.tech 18.12.2026) --------------------------------
 
 def _gsc_site(web, db, ggw):  # noqa: F811
     sign_in(web)

@@ -67,7 +67,7 @@ GRAIN = "day"
 # до «сегодня минус 3 дня», GA4 до «вчера»)
 DAY_SOURCES = {"search": 3, "goals": 3, "google_search": 3, "google_genai": 3, "google_traffic": 1}
 GOOGLE_DAY = ("google_search", "google_genai", "google_traffic")
-NO_ROWS = frozenset(sh.NO_ROWS_REASON.values())  # причины «сервис ответил без строк» (решение 874)
+NO_ROWS = frozenset(sh.NO_ROWS_REASON.values())  # причины «сервис ответил без строк» (решение 876)
 PERIODS = {"28": 28, "90": 90}
 DEPTH_DAYS = 180  # глубина догрузки: период 90 дней и прежний такой же для сравнения
 REFRESH_DAYS = 7  # пустые последние дни перечитываются (данные дня могут прийти позже)
@@ -327,7 +327,7 @@ def periods(db: Session, client_id, key: str, period: str, start: date | None = 
                 stored["status"] == "no_data" and (key not in sh.GOOGLE_KEYS or stored.get("reason") in NO_ROWS)
                 and stored.get("reason") not in (None, "not_collected_yet", "no_numbers")):
             # сервис ответил без строк (Метрика без единого визита за окно, Google без строк): та же причина, что у
-            # «Здоровья сайта», а не «числа по дням еще не собраны» (решение 874)
+            # «Здоровья сайта», а не «числа по дням еще не собраны» (решение 876)
             body.update(status=stored["status"], reason=stored.get("reason"))
         else:
             body["reason"] = "days_not_collected_yet" if stored["status"] in ("ok", "stale") else "not_collected_yet"
@@ -572,7 +572,7 @@ def _google_days(api, source: str, token: str, subject: str, first: date, last: 
         conv = lambda r: {"sessions": r["sessions"], "users": r["users"]}  # noqa: E731
     else:
         got = (api.gsc_daily if source == "google_search" else api.gsc_generative_daily)(token, subject, a, b)
-        # то же правило, что у итогов сборщика: день с нулем показов это нули Google без CTR и позиции (решение 874)
+        # то же правило, что у итогов сборщика: день с нулем показов это нули Google без CTR и позиции (решение 876)
         conv = lambda r: gm.search_numbers(r, position=source == "google_search")  # noqa: E731
     days = {first + timedelta(days=i): (conv(got[(first + timedelta(days=i)).isoformat()])
                                         if (first + timedelta(days=i)).isoformat() in got else None)

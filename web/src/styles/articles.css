@@ -1,0 +1,64 @@
+/* Раздел «Статьи» (Issue 865, пакет П4): список со строками и карточка статьи по запросу.
+   Общие классы (.sec, .kpi*, .stable*, .seg, .stabs) живут в styles.css, здесь только свое. Рамка одна: у списка;
+   внутри карточки блоки разделены линиями, карточек в карточке нет. */
+
+.alist { border: 1px solid var(--line); border-radius: var(--r); background: var(--surface); min-width: 0; overflow: hidden; }
+.alist-bar { display: flex; flex-wrap: wrap; gap: 10px 16px; align-items: center; justify-content: space-between; padding: 12px 18px; border-bottom: 1px solid var(--line); }
+.alist-bar .seg-group { display: flex; flex-wrap: wrap; gap: 8px 14px; align-items: center; min-width: 0; }
+.alist-bar .seg-cap { font-size: 13px; color: var(--muted); }
+.alist-empty { padding: 20px 18px; }
+
+.arows { list-style: none; margin: 0; padding: 0; }
+.arow-head, .arow-line { display: grid; grid-template-columns: minmax(0, 1fr) 130px 92px 92px 76px 112px; gap: 10px 14px; align-items: start; padding: 12px 18px; }
+.arow-head { font-size: 12px; color: var(--muted); font-weight: 500; border-bottom: 1px solid var(--line); background: var(--surface-2); padding-top: 8px; padding-bottom: 8px; }
+.arow-head .num, .arow .num { text-align: right; font-variant-numeric: tabular-nums; }
+.arow { border-top: 1px solid var(--line); }
+.arow:first-child { border-top: 0; }
+.arow[data-open="true"] { background: var(--surface); }
+.arow-title { font-weight: 500; color: var(--fg); overflow-wrap: anywhere; }
+.arow-main { min-width: 0; display: grid; gap: 3px; }
+.arow-main a { overflow-wrap: anywhere; }
+.arow-cell { min-width: 0; font-size: 14px; }
+.arow-cell .muted { font-size: 12.5px; }
+.arow-toggle { justify-self: end; }
+.arow-toggle .chev { display: inline-block; transition: transform .15s; }
+.arow-toggle[aria-expanded="true"] .chev { transform: rotate(180deg); }
+.arow-detail { padding: 4px 18px 18px; }
+
+/* Список «На согласовании и в работе»: строка-ссылка с плашкой статуса; у вышедших рядом кнопка «Результаты» */
+.wrow { display: flex; gap: 10px 16px; align-items: center; padding: 14px 18px; }
+.wrow-link { flex: 1 1 auto; min-width: 0; display: flex; gap: 10px 16px; align-items: flex-start; justify-content: space-between; color: inherit; text-decoration: none !important; }
+.wrow-main { display: grid; gap: 3px; min-width: 0; }
+.wrow-link:hover .arow-title { text-decoration: underline; }
+.wrow > .btn { flex: 0 0 auto; }
+
+/* Карточка статьи */
+.acard { display: grid; gap: 14px; min-width: 0; }
+.acard-top { display: flex; flex-wrap: wrap; gap: 6px 18px; justify-content: space-between; align-items: baseline; }
+.acard-links { display: flex; gap: 6px 16px; flex-wrap: wrap; }
+.acard-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 420px), 1fr)); gap: 0 28px; align-items: start; }
+.acard-block { min-width: 0; padding: 14px 0; border-top: 1px solid var(--line); display: grid; gap: 8px; align-content: start; }
+.acard-h { margin: 0; font-size: 14px; font-weight: 600; letter-spacing: -.01em; display: flex; align-items: center; gap: 6px; }
+.acard-line { font-size: 14px; }
+.acard-tools { display: flex; gap: 8px; flex-wrap: wrap; }
+.acard .block { display: block; }
+.acard .acard-table th, .acard .acard-table td { padding: 8px 10px; }
+.acard-history { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
+.acard-history li { display: grid; grid-template-columns: 92px minmax(0, 1fr); gap: 10px; font-size: 14px; }
+.acard .kpi-grid { margin-top: 2px; }
+.acard-block p { margin: 0; }
+
+@media (max-width: 860px) {
+  .arow-head { display: none; }
+  .arow-line { grid-template-columns: repeat(3, minmax(0, 1fr)); padding: 12px 14px; }
+  .arow-main { grid-column: 1 / -1; }
+  .arow-cell[data-label]::before { content: attr(data-label); display: block; font-size: 12px; color: var(--muted); }
+  .arow-cell.num { text-align: left; }
+  .arow-toggle { grid-column: 1 / -1; justify-self: stretch; }
+  .arow-toggle .btn { width: 100%; }
+  .arow-detail { padding: 0 14px 16px; }
+  .alist-bar { padding: 10px 14px; }
+  .wrow { padding: 12px 14px; flex-wrap: wrap; }
+  .wrow-link { flex-wrap: wrap; }
+  .acard-history li { grid-template-columns: 84px minmax(0, 1fr); }
+}

@@ -1212,8 +1212,11 @@ export const scenarios = {
     check(await page.getByText("Шум вентиляции").isVisible(), "ранее вышедшая статья в списке");
     check((await page.locator("ul[aria-label=\"Вышедшие материалы\"] a[href^=\"https://ventprom.example\"]").count()) === 2, "у каждой строки ссылка на статью");
     check(!/позици[яи] [0-9]|трафик: \d/i.test(await page.locator("main").innerText().catch(() => "")), "в списке нет обещаний позиций и трафика");
-    // Результаты по статье (Issue #453): числа с периодом и источником, «рано судить» и «нет данных» словами, не нулями
-    await page.getByText("Результаты", { exact: true }).first().waitFor();
+    // Итоги и подробности по запросу (Issue #453, #865): числа с периодом и источником, «рано судить» и «нет данных» словами, не нулями
+    check(await page.locator("[data-metric=\"published\"]").isVisible(), "над списком итоги по вышедшим статьям");
+    check((await page.getByRole("region", { name: "В поиске: показы и переходы" }).count()) === 0, "подробности не открыты, пока не нажали");
+    await page.getByRole("button", { name: /Подробнее/ }).first().click();
+    await page.getByRole("region", { name: "В поиске: показы и переходы" }).waitFor();
     check(await page.getByText(/Числа из Google Search Console/).first().isVisible(), "у результатов назван источник");
     check(await page.getByText(/Это наблюдение, а не вывод о причине/).first().isVisible(), "результаты поданы как наблюдение");
     check(await page.getByText(/Яндекс:.*в поиске/).first().isVisible(), "состояние страницы в поиске Яндекса показано");

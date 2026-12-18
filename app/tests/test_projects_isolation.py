@@ -331,7 +331,7 @@ ISOLATION = {
     "company_profile_run": ROUTE + " (состояние изучения); запись: " + WORKER,
     "company_profile_fact": WORKER + " (источник элемента отдается только своему клиенту, выборка по client_id)",
     "company_profile_draft": ROUTE, "company_profile_change": ROUTE, "company_profile_confirm": ROUTE + " (журнал)",
-    # комментарий к теме и замена темы из резерва (миграция 0092): кабинет по client_id из current, владелец проекта
+    # комментарий к теме и замена темы из резерва (миграция 0094): кабинет по client_id из current, владелец проекта
     "strategy_topic_note": ROUTE + " (чтение через стратегию, админка читает через шаги)",
     "strategy_topic_pin": ROUTE,
     "site_index": WORKER + " (дочитывание после плана оптимизации), в кабинете через стратегию",

@@ -97,7 +97,7 @@ def cloud_brief_sha(db: Session, client_id) -> str:
 
 
 def _pins(db: Session, client_id, site: Site) -> dict:
-    """Закрепленные темы (замена из резерва, миграция 0092): ключ темы -> место в плане и запрос замененной темы. Ключи
+    """Закрепленные темы (замена из резерва, миграция 0094): ключ темы -> место в плане и запрос замененной темы. Ключи
     пересчитываются из запроса, как у отклонений."""
     rows = db.scalars(select(StrategyTopicPin).where(StrategyTopicPin.client_id == client_id,
                                                      StrategyTopicPin.site_id == site.id)).all()
@@ -454,7 +454,7 @@ def view(db: Session, client_id, hide_google: bool = False) -> dict:
         for card in result.get("topics") or []:
             v = vetoes.get(card.get("key"))
             card["vetoed_now"] = None if v is None else {"reason": v["reason"], "at": v["rejected_at"]}
-            card["note"] = notes.get(card.get("key"))  # комментарий клиента без отклонения (миграция 0092)
+            card["note"] = notes.get(card.get("key"))  # комментарий клиента без отклонения (миграция 0094)
         if hide_google:
             result["state"] = [_hide_google(s) for s in result.get("state") or []]
         out["strategy"] = {"version": row.version, "built_at": _iso(row.built_at), "inputs": row.inputs,

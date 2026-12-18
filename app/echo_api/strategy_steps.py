@@ -139,7 +139,7 @@ def _ymyl(db: Session, cid, plan: dict) -> tuple[dict, list]:
             return _step("ymyl", True, text="Новых тем для генерации в этом плане нет: по части тем статьи уже есть, "
                                             "остальное обновления страниц сайта."), []
         return _step("ymyl", True, text="В плане нет тем для новых статей: только обновления страниц сайта."), []
-    notes = svc.notes_of(db, cid)  # комментарии клиента к темам (миграция 0092): команда видит их рядом с темой
+    notes = svc.notes_of(db, cid)  # комментарии клиента к темам (миграция 0094): команда видит их рядом с темой
     topics = [{"key": r["key"], "query": r["primary_query"], "ymyl": cards.get(r["key"], {}).get("ymyl"),
                "ymyl_prev": cards.get(r["key"], {}).get("ymyl_prev"),
                "client_note": (notes.get(r["key"]) or {}).get("text")} for r in prep["rows"]]

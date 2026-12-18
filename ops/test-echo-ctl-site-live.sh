@@ -295,6 +295,8 @@ for i in 1 2 3 4 5 6 7 8; do mkdir "$G/$(gname "$A" "$i")"; touch -d "-$((20 - i
 mkdir "$G/$(gname "$B" 9)"; touch -d '-3 hours' "$G/$(gname "$B" 9)"; : > "$G/blog/$(printf '%040d' 9).tar"
 : > "$G/blog/$(printf '%040d' 10).tar"; : > "$G/blog/$(printf '%040d' 11).tar"
 mkdir "$G/old.tmp.abcdef" "$G/new.tmp.abcdef"; touch -d '-2 hours' "$G/old.tmp.abcdef"
+# остаток прерванного удаления (сборка уже переименована в .gc.): старый убирается, свежий нет (хвост приемки PR 1006)
+mkdir "$G/$(gname "$A" 20).gc.4242" "$G/$(gname "$A" 21).gc.4243"; touch -d '-2 hours' "$G/$(gname "$A" 20).gc.4242"
 : > "$G/blog/x.tar.tmp.abcdef"; touch -d '-2 hours' "$G/blog/x.tar.tmp.abcdef"
 ln -s /etc "$G/$(gname "$A" 12)"
 : > "$STATE/site-live/lists/.$H6.999"; touch -d '-2 hours' "$STATE/site-live/lists/.$H6.999"
@@ -306,6 +308,7 @@ for i in 2 3; do [[ ! -e "$G/$(gname "$A" "$i")" && ! -e "$G/blog/$(printf '%040
 [[ -d "$G/$(gname "$B" 9)" && -f "$G/blog/$(printf '%040d' 9).tar" ]] || fail "14: удалена новая сборка релиза B"
 [[ -f "$G/blog/$(printf '%040d' 10).tar" && ! -e "$G/blog/$(printf '%040d' 11).tar" ]] || fail "14: исходник выложенного перечня"
 [[ ! -e "$G/old.tmp.abcdef" && -d "$G/new.tmp.abcdef" && ! -e "$G/blog/x.tar.tmp.abcdef" ]] || fail "14: временные"
+[[ ! -e "$G/$(gname "$A" 20).gc.4242" && -d "$G/$(gname "$A" 21).gc.4243" ]] || fail "14: остаток .gc. (старый удален, свежий цел)"
 [[ -L "$G/$(gname "$A" 12)" && -d /etc ]] || fail "14: симлинк под видом сборки"
 [[ -z "$(find "$STATE/site-live/lists" -name '.*')" ]] || fail "14: старая скрытая копия перечня осталась"
 grep -qx 'site-live-gc: удалено сборок 2, исходников 3, осталось сборок 7' "$T/o" || fail "14: вывод $(cat "$T/o")"
@@ -331,15 +334,18 @@ shift 3; exec "\$@"
 STUB
 chmod +x "$T/bin-real/runuser"; : > "$T/runuser.log"
 : > "$G/blog/$(printf '%040d' 13).tar"; mkdir "$G/old2.tmp.abcdef"; touch -d '-2 hours' "$G/old2.tmp.abcdef"
+: > "$G/blog/y.tar.tmp"; touch -d '-2 hours' "$G/blog/y.tar.tmp"
 rc=0; "$E" site-live-gc > "$T/o" 2>"$T/e" || rc=$?
 rm -f "$T/bin-real/runuser"
 [[ $rc == 0 ]] && grep -q '^site-live-gc: удалено сборок 1, исходников 1' "$T/o" || { cat "$T/e"; fail "14: echo-ctl site-live-gc rc=$rc $(cat "$T/o")"; }
-[[ ! -e "$G/$(gname "$A" 13)" && ! -e "$G/blog/$(printf '%040d' 13).tar" && ! -e "$G/old2.tmp.abcdef" ]] || fail "14: настоящий вызов не удалил"
+[[ ! -e "$G/$(gname "$A" 13)" && ! -e "$G/blog/$(printf '%040d' 13).tar" && ! -e "$G/old2.tmp.abcdef" && ! -e "$G/blog/y.tar.tmp" ]] \
+  || fail "14: настоящий вызов не удалил"
 grep -qx "\-u root -- mv -T -- $G/$(gname "$A" 13) $G/$(gname "$A" 13).gc.[0-9]*" "$T/runuser.log" \
   && grep -qx "\-u root -- rm -rf -- $G/$(gname "$A" 13).gc.[0-9]*" "$T/runuser.log" \
   && grep -qx "\-u root -- rm -f -- $G/blog/$(printf '%040d' 13).tar" "$T/runuser.log" \
-  && grep -q "^-u root -- find $G -mindepth 1" "$T/runuser.log" || fail "14: удаление не через runuser: $(cat "$T/runuser.log")"
-[[ -z "$(find "$G" -maxdepth 1 -name '*.gc.*')" ]] || fail "14: остался переименованный каталог"
+  && grep -q "^-u root -- find $G -mindepth 1" "$T/runuser.log" \
+  && grep -q "^-u root -- find $G/blog -maxdepth 1" "$T/runuser.log" || fail "14: удаление не через runuser: $(cat "$T/runuser.log")"
+[[ -z "$(find "$G" -maxdepth 1 -name "$(gname "$A" 13).gc.*")" ]] || fail "14: остался переименованный каталог"
 rc=0; "$E" site-live-gc лишний > "$T/o" 2>"$T/e" || rc=$?; [[ $rc == 1 ]] || fail "14: лишний аргумент принят"
 
 # 15. site_py передает кругу решения чат оповещений и ключ токена бота (решение 1006 (4), Д1 приемки PR 1006), сверке нет;
@@ -347,6 +353,7 @@ rc=0; "$E" site-live-gc лишний > "$T/o" 2>"$T/e" || rc=$?; [[ $rc == 1 ]] 
 (
   eval "$(sed -n '/^site_py() {/,/^}/p' "$here/echo-ctl")"
   eval "$(sed -n '/^load_token_env() {/,/^}/p' "$here/echo-ctl")"
+  eval "$(grep -m1 '^die() {' "$here/echo-ctl")"   # как на сервере: «ОШИБКА» в журнал
   ETC=$T/etc; VENVS=$T/venvs; mkdir -p "$ETC" "$VENVS/v1/bin"; printf '#!/bin/sh\n' > "$VENVS/v1/bin/python"; chmod +x "$VENVS/v1/bin/python"
   K=$(printf 'k%.0s' {1..43})
   printf 'TOKEN_ENC_KEY=%s\n' "$K" > "$ETC/token.env"
@@ -366,6 +373,15 @@ rc=0; "$E" site-live-gc лишний > "$T/o" 2>"$T/e" || rc=$?; [[ $rc == 1 ]] 
   # чат не того вида не передается; нет файлов: решение идет без оповещения
   printf 'TELEGRAM_ALERT_CHAT_ID=1; rm -rf /\n' > "$ETC/api.env"; rm -f "$ETC/token.env"
   rc=$(site_py decide); [[ "$rc" == 0 ]] && ! grep -qE '^(TOKEN_ENC_KEY|TELEGRAM_ALERT_CHAT_ID)=' "$T/py.env" || fail "15: чат не того вида передан"
+  # испорченный token.env (хвост приемки PR 1006, Issue #993): решение идет без ключа, чат передается, запись в журнале,
+  # строки «ОШИБКА» нет; ни одна строка файла (и верная) в окружение не попадает
+  printf 'TELEGRAM_ALERT_CHAT_ID=-1001234567\n' > "$ETC/api.env"
+  printf 'TOKEN_ENC_KEY=%s\nLEAK=1\n' "$K" > "$ETC/token.env"; : > "$LOG"
+  rc=$(site_py decide); [[ "$rc" == 0 ]] || fail "15: испорченный token.env остановил решение rc=$rc"
+  ! grep -qE '^TOKEN_ENC_KEY=' "$T/py.env" && grep -qx 'TELEGRAM_ALERT_CHAT_ID=-1001234567' "$T/py.env" || fail "15: испорченный token.env: $(cat "$T/py.env")"
+  grep -q 'token.env не того вида, оповещение команде пропущено' "$LOG" && ! grep -q 'ОШИБКА' "$LOG" || fail "15: журнал: $(cat "$LOG")"
+  printf 'TOKEN_ENC_KEY=%s\n' "$K" > "$ETC/token.env"
+  rc=$(site_py decide); [[ "$rc" == 0 ]] && grep -qx "TOKEN_ENC_KEY=$K" "$T/py.env" || fail "15: верный token.env после испорченного"
 ) || exit 1
 
 echo "echo-ctl site-live: все проверки прошли"

@@ -855,6 +855,8 @@ class Publisher:
                                   published_sha256=None, needs_human=True, reconcile_after=None, reconcile_errors=0)
             return
         merged = fr.merged_at or started
+        human = pub.needs_human   # «нужен человек» на этой строке; снимается выпуском файла после 48 часов ожидания
+        released = False
         if not own and fr.base_blob:
             # решение 895, часть 5в: слитый файл не наш (правка владельца сайта), а выкладку делаем мы и она его держит
             # до решения человека в «Ждет решения» (repo_blob_approval). Сроки 48 часов и 7 суток не идут, пока ждет, и
@@ -877,17 +879,23 @@ class Publisher:
                 return
             if hold is not None:
                 merged = max(merged, hold[1])
+                # человек выпустил файл в «Ждет решения» после 48 часов ожидания (merged_held_48h): это и было нужное
+                # действие, «нужен человек» снимается, сроки 48 часов и 7 суток идут от решения (хвост приемки PR 1006,
+                # Issue #993). Оповещение, если еще не подтверждено, остается как есть
+                if hold[0] == "approved" and human and pub.last_reason == "merged_held_48h":
+                    human, released = False, True
         since = now - merged
         if since >= LIVE_MAX:
             self._awaiting_to(pub, now, report, "failed", "merged_not_live_7d", needs_human=True, maybe_posted=True)
-        elif since >= LIVE_ALERT and not pub.needs_human:
+        elif since >= LIVE_ALERT and not human:
             self._awaiting_to(pub, now, report, "awaiting", "merged_not_live_48h", needs_human=True,
                               reconcile_after=now + LIVE_RARE, reconcile_errors=0)
         else:
-            step = LIVE_FAST if since < LIVE_FAST_FOR else (LIVE_RARE if pub.needs_human else LIVE_SLOW)
+            step = LIVE_FAST if since < LIVE_FAST_FOR else (LIVE_RARE if human else LIVE_SLOW)
             self._set_awaiting(pub, now, reconcile_after=now + step, reconcile_errors=0,
-                               last_reason=pub.last_reason if pub.needs_human else "merged_waiting_live")
-            report.add("follow_merged_waiting")
+                               last_reason=pub.last_reason if human else "merged_waiting_live",
+                               **({"needs_human": False} if released else {}))
+            report.add("follow_merged_released" if released else "follow_merged_waiting")
 
     def _blob_hold(self, client_id, path: str, blob: str):
         """Состояние версии blob файла path клиента в очереди выкладки (repo_blob_approval): ("pending", None),

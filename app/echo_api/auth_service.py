@@ -8,7 +8,7 @@ from sqlalchemy import delete, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from echo_api import access, alerts
+from echo_api import access, alerts, mfa
 from echo_api import yandex_oauth as y
 from echo_api.config import CONSENT_KINDS, Settings
 from echo_api.database import Base, session_factory
@@ -457,7 +457,24 @@ def link_identity(db: Session, current: AppUser, *, email: str | None = None, ya
     raise LinkError("merge_needs_support")
 
 
-def create_session(db: Session, user: AppUser, settings: Settings) -> str:
+_BROWSERS = (("YaBrowser", "Яндекс Браузер"), ("Edg/", "Edge"), ("OPR/", "Opera"), ("Firefox/", "Firefox"),
+             ("Chrome/", "Chrome"), ("Safari/", "Safari"))
+_SYSTEMS = (("iPhone", "iPhone"), ("iPad", "iPad"), ("Android", "Android"), ("Windows", "Windows"),
+            ("Mac OS X", "macOS"), ("CrOS", "ChromeOS"), ("Linux", "Linux"))
+
+
+def device_label(user_agent: str | None) -> str | None:
+    """Грубое название устройства для списка сеансов («Chrome, Windows»). Сам User-Agent не хранится (Issue #889)."""
+    ua = (user_agent or "")[:512]
+    browser = next((name for mark, name in _BROWSERS if mark in ua), None)
+    system = next((name for mark, name in _SYSTEMS if mark in ua), None)
+    label = ", ".join(x for x in (browser, system) if x)
+    return label or None
+
+
+def create_session(db: Session, user: AppUser, settings: Settings, method: str | None = None,
+                   device: str | None = None) -> str:
+    """method: yandex, email, password, merge (слияние выдало новый сеанс); device: device_label(User-Agent)."""
     db.execute(delete(UserSession).where(UserSession.expires_at < now()))  # чистка брошенных сессий
     raw = secrets.token_urlsafe(32)
     db.add(
@@ -465,6 +482,8 @@ def create_session(db: Session, user: AppUser, settings: Settings) -> str:
             user_id=user.id,
             token_hash=hash_token(raw),
             expires_at=now() + timedelta(days=settings.session_days),
+            method=method,
+            device=(device or None) and device[:64],
         )
     )
     db.commit()
@@ -527,6 +546,50 @@ def load_sessions(limit: int = KNOWN_MAX) -> int:
         known_sessions.mark_hash(bytes(token_hash), admin=role in ("admin", "super_admin"), user_id=user_id,
                                  ttl=max(1.0, left.total_seconds()))
     return len(rows)
+
+
+def end_user_sessions(db: Session, user_id, keep_session_id=None) -> int:
+    """Закрыть сеансы человека, кроме keep_session_id (смена пароля, отвязка способа входа, отзыв доступа). Снимает их
+    из набора живых сессий ограничителя (Issue #715) и закрывает открытый режим поддержки, если сеанс не сохраняется.
+    Без commit. Возвращает число закрытых."""
+    from echo_api import support as support_mod
+
+    where = [UserSession.user_id == user_id]
+    if keep_session_id is not None:
+        where.append(UserSession.id != keep_session_id)
+    else:
+        support_mod.end_open(db, user_id)
+    ended = db.execute(delete(UserSession).where(*where)).rowcount
+    known_sessions.forget_user(user_id)
+    if keep_session_id is not None:
+        kept = db.get(UserSession, keep_session_id)
+        if kept is not None:  # оставленный сеанс возвращается в набор сразу, а не при следующем запросе
+            left = max(1.0, (_aware(kept.expires_at) - now()).total_seconds())
+            user = db.get(AppUser, user_id)
+            known_sessions.mark_hash(bytes(kept.token_hash), admin=user is not None and user.platform_role in (
+                "admin", "super_admin"), user_id=user_id, ttl=left)
+    return ended
+
+
+def sign_in_password(db: Session, user: AppUser, settings: Settings) -> AppUser:
+    """Вход по верному паролю (пароль проверен вызывающим). Аккаунт не создается: пароль есть только у человека с
+    подтвержденной почтой. Отключенный: disabled; super_admin пароля не имеет (use_yandex, как вход по почте)."""
+    if user.disabled_at is not None:
+        raise AuthError("disabled")
+    if user.platform_role == "super_admin":
+        raise AuthError("use_yandex")
+    user.last_login_at = now()
+    invited = access.apply_on_login(db, user, False)
+    if mfa.required(user) and not mfa.enrolled(mfa._row(db, user.id)):
+        # админ входит паролем только с приложением для кодов (решение 900, приемка PR 900 Н2); роль по приглашению
+        # не выдается этим входом: откат, человек входит по коду из письма
+        db.rollback()
+        raise AuthError("admin_needs_totp")
+    _record_consents(db, user, settings.consent_version)
+    db.commit()
+    if invited:  # роль admin выдана по приглашению: владельцу в Telegram, после фиксации (решение 112)
+        alerts.send_async(alerts.ADMIN_INVITE_USED_TEXT)
+    return user
 
 
 def seconds_left(sess: UserSession) -> int:

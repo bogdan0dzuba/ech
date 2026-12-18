@@ -258,7 +258,9 @@ interface State {
   aiKeys: AiKey[];
   reauth: boolean;
   /** Кто вошел: почта (если привязана) и привязан ли Яндекс ID. */
-  account: { email: string | null; yandexLinked: boolean };
+  account: { email: string | null; yandexLinked: boolean; password?: string | null; passwordAt?: string | null };
+  /** Другие сеансы демо (Issue #889): завершенные убираются. */
+  otherSessions?: string[];
   /** Адрес, на который «отправлен» код, и сколько попыток осталось. */
   pendingEmail: { email: string; attempts: number; account: boolean } | null;
   admins: AdminUser[];
@@ -1743,15 +1745,106 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
     startLogin: async () => `${location.origin}/?mock_login=1`,
     authMethods: async () => {
       await delay(80);
-      return { yandex: true, email: emailMethods };
+      return { yandex: true, email: emailMethods, password: emailMethods };
     },
     startEmailLogin: (email: string) => startCode(email, false),
     async verifyEmailLogin(code: string) {
       const email = await checkCode(code, false);
+      const known = state.account.email === email;
       state.signedIn = true;
-      state.account = { email, yandexLinked: false };
+      state.account = known ? { ...state.account, email } : { email, yandexLinked: false };
       // Вошли по почте: Метрика и Вебмастер еще не подключены.
-      state.connection = { provider: "yandex", status: "not_connected", scopes: [], updated_at: null };
+      if (!known) state.connection = { provider: "yandex", status: "not_connected", scopes: [], updated_at: null };
+      save();
+      return { created: !known, password_offer: !state.account.password };
+    },
+    async loginPassword(email: string, password: string) {
+      await delay(200);
+      if (!emailMethods) throw new ApiRequestError("password_login_disabled", 404);
+      if (!EMAIL_RE.test(email)) throw new ApiRequestError("bad_email", 422);
+      if (/ratelimited/.test(email)) throw new ApiRequestError("rate_limited", 429, { retry_after: 600 });
+      // Демо: подходит заданный в демо пароль или «демо пароль 2026» для любого адреса.
+      const ok = password === (state.account.password ?? "") || password === "демо пароль 2026";
+      if (!ok) throw new ApiRequestError("bad_credentials", 400);
+      state.signedIn = true;
+      if (state.account.email !== email.toLowerCase()) state.account = { email: email.toLowerCase(), yandexLinked: false, password };
+      save();
+    },
+    async loginMethods() {
+      need();
+      await delay(80);
+      const a = state.account;
+      return {
+        yandex: { linked: a.yandexLinked, login: a.yandexLinked ? "ivan.petrov" : null },
+        email: { address: a.email },
+        password: { set: !!a.password, set_at: a.password ? a.passwordAt ?? NOW : null },
+        available: { email: emailMethods, password: emailMethods },
+        password_needs_totp: false,
+        fresh_until: state.reauth ? null : new Date(Date.now() + 10 * 60_000).toISOString(),
+        can_unlink: { yandex: a.yandexLinked && !!a.email, email: !!a.email && a.yandexLinked },
+      };
+    },
+    async setPassword(password: string, currentPassword?: string) {
+      need();
+      await delay(250);
+      const a = state.account;
+      if (!a.email) throw new ApiRequestError("email_required", 409);
+      if (password.length < 10) throw new ApiRequestError("password_short", 422);
+      if (password.length > 128) throw new ApiRequestError("password_long", 422);
+      if (/^(.)\1+$/.test(password) || password === "1234567890") throw new ApiRequestError("password_weak", 422);
+      if (a.password && currentPassword && currentPassword !== a.password) throw new ApiRequestError("bad_password", 400);
+      if (state.reauth && !(a.password && currentPassword)) throw new ApiRequestError("reauth_required", 403);
+      a.password = password;
+      a.passwordAt = new Date().toISOString();
+      const ended = (state.otherSessions ?? ["s2"]).length;
+      state.otherSessions = [];
+      save();
+      return { sessions_ended: ended };
+    },
+    async removePassword(currentPassword?: string) {
+      need();
+      await delay(150);
+      const a = state.account;
+      if (!a.password) throw new ApiRequestError("no_password", 409);
+      if (currentPassword && currentPassword !== a.password) throw new ApiRequestError("bad_password", 400);
+      if (state.reauth && !currentPassword) throw new ApiRequestError("reauth_required", 403);
+      a.password = null;
+      a.passwordAt = null;
+      save();
+      return { sessions_ended: 0 };
+    },
+    async unlinkYandex() {
+      need();
+      await delay(150);
+      if (state.reauth) throw new ApiRequestError("reauth_required", 403);
+      if (!state.account.email) throw new ApiRequestError("last_method", 409);
+      state.account.yandexLinked = false;
+      save();
+      return { sessions_ended: 0 };
+    },
+    async unlinkEmail() {
+      need();
+      await delay(150);
+      if (state.reauth) throw new ApiRequestError("reauth_required", 403);
+      if (!state.account.yandexLinked) throw new ApiRequestError("last_method", 409);
+      state.account = { ...state.account, email: null, password: null, passwordAt: null };
+      save();
+      return { sessions_ended: 0 };
+    },
+    async listSessions() {
+      need();
+      await delay(100);
+      const others = state.otherSessions ?? ["s2"];
+      return [
+        { id: "s1", current: true, method: state.account.yandexLinked ? "yandex" : "email", device: "Chrome, Windows", created_at: NOW, last_seen_at: new Date().toISOString() },
+        ...others.map((id) => ({ id, current: false, method: "password", device: "Safari, iPhone", created_at: NOW, last_seen_at: NOW })),
+      ];
+    },
+    async endSession(id: string) {
+      need();
+      await delay(100);
+      if (id === "s1") throw new ApiRequestError("current_session", 409);
+      state.otherSessions = (state.otherSessions ?? ["s2"]).filter((x) => x !== id);
       save();
     },
     startAccountEmail(email: string) {

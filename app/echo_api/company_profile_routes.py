@@ -9,8 +9,11 @@
 `feature_off`, как будто их нет. Клиент определяется по id проекта запроса (решение 107), не по slug.
 Права (docs/TEAM.md, раздел 2.1): чтение GET любая роль проекта и админ в режиме «поддержка» (только чтение, чисел
 Google в ответе нет, решение 110 не затронуто); запись только `editor` (владелец или редактор); поддержка не пишет
-(`support.restrict` отвечает 403 `support_read_only` раньше обработчика). В коде сейчас роли `owner` и `member`:
-`member` это редактор до выхода ролей из решения 890; роль наблюдателя, когда появится, под `editor` не подпадает.
+(`support.restrict` отвечает 403 `support_read_only` раньше обработчика). Роли: по решению 890 `member` это наблюдатель,
+а `editor` появится с кодом ролей. Пока его нет в схеме, пишет любой член проекта (`owner` и `member`), как
+`PUT /api/brief`; PR ролей 890 заменяет `EDITOR_ROLES` на `owner` и `editor`
+(тест test_editor_roles_follow_membership_roles напомнит).
+Выключатель проверяется раньше роли: вне значения и запись отвечает 404 `feature_off`.
 """
 from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import JSONResponse
@@ -24,14 +27,8 @@ router = APIRouter(prefix="/api/company-profile")
 NO_STORE = {"Cache-Control": "no-store"}
 MAX_OPS = 200  # правок в одном запросе; больше значит ошибку кабинета, а не работу человека
 MAX_IDS = 200  # предложений в одном решении
-EDITOR_ROLES = ("owner", "member")  # member = редактор, пока нет ролей решения 890
-
-
-def editor(cur: Current = Depends(current)) -> Current:
-    """Запись «О компании»: владелец и редактор. Поддержка не пишет (отказ раньше, в support.restrict)."""
-    if cur.support is not None or cur.role not in EDITOR_ROLES:
-        raise HTTPException(403, "editor_only")
-    return cur
+# временно: пока нет роли editor (решение 890) пишет любой член проекта; PR ролей 890 заменит на ("owner", "editor")
+EDITOR_ROLES = ("owner", "member")
 
 
 def _switch(cur: Current, settings: Settings) -> None:
@@ -44,8 +41,12 @@ def reader(cur: Current = Depends(current), settings: Settings = Depends(get_set
     return cur
 
 
-def writer(cur: Current = Depends(editor), settings: Settings = Depends(get_settings)) -> Current:
+def writer(cur: Current = Depends(current), settings: Settings = Depends(get_settings)) -> Current:
+    """Запись «О компании»: выключатель, затем роль (владелец и редактор). Поддержка не пишет (отказ раньше, в
+    support.restrict)."""
     _switch(cur, settings)
+    if cur.support is not None or cur.role not in EDITOR_ROLES:
+        raise HTTPException(403, "editor_only")
     return cur
 
 

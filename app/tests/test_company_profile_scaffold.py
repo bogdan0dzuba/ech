@@ -271,7 +271,7 @@ def test_anonymous_gets_401_before_the_switch(web, monkeypatch):
         assert call(anon, method, path, body).status_code == 401, path
 
 
-def test_member_is_an_editor_and_foreign_project_is_closed(owner, db, gw):
+def test_until_roles_890_any_member_writes_and_foreign_project_is_closed(owner, db, gw):
     own = cid_of(owner)
     gw.info = y.YandexUser("2002", "petr", "Петр")
     petr = TestClient(app, follow_redirects=False)
@@ -281,7 +281,8 @@ def test_member_is_an_editor_and_foreign_project_is_closed(owner, db, gw):
     db.commit()
     at = {projects.HEADER: own}
     assert call(petr, "GET", "/api/company-profile", headers=at).status_code == 200
-    assert call(petr, "POST", "/api/company-profile/start", headers=at).status_code == 501  # редактор: права есть
+    # пока в схеме нет роли editor (решение 890), пишет любой член проекта, как PUT /api/brief
+    assert call(petr, "POST", "/api/company-profile/start", headers=at).status_code == 501
     # не член проекта: проект запроса не найден, данные клиента не отдаются
     gw.info = y.YandexUser("3003", "olga", "Ольга")
     olga = TestClient(app, follow_redirects=False)
@@ -290,8 +291,8 @@ def test_member_is_an_editor_and_foreign_project_is_closed(owner, db, gw):
     assert (r.status_code, r.json()) == (404, {"error": "project_not_found"})
 
 
-def test_role_that_is_not_an_editor_cannot_write(owner, db, monkeypatch):
-    """Наблюдатель (решение 890) появится позже: любая роль вне owner и member записи не получает, чтение остается."""
+def test_role_outside_editor_roles_cannot_write_and_switch_goes_first(owner, db, monkeypatch):
+    """Роль вне EDITOR_ROLES записи не получает (чтение остается); выключатель проверяется раньше роли."""
     from echo_api import company_profile_routes as routes
 
     monkeypatch.setattr(routes, "EDITOR_ROLES", ("owner",))
@@ -302,6 +303,23 @@ def test_role_that_is_not_an_editor_cannot_write(owner, db, monkeypatch):
         r = call(owner, method, path, body)
         assert (r.status_code, r.json()) == (403, {"error": "editor_only"}), path
     assert call(owner, "GET", "/api/company-profile").status_code == 200
+    monkeypatch.setenv("ECHO_COMPANY_PROFILE", "off")  # выключатель раньше роли: вне значения запись тоже 404
+    for method, path, body in WRITES:
+        r = call(owner, method, path, body)
+        assert (r.status_code, r.json()) == (404, {"error": "feature_off"}), path
+
+
+def test_editor_roles_follow_membership_roles():
+    """Растяжка решения 890: `member` это наблюдатель. Когда в схему придет роль `editor`, `member` обязан уйти из
+    EDITOR_ROLES (иначе наблюдатель получит запись «О компании», а редактор 403): тест упадет в PR ролей 890."""
+    from echo_api import company_profile_routes as routes
+
+    check = next(c for c in Membership.__table__.constraints if getattr(c, "name", None) == "ck_membership_role")
+    roles = str(check.sqltext)
+    if "editor" in roles:
+        assert "member" not in routes.EDITOR_ROLES and "editor" in routes.EDITOR_ROLES
+    else:
+        assert set(routes.EDITOR_ROLES) == {"owner", "member"}  # временно, до кода ролей решения 890
 
 
 def test_write_routes_all_depend_on_editor():

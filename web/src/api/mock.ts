@@ -154,7 +154,7 @@ export type MockScenario = "fresh" | "connected" | "failing" | "empty" | "admin"
 const SCENARIOS: MockScenario[] = ["fresh", "connected", "failing", "empty", "admin", "staff", "member", "expired"];
 const KEY = "echo-mock-state-v1";
 let pausedAt: PublishingState["paused"] = null;
-let siteOff: SiteOff = null; // отключение сайта владельцем (решение 916 предв.): в демо только в памяти страницы
+let siteOff: SiteOff = null; // отключение сайта владельцем (решение 917): в демо только в памяти страницы
 // Заявка на удаление данных (Issue #195): в демо только состояние в памяти страницы, ничего не удаляется.
 const DEMO_REPO_FORMAT: AdminRepoFormat = {
   generator: "astro", dir: "src/content/blog", file: "{slug}.md", url: "https://example.com/blog/{slug}/",

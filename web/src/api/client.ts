@@ -269,7 +269,7 @@ export function normalizeProjectList(raw: unknown): ProjectList {
   return { projects: list, current: str(r.current), limit: typeof r.limit === "number" && r.limit > 0 ? Math.floor(r.limit) : 10 };
 }
 
-/** Отметка «сайт отключен»: только объект с датой; иначе сайт считается работающим (решение 916 предв.). */
+/** Отметка «сайт отключен»: только объект с датой; иначе сайт считается работающим (решение 917). */
 export function normalizeSiteOff(raw: unknown): SiteOff {
   const r = raw as { at?: unknown } | null | undefined;
   return r && typeof r === "object" && typeof r.at === "string" && r.at !== "" ? { at: r.at } : null;

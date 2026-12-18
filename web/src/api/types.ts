@@ -92,7 +92,7 @@ export interface Me {
    */
   user: { id: string; display_name: string; yandex_login: string | null; email: string | null; yandex_linked: boolean };
   /**
-   * site_off: сайт отключен владельцем проекта (решение 916 предв.): вся работа по сайту на паузе, данные и подключения
+   * site_off: сайт отключен владельцем проекта (решение 917): вся работа по сайту на паузе, данные и подключения
    * сохраняются. null или нет поля: сайт работает.
    */
   client: { id: string; name: string; slug: string; site_off?: SiteOff };
@@ -2504,7 +2504,7 @@ export interface Api {
   pausePublishing(reason: string): Promise<PublishingState>;
   /** POST /api/publishing/resume (только владелец; паузу админа клиент не снимает). */
   resumePublishing(): Promise<PublishingState>;
-  /** POST /api/site/off (только владелец): отключить сайт, вся работа по нему на паузе (решение 916 предв.). */
+  /** POST /api/site/off (только владелец): отключить сайт, вся работа по нему на паузе (решение 917). */
   turnSiteOff(): Promise<SiteOff>;
   /** POST /api/site/on (только владелец): включить отключенный сайт. */
   turnSiteOn(): Promise<SiteOff>;

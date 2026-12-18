@@ -185,7 +185,7 @@ def me(cur: Current = Depends(current), db: Session = Depends(get_db)):
             "yandex_linked": cur.user.yandex_uid is not None,
         },
         "client": {"id": str(cur.client.id), "name": cur.client.name, "slug": cur.client.slug,
-                   # сайт отключен владельцем проекта (решение 916 предв.): null, пока работает
+                   # сайт отключен владельцем проекта (решение 917): null, пока работает
                    "site_off": site_off.view(cur.client)},
         # проекты человека для переключателя (решение 107); в режиме «поддержка» не показываются: это кабинет клиента
         "projects": [] if cur.support is not None or mfa_state == "verify"

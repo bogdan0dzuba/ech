@@ -42,7 +42,7 @@ def hold(db, cid, state, at=None):
     at = at or datetime.now(UTC)
     if state in ("suspended", "closed"):
         db.get(Client, cid).status = state
-    elif state == "site_off":  # сайт отключен владельцем проекта (решение 916 предв.)
+    elif state == "site_off":  # сайт отключен владельцем проекта (решение 917)
         db.get(Client, cid).site_off_at = at
     else:
         status = "approved" if state == "approved" else "new"

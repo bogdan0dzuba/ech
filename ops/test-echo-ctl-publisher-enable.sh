@@ -75,6 +75,7 @@ grep -q '_SYSTEMD_INVOCATION_ID' "$T/calls" && fail "журнал по Invocatio
 [[ -f "$PB_OK" && ! -L "$PB_OK" ]] || fail "после успешного прохода нет отметки"
 [[ "$(cut -d' ' -f1,3 "$PB_OK")" == "ok $(publisher_release)" ]] || fail "в отметке не тот релиз: $(cat "$PB_OK")"
 [[ "$(cut -d' ' -f2 "$PB_OK")" =~ ^[0-9]{10}$ ]] || fail "в отметке нет времени"
+[[ "$(stat -c %a "$PB_OK")" == 644 ]] || fail "права отметки не 0644: $(stat -c %a "$PB_OK")"
 JOURNAL=''
 
 # 2. служба упала, отвергнутый запуск, мусор в значениях systemd, неверный InvocationID
@@ -219,6 +220,39 @@ JOURNAL_U=$'Starting x\nFinished x.' JOURNAL=$(for a in {a..z}; do for b in a b;
 run publisher_run >/dev/null
 [[ "$(grep -c 'publisher-run: счетчик ' "$T/log")" == 40 ]] || fail "предел 40 счетчиков не соблюден: $(grep -c 'publisher-run: счетчик ' "$T/log")"
 SC_COND=yes SC_NOEXEC=0 JOURNAL_U='' JOURNAL=''
+# присоединение к идущему проходу: код start не 0 при joined итог не отменяет (проход мог закончиться успешно, а ожидание оборвать)
+SC_ACTIVE=activating SC_NOEXEC=1 SC_COND=yes SC_START_RC=1 JOURNAL_U=$'Starting x\nFinished x.' JOURNAL=''
+[[ "$(run publisher_run)" == 0 ]] || fail "присоединение к идущему проходу при коде start 1: код не 0: $(cat "$T/log")"
+SC_ACTIVE=inactive SC_START_RC=0 JOURNAL_U=''
+# релиз сменился во время прохода: отметка не пишется (проход шел на прежнем релизе)
+real_release=$(declare -f publisher_release)
+publisher_release() { if [[ -e "$T/started" ]]; then printf rel-B; else printf rel-A; fi; }
+systemctl_orig=$(declare -f systemctl)
+eval "${systemctl_orig/systemctl ()/systemctl_real ()}"   # прежняя заглушка под другим именем: start помечает переключение релиза
+systemctl() { if [[ "$1" == start ]]; then : > "$T/started"; fi; systemctl_real "$@"; }
+rm -f "$T/started"; JOURNAL_U=$'Starting x\nFinished x.'
+[[ "$(run publisher_run)" == 1 ]] || fail "смена релиза во время прохода: код не 1: $(cat "$T/log")"
+grep -q 'релиз сменился во время прохода' "$T/log" || fail "нет сообщения о смене релиза"
+[[ ! -e "$PB_OK" ]] || fail "отметка записана после смены релиза во время прохода"
+rm -f "$T/started"; publisher_release() { printf unknown; }
+[[ "$(run publisher_run)" == 1 ]] || fail "релиз не определен: код не 1"
+[[ ! -e "$PB_OK" ]] || fail "отметка записана при неопределенном релизе"
+rm -f "$T/started"; unset -f publisher_release systemctl; eval "$real_release"; eval "${systemctl_orig}"; JOURNAL_U=''
+# сбой записи отметки: код 1, успех enable'у не подтверждается
+JOURNAL_U=$'Starting x\nFinished x.'
+mkdir -p "$T/ro"; chmod 0500 "$T/ro"
+if [[ "$(id -u)" != 0 ]]; then
+  STATE_SAVE=$STATE STATE=$T/ro/state; PB_OK=$STATE/publisher-run-ok
+  [[ "$(run publisher_run)" == 1 ]] || fail "сбой записи отметки: код не 1"
+  STATE=$STATE_SAVE; PB_OK=$STATE/publisher-run-ok
+else
+  # root обходит права каталога: сбой создает занятый файл на месте каталога состояния
+  STATE_SAVE=$STATE; : > "$T/notdir"; STATE=$T/notdir/state; PB_OK=$STATE/publisher-run-ok
+  [[ "$(run publisher_run)" == 1 ]] || fail "сбой записи отметки: код не 1: $(cat "$T/log")"
+  grep -q 'отметка успеха не записана' "$T/log" || fail "нет сообщения о сбое записи отметки"
+  STATE=$STATE_SAVE; PB_OK=$STATE/publisher-run-ok
+fi
+JOURNAL_U=''
 # служба уже шла до вызова (повтор после кода 2, проход таймера): start ждет тот же проход, его итог показывается, код по Result
 SC_ACTIVE=activating SC_NOEXEC=1 SC_COND=yes JOURNAL='claimed 3' JOURNAL_U=''
 [[ "$(run publisher_run)" == 0 ]] || fail "присоединение к идущему проходу: код не 0: $(cat "$T/log")"

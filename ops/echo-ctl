@@ -702,13 +702,13 @@ publisher_release() {  # имя каталога текущего релиза (
   r=$(basename -- "$(readlink -f -- "$ROOT/current" 2>/dev/null)" 2>/dev/null) || r=""
   [[ "$r" =~ ^[A-Za-z0-9._-]{1,100}$ ]] && printf '%s' "$r" || printf unknown
 }
-publisher_mark() {  # publisher_mark ok|clear: отметка успешного прохода; после успешного oneshot свойства службы у systemd сброшены, поэтому успех хранится у нас (решение 1009)
+publisher_mark() {  # publisher_mark ok РЕЛИЗ|clear: отметка успешного прохода; после успешного oneshot свойства службы у systemd сброшены, поэтому успех хранится у нас (решение 1009)
   local t
   rm -f -- "$PB_OK"
   [[ "$1" == ok ]] || return 0
   install -d -m 0755 -o root -g root "$STATE" 2>/dev/null || { log "publisher-run: не создан $STATE, отметка успеха не записана"; return 1; }
   t=$(mktemp "$STATE/.pb-ok.XXXXXX" 2>/dev/null) || { log "publisher-run: отметка успеха не записана"; return 1; }
-  { printf 'ok %s %s\n' "$(date +%s)" "$(publisher_release)" > "$t" && chmod 0644 "$t" && mv -T -- "$t" "$PB_OK"; } || { rm -f -- "$t"; log "publisher-run: отметка успеха не записана"; return 1; }
+  { printf 'ok %s %s\n' "$(date +%s)" "$2" > "$t" && chmod 0644 "$t" && mv -T -- "$t" "$PB_OK"; } || { rm -f -- "$t"; log "publisher-run: отметка успеха не записана"; return 1; }
 }
 
 publisher_jr_since() {  # publisher_jr_since КУРСОР ВРЕМЯ: записи после точки (курсор журнала, иначе время): PB_JR_SYS от самого systemd о службе, PB_JR_APP вывод процесса службы
@@ -743,9 +743,10 @@ publisher_run() {  # publisher_run: один проход службы публ�
   # Свойства службы после успешного завершения oneshot systemd сбрасывает (ConditionResult=no, нулевые метки запуска, Result по умолчанию), поэтому были ли запуск и успех,
   # решает журнал службы после точки до вызова (курсор): «Starting», «Finished» или «Deactivated successfully», «Failed ...», «Condition check resulted in ... being skipped»;
   # свойства только дополняют. Что отдано наружу: фиксированные фразы и счетчики «имя число».
-  local rc=0 cond res st inv_before inv_after ms_before ms_after ran=no ok how l cur="" t0 act_before joined=no p
+  local rc=0 cond res st inv_before inv_after ms_before ms_after ran=no ok how rel_before l cur="" t0 act_before joined=no p
   publisher_preflight publisher-run || return 3
   publisher_mark clear   # итог этого прохода еще неизвестен: прежняя отметка успеха недействительна
+  rel_before=$(publisher_release)   # релиз, на котором идет проход: служба работает в его каталоге, автовыкат за время прохода может переключить current
   inv_before=$(systemctl show -p InvocationID --value "$PB_UNIT" 2>/dev/null || true)
   ms_before=$(systemctl show -p ExecMainStartTimestampMonotonic --value "$PB_UNIT" 2>/dev/null || true)
   t0=$(date '+%Y-%m-%d %H:%M:%S')
@@ -797,7 +798,10 @@ publisher_run() {  # publisher_run: один проход службы публ�
   else log "publisher-run: итог: ошибка или не подтвержден (журнал службы Failed=$JR_FAIL Finished=$JR_OK, код start $rc)"; fi
   for p in "${JR_COUNTERS[@]}"; do log "publisher-run: счетчик $p"; done
   [[ $ok == yes ]] || return 1
-  publisher_mark ok || return 1
+  if [[ "$rel_before" == unknown || "$(publisher_release)" != "$rel_before" ]]; then
+    log "publisher-run: релиз сменился во время прохода (или не определен): отметка успеха не записана, повторите publisher-run"; return 1
+  fi
+  publisher_mark ok "$rel_before" || return 1
   log "publisher-run: отметка успешного прохода записана (действует ${PB_OK_MAXAGE} с и только для этого релиза)"
   return 0
 }

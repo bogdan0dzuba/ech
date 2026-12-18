@@ -207,7 +207,7 @@ mkdir -p "$T/rel/kuhni/topics"; printf '{}\n' > "$T/rel/kuhni/topics/2026-12-17.
 ( set -e; CT_TOPICS=1; check_content_tree "$T/rel" ) >/dev/null 2>&1 || fail "набор тем отвергнут при CT_TOPICS=1"
 ( set -e; CT_TOPICS=0; check_content_tree "$T/rel" ) >/dev/null 2>&1 && fail "набор тем принят при CT_TOPICS=0"
 rm -rf "$T/rel"; mkext "$C"
-# картинки статьи (Issue 806, решение 823): <основа>.media/<имя> проходит проверку состава только в снимке ech-content (CT_MEDIA=1), в релизе кода нет
+# картинки статьи (Issue 806, решение 888): <основа>.media/<имя> проходит проверку состава только в снимке ech-content (CT_MEDIA=1), в релизе кода нет
 M1='mkdir -p "$d/content/kuhni/2026-12/01-a.media"; printf "PNG" > "$d/content/kuhni/2026-12/01-a.media/hero.png"; printf "PNG" > "$d/content/kuhni/2026-12/01-a.media/sxema-2.webp"'
 PRE=$M1 mkext "$C"; run "$C" "$now"
 [[ $rc == 0 ]] || { tail -3 "$LOG" >&2; fail "картинки статьи в каталоге коммита отвергнуты"; }

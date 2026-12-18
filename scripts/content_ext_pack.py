@@ -14,7 +14,7 @@ PUBLIC_CLIENTS (scripts/check_public_content.py): публичного клие�
 Архив детерминированный: порядок имен, время, владелец и права фиксированы, gzip без времени.
 
 Запуск: python3 -I scripts/content_ext_pack.py КОРЕНЬ_ECH_CONTENT АРХИВ.tgz ВРЕМЯ_КОММИТА
-Код 0: архив записан (или файлов нет: архив не пишется, печатается «файлов: 0»); 1: превышен предел; 2: неверный вызов;
+Код 0: архив записан (или файлов нет: архив не пишется, печатается «файлов: 0»; занятость предела выше 70% дополнительно печатает `::warning::` с числами); 1: превышен предел; 2: неверный вызов;
 3: неожиданная ошибка (печатается только ее тип, без пути и трассировки).
 """
 from __future__ import annotations
@@ -34,12 +34,13 @@ from check_public_content import PUBLIC_CLIENTS  # noqa: E402  один спис
 FILE_RE = re.compile(r"^content/([a-z0-9][a-z0-9-]{0,63})/[0-9]{4}-[0-9]{2}(/channels)?/[A-Za-z0-9._-]{1,150}\.md$")
 # наборы тем (З5, docs/CONTENT-REPO.md, раздел 4, пункт 7): content/<клиент>/topics/<ГГГГ-ММ-ДД>.json, их загружает echo-ctl content-import-ext
 TOPICS_RE = re.compile(r"^content/([a-z0-9][a-z0-9-]{0,63})/topics/[0-9]{4}-[0-9]{2}-[0-9]{2}\.json$")
-# картинки статьи (Issue 806, этап 3, решение 823): каталог <основа>.media рядом со статьей, имя как NAME_RE в app/echo_api/publishing/media.py;
+# картинки статьи (Issue 806, этап 3, решение 888): каталог <основа>.media рядом со статьей, имя как NAME_RE в app/echo_api/publishing/media.py;
 # сервер принимает их только в снимке ech-content (CT_MEDIA=1 в ops/echo-ctl), релиз кода картинок не несет
 MEDIA_RE = re.compile(r"^content/([a-z0-9][a-z0-9-]{0,63})/[0-9]{4}-[0-9]{2}/[A-Za-z0-9._-]{1,150}\.media/[a-z0-9][a-z0-9-]{0,59}\.(?:webp|jpg|jpeg|png)$")
 MAX_ENTRIES = 50000          # EXT_MAX_ENTRIES в ops/echo-ctl
 MAX_FILE = 1024 * 1024       # check_content_tree: -size +1024k
 MAX_TOTAL = 262144000        # EXT_MAX_BYTES в ops/echo-ctl
+WARN_PERCENT = 70            # занятость предела, с которой упаковка предупреждает (Issue 893)
 
 
 def select(root: Path) -> tuple[list[str], int]:
@@ -107,6 +108,11 @@ def main(argv: list[str]) -> int:
               f"(не больше 1 МБ каждый), байт {total} (не больше {MAX_TOTAL})", file=sys.stderr)
         return 1
     print(f"файлов: {len(files)}, байт: {sum(sizes)}, пропущено .md не по шаблону: {skipped}")
+    # Запас предела (Issue 893): с картинками архив растет быстро, а превышение останавливает доставку всем клиентам сразу.
+    # Только числа, без имен: журнал публичный. GitHub Actions показывает строку как предупреждение запуска.
+    for what, used, limit in (("байт", total, MAX_TOTAL), ("записей", n, MAX_ENTRIES)):
+        if used * 100 > limit * WARN_PERCENT:
+            print(f"::warning::архив доставки занят больше {WARN_PERCENT}% предела: {what} {used} из {limit} (Issue 893)")
     if files:
         out.write_bytes(build(root, files, mtime))
     return 0

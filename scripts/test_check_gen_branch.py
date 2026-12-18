@@ -1,5 +1,5 @@
 """Граница клиента для веток генерации `gen/<клиент>/<имя>` (check_gen_branch.py, решения 83, 130): новые статьи и их
-картинки (Issue 806, решение 823), ничего больше."""
+картинки (Issue 806, решение 888), ничего больше."""
 import shutil
 import subprocess
 import sys
@@ -46,6 +46,22 @@ class GenBranch(unittest.TestCase):
         self.put("content/c-1/2026-12/02-nova.media/sxema-2.webp", "PNG")
         self.put("content/c-1/2026-12/channels/02-nova.tg.md")
         self.assertEqual(self.check(), [])
+
+    def test_media_without_article_added_in_same_branch_fails(self):
+        """Картинка к уже влитой статье или в каталоге без статьи (Ж1 приемки): рядом со статьей ветки, а не просто по шаблону."""
+        self.put("content/c-1/2026-12/01-old.media/foto.webp", "PNG")           # статья 01-old.md уже в main
+        self.put("content/c-1/2025-01/07-nothing.media/a.png", "PNG")           # статьи нет совсем
+        bad = self.check()
+        self.assertEqual(len(bad), 2, bad)
+        self.assertTrue(all("без статьи" in b for b in bad), bad)
+
+    def test_media_of_article_added_in_same_branch_passes_only_for_its_own_stem(self):
+        self.put("content/c-1/2026-12/02-nova.md")
+        self.put("content/c-1/2026-12/02-nova.media/hero.png", "PNG")
+        self.put("content/c-1/2026-12/03-other.media/hero.png", "PNG")
+        bad = self.check()
+        self.assertEqual(len(bad), 1, bad)
+        self.assertIn("03-other.media", bad[0])
 
     def test_media_outside_own_client_month_or_article_slug_fail(self):
         for rel in ("content/c-2/2026-12/02-nova.media/hero.png",           # другой клиент

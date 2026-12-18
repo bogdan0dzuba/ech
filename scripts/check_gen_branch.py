@@ -5,7 +5,8 @@
 GitHub нет). Ветка генерации `gen/<slug клиента>/<имя>` обязана менять только новые статьи этого клиента:
     A  content/<slug>/<ГГГГ-ММ>/NN-<slug темы>.md
     A  content/<slug>/<ГГГГ-ММ>/channels/NN-<slug темы>.<код>.md
-    A  content/<slug>/<ГГГГ-ММ>/NN-<slug темы>.media/<имя>.(webp|jpg|jpeg|png)   (картинки статьи, Issue 806, решение 823)
+    A  content/<slug>/<ГГГГ-ММ>/NN-<slug темы>.media/<имя>.(webp|jpg|jpeg|png)   (картинки статьи, Issue 806, решение 888;
+    только вместе со статьей NN-<slug темы>.md, добавляемой в этой же ветке)
 Любое другое изменение в такой ветке это ошибка: правка брифа, цен, плана, статьи другого клиента, удаление или
 правка уже влитого файла, ссылка, исполняемый файл, ech.sha, workflow. Ветки с другим именем не проверяются здесь
 (план `plan/<slug>/...`, ech.sha и прочее идут обычным путем и проверяющим).
@@ -67,13 +68,17 @@ def check(repo: Path, base: str, branch: str) -> list[str]:
         return ["имя ветки gen/ не по формату gen/<slug клиента>/<имя>"]
     ok = allowed_path(m.group(1))
     bad = []
-    for status, mode, path in changes(repo, base):
+    changed = changes(repo, base)
+    added_articles = {path for status, _mode, path in changed if status == "A" and path.endswith(".md")}
+    for status, mode, path in changed:
         if status != "A":
             bad.append(f"{status} {path}: ветка генерации только добавляет файлы")
         elif mode != "100644":
             bad.append(f"A {path}: режим {mode}, нужен обычный файл 100644 (не ссылка и не исполняемый)")
         elif not ok.fullmatch(path):
             bad.append(f"A {path}: вне content/{m.group(1)}/<ГГГГ-ММ>/[channels/]NN-<slug>.md и NN-<slug>.media/<имя картинки>")
+        elif ".media/" in path and path.rsplit(".media/", 1)[0] + ".md" not in added_articles:
+            bad.append(f"A {path}: картинка без статьи {path.rsplit('.media/', 1)[0].rsplit('/', 1)[1]}.md, добавленной в этой же ветке")
     return bad
 
 

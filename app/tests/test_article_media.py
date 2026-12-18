@@ -634,7 +634,7 @@ def test_manual_publication_refused_when_text_points_to_images_even_without_rows
     assert e.value.code == "media_manual_unsupported"
 
 
-# ---------- доставка на сервер (этап 3, решение 823) ----------
+# ---------- доставка на сервер (этап 3, решение 888) ----------
 
 def test_delivery_archive_carries_media_and_importer_reads_them_identically(tmp_path):
     """Статья с картинками проходит весь путь доставки: упаковка ech-content, распаковка на сервере, чтение импортом.

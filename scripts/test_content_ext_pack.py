@@ -101,7 +101,7 @@ class Pack(unittest.TestCase):
         self.assertEqual([n for n in self.names() if "topics" in n], [])
 
     def test_media_of_external_clients_are_packed(self):
-        """Картинки статьи (Issue 806, решение 823): <основа>.media/<имя> внешнего клиента идут тем же архивом."""
+        """Картинки статьи (Issue 806, решение 888): <основа>.media/<имя> внешнего клиента идут тем же архивом."""
         for rel in ("content/kuhni/2026-12/01-kak-vybrat.media/hero.png", "content/kuhni/2026-12/01-kak-vybrat.media/a-1.webp",
                     "content/kuhni/2026-12/01-kak-vybrat.media/b.jpg", "content/kuhni/2026-12/01-kak-vybrat.media/c.jpeg"):
             write(self.root, rel, "PNG")
@@ -136,6 +136,34 @@ class Pack(unittest.TestCase):
         r = run(self.root, self.out)
         self.assertEqual(r.returncode, 1)
         self.assertNotIn("kuhni", r.stderr)
+
+    def test_warning_when_archive_is_over_70_percent_of_limit_with_numbers_only(self):
+        """Issue 893: запас предела виден заранее, а не красным запуском; в журнале только числа, без имен."""
+        from contextlib import redirect_stdout
+        old = pack.MAX_TOTAL
+        total = sum(len(p.read_bytes()) for p in self.root.rglob("*.md"))
+
+        def run_main(limit):
+            pack.MAX_TOTAL = limit
+            buf = io.StringIO()
+            try:
+                with redirect_stdout(buf):
+                    rc = pack.main(["x", str(self.root), str(self.out), CT])
+            finally:
+                pack.MAX_TOTAL = old
+            return rc, buf.getvalue()
+
+        rc, out = run_main(int(total / 0.8))           # занято 80%: предупреждение, архив пишется
+        lines = out.strip().splitlines()
+        self.assertEqual(rc, 0)
+        self.assertRegex(lines[0], r"^файлов: 3, байт: [0-9]+, пропущено .md не по шаблону: 0$")  # workflow сверяет префикс
+        self.assertEqual(len(lines), 2)
+        self.assertRegex(lines[1], r"^::warning::архив доставки занят больше 70% предела: байт [0-9]+ из [0-9]+ \(Issue 893\)$")
+        self.assertNotIn("kuhni", out)
+        rc, out = run_main(int(total / 0.6))           # занято 60%: предупреждения нет
+        self.assertEqual((rc, len(out.strip().splitlines())), (0, 1))
+        rc, out = run_main(total)                      # ровно предел: еще не превышен, предупреждение есть
+        self.assertEqual((rc, len(out.strip().splitlines())), (0, 2))
 
     def test_name_with_trailing_newline_is_skipped(self):
         # в Python `$` совпадает перед последним \n, сервер (bash =~) такое имя отвергает и останавливает весь каталог
@@ -277,7 +305,7 @@ class Boundary(unittest.TestCase):
 
 
 class ServerMedia(unittest.TestCase):
-    """Картинки (решение 823): шаблон файла и каталога у сервера только при CT_MEDIA=1 и тот же, что у упаковки."""
+    """Картинки (решение 888): шаблон файла и каталога у сервера только при CT_MEDIA=1 и тот же, что у упаковки."""
     def test_same_media_pattern_as_server(self):
         ctl = ECHO_CTL.read_text(encoding="utf-8")
         m = re.search(r'elif \[\[ \$\{CT_MEDIA:-\} == 1 && "\$rel" =~ \^(\[a-z0-9\]\[a-z0-9-\]\{0,63\}/\[0-9\]\{4\}-\[0-9\]\{2\}/.+?\.\(webp\|jpg\|jpeg\|png\))\$ \]\]; then :', ctl)

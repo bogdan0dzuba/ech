@@ -99,7 +99,7 @@ class Range(unittest.TestCase):
         self.assertEqual(self.run_check(self.base, "HEAD", "--counts-only")[0], 1)
 
     def test_media_names_like_server_pack(self):
-        """Картинки статьи (Issue 806, решение 823): имя файла в <основа>.media/ как у упаковки, иначе тихий пропуск."""
+        """Картинки статьи (Issue 806, решение 888): имя файла в <основа>.media/ как у упаковки, иначе тихий пропуск."""
         self.put("content/c-1/2026-12/02-a.md", ART)
         self.put("content/c-1/2026-12/02-a.media/hero.png", "PNG")
         self.put("content/c-1/2026-12/02-a.media/b-2.webp", "PNG")

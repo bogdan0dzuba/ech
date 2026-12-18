@@ -9,8 +9,8 @@ from sqlalchemy import delete, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
+from echo_api import account_switch, connections, crypto, first_collect
 from echo_api import auth_service as svc
-from echo_api import connections, crypto, first_collect
 from echo_api import support as support_mod
 from echo_api import yandex_oauth as y
 from echo_api.config import Settings, get_settings
@@ -110,12 +110,12 @@ def callback(
                                                                         collect_deps))
     else:
         result = _finish_login(query, request.cookies.get(FLOW_COOKIE, ""), nonce, db, settings, gateway,
-                               svc.device_label(request.headers.get("user-agent")))
+                               svc.device_label(request.headers.get("user-agent")), request)
     _clear_flow(result)
     return result
 
 
-def _finish_login(query, flow_id, nonce, db, settings, gateway, device=None) -> Response:
+def _finish_login(query, flow_id, nonce, db, settings, gateway, device=None, request=None) -> Response:
     if query.get("error") == "access_denied":
         return _back(settings, "denied")
     try:
@@ -136,6 +136,8 @@ def _finish_login(query, flow_id, nonce, db, settings, gateway, device=None) -> 
     stored = _store_login_tokens(db, user, info, tokens)
     response = _back(settings) if stored else _back_connect(settings, "storage")
     put_cookie(response, SESSION_COOKIE, raw, settings, "/", settings.session_days * 86400)
+    if request is not None:  # прежний аккаунт этого браузера остается доступен сменой аккаунта (account_switch)
+        account_switch.after_login(request, response, db, user, raw, settings)
     return response
 
 
@@ -260,6 +262,9 @@ def logout(request: Request, db: Session = Depends(get_db)):
     owner_id = None
     if raw:
         owner_id = db.scalar(select(UserSession.user_id).where(UserSession.token_hash == svc.hash_token(raw)))
+    if owner_id is not None and account_switch.header_mismatch(request, owner_id):
+        # вкладка показывает другой аккаунт (сменили в соседней вкладке): «Выйти» не закрывает чужой текущий вход
+        return JSONResponse({"error": "account_changed"}, status_code=409)
     if owner_id is not None:
         support_mod.end_open(db, owner_id)  # режим поддержки закрывается на сервере, не только в браузере
     svc.end_session(db, raw)  # commit тут же
@@ -275,6 +280,8 @@ def logout_all(request: Request, db: Session = Depends(get_db), settings: Settin
     found = svc.user_for_session(db, request.cookies.get(SESSION_COOKIE), settings)
     if found is None:
         return JSONResponse({"error": "unauthorized"}, status_code=401)
+    if account_switch.header_mismatch(request, found[0].id):
+        return JSONResponse({"error": "account_changed"}, status_code=409)
     support_mod.end_open(db, found[0].id)
     ended = db.execute(delete(UserSession).where(UserSession.user_id == found[0].id)).rowcount
     db.commit()

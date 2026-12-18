@@ -84,6 +84,20 @@ export type WebmasterRights = "ok" | "needs_confirm" | "host_missing" | "checkin
  * GET /api/me. Форма как в серверном PR 82 (app/echo_api/api_routes.py): роли на верхнем уровне, сайт отдельным полем.
  * Клиент (src/api/client.ts) принимает и форму из PR 77 (роли внутри user и client) и приводит ее к этой.
  */
+/** Аккаунт этого браузера в меню «Сменить аккаунт» (docs/ACCOUNT-SWITCH.md). Адрес и логин только с маской. */
+export interface BrowserAccount {
+  /** Ключ записи для switchAccount: не токен, работает только с cookie этого браузера. */
+  key: string;
+  /** Имя; null, если имя совпадает с частью адреса до @ или с логином. */
+  name: string | null;
+  /** «c•••@mail.ru» или «iv•••». */
+  hint: string | null;
+  role: PlatformRole;
+  /** Как открыт сеанс: yandex, email, password, merge; null у сеансов до 18.12.2026. */
+  method: string | null;
+  current: boolean;
+}
+
 export interface Me {
   /**
    * yandex_login: null у пользователя, который вошел по почте и не привязал Яндекс ID.
@@ -3036,6 +3050,12 @@ export interface Api {
   logout(): Promise<void>;
   /** POST /auth/logout-all: закрыть все сессии человека, включая эту. */
   logoutAll(): Promise<void>;
+  /** GET /auth/accounts: аккаунты, в которые входили в этом браузере и чьи сеансы живы (адреса с маской). Работает и без входа. */
+  browserAccounts(): Promise<BrowserAccount[]>;
+  /** POST /auth/switch: сделать текущим другой аккаунт этого браузера без повторного входа. Нет такого: 404 account_not_found. */
+  switchAccount(key: string): Promise<void>;
+  /** POST /auth/logout-browser: выйти из всех аккаунтов этого браузера (сеансы на других устройствах остаются). */
+  logoutBrowser(): Promise<void>;
   /** GET /api/me/deletion-request: состояние заявки на удаление данных (владелец и участник видят, поддержка нет). */
   getDeletionRequest(): Promise<DeletionState>;
   /** POST /api/me/deletion-request: подать заявку (только владелец, слово «удалить», вход не старше 10 минут; у админа с TOTP свежий код). Данные не удаляются. */

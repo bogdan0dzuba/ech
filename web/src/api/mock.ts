@@ -2007,6 +2007,22 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       state.signedIn = false;
       save();
     },
+    // демо: в браузере только один аккаунт, сменить не на что (смена работает с настоящим API)
+    async browserAccounts() {
+      await delay(60);
+      if (!state.signedIn) return [];
+      const role = state.scenario === "admin" ? "super_admin" : state.scenario === "staff" ? "admin" : "client";
+      return [{ key: "0".repeat(20), name: "Иван Петров", hint: state.account.yandexLinked ? "iv•••" : null, role, method: "yandex", current: true }];
+    },
+    async switchAccount() {
+      await delay(60);
+      throw new ApiRequestError("account_not_found", 404);
+    },
+    async logoutBrowser() {
+      await delay(80);
+      state.signedIn = false;
+      save();
+    },
     async getDeletionRequest(): Promise<DeletionState> {
       need();
       await delay(100);

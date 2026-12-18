@@ -47,6 +47,8 @@ import {
   type ClientInviteMailStatus,
   type ClientInviteStatus,
   type AdminTeam,
+  type BrowserAccount,
+  type PlatformRole,
   type AdminSection,
   type HealthSource,
   type HealthStatus,
@@ -253,6 +255,7 @@ import {
   type SitePages,
 } from "./types";
 import { emitProjectLost, emitUnauthorized } from "./events";
+import { ACCOUNT_HEADER, emitAccountChanged, expectedAccount } from "./account";
 import { PROJECT_HEADER, activeProject, setActiveProject } from "./project";
 
 /** Переходим только на https-адрес Яндекса: ответ сервера не должен уводить клиента на чужой сайт. */
@@ -2726,6 +2729,36 @@ export function normalizeNotifyCode(raw: unknown): NotifyCode {
 
 export const DEFAULT_API_ORIGIN = "https://api.echo-ai.tech";
 
+/** Заголовок аккаунта вкладки (docs/ACCOUNT-SWITCH.md): для /api и для выхода из текущего аккаунта (вкладка под прежним
+ * аккаунтом не закроет чужой текущий вход); остальные маршруты входа /auth его не получают. */
+const ACCOUNT_AUTH_PATHS = new Set(["/auth/logout", "/auth/logout-all"]);
+function accountHeader(path: string): Record<string, string> {
+  const id = expectedAccount();
+  return id && (!path.startsWith("/auth/") || ACCOUNT_AUTH_PATHS.has(path)) ? { [ACCOUNT_HEADER]: id } : {};
+}
+
+const ACCOUNT_ROLES: ReadonlySet<string> = new Set(["client", "admin", "super_admin"]);
+
+/** Ответ GET /auth/accounts: записи без ключа нужного вида и с неизвестной ролью отбрасываются. */
+export function normalizeBrowserAccounts(raw: unknown): BrowserAccount[] {
+  const list = raw && typeof raw === "object" && Array.isArray((raw as { accounts?: unknown }).accounts) ? (raw as { accounts: unknown[] }).accounts : [];
+  const out: BrowserAccount[] = [];
+  for (const item of list.slice(0, 10)) {
+    if (!item || typeof item !== "object") continue;
+    const r = item as Record<string, unknown>;
+    if (typeof r.key !== "string" || !/^[0-9a-f]{20}$/.test(r.key) || typeof r.role !== "string" || !ACCOUNT_ROLES.has(r.role)) continue;
+    out.push({
+      key: r.key,
+      name: typeof r.name === "string" && r.name.trim() ? r.name.slice(0, 200) : null,
+      hint: typeof r.hint === "string" && r.hint ? r.hint.slice(0, 200) : null,
+      role: r.role as PlatformRole,
+      method: typeof r.method === "string" ? r.method : null,
+      current: r.current === true,
+    });
+  }
+  return out;
+}
+
 /** Боевой клиент: запросы с cookie echo_session (credentials: include), без токенов в коде. */
 export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: typeof fetch = (...a) => fetch(...a)): Api {
   async function call<T>(method: string, path: string, body?: unknown, opts: { allow401?: boolean } = {}): Promise<T | null> {
@@ -2739,6 +2772,7 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
           Accept: "application/json",
           ...(body === undefined ? {} : { "Content-Type": "application/json" }),
           ...(project && !path.startsWith("/auth/") ? { [PROJECT_HEADER]: project } : {}),
+          ...accountHeader(path),
         },
         body: body === undefined ? undefined : JSON.stringify(body),
       });
@@ -2763,6 +2797,7 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
       } catch {
         /* тело не JSON: остается код по статусу */
       }
+      if (res.status === 409 && code === "account_changed") emitAccountChanged(); // аккаунт сменили в другой вкладке
       if (res.status === 404 && code === "project_not_found" && project) {
         // проект вкладки больше не доступен человеку: забываем его, кабинет перечитает /api/me и покажет доступный
         if (activeProject() === project) setActiveProject(null);
@@ -2790,6 +2825,7 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
               ? { Accept: "application/json, text/csv" }
               : { Accept: "application/json", "Content-Type": "text/csv" }),
           ...(project ? { [PROJECT_HEADER]: project } : {}),
+          ...accountHeader(path),
         },
         body: json !== undefined ? JSON.stringify(json) : file,
       });
@@ -2808,6 +2844,7 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
       } catch {
         /* тело не JSON: остается код по статусу */
       }
+      if (res.status === 409 && code === "account_changed") emitAccountChanged();
       throw new ApiRequestError(code, res.status, data);
     }
     return res;
@@ -2871,6 +2908,13 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
     },
     logoutAll: async () => {
       await call("POST", "/auth/logout-all");
+    },
+    browserAccounts: async () => normalizeBrowserAccounts(await must<unknown>("GET", "/auth/accounts")),
+    switchAccount: async (key: string) => {
+      await must("POST", "/auth/switch", { key });
+    },
+    logoutBrowser: async () => {
+      await must("POST", "/auth/logout-browser");
     },
     getDeletionRequest: async () => normalizeDeletionState(await must<unknown>("GET", "/api/me/deletion-request")),
     requestDeletion: async (confirm: string) => normalizeDeletionState(await must<unknown>("POST", "/api/me/deletion-request", { confirm })),
@@ -3098,7 +3142,7 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
         const project = activeProject();
         res = await fetchFn(`${origin}/api/audit/reports/${encodeURIComponent(id)}/pdf`, {
           credentials: "include",
-          headers: project ? { [PROJECT_HEADER]: project } : {},
+          headers: { ...(project ? { [PROJECT_HEADER]: project } : {}), ...accountHeader("/api/") },
         });
       } catch {
         throw new ApiRequestError("network", 0);

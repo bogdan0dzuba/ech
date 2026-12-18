@@ -46,7 +46,7 @@ export const STATE: Record<ClientSourceState, { label: string; tone?: Tone; mark
  */
 export function sourceLook(source: ClientSourceKey, state: ClientSourceState, d?: Pick<ClientSourceDetail, "grace">): { label: string; tone?: Tone; mark: string } {
   // разовая техническая ошибка при недавних числах (приемка PR 946, Н3): желтая, сбор повторится сам
-  const s = state === "error" && d?.grace ? { label: "Разовый сбой сбора", tone: "warn" as Tone, mark: "×" } : STATE[state];
+  const s = state === "error" && d?.grace && !SOURCE[source].optional ? { label: "Разовый сбой сбора", tone: "warn" as Tone, mark: "×" } : STATE[state];
   if (!SOURCE[source].optional) return s;
   if (state === "ok") return { ...s, label: "Подключено и выбрано" };
   if (state === "todo") return { label: "Не выбрано (необязательно)", mark: "–" };
@@ -83,8 +83,9 @@ export function sourceAdvice(source: ClientSourceKey, state: ClientSourceState, 
       if (d.reason === "host_not_found" || d.reason === "not_found") return `Клиенту проверить, что ${source === "metrika" ? "счетчик" : "сайт"} существует, и выбрать заново в «Подключениях».${tail}`;
       return `Клиенту открыть «Подключения» и выполнить шаг, который там предложен.${tail}`;
     case "error":
-      if (d.grace) return `Ничего пока: прежние данные свежие, сбор повторится сам. Если сбой держится больше суток, значок станет красным.${tail}`;
-      return `Разобраться нам: сбой сбора или сервиса. Сбор повторится сам; если ошибка держится больше суток, смотреть журнал сервера.${tail}`;
+      // grace бывает только у Яндекса: у Google свежесть чисел не раскрывается (решение 110)
+      if (d.grace && !google) return "Ничего пока: прежние данные получены меньше полутора суток назад, сбор повторится сам. Если сбой продлится дольше, значок станет красным.";
+      return `Разобраться нам: сбой сбора или сервиса. Сбор повторится сам; если ошибка держится дольше полутора суток, смотреть журнал сервера.${tail}`;
     case "off":
       if (d.reason === "site_missing") return "Сначала клиент добавляет сайт.";
       if (optional) return d.reason === "google_scope_not_granted" ? "Ничего: это право Google клиент не выдал, работа идет без него." : "Ничего: подключается по желанию клиента.";

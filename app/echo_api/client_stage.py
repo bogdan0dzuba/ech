@@ -36,7 +36,7 @@ from sqlalchemy.orm import Session
 from echo_api import google_oauth as go
 from echo_api import site_health as sh
 from echo_api import webmaster as wm
-from echo_api.models import Client, Connection, Site, SiteMetric, SiteMetricHistory
+from echo_api.models import Client, Connection, Site, SiteMetric, SiteMetricHistory, now
 
 STAGES = ("registered", "site_added", "connecting", "analytics_connected")
 SOURCE_KEYS = ("metrika", "webmaster", "gsc", "ga4")
@@ -96,7 +96,8 @@ def _row_state(key: str, row: SiteMetric | None, site: Site, google: bool) -> di
             return _s("problem", code, at, "data")
         out = _s("error", code, at, "data")
         # разовый сбой: числа того же объекта есть и получены недавно (record_error оставляет их дату в fetched_at)
-        out["grace"] = bool(row.data) and sh._aware(at) - sh._aware(row.fetched_at) <= ERROR_GRACE  # noqa: SLF001
+        # срок считается от сейчас, а не от последней попытки: остановленный сбор не держит значок желтым вечно
+        out["grace"] = bool(row.data) and now() - sh._aware(row.fetched_at) <= ERROR_GRACE  # noqa: SLF001
         return out
     if not row.data:
         return _s("waiting", "no_numbers", at, "data")
@@ -176,7 +177,9 @@ def _google(key: str, site: Site | None, gconn, row) -> dict:
     # поддержке остается подключено и выбрано с датой проверки доступа; сбой доступа и ошибки сбора остаются видны.
     if state["state"] in ("ok", "stale", "waiting"):
         return _s("ok", "google_chosen", _conn_checked(gconn), "access")
-    return {**state, "checked_at": _iso(_conn_checked(gconn)), "checked": "access" if _conn_checked(gconn) else None}
+    # grace считается по дате чисел Google: админу ее не раскрываем (решение 110); GSC и GA4 «Нужно внимание» не ставят
+    return {**state, "checked_at": _iso(_conn_checked(gconn)), "checked": "access" if _conn_checked(gconn) else None,
+            "grace": False}
 
 
 def _fresh_visits(db: Session, ids: list, sites: dict) -> dict:

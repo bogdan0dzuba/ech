@@ -110,6 +110,12 @@ def test_numbers_fresh_stale_and_failed(db):
     sh.record_error(db, lasting, "goals", "114964106", "timeout")
     info = cs.stages(db, [lasting])[lasting]
     assert info["sources"]["metrika"]["grace"] is False and client_overview.problem_of(info) is True
+    # сбор остановился после ошибки: срок от сейчас, а не от попытки (приемка PR 946, Д2 и С3)
+    stopped = make(db, yandex="active", **CHOSEN)
+    rec(db, stopped, "goals", {"visits": 5}, fetched_at=now() - timedelta(days=10))
+    sh.record_error(db, stopped, "goals", "114964106", "yandex_unavailable",
+                    started_at=now() - timedelta(days=10) + timedelta(hours=1))  # С3: одна ошибка, потом тишина
+    assert cs.source_states(db, [stopped])[stopped]["metrika"]["grace"] is False
     bare = make(db, yandex="active", **CHOSEN)  # чисел не было никогда: ошибка сразу требует внимания
     sh.record_error(db, bare, "goals", "114964106", "yandex_unavailable")
     assert cs.source_states(db, [bare])[bare]["metrika"]["grace"] is False
@@ -179,6 +185,12 @@ def test_needs_action_and_rights(db):
 def test_google_needs_action_and_no_rows(db):
     cid = make(db, google="needs_action", gsc_site_url="sc-domain:example.test")
     assert states(db, cid)["gsc"] == "reauth"
+    # свежесть чисел Google админу не раскрывается и через «разовый сбой» (решение 110, приемка PR 946, Д1)
+    fresh_g = make(db, google="active", gsc_site_url="sc-domain:example.test")
+    rec(db, fresh_g, "google_search", {"impressions": 5, "clicks": 0, "ctr": 0.0, "avg_position": 4.0})
+    sh.record_error(db, fresh_g, "google_search", "sc-domain:example.test", "unavailable")
+    got = cs.source_states(db, [fresh_g])[fresh_g]["gsc"]
+    assert got["state"] == "error" and got["grace"] is False and got["checked"] == "access"
     ok = make(db, google="active", gsc_site_url="sc-domain:example.test", ga4_property_id="12345")
     rec(db, ok, "google_search", {"impressions": 5, "clicks": 0, "ctr": 0.0, "avg_position": 4.0})
     rec(db, ok, "google_traffic", {"sessions": 3, "users": 2})

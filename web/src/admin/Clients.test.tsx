@@ -269,6 +269,19 @@ describe("Клиенты: состояния источников (решени�
     fireEvent.click(m);
     expect(screen.getByRole("group", { name: "Яндекс Метрика: Разовый сбой сбора" }).textContent).toContain("сбор повторится сам");
     expect(screen.queryByText("Нужно внимание")).toBeNull();
+    // у Google свежесть не раскрывается (решение 110): даже с grace от сервера это не «разовый сбой» и без «данные получены»
+    fireEvent.keyDown(document, { key: "Escape" });
+  });
+
+  it("Google с ошибкой: без слов о свежести данных (Д1)", async () => {
+    const row = item("13", { sources: { metrika: "ok", webmaster: "ok", gsc: "error", ga4: "off" }, source_details: { gsc: { reason: "unavailable", checked_at: "2026-12-18T09:00:00Z", checked: "access", grace: true } } });
+    mount({ listClients: vi.fn().mockResolvedValue(list([row])) });
+    const g = await screen.findByRole("button", { name: "Google Search Console: Техническая ошибка" });
+    expect(g.className).toContain("warn");
+    fireEvent.click(g);
+    const text = screen.getByRole("group", { name: "Google Search Console: Техническая ошибка" }).textContent ?? "";
+    expect(text).not.toContain("получены");
+    expect(text).toContain("Последняя проверка доступа");
   });
 
   it("разбор подробностей: неизвестное не выдумывается", () => {

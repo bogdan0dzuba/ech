@@ -176,7 +176,7 @@ export function demoPeriods(st: MockAnalyticsState, source: MetricDaySource, per
   const meta = TITLES[source];
   const body: MetricPeriods = {
     source, title: meta.title, origin: meta.origin, period, status: "no_data", reason: null, metrics: meta.metrics,
-    current: null, previous: null, changes: null, compare_reason: null, no_control: null, days: [],
+    current: null, previous: null, changes: null, compare_reason: null, no_control: null, days: [], previous_days: [],
   };
   const closed = gate(st, source);
   if (closed) return { ...body, ...closed };
@@ -209,7 +209,10 @@ export function demoPeriods(st: MockAnalyticsState, source: MetricDaySource, per
   const n = period === "90" ? 90 : 28;
   const cur = { ...win(endIndex, n), days_missing: 0, days_empty: 0, days_backfilled: n === 90 ? 40 : 0 };
   const prev = win(endIndex - n, n);
-  return { ...body, status: "ok", current: cur, previous: prev, changes: changes(source, cur, prev), days: demoDays(source, cur.from, endIndex, n) };
+  return {
+    ...body, status: "ok", current: cur, previous: prev, changes: changes(source, cur, prev),
+    days: demoDays(source, cur.from, endIndex, n), previous_days: demoDays(source, prev.from, endIndex - n, n),
+  };
 }
 
 export function demoSeries(st: MockAnalyticsState, source: string, weeks: number): MetricSeries {

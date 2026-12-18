@@ -141,6 +141,7 @@ import {
   type ArticleSummary,
   type ManualState,
   type ManualText,
+  type ArticleCard,
   type PublishedList,
   type PublishedResults,
   type AuditClaim,
@@ -1290,6 +1291,7 @@ export function normalizeMetricPeriods(raw: unknown, period: MetricPeriod): Metr
     no_control: r.no_control === true ? true : r.no_control === false ? false : null,
     ...(typeof r.data_from === "string" && /^\d{4}-\d{2}-\d{2}$/.test(r.data_from) ? { data_from: r.data_from } : {}),
     days: HEALTH_STATUSES.includes(r.status as HealthStatus) ? metricDays(r.days) : [],
+    previous_days: HEALTH_STATUSES.includes(r.status as HealthStatus) ? metricDays(r.previous_days) : [],
   };
 }
 
@@ -2421,6 +2423,7 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
     },
     listPublished: () => must<PublishedList>("GET", "/api/published"),
     listPublishedResults: () => must<PublishedResults>("GET", "/api/published/results"),
+    getArticleCard: (id: string) => must<ArticleCard>("GET", `/api/articles/${encodeURIComponent(id)}/card`),
     listAuditReports: () => must<AuditReportSummary[]>("GET", "/api/audit/reports"),
     getAuditReport: (id: string) => must<AuditReportDetail>("GET", `/api/audit/reports/${encodeURIComponent(id)}`),
     checkAuditClaim: (key: string) => must<AuditClaimCheck>("POST", "/api/audit/claim/check", { key }),

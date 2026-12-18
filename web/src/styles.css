@@ -24,14 +24,16 @@
   --line-strong: #d2d2d7;
   /* Текст */
   --fg: #1d1d1f;
-  --muted: #6e6e73;
-  --faint: #76767b;
+  --muted: #5e5e64;
+  --faint: #6a6a70;
+  /* Второй ряд графика (прошлый период), мини-график невыбранной плитки */
+  --chart-soft: #858b9d;
   /* Акцент Echo */
   --accent: #2146e0;
   --accent-ink: #ffffff;
   --accent-soft: #eef2ff;
   /* Смысловые цвета (только состояния) */
-  --ok: #1a7f4b;
+  --ok: #187a48;
   --ok-soft: #e8f5ee;
   --warn: #9a6200;
   --warn-soft: #fdf3dc;
@@ -66,7 +68,7 @@
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme="light"]) {
     --bg: #101012; --surface: #1a1a1d; --surface-2: #222226; --side: #17171a; --hover: #2a2a2f; --hover-2: #313137;
-    --line: #2d2d33; --line-strong: #44444c; --fg: #f2f2f4; --muted: #a1a1a8; --faint: #8b8b93;
+    --line: #2d2d33; --line-strong: #44444c; --fg: #f2f2f4; --muted: #a8a8af; --faint: #9a9aa2; --chart-soft: #6a7085;
     --accent: #7d94ff; --accent-ink: #0d1016; --accent-soft: #1d2650;
     --ok: #4cc28a; --ok-soft: #12301f; --warn: #e3ab3e; --warn-soft: #33270e; --crit: #f07563; --crit-soft: #3a1914;
     --adm-bg: #26272c; --adm-fg: #a6abb8; --adm-ico: #8d93a3; --adm-hover: #2f3036;
@@ -80,7 +82,7 @@
 }
 :root[data-theme="dark"] {
   --bg: #101012; --surface: #1a1a1d; --surface-2: #222226; --side: #17171a; --hover: #2a2a2f; --hover-2: #313137;
-  --line: #2d2d33; --line-strong: #44444c; --fg: #f2f2f4; --muted: #a1a1a8; --faint: #8b8b93;
+  --line: #2d2d33; --line-strong: #44444c; --fg: #f2f2f4; --muted: #a8a8af; --faint: #9a9aa2; --chart-soft: #6a7085;
   --accent: #7d94ff; --accent-ink: #0d1016; --accent-soft: #1d2650;
   --ok: #4cc28a; --ok-soft: #12301f; --warn: #e3ab3e; --warn-soft: #33270e; --crit: #f07563; --crit-soft: #3a1914;
   --adm-bg: #26272c; --adm-fg: #a6abb8; --adm-ico: #8d93a3; --adm-hover: #2f3036;
@@ -628,3 +630,101 @@ table.t tbody tr.clickable:hover { background: var(--surface-2); }
   .an-table { min-width: 520px; }
 }
 .chart { position: relative; overflow: hidden; }
+
+/* ===== Система дизайна кабинета (Issue 865, docs/DESIGN-SYSTEM.md) ===== */
+/* Переключатели: малый вариант и выключенный вариант без поддержки */
+.seg-sm button { padding: 4px 11px; font-size: 12.5px; }
+.seg button[aria-disabled="true"] { cursor: not-allowed; opacity: .5; }
+.seg-wrap { display: inline-grid; gap: 4px; }
+.seg-why { font-size: 12.5px; color: var(--muted); max-width: 420px; }
+.seg-why:empty { display: none; }
+.seg button:not(:disabled):not([aria-pressed="true"]):hover { color: var(--fg); }
+
+/* Плоская секция: рамка, без серой подложки и вложенных карточек */
+.sec { border: 1px solid var(--line); border-radius: var(--r); background: var(--surface); padding: 16px 18px; min-width: 0; }
+.sec-flush { padding: 0; overflow: hidden; }
+.sec-flush > .sec-head { padding: 14px 18px 0; }
+.sec-head { display: flex; align-items: center; justify-content: space-between; gap: 10px 14px; flex-wrap: wrap; margin-bottom: 12px; }
+.sec-title { font-size: 15px; font-weight: 600; letter-spacing: -.01em; }
+.sec-aside { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+
+/* Подсказка «?» */
+.hint { position: relative; display: inline-flex; vertical-align: middle; }
+.hint-btn { width: 18px; height: 18px; border-radius: 50%; border: 1px solid var(--line-strong); background: var(--surface); color: var(--muted); font-size: 11px; font-weight: 600; line-height: 1; cursor: pointer; display: grid; place-items: center; padding: 0; }
+.hint-btn:hover, .hint-btn[aria-expanded="true"] { color: var(--fg); border-color: var(--muted); }
+.hint-pop { position: absolute; z-index: 30; top: calc(100% + 6px); left: 50%; transform: translateX(-50%); width: max-content; max-width: min(300px, 80vw); padding: 10px 12px; border-radius: var(--r-sm); background: var(--surface); box-shadow: var(--shadow-pop); color: var(--fg); font-size: 13px; font-weight: 400; line-height: 1.45; text-align: left; white-space: normal; letter-spacing: 0; text-transform: none; }
+
+/* Плашка изменения: цвет по направлению показателя, серый в пределах естественных колебаний */
+.delta { display: inline-flex; align-items: center; gap: 2px; padding: 1px 7px; border-radius: var(--pill); font-size: 12px; font-weight: 600; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.delta-good { color: var(--ok); background: var(--ok-soft); }
+.delta-bad { color: var(--crit); background: var(--crit-soft); }
+.delta-neutral, .delta-none { color: var(--muted); background: var(--surface-2); font-weight: 500; }
+
+/* Ряд плиток: одна сетка, плитка выбирает показатель графика */
+.kpi-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(178px, 1fr)); border: 1px solid var(--line); border-radius: var(--r); background: var(--surface); overflow: hidden; }
+.kpi { all: unset; box-sizing: border-box; display: grid; align-content: start; gap: 4px; min-width: 0; padding: 14px 16px 12px; border-right: 1px solid var(--line); border-bottom: 1px solid var(--line); margin: 0 -1px -1px 0; position: relative; }
+button.kpi { cursor: pointer; }
+button.kpi:hover { background: var(--surface-2); }
+button.kpi:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.kpi[aria-pressed="true"] { background: var(--accent-soft); }
+.kpi[aria-pressed="true"]::before { content: ""; position: absolute; left: 0; right: 0; top: 0; height: 3px; background: var(--accent); }
+.kpi-label { font-size: 13px; color: var(--muted); font-weight: 500; }
+.kpi-row { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; }
+.kpi-val { font-size: 26px; font-weight: 600; letter-spacing: -.02em; line-height: 1.15; font-variant-numeric: tabular-nums; }
+.kpi-foot { font-size: 12px; color: var(--faint); }
+.kpi-warn { font-size: 12px; color: var(--warn); }
+.spark { display: block; width: 100%; height: 26px; margin: 2px 0; }
+.spark-empty { height: 26px; border-bottom: 1px dashed var(--line-strong); margin: 2px 0 14px; }
+
+/* Вкладки с прокруткой и стрелками */
+.stabs { position: relative; }
+.stabs-list { margin: 0; }
+.stabs[data-left="true"] .stabs-list { mask-image: linear-gradient(90deg, transparent 0, #000 40px); }
+.stabs[data-right="true"] .stabs-list { mask-image: linear-gradient(90deg, #000 calc(100% - 40px), transparent 100%); }
+.stabs[data-left="true"][data-right="true"] .stabs-list { mask-image: linear-gradient(90deg, transparent 0, #000 40px, #000 calc(100% - 40px), transparent 100%); }
+.stabs-arrow { position: absolute; top: 50%; transform: translateY(-50%); z-index: 2; width: 28px; height: 28px; border-radius: 50%; border: 1px solid var(--line-strong); background: var(--surface); color: var(--fg); display: grid; place-items: center; cursor: pointer; box-shadow: var(--shadow); padding: 0; }
+.stabs-arrow.l { left: 0; }
+.stabs-arrow.r { right: 0; }
+
+/* График по дням */
+.dchart { margin: 0; min-width: 0; }
+.dchart-plot { position: relative; }
+.dchart svg { display: block; max-width: 100%; touch-action: pan-y; outline: none; }
+.dchart svg:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.dchart-axis { font-size: 11px; fill: var(--faint); font-variant-numeric: tabular-nums; }
+.dchart-mark { fill: var(--surface); stroke: var(--accent); stroke-width: 2; }
+.dchart-tip { position: absolute; top: 4px; z-index: 5; pointer-events: none; min-width: 150px; padding: 8px 10px; border-radius: var(--r-sm); background: var(--surface); box-shadow: var(--shadow-pop); font-size: 12.5px; line-height: 1.45; font-variant-numeric: tabular-nums; }
+.dchart-tip-day { font-weight: 600; margin-bottom: 2px; }
+.dchart-tip-mark { margin-top: 4px; padding-top: 4px; border-top: 1px solid var(--line); color: var(--accent); }
+.dchart-legend { display: flex; flex-wrap: wrap; gap: 6px 16px; margin-top: 6px; font-size: 12.5px; color: var(--muted); }
+.dchart-key { display: inline-flex; align-items: center; gap: 6px; }
+.dchart-swatch { display: inline-block; width: 16px; height: 0; border-top: 2px solid var(--accent); }
+.dchart-swatch-prev { border-top: 2px dashed var(--chart-soft); }
+.dchart-swatch-gap { height: 10px; border: 1px solid var(--chart-soft); background: repeating-linear-gradient(45deg, var(--chart-soft) 0 1.5px, transparent 1.5px 5px); }
+.dchart-swatch-mark { width: 9px; height: 9px; border: 2px solid var(--accent); border-radius: 50%; }
+.dchart-marks { margin-top: 8px; font-size: 13px; }
+.dchart-marks summary { cursor: pointer; color: var(--muted); }
+.dchart-marks ul { margin: 6px 0 0; padding-left: 18px; display: grid; gap: 2px; }
+
+/* Таблица с сортировкой: прокрутка внутри рамки, а не всей страницы */
+.stable-wrap { overflow-x: auto; min-width: 0; -webkit-overflow-scrolling: touch; }
+.stable { width: 100%; border-collapse: collapse; font-size: 13.5px; }
+.stable th, .stable td { padding: 8px 10px; border-bottom: 1px solid var(--line); text-align: left; vertical-align: top; }
+.stable tbody th { font-weight: 500; max-width: 420px; overflow-wrap: anywhere; }
+.stable .num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.stable thead th { font-size: 12px; font-weight: 500; color: var(--muted); white-space: nowrap; border-bottom-color: var(--line-strong); }
+.stable-sort { all: unset; cursor: pointer; display: inline-flex; align-items: center; gap: 4px; }
+.stable-sort:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 4px; }
+.stable-sort:hover { color: var(--fg); }
+.stable th[aria-sort="ascending"], .stable th[aria-sort="descending"] { color: var(--fg); }
+.stable-arrow { font-size: 11px; opacity: .6; }
+.stable tbody tr:hover { background: var(--surface-2); }
+.stable-more { margin-top: 6px; }
+@media (max-width: 520px) {
+  .kpi-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .kpi { padding: 11px 12px 10px; }
+  .kpi-val { font-size: 21px; }
+  .sec { padding: 14px; }
+  .stable { font-size: 13px; }
+  .stable th, .stable td { padding: 7px 8px; }
+}

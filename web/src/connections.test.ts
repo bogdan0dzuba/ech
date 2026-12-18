@@ -148,7 +148,7 @@ describe("состояния сервисов на экране «Подключ
     const m = me({ site: site({ engine: "tilda", blog_place: null }) });
     const v = by(m, none, { blog: blog("ready", "blog.ventprom.example") }).blog;
     expect(v.state).toBe("not_connected");
-    expect(v.note).toBe("Не выбрано, где выходят статьи: ответьте на один вопрос");
+    expect(v.note).toBe("Блог не подключен: кабинет сам найдет его на сайте");
   });
 
   it("честные метки: адрес сайта «Адрес указан», раздел, где ставит клиент, «Настроено» без галочки, а не «Подключено» (решения 804, 809)", () => {
@@ -469,7 +469,7 @@ describe("сайт из репозитория GitHub на «Подключен�
   const m = me({ site: site({ engine: "static" }) });
   it("строка доступа про репозиторий, без блога и без пароля WordPress", () => {
     const v = by(m, none, { repo: repoAcc("active") });
-    expect(v.access.title).toBe("Доступ к репозиторию сайта");
+    expect(v.access.title).toBe("Подключение блога");
     expect(v.access.state).toBe("connected");
     expect(v.blog).toBeUndefined();
   });
@@ -482,8 +482,8 @@ describe("сайт из репозитория GitHub на «Подключен�
     expect(by(m, none, { repo: repoAcc("no_format") }).access.state).toBe("in_progress");
     expect(by(m, none, { repo: repoAcc("needs_action") }).access.state).toBe("action_required");
   });
-  it("строка итога «Статьи» говорит про запрос на слияние и честна при отсутствии данных", () => {
-    expect(publishingLine(m, { repo: repoAcc("active") }, none)).toMatch(/запросом на слияние/);
+  it("строка итога «Статьи» говорит про файлы сайта на GitHub, без слов «токен» и «запрос на слияние» и честна при отсутствии данных", () => {
+    expect(publishingLine(m, { repo: repoAcc("active") }, none)).toMatch(/файлы вашего сайта на GitHub/);
     expect(publishingLine(m, {}, none)).toMatch(/нет данных/);
     expect(publishingLine(m, { repo: repoAcc("no_format") }, none)).toMatch(/Echo AI/);
     expect(publishingLine(m, { repo: repoAcc("none") }, new Set<ServiceId>(["access"]))).toMatch(/пропущен/);

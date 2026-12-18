@@ -1272,8 +1272,11 @@ class SiteSpeedRun(Base):
     cls: Mapped[float | None] = mapped_column(Float, nullable=True)
     tbt_ms: Mapped[int | None] = mapped_column(Integer, nullable=True)
     inp_ms: Mapped[int | None] = mapped_column(Integer, nullable=True)  # только полевые данные: в лаборатории INP нет
-    field: Mapped[dict | None] = mapped_column(JSON().with_variant(JSONB(), "postgresql"), nullable=True)
-    audits: Mapped[list | None] = mapped_column(JSON().with_variant(JSONB(), "postgresql"), nullable=True)
+    # none_as_null: «нет данных» это SQL NULL, а не JSON null
+    field: Mapped[dict | None] = mapped_column(JSON(none_as_null=True).with_variant(JSONB(none_as_null=True),
+                                                                                    "postgresql"), nullable=True)
+    audits: Mapped[list | None] = mapped_column(JSON(none_as_null=True).with_variant(JSONB(none_as_null=True),
+                                                                                     "postgresql"), nullable=True)
 
 
 class WmSync(Base):

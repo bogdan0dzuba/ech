@@ -603,14 +603,17 @@ def _collect_numbers(session_factory, started: float, counts: Counter) -> bool:
         steps.append(lambda factory, begun, deadline: _collect_yandex("metrika", "Метрики", factory, begun, deadline))
         steps.append(lambda factory, begun, deadline: _collect_yandex("webmaster", "Вебмастера", factory, begun,
                                                                       deadline))
-    steps.append(_collect_speed)  # скорость сайта (PageSpeed, Issue #38): без ключа шифрования, свой ключ PSI_API_KEY
-    shift = _day() % len(steps)
-    steps = steps[shift:] + steps[:shift]
     end, bad = started + METRICS_DEADLINE, False
+    if steps:
+        shift = _day() % len(steps)
+        steps = steps[shift:] + steps[:shift]
     for n, step in enumerate(steps):
         at = time.monotonic()
         deadline = at + max(0.0, end - at) / (len(steps) - n)  # новых клиентов этот сборщик после него не берет
         bad = step(session_factory, started, deadline) or bad
+    # скорость сайта (PageSpeed, Issue #38, решение 1016) после них, в остаток того же срока: замер недельный, сроки
+    # Google, Метрики и Вебмастера не делятся на него; без ключа шифрования, свой ключ PSI_API_KEY
+    bad = _collect_speed(session_factory, started, end) or bad
     # числа одного дня и догрузка (Issue #643) последними, в остаток срока: сборщики «Здоровья сайта» важнее, а
     # недочитанные дни задание возьмет в следующий запуск (они не теряются, пока сервис их хранит)
     days_bad = _collect_days(session_factory, started, counts)

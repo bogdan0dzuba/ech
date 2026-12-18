@@ -1,14 +1,15 @@
 """Сборщик скорости сайта клиента по PageSpeed Insights (Issue #38): `python -m echo_api.pagespeed_collect
 [--client SLUG] [--force]`. Раз в неделю на клиента; запускается из token_health.main (суточный таймер
-echo-token-health, тот же предел времени, что у остальных сборщиков чисел, решение 124) и отдельно как
+echo-token-health, последним шагом сборщиков чисел, в остаток их общего срока, решение 124) и отдельно как
 модуль. Описание: docs/SEO-INTEGRATIONS.md,
 раздел «Сбор скорости PageSpeed Insights». Пороги важности аудитов Lighthouse адаптированы из OpenSEO (MIT):
 https://github.com/every-app/open-seo/blob/90ec204eea64ac7ee6347f01ddd50f3c8edbd246/src/server/lib/lighthouseStoredPayload.ts
-(по описанию в docs/research/openseo/04-site-audit.md, раздел 4.7; сам файл при подготовке не читался).
+(по описанию в docs/research/openseo/04-site-audit.md, раздел 4.7; выборка аудитов сверена с этим файлом).
 
 Что собирается. Главная сайта клиента и до MAX_PAGES других страниц (по одной на шаблон адреса, из списка адресов
 индекса сайта site_index; нет индекса: только главная), стратегии mobile и desktop. Ключ PageSpeed берется из окружения
-(PSI_API_KEY), в базу, журнал и итог не попадает; запрос идет только по IPv4 (ключ ограничен IPv4-адресом сервера).
+(PSI_API_KEY), в базу, журнал и итог не попадает; запрос идет только по IPv4
+(по инструкции Issue #38 ключ ограничен IPv4-адресом сервера).
 Без ключа сбор не идет: «нет данных» с причиной no_key в итоге запуска, строки не пишутся, ноль не ставится.
 
 Что хранится.
@@ -28,8 +29,13 @@ https://github.com/every-app/open-seo/blob/90ec204eea64ac7ee6347f01ddd50f3c8edbd
   времени клиента, сбой) добирается на следующих суточных запусках, а лишних вызовов в неделю нет; --force снимает;
 - 429 и отказ ключа (400 с кодом ключа, 403) останавливают весь запуск: квота общая на ключ, остальным клиентам тоже
   не дадут; прежние числа остаются с их датой, у текущего клиента пишется ошибка источника;
-- у клиента свой предел времени (collect_budget): новый вызов после срока не начинается, замер не записывается, клиент
-  считается в client_timeout, недособранное идет в следующий запуск;
+- у клиента свой предел времени SPEED_CLIENT_LIMIT (Budget из collect_budget): новый вызов после срока не начинается,
+  клиент считается в client_timeout, недособранное идет в следующий запуск; это не сбой (failed), потому что 12
+  вызовов по 10-40 с штатно могут не уложиться; новый вызов не начинается позже hard_stop - CALL_OVERRUN;
+- ответ 200 без оценки performance или с runtimeError Lighthouse это ошибка bad_response, не успешный замер;
+- ошибка не заменяет успешный замер того же дня (повтор с --force);
+- числа главной в site_metric: последний успешный замер каждой стратегии в пределах свежести источника (14 дней),
+  стратегии могут быть с разных дней, fetched_at по самому позднему;
 - клиенты на полной ступени остановки (service_hold.FULL) не собираются;
 - значения (адреса, числа, ответы) в журнал и итог не пишутся: только счетчики и классы ошибок.
 """
@@ -55,7 +61,7 @@ from sqlalchemy.orm import Session
 
 from echo_api import service_hold
 from echo_api import site_health as sh
-from echo_api.collect_budget import CLIENT_LIMIT, Budget, ClientTimeout
+from echo_api.collect_budget import Budget, ClientTimeout
 from echo_api.models import Client, Site, SiteIndex, SiteIndexPage, SiteMetric, SiteSpeedRun, now
 
 log = logging.getLogger("echo_api.pagespeed_collect")
@@ -68,6 +74,12 @@ MAX_PAGES = 5  # страниц сайта кроме главной
 WEEK_GAP = timedelta(days=6)  # успешный замер не повторяется раньше (сбор раз в неделю, запас на суточный запуск)
 RUN_DEADLINE = 25 * 60
 CALL_TIMEOUT = 60.0  # секунд на один ответ PSI (лабораторный прогон Lighthouse идет 10-40 секунд)
+# предел клиента у скорости свой: 12 вызовов по 10-40 с не укладываются в общий CLIENT_LIMIT (4 мин, вызовы до 25 с).
+# Не уложились: недособранное идет завтра (пауза считается по каждому адресу и стратегии), это не сбой.
+SPEED_CLIENT_LIMIT = 6 * 60
+# вызов, начатый до срока, идет до CALL_TIMEOUT, а collect_budget рассчитан на вызовы до 25 с: новый вызов
+# не начинается позже hard_stop минус разница, худший конец службы тот же, что у других сборщиков
+CALL_OVERRUN = CALL_TIMEOUT - 25
 MAX_BODY = 8 * 1024 * 1024
 HISTORY_DAYS = 400  # срок хранения замеров (около года и запас на сравнение «год к году»)
 MAX_AUDITS = 40  # провалившихся аудитов в одном замере (по убыванию важности и потерь)
@@ -196,6 +208,8 @@ def parse(body) -> dict:
     result = body.get("lighthouseResult") if isinstance(body, dict) else None
     if not isinstance(result, dict) or not isinstance(result.get("audits"), dict):
         raise PsiError("bad_response")
+    if result.get("runtimeError"):  # Lighthouse не смог прогнать страницу (NO_FCP и т. п.), ответ при этом 200
+        raise PsiError("bad_response")
     audits = result["audits"]
 
     def value(name):
@@ -204,6 +218,8 @@ def parse(body) -> dict:
 
     perf = result.get("categories", {}).get("performance") if isinstance(result.get("categories"), dict) else None
     score = percent(perf.get("score")) if isinstance(perf, dict) else None
+    if score is None:  # замер без оценки не успех: иначе пауза в неделю закрыла бы повтор, а причина потерялась
+        raise PsiError("bad_response")
     lcp, cls = value("largest-contentful-paint"), value("cumulative-layout-shift")
     tbt, inp = value("total-blocking-time"), value("interaction-to-next-paint")
     return {"score": score, "lcp_ms": None if lcp is None else round(lcp),
@@ -374,8 +390,9 @@ def _day(moment: datetime) -> date:
 
 def _store(db: Session, client_id, url: str, strategy: str, moment: datetime, ok: dict | None,
            code: str | None) -> None:
-    """Строка замера (ok: разобранные поля, иначе код ошибки). Повторный замер того же дня заменяет прежний. Попутно
-    очистка замеров этого клиента старше HISTORY_DAYS."""
+    """Строка замера (ok: разобранные поля, иначе код ошибки). Повторный замер того же дня заменяет прежний, кроме
+    одного случая: ошибка не заменяет успешный замер того же дня (повтор с --force). Попутно очистка замеров этого
+    клиента старше HISTORY_DAYS."""
     values = {"client_id": client_id, "url": url, "strategy": strategy, "day": _day(moment), "fetched_at": moment,
               "status": "ok" if ok is not None else "error", "error": None if ok is not None else code,
               "score": None, "lcp_ms": None, "cls": None, "tbt_ms": None, "inp_ms": None, "field": None, "audits": None}
@@ -383,7 +400,8 @@ def _store(db: Session, client_id, url: str, strategy: str, moment: datetime, ok
         values.update(ok)
     db.execute(insert(SiteSpeedRun).values(**values).on_conflict_do_update(
         constraint="uq_site_speed_run_day", set_={k: v for k, v in values.items() if k not in ("client_id", "url",
-                                                                                               "strategy", "day")}))
+                                                                                               "strategy", "day")},
+        where=None if ok is not None else SiteSpeedRun.status != "ok"))
     db.execute(delete(SiteSpeedRun).where(SiteSpeedRun.client_id == client_id,
                                           SiteSpeedRun.day < _day(moment) - timedelta(days=HISTORY_DAYS)))
     db.commit()
@@ -552,7 +570,7 @@ def run(factory, api=None, only_slug=None, force=False, deadline: float | None =
     """Один прогон по клиентам. Возвращает счетчики итогов без данных клиентов. api: объект с методом run(url, strategy)
     (в тестах имитация); без него берется ключ из окружения: нет ключа = no_key (сбор не идет, строки не пишутся).
     deadline и hard_stop как у остальных сборщиков (token_health): новых клиентов после deadline не начинаем, предел
-    клиента CLIENT_LIMIT не позже hard_stop."""
+    клиента SPEED_CLIENT_LIMIT, новый вызов не позже hard_stop - CALL_OVERRUN."""
     counts = Counter()
     if api is None:
         key = key or api_key()
@@ -569,7 +587,8 @@ def run(factory, api=None, only_slug=None, force=False, deadline: float | None =
             counts["not_collected"] = len(ids) - n
             break
         try:
-            counts.update(collect_one(factory, client_id, api, Budget(CLIENT_LIMIT, hard_stop), force))
+            counts.update(collect_one(factory, client_id, api, Budget(
+                SPEED_CLIENT_LIMIT, None if hard_stop is None else hard_stop - CALL_OVERRUN), force))
         except Stop as stop:
             counts["stopped_" + stop.code] += 1
             counts["not_collected"] = len(ids) - n - 1
@@ -583,9 +602,10 @@ def run(factory, api=None, only_slug=None, force=False, deadline: float | None =
 
 def failed(counts: Counter) -> bool:
     """Сбой у нас или запуск не дошел до всех клиентов. 429 и обычные отказы страниц сбоем не считаются; отказ ключа
-    (forbidden), сбой клиента, предел времени и недошедшие клиенты считаются. Нет ключа (no_key) сбой не поднимает
-    (источник не настроен, как «нет подключения»), но виден в итоге."""
-    return bool(counts["client_failed"] or counts["stopped_forbidden"] or counts["client_timeout"]
+    (forbidden), сбой клиента и недошедшие клиенты считаются. Предел времени клиента (client_timeout) не сбой: замер
+    недельный, недособранное идет на следующих суточных запусках, счетчик виден в итоге. Нет ключа (no_key) сбой не
+    поднимает (источник не настроен, как «нет подключения»), но виден в итоге."""
+    return bool(counts["client_failed"] or counts["stopped_forbidden"]
                 or (counts["not_collected"] and not counts["stopped_rate_limited"]))
 
 

@@ -179,8 +179,19 @@ def test_empty_field_data_is_no_data(experience):
 
 
 def test_missing_numbers_stay_none_not_zero():
-    got = pc.parse({"lighthouseResult": {"categories": {}, "audits": {}}})
-    assert (got["score"], got["lcp_ms"], got["cls"], got["tbt_ms"], got["inp_ms"], got["field"]) == (None,) * 6
+    got = pc.parse({"lighthouseResult": {"categories": {"performance": {"score": 0.5}}, "audits": {}}})
+    assert (got["lcp_ms"], got["cls"], got["tbt_ms"], got["inp_ms"], got["field"]) == (None,) * 5
+
+
+@pytest.mark.parametrize("result", [
+    {"categories": {}, "audits": {}},
+    {"categories": {"performance": {"score": None}}, "audits": {}},
+    {"runtimeError": {"code": "NO_FCP"}, "categories": {"performance": {"score": 0.5}}, "audits": {}},
+])
+def test_response_without_score_or_with_runtime_error_is_bad_response(result):
+    with pytest.raises(pc.PsiError) as e:
+        pc.parse({"lighthouseResult": result})
+    assert e.value.code == "bad_response"
 
 
 @pytest.mark.parametrize("bad", [{}, {"lighthouseResult": {}}, {"lighthouseResult": {"audits": []}}, [], None])
@@ -502,7 +513,7 @@ def test_baseline_catalog_accepts_collector_numbers(db):
 
 def test_token_health_step_runs_speed_without_key(db, monkeypatch, capsys):
     monkeypatch.delenv(pc.KEY_ENV, raising=False)
-    assert token_health._collect_speed(session_factory(), 0.0) is False
+    assert token_health._collect_speed(session_factory, 0.0) is False
     assert "no_key=1" in capsys.readouterr().out
 
 
@@ -510,7 +521,7 @@ def test_token_health_step_alerts_on_rejected_key(db, monkeypatch):
     sent = []
     monkeypatch.setattr(token_health.alerts, "send", lambda text, *a, **k: sent.append(text))
     monkeypatch.setattr(pc, "run", lambda *a, **k: Counter(stopped_forbidden=1, not_collected=2))
-    assert token_health._collect_speed(session_factory(), 0.0) is True
+    assert token_health._collect_speed(session_factory, 0.0) is True
     assert sent and SECRET not in sent[0] and "PageSpeed" in sent[0]
 
 
@@ -522,5 +533,230 @@ def test_token_health_step_swallows_crash(db, monkeypatch):
         raise RuntimeError("секрет")
 
     monkeypatch.setattr(pc, "run", boom)
-    assert token_health._collect_speed(session_factory(), 0.0) is True
+    assert token_health._collect_speed(session_factory, 0.0) is True
     assert "секрет" not in sent[0]
+
+
+# ---------------- приемка «сломай» PR 1016: предел времени, хранение, изоляция по клиенту
+
+def with_index(db, cid, targets, site_url=None):
+    site = db.scalar(select(Site).where(Site.client_id == cid))
+    db.add(SiteIndex(client_id=cid, site_id=site.id, site_url=site_url or site.url, targets=targets,
+                     sitemap_state="complete"))
+    db.commit()
+
+
+class SlowApi(FakeApi):
+    """Каждый вызов двигает подмененные монотонные часы на per секунд."""
+
+    def __init__(self, clock, per):
+        super().__init__()
+        self.clock, self.per = clock, per
+
+    def run(self, url, strategy):
+        self.clock[0] += self.per
+        return super().run(url, strategy)
+
+
+@pytest.mark.parametrize("per,complete", [(25, True), (40, False)])
+def test_realistic_latency_is_not_a_failure(db, monkeypatch, per, complete):
+    """Главная и 5 страниц = 12 вызовов. 25 с на вызов укладываются в предел скорости; 40 с нет, но это добор
+    завтра, не сбой: ни оповещения, ни кода выхода 1 (Б1 приемки)."""
+    cid = make_client(db)
+    with_index(db, cid, ["https://shop.ru/s%d/p" % i for i in range(5)])
+    clock = [1000.0]
+    monkeypatch.setattr(pc.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr("echo_api.collect_budget.time.monotonic", lambda: clock[0])
+    api = SlowApi(clock, per)
+    monkeypatch.setattr(pc, "PsiApi", lambda key: api)
+    monkeypatch.setenv(pc.KEY_ENV, SECRET)
+    sent = []
+    monkeypatch.setattr(token_health.alerts, "send", lambda t, *a, **k: sent.append(t))
+    assert token_health._collect_speed(session_factory, 1000.0) is False and sent == []
+    assert (len(api.calls) == 12) is complete
+    if not complete:
+        clock[0] += 86400
+        again = SlowApi(clock, per)
+        monkeypatch.setattr(pc, "PsiApi", lambda key: again)
+        assert token_health._collect_speed(session_factory, clock[0]) is False
+        assert len(again.calls) == 12 - len(api.calls)  # сделанное не повторяется
+
+
+def test_new_call_not_started_after_hard_stop_minus_overrun(db, monkeypatch):
+    cid = make_client(db)
+    clock = [1000.0]
+    monkeypatch.setattr(pc.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr("echo_api.collect_budget.time.monotonic", lambda: clock[0])
+    api = SlowApi(clock, 10)
+    counts = pc.run(session_factory(), api, hard_stop=1000 + pc.CALL_OVERRUN + 5)
+    assert len(api.calls) == 1 and counts["client_timeout"] == 1 and not pc.failed(counts)
+    assert cid
+
+
+def test_failed_counts():
+    assert pc.failed(Counter(stopped_forbidden=1))
+    assert pc.failed(Counter(client_failed=1))
+    assert pc.failed(Counter(not_collected=2))
+    assert not pc.failed(Counter(not_collected=2, stopped_rate_limited=1))
+    assert not pc.failed(Counter(client_timeout=3, measured=9))
+    assert not pc.failed(Counter(no_key=1))
+
+
+def test_no_data_is_sql_null_not_json_null(db):
+    cid = make_client(db)
+    collect(cid, FakeApi(by={("https://shop.ru/", "desktop"): pc.PsiError("unavailable")}))
+    rows = db.execute(text("SELECT status, field IS NULL, audits IS NULL FROM site_speed_run "
+                           "WHERE client_id = :c ORDER BY strategy"), {"c": cid}).all()
+    assert rows == [("error", True, True), ("ok", True, False)]  # у ok полевых данных нет, аудиты есть (список)
+
+
+def test_force_same_day_error_keeps_ok(db):
+    cid = make_client(db)
+    collect(cid, FakeApi(default=body(perf=0.7)))
+    collect(cid, FakeApi(default=pc.PsiError("unavailable")), force=True)
+    assert [(r.status, r.score) for r in runs(db, cid)] == [("ok", 70), ("ok", 70)]
+    collect(cid, FakeApi(default=body(perf=0.4)), force=True)  # успех заменяет успех
+    assert {r.score for r in runs(db, cid)} == {40}
+
+
+def test_runtime_error_response_is_error_and_retried(db):
+    cid = make_client(db)
+    rb = {"lighthouseResult": {"runtimeError": {"code": "NO_FCP"},
+                               "categories": {"performance": {"score": None}}, "audits": {}}}
+    assert collect(cid, FakeApi(default=rb))["measure_error"] == 2
+    assert {(r.status, r.error) for r in runs(db, cid)} == {("error", "bad_response")}
+    again = FakeApi()
+    assert collect(cid, again)["measured"] == 2  # не успех, поэтому без паузы в неделю
+
+
+def test_same_url_two_clients_pause_is_per_client(db):
+    a = make_client(db, "a", "https://shop.ru")
+    b = make_client(db, "b", "https://shop.ru")
+    collect(a, FakeApi())
+    api = FakeApi()
+    assert collect(b, api)["measured"] == 2 and len(api.calls) == 2
+
+
+def test_same_url_two_clients_home_numbers_not_shared(db):
+    a = make_client(db, "a", "https://shop.ru")
+    b = make_client(db, "b", "https://shop.ru")
+    collect(a, FakeApi(default=body(perf=0.2)))
+    collect(b, FakeApi(default=pc.PsiError("unavailable")))
+    assert metric(db, a).data["perf_mobile"] == 20
+    assert metric(db, b).status == "error" and (metric(db, b).data or {}).get("perf_mobile") is None
+    c = make_client(db, "c", "https://shop.ru")
+    collect(c, FakeApi(default=body(perf=0.8), by={("https://shop.ru/", "desktop"): pc.PsiError("unavailable")}))
+    assert metric(db, c).data["perf_mobile"] == 80 and metric(db, c).data["perf_desktop"] is None  # не 20 у a
+
+
+def test_previous_pages_are_per_client(db):
+    a = make_client(db, "a", "https://shop.ru")
+    b = make_client(db, "b", "https://shop.ru")
+    with_index(db, b, ["https://shop.ru/blog/1"])
+    collect(b, FakeApi())
+    with_index(db, a, ["https://shop.ru/blog/2", "https://shop.ru/blog/1"])
+    api = FakeApi()
+    collect(a, api)
+    assert {u for u, _ in api.calls} == {"https://shop.ru/", "https://shop.ru/blog/2"}  # чужие прежние не берутся
+
+
+def test_cleanup_does_not_touch_other_client(db):
+    a = make_client(db, "a", "https://a.ru")
+    b = make_client(db, "b", "https://b.ru")
+    collect(b, FakeApi())
+    with session_factory()() as s:
+        s.execute(text("UPDATE site_speed_run SET day = day - 500 WHERE client_id = :c"), {"c": b})
+        s.commit()
+    collect(a, FakeApi())
+    assert len(runs(db, b)) == 2
+
+
+def test_history_cleanup_boundary(db):
+    assert pc.HISTORY_DAYS == 400  # срок хранения из решения 1016
+    cid = make_client(db)
+    collect(cid, FakeApi())
+    with session_factory()() as s:
+        s.execute(text("UPDATE site_speed_run SET day = day - :d, fetched_at = fetched_at - make_interval(days => :d) "
+                       "WHERE strategy = 'mobile'"), {"d": pc.HISTORY_DAYS - 1})
+        s.execute(text("UPDATE site_speed_run SET day = day - :d, fetched_at = fetched_at - make_interval(days => :d) "
+                       "WHERE strategy = 'desktop'"), {"d": pc.HISTORY_DAYS + 1})
+        s.commit()
+    with_index(db, cid, ["https://shop.ru/x/1"])
+    collect(cid, FakeApi())  # главная старше недели: измеряется заново, старые строки дня другие
+    days = {(r.url, r.strategy, r.day) for r in runs(db, cid)}
+    assert ("https://shop.ru/", "mobile", now().astimezone(pc.MSK).date() - timedelta(days=pc.HISTORY_DAYS - 1)) in days
+    assert all(d > now().astimezone(pc.MSK).date() - timedelta(days=pc.HISTORY_DAYS) for _, _, d in days)
+
+
+def test_index_page_skip_is_per_client(db):
+    a = make_client(db, "a", "https://shop.ru")
+    b = make_client(db, "b", "https://shop.ru")
+    site_b = db.scalar(select(Site).where(Site.client_id == b))
+    db.add(SiteIndexPage(client_id=b, url="https://shop.ru/x/1", site_id=site_b.id, kind="page", noindex=True))
+    db.commit()
+    with_index(db, a, ["https://shop.ru/x/1"])
+    api = FakeApi()
+    collect(a, api)
+    assert ("https://shop.ru/x/1", "mobile") in api.calls
+
+
+def test_index_of_other_address_and_foreign_host_ignored(db):
+    a = make_client(db, "a", "https://shop.ru")
+    with_index(db, a, ["https://shop.ru/x/1"], site_url="https://old-shop.ru")
+    api = FakeApi()
+    collect(a, api)
+    assert {u for u, _ in api.calls} == {"https://shop.ru/"}
+    b = make_client(db, "b", "https://b.ru")
+    with_index(db, b, ["https://evil.ru/x/1", "https://www.b.ru/y/1"])
+    api = FakeApi()
+    collect(b, api)
+    assert {u for u, _ in api.calls} == {"https://b.ru/", "https://www.b.ru/y/1"}
+
+
+def test_recent_error_is_retried_recent_ok_is_not(db):
+    cid = make_client(db)
+    collect(cid, FakeApi(by={("https://shop.ru/", "desktop"): pc.PsiError("unavailable")}))
+    api = FakeApi()
+    collect(cid, api)
+    assert api.calls == [("https://shop.ru/", "desktop")]
+
+
+def test_week_gap_boundary(db):
+    cid = make_client(db)
+    collect(cid, FakeApi())
+    with session_factory()() as s:
+        s.execute(text("UPDATE site_speed_run SET fetched_at = fetched_at - interval '5 days 23 hours'"))
+        s.commit()
+    api = FakeApi()
+    assert collect(cid, api)["recent"] == 1 and api.calls == []
+    with session_factory()() as s:
+        s.execute(text("UPDATE site_speed_run SET fetched_at = fetched_at - interval '2 hours'"))
+        s.commit()
+    assert collect(cid, FakeApi())["measured"] == 2
+
+
+def test_light_service_hold_still_collected(db):
+    cid = make_client(db)
+    db.execute(text("UPDATE client SET status = 'suspended' WHERE id = :i"), {"i": cid})
+    db.commit()
+    assert collect(cid, FakeApi())["measured"] == 2  # останавливает только полная ступень (FULL)
+
+
+def test_body_over_limit_is_bad_response(monkeypatch):
+    monkeypatch.setattr(pc, "MAX_BODY", 100)
+    conn = FakeConn(raw=b"{}" + b" " * 99)  # корректный JSON длиной MAX_BODY + 1: отвергается по длине, не разбором
+    with pytest.raises(pc.PsiError) as e:
+        pc.PsiApi(SECRET, connection=conn).run("https://shop.ru/", "mobile")
+    assert e.value.code == "bad_response"
+
+
+def test_index_non_page_skipped_for_own_client(db):
+    cid = make_client(db)
+    site = db.scalar(select(Site).where(Site.client_id == cid))
+    db.add(SiteIndexPage(client_id=cid, url="https://shop.ru/x/file", site_id=site.id, kind="file", noindex=False))
+    db.add(SiteIndexPage(client_id=cid, url="https://shop.ru/y/closed", site_id=site.id, kind="page", noindex=True))
+    db.commit()
+    with_index(db, cid, ["https://shop.ru/x/file", "https://shop.ru/y/closed", "https://shop.ru/z/ok"])
+    api = FakeApi()
+    collect(cid, api)
+    assert {u for u, _ in api.calls} == {"https://shop.ru/", "https://shop.ru/z/ok"}

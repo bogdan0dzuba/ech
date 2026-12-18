@@ -829,6 +829,30 @@ class BlogTests(ProbeCase):
         self.assertEqual(result['blog'], {'status': 'found', 'url': 'http://site.test/blog/', 'via': 'link'})
         self.assertEqual(self.wp_posts_requests(), [])
 
+    def test_engine_from_blog_section_when_home_has_no_signs(self):
+        """Лида: лендинг без признаков, блог /blog/ из Astro: движок static по странице раздела (одним запросом)."""
+        self.home(html('<body><a href="/blog/">Блог</a></body>'))
+        self.site.routes[('site.test', '/blog/')] = html('<link rel="stylesheet" href="/_astro/blog.css"><body>x</body>')
+        engine = self.discover()['engine']
+        self.assertEqual((engine['value'], engine['generator']), ('static', 'astro'))
+        self.assertTrue(all(e.startswith('раздел блога: ') for e in engine['evidence']))
+        self.assertEqual(self.paths().count('/blog/'), 1)
+
+    def test_engine_from_blog_only_static_and_only_without_home_signs(self):
+        self.home(html('<body><a href="/blog/">Блог</a></body>'))
+        self.site.routes[('site.test', '/blog/')] = html('<meta name="generator" content="WordPress 6.5"><body>x</body>')
+        self.assertEqual(self.discover()['engine']['value'], 'unknown')  # WordPress по разделу не выводим
+        self.home(html(WP_HOME + TILDA_HOME.replace('<body>', '<body><a href="/blog/">Блог</a>')))
+        self.site.routes[('site.test', '/blog/')] = html('<link href="/_astro/a.css">')
+        engine = self.discover()['engine']
+        self.assertEqual(engine['value'], 'unknown')  # спор на главной не перекрываем разделом
+        self.assertIn('нескольких движков', engine['evidence'][0])
+
+    def test_engine_from_blog_section_failure_keeps_unknown(self):
+        self.home(html('<body><a href="/blog/">Блог</a></body>'))
+        self.site.routes[('site.test', '/blog/')] = (500, {'Content-Type': 'text/html'}, '<link href="/_astro/a.css">')
+        self.assertEqual(self.discover()['engine'], {'value': 'unknown', 'evidence': []})
+
     def test_blog_link_other_paths_and_segments(self):
         for href, expected in (('/news/2026/x', 'http://site.test/news/'), ('http://site.test/stati/', 'http://site.test/stati/'),
                                ('https://www.site.test/articles', 'https://www.site.test/articles/'),

@@ -884,7 +884,33 @@ def _probe(url, result, fetcher, discovery=None):
                                        discovery, hosts)
             except Exception:  # noqa: BLE001 - поиск блога не должен ронять пробу: остальные поля целы, блог «нет данных»
                 result['blog'] = {'status': 'no_data', 'url': None, 'via': None, 'reason': 'блог не удалось проверить'}
+            engine = result.get('engine') or {}
+            blog = result.get('blog') or {}
+            if engine.get('value') == 'unknown' and not engine.get('evidence') and blog.get('status') == 'found':
+                result['engine'] = _blog_engine(fetcher, blog.get('url'), page.url) or engine
     return result
+
+
+def _blog_engine(fetcher, blog_url, home_url):
+    """Главная без признаков движка, а раздел блога на этом же сайте найден (лендинг вручную, блог из генератора, как
+    у Лиды): движок по странице раздела. Берем только «сайт из файлов» (static): у него статьи кладутся в тот же
+    репозиторий; другие движки по разделу не выводим. Один запрос; сбой = прежний ответ (unknown)."""
+    if not blog_url:
+        return None
+    home_host = domain_info.strip_www(parse_url(home_url)[1])
+    if domain_info.strip_www(parse_url(blog_url)[1]) != home_host:
+        return None
+    try:
+        page = fetcher.get(blog_url, LIMIT_PAGE)
+    except ProbeError:
+        return None
+    if page.status >= 400 or domain_info.strip_www(parse_url(page.url)[1]) != home_host:
+        return None
+    found = detect_engine(page.text, page.headers, parse_meta(page.text), origin=_origin(page.url))
+    if found.get('value') != 'static':
+        return None
+    found['evidence'] = ['раздел блога: ' + e for e in found['evidence']]
+    return found
 
 
 def _wp_json(fetcher, origin):

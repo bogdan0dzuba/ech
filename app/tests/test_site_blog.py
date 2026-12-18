@@ -130,6 +130,18 @@ def test_deletion_after_return_needs_new_decision():
     assert sb.decide({}, {"blog/a.md": B1}, f).tree == {}
 
 
+def test_arrival_of_same_version_at_other_path_does_not_block_deletion():
+    # хвост приемки PR 1006 (Issue #993): приход той же версии B1 по другому пути (копия файла) позже одобренного
+    # удаления не держит удаление этого пути; приход по этому пути держит
+    f = F(approved={("blog/x.md", B1, ""), ("blog/kopiya.md", "", B1)},
+          approved_at={("blog/x.md", B1, ""): 2.0, ("blog/kopiya.md", "", B1): 3.0})
+    assert sb.decide({}, {"blog/x.md": B1}, f).tree == {}
+    f.approved.add(("blog/x.md", B2, B1))
+    f.approved_at[("blog/x.md", B2, B1)] = 3.0
+    d = sb.decide({}, {"blog/x.md": B1}, f)
+    assert d.tree == {"blog/x.md": B1} and d.held == [("blog/x.md", "delete", B1, "")]
+
+
 def test_manifest_hash_is_sha1_of_sorted_lines():
     files = {"blog/b.md": B2, "blog/a.md": B1}
     text_ = "%s blog/a.md\n%s blog/b.md\n" % (B1, B2)

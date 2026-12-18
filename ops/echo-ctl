@@ -695,24 +695,46 @@ publisher_cond_why() {  # причина отказа по условию слу
   done <<< "$c"
 }
 
-publisher_jr_since() {  # publisher_jr_since КУРСОР ВРЕМЯ: записи журнала службы после точки (курсор журнала, иначе время) в PB_JR
-  journalctl --sync >/dev/null 2>&1 || true
-  local re='^[A-Za-z0-9=;_-]{1,200}$'
-  if [[ "$1" =~ $re ]]; then PB_JR=$(journalctl -u "$PB_UNIT" --after-cursor="$1" -o cat --no-pager 2>/dev/null || true)
-  else PB_JR=$(journalctl -u "$PB_UNIT" --since "$2" -o cat --no-pager 2>/dev/null || true); fi
+PB_OK=$STATE/publisher-run-ok   # отметка успешного ручного прохода: «ok ВРЕМЯ_epoch РЕЛИЗ»; пишет и стирает только publisher-run (root), читает publisher-enable
+PB_OK_MAXAGE=86400
+publisher_release() {  # имя каталога текущего релиза ($ROOT/current) или «unknown»
+  local r
+  r=$(basename -- "$(readlink -f -- "$ROOT/current" 2>/dev/null)" 2>/dev/null) || r=""
+  [[ "$r" =~ ^[A-Za-z0-9._-]{1,100}$ ]] && printf '%s' "$r" || printf unknown
+}
+publisher_mark() {  # publisher_mark ok|clear: отметка успешного прохода; после успешного oneshot свойства службы у systemd сброшены, поэтому успех хранится у нас (решение 1009)
+  local t
+  rm -f -- "$PB_OK"
+  [[ "$1" == ok ]] || return 0
+  install -d -m 0755 -o root -g root "$STATE" 2>/dev/null || { log "publisher-run: не создан $STATE, отметка успеха не записана"; return 1; }
+  t=$(mktemp "$STATE/.pb-ok.XXXXXX" 2>/dev/null) || { log "publisher-run: отметка успеха не записана"; return 1; }
+  { printf 'ok %s %s\n' "$(date +%s)" "$(publisher_release)" > "$t" && chmod 0644 "$t" && mv -T -- "$t" "$PB_OK"; } || { rm -f -- "$t"; log "publisher-run: отметка успеха не записана"; return 1; }
 }
 
-publisher_jr_classify() {  # что было в PB_JR: JR_SKIP, JR_START, JR_OK, JR_FAIL (yes/no) и JR_COUNTERS (строки «имя число»); текст записей в журнал Actions не идет
+publisher_jr_since() {  # publisher_jr_since КУРСОР ВРЕМЯ: записи после точки (курсор журнала, иначе время): PB_JR_SYS от самого systemd о службе, PB_JR_APP вывод процесса службы
+  local re='^[A-Za-z0-9=;_-]{1,200}$' a=()
+  journalctl --sync >/dev/null 2>&1 || true
+  if [[ "$1" =~ $re ]]; then a=(--after-cursor="$1"); else a=(--since "$2"); fi
+  # Признаки запуска только из записей systemd (_PID=1 о службе): строки самого процесса («Failed with result» в его выводе) итог не меняют.
+  PB_JR_SYS=$(journalctl _PID=1 UNIT="$PB_UNIT" "${a[@]}" -o cat --no-pager 2>/dev/null || true)
+  PB_JR_APP=$(journalctl _SYSTEMD_UNIT="$PB_UNIT" "${a[@]}" -o cat --no-pager 2>/dev/null || true)
+}
+
+publisher_jr_classify() {  # JR_SKIP, JR_START, JR_OK, JR_FAIL (yes/no) по PB_JR_SYS и JR_COUNTERS (строки «имя число», не больше 40) по PB_JR_APP; текст записей в журнал Actions не идет
   local l
   JR_SKIP=no JR_START=no JR_OK=no JR_FAIL=no JR_COUNTERS=()
   while IFS= read -r l; do
-    if [[ "$l" == *"Condition check resulted in"*"being skipped"* ]]; then JR_SKIP=yes
+    # Пропуск по условию: systemd 255 и новее пишет «... was skipped because of an unmet condition check (...)», прежние «Condition check resulted in ... being skipped»
+    if [[ "$l" == *" was skipped because "* || "$l" == *"Condition check resulted in"*"being skipped"* ]]; then JR_SKIP=yes
     elif [[ "$l" == "Finished "* || "$l" == *"Deactivated successfully"* ]]; then JR_OK=yes
     elif [[ "$l" == *"Failed with result"* || "$l" == "Failed to start "* ]]; then JR_FAIL=yes
-    elif [[ "$l" == "Starting "* ]]; then JR_START=yes
-    # Только строки счетчиков прохода «имя число» (имена из a-z и _, число до 9 цифр): имен клиентов, адресов и текстов нет.
-    elif [[ "$l" =~ ^[a-z_]{1,40}\ [0-9]{1,9}$ ]] && (( ${#JR_COUNTERS[@]} < 40 )); then JR_COUNTERS+=("$l"); fi
-  done <<< "$PB_JR"
+    elif [[ "$l" == "Starting "* ]]; then JR_START=yes; fi
+  done <<< "$PB_JR_SYS"
+  # Только строки счетчиков прохода «имя число» (имена из a-z и _, число до 9 цифр): имен клиентов, адресов и текстов нет.
+  while IFS= read -r l; do
+    [[ "$l" =~ ^[a-z_]{1,40}\ [0-9]{1,9}$ ]] && (( ${#JR_COUNTERS[@]} < 40 )) && JR_COUNTERS+=("$l")
+  done <<< "$PB_JR_APP"
+  return 0
 }
 
 publisher_run() {  # publisher_run: один проход службы публикатора вручную и итог; код 0 успех, 1 служба завершилась с ошибкой, 2 еще идет, 3 запуск невозможен
@@ -721,8 +743,9 @@ publisher_run() {  # publisher_run: один проход службы публ�
   # Свойства службы после успешного завершения oneshot systemd сбрасывает (ConditionResult=no, нулевые метки запуска, Result по умолчанию), поэтому были ли запуск и успех,
   # решает журнал службы после точки до вызова (курсор): «Starting», «Finished» или «Deactivated successfully», «Failed ...», «Condition check resulted in ... being skipped»;
   # свойства только дополняют. Что отдано наружу: фиксированные фразы и счетчики «имя число».
-  local rc=0 cond res st inv_before inv_after ms_before ms_after ran=no ok l cur="" t0 act_before joined=no p
+  local rc=0 cond res st inv_before inv_after ms_before ms_after ran=no ok how l cur="" t0 act_before joined=no p
   publisher_preflight publisher-run || return 3
+  publisher_mark clear   # итог этого прохода еще неизвестен: прежняя отметка успеха недействительна
   inv_before=$(systemctl show -p InvocationID --value "$PB_UNIT" 2>/dev/null || true)
   ms_before=$(systemctl show -p ExecMainStartTimestampMonotonic --value "$PB_UNIT" 2>/dev/null || true)
   t0=$(date '+%Y-%m-%d %H:%M:%S')
@@ -752,23 +775,30 @@ publisher_run() {  # publisher_run: один проход службы публ�
   # Для разбора без SSH: что показали признаки запуска (только да и нет)
   log "publisher-run: признаки запуска: журнал службы Starting=$JR_START Finished=$JR_OK Failed=$JR_FAIL Skipped=$JR_SKIP; ExecMainStartTimestamp изменился=$([[ "$ms_after" != "$ms_before" ]] && echo да || echo нет); InvocationID изменился=$([[ "$inv_after" != "$inv_before" ]] && echo да || echo нет); ConditionResult=$cond"
   if [[ $ran == no ]]; then
-    if [[ "$cond" == no || $JR_SKIP == yes ]]; then
-      log "publisher-run: условие службы не выполнено, она не запускалась (Result=$res)"; publisher_cond_why
-      (( ${#PB_JR} > 0 )) || log "publisher-run: журнал службы после вызова пуст"
-      return 3
+    if [[ $JR_SKIP == yes ]]; then
+      log "publisher-run: условие службы не выполнено, она не запускалась (Result=$res)"; publisher_cond_why; return 3
     fi
+    # ConditionResult=no сам по себе отказа не доказывает (после успешного oneshot он такой же): без записи о пропуске в журнале службы запуск «не подтвержден»
+    if [[ "$cond" == no ]]; then publisher_cond_why; fi
     if (( rc != 0 )); then log "publisher-run: запуск не удался (код $rc), признаков нового запуска нет: итог прошлого прогона не показываю"; return 1; fi
-    log "publisher-run: признаков нового запуска нет (ни журнала службы, ни смены свойств): итог прошлого прогона не показываю"; return 1
+    log "publisher-run: запуск не подтвержден: ни записей журнала службы после вызова, ни смены свойств (журнал не прочитан или пуст); итог прошлого прогона не показываю, повторите команду"; return 1
   fi
+  # Итог: ошибка по журналу systemd сильнее успеха; код start не 0 без присоединения к идущему проходу не дает успеха даже при «Finished»/свойствах по умолчанию
+  how=журнал
   if [[ $JR_FAIL == yes ]]; then ok=no
+  elif (( rc != 0 )) && [[ $joined == no ]]; then ok=no
   elif [[ $JR_OK == yes ]]; then ok=yes
-  elif [[ "$res" == success && "$st" == 0 ]]; then ok=yes
+  elif [[ "$res" == success && "$st" == 0 ]]; then ok=yes; how=свойства
   else ok=no; fi
   log "publisher-run: Result=$res ExecMainStatus=$st"
-  # Result и ExecMainStatus выше свойства systemd: после успешного oneshot они могут быть значениями по умолчанию, поэтому итог берется и из журнала службы
-  if [[ $ok == yes ]]; then log "publisher-run: итог по журналу службы: успешно"; else log "publisher-run: итог по журналу службы: ошибка или не подтвержден"; fi
+  # Result и ExecMainStatus выше свойства systemd: после успешного oneshot они значения по умолчанию, поэтому итог берется из журнала службы, а по свойствам только без записи о завершении
+  if [[ $ok == yes && $how == журнал ]]; then log "publisher-run: итог по журналу службы: успешно"
+  elif [[ $ok == yes ]]; then log "publisher-run: итог по свойствам systemd: успешно (записи о завершении службы в журнале нет)"
+  else log "publisher-run: итог: ошибка или не подтвержден (журнал службы Failed=$JR_FAIL Finished=$JR_OK, код start $rc)"; fi
   for p in "${JR_COUNTERS[@]}"; do log "publisher-run: счетчик $p"; done
   [[ $ok == yes ]] || return 1
+  publisher_mark ok || return 1
+  log "publisher-run: отметка успешного прохода записана (действует ${PB_OK_MAXAGE} с и только для этого релиза)"
   return 0
 }
 
@@ -776,18 +806,20 @@ publisher_enable() {  # publisher_enable: включить таймер публ
   # Условия: общие условия службы; последний проход службы закончился успешно (вручную publisher-run, первый прогон с журналом); публикатор не под запретом
   # после восстановления базы; нет недоставленных оповещений старше часа и публикаций, ждущих решения человека. Проверок по клиентам нет: публикатор сам
   # берет только согласованное и только у клиентов с выбранным каналом.
-  local q inv res st act code n
+  local q act n mk ts rel now age
   publisher_preflight publisher-enable || return 3
-  inv=$(systemctl show -p InvocationID --value "$PB_UNIT" 2>/dev/null || true)
-  res=$(systemctl show -p Result --value "$PB_UNIT" 2>/dev/null || true)
-  st=$(systemctl show -p ExecMainStatus --value "$PB_UNIT" 2>/dev/null || true)
-  # Пока проход идет, systemd уже показывает новый InvocationID, Result=success и ExecMainStatus=0 (итога еще нет): нужна остановленная служба и завершенный главный процесс.
+  # Пока проход идет, служба activating: нужна остановленная служба. Успех прохода по свойствам systemd не проверить (после успешного oneshot они сброшены, решение 1009):
+  # его подтверждает отметка, которую пишет только publisher-run после успешного прохода этого релиза не более суток назад.
   act=$(systemctl show -p ActiveState --value "$PB_UNIT" 2>/dev/null || true)
-  code=$(systemctl show -p ExecMainCode --value "$PB_UNIT" 2>/dev/null || true)
-  [[ "$act" == inactive && "$code" == 1 ]] \
-    || { log "publisher-enable: проход еще идет или не завершен (ActiveState=${act:0:20}): дождитесь итога и повторите; таймер не включен"; return 3; }
-  [[ "$inv" =~ ^[0-9a-f]{32}$ && "$res" == success && "$st" == 0 ]] \
-    || { log "publisher-enable: нет успешного прохода службы (сначала publisher-run, его итог Result=success ExecMainStatus=0): таймер не включен"; return 3; }
+  [[ "$act" == inactive ]] \
+    || { log "publisher-enable: служба не остановлена в чистом состоянии (ActiveState=${act:0:20}): дождитесь итога прохода или повторите publisher-run; таймер не включен"; return 3; }
+  [[ -f $PB_OK && ! -L $PB_OK ]] || { log "publisher-enable: нет отметки успешного прохода (сначала publisher-run): таймер не включен"; return 3; }
+  mk=$(head -c 200 -- "$PB_OK" 2>/dev/null || true)
+  [[ "$mk" =~ ^ok\ ([0-9]{9,11})\ ([A-Za-z0-9._-]{1,100})$ ]] || { log "publisher-enable: отметка успешного прохода неразборчива (повторите publisher-run): таймер не включен"; return 3; }
+  ts=${BASH_REMATCH[1]} rel=${BASH_REMATCH[2]}
+  now=$(date +%s); age=$(( now - ts ))
+  (( age >= -300 && age <= PB_OK_MAXAGE )) || { log "publisher-enable: успешный проход был давно или время отметки неверно (повторите publisher-run): таймер не включен"; return 3; }
+  [[ "$rel" != unknown && "$rel" == "$(publisher_release)" ]] || { log "publisher-enable: успешный проход был на другом релизе (повторите publisher-run после выката): таймер не включен"; return 3; }
   q=$(publisher_queue 2>/dev/null) || { log "publisher-enable: сводка publisher-status не собрана: таймер не включен"; return 3; }
   grep -qxF 'restore_hold no' <<< "$q" || { log "publisher-enable: публикатор под запретом после восстановления базы или состояние неизвестно: таймер не включен"; return 3; }
   grep -qxF 'alerts_overdue no' <<< "$q" || { log "publisher-enable: есть недоставленные оповещения старше часа или данных нет: таймер не включен"; return 3; }

@@ -1354,7 +1354,7 @@ case "$cmd" in
       seen[$n]=1; printf '%s=%s\n' "$n" "$v" >> "$tmp"
     done < "$SECRETS_SRC"
     for n in YANDEX_CLIENT_ID YANDEX_CLIENT_SECRET OAUTH_STATE_KEY; do [[ -n "${seen[$n]:-}" ]] || die "в secrets.env нет обязательного $n (api.env не изменен)"; done
-    # Прочие строки прежнего api.env sync-env не трогает (Issue 1022, решение 1024): их пишет root (gh-app-key: закрытый ключ GitHub App,
+    # Прочие строки прежнего api.env sync-env не трогает (Issue 1022, решение 1025): их пишет root (gh-app-key: закрытый ключ GitHub App,
     # в secrets.env его не бывает, тот файл читает ключ CI; консоль: ECHO_GH_GUARDED_ACCOUNTS и ECHO_GH_GUARDED_REPO_IDS с номерами
     # репозиториев клиентов, которых нет в публичном репозитории, решения 83, 895, 1021; другие настройки), они переносятся как есть
     # после имен списка. Не переносятся: имена списка (значение только из secrets.env: удаленное там пропадает и здесь), Вордстат

@@ -83,7 +83,7 @@ FULL_BASENAMES = frozenset({"conftest.py", "package.json", "package-lock.json", 
 ROOT_SENSITIVE = frozenset({"app", "layout", "roles", "setup", "config", "connections", "google", "errors"})
 SCREEN_SENSITIVE = frozenset({
     "layout", "googleaccess", "wordpressaccess", "webmasterverify", "publishingcard", "manualpublishing", "published", "siteedit",
-    "login", "settings", "notify", "projectswitcher", "strategy", "articles", "articleview", "articleresults",
+    "login", "settings", "notify", "projectswitcher", "strategy", "articles", "articleview", "articlecard", "cardview", "readerslot",
     "packagecard", "packagetext", "blogcard", "quicksite", "leadgoals", "siteplan", "firstdiagnostics", "audit",
     # экраны с изменяющими методами api (REVIEW-TIERS §1 п. 2): токен и согласие на автослияние, место блога (#801, С2), выбор репозитория приложения GitHub (решение 819), экран «Подключение блога» (docs/CONNECT-BLOG.md).
     # Полноту списка сверяет тест test_screens_with_mutating_api_are_full по той же логике, что команда §1.

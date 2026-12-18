@@ -2173,6 +2173,44 @@ class SiteTrafficState(Base):
     domains_version: Mapped[str | None] = mapped_column(String(16), nullable=True)  # версия списка доменов ИИ
 
 
+class SitePageWindow(Base):
+    """Страницы сайта по данным Метрики за один период (решение 872, миграция 0081): вкладка «Страницы и статьи»
+    раздела «Аналитика». Одна строка на клиента и период (28, 90, start): снимок нынешнего окна и прежнего окна той же
+    длины (у start прежнего нет). data: {"cur": снимок, "prev": снимок или null}, снимок это {"rows": [[ключ страницы,
+    визиты, из поиска, заявки], ...] до site_pages.TOP_ROWS по визитам, "rest": [страниц, визиты, из поиска, заявки]
+    или null, "other", "no_page", "total": [визиты, из поиска, заявки], "pages": число страниц}. Ключ страницы это имя
+    сайта и путь без параметров запроса (кроме номера записи WordPress), без схемы и www, сегмент пути с почтой,
+    номером или ключом заменен на «*» (site_pages._secret): ни меток, ни данных посетителей. Пишет только сборщик
+    Метрики (site_pages.refresh под блокировкой клиента); при сбое прежний снимок остается, статус error с кодом.
+    status skipped: окна нет (start_unknown, too_early), причина в error."""
+
+    __tablename__ = "site_page_window"
+    __table_args__ = (
+        ForeignKeyConstraint(["site_id", "client_id"], ["site.id", "site.client_id"], ondelete="CASCADE",
+                             name="fk_site_page_window_site"),
+        CheckConstraint("period IN ('28', '90', 'start')", name="ck_site_page_window_period"),
+        CheckConstraint("status IN ('ok', 'error', 'skipped')", name="ck_site_page_window_status"),
+        CheckConstraint("(status = 'ok') = (error IS NULL)", name="ck_site_page_window_error"),
+        CheckConstraint("status <> 'ok' OR (data IS NOT NULL AND first_day IS NOT NULL AND last_day IS NOT NULL)",
+                        name="ck_site_page_window_data"),
+    )
+    client_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("client.id", ondelete="CASCADE"), primary_key=True)
+    period: Mapped[str] = mapped_column(String(8), primary_key=True)
+    site_id: Mapped[uuid.UUID] = mapped_column(Uuid)
+    subject: Mapped[str] = mapped_column(String(300))  # номер счетчика Метрики (site_health.subject_of)
+    status: Mapped[str] = mapped_column(String(8))
+    error: Mapped[str | None] = mapped_column(String(48), nullable=True)
+    first_day: Mapped[date | None] = mapped_column(Date, nullable=True)
+    last_day: Mapped[date | None] = mapped_column(Date, nullable=True)
+    prev_first: Mapped[date | None] = mapped_column(Date, nullable=True)
+    prev_last: Mapped[date | None] = mapped_column(Date, nullable=True)
+    data: Mapped[dict | None] = mapped_column(JSON(none_as_null=True).with_variant(JSONB(none_as_null=True),
+                                                                                    "postgresql"), nullable=True)
+    leads_set: Mapped[int | None] = mapped_column(BigInteger, nullable=True)  # отпечаток целей-заявок снимка
+    fetched_at: Mapped[datetime | None] = _ts(nullable=True)  # последний удачный сбор периода
+    tried_at: Mapped[datetime] = _ts()  # начало прогона последней попытки
+
+
 class WeeklyReportPart(Base):
     """Часть недельного отчета клиенту (Issue #719, B5.9, docs/WEEKLY-REPORT.md, раздел 6, решение 744,
     миграция 0068): сохраненный снимок одной календарной недели (понедельник-воскресенье по Москве) одного проекта.

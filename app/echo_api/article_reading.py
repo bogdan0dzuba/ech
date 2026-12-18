@@ -407,6 +407,12 @@ def due(row, subject: str, pages: list, at: datetime) -> bool:
     return False
 
 
+def _is_retry(row, subject: str, pages: list) -> bool:
+    """Неделя уже прочитана этим счетчиком и тем же набором статей; пора ее только ради повтора группы показателей."""
+    return (row is not None and row.subject == subject[:300] and row.fetched_at is not None
+            and row.pages_fp == ac.fingerprint(pages))
+
+
 def _plan(db: Session, client_id) -> str | None:
     """Номер счетчика, если его можно читать (подключение Яндекса активно): то же правило, что у сборщиков."""
     site = db.scalar(select(Site).where(Site.client_id == client_id))
@@ -464,6 +470,7 @@ def collect_client(factory, client_id, yandex, budget: Budget, today: date | Non
         return counts
     gateway, api = yandex
     box, settings, done, fails = {}, None, 0, 0
+    first_reads, retries = [], []
     for week in reversed(closed_weeks(today)):  # новые первыми
         last = week + timedelta(days=6)
         win = ac.pages_in(pages, last)
@@ -473,6 +480,10 @@ def collect_client(factory, client_id, yandex, budget: Budget, today: date | Non
         if not due(rows.get(week), subject, win, now()):
             counts["fresh"] += 1
             continue
+        # повтор группы с отказом идет после первых чтений: иначе постоянный отказ группы у новых недель съедал бы
+        # весь лимит запуска каждый день, а старые недели не читались бы никогда (Н9)
+        (retries if _is_retry(rows.get(week), subject, win) else first_reads).append((week, last, win))
+    for week, last, win in first_reads + retries:
         if done >= MAX_WEEKS_PER_RUN:
             counts["deferred"] += 1
             continue

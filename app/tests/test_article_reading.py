@@ -804,6 +804,34 @@ def test_group_with_rejected_name_is_retried_within_the_window(db, gw, fr):
     assert weeks_of(db, cid)[W1].time_state == "ok" and pages_of(db, cid, W1)[a].seconds == 3000
 
 
+def test_permanent_group_failure_does_not_starve_unread_weeks(db, gw, fr, monkeypatch):
+    """Н9: группа времени отказывает всегда; повтор новых недель не должен вытеснять чтение старых."""
+    monkeypatch.setattr(ar, "MAX_WEEKS_PER_RUN", 1)
+    cid, a, b = setup(db)
+    fr.errors["time"] = [ya.ApiError("bad_response")] * 50
+    for _ in range(3):
+        collect(cid, gw, fr)
+        age(db, cid)
+    assert set(weeks_of(db, cid)) == {W1, W0, WM1}  # за три запуска прочитаны все три недели, не одна и та же
+
+
+def test_retry_runs_after_first_reads(db, gw, fr, monkeypatch):
+    monkeypatch.setattr(ar, "MAX_WEEKS_PER_RUN", 1)
+    cid, a, b = setup(db)
+    fr.errors["time"] = [ya.ApiError("bad_response")]  # только у первой прочитанной недели
+    collect(cid, gw, fr)
+    assert weeks_of(db, cid)[W1].time_state == "bad_response"
+    age(db, cid)
+    collect(cid, gw, fr)
+    assert set(weeks_of(db, cid)) == {W1, W0}  # место заняла непрочитанная неделя, не повтор W1
+    assert weeks_of(db, cid)[W1].time_state == "bad_response"
+    age(db, cid)
+    collect(cid, gw, fr)
+    age(db, cid)
+    collect(cid, gw, fr)
+    assert weeks_of(db, cid)[W1].time_state == "ok"  # когда непрочитанных нет, повтор доходит до W1
+
+
 def test_error_week_is_not_hidden_behind_no_rows(db, gw, fr):
     cid, a, b = setup(db)
     fr.errors["core"] = [ya.ApiError("bad_response")]

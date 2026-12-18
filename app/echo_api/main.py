@@ -24,6 +24,7 @@ from echo_api import (
     ai_bots_routes,
     ai_panel_routes,
     api_routes,
+    article_card_routes,
     article_contribution_routes,
     article_opportunities_routes,
     article_reading_routes,
@@ -53,6 +54,7 @@ from echo_api import (
     repo_routes,
     site_edit_routes,
     site_health_routes,
+    site_pages_routes,
     site_plan_routes,
     strategy_routes,
     support_routes,
@@ -164,6 +166,7 @@ app.include_router(articles_routes.router)
 app.include_router(publishing_routes.router)
 app.include_router(manual_routes.router)  # ручная публикация и вышедшие материалы (Issue #317)
 app.include_router(article_results_routes.router)  # результаты по вышедшим статьям (Issue #453)
+app.include_router(article_card_routes.router)  # карточка статьи для раздела «Статьи» (Issue #865)
 app.include_router(webmaster_routes.router)
 app.include_router(blog_routes.router)  # /api/blog: блог клиента на поддомене (Issue #323)
 app.include_router(site_health_routes.router)
@@ -172,6 +175,7 @@ app.include_router(article_reading_routes.router)  # /api/site/articles-reading:
 app.include_router(lead_goals_routes.router)  # /api/site/lead-goals: цели Метрики как заявки (Issue #603)
 app.include_router(weekly_report_routes.router)  # /api/reports/weekly: недельный отчет клиенту (Issue #719)
 app.include_router(traffic_sources_routes.router)  # /api/site/traffic-sources: заявки по источнику (Issue #613)
+app.include_router(site_pages_routes.router)  # /api/site/pages: страницы сайта по Метрике (решение 872)
 app.include_router(site_plan_routes.router)  # /api/site/plan: план оптимизации сайта клиента (Issue #364)
 app.include_router(ai_bots_routes.router)  # /api/ai-bots: роботы нейросетей на блоге клиента (Issue #611)
 app.include_router(ai_panel_routes.router)  # /api/ai-panel: панель контрольных вопросов к нейросетям (Issue #658)

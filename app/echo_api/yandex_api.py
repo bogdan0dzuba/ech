@@ -32,8 +32,11 @@ METRIKA_DAILY_LIMIT = 400  # строк (дней) в одном отчете п
 METRIKA_MAX_METRICS = 20  # показателей в одном запросе отчета (по памяти о документации, не проверено)
 # группировки отчета, которые мы просим (Issue #613): дата визита, источник визита по последнему переходу, адрес
 # ссылающейся страницы. Имена взяты из движка кейса Лиды (docs/LIDA-ANALYTICS-CASE.md), где отчеты с ними шли на
-# живом счетчике; другие группировки не принимаются (bad_dimension)
-METRIKA_DIMENSIONS = ("ym:s:date", "ym:s:lastTrafficSource", "ym:s:referer")
+# живом счетчике; другие группировки не принимаются (bad_dimension). Имя сайта и путь страницы входа без параметров
+# запроса (`ym:s:startURLDomain`, `ym:s:startURLPath`, решение 872): имена по справочнику Метрики, на живом счетчике
+# не проверены; отказ Метрики придет сбоем, а не числами
+METRIKA_DIMENSIONS = ("ym:s:date", "ym:s:lastTrafficSource", "ym:s:referer", "ym:s:startURLDomain",
+                      "ym:s:startURLPath")
 METRIKA_TABLE_LIMIT = 10_000  # строк на страницу отчета (предел Метрики по движку кейса Лиды)
 METRIKA_DIM_MAX = 2048  # длиннее значение группировки обрезается: это адрес страницы, а не данные посетителя
 # вклад статей (Issue #604): визиты людей из поиска (последний переход organic, без роботов) по странице входа. Имена
@@ -539,7 +542,7 @@ class YandexApi:
         return {"values": clean, "sampled": data.get("sampled") is True}
 
     def metrika_table(self, token, counter_id, dimensions, metrics, date_from, date_to, filters=None, offset=1,
-                      limit=METRIKA_TABLE_LIMIT, include_undefined=True, sort=False):
+                      limit=METRIKA_TABLE_LIMIT, include_undefined=True, sort: bool | str = False):
         """GET /stat/v1/data с группировками: одна страница строк отчета (Issue #613, разрезы по источнику визита).
         dimensions: только из METRIKA_DIMENSIONS (дата визита, источник визита по последнему переходу, адрес
         ссылающейся страницы; имена из движка кейса Лиды, где они отработали на живом счетчике, формат id источника
@@ -576,7 +579,11 @@ class YandexApi:
             # вылечил (решение 788), поэтому сбор не полагается на него и берет такие визиты остатком основы; параметр
             # оставлен, он безвреден
             params["include_undefined"] = "true"
-        if sort:
+        if sort == "visits":
+            # по убыванию визитов, при равенстве по группировкам: при обрезке отчета остаются строки с большими числами,
+            # порядок между страницами не плавает (offset)
+            params["sort"] = ",".join(["-ym:s:visits", *dimensions])
+        elif sort:
             params["sort"] = ",".join(dimensions)  # порядок строк между страницами не плавает (offset)
         if filters is not None:
             params["filters"] = filters

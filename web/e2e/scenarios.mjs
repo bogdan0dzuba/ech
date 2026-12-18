@@ -1109,6 +1109,10 @@ export const scenarios = {
     check(true, "счетчик статей на утверждение");
     check(await page.getByText(/Без вашего согласия ничего не публикуется/).isVisible(), "в шапке сказано, что без согласия ничего не выходит");
     await noOverflow("блог");
+    // innerWidth на телефоне растет вместе с широкой страницей и поэтому не ловит перекос: сверяем правый край вкладок и строк с настоящей шириной окна (приемка PR 883)
+    const vw = page.viewportSize().width;
+    const rights = await page.evaluate(() => [".stabs", ".alist", ".wrow"].map((q) => document.querySelector(q)?.getBoundingClientRect().right ?? 0));
+    check(rights.every((r) => r <= vw + 1), `статьи: вкладки и список не шире окна ${vw}: ${rights.join(", ")}`);
     await noYo("блог");
     await shot("12-articles");
     await page.getByRole("tab", { name: /Опубликованные/ }).click();
@@ -1212,12 +1216,18 @@ export const scenarios = {
     check(await page.getByText("Шум вентиляции").isVisible(), "ранее вышедшая статья в списке");
     check((await page.locator("ul[aria-label=\"Вышедшие материалы\"] a[href^=\"https://ventprom.example\"]").count()) === 2, "у каждой строки ссылка на статью");
     check(!/позици[яи] [0-9]|трафик: \d/i.test(await page.locator("main").innerText().catch(() => "")), "в списке нет обещаний позиций и трафика");
-    // Результаты по статье (Issue #453): числа с периодом и источником, «рано судить» и «нет данных» словами, не нулями
-    await page.getByText("Результаты", { exact: true }).first().waitFor();
+    // Итоги и подробности по запросу (Issue #453, #865): числа с периодом и источником, «рано судить» и «нет данных» словами, не нулями
+    check(await page.locator("[data-metric=\"published\"]").isVisible(), "над списком итоги по вышедшим статьям");
+    check((await page.getByRole("region", { name: "В поиске: показы и переходы" }).count()) === 0, "подробности не открыты, пока не нажали");
+    await page.getByRole("button", { name: /Подробнее/ }).first().click();
+    await page.getByRole("region", { name: "В поиске: показы и переходы" }).waitFor();
     check(await page.getByText(/Числа из Google Search Console/).first().isVisible(), "у результатов назван источник");
     check(await page.getByText(/Это наблюдение, а не вывод о причине/).first().isVisible(), "результаты поданы как наблюдение");
     check(await page.getByText(/Яндекс:.*в поиске/).first().isVisible(), "состояние страницы в поиске Яндекса показано");
     await noOverflow("вышедшие материалы");
+    const vw2 = page.viewportSize().width;
+    const rights2 = await page.evaluate(() => [".alist", ".kpi-grid", ".acard"].map((q) => document.querySelector(q)?.getBoundingClientRect().right ?? 0));
+    check(rights2.every((r) => r <= vw2 + 1), `вышедшие: список, итоги и карточка не шире окна ${vw2}: ${rights2.join(", ")}`);
     await noYo("вышедшие материалы");
     await shot("20-published");
   },

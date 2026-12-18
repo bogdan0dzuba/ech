@@ -21,6 +21,7 @@
 Окно: последний закрытый замер каждой системы (без `days`) либо замеры, окончившиеся за `days` суток (день по
 Москве). Порог покрытия один и тот же, что у вывода по замеру: `ai_probe_store.MIN_SHARE`, он подписан в выдаче.
 """
+import math
 from collections import Counter, defaultdict
 from datetime import date, timedelta
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
@@ -265,10 +266,11 @@ def sources(db: Session, client_id, *, mode: str = "live", days: int | None = No
 # --- сравнение периодов -------------------------------------------------------------------------------------------
 
 def _window(runs, start: date, end: date, questions: dict) -> dict:
-    """Показатели окна (start, end] по замерам: ячейки (версия панели, ключ вопроса) с числом полученных ответов и
-    упоминаний, покрытие (полученные из плановых: general-вопросы каждого замера)."""
+    """Окно (start, end]: замеры, плановое число ответов (general-вопросы каждого замера), ячейки только из пригодных
+    замеров, счет полученных ответов по замерам."""
     sel = [r for r in runs if start < _day(r) <= end]
-    return {"runs": sel, "planned": sum(len(questions[r.panel_id]) for r in sel), "cells": {}}
+    return {"runs": sel, "planned": sum(len(questions[r.panel_id]) for r in sel), "cells": {}, "received": 0,
+            "usable": 0, "got": Counter(), "cut": set()}
 
 
 def _share(rows, field_) -> float | None:
@@ -276,15 +278,24 @@ def _share(rows, field_) -> float | None:
     return sum(vals) / len(vals) if vals else None
 
 
+def _need(total: int) -> int:
+    """Сколько полных ответов `general` нужно замеру, чтобы по нему был вывод: не меньше `MIN_SHARE`, округление вверх
+    (15 вопросов это 12 ответов), как `ai_probe_store.summary`."""
+    return math.ceil(st.MIN_SHARE * total - 1e-9)
+
+
 def compare_periods(db: Session, client_id, system: str, kind: str, *, mode: str = "live", days: int = 30,
                     today: date | None = None) -> dict:
-    """Сравнение последних `days` суток с предыдущими `days` для одной системы и вида. Ячейка это (версия панели,
-    вопрос `general`), в нее идут только полные ответы; доля ячейки = (название или домен) / полученные. Показатель
-    периода это среднее долей общих для обоих окон ячеек (ячейки равны по весу). Статусы по порядку:
-    `no_data` (в текущем окне нет закрытых замеров или ответов), `no_previous` (в прежнем нет), `scope_changed` (нет
-    общих ячеек: сменилась панель или набор вопросов), `incomplete` (полученных ответов меньше `MIN_SHARE` от
-    плановых хотя бы в одном окне), иначе `comparable`. `delta` (в процентных пунктах, 0,1) только при `comparable`;
-    уровни окон показываются всегда, когда данные есть."""
+    """Сравнение последних `days` суток с предыдущими `days` для одной системы и вида. Замер без вывода по правилу
+    `ai_probe_store.summary` (полных ответов `general` меньше `MIN_SHARE` или есть ответ, оборванный лимитом) в
+    сравнение не входит: он считается в `skipped_runs`, а ответы идут в `planned`, `received` и `coverage` как есть.
+    Ячейка это
+    (версия панели, вопрос `general`) из пригодных замеров окна, в нее идут только полные ответы; доля ячейки =
+    (название или домен) / полученные. `mention_level` и `link_level` это среднее долей всех ячеек окна; `*_common` это
+    среднее по ячейкам, которые есть в обоих окнах, и только оно дает `delta` (в процентных пунктах, 0,1). Статусы по
+    порядку: `no_data` (в текущем окне нет замеров или полных ответов), `no_previous` (в прежнем нет), `incomplete`
+    (в одном из окон нет ни одного замера с выводом), `scope_changed` (нет общих ячеек: сменилась панель или набор
+    вопросов), иначе `comparable`. `delta` только при `comparable`; уровни показываются, когда данные есть."""
     _check(mode, days)
     if days is None:
         raise InsightError("bad_days")
@@ -298,55 +309,64 @@ def compare_periods(db: Session, client_id, system: str, kind: str, *, mode: str
     panel_ids = {r.panel_id for r in runs}
     versions = {p.id: p.version for p in db.scalars(select(AiPanel).where(AiPanel.id.in_(panel_ids)))} \
         if panel_ids else {}
-    questions: dict = {}
-    for pid in panel_ids:
-        questions[pid] = {q.question_key for q in svc.questions_of(db, pid) if q.kind == "general"}
+    questions = {pid: {q.question_key for q in svc.questions_of(db, pid) if q.kind == "general"} for pid in panel_ids}
     windows = {"previous": _window(runs, start, mid, questions), "current": _window(runs, mid, end, questions)}
     by_run = {r.id: (name, r) for name, w in windows.items() for r in w["runs"]}
-    received = Counter()
-    if by_run:
-        for a in db.scalars(select(AiProbeAnswer).where(AiProbeAnswer.run_id.in_(list(by_run)))):
-            name, run = by_run[a.run_id]
-            if a.status != "ok" or a.question_key not in questions[run.panel_id]:
-                continue
-            received[name] += 1
-            cell = windows[name]["cells"].setdefault((versions[run.panel_id], a.question_key),
-                                                     {"n": 0, "mention": 0, "link": 0})
-            cell["n"] += 1
-            cell["mention"] += 1 if (a.brand_mentioned or a.domain_mentioned) else 0
-            cell["link"] += 1 if a.site_linked else 0
+    answers = list(db.scalars(select(AiProbeAnswer).where(AiProbeAnswer.run_id.in_(list(by_run))))) if by_run else []
+    for a in answers:  # сначала счет по замерам: пригоден ли замер, потом ячейки только из пригодных
+        name, run = by_run[a.run_id]
+        if a.question_key not in questions[run.panel_id]:
+            continue
+        w = windows[name]
+        if a.status == "ok":
+            w["got"][run.id] += 1
+            w["received"] += 1
+        elif a.status == "limit":
+            w["cut"].add(run.id)
+    usable = {}
+    for name, w in windows.items():
+        usable[name] = {r.id for r in w["runs"]
+                        if w["got"][r.id] >= _need(len(questions[r.panel_id])) and r.id not in w["cut"]}
+        w["usable"] = len(usable[name])
+    for a in answers:
+        name, run = by_run[a.run_id]
+        if run.id not in usable[name] or a.status != "ok" or a.question_key not in questions[run.panel_id]:
+            continue
+        cell = windows[name]["cells"].setdefault((versions[run.panel_id], a.question_key),
+                                                 {"n": 0, "mention": 0, "link": 0})
+        cell["n"] += 1
+        cell["mention"] += 1 if (a.brand_mentioned or a.domain_mentioned) else 0
+        cell["link"] += 1 if a.site_linked else 0
     common = set(windows["current"]["cells"]) & set(windows["previous"]["cells"])
     out = {"system": system, "kind": kind, "mode": mode, "demo": mode == "fake", "days": days,
            "min_share": st.MIN_SHARE, "common_cells": len(common), "note": OBSERVATION, "delta": None}
-    levels = {}
     for name, w in windows.items():
-        planned, got = w["planned"], received[name]
+        planned, got = w["planned"], w["received"]
         rows = list(w["cells"].values())
+        both = [w["cells"][k] for k in common]
         lo, hi = (mid, end) if name == "current" else (start, mid)
         out[name] = {"from": (lo + timedelta(days=1)).isoformat(), "to": hi.isoformat(), "runs": len(w["runs"]),
+                     "usable_runs": w["usable"], "skipped_runs": len(w["runs"]) - w["usable"],
                      "planned": planned, "received": got, "coverage": round(got / planned, 2) if planned else None,
                      "cells": len(rows),
-                     "mention_level": _pp(_share(rows, "mention")), "link_level": _pp(_share(rows, "link"))}
-        levels[name] = got
+                     "mention_level": _pp(_share(rows, "mention")), "link_level": _pp(_share(rows, "link")),
+                     "mention_level_common": _pp(_share(both, "mention")),
+                     "link_level_common": _pp(_share(both, "link"))}
     cur, prev = windows["current"], windows["previous"]
-    if not cur["runs"] or not levels["current"]:
+    if not cur["runs"] or not cur["received"]:
         status = "no_data"
-    elif not prev["runs"] or not levels["previous"]:
+    elif not prev["runs"] or not prev["received"]:
         status = "no_previous"
+    elif not cur["usable"] or not prev["usable"]:
+        status = "incomplete"
     elif not common:
         status = "scope_changed"
-    elif any(out[n]["planned"] == 0 or out[n]["received"] < st.MIN_SHARE * out[n]["planned"]
-             for n in ("current", "previous")):
-        status = "incomplete"
     else:
         status = "comparable"
     out["status"] = status
     if status == "comparable":
-        out["delta"] = {}
-        for f in ("mention", "link"):
-            now_pp = _pp(_share([cur["cells"][k] for k in common], f))
-            before_pp = _pp(_share([prev["cells"][k] for k in common], f))
-            out["delta"][f] = round(now_pp - before_pp, 1)
+        out["delta"] = {f: round(out["current"][f + "_level_common"] - out["previous"][f + "_level_common"], 1)
+                        for f in ("mention", "link")}
         out["delta_basis"] = "общие ячейки"
     return out
 

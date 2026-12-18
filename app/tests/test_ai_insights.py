@@ -252,15 +252,54 @@ def test_no_data_and_no_previous_have_no_change(db):
     assert only_old["status"] == "no_data" and only_old["delta"] is None
 
 
-def test_low_coverage_in_either_period_makes_the_change_incomplete(db):
+def test_a_run_without_its_own_conclusion_does_not_enter_the_comparison(db):
+    """Решения 141 и 142: замер, где полных ответов меньше 75%, вывода не дает; в сравнение он не входит."""
     cid, panel = approved_panel(db)
     period(db, cid, 3, date(2026, 11, 10), date(2026, 11, 1), ok=11)  # 11 из 15 = 73% < 75%
     period(db, cid, 6, date(2026, 12, 10), date(2026, 12, 1))
     out = ins.compare_periods(db, cid, "alice", "search", days=30, today=TODAY)
     assert out["status"] == "incomplete" and out["delta"] is None and out["previous"]["coverage"] == 0.73
-    assert out["current"]["mention_level"] == 40.0  # уровни показываются
-    ok12 = ins.compare_periods(db, cid, "alice", "search", days=30, today=TODAY)
-    assert ok12["common_cells"] == 11
+    assert out["previous"]["usable_runs"] == 0 and out["previous"]["skipped_runs"] == 1
+    assert out["previous"]["mention_level"] is None  # ячеек из замера без вывода нет
+    assert out["current"]["mention_level"] == 40.0  # уровень текущего окна показывается
+
+
+def test_a_weak_run_next_to_a_good_one_is_skipped_not_averaged_in(db):
+    """Два замера в окне: 15 из 15 и 8 из 15 (в сумме 77%): второй сам по себе малая выборка, в сравнение не входит."""
+    cid, panel = approved_panel(db)
+    period(db, cid, 3, date(2026, 11, 10), date(2026, 11, 1))
+    period(db, cid, 6, date(2026, 12, 2), date(2026, 12, 1))
+    period(db, cid, 15, date(2026, 12, 12), date(2026, 12, 11), ok=8)  # все 8 ответов с упоминанием, замер слабый
+    out = ins.compare_periods(db, cid, "alice", "search", days=30, today=TODAY)
+    assert out["status"] == "comparable" and out["current"]["runs"] == 2
+    assert out["current"]["usable_runs"] == 1 and out["current"]["skipped_runs"] == 1
+    assert out["current"]["received"] == 23 and out["current"]["coverage"] == 0.77  # покрытие честное, по всем
+    assert out["current"]["mention_level"] == 40.0 and out["delta"]["mention"] == 20.0  # слабый замер не влияет
+
+
+def test_a_run_cut_by_the_limit_even_with_enough_answers_is_skipped(db):
+    cid, panel = approved_panel(db)
+    keys = general_keys(db, panel)
+    period(db, cid, 3, date(2026, 11, 10), date(2026, 11, 1))
+    run = period(db, cid, 6, date(2026, 12, 10), date(2026, 12, 1), ok=14)
+    db.execute(update(AiProbeAnswer).where(AiProbeAnswer.run_id == run.id, AiProbeAnswer.question_key == keys[14])
+               .values(status="limit", error="limit"))
+    db.commit()
+    out = ins.compare_periods(db, cid, "alice", "search", days=30, today=TODAY)
+    assert out["status"] == "incomplete" and out["current"]["skipped_runs"] == 1
+
+
+def test_levels_and_the_change_use_the_same_cells_and_both_are_shown(db):
+    """Прежнее окно: ответы на q1-q14 без упоминаний; текущее: q1-q15, упомянут только q15. Уровни по всем ячейкам
+    0 и 6,7, но изменение по общим ячейкам 0,0: администратор видит и то, и другое, с подписью основы."""
+    cid, panel = approved_panel(db)
+    make_run(db, cid, [NONE] * 14 + [None], planned=date(2026, 11, 1), finished=date(2026, 11, 10))
+    make_run(db, cid, [NONE] * 14 + [OWN], planned=date(2026, 12, 1), finished=date(2026, 12, 10))
+    out = ins.compare_periods(db, cid, "alice", "search", days=30, today=TODAY)
+    assert out["status"] == "comparable" and out["common_cells"] == 14
+    assert out["previous"]["mention_level"] == 0.0 and out["current"]["mention_level"] == 6.7
+    assert out["previous"]["mention_level_common"] == 0.0 and out["current"]["mention_level_common"] == 0.0
+    assert out["delta"] == {"mention": 0.0, "link": 0.0} and out["delta_basis"] == "общие ячейки"
 
 
 def test_exactly_the_threshold_is_comparable(db):

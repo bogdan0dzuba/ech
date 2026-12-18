@@ -619,16 +619,18 @@ def _collect_numbers(session_factory, started: float, counts: Counter) -> bool:
     contribution_bad = _collect_contribution(session_factory, started, counts)
     # оперативные числа (решение 937): сегодня, вчера и 7 дней всех клиентов, предварительные; кабинет обновляет
     # их и сам при открытии, суточный прогон дает свежие числа тем, кто кабинет не открывал
-    fresh_bad = _collect_fresh(session_factory, counts)
+    fresh_bad = _collect_fresh(session_factory, started, counts)
     # чтение статей читателями (Issue #858) последним: недельные отчеты контентной аналитики Метрики, новые недели
     # по квоте на клиента, остальное в следующий запуск
     return (_collect_reading(session_factory, started, counts) or contribution_bad or days_bad or bad
             or fresh_bad)
 
 
-def _collect_fresh(session_factory, counts: Counter) -> bool:
+def _collect_fresh(session_factory, started: float, counts: Counter) -> bool:
     """Задание fresh_numbers (решение 937). True = сбой (ключ шифрования, наша ошибка). Отказы сервисов не сбой:
-    числа обновятся при открытии кабинета. Выключено ECHO_FRESH_NUMBERS=off: шага нет."""
+    числа обновятся при открытии кабинета. Выключено ECHO_FRESH_NUMBERS=off: шага нет. Идет в остаток общего срока
+    запуска (решение 124): новых клиентов после started + METRICS_DEADLINE не берет, предел клиента не позже
+    started + HARD_STOP."""
     from echo_api import fresh_numbers
     from echo_api.gateway import YandexGateway
     from echo_api.google_api import GoogleApi
@@ -642,7 +644,8 @@ def _collect_fresh(session_factory, counts: Counter) -> bool:
     if yandex is None and google is None:
         return False
     try:
-        fcounts = fresh_numbers.run(session_factory(), yandex, google)
+        fcounts = fresh_numbers.run(session_factory(), yandex, google, deadline=started + METRICS_DEADLINE,
+                                    hard_stop=started + HARD_STOP)
     except Exception as e:  # noqa: BLE001 - задание не должно ронять проверку и сборщики
         log.error("Оперативные числа упали: %s", type(e).__name__)
         return True

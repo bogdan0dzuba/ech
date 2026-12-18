@@ -50,6 +50,14 @@ describe("Сейчас на сайте (решение 937)", () => {
     expect([...screen.getByText("Заявки").closest("tr")!.querySelectorAll("td")].map((c) => c.textContent).slice(1, 2)).toEqual(["нет данных"]);
   });
 
+  it("строки Google не показываются, когда Google на экране скрыт (поддержка, решение 110)", async () => {
+    const hidden = goals({ source: "google_search", origin: "Google Search Console", status: "no_data", reason: "support_hidden", today: null, yesterday: null, week: null, days: [], fetched_at: null });
+    show({ getFreshNumbers: vi.fn().mockResolvedValue(body([goals(), hidden])) }, { google: { gsc: false, ga4: false } });
+    await screen.findByText("Визиты, все");
+    expect(screen.queryByText(/Google Search Console/)).toBeNull();
+    expect(screen.queryByText(/режиме поддержки/)).toBeNull();
+  });
+
   it("пустой ответ за 7 дней объяснен, чисел и нулей нет", async () => {
     const empty = goals({ status: "no_data", reason: "fresh_no_visits", today: day(T, null), week: { values: { visits: null }, days: 7, days_with_data: 0, from_day: null } });
     show({ getFreshNumbers: vi.fn().mockResolvedValue(body([empty])) });

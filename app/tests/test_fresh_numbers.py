@@ -1,6 +1,7 @@
 """Оперативные числа: сегодня, вчера и 7 дней отдельно от чисел для анализа (решение 937, просьба владельца 18.12).
 Внешние сервисы не вызываются: API Яндекса и Google подменены."""
 import json
+import time
 import uuid
 from collections import Counter
 from datetime import timedelta
@@ -394,10 +395,26 @@ def test_token_health_runs_fresh_step_and_reports_our_failure(web, db, client, g
     monkeypatch.setattr(fn, "run", lambda *a, **k: Counter(ok=1))
     sent = []
     monkeypatch.setattr(th.alerts, "send", lambda text: sent.append(text))
-    assert th._collect_fresh(session_factory, Counter()) is False and sent == []
+    t0 = time.monotonic()
+    assert th._collect_fresh(session_factory, t0, Counter()) is False and sent == []
     monkeypatch.setattr(fn, "run", lambda *a, **k: Counter(client_failed=1))
-    assert th._collect_fresh(session_factory, Counter()) is True and len(sent) == 1
-    assert th._collect_fresh(session_factory, Counter(key_unavailable=1, google_key_unavailable=1)) is False
+    assert th._collect_fresh(session_factory, t0, Counter()) is True and len(sent) == 1
+    assert th._collect_fresh(session_factory, t0, Counter(key_unavailable=1, google_key_unavailable=1)) is False
+    seen = {}
+    monkeypatch.setattr(fn, "run", lambda *a, **k: seen.update(k) or Counter(ok=1))
+    th._collect_fresh(session_factory, t0, Counter())
+    assert seen == {"deadline": t0 + th.METRICS_DEADLINE, "hard_stop": t0 + th.HARD_STOP}  # срок общий (решение 124)
+
+
+def test_daily_run_takes_no_client_after_shared_deadline(web, db, client, gw, monkeypatch):
+    """Решение 124: шаг идет в остаток общего срока запуска; срок вышел: клиентов не начинает, сервис не вызывает."""
+    monkeypatch.setenv("ECHO_FRESH_NUMBERS", "on")
+    api = FakeYandex(days={today().isoformat(): 5})
+    past = time.monotonic() - 1
+    counts = fn.run(session_factory(), (gw, api), None, deadline=past, hard_stop=past)
+    assert counts["not_collected"] == 1 and api.calls == [] and fresh_rows(db, client) == {}
+    counts = fn.run(session_factory(), (gw, api), None, deadline=time.monotonic() + 60, hard_stop=past)
+    assert counts["client_timeout"] == 1 and fresh_rows(db, client) == {}  # предел клиента не позже общего срока
 
 
 def test_numbers_summary_fresh_line_has_no_values(web, db, client, gw):
@@ -409,3 +426,32 @@ def test_numbers_summary_fresh_line_has_no_values(web, db, client, gw):
     assert goals["fetched"] != "-"
     assert "4441" not in json.dumps(got)
     assert {f["key"] for f in got} == {"goals", "google_search", "google_traffic"}
+
+
+def test_numbers_summary_hides_recorded_google_fresh_numbers(web, db, gw, genv, ggw):  # noqa: F811
+    from echo_api import numbers_summary as ns
+    cid = google_client(web, db, ggw)
+    fn.remember(db, cid, "google_search", "sc-domain:example.ru",
+                {today(): {"impressions": 3331, "clicks": 7, "ctr": 0.21, "avg_position": 4.0}}, now())
+    fn.remember(db, cid, "google_traffic", "111", {today(): {"sessions": 5551, "users": 5552}}, now())
+    db.commit()
+    assert src(view(web), "google_search")["status"] == "ok"  # клиент свои числа видит
+    got = {f["key"]: f for f in ns._fresh(db, cid)}
+    for key in ("google_search", "google_traffic"):
+        g = got[key]
+        assert (g["status"], g["reason"], g["days"], g["today"], g["fetched"]) == (
+            "no_data", "support_hidden", "-", "-", "-"), g
+    text_out = json.dumps(got)
+    assert "3331" not in text_out and "5551" not in text_out and "5552" not in text_out
+
+
+def test_rows_of_source_left_out_of_plan_do_not_force_refresh(web, db, client, gw):
+    collect(client, gw, FakeYandex(days={today().isoformat(): 5}))
+    assert not fn.needs_refresh(db, client)
+    # числа Google остались от снятого ресурса: в плане их нет, обновлять каждые 10 минут незачем
+    fn.remember(db, client, "google_search", "sc-domain:old.ru", {today(): {"impressions": 1, "clicks": 0}},
+                now() - timedelta(hours=2))
+    db.commit()
+    assert "google_search" not in fn._plan(db, client)
+    assert not fn.needs_refresh(db, client)
+    assert fn.needs_refresh(db, client, now() + fn.STALE)

@@ -20,8 +20,8 @@
 
 Когда обновляется (не усилитель запросов, AGENTS.md):
 - сразу при первом подключении источника (first_collect, первым шагом задания, решение 840);
-- раз в сутки по всем клиентам с активным подключением (token_health, после чисел дня; так же `echo-ctl
-  token-health-run`);
+- раз в сутки по всем клиентам с активным подключением (token_health, после чисел дня и вклада статей, в остаток
+  общего срока запуска METRICS_DEADLINE и HARD_STOP, решение 124; так же `echo-ctl token-health-run`);
 - при открытии кабинета (GET /api/site/health/fresh), если числа старше STALE: в фоне, один поток на процесс, очередь
   не длиннее MAX_PENDING клиентов, попытка клиента не чаще RETRY (и удачная, и неудачная);
 - режим «поддержка» обновления не ставит (только чтение), полная остановка обслуживания (service_hold) тоже.
@@ -336,10 +336,12 @@ def collect_safely(factory, client_id, yandex, google, budget: Budget) -> Counte
 RUN_DEADLINE = 5 * 60  # секунд на суточный прогон по клиентам
 
 
-def run(factory, yandex=None, google=None, deadline: float | None = None) -> Counter:
-    """Суточный прогон (token_health, после чисел дня): оперативные числа всех клиентов с активным подключением, чтобы
-    «вчера» и «7 дней» были утром и у тех, кто кабинет не открывал, и чтобы проверка на сервере (`echo-ctl
-    token-health-run`) могла их обновить. Сбой клиента не останавливает остальных; недоступный ключ останавливает."""
+def run(factory, yandex=None, google=None, deadline: float | None = None, hard_stop: float | None = None) -> Counter:
+    """Суточный прогон (token_health, после чисел дня и вклада статей): оперативные числа всех клиентов с активным
+    подключением, чтобы «вчера» и «7 дней» были утром и у тех, кто кабинет не открывал, и чтобы проверка на сервере
+    (`echo-ctl token-health-run`) могла их обновить. Сбой клиента не останавливает остальных; недоступный ключ
+    останавливает. deadline: после этого момента (time.monotonic) новых клиентов не берем, но не позже RUN_DEADLINE от
+    начала; hard_stop: общий жесткий срок запуска, позже которого предел клиента не кончается (решение 124)."""
     counts = Counter()
     if not enabled():
         counts["disabled"] = 1
@@ -349,16 +351,17 @@ def run(factory, yandex=None, google=None, deadline: float | None = None) -> Cou
     if google is not None and not go.configured():
         google = None
     ids = md.due_clients(factory)
-    stop_at = deadline if deadline is not None else time.monotonic() + RUN_DEADLINE
+    stop_at = time.monotonic() + RUN_DEADLINE
+    if deadline is not None:
+        stop_at = min(stop_at, deadline)
     for n, client_id in enumerate(ids):
-        if time.monotonic() > stop_at:
+        if time.monotonic() >= stop_at:
             counts["not_collected"] = len(ids) - n
             break
         try:
             with _lock:
                 _attempted[client_id] = time.monotonic()
-            counts.update(collect_client(factory, client_id, yandex, google,
-                                         Budget(JOB_LIMIT, time.monotonic() + JOB_LIMIT)))
+            counts.update(collect_client(factory, client_id, yandex, google, Budget(JOB_LIMIT, hard_stop)))
         except crypto.KeyUnavailable:
             counts["key_unavailable"] += 1
             log.error("ключ шифрования токенов недоступен: оперативные числа не читались")
@@ -477,11 +480,12 @@ def _source_view(db: Session, client_id, key: str, site, conn, gconn, today: dat
 NO_ROWS = {"goals": "fresh_no_visits", "google_search": "fresh_no_rows", "google_traffic": "fresh_no_rows"}
 
 
-def oldest_fetch(db: Session, client_id) -> datetime | None:
-    """Самое старое время обновления среди записанных оперативных чисел клиента (None: их нет)."""
+def oldest_fetch(db: Session, client_id, sources=OPERATIVE) -> datetime | None:
+    """Самое старое время обновления среди записанных оперативных чисел клиента по этим источникам (None: их нет).
+    Строки источника, ушедшего из плана (сняли счетчик, сменили ресурс), обновление не торопят."""
     rows = db.scalars(select(SiteMetricHistory.fetched_at).where(
         SiteMetricHistory.client_id == client_id, SiteMetricHistory.grain == GRAIN,
-        SiteMetricHistory.source.in_(OPERATIVE)))
+        SiteMetricHistory.source.in_(tuple(sources))))
     return min(rows, default=None)
 
 
@@ -514,7 +518,7 @@ def needs_refresh(db: Session, client_id, moment: datetime | None = None) -> boo
     planned = set(_plan(db, client_id))
     if not planned:
         return False
-    oldest = oldest_fetch(db, client_id)
+    oldest = oldest_fetch(db, client_id, planned)
     if oldest is None:
         return True
     have = set(db.scalars(select(SiteMetricHistory.source).where(

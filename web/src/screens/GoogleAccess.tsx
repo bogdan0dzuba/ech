@@ -193,6 +193,8 @@ export function GoogleCard() {
           )}
         </div>
       )}
+      {/* Ресурс GA4 уже выбран: сервер сам попросит и GA4 (google_routes, решение 802), значит, Google может показать экран о проверке */}
+      {owner && !confirm && me.google_available && g?.status !== "connected" && me.site?.ga4_property_id && <GoogleUnverifiedNote />}
       {confirm && (
         <Banner kind="warn">
           <b>Отключить Google?</b> {GOOGLE_DISCONNECT_ERASES}
@@ -735,6 +737,7 @@ export function GoogleStep({
               </button>
             </div>
           )}
+          {(state.code === "reconnect_needed" || state.code === "not_connected") && canConnect && askGa4 && <GoogleUnverifiedNote />}
         </>
       )}
       {connected && data && (
@@ -763,6 +766,7 @@ export function GoogleStep({
             clearing={clearing === "gsc"}
           />
           {googleNoFit && <OtherAccount service="google" busy={connect.busy} onSwitch={() => void connect.start(askGa4)} />}
+          {googleNoFit && askGa4 && <GoogleUnverifiedNote />}
           {me.site?.url && <GoogleSetup data={data} siteUrl={me.site.url} saved={{ gsc: savedGsc, ga4: savedGa }} checkAccount={googleNoFit} onCheck={retry} ga4={ga4Open} />}
           {(data.search_console.status === "error" || (ga4Open && data.analytics.status === "error")) && (
             <div className="row">

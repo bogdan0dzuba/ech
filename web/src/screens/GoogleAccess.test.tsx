@@ -114,10 +114,17 @@ describe("карточка Google в настройках", () => {
     expect(screen.getByRole("link", { name: "Выбрать сайт" }).getAttribute("href")).toBe("/connect?step=google");
   });
 
-  it("карточка «Настройки» подключает без GA4: пояснения об экране «не прошло проверку» нет (Issue #557, решение 802)", async () => {
+  it("карточка «Настройки»: без выбранного GA4 пояснения об экране проверки нет; GA4 выбран и доступ отозван: сервер попросит GA4, пояснение есть (Issue #557, решение 802)", async () => {
     await show(<GoogleCard />, base);
     expect(screen.getByRole("button", { name: "Подключить Google" })).toBeTruthy();
     expect(screen.queryByText(/не прошло проверку Google/)).toBeNull();
+    cleanup();
+    await show(<GoogleCard />, withConn({ status: "revoked" }, { site: { ...site, ga4_property_id: "111" } }));
+    expect(screen.getByRole("button", { name: /Подключить Google/ })).toBeTruthy();
+    expect(screen.getByText(/не прошло проверку Google/)).toBeTruthy();
+    cleanup();
+    await show(<GoogleCard />, withConn({ status: "action_required", reason: "refresh_rejected" }, { site: { ...site, ga4_property_id: "111" } }));
+    expect(screen.getByText(/не прошло проверку Google/)).toBeTruthy();
   });
 
   it("выдан только Search Console: это полное подключение, GA4 «по желанию», без «частично» и без совета подключить заново (решение 802)", async () => {
@@ -1043,6 +1050,23 @@ describe("шаг мастера «Google»", () => {
     await show(step(), withConn(), { discoverGoogle: vi.fn().mockRejectedValue(new ApiRequestError("reconnect_needed", 409)) });
     await screen.findByText(/нужно выдать заново/);
     expect(screen.getAllByRole("button", { name: "Подключить Google заново" }).length).toBeGreaterThan(0);
+  });
+
+  it("подходящего сайта нет, ресурс GA4 выбран: «другой аккаунт Google» просит и GA4, рядом пояснение об экране проверки (Issue #557)", async () => {
+    const empty = discover({ search_console: { status: "ok", items: [] }, analytics: { status: "ok", items: [] } });
+    await show(step(), withConn({}, { site: { ...site, ga4_property_id: "111" } }), { discoverGoogle: vi.fn().mockResolvedValue(empty) });
+    await screen.findByRole("button", { name: /другой аккаунт Google/ });
+    expect(screen.getByText(/не прошло проверку Google/)).toBeTruthy();
+  });
+
+  it("409 reconnect_needed при выбранном ресурсе GA4: кнопка просит и GA4, рядом пояснение об экране проверки; без GA4 пояснения нет (Issue #557)", async () => {
+    await show(step(), withConn({}, { site: { ...site, ga4_property_id: "111" } }), { discoverGoogle: vi.fn().mockRejectedValue(new ApiRequestError("reconnect_needed", 409)) });
+    await screen.findByText(/нужно выдать заново/);
+    expect(screen.getByText(/не прошло проверку Google/)).toBeTruthy();
+    cleanup();
+    await show(step(), withConn(), { discoverGoogle: vi.fn().mockRejectedValue(new ApiRequestError("reconnect_needed", 409)) });
+    await screen.findByText(/нужно выдать заново/);
+    expect(screen.queryByText(/не прошло проверку Google/)).toBeNull();
   });
 });
 

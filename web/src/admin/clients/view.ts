@@ -266,6 +266,30 @@ export function agoText(iso: string | null | undefined, nowMs = Date.now()): str
   return `${days} дн. назад`;
 }
 
+const MSK_PARTS = new Intl.DateTimeFormat("ru-RU", { timeZone: "Europe/Moscow", year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hour12: false });
+
+function mskParts(ms: number) {
+  const p = Object.fromEntries(MSK_PARTS.formatToParts(new Date(ms)).map((x) => [x.type, x.value]));
+  return { day: `${p.year}-${p.month}-${p.day}`, text: `${p.day}.${p.month}.${p.year}`, time: `${p.hour === "24" ? "00" : p.hour}:${p.minute}` };
+}
+
+/** Дата и время по Москве (решение 945): «Сегодня, 15:42», «Вчера, 11:20», «15.12.2026, 09:35». Нет данных: null. */
+export function whenText(iso: string | null | undefined, nowMs = Date.now()): string | null {
+  if (!iso) return null;
+  const t = Date.parse(iso);
+  if (Number.isNaN(t)) return null;
+  const at = mskParts(t);
+  if (at.day === mskParts(nowMs).day) return `Сегодня, ${at.time}`;
+  if (at.day === mskParts(nowMs - 86_400_000).day) return `Вчера, ${at.time}`;
+  return `${at.text}, ${at.time}`;
+}
+
+/** Последняя активность в кабинете: время по Москве; не входил: «Еще не входил»; входил, но активность еще не
+ * записывалась (история с 18.12.2026): «нет данных», не дата регистрации. */
+export function activityText(activity: string | null | undefined, lastLogin: string | null | undefined, nowMs = Date.now()): string {
+  return whenText(activity, nowMs) ?? (lastLogin ? "нет данных" : "Еще не входил");
+}
+
 /** Строка нуждается во внимании админа: сбой источника, сломанная публикация, пауза или нет почты для связи. */
 export function needsAttention(c: AdminClient): boolean {
   return c.problem || c.publishing_paused !== null;

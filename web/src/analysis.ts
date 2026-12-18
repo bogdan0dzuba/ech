@@ -1,0 +1,100 @@
+import type { AnalysisKey, AnalysisStage, AnalysisStageState } from "./api/types";
+import type { Tone } from "./ui/kit";
+
+/** Тексты этапов анализа бизнеса и сайта (решение 958, app/echo_api/client_analysis.py). Простые слова для клиента:
+ * что изучено, что идет и почему что-то ждет. Нет данных не ноль и не «готово». */
+
+export const STAGE_TITLE: Record<AnalysisKey, string> = {
+  site: "Изучение сайта",
+  company: "Информация о компании",
+  pages: "Страницы и статьи сайта",
+  tech: "Техническое состояние",
+  demand: "Поисковый спрос",
+  sources: "Данные Яндекса и Google",
+  competitors: "Конкуренты",
+  directions: "Направления продвижения",
+};
+
+export const STATE_LABEL: Record<AnalysisStageState, string> = {
+  done: "Готово",
+  partial: "Частично",
+  running: "Идет",
+  queued: "В очереди",
+  waiting: "Ждет",
+  action: "Нужно ваше действие",
+  failed: "Не получилось",
+  off: "Пока недоступно",
+};
+
+export const STATE_TONE: Record<AnalysisStageState, Tone | undefined> = {
+  done: "ok",
+  partial: "accent",
+  running: "accent",
+  queued: undefined,
+  waiting: undefined,
+  action: "warn",
+  failed: "crit",
+  off: undefined,
+};
+
+/** Причина простыми словами. Код, которого здесь нет, показывается общими словами, а не кодом. */
+export const REASON_TEXT: Record<string, string> = {
+  no_site: "Укажите адрес сайта: с него начинается анализ.",
+  service_held: "Работа по сайту остановлена: сайт отключен в настройках или по проекту подана заявка на удаление данных.",
+  site_pending: "Начнется, когда закончится изучение сайта.",
+  plan_queued: "Сайт стоит в очереди на проверку, она запустится сама в течение нескольких минут.",
+  plan_running: "Проверяем сайт, обычно это несколько минут.",
+  plan_failed: "Сайт проверить не удалось. Проверьте, что сайт открывается, и запустите проверку заново в «Плане оптимизации».",
+  crawl_partial: "Проверена часть страниц: сайт ограничил обход или страниц больше предела одной проверки.",
+  index_reading: "Дочитываем страницы из карты сайта.",
+  index_none: "Список страниц собрать не удалось: на сайте нет доступных страниц или карты сайта.",
+  brief_empty: "Заполните анкету о компании в «Настройках»: из нее берутся факты для статей.",
+  brief_partial: "В анкете о компании не заполнены обязательные поля.",
+  brief_review: "Анкета заполнена, команда Echo AI ее проверяет.",
+  brief_pii: "Команда Echo AI проверяет анкету: в ней нашлись личные данные, их не передают авторам статей.",
+  deletion_pending: "Работа остановлена: по проекту подана заявка на удаление данных.",
+  company_draft_pending: "Готовим черновик информации о компании по сайту.",
+  wm_queries_off: "Сбор запросов из Яндекс Вебмастера сейчас выключен.",
+  wm_not_connected: "Подключите Яндекс Вебмастер и выберите сайт: по нему видно, что люди ищут.",
+  wm_waiting: "Запросы из Яндекс Вебмастера придут с ближайшим сбором данных.",
+  wm_empty: "Яндекс пока не показывает запросов по сайту: у новых сайтов так бывает.",
+  wm_error: "Запросы из Яндекс Вебмастера получить не удалось, повторим при следующем сборе.",
+  sources_none: "Подключите Яндекс Метрику и Вебмастер в «Подключениях».",
+  sources_partial: "Часть источников подключена, остальные можно добавить в «Подключениях».",
+  sources_waiting: "Источники подключены, первые данные придут в ближайшее время.",
+  competitors_none: "Конкурентов пока не нашли. Можно указать их в анкете о компании.",
+  competitors_candidates: "Нашли сайты, которые нейросети называют в ответах по вашей теме. Проверьте и укажите настоящих конкурентов в анкете.",
+  ai_probe_off: "Конкуренты не указаны. Укажите их в анкете о компании.",
+  topic_set_missing: "Команда Echo AI готовит набор тем по сайту, анкете и спросу.",
+  strategy_not_built: "Темы готовы: соберите стратегию в разделе «Статьи».",
+  strategy_stale: "После сборки стратегии изменились данные: соберите ее заново в разделе «Статьи».",
+};
+
+const FALLBACK = "Подробности уточнит команда Echo AI.";
+
+/** Что показать в строке этапа: готовый этап короткой сводкой, остальные причиной. */
+export function stageText(s: AnalysisStage): string {
+  const d = s.detail;
+  const n = (k: string) => (typeof d[k] === "number" ? (d[k] as number) : null);
+  if (s.state === "done") {
+    if (s.key === "pages" && n("pages") !== null) return `Нашли страниц: ${n("pages")}.`;
+    if (s.key === "tech" && n("items") !== null) return n("items") === 0 ? "Замечаний не найдено." : `Пунктов в плане оптимизации: ${n("items")}${n("high") ? `, срочных: ${n("high")}` : ""}.`;
+    if (s.key === "demand" && n("queries") !== null) return `Запросов, по которым сайт показывается в Яндексе: ${n("queries")}.`;
+    if (s.key === "competitors" && n("brief") !== null) return `Конкурентов в анкете: ${n("brief")}.`;
+    if (s.key === "directions" && n("topics") !== null) return `Тем в стратегии: ${n("topics")}.`;
+    if (s.key === "site" && n("checked") !== null) return `Страниц проверено: ${n("checked")}.`;
+    return "Готово.";
+  }
+  if (s.state === "failed" && s.key === "site" && typeof d.text === "string" && d.text) return `Сайт проверить не удалось: ${d.text}`;
+  return (s.reason && REASON_TEXT[s.reason]) || FALLBACK;
+}
+
+/** Ссылка на место, где клиент делает нужное действие (только у состояния action). */
+export function stageLink(s: AnalysisStage): { to: string; label: string } | null {
+  if (s.state !== "action") return null;
+  if (s.reason === "no_site") return { to: "/connect?step=site", label: "Указать сайт" };
+  if (s.key === "company" || s.key === "competitors") return { to: "/settings", label: "Анкета" };
+  if (s.key === "sources" || s.reason === "wm_not_connected") return { to: "/connect", label: "Подключения" };
+  if (s.reason === "strategy_not_built") return { to: "/strategy", label: "Стратегия" };
+  return null;
+}

@@ -11,7 +11,7 @@ import { aiKeyErrorText, isAdminOnly, isSectionClosed } from "../aiKeys";
 import ClientActions from "./ClientActions";
 import { PlanCell, PublishBadge, sourceLines, StageBadge } from "./parts";
 import { useClientPayments } from "./useClientPayments";
-import { ARTICLE_STATUS, ASK_EMAIL_TEXT, countsText, domainOf, loginText, nextActionText, problemWhere, PROGRESS_WHO, PUB_STATUS, publishFixText, publishLabel, reasonText, SOURCE, sourceLook, STAGE } from "./view";
+import { activityText, ARTICLE_STATUS, ASK_EMAIL_TEXT, countsText, domainOf, loginText, nextActionText, problemWhere, PROGRESS_WHO, PUB_STATUS, publishFixText, publishLabel, reasonText, SOURCE, sourceLook, STAGE, whenText } from "./view";
 
 import "../../styles/clients.css";
 
@@ -223,9 +223,11 @@ function Who({ c, payments }: { c: AdminClientCard; payments: ReturnType<typeof 
         <dt>Людей в кабинете</dt>
         <dd>{o ? o.members : <span className="muted">нет данных</span>}{o?.is_staff ? " (владелец из команды Echo AI)" : ""}{o?.disabled ? ", вход отключен" : ""}</dd>
         <dt>Зарегистрирован</dt>
-        <dd>{fmtDate(c.created_at)}</dd>
-        <dt>Последняя активность</dt>
-        <dd>{o?.last_activity_at ? fmtDate(o.last_activity_at) : <span className="muted">входов не было</span>}</dd>
+        <dd>{whenText(o?.registered_at ?? c.created_at) ?? fmtDate(c.created_at)}</dd>
+        <dt>Последний вход</dt>
+        <dd>{whenText(o?.last_login_at) ?? <span className="muted">Еще не входил</span>}</dd>
+        <dt>Активность в кабинете</dt>
+        <dd>{activityText(o?.last_activity_at, o?.last_login_at)}</dd>
         <dt>Тариф и оплата</dt>
         <dd><PlanCell c={{ id: c.id, plan: c.plan }} payments={payments} /></dd>
       </dl>

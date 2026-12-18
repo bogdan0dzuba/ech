@@ -49,6 +49,7 @@ async function show(me: Me, path: string, over: Record<string, unknown> = {}) {
     getBrief: vi.fn().mockResolvedValue({ data: {}, updated_at: null }),
     listArticles: vi.fn().mockResolvedValue([]),
     getSitePlan: vi.fn().mockResolvedValue({ site: null, running: false, started_at: null, finished_at: null, plan: null, outdated: false, retry_after: 0, waiting: false }),
+    getAnalysis: vi.fn().mockResolvedValue({ stages: [], candidates: [] }),
     getProbe: vi.fn().mockResolvedValue(null),
     discover: vi.fn().mockResolvedValue(empty),
     discoverGoogle: vi.fn().mockResolvedValue({ search_console: { status: "none", items: [] }, analytics: { status: "none", items: [] } }),

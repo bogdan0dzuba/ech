@@ -353,6 +353,9 @@ jobs:
       - name: Проверить типы и собрать кабинет
         run: npm run build
       - name: Тесты кабинета
+        # Проверяем с версией сборки, которую получит кабинет при выкате этого коммита.
+        env:
+          VITE_APP_VERSION: ${{ github.sha }}
         run: npm test
       - name: В боевой сборке нет демо-кода
         run: npm run check:bundle

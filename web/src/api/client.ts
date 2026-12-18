@@ -12,9 +12,15 @@ import {
 import { normalizeArticleOpportunityExamples } from "./articleOpportunities";
 import { normalizeCompanyChanges, normalizeCompanyConfirm, normalizeCompanyProfile, normalizeCompanySource } from "./companyProfile";
 import {
+  ANALYSIS_KEYS,
+  ANALYSIS_STATES,
   ApiRequestError,
   BRIEF_FIELDS,
   BRIEF_RECIPIENTS,
+  type AnalysisKey,
+  type AnalysisStage,
+  type AnalysisStageState,
+  type AnalysisState,
   type ApiErrorData,
   type CompanyConfirmBody,
   type CompanyDraftOp,
@@ -72,6 +78,8 @@ import {
   type PackageHistoryItem,
   type PackageInfo,
   type PackageReason,
+  type AssignPackageBody,
+  type PackageEvent,
   type PackageView,
   type ServicePlan,
   type StrategyPageIndex,
@@ -129,6 +137,7 @@ import {
   type ClientSourceKey,
   type ClientSourceDetail,
   type ClientSourceState,
+  type ClientCommerce,
   type ClientStage,
   type AdminClientList,
   type AdminAttention,
@@ -929,6 +938,8 @@ function normalizeClientOwner(raw: unknown): AdminClientOwner | null {
     login_methods: Array.isArray(o.login_methods) ? o.login_methods.filter((m): m is ClientLoginMethod => LOGIN_METHODS.includes(m as ClientLoginMethod)) : [],
     is_staff: o.is_staff === true,
     members: countOr0(o.members) || 1,
+    registered_at: strOrNull(o.registered_at),
+    last_login_at: strOrNull(o.last_login_at),
   };
 }
 
@@ -950,7 +961,17 @@ function normalizeAdminClient(x: unknown): AdminClient {
     baseline: normalizeClientBaseline(o.baseline),
     owner: normalizeClientOwner(o.owner),
     last_activity_at: strOrNull(o.last_activity_at),
-    plan: plan && typeof plan.title === "string" && plan.title ? { title: plan.title } : null,
+    plan: plan && typeof plan.title === "string" && plan.title
+      ? {
+          title: plan.title,
+          ...(plan.kind === "paid" || plan.kind === "trial" || plan.kind === "free" ? { kind: plan.kind } : {}),
+          ...(typeof plan.started_on === "string" ? { started_on: plan.started_on } : {}),
+          ...(typeof plan.ends_on === "string" ? { ends_on: plan.ends_on } : {}),
+          ...(typeof plan.days_left === "number" && Number.isInteger(plan.days_left) ? { days_left: plan.days_left } : {}),
+        }
+      : null,
+    internal: o.internal === true,
+    ...(["registered", "trial", "active", "suspended", "ended", "internal"].includes(o.commerce as string) ? { commerce: o.commerce as ClientCommerce } : {}),
     stage: clientStage(o.stage),
     sources: Object.fromEntries(CLIENT_SOURCE_KEYS.map((k) => [k, sourceState(src[k])])) as Record<ClientSourceKey, ClientSourceState>,
     source_details: Object.fromEntries(CLIENT_SOURCE_KEYS.map((k) => [k, sourceDetail(det[k], k === "metrika")])) as Record<ClientSourceKey, ClientSourceDetail>,
@@ -2314,7 +2335,7 @@ const PACKAGE_REASONS: PackageReason[] = [
 export function normalizePlans(raw: unknown): ServicePlan[] {
   return (Array.isArray(raw) ? raw : [])
     .filter((x): x is Record<string, unknown> => !!x && typeof x === "object" && !Array.isArray(x))
-    .map((p) => ({ id: str(p.id), title: str(p.title), articles_per_month: intOr0(p.articles_per_month), term_months: intOr0(p.term_months), active: p.active === true }));
+    .map((p) => ({ id: str(p.id), title: str(p.title), articles_per_month: intOr0(p.articles_per_month), term_months: intOr0(p.term_months), price_minor: nonNegOrNull(p.price_minor), active: p.active === true }));
 }
 
 function packageInfo(raw: unknown): PackageInfo | null {
@@ -2331,7 +2352,35 @@ function packageInfo(raw: unknown): PackageInfo | null {
     closed_reason: strOrNull(r.closed_reason),
     plan_id: strOrNull(r.plan_id),
     ...(typeof r.closed_at === "string" ? { closed_at: r.closed_at } : {}),
+    ...(typeof r.ends_on === "string" ? { ends_on: r.ends_on } : {}),
+    ...(r.kind === "paid" || r.kind === "trial" || r.kind === "free" ? { kind: r.kind } : {}),
+    ...("price_minor" in r ? { price_minor: nonNegOrNull(r.price_minor) } : {}),
+    ...("note" in r ? { note: strOrNull(r.note) } : {}),
   };
+}
+
+function packageEvents(raw: unknown): PackageEvent[] {
+  const list = Array.isArray(asObj(raw).events) ? (asObj(raw).events as unknown[]) : [];
+  return list
+    .filter((x): x is Record<string, unknown> => !!x && typeof x === "object" && !Array.isArray(x))
+    .map((e) => {
+      const d = asObj(e.detail);
+      return {
+        id: str(e.id),
+        action: str(e.action) as PackageEvent["action"],
+        at: str(e.at),
+        detail: {
+          ...(typeof d.title === "string" ? { title: d.title } : {}),
+          ...(d.kind === "paid" || d.kind === "trial" || d.kind === "free" ? { kind: d.kind } : {}),
+          ...(typeof d.started_on === "string" ? { started_on: d.started_on } : {}),
+          ...(typeof d.ends_on === "string" ? { ends_on: d.ends_on } : {}),
+          ...("price_minor" in d ? { price_minor: nonNegOrNull(d.price_minor) } : {}),
+          ...("paused_days" in d ? { paused_days: nonNegOrNull(d.paused_days) } : {}),
+        },
+        reason: strOrNull(e.reason),
+        actor: strOrNull(e.actor),
+      };
+    });
 }
 
 /** Пакет услуги: неверное число или состояние не превращаем в ноль, у месяца без данных остается null. */
@@ -2366,6 +2415,10 @@ export function normalizePackageView(raw: unknown): PackageView {
     reasons: (Array.isArray(r.reasons) ? r.reasons : []).filter((x): x is PackageReason => PACKAGE_REASONS.includes(x as PackageReason)),
     previous: (Array.isArray(r.previous) ? r.previous : []).map(packageInfo).filter((x): x is PackageInfo => x !== null),
     plans: normalizePlans(r.plans),
+    ...(r.client && typeof r.client === "object" && !Array.isArray(r.client)
+      ? { client: { internal: asObj(r.client).internal === true, status: strOrNull(asObj(r.client).status), status_changed_at: strOrNull(asObj(r.client).status_changed_at) } }
+      : {}),
+    ...("paused_days" in r ? { paused_days: nonNegOrNull(r.paused_days) } : {}),
   };
 }
 
@@ -2567,6 +2620,30 @@ export function normalizeTopicsInput(raw: unknown): TopicsInputPreview {
     brief: { ready: br.ready === true, approved: br.approved === true, full_sha: str(br.full_sha), deletion_pending: br.deletion_pending === true },
     pages: typeof r.pages === "number" && Number.isInteger(r.pages) && r.pages >= 0 ? r.pages : 0,
   };
+}
+
+/** GET /api/analysis (решение 958): этапы по порядку ANALYSIS_KEYS; незнакомый ключ отбрасывается, незнакомое состояние
+ * становится «failed» (честнее, чем «готово»), отсутствующий этап «нет данных» не выдумывается: его просто нет. */
+export function normalizeAnalysis(raw: unknown): AnalysisState {
+  const r = asObj(raw);
+  const isObj = (x: unknown): x is Record<string, unknown> => !!x && typeof x === "object" && !Array.isArray(x);
+  const stages: AnalysisStage[] = [];
+  for (const o of (Array.isArray(r.stages) ? r.stages : []).filter(isObj)) {
+    if (!ANALYSIS_KEYS.includes(o.key as AnalysisKey) || stages.some((s) => s.key === o.key)) continue;
+    stages.push({
+      key: o.key as AnalysisKey,
+      state: ANALYSIS_STATES.includes(o.state as AnalysisStageState) ? (o.state as AnalysisStageState) : "failed",
+      reason: strOrNull(o.reason),
+      at: strOrNull(o.at),
+      detail: isObj(o.detail) ? o.detail : {},
+    });
+  }
+  stages.sort((a, b) => ANALYSIS_KEYS.indexOf(a.key) - ANALYSIS_KEYS.indexOf(b.key));
+  const candidates = (Array.isArray(r.candidates) ? r.candidates : [])
+    .filter(isObj)
+    .filter((c) => typeof c.host === "string" && c.host !== "")
+    .map((c) => ({ host: str(c.host), answers: typeof c.answers === "number" ? c.answers : 0 }));
+  return { stages, candidates };
 }
 
 export function normalizeSitePlan(raw: unknown): SitePlanState {
@@ -2896,6 +2973,7 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
     getAiBots: async () => normalizeAiBots(await must<unknown>("GET", "/api/ai-bots?days=30")),
     getTrafficAi: async () => normalizeTrafficAi(await must<unknown>("GET", "/api/site/traffic-sources?days=28")),
     getSitePlan: async () => normalizeSitePlan(await must<unknown>("GET", "/api/site/plan")),
+    getAnalysis: async () => normalizeAnalysis(await must<unknown>("GET", "/api/analysis")),
     runSitePlan: async () => normalizeSitePlan(await must<unknown>("POST", "/api/site/plan")),
     autoSitePlan: async () => normalizeSitePlan(await must<unknown>("POST", "/api/site/plan/auto")),
     // «О компании» (решение 935): за выключателем по клиентам, вне его сервер отвечает 404 feature_off
@@ -2918,16 +2996,24 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
     getPackageHistory: async (limit = 50, offset = 0) =>
       normalizePackageHistory(await must<unknown>("GET", `/api/package/history?limit=${limit}&offset=${offset}`)),
     listTariffs: async () => normalizePlans(asObj(await must<unknown>("GET", "/api/admin/tariffs")).plans),
-    createTariff: async (body: { title: string; articles_per_month: number; term_months: number }) =>
+    createTariff: async (body: { title: string; articles_per_month: number; term_months: number; price_minor?: number | null }) =>
       normalizePlans(asObj(await must<unknown>("POST", "/api/admin/tariffs", body)).plans),
     updateTariff: async (id: string, body: Record<string, unknown>) =>
       normalizePlans(asObj(await must<unknown>("PATCH", `/api/admin/tariffs/${encodeURIComponent(id)}`, body)).plans),
     getClientPackage: async (clientId: string) =>
       normalizePackageView(await must<unknown>("GET", `/api/admin/clients/${encodeURIComponent(clientId)}/package`)),
-    assignClientPackage: async (clientId: string, body: { plan_id: string; started_on: string; carry_over: boolean }) =>
+    assignClientPackage: async (clientId: string, body: AssignPackageBody) =>
       normalizePackageView(await must<unknown>("PUT", `/api/admin/clients/${encodeURIComponent(clientId)}/package`, body)),
     endClientPackage: async (clientId: string) =>
       normalizePackageView(await must<unknown>("POST", `/api/admin/clients/${encodeURIComponent(clientId)}/package/end`)),
+    extendClientPackage: async (clientId: string, body: { months?: number; days?: number; until?: string; reason?: string }) =>
+      normalizePackageView(await must<unknown>("POST", `/api/admin/clients/${encodeURIComponent(clientId)}/package/extend`, body)),
+    getClientPackageChanges: async (clientId: string) =>
+      packageEvents(await must<unknown>("GET", `/api/admin/clients/${encodeURIComponent(clientId)}/package/history`)),
+    setClientService: async (clientId: string, action: "suspend" | "resume", reason: string) =>
+      normalizePackageView(await must<unknown>("POST", `/api/admin/clients/${encodeURIComponent(clientId)}/service/${action}`, { reason })),
+    setClientInternal: async (clientId: string, internal: boolean) =>
+      normalizePackageView(await must<unknown>("POST", `/api/admin/clients/${encodeURIComponent(clientId)}/internal`, { internal })),
     buildStrategy: async () => normalizeStrategy(await must<unknown>("POST", "/api/strategy")),
     rejectStrategyTopic: async (key: string, reason: string) =>
       normalizeStrategy(await must<unknown>("POST", "/api/strategy/topics/reject", { key, reason })),

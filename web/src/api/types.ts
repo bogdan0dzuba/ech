@@ -1276,6 +1276,17 @@ export interface BlogInput {
   indexable: boolean;
 }
 
+export type ClientCommerce = "registered" | "trial" | "active" | "suspended" | "ended" | "internal";
+export interface AdminClientPlan {
+  title: string;
+  kind?: PackageKind;
+  started_on?: string;
+  /** Последний день обслуживания. */
+  ends_on?: string;
+  /** Дней до конца включительно; 0 и меньше: срок прошел. */
+  days_left?: number;
+}
+
 /** Список клиентов для админов (GET /api/admin/clients, раздел clients). Нет данных = null, не ноль и не «давно». */
 export interface AdminClient {
   id: string;
@@ -1297,10 +1308,14 @@ export interface AdminClient {
   baseline: AdminClientBaseline;
   /** Владелец клиента для связи (18.12): почта подтвержденная кодом или null, способы входа. null: у клиента нет участников. */
   owner: AdminClientOwner | null;
-  /** Последняя активность владельца: вход или касание сессии. null: входов не было. */
+  /** Последняя активность в кабинете этого клиента (решение 945): только запросы его людей к кабинету; null: нет данных. */
   last_activity_at: string | null;
-  /** Действующий пакет услуги: название тарифа. null: тариф не назначен (это не «бесплатно»). Оплата в разделе «ДДС и финансы». */
-  plan: { title: string } | null;
+  /** Действующий пакет услуги без цены (решение 945). null: тариф не назначен (это не «бесплатно»). Цена и оплата в разделе «ДДС и финансы». */
+  plan: AdminClientPlan | null;
+  /** Внутренний проект компании (решение 945): не входит в выручку. */
+  internal?: boolean;
+  /** Коммерческий статус (решение 945, п. 4). */
+  commerce?: ClientCommerce;
   /** Этап подключения (docs/ADMIN.md, раздел 4а): от регистрации до готовности к работе. */
   stage: ClientStage;
   /** Состояние четырех источников чисел: подключение и свежесть, без чисел (числа Google админу не отдаются, решение 110). */
@@ -1341,6 +1356,9 @@ export interface AdminClientOwner {
   is_staff: boolean;
   /** Сколько людей работает в кабинете клиента. */
   members: number;
+  /** Регистрация и последний успешный вход владельца (решение 945); null: нет данных. */
+  registered_at?: string | null;
+  last_login_at?: string | null;
 }
 export interface AdminClientsQuery {
   offset?: number;
@@ -3128,6 +3146,8 @@ export interface Api {
   getTrafficAi(): Promise<TrafficAi>;
   /** GET /api/site/plan: последний план оптимизации сайта или plan null, если его еще не составляли. Только чтение. */
   getSitePlan(): Promise<SitePlanState>;
+  /** GET /api/analysis (решение 958): этапы анализа бизнеса и сайта с состоянием и причиной. Только чтение. */
+  getAnalysis(): Promise<AnalysisState>;
   /** POST /api/site/plan (только владелец): запустить проверку сохраненного сайта. 409 no_site, 429 rate_limited (retry_after), 503 busy. */
   runSitePlan(): Promise<SitePlanState>;
   /** GET /api/company-profile (решение 935): состояние «О компании»; без побочных действий. 404 feature_off: выключатель не включен для клиента. */
@@ -3153,15 +3173,23 @@ export interface Api {
   /** GET /api/admin/tariffs (раздел «Финансы»): справочник тарифов. */
   listTariffs(): Promise<ServicePlan[]>;
   /** POST /api/admin/tariffs: новый тариф. 409 title_taken, 422 bad_title, bad_articles, bad_term. */
-  createTariff(body: { title: string; articles_per_month: number; term_months: number }): Promise<ServicePlan[]>;
+  createTariff(body: { title: string; articles_per_month: number; term_months: number; price_minor?: number | null }): Promise<ServicePlan[]>;
   /** PATCH /api/admin/tariffs/{id}: правка условий или active; назначенные пакеты не меняются. */
-  updateTariff(id: string, body: Partial<{ title: string; articles_per_month: number; term_months: number; active: boolean }>): Promise<ServicePlan[]>;
+  updateTariff(id: string, body: Partial<{ title: string; articles_per_month: number; term_months: number; active: boolean; price_minor: number | null }>): Promise<ServicePlan[]>;
   /** GET /api/admin/clients/{id}/package: пакет клиента, прежние назначения, справочник. */
   getClientPackage(clientId: string): Promise<PackageView>;
   /** PUT /api/admin/clients/{id}/package: назначить тариф с даты (ГГГГ-ММ-ДД); открытый пакет закрывается, остаток переносится при carry_over. 404 plan_not_found, 409 plan_inactive, 422 bad_start. */
-  assignClientPackage(clientId: string, body: { plan_id: string; started_on: string; carry_over: boolean }): Promise<PackageView>;
+  assignClientPackage(clientId: string, body: AssignPackageBody): Promise<PackageView>;
   /** POST /api/admin/clients/{id}/package/end: снять тариф. 404 no_package. */
   endClientPackage(clientId: string): Promise<PackageView>;
+  /** POST .../package/extend (решение 945): продлить на месяцы, дни или до даты. 409 extend_not_longer. */
+  extendClientPackage(clientId: string, body: { months?: number; days?: number; until?: string; reason?: string }): Promise<PackageView>;
+  /** GET .../package/history: история изменений тарифа, новые выше. */
+  getClientPackageChanges(clientId: string): Promise<PackageEvent[]>;
+  /** POST .../service/suspend и .../service/resume: приостановить и возобновить обслуживание, причина обязательна. */
+  setClientService(clientId: string, action: "suspend" | "resume", reason: string): Promise<PackageView>;
+  /** POST .../internal (только суперадмин): внутренний проект. 409 internal_needs_free. */
+  setClientInternal(clientId: string, internal: boolean): Promise<PackageView>;
   /** GET /api/strategy: последняя версия стратегии, версии, набор тем, отклоненные темы. Только чтение. */
   getStrategy(): Promise<StrategyState>;
   /** POST /api/site/plan/auto (только владелец): поставить первую диагностику сохраненного адреса, если ее еще не было. Лимиты те же, что у кнопки; retry_after > 0 значит «рано». */
@@ -3440,7 +3468,33 @@ export interface ServicePlan {
   title: string;
   articles_per_month: number;
   term_months: number;
+  /** Цена в месяц в копейках (решение 945); null: не задана. */
+  price_minor: number | null;
   active: boolean;
+}
+
+export type PackageKind = "paid" | "trial" | "free";
+
+/** Тело назначения тарифа (решение 945): вид, цена (не передана: из тарифа), срок месяцами или датой, условия. */
+export interface AssignPackageBody {
+  plan_id: string;
+  started_on: string;
+  carry_over: boolean;
+  kind?: PackageKind;
+  price_minor?: number | null;
+  months?: number;
+  ends_on?: string;
+  note?: string;
+}
+
+/** Строка истории изменений тарифа клиента (решение 945), раздел «Финансы». */
+export interface PackageEvent {
+  id: string;
+  action: "assign" | "replace" | "extend" | "end" | "suspend" | "resume" | "close" | "internal_on" | "internal_off";
+  at: string;
+  detail: { title?: string; kind?: PackageKind; started_on?: string; ends_on?: string; price_minor?: number | null; paused_days?: number | null };
+  reason: string | null;
+  actor: string | null;
 }
 
 /** Месяц пакета услуги. Счетчики null у месяца, который еще не начался: это «нет данных», не ноль. */
@@ -3473,6 +3527,12 @@ export interface PackageInfo {
   /** Только в ответе админа. */
   plan_id?: string | null;
   closed_at?: string;
+  /** Последний день обслуживания и вид пакета (решение 945). */
+  ends_on?: string;
+  kind?: PackageKind;
+  /** Только в ответе админа с разделом «Финансы». */
+  price_minor?: number | null;
+  note?: string | null;
 }
 
 export type PackageReason =
@@ -3499,6 +3559,10 @@ export interface PackageView {
   /** Только в ответе админа: прежние назначения и справочник. */
   previous: PackageInfo[];
   plans: ServicePlan[];
+  /** Только в ответе админа (решение 945): внутренний проект и статус обслуживания. */
+  client?: { internal: boolean; status: string | null; status_changed_at: string | null };
+  /** После «Возобновить»: сколько дней обслуживание стояло. */
+  paused_days?: number | null;
 }
 
 export interface PackageHistoryItem {
@@ -3674,4 +3738,24 @@ export class ApiRequestError extends Error {
   ) {
     super(code);
   }
+}
+
+/** Этап анализа бизнеса и сайта (GET /api/analysis, решение 958, app/echo_api/client_analysis.py). */
+export const ANALYSIS_KEYS = ["site", "company", "pages", "tech", "demand", "sources", "competitors", "directions"] as const;
+export type AnalysisKey = (typeof ANALYSIS_KEYS)[number];
+export const ANALYSIS_STATES = ["done", "partial", "running", "queued", "waiting", "action", "failed", "off"] as const;
+export type AnalysisStageState = (typeof ANALYSIS_STATES)[number];
+export interface AnalysisStage {
+  key: AnalysisKey;
+  state: AnalysisStageState;
+  /** Код причины (client_analysis.REASONS) или null у готового этапа. Незнакомый код экран показывает общими словами. */
+  reason: string | null;
+  at: string | null;
+  /** Счетчики без значений клиента: pages, items, high, queries, topics, brief, candidates и т. п. */
+  detail: Record<string, unknown>;
+}
+export interface AnalysisState {
+  stages: AnalysisStage[];
+  /** Сайты, которые нейросети называют в ответах на вопросы клиента (кандидаты в конкуренты, не проверены). */
+  candidates: { host: string; answers: number }[];
 }

@@ -71,9 +71,15 @@ def _items(db: Session, page: list[dict]) -> list[dict]:
             # владелец для связи: почта подтвержденная или null, способы входа, число людей клиента
             "owner": None if owner is None else {
                 "email": owner["email"], "login_methods": owner["login_methods"], "is_staff": owner["is_staff"],
-                "members": owner["members"]},
+                "members": owner["members"], "registered_at": owner["registered_at"],
+                "last_login_at": owner["last_login_at"]},
+            # последняя активность в кабинете этого клиента (решение 945): только запросы его людей к кабинету
             "last_activity_at": r["last_activity_at"],
-            "plan": None if r["plan"] is None else {"title": r["plan"]["title"]},
+            # тариф без цены (цена только в разделе «finance»): вид, начало, последний день, дней осталось
+            "plan": None if r["plan"] is None else {k: r["plan"][k] for k in (
+                "title", "kind", "started_on", "ends_on", "days_left", "articles_per_month")},
+            "internal": r["internal"],
+            "commerce": r["commerce"],  # registered, trial, active, suspended, ended, internal (решение 945, п. 4)
             "stage": r["stage"],
             "sources": {k: v["state"] for k, v in r["sources"].items()},  # metrika, webmaster, gsc, ga4
             # подробности значков (решение 946): причина, дата последней проверки, у Метрики визиты последних дней.

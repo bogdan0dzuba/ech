@@ -88,7 +88,7 @@ describe("Клиенты: список", () => {
     expect(screen.getByRole("button", { name: "Google Analytics 4: Не подключено (необязательно)" }).className).toContain("plain");
     expect(screen.getByText("Автоматически")).toBeTruthy();
     expect(screen.getByText("Старт")).toBeTruthy();
-    expect(screen.getByText("сегодня")).toBeTruthy();
+    expect(screen.getByText(/^Сегодня, \d\d:\d\d$/)).toBeTruthy(); // решение 945: время по Москве
   });
 
   it("решение 926: «Готов к работе» отметкой сервера (поручение 18.12, п. 4), этап аналитики без нее", async () => {
@@ -104,7 +104,7 @@ describe("Клиенты: список", () => {
     expect(await screen.findByText("Почты нет")).toBeTruthy();
     expect(screen.getByText("Вход: Яндекс ID")).toBeTruthy();
     expect(screen.getByText("сайт не указан")).toBeTruthy();
-    expect(screen.getByText("Не входил")).toBeTruthy();
+    expect(screen.getAllByText(/Еще не входил/).length).toBeGreaterThan(0);
     expect(screen.getByText("Тариф не назначен")).toBeTruthy();
     expect(screen.getByText("Нет сайта")).toBeTruthy(); // публикация без сайта: «нет сайта», а не «не подключена»
     expect(screen.getByText("Оплата: нужен раздел «ДДС и финансы»")).toBeTruthy();

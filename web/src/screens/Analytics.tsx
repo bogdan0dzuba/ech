@@ -3,7 +3,7 @@ import { Link, useSearchParams } from "react-router-dom";
 import { useApi } from "../api/context";
 import { useSessionOptional } from "../auth/session";
 import { googleAvailable, googleVisible } from "../google";
-import type { MetricPeriod, TrafficLine } from "../api/types";
+import type { AnalyticsPeriod, DateRange, MetricPeriod, TrafficLine } from "../api/types";
 import { errorText } from "../errors";
 import { EmptyState, ErrorState, fmtDate, LoadingBlock, PageHead, useAsync } from "../ui/kit";
 import { LineChart } from "../ui/LineChart";
@@ -15,7 +15,7 @@ import { ENGINE_ROW, SCOPE_LABEL, type GoogleShown, type Scope } from "./analyti
 import { SourceCard } from "./SiteHealth";
 import { needsConnectLink } from "./siteHealth";
 import {
-  blockedText, PERIOD_LABEL, SYSTEM_LABEL, fmtValue, hasNumbers, indexingLines, lineChangeText, periodRange, trafficBlocked, trafficNotes,
+  blockedText, PERIOD_LABEL, periodLabel, SYSTEM_LABEL, fmtValue, hasNumbers, indexingLines, lineChangeText, periodRange, trafficBlocked, trafficNotes,
   type System,
 } from "./analytics";
 
@@ -28,11 +28,54 @@ const TABS: { id: Tab; label: string }[] = [
 ];
 const isTab = (v: string | null): v is Tab => TABS.some((t) => t.id === v);
 
-type PeriodPick = MetricPeriod | "custom";
-const PERIOD_OPTIONS: SegOption<PeriodPick>[] = [
+const PERIOD_OPTIONS: SegOption<AnalyticsPeriod>[] = [
   ...(["28", "90", "start"] as MetricPeriod[]).map((id) => ({ id, label: PERIOD_LABEL[id], short: id === "start" ? "С начала" : undefined })),
-  { id: "custom", label: "Свои даты", short: "Свои", unsupported: "Выбор своих дат появится в следующем обновлении: сейчас считаем 28 дней, 90 дней и с начала работы." },
+  { id: "custom", label: "Свои даты", short: "Свои" },
 ];
+
+/** Сегодня по Москве YYYY-MM-DD: позже сервер даты не принимает (bad_range). */
+const todayMsk = () => new Date(Date.now() + 3 * 3_600_000).toISOString().slice(0, 10);
+const MAX_DAYS = 366;
+/** Проверка своего диапазона как у сервера (analytics_scope.parse_range): текст ошибки или null. */
+export function rangeError(from: string, to: string, today = todayMsk()): string | null {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(from) || !/^\d{4}-\d{2}-\d{2}$/.test(to)) return "Укажите обе даты.";
+  if (from > to) return "Первая дата позже второй.";
+  if (to > today) return "Даты в будущем еще нет данных: выберите не позже сегодняшнего дня.";
+  const days = Math.round((Date.parse(`${to}T00:00:00Z`) - Date.parse(`${from}T00:00:00Z`)) / 86_400_000) + 1;
+  if (days > MAX_DAYS) return `Диапазон длиннее ${MAX_DAYS} дней: выберите короче.`;
+  return null;
+}
+
+/** Выбор своих дат: применяется кнопкой, неверный диапазон не отправляется (сервер ответил бы 422). */
+function RangePicker({ value, onApply }: { value: DateRange | null; onApply: (r: DateRange) => void }) {
+  const [from, setFrom] = useState(value?.from ?? "");
+  const [to, setTo] = useState(value?.to ?? "");
+  const [tried, setTried] = useState(false);
+  const err = rangeError(from, to);
+  const today = todayMsk();
+  return (
+    <form
+      className="an-range"
+      aria-label="Свои даты"
+      onSubmit={(e) => {
+        e.preventDefault();
+        setTried(true);
+        if (!err) onApply({ from, to });
+      }}
+    >
+      <label>
+        <span className="small muted">С</span>
+        <input type="date" value={from} max={to || today} onChange={(e) => setFrom(e.target.value)} />
+      </label>
+      <label>
+        <span className="small muted">По</span>
+        <input type="date" value={to} min={from || undefined} max={today} onChange={(e) => setTo(e.target.value)} />
+      </label>
+      <button type="submit" className="btn sm">Показать</button>
+      {tried && err && <p className="small an-range-err" role="alert">{err}</p>}
+    </form>
+  );
+}
 
 function ChangeCell({ l }: { l: TrafficLine }) {
   const c = lineChangeText(l);
@@ -55,10 +98,13 @@ function Row({ l, bold, indent }: { l: TrafficLine; bold?: boolean; indent?: boo
   );
 }
 
-function Sources({ period, system }: { period: MetricPeriod; system: System }) {
+function Sources({ period, range, system }: { period: AnalyticsPeriod; range: DateRange | null; system: System }) {
   const api = useApi();
   const days: 28 | 90 = period === "90" ? 90 : 28;
-  const q = useAsync(() => api.getTrafficSources(days), [api, days]);
+  const r = period === "custom" ? range : null;
+  const rk = r ? `${r.from}/${r.to}` : "";
+  // система и свой диапазон уходят на сервер (решение 879): в ответе только строка поиска этой системы
+  const q = useAsync(() => api.getTrafficSources(days, { range: r ?? undefined, source: system }), [api, days, rk, system]);
   return (
     <div className="stack-lg">
       {period === "start" && <p className="small" role="note">Для этой вкладки период «С начала работы» недоступен: показаны 28 дней. Выберите 28 или 90 дней.</p>}
@@ -163,7 +209,11 @@ export default function Analytics() {
   const [params, setParams] = useSearchParams();
   const raw = params.get("tab");
   const tab: Tab = isTab(raw) ? raw : "overview";
-  const [period, setPeriod] = useState<MetricPeriod>("28");
+  const [period, setPeriod] = useState<AnalyticsPeriod>("28");
+  // свой диапазон применяется кнопкой; пока он не выбран, «Свои даты» показывают выбор, а числа прежнего периода
+  const [range, setRange] = useState<DateRange | null>(null);
+  const [lastFixed, setLastFixed] = useState<MetricPeriod>("28");
+  const shownPeriod: AnalyticsPeriod = period === "custom" && !range ? lastFixed : period;
   const [picked, setSystem] = useState<System>("all");
   const [scope, setScope] = useState<Scope>("site");
   // без Google «Все системы» это только Яндекс; Google в переключателе выключен с причиной
@@ -185,18 +235,20 @@ export default function Analytics() {
       <div className="stack an-page">
         {filters && (
           <div className="an-toolbar" role="toolbar" aria-label="Фильтры аналитики">
-            <Segmented<PeriodPick> label="Период" value={period} options={PERIOD_OPTIONS} onChange={(v) => v !== "custom" && setPeriod(v)} />
+            <Segmented<AnalyticsPeriod> label="Период" value={period} options={PERIOD_OPTIONS} onChange={(v) => { setPeriod(v); if (v !== "custom") setLastFixed(v); }} />
             {googleOffered && tab !== "pages" && <Segmented label="Система" value={system} options={systemOptions} onChange={setSystem} />}
             {tab === "overview" && <Segmented label="Страницы" value={support ? "site" : scope} options={scopeOptions} onChange={setScope} />}
           </div>
         )}
+        {filters && period === "custom" && <RangePicker value={range} onApply={setRange} />}
+        {filters && period === "custom" && range && <p className="small muted" data-role="range-shown">Показан период: {periodLabel("custom", range)}. Прошлый период той же длины идет сразу перед ним.</p>}
         <ScrollTabs items={TABS} value={tab} onChange={go} label="Разделы аналитики" idPrefix="an-tab" controls="an-panel" />
         <div id="an-panel" role="tabpanel" aria-labelledby={`an-tab-${tab}`} className="stack-lg">
-          {tab === "overview" && <Overview period={period} system={system} scope={support ? "site" : scope} google={shown} support={support} openTab={go} />}
+          {tab === "overview" && <Overview period={shownPeriod} range={range} system={system} scope={support ? "site" : scope} google={shown} support={support} openTab={go} />}
           {/* режим поддержки: /api/published/results вне ALLOWED_GET (app/echo_api/support.py), сервер ответил бы 403; не
               запрашиваем и говорим прямо. /api/site/traffic-sources с PR 748 поддержке открыт, вкладку откроет Issue 761 */}
-          {tab === "sources" && (support ? <SupportClosed /> : <Sources period={period} system={system} />)}
-          {tab === "pages" && <Pages period={period} support={support} />}
+          {tab === "sources" && (support ? <SupportClosed /> : <Sources period={shownPeriod} range={range} system={system} />)}
+          {tab === "pages" && <Pages period={shownPeriod === "custom" ? lastFixed : shownPeriod} custom={shownPeriod === "custom"} support={support} />}
           {tab === "indexing" && <Indexing />}
         </div>
       </div>

@@ -1,4 +1,4 @@
-import type { ArticlesContribution, ContributionBlock, MetricDaySource, MetricPeriod, MetricPeriods, PublishedItem } from "../../api/types";
+import type { AnalyticsPeriod, ArticlesContribution, ChartMarker, ContributionBlock, MetricBaseline, MetricDaySource, MetricPeriods } from "../../api/types";
 import { deltaView, type DeltaView } from "../../change";
 import type { DayMarker } from "../../ui/DayChart";
 import { fmtValue, NO_DATA, periodNotes, windowValue, type MetricKind, type System } from "../analytics";
@@ -222,30 +222,48 @@ export function scopeTiles(c: ArticlesContribution, scope: Exclude<Scope, "site"
       notes.push({ source: "Показы остальных страниц в Google", text: "не считаем: сумма показов по страницам считается иначе, чем показы всего сайта, и разница была бы неверной.", connect: false });
     }
   }
-  if (system !== "google") notes.push({ source: "Яндекс Вебмастер", text: "показы и переходы Яндекса по отдельным страницам пока не собираем: для них выберите «Весь сайт».", connect: false });
   return { tiles, notes };
 }
 
-/** Дата публикации по Москве YYYY-MM-DD. */
-export function moscowDay(isoTime: string): string | null {
-  const t = Date.parse(isoTime);
-  if (!Number.isFinite(t)) return null;
-  return new Date(t + 3 * 3600_000).toISOString().slice(0, 10);
-}
-
-/** Метки публикаций Echo AI на графике: только статьи на сайте (канал site; соцсети и площадки на числа сайта не
- * влияют), вышедшие и не снятые, в днях периода. */
-export function publicationMarkers(items: PublishedItem[], days: string[]): DayMarker[] {
+/**
+ * Отметки графика из /api/site/health/markers (решение 879): выход статьи и проверенная правка, в днях периода.
+ * Подпись говорит, что сделано, а не что изменилось из-за этого: отметка это журнал работы.
+ */
+export function chartMarkers(items: ChartMarker[], days: string[]): DayMarker[] {
   const set = new Set(days);
+  const what = (m: ChartMarker) =>
+    m.kind === "publication" ? "Вышла статья" : m.field === "title" ? "Правка заголовка" : m.field === "excerpt" ? "Правка описания" : "Правка";
   return items
-    .filter((i) => i.channel === "site" && !i.withdrawn && i.published_at)
-    .map((i) => ({ day: moscowDay(i.published_at!) ?? "", label: i.title, href: `/articles/${encodeURIComponent(i.article_id)}` }))
     .filter((m) => set.has(m.day))
+    .map((m) => ({ day: m.day, label: `${what(m)}: ${m.title ?? "без названия"}`, href: `/articles/${encodeURIComponent(m.article_id)}`, kind: m.kind }))
     .sort((a, b) => (a.day < b.day ? -1 : a.day > b.day ? 1 : 0));
 }
 
+/** Строки сравнения с исходным срезом: показатель, срез и период на средний месяц, изменение. */
+export interface BaselineRow {
+  key: string;
+  label: string;
+  before: number | null;
+  now: number | null;
+}
+export function baselineRows(b: MetricBaseline | null | undefined, defs: TileDef[]): BaselineRow[] {
+  if (!b || b.status !== "ok" || !b.values || !b.current) return [];
+  return defs
+    .filter((d) => d.key in b.values! || d.key in b.current!)
+    .map((d) => ({ key: d.key, label: d.label, before: b.values![d.key] ?? null, now: b.current![d.key] ?? null }));
+}
+
+/** Почему сравнения с исходным срезом нет: словами, без кода. */
+export const BASELINE_REASON: Record<string, string> = {
+  no_baseline_source: "у Google исходного среза нет: в него входят только Яндекс и Метрика.",
+  no_current: "чисел периода еще нет.",
+  too_short: "период короче 28 дней, средний месяц из нескольких дней не строим.",
+  before_baseline: "период начат раньше, чем сделан исходный срез.",
+  no_baseline: "исходного среза на момент подключения нет.",
+};
+
 /** Подпись сравнения одной строкой: к чему плашки. */
-export function compareLine(period: MetricPeriod): string {
+export function compareLine(period: AnalyticsPeriod): string {
   return period === "start"
     ? "Плашки: средний месяц с начала работы к срезу до начала, без контрольного сравнения; пунктира прошлого периода здесь нет."
     : "Плашки: к прошлому периоду той же длины.";

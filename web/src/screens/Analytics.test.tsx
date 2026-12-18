@@ -2,7 +2,7 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-li
 import { MemoryRouter } from "react-router-dom";
 import { describe, expect, it, vi } from "vitest";
 import { ApiProvider } from "../api/context";
-import { demoContribution, demoInsights, demoPeriods, demoSeries, demoSitePages, demoTrafficSources, type MockAnalyticsState } from "../api/mockAnalytics";
+import { demoContribution, demoInsights, demoMarkers, demoPeriods, demoSeries, demoSitePages, demoTrafficSources, type MockAnalyticsState } from "../api/mockAnalytics";
 import { ApiRequestError, type Api, type Connection, type MetricPeriod, type MetricPeriods, type Site } from "../api/types";
 import Analytics from "./Analytics";
 import { SessionProvider, useSession } from "../auth/session";
@@ -13,10 +13,11 @@ const st = (over: Partial<MockAnalyticsState> = {}): MockAnalyticsState => ({ sc
 function show(opts: { state?: MockAnalyticsState; path?: string; api?: Partial<Record<string, unknown>> } = {}) {
   const state = opts.state ?? st();
   const api = {
-    getMetricPeriods: vi.fn(async (s, p) => demoPeriods(state, s, p)),
+    getMetricPeriods: vi.fn(async (s, p, o) => demoPeriods(state, s, p, o)),
     getInsights: vi.fn(async (p: MetricPeriod) => demoInsights(state, p)),
     getMetricHistory: vi.fn(async (s, w) => demoSeries(state, s, w)),
-    getTrafficSources: vi.fn(async (d) => demoTrafficSources(state, d)),
+    getTrafficSources: vi.fn(async (d, o) => demoTrafficSources(state, d, o)),
+    getChartMarkers: vi.fn(async (p, r) => demoMarkers(state, p, r)),
     getArticlesContribution: vi.fn(async (p) => demoContribution(state, p)),
     getSitePages: vi.fn(async (p) => demoSitePages(state, p)),
     getSiteHealth: vi.fn(async () => ({ generated_at: "2026-12-16T10:00:00Z", site: "https://example.ru", sources: [] })),
@@ -50,13 +51,44 @@ describe("Аналитика", () => {
     await waitFor(() => expect(val("search", "clicks")).toBeTruthy());
   });
 
-  it("свои даты пока не поддерживаются: причина словами, период не меняется", async () => {
+  it("свои даты: неверный диапазон не отправляется; выбранный уходит во все блоки с from и to", async () => {
     const api = show();
     await waitFor(() => expect(val("search", "clicks")).toBeTruthy());
     fireEvent.click(screen.getByRole("button", { name: "Свои даты" }));
-    expect(screen.getByText(/Выбор своих дат появится/)).toBeTruthy();
-    expect(screen.getByRole("button", { name: "28 дней" }).getAttribute("aria-pressed")).toBe("true");
-    expect(api.getMetricPeriods.mock.calls.every((c) => c[1] === "28")).toBe(true);
+    // пока даты не выбраны, числа прежнего периода остаются, запросов custom нет
+    const form = screen.getByRole("form", { name: "Свои даты" });
+    const [from, to] = within(form).getAllByDisplayValue("") as HTMLInputElement[];
+    fireEvent.change(from, { target: { value: "2026-12-10" } });
+    fireEvent.change(to, { target: { value: "2026-12-01" } });
+    fireEvent.submit(form);
+    expect(within(form).getByRole("alert").textContent).toMatch(/Первая дата позже второй/);
+    expect(api.getMetricPeriods.mock.calls.some((c) => c[1] === "custom")).toBe(false);
+    const last = demoPeriods(st(), "search", "28").current!.to;
+    const first = new Date(Date.parse(`${last}T00:00:00Z`) - 13 * 86_400_000).toISOString().slice(0, 10);
+    fireEvent.change(from, { target: { value: first } });
+    fireEvent.change(to, { target: { value: last } });
+    fireEvent.submit(form);
+    await waitFor(() => expect(api.getMetricPeriods).toHaveBeenCalledWith("search", "custom", { range: { from: first, to: last } }));
+    expect(api.getMetricPeriods).toHaveBeenCalledWith("goals", "custom", { range: { from: first, to: last } });
+    expect(api.getChartMarkers).toHaveBeenLastCalledWith("custom", { from: first, to: last });
+    await waitFor(() => expect(api.getTrafficSources).toHaveBeenLastCalledWith(28, { range: { from: first, to: last }, source: "all" }));
+    await waitFor(() => expect(chartRows()).toHaveLength(14));
+    expect(screen.getByText(/Показан период: С /)).toBeTruthy();
+    // 14 дней короче 28: со срезом на момент подключения не сравниваем, сказано словами
+    expect(screen.getByRole("region", { name: "Сравнение с исходным срезом" }).textContent).toMatch(/короче 28 дней/);
+    // числа по группам за свой диапазон не собираются: вклад не запрашивается, сказано словами
+    expect(api.getArticlesContribution).not.toHaveBeenCalledWith("custom");
+    expect(screen.getByRole("region", { name: "Лучшие статьи Echo AI" }).textContent).toMatch(/для своего диапазона дат их нет/);
+  });
+
+  it("сравнение с исходным срезом при 28 и 90 днях; у «С начала работы» блока нет", async () => {
+    show();
+    const base = () => screen.queryByRole("region", { name: "Сравнение с исходным срезом" });
+    await waitFor(() => expect(base()?.querySelector('[data-baseline="search"] [data-metric="clicks"]')).toBeTruthy());
+    expect(base()!.textContent).toMatch(/в среднем за месяц/);
+    expect(base()!.querySelector('[data-baseline="search"] [data-metric="clicks"]')!.textContent).toMatch(/→/);
+    fireEvent.click(screen.getByRole("button", { name: "С начала работы" }));
+    await waitFor(() => expect(base()).toBeNull());
   });
 
   it("null показывается как «нет данных», а не нулем", async () => {
@@ -171,7 +203,7 @@ describe("Аналитика", () => {
     const c = (await api.getArticlesContribution.mock.results[0].value) as { metrika: { site: Record<string, number>; values: Record<string, number> } };
     expect(tile("metrika", "visits")!.textContent).toContain(`от ${c.metrika.site.visits.toLocaleString("ru-RU")} визитов из поиска`);
     expect(within(chart()).getByText(/график по дням пока не строим/)).toBeTruthy();
-    expect(notes()).toMatch(/показы и переходы Яндекса по отдельным страницам пока не собираем/);
+    expect(notes()).toMatch(/Яндекс Вебмастер: Показы и клики Яндекса по адресам статей пока не собираются/);
     fireEvent.click(screen.getByRole("button", { name: "Остальные страницы" }));
     await waitFor(() => expect(val("metrika", "visits")).toBe((c.metrika.site.visits - c.metrika.values.visits).toLocaleString("ru-RU")));
   });
@@ -205,24 +237,23 @@ describe("Аналитика", () => {
     expect(top.textContent).not.toMatch(/Визиты из поиска/);
   });
 
-  it("метка публикации в периоде ведет на статью", async () => {
+  it("отметки графика с сервера: выход статьи и правка ведут на статью, вне периода не показываются", async () => {
     const state = st();
     const days = demoPeriods(state, "search", "28").days!;
-    const day = days[10].day;
-    const item = (id: string, title: string, at: string, over: Record<string, unknown> = {}) => ({ article_id: id, title, channel: "site", manual: false, published_at: at, url: null, host: null, withdrawn: false, ...over });
-    const before = days[0].day;
-    show({ state, api: { listPublished: vi.fn(async () => ({ site_host: null, items: [
-      item("a1", "Статья о сметах", `${day}T09:00:00Z`),
-      item("a2", "Снятая статья", `${day}T09:00:00Z`, { withdrawn: true }),
-      item("a3", "Пост в канале", `${day}T09:00:00Z`, { channel: "telegram" }),
-      item("a4", "Давняя статья", "2020-01-01T09:00:00Z"),
-      // 22:30 UTC накануне первого дня = первый день по Москве
-      item("a5", "Ночная статья", `${new Date(Date.parse(`${before}T00:00:00Z`) - 90 * 60_000).toISOString().slice(0, 19)}Z`),
+    const mk = (kind: "publication" | "optimization", id: string, title: string, day: string, field: "title" | "excerpt" | null = null) => ({ kind, day, title, url: null, article_id: id, field });
+    const api = show({ state, api: { getChartMarkers: vi.fn(async () => ({ status: "ok", reason: null, from: days[0].day, to: days[27].day, truncated: false, markers: [
+      mk("publication", "a1", "Статья о сметах", days[10].day),
+      mk("optimization", "a2", "Чек-лист", days[12].day, "title"),
+      mk("publication", "a4", "Давняя статья", "2020-01-01"),
     ] })) } });
-    const link = await screen.findByRole("link", { name: "Статья о сметах" });
+    const link = await screen.findByRole("link", { name: "Вышла статья: Статья о сметах" });
     expect(link.getAttribute("href")).toBe("/articles/a1");
-    expect(screen.getByRole("link", { name: "Ночная статья" })).toBeTruthy();
-    for (const t of ["Снятая статья", "Пост в канале", "Давняя статья"]) expect(screen.queryByRole("link", { name: t })).toBeNull();
+    expect(screen.getByRole("link", { name: "Правка заголовка: Чек-лист" }).getAttribute("href")).toBe("/articles/a2");
+    expect(screen.queryByRole("link", { name: /Давняя статья/ })).toBeNull();
+    expect(chart().querySelector('[data-kind="optimization"]')).toBeTruthy();
+    expect(within(chart()).getByText("Правки")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "90 дней" }));
+    await waitFor(() => expect(api.getChartMarkers).toHaveBeenLastCalledWith("90", undefined));
   });
 
   it("неполный период: итога нет (причина словами), а дни с числами на графике; пропуск не ноль", async () => {
@@ -350,12 +381,12 @@ describe("Аналитика", () => {
   it("«Откуда пришли» на Обзоре: 90 дней запрашивают 90; при материалах Echo AI не поддерживается словами; «С начала» с пометкой", async () => {
     const api = show();
     const mini = () => screen.getByRole("region", { name: "Откуда пришли" });
-    await waitFor(() => expect(api.getTrafficSources).toHaveBeenCalledWith(28));
+    await waitFor(() => expect(api.getTrafficSources).toHaveBeenCalledWith(28, { range: undefined, source: "all" }));
     fireEvent.click(screen.getByRole("button", { name: "90 дней" }));
-    await waitFor(() => expect(api.getTrafficSources).toHaveBeenLastCalledWith(90));
+    await waitFor(() => expect(api.getTrafficSources).toHaveBeenLastCalledWith(90, { range: undefined, source: "all" }));
     fireEvent.click(screen.getByRole("button", { name: "С начала работы" }));
     await waitFor(() => expect(within(mini()).getByRole("note").textContent).toMatch(/показаны 28 дней/));
-    expect(api.getTrafficSources).toHaveBeenLastCalledWith(28);
+    expect(api.getTrafficSources).toHaveBeenLastCalledWith(28, { range: undefined, source: "all" });
     fireEvent.click(screen.getByRole("button", { name: "Материалы Echo AI" }));
     await waitFor(() => expect(mini().querySelector('[data-role="unsupported"]')!.textContent).toMatch(/только для всего сайта/));
   });
@@ -377,8 +408,8 @@ describe("Аналитика", () => {
     const api = show({ path: "/analytics?tab=sources" });
     await screen.findByText("Все источники");
     fireEvent.click(screen.getByRole("button", { name: "90 дней" }));
-    await waitFor(() => expect(api.getTrafficSources).toHaveBeenLastCalledWith(90));
-    expect(api.getTrafficSources).toHaveBeenCalledWith(28);
+    await waitFor(() => expect(api.getTrafficSources).toHaveBeenLastCalledWith(90, { range: undefined, source: "all" }));
+    expect(api.getTrafficSources).toHaveBeenCalledWith(28, { range: undefined, source: "all" });
   });
 
   it("источники при выборе Google: только строка поиска Google, без итога и строк Яндекса", async () => {
@@ -400,7 +431,43 @@ describe("Аналитика", () => {
     const tiles = panel.querySelector('[data-source="search"]')!;
     expect(first.compareDocumentPosition(tiles) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Материалы Echo AI" }));
-    await waitFor(() => expect(panel.textContent).not.toMatch(/Что изменилось/));
+    await waitFor(() => expect(panel.querySelector('[data-role="wc-note"]')!.textContent).toMatch(/считается по всему сайту/));
+    expect(screen.queryByRole("region", { name: "Что изменилось и что делать" })).toBeNull();
+  });
+
+  it("«Что изменилось» идет за переключателем системы: при «Яндекс» строк Google нет", async () => {
+    const google = { status: "connected", scopes: ["https://www.googleapis.com/auth/webmasters.readonly"] } as unknown as Connection;
+    const state = st({ google });
+    const base = demoInsights(state, "28");
+    const both = { ...base, changes: [
+      { ...base.changes[0], system: "yandex", label: "Строка Яндекса", text: "Строка Яндекса", trend: "up" },
+      { ...base.changes[0], system: "google", label: "Строка Google", text: "Строка Google", trend: "up" },
+    ] };
+    show({ state, api: { getInsights: vi.fn(async () => both) } });
+    const wc = await screen.findByRole("region", { name: "Что изменилось и что делать" });
+    await waitFor(() => expect(wc.textContent).toMatch(/Строка Google/));
+    fireEvent.click(screen.getByRole("button", { name: "Яндекс" }));
+    await waitFor(() => expect(wc.textContent).not.toMatch(/Строка Google/));
+    expect(wc.textContent).toMatch(/Строка Яндекса/);
+  });
+
+  it("страницы и статьи: только период, переключателя системы нет; свои даты сказаны словами, страницы за прежний период", async () => {
+    const api = show({ path: "/analytics?tab=pages" });
+    expect(screen.getByRole("group", { name: "Период" })).toBeTruthy();
+    expect(screen.queryByRole("group", { name: "Система" })).toBeNull();
+    expect(screen.queryByRole("group", { name: "Страницы" })).toBeNull();
+    await waitFor(() => expect(api.getSitePages).toHaveBeenCalledWith("28"));
+    fireEvent.click(screen.getByRole("button", { name: "90 дней" }));
+    await waitFor(() => expect(api.getSitePages).toHaveBeenLastCalledWith("90"));
+    fireEvent.click(screen.getByRole("button", { name: "Свои даты" }));
+    const form = screen.getByRole("form", { name: "Свои даты" });
+    const last = demoPeriods(st(), "search", "28").current!.to;
+    const [from, to] = within(form).getAllByDisplayValue("") as HTMLInputElement[];
+    fireEvent.change(from, { target: { value: last } });
+    fireEvent.change(to, { target: { value: last } });
+    fireEvent.submit(form);
+    await waitFor(() => expect(screen.getByText(/Страницы сайта за свои даты пока не считаются: показан период «90 дней»/)).toBeTruthy());
+    expect(api.getSitePages.mock.calls.every((c) => c[0] !== "custom")).toBe(true);
   });
 
   it("вкладка из ?tab= открывается", async () => {
@@ -426,7 +493,7 @@ describe("Аналитика", () => {
     fireEvent.click(screen.getByRole("button", { name: "С начала работы" }));
     expect(screen.getByRole("note").textContent).toMatch(/недоступен/);
     await screen.findByText("Все источники");
-    expect(api.getTrafficSources).toHaveBeenLastCalledWith(28);
+    expect(api.getTrafficSources).toHaveBeenLastCalledWith(28, { range: undefined, source: "all" });
   });
 
   it("источники: нет визитов, причина словами и без таблицы", async () => {
@@ -541,6 +608,8 @@ describe("Аналитика в режиме поддержки", () => {
       getMetricPeriods: vi.fn(async (s, p) => demoPeriods(state, s, p)),
       getInsights: vi.fn(async (p: MetricPeriod) => demoInsights(state, p)),
       getMetricHistory: vi.fn(async (s, w) => demoSeries(state, s, w)),
+      // отметки поддержке открыты (префикс /api/site/health): числа Google в них не участвуют
+      getChartMarkers: vi.fn(async (p, r) => demoMarkers(state, p, r)),
     };
     render(
       <MemoryRouter initialEntries={["/analytics"]}>
@@ -579,6 +648,7 @@ describe("Аналитика: сервер Google не предлагает", ()
       getSiteHealth: vi.fn(async () => ({ generated_at: "2026-12-16T10:00:00Z", site: "https://example.ru", sources: [] })),
       getTrafficSources: vi.fn(async (d) => demoTrafficSources(state, d)),
       getArticlesContribution: vi.fn(async (p) => demoContribution(state, p)),
+      getChartMarkers: vi.fn(async (p, r) => demoMarkers(state, p, r)),
       listPublished: vi.fn(async () => ({ site_host: null, items: [] })),
     };
     render(
@@ -625,6 +695,7 @@ describe("Аналитика: GA4 только при выбранном рес�
       getSiteHealth: vi.fn(async () => ({ generated_at: "2026-12-16T10:00:00Z", site: "https://example.ru", sources: [] })),
       getTrafficSources: vi.fn(async (d) => demoTrafficSources(state, d)),
       getArticlesContribution: vi.fn(async (p) => demoContribution(state, p)),
+      getChartMarkers: vi.fn(async (p, r) => demoMarkers(state, p, r)),
       listPublished: vi.fn(async () => ({ site_host: null, items: [] })),
     };
     render(

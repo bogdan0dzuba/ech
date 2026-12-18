@@ -1,7 +1,7 @@
 // Главная: экран владельца бизнеса (решение 134, docs/SERVICE-CABINET.md, B14.11). Чистые функции, каждый случай проверяется тестом.
 // Правила чисел (AGENTS.md, «Честность» и «Отчеты клиентам»): null = «нет данных», не ноль; Яндекс и Google не складываются;
 // изменение «с начала работы» это наблюдение без контрольного сравнения, нашим результатом не называется.
-import type { AiResults, MetricChange, MetricDaySource, MetricPeriod, MetricPeriods, PackageView, PublishedResults, StrategyState } from "./api/types";
+import type { AiResults, MetricChange, MetricDaySource, MetricPeriod, AnalyticsPeriod, MetricPeriods, PackageView, PublishedResults, StrategyState } from "./api/types";
 import type { SetupStep } from "./setup";
 import type { ChartPoint } from "./ui/LineChart";
 import { reasonText } from "./screens/siteHealth";
@@ -60,9 +60,9 @@ export function signed(v: number): string {
 }
 
 export const PERIOD_LABEL: Record<MetricPeriod, string> = { "28": "28 дней", "90": "90 дней", start: "С начала работы" };
-const AGAINST: Record<MetricPeriod, string> = { "28": "к прошлым 28 дням", "90": "к прошлым 90 дням", start: "к исходному срезу до начала работы" };
+const AGAINST: Record<AnalyticsPeriod, string> = { "28": "к прошлым 28 дням", "90": "к прошлым 90 дням", start: "к исходному срезу до начала работы", custom: "к прошлому периоду той же длины" };
 
-const BEFORE: Record<MetricPeriod, string> = { "28": "за прошлые 28 дней", "90": "за прошлые 90 дней", start: "в исходном срезе" };
+const BEFORE: Record<AnalyticsPeriod, string> = { "28": "за прошлые 28 дней", "90": "за прошлые 90 дней", start: "в исходном срезе", custom: "за прошлый период той же длины" };
 
 const COMPARE_REASON: Record<string, string> = {
   no_previous_period: "сравнения нет: за прошлый такой же период данных нет",

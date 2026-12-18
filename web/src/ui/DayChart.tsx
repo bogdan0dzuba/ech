@@ -14,6 +14,8 @@ export interface DayMarker {
   day: string;
   label: string;
   href?: string;
+  /** publication (по умолчанию): кружок; optimization: квадрат (проверенная правка, решение 879). */
+  kind?: "publication" | "optimization";
 }
 
 export interface DayChartProps {
@@ -218,9 +220,13 @@ export function DayChart(p: DayChartProps) {
               />
             ),
           )}
-          {markers.map((m) => (
-            <circle key={`m${m.day}${m.label}`} cx={x(m.i)} cy={H - PAD.b} r={4} className="dchart-mark" />
-          ))}
+          {markers.map((m) =>
+            m.kind === "optimization" ? (
+              <rect key={`m${m.day}${m.label}`} x={x(m.i) - 4} y={H - PAD.b - 4} width={8} height={8} className="dchart-mark dchart-mark-opt" data-kind="optimization" />
+            ) : (
+              <circle key={`m${m.day}${m.label}`} cx={x(m.i)} cy={H - PAD.b} r={4} className="dchart-mark" data-kind="publication" />
+            ),
+          )}
           {h !== null && (
             <g pointerEvents="none">
               <line x1={x(h)} x2={x(h)} y1={PAD.t} y2={H - PAD.b} stroke="var(--line-strong, var(--muted))" strokeWidth={1} />
@@ -267,10 +273,16 @@ export function DayChart(p: DayChartProps) {
             Нет данных
           </span>
         )}
-        {markers.length > 0 && (
+        {markers.some((m) => m.kind !== "optimization") && (
           <span className="dchart-key">
             <span className="dchart-swatch dchart-swatch-mark" aria-hidden="true" />
-            Публикации и правки
+            Публикации
+          </span>
+        )}
+        {markers.some((m) => m.kind === "optimization") && (
+          <span className="dchart-key">
+            <span className="dchart-swatch dchart-swatch-mark dchart-swatch-opt" aria-hidden="true" />
+            Правки
           </span>
         )}
         {empty && <span>Нет данных за этот период.</span>}

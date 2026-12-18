@@ -18,7 +18,7 @@ import { ALL_FIELDS, textLength } from "../brief-fields";
 import { APP_AUTO_MERGE_VERSION, APP_CONSENT_VERSION, AUTO_MERGE_VERSION, CONSENT_VERSION } from "../repoAccess";
 import { createLedgerMock } from "./mockLedger";
 import { DEMO_ARTICLE_EXAMPLES, type ArticleOpportunityExamples } from "./articleOpportunities";
-import { demoContribution, demoInsights, demoPeriods, demoSeries, demoSitePages, demoTrafficSources } from "./mockAnalytics";
+import { demoContribution, demoInsights, demoMarkers, demoPeriods, demoSeries, demoSitePages, demoTrafficSources } from "./mockAnalytics";
 import { GA4_SCOPE, GSC_SCOPE } from "../google";
 import {
   ApiRequestError,
@@ -2211,10 +2211,15 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       await delay(150);
       return healthFor(state.scenario, state.site, state.probe, state.connection.status, state.google);
     },
-    async getMetricPeriods(source, period) {
+    async getMetricPeriods(source, period, opts) {
       need();
       await delay(120);
-      return demoPeriods({ scenario: state.scenario, site: state.site, connection: state.connection.status, google: state.google }, source, period);
+      return demoPeriods({ scenario: state.scenario, site: state.site, connection: state.connection.status, google: state.google }, source, period, opts);
+    },
+    async getChartMarkers(period, range) {
+      need();
+      await delay(100);
+      return demoMarkers({ scenario: state.scenario, site: state.site, connection: state.connection.status, google: state.google }, period, range);
     },
     async getInsights(period) {
       need();
@@ -2226,10 +2231,10 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       await delay(150);
       return demoSeries({ scenario: state.scenario, site: state.site, connection: state.connection.status, google: state.google }, source, weeks);
     },
-    async getTrafficSources(days) {
+    async getTrafficSources(days, opts) {
       need();
       await delay(120);
-      return demoTrafficSources({ scenario: state.scenario, site: state.site, connection: state.connection.status, google: state.google }, days);
+      return demoTrafficSources({ scenario: state.scenario, site: state.site, connection: state.connection.status, google: state.google }, days, opts);
     },
     async getArticlesContribution(period) {
       need();

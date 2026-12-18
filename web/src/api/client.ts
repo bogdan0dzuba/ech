@@ -2533,6 +2533,8 @@ function normalizeWebmasterCandidates(raw: unknown): WebmasterCandidates {
     fetched_at: strOrNull(r.fetched_at),
     min_shows: num(r.min_shows) ?? 20,
     max_words: num(r.max_words) ?? 3,
+    per_band: num(r.per_band) ?? 3,
+    total: num(r.total) ?? 10,
     bands,
     items,
   };

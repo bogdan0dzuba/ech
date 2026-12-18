@@ -817,6 +817,8 @@ const demoWebmasterQueries: AdminWebmasterQueries = {
     fetched_at: "2026-12-16T05:10:00Z",
     min_shows: 20,
     max_words: 3,
+    per_band: 3,
+    total: 10,
     bands: [
       { band: "top3", from: 4, to: 6, text: "рядом с первой тройкой" },
       { band: "page1", from: 11, to: 20, text: "рядом с первой страницей" },

@@ -4,11 +4,11 @@
 from datetime import date, timedelta
 
 from helpers import ORIGIN, sign_in
-from sqlalchemy import select
+from sqlalchemy import select, update
 from test_strategy_api import admin_import, setup_site, sign_boss, t, topics_body
 
 from echo_api import webmaster_queries as wq
-from echo_api.models import Site, WmQuery, now
+from echo_api.models import Connection, Site, StrategyTopicVeto, WmQuery, now
 
 H = {"Origin": ORIGIN}
 HOST = "https:shop.ru:443"
@@ -19,7 +19,7 @@ def row(query, shows=50, position=5.0, clicks=1):
     return {"query": query, "shows": shows, "clicks": clicks, "position": position}
 
 
-def put(db, cid, rows, status="ok", fetched=None, error=None):
+def put(db, cid, rows, status="ok", fetched=None, error=None, no_date=False):
     site = db.scalar(select(Site).where(Site.client_id == cid))
     site.webmaster_host_id = HOST
     old = db.get(WmQuery, cid)
@@ -27,7 +27,8 @@ def put(db, cid, rows, status="ok", fetched=None, error=None):
         db.delete(old)
         db.flush()
     db.add(WmQuery(client_id=cid, host_id=HOST, status=status, error=error, dropped_pii=0, rows=rows,
-                   period_from=date(2026, 11, 16), period_to=date(2026, 12, 13), fetched_at=fetched or now(),
+                   period_from=date(2026, 11, 16), period_to=date(2026, 12, 13),
+                   fetched_at=None if no_date else (fetched or now()),
                    attempted_at=now()))
     db.commit()
 
@@ -203,3 +204,60 @@ def test_candidates_do_not_touch_strategy_or_leave_the_server(web, db, gw, monke
     assert admin_import(b, cid, topics_body(db, cid, t("шкаф купе на заказ"))).status_code == 201
     res = web.post("/api/strategy", headers=H).json()["strategy"]
     assert "угловой диван" not in str(res["result"]) and "candidates" not in str(res["result"])
+
+
+def test_failed_first_collection_gives_real_reason_not_stale(web, db):
+    # приемка PR 980, С1: record_error создает строку без даты снимка; причина та же, что в таблице ниже
+    cid = make(web, db)
+    put(db, cid, None, status="error", error="rate_limited", no_date=True)
+    out = wq.candidates(db, cid)
+    assert out["status"] == "no_data" and out["reason"] == "rate_limited" and out["items"] == []
+    assert out["reason_text"] == wq.view(db, cid)["reason_text"]
+    put(db, cid, None, status="error", error="token_rejected", no_date=True)  # ошибка после смены сайта: дата обнулена
+    out = wq.candidates(db, cid)
+    assert out["reason"] == "token_rejected" and out["reason_text"] == wq.view(db, cid)["reason_text"]
+    put(db, cid, [], status="empty", fetched=now() - timedelta(days=30))  # «пусто» важнее возраста: так же в таблице
+    assert wq.candidates(db, cid)["reason"] == "empty"
+
+
+def test_candidates_need_live_yandex_connection(web, db):
+    # приемка PR 980, С2 (М1, М1б): подключение живо = active или needs_action; отозванное закрывает отбор
+    cid = make(web, db)
+    put(db, cid, [row("ремонт котла", 40, 5.0)])
+    for status, expected in (("active", "ok"), ("needs_action", "ok"), ("revoked", "no_data")):
+        db.execute(update(Connection).where(Connection.client_id == cid).values(status=status))
+        db.commit()
+        out = wq.candidates(db, cid)
+        assert out["status"] == expected, status
+        if expected == "no_data":
+            assert out["reason"] == "not_connected" and out["items"] == []
+        else:
+            assert len(out["items"]) == 1
+
+
+def test_vetoed_topic_is_not_offered_through_route(web, db, gw, monkeypatch):
+    # приемка PR 980, С2 (М9): отклоненная клиентом тема не предлагается ни функцией, ни маршрутом
+    from echo_api import strategy as st
+    from echo_api import strategy_service as svc
+    cid = make(web, db)
+    site = db.scalar(select(Site).where(Site.client_id == cid))
+    db.add(StrategyTopicVeto(client_id=cid, site_id=site.id, topic_key=st.topic_key("шкаф купе"), query="шкаф купе",
+                             reason="не наше"))
+    db.commit()
+    assert svc.known_topic_keys(db, cid) == {st.topic_key("шкаф купе")}
+    put(db, cid, [row("шкаф купе", 40, 5.0), row("угловой диван", 40, 5.0)])
+    b = sign_boss(gw, monkeypatch)
+    body = b.get("/api/admin/clients/%s/webmaster-queries" % cid).json()
+    assert [i["query"] for i in body["candidates"]["items"]] == ["угловой диван"]
+    assert body["candidates"]["per_band"] == wq.CAND_PER_BAND and body["candidates"]["total"] == wq.CAND_TOTAL
+
+
+def test_band_is_decided_by_the_shown_position(web, db):
+    # приемка PR 980, Р1: 6,46 показывается как 6,5 и в полосу «4-6» не входит; 6,44 это «6,4» и входит
+    cid = make(web, db)
+    for pos, band in ((6.46, None), (6.44, "top3"), (20.46, None), (20.44, "page1"), (10.44, None), (10.46, "page1")):
+        put(db, cid, [row("ремонт котла", 40, pos)])
+        items = wq.candidates(db, cid)["items"]
+        assert [i["band"] for i in items] == ([band] if band else []), pos
+        if band:
+            assert items[0]["position"] == round(pos, 1)

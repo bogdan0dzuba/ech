@@ -391,12 +391,16 @@ def _cand_reason(db: Session, client_id) -> tuple[WmQuery | None, str | None]:
     row, why = _current(db, client_id)
     if row is None:
         return None, why
-    if row.fetched_at is None or now() - row.fetched_at >= timedelta(days=STALE_DAYS):
-        return None, "stale"
-    if row.status == "empty":
-        return None, "empty"
+    # причина по статусу раньше возраста: у первого сбора с ошибкой и у ошибки после смены сайта даты снимка нет
+    # (record_error), и «снимок старше 7 дней» там была бы ложью (приемка PR 980, С1); причина та же, что в таблице
     if row.status == "error" and not row.rows:
         return None, row.error or "error"
+    if row.status == "empty":
+        return None, "empty"
+    if row.fetched_at is None:
+        return None, "not_collected"
+    if now() - row.fetched_at >= timedelta(days=STALE_DAYS):
+        return None, "stale"
     return row, None
 
 
@@ -413,7 +417,7 @@ def candidates(db: Session, client_id, exclude=frozenset()) -> dict:
     список, будто кандидатов нет. Только просмотр: выгрузки наружу нет (решение 153)."""
     row, why = _cand_reason(db, client_id)
     out = {"status": "no_data", "reason": why, "reason_text": CAND_REASONS.get(why), "fetched_at": None,
-           "min_shows": CAND_MIN_SHOWS, "max_words": CAND_MAX_WORDS,
+           "min_shows": CAND_MIN_SHOWS, "max_words": CAND_MAX_WORDS, "per_band": CAND_PER_BAND, "total": CAND_TOTAL,
            "bands": [{"band": b, "from": lo, "to": hi, "text": text} for b, lo, hi, text in CAND_BANDS], "items": []}
     if row is None:
         return out
@@ -438,11 +442,11 @@ def candidates(db: Session, client_id, exclude=frozenset()) -> dict:
     for key, g in groups.items():
         if g["shows"] < CAND_MIN_SHOWS or not g["pos_shows"]:
             continue
-        pos = g["pos"] / g["pos_shows"]
+        pos = round(g["pos"] / g["pos_shows"], 1)  # полоса считается от показанного числа: 6,46 это «6,5», а не «4-6»
         for band, lo, hi, _text in CAND_BANDS:
             if lo <= _round_half_up(pos) <= hi:
                 found[band].append({"query": g["best"][2], "band": band, "shows": g["shows"], "clicks": g["clicks"],
-                                    "queries": g["queries"], "position": round(pos, 1)})
+                                    "queries": g["queries"], "position": pos})
                 break
     items: list = []
     for band, *_ in CAND_BANDS:

@@ -3636,6 +3636,9 @@ export interface WebmasterCandidates {
   fetched_at: string | null;
   min_shows: number;
   max_words: number;
+  /** Сколько тем берется на полосу и сколько всего (параметры сервера). */
+  per_band: number;
+  total: number;
   bands: { band: "top3" | "page1"; from: number; to: number; text: string }[];
   items: WebmasterCandidate[];
 }

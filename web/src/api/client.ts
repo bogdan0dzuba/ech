@@ -1292,6 +1292,7 @@ export function normalizeMetricPeriods(raw: unknown, period: MetricPeriod): Metr
     no_control: r.no_control === true ? true : r.no_control === false ? false : null,
     ...(typeof r.data_from === "string" && /^\d{4}-\d{2}-\d{2}$/.test(r.data_from) ? { data_from: r.data_from } : {}),
     days: HEALTH_STATUSES.includes(r.status as HealthStatus) ? metricDays(r.days) : [],
+    previous_days: HEALTH_STATUSES.includes(r.status as HealthStatus) ? metricDays(r.previous_days) : [],
   };
 }
 

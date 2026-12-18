@@ -88,4 +88,18 @@ describe("шаг «Сайт»: выбор движка клиентом", () => 
     expect(await screen.findByText(/Выберите, на чем сделан сайт/)).toBeTruthy();
     expect(api.saveSite).not.toHaveBeenCalled();
   });
+
+  it("«Это не так» на новом адресе открывает выбор движка, отмечен определенный, выбор клиента сохраняется", async () => {
+    const api = await open(me("wordpress"), probe("wordpress"));
+    api.probeSite.mockResolvedValue({ ...probe("wordpress"), url: "https://b.example" });
+    const input = (await screen.findByLabelText(/Адрес сайта/)) as HTMLInputElement;
+    await userEvent.clear(input);
+    await userEvent.type(input, "b.example");
+    await userEvent.click(screen.getByRole("button", { name: "Проверить сайт" }));
+    await userEvent.click(await screen.findByRole("button", { name: "Это не так" }));
+    expect((screen.getByRole("radio", { name: /WordPress/ }) as HTMLInputElement).checked).toBe(true);
+    await userEvent.click(screen.getByRole("radio", { name: /Тильда/ }));
+    await userEvent.click(screen.getByRole("button", { name: "Дальше" }));
+    await waitFor(() => expect(api.saveSite).toHaveBeenCalledWith(expect.objectContaining({ url: "https://b.example", engine: "tilda" })));
+  });
 });

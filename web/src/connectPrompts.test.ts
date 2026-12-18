@@ -274,4 +274,10 @@ describe("задание по выбору владельца (поручени�
   it("чужое значение by в ссылке отвергается", () => {
     expect(parseHandoffHash(handoffHash(LIDA, "agent") + "&by=probe", CAB)).toBeNull();
   });
+
+  it("Тильда без нашей учетки: задание про блог на поддомене и объясняет, почему не блог Тильды", () => {
+    const t = agentConnectPrompt({ ...LIDA, engine: "tilda", generator: null, method: "subdomain", engineBy: "client" });
+    expect(t).toContain("блог в самой Тильде не подключаем: учетная запись Echo AI для Тильды пока не включена");
+    expect(agentConnectPrompt({ ...LIDA, engine: "static", method: "subdomain" })).not.toContain("блог в самой Тильде");
+  });
 });

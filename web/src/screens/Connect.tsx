@@ -568,7 +568,7 @@ function ConnectWizard({ notice }: { notice: { ok: boolean; text: string } | nul
               <Banner kind="info">
                 Определили по коду сайта: <b>{ENGINE_LABEL[detected]}</b>
                 {probeForUrl.checked_at ? ` (проверено ${fmtDate(probeForUrl.checked_at)})` : ""}.{" "}
-                <button type="button" className="btn sm ghost" onClick={() => setManualEngine(true)}>
+                <button type="button" className="btn sm ghost" onClick={() => pickEngine(detected)}>
                   Это не так
                 </button>
               </Banner>

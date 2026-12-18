@@ -227,6 +227,18 @@ describe("шаг «Блог»: экран «Подключение блога»"
     expect(document.querySelector("[data-blog-more] [data-manual-publishing]")).toBeTruthy();
   });
 
+  it("Тильда без нашей учетки, блог найден, ответа нет: главная кнопка сохраняет «на поддомене», а не «блога пока нет»", async () => {
+    const tildaProbe: SiteProbe = { ...astroProbe, engine: "tilda", generator: undefined };
+    const api = await show(meWith("tilda", null), "/connect?step=access", {
+      getProbe: vi.fn().mockResolvedValue(tildaProbe),
+      getPublishConnection: vi.fn().mockResolvedValue(pc({ state: "action_required", tilda_ready: false })),
+    });
+    expect(await screen.findByText(/Мы нашли блог на вашем сайте, но публиковать в Тильду/)).toBeTruthy();
+    await userEvent.click(await screen.findByRole("button", { name: "Подключить блог на поддомене" }));
+    await waitFor(() => expect(api.saveBlogPlace).toHaveBeenCalledWith("subdomain", null));
+    expect(api.saveBlogPlace).not.toHaveBeenCalledWith("none", null);
+  });
+
   it("как echo-ai.tech 18.12: движок «не знаю», блог найден: причина, выбор движка, после «Сайт из репозитория GitHub» главное действие GitHub", async () => {
     const unknownProbe: SiteProbe = { ...astroProbe, engine: "unknown", generator: undefined };
     const me1 = meWith("unknown", null);

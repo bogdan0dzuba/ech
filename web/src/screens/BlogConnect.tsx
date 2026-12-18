@@ -157,7 +157,8 @@ export function BlogConnect({ onLater }: { onLater?: () => void }) {
         changed = true;
       }
       if (method === "subdomain" && !cur.blog_place) {
-        await api.saveBlogPlace("none", null);
+        // блог на сайте найден (Тильда без нашей учетки): ответ «на поддомене», а не неверное «блога пока нет»
+        await api.saveBlogPlace(hint?.place === "path" ? "subdomain" : "none", null);
         changed = true;
       }
       // Тильда без нашей учетной записи: раздел сайта сменяем на поддомен (нажатие и есть ответ), иначе карточка блога не открылась бы

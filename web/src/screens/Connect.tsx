@@ -370,7 +370,8 @@ function ConnectWizard({ notice }: { notice: { ok: boolean; text: string } | nul
   const googleDiscover = useGoogleDiscover(Boolean(me.site) && showGoogle && step === "google" && google(me)?.status === "connected", me.site ? hostOf(me.site.url) : null);
 
   const [url, setUrl] = useState(me.site?.url ?? "");
-  const [engine, setEngine] = useState<Engine | null>(me.site?.engine ?? null);
+  // «не знаю» у сохраненного сайта клиент мог и не выбирать (так заводит сайт «Новый проект»): заранее его не отмечаем
+  const [engine, setEngine] = useState<Engine | null>(me.site?.engine && me.site.engine !== "unknown" ? me.site.engine : null);
   const [urlError, setUrlError] = useState<string | null>(null);
   const [counter, setCounter] = useState<string | null>(me.site?.metrika_counter_id ?? null);
   const [host, setHost] = useState<string | null>(me.site?.webmaster_host_id ?? null);
@@ -384,6 +385,8 @@ function ConnectWizard({ notice }: { notice: { ok: boolean; text: string } | nul
   const [probeBusy, setProbeBusy] = useState(false);
   const [probeNote, setProbeNote] = useState<{ host: string; text: string } | null>(null);
   const [manualEngine, setManualEngine] = useState(false);
+  // Для какого сайта сделан выбор движка: при смене адреса выбор прежнего сайта не переносится (приемка «сломай» PR 911, п. 2)
+  const [engineHost, setEngineHost] = useState<string | null>(me.site ? hostOf(me.site.url) : null);
 
   // Проверка сайта (Issue #110): движок определяется по коду главной, вопрос про движок остается, только если не определился.
   const typed = checkSiteUrl(url);
@@ -392,8 +395,20 @@ function ConnectWizard({ notice }: { notice: { ok: boolean; text: string } | nul
   const savedSame = Boolean(me.site) && typed.ok && hostOf(me.site!.url) === hostOf(typed.url);
   const noteForUrl = typed.ok && probeNote && probeNote.host === hostOf(typed.url) ? probeNote.text : null;
   const choosing = Boolean(probeForUrl) || noteForUrl !== null || savedSame;
-  const showEngines = choosing && (!detected || manualEngine);
-  const engineValue: Engine | null = detected && !manualEngine ? detected : engine;
+  // Выбор клиента главнее автоопределения (поручение владельца 18.12.2026, пункт 1): движок, сохраненный у этого же сайта
+  // (кроме «не знаю»), проба молча не перекрывает; расхождение показываем, заменить можно одним нажатием.
+  const savedEngine: Engine | null = savedSame && me.site!.engine !== "unknown" ? me.site!.engine : null;
+  const detectedDiffers = Boolean(detected) && savedEngine !== null && detected !== savedEngine;
+  const typedHost = typed.ok ? hostOf(typed.url) : null;
+  const hereEngine = typedHost !== null && engineHost === typedHost ? engine : null;
+  const hereManual = manualEngine && typedHost !== null && engineHost === typedHost;
+  const pickEngine = (en: Engine | null) => {
+    setEngine(en);
+    setManualEngine(true);
+    setEngineHost(typedHost);
+  };
+  const showEngines = choosing && (!detected || hereManual || detectedDiffers);
+  const engineValue: Engine | null = hereManual ? hereEngine : savedEngine ?? detected ?? hereEngine;
 
   const done = new Set<StepId>();
   if (me.site) done.add("site");
@@ -427,7 +442,6 @@ function ConnectWizard({ notice }: { notice: { ok: boolean; text: string } | nul
     const host = hostOf(address);
     setProbeBusy(true);
     setProbeNote(null);
-    setManualEngine(false);
     setSaveError(null);
     try {
       setProbe(await api.probeSite(address));
@@ -542,11 +556,19 @@ function ConnectWizard({ notice }: { notice: { ok: boolean; text: string } | nul
                 <LoadingBlock rows={1} label="Смотрим ваш сайт: движок и счетчик Метрики. Это до полуминуты" />
               </div>
             )}
-            {!probeBusy && probeForUrl && probeForUrl.status === "ok" && detected && !manualEngine && (
+            {!probeBusy && probeForUrl && probeForUrl.status === "ok" && detectedDiffers && engineValue !== detected && (
+              <Banner kind="info">
+                Вы указали: <b>{ENGINE_LABEL[engineValue ?? savedEngine!]}</b>. По коду сайта похоже на <b>{ENGINE_LABEL[detected!]}</b>. Оставляем ваш выбор.{" "}
+                <button type="button" className="btn sm ghost" onClick={() => pickEngine(detected)}>
+                  Это {ENGINE_LABEL[detected!]}
+                </button>
+              </Banner>
+            )}
+            {!probeBusy && probeForUrl && probeForUrl.status === "ok" && detected && !hereManual && !detectedDiffers && (
               <Banner kind="info">
                 Определили по коду сайта: <b>{ENGINE_LABEL[detected]}</b>
                 {probeForUrl.checked_at ? ` (проверено ${fmtDate(probeForUrl.checked_at)})` : ""}.{" "}
-                <button type="button" className="btn sm ghost" onClick={() => setManualEngine(true)}>
+                <button type="button" className="btn sm ghost" onClick={() => pickEngine(detected)}>
                   Это не так
                 </button>
               </Banner>
@@ -567,7 +589,7 @@ function ConnectWizard({ notice }: { notice: { ok: boolean; text: string } | nul
                   </legend>
                   {ENGINES.map((en) => (
                     <label key={en}>
-                      <input type="radio" name="engine" checked={engineValue === en} onChange={() => { setEngine(en); setManualEngine(true); }} />
+                      <input type="radio" name="engine" checked={engineValue === en} onChange={() => pickEngine(en)} />
                       <span>
                         {ENGINE_LABEL[en]}
                         {en === "unknown" && <span className="sub"> · подскажем, как узнать</span>}

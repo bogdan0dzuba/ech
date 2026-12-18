@@ -25,7 +25,7 @@ function makeApi(over: Record<string, unknown> = {}) {
     startLogin: vi.fn().mockResolvedValue("https://oauth.yandex.ru/authorize?x=1"),
     authMethods: vi.fn().mockResolvedValue({ yandex: true, email: true }),
     startEmailLogin: vi.fn().mockResolvedValue({ resend_after: 60, expires_in: 900 }),
-    verifyEmailLogin: vi.fn().mockResolvedValue(undefined),
+    verifyEmailLogin: vi.fn().mockResolvedValue({ created: false, password_offer: false }),
     ...over,
   };
 }

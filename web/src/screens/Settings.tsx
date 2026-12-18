@@ -1,11 +1,10 @@
 import { useEffect, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { useApi } from "../api/context";
-import { EmailCodeForm } from "../auth/EmailCodeForm";
-import { beginConnect, beginLink } from "../auth/login";
+import { beginConnect } from "../auth/login";
 import { isOwner } from "../roles";
 import { useMe, useSession } from "../auth/session";
-import { emailErrorText, errorText, linkErrorText } from "../errors";
+import { errorText, linkErrorText } from "../errors";
 import { GUIDE, guideUrl } from "../guides";
 import { googleVisible } from "../google";
 import { EMAIL_USER_YANDEX_HINT, needsYandexHint, yandex } from "../setup";
@@ -15,8 +14,10 @@ import { BlogConnect } from "./BlogConnect";
 import { DeletionCard } from "./DeletionCard";
 import { GoogleCard } from "./GoogleAccess";
 import { LeadGoalsCard } from "./LeadGoals";
+import { LoginMethodsCard } from "./LoginMethodsCard";
 import { PackageCard } from "./PackageCard";
 import { PublishingCard } from "./PublishingCard";
+import { SessionsCard } from "./SessionsCard";
 import { SiteOffCard } from "./SiteOff";
 
 /** Права Яндекса простыми словами (Issue #569). Незнакомый код показываем как есть: не выдумываем, что он значит. */
@@ -36,25 +37,9 @@ export default function Settings() {
   const api = useApi();
   const { refresh } = useSession();
   const [confirm, setConfirm] = useState(false);
-  const [confirmAll, setConfirmAll] = useState(false);
-  const [allBusy, setAllBusy] = useState(false);
-  const [allError, setAllError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const owner = isOwner(me);
-  const [linkBusy, setLinkBusy] = useState(false);
-  const [linkError, setLinkError] = useState<string | null>(null);
-  const [emailOpen, setEmailOpen] = useState(false);
-  const [emailDone, setEmailDone] = useState<string | null>(null);
-  // Почту можно привязать, только если вход по почте включен на сервере (иначе код не придет).
-  const [emailOn, setEmailOn] = useState(false);
-  useEffect(() => {
-    let alive = true;
-    void api.authMethods().then((m) => alive && setEmailOn(m.email));
-    return () => {
-      alive = false;
-    };
-  }, [api]);
   // Возврат с привязки Яндекс ID: ?linked=yandex или ?link_error=<код>. Читаем один раз и убираем из адреса.
   const [params, setParams] = useSearchParams();
   // При отказе слияния аккаунтов подсказываем про Google, только если Google в кабинете есть.
@@ -80,16 +65,6 @@ export default function Settings() {
     setParams(rest, { replace: true });
   }, [params, setParams, refresh, googleHint]);
 
-  async function linkYandex() {
-    setLinkBusy(true);
-    setLinkError(null);
-    try {
-      await beginLink(api);
-    } catch (e) {
-      setLinkError(emailErrorText(e));
-      setLinkBusy(false);
-    }
-  }
   const active = ya?.status === "connected" || ya?.status === "action_required" || ya?.status === "error";
 
   async function reconnect() {
@@ -98,18 +73,6 @@ export default function Settings() {
       await beginConnect(api);
     } catch (e) {
       setError(errorText(e));
-    }
-  }
-
-  async function logoutAll() {
-    setAllBusy(true);
-    setAllError(null);
-    try {
-      await api.logoutAll();
-      await refresh(); // сессии больше нет: экран входа
-    } catch (e) {
-      setAllError(errorText(e));
-      setAllBusy(false);
     }
   }
 
@@ -144,86 +107,10 @@ export default function Settings() {
           <div><dt className="muted">Код проекта для поддержки</dt><dd style={{ margin: 0 }}><code>{me.client.slug}</code></dd></div>
         </dl>
       </section>
-      <section className="card stack" aria-labelledby="login-h">
-        <div className="panel-title">
-          <h2 id="login-h">Способы входа</h2>
-        </div>
-        <p className="small muted">Входите тем способом, которым регистрировались: иначе получится второй аккаунт. Привяжите второй способ, и войти можно будет любым.</p>
-        <div className="row-between">
-          <div>
-            <b>Яндекс ID</b>
-            <p className="small muted">{me.user.yandex_linked ? `Привязан${me.user.yandex_login ? `: ${me.user.yandex_login}` : ""}` : "Не привязан"}</p>
-          </div>
-          {!me.user.yandex_linked && (
-            <button className="btn" onClick={() => void linkYandex()} disabled={linkBusy}>
-              {linkBusy ? "Переходим в Яндекс…" : "Привязать Яндекс ID"}
-            </button>
-          )}
-        </div>
-        {linkError && <Banner kind="crit">{linkError}</Banner>}
-        <div className="row-between">
-          <div>
-            <b>Почта</b>
-            <p className="small muted">{me.user.email ? `Привязана: ${me.user.email}` : "Не привязана"}</p>
-          </div>
-          {!emailOpen && emailOn && (
-            <button className="btn" onClick={() => { setEmailOpen(true); setEmailDone(null); }}>
-              {me.user.email ? "Сменить почту" : "Привязать почту"}
-            </button>
-          )}
-        </div>
-        {emailDone && <Banner kind="info">{emailDone}</Banner>}
-        {emailOpen && emailOn && (
-          <EmailCodeForm
-            idp="acc"
-            googleHint={googleHint}
-            startLabel="Получить код"
-            submitLabel="Подтвердить почту"
-            onCancel={() => setEmailOpen(false)}
-            onStart={(email) => api.startAccountEmail(email)}
-            onVerify={async (code) => {
-              const r = await api.verifyAccountEmail(code);
-              setEmailOpen(false);
-              setEmailDone(
-                r.merged
-                  ? "Эта почта была в другом вашем аккаунте, и мы объединили их: вы работаете в аккаунте с данными, пустой удален. Если входили через Яндекс, привяжите его здесь заново."
-                  : "Почта привязана.",
-              );
-              await refresh();
-            }}
-          >
-            <p className="xs faint">Если письмо не пришло за пару минут, проверьте папку «Спам». Новый код можно запросить через минуту.</p>
-          </EmailCodeForm>
-        )}
-      </section>
+      <LoginMethodsCard />
       <PublishingCard />
       {me.site && <BlogConnect />}
-      <section className="card stack" aria-labelledby="sess-h">
-        <div className="panel-title">
-          <h2 id="sess-h">Сессии</h2>
-        </div>
-        <p className="small muted">Если вы входили с чужого или потерянного устройства, закройте все сессии: везде придется войти заново.</p>
-        {allError && <Banner kind="crit">{allError}</Banner>}
-        {!confirmAll ? (
-          <div className="row">
-            <button className="btn" onClick={() => setConfirmAll(true)}>
-              Выйти на всех устройствах
-            </button>
-          </div>
-        ) : (
-          <Banner kind="warn">
-            <b>Закрыть все сессии?</b> Вы выйдете и здесь.
-            <span className="row" style={{ marginTop: 10 }}>
-              <button className="btn danger sm" onClick={() => void logoutAll()} disabled={allBusy}>
-                {allBusy ? "Закрываем…" : "Да, выйти везде"}
-              </button>
-              <button className="btn ghost sm" onClick={() => setConfirmAll(false)} disabled={allBusy}>
-                Отмена
-              </button>
-            </span>
-          </Banner>
-        )}
-      </section>
+      <SessionsCard />
       <section className="card stack" aria-labelledby="ya-h">
         <div className="panel-title">
           <h2 id="ya-h">Яндекс ID</h2>

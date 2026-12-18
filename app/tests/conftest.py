@@ -13,7 +13,8 @@ from echo_api.publishing.restore_guard import IDENTITY_SQL
 TABLES = (
     "audit_hit, audit_report, notify_tg_update, notify_report_message, notify_message, notify_link_code, notify_chat, "
     "publisher_guard, "
-    "email_challenge, admin_access, access_grant, platform_setting, platform_audit_log, platform_secret, "
+    "email_challenge, password_attempt, user_password, admin_access, access_grant, platform_setting, "
+    "platform_audit_log, platform_secret, "
     "wp_credential, repo_access, tg_channel, publication, article_variant, article_media, article, audit_log, "
     "deletion_request, "
     "brief_export, "
@@ -24,7 +25,7 @@ TABLES = (
     "site_edit_event, site_edit, site_edit_setting, article_search_day, yandex_qa_day, index_gate, article_result, "
     "site_traffic_day, site_traffic_state, site_page_window, weekly_report_part, weekly_signal, "
     "site_metric_history, service_package, service_plan, ai_bot_visit, ai_bot_collector, "
-    "article_window_page, article_window, "
+    "article_window_page, article_window, article_reading_page, article_reading_week, "
     "ai_probe_spend, ai_probe_answer, ai_probe_run, ai_brand_alias, ai_panel_question, ai_panel, "
     "wm_query, site, site_probe, site_plan, site_metric, wm_sync, site_baseline_item, site_baseline, brief, app_user, "
     "client"

@@ -25,13 +25,15 @@ interface Props {
   onCancel?: () => void;
   /** В кабинете есть Google: при отказе слияния аккаунтов подсказать «сначала отключите Google». */
   googleHint?: boolean;
+  /** Адрес, уже введенный на другом шаге (переход «Забыли пароль?»). */
+  initialEmail?: string;
   children?: ReactNode;
 }
 
 /** Два шага: адрес почты, затем код из письма. Общая для экрана входа и настроек. */
-export function EmailCodeForm({ idp, startLabel, submitLabel, onStart, onVerify, beforeStart, maybeSent, onCancel, googleHint, children }: Props) {
+export function EmailCodeForm({ idp, startLabel, submitLabel, onStart, onVerify, beforeStart, maybeSent, onCancel, googleHint, initialEmail, children }: Props) {
   const [step, setStep] = useState<"email" | "code">("email");
-  const [email, setEmail] = useState("");
+  const [email, setEmail] = useState(initialEmail ?? "");
   const [code, setCode] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);

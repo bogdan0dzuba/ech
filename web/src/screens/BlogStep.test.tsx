@@ -112,23 +112,26 @@ function visibleText(): string {
 describe("шаг «Блог»: экран «Подключение блога»", () => {
   beforeEach(() => window.localStorage.clear());
 
-  it("сайт как у Лиды (Astro, раздел /blog/ найден): адрес, «Мы нашли блог», четыре действия, без технических слов", async () => {
+  it("сайт как у Лиды (Astro, раздел /blog/ найден): адрес, «Мы нашли блог», главное действие «Подключить через GitHub», без технических слов", async () => {
     await show(meWith("unknown", null), "/connect?step=access", { getProbe: vi.fn().mockResolvedValue(astroProbe) });
     await screen.findByRole("heading", { name: "Подключение блога" });
     expect(await screen.findByText("https://ventprom.example/blog/")).toBeTruthy();
     await screen.findByText(/Мы нашли блог на вашем сайте/);
-    for (const name of ["Подключить автоматически", "Передать задачу ИИ-агенту", "Инструкция для разработчика", "Подключить позже", "Проверить подключение"])
+    for (const name of ["Подключить через GitHub", "Передать задачу ИИ-агенту", "Инструкция для разработчика", "Подключить позже"])
       expect(screen.getByRole("button", { name })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Подключить через GitHub" }).className).toContain("primary");
+    // сохраненного доступа нет: проверять нечего, кнопки нет (поручение владельца 18.12, пункт 5)
+    expect(screen.queryByRole("button", { name: "Проверить подключение" })).toBeNull();
     const text = visibleText();
-    for (const word of ["GitHub", "токен", "pull request", "запрос на слияние", "Astro", "движок", "запис"]) expect(text).not.toContain(word);
+    for (const word of ["токен", "pull request", "запрос на слияние", "Astro", "движок", "запис", "Ручная публикация"]) expect(text).not.toContain(word);
     // успеха нет: сохранен только найденный адрес
     expect(text).not.toContain("Подключено");
     expect(screen.getByText("Требуется ваше действие")).toBeTruthy();
   });
 
-  it("«Подключить автоматически» у сайта как у Лиды сам сохраняет движок и раздел, затем открывает установку приложения", async () => {
+  it("«Подключить через GitHub» у сайта как у Лиды сам сохраняет движок и раздел, затем открывает установку приложения", async () => {
     const api = await show(meWith("unknown", null), "/connect?step=access", { getProbe: vi.fn().mockResolvedValue(astroProbe) });
-    await userEvent.click(await screen.findByRole("button", { name: "Подключить автоматически" }));
+    await userEvent.click(await screen.findByRole("button", { name: "Подключить через GitHub" }));
     await waitFor(() => expect(api.saveSite).toHaveBeenCalledWith(expect.objectContaining({ url: "https://ventprom.example", engine: "static" })));
     expect(api.saveBlogPlace).toHaveBeenCalledWith("path", "https://ventprom.example/blog/");
     expect(await screen.findByRole("heading", { name: "Доступ к репозиторию сайта" })).toBeTruthy();
@@ -146,7 +149,8 @@ describe("шаг «Блог»: экран «Подключение блога»"
     expect(copied).toContain("один раз подключить сайт https://ventprom.example");
     expect(copied).toContain("https://ventprom.example/blog/");
     expect(copied).not.toMatch(/каждую утвержденную статью/);
-    expect(await screen.findByText("Ожидается подключение ИИ-агентом")).toBeTruthy();
+    expect(await screen.findByText("Ожидается настройка")).toBeTruthy();
+    expect(screen.getByText("Задание скопировано")).toBeTruthy();
     expect(screen.getByText(/Вы передали задачу ИИ-агенту/)).toBeTruthy();
   });
 
@@ -169,7 +173,8 @@ describe("шаг «Блог»: экран «Подключение блога»"
     await userEvent.click(await screen.findByRole("button", { name: "Инструкция для разработчика" }));
     await waitFor(() => expect(api.setPublishHandoff).toHaveBeenCalledWith("developer"));
     expect(String(write.mock.calls[0][0])).toMatch(/^Техническое задание/);
-    expect(await screen.findByText("Ожидается подключение разработчиком")).toBeTruthy();
+    expect(await screen.findByText("Ожидается настройка")).toBeTruthy();
+    expect(screen.getByText(/Вы передали задачу разработчику/)).toBeTruthy();
     await userEvent.click(screen.getByRole("button", { name: "Скопировать ссылку" }));
     expect(String(write.mock.calls[1][0])).toContain("/handoff#");
   });
@@ -181,27 +186,93 @@ describe("шаг «Блог»: экран «Подключение блога»"
     await waitFor(() => expect(screen.getByTestId("where").textContent).toContain("step=done"));
   });
 
-  it("«Проверить подключение» спрашивает сервер и показывает свежий статус", async () => {
-    const api = await show(meWith("static", "path", "https://ventprom.example/blog/"), "/connect?step=access");
+  it("«Проверить подключение» есть только при сохраненном доступе, спрашивает сервер и показывает свежий статус", async () => {
+    const api = await show(meWith("static", "path", "https://ventprom.example/blog/"), "/connect?step=access", {
+      getPublishConnection: vi.fn().mockResolvedValue(pc({ state: "team_pending", kind: "repo", reason: "format_pending", fix: null, checkable: true })),
+      checkPublishConnection: vi.fn().mockResolvedValue({ ...pc({ state: "connected", kind: "repo", reason: null, fix: null, publisher: "on", merge: "auto", checkable: true }), check: { ran: true, kind: "repo", error: null, problem: null } }),
+    });
     await userEvent.click(await screen.findByRole("button", { name: "Проверить подключение" }));
     await waitFor(() => expect(api.checkPublishConnection).toHaveBeenCalled());
-    expect(await screen.findByText("Подключено, автоматическая публикация доступна")).toBeTruthy();
-    expect(screen.getByText("Проверили только что: все работает.")).toBeTruthy();
-    // подключено: четыре действия больше не нужны
-    expect(screen.queryByRole("button", { name: "Подключить автоматически" })).toBeNull();
+    expect(await screen.findByText("Автопубликация доступна")).toBeTruthy();
+    expect(screen.getByText("Проверили только что: доступ работает.")).toBeTruthy();
+    // подключено: действия подключения больше не нужны, ручная публикация не предлагается
+    expect(screen.queryByRole("button", { name: "Подключить через GitHub" })).toBeNull();
+    expect(document.querySelector("[data-manual-publishing]")).toBeNull();
   });
 
-  it("сохранен только адрес раздела (Тильда без подключения): «Ручная публикация», а не «Подключено»", async () => {
-    await show(meWith("tilda", "path", "https://ventprom.example/blog/"), "/connect?step=access", {
-      getPublishConnection: vi.fn().mockResolvedValue(pc({ state: "manual", reason: "manual_section", fix: null, blog_place: "path", blog_url: "https://ventprom.example/blog/" })),
+  it("PR сливает владелец или публикатор выключен: «Подключение проверено» с причиной, выход статей не обещаем", async () => {
+    await show(meWith("static", "path", "https://ventprom.example/blog/"), "/connect?step=access", {
+      getPublishConnection: vi.fn().mockResolvedValue(pc({ state: "connected", kind: "repo", reason: null, fix: null, publisher: "off", merge: "manual", checkable: true })),
     });
-    expect(await screen.findByText("Ручная публикация")).toBeTruthy();
-    expect(visibleText()).not.toContain("Подключено");
+    expect(await screen.findByText("Подключение проверено")).toBeTruthy();
+    const text = visibleText();
+    expect(text).toMatch(/когда вы его сливаете/);
+    expect(text).toMatch(/на нашей стороне сейчас не запущена/);
+    expect(text).not.toContain("Автопубликация доступна");
+  });
+
+  it("Тильда без нашей учетки: причина и главная кнопка «Подключить блог на поддомене», а не тупик и не молчаливая «Ручная публикация»", async () => {
+    const api = await show(meWith("tilda", "path", "https://ventprom.example/blog/"), "/connect?step=access", {
+      getPublishConnection: vi.fn().mockResolvedValue(pc({ state: "manual", reason: "manual_section", fix: null, blog_place: "path", blog_url: "https://ventprom.example/blog/", tilda_ready: false })),
+    });
+    expect(await screen.findByText("Автопубликация не подключена")).toBeTruthy();
+    expect(visibleText()).toMatch(/учетная запись Echo AI для Тильды еще не включена/);
+    expect(visibleText()).not.toContain("Ручная публикация");
+    expect(screen.queryByRole("button", { name: "Подключить блог Тильды" })).toBeNull();
+    await userEvent.click(await screen.findByRole("button", { name: "Подключить блог на поддомене" }));
+    // нажатие и есть ответ: раздел сменяется на поддомен, иначе карточка блога не открылась бы
+    await waitFor(() => expect(api.saveBlogPlace).toHaveBeenCalledWith("subdomain", null));
+    expect(document.querySelector("[data-tilda-panel]")).toBeNull();
+    // ручная публикация осталась в дополнительных способах
+    expect(document.querySelector("[data-blog-more] [data-manual-publishing]")).toBeTruthy();
+  });
+
+  it("Тильда без нашей учетки, блог найден, ответа нет: главная кнопка сохраняет «на поддомене», а не «блога пока нет»", async () => {
+    const tildaProbe: SiteProbe = { ...astroProbe, engine: "tilda", generator: undefined };
+    const api = await show(meWith("tilda", null), "/connect?step=access", {
+      getProbe: vi.fn().mockResolvedValue(tildaProbe),
+      getPublishConnection: vi.fn().mockResolvedValue(pc({ state: "action_required", tilda_ready: false })),
+    });
+    expect(await screen.findByText(/Мы нашли блог на вашем сайте, но публиковать в Тильду/)).toBeTruthy();
+    await userEvent.click(await screen.findByRole("button", { name: "Подключить блог на поддомене" }));
+    await waitFor(() => expect(api.saveBlogPlace).toHaveBeenCalledWith("subdomain", null));
+    expect(api.saveBlogPlace).not.toHaveBeenCalledWith("none", null);
+  });
+
+  it("как echo-ai.tech 18.12: движок «не знаю», блог найден: причина, выбор движка, после «Сайт из репозитория GitHub» главное действие GitHub", async () => {
+    const unknownProbe: SiteProbe = { ...astroProbe, engine: "unknown", generator: undefined };
+    const me1 = meWith("unknown", null);
+    const me2 = meWith("static", null);
+    const meFn = vi.fn().mockResolvedValueOnce(me1).mockResolvedValue(me2);
+    const write = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", { value: { writeText: write }, configurable: true });
+    const api = await show(me1, "/connect?step=access", {
+      me: meFn,
+      getProbe: vi.fn().mockResolvedValue(unknownProbe),
+      getPublishConnection: vi.fn().mockResolvedValue(pc({ state: "manual", reason: "manual_section", fix: null })),
+      saveSite: vi.fn().mockResolvedValue(me2.site),
+    });
+    expect(await screen.findByText("Автопубликация не подключена")).toBeTruthy();
+    expect(screen.getByText(/не знаем, на чем сделан сайт/)).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Проверить подключение" })).toBeNull();
+    const chooser = document.querySelector("[data-engine-chooser]") as HTMLElement;
+    await userEvent.click(within(chooser).getByRole("button", { name: "Сайт из репозитория GitHub" }));
+    await waitFor(() => expect(api.saveSite).toHaveBeenCalledWith(expect.objectContaining({ engine: "static" })));
+    const main = await screen.findByRole("button", { name: "Подключить через GitHub" });
+    expect(main.className).toContain("primary");
+    // задание агенту теперь знает движок и способ
+    await userEvent.click(screen.getByRole("button", { name: "Передать задачу ИИ-агенту" }));
+    await waitFor(() => expect(write).toHaveBeenCalled());
+    const copied = String(write.mock.calls[0][0]);
+    expect(copied).toContain("- движок: статический сайт, собирается из файлов");
+    expect(copied).toContain("- способ: репозиторий сайта на GitHub через приложение Echo AI");
+    expect(copied).toContain("движок подтвердил владелец сайта");
+    expect(copied).not.toMatch(/не определен|не выбран/);
   });
 
   it.each([
     ["error", { state: "error", kind: "repo", reason: "needs_attention", fix: "app_removed" }, "Ошибка подключения", /установите его заново/i],
-    ["team_pending", { state: "team_pending", kind: "repo", reason: "format_pending", fix: null }, "Доступ есть, остальное настраиваем мы", /От вас ничего не нужно/],
+    ["team_pending", { state: "team_pending", kind: "repo", reason: "format_pending", fix: null }, "Доступ предоставлен", /От вас ничего не нужно/],
     ["dns_pending", { state: "action_required", kind: "blog", reason: "no_access", fix: "dns_pending" }, "Требуется ваше действие", /Добавьте запись домена/],
   ] as const)("статус %s: однозначный заголовок и что сделать", async (_n, over, title, text) => {
     await show(meWith("static", "path", "https://ventprom.example/blog/"), "/connect?step=access", { getPublishConnection: vi.fn().mockResolvedValue(pc(over as Partial<PublishConnection>)) });
@@ -209,15 +280,15 @@ describe("шаг «Блог»: экран «Подключение блога»"
     expect(screen.getByText(text)).toBeTruthy();
   });
 
-  it("WordPress: «Подключить автоматически» открывает разрешение доступа WordPress", async () => {
+  it("WordPress: «Разрешить доступ на сайте» открывает разрешение доступа WordPress", async () => {
     await show(meWith("wordpress", null), "/connect?step=access");
-    await userEvent.click(await screen.findByRole("button", { name: "Подключить автоматически" }));
+    await userEvent.click(await screen.findByRole("button", { name: "Разрешить доступ на сайте" }));
     expect(await screen.findByRole("heading", { name: /Доступ к сайту на WordPress/ })).toBeTruthy();
   });
 
-  it("блог на поддомене: «Подключить автоматически» открывает карточку блога с записью домена", async () => {
+  it("блог на поддомене: «Подключить блог на поддомене» открывает карточку блога с записью домена", async () => {
     await show(meWith("tilda", "subdomain"), "/connect?step=access");
-    await userEvent.click(await screen.findByRole("button", { name: "Подключить автоматически" }));
+    await userEvent.click(await screen.findByRole("button", { name: "Подключить блог на поддомене" }));
     expect(await screen.findByRole("heading", { name: "Блог на вашем поддомене" })).toBeTruthy();
   });
 
@@ -225,8 +296,9 @@ describe("шаг «Блог»: экран «Подключение блога»"
     await show(meWith("bitrix", "path", "https://ventprom.example/blog/"), "/connect?step=access", {
       getPublishConnection: vi.fn().mockResolvedValue(pc({ state: "manual", reason: "manual_section", fix: null })),
     });
-    await screen.findByText("Ручная публикация");
-    expect(screen.queryByRole("button", { name: "Подключить автоматически" })).toBeNull();
+    await screen.findByText("Автопубликация не подключена");
+    expect(screen.getByText(/1С-Битрикс/)).toBeTruthy();
+    expect(document.querySelector("[data-auto]")).toBeNull();
     expect(screen.getByRole("button", { name: "Передать задачу ИИ-агенту" }).className).toContain("primary");
   });
 
@@ -247,7 +319,7 @@ describe("шаг «Блог»: экран «Подключение блога»"
       </ApiProvider>,
     );
     await screen.findByText("Подключает блог владелец кабинета.");
-    expect(await screen.findByText("Ручная публикация")).toBeTruthy();
+    expect(await screen.findByText("Автопубликация не подключена")).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Передать задачу ИИ-агенту" })).toBeNull();
     expect(screen.queryByRole("button", { name: "Проверить подключение" })).toBeNull();
   });

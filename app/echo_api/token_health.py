@@ -616,7 +616,10 @@ def _collect_numbers(session_factory, started: float, counts: Counter) -> bool:
     # недочитанные дни задание возьмет в следующий запуск (они не теряются, пока сервис их хранит)
     days_bad = _collect_days(session_factory, started, counts)
     # вклад статей (Issue #604) после чисел дня: снимки периодов читают те же сервисы, важнее числа сайта
-    return _collect_contribution(session_factory, started, counts) or days_bad or bad
+    contribution_bad = _collect_contribution(session_factory, started, counts)
+    # чтение статей читателями (Issue #858) последним: недельные отчеты контентной аналитики Метрики, новые недели
+    # по квоте на клиента, остальное в следующий запуск
+    return _collect_reading(session_factory, started, counts) or contribution_bad or days_bad or bad
 
 
 def _collect_days(session_factory, started: float, counts: Counter) -> bool:
@@ -672,6 +675,30 @@ def _collect_contribution(session_factory, started: float, counts: Counter) -> b
     print("итог вклада статей: " + (", ".join("%s=%d" % kv for kv in sorted(acounts.items())) or "клиентов нет"))
     if article_contribution.failed(acounts):
         alerts.send("Echo AI, вклад статей: %s, смотрите журнал echo-token-health." % _numbers_problem(acounts))
+        return True
+    return False
+
+
+def _collect_reading(session_factory, started: float, counts: Counter) -> bool:
+    """Задание article_reading (Issue #858). True = сбой (ключ шифрования, наша ошибка). Отказы сервиса и лимит не сбой:
+    недели перечитаются завтра, прежние остаются со своими датами."""
+    from echo_api import article_reading
+    from echo_api.gateway import YandexGateway
+    from echo_api.yandex_api import YandexApi
+
+    if counts["key_unavailable"]:
+        return False
+    try:
+        rcounts = article_reading.run(session_factory(), (YandexGateway(), YandexApi()),
+                                      deadline=started + METRICS_DEADLINE, hard_stop=started + HARD_STOP)
+    except Exception as e:  # noqa: BLE001 - задание не должно ронять проверку и сборщики
+        log.error("Чтение статей упало: %s", type(e).__name__)
+        alerts.send("Echo AI, чтение статей упало (%s): смотрите журнал echo-token-health. Числа «Здоровья сайта» не "
+                    "затронуты." % type(e).__name__)
+        return True
+    print("итог чтения статей: " + (", ".join("%s=%d" % kv for kv in sorted(rcounts.items())) or "клиентов нет"))
+    if article_reading.failed(rcounts):
+        alerts.send("Echo AI, чтение статей: %s, смотрите журнал echo-token-health." % _numbers_problem(rcounts))
         return True
     return False
 

@@ -4,12 +4,12 @@
 стоит (service_hold.SITE_OFF, полная ступень), данные и доступы к сервисам сохраняются. Пишет и снимает только
 кабинет владельца (POST /api/site/off и /api/site/on), отметки в журнале клиента site.off и site.on.
 
-Номер 0085, родитель 0083 (голова main на 18.12.2026 12:52 UTC, PR #894; номера 0082 и 0084 заняты PR 886 и 900). Перед
+Номер 0086, родитель 0085 (PR #900, голова main на 18.12.2026 13:42 UTC; порядок координатора: 886, 900, 917). Перед
 слиянием родитель = голова main на момент слияния, голова одна (docs/COORDINATION.md, раздел 6).
 Откат: столбцы удаляются; отключенный сайт после отката считается включенным (работа по клиенту возобновится).
 
-Revision ID: 0085
-Revises: 0083
+Revision ID: 0086
+Revises: 0085
 Create Date: 2026-12-18
 """
 from typing import Sequence, Union
@@ -17,8 +17,8 @@ from typing import Sequence, Union
 import sqlalchemy as sa
 from alembic import op
 
-revision: str = '0085'
-down_revision: Union[str, Sequence[str], None] = '0083'
+revision: str = '0086'
+down_revision: Union[str, Sequence[str], None] = '0085'
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
 

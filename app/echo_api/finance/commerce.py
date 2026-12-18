@@ -7,12 +7,13 @@
 - no_tariff: открытого пакета нет;
 - ended: обслуживание завершено (статус closed или deleted) или срок пакета прошел, а долга нет (платный оплачен до
   последнего дня; у пробного, бесплатного и внутреннего долга не бывает); следующего платежа нет;
-- paid, expiring (оплачено до даты, 14 дней и меньше до конца): оплачено на сегодня, а для пакета, который еще не
-  начался, оплачен его первый день (предоплата);
-- overdue: срок оплаты прошел, а пакет продолжается (или кончился, но оплачен не до последнего дня);
-- awaiting_payment: тариф назначен, оплаты на сегодня (на начало пакета) нет и прошлых оплат нет. Назначение тарифа
-  оплату не подтверждает.
-Следующий платеж: день после оплаченного периода, если пакет после него продолжается; без оплат день начала пакета.
+- «оплачено до» считается только по оплатам внутри дат пакета: непрерывно с его первого дня (оплаты прошлого
+  договора не считаются, предоплата будущего пакета считается);
+- paid, expiring (14 дней и меньше до конца): оплачено до сегодня или позже;
+- overdue: оплаченный с начала пакета отрезок кончился раньше сегодняшнего дня, а пакет продолжается (или кончился,
+  но оплачен не до последнего дня);
+- awaiting_payment: тариф назначен, первый день пакета не оплачен. Назначение тарифа оплату не подтверждает.
+Следующий платеж: день после оплаченного отрезка, а без оплат день начала пакета, если он не позже последнего дня.
 Показатели: ежемесячная выручка по договорам (сумма цены действующих сегодня платных пакетов внешних клиентов, не
 приостановленных и не завершенных), средний платеж (она же на число таких клиентов с заданной ценой), ожидаемые
 поступления за 30 дней (цена месяца один раз на клиента, у которого следующий платеж не позже чем через 30 дней или
@@ -33,29 +34,32 @@ STOPPED = ("suspended", "closed", "deleted")
 CLOSED = ("closed", "deleted")
 
 
-def _paid_until(pkg: ServicePackage | None, state: dict, on: date) -> date | None:
-    """Последний оплаченный день, который считается для пакета: текущий или прошлый отрезок; будущий отрезок только
-    у пакета, который еще не начался, и только если он покрывает день начала (предоплата)."""
-    if state["state"] in ("paid", "expiring", "expired"):
-        return date.fromisoformat(state["period_to"])
-    if state["state"] == "upcoming" and pkg is not None and pkg.started_on > on:
-        start, end = date.fromisoformat(state["period_from"]), date.fromisoformat(state["period_to"])
-        if start <= pkg.started_on <= end:
-            return end
-    return None
+def paid_until(pkg: ServicePackage, periods) -> date | None:
+    """Последний день, до которого договор оплачен без разрывов с даты начала пакета. Считаются только оплаты внутри
+    дат пакета: оплаты прошлого договора (до started_on) статус нового не меняют (приемка PR 955, С7); предоплата
+    первого дня будущего пакета засчитывается. Нет оплаты первого дня: None."""
+    cur = pkg.started_on
+    for start, end in pay.merged(periods):
+        if end < cur:
+            continue
+        if start > cur:
+            break
+        cur = end + timedelta(days=1)
+    if cur == pkg.started_on:
+        return None
+    return min(cur - timedelta(days=1), sp.last_day(pkg))
 
 
-def row(pkg: ServicePackage | None, internal: bool, status: str | None, state: dict, on: date) -> dict:
+def row(pkg: ServicePackage | None, internal: bool, status: str | None, periods, on: date) -> dict:
     """Финансовые поля одной строки: статус, оплачено до, дней осталось, следующий платеж."""
-    paid_until = _paid_until(pkg, state, on)
-    out = {"finance_status": None, "paid_until": paid_until.isoformat() if paid_until else None,
-           "days_paid_left": (paid_until - on).days if paid_until and paid_until >= on else None,
-           "next_payment_on": None}
+    until = paid_until(pkg, periods) if pkg is not None else None
+    out = {"finance_status": None, "paid_until": until.isoformat() if until else None,
+           "days_paid_left": (until - on).days if until and until >= on else None, "next_payment_on": None}
     last = sp.last_day(pkg) if pkg is not None else None
     gift = internal or (pkg is not None and pkg.kind in ("trial", "free"))
     # одно правило завершения для всех видов пакета: обслуживание закрыто, или срок прошел и долга нет (у пробного,
     # бесплатного и внутреннего долга не бывает); ни просрочки, ни следующего платежа
-    settled = gift or (paid_until is not None and last is not None and paid_until >= last)
+    settled = gift or (until is not None and last is not None and until >= last)
     if status in CLOSED or (last is not None and on > last and settled):
         out["finance_status"] = "ended"
         return out
@@ -65,14 +69,14 @@ def row(pkg: ServicePackage | None, internal: bool, status: str | None, state: d
     if pkg is None:
         out["finance_status"] = "no_tariff"
         return out
-    nxt = (paid_until + timedelta(days=1)) if paid_until else pkg.started_on
+    nxt = (until + timedelta(days=1)) if until else pkg.started_on  # не раньше начала пакета
     out["next_payment_on"] = nxt.isoformat() if nxt <= last else None
-    if paid_until is not None and paid_until >= on:
-        out["finance_status"] = "expiring" if (paid_until - on).days <= pay.EXPIRING_DAYS else "paid"
-    elif paid_until is not None:
+    if until is not None and until >= on:
+        out["finance_status"] = "expiring" if (until - on).days <= pay.EXPIRING_DAYS else "paid"
+    elif until is not None:
         out["finance_status"] = "overdue"
     else:
-        out["finance_status"] = "awaiting_payment"
+        out["finance_status"] = "awaiting_payment"  # оплат этого договора нет: назначение тарифа не оплата
     return out
 
 
@@ -94,8 +98,7 @@ def build(db: Session, on: date | None = None, client_ids=None) -> tuple[dict, d
     horizon = on + timedelta(days=EXPECT_DAYS)
     for cid, status, internal in clients:
         pkg = packages.get(cid)
-        state = pay.state_of(periods.get(cid, []), on)
-        fields = row(pkg, internal, status, state, on)
+        fields = row(pkg, internal, status, periods.get(cid, []), on)
         lp = last.get(cid)
         per[cid] = {**fields, "price_minor": pkg.price_minor if pkg is not None else None,
                     "last_paid_on": lp.paid_on.isoformat() if lp is not None else None}

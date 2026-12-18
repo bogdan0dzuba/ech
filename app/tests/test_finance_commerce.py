@@ -216,3 +216,69 @@ def test_admin_without_finance_gets_no_commerce(boss, petr, db, gw):  # noqa: F8
     olga = staff_user(gw, db, sections=("clients",))
     r = olga.get("/api/admin/finance/clients")
     assert r.status_code == 403 and r.json() == {"error": "section_closed"}
+
+
+def _renewed(db, started):
+    """Клиент с прошлым договором 01.10-31.10, оплаченным полностью и снятым, и новым пакетом с даты started."""
+    client, _ = setup(db, months=1, started=date(2026, 10, 1))
+    paid(db, client, date(2026, 10, 1), date(2026, 10, 31))
+    sp.end(db, client.id)
+    plan = plan_of(db, apm=30, term=1, title="Т-" + uuid.uuid4().hex[:6])
+    plan.price_minor = PRICE
+    db.commit()
+    sp.assign(db, client.id, None, plan.id, started, months=3, at=started if started > ON else ON)
+    db.commit()
+    return client
+
+
+@pytest.mark.parametrize("started,pay_jan,status,nxt", [
+    (date(2027, 1, 1), False, "awaiting_payment", "2027-01-01"),
+    (date(2027, 1, 1), True, "paid", "2027-02-01"),
+    (date(2026, 12, 1), False, "awaiting_payment", "2026-12-01"),
+])
+def test_previous_contract_payments_do_not_drive_new_package(db, started, pay_jan, status, nxt):
+    """С7 приемки: оплаты прошлого договора статус нового пакета не меняют, следующий платеж не раньше его начала."""
+    client = _renewed(db, started)
+    if pay_jan:
+        paid(db, client, date(2027, 1, 1), date(2027, 1, 31))
+    row = one(db, client)
+    assert (row["finance_status"], row["next_payment_on"]) == (status, nxt)
+
+
+def test_payment_starting_after_package_start_is_not_prepayment(db):
+    client, _ = setup(db, months=3, started=date(2027, 1, 1))
+    paid(db, client, date(2027, 1, 5), date(2027, 2, 4))  # первые 4 дня не оплачены
+    row = one(db, client)
+    assert (row["finance_status"], row["paid_until"], row["next_payment_on"]) == ("awaiting_payment", None,
+                                                                                  "2027-01-01")
+
+
+def test_last_day_of_term_is_not_ended_yet(db):
+    client, _ = setup(db, months=1, started=date(2026, 11, 12))  # последний день 11.12 = ON
+    paid(db, client, date(2026, 11, 12), date(2026, 12, 11))
+    row = one(db, client)
+    assert (row["finance_status"], row["days_paid_left"], row["next_payment_on"]) == ("expiring", 0, None)
+    assert commerce.build(db, ON, [client.id])[0]["paying"] == 1
+
+
+@pytest.mark.parametrize("days,status", [(14, "expiring"), (15, "paid")])
+def test_expiring_threshold_14_days(db, days, status):
+    client, _ = setup(db, months=6)
+    paid(db, client, date(2026, 12, 1), ON + timedelta(days=days))
+    assert one(db, client)["finance_status"] == status
+
+
+def test_overdue_has_no_days_left_and_deleted_alone_is_ended(db):
+    late, _ = setup(db, months=6, started=date(2026, 10, 1))
+    paid(db, late, date(2026, 10, 1), date(2026, 11, 30))
+    assert one(db, late)["days_paid_left"] is None
+    gone, _ = setup(db)
+    gone.status = "deleted"
+    db.commit()
+    assert one(db, gone)["finance_status"] == "ended"
+    paused, _ = setup(db)
+    paused.status = "suspended"
+    db.commit()
+    assert one(db, paused)["finance_status"] == "awaiting_payment"  # пауза не завершает договор
+    summary, _ = commerce.build(db, ON, [gone.id, paused.id])
+    assert (summary["paying"], summary["mrr_minor"], summary["expected_30d_minor"]) == (0, 0, 0)

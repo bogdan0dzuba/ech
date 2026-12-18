@@ -133,6 +133,27 @@ describe("План месяца клиента", () => {
     expect(row("b").textContent).toContain("11.01.2027");
   });
 
+  it("на телефоне таблица становится карточками: у каждой ячейки подпись, панель на всю ширину", async () => {
+    const user = userEvent.setup();
+    show();
+    const table = await screen.findByRole("table", { name: "План месяца" });
+    expect(table.className).toContain("t-cards");
+    expect(table.parentElement?.className).toContain("cards-sm");
+    const labels = Array.from(row("a").querySelectorAll("td")).map((td) => td.getAttribute("data-label"));
+    expect(labels).toEqual(["Когда", "Тема и запрос", "Зачем эта тема", "Что с ней сейчас", "Действия"]);
+    await user.click(within(row("a")).getByRole("button", { name: "Комментарий" }));
+    const cell = (await screen.findByTestId("note-panel")).closest("td") as HTMLElement;
+    expect(cell.className).toContain("wide");
+  });
+
+  it("замена называет последствие: выбранная тема войдет в план после согласования нового плана", async () => {
+    const user = userEvent.setup();
+    show();
+    await screen.findByRole("table", { name: "План месяца" });
+    await user.click(within(row("b")).getByRole("button", { name: "Заменить" }));
+    expect((await screen.findByTestId("swap-panel")).textContent).toContain("войдет в него только после того, как вы согласуете новый план");
+  });
+
   it("несогласованный план: даты названы ориентиром, а не обещанием", async () => {
     show();
     const text = (await screen.findByTestId("plan-schedule")).textContent ?? "";

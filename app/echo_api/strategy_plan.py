@@ -1,5 +1,5 @@
 """План месяца в кабинете клиента: плановые даты, резерв тем, статус подготовки по каждой теме (приоритет 3 владельца
-18.12.2026, docs/STRATEGY.md, раздел 6г).
+18.12.2026, docs/STRATEGY.md, раздел 6е).
 
 Читает только факты базы и ничего не пишет. Версия стратегии неизменна: все, что зависит от сегодняшнего дня или от
 состояния статей, считается здесь при каждом запросе и отдается рядом с версией (`strategy.plan`).
@@ -67,11 +67,23 @@ def schedule(db: Session, client_id, month_plan: dict, approved_at, count: int, 
             "per_month": cap, "window_days": days, "lead_days": LEAD_DAYS}, dates
 
 
-def _match(base: str, articles: list):
-    """Статья темы: slug равен основе или основа с суффиксом -N; не отклоненная лучше отклоненной."""
+MAX_SUFFIX = 20  # суффикс `-N` ставит генерация при совпадении slug в одной выгрузке: он мал; год или модель в запросе нет
+
+
+def _match(base: str, articles: list, others: frozenset = frozenset()):
+    """Статья темы: slug равен основе или основа с суффиксом -N (2..MAX_SUFFIX); не отклоненная лучше отклоненной.
+    `others`: slug других тем версии: статья с таким slug принадлежит той теме, а не этой («кухонный уголок 2026» это не
+    вторая статья про «кухонный уголок»). Лучше «нет статьи», чем чужая статья и ссылка на чужую страницу."""
     if not base:
         return None
-    found = [a for a in articles if a.slug == base or re.fullmatch(re.escape(base) + r"-\d+", a.slug)]
+
+    def ours(slug: str) -> bool:
+        if slug == base:
+            return True
+        m = re.fullmatch(re.escape(base) + r"-(\d+)", slug)
+        return bool(m) and 2 <= int(m.group(1)) <= MAX_SUFFIX and slug not in others
+
+    found = [a for a in articles if ours(a.slug)]
     found.sort(key=lambda a: (a.status == "rejected", a.slug != base, len(a.slug), a.slug))
     return found[0] if found else None
 
@@ -98,7 +110,8 @@ def _stage(card: dict, approved: bool, generation: dict | None, art, pub) -> str
     return "awaiting" if pub.status == "awaiting" else "problem"
 
 
-def progress(db: Session, client_id, cards: list, approved: bool, generation: dict | None, dates: list) -> list:
+def progress(db: Session, client_id, cards: list, approved: bool, generation: dict | None, dates: list,
+             all_cards: list | None = None) -> list:
     """По теме плана: этап, дата, статья. cards: карточки тем плана по порядку, dates: плановые даты по порядку."""
     from echo_api import generation_input as gen  # тот же slug, что у выгрузки (модули ссылаются друг на друга)
     articles = db.execute(select(Article.id, Article.slug, Article.status, Article.withdrawn_at, Article.publish_after)
@@ -109,9 +122,11 @@ def progress(db: Session, client_id, cards: list, approved: bool, generation: di
         # у статьи одна строка канала site (uq_publication_article_channel)
         pubs[p.article_id] = p
     today = sp.today()
+    bases = {gen.translit(c.get("query") or "") for c in (all_cards if all_cards is not None else cards)}
     out = []
     for i, card in enumerate(cards):
-        art = _match(gen.translit(card.get("query") or ""), articles) if card.get("decision") == "new" else None
+        base = gen.translit(card.get("query") or "")
+        art = _match(base, articles, frozenset(bases - {base})) if card.get("decision") == "new" else None
         pub = pubs.get(art.id) if art is not None else None
         stage = _stage(card, approved, generation, art, pub)
         planned = dates[i] if i < len(dates) else None
@@ -143,7 +158,7 @@ def view(db: Session, client_id, result: dict, vetoes: dict, approved: bool, app
     month_plan = result.get("month_plan") or {}
     cards = [by_key[k] for k in month_plan.get("topics") or [] if k in by_key]
     sched, dates = schedule(db, client_id, month_plan, approved_at if approved else None, len(cards))
-    items = progress(db, client_id, cards, approved, generation, dates)
+    items = progress(db, client_id, cards, approved, generation, dates, list(by_key.values()))
     spare = reserve(result, vetoes) if month_plan.get("status") == "ok" else []
     # замена возможна, пока план не согласован и версия актуальна: после согласования план неизменен (хеш согласован)
     return {"schedule": sched, "items": items, "reserve": spare,

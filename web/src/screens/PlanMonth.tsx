@@ -90,7 +90,7 @@ function SwapPanel({ topic, reserve, busy, onSwap, onClose }: { topic: StrategyT
   return (
     <div className="stack" data-testid="swap-panel">
       <p className="small">
-        Заменить «{topic.query}» темой из резерва. Выбранная тема встанет на то же место, а замененная будет отклонена. План после этого соберется заново, согласовать его можно будет следом.
+        Заменить «{topic.query}» темой из резерва. Выбранная тема встанет на то же место, а замененная будет отклонена. План после этого соберется заново, и выбранная тема войдет в него только после того, как вы согласуете новый план.
       </p>
       {reserve.length === 0 ? (
         <p className="small muted">В резерве нет тем: допущенных тем не больше, чем влезает в план.</p>
@@ -181,8 +181,8 @@ export default function PlanMonth({ data, owner, act, busy }: { data: StrategySt
           {scheduleText(plan.schedule, fmtDate)}
         </p>
       )}
-      <div className="table-wrap">
-        <table className="t" aria-label="План месяца">
+      <div className="table-wrap cards-sm">
+        <table className="t t-cards" aria-label="План месяца">
           <thead>
             <tr>
               <th>Когда</th>
@@ -200,7 +200,7 @@ export default function PlanMonth({ data, owner, act, busy }: { data: StrategySt
               return (
                 <Fragment key={t.key || t.query}>
                   <tr data-topic={t.key} data-decision={t.decision} data-vetoed={t.vetoed_now ? "1" : "0"} data-stage={item?.stage ?? "none"}>
-                    <td className="small">
+                    <td className="small" data-label="Когда">
                       {item?.date ? (
                         <>
                           <strong>{fmtDate(item.date)}</strong>
@@ -210,7 +210,7 @@ export default function PlanMonth({ data, owner, act, busy }: { data: StrategySt
                         <span className="muted">нет данных</span>
                       )}
                     </td>
-                    <td>
+                    <td className="wide" data-label="Тема и запрос">
                       <strong>{t.query}</strong>
                       <div className="small muted">{t.intent_text}</div>
                       <Badge tone={d.tone}>{d.label}</Badge>
@@ -225,13 +225,13 @@ export default function PlanMonth({ data, owner, act, busy }: { data: StrategySt
                         </div>
                       )}
                     </td>
-                    <td>
+                    <td className="wide" data-label="Зачем эта тема">
                       <Why t={t} services={services} />
                     </td>
-                    <td>
+                    <td className="wide" data-label="Что с ней сейчас">
                       <StagePath item={item} />
                     </td>
-                    <td>
+                    <td className="wide" data-label="Действия">
                       {t.vetoed_now ? (
                         <>
                           <Badge tone="crit">Отклонена</Badge>
@@ -263,7 +263,7 @@ export default function PlanMonth({ data, owner, act, busy }: { data: StrategySt
                   </tr>
                   {open && (
                     <tr data-panel={open}>
-                      <td colSpan={5}>
+                      <td colSpan={5} className="wide">
                         {open === "swap" ? (
                           <SwapPanel topic={t} reserve={reserve} busy={busy} onSwap={(w) => swap(t.key, w)} onClose={close} />
                         ) : (

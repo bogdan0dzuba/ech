@@ -116,7 +116,7 @@ def test_note_without_rejecting_keeps_plan_and_hash(web, db, gw, monkeypatch):
     r = web.post("/api/strategy/topics/note", json={"key": key, "text": "После согласования"}, headers=H)  # комментарий разрешен
     assert r.status_code == 200
     r = web.post("/api/strategy/topics/note", json={"key": key, "text": " "}, headers=H)
-    next(c for c in r.json()["strategy"]["result"]["topics"] if c["key"] == key)["note"] is None
+    assert next(c for c in r.json()["strategy"]["result"]["topics"] if c["key"] == key)["note"] is None
     assert db.scalars(select(StrategyTopicNote)).all() == []
 
 
@@ -298,3 +298,30 @@ def test_team_sees_client_note_next_to_plan_topic_and_generation_does_not(web, d
         assert boss.put("/api/admin/clients/%s/strategy-ymyl" % cid, json={"key": x["key"], "ymyl": "нет"}, headers=H).status_code == 200
     files = files_of(export(boss, cid))
     assert files and all("рассрочк".encode() not in data for data in files.values())
+
+
+def test_number_in_query_does_not_borrow_another_topics_article(web, db, gw, monkeypatch):
+    """«кухонный уголок 2026» (slug kuhonnyj-ugolok-2026) не вторая статья темы «кухонный уголок» (приемка PR 956, С1):
+    у темы без статьи нет ни этапа «опубликована», ни чужой ссылки."""
+    queries = ["кухонный уголок", "кухонный уголок 2026", "шкаф купе на заказ"]
+    cid, _boss, v = make_plan(web, db, gw, monkeypatch, cap=3, queries=queries)
+    cards = {c["query"]: c for c in v["strategy"]["result"]["topics"]}
+    plan = v["strategy"]["result"]["month_plan"]["topics"]
+    web.post("/api/strategy/approve", json={"version": 1, "plan_sha": v["strategy"]["plan_sha"]}, headers=H)
+    client = db.get(Client, cid)
+    base, year = gen.translit("кухонный уголок"), gen.translit("кухонный уголок 2026")
+    assert year == base + "-2026"
+    art = make_article(db, client, title="Кухонный уголок 2026", status="approved", slug=year)
+    db.add(Publication(client_id=cid, article_id=art.id, channel="site", status="published", idempotency_key="k9",
+                       url="https://shop.ru/2026", published_at=datetime(2027, 1, 21, 9, tzinfo=UTC)))
+    db.commit()
+    items = {i["key"]: i for i in web.get("/api/strategy").json()["strategy"]["plan"]["items"]}
+    mine = items[cards["кухонный уголок"]["key"]]
+    assert (mine["stage"], mine["article_id"], mine["url"]) == ("queued", None, None)
+    assert mine["date_kind"] == "plan" and plan[0] == cards["кухонный уголок"]["key"]
+    # темы «кухонный уголок 2026» в плане нет (близкий запрос, решает человек), но ее статья чужая и в первую не попадает;
+    # год больше суффикса генерации, поэтому чужой и тогда, когда темы с таким slug в версии вообще нет
+    assert plan_mod._match(base, [art]) is None
+    # суффикс генерации при совпадении slug в одной выгрузке остается своим
+    two = make_article(db, client, title="Кухонный уголок 2", status="in_review", slug=base + "-2")
+    assert plan_mod._match(base, [art, two]).slug == base + "-2"

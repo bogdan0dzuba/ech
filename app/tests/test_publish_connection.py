@@ -156,7 +156,8 @@ def test_handoff_moves_waiting_state_to_developer_pending(web, db):
 
 
 def test_handoff_on_manual_section_waits_for_helper_never_connected(web, db, remote):
-    """Раздел сайта, куда сами не ставим: передача помощнику = «ждем подключения», «позже» и сброс = ручная публикация."""
+    """Раздел сайта, куда сами не ставим: передача помощнику = «ждем подключения»,
+    «позже» и сброс = ручная публикация."""
     site(web)
     place(db, "path", "https://%s/blog/" % SITE_HOST)
     assert state(web)["state"] == "manual"

@@ -1,0 +1,59 @@
+{
+  "schema": 1,
+  "url": "https://echo-ai.tech/",
+  "build": {
+    "source": "site/ (node build.mjs)",
+    "commit": "a0b0532",
+    "env": {
+      "BUILD_DATE": "2026-12-18"
+    },
+    "omitted": {
+      "/demo/": "демо кабинета (750 КБ, условные данные, noindex): в фикстуре ответ 404"
+    },
+    "note": "индексация закрыта (без SITE_INDEX), контактов и реквизитов на страницах нет: сборка без CONTACT_* и OPERATOR_*"
+  },
+  "pages": {
+    "/": {
+      "file": "pages/index.html"
+    },
+    "/404.html": {
+      "file": "pages/404.html",
+      "status": 404
+    },
+    "/blog/": {
+      "file": "pages/blog.html"
+    },
+    "/kabinet/": {
+      "file": "pages/kabinet.html"
+    },
+    "/kejs/lida/": {
+      "file": "pages/kejs__lida.html"
+    },
+    "/kontakty/": {
+      "file": "pages/kontakty.html"
+    },
+    "/obnovleniya/": {
+      "file": "pages/obnovleniya.html"
+    },
+    "/obnovleniya/google/": {
+      "file": "pages/obnovleniya__google.html"
+    },
+    "/obnovleniya/metodika/": {
+      "file": "pages/obnovleniya__metodika.html"
+    },
+    "/obnovleniya/yandex/": {
+      "file": "pages/obnovleniya__yandex.html"
+    },
+    "/politika-konfidencialnosti/": {
+      "file": "pages/politika-konfidencialnosti.html"
+    },
+    "/robots.txt": {
+      "file": "pages/robots.txt",
+      "content_type": "text/plain; charset=utf-8"
+    },
+    "/sitemap.xml": {
+      "file": "pages/sitemap.xml",
+      "content_type": "application/xml"
+    }
+  }
+}

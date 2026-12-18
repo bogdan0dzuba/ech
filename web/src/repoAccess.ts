@@ -129,6 +129,8 @@ const APP_ACTION_NOTE: Record<string, string> = {
   app_removed: "Приложение Echo AI удалено из GitHub: установите его заново",
   app_repo_removed: "Репозиторий убран из приложения или не приняты новые права: откройте настройки приложения на GitHub",
   app_suspended: "Установка приложения приостановлена на GitHub: снимите приостановку в его настройках",
+  repo_protected: "Это репозиторий программного продукта Echo AI, статьи в него не пишутся: подключите репозиторий статей",
+  repo_not_allowed: "Репозиторий в аккаунте программного продукта и не отмечен как репозиторий статей: подключите репозиторий статей",
 };
 
 /** Короткая строка состояния для списков («Подключения», «Обзор»). null-значения чужих полей не подставляются. */
@@ -139,6 +141,7 @@ export function repoStateNote(a: RepoAccess): { state: "not_connected" | "in_pro
     case "no_format":
       return { state: "in_progress", note: isApp(a) ? "Репозиторий подключен через приложение GitHub, ждем настройки формата статьи командой Echo AI: пока статьи не выходят" : "Доступ сохранен, ждем настройки формата статьи командой Echo AI: пока статьи не выходят" };
     case "needs_action":
+      if (a.reason === "repo_protected" || a.reason === "repo_not_allowed") return { state: "action_required", note: APP_ACTION_NOTE[a.reason] };
       return { state: "action_required", note: isApp(a) ? APP_ACTION_NOTE[a.reason ?? ""] ?? "Доступ через приложение GitHub перестал работать: проверьте его или подключите заново" : "Доступ к репозиторию перестал работать: проверьте его или сохраните токен заново" };
     default:
       return a.reason === "site_changed"

@@ -5,12 +5,12 @@
 одним числом). Адрес страницы без параметров запроса (кроме номера записи WordPress) и без схемы: ни меток, ни данных
 посетителей. Пишет сборщик Метрики (echo_api.site_pages.refresh).
 
-Номер 0080 предварительный (0079 у PR #849), родитель 0078 (голова main на 18.12.2026 09:30 UTC). Перед слиянием
+Номер 0080, родитель 0079 (голова main на 18.12.2026 09:05 UTC, PR #849). Перед слиянием
 родитель = голова main на момент слияния, голова одна (docs/COORDINATION.md, раздел 6).
 Откат: таблица удаляется; снимки соберутся заново ближайшим сбором Метрики после повторного выката.
 
 Revision ID: 0080
-Revises: 0078
+Revises: 0079
 Create Date: 2026-12-18
 """
 from typing import Sequence, Union
@@ -20,7 +20,7 @@ from alembic import op
 from sqlalchemy.dialects import postgresql
 
 revision: str = '0080'
-down_revision: Union[str, Sequence[str], None] = '0078'
+down_revision: Union[str, Sequence[str], None] = '0079'
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
 

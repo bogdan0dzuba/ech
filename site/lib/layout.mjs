@@ -29,12 +29,25 @@ export function abs(path) {
   return SITE.url + path;
 }
 
-function metrika() {
+function metrikaId() {
   const id = SITE.metrikaId;
   if (!id) return '';
   if (!/^\d{4,12}$/.test(id)) throw new Error('METRIKA_ID должен быть числом');
-  // Единственное место подключения счетчика Яндекс.Метрики.
-  return `<script>(function(m,e,t,r,i,k,a){m[i]=m[i]||function(){(m[i].a=m[i].a||[]).push(arguments)};m[i].l=1*new Date();k=e.createElement(t),a=e.getElementsByTagName(t)[0],k.async=1,k.src=r,a.parentNode.insertBefore(k,a)})(window,document,"script","https://mc.yandex.ru/metrika/tag.js","ym");ym(${id},"init",{clickmap:true,trackLinks:true,accurateTrackBounce:true});</script>`;
+  return id;
+}
+
+// Единственное место подключения счетчика Яндекс.Метрики: скрипт в head, картинка для браузеров без скриптов в начале body.
+// Вебвизор включен по решению владельца для основного сайта (docs/SEO-INTEGRATIONS.md, раздел 5); поля с контактами
+// скрыты классом ym-hide-content, запись нажатий клавиш отключена в настройках самого счетчика.
+function metrika() {
+  const id = metrikaId();
+  if (!id) return '';
+  return `<script>(function(m,e,t,r,i,k,a){m[i]=m[i]||function(){(m[i].a=m[i].a||[]).push(arguments)};m[i].l=1*new Date();k=e.createElement(t),a=e.getElementsByTagName(t)[0],k.async=1,k.src=r,a.parentNode.insertBefore(k,a)})(window,document,"script","https://mc.yandex.ru/metrika/tag.js","ym");ym(${id},"init",{clickmap:true,trackLinks:true,accurateTrackBounce:true,webvisor:true});</script>`;
+}
+function metrikaNoscript() {
+  const id = metrikaId();
+  if (!id) return '';
+  return `<noscript><div><img src="https://mc.yandex.ru/watch/${id}" style="position:absolute;left:-9999px" alt=""></div></noscript>`;
 }
 
 export function organizationLd() {
@@ -100,6 +113,7 @@ ${(page.scripts || []).map((src) => `<script src="${esc(src)}" defer></script>`)
 ${metrika()}
 </head>
 <body>
+${metrikaNoscript()}
 <a class="skip" href="#main">К содержанию</a>
 <header class="top"><div class="wrap"><div class="bar">
 <a class="logo" href="/" aria-label="Echo AI, на главную"><svg width="26" height="26" viewBox="0 0 32 32" aria-hidden="true"><rect width="32" height="32" rx="8" fill="#2146e0"/><g transform="translate(4.6 3.4) scale(1.05)" fill="none" stroke="#fff" stroke-width="2.4" stroke-linecap="round"><circle cx="5" cy="12" r="2.6" fill="#fff" stroke="none"/><path d="M10 6.5a8 8 0 0 1 0 11"/><path d="M15 3.5a12.5 12.5 0 0 1 0 17" opacity=".6"/></g></svg><span>Echo AI</span></a>

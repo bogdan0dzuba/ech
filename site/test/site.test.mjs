@@ -99,10 +99,23 @@ test('внутренние ссылки ведут на существующие
   }
 });
 
-test('Метрика: нет счетчика по умолчанию, один скрипт при METRIKA_ID, мусор отвергается', () => {
-  assert.ok(!read(out, 'index.html').includes('mc.yandex.ru'));
+test('Метрика: по умолчанию счетчик Echo AI 114964106 на каждой странице, один скрипт и один noscript, мусор отвергается, off отключает', () => {
+  const idx = read(out, 'index.html');
+  assert.equal((idx.match(/mc\.yandex\.ru\/metrika\/tag\.js/g) || []).length, 1);
+  assert.ok(idx.includes('ym(114964106,"init"'));
+  assert.ok(idx.includes('webvisor:true'));
+  assert.equal((idx.match(/<noscript><div><img src="https:\/\/mc\.yandex\.ru\/watch\/114964106"/g) || []).length, 1);
+  // noscript стоит в начале body, скрипт в head
+  assert.ok(idx.indexOf('tag.js') < idx.indexOf('<body>') && idx.indexOf('<body>') < idx.indexOf('/watch/114964106'));
+  // счетчик на всех страницах сайта, кроме файла подтверждения Вебмастера и демо-кабинета (publicHtml их уже исключает)
+  for (const f of publicHtml) assert.ok(readFileSync(f, 'utf8').includes('ym(114964106,"init"'), `${f}: нет счетчика`);
+  // пустая переменная репозитория (так GitHub отдает незаданную vars.*) не отключает счетчик
+  assert.ok(read(build({ METRIKA_ID: '' }).out, 'index.html').includes('ym(114964106,"init"'));
   const m = build({ METRIKA_ID: '12345678' });
-  assert.equal((read(m.out, 'index.html').match(/mc\.yandex\.ru/g) || []).length, 1);
+  assert.equal((read(m.out, 'index.html').match(/mc\.yandex\.ru\/metrika/g) || []).length, 1);
+  assert.ok(read(m.out, 'index.html').includes('ym(12345678,"init"') && !read(m.out, 'index.html').includes('114964106'));
+  const off = read(build({ METRIKA_ID: 'off' }).out, 'index.html');
+  assert.ok(!off.includes('mc.yandex.ru') && !off.includes('noscript><div><img'));
   assert.throws(() => build({ METRIKA_ID: '1;alert(1)' }), /METRIKA_ID/);
 });
 

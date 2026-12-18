@@ -15,6 +15,14 @@ function normApi(v) {
   return v;
 }
 
+const ECHO_METRIKA_ID = '114964106';
+function normMetrika(v) {
+  const t = (v || '').trim();
+  if (!t) return ECHO_METRIKA_ID;
+  if (t === 'off') return '';
+  return t; // формат проверяет layout.mjs (метрика падает на мусоре при сборке)
+}
+
 export const SITE = {
   name: 'Echo AI',
   url: 'https://echo-ai.tech',
@@ -23,8 +31,10 @@ export const SITE = {
   // Пока false: страницы закрыты noindex, пока владелец не утвердит тексты.
   // Открыть: переменная SITE_INDEX=1 при сборке (workflow) или поменять здесь.
   indexable: env.SITE_INDEX === '1',
-  // Яндекс.Метрика: номер счетчика вставляется здесь (или METRIKA_ID при сборке). Пусто = счетчика нет.
-  metrikaId: env.METRIKA_ID || '',
+  // Яндекс.Метрика: счетчик Echo AI 114964106 (docs/SEO-INTEGRATIONS.md, раздел 5). Номер счетчика публичен
+  // (виден в коде любой страницы), секрета в нем нет. Переменная METRIKA_ID при сборке заменяет номер;
+  // METRIKA_ID=off отключает счетчик. Пустая переменная репозитория (она приходит в сборку пустой строкой) номер не меняет.
+  metrikaId: normMetrika(env.METRIKA_ID),
   // Контакты и оператор персональных данных. Пусто = на страницах «уточняется».
   // При SITE_INDEX=1 сборка падает, пока поля не заполнены.
   contact: {

@@ -160,7 +160,7 @@ function repoStep(repo: RepoLoad | undefined, skipped: ReadonlySet<string> | und
   // Доступ выдан, дальше ждем нас (команда Echo AI подтверждает формат): шаг клиента сделан, но статьи пока не выходят, и это сказано в заметке
   if (s === "no_format") return { state: "done", note: "Доступ сохранен; формат статьи подтверждает команда Echo AI, до этого статьи не выходят" };
   if (skipped?.has("access")) return SKIPPED_PUBLISHING_REPO;
-  return { state: "todo", note: "Токен репозитория не выдан: без него статьи на сайт не выйдут" };
+  return { state: "todo", note: "Блог не подключен: пока его не подключите, статьи на сайт сами не выйдут" };
 }
 
 /**
@@ -212,9 +212,9 @@ export function computeSteps(me: Me, opts: { briefFilled: boolean | null; skippe
     // Пропуск Google на экране «Подключения» один на два шага (карточка «google»).
     ...googleSteps(me).map((s) => ({ ...s, ...skipIfTodo("google", s) })),
     site && publishKind(site.engine, site.blog_place, site.repo_kept) === "repo"
-      ? { id: "access", title: "Доступ к репозиторию сайта", ...repoStep(opts.repo, opts.skipped) }
+      ? { id: "access", title: "Подключение блога", ...repoStep(opts.repo, opts.skipped) }
       : site && site.engine !== "wordpress"
-      ? { id: "access", title: site.blog_place === "path" ? "Статьи в разделе сайта" : site.blog_place ? "Блог для публикации статей" : "Где выходят статьи", ...blogStep(me, opts.blog, opts.skipped) }
+      ? { id: "access", title: site.blog_place === "path" ? "Статьи в разделе сайта" : site.blog_place ? "Блог для публикации статей" : "Подключение блога", ...blogStep(me, opts.blog, opts.skipped) }
       : site
         ? { id: "access", title: "Доступ к сайту для публикации", ...wordpressStep(opts.wordpress, opts.skipped) }
         : { id: "access", title: "Доступ к сайту для публикации", state: "todo", note: "Сначала укажите сайт: от движка зависит, как будут выходить статьи" },

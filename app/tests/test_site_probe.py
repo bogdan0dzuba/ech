@@ -227,6 +227,19 @@ class EngineTests(ProbeCase):
         self.assertEqual(result['engine']['value'], 'unknown')  # оба сильные: спор, мастер спросит, в GitHub не ведем
 
 
+    def test_cms_sign_with_only_weak_static_is_a_conflict(self):
+        """#870 Н1: один признак CMS и одни слабые признаки static = спор, а не «сайт из файлов»."""
+        nxt = '<meta name="generator" content="Next.js"><script src="/_next/static/a.js"></script>'
+        for cms in ('<img src="/wp-content/uploads/a.png">', '<script src="/bitrix/js/main/core.js"></script>'):
+            self.home(html(nxt + cms))
+            engine = self.run_probe()['engine']
+            self.assertEqual(engine['value'], 'unknown')
+            self.assertIn('нескольких движков', engine['evidence'][0])
+        self.home(html('<img src="/wp-content/a.png"><p>/_astro/ и ___gatsby</p>'))
+        self.assertEqual(self.run_probe()['engine'], {'value': 'unknown', 'evidence': []})
+        self.home(html(WP_HOME.replace('</head>', nxt + '</head>')))
+        self.assertEqual(self.run_probe()['engine']['value'], 'wordpress')  # сильный WordPress над слабым static
+
 class MetrikaTests(ProbeCase):
     def test_several_counters_found(self):
         self.home(html(YM_HOME))
@@ -852,6 +865,21 @@ class BlogTests(ProbeCase):
         self.home(html('<body><a href="/blog/">Блог</a></body>'))
         self.site.routes[('site.test', '/blog/')] = (500, {'Content-Type': 'text/html'}, '<link href="/_astro/a.css">')
         self.assertEqual(self.discover()['engine'], {'value': 'unknown', 'evidence': []})
+
+    def test_engine_from_blog_weak_signs_of_two_generators_do_not_add_up(self):
+        """#870 Н1: слова и чужие адреса /_astro/ и ___gatsby (два разных генератора) не дают static."""
+        self.home(html('<body><a href="/blog/">Блог</a></body>'))
+        self.site.routes[('site.test', '/blog/')] = html('<link href="https://cdn.other.test/_astro/a.css"><p>/_astro/ ___gatsby</p>')
+        self.assertEqual(self.discover()['engine']['value'], 'unknown')
+
+    def test_engine_from_blog_failure_inside_keeps_probe(self):
+        """#870 Н2: исключение при проверке раздела не роняет пробу, движок прежний unknown."""
+        self.home(html('<body><a href="/blog/">Блог</a></body>'))
+        self.site.routes[('site.test', '/blog/')] = html('<link href="/_astro/a.css">')
+        with mock.patch.object(sp, '_blog_engine', side_effect=RuntimeError('boom')):
+            result = self.discover()
+        self.assertEqual(result['status'], 'ok')
+        self.assertEqual(result['engine'], {'value': 'unknown', 'evidence': []})
 
     def test_blog_link_other_paths_and_segments(self):
         for href, expected in (('/news/2026/x', 'http://site.test/news/'), ('http://site.test/stati/', 'http://site.test/stati/'),

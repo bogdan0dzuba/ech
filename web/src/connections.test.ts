@@ -148,7 +148,7 @@ describe("состояния сервисов на экране «Подключ
     const m = me({ site: site({ engine: "tilda", blog_place: null }) });
     const v = by(m, none, { blog: blog("ready", "blog.ventprom.example") }).blog;
     expect(v.state).toBe("not_connected");
-    expect(v.note).toBe("Не выбрано, где выходят статьи: ответьте на один вопрос");
+    expect(v.note).toBe("Блог не подключен: кабинет сам найдет его на сайте");
   });
 
   it("честные метки: адрес сайта «Адрес указан», раздел, где ставит клиент, «Настроено» без галочки, а не «Подключено» (решения 804, 809)", () => {
@@ -469,7 +469,7 @@ describe("сайт из репозитория GitHub на «Подключен�
   const m = me({ site: site({ engine: "static" }) });
   it("строка доступа про репозиторий, без блога и без пароля WordPress", () => {
     const v = by(m, none, { repo: repoAcc("active") });
-    expect(v.access.title).toBe("Доступ к репозиторию сайта");
+    expect(v.access.title).toBe("Подключение блога");
     expect(v.access.state).toBe("connected");
     expect(v.blog).toBeUndefined();
   });

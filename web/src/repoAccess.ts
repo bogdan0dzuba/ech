@@ -143,7 +143,7 @@ export function repoStateNote(a: RepoAccess): { state: "not_connected" | "in_pro
     default:
       return a.reason === "site_changed"
         ? { state: "not_connected", note: "Адрес сайта изменился, прежний доступ удален: выдайте доступ к репозиторию заново" }
-        : { state: "not_connected", note: "Токен репозитория не выдан: без него статьи на сайт не выйдут" };
+        : { state: "not_connected", note: "Блог не подключен: пока его не подключите, статьи на сайт сами не выйдут" };
   }
 }
 

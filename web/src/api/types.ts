@@ -1742,6 +1742,52 @@ export interface Insights {
   nothing_to_do: boolean;
 }
 
+/** Состояние числа сводки Главной: ok есть; partial только часть дней (Яндекс по адресам); no_data нет, причина в reason. */
+export type HomeStatus = "ok" | "partial" | "no_data";
+
+/**
+ * GET /api/home/results (решение 880, docs/HOME-RESULTS.md): что Echo AI сделал, какой результат, динамика, что дальше.
+ * null это «нет данных» с причиной, не ноль. Окно работ (from..to) по сегодня; окна чисел сервисов свои (results).
+ */
+export interface HomeResults {
+  period: MetricPeriod;
+  from: string | null;
+  to: string | null;
+  /** start_unknown, too_early (у «с начала»). */
+  reason: string | null;
+  started_on: string | null;
+  today: string;
+  work: {
+    published: { period: number | null; site: number | null; total: number };
+    in_search: {
+      yandex: { status: HomeStatus; reason: string | null; in_search: number | null; checked: number | null; total: number; checked_at: string | null; source: string };
+      google: { status: HomeStatus; reason: string | null; shown: number | null; checked: number | null; total: number; source: string };
+    };
+    improved: { status: HomeStatus; reason: string | null; period: number | null; total: number | null };
+  };
+  results: {
+    articles: ArticlesContribution;
+    yandex: { status: HomeStatus; reason: string | null; impressions: number | null; clicks: number | null; days: number | null; days_total: number | null; from: string | null; to: string | null; source: string };
+  };
+  history: { month: string; published: number; cumulative: number; before: number | null }[];
+  done: HomeDone[];
+  done_total: number;
+  planned: {
+    month: { from: string; to: string; due: number | null; published: number | null; remaining: number | null } | null;
+    package: boolean;
+    queue: { title: string; state: "scheduled" | "awaiting_merge" | "in_progress"; after: string | null }[];
+    queue_total: number;
+    revising: number;
+    edits_waiting: number;
+  };
+  google_hidden: boolean;
+}
+
+export type HomeDone =
+  | { kind: "published"; day: string; title: string; url: string | null; channels: string[] }
+  | { kind: "improved"; day: string; title: string | null; field: string }
+  | { kind: "plan_approved"; day: string; version: number };
+
 export interface MetricPeriods {
   source: string;
   title: string;
@@ -2529,6 +2575,8 @@ export interface Api {
   getMetricPeriods(source: MetricDaySource, period: MetricPeriod): Promise<MetricPeriods>;
   /** GET /api/site/health/insights: «Что изменилось и что делать» за период. 422 bad_period. */
   getInsights(period: MetricPeriod): Promise<Insights>;
+  /** Сводка результатов Echo AI для Главной (решение 880). */
+  getHomeResults(period: MetricPeriod): Promise<HomeResults>;
   /** GET /api/site/health/history: ряд источника по дням за weeks недель (4-156). 422 unknown_source, bad_weeks. */
   getMetricHistory(source: string, weeks?: number): Promise<MetricSeries>;
   /** GET /api/site/traffic-sources: визиты и заявки по источнику визита за 28 или 90 дней. */

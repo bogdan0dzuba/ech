@@ -10,6 +10,8 @@ from helpers import ORIGIN, begin, sign_in
 from sqlalchemy import select, text, update
 from test_admin_clients_overview import boss, names
 from test_client_stage import make
+from test_password_login import box  # noqa: F401  фикстура ящика писем для отвязки
+from test_support_mode import go
 
 from echo_api import client_contacts as cc
 from echo_api import yandex_oauth as y
@@ -72,6 +74,35 @@ def test_owner_states_are_distinct(web, db, gw, monkeypatch):
     assert card["owner"] is None and card["owner_state"] == "absent"
 
 
+def _link_code(db, user, *, used=False, expired=False):
+    db.add(EmailChallenge(purpose="link", email="typed@example.test", user_id=user.id,
+                          flow_hash=uuid.uuid4().bytes * 2, code_hash=b"x" * 32, ip_hash=b"i" * 16,
+                          expires_at=now() + timedelta(minutes=-1 if expired else 10),
+                          used_at=now() if used else None))
+
+
+def test_owner_state_order_verified_pending_yandex(web, db, gw, monkeypatch):
+    """Порядок состояний: подтвержденная почта важнее кода смены адреса, код важнее адреса из Яндекс ID;
+    использованный код почту «ожидающей» не делает."""
+    b = boss(web, monkeypatch)
+    change = make(db, "Меняет почту")
+    ya_pending = make(db, "Яндекс и код")
+    used = make(db, "Код использован")
+    _link_code(db, owner_of(db, change))  # подтвержденная почта и действующий код смены адреса
+    u = owner_of(db, ya_pending)
+    u.email, u.yandex_uid, u.yandex_login, u.yandex_email = None, "y-yp", "l-yp", "yp@yandex.example"
+    _link_code(db, u)
+    v = owner_of(db, used)
+    v.email, v.yandex_uid, v.yandex_login = None, "y-used", "l-used"
+    _link_code(db, v, used=True)
+    db.commit()
+    got = items(b)
+    assert got["Меняет почту"]["owner_state"] == "verified"
+    assert got["Яндекс и код"]["owner_state"] == "pending"
+    assert got["Код использован"]["owner_state"] == "no_email"
+    assert cc.pending_ids(db, [owner_of(db, used).id]) == set()
+
+
 def test_owner_name_only_when_known(web, db, gw, monkeypatch):
     b = boss(web, monkeypatch)
     by_mail = make(db, "По почте")
@@ -85,6 +116,20 @@ def test_owner_name_only_when_known(web, db, gw, monkeypatch):
     assert got["С именем"]["owner"]["name"] == "Анна Смирнова"
     # владелец через Яндекс ID: имя от Яндекса
     assert any(i["owner"] and i["owner"]["name"] == "Иван" for i in got.values())
+
+
+def test_name_from_address_follows_link_and_email_change():
+    """Имя из адреса не остается после привязки Яндекс ID и смены почты; настоящее имя не трогается."""
+    from echo_api import auth_service as svc
+    u = AppUser(email="anna.k@example.test", display_name="anna.k")
+    svc._set_identity(u, email="anna.new@example.test")
+    assert u.display_name == "anna.new" and cc.name_known(u) is False
+    svc._set_identity(u, yandex=y.YandexUser("9009", "annak", "Анна К."))
+    assert u.display_name == "Анна К." and cc.name_known(u) is True and u.yandex_uid == "9009"
+    svc._set_identity(u, email="third@example.test")
+    assert u.display_name == "Анна К."
+    v = AppUser(email="boris@example.test", display_name="boris", yandex_uid="y-b")
+    assert cc.name_known(v) is False  # Яндекс ID привязан, а имя все еще из адреса
 
 
 def test_no_email_filter_counts_pending_and_yandex_only(web, db, gw, monkeypatch):
@@ -105,19 +150,19 @@ def test_search_by_contacts_owner_name_and_yandex_email(web, db, gw, monkeypatch
     c = make(db, "Бета")
     g = make(db, "Гамма")
     client_a = db.get(Client, a)
-    cc.set_contacts(db, client_a, name="Ольга Петрова", email="office@alpha.example", phone="+7 (900) 123-45-67")
+    cc.set_contacts(db, client_a, name="Ольга Петрова", email="office@alpha.example", phone="+7 (000) 555-01-23")
     owner_of(db, c).display_name = "Борис Ковалев"
     u = owner_of(db, g)
     u.email, u.yandex_uid, u.yandex_login, u.yandex_email = None, "y2x", "l2x", "gamma.boss@yandex.example"
     db.commit()
     assert names(b.get("/api/admin/clients", params={"q": "ольга"})) == ["Альфа"]
     assert names(b.get("/api/admin/clients", params={"q": "office@alpha"})) == ["Альфа"]
-    assert names(b.get("/api/admin/clients", params={"q": "9001234567"})) == ["Альфа"]  # телефон по цифрам
-    assert names(b.get("/api/admin/clients", params={"q": "+7 900 123"})) == ["Альфа"]
+    assert names(b.get("/api/admin/clients", params={"q": "0005550123"})) == ["Альфа"]  # телефон по цифрам
+    assert names(b.get("/api/admin/clients", params={"q": "+7 000 555"})) == ["Альфа"]
     assert names(b.get("/api/admin/clients", params={"q": "ковалев"})) == ["Бета"]
     assert names(b.get("/api/admin/clients", params={"q": "gamma.boss"})) == ["Гамма"]
-    assert names(b.get("/api/admin/clients", params={"q": "777"})) == []  # цифр нет в телефоне
-    assert names(b.get("/api/admin/clients", params={"q": "12"})) == []  # меньше трех цифр по телефону не ищем
+    assert names(b.get("/api/admin/clients", params={"q": "7-7-7"})) == []  # 777 нет; дефисы: не совпасть с hex
+    assert names(b.get("/api/admin/clients", params={"q": "5-5"})) == []  # меньше трех цифр по телефону не ищем
 
 
 def test_search_by_name_does_not_reveal_members(web, db, gw, monkeypatch):
@@ -139,7 +184,7 @@ def test_contacts_put_validate_and_audit_without_values(web, db, gw, monkeypatch
     b = boss(web, monkeypatch)
     cid = make(db, "Контакт")
     r = b.put(contacts_url(cid), json={"name": "  Ольга   Петрова ", "email": "Office@Alpha.Example",
-                                       "phone": "+7 900 123-45-67"}, headers=H)
+                                       "phone": "+7 000 555-01-23"}, headers=H)
     assert r.status_code == 200, r.text
     assert r.json()["changed"] is True
     assert r.json()["contacts"]["name"] == "Ольга Петрова" and r.json()["contacts"]["email"] == "office@alpha.example"
@@ -148,7 +193,8 @@ def test_contacts_put_validate_and_audit_without_values(web, db, gw, monkeypatch
     assert r["contacts"]["phone"] is None and r["contacts"]["name"] == "Ольга Петрова"
     assert b.put(contacts_url(cid), json={"name": "Ольга Петрова"}, headers=H).json()["changed"] is False
     for body, code in (({"email": "не адрес"}, "bad_email"), ({"phone": "12"}, "bad_phone"),
-                       ({"phone": "звоните"}, "bad_phone"), ({"name": "x@y.ru"}, "bad_name"),
+                       ({"phone": "12-34"}, "bad_phone"),
+                       ({"phone": "звоните"}, "bad_phone"), ({"name": "x@y.example"}, "bad_name"),
                        ({"name": "https://evil"}, "bad_name"), ({"name": "a" * 201}, "bad_name"),
                        ({"name": "a\x00b"}, "bad_name")):
         r = b.put(contacts_url(cid), json=body, headers=H)
@@ -159,7 +205,7 @@ def test_contacts_put_validate_and_audit_without_values(web, db, gw, monkeypatch
     logs = db.scalars(select(PlatformAuditLog).where(PlatformAuditLog.action == "client.contacts")).all()
     assert len(logs) == 2
     raw = str([(x.object_id, x.detail) for x in logs])
-    assert "Ольга" not in raw and "office@" not in raw and "900" not in raw  # без значений (ПДн)
+    assert "Ольга" not in raw and "office@" not in raw and "555" not in raw  # без значений (ПДн)
     assert logs[0].detail == {"fields": ["email", "name", "phone"]}
     row = db.get(Client, cid, populate_existing=True)
     assert row.contact_updated_by is not None and row.contact_updated_at is not None
@@ -242,6 +288,14 @@ def test_duplicates_flag_filter_and_card_compare(web, db, gw, monkeypatch):
     assert b.get(f"/api/admin/clients/{alone}/overview").json()["duplicates"] == []
 
 
+def test_duplicate_host_ignores_port_and_trailing_dot():
+    from echo_api.client_overview import _domain
+    for url in ("https://echo.example.test", "https://echo.example.test:443/blog", "https://echo.example.test./",
+                "https://WWW.Echo.example.test?x=1", "https://u@echo.example.test:8443#a"):
+        assert _domain(url) == "echo.example.test", url
+    assert _domain(None) is None and _domain("https://") is None
+
+
 def names_of(out):
     return [i["name"] for i in out["items"]]
 
@@ -273,21 +327,23 @@ def test_fetch_user_info_reads_default_email():
     def reply(body):
         return lambda url, headers: body
 
-    u = y.fetch_user_info("T", get=reply({"id": "1", "login": "ivan", "default_email": " Ivan@Yandex.RU "}))
-    assert u.email == "ivan@yandex.ru"
+    u = y.fetch_user_info("T", get=reply({"id": "1", "login": "ivan", "default_email": " Ivan@Yandex.Example "}))
+    assert u.email == "ivan@yandex.example"
     assert y.fetch_user_info("T", get=reply({"id": "1", "login": "ivan"})).email is None
-    for bad in ("", "no-at", "a@b", "a@@b.ru", "a b@c.ru", 5, None, "x@" + "a" * 260 + ".ru", "a@.ru"):
+    long_addr = "x@" + "a" * 260 + ".example"
+    for bad in ("", "no-at", "a@b", "a@@b.example", "a b@c.example", 5, None, long_addr, "a@.example"):
         assert y.fetch_user_info("T", get=reply({"id": "1", "login": "ivan", "default_email": bad})).email is None
     assert "ivan@" not in repr(u)  # ПДн не в журналах
 
 
 def test_login_scope_email_only_with_switch(web, monkeypatch):
-    url = begin(web)
-    assert "login:email" not in parse_qs(urlparse(url).query)["scope"][0]
+    q = parse_qs(urlparse(begin(web)).query)
+    assert "login:email" not in q["scope"][0] and "optional_scope" not in q
     monkeypatch.setenv("ECHO_YANDEX_EMAIL", "on")
-    url = begin(TestClient(app, follow_redirects=False))
-    scopes = parse_qs(urlparse(url).query)["scope"][0].split()
-    assert "login:email" in scopes and "metrika:read" in scopes
+    q = parse_qs(urlparse(begin(TestClient(app, follow_redirects=False))).query)
+    # почта необязательным правом: человек может отказаться на экране Яндекса, обязательные права прежние
+    assert q["optional_scope"] == ["login:email"]
+    assert q["scope"][0].split() == list(y.SCOPES)
 
 
 def test_sign_in_stores_yandex_email_but_not_login_email(web, db, gw, monkeypatch):
@@ -299,6 +355,33 @@ def test_sign_in_stores_yandex_email_but_not_login_email(web, db, gw, monkeypatc
     assert u.email is None  # не способ входа
     me = web.get("/api/me").json()["user"]
     assert me["email"] is None and me["yandex_email"] == "petya@yandex.example"
+
+
+def test_unlink_yandex_clears_yandex_email(web, db, gw, box, monkeypatch):  # noqa: F811
+    """Отвязал Яндекс ID: адрес из него не хранится, не виден и не ищется (ПДн без источника)."""
+    gw.info = y.YandexUser("8008", "olya", "Оля", "olya@yandex.example")
+    sign_in(web)
+    db.execute(update(AppUser).where(AppUser.yandex_uid == "8008")
+               .values(email="olya@example.test", email_verified_at=now()))
+    db.commit()
+    assert web.post("/api/account/yandex/unlink", headers=H).json()["ok"] is True
+    u = db.scalar(select(AppUser).where(AppUser.email == "olya@example.test"))
+    db.refresh(u)
+    assert u.yandex_uid is None and u.yandex_email is None and u.yandex_email_at is None
+    assert web.get("/api/me").json()["user"]["yandex_email"] is None
+
+
+def test_support_mode_hides_own_yandex_email(web, db, gw, monkeypatch):
+    monkeypatch.setenv("ECHO_SUPERADMIN_YANDEX_LOGIN", "ivan")
+    gw.info = y.YandexUser("1001", "ivan", "Иван", "ivan@yandex.example")
+    sign_in(web)
+    assert web.get("/api/me").json()["user"]["yandex_email"] == "ivan@yandex.example"
+    gw.info = y.YandexUser("4004", "petr", "Петр")
+    petr = TestClient(app, follow_redirects=False)
+    sign_in(petr, "code-3")
+    cid = petr.get("/api/me").json()["client"]["id"]
+    assert web.post("/api/support/start", json=go(cid), headers=H).status_code == 200
+    assert web.get("/api/me").json()["user"]["yandex_email"] is None
 
 
 def test_yandex_email_matching_other_account_does_not_link(web, db, gw, monkeypatch):

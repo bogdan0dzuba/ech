@@ -194,14 +194,14 @@ function Row({ c, payments }: { c: AdminClient; payments: ReturnType<typeof useC
           <Link to={`/admin/clients/${c.id}`} className="cl-name">{c.name}</Link>
           <span className="small muted">{domain ?? "сайт не указан"}</span>
           {(c.duplicates?.length ?? 0) > 0 && (
-            <Link to={`/admin/clients/${c.id}#dups`} className="xs" title="Тот же сайт есть у другого клиента. Сравнение и как решить: в карточке.">
+            <Link to={`/admin/clients/${c.id}#dups`} className="xs cl-dup" title="Тот же сайт есть у другого клиента. Сравнение и как решить: в карточке.">
               <Badge tone="warn">Возможный дубль</Badge>
             </Link>
           )}
         </span>
       </td>
       <td data-label="Владелец">
-        <span className="stack cl-tight">
+        <span className="stack cl-tight cl-owner">
           {o?.name && <span>{o.name}</span>}
           {shown ? (
             <span className="cl-email" title={ownerState === "yandex_only" ? `${shown} (из Яндекс ID, кодом не подтвержден)` : shown}>{shown}</span>

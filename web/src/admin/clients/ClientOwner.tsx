@@ -29,11 +29,31 @@ export function ContactsEditor({ c, onChanged }: { c: AdminClientCard; onChanged
   const [error, setError] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
 
+  function start() {
+    // поля заново из сохраненного контакта: после «Отмены» набранное не выглядит сохраненным
+    setName(k?.name ?? "");
+    setEmail(k?.email ?? "");
+    setPhone(k?.phone ?? "");
+    setError(null);
+    setOpen(true);
+  }
+
   async function save() {
+    // шлем только измененные поля: правку другого админа в нетронутом поле не затираем прежним значением
+    const patch: Partial<Record<"name" | "email" | "phone", string | null>> = {};
+    const typed = { name, email, phone };
+    for (const f of ["name", "email", "phone"] as const) {
+      const v = typed[f].trim() || null;
+      if (v !== (k?.[f] ?? null)) patch[f] = v;
+    }
+    if (Object.keys(patch).length === 0) {
+      setOpen(false);
+      return;
+    }
     setBusy(true);
     setError(null);
     try {
-      await api.setClientContacts(c.id, { name: name.trim() || null, email: email.trim() || null, phone: phone.trim() || null });
+      await api.setClientContacts(c.id, patch);
       setOpen(false);
       onChanged();
     } catch (e) {
@@ -96,7 +116,7 @@ export function ContactsEditor({ c, onChanged }: { c: AdminClientCard; onChanged
         <dd>{k?.phone ?? <span className="muted">не указан</span>}</dd>
       </dl>
       <div className="row">
-        <button className="btn sm" onClick={() => setOpen(true)}>{k ? "Изменить контакт" : "Добавить контакт"}</button>
+        <button className="btn sm" onClick={start}>{k ? "Изменить контакт" : "Добавить контакт"}</button>
         {k && <button className="btn ghost sm" onClick={() => void copyAll()}>{copied ? "Скопировано" : "Скопировать контакты"}</button>}
         {k?.updated_at && <span className="xs muted">Изменен {fmtDate(k.updated_at)}</span>}
       </div>

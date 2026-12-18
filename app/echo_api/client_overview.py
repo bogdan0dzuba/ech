@@ -157,7 +157,11 @@ def _matching(db: Session, q: str) -> list[tuple]:
 def _domain(url: str | None) -> str | None:
     if not url:
         return None
-    return url.split("://", 1)[-1].split("/", 1)[0].lower().removeprefix("www.")
+    # хост без схемы, пути, логина, порта, точки в конце и www: echo-ai.tech:443 и echo-ai.tech. это тот же сайт
+    host = url.split("://", 1)[-1].split("/", 1)[0].split("?", 1)[0].split("#", 1)[0].rsplit("@", 1)[-1]
+    if not host.startswith("["):
+        host = host.split(":", 1)[0]
+    return host.lower().rstrip(".").removeprefix("www.") or None
 
 
 def duplicates(db: Session, client_ids) -> dict[uuid.UUID, list[uuid.UUID]]:

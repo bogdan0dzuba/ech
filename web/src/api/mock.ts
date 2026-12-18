@@ -1435,9 +1435,16 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
     { id: "c3", name: "owner.check", slug: "c-7d21e0aa", slug_locked: null, site_url: "https://www.echo-ai.tech", created_at: "2026-12-10T12:00:00Z", last_login_at: "2026-12-17T15:42:00Z", yandex: "connected", publishing_paused: null, baseline: { state: "none", waiting: 0 },
       owner: { name: null, email: "owner.check@example.com", email_state: "verified", yandex_email: null, login_methods: ["email"], is_staff: false, members: 1 }, last_activity_at: "2026-12-17T15:42:00Z", plan: null, stage: "connecting",
       sources: { metrika: "waiting", webmaster: "ok", gsc: "ok", ga4: "off" }, publish: "manual", ready: false, problem: false, owner_state: "verified", duplicates: ["c1"] },
+    // состояния почты владельца (решение 949): ждет кода из письма и адрес только из Яндекс ID
+    { id: "c4", name: "Пекарня (демо)", slug: "c-51b0c9de", slug_locked: null, site_url: null, created_at: "2026-12-16T10:00:00Z", last_login_at: "2026-12-18T09:00:00Z", yandex: null, publishing_paused: null, baseline: { state: "none", waiting: 0 },
+      owner: { name: "Мария", email: null, email_state: "pending", yandex_email: null, login_methods: ["yandex"], is_staff: false, members: 1 }, last_activity_at: "2026-12-18T09:00:00Z", plan: null, stage: "registered",
+      sources: { metrika: "off", webmaster: "off", gsc: "off", ga4: "off" }, publish: null, ready: false, problem: false, owner_state: "pending", duplicates: [] },
+    { id: "c5", name: "Цветы (демо)", slug: "c-62c1dae0", slug_locked: null, site_url: null, created_at: "2026-12-17T10:00:00Z", last_login_at: "2026-12-18T08:00:00Z", yandex: null, publishing_paused: null, baseline: { state: "none", waiting: 0 },
+      owner: { name: "Олег", email: null, email_state: "yandex_only", yandex_email: "oleg.flowers@yandex.example", login_methods: ["yandex"], is_staff: false, members: 1 }, last_activity_at: "2026-12-18T08:00:00Z", plan: null, stage: "registered",
+      sources: { metrika: "off", webmaster: "off", gsc: "off", ga4: "off" }, publish: null, ready: false, problem: false, owner_state: "yandex_only", duplicates: [] },
   ];
   const demoContacts: Record<string, ClientContacts> = {
-    c2: { name: "Сергей (директор, демо)", email: "office@ventprom.example", phone: "+7 900 000-00-00", updated_at: "2026-12-11T09:00:00Z" },
+    c2: { name: "Сергей (директор, демо)", email: "office@ventprom.example", phone: "+7 000 555-01-23", updated_at: "2026-12-11T09:00:00Z" },
   };
   // Исходный срез (решение 85, Issue #625): в демо у ВентПрома есть свежие числа индексации, остальное «нет данных».
   const BASELINE_REASONS: Record<string, string> = {

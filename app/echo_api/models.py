@@ -100,7 +100,8 @@ class Client(Base):
     site_off_by: Mapped[uuid.UUID | None] = mapped_column(
         ForeignKey("app_user.id", ondelete="SET NULL", name="fk_client_site_off_by"), nullable=True)
     # контакт для связи по клиенту (миграция 0093, echo_api.client_contacts): имя, почта, телефон. Задает админ с
-    # разделом «Клиенты» или переносит приглашение. Контактная почта не способ входа и не подтверждается.
+    # разделом «Клиенты» (перенос из приглашения отложен, решение 949). Контактная почта не способ входа
+    # и не подтверждается.
     contact_name: Mapped[str | None] = mapped_column(String(200), nullable=True)
     contact_email: Mapped[str | None] = mapped_column(String(254), nullable=True)
     contact_phone: Mapped[str | None] = mapped_column(String(32), nullable=True)

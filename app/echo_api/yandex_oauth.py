@@ -29,7 +29,8 @@ LOGIN_SCOPES = ('login:info',)  # только вход: имя и логин (�
 SCOPES = ('login:info', 'metrika:read', 'webmaster:hostinfo')  # вход и подключение аналитики (PR 2); расширять только решением владельца
 # почта из Яндекс ID при входе (решение 949): право login:email запрашивается только с ECHO_YANDEX_EMAIL=on, после того
 # как в настройках приложения Яндекс OAuth включен доступ к адресу почты (иначе Яндекс откажет во входе: invalid_scope).
-# В обязательные права не входит: вход без почты работает, адрес только для связи и не способ входа.
+# Передается в optional_scope (необязательные права): человек может снять галочку на экране Яндекса, вход без почты
+# работает, адрес только для связи и не способ входа.
 EMAIL_SCOPE = 'login:email'
 STATISTICS_REF = "wm-stats|"  # режим подписан вместе с проектом и сессией
 STATISTICS_SCOPES = (*SCOPES, "webmaster:verify")
@@ -131,16 +132,21 @@ def make_state(state_key, client_ref, session_id, store, now=None):
     return body + '.' + _sign(state_key, body), nonce
 
 
-def start(state_key, client_ref, session_id, store, now=None, client_id=None, scopes=SCOPES):
+def start(state_key, client_ref, session_id, store, now=None, client_id=None, scopes=SCOPES, optional_scopes=()):
     """Вернуть (url, nonce). Ключ: state_key(). Nonce положить в HttpOnly cookie Secure SameSite=Lax на время STATE_TTL.
 
     client_ref: непрозрачный id клиента из сессии кабинета (не из запроса). session_id: id этой сессии.
     store: хранилище одноразовых nonce на сервере (add/consume).
+    optional_scopes: права в параметре optional_scope, от которых человек может отказаться на экране Яндекса
+    (https://yandex.ru/dev/id/doc/ru/codes/screen-code). Пустой набор параметр не добавляет.
     """
     state, nonce = make_state(state_key, client_ref, session_id, store, now)
-    query = urllib.parse.urlencode({
+    params = {
         'response_type': 'code', 'client_id': client_id or _env('YANDEX_CLIENT_ID'),
-        'redirect_uri': REDIRECT_URI, 'state': state, 'scope': ' '.join(scopes), 'force_confirm': 'yes'})
+        'redirect_uri': REDIRECT_URI, 'state': state, 'scope': ' '.join(scopes), 'force_confirm': 'yes'}
+    if optional_scopes:
+        params['optional_scope'] = ' '.join(optional_scopes)
+    query = urllib.parse.urlencode(params)
     return AUTHORIZE_URL + '?' + query, nonce
 
 

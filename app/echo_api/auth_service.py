@@ -394,9 +394,18 @@ def _move_consents(db: Session, src: AppUser, dst: AppUser):
 
 
 def _set_identity(user: AppUser, email=None, yandex=None):
+    # имя, которое вход по почте взял из адреса (часть до @), следует за адресом: иначе после смены почты или привязки
+    # Яндекс ID именем владельца в админке осталась бы часть прежнего адреса (решение 949, client_contacts.name_known)
+    from_address = bool(user.email) and user.display_name == _name_from_email(user.email)
     if email is not None:
         user.email, user.email_verified_at = email, now()
+        if from_address:
+            user.display_name = _name_from_email(email)
     if yandex is not None:
+        if from_address and getattr(yandex, "display_name", None):
+            user.display_name = yandex.display_name
+        if user.yandex_uid != yandex.uid:  # адрес из прежнего Яндекс ID (решение 949) к новому не относится
+            user.yandex_email, user.yandex_email_at = None, None
         user.yandex_uid, user.yandex_login = yandex.uid, yandex.login
 
 

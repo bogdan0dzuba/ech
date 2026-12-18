@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, within } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
 import { describe, expect, it, vi } from "vitest";
 import { ApiProvider } from "../api/context";
@@ -463,14 +463,27 @@ describe("Клиенты: владелец, почта, контакт и дуб
     fireEvent.click(screen.getByRole("button", { name: "Сохранить" }));
     expect(await screen.findByRole("alert")).toBeTruthy();
     expect(screen.getByText(/не меньше 5 цифр/)).toBeTruthy();
-    expect(setClientContacts).toHaveBeenCalledWith("51", { name: "Петр", email: null, phone: "12" });
+    expect(setClientContacts).toHaveBeenCalledWith("51", { name: "Петр", phone: "12" }); // пустая почта не менялась
+  });
+
+  it("карточка: правка шлет только измененное поле, «Отмена» сбрасывает набранное", async () => {
+    const setClientContacts = vi.fn().mockResolvedValue({ contacts: null, changed: true });
+    openCard(item("52"), { setClientContacts }, { contacts: { name: "Ольга", email: "office@a.example", phone: "+7 000 555-01-23", updated_at: null } });
+    fireEvent.click(await screen.findByRole("button", { name: "Изменить контакт" }));
+    fireEvent.change(screen.getByLabelText("Телефон"), { target: { value: "999" } });
+    fireEvent.click(screen.getByRole("button", { name: "Отмена" }));
+    fireEvent.click(screen.getByRole("button", { name: "Изменить контакт" }));
+    expect((screen.getByLabelText("Телефон") as HTMLInputElement).value).toBe("+7 000 555-01-23");
+    fireEvent.change(screen.getByLabelText("Имя контактного лица"), { target: { value: "Ольга Петрова" } });
+    fireEvent.click(screen.getByRole("button", { name: "Сохранить" }));
+    await waitFor(() => expect(setClientContacts).toHaveBeenCalledWith("52", { name: "Ольга Петрова" }));
   });
 
   it("карточка: контакт показан, почта из Яндекс ID подписана как не подтвержденная", async () => {
     const row = item("61", { owner: { ...owner, email: null, email_state: "yandex_only", yandex_email: "ivan@yandex.example", login_methods: ["yandex"], name: "Иван" } });
-    openCard(row, {}, { contacts: { name: "Ольга", email: "office@a.example", phone: "+7 900 000-00-00", updated_at: null } });
+    openCard(row, {}, { contacts: { name: "Ольга", email: "office@a.example", phone: "+7 000 555-01-23", updated_at: null } });
     expect(await screen.findByText("Ольга")).toBeTruthy();
-    expect(screen.getByText("+7 900 000-00-00")).toBeTruthy();
+    expect(screen.getByText("+7 000 555-01-23")).toBeTruthy();
     expect(screen.getByText("ivan@yandex.example")).toBeTruthy();
     expect(screen.getByText(/кодом не подтверждена, для входа не используется/)).toBeTruthy();
     expect(screen.getByText("Иван")).toBeTruthy();

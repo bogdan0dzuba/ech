@@ -15,7 +15,8 @@
 .cl-tight { gap: 4px; justify-items: start; min-width: 0; }
 .cl-name { font-weight: 600; overflow-wrap: anywhere; }
 /* адрес в одну строку: длинный обрезается многоточием, целиком в подсказке и при копировании (поручение 18.12, п. 6) */
-.cl-email { display: inline-block; max-width: 100%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; vertical-align: bottom; }
+/* width 0 и min-width 100%: адрес не задает минимальную ширину столбца (иначе таблица шире рамки на 1280 px), но занимает всю ячейку */
+.cl-email { display: block; width: 0; min-width: 100%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 
 /* источники: четыре чипа в ряд, состояние значком и цветом */
 .cl-chips { display: flex; flex-wrap: wrap; gap: 6px; }
@@ -41,3 +42,8 @@
 .cl-action:first-child { border-top: 0; padding-top: 0; }
 .cl-action > div { min-width: 0; flex: 1 1 260px; }
 .cl-action .stack { min-width: min(100%, 260px); }
+
+/* «Возможный дубль» переносится на две строки: иначе на 1280 px столбец «Клиент» раздвигает таблицу шире рамки */
+.cl-dup .badge { white-space: normal; }
+/* длинные слова в ячейке владельца («подтверждения», «одноразовый») переносятся: ячейка не раздвигает таблицу на 1280 px */
+.cl-owner { overflow-wrap: anywhere; }

@@ -1,0 +1,24 @@
+/* «Аналитика» после редизайна (Issue 865, docs/DESIGN-SYSTEM.md). Общие компоненты в styles.css, здесь только экран. */
+.an-page { gap: 14px; grid-template-columns: minmax(0, 1fr); }
+.an-toolbar > * { min-width: 0; }
+.an-toolbar { display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: center; }
+.an-notes { margin: 0; padding: 0; list-style: none; display: grid; gap: 4px; font-size: 13px; color: var(--muted); }
+.an-notes strong { color: var(--fg); font-weight: 500; }
+.an-foot { margin-top: 8px; }
+.an-bottom { display: grid; gap: 14px; grid-template-columns: minmax(0, 5fr) minmax(0, 7fr); align-items: start; }
+.an-bars { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
+.an-bars li { display: grid; grid-template-columns: 150px minmax(60px, 1fr) 52px 76px; gap: 10px; align-items: center; font-size: 13.5px; }
+.an-bar-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.an-bar-track { height: 8px; border-radius: 4px; background: var(--surface-2); overflow: hidden; }
+.an-bar { display: block; height: 100%; border-radius: 4px; background: var(--accent); }
+.an-bar-val { text-align: right; min-width: 3ch; }
+@media (max-width: 1100px) { .an-bottom { grid-template-columns: minmax(0, 1fr); } }
+@media (max-width: 520px) {
+  .an-toolbar { gap: 6px; }
+  .an-toolbar .seg { width: 100%; }
+  .an-toolbar .seg { flex-wrap: nowrap; }
+  .an-toolbar .seg button { flex: 1 1 auto; padding: 6px 8px; }
+  .an-toolbar .seg-wrap { width: 100%; }
+  .an-bars li { grid-template-columns: 120px minmax(40px, 1fr) 48px; }
+  .an-bars li .delta { display: none; }
+}

@@ -324,7 +324,7 @@ def periods(db: Session, client_id, key: str, period: str, start: date | None = 
     body = {"source": key, "title": spec["title"], "origin": spec["origin"], "period": period, "status": "no_data",
             "reason": None, "metrics": [{"key": m[0], "label": m[1], "unit": m[2]} for m in sh.public_metrics(key)],
             "current": None, "previous": None, "changes": None, "compare_reason": None, "no_control": None,
-            "days": []}
+            "days": [], "previous_days": []}
     site = db.scalar(select(Site).where(Site.client_id == client_id))
     conn = conns.get(db, client_id)
     gconn = conns.get(db, client_id, provider=conns.GOOGLE) if spec["needs"] in sh.GOOGLE_NEEDS else None
@@ -394,6 +394,8 @@ def periods(db: Session, client_id, key: str, period: str, start: date | None = 
         prev = aggregate(key, rows, first - timedelta(days=n), first - timedelta(days=1), site)
         body["current"], body["previous"] = cur, prev
         body["days"] = day_points(key, rows, first, last, site)  # те же дни, что у чисел периода (Issue #808)
+        # дни прошлого периода той же длины: пунктир на графике «Аналитики» (Issue 865); у «с начала» прошлого ряда нет
+        body["previous_days"] = day_points(key, rows, first - timedelta(days=n), first - timedelta(days=1), site)
         if all(v is None for v in prev["values"].values()):
             body["compare_reason"] = "no_previous_period"
         else:
@@ -422,9 +424,9 @@ def hide_google(body: dict) -> dict:
         return body
     if body.get("status") == "ok":
         return dict(body, status="no_data", reason="support_hidden", current=None, previous=None, changes=None,
-                    days=[])
+                    days=[], previous_days=[])
     # дата начала данных Google (history_short) тоже скрыта: по ней видно, когда у сайта появились показы
-    out = dict(body, current=None, previous=None, changes=None, days=[])
+    out = dict(body, current=None, previous=None, changes=None, days=[], previous_days=[])
     out.pop("data_from", None)
     return out
 
@@ -441,7 +443,7 @@ def safe_periods(db: Session, client_id, key: str, period: str, custom: tuple | 
         spec = sh.SOURCES[key]
         return {"source": key, "title": spec["title"], "origin": spec["origin"], "period": period, "status": "error",
                 "reason": "internal", "metrics": [], "current": None, "previous": None, "changes": None,
-                "compare_reason": None, "no_control": None, "days": []}
+                "compare_reason": None, "no_control": None, "days": [], "previous_days": []}
 
 
 # ---------- задание: догрузка и числа одного дня ----------

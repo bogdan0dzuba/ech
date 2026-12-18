@@ -182,6 +182,38 @@ table.t td { padding: 12px 16px; border-top: 1px solid var(--line); vertical-ali
 table.t td.r, table.t th.r { text-align: right; font-variant-numeric: tabular-nums; }
 table.t tbody tr.clickable { cursor: pointer; }
 table.t tbody tr.clickable:hover { background: var(--surface-2); }
+/* Широкая таблица: пока строки не помещаются в ряд, каждая строка становится карточкой с подписями полей
+   (data-label у ячеек). Ширина берется у рамки таблицы, а не у окна: меню слева и ширина экрана уже учтены.
+   .cards: Клиенты, 12 колонок, карточки до 1559 px; .cards-sm: таблицы до 6 колонок, карточки до 899 px. */
+.table-wrap.cards, .table-wrap.cards-sm { container-type: inline-size; }
+@container (max-width: 1799px) {
+  .cards table.t-cards, .cards .t-cards tbody { display: block; }
+  .cards .t-cards thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+  .cards .t-cards tr { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 12px 20px; padding: 16px; border-top: 1px solid var(--line); }
+  .cards .t-cards tbody tr:first-child { border-top: 0; }
+  .cards table.t.t-cards td { display: block; min-width: 0; padding: 0; border: 0; overflow-wrap: anywhere; }
+  .cards .t-cards td::before { content: attr(data-label); display: block; margin-bottom: 4px; font-size: 12px; color: var(--muted); }
+  .cards .t-cards td.card-title { grid-column: 1 / -1; font-size: 16px; font-weight: 600; }
+  .cards .t-cards td.card-title::before { content: none; }
+  .cards .t-cards td.wide { grid-column: 1 / -1; }
+  .cards .t-cards td:empty { display: none; }
+  .cards .t-cards .stack { justify-items: start; }
+  .cards .t-cards .stack input { justify-self: stretch; }
+}
+@container (max-width: 899px) {
+  .cards-sm table.t-cards, .cards-sm .t-cards tbody { display: block; }
+  .cards-sm .t-cards thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+  .cards-sm .t-cards tr { display: grid; grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); gap: 12px 20px; padding: 16px; border-top: 1px solid var(--line); }
+  .cards-sm .t-cards tbody tr:first-child { border-top: 0; }
+  .cards-sm table.t.t-cards td { display: block; min-width: 0; padding: 0; border: 0; overflow-wrap: anywhere; }
+  .cards-sm .t-cards td::before { content: attr(data-label); display: block; margin-bottom: 4px; font-size: 12px; color: var(--muted); }
+  .cards-sm .t-cards td.card-title { grid-column: 1 / -1; font-size: 16px; font-weight: 600; }
+  .cards-sm .t-cards td.card-title::before { content: none; }
+  .cards-sm .t-cards td.wide { grid-column: 1 / -1; }
+  .cards-sm .t-cards td:empty { display: none; }
+  .cards-sm .t-cards .stack { justify-items: start; }
+  .cards-sm .t-cards .stack input { justify-self: stretch; }
+}
 
 /* Tabs и сегменты */
 .tabs { display: flex; gap: 2px; border-bottom: 1px solid var(--line); overflow-x: auto; scrollbar-width: none; }

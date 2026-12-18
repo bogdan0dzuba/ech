@@ -15,6 +15,7 @@ from echo_api import (
     client_slug,
     connections,
     crypto,
+    first_collect,
     google_oauth,
     lead_goals,
     mfa,
@@ -397,12 +398,15 @@ def put_site(
     settings: Settings = Depends(get_settings),
     tools=Depends(site_plan_service.get_tools),
     runner=Depends(site_plan_service.get_runner),
+    collector=Depends(first_collect.get_runner),
+    collect_deps=Depends(first_collect.get_deps),
 ):
     """Сохранить сайт клиента. Новый или другой счетчик Метрики должен подходить к сайту (resource_match, Issue #494):
     422 resource_mismatch, 409 resource_in_other_project (счетчик уже в другом проекте этого аккаунта),
     409 not_connected и resource_unverifiable (сверить не с чем). Тот же счетчик, что уже сохранен, не сверяется:
     повторная правка сайта (Вебмастер, движок) не ломается и прежний выбор молча не снимается.
-    Новый адрес сам ставит первую диагностику (Issue #439, site_plan_service.after_save), тот же адрес повторно нет."""
+    Новый адрес сам ставит первую диагностику (Issue #439, site_plan_service.after_save), тот же адрес повторно нет.
+    Новый или другой счетчик Метрики или сайт Вебмастера сам ставит первый сбор их чисел (first_collect)."""
     if body.engine not in ("wordpress", "tilda", "bitrix", "other", "unknown", "static"):
         raise HTTPException(422, "bad_engine")
     try:
@@ -476,6 +480,10 @@ def put_site(
         site.blog_place, site.blog_url = None, None
         # подключение Тильды (Issue #807) тоже относилось к прежнему сайту: проект и поток другого сайта не подойдут
         site.tilda_project_id, site.tilda_feed_url = None, None
+    # первый сбор (first_collect): объект источника стал другим (номер счетчика, сайт Вебмастера); тот же объект нет
+    fresh = [name for name, before, after in (("metrika", site.metrika_counter_id, counter),
+                                              ("webmaster", site.webmaster_host_id, new_host))
+             if after is not None and after != before]
     site.url, site.engine = url, body.engine
     lead_goals.reset_on_counter_change(site, counter)  # выбор целей-заявок относился к прежнему счетчику (Issue #603)
     site.metrika_counter_id, site.webmaster_host_id = counter, new_host
@@ -485,6 +493,8 @@ def put_site(
     db.commit()
     view = _site_view(site, db)
     site_plan_service.after_save(db, cur.client.id, tools, runner, settings)
+    if fresh:
+        first_collect.safely(cur.client.id, fresh, collector, collect_deps)
     return view
 
 

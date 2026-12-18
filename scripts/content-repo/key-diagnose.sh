@@ -1,32 +1,36 @@
 #!/usr/bin/env bash
 # Разбор отказа ключа ech-content (deploy key) для публичного журнала: content-deliver.yml и content-input.yml вызывают его,
 # когда git не смог прочитать ech-content. Репозиторий ech публичный, журнал видят все (решения 67 и 83), поэтому печатаются
-# только фиксированные слова, число строк файла ключа и отпечаток ОТКРЫТОЙ части (он не секрет: GitHub показывает его на
-# странице Deploy keys, по нему владелец сверяет, тот ли ключ добавлен). Текст ошибок ssh, имя репозитория из приветствия
+# только фиксированные слова и число строк файла ключа. Отпечаток ключа не печатается (docs/COORDINATION.md, раздел 4а: отпечатки
+# в журналы не идут); тот ли ключ добавлен, показывает класс ответа GitHub. Текст ошибок ssh, имя репозитория из приветствия
 # GitHub и содержимое ключа не печатаются никогда.
-# Запуск: key-diagnose.sh <файл закрытого ключа> <known_hosts> <владелец/репозиторий>. Код всегда 0: это только пояснение.
+# Запуск: key-diagnose.sh <файл закрытого ключа> <known_hosts> <владелец/репозиторий> [файл-отметка очистки]. Отметку пишет работа:
+# 1, если при записи секрета она убрала символы CR или пробелы в конце строк (в самом файле ключа их уже нет). Код всегда 0.
 set -u
-key=${1:?}; kh=${2:?}; repo=${3:?}
+key=${1:?}; kh=${2:?}; repo=${3:?}; mark=${4:-}
 tmp=$(mktemp -d) || exit 0
 trap 'rm -rf "$tmp"' EXIT
 
 lines=$(wc -l < "$key" | tr -d ' ')
-if grep -q $'\r' "$key"; then cr="есть (перевод строки Windows)"; else cr="нет"; fi
+if [ -n "$mark" ] && [ "$(cat "$mark" 2>/dev/null)" = 1 ]; then
+  cr="были в секрете (переводы строк Windows или пробелы в конце строк), убраны работой"
+elif grep -qE $'\r|[[:blank:]]$' "$key"; then cr="есть в файле ключа (переводы строк Windows или пробелы в конце строк)"
+else cr="нет"; fi
 first=$(head -n 1 "$key" | tr -d '\r')
 case "$first" in
   "-----BEGIN OPENSSH PRIVATE KEY-----") kind="закрытый OpenSSH" ;;
   "-----BEGIN RSA PRIVATE KEY-----"|"-----BEGIN EC PRIVATE KEY-----"|"-----BEGIN PRIVATE KEY-----") kind="закрытый PEM" ;;
   ssh-ed25519\ *|ssh-rsa\ *|ecdsa-sha2-*|sk-*) kind="ОТКРЫТАЯ часть вместо закрытой (в секрет нужен файл без .pub)" ;;
   "") kind="пустая первая строка (лишний пробел или перевод строки в начале)" ;;
-  -----BEGIN*PRIVATE\ KEY-----?*) kind="закрытый ключ вставлен одной строкой (переводы строк потеряны)" ;;
+  -----BEGIN*PRIVATE\ KEY-----[[:blank:]]*)
+    if [ "$lines" -le 1 ]; then kind="закрытый ключ вставлен одной строкой (переводы строк потеряны)"
+    else kind="закрытый, но с лишними символами в первой строке"; fi ;;
   *) kind="не распознан (первая строка не -----BEGIN ... PRIVATE KEY-----)" ;;
 esac
-echo "разбор ключа: вид: $kind; строк: $lines; символы CR: $cr"
+echo "разбор ключа: вид: $kind; строк: $lines; лишние символы: $cr"
 
 if ssh-keygen -y -P '' -f "$key" > "$tmp/pub" 2> "$tmp/err"; then
   echo "разбор ключа: читается: да"
-  fp=$(ssh-keygen -l -E sha256 -f "$tmp/pub" 2>/dev/null | grep -oE 'SHA256:[A-Za-z0-9+/=]+' | head -n 1)
-  echo "разбор ключа: отпечаток открытой части: ${fp:-не получен} (сверить с Settings -> Deploy keys репозитория ech-content)"
 else
   if grep -qiE 'passphrase' "$tmp/err"; then
     echo "разбор ключа: читается: нет, ключ с паролем (нужна пара без пароля: ssh-keygen -N \"\")"
@@ -47,7 +51,7 @@ elif grep -qF 'Permission denied (publickey)' "$tmp/out"; then
   echo "разбор ключа: GitHub: ключ отвергнут (открытой части нет среди Deploy keys ни одного репозитория или ключ отозван)"
 elif grep -qiE 'host key verification failed|REMOTE HOST IDENTIFICATION' "$tmp/out"; then
   echo "разбор ключа: GitHub: ключ узла github.com не совпал с закрепленным (scripts/content-repo/github-known-hosts)"
-elif grep -qiE 'timed out|could not resolve|connection refused|network is unreachable|connection closed' "$tmp/out"; then
+elif grep -qiE 'timed out|could not resolve|connection refused|connection reset|network is unreachable|connection closed' "$tmp/out"; then
   echo "разбор ключа: GitHub: нет соединения с github.com по SSH"
 else
   echo "разбор ключа: GitHub: ответ не распознан (код ssh $rc)"

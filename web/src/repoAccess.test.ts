@@ -152,7 +152,7 @@ describe("доступ через приложение GitHub", () => {
   });
   it("тексты согласия честно называют права, от чьего имени работаем, сборку и отзыв", () => {
     expect(APP_CONSENT_VERSION).toBe("2026-12-17.1");
-    expect(APP_AUTO_MERGE_VERSION).toBe("2026-12-17.1");
+    expect(APP_AUTO_MERGE_VERSION).toBe("2026-12-18.1");
     const risks = APP_CONSENT_RISKS.join("\n");
     for (const part of [/Echo-AI-clients/, /Contents/, /Pull requests/, /\.github\/workflows/, /echo-ai-clients\[bot\]/, /сборку/, /48 часов/, /7 суток/, /Configure/, /echo\//]) expect(risks).toMatch(part);
     expect(risks).not.toMatch(/ваш токен/);

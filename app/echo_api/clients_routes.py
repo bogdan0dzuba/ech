@@ -86,6 +86,12 @@ def _items(db: Session, page: list[dict]) -> list[dict]:
             "commerce": r["commerce"],  # registered, trial, active, suspended, ended, internal (решение 945, п. 4)
             "stage": r["stage"],
             "sources": {k: v["state"] for k, v in r["sources"].items()},  # metrika, webmaster, gsc, ga4
+            # подробности значков (решение 946): причина, дата последней проверки, у Метрики визиты последних дней.
+            # Google: дата проверки доступа, не данных (решение 110)
+            "source_details": {k: {"reason": v["reason"], "checked_at": v["checked_at"], "checked": v["checked"],
+                                   "grace": bool(v.get("grace")),  # разовая техническая ошибка при недавних числах
+                                   **({"fresh_visits": v.get("fresh_visits")} if k == "metrika" else {})}
+                               for k, v in r["sources"].items()},
             "publish": r["publish"],  # connected, manual, ...; null: нет сайта или проверка не вышла
             "ready": r["ready"],  # «Готов к работе»: аналитика подключена и публикация работает (решение 926)
             "problem": r["problem"],

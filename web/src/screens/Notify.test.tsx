@@ -89,7 +89,7 @@ describe("экран «Уведомления»", () => {
     expect((a.getByLabelText("Раз в день, в 10:00") as HTMLInputElement).checked).toBe(true);
     expect((a.getByLabelText(/Опубликованные статьи/) as HTMLInputElement).checked).toBe(true);
     expect((a.getByLabelText(/Позиции в поиске/) as HTMLInputElement).disabled).toBe(true); // нет сборщика: нет данных
-    expect(a.getByText(/Нет данных: сборщика позиций еще нет/)).toBeTruthy();
+    expect(a.getByText(/Пока не присылаем: этой сводки еще нет/)).toBeTruthy();
     expect((a.getByRole("button", { name: "Сохранить" }) as HTMLButtonElement).disabled).toBe(true);
     expect(a.getByText("еще не было")).toBeTruthy();
   });

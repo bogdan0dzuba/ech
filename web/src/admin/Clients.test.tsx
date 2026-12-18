@@ -79,6 +79,7 @@ describe("Клиенты: список", () => {
     expect(screen.getByText("owner@example.test")).toBeTruthy();
     expect(screen.getByText("Вход: Почта и одноразовый код")).toBeTruthy();
     expect(screen.getAllByText("Аналитика подключена").length).toBeGreaterThan(0);
+    expect(screen.queryByText("Готов к работе")).toBeNull(); // публикация connected, но отметки сервер не дал
     expect(screen.getByRole("img", { name: "Яндекс Метрика: Данные идут" })).toBeTruthy();
     expect(screen.getByRole("img", { name: "Яндекс Вебмастер: Данные давние" })).toBeTruthy();
     expect(screen.getByRole("img", { name: "Google Search Console: Нужно действие" })).toBeTruthy();
@@ -86,6 +87,13 @@ describe("Клиенты: список", () => {
     expect(screen.getByText("Автоматически")).toBeTruthy();
     expect(screen.getByText("Старт")).toBeTruthy();
     expect(screen.getByText("сегодня")).toBeTruthy();
+  });
+
+  it("решение 926: «Готов к работе» отметкой сервера (поручение 18.12, п. 4), этап аналитики без нее", async () => {
+    const row = item("9", { name: "Готовый", stage: "analytics_connected", publish: "manual", ready: true });
+    mount({ listClients: vi.fn().mockResolvedValue(list([row])) });
+    expect(await screen.findByText("Готов к работе")).toBeTruthy();
+    expect(screen.getByRole("group", { name: "Этап аналитики" })).toBeTruthy();
   });
 
   it("нет почты, входов, тарифа и публикации: честные слова, не пусто и не ноль", async () => {
@@ -96,7 +104,7 @@ describe("Клиенты: список", () => {
     expect(screen.getByText("сайт не указан")).toBeTruthy();
     expect(screen.getByText("Не входил")).toBeTruthy();
     expect(screen.getByText("Тариф не назначен")).toBeTruthy();
-    expect(screen.getByText("Нет данных")).toBeTruthy(); // публикация без сайта: нет данных, а не «не подключена»
+    expect(screen.getByText("Нет сайта")).toBeTruthy(); // публикация без сайта: «нет сайта», а не «не подключена»
     expect(screen.getByText("Оплата: нужен раздел «ДДС и финансы»")).toBeTruthy();
   });
 
@@ -220,6 +228,14 @@ describe("Клиенты: разбор ответов", () => {
 });
 
 describe("Клиенты: карточка", () => {
+  it("решение 926: публикация работает: «Публикация подключена» с меткой, а не «статьи выходят»; «Готов к работе» в шапке", async () => {
+    const row = item("8", { name: "Подключенный", stage: "analytics_connected", publish: "connected", ready: true });
+    openCard(row, {}, { ready: true, next_action: { code: "none", who: "none" }, next_publish: { code: "none", who: "none" },
+      publish: { state: "connected", kind: "repo", reason: null, fix: null, handoff: null, blog_place: "path" } });
+    const pub = (await screen.findByText("Публикация подключена")).closest("[data-next]") as HTMLElement;
+    expect(within(pub).getByText("Автоматически")).toBeTruthy();
+    expect(screen.getAllByText("Готов к работе").length).toBeGreaterThan(0);
+  });
   it("кто, как связаться, что подключено, что дальше", async () => {
     const row = item("7", { name: "Ромашка", stage: "connecting", sources: { metrika: "problem", webmaster: "todo", gsc: "off", ga4: "off" }, last_activity_at: "2026-12-10T10:00:00Z" });
     openCard(row, {}, {

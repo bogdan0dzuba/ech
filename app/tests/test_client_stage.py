@@ -63,11 +63,15 @@ def test_stages_in_order(db):
     assert [out[x]["stage"] for x in (a, b, c, d, e)] == ["registered", "site_added", "connecting",
                                                           "analytics_connected", "analytics_connected"]
     assert out[e]["publish"] == "manual" and out[d]["publish"] == "action_required"
+    # «Готов к работе» (поручение 18.12, п. 4; Issue 915) производной отметкой: аналитика и публикация вместе
+    assert out[e]["ready"] is True and out[e]["status"] == "ready"
+    assert out[d]["ready"] is False and out[d]["status"] == "analytics_connected"
     assert out[a]["publish"] is None  # без сайта публикацию не проверяем
     # блог подключен (раздел сайта) раньше аналитики: готовность публикации видна, этап остается «подключает аналитику»
     f = make(db, yandex="active", engine="other", blog_place="path", blog_url="https://y.example.test/blog/")
     out = cs.stages(db, [b, c, f], client_overview.publish_state)
     assert out[f]["stage"] == "connecting" and out[f]["publish"] == "manual"
+    assert out[f]["ready"] is False and out[f]["status"] == "connecting"  # публикация без аналитики не «готов»
     assert out[b]["publish"] == "action_required" and out[c]["publish"] == "action_required"
 
 

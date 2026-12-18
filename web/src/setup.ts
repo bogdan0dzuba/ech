@@ -15,6 +15,8 @@ export interface SetupStep {
   note: string;
   /** Шаг клиента сделан, но дальше ждем команду Echo AI (формат статьи репозитория сайта): статьи пока не выходят. */
   waitingUs?: boolean;
+  /** Место для статей это раздел сайта, куда статьи ставит сам клиент: сами мы не публикуем (решение 94). */
+  manual?: boolean;
 }
 
 /**
@@ -36,7 +38,7 @@ export const TRACK: Record<SetupStep["id"], ReadinessTrack> = {
 
 /** Готовность одним словом и фразой для клиента. ready: готово; waiting_us: от клиента ничего не нужно, ждет команду Echo AI. */
 export interface Readiness {
-  state: "ready" | "partial" | "todo" | "attention" | "unknown" | "skipped" | "waiting_us";
+  state: "ready" | "partial" | "todo" | "attention" | "unknown" | "skipped" | "waiting_us" | "manual";
   text: string;
 }
 
@@ -45,7 +47,8 @@ const titles = (xs: SetupStep[]) => xs.map((s) => s.title).join(", ");
 /**
  * Две готовности (решение 926): «Аналитика» и «Публикация статей» считаются отдельно, ни одна не ждет другую.
  * Аналитика готова, когда подключены и Метрика, и Вебмастер (как этап «Аналитика подключена» в админке); любой
- * подключенный источник уже дает числа (partial). Статьи готовы, когда сделаны бриф и место публикации.
+ * подключенный источник уже дает числа (partial). Статьи готовы, когда сделаны бриф и место публикации и публикуем мы;
+ * раздел сайта, куда статьи ставит клиент, это manual («Ставите сами»), формат репозитория за нами это waiting_us.
  * Нет ответа сервера = unknown («нет данных»), а не «не готово».
  */
 export function readiness(steps: SetupStep[]): { analytics: Readiness; articles: Readiness } {
@@ -75,6 +78,8 @@ export function readiness(steps: SetupStep[]): { analytics: Readiness; articles:
   else if (of(ar, "todo").length > 0) articles = { state: "todo", text: `Осталось: ${titles(of(ar, "todo"))}` };
   else if (of(ar, "unknown").length > 0) articles = { state: "unknown", text: `Нет данных: ${titles(of(ar, "unknown"))}` };
   else if (access?.waitingUs) articles = { state: "waiting_us", text: access.note };
+  // раздел сайта без нашей публикации: не «готова», статьи ставит клиент (решение 94, приемка PR 926, Д1)
+  else if (access?.manual) articles = { state: "manual", text: "Ставите сами: статьи выходят в разделе сайта, сами мы их не публикуем" };
   else articles = { state: "ready", text: "Готова: бриф заполнен, место для статей подключено" };
   return { analytics, articles };
 }
@@ -167,13 +172,13 @@ export type BlogLoad = { status: "loading" } | { status: "failed" } | { status: 
  * Шаг «Доступ» у сайта не на WordPress: доступа в сайт нет, статьи выходят в блоге на поддомене, и состояние шага это состояние блога.
  * Нет ответа сервера (не запрашивали, грузится, сбой) = unknown: «нет данных», а не «не сделано».
  */
-function blogStep(me: Me, blog: BlogLoad | undefined, skipped: ReadonlySet<string> | undefined): Pick<SetupStep, "state" | "note"> {
+function blogStep(me: Me, blog: BlogLoad | undefined, skipped: ReadonlySet<string> | undefined): Pick<SetupStep, "state" | "note" | "manual"> {
   if (!me.site) return { state: "todo", note: "Сначала укажите сайт, потом подключите блог" };
   // Пропуск прячет «нет данных» и «ждет подтверждения» так же, как строка «Блог» на «Подключениях» (withSkip); проблему не прячет.
   const isSkipped = Boolean(skipped?.has("blog") || skipped?.has("access"));
   // Сначала ответ «где выходят статьи» (решение 768): без него поддомен не предлагаем.
   if (!me.site.blog_place) return isSkipped ? { state: "skipped", note: "Пропущено: блог не подключен, подключить можно позже" } : { state: "todo", note: "Подключите блог: кабинет сам найдет его на сайте, нажмите главную кнопку подключения" };
-  if (me.site.blog_place === "path") return { state: "done", note: me.site.tilda_connected ? `Статьи в разделе ${me.site.blog_url ?? "сайта"}: на Тильде их ставим мы` : `Статьи в разделе ${me.site.blog_url ?? "сайта"}. Мы не публикуем сами: вы или помощник ставите страницу и вносите адрес` };
+  if (me.site.blog_place === "path") return me.site.tilda_connected ? { state: "done", note: `Статьи в разделе ${me.site.blog_url ?? "сайта"}: на Тильде их ставим мы` } : { state: "done", manual: true, note: `Статьи в разделе ${me.site.blog_url ?? "сайта"}. Мы не публикуем сами: вы или помощник ставите страницу и вносите адрес` };
   const skippedStep = { state: "skipped" as const, note: "Пропущено, статьи без блога не выйдут: подключить можно позже" };
   if (blog?.status === "failed" && isSkipped) return skippedStep;
   if (!blog || blog.status !== "ready") return { state: "unknown", note: blog?.status === "loading" ? "Проверяем состояние блога" : "Нет данных о состоянии блога" };

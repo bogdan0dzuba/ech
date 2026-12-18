@@ -44,13 +44,14 @@ export default function ClientCard({ id }: { id: string }) {
   }
   const c = q.data;
   const next = nextActionText(c.next_action);
-  const nextPub = c.next_publish.code === "none" ? { title: "Статьи выходят", hint: publishLabel(c.publish?.state).label } : nextActionText(c.next_publish);
+  // connected еще не значит «выходят сами» (публикатор, слияние: решение 911), manual ставит клиент: нейтрально
+  const nextPub = c.next_publish.code === "none" ? { title: "Публикация подключена", hint: publishLabel(c.publish?.state).label } : nextActionText(c.next_publish);
   const domain = domainOf(c.site?.url ?? null);
   return (
     <div className="stack-lg">
       {back}
       <PageHead title={c.name} sub={domain ?? "Сайт не указан"}>
-        <StageBadge stage={c.stage} />
+        <StageBadge stage={c.stage} ready={c.ready} />
         {c.row.publishing_paused && <Badge tone="warn">Публикации на паузе</Badge>}
       </PageHead>
 

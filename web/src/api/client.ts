@@ -923,6 +923,7 @@ function normalizeAdminClient(x: unknown): AdminClient {
     stage: clientStage(o.stage),
     sources: Object.fromEntries(CLIENT_SOURCE_KEYS.map((k) => [k, sourceState(src[k])])) as Record<ClientSourceKey, ClientSourceState>,
     publish: strOrNull(o.publish),
+    ready: o.ready === true,
     problem: o.problem === true,
     publishing_paused: o.publishing_paused
       ? {
@@ -985,6 +986,7 @@ export function normalizeClientCard(raw: unknown): AdminClientCard {
           return { key: str(q.key), title: str(q.title), status: str(q.status), reason: strOrNull(q.reason), observed_at: strOrNull(q.observed_at), have: countOr0(q.have), total: countOr0(q.total) };
         }),
       })),
+    ready: r.ready === true,
     publish: pub ? { state: strOrNull(pub.state), kind: strOrNull(pub.kind), reason: strOrNull(pub.reason), fix: strOrNull(pub.fix), handoff: strOrNull(pub.handoff), blog_place: strOrNull(pub.blog_place) } : null,
     problems: (Array.isArray(r.problems) ? r.problems : []).map((p) => ({ where: str(asObj(p).where), reason: strOrNull(asObj(p).reason) })),
     next_action: { code: str(next.code, "none"), who: who(next.who), reason: strOrNull(next.reason) },

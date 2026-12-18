@@ -14,6 +14,9 @@
 analytics_connected (выбраны и счетчик, и сайт Вебмастера, права не опровергнуты). Готовность публикации статей
 отдельная (`publish`, состояние `publish_connection.status`) и этап не меняет (решение 926): клиент с подключенной
 аналитикой готов к сбору чисел, даже если блог еще не подключен, а неподключенный блог не прячет проблем аналитики.
+«Готов к работе» (статус из поручения владельца 18.12, пункт 4; решение 894 п. 7, Issue 915) остается производной
+отметкой `ready`: аналитика подключена и публикация работает (connected или manual). Отметка ничего не держит: она
+только итог двух готовностей. Строка статуса для приглашений (`status`): ready, иначе этап.
 «Приглашен» этапом клиента не является: приглашение живет до регистрации (`client_invites`). Google (Search Console,
 GA4) в этапы не входит: он необязателен (решение 802); его состояние показывается отдельно.
 """
@@ -174,8 +177,16 @@ def stages(db: Session, client_ids, publish_state=None) -> dict[uuid.UUID, dict]
     for cid in ids:
         mine = states[cid]
         publish = publish_state(db, cid) if cid in have_site and publish_state is not None else None
-        out[cid] = {"stage": stage_of(cid in have_site, cid in have_conn, mine), "sources": mine, "publish": publish}
+        stage = stage_of(cid in have_site, cid in have_conn, mine)
+        ready = is_ready(stage, publish)
+        out[cid] = {"stage": stage, "sources": mine, "publish": publish, "ready": ready,
+                    "status": "ready" if ready else stage}
     return out
+
+
+def is_ready(stage: str, publish: str | None) -> bool:
+    """«Готов к работе»: аналитика подключена и статьи выходят (сами или клиент ставит их сам). Производная отметка."""
+    return stage == "analytics_connected" and publish in _PUBLISH_READY
 
 
 # Что делать дальше (карточка): первый невыполненный шаг по порядку, отдельно для аналитики (`next_action`) и для

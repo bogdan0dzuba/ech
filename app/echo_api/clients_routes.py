@@ -74,7 +74,8 @@ def _items(db: Session, page: list[dict]) -> list[dict]:
             "plan": None if r["plan"] is None else {"title": r["plan"]["title"]},
             "stage": r["stage"],
             "sources": {k: v["state"] for k, v in r["sources"].items()},  # metrika, webmaster, gsc, ga4
-            "publish": r["publish"],  # connected, manual, ...; null: проверка не нужна или не вышла
+            "publish": r["publish"],  # connected, manual, ...; null: нет сайта или проверка не вышла
+            "ready": r["ready"],  # «Готов к работе»: аналитика подключена и публикация работает (решение 926)
             "problem": r["problem"],
         })
     return items

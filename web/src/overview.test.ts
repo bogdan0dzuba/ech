@@ -151,5 +151,7 @@ describe("две готовности (решение 926)", () => {
     expect(readiness([st("site", "done"), st("access", "unknown"), st("brief", "done")]).articles.state).toBe("unknown");
     // доступ к репозиторию есть, формат за нами: «настраиваем мы», не «готова»
     expect(readiness([st("site", "done"), { ...st("access", "done"), waitingUs: true }, st("brief", "done")]).articles.state).toBe("waiting_us");
+    // раздел сайта, куда статьи ставит клиент: не «готова» (приемка PR 926, Д1)
+    expect(readiness([st("site", "done"), { ...st("access", "done"), manual: true }, st("brief", "done")]).articles).toMatchObject({ state: "manual", text: expect.stringMatching(/Ставите сами/) });
   });
 });

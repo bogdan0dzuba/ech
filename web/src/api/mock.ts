@@ -1389,10 +1389,10 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
   const demoClients: AdminClient[] = [
     { id: "c2", name: "ВентПром (демо)", slug: "c-3f9a1b2c", slug_locked: null, site_url: "https://ventprom.example", created_at: "2026-12-09T09:00:00Z", last_login_at: "2026-12-11T08:30:00Z", yandex: "connected", publishing_paused: null, baseline: { state: "none", waiting: 1 },
       owner: { email: "director@ventprom.example", login_methods: ["email"], is_staff: false, members: 2 }, last_activity_at: "2026-12-11T08:30:00Z", plan: { title: "Старт" }, stage: "analytics_connected",
-      sources: { metrika: "ok", webmaster: "ok", gsc: "off", ga4: "off" }, publish: "action_required", problem: false },
+      sources: { metrika: "ok", webmaster: "ok", gsc: "off", ga4: "off" }, publish: "action_required", ready: false, problem: false },
     { id: "c1", name: "Echo AI (демо)", slug: "echo-ai", slug_locked: "slug_public_repo", site_url: "https://echo-ai.tech", created_at: "2026-12-08T09:00:00Z", last_login_at: null, yandex: null, publishing_paused: { at: "2026-12-10T10:00:00Z", reason: "демо: проверка", by: "admin" }, baseline: { state: "late", waiting: 0 },
       owner: { email: null, login_methods: ["yandex"], is_staff: true, members: 1 }, last_activity_at: null, plan: null, stage: "site_added",
-      sources: { metrika: "off", webmaster: "off", gsc: "off", ga4: "off" }, publish: null, problem: false },
+      sources: { metrika: "off", webmaster: "off", gsc: "off", ga4: "off" }, publish: null, ready: false, problem: false },
   ];
   // Исходный срез (решение 85, Issue #625): в демо у ВентПрома есть свежие числа индексации, остальное «нет данных».
   const BASELINE_REASONS: Record<string, string> = {
@@ -3488,6 +3488,7 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
         owner: c.owner && { ...c.owner, yandex_login: c.owner.email ? null : "demo-login", disabled: false, last_login_at: c.last_login_at, last_activity_at: c.last_activity_at },
         plan: c.plan && { title: c.plan.title, articles_per_month: 8, term_months: 3, started_on: "2026-12-10" },
         stage: c.stage,
+        ready: c.ready,
         sources: [
           { key: "metrika", state: c.sources.metrika, reason: null, parts: c.sources.metrika === "ok" ? [part("goals", "Цели и визиты", "ok", "2026-12-17T06:00:00Z", 3, 4)] : [] },
           { key: "webmaster", state: c.sources.webmaster, reason: null, parts: c.sources.webmaster === "ok" ? [part("webmaster", "Права на сайт в Вебмастере", "ok", "2026-12-16T06:00:00Z", 0, 1), part("search", "Показы и клики в Яндексе", "ok", "2026-12-17T06:00:00Z", 3, 3)] : [] },

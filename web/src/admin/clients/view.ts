@@ -10,7 +10,9 @@ export const STAGE: Record<ClientStage, { label: string; hint: string }> = {
   connecting: { label: "Подключает аналитику", hint: "Подключение начато, счетчик или сайт в Вебмастере не выбраны" },
   analytics_connected: { label: "Аналитика подключена", hint: "Метрика и Вебмастер выбраны: клиент готов к сбору чисел; публикация статей готовится отдельно" },
 };
-/** Этап это готовность аналитики (решение 926): публикация статей своей колонкой и своим следующим действием. */
+/** «Готов к работе» (поручение владельца 18.12, п. 4): не этап, а итог двух готовностей, сервер дает поле ready. */
+export const READY_LABEL = "Готов к работе";
+/** Этап это готовность аналитики (решение 926): публикация статей своей строкой и своим следующим действием. */
 export const STAGES: ClientStage[] = ["registered", "site_added", "connecting", "analytics_connected"];
 
 export const SOURCE: Record<ClientSourceKey, { label: string; short: string; optional?: boolean }> = {

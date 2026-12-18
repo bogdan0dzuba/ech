@@ -148,7 +148,7 @@ def _derive(db: Session, base: list[tuple]) -> list[dict]:
         rows.append({
             "id": cid, "name": name, "slug": slug, "created_at": created, "client_status": status, "site_url": url,
             "owner": owner, "plan": pack.get(cid), "stage": info["stage"], "sources": info["sources"],
-            "publish": info["publish"], "problem": problem_of(info),
+            "publish": info["publish"], "ready": info["ready"], "problem": problem_of(info),
             "last_activity_at": owner["last_activity_at"] if owner else None,
         })
     return rows
@@ -267,6 +267,7 @@ def card(db: Session, client: Client) -> dict:
         "owner": None if owner is None else {k: v for k, v in owner.items() if k != "user_id"},
         "plan": pack,
         "stage": stage,
+        "ready": stage_mod.is_ready(stage, publish["state"] if publish else None),
         "sources": sources,
         "publish": None if publish is None else {
             k: publish.get(k) for k in ("state", "kind", "reason", "fix", "handoff", "blog_place")},

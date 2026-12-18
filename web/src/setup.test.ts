@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { Connection, Me, WordPressAccess } from "./api/types";
 import { GA4_SCOPE, GSC_SCOPE } from "./google";
-import { computeSteps, needsYandexHint, type WordPressLoad } from "./setup";
+import { computeSteps, needsYandexHint, readiness, type WordPressLoad } from "./setup";
 
 const base: Me = {
   user: { id: "u", display_name: "Иван Петров", yandex_login: "ivan", email: null, yandex_linked: true },
@@ -26,6 +26,13 @@ describe("шаги запуска", () => {
     expect(step.title).toBe("Статьи в разделе сайта");
     expect(step.state).toBe("done");
     expect(step.note).toBe("Статьи в разделе https://a.ru/blog/. Мы не публикуем сами: вы или помощник ставите страницу и вносите адрес");
+  });
+  it("решение 926, приемка Д1: раздел сайта без Тильды это «Ставите сами», а не «Готова»; с Тильдой готова", () => {
+    const site = { url: "https://a.ru", engine: "other" as const, blog_place: "path" as const, blog_url: "https://a.ru/blog/", metrika_counter_id: null, webmaster_host_id: null };
+    const manual = readiness(computeSteps({ ...base, site }, { briefFilled: true }));
+    expect(manual.articles.state).toBe("manual");
+    const tilda = readiness(computeSteps({ ...base, site: { ...site, engine: "tilda" as const, tilda_connected: true } }, { briefFilled: true }));
+    expect(tilda.articles.state).toBe("ready");
   });
   it("сайт и счетчик выбраны: шаги готовы", () => {
     const me = { ...base, site: { url: "https://a.ru", engine: "tilda" as const, blog_place: "subdomain" as const, metrika_counter_id: "1", webmaster_host_id: "h" } };

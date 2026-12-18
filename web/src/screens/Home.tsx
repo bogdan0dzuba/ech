@@ -45,6 +45,7 @@ const READY_LABEL: Record<Readiness["state"], { label: string; tone?: "ok" | "wa
   unknown: { label: "Нет данных" },
   skipped: { label: "Пропущено" },
   waiting_us: { label: "Настраиваем мы", tone: "accent" },
+  manual: { label: "Ставите сами" },
 };
 
 /** К чему относится шаг в «Нужно от вас»; шаги по желанию так и называются. */

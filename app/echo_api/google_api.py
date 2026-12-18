@@ -197,6 +197,21 @@ def page_pattern(page_url):
     return "^" + re.escape(base.rstrip("/") if len(path) > 1 else base) + ("/?$" if len(path) > 1 else "$")
 
 
+def gsc_position(raw) -> float | None:
+    """Средняя позиция строки Search Console или None («позиции нет»): Google не прислал ее, прислал null или число
+    меньше 1 (у ресурса без показов Search Console отдает строку из нулей, позиция 0 там значит «позиции нет», а не
+    первое место). Нечисло, NaN, бесконечность и отрицательное значение это непонятный ответ (ApiError unavailable).
+    Позицию без показов отбрасывает вызывающий (у него есть показы строки)."""
+    if raw is None:
+        return None
+    if isinstance(raw, bool) or not isinstance(raw, int | float):
+        raise ApiError("unavailable")
+    value = float(raw)
+    if not math.isfinite(value) or value < 0:
+        raise ApiError("unavailable")
+    return value if value >= 1 else None
+
+
 def valid_site_url(value):
     return isinstance(value, str) and len(value) <= 300 and GSC_SITE_RE.fullmatch(value) is not None
 
@@ -346,10 +361,13 @@ class GoogleApi:
             return None
         try:
             r = rows[0]
-            return {"impressions": int(r["impressions"]), "clicks": int(r["clicks"]),
-                    "ctr": float(r["ctr"]), "avg_position": float(r["position"])}
-        except (KeyError, TypeError, ValueError, IndexError):
+            out = {"impressions": int(r["impressions"]), "clicks": int(r["clicks"]), "ctr": float(r["ctr"]),
+                   "avg_position": gsc_position(r.get("position"))}
+        except (KeyError, TypeError, ValueError, IndexError, AttributeError, OverflowError):
             raise ApiError("unavailable") from None
+        if out["impressions"] < 0 or out["clicks"] < 0 or not math.isfinite(out["ctr"]) or out["ctr"] < 0:
+            raise ApiError("unavailable")  # NaN, бесконечность и отрицательные числа не принимаются
+        return out
 
     def gsc_generative_totals(self, token, site_url, start, end):
         """Показы, клики и CTR генеративного поиска Google (AI Overviews, AI Mode) за даты start..end: тот же метод
@@ -429,9 +447,8 @@ class GoogleApi:
                     raise ApiError("unavailable")  # позиция есть: ответ общий, а не генеративный (как totals)
                 item = {"impressions": int(r["impressions"]), "clicks": int(r["clicks"]), "ctr": float(r["ctr"])}
                 if not generative:
-                    item["avg_position"] = float(r["position"])
-                if item["impressions"] < 0 or item["clicks"] < 0 or any(
-                        not math.isfinite(item[k]) or item[k] < 0 for k in ("ctr", "avg_position") if k in item):
+                    item["avg_position"] = gsc_position(r.get("position"))
+                if item["impressions"] < 0 or item["clicks"] < 0 or not math.isfinite(item["ctr"]) or item["ctr"] < 0:
                     raise ApiError("unavailable")  # NaN, бесконечность и отрицательные числа не принимаются
                 out[day] = item
         except (KeyError, TypeError, ValueError, IndexError, AttributeError, OverflowError):

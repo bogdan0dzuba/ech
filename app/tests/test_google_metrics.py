@@ -790,7 +790,8 @@ def test_generative_zero_from_google_is_zero(genv, web, db, gw, ggw, api):
     cid = world(web, db, ggw)
     api.gen = {"impressions": 0, "clicks": 0, "ctr": 0.0}
     collect(cid, ggw, api)
-    assert values(health(web)["google_genai"]) == {"impressions": 0, "clicks": 0, "ctr": 0.0}
+    # нули показов и кликов это числа Google, а CTR без показов нет (решение 874, как нулевой день решения 805)
+    assert values(health(web)["google_genai"]) == {"impressions": 0, "clicks": 0, "ctr": None}
 
 
 @pytest.mark.parametrize("code", ["forbidden", "scope_missing", "app_unavailable", "unavailable", "rate_limited"])
@@ -976,3 +977,81 @@ def test_generative_no_rows_without_old_numbers_is_no_data(genv, web, db, gw, gg
     gg = health(web)["google_genai"]
     assert (gg["status"], gg["reason"], gg["items"], gg["note"].startswith("Проверено: ")) == (
         "no_data", "google_no_rows", [], True)
+
+
+# ---- нулевые показы и позиция, которой нет (решение 874, echo-ai.tech 18.12.2026) -----------------------------
+
+def _real_api(reply):
+    """Настоящий разбор GoogleApi поверх ответа Search Console (без сети): так проверяется путь «ответ -> кабинет»."""
+    from echo_api.google_api import GoogleApi
+
+    def request(method, url, headers, body=None):
+        if "generativeAi" in str(body):
+            return {}  # генеративного замера в этих проверках нет: строк нет
+        return reply
+
+    return GoogleApi(request=request)
+
+
+class _RealSearchApi(FakeApi):
+    def __init__(self, reply):
+        super().__init__()
+        self.real = _real_api(reply)
+
+    def gsc_totals(self, token, site_url, start, end):
+        self.calls.append(("gsc", token, site_url, start, end))
+        return self.real.gsc_totals(token, site_url, start, end)
+
+
+@pytest.mark.parametrize("row_reply", [
+    {"clicks": 0, "impressions": 0, "ctr": 0, "position": 0},  # так отвечает ресурс без показов (позиция 0)
+    {"clicks": 0, "impressions": 0, "ctr": 0},  # позиции в строке нет
+    {"clicks": 0, "impressions": 0, "ctr": 0, "position": None},
+    {"clicks": 0, "impressions": 0, "ctr": 0, "position": 7.5},  # позиция без показов не принимается
+])
+def test_zero_impressions_row_is_google_zero_without_ctr_and_position_not_check_error(row_reply, genv, web, db, gw,
+                                                                                        ggw, api):
+    cid = world(web, db, ggw)
+    real = _RealSearchApi({"rows": [row_reply]})
+    counts = collect(cid, ggw, real)
+    assert counts["error"] == 0 and counts["ok"] >= 1
+    r = row(db, cid, "google_search")
+    assert (r.status, r.error) == ("ok", None)
+    assert r.data == {"impressions": 0, "clicks": 0, "ctr": None, "avg_position": None}
+    gs = health(web)["google_search"]
+    assert gs["status"] == "ok" and gs["reason"] is None
+    assert values(gs) == {"impressions": 0, "clicks": 0, "ctr": None, "avg_position": None}  # не 0 и не 1-е место
+
+
+@pytest.mark.parametrize("pos,expected", [(None, None), ("missing", None), (0.4, None), (3.456, 3.46)])
+def test_position_absent_or_below_one_with_impressions_is_no_position_not_error(pos, expected, genv, web, db, gw,
+                                                                                  ggw, api):
+    cid = world(web, db, ggw)
+    reply_row = {"clicks": 2, "impressions": 40, "ctr": 0.05}
+    if pos != "missing":
+        reply_row["position"] = pos
+    collect(cid, ggw, _RealSearchApi({"rows": [reply_row]}))
+    assert values(health(web)["google_search"]) == {"impressions": 40, "clicks": 2, "ctr": 5.0,
+                                                    "avg_position": expected}
+
+
+@pytest.mark.parametrize("bad", [
+    {"clicks": 0, "impressions": 0, "ctr": 0, "position": -1},
+    {"clicks": 0, "impressions": 0, "ctr": 0, "position": "x"},
+    {"clicks": 0, "impressions": 0, "ctr": 0, "position": float("nan")},
+    {"clicks": 0, "impressions": 0, "ctr": -0.1, "position": 0},
+    {"clicks": 0, "impressions": -1, "ctr": 0, "position": 0},
+])
+def test_impossible_search_row_is_still_an_error_not_a_zero(bad, genv, web, db, gw, ggw, api):
+    cid = world(web, db, ggw)
+    counts = collect(cid, ggw, _RealSearchApi({"rows": [bad]}))
+    assert counts["error"] == 1
+    r = row(db, cid, "google_search")
+    assert (r.status, r.error, r.data) == ("error", "unavailable", None)
+
+
+def test_clicks_above_zero_impressions_stay_a_check_error(genv, web, db, gw, ggw, api):
+    cid = world(web, db, ggw)
+    collect(cid, ggw, _RealSearchApi({"rows": [{"clicks": 3, "impressions": 0, "ctr": 0, "position": 0}]}))
+    r = row(db, cid, "google_search")
+    assert (r.status, r.error) == ("error", "bad_response")  # кликов больше показов: число неверно, не ноль

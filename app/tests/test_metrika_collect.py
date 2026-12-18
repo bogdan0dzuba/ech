@@ -488,11 +488,17 @@ def test_api_accepts_only_known_report_filter():
     assert len(seen) == 2  # чужой фильтр до сети не доходит
 
 
-def test_zero_visits_from_metrika_is_a_real_zero_but_missing_numbers_are_not(db, gw, world):
+def test_window_without_visits_is_no_rows_not_zero_and_missing_numbers_are_not_numbers(db, gw, world):
+    # решение 874: итог 0 визитов за окно это «Метрика визитов не зафиксировала» (строк отчета нет; счетчик новый или
+    # его кода нет на сайте), а не ноль трафика: отметка проверки no_rows без чисел, на экране своя причина
     cid = make_client(db, picked=[1])
     world.add(111, "TOKEN-A", goals=[1], visits=0, reaches={1: 0})
-    assert collect(gw, world, cid) == "ok" and row(db, cid).data == {
-        "visits": 0, "visits_no_robots": 0, "leads": 0, "leads_set": lead_goals.fingerprint([1])}
+    assert collect(gw, world, cid) == "no_visits"
+    r = row(db, cid)
+    assert (r.status, r.error, r.data) == ("error", "no_rows", None)
+    v = view(db, cid)
+    assert (v["status"], v["reason"], v["items"], v["observed_at"]) == ("no_data", "metrika_no_visits", [], None)
+    assert v["note"].startswith("Проверено: ")
     other = make_client(db, 2, "TOKEN-B", 222)
     world.add(222, "TOKEN-B", goals=[1])
     world.fail[(222, "stat")] = (200, {"data": []})  # Метрика строк не дала: чисел нет совсем

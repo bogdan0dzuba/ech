@@ -803,3 +803,72 @@ def test_empty_filtered_report_does_not_turn_humans_into_zero(web, db, client, g
     run_client(db, client, gw, EmptyFiltered(), day=t)
     rows = days_rows(db, client)
     assert rows and all(r.data.get("visits_no_robots") is None for r in rows.values() if r.data)
+
+
+# ---- новый клиент без накопленной статистики (решение 874, echo-ai.tech 18.12.2026) --------------------------------
+
+def _gsc_site(web, db, ggw):  # noqa: F811
+    sign_in(web)
+    connect(web, None, ggw)
+    cid = cid_of(db)
+    db.add(Site(client_id=cid, url="https://example.ru", engine="wordpress", gsc_site_url="sc-domain:example.ru"))
+    db.commit()
+    return cid
+
+
+def test_gsc_zero_days_with_position_zero_are_zero_days_not_rejected_batch(web, db, gw, genv, ggw):  # noqa: F811
+    """Search Console отдает за ресурс без показов строки дней из нулей с позицией 0: раньше позиция 0 (меньше 1)
+    отклоняла всю пачку дней (MetricError), и «Аналитика» писала «еще не собраны». Теперь это нули Google без CTR и
+    позиции, а дни без строки до первой строки остаются «проверено, чисел нет» (решение 805)."""
+    cid = _gsc_site(web, db, ggw)
+    end = today() - timedelta(days=md.DAY_SOURCES["google_search"])
+    first_row = end - timedelta(days=4)
+
+    def reply(method, url, headers, body=None):
+        if body.get("scope") == "generativeAi":
+            return {}
+        return {"rows": [{"keys": [(first_row + timedelta(days=i)).isoformat()], "impressions": 0, "clicks": 0,
+                          "ctr": 0, "position": 0} for i in range(5)]}
+
+    counts = md.collect_client(session_factory(), cid, None, (ggw, ga.GoogleApi(request=reply)), Budget(60))
+    assert counts["rejected"] == 0 and counts["ok"] == 1
+    got = days_rows(db, cid, "google_search")
+    assert got[end].data == {"impressions": 0, "clicks": 0, "ctr": None, "avg_position": None}
+    assert got[first_row - timedelta(days=1)].data == {}  # до первой строки Google: не ноль
+    p = periods(web, "google_search")
+    assert p["reason"] == "history_short" and p["data_from"] == first_row.isoformat()
+
+
+def test_gsc_day_without_position_but_with_impressions_keeps_numbers():
+    d = date(2026, 12, 1)
+    api = ga.GoogleApi(request=lambda *a, **k: {"rows": [
+        {"keys": [d.isoformat()], "impressions": 12, "clicks": 1, "ctr": 0.0833}]})
+    got = md._google_days(api, "google_search", "t", "sc-domain:example.ru", d, d)
+    assert got[d] == {"impressions": 12, "clicks": 1, "ctr": 8.33, "avg_position": None}
+
+
+def test_metrika_window_without_visits_says_the_same_on_health_and_analytics(web, db, client, gw):
+    """Метрика за окно не насчитала визитов: «Здоровье сайта» и «Аналитика» говорят одно и то же
+    (metrika_no_visits), а не «0 визитов, данные свежие» против «числа по дням еще не собраны»."""
+    started = now()
+    with session_factory()() as s:
+        sh.record_error(s, client, "goals", str(COUNTER), "no_rows", started_at=started)
+        s.commit()
+    counts = run_client(db, client, gw, FakeYandex(days={}))  # отчет по дням тоже без строк
+    assert counts["empty_response"] == 1 and days_rows(db, client) == {}
+    health = {s["key"]: s for s in web.get("/api/site/health").json()["sources"]}["goals"]
+    assert (health["status"], health["reason"], health["items"]) == ("no_data", "metrika_no_visits", [])
+    for period in ("28", "90"):
+        p = periods(web, "goals", period)
+        assert (p["status"], p["reason"], p["current"]) == ("no_data", "metrika_no_visits", None)
+
+
+def test_google_no_rows_without_days_is_own_reason_and_hidden_from_support(web, db, gw, genv, ggw):  # noqa: F811
+    cid = _gsc_site(web, db, ggw)
+    with session_factory()() as s:
+        sh.record_error(s, cid, "google_search", "sc-domain:example.ru", "no_rows", started_at=now())
+        s.commit()
+    p = periods(web, "google_search")
+    assert (p["status"], p["reason"]) == ("no_data", "google_no_rows")
+    hidden = md.hide_google(p)
+    assert (hidden["status"], hidden["reason"], hidden["current"]) == ("no_data", "support_hidden", None)

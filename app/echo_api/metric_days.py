@@ -49,6 +49,7 @@ from sqlalchemy.orm import Session
 from echo_api import connections as conns
 from echo_api import crypto, lead_goals, service_hold, site_baseline
 from echo_api import google_api as ga
+from echo_api import google_metrics as gm
 from echo_api import google_oauth as go
 from echo_api import metric_history as mh
 from echo_api import site_health as sh
@@ -66,6 +67,7 @@ GRAIN = "day"
 # до «сегодня минус 3 дня», GA4 до «вчера»)
 DAY_SOURCES = {"search": 3, "goals": 3, "google_search": 3, "google_genai": 3, "google_traffic": 1}
 GOOGLE_DAY = ("google_search", "google_genai", "google_traffic")
+NO_ROWS = frozenset(sh.NO_ROWS_REASON.values())  # причины «сервис ответил без строк» (решение 874)
 PERIODS = {"28": 28, "90": 90}
 DEPTH_DAYS = 180  # глубина догрузки: период 90 дней и прежний такой же для сравнения
 REFRESH_DAYS = 7  # пустые последние дни перечитываются (данные дня могут прийти позже)
@@ -322,8 +324,10 @@ def periods(db: Session, client_id, key: str, period: str, start: date | None = 
             # первый сбор идет (first_collect): итоги или числа по дням появятся через несколько минут
             body.update(status="pending", reason="first_collect")
         elif stored["status"] in ("error", "action_required") or (
-                stored["status"] == "no_data" and key not in sh.GOOGLE_KEYS
+                stored["status"] == "no_data" and (key not in sh.GOOGLE_KEYS or stored.get("reason") in NO_ROWS)
                 and stored.get("reason") not in (None, "not_collected_yet", "no_numbers")):
+            # сервис ответил без строк (Метрика без единого визита за окно, Google без строк): та же причина, что у
+            # «Здоровья сайта», а не «числа по дням еще не собраны» (решение 874)
             body.update(status=stored["status"], reason=stored.get("reason"))
         else:
             body["reason"] = "days_not_collected_yet" if stored["status"] in ("ok", "stale") else "not_collected_yet"
@@ -387,7 +391,8 @@ def hide_google(body: dict) -> dict:
     любом статусе: у неполного нынешнего окна (no_data, incomplete_period) в теле остается полный прошлый период."""
     if body.get("source") not in sh.GOOGLE_KEYS:
         return body
-    if body.get("status") == "ok":
+    if body.get("status") == "ok" or body.get("reason") == "google_no_rows":
+        # факт «Google не вернул строк» поддержке тоже не отдается (как site_health.hide_google_numbers)
         return dict(body, status="no_data", reason="support_hidden", current=None, previous=None, changes=None)
     # дата начала данных Google (history_short) тоже скрыта: по ней видно, когда у сайта появились показы
     out = dict(body, current=None, previous=None, changes=None)
@@ -567,12 +572,8 @@ def _google_days(api, source: str, token: str, subject: str, first: date, last: 
         conv = lambda r: {"sessions": r["sessions"], "users": r["users"]}  # noqa: E731
     else:
         got = (api.gsc_daily if source == "google_search" else api.gsc_generative_daily)(token, subject, a, b)
-
-        def conv(r):
-            item = {"impressions": r["impressions"], "clicks": r["clicks"], "ctr": round(r["ctr"] * 100, 2)}
-            if "avg_position" in r:
-                item["avg_position"] = round(r["avg_position"], 2)
-            return item
+        # то же правило, что у итогов сборщика: день с нулем показов это нули Google без CTR и позиции (решение 874)
+        conv = lambda r: gm.search_numbers(r, position=source == "google_search")  # noqa: E731
     days = {first + timedelta(days=i): (conv(got[(first + timedelta(days=i)).isoformat()])
                                         if (first + timedelta(days=i)).isoformat() in got else None)
             for i in range((last - first).days + 1)}

@@ -26,6 +26,8 @@
   visits_no_robots = None, остальные числа пишутся (фильтр названия измерения по справочнику, на живом счетчике не
   проверен); выборка (sampled) в основном отчете или непонятный ответ: запись числами не делается, статус error с
   прежними числами и датой;
+- окно без единого визита (итог визитов 0) не пишется нулем: отметка проверки no_rows, на экране «Метрика пока не
+  зафиксировала визитов» с датой проверки, в «Аналитике» та же причина (решение 874);
 - число заявок несет отпечаток набора целей (leads_set): после смены выбора кабинет не показывает число прежнего набора;
 - сбой клиента (Яндекс недоступен, 429, токен отвергнут, наша ошибка) не останавливает остальных клиентов; 429 и
   Retry-After: ждать внутри прогона не пытаемся, клиент пропускается до следующего прогона (раз в сутки), причина
@@ -207,6 +209,13 @@ def _collect_locked(factory, gateway, api, client_id, budget: Budget | None = No
                 log.info("метрика клиента %s: сбой %s%s", client_id, e.code,
                          "" if e.retry_after is None else ", повтор через %d с" % e.retry_after)
                 return "rate_limited" if e.code == "rate_limited" else e.code
+            if numbers["visits"] == 0:
+                # за окно Метрика не насчитала ни одного визита (строк отчета нет, итог 0): это «визитов не
+                # зафиксировано», а не ноль трафика сайта (счетчик создан недавно или его кода нет на сайте; решение
+                # 874). Как у Google без строк: отметка проверки no_rows без чисел, прежние числа того же счетчика
+                # остаются со своей датой; разрезы по источникам не читаются (делить нечего)
+                _fail(db, client_id, subject, "no_rows", started)
+                return "no_visits"
             try:
                 wrote = sh.record(db, client_id, SOURCE, subject, numbers, period_from=first, period_to=last,
                                   fetched_at=now(), attempted_at=started)
@@ -260,12 +269,13 @@ def _collect_locked(factory, gateway, api, client_id, budget: Budget | None = No
 def collect_client(factory, gateway, api, client_id, budget: Budget | None = None,
                    notes: Counter | None = None) -> str:
     """Один клиент, один прогон под блокировкой. Исход: ok, superseded (в базе уже прогон новее), busy (идет другой
-    прогон), no_counter, not_connected, needs_action, unavailable, unreadable, bad_numbers, error или код ошибки
-    Яндекса (rate_limited, token_rejected, not_found, bad_response, а также bad_counter, bad_metric, bad_period,
-    bad_filter: это наша ошибка, в базе пишется как error) или client_timeout (не уложился в предел времени, в базе
-    timeout), или sources_error (итоги записаны, а разрезы по источнику визита упали нашей ошибкой, Issue #613), или
-    sources_<код> (итоги записаны, разрез не собран по иной причине: подробность из traffic_sources.DETAILS или
-    код сбоя, например sources_totals_less; Issue #759, подробность и в `echo-ctl numbers`).
+    прогон), no_visits (за окно ни одного визита: отметка no_rows, решение 874), no_counter, not_connected,
+    needs_action, unavailable, unreadable, bad_numbers, error или код ошибки Яндекса (rate_limited, token_rejected,
+    not_found, bad_response, а также bad_counter, bad_metric, bad_period, bad_filter: это наша ошибка, в базе
+    пишется как error) или client_timeout (не уложился в предел времени, в базе timeout), или sources_error (итоги
+    записаны, а разрезы по источнику визита упали нашей ошибкой, Issue #613), или sources_<код> (итоги записаны,
+    разрез не собран по иной причине: подробность из traffic_sources.DETAILS или код сбоя, например
+    sources_totals_less; Issue #759, подробность и в `echo-ctl numbers`).
     notes: счетчик, в который сбор добавляет служебные пометки (rest_<источник>: у клиента визиты без ссылающейся
     страницы взяты остатком основы этого источника), не исходы клиента.
     service_hold: полная остановка клиента (заявка одобрена или просрочена, закрыт, удален): сбора нет."""

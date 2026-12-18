@@ -16,6 +16,7 @@ from echo_api import brief as brief_mod
 from echo_api import pii, site_health, site_index, site_plan_service, webmaster_queries
 from echo_api import site_index_service as sis
 from echo_api import strategy as st
+from echo_api import strategy_plan as plan_mod
 from echo_api.models import (
     Article,
     AuditLog,
@@ -28,6 +29,8 @@ from echo_api.models import (
     SiteIndexPage,
     SitePlan,
     Strategy,
+    StrategyTopicNote,
+    StrategyTopicPin,
     StrategyTopicReview,
     StrategyTopicSet,
     StrategyTopicVeto,
@@ -107,8 +110,34 @@ def cloud_brief_sha(db: Session, client_id) -> str:
     return brief_mod.public_full_sha(brief_mod.public_text(row.data if row else {}, brief_mod.site_domain(db, client_id)))
 
 
-def _veto_sha(vetoes: dict) -> str:
-    return st.sha(sorted(vetoes))
+def _pins(db: Session, client_id, site: Site) -> dict:
+    """Закрепленные темы (замена из резерва, миграция 0097): ключ темы -> место в плане и запрос замененной темы. Ключи
+    пересчитываются из запроса, как у отклонений."""
+    rows = db.scalars(select(StrategyTopicPin).where(StrategyTopicPin.client_id == client_id,
+                                                     StrategyTopicPin.site_id == site.id)).all()
+    return {(st.topic_key(r.query) or r.topic_key): {"slot": int(r.slot), "replaces": r.replaces_query,
+                                                      "replaces_key": r.replaces_key, "at": _iso(r.pinned_at)}
+            for r in rows}
+
+
+def _notes(db: Session, client_id, site: Site) -> dict:
+    rows = db.scalars(select(StrategyTopicNote).where(StrategyTopicNote.client_id == client_id,
+                                                      StrategyTopicNote.site_id == site.id)).all()
+    return {(st.topic_key(r.query) or r.topic_key): {"text": r.note, "at": _iso(r.updated_at)} for r in rows}
+
+
+def notes_of(db: Session, client_id) -> dict:
+    """Комментарии клиента к темам сайта: ключ темы -> {"text", "at"} (для экрана «Стратегия» админки)."""
+    site = site_of(db, client_id)
+    return {} if site is None else _notes(db, client_id, site)
+
+
+def _veto_sha(vetoes: dict, pins: dict | None = None) -> str:
+    """Хеш отклонений клиента; закрепления (замена темы) входят в него, только когда они есть: версии до замен не
+    устаревают (хеш прежний)."""
+    if not pins:
+        return st.sha(sorted(vetoes))
+    return st.sha([sorted(vetoes), sorted((k, p["slot"]) for k, p in pins.items())])
 
 
 def _plan_row(db: Session, client_id, site: Site) -> dict:
@@ -301,6 +330,7 @@ def build(db: Session, client_id, user_id) -> Strategy:
         topic_set = {"source": ts.source, "generator": ts.generator, "brief_sha": ts.brief_sha,
                      "topics": ts.topics, "imported_at": _iso(ts.imported_at)}
     vetoes = _vetoes(db, client_id, site)
+    pins = _pins(db, client_id, site)
     reviews = _reviews(db, client_id, site)
     index = page_index(db, client_id, site)
     cap = month_cap_view(db, client_id)
@@ -315,7 +345,7 @@ def build(db: Session, client_id, user_id) -> Strategy:
                       articles=_articles(db, client_id), vetoes=vetoes, month_articles=month,
                       brief_sha=cloud_brief_sha(db, client_id),
                       google={"gsc": bool(site.gsc_site_url), "ga4": bool(site.ga4_property_id)},
-                      page_index=index, reviews=reviews, yandex=yandex, month_note=month_note)
+                      page_index=index, reviews=reviews, yandex=yandex, month_note=month_note, pins=pins)
     inputs = [
         {"name": "brief", "status": "ok" if brief_row and brief_row.data else "no_data",
          "at": _iso(brief_row.updated_at) if brief_row else None, "ref": result["brief_sha"]},
@@ -325,7 +355,7 @@ def build(db: Session, client_id, user_id) -> Strategy:
          "reason": plan_row["reason"]},
         {"name": "topic_set", "status": "ok" if ts else "no_data", "at": _iso(ts.imported_at) if ts else None,
          "ref": ts.sha256 if ts else None},
-        {"name": "vetoes", "status": "ok", "count": len(vetoes)},
+        {"name": "vetoes", "status": "ok", "count": len(vetoes), "pins": len(pins)},
         {"name": "page_index", "status": "ok" if index else "no_data", "at": (index or {}).get("finished_at"),
          "ref": _index_ref(index)},
         {"name": "reviews", "status": "ok", "count": len(reviews), "ref": _review_sha(reviews)},
@@ -336,7 +366,7 @@ def build(db: Session, client_id, user_id) -> Strategy:
     ]
     version = (db.scalar(select(func.max(Strategy.version)).where(Strategy.site_id == site.id)) or 0) + 1
     row = Strategy(id=uuid.uuid4(), client_id=client_id, site_id=site.id, site_url=site.url, version=version,
-                   topic_set_id=ts.id if ts else None, veto_sha=_veto_sha(vetoes), inputs=inputs, result=result,
+                   topic_set_id=ts.id if ts else None, veto_sha=_veto_sha(vetoes, pins), inputs=inputs, result=result,
                    plan_sha=st.plan_sha(result), built_at=now(), built_by=user_id)
     db.add(row)
     db.add(AuditLog(client_id=client_id, actor_user_id=user_id, actor_role="client", action="strategy.build",
@@ -358,8 +388,8 @@ def _stale(db: Session, row: Strategy, site: Site, ts: StrategyTopicSet | None, 
         out.append("site_changed")
     if (ts.id if ts else None) != row.topic_set_id:
         out.append("topics_changed")
-    if _veto_sha(vetoes) != row.veto_sha:
-        out.append("vetoes_changed")
+    if _veto_sha(vetoes, _pins(db, row.client_id, site)) != row.veto_sha:
+        out.append("vetoes_changed")  # отклонили или вернули тему, заменили тему из резерва
     at = {i.get("name"): i for i in row.inputs or [] if isinstance(i, dict)}
     if cloud_brief_sha(db, row.client_id) != (row.result or {}).get("brief_sha"):
         out.append("brief_changed")
@@ -436,9 +466,11 @@ def view(db: Session, client_id, hide_google: bool = False) -> dict:
         row = rows[0]
         result = dict(row.result)
         # отклонения показываются по текущему состоянию (сборка могла быть до отклонения): метка в карточке
+        notes = _notes(db, client_id, site)
         for card in result.get("topics") or []:
             v = vetoes.get(card.get("key"))
             card["vetoed_now"] = None if v is None else {"reason": v["reason"], "at": v["rejected_at"]}
+            card["note"] = notes.get(card.get("key"))  # комментарий клиента без отклонения (миграция 0097)
         if hide_google:
             result["state"] = [_hide_google(s) for s in result.get("state") or []]
         out["strategy"] = {"version": row.version, "built_at": _iso(row.built_at), "inputs": row.inputs,
@@ -446,6 +478,9 @@ def view(db: Session, client_id, hide_google: bool = False) -> dict:
                            "approved": row.approved_sha is not None and row.approved_sha == row.plan_sha}
         out["strategy"]["generation"] = _generation_state(db, client_id, row)
         out["stale"] = _stale(db, row, site, ts, vetoes)
+        # плановые даты, этап по теме, резерв и возможность замены (приоритет 3 владельца 18.12.2026)
+        out["strategy"]["plan"] = plan_mod.view(db, client_id, result, vetoes, out["strategy"]["approved"],
+                                                row.approved_at, out["strategy"]["generation"], out["stale"])
     return out
 
 
@@ -477,9 +512,19 @@ def reject(db: Session, client_id, user_id, key, reason) -> None:
                                  reason=reason, rejected_at=now(), rejected_by=user_id))
     else:
         row.reason = reason
+    _drop_pins(db, client_id, site, key=key)  # отклоненная закрепленная тема больше не закреплена
     db.add(AuditLog(client_id=client_id, actor_user_id=user_id, actor_role="client", action="strategy.topic_reject",
                     detail={"key": key}))
     db.flush()
+
+
+def _drop_pins(db: Session, client_id, site: Site, key: str | None = None, replaces: str | None = None) -> None:
+    """Снять закрепления: темы `key` или все замены, сделанные на место `replaces` (ключи пересчитываются из запроса)."""
+    for r in db.scalars(select(StrategyTopicPin).where(StrategyTopicPin.client_id == client_id,
+                                                       StrategyTopicPin.site_id == site.id)).all():
+        if (key is not None and (r.topic_key == key or st.topic_key(r.query) == key)) or (
+                replaces is not None and (r.replaces_key == replaces or st.topic_key(r.replaces_query) == replaces)):
+            db.delete(r)
 
 
 def restore(db: Session, client_id, user_id, key) -> None:
@@ -494,8 +539,90 @@ def restore(db: Session, client_id, user_id, key) -> None:
         raise StrategyError("topic_not_found", 404)
     for r in rows:
         db.delete(r)
+    _drop_pins(db, client_id, site, replaces=key)  # возврат замененной темы отменяет замену
     db.add(AuditLog(client_id=client_id, actor_user_id=user_id, actor_role="client", action="strategy.topic_restore",
                     detail={"key": key}))
+    db.flush()
+
+
+MAX_NOTE = 1000
+
+
+def swap(db: Session, client_id, user_id, out_key, in_key) -> None:
+    """Явная замена темы плана темой из резерва (приоритет 3 владельца 18.12.2026). Только в актуальном несогласованном
+    плане: согласованный план неизменен (хеш согласован), в нем остаются комментарий и отклонение. Замененная тема
+    отклоняется клиентом с причиной «заменена», выбранная закрепляется на ее месте (`StrategyTopicPin.slot`), потолок
+    статей в месяц и порядок остальных тем не меняются. Новая версия собирается следующим шагом (версия устарела:
+    vetoes_changed). Возврат замененной темы отменяет замену."""
+    for k in (out_key, in_key):
+        if not isinstance(k, str) or not k or len(k) > 200:
+            raise StrategyError("topic_not_found", 404)
+    if out_key == in_key:
+        raise StrategyError("same_topic", 422)
+    site = _site_required(db, client_id)
+    _lock(db, site)
+    row = latest(db, client_id, site)
+    if row is None:
+        raise StrategyError("topic_not_found", 404)
+    if row.approved_sha is not None:
+        raise StrategyError("already_approved")
+    vetoes = _vetoes(db, client_id, site)
+    if _stale(db, row, site, topic_set_of(db, client_id, site), vetoes):
+        raise StrategyError("stale")
+    plan = row.result.get("month_plan") or {}
+    plan_keys = list(plan.get("topics") or [])
+    by_key = {t["key"]: t for t in row.result.get("topics") or [] if t.get("key")}
+    if plan.get("status") != "ok" or out_key not in plan_keys or out_key not in by_key:
+        raise StrategyError("topic_not_found", 404)
+    card = by_key.get(in_key)
+    if card is None:
+        raise StrategyError("topic_not_found", 404)
+    if in_key in plan_keys:
+        raise StrategyError("already_in_plan")
+    if card.get("decision") not in plan_mod.PRESENT or in_key in vetoes:
+        raise StrategyError("not_in_reserve")
+    out_card = by_key[out_key]
+    reason = ("Заменена по вашему выбору на тему «%s»" % card["query"])[:REASON_MAX]
+    veto = db.get(StrategyTopicVeto, (client_id, site.id, out_key))
+    if veto is None:
+        db.add(StrategyTopicVeto(client_id=client_id, site_id=site.id, topic_key=out_key, query=out_card["query"][:200],
+                                 reason=reason, rejected_at=now(), rejected_by=user_id))
+    else:
+        veto.reason = reason
+    _drop_pins(db, client_id, site, key=out_key)  # замененная тема сама могла быть закреплена прежней заменой
+    _drop_pins(db, client_id, site, key=in_key)
+    db.flush()
+    db.add(StrategyTopicPin(client_id=client_id, site_id=site.id, topic_key=in_key, query=card["query"][:200],
+                            replaces_key=out_key, replaces_query=out_card["query"][:200], slot=plan_keys.index(out_key),
+                            pinned_at=now(), pinned_by=user_id))
+    db.add(AuditLog(client_id=client_id, actor_user_id=user_id, actor_role="client", action="strategy.topic_swap",
+                    detail={"out": out_key, "in": in_key}))
+    db.flush()
+
+
+def set_note(db: Session, client_id, user_id, key, text) -> None:
+    """Комментарий клиента к теме последней версии без отклонения (приоритет 3 владельца 18.12.2026). Пустой текст
+    удаляет комментарий. План, его хеш и согласование не меняются; комментарий видит команда Echo AI, генерации
+    статей он не передается (факты в статью идут только из брифа). Текст в журнал действий не пишется."""
+    if not isinstance(key, str) or not key or len(key) > 200:
+        raise StrategyError("topic_not_found", 404)
+    text = st._CONTROL.sub("", text if isinstance(text, str) else "").strip()
+    if len(text) > MAX_NOTE:
+        raise StrategyError("too_long", 422)
+    site = _site_required(db, client_id)
+    _lock(db, site)
+    card = _key_in_latest(db, client_id, site, key)
+    row = db.get(StrategyTopicNote, (client_id, site.id, key))
+    if not text:
+        if row is not None:
+            db.delete(row)
+    elif row is None:
+        db.add(StrategyTopicNote(client_id=client_id, site_id=site.id, topic_key=key, query=card["query"][:200],
+                                 note=text, updated_at=now(), updated_by=user_id))
+    else:
+        row.note, row.updated_at, row.updated_by = text, now(), user_id
+    db.add(AuditLog(client_id=client_id, actor_user_id=user_id, actor_role="client", action="strategy.topic_note",
+                    detail={"key": key, "cleared": not text}))
     db.flush()
 
 

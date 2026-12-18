@@ -1,5 +1,5 @@
 """Стратегия продвижения сайта в кабинете (Issue #452, решение по docs/STRATEGY.md): чтение, сборка версии, отклонение
-и возврат темы, согласование плана месяца.
+и возврат темы, комментарий к теме, замена темы из резерва, согласование плана месяца.
 
 GET видят все участники проекта и админ в режиме «поддержка» (только чтение, без чисел Google: решение 110, п. 4). Менять может только владелец проекта
 (зависимость owner). Проект выбирается в current (членство человека), каждая выборка ограничена клиентом и его сайтом.
@@ -21,6 +21,18 @@ class TopicIn(BaseModel):
     model_config = ConfigDict(extra="forbid")
     key: StrictStr
     reason: StrictStr | None = None
+
+
+class NoteIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    key: StrictStr
+    text: StrictStr
+
+
+class SwapIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    key: StrictStr  # тема плана, которую заменяем
+    with_key: StrictStr  # тема из резерва, которая встанет на ее место
 
 
 class ApproveIn(BaseModel):
@@ -69,6 +81,26 @@ def reject_topic(body: TopicIn, cur: Current = Depends(owner), db: Session = Dep
 def restore_topic(body: TopicIn, cur: Current = Depends(owner), db: Session = Depends(get_db)):
     try:
         svc.restore(db, cur.client.id, cur.user.id, body.key)
+        db.commit()
+    except svc.StrategyError as exc:
+        return _fail(db, exc)
+    return _ok(db, cur)
+
+
+@router.post("/topics/note")
+def note_topic(body: NoteIn, cur: Current = Depends(owner), db: Session = Depends(get_db)):
+    try:
+        svc.set_note(db, cur.client.id, cur.user.id, body.key, body.text)
+        db.commit()
+    except svc.StrategyError as exc:
+        return _fail(db, exc)
+    return _ok(db, cur)
+
+
+@router.post("/topics/swap")
+def swap_topic(body: SwapIn, cur: Current = Depends(owner), db: Session = Depends(get_db)):
+    try:
+        svc.swap(db, cur.client.id, cur.user.id, body.key, body.with_key)
         db.commit()
     except svc.StrategyError as exc:
         return _fail(db, exc)

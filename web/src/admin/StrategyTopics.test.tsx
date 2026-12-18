@@ -211,6 +211,14 @@ describe("Набор тем стратегии (админка)", () => {
       await waitFor(() => expect(api.setClientStrategyYmyl).toHaveBeenCalledWith("c1", "k2", null));
     });
 
+    it("комментарий клиента к теме виден команде рядом с темой плана", async () => {
+      open({
+        getClientStrategyTopics: vi.fn().mockResolvedValue(view({ plan_topics: [{ key: "k1", query: "кухонный уголок", ymyl: null, client_note: "Упомяните рассрочку" }, { key: "k2", query: "стол", ymyl: null }] })),
+      });
+      expect((await screen.findByTestId("client-note")).textContent).toContain("Комментарий клиента: Упомяните рассрочку");
+      expect(screen.getAllByTestId("client-note")).toHaveLength(1);
+    });
+
     it("ymyl по прежнему брифу: показан и подтверждается кнопкой", async () => {
       const api = open({
         getClientStrategyTopics: vi.fn().mockResolvedValue(view({ plan_topics: [{ key: "k1", query: "кухонный уголок", ymyl: null, ymyl_prev: "медицина" }] })),
@@ -239,7 +247,7 @@ describe("Набор тем стратегии (админка)", () => {
         plan_topics: [{ key: "k", query: "q", ymyl: 3 }, null],
       });
       expect(n.steps).toEqual([{ key: "x", title: "T", done: false, state: "pending", who: null, text: "t", action: null, at: null }]);
-      expect([n.current, n.plan_topics]).toEqual([null, [{ key: "k", query: "q", ymyl: null, ymyl_prev: null }]]);
+      expect([n.current, n.plan_topics]).toEqual([null, [{ key: "k", query: "q", ymyl: null, ymyl_prev: null, client_note: null }]]);
       expect(strategyTopicsErrorText(new ApiRequestError("bad_ymyl", 422))).toContain("ymyl");
     });
   });

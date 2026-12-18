@@ -1,0 +1,327 @@
+"""План месяца клиента: плановые даты, комментарий к теме, замена темы из резерва, этап подготовки по теме
+(приоритет 3 владельца 18.12.2026, docs/STRATEGY.md, раздел 6г). Сеть не вызывается."""
+from datetime import UTC, date, datetime, timedelta
+
+import pytest
+from helpers import sign_in
+from notify_support import make_article
+from sqlalchemy import select
+from test_strategy_api import H, admin_import, client_of, setup_site, sign_boss, t, topics_body
+
+from echo_api import generation_input as gen
+from echo_api import service_package as sp
+from echo_api import strategy as st
+from echo_api import strategy_plan as plan_mod
+from echo_api import strategy_service as svc
+from echo_api.models import (
+    AuditLog,
+    Client,
+    Publication,
+    ServicePackage,
+    StrategyTopicNote,
+    StrategyTopicPin,
+    StrategyTopicVeto,
+)
+
+QUERIES = ["кухонный уголок", "шкаф купе на заказ", "диван угловой раскладной", "кровать с матрасом", "стеллаж для книг"]
+
+
+def make_plan(web, db, gw, monkeypatch, cap=2, queries=QUERIES):
+    """Клиент с сайтом, набором тем из пяти разных запросов и потолком `cap`; собранная версия 1."""
+    sign_in(web)
+    cid = client_of(db)
+    setup_site(web, db)
+    boss = sign_boss(gw, monkeypatch)
+    body = topics_body(db, cid, *[t(q, demand=3000 - 100 * i) for i, q in enumerate(queries)])
+    assert admin_import(boss, cid, body).status_code == 201
+    url = "/api/admin/clients/%s/strategy-month" % cid
+    assert boss.put(url, json={"month_articles": cap, "reason": "по договору"}, headers=H).status_code == 200
+    r = web.post("/api/strategy", headers=H)
+    assert r.status_code == 201, r.text
+    return cid, boss, r.json()
+
+
+def keys_of(view):
+    return {c["query"]: c["key"] for c in view["strategy"]["result"]["topics"]}
+
+
+def test_slot_dates_one_per_day_for_thirty_in_a_month():
+    first = date(2027, 1, 1)
+    days = plan_mod.slot_dates(first, 30, 31, 30)
+    assert days == [first + timedelta(days=i) for i in range(30)]  # одна статья в день, без пропусков и повторов
+    assert plan_mod.slot_dates(first, 12, 31, 12) == [first + timedelta(days=d) for d in
+                                                       (0, 2, 5, 7, 10, 12, 15, 18, 20, 23, 25, 28)]
+    assert plan_mod.slot_dates(first, 60, 30, 4) == [first, first, first + timedelta(days=1), first + timedelta(days=1)]
+
+
+def test_schedule_follows_package_month_and_never_invents(db, web):
+    sign_in(web)
+    cid = client_of(db)
+    today = sp.today()
+    plan = {"status": "ok", "month_articles": 30, "reason": None, "topics": []}
+    # нет начавшегося пакета: календарный месяц первой даты, график только ориентир
+    sched, dates = plan_mod.schedule(db, cid, plan, None, 3, today=today)
+    first = today + timedelta(days=plan_mod.LEAD_DAYS)
+    assert sched["status"] == "ok" and sched["basis"] == "preview" and sched["from"] == first.isoformat()
+    assert dates == [first, first + timedelta(days=1), first + timedelta(days=2)]
+    # согласованный план идет от даты согласования, а не от сегодня
+    approved = datetime.now(UTC) - timedelta(days=10)
+    sched, dates = plan_mod.schedule(db, cid, plan, approved, 2)
+    assert sched["basis"] == "approved"
+    assert sched["from"] == (sp.local_day(approved) + timedelta(days=plan_mod.LEAD_DAYS)).isoformat()
+    # месяц пакета берется по дате начала: февральский месяц пакета короче
+    client = db.get(Client, cid)
+    db.add(ServicePackage(client_id=client.id, plan_title="Старт", articles_per_month=30, term_months=12,
+                          started_on=date(2027, 2, 1), opening_balance=0))
+    db.commit()
+    assert plan_mod._window_days(db, cid, date(2027, 2, 10)) == 28
+    assert plan_mod._window_days(db, cid, date(2027, 3, 1)) == 31
+    # потолка или плана нет: даты не придумываются, причина названа
+    for bad in ({"status": "no_data", "reason": "нет тарифа", "month_articles": None, "topics": []},
+                {"status": "ok", "month_articles": None}):
+        sched, dates = plan_mod.schedule(db, cid, bad, None, 3)
+        assert sched["status"] == "no_data" and dates == [] and sched["reason"]
+
+
+def test_view_has_schedule_stages_and_reserve(web, db, gw, monkeypatch):
+    cid, _boss, v = make_plan(web, db, gw, monkeypatch, cap=2)
+    p = v["strategy"]["plan"]
+    plan_keys = v["strategy"]["result"]["month_plan"]["topics"]
+    assert len(plan_keys) == 2 and [i["key"] for i in p["items"]] == plan_keys
+    assert p["schedule"]["status"] == "ok" and p["schedule"]["basis"] == "preview" and p["schedule"]["per_month"] == 2
+    assert all(i["stage"] == "topic" and i["date"] and i["article_id"] is None for i in p["items"])
+    assert p["items"][0]["date"] < p["items"][1]["date"]
+    assert len(p["reserve"]) == 3 and not set(p["reserve"]) & set(plan_keys) and p["swap"] is True
+
+
+def test_note_without_rejecting_keeps_plan_and_hash(web, db, gw, monkeypatch):
+    cid, _boss, v = make_plan(web, db, gw, monkeypatch)
+    key = v["strategy"]["result"]["month_plan"]["topics"][0]
+    sha = v["strategy"]["plan_sha"]
+    r = web.post("/api/strategy/topics/note", json={"key": key, "text": "  Упомяните доставку по области\x00 "}, headers=H)
+    assert r.status_code == 200, r.text
+    got = r.json()
+    card = next(c for c in got["strategy"]["result"]["topics"] if c["key"] == key)
+    assert card["note"]["text"] == "Упомяните доставку по области" and card["vetoed_now"] is None
+    assert got["stale"] == [] and got["strategy"]["plan_sha"] == sha and got["vetoes"] == []
+    assert key in got["strategy"]["result"]["month_plan"]["topics"]
+    # журнал действий не хранит текст комментария
+    log = db.scalars(select(AuditLog).where(AuditLog.action == "strategy.topic_note")).all()
+    assert len(log) == 1 and log[0].detail == {"key": key, "cleared": False}
+    # повтор заменяет текст, пустой текст удаляет, план после этого согласуется как раньше
+    web.post("/api/strategy/topics/note", json={"key": key, "text": "Лучше про рассрочку"}, headers=H)
+    assert db.scalars(select(StrategyTopicNote.note)).all() == ["Лучше про рассрочку"]
+    r = web.post("/api/strategy/approve", json={"version": 1, "plan_sha": sha}, headers=H)
+    assert r.status_code == 200 and r.json()["strategy"]["approved"] is True
+    r = web.post("/api/strategy/topics/note", json={"key": key, "text": "После согласования"}, headers=H)  # комментарий разрешен
+    assert r.status_code == 200
+    r = web.post("/api/strategy/topics/note", json={"key": key, "text": " "}, headers=H)
+    assert next(c for c in r.json()["strategy"]["result"]["topics"] if c["key"] == key)["note"] is None
+    assert db.scalars(select(StrategyTopicNote)).all() == []
+
+
+def test_note_refusals(web, db, gw, monkeypatch):
+    cid, _boss, v = make_plan(web, db, gw, monkeypatch)
+    key = v["strategy"]["result"]["month_plan"]["topics"][0]
+    assert web.post("/api/strategy/topics/note", json={"key": key, "text": "я" * 1001}, headers=H).json() == {"error": "too_long"}
+    assert web.post("/api/strategy/topics/note", json={"key": "net-takoj", "text": "x"}, headers=H).status_code == 404
+    assert web.post("/api/strategy/topics/note", json={"key": key, "text": 5}, headers=H).status_code == 422
+    assert web.post("/api/strategy/topics/note", json={"key": key, "text": "x", "lie": 1}, headers=H).status_code == 422
+    assert db.scalars(select(StrategyTopicNote)).all() == []
+
+
+def test_swap_puts_reserve_topic_on_the_same_place(web, db, gw, monkeypatch):
+    cid, _boss, v = make_plan(web, db, gw, monkeypatch, cap=3)
+    plan = v["strategy"]["result"]["month_plan"]["topics"]
+    reserve = v["strategy"]["plan"]["reserve"]
+    out_key, in_key = plan[1], reserve[-1]  # заменяем вторую тему последней из резерва
+    r = web.post("/api/strategy/topics/swap", json={"key": out_key, "with_key": in_key}, headers=H)
+    assert r.status_code == 200, r.text
+    assert r.json()["stale"] == ["vetoes_changed"]
+    veto = db.scalar(select(StrategyTopicVeto).where(StrategyTopicVeto.topic_key == out_key))
+    assert veto.reason.startswith("Заменена по вашему выбору на тему «")
+    pin = db.scalar(select(StrategyTopicPin))
+    assert (pin.topic_key, pin.replaces_key, pin.slot) == (in_key, out_key, 1)
+    # согласовать устаревшую версию нельзя: сначала сборка, она ставит выбранную тему на место замененной
+    assert web.post("/api/strategy/approve", json={"version": 1, "plan_sha": v["strategy"]["plan_sha"]},
+                    headers=H).json() == {"error": "stale"}
+    v2 = web.post("/api/strategy", headers=H).json()
+    new_plan = v2["strategy"]["result"]["month_plan"]["topics"]
+    assert v2["stale"] == [] and len(new_plan) == 3
+    assert new_plan[0] == plan[0] and new_plan[1] == in_key and out_key not in new_plan
+    card = next(c for c in v2["strategy"]["result"]["topics"] if c["key"] == in_key)
+    assert card["pinned"] == {"replaces": next(c["query"] for c in v["strategy"]["result"]["topics"] if c["key"] == out_key)}
+    # замененная тема не лежит в резерве (она отклонена), выбранная ушла из резерва в план
+    assert out_key not in v2["strategy"]["plan"]["reserve"] and in_key not in v2["strategy"]["plan"]["reserve"]
+    log = db.scalars(select(AuditLog.detail).where(AuditLog.action == "strategy.topic_swap")).all()
+    assert log == [{"out": out_key, "in": in_key}]
+    # согласование прежним путем, после него план неизменен: замена отказывает, комментарий и отклонение остаются
+    r = web.post("/api/strategy/approve", json={"version": 2, "plan_sha": v2["strategy"]["plan_sha"]}, headers=H)
+    assert r.status_code == 200
+    assert v2["strategy"]["plan"]["swap"] is True and r.json()["strategy"]["plan"]["swap"] is False
+    spare = r.json()["strategy"]["plan"]["reserve"][0]
+    assert web.post("/api/strategy/topics/swap", json={"key": in_key, "with_key": spare},
+                    headers=H).json() == {"error": "already_approved"}
+
+
+def test_restore_of_replaced_topic_cancels_the_swap(web, db, gw, monkeypatch):
+    cid, _boss, v = make_plan(web, db, gw, monkeypatch, cap=2)
+    out_key = v["strategy"]["result"]["month_plan"]["topics"][0]
+    in_key = v["strategy"]["plan"]["reserve"][0]
+    assert web.post("/api/strategy/topics/swap", json={"key": out_key, "with_key": in_key}, headers=H).status_code == 200
+    r = web.post("/api/strategy/topics/restore", json={"key": out_key}, headers=H)
+    assert r.status_code == 200 and db.scalars(select(StrategyTopicPin)).all() == []
+    # версия не менялась: хеш отклонений вернулся к прежнему, план снова актуален
+    assert r.json()["stale"] == []
+    # отклонение закрепленной темы тоже снимает закрепление
+    web.post("/api/strategy/topics/swap", json={"key": out_key, "with_key": in_key}, headers=H)
+    web.post("/api/strategy/topics/reject", json={"key": in_key, "reason": "не надо"}, headers=H)
+    assert db.scalars(select(StrategyTopicPin)).all() == []
+
+
+def test_swap_refusals(web, db, gw, monkeypatch):
+    cid, _boss, v = make_plan(web, db, gw, monkeypatch, cap=2)
+    plan = v["strategy"]["result"]["month_plan"]["topics"]
+    spare = v["strategy"]["plan"]["reserve"]
+
+    def swap(out, inn):
+        r = web.post("/api/strategy/topics/swap", json={"key": out, "with_key": inn}, headers=H)
+        return r.status_code, r.json().get("error")
+
+    assert swap(plan[0], plan[0]) == (422, "same_topic")
+    assert swap(plan[0], plan[1]) == (409, "already_in_plan")
+    assert swap(spare[0], spare[1]) == (404, "topic_not_found")  # заменять можно только тему плана
+    assert swap(plan[0], "net-takoj") == (404, "topic_not_found")
+    assert swap(plan[0], "") == (404, "topic_not_found")
+    # тема, которую клиент отклонил, из резерва исчезла: ее выбрать нельзя
+    web.post("/api/strategy/topics/reject", json={"key": spare[0]}, headers=H)
+    web.post("/api/strategy", headers=H)
+    v = web.get("/api/strategy").json()
+    assert spare[0] not in v["strategy"]["plan"]["reserve"]
+    assert swap(v["strategy"]["result"]["month_plan"]["topics"][0], spare[0]) == (409, "not_in_reserve")
+    # версия устарела (отклонили тему и не пересобрали): замена просит пересобрать
+    web.post("/api/strategy/topics/reject", json={"key": spare[1]}, headers=H)
+    assert swap(v["strategy"]["result"]["month_plan"]["topics"][0], spare[2]) == (409, "stale")
+    assert db.scalars(select(StrategyTopicPin)).all() == []
+
+
+def test_swap_and_note_belong_to_the_owner_only(web, db, gw, monkeypatch):
+    cid, _boss, v = make_plan(web, db, gw, monkeypatch)
+    plan = v["strategy"]["result"]["month_plan"]["topics"]
+    from fastapi.testclient import TestClient
+
+    from echo_api.main import app
+    anon = TestClient(app, follow_redirects=False)
+    for path, body in (("/api/strategy/topics/swap", {"key": plan[0], "with_key": v["strategy"]["plan"]["reserve"][0]}),
+                       ("/api/strategy/topics/note", {"key": plan[0], "text": "x"})):
+        assert anon.post(path, json=body, headers=H).status_code in (401, 403)
+    assert db.scalars(select(StrategyTopicPin)).all() == [] and db.scalars(select(StrategyTopicNote)).all() == []
+
+
+def test_stage_follows_article_from_topic_to_published_page(web, db, gw, monkeypatch):
+    cid, _boss, v = make_plan(web, db, gw, monkeypatch, cap=2)
+    cards = {c["key"]: c for c in v["strategy"]["result"]["topics"]}
+    plan = v["strategy"]["result"]["month_plan"]["topics"]
+    r = web.post("/api/strategy/approve", json={"version": 1, "plan_sha": v["strategy"]["plan_sha"]}, headers=H)
+    items = r.json()["strategy"]["plan"]["items"]
+    assert [i["stage"] for i in items] == ["queued", "queued"]  # согласован, статьи еще нет
+    assert r.json()["strategy"]["plan"]["schedule"]["basis"] == "approved"
+    client = db.get(Client, cid)
+    slug = gen.translit(cards[plan[0]]["query"])
+    art = make_article(db, client, title="Кухонный уголок", status="in_review", slug=slug)
+
+    def stage(key=plan[0]):
+        got = web.get("/api/strategy").json()["strategy"]["plan"]["items"]
+        return next(i for i in got if i["key"] == key)
+
+    s = stage()
+    assert s["stage"] == "review" and s["article_id"] == str(art.id) and s["url"] is None
+    art.status = "revision_requested"
+    db.commit()
+    assert stage()["stage"] == "revision"
+    art.status, art.publish_after = "approved", datetime(2027, 1, 20, 9, tzinfo=UTC)
+    db.commit()
+    s = stage()
+    assert s["stage"] == "approved" and s["date"] == "2027-01-20" and s["date_kind"] == "article"
+    pub = Publication(client_id=cid, article_id=art.id, channel="site", status="awaiting", idempotency_key="k1")
+    db.add(pub)
+    db.commit()
+    assert stage()["stage"] == "awaiting"
+    pub.status = "failed"
+    db.commit()
+    assert stage()["stage"] == "problem"
+    pub.status, pub.url, pub.published_at = "published", "https://shop.ru/kuhonnyj-ugolok", datetime(2027, 1, 21, 9, tzinfo=UTC)
+    db.commit()
+    s = stage()
+    assert s["stage"] == "published" and s["url"] == "https://shop.ru/kuhonnyj-ugolok" and s["date"] == "2027-01-21"
+    assert s["date_kind"] == "published" and s["late"] is False
+    # статья со снятием из main: «снята», на сайте ее нет
+    art.withdrawn_at = datetime.now(UTC)
+    pub.status = "pending"
+    db.commit()
+    assert stage()["stage"] == "withdrawn"
+    # другая тема: slug с суффиксом -2 тоже ее статья, чужой slug нет
+    make_article(db, client, title="Чужая", status="in_review", slug="drugaya-tema")
+    assert stage(plan[1])["stage"] == "queued"
+    make_article(db, client, title="Шкаф", status="rejected", slug=gen.translit(cards[plan[1]]["query"]) + "-2")
+    assert stage(plan[1])["stage"] == "rejected"
+
+
+def test_pins_are_ignored_when_topic_is_not_admitted_and_slot_is_clamped():
+    keys = ["a", "b", "c", "d", "e"]
+    assert st.apply_pins(keys, {}, 3) == ["a", "b", "c"]
+    assert st.apply_pins(keys, {"e": {"slot": 1}}, 3) == ["a", "e", "b"]
+    assert st.apply_pins(keys, {"e": {"slot": 99}}, 5) == ["a", "b", "c", "d", "e"]
+    assert st.apply_pins(keys, {"zzz": {"slot": 0}}, 2) == ["a", "b"]  # не допущена: игнорируется
+    assert st.apply_pins(keys, {"d": {"slot": 0}, "e": {"slot": 0}}, 3) == ["d", "e", "a"]
+
+
+@pytest.mark.parametrize("n", [1, 2])
+def test_old_versions_do_not_become_stale_without_pins(web, db, gw, monkeypatch, n):
+    """Хеш отклонений без закреплений прежний: версии, собранные до миграции, не устаревают."""
+    assert svc._veto_sha({"a": 1, "b": 2}) == st.sha(["a", "b"]) == svc._veto_sha({"a": 1, "b": 2}, {})
+    assert svc._veto_sha({"a": 1}, {"x": {"slot": n}}) != svc._veto_sha({"a": 1}, {"x": {"slot": n + 1}})
+
+
+def test_team_sees_client_note_next_to_plan_topic_and_generation_does_not(web, db, gw, monkeypatch):
+    """Комментарий клиента виден команде в шагах «Стратегии»; в карточку версии, план для генерации и plan.tsv он не идет."""
+    from test_strategy_generation_input import export, files_of, ready
+    boss, cid = ready(web, db, gw, monkeypatch)
+    v = boss.get("/api/admin/clients/%s/strategy-topics" % cid).json()
+    key = v["plan_topics"][0]["key"]
+    assert v["plan_topics"][0]["client_note"] is None
+    assert web.post("/api/strategy/topics/note", json={"key": key, "text": "Упомяните рассрочку"}, headers=H).status_code == 200
+    v = boss.get("/api/admin/clients/%s/strategy-topics" % cid).json()
+    assert {x["key"]: x["client_note"] for x in v["plan_topics"]}[key] == "Упомяните рассрочку"
+    assert "рассрочк" not in str(svc.approved_plan(db, cid))  # план для генерации комментария не несет
+    for x in v["plan_topics"]:
+        assert boss.put("/api/admin/clients/%s/strategy-ymyl" % cid, json={"key": x["key"], "ymyl": "нет"}, headers=H).status_code == 200
+    files = files_of(export(boss, cid))
+    assert files and all("рассрочк".encode() not in data for data in files.values())
+
+
+def test_number_in_query_does_not_borrow_another_topics_article(web, db, gw, monkeypatch):
+    """«кухонный уголок 2026» (slug kuhonnyj-ugolok-2026) не вторая статья темы «кухонный уголок» (приемка PR 956, С1):
+    у темы без статьи нет ни этапа «опубликована», ни чужой ссылки."""
+    queries = ["кухонный уголок", "кухонный уголок 2026", "шкаф купе на заказ"]
+    cid, _boss, v = make_plan(web, db, gw, monkeypatch, cap=3, queries=queries)
+    cards = {c["query"]: c for c in v["strategy"]["result"]["topics"]}
+    plan = v["strategy"]["result"]["month_plan"]["topics"]
+    web.post("/api/strategy/approve", json={"version": 1, "plan_sha": v["strategy"]["plan_sha"]}, headers=H)
+    client = db.get(Client, cid)
+    base, year = gen.translit("кухонный уголок"), gen.translit("кухонный уголок 2026")
+    assert year == base + "-2026"
+    art = make_article(db, client, title="Кухонный уголок 2026", status="approved", slug=year)
+    db.add(Publication(client_id=cid, article_id=art.id, channel="site", status="published", idempotency_key="k9",
+                       url="https://shop.ru/2026", published_at=datetime(2027, 1, 21, 9, tzinfo=UTC)))
+    db.commit()
+    items = {i["key"]: i for i in web.get("/api/strategy").json()["strategy"]["plan"]["items"]}
+    mine = items[cards["кухонный уголок"]["key"]]
+    assert (mine["stage"], mine["article_id"], mine["url"]) == ("queued", None, None)
+    assert mine["date_kind"] == "plan" and plan[0] == cards["кухонный уголок"]["key"]
+    # темы «кухонный уголок 2026» в плане нет (близкий запрос, решает человек), но ее статья чужая и в первую не попадает;
+    # год больше суффикса генерации, поэтому чужой и тогда, когда темы с таким slug в версии вообще нет
+    assert plan_mod._match(base, [art]) is None
+    # суффикс генерации при совпадении slug в одной выгрузке остается своим
+    two = make_article(db, client, title="Кухонный уголок 2", status="in_review", slug=base + "-2")
+    assert plan_mod._match(base, [art, two]).slug == base + "-2"

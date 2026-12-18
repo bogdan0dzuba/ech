@@ -1,0 +1,391 @@
+"""«О компании»: служба, черновик и подтверждение через API (пакет П2, решение 935, docs/COMPANY-PROFILE.md, разделы 3,
+5, 6.4, 8.3). Сайт подменен (FakeTools), извлечение П1 подменено фактами по контракту 8.1 (tools.extract)."""
+import copy
+import uuid
+
+import pytest
+from fastapi.testclient import TestClient
+from helpers import ORIGIN, count, sign_in
+from sqlalchemy import select, text
+from test_company_draft import FACTS, fact
+from test_site_plan_api import FakeTools, expire, save_site
+
+from echo_api import company_profile_service as cps
+from echo_api import site_plan_service as svc
+from echo_api import yandex_oauth as y
+from echo_api.main import app
+from echo_api.models import (
+    AuditLog,
+    Brief,
+    CompanyProfileChange,
+    CompanyProfileConfirm,
+    CompanyProfileDraft,
+    CompanyProfileFact,
+    CompanyProfileRun,
+    SitePlan,
+)
+
+H = {"Origin": ORIGIN}
+MAIN = ["company", "services", "regions", "audience", "goal", "banned_words", "price_note", "experience", "facts"]
+
+
+class ProfileTools(FakeTools):
+    """Обход как у плана оптимизации; при profile=True еще захваты страниц, извлечение возвращает заданные факты."""
+
+    def __init__(self):
+        super().__init__()
+        self.facts = copy.deepcopy(FACTS)
+        self.paths = ["/", "/o-kompanii", "/uslugi", "/ceny", "/kontakty"]
+        self.profile_calls, self.extract_error, self.script_site = 0, None, False
+
+    def crawl(self, result, profile=False):
+        out = super().crawl(result)
+        if profile:
+            self.profile_calls += 1
+            out = {**out, "captures": [{"path": p} for p in self.paths]}
+        return out
+
+    def extract(self, captures, probe):
+        if self.extract_error:
+            raise self.extract_error
+        assert [c["path"] for c in captures] == self.paths
+        return {"facts": copy.deepcopy(self.facts), "script_site": self.script_site, "dropped": {}}
+
+
+@pytest.fixture
+def tools(monkeypatch):
+    monkeypatch.setenv("ECHO_SITE_AUTO_PLAN", "on")
+    t = ProfileTools()
+    app.dependency_overrides[svc.get_tools] = lambda: t
+    app.dependency_overrides[svc.get_runner] = lambda: svc.InlineRunner()
+    yield t
+    app.dependency_overrides.pop(svc.get_tools, None)
+    app.dependency_overrides.pop(svc.get_runner, None)
+
+
+def cid_of(web):
+    return web.get("/api/me").json()["client"]["id"]
+
+
+@pytest.fixture
+def owner(web, gw, monkeypatch, tools):
+    sign_in(web)
+    monkeypatch.setenv("ECHO_COMPANY_PROFILE", "clients:" + cid_of(web))
+    save_site(web)
+    return web
+
+
+def get(web):
+    r = web.get("/api/company-profile", headers=H)
+    assert r.status_code == 200, r.text
+    return r.json()
+
+
+def items(state, field):
+    return next(f for f in state["fields"] if f["id"] == field)["items"]
+
+
+def patch(web, version, ops):
+    return web.patch("/api/company-profile/draft", json={"version": version, "ops": ops}, headers=H)
+
+
+def confirm(web, version, seen_version, seen=MAIN, ops=()):
+    return web.post("/api/company-profile/confirm", json={"version": version, "seen_version": seen_version,
+                                                          "seen": list(seen), "ops": list(ops)}, headers=H)
+
+
+def brief_data(db):
+    db.expire_all()
+    row = db.scalar(select(Brief))
+    return dict(row.data) if row else {}
+
+
+def public_sha(web):
+    return web.get("/api/brief/public", headers=H).json()["sha"]
+
+
+def refresh(web, db):
+    expire(db)  # лимит 10 минут между запусками не помеха тесту
+    r = web.post("/api/company-profile/refresh", headers=H)
+    assert r.status_code == 202, r.text
+    return r
+
+
+def test_site_save_runs_extraction_and_get_has_no_side_effects(owner, db, tools):
+    assert tools.profile_calls == 1
+    run = db.scalar(select(CompanyProfileRun))
+    assert (run.status, run.trigger, run.pages_planned) == ("done", "site_saved", 5) and run.facts_count == 10
+    assert count(db, CompanyProfileFact) == 10
+    assert db.scalar(select(SitePlan.result))["status"] == "ok"  # план оптимизации тот же
+    before = {m: count(db, m) for m in (CompanyProfileRun, CompanyProfileFact, CompanyProfileDraft, CompanyProfileChange,
+                                        CompanyProfileConfirm, Brief)}
+    state = get(owner)
+    assert state["analysis"]["status"] == "done" and state["analysis"]["facts"] == 10
+    assert [i["text"] for i in items(state, "services")] == ["Монтаж приточной вентиляции", "Обслуживание вентиляции"]
+    price = items(state, "price_note")[0]
+    assert price["status"] == "found" and price["sensitive"] and price["sources"] == [{"page_title": "Стр"}]
+    assert "key" not in price and "quotes" not in price  # цитата отдельным запросом источника
+    assert state["needs_confirm"] and state["required_missing"] == [] and len(state["questions"]) == 5
+    assert next(f for f in state["fields"] if f["id"] == "tone")["collapsed"]
+    src = owner.get("/api/company-profile/sources?item=" + price["id"], headers=H).json()
+    assert src["page_url"] == "https://shop.ru/ceny" and src["quotes"] == ["Монтаж: от 7 500 руб за точку"]
+    assert {m: count(db, m) for m in before} == before  # GET ничего не пишет и не запускает
+    assert len(tools.probe_calls) == 1
+
+
+def test_switch_off_means_previous_crawl_and_no_run(web, gw, db, tools, monkeypatch):
+    sign_in(web)
+    monkeypatch.setenv("ECHO_COMPANY_PROFILE", "off")
+    save_site(web)
+    assert tools.profile_calls == 0 and tools.crawl_calls == 1
+    assert count(db, CompanyProfileRun) == 0 and count(db, CompanyProfileDraft) == 0
+
+
+def test_autosave_keeps_brief_and_cloud_sha(owner, db):
+    owner.put("/api/brief", json={"data": {"goal": "Заявки"}}, headers=H)
+    sha = public_sha(owner)
+    state = get(owner)
+    svc_id = items(state, "services")[0]["id"]
+    r = patch(owner, state["version"], [{"op": "set_text", "field": "services", "item_id": svc_id,
+                                         "value": "Монтаж вентиляции под ключ"}])
+    assert r.status_code == 200 and r.json()["version"] == state["version"] + 1
+    assert brief_data(db) == {"goal": "Заявки"}
+    assert public_sha(owner) == sha  # облачный бриф не читает черновик, brief_sha не меняется
+    assert patch(owner, state["version"], []).json()["error"] == "version_conflict"  # вторая вкладка
+    after = get(owner)
+    item = next(i for i in items(after, "services") if i["id"] == svc_id)
+    assert (item["text"], item["origin"]) == ("Монтаж вентиляции под ключ", "client")
+
+
+def test_confirm_writes_only_seen_fields_and_shown_items(owner, db, tools):
+    shown = get(owner)
+    v = shown["version"]
+    # пока клиент смотрит, фоновый обход приносит новую услугу: черновик растет, клиент конфликта не видит
+    tools.facts.append(fact("services", "Чистка воздуховодов", path="/uslugi"))
+    refresh(owner, db)
+    later = get(owner)
+    assert later["version"] == v + 1 and len(items(later, "services")) == 3
+    new_id = next(i["id"] for i in items(later, "services") if i["text"] == "Чистка воздуховодов")
+    r = confirm(owner, v, v)  # показанная версия устарела: 409 без записи, новые элементы названы
+    assert r.status_code == 409 and r.json()["error"] == "version_conflict"
+    assert {"field": "services", "id": new_id} in r.json()["new_items"]
+    assert brief_data(db) == {}
+    r = confirm(owner, v + 1, v, seen=[f for f in MAIN if f != "experience"])  # кабинет перечитал, но не показал
+    assert r.status_code == 200, r.text
+    body = r.json()
+    data = brief_data(db)
+    assert data["services"] == "- Монтаж приточной вентиляции\n- Обслуживание вентиляции"  # новое не подтверждено
+    assert {"field": "services", "id": new_id} in body["new_items"]
+    assert "experience" not in data and "tone" not in data  # не в seen: не пишется, называется в unseen
+    assert {"experience", "tone", "services"} <= set(body["unseen"])
+    assert data["price_note"] == "Монтаж: от 7 500 руб за точку" and data["company"].startswith("Монтаж вентиляции")
+    assert data["audience"] == "Компании"  # предложенное системой и показанное подтверждается
+    journal = db.scalar(select(CompanyProfileConfirm))
+    assert journal.brief_sha_after != journal.brief_sha_before and "services" in journal.fields
+    assert journal.sources["price_note"][0] == {"page_path": "/ceny", "quote": "Монтаж: от 7 500 руб за точку"}
+    log = db.scalar(select(AuditLog).where(AuditLog.action == "company_profile.confirm"))
+    assert "Монтаж" not in str(log.detail)  # журнал без значений
+    state = get(owner)
+    assert state["confirmed_at"] and state["unseen"] == body["unseen"]
+    st = {i["text"]: i["status"] for i in items(state, "services")}
+    assert st == {"Монтаж приточной вентиляции": "confirmed", "Обслуживание вентиляции": "confirmed",
+                  "Чистка воздуховодов": "found"}
+
+
+def test_needs_input_is_not_confirmed_until_resolved(owner, db, tools):
+    tools.facts.append(fact("price_note", "Монтаж: от 9 000 руб за точку", path="/montazh", sensitive=True,
+                            group="монтаж"))
+    refresh(owner, db)
+    state = get(owner)
+    conflict = items(state, "price_note")[0]
+    assert conflict["status"] == "needs_input" and len(conflict["conflict"]) == 2
+    r = confirm(owner, state["version"], state["version"])
+    assert r.json()["left"] == ["price_note"] and "price_note" not in brief_data(db)
+    v = get(owner)["version"]
+    r = confirm(owner, v, v, ops=[{"op": "resolve", "field": "price_note", "item_id": conflict["id"], "value": "1"}])
+    assert r.status_code == 200 and brief_data(db)["price_note"] == "Монтаж: от 9 000 руб за точку"
+
+
+def test_put_brief_race_gives_field_changed_and_rebase(owner, db):
+    state = get(owner)
+    r = owner.put("/api/brief", json={"data": {"services": "Свое из другой вкладки"}}, headers=H)
+    assert r.status_code == 200
+    assert db.scalar(select(CompanyProfileConfirm.fields)) == ["services"]  # прямое изменение в журнале
+    r = confirm(owner, state["version"], state["version"])
+    assert r.status_code == 409 and r.json() == {
+        "error": "field_changed", "field": "services", "brief_value": "Свое из другой вкладки",
+        "draft_value": "- Монтаж приточной вентиляции\n- Обслуживание вентиляции"}
+    assert brief_data(db) == {"services": "Свое из другой вкладки"}  # ничего не записано
+    r = patch(owner, state["version"], [{"op": "rebase", "field": "services", "keep": "draft"}])
+    v = r.json()["version"]
+    assert confirm(owner, v, v).status_code == 200
+    assert brief_data(db)["services"].startswith("- Монтаж")
+
+
+def test_failure_after_brief_write_rolls_back_everything(owner, db, monkeypatch):
+    state = get(owner)
+
+    def boom(*a, **kw):
+        raise RuntimeError("журнал не записан")
+
+    monkeypatch.setattr(cps, "_journal", boom)
+    with pytest.raises(RuntimeError):
+        confirm(owner, state["version"], state["version"])
+    assert brief_data(db) == {}
+    assert db.scalar(select(CompanyProfileDraft.version)) == state["version"]
+    assert db.scalar(select(CompanyProfileDraft.confirmed_at)) is None and count(db, CompanyProfileConfirm) == 0
+
+
+def test_too_long_is_422_with_field_and_limit(owner):
+    state = get(owner)
+    r = patch(owner, state["version"], [{"op": "add", "field": "price_note", "value": "1" * 2001}])
+    assert (r.status_code, r.json()) == (422, {"error": "too_long", "field": "price_note", "limit": 2000})
+    v = state["version"]
+    ops = [{"op": "add", "field": "price_note", "value": "Позиция %d: %s" % (n, "1" * 1500)} for n in range(2)]
+    r = confirm(owner, v, v, ops=ops)  # каждая строка в пределе, поле целиком нет: не обрезается молча
+    assert (r.status_code, r.json()) == (422, {"error": "too_long", "field": "price_note", "limit": 2000})
+
+
+def test_reconfirmed_draft_gets_only_proposals_and_decide(owner, db, tools):
+    state = get(owner)
+    assert confirm(owner, state["version"], state["version"]).status_code == 200
+    brief_before = brief_data(db)
+    tools.facts = [f for f in tools.facts if f["value"] != "Обслуживание вентиляции"] + [
+        fact("services", "Чистка воздуховодов", path="/uslugi")]
+    tools.facts = [f if f["field"] != "price_note" else fact(
+        "price_note", "Монтаж: от 8 000 руб за точку", path="/ceny", sensitive=True, group="монтаж") for f in tools.facts]
+    refresh(owner, db)
+    assert brief_data(db) == brief_before  # повторный обход анкету не меняет
+    changes = owner.get("/api/company-profile/changes", headers=H).json()["changes"]
+    acts = {(c["field"], c["action"]): c for c in changes}
+    assert set(acts) == {("services", "add"), ("services", "remove"), ("price_note", "replace")}
+    assert acts[("price_note", "replace")]["sources"][0]["quote"] == "Монтаж: от 8 000 руб за точку"
+    assert get(owner)["changes_pending"] == 3
+    v = get(owner)["version"]
+    r = owner.post("/api/company-profile/changes/decide", json={"version": v, "ids": [
+        acts[("price_note", "replace")]["id"], acts[("services", "add")]["id"]], "accept": True}, headers=H)
+    assert r.status_code == 200, r.text
+    data = brief_data(db)
+    assert data["price_note"] == "Монтаж: от 8 000 руб за точку"
+    assert "- Чистка воздуховодов" in data["services"]
+    v = r.json()["version"]
+    r = owner.post("/api/company-profile/changes/decide", json={
+        "version": v, "ids": [acts[("services", "remove")]["id"]], "accept": False}, headers=H)
+    assert r.status_code == 200 and "Обслуживание вентиляции" in brief_data(db)["services"]
+    refresh(owner, db)  # то же снова: отклоненное не повторяется, принятое уже в черновике
+    assert owner.get("/api/company-profile/changes", headers=H).json()["changes"] == []
+    # следующее подтверждение не видит ложного field_changed: base принятых полей обновлен
+    v = get(owner)["version"]
+    assert confirm(owner, v, v).status_code == 200
+
+
+def test_isolation_between_clients(owner, db, gw, monkeypatch):
+    state = get(owner)
+    item = items(state, "price_note")[0]["id"]
+    gw.info = y.YandexUser("2002", "petr", "Петр")
+    petr = TestClient(app, follow_redirects=False)
+    sign_in(petr, "code-2")
+    monkeypatch.setenv("ECHO_COMPANY_PROFILE", "all")
+    other = petr.get("/api/company-profile", headers=H).json()
+    assert other["analysis"]["status"] == "not_started" and all(not f["items"] for f in other["fields"])
+    assert petr.get("/api/company-profile/sources?item=" + item, headers=H).status_code == 404
+    cid = db.scalar(select(CompanyProfileDraft.client_id))
+    change = CompanyProfileChange(client_id=cid, field="services", action="add", new_text="x", sources=[])
+    db.add(change)
+    db.commit()
+    r = petr.post("/api/company-profile/changes/decide", json={"version": 0, "ids": [str(change.id)], "accept": True},
+                  headers=H)
+    assert (r.status_code, r.json()) == (404, {"error": "change_not_found"})
+    assert petr.get("/api/company-profile/changes", headers=H).json() == {"changes": []}
+
+
+def test_service_hold_closes_writes(owner, db):
+    state = get(owner)
+    db.execute(text("UPDATE client SET site_off_at = now()"))
+    db.commit()
+    assert patch(owner, state["version"], []).json() == {"error": "service_hold"}
+    assert confirm(owner, state["version"], state["version"]).json() == {"error": "service_hold"}
+    assert owner.post("/api/company-profile/refresh", headers=H).json() == {"error": "service_hold"}
+    assert get(owner)["version"] == state["version"]
+
+
+def test_extraction_failure_keeps_plan(web, gw, db, tools, monkeypatch):
+    sign_in(web)
+    monkeypatch.setenv("ECHO_COMPANY_PROFILE", "clients:" + cid_of(web))
+    tools.extract_error = RuntimeError("сбой правил")
+    save_site(web)
+    assert db.scalar(select(SitePlan.result))["status"] == "ok"
+    run = db.scalar(select(CompanyProfileRun))
+    assert (run.status, run.reason) == ("failed", "internal")
+    assert get(web)["analysis"]["reason_text"]
+
+
+def test_unavailable_site_and_script_site(web, gw, db, tools, monkeypatch):
+    sign_in(web)
+    monkeypatch.setenv("ECHO_COMPANY_PROFILE", "clients:" + cid_of(web))
+    tools.result = {**tools.result, "status": "no_data"}
+    save_site(web)
+    state = get(web)
+    assert state["analysis"]["status"] == "unavailable" and "Сайт не открылся" in state["analysis"]["reason_text"]
+    assert all(f["empty_text"] == "Не нашли на сайте" for f in state["fields"])
+
+
+def test_existing_client_start_then_exists(web, gw, db, tools, monkeypatch):
+    sign_in(web)
+    save_site(web)  # сайт сохранен до включения: запуска извлечения нет
+    monkeypatch.setenv("ECHO_COMPANY_PROFILE", "clients:" + cid_of(web))
+    web.put("/api/brief", json={"data": {"services": "Монтаж приточной вентиляции и обслуживание"}}, headers=H)
+    assert get(web)["analysis"]["status"] == "not_started"
+    expire(db)
+    r = web.post("/api/company-profile/start", headers=H)
+    assert (r.status_code, r.json()) == (202, {"status": "run"})
+    assert db.scalar(select(CompanyProfileRun.trigger)) == "start"
+    state = get(web)
+    svc_items = items(state, "services")
+    assert [(i["origin"], i["status"]) for i in svc_items] == [("brief", "confirmed")]  # анкета не переписана
+    texts = {c["new_text"] for c in web.get("/api/company-profile/changes", headers=H).json()["changes"]}
+    assert "Обслуживание вентиляции" in texts and "Монтаж приточной вентиляции" not in texts  # уже есть текстом
+    assert items(state, "regions")  # пустые поля анкеты заполнены найденным
+    assert web.post("/api/company-profile/start", headers=H).json() == {"status": "exists"}
+
+
+def test_keeps_three_runs_per_host(owner, db):
+    for _ in range(4):
+        refresh(owner, db)
+    assert count(db, CompanyProfileRun) == 3
+    assert count(db, CompanyProfileFact) == 30
+    assert db.scalar(select(AuditLog.detail).where(AuditLog.action == "company_profile.refresh")) == {"status": "run"}
+
+
+def test_new_host_builds_new_draft_and_keeps_brief(owner, db, tools):
+    state = get(owner)
+    v = state["version"]
+    assert confirm(owner, v, v).status_code == 200
+    data = brief_data(db)
+    expire(db)
+    tools.result = {**tools.result, "url": "https://new.example.ru", "final_url": "https://new.example.ru/"}
+    tools.facts = [fact("services", "Новая услуга", path="/")]
+    tools.paths = ["/"]
+    save_site(owner, "new.example.ru")
+    assert brief_data(db) == data  # подтвержденная анкета остается
+    state = get(owner)
+    assert state["confirmed_at"] is None
+    assert [(i["origin"], i["status"]) for i in items(state, "services")] == [("brief", "confirmed")]
+
+
+def test_admin_sees_runs_and_facts(web, gw, db, tools, monkeypatch):
+    monkeypatch.setenv("ECHO_SUPERADMIN_YANDEX_LOGIN", "ivan")
+    sign_in(web)
+    gw.info = y.YandexUser("4004", "petr", "Петр")
+    petr = TestClient(app, follow_redirects=False)
+    sign_in(petr, "code-3")
+    cid = cid_of(petr)
+    monkeypatch.setenv("ECHO_COMPANY_PROFILE", "clients:" + cid)
+    save_site(petr)
+    r = web.get("/api/admin/clients/%s/company-profile" % cid, headers=H)
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["enabled"] and body["admin"]["runs"][0]["status"] == "done"
+    assert len(body["admin"]["facts"]) == 10 and "brief_public" in body["admin"]
+    assert web.get("/api/admin/clients/%s/company-profile" % uuid.uuid4(), headers=H).status_code == 404
+    assert petr.get("/api/admin/clients/%s/company-profile" % cid, headers=H).status_code in (401, 403)

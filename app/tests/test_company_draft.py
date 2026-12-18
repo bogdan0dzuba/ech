@@ -1,0 +1,225 @@
+"""Черновик «О компании», чистые функции (пакет П2, решение 935, docs/COMPANY-PROFILE.md, разделы 5.3, 5.4, 6.3, 8.2).
+Факты поддельные по контракту 8.1 (извлечение пакета П1 здесь не нужно)."""
+import pytest
+
+from echo_api import company_draft as cd
+
+
+def fact(field, value, quotes=None, path="/", status="found", sensitive=False, group=None, kind="x", title="Стр"):
+    return {"field": field, "kind": kind, "value": value, "quotes": [value] if quotes is None else quotes,
+            "page_path": path, "page_title": title, "rule": "r", "sensitive": sensitive, "status": status,
+            "group_key": group}
+
+
+FACTS = [
+    fact("company", "Монтаж вентиляции для складов и цехов", path="/o-kompanii"),
+    fact("company", "Вентиляция под ключ", path="/"),
+    fact("services", "Монтаж приточной вентиляции", path="/uslugi"),
+    fact("services", "Обслуживание вентиляции", path="/uslugi"),
+    fact("regions", "Челябинск", path="/kontakty"),
+    fact("regions", "Екатеринбург", path="/kontakty"),
+    fact("price_note", "Монтаж: от 7 500 руб за точку", ["Монтаж: от 7 500 руб за точку"], path="/ceny",
+         sensitive=True, group="монтаж"),
+    fact("experience", "с 2010 года", ["Работаем с 2010 года"], path="/o-kompanii", sensitive=True),
+    fact("audience", "Компании", ["для бизнеса и складов"], status="suggested", path="/"),
+    fact("tone", "Спокойно и по делу", ["Мы делаем работу в срок"], status="suggested", path="/"),
+]
+
+
+def items(data, field):
+    return [i for i in data["fields"][field] if cd.visible(i)]
+
+
+def test_build_from_facts_statuses_and_single_fields():
+    data = cd.build(FACTS, {}, None, {}, version=1, host="vent.example", origin="https://vent.example")
+    company = items(data, "company")
+    assert len(company) == 1 and company[0]["text"] == "Монтаж вентиляции для складов и цехов"
+    assert company[0]["alternatives"][0]["text"] == "Вентиляция под ключ"  # другие варианты с сайта
+    assert [i["text"] for i in items(data, "services")] == ["Монтаж приточной вентиляции", "Обслуживание вентиляции"]
+    assert all(i["status"] == "found" and i["origin"] == "site" and i["added_version"] == 1
+               for i in items(data, "services"))
+    price = items(data, "price_note")[0]
+    assert price["status"] == "found" and price["sensitive"] and price["sources"][0]["quotes"]
+    aud = items(data, "audience")[0]
+    assert aud["status"] == "suggested" and aud["origin"] == "system"
+    assert cd.required_missing(data) == []
+    assert all(i["status"] != "confirmed" for f in cd.PROFILE_FIELDS for i in items(data, f))  # статус ставит служба
+
+
+@pytest.mark.parametrize("bad,expect", [
+    (fact("price_note", "от 9 000 руб", ["от 9 000 руб"], sensitive=True, status="suggested"), "needs_input"),
+    (fact("experience", "более 15 лет", [], sensitive=True), "needs_input"),  # без цитаты не «найдено»
+    (fact("experience", "более 20 лет", ["Опыт более 15 лет"], sensitive=True), "needs_input"),  # число не из цитаты
+    (fact("services", "Монтаж", [], status="found"), "needs_input"),
+    (fact("services", "Монтаж", status="weird"), "needs_input"),
+])
+def test_invariants_sensitive_never_suggested_and_found_needs_quotes(bad, expect):
+    got = cd.facts_to_items([bad], 1)[bad["field"]]
+    assert got[0]["status"] == expect
+
+
+@pytest.mark.parametrize("bad", [
+    fact("company", "Звоните +7 912 345-67-89"),
+    fact("company", "Пишите на info@vent.example"),
+    fact("services", "Монтаж", ["Директор Иван Петрович Сидоров"]),
+    fact("bogus", "x"),
+    fact("services", "Монтаж", path="uslugi"),  # путь не от корня
+    {"field": "services"},
+    "строка",
+])
+def test_pii_and_malformed_facts_are_dropped(bad):
+    got = cd.facts_to_items([bad], 1)
+    assert all(not v for v in got.values())
+
+
+def test_title_with_pii_is_replaced_not_the_fact():
+    got = cd.facts_to_items([fact("services", "Монтаж", title="Иван Петрович Сидоров")], 1)["services"]
+    assert got[0]["sources"][0]["page_title"] is None and got[0]["text"] == "Монтаж"
+
+
+def test_price_conflict_is_needs_input_with_both_quotes():
+    facts = [fact("price_note", "Монтаж от 7 500 руб", path="/ceny", sensitive=True, group="монтаж"),
+             fact("price_note", "Монтаж от 9 000 руб", path="/montazh", sensitive=True, group="монтаж")]
+    got = cd.facts_to_items(facts, 1)["price_note"]
+    assert len(got) == 1 and got[0]["status"] == "needs_input"
+    assert [o["quote"] for o in got[0]["conflict"]] == ["Монтаж от 7 500 руб", "Монтаж от 9 000 руб"]
+    data = {"fields": {"price_note": got}}
+    assert cd.render(data, {})["price_note"] == ""  # не пишется, пока клиент не выбрал
+    data, _a, _b = cd.apply_ops(data, {}, {}, [{"op": "resolve", "field": "price_note", "item_id": got[0]["id"],
+                                                 "value": "1"}])
+    assert cd.render(data, {})["price_note"] == "Монтаж от 9 000 руб"
+    assert data["fields"]["price_note"][0]["sources"][0]["page_path"] == "/montazh"
+
+
+def test_overlay_keeps_client_work_and_reuses_shown_items():
+    data = cd.build(FACTS, {}, None, {}, version=1, host="h")
+    svc_ids = [i["id"] for i in items(data, "services")]
+    data, _a, _b = cd.apply_ops(data, {}, {}, [
+        {"op": "set_text", "field": "services", "item_id": svc_ids[0], "value": "Монтаж вентиляции под ключ"},
+        {"op": "remove", "field": "services", "item_id": svc_ids[1]},
+        {"op": "add", "field": "services", "value": "Проектирование"},
+    ])
+    later = FACTS + [fact("services", "Чистка воздуховодов", path="/uslugi")]
+    new, changed = cd.overlay(data, later, 2)
+    assert changed
+    texts = [i["text"] for i in items(new, "services")]
+    # исправленное и убранное клиентом с сайта не возвращается, новое с сайта добавляется в конец
+    assert texts == ["Монтаж вентиляции под ключ", "Проектирование", "Чистка воздуховодов"]
+    regions = items(new, "regions")
+    assert [r["added_version"] for r in regions] == [1, 1]  # то же значение: показанное остается показанным
+    chist = next(i for i in items(new, "services") if i["text"] == "Чистка воздуховодов")
+    assert chist["added_version"] == 2
+    same, changed = cd.overlay(new, later, 3)
+    assert not changed and same == new
+
+
+def test_overlay_skips_confirmed_fields_and_brief_is_one_item():
+    data = cd.build(FACTS, {"services": "Монтаж\nОбслуживание"}, None, {}, version=1, host="h")
+    assert [(i["origin"], i["status"]) for i in data["fields"]["services"]] == [("brief", "confirmed")]
+    assert cd.render(data, {})["services"] == "Монтаж\nОбслуживание"  # текст анкеты не переписывается
+
+
+def confirmed(data):
+    for f in cd.PROFILE_FIELDS:
+        for i in data["fields"][f]:
+            if i["status"] != "needs_input":
+                i["status"] = "confirmed"
+    return data
+
+
+def test_diff_add_replace_remove_and_never_remove_client_or_brief():
+    data = confirmed(cd.build(FACTS, {"facts": "Своя гарантия"}, None, {}, version=1, host="h"))
+    data, _a, _b = cd.apply_ops(data, {}, {}, [{"op": "add", "field": "services", "value": "Проектирование"}])
+    data = confirmed(data)
+    again = [f for f in FACTS if f["value"] != "Обслуживание вентиляции" and f["field"] != "price_note"] + [
+        fact("services", "Чистка воздуховодов", path="/uslugi"),
+        fact("price_note", "Монтаж: от 8 000 руб за точку", path="/ceny", sensitive=True, group="монтаж")]
+    got = cd.diff(data, again, {"/uslugi", "/ceny", "/", "/o-kompanii", "/kontakty"})
+    acts = {(c["field"], c["action"], c["new_text"] or c["old_text"]) for c in got}
+    assert ("services", "add", "Чистка воздуховодов") in acts
+    assert ("price_note", "replace", "Монтаж: от 8 000 руб за точку") in acts
+    assert ("services", "remove", "Обслуживание вентиляции") in acts
+    assert not any(c["action"] == "remove" and c["old_text"] in ("Проектирование", "Своя гарантия") for c in got)
+    # страница не прочитана заново (предел обхода): убрать не предлагаем
+    got = cd.diff(data, again, {"/ceny"})
+    assert not any(c["action"] == "remove" and c["field"] == "services" for c in got)
+    # отклоненное с тем же текстом не повторяется
+    sig = cd.change_signature("services", "add", None, "Чистка воздуховодов")
+    got = cd.diff(data, again, set(), rejected=frozenset({sig}))
+    assert not any(c["new_text"] == "Чистка воздуховодов" for c in got)
+
+
+def test_diff_skips_text_already_in_old_brief():
+    data = cd.build([], {"services": "Монтаж приточной вентиляции, обслуживание"}, None, {}, version=1, host="h")
+    got = cd.diff(data, [fact("services", "Монтаж приточной вентиляции")], {"/"})
+    assert got == []
+
+
+def test_render_is_deterministic_with_priority_and_answers():
+    data = cd.build(FACTS, {}, None, {}, version=1, host="h", origin="https://h")
+    s = items(data, "services")
+    r_ = items(data, "regions")
+    data, answers, _ = cd.apply_ops(data, {}, {}, [
+        {"op": "choose", "field": cd.Q_SERVICES, "value": s[1]["id"]},
+        {"op": "choose", "field": cd.Q_REGIONS, "value": "%s,all_russia" % r_[1]["id"]},
+        {"op": "choose", "field": cd.Q_GOAL, "value": "leads,calls"},
+        {"op": "choose", "field": cd.Q_AVOID, "value": "no_prices"},
+        {"op": "set_text", "field": cd.Q_AVOID, "value": "Не писать про конкурентов"},
+        {"op": "choose", "field": cd.Q_AUDIENCE, "value": "business,private"},
+        {"op": "add", "field": "sources", "value": "/o-kompanii"},
+    ])
+    text = cd.render(data, answers)
+    assert text["services"] == ("В первую очередь: Обслуживание вентиляции\n- Обслуживание вентиляции\n"
+                                "- Монтаж приточной вентиляции")
+    assert text["regions"] == "Екатеринбург, Челябинск, Вся Россия"  # выбор задает порядок, невыбранное остается
+    assert text["goal"] == "Больше заявок с сайта, Больше звонков"
+    assert text["banned_words"] == "Не называть цены\nНе писать про конкурентов"
+    assert text["audience"] == "Частных клиентов, Компании"  # предложенный элемент снят выбором
+    assert text["price_note"] == "Монтаж: от 7 500 руб за точку"  # слова цитаты без своих связок
+    assert text["sources"] == "https://h/o-kompanii"
+    assert cd.render(data, answers) == text
+
+
+def test_questions_are_five_with_preselection():
+    data = cd.build(FACTS, {}, None, {}, version=1, host="h")
+    qs = cd.questions(data, FACTS, {})
+    assert [q["id"] for q in qs] == list(cd.QUESTIONS)
+    aud = next(q for q in qs if q["id"] == cd.Q_AUDIENCE)
+    assert any(o["label"] == "Компании" and o["preselected"] for o in aud["options"])  # предложено системой
+    regions = next(q for q in qs if q["id"] == cd.Q_REGIONS)
+    assert {o["label"] for o in regions["options"]} >= {"Челябинск", "Екатеринбург", "Вся Россия"}
+
+
+@pytest.mark.parametrize("op,code", [
+    ({"op": "set_text", "field": "services", "item_id": "nope", "value": "x"}, "item_not_found"),
+    ({"op": "set_text", "field": "contact_phone", "value": "x"}, "bad_value"),  # контакты не здесь
+    ({"op": "drop", "field": "services"}, "bad_value"),
+    ({"op": "set_text", "field": "price_note", "value": "я" * 2001}, "too_long"),
+    ({"op": "choose", "field": cd.Q_GOAL, "value": "leads,hack"}, "bad_value"),
+    ({"op": "choose", "field": "services", "value": "x"}, "bad_value"),
+    ({"op": "rebase", "field": "services", "keep": "mine"}, "bad_value"),
+    ({"op": "add", "field": "services", "value": "  "}, "bad_value"),
+])
+def test_bad_ops_are_errors_with_field(op, code):
+    data = cd.build(FACTS, {}, None, {}, version=1, host="h")
+    with pytest.raises(cd.DraftError) as e:
+        cd.apply_ops(data, {}, {}, [op])
+    assert e.value.code == code
+
+
+def test_client_items_are_never_confirmed_by_ops():
+    data = cd.build([], {}, None, {}, version=1, host="h")
+    data, _a, _b = cd.apply_ops(data, {}, {}, [{"op": "add", "field": "price_note", "value": "Монтаж 5000 руб"}])
+    item = data["fields"]["price_note"][0]
+    assert item["origin"] == "client" and item["status"] == "suggested" and item["sensitive"]
+
+
+def test_rebase_keeps_brief_or_draft():
+    data = cd.build(FACTS, {}, None, {}, version=1, host="h")
+    base = cd.base_of({})
+    _d, _a, new_base = cd.apply_ops(data, {}, base, [{"op": "rebase", "field": "company", "keep": "draft"}],
+                                    brief_data={"company": "Из анкеты"})
+    assert new_base["company"] == "Из анкеты"
+    d2, _a, _b = cd.apply_ops(data, {}, base, [{"op": "rebase", "field": "company", "keep": "brief"}],
+                              brief_data={"company": "Из анкеты"})
+    assert [i["text"] for i in d2["fields"]["company"]] == ["Из анкеты"]

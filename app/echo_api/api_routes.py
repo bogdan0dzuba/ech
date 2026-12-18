@@ -647,10 +647,27 @@ def get_brief(cur: Current = Depends(current), db: Session = Depends(get_db)):
 
 @router.put("/brief")
 def put_brief(body: BriefBody, cur: Current = Depends(current), db: Session = Depends(get_db)):
-    """Сохранение частями: переданные поля заменяются, пустая строка очищает поле."""
+    """Сохранение частями: переданные поля заменяются, пустая строка очищает поле.
+
+    «О компании» (решение 935, docs/COMPANY-PROFILE.md, раздел 8.3): порядок блокировок «черновик, затем анкета», как у
+    подтверждения черновика; при включенном выключателе правка полей «О компании» пишется в журнал подтверждений (прямое
+    осознанное изменение). Черновик не меняется: его подтверждение увидит field_changed."""
+    from echo_api import company_profile_service as cps
+    from echo_api.config import enabled_for
+
     try:
-        row = brief_svc.save(db, cur.client.id, cur.user.id, body.data)
+        cps.lock_for_brief(db, cur.client.id)
+        locked = brief_svc.locked(db, cur.client.id)
+        journal = enabled_for(cur.client.id)
+        old = dict(locked.data or {})
+        before = cps.cloud_sha(db, cur.client.id) if journal else None
+        row = brief_svc.apply(db, cur.client.id, cur.user.id, body.data, row=locked)
+        if journal:
+            changed = [k for k in brief_svc.FIELDS if (old.get(k) or "") != ((row.data or {}).get(k) or "")]
+            cps.journal_brief_put(db, cur.client.id, cur.user.id, changed, before, cps.cloud_sha(db, cur.client.id))
+        db.commit()
     except brief_svc.BriefError as e:
+        db.rollback()
         # Кроме кода сообщаем поле и предел: кабинет пишет «в поле такое-то не больше N знаков».
         body = {"error": e.code}
         if e.field:

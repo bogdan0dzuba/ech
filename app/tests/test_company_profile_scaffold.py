@@ -248,10 +248,8 @@ def test_sources_requires_a_short_item(owner):
     assert call(owner, "GET", "/api/company-profile/sources?item=" + "x" * 65).status_code == 422
 
 
-def test_writes_are_stubs_with_strict_bodies(owner):
-    for method, path, body in WRITES:
-        r = call(owner, method, path, body)
-        assert (r.status_code, r.json()) == (501, {"error": "not_implemented"}), path
+def test_write_bodies_are_strict(owner):
+    """Тела записи строгие (пакет П2 подключил службу: здесь только форма запросов, логика в test_company_profile.py)."""
     for method, path, body in WRITES:
         if body is not None:
             assert call(owner, method, path, {**body, "extra": 1}).status_code == 422, path  # лишние поля запрещены
@@ -270,7 +268,7 @@ def test_writes_are_stubs_with_strict_bodies(owner):
     assert call(owner, "PATCH", "/api/company-profile/draft", {"version": 1, "ops": [
         {"op": "set_text", "field": "f" * 65}]}).status_code == 422
     assert call(owner, "PATCH", "/api/company-profile/draft", {"version": 1, "ops": [
-        {"op": "set_text", "field": "services", "value": "я" * 6000}]}).status_code == 501
+        {"op": "set_text", "field": "services", "value": "я" * 6000}]}).status_code != 422  # форма верна: дальше служба
 
 
 def test_anonymous_gets_401_before_the_switch(web, monkeypatch):
@@ -293,7 +291,7 @@ def test_until_roles_890_any_member_writes_and_foreign_project_is_closed(owner, 
     at = {projects.HEADER: own}
     assert call(petr, "GET", "/api/company-profile", headers=at).status_code == 200
     # пока в схеме нет роли editor (решение 890), пишет любой член проекта, как PUT /api/brief
-    assert call(petr, "POST", "/api/company-profile/start", headers=at).status_code == 501
+    assert call(petr, "POST", "/api/company-profile/start", headers=at).json() == {"error": "no_site"}  # прошел права
     # не член проекта: проект запроса не найден, данные клиента не отдаются
     gw.info = y.YandexUser("3003", "olga", "Ольга")
     olga = TestClient(app, follow_redirects=False)

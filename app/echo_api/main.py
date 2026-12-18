@@ -186,6 +186,7 @@ app.include_router(weekly_report_routes.router)  # /api/reports/weekly: неде
 app.include_router(traffic_sources_routes.router)  # /api/site/traffic-sources: заявки по источнику (Issue #613)
 app.include_router(site_pages_routes.router)  # /api/site/pages: страницы сайта по Метрике (решение 872)
 app.include_router(company_profile_routes.router)  # /api/company-profile: «О компании» с автозаполнением (решение 935)
+app.include_router(company_profile_routes.admin_router)  # /api/admin/clients/{id}/company-profile (раздел 6.6)
 app.include_router(site_plan_routes.router)  # /api/site/plan: план оптимизации сайта клиента (Issue #364)
 app.include_router(ai_bots_routes.router)  # /api/ai-bots: роботы нейросетей на блоге клиента (Issue #611)
 app.include_router(ai_panel_routes.router)  # /api/ai-panel: панель контрольных вопросов к нейросетям (Issue #658)

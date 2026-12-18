@@ -70,8 +70,8 @@ export function DeletionRequests() {
       {items.length === 0 ? (
         <p className="small muted">Заявок нет.</p>
       ) : (
-        <div className="table-wrap">
-          <table className="t">
+        <div className="table-wrap cards-sm">
+          <table className="t t-cards">
             <thead>
               <tr>
                 <th>Клиент</th>
@@ -86,12 +86,12 @@ export function DeletionRequests() {
                 const st = DELETION_STATUS[d.status];
                 return (
                   <tr key={d.id}>
-                    <td>{d.client_name ?? "клиента уже нет"}</td>
-                    <td className="nowrap">{fmtDate(d.created_at)}</td>
-                    <td className="nowrap">
+                    <td className="card-title" data-label="Клиент">{d.client_name ?? "клиента уже нет"}</td>
+                    <td className="nowrap" data-label="Подана">{fmtDate(d.created_at)}</td>
+                    <td className="nowrap" data-label="Срок ответа">
                       {fmtDate(d.due_on)} {d.overdue && <Badge tone="crit">Просрочено</Badge>}
                     </td>
-                    <td>
+                    <td className="wide" data-label="Статус">
                       <Badge tone={st.tone}>{st.label}</Badge>
                       {d.note && <span className="xs muted"> {d.note}</span>}
                       {d.hold && d.hold.reason && (
@@ -119,7 +119,7 @@ export function DeletionRequests() {
                         </div>
                       )}
                     </td>
-                    <td>
+                    <td className="wide" data-label="Решение">
                       {d.status === "new" && canDecide && asking?.id !== d.id && (
                         <span className="row">
                           <button className="btn sm" disabled={busy} onClick={() => { setAsking({ id: d.id, kind: "approve" }); setNote(""); setError(null); }}>

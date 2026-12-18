@@ -47,8 +47,8 @@ function List() {
       {d.items.length === 0 ? (
         <EmptyState title="Нет данных">{page > 0 ? "На этой странице клиентов нет." : "Клиентов пока нет."}</EmptyState>
       ) : (
-        <div className="table-wrap">
-          <table className="t">
+        <div className="table-wrap cards-sm">
+          <table className="t t-cards">
             <thead>
               <tr>
                 <th>Клиент</th>
@@ -62,15 +62,15 @@ function List() {
             <tbody>
               {d.items.map((c) => (
                 <tr key={c.id}>
-                  <td>
+                  <td className="card-title" data-label="Клиент">
                     <Link to={`/admin/finance/payments/${encodeURIComponent(c.id)}`}>{c.name}</Link>
                     <div className="xs muted">{c.site_url ? c.site_url.replace(/^https?:\/\//, "") : "сайт не указан"}</div>
                   </td>
-                  <td><StatusBadge status={c.status} /></td>
-                  <td className="nowrap">{c.last_login_at ? fmtDate(c.last_login_at) : "не входил"}</td>
-                  <td className="nowrap">{c.payment.period_from ? `${fmtDay(c.payment.period_from)} – ${fmtDay(c.payment.period_to)}` : "нет данных"}</td>
-                  <td><StateBadge s={c.payment} /></td>
-                  <td className="nowrap">{c.payment.last ? fmtMoney(c.payment.last.amount_minor, c.payment.last.currency) : "нет данных"}</td>
+                  <td data-label="Статус"><StatusBadge status={c.status} /></td>
+                  <td className="nowrap" data-label="Последний заход">{c.last_login_at ? fmtDate(c.last_login_at) : "не входил"}</td>
+                  <td className="nowrap" data-label="Оплачено с, по">{c.payment.period_from ? `${fmtDay(c.payment.period_from)} – ${fmtDay(c.payment.period_to)}` : "нет данных"}</td>
+                  <td data-label="Состояние оплаты"><StateBadge s={c.payment} /></td>
+                  <td className="nowrap" data-label="Последняя сумма">{c.payment.last ? fmtMoney(c.payment.last.amount_minor, c.payment.last.currency) : "нет данных"}</td>
                 </tr>
               ))}
             </tbody>

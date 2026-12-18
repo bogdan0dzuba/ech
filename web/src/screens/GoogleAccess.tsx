@@ -39,10 +39,12 @@ function GooglePolicyLink() {
   );
 }
 
-/** Экран Google «приложение не проверено» (Issue #557, проверка приложения Google идет параллельно, решение 108): без
- * предупреждения клиент принимает его за опасный сайт и бросает подключение. Показывается рядом с кнопкой «Подключить Google». */
+/** Экран Google «приложение не проверено» (Issue #557): Google показывает его при чувствительном праве GA4
+ * (`analytics.readonly`), пока приложение не прошло проверку прав (решение 108, Issue #359). Право Search Console
+ * (`webmasters.readonly`) не чувствительное, поэтому без согласия на GA4 (решение 802) экрана нет и пояснения тоже.
+ * Названия ссылок Google на этом экране не сверены живьем: называем только «Дополнительные настройки» и переход к Echo AI. */
 export const GOOGLE_UNVERIFIED_NOTE =
-  "Google может показать экран «Приложение не проверено»: проверка нашего приложения в Google еще идет, это ожидаемо. Чтобы продолжить, нажмите внизу экрана «Дополнительные настройки» и затем переход на echo-ai.tech. Доступ только на чтение, отключить его можно в любой момент.";
+  "С доступом к GA4 Google может показать экран о том, что приложение не прошло проверку Google: наше приложение ее еще не прошло. Чтобы продолжить, нажмите на этом экране «Дополнительные настройки» и ссылку перехода к Echo AI. Доступ только на чтение, отключить его можно в любой момент.";
 
 function GoogleUnverifiedNote() {
   return (
@@ -191,7 +193,6 @@ export function GoogleCard() {
           )}
         </div>
       )}
-      {owner && !confirm && me.google_available && g?.status !== "connected" && <GoogleUnverifiedNote />}
       {confirm && (
         <Banner kind="warn">
           <b>Отключить Google?</b> {GOOGLE_DISCONNECT_ERASES}
@@ -719,7 +720,7 @@ export function GoogleStep({
           </button>
         </div>
       )}
-      {needConnect && canConnect && <GoogleUnverifiedNote />}
+      {needConnect && canConnect && askGa4 && <GoogleUnverifiedNote />}
       {needConnect && !canConnect && <Banner kind="info">Подключение Google сейчас недоступно.</Banner>}
       {partial && <Banner kind="info">{partial}</Banner>}
 
@@ -812,6 +813,7 @@ export function GoogleStep({
                 </button>
               </div>
             )}
+            {!ga4Loses && canConnect && me.membership_role === "owner" && <GoogleUnverifiedNote />}
           </div>
         )}
         {ga4Open && reach.ga4 && needConnect && canConnect && <p className="small">При подключении Google выше мы попросим и доступ к GA4.</p>}

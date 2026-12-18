@@ -47,7 +47,7 @@ describe("Тариф и статьи в «Настройках»", () => {
 
   it("показывает условия, итог, месяцы, перенос и причину; ожидание слияния не названо вышедшим", async () => {
     show();
-    expect(await screen.findByText(/Рост: 3 в месяц, 3 мес\./)).toBeTruthy();
+    expect((await screen.findByText(/Рост: 3 в месяц, 3 мес\./)).textContent).toMatch(/3 мес\. Начало работы/); // одна точка
     expect(screen.getByTestId("package-remaining").textContent).toBe("Вышло 4 из 9, осталось 5.");
     expect(screen.getByText(/ждут слияния на вашем сайте/)).toBeTruthy();
     expect(screen.getByText(/переходит на следующий месяц: 2/)).toBeTruthy();

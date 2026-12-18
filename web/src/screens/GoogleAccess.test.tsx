@@ -114,15 +114,10 @@ describe("карточка Google в настройках", () => {
     expect(screen.getByRole("link", { name: "Выбрать сайт" }).getAttribute("href")).toBe("/connect?step=google");
   });
 
-  it("экран Google «Приложение не проверено» объяснен рядом с кнопкой, у подключенного Google пояснения нет (Issue #557)", async () => {
+  it("карточка «Настройки» подключает без GA4: пояснения об экране «не прошло проверку» нет (Issue #557, решение 802)", async () => {
     await show(<GoogleCard />, base);
-    expect(screen.getByText(/Google может показать экран «Приложение не проверено»/).textContent).toMatch(/«Дополнительные настройки».*echo-ai\.tech/);
-    cleanup();
-    await show(<GoogleCard />, withConn({}, { site: { ...site, gsc_site_url: "sc-domain:ventprom.example" } }));
-    expect(screen.queryByText(/Приложение не проверено/)).toBeNull();
-    cleanup();
-    await show(<GoogleCard />, { ...base, google_available: false });
-    expect(screen.queryByText(/Приложение не проверено/)).toBeNull();
+    expect(screen.getByRole("button", { name: "Подключить Google" })).toBeTruthy();
+    expect(screen.queryByText(/не прошло проверку Google/)).toBeNull();
   });
 
   it("выдан только Search Console: это полное подключение, GA4 «по желанию», без «частично» и без совета подключить заново (решение 802)", async () => {
@@ -285,10 +280,12 @@ describe("шаг мастера «Google»", () => {
   // GA4 необязателен (решение 802): блок выбора GA4 открывается согласием клиента
   const consent = async () => userEvent.click(await screen.findByLabelText(GA4_CONSENT_LABEL));
 
-  it("шаг мастера без подключения: пояснение об экране «Приложение не проверено» под кнопкой (Issue #557)", async () => {
+  it("шаг мастера: пояснение об экране «не прошло проверку» только при согласии на GA4 (чувствительное право, Issue #557)", async () => {
     await show(step(), base);
     expect(screen.getByRole("button", { name: "Подключить Google" })).toBeTruthy();
-    expect(screen.getByText(/Google может показать экран «Приложение не проверено»/)).toBeTruthy();
+    expect(screen.queryByText(/не прошло проверку Google/)).toBeNull();
+    await userEvent.click(screen.getByRole("checkbox"));
+    expect(screen.getByText(/С доступом к GA4 Google может показать экран/).textContent).toMatch(/«Дополнительные настройки» и ссылку перехода к Echo AI/);
   });
 
   it("не подключен: объяснение, что шаг необязательный, и кнопка подключения; поиска нет", async () => {

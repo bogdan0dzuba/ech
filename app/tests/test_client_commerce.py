@@ -240,3 +240,49 @@ def test_far_end_dates_are_refused_not_500(db, web, gw, monkeypatch):
                  headers=H).status_code == 201
     r = b.post(url + "/package/extend", json={"until": "9999-12-31"}, headers=H)
     assert r.status_code == 422 and r.json() == {"error": "extend_too_long"}
+
+
+def test_trial_for_exactly_a_month_keeps_its_end(db):
+    """С5 приемки: пробный ровно на месяц (или продленный до конца месяца) хранит дату, а не падает CHECK."""
+    client, _ = make_client(db)
+    plan = plan_of(db, apm=30, term=1, title="Тест С5")
+    start = sp.today()
+    month_end = sp.add_months(start, 1) - timedelta(days=1)
+    pkg, _ = sp.assign(db, client.id, None, plan.id, start, kind="trial", ends_on=month_end)
+    db.commit()
+    assert (pkg.kind, pkg.ends_on, pkg.term_months) == ("trial", month_end, 1)
+    pkg, _ = sp.assign(db, client.id, None, plan.id, start, kind="trial", ends_on=start + timedelta(days=13))
+    db.commit()
+    sp.extend(db, client.id, None, until=month_end)
+    db.commit()
+    assert pkg.ends_on == month_end
+    sp.extend(db, client.id, None, months=1)
+    db.commit()
+    assert (pkg.term_months, pkg.ends_on) == (2, sp.add_months(start, 2) - timedelta(days=1))
+
+
+def test_extend_by_days_bounded_by_36_months(db):
+    """Н5 приемки: продление днями не уводит последний день дальше 36 месяцев от начала."""
+    client, _ = make_client(db)
+    pkg = make_pkg(db, client, started=sp.today(), apm=3, term=1)
+    for _ in range(2):
+        sp.extend(db, client.id, None, days=366)
+    with pytest.raises(sp.PackageError) as e:
+        sp.extend(db, client.id, None, days=366)
+    assert e.value.code == "term_too_long"
+    assert sp.last_day(pkg) < sp.add_months(pkg.started_on, 36)
+
+
+def test_paid_remainder_survives_trial_in_between(db):
+    """Н6 приемки: платный остаток, перенесенный в пробный, при возврате в платный не теряется."""
+    client, _ = make_client(db)
+    plan = plan_of(db, apm=30, term=1, title="Тест Н6")
+    start = sp.today()
+    sp.assign(db, client.id, None, plan.id, start)
+    db.commit()
+    _, carried = sp.assign(db, client.id, None, plan.id, start, kind="trial", ends_on=start + timedelta(days=6))
+    db.commit()
+    assert carried == 30
+    _, carried = sp.assign(db, client.id, None, plan.id, start)
+    db.commit()
+    assert carried == 30  # платный остаток, без 30 статей пробного

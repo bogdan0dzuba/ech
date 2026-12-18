@@ -437,7 +437,7 @@ def record(db: Session, client_id, action: str, actor=None, pkg: ServicePackage 
     return row
 
 
-def _term(started_on: date, plan_term: int, months, ends_on) -> tuple[int, date | None]:
+def _term(started_on: date, plan_term: int, months, ends_on, keep_end: bool = False) -> tuple[int, date | None]:
     """Срок пакета: месяцы тарифа, явное число месяцев или дата последнего дня (решение 945). Возвращает
     (term_months, ends_on или None, если последний день совпадает с концом срока)."""
     if months is not None and ends_on is not None:
@@ -451,7 +451,8 @@ def _term(started_on: date, plan_term: int, months, ends_on) -> tuple[int, date 
         if term > 36:
             raise PackageError("term_too_long")
         natural = add_months(started_on, term) - timedelta(days=1)
-        return term, (None if ends_on == natural else ends_on)
+        # у пробного дата обязательна (ck_service_package_trial_ends): совпадение с концом срока ее не стирает (С5)
+        return term, (None if ends_on == natural and not keep_end else ends_on)
     term = plan_term if months is None else _int(months, 1, 36, "bad_term")
     return term, None
 
@@ -491,7 +492,7 @@ def assign(db: Session, client_id, actor, plan_id, started_on, carry_over: bool 
         cost = None
     else:
         raise PackageError("bad_price")  # у пробного и бесплатного цены нет: это не скидка до нуля
-    term, last = _term(started_on, plan.term_months, months, ends_on)
+    term, last = _term(started_on, plan.term_months, months, ends_on, keep_end=kind == "trial")
     text_note = _note(note)
     carried = 0
     old = open_package(db, client_id, lock=True)
@@ -503,8 +504,11 @@ def assign(db: Session, client_id, actor, plan_id, started_on, carry_over: bool 
             raise PackageError("bad_start_replace")
         # остаток пробного и бесплатного в платный не переносится: оплаченный месяц не вырастает за счет подарка
         # (приемка «сломай» PR 945, С2); прочие замены переносят, как раньше
-        if carry_over and not (old.kind in ("trial", "free") and kind == "paid"):
+        if carry_over:
             carried = remaining_of(db, old, at, until=started_on)
+            if old.kind in ("trial", "free") and kind == "paid":
+                # платный остаток, принесенный в пробный раньше, сохраняется (приемка, Н6), подаренный объем нет
+                carried = min(carried, old.opening_balance)
             if carried > MAX_OPENING:  # молча обрезать оплаченное нельзя: админ решает сам (без переноса или иначе)
                 raise PackageError("carry_too_large")
         old.closed_at, old.closed_reason = now(), "replaced"
@@ -542,7 +546,8 @@ def extend(db: Session, client_id, actor, *, months=None, until=None, days=None,
         if term > 36:
             raise PackageError("term_too_long")
         grown = add_months(pkg.started_on, term) - timedelta(days=1)
-        explicit = None if pkg.ends_on is None or pkg.ends_on == natural else grown + (pkg.ends_on - natural)
+        explicit = None if pkg.kind != "trial" and (pkg.ends_on is None or pkg.ends_on == natural) else \
+            grown + ((pkg.ends_on or natural) - natural)
         new_last = explicit or grown
     else:
         if days is not None:
@@ -553,9 +558,11 @@ def extend(db: Session, client_id, actor, *, months=None, until=None, days=None,
             new_last = until
             if new_last > last and (new_last - last).days > EXTEND_MAX_DAYS:
                 raise PackageError("extend_too_long")  # больше года дат за раз: ошибка ввода, а не 500
-        explicit = None if new_last == natural else new_last
+        explicit = None if new_last == natural and pkg.kind != "trial" else new_last
     if new_last <= last:
         raise PackageError("extend_not_longer")
+    if new_last >= add_months(pkg.started_on, 36):  # весь срок не больше 36 месяцев, как у назначения (Н5)
+        raise PackageError("term_too_long")
     before = snapshot(pkg)
     pkg.term_months, pkg.ends_on = term, explicit
     db.flush()

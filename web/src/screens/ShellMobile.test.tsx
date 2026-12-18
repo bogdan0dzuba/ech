@@ -60,6 +60,18 @@ describe("нижняя панель телефона", () => {
     }
   });
 
+  it("«Меню» отмечено и для чтения с экрана, у похожих адресов (/aix, /settingsx) нет", async () => {
+    await show("/ai");
+    expect(bar().getByRole("button", { name: "Меню" }).getAttribute("aria-current")).toBe("true");
+    for (const path of ["/aix", "/settingsx", "/notificationsx"]) {
+      document.body.innerHTML = "";
+      await show(path);
+      const menu = bar().getByRole("button", { name: "Меню" });
+      expect(menu.className, path).not.toContain("active");
+      expect(menu.getAttribute("aria-current"), path).toBeNull();
+    }
+  });
+
   it("на разделах панели «Меню» не подсвечено", async () => {
     for (const path of ["/", "/analytics", "/articles", "/strategy", "/connect"]) {
       document.body.innerHTML = "";

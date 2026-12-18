@@ -429,7 +429,7 @@ export default function Layout() {
             </NavLink>
           );
         })}
-        <button type="button" className={inMore ? "active" : undefined} onClick={() => setMenu(true)} aria-haspopup="dialog">
+        <button type="button" className={inMore ? "active" : undefined} aria-current={inMore ? "true" : undefined} onClick={() => setMenu(true)} aria-haspopup="dialog">
           {ICONS.more}Меню
         </button>
       </nav>

@@ -1,6 +1,6 @@
 /* Оболочка кабинета на телефоне и планшете (Issue 865, пакет «мобильная оболочка»): шапка, нижняя панель, лист «Меню»,
    вкладки с прокруткой. Файл подключает Layout.tsx. Селекторы с префиксом .app: styles.css грузится позже этого файла,
-   а ничьей по специфичности он бы выиграл. Токены только из styles.css. */
+   а ничьей по специфичности он бы выиграл. Цвета только токенами styles.css. */
 
 .app .topbar .tb-help .ico { display: none; }
 
@@ -36,8 +36,8 @@
     background:
       linear-gradient(to right, var(--bg) 30%, transparent) left center / 36px 100% no-repeat local,
       linear-gradient(to left, var(--bg) 30%, transparent) right center / 36px 100% no-repeat local,
-      radial-gradient(farthest-side at 0 50%, rgba(0, 0, 0, .22), transparent) left center / 14px 100% no-repeat scroll,
-      radial-gradient(farthest-side at 100% 50%, rgba(0, 0, 0, .22), transparent) right center / 14px 100% no-repeat scroll;
+      radial-gradient(farthest-side at 0 50%, var(--line-strong), transparent) left center / 14px 100% no-repeat scroll,
+      radial-gradient(farthest-side at 100% 50%, var(--line-strong), transparent) right center / 14px 100% no-repeat scroll;
   }
   .content .tabs button, .content .tabs a { min-height: 44px; }
   .stabs-arrow { width: 32px; height: 32px; }
@@ -45,7 +45,7 @@
 
 @media (max-width: 520px) {
   /* Помощь на телефоне: круглая кнопка со знаком вопроса, подпись остается для чтения с экрана */
-  .app .topbar .tb-help { position: relative; width: 40px; padding: 0; justify-content: center; border-radius: 50%; }
+  .app .topbar .tb-help { position: relative; width: 44px; min-height: 44px; padding: 0; justify-content: center; border-radius: 50%; }
   .app .topbar .tb-help .ico { display: block; width: 20px; height: 20px; color: var(--muted); }
   .app .topbar .demo-tag { font-size: 0; }
   .app .topbar .demo-tag::after { content: "Демо"; font-size: 11px; }

@@ -41,9 +41,11 @@ WRITES = (
 # --- выключатель -----------------------------------------------------------------------------------------------
 
 @pytest.mark.parametrize("raw,mode", [
-    (None, "off"), ("", "off"), ("off", "off"), ("all", "all"), (" all ", "all"), ("ALL", "off"), ("on", "off"),
+    (None, "off"), ("", "off"), ("off", "off"), ("all", "all"), ("ALL", "off"), ("on", "off"),
+    (" all ", "off"), ("all\r", "off"), ("\u00a0all", "off"),  # края значения без допусков, как у echo-ctl
     ("true", "off"), ("clients:", "off"), ("clients:" + ID_A, "clients:" + ID_A),
     ("clients:%s,%s" % (ID_A, ID_B), "clients:%s,%s" % (ID_A, ID_B)),
+    ("clients:%s\n" % ID_A, "off"),  # хвостовой перевод строки в id
     ("clients:ivanov-shop", "off"),  # slug вместо id не принимается
     ("clients:" + ID_A.upper(), "off"),  # только строчные: сравнение без допусков
     ("clients:%s, %s" % (ID_A, ID_B), "off"),  # пробел внутри списка
@@ -260,6 +262,15 @@ def test_writes_are_stubs_with_strict_bodies(owner):
                 {"version": 1, "ids": ["x"] * 201, "accept": True}).status_code == 422
     assert call(owner, "POST", "/api/company-profile/changes/decide",
                 {"version": 1, "ids": [], "accept": "yes"}).status_code == 422
+    # пределы длины и числа: seen, значение правки, идентификаторы
+    assert call(owner, "POST", "/api/company-profile/confirm",
+                {"version": 1, "seen_version": 1, "seen": ["x"] * 41}).status_code == 422
+    assert call(owner, "PATCH", "/api/company-profile/draft", {"version": 1, "ops": [
+        {"op": "set_text", "field": "services", "value": "я" * 6001}]}).status_code == 422
+    assert call(owner, "PATCH", "/api/company-profile/draft", {"version": 1, "ops": [
+        {"op": "set_text", "field": "f" * 65}]}).status_code == 422
+    assert call(owner, "PATCH", "/api/company-profile/draft", {"version": 1, "ops": [
+        {"op": "set_text", "field": "services", "value": "я" * 6000}]}).status_code == 501
 
 
 def test_anonymous_gets_401_before_the_switch(web, monkeypatch):

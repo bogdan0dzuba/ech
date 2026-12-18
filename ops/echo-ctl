@@ -663,7 +663,8 @@ case "$cmd" in
       if [[ "$im" == on || "$im" == off ]]; then echo "ECHO_ADMIN_INVITE_MAIL: $im"; elif [[ -n "$im" ]]; then echo "ECHO_ADMIN_INVITE_MAIL: задан"; else echo "ECHO_ADMIN_INVITE_MAIL: не задан"; fi
       cpv=$(sed -n 's/^ECHO_COMPANY_PROFILE=//p' "$ETC/api-public.env" | tail -1)
       if [[ "$cpv" == off || "$cpv" == all ]]; then echo "ECHO_COMPANY_PROFILE: $cpv"
-      elif [[ "$cpv" == clients:* ]]; then echo "ECHO_COMPANY_PROFILE: clients, клиентов: $(tr ',' '\n' <<< "${cpv#clients:}" | grep -c .)"
+      elif [[ "$cpv" =~ ^clients:[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}(,[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}){0,19}$ && -z "$(tr ',' '\n' <<< "${cpv#clients:}" | sort | uniq -d)" ]]; then
+        echo "ECHO_COMPANY_PROFILE: clients, клиентов: $(tr ',' '\n' <<< "${cpv#clients:}" | grep -c .)"  # только то, что API читает как включенное (как config.py)
       elif [[ -n "$cpv" ]]; then echo "ECHO_COMPANY_PROFILE: задан"; else echo "ECHO_COMPANY_PROFILE: не задан"; fi
       echo "прочих строк: $(grep -Evc '^(ECHO_SIGNUP|ECHO_SIGNUP_ALLOWLIST|ECHO_GOOGLE_SCOPES|ECHO_ADMIN_INVITE_MAIL|ECHO_COMPANY_PROFILE)=|^#|^$' "$ETC/api-public.env" || true)"
     else echo "нет"; fi

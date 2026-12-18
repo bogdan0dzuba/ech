@@ -132,6 +132,11 @@ printf 'ECHO_COMPANY_PROFILE=clients:%s,%s\nECHO_SIGNUP=allowlist\n' "$CA" "$CB"
 grep -qxF 'ECHO_COMPANY_PROFILE: clients, клиентов: 2' <<< "$out" || fail "status: clients не показан числом: $out"
 grep -q "${CA:0:8}" <<< "$out" && fail "status напечатал id клиента"
 grep -qxF 'прочих строк: 0' <<< "$out" || fail "status: ECHO_COMPANY_PROFILE посчитан как прочая строка: $out"
+# значение, записанное вручную в обход set-public и неверное для API (он читает его как off): status не называет его режимом clients
+for hand in "clients:${CA^^}" 'clients:' "clients:$CA,$CA" "clients:$CA,all" "clients:ivanov-shop"; do
+  printf 'ECHO_COMPANY_PROFILE=%s\n' "$hand" > "$F"; out=$(status)
+  grep -qxF 'ECHO_COMPANY_PROFILE: задан' <<< "$out" || fail "status: неверное значение «$hand» названо режимом: $out"
+done
 printf 'ECHO_COMPANY_PROFILE=all\n' > "$F"; out=$(status)
 grep -qxF 'ECHO_COMPANY_PROFILE: all' <<< "$out" || fail "status: all не показан: $out"
 printf 'ECHO_COMPANY_PROFILE=fakevalue97\n' > "$F"; out=$(status)

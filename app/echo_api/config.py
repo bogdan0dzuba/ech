@@ -53,20 +53,20 @@ class Settings:
 
 
 MAX_COMPANY_PROFILE_CLIENTS = 20  # столько id клиентов в значении выключателя; больше значит «all» или ошибка
-_UUID_RE = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
+_UUID_RE = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
 
 
 def _company_profile_mode(raw: str) -> str:
     """Значение ECHO_COMPANY_PROFILE: `off`, `all` или `clients:<uuid>,<uuid>` (id клиентов строчными буквами, без
     повторов, не больше 20). Всякое другое значение (опечатка, чужой регистр, slug вместо id, пробелы внутри) это `off`:
     ошибка выключает функцию, а не включает ее для всех."""
-    value = (raw or "").strip()
+    value = raw or ""  # без strip: пробел, \r или NBSP по краям делают значение неверным, как у echo-ctl set-public
     if value == "all":
         return "all"
     if value.startswith("clients:"):
         ids = value[len("clients:"):].split(",")
         distinct = len(set(ids)) == len(ids)
-        if 0 < len(ids) <= MAX_COMPANY_PROFILE_CLIENTS and distinct and all(_UUID_RE.match(i) for i in ids):
+        if 0 < len(ids) <= MAX_COMPANY_PROFILE_CLIENTS and distinct and all(_UUID_RE.fullmatch(i) for i in ids):
             return value
     return "off"
 

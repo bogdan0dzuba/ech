@@ -10,13 +10,13 @@
 0035: чужой сайт не сослать); ссылки на человека ON DELETE SET NULL, как у brief.updated_by. Данных у таблиц до выката
 кода пакетов П1-П2 нет, выключатель ECHO_COMPANY_PROFILE по умолчанию off.
 
-Номер 0090, родитель 0087 (голова main на 18.12.2026). Номер предварительный: в очереди PR #937 с 0088 и автопубликация
-с 0089 (веток с миграциями 0088 и 0089 в main еще нет). Перед слиянием номер = следующий после головы main, родитель =
-голова main на момент слияния, голова одна (docs/COORDINATION.md, раздел 6).
+Номер 0090, родитель 0088 (голова main на 18.12.2026 15:10 UTC; PR #937 с 0088 влит, автопубликация с 0089 в PR #944 еще
+не влита). Номер предварительный: перед слиянием номер = следующий после головы main, родитель = голова main на момент
+слияния, голова одна (docs/COORDINATION.md, раздел 6).
 Откат: таблицы удаляются (данные черновиков и журнала подтверждений теряются, анкета остается).
 
 Revision ID: 0090
-Revises: 0087
+Revises: 0088
 Create Date: 2026-12-18
 """
 from typing import Sequence, Union
@@ -26,7 +26,7 @@ from alembic import op
 from sqlalchemy.dialects import postgresql
 
 revision: str = '0090'
-down_revision: Union[str, Sequence[str], None] = '0087'
+down_revision: Union[str, Sequence[str], None] = '0088'
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
 

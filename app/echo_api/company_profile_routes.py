@@ -15,9 +15,11 @@ Google в ответе нет, решение 110 не затронуто); за
 (тест test_editor_roles_follow_membership_roles напомнит).
 Выключатель проверяется раньше роли: вне значения и запись отвечает 404 `feature_off`.
 """
+from typing import Annotated
+
 from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel, ConfigDict, StrictBool, StrictInt, StrictStr
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt, StrictStr
 
 from echo_api.api_routes import Current, current
 from echo_api.config import Settings, enabled_for, get_settings
@@ -27,6 +29,7 @@ router = APIRouter(prefix="/api/company-profile")
 NO_STORE = {"Cache-Control": "no-store"}
 MAX_OPS = 200  # правок в одном запросе; больше значит ошибку кабинета, а не работу человека
 MAX_IDS = 200  # предложений в одном решении
+MAX_FIELDS = 40  # полей анкеты в `seen` (их 17)
 # временно: пока нет роли editor (решение 890) пишет любой член проекта; PR ролей 890 заменит на ("owner", "editor")
 EDITOR_ROLES = ("owner", "member")
 
@@ -50,13 +53,16 @@ def writer(cur: Current = Depends(current), settings: Settings = Depends(get_set
     return cur
 
 
+Short = Annotated[StrictStr, Field(max_length=64)]  # идентификаторы, имена полей и операций
+
+
 class Op(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    op: StrictStr
-    field: StrictStr
-    item_id: StrictStr | None = None
-    value: StrictStr | None = None
-    keep: StrictStr | None = None  # у rebase: draft или brief
+    op: Short
+    field: Short
+    item_id: Short | None = None
+    value: Annotated[StrictStr, Field(max_length=6000)] | None = None  # предел брифа 5000 знаков и запас на пробелы
+    keep: Short | None = None  # у rebase: draft или brief
 
 
 class DraftIn(BaseModel):
@@ -70,13 +76,13 @@ class ConfirmIn(BaseModel):
     version: StrictInt
     seen_version: StrictInt
     ops: list[Op] = []
-    seen: list[StrictStr] = []
+    seen: list[Short] = Field(default=[], max_length=MAX_FIELDS)
 
 
 class DecideIn(BaseModel):
     model_config = ConfigDict(extra="forbid")
     version: StrictInt
-    ids: list[StrictStr]
+    ids: list[Short]
     accept: StrictBool
 
 

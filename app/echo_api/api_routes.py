@@ -13,6 +13,7 @@ from sqlalchemy.orm import Session
 
 from echo_api import (
     access,
+    account_switch,
     client_slug,
     connections,
     crypto,
@@ -63,6 +64,7 @@ def _login(request: Request, db: Session, settings: Settings):
     if found is None:
         raise HTTPException(401, "unauthorized")
     user, sess, touched = found
+    account_switch.check_header(request, user)  # вкладка под прежним аккаунтом после смены аккаунта: 409
     return raw, user, sess, touched
 
 
@@ -204,6 +206,8 @@ def me(cur: Current = Depends(current), db: Session = Depends(get_db)):
             "yandex_login": cur.user.yandex_login,  # null у вошедших только по почте (решение 50)
             "email": cur.user.email,
             "yandex_linked": cur.user.yandex_uid is not None,
+            # адрес из Яндекс ID (решение 949): подсказка в «Привязать почту», не способ входа; в поддержке не отдается
+            "yandex_email": None if cur.support is not None else cur.user.yandex_email,
         },
         "client": {"id": str(cur.client.id), "name": cur.client.name, "slug": cur.client.slug,
                    # сайт отключен владельцем проекта (решение 917): null, пока работает

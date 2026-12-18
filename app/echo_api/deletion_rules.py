@@ -47,7 +47,7 @@ DELETION_RULES: dict[str, Rule] = {
     "membership": Rule(DELETE, "А", "членство людей в клиенте"),
     "platform_audit_log": Rule(ANONYMIZE, "А", "журнал платформы: подробности записей о клиенте"),
     # Б. Клиент, сайты, стратегия
-    "client": Rule(ANONYMIZE, "Б", "название, slug, пауза, лимиты клиента"),
+    "client": Rule(ANONYMIZE, "Б", "название, slug, пауза, лимиты, контакт для связи клиента"),
     "site": Rule(DELETE, "Б", "сайты клиента"),
     "client_blog": Rule(DELETE, "Б", "блог на поддомене"),
     "site_probe": Rule(DELETE, "Б", "проверки сайта"),

@@ -2,6 +2,8 @@ import { createContext, useCallback, useContext, useEffect, useMemo, useState, t
 import { Navigate, Outlet, useLocation, useNavigate } from "react-router-dom";
 import { useApi } from "../api/context";
 import { onProjectLost, onUnauthorized } from "../api/events";
+import { expectedAccount, onAccountChanged, onOtherTabAccountChange, setExpectedAccount } from "../api/account";
+import { leaveAccount, pageNav } from "./accountSwitch";
 import { setActiveProject } from "../api/project";
 import type { Me, PlatformRole, Project, ProjectInput } from "../api/types";
 import { ErrorState, LoadingBlock } from "../ui/kit";
@@ -24,6 +26,10 @@ interface Ctx {
   refreshQuiet: () => Promise<void>;
   /** Бросает ошибку, если сервер не закрыл сессию. */
   logout: () => Promise<void>;
+  /** Выйти из всех аккаунтов этого браузера (общий компьютер). Бросает ошибку, если сервер не ответил. */
+  logoutBrowser: () => Promise<void>;
+  /** Сменить аккаунт без повторного входа (docs/ACCOUNT-SWITCH.md): кабинет загружается заново под другим человеком. */
+  switchAccount: (key: string) => Promise<void>;
   /** Выбрать проект (решение 107): сервер запоминает выбор для браузера, вкладка шлет его заголовком; экраны перечитываются. */
   switchProject: (id: string) => Promise<void>;
   /** Создать проект и сразу выбрать его. Ошибки сервера (project_limit, project_exists, bad_name, bad_url) пробрасываются. */
@@ -37,6 +43,7 @@ const SessionCtx = createContext<Ctx | null>(null);
  * Несохраненные правки анкеты другого человека, вошедшего раньше в этой вкладке, не храним (Issue #694). */
 function remember(me: Me | null) {
   setActiveProject(me && !me.support ? me.client.id : null);
+  setExpectedAccount(me?.user?.id ?? null); // заголовок аккаунта вкладки: смена в другой вкладке даст 409 и перезагрузку
   if (me?.user?.id) pruneBriefDrafts(me.user.id);
 }
 
@@ -78,8 +85,25 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     clearDiscoverCache();
     clearBriefDrafts();
     setActiveProject(null);
+    setExpectedAccount(null);
     setState({ status: "anon", reason: "logout" });
   }, [api]);
+
+  const logoutBrowser = useCallback(async () => {
+    await api.logoutBrowser();
+    leaveAccount();
+    setState({ status: "anon", reason: "logout" });
+  }, [api]);
+
+  // Состояние экранов прежнего аккаунта не переиспользуется: после ответа сервера страница загружается с нуля.
+  const switchAccount = useCallback(
+    async (key: string) => {
+      await api.switchAccount(key);
+      leaveAccount();
+      pageNav.home();
+    },
+    [api],
+  );
 
   const switchProject = useCallback(
     async (id: string) => {
@@ -118,10 +142,26 @@ export function SessionProvider({ children }: { children: ReactNode }) {
   );
   // Проект вкладки пропал у человека: забыт в клиенте API, сервер назовет доступный
   useEffect(() => onProjectLost(() => void refreshQuiet()), [refreshQuiet]);
+  // Аккаунт сменили в другой вкладке: сервер ответил 409 account_changed или пришел сигнал вкладки. Экран прежнего
+  // аккаунта не показываем ни секунды дольше: забываем проект вкладки и загружаемся заново.
+  useEffect(() => {
+    const restart = () => {
+      setActiveProject(null);
+      pageNav.reload();
+    };
+    const offServer = onAccountChanged(restart);
+    const offTab = onOtherTabAccountChange(() => {
+      if (expectedAccount() !== null) restart();
+    });
+    return () => {
+      offServer();
+      offTab();
+    };
+  }, []);
 
   const value = useMemo(
-    () => ({ state, refresh, refreshQuiet, logout, switchProject, addProject, renameProject }),
-    [state, refresh, refreshQuiet, logout, switchProject, addProject, renameProject],
+    () => ({ state, refresh, refreshQuiet, logout, logoutBrowser, switchAccount, switchProject, addProject, renameProject }),
+    [state, refresh, refreshQuiet, logout, logoutBrowser, switchAccount, switchProject, addProject, renameProject],
   );
   return <SessionCtx.Provider value={value}>{children}</SessionCtx.Provider>;
 }

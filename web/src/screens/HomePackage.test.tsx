@@ -82,7 +82,7 @@ describe("Главная: ваш пакет и ход работы", () => {
     expect(bar.getAttribute("aria-valuemax")).toBe("24");
     expect(fact("now")!.textContent).toContain("в очереди на выход: 1");
     await waitFor(() => expect(fact("approve")).toBeTruthy());
-    expect(fact("approve")!.textContent).toContain("1 статья на согласовании, 2 правки страниц");
+    expect(fact("approve")!.textContent).toContain("1 статья на согласовании, 2 правки статей");
     await waitFor(() => expect(fact("next")).toBeTruthy());
     expect(fact("next")!.textContent).toContain("21.12");
     expect(fact("next")!.textContent).toContain("Монтаж вентиляции");
@@ -93,7 +93,7 @@ describe("Главная: ваш пакет и ход работы", () => {
   it("тариф не назначен: так и написано, без нулей и без «сделано»", async () => {
     await show({ getPackage: vi.fn().mockResolvedValue({ ...pkg, package: null, ends_on: null, totals: null, pipeline: null, months: [] }) });
     await waitFor(() => expect(fact("plan")).toBeTruthy());
-    expect(fact("plan")!.textContent).toContain("Тариф еще не назначен");
+    expect(fact("plan")!.textContent).toContain("Действующего тарифа нет");
     expect(fact("done")).toBeNull();
     expect(fact("now")).toBeNull();
   });
@@ -118,11 +118,39 @@ describe("Главная: ваш пакет и ход работы", () => {
     expect(fact("approve")!.textContent).not.toContain("Ничего");
   });
 
-  it("выпуск приостановлен: вместо даты причина", async () => {
-    await show({ getPackage: vi.fn().mockResolvedValue({ ...pkg, reasons: ["publishing_paused_client"] }) });
+  it("выпуск приостановлен клиентом в первый месяц (reasons пуст): вместо даты причина", async () => {
+    await show({ getPublishing: vi.fn().mockResolvedValue({ site: null, paused: { at: "2026-12-17T10:00:00Z", reason: "ждем", by: "client" }, limits: { site_per_day: 3, channel_per_day: 3 }, channels: [] }) });
     await waitFor(() => expect(fact("next")).toBeTruthy());
     expect(fact("next")!.textContent).toContain("Сейчас не выходит");
     expect(fact("next")!.textContent).toContain("приостановлен с вашей стороны");
+    expect(fact("next")!.textContent).not.toContain("21.12");
+  });
+
+  it("площадка публикации не готова: вместо даты причина; сайт отключен: тоже", async () => {
+    await show({ getPublishConnection: vi.fn().mockResolvedValue(pcStub("action_required", "wordpress", { fix: "no_access" })) });
+    await waitFor(() => expect(fact("next")).toBeTruthy());
+    expect(fact("next")!.textContent).toContain("Сейчас не выходит");
+    expect(fact("next")!.textContent).toContain("некуда выпускать");
+  });
+
+  it("сайт отключен владельцем: причина вместо даты", async () => {
+    await show({}, { ...base, client: { ...base.client, site_off: { at: "2026-12-17T10:00:00Z" } } });
+    await waitFor(() => expect(fact("next")).toBeTruthy());
+    expect(fact("next")!.textContent).toContain("Сайт отключен владельцем проекта");
+  });
+
+  it("пауза не прочиталась: дата с оговоркой, что пауза не проверена", async () => {
+    await show({ getPublishing: vi.fn().mockRejectedValue(new Error("сбой")) });
+    await waitFor(() => expect(fact("next")).toBeTruthy());
+    expect(fact("next")!.textContent).toContain("21.12");
+    expect(fact("next")!.textContent).toContain("Не удалось проверить: пауза выпуска");
+  });
+
+  it("режим поддержки: пауза не запрашивается, строка об этом говорит", async () => {
+    const api = await show({}, { ...base, support: { expires_at: "2026-12-18T20:00:00Z" } });
+    await waitFor(() => expect(fact("next")).toBeTruthy());
+    expect(api.getPublishing).not.toHaveBeenCalled();
+    expect(fact("next")!.textContent).toContain("Не удалось проверить: пауза выпуска");
   });
 
   it("без сайта: правок нет по определению, «ничего» не ждет, блока результатов нет", async () => {
@@ -130,5 +158,13 @@ describe("Главная: ваш пакет и ход работы", () => {
     await waitFor(() => expect(fact("approve")).toBeTruthy());
     expect(fact("approve")!.textContent).toContain("Ничего");
     expect(fact("next")).toBeNull();
+  });
+
+  it("мини-блок «Нейросети»: замеры только без поиска не называются «не запущены» (приемка PR 947, Н5)", async () => {
+    const run = { planned_for: "2026-12-14", measured_on: "2026-12-14", status: "done", panel_version: 1, conclusion: true, mention_share: 0.4, link_share: null, note: null, general_total: 3, general_answered: 3, branded: { total: 0, answered: 0, linked: 0 }, series_break: false };
+    await show({ getAiResults: vi.fn().mockResolvedValue({ panel_version: 1, next_planned: null, systems: [{ system: "chatgpt", kind: "model", model: "m", model_version: null, region_applied: null, history: [run] }], questions: [] }) });
+    const block = (await screen.findByRole("heading", { name: "Нейросети" })).closest("section")!;
+    await waitFor(() => expect(block.querySelector('[data-ai="no_search"]')).toBeTruthy());
+    expect(block.textContent).not.toContain("не запущены");
   });
 });

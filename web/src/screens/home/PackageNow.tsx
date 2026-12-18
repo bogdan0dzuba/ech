@@ -1,9 +1,9 @@
 import { Link } from "react-router-dom";
 import { useApi } from "../../api/context";
-import type { HomeResults } from "../../api/types";
+import type { HomeResults, PublishConnectionState } from "../../api/types";
 import { Section } from "../../ui/Hint";
 import { BlockError, useBlock } from "./block";
-import { approveFact, doneFact, nextFact, nowFact, planFact, resultFact, type PackageFact } from "./packageNow";
+import { approveFact, doneFact, nextFact, nowFact, planFact, resultFact, stopReason, type PackageFact } from "./packageNow";
 
 function Fact({ f }: { f: PackageFact }) {
   return (
@@ -40,9 +40,11 @@ function Fact({ f }: { f: PackageFact }) {
  * что ждет его согласия, когда следующая публикация, какой результат. Данные пакета и сводки; сбой пакета не ломает
  * экран (строки сводки остаются), нет данных не ноль.
  */
-export function PackageNow({ results, resultsFailed, resultsLoading, waiting, edits, periodLabel }: { results: HomeResults | undefined; resultsFailed: boolean; resultsLoading: boolean; waiting: number | null | "loading"; edits: number | null; periodLabel: string }) {
+export function PackageNow({ results, resultsFailed, resultsLoading, waiting, edits, periodLabel, siteOff, connection, support }: { results: HomeResults | undefined; resultsFailed: boolean; resultsLoading: boolean; waiting: number | null | "loading"; edits: number | null; periodLabel: string; siteOff: boolean; connection: PublishConnectionState | null | "loading" | undefined; support: boolean }) {
   const api = useApi();
   const q = useBlock(() => api.getPackage(), [api]);
+  // пауза выпуска: маршрут закрыт в режиме поддержки (там паузу не запрашиваем и о ней не судим)
+  const pub = useBlock(() => api.getPublishing(), [api], !support);
   const v = q.status === "ready" ? q.data : null;
   const planned = results && !resultsFailed ? results.planned : null;
   const facts: PackageFact[] = [];
@@ -55,7 +57,12 @@ export function PackageNow({ results, resultsFailed, resultsLoading, waiting, ed
   }
   // пока ответы идут, строки без данных не мигают «нет данных»
   if (q.status !== "loading" && waiting !== "loading" && !resultsLoading) facts.push(approveFact(waiting, edits));
-  if (q.status !== "loading" && (results || resultsFailed)) facts.push(nextFact(v, planned, results?.today ?? ""));
+  // остановка выпуска из данных Главной, а не из `reasons` пакета: их сервер заполняет только при отставании от графика
+  const stop = stopReason({ siteOff, paused: pub.status === "ready" ? pub.data.paused : undefined, connection: connection === "loading" ? undefined : connection ?? undefined, reasons: v?.reasons });
+  const unknown: string[] = [];
+  if (pub.status === "error" || pub.status === "off") unknown.push("пауза выпуска");
+  if (connection === null) unknown.push("подключение публикации");
+  if (q.status !== "loading" && pub.status !== "loading" && connection !== "loading" && (results || resultsFailed)) facts.push(nextFact(planned, results?.today ?? "", stop, unknown));
   if (results || resultsFailed) facts.push(resultFact(results, periodLabel));
   return (
     <Section title="Ваш пакет и ход работы" className="hm-pack-sec">

@@ -8,6 +8,7 @@ import { Badge, ErrorState, fmtDate, LoadingBlock, PageHead, useAsync } from "..
 import { BOTS_STATE_TEXT, botsTotals, flagText, hitsText, modelText, noteText, otherQuestions, pct, regionText, safeHref, systemTitle, trafficReasonText } from "./aiVisibility";
 import { SourceCard } from "./SiteHealth";
 import { HEALTH_STATUS, needsConnectLink } from "./siteHealth";
+import "../styles/ai.css";
 
 /**
  * Раздел «Нейросети» (Issue #610, B14.14, решение 159). Слои видимости в ИИ отдельно, ни один не складывается с другим
@@ -20,7 +21,7 @@ export default function AiVisibility() {
   return (
     <>
       <PageHead title="Нейросети" sub="Каждый замер отдельно, со своей датой. Чего еще нет, подписано «Готовим»: это не ноль и не результат." />
-      <div className="stack-lg">
+      <div className="stack-lg ai-page">
         <GoogleGenai />
         <Probes support={!!me.support} />
         <People support={!!me.support} />
@@ -145,29 +146,29 @@ function SystemCard({ s, current }: { s: AiSystemRow; current: number | null }) 
         <details className="small">
           <summary>Прошлые замеры</summary>
           <div className="table-wrap">
-        <table className="t">
-            <thead>
-              <tr>
-                <th>Дата</th>
-                <th className="r">Упоминают</th>
-                <th className="r">Ссылаются</th>
-              </tr>
-            </thead>
-            <tbody>
-              {/* каждый замер по другой версии вопросов, чем верхний, помечен: сравнивать с ним нельзя */}
-              {rest.map((h, i) => (
-                <tr key={`${h.planned_for}-${h.panel_version}-${i}`}>
-                  <td>
-                    {fmtDate(h.measured_on)}
-                    {other[i + 1] ? <span className="muted"> (другие вопросы)</span> : null}
-                  </td>
-                  <td className="r">{pct(h.mention_share)}</td>
-                  <td className="r">{pct(h.link_share)}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-      </div>
+            <table className="t">
+                <thead>
+                  <tr>
+                    <th>Дата</th>
+                    <th className="r">Упоминают</th>
+                    <th className="r">Ссылаются</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {/* каждый замер по другой версии вопросов, чем верхний, помечен: сравнивать с ним нельзя */}
+                  {rest.map((h, i) => (
+                    <tr key={`${h.planned_for}-${h.panel_version}-${i}`}>
+                      <td>
+                        {fmtDate(h.measured_on)}
+                        {other[i + 1] ? <span className="muted"> (другие вопросы)</span> : null}
+                      </td>
+                      <td className="r">{pct(h.mention_share)}</td>
+                      <td className="r">{pct(h.link_share)}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+          </div>
         </details>
       )}
     </article>
@@ -327,27 +328,27 @@ function PeopleNumbers({ d, total }: { d: TrafficAi; total: TrafficAiRow }) {
       {!leadsOk && d.leads_text && <p className="small muted">{d.leads_text}.</p>}
       {d.systems.length > 0 && (total.visits > 0 || (total.previous?.visits ?? 0) > 0) && (
         <div className="table-wrap">
-        <table className="t">
-          <thead>
-            <tr>
-              <th>Нейросеть</th>
-              <th className="r">Переходов</th>
-              {leadsOk && <th className="r">Заявок</th>}
-              {d.previous_period && <th className="r">Прежний период</th>}
-            </tr>
-          </thead>
-          <tbody>
-            {d.systems.map((r) => (
-              <tr key={r.key} data-system={r.key}>
-                <td>{r.label}</td>
-                <td className="r">{nf.format(r.visits)}</td>
-                {leadsOk && <td className="r">{r.leads === null ? "нет данных" : nf.format(r.leads)}</td>}
-                {d.previous_period && <td className="r">{r.previous ? nf.format(r.previous.visits) : "нет данных"}</td>}
+          <table className="t">
+            <thead>
+              <tr>
+                <th>Нейросеть</th>
+                <th className="r">Переходов</th>
+                {leadsOk && <th className="r">Заявок</th>}
+                {d.previous_period && <th className="r">Прежний период</th>}
               </tr>
-            ))}
-          </tbody>
-        </table>
-      </div>
+            </thead>
+            <tbody>
+              {d.systems.map((r) => (
+                <tr key={r.key} data-system={r.key}>
+                  <td>{r.label}</td>
+                  <td className="r">{nf.format(r.visits)}</td>
+                  {leadsOk && <td className="r">{r.leads === null ? "нет данных" : nf.format(r.leads)}</td>}
+                  {d.previous_period && <td className="r">{r.previous ? nf.format(r.previous.visits) : "нет данных"}</td>}
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
       )}
       {total.previous && d.previous_period && <p className="small muted">Сравнение двух периодов не доказывает, что изменение вызвала наша работа.</p>}
       {d.notes.length > 0 && (
@@ -408,27 +409,27 @@ function RobotsNumbers({ b }: { b: AiBots }) {
           {ai === 0 && b.fresh !== false && <p className="small">За период заходов роботов нейросетей пока нет.</p>}
           {b.fresh === false && <p className="small">Заходы после последней записи не учтены: числа ниже могут быть неполными.</p>}
           <div className="table-wrap">
-        <table className="t">
-            <thead>
-              <tr>
-                <th>Кто заходил</th>
-                <th className="r">Заходов</th>
-                <th className="r">Из них проверено</th>
-              </tr>
-            </thead>
-            <tbody>
-              {b.classes
-                .filter((c) => c.hits > 0)
-                .map((c) => (
-                  <tr key={c.class} data-class={c.class}>
-                    <td>{c.label}</td>
-                    <td className="r">{nf.format(c.hits)}</td>
-                    <td className="r">{nf.format(c.confirmed)}</td>
+            <table className="t">
+                <thead>
+                  <tr>
+                    <th>Кто заходил</th>
+                    <th className="r">Заходов</th>
+                    <th className="r">Из них проверено</th>
                   </tr>
-                ))}
-            </tbody>
-          </table>
-      </div>
+                </thead>
+                <tbody>
+                  {b.classes
+                    .filter((c) => c.hits > 0)
+                    .map((c) => (
+                      <tr key={c.class} data-class={c.class}>
+                        <td>{c.label}</td>
+                        <td className="r">{nf.format(c.hits)}</td>
+                        <td className="r">{nf.format(c.confirmed)}</td>
+                      </tr>
+                    ))}
+                </tbody>
+              </table>
+          </div>
           <p className="small muted">
             Проверено значит, что адрес принадлежит владельцу робота: по опубликованному им списку адресов или по записи DNS. Остальные заходы проверить не удалось: у части роботов списка нет, список мог устареть или DNS не ответил. Числа показывают минимум: пока подсчет не работал, заходы не записывались.
           </p>

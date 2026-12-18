@@ -75,6 +75,10 @@ export function AiBlock({ support }: { support: boolean }) {
             Ответы с поиском на общие вопросы о вашей нише, по каждой системе отдельно; системы с малой выборкой не считаются.
           </p>
         </div>
+      ) : s.kind === "no_search" ? (
+        <p className="small muted" data-ai="no_search">
+          Замер {fmtDate(s.date)} был без поиска: эта сводка считается по ответам с поиском. Подробности в разделе «Нейросети».
+        </p>
       ) : s.kind === "no_conclusion" ? (
         <p className="small muted" data-ai="no_conclusion">
           Замер {fmtDate(s.date)} без вывода: полных ответов слишком мало. Результаты появятся после следующего замера.

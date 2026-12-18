@@ -1,4 +1,4 @@
-import type { HomeResults, PackageView } from "../../api/types";
+import type { HomeResults, PackageView, PublishConnectionState, PublishingState } from "../../api/types";
 import { fmtDate, plural } from "../../ui/kit";
 import { PACKAGE_REASON_TEXT } from "../packageText";
 
@@ -25,14 +25,33 @@ export interface PackageFact {
 const ddmm = (iso: string) => (/^\d{4}-\d{2}-\d{2}/.test(iso) ? `${iso.slice(8, 10)}.${iso.slice(5, 7)}` : iso);
 const arts = (n: number) => plural(n, "статья", "статьи", "статей");
 
-/** Причины, из-за которых согласованная статья не выйдет: тогда вместо даты говорим о причине. */
-const STOPPERS = ["publishing_paused", "publishing_paused_client", "no_publish_target", "tilda_setup_pending"] as const;
+/** Причины остановки выпуска. Сервер отдает `reasons` пакета только при отставании от графика, поэтому остановку берем из данных Главной. */
+export type Stop = "site_off" | "publishing_paused" | "publishing_paused_client" | "no_publish_target" | "tilda_setup_pending";
+const PACKAGE_STOPS: Stop[] = ["publishing_paused", "publishing_paused_client", "no_publish_target", "tilda_setup_pending"];
+
+export const STOP_TEXT: Record<Stop, string> = {
+  ...PACKAGE_REASON_TEXT,
+  site_off: "Сайт отключен владельцем проекта: вся работа по сайту на паузе, статьи не выходят.",
+};
+
+/**
+ * Почему выпуск стоит, если стоит: сайт отключен; пауза выпуска (клиентом или командой); место публикации не готово
+ * (единый статус `GET /api/publish-connection`); запасной источник `reasons` пакета. null: причин нет.
+ * Неизвестное состояние паузы или места публикации не равно «не стоит»: строка сама говорит, чего не знает.
+ */
+export function stopReason(i: { siteOff: boolean; paused: PublishingState["paused"] | undefined; connection: PublishConnectionState | undefined; reasons: PackageView["reasons"] | undefined }): Stop | null {
+  if (i.siteOff) return "site_off";
+  if (i.paused) return i.paused.by === "client" ? "publishing_paused_client" : "publishing_paused";
+  if (i.connection === "team_pending") return "tilda_setup_pending";
+  if (i.connection === "action_required" || i.connection === "error" || i.connection === "developer_pending") return "no_publish_target";
+  return PACKAGE_STOPS.find((r) => (i.reasons as string[] | undefined)?.includes(r)) ?? null;
+}
 
 /** «Ваш пакет»: название, статей в месяц, срок. Без цен (клиенту цены не показываются). */
 export function planFact(v: PackageView): PackageFact {
   const p = v.package;
   if (!p) {
-    return { id: "plan", label: "Ваш пакет", value: "Тариф еще не назначен", muted: true, note: "Тариф назначает команда Echo AI. Учет статей начнется с даты начала работы." };
+    return { id: "plan", label: "Ваш пакет", value: "Действующего тарифа нет", muted: true, note: "Тариф назначает команда Echo AI. Учет статей идет с даты начала работы." };
   }
   const to = v.ends_on ? `, до ${fmtDate(v.ends_on)}` : "";
   const carry = p.opening_balance > 0 ? ` Перенесено из прежнего тарифа: ${p.opening_balance}.` : "";
@@ -66,7 +85,8 @@ export function doneFact(v: PackageView): PackageFact | null {
     };
   }
   const month = v.months.find((m) => m.state === "current");
-  const monthNote = month && month.due !== null && month.published !== null ? ` В этом месяце вышло ${month.published} из ${month.due}.` : "";
+  // при опережении графика обязательство месяца 0: «вышло 1 из 0» не пишем
+  const monthNote = month && month.due !== null && month.due > 0 && month.published !== null ? ` В этом месяце вышло ${month.published} из ${month.due}.` : "";
   return {
     id: "done",
     label: "Уже сделано",
@@ -81,7 +101,7 @@ export function doneFact(v: PackageView): PackageFact | null {
 export function nowFact(v: PackageView): PackageFact | null {
   if (!v.package) return null;
   const p = v.pipeline;
-  if (!p) return { id: "now", label: "Делаем сейчас", value: "Работа еще не началась", muted: true };
+  if (!p) return { id: "now", label: "Делаем сейчас", value: `Учет по пакету начнется ${fmtDate(v.package.started_on)}`, muted: true };
   const parts: string[] = [];
   if (p.queued > 0) parts.push(`в очереди на выход: ${p.queued}`);
   if (p.awaiting_site_merge > 0) parts.push(`ждут слияния на вашем сайте: ${p.awaiting_site_merge}`);
@@ -95,36 +115,37 @@ export function nowFact(v: PackageView): PackageFact | null {
 }
 
 /**
- * «Ждет вашего согласия»: статьи (список статей Главной) и правки страниц (сводка). Не загрузилось: «нет данных», не ноль;
+ * «Ждет вашего согласия»: статьи (список статей Главной) и правки статей (сводка). Не загрузилось: «нет данных», не ноль;
  * «ничего» только когда известны обе половины.
  */
 export function approveFact(waiting: number | null, edits: number | null): PackageFact {
   const label = "Ждет вашего согласия";
   const parts: string[] = [];
   if (waiting !== null && waiting > 0) parts.push(`${arts(waiting)} на согласовании`);
-  if (edits !== null && edits > 0) parts.push(plural(edits, "правка страницы", "правки страниц", "правок страниц"));
+  if (edits !== null && edits > 0) parts.push(plural(edits, "правка статьи", "правки статей", "правок статей"));
   if (parts.length > 0) {
     return { id: "approve", label, value: parts.join(", "), link: waiting && waiting > 0 ? { to: "/articles", text: "Открыть статьи" } : { to: "/edit", text: "Открыть правки" } };
   }
   if (waiting !== null && edits !== null) return { id: "approve", label, value: "Ничего", muted: true, note: "Согласовывать сейчас нечего." };
-  const unknown = waiting === null && edits === null ? "статьи и правки страниц" : waiting === null ? "статьи" : "правки страниц";
+  const unknown = waiting === null && edits === null ? "статьи и правки статей" : waiting === null ? "статьи" : "правки статей";
   return { id: "approve", label, value: "Нет данных", muted: true, note: `Не загрузилось: ${unknown}.` };
 }
 
-/** «Следующая публикация»: ближайшая по графику; причина, если выпуск стоит; «дата не назначена», если дат нет. */
-export function nextFact(v: PackageView | null, planned: HomeResults["planned"] | null, today: string): PackageFact {
+/** «Следующая публикация»: ближайшая по графику; причина, если выпуск стоит; «дата не назначена», если дат нет. `unknown`: что не удалось узнать об остановке. */
+export function nextFact(planned: HomeResults["planned"] | null, today: string, stop: Stop | null, unknown: string[] = []): PackageFact {
   const label = "Следующая публикация";
-  const stop = v?.reasons.find((r) => (STOPPERS as readonly string[]).includes(r));
-  if (stop) return { id: "next", label, value: "Сейчас не выходит", muted: true, note: PACKAGE_REASON_TEXT[stop] };
+  if (stop) return { id: "next", label, value: "Сейчас не выходит", muted: true, note: STOP_TEXT[stop] };
   if (!planned) return { id: "next", label, value: "Нет данных", muted: true, note: "Расписание не загрузилось." };
-  if (planned.queue_total === 0) return { id: "next", label, value: "Пока не запланирована", muted: true, note: "Согласованных статей в очереди нет." };
+  const caveat = unknown.length > 0 ? `Не удалось проверить: ${unknown.join(", ")}.` : "";
+  const join = (...parts: string[]) => parts.filter(Boolean).join(" ");
+  if (planned.queue_total === 0) return { id: "next", label, value: "Пока не запланирована", muted: true, note: join("Согласованных статей в очереди нет.", caveat) };
   // очередь сервера отсортирована по дате выхода, статьи без даты в конце: берем самую раннюю по дате среди показанных
   const dated = planned.queue.filter((q) => q.state === "scheduled" && q.after).sort((a, b) => (a.after as string).localeCompare(b.after as string));
   const first = dated[0];
   if (first && first.after) {
-    return { id: "next", label, value: first.after <= today ? "В ближайшее время" : ddmm(first.after), note: first.title };
+    return { id: "next", label, value: first.after <= today ? "В ближайшее время" : ddmm(first.after), note: caveat ? `${first.title}. ${caveat}` : first.title };
   }
-  return { id: "next", label, value: "Дата пока не назначена", muted: true, note: `В очереди ${arts(planned.queue_total)}: готовим к выходу или ждем слияния на сайте.` };
+  return { id: "next", label, value: "Дата пока не назначена", muted: true, note: join(`В очереди ${arts(planned.queue_total)}: готовим к выходу или ждем слияния на сайте.`, caveat) };
 }
 
 /** «Результат»: визиты из поиска через статьи за выбранный период; нет числа: причина в блоке результатов ниже. */

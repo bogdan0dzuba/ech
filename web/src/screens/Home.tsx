@@ -281,6 +281,9 @@ export default function Home() {
           waiting={articles.status === "ready" ? articles.data.filter((a) => a.status === "in_review").length : articles.status === "failed" ? null : "loading"}
           edits={!me.site ? 0 : res && results.status !== "error" ? res.planned.edits_waiting : null}
           periodLabel={PERIOD_LABEL[period]}
+          siteOff={Boolean(me.client.site_off)}
+          connection={!me.site ? undefined : pc.status === "loading" ? "loading" : pc.status === "ready" ? pc.data.state : null}
+          support={support}
         />
         {((need && need !== "loading") || extra.length > 0) && (
           <section className="sec stack hm-need" aria-labelledby="need-h" data-need={need && need !== "loading" ? need.kind : extra[0].key}>

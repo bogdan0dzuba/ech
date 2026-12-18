@@ -6,7 +6,7 @@ from datetime import date, timedelta
 from uuid import uuid4
 
 import pytest
-from sqlalchemy import select
+from sqlalchemy import select, update
 from test_ai_probe_store import DAY, approved_panel
 
 from echo_api import ai_probe_limits as lim
@@ -21,8 +21,10 @@ from echo_api.ai_providers import (
     LiveDisabled,
     NotSent,
     ProviderError,
+    Retryable,
     SentNoAnswer,
     error_code,
+    model_state,
     normalize,
     quote_kop,
 )
@@ -378,7 +380,7 @@ def test_limit_reached_mid_run_keeps_answers_and_spend_and_excludes_the_run_from
 
 def test_not_sent_is_free_and_a_retry_is_a_new_paid_attempt(db, ready):
     boss, cid = ready
-    provider = FakeProvider(price_kop=100, script=[NotSent(), SentNoAnswer("обрыв"), None])
+    provider = FakeProvider(price_kop=100, script=[NotSent(), Retryable("перегрузка"), None])
     run = new_run(db, cid)
     assert rn.execute_run(db, run, provider, notify=Notes()) == "done"
     rows = [r for r in spent_rows(db, run) if r.question_key == "g01"]
@@ -388,35 +390,120 @@ def test_not_sent_is_free_and_a_retry_is_a_new_paid_attempt(db, ready):
     assert answer.status == "ok" and answer.attempts == 3
 
 
-def test_every_error_but_not_sent_counts_as_sent_and_after_two_retries_there_is_no_answer(db, ready, caplog):
+def test_retryable_errors_count_as_sent_and_after_two_retries_there_is_no_answer(db, ready, caplog):
     boss, cid = ready
-    boom = [ConnectionResetError("sk-secret-key https://api.example/?key=abc"), TimeoutError(), SentNoAnswer()]
+    boom = [Retryable("sk-secret-key https://api.example/?key=abc")] * 3
     provider = FakeProvider(price_kop=100, script=boom)
     run = new_run(db, cid)
     with caplog.at_level(logging.DEBUG):
         assert rn.execute_run(db, run, provider, notify=Notes()) == "done"
     rows = [r for r in spent_rows(db, run) if r.question_key == "g01"]
-    assert [r.outcome for r in rows] == ["sent_no_answer"] * 3  # обрыв после начала записи это «отправлено»
+    assert [r.outcome for r in rows] == ["sent_no_answer"] * 3  # отказ поставщика оплачен по оценке
     assert provider.calls[:4] == ["g01", "g01", "g01", "g02"]  # не больше двух повторов
     answer = db.get(AiProbeAnswer, (run.id, "g01"))
-    assert answer.status == "no_answer" and answer.attempts == 3 and answer.error == "sent_no_answer"
+    assert answer.status == "no_answer" and answer.attempts == 3 and answer.error == "retryable"
     assert st.spent_kop(db, run_id=run.id, mode="fake") == 300 + 19 * 100  # три попытки оплачены по оценке
     summary = st.summary(db, run)
     assert summary["general_answered"] == 14 and summary["general_no_data"] == 1  # «нет ответа» не «не упомянут»
     assert summary["conclusion"] is True  # 14 из 15 это не меньше 75%
     logged = caplog.text
     assert "sk-secret" not in logged and "api.example" not in logged and QUESTION_TEXTS not in logged
-    assert db.get(AiProbeAnswer, (run.id, "g01")).error == "sent_no_answer"
-    # ConnectionResetError без кода дает код `error`
-    provider2 = FakeProvider(price_kop=100, script=[ConnectionResetError("x")] * 3)
-    run2 = new_run(db, cid, planned=DAY + timedelta(days=15))
-    rn.execute_run(db, run2, provider2, notify=Notes())
-    assert db.get(AiProbeAnswer, (run2.id, "g01")).error == "error"
+
+
+def test_timeout_cut_connection_and_unknown_errors_are_paid_once_and_not_repeated(db, ready, caplog):
+    """Решение 984, раздел 4.4: таймаут и обрыв не повторяются (запрос мог быть оплачен), повторяет только то, что
+    адаптер пометил `Retryable`; `NotSent` повторяется бесплатно."""
+    boss, cid = ready
+    for n, exc, code in ((0, ConnectionResetError("sk-secret-key https://api.example/?key=abc"), "error"),
+                         (1, TimeoutError(), "error"), (2, SentNoAnswer("обрыв"), "sent_no_answer"),
+                         (3, ProviderError("x"), "provider_error")):
+        provider = FakeProvider(price_kop=100, script=[exc])
+        run = new_run(db, cid, planned=DAY + timedelta(days=20 * n))
+        with caplog.at_level(logging.DEBUG):
+            assert rn.execute_run(db, run, provider, notify=Notes()) == "done"
+        rows = [r for r in spent_rows(db, run) if r.question_key == "g01"]
+        assert [(r.attempt, r.outcome) for r in rows] == [(1, "sent_no_answer")]
+        assert provider.calls[:2] == ["g01", "g02"]  # повтора нет, сразу следующий вопрос
+        answer = db.get(AiProbeAnswer, (run.id, "g01"))
+        assert answer.status == "no_answer" and answer.attempts == 1 and answer.error == code
+        assert st.spent_kop(db, run_id=run.id, mode="fake") == 100 + 19 * 100
+    assert "sk-secret" not in caplog.text and "api.example" not in caplog.text
+
+
+def test_not_sent_then_a_plain_error_stops_after_the_second_attempt(db, ready):
+    boss, cid = ready
+    provider = FakeProvider(price_kop=100, script=[NotSent(), ProviderError("x"), None])
+    run = new_run(db, cid)
+    rn.execute_run(db, run, provider, notify=Notes())
+    rows = [r for r in spent_rows(db, run) if r.question_key == "g01"]
+    assert [(r.attempt, r.outcome) for r in rows] == [(1, "not_sent"), (2, "sent_no_answer")]
+    assert db.get(AiProbeAnswer, (run.id, "g01")).attempts == 2
+
+
+def test_unknown_model_name_stops_the_run_before_any_spend(db, ready):
+    boss, cid = ready
+    notes = Notes()
+    provider = FakeProvider(price_kop=100, model_ok=False)
+    run = new_run(db, cid)
+    assert rn.execute_run(db, run, provider, notify=notes) == "failed"
+    db.refresh(run)
+    assert run.status == "failed" and run.started_at is not None
+    assert provider.calls == [] and provider.model_checks == 1 and spent_rows(db, run) == []
+    assert len(notes.items) == 1 and "имя модели" in notes.items[0] and QUESTION_TEXTS not in notes.items[0]
+
+
+def test_unknown_model_does_not_overwrite_a_run_another_copy_already_started(db, ready):
+    """Приемка «сломай» Ж1: замер, взятый в работу другой копией службы, не закрывается как «не начат»."""
+    boss, cid = ready
+    notes = Notes()
+    run = new_run(db, cid)
+    assert run.status == "planned"  # копия B держит объект planned
+    db.execute(update(AiProbeRun).where(AiProbeRun.id == run.id).values(status="running")
+               .execution_options(synchronize_session=False))  # копия A уже взяла замер (в памяти еще planned)
+    provider = FakeProvider(price_kop=100, model_ok=False)
+    with pytest.raises(PanelError) as err:
+        rn.execute_run(db, run, provider, notify=notes)
+    assert err.value.code == "already_started" and notes.items == [] and provider.calls == []
+    db.expire_all()
+    assert db.get(AiProbeRun, run.id).status == "running"
+
+
+def test_model_list_unavailable_keeps_the_run_planned_until_the_next_start(db, ready):
+    boss, cid = ready
+    provider = FakeProvider(price_kop=100, model_ok=OSError("sk-secret список недоступен"))
+    run = new_run(db, cid)
+    assert rn.execute_run(db, run, provider, notify=Notes()) == "model_unavailable"
+    db.refresh(run)
+    assert run.status == "planned" and provider.calls == [] and spent_rows(db, run) == []
+    provider.model_ok = True
+    assert rn.execute_run(db, run, provider, notify=Notes()) == "done"
+    assert provider.model_checks == 2
+
+
+def test_model_check_is_optional_and_none_means_not_checked():
+    class Bare:
+        system, kind, route, live = "x", "search", "r", False
+
+    assert model_state(Bare()) == "ok"
+    assert model_state(FakeProvider(model_ok=None)) == model_state(FakeProvider(model_ok=True)) == "ok"
+    assert model_state(FakeProvider(model_ok=False)) == "unknown"
+    assert model_state(FakeProvider(model_ok=KeyError("x"))) == "unavailable"
+
+
+def test_the_service_counts_a_planned_run_that_waits_for_the_model_list(db, ready):
+    boss, cid = ready
+    provider = FakeProvider(price_kop=100, model_ok=OSError("x"))
+    REGISTRY.register(provider)
+    result = rn.run_due(session_factory(), mode_value="fake", day=date(2026, 12, 28), notify=Notes())
+    assert result["model_unavailable"] == 2 and result["planned"] == 2 and provider.calls == []
+    provider.model_ok = True  # список снова доступен: те же замеры выполняются следующим запуском
+    again = rn.run_due(session_factory(), mode_value="fake", day=date(2026, 12, 28), notify=Notes())
+    assert again["planned"] == 0 and again["done"] == 2
 
 
 def test_small_sample_has_no_conclusion(db, ready):
     boss, cid = ready
-    script = [SentNoAnswer()] * 12 + [None] * 100  # 4 general-вопроса подряд без ответа
+    script = [Retryable()] * 12 + [None] * 100  # 4 general-вопроса подряд без ответа (по три отказа)
     provider = FakeProvider(price_kop=100, script=script)
     run = new_run(db, cid)
     rn.execute_run(db, run, provider, notify=Notes())
@@ -428,7 +515,7 @@ def test_small_sample_has_no_conclusion(db, ready):
 def test_retry_stops_when_the_limit_ends_before_the_second_attempt(db, ready):
     boss, cid = ready
     set_limits(db, boss, total=2100, client=2100, day=2100, system=2100)
-    provider = FakeProvider(price_kop=100, script=[SentNoAnswer(), SentNoAnswer()])
+    provider = FakeProvider(price_kop=100, script=[Retryable(), Retryable()])
     run = new_run(db, cid)
     assert rn.execute_run(db, run, provider, notify=Notes()) == "limit"
     # одна неудачная попытка (100) и остаток 2000 хватает на 20 вопросов, но не на повтор плюс все остальные

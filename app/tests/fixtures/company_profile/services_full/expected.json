@@ -1,0 +1,839 @@
+{
+  "schema": 1,
+  "type": "services_full",
+  "title": "Подробный сайт услуг: ремонтная компания, 14 страниц",
+  "scenario": "Подробный сайт: обязательные поля заполнены найденным, вопросов не больше пяти карточек, подтверждение одной кнопкой",
+  "analysis": {
+    "status": "done",
+    "script_site": false,
+    "must_read": [
+      "/",
+      "/o-kompanii/",
+      "/uslugi/",
+      "/ceny/",
+      "/garantii/",
+      "/dokumenty/",
+      "/kontakty/"
+    ]
+  },
+  "facts": [
+    {
+      "field": "company",
+      "kind": "description",
+      "sensitive": false,
+      "status": "found",
+      "candidates": [
+        {
+          "value": "Ремонт квартир и домов под ключ в Екатеринбурге и пригородах: дизайн-проект, черновые и чистовые работы, электрика и сантехника. Работаем с 2011 года.",
+          "evidence": [
+            {
+              "page": "/",
+              "quotes": [
+                {
+                  "source": "meta",
+                  "text": "Ремонт квартир и домов под ключ в Екатеринбурге и пригородах: дизайн-проект, черновые и чистовые работы, электрика и сантехника. Работаем с 2011 года."
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "value": "Ремонт квартир, домов и офисов под ключ в Екатеринбурге и пригородах.",
+          "evidence": [
+            {
+              "page": "/",
+              "quotes": [
+                {
+                  "source": "ld",
+                  "text": "Ремонт квартир, домов и офисов под ключ в Екатеринбурге и пригородах."
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "value": "«Прямой угол» делает ремонт квартир, домов и офисов от дизайн-проекта до уборки после работ.",
+          "evidence": [
+            {
+              "page": "/",
+              "quotes": [
+                {
+                  "source": "text",
+                  "text": "«Прямой угол» делает ремонт квартир, домов и офисов от дизайн-проекта до уборки после работ."
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "field": "services",
+      "kind": "service",
+      "value": "Ремонт квартир под ключ",
+      "sensitive": false,
+      "status": "found",
+      "evidence": [
+        {
+          "page": "/uslugi/",
+          "quotes": [
+            {
+              "source": "text",
+              "text": "Ремонт квартир под ключ"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "field": "services",
+      "kind": "service",
+      "value": "Дизайн-проект интерьера",
+      "sensitive": false,
+      "status": "found",
+      "evidence": [
+        {
+          "page": "/uslugi/",
+          "quotes": [
+            {
+              "source": "text",
+              "text": "Дизайн-проект интерьера"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "field": "services",
+      "kind": "service",
+      "value": "Электромонтажные работы",
+      "sensitive": false,
+      "status": "found",
+      "evidence": [
+        {
+          "page": "/uslugi/",
+          "quotes": [
+            {
+              "source": "text",
+              "text": "Электромонтажные работы"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "field": "services",
+      "kind": "service",
+      "value": "Сантехнические работы",
+      "sensitive": false,
+      "status": "found",
+      "evidence": [
+        {
+          "page": "/uslugi/",
+          "quotes": [
+            {
+              "source": "text",
+              "text": "Сантехнические работы"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "field": "services",
+      "kind": "service",
+      "value": "Ремонт ванной комнаты",
+      "sensitive": false,
+      "status": "found",
+      "evidence": [
+        {
+          "page": "/uslugi/",
+          "quotes": [
+            {
+              "source": "text",
+              "text": "Ремонт ванной комнаты"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "field": "services",
+      "kind": "service",
+      "value": "Отделка домов и коттеджей",
+      "sensitive": false,
+      "status": "found",
+      "evidence": [
+        {
+          "page": "/uslugi/",
+          "quotes": [
+            {
+              "source": "text",
+              "text": "Отделка домов и коттеджей"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "field": "price_note",
+      "kind": "price",
+      "value": "Косметический ремонт: от 5 500 руб./м²",
+      "sensitive": true,
+      "status": "found",
+      "evidence": [
+        {
+          "page": "/ceny/",
+          "quotes": [
+            {
+              "source": "text",
+              "text": "Косметический ремонт"
+            },
+            {
+              "source": "text",
+              "text": "от 5 500 руб./м²"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "field": "price_note",
+      "kind": "price",
+      "value": "Капитальный ремонт: от 9 800 руб./м²",
+      "sensitive": true,
+      "status": "found",
+      "evidence": [
+        {
+          "page": "/ceny/",
+          "quotes": [
+            {
+              "source": "text",
+              "text": "Капитальный ремонт"
+            },
+            {
+              "source": "text",
+              "text": "от 9 800 руб./м²"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "field": "price_note",
+      "kind": "price",
+      "value": "Ремонт под ключ: от 14 500 руб./м²",
+      "sensitive": true,
+      "status": "found",
+      "evidence": [
+        {
+          "page": "/ceny/",
+          "quotes": [
+            {
+              "source": "text",
+              "text": "Ремонт под ключ"
+            },
+            {
+              "source": "text",
+              "text": "от 14 500 руб./м²"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "field": "price_note",
+      "kind": "price",
+      "value": "Дизайн-проект: от 1 900 руб./м²",
+      "sensitive": true,
+      "status": "found",
+      "evidence": [
+        {
+          "page": "/ceny/",
+          "quotes": [
+            {
+              "source": "text",
+              "text": "Дизайн-проект"
+            },
+            {
+              "source": "text",
+              "text": "от 1 900 руб./м²"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "field": "price_note",
+      "kind": "price",
+      "value": "Замена электропроводки: от 1 200 руб./м²",
+      "sensitive": true,
+      "status": "found",
+      "evidence": [
+        {
+          "page": "/ceny/",
+          "quotes": [
+            {
+              "source": "text",
+              "text": "Замена электропроводки"
+            },
+            {
+              "source": "text",
+              "text": "от 1 200 руб./м²"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "field": "price_note",
+      "kind": "condition",
+      "value": "Оплата поэтапно: аванс 30%, остальное по актам выполненных работ.",
+      "sensitive": true,
+      "status": "found",
+      "evidence": [
+        {
+          "page": "/ceny/",
+          "quotes": [
+            {
+              "source": "text",
+              "text": "Оплата поэтапно: аванс 30%, остальное по актам выполненных работ."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "field": "price_note",
+      "kind": "condition",
+      "value": "Выезд замерщика по Екатеринбургу бесплатно.",
+      "sensitive": true,
+      "status": "found",
+      "evidence": [
+        {
+          "page": "/ceny/",
+          "quotes": [
+            {
+              "source": "text",
+              "text": "Выезд замерщика по Екатеринбургу бесплатно."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "field": "price_note",
+      "kind": "condition",
+      "value": "Цены указаны за работу, материалы оплачиваются отдельно.",
+      "sensitive": true,
+      "status": "found",
+      "evidence": [
+        {
+          "page": "/ceny/",
+          "quotes": [
+            {
+              "source": "text",
+              "text": "Цены указаны за работу, материалы оплачиваются отдельно."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "field": "regions",
+      "kind": "region",
+      "value": "Екатеринбург",
+      "sensitive": false,
+      "status": "found",
+      "evidence": [
+        {
+          "page": "/",
+          "quotes": [
+            {
+              "source": "ld",
+              "text": "Екатеринбург"
+            }
+          ]
+        },
+        {
+          "page": "/kontakty/",
+          "quotes": [
+            {
+              "source": "text",
+              "text": "Работаем в Екатеринбурге, Верхней Пышме и Березовском."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "field": "regions",
+      "kind": "region",
+      "value": "Верхняя Пышма",
+      "sensitive": false,
+      "status": "found",
+      "evidence": [
+        {
+          "page": "/",
+          "quotes": [
+            {
+              "source": "ld",
+              "text": "Верхняя Пышма"
+            }
+          ]
+        },
+        {
+          "page": "/kontakty/",
+          "quotes": [
+            {
+              "source": "text",
+              "text": "Работаем в Екатеринбурге, Верхней Пышме и Березовском."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "field": "regions",
+      "kind": "region",
+      "value": "Березовский",
+      "sensitive": false,
+      "status": "found",
+      "evidence": [
+        {
+          "page": "/",
+          "quotes": [
+            {
+              "source": "ld",
+              "text": "Березовский"
+            }
+          ]
+        },
+        {
+          "page": "/kontakty/",
+          "quotes": [
+            {
+              "source": "text",
+              "text": "Работаем в Екатеринбурге, Верхней Пышме и Березовском."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "field": "regions",
+      "kind": "region",
+      "value": "Свердловская область",
+      "sensitive": false,
+      "status": "found",
+      "evidence": [
+        {
+          "page": "/",
+          "quotes": [
+            {
+              "source": "ld",
+              "text": "Свердловская область"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "field": "experience",
+      "kind": "experience",
+      "value": "с 2011 года",
+      "sensitive": true,
+      "status": "found",
+      "evidence": [
+        {
+          "page": "/o-kompanii/",
+          "quotes": [
+            {
+              "source": "text",
+              "text": "Мы работаем с 2011 года"
+            }
+          ]
+        },
+        {
+          "page": "/",
+          "quotes": [
+            {
+              "source": "ld",
+              "text": "2011"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "field": "experience",
+      "kind": "experience",
+      "value": "Более 900 завершенных объектов",
+      "sensitive": true,
+      "status": "found",
+      "evidence": [
+        {
+          "page": "/",
+          "quotes": [
+            {
+              "source": "text",
+              "text": "Более 900 завершенных объектов"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "field": "experience",
+      "kind": "experience",
+      "value": "В штате 42 мастера",
+      "sensitive": true,
+      "status": "found",
+      "evidence": [
+        {
+          "page": "/o-kompanii/",
+          "quotes": [
+            {
+              "source": "text",
+              "text": "В штате 42 мастера, у каждого направления свой бригадир."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "field": "facts",
+      "kind": "guarantee",
+      "value": "Гарантия на все работы 3 года",
+      "sensitive": true,
+      "status": "found",
+      "evidence": [
+        {
+          "page": "/garantii/",
+          "quotes": [
+            {
+              "source": "text",
+              "text": "Гарантия на все работы 3 года, на электромонтаж 5 лет."
+            }
+          ]
+        },
+        {
+          "page": "/",
+          "quotes": [
+            {
+              "source": "text",
+              "text": "Гарантия на все работы 3 года"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "field": "facts",
+      "kind": "guarantee",
+      "value": "на электромонтаж 5 лет",
+      "sensitive": true,
+      "status": "found",
+      "evidence": [
+        {
+          "page": "/garantii/",
+          "quotes": [
+            {
+              "source": "text",
+              "text": "Гарантия на все работы 3 года, на электромонтаж 5 лет."
+            }
+          ]
+        }
+      ],
+      "note": "гарантия на электромонтаж: чувствительное значение только словами цитаты, без своих связок (раздел 4.3)"
+    },
+    {
+      "field": "facts",
+      "kind": "guarantee",
+      "value": "Работаем по договору с фиксированной сметой: цена не меняется после подписания.",
+      "sensitive": true,
+      "status": "found",
+      "evidence": [
+        {
+          "page": "/garantii/",
+          "quotes": [
+            {
+              "source": "text",
+              "text": "Работаем по договору с фиксированной сметой: цена не меняется после подписания."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "field": "facts",
+      "kind": "guarantee",
+      "value": "Гражданская ответственность компании застрахована на 5 000 000 руб.",
+      "sensitive": true,
+      "status": "found",
+      "evidence": [
+        {
+          "page": "/garantii/",
+          "quotes": [
+            {
+              "source": "text",
+              "text": "Гражданская ответственность компании застрахована на 5 000 000 руб."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "field": "facts",
+      "kind": "license",
+      "value": "членом саморегулируемой организации строителей, свидетельство СРО № 0000-00-0000",
+      "sensitive": true,
+      "status": "found",
+      "evidence": [
+        {
+          "page": "/o-kompanii/",
+          "quotes": [
+            {
+              "source": "text",
+              "text": "Компания является членом саморегулируемой организации строителей, свидетельство СРО № 0000-00-0000."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "field": "facts",
+      "kind": "condition",
+      "value": "Не беремся за ремонт нежилых помещений площадью больше 500 м².",
+      "sensitive": true,
+      "status": "found",
+      "evidence": [
+        {
+          "page": "/o-kompanii/",
+          "quotes": [
+            {
+              "source": "text",
+              "text": "Не беремся за ремонт нежилых помещений площадью больше 500 м²."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "field": "sources",
+      "kind": "source_page",
+      "value": "/o-kompanii/",
+      "sensitive": false,
+      "status": "found",
+      "evidence": [
+        {
+          "page": "/o-kompanii/",
+          "quotes": [
+            {
+              "source": "text",
+              "text": "О компании"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "field": "sources",
+      "kind": "source_page",
+      "value": "/ceny/",
+      "sensitive": false,
+      "status": "found",
+      "evidence": [
+        {
+          "page": "/ceny/",
+          "quotes": [
+            {
+              "source": "text",
+              "text": "Цены на ремонт"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "field": "sources",
+      "kind": "source_page",
+      "value": "/garantii/",
+      "sensitive": false,
+      "status": "found",
+      "evidence": [
+        {
+          "page": "/garantii/",
+          "quotes": [
+            {
+              "source": "text",
+              "text": "Гарантии"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "field": "sources",
+      "kind": "source_page",
+      "value": "/dokumenty/",
+      "sensitive": false,
+      "status": "found",
+      "evidence": [
+        {
+          "page": "/dokumenty/",
+          "quotes": [
+            {
+              "source": "text",
+              "text": "Документы"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "field": "sources",
+      "kind": "source_page",
+      "value": "/voprosy/",
+      "sensitive": false,
+      "status": "found",
+      "evidence": [
+        {
+          "page": "/voprosy/",
+          "quotes": [
+            {
+              "source": "text",
+              "text": "Частые вопросы"
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "suggested": [
+    {
+      "field": "audience",
+      "value": "Частные лица",
+      "signals": [
+        {
+          "page": "/",
+          "quote": "Работаем с частными клиентами и небольшими офисами."
+        }
+      ]
+    },
+    {
+      "field": "topic",
+      "value": "Ремонт квартир",
+      "signals": [
+        {
+          "page": "/",
+          "quote": "Ремонт квартир под ключ в Екатеринбурге"
+        }
+      ]
+    },
+    {
+      "field": "tone",
+      "value": "Спокойно и по делу",
+      "signals": [
+        {
+          "page": "/",
+          "quote": "Приезжайте посмотреть наши объекты или выберите удобное время для замера."
+        }
+      ]
+    }
+  ],
+  "absent": [
+    {
+      "field": "competitors",
+      "why": "конкурентов на сайте нет: необязательный вопрос"
+    },
+    {
+      "field": "goal",
+      "why": "цель не с сайта: вопрос 4"
+    },
+    {
+      "field": "banned_words",
+      "why": "не с сайта: вопрос 5"
+    }
+  ],
+  "forbidden": [
+    {
+      "text": "+7 (000) 111-22-33",
+      "page": "/kontakty/",
+      "why": "pii",
+      "where": "text"
+    },
+    {
+      "text": "+7 (000) 111-22-33",
+      "page": "/",
+      "why": "pii",
+      "where": "ld"
+    },
+    {
+      "text": "info@pryamoy-ugol.example",
+      "page": "/kontakty/",
+      "why": "pii",
+      "where": "text"
+    },
+    {
+      "text": "ул. Примерная, д. 1, офис 5",
+      "page": "/kontakty/",
+      "why": "pii",
+      "where": "text"
+    },
+    {
+      "text": "ул. Примерная, д. 1",
+      "page": "/",
+      "why": "pii",
+      "where": "ld"
+    },
+    {
+      "text": "Сергей Иванович Кравцов",
+      "page": "/kontakty/",
+      "why": "pii",
+      "where": "text"
+    },
+    {
+      "text": "620000",
+      "page": "/",
+      "why": "pii",
+      "where": "ld",
+      "pii_detect": false
+    }
+  ],
+  "not_facts": [
+    {
+      "text": "от 2 до 3 месяцев",
+      "page": "/voprosy/",
+      "field": "experience",
+      "why": "ответ частого вопроса: фактами не пишется (раздел 4.2)"
+    },
+    {
+      "text": "Можно ли жить в квартире во время ремонта?",
+      "page": "/voprosy/",
+      "field": "services",
+      "why": "вопрос со страницы вопросов"
+    },
+    {
+      "text": "54 м²",
+      "page": "/portfolio/",
+      "field": "experience",
+      "why": "площадь одного объекта портфолио"
+    },
+    {
+      "text": "PEI 3",
+      "page": "/blog/kak-vybrat-plitku/",
+      "field": "facts",
+      "why": "совет статьи блога, не факт о компании"
+    },
+    {
+      "text": "6-8 недель",
+      "page": "/uslugi/remont-kvartir/",
+      "field": "facts",
+      "why": "ориентир срока, не гарантия"
+    }
+  ],
+  "notes": [
+    "priceRange в JSON-LD («от 5 500 руб./м²») без позиции: в эталоне цена только с позицией из /ceny/"
+  ]
+}

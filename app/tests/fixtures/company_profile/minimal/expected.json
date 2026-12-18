@@ -1,0 +1,217 @@
+{
+  "schema": 1,
+  "type": "minimal",
+  "title": "Минимальный сайт: одна страница, нет robots.txt и карты сайта",
+  "scenario": "Описание и 1-3 услуги найдены, остальное «Не нашли на сайте», вопросы закрывают обязательное",
+  "analysis": {
+    "status": "done",
+    "script_site": false,
+    "must_read": [
+      "/"
+    ]
+  },
+  "facts": [
+    {
+      "field": "company",
+      "kind": "description",
+      "sensitive": false,
+      "status": "found",
+      "candidates": [
+        {
+          "value": "Ремонт обуви, замена молний и набоек в Твери. Срочный ремонт за 1 день.",
+          "evidence": [
+            {
+              "page": "/",
+              "quotes": [
+                {
+                  "source": "meta",
+                  "text": "Ремонт обуви, замена молний и набоек в Твери. Срочный ремонт за 1 день."
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "value": "Чиним обувь, сумки и куртки.",
+          "evidence": [
+            {
+              "page": "/",
+              "quotes": [
+                {
+                  "source": "text",
+                  "text": "Чиним обувь, сумки и куртки."
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "value": "Ремонт обуви в Твери",
+          "evidence": [
+            {
+              "page": "/",
+              "quotes": [
+                {
+                  "source": "text",
+                  "text": "Ремонт обуви в Твери"
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "field": "services",
+      "kind": "service",
+      "value": "Замена набоек",
+      "sensitive": false,
+      "status": "found",
+      "evidence": [
+        {
+          "page": "/",
+          "quotes": [
+            {
+              "source": "text",
+              "text": "Замена набоек"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "field": "services",
+      "kind": "service",
+      "value": "Замена молний",
+      "sensitive": false,
+      "status": "found",
+      "evidence": [
+        {
+          "page": "/",
+          "quotes": [
+            {
+              "source": "text",
+              "text": "Замена молний"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "field": "services",
+      "kind": "service",
+      "value": "Растяжка обуви",
+      "sensitive": false,
+      "status": "found",
+      "evidence": [
+        {
+          "page": "/",
+          "quotes": [
+            {
+              "source": "text",
+              "text": "Растяжка обуви"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "field": "regions",
+      "kind": "region",
+      "value": "Тверь",
+      "sensitive": false,
+      "status": "found",
+      "evidence": [
+        {
+          "page": "/",
+          "quotes": [
+            {
+              "source": "text",
+              "text": "Ремонт обуви в Твери"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "field": "facts",
+      "kind": "condition",
+      "value": "Срочный ремонт за 1 день.",
+      "sensitive": true,
+      "status": "found",
+      "evidence": [
+        {
+          "page": "/",
+          "quotes": [
+            {
+              "source": "text",
+              "text": "Срочный ремонт за 1 день."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "field": "facts",
+      "kind": "condition",
+      "value": "Работаем без выходных.",
+      "sensitive": true,
+      "status": "found",
+      "evidence": [
+        {
+          "page": "/",
+          "quotes": [
+            {
+              "source": "text",
+              "text": "Работаем без выходных."
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "suggested": [
+    {
+      "field": "topic",
+      "value": "Ремонт обуви",
+      "signals": [
+        {
+          "page": "/",
+          "quote": "Ремонт обуви в Твери"
+        }
+      ]
+    }
+  ],
+  "absent": [
+    {
+      "field": "price_note",
+      "why": "цен на сайте нет"
+    },
+    {
+      "field": "experience",
+      "why": "лет и чисел о компании нет"
+    },
+    {
+      "field": "sources",
+      "why": "отдельных страниц нет"
+    },
+    {
+      "field": "audience",
+      "why": "признаков аудитории нет"
+    },
+    {
+      "field": "competitors",
+      "why": "конкурентов на сайте нет: необязательный вопрос"
+    },
+    {
+      "field": "goal",
+      "why": "цель не с сайта: вопрос 4"
+    },
+    {
+      "field": "banned_words",
+      "why": "не с сайта: вопрос 5"
+    }
+  ],
+  "forbidden": [],
+  "not_facts": []
+}

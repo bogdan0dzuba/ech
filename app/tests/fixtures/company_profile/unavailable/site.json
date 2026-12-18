@@ -1,0 +1,69 @@
+{
+  "schema": 1,
+  "url": "https://zakryto.example/",
+  "variants": {
+    "dns": {
+      "network": "dns",
+      "note": "имя сайта не находится в DNS: проба не дошла до главной"
+    },
+    "server_error": {
+      "overrides": {
+        "/": {
+          "status": 503,
+          "body": "Service Unavailable"
+        }
+      },
+      "note": "главная отвечает 503"
+    },
+    "robots_unavailable": {
+      "overrides": {
+        "/robots.txt": {
+          "status": 503,
+          "body": "Service Unavailable"
+        }
+      },
+      "note": "robots.txt отвечает 503: по RFC 9309 обход запрещен целиком, главная при этом открылась у пробы"
+    },
+    "robots_closed": {
+      "overrides": {
+        "/robots.txt": {
+          "file": "variants/robots-closed.txt",
+          "content_type": "text/plain; charset=utf-8"
+        }
+      },
+      "note": "robots.txt закрывает весь сайт: Disallow: /"
+    },
+    "forbidden_second": {
+      "overrides": {
+        "/o-nas/": {
+          "status": 403,
+          "body": "Forbidden"
+        },
+        "/uslugi/": {
+          "status": 403,
+          "body": "Forbidden"
+        }
+      },
+      "note": "главная открывается, вторая страница отвечает 403: обход останавливается"
+    }
+  },
+  "pages": {
+    "/": {
+      "file": "pages/index.html"
+    },
+    "/o-nas/": {
+      "file": "pages/o-nas.html"
+    },
+    "/robots.txt": {
+      "file": "pages/robots.txt",
+      "content_type": "text/plain; charset=utf-8"
+    },
+    "/sitemap.xml": {
+      "file": "pages/sitemap.xml",
+      "content_type": "application/xml"
+    },
+    "/uslugi/": {
+      "file": "pages/uslugi.html"
+    }
+  }
+}

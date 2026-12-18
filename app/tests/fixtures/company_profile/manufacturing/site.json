@@ -1,0 +1,32 @@
+{
+  "schema": 1,
+  "url": "https://severnaya-ferma.example/",
+  "pages": {
+    "/": {
+      "file": "pages/index.html"
+    },
+    "/dostavka/": {
+      "file": "pages/dostavka.html"
+    },
+    "/kontakty/": {
+      "file": "pages/kontakty.html"
+    },
+    "/o-zavode/": {
+      "file": "pages/o-zavode.html"
+    },
+    "/produkciya/": {
+      "file": "pages/produkciya.html"
+    },
+    "/robots.txt": {
+      "file": "pages/robots.txt",
+      "content_type": "text/plain; charset=utf-8"
+    },
+    "/sertifikaty/": {
+      "file": "pages/sertifikaty.html"
+    },
+    "/sitemap.xml": {
+      "file": "pages/sitemap.xml",
+      "content_type": "application/xml"
+    }
+  }
+}

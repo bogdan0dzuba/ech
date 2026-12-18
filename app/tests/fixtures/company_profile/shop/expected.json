@@ -1,0 +1,654 @@
+{
+  "schema": 1,
+  "type": "shop",
+  "title": "Интернет-магазин: 5 разделов каталога, 500 товаров, доставка и оплата",
+  "scenario": "Услуги это разделы каталога, а не товары; цены разделов «от ...» с цитатами; предел обхода не съеден товарами (в карте сайта 500 товаров стоят раньше страниц о магазине, доставке и оплате)",
+  "analysis": {
+    "status_in": [
+      "done",
+      "partial"
+    ],
+    "script_site": false,
+    "must_read": [
+      "/",
+      "/o-magazine/",
+      "/dostavka/",
+      "/oplata/",
+      "/catalog/zelenyj-chaj/",
+      "/catalog/chernyj-chaj/",
+      "/catalog/ulun/",
+      "/catalog/puer/",
+      "/catalog/posuda/"
+    ],
+    "must_read_within": 40
+  },
+  "facts": [
+    {
+      "field": "company",
+      "kind": "description",
+      "sensitive": false,
+      "status": "found",
+      "candidates": [
+        {
+          "value": "Интернет-магазин чая: зеленый, черный, улун, пуэр и чайная посуда. Доставка по всей России, курьером по Москве.",
+          "evidence": [
+            {
+              "page": "/",
+              "quotes": [
+                {
+                  "source": "meta",
+                  "text": "Интернет-магазин чая: зеленый, черный, улун, пуэр и чайная посуда. Доставка по всей России, курьером по Москве."
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "value": "Интернет-магазин китайского и японского чая и чайной посуды.",
+          "evidence": [
+            {
+              "page": "/",
+              "quotes": [
+                {
+                  "source": "ld",
+                  "text": "Интернет-магазин китайского и японского чая и чайной посуды."
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "value": "Китайский и японский чай, чайная посуда и подарочные наборы.",
+          "evidence": [
+            {
+              "page": "/",
+              "quotes": [
+                {
+                  "source": "text",
+                  "text": "Китайский и японский чай, чайная посуда и подарочные наборы."
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "field": "services",
+      "kind": "service",
+      "value": "Зеленый чай",
+      "sensitive": false,
+      "status": "found",
+      "evidence": [
+        {
+          "page": "/catalog/zelenyj-chaj/",
+          "quotes": [
+            {
+              "source": "text",
+              "text": "Зеленый чай"
+            }
+          ]
+        },
+        {
+          "page": "/catalog/",
+          "quotes": [
+            {
+              "source": "text",
+              "text": "Зеленый чай"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "field": "services",
+      "kind": "service",
+      "value": "Черный чай",
+      "sensitive": false,
+      "status": "found",
+      "evidence": [
+        {
+          "page": "/catalog/chernyj-chaj/",
+          "quotes": [
+            {
+              "source": "text",
+              "text": "Черный чай"
+            }
+          ]
+        },
+        {
+          "page": "/catalog/",
+          "quotes": [
+            {
+              "source": "text",
+              "text": "Черный чай"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "field": "services",
+      "kind": "service",
+      "value": "Улун",
+      "sensitive": false,
+      "status": "found",
+      "evidence": [
+        {
+          "page": "/catalog/ulun/",
+          "quotes": [
+            {
+              "source": "text",
+              "text": "Улун"
+            }
+          ]
+        },
+        {
+          "page": "/catalog/",
+          "quotes": [
+            {
+              "source": "text",
+              "text": "Улун"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "field": "services",
+      "kind": "service",
+      "value": "Пуэр",
+      "sensitive": false,
+      "status": "found",
+      "evidence": [
+        {
+          "page": "/catalog/puer/",
+          "quotes": [
+            {
+              "source": "text",
+              "text": "Пуэр"
+            }
+          ]
+        },
+        {
+          "page": "/catalog/",
+          "quotes": [
+            {
+              "source": "text",
+              "text": "Пуэр"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "field": "services",
+      "kind": "service",
+      "value": "Посуда",
+      "sensitive": false,
+      "status": "found",
+      "evidence": [
+        {
+          "page": "/catalog/posuda/",
+          "quotes": [
+            {
+              "source": "text",
+              "text": "Посуда"
+            }
+          ]
+        },
+        {
+          "page": "/catalog/",
+          "quotes": [
+            {
+              "source": "text",
+              "text": "Посуда"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "field": "price_note",
+      "kind": "price",
+      "value": "Зеленый чай: от 320 ₽ за 50 г",
+      "sensitive": true,
+      "status": "found",
+      "evidence": [
+        {
+          "page": "/catalog/zelenyj-chaj/",
+          "quotes": [
+            {
+              "source": "text",
+              "text": "Зеленый чай"
+            },
+            {
+              "source": "text",
+              "text": "Цены от 320 ₽ за 50 г"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "field": "price_note",
+      "kind": "price",
+      "value": "Черный чай: от 290 ₽ за 50 г",
+      "sensitive": true,
+      "status": "found",
+      "evidence": [
+        {
+          "page": "/catalog/chernyj-chaj/",
+          "quotes": [
+            {
+              "source": "text",
+              "text": "Черный чай"
+            },
+            {
+              "source": "text",
+              "text": "Цены от 290 ₽ за 50 г"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "field": "price_note",
+      "kind": "price",
+      "value": "Улун: от 380 ₽ за 50 г",
+      "sensitive": true,
+      "status": "found",
+      "evidence": [
+        {
+          "page": "/catalog/ulun/",
+          "quotes": [
+            {
+              "source": "text",
+              "text": "Улун"
+            },
+            {
+              "source": "text",
+              "text": "Цены от 380 ₽ за 50 г"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "field": "price_note",
+      "kind": "price",
+      "value": "Пуэр: от 410 ₽ за 50 г",
+      "sensitive": true,
+      "status": "found",
+      "evidence": [
+        {
+          "page": "/catalog/puer/",
+          "quotes": [
+            {
+              "source": "text",
+              "text": "Пуэр"
+            },
+            {
+              "source": "text",
+              "text": "Цены от 410 ₽ за 50 г"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "field": "price_note",
+      "kind": "price",
+      "value": "Посуда: от 350 ₽",
+      "sensitive": true,
+      "status": "found",
+      "evidence": [
+        {
+          "page": "/catalog/posuda/",
+          "quotes": [
+            {
+              "source": "text",
+              "text": "Посуда"
+            },
+            {
+              "source": "text",
+              "text": "Цены от 350 ₽"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "field": "price_note",
+      "kind": "condition",
+      "value": "Бесплатная доставка при заказе от 3 000 ₽.",
+      "sensitive": true,
+      "status": "found",
+      "evidence": [
+        {
+          "page": "/dostavka/",
+          "quotes": [
+            {
+              "source": "text",
+              "text": "Бесплатная доставка при заказе от 3 000 ₽."
+            }
+          ]
+        },
+        {
+          "page": "/",
+          "quotes": [
+            {
+              "source": "text",
+              "text": "Бесплатная доставка при заказе от 3 000 ₽."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "field": "price_note",
+      "kind": "condition",
+      "value": "Стоимость доставки до пункта выдачи 290 ₽.",
+      "sensitive": true,
+      "status": "found",
+      "evidence": [
+        {
+          "page": "/dostavka/",
+          "quotes": [
+            {
+              "source": "text",
+              "text": "Стоимость доставки до пункта выдачи 290 ₽."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "field": "price_note",
+      "kind": "condition",
+      "value": "Курьером по Москве в день заказа при заказе до 14:00.",
+      "sensitive": true,
+      "status": "found",
+      "evidence": [
+        {
+          "page": "/dostavka/",
+          "quotes": [
+            {
+              "source": "text",
+              "text": "Курьером по Москве в день заказа при заказе до 14:00."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "field": "price_note",
+      "kind": "condition",
+      "value": "Оплата картой на сайте или при получении.",
+      "sensitive": true,
+      "status": "found",
+      "evidence": [
+        {
+          "page": "/oplata/",
+          "quotes": [
+            {
+              "source": "text",
+              "text": "Оплата картой на сайте или при получении."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "field": "price_note",
+      "kind": "condition",
+      "value": "Возврат нераспечатанного товара в течение 14 дней.",
+      "sensitive": true,
+      "status": "found",
+      "evidence": [
+        {
+          "page": "/oplata/",
+          "quotes": [
+            {
+              "source": "text",
+              "text": "Возврат нераспечатанного товара в течение 14 дней."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "field": "regions",
+      "kind": "region",
+      "value": "вся Россия",
+      "sensitive": false,
+      "status": "found",
+      "evidence": [
+        {
+          "page": "/dostavka/",
+          "quotes": [
+            {
+              "source": "text",
+              "text": "Доставка по всей России транспортными компаниями и Почтой."
+            }
+          ]
+        },
+        {
+          "page": "/",
+          "quotes": [
+            {
+              "source": "ld",
+              "text": "Россия"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "field": "regions",
+      "kind": "region",
+      "value": "Москва",
+      "sensitive": false,
+      "status": "found",
+      "evidence": [
+        {
+          "page": "/dostavka/",
+          "quotes": [
+            {
+              "source": "text",
+              "text": "Курьером по Москве в день заказа при заказе до 14:00."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "field": "experience",
+      "kind": "experience",
+      "value": "с 2015 года",
+      "sensitive": true,
+      "status": "found",
+      "evidence": [
+        {
+          "page": "/o-magazine/",
+          "quotes": [
+            {
+              "source": "text",
+              "text": "Магазин работает с 2015 года."
+            }
+          ]
+        },
+        {
+          "page": "/",
+          "quotes": [
+            {
+              "source": "ld",
+              "text": "2015"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "field": "experience",
+      "kind": "experience",
+      "value": "более 40 000 заказов",
+      "sensitive": true,
+      "status": "found",
+      "evidence": [
+        {
+          "page": "/o-magazine/",
+          "quotes": [
+            {
+              "source": "text",
+              "text": "За это время отправили более 40 000 заказов."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "field": "sources",
+      "kind": "source_page",
+      "value": "/o-magazine/",
+      "sensitive": false,
+      "status": "found",
+      "evidence": [
+        {
+          "page": "/o-magazine/",
+          "quotes": [
+            {
+              "source": "text",
+              "text": "О магазине"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "field": "sources",
+      "kind": "source_page",
+      "value": "/dostavka/",
+      "sensitive": false,
+      "status": "found",
+      "evidence": [
+        {
+          "page": "/dostavka/",
+          "quotes": [
+            {
+              "source": "text",
+              "text": "Доставка"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "field": "sources",
+      "kind": "source_page",
+      "value": "/oplata/",
+      "sensitive": false,
+      "status": "found",
+      "evidence": [
+        {
+          "page": "/oplata/",
+          "quotes": [
+            {
+              "source": "text",
+              "text": "Оплата"
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "suggested": [
+    {
+      "field": "topic",
+      "value": "Чай и чайная посуда",
+      "signals": [
+        {
+          "page": "/",
+          "quote": "Чайный магазин «Лист и пар»"
+        }
+      ]
+    }
+  ],
+  "absent": [
+    {
+      "field": "audience",
+      "why": "явных признаков аудитории нет"
+    },
+    {
+      "field": "competitors",
+      "why": "конкурентов на сайте нет: необязательный вопрос"
+    },
+    {
+      "field": "goal",
+      "why": "цель не с сайта: вопрос 4"
+    },
+    {
+      "field": "banned_words",
+      "why": "не с сайта: вопрос 5"
+    }
+  ],
+  "forbidden": [
+    {
+      "text": "+7 (000) 333-44-55",
+      "page": "/kontakty/",
+      "why": "pii",
+      "where": "text"
+    },
+    {
+      "text": "+7 (000) 333-44-55",
+      "page": "/",
+      "why": "pii",
+      "where": "ld"
+    },
+    {
+      "text": "shop@list-i-par.example",
+      "page": "/kontakty/",
+      "why": "pii",
+      "where": "text"
+    },
+    {
+      "text": "Москва, ул. Примерная, д. 3",
+      "page": "/kontakty/",
+      "why": "pii",
+      "where": "text"
+    }
+  ],
+  "not_facts": [
+    {
+      "text": "Китае",
+      "page": "/o-magazine/",
+      "field": "regions",
+      "why": "страна закупки чая, а не регион работы"
+    },
+    {
+      "text": "Японии",
+      "page": "/o-magazine/",
+      "field": "regions",
+      "why": "страна закупки чая, а не регион работы"
+    },
+    {
+      "text": "Лунцзин, 50 г",
+      "page": "/catalog/zelenyj-chaj/",
+      "field": "services",
+      "why": "товар, а не раздел каталога"
+    }
+  ],
+  "extra_ok": [
+    {
+      "pages": "/catalog/*/*/",
+      "fields": [
+        "price_note"
+      ],
+      "why": "цены отдельных товаров верны, но эталон их не перечисляет: в анкету идут цены разделов; такие факты не считаются ни найденными, ни ошибочными"
+    }
+  ],
+  "notes": [
+    "страницы товаров собирает загрузчик из product.html и products.json (500 штук)",
+    "услуга из названия товара (страница /catalog/<раздел>/<товар>/) считается ошибкой точности"
+  ]
+}

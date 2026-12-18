@@ -1,0 +1,60 @@
+/* Оболочка кабинета на телефоне и планшете (Issue 865, пакет «мобильная оболочка»): шапка, нижняя панель, лист «Меню»,
+   вкладки с прокруткой. Файл подключает Layout.tsx. Селекторы с префиксом .app: styles.css грузится позже этого файла,
+   а ничьей по специфичности он бы выиграл. Токены только из styles.css. */
+
+.app .topbar .tb-help .ico { display: none; }
+
+@media (max-width: 860px) {
+  /* Шапка в одну строку: меню, сайт, помощь. Демо-метка не переносит строку. */
+  .app .topbar { flex-wrap: nowrap; gap: 8px; padding-top: 6px; padding-bottom: 6px; min-height: 52px; }
+  .app .topbar .row { flex-wrap: nowrap; gap: 8px; min-width: 0; }
+  .app .topbar .tb-left { flex: 1 1 auto; }
+  .app .topbar .tb-right { flex: 0 1 auto; }
+  .app .topbar .burger { min-width: 40px; padding: 0; justify-content: center; }
+  .app .topbar .tb-project { min-width: 0; flex: 1 1 auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 15px; }
+  .app .topbar .demo-tag { display: block; max-width: 96px; overflow: hidden; text-overflow: ellipsis; }
+
+  /* Нижняя панель: крупные цели нажатия, текущий раздел виден линией сверху; «Меню» подсвечено, если открыт раздел из него */
+  .app .mobile-nav { padding-top: 0; }
+  .app .mobile-nav a, .app .mobile-nav button { position: relative; min-height: 56px; padding: 8px 2px 6px; gap: 3px; align-content: center; border-radius: 0; font-size: 11.5px; line-height: 1.15; -webkit-tap-highlight-color: transparent; }
+  .app .mobile-nav .ico { width: 22px; height: 22px; }
+  .app .mobile-nav a.active, .app .mobile-nav button.active { color: var(--accent); font-weight: 500; }
+  .app .mobile-nav a.active::before, .app .mobile-nav button.active::before { content: ""; position: absolute; top: 0; left: 22%; right: 22%; height: 2px; border-radius: 0 0 2px 2px; background: var(--accent); }
+
+  /* Лист «Меню»: шапка с кнопкой «Закрыть» всегда на виду, строки не ниже 48 px, поля без увеличения экрана в iOS */
+  .app .sheet { padding-top: 0; }
+  .app .sheet > .row-between:first-child { position: sticky; top: 0; z-index: 2; flex-wrap: nowrap; background: var(--side); padding: calc(12px + env(safe-area-inset-top, 0px)) 0 8px; }
+  .app .sheet .nav a { min-height: 48px; }
+  .app .sheet .btn.sm { min-height: 44px; }
+  .app .proj-item, .app .proj-form .btn { min-height: 48px; }
+  .app .proj-form input { font-size: 16px; min-height: 44px; }
+  .app .acct { min-height: 56px; }
+
+  /* Вкладки, которые не помещаются в ширину: тень у края подсказывает, что справа и слева есть еще (без скриптов).
+     Вкладки раздела (.stabs-list) рисуют стрелки и затухание сами. */
+  .content .tabs:not(.stabs-list) {
+    background:
+      linear-gradient(to right, var(--bg) 30%, transparent) left center / 36px 100% no-repeat local,
+      linear-gradient(to left, var(--bg) 30%, transparent) right center / 36px 100% no-repeat local,
+      radial-gradient(farthest-side at 0 50%, rgba(0, 0, 0, .22), transparent) left center / 14px 100% no-repeat scroll,
+      radial-gradient(farthest-side at 100% 50%, rgba(0, 0, 0, .22), transparent) right center / 14px 100% no-repeat scroll;
+  }
+  .content .tabs button, .content .tabs a { min-height: 44px; }
+  .stabs-arrow { width: 32px; height: 32px; }
+}
+
+@media (max-width: 520px) {
+  /* Помощь на телефоне: круглая кнопка со знаком вопроса, подпись остается для чтения с экрана */
+  .app .topbar .tb-help { position: relative; width: 40px; padding: 0; justify-content: center; border-radius: 50%; }
+  .app .topbar .tb-help .ico { display: block; width: 20px; height: 20px; color: var(--muted); }
+  .app .topbar .demo-tag { font-size: 0; }
+  .app .topbar .demo-tag::after { content: "Демо"; font-size: 11px; }
+  .app .topbar .tb-help .tb-help-lbl { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+}
+
+/* Вкладки раздела лежат в сетке: без min-width: 0 ряд вкладок раздвигает страницу вместо прокрутки внутри себя */
+.content .stabs { min-width: 0; max-width: 100%; }
+
+@media (max-width: 360px) {
+  .app .mobile-nav a, .app .mobile-nav button { font-size: 10.5px; padding-left: 0; padding-right: 0; }
+}

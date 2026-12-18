@@ -1,0 +1,57 @@
+import { useEffect, useRef, useState } from "react";
+import { NavLink } from "react-router-dom";
+
+/**
+ * Вкладки раздела («Статьи», «Настройки»): ссылки на адреса вкладок, а не переключатель состояния, поэтому старые
+ * адреса, письма и помощь открываются как раньше. Поведение как у ScrollTabs (Issue 865, мобильная версия): если
+ * вкладки не помещаются, по краям видны затухание и кнопки-стрелки, активная вкладка сама прокручивается в вид.
+ */
+export interface SectionTab {
+  to: string;
+  label: string;
+}
+
+export function SectionTabs({ tabs, label }: { tabs: SectionTab[]; label: string }) {
+  const ref = useRef<HTMLElement>(null);
+  const [edge, setEdge] = useState({ left: false, right: false });
+
+  useEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    const measure = () => setEdge({ left: el.scrollLeft > 2, right: el.scrollLeft + el.clientWidth < el.scrollWidth - 2 });
+    measure();
+    el.addEventListener("scroll", measure, { passive: true });
+    const ro = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(measure);
+    ro?.observe(el);
+    const active = el.querySelector<HTMLElement>('[aria-current="page"]');
+    // scrollIntoView двигает и саму страницу; тут нужна только полоса вкладок
+    if (active && el.scrollWidth > el.clientWidth) el.scrollTo?.({ left: Math.max(0, active.offsetLeft - 24) });
+    return () => {
+      el.removeEventListener("scroll", measure);
+      ro?.disconnect();
+    };
+  }, [tabs.length]);
+
+  const nudge = (dir: 1 | -1) => ref.current?.scrollBy?.({ left: dir * Math.max(120, (ref.current?.clientWidth ?? 0) * 0.6), behavior: "smooth" });
+  const arrow = (dir: 1 | -1) => (
+    <button type="button" className={`stabs-arrow ${dir < 0 ? "l" : "r"}`} aria-label={dir < 0 ? "Прокрутить вкладки влево" : "Прокрутить вкладки вправо"} onClick={() => nudge(dir)}>
+      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" aria-hidden="true">
+        <path d={dir < 0 ? "M15 6l-6 6 6 6" : "M9 6l6 6-6 6"} />
+      </svg>
+    </button>
+  );
+
+  return (
+    <div className="stabs" data-left={edge.left} data-right={edge.right}>
+      {edge.left && arrow(-1)}
+      <nav ref={ref} className="tabs stabs-list" aria-label={label}>
+        {tabs.map((t) => (
+          <NavLink key={t.to} to={t.to} end>
+            {t.label}
+          </NavLink>
+        ))}
+      </nav>
+      {edge.right && arrow(1)}
+    </div>
+  );
+}

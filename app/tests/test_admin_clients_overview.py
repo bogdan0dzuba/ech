@@ -141,7 +141,7 @@ def test_card_who_what_where_next(web, db, gw, monkeypatch):
     assert card["owner"]["email"] == "card@example.test" and "user_id" not in card["owner"]
     assert "display_name" not in card["owner"]
     assert card["stage"] == "connecting"
-    assert {s["key"]: s["state"] for s in card["sources"]}["metrika"] == "reauth"  # решение 949
+    assert {s["key"]: s["state"] for s in card["sources"]}["metrika"] == "reauth"  # решение 946
     metrika = next(s for s in card["sources"] if s["key"] == "metrika")
     assert metrika["checked"] == "access" and metrika["checked_at"]  # дата последней проверки подключения
     assert card["next_action"]["code"] == "reconnect_metrika" and card["next_action"]["who"] == "client"

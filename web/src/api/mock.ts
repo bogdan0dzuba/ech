@@ -1426,7 +1426,7 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
   const demoClients: AdminClient[] = [
     { id: "c2", name: "ВентПром (демо)", slug: "c-3f9a1b2c", slug_locked: null, site_url: "https://ventprom.example", created_at: "2026-12-09T09:00:00Z", last_login_at: "2026-12-11T08:30:00Z", yandex: "connected", publishing_paused: null, baseline: { state: "none", waiting: 1 },
       owner: { email: "director@ventprom.example", login_methods: ["email"], is_staff: false, members: 2 }, last_activity_at: "2026-12-11T08:30:00Z", plan: { title: "Старт" }, stage: "analytics_connected",
-      // решение 949: Метрика проверена, визитов в окне анализа нет, а в последних днях есть; GA4 не выбран (необязателен)
+      // решение 946: Метрика проверена, визитов в окне анализа нет, а в последних днях есть; GA4 не выбран (необязателен)
       sources: { metrika: "no_visits", webmaster: "ok", gsc: "ok", ga4: "todo" },
       source_details: {
         metrika: { reason: "metrika_no_visits", checked_at: "2026-12-18T13:40:00Z", checked: "data", fresh_visits: true },

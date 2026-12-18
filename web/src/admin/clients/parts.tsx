@@ -31,7 +31,7 @@ export function sourceLines(source: ClientSourceKey, state: ClientSourceState, d
 
 /**
  * Один источник значком: метка, короткое имя. Наведение показывает подсказку, нажатие (и с телефона) открывает окошко с
- * причиной, датой последней проверки и рекомендуемым действием (решение 949). Закрывается повторным нажатием, Esc или
+ * причиной, датой последней проверки и рекомендуемым действием (решение 946). Закрывается повторным нажатием, Esc или
  * нажатием вне окошка.
  */
 export function SourceChip({ source, state, detail = NO_DETAIL }: { source: ClientSourceKey; state: ClientSourceState; detail?: ClientSourceDetail }) {

@@ -1305,7 +1305,7 @@ export interface AdminClient {
   stage: ClientStage;
   /** Состояние четырех источников чисел: подключение и свежесть, без чисел (числа Google админу не отдаются, решение 110). */
   sources: Record<ClientSourceKey, ClientSourceState>;
-  /** Причина, дата проверки и что делать по каждому значку (решение 949); старый ответ без них: пустые подробности. */
+  /** Причина, дата проверки и что делать по каждому значку (решение 946); старый ответ без них: пустые подробности. */
   source_details: Record<ClientSourceKey, ClientSourceDetail>;
   /** Публикация статей, отдельно от этапа (решение 926): connected и manual это «работает»; null: у клиента нет сайта или проверка не прочиталась. */
   publish: string | null;
@@ -1318,7 +1318,7 @@ export interface AdminClient {
 export type ClientStage = "registered" | "site_added" | "connecting" | "analytics_connected";
 export type ClientSourceKey = "metrika" | "webmaster" | "gsc" | "ga4";
 /**
- * Состояние источника (решение 949). ok: данные поступают; stale: давние; waiting: подключено, данные ожидаются; no_visits: подключено,
+ * Состояние источника (решение 946). ok: данные поступают; stale: давние; waiting: подключено, данные ожидаются; no_visits: подключено,
  * проверка была, визитов за период анализа нет (не сбой); todo: клиент не выбрал счетчик, сайт или ресурс; reauth: нужно заново
  * разрешить доступ; problem: нужно другое действие клиента; error: техническая ошибка (за нами); off: не подключено.
  */

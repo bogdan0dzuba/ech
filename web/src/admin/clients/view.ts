@@ -24,7 +24,7 @@ export const SOURCE: Record<ClientSourceKey, { label: string; short: string; opt
 export const SOURCE_KEYS: ClientSourceKey[] = ["metrika", "webmaster", "gsc", "ga4"];
 
 /**
- * Состояния источника (решение 949). mark: значок рядом с названием, чтобы состояние читалось не только цветом.
+ * Состояния источника (решение 946). mark: значок рядом с названием, чтобы состояние читалось не только цветом.
  * Нулевые показатели и короткая история не ошибка: «визитов нет» нейтрально, красный только там, где нужно действие.
  */
 export const STATE: Record<ClientSourceState, { label: string; tone?: Tone; mark: string }> = {

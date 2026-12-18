@@ -82,7 +82,7 @@ describe("Клиенты: список", () => {
     expect(screen.queryByText("Готов к работе")).toBeNull(); // публикация connected, но отметки сервер не дал
     expect(screen.getByRole("button", { name: "Яндекс Метрика: Данные поступают" })).toBeTruthy();
     expect(screen.getByRole("button", { name: "Яндекс Вебмастер: Данные давние" })).toBeTruthy();
-    // необязательный GSC в сбое: желтый, а не красный (решение 949)
+    // необязательный GSC в сбое: желтый, а не красный (решение 946)
     const gsc = screen.getByRole("button", { name: "Google Search Console: Нужно действие клиента" });
     expect(gsc.className).toContain("warn");
     expect(screen.getByRole("button", { name: "Google Analytics 4: Не подключено (необязательно)" }).className).toContain("plain");
@@ -197,7 +197,7 @@ describe("Клиенты: список", () => {
   });
 });
 
-describe("Клиенты: состояния источников (решение 949)", () => {
+describe("Клиенты: состояния источников (решение 946)", () => {
   const echo = () =>
     item("5", {
       name: "Echo",
@@ -359,7 +359,7 @@ describe("Клиенты: карточка", () => {
     expect(screen.getByText(/данные от нет данных/)).toBeTruthy();
   });
 
-  it("решение 949: Метрика без визитов в карточке не проблема, с датой проверки и действием", async () => {
+  it("решение 946: Метрика без визитов в карточке не проблема, с датой проверки и действием", async () => {
     const row = item("11", { stage: "analytics_connected", sources: { metrika: "no_visits", webmaster: "ok", gsc: "off", ga4: "off" } });
     openCard(row, {}, {
       stage: "analytics_connected",

@@ -100,7 +100,7 @@ def test_numbers_fresh_stale_and_failed(db):
     rec(db, cid, "search", {"impressions": 10, "clicks": 1, "avg_position": 3.5})
     assert states(db, cid)["metrika"] == "ok" and states(db, cid)["webmaster"] == "ok"
     sh.record_error(db, cid, "goals", "114964106", "yandex_unavailable")
-    assert states(db, cid)["metrika"] == "error"  # техническая ошибка сбора: разбираемся мы (решение 949)
+    assert states(db, cid)["metrika"] == "error"  # техническая ошибка сбора: разбираемся мы (решение 946)
     sh.record_error(db, cid, "goals", "114964106", "token_rejected")
     assert states(db, cid)["metrika"] == "reauth"
     sh.record_error(db, cid, "goals", "114964106", "not_found")
@@ -191,7 +191,7 @@ SCENARIOS = {
     "wm_checking": dict(yandex="active", **{**CHOSEN, "wm_state": "IN_PROGRESS"}),
     "google_chosen": dict(google="active", gsc_site_url="sc-domain:example.test", ga4_property_id="1"),
     "google_needs": dict(google="needs_action", gsc_site_url="sc-domain:example.test"),
-    # решение 949: проверка без визитов, отклоненный доступ и техническая ошибка различаются
+    # решение 946: проверка без визитов, отклоненный доступ и техническая ошибка различаются
     "metrika_no_visits": dict(yandex="active", error="no_rows", **CHOSEN),
     "metrika_token": dict(yandex="active", error="token_rejected", **CHOSEN),
     "metrika_down": dict(yandex="active", error="yandex_unavailable", **CHOSEN),
@@ -212,7 +212,7 @@ def _built(status: str, reason: str | None) -> str:
             return "reauth"
         return "problem" if reason == "not_found" else "error"
     if status == "action_required":
-        # подключение Google помечено «нужно действие»: заново разрешить доступ (решение 949)
+        # подключение Google помечено «нужно действие»: заново разрешить доступ (решение 946)
         return "reauth" if (reason or "").startswith("google_") else "problem"
     if status == "not_connected":
         return "off"

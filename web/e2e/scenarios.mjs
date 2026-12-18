@@ -949,7 +949,7 @@ export const scenarios = {
     await page.getByRole("link", { name: "ВентПром (демо)" }).waitFor();
     check(await page.getByText("director@ventprom.example").first().isVisible(), "в списке видна почта владельца");
     check((await page.getByText("Почты нет").count()) >= 1, "у клиента без почты так и написано");
-    // решение 949: Метрика без визитов в окне анализа нейтральна, нажатием (и с телефона) видны причина, дата, действие
+    // решение 946: Метрика без визитов в окне анализа нейтральна, нажатием (и с телефона) видны причина, дата, действие
     const chip = page.getByRole("button", { name: "Яндекс Метрика: Подключено, визитов за период нет" }).first();
     check((await chip.count()) >= 1, "состояние источника словами для чтения с экрана");
     await chip.click();
@@ -975,7 +975,7 @@ export const scenarios = {
     await page.getByText("Что дальше").first().waitFor();
     check(await page.getByText("director@ventprom.example").first().isVisible(), "в карточке видна почта владельца");
     check(await page.getByText("Публикация статей не подключена").first().isVisible(), "следующее действие названо словами");
-    // в демо у ВентПрома Google подключен (решение 949: GSC выбран, GA4 нет): пояснение про числа есть, GA4 нейтрально
+    // в демо у ВентПрома Google подключен (решение 946: GSC выбран, GA4 нет): пояснение про числа есть, GA4 нейтрально
     check((await page.getByText("Числа и даты Google видит только сам клиент.").count()) >= 1, "у подключенного Google пояснение про числа");
     check((await page.getByText("Не выбрано (необязательно)").count()) >= 1, "невыбранный GA4 нейтрально, как необязательный");
     check(await page.getByRole("button", { name: "Войти как поддержка" }).isVisible(), "действия в карточке");

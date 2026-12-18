@@ -76,7 +76,7 @@ def _items(db: Session, page: list[dict]) -> list[dict]:
             "plan": None if r["plan"] is None else {"title": r["plan"]["title"]},
             "stage": r["stage"],
             "sources": {k: v["state"] for k, v in r["sources"].items()},  # metrika, webmaster, gsc, ga4
-            # подробности значков (решение 949): причина, дата последней проверки, у Метрики визиты последних дней.
+            # подробности значков (решение 946): причина, дата последней проверки, у Метрики визиты последних дней.
             # Google: дата проверки доступа, не данных (решение 110)
             "source_details": {k: {"reason": v["reason"], "checked_at": v["checked_at"], "checked": v["checked"],
                                    **({"fresh_visits": v.get("fresh_visits")} if k == "metrika" else {})}

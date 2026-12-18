@@ -41,7 +41,7 @@
 .cl-action > div { min-width: 0; flex: 1 1 260px; }
 .cl-action .stack { min-width: min(100%, 260px); }
 
-/* Значок источника кнопкой и окошко с причиной, датой проверки и действием (решение 949): нажатием и с телефона */
+/* Значок источника кнопкой и окошко с причиной, датой проверки и действием (решение 946): нажатием и с телефона */
 .cl-chip-box { position: relative; display: inline-flex; }
 button.cl-chip { border: 0; cursor: pointer; font: inherit; font-size: 12px; font-weight: 500; min-height: 24px; }
 button.cl-chip:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }

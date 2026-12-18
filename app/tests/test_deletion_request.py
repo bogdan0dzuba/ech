@@ -264,8 +264,11 @@ def test_admin_list_has_no_logins_or_emails(boss, petr, db):
     # логинов, почт и ключей людей нет; название клиента может совпадать с именем человека (как в списке клиентов)
     assert "@" not in r.text and "yandex" not in r.text.lower() and "petr@" not in r.text
     # код Яндекса людей ищем в текстовых полях, а не подстрокой по всему ответу: в метках времени и uuid бывают любые цифры
-    for field in ("client_name", "note"):
-        assert "4004" not in str(item[field] or "")
+    time_or_uuid = {"id", "client_id", "client_ref", "created_at", "due_on", "decided_at", "overdue_from",
+                    "decision_due_on", "revoked_at", "executed_at"}
+    for field, value in item.items():
+        if field not in time_or_uuid:
+            assert "4004" not in str(value), field
     assert listing(boss, status="approved").json()["items"] == []
     assert listing(boss, status="bogus").status_code == 422
 

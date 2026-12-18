@@ -113,6 +113,7 @@ DELETION_RULES: dict[str, Rule] = {
     # Д. Аналитика
     "site_metric": Rule(DELETE, "Д", "числа Метрики, Вебмастера, Google"),
     "site_metric_history": Rule(DELETE, "Д", "история чисел по дням"),
+    "site_speed_run": Rule(DELETE, "Д", "замеры скорости PageSpeed по страницам сайта"),
     "ai_bot_visit": Rule(DELETE, "Д", "визиты роботов нейросетей на блоге: агрегаты без адресов (Issue 611)"),
     "article_result": Rule(DELETE, "Д", "результаты статей"),
     "article_window": Rule(DELETE, "Д", "снимки вклада статей за период (#604)"),
@@ -165,7 +166,7 @@ DELETE_ORDER: tuple[str, ...] = (
     "service_package_event",
     "service_package", "tg_channel",
     "site_baseline_item", "site_edit_event", "site_edit_setting",
-    "site_index_page", "site_index", "site_metric", "site_metric_history", "site_plan", "site_probe",
+    "site_index_page", "site_index", "site_metric", "site_metric_history", "site_speed_run", "site_plan", "site_probe",
     "site_traffic_day", "site_traffic_state", "site_page_window", "weekly_report_part", "weekly_signal",
     "strategy",
     "strategy_topic_note", "strategy_topic_pin", "strategy_topic_review", "strategy_topic_veto", "strategy_topic_ymyl",

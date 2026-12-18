@@ -8,7 +8,7 @@ import { useApi } from "../api/context";
 import type { Me } from "../api/types";
 import { errorText, googleErrorText } from "../errors";
 import { reconnectNotice } from "../setup";
-import { googleReconnectNotice } from "../google";
+import { GOOGLE_UNVERIFIED_NOTE, googleReconnectNotice } from "../google";
 import { helpUrl } from "../help";
 import { AuditPendingClaim } from "./Audit";
 import { ProjectSwitcher } from "./ProjectSwitcher";
@@ -199,6 +199,12 @@ export function ReconnectBanner() {
             <button className="btn sm primary" onClick={() => void startGoogle()}>
               Подключить Google заново
             </button>
+          )}
+          {/* GA4 выбран: сервер попросит и GA4, а на нем Google может показать экран о непроверенном приложении (Issue #557) */}
+          {googleNotice.canReconnect && me.site?.ga4_property_id && (
+            <p className="small" data-google-unverified>
+              {GOOGLE_UNVERIFIED_NOTE}
+            </p>
           )}
         </Banner>
       )}

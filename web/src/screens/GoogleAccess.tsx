@@ -8,7 +8,7 @@ import { useMe, useSession } from "../auth/session";
 import { LEGAL } from "../config";
 import { googleErrorText } from "../errors";
 import type { GoogleOffers } from "../google";
-import { GA4_ABOUT, GA4_CONSENT_LABEL, GA4_ONLY_EXISTING, GA4_WHY_NOT_ALL, GOOGLE_DISCONNECT_ERASES, GOOGLE_NOW, GOOGLE_PERMISSIONS_URL, GOOGLE_REVOKE_OK, GOOGLE_REVOKE_UNCONFIRMED, google, googleActive, googleAddAdvice, googleAvailable, googleGrants, googleNotOfferedText, googleOffers, googlePartialText, googleReasonText, googleReconnectLoses, googleSourceErrorText, gscLabel } from "../google";
+import { GA4_ABOUT, GA4_CONSENT_LABEL, GA4_ONLY_EXISTING, GA4_WHY_NOT_ALL, GOOGLE_DISCONNECT_ERASES, GOOGLE_UNVERIFIED_NOTE, GOOGLE_NOW, GOOGLE_PERMISSIONS_URL, GOOGLE_REVOKE_OK, GOOGLE_REVOKE_UNCONFIRMED, google, googleActive, googleAddAdvice, googleAvailable, googleGrants, googleNotOfferedText, googleOffers, googlePartialText, googleReasonText, googleReconnectLoses, googleSourceErrorText, gscLabel } from "../google";
 import { isOwner } from "../roles";
 import { hostOf } from "../wizard";
 import { clearDiscoverCache, getDiscover, isGoogleDiscover, putDiscover, withSelectedGoogle } from "../discoverCache";
@@ -35,6 +35,14 @@ function GooglePolicyLink() {
       <a href={LEGAL.policyUrl} target="_blank" rel="noopener noreferrer">
         Политика конфиденциальности
       </a>
+    </p>
+  );
+}
+
+function GoogleUnverifiedNote() {
+  return (
+    <p className="small muted" data-google-unverified>
+      {GOOGLE_UNVERIFIED_NOTE}
     </p>
   );
 }
@@ -178,6 +186,8 @@ export function GoogleCard() {
           )}
         </div>
       )}
+      {/* Ресурс GA4 уже выбран: сервер сам попросит и GA4 (google_routes, решение 802), значит, Google может показать экран о проверке */}
+      {owner && !confirm && me.google_available && g?.status !== "connected" && me.site?.ga4_property_id && <GoogleUnverifiedNote />}
       {confirm && (
         <Banner kind="warn">
           <b>Отключить Google?</b> {GOOGLE_DISCONNECT_ERASES}
@@ -705,6 +715,7 @@ export function GoogleStep({
           </button>
         </div>
       )}
+      {needConnect && canConnect && askGa4 && <GoogleUnverifiedNote />}
       {needConnect && !canConnect && <Banner kind="info">Подключение Google сейчас недоступно.</Banner>}
       {partial && <Banner kind="info">{partial}</Banner>}
 
@@ -719,6 +730,7 @@ export function GoogleStep({
               </button>
             </div>
           )}
+          {(state.code === "reconnect_needed" || state.code === "not_connected") && canConnect && askGa4 && <GoogleUnverifiedNote />}
         </>
       )}
       {connected && data && (
@@ -747,6 +759,7 @@ export function GoogleStep({
             clearing={clearing === "gsc"}
           />
           {googleNoFit && <OtherAccount service="google" busy={connect.busy} onSwitch={() => void connect.start(askGa4)} />}
+          {googleNoFit && askGa4 && <GoogleUnverifiedNote />}
           {me.site?.url && <GoogleSetup data={data} siteUrl={me.site.url} saved={{ gsc: savedGsc, ga4: savedGa }} checkAccount={googleNoFit} onCheck={retry} ga4={ga4Open} />}
           {(data.search_console.status === "error" || (ga4Open && data.analytics.status === "error")) && (
             <div className="row">
@@ -797,6 +810,7 @@ export function GoogleStep({
                 </button>
               </div>
             )}
+            {!ga4Loses && canConnect && me.membership_role === "owner" && <GoogleUnverifiedNote />}
           </div>
         )}
         {ga4Open && reach.ga4 && needConnect && canConnect && <p className="small">При подключении Google выше мы попросим и доступ к GA4.</p>}

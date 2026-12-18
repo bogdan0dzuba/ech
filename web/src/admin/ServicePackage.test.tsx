@@ -47,6 +47,7 @@ describe("Тариф клиента (админка)", () => {
     expect(api.assignClientPackage).toHaveBeenCalledWith("c1", { plan_id: "p1", started_on: "2026-12-01", carry_over: true });
     expect(await screen.findByText("Тариф назначен.")).toBeTruthy();
     expect(screen.getByText(/Перенесено при назначении: 4/)).toBeTruthy();
+    expect(screen.getByText(/Перенесено при назначении: 4/).textContent).toMatch(/мес\. Начало/); // одна точка, а не «мес.. Начало»
     expect(screen.getByText(/Старый: 5 в месяц, 1 мес\., начало .*заменен другим/)).toBeTruthy();
   });
 

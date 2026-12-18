@@ -154,6 +154,9 @@ ADMIN_READ = {("/api/admin/ai-keys", "GET"), ("/api/admin/ai-keys/{key_id}/check
               # набор тем стратегии и потолок статей в месяц (Issue #452), раздел «clients»
               ("/api/admin/clients/{client_id}/strategy-topics", "GET"),
               ("/api/admin/clients/{client_id}/webmaster-queries", "GET"),
+              # входящие ссылки сайта и страницы для ссылок на статью (Issue #971), раздел «clients»
+              ("/api/admin/clients/{client_id}/site-links", "GET"),
+              ("/api/admin/clients/{client_id}/site-links/suggest", "GET"),
               ("/api/admin/clients/{client_id}/strategy-topics", "POST"),
               ("/api/admin/clients/{client_id}/strategy-month", "PUT"),
               ("/api/admin/clients/{client_id}/strategy-reviews", "POST"),

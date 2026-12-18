@@ -22,6 +22,7 @@ from echo_api import (
     admin_publication_routes,
     admin_repo_routes,
     admin_routes,
+    admin_site_links_routes,
     admin_strategy_routes,
     admin_tilda_routes,
     ai_bots_routes,
@@ -221,6 +222,7 @@ app.include_router(article_opportunities_routes.router)  # правила улу
 app.include_router(admin_repo_routes.router)  # формат статьи канала «репозиторий сайта» (решение 131)
 app.include_router(admin_tilda_routes.router)  # подключение Тильды у клиента (Issue #807)
 app.include_router(admin_index_gate_routes.router)  # калитка выпуска по индексации (Issue #609)
+app.include_router(admin_site_links_routes.router)  # входящие ссылки сайта и страницы для ссылок на статью (Issue #971)
 app.include_router(admin_strategy_routes.router)  # набор тем стратегии и потолок статей в месяц (Issue #452)
 app.include_router(admin_ai_panel_routes.router)  # панель контрольных вопросов к нейросетям (Issue #658)
 app.include_router(admin_ai_insights_routes.router)  # выводы из замеров нейросетей, только чтение (Issue #972)

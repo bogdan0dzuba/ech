@@ -54,7 +54,7 @@ FIX_BY = {
     "dup_slash": ("developer", "hosting"), "speed_pagespeed": ("developer", "hosting"), "indexing_lag": ("client",),
     "heading_skip": ("client", "developer"), "canonical_conflict": ("developer",), "redirect_loop": ("developer", "hosting"),
     "no_outgoing_links": ("client", "developer"), "dup_description": ("client",), "dup_content": ("client", "developer"),
-    "js_shell": ("developer",), "pages_blocked": ("developer", "hosting"),
+    "js_shell": ("developer",), "pages_blocked": ("developer", "hosting"), "article_no_inbound": ("client", "developer"),
 }
 # какие пункты закрывает безопасная правка (WordPress, только записи, опубликованные нами, решения 76 и 109, #365):
 # заголовок и краткое описание записи. Разметка в теле записи (jsonld_invalid) в первую версию не вошла: тело записи правит
@@ -102,6 +102,7 @@ WHY = {
     "dup_content": "Страницы с одним и тем же текстом конкурируют друг с другом: поиск оставит в выдаче одну, и не обязательно нужную.",
     "js_shell": ("Страница в коде почти пустая, текст появляется только после запуска скриптов. Робот Echo AI скрипты не запускает: "
                  "для таких страниц часть проверок (мало текста, нет h1, страницы без входящих ссылок) не выполнялась. Это предположение по коду страницы."),
+    "article_no_inbound": "На статью не ведет ни одна ссылка с других страниц сайта: людям и роботам до нее не дойти, в поиск она попадает медленнее.",
     "pages_blocked": "Защита сайта (например, от ботов) ответила роботу отказом или страницей-заглушкой. Такая страница не считается ни битой, ни проверенной.",
 }
 TITLES = {
@@ -131,6 +132,7 @@ TITLES = {
     "dup_content": "Разные адреса с одинаковым текстом",
     "js_shell": "Содержимое страниц, возможно, создается скриптом",
     "pages_blocked": "Защита сайта не пустила робота на часть страниц",
+    "article_no_inbound": "Статьи Echo AI без ссылок с других страниц сайта",
 }
 FIXES = {
     "canonical_broken": "Указать каноническим адресом рабочую страницу, которая открыта для индексации, или убрать неверный канонический адрес.",
@@ -158,6 +160,7 @@ FIXES = {
     "dup_description": "Написать для каждой страницы свое описание на 1-2 предложения о том, что на ней.",
     "dup_content": "Оставить одну страницу, с остальных поставить переадресацию 301 или указать canonical на основную; если страницы нужны обе, сделать текст разным.",
     "js_shell": "Проверить в коде страницы (Ctrl+U в браузере), что основной текст и заголовки там есть без запуска скриптов; если нет, включить серверную отрисовку или статическую сборку.",
+    "article_no_inbound": "Поставить ссылку на статью с двух-трех подходящих страниц сайта (раздел, связанная услуга, страница-список статей).",
     "pages_blocked": "Если защита закрывает и поисковых роботов, настроить для них исключение; если защита от нашего робота намеренная, пункт можно оставить.",
 }
 PAGE_SKIP = ("page_status",)  # вместо нее «битые ссылки» с указанием, с каких страниц на них ведут
@@ -291,6 +294,10 @@ class _Site:
             self.by_key.setdefault(_key(p["url"]), p)
             if p.get("requested"):
                 self.by_key.setdefault(_key(p["requested"]), p)
+        self.aliases = {}  # конечный адрес -> адреса, по которым к нему пришли через переадресацию (на них тоже ведут ссылки)
+        for p in self.got:
+            if p.get("requested"):
+                self.aliases.setdefault(_key(p["url"]), set()).add(_key(p["requested"]))
         self.has_links = any("links" in p for p in self.got)
         self.inbound = {}  # адрес -> страницы, с которых на него ведут ссылки
         for p in self.got:
@@ -452,6 +459,10 @@ def _c_links(site, src, engine, out, cover):
         for cid in ("orphans", "deep_pages"):
             cover.append(_cover(cid, TITLES[cid], "links", "no_data", reason))
         return
+    if _unread_reason(site):
+        for cid in ("orphans", "deep_pages"):
+            cover.append(_cover(cid, TITLES[cid], "links", "no_data", _unread_reason(site)))
+        return
     home_key = _key(site.home["url"])
     pool = [p for p in site.got if _indexable(p) and not p.get("requested") and _key(p["url"]) != home_key]
     orphans = [_short(p["url"]) for p in pool if not [s for s in site.inbound.get(_key(p["url"]), []) if _key(s["url"]) != _key(p["url"])]]
@@ -570,6 +581,137 @@ def _c_content(site, src, engine, out, cover):
         out.append(_item(cid, "indexing", "info", TITLES[cid], "%s: %d из %d страниц" % (TITLES[cid], len(blocked), len(site.got)), blocked,
                          len(blocked), len(site.got), src, engine, kind="recommendation"))
     cover.append(_cover(cid, TITLES[cid], "indexing", "problem" if blocked else "ok", source=src))
+
+
+MAX_LINK_PAGES = 200  # страниц в блоке входящих ссылок
+MAX_ANCHORS_SHOWN = 3  # анкоров на страницу в блоке (до audit_crawl.MAX_ANCHOR знаков каждый)
+MAX_ARTICLES = 200
+MAX_FROM = 10  # страниц-источников ссылок на статью в блоке
+
+
+def _link_sources(site, page):
+    """Страницы, ссылающиеся на page: индексируемые, не оболочки, не сама page. Ссылка на адрес до переадресации
+    считается ссылкой на конечную страницу. Возвращает [(источник, адрес цели как он стоит в links источника)]."""
+    own = _key(page["url"])
+    keys = {own} | site.aliases.get(own, set())
+    if page.get("requested"):
+        keys.add(_key(page["requested"]))
+    found, seen = [], set()
+    for k in sorted(keys):
+        for s in site.inbound.get(k, []):
+            sk = _key(s["url"])
+            if sk == own or sk in seen or not _indexable(s) or s.get("js_shell"):
+                continue
+            seen.add(sk)
+            found.append((s, k))
+    return found
+
+
+def _anchors_of(sources):
+    """Анкоры ссылок на страницу (до MAX_ANCHORS_SHOWN разных, каждый до MAX_ANCHOR знаков)."""
+    out = []
+    for s, k in sources:
+        for target in s.get("links") or []:
+            if _key(target) == k:
+                text = (s.get("anchors") or {}).get(target)
+                if text and text not in out and len(out) < MAX_ANCHORS_SHOWN:
+                    out.append(text[:audit_crawl.MAX_ANCHOR])
+    return out
+
+
+def _links_state(site):
+    """Можно ли считать входящие ссылки: только по полному обходу, у которого видны все ссылки всех страниц. Иначе причина
+    «нет данных» (числа по неполному обходу занижены: страница, на которую ссылаются, могла остаться за пределом обхода)."""
+    if not site.has_links:
+        return "обход не передал ссылки страниц"
+    if not site.complete or site.home is None:
+        return "обход неполный (проверено %d страниц из %d): число входящих ссылок по нему занижено" % (
+            len(site.got), max(int(site.crawl.get("found") or 0), len(site.got)))
+    if any(p.get("js_shell") for p in site.got):
+        return "на сайте есть страницы, содержимое которых создается скриптом: ссылки с них робот не видит"
+    if int(site.crawl.get("excluded") or 0) or site.crawl.get("exclude_paths"):
+        return "часть путей исключена из обхода"
+    if _unread_reason(site):
+        return _unread_reason(site)
+    if any(p.get("links_hidden") for p in site.got):
+        return "у части страниц прочитаны не все ссылки (обрезаны по пределу чтения)"
+    return None
+
+
+def links_block(site, articles):
+    """Блок `links` плана: входящие внутренние ссылки страниц и состояние статей Echo AI (Issue #971, решение 1003). Только
+    по полному обходу, иначе status no_data с причиной, а не нули. Внутренний: клиенту в ответ не отдается (public()), его
+    читает админка для подбора страниц под ссылку на новую статью."""
+    reason = _links_state(site)
+    if reason:
+        return {"status": "no_data", "reason": reason, "pages": [], "articles": []}
+    pages = []
+    for p in site.got:
+        if len(pages) >= MAX_LINK_PAGES:
+            break
+        if not _indexable(p) or p.get("js_shell"):
+            continue
+        sources = _link_sources(site, p)
+        pages.append({"url": p["url"][:500], "inbound": len(sources), "anchors": _anchors_of(sources)})
+    return {"status": "ok", "reason": None, "pages": pages, "articles": _article_links(site, articles)}
+
+
+def _same_site(site, url):
+    return _host_of(url) == _host_of(site.home["url"])
+
+
+def _article_links(site, articles):
+    """Состояние каждой вышедшей статьи: ok (есть входящие ссылки), no_inbound (нет ни одной), other_host (статья не на
+    сайте, который обходит Echo AI: например блог на поддомене), noindex, unreachable (страница не открывается)."""
+    out = []
+    for a in (articles or [])[:MAX_ARTICLES]:
+        url = a.get("url") if isinstance(a, dict) else None
+        if not isinstance(url, str) or not url:
+            continue
+        row = {"id": str(a.get("id") or ""), "title": str(a.get("title") or "")[:300], "url": url[:500], "state": None,
+               "inbound": None, "anchors": [], "from": []}
+        out.append(row)
+        if not _same_site(site, url):
+            row["state"] = "other_host"
+            continue
+        page = site.by_key.get(_key(url))
+        if page is not None and page.get("noindex"):
+            row["state"] = "noindex"
+            continue
+        if page is not None and not _has_html(page):
+            row["state"] = "unreachable"
+            continue
+        # страницы, не найденной обходом (ни ссылок, ни карты сайта), в базе обхода нет: ссылки на нее считаем по графу
+        probe = page if page is not None else {"url": url}
+        sources = _link_sources(site, probe)
+        row["inbound"] = len(sources)
+        row["state"] = "ok" if sources else "no_inbound"
+        row["anchors"] = _anchors_of(sources)
+        row["from"] = [s["url"][:500] for s, _k in sources[:MAX_FROM]]
+        row["found_in_crawl"] = page is not None
+    return out
+
+
+def _c_articles(site, articles, src, engine, out, cover, links):
+    """Находка «статья Echo AI без входящих ссылок» по вышедшим статьям клиента (канал site). Только по полному обходу."""
+    cid = "article_no_inbound"
+    if articles is None:
+        cover.append(_cover(cid, TITLES[cid], "links", "no_data", "список вышедших статей не получен"))
+        return
+    if not articles:
+        cover.append(_cover(cid, TITLES[cid], "links", "no_data", "вышедших статей Echo AI на этом сайте пока нет"))
+        return
+    if links["status"] != "ok":
+        cover.append(_cover(cid, TITLES[cid], "links", "no_data", links["reason"]))
+        return
+    judged = [a for a in links["articles"] if a["state"] in ("ok", "no_inbound")]
+    rows = ["%s (%s)" % (_short(a["url"]), a["title"][:80]) for a in judged if a["state"] == "no_inbound"]
+    if rows:
+        out.append(_item(cid, "links", "warning", TITLES[cid],
+                         "%s: %d из %d вышедших статей" % (TITLES[cid], len(rows), len(judged)), rows, len(rows), len(judged), src,
+                         engine, keys=[_short(a["url"]) for a in judged if a["state"] == "no_inbound"]))
+    cover.append(_cover(cid, TITLES[cid], "links", "problem" if rows else ("ok" if judged else "no_data"),
+                        None if judged else "вышедшие статьи не на этом сайте или не открываются", src))
 
 
 def _c_markup(site, src, engine, out, cover):
@@ -705,6 +847,16 @@ _OFFSITE_ERRORS = audit_crawl.OFFSITE_ERRORS
 _UNREADABLE_CODES = frozenset({401, 403, 408, 429})
 
 
+def _unread_reason(site):
+    """Причина «нет данных» для проверок связей между страницами, если часть страниц своего сайта не прочитана (5xx, таймаут,
+    401, 403, 408, 429, страница защиты): их ссылки неизвестны, поэтому «на страницу никто не ссылается» утверждать нельзя
+    (Issue #970, #971; 404 не в счет: на битой странице ссылок нет на самом деле). None: все страницы прочитаны."""
+    n = _unreadable(site) + sum(1 for p in site.got if _blocked(p) and p["status"] not in _UNREADABLE_CODES and p["status"] < 500)
+    if n:
+        return "часть страниц сайта не прочитана (%d: ошибка сайта, таймаут или защита): их ссылки неизвестны" % n
+    return None
+
+
 def _unreadable(site):
     """Страницы своего сайта, которые не ответили: 401, 403, 408, 429, 5xx, сбой сети (таймаут, соединение, TLS, DNS,
     незнакомый код). Такая страница может существовать, поэтому индекс страниц для стратегии с ними неполный (B2).
@@ -760,9 +912,10 @@ def _clean(node):
     return node
 
 
-def build(probe, crawl, engine="unknown", site_url=None, health=None, now=None):
+def build(probe, crawl, engine="unknown", site_url=None, health=None, now=None, articles=None):
     """Результат пробы и обхода (режим detail) -> план. Не бросает исключений на неожиданный вид входных данных:
-    сломанная проверка дает «нет данных», а не сбой плана."""
+    сломанная проверка дает «нет данных», а не сбой плана. articles: вышедшие статьи клиента на его сайте
+    [{id, title, url}] (None: список не получен), нужны проверке «статья без входящих ссылок» (Issue #971)."""
     stamp = _iso(now or datetime.now(UTC))
     probe = probe if isinstance(probe, dict) else {}
     crawl = crawl if isinstance(crawl, dict) else {"status": "no_data", "reason": "обход не выполнен", "pages": []}
@@ -807,7 +960,14 @@ def build(probe, crawl, engine="unknown", site_url=None, health=None, now=None):
                 check(site, src, engine, items, coverage)
             except Exception:  # noqa: BLE001 - одна сломанная проверка не роняет план: по ней «нет данных»
                 coverage.append(_cover(check.__name__, check.__name__, "data", "no_data", "внутренняя ошибка проверки"))
+        try:
+            links = links_block(site, articles)
+            _c_articles(site, articles, src, engine, items, coverage, links)
+        except Exception:  # noqa: BLE001
+            links = None
+            coverage.append(_cover("article_no_inbound", TITLES["article_no_inbound"], "links", "no_data", "внутренняя ошибка проверки"))
     else:
+        links = None
         reason = _no_data_reason(crawl)
         for cid, _sev, title, _fix, _fn in audit_pages.PAGE_CHECKS:
             if cid not in PAGE_SKIP:
@@ -815,7 +975,7 @@ def build(probe, crawl, engine="unknown", site_url=None, health=None, now=None):
         for cid in ("canonical_broken", "canonical_other", "redirect_chain", "internal_redirects", "sitemap_errors", "sitemap_noindex",
                     "sitemap_redirects", "not_in_sitemap", "broken_links", "orphans", "deep_pages", "lang_missing", "jsonld_invalid",
                     "structured_org", "dup_host", "dup_slash", "canonical_conflict", "redirect_loop", "no_outgoing_links",
-                    "heading_skip", "dup_description", "dup_content", "js_shell", "pages_blocked"):
+                    "heading_skip", "dup_description", "dup_content", "js_shell", "pages_blocked", "article_no_inbound"):
             coverage.append(_cover(cid, TITLES[cid], "links", "no_data", reason))
     try:
         _c_health(health, engine, items, coverage)
@@ -853,7 +1013,7 @@ def build(probe, crawl, engine="unknown", site_url=None, health=None, now=None):
                                                 "sitemap": crawl.get("sitemap_state")},
                    "items": items, "coverage": coverage, "totals": totals, "groups": GROUPS, "note": NOTE,
                    # сравнение с прошлым полным прогоном дописывает запуск (site_plan_changes.attach); baseline внутренний
-                   "changes": None, "baseline": baseline,
+                   "changes": None, "baseline": baseline, "links": links,
                    # индекс страниц только по полному или частичному обходу с данными; нет обхода: None («нет данных»)
                    "pages": _pages_index(site) if crawl_ok else None})
 
@@ -865,4 +1025,4 @@ def failed(site_url, reason, stamp=None):
             "crawl": {"checked": 0, "found": 0, "stop": None, "partial": False, "skipped_by_robots": 0, "excluded": 0, "unreadable": 0,
                      "offsite": 0, "files": None, "links_dropped": None, "sitemap": None},
             "items": [], "coverage": [], "totals": {"items": 0, "high": 0, "medium": 0, "low": 0, "checks": 0, "ok": 0, "no_data": 0},
-            "groups": GROUPS, "note": NOTE, "pages": None, "changes": None, "baseline": None}
+            "groups": GROUPS, "note": NOTE, "pages": None, "changes": None, "baseline": None, "links": None}

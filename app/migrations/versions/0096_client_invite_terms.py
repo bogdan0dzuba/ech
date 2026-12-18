@@ -10,6 +10,8 @@ start_mode: когда начинается обслуживание по тар
 package_kind, price_minor, term_months, trial_days: условия пакета (вид, цена в месяц в копейках только у paid, срок
 месяцами у paid и free, срок днями у trial). Цена видна только разделу «finance».
 package_applied_at: когда пакет из приглашения создан (при регистрации или активацией админа).
+invited_client_id: клиент, созданный регистрацией по этому приглашению (только когда приглашение применено к новому
+аккаунту); по нему ищется «Тариф ждет активации». ON DELETE SET NULL: клиент удален, ожидания нет.
 
 Номер 0096 по распределению координатора; родитель 0093 (голова main на 18.12.2026 17:00 UTC). Перед слиянием
 номер и down_revision сверяются с main (PR 956 берет 0094, PR 981 0095), голова alembic должна быть одна.
@@ -29,7 +31,7 @@ branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
 
 COLUMNS = ('contact_name', 'contact_phone', 'note', 'start_mode', 'start_on', 'package_kind', 'price_minor',
-           'term_months', 'trial_days', 'package_applied_at')
+           'term_months', 'trial_days', 'package_applied_at', 'invited_client_id')
 CHECKS = {
     'ck_access_grant_invite_terms': "kind = 'client_invite' OR (" + " AND ".join(c + " IS NULL" for c in COLUMNS) + ")",
     'ck_access_grant_start_mode': "start_mode IN ('signup', 'admin', 'date')",
@@ -55,6 +57,9 @@ def upgrade() -> None:
     op.add_column('access_grant', sa.Column('term_months', sa.SmallInteger(), nullable=True))
     op.add_column('access_grant', sa.Column('trial_days', sa.SmallInteger(), nullable=True))
     op.add_column('access_grant', sa.Column('package_applied_at', sa.DateTime(timezone=True), nullable=True))
+    op.add_column('access_grant', sa.Column('invited_client_id', sa.Uuid(), nullable=True))
+    op.create_foreign_key('fk_access_grant_invited_client', 'access_grant', 'client', ['invited_client_id'], ['id'],
+                          ondelete='SET NULL')
     for name, condition in CHECKS.items():
         op.create_check_constraint(name, 'access_grant', condition)
 
@@ -62,5 +67,6 @@ def upgrade() -> None:
 def downgrade() -> None:
     for name in reversed(list(CHECKS)):
         op.drop_constraint(name, 'access_grant', type_='check')
+    op.drop_constraint('fk_access_grant_invited_client', 'access_grant', type_='foreignkey')
     for col in reversed(COLUMNS):
         op.drop_column('access_grant', col)

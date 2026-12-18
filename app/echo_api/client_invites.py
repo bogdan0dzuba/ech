@@ -277,6 +277,7 @@ def apply_on_signup(db: Session, user: AppUser, keys: set, created: bool) -> int
         if client_id is not None and not applied:
             applied = True  # несколько приглашений на ключи одного человека: применяется самое раннее
             client = db.get(Client, client_id)
+            grant.invited_client_id = client_id  # к какому клиенту применено: ожидание активации только у него
             if grant.company:
                 client.name = grant.company
                 detail["company"] = True
@@ -351,27 +352,18 @@ def _assign_plan(db: Session, client_id, grant: AccessGrant, at, actor=None) -> 
 
 
 def pending_for(db: Session, client_id, lock: bool = False) -> AccessGrant | None:
-    """Приглашение, по которому клиент зарегистрировался с началом «после активации» и пакет еще не создан. Только
-    пока у клиента не было ни одного пакета: назначенный вручную тариф заменяет ожидание. Клиент приглашения это
-    первый клиент владельца (owner_clients), как при регистрации."""
+    """Приглашение, по которому создан этот клиент (invited_client_id) с началом «после активации», пакет еще не создан.
+    Только пока у клиента не было ни одного пакета: назначенный вручную тариф заменяет ожидание. Вход уже
+    существующего человека по приглашению клиента не создает, поэтому ожидания у его клиентов нет (приемка, С1)."""
     from echo_api.models import ServicePackage
 
     if db.scalar(select(ServicePackage.id).where(ServicePackage.client_id == client_id).limit(1)) is not None:
         return None
-    owners = list(db.scalars(select(Membership.user_id).where(Membership.client_id == client_id,
-                                                              Membership.role == "owner")))
-    if not owners:
-        return None
-    query = (select(AccessGrant).where(AccessGrant.kind == KIND, AccessGrant.used_by.in_(owners),
+    query = (select(AccessGrant).where(AccessGrant.kind == KIND, AccessGrant.invited_client_id == client_id,
                                        AccessGrant.start_mode == "admin", AccessGrant.plan_id.is_not(None),
                                        AccessGrant.package_applied_at.is_(None))
-             .order_by(AccessGrant.used_at, AccessGrant.id))
-    mine = owner_clients(db, owners)
-    for grant in db.scalars(query.with_for_update() if lock else query):
-        owned = mine.get(grant.used_by)
-        if owned is not None and owned[0] == client_id:
-            return grant
-    return None
+             .order_by(AccessGrant.created_at, AccessGrant.id).limit(1))
+    return db.scalar(query.with_for_update() if lock else query)
 
 
 def pending_view(db: Session, client_id, money: bool) -> dict | None:

@@ -1685,6 +1685,9 @@ class AccessGrant(Base):
     term_months: Mapped[int | None] = mapped_column(SmallInteger, nullable=True)
     trial_days: Mapped[int | None] = mapped_column(SmallInteger, nullable=True)
     package_applied_at: Mapped[datetime | None] = _ts(nullable=True)
+    # клиент, созданный регистрацией по этому приглашению: «Тариф ждет активации» только у него (приемка PR 990, С1)
+    invited_client_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("client.id", ondelete="SET NULL", name="fk_access_grant_invited_client"), nullable=True)
 
 
 class PlatformSetting(Base):

@@ -49,6 +49,17 @@ describe("Тариф клиента (админка)", () => {
     expect(screen.queryByText(/Тариф ждет активации/)).toBeNull();
   });
 
+  it("внутреннему клиенту платный тариф из приглашения кнопкой не активируется", async () => {
+    const waiting = normalizePackageView({
+      plans,
+      client: { internal: true, status: null, status_changed_at: null },
+      pending_activation: { invite_id: "i1", plan_title: "Старт", plan_active: true, kind: "paid", term_months: 3, trial_days: null, price_minor: null, registered_at: null },
+    });
+    panel({ getClientPackage: vi.fn().mockResolvedValue(waiting) });
+    expect(await screen.findByText(/отмечен внутренним проектом/)).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Активировать с сегодняшнего дня" })).toBeNull();
+  });
+
   it("выключенный тариф из приглашения не активируется кнопкой", async () => {
     const waiting = normalizePackageView({
       plans,

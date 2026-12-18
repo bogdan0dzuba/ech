@@ -98,8 +98,12 @@ describe("Главная: что сделал Echo AI и результат ст
     expect(tile("leads")!.textContent).not.toMatch(/\b0\b/);
     expect(screen.getByTestId("home-split").textContent).toMatch(/Статьи Echo AI: 64 \(7,9%\).*Остальные страницы сайта: 748/);
     expect(screen.getByTestId("home-done").textContent).toContain("Вышла статья на сайте");
-    expect(screen.getByTestId("home-next").textContent).toContain("До 03.01 выпустим еще 2 статьи");
-    expect(screen.getByTestId("home-top").textContent).toContain("переходы из поиска 28, заявки 2");
+    expect(screen.getByTestId("home-next").textContent).toContain("По плану до 03.01 осталось 2 статьи");
+    expect(screen.getByTestId("home-top").textContent).toContain("визиты из поиска 28, заявки 2");
+    // визиты Метрики называются визитами, клики поиска кликами: слово «переходы» на экране не смешивает методики
+    expect(tile("visits")!.textContent).toContain("Визиты из поиска через статьи");
+    expect(document.body.textContent).not.toMatch(/Переходы/);
+    expect(tile("improved")!.textContent).toContain("Улучшено статей");
   });
 
   it("Google не подключен: плиток Google нет ни в работе, ни в результате, ни у всего сайта", async () => {
@@ -131,6 +135,21 @@ describe("Главная: что сделал Echo AI и результат ст
     await waitFor(() => expect(tile("site_ya_clicks")?.textContent).toContain("576"));
     expect(tile("site_ya_clicks")!.querySelector(".delta")).toBeTruthy();
     await waitFor(() => expect(tile("site_visits")!.textContent).toContain("Не выбран счетчик Метрики"));
+    // Главная не повторяет графики «Аналитики»: у плиток всего сайта нет мини-графика
+    expect(tile("site_ya_clicks")!.querySelector("svg")).toBeNull();
+    expect(tile("site_ya_clicks")!.textContent).not.toContain("без контрольного сравнения");
+  });
+
+  it("«с начала работы»: изменение всего сайта подписано «без контрольного сравнения» (решения 148, 864)", async () => {
+    await show(base, {
+      getHomeResults: vi.fn((p: MetricPeriod) => Promise.resolve({ ...res28(), period: p })),
+      getMetricPeriods: vi.fn((s: MetricDaySource, p: MetricPeriod) => Promise.resolve(ok(s, p, s === "search" ? { clicks: 576 } : { visits_no_robots: 1561, leads: 12 }))),
+    });
+    await waitFor(() => expect(tile("site_ya_clicks")?.textContent).toContain("576"));
+    fireEvent.click(screen.getByRole("button", { name: "С начала работы" }));
+    for (const id of ["site_ya_clicks", "site_visits", "site_leads"]) {
+      await waitFor(() => expect(tile(id)!.textContent).toContain("без контрольного сравнения"));
+    }
   });
 
   it("сбой сводки не роняет экран: «Нет данных» и повтор, весь сайт и план на месте", async () => {
@@ -166,7 +185,7 @@ describe("Главная: что сделал Echo AI и результат ст
     });
     const need = (await screen.findByRole("heading", { name: "Нужно от вас" })).closest("section")!;
     expect(within(need).getByText("Отметьте цели-заявки")).toBeTruthy();
-    expect(within(need).getByText("Правки страниц ждут вашего согласия: 2")).toBeTruthy();
+    expect(within(need).getByText("Правки статей ждут вашего согласия: 2")).toBeTruthy();
     expect(within(need).getByRole("link", { name: "Открыть правки" }).getAttribute("href")).toBe("/edit");
     await waitFor(() => expect(screen.getByTestId("home-next")).toBeTruthy());
     expect(screen.queryByTestId("home-calm")).toBeNull();

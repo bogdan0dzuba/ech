@@ -3,7 +3,7 @@ import { Link } from "react-router-dom";
 import { useApi } from "../../api/context";
 import type { Insights, MetricDaySource, MetricPeriod, MetricPeriods } from "../../api/types";
 import { deltaView } from "../../change";
-import { dayPoints, periodReason, rangeText } from "../../home";
+import { periodReason, rangeText } from "../../home";
 import { KpiRow, KpiTile } from "../../ui/KpiTile";
 import { BlockError, useBlock, type Block } from "./block";
 import { SumTile } from "./Summary";
@@ -16,10 +16,10 @@ interface SiteTileDef {
   google?: boolean;
 }
 
-/** Весь сайт: те же источники и ключи, что у плиток «Аналитики»; здесь только число, изменение и форма ряда. */
+/** Весь сайт: те же источники и ключи, что у плиток «Аналитики» (числа совпадают); здесь только итог периода и изменение, без графиков. */
 const SITE_TILES: SiteTileDef[] = [
-  { id: "ya_clicks", source: "search", key: "clicks", label: "Переходы из Яндекса" },
-  { id: "g_clicks", source: "google_search", key: "clicks", label: "Переходы из Google", google: true },
+  { id: "ya_clicks", source: "search", key: "clicks", label: "Клики из Яндекса" },
+  { id: "g_clicks", source: "google_search", key: "clicks", label: "Клики из Google", google: true },
   { id: "visits", source: "goals", key: "visits_no_robots", label: "Визиты на сайт" },
   { id: "leads", source: "goals", key: "leads", label: "Заявки" },
 ];
@@ -66,14 +66,14 @@ export function SiteNow({ period, google, insights }: { period: MetricPeriod; go
           const prev = data.previous?.values[t.key];
           const known = typeof cur === "number" && Number.isFinite(cur);
           const range = rangeText(data.current.from, data.current.to);
+          // «с начала работы» и сравнение без контроля подписываются так же, как в «Аналитике» (решения 148 и 864 п. 2)
           return (
             <KpiTile
               key={t.id}
               label={t.label}
               value={known ? (cur as number).toLocaleString("ru-RU", { maximumFractionDigits: 1 }) : "нет данных"}
               delta={known ? deltaView({ key: t.key, kind: "int", prev, cur }) : null}
-              spark={dayPoints(data, t.key).map((p) => p.y)}
-              foot={`${FOOT[t.id]}, ${period === "start" ? `в среднем за месяц, к исходной точке` : range}`}
+              foot={`${FOOT[t.id]}, ${period === "start" ? "в среднем за месяц, к исходной точке, без контрольного сравнения" : data.no_control ? `${range}, без контрольного сравнения` : range}`}
               onSelect={() => nav("/analytics")}
               busy={b.status === "loading"}
               data={{ tile: `site_${t.id}`, source: t.source }}

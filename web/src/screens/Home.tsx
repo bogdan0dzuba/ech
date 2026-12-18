@@ -130,7 +130,7 @@ export default function Home() {
   }
   if (res && res.planned.edits_waiting > 0) {
     const n = res.planned.edits_waiting;
-    extra.push({ key: "edits", title: `Правки страниц ждут вашего согласия: ${n}`, note: "Посмотрите, что изменится на сайте, и согласуйте или отклоните.", link: "/edit", linkText: "Открыть правки" });
+    extra.push({ key: "edits", title: `Правки статей ждут вашего согласия: ${n}`, note: "Посмотрите, что изменится на сайте, и согласуйте или отклоните.", link: "/edit", linkText: "Открыть правки" });
   }
   const needResolved = need !== "loading" && results.status !== "loading" && insights.status !== "loading";
   const needCount = needResolved ? (need ? 1 : 0) + extra.length : null;
@@ -288,7 +288,7 @@ export default function Home() {
         ) : (
           <Section title="Работа и результаты">
             <p className="small muted" data-testid="results-no-site">
-              Числа появятся после подключения сайта: статьи, переходы и заявки считаются по вашему сайту. <Link to="/connect?step=site">Указать сайт</Link>
+              Числа появятся после подключения сайта: статьи, визиты и заявки считаются по вашему сайту. <Link to="/connect?step=site">Указать сайт</Link>
             </p>
           </Section>
         )}

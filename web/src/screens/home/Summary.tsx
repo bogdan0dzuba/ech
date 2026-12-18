@@ -127,7 +127,7 @@ export function TopOfPeriod({ data }: { data: HomeResults | undefined }) {
               {t.title ?? t.url}
             </a>
             <span className="hm-list-meta">
-              переходы из поиска {n(t.visits)}
+              визиты из поиска {n(t.visits)}
               {t.leads !== null ? `, заявки ${n(t.leads)}` : ""}
               {t.clicks !== null ? `, клики Google ${n(t.clicks)}` : ""}
             </span>

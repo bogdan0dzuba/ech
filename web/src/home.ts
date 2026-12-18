@@ -239,7 +239,7 @@ export function workTiles(r: HomeResults, google: boolean): SummaryTile[] {
       id: "in_search_google",
       label: "Показывались в Google",
       value: g.status === "ok" && g.shown !== null && g.checked !== null ? `${n0(g.shown)} из ${n0(g.checked)}` : null,
-      foot: "Search Console, первые 28 дней",
+      foot: "Search Console, первые 7 или 28 дней",
       why: g.status === "ok" ? undefined : g.reason === "not_checked_yet" ? { text: "Проверяем через 2 недели после выхода статьи" } : reasonWhy(g.reason, "google"),
       hint: "Статья хоть раз показывалась в поиске Google за первые 7 или 28 дней после выхода. Статьи моложе двух недель еще не проверены.",
     });
@@ -247,11 +247,11 @@ export function workTiles(r: HomeResults, google: boolean): SummaryTile[] {
   const imp = w.improved;
   out.push({
     id: "improved",
-    label: "Улучшено страниц",
+    label: "Улучшено статей",
     value: imp.status === "ok" && imp.period !== null ? n0(imp.period) : null,
     foot: imp.status === "ok" && imp.total !== null ? `всего ${n0(imp.total)}` : "заголовки и описания",
     why: imp.status === "ok" && imp.period !== null ? undefined : reasonWhy(imp.reason),
-    hint: "Правки заголовка и описания страниц на сайте с вашего согласия. Откаченная правка не считается.",
+    hint: "Правки заголовка и описания статей, которые опубликовал Echo AI, с вашего согласия. Откаченная правка не считается. Улучшение остальных страниц вашего сайта здесь пока не учитывается.",
   });
   return out;
 }
@@ -268,7 +268,7 @@ export function resultTiles(r: HomeResults, google: boolean): SummaryTile[] {
   const share = (v: number | null | undefined, what: string) => (v === null || v === undefined ? "" : `; ${n0(v)}% ${what}`);
   out.push({
     id: "visits",
-    label: "Переходы из поиска через статьи",
+    label: "Визиты из поиска через статьи",
     value: mOk && m!.values.visits !== null ? n0(m!.values.visits) : null,
     foot: mOk ? `Метрика, ${range}${share(m!.share.visits, "всех визитов из поиска")}` : "Метрика",
     why: mOk && m!.values.visits !== null ? undefined : mWhy,
@@ -292,7 +292,7 @@ export function resultTiles(r: HomeResults, google: boolean): SummaryTile[] {
       value: gOk && gs!.values.clicks !== null ? n0(gs!.values.clicks) : null,
       foot: gOk ? `Search Console, ${spanText(gs!.from, gs!.to)}${share(gs!.share.clicks, "кликов сайта")}` : "Search Console",
       why: gOk && gs!.values.clicks !== null ? undefined : noArticles ? reasonWhy(a.reason) : reasonWhy(gs?.reason ?? (gs?.status === "error" ? "error" : null), "google"),
-      hint: "Клики в поиске Google по адресам наших статей. С переходами по Метрике не складываются: другая методика.",
+      hint: "Клики в поиске Google по адресам наших статей. С визитами по Метрике не складываются: другая методика.",
     });
   }
   const y = r.results.yandex;
@@ -324,7 +324,7 @@ export function doneText(d: HomeDone): { text: string; title?: string | null; hr
     const where = d.channels.includes("site") ? (other.length ? `на сайте и в ${other.join(", ")}` : "на сайте") : other.length ? `в ${other.join(", ")}` : "";
     return { text: `Вышла статья ${where}`.trim(), title: d.title, href: d.url };
   }
-  if (d.kind === "improved") return { text: `Улучшен ${FIELD_TEXT[d.field] ?? "текст"} страницы`, title: d.title };
+  if (d.kind === "improved") return { text: `Улучшен ${FIELD_TEXT[d.field] ?? "текст"} статьи`, title: d.title };
   return { text: `Согласован план тем, версия ${d.version}` };
 }
 
@@ -338,12 +338,12 @@ export function queueText(q: HomeResults["planned"]["queue"][number]): string {
   return q.state === "scheduled" && q.after ? `выйдет ${ddmm(q.after)}` : QUEUE_TEXT[q.state];
 }
 
-/** Строка о месяце пакета: сколько еще выпустим или что план месяца выполнен. */
+/** Строка о месяце пакета: сколько статей осталось по плану (не обещание: выход зависит и от согласования) или что план выполнен. */
 export function monthText(m: HomeResults["planned"]["month"]): string | null {
   if (!m || m.due === null || m.published === null) return null;
   const left = m.remaining ?? Math.max(0, m.due - m.published);
   if (left === 0) return `План месяца выполнен: вышло ${n0(m.published)} из ${n0(m.due)} статей.`;
-  return `До ${ddmm(m.to)} выпустим еще ${n0(left)} ${plural(left, "статью", "статьи", "статей")}: вышло ${n0(m.published)} из ${n0(m.due)}.`;
+  return `По плану до ${ddmm(m.to)} осталось ${n0(left)} ${plural(left, "статья", "статьи", "статей")}: вышло ${n0(m.published)} из ${n0(m.due)}.`;
 }
 
 function plural(n: number, one: string, few: string, many: string) {

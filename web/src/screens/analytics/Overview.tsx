@@ -14,7 +14,7 @@ import { fmtValue, NO_DATA, periodLabel, periodNotes, periodRange, trafficBlocke
 import { needsConnectLink } from "../siteHealth";
 import { WhatChanged } from "../WhatChanged";
 import {
-  BASELINE_REASON, baselineRows, chartMarkers, compareLine, contribReason, ENGINE_ROW, scopeTiles, SCOPE_LABEL, seriesOf, siteTile, siteTileDefs,
+  BASELINE_REASON, baselineRows, chartMarkers, compareLine, contribReason, ENGINE_ROW, scopeTiles, SCOPE_LABEL, seriesOf, siteTile, siteTileDefs, yandexScopeNotes,
   type GoogleShown, type Scope, type SiteSource, type SourceNote, type TileDef, type TileModel,
 } from "./overviewModel";
 
@@ -99,6 +99,8 @@ function Notes({ notes: raw }: { notes: SourceNote[] }) {
     </ul>
   );
 }
+
+const MARKS_TRUNCATED = "Отметок за период слишком много: на графике показаны не все.";
 
 const SOURCE_TITLE: Record<SiteSource, string> = { search: "Поиск Яндекса", goals: "Яндекс Метрика", google_search: "Поиск Google", google_traffic: "Google Analytics 4" };
 
@@ -190,13 +192,14 @@ function SiteOverview({ period, range, system, google, states, markers: marks }:
             <p className="small muted an-foot" data-role="chart-note">
               {sel.def.origin}. {data?.current ? `${periodRange(data.current, fmtDate)}. ` : ""}
               {compareLine(period)}
+              {marks?.truncated ? ` ${MARKS_TRUNCATED}` : ""}
             </p>
           </>
         ) : (
           <p className="small" data-role="chart-empty">Чисел по дням за период «{periodLabel(period, range)}» нет: причина у источника выше.</p>
         )}
       </Section>
-      {period !== "start" && <BaselineBlock defs={defs} states={states} />}
+      {period !== "start" && <BaselineBlock defs={defs} states={states} system={system} />}
     </>
   );
 }
@@ -205,7 +208,15 @@ function SiteOverview({ period, range, system, google, states, markers: marks }:
  * Сравнение с исходным срезом на момент подключения (решение 85, 879, п. 3) для 28, 90 дней и своих дат: средний месяц
  * периода против среза. У «С начала работы» это уже плашки плиток, блок не повторяется. Только Яндекс и Метрика.
  */
-function BaselineBlock({ defs, states }: { defs: TileDef[]; states: Record<SiteSource, Load<MetricPeriods | null>> }) {
+function BaselineBlock({ defs, states, system }: { defs: TileDef[]; states: Record<SiteSource, Load<MetricPeriods | null>>; system: System }) {
+  // у Google исходного среза нет (no_baseline_source): одна строка вместо блока, а не пусто
+  if (system === "google") {
+    return (
+      <Section title="С момента подключения" label="Сравнение с исходным срезом">
+        <p className="small" data-baseline="google">Поиск Google: сравнения с исходным срезом нет, {BASELINE_REASON.no_baseline_source}</p>
+      </Section>
+    );
+  }
   const groups = (["search", "goals"] as const)
     .filter((s) => defs.some((d) => d.source === s))
     .map((s) => {
@@ -257,10 +268,14 @@ function BaselineBlock({ defs, states }: { defs: TileDef[]; states: Record<SiteS
 }
 
 /** Яндекс по адресам статей (решение 154, 879): плитки показов и переходов группы «Материалы Echo AI». */
-const YANDEX_SCOPE_TILES: TileDef[] = [
-  { id: "yscope:impressions", source: "search", key: "impressions", label: "Показы статей в Яндексе", kind: "int", system: "yandex", origin: "Яндекс Вебмастер, запросы по адресам статей" },
-  { id: "yscope:clicks", source: "search", key: "clicks", label: "Переходы на статьи из Яндекса", kind: "int", system: "yandex", origin: "Яндекс Вебмастер, запросы по адресам статей" },
-];
+const yandexScopeTiles = (scope: Exclude<Scope, "site">): TileDef[] => {
+  const [what, where] = scope === "echo" ? ["статей", "на статьи"] : ["остальных страниц", "на остальные страницы"];
+  const origin = `Яндекс Вебмастер, запросы по адресам ${scope === "echo" ? "статей" : "остальных страниц"}`;
+  return [
+    { id: "yscope:impressions", source: "search", key: "impressions", label: `Показы ${what} в Яндексе`, kind: "int", system: "yandex", origin },
+    { id: "yscope:clicks", source: "search", key: "clicks", label: `Переходы ${where} из Яндекса`, kind: "int", system: "yandex", origin },
+  ];
+};
 const CUSTOM_SCOPE_TEXT = "для своего диапазона дат числа по группам материалов не собираются: доступны 28 дней, 90 дней и период с начала работы.";
 
 function ScopeOverview({ scope, period, system, google, support, contrib, yandex, markers: marks }: { scope: Exclude<Scope, "site">; period: AnalyticsPeriod; system: System; google: GoogleShown; support: boolean; contrib: Load<ArticlesContribution | null>; yandex: Load<MetricPeriods | null>; markers: ChartMarkers | null }) {
@@ -275,10 +290,10 @@ function ScopeOverview({ scope, period, system, google, support, contrib, yandex
   if (period === "custom") notes.unshift({ source: "Метрика и Google", text: CUSTOM_SCOPE_TEXT, connect: false });
   // Яндекс по адресам статей: ответ сервера под фильтром; не считается или нет данных: причина сервера словами
   const y = yandex.status === "ready" ? yandex.data : null;
-  const yTiles = system !== "google" && y && y.status === "ok" ? YANDEX_SCOPE_TILES.map((d) => ({ d, m: siteTile(d, y) })) : [];
+  const yTiles = system !== "google" && y && y.status === "ok" ? yandexScopeTiles(scope).map((d) => ({ d, m: siteTile(d, y) })) : [];
   if (system !== "google") {
     if (yandex.status === "error") notes.push({ source: "Яндекс Вебмастер", text: "числа по статьям не загрузились.", connect: false });
-    else if (y && y.status !== "ok") notes.push({ source: "Яндекс Вебмастер", text: y.scope?.text ?? "показы и переходы Яндекса по статьям пока не собираем.", connect: false });
+    else if (y) notes.push(...yandexScopeNotes(y, fmtDate));
   }
   const chartable = yTiles.filter((t) => t.m.chartable);
   const sel = chartable.find((t) => t.d.id === picked) ?? chartable.find((t) => t.d.key === "clicks") ?? chartable[0] ?? null;
@@ -313,6 +328,7 @@ function ScopeOverview({ scope, period, system, google, support, contrib, yandex
             />
             <p className="small muted an-foot" data-role="chart-note">
               {sel.d.origin}. Дни до выхода первой статьи не наши (пропуск, не ноль). Метрика и Google по статьям считаются итогом за период, их дней здесь нет.
+              {marks?.truncated ? ` ${MARKS_TRUNCATED}` : ""}
             </p>
           </>
         ) : (
@@ -322,6 +338,14 @@ function ScopeOverview({ scope, period, system, google, support, contrib, yandex
           </p>
         )}
       </Section>
+      {period !== "start" && (
+        <Section title="С момента подключения" label="Сравнение с исходным срезом">
+          <p className="small" data-baseline="scope">
+            Для «{SCOPE_LABEL[scope]}» сравнения с исходным срезом нет: срез сделан по всему сайту до начала работы, по группам
+            страниц его нет. Сравнение видно при «Весь сайт».
+          </p>
+        </Section>
+      )}
     </>
   );
 }

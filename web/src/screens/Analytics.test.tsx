@@ -237,6 +237,59 @@ describe("Аналитика", () => {
     expect(top.textContent).not.toMatch(/Визиты из поиска/);
   });
 
+  it("Яндекс по статьям: охват (не вошло статей) и с какого дня данные; подпись плиток по группе", async () => {
+    const state = st();
+    const base = demoPeriods(state, "search", "28");
+    const echo: MetricPeriods = { ...base, scope: { key: "echo", supported: true, reason: null, text: null, basis: "yandex_webmaster_queries_by_page", unsupported_metrics: [], articles: 5, not_covered: 2, data_from: base.days![3].day } };
+    show({ state, api: { getMetricPeriods: vi.fn(async (s, p, o) => (s === "search" && o?.scope === "echo" ? echo : demoPeriods(state, s, p))) } });
+    await waitFor(() => expect(val("search", "clicks")).toBeTruthy());
+    fireEvent.click(screen.getByRole("button", { name: "Материалы Echo AI" }));
+    await waitFor(() => expect(notes()).toMatch(/не вошло статей: 2 из 5/));
+    expect(notes()).toMatch(/данные по статьям с \d{2}\.\d{2}\.\d{4}/);
+    expect(screen.getAllByText("Переходы на статьи из Яндекса").length).toBeGreaterThan(0);
+  });
+
+  it("Яндекс по статьям без чисел: причина источника и ссылка вместо «пока не собираем»; сбой фильтра это сбой", async () => {
+    const state = st();
+    const base = demoPeriods(state, "search", "28");
+    // так сервер отвечает при неподключенном Яндексе (analytics_scope._yandex_echo): статус и причина сайта, текста нет
+    const scope = { key: "echo" as const, supported: true, reason: "not_connected", text: null, basis: null, unsupported_metrics: [] };
+    let answer: MetricPeriods = { ...base, status: "not_connected", reason: "not_connected", current: null, previous: null, changes: null, days: [], scope };
+    show({ state, api: { getMetricPeriods: vi.fn(async (s, p, o) => (s === "search" && o?.scope === "echo" ? answer : demoPeriods(state, s, p))) } });
+    await waitFor(() => expect(val("search", "clicks")).toBeTruthy());
+    fireEvent.click(screen.getByRole("button", { name: "Материалы Echo AI" }));
+    await waitFor(() => expect(notes()).toMatch(/Яндекс Вебмастер:/));
+    expect(notes()).not.toMatch(/пока не собираем/);
+    expect(notes()).toMatch(/Подключите Яндекс/);
+    const li = [...document.querySelectorAll('[data-role="source-notes"] li')].find((e) => e.textContent!.startsWith("Яндекс Вебмастер"))!;
+    expect(li.querySelector('a[href="/connect"]')).toBeTruthy();
+    // сбой фильтра на сервере: status error, reason internal, текста нет
+    answer = { ...answer, status: "error", reason: "internal", scope: { ...scope, reason: null } };
+    fireEvent.click(screen.getByRole("button", { name: "90 дней" }));
+    await waitFor(() => expect(notes()).toMatch(/из-за сбоя на нашей стороне/));
+  });
+
+  it("«С момента подключения» не исчезает молча: при «Google» и под группами страниц одна строка с причиной", async () => {
+    const google = { status: "connected", scopes: ["https://www.googleapis.com/auth/webmasters.readonly"] } as unknown as Connection;
+    show({ state: st({ google }) });
+    const base = () => screen.queryByRole("region", { name: "Сравнение с исходным срезом" });
+    await waitFor(() => expect(base()?.querySelector('[data-baseline="search"]')).toBeTruthy());
+    fireEvent.click(screen.getByRole("button", { name: "Google" }));
+    await waitFor(() => expect(base()?.querySelector('[data-baseline="google"]')?.textContent).toMatch(/у Google исходного среза нет/));
+    fireEvent.click(screen.getByRole("button", { name: "Все системы" }));
+    fireEvent.click(screen.getByRole("button", { name: "Материалы Echo AI" }));
+    await waitFor(() => expect(base()?.querySelector('[data-baseline="scope"]')?.textContent).toMatch(/по группам\s+страниц его нет/));
+    fireEvent.click(screen.getByRole("button", { name: "С начала работы" }));
+    await waitFor(() => expect(base()).toBeNull());
+  });
+
+  it("отметок больше, чем отдал сервер (truncated): под графиком сказано, что показаны не все", async () => {
+    const state = st();
+    const days = demoPeriods(state, "search", "28").days!;
+    show({ state, api: { getChartMarkers: vi.fn(async () => ({ status: "ok", reason: null, from: days[0].day, to: days[27].day, truncated: true, markers: [] })) } });
+    await waitFor(() => expect(within(chart()).getByText(/показаны не все/)).toBeTruthy());
+  });
+
   it("отметки графика с сервера: выход статьи и правка ведут на статью, вне периода не показываются", async () => {
     const state = st();
     const days = demoPeriods(state, "search", "28").days!;

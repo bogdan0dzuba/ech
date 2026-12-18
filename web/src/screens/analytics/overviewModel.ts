@@ -2,7 +2,7 @@ import type { AnalyticsPeriod, ArticlesContribution, ChartMarker, ContributionBl
 import { deltaView, type DeltaView } from "../../change";
 import type { DayMarker } from "../../ui/DayChart";
 import { fmtValue, NO_DATA, periodNotes, windowValue, type MetricKind, type System } from "../analytics";
-import { reasonByCode } from "../siteHealth";
+import { needsConnectLink, reasonByCode } from "../siteHealth";
 
 /**
  * Модель Обзора «Аналитики» после редизайна (Issue 865): плитки, ряд графика выбранной плитки, метки публикаций.
@@ -115,6 +115,34 @@ export interface SourceNote {
   source: string;
   text: string;
   connect: boolean;
+}
+
+/**
+ * Пояснения к Яндексу по адресам статей (ответ periods под фильтром, решение 879, ANALYTICS-FILTERS п. 2). Числа есть:
+ * охват (статьи вне охвата чтения не вошли, это не ноль) и с какого дня данные. Чисел нет: текст сервера (scope.text),
+ * иначе причина источника по коду, как у плиток сайта, со ссылкой на «Подключения», если ее решают там; сбой фильтра
+ * (status error) это сбой, а не «нет данных».
+ */
+export function yandexScopeNotes(y: MetricPeriods, fmtDate: (iso: string) => string): SourceNote[] {
+  const source = "Яндекс Вебмастер";
+  const sc = y.scope;
+  if (y.status === "ok") {
+    const out: SourceNote[] = [];
+    const nc = sc?.not_covered ?? null;
+    if (nc && nc > 0) {
+      const of = sc?.articles ? ` из ${sc.articles}` : "";
+      out.push({ source, text: `не вошло статей: ${nc}${of}. Яндекс не прислал по ним строк за последний окончательный день (вне охвата чтения), поэтому числа ниже без них. Это не ноль у этих статей.`, connect: false });
+    }
+    if (sc?.data_from) out.push({ source, text: `данные по статьям с ${fmtDate(sc.data_from)}: со дня выхода первой статьи, раньше дни не наши.`, connect: false });
+    return out;
+  }
+  if (sc?.text) return [{ source, text: sc.text, connect: false }];
+  if (y.status === "error") {
+    return [{ source, text: "числа по статьям не собрались из-за сбоя на нашей стороне. Это сбой, а не ноль: попробуйте обновить страницу позже.", connect: false }];
+  }
+  const reason = sc?.reason ?? y.reason;
+  const text = periodNotes({ ...y, reason }).blocked ?? "чисел по статьям пока нет.";
+  return [{ source, text, connect: needsConnectLink({ status: y.status, reason }) }];
 }
 
 /**

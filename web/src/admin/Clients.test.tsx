@@ -208,7 +208,7 @@ describe("Клиенты: список", () => {
 
     it("выбрать тариф и нажать «Назначить»: без подтверждений, платный, срок и цена из тарифа", async () => {
       const assignClientPackage = vi.fn().mockResolvedValue(view);
-      mountFinance({ assignClientPackage });
+      mountFinance({ assignClientPackage, getClientPackage: vi.fn().mockResolvedValue({ package: null }) });
       const select = await screen.findByLabelText("Тариф для клиента Клиент 1");
       expect(within(select).getByRole("option", { name: /Старт, 30 статей в месяц, 1 мес\./ })).toBeTruthy();
       expect(within(select).getByRole("option", { name: /3 месяца.*цена не задана/ })).toBeTruthy();
@@ -224,7 +224,7 @@ describe("Клиенты: список", () => {
 
     it("внутреннему проекту назначается «Бесплатно», ошибка сервера показана словами", async () => {
       const assignClientPackage = vi.fn().mockRejectedValue(new ApiRequestError("reauth_required", 403));
-      mountFinance({ assignClientPackage });
+      mountFinance({ assignClientPackage, getClientPackage: vi.fn().mockResolvedValue({ package: null }) });
       const select = await screen.findByLabelText("Тариф для клиента Клиент 2");
       fireEvent.change(select, { target: { value: "p1" } });
       fireEvent.click(screen.getAllByRole("button", { name: "Назначить" })[1]);
@@ -232,10 +232,39 @@ describe("Клиенты: список", () => {
       expect(assignClientPackage).toHaveBeenCalledWith("2", expect.objectContaining({ kind: "free" }));
     });
 
-    it("без раздела «ДДС и финансы» выбора тарифа в списке нет", async () => {
-      mount({ listClients: vi.fn().mockResolvedValue(list([item("1")])) });
-      await screen.findByText("Клиент 1");
+    it("тариф уже появился после загрузки списка: ничего не заменяется, сказано словами", async () => {
+      const assignClientPackage = vi.fn();
+      mountFinance({ assignClientPackage, getClientPackage: vi.fn().mockResolvedValue({ package: { title: "Пробный месяц" } }) });
+      fireEvent.change(await screen.findByLabelText("Тариф для клиента Клиент 1"), { target: { value: "p1" } });
+      fireEvent.click(screen.getAllByRole("button", { name: "Назначить" })[0]);
+      expect(await screen.findByText(/У клиента уже есть тариф «Пробный месяц»/)).toBeTruthy();
+      expect(assignClientPackage).not.toHaveBeenCalled();
+    });
+
+    it("завершенному и приостановленному клиенту выбора нет, ссылка в карточку", async () => {
+      mountFinance({}, [item("1", { commerce: "ended" }), item("2", { commerce: "suspended" })]);
+      expect((await screen.findAllByRole("link", { name: "в карточке клиента" })).length).toBe(2);
       expect(screen.queryByRole("button", { name: "Назначить" })).toBeNull();
+    });
+
+    it("админ только с разделом «Клиенты» выбора тарифа не видит и справочник не читает", async () => {
+      const listTariffs = vi.fn().mockResolvedValue(plans);
+      const clientsOnly = { ...me, platform_role: "admin", admin_sections: ["clients"] };
+      render(
+        <ApiProvider api={{ ...noDeletions, me: vi.fn().mockResolvedValue(clientsOnly), listClients: vi.fn().mockResolvedValue(list([item("1")])), listTariffs } as unknown as Api}>
+          <SessionProvider>
+            <MemoryRouter initialEntries={["/admin/clients"]}>
+              <Routes>
+                <Route path="/admin/clients/*" element={<Clients />} />
+              </Routes>
+            </MemoryRouter>
+          </SessionProvider>
+        </ApiProvider>,
+      );
+      await screen.findByText("Клиент 1");
+      await screen.findByText("Оплата: нужен раздел «ДДС и финансы»");
+      expect(screen.queryByRole("button", { name: "Назначить" })).toBeNull();
+      expect(listTariffs).not.toHaveBeenCalled();
     });
   });
 

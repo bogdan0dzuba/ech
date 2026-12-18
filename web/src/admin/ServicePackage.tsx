@@ -66,7 +66,7 @@ export function PendingActivationBlock({ p, internal = false, busy, onActivate }
           <span className="xs muted">Или назначьте другой тариф ниже: ожидание тогда снимется.</span>
         </div>
       ) : (
-        <p className="small muted">Тариф из приглашения выключен в справочнике: назначьте тариф ниже.</p>
+        <p className="small muted">Тариф из приглашения в архиве справочника: назначьте тариф ниже.</p>
       )}
     </div>
   );
@@ -200,7 +200,7 @@ export default function ServicePackagePanel({ clientId, name, onClose }: { clien
       <div className="stack">
         <h3>{pkg ? "Изменить тариф" : "Назначить тариф"}</h3>
         {active.length === 0 ? (
-          <p className="small muted">В справочнике нет включенных тарифов: создайте тариф на вкладке «Тарифы» раздела «Финансы».</p>
+          <p className="small muted">Нет тарифов для выбора: добавьте тариф или верните его из архива на вкладке «Тарифы» раздела «Финансы».</p>
         ) : (
           <>
             <div className="row">
@@ -402,7 +402,13 @@ export function Tariffs() {
       setNote(ok);
       return true;
     } catch (e) {
-      setError(e instanceof ApiRequestError && e.code === "title_taken" ? "Тариф с таким названием уже есть. Чтобы поменять цену или условия, нажмите «Изменить» у этого тарифа." : packageErrorText(e));
+      setError(
+        e instanceof ApiRequestError && e.code === "title_taken"
+          ? editId !== null
+            ? "Это название уже у другого тарифа: выберите другое."
+            : "Тариф с таким названием уже есть. Чтобы поменять цену или условия, нажмите «Изменить» у этого тарифа."
+          : packageErrorText(e),
+      );
       return false;
     } finally {
       setBusy(false);
@@ -510,7 +516,7 @@ export function Tariffs() {
       </p>
       {error && <Banner kind="crit">{error}</Banner>}
       {note && <Banner kind="info">{note}</Banner>}
-      {current.length === 0 ? <p className="small">Тарифов пока нет: добавьте первый ниже.</p> : table(current, "Тарифы")}
+      {current.length === 0 ? <p className="small">{archived.length > 0 ? "Включенных тарифов нет: добавьте новый ниже или верните из архива." : "Тарифов пока нет: добавьте первый ниже."}</p> : table(current, "Тарифы")}
       <h3>Новый тариф</h3>
       <div className="tf-form">
         <div className="field">

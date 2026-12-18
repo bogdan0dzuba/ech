@@ -177,6 +177,13 @@ function PlanAssign({ c, tariffs, onAssigned }: { c: Pick<AdminClient, "id" | "n
     setBusy(true);
     setError(null);
     try {
+      // список мог устареть: тариф уже назначили в другой вкладке, в карточке или при регистрации по приглашению.
+      // Назначение без подтверждения только клиенту без пакета; иначе оно молча заменило бы чужой пакет
+      const now = await api.getClientPackage(c.id);
+      if (now.package) {
+        setError(`У клиента уже есть тариф «${now.package.title}». Обновите страницу или измените его в карточке клиента.`);
+        return;
+      }
       const v = await api.assignClientPackage(c.id, { plan_id: plan.id, started_on: todayMsk(), carry_over: true, kind });
       const pkg = v.package;
       onAssigned({ title: pkg?.title ?? plan.title, kind: pkg?.kind ?? kind, started_on: pkg?.started_on, ends_on: pkg?.ends_on ?? v.ends_on ?? undefined }, kind === "paid" && plan.price_minor === null);
@@ -207,7 +214,7 @@ function PlanAssign({ c, tariffs, onAssigned }: { c: Pick<AdminClient, "id" | "n
 
 /** Тариф и оплата одной ячейкой. Оплата только у админа с разделом «ДДС и финансы»; нет раздела и нет данных называются по-разному.
  * Без тарифа и с разделом «ДДС и финансы» тариф выбирается здесь же (tariffs); без tariffs ячейка только показывает. */
-export function PlanCell({ c, payments, tariffs }: { c: Pick<AdminClient, "id" | "plan"> & Partial<Pick<AdminClient, "name" | "internal">>; payments: PaymentsView; tariffs?: TariffsView }) {
+export function PlanCell({ c, payments, tariffs }: { c: Pick<AdminClient, "id" | "plan"> & Partial<Pick<AdminClient, "name" | "internal" | "commerce">>; payments: PaymentsView; tariffs?: TariffsView }) {
   const fin: FinClient | undefined = payments.status === "ready" ? payments.byId[c.id] : undefined;
   const pay = fin ? stateText(fin.payment) : null;
   // только что назначенный тариф показывается сразу, список целиком не перечитывается
@@ -222,7 +229,13 @@ export function PlanCell({ c, payments, tariffs }: { c: Pick<AdminClient, "id" |
           {plan.days_left !== undefined && (plan.days_left > 0 ? `, осталось ${plan.days_left} дн.` : ", срок прошел")}
         </span>
       )}
-      {!plan && tariffs && <PlanAssign c={{ id: c.id, name: c.name ?? "", internal: c.internal }} tariffs={tariffs} onAssigned={(p, noPrice) => setAssigned({ plan: p, noPrice })} />}
+      {!plan && tariffs && (c.commerce === "ended" || c.commerce === "suspended" ? (
+        <span className="xs muted">
+          {c.commerce === "ended" ? "Обслуживание завершено" : "Обслуживание приостановлено"}: тариф назначайте <Link to={`/admin/clients/${c.id}`}>в карточке клиента</Link>
+        </span>
+      ) : (
+        <PlanAssign c={{ id: c.id, name: c.name ?? "", internal: c.internal }} tariffs={tariffs} onAssigned={(p, noPrice) => setAssigned({ plan: p, noPrice })} />
+      ))}
       {!c.plan && assigned && (
         <span className="xs muted">
           Тариф назначен. {assigned.noPrice ? "В тарифе цена не задана: добавьте ее в «Финансы» → «Тарифы». " : ""}Оплату отметьте в «Финансы» → «Оплаты клиентов».{" "}

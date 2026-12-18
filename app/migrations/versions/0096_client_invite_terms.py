@@ -14,11 +14,11 @@ invited_client_id: клиент, созданный регистрацией п�
 аккаунту); по нему ищется «Тариф ждет активации». Обычный uuid без внешнего ключа: ссылка на client из таблицы
 человека нарушила бы правила слияния аккаунтов (решение 50); удаленный клиент ожидания не показывает, его не ищут.
 
-Номер 0096 по распределению координатора; родитель 0093 (голова main на 18.12.2026 17:00 UTC). Перед слиянием
-номер и down_revision сверяются с main (PR 956 берет 0094, PR 981 0095), голова alembic должна быть одна.
+Номер 0096 по распределению координатора; родитель 0095 (голова main на 18.12.2026 17:22 UTC после слияния PR 981;
+PR 956 с 0094 еще не влит). Перед слиянием номер и down_revision сверяются с main, голова alembic должна быть одна.
 
 Revision ID: 0096
-Revises: 0093
+Revises: 0095
 Create Date: 2026-12-18
 """
 from typing import Sequence, Union
@@ -27,7 +27,7 @@ import sqlalchemy as sa
 from alembic import op
 
 revision: str = '0096'
-down_revision: Union[str, Sequence[str], None] = '0093'
+down_revision: Union[str, Sequence[str], None] = '0095'
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
 

@@ -145,7 +145,7 @@ export default function ClientActions({ row, canRename, onChanged }: { row: Admi
       <div className="cl-action">
         <div>
           <b>Облачный бриф</b>
-          <p className="small muted">Текст, который получит автор статей, и журнал выгрузки.</p>
+          <p className="small muted">Текст о клиенте для автора статей. Здесь его одобряют.</p>
         </div>
         <button className="btn sm" onClick={() => setPanel("brief")}>Открыть</button>
       </div>

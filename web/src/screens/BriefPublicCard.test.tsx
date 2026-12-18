@@ -149,13 +149,13 @@ describe("панель владельца: просмотр и выгрузка"
     open({ getClientBriefPublic: vi.fn().mockResolvedValue(base), approveClientBriefPublic, exportClientBriefPublic });
     const exp = (await screen.findByRole("button", { name: "Выгрузить файл" })) as HTMLButtonElement;
     expect(exp.disabled).toBe(true);
-    fireEvent.click(screen.getByRole("button", { name: "Просмотрено" }));
-    await screen.findByText(/пройден/);
+    fireEvent.click(screen.getByRole("button", { name: "Одобрить" }));
+    await screen.findByText(/Одобрен /);
     expect(approveClientBriefPublic).toHaveBeenCalledWith("c1", "abc123def456".padEnd(64, "0"));
     expect((screen.getByRole("button", { name: "Выгрузить файл" }) as HTMLButtonElement).disabled).toBe(true); // получатель не выбран
     fireEvent.click(screen.getByLabelText(/ech-content/));
     fireEvent.click(screen.getByRole("button", { name: "Выгрузить файл" }));
-    expect(await screen.findByText(/Сохраните как/)).toBeTruthy();
+    expect(await screen.findByText(/Скачайте файл и положите/)).toBeTruthy();
     expect(screen.getByText("content/c-7f3a9b21/brief-public.md")).toBeTruthy(); // точный каталог клиента, а не «<клиент>» (Issue #320)
     expect(exportClientBriefPublic).toHaveBeenCalledWith("c1", "abc123def456".padEnd(64, "0"), "ech-content");
   });
@@ -163,7 +163,7 @@ describe("панель владельца: просмотр и выгрузка"
   it("случайный slug: предупреждение, что имя заменится из адреса сайта, «Выгрузить файл» открыта (решение 825: имя назначает сервер при выгрузке); у читаемого slug предупреждения нет (Issue #696)", async () => {
     const approved = { ...base, approved: true, approved_at: "2026-12-14T09:00:00Z" };
     const { unmount } = open({ getClientBriefPublic: vi.fn().mockResolvedValue({ ...approved, path: "content/c-7f3a9b21/brief-public.md" }) });
-    expect(await screen.findByText(/Имя папки клиента пока случайное \(c-xxxxxxxx\)\. При выгрузке оно само заменится именем из адреса сайта/)).toBeTruthy();
+    expect(await screen.findByText(/Имя папки клиента пока случайное \(c-xxxxxxxx\)\. При выгрузке оно само сменится на имя по адресу сайта/)).toBeTruthy();
     fireEvent.click(screen.getByLabelText(/ech-content/));
     expect((screen.getByRole("button", { name: "Выгрузить файл" }) as HTMLButtonElement).disabled).toBe(false);
     unmount();
@@ -197,13 +197,13 @@ describe("панель владельца: просмотр и выгрузка"
 
   it("публичный репозиторий для внешнего клиента: понятный отказ", () => {
     expect(briefPublicErrorText(new ApiRequestError("recipient_not_allowed", 409))).toMatch(/ech-content/);
-    expect(briefPublicErrorText(new ApiRequestError("bad_recipient", 422))).toMatch(/куда выгружается/);
+    expect(briefPublicErrorText(new ApiRequestError("bad_recipient", 422))).toMatch(/куда выгрузить/);
     expect(briefExportErrorText(new ApiRequestError("copy_already_deleted", 409))).toMatch(/уже отмечена/);
   });
 
   it("находки закрывают просмотр и выгрузку", async () => {
     open({ getClientBriefPublic: vi.fn().mockResolvedValue({ ...base, ready: false, findings: [{ field: "facts", kind: "email" }] }) });
-    expect(((await screen.findByRole("button", { name: "Просмотрено" })) as HTMLButtonElement).disabled).toBe(true);
+    expect(((await screen.findByRole("button", { name: "Одобрить" })) as HTMLButtonElement).disabled).toBe(true);
     expect((screen.getByRole("button", { name: "Выгрузить файл" }) as HTMLButtonElement).disabled).toBe(true);
   });
 
@@ -213,7 +213,7 @@ describe("панель владельца: просмотр и выгрузка"
     const exportClientBriefPublic = vi.fn();
     open({ getClientBriefPublic: vi.fn().mockResolvedValue(approved), approveClientBriefPublic, exportClientBriefPublic });
     expect(await screen.findByText(/Клиент подал заявку на удаление данных, выгрузка закрыта/)).toBeTruthy();
-    expect((screen.getByRole("button", { name: "Просмотрено" }) as HTMLButtonElement).disabled).toBe(true);
+    expect((screen.getByRole("button", { name: "Одобрить" }) as HTMLButtonElement).disabled).toBe(true);
     expect((screen.getByRole("button", { name: "Выгрузить файл" }) as HTMLButtonElement).disabled).toBe(true);
     expect(screen.getByText(/## Компания/)).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Выгрузить файл" }));
@@ -225,14 +225,14 @@ describe("панель владельца: просмотр и выгрузка"
     const getClientBriefPublic = vi.fn().mockResolvedValueOnce(base).mockResolvedValue({ ...base, deletion_pending: true });
     const approveClientBriefPublic = vi.fn().mockRejectedValue(new ApiRequestError("deletion_pending", 409));
     open({ getClientBriefPublic, approveClientBriefPublic });
-    fireEvent.click(await screen.findByRole("button", { name: "Просмотрено" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Одобрить" }));
     expect(await screen.findByText(/Клиент подал заявку на удаление данных, выгрузка закрыта/)).toBeTruthy();
     expect(getClientBriefPublic).toHaveBeenCalledTimes(2);
   });
 
   it("без заявки баннера нет", async () => {
     open({ getClientBriefPublic: vi.fn().mockResolvedValue(base) });
-    await screen.findByRole("button", { name: "Просмотрено" });
+    await screen.findByRole("button", { name: "Одобрить" });
     expect(screen.queryByText(/заявку на удаление данных/)).toBeNull();
   });
 
@@ -240,7 +240,7 @@ describe("панель владельца: просмотр и выгрузка"
     expect(briefPublicErrorText(new ApiRequestError("deletion_pending", 409))).toContain("заявку на удаление");
     expect(briefPublicErrorText(new ApiRequestError("stale", 409))).toContain("изменился");
     expect(briefPublicErrorText(new ApiRequestError("pii_found", 409))).toContain("личные данные");
-    expect(briefPublicErrorText(new ApiRequestError("not_approved", 409))).toContain("Просмотрено");
+    expect(briefPublicErrorText(new ApiRequestError("not_approved", 409))).toContain("Одобрить");
     expect(briefPublicErrorText(new ApiRequestError("super_admin_only", 403))).toContain("суперадмин");
   });
 });

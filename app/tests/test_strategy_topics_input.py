@@ -19,7 +19,7 @@ from datetime import timedelta
 
 import pytest
 from fastapi.testclient import TestClient
-from helpers import ORIGIN, sign_in
+from helpers import ORIGIN, sign_in, stable_text
 from sqlalchemy import select, text
 from test_strategy_api import admin_import, client_of, setup_site, sign_boss
 
@@ -185,7 +185,7 @@ def test_archive_has_no_contacts_google_numbers_or_queries(web, db, gw, monkeypa
     boss, cid = ready(web, db, gw, monkeypatch)
     files = files_of(export(boss, cid))
     assert sorted(files) == NAMES  # ни plan.tsv, ни файла запросов: только бриф и страницы
-    blob = b"\n".join(files.values()).decode("utf-8")
+    blob = stable_text(b"\n".join(files.values()).decode("utf-8"))
     for secret in (CONTACT_PHONE, "912", CONTACT_EMAIL, "secret.person", "Иван Сидоров", "Сидоров",
                    str(GSC_CLICKS), str(GA4_USERS), str(GSC_CLICKS + 1), "clicks", "impressions"):
         assert secret not in blob, secret

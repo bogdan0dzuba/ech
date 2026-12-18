@@ -6,7 +6,7 @@ from urllib.parse import parse_qs, urlparse
 
 import pytest
 from fastapi.testclient import TestClient
-from helpers import ORIGIN, begin, sign_in
+from helpers import ORIGIN, begin, sign_in, stable_text
 from sqlalchemy import select, text, update
 from test_admin_clients_overview import boss, names
 from test_client_stage import make
@@ -206,7 +206,7 @@ def test_contacts_put_validate_and_audit_without_values(web, db, gw, monkeypatch
     assert len(logs) == 2
     # значения ищутся в подробностях, а id записи проверяется точно: в случайном uuid клиента бывают цифры «555»
     # (нестабильность CI), а строгое равенство ловит и ПДн в object_id (приемка PR 999)
-    raw = str([x.detail for x in logs])
+    raw = stable_text([x.detail for x in logs])
     assert "Ольга" not in raw and "office@" not in raw and "555" not in raw  # без значений (ПДн)
     assert [x.object_id for x in logs] == [str(cid)] * 2
     assert logs[0].detail == {"fields": ["email", "name", "phone"]}

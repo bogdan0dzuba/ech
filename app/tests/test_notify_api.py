@@ -4,7 +4,7 @@ from datetime import timedelta
 
 import pytest
 from fastapi.testclient import TestClient
-from helpers import sign_in
+from helpers import sign_in, stable_text
 from notify_support import (
     BOT,
     HEADERS,
@@ -76,7 +76,7 @@ def test_overview_lists_bot_options_and_only_own_chats(owner, db):
     assert chat["title"] == "Мой чат" and chat["status"] == "active" and chat["kinds"] == ["published"]
     assert set(chat) == {"id", "chat_type", "title", "thread_id", "status", "status_reason", "needs_relink",
                          "frequency", "kinds", "consent_at", "paused", "paused_at", "linked_at", "last_sent_at"}
-    assert "tg_chat_id" not in chat and "2002" not in str(data)
+    assert "tg_chat_id" not in chat and "2002" not in stable_text(data)
 
 
 def web_user_client(db):

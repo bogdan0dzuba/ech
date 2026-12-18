@@ -186,8 +186,9 @@ export function GoogleCard() {
           )}
         </div>
       )}
-      {/* Ресурс GA4 уже выбран: сервер сам попросит и GA4 (google_routes, решение 802), значит, Google может показать экран о проверке */}
-      {owner && !confirm && me.google_available && g?.status !== "connected" && me.site?.ga4_property_id && <GoogleUnverifiedNote />}
+      {/* Ресурс GA4 уже выбран: сервер сам попросит и GA4 (google_routes, решение 802), значит, Google может показать экран о проверке.
+          При action_required то же пояснение уже стоит в плашке над экраном (Layout, ReconnectBanner): второй раз не повторяем. */}
+      {owner && !confirm && me.google_available && g?.status !== "connected" && g?.status !== "action_required" && me.site?.ga4_property_id && <GoogleUnverifiedNote />}
       {confirm && (
         <Banner kind="warn">
           <b>Отключить Google?</b> {GOOGLE_DISCONNECT_ERASES}

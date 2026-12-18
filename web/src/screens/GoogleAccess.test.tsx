@@ -123,8 +123,10 @@ describe("карточка Google в настройках", () => {
     expect(screen.getByRole("button", { name: /Подключить Google/ })).toBeTruthy();
     expect(screen.getByText(/не прошло проверку Google/)).toBeTruthy();
     cleanup();
+    // action_required: пояснение уже в плашке «Подключить Google заново» над экраном (ReconnectBanner.test.tsx), в карточке не повторяем
     await show(<GoogleCard />, withConn({ status: "action_required", reason: "refresh_rejected" }, { site: { ...site, ga4_property_id: "111" } }));
-    expect(screen.getByText(/не прошло проверку Google/)).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Подключить Google заново" })).toBeTruthy();
+    expect(screen.queryByText(/не прошло проверку Google/)).toBeNull();
   });
 
   it("выдан только Search Console: это полное подключение, GA4 «по желанию», без «частично» и без совета подключить заново (решение 802)", async () => {

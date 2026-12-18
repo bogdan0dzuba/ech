@@ -39,7 +39,7 @@ from echo_api.publishing.live import site_target
 HANDOFFS = ("agent", "developer", "later")
 STATES = ("connected", "action_required", "developer_pending", "team_pending", "manual", "error")
 # публикатор запускается таймером раз в 5 минут (ops/systemd/echo-publisher.timer): без запуска дольше этого срока
-# кабинет не обещает, что статьи выйдут сами (решение NNN, пункт 8 поручения владельца 18.12)
+# кабинет не обещает, что статьи выйдут сами (решение 911, пункт 8 поручения владельца 18.12)
 PUBLISHER_STALE = timedelta(minutes=30)
 
 

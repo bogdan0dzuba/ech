@@ -61,6 +61,10 @@ def test_second_login_reuses_user_and_does_not_duplicate(web, db, gw):
     gw.info = y.YandexUser("1001", "ivan2", "Иван П.")
     sign_in(web, "code-2")
     assert count(db, AppUser) == 1 and count(db, Client) == 1 and count(db, Consent) == 2
+    # повторный вход того же человека в том же браузере закрывает прежнюю сессию (account_switch.after_login)
+    assert count(db, UserSession) == 1
+    other = TestClient(app, follow_redirects=False)  # другое устройство: прежние сессии не трогаются
+    sign_in(other, "code-3")
     assert count(db, UserSession) == 2
     assert db.scalar(select(AppUser)).yandex_login == "ivan2"
 

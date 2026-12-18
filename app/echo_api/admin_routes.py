@@ -13,7 +13,7 @@ from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from echo_api import access, ai_keys, crypto, mfa
+from echo_api import access, account_switch, ai_keys, crypto, mfa
 from echo_api import auth_service as svc
 from echo_api import support as support_mod
 from echo_api.auth_routes import SESSION_COOKIE, put_cookie
@@ -53,6 +53,7 @@ def admin_any_mode(request: Request, response: Response, db: Session, settings: 
     if found is None:
         raise HTTPException(401, "unauthorized")
     user, sess, touched = found
+    account_switch.check_header(request, user)  # вкладка под прежним аккаунтом после смены аккаунта: 409
     if user.platform_role not in ADMIN_ROLES:
         raise HTTPException(403, "admin_only")
     # второй фактор (Issue #64, ADMIN.md правило 5, решение 93): добровольный; кто подключил приложение TOTP,

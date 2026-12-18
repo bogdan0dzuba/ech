@@ -1,5 +1,6 @@
 """Клиентский API кабинета (/api/*). Клиент берется из членства пользователя в сессии, не из запроса."""
 import re
+from datetime import timedelta
 from ipaddress import ip_address
 from typing import Annotated, Literal
 from urllib.parse import quote, unquote, urlsplit
@@ -7,11 +8,12 @@ from urllib.parse import quote, unquote, urlsplit
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field, StrictInt, StrictStr
-from sqlalchemy import select
+from sqlalchemy import or_, select, update
 from sqlalchemy.orm import Session
 
 from echo_api import (
     access,
+    account_switch,
     client_slug,
     connections,
     crypto,
@@ -40,7 +42,7 @@ from echo_api.config import Settings, get_settings
 from echo_api.database import get_db
 from echo_api.gateway import YandexGateway, get_gateway
 from echo_api.google_api import gsc_matches
-from echo_api.models import AppUser, Client, ClientBlog, Site, now
+from echo_api.models import AppUser, Client, ClientBlog, Membership, Site, now
 from echo_api.site_check import Prober, get_prober
 from echo_api.yandex_api import MAX_ITEMS as YANDEX_MAX_ITEMS
 from echo_api.yandex_api import ApiError, YandexApi, get_api, host_of
@@ -62,6 +64,7 @@ def _login(request: Request, db: Session, settings: Settings):
     if found is None:
         raise HTTPException(401, "unauthorized")
     user, sess, touched = found
+    account_switch.check_header(request, user)  # вкладка под прежним аккаунтом после смены аккаунта: 409
     return raw, user, sess, touched
 
 
@@ -106,6 +109,24 @@ def _project_of(request: Request, db: Session, user) -> tuple:
     return projects.pick(items, hint) or items[0]
 
 
+ACTIVE_EVERY = timedelta(minutes=10)
+
+
+def mark_active(db: Session, user_id, client_id) -> None:
+    """Последняя активность человека в кабинете этого клиента (решение 945): только его собственный запрос к кабинету
+    (режим поддержки сюда не доходит, админка и фоновые процессы не зовут `current`). Запись не чаще раза в
+    ACTIVE_EVERY, коротким commit, чтобы не держать строку membership до конца запроса. Зовется в зависимости
+    `current` до тела маршрута: этот commit фиксирует и то, что сессия базы накопила раньше в зависимостях (сейчас
+    только продление сессии входа); маршрут свои изменения коммитит сам."""
+    at = now()
+    done = db.execute(update(Membership).where(
+        Membership.user_id == user_id, Membership.client_id == client_id,
+        or_(Membership.last_active_at.is_(None), Membership.last_active_at < at - ACTIVE_EVERY))
+        .values(last_active_at=at)).rowcount
+    if done:
+        db.commit()
+
+
 def current(
     request: Request,
     response: Response,
@@ -129,6 +150,8 @@ def current(
         # super_admin это клиент «Echo AI». /api/me отвечает всегда: по admin_mfa кабинет покажет ввод кода
         mfa.check_session(db, user, sess)
     client, role = _project_of(request, db, user)
+    if request.url.path != "/api/me":  # /api/me грузит и админка (SessionProvider): это не активность в кабинете
+        mark_active(db, user.id, client.id)
     if touched:  # срок в базе продлен: браузеру выдаем cookie на новый срок
         put_cookie(response, SESSION_COOKIE, raw, settings, "/", svc.seconds_left(sess))
     return Current(user, sess, client, role)

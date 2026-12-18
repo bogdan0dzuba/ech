@@ -1,0 +1,25 @@
+{
+  "permissions": {
+    "deny": [
+      "Bash(ssh *)",
+      "Bash(scp *)",
+      "Bash(sftp *)",
+      "WebFetch(domain:*.ru)",
+      "WebFetch(domain:*.xn--p1ai)",
+      "WebFetch(domain:*.su)"
+    ]
+  },
+  "hooks": {
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "f=\"$CLAUDE_PROJECT_DIR/scripts/agent_check.py\"; [ -f \"$f\" ] || exit 0; python3 -I \"$f\" --stop",
+            "timeout": 25
+          }
+        ]
+      }
+    ]
+  }
+}

@@ -29,6 +29,9 @@ from echo_api.models import (
     AuditLog,
     AuditReport,
     Client,
+    CompanyProfileChange,
+    CompanyProfileConfirm,
+    CompanyProfileDraft,
     Connection,
     DeletionRequest,
     Membership,
@@ -82,7 +85,7 @@ def test_only_restorable_tables_are_dropped_with_the_client():
     запросов Вебмастера соберет сборщик (Issue #679)."""
     dropped = {t for t, rule in ALL_RULES.items() if rule == svc.DROP}
     assert dropped == {"connection", "site_probe", "site_plan", "site_index", "site_index_page", "notify_link_code",
-                       "wm_query"}
+                       "wm_query", "company_profile_run", "company_profile_fact"}
     for table, _, ondelete in client_foreign_keys():
         if table in dropped:
             assert ondelete == "CASCADE", table
@@ -111,6 +114,24 @@ def test_deletion_request_of_any_status_blocks_drop(web, box, db, status):  # no
                         executed_at=datetime.now(UTC) if status == "done" else None)))
     refused(r, db)
     assert db.scalar(select(DeletionRequest.client_id)) is not None
+
+
+@pytest.mark.parametrize("make", [
+    lambda cid: CompanyProfileDraft(client_id=cid, host="dup.ru"),
+    lambda cid: CompanyProfileChange(client_id=cid, field="services", action="add", new_text="Услуга"),
+    lambda cid: CompanyProfileConfirm(client_id=cid, fields=["services"]),
+], ids=["draft", "change", "confirm"])
+def test_company_profile_input_and_decisions_block_drop(web, box, db, make):  # noqa: F811
+    """«О компании» (решение 935): черновик, решение по предложению и журнал подтверждений это ввод клиента, слияние
+    их не стирает каскадом, а отказывает (запуски и факты восстановит новый обход, они в DROP)."""
+    model = None
+
+    def prepare(cid):
+        nonlocal model
+        model = make(cid)
+        db.add(model)
+    refused(_merge_with_other_client(web, box, db, prepare), db)
+    assert db.scalar(select(type(model).client_id)) is not None
 
 
 def test_audit_log_blocks_drop(web, box, db):  # noqa: F811

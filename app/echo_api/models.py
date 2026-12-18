@@ -716,6 +716,137 @@ class SiteIndexPage(Base):
     fetched_at: Mapped[datetime] = _ts(default=now)
 
 
+RUN_TRIGGERS = ("site_saved", "start", "refresh")
+RUN_STATUSES = ("queued", "running", "done", "partial", "unavailable", "skipped", "failed")
+CHANGE_ACTIONS = ("add", "replace", "remove")
+CHANGE_STATUSES = ("pending", "accepted", "rejected", "superseded")
+
+
+class CompanyProfileRun(Base):
+    """Запуск извлечения сведений о компании с сайта (docs/COMPANY-PROFILE.md, раздел 5.1, решение 935, миграция 0091).
+    Хранятся три последних запуска на клиента и хост. Источник не теряется с удалением запуска: элементы черновика и
+    предложения хранят снимок источника. Привязан к сайту составным ключом: чужой сайт не сослать (решение 88)."""
+
+    __tablename__ = "company_profile_run"
+    __table_args__ = (
+        ForeignKeyConstraint(["site_id", "client_id"], ["site.id", "site.client_id"], ondelete="CASCADE",
+                             name="fk_company_profile_run_site"),
+        UniqueConstraint("id", "client_id", name="uq_company_profile_run_id_client"),  # опора ключа фактов
+        CheckConstraint("trigger IN ('site_saved', 'start', 'refresh')", name="ck_company_profile_run_trigger"),
+        CheckConstraint("status IN ('queued', 'running', 'done', 'partial', 'unavailable', 'skipped', 'failed')",
+                        name="ck_company_profile_run_status"),
+        Index("ix_company_profile_run_client", "client_id", "host", "started_at"),
+    )
+    id: Mapped[uuid.UUID] = _id()
+    client_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("client.id", ondelete="CASCADE"))
+    site_id: Mapped[uuid.UUID] = mapped_column(Uuid)
+    host: Mapped[str] = mapped_column(String(255))  # имя сайта без www в punycode
+    trigger: Mapped[str] = mapped_column(String(16))
+    requested_by: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("app_user.id", ondelete="SET NULL"), nullable=True)
+    status: Mapped[str] = mapped_column(String(16), default="queued", server_default="queued")
+    reason: Mapped[str | None] = mapped_column(String(64), nullable=True)  # код причины, не текст сайта
+    pages_planned: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    pages_read: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    facts_count: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    extractor_version: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    started_at: Mapped[datetime] = _ts(default=now)
+    finished_at: Mapped[datetime | None] = _ts(nullable=True)
+
+
+class CompanyProfileFact(Base):
+    """Факт, найденный на странице сайта (раздел 5.2): значение, дословная цитата, страница, правило. Только
+    добавление внутри запуска. Без телефонов, почты и имен: такие строки отбрасываются до записи (раздел 4.3)."""
+
+    __tablename__ = "company_profile_fact"
+    __table_args__ = (
+        ForeignKeyConstraint(["run_id", "client_id"], ["company_profile_run.id", "company_profile_run.client_id"],
+                             ondelete="CASCADE", name="fk_company_profile_fact_run"),
+        Index("ix_company_profile_fact_run", "client_id", "run_id"),
+    )
+    id: Mapped[uuid.UUID] = _id()
+    run_id: Mapped[uuid.UUID] = mapped_column(Uuid)
+    client_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("client.id", ondelete="CASCADE"))
+    field: Mapped[str] = mapped_column(String(32))  # поле анкеты
+    kind: Mapped[str] = mapped_column(String(24))  # service, price, region, experience, ... (раздел 4.3)
+    value: Mapped[str] = mapped_column(String(500))
+    quote: Mapped[str] = mapped_column(String(700))  # одна или две цитаты до 300 знаков, через перевод строки
+    page_path: Mapped[str] = mapped_column(String(500))  # путь без запроса и якоря
+    page_title: Mapped[str | None] = mapped_column(String(200), nullable=True)
+    rule: Mapped[str] = mapped_column(String(64))
+    sensitive: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
+    group_key: Mapped[str | None] = mapped_column(String(200), nullable=True)
+    captured_at: Mapped[datetime] = _ts(default=now)
+
+
+class CompanyProfileDraft(Base):
+    """Черновик «О компании», одна строка на клиента (раздел 5.3). Анкету (`brief.data`) не трогает: в нее пишет только
+    подтверждение клиента. version растет на каждой записи: защита от потери правок из двух вкладок. Смена хоста сайта:
+    черновик другого хоста не применяется. Ввод клиента, поэтому при слиянии аккаунтов блокирует слияние."""
+
+    __tablename__ = "company_profile_draft"
+    client_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("client.id", ondelete="CASCADE"), primary_key=True)
+    host: Mapped[str] = mapped_column(String(255))
+    version: Mapped[int] = mapped_column(Integer, default=1, server_default="1")
+    # элементы полей: id, text, status, origin, sources (снимок), sensitive, edited, priority, conflict, hidden и
+    # added_version (версия черновика, в которой элемент появился или в последний раз изменен системой)
+    data: Mapped[dict] = mapped_column(JSON().with_variant(JSONB(), "postgresql"), default=dict)
+    answers: Mapped[dict] = mapped_column(JSON().with_variant(JSONB(), "postgresql"), default=dict)
+    # значение каждого поля анкеты, от которого строился черновик: проверка конфликта при подтверждении
+    base: Mapped[dict] = mapped_column(JSON().with_variant(JSONB(), "postgresql"), default=dict)
+    first_opened_at: Mapped[datetime | None] = _ts(nullable=True)
+    updated_at: Mapped[datetime] = _ts(default=now)
+    updated_by: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("app_user.id", ondelete="SET NULL"), nullable=True)
+    confirmed_at: Mapped[datetime | None] = _ts(nullable=True)
+    confirmed_by: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("app_user.id", ondelete="SET NULL"), nullable=True)
+
+
+class CompanyProfileChange(Base):
+    """Предложение изменения после повторного обхода (раздел 5.4): добавить, заменить или убрать. Хранит снимок
+    источника, поэтому от запуска не зависит: run_id без внешнего ключа (запуск может быть удален как старый).
+    Решение клиента (принял или отклонил), поэтому при слиянии аккаунтов блокирует слияние."""
+
+    __tablename__ = "company_profile_change"
+    __table_args__ = (
+        CheckConstraint("action IN ('add', 'replace', 'remove')", name="ck_company_profile_change_action"),
+        CheckConstraint("status IN ('pending', 'accepted', 'rejected', 'superseded')",
+                        name="ck_company_profile_change_status"),
+        Index("ix_company_profile_change_client", "client_id", "status"),
+    )
+    id: Mapped[uuid.UUID] = _id()
+    client_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("client.id", ondelete="CASCADE"))
+    run_id: Mapped[uuid.UUID | None] = mapped_column(Uuid, nullable=True)
+    field: Mapped[str] = mapped_column(String(32))
+    action: Mapped[str] = mapped_column(String(8))
+    item_id: Mapped[str | None] = mapped_column(String(64), nullable=True)  # элемент черновика для replace и remove
+    old_text: Mapped[str | None] = mapped_column(Text, nullable=True)
+    new_text: Mapped[str | None] = mapped_column(Text, nullable=True)
+    sources: Mapped[list] = mapped_column(JSON().with_variant(JSONB(), "postgresql"), default=list)
+    status: Mapped[str] = mapped_column(String(16), default="pending", server_default="pending")
+    created_at: Mapped[datetime] = _ts(default=now)
+    decided_at: Mapped[datetime | None] = _ts(nullable=True)
+    decided_by: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("app_user.id", ondelete="SET NULL"), nullable=True)
+
+
+class CompanyProfileConfirm(Base):
+    """Журнал подтверждений (раздел 5.5): кто, когда, какие поля (без значений), sha облачного брифа до и после,
+    источники найденных значений (поле -> страница и цитата). Значения полей не дублируются: они в `brief.data`. Запись
+    доказательство, поэтому при слиянии аккаунтов блокирует слияние."""
+
+    __tablename__ = "company_profile_confirm"
+    __table_args__ = (Index("ix_company_profile_confirm_client", "client_id", "confirmed_at"),)
+    id: Mapped[uuid.UUID] = _id()
+    client_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("client.id", ondelete="CASCADE"))
+    user_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("app_user.id", ondelete="SET NULL"), nullable=True)
+    confirmed_at: Mapped[datetime] = _ts(default=now)
+    fields: Mapped[list] = mapped_column(JSON().with_variant(JSONB(), "postgresql"), default=list)
+    brief_sha_before: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    brief_sha_after: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    sources: Mapped[dict] = mapped_column(JSON().with_variant(JSONB(), "postgresql"), default=dict)
+    answers_hash: Mapped[str | None] = mapped_column(String(64), nullable=True)
+
+
 class StrategyTopicSet(Base):
     """Набор кандидатов тем стратегии (Issue #452, docs/STRATEGY.md): приходит снаружи (генерация по
     решению 49 или вручную), загружает админ. Только добавление: действует последний набор сайта. Без ПДн: запросы,

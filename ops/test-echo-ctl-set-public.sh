@@ -12,6 +12,7 @@ grep -q 'install -T -m 0640 -o root -g echo "\$tmp" "\$ETC/api-public.env"' <<< 
 STATUS=$(sed -n '/^    echo "== несекретные настройки/,/^    echo "== копии"/p' "$here/echo-ctl" | sed '$d')
 grep -q 'ECHO_GOOGLE_SCOPES' <<< "$STATUS" || fail "в status нет ECHO_GOOGLE_SCOPES (или раздел изменился)"
 grep -q 'ECHO_ADMIN_INVITE_MAIL' <<< "$STATUS" || fail "в status нет ECHO_ADMIN_INVITE_MAIL"
+grep -q 'ECHO_COMPANY_PROFILE' <<< "$STATUS" || fail "в status нет ECHO_COMPANY_PROFILE"
 # shellcheck disable=SC2034  # ETC читают выполняемые через eval ветки
 ETC=$T/etc; mkdir "$ETC"
 log() { echo "log: $*" >> "$T/log"; }
@@ -103,4 +104,41 @@ grep -q fakevalue98 <<< "$out" && fail "status напечатал недопус
 grep -qxF 'ECHO_ADMIN_INVITE_MAIL: задан' <<< "$out" || fail "status: недопустимое значение не помечено: $out"
 printf 'ECHO_SIGNUP=allowlist\n' > "$F"; out=$(status)
 grep -qxF 'ECHO_ADMIN_INVITE_MAIL: не задан' <<< "$out" || fail "status без строки: $out"
+# 7. ECHO_COMPANY_PROFILE (решение 935): off, all или clients:<id клиента>,... (id строчными, без повторов, не больше 20); slug не
+# принимается; в журнал и status id клиентов не попадают; остальные строки файла не меняются
+CA=aaaaaaaa-1111-4111-8111-bbbbbbbbbbbb; CB=cccccccc-2222-4222-8222-dddddddddddd
+rm -f "$F"; : > "$T/log"
+for good in off all "clients:$CA" "clients:$CA,$CB"; do
+  setpub ECHO_COMPANY_PROFILE "$good" >/dev/null || fail "ECHO_COMPANY_PROFILE: «$good» отвергнуто"
+  [[ "$(cat "$F")" == "ECHO_COMPANY_PROFILE=$good" ]] || fail "файл после «$good»: $(cat "$F")"
+done
+grep -qxF 'log: set-public: ECHO_COMPANY_PROFILE=off' "$T/log" || fail "нет строки журнала для off: $(cat "$T/log")"
+grep -qxF 'log: set-public: ECHO_COMPANY_PROFILE=all' "$T/log" || fail "нет строки журнала для all"
+grep -qxF 'log: set-public: ECHO_COMPANY_PROFILE=clients, клиентов: 2' "$T/log" || fail "нет строки журнала для clients: $(cat "$T/log")"
+grep -q "${CA:0:8}" "$T/log" && fail "id клиента попал в журнал"
+printf 'ECHO_SIGNUP=allowlist\nECHO_COMPANY_PROFILE=all\nECHO_GOOGLE_SCOPES=gsc\n' > "$F"
+setpub ECHO_COMPANY_PROFILE off >/dev/null || fail "замена отвергнута"
+[[ "$(cat "$F")" == $'ECHO_SIGNUP=allowlist\nECHO_GOOGLE_SCOPES=gsc\nECHO_COMPANY_PROFILE=off' ]] || fail "замена задела другие строки или дублирует: $(cat "$F")"
+before=$(cat "$F")
+big=$(python3 -c "import uuid;print('clients:'+','.join(str(uuid.uuid4()) for _ in range(21)))")
+for bad in '' ALL On on true 1 'all ' ' all' 'clients:' 'clients' "clients:$CA," "clients:,$CA" "clients:$CA,$CA" "clients:${CA^^}" \
+    "clients:$CA, $CB" "clients:$CA;all" 'clients:ivanov-shop' 'clients:all' "clients:$CA,all" "clients:${CA:0:35}" "clients:${CA}0" "$big" 'off,all'; do
+  if out=$(setpub ECHO_COMPANY_PROFILE "$bad"); then fail "ECHO_COMPANY_PROFILE: принято значение «$bad»: $out"; fi
+  [[ "$(cat "$F")" == "$before" ]] || fail "файл изменен после отказа для «$bad»"
+done
+ok20=$(python3 -c "import uuid;print('clients:'+','.join(str(uuid.uuid4()) for _ in range(20)))")
+setpub ECHO_COMPANY_PROFILE "$ok20" >/dev/null || fail "ровно 20 клиентов отвергнуто"
+printf 'ECHO_COMPANY_PROFILE=clients:%s,%s\nECHO_SIGNUP=allowlist\n' "$CA" "$CB" > "$F"; out=$(status)
+grep -qxF 'ECHO_COMPANY_PROFILE: clients, клиентов: 2' <<< "$out" || fail "status: clients не показан числом: $out"
+grep -q "${CA:0:8}" <<< "$out" && fail "status напечатал id клиента"
+grep -qxF 'прочих строк: 0' <<< "$out" || fail "status: ECHO_COMPANY_PROFILE посчитан как прочая строка: $out"
+printf 'ECHO_COMPANY_PROFILE=all\n' > "$F"; out=$(status)
+grep -qxF 'ECHO_COMPANY_PROFILE: all' <<< "$out" || fail "status: all не показан: $out"
+printf 'ECHO_COMPANY_PROFILE=fakevalue97\n' > "$F"; out=$(status)
+grep -q fakevalue97 <<< "$out" && fail "status напечатал недопустимое значение"
+grep -qxF 'ECHO_COMPANY_PROFILE: задан' <<< "$out" || fail "status: недопустимое значение не помечено: $out"
+printf 'ECHO_SIGNUP=allowlist\n' > "$F"; out=$(status)
+grep -qxF 'ECHO_COMPANY_PROFILE: не задан' <<< "$out" || fail "status без строки: $out"
+# имя без хвоста и регистра по-прежнему не из белого списка
+for n in ECHO_COMPANY_PROFILE_X ECHO_COMPANY echo_company_profile; do setpub "$n" off >/dev/null && fail "имя $n принято"; done
 echo "echo-ctl set-public: все проверки прошли"

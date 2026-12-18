@@ -22,6 +22,8 @@ TABLES = (
     "user_totp, user_session, oauth_nonce, connection, client_blog, indexnow_submission, "
     "strategy_topic_review, strategy_topic_ymyl, strategy_topic_veto, strategy, strategy_topic_set, "
     "site_index_page, site_index, "
+    "company_profile_confirm, company_profile_change, company_profile_draft, company_profile_fact, "
+    "company_profile_run, "
     "site_edit_event, site_edit, site_edit_setting, article_search_day, yandex_qa_day, index_gate, article_result, "
     "site_traffic_day, site_traffic_state, site_page_window, weekly_report_part, weekly_signal, "
     "site_metric_history, service_package, service_plan, ai_bot_visit, ai_bot_collector, "

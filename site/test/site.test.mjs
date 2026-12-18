@@ -114,7 +114,13 @@ test('Метрика: по умолчанию счетчик Echo AI 114964106 �
   const m = build({ METRIKA_ID: '12345678' });
   assert.equal((read(m.out, 'index.html').match(/mc\.yandex\.ru\/metrika/g) || []).length, 1);
   assert.ok(read(m.out, 'index.html').includes('ym(12345678,"init"') && !read(m.out, 'index.html').includes('114964106'));
-  const off = read(build({ METRIKA_ID: 'off' }).out, 'index.html');
+  // демо-кабинет и файл подтверждения Вебмастера счетчика Echo AI не получают
+  assert.ok(!read(out, 'demo/index.html').includes('mc.yandex.ru'));
+  assert.ok(!readFileSync(join(out, 'yandex_c016710c36711a04.html'), 'utf8').includes('mc.yandex.ru'));
+  // пробой счетчика: границы номера как у пробы сайта (5-10 цифр, без ведущего нуля)
+  for (const bad of ['1234', '12345678901', '0123456', '12345678);alert(1);//', '1234 5678']) assert.throws(() => build({ METRIKA_ID: bad }), /METRIKA_ID/, bad);
+  assert.ok(read(build({ METRIKA_ID: ' 12345 \n' }).out, 'index.html').includes('ym(12345,"init"'));
+  const off = read(build({ METRIKA_ID: 'OFF' }).out, 'index.html');
   assert.ok(!off.includes('mc.yandex.ru') && !off.includes('noscript><div><img'));
   assert.throws(() => build({ METRIKA_ID: '1;alert(1)' }), /METRIKA_ID/);
 });
@@ -223,6 +229,16 @@ test('ссылки с ключом отчета не отдаются Метри
   assert.match(js, /el\('a', 'btn btn-ghost ym-disable-tracklink', full \?/); // ссылка PDF: ключ в пути
   assert.ok(!/Сохранить отчет в кабинете/.test(js));
   assert.ok(!/ё/i.test(js));
+});
+
+test('Вебвизор: ключ отчета аудита не лежит в адресе ссылки на странице, политика и контакты не говорят «данные не собираем»', () => {
+  const js = readFileSync(join(root, 'assets', 'site.js'), 'utf8');
+  assert.ok(!/a\.href = api \+ d\.pdf_url/.test(js));
+  assert.match(js, /window\.open\(pdfUrl, '_blank', 'noopener'\)/);
+  assert.ok(!/сайт данные не собирает/.test(read(out, 'kontakty/index.html')));
+  assert.match(read(out, 'kontakty/index.html'), /Яндекс Метрику/);
+  assert.match(read(out, 'politika-konfidencialnosti/index.html'), /Редакция от 18\.12\.2026/);
+  assert.match(read(out, 'sitemap.xml'), /politika-konfidencialnosti\/<\/loc><lastmod>2026-12-18</);
 });
 
 test('главная: блок «Как это работает» без обещаний, шаги текстом, своя часть клиента, экраны скрыты от чтения с экрана', () => {

@@ -32,7 +32,8 @@ export function abs(path) {
 function metrikaId() {
   const id = SITE.metrikaId;
   if (!id) return '';
-  if (!/^\d{4,12}$/.test(id)) throw new Error('METRIKA_ID должен быть числом');
+  // 5-10 цифр без ведущего нуля: так же ищет счетчик проба сайта (site_probe._COUNTER_PATTERNS); ведущий ноль в JS читается как восьмеричное число
+  if (!/^[1-9]\d{4,9}$/.test(id)) throw new Error('METRIKA_ID должен быть числом из 5-10 цифр без ведущего нуля (или off, чтобы отключить счетчик)');
   return id;
 }
 

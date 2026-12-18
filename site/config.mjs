@@ -19,7 +19,7 @@ const ECHO_METRIKA_ID = '114964106';
 function normMetrika(v) {
   const t = (v || '').trim();
   if (!t) return ECHO_METRIKA_ID;
-  if (t === 'off') return '';
+  if (t.toLowerCase() === 'off') return '';
   return t; // формат проверяет layout.mjs (метрика падает на мусоре при сборке)
 }
 

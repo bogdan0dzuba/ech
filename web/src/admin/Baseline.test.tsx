@@ -1,5 +1,6 @@
 import { fireEvent, render, screen } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
+import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { ApiProvider } from "../api/context";
 import { normalizeAdminBaseline, normalizeClientBaseline } from "../api/client";
 import { ApiRequestError, type AdminBaseline, type Api } from "../api/types";
@@ -131,25 +132,31 @@ describe("Исходный срез (админка, Issue #625)", () => {
     expect(screen.queryByRole("button", { name: "Начать срез и взять числа" })).toBeNull();
   });
 
-  it("список клиентов: кто ждет среза, кнопка «Срез» открывает панель", async () => {
+  it("список клиентов: кто ждет среза; кнопка «Срез» в карточке открывает панель", async () => {
+    const base = { slug_locked: null, created_at: "2026-12-01T00:00:00Z", last_login_at: null, yandex: null, publishing_paused: null, owner: null, last_activity_at: null, plan: null, stage: "site_added", sources: { metrika: "off", webmaster: "off", gsc: "off", ga4: "off" }, publish: null, problem: false };
     const items = [
-      { id: "1", name: "Лида", slug: "lida", slug_locked: null, site_url: "https://a.ru", created_at: "2026-12-01T00:00:00Z", last_login_at: null, yandex: null, publishing_paused: null, baseline: { state: "none", waiting: 1 } },
-      { id: "2", name: "Без сайта", slug: "c-00000002", slug_locked: null, site_url: null, created_at: "2026-12-01T00:00:00Z", last_login_at: null, yandex: null, publishing_paused: null, baseline: { state: "no_site", waiting: 0 } },
+      { ...base, id: "1", name: "Лида", slug: "lida", site_url: "https://a.ru", baseline: { state: "none", waiting: 1 } },
+      { ...base, id: "2", name: "Без сайта", slug: "c-00000002", site_url: null, baseline: { state: "no_site", waiting: 0 } },
     ];
+    const card = { id: "1", name: "Лида", slug: "lida", created_at: "2026-12-01T00:00:00Z", site: { url: "https://a.ru", engine: "other", blog_place: null }, owner: null, plan: null, stage: "site_added", sources: [], publish: null, problems: [], next_action: { code: "none", who: "none" }, row: items[0], can_rename_slug: false };
     const api = {
       listDeletionRequests: vi.fn().mockResolvedValue({ counts: { new: 0, approved: 0, done: 0, declined: 0, withdrawn: 0 }, response_working_days: 10, can_decide: false, items: [] }),
-      listClients: vi.fn().mockResolvedValue({ total: 2, with_site: 1, yandex_connected: 0, items }),
+      listClients: vi.fn().mockResolvedValue({ total: 2, with_site: 1, yandex_connected: 0, matched: 2, counts: { registered: 0, site_added: 2, connecting: 0, analytics_connected: 0, ready: 0, problem: 0, no_email: 2 }, items }),
+      getClientOverview: vi.fn().mockResolvedValue(card),
       getClientBaseline: vi.fn().mockResolvedValue(view()),
     };
     render(
       <ApiProvider api={api as unknown as Api}>
-        <Clients />
+        <MemoryRouter initialEntries={["/admin/clients"]}>
+          <Routes>
+            <Route path="/admin/clients/*" element={<Clients />} />
+          </Routes>
+        </MemoryRouter>
       </ApiProvider>,
     );
     expect(await screen.findByText(/Ждут исходного среза \(на этой странице\): 1/)).toBeTruthy();
-    expect(screen.getByText("Не снят, ждут статей: 1")).toBeTruthy();
-    expect(screen.getByText("Нет сайта")).toBeTruthy();
-    expect(screen.getAllByRole("button", { name: "Срез" })).toHaveLength(1); // у клиента без сайта кнопки нет
+    fireEvent.click(screen.getByRole("link", { name: "Лида" }));
+    expect(await screen.findByText("Не снят, ждут статей: 1")).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Срез" }));
     expect(await screen.findByText("Исходный срез: Лида")).toBeTruthy();
     expect(api.getClientBaseline).toHaveBeenCalledWith("1");

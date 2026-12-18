@@ -125,6 +125,7 @@ ADMIN_READ = {("/api/admin/ai-keys", "GET"), ("/api/admin/ai-keys/{key_id}/check
               ("/api/admin/telegram-bot", "GET"),  # бот уведомлений: раздел «Ключи ИИ» (решение 51)
               ("/api/admin/audit", "GET"),  # журнал: раздел «Журнал действий» (Issue #191)
               ("/api/admin/clients", "GET"),
+              ("/api/admin/clients/{client_id}/overview", "GET"),  # карточка клиента: раздел «clients» (18.12)
               ("/api/admin/clients/{client_id}/publishing/pause", "POST"),  # пауза клиента (Issue #242)
               ("/api/admin/clients/{client_id}/publishing/resume", "POST"),
               ("/api/admin/clients/{client_id}/brief-public", "GET"),  # облачный бриф для просмотра (Issue #96)

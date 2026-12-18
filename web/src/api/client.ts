@@ -108,6 +108,12 @@ import {
   type AuditQuery,
   type AuditValue,
   type AdminClient,
+  type AdminClientCard,
+  type AdminClientOwner,
+  type ClientLoginMethod,
+  type ClientSourceKey,
+  type ClientSourceState,
+  type ClientStage,
   type AdminClientList,
   type AdminAttention,
   type AdminAttentionArticle,
@@ -782,36 +788,113 @@ export function normalizeAdminBaseline(raw: unknown): AdminBaseline {
   };
 }
 
+const CLIENT_STAGES: ClientStage[] = ["registered", "site_added", "connecting", "analytics_connected", "ready"];
+const CLIENT_SOURCE_KEYS: ClientSourceKey[] = ["metrika", "webmaster", "gsc", "ga4"];
+const CLIENT_SOURCE_STATES: ClientSourceState[] = ["ok", "stale", "waiting", "todo", "problem", "off"];
+const LOGIN_METHODS: ClientLoginMethod[] = ["yandex", "email", "password"];
+
+/** Неизвестное состояние источника это «не подключено», а не «данные идут»: ничего хорошего не выдумываем. */
+const sourceState = (v: unknown): ClientSourceState => (CLIENT_SOURCE_STATES.includes(v as ClientSourceState) ? (v as ClientSourceState) : "off");
+const clientStage = (v: unknown): ClientStage => (CLIENT_STAGES.includes(v as ClientStage) ? (v as ClientStage) : "registered");
+
+function normalizeClientOwner(raw: unknown): AdminClientOwner | null {
+  if (!raw || typeof raw !== "object") return null;
+  const o = asObj(raw);
+  return {
+    // пустая строка не адрес: «нет почты» одно значение null
+    email: typeof o.email === "string" && o.email.trim() ? o.email : null,
+    login_methods: Array.isArray(o.login_methods) ? o.login_methods.filter((m): m is ClientLoginMethod => LOGIN_METHODS.includes(m as ClientLoginMethod)) : [],
+    is_staff: o.is_staff === true,
+    members: countOr0(o.members) || 1,
+  };
+}
+
+function normalizeAdminClient(x: unknown): AdminClient {
+  const o = asObj(x);
+  const YA = ["connected", "action_required", "revoked"];
+  const src = o.sources && typeof o.sources === "object" ? asObj(o.sources) : {};
+  const plan = o.plan && typeof o.plan === "object" ? asObj(o.plan) : null;
+  return {
+    id: reqId(o.id),
+    name: str(o.name),
+    slug: str(o.slug),
+    slug_locked: strOrNull(o.slug_locked),
+    site_url: strOrNull(o.site_url),
+    created_at: str(o.created_at),
+    last_login_at: strOrNull(o.last_login_at),
+    yandex: YA.includes(o.yandex as string) ? (o.yandex as AdminClient["yandex"]) : null,
+    baseline: normalizeClientBaseline(o.baseline),
+    owner: normalizeClientOwner(o.owner),
+    last_activity_at: strOrNull(o.last_activity_at),
+    plan: plan && typeof plan.title === "string" && plan.title ? { title: plan.title } : null,
+    stage: clientStage(o.stage),
+    sources: Object.fromEntries(CLIENT_SOURCE_KEYS.map((k) => [k, sourceState(src[k])])) as Record<ClientSourceKey, ClientSourceState>,
+    publish: strOrNull(o.publish),
+    problem: o.problem === true,
+    publishing_paused: o.publishing_paused
+      ? {
+          at: str(asObj(o.publishing_paused).at),
+          reason: str(asObj(o.publishing_paused).reason),
+          by: asObj(o.publishing_paused).by === "client" || asObj(o.publishing_paused).by === "admin" ? (asObj(o.publishing_paused).by as "client" | "admin") : null,
+        }
+      : null,
+  };
+}
+
 export function normalizeAdminClients(raw: unknown): AdminClientList {
   const r = asObj(raw);
   if (!Array.isArray(r.items)) throw new ApiRequestError("bad_response", 502);
-  const YA = ["connected", "action_required", "revoked"];
+  const counts = r.counts && typeof r.counts === "object" ? asObj(r.counts) : {};
   return {
     total: countOr0(r.total),
     with_site: countOr0(r.with_site),
     yandex_connected: countOr0(r.yandex_connected),
+    matched: typeof r.matched === "number" ? countOr0(r.matched) : r.items.length,
+    counts: {
+      ...(Object.fromEntries(CLIENT_STAGES.map((k) => [k, countOr0(counts[k])])) as Record<ClientStage, number>),
+      problem: countOr0(counts.problem),
+      no_email: countOr0(counts.no_email),
+    },
     can_rename_slug: r.can_rename_slug === true,
-    items: r.items.map((x): AdminClient => {
-      const o = asObj(x);
-      return {
-        id: reqId(o.id),
-        name: str(o.name),
-        slug: str(o.slug),
-        slug_locked: strOrNull(o.slug_locked),
-        site_url: strOrNull(o.site_url),
-        created_at: str(o.created_at),
-        last_login_at: strOrNull(o.last_login_at),
-        yandex: YA.includes(o.yandex as string) ? (o.yandex as AdminClient["yandex"]) : null,
-        baseline: normalizeClientBaseline(o.baseline),
-        publishing_paused: o.publishing_paused
-          ? {
-              at: str(asObj(o.publishing_paused).at),
-              reason: str(asObj(o.publishing_paused).reason),
-              by: asObj(o.publishing_paused).by === "client" || asObj(o.publishing_paused).by === "admin" ? (asObj(o.publishing_paused).by as "client" | "admin") : null,
-            }
-          : null,
-      };
-    }),
+    items: r.items.map(normalizeAdminClient),
+  };
+}
+
+export function normalizeClientCard(raw: unknown): AdminClientCard {
+  const r = asObj(raw);
+  if (!Array.isArray(r.sources)) throw new ApiRequestError("bad_response", 502);
+  const owner = normalizeClientOwner(r.owner);
+  const ro = asObj(r.owner);
+  const plan = r.plan && typeof r.plan === "object" ? asObj(r.plan) : null;
+  const site = r.site && typeof r.site === "object" ? asObj(r.site) : null;
+  const pub = r.publish && typeof r.publish === "object" ? asObj(r.publish) : null;
+  const next = asObj(r.next_action);
+  return {
+    id: reqId(r.id),
+    name: str(r.name),
+    slug: str(r.slug),
+    created_at: str(r.created_at),
+    site: site ? { url: str(site.url), engine: str(site.engine, "unknown"), blog_place: strOrNull(site.blog_place) } : null,
+    owner: owner && { ...owner, yandex_login: strOrNull(ro.yandex_login), disabled: ro.disabled === true, last_login_at: strOrNull(ro.last_login_at), last_activity_at: strOrNull(ro.last_activity_at) },
+    plan: plan && typeof plan.title === "string" ? { title: plan.title, articles_per_month: countOr0(plan.articles_per_month), term_months: countOr0(plan.term_months), started_on: str(plan.started_on) } : null,
+    stage: clientStage(r.stage),
+    sources: r.sources
+      .map((x) => asObj(x))
+      .filter((o) => CLIENT_SOURCE_KEYS.includes(o.key as ClientSourceKey))
+      .map((o) => ({
+        key: o.key as ClientSourceKey,
+        state: sourceState(o.state),
+        reason: strOrNull(o.reason),
+        parts: (Array.isArray(o.parts) ? o.parts : []).map((p) => {
+          const q = asObj(p);
+          return { key: str(q.key), title: str(q.title), status: str(q.status), reason: strOrNull(q.reason), observed_at: strOrNull(q.observed_at), have: countOr0(q.have), total: countOr0(q.total) };
+        }),
+      })),
+    publish: pub ? { state: strOrNull(pub.state), kind: strOrNull(pub.kind), reason: strOrNull(pub.reason), fix: strOrNull(pub.fix), handoff: strOrNull(pub.handoff), blog_place: strOrNull(pub.blog_place) } : null,
+    problems: (Array.isArray(r.problems) ? r.problems : []).map((p) => ({ where: str(asObj(p).where), reason: strOrNull(asObj(p).reason) })),
+    next_action: { code: str(next.code, "none"), who: next.who === "client" || next.who === "team" ? next.who : "none", reason: strOrNull(next.reason) },
+    row: normalizeAdminClient(r.row),
+    can_rename_slug: r.can_rename_slug === true,
   };
 }
 
@@ -2756,7 +2839,19 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
       normalizeBriefExports(await must<unknown>("POST", `/api/admin/brief-exports/${encodeURIComponent(exportId)}/copy-deleted`)),
     getBriefExportsByRef: async (clientRef: string) =>
       normalizeBriefExports(await must<unknown>("GET", `/api/admin/brief-exports?client_ref=${encodeURIComponent(clientRef)}`)),
-    listClients: async (offset = 0) => normalizeAdminClients(await must<unknown>("GET", `/api/admin/clients${offset > 0 ? `?offset=${Math.floor(offset)}` : ""}`)),
+    listClients: async (query = {}) => {
+      const p = new URLSearchParams();
+      if (query.offset && query.offset > 0) p.set("offset", String(Math.floor(query.offset)));
+      if (query.q?.trim()) p.set("q", query.q.trim().slice(0, 100));
+      if (query.stage) p.set("stage", query.stage);
+      if (query.problem) p.set("problem", "true");
+      if (query.noEmail) p.set("no_email", "true");
+      if (query.sort) p.set("sort", query.sort);
+      if (query.dir) p.set("dir", query.dir);
+      const qs = p.toString();
+      return normalizeAdminClients(await must<unknown>("GET", `/api/admin/clients${qs ? `?${qs}` : ""}`));
+    },
+    getClientOverview: async (clientId) => normalizeClientCard(await must<unknown>("GET", `/api/admin/clients/${encodeURIComponent(clientId)}/overview`)),
     listPaymentClients: async (offset = 0) => normalizeFinClients(await must<unknown>("GET", `/api/admin/finance/clients${offset > 0 ? `?offset=${Math.floor(offset)}` : ""}`)),
     getPaymentClient: async (clientId: string) => normalizeFinClientCard(await must<unknown>("GET", `/api/admin/finance/clients/${encodeURIComponent(clientId)}`)),
     setClientStatus: async (clientId: string, status: ClientStatus) => {

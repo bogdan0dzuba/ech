@@ -29,7 +29,7 @@ from sqlalchemy.orm import Session
 from echo_api import google_oauth as go
 from echo_api import site_health as sh
 from echo_api import webmaster as wm
-from echo_api.models import Connection, Site, SiteMetric
+from echo_api.models import Client, Connection, Site, SiteMetric
 
 STAGES = ("registered", "site_added", "connecting", "analytics_connected")
 SOURCE_KEYS = ("metrika", "webmaster", "gsc", "ga4")
@@ -173,20 +173,23 @@ def stages(db: Session, client_ids, publish_state=None) -> dict[uuid.UUID, dict]
     states = source_states(db, ids)
     have_site = set(db.scalars(select(Site.client_id).where(Site.client_id.in_(ids))))
     have_conn = set(db.scalars(select(Connection.client_id).where(Connection.client_id.in_(ids))))
+    # сайт отключен владельцем проекта (решение 917): работа стоит, «Готов к работе» не ставим (приемка PR 926, С2)
+    site_off = set(db.scalars(select(Client.id).where(Client.id.in_(ids), Client.site_off_at.is_not(None))))
     out = {}
     for cid in ids:
         mine = states[cid]
         publish = publish_state(db, cid) if cid in have_site and publish_state is not None else None
         stage = stage_of(cid in have_site, cid in have_conn, mine)
-        ready = is_ready(stage, publish)
+        ready = is_ready(stage, publish, site_off=cid in site_off)
         out[cid] = {"stage": stage, "sources": mine, "publish": publish, "ready": ready,
                     "status": "ready" if ready else stage}
     return out
 
 
-def is_ready(stage: str, publish: str | None) -> bool:
-    """«Готов к работе»: аналитика подключена и статьи выходят (сами или клиент ставит их сам). Производная отметка."""
-    return stage == "analytics_connected" and publish in _PUBLISH_READY
+def is_ready(stage: str, publish: str | None, site_off: bool = False) -> bool:
+    """«Готов к работе»: аналитика подключена и статьи выходят (сами или клиент ставит их сам). Производная отметка.
+    Отключенный владельцем сайт (решение 917) не готов: работа по нему стоит, хоть подключения и сохранены."""
+    return not site_off and stage == "analytics_connected" and publish in _PUBLISH_READY
 
 
 # Что делать дальше (карточка): первый невыполненный шаг по порядку, отдельно для аналитики (`next_action`) и для

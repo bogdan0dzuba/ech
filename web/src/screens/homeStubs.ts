@@ -1,7 +1,7 @@
 // Заглушки API блоков Главной для тестов (B14.11): пустые, но честные ответы (нет сбора, тариф не назначен, плана нет).
 // Тесты шагов запуска подмешивают их, чтобы блоки результатов не превращались в «Нет данных: не удалось загрузить».
 import { vi } from "vitest";
-import type { HomeResults, MetricDaySource, MetricPeriod } from "../api/types";
+import type { HomeResults, MetricDaySource, MetricPeriod, PublishConnection } from "../api/types";
 
 export function homeStubs() {
   return {
@@ -46,4 +46,9 @@ export function emptyHomeResults(period: MetricPeriod): HomeResults {
     planned: { month: null, package: false, queue: [], queue_total: 0, revising: 0, edits_waiting: 0 },
     google_hidden: false,
   };
+}
+
+/** Ответ GET /api/publish-connection для Главной (приемка PR 926, С1): итог места публикации решает он. */
+export function pcStub(state: PublishConnection["state"], kind: PublishConnection["kind"], extra: Partial<PublishConnection> = {}): PublishConnection {
+  return { state, kind, reason: null, fix: null, handoff: null, handoff_at: null, blog_place: null, blog_url: null, publisher: "on", merge: null, checkable: state !== "action_required", ...extra };
 }

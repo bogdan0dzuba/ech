@@ -157,12 +157,19 @@ export function headline(steps: SetupStep[], articles: ArticlesLoad, pending: bo
   if (siteDone && analytics.some((s) => s.state === "todo") && !analytics.some((s) => s.state === "done" || s.state === "attention")) {
     parts.push(`Аналитика не подключена: ${analytics.filter((s) => s.state === "todo").map((s) => s.title).join(", ")}.`);
   }
+  // Нужное действие в аналитике не прячем за «все пройдено»: шаги аналитики по желанию, но сломанный источник надо чинить (приемка PR 926, С4).
+  const analyticsAttention = analytics.filter((s) => s.state === "attention");
+  if (analyticsAttention.length > 0) parts.push(`Аналитика: нужно действие (${analyticsAttention.map((s) => s.title).join(", ")}).`);
   if (leftArticles.length > 0) parts.push(`Для публикации статей осталось: ${leftArticles.length} (${leftArticles.map((s) => s.title).join(", ")}).`);
   // Пропуск шага публикации не «пройдено»: статьи без него не выйдут, даже если сейчас ни одной утвержденной нет.
   const waitingForUs = formatPendingArticles(articles).length;
   if (waitingForUs > 0) parts.push(`${plural(waitingForUs, "Утвержденная статья ждет", "Утвержденные статьи ждут", "Утвержденных статей ждут")} настройки формата командой Echo AI: ${waitingForUs}.`);
   const tildaWaiting = serverPendingArticles(articles).length;
   if (tildaWaiting > 0) parts.push(`Подключение к блогу на Тильде мы еще настраиваем, от вас ничего не нужно: статей ждет ${tildaWaiting}.`);
+  // Клиент свое сделал, а статьи еще не выходят: говорим, кого ждем, а не «все пройдено» без оговорок (приемка PR 926, С1).
+  const access = steps.find((s) => s.id === "access");
+  if (access?.waitingUs && waitingForUs === 0 && tildaWaiting === 0) parts.push("Публикацию статей еще настраиваем мы, от вас ничего не нужно.");
+  if (access?.helper) parts.push("Подключение блога ждет помощника, которому вы его передали.");
   const skippedPub = steps.find(isSkippedPublishing);
   if (skippedPub) parts.push(`Статьи не будут выходить: пропущен шаг «${skippedPub.title}».`);
   if (parts.length === 0 && (pending || articles.status === "loading")) return "Загружаем…";

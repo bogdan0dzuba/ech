@@ -73,6 +73,12 @@ def test_stages_in_order(db):
     assert out[f]["stage"] == "connecting" and out[f]["publish"] == "manual"
     assert out[f]["ready"] is False and out[f]["status"] == "connecting"  # публикация без аналитики не «готов»
     assert out[b]["publish"] == "action_required" and out[c]["publish"] == "action_required"
+    # сайт отключен владельцем (решение 917): «Готов к работе» снимается, этап аналитики прежний (приемка PR 926, С2)
+    db.get(Client, e).site_off_at = now()
+    db.flush()
+    out = cs.stages(db, [e], client_overview.publish_state)
+    assert out[e]["stage"] == "analytics_connected" and out[e]["ready"] is False
+    assert out[e]["status"] == "analytics_connected"
 
 
 def test_sources_not_connected_and_todo(db):

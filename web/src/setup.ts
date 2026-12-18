@@ -1,4 +1,4 @@
-import type { BlogView, Connection, Me, RepoAccess, WebmasterRights, WordPressAccess } from "./api/types";
+import type { BlogView, Connection, Me, PublishConnection, RepoAccess, WebmasterRights, WordPressAccess } from "./api/types";
 import { google, googleAddAdvice, googleGrants, googleNotOfferedText, googleOffers, googleVisible, gscLabel } from "./google";
 import { webmasterHostName } from "./domain/url";
 import { publishKind } from "./blogPlace";
@@ -17,6 +17,8 @@ export interface SetupStep {
   waitingUs?: boolean;
   /** Место для статей это раздел сайта, куда статьи ставит сам клиент: сами мы не публикуем (решение 94). */
   manual?: boolean;
+  /** Подключение блога клиент передал помощнику (ИИ-агенту или разработчику), статьи пока не выходят: ждем его. */
+  helper?: boolean;
 }
 
 /**
@@ -38,7 +40,7 @@ export const TRACK: Record<SetupStep["id"], ReadinessTrack> = {
 
 /** Готовность одним словом и фразой для клиента. ready: готово; waiting_us: от клиента ничего не нужно, ждет команду Echo AI. */
 export interface Readiness {
-  state: "ready" | "partial" | "todo" | "attention" | "unknown" | "skipped" | "waiting_us" | "manual";
+  state: "ready" | "partial" | "todo" | "attention" | "unknown" | "skipped" | "waiting_us" | "waiting_helper" | "manual";
   text: string;
 }
 
@@ -78,6 +80,7 @@ export function readiness(steps: SetupStep[]): { analytics: Readiness; articles:
   else if (of(ar, "todo").length > 0) articles = { state: "todo", text: `Осталось: ${titles(of(ar, "todo"))}` };
   else if (of(ar, "unknown").length > 0) articles = { state: "unknown", text: `Нет данных: ${titles(of(ar, "unknown"))}` };
   else if (access?.waitingUs) articles = { state: "waiting_us", text: access.note };
+  else if (access?.helper) articles = { state: "waiting_helper", text: access.note };
   // раздел сайта без нашей публикации: не «готова», статьи ставит клиент (решение 94, приемка PR 926, Д1)
   else if (access?.manual) articles = { state: "manual", text: "Ставите сами: статьи выходят в разделе сайта, сами мы их не публикуем" };
   else articles = { state: "ready", text: "Готова: бриф заполнен, место для статей подключено" };
@@ -258,6 +261,51 @@ function googleSteps(me: Me): SetupStep[] {
   const steps = [make("search_console", "Google Search Console", grants.gsc, offers.gsc, site?.gsc_site_url, `Сайт ${site?.gsc_site_url ? gscLabel(site.gsc_site_url).title : ""}`)];
   if (site?.ga4_property_id || (offers.ga4 && !offers.gsc)) steps.push(make("ga4", "Google Analytics 4 (GA4)", grants.ga4, offers.ga4, site?.ga4_property_id, `Ресурс №${site?.ga4_property_id ?? ""}`));
   return steps;
+}
+
+export type PublishConnectionLoad = { status: "loading" } | { status: "failed" } | { status: "ready"; data: PublishConnection };
+
+/**
+ * Шаг места публикации по единому статусу сервера GET /api/publish-connection (приемка PR 926, С1): тот же источник, что у
+ * экрана «Подключение блога», поэтому Главная не пишет «Готова», когда сервер говорит «настраивает команда» или «ошибка».
+ * Локальные ответы (доступ WordPress, репозиторий, блог, раздел сайта) дают только текст шага, итог решает сервер:
+ * error = нужно действие; team_pending и остановленный у нас публикатор = настраиваем мы; developer_pending = ждем помощника;
+ * manual = ставите сами; action_required = не сделано; нет ответа = нет данных. Пропуск клиента сохраняется, кроме ошибки.
+ */
+export function applyPublishConnection(steps: SetupStep[], pc: PublishConnectionLoad | undefined): SetupStep[] {
+  if (!pc || pc.status === "loading") return steps;
+  return steps.map((s) => (s.id === "access" ? accessFromServer(s, pc) : s));
+}
+
+function accessFromServer(s: SetupStep, pc: Exclude<PublishConnectionLoad, { status: "loading" }>): SetupStep {
+  const plain: SetupStep = { id: s.id, title: s.title, state: s.state, note: s.note, ...(s.optional ? { optional: true } : {}) };
+  const keepSkip = s.state === "skipped";
+  // свой ответ шага уже «нет данных» с причиной: его текст точнее общего
+  if (pc.status === "failed") return keepSkip || s.state === "unknown" ? s : { ...plain, state: "unknown", note: "Нет данных: статус подключения блога не получен" };
+  const d = pc.data;
+  switch (d.state) {
+    case "error":
+      return { ...plain, state: "attention", note: "Публикация статей остановилась: откройте «Подключение блога», там написано, что исправить" };
+    case "team_pending":
+      return {
+        ...plain,
+        state: "done",
+        waitingUs: true,
+        note: d.reason === "server_pending" ? "Доступ предоставлен; публикацию в Тильду включает команда Echo AI, до этого статьи не выходят" : "Доступ сохранен; формат статьи подтверждает команда Echo AI, до этого статьи не выходят",
+      };
+    case "developer_pending":
+      return { ...plain, state: "done", helper: true, note: "Подключение передано помощнику: когда он закончит, нажмите «Проверить подключение» на экране «Подключение блога»" };
+    case "manual":
+      return keepSkip ? s : { ...plain, state: "done", manual: true, note: s.state === "done" ? s.note : "Статьи ставите вы: своего канала публикации для этого сайта у нас нет, подробнее на экране «Подключение блога»" };
+    case "connected": {
+      if (d.publisher === "hold") return { ...plain, state: "done", waitingUs: true, note: "Подключено, но публикация у нас приостановлена для проверки: от вас ничего не нужно, статьи подождут" };
+      if (d.publisher === "off") return { ...plain, state: "done", waitingUs: true, note: "Подключено; автоматическую публикацию на нашей стороне еще не запустили: от вас ничего не нужно" };
+      if (d.kind === "repo" && d.merge === "manual") return { ...plain, state: "done", note: "Подключено: статьи приходят запросом на слияние в репозиторий и выходят, когда вы его сливаете" };
+      return { ...plain, state: "done", note: s.state === "done" && !s.manual && !s.waitingUs ? s.note : "Подключено: согласованные статьи выходят сами" };
+    }
+    default:
+      return keepSkip ? s : { ...plain, state: "todo", note: s.state === "todo" ? s.note : "Нужно ваше действие: откройте «Подключение блога»" };
+  }
 }
 
 /** Шаги запуска по docs/CABINET.md, раздел 1. Состояние берется только из ответа сервера. */

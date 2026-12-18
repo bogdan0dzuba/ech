@@ -267,7 +267,7 @@ def card(db: Session, client: Client) -> dict:
         "owner": None if owner is None else {k: v for k, v in owner.items() if k != "user_id"},
         "plan": pack,
         "stage": stage,
-        "ready": stage_mod.is_ready(stage, publish["state"] if publish else None),
+        "ready": stage_mod.is_ready(stage, publish["state"] if publish else None, site_off=client.site_off_at is not None),
         "sources": sources,
         "publish": None if publish is None else {
             k: publish.get(k) for k in ("state", "kind", "reason", "fix", "handoff", "blog_place")},

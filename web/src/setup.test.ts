@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
-import type { Connection, Me, WordPressAccess } from "./api/types";
+import type { Connection, Me, PublishConnection, WordPressAccess } from "./api/types";
 import { GA4_SCOPE, GSC_SCOPE } from "./google";
-import { computeSteps, needsYandexHint, readiness, type WordPressLoad } from "./setup";
+import { applyPublishConnection, computeSteps, needsYandexHint, readiness, type PublishConnectionLoad, type WordPressLoad } from "./setup";
 
 const base: Me = {
   user: { id: "u", display_name: "Иван Петров", yandex_login: "ivan", email: null, yandex_linked: true },
@@ -27,13 +27,14 @@ describe("шаги запуска", () => {
     expect(step.state).toBe("done");
     expect(step.note).toBe("Статьи в разделе https://a.ru/blog/. Мы не публикуем сами: вы или помощник ставите страницу и вносите адрес");
   });
-  it("решение 926, приемка Д1: раздел сайта без Тильды это «Ставите сами», а не «Готова»; с Тильдой готова", () => {
+  it("решение 926, приемка Д1: раздел сайта без Тильды это «Ставите сами», а не «Готова»; с Тильдой готова (без статуса сервера, итог решает он: ниже)", () => {
     const site = { url: "https://a.ru", engine: "other" as const, blog_place: "path" as const, blog_url: "https://a.ru/blog/", metrika_counter_id: null, webmaster_host_id: null };
     const manual = readiness(computeSteps({ ...base, site }, { briefFilled: true }));
     expect(manual.articles.state).toBe("manual");
     const tilda = readiness(computeSteps({ ...base, site: { ...site, engine: "tilda" as const, tilda_connected: true } }, { briefFilled: true }));
     expect(tilda.articles.state).toBe("ready");
   });
+
   it("сайт и счетчик выбраны: шаги готовы", () => {
     const me = { ...base, site: { url: "https://a.ru", engine: "tilda" as const, blog_place: "subdomain" as const, metrika_counter_id: "1", webmaster_host_id: "h" } };
     expect(get(me, "site").state).toBe("done");
@@ -312,5 +313,52 @@ describe("шаг «Доступ» у сайта из репозитория GitH
     const s = step(acc("no_format"));
     expect(s.state).toBe("done");
     expect(s.note).toMatch(/не выходят/);
+  });
+});
+
+// Итог места публикации по GET /api/publish-connection, как на экране «Подключение блога» (приемка PR 926, С1).
+describe("готовность статей по статусу сервера (приемка PR 926, С1)", () => {
+  const site = { url: "https://a.ru", engine: "tilda" as const, blog_place: "path" as const, blog_url: "https://a.ru/blog/", metrika_counter_id: "1", webmaster_host_id: "h", tilda_connected: true };
+  const pc = (state: PublishConnection["state"], extra: Partial<PublishConnection> = {}): PublishConnectionLoad => ({
+    status: "ready",
+    data: { state, kind: "tilda", reason: null, fix: null, handoff: null, handoff_at: null, blog_place: "path", blog_url: "https://a.ru/blog/", publisher: "on", ...extra },
+  });
+  const run = (me: Me, load: PublishConnectionLoad | undefined, skipped?: ReadonlySet<string>) => applyPublishConnection(computeSteps(me, { briefFilled: true, skipped }), load);
+  const access = (steps: ReturnType<typeof run>) => steps.find((s) => s.id === "access")!;
+  const me = { ...base, site };
+
+  it("Тильду подключил админ, сервер включает публикацию (server_pending): «Настраиваем мы», не «Готова»", () => {
+    const steps = run(me, pc("team_pending", { reason: "server_pending" }));
+    const r = readiness(steps).articles;
+    expect(r.state).toBe("waiting_us");
+    expect(r.text).toMatch(/Тильду включает команда Echo AI/);
+  });
+  it("ошибка на сервере (engine_changed): «Нужно действие», шаг попадает в нерешенные", () => {
+    const steps = run(me, pc("error", { kind: "blog", reason: "engine_changed", fix: "engine_changed" }));
+    expect(access(steps).state).toBe("attention");
+    expect(readiness(steps).articles.state).toBe("attention");
+  });
+  it("передано помощнику: «Ждем помощника»", () => {
+    expect(readiness(run(me, pc("developer_pending", { handoff: "agent" }))).articles.state).toBe("waiting_helper");
+  });
+  it("ручной раздел: «Ставите сами»; адрес без канала (action_required): не сделано", () => {
+    expect(readiness(run(me, pc("manual"))).articles.state).toBe("manual");
+    const todo = run(me, pc("action_required", { fix: "no_access" }));
+    expect(access(todo).state).toBe("todo");
+  });
+  it("подключено, но публикатор у нас не запущен: «Настраиваем мы»; запущен: «Готова»", () => {
+    expect(readiness(run(me, pc("connected", { publisher: "off" }))).articles.state).toBe("waiting_us");
+    expect(readiness(run(me, pc("connected"))).articles.state).toBe("ready");
+  });
+  it("нет ответа сервера: «Нет данных», а не «Готова»; пропуск клиента сохраняется, кроме ошибки", () => {
+    expect(readiness(run(me, { status: "failed" })).articles.state).toBe("unknown");
+    const skip = new Set(["access"]);
+    const noPlace = { ...base, site: { ...site, blog_place: null, tilda_connected: false } };
+    expect(access(run(noPlace, pc("action_required"), skip)).state).toBe("skipped");
+    expect(access(run(noPlace, pc("error", { fix: "engine_changed" }), skip)).state).toBe("attention");
+  });
+  it("ответ еще идет: шаги не меняются", () => {
+    const before = computeSteps(me, { briefFilled: true });
+    expect(applyPublishConnection(before, { status: "loading" })).toEqual(before);
   });
 });

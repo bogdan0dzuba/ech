@@ -7,7 +7,7 @@ import { SessionProvider, useSession } from "../auth/session";
 import { GA4_SCOPE, GSC_SCOPE } from "../google";
 import Connect from "./Connect";
 import Home from "./Home";
-import { homeStubs } from "./homeStubs";
+import { homeStubs, pcStub } from "./homeStubs";
 
 // Issue #568, повторный E2E 16.12 (#558): у Лиды на WordPress подключены Метрика, Вебмастер, Search Console и GA4, пароль приложения
 // не выдан, статья утверждена. «Подключения» говорили «5 из 6, доступ не подключен», статья «Ждет доступа к сайту», а «Обзор»
@@ -37,6 +37,7 @@ function api(over: Record<string, unknown> = {}) {
     getWordPressAccess: vi.fn().mockResolvedValue({ status: "not_connected" }),
     getBlog: vi.fn().mockResolvedValue({ configured: false, state: "not_configured", host: null }),
     getProbe: vi.fn().mockResolvedValue(null),
+    getPublishConnection: vi.fn().mockResolvedValue(pcStub("action_required", "wordpress", { reason: "no_access", fix: "no_access" })),
     ...over,
   };
 }
@@ -88,7 +89,7 @@ describe("«Обзор» и публикация (Issue #568)", () => {
   });
 
   it("доступ выдан, статьи в порядке: «все пройдены», блока «Нужно от вас» нет", async () => {
-    show(api({ getWordPressAccess: vi.fn().mockResolvedValue({ status: "connected" }), listArticles: vi.fn().mockResolvedValue([{ ...approvedNoAccess, publish_target: { ready: true, kind: "wordpress", reason: null } }]) }), "home");
+    show(api({ getWordPressAccess: vi.fn().mockResolvedValue({ status: "connected" }), getPublishConnection: vi.fn().mockResolvedValue(pcStub("connected", "wordpress")), listArticles: vi.fn().mockResolvedValue([{ ...approvedNoAccess, publish_target: { ready: true, kind: "wordpress", reason: null } }]) }), "home");
     await screen.findByText("Все обязательные шаги запуска пройдены.");
     expect(screen.queryByRole("heading", { name: "Нужно от вас" })).toBeNull();
     // Обязательные шаги пройдены: вместо карточки запуска одна строка «Подключения: ...» со ссылкой (B14.11), шагов нет.
@@ -99,7 +100,7 @@ describe("«Обзор» и публикация (Issue #568)", () => {
   });
 
   it("ответ о доступе не получен: «нет данных» по имени шага, не «все пройдены» и не «не выдан»", async () => {
-    show(api({ getWordPressAccess: vi.fn().mockRejectedValue(new Error("сбой")), listArticles: vi.fn().mockResolvedValue([]) }), "home");
+    show(api({ getWordPressAccess: vi.fn().mockRejectedValue(new Error("сбой")), getPublishConnection: vi.fn().mockRejectedValue(new Error("сбой")), listArticles: vi.fn().mockResolvedValue([]) }), "home");
     await screen.findByText("Нет данных: Доступ к сайту для публикации.");
     expect(launch().getByText("Состояние доступа получить не удалось")).toBeTruthy();
     // Обязательный шаг без данных: просим открыть и проверить.
@@ -108,7 +109,7 @@ describe("«Обзор» и публикация (Issue #568)", () => {
   });
 
   it("сбой списка статей: шапка говорит «нет данных о статьях», а не «все пройдены»", async () => {
-    show(api({ getWordPressAccess: vi.fn().mockResolvedValue({ status: "connected" }), listArticles: vi.fn().mockRejectedValue(new Error("сбой")) }), "home");
+    show(api({ getWordPressAccess: vi.fn().mockResolvedValue({ status: "connected" }), getPublishConnection: vi.fn().mockResolvedValue(pcStub("connected", "wordpress")), listArticles: vi.fn().mockRejectedValue(new Error("сбой")) }), "home");
     await screen.findByText("Нет данных о статьях.");
     expect(screen.queryByText(/Все обязательные шаги запуска пройдены/)).toBeNull();
   });
@@ -136,7 +137,7 @@ describe("«Обзор» и публикация (Issue #568)", () => {
 
   it("сбой ответа о доступе при пропуске: одно утверждение «Пропущено», без «нет данных»", async () => {
     window.localStorage.setItem("echo.connections.skipped.v1:c1", '["access"]');
-    show(api({ getWordPressAccess: vi.fn().mockRejectedValue(new Error("сбой")), listArticles: vi.fn().mockResolvedValue([]) }), "home");
+    show(api({ getWordPressAccess: vi.fn().mockRejectedValue(new Error("сбой")), getPublishConnection: vi.fn().mockRejectedValue(new Error("сбой")), listArticles: vi.fn().mockResolvedValue([]) }), "home");
     await screen.findByText("Статьи не будут выходить: пропущен шаг «Доступ к сайту для публикации».");
     expect(screen.queryByText(/Нет данных/)).toBeNull();
     expect(screen.queryByText("Состояние доступа получить не удалось")).toBeNull();

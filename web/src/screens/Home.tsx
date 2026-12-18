@@ -4,7 +4,7 @@ import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import { useApi } from "../api/context";
 import { useMe } from "../auth/session";
 import { briefFilled } from "../brief-fields";
-import { computeSteps, EMAIL_USER_YANDEX_HINT, needsYandexHint, readiness, type BlogLoad, type Readiness, type SetupStep } from "../setup";
+import { applyPublishConnection, computeSteps, EMAIL_USER_YANDEX_HINT, needsYandexHint, readiness, type BlogLoad, type Readiness, type SetupStep } from "../setup";
 import { badgeOf as connBadge, connectionsSummary, publishKind, serviceViews, useSkipped } from "../connections";
 import { type ArticlesLoad, headline, needFromYou, STEP_LINKS } from "../overview";
 import { useLoadable } from "./Connections";
@@ -45,6 +45,7 @@ const READY_LABEL: Record<Readiness["state"], { label: string; tone?: "ok" | "wa
   unknown: { label: "Нет данных" },
   skipped: { label: "Пропущено" },
   waiting_us: { label: "Настраиваем мы", tone: "accent" },
+  waiting_helper: { label: "Ждем помощника", tone: "accent" },
   manual: { label: "Ставите сами" },
 };
 
@@ -127,6 +128,8 @@ export default function Home() {
   const wordpress = useLoadable(() => api.getWordPressAccess(), Boolean(me.site) && kind === "wordpress");
   const repo = useLoadable(() => api.getRepoAccess(), Boolean(me.site) && kind === "repo");
   const blogRaw = useLoadable(() => api.getBlog(), Boolean(me.site) && kind === "blog");
+  // Итог места публикации решает единый статус сервера, как на экране «Подключение блога» (приемка PR 926, С1).
+  const pc = useLoadable(() => api.getPublishConnection(), Boolean(me.site));
   const views = serviceViews(me, skipped, {
     wordpress: me.site && kind === "wordpress" ? wordpress : undefined,
     repo: me.site && kind === "repo" ? repo : undefined,
@@ -134,16 +137,27 @@ export default function Home() {
   });
   const blog: BlogLoad | undefined = me.site && kind === "blog" ? blogRaw : undefined;
   const briefLoading = brief.status === "loading";
-  const steps = computeSteps(me, { briefFilled: brief.status === "ready" ? briefFilled(brief.data.data) : null, skipped, blog, wordpress: me.site && kind === "wordpress" ? wordpress : undefined, repo: me.site && kind === "repo" ? repo : undefined });
+  const steps = applyPublishConnection(
+    computeSteps(me, { briefFilled: brief.status === "ready" ? briefFilled(brief.data.data) : null, skipped, blog, wordpress: me.site && kind === "wordpress" ? wordpress : undefined, repo: me.site && kind === "repo" ? repo : undefined }),
+    // пока идет свой ответ шага, статус сервера не применяем: шаг не мигает «не сделано» до ответа (Issue #568)
+    me.site && (kind === "wordpress" ? wordpress : kind === "repo" ? repo : blogRaw).status !== "loading" ? pc : undefined,
+  );
   // Метка шага, у которого есть строка на «Подключениях», берется из нее: «В процессе» там значит «В процессе» и здесь.
   // Google в «Подключениях» одна строка на два шага (Search Console и GA4), поэтому у них метки свои.
   const viewOf = (id: SetupStep["id"]) => (id === "site" || id === "metrika" || id === "webmaster" ? views.find((v) => v.id === id) : id === "access" ? views.find((v) => v.id === (kind !== "blog" || !me.site ? "access" : "blog")) : undefined);
   const badgeOf = (st: SetupStep) => {
     const v = viewOf(st.id);
     // Пропущенное шагом так и называется: у блога пропуск может стоять на старой пометке «access», которую строка «Блог» не читает.
+    // Место публикации по статусу сервера: метка из него, а не из строки «Подключений» (приемка PR 926, С1).
+    if (st.id === "access" && pc.status === "ready") {
+      if (st.waitingUs) return { label: "Настраиваем мы" };
+      if (st.helper) return { label: "Ждем помощника" };
+      if (st.manual) return { label: "Ставите сами" };
+      if (st.state === "attention") return STATE_LABEL.attention;
+    }
     return v && st.state !== "not_offered" && st.state !== "skipped" ? connBadge(v) : STATE_LABEL[st.state];
   };
-  const pending = briefLoading || (Boolean(me.site) && ((kind === "wordpress" ? wordpress : kind === "repo" ? repo : blogRaw).status === "loading"));
+  const pending = briefLoading || (Boolean(me.site) && ((kind === "wordpress" ? wordpress : kind === "repo" ? repo : blogRaw).status === "loading" || pc.status === "loading"));
   const need = needFromYou(steps, articles, pending);
   const sum = connectionsSummary(me, views);
   const mode = launchMode(steps, pending);

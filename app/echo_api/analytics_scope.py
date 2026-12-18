@@ -55,7 +55,8 @@ ISO_DATE = re.compile(r"\d{4}-\d{2}-\d{2}")
 
 # причины фильтра, который нельзя посчитать (scope.reason), и текст простыми словами для экрана
 REASONS = {
-    "no_page_split": "Этот показатель сервис не делит по страницам, поэтому для выбранной группы его нет.",
+    "no_page_split": "Этот показатель по страницам сайта не собирается, поэтому для выбранной группы его нет.",
+    "not_computed": "Среднюю позицию по группе материалов сервис пока не считает.",
     "other_basis": "Для остальных страниц это число не считается: у сайта и у статей оно считается по-разному.",
     "custom_range": "Для своего диапазона дат числа по группам материалов не собираются: доступны 28 дней, 90 дней "
                     "и период с начала работы.",
@@ -160,11 +161,12 @@ def _unsupported(out: dict, reason: str, status: str = "no_data") -> dict:
     return out
 
 
-def _empty(out: dict, reason: str) -> dict:
-    """Фильтр поддерживается, но данных пока нет (сбор не шел, источник не подключен): не ноль и не unsupported."""
+def _empty(out: dict, reason: str, status: str = "no_data") -> dict:
+    """Фильтр поддерживается, но данных пока нет (сбор не шел, источник не подключен): не ноль и не unsupported.
+    status error: последний сбор снимка закончился сбоем, это сбой, а не «нет данных»."""
     out["scope"]["reason"] = reason
     out["scope"]["text"] = REASONS.get(reason)
-    out.update(status="no_data", reason=reason, current=None, previous=None, changes=None, days=[],
+    out.update(status=status, reason=reason, current=None, previous=None, changes=None, days=[],
                previous_days=[])
     return out
 
@@ -186,7 +188,7 @@ def _from_snapshot(db: Session, client_id, out: dict, source: str, scope: str, p
     if block is None:
         return _empty(out, got.get("reason") or "not_collected_yet")
     if block["status"] != "ok":
-        return _empty(out, block["reason"] or "not_collected_yet")
+        return _empty(out, block["reason"] or "not_collected_yet", "error" if block["status"] == "error" else "no_data")
     if source == "google_search":
         keys = ("impressions", "clicks") if scope == "echo" else ("clicks",)
         values = _block_values(block, scope, keys)
@@ -195,8 +197,8 @@ def _from_snapshot(db: Session, client_id, out: dict, source: str, scope: str, p
             values["ctr"] = round(clicks * 100 / shows, 2) if shows and clicks is not None else None
             keys = keys + ("ctr",)
         out["metrics"] = _metrics("google_search", keys)
-        missing = [("impressions", "other_basis"), ("ctr", "other_basis"), ("avg_position", "no_page_split")] \
-            if scope == "rest" else [("avg_position", "no_page_split")]
+        missing = [("impressions", "other_basis"), ("ctr", "other_basis"), ("avg_position", "not_computed")] \
+            if scope == "rest" else [("avg_position", "not_computed")]
         basis = "search_console_by_page"
     else:
         raw = _block_values(block, scope, ("visits", "leads"))
@@ -268,7 +270,7 @@ def _yandex_echo(db: Session, client_id, out: dict, body: dict, period: str) -> 
     prev_w, prev_pts = window(prev_first, first - timedelta(days=1)) if period != "start" else (None, [])
     out["metrics"] = _metrics("search", ("impressions", "clicks", "ctr"))
     out["scope"].update(basis="yandex_webmaster_queries_by_page", articles=_count_articles(db, client_id, last),
-                        unsupported_metrics=[{"key": "avg_position", "reason": "no_page_split"}])
+                        unsupported_metrics=[{"key": "avg_position", "reason": "not_computed"}])
     out["current"], out["days"], out["previous_days"] = cur_w, pts, prev_pts
     if all(v is None for v in cur_w["values"].values()):
         return _empty(out, "days_not_final")

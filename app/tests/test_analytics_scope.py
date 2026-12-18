@@ -206,7 +206,7 @@ def test_scope_google_search_from_article_snapshot(web, db, cid):
     assert echo["current"]["values"] == {"impressions": 300, "clicks": 15, "ctr": 5.0}
     assert [m["key"] for m in echo["metrics"]] == ["impressions", "clicks", "ctr"]
     assert echo["previous"] is None and echo["compare_reason"] == "no_previous_snapshot" and echo["days"] == []
-    assert echo["scope"]["unsupported_metrics"] == [{"key": "avg_position", "reason": "no_page_split"}]
+    assert echo["scope"]["unsupported_metrics"] == [{"key": "avg_position", "reason": "not_computed"}]
     rest = periods(web, "google_search", "28", scope="rest")
     assert rest["current"]["values"] == {"clicks": 35}  # клики сайта минус клики статей; показы другой основы
     assert {u["key"] for u in rest["scope"]["unsupported_metrics"]} == {"impressions", "ctr", "avg_position"}
@@ -468,3 +468,36 @@ def test_traffic_sources_group_filter_is_unsupported_not_whole_site(web, db, cid
         assert body["rows"] == [] and body["total"] is None
     assert get(web, "/api/site/traffic-sources")["scope"]["supported"] is True
     assert web.get("/api/site/traffic-sources", params={"scope": "x"}).status_code == 422
+
+
+def test_snapshot_error_stays_error_under_scope(web, db, cid):
+    a = published(db, cid, "a", today() - timedelta(days=60), url="https://example.ru/blog/a/")
+    snapshot(db, cid, "google_search", "28", {}, {"impressions": 1000, "clicks": 50},
+             pages=[(a, {"impressions": 200, "clicks": 12})])
+    row = db.get(ArticleWindow, (cid, "google_search", "28"))
+    row.status, row.error, row.fetched_at, row.day_from, row.day_to = "error", "timeout", None, None, None
+    db.commit()
+    body = periods(web, "google_search", "28", scope="echo")
+    assert body["status"] == "error" and body["current"] is None and body["scope"]["supported"] is True
+
+
+def test_yandex_echo_reads_only_own_client_days(web, db, cid, monkeypatch):
+    from echo_api.models import Client
+    monkeypatch.setattr(article_results, "FINAL_DAYS", 3)
+    end = today() - timedelta(days=3)
+    put(db, cid, "search", end - timedelta(days=59), end, lambda i: {"impressions": 1000, "clicks": 50})
+    other = Client(name="Другой", slug="other-client")
+    db.add(other)
+    db.commit()
+    db.add(Site(client_id=other.id, url="https://other.ru", engine="wordpress"))
+    db.commit()
+    x = published(db, other.id, "x", today() - timedelta(days=60), url="https://other.ru/x/")
+    for i in range(56):
+        d = end - timedelta(days=55) + timedelta(days=i)
+        db.add(YandexQaDay(client_id=cid, day=d, subject=HOST, read_at=now(), read_age=5, impressions=1, clicks=1))
+        db.add(YandexQaDay(client_id=other.id, day=d, subject=HOST, read_at=now(), read_age=5, impressions=1,
+                           clicks=1))
+        db.add(ArticleSearchDay(publication_id=x, day=d, client_id=other.id, subject=HOST, impressions=99, clicks=9))
+    db.commit()
+    body = periods(web, "search", "28", scope="echo")
+    assert body["current"]["values"]["impressions"] == 0 and body["current"]["values"]["clicks"] == 0  # чужих нет

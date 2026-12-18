@@ -34,6 +34,7 @@ case "\$cmd" in
   "sudo -n /opt/echo/bin/deploy-switch "*) args=\${cmd#sudo -n /opt/echo/bin/deploy-switch }; "$T/ds" \$args; rc=\$? ;;
   "test -x /opt/echo/bin/echo-ctl") [[ ! -f "$T/ctl-down" ]] || exit 255; [[ -f "$T/ctl" ]]; rc=\$? ;;
   "sudo -n /opt/echo/bin/echo-ctl status") cat "$T/ctl"; rc=0 ;;
+  "sudo -n /opt/echo/bin/echo-ctl site-live-follow") echo "follow \$(basename "\$(readlink "$T/current" 2>/dev/null)" 2>/dev/null)" >> "$T/follow"; rc=\$(cat "$T/follow-rc" 2>/dev/null || echo 0); echo "site-live=x" ;;
   *) echo "неожиданная команда ssh: \$cmd" >&2; exit 99 ;;
 esac
 echo "\$cmd" >> "$T/ssh.log"
@@ -60,7 +61,7 @@ for id in $A $B $C; do mkdir -p "$T/releases/$id/site"; echo "$id" > "$T/release
 fail() { echo "ПРОВАЛ: $*" >&2; exit 1; }
 cur() { basename "$(readlink "$T/current" 2>/dev/null)" 2>/dev/null || true; }
 prev() { cat "$T/previous" 2>/dev/null || true; }
-reset() { rm -rf "$T/status-empty" "$T/misroute" "$T/ctl-down" "$T/current" "$T/previous" "$T/apiver" "$T/bad" "$T/health-bad" "$T/down" "$T/drop-after" "$T/ssh.log" "$T/log"; touch "$T/unit"; rm -f "$T/ctl"; }
+reset() { rm -rf "$T/follow" "$T/follow-rc" "$T/summary" "$T/status-empty" "$T/misroute" "$T/ctl-down" "$T/current" "$T/previous" "$T/apiver" "$T/bad" "$T/health-bad" "$T/down" "$T/drop-after" "$T/ssh.log" "$T/log"; touch "$T/unit"; rm -f "$T/ctl"; }
 sw() { "$T/ds" switch "$1" 2>/dev/null; }
 rec() {  # rec <аргументы deploy-recover.sh>: код выхода в $rc, вывод в $T/out
   rc=0
@@ -206,5 +207,29 @@ grep -q "откат вернул код 11" "$T/out" || fail "17: нет соо�
 reset; sw "$A"; sw "$B"; sw "$C"; echo "$A" > "$T/misroute"
 rec manual-rollback
 [[ $rc == 1 ]] || { cat "$T/out"; fail "18: откат не на previous принят (rc=$rc)"; }
+
+# 19. страницы echo-ai.tech (решение 895, часть 5а): после сверки site-live переводится на фактический текущий релиз
+reset; sw "$A"; sw "$B"; echo "$B" > "$T/health-bad"
+rec after-failure "$B" "$A" 1
+[[ $rc == 0 && "$(cat "$T/follow" 2>/dev/null)" == "follow $A" ]] || { cat "$T/out"; fail "19: follow не вызван после отката на $A (rc=$rc)"; }
+# 19б. сборки под релиз нет (код 5): предупреждение, итог отката не меняется
+reset; sw "$A"; sw "$B"; echo "$B" > "$T/health-bad"; echo 5 > "$T/follow-rc"
+rec after-failure "$B" "$A" 1
+[[ $rc == 0 ]] && grep -q "без статей блога" "$T/out" && grep -q "Блог echo-ai.tech" "$T/summary" || { cat "$T/out"; fail "19б: код 5 follow (rc=$rc)"; }
+# 19в. follow не сработал (старый echo-ctl, код 1): итог отката тот же, в сводке «нужен человек»
+reset; sw "$A"; sw "$B"; echo "$B" > "$T/health-bad"; echo 1 > "$T/follow-rc"
+rec after-failure "$B" "$A" 1
+[[ $rc == 0 ]] && grep -q "site-live-follow, код 1" "$T/summary" || { cat "$T/out"; fail "19в: сбой follow (rc=$rc)"; }
+# 19г. откат не удался: follow все равно по факту сервера, код отказа сохраняется
+reset; sw "$A"; sw "$B"; sw "$C"; echo "$A" > "$T/misroute"; echo "$C" > "$T/health-bad"
+rec after-failure "$C" "$B" 0
+[[ $rc == 1 && -s "$T/follow" ]] || { cat "$T/out"; fail "19г: rc=$rc, follow $(cat "$T/follow" 2>/dev/null)"; }
+# 19д. неверные аргументы: к серверу не обращаемся
+reset; rec after-failure zz none 0
+[[ $rc == 2 && ! -e "$T/follow" ]] || fail "19д: rc=$rc, follow при неверных аргументах"
+# 19е. ручной откат: follow после отката
+reset; sw "$A"; sw "$B"
+rec manual-rollback
+[[ $rc == 0 && "$(cat "$T/follow" 2>/dev/null)" == "follow $A" ]] || { cat "$T/out"; fail "19е: ручной откат без follow (rc=$rc)"; }
 
 echo "deploy-recover: все проверки прошли"

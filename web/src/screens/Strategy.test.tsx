@@ -202,7 +202,7 @@ describe("Стратегия продвижения", () => {
 
   it("устаревшая версия: баннер с причиной, согласования нет", async () => {
     show({ getStrategy: vi.fn().mockResolvedValue(state({ stale: ["vetoes_changed", "brief_changed"] })) });
-    expect(await screen.findByText(/вы отклонили или вернули тему, изменилась анкета компании/)).toBeTruthy();
+    expect(await screen.findByText(/вы отклонили, вернули или заменили тему, изменилась анкета компании/)).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Согласовать план месяца" })).toBeNull();
   });
 

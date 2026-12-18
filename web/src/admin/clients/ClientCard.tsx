@@ -10,9 +10,9 @@ import { AdminOnlyNotice, SectionClosedNotice } from "../AdminOnly";
 import { aiKeyErrorText, isAdminOnly, isSectionClosed } from "../aiKeys";
 import ClientActions from "./ClientActions";
 import { ContactsEditor, Duplicates } from "./ClientOwner";
-import { PlanCell, PublishBadge, StageBadge } from "./parts";
+import { PlanCell, PublishBadge, sourceLines, StageBadge } from "./parts";
 import { useClientPayments } from "./useClientPayments";
-import { activityText, ARTICLE_STATUS, ASK_EMAIL_TEXT, countsText, domainOf, loginText, nextActionText, OWNER_STATE, ownerStateOf, problemWhere, PROGRESS_WHO, PUB_STATUS, publishFixText, publishLabel, reasonText, SOURCE, STAGE, STATE, whenText } from "./view";
+import { activityText, ARTICLE_STATUS, ASK_EMAIL_TEXT, countsText, domainOf, loginText, nextActionText, OWNER_STATE, ownerStateOf, problemWhere, PROGRESS_WHO, PUB_STATUS, publishFixText, publishLabel, reasonText, SOURCE, sourceLook, STAGE, whenText } from "./view";
 
 import "../../styles/clients.css";
 import { CompanyProfileAdmin } from "./CompanyProfileAdmin";
@@ -286,15 +286,18 @@ function UpdatedAt({ sources }: { sources: AdminClientSource[] }) {
 }
 
 function SourceRow({ s }: { s: AdminClientSource }) {
-  const st = STATE[s.state];
+  const st = sourceLook(s.key, s.state, s);
+  const l = sourceLines(s.key, s.state, s);
   const google = s.key === "gsc" || s.key === "ga4";
   return (
-    <li className="cl-source">
+    <li className="cl-source" data-source={s.key} data-state={s.state}>
       <div className="cl-source-head">
         <b>{SOURCE[s.key].label}{SOURCE[s.key].optional ? <span className="muted"> (необязательно)</span> : null}</b>
         <Badge tone={st.tone} plain={!st.tone}>{st.label}</Badge>
       </div>
-      {reasonText(s.reason) && s.state !== "ok" && <p className="small muted">{reasonText(s.reason)}</p>}
+      {l.reason && <p className="small muted">{l.reason}</p>}
+      <p className="xs muted">{l.checked}</p>
+      {s.state !== "ok" && <p className="small"><span className="muted">Что делать: </span>{l.advice}</p>}
       {s.parts.length > 0 && (
         <ul className="cl-parts">
           {s.parts.map((p) => (

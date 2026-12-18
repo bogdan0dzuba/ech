@@ -1,0 +1,43 @@
+# Шаблон .github/workflows/check.yml репозитория статей echo-ai-blog (решение 895, часть 5б; docs/SITE-REPO-ISOLATION.md,
+# раздел 3). Кладется в echo-ai-blog как есть: приложение Echo AI этот файл менять не может (нет права Workflows).
+# Только чтение: код проверки и сборщика из публичного ech (main, без ключа), npm только в каталоге кода ech, из выгрузки PR
+# ничего не исполняется, статьи читаются из объектов git. Без правил ветки (вариант 1) проверка не обязательна: сигнал владельцу
+# сайта и условие mergeable_state для автослияния; защита сайта в выкладке (решение сервера по каждому файлу).
+name: Проверка статьи
+
+on:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    name: check
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: pr
+          fetch-depth: 2
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: bogdan0dzuba/ech
+          ref: main
+          path: ech
+          persist-credentials: false
+          sparse-checkout: |
+            .nvmrc
+            site
+            scripts/site-live
+          sparse-checkout-cone-mode: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: ech/.nvmrc
+      - name: Зависимости сборщика (код ech)
+        working-directory: ech/site
+        run: npm ci --ignore-scripts
+      - name: Ровно одна статья blog/<slug>.md, разбор кодом сайта
+        run: bash ech/scripts/site-live/check-pr.sh pr ech/site

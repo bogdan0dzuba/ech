@@ -19,19 +19,22 @@ import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 
-from sqlalchemy import func, select, text, update
+from sqlalchemy import func, null, select, text, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
 from echo_api import (
     audit_crawl,
     audit_service,
+    company_extract,
+    company_profile_service,
     service_hold,
     site_edit,
     site_health,
     site_index,
     site_index_service,
     site_plan,
+    site_plan_changes,
     site_probe,
 )
 from echo_api.database import session_factory
@@ -43,6 +46,7 @@ log = logging.getLogger("echo_api.site_plan")
 LOCK_KEY = 364_001  # первый ключ advisory-блокировки (55_001, 110_001, 55_202 заняты другими модулями)
 PLAN_INTERVAL = 600  # секунд между запусками одного клиента, от конца прошлого запуска
 STALE_SECONDS = 720  # дольше запуск считается оборванным: проба ~25 с, обход до ~110 с, ожидание замка домена до 60 с, очередь
+INTERRUPT_RETRIES = 2  # сколько раз сам повторяем первую диагностику, оборванную без результата (служба упала во время обхода)
 WORKERS = 2
 MAX_PENDING = 6  # ждущих и идущих запусков в процессе
 HOST_RETRY = 30  # что отвечаем, если сайт этого домена уже проверяется другим клиентом
@@ -56,8 +60,15 @@ class Tools:
         return site_probe.probe(url, same_site_only=True)
 
     @staticmethod
-    def crawl(result: dict) -> dict:
-        return audit_crawl.crawl(result, detail=True)
+    def crawl(result: dict, profile: bool = False, exclude_paths=None) -> dict:
+        """profile=True (запуск извлечения «О компании», решение 935): порядок обхода company_extract.profile_order и
+        захват текста страниц в crawl["captures"] (план docs/COMPANY-PROFILE.md, раздел 4.1). Когда передавать
+        profile=True, решает пакет П2 (запуск извлечения company_profile_service.begin_run), не этот модуль.
+        exclude_paths (Issue #970, решение 982): исключаемые пути обхода, передаются только если заданы."""
+        extra = {"order": company_extract.profile_order, "capture": "profile"} if profile else {}
+        if exclude_paths:
+            extra["exclude_paths"] = exclude_paths
+        return audit_crawl.crawl(result, detail=True, **extra)
 
     @staticmethod
     def reader(home_host: str, scheme: str):
@@ -139,10 +150,19 @@ def claim(db: Session, client_id, host: str, url: str) -> Claim:
     if busy is not None:
         db.rollback()
         return Claim("limited", retry_after=HOST_RETRY)
+    values = {"host": host, "site_url": url, "started_at": func.now(), "running": True}
+    if own is not None and own.running and own.site_url == url and _first_result(own_result(own.result, url)):
+        # снова берем оборванную первую диагностику: считаем обрывы подряд, чтобы обход, роняющий службу, не повторялся
+        # без конца (решение 958, хвост приемки). Метка лежит в result до конца запуска, store ее заменит.
+        tries = interrupted(own.result) + 1
+        values["result"] = interrupted_plan(url, tries)
+        if tries >= INTERRUPT_RETRIES:
+            log.warning("первая диагностика прерывалась %d раз подряд, автоповтор после следующего обрыва остановлен", tries)
+    elif own is not None and own.site_url != url and interrupted(own.result) > 0:
+        values["result"] = null()  # метка обрывов прежнего адреса новому не переходит; SQL NULL, а не JSON null
     slot = db.scalar(
-        insert(SitePlan).values(client_id=client_id, host=host, site_url=url, started_at=func.now(), running=True)
-        .on_conflict_do_update(index_elements=[SitePlan.client_id],
-                               set_={"host": host, "site_url": url, "started_at": func.now(), "running": True})
+        insert(SitePlan).values(client_id=client_id, **values)
+        .on_conflict_do_update(index_elements=[SitePlan.client_id], set_=values)
         .returning(SitePlan.started_at))
     db.commit()  # блокировка домена снята
     return Claim("run", slot=slot)
@@ -156,11 +176,27 @@ def store(db: Session, client_id, slot, plan: dict) -> bool:
     return bool(done)
 
 
-def run_job(client_id, slot, url: str, host: str, engine: str, tools) -> None:
-    """Сам запуск (в потоке). Не бросает исключений: сбой превращается в честное «нет данных» с причиной простыми словами.
-    Слот процесса освобождается здесь."""
+def failed_keeping_baseline(db: Session, client_id, plan: dict) -> dict:
+    """Неудавшийся запуск (результат не записан, очередь не приняла работу): прежний полный срез переносится дальше, иначе
+    следующий полный прогон написал бы «первый полный прогон» (решение 982, п. 7). Сбой чтения среза план не ломает."""
     try:
+        site_plan_changes.attach(plan, db.scalar(select(SitePlan.result).where(SitePlan.client_id == client_id)))
+    except Exception:  # noqa: BLE001
+        db.rollback()
+        log.warning("план оптимизации: прежний срез не перенесен (%s)", type(sys.exc_info()[1]).__name__)
+    return plan
+
+
+def run_job(client_id, slot, url: str, host: str, engine: str, tools, profile_run=None) -> None:
+    """Сам запуск (в потоке). Не бросает исключений: сбой превращается в честное «нет данных» с причиной простыми словами.
+    Слот процесса освобождается здесь. profile_run: запуск извлечения «О компании» (решение 935, company_profile_service)
+    в том же обходе; его сбой план не роняет, а оборванный запуск закрывается статусом failed."""
+    profile_done = profile_run is None
+    try:
+        if profile_run is not None:
+            company_profile_service.mark_running(profile_run)
         plan = None
+        probe = crawl = None
         try:
             probe = tools.probe(url)
             crawl = None
@@ -168,7 +204,7 @@ def run_job(client_id, slot, url: str, host: str, engine: str, tools) -> None:
                 lock = audit_service._domain_lock(host)
                 if lock.acquire(timeout=audit_service.CRAWL_LOCK_WAIT):
                     try:
-                        crawl = tools.crawl(probe)
+                        crawl = tools.crawl(probe, profile=True) if profile_run is not None else tools.crawl(probe)
                     finally:
                         lock.release()
                 else:
@@ -186,22 +222,37 @@ def run_job(client_id, slot, url: str, host: str, engine: str, tools) -> None:
         stored = False
         try:
             with session_factory()() as db:
+                # сравнение с прошлым полным прогоном (Issue #970): «исправлено», «новое», «осталось»; неполный прогон
+                # не сравнивается и прежний полный срез переносит дальше. Сбой сравнения план не ломает
+                try:
+                    previous = db.scalar(select(SitePlan.result).where(SitePlan.client_id == client_id))
+                    site_plan_changes.attach(plan, previous)
+                except Exception:  # noqa: BLE001
+                    log.warning("план оптимизации: сравнение прогонов не собрано (%s)", type(sys.exc_info()[1]).__name__)
                 stored = store(db, client_id, slot, plan)
         except Exception:  # noqa: BLE001 - результат не лег в базу: пишем честное «нет данных», проверка не остается «идущей»
             log.warning("план оптимизации: результат не записан, пишу «нет данных» (%s)", type(sys.exc_info()[1]).__name__)
             with session_factory()() as db:
-                store(db, client_id, slot, site_plan.failed(url, "Результат проверки не удалось сохранить, повторите позже"))
+                store(db, client_id, slot, failed_keeping_baseline(
+                    db, client_id, site_plan.failed(url, "Результат проверки не удалось сохранить, повторите позже")))
+        if profile_run is not None:
+            profile_done = True
+            company_profile_service.after_crawl(client_id, profile_run, probe, crawl, tools)  # не бросает
         if stored and isinstance(plan, dict) and plan.get("status") == "ok":
             # индекс страниц для стратегии (Issue #624): список адресов и дочитывание отдельным проходом
             site_index_service.after_plan(client_id, url, probe, crawl, tools)
     except Exception:  # noqa: BLE001 - последняя страховка потока: слот освободит STALE_SECONDS
         log.warning("план оптимизации: результат не записан (%s)", type(sys.exc_info()[1]).__name__)
     finally:
+        if not profile_done:
+            company_profile_service.finish(profile_run, "failed", "internal")
         release()
 
 
-def start(db: Session, client_id, site: Site, tools, runner) -> Claim:
-    """Занять запуск и отдать работу потоку. Слот процесса (try_acquire) занят вызывающим; release здесь, если запуск не пошел."""
+def start(db: Session, client_id, site: Site, tools, runner, *, trigger: str = "site_saved", requested_by=None) -> Claim:
+    """Занять запуск и отдать работу потоку. Слот процесса (try_acquire) занят вызывающим; release здесь, если запуск не пошел.
+    Для клиента в выключателе «О компании» тот же запуск ведет извлечение сведений (trigger: site_saved, start, refresh;
+    company_profile_service.begin_run решает, нужен ли новый запуск извлечения)."""
     try:
         host = host_of(site.url)
         c = claim(db, client_id, host, site.url)
@@ -212,18 +263,66 @@ def start(db: Session, client_id, site: Site, tools, runner) -> Claim:
         release()
         return c
     engine = site.engine
+    profile_run = company_profile_service.begin_run(db, client_id, site, trigger, requested_by)  # не бросает
     try:
-        runner.submit(lambda: run_job(client_id, c.slot, site.url, host, engine, tools))
+        runner.submit(lambda: run_job(client_id, c.slot, site.url, host, engine, tools, profile_run))
     except Exception:  # noqa: BLE001 - пул не принял работу: слот освобождается, запуск не остается «идущим»
         release()
-        store(db, client_id, c.slot, site_plan.failed(site.url, "Запуск не удалось поставить в очередь, повторите позже"))
+        if profile_run is not None:
+            company_profile_service.finish(profile_run, "failed", "internal")
+        store(db, client_id, c.slot, failed_keeping_baseline(
+            db, client_id, site_plan.failed(site.url, "Запуск не удалось поставить в очередь, повторите позже")))
     return c
+
+
+def own_result(result, url: str | None):
+    """Итог запуска именно этого адреса или None (Issue #983). После смены адреса в строке до конца нового запуска лежит
+    итог прежнего адреса (его видно как устаревший); своим для нового адреса он не считается, иначе обрыв нового запуска
+    выдал бы прежний итог за новый. План без site_url (старый формат) считается своим."""
+    if not isinstance(result, dict):
+        return None
+    return result if result.get("site_url") in (None, url) else None
+
+
+def interrupted(result) -> int:
+    """Сколько раз подряд обрывалась первая диагностика (метка в result, решение 958); 0, если метки нет."""
+    if isinstance(result, dict) and isinstance(result.get("interrupted"), int) and not isinstance(result.get("interrupted"), bool):
+        return result["interrupted"]
+    return 0
+
+
+def _first_result(result) -> bool:
+    """В строке нет настоящего результата: первая диагностика еще ни разу не закончилась (пусто или только метка обрывов)."""
+    return result is None or interrupted(result) > 0
+
+
+def retry_left(result) -> bool:
+    """Оборванную первую диагностику с таким result сервер еще повторит сам: результата нет или обрывов меньше предела."""
+    return result is None or 0 < interrupted(result) < INTERRUPT_RETRIES
+
+
+def interrupted_plan(url: str, tries: int) -> dict:
+    """Метка обрывов: «нет данных» с причиной простыми словами. Пока идет повтор, экран показывает «идет проверка»; если
+    повтор тоже оборвется, клиент видит эту причину, а после предела автоповтор не ставится, остается кнопка."""
+    if tries < INTERRUPT_RETRIES:
+        reason = "Прошлая проверка сайта прервалась, повторим ее автоматически"
+    else:
+        reason = "Проверка сайта несколько раз подряд прервалась. Запустите ее заново кнопкой или напишите нам"
+    plan = site_plan.failed(url, reason)
+    plan["interrupted"] = tries
+    return plan
 
 
 def _orphan():
     """SQL-условие «запуск оборван без результата»: служба перезапускалась во время проверки (решение 958), строка
-    осталась running без result дольше STALE_SECONDS. Такой запуск снова ждет, как незапущенный."""
-    return (SitePlan.running.is_(True)) & (SitePlan.result.is_(None)) & ~_fresh(SitePlan.started_at, STALE_SECONDS)
+    осталась running без result дольше STALE_SECONDS. Такой запуск снова ждет, как незапущенный, но не больше
+    INTERRUPT_RETRIES повторов подряд (метка interrupted в result): обход, который роняет службу, не повторяется без конца.
+    Итог прежнего адреса (после смены адреса) результатом этого запуска не считается (Issue #983)."""
+    marks = SitePlan.result["interrupted"].as_integer()
+    foreign = func.coalesce(SitePlan.result["site_url"].as_string(), SitePlan.site_url) != SitePlan.site_url  # #983
+    return ((SitePlan.running.is_(True)) & ~_fresh(SitePlan.started_at, STALE_SECONDS)
+            & ((SitePlan.result.is_(None)) | (func.jsonb_typeof(SitePlan.result) == "null") | foreign
+               | ((marks > 0) & (marks < INTERRUPT_RETRIES))))
 
 
 def waiting(db: Session, client_id, site: Site | None) -> bool:
@@ -233,10 +332,12 @@ def waiting(db: Session, client_id, site: Site | None) -> bool:
     if site is None:
         return False
     row = db.execute(select(SitePlan.site_url, _orphan()).where(SitePlan.client_id == client_id)).first()
-    return row is None or row[0] != site.url or bool(row[1])
+    # «О компании» (решение 935): у клиента в выключателе нет запуска извлечения для текущего хоста сайта
+    return row is None or row[0] != site.url or bool(row[1]) or company_profile_service.needs_run(db, client_id, site)
 
 
-def auto_start(db: Session, client_id, site: Site | None, tools, runner) -> Claim | None:
+def auto_start(db: Session, client_id, site: Site | None, tools, runner, *, trigger: str = "site_saved",
+               requested_by=None) -> Claim | None:
     """Автозапуск первой диагностики после сохранения сайта (Issue #439). Те же лимит, замок домена и потолок процесса, что у
     кнопки, их автозапуск не обходит. Возвращает None, если запускать нечего (сайта нет или этот адрес уже проверялся),
     иначе Claim: run (запущено), running (уже идет), limited (рано или домен занят: retry_after секунд). Занятость процесса
@@ -245,7 +346,7 @@ def auto_start(db: Session, client_id, site: Site | None, tools, runner) -> Clai
         return None
     if not try_acquire():
         return Claim("limited", retry_after=HOST_RETRY)
-    return start(db, client_id, site, tools, runner)
+    return start(db, client_id, site, tools, runner, trigger=trigger, requested_by=requested_by)
 
 
 def after_save(db: Session, client_id, tools, runner, settings) -> None:
@@ -354,12 +455,15 @@ def view(db: Session, client_id, auto: bool = True) -> dict:
     out["waiting"] = auto and site is not None and row.site_url != site.url  # диагностика этого адреса еще не запускалась (Issue #439)
     fresh = db.scalar(select(_fresh(SitePlan.started_at, STALE_SECONDS)).where(SitePlan.client_id == client_id))
     out["running"] = bool(row.running and fresh)
-    if auto and site is not None and row.running and not fresh and row.result is None:
+    own = own_result(row.result, row.site_url)
+    if auto and site is not None and row.running and not fresh and retry_left(own):
         out["waiting"] = True  # запуск оборван без результата: снова ждет, автозапуск и досылка его подберут (решение 958)
     out["started_at"] = site_health._iso(row.started_at)
     out["finished_at"] = site_health._iso(row.finished_at)
-    out["plan"] = site_edit.overlay_plan(db, client_id, site, row.result)  # пункты, которые закрывает правка (Issue #365)
-    out["outdated"] = bool(row.result is not None and site is not None and row.site_url != site.url)
+    # пункты, которые закрывает правка (Issue #365); внутренний срез для сравнения прогонов клиенту не отдается (Issue #970)
+    out["plan"] = site_plan_changes.public(site_edit.overlay_plan(db, client_id, site, row.result))
+    # итог прежнего адреса устарел и тогда, когда строка уже относится к новому адресу, а его запуск оборвался (#983)
+    out["outdated"] = bool(row.result is not None and site is not None and (row.site_url != site.url or own is None))
     if row.finished_at is not None and site is not None and row.site_url == site.url and not out["running"]:
         left = db.scalar(select(func.extract("epoch", SitePlan.finished_at + text("interval '%d seconds'" % PLAN_INTERVAL)
                                              - func.now())).where(SitePlan.client_id == client_id))

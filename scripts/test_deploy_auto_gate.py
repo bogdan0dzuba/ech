@@ -551,6 +551,20 @@ class CliTests(unittest.TestCase):
         rc, go, out = self.run_gate("--stage", "verify", B)
         self.assertEqual((rc, go), (1, "false"), out)
         self.assertIn("::error title=Нужен ручной выкат::", out)
+        # шаг 3 #931: у промежуточных коммитов нет своего CI main, поэтому называем полный SHA проверенного коммита
+        self.assertIn("ref = %s)" % B, out)
+        self.assertNotIn("ref = main", out)
+
+    def test_rollback_annotation_names_no_sha(self):
+        # после ручного отката выбранный коммит содержит откаченный код: его SHA в аннотации быть не должно
+        Handler.body = (A + "\n").encode()
+        self.put("runs_10_jobs", {"jobs": rolled_back()})
+        for stage in ("verify", "deploy"):
+            rc, go, out = self.run_gate("--stage", stage, "--prev", A, B)
+            self.assertEqual((rc, go), (1, "false"), out)
+            self.assertIn("ручной откат", out)
+            self.assertNotIn(B, out)
+            self.assertIn("ref = полный SHA коммита main с прошедшим CI main", out)
 
     def test_skip_is_green_notice(self):
         rc, go, out = self.run_gate("--stage", "deploy", "--prev", B, B)
@@ -605,6 +619,19 @@ class WorkflowTests(unittest.TestCase):
         cls.wf = yaml.safe_load(DEPLOY.read_text(encoding="utf-8"))
         cls.jobs = cls.wf["jobs"]
         cls.on = cls.wf[True] if True in cls.wf else cls.wf["on"]  # PyYAML читает on как True
+
+    def test_ci_main_is_one_group_without_cancel(self):
+        # решение 932 (6), шаг 3 #931: push в main одной группой ci-main, идущий не прерывается; PR по ветке с отменой
+        ci = yaml.safe_load((DEPLOY.parent / "ci.yml").read_text(encoding="utf-8"))
+        on = ci[True] if True in ci else ci["on"]
+        self.assertEqual(set(on), {"pull_request", "push"})
+        self.assertEqual(on["push"], {"branches": ["main"]})
+        c = ci["concurrency"]
+        self.assertEqual(c["group"],
+                         "${{ github.event_name == 'pull_request' && format('ci-{0}', github.ref) || 'ci-main' }}")
+        self.assertEqual(c["cancel-in-progress"], "${{ github.event_name == 'pull_request' }}")
+        self.assertNotIn("queue", c)  # по умолчанию один ожидающий: пачка слияний дает один запуск вершины
+        self.assertNotIn("run_id", c["group"])
 
     def test_trigger_is_ci_completion_on_main(self):
         self.assertNotIn("push", self.on)
@@ -692,9 +719,88 @@ class WorkflowTests(unittest.TestCase):
         self.assertNotIn("if", test)
         self.assertFalse(test.get("continue-on-error"))
         self.assertEqual(test["env"]["VITE_APP_VERSION"], "${{ github.sha }}")
-        self.assertEqual(self.jobs["build"]["needs"], "verify")
-        checkout = step(self.jobs, "build", lambda s: s.get("uses", "").startswith("actions/checkout@"))
+        self.assertIn("verify", self.jobs["build"]["needs"])
+        # основная выгрузка (без path): выкатываемый коммит; скрипты блога из main выгружаются отдельно в tools
+        checkout = step(self.jobs, "build", lambda s: s.get("uses", "").startswith("actions/checkout@")
+                        and "path" not in s.get("with", {}))
         self.assertEqual(checkout["with"]["ref"], "${{ needs.verify.outputs.sha }}")
+
+    def test_blog_never_blocks_product_deploy(self):
+        """Решение 895, часть 5б: шаги блога в выкате не валят выкат, deploy зависит от verify напрямую."""
+        bf = self.jobs["blog-fetch"]
+        self.assertEqual(bf["environment"], "production")
+        self.assertEqual(bf["needs"], "verify")
+        self.assertIn("needs.verify.outputs.go == 'true'", bf["if"])
+        for s in bf["steps"][1:]:
+            self.assertTrue(s.get("continue-on-error"), s.get("name"))
+        b = self.jobs["build"]
+        self.assertEqual(b["needs"], ["verify", "blog-fetch"])
+        self.assertIn("!cancelled()", b["if"])
+        self.assertIn("needs.verify.result == 'success'", b["if"])
+        blog_steps = [s for s in b["steps"] if (s.get("name") or "").startswith("Блог echo-ai.tech")]
+        self.assertEqual(len(blog_steps), 4)
+        for s in blog_steps:
+            self.assertTrue(s.get("continue-on-error"), s.get("name"))
+            self.assertIn("if", s)
+        names = [s.get("name") or s.get("uses") for s in b["steps"]]
+        # сборка блога после архива релиза: сбой блога не меняет release.tgz
+        self.assertLess(names.index("actions/upload-artifact@v4"), names.index(blog_steps[0]["name"]))
+        d = self.jobs["deploy"]
+        self.assertIn("verify", d["needs"])
+        self.assertIn("build", d["needs"])
+        ids = [s.get("id") or s.get("name") for s in d["steps"]]
+        deliver = "Блог echo-ai.tech: выкладка сборки под новый код"
+        follow = "Блог echo-ai.tech: страницы по текущему релизу (site-live-follow)"
+        self.assertLess(ids.index("apihealth"), ids.index(deliver))
+        self.assertLess(ids.index(deliver), ids.index(follow))
+        self.assertLess(ids.index(follow), ids.index("Откат при сбое (по фактическому состоянию сервера)"))
+        st = {s.get("id") or s.get("name"): s for s in d["steps"]}
+        self.assertTrue(st[deliver].get("continue-on-error"))
+        self.assertIn("env.GO == '1'", st[deliver]["if"])
+        self.assertIn("env.GO == '1'", st[follow]["if"])
+        # приемка «сломай» PR 1001, С1: зависание ssh в шагах блога не валит выкат и не запускает откат
+        self.assertTrue(st[follow].get("continue-on-error"))
+        for k in (deliver, follow, "livedl"):
+            self.assertIsInstance(st[k].get("timeout-minutes"), int, k)
+        # шаги блога в blog-fetch и build с пределом, сумма пределов меньше предела задания
+        bf_limits = [s.get("timeout-minutes") for s in bf["steps"]]
+        self.assertTrue(all(isinstance(x, int) for x in bf_limits), bf_limits)
+        self.assertLess(sum(bf_limits), bf["timeout-minutes"])
+        blog_limits = [s.get("timeout-minutes") for s in blog_steps]
+        self.assertTrue(all(isinstance(x, int) for x in blog_limits), blog_limits)
+        self.assertLessEqual(sum(blog_limits) + 15, b["timeout-minutes"])
+        # follow сам не падает: любой код дает предупреждение (иначе откат после успешного выката)
+        self.assertNotIn("exit", st[follow]["run"])
+
+    def test_deploy_explicit_status_condition(self):
+        """Приемка «сломай» PR 1001, С1: без функции статуса неявный success() смотрит всю цепочку needs, и сбой
+        задания blog-fetch пропускал выкат при успешной сборке (проверено запуском). Нужны !cancelled() и явный успех
+        verify и build; ручной откат выкат по-прежнему пропускает (build skipped)."""
+        cond = self.jobs["deploy"]["if"]
+        self.assertIn("!cancelled()", cond)
+        self.assertIn("needs.verify.result == 'success'", cond)
+        self.assertIn("needs.build.result == 'success'", cond)
+        self.assertIn("github.ref == 'refs/heads/main'", cond)
+        self.assertNotIn("||", cond)
+        self.assertNotIn("blog-fetch", self.jobs["deploy"]["needs"])
+        self.assertIn("!inputs.rollback", self.jobs["build"]["if"])
+
+    def test_site_blog_sync_own_queue(self):
+        """site-blog-sync.yml: своя очередь (не deploy-production), разбор статей только в задании без секретов."""
+        wf = yaml.safe_load((DEPLOY.parent / "site-blog-sync.yml").read_text(encoding="utf-8"))
+        self.assertEqual(wf["concurrency"]["group"], "site-live")
+        self.assertFalse(wf["concurrency"]["cancel-in-progress"])
+        jobs = wf["jobs"]
+        self.assertEqual(jobs["fetch"]["environment"], "production")
+        self.assertEqual(jobs["deliver"]["environment"], "production")
+        self.assertNotIn("environment", jobs["build"])
+        self.assertNotIn("secrets.", yaml.safe_dump(jobs["build"], allow_unicode=True))
+        for j in jobs.values():
+            self.assertNotIn("deploy-production", yaml.safe_dump(j, allow_unicode=True))
+        self.assertIn("needs.fetch.outputs.go == 'true'", jobs["build"]["if"])
+        run = [s["run"] for s in jobs["build"]["steps"] if "build.sh" in s.get("run", "")]
+        self.assertEqual(len(run), 1)
+        self.assertIn('"$CODE"', run[0])
 
     def test_web_build_retests_only_on_manual_deploy(self):
         web = step(self.jobs, "build", lambda s: s.get("working-directory") == "web")

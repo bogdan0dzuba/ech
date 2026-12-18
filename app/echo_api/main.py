@@ -12,6 +12,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 from echo_api import (
     account_routes,
     account_switch_routes,
+    admin_ai_insights_routes,
     admin_ai_panel_routes,
     admin_ai_probe_routes,
     admin_audit_routes,
@@ -193,6 +194,7 @@ app.include_router(weekly_report_routes.router)  # /api/reports/weekly: неде
 app.include_router(traffic_sources_routes.router)  # /api/site/traffic-sources: заявки по источнику (Issue #613)
 app.include_router(site_pages_routes.router)  # /api/site/pages: страницы сайта по Метрике (решение 872)
 app.include_router(company_profile_routes.router)  # /api/company-profile: «О компании» с автозаполнением (решение 935)
+app.include_router(company_profile_routes.admin_router)  # /api/admin/clients/{id}/company-profile (раздел 6.6)
 app.include_router(site_plan_routes.router)  # /api/site/plan: план оптимизации сайта клиента (Issue #364)
 app.include_router(ai_bots_routes.router)  # /api/ai-bots: роботы нейросетей на блоге клиента (Issue #611)
 app.include_router(ai_panel_routes.router)  # /api/ai-panel: панель контрольных вопросов к нейросетям (Issue #658)
@@ -221,6 +223,7 @@ app.include_router(admin_tilda_routes.router)  # подключение Тиль
 app.include_router(admin_index_gate_routes.router)  # калитка выпуска по индексации (Issue #609)
 app.include_router(admin_strategy_routes.router)  # набор тем стратегии и потолок статей в месяц (Issue #452)
 app.include_router(admin_ai_panel_routes.router)  # панель контрольных вопросов к нейросетям (Issue #658)
+app.include_router(admin_ai_insights_routes.router)  # выводы из замеров нейросетей, только чтение (Issue #972)
 app.include_router(package_routes.admin_router)  # тарифы и пакет услуги, админ (Issue #601)
 app.include_router(package_routes.client_router)  # пакет услуги в кабинете клиента, чтение (Issue #601)
 app.include_router(admin_ai_probe_routes.router)  # лимиты расходов на замеры нейросетей, только суперадмин (Issue #661)

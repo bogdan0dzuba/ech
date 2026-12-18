@@ -21,6 +21,7 @@ from echo_api import access
 from echo_api import service_package as sp
 from echo_api.admin_routes import Admin, fresh_until, require_admin, require_section
 from echo_api.database import get_db
+from echo_api.finance import commerce
 from echo_api.finance import payments as pay
 from echo_api.finance.models import ClientPayment, FinTransaction
 from echo_api.models import Client, now
@@ -189,6 +190,8 @@ def clients(
         "no_data": states.count("no_data"),
         "today": on.isoformat(),
     }
+    money, per = commerce.build(db, on)
+    summary["commerce"] = money
     rows = db.execute(
         select(Client.id, Client.name, Client.status, Client.status_changed_at, Client.created_at, pay.site_sq(),
                pay.last_login_sq())
@@ -201,7 +204,8 @@ def clients(
              "status_changed_at": changed.isoformat() if changed else None,
              "created_at": created.isoformat(),
              "last_login_at": login.isoformat() if login else None,  # нет входов: null, «не входил»
-             "payment": _payment_state(periods.get(cid, []), last.get(cid), on)}
+             "payment": _payment_state(periods.get(cid, []), last.get(cid), on),
+             "commerce": per.get(cid)}
             for cid, name, status, changed, created, url, login in rows
         ],
     }
@@ -225,6 +229,7 @@ def client_card(client_id: str, admin: Admin = Depends(require_finance), db: Ses
         "payment": _payment_state([(p.period_from, p.period_to) for p in live], last, on),
         "payments": [_payment_view(p, txs.get(p.fin_transaction_id)) for p in history],
         "candidates": [_tx_view(t) for t in pay.candidate_transactions(db, client.id)],
+        "commerce": commerce.build(db, on, [client.id])[1].get(client.id),
         "today": on.isoformat(),
     }
 

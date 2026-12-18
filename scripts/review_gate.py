@@ -88,12 +88,16 @@ SCREEN_SENSITIVE = frozenset({
     # экраны с изменяющими методами api (REVIEW-TIERS §1 п. 2): токен и согласие на автослияние, место блога (#801, С2), выбор репозитория приложения GitHub (решение 819), экран «Подключение блога» (docs/CONNECT-BLOG.md), отключение сайта владельцем (решение 917).
     # Полноту списка сверяет тест test_screens_with_mutating_api_are_full по той же логике, что команда §1.
     "repoaccess", "blogplace", "githubappconnect", "blogconnect", "siteoff",
+    # план месяца: комментарий к теме и замена темы из резерва (приоритет 3 владельца 18.12.2026)
+    "planmonth",
     # способы входа (пароль, отвязка) и сеансы в настройках (решение 900)
     "loginmethodscard", "sessionscard",
     # «О компании» с автозаполнением: подтверждение пишет анкету, автосохранение черновика (решение 935, пакет П3)
     "companyprofile", "usecompanydraft",
     # смена аккаунта в браузере (docs/ACCOUNT-SWITCH.md): переключение и выход из всех аккаунтов
     "accountswitcher",
+    # переименование проекта владельцем в настройках (решение 107, PATCH /api/projects/{id})
+    "projectname",
 })
 SCREEN_PREFIXES = ("connect", "deletion", "brief")
 # Средний уровень по пути в app/echo_api только у явного списка модулей (и их тестов app/tests/test_<модуль>*.py).

@@ -331,6 +331,9 @@ ISOLATION = {
     "company_profile_run": ROUTE + " (состояние изучения); запись: " + WORKER,
     "company_profile_fact": WORKER + " (источник элемента отдается только своему клиенту, выборка по client_id)",
     "company_profile_draft": ROUTE, "company_profile_change": ROUTE, "company_profile_confirm": ROUTE + " (журнал)",
+    # комментарий к теме и замена темы из резерва (миграция 0097): кабинет по client_id из current, владелец проекта
+    "strategy_topic_note": ROUTE + " (чтение через стратегию, админка читает через шаги)",
+    "strategy_topic_pin": ROUTE,
     "site_index": WORKER + " (дочитывание после плана оптимизации), в кабинете через стратегию",
     "site_index_page": WORKER + " (дочитывание после плана оптимизации), в кабинете через стратегию",
     # пакет услуги (Issue #601): кабинет читает по client_id из current, назначает админ (раздел finance)
@@ -374,6 +377,8 @@ ISOLATION = {
     "site_edit_event": ROUTE + " (журнал безопасной правки)",
     # репозиторий сайта (решение 131): формат подтверждает админка, токен читает публикатор; кабинет этапом 3 (ROUTE)
     "repo_access": ADMIN + "; " + WORKER,
+    # решения по файлам блога echo-ai.tech (решение 895, часть 5а): пишет сверка выкладки (echo-ctl), решает админка
+    "repo_blob_approval": WORKER + " (сверка выкладки блога echo-ai.tech, echo-ctl site-blog-decide)",
     # бот и канал Telegram клиента (Issue #109): кабинет по client_id из current, токен читает публикатор
     "tg_channel": ROUTE + " (подключение Telegram); чтение токена: " + WORKER,
 }

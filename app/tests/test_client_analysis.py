@@ -12,6 +12,7 @@ from test_site_plan_api import FakeTools, H, Hold, save_site
 
 from echo_api import client_analysis as ca
 from echo_api import site_plan_service as svc
+from echo_api import strategy_service
 from echo_api.database import session_factory
 from echo_api.main import app
 from echo_api.models import AiPanel, AiPanelQuestion, AiProbeAnswer, AiProbeRun, Brief, Client, Site, SitePlan, WmQuery
@@ -343,6 +344,145 @@ def test_orphan_run_after_restart_is_picked_by_sweep(web, db, gw, monkeypatch):
     t = FakeTools()
     seen = svc.sweep_once(tools=t, runner=svc.InlineRunner(), factory=session_factory())
     assert seen["run"] == 1 and t.probe_calls == ["https://shop.ru"] and one(db, cid)["site"]["state"] == "done"
+
+
+def test_orphan_retries_stop_after_limit_and_button_still_runs(web, db, gw, monkeypatch):
+    """Хвост приемки 958: обход, который роняет службу, повторяется сам не больше INTERRUPT_RETRIES раз подряд; потом
+    этап «не удалось» с отдельной причиной, досылка и /auto его не берут, кнопка владельца по-прежнему запускает."""
+    monkeypatch.setenv("ECHO_SITE_AUTO_PLAN", "on")
+    app.dependency_overrides[svc.get_tools] = lambda: FakeTools()
+    app.dependency_overrides[svc.get_runner] = lambda: Hold()
+    sign_in(web)
+    save_site(web)
+    cid = client_id(db)
+
+    def crash():  # запуск, взятый Hold, так и не закончился: служба упала во время обхода
+        db.execute(text("UPDATE site_plan SET started_at = now() - interval '1 hour'"))
+        db.commit()
+
+    crash()
+    for tries in range(1, svc.INTERRUPT_RETRIES + 1):
+        assert svc.waiting_ids(db) == [cid] and one(db, cid)["site"]["state"] == "queued"
+        assert web.get("/api/site/plan").json()["waiting"] is True  # кабинет тоже попросит повтор, пока он остался
+        seen = svc.sweep_once(tools=FakeTools(), runner=Hold(), factory=session_factory())
+        assert seen["run"] == 1
+        db.expire_all()
+        assert svc.interrupted(db.scalar(select(SitePlan.result).where(SitePlan.client_id == cid))) == tries
+        assert one(db, cid)["site"]["state"] == "running"  # пока идет повтор, метка не превращает его в сбой
+        assert strategy_service._plan_row(db, cid, db.scalar(select(Site).where(Site.client_id == cid)))["reason"] == \
+            "plan_missing"  # метка обрывов для стратегии не план
+        crash()
+    assert svc.waiting_ids(db) == []
+    site = one(db, cid)["site"]
+    assert (site["state"], site["reason"]) == ("failed", "plan_interrupted")
+    assert site["detail"]["tries"] == svc.INTERRUPT_RETRIES
+    view = web.get("/api/site/plan").json()
+    assert view["waiting"] is False and view["running"] is False and "прервалась" in view["plan"]["reason"]
+    assert web.post("/api/site/plan/auto", headers=H).json()["waiting"] is False
+    again = svc.sweep_once(tools=FakeTools(), runner=Hold(), factory=session_factory())
+    assert not any(again.values())
+    t = FakeTools()
+    app.dependency_overrides[svc.get_tools] = lambda: t
+    app.dependency_overrides[svc.get_runner] = lambda: svc.InlineRunner()
+    assert web.post("/api/site/plan", headers=H).status_code == 202 and t.probe_calls == ["https://shop.ru"]
+    db.expire_all()
+    result = db.scalar(select(SitePlan.result).where(SitePlan.client_id == cid))
+    assert result["status"] == "ok" and "interrupted" not in result and one(db, cid)["site"]["state"] == "done"
+
+
+def test_interrupt_mark_does_not_follow_new_address(web, db, gw, monkeypatch):
+    """Метка обрывов прежнего адреса не тратит повторы нового и не выдается за его результат."""
+    monkeypatch.setenv("ECHO_SITE_AUTO_PLAN", "on")
+    app.dependency_overrides[svc.get_tools] = lambda: FakeTools()
+    app.dependency_overrides[svc.get_runner] = lambda: Hold()
+    sign_in(web)
+    save_site(web)
+    cid = client_id(db)
+    db.execute(text("UPDATE site_plan SET started_at = now() - interval '1 hour'"))
+    db.commit()
+    assert svc.sweep_once(tools=FakeTools(), runner=Hold(), factory=session_factory())["run"] == 1
+    db.execute(text("UPDATE site_plan SET started_at = now() - interval '1 hour'"))
+    db.commit()
+    save_site(web, url="other.ru")  # автозапуск нового адреса (Hold: не закончится)
+    db.expire_all()
+    row = db.scalar(select(SitePlan).where(SitePlan.client_id == cid))
+    assert row.site_url == "https://other.ru" and row.result is None
+    assert db.scalar(text("SELECT result IS NULL FROM site_plan"))  # SQL NULL, а не JSON null
+    db.execute(text("UPDATE site_plan SET started_at = now() - interval '1 hour'"))  # новый адрес тоже оборвался
+    db.commit()
+    assert svc.waiting_ids(db) == [cid] and one(db, cid)["site"]["state"] == "queued"
+    t = FakeTools()
+    assert svc.sweep_once(tools=t, runner=svc.InlineRunner(), factory=session_factory())["run"] == 1
+    assert t.probe_calls == ["https://other.ru"] and one(db, cid)["site"]["state"] == "done"
+    assert svc.retry_left(None) and not svc.retry_left({"interrupted": svc.INTERRUPT_RETRIES})
+    assert not svc.retry_left({"status": "ok"}) and svc.interrupted({"interrupted": True}) == 0
+
+
+def test_json_null_result_counts_as_empty(web, db, gw, monkeypatch):
+    """Строка с JSON null в result (так писал сброс метки до правки) оборванной считается, как SQL NULL."""
+    monkeypatch.setenv("ECHO_SITE_AUTO_PLAN", "on")
+    app.dependency_overrides[svc.get_tools] = lambda: FakeTools()
+    app.dependency_overrides[svc.get_runner] = lambda: Hold()
+    sign_in(web)
+    save_site(web)
+    cid = client_id(db)
+    db.execute(text("UPDATE site_plan SET result = 'null'::jsonb, started_at = now() - interval '1 hour'"))
+    db.commit()
+    assert svc.waiting_ids(db) == [cid] and web.get("/api/site/plan").json()["waiting"] is True
+
+
+def test_previous_address_result_is_not_taken_for_new_after_crash(web, db, gw, monkeypatch):
+    """Issue #983: адрес A проверен, адрес сменили на B, проверка B оборвалась. Итог A не выдается за итог B: этап
+    «в очереди», стратегия видит план другого адреса, экран называет итог устаревшим, досылка проверяет B."""
+    monkeypatch.setenv("ECHO_SITE_AUTO_PLAN", "on")
+    app.dependency_overrides[svc.get_tools] = lambda: FakeTools()
+    app.dependency_overrides[svc.get_runner] = lambda: svc.InlineRunner()
+    sign_in(web)
+    save_site(web)  # адрес A проверен сразу
+    cid = client_id(db)
+    assert one(db, cid)["site"]["state"] == "done"
+    app.dependency_overrides[svc.get_runner] = lambda: Hold()
+    db.execute(text("UPDATE site_plan SET finished_at = now() - interval '1 hour'"))  # интервал клиента прошел
+    db.commit()
+    save_site(web, url="other.ru")  # запуск B взят и не закончится: служба упала
+    db.execute(text("UPDATE site_plan SET started_at = now() - interval '1 hour'"))
+    db.commit()
+    db.expire_all()
+    row = db.scalar(select(SitePlan).where(SitePlan.client_id == cid))
+    assert row.site_url == "https://other.ru" and row.result["site_url"] == "https://shop.ru"  # итог A еще лежит
+    site = db.scalar(select(Site).where(Site.client_id == cid))
+    assert one(db, cid)["site"]["state"] == "queued" and one(db, cid)["pages"]["state"] != "done"
+    assert strategy_service._plan_row(db, cid, site)["reason"] == "plan_other_site"
+    view = web.get("/api/site/plan").json()
+    assert view["outdated"] is True and view["waiting"] is True and view["running"] is False
+    assert svc.waiting_ids(db) == [cid]
+    t = FakeTools()
+    assert svc.sweep_once(tools=t, runner=svc.InlineRunner(), factory=session_factory())["run"] == 1
+    assert t.probe_calls == ["https://other.ru"] and one(db, cid)["site"]["state"] == "done"
+    assert strategy_service._plan_row(db, cid, site)["reason"] is None
+    assert svc.own_result({"site_url": None}, "x") and svc.own_result({"site_url": "a"}, "b") is None
+
+
+def test_new_address_crashes_are_counted_over_previous_result(web, db, gw, monkeypatch):
+    """Issue #983 вместе с решением 969: обрывы проверки нового адреса считаются и тогда, когда в строке лежит итог
+    прежнего адреса; после предела досылка не повторяет."""
+    monkeypatch.setenv("ECHO_SITE_AUTO_PLAN", "on")
+    app.dependency_overrides[svc.get_tools] = lambda: FakeTools()
+    app.dependency_overrides[svc.get_runner] = lambda: svc.InlineRunner()
+    sign_in(web)
+    save_site(web)
+    cid = client_id(db)
+    app.dependency_overrides[svc.get_runner] = lambda: Hold()
+    db.execute(text("UPDATE site_plan SET finished_at = now() - interval '1 hour'"))
+    db.commit()
+    save_site(web, url="other.ru")
+    for _ in range(svc.INTERRUPT_RETRIES):
+        db.execute(text("UPDATE site_plan SET started_at = now() - interval '1 hour'"))
+        db.commit()
+        assert svc.sweep_once(tools=FakeTools(), runner=Hold(), factory=session_factory())["run"] == 1
+    db.execute(text("UPDATE site_plan SET started_at = now() - interval '1 hour'"))
+    db.commit()
+    assert svc.waiting_ids(db) == [] and one(db, cid)["site"]["reason"] == "plan_interrupted"
 
 
 def test_stopped_client_is_off_not_queued(db):

@@ -1,11 +1,14 @@
 name: Выкат
 
-# Релиз (сайт site/, блог content/echo-ai/, кабинет web/, API app/) выкатывается в /opt/echo/releases/<sha>,
+# Релиз (сайт site/, статьи content/echo-ai/ для импорта, кабинет web/, API app/) выкатывается в /opt/echo/releases/<sha>,
 # current переключается симлинком, затем проверка по HTTPS; при сбое откат. После слияния в main выкат идет сам
 # (решение 739), кроме миграций, зависимостей, alembic.ini, ops/, стоп-крана и состояния после ручного отката.
 # API (app/) едет в релизе как api/: код + wheelhouse с проверкой хэшей из requirements.lock. Пока API не включен
 # (docs/LAUNCH-CABINET.md), выкат только кладет окружение. Когда API работает, перед переключением выполняется
 # echo-ctl migrate: свежая внешняя копия, проверенное восстановление, затем alembic (решение 21, расширяющие миграции).
+# Страницы echo-ai.tech со статьями блога (site-live, решение 895, часть 5б) собираются тем же выкатом: blog-fetch читает
+# echo-ai-blog, build собирает, deploy выкладывает после проверки здоровья; новые статьи без выката выкладывает
+# site-blog-sync.yml. Сбой блога выкат продукта не останавливает.
 on:
   # Автовыкат (решение 932, Issue 931; было решение 739): выкат будит завершение «Проверки приложения» на main, а не push.
   # Опроса проверок нет: событие приходит, когда CI коммита закончился. Событие только будит выкат: из него не берутся
@@ -130,16 +133,85 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: python3 scripts/deploy_auto_gate.py --stage verify "$SHA"
 
-  build:
-    name: Сборка
-    # Выкат только из main: код workflow и скриптов проверен до слияния (AGENTS.md); коммит выбран и проверен заданием verify.
+  # Блог echo-ai.tech (решение 895, часть 5б; docs/SITE-REPO-ISOLATION.md, раздел 3): вершина main закрытого echo-ai-blog
+  # ключом только на чтение (ECHO_BLOG_READ_KEY), решение сервера по каждому файлу (echo-ctl site-blog-decide: пути и blob
+  # SHA, без текста) и дерево blog/*.md, где удержанное заменено выложенным. Текст статей здесь не разбирается (это задание
+  # build без секретов). Любой сбой (нет ключа, сервер без части 5а, GitHub недоступен) не останавливает выкат продукта:
+  # шаги continue-on-error, сборка идет без блога, страницы echo-ai.tech после выката ставит site-live-follow.
+  # Стоп-кран blog-freeze: новое не читается, выложенный перечень собирается под новый код.
+  blog-fetch:
+    name: Блог echo-ai.tech (чтение и решение сервера)
     needs: verify
     if: ${{ !inputs.rollback && github.ref == 'refs/heads/main' && needs.verify.outputs.go == 'true' }}
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    environment: production
+    # сумма пределов шагов 12 минут: предел задания их не обрезает
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      issues: read
+    outputs:
+      ok: ${{ steps.upload.outcome == 'success' }}
+    steps:
+      - uses: actions/checkout@v4
+        continue-on-error: true
+        timeout-minutes: 2
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          sparse-checkout: |
+            scripts/site-live
+            scripts/content-repo
+          sparse-checkout-cone-mode: false
+      - name: Стоп-кран блога (открытая Issue с меткой blog-freeze)
+        continue-on-error: true
+        timeout-minutes: 1
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: scripts/site-live/freeze.sh
+      - name: SSH и ключ чтения echo-ai-blog (секреты не печатаются)
+        id: ssh
+        continue-on-error: true
+        timeout-minutes: 2
+        env:
+          SSH_HOST: ${{ secrets.SSH_HOST }}
+          SSH_USER: ${{ secrets.SSH_USER }}
+          SSH_PRIVATE_KEY: ${{ secrets.SSH_PRIVATE_KEY }}
+          SSH_KNOWN_HOSTS: ${{ secrets.SSH_KNOWN_HOSTS }}
+          ECHO_BLOG_READ_KEY: ${{ secrets.ECHO_BLOG_READ_KEY }}
+        run: scripts/site-live/ssh-setup.sh
+      - name: Вершина echo-ai-blog и решение сервера по файлам
+        id: fetch
+        if: ${{ steps.ssh.outcome == 'success' }}
+        continue-on-error: true
+        timeout-minutes: 5
+        run: scripts/site-live/fetch.sh "$RUNNER_TEMP/blog"
+      - name: Дерево статей заданию сборки (артефакт на 1 сутки)
+        id: upload
+        if: ${{ steps.fetch.outcome == 'success' }}
+        continue-on-error: true
+        timeout-minutes: 2
+        uses: actions/upload-artifact@v4
+        with:
+          name: blog-tree
+          path: ${{ runner.temp }}/blog
+          retention-days: 1
+          if-no-files-found: error
+
+  build:
+    name: Сборка
+    # Выкат только из main: код workflow и скриптов проверен до слияния (AGENTS.md); коммит выбран и проверен заданием verify.
+    # Сбой задания blog-fetch сборку не останавливает (!cancelled()): нужен только успех verify; deploy зависит от verify
+    # напрямую (scripts/check_workflow_secrets.py, п. 5).
+    needs: [verify, blog-fetch]
+    if: ${{ !cancelled() && !inputs.rollback && github.ref == 'refs/heads/main' && needs.verify.result == 'success' && needs.verify.outputs.go == 'true' }}
+    runs-on: ubuntu-latest
+    # 15 минут на сборку продукта и до 12 минут на шаги блога (их пределы): зависание блога не обрезает задание
+    timeout-minutes: 30
     outputs:
       sha: ${{ steps.rev.outputs.sha }}
       mtime: ${{ steps.rev.outputs.mtime }}
+      blog: ${{ steps.liveup.outcome == 'success' }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -227,11 +299,61 @@ jobs:
           name: release
           path: release.tgz
           retention-days: 7
+      # Страницы echo-ai.tech со статьями (site-live): дерево из blog-fetch, разбор и сборка кодом выкатываемого сайта,
+      # скрипты из вершины main. Не вышло: выкат идет без новой сборки блога (страницы ставит site-live-follow).
+      - name: 'Блог echo-ai.tech: дерево статей'
+        id: blogdl
+        if: ${{ needs.blog-fetch.outputs.ok == 'true' }}
+        continue-on-error: true
+        timeout-minutes: 2
+        uses: actions/download-artifact@v4
+        with:
+          name: blog-tree
+          path: ${{ runner.temp }}/blog
+      - name: 'Блог echo-ai.tech: скрипты сборки из main'
+        id: bloguse
+        if: ${{ steps.blogdl.outcome == 'success' }}
+        continue-on-error: true
+        timeout-minutes: 2
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          path: tools
+          persist-credentials: false
+          sparse-checkout: scripts/site-live
+          sparse-checkout-cone-mode: false
+      - name: 'Блог echo-ai.tech: проверка статей и сборка site-live'
+        id: blogbuild
+        if: ${{ steps.bloguse.outcome == 'success' }}
+        continue-on-error: true
+        timeout-minutes: 6
+        env:
+          SITE_INDEX: ${{ vars.SITE_INDEX }}
+          CONTACT_EMAIL: ${{ vars.CONTACT_EMAIL }}
+          CONTACT_TELEGRAM: ${{ vars.CONTACT_TELEGRAM }}
+          OPERATOR_NAME: ${{ vars.OPERATOR_NAME }}
+          OPERATOR_INN: ${{ vars.OPERATOR_INN }}
+          METRIKA_ID: ${{ vars.METRIKA_ID }}
+        run: bash tools/scripts/site-live/build.sh site "$RUNNER_TEMP/blog" "${{ steps.rev.outputs.sha }}" "$RUNNER_TEMP/site-live"
+      - name: 'Блог echo-ai.tech: сборка заданию выката (артефакт на 1 сутки)'
+        id: liveup
+        if: ${{ steps.blogbuild.outcome == 'success' }}
+        continue-on-error: true
+        timeout-minutes: 2
+        uses: actions/upload-artifact@v4
+        with:
+          name: site-live
+          path: ${{ runner.temp }}/site-live
+          retention-days: 1
+          if-no-files-found: error
 
   deploy:
     name: Выкат на сервер
-    needs: build
-    if: ${{ github.ref == 'refs/heads/main' }}
+    # Явная функция статуса (решение 1001): без нее действует неявный success() по всей цепочке needs, и сбой задания
+    # blog-fetch (предел времени, потеря раннера, отказ допуска) пропускал бы выкат при успешной сборке. Нужен успех verify
+    # и build; ручной откат пропускает выкат (build skipped). check_workflow_secrets.py, п. 5: явный успех verify.
+    needs: [verify, build]
+    if: ${{ !cancelled() && github.ref == 'refs/heads/main' && needs.verify.result == 'success' && needs.build.result == 'success' }}
     runs-on: ubuntu-latest
     environment: production
     # queue: max: ждут все выкаты по порядку постановки (FIFO, до 100). По умолчанию ожидает один, и новый ожидающий
@@ -261,6 +383,15 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           name: release
+      - name: 'Блог echo-ai.tech: сборка site-live'
+        id: livedl
+        if: ${{ needs.build.outputs.blog == 'true' }}
+        continue-on-error: true
+        timeout-minutes: 2
+        uses: actions/download-artifact@v4
+        with:
+          name: site-live
+          path: ${{ runner.temp }}/site-live
       - name: SSH (ключ сервера проверяется, секреты не печатаются)
         env:
           SSH_HOST: ${{ secrets.SSH_HOST }}
@@ -398,6 +529,33 @@ jobs:
         id: apihealth
         if: ${{ env.GO == '1' }}
         run: ops/check-api.sh "$SHA" "$API_REQ"
+      # Решение 895, часть 5б: страницы echo-ai.tech под новый код. Сначала выкладка сборки «новый код + проверенный блог»
+      # (сервер заново сверяет код релиза и решение по файлам, сравнение с заменой); затем site-live-follow: если выложить не
+      # вышло, страницы «новый код + выложенный перечень», а без такой сборки сайт релиза без статей до ближайшей
+      # синхронизации site-blog-sync.yml (до 15 минут). Оба шага выкат не валят и откат не запускают.
+      - name: 'Блог echo-ai.tech: выкладка сборки под новый код'
+        if: ${{ success() && env.GO == '1' && steps.livedl.outcome == 'success' }}
+        continue-on-error: true
+        timeout-minutes: 5
+        run: |
+          rc=0
+          scripts/site-live/deliver.sh "$RUNNER_TEMP/site-live" || rc=$?
+          # 3: известная причина сервера (другой запуск выложил блог, решение сменилось): предупреждение уже в журнале
+          [ "$rc" = 0 ] || [ "$rc" = 3 ] || exit "$rc"
+      - name: 'Блог echo-ai.tech: страницы по текущему релизу (site-live-follow)'
+        if: ${{ success() && env.GO == '1' }}
+        # зависание ssh не валит выкат и не запускает откат после успешного переключения
+        continue-on-error: true
+        timeout-minutes: 2
+        run: |
+          rc=0
+          out=$(ssh $SSH_OPTS echo 'sudo -n /opt/echo/bin/echo-ctl site-live-follow' 2>&1) || rc=$?
+          printf '%s\n' "$out" | grep -E '^site-live' || true
+          case "$rc" in
+            0) ;;
+            5) echo "::warning::блог echo-ai.tech: сборки под новый код с выложенным перечнем нет, страницы релиза без статей до ближайшей синхронизации блога (site-blog-sync.yml)" ;;
+            *) echo "::warning::блог echo-ai.tech: site-live-follow вернул код $rc (на сервере нет части 5а или сбой): страницы прежние, нужен человек" ;;
+          esac
       - name: Откат при сбое (по фактическому состоянию сервера)
         # Не только при сбое проверок здоровья: если переключение оборвалось (сбой перезапуска, потеря связи), шаги проверки
         # пропущены, а current уже мог указывать на новый релиз (Issue 372, A-OPS-01). Решение по `deploy-switch status`:

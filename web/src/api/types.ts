@@ -1058,6 +1058,18 @@ export interface ClientInvite {
   company: string | null;
   site_url: string | null;
   plan_title: string | null;
+  /** Решение 945, п. 7: контакт клиента (при регистрации переносится в контакт клиента) и внутренний комментарий. */
+  contact_name: string | null;
+  contact_phone: string | null;
+  note: string | null;
+  /** Условия пакета из приглашения (null без тарифа); цена только разделу «finance», иначе поля нет (undefined). */
+  kind: PackageKind | null;
+  price_minor?: number | null;
+  term_months: number | null;
+  trial_days: number | null;
+  start_mode: InviteStartMode | null;
+  start_on: string | null;
+  package_applied_at: string | null;
   status: ClientInviteStatus;
   created_at: string;
   created_by: string | null;
@@ -1071,11 +1083,14 @@ export interface ClientInvite {
   can_resend: boolean;
   resend_after: string | null;
 }
+/** Начало обслуживания по тарифу из приглашения: с регистрации, после активации админом, с даты (не раньше регистрации). */
+export type InviteStartMode = "signup" | "admin" | "date";
 export interface ClientInvitePlan {
   id: string;
   title: string;
   articles_per_month: number;
   term_months: number;
+  price_minor: number | null;
 }
 export interface ClientInviteList {
   items: ClientInvite[];
@@ -1092,6 +1107,15 @@ export interface ClientInviteInput {
   company?: string;
   site_url?: string;
   plan_id?: string;
+  contact_name?: string;
+  contact_phone?: string;
+  note?: string;
+  kind?: PackageKind;
+  price_minor?: number;
+  months?: number;
+  trial_days?: number;
+  start_mode?: InviteStartMode;
+  start_on?: string;
 }
 
 export type AdminInviteMailStatus = "accepted" | "unknown" | "rejected" | "disabled" | "rate_limited" | "no_email" | "inactive" | "not_recorded";
@@ -1342,11 +1366,13 @@ export interface AdminClient {
   stage: ClientStage;
   /** Состояние четырех источников чисел: подключение и свежесть, без чисел (числа Google админу не отдаются, решение 110). */
   sources: Record<ClientSourceKey, ClientSourceState>;
+  /** Причина, дата проверки и что делать по каждому значку (решение 946); старый ответ без них: пустые подробности. */
+  source_details: Record<ClientSourceKey, ClientSourceDetail>;
   /** Публикация статей, отдельно от этапа (решение 926): connected и manual это «работает»; null: у клиента нет сайта или проверка не прочиталась. */
   publish: string | null;
   /** «Готов к работе» (поручение владельца 18.12, п. 4): аналитика подключена и публикация работает; производная отметка, этап не держит (решение 926). */
   ready: boolean;
-  /** Нужно внимание: источник в сбое или публикация сломана. */
+  /** Нужно внимание (решение 946): Метрика или Вебмастер требуют действия (повторное разрешение, действие клиента, неразовая техническая ошибка) или публикация сломана; GSC и GA4 флаг не ставят. */
   problem: boolean;
   /** Состояние владельца и его почты (решение 949): absent, no_email, pending, yandex_only, verified. Нет поля: по `owner`. */
   owner_state?: OwnerState;
@@ -1361,8 +1387,22 @@ export type OwnerState = "absent" | "no_email" | "pending" | "yandex_only" | "ve
 /** Этап это готовность аналитики (решение 926); готовность публикации статей отдельно: `publish`. */
 export type ClientStage = "registered" | "site_added" | "connecting" | "analytics_connected";
 export type ClientSourceKey = "metrika" | "webmaster" | "gsc" | "ga4";
-/** ok: числа свежие; stale: давние; waiting: выбрано, чисел еще нет; todo: клиент не выбрал счетчик, сайт или ресурс; problem: сбой или нужно действие; off: не подключено. */
-export type ClientSourceState = "ok" | "stale" | "waiting" | "todo" | "problem" | "off";
+/**
+ * Состояние источника (решение 946). ok: данные поступают; stale: давние; waiting: подключено, данные ожидаются; no_visits: подключено,
+ * проверка была, визитов за период анализа нет (не сбой); todo: клиент не выбрал счетчик, сайт или ресурс; reauth: нужно заново
+ * разрешить доступ; problem: нужно другое действие клиента; error: техническая ошибка (за нами); off: не подключено.
+ */
+export type ClientSourceState = "ok" | "stale" | "waiting" | "no_visits" | "todo" | "reauth" | "problem" | "error" | "off";
+/** Подробности значка источника в списке: причина, дата последней проверки (data: сбор чисел, access: доступ; у Google только доступ, решение 110), у Метрики визиты последних дней. */
+export interface ClientSourceDetail {
+  reason: string | null;
+  checked_at: string | null;
+  checked: "data" | "access" | null;
+  /** Есть ли визиты в оперативных числах последних дней (решение 937); null: их нет. Только у Метрики. */
+  fresh_visits?: boolean | null;
+  /** Техническая ошибка разовая: прежние данные получены недавно, «Нужно внимание» не ставится. */
+  grace?: boolean;
+}
 export type ClientLoginMethod = "yandex" | "email" | "password";
 export interface AdminClientOwner {
   /** Имя владельца от Яндекс ID; null: не известно (при входе по почте имени нет). */
@@ -1406,7 +1446,7 @@ export interface AdminClientCard {
   ready: boolean;
   sources: AdminClientSource[];
   publish: { state: string | null; kind: string | null; reason: string | null; fix: string | null; handoff: string | null; blog_place: string | null } | null;
-  problems: { where: string; reason: string | null }[];
+  problems: { where: string; reason: string | null; state?: ClientSourceState }[];
   /** Следующее действие по аналитике. */
   next_action: { code: string; who: "client" | "team" | "none"; reason?: string | null };
   /** Следующее действие по публикации статей, отдельно от аналитики (решение 926). */
@@ -1472,10 +1512,9 @@ export interface AdminClientDup {
   brief: boolean;
   site_off: boolean;
 }
-export interface AdminClientSource {
+export interface AdminClientSource extends ClientSourceDetail {
   key: ClientSourceKey;
   state: ClientSourceState;
-  reason: string | null;
   /** Из каких частей состоит источник: подпись, статус, дата данных (у Google даты нет, решение 110), сколько показателей получено. */
   parts: { key: string; title: string; status: string; reason: string | null; observed_at: string | null; have: number; total: number }[];
 }
@@ -1701,6 +1740,31 @@ export interface FinClient {
   created_at: string;
   last_login_at: string | null;
   payment: PaymentState;
+  /** Финансовый статус и договорные условия (решение 945, п. 4). null: сервер не прислал (старая версия). */
+  commerce?: FinCommerce | null;
+}
+/** Финансовый статус: назначение тарифа не оплата (awaiting_payment, пока нет оплаты на сегодня). */
+export type FinanceStatus = "no_tariff" | "awaiting_payment" | "paid" | "expiring" | "overdue" | "free" | "ended";
+export interface FinCommerce {
+  finance_status: FinanceStatus;
+  /** Цена в месяц по пакету клиента; null: цена не задана или пакет не платный. */
+  price_minor: number | null;
+  paid_until: string | null;
+  days_paid_left: number | null;
+  next_payment_on: string | null;
+  last_paid_on: string | null;
+  /** Оплачено сверх срока пакета до этой даты (оплата на 3 месяца при пакете на 1); null: переплаты нет. */
+  paid_beyond_term_until: string | null;
+}
+/** Показатели по договорам (решение 945, п. 6): обещанные деньги, не поступившие. */
+export interface FinCommerceSummary {
+  paying: number;
+  mrr_minor: number;
+  /** null: нет ни одного платного пакета с ценой (не ноль). */
+  avg_minor: number | null;
+  expected_30d_minor: number;
+  price_missing: number;
+  internal: number;
 }
 export interface FinClientList {
   total: number;
@@ -1712,6 +1776,7 @@ export interface FinClientList {
   upcoming: number;
   no_data: number;
   today: string;
+  commerce: FinCommerceSummary | null;
   items: FinClient[];
 }
 export interface FinTx {
@@ -2669,6 +2734,44 @@ export interface StrategyTopic {
   vetoed_now: { reason: string | null; at: string | null } | null;
   page_check: string;
   pages_checked: number;
+  /** Комментарий клиента к теме без отклонения (приоритет 3 владельца 18.12.2026). Нет комментария или версия старая: null. */
+  note?: { text: string; at: string | null } | null;
+  /** Тема выбрана клиентом из резерва на место другой (replaces: запрос замененной темы). */
+  pinned?: { replaces: string | null } | null;
+}
+/** Где тема плана сейчас на пути от темы до опубликованной страницы (сервер: strategy_plan.py). */
+export type PlanStage =
+  | "topic"
+  | "queued"
+  | "preparing"
+  | "review"
+  | "revision"
+  | "approved"
+  | "awaiting"
+  | "problem"
+  | "published"
+  | "rejected"
+  | "withdrawn"
+  | "page_update";
+export interface StrategyPlanItem {
+  key: string;
+  stage: PlanStage;
+  /** Дата ГГГГ-ММ-ДД по Москве: плановая (plan), у подготовленной статьи ее дата (article), у вышедшей день выхода (published). */
+  date: string | null;
+  date_kind: "plan" | "article" | "published" | null;
+  /** Срок по графику прошел, а статья еще не вышла. */
+  late: boolean;
+  article_id: string | null;
+  url: string | null;
+}
+export interface StrategyPlanView {
+  /** График: нет данных, пока нет плана или потолка статей в месяц; `basis` approved от даты согласования, preview «если согласовать сегодня». */
+  schedule: { status: string; reason: string | null; basis: "approved" | "preview" | null; from: string | null; per_month: number | null; window_days: number | null; lead_days: number | null };
+  items: StrategyPlanItem[];
+  /** Ключи допущенных тем, которые не вошли в план: из них можно выбрать замену. */
+  reserve: string[];
+  /** Замену можно сделать сейчас: план не согласован и версия актуальна. */
+  swap: boolean;
 }
 export interface StrategyReview {
   decision: "new" | "refuse";
@@ -2716,7 +2819,9 @@ export interface StrategyState {
   site: string | null;
   strategy: { version: number; built_at: string | null; plan_sha: string; approved: boolean; approved_at: string | null; result: StrategyResult;
     /** Согласованный план: `waiting` (архив для подготовки статей еще не выгружен) или `handed` (выгружен, `handed_at`). Не согласован: null (Issue #548). */
-    generation?: { state: "waiting" | "handed"; handed_at: string | null } | null } | null;
+    generation?: { state: "waiting" | "handed"; handed_at: string | null } | null;
+    /** Плановые даты, этап подготовки по каждой теме и резерв для замены (приоритет 3 владельца 18.12.2026). */
+    plan?: StrategyPlanView | null } | null;
   versions: { version: number; built_at: string | null; approved_at: string | null }[];
   topic_set: { source: string; count: number; imported_at: string | null } | null;
   vetoes: { key: string; query: string; reason: string | null; rejected_at: string | null }[];
@@ -3313,6 +3418,8 @@ export interface Api {
   assignClientPackage(clientId: string, body: AssignPackageBody): Promise<PackageView>;
   /** POST /api/admin/clients/{id}/package/end: снять тариф. 404 no_package. */
   endClientPackage(clientId: string): Promise<PackageView>;
+  /** Решение 945, п. 7: создать пакет по условиям приглашения с сегодняшнего дня (раздел «finance»). */
+  activateClientPackage(clientId: string): Promise<PackageView>;
   /** POST .../package/extend (решение 945): продлить на месяцы, дни или до даты. 409 extend_not_longer. */
   extendClientPackage(clientId: string, body: { months?: number; days?: number; until?: string; reason?: string }): Promise<PackageView>;
   /** GET .../package/history: история изменений тарифа, новые выше. */
@@ -3330,6 +3437,10 @@ export interface Api {
   /** POST /api/strategy/topics/reject и restore (только владелец): отклонить или вернуть тему. */
   rejectStrategyTopic(key: string, reason: string): Promise<StrategyState>;
   restoreStrategyTopic(key: string): Promise<StrategyState>;
+  /** POST /api/strategy/topics/note (только владелец): комментарий к теме без отклонения; пустой текст удаляет. 422 too_long. */
+  noteStrategyTopic(key: string, text: string): Promise<StrategyState>;
+  /** POST /api/strategy/topics/swap (только владелец): заменить тему плана темой из резерва, пока план не согласован. 409 stale, already_approved, already_in_plan, not_in_reserve. */
+  swapStrategyTopic(key: string, withKey: string): Promise<StrategyState>;
   /** POST /api/strategy/approve (только владелец): согласовать план месяца версии. 409 stale, empty_plan, already_approved. */
   approveStrategy(version: number, planSha: string): Promise<StrategyState>;
   revokeYandex(): Promise<void>;
@@ -3705,6 +3816,18 @@ export interface PackageView {
   client?: { internal: boolean; status: string | null; status_changed_at: string | null };
   /** После «Возобновить»: сколько дней обслуживание стояло. */
   paused_days?: number | null;
+  /** Только в ответе админа (решение 945, п. 7): тариф из приглашения с началом «после активации» ждет кнопки. */
+  pending_activation?: PendingActivation | null;
+}
+export interface PendingActivation {
+  invite_id: string;
+  plan_title: string | null;
+  plan_active: boolean;
+  kind: PackageKind;
+  term_months: number | null;
+  trial_days: number | null;
+  price_minor: number | null;
+  registered_at: string | null;
 }
 
 export interface PackageHistoryItem {
@@ -3772,6 +3895,34 @@ export interface AdminRepoFormatSuggestion {
   };
 }
 
+/** Кандидат темы из запросов Яндекса (Issue #679, решение 980): запрос с показами и позицией рядом с границей топ-3 или первой страницы. */
+export interface WebmasterCandidate {
+  query: string;
+  /** top3: позиция 4-6; page1: позиция 11-20 (по округленной средней). */
+  band: "top3" | "page1";
+  shows: number;
+  /** null: у части запросов группы клики неизвестны («нет данных», не ноль). */
+  clicks: number | null;
+  /** Сколько запросов Яндекса сложено в эту тему. */
+  queries: number;
+  position: number;
+}
+
+export interface WebmasterCandidates {
+  /** ok: отбор сделан (items может быть пуст); no_data: свежего снимка нет, причина в reason_text. */
+  status: "ok" | "no_data";
+  reason: string | null;
+  reason_text: string | null;
+  fetched_at: string | null;
+  min_shows: number;
+  max_words: number;
+  /** Сколько тем берется на полосу и сколько всего (параметры сервера). */
+  per_band: number;
+  total: number;
+  bands: { band: "top3" | "page1"; from: number; to: number; text: string }[];
+  items: WebmasterCandidate[];
+}
+
 /** GET /api/admin/clients/{id}/webmaster-queries: снимок популярных запросов Яндекса по сайту клиента (только просмотр). */
 export interface AdminWebmasterQueries {
   /** ok, empty (Яндекс ответил без запросов), error (сбор не удался, строки прежнего снимка с их датой), no_data (снимка нет). */
@@ -3786,6 +3937,7 @@ export interface AdminWebmasterQueries {
   dropped_pii: number;
   enabled: boolean;
   rows: WebmasterQueryRow[];
+  candidates: WebmasterCandidates;
 }
 
 export interface AdminStrategyTopics {
@@ -3807,7 +3959,7 @@ export interface AdminStrategyTopics {
   /** Ключ текущего шага (первый неготовый) или null, если готово все. */
   current: string | null;
   /** Темы согласованного плана, которые уходят в генерацию, и ymyl, названный человеком (null: не назван). ymyl_prev: названо под прежним брифом, не действует, ждет подтверждения. */
-  plan_topics: { key: string; query: string; ymyl: string | null; ymyl_prev?: string | null }[];
+  plan_topics: { key: string; query: string; ymyl: string | null; ymyl_prev?: string | null; client_note?: string | null }[];
 }
 
 export interface AdminStrategyStep {

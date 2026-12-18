@@ -521,7 +521,41 @@ class RepoAccess(Base):
     auto_merge_version: Mapped[str | None] = mapped_column(String(32), nullable=True)
 
 
-TG_REASONS = ("token_invalid", "channel_not_found", "not_channel", "bot_not_admin", "no_post_right", "network",
+class RepoBlobApproval(Base):
+    """Решение человека по файлу репозитория статей, который выкладываем сами (блог echo-ai.tech из `echo-ai-blog`,
+    решение 895, docs/SITE-REPO-ISOLATION.md, раздел 3, часть 5; миграция 0095). Выкладка берет файл вершины, только
+    если его blob SHA совпал с нашей публикацией или одобрен человеком; удаление, только если наша статья снята или
+    удаление одобрено. Остальное держится, а сюда пишется строка `pending` (очередь «Ждет решения»).
+
+    Строка = переход файла path от выложенной версии base_sha (пусто: файла на сайте нет) к версии вершины blob_sha
+    (пусто: удаление). Одобрение действует только на этот переход: удаление одобрено для удаляемой версии, а не для
+    пути навсегда; старая одобренная правка не возвращается поверх более новой выложенной версии (приемка «сломай»
+    PR 981, Ж1, Ж2). state: pending (ждет), approved (выходит), rejected (держится, в pending не возвращается). Номер
+    репозитория, а не имя: переименование не переносит решения на чужой репозиторий."""
+
+    __tablename__ = "repo_blob_approval"
+    __table_args__ = (
+        UniqueConstraint("repository_id", "path", "base_sha", "blob_sha", name="uq_repo_blob_approval"),
+        CheckConstraint("state IN ('pending', 'approved', 'rejected')", name="ck_repo_blob_approval_state"),
+        CheckConstraint("length(blob_sha) IN (0, 40) AND length(base_sha) IN (0, 40) AND base_sha <> blob_sha",
+                        name="ck_repo_blob_approval_blob"),
+        CheckConstraint("(state = 'pending') = (decided_at IS NULL)", name="ck_repo_blob_approval_decided"),
+        Index("ix_repo_blob_approval_client", "client_id", "state"),
+    )
+    id: Mapped[uuid.UUID] = _id()
+    client_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("client.id", ondelete="CASCADE"))
+    repository_id: Mapped[int] = mapped_column(BigInteger)
+    path: Mapped[str] = mapped_column(String(200))
+    base_sha: Mapped[str] = mapped_column(String(40), default="", server_default="")
+    blob_sha: Mapped[str] = mapped_column(String(40), default="", server_default="")
+    state: Mapped[str] = mapped_column(String(16), default="pending", server_default="pending")
+    first_seen_at: Mapped[datetime] = _ts(default=now)
+    last_seen_at: Mapped[datetime] = _ts(default=now)
+    decided_at: Mapped[datetime | None] = _ts(nullable=True)
+    decided_by: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("app_user.id", ondelete="SET NULL"), nullable=True)
+
+
+TG_REASONS =("token_invalid", "channel_not_found", "not_channel", "bot_not_admin", "no_post_right", "network",
               "unexpected", "client", "bot_removed", "channel_released")
 
 
@@ -989,6 +1023,52 @@ class StrategyTopicYmyl(Base):
     brief_sha: Mapped[str] = mapped_column(String(64))
     decided_at: Mapped[datetime] = _ts(default=now)
     decided_by: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("app_user.id", ondelete="SET NULL"), nullable=True)
+
+
+class StrategyTopicNote(Base):
+    """Комментарий клиента к теме плана месяца без отклонения (приоритет 3 владельца 18.12.2026, миграция 0097).
+    По ключу темы, как отклонение: переживает пересборку. Одна строка на тему, повтор заменяет текст; пустой текст
+    удаляет строку. План, его хеш и согласование комментарий не меняет; видит его команда Echo AI. История в журнале
+    действий клиента (без текста)."""
+
+    __tablename__ = "strategy_topic_note"
+    __table_args__ = (
+        ForeignKeyConstraint(["site_id", "client_id"], ["site.id", "site.client_id"], ondelete="CASCADE",
+                             name="fk_strategy_topic_note_site"),
+        CheckConstraint("length(note) BETWEEN 1 AND 1000", name="ck_strategy_topic_note_len"),
+    )
+    client_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("client.id", ondelete="CASCADE"), primary_key=True)
+    site_id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True)
+    topic_key: Mapped[str] = mapped_column(String(200), primary_key=True)
+    query: Mapped[str] = mapped_column(String(200))
+    note: Mapped[str] = mapped_column(String(1000))
+    updated_at: Mapped[datetime] = _ts(default=now)
+    updated_by: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("app_user.id", ondelete="SET NULL"), nullable=True)
+
+
+class StrategyTopicPin(Base):
+    """Явная замена темы плана темой из резерва (приоритет 3 владельца 18.12.2026, миграция 0097): тема
+    `topic_key` закреплена в плане на место темы `replaces_key` (та отклонена клиентом одновременно, с причиной
+    «заменена»).
+    `slot`: номер места (с нуля) в плане версии, где стояла замененная тема: сборка вставляет закрепленную тему на это
+    место, остальной порядок и потолок статей в месяц остаются. Замена возможна только в несогласованном плане.
+    Удаление строки (возврат замененной темы, отклонение закрепленной) снимает закрепление."""
+
+    __tablename__ = "strategy_topic_pin"
+    __table_args__ = (
+        ForeignKeyConstraint(["site_id", "client_id"], ["site.id", "site.client_id"], ondelete="CASCADE",
+                             name="fk_strategy_topic_pin_site"),
+        CheckConstraint("slot BETWEEN 0 AND 59", name="ck_strategy_topic_pin_slot"),
+    )
+    client_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("client.id", ondelete="CASCADE"), primary_key=True)
+    site_id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True)
+    topic_key: Mapped[str] = mapped_column(String(200), primary_key=True)
+    query: Mapped[str] = mapped_column(String(200))
+    replaces_key: Mapped[str] = mapped_column(String(200))
+    replaces_query: Mapped[str] = mapped_column(String(200))
+    slot: Mapped[int] = mapped_column(SmallInteger)
+    pinned_at: Mapped[datetime] = _ts(default=now)
+    pinned_by: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("app_user.id", ondelete="SET NULL"), nullable=True)
 
 
 class SiteEditSetting(Base):
@@ -1673,6 +1753,21 @@ class AccessGrant(Base):
     mail_status: Mapped[str | None] = mapped_column(String(16), nullable=True)
     mail_sent_at: Mapped[datetime | None] = _ts(nullable=True)
     mail_count: Mapped[int] = mapped_column(SmallInteger, default=0, server_default="0")
+    # только client_invite (миграция 0096, решение 945, п. 7): контакт и телефон (при регистрации переносятся в
+    # контакт клиента), внутренний комментарий, начало обслуживания и условия пакета. Проверки в миграции 0096.
+    contact_name: Mapped[str | None] = mapped_column(String(200), nullable=True)
+    contact_phone: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    note: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    start_mode: Mapped[str | None] = mapped_column(String(8), nullable=True)  # signup | admin | date
+    start_on: Mapped[date | None] = mapped_column(Date, nullable=True)
+    package_kind: Mapped[str | None] = mapped_column(String(8), nullable=True)  # paid | trial | free
+    price_minor: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    term_months: Mapped[int | None] = mapped_column(SmallInteger, nullable=True)
+    trial_days: Mapped[int | None] = mapped_column(SmallInteger, nullable=True)
+    package_applied_at: Mapped[datetime | None] = _ts(nullable=True)
+    # клиент, созданный регистрацией по этому приглашению: «Тариф ждет активации» только у него (приемка PR 990, С1).
+    # Без внешнего ключа: ссылка на client из данных человека нарушила бы правила слияния аккаунтов (решение 50)
+    invited_client_id: Mapped[uuid.UUID | None] = mapped_column(Uuid, nullable=True)
 
 
 class PlatformSetting(Base):

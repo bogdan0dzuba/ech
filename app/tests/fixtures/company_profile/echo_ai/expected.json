@@ -318,24 +318,6 @@
           ]
         }
       ]
-    },
-    {
-      "field": "sources",
-      "kind": "source_page",
-      "value": "/kejs/lida/",
-      "sensitive": false,
-      "status": "found",
-      "evidence": [
-        {
-          "page": "/kejs/lida/",
-          "quotes": [
-            {
-              "source": "text",
-              "text": "Кейс lida-ai.ru: новый сайт за два месяца в поиске и в нейросетях"
-            }
-          ]
-        }
-      ]
     }
   ],
   "suggested": [
@@ -437,7 +419,8 @@
     }
   ],
   "notes": [
-    "пересобрать: cd site && BUILD_DATE=2026-12-18 SITE_OUT=<каталог> node build.mjs, затем скопировать страницы (README.md корпуса); при изменении текстов сайта эталон сверяется заново"
+    "пересобрать: cd site && BUILD_DATE=2026-12-18 SITE_OUT=<каталог> node build.mjs, затем скопировать страницы (README.md корпуса); при изменении текстов сайта эталон сверяется заново",
+    "страница кейса /kejs/lida/ не источник: кейсы и портфолио в sources не предлагаются (docs/COMPANY-PROFILE.md 4.3а, замечание Н3 приемки PR 978)"
   ],
   "forbidden": []
 }

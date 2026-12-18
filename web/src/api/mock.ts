@@ -42,6 +42,7 @@ import {
   type FinClient,
   type FinClientCard,
   type FinClientList,
+  type FinCommerce,
   type PaymentInput,
   type PaymentState,
   type Reconciliation,
@@ -131,6 +132,7 @@ import {
   type ServicePlan,
   type GenerationInputPreview,
   type TopicsInputPreview,
+  type StrategyPlanView,
   type StrategyState,
   type StrategyTopic,
   type SiteInput,
@@ -790,11 +792,12 @@ function demoPlan(url: string): OptimizationPlan {
 }
 
 /** Демо-стратегия (Issue #452): в памяти, как доступ WordPress; темы набора заданы заранее, сборка считает только отклонения. */
-let strategyDemo: { version: number; approvedVersion: number | null; vetoes: Record<string, string>; builtVetoes: string } = {
+let strategyDemo: { version: number; approvedVersion: number | null; vetoes: Record<string, string>; builtVetoes: string; notes: Record<string, string> } = {
   version: 0,
   approvedVersion: null,
   vetoes: {},
   builtVetoes: "",
+  notes: {},
 };
 
 // демо: выдуманные запросы, не данные клиента (Issue #679)
@@ -814,6 +817,24 @@ const demoWebmasterQueries: AdminWebmasterQueries = {
     { query: "шкаф купе на заказ", shows: 110, clicks: null, position: 9.4 },
     { query: "диван раскладной", shows: 40, clicks: 1, position: 12.1 },
   ],
+  candidates: {
+    status: "ok",
+    reason: null,
+    reason_text: null,
+    fetched_at: "2026-12-16T05:10:00Z",
+    min_shows: 20,
+    max_words: 3,
+    per_band: 3,
+    total: 10,
+    bands: [
+      { band: "top3", from: 4, to: 6, text: "рядом с первой тройкой" },
+      { band: "page1", from: 11, to: 20, text: "рядом с первой страницей" },
+    ],
+    items: [
+      { query: "кухонный уголок", band: "top3", shows: 320, clicks: 14, queries: 1, position: 6.2 },
+      { query: "диван раскладной", band: "page1", shows: 40, clicks: 1, queries: 1, position: 12.1 },
+    ],
+  },
 };
 
 let demoAdminStrategy: AdminStrategyTopics = {
@@ -902,13 +923,25 @@ function demoTopics(): StrategyTopic[] {
   ];
 }
 
+/** Демо плана месяца: даты не раньше чем через 7 дней, по одной в 7 дней (4 статьи в месяц); резерва нет. */
+function demoPlanView(keys: string[], approved: boolean): StrategyPlanView {
+  const first = new Date(Date.now() + 7 * 86400000);
+  const day = (i: number) => new Date(first.getTime() + i * 7 * 86400000).toISOString().slice(0, 10);
+  return {
+    schedule: { status: "ok", reason: null, basis: approved ? "approved" : "preview", from: day(0), per_month: 4, window_days: 31, lead_days: 7 },
+    items: keys.map((key, i) => ({ key, stage: approved ? "queued" : "topic", date: day(i), date_kind: "plan", late: false, article_id: null, url: null })),
+    reserve: [],
+    swap: false,
+  };
+}
+
 function demoStrategy(site: string | null): StrategyState {
   const d = strategyDemo;
   const vetoes = Object.entries(d.vetoes).map(([key, reason]) => ({ key, query: demoTopics().find((t) => t.key === key)?.query ?? key, reason: reason || null, rejected_at: NOW }));
   if (!site || d.version === 0) {
     return { site, strategy: null, versions: [], topic_set: site ? { source: "manual", count: 4, imported_at: NOW } : null, vetoes, stale: [], builds_left: 30 };
   }
-  const topics = demoTopics().map((t) => ({ ...t, vetoed_now: t.key in d.vetoes ? { reason: d.vetoes[t.key] || null, at: NOW } : null }));
+  const topics = demoTopics().map((t) => ({ ...t, vetoed_now: t.key in d.vetoes ? { reason: d.vetoes[t.key] || null, at: NOW } : null, note: t.key in d.notes ? { text: d.notes[t.key], at: NOW } : null }));
   const built = JSON.parse(d.builtVetoes || "{}") as Record<string, string>;
   const admitted = topics.filter((t) => (t.decision === "new" || t.decision === "update") && !(t.key in built));
   const versions = Array.from({ length: d.version }, (_, i) => ({ version: d.version - i, built_at: NOW, approved_at: d.approvedVersion === d.version - i ? NOW : null }));
@@ -921,6 +954,7 @@ function demoStrategy(site: string | null): StrategyState {
       approved: d.approvedVersion === d.version,
       approved_at: d.approvedVersion === d.version ? NOW : null,
       generation: d.approvedVersion === d.version ? { state: "waiting", handed_at: null } : null,
+      plan: demoPlanView(admitted.map((t) => t.key), d.approvedVersion === d.version),
       result: {
         built_at: NOW,
         site_url: site,
@@ -1444,24 +1478,39 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
     if (state.scenario !== "admin" && state.scenario !== "staff") throw new ApiRequestError("admin_only", 403);
   };
   // Клиенты демо (Issue #457): slug переименовывается, пока не привязан (у демо-клиента «Echo AI» это наш сайт, slug закрыт).
+  // подробности значков источников (решение 946) у демо-клиентов без подключений: причин и дат нет
+  const NO_DETAILS: AdminClient["source_details"] = {
+    metrika: { reason: null, checked_at: null, checked: null, fresh_visits: null },
+    webmaster: { reason: null, checked_at: null, checked: null },
+    gsc: { reason: null, checked_at: null, checked: null },
+    ga4: { reason: null, checked_at: null, checked: null },
+  };
   const demoClients: AdminClient[] = [
     { id: "c2", name: "ВентПром (демо)", slug: "c-3f9a1b2c", slug_locked: null, site_url: "https://ventprom.example", created_at: "2026-12-09T09:00:00Z", last_login_at: "2026-12-11T08:30:00Z", yandex: "connected", publishing_paused: null, baseline: { state: "none", waiting: 1 },
       owner: { name: null, email: "director@ventprom.example", email_state: "verified", yandex_email: null, login_methods: ["email"], is_staff: false, members: 2 }, last_activity_at: "2026-12-11T08:30:00Z", plan: { title: "Старт" }, stage: "analytics_connected",
-      sources: { metrika: "ok", webmaster: "ok", gsc: "off", ga4: "off" }, publish: "action_required", ready: false, problem: false, owner_state: "verified", duplicates: [] },
+      // решение 946: Метрика проверена, визитов в окне анализа нет, а в последних днях есть; GA4 не выбран (необязателен)
+      sources: { metrika: "no_visits", webmaster: "ok", gsc: "ok", ga4: "todo" },
+      source_details: {
+        metrika: { reason: "metrika_no_visits", checked_at: "2026-12-18T13:40:00Z", checked: "data", fresh_visits: true },
+        webmaster: { reason: null, checked_at: "2026-12-18T08:44:00Z", checked: "data" },
+        gsc: { reason: "google_chosen", checked_at: "2026-12-18T09:00:00Z", checked: "access" },
+        ga4: { reason: "ga4_not_selected", checked_at: null, checked: null },
+      },
+      publish: "action_required", ready: false, problem: false, owner_state: "verified", duplicates: [] },
     { id: "c1", name: "Echo AI (демо)", slug: "echo-ai", slug_locked: "slug_public_repo", site_url: "https://echo-ai.tech", created_at: "2026-12-08T09:00:00Z", last_login_at: null, yandex: null, publishing_paused: { at: "2026-12-10T10:00:00Z", reason: "демо: проверка", by: "admin" }, baseline: { state: "late", waiting: 0 },
       owner: { name: "Иван Петров", email: null, email_state: "no_email", yandex_email: null, login_methods: ["yandex"], is_staff: true, members: 1 }, last_activity_at: null, plan: null, stage: "site_added",
-      sources: { metrika: "off", webmaster: "off", gsc: "off", ga4: "off" }, publish: null, ready: false, problem: false, owner_state: "no_email", duplicates: ["c3"] },
+      sources: { metrika: "off", webmaster: "off", gsc: "off", ga4: "off" }, source_details: NO_DETAILS, publish: null, ready: false, problem: false, owner_state: "no_email", duplicates: ["c3"] },
     // возможный дубль (решение 949): тот же сайт во втором аккаунте, вход по почте; адрес в демо выдуманный
     { id: "c3", name: "owner.check", slug: "c-7d21e0aa", slug_locked: null, site_url: "https://www.echo-ai.tech", created_at: "2026-12-10T12:00:00Z", last_login_at: "2026-12-17T15:42:00Z", yandex: "connected", publishing_paused: null, baseline: { state: "none", waiting: 0 },
       owner: { name: null, email: "owner.check@example.com", email_state: "verified", yandex_email: null, login_methods: ["email"], is_staff: false, members: 1 }, last_activity_at: "2026-12-17T15:42:00Z", plan: null, stage: "connecting",
-      sources: { metrika: "waiting", webmaster: "ok", gsc: "ok", ga4: "off" }, publish: "manual", ready: false, problem: false, owner_state: "verified", duplicates: ["c1"] },
+      sources: { metrika: "waiting", webmaster: "ok", gsc: "ok", ga4: "off" }, source_details: NO_DETAILS, publish: "manual", ready: false, problem: false, owner_state: "verified", duplicates: ["c1"] },
     // состояния почты владельца (решение 949): ждет кода из письма и адрес только из Яндекс ID
     { id: "c4", name: "Пекарня (демо)", slug: "c-51b0c9de", slug_locked: null, site_url: null, created_at: "2026-12-16T10:00:00Z", last_login_at: "2026-12-18T09:00:00Z", yandex: null, publishing_paused: null, baseline: { state: "none", waiting: 0 },
       owner: { name: "Мария", email: null, email_state: "pending", yandex_email: null, login_methods: ["yandex"], is_staff: false, members: 1 }, last_activity_at: "2026-12-18T09:00:00Z", plan: null, stage: "registered",
-      sources: { metrika: "off", webmaster: "off", gsc: "off", ga4: "off" }, publish: null, ready: false, problem: false, owner_state: "pending", duplicates: [] },
+      sources: { metrika: "off", webmaster: "off", gsc: "off", ga4: "off" }, source_details: NO_DETAILS, publish: null, ready: false, problem: false, owner_state: "pending", duplicates: [] },
     { id: "c5", name: "Цветы (демо)", slug: "c-62c1dae0", slug_locked: null, site_url: null, created_at: "2026-12-17T10:00:00Z", last_login_at: "2026-12-18T08:00:00Z", yandex: null, publishing_paused: null, baseline: { state: "none", waiting: 0 },
       owner: { name: "Олег", email: null, email_state: "yandex_only", yandex_email: "oleg.flowers@yandex.example", login_methods: ["yandex"], is_staff: false, members: 1 }, last_activity_at: "2026-12-18T08:00:00Z", plan: null, stage: "registered",
-      sources: { metrika: "off", webmaster: "off", gsc: "off", ga4: "off" }, publish: null, ready: false, problem: false, owner_state: "yandex_only", duplicates: [] },
+      sources: { metrika: "off", webmaster: "off", gsc: "off", ga4: "off" }, source_details: NO_DETAILS, publish: null, ready: false, problem: false, owner_state: "yandex_only", duplicates: [] },
   ];
   const demoContacts: Record<string, ClientContacts> = {
     c2: { name: "Сергей (директор, демо)", email: "office@ventprom.example", phone: "+7 000 555-01-23", updated_at: "2026-12-11T09:00:00Z" },
@@ -1607,6 +1656,23 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       next_from: null,
       next_to: null,
       last: { amount_minor: last.amount_minor, currency: last.currency, paid_on: last.paid_on },
+    };
+  };
+  /** Финансовый статус для демо (решение 945): выдуманная цена, без оплат «ожидается оплата». */
+  const demoCommerce = (clientId: string): FinCommerce => {
+    const p = demoState(clientId);
+    // «Echo AI (демо)» внутренний проект: бесплатно и вне выручки, как на сервере (решение 945)
+    if (clientId === "c1") return { finance_status: "free", price_minor: null, paid_until: null, days_paid_left: null, next_payment_on: null, last_paid_on: p.last ? p.last.paid_on : null, paid_beyond_term_until: null };
+    const paid = p.state === "paid" || p.state === "expiring" || p.state === "expired";
+    const next = paid && p.period_to ? new Date(Date.parse(p.period_to) + 86_400_000).toISOString().slice(0, 10) : null;
+    return {
+      finance_status: p.state === "paid" ? "paid" : p.state === "expiring" ? "expiring" : p.state === "expired" ? "overdue" : "awaiting_payment",
+      price_minor: 1_230_000,
+      paid_until: paid ? p.period_to : null,
+      days_paid_left: p.days_left,
+      next_payment_on: next ?? (paid ? null : DEMO_TODAY),
+      last_paid_on: p.last ? p.last.paid_on : null,
+      paid_beyond_term_until: null,
     };
   };
   const freshUntil = () => (state.reauth ? null : new Date(Date.now() + 10 * 60_000).toISOString());
@@ -2654,6 +2720,11 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       demoEvent(clientId, had ? "replace" : "assign");
       return demoPackageView(clientId, true);
     },
+    async activateClientPackage(clientId: string): Promise<PackageView> {
+      needAdmin();
+      await delay(80);
+      throw new ApiRequestError(clientId ? "nothing_to_activate" : "not_found", clientId ? 409 : 404);
+    },
     async endClientPackage(clientId: string): Promise<PackageView> {
       needAdmin();
       await delay(100);
@@ -2731,6 +2802,23 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       delete vetoes[key];
       strategyDemo = { ...strategyDemo, vetoes };
       return demoStrategy(state.site?.url ?? null);
+    },
+    async noteStrategyTopic(key: string, text: string): Promise<StrategyState> {
+      need();
+      if (state.scenario === "member") throw new ApiRequestError("owner_only", 403);
+      if (text.length > 1000) throw new ApiRequestError("too_long", 422);
+      await delay(120);
+      const notes = { ...strategyDemo.notes };
+      if (text.trim()) notes[key] = text.trim();
+      else delete notes[key];
+      strategyDemo = { ...strategyDemo, notes };
+      return demoStrategy(state.site?.url ?? null);
+    },
+    async swapStrategyTopic(): Promise<StrategyState> {
+      need();
+      if (state.scenario === "member") throw new ApiRequestError("owner_only", 403);
+      await delay(120);
+      throw new ApiRequestError("not_in_reserve", 409); // в демо все допущенные темы уже в плане: резерва нет
     },
     async approveStrategy(version: number): Promise<StrategyState> {
       need();
@@ -3357,7 +3445,7 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       return {
         items: clientInvites.map((i) => ({ ...i })),
         can_set_plan: true,
-        plans: [{ id: "plan-start", title: "Старт", articles_per_month: 4, term_months: 3 }],
+        plans: [{ id: "plan-start", title: "Старт", articles_per_month: 4, term_months: 3, price_minor: 1_230_000 }],
         ttl_days: 14,
         fresh_until: teamFreshUntil(),
         strict_fresh_until: freshUntil(),
@@ -3374,7 +3462,13 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       const item: ClientInvite = {
         id: `ci${at}`, email, company: input.company?.trim() || null,
         site_url: input.site_url?.trim() ? `https://${input.site_url.trim().replace(/^https?:\/\//, "").replace(/\/.*$/, "")}` : null,
-        plan_title: input.plan_id ? "Старт" : null, status: "invited", created_at: new Date(at).toISOString(), created_by: "Иван",
+        plan_title: input.plan_id ? "Старт" : null,
+        contact_name: input.contact_name?.trim() || null, contact_phone: input.contact_phone?.trim() || null, note: input.note?.trim() || null,
+        kind: input.plan_id ? input.kind ?? "paid" : null,
+        price_minor: input.plan_id && (input.kind ?? "paid") === "paid" ? input.price_minor ?? 1_230_000 : null,
+        term_months: input.months ?? null, trial_days: input.trial_days ?? null,
+        start_mode: input.plan_id ? input.start_mode ?? "signup" : null, start_on: input.start_on ?? null, package_applied_at: null,
+        status: "invited", created_at: new Date(at).toISOString(), created_by: "Иван",
         expires_at: new Date(at + 14 * 86_400_000).toISOString(), registered_at: null, client_id: null, client_name: null,
         mail_status: "accepted", mail_sent_at: new Date(at).toISOString(), mail_count: 1, can_resend: true,
         resend_after: new Date(at + 10 * 60_000).toISOString(),
@@ -3772,14 +3866,14 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
         stage: c.stage,
         ready: c.ready,
         sources: [
-          { key: "metrika", state: c.sources.metrika, reason: null, parts: c.sources.metrika === "ok" ? [part("goals", "Цели и визиты", "ok", "2026-12-17T06:00:00Z", 3, 4)] : [] },
-          { key: "webmaster", state: c.sources.webmaster, reason: null, parts: c.sources.webmaster === "ok" ? [part("webmaster", "Права на сайт в Вебмастере", "ok", "2026-12-16T06:00:00Z", 0, 1), part("search", "Показы и клики в Яндексе", "ok", "2026-12-17T06:00:00Z", 3, 3)] : [] },
-          { key: "gsc", state: c.sources.gsc, reason: null, parts: [] },
-          { key: "ga4", state: c.sources.ga4, reason: null, parts: [] },
+          { key: "metrika", state: c.sources.metrika, ...c.source_details.metrika, parts: c.sources.metrika === "ok" ? [part("goals", "Цели и визиты", "ok", "2026-12-17T06:00:00Z", 3, 4)] : [] },
+          { key: "webmaster", state: c.sources.webmaster, ...c.source_details.webmaster, parts: c.sources.webmaster === "ok" ? [part("webmaster", "Права на сайт в Вебмастере", "ok", "2026-12-16T06:00:00Z", 0, 1), part("search", "Показы и клики в Яндексе", "ok", "2026-12-17T06:00:00Z", 3, 3)] : [] },
+          { key: "gsc", state: c.sources.gsc, ...c.source_details.gsc, parts: [] },
+          { key: "ga4", state: c.sources.ga4, ...c.source_details.ga4, parts: [] },
         ],
         publish: c.publish ? { state: c.publish, kind: "wordpress", reason: "no_access", fix: "no_access", handoff: null, blog_place: null } : null,
         problems: c.publish === "error" ? [{ where: "publish", reason: "no_access" }] : [],
-        next_action: c.stage === "site_added" ? { code: "connect_yandex", who: "client" } : { code: "none", who: "none" },
+        next_action: c.stage === "site_added" ? { code: "connect_yandex", who: "client" } : c.sources.metrika === "no_visits" ? { code: "visits_delayed", who: "none", reason: "metrika_no_visits" } : { code: "none", who: "none" },
         next_publish: !c.site_url ? { code: "add_site", who: "client" } : c.publish === "connected" || c.publish === "manual" ? { code: "none", who: "none" } : { code: "publish_action_required", who: "client", reason: "no_access" },
         row: { ...c },
         can_rename_slug: state.scenario === "admin",
@@ -3813,8 +3907,9 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
     async listPaymentClients(): Promise<FinClientList> {
       needSuper();
       await delay(150);
-      const items = demoFin.clients.map((c) => ({ ...c, payment: demoState(c.id) }));
+      const items = demoFin.clients.map((c) => ({ ...c, payment: demoState(c.id), commerce: demoCommerce(c.id) }));
       const count = (k: string) => items.filter((c) => c.payment.state === k).length;
+      const priced = items.filter((c) => c.commerce.price_minor !== null && c.commerce.finance_status !== "free");
       return {
         total: items.length,
         active: items.filter((c) => c.status === "active").length,
@@ -3825,6 +3920,15 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
         upcoming: count("upcoming"),
         no_data: count("no_data"),
         today: DEMO_TODAY,
+        // демо: выдуманные цены, не тариф владельца
+        commerce: {
+          paying: priced.length,
+          mrr_minor: priced.reduce((n, c) => n + (c.commerce.price_minor ?? 0), 0),
+          avg_minor: priced.length ? Math.floor(priced.reduce((n, c) => n + (c.commerce.price_minor ?? 0), 0) / priced.length) : null,
+          expected_30d_minor: priced.filter((c) => c.commerce.finance_status !== "paid").reduce((n, c) => n + (c.commerce.price_minor ?? 0), 0),
+          price_missing: 0,
+          internal: items.filter((c) => c.commerce.finance_status === "free").length,
+        },
         items,
       };
     },

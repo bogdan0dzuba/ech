@@ -14,7 +14,7 @@ WORDS = " ".join(["слово"] * 130)
 
 
 def html(title="Магазин мебели в Москве", links=(), lang="ru", canonical=None, noindex=False, ld=None, desc=None, h1="Мебель", words=WORDS):
-    desc = desc or "Описание магазина мебели с доставкой по всей Москве и области, цены и сроки"
+    desc = desc or "Описание магазина мебели с доставкой по всей Москве и области, цены и сроки: %s" % title  # у страниц разное
     head = "<title>%s</title><meta name=description content='%s'><meta name=viewport content='width=device-width'>" % (title, desc)
     if canonical:
         head += "<link rel=canonical href='%s'>" % canonical
@@ -22,7 +22,7 @@ def html(title="Магазин мебели в Москве", links=(), lang="ru
         head += "<meta name=robots content=noindex>"
     if ld is not None:
         head += "<script type='application/ld+json'>%s</script>" % ld
-    body = "%s<h2>Раздел</h2><p>%s</p>%s" % ("<h1>%s</h1>" % h1 if h1 is not None else "", words, "".join("<a href='%s'>x</a>" % h for h in links))
+    body = "%s<h2>Раздел</h2><p>%s</p>%s" % ("<h1>%s</h1>" % h1 if h1 is not None else "", (words + " " + title) if words else "", "".join("<a href='%s'>x</a>" % h for h in links))
     return "<html%s><head>%s</head><body>%s</body></html>" % (" lang=%s" % lang if lang else "", head, body)
 
 

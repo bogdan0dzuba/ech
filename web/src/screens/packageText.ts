@@ -53,6 +53,7 @@ export function planLabel(title: string, perMonth: number, term: number): string
 
 /** Ошибки админки тарифов и пакета словами. */
 export const PACKAGE_ERROR_TEXT: Record<string, string> = {
+  nothing_to_activate: "Активировать нечего: тариф уже назначен или ожидание снято. Обновите карточку.",
   title_taken: "Тариф с таким названием уже есть.",
   bad_title: "Название: от 1 до 80 знаков без служебных символов.",
   bad_articles: "Статей в месяц: целое число от 1 до 60.",

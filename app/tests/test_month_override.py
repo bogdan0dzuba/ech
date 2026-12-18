@@ -333,3 +333,13 @@ def test_clearing_needs_explicit_null_and_old_column_mirrors(web, db, gw, monkey
     assert put(b, cid, None).status_code == 200
     db.expire_all()
     assert db.scalar(select(Client.strategy_month_articles).where(Client.id == cid)) is None  # снятое не воскресает
+
+
+def test_lone_surrogate_in_reason_is_cleaned_not_500(web, db, gw, monkeypatch):
+    sign_in(web)
+    cid = setup_site(web, db)
+    b = boss_of(gw, monkeypatch)
+    r = b.put(url(cid) + "/strategy-month", content='{"month_articles": 5, "reason": "по \\ud800 просьбе"}',
+              headers={**H, "content-type": "application/json"})
+    assert r.status_code == 200, r.text
+    assert db.get(Client, cid).strategy_month_override_reason == "по  просьбе"

@@ -46,6 +46,9 @@ import {
   type ClientInviteList,
   type ClientInviteMailStatus,
   type ClientInviteStatus,
+  type InviteStartMode,
+  type PackageKind,
+  type PendingActivation,
   type AdminTeam,
   type BrowserAccount,
   type PlatformRole,
@@ -77,6 +80,8 @@ import {
   type AdminRepoFormat,
   type AdminRepoFormatSuggestion,
   type AdminWebmasterQueries,
+  type WebmasterCandidate,
+  type WebmasterCandidates,
   type PackageHistoryItem,
   type PackageInfo,
   type PackageReason,
@@ -84,7 +89,10 @@ import {
   type PackageEvent,
   type PackageView,
   type ServicePlan,
+  type PlanStage,
   type StrategyPageIndex,
+  type StrategyPlanItem,
+  type StrategyPlanView,
   type StrategyReview,
   type GenerationInputPreview,
   type TopicsInputPreview,
@@ -140,6 +148,7 @@ import {
   type OwnerState,
   type ClientLoginMethod,
   type ClientSourceKey,
+  type ClientSourceDetail,
   type ClientSourceState,
   type ClientCommerce,
   type ClientStage,
@@ -161,6 +170,9 @@ import {
   type ClientStatus,
   type FinClientCard,
   type FinClientList,
+  type FinCommerce,
+  type FinCommerceSummary,
+  type FinanceStatus,
   type FinTx,
   type PaymentInput,
   type PaymentState,
@@ -629,6 +641,7 @@ export function normalizeAdminInvite(raw: unknown): AdminInvite {
   return { id: reqId(r.id), login: str(r.login), created_at: str(r.created_at), expires_at: str(r.expires_at), mail_status: status };
 }
 const CLIENT_INVITE_STATUSES: ClientInviteStatus[] = ["invited", "expired", "registered"];
+const INVITE_START_MODES: InviteStartMode[] = ["signup", "admin", "date"];
 const CLIENT_INVITE_MAIL: ClientInviteMailStatus[] = ["accepted", "unknown", "rejected", "disabled", "rate_limited", "inactive"];
 export function normalizeClientInvite(raw: unknown): ClientInvite {
   const r = asObj(raw);
@@ -641,6 +654,16 @@ export function normalizeClientInvite(raw: unknown): ClientInvite {
     company: strOrNull(r.company),
     site_url: strOrNull(r.site_url),
     plan_title: strOrNull(r.plan_title),
+    contact_name: strOrNull(r.contact_name),
+    contact_phone: strOrNull(r.contact_phone),
+    note: strOrNull(r.note),
+    kind: PACKAGE_KINDS.find((k) => k === r.kind) ?? null,
+    ...("price_minor" in r ? { price_minor: posIntOrNull(r.price_minor) } : {}),
+    term_months: posIntOrNull(r.term_months),
+    trial_days: posIntOrNull(r.trial_days),
+    start_mode: INVITE_START_MODES.find((m) => m === r.start_mode) ?? null,
+    start_on: strOrNull(r.start_on),
+    package_applied_at: strOrNull(r.package_applied_at),
     status,
     created_at: str(r.created_at),
     created_by: strOrNull(r.created_by),
@@ -662,7 +685,7 @@ export function normalizeClientInviteList(raw: unknown): ClientInviteList {
     ? r.plans.flatMap((x) => {
         const p = asObj(x);
         if (typeof p.id !== "string" || typeof p.title !== "string") return [];
-        return [{ id: p.id, title: p.title, articles_per_month: typeof p.articles_per_month === "number" ? p.articles_per_month : 0, term_months: typeof p.term_months === "number" ? p.term_months : 0 }];
+        return [{ id: p.id, title: p.title, articles_per_month: typeof p.articles_per_month === "number" ? p.articles_per_month : 0, term_months: typeof p.term_months === "number" ? p.term_months : 0, price_minor: posIntOrNull(p.price_minor) }];
       })
     : [];
   return {
@@ -920,7 +943,15 @@ export function normalizeAdminBaseline(raw: unknown): AdminBaseline {
 
 const CLIENT_STAGES: ClientStage[] = ["registered", "site_added", "connecting", "analytics_connected"];
 const CLIENT_SOURCE_KEYS: ClientSourceKey[] = ["metrika", "webmaster", "gsc", "ga4"];
-const CLIENT_SOURCE_STATES: ClientSourceState[] = ["ok", "stale", "waiting", "todo", "problem", "off"];
+const CLIENT_SOURCE_STATES: ClientSourceState[] = ["ok", "stale", "waiting", "no_visits", "todo", "reauth", "problem", "error", "off"];
+/** Подробности значка: неизвестное или пустое = «нет данных» (null), а не выдумка. */
+function sourceDetail(raw: unknown, metrika: boolean): ClientSourceDetail {
+  const o = raw && typeof raw === "object" ? asObj(raw) : {};
+  const out: ClientSourceDetail = { reason: strOrNull(o.reason), checked_at: strOrNull(o.checked_at), checked: o.checked === "data" || o.checked === "access" ? o.checked : null };
+  if (o.grace === true) out.grace = true;
+  if (metrika) out.fresh_visits = typeof o.fresh_visits === "boolean" ? o.fresh_visits : null;
+  return out;
+}
 const LOGIN_METHODS: ClientLoginMethod[] = ["yandex", "email", "password"];
 
 /** Неизвестное состояние источника это «не подключено», а не «данные идут»: ничего хорошего не выдумываем. */
@@ -958,6 +989,7 @@ function normalizeAdminClient(x: unknown): AdminClient {
   const o = asObj(x);
   const YA = ["connected", "action_required", "revoked"];
   const src = o.sources && typeof o.sources === "object" ? asObj(o.sources) : {};
+  const det = o.source_details && typeof o.source_details === "object" ? asObj(o.source_details) : {};
   const plan = o.plan && typeof o.plan === "object" ? asObj(o.plan) : null;
   return {
     id: reqId(o.id),
@@ -984,6 +1016,7 @@ function normalizeAdminClient(x: unknown): AdminClient {
     ...(["registered", "trial", "active", "suspended", "ended", "internal"].includes(o.commerce as string) ? { commerce: o.commerce as ClientCommerce } : {}),
     stage: clientStage(o.stage),
     sources: Object.fromEntries(CLIENT_SOURCE_KEYS.map((k) => [k, sourceState(src[k])])) as Record<ClientSourceKey, ClientSourceState>,
+    source_details: Object.fromEntries(CLIENT_SOURCE_KEYS.map((k) => [k, sourceDetail(det[k], k === "metrika")])) as Record<ClientSourceKey, ClientSourceDetail>,
     publish: strOrNull(o.publish),
     ready: o.ready === true,
     problem: o.problem === true,
@@ -1047,7 +1080,7 @@ export function normalizeClientCard(raw: unknown): AdminClientCard {
       .map((o) => ({
         key: o.key as ClientSourceKey,
         state: sourceState(o.state),
-        reason: strOrNull(o.reason),
+        ...sourceDetail(o, o.key === "metrika"),
         parts: (Array.isArray(o.parts) ? o.parts : []).map((p) => {
           const q = asObj(p);
           return { key: str(q.key), title: str(q.title), status: str(q.status), reason: strOrNull(q.reason), observed_at: strOrNull(q.observed_at), have: countOr0(q.have), total: countOr0(q.total) };
@@ -1055,7 +1088,7 @@ export function normalizeClientCard(raw: unknown): AdminClientCard {
       })),
     ready: r.ready === true,
     publish: pub ? { state: strOrNull(pub.state), kind: strOrNull(pub.kind), reason: strOrNull(pub.reason), fix: strOrNull(pub.fix), handoff: strOrNull(pub.handoff), blog_place: strOrNull(pub.blog_place) } : null,
-    problems: (Array.isArray(r.problems) ? r.problems : []).map((p) => ({ where: str(asObj(p).where), reason: strOrNull(asObj(p).reason) })),
+    problems: (Array.isArray(r.problems) ? r.problems : []).map((p) => ({ where: str(asObj(p).where), reason: strOrNull(asObj(p).reason), state: CLIENT_SOURCE_STATES.includes(asObj(p).state as ClientSourceState) ? (asObj(p).state as ClientSourceState) : undefined })),
     next_action: { code: str(next.code, "none"), who: who(next.who), reason: strOrNull(next.reason) },
     // старый ответ без next_publish: «нет данных», а не «все в порядке»
     next_publish: { code: str(nextPub.code, "publish_unknown"), who: r.next_publish ? who(nextPub.who) : "team", reason: strOrNull(nextPub.reason) },
@@ -1206,6 +1239,38 @@ function normalizeFinClientBase(o: Record<string, unknown>) {
     created_at: str(o.created_at),
     last_login_at: strOrNull(o.last_login_at),
     payment: normalizePaymentState(o.payment),
+    commerce: normalizeFinCommerce(o.commerce),
+  };
+}
+
+const FINANCE_STATUSES: FinanceStatus[] = ["no_tariff", "awaiting_payment", "paid", "expiring", "overdue", "free", "ended"];
+
+export function normalizeFinCommerce(raw: unknown): FinCommerce | null {
+  if (!raw || typeof raw !== "object") return null;
+  const o = raw as Record<string, unknown>;
+  const st = FINANCE_STATUSES.find((s) => s === o.finance_status);
+  if (!st) return null; // незнакомый статус: «нет данных», а не догадка
+  return {
+    finance_status: st,
+    price_minor: intOrNull(o.price_minor),
+    paid_until: strOrNull(o.paid_until),
+    days_paid_left: intOrNull(o.days_paid_left),
+    next_payment_on: strOrNull(o.next_payment_on),
+    last_paid_on: strOrNull(o.last_paid_on),
+    paid_beyond_term_until: strOrNull(o.paid_beyond_term_until),
+  };
+}
+
+export function normalizeFinCommerceSummary(raw: unknown): FinCommerceSummary | null {
+  if (!raw || typeof raw !== "object") return null;
+  const o = raw as Record<string, unknown>;
+  return {
+    paying: countOr0(o.paying),
+    mrr_minor: countOr0(o.mrr_minor),
+    avg_minor: intOrNull(o.avg_minor),
+    expected_30d_minor: countOr0(o.expected_30d_minor),
+    price_missing: countOr0(o.price_missing),
+    internal: countOr0(o.internal),
   };
 }
 
@@ -1222,6 +1287,7 @@ export function normalizeFinClients(raw: unknown): FinClientList {
     upcoming: countOr0(r.upcoming),
     no_data: countOr0(r.no_data),
     today: str(r.today),
+    commerce: normalizeFinCommerceSummary(r.commerce),
     items: r.items.map((x) => normalizeFinClientBase(asObj(x))),
   };
 }
@@ -2268,6 +2334,39 @@ function pageIndex(raw: unknown): StrategyPageIndex | null {
     lost: count(o.lost), cut: o.cut === true };
 }
 
+const PLAN_STAGES: PlanStage[] = ["topic", "queued", "preparing", "review", "revision", "approved", "awaiting", "problem", "published", "rejected", "withdrawn", "page_update"];
+
+/** Плановые даты и этапы тем (приоритет 3 владельца 18.12.2026). Нет блока или он битый: null, экран показывает план без дат («нет данных»).
+ * Незнакомый этап пропускаем целиком: вместо догадки о состоянии статьи темы не показываем статус. */
+function planView(raw: unknown): StrategyPlanView | null {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+  const o = raw as Record<string, unknown>;
+  const sch = o.schedule && typeof o.schedule === "object" && !Array.isArray(o.schedule) ? (o.schedule as Record<string, unknown>) : {};
+  const num = (v: unknown): number | null => (typeof v === "number" && Number.isFinite(v) ? v : null);
+  const items: StrategyPlanItem[] = [];
+  for (const x of Array.isArray(o.items) ? o.items : []) {
+    if (!x || typeof x !== "object" || Array.isArray(x)) continue;
+    const i = x as Record<string, unknown>;
+    if (!PLAN_STAGES.includes(i.stage as PlanStage) || !str(i.key)) continue;
+    const kind = i.date_kind === "plan" || i.date_kind === "article" || i.date_kind === "published" ? i.date_kind : null;
+    items.push({ key: str(i.key), stage: i.stage as PlanStage, date: kind ? strOrNull(i.date) : null, date_kind: kind, late: i.late === true, article_id: strOrNull(i.article_id), url: strOrNull(i.url) });
+  }
+  return {
+    schedule: {
+      status: str(sch.status, "no_data"),
+      reason: strOrNull(sch.reason),
+      basis: sch.basis === "approved" || sch.basis === "preview" ? sch.basis : null,
+      from: strOrNull(sch.from),
+      per_month: num(sch.per_month),
+      window_days: num(sch.window_days),
+      lead_days: num(sch.lead_days),
+    },
+    items,
+    reserve: strings(o.reserve),
+    swap: o.swap === true,
+  };
+}
+
 export function normalizeStrategy(raw: unknown): StrategyState {
   const r = asObj(raw);
   const isObj = (x: unknown): x is Record<string, unknown> => !!x && typeof x === "object" && !Array.isArray(x);
@@ -2296,6 +2395,8 @@ export function normalizeStrategy(raw: unknown): StrategyState {
       vetoed_now: v ? { reason: strOrNull(v.reason), at: strOrNull(v.at) } : null,
       page_check: str(o.page_check),
       pages_checked: count(o.pages_checked),
+      note: isObj(o.note) && str(o.note.text) ? { text: str(o.note.text), at: strOrNull(o.note.at) } : null,
+      pinned: isObj(o.pinned) ? { replaces: strOrNull(o.pinned.replaces) } : null,
     };
   };
   let strategy: StrategyState["strategy"] = null;
@@ -2322,6 +2423,7 @@ export function normalizeStrategy(raw: unknown): StrategyState {
       generation: isObj(s.generation)
         ? { state: s.generation.state === "handed" ? "handed" : "waiting", handed_at: s.generation.state === "handed" ? strOrNull(s.generation.handed_at) : null }
         : null,
+      plan: planView(s.plan),
       result: {
         built_at: strOrNull(res.built_at),
         site_url: strOrNull(res.site_url),
@@ -2437,6 +2539,23 @@ function packageEvents(raw: unknown): PackageEvent[] {
 }
 
 /** Пакет услуги: неверное число или состояние не превращаем в ноль, у месяца без данных остается null. */
+const PACKAGE_KINDS: PackageKind[] = ["paid", "trial", "free"];
+const posIntOrNull = (v: unknown): number | null => (typeof v === "number" && Number.isInteger(v) && v > 0 ? v : null);
+export function normalizePendingActivation(raw: unknown): PendingActivation | null {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+  const r = raw as Record<string, unknown>;
+  if (typeof r.invite_id !== "string") return null;
+  return {
+    invite_id: r.invite_id,
+    plan_title: strOrNull(r.plan_title),
+    plan_active: r.plan_active === true,
+    kind: PACKAGE_KINDS.find((k) => k === r.kind) ?? "paid",
+    term_months: posIntOrNull(r.term_months),
+    trial_days: posIntOrNull(r.trial_days),
+    price_minor: posIntOrNull(r.price_minor),
+    registered_at: strOrNull(r.registered_at),
+  };
+}
 export function normalizePackageView(raw: unknown): PackageView {
   const r = asObj(raw);
   const objs = (v: unknown): Record<string, unknown>[] => (Array.isArray(v) ? v.filter((x): x is Record<string, unknown> => !!x && typeof x === "object" && !Array.isArray(x)) : []);
@@ -2468,6 +2587,7 @@ export function normalizePackageView(raw: unknown): PackageView {
     reasons: (Array.isArray(r.reasons) ? r.reasons : []).filter((x): x is PackageReason => PACKAGE_REASONS.includes(x as PackageReason)),
     previous: (Array.isArray(r.previous) ? r.previous : []).map(packageInfo).filter((x): x is PackageInfo => x !== null),
     plans: normalizePlans(r.plans),
+    ...(r.pending_activation !== undefined ? { pending_activation: normalizePendingActivation(r.pending_activation) } : {}),
     ...(r.client && typeof r.client === "object" && !Array.isArray(r.client)
       ? { client: { internal: asObj(r.client).internal === true, status: strOrNull(asObj(r.client).status), status_changed_at: strOrNull(asObj(r.client).status_changed_at) } }
       : {}),
@@ -2562,6 +2682,43 @@ export function normalizeAdminWebmasterQueries(raw: unknown): AdminWebmasterQuer
     dropped_pii: num(r.dropped_pii) ?? 0,
     enabled: r.enabled === true,
     rows,
+    candidates: normalizeWebmasterCandidates(r.candidates),
+  };
+}
+
+function normalizeWebmasterCandidates(raw: unknown): WebmasterCandidates {
+  const r = raw && typeof raw === "object" && !Array.isArray(raw) ? asObj(raw) : {}; // сервер до решения 980 кандидатов не присылал
+  const num = (v: unknown): number | null => (typeof v === "number" && Number.isFinite(v) && v >= 0 ? v : null);
+  const band = (v: unknown): "top3" | "page1" | null => (v === "top3" || v === "page1" ? v : null);
+  const items: WebmasterCandidate[] = [];
+  for (const x of Array.isArray(r.items) ? r.items : []) {
+    if (!x || typeof x !== "object" || Array.isArray(x)) continue;
+    const o = asObj(x);
+    const b = band(o.band);
+    const shows = num(o.shows);
+    const position = num(o.position);
+    if (typeof o.query !== "string" || b === null || shows === null || position === null) continue; // строка без числа не рисуется
+    items.push({ query: o.query, band: b, shows, clicks: num(o.clicks), queries: num(o.queries) ?? 1, position });
+  }
+  const bands = (Array.isArray(r.bands) ? r.bands : []).flatMap((x) => {
+    if (!x || typeof x !== "object" || Array.isArray(x)) return [];
+    const o = asObj(x);
+    const b = band(o.band);
+    const from = num(o.from);
+    const to = num(o.to);
+    return b !== null && from !== null && to !== null && typeof o.text === "string" ? [{ band: b, from, to, text: o.text }] : [];
+  });
+  return {
+    status: r.status === "ok" ? "ok" : "no_data",
+    reason: strOrNull(r.reason),
+    reason_text: strOrNull(r.reason_text),
+    fetched_at: strOrNull(r.fetched_at),
+    min_shows: num(r.min_shows) ?? 20,
+    max_words: num(r.max_words) ?? 3,
+    per_band: num(r.per_band) ?? 3,
+    total: num(r.total) ?? 10,
+    bands,
+    items,
   };
 }
 
@@ -2600,7 +2757,7 @@ export function normalizeAdminStrategyTopics(raw: unknown): AdminStrategyTopics 
     current: strOrNull(r.current),
     plan_topics: (Array.isArray(r.plan_topics) ? r.plan_topics : [])
       .filter((t): t is Record<string, unknown> => !!t && typeof t === "object" && !Array.isArray(t))
-      .map((t) => ({ key: str(t.key), query: str(t.query), ymyl: strOrNull(t.ymyl), ymyl_prev: strOrNull(t.ymyl_prev) })),
+      .map((t) => ({ key: str(t.key), query: str(t.query), ymyl: strOrNull(t.ymyl), ymyl_prev: strOrNull(t.ymyl_prev), client_note: strOrNull(t.client_note) })),
   };
 }
 
@@ -3103,6 +3260,8 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
       normalizePackageView(await must<unknown>("GET", `/api/admin/clients/${encodeURIComponent(clientId)}/package`)),
     assignClientPackage: async (clientId: string, body: AssignPackageBody) =>
       normalizePackageView(await must<unknown>("PUT", `/api/admin/clients/${encodeURIComponent(clientId)}/package`, body)),
+    activateClientPackage: async (clientId: string) =>
+      normalizePackageView(await must<unknown>("POST", `/api/admin/clients/${encodeURIComponent(clientId)}/package/activate`)),
     endClientPackage: async (clientId: string) =>
       normalizePackageView(await must<unknown>("POST", `/api/admin/clients/${encodeURIComponent(clientId)}/package/end`)),
     extendClientPackage: async (clientId: string, body: { months?: number; days?: number; until?: string; reason?: string }) =>
@@ -3117,6 +3276,9 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
     rejectStrategyTopic: async (key: string, reason: string) =>
       normalizeStrategy(await must<unknown>("POST", "/api/strategy/topics/reject", { key, reason })),
     restoreStrategyTopic: async (key: string) => normalizeStrategy(await must<unknown>("POST", "/api/strategy/topics/restore", { key })),
+    noteStrategyTopic: async (key: string, text: string) => normalizeStrategy(await must<unknown>("POST", "/api/strategy/topics/note", { key, text })),
+    swapStrategyTopic: async (key: string, withKey: string) =>
+      normalizeStrategy(await must<unknown>("POST", "/api/strategy/topics/swap", { key, with_key: withKey })),
     approveStrategy: async (version: number, planSha: string) =>
       normalizeStrategy(await must<unknown>("POST", "/api/strategy/approve", { version, plan_sha: planSha })),
     getSiteEdit: async () => normalizeSiteEdit(await must<unknown>("GET", "/api/site/edit")),

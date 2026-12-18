@@ -16,6 +16,9 @@
 #   content-import-ext SHA CT  импорт статей внешних клиентов из /opt/echo/content-ext/SHA (коммит ech-content, CT его время) кодом текущего релиза; в канал только счетчики; тем же вызовом грузятся наборы тем content/<клиент>/topics/*.json (--topic-sets, З5)
 #   publisher-status         состояние публикатора и очередь «Ждет решения» (python -m echo_api.publishing status и attention, Issue #621, решение 150): счетчики, недоставленные оповещения и alerts_overdue yes|no (старше часа), строки очереди с id; без адресов, названий и текстов; только чтение базы
 #   publication-decide КЛИЕНТ ПУБЛИКАЦИЯ ИСХОД КТО   решение по строке очереди без админки (Issue #621, решение 150): ИСХОД failed (не выйдет) | retry (повтор failed без возможного поста); КТО логин:номер_запуска для журнала сервера; «вышла» и «не вышла» только в админке
+#   publisher-run            один проход службы публикатора вручную (Result, ExecMainStatus и счетчики прохода «имя число»); таймер не включает; коды 0, 1, 3, «еще идет» выход 0
+#   publisher-enable         включить echo-publisher.timer (решения 74, 98): нужен успешный publisher-run, restore_hold no, нет просроченных оповещений и публикаций «неясно, вышла ли»; коды 0, 1, 3
+#   publisher-disable        выключить echo-publisher.timer (идущий проход дорабатывает); коды 0, 1, 3
 #   publisher-init           создать /etc/echo/publisher.env с ECHO_MARKER_SECRET, если файла нет (секрет не печатается, существующий не меняется)
 #   sync-env                 собрать /etc/echo/api.env из secrets.env echo-deploy ТОЛЬКО по белому списку имен
 #   gh-app-key               закрытый ключ GitHub App (base64 файла .pem) из stdin прямо в api.env, минуя secrets.env (Issue #757); значение не печатается
@@ -25,6 +28,10 @@
 #   backup-drill-enable | backup-drill-disable | backup-drill   проверка восстановления боевой копии на сервере (решение 75): включить, выключить, выполнить
 #   backup-token-check DB   расшифровать токены в ВОССТАНОВЛЕННОЙ базе DB ключом TOKEN_ENC_KEY сервера (только чтение, Issue #18)
 #   sysupdate-apply | sysupdate-check | sysupdate-status   системные обновления (решение 62, docs/SYSUPDATE.md)
+#   site-blog-decide         решение по файлам блога echo-ai.tech (решение 895, часть 5а): stdin строки «blob путь» вершины echo-ai-blog (git ls-tree), в stdout строка live=<sha1 выложенного перечня|none> и одна строка JSON (дерево сборки: путь, blob, откуда брать; удержанное); удержанное пишется в «Ждет решения»; без текста статей
+#   site-live-set ИМЯ ОЖИДАЕМЫЙ  выложить сборку /opt/echo/site-builds/ИМЯ (<sha кода>-<sha1 перечня>): только если выложен перечень ОЖИДАЕМЫЙ (или none), код сборки равен текущему релизу и новый перечень прошел решение по файлам; коды 0, 4 (решение не сошлось), 5 (выложен другой блог), 6 (код не текущий), 1 (отказ)
+#   site-live-follow         после переключения или отката релиза: страницы со сборки под текущий код, иначе сайт релиза без статей (код 5); без python и базы
+#   site-live-status         site-live=, blog=, current=, match=yes|no
 set +x
 set -Eeuo pipefail
 umask 027
@@ -72,6 +79,133 @@ install -d -m 0750 -o root -g root "$LOGDIR"
 log() { printf '%s %s\n' "$(date -u +%FT%TZ)" "$*" | tee -a "$LOG" >&2 || true; }  # закрытый канал SSH не должен менять код выхода
 die() { log "ОШИБКА: $*"; exit 1; }
 [[ $(id -u) -eq 0 ]] || die "нужен root"
+# Страницы echo-ai.tech со статьями блога (решение 895, часть 5а, docs/SITE-REPO-ISOLATION.md, раздел 3): Caddy отдает их
+# из симлинка $SITE_LIVE, а /version.txt и страницу «нет релиза» из текущего релиза. $SITE_LIVE указывает на сборку
+# $SITE_BUILDS/<sha кода>-<sha1 перечня блога> (пишет echo-deploy) или на $ROOT/current/site (сайт релиза без статей).
+# Перечни, которые сервер проверил решением по файлам, root хранит у себя ($SITE_STATE/lists): сборкам echo-deploy
+# root доверяет только в пределах проверок ниже (как каталогам релизов), а «что выложено» берет из своей копии.
+# Выложенный перечень (последний, что прошел site-live-set) root записывает в $SITE_STATE/deployed: после отката релиза
+# site-live-follow ставит только сборку с этим перечнем, иначе сайт релиза без статей (старый перечень решение человека
+# не отменяет). Все функции ниже вызываются как `f || rc=$?` (errexit внутри выключен): каждый шаг, после которого нельзя
+# идти дальше, проверяется явно.
+SITE_LIVE=$ROOT/site-live
+SITE_BUILDS=$ROOT/site-builds
+SITE_STATE=$STATE/site-live
+SITE_LOCK=/run/echo/site-live.lock
+SWITCH_LOCK=/run/echo/deploy-switch.lock   # блокировка deploy-switch: current не меняется между сверкой кода и переключением
+SITE_FALLBACK=$ROOT/current/site
+SITE_NAME_RE='^[0-9a-f]{40}-[0-9a-f]{40}$'
+SITE_LIST_RE='^[0-9a-f]{40} blog/[a-z0-9]+(-[a-z0-9]+)*\.md$'
+SITE_MAX_FILES=5000
+
+current_release() {  # печатает 40 знаков текущего релиза или пусто (как current_id в deploy-switch)
+  local t
+  t=$(readlink "$ROOT/current" 2>/dev/null || true)
+  [[ "$t" =~ ^$ROOT/releases/[0-9a-f]{40}$ ]] || return 0
+  printf '%s' "${t#"$ROOT/releases/"}"
+}
+site_live_name() {  # имя сборки, на которую указывает $SITE_LIVE; fallback (сайт релиза), none (ссылки нет), unknown
+  local t
+  if [[ ! -L $SITE_LIVE ]]; then
+    if [[ -e $SITE_LIVE ]]; then echo unknown; else echo none; fi
+    return 0
+  fi
+  t=$(readlink "$SITE_LIVE")
+  if [[ "$t" == "$SITE_FALLBACK" ]]; then echo fallback
+  elif [[ "$t" == "$SITE_BUILDS/"* && "${t#"$SITE_BUILDS/"}" =~ $SITE_NAME_RE ]]; then echo "${t#"$SITE_BUILDS/"}"
+  else echo unknown; fi
+}
+site_live_hash() {  # sha1 перечня сборки, на которую указывает ссылка, или none (сайт релиза без статей, нет ссылки)
+  local n; n=$(site_live_name)
+  if [[ "$n" =~ $SITE_NAME_RE ]]; then printf '%s' "${n#*-}"; else printf none; fi
+}
+site_deployed_hash() {  # sha1 выложенного перечня из записи root (none: еще не выкладывался); нет записи: по ссылке; запись испорчена: bad
+  local h
+  if [[ ! -e "$SITE_STATE/deployed" && ! -L "$SITE_STATE/deployed" ]]; then site_live_hash; return 0; fi
+  [[ -f "$SITE_STATE/deployed" && ! -L "$SITE_STATE/deployed" ]] || { printf bad; return 0; }
+  h=$(head -c 64 -- "$SITE_STATE/deployed" 2>/dev/null) || { printf bad; return 0; }
+  if [[ "$h" =~ ^[0-9a-f]{40}$ || "$h" == none ]]; then printf '%s' "$h"; else printf bad; fi
+}
+site_deployed_set() {  # site_deployed_set ХЕШ: атомарная запись выложенного перечня
+  local tmp=$SITE_STATE/.deployed.$$
+  install -d -m 0700 -o root -g root "$SITE_STATE" || die "не создан $SITE_STATE"
+  rm -f -- "$tmp"
+  { printf '%s\n' "$1" > "$tmp" && mv -T -- "$tmp" "$SITE_STATE/deployed"; } || { rm -f -- "$tmp"; die "запись выложенного перечня $1 не удалась: нужен человек"; }
+}
+site_list_ok() {  # site_list_ok ФАЙЛ: перечень «blob путь» строго нашего вида, пути по порядку без повторов
+  local f=$1 n
+  [[ -f "$f" && ! -L "$f" ]] || return 1
+  n=$(wc -l < "$f")
+  (( n <= SITE_MAX_FILES )) || return 1
+  [[ ! -s "$f" || "$(tail -c 1 "$f" | od -An -c | tr -d ' ')" == '\n' ]] || return 1   # последняя строка с переводом строки
+  ! grep -qvE "$SITE_LIST_RE" "$f" || return 1
+  awk 'length($2) > 150 { exit 1 }' "$f" || return 1
+  cut -d' ' -f2 "$f" | LC_ALL=C sort -c -u 2>/dev/null
+}
+site_build_ok() {  # site_build_ok ИМЯ: каталог сборки годен к выдаче; иначе печатает причину и код 1
+  local name=$1 dir=$SITE_BUILDS/$1 code hash
+  [[ "$name" =~ $SITE_NAME_RE ]] || { echo "неверное имя сборки"; return 1; }
+  code=${name%-*}; hash=${name#*-}
+  [[ -d "$dir" && ! -L "$dir" && "$(realpath -e -- "$dir")" == "$SITE_BUILDS/$name" ]] || { echo "сборка $name не найдена"; return 1; }
+  # Caddy идет по симлинкам: ссылка внутри сборки открыла бы ключи Caddy и другие файлы (как у релиза в deploy-switch)
+  [[ -z "$(find "$dir" -type l -print -quit)" ]] || { echo "в сборке есть симлинки"; return 1; }
+  [[ -f "$dir/index.html" && -f "$dir/404.html" ]] || { echo "в сборке нет index.html или 404.html"; return 1; }
+  [[ -f "$dir/site-version.txt" ]] && grep -qx "code=$code" "$dir/site-version.txt" && grep -qx "blog=$hash" "$dir/site-version.txt" \
+    || { echo "site-version.txt сборки не называет код $code и блог $hash"; return 1; }
+  [[ ! -e "$dir/version.txt" ]] || { echo "в сборке есть version.txt (его отдает только релиз)"; return 1; }
+  site_list_ok "$dir/blog.list" || { echo "blog.list сборки не нашего вида"; return 1; }
+  [[ "$(sha1sum < "$dir/blog.list" | cut -c1-40)" == "$hash" ]] || { echo "blog.list сборки не совпал с именем"; return 1; }
+}
+site_point() {  # site_point ЦЕЛЬ: атомарная замена симлинка $SITE_LIVE
+  local tmp=$ROOT/.site-live.$$
+  [[ ! -e $SITE_LIVE || -L $SITE_LIVE ]] || die "$SITE_LIVE не симлинк: нужен человек"
+  rm -f -- "$tmp"
+  { ln -s -- "$1" "$tmp" && mv -T -- "$tmp" "$SITE_LIVE"; } || { rm -f -- "$tmp"; die "замена $SITE_LIVE на $1 не удалась (ссылка прежняя: $(readlink "$SITE_LIVE" 2>/dev/null || echo нет))"; }
+  [[ "$(readlink "$SITE_LIVE")" == "$1" ]] || die "$SITE_LIVE после замены указывает не на $1"
+}
+site_locks() {  # блокировки выкладки (своя) и переключения релиза (deploy-switch держит ее до 4 минут на перезапуске API)
+  install -d -m 0700 -o root -g root /run/echo
+  exec 7>"$SITE_LOCK"
+  flock -w 300 7 || die "другая выкладка блога еще выполняется"
+}
+site_live_follow() {  # после переключения или отката релиза: сборка «текущий код + выложенный перечень», иначе сайт релиза без статей (код 5)
+  local cur live dh want why
+  site_locks
+  exec 9>"$SWITCH_LOCK"
+  flock -w 300 9 || die "переключение релиза еще выполняется"
+  cur=$(current_release); live=$(site_live_name); dh=$(site_deployed_hash)
+  [[ "$live" != unknown ]] || die "site-live-follow: $SITE_LIVE указывает не туда: нужен человек"
+  [[ "$dh" != bad ]] || die "site-live-follow: запись $SITE_STATE/deployed испорчена: нужен человек"
+  # записи еще нет (выкладка до нее): закрепить перечень по ссылке, пока ссылка его называет
+  [[ -e "$SITE_STATE/deployed" || "$dh" == none ]] || site_deployed_set "$dh"
+  if [[ "$dh" == none ]]; then   # статьи еще не выкладывались: сайт релиза и есть выложенное состояние
+    [[ "$live" == fallback ]] || site_point "$SITE_FALLBACK"
+    [[ "$live" == fallback ]] || log "site-live-follow: $live -> сайт релиза (статьи еще не выкладывались)"
+    echo "site-live=fallback"; return 0
+  fi
+  # Только сборка с выложенным сейчас перечнем: более старая сборка под этот код вернула бы статьи, которые снял человек
+  want=$cur-$dh
+  if [[ -n "$cur" && -f "$SITE_STATE/lists/$dh.list" ]] && why=$(site_build_ok "$want") \
+       && cmp -s -- "$SITE_STATE/lists/$dh.list" "$SITE_BUILDS/$want/blog.list"; then
+    if [[ "$live" != "$want" ]]; then
+      site_point "$SITE_BUILDS/$want"
+      log "site-live-follow: $live -> $want (релиз $cur)"
+    fi
+    echo "site-live=$want"; return 0
+  fi
+  [[ "$live" == fallback ]] || site_point "$SITE_FALLBACK"
+  log "site-live-follow: $live -> сайт релиза без статей (сборки $cur-$dh с выложенным перечнем нет; соберет site-blog-sync)"
+  echo "site-live=fallback"; return 5
+}
+site_live_status() {
+  local cur live
+  local dh
+  cur=$(current_release); live=$(site_live_name); dh=$(site_deployed_hash)
+  echo "site-live=$live"
+  echo "blog=$dh"   # выложенный перечень (запись root), не обязательно тот, что отдается сейчас
+  echo "current=${cur:-нет}"
+  if [[ -n "$cur" && "$live" == "$cur-$dh" ]]; then echo "match=yes"; else echo "match=no"; fi
+}
 # Системные обновления (решение 62): до блокировки echo-ctl, потому что root-apply.sh внутри проверяет `echo-ctl status`.
 # Аргументы фиксированы, архив и токен echo-sysupdate берет сам и проверяет подпись GitHub.
 case "${1:-}" in
@@ -79,6 +213,15 @@ case "${1:-}" in
     [[ $# -eq 1 ]] || die "лишние аргументы"
     [[ -x $ROOT/bin/echo-sysupdate && ! -L $ROOT/bin/echo-sysupdate ]] || die "echo-sysupdate не установлен (однократный запуск ops/root-apply.sh владельцем)"
     exec "$ROOT/bin/echo-sysupdate" "${1#sysupdate-}" ;;
+  # до общей блокировки echo-ctl: откат релиза не ждет долгих команд (migrate, token-health-run); python и база не нужны
+  site-live-follow)
+    [[ $# -eq 1 ]] || die "лишние аргументы"
+    trap '' PIPE HUP   # обрыв SSH не должен останавливать переключение симлинка
+    rc=0; site_live_follow || rc=$?
+    exit "$rc" ;;
+  site-live-status)
+    [[ $# -eq 1 ]] || die "лишние аргументы"
+    site_live_status; exit 0 ;;
 esac
 install -d -m 0700 -o root -g root /run/echo   # каталог только root: чужой пользователь не подложит файл блокировки
 exec 8>/run/echo/echo-ctl.lock
@@ -387,6 +530,99 @@ run_py_as_echo() {  # run_py_as_echo VENV_ID APIDIR args...  : python от по�
     runuser -u echo -m -- /bin/sh -c 'cd "$1" && shift && exec "$@"' sh "$apidir" "$VENVS/$vid/bin/python" "$@"
 }
 
+site_py() {  # site_py КОМАНДА: python -m echo_api.site_blog КОМАНДА кодом текущего релиза; stdin из $sl_work/in, stdout в $sl_work/out; печатает код
+  local cur api vid heads rc=0
+  cur=$(current_release)
+  api=$(release_api "$cur") || exit 1; vid=$(lock_id "$api") || exit 1
+  [[ -x $VENVS/$vid/bin/python ]] || die "сначала api-install $cur"
+  heads=$(run_py_as_echo "$vid" "$api" -m alembic current 2>/dev/null || true)
+  [[ "$heads" == *'(head)'* ]] || die "миграции не на head: сначала migrate $cur"
+  run_py_as_echo "$vid" "$api" -m echo_api.site_blog "$1" <"$sl_work/in" >"$sl_work/out" 2>"$sl_work/err" || rc=$?
+  sed -E 's#(postgresql[^ ]*://)[^ ]*#\1***#' "$sl_work/err" | head -c 4096 | sed "s/^/site-blog $1: /" >> "$LOG" || true
+  printf '%s' "$rc"
+}
+site_deployed_lines() {  # строки «D blob путь» выложенного перечня из копии root; еще не выкладывался: пусто; копии нет: отказ
+  local h; h=$(site_deployed_hash)
+  [[ "$h" != bad ]] || die "запись $SITE_STATE/deployed испорчена: нужен человек"
+  [[ "$h" != none ]] || return 0
+  [[ -f "$SITE_STATE/lists/$h.list" && ! -L "$SITE_STATE/lists/$h.list" ]] || die "нет копии выложенного перечня $h у root: нужен человек"
+  sed 's/^/D /' "$SITE_STATE/lists/$h.list"
+}
+site_blog_decide() {  # stdin: строки «blob путь» вершины echo-ai-blog (git ls-tree), stdout: live=<хеш|none> и одна строка JSON решения
+  local live rc n
+  sl_work=$(mktemp -d /var/tmp/echo-site.XXXXXX) || die "site-blog-decide: не удалось создать временный каталог"
+  [[ -n "$sl_work" && -d "$sl_work" && ! -L "$sl_work" ]] || die "site-blog-decide: временный каталог не создан"
+  head -c 4194305 > "$sl_work/raw"
+  [[ $(stat -c %s "$sl_work/raw") -le 4194304 ]] || die "site-blog-decide: ввод больше 4 МиБ"
+  n=$(wc -l < "$sl_work/raw")
+  (( n <= 50000 )) || die "site-blog-decide: больше 50000 строк"
+  [[ ! -s "$sl_work/raw" || "$(tail -c 1 "$sl_work/raw" | od -An -c | tr -d ' ')" == '\n' ]] || die "site-blog-decide: последняя строка без перевода строки"
+  ! LC_ALL=C grep -qvE '^[0-9a-f]{40} [^[:cntrl:]]{1,400}$' "$sl_work/raw" || die "site-blog-decide: строка не вида «blob путь»"
+  exec 7>"$SITE_LOCK"; flock -w 300 7 || die "другая выкладка блога еще выполняется"   # выложенный перечень не меняется, пока считаем
+  live=$(site_deployed_hash)
+  site_deployed_lines > "$sl_work/in" || die "site-blog-decide: выложенный перечень не прочитан"
+  rc=0; LC_ALL=C grep -E "$SITE_LIST_RE" "$sl_work/raw" > "$sl_work/head" || rc=$?
+  (( rc <= 1 )) || die "site-blog-decide: ввод не прочитан"
+  sed 's/^/H /' "$sl_work/head" >> "$sl_work/in" || die "site-blog-decide: ввод python не записан"
+  rc=$(site_py decide) || exit 1
+  [[ "$rc" == 0 ]] || die "site-blog-decide: python завершился с кодом $rc (подробности в журнале сервера)"
+  [[ "$(wc -l < "$sl_work/out")" == 1 && "$(stat -c %s "$sl_work/out")" -le 4194304 ]] || die "site-blog-decide: вывод не одна строка"
+  LC_ALL=C grep -q '^{.*"schema":1}$' "$sl_work/out" || die "site-blog-decide: вывод не того вида"
+  echo "live=$live"
+  cat -- "$sl_work/out"
+}
+site_live_set() {  # site_live_set ИМЯ ОЖИДАЕМЫЙ: сборка ИМЯ на сайт, если выложен ОЖИДАЕМЫЙ перечень (сравнение с заменой) и код сборки текущий
+  local name=$1 expect=$2 code hash live lhash why cur rc
+  [[ "$name" =~ $SITE_NAME_RE ]] || die "site-live-set: ИМЯ <sha кода>-<sha1 перечня>"
+  [[ "$expect" == none || "$expect" =~ ^[0-9a-f]{40}$ ]] || die "site-live-set: ОЖИДАЕМЫЙ sha1 перечня или none"
+  code=${name%-*}; hash=${name#*-}
+  why=$(site_build_ok "$name") || die "site-live-set: $why"
+  site_locks
+  lhash=$(site_deployed_hash); live=$(site_live_name)
+  [[ "$live" != unknown ]] || die "site-live-set: $SITE_LIVE указывает не туда: нужен человек"
+  [[ "$lhash" != bad ]] || die "site-live-set: запись $SITE_STATE/deployed испорчена: нужен человек"
+  if [[ "$lhash" != "$expect" ]]; then
+    log "site-live-set: выложен другой блог ($lhash, ожидался $expect), $name не выложена"
+    exit 5
+  fi
+  cur=$(current_release)
+  if [[ "$cur" != "$code" ]]; then log "site-live-set: сборка под код $code, а текущий релиз ${cur:-нет}"; exit 6; fi
+  # копия перечня у root до сверки: решение и запись «что выложено» относятся к одним и тем же байтам
+  install -d -m 0700 -o root -g root "$SITE_STATE" "$SITE_STATE/lists" || die "site-live-set: не создан $SITE_STATE/lists"
+  install -m 0600 -o root -g root "$SITE_BUILDS/$name/blog.list" "$SITE_STATE/lists/.$hash.$$" \
+    || { rm -f -- "$SITE_STATE/lists/.$hash.$$"; die "site-live-set: копия перечня не записана"; }
+  if ! site_list_ok "$SITE_STATE/lists/.$hash.$$" || [[ "$(sha1sum < "$SITE_STATE/lists/.$hash.$$" | cut -c1-40)" != "$hash" ]]; then
+    rm -f -- "$SITE_STATE/lists/.$hash.$$"; die "site-live-set: перечень сборки изменился во время проверки"
+  fi
+  if [[ "$hash" != "$lhash" ]]; then
+    # новый перечень: сервер заново сверяет каждый файл с решениями базы (между сборкой и выкладкой могли снять статью или одобрение)
+    sl_work=$(mktemp -d /var/tmp/echo-site.XXXXXX) || die "site-live-set: не удалось создать временный каталог"
+    [[ -n "$sl_work" && -d "$sl_work" && ! -L "$sl_work" ]] || die "site-live-set: временный каталог не создан"
+    { site_deployed_lines && sed 's/^/M /' "$SITE_STATE/lists/.$hash.$$"; } > "$sl_work/in" \
+      || { rm -f -- "$SITE_STATE/lists/.$hash.$$"; die "site-live-set: ввод сверки не записан"; }
+    rc=$(site_py verify) || { rm -f -- "$SITE_STATE/lists/.$hash.$$"; exit 1; }
+    if [[ "$rc" != 0 ]]; then
+      rm -f -- "$SITE_STATE/lists/.$hash.$$"
+      if [[ "$rc" == 4 ]]; then log "site-live-set: перечень $hash не прошел решение по файлам, $name не выложена"; exit 4; fi
+      die "site-live-set: сверка решений завершилась с кодом $rc (подробности в журнале сервера)"
+    fi
+  fi
+  mv -T -- "$SITE_STATE/lists/.$hash.$$" "$SITE_STATE/lists/$hash.list" \
+    || { rm -f -- "$SITE_STATE/lists/.$hash.$$"; die "site-live-set: копия перечня $hash не сохранена"; }
+  # код текущего релиза сверяется второй раз под блокировкой deploy-switch: выкат мог переключить current, пока шла сверка
+  exec 9>"$SWITCH_LOCK"
+  flock -w 300 9 || die "переключение релиза еще выполняется"
+  cur=$(current_release)
+  if [[ "$cur" != "$code" ]]; then log "site-live-set: сборка под код $code, а текущий релиз ${cur:-нет}"; exit 6; fi
+  why=$(site_build_ok "$name") || die "site-live-set: $why"
+  # запись до ссылки: если ссылка не заменится, follow или следующий set доведут ее до записанного перечня;
+  # обратный порядок оставил бы на сайте перечень, о котором root не знает
+  site_deployed_set "$hash"
+  site_point "$SITE_BUILDS/$name"
+  log "site-live-set: $live -> $name"
+  echo "site-live=$name"
+}
+
 restored_db_name() {  # имя восстановленной базы (echo-backup restore): не боевая и не служебная
   [[ "${1:-}" =~ ^[a-z][a-z0-9_]{2,40}$ && "$1" != echo && "$1" != postgres && "$1" != template* ]] || die "недопустимое имя базы для проверки"
 }
@@ -422,6 +658,137 @@ publisher_init() {  # publisher_init КАТАЛОГ ГРУППА: файл publi
   # link вместо mv: если файл появился между проверкой и записью, он не затирается
   if ln -T "$PUB_TMP" "$f" 2>/dev/null; then rm -f -- "$PUB_TMP"; PUB_TMP=""; log "publisher-init: publisher.env создан (секрет не печатается; он входит в зашифрованную копию age при следующей копии)"
   else rm -f -- "$PUB_TMP"; die "publisher.env появился во время записи, не перезаписан"; fi
+}
+
+PB_UNIT=echo-publisher.service
+PB_TIMER=echo-publisher.timer
+PB_WAIT=300   # один проход публикатора: TimeoutStartSec службы 10 минут, ждем меньше ожидания чужих команд на блокировке echo-ctl (900 с)
+publisher_preflight() {  # publisher_preflight ИМЯ: общие условия запуска службы публикатора; код 0 или 3 (запуск невозможен, причина в журнал)
+  local n=$1 f=$ETC/publisher.env
+  # Условия службы (ConditionPathExists) systemd проверяет молча: без них запуск «успешен» и ничего не делает, поэтому свои проверки с понятным отказом.
+  [[ -f $FLAG && ! -L $FLAG ]] || { log "$n: службе API не разрешен запуск (нет $FLAG)"; return 3; }
+  [[ -d $ROOT/current/api ]] || { log "$n: нет текущего релиза ($ROOT/current/api)"; return 3; }
+  [[ -f /etc/systemd/system/$PB_UNIT && ! -L /etc/systemd/system/$PB_UNIT && -f /etc/systemd/system/$PB_TIMER && ! -L /etc/systemd/system/$PB_TIMER ]] \
+    || { log "$n: нет unit-файлов $PB_UNIT и $PB_TIMER (их ставит root-apply.sh)"; return 3; }
+  [[ -f $f && ! -L $f ]] || { log "$n: нет $f (сначала publisher-init)"; return 3; }
+  grep -qE '^ECHO_MARKER_SECRET=.{32,}$' "$f" 2>/dev/null || { log "$n: в $f нет ключа повтора ECHO_MARKER_SECRET (значение не печатается)"; return 3; }
+  return 0
+}
+
+publisher_cond_why() {  # причина отказа по условию службы: в журнал только пути из ConditionPathExists, их наличие и NeedDaemonReload (имен клиентов и значений секретов нет)
+  local l p nd st c
+  nd=$(systemctl show -p NeedDaemonReload --value "$PB_UNIT" 2>/dev/null || true)
+  [[ "$nd" =~ ^(yes|no)$ ]] || nd=неизвестно
+  log "publisher-run: служба загружена до последней замены unit-файла (NeedDaemonReload): $nd"
+  # Что systemd сам назвал невыполненным (строка вида «ConditionPathExists=/путь was not met»)
+  st=$(systemctl status --no-pager --full --lines=0 "$PB_UNIT" 2>/dev/null || true)   # --lines=0: журнал службы (вывод прошлых проходов) не читается
+  while IFS= read -r l; do
+    [[ "$l" =~ ^[^A-Za-z]*ConditionPathExists=(/[A-Za-z0-9_./-]{1,120})\ was\ not\ met[[:space:]]*$ ]] && log "publisher-run: systemd: не выполнено ConditionPathExists=${BASH_REMATCH[1]}"
+  done <<< "$st"
+  # Условия загруженной службы (systemctl cat показывает файл, а не загруженное: сверка с тем, что видит echo-ctl)
+  c=$(systemctl cat "$PB_UNIT" 2>/dev/null || true)
+  while IFS= read -r l; do
+    if [[ "$l" =~ ^ConditionPathExists=(/[A-Za-z0-9_./-]{1,120})$ ]]; then
+      p=${BASH_REMATCH[1]}
+      if [[ -e $p ]]; then log "publisher-run: условие $p: путь есть"; else log "publisher-run: условие $p: пути нет"; fi
+    fi
+  done <<< "$c"
+}
+
+publisher_unit_journal() {  # publisher_unit_journal ВРЕМЯ: что systemd сам написал о службе после ВРЕМЕНИ; в журнал только фиксированные фразы по шаблонам, текст записей не выводится
+  local l n=0 jr
+  jr=$(journalctl -u "$PB_UNIT" --since "$1" -o cat --no-pager 2>/dev/null || true)
+  while IFS= read -r l; do
+    if [[ "$l" == *"Condition check resulted in"*"being skipped"* ]]; then log "publisher-run: systemd: запуск пропущен по условию (Condition check resulted in ... being skipped)"
+    elif [[ "$l" == "Finished "* || "$l" == *"Deactivated successfully"* ]]; then log "publisher-run: systemd: служба завершилась успешно"
+    elif [[ "$l" == *"Failed with result"* || "$l" == "Failed to start "* ]]; then log "publisher-run: systemd: служба завершилась с ошибкой"
+    elif [[ "$l" == "Starting "* ]]; then log "publisher-run: systemd: служба стартовала"
+    else continue; fi
+    n=$((n+1)); (( n < 8 )) || break
+  done <<< "$jr"
+  (( n > 0 )) || log "publisher-run: после $1 systemd о службе ничего не записал"
+  return 0
+}
+
+publisher_run() {  # publisher_run: один проход службы публикатора вручную и итог; код 0 успех, 1 служба завершилась с ошибкой, 2 еще идет, 3 запуск невозможен
+  # Проход делает то же, что таймер: берет только согласованные статьи (approved, хеш согласования равен хешу текста, не снята, срок publish_after наступил),
+  # у клиента с выбранным каналом и действующим доступом; без таких статей проход ничего не публикует. Таймер при этом не включается.
+  local rc=0 cond res st inv inv_before jr l ms_before ms_after ran=no t0 act_before joined=no
+  publisher_preflight publisher-run || return 3
+  inv_before=$(systemctl show -p InvocationID --value "$PB_UNIT" 2>/dev/null || true)
+  # ConditionResult у ни разу не запускавшейся службы «no» по умолчанию и сам по себе не доказывает отказ: был ли новый запуск, решает момент старта основного процесса.
+  ms_before=$(systemctl show -p ExecMainStartTimestampMonotonic --value "$PB_UNIT" 2>/dev/null || true)
+  t0=$(date '+%Y-%m-%d %H:%M:%S')
+  # Служба уже идет (повтор команды после кода 2 или проход таймера): start присоединяется к идущему заданию и ждет его конца, итог этого прохода и есть ответ.
+  act_before=$(systemctl show -p ActiveState --value "$PB_UNIT" 2>/dev/null || true)
+  [[ "$act_before" =~ ^(activating|deactivating|reloading)$ ]] && joined=yes
+  timeout --kill-after=10 "$PB_WAIT" systemctl start "$PB_UNIT" >/dev/null 2>&1 || rc=$?
+  if (( rc == 124 || rc == 137 )); then log "publisher-run: проход еще идет (ждали ${PB_WAIT} с); это не ошибка: итог смотрите позже в «server-verify» или повторите команду"; return 2; fi
+  if (( rc != 0 )) && [[ "$(systemctl show -p InvocationID --value "$PB_UNIT" 2>/dev/null || true)" == "$inv_before" ]]; then
+    log "publisher-run: запуск не удался (код $rc), новой записи запуска нет: итог прошлого прогона не показываю"; return 1
+  fi
+  cond=$(systemctl show -p ConditionResult --value "$PB_UNIT" 2>/dev/null || true)
+  res=$(systemctl show -p Result --value "$PB_UNIT" 2>/dev/null || true)
+  st=$(systemctl show -p ExecMainStatus --value "$PB_UNIT" 2>/dev/null || true)
+  [[ "$cond" =~ ^(yes|no)$ ]] || cond=неизвестно
+  [[ "$res" =~ ^[a-z-]{1,40}$ ]] || res=неизвестно
+  [[ "$st" =~ ^[0-9]{1,3}$ ]] || st=неизвестно
+  ms_after=$(systemctl show -p ExecMainStartTimestampMonotonic --value "$PB_UNIT" 2>/dev/null || true)
+  [[ "$ms_after" =~ ^[1-9][0-9]{0,18}$ && "$ms_after" != "$ms_before" ]] && ran=yes
+  if [[ $joined == yes ]]; then ran=yes; log "publisher-run: служба уже шла (ActiveState до вызова: $act_before), дождались прохода, начатого ранее; итог его"; fi
+  if [[ "$cond" == no && $ran == no ]]; then
+    log "publisher-run: условие службы не выполнено, она не запускалась (Result=$res)"; publisher_cond_why; publisher_unit_journal "$t0"; return 3
+  fi
+  if [[ "$cond" == no ]]; then log "publisher-run: systemd показывает ConditionResult=no, но основной процесс запускался заново: итог по Result и ExecMainStatus"; fi
+  if [[ $ran == no && "$ms_after" == "$ms_before" && "$ms_after" =~ ^[0-9]+$ ]]; then log "publisher-run: нового запуска основного процесса нет (ExecMainStartTimestamp не изменился): итог ниже может относиться к прошлому проходу"; publisher_unit_journal "$t0"; return 1; fi
+  log "publisher-run: Result=$res ExecMainStatus=$st"
+  # В публичный журнал Actions идут только строки счетчиков прохода «имя число» (имена из a-z и _, число до 9 цифр): имен клиентов, адресов и текстов нет.
+  inv=$(systemctl show -p InvocationID --value "$PB_UNIT" 2>/dev/null || true)
+  if [[ "$inv" =~ ^[0-9a-f]{32}$ ]]; then
+    jr=$(journalctl "_SYSTEMD_INVOCATION_ID=$inv" -o cat --no-pager 2>/dev/null || true)
+    while IFS= read -r l; do
+      [[ "$l" =~ ^[a-z_]{1,40}\ [0-9]{1,9}$ ]] && log "publisher-run: счетчик $l"
+    done <<< "$jr"
+  fi
+  [[ "$res" == success && "$st" == 0 ]] || return 1
+  return 0
+}
+
+publisher_enable() {  # publisher_enable: включить таймер публикатора (решения 74, 98); код 0 включен, 3 отказ по условиям, 1 сбой systemctl
+  # Условия: общие условия службы; последний проход службы закончился успешно (вручную publisher-run, первый прогон с журналом); публикатор не под запретом
+  # после восстановления базы; нет недоставленных оповещений старше часа и публикаций, ждущих решения человека. Проверок по клиентам нет: публикатор сам
+  # берет только согласованное и только у клиентов с выбранным каналом.
+  local q inv res st act code n
+  publisher_preflight publisher-enable || return 3
+  inv=$(systemctl show -p InvocationID --value "$PB_UNIT" 2>/dev/null || true)
+  res=$(systemctl show -p Result --value "$PB_UNIT" 2>/dev/null || true)
+  st=$(systemctl show -p ExecMainStatus --value "$PB_UNIT" 2>/dev/null || true)
+  # Пока проход идет, systemd уже показывает новый InvocationID, Result=success и ExecMainStatus=0 (итога еще нет): нужна остановленная служба и завершенный главный процесс.
+  act=$(systemctl show -p ActiveState --value "$PB_UNIT" 2>/dev/null || true)
+  code=$(systemctl show -p ExecMainCode --value "$PB_UNIT" 2>/dev/null || true)
+  [[ "$act" == inactive && "$code" == 1 ]] \
+    || { log "publisher-enable: проход еще идет или не завершен (ActiveState=${act:0:20}): дождитесь итога и повторите; таймер не включен"; return 3; }
+  [[ "$inv" =~ ^[0-9a-f]{32}$ && "$res" == success && "$st" == 0 ]] \
+    || { log "publisher-enable: нет успешного прохода службы (сначала publisher-run, его итог Result=success ExecMainStatus=0): таймер не включен"; return 3; }
+  q=$(publisher_queue 2>/dev/null) || { log "publisher-enable: сводка publisher-status не собрана: таймер не включен"; return 3; }
+  grep -qxF 'restore_hold no' <<< "$q" || { log "publisher-enable: публикатор под запретом после восстановления базы или состояние неизвестно: таймер не включен"; return 3; }
+  grep -qxF 'alerts_overdue no' <<< "$q" || { log "publisher-enable: есть недоставленные оповещения старше часа или данных нет: таймер не включен"; return 3; }
+  n=$(sed -n 's/^attention_unknown_needs_human \([0-9][0-9]*\)$/\1/p' <<< "$q" | head -1)
+  [[ "${n:-}" =~ ^[0-9]+$ && "$n" == 0 ]] || { log "publisher-enable: есть публикации, где неясно, вышла ли статья (решает человек): таймер не включен"; return 3; }
+  systemctl enable --now "$PB_TIMER" >/dev/null 2>&1 || { log "publisher-enable: systemctl enable --now $PB_TIMER не удался"; return 1; }
+  [[ "$(systemctl is-enabled "$PB_TIMER" 2>/dev/null || true)" == enabled && "$(systemctl is-active "$PB_TIMER" 2>/dev/null || true)" == active ]] \
+    || { log "publisher-enable: таймер после включения не enabled и active"; return 1; }
+  log "publisher-enable: $PB_TIMER включен (каждые 5 минут); выключить: publisher-disable"
+  return 0
+}
+
+publisher_disable() {  # publisher_disable: выключить таймер публикатора; проход, который уже идет, дорабатывает сам (служба не останавливается)
+  [[ -f /etc/systemd/system/$PB_TIMER && ! -L /etc/systemd/system/$PB_TIMER ]] || { log "publisher-disable: нет unit-файла $PB_TIMER"; return 3; }
+  systemctl disable --now "$PB_TIMER" >/dev/null 2>&1 || { log "publisher-disable: systemctl disable --now $PB_TIMER не удался"; return 1; }
+  [[ "$(systemctl is-enabled "$PB_TIMER" 2>/dev/null || true)" != enabled && "$(systemctl is-active "$PB_TIMER" 2>/dev/null || true)" != active ]] \
+    || { log "publisher-disable: таймер после выключения все еще включен или активен"; return 1; }
+  log "publisher-disable: $PB_TIMER выключен"
+  return 0
 }
 
 TH_UNIT=echo-token-health.service
@@ -797,6 +1164,19 @@ case "$cmd" in
     rc=0; blog_export || rc=$?
     log "blog-export: код выхода $rc"
     exit "$rc" ;;
+  site-blog-decide)
+    [[ $# -eq 1 ]] || die "site-blog-decide без аргументов: вершина echo-ai-blog читается из stdin"
+    trap '' PIPE
+    sl_work=""; trap 'rm -rf -- "${sl_work:-}"' EXIT; trap 'exit 1' HUP INT TERM
+    rc=0; site_blog_decide || rc=$?
+    log "site-blog-decide: код выхода $rc"
+    exit "$rc" ;;
+  site-live-set)
+    [[ $# -eq 3 ]] || die "site-live-set ИМЯ ОЖИДАЕМЫЙ"
+    trap '' PIPE HUP   # обрыв SSH не должен останавливать переключение симлинка
+    sl_work=""; trap 'rm -rf -- "${sl_work:-}"' EXIT; trap 'exit 1' INT TERM
+    rc=0; site_live_set "$2" "$3" || rc=$?
+    exit "$rc" ;;
   content-input)
     [[ $# -eq 1 ]] || die "content-input без аргументов: манифест читается из stdin"
     trap '' PIPE   # обрыв SSH не должен гасить запись в журнал
@@ -839,6 +1219,25 @@ case "$cmd" in
   publisher-init)
     [[ $# -eq 1 ]] || die "лишние аргументы"
     publisher_init "$ETC" echo ;;
+  publisher-run)
+    [[ $# -eq 1 ]] || die "лишние аргументы"
+    trap '' PIPE   # обрыв SSH не должен убить команду до итога
+    rc=0; publisher_run || rc=$?
+    log "publisher-run: код выхода $rc (0 успех, 1 служба завершилась с ошибкой, 2 еще идет: выход 0, это не ошибка, 3 запуск невозможен)"
+    (( rc != 2 )) || rc=0
+    exit "$rc" ;;
+  publisher-enable)
+    [[ $# -eq 1 ]] || die "лишние аргументы"
+    trap '' PIPE
+    rc=0; publisher_enable || rc=$?
+    log "publisher-enable: код выхода $rc (0 таймер включен, 1 сбой systemctl, 3 условия не выполнены)"
+    exit "$rc" ;;
+  publisher-disable)
+    [[ $# -eq 1 ]] || die "лишние аргументы"
+    trap '' PIPE
+    rc=0; publisher_disable || rc=$?
+    log "publisher-disable: код выхода $rc (0 таймер выключен, 1 сбой systemctl, 3 нет unit-файла)"
+    exit "$rc" ;;
   token-health-run)
     [[ $# -eq 1 ]] || die "лишние аргументы"
     trap '' PIPE   # обрыв SSH не должен убить команду до итога
@@ -967,5 +1366,5 @@ case "$cmd" in
     sed -E 's#(postgresql[^ ]*://)[^ ]*#\1***#' "$out" | tee -a "$LOG" || true
     log "backup-token-check $rdb: код выхода $rc (0 прочитано, 1 есть нечитаемые, 2 нет ключа, 3 нет данных)"
     exit "$rc" ;;
-  *) die "команды: status | api-install SHA | migrate SHA | api-start SHA | api-stop | content-import SHA | content-ext-prepare | content-import-ext SHA CT | blog-export | content-input | numbers | metrika-probe МЕТКА | publisher-status | publication-decide КЛИЕНТ ПУБЛИКАЦИЯ ИСХОД КТО | sync-env | gh-app-key | publisher-init | token-health-run | set-public NAME | backup-run | backup-verify | backup-protect | backup-token-check ИМЯ_БАЗЫ | backup-drill-enable | backup-drill-disable | backup-drill | sysupdate-apply | sysupdate-check | sysupdate-status" ;;
+  *) die "команды: status | api-install SHA | migrate SHA | api-start SHA | api-stop | content-import SHA | content-ext-prepare | content-import-ext SHA CT | blog-export | content-input | numbers | metrika-probe МЕТКА | publisher-status | publication-decide КЛИЕНТ ПУБЛИКАЦИЯ ИСХОД КТО | sync-env | gh-app-key | publisher-init | publisher-run | publisher-enable | publisher-disable | token-health-run | set-public NAME | backup-run | backup-verify | backup-protect | backup-token-check ИМЯ_БАЗЫ | backup-drill-enable | backup-drill-disable | backup-drill | site-blog-decide | site-live-set ИМЯ ОЖИДАЕМЫЙ | site-live-follow | site-live-status | sysupdate-apply | sysupdate-check | sysupdate-status" ;;
 esac

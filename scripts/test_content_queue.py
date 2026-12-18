@@ -1,4 +1,4 @@
-"""Очередь работы тредов по состоянию ech-content (З8, scripts/content_queue.py): без сети, git локальный."""
+"""Очередь работы запусков по состоянию ech-content (З8, решение 948, scripts/content_queue.py): без сети, git локальный."""
 import hashlib
 import io
 import json
@@ -60,8 +60,20 @@ class Base(unittest.TestCase):
         head = "# slug\tquery\n" + (cq.MARK_PREFIX + "abc\n" if marked else "")
         self.put(f"content/{slug}/plan.tsv", head + "\n".join(rows) + "\n")
 
-    def run_queue(self, branches=()):
-        return cq.build(self.repo, list(branches))
+    def branch(self, name, age_h=1.0):
+        """Ветка origin с вершиной возрастом age_h часов от self.now (пустой коммит поверх HEAD)."""
+        ts = int(self.now - age_h * 3600)
+        env = {**GIT_ENV, "GIT_AUTHOR_DATE": f"{ts} +0000", "GIT_COMMITTER_DATE": f"{ts} +0000"}
+        sha = subprocess.run(["git", "-C", str(self.repo), "commit-tree", "HEAD^{tree}", "-p", "HEAD", "-m", name],
+                             check=True, env=env, capture_output=True, text=True).stdout.strip()
+        self.git("update-ref", f"refs/remotes/origin/{name}", sha)
+
+    @property
+    def now(self):
+        return self.t + 10 * 86400
+
+    def run_queue(self, prs=()):
+        return cq.build(self.repo, list(prs), now=self.now)
 
     def one(self, res, slug="kuhni"):
         return next(i for i in res["clients"] if i["slug"] == slug)
@@ -69,7 +81,7 @@ class Base(unittest.TestCase):
 
 class Queue(Base):
     def test_empty_repo(self):
-        self.assertEqual(self.run_queue(), {"clients": [], "next": None})
+        self.assertEqual(self.run_queue(), {"clients": [], "next": None, "stuck": []})
 
     def test_no_input_until_both_files(self):
         self.client(pages=False)
@@ -107,19 +119,38 @@ class Queue(Base):
     def test_open_topics_pr_means_merge_not_second_author(self):
         self.client()
         self.commit()
-        for branch in ("topics/kuhni/2026-12-18", "plan/kuhni/2026-12-18"):
-            i = self.one(self.run_queue([branch]))
-            self.assertEqual((i["action"], i["reason"]), ("merge_topics", None))
-
-    def test_topics_pr_open_after_set_merged_is_ignored(self):
-        self.topics("kuhni", self.client())
-        self.commit()
+        self.branch("topics/kuhni/2026-12-18")
         i = self.one(self.run_queue(["topics/kuhni/2026-12-18"]))
-        self.assertEqual((i["action"], i["reason"]), (None, "waiting_plan"))
+        self.assertEqual((i["action"], i["branch"]), ("merge_topics", "topics/kuhni/2026-12-18"))
+
+    def test_plan_branch_is_human_transfer_never_merged_or_closed(self):
+        # приемка «документы» п. 1: PR переноса входа plan/ не закрывается и не сливается очередью
+        self.client()
+        self.commit()
+        self.branch("plan/kuhni/2026-12-18", age_h=50)
+        i = self.one(self.run_queue(["plan/kuhni/2026-12-18"]))
+        self.assertEqual((i["action"], i["reason"]), (None, "plan_pr_open"))
+        self.assertIsNone(self.run_queue(["plan/kuhni/2026-12-18"])["next"])
+
+    def test_topics_branch_without_pr_is_claim_in_progress(self):
+        self.client()
+        self.commit()
+        self.branch("topics/kuhni/2026-12-18", age_h=1)
+        i = self.one(self.run_queue())
+        self.assertEqual((i["action"], i["reason"]), (None, "in_progress"))
+
+    def test_abandoned_claim_is_cleaned_up(self):
+        self.client()
+        self.commit()
+        self.branch("topics/kuhni/2026-12-18", age_h=cq.ABANDON_H + 1)
+        i = self.one(self.run_queue())
+        self.assertEqual((i["action"], i["branch"]), ("cleanup", "topics/kuhni/2026-12-18"))
 
     def test_other_clients_branch_does_not_block(self):
         self.client()
         self.commit()
+        self.branch("topics/drugoi/2026-12-18")
+        self.branch("gen/drugoi/2026-12-18-1")
         self.assertEqual(self.one(self.run_queue(["topics/drugoi/2026-12-18"]))["action"], "topics")
 
     def test_plan_with_pending_topics_asks_for_articles(self):
@@ -155,8 +186,76 @@ class Queue(Base):
         self.client()
         self.plan("kuhni", [ROW, ROW2])
         self.commit()
+        self.branch("gen/kuhni/2026-12-18-1")
         i = self.one(self.run_queue(["gen/kuhni/2026-12-18-1"]))
-        self.assertEqual(i["action"], "review")
+        self.assertEqual((i["action"], i["branch"]), ("review", "gen/kuhni/2026-12-18-1"))
+
+    def test_claim_without_pr_blocks_second_author(self):
+        # приемка «сломай» п. 2: второй запуск не берет те же темы, пока ветка первого жива
+        self.client()
+        self.plan("kuhni", [ROW, ROW2])
+        self.commit()
+        self.assertEqual(self.one(self.run_queue())["action"], "articles")
+        self.branch("gen/kuhni/2026-12-18-1", age_h=0.1)
+        i = self.one(self.run_queue())
+        self.assertEqual((i["action"], i["reason"]), (None, "in_progress"))
+        self.assertIsNone(self.run_queue()["next"])
+
+    def test_two_claims_second_is_cleaned(self):
+        self.client()
+        self.plan("kuhni", [ROW])
+        self.commit()
+        self.branch("gen/kuhni/2026-12-18-1", age_h=0.1)
+        self.branch("gen/kuhni/2026-12-18-2", age_h=0.1)
+        i = self.one(self.run_queue())
+        self.assertEqual((i["action"], i["branch"]), ("cleanup", "gen/kuhni/2026-12-18-2"))
+
+    def test_pr_without_verdict_too_long_is_stuck_and_others_proceed(self):
+        # приемка «сломай» п. 1: зависший PR одного клиента не держит остальных
+        self.client("a-client")
+        self.plan("a-client", [ROW])
+        self.client("b-client")
+        self.commit()
+        self.branch("gen/a-client/2026-12-18-1", age_h=cq.STUCK_H + 1)
+        res = self.run_queue(["gen/a-client/2026-12-18-1"])
+        self.assertEqual(self.one(res, "a-client")["reason"], "stuck")
+        self.assertEqual(res["stuck"], ["a-client"])
+        self.assertEqual((res["next"]["action"], res["next"]["slug"]), ("topics", "b-client"))
+
+    def test_rejected_attempts_limit_takes_client_out(self):
+        self.client()
+        self.commit()
+        for n in range(cq.MAX_REJECTS - 1):
+            self.branch(f"rejected/topics/kuhni/2026-12-1{n}", age_h=2)
+        self.assertEqual(self.one(self.run_queue())["action"], "topics")
+        self.branch("rejected/topics/kuhni/2026-12-19", age_h=2)
+        i = self.one(self.run_queue())
+        self.assertEqual((i["action"], i["reason"]), (None, "stuck"))
+
+    def test_old_rejections_do_not_count(self):
+        self.client()
+        self.commit()
+        for n in range(cq.MAX_REJECTS):
+            self.branch(f"rejected/topics/kuhni/old-{n}", age_h=cq.REJECT_DAYS * 24 + 1)
+        self.assertEqual(self.one(self.run_queue())["action"], "topics")
+
+    def test_article_rejections_limit(self):
+        self.client()
+        self.plan("kuhni", [ROW])
+        self.commit()
+        for n in range(cq.MAX_REJECTS):
+            self.branch(f"rejected/gen/kuhni/2026-12-18-{n}", age_h=1)
+        self.assertEqual(self.one(self.run_queue())["reason"], "stuck")
+
+    def test_round_robin_least_recent_first(self):
+        # приемка «сломай»: один клиент с длинным планом не держит остальных
+        self.client("a-busy")
+        self.plan("a-busy", [ROW, ROW2])
+        self.client("b-quiet")
+        self.plan("b-quiet", [ROW, ROW2])
+        self.commit()
+        self.branch("rejected/gen/a-busy/2026-12-18-1", age_h=0.5)  # у a недавно была работа
+        self.assertEqual(self.run_queue()["next"]["slug"], "b-quiet")
 
     def test_plan_older_than_brief_is_stale(self):
         self.client()
@@ -198,14 +297,15 @@ class Queue(Base):
         self.plan("c-review", [ROW])
         self.client("d-merge")
         self.commit()
+        self.branch("gen/c-review/2026-12-18-1")
+        self.branch("topics/d-merge/2026-12-18")
         res = self.run_queue(["gen/c-review/2026-12-18-1", "topics/d-merge/2026-12-18"])
-        self.assertEqual([res["next"]["slug"]], ["c-review"])
+        self.assertEqual(res["next"]["slug"], "c-review")
         res = self.run_queue(["topics/d-merge/2026-12-18"])
         self.assertEqual(res["next"]["slug"], "d-merge")
-        res = self.run_queue()
-        self.assertEqual(res["next"]["slug"], "b-topics")
-        res = cq.build(self.repo, ["topics/b-topics/x"])
-        self.assertEqual((res["next"]["slug"], res["next"]["action"]), ("b-topics", "merge_topics"))
+        self.git("update-ref", "-d", "refs/remotes/origin/gen/c-review/2026-12-18-1")
+        self.git("update-ref", "-d", "refs/remotes/origin/topics/d-merge/2026-12-18")
+        self.assertEqual(self.run_queue()["next"]["slug"], "b-topics")
 
     def test_symlinks_and_bad_names_skipped(self):
         self.client()
@@ -222,6 +322,7 @@ class Queue(Base):
         with redirect_stdout(buf):
             cq.main(["--repo", str(self.repo), "--json"])
         out = buf.getvalue()
+        self.assertNotIn("Новый факт", out)
         for secret in ("кухни на заказ", "кухня на заказ размеры", "таблица размеров"):
             self.assertNotIn(secret, out)
         self.assertEqual(json.loads(out)["next"]["action"], "articles")

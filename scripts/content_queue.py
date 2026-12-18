@@ -1,29 +1,33 @@
 #!/usr/bin/env python3
-"""Очередь работы тредов на подписке по состоянию ech-content (З8 docs/CLIENT-PIPELINE.md, решение 130).
+"""Очередь работы запусков на подписке по состоянию ech-content (З8 docs/CLIENT-PIPELINE.md, решение 948).
 
-Что делает. Читает клон ech-content и по каждому клиенту `content/<slug>/` говорит, какая работа для треда Claude
-ждет первой: набор тем (вход есть, набора по текущему брифу нет), статьи (согласованный план с темами без статьи),
-проверка (открытый PR статей), слияние набора тем (открытый PR набора). Запуск по расписанию (docs/CONTENT-GENERATION.md, раздел 2г) берет одно задание и
-выполняет его по правилам разделов 2, 2а и 2б; без очереди эти треды запускал координатор руками.
+Что делает. Читает полный клон ech-content (main и все ветки origin) и по каждому клиенту `content/<slug>/` говорит,
+какая работа ждет первой. Запуск по расписанию (docs/CONTENT-QUEUE-RUN.md) берет `next` и выполняет одно задание по
+правилам docs/CONTENT-GENERATION.md, разделы 2, 2а, 2б, 2г.
 
-    python3 -E -s <ech>/scripts/content_queue.py --repo <ech-content> [--open-branch <ветка PR> ...] [--json]
+    python3 -E -s <ech>/scripts/content_queue.py --repo <клон ech-content> [--pr <ветка> ...] [--json]
 
-`--open-branch` (можно много раз) это головные ветки открытых PR в ech-content: `gen/<slug>/...` (статьи ждут
-проверки), `topics/<slug>/...` и `plan/<slug>/...` (набор тем ждет слияния). Клиент с открытым PR своего вида
-работы новое задание этого вида не получает: двух авторов на одного клиента нет; вместо него он получает проверку
-(`review`) или слияние набора (`merge_topics`).
+`--pr` (много раз) это головные ветки открытых PR в ech-content (все страницы `pulls?state=open&per_page=100`).
+Ветки читаются из клона (`refs/remotes/origin/*`), поэтому видна и работа без PR: ветка это захват задания.
 
-Вывод только служебный: slug, вид работы, счетчики, коды причин. Текста брифа, тем и статей нет, поэтому вывод
-можно показывать в чате проекта (раздел 2: имя клиента и тексты не выходят за ech-content; slug это имя папки).
-Сеть, база и модели не вызываются. Зависимость: snowballstemmer (scripts/requirements-articles.txt), через
-generate_articles и check_articles.
+Виды веток: `gen/<slug>/<имя>` (статьи), `topics/<slug>/<имя>` (набор тем), `plan/<slug>/<имя>` (перенос входа
+человеком, очередь его не трогает), `rejected/<gen|topics>/<slug>/<имя>` (отклоненная или брошенная работа:
+счетчик попыток).
 
-Коды (поле `reason` клиента без работы):
-- `no_input`: нет brief-public.md или site-pages.tsv (сервер еще не выдал вход, причина в админке «Стратегия»);
-- `plan_stale`: plan.tsv положен раньше последней версии брифа (клиент согласует план заново, решение 829);
-- `plan_error`: plan.tsv не читается правилами генерации (код выхода 0, причина в `detail`);
-- `waiting_plan`: набор тем по текущему брифу есть, согласованного плана еще нет (клиент, «Статьи -> План месяца»);
-- `plan_done`: у всех тем плана есть статьи.
+Действия (`action`, по порядку важности): `cleanup` (брошенная ветка без PR старше ABANDON_H часов или лишний
+захват: перенести в rejected/ и удалить, закрыть PR), `review` (PR статей ждет проверки, раздел 2а), `merge_topics`
+(PR набора тем ждет сверки и слияния), `topics` (вход есть, набора по sha256 текущего брифа нет), `articles`
+(согласованный план не старше брифа, есть темы без статьи). Внутри одного вида первым идет клиент, у которого дольше
+всего ничего не происходило (обход по кругу), чтобы один клиент не держал остальных.
+
+Коды без работы (`reason`): `no_input` (нет brief-public.md или site-pages.tsv), `in_progress` (ветка автора без
+PR, моложе ABANDON_H), `plan_pr_open` (открыт перенос входа человеком), `stuck` (PR без итога старше STUCK_H или
+попыток вида за REJECT_DAYS дней не меньше MAX_REJECTS: нужен человек, клиент пропускается), `plan_stale` (бриф
+менялся позже плана), `plan_error`, `waiting_plan` (набор есть, клиент не согласовал план), `plan_done`.
+
+Вывод только служебный: slug, действие, ветка, счетчики, коды. Текста брифа, тем и статей нет: вывод можно
+показывать в Issue и чате (имя папки клиента это slug). Сеть, база и модели не вызываются. Зависимость:
+snowballstemmer (scripts/requirements-articles.txt), через generate_articles и check_articles.
 """
 from __future__ import annotations
 
@@ -33,15 +37,28 @@ import json
 import re
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import generate_articles as ga
 
 MARK_PREFIX = "# plan_sha="  # как app/echo_api/content_input.MARK_PREFIX (тест сверяет)
-BRANCH_RE = re.compile(r"^(gen|topics|plan)/([a-z0-9][a-z0-9-]{0,62})/")
-# Сначала то, что разблокирует слияние (проверка статей, слияние набора тем), затем набор тем (первый шаг нового
-# клиента), затем статьи.
-ORDER = {"review": 0, "merge_topics": 1, "topics": 2, "articles": 3}
+SLUG = r"[a-z0-9][a-z0-9-]{0,62}"
+NAME = r"[A-Za-z0-9][A-Za-z0-9._-]{0,80}"  # как scripts/check_gen_branch.BRANCH_RE
+WORK_RE = re.compile(rf"^(gen|topics|plan)/({SLUG})/({NAME})$")
+REJECTED_RE = re.compile(rf"^rejected/(gen|topics)/({SLUG})/({NAME})$")
+ABANDON_H = 3  # ветка автора без PR дольше: автор прервался, захват снимается
+STUCK_H = 24  # PR без итога дольше: проверка не удается, нужен человек
+REJECT_DAYS, MAX_REJECTS = 7, 3  # столько отклоненных попыток вида за неделю: клиент ждет человека
+ORDER = {"cleanup": 0, "review": 1, "merge_topics": 2, "topics": 3, "articles": 4}
+
+
+def _git(repo: Path, *args) -> str | None:
+    try:
+        r = subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=True, timeout=60, check=False)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return r.stdout if r.returncode == 0 else None
 
 
 def _file(cdir: Path, name: str) -> Path | None:
@@ -49,9 +66,26 @@ def _file(cdir: Path, name: str) -> Path | None:
     return p if p.is_file() and not p.is_symlink() else None
 
 
+def branches(repo: Path) -> list:
+    """[(ветка без origin/, время вершины)] всех веток origin. Без git или истории: пусто."""
+    out = _git(repo, "for-each-ref", "--format=%(refname:strip=3) %(committerdate:unix)", "refs/remotes/origin/")
+    res = []
+    for line in (out or "").splitlines():
+        name, _, ts = line.rpartition(" ")
+        if name and ts.isdigit():
+            res.append((name, int(ts)))
+    return res
+
+
+def last_commit_time(repo: Path, rel: str) -> int | None:
+    """Время последнего коммита текущей ветки, менявшего путь. В ech-content main меняют только squash-слияния и
+    прямые коммиты канала входа (решение 948), поэтому время коммита это время попадания в main."""
+    out = (_git(repo, "log", "-1", "--format=%ct", "--", rel) or "").strip()
+    return int(out) if out.isdigit() else None
+
+
 def topic_set_shas(cdir: Path) -> set:
-    """brief_sha всех наборов тем клиента (content/<slug>/topics/*.json). Неразборный файл пропускается: его отвергнет
-    доставка, а очередь по нему не должна думать, что набор есть."""
+    """brief_sha всех наборов тем клиента (content/<slug>/topics/*.json); неразборный файл не в счет."""
     tdir = cdir / "topics"
     out = set()
     if tdir.is_symlink() or not tdir.is_dir():
@@ -68,28 +102,14 @@ def topic_set_shas(cdir: Path) -> set:
     return out
 
 
-def last_commit_time(repo: Path, rel: str) -> int | None:
-    """Время последнего коммита, менявшего файл (секунды), или None без git и истории (мелкий клон: тогда plan_stale
-    не определить, см. plan_state)."""
-    try:
-        r = subprocess.run(["git", "-C", str(repo), "log", "-1", "--format=%ct", "--", rel],
-                           capture_output=True, text=True, timeout=30, check=False)
-    except (OSError, subprocess.SubprocessError):
-        return None
-    out = r.stdout.strip()
-    return int(out) if r.returncode == 0 and out.isdigit() else None
-
-
 def plan_state(repo: Path, cdir: Path) -> dict:
-    """Согласованный план (plan.tsv с отметкой сервера): сколько тем ждут статьи. План без отметки положен человеком
-    и тоже годится (решение 829: его работа входа не трогает). Устаревший план (бриф менялся позже плана) не годится:
-    статьи по нему CI отвергнет по brief_sha, а клиент еще не согласовал новый."""
+    """Согласованный план: сколько тем ждут статьи. Устаревший (бриф попал в main позже плана) не годится: статьи по
+    нему отвергнет CI по brief_sha, а новый план клиент еще не согласовал."""
     plan = _file(cdir, "plan.tsv")
     if plan is None:
         return {"state": "none"}
-    slug = cdir.name
-    tb = last_commit_time(repo, f"content/{slug}/brief-public.md")
-    tp = last_commit_time(repo, f"content/{slug}/plan.tsv")
+    tb = last_commit_time(repo, f"content/{cdir.name}/brief-public.md")
+    tp = last_commit_time(repo, f"content/{cdir.name}/plan.tsv")
     if tb is not None and tp is not None and tb > tp:
         return {"state": "stale"}
     try:
@@ -104,84 +124,131 @@ def plan_state(repo: Path, cdir: Path) -> dict:
     return {"state": "ok", "topics": len(topics), "pending": len(todo), "marked": marked}
 
 
-def client_item(repo: Path, cdir: Path, busy: dict) -> dict:
+def index_branches(heads: list, prs: set, now: int) -> dict:
+    """По slug: активные ветки работы по виду, число недавних отклонений по виду, время последней активности."""
+    by: dict = {}
+    for name, ts in heads:
+        m = WORK_RE.match(name) or REJECTED_RE.match(name)
+        if not m:
+            continue
+        kind, slug = m.group(1), m.group(2)
+        rec = by.setdefault(slug, {"work": {}, "rejected": {}, "last": 0})
+        rec["last"] = max(rec["last"], ts)
+        if name.startswith("rejected/"):
+            if now - ts <= REJECT_DAYS * 86400:
+                rec["rejected"][kind] = rec["rejected"].get(kind, 0) + 1
+        else:
+            rec["work"].setdefault(kind, []).append({"branch": name, "age_h": (now - ts) / 3600, "pr": name in prs})
+    for rec in by.values():
+        for lst in rec["work"].values():
+            lst.sort(key=lambda w: w["branch"])
+    return by
+
+
+def branch_action(kind: str, lst: list) -> tuple:
+    """(действие, ветка, причина) по активным веткам одного вида; без веток (None, None, None)."""
+    if not lst:
+        return None, None, None
+    if len(lst) > 1:  # два захвата одного вида (запуски пересеклись): второй по имени снимается
+        return "cleanup", lst[1]["branch"], None
+    w = lst[0]
+    if not w["pr"]:
+        if w["age_h"] > ABANDON_H:
+            return "cleanup", w["branch"], None
+        return None, w["branch"], "in_progress"
+    if w["age_h"] > STUCK_H:
+        return None, w["branch"], "stuck"
+    return ("review" if kind == "gen" else "merge_topics"), w["branch"], None
+
+
+def client_item(repo: Path, cdir: Path, info: dict) -> dict:
     slug = cdir.name
-    item = {"slug": slug, "action": None, "reason": None}
+    item = {"slug": slug, "action": None, "branch": None, "reason": None}
+    work, rejected = info.get("work", {}), info.get("rejected", {})
+    # 1. Ветки работы: сначала то, что разблокирует (снять брошенное, проверить, слить)
+    for kind in ("gen", "topics"):
+        act, br, why = branch_action(kind, work.get(kind, []))
+        if act:
+            item.update(action=act, branch=br)
+            return item
+        if why and item["reason"] is None:
+            item.update(branch=br, reason=why)
+    if item["reason"]:
+        return item
     brief, pages = _file(cdir, "brief-public.md"), _file(cdir, "site-pages.tsv")
     if brief is None or pages is None:
         item["reason"] = "no_input"
         return item
-    kinds = busy.get(slug, set())
-    if "gen" in kinds:
-        item["action"] = "review"  # открытый PR статей: сначала проверяющий тред (раздел 2а), потом новые статьи
     full = hashlib.sha256(brief.read_bytes()).hexdigest()
     has_topics = full in topic_set_shas(cdir)
     plan = plan_state(repo, cdir)
-    item["topic_set"] = has_topics
-    item["plan"] = plan["state"]
+    item.update(topic_set=has_topics, plan=plan["state"], rejected=dict(rejected))
     if plan["state"] == "ok":
-        item["plan_topics"], item["pending"], item["marked"] = plan["topics"], plan["pending"], plan["marked"]
+        item.update(plan_topics=plan["topics"], pending=plan["pending"], marked=plan["marked"])
     if plan["state"] == "error":
         item["detail"] = plan["detail"]
-    if item["action"] == "review":
-        return item
+    # 2. Новая работа: предел попыток держит вне очереди клиента, у которого вид работы не получается
     if plan["state"] == "ok" and plan["pending"]:
-        item["action"] = "articles"
+        if rejected.get("gen", 0) >= MAX_REJECTS:
+            item["reason"] = "stuck"
+        else:
+            item["action"] = "articles"
         return item
     if plan["state"] == "ok":
         item["reason"] = "plan_done"
         return item
     if not has_topics:
-        # открытый PR набора тем: сверить и слить его (раздел 2б: второй проверки текста не нужно, сверка состава
-        # и check_topic_set); автор PR задание не берет, его берет следующий запуск, другая сессия. Открытый PR
-        # при наборе по текущему брифу уже в main лишний: очередь его не замечает, закрывает сессия слияния.
-        item["action"] = "merge_topics" if kinds & {"topics", "plan"} else "topics"
+        if work.get("plan"):
+            item["reason"] = "plan_pr_open"  # перенос входа человеком (2б): ждать его слияния, PR не трогать
+        elif rejected.get("topics", 0) >= MAX_REJECTS:
+            item["reason"] = "stuck"
+        else:
+            item["action"] = "topics"
         return item
     item["reason"] = {"stale": "plan_stale", "error": "plan_error"}.get(plan["state"], "waiting_plan")
     return item
 
 
-def busy_from(branches: list) -> dict:
-    out: dict = {}
-    for b in branches:
-        m = BRANCH_RE.match(b.strip())
-        if m:
-            out.setdefault(m.group(2), set()).add(m.group(1))
-    return out
-
-
-def build(repo: Path, branches: list) -> dict:
+def build(repo: Path, prs: list, now: int | None = None) -> dict:
     content = repo / "content"
     if content.is_symlink() or not content.is_dir():
-        return {"clients": [], "next": None}
-    busy = busy_from(branches)
-    items = []
+        return {"clients": [], "next": None, "stuck": []}
+    now = int(time.time()) if now is None else now
+    idx = index_branches(branches(repo), set(prs), now)
+    items, last = [], {}
     for cdir in sorted(content.iterdir()):
         if cdir.is_symlink() or not cdir.is_dir() or not ga.CLIENT_RE.fullmatch(cdir.name):
             continue
-        items.append(client_item(repo, cdir, busy))
-    work = sorted((i for i in items if i["action"]), key=lambda i: (ORDER[i["action"]], i["slug"]))
-    return {"clients": items, "next": work[0] if work else None}
+        info = idx.get(cdir.name, {})
+        items.append(client_item(repo, cdir, info))
+        last[cdir.name] = max(info.get("last", 0), last_commit_time(repo, f"content/{cdir.name}") or 0)
+    work = sorted((i for i in items if i["action"]), key=lambda i: (ORDER[i["action"]], last[i["slug"]], i["slug"]))
+    return {"clients": items, "next": work[0] if work else None,
+            "stuck": [i["slug"] for i in items if i["reason"] == "stuck"]}
 
 
 def text(res: dict) -> str:
     lines = []
     for i in res["clients"]:
-        extra = " ".join(f"{k}={i[k]}" for k in ("topic_set", "plan", "plan_topics", "pending", "marked") if k in i)
-        lines.append(f"{i['slug']}: {i['action'] or '-'} {('reason=' + i['reason']) if i['reason'] else ''} {extra}"
-                     .rstrip())
+        extra = " ".join(f"{k}={i[k]}" for k in ("branch", "topic_set", "plan", "plan_topics", "pending", "marked")
+                         if i.get(k) is not None)
+        head = f"{i['slug']}: {i['action'] or '-'}" + (f" reason={i['reason']}" if i["reason"] else "")
+        lines.append(f"{head} {extra}".rstrip())
     nxt = res["next"]
-    lines.append("next: " + (f"{nxt['action']} {nxt['slug']}" if nxt else "-"))
+    lines.append("next: " + (f"{nxt['action']} {nxt['slug']}" + (f" {nxt['branch']}" if nxt["branch"] else "")
+                             if nxt else "-"))
+    if res.get("stuck"):
+        lines.append("stuck: " + " ".join(res["stuck"]))
     return "\n".join(lines)
 
 
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    ap.add_argument("--repo", required=True, type=Path, help="клон ech-content")
-    ap.add_argument("--open-branch", action="append", default=[], help="головная ветка открытого PR в ech-content")
+    ap.add_argument("--repo", required=True, type=Path, help="полный клон ech-content (все ветки origin)")
+    ap.add_argument("--pr", action="append", default=[], help="головная ветка открытого PR в ech-content")
     ap.add_argument("--json", action="store_true")
     a = ap.parse_args(argv)
-    res = build(a.repo, a.open_branch)
+    res = build(a.repo, a.pr)
     print(json.dumps(res, ensure_ascii=False, indent=1) if a.json else text(res))
     return 0
 

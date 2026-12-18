@@ -91,7 +91,7 @@ async def lifespan(_app):
         logging.getLogger("echo_api").info("сессий в наборе ограничителя: %d", loaded)
     except Exception:
         logging.getLogger("echo_api").warning("набор сессий ограничителя не загружен (база недоступна?)")
-    # досылка первой диагностики сайта, если автозапуск при сохранении не прошел (решение 946)
+    # досылка первой диагностики сайта, если автозапуск при сохранении не прошел (решение 958)
     site_plan_service.start_sweeper(get_settings())
     yield
 
@@ -221,7 +221,7 @@ app.include_router(package_routes.client_router)  # пакет услуги в �
 app.include_router(admin_ai_probe_routes.router)  # лимиты расходов на замеры нейросетей, только суперадмин (Issue #661)
 app.include_router(publisher_guard_routes.router)  # запрет публикатора после восстановления (Issue #373)
 app.include_router(admin_publication_routes.router)  # «Ждет решения»: unknown, failed, правки клиента (Issue #621)
-app.include_router(client_analysis_routes.router)  # этапы анализа бизнеса и сайта в кабинете (решение 946)
+app.include_router(client_analysis_routes.router)  # этапы анализа бизнеса и сайта в кабинете (решение 958)
 
 # проба, план и аудит пускаются на собственный адрес сервера только с именами echo-ai.tech и подтвержденных блогов
 # (решение 102, Issue #438): список блогов берется из базы

@@ -121,7 +121,7 @@ def on(monkeypatch):
 
 def test_flag_on_by_default(monkeypatch):
     monkeypatch.delenv("ECHO_WM_QUERIES", raising=False)
-    assert wq.enabled()  # решение 946: спрос сайта нужен анализу с первого дня
+    assert wq.enabled()  # решение 958: спрос сайта нужен анализу с первого дня
     for off in ("0", "off", " OFF "):
         monkeypatch.setenv("ECHO_WM_QUERIES", off)
         assert not wq.enabled()

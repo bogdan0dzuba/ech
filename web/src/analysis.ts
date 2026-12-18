@@ -1,7 +1,7 @@
 import type { AnalysisKey, AnalysisStage, AnalysisStageState } from "./api/types";
 import type { Tone } from "./ui/kit";
 
-/** Тексты этапов анализа бизнеса и сайта (решение 946, app/echo_api/client_analysis.py). Простые слова для клиента:
+/** Тексты этапов анализа бизнеса и сайта (решение 958, app/echo_api/client_analysis.py). Простые слова для клиента:
  * что изучено, что идет и почему что-то ждет. Нет данных не ноль и не «готово». */
 
 export const STAGE_TITLE: Record<AnalysisKey, string> = {

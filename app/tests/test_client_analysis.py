@@ -1,4 +1,4 @@
-"""Этапы анализа бизнеса и сайта (решение 946): client_analysis, GET /api/analysis, досылка первой диагностики
+"""Этапы анализа бизнеса и сайта (решение 958): client_analysis, GET /api/analysis, досылка первой диагностики
 сервером (site_plan_service.sweep_once), строка analysis в echo-ctl numbers. Сеть подменена: сайт и Яндекс не
 вызываются."""
 import itertools
@@ -123,7 +123,7 @@ def test_demand_from_webmaster_queries(db, monkeypatch):
     add_site(db, c)
     monkeypatch.setenv("ECHO_WM_QUERIES", "0")
     assert one(db, c.id)["demand"]["reason"] == "wm_queries_off"
-    monkeypatch.delenv("ECHO_WM_QUERIES")  # решение 946: включено по умолчанию
+    monkeypatch.delenv("ECHO_WM_QUERIES")  # решение 958: включено по умолчанию
     assert one(db, c.id)["demand"] == {"state": "action", "reason": "wm_not_connected", "at": None,
                                        "detail": {"wordstat": "manual"}}
     db.add(WmQuery(client_id=c.id, host_id="https:other.ru:443", status="ok", rows=[{"query": "x", "shows": 1}],

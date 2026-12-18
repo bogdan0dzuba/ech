@@ -2519,7 +2519,7 @@ export function normalizeTopicsInput(raw: unknown): TopicsInputPreview {
   };
 }
 
-/** GET /api/analysis (решение 946): этапы по порядку ANALYSIS_KEYS; незнакомый ключ отбрасывается, незнакомое состояние
+/** GET /api/analysis (решение 958): этапы по порядку ANALYSIS_KEYS; незнакомый ключ отбрасывается, незнакомое состояние
  * становится «failed» (честнее, чем «готово»), отсутствующий этап «нет данных» не выдумывается: его просто нет. */
 export function normalizeAnalysis(raw: unknown): AnalysisState {
   const r = asObj(raw);

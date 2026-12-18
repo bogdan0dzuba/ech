@@ -157,7 +157,17 @@ def test_markdown_body_written_as_in_content_file():
                                       ("Текст *выделение*{.c}", "attr_list"), ("Абзац\n\n{: .c}", "attr_list"),
                                       ("Текст {onclick=x}", "attr_list"), ("Текст \\{: .c }", "attr_list"),
                                       ("| a |\n| --- |\n| b {: .c } |", "attr_list"),
-                                      ("Текст { *a* }", "attr_list")])
+                                      ("Текст { *a* }", "attr_list"),
+                                      # обходы приемки 933: вложенные скобки, отступ в списке, перенос внутри группы
+                                      ("Абзац текста.\n{: onclick=\"alert(1)\" data-x=\"{}\" }", "attr_list"),
+                                      ("*выделение*{: onclick=\"f({})\"}", "attr_list"),
+                                      ("## Заголовок {: onclick=\"f({})\"}", "attr_list"),
+                                      ("1. пункт\n\n       текст\n       {: onclick=\"alert(1)\"}", "attr_list"),
+                                      ("*выделение*{:\nonclick=\"alert(1)\"}", "attr_list"),
+                                      ("Абзац текста.\n{: onclick=\"alert(1)\"\n}", "attr_list"),
+                                      ("[текст]{\nonclick=\"alert(1)\"}", "attr_list"),
+                                      ("# Заголовок {\n#evil}", "attr_list"),
+                                      ("> цитата\n>\n>         {: onclick=\"x\"}", "attr_list")])
 def test_markdown_body_rejected(bad, code):
     with pytest.raises(FormatError) as e:
         fmt(**CUSTOM).render(slug="s", title="t", description="", when=NOW, html="<p>x</p>", markdown=bad)
@@ -165,6 +175,7 @@ def test_markdown_body_rejected(bad, code):
 
 
 @pytest.mark.parametrize("ok", ["Код `{: .c }` в строке", "```\n{\"a\": 1}\n```", "Скобки {} и { } пустые",
+                                "Пусто {:} и { : }", "```\n{: .c }\n```",
                                 "Процент 5% и знак < 3"])
 def test_markdown_body_allows_inert_braces(ok):
     # код и пустые скобки инертны у любого сборщика: такие статьи не отклоняются

@@ -262,15 +262,23 @@ def _unsafe_link(text: str) -> bool:
 
 # {{ {% {#: Liquid, Jinja, Nunjucks, Hugo, Vue; <%: EJS, ERB; ${: шаблонные строки JS (Issue 925, приемка «сломай» PR 924)
 _TEMPLATE_TAGS = ("{{", "{%", "{#", "<%", "${")
-# Список атрибутов {...} (attr_list Python-Markdown, в том числе из extra; kramdown; pandoc): в конце заголовка, сразу после
-# элемента или строкой после абзаца он становится атрибутом (`{: onclick="..." }`), а mdrender показывает его текстом.
-_ATTR_RE = re.compile(r"\{[^{}\n\x01]*[^{}\s\x01:][^{}\n\x01]*\}")
+# Список атрибутов: Python-Markdown (attr_list, в том числе из extra) и kramdown `{: onclick="..." }`, pandoc `{.c key=v}`.
+# В конце заголовка, сразу после элемента или строкой после абзаца он становится атрибутом, а mdrender показывает его
+# текстом. Ищется как у сборщиков, а не строже: `{`, кроме пустой группы, и дальше `}` где угодно в том же абзаце, через
+# переводы строк и вложенные скобки (kramdown и pandoc переносят группу на другую строку, значения могут содержать `{}`).
+_ATTR_RE = re.compile(r"\{(?!\s*:?\s*\})[^\x01]*?\}")
+# Блок кода по отступу внутри списка или цитаты: markdown-it и Python-Markdown считают отступ по-разному (приемка 933, Б2),
+# у одного это код, у другого абзац с атрибутом. Такие блоки проверяются тем же правилом.
+_NESTING = ("bullet_list_open", "ordered_list_open", "blockquote_open")
+_NESTING_CLOSE = ("bullet_list_close", "ordered_list_close", "blockquote_close")
 
 
 def _attr_list(text: str) -> bool:
-    """Группа `{...}` в тексте статьи вне кода (Issue 925). Проверяется текст каждого абзаца, заголовка и ячейки после
-    разбора markdown целиком (разметка внутри не разрывает группу: `{ *a* }` тоже отклоняется), код внутри строки
-    заменен разделителем: в коде такая группа инертна. Сущности и `\\{` разбор уже снял, поэтому обходов через них нет."""
+    """Группа `{...}` в тексте статьи вне кода (Issue 925). Проверяется текст всех абзацев, заголовков и ячеек после
+    разбора markdown одной строкой по порядку, с переводами строк (разметка, перенос и граница блока не разрывают
+    группу: `{ *a* }`, `{:` на одной строке и `}` на другой, `# Заголовок {` и `#evil}` отклоняются), код в строке и
+    ограждения заменены разделителем: в коде такая группа инертна. Блоки кода по отступу внутри списка или цитаты
+    проверяются как текст. Сущности и `\\{` разбор уже снял, поэтому обходов через них нет."""
     def inline_text(children) -> str:
         out = []
         for ch in children or ():
@@ -287,7 +295,21 @@ def _attr_list(text: str) -> bool:
         tokens = _LINKS_MD.parse(text)
     except Exception:  # noqa: BLE001 - не разобралось: не пропускаем
         return True
-    return any(tok.type == "inline" and _ATTR_RE.search(inline_text(tok.children)) for tok in tokens)
+    # весь текст статьи по порядку одной строкой: группа может начаться в заголовке и кончиться в следующем блоке (pandoc
+    # `# Заголовок {` + `#evil}`); код между блоками разделяет, как код в строке
+    parts, depth = [], 0
+    for tok in tokens:
+        if tok.type in _NESTING:
+            depth += 1
+        elif tok.type in _NESTING_CLOSE:
+            depth -= 1
+        elif tok.type == "inline":
+            parts.append(inline_text(tok.children))
+        elif tok.type == "code_block" and depth > 0:
+            parts.append(tok.content)
+        elif tok.type in ("code_block", "fence"):
+            parts.append("\x01")
+    return bool(_ATTR_RE.search("\n".join(parts)))
 
 
 def _template_syntax(text: str, *, markdown: bool = False) -> bool:

@@ -10,6 +10,7 @@ from starlette.concurrency import run_in_threadpool
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from echo_api import (
+    account_routes,
     admin_ai_panel_routes,
     admin_ai_probe_routes,
     admin_audit_routes,
@@ -155,6 +156,7 @@ app.add_middleware(
 )
 app.include_router(auth_routes.router)
 app.include_router(email_routes.router)
+app.include_router(account_routes.router)  # пароль, отвязка способов входа, сеансы (Issue #889)
 app.include_router(api_routes.router)
 app.include_router(projects_routes.router)  # проекты человека: список, создание, переключение (Issue #436)
 app.include_router(deletion_routes.router)  # заявка на удаление данных, клиент (Issue #195)

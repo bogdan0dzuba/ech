@@ -1,7 +1,10 @@
 """«Ход работы» клиента для команды: что сделано на пути от регистрации до вышедших статей и что мешает дальше
 (поручение владельца 18.12, направление 6; карточка админки «Клиенты» и строка `cycle` в `echo-ctl numbers`).
 
-Своих состояний модуль не заводит: он только сводит в один перечень то, что уже считают другие модули.
+Своих состояний модуль не заводит: он только сводит в один перечень то, что уже считают другие модули (решение 950,
+перечень шагов, кодов и исполнителей в docs/decisions/950.md).
+- остановка работы: `service_hold` (статус клиента, заявка на удаление, сайт отключен клиентом, решение 917) первым
+  шагом, пауза публикаций (`client.publishing_paused_*`) в шаге «Статьи выходят на сайте»;
 - сайт, Яндекс и данные: `client_stage` (этап аналитики и состояние Метрики и Вебмастера, решение 926);
 - изучение сайта, сведения о компании, пакет, стратегия, план и передача в подготовку статей: `strategy_steps`
   (экран «Стратегия», PR #833), тот же расчет, что видит админ на экране «Стратегия»;
@@ -24,13 +27,14 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from echo_api import client_stage as stage_mod
-from echo_api import strategy_steps
+from echo_api import service_hold, strategy_steps
 from echo_api import topics_input as tin
 from echo_api.models import Article, Client, Connection, Publication, ServicePackage, Site
 
-STEPS = ("site", "yandex", "data", "site_study", "company", "package", "strategy", "plan", "handoff", "articles",
-         "publish_channel", "published")
+STEPS = ("service", "site", "yandex", "data", "site_study", "company", "package", "strategy", "plan", "handoff",
+         "articles", "publish_channel", "published")
 TITLES = {
+    "service": "Работа по клиенту не остановлена",
     "site": "Сайт добавлен",
     "yandex": "Яндекс подключен",
     "data": "Данные получены",
@@ -45,18 +49,19 @@ TITLES = {
     "published": "Статьи выходят на сайте",
 }
 NEEDS = {
-    "site": (),
-    "yandex": ("site",),
-    "data": ("yandex",),
-    "site_study": ("site",),
-    "company": (),
-    "package": (),
-    "strategy": ("company", "site_study"),
-    "plan": ("strategy", "package"),
-    "handoff": ("plan",),
-    "articles": ("handoff",),
-    "publish_channel": ("site",),
-    "published": ("articles", "publish_channel"),
+    "service": (),
+    "site": ("service",),
+    "yandex": ("service", "site"),
+    "data": ("service", "yandex"),
+    "site_study": ("service", "site"),
+    "company": ("service",),
+    "package": ("service",),
+    "strategy": ("service", "company", "site_study"),
+    "plan": ("service", "strategy", "package"),
+    "handoff": ("service", "plan"),
+    "articles": ("service", "handoff"),
+    "publish_channel": ("service", "site"),
+    "published": ("service", "articles", "publish_channel"),
 }
 WHO = ("client", "team", "system")
 _WHO_OF_STRATEGY = {"admin": "team", "client": "client", "system": "system"}  # strategy_steps говорит «admin»
@@ -94,18 +99,19 @@ def _yandex(stage: str, sources: dict) -> dict:
     return _step("yandex", False, code, "client", text)
 
 
-def _data(sources: dict) -> dict:
-    states = {k: sources[k]["state"] for k in ("metrika", "webmaster")}
-    if all(s in ("ok", "stale") for s in states.values()):
-        if "stale" in states.values():
-            return _step("data", True, "stale", text="Данные Яндекса есть, но давно не обновлялись: проверьте сбор.")
-        return _step("data", True, "ok", text="Данные Метрики и Вебмастера идут.")
-    waiting = [k for k, s in states.items() if s == "waiting"]
-    if waiting:
-        return _step("data", False, "waiting_first_data", "system",
-                     "Ждем первые данные (%s): сбор идет раз в сутки." % ", ".join(
-                         "Метрика" if k == "metrika" else "Вебмастер" for k in waiting))
-    return _step("data", False, "source_problem", "client", "У Метрики или Вебмастера нужно действие клиента.")
+def _data(stage: str, sources: dict) -> dict:
+    """Данные Метрики и Вебмастера. Правило и исполнитель те же, что у `client_stage.next_action` карточки (решение
+    926): ждем первые данные и данные давние за командой (сбор на нашей стороне), остальное шаг «Яндекс подключен»."""
+    if stage != "analytics_connected":
+        return _step("data", False, "after_yandex", "client", "После подключения Метрики и Вебмастера.")
+    code = stage_mod.next_action(stage, sources)["code"]
+    if code == "wait_first_data":
+        return _step("data", False, code, "team", "Ждем первые данные Метрики или Вебмастера: сбор идет раз в сутки. "
+                                                 "Если данных нет больше суток, причина в «Что подключено».")
+    if code == "data_stale":
+        return _step("data", False, code, "team", "Данные Яндекса давно не обновлялись: подключение живо, а сбор не "
+                                                 "пишет числа. Это на нашей стороне.")
+    return _step("data", True, "ok", text="Данные Метрики и Вебмастера идут.")
 
 
 def _publish_channel(has_site: bool, publish: dict | None) -> dict:
@@ -129,6 +135,38 @@ def _from_strategy(key: str, s: dict, prefix: str = "") -> dict:
     """Шаг «Стратегии» под своим ключом: слова, код и «кто» те же; admin экрана «Стратегия» здесь команда (team)."""
     return _step(key, s["done"], prefix + s["code"], _WHO_OF_STRATEGY.get(s["who"] or "", "team"), s["text"],
                  s.get("at"))
+
+
+# Остановка работы по клиенту (service_hold): кто действует. Сайт отключил клиент (решение 917), остальное решает
+# команда: статус клиента в «Финансах», заявка на удаление (решение по ней за командой).
+_HOLD = {
+    "site_off": ("client", "Клиент отключил сайт в кабинете: работа по сайту стоит, пока он не включит его."),
+    "deletion_request": ("team", "Клиент подал заявку на удаление данных: работа остановлена до решения по заявке."),
+    "deletion_overdue": ("team", "Заявка клиента на удаление данных просрочена: работа остановлена, нужно решение."),
+    "deletion_approved": ("team", "Удаление данных клиента одобрено: работа остановлена."),
+    "deleted": ("team", "Данные клиента удалены: работа остановлена."),
+    "closed": ("team", "Клиент закрыт (статус клиента): работа остановлена."),
+    "suspended": ("team", "Обслуживание клиента приостановлено (статус клиента): работа остановлена."),
+}
+
+
+def _service(db: Session, client: Client) -> dict:
+    """Первый шаг: работа не остановлена (`service_hold`). Остановка мешает раньше всего остального: остальные
+    несделанные шаги ждут ее (wait), поэтому ни один не говорит «сделает сервер», пока работа стоит."""
+    reason = service_hold.service_hold(db, client.id)
+    if reason is None:
+        return _step("service", True, "ok")
+    who, text = _HOLD.get(reason, ("team", "Работа по клиенту остановлена: %s." % reason))
+    return _step("service", False, reason, who, text)
+
+
+def _company(s: dict) -> dict:
+    """Сведения о компании: анкету заполняет клиент, облачный бриф одобряет команда (решение 935): текст шага у
+    команды не должен читаться как «клиент не подтвердил» (приемка PR 950, Д6)."""
+    out = _from_strategy("company", s)
+    if s["code"] == "not_approved":
+        out["text"] = "Клиент заполнил анкету, ждет одобрения облачного брифа командой («Облачный бриф» в «Действиях»)."
+    return out
 
 
 def _strategy(steps: dict) -> dict:
@@ -169,23 +207,33 @@ def article_counts(db: Session, client_ids) -> dict:
 
 def _articles(counts: dict) -> dict:
     a = counts["articles"]
-    total = sum(a.values())
+    total = sum(n for k, n in a.items() if k != "rejected")  # отклоненная клиентом статья не подготовлена к выходу
     if total == 0:
         return _step("articles", False, "none_yet", "team",
                      "Статей еще нет: их пишут исполнители Echo AI по согласованному плану месяца.")
     if a["in_review"]:
         return _step("articles", True, "waiting_client",
-                     text="Подготовлено статей: %d. Ждут согласования клиентом: %d." % (total, a["in_review"]))
-    return _step("articles", True, "ok", text="Подготовлено статей: %d." % total)
+                     text="Подготовлено статей (без отклоненных): %d. Ждут согласования клиентом: %d." % (
+                         total, a["in_review"]))
+    return _step("articles", True, "ok", text="Подготовлено статей (без отклоненных): %d." % total)
 
 
-def _published(counts: dict) -> dict:
+def _published(counts: dict, paused: str | None = None) -> dict:
+    """Сбой и пауза проверяются раньше «вышло»: вышедшая статья не прячет сбой или остановку следующих (приемка
+    PR 950, Д2 и Д3). paused: роль, поставившая паузу публикаций (client или admin), или None."""
     a, p = counts["articles"], counts["pubs"]
-    if p["published"]:
-        return _step("published", True, "ok", text="Вышло статей на сайте: %d." % p["published"])
+    out = "Вышло статей на сайте: %d. " % p["published"] if p["published"] else ""
+    if paused == "client":
+        return _step("published", False, "paused_client", "client",
+                     out + "Клиент поставил публикации на паузу в кабинете: статьи не выходят, пока он ее не снимет.")
+    if paused is not None:
+        return _step("published", False, "paused_admin", "team",
+                     out + "Публикации на паузе, ее поставила команда: снимите паузу в «Действиях» карточки.")
     if p["failed"] or p["unknown"] or counts["needs_human"]:
         return _step("published", False, "publish_problem", "team",
-                     "Публикация статьи не прошла или ее итог неизвестен: разберите в «Публикациях».")
+                     out + "Публикация статьи не прошла или ее итог неизвестен: разберите в «Ждет решения».")
+    if p["published"]:
+        return _step("published", True, "ok", text=out.strip())
     if p["awaiting"]:
         return _step("published", False, "waiting_site_merge", "client",
                      "Статья отправлена на сайт клиента и ждет слияния или сборки на его стороне.")
@@ -242,19 +290,20 @@ def build(db: Session, client: Client, info: dict | None = None, publish: dict |
     st = {s["key"]: s for s in view["steps"]}
 
     steps = [
+        _service(db, client),
         _step("site", has_site, "ok" if has_site else "no_site", "client",
               "" if has_site else "Клиент еще не сохранил адрес сайта в «Подключениях»."),
         _yandex(stage, sources),
-        _data(sources),
+        _data(stage, sources),
         _from_strategy("site_study", st["site"]),
-        _from_strategy("company", st["brief"]),
+        _company(st["brief"]),
         _from_strategy("package", st["tariff"]),
         _strategy(st),
         _from_strategy("plan", st["plan"]),
         _handoff(db, client, st["ymyl"]),
         _articles(counts),
         _publish_channel(has_site, publish),
-        _published(counts),
+        _published(counts, client.publishing_paused_role if client.publishing_paused_at is not None else None),
     ]
     _states(steps)
     blockers = [s["key"] for s in steps if s["state"] == "blocked"]
@@ -286,6 +335,7 @@ def _codes(db: Session, cid, steps: list[dict], view: dict, counts: dict) -> dic
     ymyl_left = sum(1 for t in view.get("plan_topics") or [] if not t["ymyl"])
     ts = view["topic_set"]
     return {
+        "service": by["service"]["code"],
         "blocked": ",".join("%s/%s" % (s["key"], s["who"]) for s in steps if s["state"] == "blocked") or "-",
         "package": package_state(db, cid), "cap": by["package"]["code"], "articles_per_month": view["month_articles"],
         "brief": by["company"]["code"], "pages": by["site_study"]["code"],

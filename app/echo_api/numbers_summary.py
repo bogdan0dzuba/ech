@@ -27,12 +27,12 @@
   есть ли числа сегодня (yes/no), когда обновлено; без значений;
 - строка `members`: сколько людей в клиенте, владельцев, входов по почте и через Яндекс ID, сотрудников платформы
   (числа, без имен и адресов);
-- строки `cycle` и `cycle blocked` (поручение владельца 18.12, направление 6; `client_progress`): ход работы от пакета
-  до вышедших статей. package none/active/ended, cap (источник потолка: active, override, future, none), per_month,
-  brief (none/incomplete/pii/not_approved/approved/deletion), pages (ok/no_site/no_pages), topics none/loaded/stale,
-  review_left (тем «нужна проверка» без решения), plan (ok или причина approved_plan), ymyl_left, handoff (ok или код
-  блока: ymyl, остановка, канал входа `input_<код topics_input>`), статьи и публикации канала site по статусам; во
-  второй строке шаги, которые мешают дальше, и кто действует (client/team/system). Только коды и числа.
+- строки `cycle`, `cycle articles`, `cycle pubs` и `cycle blocked` (поручение владельца 18.12, направление 6;
+  `client_progress`, решение 950, полный перечень кодов в docs/decisions/950.md): ход работы от пакета до вышедших
+  статей. В `cycle` коды шагов (остановка, пакет и источник потолка, бриф, страницы, набор тем, решения по темам,
+  план, ymyl, передача в подготовку статей), в `cycle articles` и `cycle pubs` статьи и публикации канала site по
+  статусам, в `cycle blocked` шаги, которые мешают дальше, и кто действует (client/team/system). Только коды и числа;
+  строка длиннее предела ops/echo-ctl (300 знаков) заменяется на `too_long`, а не роняет сводку.
 """
 import re
 import sys
@@ -323,6 +323,14 @@ def client_view(db: Session, number: int, client: Client) -> dict:
     return out
 
 
+LINE_MAX = 300  # предел строки в ops/echo-ctl: длиннее отвергает весь вывод
+
+
+def _fit(line: str) -> str:
+    """Строка cycle длиннее предела ops/echo-ctl заменяется пометкой: иначе сводка пропала бы у всех клиентов."""
+    return line if len(line) <= LINE_MAX else line.split(":", 1)[0] + ": too_long"
+
+
 _COUNT = re.compile(r"[a-z_]{1,40}:\d{1,6}")
 
 
@@ -349,7 +357,8 @@ def _cycle(db: Session, client: Client) -> dict:
         return ",".join(x if _COUNT.fullmatch(x) else "other" for x in text.split(",")) if text != "0" else "0"
 
     apm = codes["articles_per_month"]
-    return {"blocked": blocked, "package": _code(codes["package"], ("none", "active", "ended")),
+    return {"service": _code(codes["service"]), "blocked": blocked,
+            "package": _code(codes["package"], ("none", "active", "ended")),
             "cap": _code(codes["cap"]), "per_month": str(apm) if isinstance(apm, int) else "-",
             "brief": _code(codes["brief"]), "pages": _code(codes["pages"]),
             "topics": _code(codes["topics"], ("none", "loaded", "stale")), "review_left": int(codes["review_left"]),
@@ -577,11 +586,14 @@ def render(views: list[dict], moment: datetime) -> list[str]:
         if c is not None and "error" in c:
             lines.append("  cycle: failed (%s)" % c["error"])
         elif c is not None:
-            lines.append("  cycle: package=%s cap=%s per_month=%s brief=%s pages=%s topics=%s review_left=%d plan=%s "
-                         "ymyl_left=%d handoff=%s articles=%s pubs=%s" % (
-                             c["package"], c["cap"], c["per_month"], c["brief"], c["pages"], c["topics"],
-                             c["review_left"], c["plan"], c["ymyl_left"], c["handoff"], c["articles"], c["pubs"]))
-            lines.append("  cycle blocked: %s" % c["blocked"])
+            # четыре строки: ни одна не подходит к пределу 300 знаков ops/echo-ctl (приемка PR 950, Д1)
+            lines.append(_fit("  cycle: service=%s package=%s cap=%s per_month=%s brief=%s pages=%s topics=%s "
+                              "review_left=%d plan=%s ymyl_left=%d handoff=%s" % (
+                                  c["service"], c["package"], c["cap"], c["per_month"], c["brief"], c["pages"],
+                                  c["topics"], c["review_left"], c["plan"], c["ymyl_left"], c["handoff"])))
+            lines.append(_fit("  cycle articles: %s" % c["articles"]))
+            lines.append(_fit("  cycle pubs: %s" % c["pubs"]))
+            lines.append(_fit("  cycle blocked: %s" % c["blocked"]))
     lines.append("totals (first source of each group: goals, indexing, google_search, google_traffic):")
     for group, _ in GROUPS:
         lines.append("  %s: %s" % (group, " ".join("%s=%d" % kv for kv in sorted(totals[group].items())) or "-"))

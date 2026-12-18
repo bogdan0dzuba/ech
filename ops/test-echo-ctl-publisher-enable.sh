@@ -41,7 +41,13 @@ systemctl() {
 }
 JOURNAL=''
 JOURNAL_U=''
-journalctl() { echo "journalctl $*" >> "$T/calls"; if [[ "$1" == -u ]]; then printf '%s\n' "$JOURNAL_U"; else printf '%s\n' "$JOURNAL"; fi; }
+journalctl() {
+  echo "journalctl $*" >> "$T/calls"
+  case " $* " in
+    *" --show-cursor "*) echo "-- cursor: s=abc123;i=1" ;;
+    *" -u "*) printf '%s\n' "$JOURNAL_U" "$JOURNAL" ;;
+  esac
+}
 QUEUE=$'restore_hold no\nalerts_pending 0 oldest_age_s - max_tries 0\nattention_unknown_needs_human 0\nattention_failed 0\nalerts_overdue no'
 QUEUE_RC=0
 publisher_queue() { printf '%s\n' "$QUEUE"; return "$QUEUE_RC"; }
@@ -57,25 +63,23 @@ grep -q 'secret-client\|Lida\|foo bar\|12345678901' "$T/log" && fail "в жур�
 grep -q '^systemctl start echo-publisher.service' "$T/calls" || fail "служба не запущена блокирующим start"
 grep -q -- '--no-block' "$T/calls" && fail "start без ожидания"
 grep -q 'enable' "$T/calls" && fail "publisher-run включил таймер"
-grep -q 'journalctl _SYSTEMD_INVOCATION_ID=0123456789abcdef0123456789abcdef' "$T/calls" || fail "журнал не отфильтрован по запуску"
+grep -q '^journalctl -u echo-publisher.service --after-cursor=s=abc123;i=1 ' "$T/calls" || fail "журнал службы не читается после курсора: $(cat "$T/calls")"
+grep -q '_SYSTEMD_INVOCATION_ID' "$T/calls" && fail "журнал по InvocationID (он может быть чужим)"
 JOURNAL=''
 
 # 2. служба упала, отвергнутый запуск, мусор в значениях systemd, неверный InvocationID
 SC_RESULT=exit-code SC_STATUS=1 SC_START_RC=1 SC_NEWINV=fedcba9876543210fedcba9876543210
 [[ "$(run publisher_run)" == 1 ]] || fail "сбой службы: код не 1"
 grep -qxF 'publisher-run: Result=exit-code ExecMainStatus=1' "$T/log" || fail "сбой: нет Result"
-SC_RESULT=success SC_STATUS=0 SC_START_RC=1 SC_NEWINV=; JOURNAL='claimed 1'
+SC_RESULT=success SC_STATUS=0 SC_START_RC=1 SC_NEWINV='' SC_NOEXEC=1; JOURNAL='claimed 1'
 [[ "$(run publisher_run)" == 1 ]] || fail "отвергнутый запуск: код не 1"
 grep -q 'запуск не удался' "$T/log" || fail "нет сообщения «запуск не удался»"
-grep -q 'claimed\|Result=' "$T/log" && fail "показан итог прошлого прогона"
-SC_START_RC=0; JOURNAL=''
+grep -q 'claimed\|publisher-run: Result=' "$T/log" && fail "показан итог прошлого прогона: $(cat "$T/log")"
+SC_START_RC=0 SC_NOEXEC=0; JOURNAL=''
 SC_RESULT='success; echo secret' SC_STATUS='0 secret'
 [[ "$(run publisher_run)" == 1 ]] || fail "неверный формат Result: код не 1"
 grep -q secret "$T/log" && fail "произвольный текст из systemctl попал в журнал"
 SC_RESULT=success SC_STATUS=0
-SC_INV='../../etc'; JOURNAL='claimed 1'; run publisher_run >/dev/null
-grep -q '^journalctl' "$T/calls" && fail "журнал читается при неверном InvocationID"
-SC_INV=0123456789abcdef0123456789abcdef; JOURNAL=''
 
 # 3. таймаут ожидания: 2 (выход команды 0), служба не останавливается
 timeout() { shift 2; "$@" || return "${FAKE_TIMEOUT_RC:-0}"; }
@@ -117,8 +121,7 @@ grep -q '^systemctl status --no-pager --full --lines=0 echo-publisher.service' "
 SC_NDR='yes; secret' SC_STATUS_TXT=''; run publisher_run >/dev/null
 grep -qxF 'publisher-run: служба загружена до последней замены unit-файла (NeedDaemonReload): неизвестно' "$T/log" || fail "значение NeedDaemonReload не из yes|no не заменено: $(cat "$T/log")"
 grep -q secret "$T/log" && fail "посторонний текст NeedDaemonReload попал в журнал"
-grep -qxF 'publisher-run: systemd: запуск пропущен по условию (Condition check resulted in ... being skipped)' "$T/log" || fail "нет вывода журнала службы о пропуске: $(cat "$T/log")"
-grep -q '^journalctl -u echo-publisher.service --since ' "$T/calls" || fail "журнал службы не читается за время запуска: $(cat "$T/calls")"
+grep -qF 'Skipped=yes' "$T/log" || fail "признак пропуска по условию не показан: $(cat "$T/log")"
 grep -q 'secret' "$T/log" && fail "текст журнала службы попал в журнал Actions"
 SC_NOEXEC=0 JOURNAL_U=''
 # systemd показывает ConditionResult=no (значение по умолчанию у ни разу не запускавшейся службы), но запуск был: итог по Result, код 0
@@ -126,24 +129,52 @@ SC_COND=no JOURNAL='claimed 2'
 [[ "$(run publisher_run)" == 0 ]] || fail "ConditionResult=no при состоявшемся запуске: код не 0: $(cat "$T/log")"
 grep -qxF 'publisher-run: Result=success ExecMainStatus=0' "$T/log" || fail "нет итога при ConditionResult=no и запуске"
 grep -qxF 'publisher-run: счетчик claimed 2' "$T/log" || fail "нет счетчика при ConditionResult=no и запуске"
-grep -q 'ConditionResult=no, но основной процесс' "$T/log" || fail "нет пояснения про ConditionResult=no"
-# нового запуска нет, ConditionResult=yes: итог не выдается за новый, код 1
-SC_COND=yes SC_NOEXEC=1 JOURNAL='claimed 2' JOURNAL_U=$'Starting x\nFinished x\nFailed with result y'
+grep -qF 'ConditionResult=no' "$T/log" || fail "нет признаков запуска при ConditionResult=no"
+grep -qF 'ExecMainStartTimestamp изменился=да' "$T/log" || fail "нет признака смены метки запуска"
+# нового запуска нет (журнал службы пуст, свойства не менялись), ConditionResult=yes: итог не выдается за новый, код 1
+SC_COND=yes SC_NOEXEC=1 JOURNAL='' JOURNAL_U=''
 [[ "$(run publisher_run)" == 1 ]] || fail "нет нового запуска: код не 1"
-grep -q 'Result=' "$T/log" && fail "итог прошлого прохода показан как новый"
-grep -q 'нового запуска основного процесса нет' "$T/log" || fail "нет сообщения об отсутствии нового запуска"
-for w in 'служба стартовала' 'служба завершилась успешно' 'служба завершилась с ошибкой'; do grep -q "systemd: $w" "$T/log" || fail "нет фразы «$w»"; done
-# журнал службы: больше 8 фраз не выводится, запись «being skipped» не про условие не принимается
-SC_COND=no SC_NOEXEC=1 JOURNAL_U=$(echo 'Unit secret-x is being skipped by secret'; printf 'Starting x\n%.0s' {1..20})
+grep -q 'publisher-run: Result=\|счетчик' "$T/log" && fail "итог прошлого прохода показан как новый"
+grep -q 'признаков нового запуска нет' "$T/log" || fail "нет сообщения об отсутствии нового запуска"
+# реальный случай сервера: после успешного oneshot свойства сброшены (ConditionResult=no, метка и InvocationID не менялись), а журнал службы показывает запуск и успех
+SC_COND=no SC_NOEXEC=1 SC_RESULT='' SC_STATUS='' JOURNAL_U=$'Starting Echo AI: публикатор\nclaimed 4\npublished 0\nsecret-client token 12\nFinished Echo AI: публикатор\necho-publisher.service: Deactivated successfully.' JOURNAL=''
+[[ "$(run publisher_run)" == 0 ]] || fail "запуск и успех только по журналу службы: код не 0: $(cat "$T/log")"
+grep -qxF 'publisher-run: итог по журналу службы: успешно' "$T/log" || fail "нет итога по журналу службы"
+for w in 'claimed 4' 'published 0'; do grep -qxF "publisher-run: счетчик $w" "$T/log" || fail "нет счетчика $w из журнала службы"; done
+grep -q 'secret' "$T/log" && fail "посторонняя строка журнала службы попала в журнал Actions"
+grep -q 'нет$\|не запускалась' "$T/log" && fail "успешный проход назван незапущенным"
+grep -q '^journalctl --sync' "$T/calls" || fail "журнал не синхронизирован перед чтением"
+SC_RESULT=success SC_STATUS=0
+# журнал службы: ошибка службы; пропуск по условию; предел 40 счетчиков
+JOURNAL_U=$'Starting Echo AI: публикатор\nechoerr 1\nechos 2\nechos.service: Failed with result \'exit-code\'.\nFailed to start Echo AI: публикатор'
+[[ "$(run publisher_run)" == 1 ]] || fail "ошибка службы по журналу: код не 1"
+grep -qxF 'publisher-run: итог по журналу службы: ошибка или не подтвержден' "$T/log" || fail "нет итога об ошибке"
+JOURNAL_U=$'Condition check resulted in Echo AI: публикатор (secret-client) being skipped.\nsecret-client token leaked'
+[[ "$(run publisher_run)" == 3 ]] || fail "пропуск по условию в журнале службы: код не 3"
+grep -q 'условие службы не выполнено' "$T/log" || fail "нет сообщения об условии при пропуске по журналу"
+grep -q 'secret' "$T/log" && fail "текст журнала службы попал в журнал Actions"
+# пропуск по условию при ConditionResult=yes и признаках смены свойств: все равно не запускалась
+SC_COND=yes SC_NOEXEC=0 JOURNAL_U=$'Condition check resulted in Echo AI: публикатор being skipped.'
+[[ "$(run publisher_run)" == 3 ]] || fail "пропуск по журналу при сменившихся свойствах: код не 3"
+SC_NOEXEC=1
+[[ "$(run publisher_run)" == 3 ]] || fail "пропуск по журналу при ConditionResult=yes: код не 3"
+# «being skipped» не про условие службы пропуском не считается (код 1: признаков запуска нет)
+JOURNAL_U=$'Unit foo is being skipped by secret'
+[[ "$(run publisher_run)" == 1 ]] || fail "посторонний being skipped принят за пропуск по условию"
+# запуск виден только по смене InvocationID
+SC_COND=yes SC_NOEXEC=1 SC_NEWINV=fedcba9876543210fedcba9876543210 JOURNAL_U=''
+[[ "$(run publisher_run)" == 0 ]] || fail "смена InvocationID не признана запуском: $(cat "$T/log")"
+SC_NEWINV=
+JOURNAL_U=$(echo 'Starting x'; for a in {a..z}; do for b in a b; do echo "$a$b 1"; done; done)
 run publisher_run >/dev/null
-[[ "$(grep -c 'systemd: служба стартовала' "$T/log")" == 8 ]] || fail "предел фраз журнала службы не 8: $(cat "$T/log")"
-grep -q 'secret' "$T/log" && fail "запись «being skipped» не про условие принята"
+[[ "$(grep -c 'publisher-run: счетчик ' "$T/log")" == 40 ]] || fail "предел 40 счетчиков не соблюден: $(grep -c 'publisher-run: счетчик ' "$T/log")"
+SC_COND=yes SC_NOEXEC=0 JOURNAL_U=''
 # служба уже шла до вызова (повтор после кода 2, проход таймера): start ждет тот же проход, его итог показывается, код по Result
 SC_ACTIVE=activating SC_NOEXEC=1 SC_COND=yes JOURNAL='claimed 3' JOURNAL_U=''
 [[ "$(run publisher_run)" == 0 ]] || fail "присоединение к идущему проходу: код не 0: $(cat "$T/log")"
 grep -qxF 'publisher-run: Result=success ExecMainStatus=0' "$T/log" || fail "нет итога идущего прохода"
 grep -q 'дождались прохода, начатого ранее' "$T/log" || fail "нет пояснения про идущий проход"
-grep -q 'нового запуска основного процесса нет' "$T/log" && fail "идущий проход принят за отсутствие запуска"
+grep -q 'признаков нового запуска нет' "$T/log" && fail "идущий проход принят за отсутствие запуска"
 SC_ACTIVE=inactive
 # значение запуска было пустым, стало 0: нового запуска нет (0 не число запуска)
 SC_EXEC='' SC_NOEXEC=2 SC_COND=no

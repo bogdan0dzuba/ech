@@ -76,7 +76,7 @@ describe("канал Тильды: статусы и подписи (Issue #807)
       expect(text).not.toMatch(/WordPress|поддомен/);
     }
     expect(publishBlockLink(t("engine_changed"))).toBe("/connect?step=site");
-    expect(publishBlockText(t("place_unknown"))).toMatch(/где выходят статьи/);
+    expect(publishBlockText(t("place_unknown"))).toMatch(/блог не подключен/);
   });
   it("server_pending: ждем мы, это не блок доступа: свой бейдж и подпись, без «нет доступа»", () => {
     const target = t("server_pending");
@@ -131,6 +131,6 @@ describe("ответ «где выходят статьи» и площадка 
     const manual = { ready: false, kind: "blog", reason: "manual_section" } as const;
     expect(publishBlocked("scheduled", manual)).toBe(false);
     expect(articleBadge("scheduled", manual).label).toBe("Поставьте на сайт");
-    expect(publishBlockText({ ready: false, kind: "blog", reason: "place_unknown" })).toMatch(/Ответьте на шаге «Как будут выходить статьи»/);
+    expect(publishBlockText({ ready: false, kind: "blog", reason: "place_unknown" })).toMatch(/Откройте «Подключение блога» и нажмите «Подключить автоматически»/);
   });
 });

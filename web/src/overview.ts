@@ -64,7 +64,7 @@ function blockedNote(a: ArticleSummary): string {
   if (t?.kind === "repo") {
     return t.reason === "needs_attention"
       ? "Доступ к репозиторию сайта не работает: проверка не прошла или он выдан для другого адреса. Обновите токен, и статьи встанут в очередь публикации."
-      : "Нет доступа к репозиторию сайта. Выдайте токен на шаге «Доступ», и статьи встанут в очередь публикации.";
+      : "Нет доступа к репозиторию сайта. Подключите его на экране «Подключение блога», и статьи встанут в очередь публикации.";
   }
   if (t?.reason === "place_unknown") return "Не выбрано, где выходят статьи. Ответьте на один вопрос, и статьи встанут в очередь публикации.";
   if (t?.reason === "needs_attention") return "Доступ к сайту не работает: проверка не прошла или он выдан для другого адреса. Обновите доступ, и статьи встанут в очередь публикации.";
@@ -73,8 +73,8 @@ function blockedNote(a: ArticleSummary): string {
 }
 
 function blockedLinkText(t: ArticleSummary["publish_target"]): string {
-  if (t?.kind === "tilda" && t.reason === "needs_attention") return "Открыть шаг «Доступ»";
-  if (t?.reason === "place_conflict") return "Открыть «Как будут выходить статьи»";
+  if (t?.kind === "tilda" && t.reason === "needs_attention") return "Открыть «Подключение блога»";
+  if (t?.reason === "place_conflict") return "Открыть «Подключение блога»";
   if (t?.reason === "engine_unknown" || t?.reason === "engine_changed") return "Открыть шаг «Сайт»";
   if (t?.kind === "repo") return t.reason === "needs_attention" ? "Обновить токен репозитория" : "Подключить репозиторий сайта";
   if (t?.reason === "place_unknown") return "Ответить, где выходят статьи";

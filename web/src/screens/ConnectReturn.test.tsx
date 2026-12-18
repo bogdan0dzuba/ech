@@ -44,6 +44,7 @@ function Ready({ children }: { children: React.ReactNode }) {
 }
 async function show(me: Me, path: string, over: Record<string, unknown> = {}) {
   const api = {
+    getPublishConnection: vi.fn().mockResolvedValue({ state: "action_required", kind: "blog", reason: "place_unknown", fix: "place_unknown", handoff: null, handoff_at: null, blog_place: null, blog_url: null }),
     me: vi.fn().mockResolvedValue(me),
     getBrief: vi.fn().mockResolvedValue({ data: {}, updated_at: null }),
     listArticles: vi.fn().mockResolvedValue([]),

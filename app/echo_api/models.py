@@ -308,6 +308,8 @@ class Site(Base):
         CheckConstraint("(tilda_project_id IS NULL) = (tilda_feed_url IS NULL) AND "
                         "(tilda_project_id IS NULL OR tilda_project_id ~ '^[1-9][0-9]{0,11}$')", name="ck_site_tilda"),
         UniqueConstraint("tilda_project_id", name="uq_site_tilda_project"),  # один проект Тильды у одного клиента
+        CheckConstraint("publish_handoff IS NULL OR publish_handoff IN ('agent', 'developer', 'later')",
+                        name="ck_site_publish_handoff"),
     )
     id: Mapped[uuid.UUID] = _id()
     client_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("client.id", ondelete="CASCADE"))
@@ -341,6 +343,10 @@ class Site(Base):
     # адрес блога на Тильде это blog_url (ответ клиента «В разделе моего сайта»)
     tilda_project_id: Mapped[str | None] = mapped_column(String(12), nullable=True)
     tilda_feed_url: Mapped[str | None] = mapped_column(String(300), nullable=True)
+    # кому клиент передал подключение автоматической публикации (миграция 0079): agent (ИИ-агент клиента), developer
+    # (разработчик), later (позже); NULL = не передавал. Подключением это не считается: статус дает publish_connection
+    publish_handoff: Mapped[str | None] = mapped_column(String(12), nullable=True)
+    publish_handoff_at: Mapped[datetime | None] = _ts(nullable=True)
     created_at: Mapped[datetime] = _ts(default=now)
     updated_at: Mapped[datetime] = _ts(default=now)
 

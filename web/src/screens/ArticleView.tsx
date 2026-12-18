@@ -201,7 +201,7 @@ export default function ArticleView() {
               "Доступ к репозиторию и блог на Тильде одновременно: напишите нам, мы отключим лишнее."
             ) : isOwner(me) ? (
               <Link className="btn sm" to={publishBlockLink(a.publish_target)}>
-                {a.publish_target.reason === "engine_unknown" || a.publish_target.reason === "engine_changed" ? "Проверить движок сайта" : a.publish_target.reason === "place_unknown" ? "Ответить, где выходят статьи" : a.publish_target.reason === "place_conflict" ? "Открыть «Как будут выходить статьи»" : a.publish_target.kind === "repo" ? "Открыть доступ к репозиторию" : "Подключить доступ к сайту"}
+                {a.publish_target.reason === "engine_unknown" || a.publish_target.reason === "engine_changed" ? "Проверить движок сайта" : a.publish_target.reason === "place_unknown" ? "Подключить блог" : a.publish_target.reason === "place_conflict" ? "Открыть «Подключение блога»" : a.publish_target.kind === "repo" ? "Открыть доступ к репозиторию" : "Подключить доступ к сайту"}
               </Link>
             ) : (
               "Подключить доступ может владелец проекта."

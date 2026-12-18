@@ -1182,7 +1182,7 @@ export interface AdminClientCard {
   slug: string;
   created_at: string;
   site: { url: string; engine: string; blog_place: string | null } | null;
-  owner: (AdminClientOwner & { yandex_login: string | null; display_name: string; disabled: boolean; last_login_at: string | null; last_activity_at: string | null }) | null;
+  owner: (AdminClientOwner & { yandex_login: string | null; disabled: boolean; last_login_at: string | null; last_activity_at: string | null }) | null;
   plan: { title: string; articles_per_month: number; term_months: number; started_on: string } | null;
   stage: ClientStage;
   sources: AdminClientSource[];

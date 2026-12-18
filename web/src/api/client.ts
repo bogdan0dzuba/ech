@@ -870,7 +870,7 @@ export function normalizeClientCard(raw: unknown): AdminClientCard {
     slug: str(r.slug),
     created_at: str(r.created_at),
     site: site ? { url: str(site.url), engine: str(site.engine, "unknown"), blog_place: strOrNull(site.blog_place) } : null,
-    owner: owner && { ...owner, yandex_login: strOrNull(ro.yandex_login), display_name: str(ro.display_name), disabled: ro.disabled === true, last_login_at: strOrNull(ro.last_login_at), last_activity_at: strOrNull(ro.last_activity_at) },
+    owner: owner && { ...owner, yandex_login: strOrNull(ro.yandex_login), disabled: ro.disabled === true, last_login_at: strOrNull(ro.last_login_at), last_activity_at: strOrNull(ro.last_activity_at) },
     plan: plan && typeof plan.title === "string" ? { title: plan.title, articles_per_month: countOr0(plan.articles_per_month), term_months: countOr0(plan.term_months), started_on: str(plan.started_on) } : null,
     stage: clientStage(r.stage),
     sources: r.sources

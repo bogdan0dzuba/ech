@@ -36,7 +36,7 @@ const card = (row: ReturnType<typeof item>, over = {}) => ({
   slug: row.slug,
   created_at: row.created_at,
   site: row.site_url ? { url: row.site_url, engine: "other", blog_place: null } : null,
-  owner: row.owner && { ...row.owner, yandex_login: null, display_name: "Владелец", disabled: false, last_login_at: null, last_activity_at: null },
+  owner: row.owner && { ...row.owner, yandex_login: null, disabled: false, last_login_at: null, last_activity_at: null },
   plan: null,
   stage: row.stage,
   sources: ["metrika", "webmaster", "gsc", "ga4"].map((k) => ({ key: k, state: (row.sources as Record<string, string>)[k], reason: null, parts: [] })),
@@ -225,7 +225,7 @@ describe("Клиенты: карточка", () => {
       next_action: { code: "fix_metrika", who: "client", reason: "refresh_rejected" },
       problems: [{ where: "metrika", reason: "refresh_rejected" }],
       plan: { title: "Старт", articles_per_month: 8, term_months: 3, started_on: "2026-12-01" },
-      owner: { ...owner, yandex_login: "romashka", display_name: "Владелец", disabled: false, last_login_at: null, last_activity_at: "2026-12-10T10:00:00Z" },
+      owner: { ...owner, yandex_login: "romashka", disabled: false, last_login_at: null, last_activity_at: "2026-12-10T10:00:00Z" },
       sources: [
         { key: "metrika", state: "problem", reason: "refresh_rejected", parts: [{ key: "goals", title: "Цели и визиты", status: "error", reason: "yandex_unavailable", observed_at: null, have: 0, total: 4 }] },
         { key: "webmaster", state: "todo", reason: "host_not_selected", parts: [] },
@@ -253,7 +253,7 @@ describe("Клиенты: карточка", () => {
     const writeText = vi.fn().mockResolvedValue(undefined);
     vi.stubGlobal("navigator", { ...navigator, clipboard: { writeText } });
     const row = item("8", { owner: { email: null, login_methods: ["yandex"], is_staff: false, members: 1 } });
-    openCard(row, {}, { owner: { ...row.owner, yandex_login: "someone", display_name: "В", disabled: false, last_login_at: null, last_activity_at: null } });
+    openCard(row, {}, { owner: { ...row.owner, yandex_login: "someone", disabled: false, last_login_at: null, last_activity_at: null } });
     expect(await screen.findByText(/Почты клиента у нас нет: он вошел через Яндекс ID и не привязал почту/)).toBeTruthy();
     expect(screen.getByText("нет данных: не указана")).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Скопировать текст" }));

@@ -63,7 +63,6 @@ def owners(db: Session, client_ids) -> dict[uuid.UUID, dict]:
             "user_id": str(user.id),
             "email": user.email,  # подтвержденный адрес или null
             "yandex_login": user.yandex_login,
-            "display_name": user.display_name,
             "login_methods": login_methods(user),
             "is_staff": user.platform_role != "client",
             "disabled": user.disabled_at is not None,

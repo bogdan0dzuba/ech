@@ -122,6 +122,7 @@ def test_card_who_what_where_next(web, db, gw, monkeypatch):
     assert r.status_code == 200, r.text
     card = r.json()
     assert card["owner"]["email"] == "card@example.test" and "user_id" not in card["owner"]
+    assert "display_name" not in card["owner"]
     assert card["stage"] == "connecting"
     assert {s["key"]: s["state"] for s in card["sources"]}["metrika"] == "problem"
     assert card["next_action"]["code"] == "fix_metrika" and card["next_action"]["who"] == "client"

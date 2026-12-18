@@ -3316,7 +3316,7 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
         slug: c.slug,
         created_at: c.created_at,
         site: c.site_url ? { url: c.site_url, engine: "wordpress", blog_place: null } : null,
-        owner: c.owner && { ...c.owner, yandex_login: c.owner.email ? null : "demo-login", display_name: "Владелец (демо)", disabled: false, last_login_at: c.last_login_at, last_activity_at: c.last_activity_at },
+        owner: c.owner && { ...c.owner, yandex_login: c.owner.email ? null : "demo-login", disabled: false, last_login_at: c.last_login_at, last_activity_at: c.last_activity_at },
         plan: c.plan && { title: c.plan.title, articles_per_month: 8, term_months: 3, started_on: "2026-12-10" },
         stage: c.stage,
         sources: [

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { PublishConnection, PublishConnectionCheck, Site, SiteProbe } from "./api/types";
-import { bestMethod, blogAddress, checkNote, connectContext, effectiveEngine, hasAutoConnect, statusView } from "./blogConnect";
+import { autoAvailable, bestMethod, blogAddress, checkNote, connectContext, effectiveEngine, engineSource, hasAutoConnect, leadText, primaryAction, statusView } from "./blogConnect";
 
 const site = (over: Partial<Site> = {}): Site => ({ url: "https://lida.example", engine: "unknown", metrika_counter_id: null, webmaster_host_id: null, blog_place: null, blog_url: null, ...over });
 const probe = (over: Partial<SiteProbe> = {}): SiteProbe => ({
@@ -23,9 +23,13 @@ describe("способ и адрес блога", () => {
     expect(blogAddress(site(), probe())).toEqual({ url: "https://lida.example/blog/", found: true });
   });
 
-  it("сохраненный движок важнее пробы, «не знаю» и «другое» уступают пробе", () => {
+  it("выбор клиента важнее пробы, даже «другое»; уступает пробе только «не знаю» (поручение владельца 18.12, пункт 1)", () => {
     expect(effectiveEngine(site({ engine: "wordpress" }), probe())).toBe("wordpress");
-    expect(effectiveEngine(site({ engine: "other" }), probe())).toBe("static");
+    expect(effectiveEngine(site({ engine: "other" }), probe())).toBe("other");
+    expect(effectiveEngine(site({ engine: "static" }), probe({ engine: "wordpress" }))).toBe("static");
+    expect(engineSource(site({ engine: "static" }), probe({ engine: "wordpress" }))).toBe("client");
+    expect(engineSource(site(), probe())).toBe("probe");
+    expect(engineSource(site(), probe({ engine: "unknown" }))).toBeNull();
     // проба другого сайта не в счет
     expect(effectiveEngine(site(), probe({ url: "https://other.example" }))).toBe("unknown");
   });
@@ -33,6 +37,22 @@ describe("способ и адрес блога", () => {
   it("ответ «на поддомене» или «блога нет» ведет к блогу на поддомене при любом движке", () => {
     expect(bestMethod(site({ engine: "static", blog_place: "subdomain" }), null)).toBe("subdomain");
     expect(bestMethod(site({ engine: "wordpress", blog_place: "none" }), null)).toBe("subdomain");
+  });
+
+  it("одно главное действие по движку (пункт 3): GitHub, WordPress, Тильда, поддомен; неизвестный = выбрать движок", () => {
+    expect(primaryAction(bestMethod(site({ engine: "static" }), null), "static")).toBe("auto");
+    expect(primaryAction(bestMethod(site({ engine: "tilda", blog_place: "path", blog_url: "https://lida.example/blog/" }), null), "tilda")).toBe("auto");
+    // как echo-ai.tech 18.12: движок «не знаю», проба движок не узнала, а раздел блога нашла
+    const echo = site({ url: "https://echo.example", engine: "unknown" });
+    const p = probe({ url: "https://echo.example", engine: "unknown", generator: undefined, blog: { status: "found", url: "https://echo.example/blog/", via: "link" } });
+    const m = bestMethod(echo, p);
+    expect(m).toBe("section");
+    expect(primaryAction(m, effectiveEngine(echo, p))).toBe("engine");
+    expect(leadText(m, true, effectiveEngine(echo, p))).toMatch(/на чем сделан сайт/);
+    // клиент выбрал GitHub: дальше способ приложения, проба не перекрывает
+    expect(bestMethod({ ...echo, engine: "static" }, p)).toBe("github_app");
+    expect(connectContext({ ...echo, engine: "static" }, p, "https://app.echo-ai.tech")).toMatchObject({ engine: "static", engineBy: "client", method: "github_app" });
+    expect(primaryAction(bestMethod(site({ engine: "bitrix", blog_place: "path", blog_url: "https://lida.example/blog/" }), null), "bitrix")).toBe("agent");
   });
 
   it("раздел сайта на Битриксе: способа автоматически нет, подключает помощник", () => {
@@ -48,22 +68,47 @@ describe("способ и адрес блога", () => {
 
   it("контекст задания: только несекретные значения и адрес экрана подключения", () => {
     const ctx = connectContext(site(), probe(), "https://app.echo-ai.tech");
-    expect(ctx).toEqual({ siteUrl: "https://lida.example", blogUrl: "https://lida.example/blog/", engine: "static", generator: "astro", method: "github_app", cabinetUrl: "https://app.echo-ai.tech/connect?step=access" });
+    expect(ctx).toEqual({ siteUrl: "https://lida.example", blogUrl: "https://lida.example/blog/", engine: "static", engineBy: "probe", generator: "astro", method: "github_app", cabinetUrl: "https://app.echo-ai.tech/connect?step=access" });
   });
 });
 
 describe("статус", () => {
-  it("«Подключено» только при connected; ручной раздел и сохраненный адрес не успех", () => {
-    expect(statusView(pc({ state: "connected" })).title).toBe("Подключено, автоматическая публикация доступна");
+  it("«Автопубликация доступна» только при connected без помех; ручной раздел и сохраненный адрес не успех", () => {
+    expect(statusView(pc({ state: "connected", publisher: "on" })).title).toBe("Автопубликация доступна");
     for (const state of ["action_required", "developer_pending", "team_pending", "manual", "error"] as const)
-      expect(statusView(pc({ state, blog_place: "path", blog_url: "https://lida.example/blog/" })).title).not.toMatch(/^Подключено/);
+      expect(statusView(pc({ state, publisher: "on", blog_place: "path", blog_url: "https://lida.example/blog/" })).title).not.toBe("Автопубликация доступна");
   });
 
-  it("пять однозначных статусов и «настраиваем мы»", () => {
+  it("не обещаем выход статей при ручном слиянии и при выключенном публикаторе (пункт 8)", () => {
+    const merge = pc({ state: "connected", kind: "repo", publisher: "on", merge: "manual" });
+    expect(statusView(merge).title).toBe("Подключение проверено");
+    expect(statusView(merge).text).toMatch(/когда вы его сливаете/);
+    expect(autoAvailable(merge)).toBe(false);
+    expect(autoAvailable(pc({ state: "connected", kind: "repo", publisher: "on", merge: "auto" }))).toBe(true);
+    for (const publisher of ["off", "hold"] as const) {
+      const v = statusView(pc({ state: "connected", kind: "wordpress", publisher }));
+      expect(v.title).toBe("Подключение проверено");
+      expect(v.text).toMatch(/От вас ничего не нужно/);
+    }
+    // формат не настроен: доступ есть, сами статьи не выйдут
+    const fmt = statusView(pc({ state: "team_pending", reason: "format_pending" }));
+    expect(fmt.title).toBe("Доступ предоставлен");
+    expect(fmt.text).toMatch(/сами пока не выйдут/);
+  });
+
+  it("раздельные статусы и причина вместо «ручной публикации» (пункты 4 и 7)", () => {
     expect(statusView(pc()).title).toBe("Требуется ваше действие");
-    expect(statusView(pc({ state: "developer_pending", handoff: "developer" })).title).toBe("Ожидается подключение разработчиком");
-    expect(statusView(pc({ state: "developer_pending", handoff: "agent" })).title).toBe("Ожидается подключение ИИ-агентом");
-    expect(statusView(pc({ state: "manual" })).title).toBe("Ручная публикация");
+    expect(statusView(pc({ state: "developer_pending", handoff: "developer" })).title).toBe("Ожидается настройка");
+    expect(statusView(pc({ state: "developer_pending", handoff: "agent" })).text).toMatch(/ИИ-агенту/);
+    expect(statusView(pc({ state: "developer_pending", handoff: "agent" })).text).not.toMatch(/Проверить подключение/);
+    expect(statusView(pc({ state: "developer_pending", handoff: "agent", checkable: true })).text).toMatch(/Проверить подключение/);
+    const manual = statusView(pc({ state: "manual" }), Date.now(), "unknown");
+    expect(manual.title).toBe("Автопубликация не подключена");
+    expect(manual.text).toMatch(/не знаем, на чем сделан сайт/);
+    expect(manual.text).not.toMatch(/ставите вы/);
+    expect(statusView(pc({ state: "manual" }), Date.now(), "bitrix").text).toMatch(/1С-Битрикс/);
+    expect(statusView(pc({ state: "manual", tilda_ready: false }), Date.now(), "tilda").text).toMatch(/еще не включена/);
+    expect(statusView(pc({ state: "manual", tilda_ready: true }), Date.now(), "tilda").text).toMatch(/Подключить блог Тильды/);
     expect(statusView(pc({ state: "error", kind: "repo", fix: "token_invalid" })).title).toBe("Ошибка подключения");
     expect(statusView(pc({ state: "team_pending", reason: "format_pending" })).text).toMatch(/От вас ничего не нужно/);
   });
@@ -80,8 +125,9 @@ describe("статус", () => {
     const r = (check: PublishConnectionCheck["check"], over: Partial<PublishConnection> = {}): PublishConnectionCheck => ({ ...pc(over), check });
     expect(checkNote(r({ ran: false, kind: "repo", error: "rate_limited", problem: null }))).toMatch(/раза в 10 секунд/);
     expect(checkNote(r({ ran: true, kind: "repo", error: null, problem: "network" }))).toMatch(/временной ошибкой/);
-    expect(checkNote(r({ ran: false, kind: null, error: null, problem: null }))).toMatch(/проверять пока нечего/);
-    expect(checkNote(r({ ran: false, kind: null, error: null, problem: null }, { state: "manual" }))).toMatch(/ставите вы/);
-    expect(checkNote(r({ ran: true, kind: "repo", error: null, problem: null }, { state: "connected" }))).toMatch(/все работает/);
+    // «проверять нечего» больше не говорим: кнопки без сохраненного доступа нет (пункт 5)
+    expect(checkNote(r({ ran: false, kind: null, error: null, problem: null }))).toBeNull();
+    expect(checkNote(r({ ran: false, kind: null, error: null, problem: null }, { state: "manual" }))).toBeNull();
+    expect(checkNote(r({ ran: true, kind: "repo", error: null, problem: null }, { state: "connected" }))).toMatch(/доступ работает/);
   });
 });

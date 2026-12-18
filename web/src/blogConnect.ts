@@ -7,13 +7,26 @@ import { placeHint } from "./blogPlace";
 import { repoReasonText, wordpressReasonText } from "./errors";
 import { engineFromProbe, probeIsFor } from "./wizard";
 
-/** Движок для выбора способа: сохраненный у сайта, а если он не знает ничего (unknown, other, нет), то уверенный ответ пробы. */
+/**
+ * Движок для выбора способа. Выбор клиента главный (поручение владельца 18.12.2026, пункт 1): сохраненный у сайта движок,
+ * кроме «не знаю», автоопределение не перекрывает. Только при «не знаю» или пустом берется уверенный ответ пробы.
+ */
 export function effectiveEngine(site: Site | null, probe: SiteProbe | null): Engine | null {
   const saved = site?.engine ?? null;
+  if (saved && saved !== "unknown") return saved;
   const fromProbe = site && probe && probeIsFor(probe, site.url) ? engineFromProbe(probe) : null;
-  if (saved && saved !== "unknown" && saved !== "other") return saved;
   return fromProbe ?? saved;
 }
+
+/** Откуда движок: client, указан у сайта (выбор клиента); probe, только по коду сайта; null, не знаем. */
+export function engineSource(site: Site | null, probe: SiteProbe | null): "client" | "probe" | null {
+  const saved = site?.engine ?? null;
+  if (saved && saved !== "unknown") return "client";
+  return effectiveEngine(site, probe) && effectiveEngine(site, probe) !== "unknown" ? "probe" : null;
+}
+
+/** Движок неизвестен: способ подключения выбрать нельзя, главное действие экрана = помочь его определить. */
+export const engineUnknown = (e: Engine | null): boolean => e === null || e === "unknown";
 
 /** Генератор сайта из файлов по пробе этого сайта (astro, hugo, next...), иначе null. */
 export function generatorOf(site: Site | null, probe: SiteProbe | null): string | null {
@@ -58,14 +71,32 @@ export function connectContext(site: Site, probe: SiteProbe | null, origin: stri
     siteUrl: site.url,
     blogUrl: addr?.url ?? null,
     engine: effectiveEngine(site, probe),
+    engineBy: engineSource(site, probe),
     generator: generatorOf(site, probe),
     method: bestMethod(site, probe),
     cabinetUrl: `${origin}/connect?step=access`,
   };
 }
 
-/** Есть ли у способа кнопка «Подключить автоматически»: в раздел сайта на чужом движке сами мы пока не ставим. */
-export const hasAutoConnect = (m: ConnectMethod | null): boolean => m === "github_app" || m === "wordpress" || m === "subdomain";
+/** Есть ли у способа свое главное действие подключения; «раздел сайта» на чужом движке такого не имеет. */
+export const hasAutoConnect = (m: ConnectMethod | null): boolean => m === "github_app" || m === "wordpress" || m === "subdomain" || m === "tilda";
+
+/** Главная кнопка по способу (поручение владельца 18.12.2026, пункт 3): одно действие, названное по движку. */
+export const AUTO_LABEL: Record<"github_app" | "wordpress" | "subdomain" | "tilda", string> = {
+  github_app: "Подключить через GitHub",
+  wordpress: "Разрешить доступ на сайте",
+  tilda: "Подключить блог Тильды",
+  subdomain: "Подключить блог на поддомене",
+};
+
+/**
+ * Одно главное действие экрана: auto, кнопка способа (AUTO_LABEL); engine, движок неизвестен, спросить его (без ответа
+ * способ не выбрать); agent, движок известен, а своего канала у нас нет (Битрикс, «другое»): подключает помощник.
+ */
+export function primaryAction(method: ConnectMethod | null, engine: Engine | null): "auto" | "engine" | "agent" {
+  if (hasAutoConnect(method)) return "auto";
+  return engineUnknown(engine) ? "engine" : "agent";
+}
 
 export type Tone = "ok" | "info" | "warn" | "crit" | "neutral";
 
@@ -86,11 +117,11 @@ export function fixText(pc: PublishConnection): string {
     case "no_site":
       return "Сначала укажите адрес сайта на первом шаге.";
     case "place_unknown":
-      return "Нажмите «Подключить автоматически» или укажите, где выходят статьи, в разделе «Другие способы и настройки».";
+      return "Нажмите кнопку подключения ниже или укажите, где выходят статьи, в разделе «Другие способы и настройки».";
     case "no_access":
-      return "Нажмите «Подключить автоматически» или передайте задачу помощнику.";
+      return "Нажмите кнопку подключения ниже или передайте задачу помощнику.";
     case "dns_pending":
-      return "Добавьте запись домена из блока «Подключить автоматически» и нажмите «Проверить подключение». Запись обновляется до нескольких часов.";
+      return "Добавьте запись домена из блока подключения блога и нажмите «Проверить подключение». Запись обновляется до нескольких часов.";
     case "place_conflict":
       return "Подключенный способ не совпадает с ответом, где выходят статьи. Поменяйте ответ или отключите лишний способ в разделе «Другие способы и настройки».";
     case "engine_unknown":
@@ -98,9 +129,9 @@ export function fixText(pc: PublishConnection): string {
     case "engine_changed":
       return "Доступ WordPress сохранен, а сайт указан не на WordPress. Исправьте это на первом шаге или отключите доступ WordPress.";
     case "repo_needs_action":
-      return "Доступ к файлам сайта на GitHub перестал работать: подключите его заново кнопкой «Подключить автоматически».";
+      return "Доступ к файлам сайта на GitHub перестал работать: подключите его заново кнопкой «Подключить через GitHub».";
     case "wp_needs_attention":
-      return "Доступ WordPress перестал работать: подключите его заново кнопкой «Подключить автоматически».";
+      return "Доступ WordPress перестал работать: подключите его заново кнопкой «Разрешить доступ на сайте».";
     case "tilda_needs_attention":
       return "Публикация в Тильду остановилась: напишите нам, мы проверим приглашение соавтора.";
     case null:
@@ -108,36 +139,79 @@ export function fixText(pc: PublishConnection): string {
     default:
       if (pc.kind === "repo") return (repoReasonText(f) ?? "") + " Затем нажмите «Проверить подключение».";
       if (pc.kind === "wordpress") return (wordpressReasonText(f) ?? "") + " Затем нажмите «Проверить подключение».";
-      return "Нажмите «Подключить автоматически» или передайте задачу помощнику.";
+      return "Нажмите кнопку подключения ниже или передайте задачу помощнику.";
   }
 }
 
-/** Статус одной строкой. Сохраненный только адрес блога никогда не дает «Подключено»: решает state сервера. */
-export function statusView(pc: PublishConnection, now: number = Date.now()): StatusView {
+/**
+ * Что мешает статьям выходить самим при рабочем канале (поручение владельца 18.12.2026, пункт 8): PR статьи сливает
+ * владелец сайта, публикатор Echo AI не работает. Пусто: ничего не мешает.
+ */
+export function autoLimits(pc: PublishConnection): string[] {
+  const out: string[] = [];
+  if (pc.kind === "repo" && pc.merge === "manual")
+    out.push("Статьи будут приходить запросом на слияние (pull request) в репозиторий сайта, и выходят, когда вы его сливаете. Чтобы они выходили сами, разрешите нам сливать их: «Другие способы и настройки», блок доступа к GitHub.");
+  if (pc.publisher === "hold") out.push("Публикация статей у нас сейчас приостановлена для проверки. От вас ничего не нужно, статьи подождут.");
+  else if (pc.publisher === "off") out.push("Автоматическая публикация на нашей стороне сейчас не запущена. От вас ничего не нужно: включим, и статьи пойдут сами.");
+  return out;
+}
+
+/** Статьи выходят сами: канал рабочий и ничто из autoLimits не мешает. */
+export const autoAvailable = (pc: PublishConnection): boolean => pc.state === "connected" && autoLimits(pc).length === 0;
+
+/**
+ * Почему автоматического подключения нет и что сделать (пункт 4): только для раздела сайта без нашего канала (state
+ * manual). Ручную публикацию здесь не предлагаем: она в «Других способах».
+ */
+export function manualReason(engine: Engine | null, tildaReady: boolean): string {
+  switch (engine) {
+    case "tilda":
+      return tildaReady
+        ? "Блог Тильды подключает команда Echo AI после вашего приглашения соавтора. Нажмите «Подключить блог Тильды», там два шага."
+        : "Публиковать в Тильду сами мы пока не можем: учетная запись Echo AI для Тильды еще не включена. Можно подключить блог на поддомене, он выходит сам.";
+    case "bitrix":
+      return "Для сайтов на 1С-Битрикс своего канала публикации у нас пока нет. Передайте задачу ИИ-агенту или разработчику: он один раз подготовит сайт, или подключите блог на поддомене.";
+    case "other":
+      return "Для этого движка своего канала публикации у нас нет. Передайте задачу ИИ-агенту или разработчику: он найдет способ, или подключите блог на поддомене.";
+    case "wordpress":
+    case "static":
+      return "Нажмите кнопку подключения ниже.";
+    default:
+      return "Мы не знаем, на чем сделан сайт, поэтому не можем выбрать способ подключения. Укажите это ниже: одно нажатие.";
+  }
+}
+
+/**
+ * Статус одной строкой (поручение владельца 18.12.2026, пункт 7), раздельно: «Ожидается настройка» (задание передано),
+ * «Доступ предоставлен» (настраиваем мы), «Подключение проверено» (канал рабочий, но сами статьи не выйдут),
+ * «Автопубликация доступна». «Задание скопировано» говорит панель задания сразу после копирования. Сохраненный только
+ * адрес блога никогда не дает успеха: решает state сервера.
+ */
+export function statusView(pc: PublishConnection, now: number = Date.now(), engine: Engine | null = null): StatusView {
   switch (pc.state) {
-    case "connected":
-      return { tone: "ok", title: "Подключено, автоматическая публикация доступна", text: "Согласованные вами статьи будут выходить на сайте сами." };
+    case "connected": {
+      const limits = autoLimits(pc);
+      if (limits.length === 0) return { tone: "ok", title: "Автопубликация доступна", text: "Согласованные вами статьи будут выходить на сайте сами." };
+      return { tone: "info", title: "Подключение проверено", text: limits.join(" ") };
+    }
     case "team_pending":
       return {
         tone: "info",
-        title: "Доступ есть, остальное настраиваем мы",
-        text: pc.reason === "server_pending" ? "От вас ничего не нужно: мы включаем публикацию в Тильду." : "От вас ничего не нужно: мы настраиваем, в каком виде статьи попадут на сайт.",
+        title: "Доступ предоставлен",
+        text: pc.reason === "server_pending" ? "Статьи сами пока не выйдут: мы включаем публикацию в Тильду. От вас ничего не нужно." : "Статьи сами пока не выйдут: мы настраиваем, в каком виде они попадут на сайт. От вас ничего не нужно.",
       };
     case "developer_pending": {
       const who = HANDOFF_WHO[pc.handoff ?? ""] ?? "помощнику";
       const when = pc.handoff_at ? sinceText(pc.handoff_at, now) : "";
-      return { tone: "info", title: pc.handoff === "agent" ? "Ожидается подключение ИИ-агентом" : "Ожидается подключение разработчиком", text: `Вы передали задачу ${who}${when}. Когда он закончит, нажмите «Проверить подключение».${pc.reason === "manual_section" ? " До тех пор статьи на сайт ставите вы." : ""}` };
+      const next = pc.checkable ? "Когда он закончит, нажмите «Проверить подключение»." : "Когда он закончит, нажмите кнопку подключения, которую он назовет в отчете.";
+      return { tone: "info", title: "Ожидается настройка", text: `Вы передали задачу ${who}${when}. ${next}` };
     }
     case "manual":
-      return {
-        tone: "neutral",
-        title: "Ручная публикация",
-        text: "Статьи готовятся и согласуются здесь, на сайт их ставите вы. Чтобы они выходили сами, передайте задачу ИИ-агенту или разработчику.",
-      };
+      return { tone: "warn", title: "Автопубликация не подключена", text: manualReason(engine, pc.tilda_ready === true) };
     case "error":
       return { tone: "crit", title: "Ошибка подключения", text: fixText(pc) };
     default:
-      // «нажмите Подключить» говорит ведущая фраза под адресом: второй раз не повторяем
+      // «нажмите кнопку подключения» говорит ведущая фраза под адресом: второй раз не повторяем
       return { tone: "warn", title: "Требуется ваше действие", text: pc.fix === "place_unknown" || pc.fix === "no_access" ? "" : fixText(pc) };
   }
 }
@@ -156,18 +230,18 @@ export function checkNote(r: PublishConnectionCheck): string | null {
   if (c.error === "busy") return "Сейчас идет другая проверка: нажмите еще раз через минуту.";
   if (c.problem) return "Сервис ответил с временной ошибкой: статус не изменился, попробуйте позже.";
   if (c.error) return r.kind === "repo" ? repoReasonText(c.error) : r.kind === "wordpress" ? wordpressReasonText(c.error) : "Проверка не выполнилась, статус по последним данным.";
-  if (!c.ran) {
-    if (r.state === "manual") return "Проверять нечего: статьи на сайт ставите вы.";
-    if (r.state === "connected" || r.state === "team_pending") return null;
-    return "Подключение еще не сохранено: проверять пока нечего.";
-  }
-  return r.state === "connected" ? "Проверили только что: все работает." : null;
+  // кнопку без сохраненного доступа не показываем (checkable), поэтому «проверять нечего» не говорим (пункт 5)
+  if (!c.ran) return null;
+  return r.state === "connected" ? "Проверили только что: доступ работает." : null;
 }
 
-/** Ведущая фраза под адресом: что мы нашли и зачем подключать. */
-export function leadText(method: ConnectMethod | null, found: boolean): string {
+/** Ведущая фраза под адресом: что мы нашли и что сделать. */
+export function leadText(method: ConnectMethod | null, found: boolean, engine: Engine | null = null): string {
   if (method === "subdomain") return "Блог будет на поддомене вашего домена, его ведем мы. Подключите его, чтобы статьи публиковались автоматически после согласования.";
-  if (method === "section") return "Сами ставить статьи в этот раздел мы пока не умеем. Передайте подключение помощнику: он один раз настроит сайт, и статьи будут выходить сами.";
+  if (method === "section" || method === null) {
+    if (engineUnknown(engine)) return found ? "Мы нашли блог на вашем сайте. Чтобы подключить его, скажите, на чем сделан сайт." : "Чтобы подключить блог, скажите, на чем сделан сайт.";
+    return "Передайте подключение помощнику: он один раз настроит сайт, и статьи будут выходить сами.";
+  }
   if (found) return "Мы нашли блог на вашем сайте. Подключите его, чтобы статьи публиковались автоматически после согласования.";
   return "Подключите блог, чтобы статьи публиковались автоматически после согласования.";
 }

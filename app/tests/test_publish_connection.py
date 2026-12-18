@@ -120,7 +120,8 @@ def enable_blog(web, db, dns, verify=True):
 def test_no_site(web):
     sign_in(web)
     assert state(web) == {"state": "action_required", "kind": None, "reason": "no_site", "fix": "no_site",
-                          "handoff": None, "handoff_at": None, "blog_place": None, "blog_url": None}
+                          "handoff": None, "handoff_at": None, "blog_place": None, "blog_url": None,
+                          "publisher": "off", "merge": None, "checkable": False, "tilda_ready": False}
 
 
 def test_requires_login(web):
@@ -367,3 +368,63 @@ def test_check_wordpress_with_fake_checker(web, db):
     finally:
         app.dependency_overrides.pop(wpc.get_checker, None)
     assert j["check"]["ran"] is True and (j["state"], j["fix"]) == ("error", "credentials")
+
+
+# ---- что мешает статьям выходить самим и есть ли что проверять (поручение владельца 18.12, пункты 5 и 8) --------
+
+def guard(db, last_run=None, hold=False):
+    db.execute(text("DELETE FROM publisher_guard"))
+    db.execute(text("INSERT INTO publisher_guard (id, db_identity, last_run_at, hold_since, hold_reason, alert_pending,"
+                    " release_note, updated_at) VALUES (1, 'x', :l, :h, '', false, '', now())"),
+               {"l": last_run, "h": now() if hold else None})
+    db.commit()
+
+
+def test_publisher_state_on_off_hold(web, db):
+    from datetime import timedelta
+    site(web)
+    assert state(web)["publisher"] == "off"  # публикатор ни разу не запускался
+    guard(db, last_run=now() - timedelta(minutes=5))
+    assert state(web)["publisher"] == "on"
+    guard(db, last_run=now() - timedelta(minutes=31))
+    assert state(web)["publisher"] == "off"  # таймер стоит дольше 30 минут
+    guard(db, last_run=None)
+    assert state(web)["publisher"] == "off"
+    guard(db, last_run=now(), hold=True)
+    assert state(web)["publisher"] == "hold"  # запрет после восстановления базы главнее свежего запуска
+
+
+def test_merge_only_for_repo_and_follows_consent(web, db, remote):
+    site(web, engine="static")
+    assert state(web)["merge"] is None  # доступа к репозиторию нет: и слияния нет
+    connect_repo(web, db)
+    j = state(web)
+    assert (j["state"], j["kind"], j["merge"]) == ("connected", "repo", "manual")
+    repo_access.set_auto_merge(db, cid(db), None, True, repo_access.AUTO_MERGE_VERSION)
+    assert state(web)["merge"] == "auto"
+    repo_access.set_auto_merge(db, cid(db), None, False)
+    assert state(web)["merge"] == "manual"
+
+
+def test_checkable_only_with_saved_access(web, db, dns, remote):
+    site(web)
+    assert state(web)["checkable"] is False  # ничего не сохранено: кнопки «Проверить подключение» нет
+    place(db, "path", "https://%s/blog/" % SITE_HOST)
+    assert state(web)["checkable"] is False  # ручная публикация: проверять нечего
+    web.put(URL + "/handoff", json={"mode": "agent"}, headers=H)
+    assert state(web)["checkable"] is False  # передали агенту, а доступа еще нет
+    place(db, None)
+    enable_blog(web, db, dns, verify=False)
+    assert state(web)["checkable"] is True  # блог на поддомене: проверка записи домена
+
+
+def test_checkable_repo_and_wordpress(web, db, remote):
+    site(web, engine="static")
+    connect_repo(web, db, confirm=False)
+    assert state(web)["checkable"] is True
+    web.delete("/api/repo-access", headers=H)
+    assert state(web)["checkable"] is False
+    db.execute(text("UPDATE site SET engine = 'wordpress'"))
+    db.commit()
+    connect_wp(db)
+    assert state(web)["checkable"] is True

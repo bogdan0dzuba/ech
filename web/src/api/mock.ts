@@ -1576,6 +1576,13 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
    */
   const publishConnection = (): PublishConnection => {
     const site = state.site;
+    const pc = publishConnectionCore();
+    // что мешает статьям выходить самим и есть ли что проверять (как publish_connection.status на сервере)
+    const checkable = Boolean(site) && pc.kind !== "tilda" && ((wpAccess.status !== "not_connected" && wpAccess.status !== "revoked") || repoAccess.status !== "none" || Boolean(blog?.enabled && site?.blog_place !== "path"));
+    return { ...pc, publisher: "on", merge: pc.kind === "repo" && repoAccess.status !== "none" ? (repoAccess.auto_merge ? "auto" : "manual") : null, checkable, tilda_ready: false };
+  };
+  const publishConnectionCore = (): PublishConnection => {
+    const site = state.site;
     const base = { handoff: handoff?.mode ?? null, handoff_at: handoff?.at ?? null, blog_place: site?.blog_place ?? null, blog_url: site?.blog_url ?? null };
     if (!site) return { state: "action_required", kind: null, reason: "no_site", fix: "no_site", ...base, handoff: null, handoff_at: null };
     const waiting = (kind: PublishConnection["kind"], reason: string, fix = reason): PublishConnection => ({

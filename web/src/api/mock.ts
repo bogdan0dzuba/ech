@@ -216,7 +216,7 @@ const WP_EMPTY: WordPressAccess = { status: "not_connected", site_url: null, use
 /** Демо-доступ к WordPress: в памяти, пароль нигде не хранится. */
 let wpAccess: WordPressAccess = WP_EMPTY;
 const REPO_VERSION = CONSENT_VERSION;
-const REPO_EMPTY: RepoAccess = { status: "none", reason: null, repo: null, token_mask: null, expires_at: null, checked_at: null, format: null, consent_version: REPO_VERSION, consent_current: true, auto_merge: false, auto_merge_outdated: false, auto_merge_version: AUTO_MERGE_VERSION, method: null, app_available: true, app_consent_version: APP_CONSENT_VERSION, app_page: "https://github.com/apps/echo-ai-clients" };
+const REPO_EMPTY: RepoAccess = { status: "none", reason: null, repo: null, token_mask: null, expires_at: null, checked_at: null, format: null, format_source: null, proposal: null, consent_version: REPO_VERSION, consent_current: true, auto_merge: false, auto_merge_outdated: false, auto_merge_version: AUTO_MERGE_VERSION, method: null, app_available: true, app_consent_version: APP_CONSENT_VERSION, app_page: "https://github.com/apps/echo-ai-clients" };
 /** Приложение GitHub в демо (?mock_github=...): on, 0 (не настроено), choose (несколько репозиториев при возврате), denied (клиент не разрешил). */
 let githubMode: "on" | "off" | "choose" | "denied" = "on";
 const GITHUB_CHOICES = [
@@ -2997,6 +2997,25 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       await delay(250);
       repoAccess = { ...repoAccess, checked_at: new Date().toISOString() };
       return { ...withApp(repoAccess), problem: null };
+    },
+    async detectRepoFormat(): Promise<RepoAccess> {
+      need();
+      if (state.scenario === "member") throw new ApiRequestError("owner_only", 403);
+      if (repoAccess.status === "none") throw new ApiRequestError("not_connected", 409);
+      if (repoAccess.status === "active") throw new ApiRequestError("format_confirmed", 409);
+      await delay(300);
+      repoAccess = { ...repoAccess, proposal: { proposed_at: new Date().toISOString(), hash: "demo-hash", source: "detect", confidence: "high", reasons: [], product_code: false, dir: "src/content/blog", file: "{slug}.md", url: "https://example.ru/blog/{slug}/", body: "markdown", sample_url: "https://example.ru/blog/primer/", stale: false } };
+      return withApp(repoAccess);
+    },
+    async confirmRepoFormat(hash: string): Promise<RepoAccess> {
+      need();
+      if (state.scenario === "member") throw new ApiRequestError("owner_only", 403);
+      if (repoAccess.status === "active") throw new ApiRequestError("format_confirmed", 409);
+      if (!repoAccess.proposal) throw new ApiRequestError("no_proposal", 409);
+      if (repoAccess.proposal.hash !== hash) throw new ApiRequestError("proposal_changed", 409);
+      await delay(250);
+      repoAccess = { ...repoAccess, status: "active", format: { dir: repoAccess.proposal.dir, url: repoAccess.proposal.url }, format_source: repoAccess.proposal.source, proposal: null };
+      return withApp(repoAccess);
     },
     async disconnectRepoAccess() {
       need();

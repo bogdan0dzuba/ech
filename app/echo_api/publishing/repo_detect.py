@@ -731,6 +731,10 @@ def _contract(client: GitHubClient, paths: list[str], branch: str, site_url: str
     Через договор нельзя расширить права или направить статьи на другой сайт: он только предлагает формат."""
     out.evidence["source"] = "contract"
     raw = _strict_json(_text(client, CONTRACT, branch))
+    # две формы: обертка из задания агенту и ТЗ (`{"echo_ai": 1, "format": {...}}`, docs/CONNECT-HANDOFF.md, раздел 4)
+    # и сам формат (echo-ai-blog); у обертки других ключей нет, версия только 1
+    if isinstance(raw, dict) and "format" in raw and set(raw) <= {"echo_ai", "format"}:
+        raw = raw["format"] if raw.get("echo_ai") == 1 and isinstance(raw.get("format"), dict) else None
     try:
         if raw is None:
             raise FormatError("format_json")

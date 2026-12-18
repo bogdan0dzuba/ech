@@ -688,6 +688,16 @@ def test_contract_gives_format_without_articles():
     assert gh.writes() == []
 
 
+def test_contract_wrapped_form_from_handoff():
+    """Форма из задания агенту и ТЗ (docs/CONNECT-HANDOFF.md, раздел 4): {"echo_ai": 1, "format": {...}}."""
+    s = run(contract_site({"echo_ai": 1, "format": CONTRACT}), Live())
+    assert s.format == RepoFormat.parse(CONTRACT, SITE).to_json() and "contract_invalid" not in s.warnings
+    for bad in ({"echo_ai": 2, "format": CONTRACT}, {"echo_ai": 1, "format": CONTRACT, "x": 1},
+                {"echo_ai": 1, "format": "x"}):
+        s = run(contract_site(bad), Live())
+        assert s.format is None and "contract_invalid" in s.warnings, bad
+
+
 def test_contract_wins_over_astro_and_confirms_url_by_existing_article():
     gh = contract_site(files={"package.json": PKG, ".github/workflows/deploy.yml": DEPLOY,
                               "src/content/blog/x.md": article("X"), "blog/alpha.md": blog_post("alpha"),

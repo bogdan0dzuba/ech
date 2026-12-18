@@ -139,6 +139,7 @@ export function repoStateNote(a: RepoAccess): { state: "not_connected" | "in_pro
     case "active":
       return { state: "connected", note: isApp(a) ? "Репозиторий подключен через приложение GitHub: статьи выходят запросом на слияние, сливаете их вы" : "Доступ к репозиторию сохранен: статьи выходят запросом на слияние, сливаете их вы" };
     case "no_format":
+      if (a.proposal && !a.proposal.stale && a.proposal.confidence === "high") return { state: "action_required", note: "Нужно ваше подтверждение формата статьи: пока статьи не выходят" };
       return { state: "in_progress", note: isApp(a) ? "Репозиторий подключен через приложение GitHub, ждем настройки формата статьи командой Echo AI: пока статьи не выходят" : "Доступ сохранен, ждем настройки формата статьи командой Echo AI: пока статьи не выходят" };
     case "needs_action":
       if (a.reason === "repo_protected" || a.reason === "repo_not_allowed") return { state: "action_required", note: APP_ACTION_NOTE[a.reason] };
@@ -170,3 +171,51 @@ export function articleSiteNote(state: { kind: string; merged?: boolean | null; 
 export function safePrUrl(url: string | null | undefined): string | null {
   return typeof url === "string" && /^https:\/\/github\.com\/[A-Za-z0-9-]{1,39}\/[A-Za-z0-9._-]{1,100}\/pull\/[0-9]{1,9}$/.test(url) ? url : null;
 }
+
+/** Причины проверки команды по кодам предложения формата (решение 895, часть 4). Прочие коды: общая фраза. */
+const FORMAT_REASON_TEXTS: Record<string, string> = {
+  url_unconfirmed: "не нашли опубликованную статью, по которой можно проверить адрес",
+  no_deploy_workflow: "не нашли сборку сайта после слияния в основную ветку",
+  deploy_on_any_branch: "сайт собирается из любой ветки: статья вышла бы до слияния, нужна правка сборки",
+  contract_invalid: "файл .echo-ai.json не прошел проверку",
+  contract_dir_missing: "каталога из .echo-ai.json нет в репозитории",
+  contract_fields_mismatch: "поля статей сайта не совпадают с .echo-ai.json",
+  not_astro: "сайт собран не на Astro, такой формат настраивает команда",
+  no_collection: "не нашли каталог статей",
+  mdx_majority: "статьи в формате MDX",
+  soft_404: "сайт отвечает страницей на любой адрес",
+  no_frontmatter: "у статей нет шапки",
+  no_format: "формат не составлен",
+};
+export const FORMAT_REASON_OTHER = "нужна ручная проверка";
+
+export function formatReasonText(code: string): string {
+  return Object.prototype.hasOwnProperty.call(FORMAT_REASON_TEXTS, code) ? FORMAT_REASON_TEXTS[code] : FORMAT_REASON_OTHER;
+}
+
+/** Причины словами без повторов. */
+export function formatReasonTexts(codes: string[]): string[] {
+  return [...new Set(codes.map(formatReasonText))];
+}
+
+/** Ссылка на существующую статью клиента: только https://, иное не показываем ссылкой. */
+export function safeSampleUrl(url: string | null | undefined): string | null {
+  if (typeof url !== "string" || !/^https:\/\/[^\s<>"']+$/.test(url)) return null;
+  try {
+    return new URL(url).protocol === "https:" ? url : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Пример адреса статьи: {slug} заменен на «nazvanie-stati». */
+export function exampleArticleUrl(template: string | null | undefined): string | null {
+  return typeof template === "string" && template ? template.split("{slug}").join("nazvanie-stati") : null;
+}
+
+export const PRODUCT_CODE_NOTE = "Приложение получит запись во весь репозиторий, в том числе в код. Мы меняем только файл статьи через запрос на слияние.";
+export const PRODUCT_CODE_OPTIONS = [
+  "правило ветки «только через запрос на слияние и обязательная проверка сборки»",
+  "отдельный репозиторий статей",
+  "блог на поддомене",
+];

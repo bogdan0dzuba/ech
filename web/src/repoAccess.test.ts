@@ -5,7 +5,7 @@ import { repoErrorText, repoReasonText } from "./errors";
 import { ApiRequestError } from "./api/types";
 
 const NOW = Date.parse("2026-12-16T12:00:00Z");
-const base: RepoAccess = { status: "none", reason: null, repo: null, token_mask: null, expires_at: null, checked_at: null, format: null, consent_version: "v", consent_current: true, auto_merge: false, auto_merge_outdated: false, auto_merge_version: "am", method: null, app_available: false, app_consent_version: "", app_page: null };
+const base: RepoAccess = { status: "none", reason: null, repo: null, token_mask: null, expires_at: null, checked_at: null, format: null, format_source: null, proposal: null, consent_version: "v", consent_current: true, auto_merge: false, auto_merge_outdated: false, auto_merge_version: "am", method: null, app_available: false, app_consent_version: "", app_page: null };
 
 describe("срок токена", () => {
   it("нет срока: «нет данных», а не «бессрочный»", () => {
@@ -190,5 +190,17 @@ describe("доступ через приложение GitHub", () => {
     expect(githubAppErrorText(new ApiRequestError("not_configured", 503))).toMatch(/токеном/);
     expect(githubAppErrorText(new ApiRequestError("no_choice", 404))).toMatch(/10 минут/);
     expect(githubAppErrorText(new ApiRequestError("service_hold", 409))).toBe(repoErrorText(new ApiRequestError("service_hold", 409)));
+  });
+});
+
+describe("repoStateNote: предложение формата", () => {
+  const prop = { proposed_at: "2026-12-18T10:00:00Z", hash: "h", source: "detect" as const, confidence: "high" as const, reasons: [], product_code: false, dir: "d", file: "{slug}.md", url: "https://a.ru/{slug}/", body: "markdown" as const, sample_url: null, stale: false };
+  it("высокая уверенность и свежее: нужно подтверждение", () => {
+    expect(repoStateNote({ ...base, status: "no_format", proposal: prop })).toEqual({ state: "action_required", note: "Нужно ваше подтверждение формата статьи: пока статьи не выходят" });
+  });
+  it("team, устаревшее или нет предложения: как раньше", () => {
+    for (const proposal of [{ ...prop, confidence: "team" as const }, { ...prop, stale: true }, null]) {
+      expect(repoStateNote({ ...base, status: "no_format", proposal }).state).toBe("in_progress");
+    }
   });
 });

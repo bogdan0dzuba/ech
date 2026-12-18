@@ -3,7 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 import { describe, expect, it, vi } from "vitest";
 import { ApiProvider } from "../api/context";
-import { ApiRequestError, type Api, type Me, type RepoAccess as Access } from "../api/types";
+import { ApiRequestError, type Api, type Me, type RepoAccess as Access, type RepoFormatProposal } from "../api/types";
 import { SessionProvider, useSession } from "../auth/session";
 import { AUTO_MERGE_LABEL, AUTO_MERGE_VERSION, CONSENT_LABEL, CONSENT_RISKS, CONSENT_VERSION } from "../repoAccess";
 import { RepoAccess } from "./RepoAccess";
@@ -22,7 +22,7 @@ const owner: Me = {
 };
 const member: Me = { ...owner, membership_role: "member" };
 const VERSION = CONSENT_VERSION;
-const none: Access = { status: "none", reason: null, repo: null, token_mask: null, expires_at: null, checked_at: null, format: null, consent_version: VERSION, consent_current: true, auto_merge: false, auto_merge_outdated: false, auto_merge_version: AUTO_MERGE_VERSION, method: null, app_available: false, app_consent_version: "", app_page: null };
+const none: Access = { status: "none", reason: null, repo: null, token_mask: null, expires_at: null, checked_at: null, format: null, format_source: null, proposal: null, consent_version: VERSION, consent_current: true, auto_merge: false, auto_merge_outdated: false, auto_merge_version: AUTO_MERGE_VERSION, method: null, app_available: false, app_consent_version: "", app_page: null };
 const noFormat: Access = { ...none, status: "no_format", repo: "acme/site", token_mask: "…A1A1", expires_at: "2027-06-01T00:00:00Z", checked_at: "2026-12-14T10:00:00Z" };
 const active: Access = { ...noFormat, status: "active", format: { dir: "src/content/blog", url: "https://a.ru/blog/{slug}/" } };
 const TOKEN = "github_pat_" + "A1".repeat(20);
@@ -32,7 +32,7 @@ function Ready({ hide = false }: { hide?: boolean }) {
   return state.status === "ready" ? <RepoAccess hideWhenNone={hide} /> : null;
 }
 async function show(me: Me, over: Record<string, unknown> = {}, hide = false) {
-  const api = { me: vi.fn().mockResolvedValue(me), getRepoAccess: vi.fn().mockResolvedValue(none), ...over };
+  const api = { me: vi.fn().mockResolvedValue(me), getRepoAccess: vi.fn().mockResolvedValue(none), detectRepoFormat: vi.fn().mockResolvedValue(none), ...over };
   const view = render(
     <ApiProvider api={api as unknown as Api}>
       <SessionProvider>
@@ -75,7 +75,7 @@ describe("доступ к репозиторию сайта", () => {
 
   it("сохранение отправляет версию согласия, стирает поле токена и показывает маску без токена", async () => {
     const save = vi.fn().mockResolvedValue(noFormat);
-    const { view } = await show(owner, { saveRepoAccess: save });
+    const { view } = await show(owner, { saveRepoAccess: save, detectRepoFormat: vi.fn().mockResolvedValue(noFormat) });
     await fill();
     await userEvent.click(screen.getByLabelText(CONSENT_LABEL));
     await userEvent.click(screen.getByRole("button", { name: "Проверить и сохранить" }));
@@ -324,3 +324,126 @@ describe("проверка при отказе записи", () => {
   });
 });
 
+
+describe("автопредложение формата статьи (решение 895, часть 4)", () => {
+  const high: RepoFormatProposal = { proposed_at: "2026-12-18T10:00:00Z", hash: "h1", source: "detect", confidence: "high", reasons: [], product_code: false, dir: "src/content/blog", file: "{slug}.md", url: "https://a.ru/blog/{slug}/", body: "markdown", sample_url: "https://a.ru/blog/old/", stale: false };
+  const withProposal = (p: Partial<RepoFormatProposal> | null): Access => ({ ...noFormat, proposal: p === null ? null : { ...high, ...p } });
+
+  it("владелец: без предложения detect вызывается один раз, идет текст «Изучаем», затем сводка", async () => {
+    let done: (a: Access) => void = () => {};
+    const detect = vi.fn().mockReturnValue(new Promise<Access>((r) => (done = r)));
+    await show(owner, { getRepoAccess: vi.fn().mockResolvedValue(noFormat), detectRepoFormat: detect });
+    expect(await screen.findByText("Изучаем ваш репозиторий…")).toBeTruthy();
+    done(withProposal({}));
+    expect(await screen.findByRole("button", { name: "Подтвердить" })).toBeTruthy();
+    expect(detect).toHaveBeenCalledTimes(1);
+    expect(screen.getByText(/каталог src\/content\/blog, имя файла \{slug\}\.md/)).toBeTruthy();
+    expect(screen.getByText("https://a.ru/blog/nazvanie-stati/")).toBeTruthy();
+    expect(screen.getByText("по устройству вашего сайта")).toBeTruthy();
+    expect(screen.getByText(/Статья выходит после слияния запроса и сборки сайта/)).toBeTruthy();
+    const a = screen.getByRole("link", { name: "https://a.ru/blog/old/" });
+    expect(a.getAttribute("rel")).toBe("noopener noreferrer");
+    expect(a.getAttribute("target")).toBe("_blank");
+  });
+
+  it("устаревшее предложение: detect вызывается; свежее: не вызывается", async () => {
+    const d1 = vi.fn().mockResolvedValue(withProposal({}));
+    await show(owner, { getRepoAccess: vi.fn().mockResolvedValue(withProposal({ stale: true })), detectRepoFormat: d1 });
+    await waitFor(() => expect(d1).toHaveBeenCalledTimes(1));
+  });
+  it("свежее предложение: автоизучения нет, есть ручной повтор", async () => {
+    const d2 = vi.fn().mockResolvedValue(withProposal({}));
+    await show(owner, { getRepoAccess: vi.fn().mockResolvedValue(withProposal({})), detectRepoFormat: d2 });
+    await userEvent.click(await screen.findByRole("button", { name: "Изучить репозиторий заново" }));
+    await waitFor(() => expect(d2).toHaveBeenCalledTimes(1));
+  });
+
+  it("429: ждет Retry-After и повторяет один раз", async () => {
+    const detect = vi.fn().mockRejectedValueOnce(new ApiRequestError("rate_limited", 429, { retry_after: 1 })).mockResolvedValueOnce(withProposal({}));
+    await show(owner, { getRepoAccess: vi.fn().mockResolvedValue(noFormat), detectRepoFormat: detect });
+    expect(await screen.findByRole("button", { name: "Подтвердить" }, { timeout: 4000 })).toBeTruthy();
+    expect(detect).toHaveBeenCalledTimes(2);
+  });
+
+  it("ошибка detect показывается текстом", async () => {
+    const detect = vi.fn().mockRejectedValue(new ApiRequestError("repo_changed", 409));
+    await show(owner, { getRepoAccess: vi.fn().mockResolvedValue(noFormat), detectRepoFormat: detect });
+    expect(await screen.findByText(/Репозиторий изменился/)).toBeTruthy();
+    expect(detect).toHaveBeenCalledTimes(1);
+  });
+
+  it("после сохранения токена со статусом no_format срабатывает автоизучение", async () => {
+    const detect = vi.fn().mockResolvedValue(withProposal({}));
+    await show(owner, { saveRepoAccess: vi.fn().mockResolvedValue(noFormat), detectRepoFormat: detect });
+    await fill();
+    await userEvent.click(screen.getByLabelText(CONSENT_LABEL));
+    await userEvent.click(screen.getByRole("button", { name: "Проверить и сохранить" }));
+    await waitFor(() => expect(detect).toHaveBeenCalledTimes(1));
+  });
+
+  it("«Подтвердить» отправляет hash и показывает строку об источнике", async () => {
+    const confirmRepoFormat = vi.fn().mockResolvedValue({ ...active, format_source: "detect" });
+    await show(owner, { getRepoAccess: vi.fn().mockResolvedValue(withProposal({})), confirmRepoFormat });
+    await userEvent.click(await screen.findByRole("button", { name: "Подтвердить" }));
+    await waitFor(() => expect(confirmRepoFormat).toHaveBeenCalledWith("h1"));
+    expect(await screen.findByText("Формат подтвержден вами по предложению Echo AI.")).toBeTruthy();
+  });
+
+  it("источник admin: «Формат настроила команда Echo AI»", async () => {
+    await show(owner, { getRepoAccess: vi.fn().mockResolvedValue({ ...active, format_source: "admin" }) });
+    expect(await screen.findByText("Формат настроила команда Echo AI.")).toBeTruthy();
+  });
+
+  it("proposal_changed: текст ошибки и перезагрузка состояния", async () => {
+    const get = vi.fn().mockResolvedValue(withProposal({}));
+    const confirmRepoFormat = vi.fn().mockRejectedValue(new ApiRequestError("proposal_changed", 409));
+    await show(owner, { getRepoAccess: get, confirmRepoFormat });
+    await userEvent.click(await screen.findByRole("button", { name: "Подтвердить" }));
+    expect(await screen.findByText("Предложение обновилось, проверьте еще раз.")).toBeTruthy();
+    await waitFor(() => expect(get).toHaveBeenCalledTimes(2));
+  });
+
+  it("уверенность team: причины словами, кнопки подтверждения нет", async () => {
+    const team = withProposal({ confidence: "team", reasons: ["url_unconfirmed", "deploy_on_any_branch", "zzz"] });
+    await show(owner, { getRepoAccess: vi.fn().mockResolvedValue(team) });
+    expect(await screen.findByText("Формат проверяет команда Echo AI.")).toBeTruthy();
+    expect(screen.getByText(/не нашли опубликованную статью/)).toBeTruthy();
+    expect(screen.getByText(/сайт собирается из любой ветки/)).toBeTruthy();
+    expect(screen.getByText("нужна ручная проверка")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Подтвердить" })).toBeNull();
+  });
+
+  it("участник: сводка без кнопок, detect не вызывается", async () => {
+    const detect = vi.fn();
+    await show(member, { getRepoAccess: vi.fn().mockResolvedValue(withProposal({})), detectRepoFormat: detect });
+    expect(await screen.findByText(/Подтвердить формат может владелец проекта/)).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Подтвердить" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Изучить репозиторий заново" })).toBeNull();
+    expect(detect).not.toHaveBeenCalled();
+  });
+  it("участник без предложения: detect не вызывается", async () => {
+    const detect = vi.fn();
+    await show(member, { getRepoAccess: vi.fn().mockResolvedValue(noFormat), detectRepoFormat: detect });
+    await screen.findByText(/Пока формат не подтвержден/);
+    expect(detect).not.toHaveBeenCalled();
+  });
+
+  it("product_code: честный текст и три варианта, подтверждение не запрещено", async () => {
+    await show(owner, { getRepoAccess: vi.fn().mockResolvedValue(withProposal({ product_code: true })) });
+    expect(await screen.findByText(/Приложение получит запись во весь репозиторий, в том числе в код/)).toBeTruthy();
+    expect(screen.getByText(/обязательная проверка сборки/)).toBeTruthy();
+    expect(screen.getByText("отдельный репозиторий статей")).toBeTruthy();
+    expect(screen.getByText("блог на поддомене")).toBeTruthy();
+    expect((screen.getByRole("button", { name: "Подтвердить" }) as HTMLButtonElement).disabled).toBe(false);
+  });
+
+  it("небезопасный sample_url (http:, javascript:) не ссылка", async () => {
+    for (const bad of ["http://a.ru/blog/old/", "javascript:alert(1)"]) {
+      const { view } = await show(owner, { getRepoAccess: vi.fn().mockResolvedValue(withProposal({ sample_url: bad })) });
+      await screen.findByRole("button", { name: "Подтвердить" });
+      expect(screen.queryByRole("link", { name: bad })).toBeNull();
+      expect(view.container.querySelector(`a[href="${bad}"]`)).toBeNull();
+      view.unmount();
+    }
+  });
+});

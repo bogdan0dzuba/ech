@@ -492,7 +492,7 @@ class RepoAccess(Base):
                         "(status <> 'revoked' OR auto_merge_at IS NULL)", name="ck_repo_access_auto_merge"),
         CheckConstraint("reason IS NULL OR reason IN (%s)" % ", ".join("'%s'" % r for r in REPO_REASONS),
                         name="ck_repo_access_reason"),
-        # решение 895 (4), миграция 0098: откуда подтвержденный формат и последнее предложение сервера
+        # решение 895 (4), миграция 0099: откуда подтвержденный формат и последнее предложение сервера
         CheckConstraint("format_source IS NULL OR format_source IN ('contract', 'detect', 'admin')",
                         name="ck_repo_access_format_source"),
         CheckConstraint("(format_proposal IS NULL) = (format_proposed_at IS NULL)",
@@ -512,7 +512,7 @@ class RepoAccess(Base):
     token_expires_at: Mapped[datetime | None] = _ts(nullable=True)  # из заголовка ответа GitHub; пусто: срока нет
     format: Mapped[dict | None] = mapped_column(JSON().with_variant(JSONB(), "postgresql"), nullable=True)
     format_confirmed_at: Mapped[datetime | None] = _ts(nullable=True)  # формат подтвержден (админ или владелец клиента)
-    # contract или detect: владелец клиента подтвердил предложение этого источника; admin: сохранил админ (0098)
+    # contract или detect: владелец клиента подтвердил предложение этого источника; admin: сохранил админ (0099)
     format_source: Mapped[str | None] = mapped_column(String(16), nullable=True)
     # последнее предложение сервера (repo_suggest.propose): формат, предупреждения, сведения, источник, уверенность
     format_proposal: Mapped[dict | None] = mapped_column(  # None это NULL, а не JSON null (CHECK вместе со временем)

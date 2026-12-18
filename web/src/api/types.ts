@@ -3135,6 +3135,29 @@ export interface RepoFormatView {
   dir: string | null;
   url: string | null;
 }
+/** Откуда подтвержденный формат статьи: contract (.echo-ai.json), detect (распознавание), admin (команда). */
+export type RepoFormatSource = "contract" | "detect" | "admin";
+/** Предложение формата статьи (решение 895, часть 4): high подтверждает владелец, team проверяет команда Echo AI. */
+export interface RepoFormatProposal {
+  proposed_at: string;
+  hash: string;
+  source: "contract" | "detect" | null;
+  confidence: "high" | "team";
+  /** Коды причин, почему нужна проверка команды (или предупреждения). */
+  reasons: string[];
+  /** Приложение получит запись во весь репозиторий, в том числе в код продукта. */
+  product_code: boolean;
+  dir: string | null;
+  /** «{slug}.md» или «{slug}/index.md». */
+  file: string | null;
+  /** Шаблон адреса статьи с {slug}. */
+  url: string | null;
+  body: "html" | "markdown" | null;
+  /** Адрес существующей статьи на сайте клиента; только https://. */
+  sample_url: string | null;
+  /** Предложение устарело: нужно изучить репозиторий заново. */
+  stale: boolean;
+}
 export interface RepoAccess {
   status: RepoAccessStatus;
   reason: string | null;
@@ -3145,6 +3168,10 @@ export interface RepoAccess {
   expires_at: string | null;
   checked_at: string | null;
   format: RepoFormatView | null;
+  /** Откуда подтвержденный формат; null: формата нет или источник неизвестен. */
+  format_source: RepoFormatSource | null;
+  /** Предложение формата; null: нет (у статуса none поля нет). */
+  proposal: RepoFormatProposal | null;
   /** Версия текста согласия, которую ждет сервер; кабинет возвращает ее при сохранении. */
   consent_version: string;
   /** Нынешний доступ сохранен с действующим текстом согласия; false: текст обновился, нужно подтвердить заново. */
@@ -3230,6 +3257,10 @@ export interface Api {
   saveRepoAccess(input: RepoAccessInput): Promise<RepoAccess>;
   /** POST /api/repo-access/check (только владелец): повторная проверка чтением. */
   checkRepoAccess(): Promise<RepoAccessCheck>;
+  /** Изучить репозиторий и составить предложение формата (POST /api/repo-access/format/detect), владелец. */
+  detectRepoFormat(): Promise<RepoAccess>;
+  /** Подтвердить предложение высокой уверенности по его хэшу (POST /api/repo-access/format/confirm), владелец. */
+  confirmRepoFormat(hash: string): Promise<RepoAccess>;
   /** DELETE /api/repo-access (только владелец): стереть токен у нас и отозвать его в GitHub. remote_revoked: GitHub принял отзыв. */
   disconnectRepoAccess(): Promise<{ remote_revoked: boolean; method?: RepoMethod; app_page?: string | null }>;
   /** POST /api/repo-access/github-app/start (только владелец): адрес GitHub. install: установка приложения; authorize: приложение уже установлено. */

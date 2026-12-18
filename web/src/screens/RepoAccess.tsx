@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useLocation, useSearchParams } from "react-router-dom";
 import { useApi } from "../api/context";
-import { ApiRequestError, type RepoAccess as Access } from "../api/types";
+import { ApiRequestError, type RepoAccess as Access, type RepoFormatProposal } from "../api/types";
 import { useMe } from "../auth/session";
 import { clearGithubChoose, githubChoosePending, rememberReturn } from "../connectReturn";
 import { githubAppErrorText, repoErrorText, repoReasonText } from "../errors";
@@ -22,10 +22,15 @@ import {
   CONSENT_RISKS,
   CONSENT_VERSION,
   DISCONNECT_NOTE,
+  exampleArticleUrl,
+  formatReasonTexts,
   GITHUB_TOKEN_URL,
   isApp,
+  PRODUCT_CODE_NOTE,
+  PRODUCT_CODE_OPTIONS,
   REMOTE_MANUAL,
   REMOTE_OK,
+  safeSampleUrl,
 } from "../repoAccess";
 import { isOwner } from "../roles";
 import { repoAiTask } from "../setupTasks";
@@ -69,6 +74,10 @@ export function RepoAccess({ hideWhenNone = false }: { hideWhenNone?: boolean })
   const [amConsent, setAmConsent] = useState(false);
   const [tokenOpen, setTokenOpen] = useState(false);
   const [noteLink, setNoteLink] = useState<string | null>(null);
+  const [detecting, setDetecting] = useState(false);
+  const [confirmingFormat, setConfirmingFormat] = useState(false);
+  // Автоизучение репозитория: один раз за открытие экрана и после нового подключения (сохранение токена, выбор репозитория)
+  const autoDetect = useRef(false);
   // Вернулись с GitHub и репозиториев несколько (?connected=github&choose=1): параметры к этому моменту еще в адресе, а позже их убирает экран,
   // поэтому смотрим один раз при открытии и еще в отметке вкладки (она живет 10 минут, как список на сервере).
   const [params] = useSearchParams();
@@ -93,6 +102,61 @@ export function RepoAccess({ hideWhenNone = false }: { hideWhenNone?: boolean })
   }, [fetchState]);
 
   const data = load.status === "ready" ? load.data : null;
+
+  async function detect(auto = false) {
+    setDetecting(true);
+    setError(null);
+    if (!auto) {
+      setNote(null);
+      setNoteLink(null);
+      setProblem(null);
+    }
+    try {
+      let saved: Access;
+      try {
+        saved = await api.detectRepoFormat();
+      } catch (err) {
+        if (!(err instanceof ApiRequestError) || err.code !== "rate_limited") throw err;
+        // не чаще раза в 10 секунд: ждем и повторяем один раз
+        await new Promise((r) => setTimeout(r, (err.data.retry_after ?? 10) * 1000));
+        if (!alive.current) return;
+        saved = await api.detectRepoFormat();
+      }
+      if (alive.current) setLoad({ status: "ready", data: saved });
+    } catch (err) {
+      if (alive.current) setError(repoErrorText(err));
+    } finally {
+      if (alive.current) setDetecting(false);
+    }
+  }
+
+  async function confirmFormat(hash: string) {
+    setConfirmingFormat(true);
+    setError(null);
+    setNote(null);
+    setNoteLink(null);
+    setProblem(null);
+    try {
+      const saved = await api.confirmRepoFormat(hash);
+      if (alive.current) setLoad({ status: "ready", data: saved });
+    } catch (err) {
+      if (!alive.current) return;
+      setError(repoErrorText(err));
+      if (err instanceof ApiRequestError && (err.code === "proposal_changed" || err.code === "format_confirmed" || err.code === "no_proposal")) fetchState();
+    } finally {
+      if (alive.current) setConfirmingFormat(false);
+    }
+  }
+
+  const needDetect = owner && data !== null && data.status === "no_format" && (!data.proposal || data.proposal.stale);
+  useEffect(() => {
+    if (!needDetect || autoDetect.current) return;
+    autoDetect.current = true;
+    void detect(true);
+    // detect читает только api и alive
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [needDetect]);
+
   const has = data !== null && data.status !== "none";
   // Страница открыта со старым текстом согласия (сервер ждет другую версию): сохранять с ним нельзя, нужна свежая страница
   // У доступа через приложение свой текст согласия и своя версия: ответ сервера для такой строки уже про приложение
@@ -117,6 +181,7 @@ export function RepoAccess({ hideWhenNone = false }: { hideWhenNone?: boolean })
     try {
       const saved = await api.saveRepoAccess(input);
       if (!alive.current) return;
+      autoDetect.current = false;
       setLoad({ status: "ready", data: saved });
       setFormOpen(false);
       setRepo("");
@@ -157,6 +222,7 @@ export function RepoAccess({ hideWhenNone = false }: { hideWhenNone?: boolean })
   function chosen(saved: Access) {
     clearGithubChoose();
     setChoosing(false);
+    autoDetect.current = false;
     setLoad({ status: "ready", data: saved });
     setFormOpen(false);
     setNote("Репозиторий подключен через приложение GitHub.");
@@ -301,11 +367,26 @@ export function RepoAccess({ hideWhenNone = false }: { hideWhenNone?: boolean })
           {expiry && expiry.tone === "info" && <p className="small muted" data-expiry="info">{expiry.text}</p>}
           {expiry && expiry.tone !== "info" && <Banner kind={expiry.tone === "crit" ? "crit" : "warn"}>{expiry.text}</Banner>}
 
-          {data.status === "no_format" && (
+          {data.status === "no_format" && detecting && <p className="small" role="status" data-detecting>Изучаем ваш репозиторий…</p>}
+          {data.status === "no_format" && !detecting && data.proposal && !data.proposal.stale && (
+            <FormatProposal p={data.proposal} owner={owner} busy={busy || confirmingFormat} onConfirm={() => void confirmFormat(data.proposal?.hash ?? "")} />
+          )}
+          {data.status === "no_format" && !detecting && (!data.proposal || data.proposal.stale) && (
             <Banner kind="info">
-              Доступ сохранен. Папку статей и адрес страниц настраивает команда Echo AI по образцу из вашего репозитория. Пока формат не подтвержден, статьи не выходят.
+              Доступ сохранен. Папку статей и адрес страниц мы определим по образцу из вашего репозитория, а команда Echo AI проверит формат, если он неочевиден. Пока формат не подтвержден, статьи не выходят.
             </Banner>
           )}
+          {data.status === "no_format" && owner && !detecting && (
+            <div className="row">
+              <button className="btn" disabled={busy || confirmingFormat} onClick={() => void detect(false)}>
+                Изучить репозиторий заново
+              </button>
+            </div>
+          )}
+          {data.status === "active" && (data.format_source === "contract" || data.format_source === "detect") && (
+            <p className="small muted" data-format-source>Формат подтвержден вами по предложению Echo AI.</p>
+          )}
+          {data.status === "active" && data.format_source === "admin" && <p className="small muted" data-format-source>Формат настроила команда Echo AI.</p>}
           {data.status === "active" && !data.auto_merge && (
             <p className="small muted">Статьи приходят в ваш репозиторий запросом на слияние. Слейте его, и после выкладки сайта мы проверим страницу и отметим статью вышедшей.</p>
           )}
@@ -526,5 +607,66 @@ export function RepoAccess({ hideWhenNone = false }: { hideWhenNone?: boolean })
         </>
       )}
     </section>
+  );
+}
+
+/** Сводка предложения формата простыми словами; кнопка «Подтвердить» только у владельца и только при высокой уверенности. */
+function FormatProposal({ p, owner, busy, onConfirm }: { p: RepoFormatProposal; owner: boolean; busy: boolean; onConfirm: () => void }) {
+  if (p.confidence !== "high") {
+    const reasons = formatReasonTexts(p.reasons);
+    return (
+      <Banner kind="info">
+        <span data-proposal="team">
+          <b>Формат проверяет команда Echo AI.</b>
+          {reasons.length > 0 && (
+            <ul className="stack small" style={{ margin: "6px 0 0", paddingLeft: 18 }}>
+              {reasons.map((r) => (
+                <li key={r}>{r}</li>
+              ))}
+            </ul>
+          )}
+        </span>
+        {p.product_code && <span className="small" style={{ display: "block", marginTop: 6 }} data-product-code>{PRODUCT_CODE_NOTE}</span>}
+      </Banner>
+    );
+  }
+  const example = exampleArticleUrl(p.url);
+  const sample = safeSampleUrl(p.sample_url);
+  return (
+    <div className="stack" data-proposal="high">
+      <Banner kind="info">Нужно ваше подтверждение формата статьи: пока статьи не выходят.</Banner>
+      <dl className="stack small" style={{ margin: 0 }}>
+        <div><dt className="muted">Где появятся файлы</dt><dd style={{ margin: 0 }}>каталог {p.dir ?? "нет данных"}, имя файла {p.file ?? "нет данных"}</dd></div>
+        {example && <div><dt className="muted">Пример адреса статьи</dt><dd style={{ margin: 0 }}>{example}</dd></div>}
+        {sample && (
+          <div>
+            <dt className="muted">Существующая статья на вашем сайте</dt>
+            <dd style={{ margin: 0 }}><a href={sample} target="_blank" rel="noopener noreferrer">{sample}</a></dd>
+          </div>
+        )}
+        {p.source && <div><dt className="muted">Откуда формат</dt><dd style={{ margin: 0 }}>{p.source === "contract" ? "по файлу .echo-ai.json в вашем репозитории" : "по устройству вашего сайта"}</dd></div>}
+      </dl>
+      <p className="small" style={{ margin: 0 }}>Статья выходит после слияния запроса и сборки сайта.</p>
+      {p.product_code && (
+        <div className="stack" data-product-code>
+          <Banner kind="warn">{PRODUCT_CODE_NOTE}</Banner>
+          <p className="small" style={{ margin: 0 }}>Чтобы запись ограничить, можно выбрать один из вариантов:</p>
+          <ul className="stack small" style={{ margin: 0, paddingLeft: 18 }}>
+            {PRODUCT_CODE_OPTIONS.map((o) => (
+              <li key={o}>{o}</li>
+            ))}
+          </ul>
+        </div>
+      )}
+      {owner ? (
+        <div className="row">
+          <button className="btn primary" disabled={busy} onClick={onConfirm}>
+            {busy ? "Подтверждаем…" : "Подтвердить"}
+          </button>
+        </div>
+      ) : (
+        <p className="small muted">Подтвердить формат может владелец проекта.</p>
+      )}
+    </div>
   );
 }

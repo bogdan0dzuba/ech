@@ -191,7 +191,9 @@ def test_questions_are_five_with_preselection():
 
 
 @pytest.mark.parametrize("op,code", [
-    ({"op": "set_text", "field": "services", "item_id": "nope", "value": "x"}, "item_not_found"),
+    ({"op": "set_text", "field": "services", "item_id": "i-nope", "value": "x"}, "item_not_found"),
+    ({"op": "add", "field": "services", "item_id": "c1", "value": "x"}, "bad_value"),  # не id кабинета
+    ({"op": "add", "field": "services", "item_id": "n" * 42, "value": "x"}, "bad_value"),
     ({"op": "set_text", "field": "contact_phone", "value": "x"}, "bad_value"),  # контакты не здесь
     ({"op": "drop", "field": "services"}, "bad_value"),
     ({"op": "set_text", "field": "price_note", "value": "я" * 2001}, "too_long"),
@@ -223,3 +225,27 @@ def test_rebase_keeps_brief_or_draft():
     d2, _a, _b = cd.apply_ops(data, {}, base, [{"op": "rebase", "field": "company", "keep": "brief"}],
                               brief_data={"company": "Из анкеты"})
     assert [i["text"] for i in d2["fields"]["company"]] == ["Из анкеты"]
+
+
+def test_client_ids_from_cabinet_and_idempotent_add():
+    """Раздел 8.3а: кабинет сам дает id нового элемента (n...), ссылается на него до перечитывания, повтор add после
+    потерянного ответа ничего не добавляет, в том числе после удаления."""
+    data = cd.build(FACTS, {}, None, {}, version=1, host="h")
+    ops = [{"op": "add", "field": "services", "item_id": "nab12", "value": "Проектирование"},
+           {"op": "set_text", "field": "services", "item_id": "nab12", "value": "Проектирование систем"},
+           {"op": "move", "field": "services", "item_id": "nab12", "value": "0"},
+           {"op": "mark_priority", "field": "services", "item_id": "nab12", "value": "1"},
+           {"op": "set_text", "field": "competitors", "item_id": "nzz9", "value": "Соседняя фирма"}]
+    data, _a, _b = cd.apply_ops(data, {}, {}, ops)
+    first = data["fields"]["services"][0]
+    assert (first["id"], first["text"], first["priority"], first["origin"]) == (
+        "nab12", "Проектирование систем", True, "client")
+    assert [i["id"] for i in data["fields"]["competitors"]] == ["nzz9"]
+    again, _a, _b = cd.apply_ops(data, {}, {}, ops[:1])  # повтор: элемент уже есть
+    assert [i["id"] for i in again["fields"]["services"]].count("nab12") == 1
+    removed, _a, _b = cd.apply_ops(data, {}, {}, [{"op": "remove", "field": "services", "item_id": "nab12"}])
+    removed, _a, _b = cd.apply_ops(removed, {}, {}, ops[:1])
+    assert [i for i in removed["fields"]["services"] if i["id"] == "nab12"][0]["hidden"]  # убранное не воскресает
+    with pytest.raises(cd.DraftError) as e:  # тот же id в другом поле
+        cd.apply_ops(data, {}, {}, [{"op": "add", "field": "regions", "item_id": "nab12", "value": "Тула"}])
+    assert e.value.code == "bad_value"

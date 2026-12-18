@@ -536,9 +536,28 @@ def _find(items, item_id, field) -> dict:
     raise DraftError("item_not_found", field)
 
 
-def _client_item(field, text, used, salt) -> dict:
-    return {"id": _unique("c" + hashlib.sha256(("%s\x1f%s\x1f%s" % (field, text, salt)).encode()).hexdigest()[:11],
-                          used),
+# id нового элемента от кабинета (раздел 8.3а): кабинет показывает элемент сразу и ссылается на него следующими правками
+# до перечитывания черновика; повтор add с тем же id ничего не делает. Серверные id начинаются с «i» и «c», не с «n».
+CLIENT_ID = re.compile(r"n[0-9a-z]{1,40}")
+
+
+def _new_client_id(data, items, field, item_id) -> str | None:
+    """id кабинета для нового элемента: None, если элемент с таким id в поле уже есть (тогда это правка). Чужое поле с
+    тем же id или id не по образцу: bad_value (у set_text: item_not_found, как раньше)."""
+    if any(i.get("id") == item_id for i in items):
+        return None
+    if not isinstance(item_id, str) or not CLIENT_ID.fullmatch(item_id):
+        raise DraftError("item_not_found", field)
+    if item_id in _all_ids(data):
+        raise DraftError("bad_value", field)
+    return item_id
+
+
+def _client_item(field, text, used, salt, item_id=None) -> dict:
+    if item_id:
+        used.add(item_id)
+    return {"id": item_id or _unique("c" + hashlib.sha256(("%s\x1f%s\x1f%s" % (field, text, salt)).encode())
+                                     .hexdigest()[:11], used),
             "text": text, "status": SUGGESTED, "origin": CLIENT, "sources": [], "sensitive": field in SENSITIVE_FIELDS,
             "edited": True, "touched": True, "priority": False, "conflict": None, "hidden": False, "added_version": 0,
             "key": key_of(text), "group": None, "kind": None, "rule": None}
@@ -564,11 +583,12 @@ def apply_ops(data: dict, answers: dict, base: dict, ops, *, brief_data: dict | 
         items = fields.setdefault(field, [])
         if op == "set_text":
             text = _clean_value(field, value)
-            if item_id is None:
+            new_id = _new_client_id(data, items, field, item_id) if item_id is not None else None
+            if item_id is None or new_id:
                 if field in SINGLE_FIELDS and any(visible(i) for i in items):
                     raise DraftError("bad_value", field)
                 if text:
-                    items.append(_client_item(field, text, used, n))
+                    items.append(_client_item(field, text, used, n, new_id))
                 continue
             item = _find(items, item_id, field)
             if not text:
@@ -584,11 +604,18 @@ def apply_ops(data: dict, answers: dict, base: dict, ops, *, brief_data: dict | 
             text = _clean_value(field, value)
             if not text:
                 raise DraftError("bad_value", field)
+            new_id = None
+            if item_id is not None:
+                if not CLIENT_ID.fullmatch(item_id):
+                    raise DraftError("bad_value", field)
+                if any(i.get("id") == item_id for i in items):
+                    continue  # повтор после потерянного ответа: элемент уже есть (в том числе убранный)
+                new_id = _new_client_id(data, items, field, item_id)
             if field in SINGLE_FIELDS and any(visible(i) for i in items):
                 raise DraftError("bad_value", field)
             if len(items) >= MAX_ITEMS:
                 raise DraftError("too_long", field, MAX_ITEMS)
-            items.append(_client_item(field, text, used, n))
+            items.append(_client_item(field, text, used, n, new_id))
         elif op == "remove":
             _remove(items, _find(items, item_id, field))
         elif op == "move":
@@ -643,10 +670,9 @@ def apply_ops(data: dict, answers: dict, base: dict, ops, *, brief_data: dict | 
 
 
 def _remove(items, item):
-    if item.get("origin") == CLIENT:
-        items.remove(item)
-    else:
-        item.update(hidden=True, touched=True)
+    """Убранное остается скрытым (и ввод клиента): повтор add с тем же id ничего не вернет, значение не предлагается
+    заново."""
+    item.update(hidden=True, touched=True)
 
 
 def _apply_question(data, answers, op, qid, value, used):

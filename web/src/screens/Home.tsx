@@ -36,7 +36,7 @@ const STATE_LABEL: Record<SetupStep["state"], { label: string; tone?: "ok" | "wa
   not_offered: { label: "Пока недоступно" },
 };
 
-/** Две готовности на Главной (решение DECNUM): аналитика и статьи отдельно, одна не ждет другую. */
+/** Две готовности на Главной (решение 926): аналитика и статьи отдельно, одна не ждет другую. */
 const READY_LABEL: Record<Readiness["state"], { label: string; tone?: "ok" | "warn" | "accent" }> = {
   ready: { label: "Готова", tone: "ok" },
   partial: { label: "Частично", tone: "accent" },

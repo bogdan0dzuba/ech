@@ -137,7 +137,7 @@ describe("обзор: возврат из Google и шаги запуска", ()
     await show({ ...base, google_available: true, google_offered: ["gsc"], connections: [google({ status: "action_required", reason: "refresh_rejected", scopes: [GSC_SCOPE] })], site: { ...site, ga4_property_id: "5" } });
     const steps = screen.getByRole("heading", { name: "Запуск" }).closest("section")!.querySelector("ol")!;
     expect(within(steps).getAllByText("Нужно действие").length).toBe(1);
-    // готовность аналитики называет то же действие (решение DECNUM)
+    // готовность аналитики называет то же действие (решение 926)
     expect(document.querySelector('[data-ready="analytics"]')!.getAttribute("data-state")).toBe("attention");
     expect(within(steps).getByText("Пока недоступно")).toBeTruthy();
     const ga4 = screen.getByText("Google Analytics 4 (GA4)").closest("li")!;

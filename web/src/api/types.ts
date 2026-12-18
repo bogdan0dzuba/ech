@@ -1222,12 +1222,12 @@ export interface AdminClient {
   stage: ClientStage;
   /** Состояние четырех источников чисел: подключение и свежесть, без чисел (числа Google админу не отдаются, решение 110). */
   sources: Record<ClientSourceKey, ClientSourceState>;
-  /** Публикация статей, отдельно от этапа (решение DECNUM): connected и manual это «работает»; null: у клиента нет сайта или проверка не прочиталась. */
+  /** Публикация статей, отдельно от этапа (решение 926): connected и manual это «работает»; null: у клиента нет сайта или проверка не прочиталась. */
   publish: string | null;
   /** Нужно внимание: источник в сбое или публикация сломана. */
   problem: boolean;
 }
-/** Этап это готовность аналитики (решение DECNUM); готовность публикации статей отдельно: `publish`. */
+/** Этап это готовность аналитики (решение 926); готовность публикации статей отдельно: `publish`. */
 export type ClientStage = "registered" | "site_added" | "connecting" | "analytics_connected";
 export type ClientSourceKey = "metrika" | "webmaster" | "gsc" | "ga4";
 /** ok: числа свежие; stale: давние; waiting: выбрано, чисел еще нет; todo: клиент не выбрал счетчик, сайт или ресурс; problem: сбой или нужно действие; off: не подключено. */
@@ -1265,7 +1265,7 @@ export interface AdminClientCard {
   problems: { where: string; reason: string | null }[];
   /** Следующее действие по аналитике. */
   next_action: { code: string; who: "client" | "team" | "none"; reason?: string | null };
-  /** Следующее действие по публикации статей, отдельно от аналитики (решение DECNUM). */
+  /** Следующее действие по публикации статей, отдельно от аналитики (решение 926). */
   next_publish: { code: string; who: "client" | "team" | "none"; reason?: string | null };
   /** Строка списка с полями для действий: пауза, срез, slug. */
   row: AdminClient;

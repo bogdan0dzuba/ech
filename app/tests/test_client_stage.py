@@ -59,7 +59,7 @@ def test_stages_in_order(db):
     e = make(db, yandex="active", engine="other", blog_place="path", blog_url="https://x.example.test/blog/",
              **CHOSEN)
     out = cs.stages(db, [a, b, c, d, e], client_overview.publish_state)
-    # решение DECNUM: этап это готовность аналитики; публикация отдельно и этап не меняет
+    # решение 926: этап это готовность аналитики; публикация отдельно и этап не меняет
     assert [out[x]["stage"] for x in (a, b, c, d, e)] == ["registered", "site_added", "connecting",
                                                           "analytics_connected", "analytics_connected"]
     assert out[e]["publish"] == "manual" and out[d]["publish"] == "action_required"
@@ -190,7 +190,7 @@ def test_next_action_order():
 
 
 def test_next_publish_separate():
-    """Решение DECNUM: публикация своим действием; ждущий блог не прячет ожидание первых чисел и сбой Google."""
+    """Решение 926: публикация своим действием; ждущий блог не прячет ожидание первых чисел и сбой Google."""
     assert cs.next_publish(False, None) == {"code": "add_site", "who": "client"}
     assert cs.next_publish(True, None) == {"code": "publish_unknown", "who": "team"}
     assert cs.next_publish(True, {"state": "team_pending"}) == {"code": "publish_team_pending", "who": "team",

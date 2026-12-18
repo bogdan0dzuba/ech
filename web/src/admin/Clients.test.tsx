@@ -238,7 +238,7 @@ describe("Клиенты: карточка", () => {
     });
     expect(await screen.findByRole("heading", { name: "Ромашка" })).toBeTruthy();
     expect(screen.getByText("Подключение Метрики требует действия клиента")).toBeTruthy();
-    // решение DECNUM: аналитика и публикация своими строками, неподключенный блог не заслоняет Метрику
+    // решение 926: аналитика и публикация своими строками, неподключенный блог не заслоняет Метрику
     const an = document.querySelector('[data-next="analytics"]') as HTMLElement;
     expect(within(an).getByText("Подключение Метрики требует действия клиента")).toBeTruthy();
     expect(within(an).getByText("Ждем клиента")).toBeTruthy();

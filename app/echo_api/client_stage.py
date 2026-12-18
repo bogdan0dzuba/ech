@@ -12,7 +12,7 @@
 Этапы (`STAGES`) это готовность аналитики: registered (сайта нет), site_added (сайт есть, ни одно подключение не
 создано), connecting (подключение начато, счетчик Метрики или сайт Вебмастера не выбраны, права не подтверждены),
 analytics_connected (выбраны и счетчик, и сайт Вебмастера, права не опровергнуты). Готовность публикации статей
-отдельная (`publish`, состояние `publish_connection.status`) и этап не меняет (решение DECNUM): клиент с подключенной
+отдельная (`publish`, состояние `publish_connection.status`) и этап не меняет (решение 926): клиент с подключенной
 аналитикой готов к сбору чисел, даже если блог еще не подключен, а неподключенный блог не прячет проблем аналитики.
 «Приглашен» этапом клиента не является: приглашение живет до регистрации (`client_invites`). Google (Search Console,
 GA4) в этапы не входит: он необязателен (решение 802); его состояние показывается отдельно.
@@ -151,7 +151,7 @@ def _analytics_done(states: dict) -> bool:
 
 
 def stage_of(has_site: bool, has_connection: bool, states: dict) -> str:
-    """Этап готовности аналитики. Публикация статей в этап не входит (решение DECNUM)."""
+    """Этап готовности аналитики. Публикация статей в этап не входит (решение 926)."""
     if not has_site:
         return "registered"
     if not has_connection:
@@ -163,7 +163,7 @@ def stage_of(has_site: bool, has_connection: bool, states: dict) -> str:
 
 def stages(db: Session, client_ids, publish_state=None) -> dict[uuid.UUID, dict]:
     """{client_id: {stage, sources, publish}} для списка. `publish_state(db, client_id) -> str | None` вызывается у
-    каждого клиента с сайтом, независимо от аналитики (решение DECNUM): у клиента без сайта `publish` None."""
+    каждого клиента с сайтом, независимо от аналитики (решение 926): у клиента без сайта `publish` None."""
     ids = list(client_ids)
     if not ids:
         return {}
@@ -179,7 +179,7 @@ def stages(db: Session, client_ids, publish_state=None) -> dict[uuid.UUID, dict]
 
 
 # Что делать дальше (карточка): первый невыполненный шаг по порядку, отдельно для аналитики (`next_action`) и для
-# публикации статей (`next_publish`, решение DECNUM). who: client (ждем клиента), team (за нами), none (все в порядке).
+# публикации статей (`next_publish`, решение 926). who: client (ждем клиента), team (за нами), none (все в порядке).
 # Коды переводит экран; новых причин здесь не выдумываем, берем коды источников и публикации.
 def next_action(stage: str, sources: dict) -> dict:
     s = {k: v["state"] for k, v in sources.items()}

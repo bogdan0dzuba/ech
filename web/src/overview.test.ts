@@ -46,7 +46,7 @@ describe("блок «Нужно от вас»", () => {
     expect(needFromYou([st("metrika", "done", true), st("webmaster", "todo", true), st("access", "unknown")], ready(), false)).toMatchObject({ stepId: "access" });
     expect(needFromYou([st("metrika", "done", true), st("webmaster", "todo", true), st("access", "done")], ready(), false)).toMatchObject({ stepId: "webmaster", required: false });
   });
-  it("решение DECNUM: пока не подключен ни один источник чисел, шаг аналитики раньше шагов статей; сайт раньше всего", () => {
+  it("решение 926: пока не подключен ни один источник чисел, шаг аналитики раньше шагов статей; сайт раньше всего", () => {
     const steps = [st("site", "done"), st("metrika", "todo", true), st("webmaster", "todo", true), st("access", "todo"), st("brief", "todo")];
     expect(needFromYou(steps, ready(), false)).toMatchObject({ stepId: "metrika", required: false, track: "analytics" });
     // один источник подключен: числа уже идут, дальше шаги статей, остальная аналитика по желанию в конце
@@ -103,7 +103,7 @@ describe("шапка «Обзора»", () => {
     expect(headline(steps, ready(), false)).toBe("Аналитика не подключена: Шаг metrika. Для публикации статей осталось: 1 (Шаг brief). Нет данных: Шаг access.");
     // пока ответы идут, «нет данных» не пишем
     expect(headline(steps, ready(), true)).toBe("Аналитика не подключена: Шаг metrika. Для публикации статей осталось: 1 (Шаг brief).");
-    // решение DECNUM: шаги статей не «до запуска», сайт да; подключенная аналитика в шапке не упоминается
+    // решение 926: шаги статей не «до запуска», сайт да; подключенная аналитика в шапке не упоминается
     expect(headline([st("site", "todo"), st("brief", "todo")], ready(), false)).toBe("Осталось шагов до запуска: 1 (Шаг site). Для публикации статей осталось: 1 (Шаг brief).");
     expect(headline([st("site", "done"), st("metrika", "done", true), st("webmaster", "todo", true), st("access", "done"), st("brief", "done")], ready(), false)).toBe("Все обязательные шаги запуска пройдены.");
     expect(headline([st("access", "unknown")], ready(), true)).toBe("Загружаем…");
@@ -133,7 +133,7 @@ describe("канал «репозиторий сайта» в «Обзоре» (
   });
 });
 
-describe("две готовности (решение DECNUM)", () => {
+describe("две готовности (решение 926)", () => {
   it("аналитика и статьи считаются отдельно: блог не держит аналитику, аналитика не держит статьи", async () => {
     const { readiness } = await import("./setup");
     const r = readiness([st("site", "done"), st("metrika", "done", true), st("webmaster", "done", true), st("access", "todo"), st("brief", "done")]);

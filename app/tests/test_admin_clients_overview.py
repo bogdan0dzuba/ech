@@ -95,7 +95,7 @@ def test_filters_counts_and_pages(web, db, gw, monkeypatch):
     assert "Сломано" not in no_mail and {"Без сайта", "Только сайт", "Начато"} <= set(no_mail)
     assert out["counts"]["no_email"] == len(no_mail) == 4  # три клиента и владелец, вошедший через Яндекс ID
     assert b.get("/api/admin/clients", params={"stage": "bogus"}).status_code == 422
-    assert b.get("/api/admin/clients", params={"stage": "ready"}).status_code == 422  # этапа ready нет (DECNUM)
+    assert b.get("/api/admin/clients", params={"stage": "ready"}).status_code == 422  # этапа ready нет (926)
     page = b.get("/api/admin/clients", params={"limit": 2, "offset": 2, "sort": "name", "dir": "asc"}).json()
     assert page["matched"] == 5 and len(page["items"]) == 2
 
@@ -143,7 +143,7 @@ def test_card_who_what_where_next(web, db, gw, monkeypatch):
     assert {s["key"]: s["state"] for s in card["sources"]}["metrika"] == "problem"
     assert card["next_action"]["code"] == "fix_metrika" and card["next_action"]["who"] == "client"
     assert {"where": "metrika", "reason": "refresh_rejected"} in card["problems"]
-    # решение DECNUM: неподключенный блог это следующий шаг публикации, а не проблема, и аналитику не заслоняет
+    # решение 926: неподключенный блог это следующий шаг публикации, а не проблема, и аналитику не заслоняет
     assert card["next_publish"]["code"] == "publish_action_required" and card["next_publish"]["who"] == "client"
     assert all(p["where"] != "publish" for p in card["problems"])
     assert card["site"]["url"] == "https://example.test"

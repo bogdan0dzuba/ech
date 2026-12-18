@@ -54,7 +54,7 @@ export default function ClientCard({ id }: { id: string }) {
         {c.row.publishing_paused && <Badge tone="warn">Публикации на паузе</Badge>}
       </PageHead>
 
-      {/* Две готовности раздельно (решение DECNUM): аналитика не ждет блога, неподключенный блог не прячет проблем аналитики. */}
+      {/* Две готовности раздельно (решение 926): аналитика не ждет блога, неподключенный блог не прячет проблем аналитики. */}
       <Section title="Что дальше">
         <div className="stack cl-tight">
           <NextRow id="analytics" title="Аналитика" text={next} who={c.next_action.who} />

@@ -5,17 +5,30 @@ import { ApiProvider } from "./api/context";
 import { SessionProvider } from "./auth/session";
 import { capturePendingKey } from "./auditKey";
 import App from "./App";
+import Handoff, { isHandoffPath } from "./screens/Handoff";
+import { ToastHost } from "./ui/kit";
 import "./styles.css";
 
-capturePendingKey(); // ключ отчета аудита из #audit=… откладываем до входа и убираем из адреса
-createApi().then((api) => {
+if (isHandoffPath(window.location.pathname)) {
+  // задание помощнику по ссылке (docs/CONNECT-HANDOFF.md): без API, сессии и проверки входа, страница ничего не
+  // запрашивает у сервера; данные только в части адреса после #
   createRoot(document.getElementById("root")!).render(
     <StrictMode>
-      <ApiProvider api={api}>
-        <SessionProvider>
-          <App />
-        </SessionProvider>
-      </ApiProvider>
+      <Handoff />
+      <ToastHost />
     </StrictMode>,
   );
-});
+} else {
+  capturePendingKey(); // ключ отчета аудита из #audit=… откладываем до входа и убираем из адреса
+  createApi().then((api) => {
+    createRoot(document.getElementById("root")!).render(
+      <StrictMode>
+        <ApiProvider api={api}>
+          <SessionProvider>
+            <App />
+          </SessionProvider>
+        </ApiProvider>
+      </StrictMode>,
+    );
+  });
+}

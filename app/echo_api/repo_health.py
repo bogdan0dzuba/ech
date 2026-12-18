@@ -25,7 +25,7 @@ import time
 from collections import Counter
 from datetime import date, timedelta
 
-from sqlalchemy import func, select
+from sqlalchemy import func, select, true
 
 from echo_api import alerts, crypto, gh_guard, repo_access, service_hold
 from echo_api import github_app as app_gh
@@ -41,9 +41,9 @@ MAX_INSTALLATIONS = 200  # установок за прогон; список с
 # кругу от самых давних), значит, что предела RECHECK_LIMIT не хватает (Issue #1023)
 STALE_DAYS = 3
 # ошибки, после которых прогон считается неудачным (код 1 у echo-token-health). not_checked (не хватило времени
-# прогона) сам по себе не сбой: обход по кругу, сбой это stale (доступ не проверялся дольше STALE_DAYS) или
-# установок больше, чем проходится за STALE_DAYS суток (too_many_installations)
-BAD = ("key_unavailable", "error", "alert_failed", "scan_failed", "stale", "too_many_installations")
+# прогона) сам по себе не сбой: обход по кругу, сбой это stale (доступ не проверялся дольше STALE_DAYS), установок
+# больше, чем проходится за STALE_DAYS суток (too_many_installations), или окно установок не успело (scan_timeout)
+BAD = ("key_unavailable", "error", "alert_failed", "scan_failed", "stale", "too_many_installations", "scan_timeout")
 
 STEP = ("GitHub, Settings, Applications, Echo-AI-clients, Configure: «Only select repositories» и только репозиторий "
         "статей")
@@ -62,10 +62,12 @@ def recheck_all(factory, checker: repo_access.Checker, deadline: float, notify=a
                                  service_hold.not_held(RepoAccess.client_id, service_hold.FULL))
                           .order_by(RepoAccess.checked_at.asc().nulls_first())).all()
     broken: list[str] = []
+    tried: list = []  # клиенты, которых этот прогон пробовал проверить (в том числе с отказом без отметки времени)
     for n, (client_id, slug) in enumerate(rows):
         if time.monotonic() > deadline:
             counts["not_checked"] += len(rows) - n
             break
+        tried.append(client_id)
         with factory() as db:
             try:
                 row, transient = repo_access.recheck(db, checker, client_id, None, role="system")
@@ -96,8 +98,11 @@ def recheck_all(factory, checker: repo_access.Checker, deadline: float, notify=a
         counts["alert_failed"] += 1
     if counts["not_checked"]:
         with factory() as db:
+            # пробованные в этом прогоне не считаются: reconnect_needed, busy, error времени проверки не ставят, но
+            # причина у них не в нехватке времени (о reconnect_needed отдельное оповещение выше)
             stale = db.scalar(select(func.count()).select_from(RepoAccess).where(
                 RepoAccess.status == "active", service_hold.not_held(RepoAccess.client_id, service_hold.FULL),
+                RepoAccess.client_id.not_in(tried) if tried else true(),
                 func.coalesce(RepoAccess.checked_at, RepoAccess.created_at)
                 < func.now() - timedelta(days=STALE_DAYS)))
         if stale:
@@ -113,9 +118,11 @@ def scan_installations(gateway: app_gh.Gateway, deadline: float, notify=alerts.s
                        today: date | None = None) -> Counter:
     """Сверка состава установок (п. 2). Счетчики: installations, guarded (на аккаунтах под охраной), whole_guarded
     (там «All repositories»), outside (репозиториев вне правил gh_guard), suspended, gone (удалена во время прогона),
-    not_configured (у сервера нет ключа приложения: сверка не нужна), scan_failed, not_checked (не хватило предела или
-    времени: список сдвигается по дням, остальные пройдут в следующие сутки), too_many_installations (установок
-    больше, чем проходится за STALE_DAYS суток: поднять MAX_INSTALLATIONS)."""
+    not_configured (у сервера нет ключа приложения: сверка не нужна), scan_failed, not_checked (установок больше
+    MAX_INSTALLATIONS: окно сдвигается по дням на MAX_INSTALLATIONS, за ceil(число / MAX_INSTALLATIONS) суток
+    проходятся все; не сбой), too_many_installations (установок больше, чем проходится за STALE_DAYS суток),
+    scan_timeout (SCAN_LIMIT кончился раньше окна: остаток окна в этот прогон не разобран, а сдвиг его не догонит;
+    сбой и находка в оповещении, поднять SCAN_LIMIT)."""
     counts: Counter = Counter()
     if not app_gh.configured():
         counts["not_configured"] += 1
@@ -131,9 +138,9 @@ def scan_installations(gateway: app_gh.Gateway, deadline: float, notify=alerts.s
         return counts
     guarded = gh_guard.guarded_accounts()
     findings: list[str] = []
-    if items:
-        # сдвиг по дням: при пределе или нехватке времени каждые сутки начинаем с другого места, за
-        # ceil(len / MAX_INSTALLATIONS) суток проходятся все
+    if len(items) > MAX_INSTALLATIONS:
+        # окно по дням: каждые сутки начинаем на MAX_INSTALLATIONS дальше, за ceil(len / MAX_INSTALLATIONS) суток
+        # проходятся все (если окно успевает целиком; не успело: scan_timeout)
         shift = ((today or date.today()).toordinal() * MAX_INSTALLATIONS) % len(items)
         items = items[shift:] + items[:shift]
         if len(items) > MAX_INSTALLATIONS * STALE_DAYS:
@@ -141,8 +148,14 @@ def scan_installations(gateway: app_gh.Gateway, deadline: float, notify=alerts.s
             findings.append("установок %d, за %d суток проходится не больше %d: поднимите MAX_INSTALLATIONS"
                             % (len(items), STALE_DAYS, MAX_INSTALLATIONS * STALE_DAYS))
     for n, inst in enumerate(items):
-        if n >= MAX_INSTALLATIONS or time.monotonic() > deadline:
+        if n >= MAX_INSTALLATIONS:
             counts["not_checked"] += len(items) - n
+            break
+        if time.monotonic() > deadline:
+            left = min(len(items), MAX_INSTALLATIONS) - n
+            counts["scan_timeout"] += 1
+            counts["not_checked"] += len(items) - n
+            findings.append("не хватило времени сверки (SCAN_LIMIT): не разобрано установок %d" % left)
             break
         counts["installations"] += 1
         on_guarded = inst.account_id in guarded

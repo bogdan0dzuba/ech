@@ -189,7 +189,10 @@ def test_scan_out_of_time(appenv):  # noqa: F811
     f = FakeApp()
     notes = Notes()
     counts = scan(f, notes, deadline=-1)
-    assert counts == {"not_checked": 1} and notes == [] and not repo_health.failed({"app_not_checked": 1})
+    # Д1 приемки PR 1028: срок кончился раньше окна: сдвиг по дням его не догонит, это сбой с находкой
+    assert counts == {"not_checked": 1, "scan_timeout": 1} and repo_health.failed({"app_scan_timeout": 1})
+    assert len(notes) == 1 and "не разобрано установок 1" in notes[0]
+    assert not repo_health.failed({"app_not_checked": 3})  # предел числа установок: окно сдвигается, не сбой
 
 
 class Many:
@@ -220,6 +223,8 @@ def test_installations_rotate_by_day_and_too_many_fails(appenv, monkeypatch):  #
         assert counts == {"installations": 2, "not_checked": 3} and len(gw.read) == 2
         seen.update(gw.read)
     assert seen == {1, 2, 3, 4, 5}
+    gw = Many(2)  # не больше предела: без сдвига, все за прогон
+    assert repo_health.scan_installations(gw, time.monotonic() + 60, Notes(), today=day) == {"installations": 2}
     gw = Many(7)  # больше, чем 2 * 3 суток
     notes = Notes()
     counts = repo_health.scan_installations(gw, time.monotonic() + 60, notes, today=day)
@@ -270,3 +275,35 @@ def test_token_health_main_runs_repo_health_and_reports_failure(monkeypatch, cap
     assert token_health.main() == 1
     monkeypatch.setattr("echo_api.repo_health.run", lambda *a, **k: 1 / 0)
     assert token_health.main() == 1
+
+
+def test_stale_skips_rows_tried_this_run(web, db, fake, monkeypatch):  # noqa: F811
+    """Д3 приемки PR 1028: reconnect_needed, busy, error времени проверки не ставят; такая строка, пробованная в этом
+    прогоне, в stale не идет (причина не в нехватке времени), непробованная идет."""
+    import types
+    import uuid
+
+    from echo_api.models import RepoAccess
+
+    connected(web, db, fake)
+    other = Client(name="Другой", slug="drugoy")
+    db.add(other)
+    db.flush()
+    cols = [c.name for c in RepoAccess.__table__.columns if c.name not in ("id", "client_id")]
+    sel = ", ".join("repository_id + 1" if c == "repository_id" else c for c in cols)
+    db.execute(text("INSERT INTO repo_access (id, client_id, %s) SELECT :id, :cid, %s FROM repo_access"
+                    % (", ".join(cols), sel)), {"id": uuid.uuid4(), "cid": other.id})
+    db.execute(text("UPDATE repo_access SET checked_at = now() - interval '4 days', "
+                    "created_at = now() - interval '10 days'"))
+    db.commit()
+    real = time.monotonic
+
+    def broken(*a, **k):
+        monkeypatch.setattr(repo_health, "time", types.SimpleNamespace(monotonic=lambda: real() + 10 ** 6))
+        raise RuntimeError("сбой")
+
+    monkeypatch.setattr(repo_access, "recheck", broken)
+    notes = Notes()
+    counts = repo_health.recheck_all(session_factory(), None, real() + 60, notes)
+    assert counts == {"error": 1, "not_checked": 1, "stale": 1}
+    assert len(notes) == 1 and "1 доступов" in notes[0]

@@ -50,7 +50,7 @@ export function positionComparable(curImpr: number | null | undefined, prevImpr:
  * счетного показателя не спорил с выводом блока.
  */
 export const NOTABLE_PCT = 10;
-/** Изменение средней позиции, которое называем: не меньше 1,0 по сырой разнице (решение 163, п. 3; правило блока PR 871). */
+/** Изменение средней позиции, которое называем: не меньше 1,0 после округления разницы до 0,1 (решение 163, п. 3; блок PR 871). */
 export const MIN_POSITION_DELTA = 1;
 
 /**
@@ -94,17 +94,24 @@ export function deltaView(d: DeltaInput): DeltaView {
   const { cur, prev } = d;
   if (!known(cur)) return { text: "нет данных", title: "Нет данных за период: это не ноль.", trend: "neutral" };
   if (!known(prev)) return { text: "нет сравнения", title: "Прошлого периода для сравнения нет.", trend: "neutral" };
-  const better = (up: boolean): Trend => (up !== Boolean(d.lowerIsBetter) ? "good" : "bad");
+  // у позиции меньше значит лучше и сравнение только при показах, даже если вызывающий этого не передал
+  const isPosition = d.key === "avg_position";
+  const lower = d.lowerIsBetter ?? isPosition;
+  const better = (up: boolean): Trend => (up !== lower ? "good" : "bad");
   if (d.kind === "dec") {
+    if (isPosition && !d.impressions) {
+      return { text: "мало показов", title: `Позицию сравниваем при ${MIN_POSITION_IMPRESSIONS} показах и больше в обоих периодах.`, trend: "neutral" };
+    }
     if (d.impressions && !positionComparable(d.impressions.cur, d.impressions.prev)) {
       return { text: "мало показов", title: `Позицию сравниваем при ${MIN_POSITION_IMPRESSIONS} показах и больше в обоих периодах.`, trend: "neutral" };
     }
-    const raw = cur - prev;
-    const diff = Math.round(raw * 10) / 10; // округление только для текста: порог по сырой разнице, как у блока выводов
+    // порог по разнице, округленной до 0,1, как round(a - b, 1) у блока выводов (PR 871): toFixed берет точное значение
+    // числа, как round в Python, поэтому 9,1 - 8,1 = 0,99999... дает 1,0, а 0,95 (0,9499...) дает 0,9 в обоих местах
+    const diff = Number((cur - prev).toFixed(1));
     const title = `было ${ru(prev, 1)}, стало ${ru(cur, 1)}`;
     if (diff === 0) return { text: "без изменений", title, trend: "neutral" };
-    const trend = Math.abs(raw) >= MIN_POSITION_DELTA ? better(raw > 0) : "neutral";
-    return { text: sgn(diff, 1), title: `${title}${d.lowerIsBetter ? "; чем меньше, тем выше в выдаче" : ""}`, trend };
+    const trend = Math.abs(diff) >= MIN_POSITION_DELTA ? better(diff > 0) : "neutral";
+    return { text: sgn(diff, 1), title: `${title}${lower ? "; чем меньше, тем выше в выдаче" : ""}`, trend };
   }
   if (d.kind === "pct") {
     const pp = Math.round((cur - prev) * 100) / 100;

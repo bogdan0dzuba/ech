@@ -840,6 +840,16 @@ def test_period_days_keep_gaps_as_null_not_zero(web, db, client):
     assert by_day[end.isoformat()]["values"]["visits"] == 15
 
 
+def test_safe_periods_error_body_keeps_the_same_keys(db, client, monkeypatch):
+    """Issue 865: при внутреннем сбое ответ того же вида, что и обычный: пустые days и previous_days, без значений."""
+    def boom(*_a, **_k):
+        raise RuntimeError("сбой")
+    monkeypatch.setattr(md, "periods", boom)
+    body = md.safe_periods(db, client, "search", "28")
+    assert body["status"] == "error" and body["reason"] == "internal"
+    assert body["days"] == [] and body["previous_days"] == []
+
+
 def test_previous_days_are_the_previous_period_of_the_same_length(web, db, client):
     """Issue 865: пунктир прошлого периода на графике. previous_days это те же n дней до начала периода, что и числа
     previous; пропуск прошлого периода тоже null, не ноль; у «с начала» прошлого ряда нет (там исходный срез)."""

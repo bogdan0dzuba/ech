@@ -1,8 +1,10 @@
 import { act, fireEvent, render, screen } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
+import { normalizeMetricPeriods } from "../api/client";
 import { deltaView, withinNoise } from "../change";
 import { DayChart, runs, yScale } from "./DayChart";
-import { KpiTile } from "./KpiTile";
+import { Hint } from "./Hint";
+import { DeltaChip, KpiTile } from "./KpiTile";
 import { Segmented } from "./Segmented";
 import { SortTable, sortRows, type SortColumn } from "./SortTable";
 import { sparkPath } from "./Sparkline";
@@ -38,15 +40,39 @@ describe("deltaView: цвет по направлению и колебания�
     expect(deltaView({ key: "avg_position", kind: "dec", prev: 9.1, cur: 9.6, lowerIsBetter: true, impressions: imp }).trend).toBe("neutral");
     expect(deltaView({ key: "avg_position", kind: "dec", prev: 12, cur: 5, lowerIsBetter: true, impressions: { prev: 10, cur: 500 } })).toMatchObject({ text: "мало показов", trend: "neutral" });
   });
-  it("порог позиции по сырой разнице: 0,96 серое, хотя в тексте «+1»", () => {
+  it("порог позиции по разнице, округленной до 0,1, как у блока выводов PR 871", () => {
     const imp = { prev: 400, cur: 500 };
-    for (const cur of [5.95, 5.96, 5.99]) {
-      const d = deltaView({ key: "avg_position", kind: "dec", prev: 5, cur, lowerIsBetter: true, impressions: imp });
-      expect(d.trend).toBe("neutral");
-      expect(d.text).toBe("+1");
-    }
-    expect(deltaView({ key: "avg_position", kind: "dec", prev: 5, cur: 6, lowerIsBetter: true, impressions: imp }).trend).toBe("bad");
-    expect(deltaView({ key: "avg_position", kind: "dec", prev: 6, cur: 5, lowerIsBetter: true, impressions: imp }).trend).toBe("good");
+    const pos = (prev: number, cur: number) => deltaView({ key: "avg_position", kind: "dec", prev, cur, lowerIsBetter: true, impressions: imp });
+    expect(pos(5, 5.96)).toMatchObject({ text: "+1", trend: "bad" });
+    expect(pos(8.1, 9.1)).toMatchObject({ text: "+1", trend: "bad" }); // 0,9999999999999991 в плавающей точке
+    expect(pos(5, 5.94)).toMatchObject({ text: "+0,9", trend: "neutral" });
+    expect(pos(5, 6).trend).toBe("bad");
+    expect(pos(6, 5).trend).toBe("good");
+    expect(pos(5, 5.02)).toMatchObject({ text: "без изменений", trend: "neutral" });
+  });
+  it("позиция без явных подсказок: меньше лучше и без показов не сравнивается", () => {
+    expect(deltaView({ key: "avg_position", kind: "dec", prev: 9, cur: 12, impressions: { prev: 400, cur: 400 } }).trend).toBe("bad");
+    expect(deltaView({ key: "avg_position", kind: "dec", prev: 9, cur: 3 })).toMatchObject({ text: "мало показов", trend: "neutral" });
+  });
+  it("CTR всегда серый, даже при большом изменении", () => {
+    const d = deltaView({ key: "ctr", kind: "pct", prev: 1, cur: 9 });
+    expect(d).toMatchObject({ text: "+8 п. п.", trend: "neutral" });
+    expect(deltaView({ key: "ctr", kind: "pct", prev: 9, cur: 1 }).trend).toBe("neutral");
+  });
+  it("граница колебаний ровно 2 * sqrt(было + стало) включительно", () => {
+    expect(withinNoise(12, 24)).toBe(true); // 12 = 2 * sqrt(36)
+    expect(withinNoise(12, 25)).toBe(false); // 13 > 2 * sqrt(37)
+    expect(withinNoise(24, 12)).toBe(true);
+    expect(withinNoise(25, 12)).toBe(false);
+    // шум считается по сумме было и стало, а не по одному числу
+    expect(withinNoise(1000, 930)).toBe(true); // 70 <= 2 * sqrt(1930) = 87,9; по одному «стало» было бы 61
+    expect(withinNoise(930, 1000)).toBe(true);
+  });
+  it("без базы и с нулем в прошлом: разница без процента, серым", () => {
+    expect(deltaView({ key: "articles", kind: "int", prev: 0, cur: 5 })).toMatchObject({ text: "+5", trend: "neutral" });
+    expect(deltaView({ key: "articles", kind: "int", prev: 0, cur: 5 }).title).toContain("процент не считаем");
+    expect(deltaView({ key: "clicks", kind: "int", prev: 1000, cur: 1000 })).toMatchObject({ text: "без изменений", trend: "neutral" });
+    expect(deltaView({ key: "clicks", kind: "int", prev: 100000, cur: 100040 })).toMatchObject({ text: "без изменений", trend: "neutral" });
   });
 });
 
@@ -95,6 +121,26 @@ describe("DayChart", () => {
     expect(tip.textContent).toContain("Клики: нет данных");
     expect(tip.textContent).toContain("Прошлый период: 4");
   });
+  it("подсказка: дата дня прошлого периода; прошлый ряд не длиннее нынешнего", () => {
+    const { container } = render(
+      <DayChart days={days} current={[5, 6, 7, 8]} previous={[3, 4, 4, 6, 99, 99]} previousDays={["2026-11-27", "2026-11-28", "2026-11-29", "2026-11-30"]} label="Клики" ariaLabel="Клики" />,
+    );
+    const prevLine = container.querySelector('[data-role="previous"]')!;
+    expect(prevLine.getAttribute("points")!.split(" ")).toHaveLength(4);
+    act(() => {
+      fireEvent.keyDown(container.querySelector("svg")!, { key: "End" });
+    });
+    expect(screen.getByRole("status").textContent).toContain("Прошлый период (30.11): 6");
+  });
+  it("движение мышью не озвучивает подсказку, стрелки озвучивают", () => {
+    const { container } = render(<DayChart days={days} current={[5, 6, 7, 8]} label="Клики" ariaLabel="Клики" />);
+    const svg = container.querySelector("svg")!;
+    act(() => {
+      fireEvent.pointerMove(svg, { clientX: 10, pointerType: "mouse" });
+    });
+    expect(container.querySelector(".dchart-tip")).not.toBeNull();
+    expect(screen.queryByRole("status")).toBeNull();
+  });
   it("метки публикаций списком со ссылками", () => {
     render(<DayChart days={days} current={[1, 2, 3, 4]} label="Клики" ariaLabel="Клики" markers={[{ day: "2026-12-03", label: "Статья о ценах", href: "/articles/1" }]} />);
     expect(screen.getByRole("link", { name: "Статья о ценах" }).getAttribute("href")).toBe("/articles/1");
@@ -116,11 +162,48 @@ describe("KpiTile и Segmented", () => {
     fireEvent.click(b);
     expect(picked).toBe(1);
   });
-  it("вариант без поддержки выключен и с причиной", () => {
-    render(<Segmented label="Система" value="all" onChange={() => {}} options={[{ id: "all", label: "Все" }, { id: "google", label: "Google", unsupported: "Google не подключен" }]} />);
+  it("вариант без поддержки: нажатие показывает причину текстом и не переключает", () => {
+    let changed = 0;
+    render(<Segmented label="Система" value="all" onChange={() => changed++} options={[{ id: "all", label: "Все" }, { id: "google", label: "Google", unsupported: "Google не подключен" }]} />);
     const g = screen.getByRole("button", { name: "Google" });
-    expect(g).toHaveProperty("disabled", true);
+    expect(g.getAttribute("aria-disabled")).toBe("true");
     expect(g.getAttribute("title")).toBe("Google не подключен");
+    fireEvent.click(g);
+    expect(changed).toBe(0);
+    expect(screen.getByRole("status").textContent).toBe("Google не подключен");
+    fireEvent.click(screen.getByRole("button", { name: "Все" }));
+    expect(changed).toBe(1);
+    expect(screen.getByRole("status").textContent).toBe("");
+  });
+  it("падение: стрелка вниз, рост: вверх", () => {
+    const { container, rerender } = render(<DeltaChip d={{ text: "\u221212%", title: "", trend: "bad" }} />);
+    expect(container.textContent).toContain("\u2193");
+    rerender(<DeltaChip d={{ text: "+12%", title: "", trend: "good" }} />);
+    expect(container.textContent).toContain("\u2191");
+    rerender(<DeltaChip d={{ text: "+12%", title: "", trend: "neutral" }} />);
+    expect(container.textContent).not.toMatch(/[\u2191\u2193]/);
+  });
+});
+
+describe("Hint", () => {
+  it("касание открывает подсказку (наведение не мышью не считается)", () => {
+    render(<Hint>Как считаем</Hint>);
+    const b = screen.getByRole("button", { name: "Как считаем" });
+    fireEvent.pointerEnter(b.parentElement!, { pointerType: "touch" });
+    fireEvent.click(b);
+    expect(screen.getByRole("tooltip").textContent).toBe("Как считаем");
+    fireEvent.click(b);
+    expect(screen.queryByRole("tooltip")).toBeNull();
+  });
+  it("мышь: наведение открывает, нажатие после наведения не закрывает", () => {
+    render(<Hint>Методика</Hint>);
+    const b = screen.getByRole("button", { name: "Как считаем" });
+    fireEvent.pointerEnter(b.parentElement!, { pointerType: "mouse" });
+    expect(screen.getByRole("tooltip")).toBeTruthy();
+    fireEvent.click(b);
+    expect(screen.getByRole("tooltip")).toBeTruthy();
+    fireEvent.pointerLeave(b.parentElement!, { pointerType: "mouse" });
+    expect(screen.queryByRole("tooltip")).toBeNull();
   });
 });
 
@@ -135,6 +218,11 @@ describe("SortTable", () => {
     { page: "/b", clicks: null },
     { page: "/c", clicks: 9 },
   ];
+  it("две строки без данных сохраняют исходный порядок", () => {
+    const two: Row[] = [{ page: "/x", clicks: null }, { page: "/a", clicks: 1 }, { page: "/y", clicks: null }];
+    expect(sortRows(two, cols[1], "desc").map((r) => r.page)).toEqual(["/a", "/x", "/y"]);
+    expect(sortRows(two, cols[1], "asc").map((r) => r.page)).toEqual(["/a", "/x", "/y"]);
+  });
   it("нет данных в конце при любом направлении", () => {
     expect(sortRows(rows, cols[1], "desc").map((r) => r.page)).toEqual(["/c", "/a", "/b"]);
     expect(sortRows(rows, cols[1], "asc").map((r) => r.page)).toEqual(["/a", "/c", "/b"]);
@@ -147,5 +235,22 @@ describe("SortTable", () => {
     const first = screen.getAllByRole("rowheader")[0];
     expect(first.textContent).toBe("/c");
     expect(screen.getAllByText("нет данных")).toHaveLength(1);
+  });
+});
+
+describe("нормализатор previous_days", () => {
+  it("передает дни прошлого периода, пропуск без чисел", () => {
+    const p = normalizeMetricPeriods(
+      {
+        source: "search", period: "28", status: "ok", metrics: [], current: null, previous: null, changes: null,
+        days: [{ day: "2026-12-02", state: "ok", values: { clicks: 3 } }],
+        previous_days: [{ day: "2026-11-01", state: "ok", values: { clicks: 2 } }, { day: "2026-11-02", state: "missing", values: null }],
+      },
+      "28",
+    );
+    expect(p.previous_days).toEqual([
+      { day: "2026-11-01", state: "ok", values: { clicks: 2 } },
+      { day: "2026-11-02", state: "missing", values: null },
+    ]);
   });
 });

@@ -976,6 +976,51 @@ class StrategyTopicYmyl(Base):
     decided_by: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("app_user.id", ondelete="SET NULL"), nullable=True)
 
 
+class StrategyTopicNote(Base):
+    """Комментарий клиента к теме плана месяца без отклонения (приоритет 3 владельца 18.12.2026, миграция 0092 предв.).
+    По ключу темы, как отклонение: переживает пересборку. Одна строка на тему, повтор заменяет текст; пустой текст
+    удаляет строку. План, его хеш и согласование комментарий не меняет; видит его команда Echo AI. История в журнале
+    действий клиента (без текста)."""
+
+    __tablename__ = "strategy_topic_note"
+    __table_args__ = (
+        ForeignKeyConstraint(["site_id", "client_id"], ["site.id", "site.client_id"], ondelete="CASCADE",
+                             name="fk_strategy_topic_note_site"),
+        CheckConstraint("length(note) BETWEEN 1 AND 1000", name="ck_strategy_topic_note_len"),
+    )
+    client_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("client.id", ondelete="CASCADE"), primary_key=True)
+    site_id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True)
+    topic_key: Mapped[str] = mapped_column(String(200), primary_key=True)
+    query: Mapped[str] = mapped_column(String(200))
+    note: Mapped[str] = mapped_column(String(1000))
+    updated_at: Mapped[datetime] = _ts(default=now)
+    updated_by: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("app_user.id", ondelete="SET NULL"), nullable=True)
+
+
+class StrategyTopicPin(Base):
+    """Явная замена темы плана темой из резерва (приоритет 3 владельца 18.12.2026, миграция 0092 предв.): тема
+    `topic_key` закреплена в плане на место темы `replaces_key` (та отклонена клиентом одновременно, с причиной «заменена»).
+    `slot`: номер места (с нуля) в плане версии, где стояла замененная тема: сборка вставляет закрепленную тему на это
+    место, остальной порядок и потолок статей в месяц остаются. Замена возможна только в несогласованном плане.
+    Удаление строки (возврат замененной темы, отклонение закрепленной) снимает закрепление."""
+
+    __tablename__ = "strategy_topic_pin"
+    __table_args__ = (
+        ForeignKeyConstraint(["site_id", "client_id"], ["site.id", "site.client_id"], ondelete="CASCADE",
+                             name="fk_strategy_topic_pin_site"),
+        CheckConstraint("slot BETWEEN 0 AND 59", name="ck_strategy_topic_pin_slot"),
+    )
+    client_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("client.id", ondelete="CASCADE"), primary_key=True)
+    site_id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True)
+    topic_key: Mapped[str] = mapped_column(String(200), primary_key=True)
+    query: Mapped[str] = mapped_column(String(200))
+    replaces_key: Mapped[str] = mapped_column(String(200))
+    replaces_query: Mapped[str] = mapped_column(String(200))
+    slot: Mapped[int] = mapped_column(SmallInteger)
+    pinned_at: Mapped[datetime] = _ts(default=now)
+    pinned_by: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("app_user.id", ondelete="SET NULL"), nullable=True)
+
+
 class SiteEditSetting(Base):
     """Разрешение клиента на безопасную правку своего сайта (Issue #365, решение 109): одна строка на сайт.
     Нет строки или enabled = false: правок и запросов к сайту ради правок нет. Меняет только владелец клиента."""

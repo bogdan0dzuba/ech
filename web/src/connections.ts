@@ -191,7 +191,7 @@ export function serviceViews(me: Me, skipped: ReadonlySet<ServiceId>, extras: Ex
   out.push({
     id: "site",
     title: "Сайт и движок",
-    about: "Адрес сайта и на чем он сделан. От этого зависят остальные подключения. Одного адреса для публикации мало: доступ к сайту подключается ниже.",
+    about: "Адрес сайта и движок. От него зависят остальные подключения. Сам адрес не дает нам публиковать: способ публикации ниже.",
     state: site ? "connected" : "not_connected",
     note: site ? site.url : "Адрес сайта не указан",
     badge: SITE_LABEL,

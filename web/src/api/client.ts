@@ -46,6 +46,9 @@ import {
   type ClientInviteList,
   type ClientInviteMailStatus,
   type ClientInviteStatus,
+  type InviteStartMode,
+  type PackageKind,
+  type PendingActivation,
   type AdminTeam,
   type BrowserAccount,
   type PlatformRole,
@@ -635,6 +638,7 @@ export function normalizeAdminInvite(raw: unknown): AdminInvite {
   return { id: reqId(r.id), login: str(r.login), created_at: str(r.created_at), expires_at: str(r.expires_at), mail_status: status };
 }
 const CLIENT_INVITE_STATUSES: ClientInviteStatus[] = ["invited", "expired", "registered"];
+const INVITE_START_MODES: InviteStartMode[] = ["signup", "admin", "date"];
 const CLIENT_INVITE_MAIL: ClientInviteMailStatus[] = ["accepted", "unknown", "rejected", "disabled", "rate_limited", "inactive"];
 export function normalizeClientInvite(raw: unknown): ClientInvite {
   const r = asObj(raw);
@@ -647,6 +651,16 @@ export function normalizeClientInvite(raw: unknown): ClientInvite {
     company: strOrNull(r.company),
     site_url: strOrNull(r.site_url),
     plan_title: strOrNull(r.plan_title),
+    contact_name: strOrNull(r.contact_name),
+    contact_phone: strOrNull(r.contact_phone),
+    note: strOrNull(r.note),
+    kind: PACKAGE_KINDS.find((k) => k === r.kind) ?? null,
+    ...("price_minor" in r ? { price_minor: posIntOrNull(r.price_minor) } : {}),
+    term_months: posIntOrNull(r.term_months),
+    trial_days: posIntOrNull(r.trial_days),
+    start_mode: INVITE_START_MODES.find((m) => m === r.start_mode) ?? null,
+    start_on: strOrNull(r.start_on),
+    package_applied_at: strOrNull(r.package_applied_at),
     status,
     created_at: str(r.created_at),
     created_by: strOrNull(r.created_by),
@@ -668,7 +682,7 @@ export function normalizeClientInviteList(raw: unknown): ClientInviteList {
     ? r.plans.flatMap((x) => {
         const p = asObj(x);
         if (typeof p.id !== "string" || typeof p.title !== "string") return [];
-        return [{ id: p.id, title: p.title, articles_per_month: typeof p.articles_per_month === "number" ? p.articles_per_month : 0, term_months: typeof p.term_months === "number" ? p.term_months : 0 }];
+        return [{ id: p.id, title: p.title, articles_per_month: typeof p.articles_per_month === "number" ? p.articles_per_month : 0, term_months: typeof p.term_months === "number" ? p.term_months : 0, price_minor: posIntOrNull(p.price_minor) }];
       })
     : [];
   return {
@@ -2486,6 +2500,23 @@ function packageEvents(raw: unknown): PackageEvent[] {
 }
 
 /** Пакет услуги: неверное число или состояние не превращаем в ноль, у месяца без данных остается null. */
+const PACKAGE_KINDS: PackageKind[] = ["paid", "trial", "free"];
+const posIntOrNull = (v: unknown): number | null => (typeof v === "number" && Number.isInteger(v) && v > 0 ? v : null);
+export function normalizePendingActivation(raw: unknown): PendingActivation | null {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+  const r = raw as Record<string, unknown>;
+  if (typeof r.invite_id !== "string") return null;
+  return {
+    invite_id: r.invite_id,
+    plan_title: strOrNull(r.plan_title),
+    plan_active: r.plan_active === true,
+    kind: PACKAGE_KINDS.find((k) => k === r.kind) ?? "paid",
+    term_months: posIntOrNull(r.term_months),
+    trial_days: posIntOrNull(r.trial_days),
+    price_minor: posIntOrNull(r.price_minor),
+    registered_at: strOrNull(r.registered_at),
+  };
+}
 export function normalizePackageView(raw: unknown): PackageView {
   const r = asObj(raw);
   const objs = (v: unknown): Record<string, unknown>[] => (Array.isArray(v) ? v.filter((x): x is Record<string, unknown> => !!x && typeof x === "object" && !Array.isArray(x)) : []);
@@ -2517,6 +2548,7 @@ export function normalizePackageView(raw: unknown): PackageView {
     reasons: (Array.isArray(r.reasons) ? r.reasons : []).filter((x): x is PackageReason => PACKAGE_REASONS.includes(x as PackageReason)),
     previous: (Array.isArray(r.previous) ? r.previous : []).map(packageInfo).filter((x): x is PackageInfo => x !== null),
     plans: normalizePlans(r.plans),
+    ...(r.pending_activation !== undefined ? { pending_activation: normalizePendingActivation(r.pending_activation) } : {}),
     ...(r.client && typeof r.client === "object" && !Array.isArray(r.client)
       ? { client: { internal: asObj(r.client).internal === true, status: strOrNull(asObj(r.client).status), status_changed_at: strOrNull(asObj(r.client).status_changed_at) } }
       : {}),
@@ -3184,6 +3216,8 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
       normalizePackageView(await must<unknown>("GET", `/api/admin/clients/${encodeURIComponent(clientId)}/package`)),
     assignClientPackage: async (clientId: string, body: AssignPackageBody) =>
       normalizePackageView(await must<unknown>("PUT", `/api/admin/clients/${encodeURIComponent(clientId)}/package`, body)),
+    activateClientPackage: async (clientId: string) =>
+      normalizePackageView(await must<unknown>("POST", `/api/admin/clients/${encodeURIComponent(clientId)}/package/activate`)),
     endClientPackage: async (clientId: string) =>
       normalizePackageView(await must<unknown>("POST", `/api/admin/clients/${encodeURIComponent(clientId)}/package/end`)),
     extendClientPackage: async (clientId: string, body: { months?: number; days?: number; until?: string; reason?: string }) =>

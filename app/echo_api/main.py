@@ -57,6 +57,7 @@ from echo_api import (
     repo_routes,
     site_edit_routes,
     site_health_routes,
+    site_off_routes,
     site_pages_routes,
     site_plan_routes,
     strategy_routes,
@@ -168,6 +169,7 @@ app.include_router(tg_routes.router)  # бот и канал Telegram клиен
 app.include_router(google_routes.router)  # Search Console и GA4 клиента (Issue #332)
 app.include_router(articles_routes.router)
 app.include_router(publishing_routes.router)
+app.include_router(site_off_routes.router)  # отключение сайта владельцем проекта (решение 917)
 app.include_router(manual_routes.router)  # ручная публикация и вышедшие материалы (Issue #317)
 app.include_router(article_results_routes.router)  # результаты по вышедшим статьям (Issue #453)
 app.include_router(article_card_routes.router)  # карточка статьи для раздела «Статьи» (Issue #865)

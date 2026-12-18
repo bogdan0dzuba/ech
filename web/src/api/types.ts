@@ -91,7 +91,11 @@ export interface Me {
    * yandex_linked: к аккаунту привязан Яндекс ID для входа.
    */
   user: { id: string; display_name: string; yandex_login: string | null; email: string | null; yandex_linked: boolean };
-  client: { id: string; name: string; slug: string };
+  /**
+   * site_off: сайт отключен владельцем проекта (решение 917): вся работа по сайту на паузе, данные и подключения
+   * сохраняются. null или нет поля: сайт работает.
+   */
+  client: { id: string; name: string; slug: string; site_off?: SiteOff };
   /**
    * Проекты человека для переключателя (решение 107): у каждого своя роль, current отмечает проект этого запроса.
    * Нет поля (старый ответ) или режим «поддержка»: один проект, переключателя нет.
@@ -1287,6 +1291,8 @@ export interface AdminClient {
   yandex: "connected" | "action_required" | "revoked" | null;
   /** Пауза публикаций клиента (Issue #242): null, если публикации не на паузе. */
   publishing_paused: { at: string; reason: string; by: "client" | "admin" | null } | null;
+  /** Сайт отключен владельцем проекта (решение 917): вся работа стоит. null или нет поля: сайт работает. */
+  site_off?: SiteOff;
   /** Исходный срез показателей сайта (решение 85, Issue #625): состояние и сколько согласованных статей ждут его. */
   baseline: AdminClientBaseline;
   /** Владелец клиента для связи (18.12): почта подтвержденная кодом или null, способы входа. null: у клиента нет участников. */
@@ -1546,6 +1552,9 @@ export interface AdminClientList {
 
 /** Оплаты клиентов (раздел finance, Issue #93). Деньги целым числом копеек (минимальных единиц) и кодом валюты. */
 /** deleted: заглушка после исполнения удаления данных (Issue #627); ставит только исполнение, экран его не меняет. */
+/** Сайт отключен владельцем проекта (POST /api/site/off): когда. null: сайт работает. */
+export type SiteOff = { at: string } | null;
+
 export type ClientStatus = "trial" | "active" | "suspended" | "closed" | "deleted";
 /** paid: оплачен; expiring: 14 дней и меньше; upcoming: прошлых оплат нет, оплачен только будущий период; expired: сегодня не оплачен после прошлой оплаты; no_data: оплат нет. */
 export type PaymentStateKind = "paid" | "expiring" | "upcoming" | "expired" | "no_data";
@@ -2850,6 +2859,10 @@ export interface Api {
   pausePublishing(reason: string): Promise<PublishingState>;
   /** POST /api/publishing/resume (только владелец; паузу админа клиент не снимает). */
   resumePublishing(): Promise<PublishingState>;
+  /** POST /api/site/off (только владелец): отключить сайт, вся работа по нему на паузе (решение 917). */
+  turnSiteOff(): Promise<SiteOff>;
+  /** POST /api/site/on (только владелец): включить отключенный сайт. */
+  turnSiteOn(): Promise<SiteOff>;
   /** POST /api/connections/yandex/start (только владелец): адрес Яндекса для подключения Метрики и Вебмастера. */
   startConnect(opts?: { webmasterAccess: "statistics" }): Promise<string>;
   discover(): Promise<DiscoverResponse>;

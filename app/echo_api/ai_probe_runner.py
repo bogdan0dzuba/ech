@@ -30,7 +30,7 @@ from sqlalchemy.orm import Session
 from echo_api import ai_panel_service as svc
 from echo_api import ai_probe_limits as lim
 from echo_api import ai_probe_store as st
-from echo_api import alerts
+from echo_api import alerts, service_hold
 from echo_api.ai_panel import PanelError
 from echo_api.ai_providers import (
     REGISTRY,
@@ -198,7 +198,10 @@ def slot_dates(day: date, client_id) -> list[date]:
 def plan(db: Session, day: date, providers: list[Provider], run_mode: str = "fake") -> int:
     """Создать замеры на наступившие плановые даты месяца: клиент с утвержденной панелью, адаптер, дата. Повтор
     безопасен (один замер на клиента, панель, систему, вид и дату). Возвращает число созданных."""
-    clients = db.scalars(select(AiPanel.client_id).where(AiPanel.status == "approved").distinct()).all()
+    # остановленный клиент (service_hold полной ступени: заявка на удаление после срока, закрытие, отключенный
+    # владельцем сайт) новых замеров не получает
+    clients = db.scalars(select(AiPanel.client_id).where(
+        AiPanel.status == "approved", service_hold.not_held(AiPanel.client_id, service_hold.FULL)).distinct()).all()
     made = 0
     for client_id in sorted(clients, key=str):
         for provider in providers:
@@ -247,6 +250,10 @@ def run_due(factory, *, mode_value=None, day: date | None = None, notify=alerts.
             provider = registry.get(run.system, run.kind) if run is not None else None
             if run is None or run.status != "planned" or provider is None:
                 result["skipped"] += 1
+                continue
+            if service_hold.is_held(db, run.client_id, service_hold.FULL):
+                db.rollback()
+                result["service_hold"] += 1  # замер остается назначенным; устаревший закроет fail_stale_runs
                 continue
             budget = budgets.setdefault(run.client_id, Budget(CLIENT_LIMIT, hard_stop, clock=clock))
             if budget.expired():

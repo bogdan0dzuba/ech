@@ -1,5 +1,6 @@
 """Админка «Клиенты» (18.12.2026): почта владельца и способы входа, поиск, фильтры, сортировка, этап подключения,
 карточка клиента. Числа Google админу не отдаются (решение 110), нет почты это null."""
+import re
 import uuid
 
 from fastapi.testclient import TestClient
@@ -95,6 +96,7 @@ def test_filters_counts_and_pages(web, db, gw, monkeypatch):
     assert "Сломано" not in no_mail and {"Без сайта", "Только сайт", "Начато"} <= set(no_mail)
     assert out["counts"]["no_email"] == len(no_mail) == 4  # три клиента и владелец, вошедший через Яндекс ID
     assert b.get("/api/admin/clients", params={"stage": "bogus"}).status_code == 422
+    assert b.get("/api/admin/clients", params={"stage": "ready"}).status_code == 422  # этапа ready нет (926)
     page = b.get("/api/admin/clients", params={"limit": 2, "offset": 2, "sort": "name", "dir": "asc"}).json()
     assert page["matched"] == 5 and len(page["items"]) == 2
 
@@ -142,6 +144,9 @@ def test_card_who_what_where_next(web, db, gw, monkeypatch):
     assert {s["key"]: s["state"] for s in card["sources"]}["metrika"] == "problem"
     assert card["next_action"]["code"] == "fix_metrika" and card["next_action"]["who"] == "client"
     assert {"where": "metrika", "reason": "refresh_rejected"} in card["problems"]
+    # решение 926: неподключенный блог это следующий шаг публикации, а не проблема, и аналитику не заслоняет
+    assert card["next_publish"]["code"] == "publish_action_required" and card["next_publish"]["who"] == "client"
+    assert all(p["where"] != "publish" for p in card["problems"])
     assert card["site"]["url"] == "https://example.test"
     # поля строки списка для действий карточки (пауза, срез, slug) приходят тем же построителем, что у списка
     row = card["row"]
@@ -159,6 +164,7 @@ def test_card_without_email_is_honest(web, db, gw, monkeypatch):
     assert card["owner"]["email"] is None and card["owner"]["login_methods"] == ["yandex"]
     assert card["owner"]["yandex_login"] == "someone"  # для связи: логин Яндекса только в карточке
     assert card["stage"] == "registered" and card["next_action"]["code"] == "add_site" and card["site"] is None
+    assert card["next_publish"] == {"code": "add_site", "who": "client"}
 
 
 def test_card_never_shows_google_numbers(web, db, gw, monkeypatch):
@@ -168,7 +174,8 @@ def test_card_never_shows_google_numbers(web, db, gw, monkeypatch):
     rec(db, cid, "google_traffic", {"sessions": 13579, "users": 2468})
     text = b.get("/api/admin/clients/%s/overview" % cid).text
     for number in ("98765", "4321", "13579", "2468"):
-        assert number not in text
+        # число отдельным значением, а не цифры внутри случайного id или времени (id совпадал на CI PR 926)
+        assert not re.search(r"(?<![0-9A-Za-z.-])%s(?![0-9A-Za-z.-])" % number, text), number
     card = b.get("/api/admin/clients/%s/overview" % cid).json()
     parts = {p["key"]: p for s in card["sources"] for p in s["parts"]}
     assert parts["google_search"]["observed_at"] is None  # ни даты, ни периода (решение 110)

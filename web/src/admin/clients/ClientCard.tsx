@@ -43,21 +43,24 @@ export default function ClientCard({ id }: { id: string }) {
     );
   }
   const c = q.data;
-  const next = nextActionText(c);
+  const next = nextActionText(c.next_action);
+  // connected еще не значит «выходят сами» (публикатор, слияние: решение 911), manual ставит клиент: нейтрально
+  const nextPub = c.next_publish.code === "none" ? { title: "Публикация подключена", hint: publishLabel(c.publish?.state).label } : nextActionText(c.next_publish);
   const domain = domainOf(c.site?.url ?? null);
   return (
     <div className="stack-lg">
       {back}
       <PageHead title={c.name} sub={domain ?? "Сайт не указан"}>
-        <StageBadge stage={c.stage} />
+        <StageBadge stage={c.stage} ready={c.ready} />
         {c.row.site_off && <Badge tone="warn">Сайт отключен клиентом {fmtDate(c.row.site_off.at)}</Badge>}
         {c.row.publishing_paused && <Badge tone="warn">Публикации на паузе</Badge>}
       </PageHead>
 
-      <Section title="Что дальше" aside={<Badge tone={c.next_action.who === "client" ? "warn" : c.next_action.who === "team" ? "accent" : "ok"}>{WHO[c.next_action.who]}</Badge>}>
+      {/* Две готовности раздельно (решение 926): аналитика не ждет блога, неподключенный блог не прячет проблем аналитики. */}
+      <Section title="Что дальше">
         <div className="stack cl-tight">
-          <b>{next.title}</b>
-          <p className="small muted">{next.hint}</p>
+          <NextRow id="analytics" title="Аналитика" text={next} who={c.next_action.who} />
+          <NextRow id="publish" title="Публикация статей" text={nextPub} who={c.next_publish.who} />
           {c.problems.length > 0 && (
             <ul className="cl-problems" aria-label="Где проблема">
               {c.problems.map((p) => (
@@ -69,7 +72,7 @@ export default function ClientCard({ id }: { id: string }) {
               ))}
             </ul>
           )}
-          <p className="xs muted">Этап: {STAGE[c.stage].label}. {STAGE[c.stage].hint}.</p>
+          <p className="xs muted">Этап аналитики: {STAGE[c.stage].label}. {STAGE[c.stage].hint}.</p>
         </div>
       </Section>
 
@@ -99,6 +102,21 @@ export default function ClientCard({ id }: { id: string }) {
       <Section title="Действия">
         <ClientActions row={c.row} canRename={c.can_rename_slug} onChanged={q.retry} />
       </Section>
+    </div>
+  );
+}
+
+function NextRow({ id, title, text, who }: { id: string; title: string; text: { title: string; hint: string }; who: keyof typeof WHO }) {
+  return (
+    <div className="stack cl-tight" data-next={id}>
+      <div className="row-between">
+        <span>
+          <span className="muted">{title}: </span>
+          <b>{text.title}</b>
+        </span>
+        <Badge tone={who === "client" ? "warn" : who === "team" ? "accent" : "ok"}>{WHO[who]}</Badge>
+      </div>
+      <p className="small muted">{text.hint}</p>
     </div>
   );
 }

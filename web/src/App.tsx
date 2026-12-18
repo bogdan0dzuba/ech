@@ -22,6 +22,7 @@ import SiteEdit from "./screens/SiteEdit";
 import SitePlan from "./screens/SitePlan";
 import Strategy from "./screens/Strategy";
 import { LoadingBlock, ToastHost } from "./ui/kit";
+import VersionWatch from "./VersionWatch";
 
 // Админка в отдельном чанке: клиент его не скачивает (грузится только после проверки роли).
 const AdminApp = lazy(() => import("./admin/AdminApp"));
@@ -72,6 +73,7 @@ export default function App() {
         <Route path="*" element={<Navigate to="/" replace />} />
       </Routes>
       <ToastHost />
+      <VersionWatch />
     </BrowserRouter>
   );
 }

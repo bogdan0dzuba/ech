@@ -437,11 +437,13 @@ class GoogleApi:
             raise ApiError("unavailable")  # NaN, бесконечность и отрицательные числа не принимаются
         return out
 
-    def _gsc_daily(self, token, site_url, start, end, generative):
+    def _gsc_daily(self, token, site_url, start, end, generative, fresh=False):
         if not valid_site_url(site_url):
             raise ApiError("bad_id")
         url = GSC_QUERY % urllib.parse.quote(site_url, safe="")
-        body = {"startDate": start, "endDate": end, "dataState": "final", "dimensions": ["date"],
+        # fresh: dataState=all, свежие неокончательные данные последних дней (оперативные числа, решение 937); для
+        # периодов анализа только final
+        body = {"startDate": start, "endDate": end, "dataState": "all" if fresh else "final", "dimensions": ["date"],
                 "rowLimit": DAILY_MAX_ROWS}
         if generative:
             body["scope"] = GENERATIVE_SCOPE
@@ -460,12 +462,13 @@ class GoogleApi:
             raise ApiError("unavailable") from None
         return out
 
-    def gsc_daily(self, token, site_url, start, end):
+    def gsc_daily(self, token, site_url, start, end, fresh=False):
         """Показы, клики, CTR (доля) и средняя позиция Google по дням start..end (YYYY-MM-DD): тот же метод чтения
         searchAnalytics.query с разрезом dimensions=["date"] (догрузка и числа одного дня, Issue #643). Возвращает
         {"YYYY-MM-DD": {...}}; дня, за который Google строки не прислал, в ответе нет (так Google отдает и день без
-        показов, и день без данных: вызывающий их не различает и нулем не считает)."""
-        return self._gsc_daily(token, site_url, start, end, generative=False)
+        показов, и день без данных: вызывающий их не различает и нулем не считает). fresh: вместе с неокончательными
+        данными последних дней (dataState=all, оперативные числа, решение 937)."""
+        return self._gsc_daily(token, site_url, start, end, generative=False, fresh=fresh)
 
     def gsc_generative_daily(self, token, site_url, start, end):
         """То же по генеративному поиску (scope=generativeAi, как gsc_generative_totals): показы, клики и CTR по дням,

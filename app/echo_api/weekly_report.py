@@ -137,7 +137,8 @@ def first_week(db: Session, client_id) -> date | None:
     (самое раннее fetched_at строк site_metric_history по Москве). Нет ни одной строки: None, проект «без источников».
     Строки Google не берутся (отключение Google стирает их и сдвинуло бы границу вперед), строки догрузки тоже
     (повторная догрузка заменяет их fetched_at, приемка 744, Ж5); если наблюдений нет, то по всем строкам."""
-    mine = SiteMetricHistory.client_id == client_id
+    # оперативные числа (grain fresh, решение 937) заменяются при каждом обновлении: днем первого сбора не считаются
+    mine = (SiteMetricHistory.client_id == client_id) & (SiteMetricHistory.grain != "fresh")
     first = None
     for extra in ((SiteMetricHistory.source.notin_(GOOGLE_SOURCES), SiteMetricHistory.origin == "observed"),
                   (SiteMetricHistory.source.notin_(GOOGLE_SOURCES),), ()):

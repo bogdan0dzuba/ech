@@ -59,10 +59,26 @@ def test_stages_in_order(db):
     e = make(db, yandex="active", engine="other", blog_place="path", blog_url="https://x.example.test/blog/",
              **CHOSEN)
     out = cs.stages(db, [a, b, c, d, e], client_overview.publish_state)
+    # решение 926: этап это готовность аналитики; публикация отдельно и этап не меняет
     assert [out[x]["stage"] for x in (a, b, c, d, e)] == ["registered", "site_added", "connecting",
-                                                          "analytics_connected", "ready"]
+                                                          "analytics_connected", "analytics_connected"]
     assert out[e]["publish"] == "manual" and out[d]["publish"] == "action_required"
-    assert out[a]["publish"] is None and out[c]["publish"] is None  # проверка публикации только при аналитике
+    # «Готов к работе» (поручение 18.12, п. 4; Issue 915) производной отметкой: аналитика и публикация вместе
+    assert out[e]["ready"] is True and out[e]["status"] == "ready"
+    assert out[d]["ready"] is False and out[d]["status"] == "analytics_connected"
+    assert out[a]["publish"] is None  # без сайта публикацию не проверяем
+    # блог подключен (раздел сайта) раньше аналитики: готовность публикации видна, этап остается «подключает аналитику»
+    f = make(db, yandex="active", engine="other", blog_place="path", blog_url="https://y.example.test/blog/")
+    out = cs.stages(db, [b, c, f], client_overview.publish_state)
+    assert out[f]["stage"] == "connecting" and out[f]["publish"] == "manual"
+    assert out[f]["ready"] is False and out[f]["status"] == "connecting"  # публикация без аналитики не «готов»
+    assert out[b]["publish"] == "action_required" and out[c]["publish"] == "action_required"
+    # сайт отключен владельцем (решение 917): «Готов к работе» снимается, этап аналитики прежний (приемка PR 926, С2)
+    db.get(Client, e).site_off_at = now()
+    db.flush()
+    out = cs.stages(db, [e], client_overview.publish_state)
+    assert out[e]["stage"] == "analytics_connected" and out[e]["ready"] is False
+    assert out[e]["status"] == "analytics_connected"
 
 
 def test_sources_not_connected_and_todo(db):
@@ -173,13 +189,23 @@ def test_list_states_match_client_health_page(db, name):
 
 def test_next_action_order():
     src = lambda **k: {key: {"state": k.get(key, "ok"), "reason": None} for key in cs.SOURCE_KEYS}  # noqa: E731
-    assert cs.next_action("registered", src(), None)["code"] == "add_site"
-    assert cs.next_action("site_added", src(metrika="off", webmaster="off"), None)["code"] == "connect_yandex"
-    assert cs.next_action("connecting", src(metrika="problem"), None)["code"] == "fix_metrika"
-    assert cs.next_action("connecting", src(metrika="todo"), None)["code"] == "pick_counter"
-    assert cs.next_action("connecting", src(webmaster="todo"), None)["code"] == "pick_host"
-    team = cs.next_action("analytics_connected", src(), {"state": "team_pending"})
-    assert team == {"code": "publish_team_pending", "who": "team", "reason": None}
-    assert cs.next_action("analytics_connected", src(metrika="waiting"), None)["code"] == "wait_first_data"
-    assert cs.next_action("ready", src(), {"state": "connected"})["who"] == "none"
-    assert cs.next_action("ready", src(gsc="problem"), {"state": "connected"})["code"] == "fix_google"
+    assert cs.next_action("registered", src())["code"] == "add_site"
+    assert cs.next_action("site_added", src(metrika="off", webmaster="off"))["code"] == "connect_yandex"
+    assert cs.next_action("connecting", src(metrika="problem"))["code"] == "fix_metrika"
+    assert cs.next_action("connecting", src(metrika="todo"))["code"] == "pick_counter"
+    assert cs.next_action("connecting", src(webmaster="todo"))["code"] == "pick_host"
+    assert cs.next_action("analytics_connected", src(metrika="waiting"))["code"] == "wait_first_data"
+    assert cs.next_action("analytics_connected", src())["who"] == "none"
+    assert cs.next_action("analytics_connected", src(gsc="problem"))["code"] == "fix_google"
+
+
+def test_next_publish_separate():
+    """Решение 926: публикация своим действием; ждущий блог не прячет ожидание первых чисел и сбой Google."""
+    assert cs.next_publish(False, None) == {"code": "add_site", "who": "client"}
+    assert cs.next_publish(True, None) == {"code": "publish_unknown", "who": "team"}
+    assert cs.next_publish(True, {"state": "team_pending"}) == {"code": "publish_team_pending", "who": "team",
+                                                                "reason": None}
+    fix = cs.next_publish(True, {"state": "action_required", "fix": "connect_blog"})
+    assert fix == {"code": "publish_action_required", "who": "client", "reason": "connect_blog"}
+    assert cs.next_publish(True, {"state": "connected"})["who"] == "none"
+    assert cs.next_publish(True, {"state": "manual"})["who"] == "none"

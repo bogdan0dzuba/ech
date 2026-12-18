@@ -6,7 +6,7 @@ import type { Api, HomeResults, Me, MetricDaySource, MetricPeriod, MetricPeriods
 import { SessionProvider, useSession } from "../auth/session";
 import { GA4_SCOPE, GSC_SCOPE } from "../google";
 import Home from "./Home";
-import { emptyHomeResults, homeStubs } from "./homeStubs";
+import { emptyHomeResults, homeStubs, pcStub } from "./homeStubs";
 
 // Главная владельца бизнеса (B14.11, решение 134): нет данных не ноль, Google отдельно, «с начала» без контрольного сравнения,
 // сбой блока не роняет экран, без тарифа нет нулей, закрытые в поддержке маршруты не запрашиваются.
@@ -47,6 +47,7 @@ async function show(me: Me, over: Record<string, unknown> = {}) {
     listArticles: vi.fn().mockResolvedValue([]),
     getSitePlan: vi.fn().mockResolvedValue({ site: null, running: false, started_at: null, finished_at: null, plan: null, outdated: false, retry_after: 0, waiting: false }),
     getWordPressAccess: vi.fn().mockResolvedValue({ status: "connected" }),
+    getPublishConnection: vi.fn().mockResolvedValue(pcStub("connected", "wordpress")),
     ...over,
   };
   render(

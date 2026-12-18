@@ -76,7 +76,8 @@ def _items(db: Session, page: list[dict]) -> list[dict]:
             "plan": None if r["plan"] is None else {"title": r["plan"]["title"]},
             "stage": r["stage"],
             "sources": {k: v["state"] for k, v in r["sources"].items()},  # metrika, webmaster, gsc, ga4
-            "publish": r["publish"],  # connected, manual, ...; null: проверка не нужна или не вышла
+            "publish": r["publish"],  # connected, manual, ...; null: нет сайта или проверка не вышла
+            "ready": r["ready"],  # «Готов к работе»: аналитика подключена и публикация работает (решение 926)
             "problem": r["problem"],
         })
     return items
@@ -87,7 +88,7 @@ def clients_list(
     limit: int = Query(100, ge=1, le=200),
     offset: int = Query(0, ge=0, le=100000),
     q: str = Query("", max_length=100),  # поиск по названию, адресу сайта и почте владельца
-    stage: str | None = Query(None, pattern="^(registered|site_added|connecting|analytics_connected|ready)$"),
+    stage: str | None = Query(None, pattern="^(registered|site_added|connecting|analytics_connected)$"),
     problem: bool = False,  # только с проблемой: источник в сбое или публикация сломана
     no_email: bool = False,  # только без подтвержденной почты владельца
     sort: str = Query("created", pattern="^(created|activity|name|domain|stage|email)$"),

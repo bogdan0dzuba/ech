@@ -19,6 +19,9 @@ import {
   type CompanyConfirmBody,
   type CompanyDraftOp,
   type FinAccountInput,
+  type FreshNumbers,
+  type FreshSource,
+  type FreshStatus,
   type FinAccountPatch,
   type FinCategoryInput,
   type FinCategoryPatch,
@@ -896,7 +899,7 @@ export function normalizeAdminBaseline(raw: unknown): AdminBaseline {
   };
 }
 
-const CLIENT_STAGES: ClientStage[] = ["registered", "site_added", "connecting", "analytics_connected", "ready"];
+const CLIENT_STAGES: ClientStage[] = ["registered", "site_added", "connecting", "analytics_connected"];
 const CLIENT_SOURCE_KEYS: ClientSourceKey[] = ["metrika", "webmaster", "gsc", "ga4"];
 const CLIENT_SOURCE_STATES: ClientSourceState[] = ["ok", "stale", "waiting", "todo", "problem", "off"];
 const LOGIN_METHODS: ClientLoginMethod[] = ["yandex", "email", "password"];
@@ -938,6 +941,7 @@ function normalizeAdminClient(x: unknown): AdminClient {
     stage: clientStage(o.stage),
     sources: Object.fromEntries(CLIENT_SOURCE_KEYS.map((k) => [k, sourceState(src[k])])) as Record<ClientSourceKey, ClientSourceState>,
     publish: strOrNull(o.publish),
+    ready: o.ready === true,
     problem: o.problem === true,
     site_off: normalizeSiteOff(o.site_off),
     publishing_paused: o.publishing_paused
@@ -978,6 +982,8 @@ export function normalizeClientCard(raw: unknown): AdminClientCard {
   const site = r.site && typeof r.site === "object" ? asObj(r.site) : null;
   const pub = r.publish && typeof r.publish === "object" ? asObj(r.publish) : null;
   const next = asObj(r.next_action);
+  const nextPub = asObj(r.next_publish);
+  const who = (v: unknown) => (v === "client" || v === "team" ? v : "none");
   return {
     id: reqId(r.id),
     name: str(r.name),
@@ -999,9 +1005,12 @@ export function normalizeClientCard(raw: unknown): AdminClientCard {
           return { key: str(q.key), title: str(q.title), status: str(q.status), reason: strOrNull(q.reason), observed_at: strOrNull(q.observed_at), have: countOr0(q.have), total: countOr0(q.total) };
         }),
       })),
+    ready: r.ready === true,
     publish: pub ? { state: strOrNull(pub.state), kind: strOrNull(pub.kind), reason: strOrNull(pub.reason), fix: strOrNull(pub.fix), handoff: strOrNull(pub.handoff), blog_place: strOrNull(pub.blog_place) } : null,
     problems: (Array.isArray(r.problems) ? r.problems : []).map((p) => ({ where: str(asObj(p).where), reason: strOrNull(asObj(p).reason) })),
-    next_action: { code: str(next.code, "none"), who: next.who === "client" || next.who === "team" ? next.who : "none", reason: strOrNull(next.reason) },
+    next_action: { code: str(next.code, "none"), who: who(next.who), reason: strOrNull(next.reason) },
+    // старый ответ без next_publish: «нет данных», а не «все в порядке»
+    next_publish: { code: str(nextPub.code, "publish_unknown"), who: r.next_publish ? who(nextPub.who) : "team", reason: strOrNull(nextPub.reason) },
     row: normalizeAdminClient(r.row),
     can_rename_slug: r.can_rename_slug === true,
   };
@@ -1683,6 +1692,45 @@ function metricDays(v: unknown): MetricDay[] {
     out.push({ day: d.day, state: has ? "ok" : d.state === "empty" ? "empty" : "missing", values: has ? values : null });
   }
   return out.sort((a, b) => (a.day < b.day ? -1 : a.day > b.day ? 1 : 0));
+}
+
+const FRESH_STATUSES: FreshStatus[] = [...HEALTH_STATUSES, "not_supported"];
+function freshDay(v: unknown): MetricDay | null {
+  const [d] = metricDays([v]);
+  return d ?? null;
+}
+
+/** Оперативные числа (решение 937). Неизвестный статус = no_data, битое число = null (не ноль), чисел у закрытого нет. */
+export function normalizeFreshNumbers(raw: unknown): FreshNumbers {
+  const r = asObj(raw);
+  if (!Array.isArray(r.sources)) throw new ApiRequestError("bad_response", 502);
+  const sources: FreshSource[] = r.sources.filter(isRec).filter((o) => typeof o.source === "string").map((o) => {
+    const known = FRESH_STATUSES.includes(o.status as FreshStatus);
+    const status: FreshStatus = known ? (o.status as FreshStatus) : "no_data";
+    // числа только у ok и no_data (дни без строк); незнакомый статус: чисел рядом с «нет данных» не показываем
+    const shows = known && (status === "ok" || status === "no_data");
+    const w = isRec(o.week) ? o.week : null;
+    const lag = typeof o.lag_days === "number" && Number.isInteger(o.lag_days) && o.lag_days >= 0 ? o.lag_days : 0;
+    return {
+      source: str(o.source),
+      title: str(o.title),
+      origin: str(o.origin),
+      status,
+      reason: strOrNull(o.reason),
+      preliminary: o.preliminary !== false,
+      fetched_at: shows ? strOrNull(o.fetched_at) : null,
+      lag_days: lag,
+      settled_through: isoDay(o.settled_through),
+      latest_settled_day: isoDay(o.latest_settled_day),
+      metrics: metricList(o.metrics),
+      today: shows ? freshDay(o.today) : null,
+      yesterday: shows ? freshDay(o.yesterday) : null,
+      week: shows && w ? { values: numMap(w.values), days: intOr0(w.days), days_with_data: intOr0(w.days_with_data), from_day: isoDay(w.from_day) } : null,
+      days: shows ? metricDays(o.days) : [],
+      last_error: strOrNull(o.last_error),
+    };
+  });
+  return { today: str(r.today), generated_at: str(r.generated_at), refreshing: r.refreshing === true, sources };
 }
 
 /** Ряд по дням. Точка без чисел или с битыми числами = пропуск (values null), а не ноль. */
@@ -2771,6 +2819,7 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
     getSiteHealth: async () => normalizeSiteHealth(await must<unknown>("GET", "/api/site/health")),
     getMetricPeriods: async (source: MetricDaySource, period: AnalyticsPeriod, opts?: { range?: DateRange; scope?: MetricScope }) =>
       normalizeMetricPeriods(await must<unknown>("GET", `/api/site/health/periods?${periodQuery({ source, period }, period, opts?.range, opts?.scope)}`), period),
+    getFreshNumbers: async () => normalizeFreshNumbers(await must<unknown>("GET", "/api/site/health/fresh")),
     getChartMarkers: async (period: AnalyticsPeriod, range?: DateRange) =>
       normalizeChartMarkers(await must<unknown>("GET", `/api/site/health/markers?${periodQuery({}, period, range)}`)),
     getInsights: async (period: AnalyticsPeriod, range?: DateRange) =>

@@ -1,0 +1,56 @@
+{
+  "schema": 1,
+  "url": "https://pryamoy-ugol.example/",
+  "pages": {
+    "/": {
+      "file": "pages/index.html"
+    },
+    "/blog/": {
+      "file": "pages/blog.html"
+    },
+    "/blog/kak-vybrat-plitku/": {
+      "file": "pages/blog__kak-vybrat-plitku.html"
+    },
+    "/ceny/": {
+      "file": "pages/ceny.html"
+    },
+    "/dokumenty/": {
+      "file": "pages/dokumenty.html"
+    },
+    "/garantii/": {
+      "file": "pages/garantii.html"
+    },
+    "/kontakty/": {
+      "file": "pages/kontakty.html"
+    },
+    "/o-kompanii/": {
+      "file": "pages/o-kompanii.html"
+    },
+    "/politika/": {
+      "file": "pages/politika.html"
+    },
+    "/portfolio/": {
+      "file": "pages/portfolio.html"
+    },
+    "/robots.txt": {
+      "file": "pages/robots.txt",
+      "content_type": "text/plain; charset=utf-8"
+    },
+    "/sitemap.xml": {
+      "file": "pages/sitemap.xml",
+      "content_type": "application/xml"
+    },
+    "/uslugi/": {
+      "file": "pages/uslugi.html"
+    },
+    "/uslugi/dizajn-proekt/": {
+      "file": "pages/uslugi__dizajn-proekt.html"
+    },
+    "/uslugi/remont-kvartir/": {
+      "file": "pages/uslugi__remont-kvartir.html"
+    },
+    "/voprosy/": {
+      "file": "pages/voprosy.html"
+    }
+  }
+}

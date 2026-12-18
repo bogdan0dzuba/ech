@@ -1,0 +1,29 @@
+{
+  "schema": 1,
+  "url": "https://klimat-v-dome.example/",
+  "pages": {
+    "/": {
+      "file": "pages/index.html"
+    },
+    "/ceny/": {
+      "file": "pages/ceny.html"
+    },
+    "/kontakty/": {
+      "file": "pages/kontakty.html"
+    },
+    "/robots.txt": {
+      "file": "pages/robots.txt",
+      "content_type": "text/plain; charset=utf-8"
+    },
+    "/sitemap.xml": {
+      "file": "pages/sitemap.xml",
+      "content_type": "application/xml"
+    },
+    "/uslugi/chistka/": {
+      "file": "pages/uslugi__chistka.html"
+    },
+    "/uslugi/montazh/": {
+      "file": "pages/uslugi__montazh.html"
+    }
+  }
+}

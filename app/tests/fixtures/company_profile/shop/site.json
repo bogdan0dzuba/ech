@@ -1,0 +1,53 @@
+{
+  "schema": 1,
+  "url": "https://list-i-par.example/",
+  "template": {
+    "pattern": "/catalog/{section}/{slug}/",
+    "file": "product.html",
+    "items": "products.json",
+    "note": "500 страниц товаров собираются загрузчиком из шаблона; {price} это цена без пробелов"
+  },
+  "pages": {
+    "/": {
+      "file": "pages/index.html"
+    },
+    "/catalog/": {
+      "file": "pages/catalog.html"
+    },
+    "/catalog/chernyj-chaj/": {
+      "file": "pages/catalog__chernyj-chaj.html"
+    },
+    "/catalog/posuda/": {
+      "file": "pages/catalog__posuda.html"
+    },
+    "/catalog/puer/": {
+      "file": "pages/catalog__puer.html"
+    },
+    "/catalog/ulun/": {
+      "file": "pages/catalog__ulun.html"
+    },
+    "/catalog/zelenyj-chaj/": {
+      "file": "pages/catalog__zelenyj-chaj.html"
+    },
+    "/dostavka/": {
+      "file": "pages/dostavka.html"
+    },
+    "/kontakty/": {
+      "file": "pages/kontakty.html"
+    },
+    "/o-magazine/": {
+      "file": "pages/o-magazine.html"
+    },
+    "/oplata/": {
+      "file": "pages/oplata.html"
+    },
+    "/robots.txt": {
+      "file": "pages/robots.txt",
+      "content_type": "text/plain; charset=utf-8"
+    },
+    "/sitemap.xml": {
+      "file": "pages/sitemap.xml",
+      "content_type": "application/xml"
+    }
+  }
+}

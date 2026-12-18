@@ -8,10 +8,12 @@ export const STAGE: Record<ClientStage, { label: string; hint: string }> = {
   registered: { label: "Зарегистрирован", hint: "Вошел в кабинет, сайт еще не добавил" },
   site_added: { label: "Добавил сайт", hint: "Сайт указан, ничего не подключено" },
   connecting: { label: "Подключает аналитику", hint: "Подключение начато, счетчик или сайт в Вебмастере не выбраны" },
-  analytics_connected: { label: "Аналитика подключена", hint: "Метрика и Вебмастер выбраны, публикация статей еще не готова" },
-  ready: { label: "Готов к работе", hint: "Аналитика подключена, статьи выходят на сайт" },
+  analytics_connected: { label: "Аналитика подключена", hint: "Метрика и Вебмастер выбраны: клиент готов к сбору чисел; публикация статей готовится отдельно" },
 };
-export const STAGES: ClientStage[] = ["registered", "site_added", "connecting", "analytics_connected", "ready"];
+/** «Готов к работе» (поручение владельца 18.12, п. 4): не этап, а итог двух готовностей, сервер дает поле ready. */
+export const READY_LABEL = "Готов к работе";
+/** Этап это готовность аналитики (решение 926): публикация статей своей строкой и своим следующим действием. */
+export const STAGES: ClientStage[] = ["registered", "site_added", "connecting", "analytics_connected"];
 
 export const SOURCE: Record<ClientSourceKey, { label: string; short: string; optional?: boolean }> = {
   metrika: { label: "Яндекс Метрика", short: "Метрика" },
@@ -51,8 +53,8 @@ export const PUBLISH: Record<string, { label: string; tone?: Tone }> = {
   action_required: { label: "Не подключена", tone: "warn" },
   error: { label: "Сбой доступа", tone: "crit" },
 };
-/** Публикация не проверялась (до подключения аналитики) это не «не готова»: честно «не проверялась». */
-export const publishLabel = (state: string | null | undefined) => (state ? (PUBLISH[state] ?? { label: "Нет данных" }) : { label: "Не проверялась" });
+/** Нет состояния публикации (нет сайта или проверка не прочиталась) это не «не готова»: честно «нет данных». */
+export const publishLabel = (state: string | null | undefined) => (state ? (PUBLISH[state] ?? { label: "Нет данных" }) : { label: "Нет данных" });
 
 /** Что не так с источником: причина с сервера словами. Неизвестная причина показывается кодом, а не выдумкой. */
 const REASON: Record<string, string> = {
@@ -112,8 +114,8 @@ export interface NextText {
   title: string;
   hint: string;
 }
-export function nextActionText(card: Pick<AdminClientCard, "next_action">): NextText {
-  const { code, reason } = card.next_action;
+export function nextActionText(action: AdminClientCard["next_action"]): NextText {
+  const { code, reason } = action;
   const why = reasonText(reason) ?? publishFixText(reason);
   switch (code) {
     case "add_site":
@@ -134,6 +136,8 @@ export function nextActionText(card: Pick<AdminClientCard, "next_action">): Next
       return { title: "Публикацию подключает помощник клиента", hint: "Клиент передал задачу ИИ-агенту или разработчику. Если долго тихо, напишите клиенту." };
     case "publish_team_pending":
       return { title: "Публикацию настраиваем мы", hint: "Доступ клиент дал, остальное за Echo AI: формат статьи или подключение на сервере." };
+    case "publish_unknown":
+      return { title: "Состояние публикации не прочиталось", hint: "Нет данных. Откройте карточку позже или проверьте подключение блога у клиента." };
     case "publish_error":
       return { title: "Доступ к сайту для публикации перестал работать", hint: why ?? "Клиенту нужно обновить доступ в «Подключениях»." };
     case "wait_first_data":

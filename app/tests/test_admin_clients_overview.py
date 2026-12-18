@@ -4,7 +4,7 @@ import re
 import uuid
 
 from fastapi.testclient import TestClient
-from helpers import ORIGIN, sign_in
+from helpers import ORIGIN, sign_in, stable_text
 from sqlalchemy import select, update
 from test_client_stage import CHOSEN, make, rec
 
@@ -190,7 +190,7 @@ def test_card_never_shows_google_numbers(web, db, gw, monkeypatch):
     parts = {p["key"]: p for s in card["sources"] for p in s["parts"]}
     assert parts["google_search"]["observed_at"] is None  # ни даты, ни периода (решение 110)
     assert {s["key"]: s["state"] for s in card["sources"]}["gsc"] == "ok"
-    assert "98765" not in b.get("/api/admin/clients").text
+    assert "98765" not in stable_text(b.get("/api/admin/clients").text)
 
 
 def test_card_yandex_parts_have_date_and_counts_but_no_values(web, db, gw, monkeypatch):
@@ -198,7 +198,8 @@ def test_card_yandex_parts_have_date_and_counts_but_no_values(web, db, gw, monke
     cid = make(db, "Яндекс", yandex="active", **CHOSEN)
     rec(db, cid, "goals", {"visits": 24680, "visits_no_robots": 24000})
     card = b.get("/api/admin/clients/%s/overview" % cid)
-    assert "24680" not in card.text and "24000" not in card.text  # числа клиента в админку не идут
+    stable = stable_text(card.text)
+    assert "24680" not in stable and "24000" not in stable  # числа клиента в админку не идут
     goals = next(p for s in card.json()["sources"] for p in s["parts"] if p["key"] == "goals")
     assert goals["observed_at"] is not None and goals["have"] == 2 and goals["status"] == "ok"
 

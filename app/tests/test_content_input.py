@@ -16,7 +16,7 @@ import sys
 import zipfile
 
 import pytest
-from helpers import ORIGIN
+from helpers import ORIGIN, stable_text
 from sqlalchemy import select, text
 from sqlalchemy.orm.attributes import flag_modified
 from test_strategy_generation_input import load_script, ready
@@ -136,7 +136,7 @@ def test_plan_rows_equal_admin_generation_export(full, db):
 
 
 def test_no_contacts_google_numbers_or_queries_in_output(full, db):
-    text_ = json.dumps(run(db), ensure_ascii=False)
+    text_ = stable_text(run(db))
     for secret in ("secret.person@example.org", "+7 912 345-67-89", "Иван Сидоров", "987654", "765432"):
         assert secret not in text_
 

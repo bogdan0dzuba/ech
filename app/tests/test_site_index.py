@@ -5,7 +5,7 @@ audit_crawl и site_index. Критерии Issue: сайт на 430 стран�
 проверка» переводится человеком и попадает в план.
 """
 import pytest
-from helpers import ORIGIN, sign_in
+from helpers import ORIGIN, sign_in, stable_text
 from sqlalchemy import select, text
 from test_site_plan import HOME, Site, html, probe, sitemap
 from test_site_plan_api import FakeTools
@@ -490,7 +490,7 @@ def test_support_mode_does_not_see_google_numbers_in_strategy(web, db, gw, monke
     gsc = [s for s in seen.json()["strategy"]["result"]["state"] if s["key"] == "gsc"][0]
     assert gsc["status"] == "no_data" and gsc["reason"] == "support_hidden" and gsc["items"] == []
     assert gsc["period"] is None and gsc["observed_at"] is None
-    assert "98765" not in json.dumps(seen.json())
+    assert "98765" not in stable_text(seen.json())
 
 
 # ---------------------------------------------------------------- проход: метка, смена адреса, старые ответы

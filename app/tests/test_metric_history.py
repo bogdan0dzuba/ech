@@ -10,7 +10,7 @@ import uuid
 from datetime import datetime, time, timedelta
 
 import pytest
-from helpers import ORIGIN, sign_in
+from helpers import ORIGIN, sign_in, stable_text
 from sqlalchemy import create_engine, func, select, text
 from sqlalchemy.engine import make_url
 
@@ -212,7 +212,7 @@ def test_history_failure_does_not_block_current_numbers(web, db, client, monkeyp
     db.expire_all()
     assert db.get(SiteMetric, (client, "goals")).data == {"visits": 4321, "visits_no_robots": 7}
     assert db.scalar(select(func.count()).select_from(SiteMetricHistory)) == 0
-    assert "история чисел" in caplog.text and "4321" not in caplog.text
+    assert "история чисел" in caplog.text and "4321" not in stable_text(caplog.text)
 
 
 def test_old_points_are_purged_for_this_client_and_source_only(web, db, client, gw):
@@ -331,7 +331,7 @@ def test_client_sees_only_own_series(web, db, client, gw):
     oid = other.get("/api/me").json()["client"]["id"]
     make_site(db, oid)  # тот же счетчик и сайт: чтение строго по client_id
     body = history(web, client=other)
-    assert body["status"] == "no_data" and "98765" not in json.dumps(body)
+    assert body["status"] == "no_data" and "98765" not in stable_text(body)
 
 
 # ---- сравнение окон -----------------------------------------------------------------------------------------
@@ -467,7 +467,7 @@ def test_support_mode_sees_no_google_series(web, db, gw, monkeypatch):
     seen = history(web, "google_search")
     assert (seen["status"], seen["reason"], seen["compare"]) == ("no_data", "support_hidden", None)
     assert all(p["values"] is None and p["fetched_at"] is None for p in seen["points"])
-    assert "900" not in json.dumps(seen["points"]) and "4.44" not in json.dumps(seen)
+    assert "900" not in stable_text(seen["points"]) and "4.44" not in stable_text(seen)
     assert history(web, "goals")["compare"]["current"]["values"]["visits"] == 4567  # Яндекс поддержка видит
     logged = db.scalar(text("SELECT count(*) FROM platform_audit_log WHERE action = 'support.request' "
                             "AND detail->>'route' = '/api/site/health/history'"))

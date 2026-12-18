@@ -77,6 +77,8 @@ import {
   type AdminRepoFormat,
   type AdminRepoFormatSuggestion,
   type AdminWebmasterQueries,
+  type WebmasterCandidate,
+  type WebmasterCandidates,
   type PackageHistoryItem,
   type PackageInfo,
   type PackageReason,
@@ -161,6 +163,9 @@ import {
   type ClientStatus,
   type FinClientCard,
   type FinClientList,
+  type FinCommerce,
+  type FinCommerceSummary,
+  type FinanceStatus,
   type FinTx,
   type PaymentInput,
   type PaymentState,
@@ -1206,6 +1211,37 @@ function normalizeFinClientBase(o: Record<string, unknown>) {
     created_at: str(o.created_at),
     last_login_at: strOrNull(o.last_login_at),
     payment: normalizePaymentState(o.payment),
+    commerce: normalizeFinCommerce(o.commerce),
+  };
+}
+
+const FINANCE_STATUSES: FinanceStatus[] = ["no_tariff", "awaiting_payment", "paid", "expiring", "overdue", "free", "ended"];
+
+export function normalizeFinCommerce(raw: unknown): FinCommerce | null {
+  if (!raw || typeof raw !== "object") return null;
+  const o = raw as Record<string, unknown>;
+  const st = FINANCE_STATUSES.find((s) => s === o.finance_status);
+  if (!st) return null; // незнакомый статус: «нет данных», а не догадка
+  return {
+    finance_status: st,
+    price_minor: intOrNull(o.price_minor),
+    paid_until: strOrNull(o.paid_until),
+    days_paid_left: intOrNull(o.days_paid_left),
+    next_payment_on: strOrNull(o.next_payment_on),
+    last_paid_on: strOrNull(o.last_paid_on),
+  };
+}
+
+export function normalizeFinCommerceSummary(raw: unknown): FinCommerceSummary | null {
+  if (!raw || typeof raw !== "object") return null;
+  const o = raw as Record<string, unknown>;
+  return {
+    paying: countOr0(o.paying),
+    mrr_minor: countOr0(o.mrr_minor),
+    avg_minor: intOrNull(o.avg_minor),
+    expected_30d_minor: countOr0(o.expected_30d_minor),
+    price_missing: countOr0(o.price_missing),
+    internal: countOr0(o.internal),
   };
 }
 
@@ -1222,6 +1258,7 @@ export function normalizeFinClients(raw: unknown): FinClientList {
     upcoming: countOr0(r.upcoming),
     no_data: countOr0(r.no_data),
     today: str(r.today),
+    commerce: normalizeFinCommerceSummary(r.commerce),
     items: r.items.map((x) => normalizeFinClientBase(asObj(x))),
   };
 }
@@ -2562,6 +2599,43 @@ export function normalizeAdminWebmasterQueries(raw: unknown): AdminWebmasterQuer
     dropped_pii: num(r.dropped_pii) ?? 0,
     enabled: r.enabled === true,
     rows,
+    candidates: normalizeWebmasterCandidates(r.candidates),
+  };
+}
+
+function normalizeWebmasterCandidates(raw: unknown): WebmasterCandidates {
+  const r = raw && typeof raw === "object" && !Array.isArray(raw) ? asObj(raw) : {}; // сервер до решения 980 кандидатов не присылал
+  const num = (v: unknown): number | null => (typeof v === "number" && Number.isFinite(v) && v >= 0 ? v : null);
+  const band = (v: unknown): "top3" | "page1" | null => (v === "top3" || v === "page1" ? v : null);
+  const items: WebmasterCandidate[] = [];
+  for (const x of Array.isArray(r.items) ? r.items : []) {
+    if (!x || typeof x !== "object" || Array.isArray(x)) continue;
+    const o = asObj(x);
+    const b = band(o.band);
+    const shows = num(o.shows);
+    const position = num(o.position);
+    if (typeof o.query !== "string" || b === null || shows === null || position === null) continue; // строка без числа не рисуется
+    items.push({ query: o.query, band: b, shows, clicks: num(o.clicks), queries: num(o.queries) ?? 1, position });
+  }
+  const bands = (Array.isArray(r.bands) ? r.bands : []).flatMap((x) => {
+    if (!x || typeof x !== "object" || Array.isArray(x)) return [];
+    const o = asObj(x);
+    const b = band(o.band);
+    const from = num(o.from);
+    const to = num(o.to);
+    return b !== null && from !== null && to !== null && typeof o.text === "string" ? [{ band: b, from, to, text: o.text }] : [];
+  });
+  return {
+    status: r.status === "ok" ? "ok" : "no_data",
+    reason: strOrNull(r.reason),
+    reason_text: strOrNull(r.reason_text),
+    fetched_at: strOrNull(r.fetched_at),
+    min_shows: num(r.min_shows) ?? 20,
+    max_words: num(r.max_words) ?? 3,
+    per_band: num(r.per_band) ?? 3,
+    total: num(r.total) ?? 10,
+    bands,
+    items,
   };
 }
 

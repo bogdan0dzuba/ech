@@ -33,9 +33,21 @@ describe("Оплаты клиентов (админка)", () => {
       items: [{ id: "c1", name: "Клиент 1", site_url: null, status: null, status_changed_at: null, created_at: "2026-12-01T00:00:00Z", last_login_at: null, payment: { ...noData } }] });
     at("/admin/finance/payments", { listPaymentClients: list });
     expect(await screen.findByText("Не задан")).toBeTruthy();
-    expect(screen.getByText("Нет данных")).toBeTruthy();
+    expect(screen.getAllByText("Нет данных").length).toBe(2); // состояние оплаты и финансовый статус
     expect(screen.getByText("не входил")).toBeTruthy();
     expect(screen.getByText(/Без данных об оплате: 1/)).toBeTruthy();
+  });
+
+  it("финансовый статус и показатели по договорам (решение 945): тариф без оплаты это «Ожидается оплата»", async () => {
+    const commerce = { finance_status: "awaiting_payment", price_minor: 1_230_000, paid_until: null, days_paid_left: null, next_payment_on: "2026-12-01", last_paid_on: null } as const;
+    const list = vi.fn().mockResolvedValue({ total: 1, active: 0, status_unset: 1, paid_now: 0, expiring: 0, expired: 0, upcoming: 0, no_data: 1, today: "2026-12-11",
+      commerce: { paying: 1, mrr_minor: 1_230_000, avg_minor: 1_230_000, expected_30d_minor: 1_230_000, price_missing: 1, internal: 2 },
+      items: [{ id: "c1", name: "Клиент 1", site_url: null, status: null, status_changed_at: null, created_at: "2026-12-01T00:00:00Z", last_login_at: null, payment: { ...noData }, commerce }] });
+    at("/admin/finance/payments", { listPaymentClients: list });
+    expect(await screen.findByText("Ожидается оплата")).toBeTruthy();
+    expect(screen.getByText("Следующий платеж: 01.12.2026")).toBeTruthy();
+    expect(screen.getByText(/выручка по договорам в месяц: 12\s300,00/)).toBeTruthy();
+    expect(screen.getByText(/цена не задана: 1, внутренних проектов вне выручки: 2/)).toBeTruthy();
   });
 
   it("раздел закрыт: «Раздел закрыт», данных нет", async () => {
@@ -115,6 +127,14 @@ describe("Оплаты клиентов (админка)", () => {
     expect(screen.getByText(/в выписке 1,00/)).toBeTruthy();
     expect(screen.getByText("Ждет подтверждения выпиской: 1")).toBeTruthy();
     expect(screen.getByText("Таких поступлений нет.")).toBeTruthy();
+  });
+
+  it("финансовый статус из ответа: незнакомый статус и пустая сводка это «нет данных»", () => {
+    const base = { id: "c1", name: "К", created_at: "2026-12-01T00:00:00Z", payment: { ...noData } };
+    const r = normalizeFinClients({ total: 2, items: [{ ...base, commerce: { finance_status: "gift" } }, { ...base, id: "c2", commerce: { finance_status: "paid", price_minor: 1.5, paid_until: "2027-01-01" } }] });
+    expect(r.commerce).toBeNull();
+    expect(r.items[0].commerce).toBeNull();
+    expect(r.items[1].commerce).toMatchObject({ finance_status: "paid", price_minor: null, paid_until: "2027-01-01" });
   });
 
   it("ответ сервера с дробной суммой это сбой ответа, а не округление", () => {

@@ -33,31 +33,60 @@ def test_unchanged_files_go_out_without_new_decision():
 
 def test_new_file_goes_out_only_when_ours_or_approved():
     head = {"blog/a.md": B1, "blog/b.md": B2, "blog/c.md": B3}
-    d = sb.decide(head, {}, F(ours={"blog/a.md": B1}, approved={("blog/b.md", B2)}))
+    d = sb.decide(head, {}, F(ours={"blog/a.md": B1}, approved={("blog/b.md", "", B2)}))
     assert d.tree == {"blog/a.md": B1, "blog/b.md": B2}
-    assert d.held == [("blog/c.md", "new", B3)]
+    assert d.held == [("blog/c.md", "new", "", B3)]
 
 
 def test_our_blob_at_another_path_is_not_ours():
     d = sb.decide({"blog/drugaya.md": B1}, {}, F(ours={"blog/a.md": B1}))
-    assert d.tree == {} and d.held == [("blog/drugaya.md", "new", B1)]
+    assert d.tree == {} and d.held == [("blog/drugaya.md", "new", "", B1)]
 
 
 def test_foreign_edit_keeps_deployed_version():
     d = sb.decide({"blog/a.md": B2}, {"blog/a.md": B1}, F(ours={"blog/a.md": B1}))
     assert d.tree == {"blog/a.md": B1} and d.source == {"blog/a.md": "deployed"}
-    assert d.held == [("blog/a.md", "edit", B2)]
+    assert d.held == [("blog/a.md", "edit", B1, B2)]
 
 
 def test_deletion_only_for_withdrawn_or_approved():
     deployed = {"blog/a.md": B1, "blog/b.md": B2, "blog/c.md": B3}
-    d = sb.decide({}, deployed, F(withdrawn={"blog/a.md"}, approved={("blog/b.md", "")}))
-    assert d.tree == {"blog/c.md": B3} and d.held == [("blog/c.md", "delete", "")]
+    d = sb.decide({}, deployed, F(withdrawn={"blog/a.md"}, approved={("blog/b.md", B2, "")}))
+    assert d.tree == {"blog/c.md": B3} and d.held == [("blog/c.md", "delete", B3, "")]
 
 
 def test_approval_of_other_blob_does_not_open_edit():
-    d = sb.decide({"blog/a.md": B3}, {"blog/a.md": B1}, F(approved={("blog/a.md", B2)}))
-    assert d.tree == {"blog/a.md": B1} and d.held == [("blog/a.md", "edit", B3)]
+    d = sb.decide({"blog/a.md": B3}, {"blog/a.md": B1}, F(approved={("blog/a.md", B1, B2)}))
+    assert d.tree == {"blog/a.md": B1} and d.held == [("blog/a.md", "edit", B1, B3)]
+
+
+# приемка «сломай» PR 981, Ж1-Ж3: одобрение действует только на переход «выложенная версия -> версия вершины»
+
+def test_deletion_approval_is_bound_to_deleted_version():
+    # когда-то одобрено удаление версии B1; теперь по пути выложена наша новая статья B2: удаление снова ждет решения
+    f = F(ours={"blog/a.md": B2}, approved={("blog/a.md", B1, "")})
+    d = sb.decide({}, {"blog/a.md": B2}, f)
+    assert d.tree == {"blog/a.md": B2} and d.held == [("blog/a.md", "delete", B2, "")]
+
+
+def test_old_approved_edit_does_not_revert_newer_version():
+    # одобрена правка B1 -> B2; потом выложена наша B3; ключ возвращает B2: другой переход, держится
+    f = F(ours={"blog/a.md": B3}, approved={("blog/a.md", B1, B2)})
+    d = sb.decide({"blog/a.md": B2}, {"blog/a.md": B3}, f)
+    assert d.tree == {"blog/a.md": B3} and d.held == [("blog/a.md", "edit", B3, B2)]
+    # тот же переход, что одобрен, выходит
+    d = sb.decide({"blog/a.md": B2}, {"blog/a.md": B1}, f)
+    assert d.tree == {"blog/a.md": B2} and d.held == []
+
+
+def test_our_version_deleted_by_human_does_not_return_by_itself():
+    # человек одобрил удаление нашей версии B1; ключ возвращает тот же файл: ждет нового решения
+    f = F(ours={"blog/a.md": B1}, approved={("blog/a.md", B1, "")})
+    d = sb.decide({"blog/a.md": B1}, {}, f)
+    assert d.tree == {} and d.held == [("blog/a.md", "new", "", B1)]
+    # новое решение на возврат открывает его
+    f.approved.add(("blog/a.md", "", B1))
+    assert sb.decide({"blog/a.md": B1}, {}, f).tree == {"blog/a.md": B1}
 
 
 def test_manifest_hash_is_sha1_of_sorted_lines():
@@ -86,8 +115,9 @@ def test_digest_changes_with_every_decision_kind():
     base = F(ours={"blog/a.md": B1})
     seen = {base.digest()}
     for f in (F(ours={"blog/a.md": B2}), F(ours={"blog/a.md": B1}, withdrawn={"blog/b.md"}),
-              F(ours={"blog/a.md": B1}, approved={("blog/b.md", B2)}),
-              F(ours={"blog/a.md": B1}, approved={("blog/b.md", "")}), sb.Facts(ours={"blog/a.md": B1})):
+              F(ours={"blog/a.md": B1}, approved={("blog/b.md", "", B2)}),
+              F(ours={"blog/a.md": B1}, approved={("blog/b.md", B2, "")}),
+              F(ours={"blog/a.md": B1}, approved={("blog/b.md", B3, B2)}), sb.Facts(ours={"blog/a.md": B1})):
         assert f.digest() not in seen
         seen.add(f.digest())
 
@@ -120,16 +150,18 @@ def test_facts_from_publications_withdrawals_and_approvals(db):
     db.execute(text("UPDATE article SET withdrawn_at = now() WHERE id = :a"), {"a": snyata})
     db.add_all([RepoBlobApproval(client_id=cid, repository_id=sb.REPO_ID, path="blog/x.md", blob_sha=B1,
                                  state="approved", decided_at=sb.now()),
-                RepoBlobApproval(client_id=cid, repository_id=sb.REPO_ID, path="blog/y.md", blob_sha="",
+                RepoBlobApproval(client_id=cid, repository_id=sb.REPO_ID, path="blog/y.md", base_sha=B3, blob_sha="",
                                  state="approved", decided_at=sb.now()),
                 RepoBlobApproval(client_id=cid, repository_id=sb.REPO_ID, path="blog/z.md", blob_sha=B2,
-                                 state="pending")])
+                                 state="pending"),
+                RepoBlobApproval(client_id=cid, repository_id=sb.REPO_ID, path="blog/w.md", blob_sha=B2,
+                                 state="rejected", decided_at=sb.now())])
     db.commit()
     f = sb.load_facts(db)
     assert f.client_id == cid
     assert f.ours == {"blog/pervaya.md": B1, "blog/vtoraya.md": B2}
     assert f.withdrawn == {"blog/snyataya.md"}
-    assert f.approved == {("blog/x.md", B1), ("blog/y.md", "")}
+    assert f.approved == {("blog/x.md", "", B1), ("blog/y.md", B3, "")}
 
 
 def test_no_client_and_no_format_give_no_ours(db):
@@ -161,8 +193,8 @@ def test_revoked_access_keeps_no_client(db):
     f = sb.load_facts(db)
     assert f == sb.Facts()
     d = sb.decide({"blog/pervaya.md": B1, "blog/b.md": B2}, {"blog/pervaya.md": B1}, f)
-    assert d.tree == {"blog/pervaya.md": B1} and d.held == [("blog/b.md", "new", B2)]
-    assert sb.record_held(db, f, d.held) == 0
+    assert d.tree == {"blog/pervaya.md": B1} and d.held == [("blog/b.md", "new", "", B2)]
+    assert sb.record_held(db, f, d.held) == (0, 0)
 
 
 def test_repo_bound_to_two_clients_refuses_decision(db, monkeypatch):
@@ -189,11 +221,12 @@ def test_decide_records_held_once_and_keeps_rejected(db, monkeypatch, capsys):
     rc, out = run(db, "decide", lines, monkeypatch, capsys)
     assert rc == 0 and out["schema"] == 1 and out["client"] is True and out["new_pending"] == 2
     assert out["tree"] == [["blog/pervaya.md", B1, "deployed"]]
-    assert out["held"] == [["blog/chuzhaya.md", "new", B3], ["blog/pervaya.md", "edit", B2]]
+    assert out["held"] == [["blog/chuzhaya.md", "new", "", B3], ["blog/pervaya.md", "edit", B1, B2]]
+    assert out["pending_capped"] == 0
     assert out["manifest"] == out["deployed"] == sb.manifest_hash({"blog/pervaya.md": B1})
     rows = db.scalars(select(RepoBlobApproval).order_by(RepoBlobApproval.path)).all()
-    assert [(r.path, r.blob_sha, r.state, r.client_id) for r in rows] == [
-        ("blog/chuzhaya.md", B3, "pending", cid), ("blog/pervaya.md", B2, "pending", cid)]
+    assert [(r.path, r.base_sha, r.blob_sha, r.state, r.client_id) for r in rows] == [
+        ("blog/chuzhaya.md", "", B3, "pending", cid), ("blog/pervaya.md", B1, B2, "pending", cid)]
     # повтор: новых строк нет; отклоненное не возвращается в pending
     db.execute(text("UPDATE repo_blob_approval SET state = 'rejected', decided_at = now() "
                     "WHERE path = 'blog/chuzhaya.md'"))
@@ -208,7 +241,7 @@ def test_approval_releases_file_and_changes_digest(db, monkeypatch, capsys):
     cid = blog_client(db)
     lines = ["H %s blog/chuzhaya.md" % B3]
     _, before = run(db, "decide", lines, monkeypatch, capsys)
-    assert before["tree"] == [] and before["held"] == [["blog/chuzhaya.md", "new", B3]]
+    assert before["tree"] == [] and before["held"] == [["blog/chuzhaya.md", "new", "", B3]]
     uid = make_user(db)
     db.execute(text("UPDATE repo_blob_approval SET state = 'approved', decided_at = now(), decided_by = :u"),
                {"u": uid})
@@ -226,7 +259,7 @@ def test_verify_accepts_only_decided_manifest(db, monkeypatch, capsys):
     assert rc == 0 and out["ok"] is True
     # чужой файл в перечне сборки: отказ
     rc, out = run(db, "verify", ["M %s blog/pervaya.md" % B1, "M %s blog/chuzhaya.md" % B2], monkeypatch, capsys)
-    assert rc == 4 and out["ok"] is False and out["held"] == [["blog/chuzhaya.md", "new", B2]]
+    assert rc == 4 and out["ok"] is False and out["held"] == [["blog/chuzhaya.md", "new", "", B2]]
     # удаление выложенного без снятия статьи: отказ
     rc, out = run(db, "verify", ["D %s blog/pervaya.md" % B1], monkeypatch, capsys)
     assert rc == 4
@@ -235,6 +268,29 @@ def test_verify_accepts_only_decided_manifest(db, monkeypatch, capsys):
     assert rc == 0
     # verify ничего не пишет в очередь
     assert db.scalar(select(RepoBlobApproval.id)) is None
+
+
+def test_new_pending_rows_are_capped_per_round(db, monkeypatch, capsys):
+    """Ж4: не больше MAX_NEW_PENDING новых строк за круг, остальное держится."""
+    blog_client(db)
+    monkeypatch.setattr(sb, "MAX_NEW_PENDING", 3)
+    lines = ["H %040x blog/f%d.md" % (i + 1, i) for i in range(5)]
+    rc, out = run(db, "decide", lines, monkeypatch, capsys)
+    assert rc == 0 and out["new_pending"] == 3 and out["pending_capped"] == 2 and out["tree"] == []
+    assert len(out["held"]) == 5
+    rc, out = run(db, "decide", lines, monkeypatch, capsys)   # известные строки обновляются, новых еще 2
+    assert out["new_pending"] == 2 and out["pending_capped"] == 0
+    assert db.scalar(text("SELECT count(*) FROM repo_blob_approval")) == 5
+
+
+def test_approval_row_rejects_no_change(db):
+    cid = blog_client(db)
+    for base, blob in (("", ""), (B1, B1), ("x", B1)):
+        db.add(RepoBlobApproval(client_id=cid, repository_id=sb.REPO_ID, path="blog/a.md", base_sha=base,
+                                blob_sha=blob))
+        with pytest.raises(Exception):
+            db.commit()
+        db.rollback()
 
 
 def test_main_codes(db, monkeypatch, capsys):

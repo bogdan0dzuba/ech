@@ -3,7 +3,8 @@
 docs/SITE-REPO-ISOLATION.md, раздел 3.
 
 Только расширяющая: новая таблица repo_blob_approval, существующие не меняются. Строка = репозиторий (номер GitHub),
-путь файла и его blob SHA (пусто = удаление) с состоянием pending, approved или rejected. Пишет ее сверка выкладки блога
+путь файла и переход от выложенной версии base_sha (пусто: файла нет) к версии вершины blob_sha (пусто: удаление) с
+состоянием pending, approved или rejected. Пишет ее сверка выкладки блога
 echo-ai.tech (python -m echo_api.site_blog decide, вызов echo-ctl site-blog-decide), решение принимает человек.
 Причина публикации merged_held (часть 5в) хранится в publication.last_reason (текст без CHECK), миграции не требует.
 
@@ -33,6 +34,7 @@ def upgrade() -> None:
         sa.Column('client_id', sa.Uuid(), nullable=False),
         sa.Column('repository_id', sa.BigInteger(), nullable=False),
         sa.Column('path', sa.String(length=200), nullable=False),
+        sa.Column('base_sha', sa.String(length=40), server_default='', nullable=False),
         sa.Column('blob_sha', sa.String(length=40), server_default='', nullable=False),
         sa.Column('state', sa.String(length=16), server_default='pending', nullable=False),
         sa.Column('first_seen_at', sa.DateTime(timezone=True), nullable=False),
@@ -40,12 +42,13 @@ def upgrade() -> None:
         sa.Column('decided_at', sa.DateTime(timezone=True), nullable=True),
         sa.Column('decided_by', sa.Uuid(), nullable=True),
         sa.CheckConstraint("state IN ('pending', 'approved', 'rejected')", name='ck_repo_blob_approval_state'),
-        sa.CheckConstraint('length(blob_sha) IN (0, 40)', name='ck_repo_blob_approval_blob'),
+        sa.CheckConstraint('length(blob_sha) IN (0, 40) AND length(base_sha) IN (0, 40) AND base_sha <> blob_sha',
+                           name='ck_repo_blob_approval_blob'),
         sa.CheckConstraint("(state = 'pending') = (decided_at IS NULL)", name='ck_repo_blob_approval_decided'),
         sa.ForeignKeyConstraint(['client_id'], ['client.id'], ondelete='CASCADE'),
         sa.ForeignKeyConstraint(['decided_by'], ['app_user.id'], ondelete='SET NULL'),
         sa.PrimaryKeyConstraint('id'),
-        sa.UniqueConstraint('repository_id', 'path', 'blob_sha', name='uq_repo_blob_approval'),
+        sa.UniqueConstraint('repository_id', 'path', 'base_sha', 'blob_sha', name='uq_repo_blob_approval'),
     )
     op.create_index('ix_repo_blob_approval_client', 'repo_blob_approval', ['client_id', 'state'])
 

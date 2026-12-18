@@ -528,6 +528,10 @@ chk '[[ $rc == 0 && "$(cat $mark)" == done ]] && th_on' "ручной --enable-t
 th_off; rm -f "$mark"
 rc=0; bash "$man/ops/root-apply.sh" > "$ST/out" 2>&1 || rc=$?
 chk '[[ $rc == 0 && ! -e $mark ]] && ! th_on && grep -q "установлен, но не включен" "$ST/out"' "ручной запуск без флага и без отметки: не включает, отметку не создает"
+touch "$ST/enabled_echo-publisher.timer"   # таймер публикатора включен раньше (echo-ctl publisher-enable, решение 963): журнал не врет «не включен»
+rc=0; bash "$man/ops/root-apply.sh" > "$ST/out" 2>&1 || rc=$?
+chk '[[ $rc == 0 ]] && grep -q "echo-publisher.timer включен (ранее" "$ST/out" && ! grep -q "echo-publisher.timer установлен, но не включен" "$ST/out"' "включенный раньше таймер публикатора в журнале не назван невключенным"
+rm -f "$ST/enabled_echo-publisher.timer"
 printf 'pending=%s\n' "$(last_applied)" > "$mark"
 rc=0; bash "$man/ops/root-apply.sh" > "$ST/out" 2>&1 || rc=$?
 chk '[[ $rc == 0 && "$(cat $mark)" == done ]] && ! th_on' "ручной запуск подтверждает pending примененного коммита, таймер не трогает"

@@ -527,15 +527,18 @@ class RepoBlobApproval(Base):
     если его blob SHA совпал с нашей публикацией или одобрен человеком; удаление, только если наша статья снята или
     удаление одобрено. Остальное держится, а сюда пишется строка `pending` (очередь «Ждет решения»).
 
-    blob_sha: 40 знаков, пусто = удаление файла path. state: pending (ждет), approved (выходит), rejected (держится,
-    пока файл в репозитории не вернут). Строка на репозиторий, путь и версию файла: новая правка того же пути это новая
-    строка. Номер репозитория, а не имя: переименование не переносит решения на чужой репозиторий."""
+    Строка = переход файла path от выложенной версии base_sha (пусто: файла на сайте нет) к версии вершины blob_sha
+    (пусто: удаление). Одобрение действует только на этот переход: удаление одобрено для удаляемой версии, а не для
+    пути навсегда; старая одобренная правка не возвращается поверх более новой выложенной версии (приемка «сломай»
+    PR 981, Ж1, Ж2). state: pending (ждет), approved (выходит), rejected (держится, в pending не возвращается). Номер
+    репозитория, а не имя: переименование не переносит решения на чужой репозиторий."""
 
     __tablename__ = "repo_blob_approval"
     __table_args__ = (
-        UniqueConstraint("repository_id", "path", "blob_sha", name="uq_repo_blob_approval"),
+        UniqueConstraint("repository_id", "path", "base_sha", "blob_sha", name="uq_repo_blob_approval"),
         CheckConstraint("state IN ('pending', 'approved', 'rejected')", name="ck_repo_blob_approval_state"),
-        CheckConstraint("length(blob_sha) IN (0, 40)", name="ck_repo_blob_approval_blob"),
+        CheckConstraint("length(blob_sha) IN (0, 40) AND length(base_sha) IN (0, 40) AND base_sha <> blob_sha",
+                        name="ck_repo_blob_approval_blob"),
         CheckConstraint("(state = 'pending') = (decided_at IS NULL)", name="ck_repo_blob_approval_decided"),
         Index("ix_repo_blob_approval_client", "client_id", "state"),
     )
@@ -543,6 +546,7 @@ class RepoBlobApproval(Base):
     client_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("client.id", ondelete="CASCADE"))
     repository_id: Mapped[int] = mapped_column(BigInteger)
     path: Mapped[str] = mapped_column(String(200))
+    base_sha: Mapped[str] = mapped_column(String(40), default="", server_default="")
     blob_sha: Mapped[str] = mapped_column(String(40), default="", server_default="")
     state: Mapped[str] = mapped_column(String(16), default="pending", server_default="pending")
     first_seen_at: Mapped[datetime] = _ts(default=now)

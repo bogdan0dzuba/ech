@@ -7,9 +7,11 @@
 - файл с тем же blob SHA, что выложен по этому пути, выходит без нового решения;
 - новый или измененный файл выходит, только если его blob SHA совпал с нашей публикацией этой статьи (клиент,
   к которому репозиторий привязан по номеру, то есть подключением приложением: у ключа клиента номер не хранится;
-  канал `site`, `publication.repo_blob_sha`, путь по формату клиента, статья не снята) или одобрен человеком
+  канал `site`, `publication.repo_blob_sha`, путь по формату клиента, статья не снята, удаление этой версии
+  человек не одобрял) или человек одобрил именно этот переход «выложенная версия -> версия вершины»
   (`repo_blob_approval`, state approved);
-- удаление выходит, только если наша статья с этим путем снята (`article.withdrawn_at`) или удаление одобрено;
+- удаление выходит, только если наша статья с этим путем снята (`article.withdrawn_at`) или одобрено удаление
+  именно выложенной версии;
 - остальное держится: в дерево сборки идет выложенная версия (новый файл не идет, удаленный возвращается), а в
   `repo_blob_approval` пишется строка `pending` (очередь «Ждет решения»).
 
@@ -44,6 +46,7 @@ PATH_RE = re.compile(r"^blog/[a-z0-9]+(?:-[a-z0-9]+)*\.md$")
 MAX_PATH = 150
 BLOB_RE = re.compile(r"^[0-9a-f]{40}$")
 MAX_LINES = 5000
+MAX_NEW_PENDING = 100   # новых строк «Ждет решения» за один круг: поток чужих правок не раздувает очередь
 OUR_STATUSES = ("awaiting", "published")
 NEW, EDIT, DELETE = "new", "edit", "delete"
 
@@ -97,8 +100,9 @@ class Facts:
     client_id: object = None
     ours: dict[str, str] = field(default_factory=dict)   # путь -> blob SHA нашей публикации
     withdrawn: set[str] = field(default_factory=set)
-    approved: set[tuple[str, str]] = field(default_factory=set)  # (путь, blob или "" для удаления)
-    rejected: set[tuple[str, str]] = field(default_factory=set)
+    # одобренные переходы (путь, выложенный blob или "" для нового файла, blob вершины или "" для удаления);
+    # отклоненные не нужны: удержанное держится и так, а в pending они не возвращаются (record_held)
+    approved: set[tuple[str, str, str]] = field(default_factory=set)
 
     def digest(self) -> str:
         """Хеш решений: меняется при новой публикации, снятии статьи и решении человека (синхронизация сравнивает
@@ -106,7 +110,7 @@ class Facts:
         rows = ["client %s" % (self.client_id or "")]
         rows += ["our %s %s" % (b, p) for p, b in sorted(self.ours.items())]
         rows += ["withdrawn %s" % p for p in sorted(self.withdrawn)]
-        rows += ["approved %s %s" % (b or "delete", p) for p, b in sorted(self.approved)]
+        rows += ["approved %s %s %s" % (a or "new", b or "delete", p) for p, a, b in sorted(self.approved)]
         return hashlib.sha1("\n".join(rows).encode()).hexdigest()
 
 
@@ -114,28 +118,30 @@ class Facts:
 class Decision:
     tree: dict[str, str]                  # перечень сборки: путь -> blob
     source: dict[str, str]                # путь -> head | deployed (откуда брать файл)
-    held: list[tuple[str, str, str]]      # (путь, вид new|edit|delete, blob вершины или "")
+    held: list[tuple[str, str, str, str]]  # (путь, вид new|edit|delete, выложенный blob или "", blob вершины или "")
 
 
 def decide(head: dict[str, str], deployed: dict[str, str], facts: Facts) -> Decision:
     tree: dict[str, str] = {}
     source: dict[str, str] = {}
-    held: list[tuple[str, str, str]] = []
+    held: list[tuple[str, str, str, str]] = []
     for path in sorted(set(head) | set(deployed)):
         h, d = head.get(path), deployed.get(path)
         if h is not None and h == d:
             tree[path], source[path] = h, "head"
         elif h is not None:
-            if facts.ours.get(path) == h or (path, h) in facts.approved:
+            # наша версия, если человек не одобрял ее удаление (иначе ключ вернул бы снятое человеком, Ж3)
+            ours = facts.ours.get(path) == h and (path, h, "") not in facts.approved
+            if ours or (path, d or "", h) in facts.approved:
                 tree[path], source[path] = h, "head"
             else:
-                held.append((path, NEW if d is None else EDIT, h))
+                held.append((path, NEW if d is None else EDIT, d or "", h))
                 if d is not None:
                     tree[path], source[path] = d, "deployed"
         elif d is not None:
-            if path in facts.withdrawn or (path, "") in facts.approved:
+            if path in facts.withdrawn or (path, d, "") in facts.approved:
                 continue
-            held.append((path, DELETE, ""))
+            held.append((path, DELETE, d, ""))
             tree[path], source[path] = d, "deployed"
     return Decision(tree, source, held)
 
@@ -148,11 +154,11 @@ def load_facts(db: Session, repository_id: int = REPO_ID) -> Facts:
         raise Ambiguous("repo_many_clients")
     client_id = clients.pop()
     facts = Facts(client_id=client_id)
-    for p, b, st in db.execute(select(RepoBlobApproval.path, RepoBlobApproval.blob_sha, RepoBlobApproval.state)
-                               .where(RepoBlobApproval.client_id == client_id,
-                                      RepoBlobApproval.repository_id == repository_id,
-                                      RepoBlobApproval.state.in_(("approved", "rejected")))):
-        (facts.approved if st == "approved" else facts.rejected).add((p, b))
+    for p, a, b in db.execute(select(RepoBlobApproval.path, RepoBlobApproval.base_sha, RepoBlobApproval.blob_sha)
+                              .where(RepoBlobApproval.client_id == client_id,
+                                     RepoBlobApproval.repository_id == repository_id,
+                                     RepoBlobApproval.state == "approved")):
+        facts.approved.add((p, a, b))
     row = db.scalar(select(RepoAccess).where(RepoAccess.client_id == client_id,
                                              RepoAccess.repository_id == repository_id))
     site = db.scalar(select(Site).where(Site.client_id == client_id))
@@ -179,24 +185,32 @@ def load_facts(db: Session, repository_id: int = REPO_ID) -> Facts:
     return facts
 
 
-def record_held(db: Session, facts: Facts, held: list[tuple[str, str, str]], repository_id: int = REPO_ID) -> int:
+def record_held(db: Session, facts: Facts, held: list[tuple[str, str, str, str]],
+                repository_id: int = REPO_ID) -> tuple[int, int]:
     """Удержанное в очередь «Ждет решения»: новая строка pending или отметка last_seen_at у известной. Отклоненное
-    человеком не возвращается в pending. Возвращает число новых строк."""
+    человеком не возвращается в pending. Новых строк за круг не больше MAX_NEW_PENDING: остальное держится без строки
+    до следующего круга (задание сообщает тревогу). Возвращает (новых строк, не записано из-за предела)."""
     if facts.client_id is None or not held:
-        return 0
-    added = 0
+        return 0, 0
+    added = capped = 0
     t = now()
-    for path, _kind, blob in held:
+    known = {(p, a, b) for p, a, b in db.execute(
+        select(RepoBlobApproval.path, RepoBlobApproval.base_sha, RepoBlobApproval.blob_sha)
+        .where(RepoBlobApproval.repository_id == repository_id))}
+    for path, _kind, base, blob in held:
+        if (path, base, blob) not in known and added >= MAX_NEW_PENDING:
+            capped += 1
+            continue
         # ON CONFLICT: сверка выката и синхронизация блога могут идти одновременно, вторая не падает на ключе
         stmt = (pg_insert(RepoBlobApproval)
                 .values(id=uuid.uuid4(), client_id=facts.client_id, repository_id=repository_id, path=path,
-                        blob_sha=blob, state="pending", first_seen_at=t, last_seen_at=t)
+                        base_sha=base, blob_sha=blob, state="pending", first_seen_at=t, last_seen_at=t)
                 .on_conflict_do_update(constraint="uq_repo_blob_approval", set_={"last_seen_at": t})
                 .returning(RepoBlobApproval.first_seen_at))
         if db.execute(stmt).scalar_one() == t:
             added += 1
     db.commit()
-    return added
+    return added, capped
 
 
 def _out(data: dict) -> None:
@@ -208,11 +222,12 @@ def run(db: Session, cmd: str, text: str) -> int:
         parsed = parse_lines(text, ("D", "H"))
         facts = load_facts(db)
         dec = decide(parsed["H"], parsed["D"], facts)
-        added = record_held(db, facts, dec.held)
+        added, capped = record_held(db, facts, dec.held)
         _out({"schema": 1, "deployed": manifest_hash(parsed["D"]), "manifest": manifest_hash(dec.tree),
               "decisions": facts.digest(), "client": facts.client_id is not None, "new_pending": added,
+              "pending_capped": capped,
               "tree": [[p, dec.tree[p], dec.source[p]] for p in sorted(dec.tree)],
-              "held": [[p, k, b] for p, k, b in dec.held]})
+              "held": [list(x) for x in dec.held]})
         return 0
     if cmd == "verify":
         parsed = parse_lines(text, ("D", "M"))
@@ -220,7 +235,7 @@ def run(db: Session, cmd: str, text: str) -> int:
         dec = decide(parsed["M"], parsed["D"], facts)
         ok = not dec.held and dec.tree == parsed["M"]
         _out({"schema": 1, "ok": ok, "manifest": manifest_hash(parsed["M"]), "decisions": facts.digest(),
-              "held": [[p, k, b] for p, k, b in dec.held]})
+              "held": [list(x) for x in dec.held]})
         return 0 if ok else 4
     raise InputError("bad_command")
 

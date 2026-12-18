@@ -87,6 +87,10 @@ app.echo-ai.tech {
 		respond "Кабинет скоро откроется." 503
 	}
 	handle {
+		# index.html и version.txt каждый раз сверяются с сервером: иначе после выката браузер по эвристике кэша
+		# открывает прежний кабинет (решение 939); файлы /assets/ с хэшем в имени кэшируются как раньше
+		@notassets not path /assets/*
+		header @notassets Cache-Control "no-cache"
 		try_files {path} /index.html
 		file_server
 	}

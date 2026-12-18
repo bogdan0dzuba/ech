@@ -1,4 +1,4 @@
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 import { describe, expect, it, vi } from "vitest";
@@ -210,6 +210,32 @@ describe("Стратегия продвижения", () => {
     show({ getStrategy: vi.fn().mockResolvedValue(state({}, [topic()], [])) });
     expect(await screen.findByText(/Плана нет: нет тарифа/)).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Согласовать план месяца" })).toBeNull();
+  });
+
+  it("анкета пуста: владельцу ссылка на «О компании», участнику кто заполняет (Лида, 18.12)", async () => {
+    show();
+    const b = await screen.findByTestId("brief-empty");
+    expect(b.textContent).toContain("Анкета не заполнена");
+    expect(within(b).getByRole("link").getAttribute("href")).toBe("/brief");
+    cleanup();
+    show({}, "member");
+    expect((await screen.findByTestId("brief-empty")).textContent).toContain("Анкету заполняет владелец проекта");
+    expect(within(screen.getByTestId("brief-empty")).queryByRole("link")).toBeNull();
+  });
+
+  it("анкета заполнена хоть одним полем: плашки нет", async () => {
+    const st = state();
+    st.strategy!.result.goals = { goal: { label: "Цель продвижения", value: "Заявки на котлы", reason: null }, regions: { label: "Регионы", value: null, reason: "в анкете не заполнено" } };
+    show({ getStrategy: vi.fn().mockResolvedValue(st) });
+    expect(await screen.findByTestId("goals")).toBeTruthy();
+    expect(screen.queryByTestId("brief-empty")).toBeNull();
+  });
+
+  it("набор тем не загружен: кто готовит темы и что нужно сначала", async () => {
+    const st = state({}, [topic()], []);
+    st.strategy!.result.month_plan = { status: "no_data", reason: "набор тем еще не загружен", month_articles: 4, topics: [] };
+    show({ getStrategy: vi.fn().mockResolvedValue(st) });
+    expect(await screen.findByText(/Плана нет: набор тем еще не загружен\. Темы подбирает команда Echo AI.*Сначала нужна заполненная анкета\./)).toBeTruthy();
   });
 
   it("сайта нет: ссылка на «Подключения»", async () => {

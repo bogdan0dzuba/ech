@@ -1,5 +1,5 @@
 import type { ChartSeries } from "../ui/LineChart";
-import type { AnalyticsPeriod, DateRange, HealthStatus, MetricChange, MetricDay, MetricPeriod, MetricPeriods, MetricSeries, MetricWindow, TrafficLine, TrafficSources } from "../api/types";
+import type { AnalyticsPeriod, DateRange, HealthSource, HealthStatus, MetricChange, MetricDay, MetricPeriod, MetricPeriods, MetricSeries, MetricWindow, TrafficLine, TrafficSources } from "../api/types";
 import { reasonByCode, reasonText } from "./siteHealth";
 import { pctAllowed, smallBase, smallBaseText } from "../change";
 
@@ -233,6 +233,22 @@ export function indexingLines(series: MetricSeries | null | undefined): ChartSer
     line("pages_in_search", "Страниц сайта в поиске Яндекса", COLORS.yandex, "pages"),
     line("articles_in_search", "Наших статей в поиске", COLORS.visits, "articles"),
   ];
+}
+
+/**
+ * Пояснения вкладки «Индексация», когда чисел мало, но это не сбой (Лида, 18.12): статей Echo AI еще нет, поэтому
+ * «в поиске» без чисел; Вебмастер подключен недавно, поэтому на графике одна точка. Без них экран выглядел сломанным.
+ */
+export function indexingNotes(src: Pick<HealthSource, "items"> | undefined, lines: ChartSeries[], fmtDate: (iso: string) => string): { card: string | null; chart: string | null } {
+  const published = src?.items.find((i) => i.key === "articles_published")?.value;
+  const card = published === 0
+    ? "Статей Echo AI на сайте пока нет, поэтому строки про статьи в поиске без чисел. Они появятся после выхода первой статьи."
+    : null;
+  const days = [...new Set(lines.flatMap((l) => l.points.filter((p) => p.y !== null).map((p) => String(p.x))))].sort();
+  const chart = days.length === 1
+    ? `Пока одна точка: число страниц в поиске записывается раз в день, первая запись ${fmtDate(days[0])}. График копится с этого дня, прошлых дней у нас нет.`
+    : null;
+  return { card, chart };
 }
 
 /** Подпись строки источников: «данные с ...», причины. */

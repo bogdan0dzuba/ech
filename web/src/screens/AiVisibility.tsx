@@ -5,7 +5,7 @@ import type { AiBots, AiQuestionRow, AiResults, AiSystemRow, TrafficAi, TrafficA
 import { useMe } from "../auth/session";
 import { errorText } from "../errors";
 import { Badge, ErrorState, fmtDate, LoadingBlock, PageHead, useAsync } from "../ui/kit";
-import { BOTS_STATE_TEXT, botsTotals, flagText, hitsText, modelText, noteText, otherQuestions, pct, regionText, safeHref, systemTitle, trafficReasonText } from "./aiVisibility";
+import { botsEmptyText, botsTotals, flagText, hitsText, modelText, noteText, otherQuestions, pct, regionText, safeHref, systemTitle, trafficReasonText } from "./aiVisibility";
 import { SourceCard } from "./SiteHealth";
 import { HEALTH_STATUS, needsConnectLink } from "./siteHealth";
 
@@ -24,7 +24,7 @@ export default function AiVisibility() {
         <GoogleGenai />
         <Probes support={!!me.support} />
         <People support={!!me.support} />
-        <Robots support={!!me.support} />
+        <Robots support={!!me.support} blogPlace={me.site?.blog_place ?? null} blogUrl={me.site?.blog_url ?? null} />
       </div>
     </>
   );
@@ -307,7 +307,16 @@ function PeopleNumbers({ d, total }: { d: TrafficAi; total: TrafficAiRow }) {
           </div>
         </dl>
       )}
-      {!leadsOk && d.leads_text && <p className="small muted">{d.leads_text}.</p>}
+      {!leadsOk && d.leads_text && (
+        <p className="small muted">
+          {d.leads_text}.
+          {d.leads === "not_chosen" && (
+            <>
+              {" "}Отметить, какие цели Метрики считать заявками, можно в <Link to="/settings">«Настройках»</Link>, блок «Заявки на сайте».
+            </>
+          )}
+        </p>
+      )}
       {d.systems.length > 0 && (total.visits > 0 || (total.previous?.visits ?? 0) > 0) && (
         <table className="t">
           <thead>
@@ -345,16 +354,16 @@ function PeopleNumbers({ d, total }: { d: TrafficAi; total: TrafficAiRow }) {
   );
 }
 
-function Robots({ support }: { support: boolean }) {
+function Robots({ support, blogPlace, blogUrl }: { support: boolean; blogPlace: string | null; blogUrl: string | null }) {
   return (
     <section className="stack" aria-labelledby="ai-robots">
       <h2 id="ai-robots">Роботы на ваших статьях</h2>
-      {support ? <p className="small muted">В режиме поддержки не показываются.</p> : <RobotsData />}
+      {support ? <p className="small muted">В режиме поддержки не показываются.</p> : <RobotsData blogPlace={blogPlace} blogUrl={blogUrl} />}
     </section>
   );
 }
 
-function RobotsData() {
+function RobotsData({ blogPlace, blogUrl }: { blogPlace: string | null; blogUrl: string | null }) {
   const api = useApi();
   const res = useAsync(() => api.getAiBots(), [api]);
   if (res.status === "loading") return <LoadingBlock rows={3} />;
@@ -365,7 +374,7 @@ function RobotsData() {
       <p className="small muted">
         Заходили ли роботы нейросетей читать статьи вашего блога. Визит робота не цитирование и не рекомендация: робот прочитал страницу, но это не значит, что нейросеть покажет или посоветует вас. Считаем только блог на нашем поддомене.
       </p>
-      {b.state === "ok" ? <RobotsNumbers b={b} /> : <p className="small">{BOTS_STATE_TEXT[b.state]}</p>}
+      {b.state === "ok" ? <RobotsNumbers b={b} /> : <p className="small">{botsEmptyText(b.state, blogPlace, blogUrl)}</p>}
     </div>
   );
 }

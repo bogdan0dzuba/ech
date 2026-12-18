@@ -43,6 +43,20 @@ METRIKA_ORGANIC = METRIKA_NO_ROBOTS + " AND ym:s:lastTrafficSource=='organic'"
 METRIKA_LANDING_DIMENSION = "ym:s:startURL"
 METRIKA_LANDING_LIMIT = 10_000  # строк на страницу отчета
 METRIKA_URL_MAX = 2048  # длиннее адрес страницы входа обрезается
+# чтение статей (Issue #858, решение по PR): контентная аналитика Метрики по адресу материала. Имена по справочнику
+# Метрики и исследованию 18.12.2026 (раздел 4), на живом счетчике НЕ подтверждены (пробы #857 еще не запускались на
+# Лиде): отказ Метрики придет кодом ошибки, чисел тогда нет. Замкнутый набор: другие показатели и группировки не
+# принимаются (bad_metric), данных посетителей и поисковых фраз здесь нет
+METRIKA_READING_DIMENSION = "ym:s:publisherArticleURL"
+METRIKA_READING_METRICS = frozenset({
+    "ym:s:publisherviews",  # V: просмотры материала
+    "ym:s:publisherViewsFullScroll",  # S: просмотры с прокруткой до конца
+    "ym:s:publisherViewsFullRead",  # R: просмотры с дочтением по алгоритму Метрики
+    "ym:s:sumPublisherArticleInvolvedTimeSeconds",  # сумма секунд активности (складывается по непересекающимся неделям)
+    "ym:s:publisherusers",  # посетители материала (по неделям не складываются)
+    "ym:s:publisherArticleUsersRecircled",  # посетители, перешедшие к другому материалу (по неделям не складываются)
+})
+METRIKA_READING_HOST_RE = re.compile(r"[a-z0-9](?:[a-z0-9.-]{0,251}[a-z0-9])?")
 WEBMASTER_USER = "https://api.webmaster.yandex.net/v4/user"
 WEBMASTER_HOSTS = "https://api.webmaster.yandex.net/v4/user/%s/hosts"
 WEBMASTER_VERIFICATION = "https://api.webmaster.yandex.net/v4/user/%s/hosts/%s/verification"
@@ -691,6 +705,92 @@ class YandexApi:
         except (KeyError, TypeError, ValueError, AttributeError):
             raise ApiError("bad_response") from None
         return {"rows": rows, "total_rows": total, "totals": totals, "sampled": data.get("sampled") is True}
+
+    def metrika_counter_settings(self, token, counter_id):
+        """GET /management/v1/counter/{id} без дополнительных полей: часовой пояс счетчика и признак «контентная
+        аналитика включена» (Issue #858). {"tz": имя пояса или None, "publisher": True, False или None}. None = в ответе
+        поля нет или оно непонятно: «не известно», а не «выключено». Номер в ответе должен совпасть с запрошенным."""
+        try:
+            cid = _positive_id(counter_id)
+        except ValueError:
+            raise ApiError("bad_counter") from None
+        data = self._metrika_read(token, METRIKA_COUNTER % cid)
+        try:
+            c = data["counter"]
+            if _positive_id(c["id"]) != cid:
+                raise ValueError("id")
+        except (KeyError, TypeError, ValueError, AttributeError):
+            raise ApiError("bad_response") from None
+        name = c.get("time_zone_name")
+        tz = name if isinstance(name, str) and re.fullmatch(r"[A-Za-z_]{2,20}/[A-Za-z_0-9+-]{2,30}", name) else None
+        pub = c.get("publisher")
+        enabled = pub.get("enabled") if isinstance(pub, dict) else None
+        return {"tz": tz, "publisher": enabled if isinstance(enabled, bool) else None}
+
+    def metrika_reading(self, token, counter_id, metrics, date_from, date_to, host, offset=1):
+        """Чтение материалов из контентной аналитики Метрики за date_from..date_to (Issue #858): GET /stat/v1/data с
+        единственной группировкой METRIKA_READING_DIMENSION (адрес материала), показателями из METRIKA_READING_METRICS
+        (до METRIKA_MAX_METRICS), accuracy=full и фильтром «адрес содержит имя сайта host». Фильтр только сужает
+        выдачу: чужие строки отсекает вызывающий по ключу адреса (итоги отфильтрованного отчета за одну статью не
+        принимаются). Сортировка по адресу, offset с 1. Возвращает {"rows": [(адрес или None, [числа или None])],
+        "total_rows", "rounded": число строк округлено, "sampled"}. Строка с другим числом показателей, число вне
+        границ или повтор адреса это bad_response: частичного отчета не отдаем."""
+        try:
+            cid = _positive_id(counter_id)
+        except ValueError:
+            raise ApiError("bad_counter") from None
+        if (not isinstance(metrics, list | tuple) or not 1 <= len(metrics) <= METRIKA_MAX_METRICS
+                or len(set(metrics)) != len(metrics)
+                or any(m not in METRIKA_READING_METRICS for m in metrics)):
+            raise ApiError("bad_metric")
+        for day in (date_from, date_to):
+            if not isinstance(day, date) or isinstance(day, datetime):
+                raise ApiError("bad_period")
+        if date_from > date_to:
+            raise ApiError("bad_period")
+        if isinstance(offset, bool) or not isinstance(offset, int) or not 1 <= offset <= 10**9:
+            raise ApiError("bad_page")
+        if not isinstance(host, str) or not METRIKA_READING_HOST_RE.fullmatch(host):
+            raise ApiError("bad_filter")
+        params = {"ids": cid, "dimensions": METRIKA_READING_DIMENSION, "metrics": ",".join(metrics),
+                  "filters": "%s=@'%s'" % (METRIKA_READING_DIMENSION, host), "sort": METRIKA_READING_DIMENSION,
+                  "date1": date_from.isoformat(), "date2": date_to.isoformat(), "accuracy": "full",
+                  "offset": offset, "limit": METRIKA_LANDING_LIMIT}
+        data = self._metrika_read(token, METRIKA_STAT + "?" + urllib.parse.urlencode(params))
+        try:
+            raw, total = data["data"], data.get("total_rows")
+            if not isinstance(raw, list) or len(raw) > METRIKA_LANDING_LIMIT:
+                raise TypeError("data")
+            if isinstance(total, bool) or not isinstance(total, int) or not 0 <= total <= 10**9:
+                raise TypeError("total_rows")
+            query = data.get("query")
+            got = query.get("metrics") if isinstance(query, dict) else None
+            if got is not None and got != list(metrics):
+                raise ValueError("metrics")  # Метрика вернула другой состав или порядок: столбцы нельзя читать
+            rows, seen = [], set()
+            for r in raw:
+                dims = r["dimensions"]
+                if not isinstance(dims, list) or len(dims) != 1 or not isinstance(dims[0], dict):
+                    raise TypeError("dimensions")
+                url = dims[0].get("name") or dims[0].get("id")
+                if url is not None and not isinstance(url, str):
+                    raise TypeError("url")
+                values = r["metrics"]
+                if not isinstance(values, list) or len(values) != len(metrics):
+                    raise ValueError("metrics")
+                for v in values:
+                    if v is not None and (isinstance(v, bool) or not isinstance(v, int | float)
+                                          or (isinstance(v, float) and not math.isfinite(v))
+                                          or not 0 <= v <= METRIKA_MAX_VALUE):
+                        raise ValueError("metric")
+                if url in seen:
+                    raise ValueError("duplicate")
+                seen.add(url)
+                rows.append((None if url is None else url[:METRIKA_URL_MAX], list(values)))
+        except (KeyError, TypeError, ValueError, AttributeError):
+            raise ApiError("bad_response") from None
+        return {"rows": rows, "total_rows": total, "rounded": data.get("total_rows_rounded") is True,
+                "sampled": data.get("sampled") is True}
 
     def forget_tokens(self):
         """Сборщик живет весь прогон по клиентам: после клиента токены из кэша убираем."""

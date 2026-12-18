@@ -2321,6 +2321,75 @@ class ArticleWindowPage(Base):
     leads: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
 
 
+class ArticleReadingWeek(Base):
+    """Чтение статей по неделям (Issue #858, миграция 0082): строка на клиента и закрытую неделю (пн-вс
+    по календарю счетчика Метрики). Снимок отчета недели: сколько строк вернула контентная аналитика по всем материалам
+    сайтов клиента (rows_total, 0 = нет данных чтения, не нулевое чтение), сколько статей клиента в охвате, часовой пояс
+    и признак «контентная аналитика включена» счетчика (NULL = не известно). time_state и recirc_state: состояние групп
+    показателей (ok или код ошибки): отказ группы не ломает остальное. Числа и fetched_at это последний удачный сбор;
+    status и error это последняя попытка: при сбое прежний снимок остается. Пишет только echo_api.article_reading;
+    стирается при отключении Яндекса и по правилам удаления клиента."""
+
+    __tablename__ = "article_reading_week"
+    __table_args__ = (
+        CheckConstraint("EXTRACT(ISODOW FROM week_start) = 1", name="ck_article_reading_week_monday"),
+        CheckConstraint("status IN ('ok', 'error')", name="ck_article_reading_week_status"),
+        CheckConstraint("(status = 'ok') = (error IS NULL)", name="ck_article_reading_week_error"),
+        CheckConstraint("(fetched_at IS NULL) = (rows_total IS NULL) AND (rows_total IS NULL) = (articles IS NULL)"
+                        " AND (rows_total IS NULL) = (pages_fp IS NULL)", name="ck_article_reading_week_snapshot"),
+        CheckConstraint("rows_total IS NULL OR (rows_total >= 0 AND articles >= 0)",
+                        name="ck_article_reading_week_counts"),
+    )
+    client_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("client.id", ondelete="CASCADE"), primary_key=True)
+    week_start: Mapped[date] = mapped_column(Date, primary_key=True)
+    subject: Mapped[str] = mapped_column(String(300))  # номер счетчика снимка
+    status: Mapped[str] = mapped_column(String(8))
+    error: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    attempted_at: Mapped[datetime] = _ts()
+    fetched_at: Mapped[datetime | None] = _ts(nullable=True)
+    tz: Mapped[str | None] = mapped_column(String(40), nullable=True)
+    publisher: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
+    rows_total: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    articles: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    pages_fp: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    time_state: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    recirc_state: Mapped[str | None] = mapped_column(String(32), nullable=True)
+
+
+class ArticleReadingPage(Base):
+    """Чтение одной статьи за неделю (Issue #858): строка только у статьи, которую Метрика показала в отчете недели
+    (нулевые и отсутствующие строки не хранятся: «нет строки» это «не показала», не ноль). views, full_scroll,
+    full_read:
+    просмотры, просмотры с прокруткой до конца и с дочтением (хранятся как пришли, порядок 0 <= R <= S <= V проверяет
+    ответ API); seconds: сумма секунд активности; users, recirculated: посетители статьи и перешедшие к другому
+    материалу (за неделю, по неделям не складываются). NULL = группа не прочитана. markup: серия разметки границы
+    статьи (echo_v1, echo_v2, mixed, external), числа разных серий не смешиваются. Без данных посетителей."""
+
+    __tablename__ = "article_reading_page"
+    __table_args__ = (
+        CheckConstraint("views >= 0 AND full_scroll >= 0 AND full_read >= 0 AND (seconds IS NULL OR seconds >= 0)"
+                        " AND (users IS NULL OR users >= 0) AND (recirculated IS NULL OR recirculated >= 0)"
+                        " AND (users IS NULL) = (recirculated IS NULL) AND (users IS NULL OR recirculated <= users)",
+                        name="ck_article_reading_page_counts"),
+        CheckConstraint("markup IN ('echo_v1', 'echo_v2', 'mixed', 'external')", name="ck_article_reading_page_markup"),
+        ForeignKeyConstraint(["client_id", "week_start"],
+                             ["article_reading_week.client_id", "article_reading_week.week_start"],
+                             ondelete="CASCADE", name="fk_article_reading_page_week"),
+        Index("ix_article_reading_page_publication", "publication_id"),
+    )
+    client_id: Mapped[uuid.UUID] = mapped_column(primary_key=True)
+    week_start: Mapped[date] = mapped_column(Date, primary_key=True)
+    publication_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("publication.id", ondelete="CASCADE"),
+                                                      primary_key=True)
+    markup: Mapped[str] = mapped_column(String(12))
+    views: Mapped[int] = mapped_column(BigInteger)
+    full_scroll: Mapped[int] = mapped_column(BigInteger)
+    full_read: Mapped[int] = mapped_column(BigInteger)
+    seconds: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    users: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    recirculated: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+
+
 class IndexGate(Base):
     """Калитка выпуска по индексации (Issue #609, B7.16, решение 147, миграция 0055): строка на клиента.
 

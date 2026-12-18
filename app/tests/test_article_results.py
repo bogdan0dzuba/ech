@@ -442,6 +442,7 @@ def test_token_health_main_runs_article_results_and_reports_its_failure(monkeypa
 
     monkeypatch.setattr("echo_api.index_gate.run", lambda *a, **k: Counter())  # калитка (Issue #609) отдельно
     monkeypatch.setattr("echo_api.article_contribution.run", lambda *a, **k: Counter())  # вклад статей (#604)
+    monkeypatch.setattr("echo_api.article_reading.run", lambda *a, **k: Counter())  # чтение статей (#858)
 
     called = []
     monkeypatch.setattr(token_health, "run", lambda *a, **k: Counter(ok=1))

@@ -344,6 +344,9 @@ ISOLATION = {
     # снимки вклада статей (Issue #604): пишет задание article_contribution, кабинет читает по client_id из current
     "article_window": ROUTE + " (articles-contribution); запись: " + WORKER,
     "article_window_page": ROUTE + " (articles-contribution); запись: " + WORKER,
+    # чтение статей читателями (Issue #858): пишет задание article_reading, кабинет читает по client_id из current
+    "article_reading_week": ROUTE + " (articles/{id}/reading, articles-reading); запись: " + WORKER,
+    "article_reading_page": ROUTE + " (articles/{id}/reading, articles-reading); запись: " + WORKER,
     # контрольные вопросы к нейросетям (Issue #658): кабинет читает утвержденную панель по client_id из current, правит
     # админка, замеры пишет служба замеров (#661)
     "ai_panel": ROUTE + " (чтение утвержденной); правка: " + ADMIN,

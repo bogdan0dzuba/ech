@@ -1,0 +1,692 @@
+"""Чтение статей читателями (Issue #858): недельные агрегаты контентной аналитики Метрики по адресам наших статей,
+серии разметки, доли с основанием, ответы GET /api/site/articles/{id}/reading и GET /api/site/articles-reading.
+Метрика не вызывается: API подменен."""
+import uuid
+from collections import Counter
+from datetime import date, datetime, timedelta, timezone
+from urllib.parse import parse_qs, urlsplit
+
+import pytest
+from helpers import ORIGIN
+from sqlalchemy import func, select
+from test_article_results import published
+from test_google_metrics import genv, ggw  # noqa: F401  (фикстуры)
+from test_google_metrics import world as gworld
+from test_metrika_collect import make_client
+
+from echo_api import article_contribution as ac
+from echo_api import article_reading as ar
+from echo_api import connections as conns
+from echo_api import yandex_api as ya
+from echo_api.collect_budget import Budget
+from echo_api.database import session_factory
+from echo_api.models import (
+    ArticleReadingPage,
+    ArticleReadingWeek,
+    ArticleWindow,
+    ArticleWindowPage,
+    ClientBlog,
+    Site,
+)
+
+TODAY = date(2026, 12, 30)  # среда: закрытые недели заканчиваются воскресеньем 27.12 минус LAG, то есть неделей 21.12
+W1 = date(2026, 12, 21)  # последняя закрытая неделя (echo_v2)
+W0 = date(2026, 12, 14)  # неделя выката решения 868 (18.12): разметка mixed
+WM1 = date(2026, 12, 7)  # до выката (echo_v1)
+H = {"Origin": ORIGIN}
+COUNTER = 114964106
+METRIC_KEY = {"ym:s:publisherviews": "views", "ym:s:publisherViewsFullScroll": "scroll",
+              "ym:s:publisherViewsFullRead": "read", "ym:s:sumPublisherArticleInvolvedTimeSeconds": "seconds",
+              "ym:s:publisherusers": "users", "ym:s:publisherArticleUsersRecircled": "moved"}
+
+
+class FakeReading:
+    """metrika_counter_settings и metrika_reading по словарю «начало недели -> {адрес: {показатель: число}}»; ошибки
+    по группам отчетов (core, time, recirc) из очереди."""
+
+    def __init__(self):
+        self.data = {}
+        self.sampled = False
+        self.settings = {"tz": "Europe/Moscow", "publisher": True}
+        self.calls, self.errors, self.page_size = [], {}, 10_000
+
+    def metrika_counter_settings(self, token, counter_id):
+        self.calls.append(("settings",))
+        err = self.errors.get("settings")
+        if err:
+            raise err.pop(0)
+        return self.settings
+
+    def metrika_reading(self, token, counter_id, metrics, date_from, date_to, host, offset=1):
+        group = "core" if "ym:s:publisherViewsFullScroll" in metrics else (
+            "time" if "ym:s:sumPublisherArticleInvolvedTimeSeconds" in metrics else "recirc")
+        self.calls.append((group, date_from, date_to, host, offset))
+        err = self.errors.get(group)
+        if err:
+            raise err.pop(0)
+        week = self.data.get(date_from, {})
+        rows = [(u, [float(d.get(METRIC_KEY[m], 0)) for m in metrics]) for u, d in sorted(week.items()) if host in u]
+        return {"rows": rows[offset - 1:offset - 1 + self.page_size], "total_rows": len(rows), "rounded": False,
+                "sampled": self.sampled}
+
+    def forget_tokens(self):
+        return None
+
+
+@pytest.fixture
+def fr():
+    return FakeReading()
+
+
+def setup(db, n=1, url="https://example.ru", counter=COUNTER):
+    cid = make_client(db, n=n, counter=counter, url=url)
+    a = published(db, cid, "a%d" % n, date(2026, 12, 8), url=url + "/blog/a/")  # три закрытые недели
+    b = published(db, cid, "b%d" % n, date(2026, 12, 17), url=url + "/blog/b/")
+    return cid, a, b
+
+
+def site_of(db, cid):
+    return db.scalar(select(Site).where(Site.client_id == cid))
+
+
+def collect(cid, gw, fr, today=TODAY, budget=None):
+    return ar.collect_client(session_factory(), cid, (gw, fr), budget or Budget(240), today)
+
+
+def weeks_of(db, cid):
+    db.expire_all()
+    return {w.week_start: w for w in db.scalars(select(ArticleReadingWeek).where(ArticleReadingWeek.client_id == cid))}
+
+
+def pages_of(db, cid, week):
+    db.expire_all()
+    return {p.publication_id: p for p in db.scalars(select(ArticleReadingPage).where(
+        ArticleReadingPage.client_id == cid, ArticleReadingPage.week_start == week))}
+
+
+def age(db, cid, days=1):
+    """Сдвинуть попытки на дни назад: MIN_GAP прошел."""
+    for r in db.scalars(select(ArticleReadingWeek).where(ArticleReadingWeek.client_id == cid)):
+        r.attempted_at = r.attempted_at - timedelta(days=days)
+        if r.fetched_at is not None:
+            r.fetched_at = r.fetched_at - timedelta(days=days)
+    db.commit()
+
+
+def card(db, cid, pid, weeks=12):
+    db.expire_all()
+    return ar.card(db, cid, pid, weeks, today=TODAY)
+
+
+# ---- правила -----------------------------------------------------------------------------------------------------
+
+def test_closed_weeks_skip_the_unfinished_week():
+    assert ar.closed_weeks(TODAY, 3) == [WM1, W0, W1]
+    # воскресенье 27.12 минус LAG: сегодня 30.12 закрыта неделя до 27.12, 31.12 еще нет: LAG_DAYS 3
+    assert ar.closed_weeks(date(2026, 12, 29), 1) == [W0]  # 29.12 - 3 = 26.12 (суббота): неделя 21.12 еще идет
+    assert ar.closed_weeks(date(2026, 12, 30), 1) == [W1]
+
+
+def test_markup_series_around_the_deploy_of_868():
+    assert ar.markup_of(True, WM1) == "echo_v1"
+    assert ar.markup_of(True, W0) == "mixed"  # неделя 14-20.12 содержит день выката 18.12
+    assert ar.markup_of(True, W1) == "echo_v2"
+    assert ar.markup_of(False, W1) == ar.markup_of(False, WM1) == "external"
+
+
+def test_shares_example_100_40_20_and_basis():
+    s = ar.shares(100, 40, 20, 3000)
+    assert s["scrolled_of_views"]["percent"] == 40.0 and s["scrolled_of_views"]["basis"] == "от всех просмотров"
+    assert s["read_of_scrolled"]["percent"] == 50.0
+    assert s["read_of_scrolled"]["label"] == "Дочитали 50% из долиставших до конца"
+    assert s["read_of_scrolled"]["base"] == 40 and s["read_of_scrolled"]["basis"] == "из долиставших до конца"
+    assert s["read_of_views"]["percent"] == 20.0
+    assert s["read_of_views"]["label"] == "Дочитали 20% от всех просмотров"
+    assert s["scrolled_of_views"]["label"] == "Долистали до конца 40% от всех просмотров"
+    assert s["seconds_per_view"]["value"] == 30.0
+    assert "не среднее время Метрики" in s["seconds_per_view"]["basis"]
+
+
+def test_shares_rounding_zero_and_small_base():
+    assert ar.percent(5, 80) == 6.3  # 6,25 округляется вверх до 0,1 пункта (половина вверх), не до 6,2
+    assert ar.percent(1, 3) == 33.3 and ar.percent(2, 3) == 66.7
+    assert ar.shares(200, 80, 25, None)["read_of_scrolled"]["label"] == "Дочитали 31,3% из долиставших до конца"
+    s = ar.shares(100, 29, 20, 100)  # доскроллов 29 < MIN_BASE: дочтения среди долиставших не показываем
+    assert s["read_of_scrolled"]["percent"] is None and s["read_of_scrolled"]["reason"] == "small_base"
+    assert s["read_of_views"]["percent"] == 20.0
+    s = ar.shares(10, 5, 2, 50)
+    assert all(s[k]["percent"] is None and s[k]["reason"] == "small_base" for k in
+               ("scrolled_of_views", "read_of_scrolled", "read_of_views"))
+    assert s["seconds_per_view"]["value"] is None and s["seconds_per_view"]["reason"] == "small_base"
+    s = ar.shares(0, 0, 0, 0)
+    assert s["scrolled_of_views"]["reason"] == "zero" and s["scrolled_of_views"]["percent"] is None
+    s = ar.shares(None, None, None, None)
+    assert s["read_of_views"]["reason"] == "no_data" and s["seconds_per_view"]["reason"] == "no_data"
+    assert ar.recirculation(200, 50)["label"] == "Перешли к другим материалам 25% читателей статьи"
+    assert ar.recirculation(None, None)["reason"] == "no_data"
+
+
+# ---- Метрика: запрос и разбор ответа -----------------------------------------------------------------------------
+
+ANSWER = {"data": [{"dimensions": [{"name": "https://e.ru/blog/a/#echo_article", "id": None}],
+                    "metrics": [100.0, 40.0, 20.0]}],
+          "total_rows": 1, "sampled": False, "total_rows_rounded": False,
+          "query": {"metrics": ["ym:s:publisherviews", "ym:s:publisherViewsFullScroll", "ym:s:publisherViewsFullRead"]}}
+METRICS = ar.CORE
+
+
+def api_with(answer):
+    seen = []
+
+    def req(method, url, headers, body=None):
+        seen.append((method, url, body))
+        return 200, answer
+
+    return ya.YandexApi(request=req), seen
+
+
+def test_metrika_reading_asks_only_the_closed_set():
+    api, seen = api_with(dict(ANSWER))
+    got = api.metrika_reading("t", 1, METRICS, date(2026, 12, 14), date(2026, 12, 20), "e.ru")
+    assert got["rows"] == [("https://e.ru/blog/a/#echo_article", [100.0, 40.0, 20.0])]
+    assert got["total_rows"] == 1 and got["sampled"] is False and got["rounded"] is False
+    method, url, body = seen[-1]
+    assert method == "GET" and body is None
+    q = parse_qs(urlsplit(url).query)
+    assert q["dimensions"] == ["ym:s:publisherArticleURL"] and q["accuracy"] == ["full"]
+    assert q["filters"] == ["ym:s:publisherArticleURL=@'e.ru'"] and q["sort"] == ["ym:s:publisherArticleURL"]
+    assert q["offset"] == ["1"] and q["metrics"] == [",".join(METRICS)]
+    assert "searchPhrase" not in url and "ym:s:client" not in url  # ни фраз, ни посетителей по одному
+
+
+@pytest.mark.parametrize("kwargs,code", [
+    ({"metrics": ("ym:s:visits",)}, "bad_metric"),
+    ({"metrics": ("ym:s:publisherviews", "ym:s:publisherviews")}, "bad_metric"),
+    ({"metrics": ()}, "bad_metric"),
+    ({"host": "e.ru' OR 1=1"}, "bad_filter"),
+    ({"host": ""}, "bad_filter"),
+    ({"host": "E.RU"}, "bad_filter"),
+    ({"date_from": date(2026, 12, 20), "date_to": date(2026, 12, 14)}, "bad_period"),
+    ({"offset": 0}, "bad_page"),
+    ({"counter": "x"}, "bad_counter"),
+])
+def test_metrika_reading_refuses_unknown_input(kwargs, code):
+    api, seen = api_with(dict(ANSWER))
+    args = {"counter": 1, "metrics": METRICS, "date_from": date(2026, 12, 14), "date_to": date(2026, 12, 20),
+            "host": "e.ru", "offset": 1}
+    args.update(kwargs)
+    with pytest.raises(ya.ApiError) as e:
+        api.metrika_reading("t", args["counter"], args["metrics"], args["date_from"], args["date_to"], args["host"],
+                            args["offset"])
+    assert e.value.code == code and not seen
+
+
+@pytest.mark.parametrize("patch", [
+    {"data": [{"dimensions": [{"name": "u"}], "metrics": [1.0, 2.0]}]},  # другое число показателей
+    {"data": [{"dimensions": [{"name": "u"}], "metrics": [-1.0, 0, 0]}]},
+    {"data": [{"dimensions": [{"name": "u"}], "metrics": [float("nan"), 0, 0]}]},
+    {"data": [{"dimensions": [{"name": "u"}], "metrics": [True, 0, 0]}]},
+    {"data": [{"dimensions": [{"name": "u"}], "metrics": [1, 0, 0]}, {"dimensions": [{"name": "u"}],
+                                                                       "metrics": [1, 0, 0]}]},  # повтор адреса
+    {"data": "x"},
+    {"total_rows": -1},
+    {"query": {"metrics": ["ym:s:publisherviews"]}},  # Метрика вернула другой состав
+])
+def test_metrika_reading_refuses_odd_answers(patch):
+    api, _ = api_with(dict(ANSWER, **patch))
+    with pytest.raises(ya.ApiError) as e:
+        api.metrika_reading("t", 1, METRICS, date(2026, 12, 14), date(2026, 12, 20), "e.ru")
+    assert e.value.code == "bad_response"
+
+
+def test_metrika_counter_settings_reads_zone_and_flag_without_inventing():
+    api, seen = api_with({"counter": {"id": 5, "time_zone_name": "Europe/Moscow", "publisher": {"enabled": False}}})
+    assert api.metrika_counter_settings("t", 5) == {"tz": "Europe/Moscow", "publisher": False}
+    assert "?" not in seen[-1][1]  # дополнительных полей не просим: имя поля на живом счетчике не проверено
+    api, _ = api_with({"counter": {"id": 5, "time_zone_name": "<script>"}})
+    assert api.metrika_counter_settings("t", 5) == {"tz": None, "publisher": None}  # не известно, не «выключено»
+    api, _ = api_with({"counter": {"id": 6}})
+    with pytest.raises(ya.ApiError) as e:
+        api.metrika_counter_settings("t", 5)  # номер не тот
+    assert e.value.code == "bad_response"
+
+
+# ---- сбор ------------------------------------------------------------------------------------------------------
+
+def test_collect_stores_only_our_articles_without_zero_rows(db, gw, fr):
+    cid, a, b = setup(db)
+    fr.data[W1] = {
+        "https://example.ru/blog/a/#echo_article": {"views": 100, "scroll": 40, "read": 20, "seconds": 3000,
+                                                    "users": 80, "moved": 20},
+        "https://example.ru/blog/a/?utm_source=ysclid": {"views": 10, "scroll": 4, "read": 2, "seconds": 300,
+                                                         "users": 9, "moved": 1},  # та же статья другим адресом
+        "https://example.ru/blog/old-page/": {"views": 999, "scroll": 1, "read": 1, "seconds": 1, "users": 9,
+                                              "moved": 1},  # чужая страница сайта: не наша
+    }
+    counts = collect(cid, gw, fr)
+    assert counts["ok"] == 3 and counts["no_articles"] == 9  # из 12 закрытых недель статьи вышли к трем последним
+    week = weeks_of(db, cid)[W1]
+    assert week.status == "ok" and week.error is None and week.rows_total == 3 and week.articles == 2
+    assert week.tz == "Europe/Moscow" and week.publisher is True and week.time_state == week.recirc_state == "ok"
+    rows = pages_of(db, cid, W1)
+    assert set(rows) == {a}  # b без строки: нуля не пишем; чужая страница не хранится
+    r = rows[a]
+    assert (r.views, r.full_scroll, r.full_read, r.seconds, r.markup) == (110, 44, 22, 3300, "external")
+    assert r.users is None and r.recirculated is None  # две строки одной статьи: посетителей не складываем
+
+
+def test_collect_marks_markup_series_for_our_blog_and_external_sites(db, gw, fr):
+    cid, a, b = setup(db, url="https://blog.example.ru")
+    from echo_api.models import now
+    db.add(ClientBlog(client_id=cid, host="blog.example.ru", verify_token="t" * 32, verified_at=now(), enabled=True))
+    db.commit()
+    for week in (WM1, W0, W1):
+        fr.data[week] = {"https://blog.example.ru/blog/a/": {"views": 50, "scroll": 20, "read": 10, "seconds": 500,
+                                                             "users": 40, "moved": 4}}
+    collect(cid, gw, fr)
+    assert [pages_of(db, cid, w)[a].markup for w in (WM1, W0, W1)] == ["echo_v1", "mixed", "echo_v2"]
+    # у клиента без нашего блога разметка не наша
+    cid2, a2, _ = setup(db, n=2)
+    fr.data[W1] = {"https://example.ru/blog/a/": {"views": 50, "scroll": 20, "read": 10, "seconds": 500,
+                                                   "users": 40, "moved": 4}}
+    collect(cid2, gw, fr)
+    assert pages_of(db, cid2, W1)[a2].markup == "external"
+
+
+def test_week_without_any_row_is_no_data_not_zero(db, gw, fr):
+    cid, a, b = setup(db)
+    collect(cid, gw, fr)
+    week = weeks_of(db, cid)[W1]
+    assert week.rows_total == 0 and not pages_of(db, cid, W1)
+    body = card(db, cid, a)
+    assert body["status"] == "no_data" and body["reason"] == "no_rows"
+    assert all(w["state"] == "no_rows" and w["views"] is None for w in body["weeks"])
+    fr.settings = {"tz": "Europe/Moscow", "publisher": False}
+    cid2, a2, _ = setup(db, n=2)
+    collect(cid2, gw, fr)
+    assert card(db, cid2, a2)["reason"] == "content_off"  # включение на счетчике это действие владельца сайта
+
+
+def test_article_missing_from_a_week_with_rows_is_not_in_report(db, gw, fr):
+    cid, a, b = setup(db)
+    fr.data[W1] = {"https://example.ru/blog/a/": {"views": 100, "scroll": 40, "read": 20, "seconds": 1, "users": 90,
+                                                   "moved": 9}}
+    collect(cid, gw, fr)
+    body = card(db, cid, b)  # b вышла 17.12, в отчете недели ее нет, у отчета есть другие строки
+    last = body["weeks"][-1]
+    assert last["state"] == "not_in_report" and last["views"] is None and last["shares"] is None
+    assert body["status"] == "ok" and body["window"]["views"] is None
+    assert body["weeks"][0]["first_week"] is True  # вышла 17.12 в середине недели: неделя неполная с начала
+
+
+def test_report_must_be_complete_and_sampled_report_is_an_error(db, gw, fr):
+    cid, a, b = setup(db)
+    fr.data[W1] = {"https://example.ru/blog/a/": {"views": 100, "scroll": 40, "read": 20}}
+    fr.sampled = True
+    counts = collect(cid, gw, fr)
+    assert counts["failed_sampled"] == ar.MAX_FAILS_PER_RUN and counts["ok"] == 0  # по всем неделям не гоняем
+    w = weeks_of(db, cid)[W1]
+    assert w.status == "error" and w.error == "sampled" and w.fetched_at is None
+    assert not pages_of(db, cid, W1)
+    body = card(db, cid, a)
+    assert body["status"] == "no_data" and body["reason"] == "error"
+
+
+def test_pagination_walks_every_page_and_rejects_shifted_pages(db, gw, fr):
+    cid, a, b = setup(db)
+    fr.page_size = 1
+    ya.METRIKA_LANDING_LIMIT, old = 1, ya.METRIKA_LANDING_LIMIT
+    try:
+        fr.data[W1] = {"https://example.ru/blog/a/": {"views": 100, "scroll": 40, "read": 20, "seconds": 5,
+                                                       "users": 3, "moved": 1},
+                       "https://example.ru/blog/b/": {"views": 60, "scroll": 30, "read": 15, "seconds": 9,
+                                                       "users": 2, "moved": 0}}
+        collect(cid, gw, fr)
+    finally:
+        ya.METRIKA_LANDING_LIMIT = old
+    assert {p.publication_id: p.views for p in pages_of(db, cid, W1).values()} == {a: 100, b: 60}
+    assert [c[4] for c in fr.calls if c[0] == "core" and c[1] == W1] == [1, 2]
+
+
+def test_order_violation_is_stored_as_is_and_shown_without_shares(db, gw, fr):
+    cid, a, b = setup(db)
+    fr.data[W1] = {"https://example.ru/blog/a/": {"views": 100, "scroll": 40, "read": 50, "seconds": 5, "users": 3,
+                                                   "moved": 1}}
+    collect(cid, gw, fr)
+    assert pages_of(db, cid, W1)[a].full_read == 50  # число не исправлено
+    last = card(db, cid, a)["weeks"][-1]
+    assert last["state"] == "inconsistent" and last["shares"] is None and last["full_read"] == 50
+
+
+def test_time_failure_keeps_core_numbers_and_recirc_failure_keeps_time(db, gw, fr):
+    cid, a, b = setup(db)
+    fr.data[W1] = {"https://example.ru/blog/a/": {"views": 100, "scroll": 40, "read": 20, "seconds": 3000,
+                                                   "users": 80, "moved": 20}}
+    fr.errors["time"] = [ya.ApiError("bad_response")] * 12
+    collect(cid, gw, fr)
+    week = weeks_of(db, cid)[W1]
+    assert week.time_state == "bad_response" and week.recirc_state == "ok"
+    row = pages_of(db, cid, W1)[a]
+    assert (row.views, row.full_scroll, row.full_read) == (100, 40, 20) and row.seconds is None
+    assert (row.users, row.recirculated) == (80, 20)
+    last = card(db, cid, a)["weeks"][-1]
+    assert last["state"] == "ok" and last["shares"]["seconds_per_view"]["reason"] == "no_data"
+    assert last["shares"]["read_of_scrolled"]["percent"] == 50.0 and last["time_state"] == "bad_response"
+    cid2, a2, _ = setup(db, n=2)
+    fr.errors["recirc"] = [ya.ApiError("bad_response")] * 12
+    fr.errors["time"] = []
+    collect(cid2, gw, fr)
+    row = pages_of(db, cid2, W1)[a2]
+    assert row.seconds == 3000 and row.users is None and row.recirculated is None
+    assert weeks_of(db, cid2)[W1].recirc_state == "bad_response"
+
+
+def test_extra_report_about_other_views_is_not_attached(db, gw, fr):
+    cid, a, b = setup(db)
+    fr.data[W1] = {"https://example.ru/blog/a/": {"views": 100, "scroll": 40, "read": 20, "seconds": 3000,
+                                                   "users": 80, "moved": 20}}
+    orig = fr.metrika_reading
+
+    def odd(token, counter_id, metrics, date_from, date_to, host, offset=1):
+        got = orig(token, counter_id, metrics, date_from, date_to, host, offset)
+        if "ym:s:sumPublisherArticleInvolvedTimeSeconds" in metrics:
+            got["rows"] = [(u, [v[0] + 1] + v[1:]) for u, v in got["rows"]]  # просмотры не те
+        return got
+
+    fr.metrika_reading = odd
+    collect(cid, gw, fr)
+    assert weeks_of(db, cid)[W1].time_state == "bad_response" and pages_of(db, cid, W1)[a].seconds is None
+
+
+def test_transient_group_failure_is_retried_but_final_data_is_not_reread(db, gw, fr):
+    cid, a, b = setup(db)
+    fr.data[W1] = {"https://example.ru/blog/a/": {"views": 100, "scroll": 40, "read": 20, "seconds": 3000,
+                                                   "users": 80, "moved": 20}}
+    fr.errors["time"] = [ya.ApiError("unavailable")]
+    collect(cid, gw, fr)
+    assert weeks_of(db, cid)[W1].time_state == "unavailable"
+    n = len(fr.calls)
+    assert collect(cid, gw, fr)["fresh"] and len(fr.calls) == n  # MIN_GAP: сразу повтор не идет
+    age(db, cid)
+    counts = collect(cid, gw, fr)
+    assert counts["ok"] == 1 and weeks_of(db, cid)[W1].time_state == "ok" and pages_of(db, cid, W1)[a].seconds == 3000
+    n = len(fr.calls)
+    age(db, cid)
+    assert collect(cid, gw, fr)["fresh"] >= 1 and len(fr.calls) == n  # окончательная неделя без причин не читается
+
+
+def test_rate_limit_and_rejected_token_stop_the_client(db, gw, fr):
+    cid, a, b = setup(db)
+    fr.errors["core"] = [ya.ApiError("rate_limited")]
+    counts = collect(cid, gw, fr)
+    assert counts["failed_rate_limited"] == 1 and counts["ok"] == 0
+    assert len([c for c in fr.calls if c[0] == "core"]) == 1  # остальные недели не читаем
+    assert weeks_of(db, cid)[W1].error == "rate_limited"
+    fr2 = FakeReading()
+    fr2.errors["core"] = [ya.ApiError("token_rejected")]
+    cid2, _, _ = setup(db, n=2)
+    assert collect(cid2, gw, fr2)["failed_token_rejected"] == 1
+    fr3 = FakeReading()
+    fr3.errors["settings"] = [ya.ApiError("token_rejected")]  # отказ уже на настройках счетчика: тоже общий
+    cid3, _, _ = setup(db, n=3)
+    counts = collect(cid3, gw, fr3)
+    assert counts["failed_token_rejected"] == 1 and counts["ok"] == 0 and not [c for c in fr3.calls if c[0] == "core"]
+    fr4 = FakeReading()
+    fr4.errors["settings"] = [ya.ApiError("unavailable")]  # сбой только настроек чтению не мешает: пояс не известен
+    cid4, _, _ = setup(db, n=4)
+    assert collect(cid4, gw, fr4)["ok"] == 3 and weeks_of(db, cid4)[W1].tz is None
+    assert weeks_of(db, cid4)[W1].publisher is None
+
+
+def test_only_four_weeks_per_run_and_newest_first(db, gw, fr):
+    cid = make_client(db, n=1, counter=COUNTER, url="https://example.ru")
+    published(db, cid, "old", date(2026, 9, 1), url="https://example.ru/blog/old/")  # старая статья: все 12 недель
+    counts = collect(cid, gw, fr)
+    assert counts["ok"] == ar.MAX_WEEKS_PER_RUN and counts["deferred"] == 8
+    assert sorted(weeks_of(db, cid)) == ar.closed_weeks(TODAY, 4)
+    age(db, cid)
+    assert collect(cid, gw, fr)["ok"] == 4  # следующие четыре
+    assert len(weeks_of(db, cid)) == 8
+
+
+def test_changed_article_set_triggers_a_reread_and_new_counter_drops_old_weeks(db, gw, fr):
+    cid, a, b = setup(db)
+    fr.data[W1] = {"https://example.ru/blog/a/": {"views": 100, "scroll": 40, "read": 20, "seconds": 1, "users": 3,
+                                                   "moved": 1}}
+    collect(cid, gw, fr)
+    n = len(fr.calls)
+    age(db, cid)
+    published(db, cid, "c", date(2026, 12, 1), url="https://example.ru/blog/c/")  # вышла еще статья
+    collect(cid, gw, fr)
+    assert len(fr.calls) > n
+    site_of(db, cid).metrika_counter_id = 777
+    db.commit()
+    fr.data = {}
+    collect(cid, gw, fr)
+    db.expire_all()
+    subjects = {w.subject for w in weeks_of(db, cid).values()}
+    assert subjects == {"777"}  # недели прежнего счетчика к этому сайту не относятся
+    assert not pages_of(db, cid, W1)
+
+
+def test_nothing_to_do_without_connection_counter_articles_or_with_hold(db, gw, fr, monkeypatch):
+    cid, a, b = setup(db)
+    with monkeypatch.context() as m:
+        m.setattr("echo_api.service_hold.held_in", lambda *x, **k: True)
+        assert collect(cid, gw, fr)["service_hold"] == 1 and not fr.calls
+    site_of(db, cid).metrika_counter_id = None
+    db.commit()
+    assert collect(cid, gw, fr)["nothing_to_do"] == 1 and not fr.calls
+    empty = make_client(db, n=5, counter=COUNTER)
+    assert collect(empty, gw, fr)["nothing_to_do"] == 1  # статей нет: читать нечего
+
+
+def test_revoked_connection_during_run_writes_nothing(db, gw, fr):
+    cid, a, b = setup(db)
+    fr.data[W1] = {"https://example.ru/blog/a/": {"views": 100, "scroll": 40, "read": 20, "seconds": 1, "users": 3,
+                                                   "moved": 1}}
+    orig = fr.metrika_reading
+
+    def revoke_then_answer(*args, **kwargs):
+        with session_factory()() as s:
+            conns.revoke(s, cid)
+        return orig(*args, **kwargs)
+
+    fr.metrika_reading = revoke_then_answer
+    counts = collect(cid, gw, fr)
+    assert counts["skipped"] >= 1 and not weeks_of(db, cid)
+
+
+def test_disconnect_erases_reading_and_clients_do_not_see_each_other(db, gw, fr):
+    cid, a, b = setup(db)
+    cid2, a2, _ = setup(db, n=2)  # тот же путь /blog/a/ и тот же сайт у другого клиента
+    row = {"views": 100, "scroll": 40, "read": 20, "seconds": 1, "users": 3, "moved": 1}
+    fr.data[W1] = {"https://example.ru/blog/a/": row}
+    collect(cid, gw, fr)
+    fr.data[W1] = {"https://example.ru/blog/a/": dict(row, views=7, scroll=3, read=1)}
+    collect(cid2, gw, fr)
+    assert pages_of(db, cid, W1)[a].views == 100 and pages_of(db, cid2, W1)[a2].views == 7
+    assert card(db, cid, a)["weeks"][-1]["views"] == 100
+    with pytest.raises(ar.NotFound):
+        ar.card(db, cid, a2, 12, today=TODAY)  # чужая публикация: нет такой
+    with session_factory()() as s:
+        conns.revoke(s, cid)
+    db.expire_all()
+    assert not weeks_of(db, cid) and weeks_of(db, cid2)
+    assert db.scalar(select(func.count()).select_from(ArticleReadingPage).where(
+        ArticleReadingPage.client_id == cid)) == 0
+
+
+def test_client_deletion_rules_and_merge_rules_cover_the_tables():
+    from echo_api import auth_service, deletion_rules
+    assert deletion_rules.DELETION_RULES["article_reading_week"].action == deletion_rules.DELETE
+    assert deletion_rules.DELETE_ORDER.index("article_reading_page") < deletion_rules.DELETE_ORDER.index(
+        "article_reading_week")
+    assert auth_service.MERGE_RULES["article_reading_week"] == auth_service.BLOCK
+
+
+# ---- серии и окно ------------------------------------------------------------------------------------------------
+
+def item(week, markup, tz="Europe/Moscow", state="ok", views=100, scroll=40, read=20, seconds=3000):
+    return {"week_start": week, "week_end": week, "state": state, "markup": markup, "tz": tz, "views": views,
+            "full_scroll": scroll, "full_read": read, "seconds": seconds}
+
+
+def test_window_never_mixes_series():
+    items = [item("2026-12-07", "echo_v1", views=500, scroll=100, read=10), item("2026-12-14", "mixed",
+                                                                                 state="markup_changed", views=None),
+             item("2026-12-21", "echo_v2"), item("2026-12-28", "echo_v2")]
+    win = ar.window(items)
+    assert win["series"]["markup"] == "echo_v2" and win["views"] == 200 and win["weeks_with_data"] == 2
+    assert win["other_series"] == [{"markup": "echo_v1", "tz": "Europe/Moscow", "weeks": 1}]
+    assert win["complete"] is False  # в окне есть неделя другой серии и неделя смены разметки
+    assert win["shares"]["read_of_views"]["percent"] == 20.0  # 40 из 200 дочтений, а не вместе с прежней серией
+    # смена часового пояса тоже новая серия
+    win = ar.window([item("2026-12-21", "echo_v2", tz="Asia/Yekaterinburg"), item("2026-12-28", "echo_v2")])
+    assert win["series"]["tz"] == "Europe/Moscow" and win["views"] == 100 and win["other_series"][0]["weeks"] == 1
+
+
+def test_window_without_seconds_and_empty():
+    win = ar.window([item("2026-12-21", "echo_v2", seconds=None), item("2026-12-28", "echo_v2")])
+    assert win["seconds"] is None and win["shares"]["seconds_per_view"]["reason"] == "no_data"
+    empty = ar.window([])
+    assert empty["views"] is None and empty["series"] is None and empty["complete"] is False
+    assert ar.window([item("2026-12-21", "echo_v2", state="not_in_report", views=None)])["views"] is None
+
+
+# ---- ответ кабинета ----------------------------------------------------------------------------------------------
+
+def test_card_contract_and_goals_block_are_separate(db, gw, fr):
+    cid, a, b = setup(db, url="https://blog.example.ru")
+    from echo_api.models import now
+    db.add(ClientBlog(client_id=cid, host="blog.example.ru", verify_token="t" * 32, verified_at=now(), enabled=True))
+    db.commit()
+    for week in (W0, W1):
+        fr.data[week] = {"https://blog.example.ru/blog/a/": {"views": 100, "scroll": 40, "read": 20, "seconds": 3000,
+                                                         "users": 80, "moved": 20}}
+    collect(cid, gw, fr)
+    site = site_of(db, cid)
+    site.lead_goal_ids, site.lead_goals_counter = [55], COUNTER
+    from echo_api import lead_goals
+    db.add(ArticleWindow(client_id=cid, source="metrika", period="28", subject=str(COUNTER), status="ok",
+                         attempted_at=datetime(2026, 12, 29, tzinfo=timezone.utc),
+                         fetched_at=datetime(2026, 12, 29, tzinfo=timezone.utc), day_from=date(2026, 12, 3),
+                         day_to=date(2026, 12, 27), pages_fp="x", articles=2, site_visits=500, site_leads=9,
+                         leads_set=lead_goals.fingerprint([55])))
+    db.flush()
+    db.add(ArticleWindowPage(client_id=cid, source="metrika", period="28", publication_id=a, visits=12, leads=3))
+    db.commit()
+    body = card(db, cid, a)
+    assert body["status"] == "ok" and body["boundary_confirmed"] is False and body["source"] == "Яндекс Метрика"
+    assert body["publication_id"] == str(a) and body["published_on"] == "2026-12-08"
+    states = {w["week_start"]: w["state"] for w in body["weeks"]}
+    assert states[W0.isoformat()] == "markup_changed"  # неделя выката не входит ни в одну серию
+    assert states[W1.isoformat()] == "ok"
+    win = body["window"]
+    assert win["series"]["markup"] == "echo_v2" and win["other_series"] == []
+    assert win["views"] == 100 and win["shares"]["read_of_scrolled"]["label"] == "Дочитали 50% из долиставших до конца"
+    last = body["weeks"][-1]
+    assert last["recirculation"]["label"] == "Перешли к другим материалам 25% читателей статьи"
+    # входы из поиска и заявки в отдельном блоке со своим определением, не в составе чтения
+    goals = body["goals"]
+    assert goals["kind"] == "search_visits_entering_article" and "не заявки, принятые бизнесом" in goals["definition"]
+    assert goals["periods"]["28"]["visits"] == 12 and goals["periods"]["28"]["leads"] == 3
+    assert goals["periods"]["90"]["status"] == "no_data" and goals["periods"]["90"]["visits"] is None
+    assert "leads" not in last and "visits" not in last
+
+
+def test_card_reasons_without_data(db, gw, fr):
+    cid, a, b = setup(db)
+    assert card(db, cid, a)["reason"] == "not_collected_yet"  # еще не собирали: нет данных, а не ноль
+    assert all(w["state"] == "not_collected" and w["views"] is None for w in card(db, cid, a)["weeks"])
+    with session_factory()() as s:
+        conns.revoke(s, cid)
+    assert card(db, cid, a)["reason"] == "not_connected"
+    # статья вышла после последней закрытой недели
+    c2 = make_client(db, n=7, counter=COUNTER)
+    new = published(db, c2, "n", TODAY - timedelta(days=1), url="https://example.ru/n/")
+    assert card(db, c2, new)["reason"] == "too_early" and card(db, c2, new)["weeks"] == []
+    with pytest.raises(ar.ReadingError):
+        ar.card(db, c2, new, 0, today=TODAY)
+    with pytest.raises(ar.ReadingError):
+        ar.card(db, c2, new, 13, today=TODAY)
+    # публикация без адреса
+    from test_article_results import new_article, pub
+    pending = pub(db, new_article(db, c2, slug="p"))
+    db.commit()
+    assert card(db, c2, pending.id)["reason"] == "not_published"
+    with pytest.raises(ar.NotFound):
+        ar.card(db, c2, uuid.uuid4(), 12, today=TODAY)
+
+
+def test_listing_summarises_each_article_in_one_series(db, gw, fr):
+    cid, a, b = setup(db)
+    fr.data[W1] = {"https://example.ru/blog/a/": {"views": 100, "scroll": 40, "read": 20, "seconds": 3000,
+                                                   "users": 80, "moved": 20}}
+    collect(cid, gw, fr)
+    db.expire_all()
+    body = ar.listing(db, cid, 4, today=TODAY)
+    assert body["weeks"] == [d.isoformat() for d in ar.closed_weeks(TODAY, 4)] and body["boundary_confirmed"] is False
+    by = {i["publication_id"]: i for i in body["items"]}
+    assert by[str(a)]["status"] == "ok" and by[str(a)]["window"]["views"] == 100
+    assert by[str(a)]["window"]["shares"]["read_of_views"]["percent"] == 20.0
+    assert by[str(b)]["window"]["views"] is None  # b вышла 17.12: чтений нет (не ноль)
+    assert [i["publication_id"] for i in body["items"]][0] == str(b)  # новые первыми
+
+
+def test_routes_isolation_and_validation(web, db, gw, genv, ggw, fr):  # noqa: F811
+    cid = gworld(web, db, ggw, google=False)
+    a = published(db, cid, "a", date(2026, 11, 1), url="https://example.ru/blog/a/")
+    fr.data[W1] = {"https://example.ru/blog/a/": {"views": 100, "scroll": 40, "read": 20, "seconds": 3000,
+                                                   "users": 80, "moved": 20}}
+    collect(cid, gw, fr)
+    r = web.get("/api/site/articles/%s/reading" % a, headers=H)
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["publication_id"] == str(a) and body["boundary_confirmed"] is False and body["min_base"] == 30
+    assert web.get("/api/site/articles/%s/reading" % a, params={"weeks": 0}, headers=H).status_code == 422
+    assert web.get("/api/site/articles/%s/reading" % a, params={"weeks": "x"}, headers=H).status_code == 422
+    assert web.get("/api/site/articles/not-a-uuid/reading", headers=H).status_code == 422
+    assert web.get("/api/site/articles/%s/reading" % uuid.uuid4(), headers=H).status_code == 404
+    other = make_client(db, n=9, counter=COUNTER)
+    stranger = published(db, other, "z", date(2026, 11, 1), url="https://example.ru/blog/z/")
+    assert web.get("/api/site/articles/%s/reading" % stranger, headers=H).status_code == 404  # публикация чужая
+    r = web.get("/api/site/articles-reading", params={"weeks": 4}, headers=H)
+    assert r.status_code == 200 and [i["publication_id"] for i in r.json()["items"]] == [str(a)]
+    assert web.get("/api/site/articles-reading", params={"weeks": 99}, headers=H).status_code == 422
+    from fastapi.testclient import TestClient
+
+    from echo_api.main import app
+    assert TestClient(app).get("/api/site/articles-reading").status_code in (401, 403)  # без входа ничего нет
+
+
+# ---- запуск ------------------------------------------------------------------------------------------------------
+
+def test_run_counts_clients_and_failed_rules(db, gw, fr):
+    cid, a, b = setup(db)
+    counts = ar.run(session_factory(), (gw, fr))
+    assert counts["ok"] >= 1 and not ar.failed(counts)  # сегодня настоящая дата: закрытых недель у статьи от одной
+    assert ar.failed(Counter(error=1)) and ar.failed(Counter(client_failed=1)) and ar.failed(Counter(key_unavailable=1))
+    assert not ar.failed(Counter(failed_rate_limited=3, client_timeout=1))
+    counts = ar.run(session_factory(), (gw, fr), deadline=0)  # общий срок вышел: клиента не берем
+    assert counts["not_collected"] == 1
+
+
+def test_token_health_runs_reading_last_and_alerts_only_on_our_failure(monkeypatch):
+    from echo_api import article_results, google_metrics, metric_days, metrika_collect, token_health, webmaster_collect
+    monkeypatch.setattr("echo_api.database.session_factory", lambda: None)
+    monkeypatch.setattr(token_health, "run", lambda *a, **k: Counter(ok=1))
+    order = []
+    for mod, mark in ((google_metrics, "g"), (metrika_collect, "m"), (webmaster_collect, "w"), (article_results, "a"),
+                      (metric_days, "d")):
+        monkeypatch.setattr(mod, "run", lambda *a, _m=mark, **k: order.append(_m) or Counter())
+    monkeypatch.setattr("echo_api.index_gate.run", lambda *a, **k: Counter())
+    monkeypatch.setattr(ac, "run", lambda *a, **k: order.append("c") or Counter())
+    monkeypatch.setattr(ar, "run", lambda *a, **k: order.append("r") or Counter(ok=2, failed_rate_limited=1))
+    sent = []
+    monkeypatch.setattr(token_health.alerts, "send", lambda m: sent.append(m) or True)
+    assert token_health.main() == 0 and order[-3:] == ["d", "c", "r"] and sent == []  # лимит сервиса не сбой
+    monkeypatch.setattr(ar, "run", lambda *a, **k: Counter(error=1))
+    assert token_health.main() == 1 and len(sent) == 1 and "чтение статей" in sent[0]
+    monkeypatch.setattr(ar, "run", lambda *a, **k: 1 / 0)
+    assert token_health.main() == 1 and len(sent) == 2

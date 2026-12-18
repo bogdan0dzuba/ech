@@ -59,13 +59,18 @@ jobs:
             echo "configured=0" >> "$GITHUB_OUTPUT"; exit 0
           fi
           install -d -m 700 "$RUNNER_TEMP/ck"
-          printf '%s\n' "$CONTENT_REPO_KEY" > "$RUNNER_TEMP/ck/key"; chmod 600 "$RUNNER_TEMP/ck/key"
+          # символы CR (переводы строк Windows) и пробелы в конце строк (след копирования из терминала) ssh не читает: ключ «поврежден»,
+          # отказ без объяснения; в OpenSSH и PEM их нет, поэтому они убираются, а отметка (0/1) идет в разбор отказа key-diagnose.sh
+          (umask 077; printf '%s\n' "$CONTENT_REPO_KEY" | tr -d '\r' | sed 's/[[:blank:]]*$//' > "$RUNNER_TEMP/ck/key"
+           if printf '%s\n' "$CONTENT_REPO_KEY" | cmp -s - "$RUNNER_TEMP/ck/key"; then echo 0; else echo 1; fi > "$RUNNER_TEMP/ck/cleaned")
+          chmod 600 "$RUNNER_TEMP/ck/key"
           cp scripts/content-repo/github-known-hosts "$RUNNER_TEMP/ck/known_hosts"
           # Ключ узла github.com закреплен в репозитории (ed25519, отпечаток SHA256:+DiY3wvvV6TuJJhbpZisF/zLDA0zPMSvHdkr4UvCOqU), без ssh-keyscan
           echo "GIT_SSH_COMMAND=ssh -i $RUNNER_TEMP/ck/key -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=yes -o HostKeyAlgorithms=ssh-ed25519 -o UserKnownHostsFile=$RUNNER_TEMP/ck/known_hosts" >> "$GITHUB_ENV"
           export GIT_SSH_COMMAND="ssh -i $RUNNER_TEMP/ck/key -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=yes -o HostKeyAlgorithms=ssh-ed25519 -o UserKnownHostsFile=$RUNNER_TEMP/ck/known_hosts"
           tip=$(git ls-remote "git@github.com:$CONTENT_REPO.git" refs/heads/main 2>"$RUNNER_TEMP/ck/err" | cut -f1) || true
           if ! [[ "$tip" =~ ^[0-9a-f]{40}$ ]]; then
+            bash scripts/content-repo/key-diagnose.sh "$RUNNER_TEMP/ck/key" "$RUNNER_TEMP/ck/known_hosts" "$CONTENT_REPO" "$RUNNER_TEMP/ck/cleaned"  # только фиксированные слова
             echo "::error::Не удалось узнать вершину main ech-content (ключ, доступ или пустой репозиторий)"; exit 1
           fi
           echo "configured=1" >> "$GITHUB_OUTPUT"

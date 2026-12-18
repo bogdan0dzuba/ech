@@ -2,7 +2,7 @@ import { fireEvent, render, screen, waitFor, within } from "@testing-library/rea
 import { MemoryRouter } from "react-router-dom";
 import { describe, expect, it, vi } from "vitest";
 import { ApiProvider } from "../api/context";
-import { demoPeriods, demoSeries, demoTrafficSources, type MockAnalyticsState } from "../api/mockAnalytics";
+import { demoInsights, demoPeriods, demoSeries, demoTrafficSources, type MockAnalyticsState } from "../api/mockAnalytics";
 import { ApiRequestError, type Api, type Connection, type MetricPeriod, type MetricPeriods, type Site } from "../api/types";
 import Analytics from "./Analytics";
 import { SessionProvider, useSession } from "../auth/session";
@@ -14,6 +14,7 @@ function show(opts: { state?: MockAnalyticsState; path?: string; api?: Partial<R
   const state = opts.state ?? st();
   const api = {
     getMetricPeriods: vi.fn(async (s, p) => demoPeriods(state, s, p)),
+    getInsights: vi.fn(async (p: MetricPeriod) => demoInsights(state, p)),
     getMetricHistory: vi.fn(async (s, w) => demoSeries(state, s, w)),
     getTrafficSources: vi.fn(async (d) => demoTrafficSources(state, d)),
     getSiteHealth: vi.fn(async () => ({ generated_at: "2026-12-16T10:00:00Z", site: "https://example.ru", sources: [] })),
@@ -231,6 +232,7 @@ describe("Аналитика в режиме поддержки", () => {
     const api = {
       me: vi.fn().mockResolvedValue(who),
       getMetricPeriods: vi.fn(async (s, p) => demoPeriods(state, s, p)),
+      getInsights: vi.fn(async (p: MetricPeriod) => demoInsights(state, p)),
       getMetricHistory: vi.fn(async (s, w) => demoSeries(state, s, w)),
     };
     render(
@@ -261,6 +263,7 @@ describe("Аналитика: сервер Google не предлагает", ()
     const api = {
       me: vi.fn().mockResolvedValue(who),
       getMetricPeriods: vi.fn(async (s, p) => demoPeriods(state, s, p)),
+      getInsights: vi.fn(async (p: MetricPeriod) => demoInsights(state, p)),
       getMetricHistory: vi.fn(async (s, w) => demoSeries(state, s, w)),
       getSiteHealth: vi.fn(async () => ({ generated_at: "2026-12-16T10:00:00Z", site: "https://example.ru", sources: [] })),
     };
@@ -303,6 +306,7 @@ describe("Аналитика: GA4 только при выбранном рес�
     const api = {
       me: vi.fn().mockResolvedValue(who(ga4)),
       getMetricPeriods: vi.fn(async (s, p) => demoPeriods(state, s, p)),
+      getInsights: vi.fn(async (p: MetricPeriod) => demoInsights(state, p)),
       getMetricHistory: vi.fn(async (s, w) => demoSeries(state, s, w)),
       getSiteHealth: vi.fn(async () => ({ generated_at: "2026-12-16T10:00:00Z", site: "https://example.ru", sources: [] })),
     };

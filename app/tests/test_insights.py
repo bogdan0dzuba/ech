@@ -1,0 +1,260 @@
+"""Блок «Что изменилось и что делать» (docs/WHAT-CHANGED.md, GET /api/site/health/insights).
+Внешние сервисы не вызываются: числа кладутся в site_metric_history так же, как их пишут сборщики."""
+import json
+from datetime import datetime, time, timedelta
+
+import pytest
+from helpers import ORIGIN, sign_in
+from sqlalchemy import select
+from test_metric_days import COUNTER, cid_of, put, today
+
+from echo_api import insights as ins
+from echo_api import lead_goals, search_updates
+from echo_api import site_health as sh
+from echo_api import yandex_oauth as y
+from echo_api.models import Connection, Site
+
+H = {"Origin": ORIGIN}
+HOST = "https:example.ru:443"
+INDEXING = {"articles_published": 0, "articles_in_search": 0, "articles_not_in_search_14d": 0, "pages_in_search": 55}
+
+
+@pytest.fixture
+def client(web, db, gw):
+    sign_in(web)
+    cid = cid_of(db)
+    db.add(Site(client_id=cid, url="https://example.ru", engine="wordpress", metrika_counter_id=COUNTER,
+                webmaster_host_id=HOST, wm_state="VERIFIED"))
+    db.commit()
+    return cid
+
+
+def insights(web, period="28"):
+    r = web.get("/api/site/health/insights?period=%s" % period)
+    assert r.status_code == 200, r.text
+    return r.json()
+
+
+def search_days(db, cid, prev, cur, shows=(1000, 1000), pos=(10.0, 10.0)):
+    """56 дней поиска Яндекса по сегодня минус 3: прошлые 28 дней по prev кликов в день, нынешние по cur."""
+    end = today() - timedelta(days=3)
+    put(db, cid, "search", end - timedelta(days=55), end - timedelta(days=28),
+        lambda i: {"impressions": shows[0], "clicks": prev, "avg_position": pos[0]}, subject=HOST)
+    put(db, cid, "search", end - timedelta(days=27), end,
+        lambda i: {"impressions": shows[1], "clicks": cur, "avg_position": pos[1]}, subject=HOST)
+
+
+def goals_current(db, cid, data=None):
+    """Строка «Цели и визиты» как после сбора Метрики: статус источника ok."""
+    end = datetime.combine(today() - timedelta(days=3), time(23), sh.MSK)
+    sh.record(db, cid, "goals", str(COUNTER), data or {"visits_no_robots": 500, "visits": 600},
+              period_from=end - timedelta(days=27), period_to=end)
+    db.commit()
+
+
+def codes(body, key="changes"):
+    return [(c["code"], c["source"]) for c in body[key]]
+
+
+# ---- правила чисел ------------------------------------------------------------------------------------------------
+
+@pytest.mark.parametrize("now_v,before,expect", [
+    (130, 100, False),  # +30%, но разница 30 не больше 2 * sqrt(230) = 30.3: обычное колебание
+    (131, 100, True),
+    (21, 30, False),  # -30% на малых числах: шум
+    (1080, 1000, False),  # +8%: меньше порога доли
+    (1100, 1000, True),  # 10%, разница 100 больше 2 * sqrt(2100) = 91.7
+    (1099, 1000, False),  # 9.9%: меньше 10%
+    (5, 0, False),  # от нуля доли нет
+])
+def test_notable_needs_share_and_more_than_usual_fluctuation(now_v, before, expect):
+    assert ins.notable(now_v, before) is expect
+
+
+def test_classify_small_base_and_missing():
+    assert ins.classify("clicks", 15, 10)["trend"] == "small_base"  # меньше 20 кликов в прошлом периоде
+    assert ins.classify("clicks", 15, None) is None and ins.classify("clicks", None, 30) is None  # нет данных не ноль
+    ch = ins.classify("clicks", 0, 400)
+    assert (ch["trend"], ch["pct"]) == ("down", -100.0)
+
+
+# ---- ответ API ----------------------------------------------------------------------------------------------------
+
+def test_drop_gives_change_and_check_without_cause(web, db, client):
+    search_days(db, client, prev=40, cur=20)  # 1120 -> 560 переходов: -50%
+    body = insights(web)
+    assert body["status"] == "ok" and body["period"] == "28"
+    ch = body["changes"][0]
+    assert (ch["code"], ch["source"], ch["trend"], ch["pct"], ch["before"], ch["now"]) == (
+        "volume", "search", "down", -50.0, 1120, 560)
+    assert ch["text"] == "Переходы из поиска Яндекса снизились на 50%: было 1 120, стало 560."
+    act = [a for a in body["actions"] if a["code"] == "drop_check"]
+    assert len(act) == 1 and act[0]["kind"] == "check" and act[0]["link"] == "/analytics?tab=indexing"
+    assert "Причину по собранным данным определить нельзя" in act[0]["text"]
+    assert body["nothing_to_do"] is False
+
+
+def test_small_drop_and_noise_do_not_ask_to_check(web, db, client):
+    search_days(db, client, prev=40, cur=32)  # -20%: заметно, но меньше порога проверки 30%
+    body = insights(web)
+    assert body["changes"][0]["trend"] == "down"
+    assert not [a for a in body["actions"] if a["code"] == "drop_check"]
+
+
+def test_flat_change_is_named_flat_and_nothing_to_do(web, db, client):
+    search_days(db, client, prev=40, cur=41)
+    body = insights(web)
+    assert body["changes"][0]["trend"] == "flat"
+    assert body["changes"][0]["text"].startswith("Переходы из поиска Яндекса: без заметных изменений (+2,5%")
+    assert body["actions"] == [] and body["nothing_to_do"] is True
+
+
+def test_small_clicks_fall_back_to_impressions(web, db, client):
+    """Переходов мало для процента (прошлые 28 дней меньше 20), показов хватает: говорим о показах."""
+    end = today() - timedelta(days=3)
+    put(db, client, "search", end - timedelta(days=55), end - timedelta(days=28),
+        lambda i: {"impressions": 10, "clicks": 0 if i % 2 else 1}, subject=HOST)
+    put(db, client, "search", end - timedelta(days=27), end,
+        lambda i: {"impressions": 20, "clicks": 1}, subject=HOST)
+    ch = insights(web)["changes"][0]
+    assert (ch["metric"], ch["trend"], ch["before"], ch["now"]) == ("impressions", "up", 280, 560)
+
+
+def test_position_needs_shows_and_one_step(web, db, client):
+    search_days(db, client, prev=40, cur=41, shows=(100, 100), pos=(12.0, 9.5))
+    pos = [c for c in insights(web)["changes"] if c["code"] == "position"]
+    assert len(pos) == 1 and pos[0]["trend"] == "up" and pos[0]["delta"] == -2.5
+    assert "стала выше на 2,5: было 12, стало 9,5" in pos[0]["text"]
+    db.execute(sh.SiteMetricHistory.__table__.delete())
+    db.commit()
+    search_days(db, client, prev=40, cur=41, shows=(100, 100), pos=(12.0, 11.5))  # полпозиции: не называем
+    assert not [c for c in insights(web)["changes"] if c["code"] == "position"]
+
+
+def test_incomplete_period_is_not_compared_and_not_zero(web, db, client):
+    end = today() - timedelta(days=3)
+    put(db, client, "goals", end - timedelta(days=9), end, lambda i: {"visits": 10, "visits_no_robots": 8})
+    body = insights(web)
+    miss = [m for m in body["not_compared"] if m["source"] == "goals"]
+    assert miss and miss[0]["reason"] in ("history_short", "incomplete_period")
+    assert ("volume", "goals") not in codes(body)
+    assert body["status"] == "no_data" and body["nothing_to_do"] is False
+
+
+def test_history_short_names_date(web, db, client):
+    """Метрика без строк до какой-то даты (счетчика не было), все дни прочитаны: «числа есть только с»."""
+    end = today() - timedelta(days=3)
+    since = end - timedelta(days=9)
+    put(db, client, "goals", end - timedelta(days=55), end,
+        lambda i: None if i < 46 else {"visits": 10, "visits_no_robots": 8})
+    miss = [m for m in insights(web)["not_compared"] if m["source"] == "goals"]
+    assert miss[0]["reason"] == "history_short"
+    assert since.strftime("%d.%m.%Y") in miss[0]["text"]
+
+
+def test_lead_goals_not_chosen_asks_client_once(web, db, client):
+    goals_current(db, client)
+    body = insights(web)
+    act = [a for a in body["actions"] if a["code"] == "lead_goals"]
+    assert len(act) == 1 and act[0]["kind"] == "client" and act[0]["link"] == "/settings"
+    site = db.scalar(select(Site))
+    site.lead_goal_ids, site.lead_goals_counter = [11], COUNTER
+    db.commit()
+    assert lead_goals.chosen(site) == [11]
+    assert not [a for a in insights(web)["actions"] if a["code"] == "lead_goals"]
+
+
+def test_leads_change_compared_when_chosen(web, db, client):
+    site = db.scalar(select(Site))
+    site.lead_goal_ids, site.lead_goals_counter = [11], COUNTER
+    db.commit()
+    fp = lead_goals.fingerprint([11])
+    end = today() - timedelta(days=3)
+    put(db, client, "goals", end - timedelta(days=55), end - timedelta(days=28),
+        lambda i: {"visits": 100, "visits_no_robots": 90, "leads": 1, "leads_set": fp})
+    put(db, client, "goals", end - timedelta(days=27), end,
+        lambda i: {"visits": 100, "visits_no_robots": 90, "leads": 2, "leads_set": fp})
+    leads = [c for c in insights(web)["changes"] if c["code"] == "leads"]
+    assert leads[0]["trend"] == "up" and leads[0]["text"].startswith("Число заявок выросло на 100%")
+
+
+def test_reconnect_when_yandex_needs_action(web, db, client):
+    goals_current(db, client)
+    conn = db.scalar(select(Connection).where(Connection.client_id == client, Connection.provider == "yandex"))
+    conn.status = "needs_action"
+    db.commit()
+    acts = insights(web)["actions"]
+    assert acts[0]["code"] == "reconnect" and acts[0]["kind"] == "client" and acts[0]["link"] == "/connect"
+    assert len([a for a in acts if a["code"] == "reconnect"]) == 1  # одно на поставщика, не на каждый источник
+
+
+def test_indexing_points_at_period_edges(web, db, client):
+    site = db.scalar(select(Site))
+    subj = sh.subject_of("indexing", site)
+    end = today() - timedelta(days=3)
+    for day, pages in ((end - timedelta(days=28), 400), (end - timedelta(days=1), 300)):
+        sh.record(db, client, "indexing", subj, dict(INDEXING, pages_in_search=pages),
+                  fetched_at=datetime.combine(day, time(9), sh.MSK))
+    db.commit()
+    search_days(db, client, prev=40, cur=20)
+    body = insights(web)
+    idx = [c for c in body["changes"] if c["code"] == "indexing"]
+    assert len(idx) == 1 and (idx[0]["before"], idx[0]["now"], idx[0]["trend"]) == (400, 300, "down")
+    drop = [a for a in body["actions"] if a["code"] == "drop_check"][0]
+    assert "страниц в поиске Яндекса за эти даты стало меньше" in drop["text"]
+
+
+def test_articles_not_in_search(web, db, client):
+    site = db.scalar(select(Site))
+    sh.record(db, client, "indexing", sh.subject_of("indexing", site),
+              dict(INDEXING, articles_published=5, articles_in_search=2, articles_not_in_search_14d=3))
+    db.commit()
+    act = [a for a in insights(web)["actions"] if a["code"] == "articles_not_in_search"]
+    assert len(act) == 1 and "дольше 14 дней: 3." in act[0]["text"]
+
+
+def test_context_events_are_not_called_cause(web, db, client, monkeypatch):
+    search_days(db, client, prev=40, cur=41)
+    end = today() - timedelta(days=3)
+    event = {"id": "y1", "platform": "yandex", "title": "Обновление алгоритма", "event_date": end.isoformat(),
+             "end_date": None, "importance": "major", "status": "", "link": "/obnovleniya/yandex/#y1"}
+    minor = dict(event, id="y2", importance="minor")
+    monkeypatch.setattr(search_updates, "week_events", lambda first, last, today: [event, minor])
+    ctx = insights(web)["context"]
+    assert [e["id"] for e in ctx["events"]] == ["y1"]
+    assert ctx["text"].endswith("Совпадение по времени не доказывает причину.")
+    assert "Обновление алгоритма" in ctx["text"]
+
+
+def test_bad_period_is_422(web, db, client):
+    assert web.get("/api/site/health/insights?period=7").status_code == 422
+
+
+def test_support_mode_sees_no_google_insights(web, db, gw, monkeypatch):
+    from fastapi.testclient import TestClient
+
+    from echo_api.main import app
+    monkeypatch.setenv("ECHO_SUPERADMIN_YANDEX_LOGIN", "ivan")
+    sign_in(web)
+    gw.info = y.YandexUser("4004", "petr", "Петр")
+    petr = TestClient(app, follow_redirects=False)
+    sign_in(petr, "code-3")
+    pid = petr.get("/api/me").json()["client"]["id"]
+    db.add(Site(client_id=pid, url="https://example.ru", engine="wordpress", metrika_counter_id=COUNTER,
+                gsc_site_url="sc-domain:example.ru"))
+    db.add(Connection(client_id=pid, provider="google", provider_uid="", status="active",
+                      scopes="https://www.googleapis.com/auth/webmasters.readonly"))
+    db.commit()
+    end = today() - timedelta(days=3)
+    put(db, pid, "google_search", end - timedelta(days=55), end - timedelta(days=28),
+        lambda i: {"impressions": 3331, "clicks": 70, "ctr": 2.1, "avg_position": 4.0}, subject="sc-domain:example.ru")
+    put(db, pid, "google_search", end - timedelta(days=27), end,
+        lambda i: {"impressions": 3331, "clicks": 30, "ctr": 0.9, "avg_position": 4.0}, subject="sc-domain:example.ru")
+    own = insights(petr)
+    assert ("volume", "google_search") in codes(own)
+    assert web.post("/api/support/start", json={"client_id": pid, "reason": "проверка выводов"},
+                    headers=H).status_code == 200
+    seen = insights(web)
+    assert seen["google_hidden"] is True
+    assert all(c["system"] != "google" for c in seen["changes"] + seen["actions"])
+    assert str(70 * 28) not in json.dumps(seen) and str(30 * 28) not in json.dumps(seen)

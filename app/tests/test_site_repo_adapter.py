@@ -132,11 +132,23 @@ def test_markdown_body_written_as_in_content_file():
 
 @pytest.mark.parametrize("bad,code", [("", "no_markdown"), ("\n \n", "no_markdown"), ("a\x00b", "bad_text"),
                                       ("a\u2028b", "bad_text"), ("<div>скрытое</div>", "raw_html"),
-                                      ("Текст <span hidden>x</span>", "raw_html"), ("<!-- note -->", "raw_html")])
+                                      ("Текст <span hidden>x</span>", "raw_html"), ("<!-- note -->", "raw_html"),
+                                      ("Текст {{ site.secret }}", "template_syntax"),
+                                      ("```\n{% include x %}\n```", "template_syntax"), ("a {# b", "template_syntax")])
 def test_markdown_body_rejected(bad, code):
     with pytest.raises(FormatError) as e:
         fmt(**CUSTOM).render(slug="s", title="t", description="", when=NOW, html="<p>x</p>", markdown=bad)
     assert e.value.code == code
+
+
+@pytest.mark.parametrize("field", ["title", "description"])
+def test_markdown_format_rejects_template_syntax_in_header(field):
+    """Решение 809 (5): заголовок тоже проходит через шаблонизатор сборщика."""
+    kw = {"title": "t", "description": "", field: "Цена {{ price }}"}
+    with pytest.raises(FormatError) as e:
+        fmt(**CUSTOM).render(slug="s", when=NOW, html="", markdown="Текст", **kw)
+    assert e.value.code == "template_syntax"
+    assert fmt().render(slug="s", when=NOW, html="<p>x</p>", **kw)  # Astro .md с HTML: скобки инертны (Б1)
 
 
 def test_markdown_without_raw_html_passes():

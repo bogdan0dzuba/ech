@@ -18,8 +18,9 @@ from . import mdrender
 FILES = ("{slug}.md", "{slug}/index.md")  # .mdx до этапа 4 запрещен: тело в MDX компилируется как JSX (Б1)
 # соседние имена: Astro падает на повторе id коллекции, поэтому занят адрес, если есть любое из них
 NEIGHBORS = ("{slug}.md", "{slug}.mdx", "{slug}/index.md", "{slug}/index.mdx")
-# astro: Astro .md, где тело статьи не исполняется шаблонизатором (Б1). custom: свой сборщик без шаблонизатора тела
-# (echo-ai.tech, site/build.mjs; решение 895): только тело markdown, сырой HTML такой сборщик может экранировать.
+# astro: Astro .md, где тело статьи не исполняется шаблонизатором (Б1). custom: свой сборщик из .md с шапкой YAML
+# (echo-ai.tech site/build.mjs, Python-сборщик Лиды): первая часть формата решения 809 (5), записанного там как
+# generator markdown; только тело markdown (сырой HTML такой сборщик может экранировать), без HTML и {{ {% {#.
 GENERATORS = ("astro", "custom")
 OUR_FIELDS = ("title", "description", "date", "updated", "slug")
 DATE_FORMATS = ("date", "datetime")
@@ -135,6 +136,8 @@ class RepoFormat:
         """Файл статьи. Ошибка (FormatError) до любого запроса к репозиторию, если файл получился бы испорченным."""
         if _bad_chars(title) or _bad_chars(description):
             raise FormatError("bad_text")
+        if self.body == "markdown" and (_template_syntax(title) or _template_syntax(description)):
+            raise FormatError("template_syntax")
         moment = when.astimezone(UTC)
         stamp = moment.date().isoformat() if self.date_format == "date" else moment.strftime("%Y-%m-%dT%H:%M:%SZ")
         values = {"title": title.strip(), "description": description.strip(), "date": stamp, "updated": stamp,
@@ -219,7 +222,8 @@ def markdown_body(markdown: str) -> str:
     """Тело markdown как в файле контента: переводы строк к LF, без пустых строк по краям. Пустое тело и управляющие
     знаки (кроме перевода строки и табуляции) отклоняются до любого запроса к репозиторию. Сырой HTML тоже: mdrender и
     site/lib/blog.mjs его экранируют, а сборщик клиента (Astro и другие) пропустил бы как есть, и на сайте вышел бы
-    другой текст, чем согласован (правило «один текст для людей и роботов»)."""
+    другой текст, чем согласован (правило «один текст для людей и роботов»). И литералы шаблонизатора `{{`, `{%`, `{#`
+    (решение 809 (5)). Текст не чистится: правка изменила бы согласованную статью."""
     text = (markdown or "").replace("\r\n", "\n").replace("\r", "\n").strip("\n")
     if not text.strip():
         raise FormatError("no_markdown")
@@ -227,7 +231,15 @@ def markdown_body(markdown: str) -> str:
         raise FormatError("bad_text")
     if _has_raw_html(text):
         raise FormatError("raw_html")
+    if _template_syntax(text):
+        raise FormatError("template_syntax")
     return text
+
+
+def _template_syntax(text: str) -> bool:
+    """Литералы шаблонизаторов (Liquid, Jinja, Nunjucks, Hugo) где угодно, включая блоки кода: сборщик клиента может
+    прогонять исходный текст шаблоном до разбора markdown (решение 809 (5), docs/PUBLISHING.md раздел 4)."""
+    return any(tag in text for tag in ("{{", "{%", "{#"))
 
 
 def _has_raw_html(text: str) -> bool:

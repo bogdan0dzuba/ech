@@ -35,10 +35,10 @@
 Образец уровня 2, составленный вручную: задача агенту сайта Лиды (раздел 5).
 
 ## 4. Формат `markdown` канала репозитория
-Для сайтов, которые собирает свой сборщик из файлов `.md` с шапкой YAML (Python-скрипт, Hugo-подобные). Дополняет раздел 3 docs/SITE-REPO.md (там пока только `astro`). Поля `repo_access.format`:
+Для сайтов, которые собирает свой сборщик из файлов `.md` с шапкой YAML (Python-скрипт, Hugo-подобные). Дополняет раздел 3 docs/SITE-REPO.md. Первая часть сделана частью 2 решения 895 (PR 919) под именем `generator: custom` с `body: markdown` (имя `markdown` у генератора совпадало бы с полем `body`): поля `dir`, `file`, `url`, `fields` без `seo_title`, `date_format`, `static` без списков, правило безопасности тела ниже; `seo_title`, `h1`, списки в `static` и картинки остаются этапу 3 (раздел 6). Поля `repo_access.format`:
 | Поле | Пример | Правило |
 |---|---|---|
-| `generator` | `markdown` | сборщик клиента сам превращает markdown в страницу |
+| `generator` | `custom` (здесь раньше `markdown`) | сборщик клиента сам превращает markdown в страницу |
 | `dir`, `file`, `url`, `date_format` | `seo/blog`, `{slug}.md`, `https://<хост>/blog/{slug}/` | как у `astro` |
 | `fields` | `title`, `seo_title`, `description`, `date`, `updated`, `slug` -> ключи шапки | добавлено `seo_title` (наш заголовок, правила title 50-60 знаков) |
 | `static` | `{"author": "...", "tags": ["..."]}` | у `markdown` значения еще и списки строк (до 10 по 50 знаков) |

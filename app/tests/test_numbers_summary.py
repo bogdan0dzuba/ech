@@ -499,3 +499,25 @@ def test_members_line_counts_login_kinds_without_names_or_addresses(db):
     assert [ln.strip() for ln in lines_of(out, "members:")] == [
         "members: total=1 owners=1 email=0 yandex=1 staff=1", "members: total=1 owners=1 email=1 yandex=0 staff=0"]
     assert "walkthrough" not in out and "ya-owner-login" not in out and "Проверка" not in out
+
+
+def test_speed_line_shows_status_counts_and_failure_code_without_values(db):
+    """Скорость сайта (Issue #38, решение 1016): строка pagespeed/speed со статусом, числом показателей, датой и итогом
+    попытки, как у других источников; значений оценок и LCP нет, нет замера это no_data, а сбой виден кодом."""
+    client = full_lida(db)
+    out = summary(db)
+    line = lines_of(out, "pagespeed/speed:")[0]
+    assert "status=no_data" in line and "attempt=-" in line and "data=-" in line, line  # замера не было: не ноль
+    record(db, client, "speed", {"perf_mobile": 87, "perf_desktop": 99, "lcp_ms": 2345, "cls": 0.012})
+    out = summary(db)
+    line = lines_of(out, "pagespeed/speed:")[0]
+    today = datetime.now(UTC).strftime("%Y-%m-%d")
+    assert "status=ok" in line and "values=4/4" in line and "data=%s" % today in line and "result=ok" in line, line
+    assert "87" not in line and "2345" not in line and "0.012" not in line, line
+    assert "pagespeed: ok=1" in out  # итог группы
+    site = db.scalar(select(Site).where(Site.client_id == client.id))
+    sh.record_error(db, client.id, "speed", sh.subject_of("speed", site), "timeout",
+                    started_at=now() + timedelta(seconds=1))
+    db.commit()
+    line = lines_of(summary(db), "pagespeed/speed:")[0]
+    assert "result=timeout" in line and "data=%s" % today in line, line  # прежний замер и его дата остаются

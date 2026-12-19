@@ -83,6 +83,7 @@ GROUPS = (
     ("webmaster", ("indexing", "search", "diagnostics", "sitemap")),
     ("gsc", ("google_search", "google_genai")),
     ("ga4", ("google_traffic",)),
+    ("pagespeed", ("speed",)),  # скорость сайта (Issue #38, решение 1016): ключ сервера, подключения клиента не нужно
 )
 STATUSES = frozenset({"ok", "stale", "no_data", "error", "action_required", "not_connected", "pending"})
 CONN_STATUSES = frozenset({"active", "needs_action", "revoked"})
@@ -613,7 +614,7 @@ def render(views: list[dict], moment: datetime) -> list[str]:
             lines.append(_fit("  cycle articles: %s" % c["articles"]))
             lines.append(_fit("  cycle pubs: %s" % c["pubs"]))
             lines.append(_fit("  cycle blocked: %s" % c["blocked"]))
-    lines.append("totals (first source of each group: goals, indexing, google_search, google_traffic):")
+    lines.append("totals (first source of each group: goals, indexing, google_search, google_traffic, speed):")
     for group, _ in GROUPS:
         lines.append("  %s: %s" % (group, " ".join("%s=%d" % kv for kv in sorted(totals[group].items())) or "-"))
     return lines

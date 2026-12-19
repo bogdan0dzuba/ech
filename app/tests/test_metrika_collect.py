@@ -48,7 +48,7 @@ class World:
         их содержит; "always" не отдает их и с параметром. pages: строки отчета по странице входа (решение 872):
         (день, источник, адрес страницы входа или None, визиты, {цель: достижения}); pages_page, pages_totals,
         pages_sampled как у table; pages_dup: страница отчета повторяет последнюю строку прежней. Отказ отчета
-        страниц задается видом «pages» в fail. views: строки отчета просмотров (решение 910): (день, адрес,
+        страниц задается видом «pages» в fail. views: строки отчета просмотров (решение 1042): (день, адрес,
         просмотры); по умолчанию каждая строка pages с адресом это столько же просмотров ее страницы. Отказ отчета
         просмотров задается видом «views» в fail."""
         self.counters[counter] = {"token": token, "goals": list(goals), "visits": visits, "sampled": sampled,
@@ -183,7 +183,7 @@ class World:
                 "totals": c["pages_totals"] or totals, "sampled": c["pages_sampled"]}
 
     def views(self, c, params):
-        """Отчет просмотров по имени сайта и пути (решение 910): без фильтра, по убыванию просмотров."""
+        """Отчет просмотров по имени сайта и пути (решение 1042): без фильтра, по убыванию просмотров."""
         dims = "ym:pv:URLDomain,ym:pv:URLPath"
         assert "filters" not in params and params["accuracy"] == "full" and "include_undefined" not in params
         assert params["dimensions"] == dims and params["metrics"] == "ym:pv:pageviews"

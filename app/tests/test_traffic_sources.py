@@ -172,7 +172,7 @@ def test_table_garbage_is_bad_response(answer):
     ({"limit": 10_001}, "bad_page"),
     ({"limit": True}, "bad_page"),
     ({"date_to": date(2026, 11, 1)}, "bad_period"),
-    # просмотры (решение 910): группировки и показатели визитов и просмотров не смешиваются, фильтра у просмотров нет
+    # просмотры (решение 1042): группировки и показатели визитов и просмотров не смешиваются, фильтра у просмотров нет
     ({"dimensions": ["ym:pv:URLDomain", "ym:s:date"]}, "bad_dimension"),
     ({"metrics": ["ym:pv:pageviews"]}, "bad_metric"),
     ({"dimensions": ["ym:pv:URLDomain"]}, "bad_metric"),

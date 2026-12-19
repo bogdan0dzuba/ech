@@ -621,7 +621,7 @@ def test_numbers_summary_no_page_visits_do_not_lower_own_share(db, gw, world):
 
 def test_numbers_summary_views_show_blog_counter_without_entries(db, gw, world):
     """Визиты начинаются только на главной, а просмотры статей блога есть: счетчик на страницах блога работает
-    (решение 910 п. 4); сбой отчета просмотров снимок страниц входа не роняет."""
+    (решение 1042); сбой отчета просмотров снимок страниц входа не роняет."""
     rows = days(28, lambda i: [("organic", SITE + "/", 5, {})])
     views = [(d, SITE + "/blog/staraya-statya/", 2) for d, *_ in rows] + [(d, SITE + "/", 5) for d, *_ in rows]
     cid = setup_client(db, world, rows=rows, views=views)

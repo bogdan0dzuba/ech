@@ -4,7 +4,7 @@ import { describe, expect, it, vi } from "vitest";
 import { ApiProvider } from "../api/context";
 import { demoContribution, demoFresh, demoInsights, demoMarkers, demoPeriods, demoSeries, demoSitePages, demoTrafficSources, type MockAnalyticsState } from "../api/mockAnalytics";
 import { ApiRequestError, type AnalyticsPeriod, type Api, type Connection, type DateRange, type MetricPeriod, type MetricPeriods, type Site } from "../api/types";
-import Analytics, { rangeError } from "./Analytics";
+import Analytics, { closedWeek, rangeError } from "./Analytics";
 import { SessionProvider, useSession } from "../auth/session";
 import type { Me } from "../api/types";
 
@@ -44,6 +44,33 @@ const chart = () => screen.getByRole("region", { name: "График" });
 const chartRows = () => chart().querySelectorAll("tbody tr");
 
 describe("Аналитика", () => {
+  it("закрытая неделя: семь дней по Москве с учетом границ месяца и года", () => {
+    expect(closedWeek("2027-01-03")).toEqual({ from: "2026-12-25", to: "2026-12-31" });
+    expect(closedWeek("2028-03-03")).toEqual({ from: "2028-02-23", to: "2028-02-29" });
+  });
+
+  it("7 дней: свои даты во всех доступных блоках и сохранение выбора при смене вкладок", async () => {
+    const api = show();
+    const r = closedWeek();
+    fireEvent.click(screen.getByRole("button", { name: "7 дней" }));
+    expect(screen.getByRole("button", { name: "7 дней" }).getAttribute("aria-pressed")).toBe("true");
+    await waitFor(() => expect(api.getMetricPeriods).toHaveBeenCalledWith("search", "custom", { range: r }));
+    expect(api.getMetricPeriods).toHaveBeenCalledWith("goals", "custom", { range: r });
+    expect(api.getChartMarkers).toHaveBeenCalledWith("custom", r);
+    await waitFor(() => expect(api.getInsights).toHaveBeenCalledWith("custom", r));
+    await waitFor(() => expect(api.getTrafficSources).toHaveBeenCalledWith(28, { range: r, source: "all" }));
+    fireEvent.click(screen.getByRole("tab", { name: "Источники и заявки" }));
+    await waitFor(() => expect(api.getTrafficSources).toHaveBeenLastCalledWith(28, { range: r, source: "all" }));
+    const pagesCalls = api.getSitePages.mock.calls.length;
+    fireEvent.click(screen.getByRole("tab", { name: "Страницы и статьи" }));
+    expect(screen.getByText(/Страницы сайта за 7 дней пока не считаются/)).toBeTruthy();
+    expect(api.getSitePages.mock.calls.length).toBe(pagesCalls);
+    fireEvent.click(screen.getByRole("tab", { name: "Обзор" }));
+    await waitFor(() => expect(api.getMetricPeriods.mock.calls.filter((c) => c[0] === "goals").length).toBeGreaterThan(1));
+    fireEvent.click(screen.getByRole("button", { name: "28 дней" }));
+    await waitFor(() => expect(api.getMetricPeriods).toHaveBeenCalledWith("search", "28", undefined));
+  });
+
   it("шапка, фильтры и вкладки", async () => {
     show();
     expect(screen.getByRole("heading", { name: "Аналитика" })).toBeTruthy();
@@ -844,7 +871,7 @@ describe("Аналитика в режиме поддержки", () => {
     const state = st();
     const api = {
       me: vi.fn().mockResolvedValue(who),
-      getMetricPeriods: vi.fn(async (s, p) => demoPeriods(state, s, p)),
+      getMetricPeriods: vi.fn(async (s, p, o) => demoPeriods(state, s, p, o)),
       getFreshNumbers: vi.fn(async () => demoFresh(state)),
       getInsights: vi.fn(async (p: AnalyticsPeriod, r?: DateRange) => demoInsights(state, p, r)),
       getMetricHistory: vi.fn(async (s, w) => demoSeries(state, s, w)),
@@ -867,6 +894,10 @@ describe("Аналитика в режиме поддержки", () => {
     expect(screen.getByText("В режиме поддержки числа Google не показываются.")).toBeTruthy();
     expect(screen.getByRole("button", { name: "Материалы Echo AI" }).getAttribute("aria-disabled")).toBe("true");
     expect(api.getMetricHistory.mock.calls.map((c) => c[0]).filter((k) => String(k).startsWith("google"))).toEqual([]);
+    fireEvent.click(screen.getByRole("button", { name: "7 дней" }));
+    await waitFor(() => expect(api.getMetricPeriods).toHaveBeenCalledWith("search", "custom", { range: closedWeek() }));
+    expect(api.getMetricPeriods.mock.calls.map((c) => c[0]).filter((k) => String(k).startsWith("google"))).toEqual([]);
+    expect(screen.getByRole("button", { name: "Материалы Echo AI" }).getAttribute("aria-disabled")).toBe("true");
   });
 });
 
@@ -882,7 +913,7 @@ describe("Аналитика: сервер Google не предлагает", ()
     const state = st();
     const api = {
       me: vi.fn().mockResolvedValue(who),
-      getMetricPeriods: vi.fn(async (s, p) => demoPeriods(state, s, p)),
+      getMetricPeriods: vi.fn(async (s, p, o) => demoPeriods(state, s, p, o)),
       getFreshNumbers: vi.fn(async () => demoFresh(state)),
       getInsights: vi.fn(async (p: AnalyticsPeriod, r?: DateRange) => demoInsights(state, p, r)),
       getMetricHistory: vi.fn(async (s, w) => demoSeries(state, s, w)),
@@ -930,7 +961,7 @@ describe("Аналитика: GA4 только при выбранном рес�
     const state = st();
     const api = {
       me: vi.fn().mockResolvedValue(who(ga4)),
-      getMetricPeriods: vi.fn(async (s, p) => demoPeriods(state, s, p)),
+      getMetricPeriods: vi.fn(async (s, p, o) => demoPeriods(state, s, p, o)),
       getFreshNumbers: vi.fn(async () => demoFresh(state)),
       getInsights: vi.fn(async (p: AnalyticsPeriod, r?: DateRange) => demoInsights(state, p, r)),
       getMetricHistory: vi.fn(async (s, w) => demoSeries(state, s, w)),

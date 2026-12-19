@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { describe, expect, it } from "vitest";
 import type { Connection, Me } from "./api/types";
 import { GA4_SCOPE, GOOGLE_NOW, GSC_SCOPE, googleAddAdvice, googleConnectErrorText, googleGrants, googleNotOfferedText, googleOffers, googlePartialText, googleReasonText, googleReconnectLoses, googleReconnectNotice, googleReturnNotice, googleSourceErrorText, googleVisible, gscLabel } from "./google";

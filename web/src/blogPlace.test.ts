@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { describe, expect, it } from "vitest";
 import type { Site, SiteProbe } from "./api/types";
 import { initialPathUrl, placeExamples, placeFlow, placeHint, placeSummary, publishKind } from "./blogPlace";

@@ -201,8 +201,8 @@ describe("Обзор бизнеса", () => {
     const value = (label: string) => screen.getByText(label).nextElementSibling?.textContent;
     expect(value("Сайтов с действующим договором")).toBe("2");
     expect(value("Оплачено сайтов на сегодня")).toBe("1");
-    expect(value("Платящие компании")).toBe("0");
-    expect(screen.getByText(/Число компаний неполное/)).toBeTruthy();
+    expect(value("Платящие организации")).toBe("0");
+    expect(screen.getByText(/Число организаций неполное/)).toBeTruthy();
     expect(value("Получено по отмеченным оплатам")).toMatch(/3\s000,00/);
     expect(value("Поступило по выпискам от внешних проектов")).toBe("нет данных");
     expect(value("Разница между отметками и выписками")).toBe("нет данных");

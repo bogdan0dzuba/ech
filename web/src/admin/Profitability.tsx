@@ -117,10 +117,10 @@ function Breakdown({ report, grouped }: { report: ProfitabilityReport; grouped: 
   const separate = report.sites.filter((s) => !s.organization_id);
   return (
     <section className="stack" aria-label="Состав организаций за период">
-      <p className="muted">Включены сайты с одной подтвержденной привязкой с начала месяца
+      <p className="muted">Учитываем сайты, которые с начала месяца оставались в одной организации.
         {report.today.startsWith(report.month)
-          ? " по " + new Date(report.grouping_until).toLocaleString("ru-RU", { timeZone: "Europe/Moscow" }) + " по Москве."
-          : " до конца месяца."} Каждая сумма показана только при наличии данных по всем сайтам группы.</p>
+          ? " Состав проверен на " + new Date(report.grouping_until).toLocaleString("ru-RU", { timeZone: "Europe/Moscow" }) + " по Москве."
+          : " Состав проверен за весь месяц."} Каждая сумма показана только при наличии данных по всем сайтам группы.</p>
       {organizations.length > 0
         ? <AmountsTable report={report} rows={organizations} companies />
         : <EmptyState title="Нет организаций с подтвержденным составом за весь период" />}
@@ -423,7 +423,7 @@ export default function Profitability() {
       <div className="row">
         <label>Месяц <input type="month" className="input" min="2020-01" max={d.today.slice(0, 7)} value={d.month}
           onChange={(e) => { if (e.target.validity.valid && e.target.value) setMonth(e.target.value); }} /></label>
-        <span className="muted">По {fmtDay(d.through)} включительно{d.today.slice(0, 7) === d.month ? " · месяц не завершен" : ""}</span>
+        <span className="muted">Начисления и расходы по {fmtDay(d.through)} включительно{d.today.slice(0, 7) === d.month ? " · месяц не завершен" : ""}</span>
         <button className="btn sm" onClick={q.retry}>Обновить</button>
       </div>
       <Banner kind="warn">История расходов может быть неполной. Расчет учитывает только внесенные документы и подтвержденные замеры. Без прямых затрат, при спорных суммах или неполной истории договора прибыль не рассчитывается.</Banner>

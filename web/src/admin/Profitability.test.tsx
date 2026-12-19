@@ -127,6 +127,8 @@ describe("Прибыльность", () => {
     }];
     const api = show({ getProfitability: vi.fn().mockResolvedValue(data) });
     fireEvent.click(await screen.findByRole("button", { name: "По организациям" }));
+    expect(screen.getByText(/Начисления и расходы по .* включительно/)).toBeTruthy();
+    expect(screen.getByText(/Состав проверен на .*13:00/)).toBeTruthy();
     const grouped = within(screen.getByRole("table", { name: "По организациям" }));
     expect(grouped.getByText("Компания")).toBeTruthy();
     expect(grouped.getByText(/38,00\s₽/)).toBeTruthy();

@@ -964,8 +964,8 @@ export const scenarios = {
     await noYo("обзор финансов");
     await shot("30-admin-finance");
     await tabs.getByRole("link", { name: "Организации" }).click();
-    await page.getByText(/сайтов без подтвержденной компании — 1/).waitFor();
-    await noOverflow("сайты без подтвержденной компании");
+    await page.getByText(/сайтов без подтвержденной организации — 1/).waitFor();
+    await noOverflow("сайты без подтвержденной организации");
     await shot("1047-organizations");
     await tabs.getByRole("link", { name: "Прибыльность" }).click();
     await page.getByRole("heading", { name: /Прямые затраты за месяц — нет данных/ }).waitFor();

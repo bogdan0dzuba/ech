@@ -197,7 +197,7 @@ function Controls({ id, url, sourceDisplay, available, initial, reload }: Props 
             </>}
             {ask && <>
               <p>Исходный сайт <b>{url ? <Address value={url} display={sourceDisplay} /> : "отсутствует"}</b></p>
-              <p>Новый сайт <b><Address value={next} display={pending?.display_url || (!pending && host ? "https://" + input.trim() : undefined)} /></b></p>
+              <p>Новый сайт <b><Address value={next} display={pending?.display_url || (!pending && host ? "https://" + input.trim().toLowerCase().replace(/\.$/, "") : undefined)} /></b></p>
               {ask === "prepare" && reason && <p>{reasons[reason]}. Создать отдельную карточку без доступа, тарифа и оплаты?</p>}
               {ask === "activate" && <p>Открыть единственному владельцу исходного сайта доступ к новому проекту после проверки оплаты?</p>}
               {ask === "cancel" && <>

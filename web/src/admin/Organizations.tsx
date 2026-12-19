@@ -32,7 +32,7 @@ function message(error: unknown) {
       case "project_not_found":
         return "Состав изменился. Обновите список и еще раз проверьте выбранный проект.";
       case "organization_exists":
-        return "Такая метка уже есть. Выберите компанию из списка или задайте другую метку.";
+        return "Такая метка уже есть. Выберите организацию из списка или задайте другую метку.";
       case "organization_label_changed":
         return "Метка изменилась. Обновите список и начните переименование заново.";
       case "organization_label_unchanged":
@@ -63,12 +63,12 @@ function Panel({ initial, reload }: { initial: OrganizationData; reload: () => v
   if (isSectionClosed(error)) return <SectionClosedNotice />;
 
   const names = new Map(data.organizations.map((o) => [o.id, o.label]));
-  const company = (id: string | null) => id ? names.get(id) ?? "Нет данных" : "Без компании";
+  const company = (id: string | null) => id ? names.get(id) ?? "Нет данных" : "Без организации";
   const query = search.trim().toLowerCase();
   const visible = data.projects.filter((p) =>
     (filter === "all" || (filter === "none" ? !p.organization_id : p.organization_id === filter)) &&
     [p.name, p.site_url, p.slug].some((s) => s?.toLowerCase().includes(query)));
-  const unassigned = totals("Без подтвержденной компании", "none", data.projects.filter((p) => !p.organization_id));
+  const unassigned = totals("Без подтвержденной организации", "none", data.projects.filter((p) => !p.organization_id));
   const groups = [...data.organizations, ...(unassigned.sites ? [unassigned] : []), totals("Все сайты", "all", data.projects)];
   const histories = new Map<string, OrganizationData["history"]>();
   for (const event of data.history) {
@@ -97,7 +97,7 @@ function Panel({ initial, reload }: { initial: OrganizationData; reload: () => v
         setNotice("Состав изменен. Договор, оплата и доступ к проекту сохранены.");
       } else {
         setLabel("");
-        setNotice("Компания создана. Выберите ее в строке нужного проекта.");
+        setNotice("Организация создана. Выберите ее в строке нужного проекта.");
       }
     } catch (e) {
       setError(e);
@@ -125,19 +125,19 @@ function Panel({ initial, reload }: { initial: OrganizationData; reload: () => v
 
   return (
     <div className="stack-lg">
-      <PageHead title="Организации" sub="Объединяйте сайты одной компании для финансовых отчетов. Каждый сайт сохраняет свой договор, оплату и права доступа." />
+      <PageHead title="Организации" sub="Объединяйте сайты одной организации для финансовых отчетов. Каждый сайт сохраняет свой договор, оплату и права доступа." />
       <section className="card stack">
-        <h2>Компании на {fmtDay(data.today)}</h2>
-        <p>Платящих компаний — {paid}. Оплаченных сайтов без подтвержденной компании — {unassigned.covered_today}.</p>
-        {unassigned.covered_today > 0 && <Banner kind="warn">Число компаний неполное. Сайты без компании учитываются в общей сумме договоров.</Banner>}
+        <h2>Организации на {fmtDay(data.today)}</h2>
+        <p>Платящих организаций — {paid}. Оплаченных сайтов без подтвержденной организации — {unassigned.covered_today}.</p>
+        {unassigned.covered_today > 0 && <Banner kind="warn">Число организаций неполное. Сайты без организации учитываются в общей сумме договоров.</Banner>}
         {(data.organizations.length > 0 || data.projects.length > 0) && (
           <div className="table-wrap cards-sm">
             <table className="t t-cards">
-              <thead><tr><th>Компания</th><th>Всего сайтов</th><th>Оплачено</th><th>Договоры в месяц</th></tr></thead>
+              <thead><tr><th>Организация</th><th>Всего сайтов</th><th>Оплачено</th><th>Договоры в месяц</th></tr></thead>
               <tbody>
                 {groups.map((o) => (
                   <tr key={o.id}>
-                    <td className="card-title" data-label="Компания" style={{ overflowWrap: "anywhere" }}>
+                    <td className="card-title" data-label="Организация" style={{ overflowWrap: "anywhere" }}>
                       <a href="#org-projects" onClick={(event) => {
                         if (busy) { event.preventDefault(); return; }
                         setFilter(o.id);
@@ -169,12 +169,12 @@ function Panel({ initial, reload }: { initial: OrganizationData; reload: () => v
         <p className="small muted">В сумму входят месячные цены действующих платных договоров, включая ожидающие оплаты. Сайты без цены в сумму не входят. Каждый оплаченный сайт учитывается один раз.</p>
         <form className="row" style={{ flexWrap: "wrap" }} onSubmit={(e) => { e.preventDefault(); void save(null); }}>
           <div className="field" style={{ minWidth: 0 }}>
-            <label htmlFor="org-name">Метка компании</label>
+            <label htmlFor="org-name">Метка организации</label>
             <input id="org-name" className="input" minLength={2} maxLength={48} autoComplete="off" disabled={busy}
               aria-describedby="org-hint" placeholder="Например, Кедр-2" value={label} onChange={(e) => setLabel(e.target.value)} />
             <span className="hint" id="org-hint">От 2 до 48 знаков. Не указывайте ФИО, имена, контакты и реквизиты.</span>
           </div>
-          <button type="submit" className="btn" disabled={busy || !!edit || !!rename || label.trim().length < 2}>Создать компанию</button>
+          <button type="submit" className="btn" disabled={busy || !!edit || !!rename || label.trim().length < 2}>Создать организацию</button>
         </form>
         {rename && <form className="stack" onSubmit={(event) => { event.preventDefault(); void saveRename(); }}>
           <p>Переименование изменит метку во всех отчетах и истории связей. Состав и условия проектов не изменятся.</p>
@@ -193,7 +193,7 @@ function Panel({ initial, reload }: { initial: OrganizationData; reload: () => v
         {notice && <span role="status">{notice}</span>}
       </section>
 
-      <section id="org-projects" className="stack" aria-label="Состав компаний">
+      <section id="org-projects" className="stack" aria-label="Состав организаций">
         <div className="row" style={{ flexWrap: "wrap" }}>
           <h2>Сайты</h2>
           <button type="button" className="btn sm" disabled={busy} onClick={() => { setRename(null); setError(null); reload(); }}>Обновить список</button>
@@ -207,7 +207,7 @@ function Panel({ initial, reload }: { initial: OrganizationData; reload: () => v
             <select className="input" value={filter} disabled={busy} style={{ maxWidth: "100%" }}
               onChange={(e) => { setFilter(e.target.value); setEdit(null); setError(null); }}>
               <option value="all">Все сайты</option>
-              <option value="none">Без компании</option>
+              <option value="none">Без организации</option>
               {data.organizations.map((o) => <option key={o.id} value={o.id}>{o.label}</option>)}
             </select>
           </label>
@@ -215,7 +215,7 @@ function Panel({ initial, reload }: { initial: OrganizationData; reload: () => v
         {!visible.length ? <EmptyState title="Нет сайтов">По этим условиям нет внешних проектов.</EmptyState> : (
           <div className="table-wrap cards">
             <table className="t t-cards">
-              <thead><tr><th>Проект</th><th>Договор и оплата</th><th>Компания</th></tr></thead>
+              <thead><tr><th>Проект</th><th>Договор и оплата</th><th>Организация</th></tr></thead>
               <tbody>
                 {visible.map((p) => {
                   const draft = edit?.project.id === p.id ? edit : null;
@@ -244,21 +244,21 @@ function Panel({ initial, reload }: { initial: OrganizationData; reload: () => v
                           <div className="small muted">{p.covered ? "Оплачено на сегодня" : "Нет покрытия на сегодня"}</div>
                         </>}
                       </td>
-                      <td data-label="Компания" style={{ overflowWrap: "anywhere" }}>
-                        <select className="input" aria-label={"Компания для " + p.slug} style={{ maxWidth: "100%", minWidth: 0 }}
+                      <td data-label="Организация" style={{ overflowWrap: "anywhere" }}>
+                        <select className="input" aria-label={"Организация для " + p.slug} style={{ maxWidth: "100%", minWidth: 0 }}
                           value={draft?.target ?? previous} disabled={busy || !!rename || !data.organizations.length}
                           onChange={(e) => {
                             setEdit(e.target.value === previous ? null : { project: p, target: e.target.value });
                             setNotice("");
                             setError(null);
                           }}>
-                          <option value="">Без компании</option>
+                          <option value="">Без организации</option>
                           {data.organizations.map((o) => <option key={o.id} value={o.id}>{o.label}</option>)}
                         </select>
                         {draft && draft.target !== previous && (
                           <div className="stack" style={{ marginTop: 8 }}>
                             <span className="small" aria-live="polite">{company(previous)} → {company(draft.target)}</span>
-                            <span className="small muted">Проверьте проект и компанию. Изменится только группировка в отчетах.</span>
+                            <span className="small muted">Проверьте проект и организацию. Изменится только группировка в отчетах.</span>
                             <button type="button" className="btn primary sm" disabled={busy} onClick={() => void save(draft)}>
                               {draft.target ? previous ? "Подтвердить перенос" : "Подтвердить привязку" : "Подтвердить отвязку"}
                             </button>
@@ -282,11 +282,11 @@ function Panel({ initial, reload }: { initial: OrganizationData; reload: () => v
 export default function Organizations() {
   const api = useApi();
   const q = useAsync(() => api.listOrganizations(), [api]);
-  if (q.status === "loading") return <LoadingBlock rows={3} label="Загружаем компании" />;
+  if (q.status === "loading") return <LoadingBlock rows={3} label="Загружаем организации" />;
   if (q.status === "error") {
     if (isAdminOnly(q.error)) return <AdminOnlyNotice />;
     if (isSectionClosed(q.error)) return <SectionClosedNotice />;
-    return <ErrorState title="Не удалось загрузить компании" hint={message(q.error)} onRetry={q.retry} />;
+    return <ErrorState title="Не удалось загрузить организации" hint={message(q.error)} onRetry={q.retry} />;
   }
   return <Panel initial={q.data} reload={q.retry} />;
 }

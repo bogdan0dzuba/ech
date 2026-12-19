@@ -353,6 +353,7 @@ export default function Home() {
               </div>
             )}
             {packageCard}
+            {launchCard}
             <details className="sec">
               <summary>Подробности результатов и состояния сайта</summary>
               <div className="stack-lg">
@@ -380,7 +381,6 @@ export default function Home() {
                 )}
               </div>
             </details>
-            {launchCard}
             <details className="sec">
               <summary>Подробности анализа сайта</summary>
               <AnalysisSteps />

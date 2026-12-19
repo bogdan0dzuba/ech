@@ -1,0 +1,139 @@
+{
+  "repo": "example/project",
+  "pull_requests": [
+    {
+      "number": 12,
+      "pr": {
+        "head": {
+          "sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        },
+        "base": {
+          "ref": "main"
+        },
+        "state": "open",
+        "draft": false,
+        "changed_files": 1,
+        "commits": 1,
+        "comments": 2,
+        "body": "Уровень приемки: полный",
+        "mergeable": true
+      },
+      "current_head_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "current_base_sha": "cccccccccccccccccccccccccccccccccccccccc",
+      "merge_base_sha": "cccccccccccccccccccccccccccccccccccccccc",
+      "files": [
+        {
+          "filename": "scripts/example.py",
+          "status": "added"
+        }
+      ],
+      "commits": [
+        {
+          "sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "commit": {
+            "message": "Пример"
+          }
+        }
+      ],
+      "comments": [
+        {
+          "id": 1,
+          "user": {
+            "login": "bogdan0dzuba",
+            "type": "User"
+          },
+          "author_association": "OWNER",
+          "created_at": "2026-12-19T10:00:00Z",
+          "body": "Проверка | head aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa | роль: «сломай» | вердикт: APPROVED\nsession=session_11111111"
+        },
+        {
+          "id": 2,
+          "user": {
+            "login": "bogdan0dzuba",
+            "type": "User"
+          },
+          "author_association": "OWNER",
+          "created_at": "2026-12-19T10:00:00Z",
+          "body": "Проверка | head aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa | роль: «документы» | вердикт: APPROVED\nsession=session_22222222"
+        }
+      ],
+      "required_checks": [
+        "CI"
+      ],
+      "checks": [
+        {
+          "name": "CI",
+          "sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "state": "success"
+        }
+      ]
+    },
+    {
+      "number": 13,
+      "pr": {
+        "head": {
+          "sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        },
+        "base": {
+          "ref": "main"
+        },
+        "state": "open",
+        "draft": false,
+        "changed_files": 1,
+        "commits": 1,
+        "comments": 2,
+        "body": "Уровень приемки: полный",
+        "mergeable": true
+      },
+      "current_head_sha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "current_base_sha": "cccccccccccccccccccccccccccccccccccccccc",
+      "merge_base_sha": "cccccccccccccccccccccccccccccccccccccccc",
+      "files": [
+        {
+          "filename": "scripts/example.py",
+          "status": "added"
+        }
+      ],
+      "commits": [
+        {
+          "sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "commit": {
+            "message": "Пример"
+          }
+        }
+      ],
+      "comments": [
+        {
+          "id": 1,
+          "user": {
+            "login": "bogdan0dzuba",
+            "type": "User"
+          },
+          "author_association": "OWNER",
+          "created_at": "2026-12-19T10:00:00Z",
+          "body": "Проверка | head bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb | роль: «сломай» | вердикт: APPROVED\nsession=session_11111111"
+        },
+        {
+          "id": 2,
+          "user": {
+            "login": "bogdan0dzuba",
+            "type": "User"
+          },
+          "author_association": "OWNER",
+          "created_at": "2026-12-19T10:00:00Z",
+          "body": "Проверка | head aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa | роль: «документы» | вердикт: APPROVED\nsession=session_22222222"
+        }
+      ],
+      "required_checks": [
+        "CI"
+      ],
+      "checks": [
+        {
+          "name": "CI",
+          "sha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "state": "success"
+        }
+      ]
+    }
+  ]
+}

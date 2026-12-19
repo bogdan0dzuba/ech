@@ -249,6 +249,38 @@ def test_changed_owner_or_target_blocks_activation(boss, source, db, change, mon
         assert not owner(db, target)
 
 
+def test_changed_owner_releases_quota_without_transferring_the_preparation(boss, source, db, monkeypatch):  # noqa: F811
+    card = prepare(boss, source)
+    target = UUID(card["id"])
+    contract(db, boss, target)
+    previous = db.get(AppUser, owner(db, source))
+    replacement = make_user(db, "replacement")
+    assert projects.reserved(db, previous, NEW)
+    db.get(Membership, (previous.id, source)).role = "member"
+    db.add(Membership(client_id=source, user_id=replacement.id, role="owner"))
+    db.commit()
+    assert not projects.reserved(db, previous, NEW)
+    assert not projects.reserved(db, replacement, NEW)
+    assert boss.get(path(source)).json() == {"available": False, "pending": card}
+    assert decide(boss, source, card).json() == {"error": "owner_unavailable"}
+    # Прежний владелец может занять освободившееся место и домен в другом проекте.
+    with monkeypatch.context() as limits:
+        limits.setattr(projects, "MAX_OWNED", 1)
+        other = projects.create(db, previous, "Другой сайт", "https://www.second.example")
+
+    # При возврате владельца выдача повторно проверяет домен. Отмена остается доступной.
+    db.get(Membership, (replacement.id, source)).role = "member"
+    db.get(Membership, (previous.id, source)).role = "owner"
+    db.commit()
+    assert boss.get(path(source)).json() == {"available": False, "pending": card}
+    assert decide(boss, source, card).json() == {"error": "project_exists"}
+    assert not projects.site_taken(db, previous, NEW, other.id)
+    assert projects.site_taken(db, previous, NEW, source)
+    assert decide(boss, source, card, "cancel").status_code == 200
+    assert not owner(db, target) and owner(db, other.id) == previous.id
+    assert not projects.reserved(db, previous, NEW)
+
+
 def test_one_pending_host_per_owner_even_across_sources_and_parallel_requests(boss, source, db):  # noqa: F811
     account = db.get(AppUser, owner(db, source))
     second = projects.create(db, account, "Сайт", "https://other.example")

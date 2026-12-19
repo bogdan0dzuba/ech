@@ -37,6 +37,20 @@ describe("Оплаты клиентов (админка)", () => {
     expect(screen.getAllByText("Нет данных").length).toBe(2); // состояние оплаты и финансовый статус
     expect(screen.getByText("не входил")).toBeTruthy();
     expect(screen.getByText(/Без данных об оплате: 1/)).toBeTruthy();
+    expect(screen.getByText(/поступления по подготовленным или отмененным карточкам/)).toBeTruthy();
+  });
+
+  it.each(["pending", "cancelled"] as const)("отличает оплаченный период от доступа при переходе %s", async (domain_move) => {
+    const data = card({
+      payment: { ...noData, state: "paid", period_from: "2026-12-01", period_to: "2027-02-28" },
+      payments: [pay()],
+      commerce: { finance_status: "unissued", domain_move, price_minor: 1_500_000, paid_until: null,
+        days_paid_left: null, next_payment_on: null, last_paid_on: "2026-12-01", paid_beyond_term_until: null },
+    });
+    at("/admin/finance/payments/c1", { getPaymentClient: vi.fn().mockResolvedValue(data) });
+    expect(await screen.findByText("Оплачен до 28.02.2027")).toBeTruthy();
+    const warning = screen.getByText(/не открывает доступ к работе на этом сайте/);
+    expect(warning.textContent).toContain(domain_move === "pending" ? "Доступ на новый домен не выдан" : "Переход отменен");
   });
 
   it("финансовый статус и показатели по договорам (решение 945): тариф без оплаты это «Ожидается оплата»", async () => {
@@ -94,6 +108,7 @@ describe("Оплаты клиентов (админка)", () => {
     const add = vi.fn().mockRejectedValue(new ApiRequestError("similar_project_payment", 409));
     at("/admin/finance/payments/c1", { getPaymentClient: vi.fn().mockResolvedValue(card()), addClientPayment: add });
     fireEvent.click(await screen.findByText("Внести оплату"));
+    expect(screen.getByText(/проверьте соседние даты/).textContent).toContain("точное совпадение даты, валюты и суммы");
     const amount = screen.getByLabelText("Сумма, рублей");
     fireEvent.change(amount, { target: { value: "100" } });
     const save = screen.getByRole("button", { name: "Сохранить оплату" }) as HTMLButtonElement;

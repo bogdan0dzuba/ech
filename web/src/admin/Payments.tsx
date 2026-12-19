@@ -390,6 +390,11 @@ function Card() {
         )}
         <div>Последний заход: {c.last_login_at ? fmtDate(c.last_login_at) : "не входил"}</div>
         <div>Оплата: <StateBadge s={c.payment} /></div>
+        {c.commerce?.finance_status === "unissued" && (
+          <Banner kind="warn">
+            {financeText(c.commerce).label}. Запись об оплате сама по себе не открывает доступ к работе на этом сайте.
+          </Banner>
+        )}
       </div>
       <ActionError error={error} onReauthDone={() => setError(null)} />
       {form ? (

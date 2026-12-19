@@ -94,6 +94,23 @@ describe("Коммерческое предложение", () => {
     expect(versions.options).toHaveLength(2);
   });
 
+  it("когда скрыты все версии, оставляет их номера и открывает пустую форму без действий с прежним текстом", async () => {
+    const listAuditProposals = vi.fn().mockResolvedValue({
+      lead_at: lead.lead_at, enabled: true, items: [], hidden_versions: [2, 1], source: draft.source,
+    });
+    open({ listAuditProposals });
+    const versions = await screen.findByLabelText("Сохраненная версия") as HTMLSelectElement;
+    expect(Array.from(versions.options, (item) => [item.text, item.disabled])).toEqual([
+      ["Редактируемое предложение", false],
+      ["Версия 2 · скрыта для проверки", true],
+      ["Версия 1 · скрыта для проверки", true],
+    ]);
+    expect((screen.getByLabelText("Главный вывод") as HTMLTextAreaElement).value).toBe("");
+    expect(screen.queryByRole("article")).toBeNull();
+    expect(screen.queryByText("Печать или сохранение в PDF")).toBeNull();
+    expect(screen.queryByText("Утвердить версию")).toBeNull();
+  });
+
   it("после подтверждения входа заново сверяет версию и требует явного утверждения", async () => {
     const current = { lead_at: lead.lead_at, enabled: true, items: [draft], source: draft.source };
     const newer = { ...draft, id: "proposal-2", version: 2 };
@@ -485,6 +502,7 @@ describe("Коммерческое предложение", () => {
     { lead_at: lead.lead_at, enabled: false, items: [approved] },
     { lead_at: lead.lead_at, enabled: true, items: [{ ...approved, id: "proposal-2" }] },
     { lead_at: lead.lead_at, enabled: true, items: [draft] },
+    { lead_at: lead.lead_at, enabled: true, items: [], hidden_versions: [approved.version] },
   ])("закрывает окно, если повторная проверка не подтвердила выбранную версию", async (snapshot) => {
     const child = mockPrintWindow();
     const listAuditProposals = vi.fn()

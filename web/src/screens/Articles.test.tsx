@@ -10,7 +10,7 @@ import Articles from "./Articles";
 import Published from "./Published";
 import { ArticlesSection } from "./Sections";
 
-vi.mock("./BlogConnect", () => ({ BlogStatusLine: () => null }));
+vi.mock("./BlogConnect", () => ({ BlogStatusLine: () => <p>Подключить блог</p> }));
 
 const a = (id: string, status: ArticleSummary["status"], title: string): ArticleSummary => ({ id, slug: id, title, status, publish_at: "2026-11-20T09:00:00Z", updated_at: "2026-11-20T09:00:00Z" });
 
@@ -98,7 +98,9 @@ describe("список статей", () => {
       admin_sections: [], connections: [], site: null,
       projects: [{ id: "p", name: "Сайт", slug: "site", current: true, role: "owner", site_url: null, promotion }],
     };
-    const api = { me: vi.fn().mockResolvedValue(me), listArticles: vi.fn().mockResolvedValue([item]) };
+    const api = { me: vi.fn().mockResolvedValue(me), listArticles: vi.fn().mockResolvedValue([
+      item, a("a3", "scheduled", "Плановая"), { ...a("a4", "approved", "Раздел сайта"), publish_target: { ready: false, reason: "manual_section" } },
+    ]) };
     render(
       <ApiProvider api={api as unknown as Api}>
         <SessionProvider><MemoryRouter><Articles /></MemoryRouter></SessionProvider>
@@ -106,6 +108,9 @@ describe("список статей", () => {
     );
     expect(await screen.findByText("Ждет решения статья")).toBeTruthy();
     expect(await screen.findByText(promotion === "scheduled" ? /сохранены до начала работ/ : /сохранены на время паузы/)).toBeTruthy();
-    expect(screen.queryByText(/статья ждет вашего решения/)).toBeNull();
+    expect(screen.getByText("На согласовании")).toBeTruthy();
+    expect(screen.getByText("Запланирована ранее")).toBeTruthy();
+    expect(screen.getByRole("link", { name: /Раздел сайта/ })).toBeTruthy();
+    expect(document.body.textContent).not.toMatch(/вашего решения|Выйдет|Поставьте на сайт|Подключить блог/i);
   });
 });

@@ -245,13 +245,17 @@ def test_previously_saved_contacts_are_not_returned_or_approved(boss, db, enable
     db.commit()
     listed = boss.get(uri).json()
     assert listed["items"] == [] and listed["hidden_versions"] == [2, 1]
-    assert contact not in str(listed) and author not in str(listed)
+    for private in (contact, author, first.author, second.approved_by, str(first.id), str(second.id),
+                    first.content["terms"], second.content["conclusion"]):
+        assert private not in str(listed)
     for version in (first, second):
         assert boss.post(f"{uri}/{version.id}/approve", headers=H).status_code == 404
     assert not first.approved_at
     saved = create(boss, rid)
     listed = boss.get(uri).json()
     assert saved["version"] == 3 and listed["items"] == [saved] and listed["hidden_versions"] == [2, 1]
+    for private in (contact, author, str(first.id), str(second.id)):
+        assert private not in str(listed)
 
 
 def test_proposal_routes_require_leads_permission(boss, db, gw, enabled):

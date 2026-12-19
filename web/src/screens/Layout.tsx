@@ -13,6 +13,7 @@ import { helpUrl } from "../help";
 import { AuditPendingClaim } from "./Audit";
 import { AccountSwitchItems } from "./AccountSwitcher";
 import { ProjectSwitcher } from "./ProjectSwitcher";
+import { currentPromotion } from "./home/PromotionHome";
 import { SiteOffBanner } from "./SiteOff";
 import { Banner, DemoTag, LoadingBlock, Logo, toast } from "../ui/kit";
 
@@ -365,8 +366,7 @@ export default function Layout() {
 
   const mfaGate = isAdmin(me.platform_role) && me.admin_mfa === "verify";
   const project = me.client.name;
-  const promotion = !me.support && me.membership_role === "owner" && !loc.pathname.startsWith("/admin") && !loc.pathname.startsWith("/help")
-    ? me.projects?.find((p) => p.id === me.client.id)?.promotion : undefined;
+  const promotion = loc.pathname.startsWith("/admin") || loc.pathname.startsWith("/help") ? undefined : currentPromotion(me);
   const mobile = MOBILE_NAV.map((to) => CLIENT_NAV.find((it) => it.to === to)).filter((it): it is NavItem => Boolean(it));
   return (
     <div className="app">

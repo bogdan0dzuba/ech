@@ -1329,7 +1329,7 @@ export const scenarios = {
       await start("connected", `/articles?mock_promotion=${state}`);
       await page.getByLabel("Статус статьи").waitFor();
       await page.getByText(label, { exact: false }).first().waitFor();
-      check(await page.getByText(/ждут вашего решения|Требуется ваше действие: подключить блог/i).count() === 0,
+      check(await page.getByText(/жд(ет|ут) вашего решения|Требуется ваше действие: подключить блог/i).count() === 0,
         state + ": история без призыва начать работу");
       await page.getByRole("link", { name: /Расчет воздухообмена склада/ }).waitFor();
       await noOverflow(state + ": статьи");
@@ -1341,6 +1341,12 @@ export const scenarios = {
         state + ": запуск стратегии недоступен");
       await noOverflow(state + ": стратегия");
     }
+    await start("member", "/?mock_promotion=paused");
+    await page.getByRole("heading", { name: "Продвижение приостановлено" }).waitFor();
+    await page.getByRole("link", { name: "Вышедшие материалы" }).first().waitFor();
+    check(await page.getByText(/Плановая дата начала работ|Оплачен до|Ожидается оплата/i).count() === 0,
+      "участнику доступна история без условий договора");
+    await noOverflow("пауза у участника");
   },
 
   async articles({ page, check, go, noOverflow, noYo, shot, start }) {

@@ -2061,7 +2061,8 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
         user: { id: "u1", display_name: "Иван Петров", yandex_login: state.account.yandexLinked ? "ivan.petrov" : null, email: state.account.email, yandex_linked: state.account.yandexLinked },
         client: { id: now.id, name: now.name, slug: now.id === "c1" ? "ventprom" : now.id, site_off: now.id === "c1" ? siteOff : null },
         projects: all.map((p) => ({ id: p.id, name: p.name, slug: p.id === "c1" ? "ventprom" : p.id, role, site_url: p.site_url, current: p.id === now.id,
-          ...(p.id === "c1" && role === "owner" && (hold === "paused" || hold === "scheduled") ? { promotion: hold } : {}) })),
+          ...(p.id === "c1" && ((role === "owner" && (hold === "paused" || hold === "scheduled")) ||
+            (role === "member" && p.id === now.id && hold === "paused")) ? { promotion: hold } : {}) })),
         platform_role: state.scenario === "admin" ? "super_admin" : state.scenario === "staff" ? "admin" : "client",
         membership_role: state.scenario === "member" ? "member" : "owner",
         connections: state.google ? [state.connection, state.google] : [state.connection],

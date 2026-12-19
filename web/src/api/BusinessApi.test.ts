@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { createHttpApi } from "./client";
+import { createHttpApi, normalizeProject } from "./client";
 import { ApiRequestError } from "./types";
 
 /** Проверяем HTTP-контракт на искусственных ответах, без сетевых вызовов. */
@@ -15,6 +15,17 @@ function transport(status = 200, body: unknown = { marker: "ответ" }) {
 }
 
 describe("HTTP-контракт управления", () => {
+  it("у участника принимает только паузу текущего проекта", () => {
+    const row = { id: "p", name: "Сайт", role: "member", current: true, promotion: "paused" };
+    expect(normalizeProject(row)?.promotion).toBe("paused");
+    expect(normalizeProject({ ...row, current: false })?.promotion).toBeUndefined();
+    expect(normalizeProject({ ...row, role: null })?.promotion).toBeUndefined();
+    for (const promotion of ["scheduled", "awaiting_payment", "finishing", "completed", "enabled", "setup"]) {
+      expect(normalizeProject({ ...row, promotion })?.promotion).toBeUndefined();
+      expect(normalizeProject({ ...row, role: "owner", promotion })?.promotion).toBe(promotion);
+    }
+  });
+
   it("различает нули и неполные данные при чтении показателей", async () => {
     const missing = transport(200, { items: [], counts: {} }).api;
     expect((await missing.listAuditLeads()).counts_incomplete).toBe(true);

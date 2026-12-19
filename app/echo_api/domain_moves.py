@@ -5,7 +5,7 @@ import uuid
 from sqlalchemy import String, cast, select
 from sqlalchemy.orm import Session, aliased
 
-from echo_api.models import PlatformAuditLog
+from echo_api.models import Membership, PlatformAuditLog
 
 PREPARE = "domain_move.prepare"
 ACTIVATE = "domain_move.activate"
@@ -24,7 +24,14 @@ def open_preparations():
 
 
 def reservations(db, owner_id, *, exclude=None):
-    query = open_preparations().where(PlatformAuditLog.detail["owner_id"].as_string() == str(owner_id))
+    # Когда у исходного проекта уже другой владелец, прежнему не занимаем домен и место.
+    # Саму подготовку не переносим и не отменяем. Отсутствие владельца не доказывает его смену.
+    owners = select(Membership.user_id).where(
+        cast(Membership.client_id, String) == PlatformAuditLog.detail["client_id"].as_string(),
+        Membership.role == "owner")
+    query = open_preparations().where(
+        PlatformAuditLog.detail["owner_id"].as_string() == str(owner_id),
+        ~owners.exists() | owners.where(Membership.user_id == owner_id).exists())
     if exclude is not None:
         query = query.where(PlatformAuditLog.object_id != str(exclude))
     return list(db.scalars(query))

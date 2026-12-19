@@ -82,7 +82,7 @@ def view(client: Client, role: str, url: str | None, current_id: uuid.UUID | Non
 
 
 def listing(db: Session, user: AppUser, current_id: uuid.UUID) -> list[dict]:
-    from echo_api import work_access
+    from echo_api import service_hold, work_access
 
     items = memberships(db, user)
     urls = site_urls(db, [c.id for c, _ in items])
@@ -92,6 +92,10 @@ def listing(db: Session, user: AppUser, current_id: uuid.UUID) -> list[dict]:
         item = view(client, role, urls.get(client.id), current_id)
         if strict and role == "owner":
             item["promotion"] = work_access.project_state(db, client.id)
+        elif strict and role == "member" and client.id == current_id:
+            # Только факт остановки работ. Причину не раскрываем, договор и оплату не запрашиваем.
+            if service_hold.service_hold(db, client.id) is not None:
+                item["promotion"] = "paused"
         result.append(item)
     return result
 
@@ -120,7 +124,10 @@ def site_taken(db: Session, user: AppUser, site_url: str, own_id: uuid.UUID | No
     Вызывать после блокировки строки человека (create, put_site): иначе две правки в разных проектах обходят правило.
     """
     if reserved(db, user, site_url):
-        return True
+        # После возврата владельца старый резерв не должен мешать настройке уже занятого им домена.
+        stored = db.scalar(select(Site.url).where(Site.client_id == own_id)) if own_id else None
+        if not stored or _host(stored) != _host(site_url):
+            return True
     return existing_site(db, user, site_url, own_id)
 
 

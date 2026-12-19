@@ -202,9 +202,14 @@ describe("Стратегия продвижения", () => {
 
   it.each(["scheduled", "paused"] as const)("при состоянии %s показывает историю стратегии без новых действий", async (promotion) => {
     const owner = me("owner");
-    const api = show({ me: vi.fn().mockResolvedValue({ ...owner, projects: [{ id: "c", name: "Магазин", slug: "m", current: true, role: "owner", site_url: null, promotion }] }) });
+    const api = show({
+      me: vi.fn().mockResolvedValue({ ...owner, projects: [{ id: "c", name: "Магазин", slug: "m", current: true, role: "owner", site_url: null, promotion }] }),
+      getStrategy: vi.fn().mockResolvedValue(state({ stale: ["brief_changed"] })),
+    });
     await screen.findByRole("table", { name: "План месяца" });
-    expect(screen.queryByRole("button", { name: "Собрать стратегию" })).toBeNull();
+    expect(screen.getByText(/Сохраненный план доступен для просмотра/)).toBeTruthy();
+    expect(document.body.textContent).not.toMatch(/Соберите стратегию|Согласуйте план кнопкой|Лишнюю тему уберите/);
+    expect(screen.queryByRole("button", { name: /Собрать стратегию|Собрать заново/ })).toBeNull();
     expect(screen.queryByRole("button", { name: "Согласовать план месяца" })).toBeNull();
     expect(screen.queryByRole("button", { name: "Отклонить" })).toBeNull();
     expect(api.buildStrategy).not.toHaveBeenCalled();

@@ -10,6 +10,8 @@ import { Badge, Banner, ErrorState, fmtDate, LoadingBlock, PageHead, toast, useA
 import { articleSiteNote, safePrUrl } from "../repoAccess";
 import { articleBadge, articleDateCaption, formatPending, manualSection, publishBlocked, serverPending, publishBlockLink, publishBlockText } from "../ui/status";
 import { ManualPublishing } from "./ManualPublishing";
+import { heldArticle } from "./articles/heldArticle";
+import { promotionHold } from "./home/PromotionHome";
 
 /** Картинка статьи из нашей базы. Запрос идет с выбранным проектом вкладки, поэтому файл берется как Blob, а не адресом img. */
 function ArticleImage({ id, name, alt, width, height }: { id: string; name: string; alt: string; width: number; height: number }) {
@@ -188,14 +190,15 @@ export default function ArticleView() {
     );
   }
   const a = shown ?? q.data;
-  const st = articleBadge(a.status, a.publish_target);
+  const saved = promotionHold(me) && a.status !== "published" ? heldArticle(a) : null;
+  const st = saved?.badge ?? articleBadge(a.status, a.publish_target);
   return (
     <>
-      <PageHead title={a.title} sub={<span className="row" style={{ gap: 8 }}><Badge tone={st.tone}>{st.label}</Badge><span className="small">{articleDateCaption(a.status, a.publish_at, fmtDate, a.publish_target) ?? `Обновлена: ${fmtDate(a.updated_at)}`}</span></span>}>
+      <PageHead title={a.title} sub={<span className="row" style={{ gap: 8 }}><Badge tone={st.tone}>{st.label}</Badge><span className="small">{saved?.caption ?? articleDateCaption(a.status, a.publish_at, fmtDate, a.publish_target) ?? `Обновлена: ${fmtDate(a.updated_at)}`}</span></span>}>
         <Link className="btn sm" to={listPath}>К списку</Link>
       </PageHead>
       {notice && <Banner kind="warn">{notice}</Banner>}
-      {a.publish_target && publishBlocked(a.status, a.publish_target) && (
+      {!saved && a.publish_target && publishBlocked(a.status, a.publish_target) && (
         <Banner kind="warn">
           <p>{publishBlockText(a.publish_target)}</p>
           <p>
@@ -211,17 +214,17 @@ export default function ArticleView() {
           </p>
         </Banner>
       )}
-      {serverPending(a.status, a.publish_target) && (
+      {!saved && serverPending(a.status, a.publish_target) && (
         <Banner kind="info">
           <p data-server-pending>{publishBlockText({ ready: false, kind: "tilda", reason: "server_pending" })}</p>
         </Banner>
       )}
-      {formatPending(a.status, a.publish_target) && (
+      {!saved && formatPending(a.status, a.publish_target) && (
         <Banner kind="info">
           <p data-format-pending>Доступ к репозиторию сайта сохранен. Статья выйдет, когда команда Echo AI подтвердит формат статьи (папку и адрес страниц). От вас ничего не нужно.</p>
         </Banner>
       )}
-      {manualSection(a.status, a.publish_target) && (
+      {!saved && manualSection(a.status, a.publish_target) && (
         <Banner kind="info">
           <p data-manual-section>Статья утверждена. Сами класть статьи в раздел вашего сайта мы пока не умеем: поставьте ее на сайт по блоку «Публикация статьи» ниже и укажите адрес страницы: мы сверим, что он на вашем сайте, и отметим статью вышедшей.</p>
         </Banner>
@@ -245,8 +248,8 @@ export default function ArticleView() {
         <p className="small muted" style={{ marginBottom: 12 }}>Описание для поиска: {a.meta_description || "нет данных"}</p>
         <Body a={a} />
       </section>
-      {a.publish_target?.kind !== "tilda" && !me.site?.tilda_connected && (a.status === "approved" || a.status === "scheduled" || a.status === "published" || a.status === "failed") && <ManualPublishing key={a.id} articleId={a.id} onPublished={q.retry} />}
-      {a.status === "in_review" && <Decision a={a} onDone={(n) => { setNoticeFor(null); setOverride(n); }} onStale={(m) => { setNoticeFor({ id, text: m }); setOverride(null); q.retry(); }} />}
+      {!saved && a.publish_target?.kind !== "tilda" && !me.site?.tilda_connected && (a.status === "approved" || a.status === "scheduled" || a.status === "published" || a.status === "failed") && <ManualPublishing key={a.id} articleId={a.id} onPublished={q.retry} />}
+      {!saved && a.status === "in_review" && <Decision a={a} onDone={(n) => { setNoticeFor(null); setOverride(n); }} onStale={(m) => { setNoticeFor({ id, text: m }); setOverride(null); q.retry(); }} />}
     </>
   );
 }

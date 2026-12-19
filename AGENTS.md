@@ -12,8 +12,8 @@ Claude координирует, Codex и ChatGPT работают в преде
 
 | Задача | Дополнительное чтение |
 | --- | --- |
-| Текст | [Проект](docs/AGENT-PROCEDURES.md#проект), [Проверка](docs/AGENT-PROCEDURES.md#проверка) |
-| Приемка | [Уровни](docs/REVIEW-TIERS.md), [координация §3](docs/COORDINATION.md#3-независимая-проверка-привязана-к-sha) |
+| Текст | [Проект](docs/AGENT-PROCEDURES.md#проект), [Общие проверки](docs/AGENT-PROCEDURES.md#общие-проверки) |
+| Приемка | [Уровни](docs/REVIEW-TIERS.md), [координация §§1–3, 6](docs/COORDINATION.md), [независимая проверка](docs/AGENT-PROCEDURES.md#независимая-приемка) |
 | Финансы | [Полномочия](docs/AGENT-PROCEDURES.md#полномочия-решение-61), [владелец](docs/AGENT-PROCEDURES.md#обращение-к-владельцу), [уровни §2](docs/REVIEW-TIERS.md#2-полный-уровень-две-независимые-приемки-документы-и-сломай) |
 | Публикация | [Статьи](docs/AGENT-PROCEDURES.md#статьи-польза-факты-дубли), [качество](docs/CONTENT-QUALITY.md), [доставка](docs/AGENT-PROCEDURES.md#проверка-доставки) |
 | Интеграции | [Безопасность](docs/AGENT-PROCEDURES.md#безопасность), [внешний доступ](docs/AGENT-PROCEDURES.md#разделение-обязанностей-claude-и-внешний-доступ-решение-56), [уровни](docs/REVIEW-TIERS.md) |

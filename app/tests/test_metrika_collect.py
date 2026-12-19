@@ -39,7 +39,7 @@ class World:
 
     def add(self, counter, token, goals=(), visits=100, reaches=None, sampled=False, human=None, table=None,
             table_page=None, table_totals=None, table_sampled=False, drop_undefined=False, pages=None,
-            pages_page=None, pages_totals=None, pages_sampled=False, pages_dup=False):
+            pages_page=None, pages_totals=None, pages_sampled=False, pages_dup=False, views=None):
         """human: визиты без роботов (ответ на запрос с фильтром); по умолчанию столько же, сколько всех визитов.
         table: строки отчета с группировками (Issue #613): (день, источник, ссылающаяся страница, визиты, {цель:
         достижения}); по умолчанию строк нет. table_page: строк на страницу (по умолчанию limit запроса);
@@ -48,7 +48,9 @@ class World:
         их содержит; "always" не отдает их и с параметром. pages: строки отчета по странице входа (решение 872):
         (день, источник, адрес страницы входа или None, визиты, {цель: достижения}); pages_page, pages_totals,
         pages_sampled как у table; pages_dup: страница отчета повторяет последнюю строку прежней. Отказ отчета
-        страниц задается видом «pages» в fail."""
+        страниц задается видом «pages» в fail. views: строки отчета просмотров (решение 1042): (день, адрес,
+        просмотры); по умолчанию каждая строка pages с адресом это столько же просмотров ее страницы. Отказ отчета
+        просмотров задается видом «views» в fail."""
         self.counters[counter] = {"token": token, "goals": list(goals), "visits": visits, "sampled": sampled,
                                   "human": visits if human is None else human,
                                   "reaches": reaches if reaches is not None else {g: 1 for g in goals},
@@ -56,7 +58,8 @@ class World:
                                   "table_totals": table_totals, "table_sampled": table_sampled,
                                   "drop_undefined": drop_undefined, "pages": list(pages or []),
                                   "pages_page": pages_page, "pages_totals": pages_totals,
-                                  "pages_sampled": pages_sampled, "pages_dup": pages_dup}
+                                  "pages_sampled": pages_sampled, "pages_dup": pages_dup,
+                                  "views": None if views is None else list(views)}
 
     def request(self, method, url, headers, body=None):
         assert method == "GET" and body is None  # только чтение: ничего не создаем и не меняем
@@ -67,7 +70,9 @@ class World:
         if self.gate:
             self.gate[0].set()
             self.gate[1].wait(10)
-        if parts.path.startswith("/stat/v1/data") and params.get("dimensions", "").startswith("ym:s:startURL"):
+        if parts.path.startswith("/stat/v1/data") and params.get("dimensions", "").startswith("ym:pv:"):
+            kind, cid = "views", int(params["ids"])
+        elif parts.path.startswith("/stat/v1/data") and params.get("dimensions", "").startswith("ym:s:startURL"):
             kind, cid = "pages", int(params["ids"])
         elif parts.path.startswith("/stat/v1/data") and "dimensions" in params:
             kind, cid = "table", int(params["ids"])
@@ -95,6 +100,8 @@ class World:
             return 200, self.table(c, params)
         if kind == "pages":
             return 200, self.pages(c, params)
+        if kind == "views":
+            return 200, self.views(c, params)
         values = []
         for m in params["metrics"].split(","):
             if m == "ym:s:visits":
@@ -174,6 +181,27 @@ class World:
             offset -= 1  # страница отчета начинается с последней строки прежней: строка повторяется
         return {"query": {}, "data": rows[offset - 1:offset - 1 + min(page, limit)], "total_rows": len(rows),
                 "totals": c["pages_totals"] or totals, "sampled": c["pages_sampled"]}
+
+    def views(self, c, params):
+        """Отчет просмотров по имени сайта и пути (решение 1042): без фильтра, по убыванию просмотров."""
+        dims = "ym:pv:URLDomain,ym:pv:URLPath"
+        assert "filters" not in params and params["accuracy"] == "full" and "include_undefined" not in params
+        assert params["dimensions"] == dims and params["metrics"] == "ym:pv:pageviews"
+        assert params["sort"] == "-ym:pv:pageviews," + dims
+        d1, d2 = date.fromisoformat(params["date1"]), date.fromisoformat(params["date2"])
+        rows = c["views"] if c["views"] is not None else [(d, u, v) for d, _, u, v, _ in c["pages"] if u]
+        merged = {}
+        for day, url, n in rows:
+            if d1 <= day <= d2:
+                split = urlsplit(url if "//" in url else "//" + url)
+                key = (split.netloc, split.path or "/")
+                merged[key] = merged.get(key, 0) + n
+        ordered = sorted(merged.items(), key=lambda kv: (-kv[1], kv[0]))
+        data = [{"dimensions": [{"name": h, "id": None}, {"name": p, "id": None}], "metrics": [float(n)]}
+                for (h, p), n in ordered]
+        offset, limit = int(params["offset"]), int(params["limit"])
+        return {"query": {}, "data": data[offset - 1:offset - 1 + limit], "total_rows": len(data),
+                "totals": [float(sum(merged.values()))], "sampled": False}
 
     def api(self):
         return YandexApi(request=self.request)

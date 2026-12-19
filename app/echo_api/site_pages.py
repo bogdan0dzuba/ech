@@ -280,6 +280,49 @@ def fetch(api, token: str, counter: int, first: date, last: date, hosts: frozens
     return {"pages": pages, "other": other, "no_page": no_page, "cut": rest, "total": total}
 
 
+PV_DIMENSIONS = ["ym:pv:URLDomain", "ym:pv:URLPath"]
+PV_METRICS = ["ym:pv:pageviews"]
+
+
+def views(api, token: str, counter: int, first: date, last: date, hosts: frozenset, blog: str | None) -> dict:
+    """Просмотры страниц сайта за окно (решение 1042): ставит ли счетчик просмотры на страницах раздела статей,
+    даже если визиты там не начинаются. Одна страница отчета по убыванию просмотров, без фильтра роботов (у отчета
+    просмотров его нет). Возвращает {"pages": число своих страниц с просмотрами, "blog": просмотры страниц группы
+    «Статьи блога» (как _group при нынешнем разделе), "seg": просмотры внутри раздела с обычным именем
+    (BLOG_SEGMENTS), "own": просмотры своих страниц, "total": итог, "cut": отчет больше страницы} или {"error": код}:
+    сбой этого отчета снимок страниц входа не роняет. Блог на поддомене (раздел статей в корне другого имени)
+    группой «Статьи блога» здесь не считается, как и в _group: признаки просмотров его не различают."""
+    try:
+        got = api.metrika_table(token, counter, PV_DIMENSIONS, PV_METRICS, first, last, offset=1,
+                                limit=METRIKA_TABLE_LIMIT, include_undefined=False, sort="pageviews")
+        if got["sampled"]:
+            raise SourceError("sampled")
+        out = {"pages": 0, "blog": 0, "seg": 0, "own": 0, "total": None, "cut": got["total_rows"] > len(got["rows"])}
+        keys = set()  # варианты адреса одной страницы (www, косая черта, скрытые сегменты) это одна страница
+        for r in got["rows"]:
+            domain, path = r["dims"]
+            host, where = domain["name"] or domain["id"], path["name"] if path["name"] is not None else path["id"]
+            n = _int(r["values"][0])
+            if n < 0:
+                raise SourceError("negative")
+            if not host or where is None or any(len(v) >= METRIKA_DIM_MAX for v in (host, where)):
+                continue
+            key = page_key("//" + host + (where if where.startswith("/") else "/" + where))
+            if key is None or not own_host(key, hosts) or not n:
+                continue
+            keys.add(key)
+            out["own"] += n
+            out["blog"] += n if _group(key, {}, blog) == "blog" else 0
+            out["seg"] += n if _group(key, {}, None) == "blog" else 0
+        out["pages"] = len(keys)
+        totals = got["totals"]
+        out["total"] = _int(totals[0]) if totals and totals[0] is not None else None
+        return out
+    except (ApiError, SourceError) as e:
+        return {"error": _exception_code(e) if not (isinstance(e, ApiError) and e.detail) else
+                _exception_code(e) + ":" + (e.detail if re.fullmatch(r"[a-z_]{1,40}", e.detail or "") else "other")}
+
+
 def compact(win: dict) -> dict:
     """Снимок окна для хранения: TOP_ROWS страниц по визитам, остальные одним числом."""
     ranked = sorted(win["pages"].items(), key=lambda kv: (-kv[1][0], -kv[1][1], kv[0]))
@@ -317,6 +360,7 @@ def refresh(db: Session, api, token: str, client_id, counter: int, last: date, l
     hosts = site_hosts(db, client_id, site)
     start = metric_days.start_date(db, client_id)
     site_id = site.id
+    blog = _blog_prefix(site)
     ids = lead_goals.normalize(list(lead_ids)) or []
     fp = lead_goals.fingerprint(ids) if ids else None
     db.rollback()  # на время запросов к Яндексу транзакции нет
@@ -329,6 +373,9 @@ def refresh(db: Session, api, token: str, client_id, counter: int, last: date, l
                 continue
             (first, end), prev = span
             cur = compact(fetch(api, token, counter, first, end, hosts, ids, check))
+            if period == "28":
+                check()
+                cur["views"] = views(api, token, counter, first, end, hosts, blog)
             old = compact(fetch(api, token, counter, prev[0], prev[1], hosts, ids, check)) if prev else None
             _save(db, client_id, site_id, period, subject, started, data={"cur": cur, "prev": old},
                   span=(first, end), prev=prev, fp=fp)

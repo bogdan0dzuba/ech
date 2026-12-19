@@ -12,17 +12,19 @@ TESTS = ["node","--test","scripts/check-docs.test.mjs"]
 
 def audit():
     errors = []
+    texts = {}
     for name in ('AGENTS.md', 'CLAUDE.md', 'docs/AGENT-PROCEDURES.md', '.claude/skills/echo-check/SKILL.md'):
         path = ROOT / name
         if path.is_symlink() or not path.is_file():
             errors.append(f'Недоступен {name}')
             continue
-        data = path.read_text(encoding='utf-8')
+        data = texts[name] = path.read_text(encoding='utf-8')
         if name in ('AGENTS.md', 'CLAUDE.md'):
             for link in re.findall(r'\]\(([^)#]+)', data):
                 if '://' not in link and not (ROOT / link).exists():
                     errors.append(f'{name}: нет {link}')
-    errors.extend(route_errors())
+    if 'AGENTS.md' in texts and 'docs/AGENT-PROCEDURES.md' in texts:
+        errors.extend(route_errors(texts['AGENTS.md'], texts['docs/AGENT-PROCEDURES.md']))
     for skill in (ROOT / '.claude/skills').glob('*/SKILL.md'):
         if skill.is_symlink() or skill.parent.is_symlink():
             continue
@@ -34,11 +36,8 @@ def audit():
     return errors
 
 
-def route_errors(agents=None, procedures=None):
+def route_errors(agents, procedures):
     """Каждое «название» в разделе «Маршруты чтения» AGENTS.md есть заголовком процедур."""
-    agents = (ROOT / 'AGENTS.md').read_text(encoding='utf-8') if agents is None else agents
-    if procedures is None:
-        procedures = (ROOT / 'docs/AGENT-PROCEDURES.md').read_text(encoding='utf-8')
     part = re.search(r'(?ms)^## Маршруты чтения\n(.*?)(?=^## |\Z)', agents)
     if not part:
         return ['AGENTS.md: нет раздела «Маршруты чтения»']

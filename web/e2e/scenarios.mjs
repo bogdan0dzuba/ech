@@ -1525,6 +1525,8 @@ export const scenarios = {
     check(await page.getByText("Оценки", { exact: true }).isVisible(), "оценки SEO и GEO показаны");
     check(await page.getByText("нет данных", { exact: true }).first().isVisible(), "GEO без данных: «нет данных», не ноль");
     check(await page.getByText(/первых 10 страниц без адресов/).isVisible(), "закрытая часть страниц объяснена");
+    await page.getByRole("button", { name: "Скачать открытую часть в PDF", exact: true }).waitFor();
+    check(await page.getByRole("button", { name: "Скачать полный PDF", exact: true }).count() === 0, "до заявки полный PDF не предлагается");
     await noOverflow("аудит: треть");
     await noYo("аудит: треть");
     await shot("15-audit-locked");
@@ -1535,6 +1537,8 @@ export const scenarios = {
     check(await page.getByText("/catalog/, /about/, /contacts/").isVisible(), "после контакта у вида проблемы страницы видны адреса");
     check(await page.getByText(/Что сделать:/).first().isVisible(), "после контакта у проблемы есть совет");
     check(await page.getByText("Нет данных", { exact: true }).first().isVisible(), "нет данных не выдано за «в порядке»");
+    await page.getByRole("button", { name: "Скачать полный PDF", exact: true }).waitFor();
+    check(await page.getByRole("button", { name: "Скачать открытую часть в PDF", exact: true }).count() === 0, "после заявки предлагается полный PDF");
     await noOverflow("аудит: полный отчет");
     await noYo("аудит: полный отчет");
     await shot("16-audit-report");

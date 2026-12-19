@@ -840,6 +840,13 @@ export function normalizeAuditLead(raw: unknown): AuditLead {
     claimed: r.claimed === true,
   };
 }
+function completeCounts(raw: unknown, keys: string[]) {
+  const values = asObj(raw);
+  return keys.every((key) => {
+    const n = values[key];
+    return typeof n === "number" && Number.isSafeInteger(n) && n >= 0;
+  });
+}
 export function normalizeLeadCounts(raw: unknown): AuditLeadCounts {
   const r = asObj(raw);
   return { new: countOr0(r.new), in_work: countOr0(r.in_work), done: countOr0(r.done), total: countOr0(r.total) };
@@ -851,6 +858,7 @@ export function normalizeAuditLeadPage(raw: unknown): AuditLeadPage {
     items: r.items.map(normalizeAuditLead),
     next_before: strOrNull(r.next_before),
     counts: normalizeLeadCounts(r.counts),
+    ...(!completeCounts(r.counts, ["new", "in_work", "done", "total"]) ? { counts_incomplete: true as const } : {}),
     retention_days: countOr0(r.retention_days) || 365,
     revoke_working_days: countOr0(r.revoke_working_days) || 10,
   };
@@ -1637,6 +1645,11 @@ export function normalizeAdminAttention(raw: unknown): AdminAttention {
   const c = asObj(r.counts);
   const nonNull = <T,>(x: T | null): x is T => x !== null;
   return {
+    ...(!completeCounts(c, ["unknown", "unknown_needs_human", "failed", "awaiting_needs_human", "revision_requested", "rejected", "blog_files"])
+      || !Array.isArray(r.exhausted) || r.exhausted.some((item) => {
+        const row = asObj(item);
+        return !str(row.client_id) || !str(row.slug) || !str(row.title);
+      }) ? { counts_incomplete: true as const } : {}),
     publications: Array.isArray(r.publications) ? r.publications.map(normalizeAttentionPublication).filter(nonNull) : [],
     articles: Array.isArray(r.articles) ? r.articles.map(normalizeAttentionArticle).filter(nonNull) : [],
     exhausted: Array.isArray(r.exhausted) ? r.exhausted.flatMap((item) => {
@@ -3485,28 +3498,10 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
     getAuditReport: (id: string) => must<AuditReportDetail>("GET", `/api/audit/reports/${encodeURIComponent(id)}`),
     checkAuditClaim: (key: string) => must<AuditClaimCheck>("POST", "/api/audit/claim/check", { key }),
     claimAuditReport: (key: string) => must<AuditClaim>("POST", "/api/audit/claim", { key }),
-    getAuditPdf: async (id: string) => {
-      let res: Response;
-      try {
-        const project = activeProject();
-        res = await fetchFn(`${origin}/api/audit/reports/${encodeURIComponent(id)}/pdf`, {
-          credentials: "include",
-          headers: { ...(project ? { [PROJECT_HEADER]: project } : {}), ...accountHeader("/api/") },
-        });
-      } catch {
-        throw new ApiRequestError("network", 0);
-      }
-      if (res.status === 401) emitUnauthorized();
-      if (!res.ok) {
-        let code = `http_${res.status}`;
-        try {
-          const j = (await res.json()) as { error?: unknown };
-          if (typeof j.error === "string") code = j.error;
-        } catch {
-          /* тело не JSON */
-        }
-        throw new ApiRequestError(code, res.status);
-      }
+    getAuditPdf: async (id, scope) => {
+      const path = `/api/audit/reports/${encodeURIComponent(id)}/pdf` + (scope ? `?scope=${scope}` : "");
+      const res = await raw("GET", path, undefined, undefined, "application/pdf, application/json");
+      if (res.headers.get("content-type")?.split(";")[0].trim() !== "application/pdf") throw new ApiRequestError("bad_response", 502);
       return res.blob();
     },
     listAiKeys: async () => normalizeAiKeyList(await must<unknown>("GET", "/api/admin/ai-keys")),

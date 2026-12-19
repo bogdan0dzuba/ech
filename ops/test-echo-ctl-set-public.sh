@@ -199,8 +199,8 @@ for service in "$here/echo-api.service" "$here/systemd/echo-publisher.service"; 
 done
 
 # Прогоняем настоящий запускатель с заменой процессов. Нет доступа к базе, sudo и службам.
-for fn in run_py_as_echo work_access_preview; do eval "$(sed -n "/^$fn() {/,/^}/p" "$here/echo-ctl")"; done
-PREVIEW=$(sed -n '/^  work-access)$/,/^    work_access_preview ;;/p' "$here/echo-ctl" | sed '1d; $ s/ ;;$//')
+for fn in run_py_as_echo details_terminal work_access_preview; do eval "$(sed -n "/^$fn() {/,/^}/p" "$here/echo-ctl")"; done
+PREVIEW=$(sed -n '/^  work-access)$/,/^    shift; work_access_preview /p' "$here/echo-ctl" | sed '1d; $ s/ ;;$//')
 [[ -n "$PREVIEW" ]] || fail "нет команды сверки"
 preview() { ( set -- work-access "$@"; eval "$PREVIEW" ) 2>&1; }
 # shellcheck disable=SC2034  # VENVS читает функция из echo-ctl
@@ -214,6 +214,8 @@ runuser() {
   printf '%s %s\n' "$ECHO_PAID_ACCESS" "$*" >> "$T/called"
   case "$*" in
     *"-m alembic current") [[ "$PGOPTIONS" == '-c default_transaction_read_only=on' ]] || return 1; echo 'abc (head)' ;;
+    *"-m echo_api.work_access --details"*) [[ "$PGOPTIONS" == '-c default_transaction_read_only=on' ]] || return 1
+      echo 'private-error' >&2; printf '%s\n' "$details_report" ;;
     *"-m echo_api.work_access") [[ "$PGOPTIONS" == '-c default_transaction_read_only=on' ]] || return 1
       echo 'private-error' >&2; printf '%s\n' "$report" ;;
     *) printf '%s\n' "$ECHO_PAID_ACCESS" ;;
@@ -225,6 +227,38 @@ for target in echo_api.content_input echo_api.publishing; do
 done
 report='{"day": "2026-12-19", "enforcing": true, "projects": {"allowed": 2, "payment_required": 1}, "unlinked_invites": 1}'
 [[ "$(preview)" == "$report" ]] || fail "сверка: нет ожидаемых счетчиков"
+# Проверка интерактивного режима заменена только в тесте.
+details_terminal() { return 1; }
+if out=$(preview --details); then fail "подробности без терминала разрешены"; fi
+[[ "$out" != *private-* ]] || fail "ошибка раскрыла данные"
+details_terminal() { return 0; }
+id=00000000-0000-4000-8000-000000000001
+details_report=$(printf '%s\n' "$report" \
+  '{"blocked_projects": 1, "limit": 50, "next_offset": null, "offset": 0}' \
+  "{\"delivery\": \"allowed\", \"launch\": \"payment_required\", \"project_id\": \"$id\"}" \
+  "{\"invite_id\": \"$id\"}")
+[[ "$(preview --details)" == "$details_report" ]] || fail "не показана проверенная страница"
+grep -qF -- '--details --limit 50 --offset 0' "$T/called" || fail "не переданы параметры страницы"
+grep -qF "$id" "$T/log" && fail "id попал в журнал"
+for args in '--details --limit 0' '--details --limit 101' '--details --offset 1000000' \
+    '--details --limit 01' '--details --offset -1' '--details --limit' \
+    '--details --limit 1 --limit 2' '--details --offset 1 --offset 2' \
+    '--details --unknown 1' '--limit 1'; do
+  if preview $args >/dev/null; then fail "приняты параметры $args"; fi
+done
+details_report=$(printf '%s\n' "$report" '{"blocked_projects": 2, "limit": 1, "next_offset": 1, "offset": 0}' \
+  "{\"delivery\": \"allowed\", \"launch\": \"ended\", \"project_id\": \"$id\"}")
+[[ "$(preview --details --limit 1 --offset 0)" == "$details_report" ]] || fail "не показана страница"
+good_details=$details_report
+for bad in "$report" "$good_details"$'\nprivate-key' \
+    "$good_details"$'\n''{"invite_id": "private-key"}'; do
+  details_report=$bad
+  if out=$(preview --details --limit 1); then fail "принят неверный отчет"; fi
+  [[ "$out" != *private-* && "$out" != *"$id"* ]] || fail "непроверенный отчет раскрыт"
+done
+details_report=$(printf '%s\n' "$report" '{"blocked_projects": 2, "limit": 1, "next_offset": 1, "offset": 1}')
+if out=$(preview --details --limit 1); then fail "принят неверный offset"; fi
+[[ "$out" != *private-* ]] || fail "ошибка раскрыла данные"
 if preview extra >/dev/null; then fail "сверка приняла аргументы"; fi
 setpub ECHO_PAID_ACCESS observe >/dev/null || fail "ошибка отката"
 if preview >/dev/null; then fail "принят отчет с неверным режимом"; fi

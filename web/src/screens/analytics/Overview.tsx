@@ -52,27 +52,38 @@ export function Overview({ period, range, system, scope, google, support, openTa
   const markers = marks.status === "ready" ? marks.data : null;
   return (
     <div className="stack-lg">
-      {/* «Что изменилось и что делать» (решение 871) первым: числа всего сайта, поэтому только при «Весь сайт» */}
-      {scope !== "site" ? (
-        <p className="small muted" data-role="wc-note">«Что изменилось и что делать» считается по всему сайту: блок виден при «Весь сайт».</p>
-      ) : (
-        <WhatChanged period={period} range={range} system={system} />
-      )}
-      {/* оперативные числа (решение 937): сегодня, вчера, 7 дней, предварительные; отдельно от чисел периода ниже */}
-      {scope === "site" && (
-        <Section title="Сейчас на сайте: сегодня, вчера, 7 дней" label="Сейчас на сайте">
-          <FreshNow system={system} google={google} />
-        </Section>
-      )}
       {scope === "site" ? (
         <SiteOverview period={period} range={r ?? null} system={system} google={google} states={states} markers={markers} />
       ) : (
         <ScopeOverview scope={scope} period={period} system={system} google={google} support={support} contrib={contrib} yandex={yscope} markers={markers} />
       )}
-      <div className="an-bottom">
-        <SourcesMini period={period} range={r ?? null} system={system} scope={scope} support={support} openTab={openTab} />
-        <TopArticles system={system} scope={scope} google={google} support={support} contrib={contrib} />
-      </div>
+      <SourcesMini period={period} range={r ?? null} system={system} scope={scope} support={support} openTab={openTab} />
+      {scope === "site" && (
+        <>
+          <details className="card" data-role="changes-disclosure">
+            <summary>Изменения за период</summary>
+            <WhatChanged period={period} range={range} system={system} />
+          </details>
+          <details className="card" data-role="fresh-disclosure">
+            <summary>Оперативные данные</summary>
+            <Section title="Сейчас на сайте: сегодня, вчера, 7 дней" label="Сейчас на сайте">
+              <FreshNow system={system} google={google} />
+            </Section>
+          </details>
+        </>
+      )}
+      {period !== "start" && (scope === "site" ? (
+        <BaselineBlock defs={siteTileDefs(system, google)} states={states} system={system} />
+      ) : (
+        <Section title="С момента подключения" label="Сравнение с исходным срезом">
+          <p className="small" data-baseline="scope">
+            Для «{SCOPE_LABEL[scope]}» сравнения с исходным срезом нет: срез сделан по всему сайту до начала работы, по группам
+            страниц его нет. Сравнение видно при «Весь сайт».
+          </p>
+        </Section>
+      ))}
+      {scope !== "site" && <p className="small muted" data-role="wc-note">«Что изменилось и что делать» считается по всему сайту: блок виден при «Весь сайт».</p>}
+      <TopArticles system={system} scope={scope} google={google} support={support} contrib={contrib} />
     </div>
   );
 }
@@ -166,7 +177,6 @@ function SiteOverview({ period, range, system, google, states, markers: marks }:
         )}
       </KpiRow>
       {failed.length > 0 && <ErrorState title="Часть чисел не загрузилась" hint={`Не загрузилось: ${failed.map((s) => SOURCE_TITLE[s]).join(", ")}.`} onRetry={() => failed.forEach((s) => states[s].retry())} />}
-      <Notes notes={notes} />
       <Section
         title={sel ? `${sel.def.label} по дням` : "График по дням"}
         label="График"
@@ -201,10 +211,10 @@ function SiteOverview({ period, range, system, google, states, markers: marks }:
             </p>
           </>
         ) : (
-          <p className="small" data-role="chart-empty">Чисел по дням за период «{periodLabel(period, range)}» нет: причина у источника выше.</p>
+          <p className="small" data-role="chart-empty">Чисел по дням за период «{periodLabel(period, range)}» нет: причина указана у источника.</p>
         )}
       </Section>
-      {period !== "start" && <BaselineBlock defs={defs} states={states} system={system} />}
+      <Notes notes={notes} />
     </>
   );
 }
@@ -353,14 +363,8 @@ function ScopeOverview({ scope, period, system, google, support, contrib, yandex
           </p>
         )}
       </Section>
-      {period !== "start" && (
-        <Section title="С момента подключения" label="Сравнение с исходным срезом">
-          <p className="small" data-baseline="scope">
-            Для «{SCOPE_LABEL[scope]}» сравнения с исходным срезом нет: срез сделан по всему сайту до начала работы, по группам
-            страниц его нет. Сравнение видно при «Весь сайт».
-          </p>
-        </Section>
-      )}
+      <Notes notes={notes} />
+
     </>
   );
 }

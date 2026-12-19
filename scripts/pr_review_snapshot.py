@@ -132,7 +132,13 @@ def snapshot_pr(api, number):
     except (gate.ApiError, KeyError, TypeError) as exc:
         item.setdefault("errors", []).append("проверки: %s" % exc)
     try:  # последним: head, прочитанный после всех данных, показывает, не сменился ли PR во время снимка
-        item["current_head_sha"] = api.get("/repos/%s/pulls/%d" % (api.repo, number))["head"]["sha"]
+        again = api.get("/repos/%s/pulls/%d" % (api.repo, number))
+        item["current_head_sha"] = again["head"]["sha"]
+        # первое чтение PR часто дает mergeable null (GitHub считает конфликт в фоне); берем повторное на том же head
+        if pr.get("mergeable") is None and again["head"]["sha"] == head:
+            for field in ("mergeable", "mergeable_state"):
+                if field in again:
+                    pr[field] = again[field]
     except (gate.ApiError, KeyError, TypeError) as exc:
         item.setdefault("errors", []).append("текущий head: %s" % exc)
     return item

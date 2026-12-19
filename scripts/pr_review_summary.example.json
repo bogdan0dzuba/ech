@@ -15,7 +15,8 @@
         "changed_files": 1,
         "commits": 1,
         "comments": 2,
-        "body": "Уровень приемки: полный"
+        "body": "Уровень приемки: полный",
+        "mergeable": true
       },
       "current_head_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
       "current_base_sha": "cccccccccccccccccccccccccccccccccccccccc",
@@ -81,7 +82,8 @@
         "changed_files": 1,
         "commits": 1,
         "comments": 2,
-        "body": "Уровень приемки: полный"
+        "body": "Уровень приемки: полный",
+        "mergeable": true
       },
       "current_head_sha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
       "current_base_sha": "cccccccccccccccccccccccccccccccccccccccc",

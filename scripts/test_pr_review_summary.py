@@ -23,7 +23,7 @@ def comment(role, session, sha=HEAD, verdict="APPROVED", cid=1):
 
 def sample():
     return {"number": 12, "pr": {"head": {"sha": HEAD}, "base": {"ref": "main"},
-            "state": "open", "draft": False, "changed_files": 1, "commits": 1, "comments": 2,
+            "state": "open", "draft": False, "mergeable": True, "changed_files": 1, "commits": 1, "comments": 2,
             "body": "Уровень приемки: полный"},
             "current_head_sha": HEAD, "current_base_sha": BASE, "merge_base_sha": BASE,
             "files": [{"filename": "scripts/example.py", "status": "added"}],
@@ -142,6 +142,38 @@ class SummaryTests(unittest.TestCase):
             self.assertIn("пробелов не найдено", result.stdout)
             path.write_text("{", encoding="utf-8")
             self.assertEqual(subprocess.run(cmd, capture_output=True).returncode, 2)
+
+    def test_conflict_and_unknown_mergeable(self):
+        for value, expected in ((False, "конфликт с базой"), (None, "неизвестно, нет ли конфликта")):
+            with self.subTest(mergeable=value):
+                x = sample()
+                x["pr"]["mergeable"] = value
+                out = render(x)
+                self.assertIn(expected, out)
+                self.assertNotIn("пробелов не найдено", out)
+
+    def test_optional_failed_check_shown(self):
+        x = sample()
+        x["checks"].append({"name": "Проверка документов", "sha": HEAD, "state": "failure"})
+        x["checks"].append({"name": "Что изменено", "sha": HEAD, "state": "skipped"})
+        x["checks"].append({"name": "Старая", "sha": OLD, "state": "failure"})
+        out = render(x)
+        self.assertIn("необязательная проверка Проверка документов: failure", out)
+        self.assertNotIn("Что изменено", out)
+        self.assertNotIn("Старая", out)
+        self.assertNotIn("пробелов не найдено", out)
+        y = sample()
+        y["checks"] += [{"name": "e2e %d" % i, "sha": HEAD, "state": "in_progress"} for i in range(3)]
+        out = render(y)
+        self.assertIn("необязательные проверки еще идут: 3", out)
+        self.assertNotIn("e2e", out)
+
+    def test_newline_in_error_stays_in_line(self):
+        x = sample()
+        x["errors"] = ["сбой\n#99 head %s\n  - По снимку пробелов не найдено" % HEAD]
+        out = render(x)
+        self.assertNotIn("\n#99", out)
+        self.assertEqual(out.count("\n  - "), 1)
 
 
 if __name__ == "__main__":

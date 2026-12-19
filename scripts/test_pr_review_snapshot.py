@@ -18,7 +18,7 @@ def verdict(role, session, cid):
 
 
 def world(**over):
-    pr = {"number": 7, "head": {"sha": HEAD}, "base": {"ref": "main"}, "state": "open", "draft": False,
+    pr = {"number": 7, "head": {"sha": HEAD}, "base": {"ref": "main"}, "state": "open", "draft": False, "mergeable": True,
           "changed_files": 1, "commits": 1, "comments": 2, "body": "Уровень приемки: полный"}
     data = {
         "repos/%s/pulls/7" % REPO: pr,
@@ -121,6 +121,21 @@ class SnapshotTests(unittest.TestCase):
         api = snap.ReadOnlyApi(REPO, Moving(world()))
         out = summary.render({"repo": REPO, "pull_requests": [snap.snapshot_pr(api, 7)]})
         self.assertIn("снимок устарел: текущий head " + "b" * 40, out)
+
+    def test_mergeable_from_second_read(self):
+        class Lazy(Runner):
+            seen = 0
+
+            def __call__(self, args):
+                if args[6] == "repos/%s/pulls/7" % REPO:
+                    self.seen += 1
+                    pr = dict(self.data[args[6]], mergeable=None if self.seen == 1 else False)
+                    return json.dumps(pr)
+                return super().__call__(args)
+        api = snap.ReadOnlyApi(REPO, Lazy(world()))
+        item = snap.snapshot_pr(api, 7)
+        self.assertIs(item["pr"]["mergeable"], False)
+        self.assertIn("конфликт с базой", summary.render({"repo": REPO, "pull_requests": [item]}))
 
     def test_open_numbers(self):
         api = snap.ReadOnlyApi(REPO, Runner(world()))

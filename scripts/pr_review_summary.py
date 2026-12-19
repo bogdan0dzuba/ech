@@ -13,6 +13,7 @@ import review_gate as gate
 SHA = re.compile(r"[0-9a-fA-F]{40}\Z")
 # GitHub засчитывает обязательную проверку при этих итогах (success, neutral, skipped); остальное пробел
 PASSING = frozenset(("success", "neutral", "skipped"))
+RUNNING = frozenset(("queued", "in_progress", "pending", "waiting", "requested"))
 
 
 def valid_sha(value):
@@ -66,6 +67,10 @@ def summarize(item):
         missing.append("PR не подтвержден как открытый")
     if pr.get("draft") is not False:
         missing.append("черновик или неизвестен признак черновика")
+    if pr.get("mergeable") is False:
+        missing.append("конфликт с базой: GitHub не сольет, нужно слияние main")
+    elif pr.get("mergeable") is not True:
+        missing.append("неизвестно, нет ли конфликта с базой (GitHub еще считает): сверить вручную")
     base_sha = item.get("current_base_sha")
     merge_base = item.get("merge_base_sha")
     if not valid_sha(base_sha) or not valid_sha(merge_base):
@@ -119,6 +124,21 @@ def summarize(item):
                 bad = ", ".join(sorted(set(s for s in states if s not in PASSING)))
                 missing.append("проверка %s: %s%s" % (name, bad, "" if len(found) == 1 else
                                                      " (%d с этим именем, сверить вручную)" % len(found)))
+        # необязательные проверки слияние не держат, но красная, например «Проверка документов», требует внимания
+        other = {}
+        for c in checks:
+            name = c.get("name")
+            if (isinstance(name, str) and name not in required and valid_sha(c.get("sha"))
+                    and c["sha"].lower() == head):
+                state = c.get("state") if isinstance(c.get("state"), str) else "неизвестно"
+                if state not in PASSING:
+                    other.setdefault(name, set()).add(state)
+        running = sorted(n for n, bad in other.items() if bad <= RUNNING)
+        for name, bad in sorted(other.items()):
+            if name not in running:
+                missing.append("необязательная проверка %s: %s" % (name, ", ".join(sorted(bad))))
+        if running:
+            missing.append("необязательные проверки еще идут: %d" % len(running))
     errors = item.get("errors")
     if errors is not None:
         if not isinstance(errors, list):
@@ -151,7 +171,7 @@ def render(data):
         head_data = pr.get("head") if isinstance(pr, dict) else None
         head = head_data.get("sha") if isinstance(head_data, dict) else None
         lines.append("#%s head %s" % (number, head if valid_sha(head) else "неизвестен"))
-        issues = summarize(item)
+        issues = [" ".join(str(issue).split()) for issue in summarize(item)]  # перевод строки не рисует ложный блок
         lines.extend("  - " + issue for issue in issues)
         if not issues:
             lines.append("  - По снимку пробелов не найдено; сверить живое состояние и ручные условия.")

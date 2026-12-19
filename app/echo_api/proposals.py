@@ -1,0 +1,179 @@
+"""Версии предложения по аудиту. Исходные данные берутся только из сохраненной проверки сайта."""
+
+import re
+import uuid
+from datetime import datetime
+
+from pydantic import BaseModel, ConfigDict, Field, StrictStr, field_validator
+from sqlalchemy import CheckConstraint, DateTime, ForeignKey, String, UniqueConstraint, func, select
+from sqlalchemy.dialects.postgresql import JSONB
+from sqlalchemy.orm import Mapped, Session, mapped_column
+
+from echo_api import access, audit_leads
+from echo_api.audit_leads import LeadError
+from echo_api.database import Base
+from echo_api.models import AppUser, AuditReport, now
+
+
+class AuditProposal(Base):
+    __tablename__ = "audit_proposal"
+    __table_args__ = (
+        UniqueConstraint("audit_report_id", "version", name="uq_audit_proposal_report_version"),
+        CheckConstraint("version > 0", name="ck_audit_proposal_version"),
+        CheckConstraint("(approved_at IS NULL) = (approved_by IS NULL)", name="ck_audit_proposal_approval"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
+    audit_report_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("audit_report.id", ondelete="CASCADE"))
+    version: Mapped[int]
+    source: Mapped[dict] = mapped_column(JSONB)
+    content: Mapped[dict] = mapped_column(JSONB)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+    author: Mapped[str] = mapped_column(String(200))
+    approved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    approved_by: Mapped[str | None] = mapped_column(String(200))
+
+
+_CONTACT = re.compile(
+    r"[^\s@]+@[^\s@]+\.[^\s@]+|(?:https?://)?(?:t\.me|telegram\.me)/|"
+    r"(?<!\w)@[a-z][a-z0-9_]{3,31}\b|(?<!\w)(?:\+\d(?:[\s().-]*\d){9,14}|[78](?:[\s().-]*\d){10})\b",
+    re.IGNORECASE,
+)
+
+
+class ProposalContent(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    conclusion: StrictStr = Field(min_length=1, max_length=2000)
+    terms: StrictStr = Field(min_length=1, max_length=2000)
+    duration: StrictStr = Field(min_length=1, max_length=200)
+    scope: StrictStr = Field(min_length=1, max_length=2000)
+    price: StrictStr = Field(min_length=1, max_length=120)
+    first_month_plan: StrictStr = Field(min_length=1, max_length=3000)
+
+    @field_validator("*", mode="before")
+    @classmethod
+    def clean(cls, value):
+        if not isinstance(value, str):
+            return value
+        value = value.strip()
+        if "\x00" in value or _CONTACT.search(value):
+            raise ValueError("В предложении не должно быть контактных данных")
+        return value
+
+
+# Из результата проверки переносим только идентификатор и статус. Тексты страниц, разметка, адреса
+# отдельных страниц и значения из полей отчета могут содержать персональные данные.
+_CHECKS = (
+    ("response", "search", "Доступность главной страницы", "Ответ главной страницы"),
+    ("https", "search", "Защищенное соединение (HTTPS)", "Сертификат и перенаправление сайта"),
+    ("robots", "search", "Правила для поисковых роботов", "Файл robots.txt"),
+    ("sitemap", "search", "Карта сайта", "Файл sitemap.xml"),
+    ("noindex", "search", "Разрешение индексировать главную", "Директивы в ответе и коде главной страницы"),
+    ("geo_ai_bots", "ai", "Правила для роботов нейросетей", "Файл robots.txt"),
+    ("geo_text_in_html", "ai", "Доступность текста главной", "Исходный код главной страницы"),
+    ("geo_structured_data", "ai", "Структурированная разметка", "Исходный код главной страницы"),
+    ("geo_structure", "ai", "Структура заголовков", "Разметка проверенных страниц"),
+)
+_STATUSES = ("ok", "problem", "no_data")
+_LIMITS = (
+    "Источник данных — сохраненная техническая проверка сайта Echo AI.",
+    "Регион поиска и период внешнего наблюдения не заданы.",
+    "Диагностика фиксирует состояние сайта на дату проверки. Позиции, показы, переходы и цитирования не измерялись.",
+)
+
+
+def _snapshot(row: AuditReport) -> dict:
+    result = row.result or {}
+    raw_checks = result.get("checks")
+    checks = {
+        check["id"]: check.get("status")
+        for check in raw_checks
+        if isinstance(check, dict) and isinstance(check.get("id"), str)
+    } if isinstance(raw_checks, list) else {}
+    findings = []
+    for ident, area, title, source in _CHECKS:
+        status = checks.get(ident)
+        findings.append({
+            "area": area, "title": title, "status": status if status in _STATUSES else "no_data",
+            "summary": source,
+        })
+    pages = result.get("pages")
+    checked = pages.get("checked") if isinstance(pages, dict) and pages.get("status") == "ok" else None
+    return {
+        "site": row.host,
+        "checked_at": row.checked_at.isoformat() if row.checked_at else None,
+        "page_sample": checked if type(checked) is int and checked >= 0 else None,
+        "findings": findings,
+        "limits": list(_LIMITS),
+    }
+
+
+def _lead(db: Session, report_id: uuid.UUID) -> AuditReport:
+    row = audit_leads.active_lead(db, report_id)
+    if row.contact_kind != "phone" or row.lead_status not in ("in_work", "done"):
+        raise LeadError("proposal_unavailable", 409)
+    if row.status != "done" or not isinstance(row.result, dict) or not row.result:
+        raise LeadError("not_ready", 409)
+    return row
+
+
+def _name(actor: AppUser) -> str:
+    name = " ".join(actor.display_name.split())
+    return name if name and not _CONTACT.search(name) and "@" not in name else "Сотрудник Echo AI"
+
+
+def _view(row: AuditProposal) -> dict:
+    return {
+        "id": str(row.id), "version": row.version, "status": "approved" if row.approved_at else "draft",
+        "created_at": row.created_at.isoformat(), "author": row.author,
+        "approved_at": row.approved_at.isoformat() if row.approved_at else None,
+        "approved_by": row.approved_by, "source": row.source, "content": row.content,
+    }
+
+
+def list_versions(db: Session, report_id: uuid.UUID, enabled: bool) -> dict:
+    lead = _lead(db, report_id)
+    if not enabled:
+        return {
+            "enabled": False, "items": [],
+            "source": {"site": lead.host, "checked_at": None, "page_sample": None, "findings": [], "limits": []},
+        }
+    rows = db.scalars(select(AuditProposal).where(AuditProposal.audit_report_id == lead.id)
+                      .order_by(AuditProposal.version.desc()))
+    return {"enabled": True, "items": [_view(row) for row in rows], "source": _snapshot(lead)}
+
+
+def create_version(db: Session, actor: AppUser, report_id: uuid.UUID, content: ProposalContent, enabled: bool) -> dict:
+    lead = _lead(db, report_id)
+    if not enabled:
+        raise LeadError("proposals_disabled", 503)
+    # active_lead держит блокировку заявки до фиксации версии. Одновременные сохранения идут по очереди.
+    latest = db.scalar(select(func.max(AuditProposal.version)).where(AuditProposal.audit_report_id == lead.id))
+    row = AuditProposal(
+        audit_report_id=lead.id, version=(latest or 0) + 1,
+        source=_snapshot(lead), content=content.model_dump(), author=_name(actor),
+    )
+    db.add(row)
+    db.flush()
+    access.audit(db, actor, "audit_proposal.create", row.id, report_id=str(lead.id), version=row.version)
+    data = _view(row)
+    db.commit()
+    return data
+
+
+def approve_version(db: Session, actor: AppUser, report_id: uuid.UUID, proposal_id: uuid.UUID, enabled: bool) -> dict:
+    lead = _lead(db, report_id)
+    if not enabled:
+        raise LeadError("proposals_disabled", 503)
+    row = db.scalar(select(AuditProposal).where(
+        AuditProposal.audit_report_id == lead.id, AuditProposal.id == proposal_id,
+    ).execution_options(populate_existing=True))
+    if row is None:
+        raise LeadError("not_found", 404)
+    if row.approved_at is None:
+        row.approved_at, row.approved_by = now(), _name(actor)
+        access.audit(db, actor, "audit_proposal.approve", row.id, report_id=str(lead.id), version=row.version)
+    data = _view(row)
+    db.commit()
+    return data

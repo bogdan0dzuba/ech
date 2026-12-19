@@ -3562,6 +3562,20 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       if (!l) throw new ApiRequestError("not_found", 404);
       return { id, kind: l.contact_kind ?? "", value: l.value };
     },
+    async listOrganizations() { needSuper(); return { today: DEMO_TODAY, organizations: [], projects: [], history: [] }; },
+    async createOrganization() { throw new ApiRequestError("demo_only", 409); },
+    async setOrganization() { throw new ApiRequestError("demo_only", 409); },
+    async getProfitability() { throw new ApiRequestError("not_found", 404); },
+    async recordSiteCost() { throw new ApiRequestError("demo_only", 409); },
+    async voidSiteCost() { throw new ApiRequestError("demo_only", 409); },
+    async listLeadAttribution() { return { enabled: false, total: 0, linked: 0, credited: 0, items: [] }; },
+    async assignLeadCredit() { throw new ApiRequestError("demo_only", 409); },
+    async getSales() { return { enabled: false }; },
+    async getSale() { throw new ApiRequestError("not_found", 404); },
+    async recordSale() { throw new ApiRequestError("demo_only", 409); },
+    async listAuditProposals() { throw new ApiRequestError("not_found", 404); },
+    async createAuditProposal() { throw new ApiRequestError("demo_only", 409); },
+    async approveAuditProposal() { throw new ApiRequestError("demo_only", 409); },
     async getAuditLeadPdf(id: string) {
       needAdmin();
       if (!demoLeads.some((l) => l.id === id)) throw new ApiRequestError("not_found", 404);
@@ -3973,6 +3987,8 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
           paying: priced.length,
           mrr_minor: monthly,
           business: {
+            paid_organizations: 0,
+            covered_without_organization: priced.filter((c) => ["paid", "expiring"].includes(c.commerce.finance_status ?? "")).length,
             covered_today: priced.filter((c) => ["paid", "expiring"].includes(c.commerce.finance_status ?? "")).length,
             expected_missing: 0, annual_minor: monthly * 12,
             estimated_month_minor: null, estimated_debt_minor: null, estimate_missing: 0,

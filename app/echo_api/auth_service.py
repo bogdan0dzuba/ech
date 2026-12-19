@@ -320,6 +320,7 @@ MERGE_RULES = {
     "notify_chat": BLOCK,  # привязанный чат Telegram (решение 51)
     "notify_message": BLOCK,
     "notify_report_message": BLOCK,  # тексты недельного отчета в Telegram (Issue #722): как сводки
+    "sales_event": BLOCK,
     "audit_report": BLOCK,  # привязанный отчет аудита, ON DELETE SET NULL (Issue #360, решение 70)
     "deletion_request": BLOCK,  # любая заявка, даже решенная: ON DELETE SET NULL, запись истории (решение 79)
     # журнал выгрузки облачного брифа: копия вне России, ON DELETE SET NULL, запись переживает клиента (Issue #371)

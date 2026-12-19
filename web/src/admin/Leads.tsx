@@ -7,6 +7,8 @@ import { fmtDateTime, isAdminOnly, isReauth, isSectionClosed } from "./aiKeys";
 import { CONSENT_VERSION_RE, daysLeft, KIND_LABEL, leadErrorText, nextStatus, STATUS_LABEL, todayIso } from "./leads";
 import LeadsBoard, { STAGES, type LeadRow } from "./LeadsBoard";
 import { saveBlob } from "./ledger";
+import SalesPanel, { SalesFilters, SalesSummary } from "./SalesPanel";
+import type { ActiveSales, SalesQuery } from "./salesTypes";
 import { needsReauth, TEAM_REAUTH_TEXT } from "./team";
 import { TotpReauth } from "./Totp";
 
@@ -210,6 +212,9 @@ export default function Leads() {
   const api = useApi();
   const [board, setBoard] = useState(false);
   const [filter, setFilter] = useState<"" | LeadStatus>("");
+  const [sales, setSales] = useState<ActiveSales | null>(null);
+  const [query, setQuery] = useState<SalesQuery>({});
+  const [selected, setSelected] = useState<AuditLead | null>(null);
   const [page, setPage] = useState<AuditLeadPage | null>(null);
   const [items, setItems] = useState<AuditLead[]>([]);
   const [consent, setConsent] = useState<AuditConsent | null>(null);
@@ -224,6 +229,7 @@ export default function Leads() {
 
   const load = useCallback(
     async (before?: string) => {
+      setSelected(null);
       if (before) setMore(true);
       else {
         setState("loading");
@@ -231,7 +237,15 @@ export default function Leads() {
         setAskErase(null);
       }
       try {
-        const [p, c] = await Promise.all([api.listAuditLeads({ status: filter || undefined, before }), before ? Promise.resolve(null) : api.getAuditConsent()]);
+        const params = { status: filter || undefined, before };
+        const [index, c] = await Promise.all([
+          api.getSales?.({ ...query, ...params }),
+          before ? Promise.resolve(null) : api.getAuditConsent(),
+        ]);
+        const p = index?.enabled ? index.page : await api.listAuditLeads(params);
+        setSales((old) => index?.enabled
+          ? { ...index, summaries: before && old ? { ...old.summaries, ...index.summaries } : index.summaries }
+          : null);
         setPage(p);
         setItems((old) => (before ? [...old, ...p.items] : p.items));
         if (c) setConsent(c);
@@ -244,7 +258,7 @@ export default function Leads() {
         setMore(false);
       }
     },
-    [api, filter],
+    [api, filter, query],
   );
   useEffect(() => {
     void load();
@@ -253,6 +267,7 @@ export default function Leads() {
   function switchView(showBoard: boolean) {
     if (showBoard === board) return;
     setShown({});
+    setSelected(null);
     setAskErase(null);
     setNotice(null);
     setActionError(null);
@@ -306,7 +321,7 @@ export default function Leads() {
         setNotice(`${r.domain}. Статус «${STATUS_LABEL[r.status]}».`);
         window.requestAnimationFrame?.(() => document.getElementById(`lead-card-${r.id}`)?.focus());
       }
-      if (filter || !l.status || !r.status) {
+      if (sales || filter || !l.status || !r.status) {
         void load();
       } else {
         const from = l.status, to = r.status;
@@ -349,7 +364,8 @@ export default function Leads() {
       expired,
       details: <>
         {l.checked_at && <div className="faint small">Проверка {fmtDateTime(l.checked_at)}</div>}
-        {l.claimed && <div className="faint small">привязан к клиенту</div>}
+        {l.claimed && <div className="faint small">Отчет в кабинете клиента</div>}
+        {sales && <SalesSummary index={sales} id={l.id} />}
       </>,
       contact: <>
         <span className="faint small">{l.contact_kind ? KIND_LABEL[l.contact_kind] : "нет данных"}</span>{" "}
@@ -380,6 +396,16 @@ export default function Leads() {
           {canDownload && (
             <button className="btn admin sm" disabled={!!busy} onClick={() => void download(l)}>
               Скачать полный PDF
+            </button>
+          )}
+          {sales && !expired && l.contact_kind === "phone" && l.consent_version && (l.status === "in_work" || l.status === "done") && (
+            <button type="button" className="btn sm" disabled={!!busy}
+              aria-expanded={selected?.id === l.id} onClick={() => {
+                setShown({});
+                setAskErase(null);
+                setSelected(selected?.id === l.id ? null : l);
+              }}>
+              Переговоры
             </button>
           )}
           {l.status !== "new" && statusButton}
@@ -443,12 +469,16 @@ export default function Leads() {
               </div>
             )}
           </div>
+          {sales && <SalesFilters index={sales} query={query} change={setQuery} disabled={!!busy || more} />}
+          {sales && selected && (
+            <SalesPanel key={selected.id} lead={selected} index={sales} close={() => setSelected(null)} refresh={() => void load()} />
+          )}
           {notice && <div role="status"><Banner kind="info">{notice}</Banner></div>}
           {actionError !== null && <Banner kind="crit">{leadErrorText(actionError)}</Banner>}
           {board && counts ? (
             <LeadsBoard rows={rows} counts={counts} busy={!!busy} onAdvance={(lead) => void advance(lead)} />
           ) : items.length === 0 ? (
-            <EmptyState title="Нет данных">{counts && counts.total > 0 ? "По этому условию заявок нет." : "Заявок пока нет: сбор контактов выключен или никто не оставил контакт."}</EmptyState>
+            <EmptyState title="Нет данных">{(sales && (query.owner || query.due || query.result)) || (counts && counts.total > 0) ? "По этому условию заявок нет." : "Заявок пока нет: сбор контактов выключен или никто не оставил контакт."}</EmptyState>
           ) : (
             <div className="table-wrap">
               <table className="t">

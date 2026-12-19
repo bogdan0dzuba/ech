@@ -441,7 +441,7 @@ export const scenarios = {
     await page.getByText("Проверили только что: доступ работает.").waitFor();
     await shot("blog-lida-connected");
     await go("/articles?mock_repo=app");
-    await page.getByRole("tab", { name: /Ждут решения/ }).waitFor();
+    await page.getByLabel("Статус статьи").waitFor();
     // без автослияния статьи сами не выходят: строка на «Статьях» говорит это (решение 911, пункт 8)
     await page.locator('[data-blog-status-line="connected"]').waitFor();
     check(await page.getByText("Подключение работает, но статьи сами пока не выходят.").isVisible(), "на «Статьях» не обещаем выход без автослияния");
@@ -1308,9 +1308,11 @@ export const scenarios = {
     check(rights.every((r) => r <= vw + 1), `статьи: вкладки и список не шире окна ${vw}: ${rights.join(", ")}`);
     await noYo("блог");
     await shot("12-articles");
-    await page.getByRole("tab", { name: /Опубликованные/ }).click();
-    check(await page.getByText("Шум вентиляции").isVisible(), "вкладка «Опубликованные»");
-    await page.getByRole("tab", { name: /Ждут решения/ }).click();
+    await page.getByRole("tab", { name: "Опубликованы" }).click();
+    await page.getByText("Шум вентиляции").waitFor();
+    check(await page.getByText("Шум вентиляции").isVisible(), "вкладка «Опубликованы»");
+    await page.getByRole("tab", { name: "В работе" }).click();
+    await page.getByLabel("Статус статьи").selectOption("review");
     await page.getByRole("link", { name: /Расчет воздухообмена склада/ }).click();
     await page.getByRole("heading", { name: /Расчет воздухообмена/ }).waitFor();
     await noOverflow("статья");
@@ -1368,6 +1370,51 @@ export const scenarios = {
     await scope.getByRole("button", { name: /Сайт: ВентПром/ }).waitFor();
     await noOverflow("после переключения");
     await noYo("переключатель проектов");
+  },
+
+  async mySitesSettings({ page, check, go, start, noOverflow, noYo, shot }) {
+    // Только демонстрационный API в браузере. Сценарий запускается для компьютера и телефона.
+    await start("connected", "/settings");
+    const origin = new URL(page.url()).origin;
+    const localOnly = (route) => new URL(route.request().url()).origin === origin ? route.continue() : route.abort();
+    await page.route("**/*", localOnly);
+    try {
+      const sites = page.getByRole("region", { name: "Мои сайты" });
+      await sites.getByText(/Сайтов в собственности:/).waitFor();
+      await sites.getByRole("article", { name: "Сайт ВентПром" }).waitFor();
+      check(await sites.getByText("Вы владелец").isVisible(), "собственный сайт отмечен");
+      await sites.getByRole("button", { name: "Добавить сайт" }).click();
+      await sites.getByLabel("Название сайта или компании").fill("Второй сайт");
+      await sites.getByLabel("Адрес сайта").fill("second.example");
+      await noOverflow("добавление сайта в настройках");
+      await noYo("добавление сайта в настройках");
+      await shot("1047-my-sites-form");
+      await sites.getByRole("button", { name: "Создать сайт" }).click();
+      await page.getByRole("heading", { name: /Здравствуйте/ }).waitFor();
+      await go("/settings");
+      await sites.getByRole("article", { name: "Сайт Второй сайт" }).waitFor();
+      check(await sites.getByText("Текущий сайт").isVisible(), "новый сайт выбран");
+      await sites.getByRole("article", { name: "Сайт ВентПром" }).getByRole("button", { name: "Переключиться" }).click();
+      await page.getByRole("heading", { name: /Здравствуйте/ }).waitFor();
+      await go("/settings");
+      await sites.getByRole("article", { name: "Сайт Второй сайт" }).waitFor();
+      await sites.getByRole("button", { name: "Добавить сайт" }).click();
+      await sites.getByLabel("Название сайта или компании").fill("Дубль");
+      await sites.getByLabel("Адрес сайта").fill("https://www.second.example/blog/");
+      await sites.getByRole("button", { name: "Создать сайт" }).click();
+      await sites.getByText(/Сайт уже добавлен как/).waitFor();
+      await sites.getByRole("button", { name: "Открыть карточку сайта" }).click();
+      const card = sites.getByRole("article", { name: "Сайт Второй сайт" });
+      await card.getByText("Текущий сайт").waitFor();
+      check((await sites.getByRole("article").count()) === 2, "дубль не создал третий сайт");
+      await page.waitForFunction(() => document.activeElement?.getAttribute("aria-label") === "Сайт Второй сайт");
+      check(await card.evaluate((el) => document.activeElement === el), "карточка существующего сайта открыта");
+      await noOverflow("карточки сайтов");
+      await noYo("карточки сайтов");
+      await shot("1047-my-sites-duplicate");
+    } finally {
+      await page.unroute("**/*", localOnly);
+    }
   },
 
   async manualPublish({ page, check, go, noOverflow, noYo, shot, start }) {

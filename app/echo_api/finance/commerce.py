@@ -28,6 +28,7 @@ from sqlalchemy.orm import Session
 from echo_api import service_package as sp
 from echo_api.finance import business
 from echo_api.finance import payments as pay
+from echo_api.finance.org_models import OrganizationLink
 from echo_api.models import Client, ServicePackage
 
 EXPECT_DAYS = 30
@@ -84,6 +85,19 @@ def row(pkg: ServicePackage | None, internal: bool, status: str | None, periods,
     return out
 
 
+def live_contract(pkg, status, internal, site_off_at, on: date) -> bool:
+    """Условия включения в сумму договоров одинаковы в общей сводке и по компаниям."""
+    return (pkg is not None and pkg.kind == "paid" and not internal and status not in STOPPED
+            and site_off_at is None and pkg.started_on <= on <= sp.last_day(pkg))
+
+
+def _organization_counts(db: Session, covered_ids: set) -> dict:
+    """Проекты без подтверждения не приравниваем к отдельным компаниям. Связь с компанией у проекта одна."""
+    linked = list(db.scalars(select(OrganizationLink.organization_id).where(
+        OrganizationLink.ended_at.is_(None), OrganizationLink.client_id.in_(covered_ids)))) if covered_ids else []
+    return {"paid_organizations": len(set(linked)), "covered_without_organization": len(covered_ids) - len(linked)}
+
+
 def build(db: Session, on: date | None = None, client_ids=None) -> tuple[dict, dict]:
     """(сводка, {client_id: финансовые поля}) по всем клиентам или по client_ids (тогда сводка только по ним).
     Без commit."""
@@ -104,7 +118,8 @@ def build(db: Session, on: date | None = None, client_ids=None) -> tuple[dict, d
     if future:
         periods.update(pay.live_periods(db, future))
     per, mrr, paying, priced, missing, expected, internal_n = {}, 0, 0, 0, 0, 0, 0
-    covered = accrued = debt = missing_due = missing_estimate = estimated = 0
+    covered_ids = set()
+    accrued = debt = missing_due = missing_estimate = estimated = 0
     horizon = on + timedelta(days=EXPECT_DAYS)
     for cid, status, internal, site_off_at in clients:
         pkg = packages.get(cid)
@@ -132,10 +147,11 @@ def build(db: Session, on: date | None = None, client_ids=None) -> tuple[dict, d
                 missing_due += 1
             else:
                 expected += pkg.price_minor  # и договор, который еще не начался: платеж к его началу
-        if not (pkg.started_on <= on <= sp.last_day(pkg)):
+        if not live_contract(pkg, status, internal, site_off_at, on):
             continue
         paying += 1
-        covered += fields["finance_status"] in ("paid", "expiring")
+        if fields["finance_status"] in ("paid", "expiring"):
+            covered_ids.add(cid)
         if pkg.price_minor is None:
             missing += 1
             continue
@@ -147,7 +163,8 @@ def build(db: Session, on: date | None = None, client_ids=None) -> tuple[dict, d
     # Общие суммы и выписки только для полного списка. В карточку одного клиента они не попадают.
     if client_ids is None:
         summary["business"] = {
-            "covered_today": covered, "expected_missing": missing_due,
+            "covered_today": len(covered_ids), "expected_missing": missing_due,
+            **_organization_counts(db, covered_ids),
             "annual_minor": mrr * 12 if priced else None,
             "estimated_month_minor": accrued if estimated else None,
             "estimated_debt_minor": debt if estimated else None,

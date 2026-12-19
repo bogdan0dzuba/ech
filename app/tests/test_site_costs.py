@@ -1,0 +1,167 @@
+"""Журнал затрат и оценка прибыльности по сайтам. Без расходов и внешних запросов."""
+import uuid
+from datetime import date, datetime
+
+import pytest
+from helpers import ORIGIN
+from notify_support import make_article, make_client
+from sqlalchemy import func, select, text
+from test_ai_probe_store import approved_panel, general_keys, run_of
+from test_client_payments import boss, cid, petr, stale, tx  # noqa: F401
+from test_finance_commerce import setup as contract
+
+from echo_api import ai_probe_store as store
+from echo_api.finance import costs, payments
+from echo_api.finance.cost_models import SiteCost
+from echo_api.finance.models import ClientPayment, FinTransaction
+from echo_api.models import PlatformAuditLog, now
+
+ROOT = "/api/admin/finance"
+COST = ROOT + "/costs"
+REPORT = ROOT + "/profitability"
+H = {"Origin": ORIGIN}
+ON = date(2026, 12, 19)
+START = ON.replace(day=1)
+
+
+@pytest.fixture(autouse=True)
+def reset(db, monkeypatch):
+    monkeypatch.setattr(payments, "today", lambda: ON)
+    yield
+    db.rollback()
+    db.execute(text("TRUNCATE finance.site_cost, finance.client_payment, finance.fin_transaction, "
+                    "finance.fin_import, finance.fin_account CASCADE"))
+    db.commit()
+
+
+def item(client_id, **over):
+    return {"client_id": str(client_id) if client_id else None, "amount_minor": 125,
+            "occurred_on": "2026-12-02", "kind": "work", "operation_key": "test-invoice-001", **over}
+
+
+def site(report, client_id):
+    return next(s for s in report["sites"] if s["id"] == str(client_id))
+
+
+def test_roles_reauth_and_period(boss, petr, db, gw):  # noqa: F811
+    from test_admin_ai_keys import staff_user
+    body = item(cid(petr))
+    for user in (petr, staff_user(gw, db, sections=("clients",))):
+        assert user.get(REPORT).status_code == 403
+        assert user.post(COST, json=body, headers=H).status_code == 403
+        assert user.post(f"{COST}/{uuid.uuid4()}/void", json={}, headers=H).status_code == 403
+    for month in ("2027-01", "2026", "2026-Q4", "2026-13", "2000-01"):
+        assert boss.get(REPORT, params={"month": month}).status_code == 400
+    stale(db)
+    assert boss.get(REPORT).status_code == 200
+    for path in (COST, f"{COST}/{uuid.uuid4()}/void"):
+        assert boss.post(path, json=body, headers=H).json() == {"error": "reauth_required"}
+    assert db.scalar(select(func.count()).select_from(SiteCost)) == 0
+
+
+def test_duplicate_document_bank_mismatch_and_void(boss, db):  # noqa: F811
+    a, _ = make_client(db)
+    b, _ = make_client(db)
+    bank = tx(db, a.id, amount=125, direction="out")
+    for record in (item(b.id), item(a.id, amount_minor=126), item(a.id, occurred_on="2026-12-03")):
+        result = boss.post(COST, json={**record, "fin_transaction_id": bank}, headers=H)
+        assert result.status_code == 409 and result.json()["error"] == "cost_mismatch"
+    body = item(a.id, fin_transaction_id=bank)
+    response = boss.post(COST, json=body, headers=H)
+    assert response.status_code == 200
+    key = response.json()["id"]
+    for duplicate in (item(b.id, operation_key="TEST-INVOICE-001"), {**body, "operation_key": "another-key"}):
+        result = boss.post(COST, json=duplicate, headers=H)
+        assert result.status_code == 409 and result.json() == {"error": "duplicate_cost"}
+    report = boss.get(REPORT).json()
+    assert report["direct_minor"] == 125 and report["transactions"] == []
+    assert body["operation_key"] not in str(report)
+    assert report["entries"][0]["state"] == "matched"
+    db.get(FinTransaction, uuid.UUID(bank)).deleted_at = now()
+    db.commit()
+    report = boss.get(REPORT).json()
+    assert report["direct_minor"] is None and site(report, a.id)["conflict"]
+    assert boss.post(f"{COST}/{key}/void", json={}, headers=H).status_code == 200
+    assert boss.post(f"{COST}/{key}/void", json={}, headers=H).status_code == 409
+    assert boss.get(REPORT).json()["entries"][0]["state"] == "void"
+    assert boss.post(COST, json=item(a.id), headers=H).status_code == 409
+    logs = db.scalars(select(PlatformAuditLog).where(PlatformAuditLog.action.in_(("cost.create", "cost.void")))).all()
+    assert len(logs) == 2 and all(set(row.detail or {}) <= {"linked"} for row in logs)
+
+
+def test_validation_rejects_estimates_unsafe_fields_and_wrong_currency(boss, db):  # noqa: F811
+    a, _ = make_client(db)
+    bad = [item(a.id, kind="claude"), item(None), item(a.id, kind="generation"),
+           item(a.id, occurred_on="2026-12-20"), item(a.id, operation_key="test name"), item(a.id, tokens_in=12),
+           item(a.id, kind="probe"), item(a.id, amount_minor=True), item(a.id, amount_minor=12.5),
+           item(a.id, currency="USD"), item(a.id, estimated=True), item(a.id, prompt="текст")]
+    for body in bad:
+        assert boss.post(COST, json=body, headers=H).status_code in (400, 422)
+    for bank in (tx(db, a.id, 125), tx(db, a.id, 125, direction="out", currency="USD")):
+        assert boss.post(COST, json=item(a.id, fin_transaction_id=bank), headers=H).status_code == 409
+    assert db.scalar(select(func.count()).select_from(SiteCost)) == 0
+
+
+def test_site_profit_prepaid_coverage_and_no_implicit_allocation(boss, db):  # noqa: F811
+    a, _ = contract(db, price=3100, months=3, at=ON)
+    b, _ = contract(db, price=None, at=ON)
+    db.add(ClientPayment(client_id=a.id, amount_minor=9300, paid_on=START, period_from=START,
+                         period_to=date(2027, 2, 28)))
+    db.commit()
+    assert boss.post(COST, json=item(None, kind="claude"), headers=H).status_code == 200
+    assert boss.get(REPORT + "?by_articles=true").json()["allocated_minor"] is None
+    for i, c in enumerate((a, a, b, b)):
+        article = make_article(db, c, status="rejected" if i == 3 else "approved")
+        article.created_at = datetime(2026, 12, 1, tzinfo=payments.MSK)
+        db.commit()
+    for i, c in enumerate((a, b)):
+        body = item(c.id, amount_minor=2000, kind="generation", operation_key=f"invoice-{i}", model_name="vendor/name")
+        assert boss.post(COST, json=body, headers=H).status_code == 200
+    base = boss.get(REPORT).json()
+    row = site(base, a.id)
+    assert (row["marked_minor"], row["accrued_minor"], row["covered_minor"]) == (9300, 1900, 1900)
+    assert row["margin_minor"] == -100 and row["result_minor"] is None
+    assert row["models_minor"] == 2000 and row["share_minor"] is None
+    assert site(base, b.id)["margin_minor"] is None
+    scenario = boss.get(REPORT + "?by_articles=true").json()
+    assert scenario["direct_minor"] == base["direct_minor"] == 4000
+    assert scenario["allocated_minor"] == scenario["subscription_minor"] == 125
+    assert site(scenario, a.id)["share_minor"] == 83 and site(scenario, b.id)["share_minor"] == 42
+    assert site(scenario, a.id)["result_minor"] == -183
+    assert db.scalar(select(func.count()).select_from(SiteCost)) == 3
+    previous = boss.get(REPORT + "?month=2026-11").json()
+    assert previous["entries"] == [] and previous["direct_minor"] is None
+    a.status = "suspended"
+    db.commit()
+    assert site(boss.get(REPORT).json(), a.id)["margin_minor"] is None
+
+
+def test_only_actual_live_probe_attempts_count_once(db):
+    client_id, panel = approved_panel(db)
+    keys = general_keys(db, panel)
+    run = run_of(db, client_id)
+    for attempt in (1, 2):
+        store.settle(db, store.reserve(db, run, keys[0], attempt, 100, day=ON), "answered", actual_kop=75)
+    store.settle(db, store.reserve(db, run, keys[1], 1, 100, day=ON), "answered", actual_kop=70, estimated=True)
+    store.settle(db, store.reserve(db, run, keys[2], 1, 100, day=ON), "not_sent")
+    store.reserve(db, run, keys[3], 1, 100, day=ON)
+    fake = run_of(db, client_id, mode="fake", planned=ON)
+    store.settle(db, store.reserve(db, fake, keys[0], 1, 100, day=ON), "answered", actual_kop=50)
+    db.commit()
+    report = costs.profitability(db, START, ON, ON, False)
+    assert report["direct_minor"] == 150 and len(report["entries"]) == 2
+    assert site(report, client_id)["unknown_probes"] == 2
+    assert site(report, client_id)["models_minor"] == 150
+
+
+def test_late_statement_links_to_same_cost_without_second_charge(boss, db):  # noqa: F811
+    a, _ = make_client(db)
+    saved = boss.post(COST, json=item(a.id), headers=H).json()
+    bank = tx(db, a.id, amount=125, direction="out")
+    assert boss.get(REPORT).json()["direct_minor"] == 125
+    body = {"existing_cost_id": saved["id"], "fin_transaction_id": bank}
+    assert boss.post(COST, json=body, headers=H).json() == saved
+    assert boss.post(COST, json=body, headers=H).status_code == 409
+    report = boss.get(REPORT).json()
+    assert len(report["entries"]) == 1 and report["entries"][0]["state"] == "matched"
+    assert report["direct_minor"] == 125 and not report["transactions"]

@@ -11,6 +11,7 @@ from echo_api.main import app
 from echo_api.publishing.restore_guard import IDENTITY_SQL
 
 TABLES = (
+    "finance.organization, finance.site_cost, "
     "audit_hit, audit_report, notify_tg_update, notify_report_message, notify_message, notify_link_code, notify_chat, "
     "publisher_guard, "
     "email_challenge, password_attempt, user_password, admin_access, access_grant, platform_setting, "

@@ -36,7 +36,7 @@ describe("вышедшие материалы", () => {
     expect(await screen.findByText("Расчет воздухообмена")).toBeTruthy();
     expect(screen.getByText(/10\.12\.2026 · Сайт · v\.example · вручную/)).toBeTruthy();
     expect(screen.getByText(/нет данных · Дзен · вручную/)).toBeTruthy(); // даты нет: так и пишем
-    const links = screen.getAllByRole("link") as HTMLAnchorElement[];
+    const links = (screen.getAllByRole("link") as HTMLAnchorElement[]).filter((link) => link.href.startsWith("https://"));
     expect(links).toHaveLength(1);
     expect(links[0].href).toBe("https://v.example/raschet/");
     expect(screen.getByText("Ссылка не указана")).toBeTruthy();
@@ -61,20 +61,41 @@ describe("вышедшие материалы", () => {
     expect(await screen.findByText("Не удалось загрузить список")).toBeTruthy();
   });
 
+  it("одна статья с площадками показывается одной группой; пост без сайта и снятая публикация сохраняются", async () => {
+    const base = { manual: true, host: null, blog: false };
+    show({ site_host: "v.example", items: [
+      { ...base, article_id: "a", title: "Общий материал", channel: "site", published_at: "2026-12-01T10:00:00Z", url: "https://v.example/a", withdrawn: false },
+      { ...base, article_id: "a", title: "Общий материал", channel: "tg", published_at: "2026-12-02T10:00:00Z", url: "https://t.me/example/1", withdrawn: false },
+      { ...base, article_id: "b", title: "Только пост", channel: "tg", published_at: "2026-12-03T10:00:00Z", url: "https://t.me/example/2", withdrawn: false },
+      { ...base, article_id: "c", title: "Снятый материал", channel: "site", published_at: "2026-12-04T10:00:00Z", url: null, withdrawn: true },
+    ] });
+    const title = await screen.findByRole("link", { name: "Общий материал" });
+    const row = title.closest("li")!;
+    expect(within(row).getByRole("link", { name: "Открыть: Сайт" }).getAttribute("href")).toBe("https://v.example/a");
+    expect(within(row).getByRole("link", { name: "Открыть: Telegram" }).getAttribute("href")).toBe("https://t.me/example/1");
+    expect(row.textContent).toContain("01.12.2026");
+    expect(row.textContent).toContain("02.12.2026");
+    expect(screen.getByText("Только пост")).toBeTruthy();
+    expect(screen.getByText("Снята у нас")).toBeTruthy();
+    expect(document.querySelectorAll(".arow")).toHaveLength(3);
+  });
+
   it("фильтры площадки и даты используют данные публикации, а не статьи на сайте", async () => {
     show({ site_host: "v.example", items: [
-      { article_id: "a1", title: "На сайте", channel: "site", manual: true, published_at: "2026-12-10T09:00:00Z", url: "https://v.example/a", host: "v.example", withdrawn: false },
-      { article_id: "a1", title: "В канале", channel: "tg", manual: true, published_at: "2026-12-12T09:00:00Z", url: "https://t.me/example/1", host: "t.me", withdrawn: false },
+      { article_id: "a1", title: "Материал", channel: "site", manual: true, published_at: "2026-12-10T09:00:00Z", url: "https://v.example/a", host: "v.example", withdrawn: false },
+      { article_id: "a1", title: "Материал", channel: "tg", manual: true, published_at: "2026-12-12T09:00:00Z", url: "https://t.me/example/1", host: "t.me", withdrawn: false },
       { article_id: "a2", title: "Без даты", channel: "tg", manual: true, published_at: null, url: null, host: null, withdrawn: false },
     ] });
-    await screen.findByText("На сайте");
+    await screen.findByText("Материал");
+    expect(document.querySelectorAll(".arow")).toHaveLength(2);
+    expect(screen.getByRole("link", { name: "Материал" }).getAttribute("href")).toBe("/articles/a1");
     expect(screen.getByRole("link", { name: "Открыть: Telegram" }).getAttribute("href")).toBe("https://t.me/example/1");
     await userEvent.selectOptions(screen.getByLabelText("Площадка"), "tg");
-    expect(screen.queryByText("На сайте")).toBeNull();
+    expect(screen.queryByRole("link", { name: "Открыть: Сайт" })).toBeNull();
     expect(screen.getByText("Без даты")).toBeTruthy();
     await userEvent.type(screen.getByLabelText("Дата выхода с"), "2026-12-11");
     expect(screen.queryByText("Без даты")).toBeNull();
-    expect(screen.getByText("В канале")).toBeTruthy();
+    expect(screen.getByText("Материал")).toBeTruthy();
     expect(screen.getByText(/Это не просмотры публикаций в каналах/)).toBeTruthy();
   });
 
@@ -83,6 +104,7 @@ describe("вышедшие материалы", () => {
       { article_id: "a1", title: "Сайт", channel: "site", manual: true, published_at: "2026-10-01T09:00:00Z", url: "https://v.example/a", host: "v.example", withdrawn: false },
       { article_id: "a1", title: "Канал", channel: "tg", manual: true, published_at: "2026-10-01T09:00:00Z", url: "https://v.example/a", host: "v.example", withdrawn: false },
       { article_id: "a2", title: "Ноль", channel: "site", manual: true, published_at: "2026-10-01T09:00:00Z", url: "https://v.example/b", host: "v.example", withdrawn: false },
+      { article_id: "a3", title: "Неизвестно", channel: "site", manual: true, published_at: "2026-10-01T09:00:00Z", url: "https://v.example/c", host: "v.example", withdrawn: false },
     ] };
     const getVisits = vi.fn().mockResolvedValue({ status: "ok", period: "28", from: "2026-11-01", to: "2026-11-28", reason: null, items: [
       { url: "https://v.example/a", published_on: "2026-10-01", visits: 4 }, { url: "https://v.example/b", published_on: "2026-10-01", visits: 0 },
@@ -91,11 +113,30 @@ describe("вышедшие материалы", () => {
     await userEvent.click(await screen.findByRole("button", { name: "Загрузить визиты" }));
     expect(await screen.findByText("Визиты из поиска: 4")).toBeTruthy();
     expect(screen.getByText("Визиты из поиска: 0")).toBeTruthy();
-    expect(screen.getByText("Визиты из поиска: нет данных")).toBeTruthy();
+    expect(screen.getAllByText("Визиты из поиска: нет данных")).toHaveLength(2);
+    await userEvent.click(screen.getByRole("button", { name: "по визитам" }));
+    expect([...document.querySelectorAll(".arow .arow-title")].map((e) => e.textContent)).toEqual(["Сайт", "Ноль", "Неизвестно"]);
+    expect(screen.getByRole("link", { name: "Открыть: Telegram" })).toBeTruthy();
     await userEvent.type(screen.getByLabelText("Минимум визитов"), "0");
-    expect(screen.queryByText("Канал")).toBeNull();
+    expect(screen.queryByRole("link", { name: "Открыть: Telegram" })).toBeNull();
     expect(screen.getByText("Ноль")).toBeTruthy();
+    expect(screen.queryByText("Неизвестно")).toBeNull();
     expect(getVisits).toHaveBeenCalledWith("28");
+  });
+
+  it("не присваивает визиты другому материалу по совпадающему адресу и дате", async () => {
+    const base = { channel: "site", manual: true, published_at: "2026-10-01T09:00:00Z", url: "https://v.example/shared", host: "v.example", withdrawn: false };
+    show({ site_host: "v.example", items: [{ ...base, article_id: "a1", title: "Первая" }, { ...base, article_id: "a2", title: "Вторая" }] }, NONE, vi.fn(), vi.fn().mockResolvedValue({ status: "ok", period: "28", from: "2026-11-01", to: "2026-11-28", reason: null, items: [{ article_id: "a1", url: base.url, published_on: "2026-10-01", visits: 4 }] }));
+    await userEvent.click(await screen.findByRole("button", { name: "Загрузить визиты" }));
+    expect(await screen.findAllByText("Визиты из поиска: нет данных")).toHaveLength(2);
+    expect(screen.queryByText("Визиты из поиска: 4")).toBeNull();
+  });
+
+  it("при известном идентификаторе не показывает визиты чужой статьи", async () => {
+    const base = { channel: "site", manual: true, published_at: "2026-10-01T09:00:00Z", url: "https://v.example/a", host: "v.example", withdrawn: false };
+    show({ site_host: "v.example", items: [{ ...base, article_id: "a1", title: "Статья" }] }, NONE, vi.fn(), vi.fn().mockResolvedValue({ status: "ok", period: "28", from: "2026-11-01", to: "2026-11-28", reason: null, items: [{ article_id: "a2", url: base.url, published_on: "2026-10-01", visits: 4 }] }));
+    await userEvent.click(await screen.findByRole("button", { name: "Загрузить визиты" }));
+    expect(await screen.findByText("Визиты из поиска: нет данных")).toBeTruthy();
   });
 
   describe("результаты по статье (Issue #453, #865)", () => {
@@ -235,7 +276,7 @@ describe("вышедшие материалы", () => {
         list.items[0], { ...list.items[0], channel: "dzen", manual: true },
       ] };
       show(two, { google: "ok", yandex: "ok", min_age_days: 14, items: [item()] }, vi.fn().mockResolvedValue(card()));
-      await screen.findAllByText("Расчет воздухообмена");
+      await screen.findByText("Расчет воздухообмена");
       expect(tile("published")).toMatch(/^Вышло статей1/);
       await userEvent.click(screen.getByRole("button", { name: "Яндекс" }));
       await userEvent.click(screen.getAllByRole("button", { name: /Подробнее/ })[0]);

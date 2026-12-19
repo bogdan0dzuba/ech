@@ -1286,6 +1286,8 @@ function normalizeBusiness(raw: unknown): BusinessSummary | null {
       count === null || count < 0 || typeof b.statement_complete !== "boolean") return null;
   return {
     covered_today: covered,
+    paid_organizations: intOrNull(b.paid_organizations),
+    covered_without_organization: intOrNull(b.covered_without_organization),
     expected_missing: due,
     annual_minor: intOrNull(b.annual_minor),
     estimated_month_minor: intOrNull(b.estimated_month_minor),
@@ -3541,6 +3543,24 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
       return normalizeAuditLeadPage(await must<unknown>("GET", `/api/admin/audit-leads${qs ? `?${qs}` : ""}`));
     },
     revealAuditLead: async (id: string) => normalizeLeadContact(await must<unknown>("POST", `/api/admin/audit-leads/${encodeURIComponent(id)}/contact`)),
+    listOrganizations: () => must("GET", "/api/admin/finance/organizations"),
+    createOrganization: (label) => must("POST", "/api/admin/finance/organizations", { label }),
+    setOrganization: (id, body) => must("PUT", "/api/admin/finance/organizations/projects/" + encodeURIComponent(id), body),
+    getProfitability: (month, byArticles) => must("GET", "/api/admin/finance/profitability?month=" + encodeURIComponent(month) + "&by_articles=" + byArticles),
+    recordSiteCost: (body) => must("POST", "/api/admin/finance/costs", body),
+    voidSiteCost: (id) => must("POST", "/api/admin/finance/costs/" + encodeURIComponent(id) + "/void", {}),
+    listLeadAttribution: () => must("GET", "/api/admin/finance/lead-credit"),
+    assignLeadCredit: (body) => must("POST", "/api/admin/finance/lead-credit", body),
+    getSales: (filters) => {
+      const q = new URLSearchParams();
+      for (const [key, value] of Object.entries(filters ?? {})) if (value) q.set(key, value);
+      return must("GET", "/api/admin/sales" + (q.size ? "?" + q.toString() : ""));
+    },
+    getSale: (id) => must("GET", "/api/admin/sales/" + encodeURIComponent(id)),
+    recordSale: (id, body) => must("POST", "/api/admin/sales/" + encodeURIComponent(id), body),
+    listAuditProposals: (id) => must("GET", "/api/admin/audit-leads/" + encodeURIComponent(id) + "/proposals"),
+    createAuditProposal: (id, body) => must("POST", "/api/admin/audit-leads/" + encodeURIComponent(id) + "/proposals", body),
+    approveAuditProposal: (id, proposalId) => must("POST", "/api/admin/audit-leads/" + encodeURIComponent(id) + "/proposals/" + encodeURIComponent(proposalId) + "/approve"),
     getAuditLeadPdf: async (id: string) => {
       const res = await raw("POST", `/api/admin/audit-leads/${encodeURIComponent(id)}/pdf`, undefined, undefined, "application/pdf, application/json");
       if (res.headers.get("content-type")?.split(";")[0].trim() !== "application/pdf") throw new ApiRequestError("not_ready", 409);

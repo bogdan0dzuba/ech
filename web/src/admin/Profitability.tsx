@@ -1,0 +1,314 @@
+import { useState } from "react";
+import { useApi } from "../api/context";
+import { ApiRequestError } from "../api/types";
+import { Banner, EmptyState, ErrorState, LoadingBlock, PageHead, useAsync } from "../ui/kit";
+import { AdminOnlyNotice, SectionClosedNotice } from "./AdminOnly";
+import { isAdminOnly, isReauth, isSectionClosed } from "./aiKeys";
+import { fmtDay, fmtMoney, parseRubles, paymentErrorText } from "./payments";
+import type { CostEntry, CostInput, CostKind, ProfitabilityReport, ProfitSite } from "./profitabilityTypes";
+import { ActionError } from "./Totp";
+import { REAUTH_TEXT } from "./totp";
+
+const kinds: Record<CostKind, string> = {
+  generation: "Модель · генерация статей", revision: "Модель · доработка", planning: "Модель · планирование",
+  work: "Другие работы", acquisition: "Привлечение клиента", claude: "Общая подписка Claude",
+};
+const state: Record<CostEntry["state"], string> = {
+  document: "По документу", matched: "Сверено с выпиской", void: "Аннулировано",
+  conflict: "Расхождение с выпиской, исключено", probe: "Подтвержденный замер",
+};
+const reason: Record<ProfitSite["accrual_state"], string> = {
+  changed: "Менялись условия или статус", paused: "Обслуживание остановлено",
+  internal: "Внутренний проект", no_package: "Нет действующего пакета",
+  free: "Бесплатный или пробный пакет", price_missing: "Не задана цена", estimated: "Оценка по дням тарифа",
+};
+const money = (value: number | null) => value === null || !Number.isSafeInteger(value) ? "нет данных" : fmtMoney(value, "RUB");
+const siteLabel = (s: ProfitSite) => s.site_url ? s.name + " · " + s.site_url.replace(/^https?:\/\//, "") : s.name;
+
+function errorText(error: unknown) {
+  if (isReauth(error)) return REAUTH_TEXT;
+  if (error instanceof ApiRequestError) {
+    switch (error.code) {
+      case "duplicate_cost": return "Этот номер документа или операция выписки уже использованы. Проверьте журнал.";
+      case "invalid_operation_key": return "Проверьте номер операции поставщика.";
+      case "cost_mismatch": return "Операция выписки не соответствует проекту, дате или сумме. Обновите журнал.";
+      case "cost_voided": return "Запись уже аннулирована. Обновите журнал.";
+      case "invalid_model": return "Укажите поставщика и модель без пробелов.";
+      case "invalid_month": return "Выберите прошедший или текущий месяц.";
+      case "invalid_cost_date": return "Дата расхода должна быть не позже сегодняшнего дня.";
+    }
+  }
+  return paymentErrorText(error);
+}
+
+function Breakdown({ report }: { report: ProfitabilityReport }) {
+  const scenario = report.by_articles;
+  if (!report.sites.length) return <EmptyState title="Нет проектов" />;
+  return (
+    <div className="table-wrap cards-sm">
+      <table className="t t-cards">
+        <thead><tr>
+          <th>Сайт</th><th>Начислено</th><th>Прямые затраты</th><th>Маржинальная прибыль</th>
+          {scenario && <><th>Доля подписки</th><th>До налогов по сценарию</th></>}
+        </tr></thead>
+        <tbody>
+          {report.sites.map((s) => (
+            <tr key={s.id}>
+              <td className="card-title" data-label="Сайт">
+                <strong>{siteLabel(s)}</strong>
+                <div className="xs muted">{reason[s.accrual_state]}</div>
+                <div className="xs muted">Подготовлено статей — {s.articles}</div>
+              </td>
+              <td data-label="Начислено">
+                {money(s.accrued_minor)}
+                <div className="xs muted">Покрыто за период — {money(s.covered_minor)}</div>
+                <div className="xs muted">Отмечено оплат — {money(s.marked_minor)}</div>
+              </td>
+              <td data-label="Прямые затраты">
+                {money(s.direct_minor)}
+                <div className="xs muted">Модели — {money(s.models_minor)}</div>
+                {s.unknown_probes > 0 && <div className="xs crit">Замеров без точной цены — {s.unknown_probes}</div>}
+                {s.conflict && <div className="xs crit">Нужна сверка с выпиской</div>}
+              </td>
+              <td data-label="Маржинальная прибыль">
+                {money(s.margin_minor)}
+                {s.margin_minor !== null && s.accrued_minor !== null && s.accrued_minor > 0 &&
+                  <div className="xs muted">{(s.margin_minor / s.accrued_minor).toLocaleString("ru-RU", { style: "percent", maximumFractionDigits: 1 })}</div>}
+              </td>
+              {scenario && <>
+                <td data-label="Доля подписки">{money(s.share_minor)}</td>
+                <td data-label="До налогов по сценарию">{money(s.result_minor)}</td>
+              </>}
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
+type Saving = { busy: boolean; save: (task: () => Promise<unknown>) => void };
+function RecordForm({ report, busy, save, close }: Saving & { report: ProfitabilityReport; close: () => void }) {
+  const api = useApi();
+  const [kind, setKind] = useState<CostKind>("work");
+  const [site, setSite] = useState("");
+  const [tx, setTx] = useState("");
+  const [day, setDay] = useState(report.through);
+  const [amount, setAmount] = useState("");
+  const [key, setKey] = useState("");
+  const [model, setModel] = useState("");
+  const [input, setInput] = useState("");
+  const [output, setOutput] = useState("");
+  const shared = kind === "claude";
+  const usage = ["planning", "generation", "revision"].includes(kind);
+  const client = shared ? null : site;
+  const options = report.transactions.filter((t) => !t.client_id || t.client_id === client);
+  const bank = options.find((t) => t.id === tx);
+  const minor = bank?.amount_minor ?? parseRubles(amount);
+  const validTokens = (v: string) => !v || (/^[0-9]+$/.test(v) && Number(v) <= 2147483647);
+  const valid = (shared || site) && minor && minor <= 1e12 && /^[a-zA-Z0-9][a-zA-Z0-9._:/-]{3,119}$/.test(key) &&
+    (bank || (day >= report.month + "-01" && day <= report.through)) &&
+    (!usage || (/^[a-zA-Z0-9][a-zA-Z0-9._:/-]{0,79}$/.test(model) && validTokens(input) && validTokens(output)));
+  function submit() {
+    if (!valid || !minor || busy) return;
+    const body: CostInput = {
+      kind, client_id: client, operation_key: key, occurred_on: bank?.occurred_on ?? day, amount_minor: minor,
+      fin_transaction_id: bank?.id ?? null, model_name: usage ? model : null,
+      tokens_in: usage && input ? Number(input) : null, tokens_out: usage && output ? Number(output) : null,
+    };
+    save(() => api.recordSiteCost(body));
+  }
+  return (
+    <div className="card stack">
+      <h3>Подтвержденный расход</h3>
+      <p className="muted">Укажите фактическую сумму из документа. Замеры нейросетей уже загружаются из журнала попыток. Вызовы, входящие в подписку, отдельно не вносите.</p>
+      <div className="kpis">
+        <label className="field">Назначение
+          <select className="input" value={kind} onChange={(e) => { setKind(e.target.value as CostKind); setTx(""); }}>
+            {Object.entries(kinds).map(([v, title]) => <option value={v} key={v}>{title}</option>)}
+          </select>
+        </label>
+        {!shared && <label className="field">Проект
+          <select className="input" value={site} onChange={(e) => { setSite(e.target.value); setTx(""); }}>
+            <option value="">Выберите проект</option>
+            {report.sites.map((s) => <option value={s.id} key={s.id}>{siteLabel(s)}</option>)}
+          </select>
+        </label>}
+        <label className="field">Операция для сверки
+          <select className="input" value={tx} onChange={(e) => setTx(e.target.value)}>
+            <option value="">Только документ</option>
+            {options.map((t) => <option value={t.id} key={t.id}>{fmtDay(t.occurred_on)} · {money(t.amount_minor)} · {t.id.slice(0, 8)}</option>)}
+          </select>
+        </label>
+        {!bank && <>
+          <label className="field">Дата расхода
+            <input className="input" type="date" min={report.month + "-01"} max={report.through} value={day} onChange={(e) => setDay(e.target.value)} />
+          </label>
+          <label className="field">Сумма в рублях
+            <input className="input" inputMode="decimal" value={amount} onChange={(e) => setAmount(e.target.value)} />
+          </label>
+        </>}
+        <label className="field">Номер операции поставщика
+          <input className="input" value={key} maxLength={120} onChange={(e) => setKey(e.target.value.trim())} />
+        </label>
+        {usage && <>
+          <label className="field">Поставщик и модель
+            <input className="input" value={model} placeholder="поставщик/модель латиницей" maxLength={80} onChange={(e) => setModel(e.target.value)} />
+          </label>
+          <label className="field">Входных токенов, если известно
+            <input className="input" inputMode="numeric" value={input} onChange={(e) => setInput(e.target.value)} />
+          </label>
+          <label className="field">Выходных токенов, если известно
+            <input className="input" inputMode="numeric" value={output} onChange={(e) => setOutput(e.target.value)} />
+          </label>
+        </>}
+      </div>
+      <p className="xs muted">Для номера используйте от 4 до 120 символов латиницей, цифры и знаки . _ : / -. Не вводите контакты или ключи доступа. Сохраняется только контрольная сумма номера.</p>
+      <div className="row">
+        <button className="btn primary" disabled={busy || !valid} onClick={submit}>Записать расход</button>
+        <button className="btn" disabled={busy} onClick={close}>Отмена</button>
+      </div>
+    </div>
+  );
+}
+
+function Journal({ report, reload }: { report: ProfitabilityReport; reload: () => void }) {
+  const api = useApi();
+  const [adding, setAdding] = useState(false);
+  const [pending, setPending] = useState<string | null>(null);
+  const [matching, setMatching] = useState<string | null>(null);
+  const [tx, setTx] = useState("");
+  const [site, setSite] = useState("");
+  const [model, setModel] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const sites = new Map(report.sites.map((s) => [s.id, siteLabel(s)]));
+  const models = Array.from(new Set(report.entries.flatMap((e) => e.model_name ? [e.model_name] : []))).sort();
+  const entries = report.entries.filter((e) => (!site || e.client_id === site) && (!model || e.model_name === model));
+  async function save(task: () => Promise<unknown>) {
+    if (busy) return;
+    setBusy(true);
+    setError(null);
+    try {
+      await task();
+      reload();
+    } catch (e) {
+      if (isSectionClosed(e) || isAdminOnly(e)) reload();
+      else setError(errorText(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+  return (
+    <section className="stack" aria-label="Журнал затрат">
+      <div className="row">
+        <h2>Журнал затрат</h2>
+        {!adding && <button className="btn primary" disabled={busy} onClick={() => { setAdding(true); setPending(null); setMatching(null); setError(null); }}>Внести расход</button>}
+      </div>
+      {adding && <RecordForm report={report} busy={busy} save={save} close={() => { setAdding(false); setError(null); }} />}
+      <ActionError error={error} onReauthDone={() => setError(null)} />
+      <div className="row">
+        <select className="input" aria-label="Фильтр по сайту" value={site} onChange={(e) => setSite(e.target.value)}>
+          <option value="">Все сайты</option>
+          {Array.from(sites, ([id, title]) => <option value={id} key={id}>{title}</option>)}
+        </select>
+        <select className="input" aria-label="Фильтр по модели" value={model} onChange={(e) => setModel(e.target.value)}>
+          <option value="">Все модели</option>
+          {models.map((m) => <option key={m} value={m}>{m}</option>)}
+        </select>
+      </div>
+      {!entries.length ? <EmptyState title="Записей нет" /> : (
+        <div className="table-wrap cards-sm">
+          <table className="t t-cards">
+            <thead><tr><th>Дата</th><th>Сайт</th><th>Назначение</th><th>Затраты</th><th>Источник</th><th>Действие</th></tr></thead>
+            <tbody>{entries.map((e, i) => {
+              const id = e.id;
+              const candidates = e.state === "document" ? report.transactions.filter((t) =>
+                t.amount_minor === e.amount_minor && t.occurred_on === e.occurred_on &&
+                (!t.client_id || t.client_id === e.client_id)) : [];
+              return (
+                <tr key={id ?? "probe-" + i}>
+                  <td className="card-title" data-label="Дата">{fmtDay(e.occurred_on)}</td>
+                  <td data-label="Сайт">{e.client_id ? sites.get(e.client_id) : "Общий расход"}</td>
+                  <td data-label="Назначение">
+                    {e.kind === "probe" ? "Замер нейросети" : kinds[e.kind]}
+                    {e.model_name && <div className="xs muted">{e.model_name}</div>}
+                    {(e.tokens_in !== null || e.tokens_out !== null) && <div className="xs muted">Токены на входе и выходе — {e.tokens_in ?? "?"} / {e.tokens_out ?? "?"}</div>}
+                  </td>
+                  <td data-label="Затраты">{money(e.amount_minor)}</td>
+                  <td data-label="Источник">{state[e.state]}</td>
+                  <td data-label="Действие">
+                    {id && candidates.length > 0 && (matching === id ? (
+                      <div className="stack">
+                        <select className="input" aria-label="Совпадающая операция" value={tx} onChange={(ev) => setTx(ev.target.value)}>
+                          <option value="">Выберите операцию</option>
+                          {candidates.map((t) => <option key={t.id} value={t.id}>{fmtDay(t.occurred_on)} · {money(t.amount_minor)} · {t.id.slice(0, 8)}</option>)}
+                        </select>
+                        <button className="btn sm" disabled={busy || !tx}
+                          onClick={() => void save(() => api.recordSiteCost({ existing_cost_id: id, fin_transaction_id: tx }))}>
+                          Подтвердить связь
+                        </button>
+                        <button className="btn sm" disabled={busy} onClick={() => setMatching(null)}>Отмена</button>
+                      </div>
+                    ) : <button className="btn sm" disabled={busy || adding || pending !== null}
+                      onClick={() => { setMatching(id); setTx(""); setError(null); }}>Сверить</button>)}
+                    {id && e.state !== "void" && matching === null && (pending === id ? (
+                      <div className="row">
+                        <button className="btn danger sm" disabled={busy} onClick={() => void save(() => api.voidSiteCost(id))}>Подтвердить аннулирование</button>
+                        <button className="btn sm" disabled={busy} onClick={() => setPending(null)}>Отмена</button>
+                      </div>
+                    ) : <button className="btn sm" disabled={busy || adding} onClick={() => { setPending(id); setError(null); }}>Аннулировать</button>)}
+                  </td>
+                </tr>
+              );
+            })}</tbody>
+          </table>
+        </div>
+      )}
+    </section>
+  );
+}
+
+export default function Profitability() {
+  const api = useApi();
+  const [month, setMonth] = useState("");
+  const [allocate, setAllocate] = useState(false);
+  const q = useAsync(() => api.getProfitability(month, allocate), [api, month, allocate]);
+  if (q.status === "loading") return <LoadingBlock label="Загружаем прибыльность" />;
+  if (q.status === "error") {
+    if (isAdminOnly(q.error)) return <AdminOnlyNotice />;
+    if (isSectionClosed(q.error)) return <SectionClosedNotice />;
+    if (q.error instanceof ApiRequestError && q.error.code === "not_found") return <EmptyState title="Нет данных для анализа прибыльности" />;
+    return <ErrorState title="Не удалось загрузить прибыльность" hint={errorText(q.error)} onRetry={q.retry} />;
+  }
+  const d = q.data;
+  if (!d) return <EmptyState title="Нет данных для анализа прибыльности" />;
+  return (
+    <div className="stack-lg">
+      <PageHead title="Прибыльность" sub="Оценка по начислениям и учтенным расходам в рублях до налогов." />
+      <div className="row">
+        <label>Месяц <input type="month" className="input" min="2020-01" max={d.today.slice(0, 7)} value={d.month}
+          onChange={(e) => { if (e.target.validity.valid && e.target.value) setMonth(e.target.value); }} /></label>
+        <span className="muted">По {fmtDay(d.through)} включительно{d.today.slice(0, 7) === d.month ? " · месяц не завершен" : ""}</span>
+        <button className="btn sm" onClick={q.retry}>Обновить</button>
+      </div>
+      <Banner kind="warn">История расходов может быть неполной. Расчет учитывает только внесенные документы и подтвержденные замеры. Без прямых затрат, при спорных суммах или неполной истории договора прибыль не рассчитывается.</Banner>
+      <section className="card stack" aria-label="Распределение подписки">
+        <h2>Прямые затраты за месяц — {money(d.direct_minor)}</h2>
+        <div>Подписка Claude — {money(d.subscription_minor)}</div>
+        <label><input type="checkbox" checked={d.by_articles} onChange={(e) => setAllocate(e.target.checked)} /> Рассчитать долю подписки по подготовленным статьям</label>
+        {d.by_articles && <p>{d.allocated_minor === null
+          ? "Распределение недоступно. Проверьте запись подписки, сверку с выпиской и наличие статей."
+          : "Распределено по сценарию — " + money(d.allocated_minor) + ". Журнал расходов и цены договоров не меняются."}</p>}
+      </section>
+      <Breakdown report={d} />
+      <details>
+        <summary>Как читать расчет</summary>
+        <p>Начисление — стоимость дней действующего тарифа. Покрытие показывает стоимость дней, на которые уже есть отметка оплаты. Непокрытая сумма может еще не быть просрочена. Авансы отражаются один раз на дату отметки.</p>
+        <p>Маржинальная прибыль равна начислению за вычетом прямых затрат. В сценарии дополнительно вычитается доля подписки. Статьи считаются по дате подготовки в Москве, без снятых и отклоненных. Сценарий предполагает, что вся подписка использована для статей. Он меняется по мере их подготовки.</p>
+        <p>Расходы по выписке используются только для сверки. Дополнительные возвраты, исторические паузы и изменение условий могут потребовать ручной проверки. Затраты без точной цены исключены из суммы.</p>
+      </details>
+      <Journal report={d} reload={q.retry} />
+    </div>
+  );
+}

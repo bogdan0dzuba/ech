@@ -19,11 +19,11 @@ class DistributionTests(unittest.TestCase):
     def test_deterministic_and_complete(self):
         counts = {"f%02d" % i: i + 1 for i in range(40)}
         seconds = {f: count * (3 if count % 3 else 9) for f, count in counts.items()}
-        for n in (1, 2, 4, 5):
+        for n in (1, 2, 3, 4, 5):
             result = shard_files(counts, n, seconds)
             self.assertEqual(set(result), set(counts))
             self.assertEqual(result, shard_files(dict(reversed(list(counts.items()))), n, seconds))
-            self.assertTrue(all(1 <= i <= n for i in result.values()))
+            self.assertEqual(set(result.values()), set(range(1, n + 1)))
 
     def test_new_file_uses_median_rate(self):
         counts = {"a": 10, "b": 10, "c": 10, "new": 10}

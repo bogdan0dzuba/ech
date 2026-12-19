@@ -19,7 +19,7 @@
 from sqlalchemy.orm import Session
 
 from echo_api import brief as brief_mod
-from echo_api import client_slug, service_hold
+from echo_api import client_slug, service_hold, work_access
 from echo_api import generation_input as gen
 from echo_api import strategy_service as svc
 from echo_api.models import Brief, Client
@@ -32,6 +32,7 @@ MESSAGES = {
                      "списка страниц там нет. До выравнивания (Issue #440) набор тем Echo AI готовится вручную.",
     "slug_random": "Читаемое имя клиента (папка в ech-content) из адреса сайта не назначить: адрес сайта без имени "
                    "или все варианты заняты: переименуйте клиента вручную в списке клиентов.",
+    "work_unavailable": gen.MESSAGES["work_unavailable"],
     "service_hold": gen.MESSAGES["service_hold"],
     "no_brief": gen.MESSAGES["no_brief"],
     "brief_stale": "Облачный бриф изменился после просмотра: откройте выгрузку заново.",
@@ -54,6 +55,8 @@ def _check_client(db: Session, client: Client) -> None:
     if reason is not None and not brief_mod.deletion_pending(db, client.id):
         # заявка на удаление отказывает на шаге брифа своим кодом deletion_pending (решение 79), как у генерации
         raise TopicsInputError("service_hold", hold=reason)
+    if not work_access.allows(db, client.id, "topics"):
+        raise TopicsInputError("work_unavailable")
     if svc.site_of(db, client.id) is None:
         raise TopicsInputError("no_site")
     if client.slug in brief_mod.PUBLIC_REPO_CLIENTS:

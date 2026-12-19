@@ -2,7 +2,7 @@
 с разделом «finance». Клиентские таблицы и ScopedDb эту схему не знают. Исключения: client_has_finance_records
 для слияния аккаунтов (auth_service), только факт «есть запись про клиента», без сумм и содержимого; правила и два
 шага исполнения удаления данных клиента (deletion_rules, client_delete, Issue #627): число строк и удаление правил
-сопоставления плательщика, без сумм и содержимого."""
+сопоставления плательщика, без сумм и содержимого. Право на работу получает только признак покрытия."""
 from sqlalchemy import delete, func, select
 from sqlalchemy.orm import Session
 
@@ -63,3 +63,15 @@ def delete_client_counterparty_rules(db: Session, client_id) -> int:
     больше не нужны), оплаты и операции остаются (обязательное хранение). Без commit."""
     table = Base.metadata.tables[_DELETED]
     return db.execute(delete(table).where(table.c.client_id == client_id)).rowcount
+
+
+def covers_service(db: Session, pkg, through, on) -> bool:
+    """Покрыт ли период от начала пакета до through уже поступившими оплатами этого проекта."""
+    from echo_api.finance.commerce import covered_until
+    from echo_api.finance.models import ClientPayment
+
+    periods = db.execute(select(ClientPayment.period_from, ClientPayment.period_to).where(
+        ClientPayment.client_id == pkg.client_id, ClientPayment.voided_at.is_(None),
+        ClientPayment.paid_on <= on)).all()
+    until = covered_until(pkg, periods)
+    return until is not None and until >= through

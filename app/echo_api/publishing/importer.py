@@ -61,7 +61,7 @@ from pathlib import Path
 
 from sqlalchemy import func, select
 
-from echo_api import service_hold
+from echo_api import service_hold, work_access
 from echo_api.models import Article, BriefExport, Client
 
 from . import media as article_media
@@ -529,6 +529,10 @@ def import_tree(sessions, client_slug: str, root: Path, *, merge_sha: str, pr_nu
                         reports.append(FileReport(rel, "error", bad, parsed.slug))
                         continue
                     lock_client(db, client_id)  # потолок месяца считается под той же блокировкой, что и импорт
+                    if not work_access.allows(db, client_id, "import", on=now.astimezone(MOSCOW).date()):
+                        db.rollback()
+                        reports.append(FileReport(rel, "skipped", "work_unavailable", parsed.slug))
+                        continue
                     over = month_cap_reason(db, client_id, parsed, probe_new.get(month, 0) if dry_run else 0, now=now)
                     if over and prior is None:  # сверх потолка месяца: статья ждет в main до роста потолка или места
                         db.rollback()

@@ -276,18 +276,6 @@ export default function Home() {
       {notice && <Banner kind={notice.ok ? "info" : "crit"}>{notice.text}</Banner>}
       <EmailNudge compact />
       <div className="stack-lg home">
-        {/* за 10 секунд: за что платите, что вышло, что делаем, что ждет согласия, когда следующая публикация (приоритет 6, 18.12) */}
-        <PackageNow
-          results={res}
-          resultsFailed={results.status === "error"}
-          resultsLoading={results.status === "loading" && !res}
-          waiting={articles.status === "ready" ? articles.data.filter((a) => a.status === "in_review").length : articles.status === "failed" ? null : "loading"}
-          edits={!me.site ? 0 : res && results.status !== "error" ? res.planned.edits_waiting : null}
-          periodLabel={PERIOD_LABEL[period]}
-          siteOff={Boolean(me.client.site_off)}
-          connection={!me.site ? undefined : pc.status === "loading" ? "loading" : pc.status === "ready" ? { state: pc.data.state, publisher: pc.data.publisher } : null}
-          support={support}
-        />
         {((need && need !== "loading") || extra.length > 0) && (
           <section className="sec stack hm-need" aria-labelledby="need-h" data-need={need && need !== "loading" ? need.kind : extra[0].key}>
             <div className="panel-title">
@@ -332,24 +320,15 @@ export default function Home() {
         {!me.site && launchCard}
         {me.site ? (
           <>
-            <Section title="Сейчас на сайте" aside={<Link className="small" to="/analytics">Числа для анализа в «Аналитике»</Link>}>
-              <FreshNow google={freshGoogle} />
-            </Section>
             <Section
-              title="Работа и результаты"
-              className="hm-main"
-              aside={<Segmented label="Период" value={period} options={PERIODS.map((p) => ({ id: p, label: PERIOD_LABEL[p] }))} onChange={setPeriod} size="sm" />}
+              title="Весь сайт"
+              aside={
+                <div className="row">
+                  <Link className="small" to="/analytics">Подробно в «Аналитике»</Link>
+                  <Segmented label="Период" value={period} options={PERIODS.map((p) => ({ id: p, label: PERIOD_LABEL[p] }))} onChange={setPeriod} size="sm" />
+                </div>
+              }
             >
-              <WorkAndResults q={results} google={googleNums} />
-              {res && (
-                <p className="hm-note">
-                  {res.from && res.to ? `Работы: ${spanText(res.from, res.to)}. ` : ""}
-                  Числа статей считаются только по адресам наших статей; рост остального сайта нам не приписывается.{" "}
-                  <Hint>Поисковые сервисы отдают окончательные числа с задержкой в 3 дня, поэтому даты чисел у плиток результата свои. Метрика, Google и Яндекс считают по-разному и не складываются.</Hint>
-                </p>
-              )}
-            </Section>
-            <Section title="Весь сайт" aside={<Link className="small" to="/analytics">Подробно в «Аналитике»</Link>}>
               <SiteNow period={period} google={googleNums} insights={insights} />
             </Section>
             {res && (
@@ -358,15 +337,50 @@ export default function Home() {
                 <Next data={res} needCount={needCount} needFailed={needFailed} />
               </div>
             )}
-            {res && (
-              <div className="hm-pair">
-                <History data={res} />
-                <TopOfPeriod data={res} />
+            {/* за 10 секунд: за что платите, что вышло, что делаем, что ждет согласия, когда следующая публикация (приоритет 6, 18.12) */}
+            <PackageNow
+              results={res}
+              resultsFailed={results.status === "error"}
+              resultsLoading={results.status === "loading" && !res}
+              waiting={articles.status === "ready" ? articles.data.filter((a) => a.status === "in_review").length : articles.status === "failed" ? null : "loading"}
+              edits={!me.site ? 0 : res && results.status !== "error" ? res.planned.edits_waiting : null}
+              periodLabel={PERIOD_LABEL[period]}
+              siteOff={Boolean(me.client.site_off)}
+              connection={!me.site ? undefined : pc.status === "loading" ? "loading" : pc.status === "ready" ? { state: pc.data.state, publisher: pc.data.publisher } : null}
+              support={support}
+            />
+            <details className="sec">
+              <summary>Подробности результатов и состояния сайта</summary>
+              <div className="stack-lg">
+                <Section
+                  title="Работа и результаты"
+                  className="hm-main"
+                >
+                  <WorkAndResults q={results} google={googleNums} />
+                  {res && (
+                    <p className="hm-note">
+                      {res.from && res.to ? `Работы: ${spanText(res.from, res.to)}. ` : ""}
+                      Числа статей считаются только по адресам наших статей; рост остального сайта нам не приписывается.{" "}
+                      <Hint>Поисковые сервисы отдают окончательные числа с задержкой в 3 дня, поэтому даты чисел у плиток результата свои. Метрика, Google и Яндекс считают по-разному и не складываются.</Hint>
+                    </p>
+                  )}
+                </Section>
+                <Section title="Сейчас на сайте" aside={<Link className="small" to="/analytics">Числа для анализа в «Аналитике»</Link>}>
+                  <FreshNow google={freshGoogle} />
+                </Section>
+                {res && (
+                  <div className="hm-pair">
+                    <History data={res} />
+                    <TopOfPeriod data={res} />
+                  </div>
+                )}
               </div>
-            )}
-            {/* ход анализа сайта и бизнеса (решение 958): идет без подключения блога */}
-            <AnalysisSteps />
+            </details>
             {launchCard}
+            <details className="sec">
+              <summary>Подробности анализа сайта</summary>
+              <AnalysisSteps />
+            </details>
           </>
         ) : (
           <Section title="Работа и результаты">
@@ -375,10 +389,11 @@ export default function Home() {
             </p>
           </Section>
         )}
-        <div className="home-pair">
-          <PlanBlock owner={isOwner(me)} />
+        <PlanBlock owner={isOwner(me)} />
+        <details className="sec">
+          <summary>Подробности замеров нейросетей</summary>
           <AiBlock support={support} />
-        </div>
+        </details>
         {mode !== "card" && (
           // Обязательные шаги пройдены (или ответы еще идут): вместо большой карточки одна строка внизу; шаги по желанию ее не держат.
           <div className="stack home-conn-wrap">
@@ -395,3 +410,4 @@ export default function Home() {
     </>
   );
 }
+

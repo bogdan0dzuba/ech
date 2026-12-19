@@ -21,7 +21,7 @@ eval "$(grep -E '^GH_KEY_NAME=' "$here/echo-ctl" | sed 's/   #.*$//')"
 
 BASE=$'YANDEX_CLIENT_ID=yid\nYANDEX_CLIENT_SECRET=ysecret\nOAUTH_STATE_KEY=0123456789abcdef0123456789abcdef\n'
 GOOGLE=$'GOOGLE_CLIENT_ID=123-abc.apps.googleusercontent.com\nGOOGLE_CLIENT_SECRET=GOCSPX-a_b-c\n'
-EXTRA=$'WORDSTAT_API_KEY=w\nPSI_API_KEY_X=p\nGOOGLE_CLIENT_SECRET_X=x\nGOOGLE_REFRESH_TOKEN=r\nLD_PRELOAD=/x\nCONNECTION_ENCRYPTION_KEY=k\nTOKEN_ENC_KEY=t\n'
+EXTRA=$'WORDSTAT_API_KEY=w\nYANDEX_SEARCH_API_KEY=ys\nYANDEX_SEARCH_FOLDER_ID=f1\nPSI_API_KEY_X=p\nGOOGLE_CLIENT_SECRET_X=x\nGOOGLE_REFRESH_TOKEN=r\nLD_PRELOAD=/x\nCONNECTION_ENCRYPTION_KEY=k\nTOKEN_ENC_KEY=t\n'
 names() { cut -d= -f1 "$ETC/api.env" | sort | tr '\n' ' '; }
 
 # 1. с ключами Google: оба попадают в api.env, чужие имена нет
@@ -104,18 +104,18 @@ printf '%s' "$GOOGLE" > "$SECRETS_SRC"
 if sync >/dev/null; then fail "принят secrets.env без Яндекса"; fi
 
 # 7. Issue 1022: строки api.env вне списка (их пишет root) sync-env переносит как есть, после имен списка; имена списка только из
-# secrets.env (прежнее значение заменяется, удаленное из secrets.env пропадает); Вордстат, комментарии и пустые строки убираются
+# secrets.env (прежнее значение заменяется, удаленное из secrets.env пропадает); Вордстат и выдача Яндекса (решение 1049), комментарии и пустые строки убираются
 GUARD=$'ECHO_GH_GUARDED_ACCOUNTS=111,222\nECHO_GH_GUARDED_REPO_IDS=333\nECHO_GH_PROTECTED_REPO_IDS=444\n'
 logf=$T/log; log() { echo "log: $*" >> "$logf"; }
 printf '%s' "$BASE$GHS" > "$SECRETS_SRC"
 { printf '# комментарий root\n\nYANDEX_CLIENT_ID=old-yid\nPOSTBOX_KEY_ID=old-postbox\n%s' "$GUARD"
-  printf 'ECHO_GH_APP_PRIVATE_KEY_B64=%s\nWORDSTAT_API_KEY=w-old\nOTHER_ROOT_X=val1\nECHO_EMPTY=\n  ;другой комментарий\n' "$KEYB64"; } > "$ETC/api.env"
+  printf 'ECHO_GH_APP_PRIVATE_KEY_B64=%s\nWORDSTAT_API_KEY=w-old\nYANDEX_SEARCH_API_KEY=ys-old\nOTHER_ROOT_X=val1\nECHO_EMPTY=\n  ;другой комментарий\n' "$KEYB64"; } > "$ETC/api.env"
 : > "$logf"; out=$(sync) || fail "sync-env с прежними строками root завершился ошибкой: $out"
 expect="$BASE${GHS}${GUARD}ECHO_GH_APP_PRIVATE_KEY_B64=$KEYB64"$'\nOTHER_ROOT_X=val1\nECHO_EMPTY='
 [[ "$(cat "$ETC/api.env")" == "$expect" ]] || fail "api.env после sync-env с прежними строками: $(cut -c1-60 "$ETC/api.env")"
-grep -q 'old-yid\|old-postbox\|w-old' "$ETC/api.env" && fail "прежнее значение имени списка или Вордстат перенесены"
+grep -q 'old-yid\|old-postbox\|w-old\|ys-old\|YANDEX_SEARCH' "$ETC/api.env" && fail "прежнее значение имени списка или платный ключ (Вордстат, выдача) перенесены"
 [[ "$(command stat -c %a "$ETC/api.env")" == 640 ]] || fail "права api.env: $(command stat -c %a "$ETC/api.env")"
-grep -qF 'сохранены из прежнего api.env: ECHO_GH_GUARDED_ACCOUNTS ECHO_GH_GUARDED_REPO_IDS ECHO_GH_PROTECTED_REPO_IDS ECHO_GH_APP_PRIVATE_KEY_B64 ECHO_EMPTY, прочих имен: 1; убрано строк Вордстата: 1' "$logf" || fail "журнал sync-env: $(cat "$logf")"
+grep -qF 'сохранены из прежнего api.env: ECHO_GH_GUARDED_ACCOUNTS ECHO_GH_GUARDED_REPO_IDS ECHO_GH_PROTECTED_REPO_IDS ECHO_GH_APP_PRIVATE_KEY_B64 ECHO_EMPTY, прочих имен: 1; убрано строк платных ключей: 2' "$logf" || fail "журнал sync-env: $(cat "$logf")"
 for secret in 111 222 333 444 val1 OTHER_ROOT_X "${KEYB64:0:40}" yid ysecret 0123456789abcdef; do
   grep -q -- "$secret" "$logf" && fail "sync-env напечатал в журнал значение или чужое имя: $secret"
 done

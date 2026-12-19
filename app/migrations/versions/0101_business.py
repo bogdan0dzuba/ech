@@ -1,7 +1,7 @@
 """Организации, фактические расходы и переговоры по обращениям, Refs #1047.
 
 Новые таблицы без обратного заполнения. Срок производных данных ограничен заявкой.
-Обратный переход при наличии записей выполняется сменой версии приложения без удаления таблиц.
+При наличии записей сохранить 0101 и выпустить исправление с поддержкой этой ревизии.
 """
 from alembic import op
 
@@ -182,7 +182,7 @@ def downgrade() -> None:
         IF EXISTS (SELECT 1 FROM finance.organization) OR EXISTS (SELECT 1 FROM finance.organization_link)
             OR EXISTS (SELECT 1 FROM finance.site_cost) OR EXISTS (SELECT 1 FROM finance.lead_credit)
             OR EXISTS (SELECT 1 FROM sales_event) OR EXISTS (SELECT 1 FROM audit_proposal) THEN
-            RAISE EXCEPTION 'Есть сохраненные данные, верните старую версию приложения без удаления таблиц';
+            RAISE EXCEPTION 'Есть сохраненные данные. Сохраните 0101 и выпустите исправление с поддержкой этой ревизии';
         END IF;
     END $$
     """)

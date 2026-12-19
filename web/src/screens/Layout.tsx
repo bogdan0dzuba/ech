@@ -52,6 +52,7 @@ export interface NavItem {
   superOnly?: boolean;
   /** Ключ раздела в каталоге сервера (me.admin_sections): админ видит пункт, только если раздел ему открыт. */
   section?: string;
+  alternativeSections?: string[];
   /** Другие адреса, на которых пункт тоже подсвечен (вкладки того же экрана). */
   also?: string[];
 }
@@ -87,7 +88,7 @@ const WORK_TITLE = "Работа по сайту · для команды";
 
 /** Блок «Управление · для админов». Добавляется только для admin и super_admin. */
 export const ADMIN_NAV: NavItem[] = [
-  { to: "/admin/overview", label: "Обзор бизнеса", icon: ICONS.overview, section: "finance" },
+  { to: "/admin/overview", label: "Обзор бизнеса", icon: ICONS.overview, section: "finance", alternativeSections: ["clients", "leads"] },
   { to: "/admin/clients", label: "Клиенты", icon: ICONS.users, section: "clients" },
   { to: "/admin/attention", label: "Ждет решения", icon: ICONS.bell, section: "clients" },
   // правила улучшения статей на вымышленных примерах (Issue #859): раздел «Клиенты»
@@ -104,10 +105,15 @@ export const ADMIN_NAV: NavItem[] = [
 
 const ADMIN_TITLE = "Управление · для админов";
 
+export function visibleAdminItems(me: Me) {
+  return ADMIN_NAV.filter((it) => (!it.superOnly || me.platform_role === "super_admin")
+    && (!it.section || hasSection(me, it.section) || it.alternativeSections?.some((key) => hasSection(me, key))));
+}
+
 function Nav({ onNavigate }: { onNavigate?: () => void }) {
   const me = useMe();
   const path = useLocation().pathname;
-  const adminItems = ADMIN_NAV.filter((it) => (!it.superOnly || me.platform_role === "super_admin") && (!it.section || hasSection(me, it.section)));
+  const adminItems = visibleAdminItems(me);
   return (
     <nav className="nav" aria-label="Разделы кабинета">
       {CLIENT_NAV.map((it) => {

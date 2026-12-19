@@ -260,7 +260,12 @@ def test_article_contribution_support_read_only_and_exact_route(web, db, gw, mon
     # Несуществующие пути и методы отвергает маршрутизатор до входа в зависимость current.
     assert admin.get(path + "/other").status_code == 404
     assert admin.post(path, headers=H).status_code == 405
-    assert admin.get("/api/site/article-visits").json() == {"error": "support_forbidden"}
+    visits = "/api/site/article-visits"
+    for window in ("28", "90"):
+        response = admin.get(visits, params={"period": window})
+        assert response.status_code == 200 and response.json()["period"] == window
+        assert "google" not in response.text.lower()
+    assert admin.get(visits, params={"period": "bad"}).status_code == 422
 
 
 def test_support_exact_route_policy():
@@ -271,8 +276,9 @@ def test_support_exact_route_policy():
 
     from echo_api import support
 
-    for suffix, method, reason in (("/other", "GET", "support_forbidden"), ("", "POST", "support_read_only")):
-        req = SimpleNamespace(method=method, url=SimpleNamespace(path="/api/site/articles-contribution" + suffix))
-        with pytest.raises(HTTPException) as exc:
-            support.restrict(None, req, None, None)
-        assert exc.value.status_code == 403 and exc.value.detail == reason
+    for path in ("/api/site/articles-contribution", "/api/site/article-visits"):
+        for suffix, method, reason in (("/other", "GET", "support_forbidden"), ("", "POST", "support_read_only")):
+            req = SimpleNamespace(method=method, url=SimpleNamespace(path=path + suffix))
+            with pytest.raises(HTTPException) as exc:
+                support.restrict(None, req, None, None)
+            assert exc.value.status_code == 403 and exc.value.detail == reason

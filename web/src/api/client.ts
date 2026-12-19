@@ -1638,6 +1638,12 @@ export function normalizeAdminAttention(raw: unknown): AdminAttention {
   return {
     publications: Array.isArray(r.publications) ? r.publications.map(normalizeAttentionPublication).filter(nonNull) : [],
     articles: Array.isArray(r.articles) ? r.articles.map(normalizeAttentionArticle).filter(nonNull) : [],
+    exhausted: Array.isArray(r.exhausted) ? r.exhausted.flatMap((item) => {
+      if (!item || typeof item !== "object") return [];
+      const row = asObj(item);
+      if (!str(row.client_id) || !str(row.slug) || !str(row.title)) return [];
+      return [{ client_id: str(row.client_id), client_name: str(row.client_name), slug: str(row.slug), title: str(row.title) }];
+    }) : [],
     files: Array.isArray(r.files) ? r.files.map(normalizeBlogFile).filter(nonNull) : [],
     counts: {
       unknown: countOr0(c.unknown),

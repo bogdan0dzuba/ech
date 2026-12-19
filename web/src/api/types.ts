@@ -294,7 +294,7 @@ export interface GoogleDiscoverResponse {
 export interface GoogleSiteInput {
   gsc_site_url?: string | null;
   ga4_property_id?: string | null;
-  /** Явное согласие клиента на GA4: без него новый ресурс GA4 сервер не сохраняет (422 ga4_consent_required, решение 802). */
+  /** Остался для совместимости: с решения владельца 19.12.2026 сервер сохраняет ресурс GA4 без отдельного согласия и поле не проверяет. */
   ga4_consent?: boolean;
 }
 /** DELETE /api/connections/google. google_revoked false: Google не подтвердил отзыв (проверьте доступы в аккаунте Google). */
@@ -3398,8 +3398,7 @@ export interface Api {
   discover(): Promise<DiscoverResponse>;
   /**
    * POST /api/connections/google/start (только владелец): адрес согласия Google. 503 not_configured, если приложение Google на сервере не настроено.
-   * ga4: клиент явно согласился на GA4 (или право на GA4 уже выдано и его нельзя терять): согласие просит и GA4; без него только Search Console
-   * (решение 802). 422 ga4_consent_required: сервер предлагает только GA4, а согласия нет.
+   * Сервер всегда просит все предложенные права на чтение: Search Console и GA4 (решение владельца 19.12.2026); ga4 остался для совместимости.
    */
   startGoogleConnect(opts?: { ga4?: boolean }): Promise<string>;
   /** POST /api/connections/google/discover (только владелец): сайты Search Console и ресурсы GA4 на доступе клиента. */

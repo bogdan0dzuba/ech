@@ -82,7 +82,7 @@ describe("мастер подключений: шаг Google", () => {
   it("не владелец: строки про Google только чтение, без кнопок", async () => {
     await show({ ...base, google_available: true, membership_role: "member", connections: [...base.connections, google] }, "/connect");
     expect(screen.getByText("Search Console: сайт не выбран")).toBeTruthy();
-    expect(screen.getByText("GA4: не подключен (по желанию, только с вашего согласия)")).toBeTruthy();
+    expect(screen.getByText("GA4: не подключен (только если счетчик уже стоит на сайте)")).toBeTruthy();
     expect(screen.queryByRole("button")).toBeNull();
   });
 
@@ -113,7 +113,7 @@ describe("мастер подключений: шаг Google", () => {
     expect(within(card).getByText("Подключено", { exact: true })).toBeTruthy();
     expect(within(card).queryByText("Подключено частично")).toBeNull();
     expect(card.querySelector(".cx-ico.ok")).not.toBeNull();
-    expect(card.querySelector(".cx-note")!.textContent).toBe("Search Console: подключен, сайт ventprom.example. GA4: не подключен (по желанию, только с вашего согласия)");
+    expect(card.querySelector(".cx-note")!.textContent).toBe("Search Console: подключен, сайт ventprom.example. GA4: не подключен (только если счетчик уже стоит на сайте)");
     expect(screen.queryByText(/частично/)).toBeNull();
   });
 

@@ -241,7 +241,8 @@ class YandexConnectBody(BaseModel):
 @router.post("/connections/yandex/start")
 def connect_start(cur: Current = Depends(owner), body: YandexConnectBody | None = None):
     """Подключить Метрику и Вебмастер (в том числе другим Яндекс-аккаунтом, не меняя вход). Ответ: {url}."""
-    # Только отдельное действие владельца. Вход и Метрика сохраняют прежний запрос прав.
+    # Вход, подключение и кнопка статистики просят один набор прав (решение владельца 19.12.2026); тело отличает только
+    # режим кнопки статистики: подписанный state, по которому выданным считается весь набор (решение 838).
     scopes = y.STATISTICS_SCOPES if body is not None else y.SCOPES
     ref = (y.STATISTICS_REF if body is not None else "") + str(cur.client.id)
     try:

@@ -28,7 +28,7 @@ class T(unittest.TestCase):
     def test_url(self):
         q, _ = self.started()
         self.assertEqual(q['redirect_uri'], [y.REDIRECT_URI])
-        self.assertEqual(q['scope'], ['login:info metrika:read webmaster:hostinfo'])
+        self.assertEqual(q['scope'], ['login:info metrika:read webmaster:hostinfo webmaster:verify'])
         self.assertEqual(q['response_type'], ['code'])
         self.assertNotIn('client_secret', q)
 

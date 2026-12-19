@@ -89,7 +89,7 @@ describe("боевой клиент API", () => {
     expect(JSON.parse(init.body as string)).toEqual({ consent: true });
   });
 
-  it("подключение Google: без согласия на GA4 тела нет, с согласием тело {ga4: true} (решение 802)", async () => {
+  it("подключение Google: без флага тела нет, с флагом тело {ga4: true} (сервер просит оба права при любом теле, решение владельца 19.12.2026)", async () => {
     const u = "https://accounts.google.com/o/oauth2/v2/auth?x=1";
     const f = vi.fn().mockImplementation(async () => json({ url: u }));
     const api = createHttpApi("https://api.test", f as unknown as typeof fetch);

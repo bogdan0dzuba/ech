@@ -619,6 +619,28 @@ def test_numbers_summary_no_page_visits_do_not_lower_own_share(db, gw, world):
             in line), line
 
 
+def test_numbers_summary_views_show_blog_counter_without_entries(db, gw, world):
+    """Визиты начинаются только на главной, а просмотры статей блога есть: счетчик на страницах блога работает
+    (решение 910 п. 4); сбой отчета просмотров снимок страниц входа не роняет."""
+    rows = days(28, lambda i: [("organic", SITE + "/", 5, {})])
+    views = [(d, SITE + "/blog/staraya-statya/", 2) for d, *_ in rows] + [(d, SITE + "/", 5) for d, *_ in rows]
+    cid = setup_client(db, world, rows=rows, views=views)
+    assert collect(gw, world, cid) == "ok"
+    line = next(x for x in numbers_summary.run() if "metrika/pages:" in x)
+    assert "pageblog=no" in line and "pageseg=no" in line and "pvrows=1-9 pvblog=yes pvseg=yes" in line, line
+    world.counters[111]["views"] = [(d, SITE + "/", 5) for d, *_ in rows]
+    assert collect(gw, world, cid) == "ok"
+    line = next(x for x in numbers_summary.run() if "metrika/pages:" in x)
+    assert "pvrows=1-9 pvblog=no pvseg=no" in line, line
+    world.fail[(111, "views")] = (400, {"errors": []})
+    assert collect(gw, world, cid) == "ok"
+    db.expire_all()
+    assert db.get(SitePageWindow, (cid, "28")).status == "ok"
+    line = next(x for x in numbers_summary.run() if "metrika/pages:" in x)
+    assert "pages=ok" in line and "pvrows=- pvblog=error:bad_response:http_bad_request pvseg=-" in line, line
+    assert report(db, cid)["status"] == "ok"
+
+
 def test_share_words():
     assert [numbers_summary._share(p, 100) for p in (0, 9, 10, 49, 50, 100)] == [
         "none", "low", "some", "some", "most", "most"]
@@ -632,7 +654,8 @@ def test_numbers_lines_fit_echo_ctl_limit_with_longest_codes():
          "period": "2026-11-18..2026-12-15", "attempt": "2026-12-18T06:30Z", "result": longest, "robots": "differ",
          "leads": "not_chosen", "sources": "error:" + longest, "unknown": "-", "ai_ads": "-",
          "pages": "error:" + "x" * 40, "pagesum": "nocmp", "pageown": "most", "pageblog": "yes",
-         "pagenp": "some", "pageoth": "none", "pageseg": "yes", "pageblogby": "names", "pagerows": "10-99"}
+         "pagenp": "some", "pageoth": "none", "pageseg": "yes", "pageblogby": "names", "pagerows": "10-99",
+         "pvrows": "100+", "pvblog": "error:bad_response:http_bad_request" + "x" * 30, "pvseg": "cut"}
     goals, pages = numbers_summary._line("metrika", s), numbers_summary._pages_line(s)
     assert "pages=" not in goals and pages.startswith("  metrika/pages: pages=error:")
     assert all(re.fullmatch(r"[A-Za-z0-9 _=:.,()/+-]{0,300}", ln) for ln in (goals, pages)), (len(goals), len(pages))

@@ -13,7 +13,7 @@ from fastapi.testclient import TestClient
 from helpers import ORIGIN, sign_in
 from sqlalchemy import select, text
 
-from echo_api import client_invite_mail, mail, work_access
+from echo_api import client_invite_mail, client_invites, mail, work_access
 from echo_api import service_package as sp
 from echo_api import yandex_oauth as y
 from echo_api.email_routes import get_mailer
@@ -295,7 +295,10 @@ def test_hourly_cap_keeps_invite_without_mail(boss, box, db, monkeypatch):
 
 def test_mail_switch_off_and_rejected(boss, box, db, monkeypatch):
     monkeypatch.setenv("ECHO_ADMIN_INVITE_MAIL", "off")
+    # Один и тот же срок должен иметь одинаковую запись до и после чтения из PostgreSQL.
+    monkeypatch.setattr(client_invites, "now", lambda: now().astimezone(sp.MSK))
     item = invite(boss).json()["item"]
+    assert item["expires_at"].endswith("+00:00")
     assert (item["mail_status"], item["mail_count"], box.sent) == ("disabled", 0, [])
     # без письма повтор срок не продлевает: иначе продление без паузы и предела (приемка С4)
     for _ in range(3):

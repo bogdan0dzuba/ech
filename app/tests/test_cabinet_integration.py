@@ -184,3 +184,38 @@ def test_payment_beyond_individual_end_only_allows_finishing_the_balance(boss, d
     assert work_access.project_state(db, project.id) == "completed"
     assert not work_access.allows(db, project.id, "publish")
     check_totals(db, boss, sites=1, active=0, covered=0, receipts=1)
+
+
+def test_invited_owner_keeps_history_and_finishes_after_pause(boss, box, db, calendar):  # noqa: F811
+    start = TODAY + DAY
+    customer, project, _, _ = register(db, boss, box, start)
+    pid = str(project.id)
+    assert promotions(customer) == {pid: "scheduled"}
+    calendar(start)
+    assert promotions(customer) == {pid: "enabled"}
+    assert work_access.allows(db, project.id, "publish")
+    package = sp.open_package(db, project.id)
+    publish(db, project, start)  # Только тестовые записи, без обращений к площадкам.
+    assert sp.remaining_of(db, package) == 3
+
+    status = f"/api/admin/finance/clients/{pid}/status"
+    assert boss.post(status, headers=H, json={"status": "suspended"}).status_code == 200
+    db.expire_all()
+    assert promotions(customer) == {pid: "paused"}
+    assert not work_access.allows(db, project.id, "publish")
+    after = sp.last_day(package) + DAY
+    calendar(after)
+    assert promotions(customer) == {pid: "paused"}
+    assert not work_access.allows(db, project.id, "generate")
+
+    assert boss.post(status, headers=H, json={"status": "active"}).status_code == 200
+    db.expire_all()
+    assert promotions(customer) == {pid: "finishing"}
+    assert not work_access.allows(db, project.id, "probe")
+    for remaining in (3, 2, 1):
+        assert sp.after_term_slots(db, project.id, after) == remaining
+        assert work_access.allows(db, project.id, "publish")
+        publish(db, project, after)
+    assert promotions(customer) == {pid: "completed"}
+    assert sp.after_term_slots(db, project.id, after) == 0
+    assert not work_access.allows(db, project.id, "publish")

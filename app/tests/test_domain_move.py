@@ -339,3 +339,19 @@ def test_same_receipt_between_projects_needs_separate_confirmation(boss, source,
     assert blocked.status_code == 409 and blocked.json() == {"error": "similar_project_payment"}
     assert db.scalar(select(ClientPayment.id).where(ClientPayment.client_id == target)) is None
     assert boss.post(path_pay, headers=H, json={**fields, "confirm_other_project": True}).status_code == 200
+
+
+def test_same_receipt_on_cancelled_preparation_still_needs_confirmation(boss, source, db):  # noqa: F811
+    """Отмена подготовки не удаляет факт поступления и не скрывает возможный повтор в другой карточке."""
+    card = prepare(boss, source)
+    target = UUID(card["id"])
+    fields = {"amount_minor": 156000, "paid_on": DAY.isoformat(), "period_from": DAY.isoformat(),
+              "period_to": (DAY + timedelta(days=10)).isoformat()}
+    path_pay = f"/api/admin/finance/clients/{target}/payments"
+    assert boss.post(path_pay, headers=H, json=fields).status_code == 200
+    assert decide(boss, source, card, "cancel").status_code == 200
+
+    blocked = add(boss, source, **fields)
+    assert blocked.status_code == 409 and blocked.json() == {"error": "similar_project_payment"}
+    assert boss.post(f"/api/admin/finance/clients/{source}/payments", headers=H,
+                     json={**fields, "confirm_other_project": True}).status_code == 200

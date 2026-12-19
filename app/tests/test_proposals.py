@@ -9,7 +9,7 @@ from test_admin_team import age, login_as, user
 from test_audit_leads import H, make_lead, row
 from test_audit_leads import boss as boss
 
-from echo_api import audit_checks, audit_leads
+from echo_api import audit_checks, audit_leads, proposals, service_package
 from echo_api.main import app
 from echo_api.models import Client, PlatformAuditLog
 from echo_api.proposals import AuditProposal
@@ -63,7 +63,7 @@ def create(boss, rid, content=CONTENT):
     return response.json()
 
 
-def test_snapshot_and_manual_approval_without_contact_or_raw_audit(boss, db, enabled):
+def test_snapshot_and_manual_approval_without_contact_or_raw_audit(boss, db, enabled, monkeypatch):
     rid = report(db)
     original = boss.get(path(rid))
     assert original.status_code == 200 and original.headers["cache-control"] == "no-store"
@@ -81,9 +81,13 @@ def test_snapshot_and_manual_approval_without_contact_or_raw_audit(boss, db, ena
     assert draft["created_at"] and draft["author"] and draft["approved_at"] is None
     assert draft["content"] == CONTENT and draft["source"] == source
     approve_path = f"{path(rid)}/{draft['id']}/approve"
+    stamp = datetime.now(service_package.MSK)
+    monkeypatch.setattr(proposals, "now", lambda: stamp)
     confirmed = boss.post(approve_path, headers=H)
     assert confirmed.status_code == 200
     approved = confirmed.json()
+    assert approved["created_at"] == draft["created_at"]
+    assert approved["approved_at"] == stamp.astimezone(UTC).isoformat()
     assert approved["status"] == "approved" and approved["approved_at"] and approved["approved_by"]
     assert boss.post(approve_path, headers=H).json() == approved
     assert boss.post(f"{path(report(db))}/{draft['id']}/approve", headers=H).status_code == 404
@@ -156,16 +160,23 @@ def test_source_uses_saved_diagnostics_and_versions_keep_their_snapshot(boss, db
     assert listed["items"] == [approved]
 
 
-def test_new_lead_on_same_report_rejects_unsaved_proposal(boss, db, enabled):
+def test_new_lead_on_same_report_drops_old_proposals_and_rejects_stale_save(boss, db, enabled):
     rid = report(db)
     original = boss.get(path(rid)).json()["lead_at"]
     assert boss.post(path(rid), json=CONTENT, headers=H).status_code == 422
+    old = create(boss, rid)
     row(db, rid).lead_at = datetime.now(UTC)
     db.commit()
+    # Триггер 0101 стирает историю предыдущего контакта. Идентификатор новой
+    # версии уникален, хотя нумерация для новой заявки на том же отчете начинается заново.
+    assert db.get(AuditProposal, uuid.UUID(old["id"])) is None
     stale = boss.post(path(rid), json={**CONTENT, "expected_lead_at": original}, headers=H)
     assert stale.status_code == 409 and stale.json() == {"error": "lead_changed"}
     assert boss.get(path(rid)).json()["items"] == []
-    assert create(boss, rid)["content"] == CONTENT
+    fresh = create(boss, rid)
+    assert boss.post(f"{path(rid)}/{old['id']}/approve", headers=H).status_code == 404
+    assert boss.get(path(rid)).json()["items"] == [fresh]
+    assert fresh["content"] == CONTENT and fresh["version"] == 1 and fresh["id"] != old["id"]
 
 
 def test_proposals_off_and_validation(boss, db, monkeypatch):

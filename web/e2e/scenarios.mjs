@@ -43,6 +43,17 @@ const accountShows = async (page, text) => {
   return seen;
 };
 
+async function fillProposal(panel) {
+  for (const [label, value] of [
+    ["Главный вывод", "Проверить карту сайта и доступность страниц."],
+    ["Название услуги или пакета", "Сопровождение сайта"], ["Что потребуется от клиента", "Согласование тем."],
+    ["Срок действия предложения", "14 дней после утверждения"],
+    ["Условия работы", "Утверждение материалов до публикации."],
+    ["Срок работ", "Один месяц"], ["Объем работ", "Три рекомендации."],
+    ["Стоимость и валюта", "25 000 рублей"], ["План первого месяца", "Проверка, согласование и контроль."],
+  ]) await panel.getByLabel(label, { exact: true }).fill(value);
+}
+
 export const scenarios = {
   async login({ page, check, go, noOverflow, noYo, shot }) {
     await go("/?mock=fresh&mock_login=0");
@@ -2150,14 +2161,7 @@ export const scenarios = {
     await go("/admin/leads?mock=admin&mock_login=1&mock_proposal=1");
     await page.getByRole("button", { name: "Переговоры", exact: true }).click();
     const panel = page.getByRole("region", { name: "Коммерческое предложение" });
-    for (const [label, value] of [
-      ["Главный вывод", "Проверить карту сайта и доступность страниц."],
-      ["Название услуги или пакета", "Сопровождение сайта"], ["Что потребуется от клиента", "Согласование тем."],
-      ["Срок действия предложения", "14 дней после утверждения"],
-      ["Условия работы", "Утверждение материалов до публикации."],
-      ["Срок работ", "Один месяц"], ["Объем работ", "Три рекомендации."],
-      ["Стоимость и валюта", "25 000 рублей"], ["План первого месяца", "Проверка, согласование и контроль."],
-    ]) await panel.getByLabel(label, { exact: true }).fill(value);
+    await fillProposal(panel);
     await panel.getByRole("button", { name: "Сохранить черновик" }).click();
     const approve = panel.getByRole("button", { name: "Утвердить версию" });
     const print = panel.getByRole("button", { name: "Печать или сохранение в PDF" });
@@ -2192,6 +2196,56 @@ export const scenarios = {
     } finally {
       await paper.close();
     }
+  },
+
+  async proposalRevokedInAnotherTab({ page, check, go, noOverflow, noYo }) {
+    const path = "/admin/leads?mock=admin&mock_login=1&mock_proposal=1&mock_proposal_tabs=1";
+    for (const step of ["Сохранить черновик", "Утвердить версию", "Печать или сохранение в PDF"]) {
+      await go(path);
+      await page.getByRole("button", { name: "Переговоры", exact: true }).click();
+      const panel = page.getByRole("region", { name: "Коммерческое предложение" });
+      await fillProposal(panel);
+      if (step !== "Сохранить черновик") {
+        await panel.getByRole("button", { name: "Сохранить черновик" }).click();
+        await panel.getByRole("checkbox", { name: /Проверил текст и условия/ }).check();
+      }
+      if (step === "Печать или сохранение в PDF") {
+        await panel.getByRole("button", { name: "Утвердить версию" }).click();
+        await panel.getByRole("article", { name: "Документ для клиента" }).waitFor();
+        await page.evaluate(() => {
+          const open = window.open.bind(window);
+          window.open = (...args) => {
+            const child = open(...args);
+            window.printTab = child;
+            if (child) child.print = () => { window.printCalled = true; };
+            return child;
+          };
+        });
+      }
+      const action = panel.getByRole("button", { name: step, exact: true });
+      await action.waitFor();
+      const other = await page.context().newPage();
+      try {
+        await other.goto(new URL(path, page.url()).href);
+        const revoke = other.getByRole("region", { name: "Отзыв согласия" });
+        await revoke.getByLabel("Тип контакта").selectOption("phone");
+        await revoke.getByLabel("Контакт", { exact: true }).fill("+79990000000");
+        await revoke.getByRole("button", { name: "Найти и удалить" }).click();
+        await revoke.getByRole("button", { name: "Да, удалить" }).click();
+        await other.getByText(/Удалено заявок: 1/).waitFor();
+      } finally {
+        await other.close();
+      }
+      await action.click();
+      await page.getByText(/Заявка изменилась. Действие отменено/).waitFor();
+      check(await panel.count() === 0, step + ": закрыты черновик и прежний документ");
+      check(await page.getByRole("button", { name: "Переговоры", exact: true }).count() === 0, step + ": заявка исчезла из списка");
+      if (step === "Печать или сохранение в PDF") {
+        check(await page.evaluate(() => window.printTab?.closed && !window.printCalled), "окно закрыто без печати после отзыва");
+      }
+    }
+    await noOverflow("отзыв заявки из другой вкладки");
+    await noYo("отзыв заявки из другой вкладки");
   },
 
   async publicAuditPdf({ page, check }) {

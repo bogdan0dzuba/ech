@@ -3,7 +3,7 @@
 import re
 import unicodedata
 import uuid
-from datetime import datetime
+from datetime import UTC, datetime
 
 from pydantic import BaseModel, ConfigDict, Field, StrictStr, field_validator
 from sqlalchemy import CheckConstraint, DateTime, ForeignKey, String, UniqueConstraint, func, select
@@ -149,8 +149,8 @@ def _safe_version(row: AuditProposal) -> bool:
 def _view(row: AuditProposal) -> dict:
     return {
         "id": str(row.id), "version": row.version, "status": "approved" if row.approved_at else "draft",
-        "created_at": row.created_at.isoformat(), "author": row.author,
-        "approved_at": row.approved_at.isoformat() if row.approved_at else None,
+        "created_at": row.created_at.astimezone(UTC).isoformat(), "author": row.author,
+        "approved_at": row.approved_at.astimezone(UTC).isoformat() if row.approved_at else None,
         "approved_by": row.approved_by, "source": row.source, "content": row.content,
     }
 

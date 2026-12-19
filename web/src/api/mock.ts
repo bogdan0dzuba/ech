@@ -2615,6 +2615,10 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       await delay(120);
       return demoContribution({ scenario: state.scenario, site: state.site, connection: state.connection.status, google: state.google }, period, range);
     },
+    async getArticleVisits(period) {
+      need();
+      return { period, from: "", to: "", status: "no_data", reason: "not_collected_yet", items: [] };
+    },
     async getSitePages(period) {
       need();
       await delay(120);

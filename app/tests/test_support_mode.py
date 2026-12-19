@@ -257,5 +257,22 @@ def test_article_contribution_support_read_only_and_exact_route(web, db, gw, mon
                    {"period": "custom", "from": "2026-11-01", "to": "2026-11-10"}):
         assert admin.get(path, params=params).status_code == 200
     assert admin.get(path, params={"period": "bad"}).status_code == 422
-    assert admin.get(path + "/other").json() == {"error": "support_forbidden"}
-    assert admin.post(path, headers=H).json() == {"error": "support_read_only"}
+    # Несуществующие пути и методы отвергает маршрутизатор до входа в зависимость current.
+    assert admin.get(path + "/other").status_code == 404
+    assert admin.post(path, headers=H).status_code == 405
+    assert admin.get("/api/site/article-visits").json() == {"error": "support_forbidden"}
+
+
+def test_support_exact_route_policy():
+    from types import SimpleNamespace
+
+    import pytest
+    from fastapi import HTTPException
+
+    from echo_api import support
+
+    for suffix, method, reason in (("/other", "GET", "support_forbidden"), ("", "POST", "support_read_only")):
+        req = SimpleNamespace(method=method, url=SimpleNamespace(path="/api/site/articles-contribution" + suffix))
+        with pytest.raises(HTTPException) as exc:
+            support.restrict(None, req, None, None)
+        assert exc.value.status_code == 403 and exc.value.detail == reason

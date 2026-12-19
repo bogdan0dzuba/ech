@@ -181,7 +181,10 @@ def registration_target(db: Session, settings: Settings, keys, *, yandex=False) 
     grant = db.scalar(query.order_by(AccessGrant.created_at).limit(1).with_for_update(of=AccessGrant))
     if grant is not None and grant.invited_client_id is not None:
         try:
-            return True, ci.paid_client(db, grant.invited_client_id, grant.id)
+            client = ci.paid_client(db, grant.invited_client_id, grant.id)
+            if grant.expires_at <= now():
+                return False, None
+            return True, client
         except ci.InviteError:
             return False, None
     # Список, открытый режим и старое приглашение без оплаченной карточки не дают доступ.

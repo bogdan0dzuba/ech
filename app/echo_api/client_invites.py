@@ -1,8 +1,11 @@
 """Приглашение клиента из раздела «Клиенты» админки (поручение владельца 18.12.2026, пункт 4; миграция 0083).
 
 Приглашение это строка access_grant вида client_invite: допуск к регистрации ровно одному адресу при любом режиме
-регистрации (access.signup_allowed), срок TTL. Владение адресом человек доказывает кодом входа на этот адрес (или
+регистрации с учетом режима оплаты. Владение адресом человек доказывает кодом входа на этот адрес (или
 входом через Яндекс ID с этой почтой на домене Яндекса), поэтому ссылка в письме доступа не дает и токена в ней нет.
+
+При обязательной оплате клиент создается заранее без владельца для записи оплаты, тариф не назначается повторно.
+Старые приглашения без связи с оплатой остаются в списке, но не открывают регистрацию.
 
 Правила:
 - приглашают только новый адрес: аккаунт с этим ключом уже есть -> already_registered (не дублируем и не объединяем);
@@ -317,6 +320,8 @@ def listing(db: Session, limit: int = 200) -> list[AccessGrant]:
 def apply_on_signup(db: Session, user: AppUser, keys: set, created: bool) -> int:
     """Из access.apply_on_login, до commit входа. Погасить действующие приглашения клиента на ключи человека; если
     аккаунт создан этим входом, перенести в его клиента название компании и тариф. Вернуть число погашенных."""
+    from echo_api.work_access import enforcing
+
     if not keys:
         return 0
     grants = list(db.scalars(access._active(select(AccessGrant).where(
@@ -331,6 +336,11 @@ def apply_on_signup(db: Session, user: AppUser, keys: set, created: bool) -> int
         client_id = owned[0] if owned else None
     applied = False
     for grant in grants:
+        if enforcing() and grant.invited_client_id is None:
+            continue  # старый допуск не назначает тариф сотруднику
+        if grant.invited_client_id is not None and grant.invited_client_id != client_id:
+            # Вход сотрудника и вход существующего человека не присваивают им подготовленную карточку.
+            continue
         grant.used_at, grant.used_by = current, user.id
         detail = {"created": created, "company": False, "contact": False, "plan": None}
         if client_id is not None and not applied:
@@ -338,13 +348,11 @@ def apply_on_signup(db: Session, user: AppUser, keys: set, created: bool) -> int
             client = db.get(Client, client_id)
             if grant.invited_client_id is not None:
                 # Пакет уже назначен до платежа. Не менять цену, срок, название и баланс при первом входе.
-                if grant.invited_client_id != client_id:
-                    raise InviteError("client_unavailable", 409)
                 if grant.contact_name or grant.contact_phone:
                     detail["contact"] = _set_contact(db, client, grant)
                 access.audit(db, None, "client.claimed", client_id, invite_id=str(grant.id))
-                access.audit(db, None, "client.invite_used", grant.id, client_id=str(client_id),
-                             **{**detail, "plan": "already_assigned"})
+                detail["plan"] = "already_assigned"
+                access.audit(db, None, "client.invite_used", grant.id, client_id=str(client_id), **detail)
                 continue
             grant.invited_client_id = client_id  # к какому клиенту применено: ожидание активации только у него
             if grant.company:
@@ -359,7 +367,7 @@ def apply_on_signup(db: Session, user: AppUser, keys: set, created: bool) -> int
                     detail["plan"] = _assign_plan(db, client_id, grant, current)
         access.audit(db, None, "client.invite_used", grant.id, client_id=str(client_id) if client_id else None,
                      **detail)
-    return len(grants)
+    return sum(g.used_by == user.id for g in grants)
 
 
 def _set_contact(db: Session, client: Client, grant: AccessGrant) -> bool:

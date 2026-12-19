@@ -675,6 +675,16 @@ export interface PublishedList {
   items: PublishedItem[];
 }
 
+/** Визиты людей из поиска на страницы статей за полное окно Метрики. */
+export interface ArticleVisits {
+  period: "28" | "90";
+  from: string;
+  to: string;
+  status: "ok" | "no_data";
+  reason: string | null;
+  items: { url: string; published_on: string; visits: number | null }[];
+}
+
 /** GET /api/published/results (Issue #453): результаты по вышедшим на сайт статьям. Эффект статье не приписывается. */
 export type ResultSpan = "before7" | "after7" | "before28" | "after28";
 export interface ResultWindow {
@@ -3465,6 +3475,7 @@ export interface Api {
   getTrafficSources(days: 28 | 90, opts?: { range?: DateRange; source?: "all" | "yandex" | "google" }): Promise<TrafficSources>;
   /** GET /api/site/articles-contribution: вклад статей Echo AI за период (решение 864). Режиму поддержки 403. */
   getArticlesContribution(period: AnalyticsPeriod, range?: DateRange): Promise<ArticlesContribution>;
+  getArticleVisits(period: "28" | "90"): Promise<ArticleVisits>;
   getSitePages(period: MetricPeriod): Promise<SitePages>;
   /** GET /api/ai-panel/results: замеры нейросетей по контрольным вопросам. В режиме поддержки 403. */
   getAiResults(): Promise<AiResults>;

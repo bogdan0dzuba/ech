@@ -43,6 +43,7 @@ export default function LeadsBoard({ rows, counts, busy, onAdvance }: Props) {
   function start(e: PointerEvent<HTMLSpanElement>, lead: AuditLead) {
     const step = nextStatus(lead.status);
     if (!step || busy || drag || e.button !== 0 || !e.isPrimary) return;
+    board.current?.focus({ preventScroll: true });
     e.currentTarget.setPointerCapture(e.pointerId);
     setDrag({ pointer: e.pointerId, id: lead.id, target: step.to, x: e.clientX, y: e.clientY, over: false });
   }
@@ -98,7 +99,7 @@ export default function LeadsBoard({ rows, counts, busy, onAdvance }: Props) {
                       </span>
                     )}
                   </div>
-                  <div>{details}</div>
+                  {(lead.checked_at || lead.claimed) && <div>{details}</div>}
                   <div className="small">{contact}</div>
                   <div className="small faint">Хранится до {expiry}</div>
                   {actions}

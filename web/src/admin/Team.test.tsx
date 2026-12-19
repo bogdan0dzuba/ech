@@ -704,3 +704,11 @@ describe("отказ по повторному входу (решение 112)",
     await screen.findByText(/прошло больше 12 часов/);
   });
 });
+
+
+it("обязательная оплата исключает самостоятельную регистрацию даже со старой настройкой open", async () => {
+  await show(makeApi({}, FUTURE(), { paid_only: true, mode: "open" }));
+  expect(screen.queryByRole("radio", { name: "Открыта всем" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "Добавить в список" })).toBeNull();
+  expect(screen.getByRole("radio", { name: "Только суперадмин" })).toBeTruthy();
+});

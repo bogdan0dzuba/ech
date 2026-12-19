@@ -5,15 +5,14 @@ import { Badge, Banner, EmptyState, ErrorState, LoadingBlock, PageHead } from ".
 import { AdminOnlyNotice, SectionClosedNotice } from "./AdminOnly";
 import { fmtDateTime, isAdminOnly, isReauth, isSectionClosed } from "./aiKeys";
 import { CONSENT_VERSION_RE, daysLeft, KIND_LABEL, leadErrorText, nextStatus, STATUS_LABEL, todayIso } from "./leads";
+import LeadsBoard, { STAGES, type LeadRow } from "./LeadsBoard";
 import { saveBlob } from "./ledger";
 import { needsReauth, TEAM_REAUTH_TEXT } from "./team";
 import { TotpReauth } from "./Totp";
 
 const FILTERS: { id: "" | LeadStatus; label: string }[] = [
   { id: "", label: "Все заявки" },
-  { id: "new", label: "Новые" },
-  { id: "in_work", label: "В работе" },
-  { id: "done", label: "Обработанные" },
+  ...STAGES,
 ];
 
 function eraseText(r: LeadErase, limit: number): string {
@@ -209,6 +208,7 @@ function RevokeCard({ limit, onDone }: { limit: number; onDone: () => void }) {
 
 export default function Leads() {
   const api = useApi();
+  const [board, setBoard] = useState(false);
   const [filter, setFilter] = useState<"" | LeadStatus>("");
   const [page, setPage] = useState<AuditLeadPage | null>(null);
   const [items, setItems] = useState<AuditLead[]>([]);
@@ -250,6 +250,16 @@ export default function Leads() {
     void load();
   }, [load]);
 
+  function switchView(showBoard: boolean) {
+    if (showBoard === board) return;
+    setShown({});
+    setAskErase(null);
+    setNotice(null);
+    setActionError(null);
+    setFilter("");
+    setBoard(showBoard);
+  }
+
   async function act<T>(id: string, fn: () => Promise<T>): Promise<T | null> {
     setBusy(id);
     setActionError(null);
@@ -262,6 +272,13 @@ export default function Leads() {
     } finally {
       setBusy(null);
     }
+  }
+  function hide(id: string) {
+    setShown((old) => {
+      const next = { ...old };
+      delete next[id];
+      return next;
+    });
   }
   async function reveal(id: string) {
     const r = await act(id, () => api.revealAuditLead(id));
@@ -277,12 +294,18 @@ export default function Leads() {
     }
   }
   async function advance(l: AuditLead) {
+    if (busy || (daysLeft(l.expires_at) ?? 1) <= 0) return;
     const step = nextStatus(l.status);
     if (!step) return;
     const r = await act(l.id, () => api.setAuditLeadStatus(l.id, step.to));
     if (r) {
       // До взятия в работу посетитель еще мог заменить контакт.
       setShown({});
+      setAskErase(null);
+      if (board && r.status) {
+        setNotice(`${r.domain}. Статус «${STATUS_LABEL[r.status]}».`);
+        window.requestAnimationFrame?.(() => document.getElementById(`lead-card-${r.id}`)?.focus());
+      }
       if (filter || !l.status || !r.status) {
         void load();
       } else {
@@ -299,11 +322,7 @@ export default function Leads() {
     const r = await act(l.id, () => api.eraseAuditLead(l.id, { reason: "revocation" }));
     if (r) {
       setAskErase(null);
-      setShown((old) => {
-        const next = { ...old };
-        delete next[l.id];
-        return next;
-      });
+      hide(l.id);
       setNotice(`Заявка удалена. ${eraseText(r, page?.revoke_working_days ?? 10)}`);
       void load();
     }
@@ -314,6 +333,75 @@ export default function Leads() {
     if (isSectionClosed(error)) return <SectionClosedNotice />;
   }
   const counts = page?.counts;
+  const rows = items.map((l): LeadRow => {
+    const left = daysLeft(l.expires_at);
+    const step = nextStatus(l.status);
+    const expired = left !== null && left <= 0;
+    const canDownload = l.contact_kind === "phone" && l.consent_version && !expired &&
+      (l.status === "in_work" || l.status === "done") && l.report_status === "done";
+    const statusButton = step && (
+      <button className="btn sm" disabled={!!busy || expired} onClick={() => void advance(l)}>
+        {step.label}
+      </button>
+    );
+    return {
+      lead: l,
+      expired,
+      details: <>
+        {l.checked_at && <div className="faint small">Проверка {fmtDateTime(l.checked_at)}</div>}
+        {l.claimed && <div className="faint small">привязан к клиенту</div>}
+      </>,
+      contact: <>
+        <span className="faint small">{l.contact_kind ? KIND_LABEL[l.contact_kind] : "нет данных"}</span>{" "}
+        {!expired && shown[l.id] !== undefined ? (
+          <b className="mono" data-testid="contact-value">
+            {shown[l.id]}
+          </b>
+        ) : l.contact_readable === false ? (
+          <span className="faint">не расшифровался</span>
+        ) : (
+          <span className="mono">{l.contact_masked ?? "нет данных"}</span>
+        )}
+      </>,
+      expiry: <>
+        {l.expires_at ? fmtDateTime(l.expires_at) : "нет данных"}
+        {left !== null && <span className="faint"> · {left > 0 ? `через ${left} дн.` : "срок вышел"}</span>}
+      </>,
+      actions: (
+        <span className="row" style={{ flexWrap: "wrap", gap: 6 }}>
+          {l.status === "new" && statusButton}
+          {expired || shown[l.id] === undefined ? (
+            <button className="btn sm" disabled={!!busy || expired || l.contact_readable === false} onClick={() => void reveal(l.id)}>
+              Показать контакт
+            </button>
+          ) : (
+            <button className="btn sm" onClick={() => hide(l.id)}>Скрыть</button>
+          )}
+          {canDownload && (
+            <button className="btn admin sm" disabled={!!busy} onClick={() => void download(l)}>
+              Скачать полный PDF
+            </button>
+          )}
+          {l.status !== "new" && statusButton}
+          {askErase === l.id ? (
+            <>
+              <button className="btn danger sm" disabled={!!busy} onClick={() => void erase(l)}>
+                Да, удалить
+              </button>
+              <button className="btn sm" onClick={() => setAskErase(null)}>
+                Отмена
+              </button>
+            </>
+          ) : (
+            <button className="btn sm" disabled={!!busy} onClick={() => setAskErase(l.id)}>
+              Удалить
+            </button>
+          )}
+        </span>
+      ),
+    };
+  });
+
   return (
     <div className="stack-lg">
       <PageHead
@@ -338,19 +426,28 @@ export default function Leads() {
               Скачайте PDF и отправьте его вручную. Скачивание фиксируется в журнале и не меняет статус заявки.
             </p>
           )}
-          <div className="field" style={{ maxWidth: 280 }}>
-            <label htmlFor="leads-filter">Показать</label>
-            <select id="leads-filter" className="input" value={filter} onChange={(e) => setFilter(e.target.value as "" | LeadStatus)}>
-              {FILTERS.map((f) => (
-                <option key={f.id} value={f.id}>
-                  {f.label}
-                </option>
-              ))}
-            </select>
+          <div className="row" style={{ justifyContent: "space-between" }}>
+            <div className="row" role="group" aria-label="Вид заявок" style={{ gap: 6 }}>
+              <button type="button" className={board ? "btn sm" : "btn sm admin"} aria-pressed={!board}
+                disabled={!!busy || more} onClick={() => switchView(false)}>Список</button>
+              <button type="button" className={board ? "btn sm admin" : "btn sm"} aria-pressed={board}
+                disabled={!!busy || more} onClick={() => switchView(true)}>Доска</button>
+            </div>
+            {!board && (
+              <div className="row">
+                <label htmlFor="leads-filter">Показать</label>
+                <select id="leads-filter" className="input" style={{ width: "auto" }} value={filter}
+                  disabled={!!busy || more} onChange={(e) => setFilter(e.target.value as "" | LeadStatus)}>
+                  {FILTERS.map((f) => <option key={f.id} value={f.id}>{f.label}</option>)}
+                </select>
+              </div>
+            )}
           </div>
-          {notice && <Banner kind="info">{notice}</Banner>}
+          {notice && <div role="status"><Banner kind="info">{notice}</Banner></div>}
           {actionError !== null && <Banner kind="crit">{leadErrorText(actionError)}</Banner>}
-          {items.length === 0 ? (
+          {board && counts ? (
+            <LeadsBoard rows={rows} counts={counts} busy={!!busy} onAdvance={(lead) => void advance(lead)} />
+          ) : items.length === 0 ? (
             <EmptyState title="Нет данных">{counts && counts.total > 0 ? "По этому условию заявок нет." : "Заявок пока нет: сбор контактов выключен или никто не оставил контакт."}</EmptyState>
           ) : (
             <div className="table-wrap">
@@ -366,88 +463,16 @@ export default function Leads() {
                   </tr>
                 </thead>
                 <tbody>
-                  {items.map((l) => {
-                    const left = daysLeft(l.expires_at);
-                    const step = nextStatus(l.status);
-                    const expired = left !== null && left <= 0;
-                    const canDownload = l.contact_kind === "phone" && l.consent_version && !expired &&
-                      (l.status === "in_work" || l.status === "done") && l.report_status === "done";
-                    const statusButton = step && (
-                      <button className="btn sm" disabled={busy === l.id || expired} onClick={() => void advance(l)}>
-                        {step.label}
-                      </button>
-                    );
-                    return (
-                      <tr key={l.id}>
-                        <td className="nowrap">{fmtDateTime(l.lead_at)}</td>
-                        <td>
-                          {l.domain}
-                          {l.checked_at && <div className="faint small">Проверка {fmtDateTime(l.checked_at)}</div>}
-                          {l.claimed && <div className="faint small">привязан к клиенту</div>}
-                        </td>
-                        <td>
-                          <span className="faint small">{l.contact_kind ? KIND_LABEL[l.contact_kind] : "нет данных"}</span>{" "}
-                          {shown[l.id] !== undefined ? (
-                            <b className="mono" data-testid="contact-value">
-                              {shown[l.id]}
-                            </b>
-                          ) : l.contact_readable === false ? (
-                            <span className="faint">не расшифровался</span>
-                          ) : (
-                            <span className="mono">{l.contact_masked ?? "нет данных"}</span>
-                          )}
-                        </td>
-                        <td>{l.status ? <Badge tone={l.status === "new" ? "accent" : l.status === "done" ? "ok" : "warn"}>{STATUS_LABEL[l.status]}</Badge> : "нет данных"}</td>
-                        <td className="nowrap small">
-                          {l.expires_at ? fmtDateTime(l.expires_at) : "нет данных"}
-                          {left !== null && <div className="faint">{left > 0 ? `через ${left} дн.` : "срок вышел"}</div>}
-                        </td>
-                        <td>
-                          <span className="row" style={{ flexWrap: "wrap", gap: 6 }}>
-                            {l.status === "new" && statusButton}
-                            {shown[l.id] === undefined ? (
-                              <button className="btn sm" disabled={busy === l.id || expired || l.contact_readable === false} onClick={() => void reveal(l.id)}>
-                                Показать контакт
-                              </button>
-                            ) : (
-                              <button
-                                className="btn sm"
-                                onClick={() =>
-                                  setShown((old) => {
-                                    const next = { ...old };
-                                    delete next[l.id];
-                                    return next;
-                                  })
-                                }
-                              >
-                                Скрыть
-                              </button>
-                            )}
-                            {canDownload && (
-                              <button className="btn admin sm" disabled={busy === l.id} onClick={() => void download(l)}>
-                                Скачать полный PDF
-                              </button>
-                            )}
-                            {l.status !== "new" && statusButton}
-                            {askErase === l.id ? (
-                              <>
-                                <button className="btn danger sm" disabled={busy === l.id} onClick={() => void erase(l)}>
-                                  Да, удалить
-                                </button>
-                                <button className="btn sm" onClick={() => setAskErase(null)}>
-                                  Отмена
-                                </button>
-                              </>
-                            ) : (
-                              <button className="btn sm" disabled={busy === l.id} onClick={() => setAskErase(l.id)}>
-                                Удалить
-                              </button>
-                            )}
-                          </span>
-                        </td>
-                      </tr>
-                    );
-                  })}
+                  {rows.map(({ lead: l, details, contact, expiry, actions }) => (
+                    <tr key={l.id}>
+                      <td className="nowrap">{fmtDateTime(l.lead_at)}</td>
+                      <td>{l.domain}{details}</td>
+                      <td>{contact}</td>
+                      <td>{l.status ? <Badge tone={l.status === "new" ? "accent" : l.status === "done" ? "ok" : "warn"}>{STATUS_LABEL[l.status]}</Badge> : "нет данных"}</td>
+                      <td className="nowrap small">{expiry}</td>
+                      <td>{actions}</td>
+                    </tr>
+                  ))}
                 </tbody>
               </table>
             </div>

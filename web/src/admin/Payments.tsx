@@ -311,7 +311,9 @@ function Card() {
   const [status, setStatus] = useState<ClientStatus | "">("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const back = <Link to="/admin/finance/payments">← Все клиенты</Link>;
+  const back = new URLSearchParams(window.location.search).get("from") === "invite"
+    ? <Link to={`/admin/clients?invite=${encodeURIComponent(id)}`}>← Вернуться к приглашению</Link>
+    : <Link to="/admin/finance/payments">← Все клиенты</Link>;
   if (q.status === "loading") return <div className="stack-lg">{back}<LoadingBlock rows={4} label="Загружаем карточку" /></div>;
   if (q.status === "error") return <div className="stack-lg">{back}<Gatekeeper error={q.error} title="Не удалось загрузить карточку" retry={q.retry} /></div>;
   const c = q.data;

@@ -32,7 +32,7 @@ import {
 import { rub } from "./ServicePackage";
 import { TotpReauth } from "./Totp";
 
-type Notice = { kind: "info" | "warn" | "crit"; text: string; copy?: ClientInvite };
+type Notice = { kind: "info" | "warn" | "crit"; text: string; copy?: ClientInvite; cardId?: string };
 
 async function copy(text: string) {
   try {
@@ -109,7 +109,10 @@ function PrepareForm({ data, onSave }: {
  * обслуживания видит только тот, кто может назначать тарифы (раздел «Финансы»). */
 function InviteForm({ data, busy, error, onSubmit, onCancel }: { data: ClientInviteList; busy: boolean; error: string | null; onSubmit: (v: InviteFormValues, prepared?: string) => Promise<boolean>; onCancel: () => void }) {
   const [v, setV] = useState<InviteFormValues>(EMPTY);
-  const [prepared, setPrepared] = useState("");
+  const [prepared, setPrepared] = useState(() => {
+    const id = new URLSearchParams(window.location.search).get("invite");
+    return data.prepared?.find((c) => c.id === id)?.id ?? "";
+  });
   const [local, setLocal] = useState<string | null>(null);
   const set = <K extends keyof InviteFormValues>(key: K, value: InviteFormValues[K]) => {
     setV((x) => ({ ...x, [key]: value }));
@@ -345,7 +348,7 @@ export default function ClientInvites() {
   const api = useApi();
   const [data, setData] = useState<ClientInviteList | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
-  const [open, setOpen] = useState(false);
+  const [open, setOpen] = useState(() => new URLSearchParams(window.location.search).has("invite"));
   const [busy, setBusy] = useState(false);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [formError, setFormError] = useState<string | null>(null);
@@ -388,7 +391,7 @@ export default function ClientInvites() {
       const card = await api.prepareClient(input);
       if (!alive.current) return false;
       setReauth(false);
-      setNotice({ kind: "info", text: "Карточка «" + card.name + "» (" + card.slug + ") создана без доступа. Внесите платеж в «Финансы» → «Оплаты клиентов» и вернитесь к приглашению." });
+      setNotice({ kind: "info", cardId: card.id, text: "Карточка «" + card.name + "» (" + card.slug + ") создана без доступа. Запишите полученную оплату и вернитесь к приглашению." });
       await load();
       return true;
     } catch (e) {
@@ -484,6 +487,9 @@ export default function ClientInvites() {
       {notice && (
         <Banner kind={notice.kind}>
           {notice.text}
+          {notice.cardId && <div className="row">
+            <a className="btn sm" href={`/admin/finance/payments/${encodeURIComponent(notice.cardId)}?from=invite`}>Внести оплату</a>
+          </div>}
           {notice.copy && (
             <div className="row" style={{ marginTop: 8 }}>
               <button className="btn sm" onClick={() => void copy(inviteCopyText(notice.copy!))}>Скопировать текст приглашения</button>
@@ -491,7 +497,7 @@ export default function ClientInvites() {
           )}
         </Banner>
       )}
-      {open && data && <InviteForm data={data} busy={busy} error={formError} onSubmit={create} onCancel={() => setOpen(false)} />}
+      {open && data && (!data.paid_only || (data.can_set_plan && !data.signup_closed)) && <InviteForm data={data} busy={busy} error={formError} onSubmit={create} onCancel={() => setOpen(false)} />}
       {pending.length > 0 && (
         <>
           <h2>Приглашения</h2>

@@ -467,7 +467,7 @@ def test_prepared_card_requires_payment_and_goes_to_its_only_owner(boss, box, db
     assert listed["paid_only"] and [c["id"] for c in listed["prepared"]] == [cid]
     assert invite(boss).json() == {"error": "prepared_client_required"}
     assert invite(boss, prepared_client_id=cid).json() == {"error": "payment_required"}
-    assert email_login(box, "shop@mail.ru")[1] is None and not box.sent
+    assert email_login(box, "unknown@mail.ru")[1] is None and not box.sent
     _pay(boss, cid)
     for extra in ({"kind": "trial"}, {"kind": "free"}, {"price_minor": 1}):
         assert invite(boss, prepared_client_id=cid, **extra).json() == {"error": "prepared_client_required"}
@@ -508,6 +508,7 @@ def test_paid_access_preserves_old_invites_but_does_not_open_signup(boss, box, d
     iid = invite(boss).json()["item"]["id"]
     monkeypatch.setenv("ECHO_PAID_ACCESS", "enforce")
     assert boss.get(URL).json()["items"][0]["needs_payment_link"]
+    box.sent.clear()  # Письмо старого приглашения не является кодом входа.
     assert email_login(box, "shop@mail.ru")[1] is None
     assert boss.delete(f"{URL}/{iid}", headers=H).status_code == 204
 
@@ -526,3 +527,19 @@ def test_paid_invitation_only_for_explicit_preparation_and_fresh_finance(boss, b
     age_sessions(db, 15)
     assert invite(boss, prepared_client_id=cid).json() == {"error": "reauth_required"}
     assert not box.sent
+
+
+def test_yandex_claims_same_prepared_card_and_existing_owner_keeps_login(boss, db, gw, monkeypatch):
+    monkeypatch.setenv("ECHO_PAID_ACCESS", "enforce")
+    cid = _prepare_paid(boss, db)
+    payment = _pay(boss, cid)
+    assert invite(boss, "Petr.Ivanov@yandex.ru", prepared_client_id=cid).status_code == 201
+    gw.info = y.YandexUser("7007", "petr-ivanov", "Петр Иванов")
+    customer = TestClient(app, follow_redirects=False)
+    assert "auth_error" not in sign_in(customer).headers["location"]
+    assert customer.get("/api/me").json()["client"]["id"] == cid
+    response = boss.post(f"/api/admin/finance/payments/{payment}/void", headers=H, json={"reason": "Ошибка"})
+    assert response.status_code == 200
+    again = TestClient(app, follow_redirects=False)
+    assert "auth_error" not in sign_in(again).headers["location"]
+    assert again.get("/api/me").json()["client"]["id"] == cid

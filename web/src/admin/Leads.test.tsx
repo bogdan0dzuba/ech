@@ -6,7 +6,6 @@ import { createHttpApi, normalizeAuditConsent, normalizeAuditLeadPage, normalize
 import { ApiRequestError, type Api, type AuditConsent, type AuditLead, type AuditLeadPage } from "../api/types";
 import Leads from "./Leads";
 import { saveBlob } from "./ledger";
-
 import { daysLeft, leadErrorText, nextStatus, todayIso } from "./leads";
 
 vi.mock("./ledger", () => ({ saveBlob: vi.fn() }));
@@ -129,6 +128,70 @@ describe("Заявки аудита", () => {
     expect(f.mock.calls[0][1]).toMatchObject({ method: "POST", credentials: "include" });
     expect(f.mock.calls[0][1].body).toBeUndefined();
     await expect(api.getAuditLeadPdf("a/b")).rejects.toMatchObject({ code: "not_found", status: 404 });
+  });
+
+  it("доска показывает загруженную часть, скрывает контакт при смене вида и сохраняет действия списка", async () => {
+    const phone = lead("a", { contact_kind: "phone", contact_masked: "+7********00" });
+    const set = vi.fn().mockResolvedValue({ ...phone, status: "in_work" });
+    const pdf = vi.fn().mockResolvedValue(new Blob(["%PDF"], { type: "application/pdf" }));
+    const reveal = vi.fn().mockResolvedValue({ id: "a", kind: "phone", value: "+79990000000" });
+    open({
+      listAuditLeads: vi.fn().mockResolvedValue(page([phone], { counts: { ...counts, new: 2, total: 2 }, next_before: "more" })),
+      getAuditConsent: vi.fn().mockResolvedValue(consent()), setAuditLeadStatus: set, getAuditLeadPdf: pdf, revealAuditLead: reveal,
+    });
+    fireEvent.click(await screen.findByText("Показать контакт"));
+    await screen.findByTestId("contact-value");
+    fireEvent.click(screen.getByRole("button", { name: "Доска" }));
+    const incoming = within(screen.getByRole("region", { name: "Новые" }));
+    expect(incoming.getByText("1 из 2")).toBeTruthy();
+    expect(incoming.getByText("+7********00")).toBeTruthy();
+    expect(screen.queryByTestId("contact-value")).toBeNull();
+    expect(screen.getByText("Показать более старые")).toBeTruthy();
+    fireEvent.click(incoming.getByText("Взять в работу"));
+    const work = within(screen.getByRole("region", { name: "В работе" }));
+    fireEvent.click(await work.findByText("Скачать полный PDF"));
+    await screen.findByText(/Отправьте файл вручную/);
+    expect(pdf).toHaveBeenCalledWith("a");
+    expect(set.mock.calls).toEqual([["a", "in_work"]]);
+    fireEvent.click(work.getByText("Показать контакт"));
+    expect((await work.findByTestId("contact-value")).textContent).toBe("+79990000000");
+    fireEvent.click(screen.getByRole("button", { name: "Список" }));
+    expect(screen.queryByTestId("contact-value")).toBeNull();
+    expect(screen.getByRole("table")).toBeTruthy();
+  });
+
+  it.each(["mouse", "touch"])("перенос указателем (%s) только на следующий этап и только после ответа сервера", async (pointerType) => {
+    const set = vi.fn().mockRejectedValueOnce(new ApiRequestError("bad_transition", 409))
+      .mockResolvedValueOnce(lead("a", { status: "in_work" }));
+    open({ listAuditLeads: vi.fn().mockResolvedValue(page([lead("a")])), getAuditConsent: vi.fn().mockResolvedValue(consent()), setAuditLeadStatus: set });
+    fireEvent.click(await screen.findByText("Доска"));
+    const work = screen.getByRole("region", { name: "В работе" });
+    const done = screen.getByRole("region", { name: "Обработанные" });
+    const original = Object.getOwnPropertyDescriptor(document, "elementFromPoint");
+    const drag = (target: HTMLElement, cancel = false) => {
+      const grip = screen.getByTitle("Перетащить в следующую колонку");
+      Object.defineProperty(grip, "setPointerCapture", { configurable: true, value: vi.fn() });
+      Object.defineProperty(document, "elementFromPoint", { configurable: true, value: () => target });
+      const pointer = { pointerType, pointerId: 7, isPrimary: true, button: 0 };
+      fireEvent.pointerDown(grip, pointer);
+      fireEvent.pointerMove(grip, { ...pointer, clientX: 270 });
+      if (cancel) fireEvent.pointerCancel(grip, pointer);
+      fireEvent.pointerUp(grip, { ...pointer, clientX: 270 });
+    };
+    try {
+      drag(done);
+      drag(work, true);
+      expect(set).not.toHaveBeenCalled();
+      drag(work);
+      await screen.findByText(/Статус можно менять только вперед/);
+      expect(within(work).queryByRole("article")).toBeNull();
+      drag(work);
+      expect(await within(work).findByRole("article", { name: "a.example" })).toBeTruthy();
+      expect(set.mock.calls).toEqual([["a", "in_work"], ["a", "in_work"]]);
+    } finally {
+      if (original) Object.defineProperty(document, "elementFromPoint", original);
+      else Reflect.deleteProperty(document, "elementFromPoint");
+    }
   });
 
   it("статус двигается вперед: новая, в работе, обработана", async () => {

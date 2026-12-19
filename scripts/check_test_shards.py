@@ -25,6 +25,7 @@ def check(reports, n):
     totals = set()
     digests = set()
     all_ids = set()
+    file_owner = {}
     for name, r in reports:
         if not isinstance(r, dict) or not all(
             key in r for key in ("shard", "of", "total", "files", "nodeids", "collection_sha256")
@@ -51,6 +52,10 @@ def check(reports, n):
         totals.add(total)
         digests.add(digest)
         actual_files = Counter(i.split("::", 1)[0] for i in ids)
+        for f in actual_files:
+            if f in file_owner and file_owner[f] != k:
+                errors.append("%s: файл %s сразу в частях %s и %s" % (name, f, file_owner[f], k))
+            file_owner[f] = k
         if actual_files != files:
             errors.append("%s: список тестов не совпадает с числами по файлам" % name)
         if len(set(ids)) != len(ids) or all_ids.intersection(ids):

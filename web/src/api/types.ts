@@ -164,6 +164,7 @@ export interface GoogleCapabilities {
 }
 /** Проект человека (клиент в базе): название, роль в нем и адрес сайта (null: сайт еще не указан). */
 export interface Project {
+  promotion?: "enabled" | "finishing" | "completed" | "scheduled" | "setup" | "awaiting_payment" | "paused";
   id: string;
   name: string;
   slug: string;

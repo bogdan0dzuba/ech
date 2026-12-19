@@ -124,6 +124,11 @@ function PaymentForm({ card, initial, onDone, onCancel }: { card: FinClientCard;
   const amount = parseRubles(f.amount);
   const overlaps = f.period_from && f.period_to ? overlapping(card.payments, f.period_from, f.period_to) : [];
   const periodBad = !f.period_from || !f.period_to || f.period_to < f.period_from;
+  const price = card.commerce?.price_minor;
+  const months = periodBad ? 0 : (Number(f.period_to.slice(0, 4)) - Number(f.period_from.slice(0, 4))) * 12
+    + Number(f.period_to.slice(5, 7)) - Number(f.period_from.slice(5, 7));
+  const fullMonths = [months, months + 1].find((n) => n > 0 && plusMonthsMinusDay(f.period_from, n) === f.period_to);
+  const expected = typeof price === "number" && price > 0 && fullMonths && f.currency === "RUB" ? price * fullMonths : null;
   const set = (patch: Partial<Form>) => {
     setF({ ...f, ...patch });
     setConfirmOverlap(false);
@@ -194,6 +199,15 @@ function PaymentForm({ card, initial, onDone, onCancel }: { card: FinClientCard;
         ))}
       </span>
       {periodBad && <span className="xs crit">Дата «по» не раньше даты «с».</span>}
+      <p className="small muted">
+        Укажите только оплаченные дни. Доступ к работам зависит от периода оплаты. При частичной оплате проверьте дату окончания.
+      </p>
+      {amount !== null && expected !== null && amount !== expected && (
+        <Banner kind="warn">
+          Сумма отличается от тарифа за выбранный период. По месячной цене получается {fmtMoney(expected, "RUB")}.
+          Проверьте сумму, даты и согласованную скидку. Запись можно сохранить.
+        </Banner>
+      )}
       <div className="field">
         <label htmlFor="pay-label">Продукт (необязательно)</label>
         <input id="pay-label" className="input" value={f.product_label} maxLength={200} onChange={(e) => set({ product_label: e.target.value })} />

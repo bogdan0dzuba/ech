@@ -490,6 +490,9 @@ def test_paid_only_extra_project_needs_owner_and_does_not_start_diagnostics(ivan
     second = new(ivan, **data)
     client = db.get(Client, uuid.UUID(second["id"]))
     assert not client.internal and client.id != first
+    own = {p["id"]: p["promotion"] for p in me(ivan)["projects"]}
+    assert own == {str(first): "enabled", second["id"]: "setup"}
     db.scalar(select(Membership).where(Membership.client_id == first)).role = "member"
     db.commit()
+    assert "promotion" not in next(p for p in me(ivan)["projects"] if p["id"] == str(first))
     assert ivan.post("/api/projects", json={"name": "Третий"}, headers=H).status_code == 403

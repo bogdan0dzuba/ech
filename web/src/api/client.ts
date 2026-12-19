@@ -320,6 +320,8 @@ export function normalizeProject(raw: unknown): Project | null {
     role: r.role === "owner" ? "owner" : "member", // нет сведений о роли = не владелец
     site_url: strOrNull(r.site_url),
     current: r.current === true,
+    ...(r.role === "owner" && typeof r.promotion === "string" && ["enabled", "finishing", "completed", "scheduled", "setup", "awaiting_payment", "paused"].includes(r.promotion)
+      ? { promotion: r.promotion as Project["promotion"] } : {}),
   };
 }
 

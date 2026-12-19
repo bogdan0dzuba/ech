@@ -48,6 +48,19 @@ def paid_access(db: Session, client_id) -> bool:
     return _reason(db, client_id, sp.today(), delivery=False, lock=True) is None
 
 
+def project_state(db: Session, client_id) -> str:
+    """Короткое пояснение для владельца сайта. Полномочия на действие проверяются заново при запуске."""
+    on = sp.today()
+    reason = _reason(db, client_id, on, delivery=True)
+    if reason is None:
+        pkg = sp.open_package(db, client_id)
+        if pkg and on > sp.last_day(pkg) and not db.scalar(select(Client.internal).where(Client.id == client_id)):
+            return "finishing"
+        return "enabled"
+    return {"paid_package_required": "setup", "payment_required": "awaiting_payment",
+            "not_started": "scheduled", "ended": "completed"}.get(reason, "paused")
+
+
 def allows(db: Session, client_id, operation: str, *, on: date | None = None) -> bool:
     """Проверка на границе каждой операции. В журнал не попадают контакты, тариф и суммы."""
     reason = _reason(db, client_id, on or sp.today(), delivery=operation in {

@@ -359,6 +359,8 @@ export default function Layout() {
 
   const mfaGate = isAdmin(me.platform_role) && me.admin_mfa === "verify";
   const project = me.client.name;
+  const promotion = !me.support && me.membership_role === "owner" && !loc.pathname.startsWith("/admin") && !loc.pathname.startsWith("/help")
+    ? me.projects?.find((p) => p.id === me.client.id)?.promotion : undefined;
   const mobile = MOBILE_NAV.map((to) => CLIENT_NAV.find((it) => it.to === to)).filter((it): it is NavItem => Boolean(it));
   return (
     <div className="app">
@@ -399,6 +401,16 @@ export default function Layout() {
             <>
               <SupportBanner />
               <SiteOffBanner />
+              {(promotion === "setup" || promotion === "awaiting_payment") && (
+                <Banner kind="info">
+                  {promotion === "setup"
+                    ? "Продвижение этого сайта пока не подключено. Для начала работы свяжитесь с менеджером."
+                    : "Ждем подтверждения оплаты этого сайта. Если вы уже оплатили, сообщите менеджеру."}{" "}
+                  <Link to={helpUrl(loc.pathname, loc.search)}>Как связаться</Link>
+                </Banner>
+              )}
+              {promotion === "finishing" && <Banner kind="info">Срок продвижения завершен. Оставшиеся оплаченные статьи выпустим без доплаты.</Banner>}
+              {promotion === "completed" && <Banner kind="info">Продвижение завершено. История работ и аналитика сохранены.</Banner>}
               <ReconnectBanner />
               <AuditPendingClaim />
               {/* экраны другого проекта монтируются заново: данные прежнего проекта не остаются на странице */}

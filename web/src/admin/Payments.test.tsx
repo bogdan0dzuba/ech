@@ -56,6 +56,23 @@ describe("Оплаты клиентов (админка)", () => {
     expect(await screen.findByText("Раздел закрыт")).toBeTruthy();
   });
 
+  it("предупреждает о несовпадении суммы за три месяца и не запрещает скидку", async () => {
+    const add = vi.fn().mockResolvedValue(pay());
+    const commerce = { finance_status: "awaiting_payment", price_minor: 1_500_000, paid_until: null,
+      days_paid_left: null, next_payment_on: null, last_paid_on: null, paid_beyond_term_until: null } as const;
+    at("/admin/finance/payments/c1", { getPaymentClient: vi.fn().mockResolvedValue(card({ commerce })), addClientPayment: add });
+    fireEvent.click(await screen.findByText("Внести оплату"));
+    fireEvent.click(screen.getByText("3 мес."));
+    const input = screen.getByLabelText("Сумма, рублей");
+    fireEvent.change(input, { target: { value: "45000" } });
+    expect(screen.queryByText(/Сумма отличается от тарифа/)).toBeNull();
+    fireEvent.change(input, { target: { value: "43000" } });
+    expect(screen.getByText(/Сумма отличается от тарифа/)).toBeTruthy();
+    fireEvent.click(screen.getByText("Сохранить оплату"));
+    await waitFor(() => expect(add).toHaveBeenCalledTimes(1));
+    expect(add.mock.calls[0][1]).toMatchObject({ amount_minor: 4300000, period_from: "2026-12-11", period_to: "2027-03-10" });
+  });
+
   it("ввод оплаты: сумма в копейках, пересечение требует подтверждения", async () => {
     const add = vi.fn().mockResolvedValue(pay());
     const get = vi.fn().mockResolvedValue(card({ payments: [pay({ period_from: "2026-12-01", period_to: "2026-12-31" })] }));

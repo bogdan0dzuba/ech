@@ -63,15 +63,19 @@ def test_prepayment_future_receipt_and_suspension(db):
     assert not work_access.paid_access(db, client.id)
 
 
-def test_delivery_after_term_only_until_balance_exhausted(db):
+def test_delivery_after_term_only_until_balance_exhausted(db, monkeypatch):
     client, _ = make_client(db)
     make_pkg(db, client, START, apm=1, term=1)
     pay(db, client)
     later = END + timedelta(days=2)
     assert not work_access.allows(db, client.id, "probe", on=later)
     assert work_access.allows(db, client.id, "publish", on=later)
+    assert work_access.project_state(db, client.id) == "enabled"
+    monkeypatch.setattr(service_package, "today", lambda: later)
+    assert work_access.project_state(db, client.id) == "finishing"
     publish(db, client, later)
     assert not work_access.allows(db, client.id, "publish", on=later)
+    assert work_access.project_state(db, client.id) == "completed"
 
 
 def test_internal_site_and_no_implicit_trial(db):

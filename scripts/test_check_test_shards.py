@@ -40,6 +40,11 @@ class CheckTests(unittest.TestCase):
         rs[1][1]["nodeids"][0] = "tests/test_1.py::another"
         self.assertTrue(any("полным набором" in e for e in check(rs, 4)))
 
+    def test_file_split_across_parts(self):
+        rs = reports()
+        rs[1][1]["nodeids"][0] = "tests/test_0.py::different"
+        self.assertTrue(any("сразу в частях" in e for e in check(rs, 4)))
+
     def test_lost_test(self):
         rs = reports()
         rs[2][1]["nodeids"].pop()

@@ -62,6 +62,10 @@ async function show(me: Me, over: Record<string, unknown> = {}) {
   await screen.findByRole("heading", { name: /Здравствуйте/ });
   return api;
 }
+function openResultDetails() {
+  const summary = screen.getByText("Подробности результатов и состояния сайта");
+  if (!(summary.parentElement as HTMLDetailsElement).open) fireEvent.click(summary);
+}
 const tile = (id: string) => document.querySelector(`[data-tile="${id}"]`) as HTMLElement | null;
 
 const res28 = (over: (r: HomeResults) => void = () => {}): HomeResults => {
@@ -119,6 +123,7 @@ describe("Главная: что сделал Echo AI и результат ст
     expect(tile("gclicks")).toBeNull();
     expect(tile("site_g_clicks")).toBeNull();
     // о Google говорит только шаг запуска «по желанию», в сводке и у всего сайта повторов нет
+    openResultDetails();
     const sum = screen.getByRole("heading", { name: "Работа и результаты" }).closest("section")!;
     expect(sum.textContent).not.toMatch(/Google/);
   });
@@ -228,6 +233,7 @@ describe("Главная: что сделал Echo AI и результат ст
       })),
     });
     await waitFor(() => expect(tile("published")).toBeTruthy());
+    openResultDetails();
     const sum = screen.getByRole("heading", { name: "Работа и результаты" }).closest("section")!;
     expect(sum.textContent).toContain("рост остального сайта нам не приписывается");
     const split = screen.getByTestId("home-split");
@@ -256,6 +262,8 @@ describe("Главная: что сделал Echo AI и результат ст
 
   it("режим поддержки: числа Google не запрашиваются, замеры нейросетей и результаты статей тоже", async () => {
     const api = await show({ ...withGoogle, support: { expires_at: "2026-12-16T12:00:00Z" } }, { getHomeResults: vi.fn().mockResolvedValue(res28()) });
+    const aiDetails = screen.getByText("Подробности замеров нейросетей");
+    fireEvent.click(aiDetails);
     await screen.findByRole("heading", { name: "Нейросети" });
     expect(api.getAiResults).not.toHaveBeenCalled();
     expect(api.listPublishedResults).not.toHaveBeenCalled();
@@ -309,6 +317,55 @@ describe("Главная: план и нейросети", () => {
     expect((await screen.findByText(/В плане 1 тема/)).textContent).toContain("Ждет согласования владельцем проекта.");
   });
 });
+describe("Главная: порядок первого экрана", () => {
+  beforeEach(() => window.localStorage.clear());
+
+  it("показатели и работа по статьям доступны до раскрытия подробностей", async () => {
+    await show(base, { getHomeResults: vi.fn().mockResolvedValue(res28()) });
+    const done = await screen.findByTestId("home-done");
+    const next = screen.getByTestId("home-next");
+    const site = screen.getByRole("heading", { name: "Весь сайт" });
+    const details = screen.getByText("Подробности результатов и состояния сайта");
+    expect(site.compareDocumentPosition(done) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(done.compareDocumentPosition(next) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(next.compareDocumentPosition(details) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect((details.parentElement as HTMLDetailsElement).open).toBe(false);
+    expect(screen.getAllByRole("button", { name: "90 дней" })).toHaveLength(1);
+    openResultDetails();
+    expect(screen.getByRole("heading", { name: "Работа и результаты" })).toBeTruthy();
+  });
+
+  it("ошибки диагностики остаются видимыми при незавершенном запуске", async () => {
+    await show(base, {
+      getBrief: vi.fn().mockResolvedValue({ data: {}, updated_at: null }),
+      getSitePlan: vi.fn().mockRejectedValue(new Error("offline")),
+    });
+    expect(await screen.findByText("Нет данных: не удалось загрузить состояние диагностики.")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Повторить" })).toBeTruthy();
+  });
+
+  it("готовая диагностика без замечаний доступна в подробностях", async () => {
+    await show(base, {
+      getBrief: vi.fn().mockResolvedValue({ data: {}, updated_at: null }),
+      getSitePlan: vi.fn().mockResolvedValue({
+        site: "https://ventprom.example", running: false, waiting: false, outdated: false,
+        plan: { status: "ok", totals: { items: 0, high: 0 }, crawl: { checked: 5 } },
+      }),
+    });
+    const summary = await screen.findByText("Подробности диагностики сайта");
+    expect((summary.parentElement as HTMLDetailsElement).open).toBe(false);
+    fireEvent.click(summary);
+    expect(screen.getByText(/Замечаний не найдено/)).toBeTruthy();
+  });
+
+  it("без сайта показывает первый шаг запуска", async () => {
+    await show({ ...base, site: null });
+    await screen.findByRole("heading", { name: "Запуск" });
+    expect(screen.queryByRole("heading", { name: "Весь сайт" })).toBeNull();
+    expect(screen.getByTestId("results-no-site")).toBeTruthy();
+  });
+});
+
 describe("Главная: запуск", () => {
   beforeEach(() => window.localStorage.clear());
 
@@ -326,3 +383,4 @@ describe("Главная: запуск", () => {
     expect(screen.getByTestId("launch-progress").textContent).toBe("выполнено 5 из 6");
   });
 });
+

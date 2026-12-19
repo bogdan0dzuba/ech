@@ -37,7 +37,7 @@ type Load = { status: "loading" } | { status: "error" } | { status: "ready"; dat
 
 /** Блок «Обзора»: первая диагностика сайта. Запускает ее сервер после сохранения сайта; если запуск отложен (лимит, занятость),
  * владелец при открытии «Обзора» просит сервер повторить (не больше MAX_AUTO_TRIES раз), лимиты сервер не обходит. */
-export default function FirstDiagnostics({ me }: { me: Me }) {
+export default function FirstDiagnostics({ me, compact = false }: { me: Me; compact?: boolean }) {
   const api = useApi();
   const owner = isOwner(me);
   const [view, setView] = useState<Load>({ status: "loading" });
@@ -86,7 +86,7 @@ export default function FirstDiagnostics({ me }: { me: Me }) {
   }, [view, data, owner, failed, api]);
 
   const v: DiagView | null = data ? diagView(data, owner, tries.current, failed) : null;
-  return (
+  const content = (
     <section className="sec stack" aria-labelledby="diag-h" data-testid="first-diagnostics">
       <div className="panel-title">
         <h2 id="diag-h">Первая диагностика сайта</h2>
@@ -155,4 +155,11 @@ export default function FirstDiagnostics({ me }: { me: Me }) {
       )}
     </section>
   );
+  return compact && v?.kind === "ready" && v.items === 0 && !data?.outdated ? (
+    <details className="sec">
+      <summary>Подробности диагностики сайта</summary>
+      {content}
+    </details>
+  ) : content;
 }
+

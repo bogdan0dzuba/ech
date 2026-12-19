@@ -209,7 +209,7 @@ def prepared_clients(db: Session) -> list[dict]:
 
 def paid_client(db: Session, client_id, except_grant=None) -> Client:
     """Доступ только к назначенной оплаченной карточке. После ожидания блокировки заново читаем допуски."""
-    from echo_api.work_access import paid_access
+    from echo_api.work_access import invitation_access
 
     if not client_id:
         raise InviteError("prepared_client_required", 409)
@@ -218,7 +218,7 @@ def paid_client(db: Session, client_id, except_grant=None) -> Client:
     client = db.scalar(_prepared(except_grant).where(Client.id == cid).execution_options(populate_existing=True))
     if client is None:
         raise InviteError("client_unavailable", 409)
-    if not paid_access(db, cid):
+    if not invitation_access(db, cid):
         raise InviteError("payment_required", 409)
     return client
 

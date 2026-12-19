@@ -30,8 +30,8 @@ from datetime import datetime
 from sqlalchemy import and_, func, or_, select
 from sqlalchemy.orm import Session
 
-from echo_api import pii, service_hold
-from echo_api.models import Article, Client, Publication, Site
+from echo_api import pii, service_hold, service_package, work_access
+from echo_api.models import Article, Client, Publication, ServicePackage, Site
 
 from . import content
 from .marker import article_link, host_belongs
@@ -85,6 +85,34 @@ def publications(db: Session, client_id=None, limit: int = MAX_ROWS) -> list[dic
             # адрес, известный публикатору (PR канала «репозиторий сайта» или найденный пост): человеку для сверки
             "url": pub.url, "actions": actions(pub.status, bool(pub.maybe_posted)),
         })
+    return out
+
+
+def exhausted(db: Session, limit: int = MAX_ROWS) -> list[dict]:
+    """После довыпуска остатка (B14.3). Только пометка для сотрудника, без действий над очередью."""
+    if not work_access.enforcing():
+        return []
+    today = service_package.today()
+    query = (select(Article.client_id, Client.name, Article.title, Article.slug, ServicePackage)
+             .select_from(Article)
+             .join(Publication, and_(Publication.article_id == Article.id, Publication.client_id == Article.client_id))
+             .join(Client, Client.id == Article.client_id)
+             .join(ServicePackage, ServicePackage.client_id == Article.client_id)
+             .where(Publication.channel == "site", Publication.mode == "auto", Publication.status == "pending",
+                    Publication.restore_check.is_(False), Article.status == "approved", Article.withdrawn_at.is_(None),
+                    Article.approved_sha256 == Article.content_sha256, Client.internal.is_(False),
+                    ServicePackage.closed_at.is_(None), ServicePackage.kind == "paid", ServicePackage.started_on < today)
+             .order_by(Article.approved_at, Article.id))
+    completed = {}
+    out = []
+    for cid, name, title, slug, pkg in db.execute(query):
+        if cid not in completed:
+            completed[cid] = (service_package.last_day(pkg) < today and
+                              work_access.project_state(db, cid) == "completed")
+        if completed[cid]:
+            out.append({"client_id": str(cid), "client_name": name, "title": title, "slug": slug})
+            if len(out) >= limit:
+                break
     return out
 
 

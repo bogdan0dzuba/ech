@@ -48,7 +48,7 @@ jobs:
         # (docs/DEPLOY-SECURITY.md); тест ожидания проверок CI перед выкатом (scripts/wait-checks.sh)
         working-directory: .
         run: |
-          (cd scripts && python3 -m unittest test_check_workflow_secrets test_check_test_shards test_ci_paths test_deploy_auto_gate test_review_gate)
+          (cd scripts && python3 -m unittest test_check_workflow_secrets test_check_test_shards test_shard_distribution test_ci_paths test_deploy_auto_gate test_review_gate)
           python3 -I scripts/check_workflow_secrets.py
           scripts/test-wait-checks.sh
   # Что изменено в PR (Issue 490). code=false только если база PR это main, КАЖДЫЙ измененный файл это документ .md
@@ -97,7 +97,7 @@ jobs:
             echo "Только документы: тесты сервера, кабинета и браузерные пропущены (проверка документов идет)"
           fi
   # Серверные тесты четырьмя машинами (ECHO_TEST_SHARD=k/4, app/tests/conftest.py): файл тестов целиком в одной части,
-  # раскладка по числу тестов в файле. Внутри части 4 процесса pytest-xdist, у каждого своя база из шаблона.
+  # раскладка по времени файлов с учетом миграций. Внутри части 4 процесса pytest-xdist, у каждого своя база из шаблона.
   # База PostgreSQL в памяти (tmpfs) и без fsync: одноразовая база CI, надежность записи на диск не нужна, а тесты
   # 4000+ раз очищают таблицы (локально полный набор 533 с -> 205 с, тот же состав тестов). Набор тестов не меняется.
   backend-part:
@@ -241,6 +241,17 @@ jobs:
       - name: Части покрыли весь набор тестов
         if: steps.parts.outputs.run == 'true'
         run: python3 -I scripts/check_test_shards.py "$RUNNER_TEMP/shards" 4
+      - name: Сводка времени файлов
+        if: steps.parts.outputs.run == 'true'
+        run: python3 -I scripts/shard_timings.py collect "$RUNNER_TEMP/shards" "$RUNNER_TEMP/file-timings.json"
+      - name: Замеры времени файлов
+        if: steps.parts.outputs.run == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: backend-file-timings
+          path: ${{ runner.temp }}/file-timings.json
+          if-no-files-found: error
+          retention-days: 30
   docs:
     name: Проверка документов
     runs-on: ubuntu-latest

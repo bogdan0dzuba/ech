@@ -32,7 +32,8 @@ TABLES = (
     "site_metric_history, service_package, service_plan, ai_bot_visit, ai_bot_collector, "
     "article_window_page, article_window, article_reading_page, article_reading_week, article_day_page, article_day, "
     "ai_probe_spend, ai_probe_answer, ai_probe_run, ai_brand_alias, ai_panel_question, ai_panel, "
-    "wm_query, site, site_probe, site_plan, site_metric, wm_sync, site_baseline_item, site_baseline, brief, app_user, "
+    "wm_snapshot, wm_query, site, site_probe, site_plan, site_metric, wm_sync, site_baseline_item, site_baseline, "
+    "brief, app_user, "
     "client"
 )
 
@@ -199,6 +200,7 @@ def env(monkeypatch):
     monkeypatch.setenv("ECHO_SITE_AUTO_PLAN", "off")  # автозапуск диагностики (Issue #439) включают только его тесты
     monkeypatch.setenv("ECHO_FIRST_COLLECT", "off")  # первый сбор после подключения включают только его тесты
     monkeypatch.setenv("ECHO_WM_QUERIES", "0")  # запросы Вебмастера (в коде on, решение 958): только их тесты
+    monkeypatch.setenv("ECHO_WM_DETAILS", "off")  # подробности Вебмастера (в коде on, Issue #973): только их тесты
     monkeypatch.setenv("ECHO_FRESH_NUMBERS", "off")  # оперативные числа (фон, первый сбор): только их тесты
     monkeypatch.delenv("ECHO_SIGNUP_ALLOWLIST", raising=False)
     monkeypatch.delenv("ECHO_CONSENT_VERSION", raising=False)

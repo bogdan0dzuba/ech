@@ -21,6 +21,8 @@
 .arow-title { font-weight: 500; color: var(--fg); overflow-wrap: anywhere; }
 .arow-main { min-width: 0; display: grid; gap: 3px; }
 .arow-main a { overflow-wrap: anywhere; }
+.publication-header { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; padding: 12px 18px 0; min-width: 0; }
+.publication-place + .publication-place { border-top: 1px solid var(--line); }
 .arow-cell { min-width: 0; font-size: 14px; }
 .arow-cell .muted { font-size: 12.5px; }
 .arow-toggle { justify-self: end; }

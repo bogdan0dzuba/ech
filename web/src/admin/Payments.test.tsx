@@ -165,7 +165,7 @@ describe("Оплаты клиентов (админка)", () => {
 
 describe("Обзор бизнеса", () => {
   const business = {
-    covered_today: 1, expected_missing: 0, annual_minor: 2_400_000, estimated_month_minor: 60_000,
+    covered_today: 1, paid_organizations: 0, covered_without_organization: 1, expected_missing: 0, annual_minor: 2_400_000, estimated_month_minor: 60_000,
     estimated_debt_minor: 30_000, estimate_missing: 0, marked_minor: 300_000, marked_count: 1,
     statement_minor: null, statement_complete: false, unassigned_minor: null, difference_minor: null,
   };
@@ -179,12 +179,23 @@ describe("Обзор бизнеса", () => {
     const value = (label: string) => screen.getByText(label).nextElementSibling?.textContent;
     expect(value("Сайтов с действующим договором")).toBe("2");
     expect(value("Оплачено сайтов на сегодня")).toBe("1");
+    expect(value("Платящие компании")).toBe("0");
+    expect(screen.getByText(/Число компаний неполное/)).toBeTruthy();
     expect(value("Получено по отмеченным оплатам")).toMatch(/3\s000,00/);
     expect(value("Поступило по выпискам от внешних проектов")).toBe("нет данных");
     expect(value("Разница между отметками и выписками")).toBe("нет данных");
     expect(screen.getByText(/без подтвержденной организации — 1/)).toBeTruthy();
     expect(screen.queryByText(/Платящих клиентов/)).toBeNull();
     expect(list).toHaveBeenCalledTimes(1);
+  });
+
+  it("предупреждает о неизвестной дате паузы и не показывает нулевой долг", async () => {
+    const paused = { ...business, pause_missing: 1, estimated_debt_minor: null };
+    const response = normalizeFinClients({ items: [], today: "2026-12-11", commerce: { ...commerce, business: paused } });
+    at("/admin/finance/payments", { listPaymentClients: vi.fn().mockResolvedValue(response) });
+    expect(await screen.findByText(/неизвестных дат паузы пропущено договоров — 1/)).toBeTruthy();
+    expect(screen.getByText("Долг на сегодня, оценка за весь срок").nextElementSibling?.textContent).toBe("нет данных");
+    expect(screen.getByText(/День остановки исключаем/)).toBeTruthy();
   });
 
   it("нет цены и нет данных о поступлениях не становятся нулем", () => {

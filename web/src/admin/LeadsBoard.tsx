@@ -99,7 +99,7 @@ export default function LeadsBoard({ rows, counts, busy, onAdvance }: Props) {
                       </span>
                     )}
                   </div>
-                  {(lead.checked_at || lead.claimed) && <div>{details}</div>}
+                  {details}
                   <div className="small">{contact}</div>
                   <div className="small faint">Хранится до {expiry}</div>
                   {actions}

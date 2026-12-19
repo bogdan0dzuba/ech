@@ -5,7 +5,7 @@ import { projectErrorText } from "../errors";
 import { toast } from "../ui/kit";
 import type { Project } from "../api/types";
 
-const promotionLabel: Record<NonNullable<Project["promotion"]>, string> = {
+export const promotionLabel: Record<NonNullable<Project["promotion"]>, string> = {
   enabled: "Продвижение подключено",
   finishing: "Завершаем оплаченные статьи",
   completed: "Продвижение завершено",

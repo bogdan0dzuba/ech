@@ -1,3 +1,5 @@
+import type { ProfitabilityReport, CostInput } from "../admin/profitabilityTypes";
+import type { SaleDetail, SaleInput, SalesIndex, SalesQuery } from "../admin/salesTypes";
 import type { ArticleOpportunityExamples } from "./articleOpportunities";
 
 // Контракт API кабинета. Источник: docs/CABINET.md, раздел 4 (PR 74) и docs/ADMIN.md.
@@ -683,7 +685,7 @@ export interface ArticleVisits {
   to: string;
   status: "ok" | "no_data";
   reason: string | null;
-  items: { url: string; published_on: string; visits: number | null }[];
+  items: { article_id?: string; url: string; published_on: string; visits: number | null }[];
 }
 
 /** GET /api/published/results (Issue #453): результаты по вышедшим на сайт статьям. Эффект статье не приписывается. */
@@ -1810,6 +1812,9 @@ export interface FinCommerce {
 }
 /** Сводка раздела «Финансы». Даты относятся к текущему месяцу по Москве. */
 export interface BusinessSummary {
+  pause_missing?: number | null;
+  paid_organizations?: number | null;
+  covered_without_organization?: number | null;
   covered_today: number;
   expected_missing: number;
   annual_minor: number | null;
@@ -3282,7 +3287,54 @@ export type PublishConnectionCheck = PublishConnection & {
   check: { ran: boolean; kind: "repo" | "wordpress" | "blog" | null; error: string | null; problem: string | null };
 };
 
+export interface OrganizationData {
+  today: string;
+  organizations: { id: string; label: string; sites: number; covered_today: number; mrr_minor: number | null; price_missing: number }[];
+  projects: { id: string; name: string; site_url: string | null; slug: string; organization_id: string | null;
+    link_id: string | null; covered: boolean; mrr_minor: number | null; active: boolean }[];
+  history: { client_id: string; organization_id: string; started_at: string; ended_at: string | null }[];
+}
+export interface AuditProposalContent {
+  package: string; prerequisites: string; validity: string;
+  conclusion: string; terms: string; duration: string; scope: string; price: string; first_month_plan: string;
+}
+export interface AuditProposalSource {
+  site: string; checked_at: string | null; page_sample: number | null;
+  findings: { title: string; status: string; summary: string; area: "search" | "ai" }[];
+  limits: string[];
+}
+export interface AuditProposal {
+  id: string; version: number; status: "draft" | "approved"; created_at: string; author: string;
+  approved_at: string | null; approved_by: string | null; source: AuditProposalSource; content: AuditProposalContent;
+}
+export interface AuditProposalList { enabled: boolean; items: AuditProposal[]; source: AuditProposalSource }
+export interface LeadAttribution {
+  enabled: boolean;
+  total: number;
+  linked: number;
+  credited: number;
+  items: {
+    client_id: string; name: string; payment_id: string; paid_on: string;
+    selected: string | null; version: string | null;
+    candidates: { report_id: string; host: string; lead_at: string; link_version: string; same_day: boolean }[];
+    history: { report_id: string; reason: string; recorded_at: string }[];
+  }[];
+}
 export interface Api {
+  listOrganizations(): Promise<OrganizationData>;
+  createOrganization(label: string): Promise<OrganizationData>;
+  setOrganization(clientId: string, input: { organization_id: string | null; expected_link_id: string | null; confirmed: boolean }): Promise<OrganizationData>;
+  getProfitability(month: string, byArticles: boolean): Promise<ProfitabilityReport>;
+  recordSiteCost(body: CostInput): Promise<{ id: string }>;
+  voidSiteCost(id: string): Promise<{ id: string }>;
+  getSales(q?: SalesQuery): Promise<SalesIndex>;
+  getSale(id: string): Promise<SaleDetail>;
+  recordSale(id: string, input: SaleInput): Promise<SaleDetail>;
+  listAuditProposals(leadId: string): Promise<AuditProposalList>;
+  createAuditProposal(leadId: string, content: AuditProposalContent): Promise<AuditProposal>;
+  approveAuditProposal(leadId: string, proposalId: string): Promise<AuditProposal>;
+  listLeadAttribution(): Promise<LeadAttribution>;
+  assignLeadCredit(input: { expected_link: string; payment_id: string; report_id: string; expected_version: string | null; reason: string }): Promise<{ id: string }>;
   /** GET /api/publish-connection: единый статус подключения публикации (читают все участники клиента). */
   getPublishConnection(): Promise<PublishConnection>;
   /** POST /api/publish-connection/check (только владелец): живая проверка сохраненного доступа и свежий статус. */

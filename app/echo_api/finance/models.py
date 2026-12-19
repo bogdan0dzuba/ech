@@ -219,4 +219,6 @@ class ClientPayment(Base):
 
 
 FINANCE_TABLES = ("client_payment", "fin_account", "fin_balance_check", "fin_category", "fin_counterparty_rule",
-                  "fin_import", "fin_transaction")
+                  "fin_import", "fin_transaction", "organization", "organization_link", "site_cost", "lead_credit")
+
+from echo_api.finance import cost_models, credit_model, org_models  # noqa: E402,F401

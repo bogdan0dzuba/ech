@@ -7,11 +7,13 @@ to по Москве, суммой дней article_days, остаток Issue 8
 """
 
 from fastapi import APIRouter, Depends, HTTPException, Query
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from echo_api import analytics_scope, article_contribution, article_days, article_results
 from echo_api.api_routes import Current, current
 from echo_api.database import get_db
+from echo_api.models import Publication
 
 router = APIRouter(prefix="/api/site")
 
@@ -30,6 +32,9 @@ def get_article_visits(period: str = "28", cur: Current = Depends(current), db: 
         and block.get("site", {}).get("visits") is not None
     )
     pages = article_results.site_pages(db, cur.client.id)
+    identities = dict(db.execute(select(Publication.id, Publication.article_id).where(
+        Publication.client_id == cur.client.id, Publication.channel == "site",
+        Publication.id.in_([p[0] for p in pages]))).all()) if pages else {}
     sums = (
         {
             p.publication_id: p.visits
@@ -47,11 +52,12 @@ def get_article_visits(period: str = "28", cur: Current = Depends(current), db: 
         "reason": None if complete else (block.get("reason") or view.get("reason") or "not_collected_yet"),
         "items": [
             {
+                "article_id": str(identities[pid]),
                 "url": url,
                 "published_on": day.isoformat(),
                 "visits": sums.get(pid, 0) if complete and day <= first else None,
             }
-            for pid, url, day in pages
+            for pid, url, day in pages if pid in identities
         ],
     }
 

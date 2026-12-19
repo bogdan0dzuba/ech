@@ -204,14 +204,19 @@ describe("утвержденная статья без площадки (Issue #
 
   it("список: у статьи без площадки «Не выйдет», у статьи с площадкой дата", async () => {
     open("/articles", <Articles />, "/articles");
-    await screen.findByRole("tab", { name: /В работе/ });
-    await userEvent.click(screen.getByRole("tab", { name: /В работе/ }));
+    await userEvent.selectOptions(await screen.findByLabelText("Статус статьи"), "work");
     const blocked = (await screen.findByText(/Как проверить вентиляцию склада/)).closest("a")!;
     expect(blocked.textContent).toContain("Не выйдет, пока нет доступа к сайту");
     expect(blocked.textContent).toContain("Ждет доступа к сайту");
     const planned = screen.getByText(/Когда менять фильтры/).closest("a")!;
     expect(planned.textContent).toContain("Выйдет:");
     expect(planned.textContent).toContain("В расписании");
+  });
+
+  it("возврат из статьи, открытой из публикаций, сохраняет выбранную вкладку", async () => {
+    open("/articles/a4?section=published", <ArticleView />, "/articles/:id");
+    await screen.findByRole("heading", { name: /Когда менять фильтры/ });
+    expect(screen.getByRole("link", { name: "К списку" }).getAttribute("href")).toBe("/articles?section=published");
   });
 });
 

@@ -441,7 +441,7 @@ export const scenarios = {
     await page.getByText("Проверили только что: доступ работает.").waitFor();
     await shot("blog-lida-connected");
     await go("/articles?mock_repo=app");
-    await page.getByRole("tab", { name: /Ждут решения/ }).waitFor();
+    await page.getByLabel("Статус статьи").waitFor();
     // без автослияния статьи сами не выходят: строка на «Статьях» говорит это (решение 911, пункт 8)
     await page.locator('[data-blog-status-line="connected"]').waitFor();
     check(await page.getByText("Подключение работает, но статьи сами пока не выходят.").isVisible(), "на «Статьях» не обещаем выход без автослияния");
@@ -955,11 +955,29 @@ export const scenarios = {
     await page.getByRole("heading", { name: "Финансы", level: 1 }).waitFor();
     await page.getByText("Расчетный счет (демо)").first().waitFor();
     const tabs = page.getByRole("navigation", { name: "Финансы" });
-    check((await tabs.getByRole("link").count()) === 9, "у «Финансов» девять вкладок (с «Тарифами»)");
+    check((await tabs.getByRole("link").count()) === 12, "полный доступ открывает двенадцать вкладок финансов");
     check(await tabs.getByRole("link", { name: "Тарифы" }).isVisible(), "вкладка «Тарифы» есть");
+    for (const name of ["Организации", "Прибыльность", "Первые оплаты"]) {
+      check(await tabs.getByRole("link", { name, exact: true }).isVisible(), "доступна вкладка " + name);
+    }
     await noOverflow("обзор финансов");
     await noYo("обзор финансов");
     await shot("30-admin-finance");
+    await tabs.getByRole("link", { name: "Организации" }).click();
+    await page.getByText(/сайтов без подтвержденной компании — 1/).waitFor();
+    await noOverflow("сайты без подтвержденной компании");
+    await shot("1047-organizations");
+    await tabs.getByRole("link", { name: "Прибыльность" }).click();
+    await page.getByRole("heading", { name: /Прямые затраты за месяц — нет данных/ }).waitFor();
+    await page.getByRole("button", { name: "По организациям" }).click();
+    await page.getByText("Сайты вне группировки — 2").waitFor();
+    await page.getByRole("checkbox", { name: /Рассчитать долю подписки/ }).check();
+    await page.getByText(/Распределение недоступно/).waitFor();
+    await noOverflow("прибыльность и неполные затраты");
+    await shot("1047-profitability");
+    await tabs.getByRole("link", { name: "Первые оплаты" }).click();
+    await page.getByText(/Привязка первых оплат к заявкам пока выключена/).waitFor();
+    await noOverflow("первые оплаты");
     await tabs.getByRole("link", { name: "ДДС" }).click();
     await page.getByText("Остаток на начало").first().waitFor();
     check(await page.getByText(/в итоги не входят/).first().isVisible(), "переводы между счетами вынесены из итогов");
@@ -1308,9 +1326,11 @@ export const scenarios = {
     check(rights.every((r) => r <= vw + 1), `статьи: вкладки и список не шире окна ${vw}: ${rights.join(", ")}`);
     await noYo("блог");
     await shot("12-articles");
-    await page.getByRole("tab", { name: /Опубликованные/ }).click();
-    check(await page.getByText("Шум вентиляции").isVisible(), "вкладка «Опубликованные»");
-    await page.getByRole("tab", { name: /Ждут решения/ }).click();
+    await page.getByRole("tab", { name: "Опубликованы" }).click();
+    await page.getByText("Шум вентиляции").waitFor();
+    check(await page.getByText("Шум вентиляции").isVisible(), "вкладка «Опубликованы»");
+    await page.getByRole("tab", { name: "В работе" }).click();
+    await page.getByLabel("Статус статьи").selectOption("review");
     await page.getByRole("link", { name: /Расчет воздухообмена склада/ }).click();
     await page.getByRole("heading", { name: /Расчет воздухообмена/ }).waitFor();
     await noOverflow("статья");
@@ -1368,6 +1388,51 @@ export const scenarios = {
     await scope.getByRole("button", { name: /Сайт: ВентПром/ }).waitFor();
     await noOverflow("после переключения");
     await noYo("переключатель проектов");
+  },
+
+  async mySitesSettings({ page, check, go, start, noOverflow, noYo, shot }) {
+    // Только демонстрационный API в браузере. Сценарий запускается для компьютера и телефона.
+    await start("connected", "/settings");
+    const origin = new URL(page.url()).origin;
+    const localOnly = (route) => new URL(route.request().url()).origin === origin ? route.continue() : route.abort();
+    await page.route("**/*", localOnly);
+    try {
+      const sites = page.getByRole("region", { name: "Мои сайты" });
+      await sites.getByText(/Сайтов в собственности:/).waitFor();
+      await sites.getByRole("article", { name: "Сайт ВентПром" }).waitFor();
+      check(await sites.getByText("Вы владелец").isVisible(), "собственный сайт отмечен");
+      await sites.getByRole("button", { name: "Добавить сайт" }).click();
+      await sites.getByLabel("Название сайта или компании").fill("Второй сайт");
+      await sites.getByLabel("Адрес сайта").fill("second.example");
+      await noOverflow("добавление сайта в настройках");
+      await noYo("добавление сайта в настройках");
+      await shot("1047-my-sites-form");
+      await sites.getByRole("button", { name: "Создать сайт" }).click();
+      await page.getByRole("heading", { name: /Здравствуйте/ }).waitFor();
+      await go("/settings");
+      await sites.getByRole("article", { name: "Сайт Второй сайт" }).waitFor();
+      check(await sites.getByText("Текущий сайт").isVisible(), "новый сайт выбран");
+      await sites.getByRole("article", { name: "Сайт ВентПром" }).getByRole("button", { name: "Переключиться" }).click();
+      await page.getByRole("heading", { name: /Здравствуйте/ }).waitFor();
+      await go("/settings");
+      await sites.getByRole("article", { name: "Сайт Второй сайт" }).waitFor();
+      await sites.getByRole("button", { name: "Добавить сайт" }).click();
+      await sites.getByLabel("Название сайта или компании").fill("Дубль");
+      await sites.getByLabel("Адрес сайта").fill("https://www.second.example/blog/");
+      await sites.getByRole("button", { name: "Создать сайт" }).click();
+      await sites.getByText(/Сайт уже добавлен как/).waitFor();
+      await sites.getByRole("button", { name: "Открыть карточку сайта" }).click();
+      const card = sites.getByRole("article", { name: "Сайт Второй сайт" });
+      await card.getByText("Текущий сайт").waitFor();
+      check((await sites.getByRole("article").count()) === 2, "дубль не создал третий сайт");
+      await page.waitForFunction(() => document.activeElement?.getAttribute("aria-label") === "Сайт Второй сайт");
+      check(await card.evaluate((el) => document.activeElement === el), "карточка существующего сайта открыта");
+      await noOverflow("карточки сайтов");
+      await noYo("карточки сайтов");
+      await shot("1047-my-sites-duplicate");
+    } finally {
+      await page.unroute("**/*", localOnly);
+    }
   },
 
   async manualPublish({ page, check, go, noOverflow, noYo, shot, start }) {
@@ -2020,6 +2085,12 @@ export const scenarios = {
     await noOverflow("Заявки аудита");
     await noYo("Заявки аудита");
     await shot("1047-board");
+    await page.getByRole("tab", { name: "Настройки", exact: true }).click();
+    await page.getByRole("heading", { name: "Сбор контактов", exact: true }).waitFor();
+    check(await card.count() === 0, "в настройках скрыта доска с контактами");
+    await noOverflow("настройки сбора контактов");
+    await page.getByRole("tab", { name: "Заявки", exact: true }).click();
+    await card.waitFor();
     const grip = card.locator(".lead-grip");
     await grip.scrollIntoViewIfNeeded();
     const target = page.locator('[data-lead-column="in_work"]');
@@ -2044,5 +2115,53 @@ export const scenarios = {
     await card.getByRole("button", { name: "Отметить обработанной" }).click();
     await page.locator('[data-lead-column="done"]').getByRole("article", { name: "ventprom.example", exact: true }).waitFor();
     await noOverflow("Доска после переноса");
+  },
+
+  async proposalPrint({ page, check, go, noOverflow, noYo, shot }) {
+    await go("/admin/leads?mock=admin&mock_login=1&mock_proposal=1");
+    await page.getByRole("button", { name: "Переговоры", exact: true }).click();
+    const panel = page.getByRole("region", { name: "Коммерческое предложение" });
+    for (const [label, value] of [
+      ["Главный вывод", "Проверить карту сайта и доступность страниц."],
+      ["Название услуги или пакета", "Сопровождение сайта"], ["Что потребуется от клиента", "Согласование тем."],
+      ["Срок действия предложения", "14 дней после утверждения"],
+      ["Условия работы", "Утверждение материалов до публикации."],
+      ["Срок работ", "Один месяц"], ["Объем работ", "Три рекомендации."],
+      ["Стоимость и валюта", "25 000 рублей"], ["План первого месяца", "Проверка, согласование и контроль."],
+    ]) await panel.getByLabel(label, { exact: true }).fill(value);
+    await panel.getByRole("button", { name: "Сохранить черновик" }).click();
+    const approve = panel.getByRole("button", { name: "Утвердить версию" });
+    const print = panel.getByRole("button", { name: "Печать или сохранение в PDF" });
+    check(await approve.isDisabled() && await print.count() === 0, "печать недоступна до проверки текста");
+    await panel.getByRole("checkbox", { name: /Проверил текст и условия/ }).check();
+    await approve.click();
+    await print.waitFor();
+    await noOverflow("переговоры и утвержденное предложение");
+    await noYo("предложение");
+    await shot("1047-proposal");
+    // Системный диалог заменяем отметкой. Окно и документ создает сам кабинет.
+    await page.evaluate(() => {
+      const open = window.open.bind(window);
+      window.open = (...args) => {
+        const child = open(...args);
+        if (child) child.print = () => { child.document.body.dataset.printed = "yes"; };
+        return child;
+      };
+    });
+    const [paper] = await Promise.all([page.waitForEvent("popup"), print.click()]);
+    try {
+      await paper.locator('body[data-printed="yes"]').waitFor();
+      await paper.emulateMedia({ media: "print" });
+      check(await paper.locator("article h3").count() === 7, "в предложении семь разделов");
+      const contents = await paper.locator("body").innerText();
+      check(contents.includes("25 000 рублей") && contents.includes("old-ventprom.example") && contents.includes("14 дней после утверждения"), "напечатана согласованная версия");
+      check(!/79990000000|\*{3}|Заявки аудита|Переговоры/.test(contents), "в печать не попало содержимое карточки");
+      check(await paper.locator("nav,button,form,input,select").count() === 0, "нет навигации и полей форм");
+      check(await paper.evaluate(() => window.opener === null), "окно печати изолировано");
+      const pdf = await paper.pdf({ format: "A4" });
+      check(pdf.length > 1000 && pdf.subarray(0, 5).toString() === "%PDF-", "браузер сформировал документ PDF");
+    } finally {
+      await paper.close();
+    }
   },
 };

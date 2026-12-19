@@ -338,6 +338,22 @@ export default function Leads() {
     [api, status, query, failPage],
   );
 
+  const onLeadRejected = useCallback((e: unknown) => {
+    if (denied(e)) {
+      failPage(e);
+    } else if (e instanceof ApiRequestError && (e.status === 404 ||
+      (e.status === 409 && (e.code === "lead_changed" || e.code === "stale_sale")))) {
+      // Не повторяем действие над новой заявкой, даже если у нее тот же идентификатор.
+      setNotice(e.status === 404
+        ? "Данные заявки недоступны. Проверьте обновленный список."
+        : "Заявка изменилась. Действие отменено. Проверьте обновленный список.");
+      void load();
+    } else {
+      return false;
+    }
+    return true;
+  }, [failPage, load]);
+
   useLayoutEffect(() => {
     resetView();
     void load();
@@ -378,18 +394,22 @@ export default function Leads() {
     }
   }
 
-  async function act<T>(id: string, fn: () => Promise<T>): Promise<T | null> {
+  async function act<T>(lead: AuditLead, fn: (leadAt: string) => Promise<T>, busyKey = lead.id): Promise<T | null> {
     const current = generation.current;
-    setBusy(id);
+    setBusy(busyKey);
     setActionError(null);
     setNotice(null);
     try {
-      const result = await fn();
+      if (!lead.lead_at) {
+        setNotice("Нет времени поступления заявки. Действие отменено. Проверьте обновленный список.");
+        void load();
+        return null;
+      }
+      const result = await fn(lead.lead_at);
       return generation.current === current ? result : null;
     } catch (e) {
       if (generation.current !== current) return null;
-      if (denied(e)) failPage(e);
-      else {
+      if (!onLeadRejected(e)) {
         setShown({});
         setActionError(e);
       }
@@ -405,24 +425,22 @@ export default function Leads() {
       return next;
     });
   }
-  async function reveal(id: string) {
-    const r = await act("reveal", () => api.revealAuditLead(id));
-    if (r?.id === id) setShown((old) => ({ ...old, [id]: r.value }));
+  async function reveal(l: AuditLead) {
+    const r = await act(l, (at) => api.revealAuditLead(l.id, at), "reveal");
+    if (r?.id === l.id) setShown((old) => ({ ...old, [l.id]: r.value }));
   }
   async function download(l: AuditLead) {
-    const file = await act(l.id, () => api.getAuditLeadPdf(l.id));
+    const file = await act(l, (at) => api.getAuditLeadPdf(l.id, at));
     if (file) {
       saveBlob(file, `echo-ai-audit-${l.domain.replace(/[^a-z0-9.-]/gi, "_")}.pdf`);
       setNotice(`Скачивание отчета для ${l.domain} началось. Отправьте файл вручную согласованным способом.`);
-    } else {
-      setShown({});
     }
   }
   async function advance(l: AuditLead) {
     if (busy || more || (daysLeft(l.expires_at) ?? 1) <= 0) return;
     const step = nextStatus(l.status);
     if (!step) return;
-    const r = await act(l.id, () => api.setAuditLeadStatus(l.id, step.to));
+    const r = await act(l, (at) => api.setAuditLeadStatus(l.id, step.to, at));
     if (r) {
       // До взятия в работу посетитель еще мог заменить контакт.
       setShown({});
@@ -444,7 +462,7 @@ export default function Leads() {
     }
   }
   async function erase(l: AuditLead) {
-    const r = await act(l.id, () => api.eraseAuditLead(l.id, { reason: "revocation" }));
+    const r = await act(l, (at) => api.eraseAuditLead(l.id, { reason: "revocation" }, at));
     if (r) {
       setAskErase(null);
       hide(l.id);
@@ -497,7 +515,7 @@ export default function Leads() {
         <span className="row" style={{ flexWrap: "wrap", gap: 6 }}>
           {l.status === "new" && statusButton}
           {expired || shown[l.id] === undefined ? (
-            <button className="btn sm" disabled={!!busy || more || expired || l.contact_readable === false} onClick={() => void reveal(l.id)}>
+            <button className="btn sm" disabled={!!busy || more || expired || l.contact_readable === false} onClick={() => void reveal(l)}>
               Показать контакт
             </button>
           ) : (
@@ -594,8 +612,8 @@ export default function Leads() {
           </div>
           {sales && <SalesFilters index={sales} query={query} change={setQuery} disabled={navigationBusy} />}
           {sales && selected && (
-            <SalesPanel key={selected.id} lead={selected} index={sales} close={() => setSelected(null)}
-              refresh={() => void load()} onRejected={onRejected} />
+            <SalesPanel key={`${selected.id}:${selected.lead_at}`} lead={selected} index={sales} close={() => setSelected(null)}
+              refresh={() => void load()} onRejected={onLeadRejected} />
           )}
           {notice && <div role="status"><Banner kind="info">{notice}</Banner></div>}
           {actionError !== null && <Banner kind="crit">{leadErrorText(actionError)}</Banner>}

@@ -211,7 +211,8 @@ def test_ineligible_lead_revocation_and_expiry(boss, db, enabled):
     for rid in (retained, uncoupled, expired):
         create(boss, rid)
     for rid in (retained, uncoupled):
-        response = boss.post(f"/api/admin/audit-leads/{rid}/erase", json={"reason": "revocation"}, headers=H)
+        payload = {"reason": "revocation", "expected_lead_at": boss.get(path(rid)).json()["lead_at"]}
+        response = boss.post(f"/api/admin/audit-leads/{rid}/erase", json=payload, headers=H)
         assert response.status_code == 200
         assert boss.get(path(rid)).status_code == 404
     assert row(db, retained).lead_at is None and row(db, uncoupled) is None

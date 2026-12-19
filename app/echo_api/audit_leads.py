@@ -194,9 +194,17 @@ def active_lead(db: Session, report_id) -> AuditReport:
     return row
 
 
-def reveal(db: Session, actor: AppUser, report_id) -> dict:
+def lead_for_action(db: Session, report_id, expected_lead_at: str | None, *, active: bool = True) -> AuditReport:
+    """Время из списка связывает действие сотрудника с тем контактом, который он выбрал."""
+    row = active_lead(db, report_id) if active else _locked(db, report_id)
+    if expected_lead_at != row.lead_at.isoformat():
+        raise LeadError("lead_changed", 409)
+    return row
+
+
+def reveal(db: Session, actor: AppUser, report_id, *, expected_lead_at: str | None) -> dict:
     """Контакт целиком, только по явному действию менеджера. Каждый показ пишется в журнал (без значения)."""
-    row = active_lead(db, report_id)
+    row = lead_for_action(db, report_id, expected_lead_at)
     try:
         value = crypto.decrypt(row.contact_enc, row.id, "audit", "contact")
     except crypto.KeyUnavailable:
@@ -213,11 +221,11 @@ def reveal(db: Session, actor: AppUser, report_id) -> dict:
 _ORDER = {"new": 0, "in_work": 1, "done": 2}
 
 
-def set_status(db: Session, actor: AppUser, report_id, status: str) -> dict:
+def set_status(db: Session, actor: AppUser, report_id, status: str | None, *, expected_lead_at: str | None) -> dict:
     """new -> in_work -> done, назад не возвращается (заявку со статусом new посетитель еще может заменить)."""
+    row = lead_for_action(db, report_id, expected_lead_at)
     if status not in ("in_work", "done"):
         raise LeadError("bad_status", 422)
-    row = _locked(db, report_id)
     if _ORDER[status] <= _ORDER[row.lead_status or "new"]:
         raise LeadError("bad_transition", 409)
     before = row.lead_status
@@ -261,10 +269,11 @@ def _erase_row(db: Session, row: AuditReport) -> str:
     return "wiped"
 
 
-def erase(db: Session, actor: AppUser, report_id, reason: str, received_on: date | None) -> dict:
+def erase(db: Session, actor: AppUser, report_id, reason: str, received_on: date | None, *,
+          expected_lead_at: str | None) -> dict:
+    row = lead_for_action(db, report_id, expected_lead_at, active=False)
     if reason not in ERASE_REASONS:
         raise LeadError("bad_reason", 422)
-    row = _locked(db, report_id)
     day, worked = _received(received_on)
     rid = row.id
     how = _erase_row(db, row)

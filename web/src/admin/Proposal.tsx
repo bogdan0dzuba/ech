@@ -65,7 +65,7 @@ function errorText(error: unknown) {
   return "Не удалось выполнить действие. Повторите попытку.";
 }
 
-const staleAccess = (error: unknown) => error instanceof ApiRequestError && [403, 404, 409, 410].includes(error.status);
+const staleAccess = (error: unknown) => error instanceof ApiRequestError && [401, 403, 404, 409, 410].includes(error.status);
 const staleMessage = "Заявка изменилась или больше недоступна. Черновик и прежние данные закрыты. Вернитесь к списку заявок и откройте актуальную заявку.";
 const sameLead = (a: string | null | undefined, b: string | null | undefined) => Boolean(a && b && a === b);
 
@@ -131,7 +131,9 @@ function ProposalDocument({ proposal }: { proposal: AuditProposal }) {
   );
 }
 
-function ProposalForLead({ leadId, leadAt }: { leadId: string; leadAt: string | null }) {
+type Rejection = { onRejected?: (error: unknown) => void };
+
+function ProposalForLead({ leadId, leadAt, onRejected }: { leadId: string; leadAt: string | null } & Rejection) {
   const api = useApi();
   const paper = useRef<HTMLElement>(null);
   const [data, setData] = useState<AuditProposalList | null>(null);
@@ -143,7 +145,16 @@ function ProposalForLead({ leadId, leadAt }: { leadId: string; leadAt: string | 
   const [attempt, setAttempt] = useState(0);
   const version = data?.items.find((item) => item.id === versionId);
 
-  function invalidate() {
+  const mounted = useRef(false);
+  useEffect(() => {
+    mounted.current = true;
+    return () => { mounted.current = false; };
+  }, []);
+
+  function invalidate(failure?: unknown) {
+    if (!mounted.current) return;
+    if (failure instanceof ApiRequestError && [401, 403].includes(failure.status)) onRejected?.(failure);
+    else onRejected?.(new ApiRequestError("lead_changed", 409));
     setData(null);
     setForm(null);
     setVersionId("");
@@ -164,7 +175,7 @@ function ProposalForLead({ leadId, leadAt }: { leadId: string; leadAt: string | 
       setForm(list.enabled && !list.items.length ? EMPTY : null);
     }).catch((failure) => {
       if (active) {
-        if (staleAccess(failure)) invalidate();
+        if (staleAccess(failure)) invalidate(failure);
         setError(staleAccess(failure) ? staleMessage : errorText(failure));
       }
     });
@@ -183,7 +194,7 @@ function ProposalForLead({ leadId, leadAt }: { leadId: string; leadAt: string | 
       setConfirmed(false);
       setForm(null);
     } catch (failure) {
-      if (staleAccess(failure)) invalidate();
+      if (staleAccess(failure)) invalidate(failure);
       setError(staleAccess(failure) ? staleMessage : errorText(failure));
     } finally {
       setBusy(false);
@@ -199,7 +210,7 @@ function ProposalForLead({ leadId, leadAt }: { leadId: string; leadAt: string | 
       setData((current) => current && { ...current, items: current.items.map((item) => item.id === saved.id ? saved : item) });
       setConfirmed(false);
     } catch (failure) {
-      if (staleAccess(failure)) invalidate();
+      if (staleAccess(failure)) invalidate(failure);
       setError(staleAccess(failure) ? staleMessage : errorText(failure));
     } finally {
       setBusy(false);
@@ -241,7 +252,7 @@ function ProposalForLead({ leadId, leadAt }: { leadId: string; leadAt: string | 
       tab.print();
     } catch (failure) {
       tab.close();
-      if (staleAccess(failure)) invalidate();
+      if (staleAccess(failure)) invalidate(failure);
       setError(staleAccess(failure) ? staleMessage : errorText(failure));
     } finally {
       setBusy(false);
@@ -339,8 +350,8 @@ function ProposalForLead({ leadId, leadAt }: { leadId: string; leadAt: string | 
   );
 }
 
-export default function Proposal({ lead }: { lead: AuditLead }) {
+export default function Proposal({ lead, onRejected }: { lead: AuditLead } & Rejection) {
   if (lead.contact_kind !== "phone" || !["in_work", "done"].includes(lead.status ?? "") || lead.report_status !== "done")
     return null;
-  return <ProposalForLead key={`${lead.id}:${lead.lead_at ?? ""}`} leadId={lead.id} leadAt={lead.lead_at} />;
+  return <ProposalForLead key={`${lead.id}:${lead.lead_at ?? ""}`} leadId={lead.id} leadAt={lead.lead_at} onRejected={onRejected} />;
 }

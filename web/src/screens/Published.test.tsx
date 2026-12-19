@@ -162,7 +162,7 @@ describe("вышедшие материалы", () => {
     show({ site_host: "v.example", items: [
       { article_id: "a1", title: "Статья", channel: "site", manual: true, published_at: "2026-12-10T09:00:00Z", url: "https://v.example/a", host: "v.example", withdrawn: false },
     ] });
-    await screen.findByText("Статья");
+    await screen.findByRole("link", { name: "Статья" });
     await userEvent.type(screen.getByLabelText("Дата выхода с"), "2026-12-12");
     await userEvent.type(screen.getByLabelText("Дата выхода по"), "2026-12-10");
     expect(screen.getByRole("alert").textContent).toContain("Дата начала");

@@ -18,6 +18,7 @@ router = APIRouter(prefix="/api/admin/sales", dependencies=[Depends(require_admi
 
 class Revision(BaseModel):
     model_config = ConfigDict(extra="forbid")
+    expected_lead_at: StrictStr = Field(min_length=1, max_length=64)
     revision: StrictStr | None = Field(max_length=22)
 
 

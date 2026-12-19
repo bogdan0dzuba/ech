@@ -36,9 +36,11 @@ def test_claimed_report_never_links_to_other_project(boss, db):
     cid, other = company(db), company(db)
     rid = phone(db, client=cid)
     url = f"{URL}/{rid}"
-    choices = boss.get(url).json()["projects"]
+    detail = boss.get(url).json()
+    stamp = detail["lead_at"]
+    choices = detail["projects"]
     assert [c["id"] for c in choices] == [str(cid)]
-    body = {"kind": "link", "revision": None, "project_id": str(other)}
+    body = {"kind": "link", "expected_lead_at": stamp, "revision": None, "project_id": str(other)}
     assert boss.post(url, headers=H, json=body).status_code == 409
     assert not db.scalar(select(SalesEvent.id))
     body["project_id"] = str(cid)
@@ -46,7 +48,8 @@ def test_claimed_report_never_links_to_other_project(boss, db):
     assert reply.status_code == 200 and reply.json()["project_id"] == str(cid)
     assert boss.post(url, headers=H, json=body).status_code == 409
     revision = reply.json()["events"][0]["revision"]
-    remove = boss.post(url, headers=H, json={"kind": "unlink", "revision": revision})
+    unlink = {"kind": "unlink", "revision": revision, "expected_lead_at": stamp}
+    remove = boss.post(url, headers=H, json=unlink)
     assert remove.json()["project_id"] is None
     assert db.get(AuditReport, rid).client_id == cid
 
@@ -63,11 +66,12 @@ def test_no_client_access_sales_scope_and_conflict(boss, db, gw):
     assert index["page"]["counts"]["total"] == 1
     assert "+79990000000" not in initial.text
     assert "projects" not in staff.get(url).json()
-    body = {"kind": "link", "project_id": str(cid), "revision": None}
+    stamp = index["page"]["items"][0]["lead_at"]
+    body = {"kind": "link", "project_id": str(cid), "revision": None, "expected_lead_at": stamp}
     assert staff.post(url, headers=H, json=body).status_code == 403
     target = now().astimezone(MSK).date() + timedelta(days=1)
     contact = {"kind": "contact", "revision": None, "owner_id": index["me"], "result": "callback",
-               "next_on": None}
+               "next_on": None, "expected_lead_at": stamp}
     assert staff.post(url, headers=H, json=contact).status_code == 422
     contact["next_on"] = target.isoformat()
     result = staff.post(url, headers=H, json=contact)
@@ -82,6 +86,23 @@ def test_no_client_access_sales_scope_and_conflict(boss, db, gw):
     done = staff.post(url, headers=H, json=refusal)
     assert done.json()["status"] == "done"
     assert len(done.json()["events"]) == 2
+
+
+def test_replaced_lead_cannot_receive_another_link_or_plan_even_with_empty_history(boss, db):
+    cid = company(db)
+    rid = phone(db, client=cid, days=1)
+    url = f"{URL}/{rid}"
+    detail = boss.get(url).json()
+    assert detail["events"] == []
+    db.get(AuditReport, rid).lead_at = now()
+    db.commit()
+    assert boss.get(url).json()["events"] == []
+    for action in ({"kind": "link", "project_id": str(cid)},
+                   {"kind": "plan", "owner_id": boss.get(URL).json()["me"], "next_on": None}):
+        body = {**action, "revision": None, "expected_lead_at": detail["lead_at"]}
+        reply = boss.post(url, headers=H, json=body)
+        assert reply.status_code == 409 and reply.json() == {"error": "lead_changed"}
+    assert not db.scalar(select(SalesEvent.id))
 
 
 def test_off_expired_and_revoked(boss, db, monkeypatch):

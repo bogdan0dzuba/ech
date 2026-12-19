@@ -49,8 +49,8 @@ const approved: AuditProposal = {
   ...draft, status: "approved", approved_at: "2026-12-10T09:45:00Z", approved_by: "Тестовый менеджер",
 };
 
-function open(api: Partial<Api>, item = lead) {
-  return render(<ApiProvider api={api as Api}><Proposal lead={item} /></ApiProvider>);
+function open(api: Partial<Api>, item = lead, onRejected?: (error: unknown) => void) {
+  return render(<ApiProvider api={api as Api}><Proposal lead={item} onRejected={onRejected} /></ApiProvider>);
 }
 
 function mockPrintWindow() {
@@ -203,14 +203,16 @@ describe("Коммерческое предложение", () => {
     expect(child.document.body.childElementCount).toBe(0);
   });
 
-  it.each([403, 404, 409, 410])("при ошибке %s сохранения очищает черновик и прежнюю версию", async (status) => {
+  it.each([401, 403, 404, 409, 410])("при ошибке %s сохранения очищает черновик и прежнюю версию", async (status) => {
     const listAuditProposals = vi.fn().mockResolvedValue({ lead_at: lead.lead_at, enabled: true, items: [draft], source: draft.source });
     const createAuditProposal = vi.fn().mockRejectedValue(new ApiRequestError("unavailable", status));
-    open({ listAuditProposals, createAuditProposal });
+    const onRejected = vi.fn();
+    open({ listAuditProposals, createAuditProposal }, lead, onRejected);
     fireEvent.click(await screen.findByRole("button", { name: "Подготовить новую версию" }));
     fireEvent.change(screen.getByLabelText("Главный вывод"), { target: { value: "Несохраненный текст" } });
     fireEvent.click(screen.getByRole("button", { name: "Сохранить черновик" }));
     expect(await screen.findByText(/Заявка изменилась или больше недоступна/)).toBeTruthy();
+    expect(onRejected).toHaveBeenCalledOnce();
     expect(createAuditProposal).toHaveBeenCalledWith(lead.id, expect.objectContaining({ conclusion: "Несохраненный текст" }), lead.lead_at);
     expect(screen.queryByLabelText("Главный вывод")).toBeNull();
     expect(screen.queryByText("Несохраненный текст")).toBeNull();

@@ -3143,7 +3143,7 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
   const must = async <T>(method: string, path: string, body?: unknown) => (await call<T>(method, path, body)) as T;
 
   /** Файл в теле запроса или в ответе (выписка CSV, выгрузка, шаблон). Ошибки разбираются так же, как у call. */
-  async function raw(method: string, path: string, file?: Blob, json?: unknown, accept = "application/json, text/csv"): Promise<Response> {
+  async function raw(method: string, path: string, file?: Blob, json?: unknown, accept?: string): Promise<Response> {
     let res: Response;
     const project = activeProject();
     try {
@@ -3152,9 +3152,9 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
         credentials: "include",
         headers: {
           ...(json !== undefined
-            ? { Accept: "application/zip, application/json", "Content-Type": "application/json" }
+            ? { Accept: accept ?? "application/zip, application/json", "Content-Type": "application/json" }
             : file === undefined
-              ? { Accept: accept }
+              ? { Accept: accept ?? "application/json, text/csv" }
               : { Accept: "application/json", "Content-Type": "text/csv" }),
           ...(project ? { [PROJECT_HEADER]: project } : {}),
           ...accountHeader(path),
@@ -3550,7 +3550,8 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
       const qs = p.toString();
       return normalizeAuditLeadPage(await must<unknown>("GET", `/api/admin/audit-leads${qs ? `?${qs}` : ""}`));
     },
-    revealAuditLead: async (id: string) => normalizeLeadContact(await must<unknown>("POST", `/api/admin/audit-leads/${encodeURIComponent(id)}/contact`)),
+    revealAuditLead: async (id: string, expectedLeadAt: string) =>
+      normalizeLeadContact(await must<unknown>("POST", `/api/admin/audit-leads/${encodeURIComponent(id)}/contact`, { expected_lead_at: expectedLeadAt })),
     listOrganizations: () => must("GET", "/api/admin/finance/organizations"),
     createOrganization: (label) => must("POST", "/api/admin/finance/organizations", { label }),
     setOrganization: (id, body) => must("PUT", "/api/admin/finance/organizations/projects/" + encodeURIComponent(id), body),
@@ -3570,15 +3571,15 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
     createAuditProposal: (id, body, expectedLeadAt) => must("POST", "/api/admin/audit-leads/" + encodeURIComponent(id) + "/proposals",
       { ...body, expected_lead_at: expectedLeadAt }),
     approveAuditProposal: (id, proposalId) => must("POST", "/api/admin/audit-leads/" + encodeURIComponent(id) + "/proposals/" + encodeURIComponent(proposalId) + "/approve"),
-    getAuditLeadPdf: async (id: string) => {
-      const res = await raw("POST", `/api/admin/audit-leads/${encodeURIComponent(id)}/pdf`, undefined, undefined, "application/pdf, application/json");
+    getAuditLeadPdf: async (id: string, expectedLeadAt: string) => {
+      const res = await raw("POST", `/api/admin/audit-leads/${encodeURIComponent(id)}/pdf`, undefined, { expected_lead_at: expectedLeadAt }, "application/pdf, application/json");
       if (res.headers.get("content-type")?.split(";")[0].trim() !== "application/pdf") throw new ApiRequestError("not_ready", 409);
       return res.blob();
     },
-    setAuditLeadStatus: async (id: string, status: "in_work" | "done") =>
-      normalizeAuditLead(await must<unknown>("POST", `/api/admin/audit-leads/${encodeURIComponent(id)}/status`, { status })),
-    eraseAuditLead: async (id: string, input: LeadEraseInput = {}) =>
-      normalizeLeadErase(await must<unknown>("POST", `/api/admin/audit-leads/${encodeURIComponent(id)}/erase`, input)),
+    setAuditLeadStatus: async (id: string, status: "in_work" | "done", expectedLeadAt: string) =>
+      normalizeAuditLead(await must<unknown>("POST", `/api/admin/audit-leads/${encodeURIComponent(id)}/status`, { status, expected_lead_at: expectedLeadAt })),
+    eraseAuditLead: async (id: string, input: LeadEraseInput, expectedLeadAt: string) =>
+      normalizeLeadErase(await must<unknown>("POST", `/api/admin/audit-leads/${encodeURIComponent(id)}/erase`, { ...input, expected_lead_at: expectedLeadAt })),
     eraseAuditLeadsByContact: async (kind: "telegram" | "phone", value: string, receivedOn?: string) =>
       normalizeLeadErase(await must<unknown>("POST", "/api/admin/audit-leads/erase-by-contact", { kind, value, ...(receivedOn ? { received_on: receivedOn } : {}) })),
     getAuditConsent: async () => normalizeAuditConsent(await must<unknown>("GET", "/api/admin/audit-consent")),

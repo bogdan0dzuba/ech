@@ -3686,13 +3686,13 @@ export interface Api {
   /** GET /api/admin/audit-leads (раздел «Заявки аудита»): список с замаскированными контактами и счетчиками. */
   listAuditLeads(q?: AuditLeadQuery): Promise<AuditLeadPage>;
   /** POST /api/admin/audit-leads/{id}/contact: контакт целиком; каждый показ пишется в журнал действий. */
-  revealAuditLead(id: string): Promise<LeadContact>;
+  revealAuditLead(id: string, expectedLeadAt: string): Promise<LeadContact>;
   /** Полный PDF по телефонной заявке. Не отправляет файл и не меняет статус. */
-  getAuditLeadPdf(id: string): Promise<Blob>;
+  getAuditLeadPdf(id: string, expectedLeadAt: string): Promise<Blob>;
   /** POST /api/admin/audit-leads/{id}/status: new -> in_work -> done, назад нельзя. */
-  setAuditLeadStatus(id: string, status: "in_work" | "done"): Promise<AuditLead>;
+  setAuditLeadStatus(id: string, status: "in_work" | "done", expectedLeadAt: string): Promise<AuditLead>;
   /** POST /api/admin/audit-leads/{id}/erase: удалить заявку (отзыв согласия). */
-  eraseAuditLead(id: string, input?: LeadEraseInput): Promise<LeadErase>;
+  eraseAuditLead(id: string, input: LeadEraseInput, expectedLeadAt: string): Promise<LeadErase>;
   /** POST /api/admin/audit-leads/erase-by-contact: удалить все заявки человека по его контакту. */
   eraseAuditLeadsByContact(kind: "telegram" | "phone", value: string, receivedOn?: string): Promise<LeadErase>;
   /** GET /api/admin/audit-consent: версия согласия, при которой сбор контактов включен, и чего не хватает. */

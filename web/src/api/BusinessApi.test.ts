@@ -42,19 +42,19 @@ describe("HTTP-контракт управления", () => {
 
   it("список и изменение заявки: фильтры, экранирование и версия", async () => {
     const { api, request } = transport();
-    const event = { kind: "contact" as const, revision: "rev-1", owner_id: "owner-1", next_on: "2026-12-20", result: "callback" as const, reason: null };
+    const event = { kind: "contact" as const, expected_lead_at: "stamp", revision: "rev-1", owner_id: "owner-1", next_on: "2026-12-20", result: "callback" as const, reason: null };
     await api.getSales({ status: "in_work", owner: "a/b", due: "overdue", result: "callback", before: "cursor+1" });
     await api.getSales();
     await api.getSale("lead/1");
     await api.recordSale("lead/1", event);
-    await api.recordSale("lead/1", { kind: "link", revision: "rev-2", project_id: "project-1" });
+    await api.recordSale("lead/1", { kind: "link", expected_lead_at: "stamp", revision: "rev-2", project_id: "project-1" });
     const url = new URL(request(0).url);
     expect(url.pathname).toBe("/api/admin/sales");
     expect(Object.fromEntries(url.searchParams)).toEqual({ status: "in_work", owner: "a/b", due: "overdue", result: "callback", before: "cursor+1" });
     expect(request(1)).toMatchObject({ url: "https://example.test/api/admin/sales", method: "GET" });
     expect(request(2)).toMatchObject({ url: "https://example.test/api/admin/sales/lead%2F1", method: "GET" });
     expect(request(3)).toMatchObject({ url: "https://example.test/api/admin/sales/lead%2F1", method: "POST", body: event });
-    expect(request(4)).toMatchObject({ url: "https://example.test/api/admin/sales/lead%2F1", method: "POST", body: { kind: "link", revision: "rev-2", project_id: "project-1" } });
+    expect(request(4)).toMatchObject({ url: "https://example.test/api/admin/sales/lead%2F1", method: "POST", body: { kind: "link", expected_lead_at: "stamp", revision: "rev-2", project_id: "project-1" } });
   });
 
   it("предложения и атрибуция: отдельные адреса и контроль версии", async () => {
@@ -77,10 +77,10 @@ describe("HTTP-контракт управления", () => {
     const denied = transport(403, { error: "forbidden" });
     await expect(denied.api.getSales()).rejects.toMatchObject({ code: "forbidden", status: 403 });
     const stale = transport(409, { error: "version_conflict" });
-    const result = stale.api.recordSale("lead-1", { kind: "unlink", revision: "old" });
+    const result = stale.api.recordSale("lead-1", { kind: "unlink", expected_lead_at: "stamp", revision: "old" });
     await expect(result).rejects.toBeInstanceOf(ApiRequestError);
     await expect(result).rejects.toMatchObject({ code: "version_conflict", status: 409 });
-    expect(stale.request(0).body).toEqual({ kind: "unlink", revision: "old" });
+    expect(stale.request(0).body).toEqual({ kind: "unlink", expected_lead_at: "stamp", revision: "old" });
   });
 
   it("недоступность сети возвращает ошибку, а не пустые данные", async () => {

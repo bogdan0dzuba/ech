@@ -7,7 +7,8 @@ import { AdminOnlyNotice, SectionClosedNotice } from "./AdminOnly";
 import { isAdminOnly, isReauth, isSectionClosed } from "./aiKeys";
 import { ActionError } from "./Totp";
 import { REAUTH_TEXT } from "./totp";
-import { commerceSummaryText, financeText, fmtDay, fmtMoney, LINK_LABEL, overlapping, parseRubles, paymentErrorText, plusMonthsMinusDay, stateText, STATUS_LABEL, STATUSES } from "./payments";
+import { BusinessFigures } from "./BusinessFinance";
+import { financeText, fmtDay, fmtMoney, LINK_LABEL, overlapping, parseRubles, paymentErrorText, plusMonthsMinusDay, stateText, STATUS_LABEL, STATUSES } from "./payments";
 
 // «Оплаты клиентов» (Issue #93, docs/ADMIN.md 4а): раздел «ДДС и финансы». Оплаты вносятся вручную, платежей и
 // списаний здесь нет. Оплата описывает период и в ДДС не входит: деньги считаются только по операциям выписок.
@@ -46,7 +47,7 @@ function List() {
   const api = useApi();
   const [page, setPage] = useState(0);
   const q = useAsync(() => api.listPaymentClients(page * 100), [api, page]);
-  const head = <PageHead title="Оплаты клиентов" sub="Статус аккаунта и оплаченный период. Оплаты вносятся вручную; в ДДС они не входят, деньги считаются по выпискам." />;
+  const head = <PageHead title="Оплаты клиентов" sub="Статус аккаунта и оплаченный период. Оплаты вносятся вручную. Поступления учитываются по выпискам." />;
   if (q.status === "loading") return <div className="stack-lg">{head}<LoadingBlock rows={4} label="Загружаем клиентов" /></div>;
   if (q.status === "error") return <div className="stack-lg">{head}<Gatekeeper error={q.error} title="Не удалось загрузить оплаты" retry={q.retry} /></div>;
   const d = q.data;
@@ -54,9 +55,9 @@ function List() {
     <div className="stack-lg">
       {head}
       <Banner kind="admin">
-        Всего клиентов: {d.total}. Активных: {d.active}. Статус не задан: {d.status_unset}. Оплачено сейчас: {d.paid_now}. Истекает в ближайшие 14 дней: {d.expiring}. Просрочено: {d.expired}. Без данных об оплате: {d.no_data}.
+        Всего проектов: {d.total}. Активных: {d.active}. Статус не задан: {d.status_unset}. С периодом оплаты на сегодня без учета договора: {d.paid_now}. Истекает в ближайшие 14 дней: {d.expiring}. Просрочено: {d.expired}. Без данных об оплате: {d.no_data}.
       </Banner>
-      {commerceSummaryText(d.commerce) && <Banner kind="admin">{commerceSummaryText(d.commerce)}</Banner>}
+      <BusinessFigures summary={d.commerce} today={d.today} />
       {d.items.length === 0 ? (
         <EmptyState title="Нет данных">{page > 0 ? "На этой странице клиентов нет." : "Клиентов пока нет."}</EmptyState>
       ) : (

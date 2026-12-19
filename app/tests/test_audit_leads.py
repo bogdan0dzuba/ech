@@ -19,7 +19,7 @@ from sqlalchemy import select, text
 from test_admin_team import actions, age, login_as
 from test_audit_api import Prober, lead, start  # noqa: F401  (вспомогательные для публичной части)
 
-from echo_api import audit_leads, audit_retention, audit_service, crypto
+from echo_api import admin_leads_routes, audit_leads, audit_pdf, audit_retention, audit_service, crypto
 from echo_api.main import app
 from echo_api.models import AuditReport, Client, PlatformAuditLog, PlatformSetting
 
@@ -155,9 +155,15 @@ def test_access_matrix(web, db, gw, monkeypatch):
     web.post("/api/admin/admins", json={"login": "olga"}, headers=H)
     assert olga.get("/api/admin/audit-leads").json() == {"error": "section_closed"}
     assert olga.get("/api/admin/audit-consent").json() == {"error": "section_closed"}
+    rid = make_lead(db, kind="phone", value="+79990000000", status="in_work")
+    row(db, rid).result = {"checks": [], "preview_ids": []}
+    db.commit()
+    pdf = f"/api/admin/audit-leads/{rid}/pdf"
+    assert olga.post(pdf, headers=H).json() == {"error": "section_closed"}
     olga_id = db.scalar(text("SELECT id FROM app_user WHERE yandex_login = 'olga'"))
     web.put(f"/api/admin/admins/{olga_id}/sections", json={"sections": ["leads"]}, headers=H)
     assert olga.get("/api/admin/audit-leads").status_code == 200
+    assert olga.post(pdf, headers=H).content.startswith(b"%PDF")
     # админ с разделом включить сбор не может ни при каких условиях
     assert olga.put("/api/admin/audit-consent", json={"version": "2026-12-10", "confirmed": ALL},
                     headers=H).json() == {"error": "super_admin_only"}
@@ -214,6 +220,54 @@ def test_reveal_returns_contact_and_logs_without_value(boss, db, caplog):
     assert boss.post("/api/admin/audit-leads/not-a-uuid/contact", headers=H).status_code == 404
 
 
+def test_manager_pdf_needs_a_current_phone_lead_and_ready_report(boss, db):
+    old = make_lead(db, kind="phone", value="+79990000000", status="in_work", days=366)
+    assert boss.get("/api/admin/audit-leads").json()["items"][0]["contact_masked"] is None
+    assert boss.post(f"/api/admin/audit-leads/{old}/contact", headers=H).status_code == 404
+    assert boss.post(f"/api/admin/audit-leads/{old}/pdf", headers=H).status_code == 404
+    for rid in (make_lead(db, status="in_work"), make_lead(db, kind="phone", value="+79990000000")):
+        assert boss.post(f"/api/admin/audit-leads/{rid}/pdf", headers=H).json() == {"error": "pdf_unavailable"}
+    new = make_lead(db, kind="phone", value="+79990000000", status="in_work")
+    assert boss.post(f"/api/admin/audit-leads/{new}/pdf", headers=H).json() == {"error": "not_ready"}
+    assert not log_rows(db, "audit_lead.pdf")
+
+
+def test_manager_pdf_uses_public_checks_only_and_revocation_closes_access(boss, db, monkeypatch):
+    client = Client(name="Клиент", slug="klient-" + uuid.uuid4().hex[:6])
+    db.add(client)
+    db.commit()
+    rid = make_lead(db, kind="phone", value="+79990000000", status="in_work", client=client.id)
+    report = row(db, rid)
+    report.result = {"checks": [{"group": "site", "id": "test", "title": "Проверка", "status": "ok",
+                                 "summary": "Итог", "detail": "Подробности"}], "preview_ids": []}
+    db.commit()
+    calls = []
+
+    def render(*args, **kwargs):
+        calls.append((args, kwargs))
+        return b"%PDF-test"
+
+    monkeypatch.setattr(audit_pdf, "render", render)
+    monkeypatch.setattr(admin_leads_routes, "pdf_limiter", audit_service.MemoryLimiter(maximum=1))
+    path = f"/api/admin/audit-leads/{rid}"
+    r = boss.post(path + "/pdf", headers=H)
+    assert r.content == b"%PDF-test" and r.headers["content-type"] == "application/pdf"
+    assert r.headers["cache-control"] == "no-store" and r.headers["referrer-policy"] == "no-referrer"
+    assert r.headers["content-disposition"].startswith("attachment;")
+    args, kwargs = calls[0]
+    assert kwargs["full"] is True and args[3]["checks"][0]["detail"] == "Подробности"
+    assert str(client.id) not in str(calls) and "79990000000" not in str(calls)
+    assert row(db, rid).lead_status == "in_work"
+    assert boss.post(path + "/pdf", headers=H).status_code == 429
+    assert boss.post(path + "/erase", json={}, headers=H).status_code == 200
+    assert row(db, rid).client_id == client.id
+    assert boss.post(path + "/pdf", headers=H).status_code == 404
+    assert len(calls) == 1
+    entries = log_rows(db, "audit_lead.")
+    assert [e.action for e in entries] == ["audit_lead.pdf", "audit_lead.erase"]
+    assert entries[0].object_id == str(rid) and entries[0].detail == {}
+
+
 def test_status_moves_forward_only(boss, db):
     rid = make_lead(db)
     url = f"/api/admin/audit-leads/{rid}/status"
@@ -238,7 +292,7 @@ def test_processed_lead_is_not_replaced_by_visitor(db, boss, monkeypatch, caplog
     assert lead(pub, key).status_code == 200
     rid = db.scalar(select(AuditReport.id))
     boss.post(f"/api/admin/audit-leads/{rid}/status", json={"status": "in_work"}, headers=H)
-    r = lead(pub, key, value="@other_person")
+    r = lead(pub, key, value="+79990000001")
     assert (r.status_code, r.json()) == (409, {"error": "already_processed"})
 
 
@@ -380,7 +434,7 @@ def test_enable_then_public_lead_then_disable(boss, db, monkeypatch):
     assert lead(pub, key).status_code == 200
     assert lead(pub, key, version="2026-01-01").json() == {"error": "consent_version_mismatch"}
     rid = db.scalar(select(AuditReport.id))
-    assert boss.post(f"/api/admin/audit-leads/{rid}/contact", headers=H).json()["value"] == "@ivan_seo"
+    assert boss.post(f"/api/admin/audit-leads/{rid}/contact", headers=H).json()["value"] == "+79990000000"
     off = boss.post("/api/admin/audit-consent/off", headers=H)
     assert off.json()["enabled"] is False and off.json()["version"] is None
     key2 = start(pub, "other.ru").json()["key"]

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
 import { useApi } from "../api/context";
-import type { ClientInvite, ClientInviteList, InviteStartMode, PackageKind } from "../api/types";
+import type { Api, ClientInvite, ClientInviteList, InviteStartMode, PackageKind } from "../api/types";
 import { Badge, Banner, toast } from "../ui/kit";
 import { fmtDateTime, isReauth } from "./aiKeys";
 import {
@@ -48,10 +48,68 @@ const EMPTY: InviteFormValues = {
   trialDays: "14", startMode: "signup", startOn: "",
 };
 
+function PrepareForm({ data, onSave }: {
+  data: ClientInviteList;
+  onSave: (input: Parameters<Api["prepareClient"]>[0]) => Promise<boolean>;
+}) {
+  const [values, set] = useState(EMPTY);
+  const [error, setError] = useState<string | null>(null);
+  const [saving, setSaving] = useState(false);
+  async function submit(event: FormEvent) {
+    event.preventDefault();
+    if (saving) return;
+    const body = inviteInput(values);
+    if (typeof body === "string") return setError(body);
+    if (!body.company || !body.plan_id) return setError("Укажите компанию и выберите тариф.");
+    setError(null);
+    setSaving(true);
+    try {
+      if (await onSave({ company: body.company, plan_id: body.plan_id, price_minor: body.price_minor,
+        months: body.months, start_on: values.startOn || undefined })) set(EMPTY);
+    } finally {
+      setSaving(false);
+    }
+  }
+  const plan = data.plans.find((p) => p.id === values.plan);
+  return (
+    <details className="card">
+      <summary>Создать карточку для оплаты</summary>
+      <form className="stack" onSubmit={(e) => void submit(e)}>
+        <p>Письмо не отправится. Запишите поступление в разделе «Финансы» → «Оплаты клиентов», затем пригласите клиента по почте.</p>
+        <label>Компания
+          <input className="input" required maxLength={200} value={values.company} onChange={(e) => set({ ...values, company: e.target.value })} />
+        </label>
+        <label>Платный тариф
+          <select className="input" required value={values.plan} onChange={(e) => set({ ...values, plan: e.target.value })}>
+            <option value="">Выберите тариф</option>
+            {data.plans.map((p) => <option key={p.id} value={p.id}>{p.title} · {p.articles_per_month} в месяц</option>)}
+          </select>
+        </label>
+        {!data.plans.length && <p>Добавьте тариф в разделе «Финансы» → «Тарифы».</p>}
+        <div className="row">
+          <label>Цена в месяц, ₽
+            <input className="input" inputMode="decimal" placeholder={plan?.price_minor ? rub(plan.price_minor) : "по тарифу"} value={values.price} onChange={(e) => set({ ...values, price: e.target.value })} />
+          </label>
+          <label>Срок, месяцев
+            <input className="input" inputMode="numeric" placeholder={String(plan?.term_months ?? "")} value={values.months} onChange={(e) => set({ ...values, months: e.target.value })} />
+          </label>
+          <label>Дата начала тарифа
+            <input className="input" type="date" value={values.startOn} onChange={(e) => set({ ...values, startOn: e.target.value })} />
+          </label>
+        </div>
+        <p className="hint">Если дату не задать, срок тарифа начнется сегодня по Москве. Доступ откроется только после оплаты и приглашения.</p>
+        {error && <span className="error-text" role="alert">{error}</span>}
+        <button className="btn" type="submit" disabled={saving || !plan}>{saving ? "Сохраняем…" : "Создать карточку без доступа"}</button>
+      </form>
+    </details>
+  );
+}
+
 /** Форма приглашения (решение 945, п. 7). Почта обязательна, остальное по желанию; тариф, цену, срок и начало
  * обслуживания видит только тот, кто может назначать тарифы (раздел «Финансы»). */
-function InviteForm({ data, busy, error, onSubmit, onCancel }: { data: ClientInviteList; busy: boolean; error: string | null; onSubmit: (v: InviteFormValues) => Promise<boolean>; onCancel: () => void }) {
+function InviteForm({ data, busy, error, onSubmit, onCancel }: { data: ClientInviteList; busy: boolean; error: string | null; onSubmit: (v: InviteFormValues, prepared?: string) => Promise<boolean>; onCancel: () => void }) {
   const [v, setV] = useState<InviteFormValues>(EMPTY);
+  const [prepared, setPrepared] = useState("");
   const [local, setLocal] = useState<string | null>(null);
   const set = <K extends keyof InviteFormValues>(key: K, value: InviteFormValues[K]) => {
     setV((x) => ({ ...x, [key]: value }));
@@ -71,22 +129,32 @@ function InviteForm({ data, busy, error, onSubmit, onCancel }: { data: ClientInv
       return;
     }
     setLocal(null);
-    if (await onSubmit(v)) setV(EMPTY);
+    if (data.paid_only && !prepared) return setLocal("Выберите карточку клиента.");
+    if (await onSubmit(v, data.paid_only ? prepared : undefined)) setV(EMPTY);
   };
   return (
     <form className="card stack" onSubmit={(e) => void submit(e)} noValidate aria-label="Пригласить клиента">
       <h2>Пригласить клиента</h2>
-      <p className="muted">{INVITE_HINT}</p>
+      <p className="muted">{data.paid_only ? "Выберите карточку с действующим оплаченным тарифом. Клиент получит код входа на указанную почту." : INVITE_HINT}</p>
       {data.signup_closed && <p className="hint">{SIGNUP_CLOSED_NOTE}</p>}
       <div className="field">
         <label htmlFor="ci-email">Электронная почта клиента</label>
         <input id="ci-email" type="email" className={`input ${shown ? "invalid" : ""}`} value={v.email} maxLength={254} autoComplete="off" spellCheck={false} placeholder="name@company.ru" onChange={(e) => set("email", e.target.value)} aria-invalid={shown ? true : undefined} aria-describedby={shown ? "ci-email-err" : undefined} />
       </div>
-      <div className="field">
+      {data.paid_only ? (
+        <div className="field">
+          <label htmlFor="ci-card">Карточка клиента</label>
+          <select id="ci-card" className="input" value={prepared} onChange={(e) => { setPrepared(e.target.value); setLocal(null); }}>
+            <option value="">Выберите карточку</option>
+            {data.prepared?.map((c) => <option key={c.id} value={c.id}>{c.name} · {c.slug}</option>)}
+          </select>
+          {!data.prepared?.length && <span className="hint">Нет свободных карточек. Создайте карточку для оплаты.</span>}
+        </div>
+      ) : <div className="field">
         <label htmlFor="ci-company">Компания (необязательно)</label>
         <input id="ci-company" className="input" value={v.company} maxLength={200} onChange={(e) => set("company", e.target.value)} aria-describedby="ci-company-h" />
         <span id="ci-company-h" className="hint">{COMPANY_HINT}</span>
-      </div>
+      </div>}
       <div className="row">
         <div className="field">
           <label htmlFor="ci-contact">Контактное лицо (необязательно)</label>
@@ -103,7 +171,7 @@ function InviteForm({ data, busy, error, onSubmit, onCancel }: { data: ClientInv
         <input id="ci-site" className="input" value={v.site} maxLength={300} placeholder="company.ru" spellCheck={false} onChange={(e) => set("site", e.target.value)} aria-describedby="ci-site-h" />
         <span id="ci-site-h" className="hint">{SITE_HINT}</span>
       </div>
-      {data.can_set_plan && data.plans.length > 0 && (
+      {!data.paid_only && data.can_set_plan && data.plans.length > 0 && (
         <fieldset className="stack">
           <legend>Тариф и начало обслуживания</legend>
           <div className="field">
@@ -204,7 +272,7 @@ function InviteRow({ inv, busy, onResend, onCancel }: { inv: ClientInvite; busy:
       </td>
       <td data-label="Статус">
         <span className="stack">
-          <Badge tone={st.tone} plain={!st.tone}>{st.label}</Badge>
+          <Badge tone={st.tone} plain={!st.tone}>{inv.needs_payment_link ? "Нет связи с оплатой" : st.label}</Badge>
           <span className="xs muted">
             {inv.status === "registered"
               ? `${dayText(inv.registered_at)}${inv.client_name ? `, клиент «${inv.client_name}»` : ", аккаунта уже нет"}`
@@ -233,10 +301,12 @@ function InviteRow({ inv, busy, onResend, onCancel }: { inv: ClientInvite; busy:
           </span>
         ) : (
           <span className="row">
+            {inv.needs_payment_link ? <span className="xs muted">Доступ закрыт. Отмените старое приглашение и выдайте новое на оплаченную карточку.</span> : <>
             <button className="btn sm" disabled={busy || !inv.can_resend || wait !== null} onClick={onResend} title={wait ?? undefined}>
               {busy ? "Отправляем…" : "Отправить заново"}
             </button>
             <button className="btn ghost sm" disabled={busy} onClick={() => void copy(inviteCopyText(inv))}>Скопировать текст</button>
+            </>}
             <button className="btn ghost sm" disabled={busy} onClick={() => setAsking(true)}>Отменить</button>
             {wait && <span className="xs muted">{wait}</span>}
             {!inv.can_resend && <span className="xs muted">Писем больше не отправляем: передайте текст сами</span>}
@@ -312,7 +382,22 @@ export default function ClientInvites() {
     return inviteErrorText(e);
   };
 
-  async function create(v: InviteFormValues): Promise<boolean> {
+  async function prepare(input: Parameters<Api["prepareClient"]>[0]) {
+    setNotice(null);
+    try {
+      const card = await api.prepareClient(input);
+      if (!alive.current) return false;
+      setReauth(false);
+      setNotice({ kind: "info", text: "Карточка «" + card.name + "» (" + card.slug + ") создана без доступа. Внесите платеж в «Финансы» → «Оплаты клиентов» и вернитесь к приглашению." });
+      await load();
+      return true;
+    } catch (e) {
+      if (alive.current) setNotice({ kind: "crit", text: failure(e) });
+      return false;
+    }
+  }
+
+  async function create(v: InviteFormValues, prepared?: string): Promise<boolean> {
     const body = inviteInput(v);
     if (typeof body === "string") {
       setFormError(body);
@@ -322,7 +407,7 @@ export default function ClientInvites() {
     setFormError(null);
     setNotice(null);
     try {
-      const inv = await api.createClientInvite(body);
+      const inv = await api.createClientInvite(prepared ? { ...body, prepared_client_id: prepared } : body);
       if (!alive.current) return false;
       setReauth(false);
       setOpen(false);
@@ -378,12 +463,15 @@ export default function ClientInvites() {
   const { open: pending, registered } = splitInvites(data?.items ?? []);
   return (
     <section className="stack" aria-label="Приглашения клиентов">
-      {!open && (
+      {data?.paid_only && !data.can_set_plan && <p>Приглашение после оплаты выдает администратор с доступом к разделам «Клиенты» и «Финансы».</p>}
+      {data?.paid_only && data.can_set_plan && data.signup_closed && <p>Сейчас приглашения выдает только суперадмин.</p>}
+      {data?.paid_only && data.can_set_plan && !data.signup_closed && <PrepareForm data={data} onSave={prepare} />}
+      {!open && (!data?.paid_only || (data.can_set_plan && !data.signup_closed)) && (
         <div className="row">
           <button className="btn primary" disabled={!data} onClick={() => { setOpen(true); setFormError(null); setNotice(null); }}>
             Пригласить клиента
           </button>
-          {pending.length > 0 && <span className="muted">{`Ждут регистрации: ${pending.filter((i) => i.status === "invited").length}`}</span>}
+          {pending.length > 0 && <span className="muted">{`Ждут регистрации: ${pending.filter((i) => !i.needs_payment_link && i.status === "invited").length}`}</span>}
         </div>
       )}
       {loadError && (

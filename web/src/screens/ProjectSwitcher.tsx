@@ -129,6 +129,7 @@ export function ProjectSwitcher() {
                 Адрес сайта (можно указать позже)
                 <input value={site} onChange={(e) => setSite(e.target.value)} maxLength={300} placeholder="example.ru" autoComplete="off" inputMode="url" />
               </label>
+              <p className="small muted">Для нового сайта тариф и оплату оформляют отдельно. Оплата другого сайта на него не переносится.</p>
               {error && <div className="err" role="alert">{error}</div>}
               <div className="row">
                 <button type="submit" className="btn sm primary" disabled={busy || name.trim() === ""}>

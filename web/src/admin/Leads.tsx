@@ -5,6 +5,7 @@ import { Badge, Banner, EmptyState, ErrorState, LoadingBlock, PageHead } from ".
 import { AdminOnlyNotice, SectionClosedNotice } from "./AdminOnly";
 import { fmtDateTime, isAdminOnly, isReauth, isSectionClosed } from "./aiKeys";
 import { CONSENT_VERSION_RE, daysLeft, KIND_LABEL, leadErrorText, nextStatus, STATUS_LABEL, todayIso } from "./leads";
+import { saveBlob } from "./ledger";
 import { needsReauth, TEAM_REAUTH_TEXT } from "./team";
 import { TotpReauth } from "./Totp";
 
@@ -224,7 +225,11 @@ export default function Leads() {
   const load = useCallback(
     async (before?: string) => {
       if (before) setMore(true);
-      else setState("loading");
+      else {
+        setState("loading");
+        setShown({});
+        setAskErase(null);
+      }
       try {
         const [p, c] = await Promise.all([api.listAuditLeads({ status: filter || undefined, before }), before ? Promise.resolve(null) : api.getAuditConsent()]);
         setPage(p);
@@ -242,9 +247,6 @@ export default function Leads() {
     [api, filter],
   );
   useEffect(() => {
-    // контакты, показанные на экране, при смене фильтра и перезагрузке не сохраняются
-    setShown({});
-    setAskErase(null);
     void load();
   }, [load]);
 
@@ -265,13 +267,32 @@ export default function Leads() {
     const r = await act(id, () => api.revealAuditLead(id));
     if (r) setShown((old) => ({ ...old, [id]: r.value }));
   }
+  async function download(l: AuditLead) {
+    const file = await act(l.id, () => api.getAuditLeadPdf(l.id));
+    if (file) {
+      saveBlob(file, `echo-ai-audit-${l.domain.replace(/[^a-z0-9.-]/gi, "_")}.pdf`);
+      setNotice(`Скачивание отчета для ${l.domain} началось. Отправьте файл вручную согласованным способом.`);
+    } else {
+      setShown({});
+    }
+  }
   async function advance(l: AuditLead) {
     const step = nextStatus(l.status);
     if (!step) return;
     const r = await act(l.id, () => api.setAuditLeadStatus(l.id, step.to));
     if (r) {
-      setItems((old) => old.map((x) => (x.id === l.id ? r : x)));
-      void api.getAuditConsent().then(setConsent, () => undefined);
+      // До взятия в работу посетитель еще мог заменить контакт.
+      setShown({});
+      if (filter || !l.status || !r.status) {
+        void load();
+      } else {
+        const from = l.status, to = r.status;
+        setItems((old) => old.map((x) => (x.id === l.id ? r : x)));
+        setPage((p) => p && ({
+          ...p,
+          counts: { ...p.counts, [from]: Math.max(0, p.counts[from] - 1), [to]: p.counts[to] + 1 },
+        }));
+      }
     }
   }
   async function erase(l: AuditLead) {
@@ -301,7 +322,6 @@ export default function Leads() {
       />
       {state === "loading" && <LoadingBlock rows={4} label="Загружаем заявки" />}
       {state === "error" && <ErrorState title="Не удалось загрузить заявки" hint={leadErrorText(error)} onRetry={() => void load()} />}
-      {state === "ready" && consent && <ConsentCard consent={consent} onChanged={setConsent} onReauth={() => void load()} />}
       {state === "ready" && (
         <section className="stack" aria-labelledby="leads-list-h">
           <div className="panel-title" style={{ marginBottom: 0 }}>
@@ -312,6 +332,12 @@ export default function Leads() {
               </span>
             )}
           </div>
+          {counts && counts.total > 0 && (
+            <p className="small" style={{ margin: 0 }}>
+              Возьмите заявку в работу, откройте телефон и позвоните. Уточните сайт и согласуйте, куда отправить полный отчет.
+              Скачайте PDF и отправьте его вручную. Скачивание фиксируется в журнале и не меняет статус заявки.
+            </p>
+          )}
           <div className="field" style={{ maxWidth: 280 }}>
             <label htmlFor="leads-filter">Показать</label>
             <select id="leads-filter" className="input" value={filter} onChange={(e) => setFilter(e.target.value as "" | LeadStatus)}>
@@ -343,11 +369,20 @@ export default function Leads() {
                   {items.map((l) => {
                     const left = daysLeft(l.expires_at);
                     const step = nextStatus(l.status);
+                    const expired = left !== null && left <= 0;
+                    const canDownload = l.contact_kind === "phone" && l.consent_version && !expired &&
+                      (l.status === "in_work" || l.status === "done") && l.report_status === "done";
+                    const statusButton = step && (
+                      <button className="btn sm" disabled={busy === l.id || expired} onClick={() => void advance(l)}>
+                        {step.label}
+                      </button>
+                    );
                     return (
                       <tr key={l.id}>
                         <td className="nowrap">{fmtDateTime(l.lead_at)}</td>
                         <td>
                           {l.domain}
+                          {l.checked_at && <div className="faint small">Проверка {fmtDateTime(l.checked_at)}</div>}
                           {l.claimed && <div className="faint small">привязан к клиенту</div>}
                         </td>
                         <td>
@@ -369,8 +404,9 @@ export default function Leads() {
                         </td>
                         <td>
                           <span className="row" style={{ flexWrap: "wrap", gap: 6 }}>
+                            {l.status === "new" && statusButton}
                             {shown[l.id] === undefined ? (
-                              <button className="btn sm" disabled={busy === l.id || l.contact_readable === false} onClick={() => void reveal(l.id)}>
+                              <button className="btn sm" disabled={busy === l.id || expired || l.contact_readable === false} onClick={() => void reveal(l.id)}>
                                 Показать контакт
                               </button>
                             ) : (
@@ -387,11 +423,12 @@ export default function Leads() {
                                 Скрыть
                               </button>
                             )}
-                            {step && (
-                              <button className="btn sm" disabled={busy === l.id} onClick={() => void advance(l)}>
-                                {step.label}
+                            {canDownload && (
+                              <button className="btn admin sm" disabled={busy === l.id} onClick={() => void download(l)}>
+                                Скачать полный PDF
                               </button>
                             )}
+                            {l.status !== "new" && statusButton}
                             {askErase === l.id ? (
                               <>
                                 <button className="btn danger sm" disabled={busy === l.id} onClick={() => void erase(l)}>
@@ -424,6 +461,7 @@ export default function Leads() {
           )}
         </section>
       )}
+      {state === "ready" && consent && <ConsentCard consent={consent} onChanged={setConsent} onReauth={() => void load()} />}
       {state === "ready" && page && <RevokeCard limit={page.revoke_working_days} onDone={() => void load()} />}
     </div>
   );

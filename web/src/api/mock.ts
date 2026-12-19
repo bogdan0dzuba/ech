@@ -3471,6 +3471,9 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       await delay(80);
       if (!/^\d{6}$/.test(code.replace(/\s/g, ""))) throw new ApiRequestError("bad_code", 400, { attempts_left: 4 });
     },
+    async prepareClient() {
+      throw new ApiRequestError("mode_changed", 409);
+    },
     async listClientInvites(): Promise<ClientInviteList> {
       need();
       if (state.scenario !== "admin") throw new ApiRequestError("admin_only", 403);
@@ -3554,6 +3557,11 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       const l = demoLeads.find((x) => x.id === id);
       if (!l) throw new ApiRequestError("not_found", 404);
       return { id, kind: l.contact_kind ?? "", value: l.value };
+    },
+    async getAuditLeadPdf(id: string) {
+      needAdmin();
+      if (!demoLeads.some((l) => l.id === id)) throw new ApiRequestError("not_found", 404);
+      throw new ApiRequestError("demo_pdf", 409);
     },
     async setAuditLeadStatus(id: string, status: "in_work" | "done") {
       needAdmin();

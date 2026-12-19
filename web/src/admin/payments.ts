@@ -174,12 +174,12 @@ export function commerceSummaryText(s: FinCommerceSummary | null): string | null
   if (!s) return null;
   const rub = (m: number) => fmtMoney(m, "RUB");
   const parts = [
-    `Платящих клиентов: ${s.paying}`,
-    `выручка по договорам в месяц: ${rub(s.mrr_minor)}`,
-    `средний платеж: ${s.avg_minor === null ? "нет данных" : rub(s.avg_minor)}`,
+    `Сайтов с действующим договором: ${s.paying}`,
+    `сумма договоров в месяц: ${s.paying > 0 && s.paying === s.price_missing ? "нет данных" : rub(s.mrr_minor)}`,
+    `средняя цена сайта: ${s.avg_minor === null ? "нет данных" : rub(s.avg_minor)}`,
     `ожидается за 30 дней: ${rub(s.expected_30d_minor)}`,
   ];
   if (s.price_missing) parts.push(`цена не задана: ${s.price_missing}`);
-  if (s.internal) parts.push(`внутренних проектов вне выручки: ${s.internal}`);
-  return `${parts.join(", ")}. Это договорные суммы, а не поступления: поступления считает ДДС по выпискам.`;
+  if (s.internal) parts.push(`внутренних проектов вне расчета: ${s.internal}`);
+  return `${parts.join(", ")}. Поступления учитываются отдельно по выпискам.`;
 }

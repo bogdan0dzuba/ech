@@ -148,12 +148,14 @@ def sign_in(db: Session, info, settings: Settings) -> AppUser:
         user = db.scalar(select(AppUser).where(AppUser.yandex_uid == info.uid))
         created = user is None
         if created:
-            if not access.signup_allowed(db, settings, {access.identity_lenient(info.login)} - {None}):
+            allowed, target = access.registration_target(
+                db, settings, {access.identity_lenient(info.login)} - {None}, yandex=True)
+            if not allowed:
                 raise AuthError("signup_closed")
             user = AppUser(yandex_uid=info.uid, yandex_login=info.login, display_name=info.display_name)
             # владелец платформы получает такой же клиент, как любой человек: Echo AI и Лида это его обычные проекты
             # (решение 99, Issue #440), особого клиента и сайта при входе нет
-            client = Client(name=info.display_name, slug=_new_slug(db))
+            client = target or Client(name=info.display_name, slug=_new_slug(db))
             db.add_all([user, client])
             db.flush()
             db.add(Membership(user_id=user.id, client_id=client.id, role="owner"))
@@ -195,11 +197,12 @@ def sign_in_email(db: Session, email: str, settings: Settings) -> AppUser:
     for attempt in (1, 2):
         user = db.scalar(select(AppUser).where(AppUser.email == email))
         if user is None:
-            if not access.signup_allowed(db, settings, {access.identity_lenient(email)} - {None}):
+            allowed, target = access.registration_target(db, settings, {access.identity_lenient(email)} - {None})
+            if not allowed:
                 raise AuthError("signup_closed")
             name = _name_from_email(email)
             user = AppUser(email=email, email_verified_at=now(), display_name=name)
-            client = Client(name=name, slug=_new_slug(db))
+            client = target or Client(name=name, slug=_new_slug(db))
             db.add_all([user, client])
             db.flush()
             db.add(Membership(user_id=user.id, client_id=client.id, role="owner"))

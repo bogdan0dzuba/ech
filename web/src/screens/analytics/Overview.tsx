@@ -39,8 +39,8 @@ export function Overview({ period, range, system, scope, google, support, openTa
   const goals = useAsync<MetricPeriods | null>(() => api.getMetricPeriods("goals", period, opt), [api, period, rk]);
   const gsearch = useAsync<MetricPeriods | null>(() => (google.gsc ? api.getMetricPeriods("google_search", period, opt) : Promise.resolve(null)), [api, period, rk, google.gsc]);
   const gtraffic = useAsync<MetricPeriods | null>(() => (google.ga4 ? api.getMetricPeriods("google_traffic", period, opt) : Promise.resolve(null)), [api, period, rk, google.ga4]);
-  // вклад статей режиму поддержки закрыт (нет в ALLOWED_GET); за свои даты сервер считает его суммой дней (article_days)
-  const contrib = useAsync<ArticlesContribution | null>(() => (support ? Promise.resolve(null) : api.getArticlesContribution(period, r)), [api, period, rk, support]);
+  // За свои даты сервер считает вклад суммой дней. Поддержке сервер скрывает числа Google.
+  const contrib = useAsync<ArticlesContribution | null>(() => api.getArticlesContribution(period, r), [api, period, rk]);
   // Яндекс по адресам статей под фильтром групп (решение 879): сервер сам говорит, считается ли группа
   const yscope = useAsync<MetricPeriods | null>(
     () => (scope === "site" || support ? Promise.resolve(null) : api.getMetricPeriods("search", period, { ...opt, scope: scope === "echo" ? "echo" : "rest" })),
@@ -284,11 +284,10 @@ const yandexScopeTiles = (scope: Exclude<Scope, "site">): TileDef[] => {
 
 function ScopeOverview({ scope, period, system, google, support, contrib, yandex, markers: marks }: { scope: Exclude<Scope, "site">; period: AnalyticsPeriod; system: System; google: GoogleShown; support: boolean; contrib: Load<ArticlesContribution | null>; yandex: Load<MetricPeriods | null>; markers: ChartMarkers | null }) {
   const [picked, setPicked] = useState<string | null>(null);
-  if (support) return <EmptyState title="В режиме поддержки не показываются">Разделение по материалам Echo AI видит только клиент. Выберите «Весь сайт».</EmptyState>;
   if (contrib.status === "loading") return <LoadingBlock rows={3} label="Загружаем числа по материалам" />;
   if (contrib.status === "error") return <ErrorState title="Не удалось загрузить числа по материалам" hint={errorText(contrib.error)} onRetry={contrib.retry} />;
   const c = contrib.data;
-  const { tiles, notes } = c ? scopeTiles(c, scope, system, google) : { tiles: [] as TileModel[], notes: [] as SourceNote[] };
+  const { tiles, notes } = c ? scopeTiles(c, scope, system, support ? { gsc: false, ga4: false } : google) : { tiles: [] as TileModel[], notes: [] as SourceNote[] };
   if (c && c.status !== "ok" && c.reason && !c.google_search && !c.metrika) notes.unshift({ source: SCOPE_LABEL[scope], text: contribReason(c.reason), connect: false });
   // свои даты начаты до выхода первой статьи: дни до нее не наши, суммы с первой статьи
   if (c?.data_from) notes.unshift({ source: SCOPE_LABEL[scope], text: `числа по статьям с ${fmtDate(c.data_from)}: со дня выхода первой статьи, раньше дни не наши.`, connect: false });
@@ -440,13 +439,12 @@ function SourceBars({ t, system }: { t: TrafficSources; system: System }) {
 
 function TopArticles({ system, scope, google, support, contrib }: { system: System; scope: Scope; google: GoogleShown; support: boolean; contrib: Load<ArticlesContribution | null> }) {
   const body = (() => {
-    if (support) return <p className="small muted">В режиме поддержки не показываются.</p>;
     if (contrib.status === "loading") return <LoadingBlock rows={4} label="Загружаем статьи" />;
     if (contrib.status === "error") return <ErrorState title="Не удалось загрузить статьи" hint={errorText(contrib.error)} onRetry={contrib.retry} />;
     const c = contrib.data;
     if (!c) return null;
     if (c.status !== "ok") return <p className="small">{contribReason(c.reason)}</p>;
-    const g = google.gsc && system !== "yandex" && c.google_search?.status === "ok";
+    const g = !support && google.gsc && system !== "yandex" && c.google_search?.status === "ok";
     // визиты и заявки Метрики через статьи по системам не делятся (все поисковые системы вместе): только при «Все системы»
     const m = system === "all" && c.metrika?.status === "ok";
     if (!g && !m) {

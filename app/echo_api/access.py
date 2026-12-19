@@ -8,7 +8,7 @@
 Кто может зарегистрироваться:
 1. владелец (ECHO_SUPERADMIN_YANDEX_LOGIN): всегда, иначе закрытая регистрация заперла бы его самого;
 2. человек с действующим приглашением в админы или приглашением клиента (раздел «Клиенты», echo_api.client_invites);
-3. по режиму: open всем; allowlist тем, кто в списке кабинета или в ECHO_SIGNUP_ALLOWLIST; closed никому.
+3. в режиме наблюдения: open всем, allowlist по списку кабинета или ECHO_SIGNUP_ALLOWLIST, closed никому.
 Режим из кабинета (platform_setting.signup_mode) важнее ECHO_SIGNUP; пока его не меняли, действует окружение.
 """
 import hmac
@@ -19,7 +19,7 @@ from sqlalchemy import case, delete, func, select
 from sqlalchemy.orm import Session
 
 from echo_api.config import Settings, login_sha256, normalize_login
-from echo_api.models import AccessGrant, AdminAccess, AppUser, PlatformAuditLog, PlatformSetting, now
+from echo_api.models import AccessGrant, AdminAccess, AppUser, Client, PlatformAuditLog, PlatformSetting, now
 
 MODES = ("closed", "allowlist", "open")
 
@@ -146,22 +146,6 @@ def active_invites(db: Session, keys, lock=False) -> list[AccessGrant]:
     return list(db.scalars(query.with_for_update() if lock else query))
 
 
-def client_invited(db: Session, keys, closed: bool = False) -> bool:
-    """Действующее приглашение клиента на один из ключей (решение 894). В режиме «закрыта» регистрацию открывает
-    только приглашение, чей автор сейчас super_admin и не отключен: «закрыта» остается выключателем на случай
-    инцидента, приглашения обычных админов при нем не действуют, пока режим не сменят.
-
-    Строка берется FOR SHARE до commit входа: отмена (DELETE) ждет конца регистрации и видит приглашение
-    использованным, а регистрация после отмены не находит строку (без окна между проверкой и погашением)."""
-    if not keys:
-        return False
-    query = _active(select(AccessGrant.id).where(AccessGrant.kind == "client_invite", AccessGrant.identity.in_(keys)))
-    if closed:
-        query = query.join(AppUser, AppUser.id == AccessGrant.created_by).where(
-            AppUser.platform_role == "super_admin", AppUser.disabled_at.is_(None))
-    return db.scalar(query.limit(1).with_for_update(read=True, of=AccessGrant)) is not None
-
-
 def is_owner_login(settings: Settings, login: str) -> bool:
     """Владелец: логин из ECHO_SUPERADMIN_YANDEX_LOGIN, а без переменной хэш из кода (решение 53). Одна проверка
     для входа (auth_service) и для допуска регистрации."""
@@ -177,21 +161,44 @@ def is_owner(settings: Settings, keys) -> bool:
     return bool(settings.owner_login) and ("ya:" + settings.owner_login) in keys
 
 
-def signup_allowed(db: Session, settings: Settings, keys) -> bool:
+def registration_target(db: Session, settings: Settings, keys, *, yandex=False) -> tuple[bool, Client | None]:
+    """Решение и уже оплаченная карточка для первой регистрации. Вызывается повторно после проверки кода."""
+    from echo_api import client_invites as ci
+    from echo_api.work_access import enforcing
+
     keys = set(keys)
     mode, _ = signup_mode(db, settings)
-    if mode == "open":
-        return True
+    strict = enforcing()
     if not keys:
-        return False
-    if is_owner(settings, keys) or active_invites(db, keys) or client_invited(db, keys, closed=mode == "closed"):
-        return True
+        return not strict and mode == "open", None
+    if (is_owner(settings, keys) and (yandex or not strict)) or active_invites(db, keys, lock=True):
+        return True, None
+    query = _active(select(AccessGrant).where(
+        AccessGrant.kind == "client_invite", AccessGrant.identity.in_(keys)))
+    if mode == "closed":
+        query = query.join(AppUser, AppUser.id == AccessGrant.created_by).where(
+            AppUser.platform_role == "super_admin", AppUser.disabled_at.is_(None))
+    grant = db.scalar(query.order_by(AccessGrant.created_at).limit(1).with_for_update(of=AccessGrant))
+    if grant is not None and grant.invited_client_id is not None:
+        try:
+            return True, ci.paid_client(db, grant.invited_client_id, grant.id)
+        except ci.InviteError:
+            return False, None
+    # Список, открытый режим и старое приглашение без оплаченной карточки не дают доступ.
+    if strict:
+        return False, None
+    if mode == "open" or grant is not None:
+        return True, None
     if mode != "allowlist":
-        return False
+        return False, None
     if keys & server_allowlist(settings):
-        return True
+        return True, None
     listed = select(AccessGrant.id).where(AccessGrant.kind == "signup", AccessGrant.identity.in_(keys))
-    return db.scalar(listed.limit(1)) is not None
+    return db.scalar(listed.limit(1)) is not None, None
+
+
+def signup_allowed(db: Session, settings: Settings, keys) -> bool:
+    return registration_target(db, settings, keys)[0]
 
 
 def audit(db: Session, actor: AppUser | None, action: str, object_id="", **detail) -> None:

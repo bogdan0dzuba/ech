@@ -87,6 +87,7 @@ const WORK_TITLE = "Работа по сайту · для команды";
 
 /** Блок «Управление · для админов». Добавляется только для admin и super_admin. */
 export const ADMIN_NAV: NavItem[] = [
+  { to: "/admin/overview", label: "Обзор бизнеса", icon: ICONS.overview, section: "finance" },
   { to: "/admin/clients", label: "Клиенты", icon: ICONS.users, section: "clients" },
   { to: "/admin/attention", label: "Ждет решения", icon: ICONS.bell, section: "clients" },
   // правила улучшения статей на вымышленных примерах (Issue #859): раздел «Клиенты»

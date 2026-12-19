@@ -33,7 +33,7 @@ def _reason(db: Session, client_id, on: date, *, delivery: bool) -> str | None:
     if on < pkg.started_on:
         return "not_started"
     last = sp.last_day(pkg)
-    if not covers_service(db, pkg, min(on, last), on):
+    if not covers_service(db, pkg, min(on, last), on, lock=not delivery):
         return "payment_required"
     if on <= last:
         return None

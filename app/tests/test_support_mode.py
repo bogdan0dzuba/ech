@@ -247,3 +247,15 @@ def test_disabling_admin_closes_support_session(web, db, gw, monkeypatch):
     assert db.scalar(select(SupportSession.ended_at).where(SupportSession.admin_user_id == uid)) is not None
     ends = db.scalars(select(PlatformAuditLog.detail).where(PlatformAuditLog.action == "support.end")).all()
     assert len(ends) == 1
+
+
+def test_article_contribution_support_read_only_and_exact_route(web, db, gw, monkeypatch):
+    admin, petr, cid = setup_two(web, gw, monkeypatch)
+    assert admin.post("/api/support/start", json=go(cid), headers=H).status_code == 200
+    path = "/api/site/articles-contribution"
+    for params in ({"period": "28"}, {"period": "90"}, {"period": "start"},
+                   {"period": "custom", "from": "2026-11-01", "to": "2026-11-10"}):
+        assert admin.get(path, params=params).status_code == 200
+    assert admin.get(path, params={"period": "bad"}).status_code == 422
+    assert admin.get(path + "/other").json() == {"error": "support_forbidden"}
+    assert admin.post(path, headers=H).json() == {"error": "support_read_only"}

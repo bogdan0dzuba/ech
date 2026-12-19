@@ -65,13 +65,15 @@ def delete_client_counterparty_rules(db: Session, client_id) -> int:
     return db.execute(delete(table).where(table.c.client_id == client_id)).rowcount
 
 
-def covers_service(db: Session, pkg, through, on) -> bool:
+def covers_service(db: Session, pkg, through, on, *, lock=False) -> bool:
     """Покрыт ли период от начала пакета до through уже поступившими оплатами этого проекта."""
     from echo_api.finance.commerce import covered_until
     from echo_api.finance.models import ClientPayment
 
-    periods = db.execute(select(ClientPayment.period_from, ClientPayment.period_to).where(
+    query = select(ClientPayment.period_from, ClientPayment.period_to).where(
         ClientPayment.client_id == pkg.client_id, ClientPayment.voided_at.is_(None),
-        ClientPayment.paid_on <= on)).all()
+        ClientPayment.paid_on <= on)
+    # Аннулирование платежа ждет окончания выдачи приглашения или первого входа.
+    periods = db.execute(query.with_for_update(read=True) if lock else query).all()
     until = covered_until(pkg, periods)
     return until is not None and until >= through

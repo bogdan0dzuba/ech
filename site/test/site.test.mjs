@@ -168,7 +168,7 @@ test('главная: форма аудита по адресу сайта, FAQP
   // Без текста согласия нет ни окна контакта, ни страницы /soglasie/; политика честно пишет, что контакты не собираем
   assert.ok(!h.includes('id="lead"'));
   assert.ok(!existsSync(join(out, 'soglasie')));
-  assert.match(read(out, 'politika-konfidencialnosti/index.html'), /Контакты \(Telegram или телефон\) форма пока не собирает/);
+  assert.match(read(out, 'politika-konfidencialnosti/index.html'), /Номера телефонов форма пока не собирает/);
   assert.match(readFileSync(join(root, '..', '.github', 'workflows', 'server-verify.yml'), 'utf8'), /data-api=/);
   // Поля формы без name: без скрипта ничего не уйдет
   assert.ok(!/<input[^>]*\sname=/.test(h));
@@ -196,7 +196,14 @@ test('с текстом согласия: страница /soglasie/ с title 5
     assert.ok(p.title.length >= 50 && p.title.length <= 60, `title ${p.title.length}`);
     assert.match(String(p.body), /Текст согласия/);
     const h = String(homePage([]).body);
-    assert.match(h, /<dialog class="lead-dlg" id="lead"/);
+    const dialog = h.match(/<dialog class="lead-dlg" id="lead"[\s\S]+?<\/dialog>/)?.[0];
+    assert.ok(dialog);
+    assert.match(dialog, /<form[^>]+method="dialog"/);
+    assert.match(dialog, /id="lead-contact" data-f="contact" type="tel" inputmode="tel"/);
+    assert.match(dialog, /<input type="checkbox" data-f="consent">/);
+    assert.match(dialog, /href="\/soglasie\/"/);
+    assert.match(dialog, /Менеджер свяжется с вами и уточнит, куда отправить файл/);
+    assert.doesNotMatch(dialog, /Telegram|\sname=/);
     assert.match(h, /data-consent="2026-12-10"/);
     SITE.auditPrivacy = '';
     assert.throws(() => requireForAudit(), /заполнено не полностью/);

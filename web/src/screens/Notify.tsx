@@ -299,7 +299,7 @@ function LinkCard({
         <p className="small muted">Привязано максимальное число чатов. Отвяжите ненужный, чтобы привязать новый.</p>
       ) : (
         <>
-          <p className="small muted">Выберите, куда присылать сводки. Бот: {bot}. Код действует 30 минут и работает один раз.</p>
+          <p className="small muted">Выберите получателя и получите код. Подтвердите привязку в Telegram у бота {bot}. После подтверждения чат появится здесь: затем выберите сводки и сохраните настройки. Код действует 30 минут и работает один раз.</p>
           <div className="stack" role="radiogroup" aria-label="Куда присылать">
             {(["private", "group", "channel"] as NotifyPurpose[]).map((p) => (
               <label key={p} className="check-row">

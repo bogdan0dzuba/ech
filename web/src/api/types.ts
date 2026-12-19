@@ -1053,6 +1053,7 @@ export interface AdminSection {
 export type ClientInviteStatus = "invited" | "expired" | "registered";
 export type ClientInviteMailStatus = "accepted" | "unknown" | "rejected" | "disabled" | "rate_limited" | "inactive";
 export interface ClientInvite {
+  needs_payment_link?: boolean;
   id: string;
   email: string;
   company: string | null;
@@ -1092,7 +1093,14 @@ export interface ClientInvitePlan {
   term_months: number;
   price_minor: number | null;
 }
+export interface PreparedClient {
+  id: string;
+  name: string;
+  slug: string;
+}
 export interface ClientInviteList {
+  paid_only?: boolean;
+  prepared?: PreparedClient[];
   items: ClientInvite[];
   can_set_plan: boolean;
   plans: ClientInvitePlan[];
@@ -1103,6 +1111,7 @@ export interface ClientInviteList {
   signup_closed: boolean;
 }
 export interface ClientInviteInput {
+  prepared_client_id?: string;
   email: string;
   company?: string;
   site_url?: string;
@@ -1152,6 +1161,7 @@ export interface SignupAllowItem {
 }
 /** GET и PUT /api/admin/signup. mode_source: откуда режим (interface: выбран здесь, server: задан ECHO_SIGNUP). */
 export interface SignupSettings {
+  paid_only?: boolean;
   mode: SignupMode;
   mode_source: "interface" | "server";
   /** Сколько логинов разрешено в настройках сервера (их здесь не видно). */
@@ -1787,8 +1797,25 @@ export interface FinCommerce {
   /** Оплачено сверх срока пакета до этой даты (оплата на 3 месяца при пакете на 1); null: переплаты нет. */
   paid_beyond_term_until: string | null;
 }
+/** Сводка раздела «Финансы». Даты относятся к текущему месяцу по Москве. */
+export interface BusinessSummary {
+  covered_today: number;
+  expected_missing: number;
+  annual_minor: number | null;
+  estimated_month_minor: number | null;
+  estimated_debt_minor: number | null;
+  estimate_missing: number;
+  marked_minor: number | null;
+  marked_count: number;
+  statement_minor: number | null;
+  statement_complete: boolean;
+  unassigned_minor: number | null;
+  difference_minor: number | null;
+}
 /** Показатели по договорам (решение 945, п. 6): обещанные деньги, не поступившие. */
 export interface FinCommerceSummary {
+  business?: BusinessSummary | null;
+  /** Действующие платные договоры, в том числе без оплаты. */
   paying: number;
   mrr_minor: number;
   /** null: нет ни одного платного пакета с ценой (не ноль). */
@@ -3594,6 +3621,8 @@ export interface Api {
   listAuditLeads(q?: AuditLeadQuery): Promise<AuditLeadPage>;
   /** POST /api/admin/audit-leads/{id}/contact: контакт целиком; каждый показ пишется в журнал действий. */
   revealAuditLead(id: string): Promise<LeadContact>;
+  /** Полный PDF по телефонной заявке. Не отправляет файл и не меняет статус. */
+  getAuditLeadPdf(id: string): Promise<Blob>;
   /** POST /api/admin/audit-leads/{id}/status: new -> in_work -> done, назад нельзя. */
   setAuditLeadStatus(id: string, status: "in_work" | "done"): Promise<AuditLead>;
   /** POST /api/admin/audit-leads/{id}/erase: удалить заявку (отзыв согласия). */
@@ -3733,6 +3762,7 @@ export interface Api {
   cancelAdminInvite(inviteId: string): Promise<void>;
   /** Приглашения клиентов (раздел «Клиенты», миграция 0083). */
   listClientInvites(): Promise<ClientInviteList>;
+  prepareClient(input: { company: string; plan_id: string; price_minor?: number; months?: number; start_on?: string }): Promise<PreparedClient>;
   createClientInvite(input: ClientInviteInput): Promise<ClientInvite>;
   resendClientInvite(inviteId: string): Promise<ClientInvite>;
   cancelClientInvite(inviteId: string): Promise<void>;

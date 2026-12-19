@@ -29,9 +29,10 @@ def test_cleanup_lists_every_application_table(db):
 def test_cleanup_removes_rows_and_restores_trigger_mode(db):
     mode = db.execute(text("SHOW session_replication_role")).scalar_one()
     assert db.execute(text("SELECT count(*) FROM publisher_guard")).scalar_one() == 1
-    # Пропуск таблицы оставляет маркер и обнаруживается проверкой пустоты.
+    # DELETE пропускает маркер, TRUNCATE захватывает его через CASCADE.
+    superuser = db.execute(text("SHOW is_superuser")).scalar_one() == "on"
     db.execute(text(_cleanup_sql([t for t in CLEAN_TABLES if t != "publisher_guard"])))
-    assert db.execute(text("SELECT count(*) FROM publisher_guard")).scalar_one() == 1
+    assert db.execute(text("SELECT count(*) FROM publisher_guard")).scalar_one() == int(superuser)
     db.execute(text(_cleanup_sql(CLEAN_TABLES)))
     for table in CLEAN_TABLES:
         assert db.execute(text("SELECT count(*) FROM " + table)).scalar_one() == 0, table

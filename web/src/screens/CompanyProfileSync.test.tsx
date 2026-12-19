@@ -4,7 +4,7 @@ import { act, cleanup, fireEvent, render, renderHook, screen, waitFor, within } 
 import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { ApiProvider } from "../api/context";
 import { createMockApi } from "../api/mock";
 import { activeProject, setActiveProject } from "../api/project";
@@ -119,21 +119,46 @@ async function until<T>(check: () => T): Promise<T> {
   }
 }
 
-function clockIt(name: string, run: () => Promise<void>, timeout?: number) {
+// При таймауте Vitest завершает тест до его finally. Восстанавливаем часы и в afterEach.
+async function restoreClock() {
+  if (!vi.isFakeTimers()) return;
+  try {
+    await act(async () => { cleanup(); });
+    vi.clearAllTimers();
+  } finally {
+    vi.useRealTimers();
+    setActiveProject(null);
+  }
+}
+afterEach(restoreClock);
+
+function clockIt(
+  name: string,
+  run: (srv: Awaited<ReturnType<typeof fakeServer>>) => Promise<void>,
+  timeout?: number,
+  kind = "ready",
+) {
   it(name, async () => {
+    // Подготовка поддельного сервера использует реальные задержки.
+    const srv = await fakeServer(kind);
     vi.useFakeTimers();
     try {
-      await run();
+      await run(srv);
     } finally {
-      try {
-        await act(async () => { cleanup(); });
-        vi.clearAllTimers();
-      } finally {
-        vi.useRealTimers();
-        setActiveProject(null);
-      }
+      await restoreClock();
     }
   }, timeout);
+}
+
+async function clickWithClock(element: HTMLElement) {
+  const user = userEvent.setup({ advanceTimers: (ms) => vi.advanceTimersByTime(ms) });
+  let settled = false;
+  const click = user.click(element);
+  void click.then(() => { settled = true; }, () => { settled = true; });
+  // RTL завершает асинхронную обертку собственным таймером с нулевой задержкой.
+  for (let i = 0; i < 100 && !settled; i++) await advance(0);
+  if (!settled) throw new Error("Клик не завершился при продвижении часов");
+  await click;
 }
 
 const SLOW = { timeout: 6000 };
@@ -141,8 +166,7 @@ const box = () => screen.getByLabelText("Чем занимается компа�
 const companyText = (s: CompanyProfileState) => s.fields.find((f) => f.id === "company")!.items[0].text;
 
 describe("«О компании»: синхронизация с сервером", () => {
-  clockIt("П1 ответ опроса, ушедший до сохранения, не откатывает сохраненный ввод", async () => {
-    const srv = await fakeServer("researching");
+  clockIt("П1 ответ опроса, ушедший до сохранения, не откатывает сохраненный ввод", async (srv) => {
     mount(srv.api);
     await until(() => screen.getByLabelText("Чем занимается компания"));
     let release!: () => void;
@@ -162,7 +186,7 @@ describe("«О компании»: синхронизация с серверо�
     fireEvent.change(box(), { target: { value: box().value + "!" } });
     await until(() => expect(companyText(srv.state)).toBe("Вентиляция складов, 15 лет!"));
     expect(srv.patches().every((p) => p.version !== undefined)).toBe(true);
-  }, 20000);
+  }, 20000, "researching");
 
   it("П2 смена проекта: несохраненные правки не уходят с заголовком другого проекта", async () => {
     const srv = await fakeServer("ready");
@@ -209,8 +233,7 @@ describe("«О компании»: синхронизация с серверо�
     setActiveProject(null);
   });
 
-  clockIt("П3 501: ввод остается на экране, повторов нет, следующая правка тоже не шлется", async () => {
-    const srv = await fakeServer("ready");
+  clockIt("П3 501: ввод остается на экране, повторов нет, следующая правка тоже не шлется", async (srv) => {
     srv.setPatch(async () => {
       throw new ApiRequestError("not_implemented", 501);
     });
@@ -354,8 +377,7 @@ describe("«О компании»: синхронизация с серверо�
     await waitFor(() => expect(companyText(srv.state)).toBe("Новый текст"), SLOW);
   }, 20000);
 
-  clockIt("набор текста в одном поле: одна операция с последним значением", async () => {
-    const srv = await fakeServer("ready");
+  clockIt("набор текста в одном поле: одна операция с последним значением", async (srv) => {
     mount(srv.api);
     await until(() => screen.getByLabelText("Чем занимается компания"));
     fireEvent.change(box(), { target: { value: "В" } });
@@ -404,8 +426,7 @@ describe("«О компании»: синхронизация с серверо�
     await waitFor(() => expect(srv.log.filter((l) => l.op === "start")).toHaveLength(1));
   });
 
-  clockIt("без права записи правка ничего не шлет", async () => {
-    const srv = await fakeServer("ready");
+  clockIt("без права записи правка ничего не шлет", async (srv) => {
     const wrapper = ({ children }: { children: ReactNode }) => <ApiProvider api={srv.api}>{children}</ApiProvider>;
     const { result } = renderHook(() => useCompanyDraft({ canWrite: false }), { wrapper });
     await until(() => expect(result.current.load.status).toBe("ready"));
@@ -515,8 +536,7 @@ describe("отказ 422 не стопорит очередь (повторна�
 });
 
 describe("синхронизация: защиты внутри хука", () => {
-  clockIt("повтор при сбое сети дольше ожидания смены проекта: после смены запись не идет", async () => {
-    const srv = await fakeServer("ready");
+  clockIt("повтор при сбое сети дольше ожидания смены проекта: после смены запись не идет", async (srv) => {
     let fail = true;
     srv.setPatch(async (v, ops) => {
       if (fail) throw new ApiRequestError("network", 0);
@@ -524,7 +544,7 @@ describe("синхронизация: защиты внутри хука", () =>
     });
     const r = mount(srv.api);
     await until(() => screen.getByLabelText("Чем занимается компания"));
-    fireEvent.click(screen.getByRole("button", { name: "Больше заявок с сайта" }));
+    await clickWithClock(screen.getByRole("button", { name: "Больше заявок с сайта" }));
     await until(() => expect(srv.patches()).toHaveLength(1));
     setActiveProject("project-B");
     fail = false;

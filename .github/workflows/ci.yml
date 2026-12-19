@@ -204,8 +204,9 @@ jobs:
           if-no-files-found: error
           retention-days: 3
   # Итоговая проверка с прежним именем «backend»: оно записано в обязательных проверках main и в scripts/wait-checks.sh.
-  # Зеленая, если все четыре части прошли и вместе покрыли весь собранный набор (scripts/check_test_shards.py), либо если
-  # в PR изменены только документы и части пропущены по решению задания «changes».
+  # Зеленая, если все четыре части и задание backend-check (проверки workflow и unittest scripts) прошли, а части вместе
+  # покрыли весь собранный набор (scripts/check_test_shards.py), либо если в PR изменены только документы и части
+  # и backend-check пропущены по решению задания «changes».
   backend:
     needs: [changes, backend-part, backend-check]
     if: ${{ !cancelled() }}

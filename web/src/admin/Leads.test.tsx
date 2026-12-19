@@ -115,7 +115,7 @@ describe("Заявки аудита", () => {
       lead("c", { status: "in_work", contact_kind: "phone", report_status: "running" }),
     ];
     open({ listAuditLeads: vi.fn().mockResolvedValue(page(items)), getAuditConsent: vi.fn().mockResolvedValue(consent()) });
-    await screen.findByText("срок вышел");
+    await screen.findByText(/срок вышел/);
     expect(screen.queryByText("Скачать полный PDF")).toBeNull();
   });
 

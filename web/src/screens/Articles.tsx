@@ -47,7 +47,7 @@ export default function Articles() {
     <>
       <BlogStatusLine />
       <PageHead title="Статьи на согласовании и в работе" sub={waiting > 0 ? `${plural(waiting, "статья ждет", "статьи ждут", "статей ждут")} вашего решения. Без вашего согласия ничего не публикуется.` : "Вы утверждаете статью, потом она выходит по расписанию."} />
-      <ScrollTabs label="Раздел статей" idPrefix="articles-section" value={section} onChange={setSection} items={[{ id: "work", label: "В работе" }, { id: "published", label: "Опубликованы" }]} />
+      <ScrollTabs label="Раздел статей" idPrefix="articles-section" value={section} onChange={setSection} items={[{ id: "work", label: "Согласование и история" }, { id: "published", label: "Публикации по площадкам" }]} />
       {section === "published" ? <PublishedList /> : <>
       <p className="small"><Link to="/strategy">Открыть план месяца</Link></p>
       <ScrollTabs

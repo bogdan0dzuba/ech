@@ -19,7 +19,7 @@ def enforcing() -> bool:
     return os.getenv("ECHO_PAID_ACCESS", "observe").strip().lower() != "observe"
 
 
-def _reason(db: Session, client_id, on: date, *, delivery: bool) -> str | None:
+def _reason(db: Session, client_id, on: date, *, delivery: bool, lock: bool = False) -> str | None:
     if service_hold.service_hold(db, client_id) is not None:
         return "service_hold"
     internal = db.scalar(select(Client.internal).where(Client.id == client_id))
@@ -33,7 +33,7 @@ def _reason(db: Session, client_id, on: date, *, delivery: bool) -> str | None:
     if on < pkg.started_on:
         return "not_started"
     last = sp.last_day(pkg)
-    if not covers_service(db, pkg, min(on, last), on, lock=not delivery):
+    if not covers_service(db, pkg, min(on, last), on, lock=lock):
         return "payment_required"
     if on <= last:
         return None
@@ -45,7 +45,7 @@ def _reason(db: Session, client_id, on: date, *, delivery: bool) -> str | None:
 
 def paid_access(db: Session, client_id) -> bool:
     """Для нового приглашения остаток прошлого договора не открывает кабинет."""
-    return _reason(db, client_id, sp.today(), delivery=False) is None
+    return _reason(db, client_id, sp.today(), delivery=False, lock=True) is None
 
 
 def allows(db: Session, client_id, operation: str, *, on: date | None = None) -> bool:
@@ -58,3 +58,34 @@ def allows(db: Session, client_id, operation: str, *, on: date | None = None) ->
     block = enforcing()
     log.info("work_access project=%s operation=%s reason=%s enforced=%s", client_id, operation, reason, block)
     return not block
+
+
+def preview(db: Session, on: date) -> dict:
+    """Сверка перед включением. Только счетчики, без имен, контактов и сумм."""
+    from collections import Counter
+
+    from sqlalchemy import func
+
+    from echo_api.models import AccessGrant
+
+    reasons = Counter()
+    for cid in db.scalars(select(Client.id)):
+        reason = _reason(db, cid, on, delivery=True)
+        reasons[reason or "allowed"] += 1
+    old = db.scalar(select(func.count()).select_from(AccessGrant).where(
+        AccessGrant.kind == "client_invite", AccessGrant.used_at.is_(None),
+        AccessGrant.invited_client_id.is_(None), AccessGrant.expires_at > func.now()))
+    return {"day": on.isoformat(), "enforcing": enforcing(), "projects": dict(reasons),
+            "unlinked_invites": old}
+
+
+if __name__ == "__main__":
+    import json
+
+    from sqlalchemy import text
+
+    from echo_api.database import session_factory
+
+    with session_factory()() as session:
+        session.execute(text("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY"))
+        print(json.dumps(preview(session, sp.today()), sort_keys=True))

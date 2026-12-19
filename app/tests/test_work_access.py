@@ -86,3 +86,17 @@ def test_internal_site_and_no_implicit_trial(db):
     client.site_off_at = datetime.now(UTC)
     db.commit()
     assert not work_access.paid_access(db, client.id)
+
+
+def test_read_only_preview_distinguishes_coverage_from_contract(db, monkeypatch):
+    monkeypatch.setenv("ECHO_PAID_ACCESS", "observe")
+    client, _ = make_client(db)
+    other, _ = make_client(db)
+    make_pkg(db, client, START)
+    make_pkg(db, other, START)
+    pay(db, client)
+    assert work_access.preview(db, DAY) == {
+        "day": DAY.isoformat(), "enforcing": False, "projects": {"payment_required": 1, "allowed": 1},
+        "unlinked_invites": 0,
+    }
+    assert not db.new and not db.dirty and not db.deleted

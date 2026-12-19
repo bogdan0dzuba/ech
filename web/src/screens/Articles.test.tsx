@@ -43,9 +43,9 @@ describe("список статей", () => {
 
   it("вкладка публикаций открывает список, возвращение сохраняет согласование", async () => {
     render(<ApiProvider api={{ listArticles: vi.fn().mockResolvedValue([a("a2", "in_review", "Ждет решения статья")]), listPublished: vi.fn().mockResolvedValue({ site_host: null, items: [] }), listPublishedResults: vi.fn().mockResolvedValue({ google: "ok", min_age_days: 14, items: [] }) } as unknown as Api}><MemoryRouter><Articles /></MemoryRouter></ApiProvider>);
-    await userEvent.click(await screen.findByRole("tab", { name: "Опубликованы" }));
+    await userEvent.click(await screen.findByRole("tab", { name: "Публикации по площадкам" }));
     expect(await screen.findByText("Пока ничего не вышло")).toBeTruthy();
-    await userEvent.click(screen.getByRole("tab", { name: "В работе" }));
+    await userEvent.click(screen.getByRole("tab", { name: "Согласование и история" }));
     expect(screen.getByText("Ждет решения статья")).toBeTruthy();
   });
 });

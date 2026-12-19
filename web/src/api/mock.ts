@@ -3955,6 +3955,9 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       const items = demoFin.clients.map((c) => ({ ...c, payment: demoState(c.id), commerce: demoCommerce(c.id) }));
       const count = (k: string) => items.filter((c) => c.payment.state === k).length;
       const priced = items.filter((c) => c.commerce.price_minor !== null && c.commerce.finance_status !== "free");
+      const marked = demoFin.payments.filter((p) => p.client_id !== "c1" && !p.voided_at &&
+        p.paid_on >= DEMO_TODAY.slice(0, 7) + "-01" && p.paid_on <= DEMO_TODAY);
+      const monthly = priced.reduce((n, c) => n + (c.commerce.price_minor ?? 0), 0);
       return {
         total: items.length,
         active: items.filter((c) => c.status === "active").length,
@@ -3968,7 +3971,15 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
         // демо: выдуманные цены, не тариф владельца
         commerce: {
           paying: priced.length,
-          mrr_minor: priced.reduce((n, c) => n + (c.commerce.price_minor ?? 0), 0),
+          mrr_minor: monthly,
+          business: {
+            covered_today: priced.filter((c) => ["paid", "expiring"].includes(c.commerce.finance_status ?? "")).length,
+            expected_missing: 0, annual_minor: monthly * 12,
+            estimated_month_minor: null, estimated_debt_minor: null, estimate_missing: 0,
+            marked_minor: marked.length ? marked.reduce((n, p) => n + p.amount_minor, 0) : null,
+            marked_count: marked.length, statement_minor: null, statement_complete: false,
+            unassigned_minor: null, difference_minor: null,
+          },
           avg_minor: priced.length ? Math.floor(priced.reduce((n, c) => n + (c.commerce.price_minor ?? 0), 0) / priced.length) : null,
           expected_30d_minor: priced.filter((c) => c.commerce.finance_status !== "paid").reduce((n, c) => n + (c.commerce.price_minor ?? 0), 0),
           price_missing: 0,

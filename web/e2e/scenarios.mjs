@@ -2000,6 +2000,8 @@ export const scenarios = {
   async businessAndAudit({ page, check, start, noOverflow, noYo, shot }) {
     await start("admin", "/admin");
     await page.getByRole("heading", { name: "Обзор бизнеса" }).waitFor();
+    await page.getByText("Оплачено сайтов на сегодня", { exact: true }).waitFor();
+    await page.getByText(/Нет данных выписок за период/).waitFor();
     await page.getByText(/Новые — 1/).waitFor();
     await page.getByText(/На доработке — /).waitFor();
     await noOverflow("Обзор бизнеса");

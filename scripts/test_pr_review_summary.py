@@ -1,0 +1,108 @@
+"""Проверки локальной сводки PR."""
+import copy
+import json
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+import pr_review_summary as summary
+
+HEAD = "a" * 40
+OLD = "b" * 40
+BASE = "c" * 40
+
+
+def comment(role, session, sha=HEAD, verdict="APPROVED", cid=1):
+    return {"id": cid, "user": {"login": "bogdan0dzuba", "type": "User"},
+            "author_association": "OWNER", "created_at": "2026-12-19T10:00:00Z",
+            "body": "Проверка | head %s | роль: «%s» | вердикт: %s\nsession=%s" %
+                    (sha, role, verdict, session)}
+
+
+def sample():
+    return {"number": 12, "pr": {"head": {"sha": HEAD}, "base": {"ref": "main"},
+            "state": "open", "draft": False, "changed_files": 1, "commits": 1, "comments": 2,
+            "body": "Уровень приемки: полный"},
+            "current_head_sha": HEAD, "current_base_sha": BASE, "merge_base_sha": BASE,
+            "files": [{"filename": "scripts/example.py", "status": "added"}],
+            "commits": [{"sha": HEAD, "commit": {"message": "Пример"}}],
+            "comments": [comment("сломай", "session_11111111"),
+                         comment("документы", "session_22222222", cid=2)],
+            "required_checks": ["CI"], "checks": [{"name": "CI", "sha": HEAD, "state": "success"}]}
+
+
+def render(*items):
+    return summary.render({"repo": "example/project", "pull_requests": list(items)})
+
+
+class SummaryTests(unittest.TestCase):
+    def test_normal(self):
+        self.assertIn("пробелов не найдено", render(sample()))
+        self.assertIn("разрешение на слияние не выдается", render(sample()))
+
+    def test_old_head_and_verdict(self):
+        x = sample()
+        x["current_head_sha"] = OLD
+        x["comments"][0] = comment("сломай", "session_11111111", OLD)
+        x["checks"][0]["sha"] = OLD
+        out = render(x)
+        for expected in ("снимок устарел", "ждет приемки", "нет на head"):
+            self.assertIn(expected, out)
+
+    def test_incomplete_and_branch(self):
+        x = sample()
+        del x["comments"]
+        x["merge_base_sha"] = OLD
+        del x["required_checks"]
+        out = render(x)
+        for expected in ("неполные данные", "ветка отстает", "нет списка обязательных"):
+            self.assertIn(expected, out)
+        x = sample()
+        x["pr"]["comments"] = 3
+        self.assertIn("список comments", render(x))
+
+    def test_negative_and_untrusted(self):
+        x = sample()
+        x["comments"].append(comment("сломай", "session_11111111", verdict="CHANGES REQUESTED", cid=3))
+        x["pr"]["comments"] = 3
+        self.assertIn("CHANGES REQUESTED", render(x))
+        x = sample()
+        x["comments"][0]["user"]["login"] = "stranger"
+        self.assertIn("ждет приемки", render(x))
+
+    def test_same_session_and_malformed(self):
+        x = sample()
+        x["comments"][1]["body"] = x["comments"][1]["body"].replace("22222222", "11111111")
+        self.assertIn("ждет приемки", render(x))
+        x["comments"][0]["body"] = "> " + x["comments"][0]["body"]
+        self.assertIn("не засчитаны", render(x))
+
+    def test_missing_local_comparison(self):
+        x = sample()
+        x["files"] = [{"filename": "app/migrations/versions/one.py"}]
+        out = render(x)
+        self.assertIn("расчет ворот неизвестен", out)
+        self.assertNotIn("пробелов не найдено", out)
+
+    def test_duplicates(self):
+        x = sample()
+        x["checks"].append(copy.deepcopy(x["checks"][0]))
+        self.assertIn("дубли, сверить вручную", render(x))
+        self.assertIn("дубли снимков", render(x, x))
+
+    def test_cli_and_invalid_json(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "snapshot.json"
+            path.write_text(json.dumps({"repo": "example/project", "pull_requests": [sample()]}), encoding="utf-8")
+            cmd = [sys.executable, str(Path(summary.__file__)), str(path)]
+            result = subprocess.run(cmd, capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0)
+            self.assertIn("пробелов не найдено", result.stdout)
+            path.write_text("{", encoding="utf-8")
+            self.assertEqual(subprocess.run(cmd, capture_output=True).returncode, 2)
+
+
+if __name__ == "__main__":
+    unittest.main()

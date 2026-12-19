@@ -86,6 +86,27 @@ class SummaryTests(unittest.TestCase):
         self.assertIn("расчет ворот неизвестен", out)
         self.assertNotIn("пробелов не найдено", out)
 
+    def test_malformed_heads_and_commit_sha_keep_other_prs(self):
+        x = sample()
+        x["pr"]["head"] = "не объект"
+        y = sample()
+        y["number"] = 13
+        y["commits"][0]["sha"] = None
+        z = sample()
+        z["number"] = 14
+        out = render(x, y, z)
+        self.assertIn("#12 head неизвестен", out)
+        self.assertIn("неполные SHA коммитов", out)
+        self.assertIn("#14 head", out)
+        self.assertIn("пробелов не найдено", out)
+
+    def test_unknown_or_other_base(self):
+        for base in (None, {}, {"ref": "release"}, "main"):
+            with self.subTest(base=base):
+                x = sample()
+                x["pr"]["base"] = base
+                self.assertIn("база не main или неизвестна: проверить вручную", render(x))
+
     def test_duplicates(self):
         x = sample()
         x["checks"].append(copy.deepcopy(x["checks"][0]))

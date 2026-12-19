@@ -46,7 +46,8 @@ def summarize(item):
     pr = item.get("pr")
     if not isinstance(pr, dict):
         return ["нет данных PR"]
-    head = (pr.get("head") or {}).get("sha")
+    head_data = pr.get("head")
+    head = head_data.get("sha") if isinstance(head_data, dict) else None
     if not valid_sha(head):
         return ["нет полного SHA head"]
     head = head.lower()
@@ -55,6 +56,9 @@ def summarize(item):
         missing.append("неизвестен текущий head")
     elif current.lower() != head:
         missing.append("снимок устарел: текущий head " + current.lower())
+    base = pr.get("base")
+    if not isinstance(base, dict) or base.get("ref") != "main":
+        missing.append("база не main или неизвестна: проверить вручную")
     if pr.get("state") != "open":
         missing.append("PR не подтвержден как открытый")
     if pr.get("draft") is not False:
@@ -70,7 +74,9 @@ def summarize(item):
     if not all(isinstance(v, list) and all(isinstance(x, dict) for x in v)
                for v in (files, commits, comments)):
         missing.append("неполные данные файлов, коммитов или комментариев")
-    elif not commits or not any(c.get("sha", "").lower() == head for c in commits):
+    elif not commits or not all(valid_sha(c.get("sha")) for c in commits):
+        missing.append("неполные SHA коммитов")
+    elif not any(c["sha"].lower() == head for c in commits):
         missing.append("нет коммита head в списке коммитов")
     else:
         try:
@@ -130,7 +136,8 @@ def render(data):
             continue
         item = dict(items[0], repo=repo)
         pr = item.get("pr") or {}
-        head = (pr.get("head") or {}).get("sha") if isinstance(pr, dict) else None
+        head_data = pr.get("head") if isinstance(pr, dict) else None
+        head = head_data.get("sha") if isinstance(head_data, dict) else None
         lines.append("#%s head %s" % (number, head if valid_sha(head) else "неизвестен"))
         issues = summarize(item)
         lines.extend("  - " + issue for issue in issues)

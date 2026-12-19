@@ -13,7 +13,7 @@ python3 -m unittest discover -s scripts -p 'test_pr_review_summary.py' -v
 
 Пример содержит вымышленные PR. Верхний объект содержит `repo` в формате владелец/репозиторий и массив `pull_requests`. Каждый элемент содержит
 
-- `number` и `pr` из ответа GitHub на запрос PR. Нужны head.sha, base.ref, state, draft, body, changed_files, commits и comments.
+- `number` и `pr` из ответа GitHub на запрос PR. Нужны head.sha, base.ref, state, draft, body, changed_files, commits и comments. Для базы кроме main или неизвестной базы нужна ручная проверка.
 - `files`, `commits`, `comments` из полных списков файлов, коммитов и комментариев задачи PR. Сохраните поля авторов, времени и приложения комментария, используемые review_gate.py.
 - `current_head_sha`, `current_base_sha` и `merge_base_sha` из отдельной сверки текущих ссылок и общего предка head и базы. Все SHA полные. Если сведения неизвестны, оставьте поле отсутствующим.
 - `required_checks` со списком имен обязательных проверок из действующих правил и `checks` со списком объектов name, sha, state. Для успешного результата state должен быть success. Учитывайте как статусы коммитов, так и задания CI. При совпадении имен сверьте источник и актуальную попытку вручную до подготовки снимка. Дубли в снимке требуют ручной сверки.

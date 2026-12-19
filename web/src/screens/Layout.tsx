@@ -52,6 +52,7 @@ export interface NavItem {
   superOnly?: boolean;
   /** Ключ раздела в каталоге сервера (me.admin_sections): админ видит пункт, только если раздел ему открыт. */
   section?: string;
+  alternativeSections?: string[];
   /** Другие адреса, на которых пункт тоже подсвечен (вкладки того же экрана). */
   also?: string[];
 }
@@ -87,6 +88,7 @@ const WORK_TITLE = "Работа по сайту · для команды";
 
 /** Блок «Управление · для админов». Добавляется только для admin и super_admin. */
 export const ADMIN_NAV: NavItem[] = [
+  { to: "/admin/overview", label: "Обзор бизнеса", icon: ICONS.overview, section: "finance", alternativeSections: ["clients", "leads"] },
   { to: "/admin/clients", label: "Клиенты", icon: ICONS.users, section: "clients" },
   { to: "/admin/attention", label: "Ждет решения", icon: ICONS.bell, section: "clients" },
   // правила улучшения статей на вымышленных примерах (Issue #859): раздел «Клиенты»
@@ -103,10 +105,15 @@ export const ADMIN_NAV: NavItem[] = [
 
 const ADMIN_TITLE = "Управление · для админов";
 
+export function visibleAdminItems(me: Me) {
+  return ADMIN_NAV.filter((it) => (!it.superOnly || me.platform_role === "super_admin")
+    && (!it.section || hasSection(me, it.section) || it.alternativeSections?.some((key) => hasSection(me, key))));
+}
+
 function Nav({ onNavigate }: { onNavigate?: () => void }) {
   const me = useMe();
   const path = useLocation().pathname;
-  const adminItems = ADMIN_NAV.filter((it) => (!it.superOnly || me.platform_role === "super_admin") && (!it.section || hasSection(me, it.section)));
+  const adminItems = visibleAdminItems(me);
   return (
     <nav className="nav" aria-label="Разделы кабинета">
       {CLIENT_NAV.map((it) => {
@@ -358,6 +365,8 @@ export default function Layout() {
 
   const mfaGate = isAdmin(me.platform_role) && me.admin_mfa === "verify";
   const project = me.client.name;
+  const promotion = !me.support && me.membership_role === "owner" && !loc.pathname.startsWith("/admin") && !loc.pathname.startsWith("/help")
+    ? me.projects?.find((p) => p.id === me.client.id)?.promotion : undefined;
   const mobile = MOBILE_NAV.map((to) => CLIENT_NAV.find((it) => it.to === to)).filter((it): it is NavItem => Boolean(it));
   return (
     <div className="app">
@@ -398,6 +407,16 @@ export default function Layout() {
             <>
               <SupportBanner />
               <SiteOffBanner />
+              {(promotion === "setup" || promotion === "awaiting_payment") && (
+                <Banner kind="info">
+                  {promotion === "setup"
+                    ? "Продвижение этого сайта пока не подключено. Для начала работы свяжитесь с менеджером."
+                    : "Ждем подтверждения оплаты этого сайта. Если вы уже оплатили, сообщите менеджеру."}{" "}
+                  <Link to={helpUrl(loc.pathname, loc.search)}>Как связаться</Link>
+                </Banner>
+              )}
+              {promotion === "finishing" && <Banner kind="info">Срок продвижения завершен. Оставшиеся оплаченные статьи выпустим без доплаты.</Banner>}
+              {promotion === "completed" && <Banner kind="info">Продвижение завершено. История работ и аналитика сохранены.</Banner>}
               <ReconnectBanner />
               <AuditPendingClaim />
               {/* экраны другого проекта монтируются заново: данные прежнего проекта не остаются на странице */}

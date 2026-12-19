@@ -47,7 +47,7 @@ describe("Аналитика", () => {
   it("шапка, фильтры и вкладки", async () => {
     show();
     expect(screen.getByRole("heading", { name: "Аналитика" })).toBeTruthy();
-    expect(screen.getAllByRole("tab").map((t) => t.textContent)).toEqual(["Обзор", "Источники и заявки", "Страницы и статьи", "Индексация"]);
+    expect(screen.getAllByRole("tab").map((t) => t.textContent)).toEqual(["Обзор", "Сравнить визиты", "Страницы и статьи", "Индексация"]);
     for (const g of ["Период", "Система", "Страницы"]) expect(screen.getByRole("group", { name: g })).toBeTruthy();
     await waitFor(() => expect(val("search", "clicks")).toBeTruthy());
   });
@@ -349,7 +349,7 @@ describe("Аналитика", () => {
     await waitFor(() => expect(api.getTrafficSources).toHaveBeenCalledWith(28, { range: undefined, source: "all" }));
     fireEvent.click(screen.getByRole("button", { name: "Яндекс" }));
     await waitFor(() => expect(api.getTrafficSources).toHaveBeenLastCalledWith(28, { range: undefined, source: "yandex" }));
-    fireEvent.click(screen.getByRole("tab", { name: "Источники и заявки" }));
+    fireEvent.click(screen.getByRole("tab", { name: "Сравнить визиты" }));
     fireEvent.click(screen.getByRole("button", { name: "Все системы" }));
     await waitFor(() => expect(api.getTrafficSources).toHaveBeenLastCalledWith(28, { range: undefined, source: "all" }));
     fireEvent.click(screen.getByRole("button", { name: "Яндекс" }));
@@ -711,7 +711,7 @@ describe("Аналитика", () => {
 
   it("вкладка из ?tab= открывается", async () => {
     show({ path: "/analytics?tab=sources" });
-    expect(screen.getByRole("tab", { name: "Источники и заявки" }).getAttribute("aria-selected")).toBe("true");
+    expect(screen.getByRole("tab", { name: "Сравнить визиты" }).getAttribute("aria-selected")).toBe("true");
     expect(await screen.findByText("Все источники")).toBeTruthy();
     expect(screen.getByText("Нейросети по системам", { exact: false })).toBeTruthy();
     expect(screen.getAllByText(/Заявка считается один раз, по источнику визита/)).toHaveLength(1);
@@ -741,6 +741,22 @@ describe("Аналитика", () => {
     show({ path: "/analytics?tab=sources", api: { getTrafficSources: vi.fn(async () => empty) } });
     expect(await screen.findByText(/Визитов на сайте пока нет/)).toBeTruthy();
     expect(screen.queryByRole("table")).toBeNull();
+  });
+
+  it("обзор: неизвестную разбивку не называет отсутствием визитов", async () => {
+    const data = demoTrafficSources(st(), 28);
+    const missing = { ...data, rows: [], total: data.total ? { ...data.total, visits: null } : null };
+    show({ api: { getTrafficSources: vi.fn(async () => missing) } });
+    expect(await screen.findByText("Нет данных о распределении визитов по источникам.")).toBeTruthy();
+    expect(screen.queryByText("За этот период визитов нет.")).toBeNull();
+  });
+
+  it("обзор: неподключенная Метрика предлагает открыть подключения", async () => {
+    const data = demoTrafficSources(st(), 28);
+    const blocked = { ...data, status: "not_connected" as const, reason: null, total: null, rows: [] };
+    show({ api: { getTrafficSources: vi.fn(async () => blocked) } });
+    const region = await screen.findByRole("region", { name: "Откуда пришли" });
+    await waitFor(() => expect(within(region).getByRole("link", { name: "Открыть «Подключения»" }).getAttribute("href")).toBe("/connect"));
   });
 
   it("клиент без сайта: Обзор без чисел, с причиной", async () => {
@@ -846,8 +862,12 @@ describe("Аналитика в режиме поддержки", () => {
       me: vi.fn().mockResolvedValue(who),
       getMetricPeriods: vi.fn(async (s, p) => demoPeriods(state, s, p)),
       getFreshNumbers: vi.fn(async () => demoFresh(state)),
-      getInsights: vi.fn(async (p: AnalyticsPeriod, r?: DateRange) => demoInsights(state, p, r)),
+      getInsights: vi.fn(async (p: AnalyticsPeriod, r?: DateRange) => {
+        const data = demoInsights(state, p, r);
+        return { ...data, changes: [...data.changes, { code: "volume" as const, source: "google_search", system: "google" as const, metric: "clicks", label: "Google", now: 987654, before: 1, delta: 987653, pct: null, trend: "up" as const, text: "Google 987654", from: null, to: null }] };
+      }),
       getMetricHistory: vi.fn(async (s, w) => demoSeries(state, s, w)),
+      getArticlesContribution: vi.fn(async () => null),
       // отметки поддержке открыты (префикс /api/site/health): числа Google в них не участвуют
       getChartMarkers: vi.fn(async (p, r) => demoMarkers(state, p, r)),
     };
@@ -861,6 +881,8 @@ describe("Аналитика в режиме поддержки", () => {
       </MemoryRouter>,
     );
     await waitFor(() => expect(val("search", "clicks")).toBeTruthy());
+    await screen.findByRole("heading", { name: "Что изменилось" });
+    expect(screen.queryByText("Google 987654")).toBeNull();
     expect(api.getMetricPeriods.mock.calls.map((c) => c[0]).filter((k) => String(k).startsWith("google"))).toEqual([]);
     // Google в переключателе выключен с причиной, разделение по материалам тоже
     fireEvent.click(screen.getByRole("button", { name: "Google" }));

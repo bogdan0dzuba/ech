@@ -40,6 +40,8 @@ ALLOWED_GET = ("/api/me", "/api/site/probe", "/api/site/health", "/api/site/traf
                # «О компании» (решение 935): черновик, предложения и источники (GET /api/company-profile, /changes,
                # /sources); чисел Google нет, решение 110 не затронуто; запись поддержке закрыта (support_read_only)
                "/api/company-profile")
+# Только точные пути. Вклад скрывает Google (решение 110), визиты используют только Метрику.
+ALLOWED_EXACT_GET = ("/api/site/articles-contribution", "/api/site/article-visits")
 # Внутри разрешенного префикса: заявка на удаление данных клиента (Issue #195) поддержке не видна, как и подключения
 DENIED_GET = ("/api/me/deletion-request",)
 
@@ -107,8 +109,8 @@ def restrict(db: Session, request: Request, sess: SupportSession, admin: AppUser
     if request.method not in ("GET", "HEAD"):
         raise HTTPException(403, "support_read_only")
     path = request.url.path.rstrip("/") or "/"
-    if any(path == p or path.startswith(p + "/") for p in DENIED_GET) or not any(
-            path == p or path.startswith(p + "/") for p in ALLOWED_GET):
+    allowed = path in ALLOWED_EXACT_GET or any(path == p or path.startswith(p + "/") for p in ALLOWED_GET)
+    if any(path == p or path.startswith(p + "/") for p in DENIED_GET) or not allowed:
         raise HTTPException(403, "support_forbidden")
     route = request.scope.get("route")
     template = getattr(route, "path", path)  # шаблон маршрута: идентификаторы статей в журнал не попадают

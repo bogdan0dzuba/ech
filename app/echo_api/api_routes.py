@@ -417,6 +417,14 @@ class SiteBody(BaseModel):
     webmaster_host_id: str | None = Field(default=None, max_length=300, pattern=r"^[A-Za-z0-9:._-]*$")
 
 
+def _check_site_domain(db: Session, client: Client, site: Site | None, url: str) -> None:
+    """После оформления платной услуги сохраняем домен. Путь и www можно менять."""
+    from echo_api.work_access import domain_locked
+
+    if site is not None and host_of(site.url) != host_of(url) and domain_locked(db, client):
+        raise HTTPException(409, "site_domain_locked")
+
+
 @router.put("/site")
 def put_site(
     body: SiteBody,
@@ -444,6 +452,7 @@ def put_site(
         raise HTTPException(422, "bad_url") from None
     counter = _counter_id(body.metrika_counter_id)
     stored = _site(db, cur.client.id)
+    _check_site_domain(db, cur.client, stored, url)
     snapshot = None if stored is None else (stored.url, stored.metrika_counter_id)  # по нему считается сверка
     counter_changed = counter is not None and (stored is None or stored.metrika_counter_id != counter)
     # смена домена сайта с тем же сохраненным счетчиком: счетчик относился к прежнему сайту (кабинет шлет сохраненный
@@ -460,10 +469,15 @@ def put_site(
     if projects.site_taken(db, cur.user, url, cur.client.id):
         db.rollback()
         raise HTTPException(409, "project_exists")
+    if site_moved:
+        # Назначение пакета и регистрация платежа не должны пройти между проверкой и сменой адреса.
+        db.execute(select(Client.id).where(Client.id == cur.client.id).with_for_update())
     # строка сайта блокируется до конца транзакции: вызовы Вебмастера пишут в нее же и не должны затереть эту правку
     site = db.scalar(
         select(Site).where(Site.client_id == cur.client.id).with_for_update().execution_options(populate_existing=True)
     )
+    # Повторная проверка под блокировкой закрывает гонку двух первых подключений.
+    _check_site_domain(db, cur.client, site, url)
     # снимок сверен и без сверки: запрос, который оставляет счетчик как был, не должен молча вернуть старое значение,
     # если за время ожидания блокировки его изменили (адрес или счетчик); явная смена или снятие счетчика пишет как есть
     keeps = counter is not None and snapshot is not None and counter == snapshot[1]  # без счетчика беречь нечего

@@ -11,6 +11,7 @@ import { ScrollTabs } from "../ui/ScrollTabs";
 import { Segmented, type SegOption } from "../ui/Segmented";
 import { Overview } from "./analytics/Overview";
 import { Pages } from "./analytics/Pages";
+import { VisitComparison } from "./analytics/VisitComparison";
 import { ENGINE_ROW, SCOPE_LABEL, type GoogleShown, type Scope } from "./analytics/overviewModel";
 import { SourceCard } from "./SiteHealth";
 import { needsConnectLink } from "./siteHealth";
@@ -22,7 +23,7 @@ import {
 type Tab = "overview" | "sources" | "pages" | "indexing";
 const TABS: { id: Tab; label: string }[] = [
   { id: "overview", label: "Обзор" },
-  { id: "sources", label: "Источники и заявки" },
+  { id: "sources", label: "Сравнить визиты" },
   { id: "pages", label: "Страницы и статьи" },
   { id: "indexing", label: "Индексация" },
 ];
@@ -134,10 +135,12 @@ function SourcesBody({ t, system }: { t: import("../api/types").TrafficSources; 
   const rows = engine ? t.rows.filter((r) => r.key === engine) : t.rows;
   return (
     <>
+      {!engine && <VisitComparison traffic={t} />}
       <p className="small muted">
         {engine ? `Только визиты из поиска ${system === "google" ? "Google" : "Яндекса"} по Метрике: это визиты на сайт, а не показы в поиске. Остальные источники при «Все системы». ` : ""}
         Источник: Яндекс Метрика, визиты без роботов. Период: {t.period ? periodRange(t.period, fmtDate) : "нет данных"}
         {t.previous_period ? `; прошлый период: ${periodRange(t.previous_period, fmtDate)}` : ""}.
+        {` Последний сбор: ${fmtDate(t.fetched_at)}.`}
       </p>
       <div className="table-wrap">
         <table className="t an-table">

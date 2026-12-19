@@ -36,6 +36,7 @@ from echo_api import (
     site_plan,
     site_plan_changes,
     site_probe,
+    work_access,
 )
 from echo_api.database import session_factory
 from echo_api.models import Article, Publication, Site, SitePlan
@@ -205,6 +206,21 @@ def run_job(client_id, slot, url: str, host: str, engine: str, tools, profile_ru
     в том же обходе; его сбой план не роняет, а оборванный запуск закрывается статусом failed."""
     profile_done = profile_run is None
     try:
+        # Между очередью и началом обхода оплата могла быть аннулирована.
+        if work_access.enforcing():
+            with session_factory()() as db:
+                if not work_access.allows(db, client_id, "diagnostics"):
+                    row = db.scalar(select(SitePlan).where(SitePlan.client_id == client_id,
+                                                           SitePlan.started_at == slot).with_for_update())
+                    if row is not None:
+                        if _first_result(row.result) and row.finished_at is None:
+                            db.delete(row)  # пустой слот без результата, после оплаты досылка подберет сайт
+                        else:
+                            row.running = False
+                            if isinstance(row.result, dict) and row.result.get("site_url"):
+                                row.site_url = row.result["site_url"]
+                        db.commit()
+                    return
         if profile_run is not None:
             company_profile_service.mark_running(profile_run)
         plan = None
@@ -272,6 +288,9 @@ def start(db: Session, client_id, site: Site, tools, runner, *, trigger: str = "
     Для клиента в выключателе «О компании» тот же запуск ведет извлечение сведений (trigger: site_saved, start, refresh;
     company_profile_service.begin_run решает, нужен ли новый запуск извлечения)."""
     try:
+        if not work_access.allows(db, client_id, "diagnostics"):
+            release()
+            return Claim("unavailable")
         host = host_of(site.url)
         c = claim(db, client_id, host, site.url)
     except Exception:
@@ -396,8 +415,17 @@ def waiting_ids(db: Session, limit: int = SWEEP_BATCH) -> list:
     q = (select(Site.client_id).outerjoin(SitePlan, SitePlan.client_id == Site.client_id)
          .where((SitePlan.client_id.is_(None)) | (SitePlan.site_url != Site.url) | _orphan(),
                 service_hold.not_held(Site.client_id, service_hold.FULL))
-         .order_by(SitePlan.started_at.asc().nulls_first(), Site.client_id).limit(limit))
-    return list(db.scalars(q))
+         .order_by(SitePlan.started_at.asc().nulls_first(), Site.client_id))
+    if not work_access.enforcing():
+        return list(db.scalars(q.limit(limit)))
+    # Неоплаченные сайты в начале очереди не должны вытеснять оплаченные из первых limit мест.
+    result = []
+    for cid in db.scalars(q.execution_options(yield_per=SWEEP_BATCH)):
+        if len(result) >= limit:
+            break
+        if work_access.allows(db, cid, "diagnostics"):
+            result.append(cid)
+    return result
 
 
 def sweep_once(tools=None, runner=None, factory=None, limit: int = SWEEP_BATCH) -> dict:
@@ -466,6 +494,8 @@ def view(db: Session, client_id, auto: bool = True) -> dict:
     ECHO_SITE_AUTO_PLAN=off) его не обещает, остается только кнопка."""
     site = db.scalar(select(Site).where(Site.client_id == client_id))
     row = db.scalar(select(SitePlan).where(SitePlan.client_id == client_id))
+    if auto and site is not None and work_access.enforcing():
+        auto = work_access.allows(db, client_id, "diagnostics")
     out = {"site": site.url if site else None, "running": False, "started_at": None, "finished_at": None, "plan": None,
            "outdated": False, "retry_after": 0, "waiting": auto and site is not None}
     if row is None:

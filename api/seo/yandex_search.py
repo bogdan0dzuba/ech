@@ -19,6 +19,7 @@ issuecomment-7854244529): POST https://searchapi.api.cloud.yandex.net/v2/web/sea
 import base64
 import binascii
 import json
+import os
 import re
 import urllib.error
 import urllib.parse
@@ -48,6 +49,10 @@ class SearchError(RuntimeError):
 
 class SearchUnknown(SearchError):
     """Неясно, принят ли запрос: автоматически не повторять, оплата учтена."""
+
+
+class SearchAccessDenied(SearchError):
+    """Запрос отклонен до чтения ключа, резерва и сети."""
 
 
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -204,13 +209,29 @@ def position_of(result, domain):
 
 
 class SearchClient:
-    def __init__(self, ledger, folder_id, key_source, transport=_http, clock=None):
+    def __init__(self, ledger, folder_id, key_source, transport=_http, clock=None, *, authorize=None):
         if not isinstance(ledger, serp_guard.SqliteLedger):
             raise SearchError('Нужен постоянный журнал расходов')
         if not callable(key_source):
             raise SearchError('Не настроен ключ')
         self.ledger, self.folder_id, self.key_source, self.transport = ledger, folder_id, key_source, transport
         self.clock = clock or (lambda: serp_guard.dt.datetime.now(serp_guard.dt.timezone.utc))
+        self.authorize = authorize
+
+    def _require_access(self, client_id):
+        if not isinstance(client_id, str) or not serp_guard.CLIENT_RE.fullmatch(client_id):
+            raise SearchAccessDenied("Нужен client_id")
+        # У отдельного процесса нет доступа к настройке кабинета и оплате. Значение по умолчанию
+        # не может означать observe. Для настоящего проекта проверку передает вызывающий код.
+        if self.authorize is None:
+            allowed = os.getenv("ECHO_PAID_ACCESS", "").strip().lower() == "observe"
+        else:
+            try:
+                allowed = self.authorize(client_id) is True
+            except Exception:
+                allowed = False
+        if not allowed:
+            raise SearchAccessDenied("Нет подтвержденного права на получение выдачи")
 
     def _key(self):
         try:
@@ -222,8 +243,9 @@ class SearchClient:
         return key
 
     def submit(self, client_id, kind, query, region):
-        """Отправить один отложенный запрос: номер операции. Проверки фразы, региона и ключа до резерва; резерв до сети.
+        """Отправить один отложенный запрос: номер операции. Право, параметры и ключ проверяются до резерва и сети.
         Отказ сервиса с кодом: SearchError (оплата учтена, исход 'rejected'); неясный исход: SearchUnknown."""
+        self._require_access(client_id)
         body = request_body(query, region, self.folder_id)
         key = self._key()
         row = serp_guard.reserve(self.ledger, client_id, kind, self.clock())

@@ -536,18 +536,24 @@ export default function Team() {
             <h2 id="t-signup-h">Регистрация</h2>
           </div>
           {signupNotice && <Banner kind={signupNotice.kind}>{signupNotice.text}</Banner>}
+          {signup.paid_only && <Banner kind="info">Самостоятельная регистрация отключена. Клиенту нужны оплаченный тариф и приглашение из раздела «Клиенты». Приглашения сотрудников действуют отдельно.</Banner>}
           {signup.mode_source === "server" && <Banner kind="info">{SERVER_SOURCE_TEXT}</Banner>}
           <fieldset className="stack" style={{ border: 0, margin: 0, padding: 0 }} disabled={savingMode}>
             <legend className="small muted" style={{ padding: 0, marginBottom: 6 }}>
-              Режим регистрации
+              {signup.paid_only ? "Кто приглашает клиентов" : "Режим регистрации"}
             </legend>
-            {SIGNUP_MODES.map((m) => (
+            {(signup.paid_only
+            ? [
+                { mode: "closed" as const, label: "Только суперадмин", hint: "Приглашения других администраторов временно не действуют." },
+                { mode: "allowlist" as const, label: "Администраторы с финансовыми правами", hint: "Приглашение можно выдать в разделе «Клиенты» после оплаты." },
+              ]
+            : SIGNUP_MODES).map((m) => (
               <label key={m.mode} className="check-row">
                 <input
                   type="radio"
                   name="signup-mode"
                   value={m.mode}
-                  checked={signup.mode === m.mode}
+                  checked={(signup.paid_only && signup.mode === "open" ? "allowlist" : signup.mode) === m.mode}
                   onChange={() => void changeMode(m.mode)}
                   aria-labelledby={`mode-${m.mode}-l`}
                   aria-describedby={`mode-${m.mode}-h`}
@@ -563,6 +569,7 @@ export default function Team() {
               </label>
             ))}
           </fieldset>
+          {!signup.paid_only && <>
           {serverNote && signup?.mode === "allowlist" && <p className="small muted">{serverNote}</p>}
 
           <h3 style={{ margin: "8px 0 0" }}>Разрешенные логины</h3>
@@ -587,6 +594,7 @@ export default function Team() {
             </ul>
           )}
           <LoginForm label="Логин Яндекса или e-mail для списка" button="Добавить в список" busyLabel="Добавляем…" busy={allowing} error={allowError} onSubmit={addAllowed} onEdit={() => setAllowError(null)} draftKey="team-allow-login" />
+          </>}
         </section>
       )}
     </div>

@@ -60,6 +60,8 @@ import {
   type AiKeyInput,
   type AiKeyPatch,
   type Api,
+  type AuditProposal,
+  type AuditProposalSource,
   type ArticleDecision,
   type ArticleDetail,
   type ManualRow,
@@ -1453,7 +1455,26 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
     done: demoLeads.filter((l) => l.status === "done").length,
     total: demoLeads.length,
   });
+  function currentDemoLead(id: string, expectedLeadAt: string) {
+    const lead = demoLeads.find((item) => item.id === id);
+    if (!lead) throw new ApiRequestError("not_found", 404);
+    if (!expectedLeadAt || lead.lead_at !== expectedLeadAt) throw new ApiRequestError("lead_changed", 409);
+    return lead;
+  }
   const publicLead = ({ value: _value, ...l }: AuditLead & { value: string }): AuditLead => ({ ...l });
+  // Изолированный пример для проверки печати в демо. Утверждение и содержимое живут до перезагрузки.
+  const proposalExample = params.get("mock_proposal") === "1";
+  const moveExample = params.get("mock_domain_move") === "1";
+  let moveTarget: { id: string; url: string } | null = null;
+  const versions: AuditProposal[] = [];
+  function demoEvidence(id: string): AuditProposalSource {
+    needSuper();
+    const lead = demoLeads.find((item) => item.id === id && item.contact_kind === "phone" && item.status === "in_work");
+    if (!proposalExample || !lead) throw new ApiRequestError("not_found", 404);
+    return { site: lead.domain, checked_at: lead.checked_at, page_sample: 2,
+      findings: [{ title: "Карта сайта", status: "problem", summary: "Файл sitemap.xml", area: "search" }],
+      limits: ["Демонстрационные данные без внешних измерений."] };
+  }
   const demoConsent = { enabled: false, version: null as string | null, retention: true };
   const consentView = (): AuditConsent => ({
     enabled: demoConsent.enabled,
@@ -2615,6 +2636,10 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       await delay(120);
       return demoContribution({ scenario: state.scenario, site: state.site, connection: state.connection.status, google: state.google }, period, range);
     },
+    async getArticleVisits(period) {
+      need();
+      return { period, from: "", to: "", status: "no_data", reason: "not_collected_yet", items: [] };
+    },
     async getSitePages(period) {
       need();
       await delay(120);
@@ -3471,6 +3496,9 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       await delay(80);
       if (!/^\d{6}$/.test(code.replace(/\s/g, ""))) throw new ApiRequestError("bad_code", 400, { attempts_left: 4 });
     },
+    async prepareClient() {
+      throw new ApiRequestError("mode_changed", 409);
+    },
     async listClientInvites(): Promise<ClientInviteList> {
       need();
       if (state.scenario !== "admin") throw new ApiRequestError("admin_only", 403);
@@ -3548,29 +3576,98 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       const items = demoLeads.filter((l) => !q.status || l.status === q.status).map(publicLead);
       return { items, next_before: null, counts: leadCounts(), retention_days: 365, revoke_working_days: 10 };
     },
-    async revealAuditLead(id: string) {
+    async revealAuditLead(id, expectedLeadAt) {
       needAdmin();
       await delay(120);
-      const l = demoLeads.find((x) => x.id === id);
-      if (!l) throw new ApiRequestError("not_found", 404);
+      const l = currentDemoLead(id, expectedLeadAt);
       return { id, kind: l.contact_kind ?? "", value: l.value };
     },
-    async setAuditLeadStatus(id: string, status: "in_work" | "done") {
+    async listOrganizations() {
+      needSuper();
+      const projects = demoFin.clients.filter((c) => c.id !== "c1").map((c) => {
+        const terms = demoCommerce(c.id);
+        return { id: c.id, name: c.name, site_url: c.site_url, slug: c.id, organization_id: null, link_id: null,
+          active: true, covered: ["paid", "expiring"].includes(terms.finance_status ?? ""), mrr_minor: terms.price_minor };
+      });
+      return { today: DEMO_TODAY, organizations: [], projects, history: [] };
+    },
+    async renameOrganization() { throw new ApiRequestError("demo_only", 409); },
+    async createOrganization() { throw new ApiRequestError("demo_only", 409); },
+    async setOrganization() { throw new ApiRequestError("demo_only", 409); },
+    async getProfitability(month, byArticles) {
+      needSuper();
+      if (month && month !== DEMO_TODAY.slice(0, 7)) throw new ApiRequestError("not_found", 404);
+      // Демо содержит отметки оплат. Истории договоров и расходов в нем нет.
+      const sites = demoFin.clients.map((c) => {
+        const internal = c.id === "c1";
+        const payments = demoFin.payments.filter((p) => p.client_id === c.id && !p.voided_at &&
+          p.paid_on >= DEMO_TODAY.slice(0, 7) + "-01" && p.paid_on <= DEMO_TODAY);
+        return { id: c.id, name: c.name, site_url: c.site_url, articles: 0, organization_id: null,
+          organization_state: internal ? "internal" as const : "missing" as const,
+          accrual_state: internal ? "internal" as const : "changed" as const,
+          marked_minor: payments.length ? payments.reduce((sum, p) => sum + p.amount_minor, 0) : null,
+          accrued_minor: null, covered_minor: null, direct_minor: null, models_minor: null,
+          unknown_probes: 0, conflict: false, margin_minor: null, share_minor: null, result_minor: null };
+      });
+      return { month: DEMO_TODAY.slice(0, 7), today: DEMO_TODAY, through: DEMO_TODAY,
+        grouping_until: DEMO_TODAY + "T12:00:00+03:00", by_articles: byArticles,
+        organizations: [], sites, entries: [], transactions: [], subscription_minor: null,
+        allocated_minor: null, direct_minor: null };
+    },
+    async recordSiteCost() { throw new ApiRequestError("demo_only", 409); },
+    async voidSiteCost() { throw new ApiRequestError("demo_only", 409); },
+    async listLeadAttribution() { return { enabled: false, total: 0, linked: 0, credited: 0, items: [] }; },
+    async assignLeadCredit() { throw new ApiRequestError("demo_only", 409); },
+    async getSales(q = {}) {
+      if (!proposalExample) return { enabled: false };
+      needSuper();
+      const items = demoLeads.filter((l) => !q.status || l.status === q.status).map(publicLead);
+      return { enabled: true, today: DEMO_TODAY, me: "demo", staff: ["demo"], summaries: {},
+        page: { items, next_before: null, counts: leadCounts(), retention_days: 365, revoke_working_days: 10 } };
+    },
+    async getSale(id) {
+      demoEvidence(id);
+      return { status: "in_work", lead_at: demoLeads.find((item) => item.id === id)?.lead_at ?? "", events: [], can_link: false };
+    },
+    async recordSale() { throw new ApiRequestError("demo_only", 409); },
+    async listAuditProposals(id) {
+      return { enabled: true, source: demoEvidence(id), lead_at: demoLeads.find((item) => item.id === id)?.lead_at ?? "", items: versions.slice() };
+    },
+    async createAuditProposal(id, content, expectedLeadAt) {
+      const source = demoEvidence(id);
+      if (demoLeads.find((item) => item.id === id)?.lead_at !== expectedLeadAt) throw new ApiRequestError("lead_changed", 409);
+      const item: AuditProposal = { id: String(versions.length + 1), status: "draft", version: versions.length + 1,
+        author: "Менеджер", created_at: NOW, approved_by: null, approved_at: null, source, content: { ...content } };
+      versions.unshift(item);
+      return item;
+    },
+    async approveAuditProposal(id, version) {
+      demoEvidence(id);
+      const at = versions.findIndex((v) => v.id === version);
+      if (at < 0) throw new ApiRequestError("not_found", 404);
+      const approved: AuditProposal = { ...versions[at], status: "approved", approved_by: "Менеджер", approved_at: NOW };
+      versions[at] = approved;
+      return approved;
+    },
+    async getAuditLeadPdf(id, expectedLeadAt) {
+      needAdmin();
+      currentDemoLead(id, expectedLeadAt);
+      throw new ApiRequestError("demo_pdf", 409);
+    },
+    async setAuditLeadStatus(id, status, expectedLeadAt) {
       needAdmin();
       await delay(120);
-      const l = demoLeads.find((x) => x.id === id);
-      if (!l) throw new ApiRequestError("not_found", 404);
+      const l = currentDemoLead(id, expectedLeadAt);
       const order = { new: 0, in_work: 1, done: 2 };
       if (order[status] <= order[l.status ?? "new"]) throw new ApiRequestError("bad_transition", 409);
       l.status = status;
       return publicLead(l);
     },
-    async eraseAuditLead(id: string) {
+    async eraseAuditLead(id, _input, expectedLeadAt) {
       needAdmin();
       await delay(150);
-      const i = demoLeads.findIndex((x) => x.id === id);
-      if (i < 0) throw new ApiRequestError("not_found", 404);
-      demoLeads.splice(i, 1);
+      const lead = currentDemoLead(id, expectedLeadAt);
+      demoLeads.splice(demoLeads.indexOf(lead), 1);
       return { erased: 1, unreadable: 0, incomplete: false, working_days: 0, overdue: false };
     },
     async eraseAuditLeadsByContact(kind: "telegram" | "phone", value: string) {
@@ -3882,6 +3979,28 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
         facts: demoAdminFacts(s),
       };
     },
+    async getDomainMove(id) {
+      needAdmin();
+      return moveExample && id === "c2" ? { available: true, pending: moveTarget } : { available: false, pending: null };
+    },
+    async prepareDomainMove(id, body) {
+      needSuper();
+      if (!moveExample || id !== "c2" || moveTarget) throw new ApiRequestError("demo_only", 409);
+      moveTarget = { id: "c-new", url: body.url };
+      return moveTarget;
+    },
+    async activateDomainMove(id, body) {
+      needSuper();
+      if (!moveExample || id !== "c2" || moveTarget?.id !== body.project_id) throw new ApiRequestError("demo_only", 409);
+      throw new ApiRequestError("payment_required", 409);
+    },
+    async cancelDomainMove(id, body) {
+      needSuper();
+      if (!moveExample || id !== "c2" || !moveTarget || moveTarget.id !== body.project_id) throw new ApiRequestError("demo_only", 409);
+      const old = moveTarget;
+      moveTarget = null;
+      return old;
+    },
     async getClientOverview(clientId: string): Promise<AdminClientCard> {
       await delay(120);
       needAdmin();
@@ -3943,6 +4062,9 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       const items = demoFin.clients.map((c) => ({ ...c, payment: demoState(c.id), commerce: demoCommerce(c.id) }));
       const count = (k: string) => items.filter((c) => c.payment.state === k).length;
       const priced = items.filter((c) => c.commerce.price_minor !== null && c.commerce.finance_status !== "free");
+      const marked = demoFin.payments.filter((p) => p.client_id !== "c1" && !p.voided_at &&
+        p.paid_on >= DEMO_TODAY.slice(0, 7) + "-01" && p.paid_on <= DEMO_TODAY);
+      const monthly = priced.reduce((n, c) => n + (c.commerce.price_minor ?? 0), 0);
       return {
         total: items.length,
         active: items.filter((c) => c.status === "active").length,
@@ -3956,7 +4078,17 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
         // демо: выдуманные цены, не тариф владельца
         commerce: {
           paying: priced.length,
-          mrr_minor: priced.reduce((n, c) => n + (c.commerce.price_minor ?? 0), 0),
+          mrr_minor: monthly,
+          business: {
+            paid_organizations: 0,
+            covered_without_organization: priced.filter((c) => ["paid", "expiring"].includes(c.commerce.finance_status ?? "")).length,
+            covered_today: priced.filter((c) => ["paid", "expiring"].includes(c.commerce.finance_status ?? "")).length,
+            expected_missing: 0, annual_minor: monthly * 12,
+            estimated_month_minor: null, estimated_debt_minor: null, estimate_missing: 0,
+            marked_minor: marked.length ? marked.reduce((n, p) => n + p.amount_minor, 0) : null,
+            marked_count: marked.length, statement_minor: null, statement_complete: false,
+            unassigned_minor: null, difference_minor: null,
+          },
           avg_minor: priced.length ? Math.floor(priced.reduce((n, c) => n + (c.commerce.price_minor ?? 0), 0) / priced.length) : null,
           expected_30d_minor: priced.filter((c) => c.commerce.finance_status !== "paid").reduce((n, c) => n + (c.commerce.price_minor ?? 0), 0),
           price_missing: 0,

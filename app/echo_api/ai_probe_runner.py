@@ -35,7 +35,7 @@ from sqlalchemy.orm import Session
 from echo_api import ai_panel_service as svc
 from echo_api import ai_probe_limits as lim
 from echo_api import ai_probe_store as st
-from echo_api import alerts, service_hold
+from echo_api import alerts, service_hold, work_access
 from echo_api.ai_panel import PanelError
 from echo_api.ai_providers import (
     REGISTRY,
@@ -105,9 +105,11 @@ def questions_of(db: Session, run: AiProbeRun) -> list[Question]:
 
 
 def _ask(db: Session, run: AiProbeRun, provider: Provider, question: Question, quote: int, notify) -> str:
-    """Один вопрос с повторами. Возвращает `answered`, `no_answer` или `limit`."""
+    """Один вопрос с повторами. Проверяет право на новую попытку до резерва."""
     last, tried = "error", 0
     for attempt in range(1, MAX_ATTEMPTS + 1):
+        if not work_access.allows(db, run.client_id, "probe"):
+            return "work_unavailable"
         tried = attempt
         try:
             spend = lim.reserve_attempt(db, run, question.key, attempt, quote)
@@ -119,6 +121,10 @@ def _ask(db: Session, run: AiProbeRun, provider: Provider, question: Question, q
             _alert_limit(notify, run, exc)
             return "limit"
         _alert_share(db, notify, run.mode)
+        if work_access.enforcing() and not work_access.allows(db, run.client_id, "probe"):
+            st.settle(db, spend, "not_sent")
+            db.commit()
+            return "work_unavailable"
         try:
             raw = provider.ask(question)
         except NotSent as exc:
@@ -154,13 +160,14 @@ def _ask(db: Session, run: AiProbeRun, provider: Provider, question: Question, q
 
 def execute_run(db: Session, run: AiProbeRun, provider: Provider, *, notify=alerts.send,
                 budget: Budget | None = None) -> str:
-    """Выполнить один замер. Возвращает итог: `done`, `limit`, `failed`, `client_timeout` или `model_unavailable`
-    (список моделей не получен, замер остался назначенным). `live`-замер и `live`-адаптер отказывают (LiveDisabled) до
-    записи и до запроса."""
+    """Выполнить замер. При отсутствии права на запуск замер остается назначенным.
+    `live`-замер и `live`-адаптер отказывают (LiveDisabled) до записи и до запроса."""
     if run.mode != "fake" or getattr(provider, "live", True):
         raise LiveDisabled("платные запросы выключены: платных адаптеров и решения о запуске нет")
     if provider.system != run.system or provider.kind != run.kind:
         raise ValueError("адаптер не той системы")
+    if not work_access.allows(db, run.client_id, "probe"):
+        return "work_unavailable"
     state = model_state(provider)
     if state == "unavailable":
         log.warning("ai_probe: %s: список моделей не получен, замер ждет следующего запуска", run.system)
@@ -199,12 +206,17 @@ def execute_run(db: Session, run: AiProbeRun, provider: Provider, *, notify=aler
         except ClientTimeout:
             outcome = "client_timeout"
             break
-        if _ask(db, run, provider, question, quote, notify) == "limit":
-            outcome = "limit"
+        result = _ask(db, run, provider, question, quote, notify)
+        if result in ("limit", "work_unavailable"):
+            outcome = result
             break
-    st.finish_run(db, run, {"done": "done", "limit": "limit", "client_timeout": "failed"}[outcome])
+    st.finish_run(db, run, outcome if outcome in ("done", "limit") else "failed")
     db.commit()
-    log.info("ai_probe: замер %s: %s", run.system, outcome)
+    if outcome == "work_unavailable":
+        # Начатый неполный замер закрываем без повторной отправки уже оплаченных вопросов.
+        log.warning("ai_probe: замер %s прерван, нет допуска к работе (work_unavailable)", run.system)
+    else:
+        log.info("ai_probe: замер %s: %s", run.system, outcome)
     return outcome
 
 
@@ -226,6 +238,8 @@ def plan(db: Session, day: date, providers: list[Provider], run_mode: str = "fak
         AiPanel.status == "approved", service_hold.not_held(AiPanel.client_id, service_hold.FULL)).distinct()).all()
     made = 0
     for client_id in sorted(clients, key=str):
+        if not work_access.allows(db, client_id, "probe", on=day):
+            continue
         for provider in providers:
             for planned in slot_dates(day, client_id):
                 if planned > day:

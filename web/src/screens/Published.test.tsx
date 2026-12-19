@@ -9,11 +9,11 @@ import Published from "./Published";
 
 const NONE: PublishedResults = { google: "ok", min_age_days: 14, items: [] };
 
-function show(list: PublishedList | Error, results: PublishedResults | Error = NONE, getArticleCard: unknown = vi.fn().mockResolvedValue(null)) {
+function show(list: PublishedList | Error, results: PublishedResults | Error = NONE, getArticleCard: unknown = vi.fn().mockResolvedValue(null), getArticleVisits: unknown = vi.fn()) {
   const listPublished = list instanceof Error ? vi.fn().mockRejectedValue(list) : vi.fn().mockResolvedValue(list);
   const listPublishedResults = results instanceof Error ? vi.fn().mockRejectedValue(results) : vi.fn().mockResolvedValue(results);
   render(
-    <ApiProvider api={{ listPublished, listPublishedResults, getArticleCard } as unknown as Api}>
+    <ApiProvider api={{ listPublished, listPublishedResults, getArticleCard, getArticleVisits } as unknown as Api}>
       <MemoryRouter><Published /></MemoryRouter>
     </ApiProvider>,
   );
@@ -36,7 +36,7 @@ describe("вышедшие материалы", () => {
     expect(await screen.findByText("Расчет воздухообмена")).toBeTruthy();
     expect(screen.getByText(/10\.12\.2026 · Сайт · v\.example · вручную/)).toBeTruthy();
     expect(screen.getByText(/нет данных · Дзен · вручную/)).toBeTruthy(); // даты нет: так и пишем
-    const links = screen.getAllByRole("link") as HTMLAnchorElement[];
+    const links = (screen.getAllByRole("link") as HTMLAnchorElement[]).filter((link) => link.href.startsWith("https://"));
     expect(links).toHaveLength(1);
     expect(links[0].href).toBe("https://v.example/raschet/");
     expect(screen.getByText("Ссылка не указана")).toBeTruthy();
@@ -59,6 +59,129 @@ describe("вышедшие материалы", () => {
   it("ошибка загрузки показана, список не выдуман", async () => {
     show(new Error("boom"));
     expect(await screen.findByText("Не удалось загрузить список")).toBeTruthy();
+  });
+
+  it("одна статья с площадками показывается одной группой; пост без сайта и снятая публикация сохраняются", async () => {
+    const base = { manual: true, host: null, blog: false };
+    show({ site_host: "v.example", items: [
+      { ...base, article_id: "a", title: "Общий материал", channel: "site", published_at: "2026-12-01T10:00:00Z", url: "https://v.example/a", withdrawn: false },
+      { ...base, article_id: "a", title: "Общий материал", channel: "tg", published_at: "2026-12-02T10:00:00Z", url: "https://t.me/example/1", withdrawn: false },
+      { ...base, article_id: "b", title: "Только пост", channel: "tg", published_at: "2026-12-03T10:00:00Z", url: "https://t.me/example/2", withdrawn: false },
+      { ...base, article_id: "c", title: "Снятый материал", channel: "site", published_at: "2026-12-04T10:00:00Z", url: null, withdrawn: true },
+    ] });
+    const title = await screen.findByRole("link", { name: "Общий материал" });
+    const row = title.closest("li")!;
+    expect(within(row).getByRole("link", { name: "Открыть: Сайт" }).getAttribute("href")).toBe("https://v.example/a");
+    expect(within(row).getByRole("link", { name: "Открыть: Telegram" }).getAttribute("href")).toBe("https://t.me/example/1");
+    expect(row.textContent).toContain("01.12.2026");
+    expect(row.textContent).toContain("02.12.2026");
+    expect(screen.getByText("Только пост")).toBeTruthy();
+    expect(screen.getByText("Снята у нас")).toBeTruthy();
+    expect(document.querySelectorAll(".arow")).toHaveLength(3);
+  });
+
+  it("фильтры площадки и даты используют данные публикации, а не статьи на сайте", async () => {
+    show({ site_host: "v.example", items: [
+      { article_id: "a1", title: "Материал", channel: "site", manual: true, published_at: "2026-12-10T09:00:00Z", url: "https://v.example/a", host: "v.example", withdrawn: false },
+      { article_id: "a1", title: "Материал", channel: "tg", manual: true, published_at: "2026-12-12T09:00:00Z", url: "https://t.me/example/1", host: "t.me", withdrawn: false },
+      { article_id: "a2", title: "Без даты", channel: "tg", manual: true, published_at: null, url: null, host: null, withdrawn: false },
+    ] });
+    await screen.findByText("Материал");
+    expect(document.querySelectorAll(".arow")).toHaveLength(2);
+    expect(screen.getByRole("link", { name: "Материал" }).getAttribute("href")).toBe("/articles/a1?section=published");
+    expect(screen.getByRole("link", { name: "Открыть: Telegram" }).getAttribute("href")).toBe("https://t.me/example/1");
+    await userEvent.selectOptions(screen.getByLabelText("Площадка"), "tg");
+    expect(screen.queryByRole("link", { name: "Открыть: Сайт" })).toBeNull();
+    expect(screen.getByText("Без даты")).toBeTruthy();
+    await userEvent.type(screen.getByLabelText("Дата выхода с"), "2026-12-11");
+    expect(screen.queryByText("Без даты")).toBeNull();
+    expect(screen.getByText("Материал")).toBeTruthy();
+    expect(screen.getByText(/Это не просмотры публикаций в каналах/)).toBeTruthy();
+  });
+
+  it("фильтрует визиты только сайта, отличает ноль от отсутствия и не переносит число в канал", async () => {
+    const items: PublishedList = { site_host: "v.example", items: [
+      { article_id: "a1", title: "Сайт", channel: "site", manual: true, published_at: "2026-10-01T09:00:00Z", url: "https://v.example/a", host: "v.example", withdrawn: false },
+      { article_id: "a1", title: "Канал", channel: "tg", manual: true, published_at: "2026-10-01T09:00:00Z", url: "https://v.example/a", host: "v.example", withdrawn: false },
+      { article_id: "a2", title: "Ноль", channel: "site", manual: true, published_at: "2026-10-01T09:00:00Z", url: "https://v.example/b", host: "v.example", withdrawn: false },
+      { article_id: "a3", title: "Неизвестно", channel: "site", manual: true, published_at: "2026-10-01T09:00:00Z", url: "https://v.example/c", host: "v.example", withdrawn: false },
+    ] };
+    const getVisits = vi.fn().mockResolvedValue({ status: "ok", period: "28", from: "2026-11-01", to: "2026-11-28", reason: null, items: [
+      { url: "https://v.example/a", published_on: "2026-10-01", visits: 4 }, { url: "https://v.example/b", published_on: "2026-10-01", visits: 0 },
+    ] });
+    show(items, NONE, vi.fn(), getVisits);
+    await userEvent.click(await screen.findByRole("button", { name: "Загрузить визиты" }));
+    expect(await screen.findByText("Визиты из поиска: 4")).toBeTruthy();
+    expect(screen.getByText("Визиты из поиска: 0")).toBeTruthy();
+    expect(screen.getAllByText("Визиты из поиска: нет данных")).toHaveLength(2);
+    await userEvent.click(screen.getByRole("button", { name: "по визитам" }));
+    expect([...document.querySelectorAll(".arow .arow-title")].map((e) => e.textContent)).toEqual(["Сайт", "Ноль", "Неизвестно"]);
+    expect(screen.getByRole("link", { name: "Открыть: Telegram" })).toBeTruthy();
+    await userEvent.type(screen.getByLabelText("Минимум визитов"), "0");
+    expect(screen.queryByRole("link", { name: "Открыть: Telegram" })).toBeNull();
+    expect(screen.getByText("Ноль")).toBeTruthy();
+    expect(screen.queryByText("Неизвестно")).toBeNull();
+    expect(getVisits).toHaveBeenCalledWith("28");
+  });
+
+  it("фильтрует дату по Москве, сохраняя дату снимка UTC для визитов", async () => {
+    const url = "https://v.example/late";
+    show({ site_host: "v.example", items: [
+      { article_id: "a1", title: "Ночная статья", channel: "site", manual: true, published_at: "2026-12-10T21:30:00Z", url, host: "v.example", withdrawn: false },
+    ] }, NONE, vi.fn(), vi.fn().mockResolvedValue({
+      status: "ok", period: "28", from: "2026-12-01", to: "2026-12-28", reason: null,
+      items: [{ article_id: "a1", url, published_on: "2026-12-10", visits: 4 }],
+    }));
+    await screen.findByText("Ночная статья");
+    expect(screen.getByText(/11\.12\.2026/)).toBeTruthy();
+    await userEvent.type(screen.getByLabelText("Дата выхода с"), "2026-12-11");
+    await userEvent.type(screen.getByLabelText("Дата выхода по"), "2026-12-11");
+    await userEvent.click(screen.getByRole("button", { name: "Загрузить визиты" }));
+    expect(await screen.findByText("Визиты из поиска: 4")).toBeTruthy();
+  });
+
+  it("при сбое визитов не выдает отсутствие публикаций и позволяет повторить", async () => {
+    const url = "https://v.example/a";
+    const visits = vi.fn().mockRejectedValueOnce(new Error("boom")).mockResolvedValueOnce({
+      status: "ok", period: "28", from: "2026-12-01", to: "2026-12-28", reason: null,
+      items: [{ article_id: "a1", url, published_on: "2026-12-10", visits: 2 }],
+    });
+    show({ site_host: "v.example", items: [
+      { article_id: "a1", title: "Статья", channel: "site", manual: true, published_at: "2026-12-10T09:00:00Z", url, host: "v.example", withdrawn: false },
+    ] }, NONE, vi.fn(), visits);
+    await userEvent.click(await screen.findByRole("button", { name: "Загрузить визиты" }));
+    await screen.findByText("Не удалось загрузить визиты.");
+    await userEvent.type(screen.getByLabelText("Минимум визитов"), "1");
+    expect(screen.queryByText("По выбранным условиям публикаций нет.")).toBeNull();
+    await userEvent.click(screen.getByRole("button", { name: "Повторить загрузку визитов" }));
+    expect(await screen.findByText("Визиты из поиска: 2")).toBeTruthy();
+    expect(visits).toHaveBeenCalledTimes(2);
+  });
+
+  it("показывает ошибку обратного диапазона дат", async () => {
+    show({ site_host: "v.example", items: [
+      { article_id: "a1", title: "Статья", channel: "site", manual: true, published_at: "2026-12-10T09:00:00Z", url: "https://v.example/a", host: "v.example", withdrawn: false },
+    ] });
+    await screen.findByRole("link", { name: "Статья" });
+    await userEvent.type(screen.getByLabelText("Дата выхода с"), "2026-12-12");
+    await userEvent.type(screen.getByLabelText("Дата выхода по"), "2026-12-10");
+    expect(screen.getByRole("alert").textContent).toContain("Дата начала");
+    expect(screen.queryByText("По выбранным условиям публикаций нет.")).toBeNull();
+  });
+
+  it("не присваивает визиты другому материалу по совпадающему адресу и дате", async () => {
+    const base = { channel: "site", manual: true, published_at: "2026-10-01T09:00:00Z", url: "https://v.example/shared", host: "v.example", withdrawn: false };
+    show({ site_host: "v.example", items: [{ ...base, article_id: "a1", title: "Первая" }, { ...base, article_id: "a2", title: "Вторая" }] }, NONE, vi.fn(), vi.fn().mockResolvedValue({ status: "ok", period: "28", from: "2026-11-01", to: "2026-11-28", reason: null, items: [{ article_id: "a1", url: base.url, published_on: "2026-10-01", visits: 4 }] }));
+    await userEvent.click(await screen.findByRole("button", { name: "Загрузить визиты" }));
+    expect(await screen.findAllByText("Визиты из поиска: нет данных")).toHaveLength(2);
+    expect(screen.queryByText("Визиты из поиска: 4")).toBeNull();
+  });
+
+  it("при известном идентификаторе не показывает визиты чужой статьи", async () => {
+    const base = { channel: "site", manual: true, published_at: "2026-10-01T09:00:00Z", url: "https://v.example/a", host: "v.example", withdrawn: false };
+    show({ site_host: "v.example", items: [{ ...base, article_id: "a1", title: "Статья" }] }, NONE, vi.fn(), vi.fn().mockResolvedValue({ status: "ok", period: "28", from: "2026-11-01", to: "2026-11-28", reason: null, items: [{ article_id: "a2", url: base.url, published_on: "2026-10-01", visits: 4 }] }));
+    await userEvent.click(await screen.findByRole("button", { name: "Загрузить визиты" }));
+    expect(await screen.findByText("Визиты из поиска: нет данных")).toBeTruthy();
   });
 
   describe("результаты по статье (Issue #453, #865)", () => {
@@ -178,7 +301,7 @@ describe("вышедшие материалы", () => {
       ] };
       show(two, { google: "ok", min_age_days: 14, items: [
         item({ article_id: "a1", windows: { ...item().windows, after28: win("pending", "2026-11-20", "2026-12-17", { ready_on: "2026-12-21" }) } }),
-        item({ article_id: "a2", windows: { ...item().windows, after28: win("ok", "2026-11-20", "2026-12-17", { impressions: 50, clicks: 7, position: 12.2 }) } }),
+        item({ article_id: "a2", url: "https://v.example/b/", windows: { ...item().windows, after28: win("ok", "2026-11-20", "2026-12-17", { impressions: 50, clicks: 7, position: 12.2 }) } }),
       ] });
       await screen.findByText("Первая без чисел");
       await userEvent.click(screen.getByRole("button", { name: "по переходам" }));
@@ -186,12 +309,19 @@ describe("вышедшие материалы", () => {
       expect(titles).toEqual(["Вторая с числами", "Первая без чисел"]);
     });
 
+    it("не переносит показатели на другой адрес той же статьи", async () => {
+      show(list, { google: "ok", min_age_days: 14, items: [item({ url: "https://v.example/other/" })] });
+      await screen.findByText("Расчет воздухообмена");
+      expect(document.querySelector(".arow")!.textContent).toContain("нет данных");
+      expect(tile("impressions")).toContain("нет данных");
+    });
+
     it("«Вышло статей» считает разные статьи, а не публикации по каналам; карточка берет систему из списка", async () => {
       const two: PublishedList = { site_host: "v.example", items: [
         list.items[0], { ...list.items[0], channel: "dzen", manual: true },
       ] };
       show(two, { google: "ok", yandex: "ok", min_age_days: 14, items: [item()] }, vi.fn().mockResolvedValue(card()));
-      await screen.findAllByText("Расчет воздухообмена");
+      await screen.findByText("Расчет воздухообмена");
       expect(tile("published")).toMatch(/^Вышло статей1/);
       await userEvent.click(screen.getByRole("button", { name: "Яндекс" }));
       await userEvent.click(screen.getAllByRole("button", { name: /Подробнее/ })[0]);

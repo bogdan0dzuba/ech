@@ -25,7 +25,7 @@ from sqlalchemy.orm import Session
 from echo_api import audit_checks, audit_crawl, audit_leads, crypto, site_probe
 from echo_api.config import Settings
 from echo_api.database import session_factory
-from echo_api.domain_names import registrable_domain  # noqa: F401 - вынесено в domain_names (Issue #659), имя осталось здесь
+from echo_api.domain_names import registrable_domain  # noqa: F401 - совместимость с прежними импортами (Issue #659)
 from echo_api.models import AuditHit, AuditLog, AuditReport, Client, PlatformSetting
 
 LOCK_KEY = 55_001  # первый ключ advisory-блокировки (не пересекается с 110_001 из site_check)
@@ -466,22 +466,33 @@ def _reap_one(db: Session, row: AuditReport) -> None:
 
 # ---------------------------------------------------------------- вид отчета для посетителя
 
-def consent_version(db: Session, settings: Settings) -> str:
+def consent_version(db: Session, settings: Settings, *, lock: bool = False) -> str:
     """Версия текста согласия, при которой сбор контактов включен; пусто: выключен. Только настройка из админки
     (platform_setting, ее пишет audit_leads.set_consent после проверки условий). Переменная окружения
     ECHO_AUDIT_CONSENT_VERSION сбор НЕ включает (Issue #202, приемка PR 277, Р1): иначе она обходила бы проверки
     (очистка работает, список подтверждений, свежий вход, запись в журнал). Значение `off`, длиннее 32 знаков
     или с `|` выключает сбор."""
-    row = db.get(PlatformSetting, CONSENT_SETTING)
+    if lock:
+        # Удерживаем текущую версию до записи заявки. Смена или отключение ждут завершения записи.
+        row = db.scalar(select(PlatformSetting).where(PlatformSetting.key == CONSENT_SETTING)
+                        .with_for_update(read=True).execution_options(populate_existing=True))
+    else:
+        row = db.get(PlatformSetting, CONSENT_SETTING)
     value = ((row.value if row is not None else "") or "").strip()
     if value.lower() == "off" or len(value) > 32 or "|" in value:
         return ""  # неверное значение настройки не включает сбор контактов
     return value
 
 
+def lead_is_current(row: AuditReport) -> bool:
+    """Доступ к полному отчету заканчивается по сроку заявки, даже если очистка еще не прошла."""
+    cutoff = datetime.now(UTC) - timedelta(days=audit_leads.RETENTION_DAYS)
+    return row.lead_at is not None and row.lead_at > cutoff
+
+
 def view(row: AuditReport, db: Session, settings: Settings) -> dict:
     version = consent_version(db, settings)
-    unlocked = row.lead_at is not None
+    unlocked = lead_is_current(row)
     out = {
         "key": row.key, "status": row.status, "domain": row.host, "domain_display": display_domain(row.host),
         "created_at": _iso(row.created_at), "checked_at": _iso(row.checked_at),
@@ -548,24 +559,36 @@ def normalize_contact(kind, value) -> str:
     return phone
 
 
-def submit_lead(db: Session, row: AuditReport, ip: str | None, kind, value, version, settings: Settings) -> None:
-    """Записать заявку: контакт (зашифрован), версию согласия и время. Повтор с тем же контактом безвреден; другой
-    контакт заменяет прежний, пока менеджер заявку не обработал."""
-    current = consent_version(db, settings)
+def _check_lead_consent(db: Session, settings: Settings, version, *, lock: bool = False) -> str:
+    current = consent_version(db, settings, lock=lock)
     if not current:
         raise AuditError("leads_disabled", 503)
     if version in (None, ""):
         raise AuditError("consent_required")
     if version != current:
         raise AuditError("consent_version_mismatch", 409)
+    return current
+
+
+def submit_lead(db: Session, row: AuditReport, ip: str | None, kind, value, version, settings: Settings) -> None:
+    """Записать заявку: телефон (зашифрован), версию согласия и время. Повтор действующей заявки с тем же телефоном
+    безвреден. Номер действующей заявки можно заменить до ее обработки менеджером."""
+    _check_lead_consent(db, settings, version)
+    if kind != "phone":
+        raise AuditError("bad_contact")
     contact = normalize_contact(kind, value)
+    if contact.startswith("+7") and len(contact) != 12:
+        raise AuditError("bad_contact")
     if row.status != "done":
         raise AuditError("not_ready", 409)
     check_hit(db, "lead", visitor_subject(ip), LIMIT_LEAD, scope="visitor")
     # populate_existing: строка уже в сессии, после ожидания блокировки нужны свежие значения, а не прочитанные раньше
     locked = db.scalar(select(AuditReport).where(AuditReport.id == row.id).with_for_update()
                        .execution_options(populate_existing=True))
-    if locked.lead_at is not None:
+    if locked is None:
+        raise AuditError("not_found", 404)
+    current = _check_lead_consent(db, settings, version, lock=True)
+    if lead_is_current(locked):
         try:
             same = locked.contact_kind == kind and crypto.decrypt(locked.contact_enc, locked.id, "audit", "contact") == contact
         except crypto.KeyUnavailable:

@@ -3289,9 +3289,12 @@ export type PublishConnectionCheck = PublishConnection & {
   check: { ran: boolean; kind: "repo" | "wordpress" | "blog" | null; error: string | null; problem: string | null };
 };
 
+export type DomainMoveTarget = { id: string; url: string };
+export type DomainMoveAction = { expected_url: string; project_id: string; url: string; confirmed: true };
+export type DomainMoveRequest = { expected_url: string; url: string; reason: "relocation" | "correction" | "new_site"; confirmed: true };
 export interface OrganizationData {
   today: string;
-  organizations: { id: string; label: string; sites: number; covered_today: number; mrr_minor: number | null; price_missing: number }[];
+  organizations: { id: string; label: string; version?: string | null; sites: number; covered_today: number; mrr_minor: number | null; price_missing: number }[];
   projects: { id: string; name: string; site_url: string | null; slug: string; organization_id: string | null;
     link_id: string | null; covered: boolean; mrr_minor: number | null; active: boolean }[];
   history: { client_id: string; organization_id: string; started_at: string; ended_at: string | null }[];
@@ -3324,6 +3327,7 @@ export interface LeadAttribution {
 }
 export interface Api {
   listOrganizations(): Promise<OrganizationData>;
+  renameOrganization(id: string, input: { label: string; expected_version: string | null }): Promise<OrganizationData>;
   createOrganization(label: string): Promise<OrganizationData>;
   setOrganization(clientId: string, input: { organization_id: string | null; expected_link_id: string | null; confirmed: boolean }): Promise<OrganizationData>;
   getProfitability(month: string, byArticles: boolean): Promise<ProfitabilityReport>;
@@ -3704,6 +3708,10 @@ export interface Api {
   /** GET /api/admin/clients (admin с открытым разделом «Клиенты», super_admin). */
   listClients(query?: AdminClientsQuery): Promise<AdminClientList>;
   /** GET /api/admin/clients/{id}/overview (раздел «Клиенты»): карточка клиента. */
+  getDomainMove(id: string): Promise<{ available: boolean; pending: DomainMoveTarget | null }>;
+  prepareDomainMove(id: string, input: DomainMoveRequest): Promise<DomainMoveTarget>;
+  activateDomainMove(id: string, input: DomainMoveAction): Promise<DomainMoveTarget>;
+  cancelDomainMove(id: string, input: DomainMoveAction): Promise<DomainMoveTarget>;
   getClientOverview(clientId: string): Promise<AdminClientCard>;
   /** GET /api/admin/clients/{id}/company-profile (решение 935, раздел 6.6): «О компании» клиента для админа и поддержки. 404 feature_off: не включено для клиента. */
   getAdminCompanyProfile(clientId: string): Promise<AdminCompanyProfile>;

@@ -446,7 +446,8 @@ def test_paused_debt_keeps_worked_days_but_no_active_contract(db, reason):
     db.add(ClientPayment(client_id=c.id, amount_minor=400, paid_on=ON, period_from=date(2026, 12, 3),
                          period_to=date(2026, 12, 6)))
     db.commit()
-    assert commerce.build(db, ON)[0]["business"]["estimated_debt_minor"] == 0
+    settled = commerce.build(db, ON)[0]["business"]
+    assert settled["estimated_debt_minor"] == 0 and settled["estimated_month_minor"] is None
     c.status = "closed"
     db.commit()
     assert commerce.build(db, ON)[0]["business"]["estimated_debt_minor"] is None
@@ -497,10 +498,14 @@ def test_replacement_does_not_hide_open_debt_or_claim_full_month(db):
     assert b["estimated_debt_minor"] == 1900
 
 
-def test_unpaired_resume_does_not_create_debt(db):
-    c, _ = setup(db, price=3100, at=ON)
-    db.add(AuditLog(client_id=c.id, actor_role="client", action="site.on",
-                    created_at=datetime(2026, 12, 5, tzinfo=pay.MSK)))
+@pytest.mark.parametrize("action", ["site.on", "resume"])
+def test_unpaired_resume_does_not_create_debt(db, action):
+    c, pkg = setup(db, price=3100, at=ON)
+    at = datetime(2026, 12, 8, tzinfo=pay.MSK)
+    if action == "resume":
+        db.add(ServicePackageEvent(client_id=c.id, package_id=pkg.id, action=action, created_at=at))
+    else:
+        db.add(AuditLog(client_id=c.id, actor_role="client", action=action, created_at=at))
     db.commit()
     b = commerce.build(db, ON)[0]["business"]
     assert b["pause_missing"] == 1 and b["estimated_month_minor"] is None and b["estimated_debt_minor"] is None

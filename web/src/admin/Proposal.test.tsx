@@ -83,6 +83,68 @@ describe("Коммерческое предложение", () => {
     expect(screen.queryByRole("region", { name: "Коммерческое предложение" })).toBeNull();
   });
 
+  it("после подтверждения входа заново сверяет версию и требует явного утверждения", async () => {
+    const current = { lead_at: lead.lead_at, enabled: true, items: [draft], source: draft.source };
+    const newer = { ...draft, id: "proposal-2", version: 2 };
+    const listAuditProposals = vi.fn().mockResolvedValueOnce(current).mockResolvedValue({ ...current, items: [newer, draft] });
+    const approveAuditProposal = vi.fn().mockRejectedValueOnce(new ApiRequestError("reauth_required", 403))
+      .mockResolvedValueOnce(approved);
+    const totpVerify = vi.fn().mockResolvedValue(undefined);
+    const onRejected = vi.fn();
+    open({ listAuditProposals, approveAuditProposal, totpVerify }, lead, onRejected);
+    fireEvent.click(await screen.findByLabelText("Проверил текст и условия этой версии"));
+    fireEvent.click(screen.getByText("Утвердить версию"));
+    const code = await screen.findByLabelText("Код из приложения");
+    expect(onRejected).not.toHaveBeenCalled();
+    expect(screen.queryByText("Утвердить версию")).toBeNull();
+    fireEvent.change(code, { target: { value: "123456" } });
+    fireEvent.click(screen.getByRole("button", { name: "Подтвердить" }));
+    const checkbox = await screen.findByLabelText("Проверил текст и условия этой версии") as HTMLInputElement;
+    expect(totpVerify).toHaveBeenCalledWith("123456");
+    expect(listAuditProposals).toHaveBeenCalledTimes(2);
+    expect((screen.getByLabelText("Сохраненная версия") as HTMLSelectElement).value).toBe(draft.id);
+    expect(checkbox.checked).toBe(false);
+    expect((screen.getByText("Утвердить версию") as HTMLButtonElement).disabled).toBe(true);
+    expect(approveAuditProposal).toHaveBeenCalledTimes(1);
+    fireEvent.click(checkbox);
+    fireEvent.click(screen.getByText("Утвердить версию"));
+    await screen.findByText("Печать или сохранение в PDF");
+    expect(approveAuditProposal.mock.calls).toEqual([[lead.id, draft.id], [lead.id, draft.id]]);
+  });
+
+  it.each(["заявка", "версия"])("если за время входа изменилась %s, прежнее предложение недоступно", async (changed) => {
+    const current = { lead_at: lead.lead_at, enabled: true, items: [draft], source: draft.source };
+    const replaced = changed === "заявка" ? { ...current, lead_at: "2026-12-11T09:20:00Z" }
+      : { ...current, items: [{ ...draft, id: "proposal-2", version: 2 }] };
+    const listAuditProposals = vi.fn().mockResolvedValueOnce(current).mockResolvedValueOnce(replaced);
+    const approveAuditProposal = vi.fn().mockRejectedValueOnce(new ApiRequestError("reauth_required", 403));
+    const onRejected = vi.fn();
+    open({ listAuditProposals, approveAuditProposal, totpVerify: vi.fn().mockResolvedValue(undefined) }, lead, onRejected);
+    fireEvent.click(await screen.findByLabelText("Проверил текст и условия этой версии"));
+    fireEvent.click(screen.getByText("Утвердить версию"));
+    fireEvent.change(await screen.findByLabelText("Код из приложения"), { target: { value: "123456" } });
+    fireEvent.click(screen.getByRole("button", { name: "Подтвердить" }));
+    await screen.findByText(/Заявка изменилась или больше недоступна/);
+    expect(onRejected).toHaveBeenCalledWith(expect.objectContaining({ code: "lead_changed" }));
+    expect(approveAuditProposal).toHaveBeenCalledTimes(1);
+    expect(screen.queryByText("Утвердить версию")).toBeNull();
+    expect(screen.queryByRole("article", { name: "Документ для клиента" })).toBeNull();
+  });
+
+  it("при снятии прав на утверждение закрывает версию без запроса кода", async () => {
+    const listAuditProposals = vi.fn().mockResolvedValue({ lead_at: lead.lead_at, enabled: true, items: [draft], source: draft.source });
+    const closed = new ApiRequestError("section_closed", 403);
+    const approveAuditProposal = vi.fn().mockRejectedValueOnce(closed);
+    const onRejected = vi.fn();
+    open({ listAuditProposals, approveAuditProposal }, lead, onRejected);
+    fireEvent.click(await screen.findByLabelText("Проверил текст и условия этой версии"));
+    fireEvent.click(screen.getByText("Утвердить версию"));
+    await screen.findByText(/Заявка изменилась или больше недоступна/);
+    expect(onRejected).toHaveBeenCalledWith(closed);
+    expect(screen.queryByLabelText("Код из приложения")).toBeNull();
+    expect(screen.queryByRole("article", { name: "Документ для клиента" })).toBeNull();
+  });
+
   it("сохраняет введенные условия, утверждает по явному действию и печатает семь разделов без карточки заявки", async () => {
     const child = mockPrintWindow();
     const listAuditProposals = vi.fn()

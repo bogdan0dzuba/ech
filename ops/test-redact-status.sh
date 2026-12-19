@@ -78,4 +78,11 @@ grep -qxF 'ECHO_COMPANY_PROFILE: clients, клиентов: 2' <<< "$out8" || fa
 grep -qxF 'ECHO_COMPANY_PROFILE: не задан' <<< "$out8" || fail "ECHO_COMPANY_PROFILE: «не задан» потерян"
 grep -qxF 'ECHO_COMPANY_PROFILE: clients' <<< "$out8" || fail "ECHO_COMPANY_PROFILE: clients без id из строки значения потерян"
 [[ $(grep -cxF 'ECHO_COMPANY_PROFILE: задан' <<< "$out8") -eq 3 ]] || fail "ECHO_COMPANY_PROFILE: ожидалось 3 строки «задан»"
+in9=$'== несекретные настройки (значения)\nECHO_SALES_WORKSPACE=on\nECHO_SALES_WORKSPACE=off\nECHO_SALES_WORKSPACE=private-key\n== несекретные настройки (режим)\nECHO_SALES_WORKSPACE: on (для новых процессов)\nECHO_SALES_WORKSPACE: ошибка настройки\nECHO_SALES_WORKSPACE: private-key\n'
+out9=$("$here/redact-status.sh" <<< "$in9")
+[[ "$out9" != *private-key* ]] || fail "ECHO_SALES_WORKSPACE раскрыл значение"
+grep -qxF 'ECHO_SALES_WORKSPACE: on' <<< "$out9" || fail "ECHO_SALES_WORKSPACE: on потерян"
+grep -qxF 'ECHO_SALES_WORKSPACE: off' <<< "$out9" || fail "ECHO_SALES_WORKSPACE: off потерян"
+grep -qxF 'ECHO_SALES_WORKSPACE: on (для новых процессов)' <<< "$out9" || fail "режим не показан"
+grep -qxF 'ECHO_SALES_WORKSPACE: ошибка настройки' <<< "$out9" || fail "ошибка настройки потеряна"
 echo "redact-status: все проверки прошли"

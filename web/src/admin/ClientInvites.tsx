@@ -78,9 +78,9 @@ function PrepareForm({ data, onSave }: {
       <summary>Создать карточку для оплаты</summary>
       <form className="stack" onSubmit={(e) => void submit(e)}>
         <p>Карточка предназначена для нового клиента. Если человек уже зарегистрирован и добавляет второй сайт, он создает отдельный проект, а его тариф и оплату укажите в карточке этого проекта в разделе «Клиенты» → «Тариф и оплата».</p>
-        <p>Проверим почту до создания карточки. Письмо на этом шаге не отправляется. После подготовки запишите оплату и пригласите клиента по почте. Адрес для приглашения проверяется повторно.</p>
+        <p id="prepare-email-hint">Проверим адрес без отправки письма. Адрес в карточке не сохраняется. После записи оплаты укажите почту получателя в приглашении. Перед отправкой проверим ее еще раз.</p>
         <label>Почта нового клиента
-          <input className="input" type="email" required maxLength={254} autoComplete="off" value={values.email} onChange={(e) => set({ ...values, email: e.target.value })} />
+          <input className="input" type="email" aria-describedby="prepare-email-hint" required maxLength={254} autoComplete="off" value={values.email} onChange={(e) => set({ ...values, email: e.target.value })} />
         </label>
         <label>Компания
           <input className="input" required maxLength={200} value={values.company} onChange={(e) => set({ ...values, company: e.target.value })} />

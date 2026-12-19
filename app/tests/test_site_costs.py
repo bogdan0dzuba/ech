@@ -91,6 +91,50 @@ def test_duplicate_document_bank_mismatch_and_void(boss, db):  # noqa: F811
     assert len(logs) == 2 and all(set(row.detail or {}) <= {"linked"} for row in logs)
 
 
+def test_similar_document_requires_confirmation_but_duplicate_key_is_final(boss, db):  # noqa: F811
+    a, _ = make_client(db)
+    b, _ = make_client(db)
+    original = item(a.id)
+    assert boss.post(COST, json=original, headers=H).status_code == 200
+    other = item(a.id, kind="acquisition", operation_key="invoice-002")
+    warning = boss.post(COST, json=other, headers=H)
+    assert warning.status_code == 409 and warning.json() == {"error": "similar_cost"}
+    assert boss.post(COST, json={**other, "confirm_similar": "true"}, headers=H).status_code == 422
+    assert db.scalar(select(func.count()).select_from(SiteCost)) == 1
+    assert boss.get(REPORT).json()["direct_minor"] == 125
+    for confirm in (False, True):
+        body = {**original, "operation_key": original["operation_key"].upper(), "confirm_similar": confirm}
+        assert boss.post(COST, json=body, headers=H).json() == {"error": "duplicate_cost"}
+    assert boss.post(COST, json={**other, "confirm_similar": True}, headers=H).status_code == 200
+    assert boss.get(REPORT).json()["direct_minor"] == 250
+    for i, record in enumerate((item(b.id), item(a.id, amount_minor=126), item(a.id, occurred_on="2026-12-03"))):
+        body = {**record, "operation_key": f"distinct-{i}"}
+        assert boss.post(COST, json=body, headers=H).status_code == 200
+
+
+def test_void_allows_new_key_and_matching_statement_does_not_hide_risk(boss, db):  # noqa: F811
+    client, _ = make_client(db)
+    bank = tx(db, client.id, amount=125, direction="out")
+    first = boss.post(COST, json=item(client.id, fin_transaction_id=bank), headers=H).json()
+    fresh = item(client.id, operation_key="corrected-001")
+    assert boss.post(COST, json=fresh, headers=H).json() == {"error": "similar_cost"}
+    assert boss.post(f"{COST}/{first['id']}/void", json={}, headers=H).status_code == 200
+    reused = item(client.id, confirm_similar=True)
+    assert boss.post(COST, json=reused, headers=H).json() == {"error": "duplicate_cost"}
+    assert boss.post(COST, json=fresh, headers=H).status_code == 200
+    assert boss.get(REPORT).json()["direct_minor"] == 125
+
+
+def test_shared_cost_has_its_own_similarity_check(boss, db):  # noqa: F811
+    client, _ = make_client(db)
+    assert boss.post(COST, json=item(client.id), headers=H).status_code == 200
+    original = item(None, kind="claude", operation_key="shared-001")
+    assert boss.post(COST, json=original, headers=H).status_code == 200
+    other = {**original, "operation_key": "shared-002"}
+    assert boss.post(COST, json=other, headers=H).json() == {"error": "similar_cost"}
+    assert boss.get(REPORT).json()["subscription_minor"] == 125
+
+
 def test_validation_rejects_estimates_unsafe_fields_and_wrong_currency(boss, db):  # noqa: F811
     a, _ = make_client(db)
     bad = [item(a.id, kind="claude"), item(None), item(a.id, kind="generation"),

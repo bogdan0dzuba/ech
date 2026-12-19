@@ -15,13 +15,32 @@ function transport(status = 200, body: unknown = { marker: "ответ" }) {
 }
 
 describe("HTTP-контракт управления", () => {
+  it("подготовка нового домена, выдача доступа и отмена работают с исходным проектом", async () => {
+    const { api, request } = transport();
+    const urls = { expected_url: "https://old.example/", url: "https://new.example/", confirmed: true as const };
+    const prepare = { ...urls, reason: "relocation" as const };
+    const target = { ...urls, project_id: "new" };
+    await api.getDomainMove("old/1");
+    await api.prepareDomainMove("old/1", prepare);
+    await api.activateDomainMove("old/1", target);
+    await api.cancelDomainMove("old/1", target);
+    const url = "https://example.test/api/admin/clients/old%2F1/domain-move";
+    expect(request(0)).toMatchObject({ method: "GET", url });
+    expect(request(1)).toMatchObject({ method: "POST", url, body: prepare });
+    expect(request(2)).toMatchObject({ method: "POST", url: url + "/activate", body: target });
+    expect(request(3)).toMatchObject({ method: "POST", url: url + "/cancel", body: target });
+  });
+
   it("организации: чтение, создание и назначение с проверкой версии", async () => {
     const { api, request, fetcher } = transport();
     expect(await api.listOrganizations()).toEqual({ marker: "ответ" });
     await api.createOrganization("Пример");
     const assignment = { organization_id: "org-2", expected_link_id: "old-1", confirmed: true };
     await api.setOrganization("project/1", assignment);
-    expect(fetcher).toHaveBeenCalledTimes(3);
+    const rename = { label: "Маяк", expected_version: "v1" };
+    await api.renameOrganization("org/1", rename);
+    expect(fetcher).toHaveBeenCalledTimes(4);
+    expect(request(3)).toMatchObject({ url: "https://example.test/api/admin/finance/organizations/org%2F1", method: "PUT", body: rename });
     expect(request(0)).toMatchObject({ url: "https://example.test/api/admin/finance/organizations", method: "GET", credentials: "include" });
     expect(request(1)).toMatchObject({ url: "https://example.test/api/admin/finance/organizations", method: "POST", body: { label: "Пример" }, credentials: "include", headers: { "Content-Type": "application/json" } });
     expect(request(2)).toMatchObject({ url: "https://example.test/api/admin/finance/organizations/projects/project%2F1", method: "PUT", body: assignment });

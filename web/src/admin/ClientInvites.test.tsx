@@ -40,6 +40,9 @@ describe("Пригласить клиента (админка)", () => {
     await userEvent.click(await screen.findByText("Создать карточку для оплаты"));
     expect(screen.getByText(/Карточка предназначена для нового клиента/)).toBeTruthy();
     expect(screen.getByText(/Дата начала тарифа — первый оплаченный день/)).toBeTruthy();
+    const hint = screen.getByText(/Адрес в карточке не сохраняется/);
+    expect(hint.textContent).toContain("Перед отправкой проверим ее еще раз");
+    expect(screen.getByLabelText("Почта нового клиента").getAttribute("aria-describedby")).toBe(hint.id);
     expect(screen.getByRole("heading", { name: "Подготовлено, клиент еще не вошел" })).toBeTruthy();
     await userEvent.type(screen.getByLabelText("Почта нового клиента"), "new@mail.ru");
     await userEvent.type(screen.getByLabelText("Компания"), "Компания");
@@ -51,12 +54,13 @@ describe("Пригласить клиента (админка)", () => {
     expect(api.createClientInvite).not.toHaveBeenCalled();
     await userEvent.click(screen.getByRole("button", { name: "Пригласить клиента" }));
     expect(screen.queryByLabelText("Вид")).toBeNull();
-    await userEvent.type(screen.getByLabelText("Электронная почта клиента"), "new@mail.ru");
+    expect((screen.getByLabelText("Электронная почта клиента") as HTMLInputElement).value).toBe("");
+    await userEvent.type(screen.getByLabelText("Электронная почта клиента"), "recipient@mail.ru");
     await userEvent.click(screen.getByRole("button", { name: "Отправить приглашение" }));
     expect(api.createClientInvite).not.toHaveBeenCalled();
     await userEvent.selectOptions(screen.getByLabelText("Карточка клиента"), "c1");
     await userEvent.click(screen.getByRole("button", { name: "Отправить приглашение" }));
-    expect(api.createClientInvite).toHaveBeenCalledWith({ email: "new@mail.ru", prepared_client_id: "c1" });
+    expect(api.createClientInvite).toHaveBeenCalledWith({ email: "recipient@mail.ru", prepared_client_id: "c1" });
   });
 
   it("не показывает статус подготовки без подтвержденных карточек", async () => {

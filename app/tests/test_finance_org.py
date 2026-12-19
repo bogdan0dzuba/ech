@@ -38,6 +38,14 @@ def at(web, client):
     return next(p for p in web.get(URL).json()["projects"] if p["id"] == str(client.id))
 
 
+def rename(web, group, label, version):
+    return web.put(f"{URL}/{group}", headers=H, json={"label": label, "expected_version": version})
+
+
+def org(web, group):
+    return next(row for row in web.get(URL).json()["organizations"] if row["id"] == group)
+
+
 def snapshot(db):
     return (set(db.execute(select(Membership.client_id, Membership.user_id, Membership.role))),
             set(db.execute(select(ServicePackage.client_id, ServicePackage.id, ServicePackage.price_minor,
@@ -140,12 +148,57 @@ def test_restricted_to_finance_and_fresh_changes(boss, petr, db, gw):  # noqa: F
         response = denied.get(URL)
         assert response.status_code == 403 and "Лес" not in response.text
         assert denied.post(URL, json={"label": "Новая"}, headers=H).status_code == 403
+        assert rename(denied, group, "Новая", org(boss, group)["version"]).status_code == 403
         assert change(denied, client, group).status_code == 403
     db.execute(text("UPDATE user_session SET created_at = now() - interval '20 minutes'"))
     db.commit()
     assert boss.get(URL).status_code == 200
     assert change(boss, client, group).json() == {"error": "reauth_required"}
     assert boss.post(URL, json={"label": "Новая"}, headers=H).json() == {"error": "reauth_required"}
+    assert rename(boss, group, "Новая", org(boss, group)["version"]).json() == {"error": "reauth_required"}
+
+
+def test_rename_checks_version_preserves_links_and_does_not_log_labels(boss, db):  # noqa: F811
+    client, _ = setup(db, at=ON)
+    group = create(boss, "Кедр")
+    assert change(boss, client, group).status_code == 200
+    before = snapshot(db)
+    link = at(boss, client)["link_id"]
+    version = org(boss, group)["version"]
+    assert version is not None
+    result = rename(boss, group, "Осина", version)
+    assert result.status_code == 200, result.text
+    [item] = result.json()["organizations"]
+    assert item["label"] == "Осина" and item["version"] != version
+    assert at(boss, client)["link_id"] == link
+    assert snapshot(db) == before
+    assert rename(boss, group, "Липа", version).json() == {"error": "organization_label_changed"}
+    assert rename(boss, group, "Кедр", item["version"]).status_code == 200
+    # Даже возврат к прежней метке не делает версию старой вкладки действительной.
+    assert rename(boss, group, "Липа", version).status_code == 409
+    events = db.scalars(select(PlatformAuditLog).where(PlatformAuditLog.action == "organization.rename")).all()
+    assert len(events) == 2 and all(not event.detail and event.object_id == group for event in events)
+    assert all("Кедр" not in str(event.detail) and "Осина" not in str(event.detail) for event in events)
+
+
+def test_finance_staff_can_rename(boss, db, gw):  # noqa: F811
+    group = create(boss, "Кедр")
+    worker = staff_user(gw, db, sections=("finance",))
+    version = org(worker, group)["version"]
+    response = rename(worker, group, "Осина", version)
+    assert response.status_code == 200, response.text
+    assert org(worker, group)["label"] == "Осина"
+
+
+def test_rename_validates_label_and_uniqueness(boss):  # noqa: F811
+    first, second = create(boss, "Кедр"), create(boss, "Осина")
+    version = org(boss, first)["version"]
+    assert rename(boss, first, "https://example.ru", version).status_code == 422
+    assert rename(boss, first, " ОСИНА ", version).json() == {"error": "organization_exists"}
+    assert org(boss, first)["label"] == "Кедр"
+    assert org(boss, second)["label"] == "Осина"
+    assert boss.put(f"{URL}/{first}", headers=H, json={"label": "Липа"}).status_code == 422
+    assert rename(boss, str(uuid.uuid4()), "Липа", None).status_code == 404
 
 
 def test_label_does_not_accept_contact_fields_or_duplicate_case(boss):  # noqa: F811

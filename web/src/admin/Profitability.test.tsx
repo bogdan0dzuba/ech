@@ -66,6 +66,32 @@ describe("Прибыльность", () => {
     expect(save).toHaveBeenCalledWith(expect.objectContaining({ client_id: "c1", amount_minor: 3516, operation_key: "invoice-17" }));
   });
 
+  it("требует подтвердить похожий расход и отменяет подтверждение при изменении формы", async () => {
+    const save = vi.fn()
+      .mockRejectedValueOnce(new ApiRequestError("similar_cost", 409))
+      .mockRejectedValueOnce(new ApiRequestError("similar_cost", 409))
+      .mockResolvedValueOnce({ id: "cost2" });
+    const api = show({ recordSiteCost: save });
+    fireEvent.click(await screen.findByText("Внести расход"));
+    fireEvent.change(screen.getByLabelText("Проект"), { target: { value: "c1" } });
+    fireEvent.change(screen.getByLabelText("Дата расхода"), { target: { value: "2026-12-02" } });
+    fireEvent.change(screen.getByLabelText("Сумма в рублях"), { target: { value: "20" } });
+    const key = screen.getByLabelText("Номер операции поставщика");
+    fireEvent.change(key, { target: { value: "invoice-17" } });
+    fireEvent.click(screen.getByText("Записать расход"));
+    expect(await screen.findByText(/Возможный повтор/)).toBeTruthy();
+    expect(save).toHaveBeenCalledTimes(1);
+    expect(save.mock.calls[0][0].confirm_similar).toBeUndefined();
+    expect(api.getProfitability).toHaveBeenCalledTimes(1);
+    fireEvent.change(key, { target: { value: "invoice-18" } });
+    expect(screen.queryByText("Подтвердить отдельный расход")).toBeNull();
+    fireEvent.click(screen.getByText("Записать расход"));
+    fireEvent.click(await screen.findByText("Подтвердить отдельный расход"));
+    expect(save.mock.calls[1][0].confirm_similar).toBeUndefined();
+    expect(save).toHaveBeenLastCalledWith({ ...save.mock.calls[1][0], operation_key: "invoice-18", confirm_similar: true });
+    await waitFor(() => expect(api.getProfitability).toHaveBeenCalledTimes(2));
+  });
+
   it("связывает запись с выпиской только после выбора и подтверждения", async () => {
     const api = show();
     fireEvent.click(await screen.findByText("Сверить"));
@@ -79,6 +105,7 @@ describe("Прибыльность", () => {
     const api = show();
     fireEvent.click(await screen.findByText("Аннулировать"));
     expect(api.voidSiteCost).not.toHaveBeenCalled();
+    expect(screen.getByText(/потребуется новый номер операции/)).toBeTruthy();
     fireEvent.click(screen.getByText("Подтвердить аннулирование"));
     expect(api.voidSiteCost).toHaveBeenCalledWith("cost1");
     await waitFor(() => expect(api.getProfitability).toHaveBeenCalledTimes(2));

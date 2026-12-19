@@ -9,7 +9,8 @@ import {
   type AuditProposalSource,
 } from "../api/types";
 import { Banner, LoadingBlock } from "../ui/kit";
-import { fmtDateTime } from "./aiKeys";
+import { fmtDateTime, isReauth } from "./aiKeys";
+import { TotpReauth } from "./Totp";
 
 const EMPTY: AuditProposalContent = {
   package: "", prerequisites: "", validity: "",
@@ -140,6 +141,8 @@ function ProposalForLead({ leadId, leadAt, onRejected }: { leadId: string; leadA
   const [versionId, setVersionId] = useState("");
   const [form, setForm] = useState<AuditProposalContent | null>(null);
   const [confirmed, setConfirmed] = useState(false);
+  const [reauth, setReauth] = useState(false);
+  const restoreVersion = useRef<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [attempt, setAttempt] = useState(0);
@@ -158,20 +161,25 @@ function ProposalForLead({ leadId, leadAt, onRejected }: { leadId: string; leadA
     setData(null);
     setForm(null);
     setVersionId("");
+    restoreVersion.current = null;
     setConfirmed(false);
   }
 
   useEffect(() => {
+    if (reauth) return;
     let active = true;
     void api.listAuditProposals(leadId).then((list) => {
       if (!active) return;
-      if (!sameLead(list.lead_at, leadAt)) {
+      const requested = restoreVersion.current;
+      if (!sameLead(list.lead_at, leadAt) ||
+          (requested && (!list.enabled || !list.items.some((item) => item.id === requested)))) {
         invalidate();
         setError(staleMessage);
         return;
       }
       setData(list);
-      setVersionId(list.items[0]?.id ?? "");
+      setVersionId(requested ?? list.items[0]?.id ?? "");
+      restoreVersion.current = null;
       setForm(list.enabled && !list.items.length ? EMPTY : null);
     }).catch((failure) => {
       if (active) {
@@ -180,7 +188,7 @@ function ProposalForLead({ leadId, leadAt, onRejected }: { leadId: string; leadA
       }
     });
     return () => { active = false; };
-  }, [api, leadId, leadAt, attempt]);
+  }, [api, leadId, leadAt, attempt, reauth]);
 
   async function save(event: FormEvent) {
     event.preventDefault();
@@ -202,7 +210,7 @@ function ProposalForLead({ leadId, leadAt, onRejected }: { leadId: string; leadA
   }
 
   async function approve() {
-    if (busy || !confirmed || version?.status !== "draft") return;
+    if (busy || reauth || !confirmed || version?.status !== "draft" || !sameLead(data?.lead_at, leadAt)) return;
     setBusy(true);
     setError("");
     try {
@@ -210,6 +218,14 @@ function ProposalForLead({ leadId, leadAt, onRejected }: { leadId: string; leadA
       setData((current) => current && { ...current, items: current.items.map((item) => item.id === saved.id ? saved : item) });
       setConfirmed(false);
     } catch (failure) {
+      if (isReauth(failure)) {
+        // После подтверждения входа заново сверяем заявку и выбранную версию, без повтора утверждения.
+        restoreVersion.current = version.id;
+        setConfirmed(false);
+        setData(null);
+        setReauth(true);
+        return;
+      }
       if (staleAccess(failure)) invalidate(failure);
       setError(staleAccess(failure) ? staleMessage : errorText(failure));
     } finally {
@@ -263,7 +279,15 @@ function ProposalForLead({ leadId, leadAt, onRejected }: { leadId: string; leadA
     <section className="card stack" aria-label="Коммерческое предложение">
       <h2>Коммерческое предложение</h2>
       {error && <Banner kind="warn">{error}</Banner>}
-      {!data && (error ? <button className="btn" type="button" onClick={() => {
+      {reauth && (
+        <TotpReauth
+          text="Чтобы утвердить предложение, подтвердите вход кодом из приложения."
+          hint="После этого еще раз проверьте выбранную версию и подтвердите условия."
+          offText="Чтобы утвердить предложение, войдите заново и проверьте выбранную версию."
+          onDone={() => setReauth(false)}
+        />
+      )}
+      {!reauth && !data && (error ? <button className="btn" type="button" onClick={() => {
         setError("");
         setAttempt((n) => n + 1);
       }}>Загрузить снова</button> : <LoadingBlock rows={2} label="Загружаем предложения" />)}

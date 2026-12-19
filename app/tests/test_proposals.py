@@ -5,7 +5,7 @@ import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import func, select, text
 from sqlalchemy.exc import DBAPIError
-from test_admin_team import login_as, user
+from test_admin_team import age, login_as, user
 from test_audit_leads import H, make_lead, row
 from test_audit_leads import boss as boss
 
@@ -104,6 +104,25 @@ def test_snapshot_and_manual_approval_without_contact_or_raw_audit(boss, db, ena
         db.execute(text("UPDATE audit_proposal SET author = 'Другое имя' WHERE id = :id"),
                    {"id": uuid.UUID(approved["id"])})
     db.rollback()
+
+
+def test_only_approval_requires_fresh_login(boss, db, enabled):
+    rid = report(db)
+    age(db, minutes=11)
+    draft = create(boss, rid)
+    approve = f"{path(rid)}/{draft['id']}/approve"
+    refused = boss.post(approve, headers=H)
+    assert (refused.status_code, refused.json()) == (403, {"error": "reauth_required"})
+    assert boss.get(path(rid)).json()["items"] == [draft]
+    approvals = select(func.count()).select_from(PlatformAuditLog).where(
+        PlatformAuditLog.action == "audit_proposal.approve",
+    )
+    assert db.scalar(approvals) == 0
+
+    age(db, minutes=1)
+    approved = boss.post(approve, headers=H)
+    assert approved.status_code == 200 and approved.json()["approved_by"] == draft["author"]
+    assert db.scalar(approvals) == 1
 
 
 def test_source_uses_saved_diagnostics_and_versions_keep_their_snapshot(boss, db, enabled):

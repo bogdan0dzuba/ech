@@ -3553,6 +3553,7 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
     revealAuditLead: async (id: string, expectedLeadAt: string) =>
       normalizeLeadContact(await must<unknown>("POST", `/api/admin/audit-leads/${encodeURIComponent(id)}/contact`, { expected_lead_at: expectedLeadAt })),
     listOrganizations: () => must("GET", "/api/admin/finance/organizations"),
+    renameOrganization: (id, body) => must("PUT", "/api/admin/finance/organizations/" + encodeURIComponent(id), body),
     createOrganization: (label) => must("POST", "/api/admin/finance/organizations", { label }),
     setOrganization: (id, body) => must("PUT", "/api/admin/finance/organizations/projects/" + encodeURIComponent(id), body),
     getProfitability: (month, byArticles) => must("GET", "/api/admin/finance/profitability?month=" + encodeURIComponent(month) + "&by_articles=" + byArticles),
@@ -3672,6 +3673,10 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
       return normalizeAdminClients(await must<unknown>("GET", `/api/admin/clients${qs ? `?${qs}` : ""}`));
     },
     getAdminCompanyProfile: async (clientId) => normalizeAdminCompanyProfile(await must<unknown>("GET", `/api/admin/clients/${encodeURIComponent(clientId)}/company-profile`)),
+    getDomainMove: (id) => must("GET", `/api/admin/clients/${encodeURIComponent(id)}/domain-move`),
+    prepareDomainMove: (id, body) => must("POST", `/api/admin/clients/${encodeURIComponent(id)}/domain-move`, body),
+    activateDomainMove: (id, body) => must("POST", `/api/admin/clients/${encodeURIComponent(id)}/domain-move/activate`, body),
+    cancelDomainMove: (id, body) => must("POST", `/api/admin/clients/${encodeURIComponent(id)}/domain-move/cancel`, body),
     getClientOverview: async (clientId) => normalizeClientCard(await must<unknown>("GET", `/api/admin/clients/${encodeURIComponent(clientId)}/overview`)),
     setClientContacts: async (clientId, patch) => {
       const r = asObj(await must<unknown>("PUT", `/api/admin/clients/${encodeURIComponent(clientId)}/contacts`, patch));

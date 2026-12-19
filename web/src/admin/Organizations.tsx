@@ -10,12 +10,14 @@ import { REAUTH_TEXT } from "./totp";
 
 type Project = OrganizationData["projects"][number];
 type Edit = { project: Project; target: string };
+type Rename = { id: string; previous: string; version: string | null; label: string };
 
 function totals(label: string, id: string, projects: Project[]) {
   const active = projects.filter((p) => p.active);
   const priced = active.filter((p) => p.mrr_minor != null);
   return {
     id, label, sites: projects.length, covered_today: projects.filter((p) => p.covered).length,
+    version: undefined as string | null | undefined,
     price_missing: active.length - priced.length,
     mrr_minor: priced.length ? priced.reduce((sum, p) => sum + p.mrr_minor!, 0) : null,
   };
@@ -31,6 +33,10 @@ function message(error: unknown) {
         return "Состав изменился. Обновите список и еще раз проверьте выбранный проект.";
       case "organization_exists":
         return "Такая метка уже есть. Выберите компанию из списка или задайте другую метку.";
+      case "organization_label_changed":
+        return "Метка изменилась. Обновите список и начните переименование заново.";
+      case "organization_label_unchanged":
+        return "Метка не изменилась.";
       case "invalid_organization_label":
         return "Начните с буквы. Допускаются буквы, пробелы, дефисы и не более четырех цифр.";
       case "organization_unchanged":
@@ -48,6 +54,7 @@ function Panel({ initial, reload }: { initial: OrganizationData; reload: () => v
   const [search, setSearch] = useState("");
   const [filter, setFilter] = useState("all");
   const [edit, setEdit] = useState<Edit | null>(null);
+  const [rename, setRename] = useState<Rename | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<unknown>(null);
   const [notice, setNotice] = useState("");
@@ -72,7 +79,7 @@ function Panel({ initial, reload }: { initial: OrganizationData; reload: () => v
   const paid = data.organizations.filter((o) => o.covered_today > 0).length;
 
   async function save(change: Edit | null) {
-    if (busy || (!change && edit)) return;
+    if (busy || rename || (!change && edit)) return;
     setBusy(true);
     setError(null);
     setNotice("");
@@ -92,6 +99,23 @@ function Panel({ initial, reload }: { initial: OrganizationData; reload: () => v
         setLabel("");
         setNotice("Компания создана. Выберите ее в строке нужного проекта.");
       }
+    } catch (e) {
+      setError(e);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function saveRename() {
+    if (busy || !rename) return;
+    setBusy(true);
+    setError(null);
+    setNotice("");
+    try {
+      const updated = await api.renameOrganization(rename.id, { label: rename.label.trim(), expected_version: rename.version });
+      setSaved({ source: initial, value: updated });
+      setRename(null);
+      setNotice("Метка изменена. Связи проектов, договоры и платежи сохранены.");
     } catch (e) {
       setError(e);
     } finally {
@@ -121,6 +145,14 @@ function Panel({ initial, reload }: { initial: OrganizationData; reload: () => v
                         setEdit(null);
                         setError(null);
                       }}>{o.label}</a>
+                      {data.organizations.some((group) => group.id === o.id) && (
+                        <div><button type="button" className="btn ghost sm" disabled={busy || !!edit || o.version === undefined}
+                          aria-label={`Переименовать ${o.label}`} onClick={() => {
+                            setRename({ id: o.id, previous: o.label, version: o.version ?? null, label: o.label });
+                            setError(null);
+                            setNotice("");
+                          }}>Переименовать</button></div>
+                      )}
                     </td>
                     <td data-label="Всего сайтов">{o.sites}</td>
                     <td data-label="Оплачено">{o.covered_today}</td>
@@ -140,10 +172,22 @@ function Panel({ initial, reload }: { initial: OrganizationData; reload: () => v
             <label htmlFor="org-name">Метка компании</label>
             <input id="org-name" className="input" minLength={2} maxLength={48} autoComplete="off" disabled={busy}
               aria-describedby="org-hint" placeholder="Например, Кедр-2" value={label} onChange={(e) => setLabel(e.target.value)} />
-            <span className="hint" id="org-hint">От 2 до 48 знаков. Не указывайте имена, контакты и реквизиты.</span>
+            <span className="hint" id="org-hint">От 2 до 48 знаков. Не указывайте ФИО, имена, контакты и реквизиты.</span>
           </div>
-          <button type="submit" className="btn" disabled={busy || !!edit || label.trim().length < 2}>Создать компанию</button>
+          <button type="submit" className="btn" disabled={busy || !!edit || !!rename || label.trim().length < 2}>Создать компанию</button>
         </form>
+        {rename && <form className="stack" onSubmit={(event) => { event.preventDefault(); void saveRename(); }}>
+          <p>Переименование изменит метку во всех отчетах и истории связей. Состав и условия проектов не изменятся.</p>
+          <label>Новая метка для {rename.previous}
+            <input className="input" minLength={2} maxLength={48} autoComplete="off" required disabled={busy}
+              value={rename.label} onChange={(event) => setRename({ ...rename, label: event.target.value })} />
+          </label>
+          <p className="hint">Не указывайте ФИО, имена, контакты и реквизиты.</p>
+          <div className="row">
+            <button type="submit" className="btn primary sm" disabled={busy || (error instanceof ApiRequestError && error.code === "organization_label_changed") || rename.label.trim().length < 2 || rename.label.trim() === rename.previous}>Сохранить метку</button>
+            <button type="button" className="btn ghost sm" disabled={busy} onClick={() => { setRename(null); setError(null); }}>Отменить переименование</button>
+          </div>
+        </form>}
         {edit && label.trim() && <p className="small muted">Сначала подтвердите или отмените изменение связи с проектом.</p>}
         {!edit && <ActionError error={error ? message(error) : null} onReauthDone={() => setError(null)} />}
         {notice && <span role="status">{notice}</span>}
@@ -152,7 +196,7 @@ function Panel({ initial, reload }: { initial: OrganizationData; reload: () => v
       <section id="org-projects" className="stack" aria-label="Состав компаний">
         <div className="row" style={{ flexWrap: "wrap" }}>
           <h2>Сайты</h2>
-          <button type="button" className="btn sm" disabled={busy} onClick={reload}>Обновить список</button>
+          <button type="button" className="btn sm" disabled={busy} onClick={() => { setRename(null); setError(null); reload(); }}>Обновить список</button>
         </div>
         <div className="row" style={{ flexWrap: "wrap" }}>
           <label style={{ minWidth: 0 }}>Найти сайт
@@ -202,7 +246,7 @@ function Panel({ initial, reload }: { initial: OrganizationData; reload: () => v
                       </td>
                       <td data-label="Компания" style={{ overflowWrap: "anywhere" }}>
                         <select className="input" aria-label={"Компания для " + p.slug} style={{ maxWidth: "100%", minWidth: 0 }}
-                          value={draft?.target ?? previous} disabled={busy || !data.organizations.length}
+                          value={draft?.target ?? previous} disabled={busy || !!rename || !data.organizations.length}
                           onChange={(e) => {
                             setEdit(e.target.value === previous ? null : { project: p, target: e.target.value });
                             setNotice("");

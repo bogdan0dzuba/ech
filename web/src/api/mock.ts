@@ -3589,6 +3589,7 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       });
       return { today: DEMO_TODAY, organizations: [], projects, history: [] };
     },
+    async renameOrganization() { throw new ApiRequestError("demo_only", 409); },
     async createOrganization() { throw new ApiRequestError("demo_only", 409); },
     async setOrganization() { throw new ApiRequestError("demo_only", 409); },
     async getProfitability(month, byArticles) {
@@ -3976,6 +3977,10 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
         facts: demoAdminFacts(s),
       };
     },
+    async getDomainMove() { return { available: false, pending: null }; },
+    async prepareDomainMove() { throw new ApiRequestError("demo_only", 409); },
+    async activateDomainMove() { throw new ApiRequestError("demo_only", 409); },
+    async cancelDomainMove() { throw new ApiRequestError("demo_only", 409); },
     async getClientOverview(clientId: string): Promise<AdminClientCard> {
       await delay(120);
       needAdmin();

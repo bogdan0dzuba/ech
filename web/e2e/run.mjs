@@ -3,6 +3,7 @@
 // Запуск: npm run dev:mock &  затем  BASE=http://127.0.0.1:5174 node e2e/run.mjs [--shots]
 import { createRequire } from "node:module";
 import { mkdirSync } from "node:fs";
+import { duration, partition } from "./shards.mjs";
 
 const { chromium, devices } = createRequire(import.meta.url)("playwright");
 const BASE = process.env.BASE ?? "http://127.0.0.1:5174";
@@ -45,7 +46,12 @@ export async function walk(label, contextOpts, scenarios) {
   // E2E_CHANNEL=chrome: браузер Chrome, уже стоящий в образе runner (в CI), без загрузки Chromium и apt-зависимостей. Без переменной: Chromium Playwright.
   const browser = await chromium.launch(process.env.E2E_CHANNEL ? { channel: process.env.E2E_CHANNEL } : {});
   try {
-    for (const [name, fn] of Object.entries(scenarios)) {
+    const queue = Object.entries(scenarios).sort(([a], [b]) => duration(b, label) - duration(a, label));
+    // Буфер обмена может быть общим для контекстов Chrome. Сценарии, которые
+    // читают или пишут его, выполняем последовательно друг с другом.
+    const clipboard = new Set(["blogSection", "blogDnsGuide", "manualPublish", "help"]);
+    let clipboardTurn = Promise.resolve();
+    async function runScenario([name, fn]) {
       const started = performance.now();
       const ctx = await browser.newContext(contextOpts);
       const page = await ctx.newPage();
@@ -74,6 +80,19 @@ export async function walk(label, contextOpts, scenarios) {
       await ctx.close();
       console.log("E2E_TIMING " + JSON.stringify({ device: label, scenario: name, ms: Math.round(performance.now() - started) }));
     }
+    async function worker() {
+      while (queue.length) {
+        const entry = queue.shift();
+        if (clipboard.has(entry[0])) {
+          const turn = clipboardTurn.then(() => runScenario(entry));
+          clipboardTurn = turn;
+          await turn;
+        } else {
+          await runScenario(entry);
+        }
+      }
+    }
+    await Promise.all([worker(), worker()]);
   } finally {
     await browser.close();
   }
@@ -89,7 +108,7 @@ if (unknown.length) {
   process.exit(2);
 }
 const picked = only ? Object.entries(all).filter(([n]) => only.includes(n)) : Object.entries(all);
-// Часть сценариев для одной машины CI: E2E_SHARD=k/n берет сценарии с номерами k, k+n, k+2n... (.github/workflows/ci.yml).
+// Часть сценариев для одной машины CI: E2E_SHARD=k/n (.github/workflows/ci.yml).
 // Каждый сценарий ровно в одной части; часть без сценариев или неверное значение это ошибка, а не «все прошли».
 const shard = process.env.E2E_SHARD;
 let scenarios = Object.fromEntries(picked);
@@ -101,7 +120,11 @@ if (shard !== undefined) {
     console.error(`e2e: E2E_SHARD должна быть вида k/n (1 <= k <= n), а не «${shard}»`);
     process.exit(2);
   }
-  scenarios = Object.fromEntries(picked.filter((_, i) => i % n === k - 1));
+  if (!Number.isSafeInteger(n) || n > picked.length) {
+    console.error(`e2e: части ${shard} не соответствуют числу сценариев`);
+    process.exit(2);
+  }
+  scenarios = Object.fromEntries(partition(picked, n, process.env.DEVICE)[k - 1]);
   if (!Object.keys(scenarios).length) {
     console.error(`e2e: части ${shard} не досталось ни одного сценария`);
     process.exit(2);

@@ -760,3 +760,12 @@ def test_index_non_page_skipped_for_own_client(db):
     api = FakeApi()
     collect(cid, api)
     assert {u for u, _ in api.calls} == {"https://shop.ru/", "https://shop.ru/z/ok"}
+
+
+def test_call_timeout_keeps_worst_service_end_of_other_collectors():
+    """Вызов, начатый в последний разрешенный момент (hard_stop - CALL_OVERRUN), кончается не позже hard_stop + 25 с,
+    как у других сборщиков, и раньше TimeoutStartSec службы (30 минут): поднятый CALL_TIMEOUT (Issue #38) срок службы
+    не сдвигает."""
+    assert pc.CALL_TIMEOUT >= 120
+    assert token_health.HARD_STOP - pc.CALL_OVERRUN + pc.CALL_TIMEOUT == token_health.HARD_STOP + 25
+    assert token_health.HARD_STOP + 25 < 30 * 60

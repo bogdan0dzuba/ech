@@ -25,14 +25,11 @@ export interface CostEntry {
   tokens_out: number | null;
 }
 
-export interface ProfitSite {
+interface ProfitAmounts {
   id: string;
-  name: string;
-  site_url: string | null;
   articles: number;
   accrued_minor: number | null;
   covered_minor: number | null;
-  accrual_state: "changed" | "paused" | "internal" | "no_package" | "free" | "price_missing" | "estimated";
   marked_minor: number | null;
   direct_minor: number | null;
   models_minor: number | null;
@@ -43,7 +40,22 @@ export interface ProfitSite {
   result_minor: number | null;
 }
 
+export interface ProfitSite extends ProfitAmounts {
+  name: string;
+  site_url: string | null;
+  accrual_state: "changed" | "paused" | "internal" | "no_package" | "free" | "price_missing" | "estimated";
+  organization_id: string | null;
+  organization_state: "linked" | "changed" | "missing" | "internal";
+}
+
+export interface ProfitOrganization extends ProfitAmounts {
+  label: string;
+  site_ids: string[];
+}
+
 export interface ProfitabilityReport {
+  organizations: ProfitOrganization[];
+  grouping_until: string;
   month: string;
   through: string;
   today: string;

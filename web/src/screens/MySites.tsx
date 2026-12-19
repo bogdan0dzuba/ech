@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
-import { useNavigate } from "react-router-dom";
+import { useLocation, useNavigate } from "react-router-dom";
 import { useApi } from "../api/context";
 import { ApiRequestError, type Project, type ProjectList } from "../api/types";
 import { useMe, useSession } from "../auth/session";
@@ -44,7 +44,9 @@ function SitesForAccount() {
   const [error, setError] = useState<string | null>(null);
   const [duplicate, setDuplicate] = useState<Project | null>(null);
   const [busy, setBusy] = useState(false);
-  const [focused, setFocused] = useState<string | null>(null);
+  // При смене проекта оболочка пересоздает экран. Передаем цель фокуса через переход.
+  const location = useLocation();
+  const focused = location.state?.focusSite;
   const cards = useRef(new Map<string, HTMLElement>());
 
   useEffect(() => {
@@ -73,7 +75,7 @@ function SitesForAccount() {
       if (showCard) {
         setAdding(false);
         setDuplicate(null);
-        setFocused(project.id);
+        navigate(location.pathname + location.search + location.hash, { replace: true, state: { focusSite: project.id } });
         setAttempt((n) => n + 1);
       } else {
         navigate("/");

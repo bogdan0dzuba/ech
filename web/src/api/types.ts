@@ -1812,6 +1812,7 @@ export interface FinCommerce {
 }
 /** Сводка раздела «Финансы». Даты относятся к текущему месяцу по Москве. */
 export interface BusinessSummary {
+  pause_missing?: number | null;
   paid_organizations?: number | null;
   covered_without_organization?: number | null;
   covered_today: number;
@@ -3314,7 +3315,7 @@ export interface LeadAttribution {
   items: {
     client_id: string; name: string; payment_id: string; paid_on: string;
     selected: string | null; version: string | null;
-    candidates: { report_id: string; host: string; lead_at: string; same_day: boolean }[];
+    candidates: { report_id: string; host: string; lead_at: string; link_version: string; same_day: boolean }[];
     history: { report_id: string; reason: string; recorded_at: string }[];
   }[];
 }
@@ -3332,7 +3333,7 @@ export interface Api {
   createAuditProposal(leadId: string, content: AuditProposalContent): Promise<AuditProposal>;
   approveAuditProposal(leadId: string, proposalId: string): Promise<AuditProposal>;
   listLeadAttribution(): Promise<LeadAttribution>;
-  assignLeadCredit(input: { payment_id: string; report_id: string; expected_version: string | null; reason: string }): Promise<{ id: string }>;
+  assignLeadCredit(input: { expected_link: string; payment_id: string; report_id: string; expected_version: string | null; reason: string }): Promise<{ id: string }>;
   /** GET /api/publish-connection: единый статус подключения публикации (читают все участники клиента). */
   getPublishConnection(): Promise<PublishConnection>;
   /** POST /api/publish-connection/check (только владелец): живая проверка сохраненного доступа и свежий статус. */

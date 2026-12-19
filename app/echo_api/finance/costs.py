@@ -3,17 +3,18 @@
 Первичный факт расхода — запись по документу или подтвержденная попытка замера. Банковская
 операция служит для сверки. Подписку распределяем только в явно выбранном сценарии.
 """
-from collections import Counter
+from collections import Counter, defaultdict
 from datetime import date, datetime, time
 
 from sqlalchemy import func, select
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, load_only
 
 from echo_api import service_package as sp
 from echo_api.finance import business, payments
 from echo_api.finance.cost_models import MODEL_KINDS, SiteCost
 from echo_api.finance.models import ClientPayment, FinCategory, FinTransaction
-from echo_api.models import AiProbeRun, AiProbeSpend, Article, Client, ServicePackage, ServicePackageEvent
+from echo_api.finance.org_models import Organization, OrganizationLink
+from echo_api.models import AiProbeRun, AiProbeSpend, Article, Client, ServicePackage, ServicePackageEvent, now
 
 
 def split_articles(amount: int, counts: dict) -> dict:
@@ -40,6 +41,8 @@ def _journal(db, start, end, ids):
     tx = FinTransaction
     bank = {t.id: (t, cat) for t, cat in db.execute(
         select(tx, FinCategory).outerjoin(FinCategory, FinCategory.id == tx.category_id)
+        .options(load_only(tx.id, tx.client_id, tx.amount_minor, tx.occurred_on, tx.currency, tx.deleted_at,
+                           tx.is_manual, tx.direction), load_only(FinCategory.direction))
         .where(tx.occurred_on.between(start, end), tx.currency == "RUB", tx.direction == "out",
                tx.deleted_at.is_(None), tx.is_manual.is_(False), FinCategory.direction.is_distinct_from("transfer"))
         .order_by(tx.occurred_on.desc(), tx.id))}
@@ -105,12 +108,70 @@ def _accrual(client, pkg, periods, start, end, changed):
     return accrued, accrued - (unpaid - previous), "estimated"
 
 
+def _group_total(members: list[dict], field: str) -> int | None:
+    """Каждый показатель проверяем отдельно. Частично известная стоимость не становится итогом."""
+    if field in ("direct_minor", "models_minor", "margin_minor", "result_minor") and any(
+            row["unknown_probes"] or row["conflict"] for row in members):
+        return None
+    values = [row[field] for row in members]
+    return None if any(v is None for v in values) else sum(values)
+
+
+def _organizations(db, sites, external_ids, since, until, by_articles):
+    """Только одна неизменная связь на всем интервале [since, until). Без ретроактивной группировки.
+
+    Не соединяем платежи и расходы с историей связей: суммируем один раз рассчитанные показатели сайтов.
+    """
+    links = defaultdict(list)
+    if external_ids and since < until:
+        link = OrganizationLink
+        query = (select(link, Organization.label)
+                 .join(Organization, Organization.id == link.organization_id)
+                 .where(link.client_id.in_(external_ids), link.started_at < until,
+                        link.ended_at.is_(None) | (link.ended_at > since)))
+        for item, name in db.execute(query):
+            links[str(item.client_id)].append((item, name))
+    selected = defaultdict(list)
+    external = {str(cid) for cid in external_ids}
+    for row in sites:
+        cid = row["id"]
+        row["organization_id"] = None
+        row["organization_state"] = "missing" if cid in external else "internal"
+        history = links.get(cid)
+        if not history:
+            continue
+        item, name = history[0]
+        if len(history) != 1 or item.started_at > since or (item.ended_at is not None and item.ended_at < until):
+            row["organization_state"] = "changed"
+            continue
+        oid = str(item.organization_id)
+        row.update(organization_id=oid, organization_state="linked")
+        selected[(oid, name)].append(row)
+
+    groups = []
+    fields = ("marked_minor", "direct_minor", "models_minor", "accrued_minor", "covered_minor", "margin_minor")
+    for (oid, label), members in selected.items():
+        groups.append({
+            "id": oid, "label": label, "site_ids": [m["id"] for m in members],
+            "articles": sum(m["articles"] for m in members), "conflict": any(m["conflict"] for m in members),
+            "unknown_probes": sum(m["unknown_probes"] for m in members),
+            **{field: _group_total(members, field) for field in fields},
+            # Доли уже распределены с точностью до копейки по всем сайтам. Повторно не распределяем.
+            "share_minor": _group_total(members, "share_minor") if by_articles else None,
+            "result_minor": _group_total(members, "result_minor") if by_articles else None,
+        })
+    return sorted(groups, key=lambda group: (group["label"].casefold(), group["id"]))
+
+
 def profitability(db: Session, start: date, end: date, today: date, by_articles: bool) -> dict:
     """Период с начала месяца по end включительно по Москве. Исторические данные не фиксируются заново."""
     since = datetime.combine(start, time.min, tzinfo=payments.MSK)
     until = datetime.combine(end + payments.ONE_DAY, time.min, tzinfo=payments.MSK)
-    clients = db.execute(select(Client, payments.site_sq()).where(Client.status.is_distinct_from("deleted"))
-                         .order_by(Client.name, Client.id)).all()
+    grouping_until = min(until, now())
+    clients = db.execute(
+        select(Client, payments.site_sq())
+        .options(load_only(Client.id, Client.name, Client.status, Client.internal, Client.site_off_at))
+        .where(Client.status.is_distinct_from("deleted")).order_by(Client.name, Client.id)).all()
     ids = {c.id for c, _ in clients}
     rows, available = _journal(db, start, end, ids)
     probes, unknown = _probes(db, start, end, ids)
@@ -138,9 +199,22 @@ def profitability(db: Session, start: date, end: date, today: date, by_articles:
     packages = {p.client_id: p for p in db.scalars(select(ServicePackage).where(ServicePackage.closed_at.is_(None)))}
     changed = set(db.scalars(select(ServicePackage.client_id).where(
         ServicePackage.closed_at >= since, ServicePackage.started_on <= end)))
-    changed.update(db.scalars(select(ServicePackageEvent.client_id).where(
-        ServicePackageEvent.created_at >= since, ServicePackageEvent.created_at < until,
-        ServicePackageEvent.action.in_(("suspend", "resume", "close", "internal_on", "internal_off")))))
+    # При возобновлении позже выбранного месяца прежний статус на начало периода
+    # нельзя выводить из сегодняшнего. Смотрим последнюю предшествующую смену по каждой оси.
+    events = db.execute(select(ServicePackageEvent.client_id, ServicePackageEvent.action,
+                               ServicePackageEvent.created_at)
+                        .where(ServicePackageEvent.created_at < until,
+                               ServicePackageEvent.action.in_(("suspend", "resume", "close",
+                                                               "internal_on", "internal_off")))
+                        .order_by(ServicePackageEvent.created_at.desc(), ServicePackageEvent.id))
+    internal_now = {c.id for c, _ in clients if c.internal}
+    seen = set()
+    for cid, action, moment in events:
+        axis = (cid, action.startswith("internal_"))
+        changed_internal = axis[1] and ((action == "internal_on") != (cid in internal_now))
+        if axis not in seen and (moment >= since or action in ("suspend", "close") or changed_internal):
+            changed.add(cid)
+        seen.add(axis)
     periods = payments.live_periods(db, ids, paid_by=end)
     marked = dict(db.execute(select(ClientPayment.client_id, func.sum(ClientPayment.amount_minor)).where(
         ClientPayment.paid_on.between(start, end), ClientPayment.currency == "RUB",
@@ -163,7 +237,9 @@ def profitability(db: Session, start: date, end: date, today: date, by_articles:
             "conflict": key in conflicts, "margin_minor": margin,
             "share_minor": shares.get(c.id, 0) if shares else None, "result_minor": result,
         })
+    groups = _organizations(db, sites, ids - internal_now, since, grouping_until, by_articles)
     return {
+        "organizations": groups, "grouping_until": grouping_until.isoformat(),
         "month": start.strftime("%Y-%m"), "through": end.isoformat(), "today": today.isoformat(),
         "by_articles": by_articles, "sites": sites, "entries": rows, "transactions": available,
         "subscription_minor": pool, "allocated_minor": sum(shares.values()) if shares else None,

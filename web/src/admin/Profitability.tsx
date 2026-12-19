@@ -5,7 +5,7 @@ import { Banner, EmptyState, ErrorState, LoadingBlock, PageHead, useAsync } from
 import { AdminOnlyNotice, SectionClosedNotice } from "./AdminOnly";
 import { isAdminOnly, isReauth, isSectionClosed } from "./aiKeys";
 import { fmtDay, fmtMoney, parseRubles, paymentErrorText } from "./payments";
-import type { CostEntry, CostInput, CostKind, ProfitabilityReport, ProfitSite } from "./profitabilityTypes";
+import type { CostEntry, CostInput, CostKind, ProfitabilityReport, ProfitOrganization, ProfitSite } from "./profitabilityTypes";
 import { ActionError } from "./Totp";
 import { REAUTH_TEXT } from "./totp";
 
@@ -41,22 +41,43 @@ function errorText(error: unknown) {
   return paymentErrorText(error);
 }
 
-function Breakdown({ report }: { report: ProfitabilityReport }) {
+const separateReason = {
+  changed: "Привязка менялась или действовала часть периода",
+  missing: "Нет подтвержденной организации",
+  internal: "Внутренний проект",
+};
+
+function AmountsTable({ report, rows, companies = false }: {
+  report: ProfitabilityReport; rows: (ProfitSite | ProfitOrganization)[]; companies?: boolean;
+}) {
   const scenario = report.by_articles;
-  if (!report.sites.length) return <EmptyState title="Нет проектов" />;
+  const title = companies ? "Организация" : "Сайт";
+  const labels = new Map((report.organizations ?? []).map((g) => [g.id, g.label]));
+  const sites = new Map(report.sites.map((s) => [s.id, siteLabel(s)]));
   return (
     <div className="table-wrap cards-sm">
-      <table className="t t-cards">
+      <table className="t t-cards" aria-label={companies ? "По организациям" : "По сайтам"}>
         <thead><tr>
-          <th>Сайт</th><th>Начислено</th><th>Прямые затраты</th><th>Маржинальная прибыль</th>
+          <th>{title}</th><th>Начислено, оценка</th><th>Прямые затраты</th><th>Маржинальная прибыль</th>
           {scenario && <><th>Доля подписки</th><th>До налогов по сценарию</th></>}
         </tr></thead>
         <tbody>
-          {report.sites.map((s) => (
+          {rows.map((s) => (
             <tr key={s.id}>
-              <td className="card-title" data-label="Сайт">
-                <strong>{siteLabel(s)}</strong>
-                <div className="xs muted">{reason[s.accrual_state]}</div>
+              <td className="card-title" data-label={title}>
+                {"site_ids" in s ? <>
+                  <strong>{s.label}</strong>
+                  <details>
+                    <summary>Сайтов в расчете — {s.site_ids.length}</summary>
+                    <ul>{s.site_ids.map((id) => <li key={id}>{sites.get(id)}</li>)}</ul>
+                  </details>
+                </> : <>
+                  <strong>{siteLabel(s)}</strong>
+                  <div className="xs muted">{reason[s.accrual_state]}</div>
+                  {s.organization_state !== "internal" && <div className="xs muted">
+                    {s.organization_state === "linked" ? labels.get(s.organization_id ?? "") : separateReason[s.organization_state]}
+                  </div>}
+                </>}
                 <div className="xs muted">Подготовлено статей — {s.articles}</div>
               </td>
               <td data-label="Начислено">
@@ -84,6 +105,28 @@ function Breakdown({ report }: { report: ProfitabilityReport }) {
         </tbody>
       </table>
     </div>
+  );
+}
+
+function Breakdown({ report, grouped }: { report: ProfitabilityReport; grouped: boolean }) {
+  if (!report.sites.length) return <EmptyState title="Нет проектов" />;
+  if (!grouped) return <AmountsTable report={report} rows={report.sites} />;
+  const organizations = report.organizations ?? [];
+  const separate = report.sites.filter((s) => !s.organization_id);
+  return (
+    <section className="stack" aria-label="Состав организаций за период">
+      <p className="muted">Включены сайты с одной подтвержденной привязкой с начала месяца
+        {report.today.startsWith(report.month)
+          ? " по " + new Date(report.grouping_until).toLocaleString("ru-RU", { timeZone: "Europe/Moscow" }) + " по Москве."
+          : " до конца месяца."} Каждая сумма показана только при наличии данных по всем сайтам группы.</p>
+      {organizations.length > 0
+        ? <AmountsTable report={report} rows={organizations} companies />
+        : <EmptyState title="Нет организаций с подтвержденным составом за весь период" />}
+      {separate.length > 0 && <>
+        <h3>Сайты вне группировки — {separate.length}</h3>
+        <AmountsTable report={report} rows={separate} />
+      </>}
+    </section>
   );
 }
 
@@ -181,10 +224,19 @@ function Journal({ report, reload }: { report: ProfitabilityReport; reload: () =
   const [site, setSite] = useState("");
   const [model, setModel] = useState("");
   const [busy, setBusy] = useState(false);
+  const [page, setPage] = useState(0);
+  const size = 50;
+  function resetPage(index = 0) {
+    setPending(null);
+    setMatching(null);
+    setTx("");
+    setPage(index);
+  }
   const [error, setError] = useState<string | null>(null);
   const sites = new Map(report.sites.map((s) => [s.id, siteLabel(s)]));
   const models = Array.from(new Set(report.entries.flatMap((e) => e.model_name ? [e.model_name] : []))).sort();
-  const entries = report.entries.filter((e) => (!site || e.client_id === site) && (!model || e.model_name === model));
+  const filtered = report.entries.filter((e) => (!site || e.client_id === site) && (!model || e.model_name === model));
+  const entries = filtered.slice(page * size, (page + 1) * size);
   async function save(task: () => Promise<unknown>) {
     if (busy) return;
     setBusy(true);
@@ -208,11 +260,11 @@ function Journal({ report, reload }: { report: ProfitabilityReport; reload: () =
       {adding && <RecordForm report={report} busy={busy} save={save} close={() => { setAdding(false); setError(null); }} />}
       <ActionError error={error} onReauthDone={() => setError(null)} />
       <div className="row">
-        <select className="input" aria-label="Фильтр по сайту" value={site} onChange={(e) => setSite(e.target.value)}>
+        <select className="input" aria-label="Фильтр по сайту" value={site} onChange={(e) => { setSite(e.target.value); resetPage(); }}>
           <option value="">Все сайты</option>
           {Array.from(sites, ([id, title]) => <option value={id} key={id}>{title}</option>)}
         </select>
-        <select className="input" aria-label="Фильтр по модели" value={model} onChange={(e) => setModel(e.target.value)}>
+        <select className="input" aria-label="Фильтр по модели" value={model} onChange={(e) => { setModel(e.target.value); resetPage(); }}>
           <option value="">Все модели</option>
           {models.map((m) => <option key={m} value={m}>{m}</option>)}
         </select>
@@ -236,7 +288,10 @@ function Journal({ report, reload }: { report: ProfitabilityReport; reload: () =
                     {(e.tokens_in !== null || e.tokens_out !== null) && <div className="xs muted">Токены на входе и выходе — {e.tokens_in ?? "?"} / {e.tokens_out ?? "?"}</div>}
                   </td>
                   <td data-label="Затраты">{money(e.amount_minor)}</td>
-                  <td data-label="Источник">{state[e.state]}</td>
+                  <td data-label="Источник">
+                    {state[e.state]}
+                    {id && <div className="xs muted">Запись {id.slice(0, 8)}</div>}
+                  </td>
                   <td data-label="Действие">
                     {id && candidates.length > 0 && (matching === id ? (
                       <div className="stack">
@@ -265,6 +320,11 @@ function Journal({ report, reload }: { report: ProfitabilityReport; reload: () =
           </table>
         </div>
       )}
+      {filtered.length > size && <div className="row">
+        <button className="btn sm" disabled={page === 0 || busy} onClick={() => resetPage(page - 1)}>Назад</button>
+        <span className="muted">{page * size + 1}–{page * size + entries.length} из {filtered.length}</span>
+        <button className="btn sm" disabled={(page + 1) * size >= filtered.length || busy} onClick={() => resetPage(page + 1)}>Дальше</button>
+      </div>}
     </section>
   );
 }
@@ -273,6 +333,7 @@ export default function Profitability() {
   const api = useApi();
   const [month, setMonth] = useState("");
   const [allocate, setAllocate] = useState(false);
+  const [grouped, setGrouped] = useState(false);
   const q = useAsync(() => api.getProfitability(month, allocate), [api, month, allocate]);
   if (q.status === "loading") return <LoadingBlock label="Загружаем прибыльность" />;
   if (q.status === "error") {
@@ -301,7 +362,11 @@ export default function Profitability() {
           ? "Распределение недоступно. Проверьте запись подписки, сверку с выпиской и наличие статей."
           : "Распределено по сценарию — " + money(d.allocated_minor) + ". Журнал расходов и цены договоров не меняются."}</p>}
       </section>
-      <Breakdown report={d} />
+      <div className="row" role="group" aria-label="Группировка прибыльности">
+        <button className={grouped ? "btn" : "btn primary"} aria-pressed={!grouped} onClick={() => setGrouped(false)}>По сайтам</button>
+        <button className={grouped ? "btn primary" : "btn"} aria-pressed={grouped} onClick={() => setGrouped(true)}>По организациям</button>
+      </div>
+      <Breakdown report={d} grouped={grouped} />
       <details>
         <summary>Как читать расчет</summary>
         <p>Начисление — стоимость дней действующего тарифа. Покрытие показывает стоимость дней, на которые уже есть отметка оплаты. Непокрытая сумма может еще не быть просрочена. Авансы отражаются один раз на дату отметки.</p>

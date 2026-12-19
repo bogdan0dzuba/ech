@@ -67,7 +67,6 @@ function KeysAndBots() {
             {t.label}
           </NavLink>
         ))}
-        {sales && <NavLink to="/admin/finance/lead-credit">Первые оплаты</NavLink>}
       </nav>
       <InTabs.Provider value={true}>
         <Outlet />
@@ -103,6 +102,7 @@ function Finance() {
             {t.label}
           </NavLink>
         ))}
+        {sales && <NavLink to="/admin/finance/lead-credit">Первые оплаты</NavLink>}
       </nav>
       <InTabs.Provider value={true}>
         <Outlet />

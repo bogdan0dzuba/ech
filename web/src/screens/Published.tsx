@@ -209,7 +209,7 @@ export function PublishedList() {
             return (
               <li key={articleId} className="arow" data-open={isOpen}>
                 <div className="publication-header">
-                  <Link className="arow-title" to={`/articles/${articleId}`}>{title}</Link>
+                  <Link className="arow-title" to={`/articles/${articleId}?section=published`}>{title}</Link>
                   <button type="button" className="btn ghost sm" aria-expanded={isOpen} aria-controls={`${uid}-${articleId}`} aria-label={`${isOpen ? "Свернуть" : "Подробнее"} про статью «${title}»`} onClick={() => toggle(articleId)}>
                     {isOpen ? "Свернуть" : "Подробнее"} <span className="chev" aria-hidden="true">{"\u25BE"}</span>
                   </button>
@@ -239,7 +239,7 @@ export function PublishedList() {
                     </div>
                   );
                 })}
-                {isOpen && <div className="arow-detail" id={`${uid}-${articleId}`}><ArticleCard articleId={articleId} initialSystem={sys} /></div>}
+                {isOpen && <div className="arow-detail" id={`${uid}-${articleId}`}><ArticleCard articleId={articleId} initialSystem={sys} returnToPublished /></div>}
               </li>
             );
           })}

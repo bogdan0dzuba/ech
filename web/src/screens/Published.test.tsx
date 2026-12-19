@@ -88,7 +88,7 @@ describe("вышедшие материалы", () => {
     ] });
     await screen.findByText("Материал");
     expect(document.querySelectorAll(".arow")).toHaveLength(2);
-    expect(screen.getByRole("link", { name: "Материал" }).getAttribute("href")).toBe("/articles/a1");
+    expect(screen.getByRole("link", { name: "Материал" }).getAttribute("href")).toBe("/articles/a1?section=published");
     expect(screen.getByRole("link", { name: "Открыть: Telegram" }).getAttribute("href")).toBe("https://t.me/example/1");
     await userEvent.selectOptions(screen.getByLabelText("Площадка"), "tg");
     expect(screen.queryByRole("link", { name: "Открыть: Сайт" })).toBeNull();

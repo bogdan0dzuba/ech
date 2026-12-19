@@ -60,7 +60,7 @@ describe("HTTP-контракт управления", () => {
   it("предложения и атрибуция: отдельные адреса и контроль версии", async () => {
     const { api, request } = transport();
     const content = { conclusion: "Вывод", terms: "Условия", duration: "Месяц", scope: "Работы", price: "По запросу", first_month_plan: "План" };
-    const attribution = { payment_id: "payment-1", report_id: "report-1", expected_version: "version-1", reason: "Уточнение" };
+    const attribution = { payment_id: "payment-1", report_id: "report-1", expected_link: "link-1", expected_version: "version-1", reason: "correction" };
     await api.listAuditProposals("lead/1");
     await api.createAuditProposal("lead/1", content);
     await api.approveAuditProposal("lead/1", "proposal/1");

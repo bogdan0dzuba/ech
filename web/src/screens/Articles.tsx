@@ -1,5 +1,5 @@
 import { useId, useState } from "react";
-import { Link } from "react-router-dom";
+import { Link, useSearchParams } from "react-router-dom";
 import { useApi } from "../api/context";
 import type { ArticleStatus, ArticleSummary } from "../api/types";
 import { errorText } from "../errors";
@@ -30,8 +30,9 @@ const caption = (a: ArticleSummary) =>
 export default function Articles() {
   const api = useApi();
   const q = useAsync(() => api.listArticles(), [api]);
+  const [params] = useSearchParams();
   const [filter, setFilter] = useState<Filter>("review");
-  const [section, setSection] = useState<"work" | "published">("work");
+  const [section, setSection] = useState<"work" | "published">(() => params.get("section") === "published" ? "published" : "work");
   const [open, setOpen] = useState<Set<string>>(new Set());
   const uid = useId();
 

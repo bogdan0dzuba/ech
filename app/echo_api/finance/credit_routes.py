@@ -29,6 +29,7 @@ class Assignment(BaseModel):
     model_config = ConfigDict(extra="forbid")
     payment_id: uuid.UUID
     report_id: uuid.UUID
+    expected_link: StrictStr
     expected_version: StrictStr | None
     reason: Literal["confirmed", "correction", "same_day", "withdrawn"]
 
@@ -53,6 +54,7 @@ def overview(response: Response, db: Session = Depends(get_db)):
     # Когорта заявок за 28 календарных дней по Москве, без чтения контактов и содержимого диагностики.
     since = today - timedelta(days=27)
     rows = db.execute(select(AuditReport.id, AuditReport.host, AuditReport.lead_at,
+                             AuditReport.client_id.label("claimed"),
                              sales.SalesEvent.client_id, sales.SalesEvent.linked_at)
                       .select_from(AuditReport).outerjoin(sales.SalesEvent, sales.SalesEvent.id == sales._latest_id())
                       .where(*sales._active(), AuditReport.lead_at >= datetime.combine(since, time.min, tzinfo=MSK),
@@ -60,7 +62,7 @@ def overview(response: Response, db: Session = Depends(get_db)):
                       .order_by(AuditReport.lead_at, AuditReport.id)).all()
     grouped = defaultdict(list)
     for row in rows:
-        if row.client_id and row.linked_at:
+        if row.client_id and row.linked_at and row.claimed in (None, row.client_id):
             grouped[row.client_id].append(row)
     items = []
     linked = 0
@@ -86,6 +88,7 @@ def overview(response: Response, db: Session = Depends(get_db)):
         choices = [e for e in records if e.report_id in eligible and e.linked_at == eligible[e.report_id].linked_at]
         selected = next((str(e.report_id) for e in choices if e.active), None)
         candidates = [{"report_id": str(r.id), "host": r.host, "lead_at": r.lead_at.isoformat(),
+                       "link_version": r.linked_at.isoformat(),
                        "same_day": r.lead_at.astimezone(MSK).date() == pay.paid_on} for r in eligible.values()]
         items.append({"client_id": str(cid), "name": name, "payment_id": str(pay.id),
                       "paid_on": pay.paid_on.isoformat(), "selected": selected,
@@ -110,7 +113,9 @@ def assign(body: Assignment, response: Response, admin: Admin = Depends(require_
     event = db.scalar(select(sales.SalesEvent).where(sales.SalesEvent.report_id == report.id)
                       .order_by(sales.SalesEvent.id.desc()).limit(1))
     cid = event.client_id if event else None
-    if not cid or not event.linked_at or not db.scalar(select(Client.id).where(
+    if not cid or not event.linked_at or event.linked_at.isoformat() != body.expected_link:
+        raise HTTPException(409, "stale_credit")
+    if (report.client_id and report.client_id != cid) or not db.scalar(select(Client.id).where(
             Client.id == cid, Client.internal.is_(False), Client.id.in_(sales._projects())).with_for_update()):
         raise HTTPException(409, "unlinked")
     today = now().astimezone(MSK).date()

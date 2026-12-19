@@ -241,4 +241,5 @@ def record(db: Session, actor: AppUser, report_id: uuid.UUID, data: dict) -> dic
 def reports_for_deletion(client_id):
     """Отчет принадлежит проекту или последняя связь заявки подтверждена именно с ним."""
     linked = select(SalesEvent.id).where(SalesEvent.client_id == client_id)
-    return select(AuditReport.id).where((AuditReport.client_id == client_id) | _latest_id().in_(linked))
+    return select(AuditReport.id).where((AuditReport.client_id == client_id) | (
+        AuditReport.client_id.is_(None) & _latest_id().in_(linked)))

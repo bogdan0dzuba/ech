@@ -1286,6 +1286,7 @@ function normalizeBusiness(raw: unknown): BusinessSummary | null {
       count === null || count < 0 || typeof b.statement_complete !== "boolean") return null;
   return {
     covered_today: covered,
+    pause_missing: intOrNull(b.pause_missing),
     paid_organizations: intOrNull(b.paid_organizations),
     covered_without_organization: intOrNull(b.covered_without_organization),
     expected_missing: due,

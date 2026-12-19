@@ -1,6 +1,6 @@
 """Журнал затрат и оценка прибыльности по сайтам. Без расходов и внешних запросов."""
 import uuid
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 
 import pytest
 from helpers import ORIGIN
@@ -14,7 +14,8 @@ from echo_api import ai_probe_store as store
 from echo_api.finance import costs, payments
 from echo_api.finance.cost_models import SiteCost
 from echo_api.finance.models import ClientPayment, FinTransaction
-from echo_api.models import PlatformAuditLog, now
+from echo_api.finance.org_models import Organization, OrganizationLink
+from echo_api.models import PlatformAuditLog, ServicePackageEvent, now
 
 ROOT = "/api/admin/finance"
 COST = ROOT + "/costs"
@@ -165,3 +166,90 @@ def test_late_statement_links_to_same_cost_without_second_charge(boss, db):  # n
     report = boss.get(REPORT).json()
     assert len(report["entries"]) == 1 and report["entries"][0]["state"] == "matched"
     assert report["direct_minor"] == 125 and not report["transactions"]
+
+
+def test_past_pause_is_not_lost_after_later_resume(db):
+    client, pkg = contract(db, price=3100, months=3, started=date(2026, 11, 1), at=ON)
+    for action, day in (("suspend", date(2026, 11, 29)), ("resume", date(2027, 1, 2))):
+        db.add(ServicePackageEvent(client_id=client.id, package_id=pkg.id, action=action,
+                                   created_at=datetime(day.year, day.month, day.day, tzinfo=payments.MSK)))
+    db.commit()
+    row = site(costs.profitability(db, START, ON, ON, False), client.id)
+    assert row["accrual_state"] == "changed"
+    assert row["accrued_minor"] is None and row["margin_minor"] is None
+
+
+def test_grouping_uses_entire_interval_and_preserves_totals(boss, db, monkeypatch):  # noqa: F811
+    since = datetime(2026, 12, 1, tzinfo=payments.MSK)
+    cutoff = datetime(2026, 12, 19, 13, tzinfo=payments.MSK)
+    monkeypatch.setattr(costs, "now", lambda: cutoff)
+    a, _ = contract(db, price=3100, at=ON)
+    b, _ = contract(db, price=6200, at=ON)
+    late, _ = make_client(db)
+    moved, _ = make_client(db)
+    unlinked, _ = make_client(db)
+    first = Organization(label="Первая", label_key="первая")
+    second = Organization(label="Вторая", label_key="вторая")
+    db.add_all([first, second])
+    db.flush()
+
+    def link(client, org, start, end=None):
+        db.add(OrganizationLink(client_id=client.id, organization_id=org.id, started_at=start, ended_at=end))
+
+    link(a, second, since - timedelta(days=10), since)  # точная левая граница
+    link(a, first, since, cutoff)
+    link(a, second, cutoff)  # точная правая граница
+    link(b, first, since)
+    link(late, first, since + timedelta(microseconds=1))
+    link(moved, first, since, cutoff - timedelta(seconds=1))
+    link(moved, second, cutoff - timedelta(seconds=1))
+    db.add(ClientPayment(client_id=a.id, amount_minor=3100, paid_on=START, period_from=START, period_to=ON))
+    db.commit()
+
+    for i, client in enumerate((a, b, late)):
+        article = make_article(db, client)
+        article.created_at = since
+        db.commit()
+        assert boss.post(COST, json=item(client.id, operation_key=f"test-key-{i}"), headers=H).status_code == 200
+    assert boss.post(COST, json=item(None, kind="claude"), headers=H).status_code == 200
+    base = boss.get(REPORT).json()
+    group, = base["organizations"]
+    assert group["id"] == str(first.id) and set(group["site_ids"]) == {str(a.id), str(b.id)}
+    assert group["articles"] == 2 and group["marked_minor"] is None  # b без отметки
+    assert group["direct_minor"] == 250 and group["accrued_minor"] == 5700 and group["covered_minor"] == 1900
+    assert group["margin_minor"] == 5450 and group["share_minor"] is None and group["result_minor"] is None
+    assert site(base, late.id)["organization_state"] == site(base, moved.id)["organization_state"] == "changed"
+    assert site(base, unlinked.id)["organization_state"] == "missing"
+    assert all(site(base, c.id)["organization_id"] is None for c in (late, moved, unlinked))
+    scenario = boss.get(REPORT + "?by_articles=true").json()
+    grouped, = scenario["organizations"]
+    assert scenario["direct_minor"] == base["direct_minor"] == 375
+    assert grouped["direct_minor"] + site(scenario, late.id)["direct_minor"] == 375
+    assert grouped["share_minor"] + site(scenario, late.id)["share_minor"] == scenario["allocated_minor"] == 125
+    assert grouped["result_minor"] == 5450 - grouped["share_minor"]
+    target = next(e["id"] for e in scenario["entries"] if e["client_id"] == str(b.id))
+    assert boss.post(f"{COST}/{target}/void", json={}, headers=H).status_code == 200
+    incomplete, = boss.get(REPORT + "?by_articles=true").json()["organizations"]
+    assert incomplete["direct_minor"] is incomplete["margin_minor"] is incomplete["result_minor"] is None
+    assert incomplete["accrued_minor"] == 5700 and incomplete["share_minor"] == grouped["share_minor"]
+
+
+def test_past_grouping_ignores_new_owner_and_rejects_overlaps(db, monkeypatch):
+    since = datetime(2026, 11, 1, tzinfo=payments.MSK)
+    until = datetime(2026, 12, 1, tzinfo=payments.MSK)
+    monkeypatch.setattr(costs, "now", lambda: until + timedelta(days=18))
+    a, _ = make_client(db)
+    b, _ = make_client(db)
+    org = Organization(label="Прежняя", label_key="прежняя")
+    new = Organization(label="Новая", label_key="новая")
+    db.add_all([org, new])
+    db.flush()
+    for c in (a, b):
+        db.add(OrganizationLink(client_id=c.id, organization_id=org.id, started_at=since, ended_at=until))
+    db.add(OrganizationLink(client_id=a.id, organization_id=new.id, started_at=until))
+    db.add(OrganizationLink(client_id=b.id, organization_id=new.id, started_at=until - timedelta(seconds=1)))
+    db.commit()
+    data = costs.profitability(db, since.date(), until.date() - timedelta(days=1), ON, False)
+    group, = data["organizations"]
+    assert group["label"] == "Прежняя" and group["site_ids"] == [str(a.id)]
+    assert site(data, b.id)["organization_state"] == "changed"

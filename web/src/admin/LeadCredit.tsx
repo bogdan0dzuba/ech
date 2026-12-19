@@ -29,7 +29,7 @@ function Row({ item, reload }: { item: Item; reload: () => void }) {
     setBusy(true);
     setError(null);
     try {
-      await api.assignLeadCredit({ payment_id: item.payment_id, report_id: choice.report_id, reason, expected_version: item.version });
+      await api.assignLeadCredit({ payment_id: item.payment_id, report_id: choice.report_id, reason, expected_link: choice.link_version, expected_version: item.version });
       reload();
     } catch (e) {
       if (isSectionClosed(e) || isAdminOnly(e)) return reload();

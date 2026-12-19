@@ -49,4 +49,10 @@ describe("список статей", () => {
     await userEvent.click(screen.getByRole("tab", { name: "В работе" }));
     expect(screen.getByText("Ждет решения статья")).toBeTruthy();
   });
+
+  it("прямая ссылка открывает вкладку опубликованных материалов", async () => {
+    render(<ApiProvider api={{ listArticles: vi.fn().mockResolvedValue([]), listPublished: vi.fn().mockResolvedValue({ site_host: null, items: [] }), listPublishedResults: vi.fn().mockResolvedValue({ google: "ok", min_age_days: 14, items: [] }) } as unknown as Api}><MemoryRouter initialEntries={["/articles?section=published"]}><Articles /></MemoryRouter></ApiProvider>);
+    expect((await screen.findByRole("tab", { name: "Опубликованы" })).getAttribute("aria-selected")).toBe("true");
+    expect(await screen.findByText("Пока ничего не вышло")).toBeTruthy();
+  });
 });

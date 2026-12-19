@@ -955,8 +955,11 @@ export const scenarios = {
     await page.getByRole("heading", { name: "Финансы", level: 1 }).waitFor();
     await page.getByText("Расчетный счет (демо)").first().waitFor();
     const tabs = page.getByRole("navigation", { name: "Финансы" });
-    check((await tabs.getByRole("link").count()) === 9, "у «Финансов» девять вкладок (с «Тарифами»)");
+    check((await tabs.getByRole("link").count()) === 12, "полный доступ открывает двенадцать вкладок финансов");
     check(await tabs.getByRole("link", { name: "Тарифы" }).isVisible(), "вкладка «Тарифы» есть");
+    for (const name of ["Организации", "Прибыльность", "Первые оплаты"]) {
+      check(await tabs.getByRole("link", { name, exact: true }).isVisible(), "доступна вкладка " + name);
+    }
     await noOverflow("обзор финансов");
     await noYo("обзор финансов");
     await shot("30-admin-finance");

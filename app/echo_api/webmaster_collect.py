@@ -9,6 +9,10 @@
 - diagnostics: число проблем сайта по важности;
 - queries: популярные запросы сайта (Issue #679, решение 153 предв.) в wm_query, только при ECHO_WM_QUERIES=1 (по
   умолчанию выключено), не чаще раза в 20 часов (webmaster_queries, docs/STRATEGY.md, раздел 12);
+- details (Issue #973, этап 2, пакет П5 OpenSEO): подробности Вебмастера в wm_snapshot, не чаще раза в 20 часов по
+  каждому виду, выключатель ECHO_WM_DETAILS=off: события страниц с причиной исключения (events), образцы внешних ссылок
+  (links_samples) и число внешних ссылок по дням (links_history); коды проблем диагностики (kind diagnostics) пишет
+  источник diagnostics из того же ответа без лишнего вызова. Счетчики details_* без значений и адресов;
 - sitemap: карту сайта читает с сайта клиента и отправляет в Вебмастер, только если она изменилась или прошлая
   отправка не удалась, не чаще раза в сутки (webmaster_sitemap), только при отдельном согласии и праве webmaster:verify;
 - probe (решение 805, раздел (6)): после отказа 403 в прогоне клиента проба методов чтения Вебмастера
@@ -54,6 +58,7 @@ from echo_api import webmaster as wm
 from echo_api import webmaster_probe as wp
 from echo_api import webmaster_queries as wq
 from echo_api import webmaster_sitemap as sm
+from echo_api import wm_details as wd
 from echo_api import yandex_oauth as y
 from echo_api.collect_budget import CLIENT_LIMIT, SITEMAP_LIMIT, Budget, ClientTimeout
 from echo_api.models import AuditLog, Client, Connection, Publication, Site, SiteMetric, WmSync, YandexQaDay
@@ -68,6 +73,9 @@ RUN_DEADLINE = 25 * 60  # секунд на весь прогон: осталь�
 SEARCH_WINDOW_DAYS = 28
 SEARCH_LAG_DAYS = 3  # последние дни у Яндекса неполные (SEO-INTEGRATIONS, раздел 7)
 QUERIES_GAP = timedelta(hours=20)  # популярные запросы (Issue #679): раз в сутки, окно 28 дней меняется медленно
+DETAILS_GAP = timedelta(hours=20)  # подробности Вебмастера (Issue #973): по каждому виду раз в сутки (--force снимает)
+EVENTS_PAGES = 5  # страниц событий страниц по 100 строк (500 строк), дальше truncated
+LINKS_PAGES = 2  # страниц образцов внешних ссылок по 100 строк
 HISTORY_DAYS = 90  # окно историй «в поиске» и «индексации» для даты реального наблюдения (Issue #607)
 MIN_WAIT = 60  # секунд: минимальная пауза после 429
 PERMIT = frozenset({"webmaster:hostinfo", "webmaster:verify"})  # права на отправку Sitemap (реестр, раздел 11)
@@ -177,6 +185,32 @@ class ClientRun:
         with self.factory() as db:
             sh.record_error(db, self.client_id, source, self.subject, code, started_at=started)
             db.commit()  # после отброшенной записи сессия остается в транзакции без блокировок
+        if source == "diagnostics":
+            self._snapshot_error("diagnostics", code, started)  # снимок кодов проблем: прежние данные остаются
+
+    def _snapshot_error(self, kind: str, code: str, started: datetime) -> None:
+        """Неудачная попытка в wm_snapshot (wm_details.record_error): прежний снимок того же сайта остается. Сбой этой
+        записи ничего не отнимает у остальных шагов."""
+        try:
+            with self.factory() as db:
+                wd.record_error(db, self.client_id, kind, self.host_id, code, started)
+                db.commit()
+        except Exception as e:  # noqa: BLE001 - запись снимка не роняет клиента
+            log.error("Вебмастер, снимок %s: запись сбоя не удалась (%s)", kind, type(e).__name__)
+            self.counts["details_store_error"] += 1
+
+    def _snapshot_ok(self, kind: str, items: dict, api_count, truncated: bool, started: datetime) -> bool:
+        try:
+            with self.factory() as db:
+                ok = wd.record_ok(db, self.client_id, kind, self.host_id, items, api_count, truncated, started)
+                db.commit()
+        except Exception as e:  # noqa: BLE001 - запись снимка не роняет клиента, прежний снимок остается
+            log.error("Вебмастер, снимок %s: запись не удалась (%s)", kind, type(e).__name__)
+            self.counts["details_store_error"] += 1
+            return False
+        if not ok:
+            self.counts["details_older"] += 1  # в базе снимок новее (параллельный прогон): не ошибка
+        return ok
 
     def _write(self, source, data, started, period=(None, None)) -> bool:
         with self.factory() as db:
@@ -411,6 +445,10 @@ class ClientRun:
 
     def diagnostics(self, started: datetime):
         got = self.api.webmaster_diagnostics(self.token(), self.host_id)
+        if isinstance(got.get("problems"), list):  # коды проблем из того же ответа (Issue #973): без лишнего вызова
+            if self._snapshot_ok("diagnostics", {"problems": got["problems"], "bad_codes": got.get("bad_codes") or 0},
+                                 None, False, started):
+                self.counts["details_diagnostics_ok"] += 1
         if not got["checked"]:
             return None  # Яндекс ничего не проверил: нуля мы не знаем
         unchecked = got.get("unchecked", ())
@@ -419,6 +457,84 @@ class ClientRun:
         if all(v is None for v in data.values()):
             return None
         return data, (None, None)
+
+    def details(self) -> None:
+        """Подробности Вебмастера (Issue #973, этап 2): события страниц, образцы внешних ссылок и их число по дням в
+        wm_snapshot. Не site_metric: свой замок details, своя пауза DETAILS_GAP (20 часов от последней попытки по
+        виду для этого сайта Вебмастера, --force снимает), свои исходы details_*. Три чтения, каждое под своим try: сбой
+        одного не прячет другие. Перед каждым вызовом проверяется время клиента (budget.check, также перед каждой
+        страницей). 429 и отвергнутый токен останавливают клиента, как у остальных вызовов; 403 это код forbidden («нет
+        права»), 404 сайта это not_found, прочее по CODE_MAP; прежний снимок того же сайта остается. Адреса источников
+        ссылок никогда не запрашиваются."""
+        self.budget.check()
+        with self.lock("details") as got:
+            if not got:
+                self.counts["busy"] += 1
+                return
+            for kind, read in (("events", self._read_events), ("links_samples", self._read_links),
+                               ("links_history", self._read_history)):
+                self._detail_kind(kind, read)
+
+    def _detail_kind(self, kind: str, read) -> None:
+        self.budget.check()  # время клиента вышло: новое чтение не начинаем (ClientTimeout, без записи сбоя)
+        started = self.clock()
+        with self.factory() as db:
+            last = wd.last_attempt(db, self.client_id, kind, self.host_id)
+        if last is not None and started - last < DETAILS_GAP and not self.force:
+            self.counts["details_recent"] += 1
+            return
+        try:
+            token = self.token()
+            items, api_count, truncated = read(token)
+        except ApiError as e:
+            code = CODE_MAP.get(e.code, "error")
+            self._snapshot_error(kind, code, started)
+            self.counts["details_" + code] += 1
+            self._detail("details_" + code, e)
+            if e.code == "rate_limited":
+                self._hold(e.retry_after)
+                self._stop = "rate_limited"
+                raise Stop(self._stop) from None
+            if e.code == "token_rejected":  # статус подключения решает ежедневная проверка (token_health)
+                self._stop = "token_rejected"
+                raise Stop(self._stop) from None
+            return
+        except ClientTimeout:
+            self._snapshot_error(kind, "timeout", started)  # прежний снимок и его дата остаются
+            self.counts["details_timeout"] += 1
+            raise
+        except (Stop, crypto.KeyUnavailable):
+            raise
+        except Exception as e:  # noqa: BLE001 - ошибка в нашем коде не должна ронять остальные виды и клиентов
+            log.error("Вебмастер, подробности %s: ошибка %s", kind, type(e).__name__)
+            self.counts["error"] += 1
+            self.counts["details_error"] += 1
+            self._snapshot_error(kind, "error", started)
+            return
+        if self._snapshot_ok(kind, items, api_count, truncated, started):
+            self.counts["details_ok"] += 1
+        if truncated:
+            self.counts["details_truncated"] += 1  # прочитали не все, что предлагал Яндекс: предел страниц
+
+    def _read_events(self, token: str):
+        got = self.api.webmaster_events(token, self.host_id, pages=EVENTS_PAGES, check=self.budget.check)
+        rows, foreign, repeats = wd.own_events(got["rows"], self._yandex_host())
+        self.counts["details_foreign"] += foreign
+        items = {"rows": rows, "foreign": foreign, "bad": got.get("bad") or 0,
+                 "duplicates": repeats + (got.get("repeats") or 0)}
+        return items, got.get("count"), bool(got.get("truncated"))
+
+    def _read_links(self, token: str):
+        got = self.api.webmaster_links_samples(token, self.host_id, pages=LINKS_PAGES, check=self.budget.check)
+        rows, foreign = wd.own_links(got["rows"], self._yandex_host())
+        self.counts["details_foreign"] += foreign
+        return {"rows": rows, "foreign": foreign, "bad": got.get("bad") or 0}, got.get("count"), \
+            bool(got.get("truncated"))
+
+    def _read_history(self, token: str):
+        self.budget.check()
+        got = self.api.webmaster_links_history(token, self.host_id)
+        return {"points": got["points"], "bad": got.get("bad") or 0}, None, False
 
     def queries(self) -> None:
         """Популярные запросы сайта (Issue #679, решение 153 предв.): снимок до 500 запросов за то же окно, что у
@@ -706,6 +822,8 @@ class ClientRun:
             self.stored("indexing", self.indexing)
             self.stored("search", self.search)
             self.stored("diagnostics", self.diagnostics)
+            if wd.enabled():  # флаг ECHO_WM_DETAILS (Issue #973), по умолчанию включен
+                self.details()
             if wq.enabled():  # флаг ECHO_WM_QUERIES (Issue #679), с решения 958 включен по умолчанию
                 self.queries()
             if ar.yandex_enabled():

@@ -254,7 +254,9 @@ def test_diagnostics_counts_only_present_problems():
     api, rec = api_with((200, {"problems": problems}))
     assert api.webmaster_diagnostics("T", HOST) == {
         "FATAL": 1, "CRITICAL": 2, "POSSIBLE_PROBLEM": 0, "RECOMMENDATION": 0, "checked": 5, "undefined": 1,
-        "unchecked": frozenset({"RECOMMENDATION"})}
+        "unchecked": frozenset({"RECOMMENDATION"}), "bad_codes": 0,
+        "problems": [{"code": c, "severity": v["severity"], "state": v["state"], "last_state_update": None}
+                     for c, v in problems.items()]}
     assert rec.calls[1][:2] == ("GET", BASE + "diagnostics")
 
 

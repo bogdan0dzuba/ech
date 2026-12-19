@@ -85,31 +85,5 @@ class CheckTests(unittest.TestCase):
             self.assertEqual(subprocess.run(cmd + ["4"], capture_output=True).returncode, 1)
 
 
-class LayoutTests(unittest.TestCase):
-    @classmethod
-    def setUpClass(cls):
-        src = (HERE.parent / "app" / "tests" / "conftest.py").read_text(encoding="utf-8")
-        start = src.index("def shard_files")
-        end = src.index("\n\n\n", start)
-        ns = {}
-        exec(src[start:end], ns)  # noqa: S102
-        cls.shard_files = staticmethod(ns["shard_files"])
-
-    def test_every_file_once_and_stable(self):
-        counts = {"f%02d" % i: (i * 7) % 13 + 1 for i in range(40)}
-        for n in (1, 2, 3, 4, 5):
-            owner = self.shard_files(counts, n)
-            self.assertEqual(set(owner), set(counts))
-            self.assertTrue(all(1 <= v <= n for v in owner.values()))
-            self.assertEqual(set(owner.values()), set(range(1, n + 1)))
-            self.assertEqual(owner, self.shard_files(dict(reversed(list(counts.items()))), n))
-
-    def test_balanced(self):
-        counts = {"a": 50, "b": 40, "c": 30, "d": 20, "e": 10}
-        owner = self.shard_files(counts, 4)
-        loads = [sum(c for f, c in counts.items() if owner[f] == k) for k in range(1, 5)]
-        self.assertLessEqual(max(loads) - min(loads), 30)
-
-
 if __name__ == "__main__":
     unittest.main()

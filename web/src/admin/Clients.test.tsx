@@ -79,22 +79,22 @@ describe("Клиенты: список", () => {
     expect(screen.getByText("owner@example.test")).toBeTruthy();
     expect(screen.getByText("Вход: Почта и одноразовый код")).toBeTruthy();
     expect(screen.getAllByText("Аналитика подключена").length).toBeGreaterThan(0);
-    expect(screen.queryByText("Готов к работе")).toBeNull(); // публикация connected, но отметки сервер не дал
+    expect(screen.queryByText("Подключения готовы")).toBeNull(); // публикация connected, но отметки сервер не дал
     expect(screen.getByRole("button", { name: "Яндекс Метрика: Данные поступают" })).toBeTruthy();
     expect(screen.getByRole("button", { name: "Яндекс Вебмастер: Данные давние" })).toBeTruthy();
     // необязательный GSC в сбое: желтый, а не красный (решение 946)
     const gsc = screen.getByRole("button", { name: "Google Search Console: Нужно действие клиента" });
     expect(gsc.className).toContain("warn");
     expect(screen.getByRole("button", { name: "Google Analytics 4: Не подключено (необязательно)" }).className).toContain("plain");
-    expect(screen.getByText("Автоматически")).toBeTruthy();
+    expect(screen.getByText("Канал подключен")).toBeTruthy();
     expect(screen.getByText("Старт")).toBeTruthy();
     expect(screen.getByText(/^Сегодня, \d\d:\d\d$/)).toBeTruthy(); // решение 945: время по Москве
   });
 
-  it("решение 926: «Готов к работе» отметкой сервера (поручение 18.12, п. 4), этап аналитики без нее", async () => {
+  it("решение 926: «Подключения готовы» отметкой сервера (поручение 18.12, п. 4), этап аналитики без нее", async () => {
     const row = item("9", { name: "Готовый", stage: "analytics_connected", publish: "manual", ready: true });
     mount({ listClients: vi.fn().mockResolvedValue(list([row])) });
-    expect(await screen.findByText("Готов к работе")).toBeTruthy();
+    expect(await screen.findByText("Подключения готовы")).toBeTruthy();
     expect(screen.getByRole("group", { name: "Этап аналитики" })).toBeTruthy();
   });
 
@@ -428,13 +428,13 @@ describe("Клиенты: разбор ответов", () => {
 });
 
 describe("Клиенты: карточка", () => {
-  it("решение 926: публикация работает: «Публикация подключена» с меткой, а не «статьи выходят»; «Готов к работе» в шапке", async () => {
+  it("решение 926: канал подключен: «Публикация подключена» с меткой, без обещания выхода статей; «Подключения готовы» в шапке", async () => {
     const row = item("8", { name: "Подключенный", stage: "analytics_connected", publish: "connected", ready: true });
     openCard(row, {}, { ready: true, next_action: { code: "none", who: "none" }, next_publish: { code: "none", who: "none" },
       publish: { state: "connected", kind: "repo", reason: null, fix: null, handoff: null, blog_place: "path" } });
-    const pub = (await screen.findByText("Публикация подключена")).closest("[data-next]") as HTMLElement;
-    expect(within(pub).getByText("Автоматически")).toBeTruthy();
-    expect(screen.getAllByText("Готов к работе").length).toBeGreaterThan(0);
+    const pub = (await screen.findByText("Канал публикации")).closest("[data-next]") as HTMLElement;
+    expect(within(pub).getByText("Канал подключен")).toBeTruthy();
+    expect(screen.getAllByText("Подключения готовы").length).toBeGreaterThan(0);
   });
   it("кто, как связаться, что подключено, что дальше", async () => {
     const row = item("7", { name: "Ромашка", stage: "connecting", sources: { metrika: "problem", webmaster: "todo", gsc: "off", ga4: "off" }, last_activity_at: "2026-12-10T10:00:00Z" });

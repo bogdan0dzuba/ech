@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { describe, expect, it } from "vitest";
 import type { MetrikaCounter, SiteProbe, SourceResult, WebmasterHost } from "./api/types";
 import { engineFromProbe, hostOf, metrikaGuide, metrikaVerdict, probeIsFor, webmasterGuide, webmasterVerdict } from "./wizard";

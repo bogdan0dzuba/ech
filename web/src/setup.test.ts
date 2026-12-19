@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { describe, expect, it } from "vitest";
 import type { Connection, Me, PublishConnection, WordPressAccess } from "./api/types";
 import { GA4_SCOPE, GSC_SCOPE } from "./google";

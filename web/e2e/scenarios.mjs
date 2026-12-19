@@ -2116,4 +2116,52 @@ export const scenarios = {
     await page.locator('[data-lead-column="done"]').getByRole("article", { name: "ventprom.example", exact: true }).waitFor();
     await noOverflow("Доска после переноса");
   },
+
+  async proposalPrint({ page, check, go, noOverflow, noYo, shot }) {
+    await go("/admin/leads?mock=admin&mock_login=1&mock_proposal=1");
+    await page.getByRole("button", { name: "Переговоры", exact: true }).click();
+    const panel = page.getByRole("region", { name: "Коммерческое предложение" });
+    for (const [label, value] of [
+      ["Главный вывод", "Проверить карту сайта и доступность страниц."],
+      ["Название услуги или пакета", "Сопровождение сайта"], ["Что потребуется от клиента", "Согласование тем."],
+      ["Срок действия предложения", "14 дней после утверждения"],
+      ["Условия работы", "Утверждение материалов до публикации."],
+      ["Срок работ", "Один месяц"], ["Объем работ", "Три рекомендации."],
+      ["Стоимость и валюта", "25 000 рублей"], ["План первого месяца", "Проверка, согласование и контроль."],
+    ]) await panel.getByLabel(label, { exact: true }).fill(value);
+    await panel.getByRole("button", { name: "Сохранить черновик" }).click();
+    const approve = panel.getByRole("button", { name: "Утвердить версию" });
+    const print = panel.getByRole("button", { name: "Печать или сохранение в PDF" });
+    check(await approve.isDisabled() && await print.count() === 0, "печать недоступна до проверки текста");
+    await panel.getByRole("checkbox", { name: /Проверил текст и условия/ }).check();
+    await approve.click();
+    await print.waitFor();
+    await noOverflow("переговоры и утвержденное предложение");
+    await noYo("предложение");
+    await shot("1047-proposal");
+    // Системный диалог заменяем отметкой. Окно и документ создает сам кабинет.
+    await page.evaluate(() => {
+      const open = window.open.bind(window);
+      window.open = (...args) => {
+        const child = open(...args);
+        if (child) child.print = () => { child.document.body.dataset.printed = "yes"; };
+        return child;
+      };
+    });
+    const [paper] = await Promise.all([page.waitForEvent("popup"), print.click()]);
+    try {
+      await paper.locator('body[data-printed="yes"]').waitFor();
+      await paper.emulateMedia({ media: "print" });
+      check(await paper.locator("article h3").count() === 7, "в предложении семь разделов");
+      const contents = await paper.locator("body").innerText();
+      check(contents.includes("25 000 рублей") && contents.includes("old-ventprom.example") && contents.includes("14 дней после утверждения"), "напечатана согласованная версия");
+      check(!/79990000000|\*{3}|Заявки аудита|Переговоры/.test(contents), "в печать не попало содержимое карточки");
+      check(await paper.locator("nav,button,form,input,select").count() === 0, "нет навигации и полей форм");
+      check(await paper.evaluate(() => window.opener === null), "окно печати изолировано");
+      const pdf = await paper.pdf({ format: "A4" });
+      check(pdf.length > 1000 && pdf.subarray(0, 5).toString() === "%PDF-", "браузер сформировал документ PDF");
+    } finally {
+      await paper.close();
+    }
+  },
 };

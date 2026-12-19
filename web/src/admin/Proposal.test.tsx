@@ -28,6 +28,7 @@ const draft: AuditProposal = {
   approved_at: null,
   approved_by: null,
   content: {
+    package: "Сопровождение сайта", prerequisites: "Согласовать темы.", validity: "14 дней после утверждения",
     conclusion: "Сначала проверим правила индексирования.",
     terms: "Утверждение изменений до публикации.",
     duration: "30 дней",
@@ -92,6 +93,8 @@ describe("Коммерческое предложение", () => {
     open({ listAuditProposals, createAuditProposal, approveAuditProposal });
     fireEvent.change(await screen.findByLabelText("Главный вывод"), { target: { value: draft.content.conclusion } });
     for (const [label, value] of [
+      ["Название услуги или пакета", draft.content.package], ["Что потребуется от клиента", draft.content.prerequisites],
+      ["Срок действия предложения", draft.content.validity],
       ["Условия работы", draft.content.terms], ["Срок работ", draft.content.duration], ["Объем работ", draft.content.scope],
       ["Стоимость и валюта", draft.content.price], ["План первого месяца", draft.content.first_month_plan],
     ]) {
@@ -113,6 +116,8 @@ describe("Коммерческое предложение", () => {
       "Главный вывод", "Поисковая видимость", "Нейросети", "Конкуренты", "Темы", "Кейсы и площадки", "Первый месяц",
     ]);
     expect(child.opener).toBeNull();
+    for (const value of [draft.content.package, draft.content.prerequisites, draft.content.validity, "Оценка специалиста"])
+      expect(child.document.body.textContent).toContain(value);
     expect(child.document.body.textContent).toContain("25 000 рублей");
     expect(child.document.body.textContent).not.toContain(lead.contact_masked);
     expect(child.document.body.querySelector("button, form, input, select")).toBeNull();

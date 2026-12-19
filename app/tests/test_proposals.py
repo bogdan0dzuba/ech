@@ -16,6 +16,9 @@ from echo_api.proposals import AuditProposal
 
 PHONE = "+79990000001"
 CONTENT = {
+    "package": "Сопровождение сайта",
+    "prerequisites": "Согласовать темы и открыть чтение счетчика.",
+    "validity": "14 дней после утверждения",
     "conclusion": "Предлагаем начать с устранения ошибок на главной.",
     "terms": "Работы согласуем перед началом.",
     "duration": "30 дней",
@@ -143,6 +146,7 @@ def test_proposals_off_and_validation(boss, db, monkeypatch):
 
     monkeypatch.setenv("ECHO_SALES_WORKSPACE", "on")
     for invalid in (
+        {**CONTENT, "prerequisites": PHONE}, {**CONTENT, "package": ""}, {**CONTENT, "validity": " "},
         {**CONTENT, "terms": "   "}, {**CONTENT, "price": "x" * 121},
         {**CONTENT, "note": "Служебные заметки"}, {**CONTENT, "terms": f"Телефон {PHONE}"},
     ):

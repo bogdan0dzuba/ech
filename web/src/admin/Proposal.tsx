@@ -12,11 +12,15 @@ import { Banner, LoadingBlock } from "../ui/kit";
 import { fmtDateTime } from "./aiKeys";
 
 const EMPTY: AuditProposalContent = {
+  package: "", prerequisites: "", validity: "",
   conclusion: "", terms: "", duration: "", scope: "", price: "", first_month_plan: "",
 };
 
 const FIELDS = [
   { key: "conclusion", label: "Главный вывод", max: 2000, multiline: true },
+  { key: "package", label: "Название услуги или пакета", max: 200, multiline: false },
+  { key: "prerequisites", label: "Что потребуется от клиента", max: 1200, multiline: true },
+  { key: "validity", label: "Срок действия предложения", max: 200, multiline: false },
   { key: "terms", label: "Условия работы", max: 2000, multiline: true },
   { key: "duration", label: "Срок работ", max: 200, multiline: false },
   { key: "scope", label: "Объем работ", max: 2000, multiline: true },
@@ -86,7 +90,9 @@ function ProposalDocument({ proposal }: { proposal: AuditProposal }) {
       <header>
         <h2>Коммерческое предложение</h2>
         <p><strong>{source.site}</strong></p>
+        <p>{content.package}</p>
         <dl>
+          <dt>Срок действия предложения</dt><dd>{content.validity}</dd>
           <dt>Версия</dt><dd>{proposal.version} · {statusText(proposal)}</dd>
           <dt>Подготовлено</dt><dd>{fmtDateTime(proposal.created_at)} · {proposal.author}</dd>
           {proposal.approved_at && <><dt>Утверждено</dt><dd>{fmtDateTime(proposal.approved_at)} · {proposal.approved_by}</dd></>}
@@ -95,7 +101,7 @@ function ProposalDocument({ proposal }: { proposal: AuditProposal }) {
         </dl>
         <ul className="small">{source.limits.map((limit) => <li key={limit}>{limit}</li>)}</ul>
       </header>
-      <Part heading="Главный вывод"><p style={{ whiteSpace: "pre-wrap" }}>{content.conclusion}</p></Part>
+      <Part heading="Главный вывод"><strong>Оценка специалиста</strong><p style={{ whiteSpace: "pre-wrap" }}>{content.conclusion}</p></Part>
       <Part heading="Поисковая видимость">
         <p>Данные о показах, позициях и переходах отсутствуют. По сохраненной проверке доступны технические наблюдения.</p>
         <Evidence source={source} area="search" />
@@ -110,6 +116,7 @@ function ProposalDocument({ proposal }: { proposal: AuditProposal }) {
       <Part heading="Первый месяц">
         <p style={{ whiteSpace: "pre-wrap" }}>{content.first_month_plan}</p>
         <dl>
+          <dt>Что потребуется от клиента</dt><dd style={{ whiteSpace: "pre-wrap" }}>{content.prerequisites}</dd>
           <dt>Условия</dt><dd style={{ whiteSpace: "pre-wrap" }}>{content.terms}</dd>
           <dt>Срок</dt><dd>{content.duration}</dd>
           <dt>Объем</dt><dd style={{ whiteSpace: "pre-wrap" }}>{content.scope}</dd>
@@ -201,6 +208,10 @@ function ProposalForLead({ leadId }: { leadId: string }) {
       const target = tab.document;
       target.documentElement.lang = "ru";
       target.title = "Коммерческое предложение";
+      const viewport = target.createElement("meta");
+      viewport.name = "viewport";
+      viewport.content = "width=device-width, initial-scale=1";
+      target.head.appendChild(viewport);
       const style = target.createElement("style");
       style.textContent = PRINT_CSS;
       target.head.appendChild(style);

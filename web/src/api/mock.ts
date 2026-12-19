@@ -60,6 +60,8 @@ import {
   type AiKeyInput,
   type AiKeyPatch,
   type Api,
+  type AuditProposal,
+  type AuditProposalSource,
   type ArticleDecision,
   type ArticleDetail,
   type ManualRow,
@@ -1454,6 +1456,17 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
     total: demoLeads.length,
   });
   const publicLead = ({ value: _value, ...l }: AuditLead & { value: string }): AuditLead => ({ ...l });
+  // Изолированный пример для проверки печати в демо. Утверждение и содержимое живут до перезагрузки.
+  const proposalExample = params.get("mock_proposal") === "1";
+  const versions: AuditProposal[] = [];
+  function demoEvidence(id: string): AuditProposalSource {
+    needSuper();
+    const lead = demoLeads.find((item) => item.id === id && item.contact_kind === "phone" && item.status === "in_work");
+    if (!proposalExample || !lead) throw new ApiRequestError("not_found", 404);
+    return { site: lead.domain, checked_at: lead.checked_at, page_sample: 2,
+      findings: [{ title: "Карта сайта", status: "problem", summary: "Файл sitemap.xml", area: "search" }],
+      limits: ["Демонстрационные данные без внешних измерений."] };
+  }
   const demoConsent = { enabled: false, version: null as string | null, retention: true };
   const consentView = (): AuditConsent => ({
     enabled: demoConsent.enabled,
@@ -3597,12 +3610,36 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
     async voidSiteCost() { throw new ApiRequestError("demo_only", 409); },
     async listLeadAttribution() { return { enabled: false, total: 0, linked: 0, credited: 0, items: [] }; },
     async assignLeadCredit() { throw new ApiRequestError("demo_only", 409); },
-    async getSales() { return { enabled: false }; },
-    async getSale() { throw new ApiRequestError("not_found", 404); },
+    async getSales(q = {}) {
+      if (!proposalExample) return { enabled: false };
+      needSuper();
+      const items = demoLeads.filter((l) => !q.status || l.status === q.status).map(publicLead);
+      return { enabled: true, today: DEMO_TODAY, me: "demo", staff: ["demo"], summaries: {},
+        page: { items, next_before: null, counts: leadCounts(), retention_days: 365, revoke_working_days: 10 } };
+    },
+    async getSale(id) {
+      demoEvidence(id);
+      return { status: "in_work", events: [], can_link: false };
+    },
     async recordSale() { throw new ApiRequestError("demo_only", 409); },
-    async listAuditProposals() { throw new ApiRequestError("not_found", 404); },
-    async createAuditProposal() { throw new ApiRequestError("demo_only", 409); },
-    async approveAuditProposal() { throw new ApiRequestError("demo_only", 409); },
+    async listAuditProposals(id) {
+      return { enabled: true, source: demoEvidence(id), items: versions.slice() };
+    },
+    async createAuditProposal(id, content) {
+      const source = demoEvidence(id);
+      const item: AuditProposal = { id: String(versions.length + 1), status: "draft", version: versions.length + 1,
+        author: "Менеджер", created_at: NOW, approved_by: null, approved_at: null, source, content: { ...content } };
+      versions.unshift(item);
+      return item;
+    },
+    async approveAuditProposal(id, version) {
+      demoEvidence(id);
+      const at = versions.findIndex((v) => v.id === version);
+      if (at < 0) throw new ApiRequestError("not_found", 404);
+      const approved: AuditProposal = { ...versions[at], status: "approved", approved_by: "Менеджер", approved_at: NOW };
+      versions[at] = approved;
+      return approved;
+    },
     async getAuditLeadPdf(id: string) {
       needAdmin();
       if (!demoLeads.some((l) => l.id === id)) throw new ApiRequestError("not_found", 404);

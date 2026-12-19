@@ -44,6 +44,9 @@ _CONTACT = re.compile(
 class ProposalContent(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
+    package: StrictStr = Field(min_length=1, max_length=200)
+    prerequisites: StrictStr = Field(min_length=1, max_length=1200)
+    validity: StrictStr = Field(min_length=1, max_length=200)
     conclusion: StrictStr = Field(min_length=1, max_length=2000)
     terms: StrictStr = Field(min_length=1, max_length=2000)
     duration: StrictStr = Field(min_length=1, max_length=200)

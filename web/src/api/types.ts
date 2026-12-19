@@ -3295,6 +3295,7 @@ export interface OrganizationData {
   history: { client_id: string; organization_id: string; started_at: string; ended_at: string | null }[];
 }
 export interface AuditProposalContent {
+  package: string; prerequisites: string; validity: string;
   conclusion: string; terms: string; duration: string; scope: string; price: string; first_month_plan: string;
 }
 export interface AuditProposalSource {

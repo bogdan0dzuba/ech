@@ -112,18 +112,20 @@ def _imports_google(tree):
     return False
 
 
-def _is_google_module(path, tree):
+def _is_google_module(path, tree, strings=None):
     """Модуль ходит к Google, назван по нему или использует его модули (импорт google_api, google_oauth)."""
-    return (path.name.startswith("google") or _imports_google(tree)
-            or any("googleapis.com" in n.value for n in _code_strings(tree)))
+    if path.name.startswith("google") or _imports_google(tree):
+        return True
+    if strings is None:
+        strings = _code_strings(tree)
+    return any("googleapis.com" in n.value for n in strings)
 
 
 def _source_facts(path, source):
     """Разбираем текущие байты один раз, наружу передаем только неизменяемые значения."""
     tree = ast.parse(source.decode("utf-8"), filename=str(path))
     strings = _code_strings(tree)
-    google = (path.name.startswith("google") or _imports_google(tree)
-              or any("googleapis.com" in n.value for n in strings))
+    google = _is_google_module(path, tree, strings)
     http_bad = []
     names_bad = []
     if google:
@@ -134,7 +136,8 @@ def _source_facts(path, source):
             if isinstance(node, ast.Call):
                 for kw in node.keywords:
                     literal = isinstance(kw.value, ast.Constant) and kw.value.value in {"GET", "POST"}
-                    if kw.arg == "method" and not (literal or (isinstance(kw.value, ast.Name) and kw.value.id == "method")):
+                    variable = isinstance(kw.value, ast.Name) and kw.value.id == "method"
+                    if kw.arg == "method" and not (literal or variable):
                         http_bad.append((path.name, node.lineno, "method= не литерал GET или POST"))
         for node in nodes:
             if isinstance(node, ast.Attribute) and node.attr in {"delete", "put", "patch"}:
@@ -191,7 +194,8 @@ def test_source_facts_observe_changed_added_and_removed_files(tmp_path, monkeypa
 def test_requested_scope_sets_hold_only_read_scopes():
     """Права записи названы в google_oauth только для флагов: в SCOPES и SERVICES им места нет без правки теста."""
     from echo_api import google_oauth as g
-    read_only = {"https://www.googleapis.com/auth/webmasters.readonly", "https://www.googleapis.com/auth/analytics.readonly"}
+    read_only = {"https://www.googleapis.com/auth/webmasters.readonly",
+                 "https://www.googleapis.com/auth/analytics.readonly"}
     assert set(g.SCOPES) == read_only and set(g.SERVICES.values()) == read_only
 
 
@@ -331,6 +335,9 @@ def test_whitelist_catches_module_with_other_name_importing_google():
     tree = ast.parse(src)
     path = Path("metrics_sync.py")
     assert _is_google_module(path, tree)  # импорт google_api делает модуль Google
+    _, http_bad, _ = _source_facts(path, src.encode("utf-8"))
+    assert (path.name, 5, "PUT") in http_bad
+    assert (path.name, 7, "delete") in http_bad
     assert any(any(p in n.value for p in FORBIDDEN_URL_PARTS) for n in _code_strings(tree))
     assert any(n.value.upper() in FORBIDDEN_METHODS for n in _code_strings(tree))
     other = ast.parse("from echo_api.google_oauth import offered\nimport requests\n")

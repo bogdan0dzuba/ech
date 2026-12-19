@@ -1,0 +1,22 @@
+{
+  "id": "max-2026-09-28-story-links",
+  "platform": "max",
+  "category": "search_interface",
+  "event_date": "2026-09-28",
+  "end_date": null,
+  "status": "published",
+  "scope": "availability_varies",
+  "importance": "minor",
+  "title": "MAX добавил ссылки в истории",
+  "summary": "В официальном канале сообщили о возможности добавлять ссылки в истории. На момент объявления создание таких историй доступно в приложении Android.",
+  "echo_advice": "Проверять корректность ссылок и отдельно измерять переходы из историй, если они доступны.",
+  "what_to_measure": "Переходы из историй, наличие источника перехода",
+  "interpretation_limit": "Ссылка в истории не является доказательством внешней индексации или изменения поиска.",
+  "audience": "Владельцы публичных каналов и редакторы",
+  "guide_id": "platform-recommendations",
+  "source_url": "https://max.ru/max_news/AaDoZ_lAFZo",
+  "date_basis": "Дата официального сообщения MAX; точный часовой пояс не указан.",
+  "checked_at": "2026-12-12",
+  "editorial_status": "published",
+  "published_at": "2026-12-12"
+}

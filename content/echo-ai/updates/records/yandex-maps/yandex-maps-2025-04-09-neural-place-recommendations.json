@@ -1,0 +1,22 @@
+{
+  "id": "yandex-maps-2025-04-09-neural-place-recommendations",
+  "platform": "yandex-maps",
+  "category": "discover",
+  "event_date": "2025-04-09",
+  "end_date": null,
+  "status": "published",
+  "scope": "availability_varies",
+  "importance": "major",
+  "title": "Яндекс Карты запустили нейросетевые рекомендации мест",
+  "summary": "Карты представили персональные рекомендации мест в ленте и на карте с краткими пояснениями модели Яндекса. На момент объявления они доступны авторизованным пользователям.",
+  "echo_advice": "Проверять полноту и фактическую точность профиля заведения, фотографии и описание особенностей места.",
+  "what_to_measure": "Показы карточек, действия пользователей, точность описаний",
+  "interpretation_limit": "Персональная рекомендация не является универсальной позицией по запросу.",
+  "audience": "Владельцы кафе, магазинов и сервисных организаций",
+  "guide_id": "local-visibility",
+  "source_url": "https://ir.yandex.ru/press-releases?id=02-09-04-2025&year=2025",
+  "date_basis": "Дата официального сообщения; не дата публикации в справочнике.",
+  "checked_at": "2026-12-12",
+  "editorial_status": "published",
+  "published_at": "2026-12-12"
+}

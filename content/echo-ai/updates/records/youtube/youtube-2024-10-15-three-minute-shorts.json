@@ -1,0 +1,22 @@
+{
+  "id": "youtube-2024-10-15-three-minute-shorts",
+  "platform": "youtube",
+  "category": "search_interface",
+  "event_date": "2024-10-15",
+  "end_date": null,
+  "status": "published",
+  "scope": "see_source",
+  "importance": "minor",
+  "title": "YouTube увеличил максимальную длину Shorts до трех минут",
+  "summary": "YouTube объявил, что с 15 октября 2024 года авторы могут загружать короткие вертикальные или квадратные ролики продолжительностью до трех минут.",
+  "echo_advice": "Тестировать подходящую длину роликов по задаче; не смешивать статистику разных форматов и длительностей.",
+  "what_to_measure": "Удержание, средняя доля просмотра, подписки по группам длительности",
+  "interpretation_limit": "Новый технический предел не является правилом предпочтения длинных роликов.",
+  "audience": "Авторы коротких видео",
+  "guide_id": "content",
+  "source_url": "https://blog.youtube/news-and-events/tall-updates-coming-to-shorts/",
+  "date_basis": "Дата начала изменения, указанная в официальном сообщении.",
+  "checked_at": "2026-12-12",
+  "editorial_status": "published",
+  "published_at": "2026-12-12"
+}

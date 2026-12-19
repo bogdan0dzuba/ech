@@ -309,8 +309,9 @@ def serp_ledger(path=None):
 
 
 def check_serp_limit():
-    """Ограничитель выдачи на этом сервере без сети: временная копия настоящего журнала добивается до каждого предела,
-    отказ должен случиться до вызова и по нужной причине; контрольный запрос в пустом журнале проходит (вызов подделан)."""
+    """Ограничитель выдачи на этом сервере без сети. Сначала справка: что ответил бы ограничитель сейчас по копии
+    настоящего журнала (без вызова). Затем каждый предел на временном журнале, добитом ровно до предела: отказ должен
+    случиться до вызова и по нужной причине; контрольный запрос на пустом журнале проходит (вызов подделан)."""
     now = dt.datetime.now(dt.timezone.utc)
     with contextlib.closing(serp_ledger().conn) as conn:
         real = serp_guard.SqliteLedger(conn)
@@ -326,12 +327,10 @@ def check_serp_limit():
         calls.append(method)
         return {'id': 'check0limit0' + str(len(calls))}
 
-    def attempt(case, extra, kind, expect, copy=True):
+    def attempt(case, extra, kind, expect):
         with tempfile.TemporaryDirectory() as tmp:
             ledger = serp_ledger(Path(tmp) / 'check.sqlite')
             with ledger.transaction():
-                for _, client_id, row_kind in (month if copy else []):
-                    ledger.add(old, client_id, row_kind)
                 for client_id, row_kind, count in extra(ledger):
                     for _ in range(max(count, 0)):
                         ledger.add(old, client_id, row_kind)
@@ -351,17 +350,21 @@ def check_serp_limit():
             finally:
                 ledger.conn.close()
 
-    def count(ledger, client_id=None, kind=None):
-        rows = ledger.since(serp_guard.month_start(now))
-        return sum(1 for _, c, k in rows if (client_id is None or c == client_id) and (kind is None or k == kind))
-
-    attempt('контроль на пустом журнале', lambda ledger: [], 'manual', None, copy=False)
-    attempt('предел клиента', lambda ledger: [(SERP_CLIENT, 'night',
-            serp_guard.CLIENT_MONTH_CAP - count(ledger, SERP_CLIENT))], 'manual', 'Исчерпан предел клиента на месяц')
-    attempt('общий потолок', lambda ledger: [('other-client', 'night', serp_guard.TOTAL_MONTH_CAP - count(ledger))],
-            'manual', 'Исчерпан общий потолок месяца')
-    attempt('предел ручных', lambda ledger: [('other-client', 'manual',
-            serp_guard.MANUAL_MONTH_CAP - count(ledger, kind='manual'))], 'manual', 'Исчерпан предел ручных запросов месяца')
+    with tempfile.TemporaryDirectory() as tmp:
+        with contextlib.closing(serp_ledger(Path(tmp) / 'now.sqlite').conn) as conn:
+            copy = serp_guard.SqliteLedger(conn)
+            with copy.transaction():
+                for _, client_id, row_kind in month:
+                    copy.add(old, client_id, row_kind)
+                reason = serp_guard.check(copy, SERP_CLIENT, 'manual', now)
+    print(f'сейчас ручной запрос {SERP_CLIENT}: {reason or "был бы пропущен"} (справка, вызова нет)')
+    attempt('контроль на пустом журнале', lambda ledger: [], 'manual', None)
+    attempt('предел клиента', lambda ledger: [(SERP_CLIENT, 'night', serp_guard.CLIENT_MONTH_CAP)], 'manual',
+            'Исчерпан предел клиента на месяц')
+    attempt('общий потолок', lambda ledger: [('other-client', 'night', serp_guard.TOTAL_MONTH_CAP)], 'manual',
+            'Исчерпан общий потолок месяца')
+    attempt('предел ручных', lambda ledger: [('other-client', 'manual', serp_guard.MANUAL_MONTH_CAP)], 'manual',
+            'Исчерпан предел ручных запросов месяца')
     attempt('ночной сбор', lambda ledger: [], 'night', 'Ночной сбор выключен до ответа юриста (#976)')
     if len(calls) != 1:
         raise CheckError(f'Подделанных вызовов {len(calls)}, ожидался один')
@@ -425,13 +428,19 @@ def serp_smoke():
 
 
 def _serp_smoke(ledger):
-    """Один ручной отложенный запрос нейтральной фразы (оплачивается по ценам отложенного режима), затем опрос до
-    25 минут. Неясный исход не повторяется. Сырая выдача не сохраняется (хранение ждет юриста, #976)."""
+    """Один ручной отложенный запрос нейтральной фразы, затем опрос до 25 минут. Подтвержденная цена только у ночного
+    окна (00:00-07:59 МСК), поэтому запускать лучше ночью. Отказ без запроса, если за 12 часов есть ожидающая операция,
+    строка с неясным исходом или строка без исхода (процесс оборвался между резервом и отправкой): сначала разбор.
+    Неясный исход не повторяется. Сырая выдача не сохраняется (хранение ждет юриста, #976)."""
     client, key = serp_client(ledger)
     scope_probe(key, client.folder_id)
     pending = serp_open_ops(ledger)
     if pending:
         raise CheckError(f'Уже есть ожидающие операции ({len(pending)}): сначала serp-poll, новый запрос не отправлен')
+    unclear = [row for row in ledger.rows(dt.datetime.now(dt.timezone.utc) - SERP_KEEP) if row[4] in (None, 'unknown')]
+    if unclear:
+        raise CheckError(f'За 12 часов есть запросы с неясным исходом ({len(unclear)}): повтор только после разбора, '
+                         'новый запрос не отправлен')
     try:
         client.submit(SERP_CLIENT, 'manual', SERP_QUERY, SERP_REGION)
     except yandex_search.SearchUnknown:

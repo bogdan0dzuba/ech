@@ -4,10 +4,14 @@
 import base64
 import contextlib
 import datetime as dt
+import http.server
 import io
+import os
 from pathlib import Path
 import sys
 import tempfile
+import threading
+import time
 import unittest
 from unittest import mock
 
@@ -72,6 +76,46 @@ class Base(unittest.TestCase):
 
 
 class GuardTests(Base):
+    def test_owner_values_are_pinned(self):
+        # решение 1049: поднять пределы можно только PR с решением, такой PR обязан поправить и этот тест
+        self.assertEqual((g.CLIENT_MONTH_CAP, g.TOTAL_MONTH_CAP, g.MANUAL_MONTH_CAP), (600, 1200, 20))
+        self.assertEqual(g.MIN_INTERVAL, dt.timedelta(seconds=1))
+        self.assertEqual(g.NIGHT_HOURS, (0, 6))
+        self.assertIs(g.NIGHT_ENABLED, False)
+        self.assertEqual(g.KINDS, ('night', 'manual'))
+
+    def test_parallel_reserves_do_not_overrun_cap(self):
+        # два процесса с отдельными соединениями к одному файлу; проверка задерживается, чтобы окно гонки было широким
+        self.fill(g.MANUAL_MONTH_CAP - 1, 'c1', 'manual')
+        path = self.ledger.conn.execute('PRAGMA database_list').fetchone()[2]
+        real_check = g.check
+
+        def slow_check(*args):
+            reason = real_check(*args)
+            time.sleep(0.3)
+            return reason
+
+        results = []
+
+        def worker(client_id, seconds):
+            ledger = g.open_ledger(path)
+            try:
+                g.reserve(ledger, client_id, 'manual', NOON + dt.timedelta(seconds=seconds))
+                results.append('ok')
+            except g.BudgetExceeded as error:
+                results.append(str(error))
+            finally:
+                ledger.conn.close()
+
+        with mock.patch.object(g, 'check', slow_check):
+            threads = [threading.Thread(target=worker, args=('c%d' % (i + 2), 10 * (i + 1))) for i in range(3)]
+            for thread in threads:
+                thread.start()
+            for thread in threads:
+                thread.join()
+        self.assertEqual(results.count('ok'), 1, results)
+        self.assertEqual(g.usage(self.ledger, NOON)['manual'], g.MANUAL_MONTH_CAP)
+
     def test_client_cap(self):
         self.fill(g.CLIENT_MONTH_CAP, 'c1')
         with self.assertRaisesRegex(g.BudgetExceeded, 'предел клиента'):
@@ -167,6 +211,31 @@ class ClientTests(Base):
             with self.assertRaises(y.SearchError):
                 y.parse_xml(bad)
 
+    def test_dtd_refused_in_any_encoding_and_position(self):
+        good = serp([f'https://s{i}.ru/' for i in range(20)])
+        self.assertEqual(y.parse_xml(good)['status'], 'complete')
+        entity = ('<?xml version="1.0" encoding="utf-16"?><!DOCTYPE yandexsearch [<!ENTITY e "x">]>'
+                  '<yandexsearch><response><results><grouping><group><doc><url>https://a.ru/&e;</url></doc></group>'
+                  '</grouping></results></response></yandexsearch>')
+        late = ('<?xml version="1.0"?><!--' + 'x' * 5000 + '--><!DOCTYPE yandexsearch SYSTEM "http://127.0.0.1/x.dtd">'
+                + good.decode().split('?>', 1)[1])
+        for data in [entity.encode('utf-16'), late.encode(), entity.replace('utf-16', 'utf-8').encode()]:
+            with self.assertRaisesRegex(y.SearchError, 'DTD'):
+                y.parse_xml(data)
+        utf16 = good.decode().replace('utf-8', 'utf-16').encode('utf-16')
+        self.assertEqual(y.parse_xml(utf16)['status'], 'complete')  # кодировка сама по себе не повод для отказа
+
+    def test_size_limits(self):
+        with mock.patch.object(y, 'MAX_XML', 100):
+            with self.assertRaisesRegex(y.SearchError, 'большая'):
+                y.parse_xml(serp(['https://a.ru/']))
+
+    def test_unusable_ready_operation_is_failed_not_pending(self):
+        for reply in [{'id': 'op1', 'done': True, 'response': {'rawData': '***'}},
+                      {'id': 'op1', 'done': True, 'response': {}},
+                      operation(b'<html/>'), operation(b'<!DOCTYPE x><yandexsearch/>')]:
+            self.assertEqual(self.client(Fake(reply)).fetch('op1'), {'state': 'failed', 'error_code': 'bad_response'})
+
     def test_c_429_and_timeout_after_post_are_paid_and_not_retried(self):
         fake = Fake(y.SearchError('Search API HTTP 429', 429))
         with self.assertRaises(y.SearchError):
@@ -237,6 +306,67 @@ class ClientTests(Base):
             y.SearchClient(object(), 'folder1', lambda: 'k')
 
 
+class _Handler(http.server.BaseHTTPRequestHandler):
+    def log_message(self, *args):
+        pass
+
+    def do_GET(self):
+        self.server.seen.append(self.headers.get('Authorization'))
+        kind = self.path.strip('/')
+        if kind == 'redirect':
+            self.send_response(302)
+            self.send_header('Location', 'http://127.0.0.1:%d/ok' % self.server.server_port)
+            self.end_headers()
+            return
+        body = {'ok': b'{"id": "op1"}', 'big': b'{"a": "' + b'x' * 2000 + b'"}', 'text': b'not json',
+                'list': b'[1]', 'fail': b'SECRETBODY'}[kind]
+        self.send_response(500 if kind == 'fail' else 200)
+        self.send_header('Content-Length', str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    do_POST = do_GET
+
+
+class TransportTests(unittest.TestCase):
+    def setUp(self):
+        self.server = http.server.HTTPServer(('127.0.0.1', 0), _Handler)
+        self.server.seen = []
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        self.addCleanup(self.server.server_close)
+        self.addCleanup(self.server.shutdown)
+        env = mock.patch.dict(os.environ, {'no_proxy': '*', 'NO_PROXY': '*'})
+        env.start()
+        self.addCleanup(env.stop)
+        self.base = 'http://127.0.0.1:%d/' % self.server.server_port
+
+    def test_ok_and_key_header(self):
+        self.assertEqual(y._http('POST', self.base + 'ok', 'k1', {'a': 1}), {'id': 'op1'})
+        self.assertEqual(self.server.seen, ['Api-Key k1'])
+
+    def test_redirect_not_followed(self):
+        with self.assertRaises(y.SearchError) as caught:
+            y._http('GET', self.base + 'redirect', 'k1')
+        self.assertEqual(caught.exception.code, 302)
+        self.assertEqual(len(self.server.seen), 1)  # ключ не ушел по новому адресу
+
+    def test_error_body_not_in_message(self):
+        with self.assertRaises(y.SearchError) as caught:
+            y._http('GET', self.base + 'fail', 'k1')
+        self.assertEqual(caught.exception.code, 500)
+        self.assertNotIn('SECRETBODY', str(caught.exception))
+
+    def test_bad_replies_are_unknown(self):
+        with mock.patch.object(y, 'MAX_REPLY', 1000):
+            with self.assertRaisesRegex(y.SearchUnknown, 'большой'):
+                y._http('GET', self.base + 'big', 'k1')
+        for kind in ['text', 'list']:
+            with self.assertRaises(y.SearchUnknown):
+                y._http('GET', self.base + kind, 'k1')
+        with self.assertRaises(y.SearchUnknown):
+            y._http('GET', 'http://127.0.0.1:9/', 'k1')
+
+
 def run(*argv):
     out = io.StringIO()
     with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
@@ -270,6 +400,20 @@ class CommandTests(unittest.TestCase):
         self.assertIn('ручных 7', out)
         self.assertEqual(g.usage(ledger, now)['manual'], 7)  # настоящий журнал проверкой не тронут
         ledger.conn.close()
+
+    def test_serp_limit_no_false_failure_when_real_month_exhausted(self):
+        ledger = c.serp_ledger()
+        now = dt.datetime.now(dt.timezone.utc)
+        with ledger.transaction():
+            for _ in range(g.MANUAL_MONTH_CAP):
+                ledger.add(max(now - dt.timedelta(minutes=10), g.month_start(now)), 'echo-ai', 'manual')
+            for _ in range(g.CLIENT_MONTH_CAP):
+                ledger.add(max(now - dt.timedelta(minutes=10), g.month_start(now)), 'echo-ai', 'night')
+        ledger.conn.close()
+        code, out = run('serp-limit')
+        self.assertEqual(code, 0, out)
+        self.assertIn('сейчас ручной запрос echo-ai: Исчерпан предел ручных запросов месяца', out)
+        self.assertIn('предел клиента: отказ до вызова (Исчерпан предел клиента на месяц)', out)
 
     def test_serp_limit_detects_broken_guard(self):
         with mock.patch.object(g, 'check', lambda *a: None):
@@ -311,21 +455,54 @@ class CommandTests(unittest.TestCase):
         self.assertIn('область шире нужной', out)
         self.assertEqual(fake.calls, [])
 
-    def test_serp_smoke_unknown_outcome_not_retried_and_pending_blocks_new(self):
+    def test_serp_smoke_unknown_outcome_not_retried_and_blocks_new(self):
         code, out, fake, _ = self.smoke(y.SearchUnknown('нет ответа'))
         self.assertEqual(code, 1, out)
         self.assertIn('Исход отправки неясен', out)
         self.assertEqual(len(fake.calls), 1)
+        code, out, fake, _ = self.smoke({'id': 'op2'})
+        self.assertEqual(code, 1, out)
+        self.assertIn('неясным исходом', out)
+        self.assertEqual(fake.calls, [])
+
+    def test_serp_smoke_blocked_by_pending_or_row_without_outcome(self):
         ledger = c.serp_ledger()
         with ledger.transaction():
-            row = ledger.add(dt.datetime.now(dt.timezone.utc) - dt.timedelta(minutes=1), 'echo-ai', 'manual')
+            row = ledger.add(dt.datetime.now(dt.timezone.utc) - dt.timedelta(minutes=2), 'echo-ai', 'manual')
             ledger.mark(row, 'accepted', 'op9')
         ledger.conn.close()
         code, out, fake, _ = self.smoke()
         self.assertEqual(code, 1, out)
         self.assertIn('сначала serp-poll', out)
         self.assertEqual(fake.calls, [])
+        ledger = c.serp_ledger()
+        ledger.mark(row, 'done')
+        with ledger.transaction():
+            ledger.add(dt.datetime.now(dt.timezone.utc) - dt.timedelta(minutes=1), 'echo-ai', 'manual')  # оборвался
+        ledger.conn.close()
+        code, out, fake, _ = self.smoke()
+        self.assertEqual(code, 1, out)
+        self.assertIn('неясным исходом', out)
+        self.assertEqual(fake.calls, [])
 
+    def test_serp_poll_marks_unusable_result_failed(self):
+        ledger = c.serp_ledger()
+        with ledger.transaction():
+            row = ledger.add(dt.datetime.now(dt.timezone.utc) - dt.timedelta(minutes=2), 'echo-ai', 'manual')
+            ledger.mark(row, 'accepted', 'op9')
+        ledger.conn.close()
+        fake = Fake(operation(b'<html/>'))
+        real_client = y.SearchClient
+        secrets = {'YANDEX_SEARCH_API_KEY': 'k', 'YANDEX_SEARCH_FOLDER_ID': 'f1'}
+        with mock.patch.object(c, 'secret', secrets.__getitem__), \
+                mock.patch.object(c.yandex_search, 'SearchClient',
+                                  lambda ledger, folder, source: real_client(ledger, folder, source, transport=fake)):
+            code, out = run('serp-poll')
+        self.assertEqual(code, 0, out)
+        self.assertIn('failed bad_response', out)
+        ledger = c.serp_ledger()
+        self.assertEqual(ledger.rows(g.month_start(dt.datetime.now(dt.timezone.utc)))[0][4], 'failed')
+        ledger.conn.close()
 
 if __name__ == '__main__':
     unittest.main()

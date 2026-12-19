@@ -24,6 +24,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import xml.etree.ElementTree as ET
+from xml.parsers import expat
 
 from . import serp_guard
 
@@ -120,6 +121,30 @@ def host_of(url):
     return host[4:] if host.startswith('www.') else host
 
 
+class _Dtd(Exception):
+    pass
+
+
+def _forbid(*_):
+    raise _Dtd
+
+
+def _no_dtd(data):
+    """Предварительный проход тем же разборщиком expat: объявление DOCTYPE, сущности и внешние ссылки дают отказ в любой
+    кодировке и в любом месте документа (как defusedxml), до построения дерева."""
+    parser = expat.ParserCreate()
+    parser.StartDoctypeDeclHandler = _forbid
+    parser.EntityDeclHandler = _forbid
+    parser.UnparsedEntityDeclHandler = _forbid
+    parser.ExternalEntityRefHandler = _forbid
+    try:
+        parser.Parse(data, True)
+    except _Dtd:
+        raise SearchError('Выдача с DTD не принимается') from None
+    except expat.ExpatError:
+        raise SearchError('Выдача не XML') from None
+
+
 def parse_xml(data):
     """Разбор XML выдачи: {'status', 'docs', 'error_code'}.
 
@@ -128,9 +153,7 @@ def parse_xml(data):
     (ошибка в ответе). docs: по порядку, position с 1, url и host (None, если адреса нет), title (может быть None)."""
     if not isinstance(data, bytes) or len(data) > MAX_XML:
         raise SearchError('Выдача слишком большая или не байты')
-    head = data[:4096].upper()
-    if b'<!DOCTYPE' in head or b'<!ENTITY' in data.upper():
-        raise SearchError('Выдача с DTD не принимается')
+    _no_dtd(data)
     try:
         root = ET.fromstring(data)
     except ET.ParseError:
@@ -224,7 +247,8 @@ class SearchClient:
 
     def fetch(self, op):
         """Состояние операции (опрос не новая поисковая операция и не резервируется): {'state': 'pending'} |
-        {'state': 'failed', 'error_code'} | {'state': 'expired'} | {'state': 'done', ...parse_xml}."""
+        {'state': 'failed', 'error_code'} (ошибка операции или негодная выдача 'bad_response') | {'state': 'expired'} |
+        {'state': 'done', ...parse_xml}. HTTP-сбой опроса: SearchError, обрыв: SearchUnknown (операция остается ждать)."""
         if not isinstance(op, str) or not serp_guard.OP_RE.fullmatch(op):
             raise SearchError('Недопустимый номер операции')
         try:
@@ -243,9 +267,9 @@ class SearchClient:
         response = reply.get('response')
         raw = response.get('rawData') if isinstance(response, dict) else None
         if not isinstance(raw, str) or len(raw) > MAX_REPLY:
-            raise SearchError('В операции нет выдачи')
+            return {'state': 'failed', 'error_code': 'bad_response'}
         try:
-            data = base64.b64decode(raw, validate=True)
-        except (binascii.Error, ValueError):
-            raise SearchError('Выдача не base64') from None
-        return dict(parse_xml(data), state='done')
+            return dict(parse_xml(base64.b64decode(raw, validate=True)), state='done')
+        except (binascii.Error, ValueError, SearchError):
+            # готовая операция с негодной выдачей: повторный опрос даст то же, операция закрывается как сбой
+            return {'state': 'failed', 'error_code': 'bad_response'}

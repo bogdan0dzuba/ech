@@ -49,7 +49,8 @@ def every_day(days, rows_of_day):
 
 def table_calls(world):
     """Отчеты разреза по источнику; отчеты страниц сайта (решение 872) идут своим видом и сюда не входят."""
-    return [c for c in world.calls if "dimensions" in c[2] and not c[2]["dimensions"].startswith("ym:s:startURL")]
+    return [c for c in world.calls if "dimensions" in c[2]
+            and not c[2]["dimensions"].startswith(("ym:s:startURL", "ym:pv:"))]
 
 
 def report(db, cid, days=28):
@@ -171,6 +172,14 @@ def test_table_garbage_is_bad_response(answer):
     ({"limit": 10_001}, "bad_page"),
     ({"limit": True}, "bad_page"),
     ({"date_to": date(2026, 11, 1)}, "bad_period"),
+    # просмотры (решение 1042): группировки и показатели визитов и просмотров не смешиваются, фильтра у просмотров нет
+    ({"dimensions": ["ym:pv:URLDomain", "ym:s:date"]}, "bad_dimension"),
+    ({"metrics": ["ym:pv:pageviews"]}, "bad_metric"),
+    ({"dimensions": ["ym:pv:URLDomain"]}, "bad_metric"),
+    ({"dimensions": ["ym:pv:URLDomain"], "metrics": ["ym:pv:pageviews"], "filters": "ym:s:isRobot=='No'"},
+     "bad_filter"),
+    ({"dimensions": ["ym:pv:URLDomain"], "metrics": ["ym:pv:pageviews"], "sort": "visits"}, "bad_filter"),
+    ({"sort": "pageviews"}, "bad_filter"),
 ])
 def test_table_refuses_bad_input_without_request(kwargs, code):
     api, seen = api_with((200, {}))

@@ -37,6 +37,12 @@ METRIKA_MAX_METRICS = 20  # показателей в одном запросе 
 # не проверены; отказ Метрики придет сбоем, а не числами
 METRIKA_DIMENSIONS = ("ym:s:date", "ym:s:lastTrafficSource", "ym:s:referer", "ym:s:startURLDomain",
                       "ym:s:startURLPath")
+# отчет по просмотрам (хитам, решение 1042): имя сайта и путь просмотренной страницы, показатель просмотры.
+# Имена по справочнику Метрики (группировки ym:pv:URLDomain, ym:pv:URLPath, показатель ym:pv:pageviews), на живом
+# счетчике не проверены: отказ придет кодом. Группировки и показатели визитов (ym:s:) и просмотров не смешиваются,
+# фильтр отчету просмотров не передается
+METRIKA_PV_DIMENSIONS = ("ym:pv:URLDomain", "ym:pv:URLPath")
+METRIKA_PV_METRICS = ("ym:pv:pageviews",)
 METRIKA_TABLE_LIMIT = 10_000  # строк на страницу отчета (предел Метрики по движку кейса Лиды)
 METRIKA_DIM_MAX = 2048  # длиннее значение группировки обрезается: это адрес страницы, а не данные посетителя
 # вклад статей (Issue #604): визиты людей из поиска (последний переход organic, без роботов) по странице входа. Имена
@@ -631,6 +637,8 @@ class YandexApi:
         dimensions: только из METRIKA_DIMENSIONS (дата визита, источник визита по последнему переходу, адрес
         ссылающейся страницы; имена из движка кейса Лиды, где они отработали на живом счетчике, формат id источника
         по справочнику, не проверен); metrics и filters как у metrika_totals; offset с 1, limit до METRIKA_TABLE_LIMIT.
+        Отчет по просмотрам: только METRIKA_PV_DIMENSIONS и METRIKA_PV_METRICS, без фильтра, sort "pageviews" или
+        False (решение 1042).
         Возвращает {"rows": [{"dims": [{"id", "name"} по каждой группировке], "values": [...]}], "total_rows",
         "totals", "sampled"}; id и name это строка или None (визит без ссылающейся страницы). Строка, у которой число
         показателей или группировок не то, и число вне границ это bad_response: частичного отчета не отдаем."""
@@ -638,12 +646,18 @@ class YandexApi:
             cid = _positive_id(counter_id)
         except ValueError:
             raise ApiError("bad_counter") from None
-        if (not isinstance(dimensions, list | tuple) or not 1 <= len(dimensions) <= len(METRIKA_DIMENSIONS)
-                or len(set(dimensions)) != len(dimensions) or any(d not in METRIKA_DIMENSIONS for d in dimensions)):
+        views = isinstance(dimensions, list | tuple) and any(d in METRIKA_PV_DIMENSIONS for d in dimensions)
+        allowed = METRIKA_PV_DIMENSIONS if views else METRIKA_DIMENSIONS
+        if (not isinstance(dimensions, list | tuple) or not 1 <= len(dimensions) <= len(allowed)
+                or len(set(dimensions)) != len(dimensions) or any(d not in allowed for d in dimensions)):
             raise ApiError("bad_dimension")
         if (not isinstance(metrics, list | tuple) or not 1 <= len(metrics) <= METRIKA_MAX_METRICS
-                or any(not isinstance(m, str) or not METRIKA_METRIC_RE.fullmatch(m) for m in metrics)):
+                or any(not isinstance(m, str) for m in metrics)
+                or any((m not in METRIKA_PV_METRICS) if views else not METRIKA_METRIC_RE.fullmatch(m)
+                       for m in metrics)):
             raise ApiError("bad_metric")
+        if (views and (filters is not None or sort not in (False, "pageviews"))) or (not views and sort == "pageviews"):
+            raise ApiError("bad_filter")
         for day in (date_from, date_to):
             if not isinstance(day, date) or isinstance(day, datetime):
                 raise ApiError("bad_period")
@@ -663,7 +677,9 @@ class YandexApi:
             # вылечил (решение 788), поэтому сбор не полагается на него и берет такие визиты остатком основы; параметр
             # оставлен, он безвреден
             params["include_undefined"] = "true"
-        if sort == "visits":
+        if sort == "pageviews":
+            params["sort"] = ",".join(["-ym:pv:pageviews", *dimensions])  # по убыванию просмотров
+        elif sort == "visits":
             # по убыванию визитов, при равенстве по группировкам: при обрезке отчета остаются строки с большими числами,
             # порядок между страницами не плавает (offset)
             params["sort"] = ",".join(["-ym:s:visits", *dimensions])

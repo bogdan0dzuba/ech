@@ -50,6 +50,7 @@ def _uuid(raw: str):
 def attention_list(admin: Admin = Depends(require_clients), db: Session = Depends(get_db)):
     counts = {**attention.counts(db), "blog_files": site_blog.pending_count(db)}
     return reply({"publications": attention.publications(db), "articles": attention.articles(db),
+                  "exhausted": attention.exhausted(db),
                   "files": site_blog.pending_files(db), "counts": counts, "limit": attention.MAX_ROWS})
 
 

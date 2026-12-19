@@ -3775,7 +3775,7 @@ export interface Api {
   cancelAdminInvite(inviteId: string): Promise<void>;
   /** Приглашения клиентов (раздел «Клиенты», миграция 0083). */
   listClientInvites(): Promise<ClientInviteList>;
-  prepareClient(input: { email: string; company: string; plan_id: string; price_minor?: number; months?: number; start_on?: string }): Promise<PreparedClient>;
+  prepareClient(input: { email: string; company: string; plan_id: string; price_minor?: number; months?: number; start_on: string }): Promise<PreparedClient>;
   createClientInvite(input: ClientInviteInput): Promise<ClientInvite>;
   resendClientInvite(inviteId: string): Promise<ClientInvite>;
   cancelClientInvite(inviteId: string): Promise<void>;

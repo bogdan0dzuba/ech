@@ -8,8 +8,8 @@ from sqlalchemy.orm import Session
 
 from echo_api import service_hold
 from echo_api import service_package as sp
-from echo_api.finance.finance_db import covers_service
-from echo_api.models import Client
+from echo_api.finance.finance_db import covers_service, has_payment_history
+from echo_api.models import Client, ServicePackage
 
 log = logging.getLogger(__name__)
 
@@ -17,6 +17,14 @@ log = logging.getLogger(__name__)
 def enforcing() -> bool:
     """До сверки с действующими проектами только наблюдаем. Опечатка не отключает защиту."""
     return os.getenv("ECHO_PAID_ACCESS", "observe").strip().lower() != "observe"
+
+
+def domain_locked(db: Session, client: Client) -> bool:
+    """Платная история остается на исходном домене после паузы, отмены платежа и закрытия пакета."""
+    if client.internal or not enforcing():
+        return False
+    paid = select(ServicePackage.id).where(ServicePackage.client_id == client.id, ServicePackage.kind == "paid")
+    return db.scalar(paid.limit(1)) is not None or has_payment_history(db, client.id)
 
 
 def _reason(db: Session, client_id, on: date, *, delivery: bool, lock: bool = False,

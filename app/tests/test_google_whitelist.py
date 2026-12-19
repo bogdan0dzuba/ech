@@ -135,6 +135,8 @@ def _source_facts(path, source):
         for node in nodes:
             if isinstance(node, ast.Call):
                 for kw in node.keywords:
+                    # method=method в _http пропускаем: значения приходят из вызовов request,
+                    # их литералы проверены отдельно
                     literal = isinstance(kw.value, ast.Constant) and kw.value.value in {"GET", "POST"}
                     variable = isinstance(kw.value, ast.Name) and kw.value.id == "method"
                     if kw.arg == "method" and not (literal or variable):
@@ -142,7 +144,7 @@ def _source_facts(path, source):
         for node in nodes:
             if isinstance(node, ast.Attribute) and node.attr in {"delete", "put", "patch"}:
                 receiver = node.value.id if isinstance(node.value, ast.Name) else ""
-                if receiver not in NOT_HTTP_RECEIVERS:
+                if receiver not in NOT_HTTP_RECEIVERS:  # s = requests.Session(); s.put(...) тоже сюда (F2)
                     http_bad.append((path.name, node.lineno, node.attr))
             if isinstance(node, (ast.Import, ast.ImportFrom)):
                 names = [a.name for a in node.names] + [getattr(node, "module", None) or ""]
@@ -222,14 +224,14 @@ def test_no_write_http_methods_in_google_code(source_facts):
 
 
 def test_no_write_url_parts_in_any_module(source_facts):
-    """Адреса записи и подтверждения ищутся в строках кода всех модулей."""
+    """/sitemaps, webResource, siteVerification в строках кода любого модуля: адреса записи и подтверждения (F1)."""
     bad = [(path.name, lineno, part) for path, (strings, _, _) in source_facts()
            for lineno, value in strings for part in FORBIDDEN_URL_PARTS if part in value]
     assert not bad, bad
 
 
 def test_forbidden_google_operations_are_not_called_anywhere(source_facts):
-    """Запрещенные операции отсутствуют в именах и строках модулей Google."""
+    """sites.delete, sitemaps.delete, webResource.update/delete, owners, users: нет ни в именах, ни в строках кода."""
     bad = [item for _, (_, _, names_bad) in source_facts() for item in names_bad]
     assert not bad, bad
 

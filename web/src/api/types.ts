@@ -1742,6 +1742,7 @@ export interface AdminBlogFile {
 export type BlogFileOutcome = "approve" | "reject";
 
 export interface AdminAttention {
+  exhausted?: { client_id: string; client_name: string; title: string; slug: string }[];
   publications: AdminAttentionPublication[];
   articles: AdminAttentionArticle[];
   /** Файлы блога echo-ai.tech, которые ждут решения (часть 5в). */
@@ -3774,7 +3775,7 @@ export interface Api {
   cancelAdminInvite(inviteId: string): Promise<void>;
   /** Приглашения клиентов (раздел «Клиенты», миграция 0083). */
   listClientInvites(): Promise<ClientInviteList>;
-  prepareClient(input: { company: string; plan_id: string; price_minor?: number; months?: number; start_on?: string }): Promise<PreparedClient>;
+  prepareClient(input: { email: string; company: string; plan_id: string; price_minor?: number; months?: number; start_on?: string }): Promise<PreparedClient>;
   createClientInvite(input: ClientInviteInput): Promise<ClientInvite>;
   resendClientInvite(inviteId: string): Promise<ClientInvite>;
   cancelClientInvite(inviteId: string): Promise<void>;

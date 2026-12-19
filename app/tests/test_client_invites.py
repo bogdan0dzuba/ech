@@ -442,9 +442,35 @@ def test_signup_check_holds_invite_until_commit(boss, box, db):
 def _prepare_paid(boss, db):
     p = plan(db)
     response = boss.post(f"{URL}/prepare", headers=H, json={
+        "email": "shop@mail.ru",
         "company": "Тестовая компания", "plan_id": str(p.id), "price_minor": 125000, "months": 1})
     assert response.status_code == 201, response.text
     return response.json()["id"]
+
+
+def test_prepare_rejects_registered_email_before_creating_card(boss, db, monkeypatch):
+    monkeypatch.setenv("ECHO_PAID_ACCESS", "enforce")
+    p = plan(db)
+    db.add(AppUser(email="existing@mail.ru", email_verified_at=now(), display_name="Клиент"))
+    db.commit()
+    before = len(list(db.scalars(select(Client.id))))
+    response = boss.post(f"{URL}/prepare", headers=H, json={
+        "email": " Existing@Mail.ru ", "company": "Компания", "plan_id": str(p.id)})
+    assert (response.status_code, response.json()) == (409, {"error": "already_registered"})
+    assert len(list(db.scalars(select(Client.id)))) == before
+    assert not db.scalar(select(PlatformAuditLog.id).where(PlatformAuditLog.action == "client.prepare"))
+
+
+def test_prepare_requires_valid_email_without_creating_card(boss, db, monkeypatch):
+    monkeypatch.setenv("ECHO_PAID_ACCESS", "enforce")
+    p = plan(db)
+    before = len(list(db.scalars(select(Client.id))))
+    invalid = boss.post(f"{URL}/prepare", headers=H, json={"email": "invalid",
+        "company": "Компания", "plan_id": str(p.id)})
+    missing = boss.post(f"{URL}/prepare", headers=H, json={"company": "Компания", "plan_id": str(p.id)})
+    assert (invalid.status_code, invalid.json()) == (400, {"error": "invalid_email"})
+    assert missing.status_code == 422
+    assert len(list(db.scalars(select(Client.id)))) == before
 
 
 def _pay(boss, cid):

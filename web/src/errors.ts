@@ -235,6 +235,7 @@ export function errorText(e: unknown): string {
   if (e instanceof ApiRequestError) {
     if (e.code === "account_not_found") return "Этот вход закончился или из него вышли. Войдите в аккаунт заново: «Добавить аккаунт».";
     if (e.code === "account_changed") return "В другой вкладке сменили аккаунт. Страница загружается заново.";
+    if (e.code === "site_domain_locked") return "Домен этого сайта меняет команда Echo AI. Напишите нам, если нужно перенести продвижение на другой домен.";
     if (e.code === "owner_only") return "Подключение и сайт меняет только владелец клиента. Попросите его выполнить это действие.";
     if (e.code === "yandex_unavailable") return "Яндекс сейчас не отвечает. Ваше подключение не изменилось: повторите через минуту.";
     if (e.code === "storage_unavailable") return "Хранилище доступов временно недоступно. Подключение не изменилось: повторите позже или напишите нам.";

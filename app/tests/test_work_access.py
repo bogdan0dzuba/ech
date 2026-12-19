@@ -104,3 +104,27 @@ def test_read_only_preview_distinguishes_coverage_from_contract(db, monkeypatch)
         "unlinked_invites": 0,
     }
     assert not db.new and not db.dirty and not db.deleted
+
+
+def test_prepayment_opens_invitation_only_not_work_or_extra_sites(db, monkeypatch):
+    client, _ = make_client(db)
+    start = DAY + timedelta(days=3)
+    make_pkg(db, client, start, term=1)
+    assert not work_access.invitation_access(db, client.id)
+    pay(db, client, start=start + timedelta(days=1), received=DAY)
+    assert not work_access.invitation_access(db, client.id)
+    first = pay(db, client, start=start, end=start, received=DAY + timedelta(days=1))
+    assert not work_access.invitation_access(db, client.id)
+    first.paid_on = DAY
+    db.commit()
+    assert work_access.invitation_access(db, client.id)
+    assert work_access.project_state(db, client.id) == "scheduled"
+    assert not work_access.paid_access(db, client.id)
+    for action in ("analyze", "strategy", "topics", "generate", "import", "publish", "probe", "edit", "serp"):
+        assert not work_access.allows(db, client.id, action)
+    monkeypatch.setattr(service_package, "today", lambda: start)
+    assert work_access.allows(db, client.id, "generate")
+    monkeypatch.setattr(service_package, "today", lambda: DAY)
+    first.voided_at, first.void_reason = datetime.now(UTC), "ошибка ввода"
+    db.commit()
+    assert not work_access.invitation_access(db, client.id)

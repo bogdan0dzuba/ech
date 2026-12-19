@@ -28,6 +28,7 @@ require_clients = require_section("clients")
 
 
 class PrepareIn(BaseModel):
+    email: StrictStr = Field(max_length=320)
     company: StrictStr = Field(max_length=400)
     plan_id: StrictStr = Field(max_length=64)
     price_minor: StrictInt | None = None
@@ -190,6 +191,9 @@ def prepare(body: PrepareIn, response: Response, admin: Admin = Depends(require_
         raise HTTPException(409, "mode_changed")
     _require_paid_admin(db, admin, settings)
     try:
+        _, identity = ci.clean_email(body.email)
+        if access.users_by_identity(db, identity, lock=True):
+            raise ci.InviteError("already_registered", 409)
         plan = ci.clean_plan(db, body.plan_id)
         if plan is None:
             raise ci.InviteError("paid_plan_required")

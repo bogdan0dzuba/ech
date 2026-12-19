@@ -1,0 +1,22 @@
+{
+  "id": "chatgpt-2024-12-16-search-signed-in",
+  "platform": "chatgpt",
+  "category": "ai_search",
+  "event_date": "2024-12-16",
+  "end_date": null,
+  "status": "published",
+  "scope": "availability_varies",
+  "importance": "major",
+  "title": "Поиск ChatGPT стал доступен всем вошедшим пользователям",
+  "summary": "OpenAI объявила о доступности поиска для всех авторизованных пользователей в поддерживаемых регионах.",
+  "echo_advice": "Фиксировать режим доступа при историческом сравнении наблюдений.",
+  "what_to_measure": "Упоминания, ссылки и переходы в сопоставимых условиях",
+  "interpretation_limit": "Расширение доступа не означает изменение алгоритма выбора источников.",
+  "audience": "Владельцы сайтов и специалисты по видимости в нейросетях",
+  "guide_id": "ai-visibility",
+  "source_url": "https://openai.com/index/introducing-chatgpt-search/",
+  "date_basis": "Дата обновления официальной публикации OpenAI.",
+  "checked_at": "2026-12-12",
+  "editorial_status": "published",
+  "published_at": "2026-12-12"
+}

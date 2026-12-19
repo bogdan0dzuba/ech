@@ -1,0 +1,22 @@
+{
+  "id": "perplexity-2026-02-05-research-upgrade",
+  "platform": "perplexity",
+  "category": "ai_search",
+  "event_date": "2026-02-05",
+  "end_date": null,
+  "status": "rolling_out",
+  "scope": "see_source",
+  "importance": "major",
+  "title": "Perplexity обновила Deep Research",
+  "summary": "Обновленный режим исследования сочетает модели рассуждения, собственный поиск и среду выполнения. На момент объявления доступен Max, доступ Pro расширяется.",
+  "echo_advice": "При повторном исследовании сохранять дату и режим; не сравнивать качество ответов разных версий без одинакового набора заданий.",
+  "what_to_measure": "Стабильность ссылок, полнота и точность ответов на контрольных запросах",
+  "interpretation_limit": "Обновление режима не подтверждает конкретное изменение весов ранжирования сайтов.",
+  "audience": "Исследователи и маркетологи",
+  "guide_id": "ai-visibility",
+  "source_url": "https://www.perplexity.ai/changelog/what-we-shipped---february-6th-2026",
+  "date_basis": "Дата на странице журнала 5 февраля 2026 года; в адресе страницы указано 6 февраля.",
+  "checked_at": "2026-12-12",
+  "editorial_status": "published",
+  "published_at": "2026-12-12"
+}

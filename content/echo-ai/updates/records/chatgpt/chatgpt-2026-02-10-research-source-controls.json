@@ -1,0 +1,22 @@
+{
+  "id": "chatgpt-2026-02-10-research-source-controls",
+  "platform": "chatgpt",
+  "category": "ai_search",
+  "event_date": "2026-02-10",
+  "end_date": null,
+  "status": "published",
+  "scope": "availability_varies",
+  "importance": "major",
+  "title": "ChatGPT расширил управление источниками глубокого исследования",
+  "summary": "OpenAI добавила подключение приложений и возможность ограничивать поиск доверенными сайтами; также обновила управление ходом исследования.",
+  "echo_advice": "Для независимой проверки видимости не задавать список сайтов, включающий проверяемую компанию; отдельно отмечать режим ограниченного поиска.",
+  "what_to_measure": "Источники, параметры поиска, точность фактов и наличие заданных сайтов",
+  "interpretation_limit": "Цитирование при принудительном ограничении источников не доказывает органическую видимость.",
+  "audience": "Владельцы сайтов и специалисты по видимости в нейросетях",
+  "guide_id": "ai-visibility",
+  "source_url": "https://openai.com/index/introducing-deep-research/",
+  "date_basis": "Дата обновления официальной публикации OpenAI.",
+  "checked_at": "2026-12-12",
+  "editorial_status": "published",
+  "published_at": "2026-12-12"
+}

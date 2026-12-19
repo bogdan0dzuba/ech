@@ -26,14 +26,20 @@ TOKEN_URL = 'https://oauth.yandex.ru/token'
 USERINFO_URL = 'https://login.yandex.ru/info?format=json'
 REDIRECT_URI = 'https://api.echo-ai.tech/auth/yandex/callback'
 LOGIN_SCOPES = ('login:info',)  # только вход: имя и логин (решение 29)
-SCOPES = ('login:info', 'metrika:read', 'webmaster:hostinfo')  # вход и подключение аналитики (PR 2); расширять только решением владельца
+# BASE_SCOPES: без них подключение неполное (connections.complete); SCOPES: что просит подключение аналитики. С решения
+# владельца 19.12.2026 (решение подключения, номер = номер PR) подключение сразу просит все права чтения, нужные для
+# работы, в том числе webmaster:verify (данные Вебмастера: индексация, поиск, диагностика, Issue #758). Право уже
+# включено в приложении Echo AI (решение 838). Подключения без него остаются рабочими: кнопка статистики на шаге
+# Вебмастера добирает его отдельно. Расширять только решением владельца.
+BASE_SCOPES = ('login:info', 'metrika:read', 'webmaster:hostinfo')
+SCOPES = (*BASE_SCOPES, 'webmaster:verify')
 # почта из Яндекс ID при входе (решение 949): право login:email запрашивается только с ECHO_YANDEX_EMAIL=on, после того
 # как в настройках приложения Яндекс OAuth включен доступ к адресу почты (иначе Яндекс откажет во входе: invalid_scope).
 # Передается в optional_scope (необязательные права): человек может снять галочку на экране Яндекса, вход без почты
 # работает, адрес только для связи и не способ входа.
 EMAIL_SCOPE = 'login:email'
 STATISTICS_REF = "wm-stats|"  # режим подписан вместе с проектом и сессией
-STATISTICS_SCOPES = (*SCOPES, "webmaster:verify")
+STATISTICS_SCOPES = SCOPES  # кнопка статистики Вебмастера (решение 838): теперь тот же набор, что у подключения
 STATE_TTL = 600  # секунд; код авторизации живет 10 минут
 _SENSITIVE_PARAMS = ('code', 'state', 'access_token', 'refresh_token', 'client_secret')  # сравнение без учета регистра
 
@@ -269,7 +275,7 @@ def _token_call(data, client_id, client_secret, post, now, old_refresh=None, req
         raise OAuthError('Неожиданный ответ Яндекс OAuth') from None
 
 
-def exchange_code(code, post=_http_post, now=None, required=SCOPES):
+def exchange_code(code, post=_http_post, now=None, required=BASE_SCOPES):
     now = now if now is not None else time.time()
     return _token_call({'grant_type': 'authorization_code', 'code': code}, _env('YANDEX_CLIENT_ID'), _env('YANDEX_CLIENT_SECRET'), post, now, required=required)
 

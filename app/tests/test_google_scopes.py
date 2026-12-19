@@ -146,51 +146,39 @@ def test_start_ga4_only(genv, monkeypatch):
     assert scope_of(url) == g.GA4_SCOPE
 
 
-def test_start_route_ga4_only_setting_without_consent_is_422(genv, web, db, gw, monkeypatch):
+def test_start_route_ga4_only_setting_asks_ga4_without_consent(genv, web, db, gw, monkeypatch):
+    """Решение владельца 19.12: подключение сразу просит все предлагаемые права чтения, согласие на GA4 не нужно."""
     monkeypatch.setenv(ENV, "ga4")
     sign_in(web)
     r = web.post("/api/connections/google/start", headers=H)
-    assert r.status_code == 422 and r.json() == {"error": "ga4_consent_required"}
-    r = web.post("/api/connections/google/start", json={"ga4": True}, headers=H)
     assert r.status_code == 200 and scope_of(r.json()["url"]) == g.GA4_SCOPE
 
 
-def test_start_route_asks_ga4_only_with_consent_or_a_chosen_property(genv, web, db, gw, ggw, gapi):
+def test_start_route_asks_search_console_and_ga4_at_once(genv, web, db, gw, ggw, gapi):
+    """Решение владельца 19.12: при подключении берем все, что нужно для работы. Тело {"ga4": ...} принимается для
+    совместимости и набор не меняет; неверный тип по-прежнему 422."""
     sign_in(web)
     put_site(web)
-    assert scope_of(web.post("/api/connections/google/start", headers=H).json()["url"]) == g.GSC_SCOPE
-    assert scope_of(web.post("/api/connections/google/start", json={}, headers=H).json()["url"]) == g.GSC_SCOPE
-    url = web.post("/api/connections/google/start", json={"ga4": False}, headers=H).json()["url"]
-    assert scope_of(url) == g.GSC_SCOPE
-    assert scope_of(web.post("/api/connections/google/start", json={"ga4": True}, headers=H).json()["url"]) == BOTH
+    for body in (None, {}, {"ga4": False}, {"ga4": True}):
+        kw = {} if body is None else {"json": body}
+        assert scope_of(web.post("/api/connections/google/start", headers=H, **kw).json()["url"]) == BOTH, body
     for bad in ({"ga4": "yes"}, {"ga4": 1}):
         assert web.post("/api/connections/google/start", json=bad, headers=H).status_code == 422
-    # ресурс GA4 уже выбран: повторное согласие его не отнимает (решение 103, п. 2), просим оба права и без флага
-    connect(web, ga4=True)
-    r = web.put("/api/site/google", json={"ga4_property_id": "111", "ga4_consent": True}, headers=H)
-    assert r.status_code == 200, r.text
-    assert scope_of(web.post("/api/connections/google/start", headers=H).json()["url"]) == BOTH
-    # выбор снят (согласие не нужно): снова только Search Console
-    assert web.put("/api/site/google", json={"ga4_property_id": None}, headers=H).status_code == 200
-    assert scope_of(web.post("/api/connections/google/start", headers=H).json()["url"]) == g.GSC_SCOPE
 
 
-def test_put_site_google_new_ga4_property_needs_explicit_consent(genv, web, db, gw, ggw, gapi):
+def test_put_site_google_ga4_property_without_consent_flag(genv, web, db, gw, ggw, gapi):
+    """Решение владельца 19.12: выбор уже установленного ресурса GA4 согласия не требует; флаг ga4_consent
+    принимается для совместимости, строгий тип остается."""
     sign_in(web)
     put_site(web)
     connect(web, ga4=True)
-    for body in ({"ga4_property_id": "111"}, {"ga4_property_id": "111", "ga4_consent": False}):
-        r = web.put("/api/site/google", json=body, headers=H)
-        assert r.status_code == 422 and r.json() == {"error": "ga4_consent_required"}, body
+    r = web.put("/api/site/google", json={"ga4_property_id": "111"}, headers=H)
+    assert r.status_code == 200 and r.json()["ga4_property_id"] == "111", r.text
     loose = {"ga4_property_id": "111", "ga4_consent": "true"}  # строка вместо true: StrictBool не принимает
     assert web.put("/api/site/google", json=loose, headers=H).status_code == 422
-    # Search Console согласия на GA4 не требует
-    assert web.put("/api/site/google", json={"gsc_site_url": "sc-domain:example.ru"}, headers=H).status_code == 200
-    r = web.put("/api/site/google", json={"ga4_property_id": "111", "ga4_consent": True}, headers=H)
-    assert r.status_code == 200 and r.json()["ga4_property_id"] == "111"
-    # тот же ресурс еще раз (форма прислала без изменений) и снятие выбора согласия не требуют
-    assert web.put("/api/site/google", json={"ga4_property_id": "111"}, headers=H).status_code == 200
     assert web.put("/api/site/google", json={"ga4_property_id": None}, headers=H).status_code == 200
+    r = web.put("/api/site/google", json={"ga4_property_id": "111", "ga4_consent": False}, headers=H)
+    assert r.status_code == 200
 
 
 def test_start_route_invalid_setting_is_not_configured(genv, web, db, gw, monkeypatch):
@@ -335,9 +323,9 @@ def test_discover_not_offered_both_when_setting_changes_from_ga4_only(genv, web,
     assert body["analytics"]["status"] == "ok"
 
 
-def test_save_without_scope_list_counts_only_search_console(genv, db):
-    """Google не прислал scope (запасной путь connections._requested): выданным считаем только Search Console,
-    GA4 не приписываем даже при настройке `gsc,ga4` (решение 802: GA4 просится только по согласию клиента)."""
+def test_save_without_scope_list_counts_all_requested(genv, db):
+    """Google не прислал scope (запасной путь connections._requested): выданным считаем весь запрошенный набор, с
+    решения владельца 19.12 это Search Console и GA4 (согласие просит оба)."""
     import uuid
 
     from echo_api import connections
@@ -347,4 +335,4 @@ def test_save_without_scope_list_counts_only_search_console(genv, db):
     db.add(client)
     db.commit()
     conn = connections.save_tokens(db, client.id, None, "", y.Tokens("a0", "r0", 9999999999, None), provider="google")
-    assert conn.scopes == g.GSC_SCOPE
+    assert set(conn.scopes.split()) == {g.GSC_SCOPE, g.GA4_SCOPE}

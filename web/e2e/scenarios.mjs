@@ -1751,7 +1751,7 @@ export const scenarios = {
     await noOverflow("настройки, Google не подключен");
     await noYo("настройки, Google не подключен");
     await shot("g1-settings-google");
-    // GA4 необязателен и подключается только с согласия клиента (решение 802): первое подключение просит один Search Console
+    // Решение владельца 19.12.2026: первое подключение сразу просит Search Console и GA4 на чтение, без отдельного согласия
     await page.getByRole("button", { name: "Подключить Google" }).click();
     await page.getByText(/Google подключен\. Теперь выберите сайт Search Console в мастере подключения/).waitFor();
     check(!page.url().includes("connected="), "параметр connected убран из адреса");
@@ -1767,18 +1767,17 @@ export const scenarios = {
     await page.getByRole("heading", { name: "Google: Search Console и GA4" }).waitFor();
     await page.getByRole("radio", { name: /^ventprom\.example.*Сайт подтвержден/ }).waitFor();
     check(await page.getByRole("radio", { name: /^ventprom\.example.*Сайт подтвержден/ }).isChecked(), "подходящий сайт Search Console выбран заранее");
-    check((await page.getByRole("group", { name: "Ресурс в GA4" }).count()) === 0, "без согласия выбора ресурса GA4 нет");
     check(await page.locator("[data-ga4-extra]").getByText("Дополнительно: Google Analytics 4 (GA4)").isVisible(), "GA4 в блоке «Дополнительно»");
     check(await page.locator("[data-ga4-why] summary").isVisible(), "есть пояснение, почему GA4 подключен не у всех");
-    check((await page.getByRole("button", { name: "Подключить Google с доступом к GA4" }).count()) === 0, "без согласия GA4 не просим");
+    check((await page.locator("[data-ga4-consent]").count()) === 0, "галочки согласия на GA4 нет");
+    const ga4First = page.getByRole("group", { name: "Ресурс в GA4" });
+    await ga4First.getByRole("radio", { name: /ВентПром, сайт/ }).waitFor();
+    check(await ga4First.getByRole("radio", { name: /ВентПром, сайт/ }).isChecked(), "подходящий ресурс GA4 выбран заранее, как сайт Search Console");
+    check((await page.getByRole("button", { name: "Подключить Google с доступом к GA4" }).count()) === 0, "доступ к GA4 уже выдан: повторно подключать не зовем");
     check((await page.getByText(/unverified\.example/).count()) === 0, "чужой сайт Search Console по умолчанию скрыт");
-    await page.getByRole("button", { name: "Показать другие ресурсы этого аккаунта (2)" }).click();
+    await page.getByRole("button", { name: "Показать другие ресурсы этого аккаунта (2)" }).first().click();
     check((await page.getByRole("radio", { name: /unverified\.example/ }).count()) === 0, "чужой сайт Search Console выбрать нельзя");
     check(await page.getByText(/Не выбираются: относятся к другому сайту/).first().isVisible(), "пояснение «относятся к другому сайту»");
-    // согласие на GA4: доступа к нему нет, зовем подключить Google еще раз с GA4
-    await page.getByText(/хочу подключить свой уже установленный счетчик GA4/).click();
-    await page.locator("[data-ga4-connect]").getByText(/Доступ к GA4 вы не выдали/).waitFor();
-    check(await page.getByRole("button", { name: "Подключить Google с доступом к GA4" }).isVisible(), "после согласия кнопка «с доступом к GA4»");
     await noOverflow("шаг Google");
     await noYo("шаг Google");
     await shot("g3-step-google");
@@ -1794,40 +1793,22 @@ export const scenarios = {
     await homeReady(page);
     // выбранный сайт Search Console: шаг выполнен, поэтому в карточке запуска его нет (там только то, что осталось), шага GA4 нет совсем
     check((await page.locator('[data-step="search_console"], [data-step="ga4"]').count()) === 0, "в запуске нет ни Search Console, ни GA4");
-    // Search Console выбран, GA4 нет: Google «Подключено» (GA4 по желанию), строка не ломает сетку на 360, 700, 1024 и 1280 px
+    // Search Console и GA4 выбраны одним «Все верно»: Google «Подключено», строка не ломает сетку на 360, 700, 1024 и 1280 px
     await go("/connect");
     await googleRowLayout(page, check, "Подключено");
-    check(await page.locator('[data-service="google"]').getByText(/GA4: не подключен \(по желанию, только с вашего согласия\)/).isVisible(), "строка Google: GA4 по желанию");
+    check(await page.locator('[data-service="google"]').getByText(/GA4: подключен, ресурс №123456789/).isVisible(), "строка Google: GA4 подключен сразу, без отдельного шага");
     check((await page.getByText(/частично/).count()) === 0, "на «Подключениях» нет «частично»");
-    // GA4 по согласию: подключить Google с доступом к GA4 и выбрать уже установленный счетчик
     await go("/connect?step=google");
-    // согласие, отмеченное раньше в этой вкладке, помнится (решение 802, п. 3): отмечать заново не нужно
-    await page.getByRole("button", { name: "Подключить Google с доступом к GA4" }).waitFor();
-    check(await page.getByLabel(/хочу подключить свой уже установленный счетчик GA4/).isChecked(), "согласие помнится в этой вкладке");
-    await page.getByRole("button", { name: "Подключить Google с доступом к GA4" }).click();
-    // возврат в тот же шаг: согласие, данное до перехода в Google, отмечать заново не нужно
-    await page.getByText("Google подключен.", { exact: true }).waitFor();
     const ga4 = page.getByRole("group", { name: "Ресурс в GA4" });
-    await ga4.waitFor();
-    check(await page.getByLabel(/хочу подключить свой уже установленный счетчик GA4/).isChecked(), "согласие сохранилось после возврата из Google");
     await ga4.getByRole("radio", { name: /ВентПром, сайт/ }).waitFor();
-    check(!(await ga4.getByRole("radio", { name: /ВентПром, сайт/ }).isChecked()), "ресурс GA4 заранее не выбран: выбирает сам клиент");
+    check(await ga4.getByRole("radio", { name: /ВентПром, сайт/ }).isChecked(), "выбор GA4 сохранен");
+    check((await page.locator("[data-ga4-consent]").count()) === 0, "согласия на GA4 не спрашиваем");
     await page.getByRole("button", { name: "Показать другие ресурсы этого аккаунта (2)" }).last().click();
     check(await page.getByText(/Адрес сайта в этом ресурсе не смотрели/).isVisible(), "адрес сайта «не смотрели» назван честно");
     check(await page.getByRole("radio", { name: /Потоки не читали/ }).isEnabled(), "непроверенный ресурс GA4 можно выбрать, сервер проверит при сохранении");
     check((await page.getByRole("radio", { name: /Старый сайт/ }).count()) === 0, "чужой ресурс GA4 выбрать нельзя");
-    const vent = ga4.getByRole("radio", { name: /ВентПром, сайт/ });
-    await vent.evaluate((el) => el.scrollIntoView({ block: "center" })); // на телефоне нижняя панель может перекрыть строку у края
-    await vent.check();
-    await noOverflow("шаг Google, GA4 по согласию");
+    await noOverflow("шаг Google, GA4 выбран");
     await shot("g3b-step-google-ga4");
-    await page.getByRole("button", { name: "Сохранить", exact: true }).click();
-    // сохранение закончилось: строка Google на «Подключениях» уже говорит про выбранный GA4
-    await page.locator('[data-service="google"]').getByText(/GA4: подключен, ресурс №/).waitFor();
-    await go("/connect?step=google");
-    await page.getByRole("group", { name: "Ресурс в GA4" }).getByRole("radio", { name: /ВентПром, сайт/ }).waitFor();
-    check(await page.getByRole("group", { name: "Ресурс в GA4" }).getByRole("radio", { name: /ВентПром, сайт/ }).isChecked(), "выбор GA4 сохранен");
-    check((await page.locator("[data-ga4-consent]").count()) === 0, "ресурс выбран: повторно согласия не спрашиваем");
     // Ресурс GA4 выбран, а при новом подключении доступ к GA4 не выдан: числа GA4 не собираются, это «частично»
     await go("/settings?mock_google=partial");
     await page.getByRole("button", { name: "Подключить Google" }).click();
@@ -1835,17 +1816,15 @@ export const scenarios = {
     await go("/connect");
     await googleRowLayout(page, check, "Подключено частично");
   },
-  // Согласие на GA4 до первого подключения и главная кнопка «Подключить Google»: GA4 просится, после возврата галочка стоит и выбор открыт (решение 802, п. 3; приемка «сломай» PR 802, О1)
+  // Решение владельца 19.12.2026: главная кнопка «Подключить Google» сразу просит и GA4, после возврата выбор ресурса GA4 открыт без галочек
   async googleConsentFirst({ page, check, noOverflow, start }) {
     await start("connected", "/connect?step=google");
     await page.getByRole("heading", { name: "Google: Search Console и GA4" }).waitFor();
-    await page.getByText(/хочу подключить свой уже установленный счетчик GA4/).click();
-    await page.getByText("При подключении Google выше мы попросим и доступ к GA4.").waitFor();
+    check((await page.locator("[data-ga4-consent]").count()) === 0, "галочки согласия на GA4 нет");
     await page.getByRole("button", { name: "Подключить Google", exact: true }).click();
     await page.getByText("Google подключен.", { exact: true }).waitFor();
     await page.getByRole("group", { name: "Ресурс в GA4" }).getByRole("radio", { name: /ВентПром, сайт/ }).waitFor();
-    check(await page.getByLabel(/хочу подключить свой уже установленный счетчик GA4/).isChecked(), "согласие сохранилось после возврата из Google");
-    await noOverflow("шаг Google после согласия до подключения");
+    await noOverflow("шаг Google после первого подключения");
   },
   // Решение 103, быстрый запуск: сервер предлагает только Search Console (?mock_google=gsc). GA4 не ошибка и не «выдайте право».
   async googleGscOnly({ page, check, go, noOverflow, noYo, shot, start }) {
@@ -1887,8 +1866,7 @@ export const scenarios = {
     await noOverflow("настройки, gsc, GA4 выдан раньше");
     await go("/connect?step=google");
     await page.getByRole("radio", { name: /^ventprom\.example.*Сайт подтвержден/ }).waitFor();
-    // GA4 по-прежнему только с согласия клиента (решение 802): после согласия читается и выбирается
-    await page.getByText(/хочу подключить свой уже установленный счетчик GA4/).click();
+    // GA4, выданный раньше, читается и выбирается без галочек (решение владельца 19.12.2026)
     await page.getByRole("group", { name: "Ресурс в GA4" }).getByRole("radio", { name: /ВентПром, сайт/ }).waitFor();
     check((await page.getByText(/Пока подключаем только Search Console/).count()) === 0, "в мастере GA4 читается и выбирается");
   },
@@ -1909,7 +1887,7 @@ export const scenarios = {
     check((await page.locator('[data-service="google"]').count()) === 0, "карточки Google на экране подключений нет");
     await noYo("без Google");
   },
-  // Выдан только Search Console (Google дал снять галочку GA4): это полное подключение, GA4 по желанию (решение 802)
+  // Выдан только Search Console (клиент снял галочку GA4 в Google): это полное подключение, GA4 необязателен
   async googlePartial({ page, check, go, noOverflow, noYo, shot, start }) {
     await start("connected", "/settings?mock_google=partial");
     await page.getByRole("button", { name: "Подключить Google" }).click();
@@ -1917,14 +1895,12 @@ export const scenarios = {
     check((await page.getByText(/частично|Выдан доступ только/).count()) === 0, "без GA4 не «частично»");
     await go("/connect?step=google");
     await page.getByRole("radio", { name: /^ventprom\.example.*Сайт подтвержден/ }).waitFor();
-    check((await page.getByText(/Доступ к GA4 вы не выдали/).count()) === 0, "без согласия на GA4 не упрекаем, что доступ не выдан");
-    await page.getByText(/хочу подключить свой уже установленный счетчик GA4/).click();
     await page.getByText(/Доступ к GA4 вы не выдали/).waitFor();
-    await noOverflow("только Search Console, согласие на GA4");
-    await noYo("только Search Console, согласие на GA4");
+    await noOverflow("только Search Console, GA4 не выдан");
+    await noYo("только Search Console, GA4 не выдан");
     await shot("g4-partial");
     await go("/settings");
-    await page.getByText("GA4: не подключен (по желанию, только с вашего согласия)").waitFor();
+    await page.getByText("GA4: не подключен (только если счетчик уже стоит на сайте)").waitFor();
     await page.getByText("Search Console: доступ выдан").waitFor();
   },
   async googleDenied({ page, check, noYo, start }) {

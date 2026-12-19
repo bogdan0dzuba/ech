@@ -800,7 +800,7 @@ def test_only_selected_client_is_collected(web, db, gw):
 # ---- карта сайта -----------------------------------------------------------------------------------------------
 
 
-def test_connect_statistics_requires_explicit_choice(web, db, gw):
+def test_connect_asks_all_read_rights_and_statistics_button_stays(web, db, gw):
     setup_client(web, db, gw)
     route = "/api/connections/yandex/start"
     for extra, expected in (({}, set(y.SCOPES)), ({"json": {"webmaster_access": "statistics"}}, set(VERIFY.split()))):
@@ -808,9 +808,27 @@ def test_connect_statistics_requires_explicit_choice(web, db, gw):
         assert response.status_code == 200
         scopes = parse_qs(urlsplit(response.json()["url"]).query)["scope"]
         assert len(scopes) == 1 and set(scopes[0].split()) == expected
-    assert "webmaster:verify" not in y.SCOPES
+    # с решения владельца 19.12 обычное подключение тоже просит webmaster:verify; без него подключение рабочее
+    assert "webmaster:verify" in y.SCOPES and "webmaster:verify" not in y.BASE_SCOPES
     for invalid in ({"webmaster_access": True}, {"webmaster_access": "statistics", "write": True}):
         assert web.post(route, headers=H, json=invalid).status_code in (400, 422)
+
+
+@pytest.mark.parametrize("granted", [None, "login:info metrika:read webmaster:hostinfo"])
+def test_normal_connect_without_verify_still_works(web, db, gw, granted):
+    """Обычное подключение просит webmaster:verify, но если Яндекс выдал только базовые права, подключение рабочее
+    (не scopes_missing), а в connection.scopes нет verify: его добирает кнопка статистики. Полная выдача без списка
+    прав (Яндекс опускает scope) записывает весь запрошенный набор."""
+    setup_client(web, db, gw)
+    url = web.post("/api/connections/yandex/start", headers=H).json()["url"]
+    gw.scope = granted
+    location = web.get("/auth/yandex/callback", params={"state": parse_qs(urlsplit(url).query)["state"][0],
+                                                       "code": "code-3"}).headers["location"]
+    assert "connect_error" not in location
+    db.expire_all()
+    saved = db.scalar(select(Connection))
+    assert saved.status == "active"
+    assert ("webmaster:verify" in saved.scopes.split()) == (granted is None)
 
 
 @pytest.mark.parametrize("outcome", ["denied", "partial", "full"])

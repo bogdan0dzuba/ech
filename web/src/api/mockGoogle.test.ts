@@ -24,12 +24,13 @@ describe("демо-API Google", () => {
     await expect(off.startGoogleConnect()).rejects.toMatchObject({ code: "not_configured", status: 503 });
   });
 
-  it("подключение: возврат ?connected=google; без согласия на GA4 только Search Console, с согласием оба права (решение 802)", async () => {
+  it("подключение: возврат ?connected=google; сразу оба права на чтение, без отдельного согласия на GA4 (решение владельца 19.12.2026)", async () => {
     const { api } = await open();
     expect(await api.startGoogleConnect()).toMatch(/\/\?connected=google$/);
-    expect((await api.me())?.connections.find((c) => c.provider === "google")).toMatchObject({ status: "connected", scopes: [GSC_SCOPE] });
-    await api.startGoogleConnect({ ga4: true });
     expect((await api.me())?.connections.find((c) => c.provider === "google")).toMatchObject({ status: "connected", scopes: [GSC_SCOPE, GA4_SCOPE] });
+    const gsc = (await open("&mock_google=gsc")).api;
+    await gsc.startGoogleConnect();
+    expect((await gsc.me())?.connections.find((c) => c.provider === "google")).toMatchObject({ status: "connected", scopes: [GSC_SCOPE] });
   });
 
   it("partial: выдан только Search Console, GA4 в поиске not_granted; denied: возврат с отказом без подключения", async () => {
@@ -71,9 +72,8 @@ describe("демо-API Google", () => {
     const { api } = await open("&mock_google=connected");
     let site = await api.saveGoogleSite({ gsc_site_url: "sc-domain:ventprom.example" });
     expect(site).toMatchObject({ gsc_site_url: "sc-domain:ventprom.example", ga4_property_id: null });
-    // новый ресурс GA4 только с явным согласием, как на сервере (решение 802)
-    await expect(api.saveGoogleSite({ ga4_property_id: "123456789" })).rejects.toMatchObject({ code: "ga4_consent_required", status: 422 });
-    site = await api.saveGoogleSite({ ga4_property_id: "123456789", ga4_consent: true });
+    // GA4 сохраняется без отдельного согласия, как на сервере (решение владельца 19.12.2026)
+    site = await api.saveGoogleSite({ ga4_property_id: "123456789" });
     expect(site).toMatchObject({ gsc_site_url: "sc-domain:ventprom.example", ga4_property_id: "123456789" });
     const r = await api.discoverGoogle();
     expect(r.search_console.status === "ok" && r.search_console.items.find((x) => x.selected)?.site_url).toBe("sc-domain:ventprom.example");

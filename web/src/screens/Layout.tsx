@@ -179,8 +179,8 @@ export function ReconnectBanner() {
   const googleNotice = googleReconnectNotice(me);
   if (!notice && !googleNotice) return null;
   // Плашка видна на всех экранах: с «Подключений» и шага мастера возвращаем туда же, с остальных на Главную (Issue #695).
-  // Право на GA4, уже выданное, повторное согласие не отнимает (решение 802, решение 103, п. 2)
-  // GA4 сервер попросит сам, если ресурс GA4 выбран; иначе только Search Console (решение 802: GA4 только по согласию клиента).
+  // Сервер просит все предложенные права на чтение, Search Console и GA4 (решение владельца 19.12.2026); выданное раньше право на GA4
+  // при настройке `gsc` повторное согласие не отнимает (решение 103, п. 2).
   const here = () => window.location.pathname + window.location.search;
   const start = () => beginConnect(api, here()).catch((e) => toast(errorText(e)));
   const startGoogle = () => beginGoogleConnect(api, here()).catch((e) => toast(googleErrorText(e)));

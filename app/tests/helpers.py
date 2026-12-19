@@ -22,7 +22,8 @@ class FakeGateway:
         self.exchanged.append(code)
         if self.fail:
             raise self.fail
-        if not set(required) <= set((self.scope or "").split()):
+        # как настоящий Яндекс OAuth (_token_call): scope приходит только при неполной выдаче, None = выдано все
+        if self.scope is not None and not set(required) <= set(self.scope.split()):
             raise y.ScopesMissing("Выданы не все нужные права")
         return y.Tokens(TOKEN, "REFRESH-TOKEN-456", 9999999999, self.scope)
 

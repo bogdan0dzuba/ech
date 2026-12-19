@@ -61,18 +61,18 @@ export function googleNotOfferedText(service: "gsc" | "ga4"): string {
 }
 
 /**
- * GA4 необязателен (решение 802): по умолчанию не предлагаем и не просим, подключаем только уже установленный счетчик клиента
- * и только после его явного согласия. Тексты осторожные: юридических выводов и гарантий не даем, решение о счетчике за клиентом.
+ * GA4: доступ на чтение просим вместе с Search Console при подключении Google (решение владельца 19.12: берем сразу все, что
+ * нужно для работы; отдельного согласия больше нет). Подключаем только уже установленный счетчик клиента, новый не ставим и не
+ * предлагаем (решение 802 в этой части остается). Тексты осторожные: юридических выводов и гарантий не даем.
  */
 export const GA4_ABOUT =
-  "GA4 (Google Analytics 4) это счетчик посещаемости Google, как Яндекс Метрика. Для продвижения он не обязателен: достаточно Search Console, Яндекс Вебмастера и Метрики, поэтому по умолчанию мы его не подключаем.";
+  "GA4 (Google Analytics 4) это счетчик посещаемости Google, как Яндекс Метрика. Для продвижения он не обязателен: достаточно Search Console, Яндекс Вебмастера и Метрики. Доступ к нему мы просим вместе с Search Console и читаем, только если счетчик уже стоит на вашем сайте.";
 export const GA4_WHY_NOT_ALL =
   "Подходит он не всем. Стандартный счетчик Google Analytics передает данные посетителей сайта в Google, за пределы России; для российских сайтов это может считаться трансграничной передачей персональных данных, у которой свои требования закона. Чаще GA4 нужен международным проектам.";
 export const GA4_ONLY_EXISTING =
   "Мы подключаем только счетчик, который уже стоит на вашем сайте, и только читаем общую статистику. Ставить новый счетчик не предлагаем. Подходит ли он вашему сайту по закону, решаете вы; если сомневаетесь, сначала уточните у своего юриста.";
-export const GA4_CONSENT_LABEL = "Понимаю, что GA4 нужен не всем, и хочу подключить свой уже установленный счетчик GA4";
 /** Строка GA4 в карточке Google, пока он не подключен: не ошибка и не «частично». */
-export const GA4_NOT_CONNECTED = "GA4: не подключен (по желанию, только с вашего согласия)";
+export const GA4_NOT_CONNECTED = "GA4: не подключен (только если счетчик уже стоит на сайте)";
 
 /** Какие права на чтение выданы. null: список прав не пришел, это «нет данных», а не «не выдано». */
 export function googleGrants(c: Connection | undefined): { gsc: boolean | null; ga4: boolean | null } {
@@ -98,16 +98,15 @@ export function googleReconnectLoses(c: Connection | undefined, offers: GoogleOf
 /**
  * Как добавить сервис, на который право не выдано (он предлагается сейчас). Без потерь: «подключите заново и отметьте право».
  * Если повторное подключение отнимет выданное, так не советуем, а говорим честно (Issue #561).
- * askGa4: попросит ли новое согласие и GA4 (решение 802: только по согласию клиента или при выбранном ресурсе GA4), иначе Google
- * покажет одно право Search Console и «отметьте оба права» было бы неправдой.
+ * Новое согласие просит все предложенные права на чтение (решение владельца 19.12.2026), поэтому «отметьте оба права», когда предлагаются оба.
  */
-export function googleAddAdvice(c: Connection | undefined, offers: GoogleOffers, askGa4 = true): string {
+export function googleAddAdvice(c: Connection | undefined, offers: GoogleOffers): string {
   const lost = googleReconnectLoses(c, offers);
   if (lost.length > 0) {
     const names = lost.map((x) => SERVICE_NAME[x]).join(" и ");
     return `Сейчас его можно подключить только вместо ${names}: после повторного подключения ${names} перестанет собираться.`;
   }
-  return `Чтобы добавить его, подключите Google заново и ${offers.gsc && offers.ga4 && askGa4 ? "отметьте оба права" : "отметьте это право"}.`;
+  return `Чтобы добавить его, подключите Google заново и ${offers.gsc && offers.ga4 ? "отметьте оба права" : "отметьте это право"}.`;
 }
 
 /**
@@ -115,12 +114,12 @@ export function googleAddAdvice(c: Connection | undefined, offers: GoogleOffers,
  * Совет «подключите заново» только когда недостающий сервис предлагается и переподключение не отнимает выданное: если сервер его не
  * предлагает, совета нет; если отнимает, говорим об этом (Issue #561).
  */
-export function googlePartialText(c: Connection | undefined, offers: GoogleOffers = OFFERS_BOTH, askGa4 = true): string | null {
+export function googlePartialText(c: Connection | undefined, offers: GoogleOffers = OFFERS_BOTH): string | null {
   if (c?.status !== "connected") return null;
   const { gsc, ga4 } = googleGrants(c);
-  // Search Console без GA4 это полное подключение: GA4 необязателен и подключается только по согласию клиента (решение 802).
+  // Search Console без GA4 это полное подключение: счетчик GA4 есть не у всех сайтов, а галочку GA4 клиент мог снять в Google.
   if (gsc === true && ga4 === false) return null;
-  if (gsc === false && ga4 === true) return offers.gsc ? `Выдан доступ только к GA4. Search Console не подключен. ${googleAddAdvice(c, offers, askGa4)}` : null;
+  if (gsc === false && ga4 === true) return offers.gsc ? `Выдан доступ только к GA4. Search Console не подключен. ${googleAddAdvice(c, offers)}` : null;
   return null;
 }
 
@@ -169,14 +168,14 @@ export function googleReturnNotice(me: Me): { ok: boolean; text: string } {
   if (!g || g.status === "revoked" || g.status === "not_connected") return { ok: false, text: "Нет данных о подключении Google. Откройте настройки и проверьте его состояние." };
   const offers = googleAvailable(me);
   if (g.status !== "connected") return { ok: false, text: googleReasonText(g.reason, offers) };
-  const part = googlePartialText(g, googleOffers(me), Boolean(me.site?.ga4_property_id)); // предлагаемое, а не доступное: совет «подключите заново» считается по тому, что просит новое согласие
+  const part = googlePartialText(g, googleOffers(me)); // предлагаемое, а не доступное: совет «подключите заново» считается по тому, что просит новое согласие
   if (part) return { ok: true, text: `Google подключен частично. ${part} Сайт и ресурс можно выбрать в мастере подключения.` };
-  // Ресурс GA4 выбран раньше, а доступ к GA4 в этот раз не выдан: числа GA4 не собираются, это и есть «частично» (решение 802).
+  // Ресурс GA4 выбран раньше, а доступ к GA4 в этот раз не выдан: числа GA4 не собираются, это и есть «частично».
   if (me.site?.ga4_property_id && googleGrants(g).ga4 === false && offers.ga4) {
     return { ok: true, text: "Google подключен частично. Ресурс GA4 у вас выбран, но доступ к GA4 в этот раз не выдан, поэтому числа GA4 не собираются. Подключите Google еще раз и отметьте доступ к GA4 или снимите выбор GA4 в мастере подключения." };
   }
   // Просим выбрать только то, чего еще не выбрано: после переподключения прежний выбор остается (Issue #577).
-  // Ресурс GA4 выбрать не зовем: он необязателен и выбирается в блоке «Дополнительно» после согласия (решение 802).
+  // Ресурс GA4 выбрать не зовем: счетчик GA4 есть не у всех сайтов, подходящий ресурс шаг Google выбирает сам.
   // Исключение: сервер предлагает только GA4, Search Console нет.
   const left = [offers.gsc && !me.site?.gsc_site_url ? "сайт Search Console" : null, !offers.gsc && offers.ga4 && !me.site?.ga4_property_id ? "ресурс GA4" : null].filter((x): x is string => x !== null);
   if (left.length === 0) return { ok: true, text: me.site?.gsc_site_url || me.site?.ga4_property_id ? "Google подключен. Выбранное раньше сохранено, выбирать его заново не нужно." : "Google подключен." };
@@ -224,7 +223,7 @@ export const GOOGLE_NOW = "Первые числа Search Console собираю
 
 /** Экран Google «приложение не проверено» (Issue #557): Google показывает его при чувствительном праве GA4
  * (`analytics.readonly`), пока приложение не прошло проверку прав (решение 108, Issue #359). Право Search Console
- * (`webmasters.readonly`) не чувствительное, поэтому без согласия на GA4 (решение 802) экрана нет и пояснения тоже.
+ * (`webmasters.readonly`) не чувствительное: если сервер предлагает только Search Console, экрана нет и пояснения тоже.
  * Показывается у каждой кнопки, которая просит GA4, и в плашке «Подключить Google заново» при выбранном GA4.
  * Названия ссылок Google на этом экране не сверены живьем: называем только «Дополнительные настройки» и переход к Echo AI. */
 export const GOOGLE_UNVERIFIED_NOTE =

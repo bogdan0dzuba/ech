@@ -74,6 +74,7 @@ describe("Аналитика", () => {
     expect(api.getChartMarkers).toHaveBeenLastCalledWith("custom", { from: first, to: last });
     // «Что изменилось» за те же даты (остаток Issue 865): запрос с диапазоном, блок на месте, подпись про свои даты
     await waitFor(() => expect(api.getInsights).toHaveBeenLastCalledWith("custom", { from: first, to: last }));
+    fireEvent.click(screen.getByText("Изменения за период"));
     await waitFor(() => expect(screen.getByRole("region", { name: "Что изменилось и что делать" }).textContent).toMatch(/за выбранные даты/));
     await waitFor(() => expect(api.getTrafficSources).toHaveBeenLastCalledWith(28, { range: { from: first, to: last }, source: "all" }));
     await waitFor(() => expect(chartRows()).toHaveLength(14));
@@ -661,17 +662,26 @@ describe("Аналитика", () => {
     expect(screen.getByText(/Только визиты из поиска Google по Метрике/)).toBeTruthy();
   });
 
-  it("«Что изменилось» первым блоком «Обзора», перед плитками; при «Материалы Echo AI» его нет (числа всего сайта)", async () => {
+  it("показатели, график и источники идут перед раскрытиями; изменения доступны только для всего сайта", async () => {
     show();
     await waitFor(() => expect(val("search", "clicks")).toBeTruthy());
     const panel = document.getElementById("an-panel")!;
-    const first = panel.querySelector(".stack-lg")!.firstElementChild as HTMLElement;
-    await waitFor(() => expect(first.textContent).toMatch(/Что изменилось/));
     const tiles = panel.querySelector('[data-source="search"]')!;
-    expect(first.compareDocumentPosition(tiles) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    const graph = within(panel).getByRole("region", { name: "График" });
+    const sources = within(panel).getByRole("region", { name: "Откуда пришли" });
+    const changes = panel.querySelector<HTMLDetailsElement>('[data-role="changes-disclosure"]')!;
+    const fresh = panel.querySelector<HTMLDetailsElement>('[data-role="fresh-disclosure"]')!;
+    for (const [before, after] of [[tiles, graph], [graph, sources], [sources, changes], [changes, fresh]]) {
+      expect(before.compareDocumentPosition(after) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    }
+    expect(changes.open).toBe(false);
+    fireEvent.click(changes.querySelector("summary")!);
+    expect(changes.open).toBe(true);
+    await waitFor(() => expect(within(changes).getByRole("region", { name: "Что изменилось и что делать" })).toBeTruthy());
     fireEvent.click(screen.getByRole("button", { name: "Материалы Echo AI" }));
     await waitFor(() => expect(panel.querySelector('[data-role="wc-note"]')!.textContent).toMatch(/считается по всему сайту/));
-    expect(screen.queryByRole("region", { name: "Что изменилось и что делать" })).toBeNull();
+    expect(panel.querySelector('[data-role="changes-disclosure"]')).toBeNull();
+    expect(panel.querySelector('[data-role="fresh-disclosure"]')).toBeNull();
   });
 
   it("«Что изменилось» идет за переключателем системы: при «Яндекс» строк Google нет", async () => {
@@ -683,6 +693,7 @@ describe("Аналитика", () => {
       { ...base.changes[0], system: "google", label: "Строка Google", text: "Строка Google", trend: "up" },
     ] };
     show({ state, api: { getInsights: vi.fn(async () => both) } });
+    fireEvent.click(screen.getByText("Изменения за период"));
     const wc = await screen.findByRole("region", { name: "Что изменилось и что делать" });
     await waitFor(() => expect(wc.textContent).toMatch(/Строка Google/));
     fireEvent.click(screen.getByRole("button", { name: "Яндекс" }));

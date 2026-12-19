@@ -641,6 +641,90 @@ def test_numbers_summary_views_show_blog_counter_without_entries(db, gw, world):
     assert report(db, cid)["status"] == "ok"
 
 
+def _pages_line():
+    return next(x for x in numbers_summary.run() if "metrika/pages:" in x)
+
+
+def test_views_blog_section_named_unusually_and_foreign_hosts(db, gw, world):
+    """pvblog идет по разделу статей сайта (site.blog_url), pvseg по обычным именам; просмотры на чужом имени сайта и
+    строки без просмотров не считаются; варианты адреса одной страницы это одна страница (приемка «сломай» PR 1042,
+    С1, Н1)."""
+    rows = days(28, lambda i: [("organic", SITE + "/", 5, {})])
+    own = ["", "ceny", "kontakty", "o-nas", "uslugi", "faq", "dostavka", "otzyvy"]
+    views = ([(d, SITE + "/poleznye-materialy/kak-vybrat/", 2) for d, *_ in rows]
+             + [(d, "https://copy.example.com/blog/x/", 3) for d, *_ in rows]
+             + [(d, SITE + "/" + p, 5) for d, *_ in rows for p in own]
+             + [(d, "https://www.site1.example.ru/ceny/", 1) for d, *_ in rows]  # та же страница через www
+             + [(d, SITE + "/pusto", 0) for d, *_ in rows])  # строка без просмотров
+    cid = setup_client(db, world, rows=rows, views=views, blog=SITE + "/poleznye-materialy")
+    assert collect(gw, world, cid) == "ok"
+    db.expire_all()
+    seen = db.get(SitePageWindow, (cid, "28")).data["cur"]["views"]
+    assert seen["pages"] == 9 and seen["blog"] == 2 * 28 and seen["seg"] == 0 and not seen["cut"]
+    assert seen["own"] == (2 + 5 * 8 + 1) * 28 and seen["total"] == (2 + 3 + 5 * 8 + 1) * 28
+    assert "pvrows=1-9 pvblog=yes pvseg=no" in _pages_line()
+
+
+def test_views_report_over_one_page_is_cut(db, gw, world, monkeypatch):
+    monkeypatch.setattr(sp, "METRIKA_TABLE_LIMIT", 2)
+    rows = days(28, lambda i: [("organic", SITE + "/", 5, {})])
+    views = [(d, SITE + "/" + p, n) for d, *_ in rows for p, n in (("", 9), ("ceny", 8), ("blog/x/", 1))]
+    cid = setup_client(db, world, rows=rows, views=views)
+    assert collect(gw, world, cid) == "ok"
+    assert "pvrows=1-9 pvblog=cut pvseg=cut" in _pages_line()
+
+
+@pytest.mark.parametrize("spoil,code", [
+    (lambda r: {**r, "sampled": True}, "bad_response:sampled"),
+    (lambda r: {**r, "data": [{**r["data"][0], "metrics": [-1.0]}]}, "bad_response:negative"),
+    (lambda r: {**r, "data": [{**r["data"][0], "metrics": [1.5]}]}, "bad_response:fraction"),
+])
+def test_views_unaccepted_report_keeps_page_snapshot(db, gw, world, monkeypatch, spoil, code):
+    """Отчет просмотров, который нельзя принять, дает код, а снимок страниц входа и итог сбора остаются (С1)."""
+    rows = days(28, lambda i: [("organic", SITE + "/", 5, {})])
+    cid = setup_client(db, world, rows=rows)
+    orig = world.views
+    monkeypatch.setattr(world, "views", lambda c, p: spoil(orig(c, p)))
+    assert collect(gw, world, cid) == "ok"
+    db.expire_all()
+    win = db.get(SitePageWindow, (cid, "28"))
+    assert win.status == "ok" and win.data["cur"]["views"] == {"error": code} and win.data["cur"]["rows"]
+    line = _pages_line()
+    assert "pages=ok" in line and "pvrows=- pvblog=error:%s pvseg=-" % code in line, line
+
+
+def test_views_error_detail_and_code_are_filtered():
+    """Подробность сбоя вне шаблона в снимок не идет, код вне шаблона в журнал тоже (С1)."""
+    class Api:
+        def __init__(self, error):
+            self.error = error
+
+        def metrika_table(self, *a, **kw):
+            raise self.error
+    day = last_day()
+    assert sp.views(Api(ApiError("bad_response", detail="Тело ответа 1")), "T", 1, day, day, frozenset(), None) == {
+        "error": "bad_response:other"}
+    assert sp.views(Api(ApiError("bad_response", detail="http_bad_request")), "T", 1, day, day, frozenset(),
+                    None) == {"error": "bad_response:http_bad_request"}
+    assert sp.views(Api(ApiError("unavailable")), "T", 1, day, day, frozenset(), None) == {
+        "error": "yandex_unavailable"}
+
+
+def test_numbers_views_code_outside_template_is_other(db, gw, world):
+    rows = days(28, lambda i: [("organic", SITE + "/", 5, {})])
+    cid = setup_client(db, world, rows=rows)
+    assert collect(gw, world, cid) == "ok"
+    win = db.get(SitePageWindow, (cid, "28"))
+    win.data = {**win.data, "cur": {**win.data["cur"], "views": {"error": "Bad Code https://x"}}}
+    db.commit()
+    assert "pvblog=error:other" in _pages_line()
+
+
+def test_rows_words():
+    assert [numbers_summary._rows(n) for n in (None, True, 0, 1, 9, 10, 99, 100)] == [
+        "-", "-", "0", "1-9", "1-9", "10-99", "10-99", "100+"]
+
+
 def test_share_words():
     assert [numbers_summary._share(p, 100) for p in (0, 9, 10, 49, 50, 100)] == [
         "none", "low", "some", "some", "most", "most"]

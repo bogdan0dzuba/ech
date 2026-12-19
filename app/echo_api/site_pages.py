@@ -290,13 +290,15 @@ def views(api, token: str, counter: int, first: date, last: date, hosts: frozens
     просмотров его нет). Возвращает {"pages": число своих страниц с просмотрами, "blog": просмотры страниц группы
     «Статьи блога» (как _group при нынешнем разделе), "seg": просмотры внутри раздела с обычным именем
     (BLOG_SEGMENTS), "own": просмотры своих страниц, "total": итог, "cut": отчет больше страницы} или {"error": код}:
-    сбой этого отчета снимок страниц входа не роняет."""
+    сбой этого отчета снимок страниц входа не роняет. Блог на поддомене (раздел статей в корне другого имени)
+    группой «Статьи блога» здесь не считается, как и в _group: признаки просмотров его не различают."""
     try:
         got = api.metrika_table(token, counter, PV_DIMENSIONS, PV_METRICS, first, last, offset=1,
                                 limit=METRIKA_TABLE_LIMIT, include_undefined=False, sort="pageviews")
         if got["sampled"]:
             raise SourceError("sampled")
         out = {"pages": 0, "blog": 0, "seg": 0, "own": 0, "total": None, "cut": got["total_rows"] > len(got["rows"])}
+        keys = set()  # варианты адреса одной страницы (www, косая черта, скрытые сегменты) это одна страница
         for r in got["rows"]:
             domain, path = r["dims"]
             host, where = domain["name"] or domain["id"], path["name"] if path["name"] is not None else path["id"]
@@ -308,10 +310,11 @@ def views(api, token: str, counter: int, first: date, last: date, hosts: frozens
             key = page_key("//" + host + (where if where.startswith("/") else "/" + where))
             if key is None or not own_host(key, hosts) or not n:
                 continue
-            out["pages"] += 1
+            keys.add(key)
             out["own"] += n
             out["blog"] += n if _group(key, {}, blog) == "blog" else 0
             out["seg"] += n if _group(key, {}, None) == "blog" else 0
+        out["pages"] = len(keys)
         totals = got["totals"]
         out["total"] = _int(totals[0]) if totals and totals[0] is not None else None
         return out

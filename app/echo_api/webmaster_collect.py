@@ -965,8 +965,10 @@ def main(argv=None) -> int:
 
 def failed(counts: Counter) -> bool:
     """Сбой у нас или прогон не дошел до всех клиентов (429, отказ Яндекса и «нужно действие» сбоем не считаются).
-    Клиент, не уложившийся в свой предел времени, тоже сбой прогона: у него есть недособранное (Issue #523)."""
-    return bool(counts["key_unavailable"] or counts["error"] or counts["not_checked"] or counts["client_timeout"])
+    Клиент, не уложившийся в свой предел времени, тоже сбой прогона: у него есть недособранное (Issue #523). Сбой
+    записи снимка wm_snapshot (details_store_error) тоже: иначе снимок молча переставал бы обновляться."""
+    return bool(counts["key_unavailable"] or counts["error"] or counts["not_checked"] or counts["client_timeout"]
+                or counts["details_store_error"])  # снимок Вебмастера не записался: это наш сбой (приемка PR 1043)
 
 
 if __name__ == "__main__":

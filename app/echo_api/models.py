@@ -1380,7 +1380,7 @@ class WmSnapshot(Base):
     fetched_at: Mapped[datetime | None] = _ts(nullable=True)
     status: Mapped[str] = mapped_column(String(5))
     error: Mapped[str | None] = mapped_column(String(32), nullable=True)
-    api_count: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    api_count: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
     truncated: Mapped[bool] = mapped_column(Boolean, default=False, server_default=text("false"))
     # none_as_null: «нет данных» это SQL NULL, а не JSON null
     items: Mapped[dict | None] = mapped_column(JSON(none_as_null=True).with_variant(JSONB(none_as_null=True),

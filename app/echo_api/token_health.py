@@ -773,6 +773,8 @@ def _numbers_problem(c: Counter) -> str:
                                "bad_filter"))
     if other:  # исходы Метрики, Вебмастера и Google, которые поднимают код выхода 1 (кроме предела и общего срока)
         parts.append("сбой у клиентов: %d" % other)
+    if c["details_store_error"]:  # снимок подробностей Вебмастера не записался (Issue #973, решение 1043)
+        parts.append("подробности Вебмастера не записались в базу: %d" % c["details_store_error"])
     return "; ".join(parts) or "сбой у клиентов"
 
 

@@ -27,6 +27,7 @@ from echo_api.yandex_api import EVENT_NAME_RE, MAX_URL_LEN, WM_TITLE_MAX, clean_
 
 KINDS = ("diagnostics", "events", "links_history", "links_samples")
 DETAIL_KINDS = ("events", "links_samples", "links_history")  # шаг details; diagnostics пишет источник diagnostics
+MAX_API_COUNT = 10**12  # count Яндекса больше этого не правдоподобен: «нет данных», а не сбой записи (приемка PR 1043)
 STALE_AFTER = timedelta(days=7)  # снимок старше: показывается с пометкой stale
 TOP_DOMAINS = 20
 SEVERITY_ORDER = ("FATAL", "CRITICAL", "POSSIBLE_PROBLEM", "RECOMMENDATION")  # иная важность идет в конце
@@ -140,6 +141,8 @@ def record_ok(db: Session, client_id, kind: str, host_id: str, items: dict, api_
     (параллельный прогон новее), отбрасывается: False. Коммитит вызывающий."""
     if kind not in KINDS:
         raise ValueError("kind")
+    if not isinstance(api_count, int) or isinstance(api_count, bool) or not 0 <= api_count <= MAX_API_COUNT:
+        api_count = None
     values = {"client_id": client_id, "kind": kind, "host_id": host_id, "attempted_at": at, "fetched_at": at,
               "status": "ok", "error": None, "api_count": api_count, "truncated": bool(truncated), "items": items}
     stmt = insert(WmSnapshot).values(**values)

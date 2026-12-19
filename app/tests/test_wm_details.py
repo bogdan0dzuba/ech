@@ -943,3 +943,33 @@ def test_route_is_read_only_no_yandex_call(web, db, gw, monkeypatch):
     for method in ("post", "put", "patch", "delete"):
         assert getattr(b, method)(url(cid), headers=H).status_code in (404, 405)
     assert db.scalar(select(Site.url).where(Site.client_id == cid)) is not None
+
+
+# ---- приемка PR 1043, роль «сломай»: С2 огромный count, С3 сбой записи снимка ----------------------------------
+
+
+@pytest.mark.parametrize("count", [2**31, 2**63, 10**30, -1, True, 1.5])
+def test_huge_or_bad_count_is_no_data_not_a_failed_write_c2(db, count):
+    cid = make(db, "Клиент")
+    assert wd.record_ok(db, cid, "events", HOST, {"rows": []}, count, False, T0) is True
+    db.commit()
+    expected = count if isinstance(count, int) and not isinstance(count, bool) and 0 <= count <= wd.MAX_API_COUNT \
+        else None
+    assert snap(db, cid, "events").api_count == expected
+    assert wd.record_ok(db, cid, "events", HOST, {"rows": []}, wd.MAX_API_COUNT, False, T0 + timedelta(1)) is True
+    db.commit()
+    assert snap(db, cid, "events").api_count == wd.MAX_API_COUNT  # граница проходит, больше 2**31 в столбце BigInteger
+
+
+def test_snapshot_store_error_fails_the_run_and_names_itself_in_the_alert_c3(web, db, gw, on, monkeypatch):
+    from echo_api import token_health
+    setup_client(web, db, gw)
+
+    def broken(*a, **kw):
+        raise RuntimeError("db down")
+    monkeypatch.setattr(wd, "record_ok", broken)
+    counts = collect(gw, DWm(), clock=lambda: T0)
+    assert counts["details_store_error"] >= 1, dict(counts)
+    assert wc.failed(counts) is True  # снимок перестал обновляться: это наш сбой, код выхода 1 и оповещение
+    assert "подробности Вебмастера не записались" in token_health._numbers_problem(counts)
+    assert wc.failed(Counter({"details_ok": 3})) is False

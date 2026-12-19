@@ -118,7 +118,15 @@ def pytest_collection_modifyitems(config, items):
     drop = [it for it in items if owner[_file_of(it)] != k]
     if not keep:
         raise pytest.UsageError("ECHO_TEST_SHARD=%s: части не досталось тестов (всего %d)" % (spec, len(items)))
-    config._echo_shard = (k, n, len(items))
+    import hashlib
+    import json
+
+    # Одинаковое число тестов еще не гарантирует одинаковый набор на всех машинах.
+    ids = sorted(it.nodeid for it in items)
+    if len(set(ids)) != len(ids):
+        raise pytest.UsageError("Повторяющиеся идентификаторы тестов")
+    digest = hashlib.sha256(json.dumps(ids, separators=(",", ":")).encode()).hexdigest()
+    config._echo_shard = (k, n, len(items), digest)
     config.hook.pytest_deselected(items=drop)
     items[:] = keep
 
@@ -132,12 +140,16 @@ def pytest_collection_finish(session):
         return
     import json
 
-    k, n, total = shard
+    k, n, total, digest = shard
     files = {}
     for item in session.items:
         files[_file_of(item)] = files.get(_file_of(item), 0) + 1
     with open(report, "w", encoding="utf-8") as fh:
-        json.dump({"shard": k, "of": n, "total": total, "files": dict(sorted(files.items()))}, fh, ensure_ascii=False)
+        data = {
+            "shard": k, "of": n, "total": total, "collection_sha256": digest,
+            "nodeids": sorted(item.nodeid for item in session.items), "files": dict(sorted(files.items())),
+        }
+        json.dump(data, fh, ensure_ascii=False)
 
 
 @event.listens_for(Engine, "checkin")

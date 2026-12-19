@@ -232,9 +232,12 @@ def _decision(db, admin, cid, body, *, cancel):
         db.add(Site(client_id=target.id, url=body.url, engine="unknown"))
         db.add(Membership(client_id=target.id, user_id=owner.id, role="owner"))
         db.flush()
+        access.audit(db, admin.user, ACTIVATE, event.object_id, client_id=str(cid), preparation=event.id)
+        db.flush()  # завершенная подготовка больше не блокирует автоматическое имя новой карточки
         client_slug.auto_assign(db, target.id, body.url)
-    access.audit(db, admin.user, CANCEL if cancel else ACTIVATE, event.object_id, client_id=str(cid),
-                 preparation=event.id, **({"cancel_reason": body.cancel_reason} if cancel else {}))
+    else:
+        access.audit(db, admin.user, CANCEL, event.object_id, client_id=str(cid), preparation=event.id,
+                     cancel_reason=body.cancel_reason)
     db.commit()
     return result
 

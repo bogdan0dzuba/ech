@@ -476,7 +476,9 @@ def test_historical_site_pause_before_later_resume_and_replacement(boss, db):  #
                         created_at=datetime.combine(day, datetime.min.time(), tzinfo=payments.MSK)))
     db.commit()
     past = site(boss.get(REPORT + "?month=2026-11").json(), client.id)
-    assert past["accrual_state"] == "changed" and past["accrued_minor"] is None
+    # Возобновление 3 декабря уже известно. В ноябре отработано 28 из 30 дней.
+    assert past["accrual_state"] == "paused" and past["accrued_minor"] == 3100 * 28 // 30
+    assert past["covered_minor"] == 0
     row = site(boss.get(REPORT).json(), client.id)
     assert row["accrued_minor"] == 1700 and row["covered_minor"] == 0 and row["margin_minor"] == 1575
     sp.assign(db, client.id, None, old.plan_id, ON.replace(day=10), price_minor=6200, at=ON)
@@ -485,3 +487,20 @@ def test_historical_site_pause_before_later_resume_and_replacement(boss, db):  #
     row = site(boss.get(REPORT).json(), client.id)
     assert row["accrual_state"] == "changed" and row["direct_minor"] == 125
     assert row["accrued_minor"] is None and row["covered_minor"] is None and row["margin_minor"] is None
+
+
+@pytest.mark.parametrize("bank_first", [False, True])
+def test_statement_day_after_document_requires_separate_cost_confirmation(boss, db, bank_first):  # noqa: F811
+    client, _ = make_client(db)
+    bank = tx(db, client.id, amount=125, direction="out")
+    db.get(FinTransaction, uuid.UUID(bank)).occurred_on = START
+    db.commit()
+    document = item(client.id, occurred_on="2026-11-30")
+    statement = item(client.id, occurred_on="2026-12-01", operation_key="next-day-debit", fin_transaction_id=bank)
+    first, second = (statement, document) if bank_first else (document, statement)
+    assert boss.post(COST, json=first, headers=H).status_code == 200
+    blocked = boss.post(COST, json=second, headers=H)
+    assert blocked.status_code == 409 and blocked.json() == {"error": "similar_cost"}
+    assert db.scalar(select(func.count()).select_from(SiteCost)) == 1
+    assert boss.post(COST, json={**second, "confirm_similar": True}, headers=H).status_code == 200
+    assert db.scalar(select(func.count()).select_from(SiteCost)) == 2

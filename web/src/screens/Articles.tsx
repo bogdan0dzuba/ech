@@ -2,12 +2,14 @@ import { useState } from "react";
 import { Link } from "react-router-dom";
 import { useApi } from "../api/context";
 import type { ArticleStatus, ArticleSummary } from "../api/types";
+import { useSessionOptional } from "../auth/session";
 import { errorText } from "../errors";
 import { articleSiteNote } from "../repoAccess";
 import { Badge, EmptyState, ErrorState, fmtDate, LoadingBlock, PageHead, plural, useAsync } from "../ui/kit";
 import { articleBadge, articleDateCaption } from "../ui/status";
 import "../styles/articles.css";
 import { BlogStatusLine } from "./BlogConnect";
+import { promotionHold } from "./home/PromotionHome";
 
 type Filter = "review" | "work" | "inactive" | "all";
 const FILTERS: { id: Filter; label: string; match: (s: ArticleStatus) => boolean }[] = [
@@ -26,6 +28,7 @@ const caption = (a: ArticleSummary) =>
 export default function Articles() {
   const api = useApi();
   const q = useAsync(() => api.listArticles(), [api]);
+  const session = useSessionOptional();
   const [filter, setFilter] = useState<Filter | null>(null);
 
   if (q.status === "loading") return (<><PageHead title="Статьи на согласовании и в работе" /><LoadingBlock rows={5} label="Загружаем статьи" /></>);
@@ -36,10 +39,18 @@ export default function Articles() {
   const selected = filter ?? (waiting ? "review" : "all");
   const f = FILTERS.find((x) => x.id === selected)!;
   const shown = items.filter((a) => f.match(a.status));
+  const hold = session?.state.status === "ready" ? promotionHold(session.state.me) : null;
+  const sub = hold === "scheduled"
+    ? "История статей и их статусы сохранены до начала работ."
+    : hold === "paused"
+      ? "История статей и их статусы сохранены на время паузы."
+      : waiting > 0
+        ? `${plural(waiting, "статья ждет", "статьи ждут", "статей ждут")} вашего решения. Без вашего согласия ничего не публикуется.`
+        : "Вы утверждаете статью, потом она выходит по расписанию.";
   return (
     <>
-      <BlogStatusLine />
-      <PageHead title="Статьи на согласовании и в работе" sub={waiting > 0 ? `${plural(waiting, "статья ждет", "статьи ждут", "статей ждут")} вашего решения. Без вашего согласия ничего не публикуется.` : "Вы утверждаете статью, потом она выходит по расписанию."} />
+      {!hold && <BlogStatusLine />}
+      <PageHead title="Статьи на согласовании и в работе" sub={sub} />
       <label className="article-filter">Статус статьи <select className="input" value={selected} onChange={(e) => setFilter(e.target.value as Filter)}>
         {FILTERS.map((x) => <option key={x.id} value={x.id}>{x.label} ({items.filter((a) => x.match(a.status)).length})</option>)}
       </select></label>

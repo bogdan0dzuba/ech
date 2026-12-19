@@ -14,7 +14,7 @@ from test_client_invites import invite
 from test_client_payments import add, boss, cid, petr, stale  # noqa: F401
 from test_service_package import make_pkg, plan_of
 
-from echo_api import client_invites, projects, service_package, work_access
+from echo_api import client_invites, client_slug, projects, service_package, work_access
 from echo_api.finance import payments
 from echo_api.finance.models import ClientPayment
 from echo_api.main import app
@@ -327,6 +327,23 @@ def test_held_card_and_readable_domain(boss, source, db):  # noqa: F811
     db.get(Client, UUID(card["id"])).status = "suspended"
     db.commit()
     assert decide(boss, source, card).json() == {"error": "service_hold"}
+
+
+def test_pending_preparation_blocks_manual_slug_change_but_activation_assigns_it(boss, source, db):  # noqa: F811
+    """Служебное имя меняется внутри выдачи только после проверки подготовленной карточки."""
+    card = prepare(boss, source)
+    target = UUID(card["id"])
+    before = db.get(Client, target).slug
+    with pytest.raises(client_slug.SlugError) as error:
+        client_slug.rename(db, target, "second")
+    assert error.value.code == "slug_domain_move_pending"
+    assert client_slug.blocked_ids(db, [target]) == {target: "slug_domain_move_pending"}
+    db.rollback()
+
+    contract(db, boss, target)
+    assert decide(boss, source, card).status_code == 200
+    db.expire_all()
+    assert db.get(Client, target).slug == "second" and before.startswith("c-")
 
 
 def test_same_receipt_between_projects_needs_separate_confirmation(boss, source, db):  # noqa: F811

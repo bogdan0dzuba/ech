@@ -185,6 +185,9 @@ function ProposalForLead({ leadId, leadAt, onRejected, draftGuard }: { leadId: s
   const [checkSave, setCheckSave] = useState(false);
   const base = data?.items.find((item) => item.id === versionId);
   const version = previewId ? data?.items.find((item) => item.id === previewId) : base;
+  const hiddenVersions = data?.hidden_versions ?? [];
+  const versionNumbers = data ? [...new Set([...data.items.map((item) => item.version), ...hiddenVersions])]
+    .sort((a, b) => b - a) : [];
   const dirty = !!form && FIELDS.some(({ key }) => form[key] !== (base?.content ?? EMPTY)[key]);
 
   useLayoutEffect(() => {
@@ -396,7 +399,7 @@ function ProposalForLead({ leadId, leadAt, onRejected, draftGuard }: { leadId: s
       {data && !data.enabled && <p>Сохранение коммерческих предложений выключено.</p>}
       {data?.enabled && (
         <>
-          {data.items.length > 0 && (
+          {versionNumbers.length > 0 && (
             <label className="field">
               <span>Сохраненная версия</span>
               <select className="input" value={form ? previewId : versionId} disabled={busy} onChange={(event) => {
@@ -406,12 +409,16 @@ function ProposalForLead({ leadId, leadAt, onRejected, draftGuard }: { leadId: s
                 setError("");
               }}>
                 {form && <option value="">Редактируемое предложение</option>}
-                {data.items.map((item) => (
-                  <option key={item.id} value={item.id}>{`Версия ${item.version} · ${statusText(item)}`}</option>
-                ))}
+                {versionNumbers.map((number) => {
+                  const item = data.items.find((candidate) => candidate.version === number);
+                  return item
+                    ? <option key={item.id} value={item.id}>{`Версия ${item.version} · ${statusText(item)}`}</option>
+                    : <option key={`hidden-${number}`} disabled>{`Версия ${number} · скрыта для проверки`}</option>;
+                })}
               </select>
             </label>
           )}
+          {hiddenVersions.length > 0 && <p className="small faint">Некоторые версии скрыты автоматической проверкой на контактные данные. Проверка может ошибиться, поэтому номер версии показан без текста.</p>}
           {checkSave && (
             <Banner kind="warn">
               Нет подтверждения сохранения. Проверьте список версий, чтобы избежать дубля.{" "}

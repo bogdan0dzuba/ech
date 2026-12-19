@@ -8,6 +8,7 @@ import { isOwner } from "../roles";
 import { Badge, Banner, EmptyState, ErrorState, fmtDate, LoadingBlock, PageHead } from "../ui/kit";
 import { safeHttps } from "./ManualPublishing";
 import PlanMonth from "./PlanMonth";
+import { promotionHold } from "./home/PromotionHome";
 import { briefEmpty, DECISION, fmtNumber, generationText, nearestMissingText, noDataText, pagesText, planEmptyText, PRIORITY, staleText, strategyErrorText } from "./strategy";
 
 type Act = (fn: () => Promise<StrategyState>) => void;
@@ -277,6 +278,7 @@ export default function Strategy() {
   const api = useApi();
   const session = useSessionOptional();
   const owner = !!session && session.state.status === "ready" && isOwner(session.state.me);
+  const hold = session?.state.status === "ready" ? promotionHold(session.state.me) : null;
   const team = !!session && session.state.status === "ready" && (isAdmin(session.state.me.platform_role) || Boolean(session.state.me.support));
   const [view, setView] = useState<{ status: "loading" } | { status: "error"; error: Error } | { status: "ready"; data: StrategyState }>({ status: "loading" });
   const [busy, setBusy] = useState(false);
@@ -337,7 +339,7 @@ export default function Strategy() {
                 Сайт: <strong>{data.site}</strong>.{data.topic_set ? "" : " Темы готовит команда Echo AI."}
               </p>
               {!owner && <Banner kind="info">Собирать, отклонять темы и согласовывать план может только владелец проекта.</Banner>}
-              {owner && (
+              {owner && !hold && (
                 <div className="row">
                   <button className="btn primary" disabled={busy || data.builds_left === 0} onClick={() => act(() => api.buildStrategy())}>
                     {data.strategy ? "Собрать заново" : "Собрать стратегию"}
@@ -347,9 +349,11 @@ export default function Strategy() {
             </div>
           )}
           {data.site !== null && !data.strategy && (
-            <EmptyState title="Стратегия еще не собиралась">Нажмите «Собрать стратегию».</EmptyState>
+            <EmptyState title="Стратегия еще не собиралась">{hold
+              ? hold === "scheduled" ? "Ее можно будет собрать после начала работ." : "Ее можно будет собрать после возобновления работ."
+              : "Нажмите «Собрать стратегию»."}</EmptyState>
           )}
-          <Body data={data} owner={owner} team={team} act={act} busy={busy} />
+          <Body data={data} owner={owner && !hold} team={team} act={act} busy={busy} />
         </div>
       )}
     </>

@@ -1324,6 +1324,25 @@ export const scenarios = {
     await noYo("доступ запрещен");
   },
 
+  async promotionHold({ page, start, check, noOverflow, shot }) {
+    for (const [state, label] of [["paused", "Продвижение приостановлено"], ["scheduled", "Начало работ запланировано"]]) {
+      await start("connected", `/articles?mock_promotion=${state}`);
+      await page.getByLabel("Статус статьи").waitFor();
+      await page.getByText(label, { exact: false }).first().waitFor();
+      check(await page.getByText(/ждут вашего решения|Требуется ваше действие: подключить блог/i).count() === 0,
+        state + ": история без призыва начать работу");
+      await page.getByRole("link", { name: /Расчет воздухообмена склада/ }).waitFor();
+      await noOverflow(state + ": статьи");
+      await shot("1047-articles-" + state);
+      await start("connected", `/strategy?mock_promotion=${state}`);
+      await page.getByText(label, { exact: false }).first().waitFor();
+      await page.getByText(/Сайт: /).first().waitFor();
+      check(await page.getByRole("button", { name: /Собрать стратегию|Собрать заново|Согласовать план месяца/ }).count() === 0,
+        state + ": запуск стратегии недоступен");
+      await noOverflow(state + ": стратегия");
+    }
+  },
+
   async articles({ page, check, go, noOverflow, noYo, shot, start }) {
     await start("connected", "/articles");
     await page.getByRole("heading", { name: "Статьи", exact: true }).waitFor();
@@ -2084,6 +2103,7 @@ export const scenarios = {
     await page.getByText(/Нет данных выписок за период/).waitFor();
     await page.getByText(/Новые — 1/).waitFor();
     await page.getByText(/На доработке — /).waitFor();
+    await page.getByText(/Согласованы и остались в очереди после выпуска всего объема — 0/).waitFor();
     await noOverflow("Обзор бизнеса");
     await noYo("Обзор бизнеса");
     await shot("1047-business");

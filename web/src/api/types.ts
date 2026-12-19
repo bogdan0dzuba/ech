@@ -3319,7 +3319,7 @@ export interface AuditProposal {
   id: string; version: number; status: "draft" | "approved"; created_at: string; author: string;
   approved_at: string | null; approved_by: string | null; source: AuditProposalSource; content: AuditProposalContent;
 }
-export interface AuditProposalList { enabled: boolean; lead_at: string; items: AuditProposal[]; source: AuditProposalSource }
+export interface AuditProposalList { enabled: boolean; lead_at: string; items: AuditProposal[]; hidden_versions?: number[]; source: AuditProposalSource }
 export interface LeadAttribution {
   enabled: boolean;
   total: number;

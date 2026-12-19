@@ -200,6 +200,27 @@ describe("Стратегия продвижения", () => {
     expect(screen.queryByRole("button", { name: "Согласовать план месяца" })).toBeNull();
   });
 
+  it.each(["scheduled", "paused"] as const)("при состоянии %s показывает историю стратегии без новых действий", async (promotion) => {
+    const owner = me("owner");
+    const api = show({ me: vi.fn().mockResolvedValue({ ...owner, projects: [{ id: "c", name: "Магазин", slug: "m", current: true, role: "owner", site_url: null, promotion }] }) });
+    await screen.findByRole("table", { name: "План месяца" });
+    expect(screen.queryByRole("button", { name: "Собрать стратегию" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Согласовать план месяца" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Отклонить" })).toBeNull();
+    expect(api.buildStrategy).not.toHaveBeenCalled();
+  });
+
+  it.each(["scheduled", "paused"] as const)("при состоянии %s не обещает сборку отсутствующей стратегии", async (promotion) => {
+    const owner = me("owner");
+    const api = show({
+      me: vi.fn().mockResolvedValue({ ...owner, projects: [{ id: "c", name: "Магазин", slug: "m", current: true, role: "owner", site_url: null, promotion }] }),
+      getStrategy: vi.fn().mockResolvedValue(state({ strategy: null })),
+    });
+    expect(await screen.findByText(promotion === "scheduled" ? /можно будет собрать после начала работ/ : /можно будет собрать после возобновления работ/)).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Собрать стратегию" })).toBeNull();
+    expect(api.buildStrategy).not.toHaveBeenCalled();
+  });
+
   it("устаревшая версия: баннер с причиной, согласования нет", async () => {
     show({ getStrategy: vi.fn().mockResolvedValue(state({ stale: ["vetoes_changed", "brief_changed"] })) });
     expect(await screen.findByText(/вы отклонили, вернули или заменили тему, изменилась анкета компании/)).toBeTruthy();

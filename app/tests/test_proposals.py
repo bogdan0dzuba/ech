@@ -212,8 +212,10 @@ def test_contacts_in_proposal_fields_are_rejected_without_logging_payload(boss, 
     contacts = (
         "(999) 000-00-01", "999 000 00 01", "9990000001", "8 (999) 000-00-01", "+7 999 000 00 01",
         "999\u00a0000‑00‑01", "999\u200b0000001", "vk.com/manager", "https://m.VK.ru/manager",
-        "t.me/manager", "wa.me/79990000001", "manager@example.org", "ivan at mail dot ru",
-        "ivan [at] mail [dot] ru", "иван (собака) почта (точка) ру",
+        "t.me/manager", "wa.me/79990000001", "manager@example.org", "@manager", "ivan at mail dot ru",
+        "ivan [at] mail [dot] ru", "иван (собака) почта (точка) ру", "t . me/ivan", "вк: ivan",
+        "telegram: ivan", "ivan(a)mail.ru", "99 90 00 00 01",
+        "девять девять девять девять девять девять девять девять девять девять",
     )
     for index, value in enumerate(contacts):
         field = list(CONTENT)[index % len(CONTENT)]
@@ -226,22 +228,30 @@ def test_contacts_in_proposal_fields_are_rejected_without_logging_payload(boss, 
     assert create(boss, rid, clean)["content"] == clean
 
 
-def test_previously_saved_contacts_are_not_returned_or_approved(boss, db, enabled):
+@pytest.mark.parametrize(("contact", "author"), [
+    ("vk.com/manager", "(999) 000-00-01"),
+    ("telegram: manager", "manager@example.org"),
+    ("Договор № 1234567890", "ИНН 7701234567"),
+])
+def test_previously_saved_contacts_are_not_returned_or_approved(boss, db, enabled, contact, author):
     rid = report(db)
     uri = path(rid)
     source = boss.get(uri).json()["source"]
     first = AuditProposal(audit_report_id=rid, version=1, source=source, author="Сотрудник",
-                          content={**CONTENT, "terms": "Связь через vk.com/manager"})
-    second = AuditProposal(audit_report_id=rid, version=2, source=source, author="(999) 000-00-01",
+                          content={**CONTENT, "terms": f"Связь через {contact}"})
+    second = AuditProposal(audit_report_id=rid, version=2, source=source, author=author,
                            content=CONTENT, approved_at=datetime.now(UTC), approved_by="Сотрудник")
     db.add_all([first, second])
     db.commit()
-    assert boss.get(uri).json()["items"] == []
+    listed = boss.get(uri).json()
+    assert listed["items"] == [] and listed["hidden_versions"] == [2, 1]
+    assert contact not in str(listed) and author not in str(listed)
     for version in (first, second):
         assert boss.post(f"{uri}/{version.id}/approve", headers=H).status_code == 404
     assert not first.approved_at
     saved = create(boss, rid)
-    assert saved["version"] == 3 and boss.get(uri).json()["items"] == [saved]
+    listed = boss.get(uri).json()
+    assert saved["version"] == 3 and listed["items"] == [saved] and listed["hidden_versions"] == [2, 1]
 
 
 def test_proposal_routes_require_leads_permission(boss, db, gw, enabled):

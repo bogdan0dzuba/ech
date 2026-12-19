@@ -203,7 +203,7 @@ describe("Сверка расходов с выпиской при вводе", 
     fireEvent.click(link());
     const code = await screen.findByLabelText("Код из приложения");
     fireEvent.change(code, { target: { value: "123456" } });
-    fireEvent.click(screen.getByRole("button", { name: "Подтвердить", exact: true }));
+    fireEvent.click(screen.getByRole("button", { name: "Подтвердить" }));
     await waitFor(() => expect(screen.queryByLabelText("Код из приложения")).toBeNull());
     expect(verify).toHaveBeenCalledExactlyOnceWith("123456");
     expect(save).toHaveBeenCalledTimes(1);

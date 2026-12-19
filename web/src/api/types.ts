@@ -1905,6 +1905,7 @@ export interface PaymentInput {
   note: string;
   fin_transaction_id?: string;
   allow_overlap: boolean;
+  confirm_other_project?: boolean;
 }
 export interface Reconciliation {
   waiting: { total: number; items: ClientPayment[] };

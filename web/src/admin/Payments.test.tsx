@@ -90,6 +90,28 @@ describe("Оплаты клиентов (админка)", () => {
     expect(add.mock.calls[0][1]).toMatchObject({ amount_minor: 1500050, currency: "RUB", period_from: "2026-12-20", period_to: "2027-03-19", allow_overlap: true, product_label: null });
   });
 
+  it("подтверждение отдельного поступления для другого проекта сбрасывается при правке", async () => {
+    const add = vi.fn().mockRejectedValue(new ApiRequestError("similar_project_payment", 409));
+    at("/admin/finance/payments/c1", { getPaymentClient: vi.fn().mockResolvedValue(card()), addClientPayment: add });
+    fireEvent.click(await screen.findByText("Внести оплату"));
+    const amount = screen.getByLabelText("Сумма, рублей");
+    fireEvent.change(amount, { target: { value: "100" } });
+    const save = screen.getByRole("button", { name: "Сохранить оплату" }) as HTMLButtonElement;
+    fireEvent.click(save);
+    const confirm = await screen.findByLabelText("Подтверждаю отдельное поступление");
+    expect(save.disabled).toBe(true);
+    fireEvent.click(confirm);
+    expect(save.disabled).toBe(false);
+    fireEvent.change(amount, { target: { value: "101" } });
+    expect(screen.queryByLabelText("Подтверждаю отдельное поступление")).toBeNull();
+    fireEvent.click(save);
+    expect(add.mock.calls[1][1].confirm_other_project).toBeUndefined();
+    fireEvent.click(await screen.findByLabelText("Подтверждаю отдельное поступление"));
+    add.mockResolvedValueOnce({});
+    fireEvent.click(save);
+    await waitFor(() => expect(add.mock.calls[2][1].confirm_other_project).toBe(true));
+  });
+
   it("неверная сумма не отправляется", async () => {
     const add = vi.fn();
     at("/admin/finance/payments/c1", { getPaymentClient: vi.fn().mockResolvedValue(card()), addClientPayment: add });

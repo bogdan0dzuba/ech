@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { Link, Route, Routes, useParams } from "react-router-dom";
 import { useApi } from "../api/context";
+import { ApiRequestError } from "../api/types";
 import type { ClientPayment, ClientStatus, FinClientCard, FinTx, PaymentInput } from "../api/types";
 import { Badge, Banner, EmptyState, ErrorState, fmtDate, LoadingBlock, PageHead, useAsync } from "../ui/kit";
 import { AdminOnlyNotice, SectionClosedNotice } from "./AdminOnly";
@@ -120,6 +121,7 @@ function PaymentForm({ card, initial, onDone, onCancel }: { card: FinClientCard;
   const [f, setF] = useState<Form>(initial);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [similar, setSimilar] = useState<"none" | "found" | "confirmed">("none");
   const [confirmOverlap, setConfirmOverlap] = useState(false);
   const amount = parseRubles(f.amount);
   const overlaps = f.period_from && f.period_to ? overlapping(card.payments, f.period_from, f.period_to) : [];
@@ -132,6 +134,7 @@ function PaymentForm({ card, initial, onDone, onCancel }: { card: FinClientCard;
   const set = (patch: Partial<Form>) => {
     setF({ ...f, ...patch });
     setConfirmOverlap(false);
+    setSimilar("none");
     setError(null);
   };
   async function submit() {
@@ -147,13 +150,15 @@ function PaymentForm({ card, initial, onDone, onCancel }: { card: FinClientCard;
       product_label: f.product_label.trim() || null,
       note: f.note,
       allow_overlap: confirmOverlap,
+      ...(similar === "confirmed" ? { confirm_other_project: true } : {}),
       ...(f.tx ? { fin_transaction_id: f.tx.id } : {}),
     };
     try {
       await api.addClientPayment(card.id, input);
       onDone();
     } catch (e) {
-      setError(errText(e));
+      if (e instanceof ApiRequestError && e.code === "similar_project_payment") setSimilar("found");
+      else setError(errText(e));
       setBusy(false);
     }
   }
@@ -216,6 +221,15 @@ function PaymentForm({ card, initial, onDone, onCancel }: { card: FinClientCard;
         <label htmlFor="pay-note">Заметка (необязательно)</label>
         <textarea id="pay-note" className="input" value={f.note} maxLength={2000} onChange={(e) => set({ note: e.target.value })} />
       </div>
+      {similar !== "none" && (
+        <Banner kind="warn">
+          В другом проекте этого владельца уже отмечена такая сумма в тот же день. Сверьте обе записи с выпиской.
+          <label className="row">
+            <input type="checkbox" checked={similar === "confirmed"} disabled={busy}
+              onChange={(e) => setSimilar(e.target.checked ? "confirmed" : "found")} /> Подтверждаю отдельное поступление
+          </label>
+        </Banner>
+      )}
       {overlaps.length > 0 && (
         <Banner kind="warn">
           Период пересекается с оплатами: {overlaps.map((p) => `${fmtDay(p.period_from)} – ${fmtDay(p.period_to)}`).join("; ")}. Это бывает при продлении и досрочной оплате.
@@ -226,7 +240,7 @@ function PaymentForm({ card, initial, onDone, onCancel }: { card: FinClientCard;
       )}
       <ActionError error={error} onReauthDone={() => setError(null)} />
       <span className="row">
-        <button className="btn primary" disabled={busy || amount === null || periodBad || (overlaps.length > 0 && !confirmOverlap)} onClick={() => void submit()}>
+        <button className="btn primary" disabled={busy || similar === "found" || amount === null || periodBad || (overlaps.length > 0 && !confirmOverlap)} onClick={() => void submit()}>
           {busy ? "Сохраняем…" : "Сохранить оплату"}
         </button>
         <button className="btn ghost" disabled={busy} onClick={onCancel}>Отмена</button>

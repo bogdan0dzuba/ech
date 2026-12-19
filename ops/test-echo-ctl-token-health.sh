@@ -95,6 +95,21 @@ grep -qxF 'token-health-run: итог сверки репозиториев: д�
 JOURNAL=$'итог сверки репозиториев: lida: repo_moved=1'; run >/dev/null
 grep -qF 'итог сверки репозиториев: lida' "$T/log" && fail "slug клиента прошел в журнал"
 grep -qF 'строка «итог сверки репозиториев» в журнале службы не по белому списку' "$T/log" || fail "нет пометки о непрошедшей строке сверки"
+# строка скорости PageSpeed (Issue #38, решение 1016): счетчики сборщика скорости и «клиентов нет»; адрес страницы и slug не проходят
+JOURNAL=$'итог: ok=1\nитог PageSpeed (скорость): clients=1, measured=4, recent=0, speed_ok=1'; run >/dev/null
+grep -qxF 'token-health-run: итог PageSpeed (скорость): clients=1, measured=4, recent=0, speed_ok=1' "$T/log" || fail "нет строки скорости: $(cat "$T/log")"
+JOURNAL=$'итог PageSpeed (скорость): no_key=1'; run >/dev/null
+grep -qxF 'token-health-run: итог PageSpeed (скорость): no_key=1' "$T/log" || fail "нет no_key у скорости"
+JOURNAL=$'итог PageSpeed (скорость): клиентов нет'; run >/dev/null
+grep -qxF 'token-health-run: итог PageSpeed (скорость): клиентов нет' "$T/log" || fail "нет «клиентов нет» у скорости"
+JOURNAL=$'итог: ok=1'; run >/dev/null
+grep -qF 'строки «итог PageSpeed (скорость)» в журнале службы нет' "$T/log" || fail "нет пометки об отсутствии строки скорости"
+for bad in 'итог PageSpeed (скорость): https://lida-ai.ru/=1' 'итог PageSpeed (скорость): lida: measured=1' 'итог PageSpeed (скорость): error_http_429=1' \
+           'итог PageSpeed (скорость): measured=1; ключ AIzaSy' 'итог pagespeed (скорость): measured=1'; do
+  JOURNAL=$bad; run >/dev/null
+  grep -qF 'token-health-run: итог PageSpeed (скорость): ' "$T/log" && fail "мусорная строка скорости прошла в журнал: $bad"
+  grep -qF 'итог PageSpeed (скорость)» в журнале службы' "$T/log" || fail "нет пометки о непрошедшей строке скорости: $bad"
+done
 K40=$(printf 'x%.0s' {1..40})
 EDGE="итог webmaster (числа): $K40=123456789$(printf ', a=1%.0s' {1..198}), $K40=123456789"
 JOURNAL=$EDGE; run >/dev/null

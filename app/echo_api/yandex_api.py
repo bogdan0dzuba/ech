@@ -572,7 +572,7 @@ class YandexApi:
                 or any((m not in METRIKA_PV_METRICS) if views else not METRIKA_METRIC_RE.fullmatch(m)
                        for m in metrics)):
             raise ApiError("bad_metric")
-        if views and (filters is not None or sort not in (False, "pageviews")):
+        if (views and (filters is not None or sort not in (False, "pageviews"))) or (not views and sort == "pageviews"):
             raise ApiError("bad_filter")
         for day in (date_from, date_to):
             if not isinstance(day, date) or isinstance(day, datetime):

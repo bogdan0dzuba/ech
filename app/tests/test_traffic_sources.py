@@ -179,6 +179,7 @@ def test_table_garbage_is_bad_response(answer):
     ({"dimensions": ["ym:pv:URLDomain"], "metrics": ["ym:pv:pageviews"], "filters": "ym:s:isRobot=='No'"},
      "bad_filter"),
     ({"dimensions": ["ym:pv:URLDomain"], "metrics": ["ym:pv:pageviews"], "sort": "visits"}, "bad_filter"),
+    ({"sort": "pageviews"}, "bad_filter"),
 ])
 def test_table_refuses_bad_input_without_request(kwargs, code):
     api, seen = api_with((200, {}))

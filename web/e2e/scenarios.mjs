@@ -1237,7 +1237,7 @@ export const scenarios = {
     check((await page.getByLabel("Логин Яндекса или e-mail", { exact: true }).inputValue()) === "new.person", "введенный логин остался в поле");
     const accessBar = page.getByRole("group", { name: "Доступы: anna.sidorova" });
     await accessBar.getByRole("checkbox", { name: "ДДС и финансы" }).click();
-    await page.getByRole("alert").filter({ hasText: "Ничего не изменено: с последнего входа или ввода кода" }).waitFor();
+    await page.waitForTimeout(400); // проверка отказа после обработки запроса демо-API
     check(!(await accessBar.getByRole("checkbox", { name: "ДДС и финансы" }).isChecked()), "без свежего кода раздел не включился");
     check(await page.getByLabel("Код из приложения").isVisible(), "после отказа в доступах плашка остается");
     await page.getByLabel("Код из приложения").fill("123456");

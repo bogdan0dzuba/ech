@@ -1,4 +1,6 @@
 """Полнота и безопасность очистки одноразовой базы тестов (Issue #1080)."""
+import re
+
 import pytest
 from conftest import CLEAN_TABLES, GUARD_ROW, _cleanup_sql
 from sqlalchemy import text
@@ -16,6 +18,10 @@ def _check_tables(db, tables):
 
 def test_cleanup_lists_every_application_table(db):
     _check_tables(db, CLEAN_TABLES)
+    # Даже пустая таблица должна попасть в обе ветки очистки.
+    sql = _cleanup_sql(CLEAN_TABLES)
+    _check_tables(db, re.findall(r"DELETE FROM ([\w.]+);", sql))
+    _check_tables(db, sql.split("ELSE TRUNCATE ")[1].split(" CASCADE;")[0].split(", "))
     with pytest.raises(AssertionError):
         _check_tables(db, [t for t in CLEAN_TABLES if t != "publisher_guard"])
 

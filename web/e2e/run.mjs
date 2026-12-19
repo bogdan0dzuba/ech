@@ -46,6 +46,7 @@ export async function walk(label, contextOpts, scenarios) {
   const browser = await chromium.launch(process.env.E2E_CHANNEL ? { channel: process.env.E2E_CHANNEL } : {});
   try {
     for (const [name, fn] of Object.entries(scenarios)) {
+      const started = performance.now();
       const ctx = await browser.newContext(contextOpts);
       const page = await ctx.newPage();
       const errors = [];
@@ -71,6 +72,7 @@ export async function walk(label, contextOpts, scenarios) {
       }
       check(errors.length === 0, t(`ошибки в консоли: ${errors.join(" | ")}`));
       await ctx.close();
+      console.log("E2E_TIMING " + JSON.stringify({ device: label, scenario: name, ms: Math.round(performance.now() - started) }));
     }
   } finally {
     await browser.close();

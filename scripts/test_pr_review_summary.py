@@ -110,8 +110,27 @@ class SummaryTests(unittest.TestCase):
     def test_duplicates(self):
         x = sample()
         x["checks"].append(copy.deepcopy(x["checks"][0]))
-        self.assertIn("дубли, сверить вручную", render(x))
+        self.assertIn("пробелов не найдено", render(x))  # одноименные проверки, все прошли
+        x["checks"][1]["state"] = "failure"
+        self.assertIn("проверка CI: failure (2 с этим именем, сверить вручную)", render(x))
         self.assertIn("дубли снимков", render(x, x))
+
+    def test_passing_states_as_github(self):
+        for state, ok in (("success", True), ("neutral", True), ("skipped", True), ("failure", False),
+                          ("cancelled", False), ("pending", False), (None, False), (1, False)):
+            with self.subTest(state=state):
+                x = sample()
+                x["checks"][0]["state"] = state
+                self.assertEqual("пробелов не найдено" in render(x), ok)
+
+    def test_snapshot_errors_shown(self):
+        x = sample()
+        x["errors"] = ["проверки: 502"]
+        self.assertIn("снимок: проверки: 502", render(x))
+        x["errors"] = "строка"
+        self.assertIn("неизвестный формат ошибок", render(x))
+        y = {"number": 5, "error": "404 pulls/5"}
+        self.assertIn("нет данных PR: 404 pulls/5", render(y))
 
     def test_cli_and_invalid_json(self):
         with tempfile.TemporaryDirectory() as directory:

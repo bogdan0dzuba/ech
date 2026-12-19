@@ -11,6 +11,8 @@ from pathlib import Path
 import review_gate as gate
 
 SHA = re.compile(r"[0-9a-fA-F]{40}\Z")
+# GitHub засчитывает обязательную проверку при этих итогах (success, neutral, skipped); остальное пробел
+PASSING = frozenset(("success", "neutral", "skipped"))
 
 
 def valid_sha(value):
@@ -45,7 +47,8 @@ def summarize(item):
     missing = []
     pr = item.get("pr")
     if not isinstance(pr, dict):
-        return ["нет данных PR"]
+        error = item.get("error")
+        return ["нет данных PR" + (": " + error if isinstance(error, str) and error else "")]
     head_data = pr.get("head")
     head = head_data.get("sha") if isinstance(head_data, dict) else None
     if not valid_sha(head):
@@ -109,10 +112,19 @@ def summarize(item):
         for name in dict.fromkeys(required):
             found = [c for c in checks if c.get("name") == name and valid_sha(c.get("sha"))
                      and c["sha"].lower() == head]
-            if len(found) != 1:
-                missing.append("проверка %s: %s" % (name, "нет на head" if not found else "дубли, сверить вручную"))
-            elif found[0].get("state") != "success":
-                missing.append("проверка %s: %s" % (name, found[0].get("state") or "неизвестно"))
+            states = [c.get("state") if isinstance(c.get("state"), str) else "неизвестно" for c in found]
+            if not found:
+                missing.append("проверка %s: нет на head" % name)
+            elif any(s not in PASSING for s in states):
+                bad = ", ".join(sorted(set(s for s in states if s not in PASSING)))
+                missing.append("проверка %s: %s%s" % (name, bad, "" if len(found) == 1 else
+                                                     " (%d с этим именем, сверить вручную)" % len(found)))
+    errors = item.get("errors")
+    if errors is not None:
+        if not isinstance(errors, list):
+            missing.append("снимок: неизвестный формат ошибок")
+        else:
+            missing.extend("снимок: %s" % e for e in errors)
     return missing
 
 

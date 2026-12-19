@@ -12,16 +12,19 @@ TESTS = ["node","--test","scripts/check-docs.test.mjs"]
 
 def audit():
     errors = []
+    texts = {}
     for name in ('AGENTS.md', 'CLAUDE.md', 'docs/AGENT-PROCEDURES.md', '.claude/skills/echo-check/SKILL.md'):
         path = ROOT / name
         if path.is_symlink() or not path.is_file():
             errors.append(f'Недоступен {name}')
             continue
-        data = path.read_text(encoding='utf-8')
+        data = texts[name] = path.read_text(encoding='utf-8')
         if name in ('AGENTS.md', 'CLAUDE.md'):
             for link in re.findall(r'\]\(([^)#]+)', data):
                 if '://' not in link and not (ROOT / link).exists():
                     errors.append(f'{name}: нет {link}')
+    if 'AGENTS.md' in texts and 'docs/AGENT-PROCEDURES.md' in texts:
+        errors.extend(route_errors(texts['AGENTS.md'], texts['docs/AGENT-PROCEDURES.md']))
     for skill in (ROOT / '.claude/skills').glob('*/SKILL.md'):
         if skill.is_symlink() or skill.parent.is_symlink():
             continue
@@ -31,6 +34,26 @@ def audit():
                     and re.search(r'(?mi)^disable-model-invocation:\s*true\s*$', fields[1])):
                 errors.append(f'{skill.parent.name}: отключены оба способа вызова')
     return errors
+
+
+def route_errors(agents, procedures):
+    """Каждое «название» в разделе «Маршруты чтения» AGENTS.md есть заголовком процедур."""
+    part = re.search(r'(?ms)^## Маршруты чтения\n(.*?)(?=^## |\Z)', agents)
+    if not part:
+        return ['AGENTS.md: нет раздела «Маршруты чтения»']
+    heads = {h.strip() for h in re.findall(r'(?m)^#{2,6} (.+)$', procedures)}
+    return [f'AGENTS.md, маршруты: нет раздела процедур «{n}»'
+            for n in dict.fromkeys(re.findall(r'«([^»]+)»', part.group(1))) if n not in heads]
+
+
+def self_test():
+    """Битый маршрут ловится, верный проходит."""
+    procedures = '# П\n## Проверка\n### Общие проверки\n'
+    good = '## Маршруты чтения\nпроцедуры «Проверка», «Общие проверки»\n## Дальше\n«Чужое»\n'
+    assert route_errors(good, procedures) == []
+    assert len(route_errors(good.replace('«Общие проверки»', '«Нет такого»'), procedures)) == 1
+    assert route_errors('## Другое\n', procedures)
+    return 0
 
 
 RULE_PATHS = ['AGENTS.md', 'CLAUDE.md', '.claude', 'scripts/agent_check.py',
@@ -80,6 +103,8 @@ def main():
     try:
         errors = audit()
         if not errors and args.tests:
+            self_test()
+            print('agent_check: самопроверка маршрутов пройдена')
             return subprocess.run(TESTS, cwd=ROOT, check=False, timeout=120).returncode
     except (OSError, ValueError, subprocess.TimeoutExpired) as exc:
         errors = [f'Проверка недоступна ({type(exc).__name__})']

@@ -12,6 +12,7 @@ from echo_api.api_routes import Account, _project_of, account, normalize_site_ur
 from echo_api.auth_routes import put_cookie
 from echo_api.config import Settings, get_settings
 from echo_api.database import get_db
+from echo_api.work_access import enforcing, paid_access
 
 router = APIRouter(prefix="/api/projects")
 NO_STORE = {"Cache-Control": "no-store"}
@@ -49,6 +50,10 @@ def create_project(
 ):
     """Новый проект: название обязательно, адрес сайта нет (мастер спросит его на первом шаге). Проект сразу
     становится выбранным в этом браузере."""
+    strict = enforcing()
+    if strict and not any(role == "owner" and paid_access(db, c.id)
+                          for c, role in projects.memberships(db, acc.user)):
+        raise HTTPException(403, "paid_project_required")
     try:
         name = projects.clean_name(body.name)
         url = None
@@ -62,7 +67,7 @@ def create_project(
         status = 409 if e.code in ("project_limit", "project_exists") else 422
         raise HTTPException(status, e.code) from None
     body_out = projects.view(client, "owner", url, client.id)
-    if url is not None:
+    if url is not None and not strict:
         # сайт сохранен: первая диагностика (Issue #439)
         site_plan_service.after_save(db, client.id, tools, runner, settings)
     response = JSONResponse(body_out, status_code=201, headers=NO_STORE)
@@ -117,4 +122,3 @@ def rename_project(
     projects.rename(db, acc.user, client, name)
     urls = projects.site_urls(db, [client.id])
     return JSONResponse(projects.view(client, role, urls.get(client.id), client.id), headers=NO_STORE)
-

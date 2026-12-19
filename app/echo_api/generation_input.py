@@ -29,7 +29,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from echo_api import brief as brief_mod
-from echo_api import client_slug, pii, service_hold
+from echo_api import client_slug, pii, service_hold, work_access
 from echo_api import strategy as st
 from echo_api import strategy_service as svc
 from echo_api.models import Article, Client
@@ -63,6 +63,7 @@ MESSAGES = {
     "pii_found": "В облачном брифе найдены персональные данные: исправьте бриф и одобрите его снова.",
     "not_approved_brief": "Нет одобренного облачного брифа: владелец одобряет его на экране брифа клиента.",
     "deletion_pending": "По клиенту есть заявка на удаление данных: бриф за пределы России не выгружается.",
+    "work_unavailable": "Работы по сайту недоступны. Проверьте статус сайта, тариф и оплаченный период.",
     "service_hold": "Обслуживание клиента остановлено (заявка на удаление данных, статус аккаунта или сайт отключен "
                     "владельцем): план и бриф для генерации не выгружаются.",
 }
@@ -178,6 +179,8 @@ def prepare(db: Session, client: Client) -> dict:
         # приостановка, закрытие, удаление (#627): задания для генерации не собираются. Заявка на удаление отказывает
         # на шаге брифа своим кодом deletion_pending (решение 79): тот же результат, прежний код сохранен
         raise GenerationError("service_hold", hold=reason)
+    if not work_access.allows(db, client.id, "generate"):
+        raise GenerationError("work_unavailable")
     plan = svc.approved_plan(db, client.id)
     if plan["status"] != "ok":
         raise GenerationError(plan["reason"])

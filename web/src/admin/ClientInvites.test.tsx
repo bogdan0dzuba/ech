@@ -18,6 +18,7 @@ const list = (items: ClientInvite[], over: Record<string, unknown> = {}) =>
 
 function mount(over: Record<string, unknown> = {}) {
   const api = {
+    prepareClient: vi.fn().mockResolvedValue({ id: "c1", name: "Компания", slug: "c-test" }),
     listClientInvites: vi.fn().mockResolvedValue(list([inv()])),
     createClientInvite: vi.fn().mockResolvedValue(inv({ id: "i2", email: "new@mail.ru" })),
     resendClientInvite: vi.fn().mockResolvedValue(inv({ mail_count: 2 })),
@@ -33,6 +34,33 @@ function mount(over: Record<string, unknown> = {}) {
 }
 
 describe("Пригласить клиента (админка)", () => {
+  it("подготовка карточки не отправляет письмо, приглашение связано с карточкой", async () => {
+    const card = { id: "c1", name: "Компания", slug: "c-test" };
+    const api = mount({ listClientInvites: vi.fn().mockResolvedValue(list([], { paid_only: true, prepared: [card] })) });
+    await userEvent.click(await screen.findByText("Создать карточку для оплаты"));
+    await userEvent.type(screen.getByLabelText("Компания"), "Компания");
+    await userEvent.selectOptions(screen.getByLabelText("Платный тариф"), "p1");
+    await userEvent.click(screen.getByRole("button", { name: "Создать карточку без доступа" }));
+    expect(api.prepareClient).toHaveBeenCalledWith(expect.objectContaining({ company: "Компания", plan_id: "p1" }));
+    expect((await screen.findByRole("link", { name: "Внести оплату" })).getAttribute("href")).toBe("/admin/finance/payments/c1?from=invite");
+    expect(api.createClientInvite).not.toHaveBeenCalled();
+    await userEvent.click(screen.getByRole("button", { name: "Пригласить клиента" }));
+    expect(screen.queryByLabelText("Вид")).toBeNull();
+    await userEvent.type(screen.getByLabelText("Электронная почта клиента"), "new@mail.ru");
+    await userEvent.click(screen.getByRole("button", { name: "Отправить приглашение" }));
+    expect(api.createClientInvite).not.toHaveBeenCalled();
+    await userEvent.selectOptions(screen.getByLabelText("Карточка клиента"), "c1");
+    await userEvent.click(screen.getByRole("button", { name: "Отправить приглашение" }));
+    expect(api.createClientInvite).toHaveBeenCalledWith({ email: "new@mail.ru", prepared_client_id: "c1" });
+  });
+
+  it("старое приглашение без оплаты не предлагает отправку", async () => {
+    mount({ listClientInvites: vi.fn().mockResolvedValue(list([inv({ needs_payment_link: true })], { paid_only: true })) });
+    await screen.findByText("Нет связи с оплатой");
+    expect(screen.queryByRole("button", { name: "Отправить заново" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Скопировать текст" })).toBeNull();
+  });
+
   it("отправляет только заполненные поля и пишет, что стало с письмом", async () => {
     const api = mount();
     await userEvent.click(await screen.findByRole("button", { name: "Пригласить клиента" }));

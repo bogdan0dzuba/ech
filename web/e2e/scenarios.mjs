@@ -1531,7 +1531,7 @@ export const scenarios = {
     await go("/admin/users");
     await page.getByRole("heading", { name: "Команда" }).waitFor();
     await go("/admin/neizvestno");
-    await page.getByRole("heading", { name: "Клиенты" }).waitFor();
+    await page.getByRole("heading", { name: "Обзор бизнеса" }).waitFor();
   },
 
   async notifyClient({ page, check, go, noOverflow, noYo, shot, start }) {
@@ -1996,5 +1996,53 @@ export const scenarios = {
     await go("/help?from=%2F%2Fevil.example");
     await page.getByRole("heading", { name: "С чего начать", level: 2 }).waitFor();
     check((await page.getByRole("link", { name: "На обзор" }).getAttribute("href")) === "/", "чужой адрес в from отброшен");
+  },
+  async businessAndAudit({ page, check, start, noOverflow, noYo, shot }) {
+    await start("admin", "/admin");
+    await page.getByRole("heading", { name: "Обзор бизнеса" }).waitFor();
+    await page.getByText("Оплачено сайтов на сегодня", { exact: true }).waitFor();
+    await page.getByText(/Нет данных выписок за период/).waitFor();
+    await page.getByText(/Новые — 1/).waitFor();
+    await page.getByText(/На доработке — /).waitFor();
+    await noOverflow("Обзор бизнеса");
+    await noYo("Обзор бизнеса");
+    await shot("1047-business");
+    await page.getByRole("heading", { name: "Заявки аудита" }).getByRole("link").click();
+    await page.getByRole("button", { name: "Доска", exact: true }).click();
+    const card = page.getByRole("article", { name: "ventprom.example", exact: true });
+    const phone = page.getByRole("article", { name: "old-ventprom.example", exact: true });
+    await phone.getByRole("button", { name: "Скачать полный PDF" }).waitFor();
+    await phone.getByRole("button", { name: "Показать контакт" }).click();
+    await phone.getByText("+79990000000", { exact: false }).first().waitFor();
+    await page.getByRole("button", { name: "Список", exact: true }).click();
+    check(await page.getByText("+79990000000", { exact: false }).count() === 0, "смена вида скрывает раскрытый телефон");
+    await page.getByRole("button", { name: "Доска", exact: true }).click();
+    await noOverflow("Заявки аудита");
+    await noYo("Заявки аудита");
+    await shot("1047-board");
+    const grip = card.locator(".lead-grip");
+    await grip.scrollIntoViewIfNeeded();
+    const target = page.locator('[data-lead-column="in_work"]');
+    const from = await grip.boundingBox();
+    const to = await target.boundingBox();
+    const x = from.x + from.width / 2, y = from.y + from.height / 2;
+    const dest = Math.min(to.x + 30, page.viewportSize().width - 10);
+    if (await page.evaluate(() => navigator.maxTouchPoints > 0)) {
+      const touch = await page.context().newCDPSession(page);
+      const send = (type, points) => touch.send("Input.dispatchTouchEvent", { type, touchPoints: points });
+      await send("touchStart", [{ x, y }]);
+      await send("touchMove", [{ x: dest, y }]);
+      await send("touchEnd", []);
+      await touch.detach();
+    } else {
+      await page.mouse.move(x, y);
+      await page.mouse.down();
+      await page.mouse.move(dest, y, { steps: 6 });
+      await page.mouse.up();
+    }
+    await target.getByRole("article", { name: "ventprom.example", exact: true }).waitFor();
+    await card.getByRole("button", { name: "Отметить обработанной" }).click();
+    await page.locator('[data-lead-column="done"]').getByRole("article", { name: "ventprom.example", exact: true }).waitFor();
+    await noOverflow("Доска после переноса");
   },
 };

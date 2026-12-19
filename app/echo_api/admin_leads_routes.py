@@ -10,11 +10,11 @@ import uuid
 from datetime import date
 
 from fastapi import APIRouter, Depends, Query
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel, Field, StrictStr
 from sqlalchemy.orm import Session
 
-from echo_api import audit_leads
+from echo_api import access, audit_checks, audit_leads, audit_pdf, audit_service
 from echo_api.admin_routes import Admin, fresh_until, require_admin, require_section, require_super, require_super_fresh
 from echo_api.audit_leads import LeadError
 from echo_api.config import Settings, get_settings
@@ -23,6 +23,7 @@ from echo_api.database import get_db
 router = APIRouter(prefix="/api/admin", dependencies=[Depends(require_admin)])
 require_leads = require_section("leads")
 MAX_LIMIT = 100
+pdf_limiter = audit_service.MemoryLimiter(*audit_service.LIMIT_PDF[0])
 NO_STORE = {"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"}
 
 
@@ -92,6 +93,35 @@ def lead_contact(report_id: str, admin: Admin = Depends(require_leads), db: Sess
         return reply(audit_leads.reveal(db, admin.user, _id(report_id)))
     except LeadError as exc:
         return fail(exc)
+
+
+@router.post("/audit-leads/{report_id}/pdf")
+def lead_pdf(report_id: str, admin: Admin = Depends(require_leads), db: Session = Depends(get_db)):
+    """Полный отчет по телефонной заявке. В работу ее берут до скачивания, чтобы посетитель
+    уже не мог заменить контакт. Для PDF достаточно результатов публичной проверки сайта.
+    """
+    try:
+        row = audit_leads.active_lead(db, _id(report_id))
+        if row.contact_kind != "phone" or row.lead_status not in ("in_work", "done"):
+            raise LeadError("pdf_unavailable", 409)
+        if row.status != "done" or not row.result:
+            raise LeadError("not_ready", 409)
+    except LeadError as exc:
+        return fail(exc)
+    wait = pdf_limiter.allow(str(admin.user.id))
+    if wait is not None:
+        return JSONResponse({"error": "rate_limited"}, status_code=429, headers={**NO_STORE, "Retry-After": str(wait)})
+    content = audit_pdf.render(
+        audit_service.display_domain(row.host), audit_service._iso(row.checked_at), row.site_status,
+        audit_checks.full(row.result), full=True, summary=audit_checks.summary(row.result, True),
+        pages=audit_checks.pages(row.result, True),
+    )
+    access.audit(db, admin.user, "audit_lead.pdf", row.id)
+    db.commit()
+    return Response(content, media_type="application/pdf", headers={
+        **NO_STORE, "X-Content-Type-Options": "nosniff",
+        "Content-Disposition": 'attachment; filename="echo-ai-audit.pdf"',
+    })
 
 
 @router.post("/audit-leads/{report_id}/status")

@@ -284,8 +284,8 @@
 
     var api = form.getAttribute('data-api');
     var consent = form.getAttribute('data-consent') || '';
-    var leadOpen = !!(d.lead && d.lead.open && dlg && consent && d.lead.consent_version === consent);
-    if (!full && (hiddenChecks || hiddenPages)) {
+    var leadOpen = d.status === 'done' && !!(d.lead && d.lead.open && dlg && consent && d.lead.consent_version === consent);
+    if (!full && d.status === 'done') {
       var lock = el('div', 'arep-lock');
       var ghost = el('ul', 'arep-ghost');
       ghost.setAttribute('aria-hidden', 'true');
@@ -295,17 +295,16 @@
       var parts = [];
       if (hiddenChecks) parts.push(hiddenChecks + ' ' + plural(hiddenChecks, 'проверка', 'проверки', 'проверок'));
       if (hiddenPages) parts.push(hiddenPages + ' ' + plural(hiddenPages, 'страница', 'страницы', 'страниц'));
-      cardL.appendChild(el('b', '', 'Еще ' + parts.join(' и ') + ', что исправить на сайте'));
+      cardL.appendChild(el('b', '', parts.length ? 'Еще ' + parts.join(' и ') + ', что исправить на сайте' : 'Полный отчет по сайту'));
       if (leadOpen) {
-        cardL.appendChild(el('span', '', 'Оставьте Telegram или телефон, пришлем полный отчет.'));
+        cardL.appendChild(el('span', '', 'Оставьте номер телефона, чтобы получить полный отчет в PDF.'));
         var get = el('button', 'btn btn-accent', 'Получить полный отчет');
         get.type = 'button';
         get.setAttribute('data-act', 'get-full');
         get.addEventListener('click', function () { openLead(state); });
         cardL.appendChild(get);
       } else {
-        var mail = form.getAttribute('data-mail');
-        cardL.appendChild(el('span', '', 'Полный отчет можно будет получить здесь в ближайшее время.' + (mail ? ' Пока напишите на ' + mail + ', пришлем вручную.' : '')));
+        cardL.appendChild(el('span', '', 'Заявки на полный отчет сейчас не принимаются.'));
       }
       lock.appendChild(cardL);
       rep.appendChild(lock);
@@ -322,7 +321,6 @@
         ev.preventDefault();
         window.open(pdfUrl, '_blank', 'noopener'); // другой домен: страница с отчетом не должна закрываться
       });
-      if (!full && leadOpen) a.addEventListener('click', function () { setTimeout(function () { openLead(state); }, 600); });
       acts.appendChild(a);
     }
     // Привязка отчета к кабинету (Issue #203, #284, docs/CABINET.md раздел 4а): в адрес кабинета уходит не ключ отчета, а
@@ -361,7 +359,7 @@
         });
       });
       acts.appendChild(cab);
-      cabNote = el('p', 'small muted arep-cab-note', 'Кабинет доступен клиентам Echo AI. Чтобы увидеть отчет, он не нужен.');
+      cabNote = el('p', 'small muted arep-cab-note', 'Бесплатный аудит доступен без кабинета.');
       var cabMsg = el('p', 'audit-msg err'); cabMsg.setAttribute('role', 'status'); cabNote.appendChild(cabMsg);
     }
     if (acts.childNodes.length) rep.appendChild(acts);
@@ -447,17 +445,14 @@
     note.appendChild(link);
   })();
 
-  // Окно «Полный отчет»: Telegram или телефон + согласие (отдельный документ /soglasie/).
-  function normContact(kind, v) {
-    v = v.trim();
-    if (kind === 'telegram') {
-      var m = /^(?:https?:\/\/)?(?:t\.me\/|telegram\.me\/)?@?([A-Za-z][A-Za-z0-9_]{4,31})\/?$/.exec(v);
-      return m ? '@' + m[1] : '';
-    }
-    var digits = v.replace(/[\s()\-]/g, '');
+  // Телефон отправляется только после явного согласия (документ /soglasie/).
+  function normPhone(value) {
+    var digits = value.replace(/[\s().-]/g, '');
     if (/^8\d{10}$/.test(digits)) digits = '+7' + digits.slice(1);
-    if (/^7\d{10}$/.test(digits)) digits = '+' + digits;
-    return /^\+\d{10,15}$/.test(digits) ? digits : '';
+    else if (/^\d{10}$/.test(digits)) digits = '+7' + digits;
+    else if (digits.charAt(0) !== '+') digits = '+' + digits;
+    if (digits.indexOf('+7') === 0 && digits.length !== 12) return '';
+    return /^\+[1-9]\d{9,14}$/.test(digits) ? digits : '';
   }
   function openLead(state) {
     if (!dlg || typeof dlg.showModal !== 'function' || dlg.open) return;
@@ -472,41 +467,47 @@
     var agree = lf.querySelector('[data-f=consent]');
     var send = lf.querySelector('[data-act=send]');
     function lsay(t, k) { lmsg.textContent = t; lmsg.className = 'audit-msg' + (k ? ' ' + k : ''); }
-    function kind() { var r = lf.querySelector('[data-f=kind]:checked'); return r ? r.value : 'telegram'; }
-    function hints() {
-      contact.placeholder = kind() === 'phone' ? '+7 999 123-45-67' : '@username или ссылка на Telegram';
-      contact.setAttribute('inputmode', kind() === 'phone' ? 'tel' : 'text');
-    }
-    Array.prototype.forEach.call(lf.querySelectorAll('[data-f=kind]'), function (r) {
-      r.name = 'lead-kind'; // группа переключателя; поле в форме method=dialog, в сеть не уходит
-      r.addEventListener('change', function () { hints(); lsay('', ''); });
+    dlg.addEventListener('close', function () {
+      dlg._state = null;
+      lf.reset();
+      lsay('', '');
     });
     lf.querySelector('[data-act=close]').addEventListener('click', function () { dlg.close(); });
     lf.addEventListener('submit', function (e) {
       e.preventDefault();
+      if (send.disabled) return;
       var st = dlg._state;
-      if (!st) { dlg.close(); return; }
-      var value = normContact(kind(), contact.value);
-      if (!value) { lsay(kind() === 'phone' ? 'Проверьте номер: нужен вид +7 999 123-45-67.' : 'Проверьте Telegram: нужен вид @username.', 'err'); contact.focus(); return; }
+      if (!st || st !== active) { dlg.close(); return; }
+      var value = normPhone(contact.value);
+      if (!value) { lsay('Введите полный номер телефона, например +7 999 123-45-67.', 'err'); contact.focus(); return; }
       if (!agree.checked) { lsay('Отметьте согласие на обработку персональных данных.', 'err'); agree.focus(); return; }
       send.disabled = true;
       lsay('Отправляем...', '');
-      call(st.api, 'POST', '/public/audit/' + encodeURIComponent(st.key) + '/lead', { contact: { kind: kind(), value: value }, consent: { version: st.form.getAttribute('data-consent') } }).then(function (res) {
-        if (res.status === 200 && res.body && res.body.key) {
+      call(st.api, 'POST', '/public/audit/' + encodeURIComponent(st.key) + '/lead', { contact: { kind: 'phone', value: value }, consent: { version: st.form.getAttribute('data-consent') } }).then(function (res) {
+        if (st !== active) return;
+        if (res.status === 200 && res.body.key === st.key && res.body.locked === false && res.body.full) {
           st.data = res.body;
           st.leadDone = true;
-          lf.reset();
-          hints();
-          lsay('', '');
-          dlg.close();
+          if (dlg._state === st && dlg.open) dlg.close();
           render(st);
-          st.say('Готово: полный отчет открыт ниже, PDF можно скачать.', 'ok');
-          st.form.querySelector('.audit-out').scrollIntoView({ block: 'start' });
+          st.say('Заявка принята. Полный PDF доступен для скачивания.', 'ok');
+          var out = st.form.querySelector('.audit-out');
+          var pdf = out.querySelector('[data-act=pdf]');
+          if (pdf) pdf.focus();
           return;
         }
+        if (dlg._state !== st || !dlg.open) return;
         var code = res.body && res.body.error;
-        lsay(code === 'bad_contact' ? 'Проверьте контакт.' : code === 'consent_version_mismatch' ? 'Текст согласия обновился. Обновите страницу и отметьте согласие снова.' : code === 'leads_disabled' ? 'Прием контактов временно выключен. Попробуйте позже.' : res.status === 429 ? 'Слишком много попыток. Попробуйте позже.' : 'Не получилось отправить. Попробуйте позже.', 'err');
-      }).catch(function () { lsay('Нет связи с сервером. Попробуйте позже.', 'err'); }).then(function () { send.disabled = false; });
+        var messages = {
+          bad_contact: 'Проверьте номер телефона.',
+          consent_version_mismatch: 'Текст согласия обновился. Обновите страницу и отметьте согласие снова.',
+          leads_disabled: 'Прием заявок временно выключен. Попробуйте позже.',
+          already_processed: 'Менеджер уже обработал эту заявку. Откройте отчет заново.',
+        };
+        lsay(messages[code] || (res.status === 429 ? 'Слишком много попыток. Попробуйте позже.' : 'Не получилось отправить. Попробуйте позже.'), 'err');
+      }).catch(function () {
+        if (dlg._state === st && dlg.open) lsay('Нет связи с сервером. Попробуйте позже.', 'err');
+      }).then(function () { send.disabled = false; });
     });
   }
 })();

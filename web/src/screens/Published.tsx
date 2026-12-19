@@ -1,6 +1,6 @@
-import { useId, useMemo, useState } from "react";
+import { useEffect, useId, useState } from "react";
 import { useApi } from "../api/context";
-import type { PublishedItem, PublishedResultItem } from "../api/types";
+import type { ArticleVisits, PublishedItem, PublishedResultItem } from "../api/types";
 import { errorText } from "../errors";
 import { Hint } from "../ui/Hint";
 import { KpiRow, KpiTile } from "../ui/KpiTile";
@@ -11,7 +11,6 @@ import ArticleCard from "./articles/ArticleCard";
 import { cell, fmtInt, fmtPos, indexShort, SPAN_TEXT, systemState, SYSTEM_LABEL, totals, windowOf, type Cell, type Span, type System } from "./articles/cardView";
 import { safeHttps } from "./ManualPublishing";
 import { CHANNEL } from "./PublishingCard";
-import { resultsByArticle } from "./results";
 
 /** Вышедшие материалы: дата, площадка, ссылка (Issue #317) и результаты по статьям в поиске (Issue #453). Подробности статьи
  * открываются по запросу (Issue 865). Результаты грузятся отдельно: сбой не прячет сам список. */
@@ -24,7 +23,7 @@ export default function Published() {
   );
 }
 
-type SortKey = "new" | "clicks" | "impressions";
+type SortKey = "new" | "clicks" | "impressions" | "visits";
 
 function NumCell({ c, label, pos }: { c: Cell; label: string; pos?: boolean }) {
   return (
@@ -42,10 +41,25 @@ export function PublishedList() {
   const [system, setSystem] = useState<System | null>(null);
   const [span, setSpan] = useState<Span>("after28");
   const [sort, setSort] = useState<SortKey>("new");
+  const [channel, setChannel] = useState("all");
+  const [from, setFrom] = useState("");
+  const [to, setTo] = useState("");
+  const [visitsEnabled, setVisitsEnabled] = useState(false);
+  const [visitPeriod, setVisitPeriod] = useState<"28" | "90">("28");
+  const [visits, setVisits] = useState<ArticleVisits | null>(null);
+  const [visitError, setVisitError] = useState(false);
+  const [minVisits, setMinVisits] = useState("");
+  useEffect(() => {
+    if (!visitsEnabled) return;
+    let active = true;
+    setVisits(null);
+    setVisitError(false);
+    api.getArticleVisits(visitPeriod).then((data) => { if (active) setVisits(data); }, () => { if (active) setVisitError(true); });
+    return () => { active = false; };
+  }, [api, visitsEnabled, visitPeriod]);
   const [open, setOpen] = useState<Set<string>>(new Set());
   const uid = useId();
   const results = res.status === "ready" ? res.data : undefined;
-  const byArticle = useMemo(() => resultsByArticle(results), [results]);
 
   if (q.status === "loading") return <LoadingBlock rows={4} label="Загружаем вышедшие материалы" />;
   if (q.status === "error") return <ErrorState title="Не удалось загрузить список" hint={errorText(q.error)} onRetry={q.retry} />;
@@ -54,8 +68,13 @@ export function PublishedList() {
 
   const sys: System = system ?? (results && systemState(results, "google").ok ? "google" : results && systemState(results, "yandex").ok ? "yandex" : "google");
   const state = systemState(results, sys);
-  const rowResult = (it: PublishedItem): PublishedResultItem | undefined => (it.channel === "site" && !it.withdrawn ? byArticle.get(it.article_id) : undefined);
-  const forSite = items.map(rowResult).filter((x): x is PublishedResultItem => !!x);
+  // Результаты относятся к конкретному адресу, а не только к статье. Не переносим числа на другую публикацию.
+  const rowResult = (it: PublishedItem): PublishedResultItem | undefined => {
+    if (it.channel !== "site" || it.withdrawn || !it.url) return undefined;
+    const found = results?.items.filter((r) => r.article_id === it.article_id && r.url === it.url) ?? [];
+    return found.length === 1 ? found[0] : undefined;
+  };
+  const forSite = [...new Map(items.map(rowResult).filter((x): x is PublishedResultItem => !!x).map((r) => [r.publication_id, r])).values()];
   const tot = totals(forSite, sys, span);
   const known = forSite.filter((r) => indexShort(r) !== "unknown");
   const inYandex = known.filter((r) => indexShort(r) === "yes").length;
@@ -63,8 +82,39 @@ export function PublishedList() {
     const r = rowResult(it);
     return r ? cell(windowOf(r, sys, span), f, fmtDate).value : null;
   };
-  const ordered = sort === "new" ? items : [...items].sort((a, b) => {
-    const x = metric(a, sort), y = metric(b, sort);
+  const visitCount = (it: PublishedItem): number | null => {
+    if (!visits || visits.status !== "ok" || it.channel !== "site" || it.withdrawn || !it.url || !it.published_at) return null;
+    const time = Date.parse(it.published_at);
+    if (!Number.isFinite(time)) return null;
+    const day = new Date(time).toISOString().slice(0, 10);
+    const matches = visits.items.filter((r) => r.url === it.url && r.published_on === day);
+    const n = matches.length === 1 ? matches[0].visits : null;
+    return typeof n === "number" && Number.isFinite(n) && n >= 0 ? n : null;
+  };
+  const channels = [...new Set(items.map((item) => item.channel))];
+  const filtered = items.filter((item) => {
+    if (channel !== "all" && item.channel !== channel) return false;
+    if (minVisits !== "") {
+      const count = visitCount(item), min = Number(minVisits);
+      if (!Number.isFinite(min) || min < 0 || count === null || count < min) return false;
+    }
+    if (!from && !to) return true;
+    if (!item.published_at) return false;
+    const time = Date.parse(item.published_at);
+    if (!Number.isFinite(time)) return false;
+    const day = new Date(time).toISOString().slice(0, 10);
+    return (!from || day >= from) && (!to || day <= to);
+  });
+  const dateValue = (it: PublishedItem) => {
+    const time = it.published_at ? Date.parse(it.published_at) : NaN;
+    return Number.isFinite(time) ? time : null;
+  };
+  const ordered = [...filtered].sort((a, b) => {
+    if (sort === "new") {
+      const x = dateValue(a), y = dateValue(b);
+      return x === null && y === null ? 0 : x === null ? 1 : y === null ? -1 : y - x;
+    }
+    const x = sort === "visits" ? visitCount(a) : metric(a, sort), y = sort === "visits" ? visitCount(b) : metric(b, sort);
     return x === null && y === null ? 0 : x === null ? 1 : y === null ? -1 : y - x;
   });
   const toggle = (id: string) => setOpen((s) => { const n = new Set(s); if (n.has(id)) n.delete(id); else n.add(id); return n; });
@@ -102,6 +152,17 @@ export function PublishedList() {
       </KpiRow>
 
       <section className="alist" aria-label="Вышедшие материалы">
+        <div className="row" aria-label="Фильтры публикаций">
+          <label>Площадка <select value={channel} onChange={(e) => setChannel(e.target.value)}><option value="all">Все площадки</option>{channels.map((key) => <option key={key} value={key}>{CHANNEL[key] ?? key}</option>)}</select></label>
+          <label>Дата выхода с <input type="date" value={from} onChange={(e) => setFrom(e.target.value)} /></label>
+          <label>Дата выхода по <input type="date" value={to} onChange={(e) => setTo(e.target.value)} /></label>
+        </div>
+        <p className="small muted">Итоги выше относятся ко всем публикациям. Визиты: люди из поиска без роботов, вошедшие на страницу сайта, по данным Яндекс Метрики. Это не просмотры публикаций в каналах.</p>
+        {!visitsEnabled ? <button type="button" className="btn sm" onClick={() => setVisitsEnabled(true)}>Загрузить визиты</button> : <div className="row">
+          <label>Период визитов <select value={visitPeriod} onChange={(e) => setVisitPeriod(e.target.value as "28" | "90")}><option value="28">28 дней</option><option value="90">90 дней</option></select></label>
+          <label>Минимум визитов <input type="number" min="0" step="1" value={minVisits} onChange={(e) => setMinVisits(e.target.value)} /></label>
+          <span className="small muted">{visitError ? "Не удалось загрузить визиты." : !visits ? "Загружаем визиты." : visits.status !== "ok" ? "За этот период нет полных данных о визитах." : `Период: ${fmtDate(visits.from)} - ${fmtDate(visits.to)}.`}</span>
+        </div>}
         <div className="alist-bar">
           <div className="seg-group">
             <span className="seg-cap">Система</span>
@@ -112,7 +173,7 @@ export function PublishedList() {
           </div>
           <div className="seg-group">
             <span className="seg-cap">Сначала</span>
-            <Segmented label="Порядок" size="sm" value={sort} onChange={setSort} options={[{ id: "new", label: "новые" }, { id: "clicks", label: "по переходам" }, { id: "impressions", label: "по показам" }]} />
+            <Segmented label="Порядок" size="sm" value={sort} onChange={setSort} options={[{ id: "new", label: "новые" }, { id: "clicks", label: "по переходам" }, { id: "impressions", label: "по показам" }, ...(visitsEnabled ? [{ id: "visits" as const, label: "по визитам" }] : [])]} />
           </div>
         </div>
         {res.status === "error" && (
@@ -129,6 +190,7 @@ export function PublishedList() {
           <span className="num">Позиция</span>
           <span />
         </div>
+        {ordered.length === 0 && <p className="small">По выбранным условиям публикаций нет.</p>}
         <ul className="arows" aria-label="Вышедшие материалы">
           {ordered.map((it) => {
             const link = safeHttps(it.url);
@@ -147,7 +209,8 @@ export function PublishedList() {
                       {fmtDate(it.published_at)} · {CHANNEL[it.channel] ?? it.channel}{it.host ? ` · ${it.host}` : ""}{it.manual ? " · вручную" : ""}
                     </div>
                     {it.blog && <div className="small muted">Статья передана в блог. Страница откроется после ближайшего обновления блога, обычно в течение часа.</div>}
-                    {link ? <a href={link} target="_blank" rel="noopener noreferrer" className="small">{link}</a> : <span className="small muted">Ссылка не указана</span>}
+                    {visitsEnabled && <div className="small muted">Визиты из поиска: {visitCount(it) === null ? "нет данных" : fmtInt(visitCount(it)!)}</div>}
+                    {link ? <a href={link} target="_blank" rel="noopener noreferrer" className="small">Открыть: {CHANNEL[it.channel] ?? it.channel}</a> : <span className="small muted">Ссылка не указана</span>}
                   </div>
                   <div className="arow-cell" data-label="В Яндексе">
                     {r ? (indexShort(r) === "yes" ? <Badge tone="ok">в поиске</Badge> : indexShort(r) === "no" ? <Badge tone="warn">не найдена</Badge> : <span className="muted">нет данных</span>) : <span className="muted">нет данных</span>}

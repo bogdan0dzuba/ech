@@ -1,19 +1,19 @@
 """Финансовый статус клиента и показатели выручки по договорам (решение 945, п. 4 и 6): назначение тарифа не
 оплата, внутренние, пробные и бесплатные вне выручки, пакет без цены считается отдельно."""
 import uuid
-from datetime import date, timedelta
+from datetime import UTC, date, datetime, timedelta
 
 import pytest
 from helpers import ORIGIN
 from notify_support import make_client
-from sqlalchemy import text
-from test_client_payments import add, boss, cid, petr  # noqa: F401  фикстуры оплат
+from sqlalchemy import select, text
+from test_client_payments import add, boss, cid, petr, tx  # noqa: F401  фикстуры оплат
 from test_service_package import plan_of
 
 from echo_api import service_package as sp
-from echo_api.finance import commerce
+from echo_api.finance import business, commerce
 from echo_api.finance import payments as pay
-from echo_api.finance.models import ClientPayment
+from echo_api.finance.models import ClientPayment, FinAccount, FinCategory, FinImport, FinTransaction
 
 H = {"Origin": ORIGIN}
 ON = date(2026, 12, 11)
@@ -24,7 +24,8 @@ PRICE = 1_230_000
 def clean(db):
     yield
     db.rollback()
-    db.execute(text("TRUNCATE finance.client_payment CASCADE"))
+    db.execute(text("TRUNCATE finance.client_payment, finance.fin_transaction, finance.fin_import, "
+                    "finance.fin_account CASCADE"))
     db.commit()
 
 
@@ -110,7 +111,8 @@ def test_route_returns_commerce_only_with_finance(boss, petr, db, monkeypatch): 
     monkeypatch.setattr(pay, "today", lambda: ON)
     client_id = cid(petr)
     body = boss.get("/api/admin/finance/clients").json()
-    assert set(body["commerce"]) >= {"mrr_minor", "expected_30d_minor", "price_missing"}
+    assert set(body["commerce"]) >= {"mrr_minor", "expected_30d_minor", "price_missing", "business"}
+    assert body["commerce"]["business"]["covered_today"] == 0
     item = next(i for i in body["items"] if i["id"] == client_id)
     assert item["commerce"]["finance_status"] == "no_tariff"
     assert boss.get(f"/api/admin/finance/clients/{client_id}").json()["commerce"]["finance_status"] == "no_tariff"
@@ -317,3 +319,92 @@ def test_debt_after_term_is_not_monthly_revenue(db):
     assert one(db, client)["finance_status"] == "overdue"
     summary, _ = commerce.build(db, ON, [client.id])
     assert (summary["paying"], summary["mrr_minor"], summary["expected_30d_minor"]) == (0, 0, PRICE)
+
+
+def test_business_distinguishes_contract_coverage_and_one_advance(db):
+    client, _ = setup(db, months=3)
+    setup(db)  # есть договор, но нет оплаты
+    setup(db, price=None)
+    db.add(ClientPayment(client_id=client.id, amount_minor=PRICE * 3, paid_on=ON,
+                         period_from=date(2026, 12, 1), period_to=date(2027, 2, 28)))
+    db.commit()
+    summary, _ = commerce.build(db, ON)
+    b = summary["business"]
+    assert (summary["paying"], b["covered_today"], summary["price_missing"]) == (3, 1, 1)
+    assert (summary["mrr_minor"], summary["avg_minor"], b["annual_minor"]) == (2 * PRICE, PRICE, 24 * PRICE)
+    assert (b["expected_missing"], b["estimate_missing"], summary["expected_30d_minor"]) == (1, 1, PRICE)
+    assert (b["marked_count"], b["marked_minor"]) == (1, PRICE * 3)
+    assert (b["estimated_month_minor"], b["estimated_debt_minor"]) == (2 * (PRICE * 11 // 31), PRICE * 11 // 31)
+    assert b["statement_minor"] is None and not b["statement_complete"] and b["difference_minor"] is None
+    assert "business" not in commerce.build(db, ON, [client.id])[0]
+
+
+def test_business_no_coverage_after_void_future_entry_gap_or_pause(db):
+    start = ON.replace(day=1)
+    stop = ON.replace(day=31)
+    for reason in ("void", "future", "gap", "suspended", "off", "internal"):
+        client, _ = setup(db)
+        row = ClientPayment(client_id=client.id, amount_minor=PRICE, paid_on=ON, period_from=start, period_to=stop)
+        if reason == "void":
+            row.voided_at, row.void_reason = datetime.now(UTC), "ошибка"
+        if reason == "future":
+            row.paid_on = ON + timedelta(days=1)
+        if reason == "gap":
+            row.period_from = ON
+        if reason == "suspended":
+            client.status = "suspended"
+        if reason == "off":
+            client.site_off_at = datetime.now(UTC)
+        if reason == "internal":
+            client.internal = True
+        db.add(row)
+        db.commit()
+    summary, _ = commerce.build(db, ON)
+    b = summary["business"]
+    assert (summary["paying"], b["covered_today"]) == (3, 0)
+    assert b["marked_count"] == 3  # реальные отметки внешних проектов не пропадают при паузе
+    assert b["estimated_debt_minor"] == 2 * (PRICE * 11 // 31) + PRICE * 10 // 31
+
+
+def test_accrual_counts_only_gaps_once_and_distributes_every_kopeck(db):
+    client, pkg = setup(db, price=10001, started=date(2024, 1, 31), at=date(2024, 1, 31))
+    start, end = date(2024, 1, 31), date(2024, 2, 28)
+    january, _ = business.accrued(pkg, [], start)
+    february, debt = business.accrued(pkg, [], end)
+    assert january + february == debt == 10001
+    spans = [(start, start), (date(2024, 2, 2), end), (date(2024, 2, 5), end)]
+    assert business.accrued(pkg, spans, end) == (february, 10001 * 2 // 29 - january)
+    sp.extend(db, client.id, None, days=4)
+    assert business.accrued(pkg, [], date(2024, 3, 3)) == (0, 10001)
+
+
+def test_statement_coverage_transfers_and_difference(db):
+    client, _ = setup(db)
+    paid(db, client, ON, ON)
+    db.add(ClientPayment(client_id=client.id, paid_on=ON, period_from=ON, period_to=ON, amount_minor=5, currency="USD"))
+    tx(db, client.id, amount=PRICE + 100)
+    tx(db, client.id, amount=10, deleted=True)
+    tx(db, client.id, amount=20, direction="out")
+    tx(db, client.id, amount=30, currency="USD")
+    transfer = db.get(FinTransaction, uuid.UUID(tx(db, client.id, amount=40)))
+    category = db.scalar(select(FinCategory).where(FinCategory.direction == "transfer"))
+    if not category:
+        category = FinCategory(name="Перевод", direction="transfer", dds_section="operating")
+        db.add(category)
+        db.flush()
+    transfer.category_id = category.id
+    account = db.scalar(select(FinAccount))
+    statement = FinImport(account_id=account.id, filename="test", sha256=uuid.uuid4().hex * 2, status="confirmed",
+                          period_from=ON.replace(day=2), period_to=ON)
+    db.add(statement)
+    db.commit()
+    b = business.receipts(db, ON)
+    assert (b["marked_minor"], b["marked_count"], b["statement_minor"]) == (PRICE, 1, PRICE + 100)
+    assert not b["statement_complete"] and b["difference_minor"] is None
+    statement.period_from = ON.replace(day=1)
+    db.commit()
+    b = business.receipts(db, ON)
+    assert b["statement_complete"] and b["difference_minor"] == -100
+    tx(db, None, amount=75)
+    b = business.receipts(db, ON)
+    assert b["unassigned_minor"] == 75 and b["difference_minor"] is None

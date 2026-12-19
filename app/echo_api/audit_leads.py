@@ -107,7 +107,7 @@ def lead_view(row: AuditReport) -> dict:
     expires = row.lead_at + timedelta(days=RETENTION_DAYS) if row.lead_at else None
     contact = None
     readable = None
-    if row.contact_enc is not None:
+    if row.contact_enc is not None and expires and expires > now():
         try:
             contact = mask(row.contact_kind, crypto.decrypt(row.contact_enc, row.id, "audit", "contact"))
             readable = True
@@ -178,9 +178,21 @@ def _locked(db: Session, report_id) -> AuditReport:
     return row
 
 
+def active_lead(db: Session, report_id) -> AuditReport:
+    """Блокировка до записи в журнал защищает от одновременного отзыва.
+    Не ждем суточной очистки, если срок уже вышел. Удалять по отзыву можно и после срока.
+    Выключение сбора новых заявок не отменяет согласие, данное по этой заявке.
+    """
+    row = _locked(db, report_id)
+    if (row.lead_at + timedelta(days=RETENTION_DAYS) <= now()
+            or not row.contact_enc or not row.consent_version or row.consent_version == "off"):
+        raise LeadError("not_found", 404)
+    return row
+
+
 def reveal(db: Session, actor: AppUser, report_id) -> dict:
     """Контакт целиком, только по явному действию менеджера. Каждый показ пишется в журнал (без значения)."""
-    row = _locked(db, report_id)
+    row = active_lead(db, report_id)
     try:
         value = crypto.decrypt(row.contact_enc, row.id, "audit", "contact")
     except crypto.KeyUnavailable:

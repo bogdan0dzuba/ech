@@ -47,7 +47,7 @@ describe("Аналитика", () => {
   it("шапка, фильтры и вкладки", async () => {
     show();
     expect(screen.getByRole("heading", { name: "Аналитика" })).toBeTruthy();
-    expect(screen.getAllByRole("tab").map((t) => t.textContent)).toEqual(["Обзор", "Источники и заявки", "Страницы и статьи", "Индексация"]);
+    expect(screen.getAllByRole("tab").map((t) => t.textContent)).toEqual(["Обзор", "Сравнить визиты", "Страницы и статьи", "Индексация"]);
     for (const g of ["Период", "Система", "Страницы"]) expect(screen.getByRole("group", { name: g })).toBeTruthy();
     await waitFor(() => expect(val("search", "clicks")).toBeTruthy());
   });
@@ -349,7 +349,7 @@ describe("Аналитика", () => {
     await waitFor(() => expect(api.getTrafficSources).toHaveBeenCalledWith(28, { range: undefined, source: "all" }));
     fireEvent.click(screen.getByRole("button", { name: "Яндекс" }));
     await waitFor(() => expect(api.getTrafficSources).toHaveBeenLastCalledWith(28, { range: undefined, source: "yandex" }));
-    fireEvent.click(screen.getByRole("tab", { name: "Источники и заявки" }));
+    fireEvent.click(screen.getByRole("tab", { name: "Сравнить визиты" }));
     fireEvent.click(screen.getByRole("button", { name: "Все системы" }));
     await waitFor(() => expect(api.getTrafficSources).toHaveBeenLastCalledWith(28, { range: undefined, source: "all" }));
     fireEvent.click(screen.getByRole("button", { name: "Яндекс" }));
@@ -711,7 +711,7 @@ describe("Аналитика", () => {
 
   it("вкладка из ?tab= открывается", async () => {
     show({ path: "/analytics?tab=sources" });
-    expect(screen.getByRole("tab", { name: "Источники и заявки" }).getAttribute("aria-selected")).toBe("true");
+    expect(screen.getByRole("tab", { name: "Сравнить визиты" }).getAttribute("aria-selected")).toBe("true");
     expect(await screen.findByText("Все источники")).toBeTruthy();
     expect(screen.getByText("Нейросети по системам", { exact: false })).toBeTruthy();
     expect(screen.getAllByText(/Заявка считается один раз, по источнику визита/)).toHaveLength(1);
@@ -848,6 +848,7 @@ describe("Аналитика в режиме поддержки", () => {
       getFreshNumbers: vi.fn(async () => demoFresh(state)),
       getInsights: vi.fn(async (p: AnalyticsPeriod, r?: DateRange) => demoInsights(state, p, r)),
       getMetricHistory: vi.fn(async (s, w) => demoSeries(state, s, w)),
+      getArticlesContribution: vi.fn(async () => null),
       // отметки поддержке открыты (префикс /api/site/health): числа Google в них не участвуют
       getChartMarkers: vi.fn(async (p, r) => demoMarkers(state, p, r)),
     };

@@ -10,6 +10,7 @@ import { articleBadge, articleDateCaption } from "../ui/status";
 import "../styles/articles.css";
 import ArticleCard from "./articles/ArticleCard";
 import { BlogStatusLine } from "./BlogConnect";
+import { PublishedList } from "./Published";
 
 type Filter = "review" | "work" | "published" | "all";
 const FILTERS: { id: Filter; label: string; match: (s: ArticleStatus) => boolean }[] = [
@@ -30,6 +31,7 @@ export default function Articles() {
   const api = useApi();
   const q = useAsync(() => api.listArticles(), [api]);
   const [filter, setFilter] = useState<Filter>("review");
+  const [section, setSection] = useState<"work" | "published">("work");
   const [open, setOpen] = useState<Set<string>>(new Set());
   const uid = useId();
 
@@ -45,6 +47,9 @@ export default function Articles() {
     <>
       <BlogStatusLine />
       <PageHead title="Статьи на согласовании и в работе" sub={waiting > 0 ? `${plural(waiting, "статья ждет", "статьи ждут", "статей ждут")} вашего решения. Без вашего согласия ничего не публикуется.` : "Вы утверждаете статью, потом она выходит по расписанию."} />
+      <ScrollTabs label="Раздел статей" idPrefix="articles-section" value={section} onChange={setSection} items={[{ id: "work", label: "Согласование и история" }, { id: "published", label: "Публикации по площадкам" }]} />
+      {section === "published" ? <PublishedList /> : <>
+      <p className="small"><Link to="/strategy">Открыть план месяца</Link></p>
       <ScrollTabs
         label="Фильтр статей"
         idPrefix="articles-filter"
@@ -89,6 +94,7 @@ export default function Articles() {
           </ul>
         </section>
       )}
+      </>}
     </>
   );
 }

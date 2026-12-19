@@ -22,7 +22,7 @@ H = {"Origin": ORIGIN}
 CLAIM = "/api/audit/claim"
 LIST = "/api/audit/reports"
 CONSENT = "2026-12-01"
-SECRET_CONTACT = "@secret_visitor_name"
+SECRET_CONTACT = "+79990000001"
 
 
 @pytest.fixture(autouse=True)
@@ -44,7 +44,7 @@ def report(db, host="example.ru", lead=False, runner=None, prober=None):
     if lead:
         db.merge(PlatformSetting(key="audit_consent_version", value=CONSENT))
         db.commit()
-        audit_service.submit_lead(db, row, "198.51.100.200", "telegram", SECRET_CONTACT, CONSENT, get_settings())
+        audit_service.submit_lead(db, row, "198.51.100.200", "phone", SECRET_CONTACT, CONSENT, get_settings())
     return row, key
 
 
@@ -130,7 +130,7 @@ def test_lead_after_claim_unlocks_cabinet_report(owner, db):
     assert web.get(f"{LIST}/{row.id}").json()["full"] is None
     db.merge(PlatformSetting(key="audit_consent_version", value=CONSENT))
     db.commit()
-    audit_service.submit_lead(db, db.get(AuditReport, row.id), "198.51.100.201", "telegram", SECRET_CONTACT, CONSENT,
+    audit_service.submit_lead(db, db.get(AuditReport, row.id), "198.51.100.201", "phone", SECRET_CONTACT, CONSENT,
                               get_settings())
     assert len(web.get(f"{LIST}/{row.id}").json()["full"]["checks"]) == 8
 
@@ -227,7 +227,7 @@ def test_lead_contact_never_reaches_cabinet(owner, db):
     for r in answers:
         assert r.status_code == 200
         text_ = r.text
-        assert SECRET_CONTACT not in text_ and "secret_visitor" not in text_ and CONSENT not in text_
+        assert SECRET_CONTACT not in text_ and CONSENT not in text_
         assert "contact" not in text_ and "consent" not in text_
     db.expire_all()
     after = db.get(AuditReport, row.id)
@@ -417,7 +417,7 @@ def test_v2_detail_locked_then_unlocked(owner, db):
     listed = web.get(LIST).json()[0]
     assert listed["scores"]["seo"]["value"] == d["summary"]["scores"]["seo"]["value"]
     _consent(db)
-    audit_service.submit_lead(db, db.get(AuditReport, row.id), "198.51.100.230", "telegram", SECRET_CONTACT, CONSENT,
+    audit_service.submit_lead(db, db.get(AuditReport, row.id), "198.51.100.230", "phone", SECRET_CONTACT, CONSENT,
                               get_settings())
     full = web.get(f"{LIST}/{row.id}").json()
     assert full["locked"] is False and full["pages"]["scope"] == "all" and full["pages"]["checked"] == 30

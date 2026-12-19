@@ -28,13 +28,21 @@ const TABS: { id: Tab; label: string }[] = [
 ];
 const isTab = (v: string | null): v is Tab => TABS.some((t) => t.id === v);
 
-const PERIOD_OPTIONS: SegOption<AnalyticsPeriod>[] = [
+type PeriodChoice = AnalyticsPeriod | "week";
+const PERIOD_OPTIONS: SegOption<PeriodChoice>[] = [
+  { id: "week", label: "7 дней" },
   ...(["28", "90", "start"] as MetricPeriod[]).map((id) => ({ id, label: PERIOD_LABEL[id], short: id === "start" ? "С начала" : undefined })),
   { id: "custom", label: "Свои даты", short: "Свои" },
 ];
 
 /** Сегодня по Москве YYYY-MM-DD: позже сервер даты не принимает (bad_range). */
 const todayMsk = () => new Date(Date.now() + 3 * 3_600_000).toISOString().slice(0, 10);
+/** Последние семь закрытых дней: источники с задержкой три дня, календарь Москвы. */
+export function closedWeek(today = todayMsk()): DateRange {
+  const midnight = Date.parse(`${today}T00:00:00Z`);
+  const back = (days: number) => new Date(midnight - days * 86_400_000).toISOString().slice(0, 10);
+  return { from: back(9), to: back(3) };
+}
 const MAX_DAYS = 366;
 /** Проверка своего диапазона как у сервера (analytics_scope.parse_range): текст ошибки или null. */
 export function rangeError(from: string, to: string, today = todayMsk()): string | null {
@@ -216,11 +224,13 @@ export default function Analytics() {
   const [params, setParams] = useSearchParams();
   const raw = params.get("tab");
   const tab: Tab = isTab(raw) ? raw : "overview";
-  const [period, setPeriod] = useState<AnalyticsPeriod>("28");
+  const [period, setPeriod] = useState<PeriodChoice>("28");
   // свой диапазон применяется кнопкой; пока он не выбран, «Свои даты» показывают выбор, а числа прежнего периода
   const [range, setRange] = useState<DateRange | null>(null);
-  const [lastFixed, setLastFixed] = useState<MetricPeriod>("28");
-  const shownPeriod: AnalyticsPeriod = period === "custom" && !range ? lastFixed : period;
+  const [lastFixed, setLastFixed] = useState<MetricPeriod | "week">("28");
+  const active = period === "custom" && !range ? lastFixed : period;
+  const shownPeriod: AnalyticsPeriod = active === "week" ? "custom" : active;
+  const shownRange = active === "week" ? closedWeek() : active === "custom" ? range : null;
   const [picked, setSystem] = useState<System>("all");
   const [scope, setScope] = useState<Scope>("site");
   // без Google «Все системы» это только Яндекс; Google в переключателе выключен с причиной
@@ -242,21 +252,22 @@ export default function Analytics() {
       <div className="stack an-page">
         {filters && (
           <div className="an-toolbar" role="toolbar" aria-label="Фильтры аналитики">
-            <Segmented<AnalyticsPeriod> label="Период" value={period} options={PERIOD_OPTIONS} onChange={(v) => { setPeriod(v); if (v !== "custom") setLastFixed(v); }} />
+            <Segmented<PeriodChoice> label="Период" value={period} options={PERIOD_OPTIONS} onChange={(v) => { setPeriod(v); if (v !== "custom") setLastFixed(v); }} />
             {googleOffered && tab !== "pages" && <Segmented label="Система" value={system} options={systemOptions} onChange={setSystem} />}
             {tab === "overview" && <Segmented label="Страницы" value={support ? "site" : scope} options={scopeOptions} onChange={setScope} />}
           </div>
         )}
         {filters && period === "custom" && <RangePicker value={range} onApply={setRange} />}
-        {filters && period === "custom" && !range && <p className="small muted" data-role="range-shown">Пока даты не выбраны, показан период «{periodLabel(lastFixed)}».</p>}
+        {filters && active === "week" && period === "week" && <p className="small muted" data-role="range-shown">Показан период: {periodLabel("custom", shownRange)}. Прошлый период той же длины идет сразу перед ним.</p>}
+        {filters && period === "custom" && !range && <p className="small muted" data-role="range-shown">Пока даты не выбраны, показан период «{lastFixed === "week" ? "7 дней" : periodLabel(lastFixed)}».</p>}
         {filters && period === "custom" && range && <p className="small muted" data-role="range-shown">Показан период: {periodLabel("custom", range)}. Прошлый период той же длины идет сразу перед ним.</p>}
         <ScrollTabs items={TABS} value={tab} onChange={go} label="Разделы аналитики" idPrefix="an-tab" controls="an-panel" />
         <div id="an-panel" role="tabpanel" aria-labelledby={`an-tab-${tab}`} className="stack-lg">
-          {tab === "overview" && <Overview period={shownPeriod} range={range} system={system} scope={support ? "site" : scope} google={shown} support={support} openTab={go} />}
+          {tab === "overview" && <Overview period={shownPeriod} range={shownRange} system={system} scope={support ? "site" : scope} google={shown} support={support} openTab={go} />}
           {/* режим поддержки: /api/published/results вне ALLOWED_GET (app/echo_api/support.py), сервер ответил бы 403; не
               запрашиваем и говорим прямо. /api/site/traffic-sources с PR 748 поддержке открыт, вкладку откроет Issue 761 */}
-          {tab === "sources" && (support ? <SupportClosed /> : <Sources period={shownPeriod} range={range} system={system} />)}
-          {tab === "pages" && <Pages period={shownPeriod === "custom" ? lastFixed : shownPeriod} custom={shownPeriod === "custom"} support={support} />}
+          {tab === "sources" && (support ? <SupportClosed /> : <Sources period={shownPeriod} range={shownRange} system={system} />)}
+          {tab === "pages" && <Pages period={shownPeriod === "custom" ? (lastFixed === "week" ? "28" : lastFixed) : shownPeriod} custom={shownPeriod === "custom"} week={active === "week"} support={support} />}
           {tab === "indexing" && <Indexing />}
         </div>
       </div>

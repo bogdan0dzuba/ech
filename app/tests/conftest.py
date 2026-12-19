@@ -1,15 +1,16 @@
 import os
 
 import pytest
-from echo_api.gateway import get_gateway
-from echo_api.main import app
-from echo_api.publishing.restore_guard import IDENTITY_SQL
 from fastapi.testclient import TestClient
 from helpers import FakeGateway
 from shard_distribution import shard_files
 from shard_timing import ShardTimings
 from sqlalchemy import event, text
 from sqlalchemy.engine import Engine
+
+from echo_api.gateway import get_gateway
+from echo_api.main import app
+from echo_api.publishing.restore_guard import IDENTITY_SQL
 
 TABLES = (
     "audit_hit, audit_report, notify_tg_update, notify_report_message, notify_message, notify_link_code, notify_chat, "

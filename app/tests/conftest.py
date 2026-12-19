@@ -36,7 +36,7 @@ TABLES = (
     "ai_probe_spend, ai_probe_answer, ai_probe_run, ai_brand_alias, ai_panel_question, ai_panel, "
     "wm_snapshot, wm_query, site, site_probe, site_plan, site_metric, wm_sync, site_baseline_item, site_baseline, "
     "brief, app_user, "
-    "client"
+    "support_session, service_package_event, site_speed_run, client"
 )
 
 
@@ -210,21 +210,52 @@ def env(monkeypatch):
     monkeypatch.delenv("ECHO_CONSENT_VERSION", raising=False)
 
 
+# Финансовая схема очищается вместе с public. В alembic_version остаются сведения о миграциях.
+FINANCE_TABLES = (
+    "finance.client_payment, finance.fin_balance_check, finance.fin_transaction, finance.fin_import, "
+    "finance.fin_counterparty_rule, finance.fin_category, finance.fin_account"
+)
+CLEAN_TABLES = tuple(name.strip() for name in (TABLES + ", " + FINANCE_TABLES).split(","))
+
+
+def _cleanup_sql(tables):
+    """Имена берутся только из констант тестового набора. Один запрос очищает все таблицы."""
+    deletes = " ".join("DELETE FROM %s;" % name for name in tables)
+    # TRUNCATE сохраняет прежнюю семантику при запуске под ролью без права менять replication_role.
+    return ("DO $cleanup$ BEGIN IF current_setting('is_superuser') = 'on' THEN "
+            "PERFORM set_config('session_replication_role', 'replica', true); "
+            + deletes + " PERFORM set_config('session_replication_role', 'origin', true); "
+            "ELSE TRUNCATE %s CASCADE; END IF; END; $cleanup$" % ", ".join(tables))
+
+
+@pytest.fixture(autouse=True)
+def clean_test_database(request):
+    """Очистка до каждого теста нужна и для тестов, открывающих сессии без фикстуры db.
+
+    После теста сессии закрываются своими владельцами. Фиксация нужна перед тестом,
+    поскольку приложение открывает независимые соединения и фиксирует данные.
+    """
+    if not os.getenv("DATABASE_URL") or os.getenv("ECHO_TESTS_ALLOW_TRUNCATE") != "1":
+        return
+    from echo_api.database import session_factory
+
+    with session_factory()() as s:
+        s.execute(text(_cleanup_sql(CLEAN_TABLES)))
+        if "db" in request.fixturenames:
+            s.execute(text(GUARD_ROW))  # вставляем с обычными триггерами
+        s.commit()
+
+
 @pytest.fixture
 def db(env):
-    """Сессия отдельной тестовой базы. Очистка таблиц только при явном разрешении (CI): иначе тест пропускается."""
+    """Сессия разрешенной одноразовой базы; очистка выполняется перед тестом."""
     if not os.getenv("DATABASE_URL") or os.getenv("ECHO_TESTS_ALLOW_TRUNCATE") != "1":
         pytest.skip("нужны DATABASE_URL тестовой базы и ECHO_TESTS_ALLOW_TRUNCATE=1")
     from echo_api.database import session_factory
 
     with session_factory()() as s:
-        s.execute(text("TRUNCATE %s CASCADE" % TABLES))
-        s.execute(text(GUARD_ROW))  # опознание базы как после миграции 0033: без строки публикатор держит запрет
-        s.commit()
         yield s
         s.rollback()
-        s.execute(text("TRUNCATE %s CASCADE" % TABLES))
-        s.commit()
 
 
 @pytest.fixture

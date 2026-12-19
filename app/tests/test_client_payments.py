@@ -197,7 +197,9 @@ def test_overlap_needs_confirmation_adjacent_does_not(boss, petr, db):
     r = add(boss, target, period_from="2027-02-01", period_to="2027-04-30", allow_overlap=True)
     assert r.status_code == 200 and r.json()["overlap"] is True
     assert db.scalar(select(func.count()).select_from(ClientPayment)) == 3
-    detail = db.scalars(select(PlatformAuditLog.detail).where(PlatformAuditLog.action == "payment.create")).all()
+    detail = db.scalars(
+        select(PlatformAuditLog.detail).where(PlatformAuditLog.action == "payment.create").order_by(PlatformAuditLog.id)
+    ).all()
     assert [d["overlap"] for d in detail] == [False, False, True]
     assert all("amount_minor" not in d and "900000" not in stable_text(d) for d in detail)  # без сумм в журнале
 

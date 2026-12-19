@@ -118,6 +118,34 @@ class MatrixTests(unittest.TestCase):
         self.assertTrue(check[0].rstrip().endswith(" %d" % n), check[0])
 
 
+class BackendGateTests(unittest.TestCase):
+    def test_workflow_check_required(self):
+        jobs = yaml.safe_load(CI.read_text(encoding="utf-8"))["jobs"]
+        gate = jobs["backend"]
+        self.assertIn("backend-check", gate["needs"])
+        self.assertEqual(jobs["backend-check"]["if"], jobs["backend-part"]["if"])
+        self.assertEqual(jobs["backend-check"]["needs"], "changes")
+        step = next(s for s in gate["steps"] if s.get("id") == "parts")
+        self.assertEqual(step["env"]["CHECK"], "${{ needs.backend-check.result }}")
+        for changes, code, parts, check, ok, run in (
+            ("success", "true", "success", "success", True, "true"),
+            ("failure", "", "success", "success", True, "true"),
+            ("success", "false", "skipped", "skipped", True, "false"),
+            ("success", "true", "success", "failure", False, ""),
+            ("success", "true", "success", "skipped", False, ""),
+            ("failure", "false", "skipped", "skipped", False, ""),
+            ("success", "false", "skipped", "failure", False, ""),
+            ("success", "true", "failure", "success", False, ""),
+        ):
+            with self.subTest(changes=changes, code=code, parts=parts, check=check), tempfile.TemporaryDirectory() as d:
+                out = Path(d) / "out"
+                out.touch()
+                env = dict(os.environ, CHANGES=changes, CODE=code, PARTS=parts, CHECK=check, GITHUB_OUTPUT=str(out))
+                result = subprocess.run(SHELLS[0] + [step["run"]], env=env, capture_output=True)
+                self.assertEqual(result.returncode == 0, ok, result.stdout)
+                self.assertEqual(out.read_text().strip(), "run=" + run if run else "")
+
+
 READ = re.compile(r"read_text|read_bytes|open\(|readFile|import |import\(|glob|\?raw|fetch\(")
 DOC = re.compile(r"""docs/([\w./-]+\.\w+)|["']docs["']\s*/\s*["']([\w./-]+)["']""")
 SCAN = ("app", "scripts", "web/src", "web/e2e", "web/scripts", "site/src", "site/scripts")

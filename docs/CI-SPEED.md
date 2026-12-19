@@ -98,8 +98,13 @@ alembic upgrade head && pytest -q -n 4 --dist loadfile
   равен `success` только если все части прошли).
 - Замер по одному запуску (описание PR 1058): от старта «Что изменено» до конца `backend` 7:14 -> 5:05, самый долгий pytest
   355 -> 200 с; машинное время заданий backend выросло 11,8 -> 15,1 мин (подготовка повторяется на каждой машине).
-  Критический путь теперь часть 1: только в ней YAML, unittest scripts, ruff и полный цикл миграций (около 55 с до pytest).
+  Критический путь теперь (до PR 1068) часть 1: только в ней YAML, unittest scripts, ruff и полный цикл миграций (около 55 с до pytest).
   Итог по 10-20 запускам после слияния: #931.
+- PR 1068 (#1066): разбор всех workflow как YAML, unittest scripts (`test_check_workflow_secrets`, `test_check_test_shards`,
+  `test_ci_paths`, `test_deploy_auto_gate`, `test_review_gate`), `check_workflow_secrets.py` и `test-wait-checks.sh` идут
+  отдельным заданием `backend: проверка workflow` (`backend-check`) параллельно частям, с тем же условием запуска.
+  Итог `backend` зеленый, только если и части, и это задание `success`; при только документах оба пропущены. На части 1
+  остаются ruff и полный цикл миграций.
 - Откат и смена числа частей: число стоит в трех местах (матрица `part`, `ECHO_TEST_SHARD` и аргумент
   `check_test_shards.py` в задании `backend`), менять вместе; scripts/test_ci_paths.py (MatrixTests) сверяет все три.
 

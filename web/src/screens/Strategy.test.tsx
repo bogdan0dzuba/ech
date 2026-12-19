@@ -202,13 +202,21 @@ describe("Стратегия продвижения", () => {
 
   it.each(["scheduled", "paused"] as const)("при состоянии %s показывает историю стратегии без новых действий", async (promotion) => {
     const owner = me("owner");
+    const saved = state({ stale: ["brief_changed"] });
+    saved.strategy!.plan = {
+      items: [{ key: "калькулятор котл", stage: "review", date: "2026-12-17", date_kind: "plan", late: true, article_id: "a1", url: null }],
+      schedule: { status: "ok", reason: null, basis: "preview", from: "2026-12-17", per_month: 4, window_days: 30, lead_days: 2 },
+      reserve: [], swap: false,
+    };
     const api = show({
       me: vi.fn().mockResolvedValue({ ...owner, projects: [{ id: "c", name: "Магазин", slug: "m", current: true, role: "owner", site_url: null, promotion }] }),
-      getStrategy: vi.fn().mockResolvedValue(state({ stale: ["brief_changed"] })),
+      getStrategy: vi.fn().mockResolvedValue(saved),
     });
     await screen.findByRole("table", { name: "План месяца" });
     expect(screen.getByText(/Сохраненный план доступен для просмотра/)).toBeTruthy();
-    expect(document.body.textContent).not.toMatch(/Соберите стратегию|Согласуйте план кнопкой|Лишнюю тему уберите/);
+    expect(screen.getByText("Статья на согласовании")).toBeTruthy();
+    expect(screen.getByRole("link", { name: "Открыть статью" }).getAttribute("href")).toBe("/articles/a1");
+    expect(document.body.textContent).not.toMatch(/Соберите стратегию|Согласуйте план кнопкой|Лишнюю тему уберите|вашего решения|согласовать план сегодня/);
     expect(screen.queryByRole("button", { name: /Собрать стратегию|Собрать заново/ })).toBeNull();
     expect(screen.queryByRole("button", { name: "Согласовать план месяца" })).toBeNull();
     expect(screen.queryByRole("button", { name: "Отклонить" })).toBeNull();

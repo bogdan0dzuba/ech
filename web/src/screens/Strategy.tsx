@@ -234,7 +234,7 @@ function Body({ data, owner, team, act, busy, held }: {
               Лишнюю тему уберите кнопкой «Отклонить», вместо нее можно взять тему из резерва («Заменить»), а свое замечание к теме оставьте в «Комментарии»: он ничего не отклоняет. Согласуйте план кнопкой под таблицей, каждую статью вы утвердите отдельно. Спрос и похожие страницы: в «Все темы по группам» ниже.
             </p>}
             {held && <p className="small muted">Сохраненный план доступен для просмотра. Даты в нем могут измениться.</p>}
-            <PlanMonth key={owner ? "edit" : "read"} data={data} owner={owner} act={act} busy={busy} />
+            <PlanMonth key={owner ? "edit" : "read"} data={data} owner={owner} held={held} act={act} busy={busy} />
           </>
         )}
         {s.approved ? (

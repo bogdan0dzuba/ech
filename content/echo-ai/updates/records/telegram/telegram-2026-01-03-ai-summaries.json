@@ -1,0 +1,22 @@
+{
+  "id": "telegram-2026-01-03-ai-summaries",
+  "platform": "telegram",
+  "category": "ai_search",
+  "event_date": "2026-01-03",
+  "end_date": null,
+  "status": "published",
+  "scope": "see_source",
+  "importance": "major",
+  "title": "Telegram добавил краткие пересказы публикаций с ИИ",
+  "summary": "Длинные публикации каналов можно кратко пересказать с помощью ИИ. На страницах Instant View краткое изложение появляется автоматически.",
+  "echo_advice": "Формулировать ключевой факт и контекст явно, разделять факты и оценки. Проверять, не теряет ли краткий пересказ важные ограничения. Это не доказательство изменения ранжирования.",
+  "source_url": "https://telegram.org/blog/new-design-ai-summaries",
+  "checked_at": "2026-12-12",
+  "editorial_status": "published",
+  "date_basis": "Дата официального сообщения Telegram; часовой пояс не уточнен.",
+  "what_to_measure": "Точность краткого пересказа, сохранение контекста и ограничений",
+  "interpretation_limit": "Пересказ не доказывает изменение порядка результатов.",
+  "audience": "Редакторы длинных публикаций",
+  "guide_id": "ai-visibility",
+  "published_at": "2026-12-12"
+}

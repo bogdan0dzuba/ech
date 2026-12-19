@@ -78,6 +78,25 @@
           "url": "https://yandex.ru/support/webmaster/ru/service/alice-answers"
         }
       ]
+    },
+    {
+      "id": "telegram",
+      "name": "Telegram",
+      "group": "social",
+      "order": 30,
+      "title": "Обновления Telegram: поиск, рекомендации и развитие каналов",
+      "description": "Хронология изменений поиска публикаций, рекомендаций каналов и пересказов с ИИ в Telegram по официальным сообщениям платформы.",
+      "heading": "Обновления Telegram",
+      "lead": "Изменения внутреннего поиска и рекомендаций Telegram по официальным сообщениям. Внутренняя видимость и индексация внешними поисковиками оцениваются раздельно.",
+      "source_prefixes": [
+        "https://telegram.org/blog/"
+      ],
+      "sources": [
+        {
+          "label": "Официальный блог Telegram",
+          "url": "https://telegram.org/blog/"
+        }
+      ]
     }
   ],
   "categories": [

@@ -52,7 +52,9 @@ def _url(raw: str) -> str:
         url = normalize_site_url(raw)
     except ValueError:
         raise HTTPException(422, "bad_url") from None
-    if len(url.removeprefix("https://")) > projects.MAX_NAME:
+    host = url.removeprefix("https://")
+    if (len(host) > projects.MAX_NAME or host.rsplit(".", 1)[-1].isdigit()
+            or any(label.startswith("-") or label.endswith("-") for label in host.split("."))):
         raise HTTPException(422, "bad_url")
     return url
 

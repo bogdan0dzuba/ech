@@ -2117,6 +2117,31 @@ export const scenarios = {
     await noOverflow("Доска после переноса");
   },
 
+  async domainMove({ page, check, go, noOverflow, noYo, shot }) {
+    await go("/admin/clients/c2?mock=admin&mock_login=1&mock_domain_move=1");
+    const panel = page.getByRole("region", { name: "Переход на другой домен" });
+    const button = (name) => panel.getByRole("button", { name, exact: true });
+    await button("Сменить домен").click();
+    await panel.getByRole("combobox").selectOption("relocation");
+    await panel.getByLabel("Новый домен").fill("www.ventprom.example");
+    check(await button("Подготовить карточку").isDisabled(), "повтор домена с www не создает проекта");
+    await panel.getByLabel("Новый домен").fill("new-ventprom.example");
+    await button("Подготовить карточку").click();
+    await button("Подтвердить создание").click();
+    const pay = panel.getByRole("link", { name: "Запишите фактическую оплату" });
+    check(await pay.getAttribute("href") === "/admin/finance/payments/c-new", "оплата относится к новой карточке");
+    await button("Выдать доступ").click();
+    await button("Подтвердить выдачу доступа").click();
+    await panel.getByText(/Доступ не выдан/).waitFor();
+    await noOverflow("переход на новый домен до оплаты");
+    await noYo("переход на новый домен");
+    await shot("1047-domain-move");
+    await button("Отменить подготовку").click();
+    await button("Подтвердить отмену").click();
+    await panel.getByText(/Подготовка отменена/).waitFor();
+    await noOverflow("отмена перехода");
+  },
+
   async proposalPrint({ page, check, go, noOverflow, noYo, shot }) {
     await go("/admin/leads?mock=admin&mock_login=1&mock_proposal=1");
     await page.getByRole("button", { name: "Переговоры", exact: true }).click();

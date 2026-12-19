@@ -151,7 +151,8 @@ def test_permissions_fresh_login_and_observation(boss, petr, source, gw, db, mon
 
 
 def test_explicit_decisions_and_no_retargeting(boss, source, db):  # noqa: F811
-    for url in ("localhost", "https://127.0.0.1", "target.example/there", "target.example?a=1",
+    for url in ("localhost", "https://127.0.0.1", "127.01", "-bad.example", "bad-.example",
+                "target.example/there", "target.example?a=1",
                 "target.example#name", "target.example:443", "https://name@target.example", "a.internal"):
         r = boss.post(path(source), headers=H, json={**BODY, "url": url})
         assert r.status_code == 422 and r.json()["error"] == "bad_url"

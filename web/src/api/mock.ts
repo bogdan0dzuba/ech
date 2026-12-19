@@ -1464,6 +1464,8 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
   const publicLead = ({ value: _value, ...l }: AuditLead & { value: string }): AuditLead => ({ ...l });
   // Изолированный пример для проверки печати в демо. Утверждение и содержимое живут до перезагрузки.
   const proposalExample = params.get("mock_proposal") === "1";
+  const moveExample = params.get("mock_domain_move") === "1";
+  let moveTarget: { id: string; url: string } | null = null;
   const versions: AuditProposal[] = [];
   function demoEvidence(id: string): AuditProposalSource {
     needSuper();
@@ -3977,10 +3979,28 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
         facts: demoAdminFacts(s),
       };
     },
-    async getDomainMove() { return { available: false, pending: null }; },
-    async prepareDomainMove() { throw new ApiRequestError("demo_only", 409); },
-    async activateDomainMove() { throw new ApiRequestError("demo_only", 409); },
-    async cancelDomainMove() { throw new ApiRequestError("demo_only", 409); },
+    async getDomainMove(id) {
+      needAdmin();
+      return moveExample && id === "c2" ? { available: true, pending: moveTarget } : { available: false, pending: null };
+    },
+    async prepareDomainMove(id, body) {
+      needSuper();
+      if (!moveExample || id !== "c2" || moveTarget) throw new ApiRequestError("demo_only", 409);
+      moveTarget = { id: "c-new", url: body.url };
+      return moveTarget;
+    },
+    async activateDomainMove(id, body) {
+      needSuper();
+      if (!moveExample || id !== "c2" || moveTarget?.id !== body.project_id) throw new ApiRequestError("demo_only", 409);
+      throw new ApiRequestError("payment_required", 409);
+    },
+    async cancelDomainMove(id, body) {
+      needSuper();
+      if (!moveExample || id !== "c2" || !moveTarget || moveTarget.id !== body.project_id) throw new ApiRequestError("demo_only", 409);
+      const old = moveTarget;
+      moveTarget = null;
+      return old;
+    },
     async getClientOverview(clientId: string): Promise<AdminClientCard> {
       await delay(120);
       needAdmin();

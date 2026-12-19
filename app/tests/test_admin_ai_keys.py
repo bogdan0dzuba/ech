@@ -225,10 +225,6 @@ SUPER_ONLY = {
     ("/api/admin/clients/{client_id}/brief-public/export", "POST"),  # только владелец (Issue #96, решение 20)
     ("/api/admin/clients/{client_id}/generation-input", "POST"),  # архив для генерации с облачным брифом (Issue #514)
     ("/api/admin/clients/{client_id}/topics-input", "POST"),  # вход треда набора тем с облачным брифом (Issue #516)
-    ("/api/admin/clients/{client_id}/domain-move", "GET"),
-    ("/api/admin/clients/{client_id}/domain-move", "POST"),
-    ("/api/admin/clients/{client_id}/domain-move/activate", "POST"),
-    ("/api/admin/clients/{client_id}/domain-move/cancel", "POST"),
     ("/api/admin/clients/{client_id}/slug", "POST"),  # переименовать slug клиента (Issue #457)
     ("/api/admin/brief-exports/{export_id}/copy-deleted", "POST"),  # копия брифа удалена у получателя (Issue #371)
     ("/api/admin/deletion-requests/{request_id}/approve", "POST"),  # решение по заявке на удаление данных (Issue #195)
@@ -243,6 +239,11 @@ SUPER_ONLY = {
 }
 # статусы и оплаты клиентов: тоже раздел «finance» (Issue #93)
 PAYMENTS = {("/api/admin/finance/lead-credit", "GET"), ("/api/admin/finance/lead-credit", "POST"),
+            # Переход на другой домен требует одновременно clients и finance.
+            ("/api/admin/clients/{client_id}/domain-move", "GET"),
+            ("/api/admin/clients/{client_id}/domain-move", "POST"),
+            ("/api/admin/clients/{client_id}/domain-move/activate", "POST"),
+            ("/api/admin/clients/{client_id}/domain-move/cancel", "POST"),
             ("/api/admin/finance/organizations", "GET"), ("/api/admin/finance/organizations", "POST"),
             ("/api/admin/finance/organizations/{organization_id}", "PUT"),
             ("/api/admin/finance/organizations/projects/{client_id}", "PUT"),

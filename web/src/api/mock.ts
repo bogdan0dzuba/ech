@@ -3562,10 +3562,37 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       if (!l) throw new ApiRequestError("not_found", 404);
       return { id, kind: l.contact_kind ?? "", value: l.value };
     },
-    async listOrganizations() { needSuper(); return { today: DEMO_TODAY, organizations: [], projects: [], history: [] }; },
+    async listOrganizations() {
+      needSuper();
+      const projects = demoFin.clients.filter((c) => c.id !== "c1").map((c) => {
+        const terms = demoCommerce(c.id);
+        return { id: c.id, name: c.name, site_url: c.site_url, slug: c.id, organization_id: null, link_id: null,
+          active: true, covered: ["paid", "expiring"].includes(terms.finance_status ?? ""), mrr_minor: terms.price_minor };
+      });
+      return { today: DEMO_TODAY, organizations: [], projects, history: [] };
+    },
     async createOrganization() { throw new ApiRequestError("demo_only", 409); },
     async setOrganization() { throw new ApiRequestError("demo_only", 409); },
-    async getProfitability() { throw new ApiRequestError("not_found", 404); },
+    async getProfitability(month, byArticles) {
+      needSuper();
+      if (month && month !== DEMO_TODAY.slice(0, 7)) throw new ApiRequestError("not_found", 404);
+      // Демо содержит отметки оплат. Истории договоров и расходов в нем нет.
+      const sites = demoFin.clients.map((c) => {
+        const internal = c.id === "c1";
+        const payments = demoFin.payments.filter((p) => p.client_id === c.id && !p.voided_at &&
+          p.paid_on >= DEMO_TODAY.slice(0, 7) + "-01" && p.paid_on <= DEMO_TODAY);
+        return { id: c.id, name: c.name, site_url: c.site_url, articles: 0, organization_id: null,
+          organization_state: internal ? "internal" as const : "missing" as const,
+          accrual_state: internal ? "internal" as const : "changed" as const,
+          marked_minor: payments.length ? payments.reduce((sum, p) => sum + p.amount_minor, 0) : null,
+          accrued_minor: null, covered_minor: null, direct_minor: null, models_minor: null,
+          unknown_probes: 0, conflict: false, margin_minor: null, share_minor: null, result_minor: null };
+      });
+      return { month: DEMO_TODAY.slice(0, 7), today: DEMO_TODAY, through: DEMO_TODAY,
+        grouping_until: DEMO_TODAY + "T12:00:00+03:00", by_articles: byArticles,
+        organizations: [], sites, entries: [], transactions: [], subscription_minor: null,
+        allocated_minor: null, direct_minor: null };
+    },
     async recordSiteCost() { throw new ApiRequestError("demo_only", 409); },
     async voidSiteCost() { throw new ApiRequestError("demo_only", 409); },
     async listLeadAttribution() { return { enabled: false, total: 0, linked: 0, credited: 0, items: [] }; },

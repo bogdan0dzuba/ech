@@ -80,7 +80,8 @@ def linked_project_id(db: Session, report_id: uuid.UUID) -> uuid.UUID | None:
         return None
     return db.scalar(select(SalesEvent.client_id).select_from(AuditReport)
                      .join(SalesEvent, SalesEvent.id == _latest_id())
-                     .where(AuditReport.id == report_id, *_active(), SalesEvent.client_id.in_(_projects())))
+                     .where(AuditReport.id == report_id, *_active(), SalesEvent.client_id.in_(_projects()),
+                            AuditReport.client_id.is_(None) | (AuditReport.client_id == SalesEvent.client_id)))
 
 
 def _staff(db: Session) -> list[str]:
@@ -178,6 +179,8 @@ def detail(db: Session, actor: AppUser, report_id: uuid.UUID) -> dict:
     out = {"events": events, "can_link": can_link, "status": row.lead_status}
     if can_link:
         query = _projects().add_columns(Site.url).outerjoin(Site, Site.client_id == Client.id)
+        if row.client_id is not None:
+            query = query.where(Client.id == row.client_id)
         choices = []
         for cid, url in db.execute(query.order_by(Site.url, Client.id)):
             try:
@@ -202,6 +205,8 @@ def record(db: Session, actor: AppUser, report_id: uuid.UUID, data: dict) -> dic
     if kind in ("link", "unlink"):
         if kind == "link":
             project_id = data["project_id"]
+            if row.client_id is not None and row.client_id != project_id:
+                raise LeadError("project_unavailable", 409)
             if not db.scalar(_projects().where(Client.id == project_id).with_for_update()):
                 raise LeadError("project_unavailable", 409)
             if event.client_id is not None:

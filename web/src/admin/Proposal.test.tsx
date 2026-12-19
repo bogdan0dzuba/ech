@@ -108,7 +108,7 @@ describe("Коммерческое предложение", () => {
 
     fireEvent.click(await screen.findByRole("button", { name: "Печать или сохранение в PDF" }));
     await waitFor(() => expect(child.print).toHaveBeenCalledOnce());
-    const headings = within(child.document.body).getAllByRole("heading", { level: 3 });
+    const headings = Array.from(child.document.body.querySelectorAll("h3"));
     expect(headings.map((item) => item.textContent)).toEqual([
       "Главный вывод", "Поисковая видимость", "Нейросети", "Конкуренты", "Темы", "Кейсы и площадки", "Первый месяц",
     ]);
@@ -182,7 +182,7 @@ describe("Коммерческое предложение", () => {
     ["отзыва согласия или истечения срока", "not_found", 404, "Заявка или версия больше недоступна."],
     ["снятия права на заявки", "section_closed", 403, "Доступно сотрудникам с правом работы с заявками."],
     ["входа в режим поддержки", "support_mode", 403, "Доступно сотрудникам с правом работы с заявками."],
-  ])("перепроверяет доступ к печати после %s", async (_reason, code, status, message) => {
+  ] as const)("перепроверяет доступ к печати после %s", async (_reason, code, status, message) => {
     const child = mockPrintWindow();
     const listAuditProposals = vi.fn()
       .mockResolvedValueOnce({ enabled: true, items: [approved], source: draft.source })

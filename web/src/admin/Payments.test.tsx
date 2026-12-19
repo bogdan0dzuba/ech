@@ -189,6 +189,15 @@ describe("Обзор бизнеса", () => {
     expect(list).toHaveBeenCalledTimes(1);
   });
 
+  it("предупреждает о неизвестной дате паузы и не показывает нулевой долг", async () => {
+    const paused = { ...business, pause_missing: 1, estimated_debt_minor: null };
+    const response = normalizeFinClients({ items: [], today: "2026-12-11", commerce: { ...commerce, business: paused } });
+    at("/admin/finance/payments", { listPaymentClients: vi.fn().mockResolvedValue(response) });
+    expect(await screen.findByText(/неизвестных дат паузы пропущено договоров — 1/)).toBeTruthy();
+    expect(screen.getByText("Долг на сегодня, оценка за весь срок").nextElementSibling?.textContent).toBe("нет данных");
+    expect(screen.getByText(/День остановки исключаем/)).toBeTruthy();
+  });
+
   it("нет цены и нет данных о поступлениях не становятся нулем", () => {
     const raw = { ...commerce, mrr_minor: 1.5 };
     expect(normalizeFinClients({ items: [], commerce: raw }).commerce).toBeNull();

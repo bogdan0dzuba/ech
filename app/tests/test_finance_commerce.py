@@ -14,6 +14,7 @@ from echo_api import service_package as sp
 from echo_api.finance import business, commerce
 from echo_api.finance import payments as pay
 from echo_api.finance.models import ClientPayment, FinAccount, FinCategory, FinImport, FinTransaction
+from echo_api.models import AuditLog, ServicePackageEvent
 
 H = {"Origin": ORIGIN}
 ON = date(2026, 12, 11)
@@ -408,3 +409,59 @@ def test_statement_coverage_transfers_and_difference(db):
     tx(db, None, amount=75)
     b = business.receipts(db, ON)
     assert b["unassigned_minor"] == 75 and b["difference_minor"] is None
+
+
+@pytest.mark.parametrize("reason", ["suspended", "site_off"])
+def test_paused_debt_keeps_worked_days_but_no_active_contract(db, reason):
+    c, _ = setup(db, price=3100, at=ON)
+    stop = datetime(2026, 12, 6, 21, 30, tzinfo=UTC)  # 7 декабря по Москве
+    if reason == "suspended":
+        c.status = "suspended"
+        c.status_changed_at = stop
+    else:
+        c.site_off_at = stop
+    db.commit()
+    paid(db, c, date(2026, 12, 1), date(2026, 12, 2))
+    for day in (ON, date(2027, 1, 5)):
+        summary, _ = commerce.build(db, day)
+        assert (summary["paying"], summary["mrr_minor"], summary["expected_30d_minor"]) == (0, 0, 0)
+        b = summary["business"]
+        assert b["covered_today"] == 0 and b["estimated_month_minor"] is None
+        assert b["estimated_debt_minor"] == 400 and b["pause_missing"] == 0
+    db.add(ClientPayment(client_id=c.id, amount_minor=400, paid_on=ON, period_from=date(2026, 12, 3),
+                         period_to=date(2026, 12, 6)))
+    db.commit()
+    assert commerce.build(db, ON)[0]["business"]["estimated_debt_minor"] == 0
+    c.status = "closed"
+    db.commit()
+    assert commerce.build(db, ON)[0]["business"]["estimated_debt_minor"] is None
+
+
+def test_paused_debt_unknown_stop_then_dated_history(db):
+    c, pkg = setup(db, price=3100, at=ON)
+    c.status = "suspended"
+    db.commit()
+    unknown = commerce.build(db, ON)[0]["business"]
+    assert unknown["estimated_debt_minor"] is None and unknown["pause_missing"] == 1
+    db.add(ServicePackageEvent(client_id=c.id, package_id=pkg.id, action="suspend",
+                               created_at=datetime(2026, 12, 5, tzinfo=pay.MSK)))
+    db.commit()
+    known = commerce.build(db, ON)[0]["business"]
+    assert known["estimated_debt_minor"] == 400 and known["pause_missing"] == 0
+
+
+def test_resuming_does_not_restore_debt_for_overlapping_pauses(db):
+    c, pkg = setup(db, price=3100, at=ON)
+    for action, day in (("suspend", 3), ("resume", 7)):
+        db.add(ServicePackageEvent(client_id=c.id, package_id=pkg.id, action=action,
+                                   created_at=datetime(2026, 12, day, tzinfo=pay.MSK)))
+    for action, day in (("site.off", 5), ("site.on", 9)):
+        db.add(AuditLog(client_id=c.id, actor_role="client", action=action,
+                        created_at=datetime(2026, 12, day, tzinfo=pay.MSK)))
+    db.commit()
+    paid(db, c, ON.replace(day=2), ON.replace(day=5))
+    summary, _ = commerce.build(db, ON)
+    assert summary["paying"] == 1 and summary["mrr_minor"] == 3100
+    # Работа 1 и 2 числа и с 9 по 11 декабря. Только 2 декабря покрыто оплатой.
+    assert summary["business"]["estimated_month_minor"] == 500
+    assert summary["business"]["estimated_debt_minor"] == 400

@@ -1,6 +1,6 @@
 // @vitest-environment node
 import { describe, expect, it } from "vitest";
-import { activityText, whenText } from "./view";
+import { activityText, publishLabel, READY_LABEL, whenText } from "./view";
 
 // 18.12.2026 12:00 по Москве = 09:00 UTC
 const NOW = Date.parse("2026-12-18T09:00:00Z");
@@ -19,5 +19,17 @@ describe("даты по Москве (решение 945)", () => {
     expect(activityText(null, null, NOW)).toBe("Еще не входил");
     expect(activityText(null, "2026-12-10T10:00:00Z", NOW)).toBe("нет данных");
     expect(activityText("2026-12-18T08:00:00Z", "2026-12-10T10:00:00Z", NOW)).toBe("Сегодня, 11:00");
+  });
+});
+
+describe("готовность подключений и канал публикации", () => {
+  it("различает подключенный, ручной, отключенный и неизвестный канал", () => {
+    expect(READY_LABEL).toBe("Подключения готовы");
+    expect(publishLabel("connected").label).toBe("Канал подключен");
+    expect(publishLabel("manual").label).toBe("Публикует клиент");
+    expect(publishLabel("action_required").label).toBe("Не подключена");
+    expect(publishLabel("error").label).toBe("Сбой доступа");
+    expect(publishLabel(null).label).toBe("Нет данных");
+    expect(publishLabel("unexpected").label).toBe("Нет данных");
   });
 });

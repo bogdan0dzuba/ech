@@ -98,7 +98,7 @@ export default function ClientActions({ row, canRename, canManageFinance, canMan
               <span className="muted">{c.publishing_paused.reason || "причина не указана"}</span>
             </p>
           ) : (
-            <p className="small muted">Идут по расписанию. Паузу ставит админ или сам клиент.</p>
+            <p className="small muted">Пауза не установлена. Паузу ставит админ или клиент.</p>
           )}
         </div>
         {c.publishing_paused ? (

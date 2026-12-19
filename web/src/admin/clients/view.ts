@@ -10,8 +10,8 @@ export const STAGE: Record<ClientStage, { label: string; hint: string }> = {
   connecting: { label: "Подключает аналитику", hint: "Подключение начато, счетчик или сайт в Вебмастере не выбраны" },
   analytics_connected: { label: "Аналитика подключена", hint: "Метрика и Вебмастер выбраны: клиент готов к сбору чисел; публикация статей готовится отдельно" },
 };
-/** «Готов к работе» (поручение владельца 18.12, п. 4): не этап, а итог двух готовностей, сервер дает поле ready. */
-export const READY_LABEL = "Готов к работе";
+/** Готовность подключений: аналитика и подключенный либо ручной канал, сервер дает поле ready. */
+export const READY_LABEL = "Подключения готовы";
 /** Этап это готовность аналитики (решение 926): публикация статей своей строкой и своим следующим действием. */
 export const STAGES: ClientStage[] = ["registered", "site_added", "connecting", "analytics_connected"];
 
@@ -112,8 +112,8 @@ export function loginText(methods: ClientLoginMethod[] | undefined): string {
 }
 
 export const PUBLISH: Record<string, { label: string; tone?: Tone }> = {
-  connected: { label: "Автоматически", tone: "ok" },
-  manual: { label: "Клиент ставит сам", tone: "ok" },
+  connected: { label: "Канал подключен", tone: "ok" },
+  manual: { label: "Публикует клиент", tone: "ok" },
   team_pending: { label: "Настраиваем мы", tone: "warn" },
   developer_pending: { label: "Ждем помощника клиента", tone: "warn" },
   action_required: { label: "Не подключена", tone: "warn" },

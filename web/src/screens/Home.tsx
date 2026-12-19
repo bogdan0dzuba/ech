@@ -255,9 +255,23 @@ export default function Home() {
           </Link>
         </div>
       </section>
-      <FirstDiagnostics me={me} />
+      <FirstDiagnostics me={me} compact={Boolean(me.site)} />
     </>
   ) : null;
+
+  const packageCard = (
+    <PackageNow
+      results={res}
+      resultsFailed={results.status === "error"}
+      resultsLoading={results.status === "loading" && !res}
+      waiting={articles.status === "ready" ? articles.data.filter((a) => a.status === "in_review").length : articles.status === "failed" ? null : "loading"}
+      edits={!me.site ? 0 : res && results.status !== "error" ? res.planned.edits_waiting : null}
+      periodLabel={PERIOD_LABEL[period]}
+      siteOff={Boolean(me.client.site_off)}
+      connection={!me.site ? undefined : pc.status === "loading" ? "loading" : pc.status === "ready" ? { state: pc.data.state, publisher: pc.data.publisher } : null}
+      support={support}
+    />
+  );
 
   return (
     <>
@@ -318,6 +332,7 @@ export default function Home() {
           </section>
         )}
         {!me.site && launchCard}
+        {!me.site && packageCard}
         {me.site ? (
           <>
             <Section
@@ -337,18 +352,7 @@ export default function Home() {
                 <Next data={res} needCount={needCount} needFailed={needFailed} />
               </div>
             )}
-            {/* за 10 секунд: за что платите, что вышло, что делаем, что ждет согласия, когда следующая публикация (приоритет 6, 18.12) */}
-            <PackageNow
-              results={res}
-              resultsFailed={results.status === "error"}
-              resultsLoading={results.status === "loading" && !res}
-              waiting={articles.status === "ready" ? articles.data.filter((a) => a.status === "in_review").length : articles.status === "failed" ? null : "loading"}
-              edits={!me.site ? 0 : res && results.status !== "error" ? res.planned.edits_waiting : null}
-              periodLabel={PERIOD_LABEL[period]}
-              siteOff={Boolean(me.client.site_off)}
-              connection={!me.site ? undefined : pc.status === "loading" ? "loading" : pc.status === "ready" ? { state: pc.data.state, publisher: pc.data.publisher } : null}
-              support={support}
-            />
+            {packageCard}
             <details className="sec">
               <summary>Подробности результатов и состояния сайта</summary>
               <div className="stack-lg">

@@ -335,6 +335,29 @@ describe("Главная: порядок первого экрана", () => {
     expect(screen.getByRole("heading", { name: "Работа и результаты" })).toBeTruthy();
   });
 
+  it("ошибки диагностики остаются видимыми при незавершенном запуске", async () => {
+    await show(base, {
+      getBrief: vi.fn().mockResolvedValue({ data: {}, updated_at: null }),
+      getSitePlan: vi.fn().mockRejectedValue(new Error("offline")),
+    });
+    expect(await screen.findByText("Нет данных: не удалось загрузить состояние диагностики.")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Повторить" })).toBeTruthy();
+  });
+
+  it("готовая диагностика без замечаний доступна в подробностях", async () => {
+    await show(base, {
+      getBrief: vi.fn().mockResolvedValue({ data: {}, updated_at: null }),
+      getSitePlan: vi.fn().mockResolvedValue({
+        site: "https://ventprom.example", running: false, waiting: false, outdated: false,
+        plan: { status: "ok", totals: { items: 0, high: 0 }, crawl: { checked: 5 } },
+      }),
+    });
+    const summary = await screen.findByText("Подробности диагностики сайта");
+    expect((summary.parentElement as HTMLDetailsElement).open).toBe(false);
+    fireEvent.click(summary);
+    expect(screen.getByText(/Замечаний не найдено/)).toBeTruthy();
+  });
+
   it("без сайта показывает первый шаг запуска", async () => {
     await show({ ...base, site: null });
     await screen.findByRole("heading", { name: "Запуск" });

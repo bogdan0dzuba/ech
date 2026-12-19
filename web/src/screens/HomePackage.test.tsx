@@ -1,4 +1,4 @@
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { ApiProvider } from "../api/context";
@@ -86,8 +86,10 @@ describe("Главная: ваш пакет и ход работы", () => {
     await waitFor(() => expect(fact("next")).toBeTruthy());
     expect(fact("next")!.textContent).toContain("21.12");
     expect(fact("next")!.textContent).toContain("Монтаж вентиляции");
-    // блок первый на экране
-    expect(document.querySelector(".home")!.firstElementChild!.contains(fact("plan"))).toBe(true);
+    // Показатели сайта и работа по статьям выше пакета.
+    const site = screen.getByRole("heading", { name: "Весь сайт" });
+    const pack = screen.getByRole("heading", { name: "Ваш пакет и ход работы" });
+    expect(site.compareDocumentPosition(pack) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });
 
   it("тариф не назначен: так и написано, без нулей и без «сделано»", async () => {
@@ -107,6 +109,7 @@ describe("Главная: ваш пакет и ход работы", () => {
     // статьи на согласовании и ближайшая публикация известны без пакета
     await waitFor(() => expect(fact("next")).toBeTruthy());
     expect(fact("approve")!.textContent).toContain("1 статья на согласовании");
+    fireEvent.click(screen.getByText("Подробности результатов и состояния сайта"));
     expect(screen.getByRole("heading", { name: "Работа и результаты" })).toBeTruthy();
   });
 
@@ -176,8 +179,10 @@ describe("Главная: ваш пакет и ход работы", () => {
   it("мини-блок «Нейросети»: замеры только без поиска не называются «не запущены» (приемка PR 947, Н5)", async () => {
     const run = { planned_for: "2026-12-14", measured_on: "2026-12-14", status: "done", panel_version: 1, conclusion: true, mention_share: 0.4, link_share: null, note: null, general_total: 3, general_answered: 3, branded: { total: 0, answered: 0, linked: 0 }, series_break: false };
     await show({ getAiResults: vi.fn().mockResolvedValue({ panel_version: 1, next_planned: null, systems: [{ system: "chatgpt", kind: "model", model: "m", model_version: null, region_applied: null, history: [run] }], questions: [] }) });
+    fireEvent.click(screen.getByText("Подробности замеров нейросетей"));
     const block = (await screen.findByRole("heading", { name: "Нейросети" })).closest("section")!;
     await waitFor(() => expect(block.querySelector('[data-ai="no_search"]')).toBeTruthy());
     expect(block.textContent).not.toContain("не запущены");
   });
 });
+

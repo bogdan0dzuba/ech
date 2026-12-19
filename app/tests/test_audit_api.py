@@ -462,6 +462,32 @@ def test_pdf_locked_and_full(pub, db, leads_on):
     assert opened.content.startswith(b"%PDF") and len(opened.content) > len(closed.content)
 
 
+def test_pdf_scope_checks_current_lead_after_limiting(pub, db, leads_on, monkeypatch):
+    key = start(pub).json()["key"]
+    path = f"/public/audit/{key}/pdf"
+    locked = pub.get(path + "?scope=full")
+    assert locked.status_code == 409 and locked.json() == {"error": "report_locked"}
+    assert locked.headers["cache-control"] == "no-store"
+    assert lead(pub, key).status_code == 200
+    preview = pub.get(path + "?scope=preview")
+    full = pub.get(path + "?scope=full")
+    assert preview.content.startswith(b"%PDF") and full.content.startswith(b"%PDF")
+    assert len(preview.content) < len(full.content)
+    assert pub.get(path + "?scope=unknown").status_code == 422
+
+    original = audit_service.check_hit
+
+    def revoke(session, *args, **kwargs):
+        original(session, *args, **kwargs)
+        with audit_service.session_factory()() as writer:
+            writer.execute(text("UPDATE audit_report SET lead_at = now() - interval '366 days'"))
+            writer.commit()
+
+    monkeypatch.setattr(audit_service, "check_hit", revoke)
+    denied = pub.get(path + "?scope=full")
+    assert denied.status_code == 409 and denied.json() == {"error": "report_locked"}
+
+
 def test_expired_lead_closes_public_report_and_pdf_before_cleanup(pub, db, leads_on):
     key = start(pub).json()["key"]
     path = "/public/audit/" + key
@@ -480,6 +506,7 @@ def test_expired_lead_closes_public_report_and_pdf_before_cleanup(pub, db, leads
     assert closed.status_code == 200 and closed.content.startswith(b"%PDF")
     assert len(closed.content) < len(opened.content)
 
+    assert pub.get(path + "/pdf?scope=full").json() == {"error": "report_locked"}
     renewed = lead(pub, key)
     assert renewed.status_code == 200 and renewed.json()["full"] is not None
     db.expire_all()

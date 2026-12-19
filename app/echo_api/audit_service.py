@@ -18,6 +18,8 @@ from collections import deque
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
+from typing import Literal
+from uuid import UUID
 
 from sqlalchemy import delete, func, select, text, update
 from sqlalchemy.orm import Session
@@ -488,6 +490,28 @@ def lead_is_current(row: AuditReport) -> bool:
     """Доступ к полному отчету заканчивается по сроку заявки, даже если очистка еще не прошла."""
     cutoff = datetime.now(UTC) - timedelta(days=audit_leads.RETENTION_DAYS)
     return row.lead_at is not None and row.lead_at > cutoff
+
+PdfScope = Literal["preview", "full"]
+
+
+def pdf_report(db: Session, report_id: UUID, scope: PdfScope | None, *,
+               key: str | None = None, client_id: UUID | None = None) -> tuple[AuditReport, bool]:
+    """После проверки лимита заново сверяем право чтения и срок заявки, даже если объект уже есть в сессии.
+    Старая ссылка без scope получает доступную часть. Явно запрошенный вариант не подменяем другим."""
+    if (key is None) == (client_id is None):
+        raise AuditError("not_found", 404)
+    access = AuditReport.key_sha256 == key_hash(key) if key is not None else AuditReport.client_id == client_id
+    query = select(AuditReport).where(AuditReport.id == report_id, access).execution_options(populate_existing=True)
+    row = db.scalar(query.with_for_update(read=True))
+    if row is None:
+        raise AuditError("not_found", 404)
+    if row.status != "done" or not row.result:
+        raise AuditError("not_ready", 409)
+    unlocked = scope != "preview" and lead_is_current(row)
+    if scope == "full" and not unlocked:
+        raise AuditError("report_locked", 409)
+    return row, unlocked
+
 
 
 def view(row: AuditReport, db: Session, settings: Settings) -> dict:

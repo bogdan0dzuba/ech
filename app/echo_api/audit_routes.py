@@ -122,16 +122,17 @@ def claim_token(key: str, request: Request, db: Session = Depends(get_db)):
 
 
 @router.get("/{key}/pdf")
-def pdf(key: str, request: Request, db: Session = Depends(get_db)):
+def pdf(key: str, request: Request, db: Session = Depends(get_db), scope: audit_service.PdfScope | None = None):
     try:
         row = load(db, request, key)
         if row.status != "done" or not row.result:
             raise AuditError("not_ready", 409)
+        report_id = row.id
         audit_service.check_hit(db, "pdf", audit_service.visitor_subject(client_ip(request)),
                                 audit_service.LIMIT_PDF, scope="visitor")
+        row, unlocked = audit_service.pdf_report(db, report_id, scope, key=key)
     except AuditError as exc:
         return error(exc)
-    unlocked = audit_service.lead_is_current(row)
     data = audit_service.audit_checks.full(row.result) if unlocked else audit_service.audit_checks.preview(row.result)
     ac = audit_service.audit_checks
     content = audit_pdf.render(audit_service.display_domain(row.host), audit_service._iso(row.checked_at), row.site_status, data,

@@ -131,7 +131,7 @@ def pdf(key: str, request: Request, db: Session = Depends(get_db)):
                                 audit_service.LIMIT_PDF, scope="visitor")
     except AuditError as exc:
         return error(exc)
-    unlocked = row.lead_at is not None
+    unlocked = audit_service.lead_is_current(row)
     data = audit_service.audit_checks.full(row.result) if unlocked else audit_service.audit_checks.preview(row.result)
     ac = audit_service.audit_checks
     content = audit_pdf.render(audit_service.display_domain(row.host), audit_service._iso(row.checked_at), row.site_status, data,

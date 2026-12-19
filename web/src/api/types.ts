@@ -1813,6 +1813,7 @@ export interface FinCommerce {
 }
 /** Сводка раздела «Финансы». Даты относятся к текущему месяцу по Москве. */
 export interface BusinessSummary {
+  history_missing?: number | null;
   pause_missing?: number | null;
   paid_organizations?: number | null;
   covered_without_organization?: number | null;
@@ -3308,7 +3309,7 @@ export interface AuditProposal {
   id: string; version: number; status: "draft" | "approved"; created_at: string; author: string;
   approved_at: string | null; approved_by: string | null; source: AuditProposalSource; content: AuditProposalContent;
 }
-export interface AuditProposalList { enabled: boolean; items: AuditProposal[]; source: AuditProposalSource }
+export interface AuditProposalList { enabled: boolean; lead_at: string; items: AuditProposal[]; source: AuditProposalSource }
 export interface LeadAttribution {
   enabled: boolean;
   total: number;
@@ -3332,7 +3333,7 @@ export interface Api {
   getSale(id: string): Promise<SaleDetail>;
   recordSale(id: string, input: SaleInput): Promise<SaleDetail>;
   listAuditProposals(leadId: string): Promise<AuditProposalList>;
-  createAuditProposal(leadId: string, content: AuditProposalContent): Promise<AuditProposal>;
+  createAuditProposal(leadId: string, content: AuditProposalContent, expectedLeadAt: string): Promise<AuditProposal>;
   approveAuditProposal(leadId: string, proposalId: string): Promise<AuditProposal>;
   listLeadAttribution(): Promise<LeadAttribution>;
   assignLeadCredit(input: { expected_link: string; payment_id: string; report_id: string; expected_version: string | null; reason: string }): Promise<{ id: string }>;

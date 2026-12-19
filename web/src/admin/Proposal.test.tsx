@@ -69,7 +69,7 @@ afterEach(() => vi.restoreAllMocks());
 
 describe("Коммерческое предложение", () => {
   it("выключенная функция скрывает форму коммерческого предложения", async () => {
-    const listAuditProposals = vi.fn().mockResolvedValue({ enabled: false, items: [], source: draft.source });
+    const listAuditProposals = vi.fn().mockResolvedValue({ lead_at: lead.lead_at, enabled: false, items: [], source: draft.source });
     open({ listAuditProposals });
     expect(await screen.findByText("Сохранение коммерческих предложений выключено.")).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Сохранить черновик" })).toBeNull();
@@ -86,8 +86,8 @@ describe("Коммерческое предложение", () => {
   it("сохраняет введенные условия, утверждает по явному действию и печатает семь разделов без карточки заявки", async () => {
     const child = mockPrintWindow();
     const listAuditProposals = vi.fn()
-      .mockResolvedValueOnce({ enabled: true, items: [], source: draft.source })
-      .mockResolvedValue({ enabled: true, items: [approved], source: draft.source });
+      .mockResolvedValueOnce({ lead_at: lead.lead_at, enabled: true, items: [], source: draft.source })
+      .mockResolvedValue({ lead_at: lead.lead_at, enabled: true, items: [approved], source: draft.source });
     const createAuditProposal = vi.fn().mockResolvedValue(draft);
     const approveAuditProposal = vi.fn().mockResolvedValue(approved);
     open({ listAuditProposals, createAuditProposal, approveAuditProposal });
@@ -101,7 +101,7 @@ describe("Коммерческое предложение", () => {
       fireEvent.change(screen.getByLabelText(label), { target: { value } });
     }
     fireEvent.click(screen.getByRole("button", { name: "Сохранить черновик" }));
-    await waitFor(() => expect(createAuditProposal).toHaveBeenCalledWith(lead.id, draft.content));
+    await waitFor(() => expect(createAuditProposal).toHaveBeenCalledWith(lead.id, draft.content, lead.lead_at));
     const approveButton = await screen.findByRole("button", { name: "Утвердить версию" }) as HTMLButtonElement;
     expect(approveButton.disabled).toBe(true);
     expect(screen.queryByRole("button", { name: "Печать или сохранение в PDF" })).toBeNull();
@@ -143,7 +143,7 @@ describe("Коммерческое предложение", () => {
       page_sample: 23,
       findings: [{ area: "search" as const, title: "Более новая диагностика", status: "ok", summary: "Главная" }],
     };
-    const page = { enabled: true, items: [stored], source: currentSource };
+    const page = { lead_at: lead.lead_at, enabled: true, items: [stored], source: currentSource };
     let confirmPrint = () => {};
     const deferred = new Promise<typeof page>((resolve) => { confirmPrint = () => resolve(page); });
     const listAuditProposals = vi.fn().mockResolvedValueOnce(page).mockReturnValueOnce(deferred);
@@ -187,31 +187,101 @@ describe("Коммерческое предложение", () => {
     ["отзыва согласия или истечения срока", "not_found", 404, "Заявка или версия больше недоступна."],
     ["снятия права на заявки", "section_closed", 403, "Доступно сотрудникам с правом работы с заявками."],
     ["входа в режим поддержки", "support_mode", 403, "Доступно сотрудникам с правом работы с заявками."],
-  ] as const)("перепроверяет доступ к печати после %s", async (_reason, code, status, message) => {
+    ["смены обращения", "version_conflict", 409, "Заявка изменилась."],
+    ["удаления обращения", "gone", 410, "Заявка изменилась."],
+  ] as const)("перепроверяет доступ к печати после %s", async (_reason, code, status, _message) => {
     const child = mockPrintWindow();
     const listAuditProposals = vi.fn()
-      .mockResolvedValueOnce({ enabled: true, items: [approved], source: draft.source })
+      .mockResolvedValueOnce({ lead_at: lead.lead_at, enabled: true, items: [approved], source: draft.source })
       .mockRejectedValueOnce(new ApiRequestError(code, status));
     open({ listAuditProposals });
     fireEvent.click(await screen.findByRole("button", { name: "Печать или сохранение в PDF" }));
-    expect(await screen.findByText(message)).toBeTruthy();
+    expect(await screen.findByText(/Заявка изменилась или больше недоступна/)).toBeTruthy();
+    expect(screen.queryByRole("article", { name: "Документ для клиента" })).toBeNull();
     expect(child.close).toHaveBeenCalledOnce();
     expect(child.print).not.toHaveBeenCalled();
     expect(child.document.body.childElementCount).toBe(0);
   });
 
+  it.each([403, 404, 409, 410])("при ошибке %s сохранения очищает черновик и прежнюю версию", async (status) => {
+    const listAuditProposals = vi.fn().mockResolvedValue({ lead_at: lead.lead_at, enabled: true, items: [draft], source: draft.source });
+    const createAuditProposal = vi.fn().mockRejectedValue(new ApiRequestError("unavailable", status));
+    open({ listAuditProposals, createAuditProposal });
+    fireEvent.click(await screen.findByRole("button", { name: "Подготовить новую версию" }));
+    fireEvent.change(screen.getByLabelText("Главный вывод"), { target: { value: "Несохраненный текст" } });
+    fireEvent.click(screen.getByRole("button", { name: "Сохранить черновик" }));
+    expect(await screen.findByText(/Заявка изменилась или больше недоступна/)).toBeTruthy();
+    expect(createAuditProposal).toHaveBeenCalledWith(lead.id, expect.objectContaining({ conclusion: "Несохраненный текст" }), lead.lead_at);
+    expect(screen.queryByLabelText("Главный вывод")).toBeNull();
+    expect(screen.queryByText("Несохраненный текст")).toBeNull();
+    expect(screen.queryByRole("article", { name: "Документ для клиента" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Сохранить черновик" })).toBeNull();
+  });
+
+  it("ошибка заполнения сохраняет текст для исправления", async () => {
+    const listAuditProposals = vi.fn().mockResolvedValue({ lead_at: lead.lead_at, enabled: true, items: [draft], source: draft.source });
+    const createAuditProposal = vi.fn().mockRejectedValue(new ApiRequestError("bad_proposal", 400));
+    open({ listAuditProposals, createAuditProposal });
+    fireEvent.click(await screen.findByRole("button", { name: "Подготовить новую версию" }));
+    fireEvent.click(screen.getByRole("button", { name: "Сохранить черновик" }));
+    expect(await screen.findByText(/Заполните все поля/)).toBeTruthy();
+    expect((screen.getByLabelText("Главный вывод") as HTMLTextAreaElement).value).toBe(draft.content.conclusion);
+  });
+
+  it("новая заявка с прежним идентификатором закрывает снимок и отменяет печать", async () => {
+    const child = mockPrintWindow();
+    const listAuditProposals = vi.fn()
+      .mockResolvedValueOnce({ lead_at: lead.lead_at, enabled: true, items: [approved], source: draft.source })
+      .mockResolvedValueOnce({ lead_at: "2026-12-11T09:20:00Z", enabled: true, items: [approved], source: draft.source });
+    open({ listAuditProposals });
+    fireEvent.click(await screen.findByRole("button", { name: "Печать или сохранение в PDF" }));
+    expect(await screen.findByText(/Заявка изменилась или больше недоступна/)).toBeTruthy();
+    expect(child.close).toHaveBeenCalledOnce();
+    expect(child.print).not.toHaveBeenCalled();
+    expect(screen.queryByRole("article", { name: "Документ для клиента" })).toBeNull();
+  });
+
+  it("ответ новой заявки не открывается в старой вкладке", async () => {
+    const listAuditProposals = vi.fn().mockResolvedValue({ lead_at: "2026-12-11T09:20:00Z", enabled: true, items: [], source: draft.source });
+    open({ listAuditProposals });
+    expect(await screen.findByText(/Заявка изменилась или больше недоступна/)).toBeTruthy();
+    expect(screen.queryByLabelText("Главный вывод")).toBeNull();
+  });
+
+  it("не смешивает заявки, различающиеся долями секунды", async () => {
+    const old = { ...lead, lead_at: "2026-12-10T09:20:00.123400+00:00" };
+    const listAuditProposals = vi.fn().mockResolvedValue({ lead_at: "2026-12-10T09:20:00.123900+00:00", enabled: true, items: [], source: draft.source });
+    open({ listAuditProposals }, old);
+    expect(await screen.findByText(/Заявка изменилась или больше недоступна/)).toBeTruthy();
+    expect(screen.queryByLabelText("Главный вывод")).toBeNull();
+  });
+
+  it("при замене заявки с тем же идентификатором сбрасывает несохраненную форму", async () => {
+    const newLead = { ...lead, lead_at: "2026-12-11T09:20:00Z" };
+    const listAuditProposals = vi.fn()
+      .mockResolvedValueOnce({ lead_at: lead.lead_at, enabled: true, items: [], source: draft.source })
+      .mockResolvedValueOnce({ lead_at: newLead.lead_at, enabled: true, items: [], source: draft.source });
+    const api = { listAuditProposals } as unknown as Api;
+    const view = render(<ApiProvider api={api}><Proposal lead={lead} /></ApiProvider>);
+    fireEvent.change(await screen.findByLabelText("Главный вывод"), { target: { value: "Старый черновик" } });
+    view.rerender(<ApiProvider api={api}><Proposal lead={newLead} /></ApiProvider>);
+    await waitFor(() => expect(listAuditProposals).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect((screen.getByLabelText("Главный вывод") as HTMLTextAreaElement).value).toBe(""));
+  });
+
   it.each([
-    { enabled: false, items: [approved] },
-    { enabled: true, items: [{ ...approved, id: "proposal-2" }] },
-    { enabled: true, items: [draft] },
+    { lead_at: lead.lead_at, enabled: false, items: [approved] },
+    { lead_at: lead.lead_at, enabled: true, items: [{ ...approved, id: "proposal-2" }] },
+    { lead_at: lead.lead_at, enabled: true, items: [draft] },
   ])("закрывает окно, если повторная проверка не подтвердила выбранную версию", async (snapshot) => {
     const child = mockPrintWindow();
     const listAuditProposals = vi.fn()
-      .mockResolvedValueOnce({ enabled: true, items: [approved], source: draft.source })
+      .mockResolvedValueOnce({ lead_at: lead.lead_at, enabled: true, items: [approved], source: draft.source })
       .mockResolvedValueOnce({ ...snapshot, source: draft.source });
     open({ listAuditProposals });
     fireEvent.click(await screen.findByRole("button", { name: "Печать или сохранение в PDF" }));
-    expect(await screen.findByText("Эта версия коммерческого предложения больше недоступна.")).toBeTruthy();
+    expect(await screen.findByText(/Заявка изменилась или больше недоступна/)).toBeTruthy();
+    expect(screen.queryByRole("article", { name: "Документ для клиента" })).toBeNull();
     expect(child.close).toHaveBeenCalledOnce();
     expect(child.print).not.toHaveBeenCalled();
     expect(child.document.body.childElementCount).toBe(0);

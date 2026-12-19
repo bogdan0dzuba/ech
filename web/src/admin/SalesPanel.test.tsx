@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { describe, expect, it, vi } from "vitest";
 import { ApiProvider } from "../api/context";
@@ -32,14 +32,14 @@ function openPanel(overrides: Partial<SaleDetail> = {}) {
   const revealAuditLead = vi.fn();
   const refresh = vi.fn();
   const api: Partial<Api> = { getSale, recordSale, revealAuditLead };
-  render(
+  const view = render(
     <ApiProvider api={api as Api}>
       <MemoryRouter>
         <SalesPanel index={index} lead={lead} close={vi.fn()} refresh={refresh} />
       </MemoryRouter>
     </ApiProvider>,
   );
-  return { getSale, recordSale, revealAuditLead, refresh };
+  return { getSale, recordSale, revealAuditLead, refresh, view };
 }
 
 describe("Переговоры по заявке", () => {
@@ -104,6 +104,18 @@ describe("Переговоры по заявке", () => {
     expect(refresh).not.toHaveBeenCalled();
     fireEvent.click(screen.getByText("Обновить список"));
     expect(refresh).toHaveBeenCalledTimes(1);
+  });
+
+  it("завершение записи после закрытия панели не загружает список с прежними фильтрами", async () => {
+    const { recordSale, refresh, view } = openPanel();
+    let finish!: () => void;
+    const pending = new Promise<void>((resolve) => { finish = resolve; });
+    recordSale.mockReturnValueOnce(pending);
+    fireEvent.click(await screen.findByText("Сохранить переговоры"));
+    expect(recordSale).toHaveBeenCalledTimes(1);
+    view.unmount();
+    await act(async () => { finish(); await pending; });
+    expect(refresh).not.toHaveBeenCalled();
   });
 
   it("отмечает просрочку и сохраняет остальные фильтры при выборе срока", () => {

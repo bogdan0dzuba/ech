@@ -3623,10 +3623,11 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
     },
     async recordSale() { throw new ApiRequestError("demo_only", 409); },
     async listAuditProposals(id) {
-      return { enabled: true, source: demoEvidence(id), items: versions.slice() };
+      return { enabled: true, source: demoEvidence(id), lead_at: demoLeads.find((item) => item.id === id)?.lead_at ?? "", items: versions.slice() };
     },
-    async createAuditProposal(id, content) {
+    async createAuditProposal(id, content, expectedLeadAt) {
       const source = demoEvidence(id);
+      if (demoLeads.find((item) => item.id === id)?.lead_at !== expectedLeadAt) throw new ApiRequestError("lead_changed", 409);
       const item: AuditProposal = { id: String(versions.length + 1), status: "draft", version: versions.length + 1,
         author: "Менеджер", created_at: NOW, approved_by: null, approved_at: null, source, content: { ...content } };
       versions.unshift(item);

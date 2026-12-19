@@ -1286,6 +1286,7 @@ function normalizeBusiness(raw: unknown): BusinessSummary | null {
       count === null || count < 0 || typeof b.statement_complete !== "boolean") return null;
   return {
     covered_today: covered,
+    history_missing: intOrNull(b.history_missing),
     pause_missing: intOrNull(b.pause_missing),
     paid_organizations: intOrNull(b.paid_organizations),
     covered_without_organization: intOrNull(b.covered_without_organization),
@@ -3566,7 +3567,8 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
     getSale: (id) => must("GET", "/api/admin/sales/" + encodeURIComponent(id)),
     recordSale: (id, body) => must("POST", "/api/admin/sales/" + encodeURIComponent(id), body),
     listAuditProposals: (id) => must("GET", "/api/admin/audit-leads/" + encodeURIComponent(id) + "/proposals"),
-    createAuditProposal: (id, body) => must("POST", "/api/admin/audit-leads/" + encodeURIComponent(id) + "/proposals", body),
+    createAuditProposal: (id, body, expectedLeadAt) => must("POST", "/api/admin/audit-leads/" + encodeURIComponent(id) + "/proposals",
+      { ...body, expected_lead_at: expectedLeadAt }),
     approveAuditProposal: (id, proposalId) => must("POST", "/api/admin/audit-leads/" + encodeURIComponent(id) + "/proposals/" + encodeURIComponent(proposalId) + "/approve"),
     getAuditLeadPdf: async (id: string) => {
       const res = await raw("POST", `/api/admin/audit-leads/${encodeURIComponent(id)}/pdf`, undefined, undefined, "application/pdf, application/json");

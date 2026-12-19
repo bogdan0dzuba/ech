@@ -1,6 +1,6 @@
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { ApiProvider } from "../api/context";
 import { createHttpApi, normalizeAuditConsent, normalizeAuditLeadPage, normalizeLeadContact } from "../api/client";
 import { ApiRequestError, type Api, type AuditConsent, type AuditLead, type AuditLeadPage } from "../api/types";
@@ -46,8 +46,10 @@ const consent = (over: Partial<AuditConsent> = {}): AuditConsent => ({
   ...over,
 });
 
+afterEach(() => sessionStorage.removeItem("echo.admin.leads.view"));
+
 function open(api: Partial<Api>) {
-  render(
+  return render(
     <ApiProvider api={api as Api}>
       <MemoryRouter>
         <Leads />
@@ -83,6 +85,98 @@ describe("Заявки аудита", () => {
     fireEvent.change(screen.getByLabelText("Показать"), { target: { value: "in_work" } });
     await waitFor(() => expect(list).toHaveBeenLastCalledWith({ status: "in_work", before: undefined }));
     await waitFor(() => expect(screen.queryByTestId("contact-value")).toBeNull());
+  });
+
+  it("запоминает только вид доски при повторном входе в раздел и запрашивает актуальные заявки", async () => {
+    const list = vi.fn().mockResolvedValueOnce(page([lead("first")])).mockResolvedValueOnce(page([lead("second")]));
+    const api = { listAuditLeads: list, getAuditConsent: vi.fn().mockResolvedValue(consent()) };
+    const first = open(api);
+    fireEvent.click(await screen.findByText("Доска"));
+    expect(screen.getByRole("article", { name: "first.example" })).toBeTruthy();
+    first.unmount();
+    open(api);
+    expect(await screen.findByRole("article", { name: "second.example" })).toBeTruthy();
+    expect(screen.queryByText("first.example")).toBeNull();
+    expect(sessionStorage.getItem("echo.admin.leads.view")).toBe("board");
+  });
+
+  it("восстанавливает фильтр списка при возврате с доски и не смешивает две выдачи", async () => {
+    const list = vi.fn().mockImplementation(({ status }: { status?: AuditLead["status"] }) =>
+      Promise.resolve(page([status ? lead("in-work", { status }) : lead("all")])));
+    open({ listAuditLeads: list, getAuditConsent: vi.fn().mockResolvedValue(consent()) });
+    fireEvent.change(await screen.findByLabelText("Показать"), { target: { value: "in_work" } });
+    await screen.findByText("in-work.example");
+    fireEvent.click(screen.getByText("Доска"));
+    await screen.findByRole("article", { name: "all.example" });
+    fireEvent.click(screen.getByText("Список"));
+    await screen.findByText("in-work.example");
+    expect((screen.getByLabelText("Показать") as HTMLSelectElement).value).toBe("in_work");
+    expect(screen.queryByText("all.example")).toBeNull();
+  });
+
+  it("поздний ответ с контактом не раскрывает его после смены вкладки и возвращения", async () => {
+    let finish!: () => void;
+    const pending = new Promise<void>((resolve) => { finish = resolve; });
+    const reveal = vi.fn(async () => {
+      await pending;
+      return { id: "a", kind: "telegram", value: "@old_contact" };
+    });
+    open({ listAuditLeads: vi.fn().mockResolvedValue(page([lead("a")])), getAuditConsent: vi.fn().mockResolvedValue(consent()), revealAuditLead: reveal });
+    fireEvent.click(await screen.findByText("Показать контакт"));
+    fireEvent.click(screen.getByRole("tab", { name: "Настройки" }));
+    expect(screen.getByText("Как поступает заявка")).toBeTruthy();
+    fireEvent.click(screen.getByRole("tab", { name: "Заявки" }));
+    await act(async () => { finish(); await pending; });
+    expect(screen.queryByTestId("contact-value")).toBeNull();
+    expect(await screen.findByText("@iv***")).toBeTruthy();
+    expect(reveal).toHaveBeenCalledTimes(1);
+  });
+
+  it("не возвращает старую страницу после смены сеанса", async () => {
+    let finish!: (value: AuditLeadPage) => void;
+    const pending = new Promise<AuditLeadPage>((resolve) => { finish = resolve; });
+    const list = vi.fn().mockReturnValue(pending);
+    const old = open({ listAuditLeads: list, getAuditConsent: vi.fn().mockResolvedValue(consent()) });
+    await waitFor(() => expect(list).toHaveBeenCalled());
+    const api: Partial<Api> = {
+      listAuditLeads: vi.fn().mockResolvedValue(page([lead("current")])),
+      getAuditConsent: vi.fn().mockResolvedValue(consent({ can_edit: false })),
+    };
+    old.rerender(<ApiProvider api={api as Api}><MemoryRouter><Leads /></MemoryRouter></ApiProvider>);
+    await screen.findByText("current.example");
+    await act(async () => { finish(page([lead("previous")])); await pending; });
+    expect(screen.queryByText("previous.example")).toBeNull();
+    expect(screen.getByText("current.example")).toBeTruthy();
+  });
+
+  it("не объединяет страницы доски разных сотрудников при смене сеанса", async () => {
+    const index = { enabled: true, today: "2026-12-11", staff: ["first", "second"], summaries: {} };
+    const getSales = vi.fn()
+      .mockResolvedValueOnce({ ...index, me: "first", page: page([lead("first")], { next_before: "more" }) })
+      .mockResolvedValueOnce({ ...index, me: "second", page: page([lead("second")]) });
+    open({ getSales, getAuditConsent: vi.fn().mockResolvedValue(consent()) });
+    fireEvent.click(await screen.findByText("Доска"));
+    expect(screen.getByRole("article", { name: "first.example" })).toBeTruthy();
+    fireEvent.click(screen.getByText("Показать более старые"));
+    await screen.findByText("Не удалось загрузить заявки");
+    expect(screen.queryByText("first.example")).toBeNull();
+    expect(screen.queryByText("second.example")).toBeNull();
+  });
+
+  it.each(["more", "status"])("при отзыве права во время операции %s закрывает все заявки и контакт", async (action) => {
+    const denied = new ApiRequestError("section_closed", 403);
+    open({
+      listAuditLeads: vi.fn().mockResolvedValueOnce(page([lead("a")], { next_before: "more" })).mockRejectedValue(denied),
+      getAuditConsent: vi.fn().mockResolvedValue(consent()),
+      revealAuditLead: vi.fn().mockResolvedValue({ id: "a", kind: "telegram", value: "@test" }),
+      setAuditLeadStatus: vi.fn().mockRejectedValue(denied),
+    });
+    fireEvent.click(await screen.findByText("Показать контакт"));
+    await screen.findByTestId("contact-value");
+    fireEvent.click(screen.getByText(action === "more" ? "Показать более старые" : "Взять в работу"));
+    expect(await screen.findByText("Раздел закрыт")).toBeTruthy();
+    expect(screen.queryByText("a.example")).toBeNull();
+    expect(screen.queryByTestId("contact-value")).toBeNull();
   });
 
   it("менеджер берет телефонную заявку и скачивает отчет без автоматического показа телефона или смены статуса", async () => {
@@ -283,7 +377,7 @@ describe("Сбор контактов: включение", () => {
     expect(screen.queryByTestId("contact-value")).toBeNull();
     fireEvent.keyDown(screen.getByRole("tab", { name: "Настройки" }), { key: "Home" });
     expect(screen.getByRole("tab", { name: "Заявки", selected: true })).toBeTruthy();
-    expect(screen.getByRole("article", { name: "a.example" })).toBeTruthy();
+    expect(await screen.findByRole("article", { name: "a.example" })).toBeTruthy();
     expect(screen.queryByTestId("contact-value")).toBeNull();
     expect(set).not.toHaveBeenCalled();
     expect(off).not.toHaveBeenCalled();
@@ -295,9 +389,23 @@ describe("Сбор контактов: включение", () => {
     fireEvent.click(screen.getByLabelText("Первое условие"));
     fireEvent.click(screen.getByRole("tab", { name: "Заявки" }));
     fireEvent.keyDown(screen.getByRole("tab", { name: "Заявки" }), { key: "ArrowRight" });
-    expect((screen.getByLabelText(/Версия текста согласия/) as HTMLInputElement).value).toBe("");
+    expect((await screen.findByLabelText(/Версия текста согласия/) as HTMLInputElement).value).toBe("");
     expect((screen.getByLabelText("Первое условие") as HTMLInputElement).checked).toBe(false);
     expect((screen.getByText("Включить сбор контактов") as HTMLButtonElement).disabled).toBe(true);
+  });
+
+  it("при быстром возврате в настройки не показывает прежние права до ответа сервера", async () => {
+    let finish!: (value: AuditConsent) => void;
+    const pending = new Promise<AuditConsent>((resolve) => { finish = resolve; });
+    const getAuditConsent = vi.fn().mockResolvedValueOnce(consent()).mockReturnValueOnce(pending);
+    await openSettings({ ...base(), getAuditConsent });
+    expect(screen.getByText("Включить сбор контактов")).toBeTruthy();
+    fireEvent.click(screen.getByRole("tab", { name: "Заявки" }));
+    fireEvent.click(screen.getByRole("tab", { name: "Настройки" }));
+    expect(screen.queryByText("Включить сбор контактов")).toBeNull();
+    await act(async () => { finish(consent({ can_edit: false })); await pending; });
+    expect(await screen.findByText(/может только суперадмин/)).toBeTruthy();
+    expect(screen.queryByText("Включить сбор контактов")).toBeNull();
   });
 
   it("кнопка включения закрыта, пока нет версии, всех подтверждений, ключа и очистки", async () => {

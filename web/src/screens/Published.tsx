@@ -26,6 +26,17 @@ export default function Published() {
 
 type SortKey = "new" | "clicks" | "impressions" | "visits";
 
+// Дату фильтра показываем по Москве, как fmtDate. Даты снимков источников остаются в UTC.
+const moscowDay = new Intl.DateTimeFormat("en-CA", { timeZone: "Europe/Moscow", year: "numeric", month: "2-digit", day: "2-digit" });
+function publicationFilterDay(value: string | null): string | null {
+  const time = value ? Date.parse(value) : NaN;
+  if (!Number.isFinite(time)) return null;
+  const parts = moscowDay.formatToParts(time);
+  const part = (type: Intl.DateTimeFormatPartTypes) => parts.find((p) => p.type === type)?.value;
+  return `${part("year")}-${part("month")}-${part("day")}`;
+}
+
+
 function NumCell({ c, label, pos }: { c: Cell; label: string; pos?: boolean }) {
   return (
     <div className="arow-cell num" data-label={label} title={c.title}>
@@ -49,6 +60,7 @@ export function PublishedList() {
   const [visitPeriod, setVisitPeriod] = useState<"28" | "90">("28");
   const [visits, setVisits] = useState<ArticleVisits | null>(null);
   const [visitError, setVisitError] = useState(false);
+  const [visitAttempt, setVisitAttempt] = useState(0);
   const [minVisits, setMinVisits] = useState("");
   useEffect(() => {
     if (!visitsEnabled) return;
@@ -57,7 +69,7 @@ export function PublishedList() {
     setVisitError(false);
     api.getArticleVisits(visitPeriod).then((data) => { if (active) setVisits(data); }, () => { if (active) setVisitError(true); });
     return () => { active = false; };
-  }, [api, visitsEnabled, visitPeriod]);
+  }, [api, visitsEnabled, visitPeriod, visitAttempt]);
   const [open, setOpen] = useState<Set<string>>(new Set());
   const uid = useId();
   const results = res.status === "ready" ? res.data : undefined;
@@ -101,18 +113,18 @@ export function PublishedList() {
     return typeof n === "number" && Number.isFinite(n) && n >= 0 ? n : null;
   };
   const channels = [...new Set(items.map((item) => item.channel))];
+  const datesInvalid = Boolean(from && to && from > to);
+  const waitingForVisits = minVisits !== "" && (!visits || visits.period !== visitPeriod || visits.status !== "ok");
   const filtered = items.filter((item) => {
+    if (datesInvalid || waitingForVisits) return false;
     if (channel !== "all" && item.channel !== channel) return false;
     if (minVisits !== "") {
       const count = visitCount(item), min = Number(minVisits);
       if (!Number.isFinite(min) || min < 0 || count === null || count < min) return false;
     }
     if (!from && !to) return true;
-    if (!item.published_at) return false;
-    const time = Date.parse(item.published_at);
-    if (!Number.isFinite(time)) return false;
-    const day = new Date(time).toISOString().slice(0, 10);
-    return (!from || day >= from) && (!to || day <= to);
+    const day = publicationFilterDay(item.published_at);
+    return day !== null && (!from || day >= from) && (!to || day <= to);
   });
   const dateValue = (it: PublishedItem) => {
     const time = it.published_at ? Date.parse(it.published_at) : NaN;
@@ -168,10 +180,12 @@ export function PublishedList() {
           <label>Дата выхода с <input type="date" value={from} onChange={(e) => setFrom(e.target.value)} /></label>
           <label>Дата выхода по <input type="date" value={to} onChange={(e) => setTo(e.target.value)} /></label>
         </div>
+        {datesInvalid && <p role="alert">Дата начала должна быть не позже даты окончания.</p>}
         <p className="small muted">Итоги выше относятся ко всем публикациям. Фильтры применяются к каждой площадке отдельно. Визиты: люди из поиска без роботов, вошедшие на страницу сайта, по данным Яндекс Метрики. Это не просмотры публикаций в каналах.</p>
         {!visitsEnabled ? <button type="button" className="btn sm" onClick={() => setVisitsEnabled(true)}>Загрузить визиты</button> : <div className="row">
           <label>Период визитов <select value={visitPeriod} onChange={(e) => setVisitPeriod(e.target.value as "28" | "90")}><option value="28">28 дней</option><option value="90">90 дней</option></select></label>
           <label>Минимум визитов <input type="number" min="0" step="1" value={minVisits} onChange={(e) => setMinVisits(e.target.value)} /></label>
+          {(visitError || (visits?.period === visitPeriod && visits.status === "no_data")) && <button type="button" className="btn sm" onClick={() => setVisitAttempt((n) => n + 1)}>Повторить загрузку визитов</button>}
           <span className="small muted">{visitError ? "Не удалось загрузить визиты." : !visits || visits.period !== visitPeriod ? "Загружаем визиты." : visits.status !== "ok" ? "За этот период нет полных данных о визитах." : `Период: ${fmtDate(visits.from)} - ${fmtDate(visits.to)}.`}</span>
         </div>}
         <div className="alist-bar">
@@ -201,7 +215,7 @@ export function PublishedList() {
           <span className="num">Позиция</span>
           <span />
         </div>
-        {ordered.length === 0 && <p className="small">По выбранным условиям публикаций нет.</p>}
+        {datesInvalid ? null : waitingForVisits ? <p className="small">{visitError || visits?.status === "no_data" ? "Фильтр визитов недоступен. Очистите минимум или повторите загрузку." : "Ждем данные для фильтра визитов."}</p> : ordered.length === 0 && <p className="small">По выбранным условиям публикаций нет.</p>}
         <ul className="arows" aria-label="Вышедшие материалы">
           {[...groups.entries()].map(([articleId, publications]) => {
             const title = publications[0].title;

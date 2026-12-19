@@ -68,14 +68,16 @@ def invitation_access(db: Session, client_id) -> bool:
 def project_state(db: Session, client_id) -> str:
     """Короткое пояснение для владельца сайта. Полномочия на действие проверяются заново при запуске."""
     on = sp.today()
-    reason = _reason(db, client_id, on, delivery=True)
+    # До старта обещаем начало работ только при действующей предоплате первого дня, как для приглашения.
+    reason = _reason(db, client_id, on, delivery=True, setup=True)
     if reason is None:
         pkg = sp.open_package(db, client_id)
-        if pkg and on > sp.last_day(pkg) and not db.scalar(select(Client.internal).where(Client.id == client_id)):
-            return "finishing"
+        if pkg and (on < pkg.started_on or on > sp.last_day(pkg)):
+            if not db.scalar(select(Client.internal).where(Client.id == client_id)):
+                return "scheduled" if on < pkg.started_on else "finishing"
         return "enabled"
     return {"paid_package_required": "setup", "payment_required": "awaiting_payment",
-            "not_started": "scheduled", "ended": "completed"}.get(reason, "paused")
+            "ended": "completed"}.get(reason, "paused")
 
 
 def allows(db: Session, client_id, operation: str, *, on: date | None = None) -> bool:

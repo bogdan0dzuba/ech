@@ -74,7 +74,7 @@ def summary(row: AuditReport) -> dict:
 def detail(db: Session, row: AuditReport) -> dict:
     """Вид отчета для владельца: тот же, что у посетителя (audit_service.view, поэтому расширения контракта доезжают
     сами), но без ключа и без данных заявки. Решение 59 действует всегда: полный отчет (`full`) только после того, как
-    оставлен контакт (`lead_at`), иначе открытая треть (`preview`) и `locked: true`. Привязка к кабинету полный отчет
+    оставлен контакт и действует срок заявки, иначе открытая треть (`preview`) и `locked: true`. Привязка к кабинету полный отчет
     не открывает: контакт нужен, чтобы с клиентом можно было связаться (решение 70). Строка отцепляется от сессии
     перед правкой ключа: изменения в базу не пишутся."""
     db.refresh(row)  # после отката в _reap_one поля сброшены: читаем их до отцепления
@@ -157,7 +157,7 @@ def report_pdf(report_id: str, cur: Current = Depends(current), db: Session = De
             raise AuditError("rate_limited", 429, retry_after=wait)
     except AuditError as exc:
         return _error(exc)
-    unlocked = row.lead_at is not None  # как у публичного PDF: до заявки только открытая треть
+    unlocked = audit_service.lead_is_current(row)
     data = audit_checks.full(row.result) if unlocked else audit_checks.preview(row.result)
     # контракт v2 (решение 71): оценки и страницы в PDF те же, что у публичного PDF этого отчета
     content = audit_pdf.render(audit_service.display_domain(row.host), audit_service._iso(row.checked_at),

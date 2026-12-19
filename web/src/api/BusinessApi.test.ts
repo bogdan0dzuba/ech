@@ -62,12 +62,12 @@ describe("HTTP-контракт управления", () => {
     const content = { package: "Тариф", prerequisites: "Бриф", validity: "10 дней", conclusion: "Вывод", terms: "Условия", duration: "Месяц", scope: "Работы", price: "По запросу", first_month_plan: "План" };
     const attribution = { payment_id: "payment-1", report_id: "report-1", expected_link: "link-1", expected_version: "version-1", reason: "correction" };
     await api.listAuditProposals("lead/1");
-    await api.createAuditProposal("lead/1", content);
+    await api.createAuditProposal("lead/1", content, "stamp");
     await api.approveAuditProposal("lead/1", "proposal/1");
     await api.listLeadAttribution();
     await api.assignLeadCredit(attribution);
     expect(request(0)).toMatchObject({ url: "https://example.test/api/admin/audit-leads/lead%2F1/proposals", method: "GET" });
-    expect(request(1)).toMatchObject({ url: "https://example.test/api/admin/audit-leads/lead%2F1/proposals", method: "POST", body: content });
+    expect(request(1)).toMatchObject({ url: "https://example.test/api/admin/audit-leads/lead%2F1/proposals", method: "POST", body: { ...content, expected_lead_at: "stamp" } });
     expect(request(2)).toMatchObject({ url: "https://example.test/api/admin/audit-leads/lead%2F1/proposals/proposal%2F1/approve", method: "POST" });
     expect(request(3)).toMatchObject({ url: "https://example.test/api/admin/finance/lead-credit", method: "GET" });
     expect(request(4)).toMatchObject({ url: "https://example.test/api/admin/finance/lead-credit", method: "POST", body: attribution });

@@ -65,6 +65,10 @@ function errorText(error: unknown) {
   return "Не удалось выполнить действие. Повторите попытку.";
 }
 
+const staleAccess = (error: unknown) => error instanceof ApiRequestError && [403, 404, 409, 410].includes(error.status);
+const staleMessage = "Заявка изменилась или больше недоступна. Черновик и прежние данные закрыты. Вернитесь к списку заявок и откройте актуальную заявку.";
+const sameLead = (a: string | null | undefined, b: string | null | undefined) => Boolean(a && b && a === b);
+
 function Evidence({ source, area }: { source: AuditProposalSource; area: "search" | "ai" }) {
   const findings = source.findings.filter((finding) => finding.area === area);
   if (!findings.length) return <p>Нет данных технических проверок.</p>;
@@ -127,7 +131,7 @@ function ProposalDocument({ proposal }: { proposal: AuditProposal }) {
   );
 }
 
-function ProposalForLead({ leadId }: { leadId: string }) {
+function ProposalForLead({ leadId, leadAt }: { leadId: string; leadAt: string | null }) {
   const api = useApi();
   const paper = useRef<HTMLElement>(null);
   const [data, setData] = useState<AuditProposalList | null>(null);
@@ -139,32 +143,48 @@ function ProposalForLead({ leadId }: { leadId: string }) {
   const [attempt, setAttempt] = useState(0);
   const version = data?.items.find((item) => item.id === versionId);
 
+  function invalidate() {
+    setData(null);
+    setForm(null);
+    setVersionId("");
+    setConfirmed(false);
+  }
+
   useEffect(() => {
     let active = true;
     void api.listAuditProposals(leadId).then((list) => {
       if (!active) return;
+      if (!sameLead(list.lead_at, leadAt)) {
+        invalidate();
+        setError(staleMessage);
+        return;
+      }
       setData(list);
       setVersionId(list.items[0]?.id ?? "");
       setForm(list.enabled && !list.items.length ? EMPTY : null);
     }).catch((failure) => {
-      if (active) setError(errorText(failure));
+      if (active) {
+        if (staleAccess(failure)) invalidate();
+        setError(staleAccess(failure) ? staleMessage : errorText(failure));
+      }
     });
     return () => { active = false; };
-  }, [api, leadId, attempt]);
+  }, [api, leadId, leadAt, attempt]);
 
   async function save(event: FormEvent) {
     event.preventDefault();
-    if (!form || busy) return;
+    if (!form || !data || !sameLead(data.lead_at, leadAt) || busy) return;
     setBusy(true);
     setError("");
     try {
-      const saved = await api.createAuditProposal(leadId, form);
+      const saved = await api.createAuditProposal(leadId, form, data.lead_at);
       setData((current) => current && { ...current, items: [saved, ...current.items] });
       setVersionId(saved.id);
       setConfirmed(false);
       setForm(null);
     } catch (failure) {
-      setError(errorText(failure));
+      if (staleAccess(failure)) invalidate();
+      setError(staleAccess(failure) ? staleMessage : errorText(failure));
     } finally {
       setBusy(false);
     }
@@ -179,7 +199,8 @@ function ProposalForLead({ leadId }: { leadId: string }) {
       setData((current) => current && { ...current, items: current.items.map((item) => item.id === saved.id ? saved : item) });
       setConfirmed(false);
     } catch (failure) {
-      setError(errorText(failure));
+      if (staleAccess(failure)) invalidate();
+      setError(staleAccess(failure) ? staleMessage : errorText(failure));
     } finally {
       setBusy(false);
     }
@@ -199,9 +220,10 @@ function ProposalForLead({ leadId }: { leadId: string }) {
     try {
       // Перед печатью заново проверяем право, ключ заявки, отзыв согласия и срок хранения.
       const current = await api.listAuditProposals(leadId);
-      if (!current.enabled || !current.items.some((item) => item.id === version.id && item.status === "approved")) {
+      if (!sameLead(current.lead_at, data?.lead_at) || !current.enabled || !current.items.some((item) => item.id === version.id && item.status === "approved")) {
         tab.close();
-        setError("Эта версия коммерческого предложения больше недоступна.");
+        invalidate();
+        setError(staleMessage);
         return;
       }
       if (tab.closed) return;
@@ -219,7 +241,8 @@ function ProposalForLead({ leadId }: { leadId: string }) {
       tab.print();
     } catch (failure) {
       tab.close();
-      setError(errorText(failure));
+      if (staleAccess(failure)) invalidate();
+      setError(staleAccess(failure) ? staleMessage : errorText(failure));
     } finally {
       setBusy(false);
     }
@@ -319,5 +342,5 @@ function ProposalForLead({ leadId }: { leadId: string }) {
 export default function Proposal({ lead }: { lead: AuditLead }) {
   if (lead.contact_kind !== "phone" || !["in_work", "done"].includes(lead.status ?? "") || lead.report_status !== "done")
     return null;
-  return <ProposalForLead key={lead.id} leadId={lead.id} />;
+  return <ProposalForLead key={`${lead.id}:${lead.lead_at ?? ""}`} leadId={lead.id} leadAt={lead.lead_at} />;
 }

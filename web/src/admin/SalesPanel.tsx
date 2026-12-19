@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type FormEvent } from "react";
+import { useLayoutEffect, useRef, useState, type FormEvent } from "react";
 import { Link } from "react-router-dom";
 import { useApi } from "../api/context";
 import { ApiRequestError, type AuditLead } from "../api/types";
@@ -91,8 +91,8 @@ function errorMessage(e: unknown) {
   return leadErrorText(e);
 }
 
-export default function SalesPanel({ lead, index, close, refresh }: {
-  lead: AuditLead; index: ActiveSales; close: () => void; refresh: () => void;
+export default function SalesPanel({ lead, index, close, refresh, onRejected }: {
+  lead: AuditLead; index: ActiveSales; close: () => void; refresh: () => void; onRejected?: (e: unknown) => void;
 }) {
   const api = useApi();
   const heading = useRef<HTMLHeadingElement>(null);
@@ -105,27 +105,41 @@ export default function SalesPanel({ lead, index, close, refresh }: {
   const [reason, setReason] = useState<SaleReason | "">("");
   const [project, setProject] = useState("");
 
-  useEffect(() => {
-    let closed = false;
+  const generation = useRef(0);
+  useLayoutEffect(() => {
+    const current = ++generation.current;
+    setDetail(null);
+    setError(null);
+    setBusy(false);
+    setProject("");
+    setResult("");
+    setReason("");
     heading.current?.focus();
     void api.getSale(lead.id).then((value) => {
-      if (closed) return;
+      if (generation.current !== current) return;
       const last = value.events[0];
       setDetail(value);
       setOwner(last?.owner_id && index.staff.includes(last.owner_id) ? last.owner_id : index.me);
       setNext(last?.next_on ?? "");
-    }, (e) => { if (!closed) setError(e); });
-    return () => { closed = true; };
-  }, [api, lead.id, index]);
+    }, (e) => {
+      if (generation.current !== current) return;
+      setError(e);
+      onRejected?.(e);
+    });
+    return () => { generation.current++; };
+  }, [api, lead.id, index, onRejected]);
 
   async function save(input: SaleInput) {
     if (busy) return;
+    const current = generation.current;
     setBusy(true);
     try {
       await api.recordSale(lead.id, input);
-      refresh();
+      if (generation.current === current) refresh();
     } catch (e) {
+      if (generation.current !== current) return;
       setDetail(null);
+      onRejected?.(e);
       setError(e);
       setBusy(false);
     }

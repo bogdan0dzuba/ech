@@ -11,11 +11,12 @@ from test_client_payments import boss, cid, petr, stale, tx  # noqa: F401
 from test_finance_commerce import setup as contract
 
 from echo_api import ai_probe_store as store
-from echo_api.finance import costs, payments
+from echo_api import service_package as sp
+from echo_api.finance import commerce, costs, payments
 from echo_api.finance.cost_models import SiteCost
 from echo_api.finance.models import ClientPayment, FinTransaction
 from echo_api.finance.org_models import Organization, OrganizationLink
-from echo_api.models import PlatformAuditLog, ServicePackageEvent, now
+from echo_api.models import AuditLog, PlatformAuditLog, ServicePackageEvent, now
 
 ROOT = "/api/admin/finance"
 COST = ROOT + "/costs"
@@ -253,3 +254,41 @@ def test_past_grouping_ignores_new_owner_and_rejects_overlaps(db, monkeypatch):
     group, = data["organizations"]
     assert group["label"] == "Прежняя" and group["site_ids"] == [str(a.id)]
     assert site(data, b.id)["organization_state"] == "changed"
+
+
+def test_resumed_site_excludes_overlapping_pauses_from_profit_and_coverage(boss, db):  # noqa: F811
+    client, pkg = contract(db, price=3100, months=3, at=ON)
+    assert boss.post(COST, json=item(client.id), headers=H).status_code == 200
+    db.add(ClientPayment(client_id=client.id, amount_minor=400, paid_on=START, period_from=START,
+                         period_to=START.replace(day=4)))
+    for action, day in (("suspend", 3), ("resume", 7)):
+        db.add(ServicePackageEvent(client_id=client.id, package_id=pkg.id, action=action,
+                                   created_at=datetime(2026, 12, day, tzinfo=payments.MSK)))
+    for action, day in (("site.off", 5), ("site.on", 9)):
+        db.add(AuditLog(client_id=client.id, actor_role="client", action=action,
+                        created_at=datetime(2026, 12, day, tzinfo=payments.MSK)))
+    db.commit()
+    row = site(boss.get(REPORT).json(), client.id)
+    b = commerce.build(db, ON)[0]["business"]
+    assert row["accrued_minor"] == b["estimated_month_minor"] == 1300
+    assert row["covered_minor"] == 200 and b["estimated_debt_minor"] == 1100
+    assert row["margin_minor"] == 1175
+
+
+def test_historical_site_pause_before_later_resume_and_replacement(boss, db):  # noqa: F811
+    client, old = contract(db, price=3100, months=3, started=date(2026, 11, 1), at=ON)
+    assert boss.post(COST, json=item(client.id), headers=H).status_code == 200
+    for action, day in (("site.off", date(2026, 11, 29)), ("site.on", date(2026, 12, 3))):
+        db.add(AuditLog(client_id=client.id, actor_role="client", action=action,
+                        created_at=datetime.combine(day, datetime.min.time(), tzinfo=payments.MSK)))
+    db.commit()
+    past = site(boss.get(REPORT + "?month=2026-11").json(), client.id)
+    assert past["accrual_state"] == "changed" and past["accrued_minor"] is None
+    row = site(boss.get(REPORT).json(), client.id)
+    assert row["accrued_minor"] == 1700 and row["covered_minor"] == 0 and row["margin_minor"] == 1575
+    sp.assign(db, client.id, None, old.plan_id, ON.replace(day=10), price_minor=6200, at=ON)
+    old.closed_at = datetime(2026, 12, 10, tzinfo=payments.MSK)
+    db.commit()
+    row = site(boss.get(REPORT).json(), client.id)
+    assert row["accrual_state"] == "changed" and row["direct_minor"] == 125
+    assert row["accrued_minor"] is None and row["covered_minor"] is None and row["margin_minor"] is None

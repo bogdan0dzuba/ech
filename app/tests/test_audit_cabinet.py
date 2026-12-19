@@ -3,6 +3,7 @@
 import json
 import threading
 import uuid
+from datetime import UTC, datetime, timedelta
 
 import pytest
 import test_audit_api as base
@@ -120,6 +121,25 @@ def test_full_detail_and_pdf_only_after_lead(owner, db):
     assert all("fix" in c and "detail" in c for c in d["full"]["checks"])
     assert d["lead"] == {"open": True} and "consent" not in json.dumps(d)
     assert web.get(d["pdf_url"]).status_code == 200
+
+
+def test_expired_lead_closes_claimed_report_and_pdf_before_cleanup(owner, db):
+    web, client = owner
+    row, key = report(db, lead=True)
+    assert claim(web, key).status_code == 200
+    path = f"{LIST}/{row.id}"
+    opened = web.get(path + "/pdf")
+    assert opened.status_code == 200 and opened.content.startswith(b"%PDF")
+
+    row.lead_at = datetime.now(UTC) - timedelta(days=365, seconds=1)
+    db.commit()
+    preview = web.get(path).json()
+    assert preview["locked"] is True and preview["full"] is None and preview["preview"]["checks"]
+    closed = web.get(path + "/pdf")
+    assert closed.status_code == 200 and closed.content.startswith(b"%PDF")
+    assert len(closed.content) < len(opened.content)
+    db.refresh(row)
+    assert row.client_id == client.id and row.contact_enc is not None
 
 
 def test_lead_after_claim_unlocks_cabinet_report(owner, db):

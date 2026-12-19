@@ -1,0 +1,981 @@
+<!doctype html>
+<html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="referrer" content="no-referrer"><meta name="robots" content="noindex"><title>Echo AI · Кабинет и управление · v7</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f6f7fa;color:#19243a;font:14px/1.48 -apple-system,BlinkMacSystemFont,"Segoe UI",Arial,sans-serif;font-variant-numeric:tabular-nums;--line:#e4e9f1;--muted:#607089;--blue:#2451dc;--tint:#edf3ff}button,input,select,textarea{font:inherit;color:inherit}button,select,summary{cursor:pointer}button{border:1px solid transparent;background:none;padding:8px 12px;border-radius:9px;font-weight:520;display:inline-flex;align-items:center;justify-content:center;gap:7px;line-height:1.4}button:hover,button.active{background:var(--tint);color:var(--blue)}.border,select,input,textarea{border:1px solid #dce2ec;border-radius:9px;background:white;padding:9px 12px;min-width:0}input[type=checkbox]{accent-color:var(--blue);width:16px;height:16px}input:disabled,select:disabled{background:#f4f6f9;color:#69758c}.main,.switch .active{background:var(--blue);color:white}.main:hover,.switch .active:hover{background:#193ab6;color:white}.link{color:var(--blue);padding:3px 0}.link:hover,.name:hover{background:none;text-decoration:underline}.name{padding:0;text-align:left;justify-content:start;font-weight:620}.subtle{padding:5px 8px;color:var(--muted);font-size:13px}.red{color:#b33930}.small{font-size:13px}.sicon{padding:7px}button:focus-visible,summary:focus-visible,input:focus-visible,select:focus-visible{outline:3px solid #94b5ff;outline-offset:1px}button:disabled{opacity:.55;cursor:default}
+h1,h2,h3,p{margin:0}h1{font-size:30px;font-weight:670;letter-spacing:-.9px;line-height:1.25}h2{font-size:19px;letter-spacing:-.45px}h3{font-size:15px;letter-spacing:-.16px}p,small,.muted,.sub{color:var(--muted)}small,.sub{font-size:12.5px;line-height:1.5}small{display:block}h1+p,h2+p{margin-top:5px}a{color:var(--blue)}svg{display:block}svg.ico{width:18px;height:18px;flex-shrink:0}.flex,.line,.group,.nav,.brand,.tabs,.switch,.person,.crumb,.bar{display:flex;align-items:center;gap:10px}.line,.group{flex-wrap:wrap}.line{justify-content:space-between}.group{gap:7px}.grow{flex:1;min-width:0}.brand{font-size:22px;letter-spacing:-.85px;font-weight:720;white-space:nowrap;gap:9px}.logo{display:flex;align-items:center;justify-content:center;gap:3px;width:33px;height:33px;border-radius:10px;background:var(--blue)}.logo i{width:3px;height:11px;background:white;border-radius:3px;transform:skew(-12deg)}.logo i:nth-child(2){height:21px}.logo i:last-child{height:15px}
+aside{background:white;border-right:1px solid var(--line);position:fixed;inset:0 auto 0 0;width:222px;overflow:auto;display:flex;flex-direction:column;padding:23px 14px 14px;z-index:5}aside .brand{margin:0 12px 25px}.nav{align-items:stretch;flex-direction:column;gap:3px}.nav button{justify-content:flex-start;text-align:left;color:#43516b;padding:10px 12px;gap:11px}.nav button.active,.nav button:hover{background:var(--tint);color:var(--blue)}.cap{font-size:11px;letter-spacing:.8px;font-weight:650;color:#77859b;text-transform:uppercase;padding:18px 12px 7px}.num{font-size:12px;border-radius:6px;padding:1px 6px;margin-left:auto;background:#f0f3f8;color:#475c78}.nav .child{padding:7px 10px 7px 40px;font-size:13px}.profile{margin-top:auto;padding:28px 4px 0}.person{padding:15px 6px 6px;border-top:1px solid var(--line)}.avatar,.initial{display:inline-grid;place-items:center;width:34px;height:34px;flex:none;border-radius:50%;background:#e8efff;color:#2a50b9;font-weight:650}.initial{border-radius:10px;background:var(--bg,#edf2ff);color:var(--fg,#2b54bc);font-size:15px}
+.shell{margin-left:222px}.client{margin-left:0}header{background:white;border-bottom:1px solid var(--line);min-height:67px;display:flex;align-items:center;justify-content:space-between;padding:12px clamp(18px,3vw,48px);gap:15px;flex-wrap:wrap}header .brand{margin-right:16px}.crumb{font-size:13px;color:var(--muted)}.crumb b{color:#23334d;font-weight:550}.menu{display:none}.badge,.pos,.warn,.bad,.blue{font-size:12px;font-weight:550;display:inline-flex;align-items:center;line-height:1.5;gap:6px;border-radius:7px;padding:3px 8px;background:#eff2f7;color:#52637d;width:fit-content}.pos{background:#e7f7f1;color:#067653}.warn{background:#fff3dd;color:#92580b}.bad{background:#ffedeb;color:#ad392f}.blue{background:#eaf1ff;color:#2450cc}.badge+small,.pos+small,.warn+small{margin-top:4px}main{max-width:1450px;margin:0 auto;padding:29px clamp(18px,3vw,48px) 25px}.client main{max-width:1230px}.space{margin-bottom:18px}.pad{margin-top:18px}.tight{margin-top:8px}.panel,.metric,dialog,.switch{border:1px solid var(--line);border-radius:15px;background:white;min-width:0}.panel{padding:21px 23px}.panel+.panel{margin-top:16px}.metrics{display:grid;grid-template-columns:repeat(var(--n,4),minmax(0,1fr));gap:13px;margin:20px 0}.metric{display:block;text-align:left;padding:16px 18px;font-size:14px;font-weight:400}.metric strong{display:block;font-size:clamp(23px,2.1vw,32px);font-weight:640;letter-spacing:-.8px;line-height:1.25;margin:6px 0;color:#14243d}.metric.active{border-color:var(--blue);background:white;box-shadow:0 0 0 1px var(--blue)}.metric .line{gap:6px}.metric .muted{font-size:13px}.panel h2{line-height:1.4}.flat{padding:0;overflow:hidden}.toolbar{padding:16px 19px;gap:12px}.toolbar input{width:min(310px,100%)}.switch{padding:3px;gap:1px;border-radius:11px;width:fit-content;max-width:100%;overflow:auto}.switch button,.tabs button{white-space:nowrap;font-size:13px;padding:7px 11px}.tabs{gap:4px;overflow-x:auto;border-bottom:1px solid var(--line);margin:18px 0}.tabs button{border-radius:0;color:#566984;border-bottom:2px solid transparent;padding:11px 13px;font-size:14px}.tabs .active{color:var(--blue);background:none;border-bottom-color:var(--blue)}.switch::-webkit-scrollbar,.tabs::-webkit-scrollbar{height:3px}.scroll{overflow:auto}table{border-collapse:collapse;width:100%;font-size:13.5px;text-align:left}th,td{padding:15px 14px;vertical-align:middle;border-bottom:1px solid var(--line)}th{background:#f8f9fc;padding-block:11px;font-size:12px;color:#596b85;font-weight:550;white-space:nowrap;border-top:1px solid var(--line)}td:first-child,th:first-child{padding-left:20px}td:last-child,th:last-child{padding-right:20px}tr:last-child td{border-bottom:0}tr:hover td{background:#fafbff}.panel:not(.flat) th{background:white;border-top:0}.panel:not(.flat) td:first-child,.panel:not(.flat) th:first-child{padding-left:0}.panel:not(.flat) td:last-child,.panel:not(.flat) th:last-child{padding-right:0}.tablefoot{border-top:1px solid var(--line);padding:12px 19px}.money{white-space:nowrap}.row{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:10px;padding:15px 0;border-bottom:1px solid var(--line)}.row>div:first-child{flex:1;min-width:160px}.row:last-child{padding-bottom:0;border-bottom:none}.row p{font-size:13px;margin-top:3px}.grid,.two,.third{display:grid;grid-template-columns:minmax(0,1.65fr) minmax(0,1fr);gap:17px;margin:17px 0}.two{grid-template-columns:repeat(2,minmax(0,1fr))}.third{grid-template-columns:repeat(3,minmax(0,1fr))}.grid>.panel,.two>.panel,.third>.panel{margin:0}.notice{background:#ecf2ff;color:#264889;border-radius:10px;padding:13px 15px;margin:14px 0}.notice.issue{background:#fff5e3;color:#804b0d}.track{height:7px;background:#edf1f7;border-radius:8px;margin:7px 0 0;overflow:hidden}.track i{display:block;height:100%;background:var(--blue);border-radius:8px}.bar{margin:18px 0 0}.ring{background:conic-gradient(var(--blue) var(--pct),#eaf0fb 0);width:100px;height:100px;display:grid;place-items:center;border-radius:50%;flex:none}.ring b{width:84px;height:84px;border-radius:50%;background:white;display:grid;place-items:center;font-size:21px}.chart{width:100%;height:auto;margin:15px 0 0;overflow:visible}.chart text{fill:#73829a;font-size:12px}.legend{display:inline-block;width:17px;border-top:3px solid #2655e9;vertical-align:middle;margin-right:5px}.legend.old{border-top:2px dashed #9aaac0}details{margin-top:15px}summary{color:#254dcc;font-weight:520}footer{margin-top:23px;text-align:left;color:#6b7b92;font-size:12px}.sheet{background:#f4f7fc;padding:14px;border-radius:12px}.mobileShade{display:none}
+dialog{padding:24px;width:min(510px,94vw);max-height:92dvh;color:inherit;box-shadow:0 18px 70px #11255526}dialog::backdrop{background:#101f4055}dialog .two{margin:0;gap:13px}label{display:block;margin:11px 0 0;color:#4f607b;font-size:13px}label input,label select,label textarea{display:block;width:100%;margin-top:5px;color:#162742;font-size:14px}label.flex{color:#213353}label input[type=checkbox]{margin:0}textarea{resize:vertical}dialog .line h2{max-width:86%}dialog .actions{margin-top:20px}.actions{display:flex;gap:8px;justify-content:flex-end;flex-wrap:wrap}#toast{position:fixed;bottom:18px;left:50%;transform:translateX(-50%);border-radius:10px;color:white;background:#193050;padding:12px 18px;z-index:10;max-width:90vw;width:max-content}#toast:empty{display:none}.navtop{display:flex;align-items:center;gap:3px;overflow:auto}.navtop button{white-space:nowrap}strong,b{font-weight:610}.empty{text-align:center;padding:35px 20px}.nowrap{white-space:nowrap}.txt{overflow-wrap:anywhere}.compact{font-size:13px}.desktopLogo{display:none}
+@media(min-width:1051px) and (max-width:1240px){aside{width:201px;padding-inline:9px}.shell:not(.client){margin-left:201px}main{padding-inline:19px}td,th{padding-inline:9px}.metric{padding:14px}.metrics{gap:9px}.initial{display:none}.client header{padding-inline:16px}.navtop button{padding-inline:9px}}
+@media(max-width:1050px){.shell{margin:0}aside{transform:translateX(-102%)}body.open aside{transform:none}body.open .mobileShade{display:block;position:fixed;inset:0;background:#0b1c3e66;z-index:4}.menu,.desktopLogo{display:inline-flex}.crumb{display:none}.navtop{order:3;flex:0 0 100%}header{gap:10px}.metric{padding:13px}td,th{padding-inline:9px}.panel{padding:17px}.flat{padding:0}}
+@media(max-width:820px){.metrics{grid-template-columns:repeat(2,minmax(0,1fr));gap:9px}.grid,.two:not(dialog .two),.third{grid-template-columns:1fr;gap:12px}.grid>.panel,.two>.panel,.third>.panel{margin-top:0}.listTable table,.listTable tbody,.listTable td{display:block}.listTable thead{display:none}.listTable tr{display:grid;grid-template-columns:1fr 1fr;gap:9px 14px;padding:16px;border-bottom:1px solid var(--line)}.listTable td,.listTable td:first-child,.listTable td:last-child{border:0;padding:0;min-width:0;overflow-wrap:anywhere}.listTable td:first-child{grid-column:1/-1}.listTable td[data-label]:not(:first-child):before{content:attr(data-label);font-size:11px;color:var(--muted);display:block}.listTable td:has(.sicon){justify-self:end}.listTable tr:last-child{border:0}.panel:not(.flat) .listTable tr{padding-inline:0}.toolbar input{width:100%}.toolbar{padding:13px}.toolbar .group{width:100%}.toolbar select{flex:1}.switch button{padding:7px 10px}.switch{overflow:auto}.line .group{max-width:100%}.flex{min-width:0}h1{font-size:26px}header{padding:11px 14px}main{padding:20px 13px}header .brand{margin-right:0}.hide-sm{display:none}header .border{font-size:12px;padding:7px 9px}.metric strong{font-size:23px}.metric .muted{font-size:12px}dialog{padding:18px}.chart text{font-size:16px}.row>div:first-child{min-width:125px}.tabs button{padding:9px}.line h2{font-size:17px}}
+@media(min-width:1051px){.fTabs{display:none}}.nav .child{padding-block:5px}.listTable td .group{gap:1px}.listTable td .sicon{padding:4px}.listTable td:last-child .group{flex-wrap:nowrap}.listTable td .name small{font-weight:400}.metric strong small{letter-spacing:normal}.nav button.child.active{font-weight:620}.listTable td small{font-size:12px}.listTable td .name:has(small){align-items:flex-start;flex-direction:column;gap:0}.nav button.child{font-size:13px}.nav button.active{font-weight:600}.panel .metric{margin:0}.grid .panel{min-width:0}.flat .toolbar+.scroll{margin-top:0} @media(min-width:821px) and (max-width:1190px){.listTable td,.listTable th{font-size:12px;padding-left:7px;padding-right:7px}.listTable td:first-child,.listTable th:first-child{padding-left:12px}.listTable td:last-child,.listTable th:last-child{padding-right:10px}.listTable .initial{display:none}.listTable .sicon:first-child{display:none}.listTable .link{font-size:12px}}@media(max-width:820px){.listTable td:last-child:has(.sicon){display:flex;align-items:end}.metric strong small{font-size:12px}.client .navtop{padding-bottom:4px}}
+
+.client .navtop .active{font-weight:620}.navtop{scrollbar-width:thin}
+.client .metrics .metric{padding:15px 16px}.client .metric strong{font-size:29px}
+.layout4{grid-template-columns:minmax(0,1.66fr) minmax(338px,1fr);align-items:stretch}
+.g4,.side4{min-width:0;padding:20px 21px;scroll-margin-top:12px}
+.g4{display:flex;flex-direction:column;position:relative}
+.g4 .line h2{font-size:19px}.g4 .prev4{margin:0;gap:6px;cursor:pointer;font-size:12px}
+.frame4{width:100%;height:245px;flex:1;position:relative;min-height:210px;touch-action:pan-y;cursor:crosshair;margin:10px 0 12px}
+.frame4:focus-visible{outline:2px solid #85a7ff;border-radius:7px}
+.plot4{width:100%;height:100%;position:absolute;inset:0;overflow:visible}
+.plot4 text{fill:#63738e;font-size:12px}
+.tip4{position:absolute;z-index:2;top:3%;pointer-events:none;background:#172640;color:#fff;border-radius:10px;padding:12px 14px;box-shadow:0 6px 20px #13274b22;min-width:140px;font-size:12px;max-width:94%}
+.tip4 .line{margin:6px 0 0;gap:15px}.tip4 i{display:inline-block;width:9px;height:9px;border-radius:50%;margin-right:6px;border:1px solid #ffffff80}
+.key4,.legend4{display:flex;align-items:center;gap:7px;flex-wrap:wrap}
+.legend4{gap:7px 17px;margin:12px 0 4px;min-height:25px}.key4{color:#54657f;font-size:13px}.key4 b{color:#152640}.key4 i{width:17px;border-top:3px solid;border-radius:1px}
+.x4{font-size:17px;line-height:1;padding:2px 4px;color:#62738c;background:#f3f6fa;border-radius:6px}
+.bottom4{margin-top:auto}.bottom4 small{font-size:12px}.bottom4 button{white-space:nowrap}
+.side4{padding:19px 19px 15px}.side4 h2{font-size:18px}.side4 .hint4{font-size:12px;margin:6px 0 11px}.hint4 b{color:var(--blue)}
+.src4{display:flex;align-items:center;border-radius:9px;min-width:0;gap:5px;padding:1px 5px 1px 0;margin:1px -5px 1px -7px}
+.src4:hover{background:#f4f7fb}.src4.on4{background:color-mix(in srgb,var(--ink) 8%,white)}
+.src4 .pick4{display:block;flex:1;padding:7px;min-width:0;text-align:left;font-size:13px;font-weight:470}
+.pick4:hover{color:var(--blue);background:transparent}.on4 .nm4{color:var(--ink);font-weight:650}.srcTop{display:flex;align-items:baseline;gap:7px}.srcTop .nm4{flex:1;min-width:0;overflow-wrap:anywhere}
+.srcTop b{white-space:nowrap}.ratio4{color:var(--muted);font-size:12px;min-width:43px;text-align:right}
+.pick4 .track{height:5px;margin-top:6px}.pick4 small{font-size:12px;margin-top:2px}
+.add4{padding:0;width:26px;height:26px;line-height:1;border:1px solid #dfe5ef;font-size:18px;color:#486080;background:white;border-radius:7px}
+.on4 .add4{border-color:var(--ink);background:var(--ink);color:white;opacity:1}.add4:disabled{font-size:13px}
+.engine4{display:flex;gap:8px;margin:2px 0 5px}.engine4 .src4{flex:1;margin:0;padding:2px 3px;border:1px solid #e8ecf3;gap:2px}.engine4 .pick4{padding:3px;font-size:12px}.engine4 .add4{height:23px;width:23px;font-size:15px}
+.pad4{margin-top:27px}.picklist4{max-height:334px;overflow:auto;scrollbar-width:thin;padding:0 8px;margin:0 -8px}.aiList4{max-height:327px}
+.days4{display:grid;grid-template-columns:repeat(var(--cols),minmax(0,1fr));gap:3px;margin-top:8px}.days4 button{padding:0;background:#e7edf5;border-radius:4px;height:21px}.days4 .ok4{background:#34ad91}.days4 button:hover{outline:2px solid var(--blue)}
+dialog:has(.daily4){width:min(720px,94vw)}.daily4>.scroll{max-height:62vh}.daily4 th{position:sticky;top:0}.daily4 td{padding-block:10px;white-space:nowrap}
+@media(min-width:821px) and (max-width:1050px){.client .metrics .metric{padding:12px 10px}.client .metric strong{font-size:24px}.client .metric .muted{font-size:12px}.side4,.g4{padding:14px}.layout4{gap:12px}}
+@media(max-width:820px){.layout4{grid-template-columns:minmax(0,1fr)}.client .metrics{display:flex;overflow:auto;scroll-snap-type:x proximity;padding:2px;margin:12px -1px;scrollbar-width:thin}.client .metrics .metric{flex:none;min-width:153px;scroll-snap-align:start;padding:10px 12px}.client .metric strong{font-size:23px}.g4,.side4{padding:15px}.frame4{height:206px;min-height:190px}.g4 .line h2{font-size:17px}.layout4{gap:10px;margin:12px 0}.legend4{margin-top:8px}.periods{flex-wrap:wrap;max-width:100%}.periods button{padding:6px 8px}.pad4{margin-top:22px}.pick4 .track{height:4px}.plot4 text{font-size:11px}.side4 .hint4{font-size:11.5px}.src4 .pick4{padding-block:9px}.engine4 .src4 .pick4{padding:6px 3px}.client .navtop{min-width:0}.add4{height:30px;width:30px}.bottom4 small{font-size:11px}.client .grid>.panel{margin:0}}
+@media(max-width:400px){.engine4 .srcTop{display:block}.engine4 .nm4{margin-right:5px}.client .navtop button{padding:7px}.panel h2{font-size:17px}.client .side4,.client .g4{padding:12px}.g4 .line{gap:6px}.tip4{padding:8px;font-size:11px}.periods button{font-size:12px}}
+
+.client header>.flex{gap:4px}.client .navtop{flex-shrink:1}.client header>.border{white-space:nowrap}
+@media(min-width:1051px) and (max-width:1180px){.client .navtop button{padding-inline:7px}.client header{gap:8px}.client header .brand{margin-right:5px}}
+@media(max-width:820px){.client .metrics .metric{scroll-margin:2px}.client .navtop{scrollbar-width:none}.client header .brand{margin-right:4px}.client .layout4 .switch{max-width:100%}}
+@media(max-width:370px){.client header .badge{display:none}.client .pad4 .switch button{padding:7px}.client .side4 .line{gap:4px}.client .side4 h2{font-size:16px}}
+body{background:#f7f8fa;color:#192233;--blue:#254fc4;--tint:#edf1fc;--line:#e4e7ec;--muted:#667184}
+.panel,.metric,dialog{border-radius:12px}button,input,select,.border,textarea{border-radius:8px}
+.admin5{width:218px;padding:20px 13px 15px}.admin5>.line{align-items:flex-start;flex-wrap:nowrap}.admin5 .brand{margin:0 10px 24px}.admin5 .logo{width:30px;height:30px;border-radius:8px}
+.admin5 .nav{gap:2px}.admin5 .nav button{font-size:13.5px;padding:9px 10px;color:#374357;font-weight:470}
+.admin5 .nav button.active{background:#eef2fb;color:#234abd;font-weight:600}.admin5 .nav button:hover{background:#f0f3f8}.admin5 .nav .cap{color:#7b8493;font-size:10px;font-weight:600;padding:21px 10px 7px;letter-spacing:1px}
+.admin5 .nav .our5{border:1px solid var(--line);background:#fafbfc;gap:12px;padding:10px}.our5 small{font-size:12px}.admin5 .nav .our5.active{border-color:#dbe3f8}
+.admin5 .nav .child{padding:5px 8px 5px 38px;font-size:13px}.admin5 .profile{padding:16px 3px 0}.admin5 .profile .subtle{font-size:12px}
+.role5{width:100%;margin-top:7px;justify-content:start;padding:13px 5px 3px;gap:10px;text-align:left;border-top:1px solid var(--line);border-radius:0}.role5 .avatar{background:#eef0f4;color:#364156}.who5{flex:1;overflow:hidden;text-overflow:ellipsis}.role5 small{font-size:12px}
+.shared5{margin-left:218px}.shared5 main{max-width:1380px;padding:26px clamp(18px,2.4vw,36px)}.hd5{padding:12px clamp(16px,2.35vw,36px);gap:10px;flex-wrap:nowrap}.hd5>.flex:has(.desktopLogo){display:none}
+.hd5 .navtop{gap:1px;max-width:100%;position:relative}.hd5 .navtop button{font-size:13.5px;padding:8px 11px}.hd5 .group{flex-wrap:nowrap;white-space:nowrap}.hd5 .roleTop5{display:none}
+.shared5:not(.client) .pos,.shared5:not(.client) .warn,.shared5:not(.client) .blue,.shared5:not(.client) .badge{color:#445269;background:#f1f3f6}
+.shared5:not(.client) .metric strong{font-size:25px}.shared5:not(.client) .metric.active{border-color:#b6c4df;box-shadow:none;background:#f9fbff}.shared5:not(.client) .metric{padding:14px 16px}
+.shared5:not(.client) .panel h2,.shared5:not(.client) h2{font-size:17px}
+.shared5:not(.client) table{font-size:13px}.shared5:not(.client) td{padding:15px 11px}.shared5:not(.client) th{padding:11px;font-size:12px;background:#f8f9fb}
+.shared5:not(.client) .flat td:first-child,.shared5:not(.client) .flat th:first-child{padding-left:19px}
+.shared5:not(.client) td small{margin-top:3px;font-size:12px}.shared5:not(.client) .name{font-weight:600}
+.shared5:not(.client) .toolbar input{width:min(277px,100%)}.shared5:not(.client) .toolbar :is(select,input){font-size:13px}
+.shared5:not(.client) .link,.shared5:not(.client) summary{font-weight:500}.shared5:not(.client) .row{padding-block:13px}
+.shared5:not(.client) .line .tabs{max-width:100%}.shared5:not(.client) .notice{background:#eef1f6;color:#41516a}
+.shared5:not(.client) h1{font-size:27px}.rights5{display:grid;grid-template-columns:1fr 1fr;gap:9px 10px;margin:17px 0}.rights5 label{margin:0;font-size:13px}.rights5 input{flex-shrink:0}
+.admin5 .num{background:#f0f2f6;color:#425066}.shared5 .panel,.shared5 td,.who5,dialog{overflow-wrap:anywhere}
+.admin5 .nav .ico{width:17px;height:17px}.admin5 .nav .our5 .ico{width:19px;height:19px}
+.shared5 .metric .muted{font-size:12.5px}
+@media(min-width:1051px) and (max-width:1230px){.admin5{width:193px;padding-inline:9px}.shell.shared5{margin-left:193px}.shared5 main{padding-inline:17px}.hd5 .navtop button{padding-inline:8px;font-size:13px}.shared5 .layout4{grid-template-columns:minmax(0,1.4fr) minmax(319px,1fr);gap:12px}.shared5 .g4,.shared5 .side4{padding:16px}.shared5 .metric strong{font-size:23px}.shared5 .metrics .metric{padding:13px}.shared5 .metric .muted{font-size:12px}.shared5:not(.client) td,.shared5:not(.client) th{padding-inline:7px;font-size:12px}.admin5 .nav button{font-size:13px}.shared5 .plot4 text{font-size:15px}}
+@media(max-width:1050px){.shell.shared5{margin-left:0}.hd5>.flex:has(.desktopLogo){display:flex}.hd5{flex-wrap:wrap;padding:10px 14px}.hd5 .roleTop5{display:inline-flex}.admin5{width:240px}.hd5 .crumb{display:none}.hd5 .navtop{order:4;flex:0 0 100%}}
+@media(max-width:820px){.shared5 main{padding:18px 13px}.shared5:not(.client) .listTable td,.shared5:not(.client) .flat td:first-child{padding:0}.shared5:not(.client) .listTable td:first-child{font-size:15px}.shared5:not(.client) .listTable td[data-label]:before{margin-bottom:3px}.hd5 .navtop button{padding:8px}.shared5:not(.client) .toolbar input{width:100%}.admin5 .profile{padding-top:10px}.shared5 .flex{min-width:0}.shared5:not(.client) h1{font-size:24px}.shared5:not(.client) .toolbar .switch{flex-wrap:wrap}.rights5{grid-template-columns:1fr}.hd5 .roleTop5{display:none}.shared5:not(.client) .toolbar .group{flex-wrap:wrap}.shared5:not(.client) select{max-width:100%}.shared5:not(.client) .line>.tabs{margin-bottom:5px}.shared5 .panel>.line .switch{max-width:100%}}
+@media(max-width:380px){.hd5 .group button{font-size:12px}.hd5 .brand{font-size:18px}.shared5 .metric strong{font-size:21px}}
+
+.select5{margin:18px 0}.select5 label{padding:13px;border:1px solid var(--line);border-radius:9px}.select5 label:has(:checked){background:#f5f8ff;border-color:#95aee7}.select5 input{flex:0 0 16px;width:16px;height:16px;accent-color:var(--blue);margin:0}.ex5{margin-top:7px}.ex5+.metrics{margin-top:11px}.client .metric .pos,.client .metric .bad{background:none;padding:0 3px 0 0}.admin5 .profile button{overflow-wrap:anywhere}.role5{padding-inline:7px}.shared5 main>h1{font-size:27px}.navtop{position:relative}.shared5 .listTable td>.link{white-space:normal}.shared5 .listTable td .name{display:inline-flex}.shared5 .listTable tr td:last-child>.sicon{display:inline-flex}.shared5 .line>.group{max-width:100%}.shared5 main>.line:first-child .group{gap:7px}
+@media(min-width:1051px) and (max-width:1350px){.shared5 .g4 .plot4 text{font-size:15px}.shared5 .layout4{align-items:stretch}.shared5 .metrics .metric{padding:13px}}
+@media(max-width:820px){.shared5 main>.line:first-child .group{max-width:100%}.shared5 .listTable tr{gap:12px}.shared5 .hd5 .group button{font-size:12px}}
+.ctx6{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;font-size:13px;margin:0 0 18px;padding:0 0 13px;border-bottom:1px solid var(--line);color:#55637b}
+.ctx6 b{color:#222e42;font-weight:600}.ctx6 select{width:auto;max-width:100%;padding:6px 10px}.ctx6 .group{gap:8px}
+.ctx6.help6{background:#fff7e6;color:#745019;border:1px solid #efdcb0;border-radius:10px;padding:10px 14px}
+.todo6{margin:15px 0 4px;display:flex;gap:14px;align-items:center;justify-content:space-between;padding:12px 16px;border:1px solid #d5e0fb;background:#f3f6fe;border-radius:10px}
+.todo6 strong{font-weight:600;color:#264883}.todo6 .link{padding:4px 0}.todo6 span{margin-left:12px}
+.pick6{display:grid;gap:8px;padding:15px 0}.pick6 button{justify-content:flex-start}.pick6 button:focus-visible,button:focus-visible{outline:2px solid #2650bf;outline-offset:3px}
+.text6{line-height:1.6;max-width:65ch;color:#495673}.muted6{font-size:13px;color:var(--muted);margin:14px 0}
+details.panel>summary{cursor:pointer;font-weight:550;padding:16px 20px}dialog .row{flex-wrap:wrap}dialog .row .group{flex-wrap:wrap}
+dialog .check6{display:flex;align-items:flex-start;gap:10px;margin:16px 0}dialog .check6 input{flex-shrink:0}
+dialog form{min-width:0} .ctx6 .small{font-size:13px} .ctx6 button{padding:6px 10px}
+@media(max-width:720px){.ctx6{gap:6px;margin-bottom:12px;padding-bottom:10px}.ctx6 .group{flex-wrap:wrap}.todo6{flex-wrap:wrap;gap:2px}.todo6 span{display:block;margin:4px 0 0}.ctx6 select{max-width:75vw}.ctx6 button{padding:5px 6px}.navtop{overflow-x:auto}.panel summary{white-space:normal}}
+@media(prefers-reduced-motion:no-preference){dialog[open]{animation:open6 .14s ease-out}.todo6{transition:background .16s}.todo6:hover{background:#eaf0ff}@keyframes open6{from{opacity:0;transform:translateY(4px)}to{opacity:1;transform:none}}}
+.chat7{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;margin:12px 0}
+.chat7 label{border:1px solid var(--line);border-radius:8px;display:flex;align-items:center;gap:8px;padding:10px;margin:0;font-size:13px}
+.chat7 input{flex-shrink:0}.chat7 label:has(:checked){background:var(--tint);border-color:#ccd8f4}
+.receivers7 .row{flex-wrap:wrap}.receivers7 .row>.group{gap:4px;flex-wrap:wrap}
+.receivers7 .row h3{overflow-wrap:anywhere}.receivers7 .row p{max-width:62ch}
+dialog :is(.row,.group){min-width:0;overflow-wrap:anywhere}dialog form{max-width:100%}
+dialog .sheet7{margin:12px 0;background:#f6f8fc;border-radius:8px;padding:12px;line-height:1.55}
+dialog .sheet7 p{margin:4px 0}.chat7 .small{font-size:12px}dialog .pick6{min-width:0}
+@media(max-width:600px){.chat7{grid-template-columns:1fr}.receivers7 .row{align-items:flex-start;gap:10px}.receivers7 .group{justify-content:flex-start}.receivers7 .row>div:first-child{width:100%}}
+</style></head><body><div id="app"><aside class="admin5"><div class="line"><div class="brand"><div class="logo"><i></i><i></i><i></i></div>Echo AI</div><button type="button" class="menu sicon" onclick="document.body.classList.remove('open')" aria-label="Закрыть меню" title="Закрыть меню"><svg class="ico" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M5 5l14 14M5 19L19 5"></path></svg></button></div><div class="nav"><button type="button" class="our5 active" onclick="own()"><svg class="ico" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M3 10 12 3 21 10V21H15V14H9V21H3Z"></path></svg><span><b>Наш сайт</b><small>shared.example</small></span></button><div class="cap">Управление</div><button type="button" class="" onclick="nav('list')"><svg class="ico" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M3 20v-2a5 5 0 0 1 5-5h3a5 5 0 0 1 5 5v2 M13 7a3.5 3.5 0 1 1-7 0 3.5 3.5 0 1 1 7 0 M17 4q6 3 0 6 M18 14q4 1 4 6"></path></svg>Клиенты</button><button type="button" class="" onclick="nav('queue')"><svg class="ico" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M3 4h18v16H3z M3 13h5l2 3h4l2-3h5 M9 8h6"></path></svg>Ждет решения</button><button type="button" class="" onclick="finance()"><svg class="ico" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M3 20V4m0 16h18M8 16v-5m5 5V5m5 11V8"></path></svg>Финансы</button><div class="cap">Маркетинг</div><button type="button" class="" onclick="nav('leads')"><svg class="ico" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M3 4H21L14 12V19L10 21V12Z"></path></svg>Заявки с сайта</button><div class="cap">Система</div><button type="button" class="" onclick="nav('staff')"><svg class="ico" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M5 21v-2a6 6 0 0 1 6-6h2a6 6 0 0 1 6 6v2M16 7a4 4 0 1 1-8 0 4 4 0 1 1 8 0"></path></svg>Команда</button><button type="button" class="" onclick="nav('log')"><svg class="ico" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3a9 9 0 1 0 0 18 9 9 0 1 0 0-18M12 7v5l4 2"></path></svg>Журнал действий</button><button type="button" class="" onclick="nav('keys')"><svg class="ico" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3a9 9 0 1 0 0 18 9 9 0 1 0 0-18M15 12a3 3 0 1 1-6 0 3 3 0 1 1 6 0M12 1v3m0 16v3M1 12h3m16 0h3"></path></svg>Ключи и боты</button><button type="button" class="" onclick="nav('security')"><svg class="ico" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M5 10h14v11H5zM8 10V7a4 4 0 0 1 8 0v3M12 14v3"></path></svg>Защита входа</button></div><div class="profile"><button type="button" class="subtle" onclick="review()">Макет v7 · Как устроено</button><button type="button" class="subtle" onclick="openDemo6(0)">Кабинет клиента</button><button type="button" class="role5" onclick="rolePicker()" aria-label="Сменить роль в макете" title="Сменить роль в макете"><span class="who5">Тестовый владелец<small>Суперадмин</small></span><svg class="ico" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9l6 6 6-6"></path></svg></button></div></aside><div class="mobileShade" onclick="document.body.classList.remove('open')"></div><div class="shell client shared5"><header class="hd5"><div class="flex"><button type="button" class="menu sicon" onclick="document.body.classList.add('open')" aria-label="Меню" title="Меню"><svg class="ico" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18M3 12h18M3 18h18"></path></svg></button><div class="desktopLogo"><div class="brand"><div class="logo"><i></i><i></i><i></i></div>Echo AI</div></div></div><nav class="navtop"><button type="button" class="active" onclick="client(0)">Обзор</button><button type="button" class="" onclick="client(1)">Аналитика</button><button type="button" class="" onclick="client(2)">Статьи</button><button type="button" class="" onclick="client(3)">Нейросети</button><button type="button" class="" onclick="client(4)">Подключения</button><button type="button" class="" onclick="client(5)">Настройки</button></nav><div class="grow"></div><div class="group"><button type="button" class="border small" onclick="seeClient()"><svg class="ico" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12Q12 -3 22 12Q12 27 2 12M15 12a3 3 0 1 1-6 0 3 3 0 1 1 6 0"></path></svg>Демо клиента</button><button type="button" class="badge small roleTop5" onclick="rolePicker()">Суперадмин</button></div></header><main><div class="ctx6"><div class="group"><b>Наш сайт</b><span class="badge">Только просмотр</span><button type="button" class="link" onclick="projectInfo()">Права</button></div><div class="group">Пример данных<button type="button" class="link small" onclick="launch5()">Готовность к публикации</button><button type="button" class="border small" onclick="digest6()">Сводка Telegram</button></div></div><div class="line"><div><h1>shared.example</h1><p>19.11.2026 — 16.12.2026</p></div><div class="group"><div class="switch periods"><button type="button" class="" onclick="setPeriod(7)">7 дней</button><button type="button" class="active" onclick="setPeriod(28)">28 дней</button><button type="button" class="" onclick="setPeriod(90)">90 дней</button><button type="button" class="" onclick="setPeriod(0)">С начала работы</button><button type="button" class="" onclick="dates()">Свои даты</button></div><button type="button" class="border" onclick="configure()"><svg class="ico" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3a9 9 0 1 0 0 18 9 9 0 1 0 0-18M15 12a3 3 0 1 1-6 0 3 3 0 1 1 6 0M12 1v3m0 16v3M1 12h3m16 0h3"></path></svg>Настроить</button></div></div><div class="metrics" style="--n:4"><button type="button" class="metric active" onclick="setChart(0)"><span class="muted">Визиты на сайт</span><strong>3&nbsp;945</strong><small><span class="pos">+5,2%</span> &nbsp; было 3&nbsp;749</small></button><button type="button" class="metric" onclick="setChart(7)"><span class="muted">Входы через статьи</span><strong>358</strong><small><span class="pos">+358</span> &nbsp; было 0</small></button><button type="button" class="metric" onclick="setChart(6)"><span class="muted">Заявки</span><strong>77</strong><small><span class="pos">+10%</span> &nbsp; было 70</small></button><button type="button" class="metric" onclick="setChart(3)"><span class="muted">Визиты из нейросетей</span><strong>118</strong><small><span class="pos">+22,9%</span> &nbsp; было 96</small></button></div><div class="grid layout4"><section class="panel g4" id="graph-traffic"><div class="line"><h2>Визиты на сайт</h2><label class="flex prev4"><input type="checkbox" onchange="compare4('traffic')">Предыдущий период</label></div><div class="legend4"><span class="key4"><i style="border-color:#203f9f;"></i>Все визиты <b>3&nbsp;945</b></span></div>
+ <div class="frame4" tabindex="0" role="group" aria-label="По дням. Листайте стрелками влево и вправо" data-id="traffic" data-bounds="620,45,597,216,12,192" onpointermove="hover4(this,event)" onpointerdown="hover4(this,event)" onpointerleave="if(event.pointerType==='mouse')hide4(this)" onkeydown="key4(this,event)" onblur="hide4(this)"><svg class="plot4" role="img" aria-label="Визиты на сайт по дням. Все визиты" viewBox="0 0 620 245" preserveAspectRatio="none"><path d="M45 216H597" stroke="#e6ebf2"></path><text x="37" y="220" text-anchor="end">0</text><path d="M45 165H597" stroke="#e6ebf2"></path><text x="37" y="169" text-anchor="end">48</text><path d="M45 114H597" stroke="#e6ebf2"></path><text x="37" y="118" text-anchor="end">96</text><path d="M45 63H597" stroke="#e6ebf2"></path><text x="37" y="67" text-anchor="end">144</text><path d="M45 12H597" stroke="#e6ebf2"></path><text x="37" y="16" text-anchor="end">192</text><text x="45" y="240" text-anchor="middle">19.11</text><text x="188.11111111111111" y="240" text-anchor="middle">26.11</text><text x="331.22222222222223" y="240" text-anchor="middle">03.12</text><text x="453.8888888888889" y="240" text-anchor="middle">09.12</text><text x="597" y="240" text-anchor="middle">16.12</text><defs><linearGradient id="wash-traffic" x1="0" x2="0" y1="0" y2="1"><stop stop-color="#203f9f" stop-opacity=".15"></stop><stop offset="100%" stop-color="#203f9f" stop-opacity=".01"></stop></linearGradient></defs><path d="M45.00 127.81L65.44 76.81L85.89 42.81L106.33 80.00L126.78 86.38L147.22 61.94L167.67 108.69L188.11 102.31L208.56 14.13L229.00 59.81L249.44 16.25L269.89 46.00L290.33 47.06L310.78 85.31L331.22 106.56L351.67 57.69L372.11 39.63L392.56 60.88L413.00 85.31L433.44 47.06L453.89 115.06L474.33 124.63L494.78 18.38L515.22 66.19L535.67 29.00L556.11 29.00L576.56 48.13L597.00 73.63 L597 216H45Z" fill="url(#wash-traffic)"></path><path d="M45.00 127.81L65.44 76.81L85.89 42.81L106.33 80.00L126.78 86.38L147.22 61.94L167.67 108.69L188.11 102.31L208.56 14.13L229.00 59.81L249.44 16.25L269.89 46.00L290.33 47.06L310.78 85.31L331.22 106.56L351.67 57.69L372.11 39.63L392.56 60.88L413.00 85.31L433.44 47.06L453.89 115.06L474.33 124.63L494.78 18.38L515.22 66.19L535.67 29.00L556.11 29.00L576.56 48.13L597.00 73.63" stroke="#203f9f" stroke-width="2.55" vector-effect="non-scaling-stroke" fill="none" stroke-linecap="round" stroke-linejoin="round"></path><g class="cursor4" visibility="hidden"><path d="M0 12V216" stroke="#61738f" stroke-dasharray="3 3"></path><circle r="4.3" stroke="white" stroke-width="1.6" fill="#203f9f"></circle></g></svg><div class="tip4" role="status" hidden=""></div></div>
+ 
+ <div class="line bottom4"><small>Яндекс Метрика · без роботов</small><button type="button" class="link small" onclick="daily4('traffic')">По дням</button></div></section><section class="panel side4"><div class="line"><h2>Источники визитов</h2><div class="group"><button type="button" class="active small" onclick="setChart(0)">Все визиты</button></div></div><small class="hint4">Нажмите на название для просмотра, на <b>+</b> для сравнения</small><div class="src4 " style="--ink:#2856df"><button type="button" class="pick4" aria-pressed="false" onclick="choose4('traffic','search',false)" title="Показать отдельно · Поиск">
+ <span class="srcTop"><span class="nm4">Поиск</span><b>1&nbsp;736</b><span class="ratio4">44%</span></span>
+ <div class="track"><i style="width:44.00506970849176%;background:#2856df"></i></div></button>
+ <button class="add4" type="button" onclick="choose4('traffic','search',true)" aria-label="Добавить на график · Поиск" title="Добавить на график · Поиск">+</button></div><div class="engine4"><div class="src4 " style="--ink:#c44b32"><button type="button" class="pick4" aria-pressed="false" onclick="choose4('traffic','ya',false)" title="Показать отдельно · Яндекс">
+ <span class="srcTop"><span class="nm4">Яндекс</span><b>1&nbsp;064</b></span>
+ </button>
+ <button class="add4" type="button" onclick="choose4('traffic','ya',true)" aria-label="Добавить на график · Яндекс" title="Добавить на график · Яндекс">+</button></div><div class="src4 " style="--ink:#1581bb"><button type="button" class="pick4" aria-pressed="false" onclick="choose4('traffic','go',false)" title="Показать отдельно · Google">
+ <span class="srcTop"><span class="nm4">Google</span><b>672</b></span>
+ </button>
+ <button class="add4" type="button" onclick="choose4('traffic','go',true)" aria-label="Добавить на график · Google" title="Добавить на график · Google">+</button></div></div><div class="src4 " style="--ink:#00876f"><button type="button" class="pick4" aria-pressed="false" onclick="choose4('traffic','direct',false)" title="Показать отдельно · Прямые заходы">
+ <span class="srcTop"><span class="nm4">Прямые заходы</span><b>1&nbsp;262</b><span class="ratio4">32%</span></span>
+ <div class="track"><i style="width:31.989860583016476%;background:#00876f"></i></div></button>
+ <button class="add4" type="button" onclick="choose4('traffic','direct',true)" aria-label="Добавить на график · Прямые заходы" title="Добавить на график · Прямые заходы">+</button></div><div class="src4 " style="--ink:#8554c7"><button type="button" class="pick4" aria-pressed="false" onclick="choose4('traffic','links',false)" title="Показать отдельно · Ссылки и соцсети">
+ <span class="srcTop"><span class="nm4">Ссылки и соцсети</span><b>513</b><span class="ratio4">13%</span></span>
+ <div class="track"><i style="width:13.00380228136882%;background:#8554c7"></i></div></button>
+ <button class="add4" type="button" onclick="choose4('traffic','links',true)" aria-label="Добавить на график · Ссылки и соцсети" title="Добавить на график · Ссылки и соцсети">+</button></div><div class="src4 " style="--ink:#c77710"><button type="button" class="pick4" aria-pressed="false" onclick="choose4('traffic','ads',false)" title="Показать отдельно · Реклама">
+ <span class="srcTop"><span class="nm4">Реклама</span><b>316</b><span class="ratio4">8%</span></span>
+ <div class="track"><i style="width:8.010139416983524%;background:#c77710"></i></div></button>
+ <button class="add4" type="button" onclick="choose4('traffic','ads',true)" aria-label="Добавить на график · Реклама" title="Добавить на график · Реклама">+</button></div><div class="src4 " style="--ink:#c64377"><button type="button" class="pick4" aria-pressed="false" onclick="choose4('traffic','ai',false)" title="Показать отдельно · Нейросети">
+ <span class="srcTop"><span class="nm4">Нейросети</span><b>118</b><span class="ratio4">3%</span></span>
+ <div class="track"><i style="width:2.991128010139417%;background:#c64377"></i></div></button>
+ <button class="add4" type="button" onclick="choose4('traffic','ai',true)" aria-label="Добавить на график · Нейросети" title="Добавить на график · Нейросети">+</button></div></section></div><div class="two"><section class="panel"><div class="line"><h2>Статьи в этом месяце</h2><button type="button" class="link" onclick="artFilter=0;client(2)">Все статьи</button></div><div class="pad"><div class="line"><b>Декабрь</b>18 статей</div></div><div class="row"><div><h3><button type="button" class="name" onclick="story(0)">Как оценить видимость компании в ответах нейросетей</button></h3><p>19.12.2026 · shared.example/blog/1</p></div><span class="pos">Опубликовано</span></div><div class="row"><div><h3><button type="button" class="name" onclick="story(1)">Какие страницы привлекают клиентов из поиска</button></h3><p>18.12.2026 · shared.example/blog/2</p></div><span class="pos">Опубликовано</span></div><div class="row"><div><h3><button type="button" class="name" onclick="story(2)">Почему расходятся клики и визиты</button></h3><p>17.12.2026 · shared.example/blog/3</p></div><span class="pos">Опубликовано</span></div></section><section class="panel"><div class="line"><h2>Нейросети</h2><button type="button" class="link" onclick="client(3)">Подробнее</button></div><div class="row"><div><h3>Визиты из нейросетей</h3><p>Переходы по ссылкам на сайт</p></div><h2>118</h2></div><div class="row"><div><h3>Упоминания компании</h3><p>Проверки ответов еще не запущены</p></div><span class="badge">Нет замеров</span></div><div class="row"><div><h3>Ссылки в ответах</h3><p>После запуска проверок</p></div><span class="badge">Нет замеров</span></div></section></div><details class="panel"><summary>Что изменилось · +196 визитов</summary><div class="row"><div><h3>Визиты на сайт</h3><p>За предыдущий период · 3&nbsp;749</p></div>3&nbsp;945</div><div class="row"><div><h3>Входы через статьи</h3><p>Сравнение с предыдущим периодом той же длины</p></div>+358</div></details><footer>Echo AI · Макет v7 · Вымышленные показатели, контакты, тарифы и операции. Изменения сохраняются до перезагрузки.</footer></main></div></div><dialog id="modal"></dialog><div id="toast" role="status"></div><script>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+'use strict'
+const $=id=>document.getElementById(id), modal=$('modal'), fmt=n=>n.toLocaleString('ru-RU'),rub=n=>fmt(n)+' ₽',e=x=>String(x).replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;').replaceAll("'","&#39;"),day=86400000,today='2026-12-19',date=x=>x?x.split('-').reverse().join('.'):'—',iso=t=>new Date(t).toISOString().slice(0,10),add=(d,n)=>iso(Date.parse(d)+n*day),endDate=(d,m)=>{let x=new Date(d),j=x.getUTCMonth()+m,y=x.getUTCFullYear(),limit=new Date(Date.UTC(y,j+1,0)).getUTCDate();return iso(Date.UTC(y,j,Math.min(x.getUTCDate(),limit))-day)}
+const icons={clients:'M3 20v-2a5 5 0 0 1 5-5h3a5 5 0 0 1 5 5v2 M13 7a3.5 3.5 0 1 1-7 0 3.5 3.5 0 1 1 7 0 M17 4q6 3 0 6 M18 14q4 1 4 6',queue:'M3 4h18v16H3z M3 13h5l2 3h4l2-3h5 M9 8h6',cash:'M3 20V4m0 16h18M8 16v-5m5 5V5m5 11V8',book:'M5 3h14v18H5zM9 8h6M9 12h6M9 16h4',check:'M4 13l5 5L20 6',plus:'M12 5v14M5 12h14',arrow:'M9 5l7 7-7 7',back:'M19 12H5m7-7-7 7 7 7',menu:'M3 6h18M3 12h18M3 18h18',eye:'M2 12Q12 -3 22 12Q12 27 2 12M15 12a3 3 0 1 1-6 0 3 3 0 1 1 6 0',gear:'M12 3a9 9 0 1 0 0 18 9 9 0 1 0 0-18M15 12a3 3 0 1 1-6 0 3 3 0 1 1 6 0M12 1v3m0 16v3M1 12h3m16 0h3',lock:'M5 10h14v11H5zM8 10V7a4 4 0 0 1 8 0v3M12 14v3',clock:'M12 3a9 9 0 1 0 0 18 9 9 0 1 0 0-18M12 7v5l4 2',user:'M5 21v-2a6 6 0 0 1 6-6h2a6 6 0 0 1 6 6v2M16 7a4 4 0 1 1-8 0 4 4 0 1 1 8 0',edit:'M4 16L17 3l4 4L8 20l-5 1zM14 6l4 4',close:'M5 5l14 14M5 19L19 5',more:'M4 12h1m6 0h1m6 0h1'}
+const icon=k=>`<svg class="ico" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="${k==='more'?3:1.75}" stroke-linecap="round" stroke-linejoin="round"><path d="${icons[k]}"/></svg>`,brand='<div class="brand"><div class="logo"><i></i><i></i><i></i></div>Echo AI</div>'
+const btn=(t,js,cl='',k='',aria='')=>`<button type="button" class="${cl}" onclick="${e(js)}" ${aria?'aria-label="'+e(aria)+'" title="'+e(aria)+'"':''}>${k?icon(k):''}${t}</button>`,tag=(t,cl='badge')=>`<span class="${cl}">${t}</span>`,group=(...things)=>`<div class="group">${things.join('')}</div>`,line=(l,r='')=>`<div class="line">${l}${r}</div>`,title=(t,p='',r='')=>line(`<div><h1>${t}</h1>${p?`<p>${p}</p>`:''}</div>`,r),section=(t,body,r='')=>`<section class="panel">${line(`<h2>${t}</h2>`,r)}${body}</section>`,row=(t,s='',b='')=>`<div class="row"><div><h3>${t}</h3>${s?`<p>${s}</p>`:''}</div>${b}</div>`,tabs=(a,n,fn,cl='tabs')=>`<div class="${cl}">${a.map((x,i)=>btn(x,fn+'('+i+')',i===n?'active':'')).join('')}</div>`,bar=(a,b,color='#2e59df')=>`<div class="track"><i style="width:${Math.min(100,a/Math.max(1,b)*100)}%;background:${color}"></i></div>`,metrics=a=>`<div class="metrics" style="--n:${a.length}">${a.map(([name,v,s,js,act])=>{let h=`<span class="muted">${name}</span><strong>${v}</strong><small>${s||''}</small>`;return js?btn(h,js,'metric'+(act?' active':'')):`<div class="metric">${h}</div>`}).join('')}</div>`,table=(cols,rows,stack=true)=>`<div class="scroll ${stack?'listTable':''}"><table><thead><tr>${cols.map(x=>`<th>${x}</th>`).join('')}</tr></thead><tbody>${rows.map(r=>`<tr>${r.map((v,i)=>`<td ${cols[i]?'data-label="'+cols[i]+'"':''}>${v}</td>`).join('')}</tr>`).join('')}</tbody></table>${rows.length?'':'<p class="empty">Ничего не найдено</p>'}</div>`,field=(label,id,val='',type='text',extra='')=>`<label>${label}<input required id="${id}" type="${type}" value="${e(val)}" ${extra}></label>`,options=(list,selected)=>list.map((t,i)=>`<option value="${i}" ${i===selected?'selected':''}>${e(t)}</option>`).join(''),select=(label,id,list,n=0,js='')=>`<label>${label}<select id="${id}" onchange="${js}">${options(list,n)}</select></label>`,note=s=>`<div class="notice">${s}</div>`,two=(x,y)=>`<div class="two">${x}${y}</div>`
+let timeout,sessionTimer
+function toast(s){$('toast').textContent=s;clearTimeout(timeout);timeout=setTimeout(()=>$('toast').textContent='',3500)}
+function pop(t,body,action,cb){if(modal.open)modal.close();modal.innerHTML=`<form>${line(`<h2>${t}</h2>`,btn('','modal.close()','sicon','close','Закрыть'))}${body}<div class="actions">${btn(action?'Отмена':'Закрыть','modal.close()','border')}${action?`<button class="main" type="submit">${action}</button>`:''}</div></form>`;modal.querySelector('form').onsubmit=ev=>{ev.preventDefault();if(cb&&cb()===false)return;modal.close()};modal.showModal()}
+let plans=[{n:'Пример · 3 месяца',qty:12,term:3,price:''}]
+const projects=Array.from({length:4},()=>['','','','',-1,null,0,0,''])
+const names=['В работе','Подготовка','Нужен доступ','На паузе','Приглашен'],tones=['pos','blue','warn','badge','badge'],reasons=['Канал подключен','Уточнить профиль','Истек доступ Яндекса','Сбор остановлен','Ожидаем вход'],colors=[['#e6efff','#2655ce'],['#f5eafa','#8753a8'],['#fff0dd','#995818'],['#e3f7f1','#137861'],['#edf4dd','#427620'],['#ffeaea','#ae4848'],['#e9edf5','#4a607d']]
+const clients=projects.map(([n,d,owner,last,p,start,count,state,channel],id)=>({n,domain:d+'.example',mail:'owner@'+d+'.example',id,owner,last,count,state,channel,plan:p<0?null:{...plans[p],idx:p,start,end:endDate(start,plans[p].term),kind:0},payments:[],changes:[],internal:false,paused:false}))
+const logs=[],drafts=[]
+function record(txt,scope=section6()){logs.unshift({scope,txt:account().name+' · '+txt});toast(txt)}
+function changeLog(c,txt,scope='list'){c.changes.unshift({scope,txt});record(c.n+' · '+txt,scope)}
+function book(i,amount,from,to,when){clients[i].payments.unshift({amount,from,to,when})}
+
+const currentPay=c=>coverage6(c).current, urgent=c=>commerce7(c).state==='expiring',status=c=>tag(names[c.state],tones[c.state]),payText=c=>paymentText6(c)
+let page='project',ci=0,ct=0,fin=0,flt=0,search='',support=false,clientMode=true,cp=0,period=28,selected=0,drawer=false,mac=0,sub=0,historyTab=0
+const navNames=['Обзор','Аналитика','Статьи','Нейросети','Подключения','Настройки'],fNames=['Обзор','Движение денег','По клиентам','Операции','Загрузка','Настройки','Оплаты клиентов','Сверка оплат','Тарифы'],extraNames={queue:'Ждет решения',rules:'Правила оценки статей',leads:'Заявки с сайта',work:'Работа по сайту',staff:'Команда',log:'Журнал',keys:'Ключи и боты',security:'Защита входа'}
+function nav(p){clearTimeout(sessionTimer);demo6=false;preview=false;page=p;clientMode=false;support=false;sub=0;paint(true)}
+function card(i,t=0){if(support)modal.close();ci=i;ct=t;nav('detail')}
+function finance(i=0){fin=i;nav('finance')}
+function client(i){if(cp!==i)report6=0;if(!clientMode)initViews();if(cp!==i&&[0,1].includes(i)){selected=0;views.traffic={sel:["all"]}}cp=i;sub=0;if(i===2)artFilter=0;clientMode=true;paint(true)}
+
+
+const clientMeta=[
+ ['shared.example','owner.demo','owner@example.com','10.12.2026','Вчера, 19:20','Клиент публикует сам',0],
+ ['other.example','Демо-проект','','09.12.2026','Сегодня, 13:28','Автоматически',0],
+ ['shared.example','Echo AI','','09.12.2026','Сегодня, 13:28','Не подключена',3],
+ ['','Новый сотрудник','team@example.com','18.12.2026','Вчера, 17:09','Нет сайта',4]]
+clientMeta.forEach(([domain,n,mail,registered,last,channel,state],id)=>{
+ Object.assign(clients[id],{n,domain,mail,registered,last,channel,state,owner:['owner.demo','Тестовый владелец','Тестовый владелец','Сотрудник'][id],plan:null,count:0,internal:false,company:id===1,contact:'',phone:'',comments:'',paused:false})
+})
+const ident=c=>btn(e(c.n),'card('+c.id+')','name')+'<small>'+e(c.domain||'Сайт не указан')+'</small>'
+const pkgBtn=c=>c.id===2?'Остановлен':allowed('finance')?c.plan?btn(e(c.plan.n),'packageForm('+c.id+')','name')+'<small>с '+date(c.plan.start)+'</small>':btn('Назначить','packageForm('+c.id+')','link'):'Нет доступа'
+let sort5=0,stage5=0
+const isDup=c=>clients.some(x=>x!==c&&!!c.domain&&x.domain===c.domain)
+const stageOf=c=>!c.domain?1:c.id===2?4:c.state===3?5:4
+function issue5(c){return c.id===2?(deleteApproved?'Удаление одобрено':'На рассмотрении'):!c.domain?'Нет сайта':c.state===3?'На паузе':!allowed('finance')?(!c.company?'Уточнить профиль':'Проверить этапы'):!c.company&&!c.plan?'Профиль и тариф':!c.plan?'Нет тарифа':!c.company?'Уточнить профиль':'Стратегия'}
+function rowState5(c){return info5(issue5(c),c.id===2?'Работа остановлена':c.domain?c.channel:'Регистрация')}
+function clientRows(){
+ let arr=clients.filter(c=>[c.n,c.owner,c.domain,c.mail,c.phone,c.contact].join(' ').toLowerCase().includes(search.trim().toLowerCase())&&[true,allowed("finance")?!c.plan:!!c.domain,isDup(c),!c.mail,c.state===3,urgent(c),!valid6(c).length][flt]&&(!stage5||(stage5===5?c.state===3:stageOf(c)===stage5)))
+ arr.sort((a,b)=>[b.registered.localeCompare(a.registered),a.registered.localeCompare(b.registered),[2,1,0,3,4,5][a.id]-[2,1,0,3,4,5][b.id],a.n.localeCompare(b.n,'ru'),a.domain.localeCompare(b.domain),a.mail.localeCompare(b.mail),stageOf(a)-stageOf(b),stageOf(b)-stageOf(a)][sort5])
+ return table(['Клиент','Владелец','Следующий шаг','Источники','Тариф','Последний вход',''],arr.map(c=>[ident(c)+(c.id===0?'<small>Наш сайт</small>':''),e(c.owner)+'<small>'+e(c.mail||'Нет почты')+'</small>',rowState5(c),btn(c.domain?'3 из 4':'0 из 4','card('+c.id+',2)','link'),allowed('finance')?pkgBtn(c)+(c.plan||valid6(c).length?'<small>'+payText(c)+'</small>':''):shortPlan7(c),c.last+'<small>с '+c.registered+'</small>',btn('','more('+c.id+')','sicon','more','Действия · '+e(c.n))]))+'<div class="tablefoot line"><small>Показано '+arr.length+' из '+clients.length+'</small>'+btn('Приглашения · '+drafts.length,'invitations()','link small')+'</div>'
+}
+function filter5(i){flt=i;paint()}
+function list(){
+ let acts=group(btn('Дубли · '+clients.filter(isDup).length,'dup5()','border'),btn('Удаление · 1','delete5()','border'),btn('Пригласить клиента','invite()','main','plus'))
+ return title('Клиенты','',acts)+tabs(['Все · '+clients.length,allowed('finance')?'Без тарифа · '+clients.filter(c=>!c.plan).length:'Есть сайт','Один домен','Без почты','На паузе',...(allowed('finance')?['Оплата истекает','Нет оплаты']:[])],flt,'filter5')+
+ '<section class="panel flat"><div class="line toolbar"><input type="search" value="'+e(search)+'" aria-label="Поиск клиентов" placeholder="Клиент, сайт, почта, телефон" oninput="search=this.value;$(\'roster\').innerHTML=clientRows()">'+group('<select aria-label="Этап" onchange="stage5=+this.value;paint()">'+options(['Все этапы','Регистрация','Сайт добавлен','Подключает аналитику','Аналитика подключена','Нужно внимание'],stage5)+'</select>','<select aria-label="Сортировка" onchange="sort5=+this.value;paint()">'+options(['Сначала новые','Сначала старые','Недавние входы','По названию','По домену','По почте','По этапу','Подключенные сверху'],sort5)+'</select>',btn('Сбросить','flt=stage5=sort5=0;search="";paint()','subtle'))+'</div><div id="roster">'+clientRows()+'</div></section>'
+}
+function dup5(){pop('Один домен · shared.example',row('owner.demo','Действующий проект · публикация клиентом',btn('Открыть','modal.close();card(0)','link'))+row('Echo AI · legacy.demo','Сайт отключен · удаление одобрено',btn('Открыть','modal.close();card(2)','link'))+'<small class="pad">Общий доступ относится только к действующему проекту. Данные разделены по владельцам.</small>')}
+let deleteApproved=true
+function delete5(){pop('Удаление данных',row('Echo AI · legacy.demo','shared.example · заявка от 19.12.2026',tag(deleteApproved?'Одобрена':'На рассмотрении'))+row('Исполнение','Данные еще не удалены. Все процессы по этому проекту остановлены.')+row('Другой проект','owner.demo продолжает работать.')+btn('Открыть проект','modal.close();card(2)','link pad'),actor?null:deleteApproved?'Вернуть в рассмотрение':'Одобрить в макете',()=>{deleteApproved=!deleteApproved;record('Статус заявки изменен в макете');paint()})}
+function more(i){let c=clients[i];pop('Действия · '+e(c.n),'<div class="nav pad">'+[['Карточка клиента','card('+i+')'],...(allowed('finance')&&i!==2?[[c.plan?'Изменить тариф':'Назначить тариф','packageForm('+i+')'],['Внести оплату','payment('+i+')']]:[]),...(i===1?[['Войти как поддержка','ct=0;visit('+i+')']]:[]),['Работа по сайту','card('+i+',4)'],...(isDup(c)?[['Сравнить проекты','dup5()']]:[])].map(([l,s])=>btn(l,'modal.close();'+s)).join('')+'</div>')}
+function invite(){
+ let can=allowed('finance')
+ pop('Пригласить клиента',field('Почта владельца','mail','','email','placeholder="owner@example.com"')+'<details><summary>Компания и контакт</summary>'+['Компания','Сайт','Имя','Телефон','Комментарий'].map((l,i)=>'<label>'+l+'<input id="'+['firm','domain','person5','tel5','memo5'][i]+'" maxlength="100"></label>').join('')+'</details>'+(can?select('Тариф','invitePlan',['Назначить позже',...plans.filter(p=>!p.archive).map(p=>p.n)]):'')+'<small class="pad">Письмо не отправится. Это пример приглашения.</small>','Создать приглашение',()=>{let entry=['firm','mail','domain','person5','tel5','memo5'].map(k=>e($(k).value.trim()));entry.push(can?e($('invitePlan').selectedOptions[0].textContent):'');if(!entry[0])entry[0]=entry[1];drafts.unshift(entry);record('Подготовлено приглашение');paint()})}
+function invitations(){pop('Приглашения клиентов',drafts.map((a,i)=>row(a[0],[...a.slice(1,6),allowed('finance')?a[6]:''].filter(Boolean).join(' · '),btn('Отменить','drafts.splice('+i+',1);paint();invitations()','subtle'))).join('')||'<p class="pad">Нет активных приглашений</p>')}
+function contact5(i){let c=clients[i];pop('Контакт · '+e(c.n),field('Имя','contact5',c.contact||c.owner)+'<label>Телефон<input id="phone5" value="'+e(c.phone)+'"></label><label>Комментарий<textarea id="comment5">'+e(c.comments)+'</textarea></label>','Сохранить',()=>{c.contact=$('contact5').value.trim();c.phone=$('phone5').value.trim();c.comments=$('comment5').value;changeLog(c,'Контакт обновлен');paint()})}
+function progress5(c){
+ let steps=['Обслуживание активно','Сайт добавлен','Яндекс подключен','Аналитика получена','Страницы изучены','Информация о компании подтверждена','Тариф назначен','Стратегия готова','План месяца согласован','План передан авторам','Статьи подготовлены','Публикация подключена','Статьи вышли на сайте']
+ let completed=[c.state!==3,c.domain,c.domain,c.domain,c.domain,c.company,c.plan,false,false,false,false,c.domain&&c.id!==2,false]
+ return section('Ход работы',row(issue5(c),c.id===2?'Заявка на удаление данных':!c.domain?'Ожидаем сайт от клиента':c.state===3?'Обслуживание остановлено':!c.company?'За Echo AI · проверить профиль компании':!c.plan&&allowed('finance')?'За Echo AI · назначить пакет':allowed('finance')?'За Echo AI · подготовить стратегию':'Проверить ход работы',c.id===2?btn('Заявка','delete5()','link'):!c.domain?'':!c.company?btn('Профиль','profile5()','link'):!c.plan&&allowed('finance')?btn('Назначить','packageForm('+c.id+')','link'):'')+'<details><summary>Все этапы · '+completed.filter(Boolean).length+' из 13'+'</summary>'+steps.map((x,j)=>row(x,'',completed[j]?'Готово':'Ожидается')).join('')+'</details>')+section('Контакты',row(e(c.contact||c.owner),e([c.mail||'Почта не указана',c.phone,c.comments].filter(Boolean).join(' · ')),btn('Изменить','contact5('+c.id+')','link'))+row('Вход',c.mail?'Почта и одноразовый код':'Яндекс ID')+row('Последний вход',c.last)+row('Регистрация',c.registered)+(isDup(c)?row('Один домен',c.domain,btn('Сравнить','dup5()','link')):''))
+}
+function profile5(){let c=clients[ci];pop('О компании',row(e(c.n),c.domain)+row('Профиль',c.company?'Сведения подтверждены':'Нужно проверить описание и услуги'),c.company?null:'Подтвердить в макете',()=>{c.company=true;changeLog(c,'Профиль подтвержден');paint()})}
+function connection5(c){
+ return section('Источники',row('Сайт',c.domain||'Не добавлен')+['Яндекс Метрика','Яндекс Вебмастер','Google Search Console','Google Analytics 4'].map((x,i)=>row(x,'',!c.domain||i===3?'Не подключено':i===0&&isDup(c)?'Счетчик выбран':'Подключено')).join('')+row('Публикация',c.channel))
+}
+function summary5(c){
+ return two(progress5(c),connection5(c)+section('Обслуживание',row('Тариф',shortPlan7(c),c.id!==2&&allowed('finance')?btn('Открыть','tabClient(3)','link'):'')+row('Публикации',c.paused?'На паузе':c.channel)+row('Работа по сайту',c.id===2?'Остановлена':c.state===3?'На паузе':'Активна',c.id===2?'':btn(c.state===3?'Возобновить':'На паузу','pause('+c.id+')','link'))))
+}
+const orgKey=0
+clients[0].count=18
+clients[0].mail='owner.demo@example.com'
+const ownTitles=['Как оценить видимость компании в ответах нейросетей','Какие страницы привлекают клиентов из поиска','Почему расходятся клики и визиты','Как измерить результат продвижения за месяц','Как определить источник заявки','Что влияет на индексацию новой статьи']
+icons.home='M3 10 12 3 21 10V21H15V14H9V21H3Z'
+icons.funnel='M3 4H21L14 12V19L10 21V12Z'
+icons.down='M6 9l6 6 6-6'
+icons.send='M3 5H21V19H3Z M3 6l9 7 9-7'
+let preview=false,actor=0,teamTab=0,fg=0
+let people=[
+ {name:'Тестовый владелец',mail:'owner@example.com',r:[],time:'Сейчас'},
+ {name:'Админ 1',mail:'admin1@example.com',r:['list','leads','finance'],time:'Сегодня, 14:25'},
+ {name:'Админ 2',mail:'admin2@example.com',r:['leads'],time:'Сегодня, 12:10'},
+ {name:'Админ 3',mail:'admin3@example.com',r:['list'],time:'Вчера, 18:02'}]
+let invites=[{mail:'editor@example.com',r:['list'],state:0,when:'18 декабря',kind:0}]
+const rights5={list:'Клиенты и очередь решений',leads:'Заявки с сайта',finance:'Финансы и тарифы',log:'Журнал действий',keys:'Ключи и боты'}
+const accessMap={queue:'list',detail:'list',rules:'list',work:'list'}
+const allowed=p=>!actor||p==='security'||people[actor].r.includes(accessMap[p]||p)
+const role5=i=>i?'Админ':'Суперадмин'
+const account=()=>people[actor]
+const roleBtn=()=>btn('<span class="who5">'+e(account().name)+'<small>'+role5(actor)+'</small></span>'+icon('down'),'rolePicker()','role5','','Сменить роль в макете')
+function rolePicker(){
+ pop('Посмотреть под другой ролью','<p class="tight">Меняется только макет. Все участники видят один и тот же проект Echo AI.</p>'+people.map((p,i)=>p.off?'':row(e(p.name)+' · '+role5(i),i?p.r.map(x=>rights5[x]).join(', ')||'Только наш сайт':'Все разделы и управление командой',i===actor?tag('Выбрано','pos'):btn('Выбрать','asRole('+i+')','border'))).join(''))
+}
+function asRole(i){
+ if(!people[i]||people[i].off)return
+ modal.close();actor=i;teamTab=0;search='';flt=0;fg=0;leadFind='';leadState=0;leadSource=0;leadRange=0;stage5=sort5=0;own()
+}
+function own(i=0){
+ if(support)return;demo6=false;preview=false;ci=orgKey;page='project';reset6();client(i)
+}
+function seeClient(){if(preview){own();return}openDemo6(0)}
+function projectInfo(){
+ pop('Общий проект Echo AI',row('Сайт','shared.example',tag('Наш сайт','blue'))+row('Подключение','owner.demo · действующий проект')+row('Кто видит проект','Все действующие админы и суперадмин под собственными учетными записями.')+row('Доступ','Просмотр отчетов, публикаций и состояния подключений. Изменения интеграций остаются у владельца проекта.')+row('Отзыв прав','При отключении администратора общий доступ прекращается. Отдельные клиентские проекты не затрагиваются.')+note('В макете связь показана как настроенная. В рабочем кабинете владелец подтверждает конкретный проект один раз.'))
+}
+function sidebar5(){
+ const item=(p,l,k,n=0)=>allowed(p)?btn(l+(n?'<span class="num">'+n+'</span>':''),p==='finance'?'finance()':"nav('"+p+"')",(!clientMode&&(p===page||p==='list'&&page==='detail'))?'active':'',k):''
+ const group1=item('list','Клиенты','clients')+item('queue','Ждет решения','queue',queueDemo?tasks.filter(x=>!x.done).length:0)+item('finance','Финансы','cash')+(page==='finance'&&!clientMode&&allowed('finance')?fNames.map((x,i)=>btn(x,'finance('+i+')','child '+(fin===i?'active':''))).join(''):'')
+ const leads=item('leads','Заявки с сайта','funnel',demoLeads().filter(x=>x.stage===0).length)
+ return '<aside class="admin5">'+line(brand,btn('',"document.body.classList.remove('open')",'menu sicon','close','Закрыть меню'))+'<div class="nav">'+btn('<span><b>Наш сайт</b><small>shared.example</small></span>','own()','our5 '+(clientMode?'active':''),'home')+(group1?'<div class="cap">Управление</div>'+group1:'')+(leads?'<div class="cap">Маркетинг</div>'+leads:'')+'<div class="cap">Система</div>'+item('staff','Команда','user')+item('log','Журнал действий','clock')+item('keys','Ключи и боты','gear')+item('security','Защита входа','lock')+'</div><div class="profile">'+btn('Макет v7 · Как устроено','review()','subtle')+btn('Кабинет клиента','openDemo6(0)','subtle')+roleBtn()+'</div></aside><div class="mobileShade" onclick="document.body.classList.remove(\'open\')"></div>'
+}
+function head5(){
+ const menu=btn('',"document.body.classList.add('open')",'menu sicon','menu','Меню')
+ const nav5='<nav class="navtop">'+navNames.map((n,i)=>btn(n,'client('+i+')',i===cp?'active':'')).join('')+'</nav>'
+ if(support||preview)return '<header>'+brand+nav5+(support?btn('Вернуться к клиенту','card(ci,ct)','border','back'):btn('В управление','seeClient()','border','back'))+'</header>'
+ return '<header class="hd5"><div class="flex">'+menu+'<div class="desktopLogo">'+brand+'</div></div>'+(clientMode?nav5:'<div class="crumb">'+btn('Наш сайт','own()','subtle')+icon('arrow')+'<b>'+(page==='finance'?'Финансы':extraNames[page]||'Клиенты')+'</b></div>')+'<div class="grow"></div>'+group(clientMode?btn('Демо клиента','seeClient()','border small','eye'):btn('Наш сайт','own()','border small','home'),btn(role5(actor),'rolePicker()','badge small roleTop5'))+'</header>'
+}
+function paint(top=false){
+ document.body.classList.remove('open')
+ if(!clientMode&&!allowed(page))return own()
+ let c=active6(),side=!support&&!preview,content=clientMode?clientPage(c):page==='list'?list():page==='detail'?detail(c):page==='finance'?financePage():extras()
+ let tip=clientMode?strip6(c):''
+ $('app').innerHTML=(side?sidebar5():'')+'<div class="shell '+(clientMode?'client ':'')+(side?'shared5':'')+'">'+head5()+'<main>'+tip+content+'<footer>Echo AI · Макет v7 · Вымышленные показатели, контакты, тарифы и операции. Изменения сохраняются до перезагрузки.</footer></main></div>'
+ if(clientMode){let m=document.querySelector(".metrics .metric.active");if(m)m.parentElement.scrollLeft=Math.max(0,m.offsetLeft-innerWidth/2+60);let a=document.querySelector(".navtop .active");if(a)a.parentNode.scrollLeft=Math.max(0,a.offsetLeft-a.parentNode.offsetLeft-a.parentNode.clientWidth/2+50)}
+ if(top)window.scrollTo(0,0)
+ if(page==='finance'&&!clientMode){let a=document.querySelector('aside .child.active');if(a&&a.offsetTop>innerHeight-50)a.closest('aside').scrollTop=a.offsetTop-215}
+}
+function review(){pop('Макет v7',row('Уведомления','Демо клиента → Настройки → Уведомления. Подключите несколько чатов и сравните расписания.')+row('Наш сайт','Отчеты команды доступны только для просмотра. Вход в поддержку для этого не нужен.')+row('Демо клиента','Переключайте 20 тестовых сайтов. Согласуйте план и статью, проверьте ручную публикацию.')+row('Управление','Откройте карточку демо-проекта, чтобы проверить поддержку. Нажмите на профиль внизу меню для смены роли.')+row('Финансы','В разделе «По клиентам» проверьте перерыв между оплатами.')+row('Ограничения','Все данные вымышлены. Записи хранятся до перезагрузки. Сервис, реальные права и отправка сообщений не подключены.'))}
+
+Object.assign(rights5,{articles:'Статьи клиентов',integrations:'Интеграции',platform:'Настройки платформы'})
+const rightsOrder=['list','articles','leads','finance','keys','integrations','log','platform']
+let signup=1,allowList=['editor.example']
+const shortRights={list:'Клиенты',articles:'Статьи',leads:'Заявки',finance:'Финансы',keys:'Ключи',integrations:'Интеграции',log:'Журнал',platform:'Настройки'}
+const info5=(t,s)=>'<b>'+e(t)+'</b><small>'+e(s)+'</small>'
+function checks5(r){return '<div class="rights5">'+rightsOrder.map(k=>'<label class="flex"><input type="checkbox" class="rightsBox" value="'+k+'" '+(r.includes(k)?'checked':'')+'>'+rights5[k]+'</label>').join('')+'</div>'}
+function readR(){return [...modal.querySelectorAll('.rightsBox:checked')].map(b=>b.value)}
+function team5(){
+ let pending=invites.filter(i=>!i.state).length
+ let top=title('Команда','',group(btn('Права по разделам','matrix6()','border'),btn('Пригласить админа','newAdmin()','main','plus')))+tabs(['Сотрудники','Приглашения · '+pending,'Регистрация'],teamTab,'teamPick')
+ if(teamTab===0)return top+section('Администраторы',table(['Сотрудник','Роль','Доступные разделы','Последний вход',''],people.map((p,i)=>[info5(p.name+(i?'':' · вы'),p.mail),p.off?'Вход отключен':role5(i),i?(p.r.map(x=>shortRights[x]).join(', ')||'Только наш сайт'):'Все разделы',p.time,btn(i?'Настроить':'Права','staffCard('+i+')','link')])))+section('Наш сайт',row('shared.example','Один проект для всех администраторов · просмотр',group(btn('Как устроено','projectInfo()','subtle'),btn(commonVerified?'Выбор подтвержден':'Выбрать проект','linkCommon5()','border'),btn('Открыть','own()','border'))))
+ if(teamTab===1)return top+section('Приглашения админов',table(['Получатель','Действует до','Письмо','Доступ',''],invites.map((v,i)=>[info5(v.mail,'Создано '+v.when),v.state?'—':v.until||'25 декабря',v.state===1?'Отменено':v.state===2?'Принято':v.kind?'Вход по логину':'Принято почтовым сервисом · пример',v.r.map(k=>shortRights[k]).join(', ')||'Наш сайт',v.state?'—':group(btn('Открыть','invitePreview('+i+')','link'),btn('Отменить','cancel5('+i+')','subtle'))])))+'<small class="pad">Адрес для входа · app.shared.example</small>'
+ return top+section('Регистрация клиентов',tabs(['Закрыта','По списку','Открыта всем'],signup,'signupChange','switch')+'<p class="pad">'+['Доступен только вход в существующие аккаунты.','Новые пользователи входят по разрешенным логинам.','Регистрация доступна всем.'][signup]+'</p>')+section('Разрешенные логины',allowList.map((x,i)=>row(e(x),'',btn('Удалить','allowList.splice('+i+',1);paint()','subtle'))).join('')||'<p class="pad">Список пуст</p>',btn('Добавить','addLogin()','border'))
+}
+function teamPick(i){teamTab=i;paint()}
+function signupChange(i){pop('Изменить регистрацию?',row('Новый режим',['Закрыта','По списку','Открыта всем'][i]),'Применить в макете',()=>{signup=i;record('Изменен режим регистрации');paint()})}
+function addLogin(){pop('Разрешить регистрацию',field('Логин','login5','','text','pattern=".*\\S.*"'),'Добавить',()=>{let x=$('login5').value.trim();if(!allowList.includes(x))allowList.push(x);paint()})}
+function staffCard(i){
+ let p=people[i]
+ pop(e(p.name)+' · '+role5(i),'<p>'+e(p.mail)+'</p>'+row('Наш сайт','shared.example · доступен после входа')+(i?checks5(p.r)+row('Вход',p.off?'Отключен':'Доступен',btn(p.off?'Включить':'Отключить','disable5('+i+')','border'))+btn('Снять права администратора','disable5('+i+',true)','subtle red pad'):'<p class="pad">Все разделы, приглашения, регистрация и управление доступом. Роль суперадмина через эту форму не назначается.</p>')+'<small class="pad">Приложение с кодами · не подключено</small>',i?'Сохранить права':null,()=>{p.r=readR();record('Права изменены · '+p.name);paint()})
+}
+function disable5(i,remove=false){let p=people[i];pop(remove?'Снять права?':p.off?'Включить вход?':'Отключить вход?',row(e(p.name),remove?'Доступ к админке и общему сайту прекратится.':p.off?'Вернутся прежние разделы.':'Назначенные разделы сохранятся.'),'Подтвердить',()=>{if(remove)people.splice(i,1);else p.off=!p.off;record('Изменен доступ · '+p.name);paint()})}
+function newAdmin(kind=0){
+ if(actor)return
+ pop('Пригласить админа',tabs(['По почте','По логину Яндекса'],kind,'newAdmin')+field(kind?'Логин Яндекса':'Почта сотрудника','staffMail','',kind?'text':'email',kind?'pattern="[a-zA-Z0-9._-]+"':'placeholder="name@example.com"')+'<p class="tight small">'+(kind?'Вход по логину, без письма.':'Для нового адреса предусмотрено одно письмо. В макете отправка отключена.')+'</p>'+row('Роль','Админ · наш сайт доступен для просмотра')+'<h3 class="pad">Дополнительные разделы</h3>'+checks5(['list','articles'])+'<small class="pad">Командой управляет только суперадмин.</small><p class="red" id="staffErr"></p>',kind?'Создать приглашение':'Отправить приглашение',()=>{
+ let mail=$('staffMail').value.trim().toLowerCase()
+ if(people.some(x=>x.mail===mail)||invites.some(x=>!x.state&&x.mail===mail)){$('staffErr').textContent='Уже есть сотрудник или активное приглашение.';return false}
+ invites.unshift({mail,kind,r:readR(),state:0,when:'19 декабря',until:'26 декабря'});teamTab=1;record('Приглашение создано в макете. Письмо не отправлено.');paint()})
+}
+function invitePreview(i){let v=invites[i];pop('Приглашение · пример',row('Получатель',e(v.mail))+row('Вход','app.shared.example · '+(v.kind?'Яндекс':'код на почту'))+row('Роль','Админ')+row('Права',['Наш сайт',...v.r.map(k=>rights5[k])].join(', '))+'<p class="pad">В макете реальное письмо не отправляется.</p>','Пример принятия',()=>{v.state=2;people.push({mail:v.mail,name:v.mail.split('@')[0],r:v.r,time:'Сейчас'});teamTab=0;record('Приглашение принято в макете');paint()})}
+function cancel5(i){pop('Отменить приглашение?',row('Админ',e(invites[i].mail)),'Отменить приглашение',()=>{invites[i].state=1;record('Приглашение отменено');paint()})}
+const tasks=[
+ {id:1,type:1,n:'Не удалось подтвердить публикацию',t:'Как подготовить базу компаний',s:'Страница не ответила вовремя. Проверьте ее перед повторной публикацией.',action:'Проверить страницу',result:['Статья опубликована','Страница отсутствует']},
+ {id:0,type:2,n:'Клиент вернул статью',t:'Как измерить результат продвижения',s:'Клиент просит уточнить источники данных в примере.',action:'Посмотреть правки',result:[]},
+ {id:1,type:3,n:'Изменена статья в блоге',t:'Файл статьи в очереди',s:'Сверьте текст с историей файла перед выпуском.',action:'Проверить файл',result:[]}]
+let queueDemo=false,queueTab=0
+function queue5(){
+ let top=title('Ждет решения','',btn(queueDemo?'Закрыть пример':'Показать пример','queueDemo=!queueDemo;queueTab=0;paint()','border'))
+ if(!queueDemo)return top+'<div class="panel empty pad"><h2>Открытых задач нет</h2><p class="tight">Здесь появятся ошибки публикации, правки клиентов и задержки выкладки.</p></div>'
+ let arr=tasks.filter(x=>queueTab===4?x.done:!x.done&&(!queueTab||queueTab===x.type))
+ return top+tabs(['Все · '+tasks.filter(x=>!x.done).length,'Публикации','Правки и отказы','Файлы блога','Решено'],queueTab,'queuePick')+section('Пример очереди',table(['Проект','Что произошло','Материал',''],arr.map(x=>[ident(clients[x.id]),info5(x.n,x.done||'Сегодня · 12:40'),x.t,btn(x.done?'Итог':x.action,'resolve5('+tasks.indexOf(x)+')','link')])))
+}
+function queuePick(i){queueTab=i;paint()}
+
+
+
+let leadFind='',leadState=0,leadSource=0,leadRange=0,leadDemo=false,marketingTab=0
+const stages=['Новая','В работе','Обработана'],origins=['Яндекс','Google','Прямой заход','Telegram']
+const leads5=['atelier','lumen','origin','line','profi','sector','arch','forma'].map((s,i)=>({site:s+'.example',stage:[0,0,1,1,2,2,2,2][i],at:add(today,-[0,0,1,3,4,5,11,13][i]),src:[0,1,0,2,3,0,2,1][i],contact:i===3?'@example_demo':' +7 (000) 000-00-0'+i,granted:i!==2,viewed:i!==1&&i!==2&&i!==5,owner:i>1?'Админ 2':'',memo:'',id:i}))
+const demoLeads=()=>leadDemo?leads5.filter(x=>!x.erased):[]
+function leadPick(i){leadState=i;paint()}
+function changeMode5(){leadDemo=!leadDemo;leadFind='';leadState=leadSource=leadRange=marketingTab=0;paint()}
+function prospects5(){return demoLeads().filter(x=>(!leadSource||x.src===leadSource-1)&&x.at>=add(today,-[27,6,0][leadRange]))}
+function leadRows(){
+ let arr=prospects5().filter(x=>(!leadState||x.stage===leadState-1)&&x.site.includes(leadFind.trim().toLowerCase()))
+ return arr.length?table(['Сайт','Получена','Источник','Контакт','Доступ','Просмотр','Статус',''],arr.map(x=>[btn(x.site,'leadCard('+x.id+')','name'),date(x.at).slice(0,5),origins[x.src],btn(x.id===3?'Telegram':'Показать номер','leadCard('+x.id+',true)','link'),x.granted?'Выдан':'Не выдан',x.viewed?'Подтвержден':x.granted?'Нет события':'—',stages[x.stage]+(x.owner?'<small>'+x.owner+'</small>':''),btn('Открыть','leadCard('+x.id+')','border small')])):'<p class="empty">По этому условию заявок нет.</p>'
+}
+function funnel5(){
+ const rows=origins.map((s,i)=>{let list=prospects5().filter(x=>x.src===i),start=[ [33,20,16,11],[19,12,10,7],[4,3,2,1] ][leadRange][i];return {s,i,start,part:Math.ceil(.78*start),n:list.length,g:list.filter(x=>x.granted).length,f:list.filter(x=>x.viewed).length}}).filter(x=>!leadSource||x.i===leadSource-1)
+ const agg=k=>sum(rows.map(r=>r[k]))
+ return metrics([['Указали сайт',agg('start'),'Запуски диагностики'],['Открыли треть',agg('part'),'Без контакта'],['Оставили контакт',agg('n'),pct4(agg('n'),agg('part'))+' от просмотров'],['Получили доступ',agg('g'),pct4(agg('g'),agg('n'))+' от заявок'],['Открыли отчет',agg('f'),pct4(agg('f'),agg('g'))+' от получивших доступ']])+section('По источникам',table(['Источник','Указали сайт','Открыли треть','Контакты','Доступ выдан','Просмотр подтвержден','Из просмотра в заявку'],rows.map(r=>[r.s,r.start,r.part,btn(String(r.n),'leadSource='+(r.i+1)+';marketingTab=0;leadState=0;leadFind="";paint()','link'),r.g,r.f,pct4(r.n,r.part)])))+'<small class="pad">До юридической проверки сбор выключен. Здесь показаны условные суммарные числа. Источники и шаги воронки показаны как пример будущего учета.</small>'
+}
+function marketing5(){
+ let top=title('Заявки с сайта','Бесплатная диагностика · shared.example',group(btn('Сбор выключен','consent5()','border'),btn(leadDemo?'Закрыть пример':'Показать пример','changeMode5()',leadDemo?'border':'main')))
+ let arr=prospects5()
+ if(!leadDemo)return top+'<section class="panel pad">'+line('<h2>Заявки</h2>',btn('Условия включения','consent5()','link'))+'<div class="empty"><h2>Сбор контактов выключен</h2><p class="tight">События воронки не измеряются. Статистика недоступна.</p></div></section>'+flow5()
+ let pick=group('<select aria-label="Период заявок" onchange="leadRange=+this.value;paint()">'+options(['28 дней','7 дней','Сегодня'],leadRange)+'</select>','<select aria-label="Источник заявок" onchange="leadSource=+this.value;paint()">'+options(['Все источники',...origins],leadSource)+'</select>')
+ return top+note('Пример данных. Источники, ответственные и события воронки смоделированы.')+line(tabs(['Заявки','Воронка'],marketingTab,'marketingPick'),pick)+(marketingTab?funnel5():'<section class="panel flat pad"><div class="toolbar line">'+tabs(['Все · '+arr.length,...['Новые','В работе','Обработаны'].map((n,i)=>n+' · '+arr.filter(x=>x.stage===i).length)],leadState,'leadPick','switch')+'<input type="search" aria-label="Поиск по сайту" placeholder="Поиск по сайту" value="'+e(leadFind)+'" oninput="leadFind=this.value;$(\'leadrows\').innerHTML=leadRows()"></div><div id="leadrows">'+leadRows()+'</div></section>')+'<small class="pad">Полный отчет доступен после согласия. Просмотр учитывается отдельно.</small>'+flow5()
+}
+function marketingPick(i){marketingTab=i;paint()}
+function flow5(){return '<details class="panel"><summary>Как посетитель получает отчет</summary>'+row('1. Вводит адрес сайта','Получает открытую треть диагностики.')+row('2. Оставляет контакт и подтверждает согласие','В списке появляется новая заявка с источником перехода.')+row('3. Получает доступ','Фиксируем выдачу полного отчета.')+row('4. Открывает отчет','Просмотр подтверждает только отдельное событие.')+'</details><details class="panel"><summary>Отзыв согласия</summary>'+row('Удаление по контакту','В рабочем кабинете удаляются все заявки по телефону или Telegram.',btn('Найти заявку','revoke5()','border'))+'</details>'}
+function revoke5(){
+ pop('Отзыв согласия',field('Телефон или Telegram из примера','revokeKey','','text')+'<p class="tight" id="matches5"></p>','Найти',()=>{
+ let norm=s=>s.toLowerCase().replace(/[ ()+-]/g,''),matches=demoLeads().filter(x=>norm(x.contact)===norm($('revokeKey').value))
+ if(!matches.length){$('matches5').textContent='Заявок не найдено';return false}
+ pop('Удалить заявки из примера?',row('Найдено',String(matches.length)),'Удалить',()=>{matches.forEach(x=>x.erased=true);record('Обработан отзыв согласия');paint()});return false})
+}
+function consent5(){pop('Сбор контактов',row('Состояние','Выключен · версия согласия не указана')+row('Хранение','Пример срока · до 365 дней')+'<h3 class="pad">До включения</h3>'+['Утвердить текст согласия и политику, указать версию с сайта.','Проверить уведомление Роскомнадзора и реквизиты оператора.','Убедиться, что ключ отчета не попадает в журнал ошибок.','Назначить ответственного за отзыв согласия.'].map(x=>'<p class="tight">'+x+'</p>').join('')+'<small class="pad">Условия из действующей админки. Включение доступно суперадмину в рабочем кабинете.</small>')}
+function reveal5(i){let x=leads5[i];if(!allowed('leads')||!leadDemo||x.erased)return;record('Просмотр контакта · '+x.site,'leads');$('reveal5').textContent=x.contact;toast('Просмотр записан в журнал макета')}
+function leadCard(i,reveal=false){
+ if(!allowed('leads')||!leadDemo||leads5[i].erased)return
+ let x=leads5[i]
+ pop(x.site,row('Диагностика',date(x.at)+' · '+origins[x.src],tag(x.granted?'Доступ выдан':'Доступ не выдан'))+row('Просмотр полного отчета',x.viewed?'Подтвержден отдельным событием':x.granted?'Событие просмотра не поступило':'Отчет пока недоступен')+row(x.id===3?'Telegram':'Телефон','Просмотр попадет в журнал','<div id="reveal5">'+btn('Показать','reveal5('+i+')','link')+'</div>')+two(select('Статус','leadStep',stages,x.stage),select('Ответственный','leadWho',['Не назначен',...people.map(p=>p.name)],1+people.findIndex(p=>p.name===x.owner)))+'<label>Комментарий<textarea id="leadMemo" rows="2" maxlength="300">'+e(x.memo)+'</textarea></label>'+row('Согласие получено','Хранить до '+date(add(x.at,365)),btn('Удалить','eraseLead('+i+')','subtle red')),'Сохранить',()=>{x.stage=+$('leadStep').value;x.owner=people[+$('leadWho').value-1]?.name||'';x.memo=$('leadMemo').value;record('Заявка обновлена · '+x.site);paint()})
+ if(reveal)reveal5(i)
+}
+function eraseLead(i){pop('Удалить заявку из примера?',row(leads5[i].site,'Действие затронет только макет.'),'Удалить',()=>{leads5[i].erased=true;record('Заявка удалена из примера');paint()})}
+
+const planText=p=>p?`${p.qty} статей в месяц · ${['Платный','Пробный период','Бесплатно'][p.kind]} · ${rub(p.price)} в месяц`:'Нет назначенного пакета'
+function packageForm(i,extend=false){if(!allowed('finance')||i===2)return;
+let c=clients[i],p=c.plan,ids=plans.map((x,j)=>j).filter(j=>!plans[j].archive||j===p?.idx)
+if(!ids.length){pop('Нет активных тарифов',row('Справочник тарифов','Создайте тариф или верните его из архива.',btn('К тарифам','modal.close();finance(8)','link')));return}
+let k=p?.idx??ids[0],def=p||plans[k],from=extend?add(p.end,1):p?.start||today
+pop((extend?'Продлить тариф':p?'Изменить тариф':'Назначить тариф')+' · '+c.n,
+`<p class="tight">${c.domain}</p>`+select('Тариф','pk',ids.map(j=>`${plans[j].n} · ${plans[j].qty} статей в месяц`),ids.indexOf(k))+select('Тип обслуживания','kind',['Платный','Пробный период','Бесплатно'],c.internal?2:p?.kind||0)+two(field('Начало','from',from,'date'),field('Срок, месяцев','months',def.term,'number','min="1" max="36"'))+field('Цена за месяц, ₽','price',def.price,'number','min="0" max="9999999"')+(p&&!extend?'<label class="flex"><input type="checkbox" id="carry">Перенести остаток прежнего пакета</label><label class="flex"><input type="checkbox" required>Подтверждаю замену действующего тарифа</label>':'')+`<div class="sheet pad" id="calc"></div><small class="tight">Оплата учитывается отдельно. Изменения касаются только этого клиента.</small>`,
+extend?'Продлить':p?'Заменить тариф':'Назначить тариф',()=>{let value=calc();if(!value)return false;c.plan=extend?{...value,start:p.start,roll:p.roll||0}:{...value,roll:p&&$('carry').checked?Math.max(0,p.qty+(p.roll||0)-c.count):0};changeLog(c,(extend?'Продлен':p?'Изменен':'Назначен')+' тариф «'+value.n+'» до '+date(value.end),'finance');if(page==='list'){flt=0}paint()})
+function calc(){
+let j=ids[+$('pk').value],x=p&&j===p.idx?p:plans[j],kind=+$('kind').value,price=kind?0:+$('price').value,start=$('from').value,term=+$('months').value
+$('price').disabled=kind!==0
+if(!kind&&(!price||price<0)){$('calc').textContent='Укажите цену за месяц';return}if(!start||term<1||term>36||!Number.isInteger(term)){$('calc').textContent='Укажите дату и срок от 1 до 36 месяцев';return}
+let end=endDate(start,term)
+$('calc').innerHTML=line('По '+date(end),`<h2>${rub(price*term)}</h2>`)+`<small>${x.qty} статей в месяц · ${rub(price)} × ${term} мес.</small>`
+return {idx:j,n:x.n,qty:x.qty,kind,price,term,start,end}}
+$('pk').onchange=()=>{let x=plans[ids[+$('pk').value]];$('price').value=x.price;$('months').value=x.term;calc()}
+$('kind').disabled=c.internal;if(extend){$('from').readOnly=true;$('pk').disabled=true;$('price').readOnly=true;$('kind').disabled=true}
+modal.querySelector('form').oninput=calc;calc()
+}
+function payment(i){if(!allowed('finance')||i===2)return;
+let c=clients[i],p=c.plan,old=coverage6(c).periods.find(x=>p&&x.from<=p.start&&x.to>=p.start)||(!p&&currentPay(c)),d=old?add(old.to,1):p?.start||today,next=coverage6(c).periods.find(x=>x.from>d),last=next?add(next.from,-1):endDate(d,p?.term||1)
+pop('Внести оплату · '+c.n,`<p class="tight">${p?e(p.n)+' · '+planText(p):'Без назначенного тарифа'}</p>`+field('Получено, ₽','paid',p?.price&&!next?p.price*p.term:'','number','min="1" max="99999999"')+field('Дата поступления','when',today,'date','max="'+today+'"')+two(field('Оплачено с','begin',d,'date'),field('По','end',last,'date'))+`<p class="red" id="err"></p><small class="pad">Создается запись об оплате услуги. Остаток по счету меняется только по выписке.</small>`,'Сохранить оплату',()=>{let a=$('begin').value,b=$('end').value;if(b<a||c.payments.some(p=>!p.voided&&p.from<=b&&p.to>=a)){$('err').textContent='Проверьте даты. Период должен идти по порядку и не пересекаться с другими оплатами.';return false}book(i,+$('paid').value,a,b,$('when').value);changeLog(c,'Внесена оплата '+rub(+$('paid').value),'finance');paint()})
+}
+function pause(i){let c=clients[i],off=c.state===3;pop(off?'Возобновить обслуживание?':'Приостановить обслуживание?',`<p class="pad">${c.n} · ${c.domain}. Период тарифа автоматически не изменится.</p>`+(off?'':field('Причина приостановки','stopReason','','text','maxlength="160"')),off?'Возобновить':'Приостановить',()=>{if(off)c.state=c.before??0;else{c.before=c.state;c.state=3}changeLog(c,off?'Обслуживание возобновлено':'Обслуживание на паузе · '+$('stopReason').value);paint()})}
+function detail(c){
+const i=c.id,p=c.plan
+let canPay=allowed('finance')&&i!==2
+let intro=btn('Все клиенты',"nav('list')",'link space','back')+title(c.n,c.domain,group(i===1?btn('Войти как поддержка','visit('+i+')','border','eye'):'',canPay?btn(p?'Изменить тариф':'Назначить тариф','packageForm('+i+')','main'):'',i===0?btn('Наш сайт','own()','border'):''))
+let labels=['Сводка','Статьи','Подключения','Тариф и оплата','Работа по сайту','История']
+if(!canPay&&ct===3)ct=0
+intro+='<div class="tabs">'+labels.map((n,j)=>j===3&&!canPay?'':btn(n,'tabClient('+j+')',ct===j?'active':'')).join('')+'</div>'
+let pay=section('Тариф',row(p?e(p.n):'Без тарифа',planText(p),btn(p?'Изменить':'Назначить',`packageForm(${i})`,'link'))+(p?row('Срок',date(p.start)+' — '+date(p.end),btn('Продлить',`packageForm(${i},true)`,'border'))+row('Публикации за месяц',`${c.count} из ${p.qty+(p.roll||0)}${bar(c.count,p.qty+(p.roll||0))}`):'')+(p?row('Остаток к переносу',String(Math.max(0,p.qty+(p.roll||0)-c.count))+' ст.',btn('Снять тариф',`removePlan(${i})`,'subtle red')):'')+row('Обслуживание',reasons[c.state],btn(c.state===3?'Возобновить':'Приостановить',`pause(${i})`,'border')))
+let cash=section('Оплата',row('Состояние',payText(c))+paymentRows6(c),btn('Внести оплату',`payment(${i})`,'link','plus'))
+return intro+[summary5(c)+(c.domain&&i!==2?reminder6(c):''),c.id===0?section('Публикации',row('Материалы в примере','В кабинете показаны демонстрационные публикации.',btn('Пример кабинета','own(2)','link'))):articleBlock(c),connection5(c),
+two(pay,cash),section('Работа по сайту',['Здоровье сайта','План оптимизации','Безопасная правка','Аудит сайта'].map((t,j)=>row(t,['Индексация, доступность и скорость','Рекомендации и очередность работ','Согласование изменений','Отчеты о проверках'][j],btn('Открыть',`tech(${j})`,'link'))).join('')),section('История изменений',c.changes.filter(t=>allowed(t.scope)).map(t=>row(e(t.txt),'19 декабря')).join('')+row('Карточка клиента создана',c.domain))
+][ct]+(ct===4?clientTools(c)+rules6():'')}
+function tabClient(i){ct=i;paint()}
+function tech(i){pop(['Здоровье сайта','План оптимизации','Безопасная правка','Аудит сайта'][i],`<p class="tight">${clients[ci].domain}</p>`+[row('Индексация','Страницы, добавленные в поиск')+row('Скорость','Проверка мобильной и полной версии'),row('Заголовки страниц','Проверить повторы и длину')+row('Внутренние ссылки','Проверить страницы без входящих ссылок'),row('Предложения по правкам','Нет изменений на согласовании'),row('Отчет по сайту','В демонстрации нет привязанных отчетов')][i])}
+
+function removePlan(i){let c=clients[i];pop('Снять тариф у клиента?',`<p class="pad">${c.n} · ${e(c.plan.n)}. Пакет закроется без переноса остатка. История оплат сохранится.</p>`,'Снять тариф',()=>{changeLog(c,'Снят тариф «'+c.plan.n+'»','finance');c.plan=null;paint()})}
+function publicationPause(){let c=clients[ci];pop(c.paused?'Снять паузу публикаций?':'Пауза публикаций',note('Меняется только выпуск статей. Сбор аналитики продолжится, если обслуживание активно.')+(c.paused?'':field('Причина паузы','pauseWhy','','text','maxlength="160"')),c.paused?'Снять паузу':'Поставить на паузу',()=>{c.paused=!c.paused;changeLog(c,c.paused?'Пауза публикаций · '+$('pauseWhy').value.trim():'Пауза публикаций снята');paint()})}
+function clientTools(c){
+return section('Действия по проекту',row('Публикации',c.paused?'Отдельная пауза публикаций включена':c.state===3?'Обслуживание остановлено':'Отдельной паузы нет',btn(c.paused?'Снять паузу':'Пауза публикаций','publicationPause()','border'))+['Исходный срез','Бриф о компании','Стратегия','Формат статьи','Адрес проекта'].map((t,j)=>row(t,'',btn('Открыть',`toolInfo(${j})`,'link'))).join(''))
+}
+function toolInfo(j){let c=clients[ci];pop(['Исходный срез','Бриф о компании','Стратегия','Формат статьи','Адрес проекта'][j],`<p class="pad">${c.n} · ${c.domain}</p>`+[row('Начало продвижения',date(c.plan?.start))+row('Показатели на старте','Показы, переходы и визиты до начала работ'),row('Описание и услуги',c.state===1?'Нужно заполнить':'Подтверждены')+row('Проверка фактов','Аудитория, регионы и ограничения на публикацию'),row('План месяца',c.plan?c.plan.qty+' статей':'Пакет еще не назначен')+row('Первое направление',c.id===0?'Видимость в ответах нейросетей':'Подготовка адресной рассылки'),row('Способ выпуска',c.channel)+row('Формат в репозитории',c.channel==='GitHub'?'Статья передается через запрос на слияние':'Только для публикаций через GitHub'),row('Идентификатор проекта',c.domain.split('.')[0])+row('Переименование','В макете адрес нельзя изменить')][j])}
+
+const payments=[['2026-12-18','Хостинг','Операционная',-8400],['2026-12-15','Оборудование','Инвестиционная',-2401],['2026-12-11','Подрядчики','Операционная',-3421],['2026-12-09','Без клиента','Операционная',1234],['2026-12-07','Пополнение владельцем','Финансовая',9321],['2026-12-03','Заказчик 2','Операционная',1234],['2026-12-01','Заказчик 1','Операционная',5678],['2026-11-25','Подрядчики','Операционная',-6512],['2026-11-01','Заказчик 3','Операционная',5678],['2026-11-01','Заказчик 4','Операционная',8765],['2026-10-12','Хостинг','Операционная',-7200],['2026-08-03','Пополнение владельцем','Финансовая',11234]]
+let op=0,ym=0,matched=false
+const total=a=>a.reduce((s,x)=>s+x[3],0),money=n=>`<b class="money">${rub(n)}</b>`,clock=()=>['2026-12-01','2026-10-01','2026-01-01'][ym],tx=()=>payments.filter(x=>x[0]>=clock())
+function setYM(i){ym=i;paint()}
+function financePage(){
+let a=tx(),begin=15750+total(payments)-total(a),plus=total(a.filter(x=>x[3]>0)),minus=total(a.filter(x=>x[3]<0)),balance=begin+plus+minus
+let periodBar=tabs(['Месяц','Квартал','Год'],ym,'setYM','switch')
+let top=title(['Финансы','Движение денежных средств','Поступления по клиентам','Операции','Загрузка выписок','Настройки финансов','Оплаты клиентов','Сверка оплат','Тарифы'][fin],fin<4?'С '+date(clock())+' по 19.12.2026 · Пример выписки':fin===8?'Условия для новых назначений. Действующие пакеты сохраняют свою цену.':'',fin<4?periodBar:fin===8?btn('Создать тариф','catalogForm(-1)','main','plus'):'')+`<div class="tabs fTabs">${fNames.map((x,i)=>btn(x,`finance(${i})`,i===fin?'active':'')).join('')}</div>`
+let summary=metrics([['Остаток',rub(balance),'на 19 декабря'],['Поступления',rub(plus),'по выписке'],['Расходы',rub(-minus),'по выписке'],['Чистый поток',rub(plus+minus),'за период']])
+if(fin===0)return top+summary+two(section('Движение денег',row('На начало периода','',money(begin))+['Операционная','Инвестиционная','Финансовая'].map(s=>row(s+' деятельность','',money(total(a.filter(x=>x[2]===s))))).join('')+row('На конец периода','',money(balance)),btn('Движение денег','finance(1)','link')),section('Контроль',row('Сверка оплат',matched?'Все поступления разобраны':'Есть поступление без клиента',btn('Сверить','finance(7)','link'))+row('Основной счет','Последняя выписка 19 декабря',money(balance))+row('Загрузка выписок','Предпросмотр и история',btn('Открыть','finance(4)','link'))))+section('Последние операции',operations(a.slice(0,4)),btn('Все операции','finance(3)','link'))
+if(fin===1)return top+summary+section('Движение денег по видам деятельности',row('Остаток на начало','',money(begin))+['Операционная','Инвестиционная','Финансовая'].map((l,i)=>{let b=a.filter(x=>x[2]===l);return `<details ${i===0?'open':''}><summary>${l} деятельность · ${rub(total(b))}</summary>${operations(b)}</details>`}).join('')+row('Чистый поток','Поступления минус расходы',money(total(a)))+row('Остаток на конец','',money(balance)),btn('Выгрузить таблицу','downloadTx()','border'))
+if(fin===2){let cash=a.filter(x=>x[3]>0&&x[2]==='Операционная'),keys=[...new Set(cash.filter(x=>x[1]!=='Без клиента').map(x=>x[1]))];return top+finance6()+section('Поступления за период',table(['Клиент','Платежи','Последний платеж','Поступило'],keys.map(n=>{let b=cash.filter(x=>x[1]===n);return[n,b.length,date(b[0][0]),money(total(b))]}))+row('Итого','Только клиентские поступления',money(total(cash.filter(x=>x[1]!=='Без клиента'))))+row('Без клиента',fmt(Math.round(total(cash.filter(x=>x[1]==='Без клиента'))/Math.max(1,total(cash))*100))+'% от поступлений',btn('Сверить','finance(7)','link')))}
+if(fin===3)return top+section('Основной счет',tabs(['Все','Поступления','Расходы','Без клиента'],op,'setOp')+operations(filtered()),btn('Выгрузить таблицу','downloadTx()','border'))
+if(fin===4)return top+section('Загрузка операций',row('Основной счет','Пример выписки за декабрь. Реальные файлы не загружаются.',btn('Предпросмотр','pop("Выписка за декабрь",operations(payments.slice(0,7)))','border'))+row('История загрузок','19 декабря · 7 операций',tag('Обработано','pos')))
+if(fin===5)return top+section('Счета и источники',row('Основной счет','Рубли · загрузка выписок',tag('Активен','pos'))+row('Категории расходов','Хостинг, подрядчики, оборудование')+row('Категории поступлений','Оплаты клиентов, пополнение владельцем'))
+if(fin===6)return top+metrics([['С оплатой',clients.filter(c=>['paid','expiring'].includes(commerce7(c).state)).length,'Сейчас'],['Истекает',clients.filter(urgent).length,'За 14 дней'],['Поступило',rub(sum(clients.flatMap(c=>valid6(c).map(p=>p.amount)))),'Внесено вручную'],['Ждут оплаты',clients.filter(c=>commerce7(c).state==='awaiting_payment').length,'Нет оплаты первого дня']])+section('Периоды обслуживания',table(['Клиент','Тариф','Оплата','Последняя сумма',''],clients.map(c=>[allowed('list')?ident(c):e(c.n),c.plan?e(c.plan.n):'—',payText(c),valid6(c)[0]?money(valid6(c)[0].amount):'—',c.id===2?'—':btn('Внести оплату',`payment(${c.id})`,'link')])))
+if(fin===7)return top+section('Выписка и оплаты',row('9 декабря · 1 234 ₽ за февраль',matched?'Отнесено к клиенту «Демо-проект»':'У поступления нет клиента. Плательщик — «Демо-проект».',matched?tag('Сверено','pos'):btn('Проверить','matchPay()','border'))+row('3 декабря · Заказчик 2','1 234 ₽',tag('Сверено','pos'))+row('1 декабря · Заказчик 1','5 678 ₽',tag('Сверено','pos')))
+return top+section('Справочник тарифов',table(['Название','Статей в месяц','Срок','Цена в месяц','Состояние',''],plans.map((p,i)=>[e(p.n),p.qty,p.term+' мес.',p.price===''?'Не указана':money(p.price),p.archive?tag('В архиве'):tag('Активен','pos'),group(btn('Изменить',`catalogForm(${i})`,'link'),btn(p.archive?'Вернуть':'В архив',`archive(${i})`,'subtle'))])))+note('Чтобы назначить тариф, откройте нужную компанию в разделе «Клиенты».')
+}
+function operations(a){return table(['Дата','Операция','Деятельность','Сумма'],a.map(([d,n,t,v])=>[date(d),n,t,money(v)]))}
+function filtered(){return tx().filter(x=>[true,x[3]>0,x[3]<0,x[1]==='Без клиента'][op])}
+function setOp(i){op=i;paint()}
+function downloadTx(){let data=fin===3?filtered():tx(),csv=['Дата;Операция;Деятельность;Сумма',...data.map(x=>x.join(';'))].join('\n'),url=URL.createObjectURL(new Blob(['\uFEFF',csv],{type:'text/csv;charset=utf-8'})),a=document.createElement('a');a.href=url;a.download='echo-demo.csv';a.click();setTimeout(()=>URL.revokeObjectURL(url),2000)}
+function matchPay(){pop('Сверить поступление',row('Демо-проект','9 декабря · 1 234 ₽ · 1–28 февраля')+'<p class="pad">Связать операцию с клиентом и отметить февраль оплаченным?</p>','Подтвердить',()=>{if(valid6(clients[1]).some(x=>x.from<='2027-02-28'&&x.to>='2027-02-01')){toast('У клиента уже есть запись. Дубль не создан.');return}matched=true;payments[3][1]='Демо-проект';book(1,1234,'2027-02-01','2027-02-28','2026-12-09');clients[1].payments[0].linked=true;changeLog(clients[1],'Оплата связана с выпиской','finance');paint()})}
+function catalogForm(i){let p=plans[i]||{n:'',price:'',term:3,qty:30};pop(i<0?'Создать тариф':'Изменить тариф',field('Название','tar',p.n,'text','maxlength="30"')+two(field('Статей в месяц','qty',p.qty,'number','min="1" max="60"'),field('Срок, месяцев','term',p.term,'number','min="1" max="36"'))+field('Цена за месяц, ₽','rate',p.price,'number','min="0" max="9999999"')+'<small class="pad">Условия уже назначенных пакетов не изменятся.</small>','Сохранить тариф',()=>{let n=$('tar').value.trim();if(!n||plans.some((x,j)=>j!==i&&x.n.toLowerCase()===n.toLowerCase())){$('tar').setCustomValidity('Укажите уникальное название');$('tar').reportValidity();$('tar').oninput=()=>$('tar').setCustomValidity('');return false}Object.assign(p,{n,price:+$('rate').value,term:+$('term').value,qty:+$('qty').value});if(i<0)plans.push(p);record('Обновлен справочник тарифов');paint()})}
+function archive(i){plans[i].archive=!plans[i].archive;record('Изменена доступность тарифа');paint()}
+let journalTab=0,commonVerified=false
+function linkCommon5(){
+ if(actor)return
+ pop('Сайт для команды','<p class="tight">Два проекта на одном домене</p><div class="select5"><label class="flex"><input type="radio" name="sharedProject" checked><span><b>shared.example · owner.demo</b><small>Действующий проект · публикация клиентом</small></span></label><label class="flex"><input type="radio" name="sharedProject" disabled><span>shared.example · legacy.demo<small>Отключен · удаление ожидает исполнения</small></span></label></div>'+row('Доступ','Просмотр для действующих админов. Подключения и учетная запись остаются у владельца.')+'<small class="pad">В рабочей версии потребуется подтверждение владельца проекта. Этот пример не меняет права.</small>',commonVerified?null:'Подтвердить в макете',()=>{commonVerified=true;record('Выбран проект команды · owner.demo');paint()})
+}
+function journal5(){
+ return journal6()
+
+
+}
+function journalPick(i){journalTab=i;paint()}
+function launch5(){
+ let c=clients[0]
+ pop('Готовность к публикации',row('Действующий проект','shared.example · owner.demo')+row('Подтверждение профиля',c.company?'Подтверждено в макете':'Требуется проверка описания компании')+row('Тариф',c.plan?e(c.plan.n):'Не назначен')+row('Способ публикации',c.channel)+row('Первые статьи','На момент проверки публикаций нет')+'<small class="pad">Графики и статьи в обзоре показывают пример заполненного кабинета.</small>'+(allowed('list')?btn('Карточка клиента','modal.close();card(0)','link pad'):''))
+}
+
+function extras(){
+let h=title(extraNames[page])+'<div class="pad"></div>'
+if(page==='queue')return queue5()
+if(page==='staff')return team5()
+if(page==='leads')return marketing5()
+if(page==='work')return h+section('shared.example',['Здоровье сайта','План оптимизации','Безопасная правка','Аудит сайта'].map((l,i)=>row(l,'',btn('Открыть','ci=0;tech('+i+')','link'))).join(''))
+if(page==='keys')return h+section('Подключения команды',row('RouterAI','Модели для подготовки материалов и замеров',tag(actor?'Просмотр':'Ключ скрыт'))+row('Telegram-бот','Уведомления для команды Echo AI',tag(actor?'Просмотр':'Токен скрыт')))+'<small class="pad">Настоящие ключи и проверка соединений в макете недоступны.</small>'
+if(page==='security')return h+section('Вход администратора',row('Приложение с кодами','Подтверждение входа вторым кодом · подключается по желанию',tag('Не подключено')))
+if(page==='log')return journal5()
+return h+rules6()}
+function rules6(){return section('Примеры оценки статей',['Снизилась доля кликов при той же позиции','Мало дочитываний, но достаточно целевых визитов','Статья отвечает на вопрос в первом абзаце','Статью читают, но заявок нет','Сайт недоступен','Недостаточно данных'].map((x,i)=>'<details><summary>'+x+'</summary><p class="tight">'+['Проверить заголовок и описание','Оставить как есть','Оставить как есть','Проверить призыв к действию','Создать задачу по сайту','Продолжить наблюдение'][i]+'</p></details>').join(''))
+}
+const records=['Как выбрать поставщика для первого заказа','От чего зависит срок поставки','Какие документы запросить у поставщика','Как оценить качество материалов','Как рассчитать объем закупки','Пять вопросов перед подписанием договора']
+const lastDay='2026-12-16', origin='2026-09-01', sum=a=>a.reduce((x,y)=>x+y,0)
+const systems=['Алиса','GigaChat','ChatGPT','Claude','Perplexity','Gemini','DeepSeek','Copilot','Grok','Другие нейросети']
+const curves=['Визиты на сайт','Клики из Яндекса','Клики из Google','Визиты из нейросетей','Показы в Яндексе','Показы в Google','Заявки','Входы через статьи']
+let custom=0,endDay=lastDay,visible=[0,7,6,3],artFilter=0,sys=0
+const introDates=()=>date(add(endDay,1-period))+' — '+date(endDay)
+function setPeriod(n){period=n||1+(Date.parse(lastDay)-Date.parse(origin))/day;custom=n?0:2;endDay=lastDay;paint()}
+function dates(){pop('Свой период',two(field('С','since',add(endDay,1-period),'date','min="'+origin+'" max="'+lastDay+'"'),field('По','until',endDay,'date','min="'+origin+'" max="'+lastDay+'"'))+'<p class="tight red" id="error"></p>','Показать',()=>{let x=1+(Date.parse($('until').value)-Date.parse($('since').value))/day;if(!(x>=1)){$('error').textContent='Начало периода должно быть не позже окончания.';return false}custom=1;period=x;endDay=$('until').value;paint()})}
+function controls(){return '<div class="switch periods">'+[7,28,90,0].map(t=>btn(t?t+' дней':'С начала работы','setPeriod('+t+')',(t?!custom&&period===t:custom===2)?'active':'')).join('')+btn('Свои даты','dates()',custom===1?'active':'')+'</div>'}
+const names4={all:'Все визиты',search:'Поиск',direct:'Прямые заходы',links:'Ссылки и соцсети',ads:'Реклама',ai:'Нейросети',ya:'Яндекс',go:'Google',cy:'Яндекс',cg:'Google',iy:'Яндекс',ig:'Google',leads:'Заявки',blog:'Статьи Echo AI',site:'Другие страницы',home:'Главная',catalog:'Каталог',contact:'Контакты',others:'Остальные страницы',total:'Все системы'}
+const palette=['#2856df','#00876f','#8554c7','#c77710','#c64377','#007ea7','#57709d','#87653e','#327344','#647084']
+const shades={all:'#203f9f',search:palette[0],direct:palette[1],links:palette[2],ads:palette[3],ai:palette[4],ya:'#c44b32',go:'#1581bb',cy:'#c44b32',cg:palette[0],iy:'#c44b32',ig:palette[0],leads:palette[1],blog:palette[1],site:palette[0],home:palette[2],catalog:palette[3],contact:palette[4],others:palette[5],total:'#203f9f'}
+systems.forEach((s,i)=>{names4['s'+i]=s;shades['s'+i]=palette[i]})
+const keys4=['all','cy','cg','ai','iy','ig','leads','blog'],channels=['search','direct','links','ads','ai']
+const daysCache=new Map()
+function published(i){return add(today,-Math.floor(i*18/active6().count))}
+function splitN(n,weights,seed){
+ let out=weights.map(()=>0),tot=sum(weights),idx=0,edge=weights[0]
+ if(!tot)return out
+ for(let j=0;j<n;j++){let pos=(j+seed)*tot/n;while(idx<weights.length-1&&edge<=pos)edge+=weights[++idx];out[idx]++}
+ return out
+}
+const sampleChannels=[[42,27,6,5,3],[57,43,18,9,4],[53,68,18,18,6],[55,49,7,12,5],[55,40,16,7,4],[62,39,15,21,8],[56,22,11,12,0],[56,40,7,4,0],[86,54,24,16,10],[51,60,24,5,7],[71,73,30,7,7],[65,47,26,18,4],[66,55,24,9,5],[54,37,17,9,6],[49,38,13,3,0],[59,60,11,14,5],[78,52,19,13,4],[64,34,22,19,7],[53,36,21,10,3],[66,46,30,10,7],[39,35,10,6,5],[37,34,9,4,2],[104,42,27,11,2],[54,56,16,12,3],[93,37,29,15,2],[79,54,23,18,2],[76,48,16,16,2],[56,36,24,13,5]]
+function snapshot(t){
+ let id=demoAccount6+'-'+ci+'-'+t+'-'+active6().count
+ if(daysCache.has(id))return daysCache.get(id)
+ let when=add(lastDay,t-500),r=k=>{let a=Math.sin(t*46.195+k*18.383+ci)*76423.33;return a-Math.floor(a)}
+ let base=i=>Math.round([142,63,38,1,974,805][i]*[1,.94,.98,.69,.65,1.08,1.03][t%7]*(1+(t-455)*.0032+Math.sin(t*46.195+i+ci)*453.44%1*.18+Math.sin(t*.38)*.1))
+ let all=base(0),d={when,all,cy:base(1),cg:base(2),iy:base(4),ig:base(5),blog:0,leads:Math.round(all*(.006+.033*r(8)))}
+ let weights=[.44*(.73+r(1)*.54),.32*(.57+r(2)*.86),.13*(.55+r(3)*.9),.08*(.3+r(4)*1.4),.03*(.1+r(5)*1.8)]
+ let counts=ci===0&&sampleChannels[t-473]||splitN(all,weights,r(6));channels.forEach((k,i)=>d[k]=counts[i])
+ d.ya=Math.round(d.search*(.49+.28*r(7)));d.go=d.search-d.ya
+ let ai=splitN(d.ai,[22,10,25,11,8,7,6,4,3,4],r(9))
+ ai.forEach((n,i)=>d['s'+i]=n)
+ let articles=Array.from({length:active6().count},(_,i)=>published(i)<=when?(.35+r(32+i)*1.3):0)
+ d.blog=Math.round(all*Math.min(.36,sum(articles)*.022)*(.68+.64*r(16)))
+ splitN(d.blog,articles,r(17)).forEach((n,i)=>d['p'+i]=n)
+ d.site=all-d.blog
+ ;[d.home,d.catalog,d.contact,d.others]=splitN(d.site,[.39+r(20)*.20,.19+r(21)*.23,.05+r(22)*.08,.12],r(23))
+ // Allocate each daily visit to exactly one entry page and one source.
+ let entries=['home','catalog','contact','others',...articles.map((_,i)=>'p'+i)]
+ let sources=['ya','go','direct','links','ads','ai']
+ let bag=sources.flatMap(k=>Array(d[k]).fill(k))
+ for(let i=bag.length-1;i>0;i--){let j=Math.floor(r(i+200)*(i+1));[bag[i],bag[j]]=[bag[j],bag[i]]}
+ for(let src of [...sources,'search']){
+ d[src+'_all']=d[src];d[src+'_blog']=0;d[src+'_site']=0
+ for(let k of entries)d[src+'_'+k]=0
+ }
+ for(let k of entries)for(let i=0;i<d[k];i++){
+ let src=bag.pop()
+ for(let source of (src==='ya'||src==='go'?[src,'search']:[src])){
+ d[source+'_'+k]++;d[source+'_'+(k[0]==='p'?'blog':'site')]++
+ }
+ }
+ // Separate illustrative response panel. Missing observations remain null.
+ for(let prefix of ['m','l','a'])d[prefix+'total']=0
+ systems.forEach((s,i)=>{
+ let sample=[0,2,4,5,6].includes(i),n=sample?Math.floor(2+4*r(70+i)):null
+ let hits=sample?Math.round(n*r(90+i)*(.9-.07*i)):null
+ for(let [prefix,num] of [['a',n],['m',hits],['l',sample?Math.floor(hits*r(110+i)+.4):null]]){d[prefix+'s'+i]=num;if(sample)d[prefix+'total']+=num}
+ })
+ d.total=d.ai
+ daysCache.set(id,d);return d
+}
+function days4(shift=0){let t=500+(Date.parse(endDay)-Date.parse(lastDay))/day-shift;return Array.from({length:period},(_,i)=>snapshot(t-period+i+1))}
+const series=(i,shift=0)=>days4(shift).map(d=>d[keys4[i]]),val=i=>sum(series(i)),mentions=()=>systems.map((_,i)=>sum(days4().map(d=>d['s'+i])))
+const count4=(k,prev=false)=>sum(days4(prev?period:0).map(d=>d[k]))
+const comparable=()=>add(endDay,1-2*period)>=origin
+function weekDiff(i){let old=sum(series(i,period)),d=val(i)-old;return tag((d>0?'+':'')+(old?fmt(Math.round(d*1000/old)/10)+'%':fmt(d)),d>0?'pos':d<0?'bad':'badge')}
+const pct4=(n,tot)=>tot?fmt(Math.round(1000*n/tot)/10)+'%':'—'
+let entrySource='',views={},sampleMode=false,aiTab=0,pgTab=0,showAll=false
+function initViews(){
+ entrySource='';views={traffic:{sel:['all']},pages:{sel:['blog','site']},bots:{sel:['total']}}
+ sampleMode=false;aiTab=0;pgTab=0;showAll=false;selected=0
+}
+initViews()
+const getName=k=>k.startsWith('p')&&/^p\d+$/.test(k)?'/blog/'+(+k.slice(1)+1):names4[k]
+const getColor=k=>shades[k]||palette[(+k.slice(1)+2)%palette.length]
+function ink4(k,sel){let used=[],out={};for(let x of sel){let col=getColor(x);if(used.includes(col))col=palette.find(v=>!used.includes(v));used.push(col);out[x]=col}return out[k]||getColor(k)}
+function choose4(id,k,multi){
+ let scrollEl=$('graph-'+id)?.nextElementSibling?.querySelector('.picklist4'),scrollTop=scrollEl?.scrollTop||0
+ let obj=views[id],sel=obj.sel
+ if(!multi){obj.sel=[k];obj.prev=false}
+ else if(sel.includes(k)){if(sel.length>1)obj.sel=sel.filter(x=>x!==k);else obj.sel=[id==='traffic'?keys4[selected]:id==='pages'?(pgTab?'blog':'all'):'total']}
+ else if(sel.length>=4)return toast('Можно сравнить до четырех линий. Уберите одну из выбранных.')
+ else obj.sel=[...sel,k]
+ if(obj.sel.length>1)obj.prev=false
+ paint()
+ let next=$('graph-'+id)?.nextElementSibling?.querySelector('.picklist4');if(next)next.scrollTop=scrollTop
+ if(innerWidth<=820)document.getElementById('graph-'+id)?.scrollIntoView({block:'start'})
+}
+function setChart(i){selected=i;views.traffic={sel:[keys4[i]]};paint()}
+function compare4(id){views[id].prev=!views[id].prev;paint()}
+function dailyKey(id,k){return id==='pages'&&entrySource?entrySource+'_'+k:id==='bots'?['','m','l','a'][aiTab]+k:k}
+function jumpPage(i){modal.close();report6=0;if(!clientMode){if(ci!==0){toast('Откройте просмотр клиента');return}page='project';initViews()}entrySource='';cp=1;selected=0;views.traffic={sel:['all']};clientMode=true;pgTab=1;showAll=true;views.pages={sel:['p'+i]};paint();$('graph-pages').scrollIntoView({block:'start'})}
+function pageType(i){pgTab=i;showAll=false;views.pages={sel:i?['blog']:['blog','site']};paint()}
+function aiType(i){aiTab=i;views.bots={sel:['total']};paint()}
+function sample4(){sampleMode=!sampleMode;aiType(sampleMode?1:0)}
+function list4(id,k,base,sub='',colorBar=true){
+ let obj=views[id],sel=obj.sel,active=sel.includes(k),col=ink4(k,sel),label=getName(k),num=count4(dailyKey(id,k)),percent=pct4(num,base)
+ let action=active?(sel.length===1?'Выбран единственный ряд':'Убрать с графика'):'Добавить на график'
+ return `<div class="src4 ${active?'on4':''}" style="--ink:${col}"><button type="button" class="pick4" aria-pressed="${active}" onclick="choose4('${id}','${k}',false)" title="Показать отдельно · ${e(label)}">
+ <span class="srcTop"><span class="nm4">${e(label)}</span><b>${fmt(num)}</b>${base!=null?'<span class="ratio4">'+percent+'</span>':''}</span>${sub?'<small>'+e(sub)+'</small>':''}
+ ${colorBar&&base!=null?bar(num,base,col):''}</button>
+ <button class="add4" type="button" onclick="choose4('${id}','${k}',true)" aria-label="${action} · ${e(label)}" title="${action} · ${e(label)}" ${active&&sel.length===1?'disabled':''}>${active?(sel.length===1?'✓':'−'):'+'}</button></div>`
+}
+function configure(){pop('Показатели на обзоре',curves.map((n,i)=>`<label class="flex"><input type="checkbox" class="pick" value="${i}" ${visible.includes(i)?'checked':''}> ${n}</label>`).join('')+'<p class="tight" id="error">Выберите до четырех показателей.</p>','Сохранить',()=>{let v=Array.from(modal.querySelectorAll('.pick:checked'),x=>+x.value);if(!v.length||v.length>4){$('error').textContent='Нужно выбрать от одного до четырех показателей.';return false}visible=v;active6()['metrics'+actor]=v;if(!v.includes(selected))setChart(v[0]);else paint()})}
+const chartData={}
+function graph4(id,title4,foot){
+ let v=views[id],sel=v.sel,ds=days4(),prev=sel.length===1&&v.prev&&comparable(),xs=sel.map(k=>({key:k,n:getName(k),col:ink4(k,sel),values:ds.map(d=>d[dailyKey(id,k)])}))
+ if(prev)xs.push({n:'Предыдущий период',col:'#7988a1',prior:true,values:days4(period).map(d=>d[dailyKey(id,sel[0])])})
+ chartData[id]=xs
+ let max=Math.max(1,...xs.flatMap(x=>x.values)),step=Math.max(1,Math.ceil(max/4)),peak=step*4
+ let W=innerWidth<600?Math.max(260,innerWidth-62):innerWidth<960?455:620,H=id==='pages'?225:245,L=W<400?35:45,R=W-23,B=H-29,T=12
+ let x=i=>period===1?(L+R)/2:L+(R-L)*i/(period-1),y=n=>B-(B-T)*n/peak
+ let ticks=new Set(Array.from({length:W<400?3:5},(_,i)=>Math.round(i*(period-1)/(W<400?2:4))))
+ let svg='<svg class="plot4" role="img" aria-label="'+e(title4+' по дням. '+xs.map(s=>s.n).join(', '))+'" viewBox="0 0 '+W+' '+H+'" preserveAspectRatio="none">'
+ for(let i=0;i<5;i++){let yy=y(i*step);svg+='<path d="M'+L+' '+yy+'H'+R+'" stroke="#e6ebf2"/><text x="'+(L-8)+'" y="'+(yy+4)+'" text-anchor="end">'+fmt(step*i)+'</text>'}
+ for(let i of ticks)svg+='<text x="'+x(i)+'" y="'+(H-5)+'" text-anchor="middle">'+date(ds[i].when).slice(0,5)+'</text>'
+ for(let s of [...xs].reverse()){
+ let path=s.values.map((n,i)=>(i?'L':'M')+x(i).toFixed(2)+' '+y(n).toFixed(2)).join('')
+ if(sel.length===1&&!s.prior&&period>1)svg+='<defs><linearGradient id="wash-'+id+'" x1="0" x2="0" y1="0" y2="1"><stop stop-color="'+s.col+'" stop-opacity=".15"/><stop offset="100%" stop-color="'+s.col+'" stop-opacity=".01"/></linearGradient></defs><path d="'+path+' L'+R+' '+B+'H'+L+'Z" fill="url(#wash-'+id+')"/>'
+ svg+='<path d="'+path+'" stroke="'+s.col+'" stroke-width="'+(s.prior?1.8:2.55)+'" vector-effect="non-scaling-stroke" fill="none" stroke-linecap="round" stroke-linejoin="round" '+(s.prior?'stroke-dasharray="4 5"':'')+'/>'
+ if(period<=10)s.values.forEach((n,i)=>svg+='<circle cx="'+x(i)+'" cy="'+y(n)+'" r="3.6" stroke="white" fill="'+s.col+'"/>')
+ }
+ svg+='<g class="cursor4" visibility="hidden"><path d="M0 '+T+'V'+B+'" stroke="#61738f" stroke-dasharray="3 3"/>'+xs.map(s=>'<circle r="4.3" stroke="white" stroke-width="1.6" fill="'+s.col+'"/>').join('')+'</g></svg>'
+ let legend=xs.map(s=>`<span class="key4"><i style="border-color:${s.col};${s.prior?'border-top-style:dashed':''}"></i>${s.n} <b>${fmt(sum(s.values))}</b>${sel.length>1?btn('×',`choose4('${id}','${s.key}',true)`,'x4','','Убрать · '+s.n):''}</span>`).join('')
+ let datesPrev=prev?date(add(endDay,1-2*period))+' — '+date(add(endDay,-period)):''
+ let prevButton=sel.length===1&&comparable()?`<label class="flex prev4"><input type="checkbox" onchange="compare4('${id}')" ${prev?'checked':''}>Предыдущий период</label>`:''
+ let meta=sel.length===1&&id==='pages'&&/^p\d+$/.test(sel[0])?'<p class="tight">'+e(articleNames(active6())[+sel[0].slice(1)][0])+' · опубликовано '+date(published(+sel[0].slice(1)))+'</p>':''
+ return `<section class="panel g4" id="graph-${id}">${line('<h2>'+title4+'</h2>',prevButton)}${meta}<div class="legend4">${legend}</div>
+ <div class="frame4" tabindex="0" role="group" aria-label="По дням. Листайте стрелками влево и вправо" data-id="${id}" data-bounds="${[W,L,R,B,T,peak]}" onpointermove="hover4(this,event)" onpointerdown="hover4(this,event)" onpointerleave="if(event.pointerType==='mouse')hide4(this)" onkeydown="key4(this,event)" onblur="hide4(this)">${svg}<div class="tip4" role="status" hidden></div></div>
+ ${prev?'<small>Пунктир · '+datesPrev+'</small>':''}
+ <div class="line bottom4"><small>${foot}</small>${btn('По дням',`daily4('${id}')`,'link small')}</div></section>`
+}
+function hide4(el){el.querySelector('.cursor4').setAttribute('visibility','hidden');el.querySelector('.tip4').hidden=true}
+function key4(el,ev){if(ev.key==='Escape')return hide4(el);if(['ArrowRight','ArrowLeft','Home','End'].includes(ev.key)){ev.preventDefault();hover4(el,null,ev.key==='Home'?0:ev.key==='End'?period-1:Number(el.dataset.i??(ev.key==='ArrowRight'?-1:period))+(ev.key==='ArrowRight'?1:-1))}}
+function hover4(el,ev,ix){
+ let [w,l,r,b,t,peak]=el.dataset.bounds.split(',').map(Number),bb=el.getBoundingClientRect(),data=chartData[el.dataset.id],tip=el.querySelector('.tip4'),cur=el.querySelector('.cursor4')
+ let i=Math.max(0,Math.min(period-1,ix??Math.round(((ev.clientX-bb.left)*w/bb.width-l)/(r-l)*(period-1))))
+ el.dataset.i=i
+ let x=period===1?(l+r)/2:l+(r-l)*i/(period-1),px=x/w*bb.width
+ cur.setAttribute('visibility','visible');cur.setAttribute('transform','translate('+x+' 0)')
+ cur.querySelectorAll('circle').forEach((c,j)=>c.setAttribute('cy',b-data[j].values[i]*(b-t)/peak))
+ tip.innerHTML='<b>'+date(add(endDay,i-period+1))+'</b>'+data.map(s=>'<div class="line"><span><i style="background:'+s.col+'"></i>'+(s.prior?date(add(endDay,i-2*period+1)):s.n)+'</span><b>'+fmt(s.values[i])+'</b></div>').join('')
+ tip.hidden=false;tip.style.left=Math.max(0,Math.min(bb.width-tip.offsetWidth,px>bb.width/2?px-tip.offsetWidth-12:px+12))+'px'
+}
+function daily4(id){
+ let xs=chartData[id],prior=xs.some(s=>s.prior)
+ pop('Данные по дням','<p class="tight">'+introDates()+'</p><div class="pad daily4">'+table(['Дата',...xs.map(s=>s.n)],days4().map((d,i)=>[date(d.when),...xs.map(s=>fmt(s.values[i])+(s.prior?'<small>'+date(add(d.when,-period))+'</small>':''))]).reverse(),false)+'</div>')
+}
+function chartControl4(id,title4,rows,reset){
+ return `<section class="panel side4">${line('<h2>'+title4+'</h2>',reset)}<small class="hint4">Нажмите на название для просмотра, на <b>+</b> для сравнения</small>${rows}</section>`
+}
+function traffic4(){
+ let id='traffic',sel=views[id].sel,key=sel[0],clicks=[1,2].includes(selected),shows=[4,5].includes(selected),eng=clicks||shows
+ let base=val(0),label=clicks?'Клики из поиска':shows?'Показы в поиске':'Визиты по дням'
+ if(sel.length===1&&!eng)label=key==='ai'?'Визиты из нейросетей':key==='blog'?'Входы через статьи':key==='all'?'Визиты на сайт':getName(key)+(key==='ya'||key==='go'?' · визиты из поиска':'')
+ let info=eng?(support?'Яндекс Вебмастер':'Яндекс Вебмастер · Google Search Console'):'Яндекс Метрика · без роботов'
+ let rows,reset=''
+ if(eng){
+ let list=clicks?['cy','cg']:['iy','ig']
+ rows=list.filter((_,i)=>!support||!i).map(k=>list4(id,k,null)).join('')+'<p class="pad small">'+(clicks?'Клик по результату поиска может не привести к зарегистрированному визиту.':'Показ означает, что страница появилась в результатах поиска.')+'</p>'+btn('К источникам визитов','setChart(0)','link pad')
+ }else{
+ reset=group(btn('Все визиты','setChart(0)',key==='all'&&sel.length===1?'active small':'link small'),sel.includes('all')?'':btn('+',`choose4('traffic','all',true)`,'add4','','Добавить все визиты'))
+ rows=channels.map(k=>list4(id,k,base)+(k==='search'&&!support?'<div class="engine4">'+['ya','go'].map(j=>list4(id,j,null,'',false)).join('')+'</div>':'')).join('')
+ if(selected===6){reset='';rows='<p class="pad">Цель Метрики «Отправка заявки»</p>'+btn('К источникам визитов','setChart(0)','link pad')}
+ }
+ return '<div class="grid layout4">'+graph4(id,label,info)+chartControl4(id,eng?'Поисковые системы':selected===6?'Цель сайта':'Источники визитов',rows,reset)+'</div>'
+}
+function pages4(c){
+ let id='pages',base=count4(entrySource||'all'),articles=articleNames(c).map((a,i)=>['p'+i,a[0],a[2]]).sort((a,b)=>count4(dailyKey(id,b[0]))-count4(dailyKey(id,a[0])))
+ let rows=pgTab?list4(id,'blog',base,'Все статьи')+articles.slice(0,showAll?undefined:4).map(([k,n,dt])=>list4(id,k,base,n+' · '+dt,false)).join('')+(articles.length>4?btn(showAll?'Свернуть список':'Все статьи ('+articles.length+')','showAll=!showAll;paint()','link tight'):''):['blog','site','home','catalog','contact','others'].map((k,i)=>list4(id,k,base,['Все публикации','Без статей','/','/catalog','/contacts',''][i],i<2)).join('')
+ let filter='<select class="small" aria-label="Источник визитов по страницам" onchange="entrySource=this.value;paint()">'+['',...channels,...(support?[]:['ya','go'])].map(k=>'<option value="'+k+'" '+(entrySource===k?'selected':'')+'>'+(k?getName(k):'Все источники')+'</option>').join('')+'</select>'
+ return '<div class="line pad4"><h2>Страницы и статьи</h2>'+group(filter,tabs(['Страницы входа','Статьи Echo AI'],pgTab,'pageType','switch'))+'</div><div class="grid layout4">'+graph4(id,entrySource?'Входы · '+getName(entrySource):'Визиты по страницам входа','Яндекс Метрика · первая страница визита')+chartControl4(id,pgTab?'Входы через статьи':'Страницы входа','<div class="picklist4">'+rows+'</div>',btn('Весь сайт',`choose4('pages','all',false)`,'link small'))+'</div>'
+}
+function aiSummary(){return section('Нейросети',row('Визиты из нейросетей','Переходы по ссылкам на сайт','<h2>'+fmt(val(3))+'</h2>')+row('Упоминания компании','Проверки ответов еще не запущены',tag('Нет замеров'))+row('Ссылки в ответах','После запуска проверок',tag('Нет замеров')),btn('Подробнее','client(3)','link'))}
+function aiReport(c){
+ let id='bots',keys=systems.map((s,i)=>'s'+i),enabled=k=>count4('a'+k)>0
+ let options4=['Визиты','Упоминания','Со ссылкой','Ответы'],pref=['','m','l','a'][aiTab]
+ let top=metrics([['Визиты на сайт',fmt(val(3)),'Из нейросетей'],['Упоминания',sampleMode?fmt(count4('mtotal')):'—',sampleMode?'Ответы с брендом':'Нет замеров'],['Со ссылкой',sampleMode?fmt(count4('ltotal')):'—',sampleMode?'Ответы со ссылкой':'Нет замеров'],['Всего ответов',sampleMode?fmt(count4('atotal')):'—',sampleMode?'В примере · 5 систем':'Нет замеров']].map((x,i)=>[...x,'aiType('+i+')',aiTab===i]))
+ let switcher=line('<p class="small">'+(sampleMode?'Пример на вымышленных ответах пяти систем. Проверки не запускались.':'Замеры ответов еще не запущены. Переходы по ссылкам учитываются отдельно.')+'</p>',btn(sampleMode?'Выйти из примера':'Показать пример замеров','sample4()','border small'))
+ let rows=keys.filter(k=>!aiTab||enabled(k)).sort((a,b)=>count4(pref+b)-count4(pref+a)).map(k=>list4(id,k,count4(pref+'total'))).join('')
+ let panel=aiTab&&!sampleMode?section(options4[aiTab],'<div class="empty"><h3>Пока нет замеров</h3><p class="tight">Здесь появится динамика по дням после первой проверки ответов.</p>'+btn('Посмотреть пример','sample4();aiType('+aiTab+')','link pad')+'</div>'):'<div class="grid layout4">'+graph4(id,['Визиты из нейросетей','Ответы с упоминанием','Ответы со ссылкой','Проверенные ответы'][aiTab],aiTab?'Пример · каждый ответ учитывается один раз':'Яндекс Метрика · визиты на сайт')+chartControl4(id,'Нейросети','<div class="picklist4 aiList4">'+rows+'</div>',btn('Все системы',`choose4('bots','total',false)`,'link small'))+'</div>'
+ let directory=section('По системам',table(['Нейросеть','Визиты','Проверки ответов','Ответов','С упоминанием','Со ссылкой','Доля упоминаний'],keys.map((k,i)=>{
+ let on=sampleMode&&enabled(k)
+ return [btn(systems[i],`aiType(0);choose4('bots','${k}',false);$('graph-bots').scrollIntoView({block:'center'})`,'name'),fmt(count4(k)),tag(on?'Пример':'Нет замеров',on?'blue':'badge'),...['a','m','l'].map(p=>on?fmt(count4(p+k)):'—'),on?pct4(count4('m'+k),count4('a'+k)):'—']
+ }))+ '<small class="pad">Доля упоминаний считается от числа проверенных ответов каждой системы. Прочерк означает отсутствие данных.</small>')
+ let examples=sampleMode?section('Примеры проверок',tabs(systems,sys,'chooseSys')+(enabled('s'+sys)?['Где заказать материалы с доставкой?','Как проверить условия поставщика?'].map((q,i)=>'<details><summary>'+q+'</summary><p class="tight">'+(i||!count4('ms'+sys)?'Компания не упомянута.':'Названа компания «'+c.n+'».'+(count4('ls'+sys)?' Указан сайт '+c.domain:''))+'</p></details>').join(''):'<p>Для этой системы нет примера замера.</p>')):''
+ return top+switcher+panel+directory+examples+section('Другие показатели',row('Ответы в поиске','Алиса и генеративный поиск Google',tag('Нет замеров'))+row('Роботы на статьях','Обход сайта не означает упоминание',tag('Нет данных')))
+}
+function chooseSys(i){sys=i;paint()}
+function dailyStatus(c){
+ if(c.state!==0)return ''
+ let arr=days4(),cols=Math.min(28,period),labels=['Яндекс Метрика','Яндекс Вебмастер',...support?[]:['Google Search Console'],'Проверка ответов нейросетей']
+ return section('Данные по дням','<p class="tight">'+introDates()+' · Пример статусов получения данных</p>'+labels.map((n,i)=>{
+ let active=i!==labels.length-1
+ return '<div class="pad">'+line('<b>'+n+'</b>',tag(active?period+' из '+period+' дней':'Нет замеров',active?'pos':'badge'))+'<div class="days4" style="--cols:'+cols+'">'+arr.map(d=>'<button type="button" class="'+(active?'ok4':'')+'" title="'+date(d.when)+' · '+(active?'Получены данные':'Нет замеров')+'" onclick="toast(this.title)" aria-label="'+date(d.when)+' · '+(active?'Получены данные':'Нет замеров')+'"></button>').join('')+'</div></div>'}).join('')+'<small class="pad">Одна ячейка — один день. Нажмите, чтобы увидеть дату и статус.</small>')
+}
+function analytics4(c,head){
+ let ids=(cp===0?visible:[0,1,2,4,5]).filter(x=>!support||![2,5].includes(x));if(!ids.length)ids=[0,3]
+ if(!ids.includes(selected)||support&&views.traffic.sel.some(x=>['go','cg','ig'].includes(x))){selected=ids[0];views.traffic={sel:[keys4[selected]]}}
+ let m=metrics(ids.map(i=>[curves[i],fmt(val(i)),comparable()?weekDiff(i)+' &nbsp; было '+fmt(sum(series(i,period))):'За выбранный период','setChart('+i+')',i===selected&&([1,2,4,5].includes(i)?views.traffic.sel.includes(keys4[i]):views.traffic.sel.length===1&&views.traffic.sel[0]===keys4[i])]))
+ let rest=cp===0?two(articleBlock(c,true),aiSummary())+changes6():pages4(c)+section('Заявки',row('Отправка заявки','Цель в Яндекс Метрике',group('<b>'+fmt(val(6))+'</b>',btn('По дням',`chartData.leads=[{n:'Заявки',values:series(6)}];daily4('leads')`,'link small'))))+ '<details class="panel"><summary>Индексация и изменения за период</summary>'+row('Страницы в поиске Яндекса','На последнюю дату отчета','186')+(comparable()?row('Визиты','За предыдущий период '+fmt(sum(series(0,period))),weekDiff(0)):'')+'<small>Клики и визиты считаются разными сервисами. Складывать их нельзя.</small></details>'
+ return head+m+traffic4()+rest
+}
+function articleNames(c){return Array.from({length:c.count},(_,i)=>[(c.id===0?ownTitles:records)[i%6]+(i>=6?' · часть '+(1+Math.floor(i/6)):''),'Опубликовано',date(add(today,-Math.floor(i*18/c.count))),i])}
+function articleBlock(c,mini=false){
+if(support&&c.id===0)return section('Публикации',row('Статей пока нет','Необходимо завершить подготовку проекта.'))
+let data=articleNames(c);if(!mini&&c.id===0)data.unshift(['Какие страницы видят нейросети','На согласовании','19.12.2026',-1],['Как проверить индексацию','Черновик','20.12.2026',-2],['Источники переходов на сайт','В плане','22.12.2026',-3]);else if(!mini&&c.state===0)data.unshift(['Как сравнить предложения поставщиков','На согласовании','19.12.2026',-1],['Как выбрать вид упаковки','Черновик','20.12.2026',-2],['Как организовать доставку в регионы','В плане','22.12.2026',-3])
+if(!mini&&demo6){data[0][1]=['На согласовании','К публикации','На доработке','Опубликовано','Отклонено'][c.stage];data[2][0]=topicSet7(c).list[2]};let filters=['Все','Опубликовано','На согласовании','Черновик','В плане','К публикации','На доработке','Отклонено'],arr=mini?data.slice(0,3):data.filter(x=>!artFilter||x[1]===filters[artFilter])
+let intro=mini?`<div class="pad">${line('<b>Декабрь</b>',c.plan&&demo6?c.count+' из '+(c.plan.qty+(c.plan.roll||0))+' статей':c.count+' статей')}${c.plan&&demo6?bar(c.count,c.plan.qty+(c.plan.roll||0)):''}</div>`:tabs(filters,artFilter,'filterArticles')
+return section(mini?'Статьи в этом месяце':'Материалы',intro+(arr.map(([t,l,d,i])=>row(btn(t,`story(${i})`,'name'),d+' · '+(i>=0?c.domain+'/blog/'+(i+1):'Блог'),tag(l,i>=0?'pos':i===-1?'warn':'badge'))).join('')||'<p class="pad">Здесь пока нет материалов.</p>'),mini?btn('Все статьи','artFilter=0;client(2)','link'):'')
+}
+function filterArticles(i){artFilter=i;paint()}
+function story(i){if(i===-1&&demo6)return approve6();if(i===-3&&demo6)return month6();let c=active6(),x=articleNames(c)[i];pop(x?x[0]:(c.id===0?['Какие страницы видят нейросети','Как проверить индексацию','Источники переходов на сайт']:['Как сравнить предложения поставщиков','Как выбрать вид упаковки','Как организовать доставку в регионы'])[-1-i],x?row('Ссылка на публикацию',c.domain+'/blog/'+(i+1))+row('Опубликовано',x[2])+row('Входы через статью',introDates(),fmt(count4('p'+i)))+btn('Посмотреть по дням','jumpPage('+i+')','link pad')+note('В макете адреса вымышленные. В рабочем кабинете ссылка откроет статью на сайте.'):'<p class="pad">Здесь будет текст и история версий статьи.</p>'+note(support?'Режим поддержки доступен только для чтения.':'Материал не опубликован.'),null,()=>{toast('В прототипе публикация отключена')})}
+function connectBlock(c){return section('Источники и публикация',[['Сайт',c.domain],['Яндекс Метрика','Визиты и цели'],['Яндекс Вебмастер','Поиск и индексация'],['Google Search Console','Показы и переходы'],['Google Analytics 4','По желанию'],['Блог',c.channel]].map(([n,s],i)=>row(n,s,c.state===3?tag('На паузе'):c.state===4||i===4?tag('Не подключено'):c.state===2&&[1,2].includes(i)?tag('Истек доступ','warn'):tag('Подключено','pos'))).join(''))}
+function clientPage(c){
+let head=title(cp===0?c.domain||c.n:navNames[cp],[0,1,3,4].includes(cp)?introDates():c.domain,[0,1,3,4].includes(cp)?group(controls(),cp===0&&!support?btn('Настроить','configure()','border','gear'):''):'')
+if(cp===0&&c.state===0)head+=actions6(c);if(cp===1&&c.state===0){head+=tabs(['Обзор','Индексация','Запросы'],report6,'reports6');if(report6)return head+analysis6(c)}
+if(cp===2)return head+'<div class="pad">'+plan6(c)+articleBlock(c)+'</div>'
+if(cp===4)return head+'<div class="pad">'+connection5(c)+dailyStatus(c)+(!support&&!demo6&&allowed('list')?section('Работа по сайту',row('Технические работы и правила статей','Для команды',btn('Открыть','card(0,4)','link'))):'')+'</div>'
+if(cp===5)return head+tabs(['Аккаунт','О компании','Уведомления','Сайты','Помощь'],sub,'settingsTab')+section(['Аккаунт и вход','Профиль компании','Уведомления','Управление сайтами','Связь с командой'][sub],[row('Владелец',!demo6?'Личные данные скрыты':c.owner)+(!support&&!preview?row('Общий доступ','Для администраторов Echo AI',btn('Подробнее','projectInfo()','link')):'')+(!demo6?'':row('Тариф',c.plan?e(c.plan.n)+' · '+c.plan.qty+' статей в месяц · до '+date(c.plan.end):'Не назначен'))+row('Заявки','Цели Метрики можно указать по желанию')+row('Безопасность','Способы входа и активные сеансы'),row(c.n,'Описание, услуги, аудитория, опыт и тон статей')+row('Профиль',c.state===1?'Требует уточнения':'В примере профиль заполнен'),row('Telegram','Сводка и уведомления о публикациях'),row(c.domain,'Текущий сайт',status(c))+row('Отключенные сайты','Проекты на паузе отображаются отдельно')+row('Отключение сайта','Пауза сохраняет историю. Заявка на удаление оформляется отдельно.'),row('Нужна помощь?','В обращение добавится название раздела и проекта.')][sub])+settings6(c)
+if(c.state===4||c.state===1||c.state===3)return head+`<div class="pad">${section(c.state===3?'Работа приостановлена':'Начало работы',c.state===3?row('Сбор данных на паузе','Предыдущие отчеты сохраняются.'):row('1. Добавьте сайт',c.domain,tag('Готово','pos'))+row('2. Подключите аналитику','Яндекс и Google',btn('Подключения','client(4)','link'))+row('3. Проверьте профиль','Описание компании для статей',btn('О компании','client(5);settingsTab(1)','link')))}</div>`
+if(c.state===2)return head+note('Доступ к Яндексу истек. Обновите подключение, чтобы продолжить сбор данных.')+connectBlock(c)
+if(cp===3)return head+aiReport(c)
+return analytics4(c,head)
+}
+function settingsTab(i){sub=i;paint()}
+// Временные состояния автономного макета. Сеть и хранилища браузера не используются.
+let demo6=false, report6=0, expire6=0, demoAccount6=0
+const sites6=Array.from({length:20},(_,i)=>({...clients[1],id:10+i,n:'Проект '+(i+1),owner:'Владелец',domain:'site-'+(i+1)+'.example',count:6+i,channel:'Публикует клиент',stage:0,planned:false,notify:null,plan:{n:'Демо',qty:24,end:'2027-02-28'}}))
+const active6=()=>demo6?sites6[ci-10]:clients[ci]
+function reset6(){initViews();visible=support?[0,7,6,3]:(active6()['metrics'+actor]||[0,7,6,3]);period=28;endDay=lastDay;custom=0;report6=0;artFilter=0;sys=0;Object.keys(chartData).forEach(k=>delete chartData[k])}
+function openDemo6(i){
+ if(support||!sites6[i])return
+ modal.close();let tab=demo6?cp:0
+ demo6=true;preview=true;ci=i+10;page='project';reset6();client(tab)
+}
+function strip6(c){
+ if(support)return '<div class="ctx6 help6"><b>Поддержка · '+e(c.domain)+'</b><span>Только просмотр · до '+new Date(expire6).toLocaleTimeString('ru-RU',{hour:'2-digit',minute:'2-digit'})+' · данные Google скрыты</span>'+btn('Выйти','card(ci,ct)','link')+'</div>'
+ if(demo6)return '<div class="ctx6">'+group('<b>Демо клиента</b>','<select aria-label="Сайт" onchange="openDemo6(+this.value)">'+options(sites6.map(x=>x.domain),ci-10)+'</select>')+'<span>Проект '+(ci-9)+' из 20 · пример данных</span></div>'
+ return '<div class="ctx6">'+group('<b>Наш сайт</b>',tag('Только просмотр'),btn('Права','projectInfo()','link'))+group('Пример данных',allowed('list')&&allowed('finance')?btn('Готовность к публикации','launch5()','link small'):'',btn('Сводка Telegram','digest6()','border small'))+'</div>'
+}
+function visit(i){
+ if(!allowed('list')||i!==1||support||clients[i].state===3)return toast('Просмотр недоступен')
+ let c=clients[i]
+ pop('Поддержка · '+e(c.domain),note('Просмотр на 30 минут в этой вкладке. Вход фиксируется в журнале. Данные Google скрыты.')+'<p class="pad">Выберите причину входа</p><div class="pick6">'+['Подключение сайта','Проверка аналитики','Согласование статьи','Проблема публикации','Обращение клиента'].map((t,j)=>btn(t,'start6('+i+',this.textContent)','border')).join('')+'</div><small>В сервисе требуется недавнее подтверждение входа. Здесь показан пример.</small>')
+}
+function start6(i,why){
+ if(!allowed('list')||i!==1||!why||support)return
+ modal.close();record('Вход поддержки · '+clients[i].domain+' · '+why,'list')
+ support=true;demo6=false;preview=false;ci=i;reset6();expire6=Date.now()+1800000
+ clearTimeout(sessionTimer);sessionTimer=setTimeout(check6,1800000);client(0)
+}
+function check6(){if(support&&(Date.now()>=expire6||!allowed('list'))){modal.close();card(ci,ct);toast('Сеанс поддержки завершен')}}
+document.addEventListener('visibilitychange',check6)
+function actions6(c){
+ let need=c.stage===4?'Статья отклонена':c.stage===1?'Отметить размещение статьи':c.stage===2?'Статья передана на доработку':c.stage===3?'Публикация отмечена':c.planned?'Проверить статью':'Согласовать план месяца'
+ let todo=demo6?'<div class="todo6"><div><strong>'+(c.stage>1?'Статьи':'Нужно от вас')+'</strong><span>'+need+'</span></div>'+btn('К статьям','client(2)','link')+'</div>':''
+ return todo
+}
+function changes6(){
+ let d=val(0)-sum(series(0,period)), b=val(7)-sum(series(7,period))
+ return '<details class="panel"><summary>Что изменилось · '+(comparable()?(d>0?'+':'')+fmt(d)+' визитов':'нет сопоставимого периода')+'</summary>'+ (comparable()?row('Визиты на сайт','За предыдущий период · '+fmt(sum(series(0,period))),fmt(val(0)))+row('Входы через статьи','Сравнение с предыдущим периодом той же длины',(b>0?'+':'')+fmt(b)):row('Недостаточно данных','Измените период.'))+'</details>'
+}
+function reports6(i){report6=i;paint()}
+function analysis6(c){
+ if(report6===2)return section('Поисковые запросы',row('Яндекс Вебмастер','В примере тексты запросов не загружены.',tag('Нет данных'))+row('Google Search Console',support?'Недоступно в режиме поддержки':'Чтение запросов не подключено',tag('—')))
+ return section('Страницы в поиске',row('Яндекс Вебмастер','На '+date(endDay)+' · пример',fmt(186))+row('Исключенные страницы','Причины появятся после загрузки данных.',tag('Нет данных'))+row('История индексации','Достоверной истории за период нет.',btn('Подключения','client(4)','link')))
+}
+function plan6(c){
+ if(c.state!==0)return ''
+ return section('План месяца',row('Декабрь · '+e(c.domain),c.planned?'План согласован':demo6?'План ждет согласования':'Пример плана · только просмотр',btn('Открыть','month6()','border'))+(demo6&&c.planned?row('Как сравнить предложения поставщиков',['Ожидает решения','Готова к ручной публикации','Передана автору','Размещение отмечено','Отклонено'][c.stage],btn(['Согласовать','Разместить','Посмотреть','Площадки','Причина отказа'][c.stage],'approve6()','main')):''))
+}
+function approve6(){
+ if(!demo6)return
+ let c=active6()
+ if(!c.planned)return month6()
+ if(c.stage===1||c.stage===3)return manual6()
+ if(c.stage===4)return pop('Статья отклонена',row('Причина',e(c.feedback))+note('Размещение недоступно.'))
+ pop('Как сравнить предложения поставщиков',row(e(c.domain),'Статья · версия 1')+'<p class="text6">Запросите у поставщиков расчет на одинаковый объем. Сравните цену с учетом доставки, срок отгрузки и условия возврата. Если условия отличаются, внесите разницу в расчет до выбора поставщика.</p>'+(c.stage===2?row('На доработке',e(c.feedback)):group(btn('Вернуть на доработку','feedback6()','border'),btn('Отклонить','reject7()','subtle red'))),c.stage===0?'Согласовать статью':null,()=>{if(demo6&&c.stage===0){c.stage=1;paint();toast('Статья согласована. Разместите ее на своем сайте.')}})
+}
+function feedback6(){let c=active6();pop('Вернуть автору',field('Что исправить','correction','','text','maxlength="300"'),'Передать автору',()=>{if(!$('correction').value.trim())return false;c.feedback=$('correction').value.trim();c.stage=2;paint()})}
+function linkOK6(value,c){try{let u=new URL(value);return u.protocol==='https:'&&u.hostname===c.domain&&!u.username&&!u.password&&!u.port&&u.pathname.length>1}catch{return false}}
+function checkBox6(t){return '<label class="check6"><input required type="checkbox" id="ack6">'+t+'</label>'}
+function settings6(c){
+ if(sub===2&&demo6)return chats7(c);if(sub===2)return support?note('Изменение получателей недоступно в поддержке.'):section('Ежедневная сводка',row(c.domain,digestText6(c),btn('Настроить','digest6()','border')))
+ if(!demo6)return ''
+ if(sub===3)return section('Доступные сайты',sites6.map((s,i)=>row(s.domain,s.n,s===c?tag('Выбран'):btn('Выбрать','openDemo6('+i+')','link'))).join(''))
+ if(sub!==0)return ''
+ return section('Способы входа',row('Почта и код','demo'+(demoAccount6+1)+'@example.com',btn('Сменить аккаунт','switch6()','border'))+row('Пароль',c.hasPassword?'Настроен в примере':'Не задан',btn(c.hasPassword?'Изменить':'Задать','password6()','border')))
+}
+function switch6(){
+ pop('Смена аккаунта',row('Текущий сеанс','Смена учетной записи завершит текущий просмотр. Доступные сайты будут запрошены заново.')+note('Демо входа без ввода реальных данных.'),'Перейти ко входу',()=>{demoAccount6=1-demoAccount6;sites6.splice(0,20,...accounts6[demoAccount6]);openDemo6(0);client(0)})
+}
+const accounts6=[sites6.slice(),sites6.map((c,i)=>({...c,domain:'demo-'+(i+1)+'.example',count:i+3}))]
+function password6(){
+ pop('Вход по паролю',row('1. Подтвердите почту','В сервисе потребуется код из письма.')+row('2. Задайте пароль','Настоящий пароль в макете не вводится.')+note('Можно проверить переход между состояниями. Письмо не отправляется.'),'Показать результат',()=>{sites6.forEach(s=>s.hasPassword=true);paint()})
+}
+function digestText6(c){let d=c[demo6?'client':'staff'+actor];return d?d.who+' · '+d.day+' · '+d.time+' мск':'Выключена'}
+function digest6(){
+ if(support||demo6)return
+ let c=active6(),key='staff'+actor,old=c[key]||{},chats=['Мой личный чат',...(!actor?['Группа команды · наш сайт']:[])]
+ pop('Сводка Telegram',row(c.domain,'Только выбранный сайт · пример')+select('Получатель','recipient6',chats,old.chat||0)+two(select('Данные','day6',['За вчера','За сегодня'],old.period||0,'summaryPreview6()'),field('Время по Москве','time6',old.time||'09:00','time'))+'<div id="msg6"></div>'+note('В сводке нет контактов и внутренних задач. Сообщения из макета не отправляются.')+(old.time?btn('Отключить','stopDigest6()','link red pad'):''),'Сохранить в макете',()=>{if(support||active6()!==c)return false;let chat=+$('recipient6').value,period=+$('day6').value;if(!chats[chat])return false;c[key]={chat,period,who:chats[chat],day:period?'сегодня':'вчера',time:$('time6').value};paint();toast('Настройки сводки сохранены в макете')})
+ summaryPreview6()
+}
+function summaryPreview6(){let t=+$('day6').value;$('msg6').innerHTML=row('Пример · '+active6().domain,t?'19 декабря · неполный день. Данные еще поступают.':'18 декабря · данные за день еще не загружены.')+row('Последний полный день',date(lastDay)+' · '+fmt(snapshot(500).all)+' визитов')}
+function stopDigest6(){delete active6()[demo6?'client':'staff'+actor];modal.close();paint()}
+function reminder6(c){
+ let x=c['rem'+actor]
+ return section('Напоминание в Telegram',row(c.domain,x?e(x.topic)+' · '+date(x.date)+' в '+x.time+' мск':'Только вам в личный чат',btn(x?'Изменить':'Создать','remind6('+c.id+')','border')))
+}
+function remind6(i){
+ if(!allowed('list'))return
+ let c=clients[i],k='rem'+actor,old=c[k]||{},choices=['Проверить подключение','Уточнить статус статьи','Связаться с клиентом']
+ pop('Напомнить мне',row(c.n,c.domain+' · '+account().name+' · личный чат')+select('Задача','topic6',choices,old.pick||0)+two(field('Дата','d6',old.date||add(today,1),'date','min="'+today+'"'),field('Время по Москве','t6',old.time||'10:00','time'))+note('Напоминание не попадет клиенту. Отправка отключена.')+(old.time?btn('Удалить напоминание','delete clients['+i+'].rem'+actor+';modal.close();paint()','link red pad'):''),'Сохранить в макете',()=>{if(allowed('list')){let pick=+$('topic6').value;c[k]={pick,topic:choices[pick],date:$('d6').value,time:$('t6').value};paint()}})
+}
+function valid6(c){return c.payments.filter(x=>!x.voided).sort((a,b)=>b.when.localeCompare(a.when))}
+function coverage6(c){
+ let periods=[]
+ for(let p of valid6(c).sort((a,b)=>a.from.localeCompare(b.from))){
+  let tail=periods.at(-1)
+  if(tail&&p.from<=add(tail.to,1)){if(p.to>tail.to)tail.to=p.to}
+  else periods.push({from:p.from,to:p.to})
+ }
+ let current=periods.find(p=>p.from<=today&&today<=p.to),next=periods.find(p=>p.from>today),past=periods.filter(p=>p.to<today).at(-1)
+ return {periods,current,next,past,state:current?(current.to<=add(today,14)?'expiring':'paid'):past?'expired':next?'upcoming':'no_data'}
+}
+function finance6(){
+ return section('Тарифы и оплаченные периоды',table(['Клиент','Срок тарифа','Оплаченный период','Последнее поступление',''],clients.filter(c=>c.id!==2).map(c=>{
+ let x=valid6(c)[0],p=c.plan
+ return [info5(e(c.n),c.domain),p?info5(e(p.n)+' · '+p.qty+' ст.',date(p.start)+' — '+date(p.end)):'Не назначен',paymentText6(c),x?info5(rub(x.amount),date(x.when)):'—',btn('История','ledger6('+c.id+')','border small')]
+ }))+'<p class="muted6 pad">На 19 декабря · все суммы условные. Ниже показана банковская выписка за выбранный период.</p>')
+}
+function paymentRows6(c){return c.payments.map((x,j)=>row(rub(x.amount)+' · '+date(x.when),date(x.from)+' — '+date(x.to)+(x.voided?'<br>Аннулировано · '+e(x.voided):''),x.voided?tag('Аннулировано'):btn('Аннулировать','void6('+c.id+','+j+')','link small'))).join('')}
+function ledger6(i){
+ if(!allowed('finance'))return
+ let c=clients[i]
+ pop(e(c.n),row('Статус',paymentText6(c))+paymentRows6(c)+group(btn('Внести оплату','payment('+i+')','border'),btn('Тариф','packageForm('+i+')','border')))
+}
+function void6(i,j){
+ if(!allowed('finance'))return
+ let c=clients[i],x=c.payments[j]
+ if(!x||x.voided)return
+ pop('Аннулировать запись?',row(c.n,rub(x.amount)+' · '+date(x.from)+' — '+date(x.to))+field('Причина','voidWhy','','text','maxlength="200"')+note('Запись останется в истории. Возврата денег и изменения выписки не будет.'),'Аннулировать запись',()=>{if(x.voided||!allowed('finance')||!$('voidWhy').value.trim())return false;x.voided=$('voidWhy').value.trim();if(x.linked){matched=false;payments[3][1]='Без клиента'}changeLog(c,'Аннулирована запись · '+rub(x.amount)+' · '+x.voided,'finance');paint()})
+}
+function matrix6(){
+ pop('Права по разделам',table(['Раздел','Данные и действия'],[['Наш сайт','Просмотр для команды, включая пример чисел Google. Возможность в сервисе требует согласования.'],['Клиенты','Контакты, этапы, очередь, название тарифа и число статей. Без цен и оплат.'],['Финансы','Суммы, тарифы, периоды и аннулирование.'],['Заявки','Просмотр контакта с записью в журнал.'],['Журнал','Только события разрешенных разделов.'],['Команда','Только суперадмин.']])+note('Это модель интерфейса. Доступ к данным и операциям должен проверять сервер.'))
+}
+function section6(){return ({finance:'finance',staff:'staff',leads:'leads',keys:'keys'})[page]||'list'}
+function journal6(){
+ const keys=['','staff','list','leads','finance'].filter(k=>!k||allowed(k)),names={staff:'Права',list:'Клиенты',leads:'Заявки',finance:'Финансы'}
+ const selected=keys[journalTab]||''
+ return title('Журнал действий')+tabs(keys.map(k=>names[k]||'Все действия'),keys.indexOf(selected),'journalPick')+section('19 декабря',logs.filter(l=>allowed(l.scope)&&(!selected||l.scope===selected)).map(l=>row(e(l.txt),names[l.scope])).join('')||'<p class="pad">Нет записей</p>')
+}
+plans[0].price=1234
+clients[1].plan={...plans[0],start:'2026-12-01',end:'2027-02-28',idx:0,kind:0}
+clients[1].count=6
+book(1,1234,'2026-12-01','2026-12-31','2026-12-01')
+book(1,1234,'2027-01-01','2027-01-31','2026-12-06')
+book(1,1234,'2027-03-01','2027-03-31','2026-12-09')
+
+// Условия договора и платежные периоды показаны отдельно.
+function shortPlan7(c){return c.plan?info5(e(c.plan.n),c.plan.qty+' статей в месяц'):'Не назначен'}
+function commerce7(c){
+ const p=c.plan,free=c.internal||p&&p.kind!==0
+ const span=p&&coverage6(c).periods.find(x=>x.from<=p.start&&x.to>=p.start)
+ const until=span&&(span.to<p.end?span.to:p.end)
+ let state=c.id===2||p&&p.end<today&&(free||until===p.end)?'ended':free?'free':!p?'no_tariff':!until?'awaiting_payment':until<today?'overdue':until<=add(today,14)?'expiring':'paid'
+ return {state,until,beyond:span&&span.to>p.end?span.to:null}
+}
+function paymentText6(c){
+ const {state,until,beyond}=commerce7(c),p=c.plan,spans=coverage6(c).periods
+ const labels={ended:'Завершено',free:'Бесплатно',no_tariff:'Без тарифа',paid:'Оплачено',expiring:'Истекает',overdue:'Просрочено',awaiting_payment:'Ждет оплаты'}
+ let text=tag(labels[state],state==='paid'?'pos':state==='overdue'?'bad':'badge')
+ if(until)text+='<small>По тарифу до '+date(until)+'</small>'
+ if(beyond)text+='<small>Сверх срока до '+date(beyond)+'</small>'
+ if(state==='overdue'||state==='awaiting_payment')text+='<small>Нет оплаты с '+date(until?add(until,1):p.start)+'</small>'
+ return text+spans.map((x,j)=>'<small>'+(j?'Перерыв · ':'')+date(x.from)+' — '+date(x.to)+'</small>').join('')
+}
+// Дополнительные примеры не меняют существующие проекты.
+for(let id of [4,5]){
+ const c={...clients[1],id,n:id===4?'Пример А':'Пример Б',domain:'example-'+id+'.example',owner:'Тестовый клиент '+id,mail:'demo'+id+'@example.com',changes:[],payments:[],count:0,plan:{...clients[1].plan}}
+ clients.push(c)
+ if(id===5)book(5,617,'2026-12-01','2026-12-12','2026-12-01')
+}
+// Персональные настройки получателей на каждом сайте.
+const freq7=['Раз в день · 10:00','Дважды в день · 10:00 и 18:00','Трижды в день · 09:00, 14:00 и 19:00','Раз в неделю · понедельник в 10:00']
+const kinds7=['Публикации','Согласование','Подключения','Недельный отчет','Позиции']
+const types7=['Личный чат','Группа','Канал']
+function chats7(c){
+ let chats=c.chats7??=[]
+ return '<div class="receivers7">'+section('Получатели в Telegram',row(e(c.domain),'Время московское · отправка отключена')+(chats.length?chats.map((x,i)=>row(e(x.title),types7[x.type]+' · '+(x.paused?'На паузе':freq7[x.freq])+'<br>'+x.kinds.map(k=>kinds7[k]).join(' · '),group(btn('Настроить','chat7('+i+')','link'),btn(x.paused?'Возобновить':'На паузу','toggle7('+i+')','border small'),btn('Отвязать','unlink7('+i+')','subtle small')))).join(''):row('Нет подключенных чатов','Добавьте личный чат, группу или канал. У каждого получателя свое расписание.')),btn('Добавить чат','chat7()','main','plus'))+'</div>'
+}
+function chat7(i=-1){
+ if(!demo6)return
+ let c=active6(),a=c.chats7??=[],old=a[i],x=old||{type:0,title:'',freq:0,kinds:[0,1,2],paused:false}
+ pop(old?'Настройки получателя':'Добавить чат',row(e(c.domain),'Демонстрация · бот не подключается')+(old?row(e(x.title),types7[x.type]):select('Куда присылать','receiver7',types7,0,'warn7()')+field('Название в макете','label7','Чат '+Array.from({length:a.length+1},(_,n)=>n+1).find(n=>!a.some(v=>v.title==='Чат '+n)),'text','maxlength="45"'))+select('Частота по Москве','freq7',freq7,x.freq)+
+ '<div class="chat7">'+kinds7.map((name,k)=>'<label><input type="checkbox" class="kind7" value="'+k+'" '+(x.kinds.includes(k)?'checked':'')+'>'+name+'</label>').join('')+'</div><div id="warn7"></div><small>Недельный отчет приходит по своему расписанию.</small><p class="red" id="err7"></p>',old?'Сохранить':'Добавить в макет',()=>{
+  let type=old?old.type:+$('receiver7').value,title=old?old.title:$('label7').value.trim(),kinds=[...modal.querySelectorAll('.kind7:checked')].map(v=>+v.value)
+  if(!demo6||active6()!==c)return false
+  if(!title||!kinds.length||a.some((y,j)=>j!==i&&y.title.toLowerCase()===title.toLowerCase())){$('err7').textContent='Укажите уникальное название и выберите хотя бы одно событие.';return false}
+  let data={type,title,freq:+$('freq7').value,kinds,paused:x.paused}
+  if(old)a[i]=data;else a.push(data)
+  paint()
+ })
+ warn7(x.type)
+}
+function warn7(type=+$('receiver7').value){$('warn7').innerHTML=type?note('Сводку увидят все участники группы или подписчики канала.')+checkBox6('Согласен показывать данные сайта этим получателям'):''}
+function toggle7(i){if(!demo6)return;let x=active6().chats7[i];x.paused=!x.paused;paint()}
+function unlink7(i){if(!demo6)return;let c=active6();pop('Отвязать получателя?',row(e(c.chats7[i].title),c.domain),'Отвязать',()=>{c.chats7.splice(i,1);paint()})}
+// В плане можно заменять темы из резерва до согласования. Готовый материал не подменяется.
+function topicSet7(c){return c.topics7??={list:['Как сравнить предложения поставщиков','Как выбрать вид упаковки','Как организовать доставку в регионы'],reserve:['Как рассчитать запас на складе','Что проверить перед приемкой груза','Какие документы запросить у поставщика']}}
+function month6(){
+ let c=active6(),data=topicSet7(c),can=demo6&&!c.planned
+ pop('План на декабрь',row(e(c.domain),c.planned?'Согласован':'Ближайшие материалы')+data.list.map((t,i)=>row(t,(19+i*2)+' декабря',i===2&&can?btn('Заменить тему','swap7()','border small'):tag(['Статья готова','Есть черновик','В плане'][i]))).join('')+note(can?'До согласования можно заменить свободную тему из резерва. Готовые материалы сохраняются.':'План доступен для просмотра.'),can?'Согласовать план':null,()=>{if(can&&demo6&&active6()===c){c.planned=true;paint()}})
+}
+function swap7(){
+ let c=active6(),d=topicSet7(c)
+ if(!demo6||c.planned)return
+ pop('Замена темы',row('Сейчас',d.list[2])+select('Тема из резерва','reserve7',d.reserve)+note('Прежняя тема вернется в резерв.'),'Заменить',()=>{
+  if(!demo6||c!==active6()||c.planned)return false
+  let k=+$('reserve7').value;[d.list[2],d.reserve[k]]=[d.reserve[k],d.list[2]];paint();month6();return false
+ })
+}
+function reject7(){
+ let c=active6()
+ if(!demo6||c.stage!==0||!c.planned)return
+ pop('Отклонить статью?',row('Как сравнить предложения поставщиков','Статья не попадет в публикацию. Для исправлений верните ее автору.')+field('Причина отказа','rejectWhy7','','text','maxlength="300"'),'Отклонить статью',()=>{
+  if(!demo6||active6()!==c||c.stage||!$('rejectWhy7').value.trim())return false
+  c.stage=4;c.feedback=$('rejectWhy7').value.trim();paint()
+ })
+}
+const channels7=['Сайт','Max','ВКонтакте','Одноклассники','Дзен']
+const hosts7=[[],['max.ru'],['vk.com','vk.ru'],['ok.ru'],['dzen.ru','zen.yandex.ru']]
+function validLink7(value,c,j){
+ try{
+  if(value.length>(j?990:400)||/[\s\\]/.test(value))return false
+  let u=new URL(value)
+  if(u.protocol!=='https:'||u.username||u.password||u.port||u.pathname.length<2)return false
+  if(!j&&(value.includes('#')||[...u.searchParams.keys()].some(k=>/^utm_/i.test(k))))return false
+  return (j?hosts7[j]:[c.domain]).some(h=>u.hostname===h||u.hostname.endsWith('.'+h))
+ }catch{return false}
+}
+function manual6(){
+ let c=active6(),links=c.links7??={}
+ if(!demo6||![1,3].includes(c.stage))return
+ pop('Ручная публикация',row('Как сравнить предложения поставщиков',c.domain)+channels7.map((t,j)=>row(t,links[j]?e(links[j]):j&&!links[0]?'Сначала укажите адрес статьи на сайте':j?'Текст для канала':'Сайт или его поддомен',links[j]?tag('Отмечено','pos'):j&&!links[0]?'':btn('Разместить','place7('+j+')','border small'))).join('')+note('Для каждой площадки сохраняется свой адрес. Реальная публикация отключена.'))
+}
+function place7(j){
+ let c=active6(),links=c.links7??={}
+ if(!demo6||![1,3].includes(c.stage)||links[j]||j&&!links[0])return
+ let sample=j?'https://'+hosts7[j][0]+'/demo/example':'https://blog.'+c.domain+'/suppliers'
+ let body=j?'Сравниваем стоимость закупки с учетом доставки и возврата. Подробности в статье '+links[0]:'Как сравнить предложения поставщиков\n\nЗапросите у поставщиков расчет на одинаковый объем. Сравните цену с учетом доставки, срок отгрузки и условия возврата. Если условия отличаются, внесите разницу в расчет до выбора поставщика.'
+ pop('Разместить · '+channels7[j],row(c.domain,j?'Разместите анонс в канале.':'Скопируйте материал в блог и откройте страницу.')+'<label>Материал<textarea rows="5" readonly onfocus="this.select()">'+e(body)+'</textarea></label>'+field('Адрес публикации','publishedURL',sample,'url')+checkBox6('Я открыл публикацию на выбранной площадке')+'<p class="red" id="invalid6"></p>','Отметить размещение',()=>{
+  let value=$('publishedURL').value.trim()
+  if(!demo6||active6()!==c||links[j]||!validLink7(value,c,j)){$('invalid6').textContent=j?'Укажите адрес поста на выбранной площадке.':'Укажите страницу сайта или его поддомена без меток и якоря.';return false}
+  links[j]=value;c.stage=3;paint();manual6();return false
+ })
+}
+// Демонстрация разрешенных исходов очереди. Серверных действий нет.
+tasks[0].status='unknown'
+tasks.push({id:1,type:1,n:'Ошибка отправки',t:'Выбор поставщика',s:'Площадка могла принять материал. Проверьте ее до повтора.',action:'Повторить',status:'failed',uncertain:true})
+tasks.push({id:0,type:2,n:'Клиент отклонил статью',t:'Что влияет на индексацию',s:'Эта тема уже раскрыта в нашем блоге.',action:'Посмотреть отказ'})
+function resolve5(i){
+ if(!allowed('list'))return
+ let x=tasks[i],c=clients[x.id]
+ if(x.done)return pop('Решение принято',row(c.domain,x.t)+row(x.done,e(x.link||'')))
+ let head=row(c.domain,x.t)+row(x.n,x.s)
+ if(x.type===2)return pop('Правки и отказы',head+(!actor?btn('Скачать правки для автора','download7('+i+')','border pad'):row('Доступ','Выгрузка доступна суперадмину.'))+'<p class="muted6">Просмотр комментария не меняет статус материала.</p>')
+ if(x.type===3)return pop('Файл блога',head+row('Обновление текста','В примере исправлен заголовок статьи.')+group(btn('Выпустить','file7('+i+',true)','border'),btn('Не выпускать','file7('+i+',false)','border')))
+ if(x.status==='failed')return retry7(i)
+ pop('Проверка публикации',head+note('Откройте сайт и проверьте, вышла ли статья. Если не уверены, закройте окно.')+'<div class="pick6">'+btn('Нашел статью на сайте','decide7('+i+',true)','border')+btn('Статьи нет · повторить','decide7('+i+',false)','border')+btn('Не выйдет','stop7('+i+')','subtle')+'</div>')
+}
+function download7(i){
+ if(actor||tasks[i].type!==2)return
+ let x=tasks[i],a=document.createElement('a')
+ a.href=URL.createObjectURL(new Blob([x.t+'\n'+x.n+'\n'+x.s],{type:'text/plain;charset=utf-8'}));a.download='article-demo.txt';a.click();setTimeout(()=>URL.revokeObjectURL(a.href),1000)
+}
+function finish7(i,outcome,url=''){
+ let x=tasks[i]
+ if(!allowed('list')||x.done||x.type===2)return false
+ x.done=outcome;x.link=url;record(clients[x.id].domain+' · '+outcome,'list');paint()
+}
+function file7(i,approve){
+ let x=tasks[i];if(x.type!==3||x.done||!allowed('list'))return
+ pop(approve?'Выпустить файл?':'Отказаться от выпуска?',row(clients[x.id].domain,x.t)+checkBox6('Я проверил содержание файла'),approve?'Выпустить в примере':'Не выпускать',()=>finish7(i,approve?'Выпуск одобрен':'Выпуск отклонен'))
+}
+function stop7(i){
+ let x=tasks[i];if(!allowed('list')||x.status!=='unknown'||x.done)return
+ pop('Отметить ошибку?',row(x.t,'Автоматической повторной отправки не будет. Останется возможность повторить вручную.'),'Отметить ошибку',()=>{x.status='failed';x.uncertain=true;x.n='Ошибка публикации';x.action='Повторить';record('Статья не вышла · '+x.t,'list');paint()})
+}
+function retry7(i){
+ let x=tasks[i];if(x.status!=='failed'||x.done||!allowed('list'))return
+ pop('Повторить публикацию?',row(clients[x.id].domain,x.t)+note('Повтор может создать второй пост. Проверьте площадку.')+checkBox6('Проверил площадку. Публикации нет.'),'Подтвердить повтор',()=>finish7(i,'Повтор в очереди · пример'))
+}
+function decide7(i,found){
+ let x=tasks[i],c=clients[x.id]
+ if(!allowed('list')||x.done||x.status!=='unknown')return
+ pop(found?'Подтвердить публикацию':'Вернуть в очередь?',row(c.domain,x.t)+(found?field('Адрес статьи','result6','https://'+c.domain+'/blog/company-list','url'):note('Следующая попытка создаст публикацию. В макете отправки нет.'))+checkBox6(found?'Я открыл именно эту статью':'Проверил площадку. Статьи нет, можно повторить.')+'<p class="red" id="err6"></p>',found?'Подтвердить результат':'Подтвердить повтор',()=>{
+  let url=found?$('result6').value.trim():''
+  if(found&&!validLink7(url,c,0)){$('err6').textContent='Укажите адрес статьи на сайте проекта.';return false}
+  return finish7(i,found?'Статья опубликована':'Повтор в очереди · пример',url)
+ })
+}
+
+paint()
+
+</script></body></html>

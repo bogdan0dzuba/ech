@@ -1644,20 +1644,18 @@ export function normalizeAdminAttention(raw: unknown): AdminAttention {
   const r = asObj(raw);
   const c = asObj(r.counts);
   const nonNull = <T,>(x: T | null): x is T => x !== null;
+  const exhausted = Array.isArray(r.exhausted) ? r.exhausted.flatMap((item) => {
+    if (!item || typeof item !== "object") return [];
+    const row = asObj(item);
+    if (!str(row.client_id) || !str(row.slug) || !str(row.title)) return [];
+    return [{ client_id: str(row.client_id), client_name: str(row.client_name), slug: str(row.slug), title: str(row.title) }];
+  }) : [];
   return {
     ...(!completeCounts(c, ["unknown", "unknown_needs_human", "failed", "awaiting_needs_human", "revision_requested", "rejected", "blog_files"])
-      || !Array.isArray(r.exhausted) || r.exhausted.some((item) => {
-        const row = asObj(item);
-        return !str(row.client_id) || !str(row.slug) || !str(row.title);
-      }) ? { counts_incomplete: true as const } : {}),
+      || !Array.isArray(r.exhausted) || exhausted.length !== r.exhausted.length ? { counts_incomplete: true as const } : {}),
     publications: Array.isArray(r.publications) ? r.publications.map(normalizeAttentionPublication).filter(nonNull) : [],
     articles: Array.isArray(r.articles) ? r.articles.map(normalizeAttentionArticle).filter(nonNull) : [],
-    exhausted: Array.isArray(r.exhausted) ? r.exhausted.flatMap((item) => {
-      if (!item || typeof item !== "object") return [];
-      const row = asObj(item);
-      if (!str(row.client_id) || !str(row.slug) || !str(row.title)) return [];
-      return [{ client_id: str(row.client_id), client_name: str(row.client_name), slug: str(row.slug), title: str(row.title) }];
-    }) : [],
+    exhausted,
     files: Array.isArray(r.files) ? r.files.map(normalizeBlogFile).filter(nonNull) : [],
     counts: {
       unknown: countOr0(c.unknown),

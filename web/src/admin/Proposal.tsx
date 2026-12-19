@@ -30,7 +30,7 @@ const FIELDS = [
 ] as const;
 
 const STATUS: Record<string, string> = {
-  ok: "В порядке", problem: "Требует внимания", no_data: "Нет данных",
+  ok: "В порядке", problem: "Требует внимания",
 };
 
 const PRINT_CSS = `
@@ -91,18 +91,21 @@ function SourceDetails({ source }: { source: AuditProposalSource }) {
 
 function Evidence({ source, area }: { source: AuditProposalSource; area: "search" | "ai" }) {
   const findings = source.findings.filter((finding) => finding.area === area);
-  if (!findings.length) return <p>Результаты технических проверок не сохранены.</p>;
+  const observed = findings.filter((item) => item.status === "ok" || item.status === "problem");
+  if (!observed.length) return <p>Нет данных технических проверок по этому разделу.</p>;
+  const missing = findings.filter((item) => item.status !== "ok" && item.status !== "problem");
   return (
-    <ul className="small">
-      {findings.map((item) => (
-        <li key={item.title}>
-          <strong>{item.title}.</strong> {STATUS[item.status] ?? "Нет данных"}.{" "}
-          {item.summary?.trim()
-            ? `${item.status === "no_data" ? "Объект проверки" : "Источник"} — ${item.summary}.`
-            : "Источник не указан."}
-        </li>
-      ))}
-    </ul>
+    <>
+      <ul className="small">
+        {observed.map((item) => (
+          <li key={item.title}>
+            <strong>{item.title}.</strong> {STATUS[item.status]}.{" "}
+            {item.summary?.trim() ? `Источник — ${item.summary}.` : "Источник не указан."}
+          </li>
+        ))}
+      </ul>
+      {missing.length > 0 && <p className="small">Нет данных по проверкам «{missing.map((item) => item.title).join("», «")}».</p>}
+    </>
   );
 }
 
@@ -135,9 +138,15 @@ function ProposalDocument({ proposal }: { proposal: AuditProposal }) {
         <p>По техническим проверкам нельзя определить, упоминают ли нейросети сайт в ответах.</p>
         <Evidence source={source} area="ai" />
       </Part>
-      <Part heading="Конкуренты"><p>Нет данных о конкурентах по региону, поисковым запросам и ответам нейросетей.</p></Part>
-      <Part heading="Темы"><p>Нет данных о спросе и подтвержденных приоритетах для контента.</p></Part>
-      <Part heading="Кейсы и площадки"><p>Для этого предложения кейсы и площадки не подтверждены.</p></Part>
+      <Part heading="Конкуренты">
+        <p>Нет данных для сравнения. Для отбора конкурентов нужны регион и список поисковых запросов.</p>
+      </Part>
+      <Part heading="Темы">
+        <p>Нет данных о спросе. Чтобы определить приоритеты, нужно сопоставить услуги сайта с вопросами клиентов.</p>
+      </Part>
+      <Part heading="Кейсы и площадки">
+        <p>Нет данных о подтвержденных публикациях. Для оценки нужны примеры работ и ссылки на площадки.</p>
+      </Part>
       <Part heading="Первый месяц">
         <p style={{ whiteSpace: "pre-wrap" }}>{content.first_month_plan}</p>
         <dl>

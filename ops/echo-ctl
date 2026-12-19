@@ -1005,7 +1005,7 @@ work_access_preview() {
   heads=$(PGOPTIONS=$ro run_py_as_echo "$vid" "$api" -m alembic current </dev/null 2>/dev/null) || die "work-access: не удалось проверить миграции"
   [[ "$heads" == *'(head)'* ]] || die "миграции не на head: сначала migrate $cur"
   # Сначала проверяем весь вывод. Ошибки Python и ID не пишем через log().
-  key='allowed|service_hold|missing_project|paid_package_required|not_started|payment_required|ended'
+  key='allowed|service_hold|missing_project|paid_package_required|not_started|payment_required|ended|unissued'
   pair="\"($key)\": [0-9]{1,10}"
   pattern='^\{"day": "[0-9]{4}-[0-9]{2}-[0-9]{2}", "enforcing": '"$flag"', "projects": \{('"$pair"'(, '"$pair"')*)?\}, "unlinked_invites": [0-9]{1,10}\}$'
   if [[ $details == false ]]; then

@@ -1,14 +1,21 @@
 """Действия сотрудника по заявке с разрешенным сроком хранения."""
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
+from threading import Barrier
 
 import pytest
+from fastapi.testclient import TestClient
 from helpers import ORIGIN
 from sqlalchemy import select
 from test_admin_ai_keys import staff_user
 from test_audit_leads import boss as boss
 from test_audit_leads import make_lead
+from test_client_payments import petr as petr
+from test_domain_move import contract, decide, prepare
+from test_domain_move import source as source
 
+from echo_api.main import app
 from echo_api.models import AuditReport, Client, now
 from echo_api.sales import MSK, SalesEvent
 
@@ -52,6 +59,64 @@ def test_claimed_report_never_links_to_other_project(boss, db):
     remove = boss.post(url, headers=H, json=unlink)
     assert remove.json()["project_id"] is None
     assert db.get(AuditReport, rid).client_id == cid
+
+
+def test_sales_excludes_unissued_targets_until_activation(boss, db, source):
+    rid = phone(db)
+    uri = f"{URL}/{rid}"
+    stamp = boss.get(uri).json()["lead_at"]
+
+    def choices():
+        return {p["id"] for p in boss.get(uri).json()["projects"]}
+
+    def link(card):
+        return boss.post(uri, headers=H, json={"kind": "link", "expected_lead_at": stamp,
+                                              "revision": None, "project_id": card["id"]})
+
+    cancelled = prepare(boss, source)
+    assert decide(boss, source, cancelled, "cancel").status_code == 200
+    pending = prepare(boss, source)
+    contract(db, boss, uuid.UUID(pending["id"]))
+    options = choices()
+    assert str(source) in options
+    for card in (cancelled, pending):
+        assert card["id"] not in options
+        denied = link(card)
+        assert (denied.status_code, denied.json()) == (409, {"error": "project_unavailable"})
+    assert not db.scalar(select(SalesEvent.id).where(SalesEvent.report_id == rid))
+
+    assert decide(boss, source, pending).status_code == 200
+    assert pending["id"] in choices() and cancelled["id"] not in choices()
+    linked = link(pending)
+    assert linked.status_code == 200 and linked.json()["project_id"] == pending["id"]
+
+
+def test_concurrent_link_does_not_block_project_activation(boss, db, source):
+    rid = phone(db)
+    uri = f"{URL}/{rid}"
+    target = prepare(boss, source)
+    contract(db, boss, uuid.UUID(target["id"]))
+    body = {"kind": "link", "expected_lead_at": boss.get(uri).json()["lead_at"],
+            "revision": None, "project_id": target["id"]}
+    cookies = dict(boss.cookies)
+    barrier = Barrier(2)
+
+    def send(action):
+        sender = TestClient(app, follow_redirects=False)
+        sender.cookies.update(cookies)
+        barrier.wait(timeout=10)
+        if action == "issue":
+            return decide(sender, source, target)
+        return sender.post(uri, headers=H, json=body)
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        issued, linked = pool.map(send, ("issue", "link"))
+    assert issued.status_code == 200, issued.text
+    if linked.status_code == 409:
+        assert linked.json() == {"error": "project_unavailable"}
+        assert not db.scalar(select(SalesEvent.id).where(SalesEvent.report_id == rid))
+        linked = boss.post(uri, headers=H, json=body)
+    assert linked.status_code == 200 and linked.json()["project_id"] == target["id"]
 
 
 def test_no_client_access_sales_scope_and_conflict(boss, db, gw):

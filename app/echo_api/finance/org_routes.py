@@ -9,7 +9,7 @@ from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from echo_api import access
+from echo_api import access, domain_moves
 from echo_api.admin_routes import Admin, require_admin
 from echo_api.database import get_db
 from echo_api.finance import commerce, payments
@@ -41,7 +41,7 @@ class RenameIn(BaseModel):
 def _label(raw: str) -> str:
     """Короткая внутренняя метка. Не принимаем адреса, телефоны, ссылки и реквизиты."""
     label = re.sub(" +", " ", raw.strip(" "))
-    if (not re.fullmatch(r"[а-яА-Яa-zA-Z][а-яА-Яa-zA-Z0-9 -]{1,47}", label)
+    if (not re.fullmatch(r"[а-яА-Я\u0401\u0451a-zA-Z][а-яА-Я\u0401\u0451a-zA-Z0-9 -]{1,47}", label)
             or sum(c.isdigit() for c in label) > 4):
         raise HTTPException(422, "invalid_organization_label")
     return label
@@ -75,8 +75,9 @@ def _view(db: Session) -> dict:
     }
     current = {link.client_id: link for link in links if link.ended_at is None}
     projects = []
+    unissued = domain_moves.unissued_ids(db)
     for cid, name, slug, status, off, url, pkg in rows:
-        active = commerce.live_contract(pkg, status, False, off, today)
+        active = cid not in unissued and commerce.live_contract(pkg, status, False, off, today)
         covered = active and commerce.row(pkg, False, status, periods.get(cid, []), today)["finance_status"] in (
             "paid", "expiring")
         price = pkg.price_minor if active else None

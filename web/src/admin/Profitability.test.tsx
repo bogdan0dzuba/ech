@@ -142,3 +142,73 @@ describe("Прибыльность", () => {
     expect(api.recordSiteCost).not.toHaveBeenCalled();
   });
 });
+
+function choose(name: string, value: string) {
+  fireEvent.change(screen.getByLabelText(name, { exact: true }), { target: { value } });
+}
+
+async function startWithBankOperation() {
+  fireEvent.click(await screen.findByRole("button", { name: "Внести расход" }));
+  choose("Проект", "c1");
+  choose("Операция для сверки", "tx1");
+}
+
+const link = () => screen.getByRole<HTMLButtonElement>("button", { name: "Связать с выпиской" });
+
+describe("Сверка расходов с выпиской при вводе", () => {
+  it("предлагает только активные несвязанные записи нужного проекта, даты и суммы", async () => {
+    const data = report();
+    const saved = data.entries[0];
+    data.entries.push(
+      { ...saved, id: "earlier", occurred_on: "2026-12-01" },
+      { ...saved, id: "shared", client_id: null, kind: "claude" },
+      { ...saved, id: "voided", state: "void" },
+      { ...saved, id: "matched", state: "matched" },
+      { ...saved, id: "other-sum", amount_minor: 130 },
+    );
+    const api = show({ getProfitability: vi.fn().mockResolvedValue(data) });
+    await startWithBankOperation();
+    const candidates = screen.getByLabelText<HTMLSelectElement>("Расход для связи с выпиской");
+    expect(Array.from(candidates.options, (option) => option.value)).toEqual(["", "cost1"]);
+    expect(link().disabled).toBe(true);
+    expect(screen.queryByLabelText("Номер операции поставщика")).toBeNull();
+    choose("Расход для связи с выпиской", "cost1");
+    fireEvent.click(link());
+    expect(api.recordSiteCost).toHaveBeenCalledExactlyOnceWith({ existing_cost_id: "cost1", fin_transaction_id: "tx1" });
+    await waitFor(() => expect(api.getProfitability).toHaveBeenCalledTimes(2));
+  });
+
+  it("после конфликта на открытой вкладке перечитывает журнал и ожидает явного выбора", async () => {
+    const load = vi.fn().mockResolvedValue(report()).mockResolvedValueOnce({ ...report(), entries: [] });
+    const save = vi.fn().mockResolvedValue({ id: "cost1" }).mockRejectedValueOnce(new ApiRequestError("cost_link_required", 409));
+    show({ getProfitability: load, recordSiteCost: save });
+    await startWithBankOperation();
+    choose("Номер операции поставщика", "invoice-002");
+    fireEvent.click(screen.getByRole("button", { name: "Записать расход" }));
+    expect(await screen.findByLabelText("Расход для связи с выпиской")).toBeTruthy();
+    expect(link().disabled).toBe(true);
+    expect(save).toHaveBeenCalledTimes(1);
+    choose("Расход для связи с выпиской", "cost1");
+    fireEvent.click(link());
+    expect(save).toHaveBeenLastCalledWith({ existing_cost_id: "cost1", fin_transaction_id: "tx1" });
+    await waitFor(() => expect(load).toHaveBeenCalledTimes(3));
+  });
+
+  it("после подтверждения входа не связывает расход автоматически", async () => {
+    const save = vi.fn().mockResolvedValue({ id: "cost1" }).mockRejectedValueOnce(new ApiRequestError("reauth_required", 403));
+    const verify = vi.fn().mockResolvedValue({});
+    const api = show({ recordSiteCost: save, totpVerify: verify });
+    await startWithBankOperation();
+    choose("Расход для связи с выпиской", "cost1");
+    fireEvent.click(link());
+    const code = await screen.findByLabelText("Код из приложения");
+    fireEvent.change(code, { target: { value: "123456" } });
+    fireEvent.click(screen.getByRole("button", { name: "Подтвердить", exact: true }));
+    await waitFor(() => expect(screen.queryByLabelText("Код из приложения")).toBeNull());
+    expect(verify).toHaveBeenCalledExactlyOnceWith("123456");
+    expect(save).toHaveBeenCalledTimes(1);
+    fireEvent.click(link());
+    expect(save).toHaveBeenCalledTimes(2);
+    await waitFor(() => expect(api.getProfitability).toHaveBeenCalledTimes(2));
+  });
+});

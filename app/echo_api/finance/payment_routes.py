@@ -254,9 +254,10 @@ def set_status(client_id: str, body: StatusIn, admin: Admin = Depends(require_fi
     client.status, client.status_changed_at = body.status, now()
     access.audit(db, admin.user, "client.status", client.id, before=before, after=body.status)
     action = {"suspended": "suspend", "closed": "close"}.get(body.status)
-    action = action or ("resume" if before == "suspended" else None)
+    action = action or ("resume" if before in ("suspended", "closed") else None)
     if action:  # история тарифа (решение 945): пауза и завершение этим маршрутом тоже видны, но без причины
-        sp.record(db, client.id, action, admin.user, sp.open_package(db, client.id), via="status")
+        event = sp.record(db, client.id, action, admin.user, sp.open_package(db, client.id), via="status")
+        event.created_at = client.status_changed_at
     db.commit()
     return {"id": str(client.id), "status": client.status, "status_changed_at": client.status_changed_at.isoformat()}
 

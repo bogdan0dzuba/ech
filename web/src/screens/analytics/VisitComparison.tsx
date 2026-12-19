@@ -2,6 +2,16 @@ import type { TrafficSources } from "../../api/types";
 import { fmtDate } from "../../ui/kit";
 import { fmtValue, periodRange } from "../analytics";
 
+export function TrafficWindow({ traffic }: { traffic: TrafficSources }) {
+  return (
+    <div className="small muted">
+      <p>Яндекс Метрика, визиты без роботов. Период: {traffic.period ? periodRange(traffic.period, fmtDate) : "нет данных"}.</p>
+      {traffic.previous_period && <p>Период для сравнения: {periodRange(traffic.previous_period, fmtDate)}.</p>}
+      <p>Последний сбор: {fmtDate(traffic.fetched_at)}.</p>
+    </div>
+  );
+}
+
 /** Все показатели из одного ответа Метрики за одно окно, без сложения разных источников данных. */
 export function VisitComparison({ traffic }: { traffic: TrafficSources }) {
   if (!traffic.period) return null;
@@ -12,9 +22,8 @@ export function VisitComparison({ traffic }: { traffic: TrafficSources }) {
     : null;
   return (
     <section className="card stack" aria-labelledby="visit-comparison">
-      <h2 id="visit-comparison">Сравнить визиты</h2>
-      <p className="small muted">Яндекс Метрика, визиты без роботов. Период: {periodRange(traffic.period, fmtDate)}.</p>
-      <p className="small muted">Последний сбор: {fmtDate(traffic.fetched_at)}.</p>
+      <h2 id="visit-comparison" className="sr-only">Сравнить визиты</h2>
+      <TrafficWindow traffic={traffic} />
       <dl className="health-items">
         <div className="health-item"><dt>Все визиты</dt><dd>{fmtValue(traffic.total?.visits)}</dd></div>
         <div className="health-item"><dt>Из поиска</dt><dd>{fmtValue(search)}</dd></div>

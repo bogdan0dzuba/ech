@@ -13,7 +13,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from echo_api import auth_service as svc
-from echo_api import client_slug
+from echo_api import client_slug, domain_moves
 from echo_api.models import AppUser, AuditLog, Client, Membership, Site
 
 HEADER = "X-Echo-Project"  # выбор проекта вкладкой: приоритетный, на каждый запрос
@@ -119,6 +119,17 @@ def site_taken(db: Session, user: AppUser, site_url: str, own_id: uuid.UUID | No
 
     Вызывать после блокировки строки человека (create, put_site): иначе две правки в разных проектах обходят правило.
     """
+    if reserved(db, user, site_url):
+        return True
+    return existing_site(db, user, site_url, own_id)
+
+
+def reserved(db, user, site_url, *, exclude=None) -> bool:
+    stamp = domain_moves.digest(_host(site_url))
+    return any(e.detail.get("host_stamp") == stamp for e in domain_moves.reservations(db, user.id, exclude=exclude))
+
+
+def existing_site(db, user, site_url, own_id=None) -> bool:
     mine = [c.id for c, _ in memberships(db, user) if c.id != own_id]
     return any(_host(u) == _host(site_url) for u in site_urls(db, mine).values())
 
@@ -133,7 +144,7 @@ def create(db: Session, user: AppUser, name: str, site_url: str | None) -> Clien
         db.execute(select(AppUser.id).where(AppUser.id == user.id).with_for_update())
         owned = db.scalar(select(func.count()).select_from(Membership).where(
             Membership.user_id == user.id, Membership.role == "owner"))
-        if owned >= MAX_OWNED:
+        if owned + len(domain_moves.reservations(db, user.id)) >= MAX_OWNED:
             db.rollback()
             raise ProjectError("project_limit")
         if site_url is not None:

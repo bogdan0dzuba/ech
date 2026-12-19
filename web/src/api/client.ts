@@ -1035,6 +1035,10 @@ function normalizeAdminClient(x: unknown): AdminClient {
         }
       : null,
     internal: o.internal === true,
+    ...(o.domain_move === "pending" || o.domain_move === "cancelled" ? { domain_move: o.domain_move } : {}),
+    ...(o.domain_move === "pending" && typeof o.domain_move_source_id === "string" ? {
+      domain_move_source_id: o.domain_move_source_id, domain_move_source_deleted: o.domain_move_source_deleted === true,
+    } : {}),
     ...(["registered", "trial", "active", "suspended", "ended", "internal"].includes(o.commerce as string) ? { commerce: o.commerce as ClientCommerce } : {}),
     stage: clientStage(o.stage),
     sources: Object.fromEntries(CLIENT_SOURCE_KEYS.map((k) => [k, sourceState(src[k])])) as Record<ClientSourceKey, ClientSourceState>,
@@ -1265,7 +1269,7 @@ function normalizeFinClientBase(o: Record<string, unknown>) {
   };
 }
 
-const FINANCE_STATUSES: FinanceStatus[] = ["no_tariff", "awaiting_payment", "paid", "expiring", "overdue", "free", "ended"];
+const FINANCE_STATUSES: FinanceStatus[] = ["unissued", "no_tariff", "awaiting_payment", "paid", "expiring", "overdue", "free", "ended"];
 
 export function normalizeFinCommerce(raw: unknown): FinCommerce | null {
   if (!raw || typeof raw !== "object") return null;
@@ -1274,6 +1278,7 @@ export function normalizeFinCommerce(raw: unknown): FinCommerce | null {
   if (!st) return null; // незнакомый статус: «нет данных», а не догадка
   return {
     finance_status: st,
+    ...(o.domain_move === "pending" || o.domain_move === "cancelled" ? { domain_move: o.domain_move } : {}),
     price_minor: intOrNull(o.price_minor),
     paid_until: strOrNull(o.paid_until),
     days_paid_left: intOrNull(o.days_paid_left),

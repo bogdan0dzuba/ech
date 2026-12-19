@@ -396,15 +396,33 @@ def admin_view(db: Session, client_id) -> dict:
     return out
 
 
-def remaining_of(db: Session, pkg: ServicePackage, at: date | None = None, until: date | None = None) -> int:
+def remaining_of(db: Session, pkg: ServicePackage, at: date | None = None, until: date | None = None,
+                 *, reserve_queue: bool = False, extra_queued: int = 0) -> int:
     """Сколько статей пакету еще должно: обязательство минус вышедшее с его начала и до дня `until` (не включая).
     Нужно при замене: вышедшее с даты начала нового пакета считает уже новый пакет, дважды статья не засчитывается."""
     at = at or today()
     obligation = pkg.opening_balance + pkg.term_months * pkg.articles_per_month
     if at < pkg.started_on:
         return obligation
-    done = _count(_facts(db, pkg.client_id, pkg.started_on)["published"], pkg.started_on, until)
+    facts = _facts(db, pkg.client_id, pkg.started_on)
+    done = _count(facts["published"], pkg.started_on, until)
+    if reserve_queue:
+        # Статья либо вышла на сайте, либо занимает одно место в очереди. Остальные каналы не считаются.
+        # extra_queued имитирует прием и снятие в пробном импорте, где транзакция каждого файла откатывается.
+        done += max(0, sum(facts["pipeline"].values()) + extra_queued)
     return max(0, obligation - done)
+
+
+def after_term_slots(db: Session, client_id, on: date, *, extra_queued: int = 0) -> int | None:
+    """После проверки допуска к сдаче. Ограничиваем только новые статьи за пределами срока (B14.3)."""
+    pkg = open_package(db, client_id)
+    if pkg is not None and pkg.kind == "paid" and pkg.started_on <= on <= last_day(pkg):
+        return None
+    if db.scalar(select(Client.internal).where(Client.id == client_id)):
+        return None
+    if pkg is None or pkg.kind != "paid" or on < pkg.started_on:
+        return 0  # договор снят или заменен после проверки допуска
+    return remaining_of(db, pkg, at=on, reserve_queue=True, extra_queued=extra_queued)
 
 
 _FROM_PLAN = object()  # цена по умолчанию: из тарифа справочника

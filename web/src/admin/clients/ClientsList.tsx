@@ -194,7 +194,8 @@ function Row({ c, payments, tariffs }: { c: AdminClient; payments: ReturnType<ty
       <td className="card-title" data-label="Клиент">
         <span className="stack cl-tight">
           <Link to={`/admin/clients/${c.id}`} className="cl-name">{c.name}</Link>
-          <span className="small muted">{domain ?? "сайт не указан"}</span>
+          {c.domain_move ? <Badge tone="warn">{c.domain_move === "pending" ? "Ожидает выдачи" : "Переход отменен"}</Badge>
+            : <span className="small muted">{domain ?? "сайт не указан"}</span>}
           {(c.duplicates?.length ?? 0) > 0 && (
             <Link to={`/admin/clients/${c.id}#dups`} className="xs cl-dup" title="Тот же сайт есть у другого клиента. Сравнение и как решить: в карточке.">
               <Badge tone="warn">Возможный дубль</Badge>

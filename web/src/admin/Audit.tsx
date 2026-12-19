@@ -41,6 +41,9 @@ export const ACTION_LABEL: Record<string, string> = {
   "audit_lead.expire": "Заявки аудита удалены по сроку хранения",
   "audit_consent.set": "Включен сбор контактов аудита",
   "audit_consent.off": "Выключен сбор контактов аудита",
+  "domain_move.prepare": "Подготовлена карточка для нового домена",
+  "domain_move.activate": "Выдан доступ к новому домену",
+  "domain_move.cancel": "Подготовка нового домена отменена",
 };
 
 const GROUPS = [
@@ -51,6 +54,7 @@ const GROUPS = [
   { id: "notify_bot", label: "Бот уведомлений" },
   { id: "audit_lead", label: "Заявки аудита" },
   { id: "audit_consent", label: "Согласие на сбор контактов" },
+  { id: "domain_move", label: "Переходы на другой домен" },
   { id: "role", label: "Роли" },
 ];
 
@@ -59,7 +63,19 @@ const ROLE_LABEL: Record<string, string> = { super_admin: "суперадмин"
 const showValue = (v: AuditValue): string => (v === null ? "нет данных" : v === true ? "да" : v === false ? "нет" : String(v));
 
 export function detailText(d: AuditEntry["detail"]): string {
-  const parts = Object.entries(d).map(([k, v]) => `${k}: ${Array.isArray(v) ? (v.length ? v.map(showValue).join(", ") : "пусто") : showValue(v)}`);
+  const reasons: Record<string, string> = {
+    relocation: "Сайт переехал", correction: "Исправление домена", new_site: "Новый сайт",
+    client_request: "По просьбе клиента", duplicate: "Дубликат", error: "Ошибка подготовки", other: "Другая причина",
+  };
+  const labels: Record<string, string> = { reason: "Причина перехода", cancel_reason: "Причина отмены" };
+  const safe = (v: AuditValue) => typeof v === "string" && /^[a-f0-9]{32,}$/i.test(v) ? "" : showValue(v);
+  const parts = Object.entries(d)
+    .filter(([k]) => !/(^|_)(hash|digest|stamp|sha1|sha256|sha512)(_|$)/i.test(k))
+    .map(([k, v]) => {
+      const value = typeof v === "string" && (k === "reason" || k === "cancel_reason") ? reasons[v] ?? safe(v)
+        : Array.isArray(v) ? v.map(safe).filter(Boolean).join(", ") || "пусто" : safe(v);
+      return value ? `${labels[k] ?? k}: ${value}` : "";
+    }).filter(Boolean);
   return parts.length ? parts.join("; ") : "нет данных";
 }
 

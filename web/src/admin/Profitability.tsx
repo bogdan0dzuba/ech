@@ -20,6 +20,7 @@ const state: Record<CostEntry["state"], string> = {
 const reason: Record<ProfitSite["accrual_state"], string> = {
   changed: "Менялись условия или неполна история статуса", paused: "Обслуживание остановлено",
   internal: "Внутренний проект", no_package: "Нет действующего пакета",
+  unissued: "Доступ к новому домену не выдан",
   free: "Бесплатный или пробный пакет", price_missing: "Не задана цена", estimated: "Оценка по дням тарифа",
 };
 const money = (value: number | null) => value === null || !Number.isSafeInteger(value) ? "нет данных" : fmtMoney(value, "RUB");
@@ -30,6 +31,7 @@ function errorText(error: unknown) {
   if (error instanceof ApiRequestError) {
     switch (error.code) {
       case "duplicate_cost": return "Этот номер документа или операция выписки уже использованы. Проверьте журнал.";
+      case "cost_link_required": return "За эту дату уже внесен расход на ту же сумму. Обновите журнал и свяжите его с операцией выписки.";
       case "invalid_operation_key": return "Проверьте номер операции поставщика.";
       case "cost_mismatch": return "Операция выписки не соответствует проекту, дате или сумме. Обновите журнал.";
       case "cost_voided": return "Запись уже аннулирована. Обновите журнал.";
@@ -130,7 +132,11 @@ function Breakdown({ report, grouped }: { report: ProfitabilityReport; grouped: 
   );
 }
 
-type Saving = { busy: boolean; save: (task: () => Promise<unknown>, onSimilar?: () => void) => void };
+type Saving = {
+  busy: boolean;
+  save: (task: () => Promise<unknown>, onConflict?: (code: string) => boolean | Promise<boolean>) => void;
+};
+
 function RecordForm({ report, busy, save, close }: Saving & { report: ProfitabilityReport; close: () => void }) {
   const api = useApi();
   const [kind, setKind] = useState<CostKind>("work");
@@ -143,18 +149,34 @@ function RecordForm({ report, busy, save, close }: Saving & { report: Profitabil
   const [input, setInput] = useState("");
   const [output, setOutput] = useState("");
   const [similar, setSimilar] = useState(false);
+  const [existingId, setExistingId] = useState("");
+  const [latest, setLatest] = useState<ProfitabilityReport | null>(null);
   const shared = kind === "claude";
   const usage = ["planning", "generation", "revision"].includes(kind);
   const client = shared ? null : site;
   const options = report.transactions.filter((t) => !t.client_id || t.client_id === client);
   const bank = options.find((t) => t.id === tx);
+  const matches = bank ? (latest ?? report).entries.filter((e) => e.id && e.state === "document" &&
+    e.client_id === client && e.occurred_on === bank.occurred_on && e.amount_minor === bank.amount_minor) : [];
+  const bankUnavailable = !!bank && !!latest && !latest.transactions.some((t) => t.id === bank.id &&
+    (!t.client_id || t.client_id === client) && t.occurred_on === bank.occurred_on && t.amount_minor === bank.amount_minor);
+  const selectedCost = matches.find((e) => e.id === existingId)?.id;
+  const linking = matches.length > 0;
+  const creating = !bankUnavailable && !linking;
   const minor = bank?.amount_minor ?? parseRubles(amount);
   const validTokens = (v: string) => !v || (/^[0-9]+$/.test(v) && Number(v) <= 2147483647);
   const valid = (shared || site) && minor && minor <= 1e12 && /^[a-zA-Z0-9][a-zA-Z0-9._:/-]{3,119}$/.test(key) &&
     (bank || (day >= report.month + "-01" && day <= report.through)) &&
     (!usage || (/^[a-zA-Z0-9][a-zA-Z0-9._:/-]{0,79}$/.test(model) && validTokens(input) && validTokens(output)));
   function submit() {
-    if (!valid || !minor || busy) return;
+    if (busy || bankUnavailable) return;
+    if (bank && linking) {
+      if (selectedCost) {
+        save(() => api.recordSiteCost({ existing_cost_id: selectedCost, fin_transaction_id: bank.id }));
+      }
+      return;
+    }
+    if (!valid || !minor) return;
     const body: CostInput = {
       kind, client_id: client, operation_key: key, occurred_on: bank?.occurred_on ?? day, amount_minor: minor,
       fin_transaction_id: bank?.id ?? null, model_name: usage ? model : null,
@@ -162,7 +184,23 @@ function RecordForm({ report, busy, save, close }: Saving & { report: Profitabil
       ...(similar && !bank ? { confirm_similar: true } : {}),
     };
     setSimilar(false);
-    save(() => api.recordSiteCost(body), () => setSimilar(true));
+    save(() => api.recordSiteCost(body), async (code) => {
+      if (code === "similar_cost") {
+        setSimilar(true);
+        return true;
+      }
+      if (code === "cost_link_required") {
+        setLatest(await api.getProfitability(report.month, report.by_articles));
+        setExistingId("");
+        return true;
+      }
+      return false;
+    });
+  }
+  function chooseBank(id: string) {
+    setTx(id);
+    setLatest(null);
+    setExistingId("");
   }
   return (
     <div className="card stack">
@@ -171,18 +209,18 @@ function RecordForm({ report, busy, save, close }: Saving & { report: Profitabil
       <fieldset className="kpis" disabled={busy} onChangeCapture={() => setSimilar(false)}
         style={{ margin: 0, border: 0, padding: 0, minWidth: 0 }}>
         <label className="field">Назначение
-          <select className="input" value={kind} onChange={(e) => { setKind(e.target.value as CostKind); setTx(""); }}>
+          <select className="input" value={kind} onChange={(e) => { setKind(e.target.value as CostKind); chooseBank(""); }}>
             {Object.entries(kinds).map(([v, title]) => <option value={v} key={v}>{title}</option>)}
           </select>
         </label>
         {!shared && <label className="field">Проект
-          <select className="input" value={site} onChange={(e) => { setSite(e.target.value); setTx(""); }}>
+          <select className="input" value={site} onChange={(e) => { setSite(e.target.value); chooseBank(""); }}>
             <option value="">Выберите проект</option>
             {report.sites.map((s) => <option value={s.id} key={s.id}>{siteLabel(s)}</option>)}
           </select>
         </label>}
         <label className="field">Операция для сверки
-          <select className="input" value={tx} onChange={(e) => setTx(e.target.value)}>
+          <select className="input" value={tx} onChange={(e) => chooseBank(e.target.value)}>
             <option value="">Только документ</option>
             {options.map((t) => <option value={t.id} key={t.id}>{fmtDay(t.occurred_on)} · {money(t.amount_minor)} · {t.id.slice(0, 8)}</option>)}
           </select>
@@ -195,10 +233,19 @@ function RecordForm({ report, busy, save, close }: Saving & { report: Profitabil
             <input className="input" inputMode="decimal" value={amount} onChange={(e) => setAmount(e.target.value)} />
           </label>
         </>}
-        <label className="field">Номер операции поставщика
+        {!bankUnavailable && linking && <label className="field">Расход для связи с выпиской
+          <select className="input" value={existingId} onChange={(e) => setExistingId(e.target.value)}>
+            <option value="">Выберите запись</option>
+            {matches.map((e) => <option key={e.id} value={e.id ?? ""}>
+              {e.kind === "probe" ? "Замер нейросети" : kinds[e.kind]}
+              {e.model_name ? ` · ${e.model_name}` : ""} · Запись {e.id?.slice(0, 8)}
+            </option>)}
+          </select>
+        </label>}
+        {creating && <label className="field">Номер операции поставщика
           <input className="input" value={key} maxLength={120} onChange={(e) => setKey(e.target.value.trim())} />
-        </label>
-        {usage && <>
+        </label>}
+        {creating && usage && <>
           <label className="field">Поставщик и модель
             <input className="input" value={model} placeholder="поставщик/модель латиницей" maxLength={80} onChange={(e) => setModel(e.target.value)} />
           </label>
@@ -210,8 +257,12 @@ function RecordForm({ report, busy, save, close }: Saving & { report: Profitabil
           </label>
         </>}
       </fieldset>
-      <p className="xs muted">Для номера используйте от 4 до 120 символов латиницей, цифры и знаки . _ : / -. Не вводите контакты или ключи доступа. Сохраняется только контрольная сумма номера.</p>
-      <p className="xs muted">Чтобы исправить ошибку, аннулируйте прежнюю запись и внесите исправленную с новым уникальным номером. Прежний номер остается занятым.</p>
+      {bankUnavailable ? <Banner kind="warn">Операция выписки изменилась или уже связана. Обновите журнал или выберите другую операцию.</Banner>
+        : linking ? <Banner kind="warn">За эту дату уже внесен расход на ту же сумму. Сверьте документ и выберите существующую запись. Сумма расходов останется прежней.</Banner>
+        : <>
+          <p className="xs muted">Для номера используйте от 4 до 120 символов латиницей, цифры и знаки . _ : / -. Не вводите контакты или ключи доступа. Сохраняется только контрольная сумма номера.</p>
+          <p className="xs muted">Чтобы исправить ошибку, аннулируйте прежнюю запись и внесите исправленную с новым уникальным номером. Прежний номер остается занятым.</p>
+        </>}
       {similar && !bank && (
         <Banner kind="warn">
           Возможный повтор. {shared ? "В общих расходах" : "У этого проекта"} уже есть расход за {fmtDay(day)} на {money(minor)}.
@@ -219,8 +270,9 @@ function RecordForm({ report, busy, save, close }: Saving & { report: Profitabil
         </Banner>
       )}
       <div className="row">
-        <button className="btn primary" disabled={busy || !valid} onClick={submit}>
-          {similar && !bank ? "Подтвердить отдельный расход" : "Записать расход"}
+        <button className="btn primary"
+          disabled={busy || bankUnavailable || (linking ? !selectedCost : !valid)} onClick={submit}>
+          {linking ? "Связать с выпиской" : similar && !bank ? "Подтвердить отдельный расход" : "Записать расход"}
         </button>
         <button className="btn" disabled={busy} onClick={close}>Отмена</button>
       </div>
@@ -250,7 +302,7 @@ function Journal({ report, reload }: { report: ProfitabilityReport; reload: () =
   const models = Array.from(new Set(report.entries.flatMap((e) => e.model_name ? [e.model_name] : []))).sort();
   const filtered = report.entries.filter((e) => (!site || e.client_id === site) && (!model || e.model_name === model));
   const entries = filtered.slice(page * size, (page + 1) * size);
-  async function save(task: () => Promise<unknown>, onSimilar?: () => void) {
+  async function save(task: () => Promise<unknown>, onConflict?: (code: string) => boolean | Promise<boolean>) {
     if (busy) return;
     setBusy(true);
     setError(null);
@@ -259,8 +311,14 @@ function Journal({ report, reload }: { report: ProfitabilityReport; reload: () =
       reload();
     } catch (e) {
       if (isSectionClosed(e) || isAdminOnly(e)) reload();
-      else if (onSimilar && e instanceof ApiRequestError && e.code === "similar_cost") onSimilar();
-      else setError(errorText(e));
+      else if (onConflict && e instanceof ApiRequestError && e.status === 409) {
+        try {
+          if (!await onConflict(e.code)) setError(errorText(e));
+        } catch (refreshError) {
+          if (isSectionClosed(refreshError) || isAdminOnly(refreshError)) reload();
+          else setError(errorText(e));
+        }
+      } else setError(errorText(e));
     } finally {
       setBusy(false);
     }

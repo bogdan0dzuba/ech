@@ -147,6 +147,15 @@ export function PublishedList() {
 
   return (
     <div className="stack">
+      <div className="article-search" role="group" aria-label="Показы и переходы из поиска">
+          <div className="seg-group">
+            <span className="seg-cap">Система</span>
+            <Segmented label="Система поиска" size="sm" value={sys} onChange={setSystem} options={[{ id: "google", label: "Google" }, { id: "yandex", label: "Яндекс" }]} />
+            <span className="seg-cap">После выхода каждой статьи</span>
+            <Segmented label="Период после выхода" size="sm" value={span} onChange={setSpan} options={[{ id: "after7", label: "7 дней" }, { id: "after28", label: "28 дней" }]} />
+            <Hint>Числа считаются за первые 7 или 28 дней после выхода каждой статьи, поэтому статьи разного возраста сравнимы. Яндекс и Google не складываются: у них разный способ счета.</Hint>
+          </div>
+      </div>
       <KpiRow label="Итоги по вышедшим статьям">
         <KpiTile label="Вышло статей" value={fmtInt(new Set(items.map((i) => i.article_id)).size)} foot="разных статей, на сайте и в каналах" data={{ metric: "published" }} />
         <KpiTile
@@ -175,27 +184,45 @@ export function PublishedList() {
       </KpiRow>
 
       <section className="alist" aria-label="Вышедшие материалы">
-        <div className="row" aria-label="Фильтры публикаций">
-          <label>Площадка <select value={channel} onChange={(e) => setChannel(e.target.value)}><option value="all">Все площадки</option>{channels.map((key) => <option key={key} value={key}>{CHANNEL[key] ?? key}</option>)}</select></label>
-          <label>Дата выхода с <input type="date" value={from} onChange={(e) => setFrom(e.target.value)} /></label>
-          <label>Дата выхода по <input type="date" value={to} onChange={(e) => setTo(e.target.value)} /></label>
-        </div>
-        {datesInvalid && <p role="alert">Дата начала должна быть не позже даты окончания.</p>}
-        <p className="small muted">Итоги выше относятся ко всем публикациям. Фильтры применяются к каждой площадке отдельно. Визиты: люди из поиска без роботов, вошедшие на страницу сайта, по данным Яндекс Метрики. Это не просмотры публикаций в каналах.</p>
-        {!visitsEnabled ? <button type="button" className="btn sm" onClick={() => setVisitsEnabled(true)}>Загрузить визиты</button> : <div className="row">
-          <label>Период визитов <select value={visitPeriod} onChange={(e) => setVisitPeriod(e.target.value as "28" | "90")}><option value="28">28 дней</option><option value="90">90 дней</option></select></label>
-          <label>Минимум визитов <input type="number" min="0" step="1" value={minVisits} onChange={(e) => setMinVisits(e.target.value)} /></label>
-          {(visitError || (visits?.period === visitPeriod && visits.status === "no_data")) && <button type="button" className="btn sm" onClick={() => setVisitAttempt((n) => n + 1)}>Повторить загрузку визитов</button>}
-          <span className="small muted">{visitError ? "Не удалось загрузить визиты." : !visits || visits.period !== visitPeriod ? "Загружаем визиты." : visits.status !== "ok" ? "За этот период нет полных данных о визитах." : `Период: ${fmtDate(visits.from)} - ${fmtDate(visits.to)}.`}</span>
-        </div>}
-        <div className="alist-bar">
-          <div className="seg-group">
-            <span className="seg-cap">Система</span>
-            <Segmented label="Система поиска" size="sm" value={sys} onChange={setSystem} options={[{ id: "google", label: "Google" }, { id: "yandex", label: "Яндекс" }]} />
-            <span className="seg-cap">Период</span>
-            <Segmented label="Период после выхода" size="sm" value={span} onChange={setSpan} options={[{ id: "after7", label: "7 дней" }, { id: "after28", label: "28 дней" }]} />
-            <Hint>Числа считаются за первые 7 или 28 дней после выхода каждой статьи, поэтому статьи разного возраста сравнимы. Яндекс и Google не складываются: у них разный способ счета.</Hint>
+        <div className="article-filters">
+          <div className="article-filter-grid" role="group" aria-label="Фильтры публикаций">
+            <label>Площадка
+              <select className="input" value={channel} onChange={(e) => setChannel(e.target.value)}>
+                <option value="all">Все площадки</option>
+                {channels.map((key) => <option key={key} value={key}>{CHANNEL[key] ?? key}</option>)}
+              </select>
+            </label>
+            <label>Дата выхода с <input className="input" type="date" value={from} onChange={(e) => setFrom(e.target.value)} /></label>
+            <label>Дата выхода по <input className="input" type="date" value={to} onChange={(e) => setTo(e.target.value)} /></label>
+            {(channel !== "all" || from || to || minVisits) && (
+              <button type="button" className="btn sm" onClick={() => { setChannel("all"); setFrom(""); setTo(""); setMinVisits(""); }}>Сбросить фильтры</button>
+            )}
           </div>
+          {datesInvalid && <p role="alert">Дата начала должна быть не позже даты окончания.</p>}
+          <p className="small muted">Даты выхода указаны по Москве. Фильтры меняют список публикаций по площадкам. Итоги выше рассчитаны по всем публикациям.</p>
+          <div className="article-visits" role="group" aria-label="Визиты из поиска по данным Метрики">
+            <strong>Визиты из поиска на сайт</strong>
+            <p className="small muted">Яндекс Метрика учитывает визиты без роботов за одни календарные даты для всех статей. Показы и переходы выше считаются с даты выхода каждой статьи.</p>
+            {!visitsEnabled ? (
+              <button type="button" className="btn sm" onClick={() => setVisitsEnabled(true)}>Загрузить визиты</button>
+            ) : (
+              <>
+                <div className="article-filter-grid">
+                  <label>Период визитов
+                    <select className="input" value={visitPeriod} onChange={(e) => setVisitPeriod(e.target.value as "28" | "90")}>
+                      <option value="28">Последние 28 дней</option>
+                      <option value="90">Последние 90 дней</option>
+                    </select>
+                  </label>
+                  <label>Минимум визитов <input className="input" type="number" min="0" step="1" value={minVisits} onChange={(e) => setMinVisits(e.target.value)} /></label>
+                  {(visitError || (visits?.period === visitPeriod && visits.status === "no_data")) && <button type="button" className="btn sm" onClick={() => setVisitAttempt((n) => n + 1)}>Повторить загрузку визитов</button>}
+                </div>
+                <span role="status" className="small muted">{visitError ? "Не удалось загрузить визиты." : !visits || visits.period !== visitPeriod ? "Загружаем визиты." : visits.status !== "ok" ? "За этот период нет полных данных о визитах." : `Визиты с ${fmtDate(visits.from)} по ${fmtDate(visits.to)}.`}</span>
+              </>
+            )}
+          </div>
+        </div>
+        <div className="alist-bar">
           <div className="seg-group">
             <span className="seg-cap">Сначала</span>
             <Segmented label="Порядок" size="sm" value={sort} onChange={setSort} options={[{ id: "new", label: "новые" }, { id: "clicks", label: "по переходам" }, { id: "impressions", label: "по показам" }, ...(visitsEnabled ? [{ id: "visits" as const, label: "по визитам" }] : [])]} />

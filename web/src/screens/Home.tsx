@@ -19,6 +19,7 @@ import FirstDiagnostics from "./FirstDiagnostics";
 import { EmailNudge } from "./EmailNudge";
 import { useBlock } from "./home/block";
 import { AiBlock, PlanBlock } from "./home/PlanAndAi";
+import { PromotionHome, promotionHold } from "./home/PromotionHome";
 import { PackageNow } from "./home/PackageNow";
 import { SiteNow } from "./home/SiteNow";
 import { FreshNow } from "./FreshNow";
@@ -85,7 +86,6 @@ function ReadinessRows({ steps, pending }: { steps: SetupStep[]; pending: boolea
 
 export default function Home() {
   const me = useMe();
-  const api = useApi();
   // Возврат с подключения Яндекса (?connected=1) или Google (?connected=google) и ошибка ?connect_error=<код> (у Google еще &provider=google).
   // Читаем один раз и убираем из адреса.
   const [params, setParams] = useSearchParams();
@@ -122,6 +122,20 @@ export default function Home() {
     rest.delete("choose");
     setParams(rest, { replace: true });
   }, [params, setParams, me, nav]);
+  // Возврат с подключения обрабатываем для всех проектов. В ожидании и на паузе не запрашиваем обычный список задач.
+  const hold = promotionHold(me);
+  if (hold) return (
+    <>
+      {notice && <Banner kind={notice.ok ? "info" : "crit"}>{notice.text}</Banner>}
+      <PromotionHome key={me.client.id} state={hold} name={siteHost(me.site?.url) || me.client.name} />
+    </>
+  );
+  return <ActiveHome notice={notice} />;
+}
+
+function ActiveHome({ notice }: { notice: { ok: boolean; text: string } | null }) {
+  const me = useMe();
+  const api = useApi();
   const brief = useAsync(() => api.getBrief(), [api]);
   const articlesRaw = useAsync(() => api.listArticles(), [api]);
   const articles: ArticlesLoad = articlesRaw.status === "ready" ? { status: "ready", data: articlesRaw.data } : articlesRaw.status === "error" ? { status: "failed" } : { status: "loading" };

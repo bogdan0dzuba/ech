@@ -437,20 +437,21 @@ def test_paused_debt_keeps_worked_days_but_no_active_contract(db, reason):
         c.site_off_at = stop
     db.commit()
     paid(db, c, date(2026, 12, 1), date(2026, 12, 2))
-    for day in (ON, date(2027, 1, 5)):
+    for day, accrued in ((ON.replace(day=7), 600), (ON, 600), (ON.replace(day=31), 600), (date(2027, 1, 5), None)):
         summary, _ = commerce.build(db, day)
         assert (summary["paying"], summary["mrr_minor"], summary["expected_30d_minor"]) == (0, 0, 0)
         b = summary["business"]
-        assert b["covered_today"] == 0 and b["estimated_month_minor"] is None
+        assert b["covered_today"] == 0 and b["estimated_month_minor"] == accrued
         assert b["estimated_debt_minor"] == 400 and b["pause_missing"] == 0
     db.add(ClientPayment(client_id=c.id, amount_minor=400, paid_on=ON, period_from=date(2026, 12, 3),
                          period_to=date(2026, 12, 6)))
     db.commit()
     settled = commerce.build(db, ON)[0]["business"]
-    assert settled["estimated_debt_minor"] == 0 and settled["estimated_month_minor"] is None
+    assert settled["estimated_debt_minor"] == 0 and settled["estimated_month_minor"] == 600
     c.status = "closed"
     db.commit()
-    assert commerce.build(db, ON)[0]["business"]["estimated_debt_minor"] is None
+    closed = commerce.build(db, ON)[0]["business"]
+    assert closed["estimated_debt_minor"] is None and closed["estimated_month_minor"] is None
 
 
 def test_paused_debt_unknown_stop_then_dated_history(db):
@@ -459,11 +460,43 @@ def test_paused_debt_unknown_stop_then_dated_history(db):
     db.commit()
     unknown = commerce.build(db, ON)[0]["business"]
     assert unknown["estimated_debt_minor"] is None and unknown["pause_missing"] == 1
+    assert unknown["estimated_month_minor"] is None
     db.add(ServicePackageEvent(client_id=c.id, package_id=pkg.id, action="suspend",
                                created_at=datetime(2026, 12, 5, tzinfo=pay.MSK)))
     db.commit()
     known = commerce.build(db, ON)[0]["business"]
     assert known["estimated_debt_minor"] == 400 and known["pause_missing"] == 0
+    assert known["estimated_month_minor"] == 400
+
+
+@pytest.mark.parametrize("stop", [1, 7, 11])
+def test_paused_paid_days_only_count_in_month_of_work(db, stop):
+    c, _ = setup(db, price=3119, months=2, at=ON)
+    c.status = "suspended"
+    c.status_changed_at = datetime(2026, 12, stop, tzinfo=pay.MSK)
+    db.commit()
+    paid(db, c, ON.replace(day=1), ON.replace(day=31))
+    for day, amount in ((ON, 3119 * (stop - 1) // 31), (date(2027, 1, 1), 0)):
+        summary, _ = commerce.build(db, day)
+        b = summary["business"]
+        assert b["estimated_month_minor"] == amount and b["estimated_debt_minor"] == 0
+        assert b["covered_today"] == 0 and b["marked_count"] == int(day == ON)
+        assert summary["paying"] == summary["mrr_minor"] == summary["expected_30d_minor"] == 0
+
+
+def test_overlapping_stops_keep_worked_days_but_only_active_site_counts_toward_contracts(db):
+    c, pkg = setup(db, price=6200, at=ON)
+    setup(db, price=3100, at=ON)
+    for action, day in (("suspend", 3), ("resume", 7)):
+        db.add(ServicePackageEvent(client_id=c.id, package_id=pkg.id, action=action,
+                                   created_at=datetime(2026, 12, day, tzinfo=pay.MSK)))
+    c.site_off_at = datetime(2026, 12, 5, tzinfo=pay.MSK)
+    db.commit()
+    summary, _ = commerce.build(db, ON)
+    assert (summary["paying"], summary["mrr_minor"], summary["expected_30d_minor"]) == (1, 3100, 3100)
+    # Активный сайт за 11 дней и приостановленный только за 1 и 2 декабря.
+    b = summary["business"]
+    assert b["estimated_month_minor"] == b["estimated_debt_minor"] == 1100 + 400
 
 
 def test_resuming_does_not_restore_debt_for_overlapping_pauses(db):

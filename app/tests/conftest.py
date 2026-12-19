@@ -145,8 +145,11 @@ def pytest_collection_finish(session):
     for item in session.items:
         files[_file_of(item)] = files.get(_file_of(item), 0) + 1
     with open(report, "w", encoding="utf-8") as fh:
-        json.dump({"shard": k, "of": n, "total": total, "collection_sha256": digest,
-                   "nodeids": sorted(item.nodeid for item in session.items), "files": dict(sorted(files.items()))}, fh, ensure_ascii=False)
+        data = {
+            "shard": k, "of": n, "total": total, "collection_sha256": digest,
+            "nodeids": sorted(item.nodeid for item in session.items), "files": dict(sorted(files.items())),
+        }
+        json.dump(data, fh, ensure_ascii=False)
 
 
 @event.listens_for(Engine, "checkin")

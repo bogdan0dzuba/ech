@@ -239,7 +239,13 @@ SUPER_ONLY = {
 }
 # статусы и оплаты клиентов: тоже раздел «finance» (Issue #93)
 PAYMENTS = {("/api/admin/finance/lead-credit", "GET"), ("/api/admin/finance/lead-credit", "POST"),
+            # Переход на другой домен требует одновременно clients и finance.
+            ("/api/admin/clients/{client_id}/domain-move", "GET"),
+            ("/api/admin/clients/{client_id}/domain-move", "POST"),
+            ("/api/admin/clients/{client_id}/domain-move/activate", "POST"),
+            ("/api/admin/clients/{client_id}/domain-move/cancel", "POST"),
             ("/api/admin/finance/organizations", "GET"), ("/api/admin/finance/organizations", "POST"),
+            ("/api/admin/finance/organizations/{organization_id}", "PUT"),
             ("/api/admin/finance/organizations/projects/{client_id}", "PUT"),
             ("/api/admin/finance/costs", "POST"), ("/api/admin/finance/costs/{cost_id}/void", "POST"),
             ("/api/admin/finance/profitability", "GET"),

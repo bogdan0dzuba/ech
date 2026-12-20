@@ -44,6 +44,7 @@ _CONTACT = re.compile(
 class ProposalContent(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
+    expected_lead_at: StrictStr = Field(min_length=1, max_length=64, exclude=True)
     package: StrictStr = Field(min_length=1, max_length=200)
     prerequisites: StrictStr = Field(min_length=1, max_length=1200)
     validity: StrictStr = Field(min_length=1, max_length=200)
@@ -139,18 +140,24 @@ def list_versions(db: Session, report_id: uuid.UUID, enabled: bool) -> dict:
     lead = _lead(db, report_id)
     if not enabled:
         return {
-            "enabled": False, "items": [],
+            "enabled": False, "lead_at": lead.lead_at.isoformat(), "items": [],
             "source": {"site": lead.host, "checked_at": None, "page_sample": None, "findings": [], "limits": []},
         }
     rows = db.scalars(select(AuditProposal).where(AuditProposal.audit_report_id == lead.id)
                       .order_by(AuditProposal.version.desc()))
-    return {"enabled": True, "items": [_view(row) for row in rows], "source": _snapshot(lead)}
+    return {
+        "enabled": True, "lead_at": lead.lead_at.isoformat(),
+        "items": [_view(row) for row in rows], "source": _snapshot(lead),
+    }
 
 
 def create_version(db: Session, actor: AppUser, report_id: uuid.UUID, content: ProposalContent, enabled: bool) -> dict:
     lead = _lead(db, report_id)
     if not enabled:
         raise LeadError("proposals_disabled", 503)
+    # После отзыва согласия к тому же отчету может относиться уже другая заявка.
+    if lead.lead_at.isoformat() != content.expected_lead_at:
+        raise LeadError("lead_changed", 409)
     # active_lead держит блокировку заявки до фиксации версии. Одновременные сохранения идут по очереди.
     latest = db.scalar(select(func.max(AuditProposal.version)).where(AuditProposal.audit_report_id == lead.id))
     row = AuditProposal(

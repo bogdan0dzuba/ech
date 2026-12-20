@@ -4,7 +4,7 @@ import { ApiProvider } from "../api/context";
 import { ApiRequestError, type Api, type OrganizationData } from "../api/types";
 import Organizations from "./Organizations";
 
-const group = { id: "g1", label: "Кедр", sites: 1, covered_today: 1, mrr_minor: 125000, price_missing: 0 };
+const group = { id: "g1", label: "Кедр", version: "12", sites: 1, covered_today: 1, mrr_minor: 125000, price_missing: 0 };
 const project = { id: "p1", name: "Сайт", slug: "c-one", site_url: "https://shop.example", organization_id: "g1",
   link_id: "link-1", covered: true, active: true, mrr_minor: 125000 };
 const data: OrganizationData = {
@@ -18,6 +18,7 @@ function mount(overrides: Partial<Api> = {}) {
   const api = {
     listOrganizations: vi.fn().mockResolvedValue(data),
     createOrganization: vi.fn().mockResolvedValue(data),
+    renameOrganization: vi.fn().mockResolvedValue(data),
     setOrganization: vi.fn().mockResolvedValue(data),
     ...overrides,
   };
@@ -79,6 +80,40 @@ describe("Организации в финансах", () => {
     await screen.findByText(/Компания создана/);
     expect(api.createOrganization).toHaveBeenCalledWith("Осина");
     expect(api.setOrganization).not.toHaveBeenCalled();
+    expect(screen.getByText(/Не указывайте ФИО/)).toBeTruthy();
+  });
+
+  it("переименовывает с показанной версией и не меняет связь проекта", async () => {
+    const updated = { ...data, organizations: [{ ...group, label: "Осина", version: "13" }, data.organizations[1]] };
+    const api = mount({ renameOrganization: vi.fn().mockResolvedValue(updated) });
+    fireEvent.click(await screen.findByRole("button", { name: "Переименовать Кедр" }));
+    fireEvent.change(screen.getByLabelText("Новая метка для Кедр"), { target: { value: "  Осина  " } });
+    fireEvent.click(screen.getByRole("button", { name: "Сохранить метку" }));
+    await screen.findByText(/Метка изменена/);
+    expect(api.renameOrganization).toHaveBeenCalledWith("g1", { label: "Осина", expected_version: "12" });
+    expect(api.setOrganization).not.toHaveBeenCalled();
+    expect(screen.getByRole("link", { name: "Осина" })).toBeTruthy();
+  });
+
+  it("конфликт версии требует обновления и не повторяет запись", async () => {
+    const rename = vi.fn().mockRejectedValue(new ApiRequestError("organization_label_changed", 409));
+    mount({ renameOrganization: rename });
+    fireEvent.click(await screen.findByRole("button", { name: "Переименовать Кедр" }));
+    fireEvent.change(screen.getByLabelText("Новая метка для Кедр"), { target: { value: "Осина" } });
+    fireEvent.click(screen.getByRole("button", { name: "Сохранить метку" }));
+    expect(await screen.findByText(/Метка изменилась/)).toBeTruthy();
+    expect(rename).toHaveBeenCalledTimes(1);
+    expect((screen.getByRole("button", { name: "Сохранить метку" }) as HTMLButtonElement).disabled).toBe(true);
+  });
+
+  it("отказ в праве при переименовании скрывает сведения", async () => {
+    const view = mount({ renameOrganization: vi.fn().mockRejectedValue(new ApiRequestError("section_closed", 403)) });
+    fireEvent.click(await screen.findByRole("button", { name: "Переименовать Кедр" }));
+    fireEvent.change(screen.getByLabelText("Новая метка для Кедр"), { target: { value: "Осина" } });
+    fireEvent.click(screen.getByRole("button", { name: "Сохранить метку" }));
+    await screen.findByText("Раздел закрыт");
+    expect(screen.queryByText("Кедр")).toBeNull();
+    expect(view.setOrganization).not.toHaveBeenCalled();
   });
 
   it("при конфликте предлагает перечитать данные, без автоматического повтора", async () => {

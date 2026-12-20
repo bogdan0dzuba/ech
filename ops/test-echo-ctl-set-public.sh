@@ -10,6 +10,7 @@ BLOCK=$(sed -n '/^  set-public)$/,/^    if \[\[ "\$name" == ECHO_SIGNUP_ALLOWLIS
 [[ -n "$BLOCK" ]] || fail "ветка set-public не найдена в echo-ctl"
 grep -q 'install -T -m 0640 -o root -g echo "\$tmp" "\$stage/api-public.env"' <<< "$BLOCK" || fail "ветка set-public изменилась: проверьте подмену install"
 eval "$(sed -n '/^paid_access_mode() {/,/^}/p' "$here/echo-ctl")"
+eval "$(sed -n '/^sales_workspace_mode() {/,/^}/p' "$here/echo-ctl")"
 STATUS=$(sed -n '/^    echo "== несекретные настройки/,/^    echo "== копии"/p' "$here/echo-ctl" | sed '$d')
 grep -q 'ECHO_GOOGLE_SCOPES' <<< "$STATUS" || fail "в status нет ECHO_GOOGLE_SCOPES (или раздел изменился)"
 grep -q 'ECHO_ADMIN_INVITE_MAIL' <<< "$STATUS" || fail "в status нет ECHO_ADMIN_INVITE_MAIL"
@@ -245,6 +246,44 @@ done
 [[ ! -s "$T/called" ]] || fail "python запустился с ошибочным режимом"
 [[ "$(PGOPTIONS='-c default_transaction_read_only=on' run_py_as_echo test "$T" -m alembic current)" == 'abc (head)' ]] ||
   fail "ошибка режима помешала проверке миграций"
+# Раздел продаж выключен по умолчанию. Проверяем приоритет, отказ и безопасное снятие настройки.
+UNSET=$(sed -n '/^  unset-public)$/,/^    log "unset-public:/p' "$here/echo-ctl" | sed '1d; $ s/ ;;$//')
+[[ -n "$UNSET" ]] || fail "нет unset-public"
+unsetpub() { ( set -- unset-public "$1"; eval "$UNSET" ) 2>&1; }
+rm -f "$F" "$ETC/api.env"
+export ECHO_SALES_WORKSPACE=on
+grep -qxF 'ECHO_SALES_WORKSPACE: off (для новых процессов)' <<< "$(status)" || fail "по умолчанию off"
+printf 'OTHER=private-key\nECHO_SALES_WORKSPACE=on\n' > "$ETC/api.env"
+printf 'ECHO_SIGNUP=closed\n' > "$F"
+grep -qxF 'ECHO_SALES_WORKSPACE: on (для новых процессов)' <<< "$(status)" || fail "не прочитан старый режим"
+for good in on off; do
+  setpub ECHO_SALES_WORKSPACE "$good" >/dev/null || fail "отвергнут $good"
+  [[ "$(cat "$F")" == "ECHO_SIGNUP=closed"$'\n'"ECHO_SALES_WORKSPACE=$good" ]] || fail "потеря соседних строк"
+  out=$(status)
+  grep -qxF "ECHO_SALES_WORKSPACE: $good (для новых процессов)" <<< "$out" || fail "нет режима"
+  grep -qxF 'прочих строк: 0' <<< "$out" || fail "режим посчитан посторонним"
+  [[ "$out" != *private-key* ]] || fail "status раскрыл значение"
+done
+before=$(cat "$F")
+for bad in '' ON true ' on' 'off ' $'on\noff' $'off\r' 'private-key'; do
+  if setpub ECHO_SALES_WORKSPACE "$bad" >/dev/null; then fail "принято неверное значение"; fi
+  [[ "$(cat "$F")" == "$before" ]] || fail "файл изменен после отказа"
+done
+if printf 'o\0n\n' | ( set -- set-public ECHO_SALES_WORKSPACE; eval "$BLOCK" ) >/dev/null 2>&1; then fail "принят NUL"; fi
+if setpub ECHO_SALES_WORKSPACE_X on >/dev/null; then fail "принято чужое имя"; fi
+if unsetpub ECHO_SALES_WORKSPACE >/dev/null; then fail "снятие открыло старый on"; fi
+[[ "$(cat "$F")" == "$before" ]] || fail "файл изменен после отказа снятия"
+printf 'OTHER=private-key\n' > "$ETC/api.env"
+unsetpub ECHO_SALES_WORKSPACE >/dev/null || fail "не удалось снять назначение"
+[[ "$(cat "$F")" == ECHO_SIGNUP=closed ]] || fail "сняты соседние строки"
+grep -qxF 'ECHO_SALES_WORKSPACE: off (для новых процессов)' <<< "$(status)" || fail "снятие не выключило раздел"
+for bad in 'ECHO_SALES_WORKSPACE=private-key' ' ECHO_SALES_WORKSPACE =on' $'ECHO_SALES_WORKSPACE=on\nECHO_SALES_WORKSPACE=off' 'ECHO_SALES_WORKSPACE="on"'; do
+  printf '%s\n' "$bad" > "$F"
+  out=$(status)
+  grep -qxF 'ECHO_SALES_WORKSPACE: ошибка настройки' <<< "$out" || fail "неверный формат не обнаружен"
+  [[ "$out" != *private-key* ]] || fail "постороннее значение выведено"
+done
+printf 'ECHO_PAID_ACCESS=observe\n' > "$F"
 mv "$F" "$T/target"; ln -s "$T/target" "$F"
 if setpub ECHO_PAID_ACCESS observe >/dev/null; then fail "принята ссылка"; fi
 [[ -L "$F" ]] || fail "ссылка заменена"

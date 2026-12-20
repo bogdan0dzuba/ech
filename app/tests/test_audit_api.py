@@ -1,6 +1,7 @@
 """Открытый адрес бесплатного аудита /public/audit (решение 59): ключ, лимиты, SSRF, CORS, заявка, PDF."""
 import json
 import logging
+from datetime import UTC, datetime, timedelta
 
 import pytest
 from fastapi.testclient import TestClient
@@ -408,6 +409,45 @@ def test_consent_setting_from_cabinet_can_be_turned_off_and_changed(pub, db, lea
     assert lead(pub, key, version="2026-12-10").status_code in (409,)
 
 
+@pytest.mark.parametrize(("version", "status", "code"), [
+    ("off", 503, "leads_disabled"),
+    ("2026-12-11", 409, "consent_version_mismatch"),
+])
+def test_lead_rechecks_consent_after_rate_limit(pub, db, leads_on, monkeypatch, version, status, code):
+    key = start(pub).json()["key"]
+    check_hit = audit_service.check_hit
+
+    def change_consent(*args, **kwargs):
+        check_hit(*args, **kwargs)
+        with audit_service.session_factory()() as writer:
+            writer.execute(text("UPDATE platform_setting SET value = :version WHERE key = 'audit_consent_version'"),
+                           {"version": version})
+            writer.commit()
+
+    monkeypatch.setattr(audit_service, "check_hit", change_consent)
+    response = lead(pub, key)
+    assert (response.status_code, response.json()) == (status, {"error": code})
+    row = db.scalar(select(AuditReport))
+    assert row.lead_at is None and row.contact_enc is None and row.consent_version is None
+
+
+def test_lead_returns_not_found_if_report_is_deleted_after_read(pub, db, leads_on, monkeypatch):
+    key = start(pub).json()["key"]
+    check_hit = audit_service.check_hit
+
+    def remove_report(*args, **kwargs):
+        check_hit(*args, **kwargs)
+        with audit_service.session_factory()() as writer:
+            writer.execute(text("DELETE FROM audit_report WHERE key_sha256 = :key"),
+                           {"key": audit_service.key_hash(key)})
+            writer.commit()
+
+    monkeypatch.setattr(audit_service, "check_hit", remove_report)
+    response = lead(pub, key)
+    assert (response.status_code, response.json()) == (404, {"error": "not_found"})
+    assert db.scalar(select(AuditReport.id)) is None
+
+
 # ---------------------------------------------------------------- PDF, хранение
 
 def test_pdf_locked_and_full(pub, db, leads_on):
@@ -420,6 +460,30 @@ def test_pdf_locked_and_full(pub, db, leads_on):
     assert lead(pub, key).status_code == 200
     opened = pub.get("/public/audit/%s/pdf" % key)
     assert opened.content.startswith(b"%PDF") and len(opened.content) > len(closed.content)
+
+
+def test_expired_lead_closes_public_report_and_pdf_before_cleanup(pub, db, leads_on):
+    key = start(pub).json()["key"]
+    path = "/public/audit/" + key
+    assert lead(pub, key).json()["locked"] is False
+    opened = pub.get(path + "/pdf")
+    assert opened.status_code == 200 and opened.content.startswith(b"%PDF")
+
+    row = db.scalar(select(AuditReport))
+    old = datetime.now(UTC) - timedelta(days=365, seconds=1)
+    row.lead_at, row.lead_status = old, "done"
+    db.commit()
+    assert row.contact_enc is not None
+    preview = pub.get(path).json()
+    assert preview["locked"] is True and preview["full"] is None and preview["preview"]["checks"]
+    closed = pub.get(path + "/pdf")
+    assert closed.status_code == 200 and closed.content.startswith(b"%PDF")
+    assert len(closed.content) < len(opened.content)
+
+    renewed = lead(pub, key)
+    assert renewed.status_code == 200 and renewed.json()["full"] is not None
+    db.expire_all()
+    assert row.lead_at > old and row.lead_status == "new"
 
 
 def test_pdf_not_ready_and_limited(pub, db, prober):

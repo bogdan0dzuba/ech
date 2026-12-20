@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { describe, expect, it, vi } from "vitest";
 import { ApiProvider } from "../api/context";
@@ -26,20 +26,20 @@ const index: ActiveSales = {
 };
 
 function openPanel(overrides: Partial<SaleDetail> = {}) {
-  const detail: SaleDetail = { status: "in_work", can_link: false, events: [last], ...overrides };
+  const detail: SaleDetail = { lead_at: lead.lead_at!, status: "in_work", can_link: false, events: [last], ...overrides };
   const getSale = vi.fn().mockResolvedValue(detail);
   const recordSale = vi.fn().mockResolvedValue(detail);
   const revealAuditLead = vi.fn();
   const refresh = vi.fn();
   const api: Partial<Api> = { getSale, recordSale, revealAuditLead };
-  render(
+  const view = render(
     <ApiProvider api={api as Api}>
       <MemoryRouter>
         <SalesPanel index={index} lead={lead} close={vi.fn()} refresh={refresh} />
       </MemoryRouter>
     </ApiProvider>,
   );
-  return { getSale, recordSale, revealAuditLead, refresh };
+  return { getSale, recordSale, revealAuditLead, refresh, view };
 }
 
 describe("Переговоры по заявке", () => {
@@ -57,7 +57,7 @@ describe("Переговоры по заявке", () => {
     fireEvent.click(save);
     await waitFor(() => expect(refresh).toHaveBeenCalledTimes(1));
     expect(recordSale.mock.calls).toEqual([["a", {
-      kind: "contact", revision: "12", result: "callback", reason: null, owner_id: "second", next_on: "2026-12-15",
+      kind: "contact", revision: "12", expected_lead_at: lead.lead_at, result: "callback", reason: null, owner_id: "second", next_on: "2026-12-15",
     }]]);
   });
 
@@ -70,7 +70,7 @@ describe("Переговоры по заявке", () => {
     fireEvent.change(screen.getByLabelText(/Причина отказа/), { target: { value: "budget" } });
     fireEvent.click(save);
     await waitFor(() => expect(recordSale).toHaveBeenCalledWith("a", {
-      kind: "contact", revision: "12", owner_id: "me", result: "declined", reason: "budget", next_on: null,
+      kind: "contact", revision: "12", expected_lead_at: lead.lead_at, owner_id: "me", result: "declined", reason: "budget", next_on: null,
     }));
   });
 
@@ -81,7 +81,7 @@ describe("Переговоры по заявке", () => {
     fireEvent.change(screen.getByLabelText(/Существующий проект/), { target: { value: "p1" } });
     expect(recordSale).not.toHaveBeenCalled();
     fireEvent.click(confirm);
-    await waitFor(() => expect(recordSale.mock.calls).toEqual([["a", { kind: "link", revision: "12", project_id: "p1" }]]));
+    await waitFor(() => expect(recordSale.mock.calls).toEqual([["a", { kind: "link", revision: "12", expected_lead_at: lead.lead_at, project_id: "p1" }]]));
   });
 
   it("у обработанной заявки видна история, повторная запись результата закрыта", async () => {
@@ -91,7 +91,15 @@ describe("Переговоры по заявке", () => {
     expect(screen.queryByLabelText(/Результат общения/)).toBeNull();
     expect(screen.getByText("История переговоров")).toBeTruthy();
     fireEvent.click(screen.getByText("Снять связь"));
-    await waitFor(() => expect(recordSale).toHaveBeenCalledWith("a", { kind: "unlink", revision: "12" }));
+    await waitFor(() => expect(recordSale).toHaveBeenCalledWith("a", { kind: "unlink", revision: "12", expected_lead_at: lead.lead_at }));
+  });
+
+  it("не открывает историю нового обращения со старой строки доски", async () => {
+    const { recordSale } = openPanel({ lead_at: "2026-12-10T09:20:00.000001Z" });
+    await screen.findByText(/Заявка изменилась в другой вкладке/);
+    expect(screen.queryByText("История переговоров")).toBeNull();
+    expect(screen.queryByText("Сохранить переговоры")).toBeNull();
+    expect(recordSale).not.toHaveBeenCalled();
   });
 
   it("при конфликте версий убирает устаревшие данные и не повторяет запись", async () => {
@@ -104,6 +112,18 @@ describe("Переговоры по заявке", () => {
     expect(refresh).not.toHaveBeenCalled();
     fireEvent.click(screen.getByText("Обновить список"));
     expect(refresh).toHaveBeenCalledTimes(1);
+  });
+
+  it("завершение записи после закрытия панели не загружает список с прежними фильтрами", async () => {
+    const { recordSale, refresh, view } = openPanel();
+    let finish!: () => void;
+    const pending = new Promise<void>((resolve) => { finish = resolve; });
+    recordSale.mockReturnValueOnce(pending);
+    fireEvent.click(await screen.findByText("Сохранить переговоры"));
+    expect(recordSale).toHaveBeenCalledTimes(1);
+    view.unmount();
+    await act(async () => { finish(); await pending; });
+    expect(refresh).not.toHaveBeenCalled();
   });
 
   it("отмечает просрочку и сохраняет остальные фильтры при выборе срока", () => {

@@ -30,8 +30,9 @@ def clean(db):
     db.commit()
 
 
-def paid(db, client, start, end):
-    db.add(ClientPayment(client_id=client.id, amount_minor=PRICE, paid_on=start, period_from=start, period_to=end))
+def paid(db, client, start, end, *, received=None):
+    db.add(ClientPayment(client_id=client.id, amount_minor=PRICE, paid_on=received or start,
+                         period_from=start, period_to=end))
     db.commit()
 
 
@@ -149,7 +150,7 @@ def test_finished_contract_and_closed_client_are_ended_not_overdue(db):
 def test_prepaid_future_contract_is_paid(db):
     """О3 приемки: пакет с 01.01 оплачен заранее: «оплачено», следующий платеж после оплаченного, сводка согласна."""
     client, _ = setup(db, months=3, started=date(2027, 1, 1))
-    paid(db, client, date(2027, 1, 1), date(2027, 1, 31))
+    paid(db, client, date(2027, 1, 1), date(2027, 1, 31), received=ON)
     row = one(db, client)
     assert (row["finance_status"], row["paid_until"], row["next_payment_on"]) == ("paid", "2027-01-31", "2027-02-01")
     summary, _ = commerce.build(db, ON, [client.id])
@@ -158,6 +159,20 @@ def test_prepaid_future_contract_is_paid(db):
     row = one(db, unpaid)
     assert (row["finance_status"], row["next_payment_on"]) == ("awaiting_payment", "2027-01-01")
     assert commerce.build(db, ON, [unpaid.id])[0]["expected_30d_minor"] == PRICE  # платеж к началу договора
+
+
+def test_future_receipt_is_not_an_advance_until_received(db):
+    start = ON + timedelta(days=3)
+    client, _ = setup(db, started=start, at=ON)
+    paid(db, client, start, date(2027, 1, 13), received=ON + timedelta(days=1))
+    summary, rows = commerce.build(db, ON)
+    row = rows[client.id]
+    assert (row["finance_status"], row["last_paid_on"], row["paid_until"]) == ("awaiting_payment", None, None)
+    assert row["next_payment_on"] == start.isoformat()
+    assert summary["business"]["marked_count"] == 0 and summary["expected_30d_minor"] == PRICE
+    later, rows = commerce.build(db, ON + timedelta(days=1))
+    assert rows[client.id]["finance_status"] == "paid" and later["expected_30d_minor"] == 0
+    assert later["business"]["marked_count"] == 1 and later["business"]["covered_today"] == 0
 
 
 def test_trial_after_term_and_closed_debtor_are_ended(db):
@@ -180,7 +195,7 @@ def test_trial_after_term_and_closed_debtor_are_ended(db):
 def test_debt_before_prepaid_future_month_is_expected(db):
     """С2 приемки: пакет идет с 01.12, оплачен только январь: строка «ожидается», и сводка ждет платеж."""
     client, _ = setup(db, months=3)
-    paid(db, client, date(2027, 1, 1), date(2027, 1, 31))
+    paid(db, client, date(2027, 1, 1), date(2027, 1, 31), received=ON)
     row = one(db, client)
     assert (row["finance_status"], row["next_payment_on"]) == ("awaiting_payment", "2026-12-01")
     assert commerce.build(db, ON, [client.id])[0]["expected_30d_minor"] == PRICE
@@ -243,14 +258,14 @@ def test_previous_contract_payments_do_not_drive_new_package(db, started, pay_ja
     """С7 приемки: оплаты прошлого договора статус нового пакета не меняют, следующий платеж не раньше его начала."""
     client = _renewed(db, started)
     if pay_jan:
-        paid(db, client, date(2027, 1, 1), date(2027, 1, 31))
+        paid(db, client, date(2027, 1, 1), date(2027, 1, 31), received=ON)
     row = one(db, client)
     assert (row["finance_status"], row["next_payment_on"]) == (status, nxt)
 
 
 def test_payment_starting_after_package_start_is_not_prepayment(db):
     client, _ = setup(db, months=3, started=date(2027, 1, 1))
-    paid(db, client, date(2027, 1, 5), date(2027, 2, 4))  # первые 4 дня не оплачены
+    paid(db, client, date(2027, 1, 5), date(2027, 2, 4), received=ON)  # первые 4 дня не оплачены
     row = one(db, client)
     assert (row["finance_status"], row["paid_until"], row["next_payment_on"]) == ("awaiting_payment", None,
                                                                                   "2027-01-01")
@@ -431,7 +446,8 @@ def test_paused_debt_keeps_worked_days_but_no_active_contract(db, reason):
     db.add(ClientPayment(client_id=c.id, amount_minor=400, paid_on=ON, period_from=date(2026, 12, 3),
                          period_to=date(2026, 12, 6)))
     db.commit()
-    assert commerce.build(db, ON)[0]["business"]["estimated_debt_minor"] == 0
+    settled = commerce.build(db, ON)[0]["business"]
+    assert settled["estimated_debt_minor"] == 0 and settled["estimated_month_minor"] is None
     c.status = "closed"
     db.commit()
     assert commerce.build(db, ON)[0]["business"]["estimated_debt_minor"] is None
@@ -465,3 +481,31 @@ def test_resuming_does_not_restore_debt_for_overlapping_pauses(db):
     # Работа 1 и 2 числа и с 9 по 11 декабря. Только 2 декабря покрыто оплатой.
     assert summary["business"]["estimated_month_minor"] == 500
     assert summary["business"]["estimated_debt_minor"] == 400
+
+
+def test_replacement_does_not_hide_open_debt_or_claim_full_month(db):
+    c, old = setup(db, price=3100, at=ON)
+    sp.assign(db, c.id, None, old.plan_id, ON.replace(day=8), price_minor=6200, at=ON)
+    old.closed_at = datetime(2026, 12, 8, tzinfo=pay.MSK)
+    db.commit()
+    summary, _ = commerce.build(db, ON)
+    b = summary["business"]
+    assert summary["mrr_minor"] == 6200 and b["estimated_debt_minor"] == 800
+    assert b["history_missing"] == 1 and b["estimated_month_minor"] is None
+    setup(db, price=3100, at=ON)
+    b = commerce.build(db, ON)[0]["business"]
+    assert b["history_missing"] == 1 and b["estimated_month_minor"] == 1100
+    assert b["estimated_debt_minor"] == 1900
+
+
+@pytest.mark.parametrize("action", ["site.on", "resume"])
+def test_unpaired_resume_does_not_create_debt(db, action):
+    c, pkg = setup(db, price=3100, at=ON)
+    at = datetime(2026, 12, 8, tzinfo=pay.MSK)
+    if action == "resume":
+        db.add(ServicePackageEvent(client_id=c.id, package_id=pkg.id, action=action, created_at=at))
+    else:
+        db.add(AuditLog(client_id=c.id, actor_role="client", action=action, created_at=at))
+    db.commit()
+    b = commerce.build(db, ON)[0]["business"]
+    assert b["pause_missing"] == 1 and b["estimated_month_minor"] is None and b["estimated_debt_minor"] is None

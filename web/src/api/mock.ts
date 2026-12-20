@@ -1455,9 +1455,17 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
     done: demoLeads.filter((l) => l.status === "done").length,
     total: demoLeads.length,
   });
+  function currentDemoLead(id: string, expectedLeadAt: string) {
+    const lead = demoLeads.find((item) => item.id === id);
+    if (!lead) throw new ApiRequestError("not_found", 404);
+    if (!expectedLeadAt || lead.lead_at !== expectedLeadAt) throw new ApiRequestError("lead_changed", 409);
+    return lead;
+  }
   const publicLead = ({ value: _value, ...l }: AuditLead & { value: string }): AuditLead => ({ ...l });
   // Изолированный пример для проверки печати в демо. Утверждение и содержимое живут до перезагрузки.
   const proposalExample = params.get("mock_proposal") === "1";
+  const moveExample = params.get("mock_domain_move") === "1";
+  let moveTarget: { id: string; url: string } | null = null;
   const versions: AuditProposal[] = [];
   function demoEvidence(id: string): AuditProposalSource {
     needSuper();
@@ -3568,11 +3576,10 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       const items = demoLeads.filter((l) => !q.status || l.status === q.status).map(publicLead);
       return { items, next_before: null, counts: leadCounts(), retention_days: 365, revoke_working_days: 10 };
     },
-    async revealAuditLead(id: string) {
+    async revealAuditLead(id, expectedLeadAt) {
       needAdmin();
       await delay(120);
-      const l = demoLeads.find((x) => x.id === id);
-      if (!l) throw new ApiRequestError("not_found", 404);
+      const l = currentDemoLead(id, expectedLeadAt);
       return { id, kind: l.contact_kind ?? "", value: l.value };
     },
     async listOrganizations() {
@@ -3584,6 +3591,7 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       });
       return { today: DEMO_TODAY, organizations: [], projects, history: [] };
     },
+    async renameOrganization() { throw new ApiRequestError("demo_only", 409); },
     async createOrganization() { throw new ApiRequestError("demo_only", 409); },
     async setOrganization() { throw new ApiRequestError("demo_only", 409); },
     async getProfitability(month, byArticles) {
@@ -3619,14 +3627,15 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
     },
     async getSale(id) {
       demoEvidence(id);
-      return { status: "in_work", events: [], can_link: false };
+      return { status: "in_work", lead_at: demoLeads.find((item) => item.id === id)?.lead_at ?? "", events: [], can_link: false };
     },
     async recordSale() { throw new ApiRequestError("demo_only", 409); },
     async listAuditProposals(id) {
-      return { enabled: true, source: demoEvidence(id), items: versions.slice() };
+      return { enabled: true, source: demoEvidence(id), lead_at: demoLeads.find((item) => item.id === id)?.lead_at ?? "", items: versions.slice() };
     },
-    async createAuditProposal(id, content) {
+    async createAuditProposal(id, content, expectedLeadAt) {
       const source = demoEvidence(id);
+      if (demoLeads.find((item) => item.id === id)?.lead_at !== expectedLeadAt) throw new ApiRequestError("lead_changed", 409);
       const item: AuditProposal = { id: String(versions.length + 1), status: "draft", version: versions.length + 1,
         author: "Менеджер", created_at: NOW, approved_by: null, approved_at: null, source, content: { ...content } };
       versions.unshift(item);
@@ -3640,27 +3649,25 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       versions[at] = approved;
       return approved;
     },
-    async getAuditLeadPdf(id: string) {
+    async getAuditLeadPdf(id, expectedLeadAt) {
       needAdmin();
-      if (!demoLeads.some((l) => l.id === id)) throw new ApiRequestError("not_found", 404);
+      currentDemoLead(id, expectedLeadAt);
       throw new ApiRequestError("demo_pdf", 409);
     },
-    async setAuditLeadStatus(id: string, status: "in_work" | "done") {
+    async setAuditLeadStatus(id, status, expectedLeadAt) {
       needAdmin();
       await delay(120);
-      const l = demoLeads.find((x) => x.id === id);
-      if (!l) throw new ApiRequestError("not_found", 404);
+      const l = currentDemoLead(id, expectedLeadAt);
       const order = { new: 0, in_work: 1, done: 2 };
       if (order[status] <= order[l.status ?? "new"]) throw new ApiRequestError("bad_transition", 409);
       l.status = status;
       return publicLead(l);
     },
-    async eraseAuditLead(id: string) {
+    async eraseAuditLead(id, _input, expectedLeadAt) {
       needAdmin();
       await delay(150);
-      const i = demoLeads.findIndex((x) => x.id === id);
-      if (i < 0) throw new ApiRequestError("not_found", 404);
-      demoLeads.splice(i, 1);
+      const lead = currentDemoLead(id, expectedLeadAt);
+      demoLeads.splice(demoLeads.indexOf(lead), 1);
       return { erased: 1, unreadable: 0, incomplete: false, working_days: 0, overdue: false };
     },
     async eraseAuditLeadsByContact(kind: "telegram" | "phone", value: string) {
@@ -3971,6 +3978,28 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
         changes: demoPendingChanges(),
         facts: demoAdminFacts(s),
       };
+    },
+    async getDomainMove(id) {
+      needAdmin();
+      return moveExample && id === "c2" ? { available: true, pending: moveTarget } : { available: false, pending: null };
+    },
+    async prepareDomainMove(id, body) {
+      needSuper();
+      if (!moveExample || id !== "c2" || moveTarget) throw new ApiRequestError("demo_only", 409);
+      moveTarget = { id: "c-new", url: body.url };
+      return moveTarget;
+    },
+    async activateDomainMove(id, body) {
+      needSuper();
+      if (!moveExample || id !== "c2" || moveTarget?.id !== body.project_id) throw new ApiRequestError("demo_only", 409);
+      throw new ApiRequestError("payment_required", 409);
+    },
+    async cancelDomainMove(id, body) {
+      needSuper();
+      if (!moveExample || id !== "c2" || !moveTarget || moveTarget.id !== body.project_id) throw new ApiRequestError("demo_only", 409);
+      const old = moveTarget;
+      moveTarget = null;
+      return old;
     },
     async getClientOverview(clientId: string): Promise<AdminClientCard> {
       await delay(120);

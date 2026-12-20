@@ -15,13 +15,32 @@ function transport(status = 200, body: unknown = { marker: "ответ" }) {
 }
 
 describe("HTTP-контракт управления", () => {
+  it("подготовка нового домена, выдача доступа и отмена работают с исходным проектом", async () => {
+    const { api, request } = transport();
+    const urls = { expected_url: "https://old.example/", url: "https://new.example/", confirmed: true as const };
+    const prepare = { ...urls, reason: "relocation" as const };
+    const target = { ...urls, project_id: "new" };
+    await api.getDomainMove("old/1");
+    await api.prepareDomainMove("old/1", prepare);
+    await api.activateDomainMove("old/1", target);
+    await api.cancelDomainMove("old/1", target);
+    const url = "https://example.test/api/admin/clients/old%2F1/domain-move";
+    expect(request(0)).toMatchObject({ method: "GET", url });
+    expect(request(1)).toMatchObject({ method: "POST", url, body: prepare });
+    expect(request(2)).toMatchObject({ method: "POST", url: url + "/activate", body: target });
+    expect(request(3)).toMatchObject({ method: "POST", url: url + "/cancel", body: target });
+  });
+
   it("организации: чтение, создание и назначение с проверкой версии", async () => {
     const { api, request, fetcher } = transport();
     expect(await api.listOrganizations()).toEqual({ marker: "ответ" });
     await api.createOrganization("Пример");
     const assignment = { organization_id: "org-2", expected_link_id: "old-1", confirmed: true };
     await api.setOrganization("project/1", assignment);
-    expect(fetcher).toHaveBeenCalledTimes(3);
+    const rename = { label: "Маяк", expected_version: "v1" };
+    await api.renameOrganization("org/1", rename);
+    expect(fetcher).toHaveBeenCalledTimes(4);
+    expect(request(3)).toMatchObject({ url: "https://example.test/api/admin/finance/organizations/org%2F1", method: "PUT", body: rename });
     expect(request(0)).toMatchObject({ url: "https://example.test/api/admin/finance/organizations", method: "GET", credentials: "include" });
     expect(request(1)).toMatchObject({ url: "https://example.test/api/admin/finance/organizations", method: "POST", body: { label: "Пример" }, credentials: "include", headers: { "Content-Type": "application/json" } });
     expect(request(2)).toMatchObject({ url: "https://example.test/api/admin/finance/organizations/projects/project%2F1", method: "PUT", body: assignment });
@@ -42,19 +61,19 @@ describe("HTTP-контракт управления", () => {
 
   it("список и изменение заявки: фильтры, экранирование и версия", async () => {
     const { api, request } = transport();
-    const event = { kind: "contact" as const, revision: "rev-1", owner_id: "owner-1", next_on: "2026-12-20", result: "callback" as const, reason: null };
+    const event = { kind: "contact" as const, expected_lead_at: "stamp", revision: "rev-1", owner_id: "owner-1", next_on: "2026-12-20", result: "callback" as const, reason: null };
     await api.getSales({ status: "in_work", owner: "a/b", due: "overdue", result: "callback", before: "cursor+1" });
     await api.getSales();
     await api.getSale("lead/1");
     await api.recordSale("lead/1", event);
-    await api.recordSale("lead/1", { kind: "link", revision: "rev-2", project_id: "project-1" });
+    await api.recordSale("lead/1", { kind: "link", expected_lead_at: "stamp", revision: "rev-2", project_id: "project-1" });
     const url = new URL(request(0).url);
     expect(url.pathname).toBe("/api/admin/sales");
     expect(Object.fromEntries(url.searchParams)).toEqual({ status: "in_work", owner: "a/b", due: "overdue", result: "callback", before: "cursor+1" });
     expect(request(1)).toMatchObject({ url: "https://example.test/api/admin/sales", method: "GET" });
     expect(request(2)).toMatchObject({ url: "https://example.test/api/admin/sales/lead%2F1", method: "GET" });
     expect(request(3)).toMatchObject({ url: "https://example.test/api/admin/sales/lead%2F1", method: "POST", body: event });
-    expect(request(4)).toMatchObject({ url: "https://example.test/api/admin/sales/lead%2F1", method: "POST", body: { kind: "link", revision: "rev-2", project_id: "project-1" } });
+    expect(request(4)).toMatchObject({ url: "https://example.test/api/admin/sales/lead%2F1", method: "POST", body: { kind: "link", expected_lead_at: "stamp", revision: "rev-2", project_id: "project-1" } });
   });
 
   it("предложения и атрибуция: отдельные адреса и контроль версии", async () => {
@@ -62,12 +81,12 @@ describe("HTTP-контракт управления", () => {
     const content = { package: "Тариф", prerequisites: "Бриф", validity: "10 дней", conclusion: "Вывод", terms: "Условия", duration: "Месяц", scope: "Работы", price: "По запросу", first_month_plan: "План" };
     const attribution = { payment_id: "payment-1", report_id: "report-1", expected_link: "link-1", expected_version: "version-1", reason: "correction" };
     await api.listAuditProposals("lead/1");
-    await api.createAuditProposal("lead/1", content);
+    await api.createAuditProposal("lead/1", content, "stamp");
     await api.approveAuditProposal("lead/1", "proposal/1");
     await api.listLeadAttribution();
     await api.assignLeadCredit(attribution);
     expect(request(0)).toMatchObject({ url: "https://example.test/api/admin/audit-leads/lead%2F1/proposals", method: "GET" });
-    expect(request(1)).toMatchObject({ url: "https://example.test/api/admin/audit-leads/lead%2F1/proposals", method: "POST", body: content });
+    expect(request(1)).toMatchObject({ url: "https://example.test/api/admin/audit-leads/lead%2F1/proposals", method: "POST", body: { ...content, expected_lead_at: "stamp" } });
     expect(request(2)).toMatchObject({ url: "https://example.test/api/admin/audit-leads/lead%2F1/proposals/proposal%2F1/approve", method: "POST" });
     expect(request(3)).toMatchObject({ url: "https://example.test/api/admin/finance/lead-credit", method: "GET" });
     expect(request(4)).toMatchObject({ url: "https://example.test/api/admin/finance/lead-credit", method: "POST", body: attribution });
@@ -77,10 +96,10 @@ describe("HTTP-контракт управления", () => {
     const denied = transport(403, { error: "forbidden" });
     await expect(denied.api.getSales()).rejects.toMatchObject({ code: "forbidden", status: 403 });
     const stale = transport(409, { error: "version_conflict" });
-    const result = stale.api.recordSale("lead-1", { kind: "unlink", revision: "old" });
+    const result = stale.api.recordSale("lead-1", { kind: "unlink", expected_lead_at: "stamp", revision: "old" });
     await expect(result).rejects.toBeInstanceOf(ApiRequestError);
     await expect(result).rejects.toMatchObject({ code: "version_conflict", status: 409 });
-    expect(stale.request(0).body).toEqual({ kind: "unlink", revision: "old" });
+    expect(stale.request(0).body).toEqual({ kind: "unlink", expected_lead_at: "stamp", revision: "old" });
   });
 
   it("недоступность сети возвращает ошибку, а не пустые данные", async () => {

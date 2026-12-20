@@ -21,14 +21,15 @@
 деньги, не поступившие: поступившие считает ДДС по выпискам (решение 77).
 """
 from collections import defaultdict
-from datetime import date, timedelta
+from datetime import date, datetime, time, timedelta
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from echo_api import service_package as sp
 from echo_api.finance import business
 from echo_api.finance import payments as pay
+from echo_api.finance.models import ClientPayment
 from echo_api.finance.org_models import OrganizationLink
 from echo_api.models import AuditLog, Client, ServicePackage, ServicePackageEvent
 
@@ -99,7 +100,18 @@ def _organization_counts(db: Session, covered_ids: set) -> dict:
     return {"paid_organizations": len(set(linked)), "covered_without_organization": len(covered_ids) - len(linked)}
 
 
-def _pause_history(db, ids, on):
+def changed_contracts(db, ids, on):
+    """Месяц нельзя оценить по одному открытому пакету, если другой тоже затрагивал этот месяц."""
+    if not ids:
+        return set()
+    start = on.replace(day=1)
+    since = datetime.combine(start, time.min, tzinfo=pay.MSK)
+    prior = select(ServicePackage).where(ServicePackage.client_id.in_(ids), ServicePackage.closed_at >= since,
+                                         ServicePackage.started_on <= on)
+    return {pkg.client_id for pkg in db.scalars(prior) if sp.last_day(pkg) >= start}
+
+
+def pause_history(db, ids, on):
     """Два независимых источника остановок. Дни считаются по Москве, без чтения причин и содержимого журнала."""
     stops = defaultdict(list)
     if ids:
@@ -114,7 +126,7 @@ def _pause_history(db, ids, on):
     return stops
 
 
-def _pauses(events, stopped, stopped_at, on):
+def _pauses(events, stopped, stopped_at, on, first_day):
     """День остановки пропускаем, день возобновления учитываем. None означает неизвестное начало паузы."""
     result = []
     start = None
@@ -125,9 +137,11 @@ def _pauses(events, stopped, stopped_at, on):
             if day > start:
                 result.append((start, day - pay.ONE_DAY))
             start = None
+        elif day > first_day:
+            return None  # возобновление без даты остановки в пределах оцениваемого периода
     if stopped:
         first = sp.local_day(stopped_at) or start
-        if first is None:
+        if first is None or (start is not None and first != start):
             return None
         if first <= on:
             result.append((first, on))
@@ -136,7 +150,16 @@ def _pauses(events, stopped, stopped_at, on):
     return result
 
 
-def _estimate(pkg, periods, on, pauses):
+def project_pauses(history, client, first_day, on):
+    """Паузы обслуживания и отключения сайта могут пересекаться. Неизвестные даты не заменяем нулями."""
+    service = _pauses(history[client.id, "suspend"], client.status == "suspended",
+                      client.status_changed_at, on, first_day)
+    site = _pauses(history[client.id, "site.off"], client.site_off_at is not None,
+                   client.site_off_at, on, first_day)
+    return None if service is None or site is None else service + site
+
+
+def estimate(pkg, periods, on, pauses):
     """Паузы исключаются только из оценки стоимости дней. Статус оплаты по-прежнему зависит только от платежей."""
     if not pauses:
         return business.accrued(pkg, periods, on)
@@ -160,41 +183,41 @@ def build(db: Session, on: date | None = None, client_ids=None) -> tuple[dict, d
     clients = db.execute(who).all()
     ids = [c.id for c in clients]
     periods = pay.live_periods(db, ids, paid_by=on)
-    # Сохраняем показ предоплаты будущего пакета в карточке (решение 945).
-    # Она не входит в число оплаченных сегодня сайтов.
-    last = pay.last_payments(db, ids) if ids else {}
+    # Будущий период можно покрыть авансом, но дата самого поступления должна уже наступить.
+    last = dict(db.execute(select(ClientPayment.client_id, func.max(ClientPayment.paid_on))
+                           .where(ClientPayment.client_id.in_(ids), ClientPayment.voided_at.is_(None),
+                                  ClientPayment.paid_on <= on)
+                           .group_by(ClientPayment.client_id)).all()) if ids else {}
     packages = {p.client_id: p for p in db.scalars(open_pkg)}
-    future = [cid for cid, pkg in packages.items() if pkg.started_on > on]
-    if future:
-        periods.update(pay.live_periods(db, future))
     per, mrr, paying, priced, missing, expected, internal_n = {}, 0, 0, 0, 0, 0, 0
     covered_ids = set()
     accrued = debt = missing_due = missing_estimate = estimated = 0
     debt_known = pause_missing = 0
-    history = _pause_history(db, list(packages), on) if client_ids is None else {}
+    history = pause_history(db, list(packages), on) if client_ids is None else {}
+    changed = changed_contracts(db, [c.id for c in clients if not c.internal and c.status not in CLOSED],
+                                on) if client_ids is None else set()
     horizon = on + timedelta(days=EXPECT_DAYS)
-    for cid, status, internal, site_off_at, status_changed_at in clients:
+    for client in clients:
+        cid, status, internal, site_off_at = client.id, client.status, client.internal, client.site_off_at
         pkg = packages.get(cid)
         fields = row(pkg, internal, status, periods.get(cid, []), on)
-        lp = last.get(cid)
         per[cid] = {**fields, "price_minor": pkg.price_minor if pkg is not None else None,
-                    "last_paid_on": lp.paid_on.isoformat() if lp is not None else None}
+                    "last_paid_on": last[cid].isoformat() if cid in last else None}
         internal_n += bool(internal)
         if pkg is None or pkg.kind != "paid" or internal or status in CLOSED:
             continue
         paused = status == "suspended" or site_off_at is not None
         if client_ids is None and pkg.started_on <= on:
-            service = _pauses(history[cid, "suspend"], status == "suspended", status_changed_at, on)
-            site = _pauses(history[cid, "site.off"], site_off_at is not None, site_off_at, on)
+            pauses = project_pauses(history, client, pkg.started_on, on)
             if pkg.price_minor is None:
                 missing_estimate += 1
-            elif service is None or site is None:
+            elif pauses is None:
                 pause_missing += 1
             else:
-                current, unpaid = _estimate(pkg, periods.get(cid, []), on, service + site)
+                current, unpaid = estimate(pkg, periods.get(cid, []), on, pauses)
                 debt += unpaid
                 debt_known += 1
-                if not paused:
+                if not paused and cid not in changed and sp.last_day(pkg) >= on.replace(day=1):
                     accrued += current
                     estimated += 1
         if paused or fields["finance_status"] == "ended":
@@ -226,6 +249,6 @@ def build(db: Session, on: date | None = None, client_ids=None) -> tuple[dict, d
             "annual_minor": mrr * 12 if priced else None,
             "estimated_month_minor": accrued if estimated else None,
             "estimated_debt_minor": debt if debt_known else None, "pause_missing": pause_missing,
-            "estimate_missing": missing_estimate, **business.receipts(db, on),
+            "estimate_missing": missing_estimate, "history_missing": len(changed), **business.receipts(db, on),
         }
     return summary, per

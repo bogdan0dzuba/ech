@@ -5,7 +5,7 @@ from datetime import timedelta
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictStr
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -15,7 +15,7 @@ from echo_api.database import get_db
 from echo_api.finance import commerce, payments
 from echo_api.finance.org_models import Organization, OrganizationLink
 from echo_api.finance.payment_routes import require_finance, require_finance_fresh
-from echo_api.models import Client, ServicePackage, Site, now
+from echo_api.models import Client, PlatformAuditLog, ServicePackage, Site, now
 
 router = APIRouter(prefix="/api/admin/finance/organizations", dependencies=[Depends(require_admin)])
 
@@ -30,6 +30,12 @@ class LinkIn(BaseModel):
     organization_id: uuid.UUID | None
     expected_link_id: uuid.UUID | None
     confirmed: StrictBool
+
+
+class RenameIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    label: StrictStr = Field(max_length=100)
+    expected_version: StrictStr | None
 
 
 def _label(raw: str) -> str:
@@ -57,8 +63,13 @@ def _view(db: Session) -> dict:
     periods = payments.live_periods(db, ids, paid_by=today) if ids else {}
     links = list(db.scalars(select(OrganizationLink).where(OrganizationLink.client_id.in_(ids))
                             .order_by(OrganizationLink.started_at.desc(), OrganizationLink.id))) if ids else []
+    versions = dict(db.execute(select(PlatformAuditLog.object_id, func.max(PlatformAuditLog.id))
+                               .where(PlatformAuditLog.action.in_(("organization.create", "organization.rename")))
+                               .group_by(PlatformAuditLog.object_id)).all())
     organizations = {
-        org.id: {"id": str(org.id), "label": org.label, "sites": 0, "covered_today": 0,
+        org.id: {"id": str(org.id), "label": org.label,
+                 "version": str(versions[str(org.id)]) if str(org.id) in versions else None,
+                 "sites": 0, "covered_today": 0,
                  "mrr_minor": None, "price_missing": 0}
         for org in db.scalars(select(Organization).order_by(Organization.label_key, Organization.id))
     }
@@ -105,6 +116,36 @@ def create(body: CreateIn, admin: Admin = Depends(require_finance_fresh), db: Se
         db.rollback()
         raise HTTPException(409, "organization_exists") from None
     access.audit(db, admin.user, "organization.create", group.id)
+    db.flush()
+    data = _view(db)
+    db.commit()
+    return data
+
+
+@router.put("/{organization_id}")
+def rename(organization_id: uuid.UUID, body: RenameIn, admin: Admin = Depends(require_finance_fresh),
+           db: Session = Depends(get_db)):
+    """Переименование без изменения связи проектов; журнал не содержит метку."""
+    group = db.scalar(select(Organization).where(Organization.id == organization_id).with_for_update()
+                      .execution_options(populate_existing=True))
+    if group is None:
+        raise HTTPException(404, "organization_not_found")
+    version = db.scalar(select(func.max(PlatformAuditLog.id)).where(
+        PlatformAuditLog.object_id == str(group.id),
+        PlatformAuditLog.action.in_(("organization.create", "organization.rename"))))
+    if (str(version) if version is not None else None) != body.expected_version:
+        raise HTTPException(409, "organization_label_changed")
+    label = _label(body.label)
+    if group.label == label:
+        raise HTTPException(409, "organization_label_unchanged")
+    group.label, group.label_key = label, label.casefold()
+    try:
+        db.flush()
+    except IntegrityError:
+        db.rollback()
+        raise HTTPException(409, "organization_exists") from None
+    access.audit(db, admin.user, "organization.rename", group.id)
+    db.flush()
     data = _view(db)
     db.commit()
     return data

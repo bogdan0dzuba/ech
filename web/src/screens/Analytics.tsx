@@ -140,6 +140,7 @@ function SourcesBody({ t, system }: { t: import("../api/types").TrafficSources; 
         {engine ? `Только визиты из поиска ${system === "google" ? "Google" : "Яндекса"} по Метрике: это визиты на сайт, а не показы в поиске. Остальные источники при «Все системы». ` : ""}
         Источник: Яндекс Метрика, визиты без роботов. Период: {t.period ? periodRange(t.period, fmtDate) : "нет данных"}
         {t.previous_period ? `; прошлый период: ${periodRange(t.previous_period, fmtDate)}` : ""}.
+        {` Последний сбор: ${fmtDate(t.fetched_at)}.`}
       </p>
       <div className="table-wrap">
         <table className="t an-table">

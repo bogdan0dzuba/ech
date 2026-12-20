@@ -11,11 +11,12 @@ from test_client_payments import boss, cid, petr, stale, tx  # noqa: F401
 from test_finance_commerce import setup as contract
 
 from echo_api import ai_probe_store as store
-from echo_api.finance import costs, payments
+from echo_api import service_package as sp
+from echo_api.finance import commerce, costs, payments
 from echo_api.finance.cost_models import SiteCost
 from echo_api.finance.models import ClientPayment, FinTransaction
 from echo_api.finance.org_models import Organization, OrganizationLink
-from echo_api.models import PlatformAuditLog, ServicePackageEvent, now
+from echo_api.models import AuditLog, PlatformAuditLog, ServicePackageEvent, now
 
 ROOT = "/api/admin/finance"
 COST = ROOT + "/costs"
@@ -88,6 +89,50 @@ def test_duplicate_document_bank_mismatch_and_void(boss, db):  # noqa: F811
     assert boss.post(COST, json=item(a.id), headers=H).status_code == 409
     logs = db.scalars(select(PlatformAuditLog).where(PlatformAuditLog.action.in_(("cost.create", "cost.void")))).all()
     assert len(logs) == 2 and all(set(row.detail or {}) <= {"linked"} for row in logs)
+
+
+def test_similar_document_requires_confirmation_but_duplicate_key_is_final(boss, db):  # noqa: F811
+    a, _ = make_client(db)
+    b, _ = make_client(db)
+    original = item(a.id)
+    assert boss.post(COST, json=original, headers=H).status_code == 200
+    other = item(a.id, kind="acquisition", operation_key="invoice-002")
+    warning = boss.post(COST, json=other, headers=H)
+    assert warning.status_code == 409 and warning.json() == {"error": "similar_cost"}
+    assert boss.post(COST, json={**other, "confirm_similar": "true"}, headers=H).status_code == 422
+    assert db.scalar(select(func.count()).select_from(SiteCost)) == 1
+    assert boss.get(REPORT).json()["direct_minor"] == 125
+    for confirm in (False, True):
+        body = {**original, "operation_key": original["operation_key"].upper(), "confirm_similar": confirm}
+        assert boss.post(COST, json=body, headers=H).json() == {"error": "duplicate_cost"}
+    assert boss.post(COST, json={**other, "confirm_similar": True}, headers=H).status_code == 200
+    assert boss.get(REPORT).json()["direct_minor"] == 250
+    for i, record in enumerate((item(b.id), item(a.id, amount_minor=126), item(a.id, occurred_on="2026-12-03"))):
+        body = {**record, "operation_key": f"distinct-{i}"}
+        assert boss.post(COST, json=body, headers=H).status_code == 200
+
+
+def test_void_allows_new_key_and_matching_statement_does_not_hide_risk(boss, db):  # noqa: F811
+    client, _ = make_client(db)
+    bank = tx(db, client.id, amount=125, direction="out")
+    first = boss.post(COST, json=item(client.id, fin_transaction_id=bank), headers=H).json()
+    fresh = item(client.id, operation_key="corrected-001")
+    assert boss.post(COST, json=fresh, headers=H).json() == {"error": "similar_cost"}
+    assert boss.post(f"{COST}/{first['id']}/void", json={}, headers=H).status_code == 200
+    reused = item(client.id, confirm_similar=True)
+    assert boss.post(COST, json=reused, headers=H).json() == {"error": "duplicate_cost"}
+    assert boss.post(COST, json=fresh, headers=H).status_code == 200
+    assert boss.get(REPORT).json()["direct_minor"] == 125
+
+
+def test_shared_cost_has_its_own_similarity_check(boss, db):  # noqa: F811
+    client, _ = make_client(db)
+    assert boss.post(COST, json=item(client.id), headers=H).status_code == 200
+    original = item(None, kind="claude", operation_key="shared-001")
+    assert boss.post(COST, json=original, headers=H).status_code == 200
+    other = {**original, "operation_key": "shared-002"}
+    assert boss.post(COST, json=other, headers=H).json() == {"error": "similar_cost"}
+    assert boss.get(REPORT).json()["subscription_minor"] == 125
 
 
 def test_validation_rejects_estimates_unsafe_fields_and_wrong_currency(boss, db):  # noqa: F811
@@ -253,3 +298,41 @@ def test_past_grouping_ignores_new_owner_and_rejects_overlaps(db, monkeypatch):
     group, = data["organizations"]
     assert group["label"] == "Прежняя" and group["site_ids"] == [str(a.id)]
     assert site(data, b.id)["organization_state"] == "changed"
+
+
+def test_resumed_site_excludes_overlapping_pauses_from_profit_and_coverage(boss, db):  # noqa: F811
+    client, pkg = contract(db, price=3100, months=3, at=ON)
+    assert boss.post(COST, json=item(client.id), headers=H).status_code == 200
+    db.add(ClientPayment(client_id=client.id, amount_minor=400, paid_on=START, period_from=START,
+                         period_to=START.replace(day=4)))
+    for action, day in (("suspend", 3), ("resume", 7)):
+        db.add(ServicePackageEvent(client_id=client.id, package_id=pkg.id, action=action,
+                                   created_at=datetime(2026, 12, day, tzinfo=payments.MSK)))
+    for action, day in (("site.off", 5), ("site.on", 9)):
+        db.add(AuditLog(client_id=client.id, actor_role="client", action=action,
+                        created_at=datetime(2026, 12, day, tzinfo=payments.MSK)))
+    db.commit()
+    row = site(boss.get(REPORT).json(), client.id)
+    b = commerce.build(db, ON)[0]["business"]
+    assert row["accrued_minor"] == b["estimated_month_minor"] == 1300
+    assert row["covered_minor"] == 200 and b["estimated_debt_minor"] == 1100
+    assert row["margin_minor"] == 1175
+
+
+def test_historical_site_pause_before_later_resume_and_replacement(boss, db):  # noqa: F811
+    client, old = contract(db, price=3100, months=3, started=date(2026, 11, 1), at=ON)
+    assert boss.post(COST, json=item(client.id), headers=H).status_code == 200
+    for action, day in (("site.off", date(2026, 11, 29)), ("site.on", date(2026, 12, 3))):
+        db.add(AuditLog(client_id=client.id, actor_role="client", action=action,
+                        created_at=datetime.combine(day, datetime.min.time(), tzinfo=payments.MSK)))
+    db.commit()
+    past = site(boss.get(REPORT + "?month=2026-11").json(), client.id)
+    assert past["accrual_state"] == "changed" and past["accrued_minor"] is None
+    row = site(boss.get(REPORT).json(), client.id)
+    assert row["accrued_minor"] == 1700 and row["covered_minor"] == 0 and row["margin_minor"] == 1575
+    sp.assign(db, client.id, None, old.plan_id, ON.replace(day=10), price_minor=6200, at=ON)
+    old.closed_at = datetime(2026, 12, 10, tzinfo=payments.MSK)
+    db.commit()
+    row = site(boss.get(REPORT).json(), client.id)
+    assert row["accrual_state"] == "changed" and row["direct_minor"] == 125
+    assert row["accrued_minor"] is None and row["covered_minor"] is None and row["margin_minor"] is None

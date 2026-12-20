@@ -18,7 +18,7 @@ const state: Record<CostEntry["state"], string> = {
   conflict: "Расхождение с выпиской, исключено", probe: "Подтвержденный замер",
 };
 const reason: Record<ProfitSite["accrual_state"], string> = {
-  changed: "Менялись условия или статус", paused: "Обслуживание остановлено",
+  changed: "Менялись условия или неполна история статуса", paused: "Обслуживание остановлено",
   internal: "Внутренний проект", no_package: "Нет действующего пакета",
   free: "Бесплатный или пробный пакет", price_missing: "Не задана цена", estimated: "Оценка по дням тарифа",
 };
@@ -130,7 +130,7 @@ function Breakdown({ report, grouped }: { report: ProfitabilityReport; grouped: 
   );
 }
 
-type Saving = { busy: boolean; save: (task: () => Promise<unknown>) => void };
+type Saving = { busy: boolean; save: (task: () => Promise<unknown>, onSimilar?: () => void) => void };
 function RecordForm({ report, busy, save, close }: Saving & { report: ProfitabilityReport; close: () => void }) {
   const api = useApi();
   const [kind, setKind] = useState<CostKind>("work");
@@ -142,6 +142,7 @@ function RecordForm({ report, busy, save, close }: Saving & { report: Profitabil
   const [model, setModel] = useState("");
   const [input, setInput] = useState("");
   const [output, setOutput] = useState("");
+  const [similar, setSimilar] = useState(false);
   const shared = kind === "claude";
   const usage = ["planning", "generation", "revision"].includes(kind);
   const client = shared ? null : site;
@@ -158,14 +159,17 @@ function RecordForm({ report, busy, save, close }: Saving & { report: Profitabil
       kind, client_id: client, operation_key: key, occurred_on: bank?.occurred_on ?? day, amount_minor: minor,
       fin_transaction_id: bank?.id ?? null, model_name: usage ? model : null,
       tokens_in: usage && input ? Number(input) : null, tokens_out: usage && output ? Number(output) : null,
+      ...(similar && !bank ? { confirm_similar: true } : {}),
     };
-    save(() => api.recordSiteCost(body));
+    setSimilar(false);
+    save(() => api.recordSiteCost(body), () => setSimilar(true));
   }
   return (
     <div className="card stack">
       <h3>Подтвержденный расход</h3>
       <p className="muted">Укажите фактическую сумму из документа. Замеры нейросетей уже загружаются из журнала попыток. Вызовы, входящие в подписку, отдельно не вносите.</p>
-      <div className="kpis">
+      <fieldset className="kpis" disabled={busy} onChangeCapture={() => setSimilar(false)}
+        style={{ margin: 0, border: 0, padding: 0, minWidth: 0 }}>
         <label className="field">Назначение
           <select className="input" value={kind} onChange={(e) => { setKind(e.target.value as CostKind); setTx(""); }}>
             {Object.entries(kinds).map(([v, title]) => <option value={v} key={v}>{title}</option>)}
@@ -205,10 +209,19 @@ function RecordForm({ report, busy, save, close }: Saving & { report: Profitabil
             <input className="input" inputMode="numeric" value={output} onChange={(e) => setOutput(e.target.value)} />
           </label>
         </>}
-      </div>
+      </fieldset>
       <p className="xs muted">Для номера используйте от 4 до 120 символов латиницей, цифры и знаки . _ : / -. Не вводите контакты или ключи доступа. Сохраняется только контрольная сумма номера.</p>
+      <p className="xs muted">Чтобы исправить ошибку, аннулируйте прежнюю запись и внесите исправленную с новым уникальным номером. Прежний номер остается занятым.</p>
+      {similar && !bank && (
+        <Banner kind="warn">
+          Возможный повтор. {shared ? "В общих расходах" : "У этого проекта"} уже есть расход за {fmtDay(day)} на {money(minor)}.
+          Сверьте документы в журнале. Подтвердите запись только для отдельной операции.
+        </Banner>
+      )}
       <div className="row">
-        <button className="btn primary" disabled={busy || !valid} onClick={submit}>Записать расход</button>
+        <button className="btn primary" disabled={busy || !valid} onClick={submit}>
+          {similar && !bank ? "Подтвердить отдельный расход" : "Записать расход"}
+        </button>
         <button className="btn" disabled={busy} onClick={close}>Отмена</button>
       </div>
     </div>
@@ -237,7 +250,7 @@ function Journal({ report, reload }: { report: ProfitabilityReport; reload: () =
   const models = Array.from(new Set(report.entries.flatMap((e) => e.model_name ? [e.model_name] : []))).sort();
   const filtered = report.entries.filter((e) => (!site || e.client_id === site) && (!model || e.model_name === model));
   const entries = filtered.slice(page * size, (page + 1) * size);
-  async function save(task: () => Promise<unknown>) {
+  async function save(task: () => Promise<unknown>, onSimilar?: () => void) {
     if (busy) return;
     setBusy(true);
     setError(null);
@@ -246,6 +259,7 @@ function Journal({ report, reload }: { report: ProfitabilityReport; reload: () =
       reload();
     } catch (e) {
       if (isSectionClosed(e) || isAdminOnly(e)) reload();
+      else if (onSimilar && e instanceof ApiRequestError && e.code === "similar_cost") onSimilar();
       else setError(errorText(e));
     } finally {
       setBusy(false);
@@ -309,6 +323,7 @@ function Journal({ report, reload }: { report: ProfitabilityReport; reload: () =
                       onClick={() => { setMatching(id); setTx(""); setError(null); }}>Сверить</button>)}
                     {id && e.state !== "void" && matching === null && (pending === id ? (
                       <div className="row">
+                        <span className="xs muted">Для исправленной записи потребуется новый номер операции.</span>
                         <button className="btn danger sm" disabled={busy} onClick={() => void save(() => api.voidSiteCost(id))}>Подтвердить аннулирование</button>
                         <button className="btn sm" disabled={busy} onClick={() => setPending(null)}>Отмена</button>
                       </div>
@@ -369,7 +384,7 @@ export default function Profitability() {
       <Breakdown report={d} grouped={grouped} />
       <details>
         <summary>Как читать расчет</summary>
-        <p>Начисление — стоимость дней действующего тарифа. Покрытие показывает стоимость дней, на которые уже есть отметка оплаты. Непокрытая сумма может еще не быть просрочена. Авансы отражаются один раз на дату отметки.</p>
+        <p>Начисление — стоимость дней работы по тарифу. День остановки исключаем, день возобновления учитываем по московскому времени. При замене договора в выбранном месяце начисления и прибыль не показываем. Покрытие учитывает только дни работы с оплатой, полученной к концу периода. Непокрытая сумма может еще не быть просрочена. Авансы отражаются один раз на дату отметки.</p>
         <p>Маржинальная прибыль равна начислению за вычетом прямых затрат. В сценарии дополнительно вычитается доля подписки. Статьи считаются по дате подготовки в Москве, без снятых и отклоненных. Сценарий предполагает, что вся подписка использована для статей. Он меняется по мере их подготовки.</p>
         <p>Расходы по выписке используются только для сверки. Дополнительные возвраты, исторические паузы и изменение условий могут потребовать ручной проверки. Затраты без точной цены исключены из суммы.</p>
       </details>

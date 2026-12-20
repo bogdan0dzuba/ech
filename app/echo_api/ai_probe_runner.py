@@ -212,7 +212,11 @@ def execute_run(db: Session, run: AiProbeRun, provider: Provider, *, notify=aler
             break
     st.finish_run(db, run, outcome if outcome in ("done", "limit") else "failed")
     db.commit()
-    log.info("ai_probe: замер %s: %s", run.system, outcome)
+    if outcome == "work_unavailable":
+        # Начатый неполный замер закрываем без повторной отправки уже оплаченных вопросов.
+        log.warning("ai_probe: замер %s прерван, нет допуска к работе (work_unavailable)", run.system)
+    else:
+        log.info("ai_probe: замер %s: %s", run.system, outcome)
     return outcome
 
 

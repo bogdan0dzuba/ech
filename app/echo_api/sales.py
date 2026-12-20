@@ -176,7 +176,7 @@ def detail(db: Session, actor: AppUser, report_id: uuid.UUID) -> dict:
     events = [{**_summary(e), "kind": e.kind, "at": e.created_at.isoformat(),
                "actor_id": str(e.actor_id) if e.actor_id else None} for e in history]
     can_link = "clients" in access.sections_of(db, actor)
-    out = {"events": events, "can_link": can_link, "status": row.lead_status}
+    out = {"events": events, "can_link": can_link, "status": row.lead_status, "lead_at": row.lead_at.isoformat()}
     if can_link:
         query = _projects().add_columns(Site.url).outerjoin(Site, Site.client_id == Client.id)
         if row.client_id is not None:
@@ -198,6 +198,9 @@ def record(db: Session, actor: AppUser, report_id: uuid.UUID, data: dict) -> dic
     kind = data["kind"]
     if kind in ("link", "unlink") and "clients" not in access.sections_of(db, actor):
         raise LeadError("section_closed", 403)
+    # У двух разных обращений без событий может быть одна и та же пустая версия переговоров.
+    if data["expected_lead_at"] != row.lead_at.isoformat():
+        raise LeadError("lead_changed", 409)
     latest = _current(db, row.id)
     if data["revision"] != (str(latest.id) if latest else None):
         raise LeadError("stale_sale", 409)

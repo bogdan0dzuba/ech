@@ -10,7 +10,7 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session, load_only
 
 from echo_api import service_package as sp
-from echo_api.finance import business, payments
+from echo_api.finance import business, commerce, payments
 from echo_api.finance.cost_models import MODEL_KINDS, SiteCost
 from echo_api.finance.models import ClientPayment, FinCategory, FinTransaction
 from echo_api.finance.org_models import Organization, OrganizationLink
@@ -89,10 +89,12 @@ def _probes(db, start, end, ids):
     return entries, unknown
 
 
-def _accrual(client, pkg, periods, start, end, changed):
+def _accrual(client, pkg, periods, start, end, changed, history):
     if changed:
         return None, None, "changed"
-    if client.status in ("suspended", "closed") or client.site_off_at is not None:
+    if (client.status == "closed" or (client.status == "suspended" and
+            (client.status_changed_at is None or sp.local_day(client.status_changed_at) <= end))
+            or (client.site_off_at is not None and sp.local_day(client.site_off_at) <= end)):
         return None, None, "paused"
     if client.internal:
         return 0, 0, "internal"
@@ -102,9 +104,12 @@ def _accrual(client, pkg, periods, start, end, changed):
         return 0, 0, "free"
     if pkg.price_minor is None:
         return None, None, "price_missing"
-    # business.accrued возвращает начисление месяца и непокрытую сумму с начала договора.
-    accrued, unpaid = business.accrued(pkg, periods, end)
-    _, previous = business.accrued(pkg, periods, start - payments.ONE_DAY)
+    pauses = commerce.project_pauses(history, client, start, end)
+    if pauses is None:
+        return None, None, "changed"
+    # Изменение долга внутри месяца считаем на тех же днях работы, что и начисление в обзоре.
+    accrued, unpaid = commerce.estimate(pkg, periods, end, pauses)
+    _, previous = business.accrued(pkg, [*periods, *pauses], start - payments.ONE_DAY)
     return accrued, accrued - (unpaid - previous), "estimated"
 
 
@@ -170,7 +175,8 @@ def profitability(db: Session, start: date, end: date, today: date, by_articles:
     grouping_until = min(until, now())
     clients = db.execute(
         select(Client, payments.site_sq())
-        .options(load_only(Client.id, Client.name, Client.status, Client.internal, Client.site_off_at))
+        .options(load_only(Client.id, Client.name, Client.status, Client.internal, Client.site_off_at,
+                           Client.status_changed_at))
         .where(Client.status.is_distinct_from("deleted")).order_by(Client.name, Client.id)).all()
     ids = {c.id for c, _ in clients}
     rows, available = _journal(db, start, end, ids)
@@ -197,24 +203,21 @@ def profitability(db: Session, start: date, end: date, today: date, by_articles:
         Article.status != "rejected", Article.client_id.in_(ids)).group_by(Article.client_id)).all())
     shares = split_articles(pool, counts) if by_articles and pool is not None and None not in conflicts else {}
     packages = {p.client_id: p for p in db.scalars(select(ServicePackage).where(ServicePackage.closed_at.is_(None)))}
-    changed = set(db.scalars(select(ServicePackage.client_id).where(
-        ServicePackage.closed_at >= since, ServicePackage.started_on <= end)))
-    # При возобновлении позже выбранного месяца прежний статус на начало периода
-    # нельзя выводить из сегодняшнего. Смотрим последнюю предшествующую смену по каждой оси.
+    changed = commerce.changed_contracts(db, ids, end)
+    history = commerce.pause_history(db, ids, end)
+    # Даты пауз учитываются отдельно. Закрытие и смену вида проекта не восстанавливаем из текущего состояния.
     events = db.execute(select(ServicePackageEvent.client_id, ServicePackageEvent.action,
                                ServicePackageEvent.created_at)
                         .where(ServicePackageEvent.created_at < until,
-                               ServicePackageEvent.action.in_(("suspend", "resume", "close",
-                                                               "internal_on", "internal_off")))
+                               ServicePackageEvent.action.in_(("close", "internal_on", "internal_off")))
                         .order_by(ServicePackageEvent.created_at.desc(), ServicePackageEvent.id))
     internal_now = {c.id for c, _ in clients if c.internal}
     seen = set()
     for cid, action, moment in events:
-        axis = (cid, action.startswith("internal_"))
-        changed_internal = axis[1] and ((action == "internal_on") != (cid in internal_now))
-        if axis not in seen and (moment >= since or action in ("suspend", "close") or changed_internal):
+        if action == "close" or (cid not in seen and (moment >= since or
+                                 (action == "internal_on") != (cid in internal_now))):
             changed.add(cid)
-        seen.add(axis)
+        seen.add(cid)
     periods = payments.live_periods(db, ids, paid_by=end)
     marked = dict(db.execute(select(ClientPayment.client_id, func.sum(ClientPayment.amount_minor)).where(
         ClientPayment.paid_on.between(start, end), ClientPayment.currency == "RUB",
@@ -222,7 +225,8 @@ def profitability(db: Session, start: date, end: date, today: date, by_articles:
     sites = []
     for c, site in clients:
         key = str(c.id)
-        revenue, covered, reason = _accrual(c, packages.get(c.id), periods.get(c.id, []), start, end, c.id in changed)
+        revenue, covered, reason = _accrual(c, packages.get(c.id), periods.get(c.id, []),
+                                             start, end, c.id in changed, history)
         cost = direct.get(key)
         margin = result = None
         if revenue is not None and cost is not None and key not in conflicts and not unknown[key]:

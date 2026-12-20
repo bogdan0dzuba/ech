@@ -28,6 +28,7 @@ from sqlalchemy.orm import Session
 
 from echo_api import client_stage as stage_mod
 from echo_api import service_hold, strategy_steps
+from echo_api import strategy_service as svc
 from echo_api import topics_input as tin
 from echo_api.models import Article, Client, Connection, Publication, ServicePackage, Site
 
@@ -313,7 +314,7 @@ def build(db: Session, client: Client, info: dict | None = None, publish: dict |
         _from_strategy("package", st["tariff"]),
         _strategy(st),
         _from_strategy("plan", st["plan"]),
-        _handoff(db, client, st["ymyl"]),
+        _handoff(db, client, st["ymyl"], view["plan_topics"]),
         _articles(counts),
         _publish_channel(has_site, publish),
         _published(counts, client.publishing_paused_role if client.publishing_paused_at is not None else None),
@@ -325,9 +326,8 @@ def build(db: Session, client: Client, info: dict | None = None, publish: dict |
             "codes": _codes(db, cid, steps, view, counts)}
 
 
-def _handoff(db: Session, client: Client, ymyl: dict) -> dict:
-    """Передача плана в подготовку статей: ymyl назван у тем плана (strategy_steps) и канал входа в ech-content не
-    закрыт для клиента (коды topics_input.preview, те же, что у content-input)."""
+def _handoff(db: Session, client: Client, ymyl: dict, plan_topics: list) -> dict:
+    """Готовность входа и подтвержденная передача различаются. Проверку допуска сохраняем и после передачи."""
     if not ymyl["done"]:
         return _from_strategy("handoff", ymyl)
     blocked = tin.preview(db, client)["blocked"]
@@ -337,7 +337,14 @@ def _handoff(db: Session, client: Client, ymyl: dict) -> dict:
                 "slug_random": "У клиента случайное имя папки: переименуйте клиента вручную, иначе вход не выдается.",
                 }.get(blocked["code"], "Канал входа для подготовки статей закрыт: %s." % blocked["code"])
         return _step("handoff", False, "input_" + blocked["code"], "team", text)
-    return _step("handoff", True, "ok", text=ymyl["text"])
+    if not plan_topics:
+        return _step("handoff", True, "not_required", text=ymyl["text"])
+    plan = svc.approved_plan(db, client.id)
+    handed = svc.plan_handed_at(db, client.id, plan["plan_sha"]) if plan["status"] == "ok" else None
+    if handed is None:
+        return _step("handoff", False, "awaiting_delivery", "system",
+                     "План готов. Ждем подтверждения передачи. Если оно не приходит, проверьте канал входа.")
+    return _step("handoff", True, "ok", text="План передан в подготовку статей.", at=handed)
 
 
 def _codes(db: Session, cid, steps: list[dict], view: dict, counts: dict) -> dict:

@@ -406,12 +406,29 @@ def _stale(db: Session, row: Strategy, site: Site, ts: StrategyTopicSet | None, 
     return out
 
 
+PLAN_SEEN = "content_input.plan_seen"
+PLAN_MISSING = "content_input.plan_missing"
+MANUAL_EXPORT = "strategy.generation_export"
+
+
+def last_plan_transfer(db: Session, client_id):
+    """Оба кабинета читают одно последнее событие клиента. Возврат к старому хешу не оживляет старую передачу."""
+    log_row = PlatformAuditLog
+    return db.execute(select(log_row.action, log_row.created_at, log_row.detail).where(
+        log_row.action.in_((MANUAL_EXPORT, PLAN_SEEN, PLAN_MISSING)), log_row.object_id == str(client_id))
+        .order_by(log_row.created_at.desc(), log_row.id.desc()).limit(1)).first()
+
+
+def plan_handed_at(db: Session, client_id, plan_sha: str):
+    last = last_plan_transfer(db, client_id)
+    if last is not None and last.action != PLAN_MISSING and (last.detail or {}).get("plan_sha") == plan_sha:
+        return _iso(last.created_at)
+    return None
+
+
 def _generation_state(db: Session, client_id, row: Strategy) -> dict | None:
-    """Видимое клиенту состояние согласованного плана (Issue #548): `waiting` (план согласован, выгрузки этого плана
-    еще не было) или `handed` (последняя выгрузка клиента относится к этому плану, `handed_at` = ее дата).
-    Выгрузка пишется в журнал платформы действием `strategy.generation_export` с `plan_sha`; журнал клиенту не
-    показывается, наружу идет только состояние и дата. Берется именно последняя выгрузка клиента, а не любая с тем же
-    `plan_sha`: хеш плана не содержит номера версии, и после возврата к прежнему плану в ech-content лежит другой план.
+    """Передача согласованного плана (#548): ручная выгрузка или подтверждение при чтении манифеста.
+    Наружу идут только состояние и дата. Это не подтверждение запуска автора.
     None, когда передать нельзя, пока что-то не изменится не по вине админа: план не согласован или устарел (сменились
     адрес сайта или облачный бриф), в плане не осталось тем (все отклонены), заявка на удаление, собственный клиент
     Echo AI (выгрузки нет). Одно правило с выгрузкой: `generation_input.prepare`; `slug_random` (адрес папки еще не
@@ -427,11 +444,9 @@ def _generation_state(db: Session, client_id, row: Strategy) -> dict | None:
             return None
     if brief_mod.public_state(db, client_id)["deletion_pending"]:
         return None
-    last = db.execute(select(PlatformAuditLog.created_at, PlatformAuditLog.detail).where(
-        PlatformAuditLog.action == "strategy.generation_export", PlatformAuditLog.object_id == str(client_id))
-        .order_by(PlatformAuditLog.created_at.desc(), PlatformAuditLog.id.desc()).limit(1)).first()
-    if last is not None and (last.detail or {}).get("plan_sha") == row.plan_sha:
-        return {"state": "handed", "handed_at": _iso(last.created_at)}
+    handed = plan_handed_at(db, client_id, row.plan_sha)
+    if handed is not None:
+        return {"state": "handed", "handed_at": handed}
     return {"state": "waiting", "handed_at": None}
 
 

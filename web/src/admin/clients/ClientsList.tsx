@@ -60,11 +60,13 @@ export default function ClientsList() {
     setParams(next, { replace: true });
   };
   useEffect(() => {
+    // После Enter или сброса адрес может обновиться отдельным рендером.
+    // Отменяем прежний таймер, чтобы он не вернул список поверх открытой карточки.
     if (typed.trim() === urlQ.trim()) return;
     const t = setTimeout(() => patch({ q: typed.trim() || null }), 350);
     return () => clearTimeout(t);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [typed]);
+  }, [typed, urlQ]);
 
   const query: AdminClientsQuery = { offset: page * PAGE, q: urlQ, stage, problem, noEmail, dup, sort: sort.sort, dir: sort.dir };
   const q = useAsync(() => api.listClients(query), [api, urlQ, stage, problem, noEmail, dup, sortId, page]);

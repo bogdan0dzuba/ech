@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
 import { describe, expect, it, vi } from "vitest";
 import { ApiProvider } from "../api/context";
@@ -130,6 +130,27 @@ describe("Клиенты: список", () => {
     fireEvent.click(screen.getByRole("button", { name: "Сбросить поиск и фильтры" }));
     expect(await screen.findByText("Клиент 1")).toBeTruthy();
     expect(screen.getByTestId("where").textContent).toBe("/admin/clients");
+  });
+
+  it("после Enter отложенный поиск не заменяет следующую навигацию", async () => {
+    mount({ listClients: vi.fn().mockResolvedValue(list([item("1")])) });
+    await screen.findByText("Клиент 1");
+    vi.useFakeTimers();
+    try {
+      fireEvent.change(screen.getByRole("searchbox"), { target: { value: "vent" } });
+      await act(async () => { fireEvent.submit(screen.getByRole("search")); });
+      expect(screen.getByTestId("where").textContent).toBe("/admin/clients?q=vent");
+      await act(async () => {
+        fireEvent.change(screen.getByLabelText("Сортировка"), { target: { value: "email:asc" } });
+      });
+      const address = screen.getByTestId("where");
+      expect(address.textContent).toContain("sort=email%3Aasc");
+      await act(async () => { await vi.advanceTimersByTimeAsync(500); });
+      expect(address.textContent).toContain("sort=email%3Aasc");
+      expect(address.textContent).toContain("q=vent");
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("фильтры по этапу, вниманию и почте, счетчики; сортировка", async () => {

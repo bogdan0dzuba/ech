@@ -8,8 +8,8 @@ from sqlalchemy.orm import Session
 
 from echo_api import service_hold
 from echo_api import service_package as sp
-from echo_api.finance.finance_db import covers_service
-from echo_api.models import Client
+from echo_api.finance.finance_db import covers_service, has_payment_history
+from echo_api.models import Client, ServicePackage
 
 log = logging.getLogger(__name__)
 
@@ -19,7 +19,16 @@ def enforcing() -> bool:
     return os.getenv("ECHO_PAID_ACCESS", "observe").strip().lower() != "observe"
 
 
-def _reason(db: Session, client_id, on: date, *, delivery: bool, lock: bool = False) -> str | None:
+def domain_locked(db: Session, client: Client) -> bool:
+    """Платная история остается на исходном домене после паузы, отмены платежа и закрытия пакета."""
+    if client.internal or not enforcing():
+        return False
+    paid = select(ServicePackage.id).where(ServicePackage.client_id == client.id, ServicePackage.kind == "paid")
+    return db.scalar(paid.limit(1)) is not None or has_payment_history(db, client.id)
+
+
+def _reason(db: Session, client_id, on: date, *, delivery: bool, lock: bool = False,
+            setup: bool = False) -> str | None:
     if service_hold.service_hold(db, client_id) is not None:
         return "service_hold"
     internal = db.scalar(select(Client.internal).where(Client.id == client_id))
@@ -31,7 +40,10 @@ def _reason(db: Session, client_id, on: date, *, delivery: bool, lock: bool = Fa
     if pkg is None or pkg.kind != "paid":
         return "paid_package_required"
     if on < pkg.started_on:
-        return "not_started"
+        if not setup:
+            return "not_started"
+        # Покрыт первый день, но дата фактического получения должна быть не позже сегодняшней.
+        return None if covers_service(db, pkg, pkg.started_on, on, lock=lock) else "payment_required"
     last = sp.last_day(pkg)
     if not covers_service(db, pkg, min(on, last), on, lock=lock):
         return "payment_required"
@@ -44,8 +56,13 @@ def _reason(db: Session, client_id, on: date, *, delivery: bool, lock: bool = Fa
 
 
 def paid_access(db: Session, client_id) -> bool:
-    """Для нового приглашения остаток прошлого договора не открывает кабинет."""
+    """Право владельца действующего проекта добавить еще один сайт."""
     return _reason(db, client_id, sp.today(), delivery=False, lock=True) is None
+
+
+def invitation_access(db: Session, client_id) -> bool:
+    """Предоплата открывает настройку до старта, но не производство и не создание других проектов."""
+    return _reason(db, client_id, sp.today(), delivery=False, lock=True, setup=True) is None
 
 
 def project_state(db: Session, client_id) -> str:

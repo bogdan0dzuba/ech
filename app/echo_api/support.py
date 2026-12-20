@@ -40,8 +40,8 @@ ALLOWED_GET = ("/api/me", "/api/site/probe", "/api/site/health", "/api/site/traf
                # «О компании» (решение 935): черновик, предложения и источники (GET /api/company-profile, /changes,
                # /sources); чисел Google нет, решение 110 не затронуто; запись поддержке закрыта (support_read_only)
                "/api/company-profile")
-# Отдельный маршрут без вложенных путей: вклад статей, числа Google скрыты (решение 110).
-ALLOWED_EXACT_GET = ("/api/site/articles-contribution",)
+# Только точные пути. Вклад скрывает Google (решение 110), визиты используют только Метрику.
+ALLOWED_EXACT_GET = ("/api/site/articles-contribution", "/api/site/article-visits")
 # Внутри разрешенного префикса: заявка на удаление данных клиента (Issue #195) поддержке не видна, как и подключения
 DENIED_GET = ("/api/me/deletion-request",)
 

@@ -33,6 +33,7 @@ awk '
     gsub(/[[:space:]]+/, "", n)
     gsub(/^[[:space:]"\x27]+|[[:space:]"\x27]+$/, "", v)
     if (n == "ECHO_SIGNUP" && (v == "allowlist" || v == "closed")) print n ": " v
+    else if (n == "ECHO_PAID_ACCESS" && (v == "observe" || v == "enforce")) print n ": " v " (для новых процессов)"
     else if (n == "ECHO_GOOGLE_SCOPES" && (v == "gsc" || v == "gsc,ga4")) print n ": " v
     else if (n == "ECHO_ADMIN_INVITE_MAIL" && (v == "on" || v == "off")) print n ": " v
     else if (n == "ECHO_COMPANY_PROFILE" && (v == "off" || v == "all")) print n ": " v
@@ -42,6 +43,7 @@ awk '
   }
   sec && !/^== / && /[^[:space:]]/ {
     if ($0 ~ /^ECHO_SIGNUP: (allowlist|closed|не задан)$/ || $0 ~ /^ECHO_SIGNUP_ALLOWLIST: (не задан|задан, записей: [0-9]+)$/ \
+        || $0 ~ /^ECHO_PAID_ACCESS: ((observe|enforce) \(для новых процессов\)|ошибка настройки)$/ \
         || $0 ~ /^ECHO_GOOGLE_SCOPES: (gsc|gsc,ga4|не задан)$/ || $0 ~ /^ECHO_ADMIN_INVITE_MAIL: (on|off|не задан)$/ \
         || $0 ~ /^ECHO_COMPANY_PROFILE: (off|all|не задан|clients, клиентов: [0-9]+)$/ \
         || $0 ~ /^ECHO_GH_PROTECTED_REPO_IDS: (не задан|задан|задан, номеров: [0-9]+)$/ \

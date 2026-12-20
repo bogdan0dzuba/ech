@@ -13,7 +13,7 @@ from fastapi.testclient import TestClient
 from helpers import ORIGIN, sign_in
 from sqlalchemy import select, text
 
-from echo_api import client_invite_mail, mail
+from echo_api import client_invite_mail, mail, work_access
 from echo_api import service_package as sp
 from echo_api import yandex_oauth as y
 from echo_api.email_routes import get_mailer
@@ -442,9 +442,42 @@ def test_signup_check_holds_invite_until_commit(boss, box, db):
 def _prepare_paid(boss, db):
     p = plan(db)
     response = boss.post(f"{URL}/prepare", headers=H, json={
-        "company": "Тестовая компания", "plan_id": str(p.id), "price_minor": 125000, "months": 1})
+        "start_on": sp.today().isoformat(),
+        "email": "shop@mail.ru", "company": "Тестовая компания", "plan_id": str(p.id),
+        "price_minor": 125000, "months": 1})
     assert response.status_code == 201, response.text
     return response.json()["id"]
+
+
+def test_prepare_rejects_registered_email_before_creating_card(boss, db, monkeypatch):
+    monkeypatch.setenv("ECHO_PAID_ACCESS", "enforce")
+    p = plan(db)
+    db.add(AppUser(email="existing@mail.ru", email_verified_at=now(), display_name="Клиент"))
+    db.commit()
+    before = len(list(db.scalars(select(Client.id))))
+    response = boss.post(f"{URL}/prepare", headers=H, json={
+        "start_on": sp.today().isoformat(),
+        "email": " Existing@Mail.ru ", "company": "Компания", "plan_id": str(p.id)})
+    assert (response.status_code, response.json()) == (409, {"error": "already_registered"})
+    assert len(list(db.scalars(select(Client.id)))) == before
+    assert not db.scalar(select(PlatformAuditLog.id).where(PlatformAuditLog.action == "client.prepare"))
+
+
+def test_prepare_requires_valid_email_without_creating_card(boss, db, monkeypatch):
+    monkeypatch.setenv("ECHO_PAID_ACCESS", "enforce")
+    p = plan(db)
+    before = len(list(db.scalars(select(Client.id))))
+    invalid = boss.post(f"{URL}/prepare", headers=H, json={
+        "start_on": sp.today().isoformat(),
+        "email": "invalid", "company": "Компания", "plan_id": str(p.id)})
+    missing = boss.post(f"{URL}/prepare", headers=H, json={
+        "start_on": sp.today().isoformat(), "company": "Компания", "plan_id": str(p.id)})
+    no_date = boss.post(f"{URL}/prepare", headers=H, json={
+        "email": "new@mail.ru", "company": "Компания", "plan_id": str(p.id)})
+    assert no_date.status_code == 422
+    assert (invalid.status_code, invalid.json()) == (400, {"error": "invalid_email"})
+    assert missing.status_code == 422
+    assert len(list(db.scalars(select(Client.id)))) == before
 
 
 def _pay(boss, cid):
@@ -454,6 +487,29 @@ def _pay(boss, cid):
         "period_to": (sp.add_months(today, 1) - timedelta(days=1)).isoformat()})
     assert response.status_code == 200, response.text
     return response.json()["id"]
+
+
+def test_future_paid_package_allows_invitation_and_login_but_not_work(boss, box, db, monkeypatch):
+    monkeypatch.setenv("ECHO_PAID_ACCESS", "enforce")
+    today = sp.today()
+    start = today + timedelta(days=3)
+    p = plan(db)
+    prepared = boss.post(f"{URL}/prepare", headers=H, json={
+        "email": "shop@mail.ru", "company": "Тестовая компания", "plan_id": str(p.id),
+        "price_minor": 125000, "months": 1, "start_on": start.isoformat()})
+    assert prepared.status_code == 201, prepared.text
+    cid = prepared.json()["id"]
+    payment = boss.post(f"/api/admin/finance/clients/{cid}/payments", headers=H, json={
+        "amount_minor": 125000, "paid_on": today.isoformat(), "period_from": start.isoformat(),
+        "period_to": (sp.add_months(start, 1) - timedelta(days=1)).isoformat()})
+    assert payment.status_code == 200, payment.text
+    invitation = invite(boss, prepared_client_id=cid)
+    assert invitation.status_code == 201, invitation.text
+    customer, login = email_login(box, "shop@mail.ru")
+    assert login.status_code == 200 and login.json()["created"]
+    assert [c["id"] for c in customer.get("/api/me").json()["projects"]] == [cid]
+    db.expire_all()
+    assert not work_access.allows(db, uuid.UUID(cid), "generate", on=today)
 
 
 def test_prepared_card_requires_payment_and_goes_to_its_only_owner(boss, box, db, monkeypatch):
@@ -543,3 +599,29 @@ def test_yandex_claims_same_prepared_card_and_existing_owner_keeps_login(boss, d
     again = TestClient(app, follow_redirects=False)
     assert "auth_error" not in sign_in(again).headers["location"]
     assert again.get("/api/me").json()["client"]["id"] == cid
+
+
+def test_paid_invite_cannot_claim_card_for_existing_account(boss, box, db, monkeypatch):
+    monkeypatch.setenv("ECHO_PAID_ACCESS", "enforce")
+    cid = _prepare_paid(boss, db)
+    _pay(boss, cid)
+    email = "invited@example.org"
+    response = invite(boss, email, prepared_client_id=cid, contact_name="Анна")
+    assert response.status_code == 201
+    iid = uuid.UUID(response.json()["item"]["id"])
+
+    # Адрес мог оказаться привязан к существующему аккаунту после приглашения.
+    user = AppUser(email=email, email_verified_at=now(), display_name="Клиент")
+    own = Client(name="Своя карточка", slug="c-existing01")
+    db.add_all([user, own])
+    db.flush()
+    db.add(Membership(user_id=user.id, client_id=own.id, role="owner"))
+    db.commit()
+
+    customer, login = email_login(box, email)
+    assert login.status_code == 200
+    assert [c["id"] for c in customer.get("/api/me").json()["projects"]] == [str(own.id)]
+    db.expire_all()
+    assert db.scalar(select(Membership.user_id).where(Membership.client_id == uuid.UUID(cid))) is None
+    assert db.get(AccessGrant, iid).used_at is None
+    assert db.get(Client, uuid.UUID(cid)).contact_name is None

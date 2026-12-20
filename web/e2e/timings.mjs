@@ -63,4 +63,6 @@ export const timings = {
   "siteHealthExpired": {"iphone13": 974, "desktop": 1014},
   "siteHealthNoSite": {"iphone13": 1170, "desktop": 1064},
   "siteHealthRevoked": {"iphone13": 2348, "desktop": 2106},
+  "mySitesSettings": {"iphone13": 5000, "desktop": 5000},
+  "proposalPrint": {"iphone13": 5000, "desktop": 5000},
 };

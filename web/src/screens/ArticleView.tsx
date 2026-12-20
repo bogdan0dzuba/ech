@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { Link, useParams } from "react-router-dom";
+import { Link, useParams, useSearchParams } from "react-router-dom";
 import { useApi } from "../api/context";
 import { useMe } from "../auth/session";
 import { isOwner } from "../roles";
@@ -165,6 +165,8 @@ function Decision({ a, onDone, onStale }: { a: ArticleDetail; onDone: (a: Articl
 
 export default function ArticleView() {
   const { id = "" } = useParams();
+  const [params] = useSearchParams();
+  const listPath = params.get("section") === "published" ? "/articles?section=published" : "/articles";
   const api = useApi();
   const me = useMe();
   const q = useAsync(() => api.getArticle(id), [api, id]);
@@ -181,7 +183,7 @@ export default function ArticleView() {
       <>
         <PageHead title="Статья" />
         <ErrorState title={notFound ? "Такой статьи нет" : "Не удалось загрузить статью"} hint={notFound ? "Возможно, ссылка устарела." : errorText(q.error)} onRetry={notFound ? undefined : q.retry} />
-        <Link to="/articles">К списку статей</Link>
+        <Link to={listPath}>К списку статей</Link>
       </>
     );
   }
@@ -190,7 +192,7 @@ export default function ArticleView() {
   return (
     <>
       <PageHead title={a.title} sub={<span className="row" style={{ gap: 8 }}><Badge tone={st.tone}>{st.label}</Badge><span className="small">{articleDateCaption(a.status, a.publish_at, fmtDate, a.publish_target) ?? `Обновлена: ${fmtDate(a.updated_at)}`}</span></span>}>
-        <Link className="btn sm" to="/articles">К списку</Link>
+        <Link className="btn sm" to={listPath}>К списку</Link>
       </PageHead>
       {notice && <Banner kind="warn">{notice}</Banner>}
       {a.publish_target && publishBlocked(a.status, a.publish_target) && (

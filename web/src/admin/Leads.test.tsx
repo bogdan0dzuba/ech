@@ -254,8 +254,54 @@ describe("Заявки аудита", () => {
 describe("Сбор контактов: включение", () => {
   const base = () => ({ listAuditLeads: vi.fn().mockResolvedValue(page([])) });
 
+  async function openSettings(api: Partial<Api>) {
+    open(api);
+    fireEvent.click(await screen.findByRole("tab", { name: "Настройки" }));
+  }
+
+  it("рабочая доска не показывает настройки, при переходе скрывает контакт и возвращается к прежнему виду", async () => {
+    const set = vi.fn();
+    const off = vi.fn();
+    open({
+      getSales: vi.fn().mockResolvedValue({ enabled: false }),
+      listAuditLeads: vi.fn().mockResolvedValue(page([lead("a")])),
+      getAuditConsent: vi.fn().mockResolvedValue(consent()),
+      revealAuditLead: vi.fn().mockResolvedValue({ id: "a", kind: "telegram", value: "@demo_contact" }),
+      setAuditConsent: set, disableAuditConsent: off,
+    });
+    fireEvent.click(await screen.findByText("Доска"));
+    expect(screen.queryByText("Сбор контактов")).toBeNull();
+    expect(screen.queryByText("Как поступает заявка")).toBeNull();
+    expect(screen.getByText("Отзыв согласия")).toBeTruthy();
+    fireEvent.click(screen.getByText("Показать контакт"));
+    await screen.findByTestId("contact-value");
+    fireEvent.click(screen.getByRole("tab", { name: "Настройки" }));
+    const settings = screen.getByRole("tabpanel", { name: "Настройки" });
+    expect(within(settings).getByText("Как поступает заявка")).toBeTruthy();
+    expect(within(settings).getByText(/Сбор выключен/)).toBeTruthy();
+    expect(screen.queryByRole("article")).toBeNull();
+    expect(screen.queryByTestId("contact-value")).toBeNull();
+    fireEvent.keyDown(screen.getByRole("tab", { name: "Настройки" }), { key: "Home" });
+    expect(screen.getByRole("tab", { name: "Заявки", selected: true })).toBeTruthy();
+    expect(screen.getByRole("article", { name: "a.example" })).toBeTruthy();
+    expect(screen.queryByTestId("contact-value")).toBeNull();
+    expect(set).not.toHaveBeenCalled();
+    expect(off).not.toHaveBeenCalled();
+  });
+
+  it("переход к заявкам сбрасывает незавершенные подтверждения суперадмина", async () => {
+    await openSettings({ ...base(), getAuditConsent: vi.fn().mockResolvedValue(consent()) });
+    fireEvent.change(screen.getByLabelText(/Версия текста согласия/), { target: { value: "2026-12-10" } });
+    fireEvent.click(screen.getByLabelText("Первое условие"));
+    fireEvent.click(screen.getByRole("tab", { name: "Заявки" }));
+    fireEvent.keyDown(screen.getByRole("tab", { name: "Заявки" }), { key: "ArrowRight" });
+    expect((screen.getByLabelText(/Версия текста согласия/) as HTMLInputElement).value).toBe("");
+    expect((screen.getByLabelText("Первое условие") as HTMLInputElement).checked).toBe(false);
+    expect((screen.getByText("Включить сбор контактов") as HTMLButtonElement).disabled).toBe(true);
+  });
+
   it("кнопка включения закрыта, пока нет версии, всех подтверждений, ключа и очистки", async () => {
-    open({ ...base(), getAuditConsent: vi.fn().mockResolvedValue(consent({ retention_fresh: false })) });
+    await openSettings({ ...base(), getAuditConsent: vi.fn().mockResolvedValue(consent({ retention_fresh: false })) });
     const button = (await screen.findByText("Включить сбор контактов")) as HTMLButtonElement;
     fireEvent.change(screen.getByLabelText(/Версия текста согласия/), { target: { value: "2026-12-10" } });
     fireEvent.click(screen.getByLabelText("Первое условие"));
@@ -266,7 +312,7 @@ describe("Сбор контактов: включение", () => {
 
   it("включает для введенной версии с подтвержденным списком и показывает новое состояние", async () => {
     const set = vi.fn().mockResolvedValue(consent({ enabled: true, version: "2026-12-10", source: "setting" }));
-    open({ ...base(), getAuditConsent: vi.fn().mockResolvedValue(consent()), setAuditConsent: set });
+    await openSettings({ ...base(), getAuditConsent: vi.fn().mockResolvedValue(consent()), setAuditConsent: set });
     const button = (await screen.findByText("Включить сбор контактов")) as HTMLButtonElement;
     expect(button.disabled).toBe(true);
     fireEvent.change(screen.getByLabelText(/Версия текста согласия/), { target: { value: "10.12.2026" } });
@@ -283,7 +329,7 @@ describe("Сбор контактов: включение", () => {
 
   it("нужен свежий вход: плашка с полем кода из приложения", async () => {
     const set = vi.fn().mockRejectedValue(new ApiRequestError("reauth_required", 403));
-    open({ ...base(), getAuditConsent: vi.fn().mockResolvedValue(consent()), setAuditConsent: set });
+    await openSettings({ ...base(), getAuditConsent: vi.fn().mockResolvedValue(consent()), setAuditConsent: set });
     fireEvent.change(await screen.findByLabelText(/Версия текста согласия/), { target: { value: "2026-12-10" } });
     fireEvent.click(screen.getByLabelText("Первое условие"));
     fireEvent.click(screen.getByLabelText("Второе условие"));
@@ -293,28 +339,28 @@ describe("Сбор контактов: включение", () => {
   });
 
   it("переменная окружения задана: сообщаем, что она сбор не включает", async () => {
-    open({ ...base(), getAuditConsent: vi.fn().mockResolvedValue(consent({ env_ignored: true })) });
+    await openSettings({ ...base(), getAuditConsent: vi.fn().mockResolvedValue(consent({ env_ignored: true })) });
     expect(await screen.findByText(/она сбор не включает/)).toBeTruthy();
     expect(screen.getByText("Выключен")).toBeTruthy();
   });
 
   it("выключение: вызывает сервер и показывает «Выключен»", async () => {
     const off = vi.fn().mockResolvedValue(consent());
-    open({ ...base(), getAuditConsent: vi.fn().mockResolvedValue(consent({ enabled: true, version: "2026-12-10", source: "setting" })), disableAuditConsent: off });
+    await openSettings({ ...base(), getAuditConsent: vi.fn().mockResolvedValue(consent({ enabled: true, version: "2026-12-10", source: "setting" })), disableAuditConsent: off });
     fireEvent.click(await screen.findByText("Выключить сбор"));
     await waitFor(() => expect(off).toHaveBeenCalled());
     expect(await screen.findByText("Выключен")).toBeTruthy();
   });
 
   it("админ без прав суперадмина видит состояние, но не форму включения", async () => {
-    open({ ...base(), getAuditConsent: vi.fn().mockResolvedValue(consent({ can_edit: false })) });
+    await openSettings({ ...base(), getAuditConsent: vi.fn().mockResolvedValue(consent({ can_edit: false })) });
     expect(await screen.findByText(/может только суперадмин/)).toBeTruthy();
     expect(screen.queryByText("Включить сбор контактов")).toBeNull();
   });
 
   it("серверная ошибка условия переведена по-русски", async () => {
     const set = vi.fn().mockRejectedValue(new ApiRequestError("retention_not_running", 409));
-    open({ ...base(), getAuditConsent: vi.fn().mockResolvedValue(consent()), setAuditConsent: set });
+    await openSettings({ ...base(), getAuditConsent: vi.fn().mockResolvedValue(consent()), setAuditConsent: set });
     fireEvent.change(await screen.findByLabelText(/Версия текста согласия/), { target: { value: "2026-12-10" } });
     fireEvent.click(screen.getByLabelText("Первое условие"));
     fireEvent.click(screen.getByLabelText("Второе условие"));

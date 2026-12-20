@@ -116,7 +116,7 @@ def _admin_routes():
 def _call(c, route, headers=H):
     path, method = route
     for name in ("{key_id}", "{user_id}", "{invite_id}", "{grant_id}", "{client_id}", "{import_id}", "{report_id}",
-                 "{request_id}", "{publication_id}"):
+                 "{request_id}", "{publication_id}", "{proposal_id}", "{cost_id}"):
         path = path.replace(name, "00000000-0000-0000-0000-000000000000")
     return c.request(method, path, headers=headers, json={} if method in ("POST", "PATCH", "PUT") else None)
 
@@ -199,6 +199,11 @@ FINANCE = {("/api/admin/finance", "GET"), ("/api/admin/finance/accounts", "POST"
            ("/api/admin/finance/imports", "GET"), ("/api/admin/finance/imports/{import_id}/confirm", "POST"),
            ("/api/admin/finance/imports/{import_id}/reject", "POST"),  # счета и выписки (Issues #67, #68)
            # раздел «leads» (Issue #202): закрыт по умолчанию, то же поведение
+           ("/api/admin/audit-leads/{report_id}/proposals", "GET"),
+           ("/api/admin/audit-leads/{report_id}/proposals", "POST"),
+           ("/api/admin/audit-leads/{report_id}/proposals/{proposal_id}/approve", "POST"),
+           ("/api/admin/sales", "GET"), ("/api/admin/sales/{report_id}", "GET"),
+           ("/api/admin/sales/{report_id}", "POST"),
            ("/api/admin/audit-leads", "GET"), ("/api/admin/audit-leads/erase-by-contact", "POST"),
            ("/api/admin/audit-leads/{report_id}/contact", "POST"),
            ("/api/admin/audit-leads/{report_id}/pdf", "POST"),
@@ -233,7 +238,12 @@ SUPER_ONLY = {
     ("/api/admin/clients/{client_id}/internal", "POST"),  # внутренний проект вне выручки (решение 945)
 }
 # статусы и оплаты клиентов: тоже раздел «finance» (Issue #93)
-PAYMENTS = {("/api/admin/finance/clients", "GET"), ("/api/admin/finance/clients/{client_id}", "GET"),
+PAYMENTS = {("/api/admin/finance/lead-credit", "GET"), ("/api/admin/finance/lead-credit", "POST"),
+            ("/api/admin/finance/organizations", "GET"), ("/api/admin/finance/organizations", "POST"),
+            ("/api/admin/finance/organizations/projects/{client_id}", "PUT"),
+            ("/api/admin/finance/costs", "POST"), ("/api/admin/finance/costs/{cost_id}/void", "POST"),
+            ("/api/admin/finance/profitability", "GET"),
+            ("/api/admin/finance/clients", "GET"), ("/api/admin/finance/clients/{client_id}", "GET"),
             ("/api/admin/finance/clients/{client_id}/status", "POST"),
             ("/api/admin/finance/clients/{client_id}/payments", "POST"),
             ("/api/admin/finance/payments/{payment_id}/void", "POST"),

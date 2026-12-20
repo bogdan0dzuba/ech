@@ -1,0 +1,208 @@
+import uuid
+from datetime import UTC, datetime, timedelta
+
+import pytest
+from fastapi.testclient import TestClient
+from sqlalchemy import func, select, text
+from sqlalchemy.exc import DBAPIError
+from test_admin_team import login_as, user
+from test_audit_leads import H, make_lead, row
+from test_audit_leads import boss as boss
+
+from echo_api import audit_checks, audit_leads
+from echo_api.main import app
+from echo_api.models import Client, PlatformAuditLog
+from echo_api.proposals import AuditProposal
+
+PHONE = "+79990000001"
+CONTENT = {
+    "package": "Сопровождение сайта",
+    "prerequisites": "Согласовать темы и открыть чтение счетчика.",
+    "validity": "14 дней после утверждения",
+    "conclusion": "Предлагаем начать с устранения ошибок на главной.",
+    "terms": "Работы согласуем перед началом.",
+    "duration": "30 дней",
+    "scope": "Проверка и подготовка трех рекомендаций.",
+    "price": "25 000 рублей",
+    "first_month_plan": "Проверяем страницы, согласуем изменения и повторяем диагностику.",
+}
+
+
+@pytest.fixture
+def enabled(monkeypatch):
+    monkeypatch.setenv("ECHO_SALES_WORKSPACE", "on")
+
+
+def report(db, *, kind="phone", status="in_work", days=1, client=None):
+    contact = PHONE if kind == "phone" else "@example_test"
+    rid = make_lead(db, "example.net", kind=kind, value=contact, status=status, days=days, client=client)
+    audit = row(db, rid)
+    audit.checked_at = datetime(2026, 12, 10, 10, 30, tzinfo=UTC)
+    audit.url = "https://example.net/private-parameter"
+    audit.result = {
+        "checks": [
+            {"id": "robots", "status": "problem", "title": "Сырой заголовок", "summary": PHONE},
+            {"id": "geo_structured_data", "status": "ok", "summary": "admin-private@example.net"},
+            {"id": "geo_contacts", "status": "ok", "summary": "лишние контакты"},
+        ],
+        "pages": {"status": "ok", "checked": 3, "issues": [{"pages": ["/private-parameter"]}]},
+        "internal_note": "Служебное примечание",
+    }
+    db.commit()
+    return rid
+
+
+def path(rid):
+    return f"/api/admin/audit-leads/{rid}/proposals"
+
+
+def create(boss, rid, content=CONTENT):
+    response = boss.post(path(rid), json=content, headers=H)
+    assert response.status_code == 201, response.text
+    return response.json()
+
+
+def test_snapshot_and_manual_approval_without_contact_or_raw_audit(boss, db, enabled):
+    rid = report(db)
+    original = boss.get(path(rid))
+    assert original.status_code == 200 and original.headers["cache-control"] == "no-store"
+    body = original.json()
+    assert body["enabled"] and not body["items"]
+    source = body["source"]
+    assert source["site"] == "example.net" and source["page_sample"] == 3
+    assert source["checked_at"].startswith("2026-12-10")
+    assert {"area": "search", "title": "Правила для поисковых роботов", "status": "problem",
+            "summary": "Файл robots.txt"} in source["findings"]
+    assert any(item["area"] == "ai" and item["status"] == "ok" for item in source["findings"])
+
+    draft = create(boss, rid)
+    assert draft["status"] == "draft" and draft["version"] == 1
+    assert draft["created_at"] and draft["author"] and draft["approved_at"] is None
+    assert draft["content"] == CONTENT and draft["source"] == source
+    approve_path = f"{path(rid)}/{draft['id']}/approve"
+    confirmed = boss.post(approve_path, headers=H)
+    assert confirmed.status_code == 200
+    approved = confirmed.json()
+    assert approved["status"] == "approved" and approved["approved_at"] and approved["approved_by"]
+    assert boss.post(approve_path, headers=H).json() == approved
+    assert boss.post(f"{path(report(db))}/{draft['id']}/approve", headers=H).status_code == 404
+
+    second = create(boss, rid, {**CONTENT, "price": "27 000 рублей"})
+    assert second["version"] == 2 and second["status"] == "draft"
+    versions = boss.get(path(rid))
+    assert versions.json()["items"] == [second, approved]
+    for r in (original, confirmed, versions):
+        for secret in (PHONE, "admin-private", "private-parameter", "лишние контакты", "Служебное примечание"):
+            assert secret not in r.text
+    actions = list(db.scalars(select(PlatformAuditLog).where(PlatformAuditLog.action.like("audit_proposal.%"))
+                              .order_by(PlatformAuditLog.id)))
+    assert [entry.action for entry in actions] == ["audit_proposal.create", "audit_proposal.approve",
+                                                   "audit_proposal.create"]
+    assert all(set(entry.detail) == {"report_id", "version"} for entry in actions)
+    with pytest.raises(DBAPIError, match="Недопустимое изменение версии предложения"):
+        db.execute(text("UPDATE audit_proposal SET author = 'Другое имя' WHERE id = :id"),
+                   {"id": uuid.UUID(approved["id"])})
+    db.rollback()
+
+
+def test_source_uses_saved_diagnostics_and_versions_keep_their_snapshot(boss, db, enabled):
+    rid = report(db)
+    audit = row(db, rid)
+    audit.result = audit_checks.build(
+        {"status": "ok", "robots": {"status": "ok", "exists": True, "blocks_all": True}},
+        {"status": "ok", "pages": [
+            {"url": "https://example.net/private-parameter", "status": 200, "title": "Проверка"},
+        ]},
+    )
+    db.commit()
+    draft = create(boss, rid)
+    compare = {finding["title"]: finding["status"] for finding in draft["source"]["findings"]}
+    assert compare["Правила для поисковых роботов"] == "problem"
+    assert compare["Разрешение индексировать главную"] == "no_data"
+    assert draft["source"]["page_sample"] == 1
+    assert "private-parameter" not in str(draft["source"])
+    approve_path = f"{path(rid)}/{draft['id']}/approve"
+    approved = boss.post(approve_path, headers=H).json()
+    assert approved["status"] == "approved"
+
+    row(db, rid).result = audit_checks.build(
+        {"status": "ok", "robots": {"status": "ok", "exists": True, "blocks_all": False}},
+    )
+    db.commit()
+    listed = boss.get(path(rid)).json()
+    assert next(finding for finding in listed["source"]["findings"]
+                if finding["title"] == "Правила для поисковых роботов")["status"] == "ok"
+    assert listed["source"]["page_sample"] is None
+    assert listed["items"] == [approved]
+
+
+def test_proposals_off_and_validation(boss, db, monkeypatch):
+    monkeypatch.delenv("ECHO_SALES_WORKSPACE", raising=False)
+    rid = report(db)
+    response = boss.get(path(rid))
+    assert response.status_code == 200 and response.json()["enabled"] is False
+    assert boss.post(path(rid), json=CONTENT, headers=H).json() == {"error": "proposals_disabled"}
+    assert db.scalar(select(func.count()).select_from(AuditProposal)) == 0
+
+    monkeypatch.setenv("ECHO_SALES_WORKSPACE", "on")
+    for invalid in (
+        {**CONTENT, "prerequisites": PHONE}, {**CONTENT, "package": ""}, {**CONTENT, "validity": " "},
+        {**CONTENT, "terms": "   "}, {**CONTENT, "price": "x" * 121},
+        {**CONTENT, "note": "Служебные заметки"}, {**CONTENT, "terms": f"Телефон {PHONE}"},
+    ):
+        response = boss.post(path(rid), json=invalid, headers=H)
+        assert response.status_code == 422 and response.json() == {"error": "invalid_request"}
+    assert db.scalar(select(func.count()).select_from(AuditProposal)) == 0
+    draft = create(boss, rid)
+
+    monkeypatch.setenv("ECHO_SALES_WORKSPACE", "off")
+    assert boss.get(path(rid)).json()["items"] == []
+    assert boss.post(f"{path(rid)}/{draft['id']}/approve", headers=H).json() == {"error": "proposals_disabled"}
+
+
+def test_proposal_routes_require_leads_permission(boss, db, gw, enabled):
+    rid = report(db)
+    draft = create(boss, rid)
+    uri = path(rid)
+    approve = f"{uri}/{draft['id']}/approve"
+    anonymous = TestClient(app, follow_redirects=False)
+    client, _ = login_as(gw, "5231", "testclient")
+    manager, _ = login_as(gw, "5232", "testmanager")
+    assert boss.post("/api/admin/admins", json={"login": "testmanager"}, headers=H).status_code < 300
+    for session, error in ((anonymous, "unauthorized"), (client, "admin_only"), (manager, "section_closed")):
+        assert session.get(uri).json() == {"error": error}
+        assert session.post(uri, json=CONTENT, headers=H).json() == {"error": error}
+        assert session.post(approve, headers=H).json() == {"error": error}
+
+    manager_id = user(db, "testmanager").id
+    sections = boss.put(f"/api/admin/admins/{manager_id}/sections", json={"sections": ["leads"]}, headers=H)
+    assert sections.status_code == 200
+    assert manager.get(uri).status_code == 200
+    assert manager.post(approve, headers=H).status_code == 200
+
+
+def test_ineligible_lead_revocation_and_expiry(boss, db, enabled):
+    for rid in (report(db, kind="telegram"), report(db, status="new"), report(db, days=366)):
+        assert boss.get(path(rid)).status_code in (404, 409)
+        assert boss.post(path(rid), json=CONTENT, headers=H).status_code in (404, 409)
+
+    client = Client(name="Тестовый клиент", slug="proposal-revocation-example")
+    db.add(client)
+    db.commit()
+    retained = report(db, client=client.id)
+    uncoupled = report(db)
+    expired = report(db)
+    for rid in (retained, uncoupled, expired):
+        create(boss, rid)
+    for rid in (retained, uncoupled):
+        response = boss.post(f"/api/admin/audit-leads/{rid}/erase", json={"reason": "revocation"}, headers=H)
+        assert response.status_code == 200
+        assert boss.get(path(rid)).status_code == 404
+    assert row(db, retained).lead_at is None and row(db, uncoupled) is None
+
+    row(db, expired).lead_at = datetime.now(UTC) - timedelta(days=366)
+    db.commit()
+    assert boss.get(path(expired)).status_code == 404
+    audit_leads.purge_expired(db)
+    assert row(db, expired).lead_at is None
+    assert db.scalar(select(func.count()).select_from(AuditProposal)) == 0

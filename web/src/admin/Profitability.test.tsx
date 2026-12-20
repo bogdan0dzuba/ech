@@ -1,0 +1,117 @@
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { describe, expect, it, vi } from "vitest";
+import { ApiProvider } from "../api/context";
+import { ApiRequestError, type Api } from "../api/types";
+import Profitability from "./Profitability";
+import type { ProfitabilityReport } from "./profitabilityTypes";
+
+const report = (scenario = false): ProfitabilityReport => ({
+  month: "2026-12", today: "2026-12-19", through: "2026-12-19", by_articles: scenario,
+  organizations: [], grouping_until: "2026-12-19T13:00:00+03:00",
+  sites: [{
+    organization_id: null, organization_state: "missing", id: "c1", name: "Проект 1", site_url: null, articles: 2, accrued_minor: 1900, covered_minor: 1000,
+    accrual_state: "estimated", marked_minor: 9300, direct_minor: 2000, models_minor: null, unknown_probes: 0,
+    conflict: false, margin_minor: -100, share_minor: scenario ? 125 : null, result_minor: scenario ? -225 : null,
+  }],
+  entries: [{
+    id: "cost1", client_id: "c1", kind: "work", state: "document", occurred_on: "2026-12-02",
+    amount_minor: 2000, model_name: null, tokens_in: null, tokens_out: null,
+  }],
+  transactions: [{ id: "tx1", client_id: "c1", occurred_on: "2026-12-02", amount_minor: 2000 }],
+  subscription_minor: 125, allocated_minor: scenario ? 125 : null, direct_minor: 2000,
+});
+
+function show(over: Partial<Api> = {}) {
+  const api = {
+    getProfitability: vi.fn(async (_month: string, allocate: boolean) => report(allocate)),
+    recordSiteCost: vi.fn().mockResolvedValue({ id: "cost1" }),
+    voidSiteCost: vi.fn().mockResolvedValue({ id: "cost1" }),
+    ...over,
+  };
+  render(<ApiProvider api={api as Api}><Profitability /></ApiProvider>);
+  return api;
+}
+
+describe("Прибыльность", () => {
+  it("закрытый раздел не показывает суммы", async () => {
+    show({ getProfitability: vi.fn().mockRejectedValue(new ApiRequestError("section_closed", 403)) });
+    expect(await screen.findByText("Раздел закрыт")).toBeTruthy();
+    expect(screen.queryByText("Внести расход")).toBeNull();
+  });
+
+  it("сценарий по статьям меняет только запрос отчета", async () => {
+    const api = show();
+    const checkbox = await screen.findByRole("checkbox");
+    expect(screen.getByText(/Модели — нет данных/)).toBeTruthy();
+    expect(screen.getByText(/^-1,00\s₽/)).toBeTruthy();
+    expect(screen.queryByText("До налогов по сценарию")).toBeNull();
+    fireEvent.click(checkbox);
+    expect(await screen.findByText(/^-2,25\s₽/)).toBeTruthy();
+    expect(api.getProfitability).toHaveBeenLastCalledWith("", true);
+    expect(api.recordSiteCost).not.toHaveBeenCalled();
+    expect(api.voidSiteCost).not.toHaveBeenCalled();
+  });
+
+  it("передает копейки и номер операции, блокирует повторный ввод по ответу сервера", async () => {
+    const save = vi.fn().mockRejectedValue(new ApiRequestError("duplicate_cost", 409));
+    show({ recordSiteCost: save });
+    fireEvent.click(await screen.findByText("Внести расход"));
+    const submit = screen.getByRole("button", { name: "Записать расход" }) as HTMLButtonElement;
+    expect(submit.disabled).toBe(true);
+    fireEvent.change(screen.getByLabelText("Проект"), { target: { value: "c1" } });
+    fireEvent.change(screen.getByLabelText("Сумма в рублях"), { target: { value: "35,16" } });
+    fireEvent.change(screen.getByLabelText("Номер операции поставщика"), { target: { value: "invoice-17" } });
+    fireEvent.click(submit);
+    expect(await screen.findByText(/уже использованы/)).toBeTruthy();
+    expect(save).toHaveBeenCalledWith(expect.objectContaining({ client_id: "c1", amount_minor: 3516, operation_key: "invoice-17" }));
+  });
+
+  it("связывает запись с выпиской только после выбора и подтверждения", async () => {
+    const api = show();
+    fireEvent.click(await screen.findByText("Сверить"));
+    fireEvent.change(screen.getByLabelText("Совпадающая операция"), { target: { value: "tx1" } });
+    expect(api.recordSiteCost).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByText("Подтвердить связь"));
+    await waitFor(() => expect(api.recordSiteCost).toHaveBeenCalledWith({ existing_cost_id: "cost1", fin_transaction_id: "tx1" }));
+  });
+
+  it("аннулирование требует отдельного подтверждения, затем запрашивается новая сводка", async () => {
+    const api = show();
+    fireEvent.click(await screen.findByText("Аннулировать"));
+    expect(api.voidSiteCost).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByText("Подтвердить аннулирование"));
+    expect(api.voidSiteCost).toHaveBeenCalledWith("cost1");
+    await waitFor(() => expect(api.getProfitability).toHaveBeenCalledTimes(2));
+  });
+
+  it("сводит только неизменный состав и оставляет сайты с перерывом или без связи отдельно", async () => {
+    const data = report();
+    const first = data.sites[0];
+    data.sites = [
+      { ...first, organization_id: "org", organization_state: "linked" },
+      { ...first, id: "c2", name: "Проект 2", organization_id: "org", organization_state: "linked", direct_minor: null },
+      { ...first, id: "c3", name: "Проект 3", organization_state: "changed" },
+      { ...first, id: "c4", name: "Проект 4" },
+    ];
+    data.organizations = [{
+      id: "org", label: "Компания", site_ids: ["c1", "c2"], articles: 4, marked_minor: 18600,
+      accrued_minor: 3800, covered_minor: 2000, direct_minor: null, models_minor: null,
+      unknown_probes: 0, conflict: false, margin_minor: null, share_minor: null, result_minor: null,
+    }];
+    const api = show({ getProfitability: vi.fn().mockResolvedValue(data) });
+    fireEvent.click(await screen.findByRole("button", { name: "По организациям" }));
+    const grouped = within(screen.getByRole("table", { name: "По организациям" }));
+    expect(grouped.getByText("Компания")).toBeTruthy();
+    expect(grouped.getByText(/38,00\s₽/)).toBeTruthy();
+    expect(grouped.getAllByText("нет данных").length).toBeGreaterThanOrEqual(2);
+    expect(grouped.queryByText("Доля подписки")).toBeNull();
+    const rest = within(screen.getByRole("table", { name: "По сайтам" }));
+    expect(rest.queryByText("Проект 1")).toBeNull();
+    expect(rest.getByText("Проект 3")).toBeTruthy();
+    expect(rest.getByText("Проект 4")).toBeTruthy();
+    expect(rest.getByText(/Привязка менялась/)).toBeTruthy();
+    expect(rest.getByText("Нет подтвержденной организации")).toBeTruthy();
+    expect(api.getProfitability).toHaveBeenCalledTimes(1);
+    expect(api.recordSiteCost).not.toHaveBeenCalled();
+  });
+});

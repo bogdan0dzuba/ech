@@ -9,6 +9,10 @@ from fastapi import HTTPException
 from echo_api import article_contribution_routes as routes
 
 
+def connection():
+    return SimpleNamespace(execute=lambda query: SimpleNamespace(all=lambda: [(1, 21), (2, 22), (3, 23)]))
+
+
 def test_visits_use_client_scope_and_complete_days(monkeypatch):
     client = SimpleNamespace(client=SimpleNamespace(id=42), support=None)
     calls = []
@@ -40,10 +44,11 @@ def test_visits_use_client_scope_and_complete_days(monkeypatch):
             SimpleNamespace(source="google_search", publication_id=2, visits=99),
         ],
     )
-    result = routes.get_article_visits("28", client, None)
+    result = routes.get_article_visits("28", client, connection())
     assert calls == [(42, date(2026, 11, 19), date(2026, 12, 16), True)]
     assert [row["visits"] for row in result["items"]] == [4, 0, None]
     assert result["status"] == "ok"
+    assert [r["article_id"] for r in result["items"]] == ["21", "22", "23"]
 
 
 def test_incomplete_window_never_returns_partial_or_zero(monkeypatch):
@@ -55,8 +60,8 @@ def test_incomplete_window_never_returns_partial_or_zero(monkeypatch):
     monkeypatch.setattr(
         routes.article_results, "site_pages", lambda *a: [(1, "https://example.test/a", date(2026, 1, 1))]
     )
-    result = routes.get_article_visits("28", client, None)
+    result = routes.get_article_visits("28", client, connection())
     assert result["reason"] == "days_missing"
     assert result["items"][0]["visits"] is None
     with pytest.raises(HTTPException):
-        routes.get_article_visits("7", client, None)
+        routes.get_article_visits("7", client, connection())

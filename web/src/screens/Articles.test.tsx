@@ -24,7 +24,7 @@ function show(items: ArticleSummary[]) {
 describe("список статей", () => {
   it("кнопка «Результаты» только у вышедшей статьи, карточка грузится после нажатия", async () => {
     const get = show([a("a1", "published", "Вышла"), a("a2", "in_review", "Ждет решения статья")]);
-    await userEvent.click(await screen.findByRole("tab", { name: /Все/ }));
+    await userEvent.selectOptions(await screen.findByLabelText("Статус статьи"), "all");
     expect(screen.getAllByRole("button", { name: /Результаты статьи/ })).toHaveLength(1);
     expect(get).not.toHaveBeenCalled();
     await userEvent.click(screen.getByRole("button", { name: /Результаты статьи «Вышла»/ }));
@@ -34,18 +34,25 @@ describe("список статей", () => {
     expect(screen.queryByRole("region", { name: "В поиске: показы и переходы" })).toBeNull();
   });
 
-  it("вкладки со счетчиками; пустой раздел говорит об этом словами", async () => {
+  it("ровно две вкладки, фильтр статусов со счетчиками", async () => {
     show([a("a2", "in_review", "Ждет решения статья")]);
-    expect(await screen.findByRole("tab", { name: /Ждут решения 1/ })).toBeTruthy();
-    await userEvent.click(screen.getByRole("tab", { name: /Опубликованные 0/ }));
+    expect(await screen.findByRole("option", { name: "Ждут решения (1)" })).toBeTruthy();
+    expect(screen.getAllByRole("tab").map((tab) => tab.textContent)).toEqual(["В работе", "Опубликованы"]);
+    await userEvent.selectOptions(screen.getByLabelText("Статус статьи"), "published");
     expect(screen.getByText("В этом разделе пусто")).toBeTruthy();
   });
 
   it("вкладка публикаций открывает список, возвращение сохраняет согласование", async () => {
     render(<ApiProvider api={{ listArticles: vi.fn().mockResolvedValue([a("a2", "in_review", "Ждет решения статья")]), listPublished: vi.fn().mockResolvedValue({ site_host: null, items: [] }), listPublishedResults: vi.fn().mockResolvedValue({ google: "ok", min_age_days: 14, items: [] }) } as unknown as Api}><MemoryRouter><Articles /></MemoryRouter></ApiProvider>);
-    await userEvent.click(await screen.findByRole("tab", { name: "Публикации по площадкам" }));
+    await userEvent.click(await screen.findByRole("tab", { name: "Опубликованы" }));
     expect(await screen.findByText("Пока ничего не вышло")).toBeTruthy();
-    await userEvent.click(screen.getByRole("tab", { name: "Согласование и история" }));
+    await userEvent.click(screen.getByRole("tab", { name: "В работе" }));
     expect(screen.getByText("Ждет решения статья")).toBeTruthy();
+  });
+
+  it("прямая ссылка открывает вкладку опубликованных материалов", async () => {
+    render(<ApiProvider api={{ listArticles: vi.fn().mockResolvedValue([]), listPublished: vi.fn().mockResolvedValue({ site_host: null, items: [] }), listPublishedResults: vi.fn().mockResolvedValue({ google: "ok", min_age_days: 14, items: [] }) } as unknown as Api}><MemoryRouter initialEntries={["/articles?section=published"]}><Articles /></MemoryRouter></ApiProvider>);
+    expect((await screen.findByRole("tab", { name: "Опубликованы" })).getAttribute("aria-selected")).toBe("true");
+    expect(await screen.findByText("Пока ничего не вышло")).toBeTruthy();
   });
 });

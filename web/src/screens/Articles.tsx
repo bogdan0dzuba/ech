@@ -1,5 +1,5 @@
 import { useId, useState } from "react";
-import { Link } from "react-router-dom";
+import { Link, useSearchParams } from "react-router-dom";
 import { useApi } from "../api/context";
 import type { ArticleStatus, ArticleSummary } from "../api/types";
 import { errorText } from "../errors";
@@ -15,9 +15,9 @@ import { PublishedList } from "./Published";
 type Filter = "review" | "work" | "published" | "all";
 const FILTERS: { id: Filter; label: string; match: (s: ArticleStatus) => boolean }[] = [
   { id: "review", label: "Ждут решения", match: (s) => s === "in_review" },
-  { id: "work", label: "В работе", match: (s) => ["draft", "revision_requested", "approved", "scheduled", "awaiting_merge", "awaiting_page", "failed", "withdrawn"].includes(s) },
-  { id: "published", label: "Опубликованные", match: (s) => s === "published" },
-  { id: "all", label: "Все", match: () => true },
+  { id: "work", label: "Подготовка", match: (s) => ["draft", "revision_requested", "approved", "scheduled", "awaiting_merge", "awaiting_page", "failed", "withdrawn"].includes(s) },
+  { id: "published", label: "Вышедшие", match: (s) => s === "published" },
+  { id: "all", label: "Все статусы", match: () => true },
 ];
 
 const caption = (a: ArticleSummary) =>
@@ -30,8 +30,9 @@ const caption = (a: ArticleSummary) =>
 export default function Articles() {
   const api = useApi();
   const q = useAsync(() => api.listArticles(), [api]);
+  const [params] = useSearchParams();
   const [filter, setFilter] = useState<Filter>("review");
-  const [section, setSection] = useState<"work" | "published">("work");
+  const [section, setSection] = useState<"work" | "published">(() => params.get("section") === "published" ? "published" : "work");
   const [open, setOpen] = useState<Set<string>>(new Set());
   const uid = useId();
 
@@ -47,16 +48,12 @@ export default function Articles() {
     <>
       <BlogStatusLine />
       <PageHead title="Статьи на согласовании и в работе" sub={waiting > 0 ? `${plural(waiting, "статья ждет", "статьи ждут", "статей ждут")} вашего решения. Без вашего согласия ничего не публикуется.` : "Вы утверждаете статью, потом она выходит по расписанию."} />
-      <ScrollTabs label="Раздел статей" idPrefix="articles-section" value={section} onChange={setSection} items={[{ id: "work", label: "Согласование и история" }, { id: "published", label: "Публикации по площадкам" }]} />
+      <ScrollTabs label="Раздел статей" idPrefix="articles-section" value={section} onChange={setSection} items={[{ id: "work", label: "В работе" }, { id: "published", label: "Опубликованы" }]} />
       {section === "published" ? <PublishedList /> : <>
       <p className="small"><Link to="/strategy">Открыть план месяца</Link></p>
-      <ScrollTabs
-        label="Фильтр статей"
-        idPrefix="articles-filter"
-        value={filter}
-        onChange={setFilter}
-        items={FILTERS.map((x) => ({ id: x.id, label: `${x.label} ${items.filter((a) => x.match(a.status)).length}` }))}
-      />
+      <label>Статус статьи <select value={filter} onChange={(e) => setFilter(e.target.value as Filter)}>
+        {FILTERS.map((x) => <option key={x.id} value={x.id}>{x.label} ({items.filter((a) => x.match(a.status)).length})</option>)}
+      </select></label>
       {shown.length === 0 ? (
         <EmptyState title={items.length === 0 ? "Статей пока нет" : "В этом разделе пусто"}>
           {items.length === 0 ? "Как только появится первая статья на утверждение, она будет здесь." : "Выберите другой раздел."}

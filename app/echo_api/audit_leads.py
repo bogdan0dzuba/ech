@@ -140,11 +140,13 @@ def _cursor(value: str | None):
         raise LeadError("bad_cursor", 422) from None
 
 
-def list_leads(db: Session, status: str | None, before: str | None, limit: int) -> dict:
+def list_leads(db: Session, status: str | None, before: str | None, limit: int, *, scope=None) -> dict:
     if status is not None and status not in STATUSES:
         raise LeadError("bad_status", 422)
     query = (select(AuditReport).where(AuditReport.lead_at.is_not(None))
              .order_by(AuditReport.lead_at.desc(), AuditReport.id.desc()).limit(limit + 1))
+    if scope is not None:
+        query = query.where(AuditReport.id.in_(scope))
     if status:
         query = query.where(AuditReport.lead_status == status)
     cur = _cursor(before)
@@ -161,10 +163,12 @@ def list_leads(db: Session, status: str | None, before: str | None, limit: int) 
     return {"items": [lead_view(r) for r in rows], "next_before": next_cursor}
 
 
-def counts(db: Session) -> dict:
+def counts(db: Session, *, scope=None) -> dict:
     out = {s: 0 for s in STATUSES}
-    for status, n in db.execute(select(AuditReport.lead_status, func.count()).where(AuditReport.lead_at.is_not(None))
-                                .group_by(AuditReport.lead_status)):
+    query = select(AuditReport.lead_status, func.count()).where(AuditReport.lead_at.is_not(None))
+    if scope is not None:
+        query = query.where(AuditReport.id.in_(scope))
+    for status, n in db.execute(query.group_by(AuditReport.lead_status)):
         out[status] = n
     out["total"] = sum(out[s] for s in STATUSES)
     return out
@@ -218,6 +222,9 @@ def set_status(db: Session, actor: AppUser, report_id, status: str) -> dict:
         raise LeadError("bad_transition", 409)
     before = row.lead_status
     row.lead_status = status
+    from echo_api import sales
+
+    sales.stage_changed(db, actor, row)
     _log(db, actor, "audit_lead.status", row.id, before=before, after=status)
     db.commit()
     return lead_view(row)

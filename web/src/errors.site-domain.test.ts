@@ -7,5 +7,7 @@ describe("смена домена сайта", () => {
     const text = errorText(new ApiRequestError("site_domain_locked", 409));
     expect(text).toContain("Домен этого сайта");
     expect(text).toContain("Напишите нам");
+    expect(text).toContain("отдельный проект");
+    expect(text).toContain("Оплата автоматически не переносится");
   });
 });

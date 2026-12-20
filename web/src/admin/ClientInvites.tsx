@@ -144,7 +144,7 @@ function InviteForm({ data, busy, error, onSubmit, onCancel }: { data: ClientInv
   return (
     <form className="card stack" onSubmit={(e) => void submit(e)} noValidate aria-label="Пригласить клиента">
       <h2>Пригласить клиента</h2>
-      <p className="muted">{data.paid_only ? "Выберите карточку с действующим оплаченным тарифом. На эту почту придет приглашение. Код для входа клиент запросит сам." : INVITE_HINT}</p>
+      <p className="muted">{data.paid_only ? "Выберите карточку клиента. Если первый день тарифа уже оплачен, пригласить клиента можно до старта работ. Перед отправкой проверим почту и оплату. Код для входа клиент запросит сам." : INVITE_HINT}</p>
       {data.signup_closed && <p className="hint">{SIGNUP_CLOSED_NOTE}</p>}
       <div className="field">
         <label htmlFor="ci-email">Электронная почта клиента</label>

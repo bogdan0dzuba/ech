@@ -599,3 +599,29 @@ def test_yandex_claims_same_prepared_card_and_existing_owner_keeps_login(boss, d
     again = TestClient(app, follow_redirects=False)
     assert "auth_error" not in sign_in(again).headers["location"]
     assert again.get("/api/me").json()["client"]["id"] == cid
+
+
+def test_paid_invite_cannot_claim_card_for_existing_account(boss, box, db, monkeypatch):
+    monkeypatch.setenv("ECHO_PAID_ACCESS", "enforce")
+    cid = _prepare_paid(boss, db)
+    _pay(boss, cid)
+    email = "invited@example.org"
+    response = invite(boss, email, prepared_client_id=cid, contact_name="Анна")
+    assert response.status_code == 201
+    iid = uuid.UUID(response.json()["item"]["id"])
+
+    # Адрес мог оказаться привязан к существующему аккаунту после приглашения.
+    user = AppUser(email=email, email_verified_at=now(), display_name="Клиент")
+    own = Client(name="Своя карточка", slug="c-existing01")
+    db.add_all([user, own])
+    db.flush()
+    db.add(Membership(user_id=user.id, client_id=own.id, role="owner"))
+    db.commit()
+
+    customer, login = email_login(box, email)
+    assert login.status_code == 200
+    assert [c["id"] for c in customer.get("/api/me").json()["projects"]] == [str(own.id)]
+    db.expire_all()
+    assert db.scalar(select(Membership.user_id).where(Membership.client_id == uuid.UUID(cid))) is None
+    assert db.get(AccessGrant, iid).used_at is None
+    assert db.get(Client, uuid.UUID(cid)).contact_name is None

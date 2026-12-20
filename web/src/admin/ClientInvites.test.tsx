@@ -50,6 +50,7 @@ describe("Пригласить клиента (админка)", () => {
     expect((await screen.findByRole("link", { name: "Внести оплату" })).getAttribute("href")).toBe("/admin/finance/payments/c1?from=invite");
     expect(api.createClientInvite).not.toHaveBeenCalled();
     await userEvent.click(screen.getByRole("button", { name: "Пригласить клиента" }));
+    expect(screen.getByText(/Если первый день тарифа уже оплачен, пригласить клиента можно до старта работ/)).toBeTruthy();
     expect(screen.queryByLabelText("Вид")).toBeNull();
     await userEvent.type(screen.getByLabelText("Электронная почта клиента"), "new@mail.ru");
     await userEvent.click(screen.getByRole("button", { name: "Отправить приглашение" }));

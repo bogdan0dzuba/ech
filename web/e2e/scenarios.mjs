@@ -5,6 +5,9 @@ const homeReady = async (page) => {
   // ответы о шагах (бриф, доступ, блог, статьи) пришли: пока они в пути, шаг без ответа скрыт, и «шага нет» доказывает ничего
   await page.locator('[data-launch][data-pending="false"]').first().waitFor();
 };
+// Видимость с ожиданием: элемент, который появляется вслед за уже найденным соседом, на занятом runner рисуется позже.
+// Проверка не ослаблена: элемента нет за 10 с -> провал.
+const visible = (locator, timeout = 10000) => locator.waitFor({ state: "visible", timeout }).then(() => true, () => false);
 // После изменения размера даем браузеру обработать resize и пересчитать раскладку.
 const afterResize = (page) => page.evaluate(() => new Promise((resolve) =>
   requestAnimationFrame(() => requestAnimationFrame(resolve))));
@@ -372,7 +375,7 @@ export const scenarios = {
     // экран «Подключение блога»: найденный раздел сразу виден, сами в Тильду не ставим, первым идет помощник, записей домена нет
     await page.locator("[data-blog-address]").waitFor();
     check((await page.locator("[data-blog-address]").innerText()) === "https://cloudflare.example/blog/", "найденный раздел /blog/ показан адресом");
-    check(await page.getByText(/Мы нашли блог на вашем сайте/).isVisible(), "сказано, что блог найден");
+    check(await visible(page.getByText(/Мы нашли блог на вашем сайте/)), "сказано, что блог найден");
     check((await page.getByRole("heading", { name: "Блог на вашем поддомене" }).count()) === 0, "поддомен не навязывается");
     check((await page.locator(".dns-rec").count()) === 0, "записей домена нет");
     await noOverflow(page, "блог найден");
@@ -1768,7 +1771,7 @@ export const scenarios = {
     await page.getByText(/Google подключен\. Теперь выберите сайт Search Console в мастере подключения/).waitFor();
     check(!page.url().includes("connected="), "параметр connected убран из адреса");
     check((await page.getByText(/ресурс GA4|частично/).count()) === 0, "возврат из Google: GA4 выбирать не зовем, не «частично»");
-    check(await page.getByText("Google Search Console").first().isVisible(), "шаг Search Console в запуске");
+    check(await visible(page.getByText("Google Search Console").first()), "шаг Search Console в запуске");
     await homeReady(page);
     check((await page.locator('[data-step="ga4"]').count()) === 0, "шага GA4 в запуске нет");
     check((await page.locator('[data-step="search_console"]').getByText("По желанию", { exact: true }).count()) === 1, "шаг Search Console помечен «по желанию»");

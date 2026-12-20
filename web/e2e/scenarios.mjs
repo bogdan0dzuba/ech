@@ -1075,14 +1075,31 @@ export const scenarios = {
     await page.keyboard.press("Escape");
     await shot("clients-list");
     // поиск по почте оставляет одного клиента, счетчики и сброс работают
-    await page.getByRole("searchbox").fill("ventprom");
-    await page.getByRole("searchbox").press("Enter");
-    await page.getByText(/Найдено: 1 из \d+/).waitFor();
+    const search = page.getByRole("searchbox");
+    await search.scrollIntoViewIfNeeded();
+    await search.click();
+    await search.fill("ventprom");
+    await search.press("Enter");
+    // Фильтр хранится в адресе. Пока идет загрузка, список еще показывает предыдущий ответ.
+    const waitClients = async (step, action) => {
+      try {
+        await action;
+      } catch (error) {
+        throw new Error(`${step}: ${error.message}`, { cause: error });
+      }
+    };
+    await waitClients("поиск в адресе", page.waitForURL((url) => url.searchParams.get("q") === "ventprom"));
+    await waitClients("результат поиска", page.getByText(/Найдено: 1 из \d+/).waitFor());
     check((await page.getByRole("link", { name: "Echo AI (демо)" }).count()) === 0, "поиск скрыл остальных");
-    await page.getByRole("button", { name: "Сбросить" }).first().click();
-    await page.getByRole("link", { name: "Echo AI (демо)" }).waitFor();
-    // карточка
-    await page.getByRole("link", { name: "ВентПром (демо)" }).click();
+    await page.getByRole("button", { name: "Сбросить", exact: true }).click();
+    await waitClients("сброс поиска", page.waitForURL((url) => url.pathname === "/admin/clients" && !url.searchParams.has("q")));
+    await waitClients("полный список", page.getByRole("link", { name: "Echo AI (демо)" }).waitFor());
+    check((await search.inputValue()) === "", "после сброса поиск пуст");
+    // На телефоне после сброса список меняет высоту. Ссылка должна быть видна между панелями навигации.
+    const clientLink = page.getByRole("link", { name: "ВентПром (демо)", exact: true });
+    await clientLink.evaluate((el) => el.scrollIntoView({ block: "center", behavior: "instant" }));
+    await clientLink.click();
+    await waitClients("открытие клиента", page.waitForURL((url) => url.pathname === "/admin/clients/c2"));
     await page.getByRole("heading", { name: "ВентПром (демо)", level: 1 }).waitFor();
     await page.getByText("Что дальше").first().waitFor();
     // ход работы (client_progress): что мешает сейчас и кто действует, шаги по порядку

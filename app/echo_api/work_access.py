@@ -81,6 +81,15 @@ def activation_access(db: Session, client_id) -> bool:
             _result(db, client_id, sp.today(), delivery=False, lock=True, setup=True, activating=True) is None)
 
 
+def _ended_without_replacement(client_id, *, paid_only: bool):
+    """Признак для отображения. Даже бесплатный открытый пакет заменяет прежний статус."""
+    packages = select(ServicePackage.id).where(ServicePackage.client_id == client_id)
+    ended = packages.where(ServicePackage.closed_reason == "ended")
+    if paid_only:
+        ended = ended.where(ServicePackage.kind == "paid")
+    return ended.exists() & ~packages.where(ServicePackage.closed_at.is_(None)).exists()
+
+
 def project_state(db: Session, client_id) -> str:
     """Короткое пояснение для владельца сайта. Полномочия на действие проверяются заново при запуске."""
     on = sp.today()
@@ -92,6 +101,8 @@ def project_state(db: Session, client_id) -> str:
             if not db.scalar(select(Client.internal).where(Client.id == client_id)):
                 return "scheduled" if on < pkg.started_on else "finishing"
         return "enabled"
+    if reason == "paid_package_required" and db.scalar(select(_ended_without_replacement(client_id, paid_only=True))):
+        return "completed"
     return {"paid_package_required": "setup", "payment_required": "awaiting_payment",
             "ended": "completed"}.get(reason, "paused")
 
@@ -132,10 +143,7 @@ def _report(db: Session, on: date, *, limit: int | None = None, offset: int = 0)
     if limit is not None:
         # Снятый тариф без замены в сводке по-прежнему означает отсутствие платного пакета.
         # Для сотрудника уточняем причину без запроса на каждый договор.
-        packages = select(ServicePackage.id).where(ServicePackage.client_id == Client.id)
-        ended = packages.where(ServicePackage.closed_reason == "ended").exists()
-        current = packages.where(ServicePackage.closed_at.is_(None)).exists()
-        query = select(Client.id, ended & ~current).order_by(Client.id)
+        query = select(Client.id, _ended_without_replacement(Client.id, paid_only=False)).order_by(Client.id)
     for cid, closed in db.execute(query):
         # Одна проверка на проект. Сдача остатка разрешена, а запуск новых работ уже нет.
         result = _result(db, cid, on, delivery=True)

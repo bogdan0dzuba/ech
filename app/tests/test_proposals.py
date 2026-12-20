@@ -222,9 +222,16 @@ def test_contacts_in_proposal_fields_are_rejected_without_logging_payload(boss, 
         payload = {**CONTENT, field: f"Связь {value}", "expected_lead_at": stamp}
         response = boss.post(uri, json=payload, headers=H)
         assert (response.status_code, response.json()) == (422, {"error": "invalid_request"}), field
+    # Пять пар цифр в расписании не отличить от номера. Проверяем и формат из подсказки кабинета.
+    schedule = {**CONTENT, "terms": "19.12 10.30 11.45", "expected_lead_at": stamp}
+    response = boss.post(uri, json=schedule, headers=H)
+    assert (response.status_code, response.json()) == (422, {"error": "invalid_request"})
     assert not db.scalar(select(AuditProposal.id))
     assert not db.scalar(select(PlatformAuditLog.id).where(PlatformAuditLog.action == "audit_proposal.create"))
-    clean = {**CONTENT, "price": "1 250 000 рублей", "validity": "До 30.12.2026", "duration": "30 дней"}
+    clean = {
+        **CONTENT, "price": "1 250 000 рублей", "validity": "До 30.12.2026", "duration": "30 дней",
+        "terms": "19 декабря с 10:30 до 11:45",
+    }
     assert create(boss, rid, clean)["content"] == clean
 
 

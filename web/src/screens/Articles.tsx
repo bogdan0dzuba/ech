@@ -41,11 +41,15 @@ export default function Articles() {
   const selected = filter ?? (waiting && !hold ? "review" : "all");
   const f = FILTERS.find((x) => x.id === selected)!;
   const shown = items.filter((a) => f.match(a.status));
-  const sub = hold === "scheduled"
-    ? "История статей и их статусы сохранены до начала работ."
-    : hold === "paused"
-      ? "История статей и их статусы сохранены на время паузы."
-      : waiting > 0
+  const sub = hold
+    ? {
+      scheduled: "История статей и их статусы сохранены до начала работ.",
+      paused: "История статей и их статусы сохранены на время паузы.",
+      setup: "Здесь можно посмотреть сохраненные материалы. Согласование пока недоступно.",
+      awaiting_payment: "До подтверждения оплаты статьи доступны только для просмотра.",
+      completed: "Здесь сохранена история статей. Согласование завершено.",
+    }[hold]
+    : waiting > 0
         ? `${plural(waiting, "статья ждет", "статьи ждут", "статей ждут")} вашего решения. Без вашего согласия ничего не публикуется.`
         : "Вы утверждаете статью, потом она выходит по расписанию.";
   return (
@@ -57,7 +61,7 @@ export default function Articles() {
       </select></label>
       {shown.length === 0 ? (
         <EmptyState title={items.length === 0 ? "В работе пока нет статей" : "Нет статей с таким статусом"}>
-          {items.length === 0 ? "Как только появится первая статья на утверждение, она будет здесь." : "Выберите другой статус."}
+          {items.length === 0 ? !hold && "Как только появится первая статья на утверждение, она будет здесь." : "Выберите другой статус."}
         </EmptyState>
       ) : (
         <section className="alist" aria-label="Статьи">

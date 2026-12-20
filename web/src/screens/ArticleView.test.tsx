@@ -2,7 +2,7 @@ import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter, Route, Routes, Link } from "react-router-dom";
 import { describe, expect, it, vi } from "vitest";
-import type { Api } from "../api/types";
+import type { Api, Project } from "../api/types";
 import { createMockApi } from "../api/mock";
 import { ApiProvider } from "../api/context";
 import { ApiRequestError } from "../api/types";
@@ -20,7 +20,7 @@ function Ready({ children }: { children: React.ReactNode }) {
   return state.status === "ready" ? <>{children}</> : null;
 }
 
-function setup(wrap?: (api: Api) => Api, scenario = "connected", promotion?: "paused" | "scheduled") {
+function setup(wrap?: (api: Api) => Api, scenario = "connected", promotion?: Project["promotion"]) {
   const base = createMockApi(memoryStorage(), `?mock=${scenario}&mock_login=1${promotion ? "&mock_promotion=" + promotion : ""}`);
   const api = wrap ? wrap(base) : base;
   return render(
@@ -40,7 +40,7 @@ function setup(wrap?: (api: Api) => Api, scenario = "connected", promotion?: "pa
 }
 
 describe("статья на утверждение", () => {
-  it.each(["scheduled", "paused"] as const)("при %s показывает текст без призыва к решению", async (promotion) => {
+  it.each(["scheduled", "paused", "setup", "completed", "awaiting_payment"] as const)("при %s показывает текст без призыва к решению", async (promotion) => {
     setup(undefined, "connected", promotion);
     await screen.findByRole("heading", { name: /Расчет воздухообмена/ });
     expect(screen.getByText("На согласовании")).toBeTruthy();
@@ -74,6 +74,20 @@ describe("статья на утверждение", () => {
     await userEvent.click(screen.getByRole("button", { name: "Утвердить" }));
     await screen.findAllByText("Утверждена");
     expect(calls).toEqual([{ decision: "approve", content_sha256: "mock-a1-v1" }]);
+  });
+
+  it("остановка работ в другой вкладке оставляет текст и убирает повторное утверждение даже при сбое обновления", async () => {
+    const decideArticle = vi.fn().mockRejectedValue(new ApiRequestError("work_unavailable", 409));
+    setup((api) => ({
+      ...api, decideArticle,
+      me: vi.fn().mockImplementationOnce(() => api.me()).mockRejectedValue(new Error("network")),
+    }));
+    await userEvent.click(await screen.findByRole("button", { name: "Утвердить" }));
+    expect(await screen.findByText(/Статья не утверждена/)).toBeTruthy();
+    expect(screen.getByRole("table")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Утвердить" })).toBeNull();
+    expect(screen.queryByText(/Ждет вашего решения/)).toBeNull();
+    expect(decideArticle).toHaveBeenCalledTimes(1);
   });
 
   it("устаревшая версия: сообщение и перезагрузка карточки", async () => {
@@ -128,6 +142,24 @@ describe("статья на утверждение", () => {
     expect(screen.queryByRole("button", { name: "Утвердить" })).toBeNull();
     expect(screen.getByText(/принимает только владелец кабинета/)).toBeTruthy();
   });
+
+  it("до старта участник видит сохраненную статью без просьбы принять решение и условий договора", async () => {
+    setup(undefined, "member", "scheduled");
+    await screen.findByRole("heading", { name: /Расчет воздухообмена/ });
+    expect(screen.getByText("На согласовании")).toBeTruthy();
+    expect(screen.getByRole("table")).toBeTruthy();
+    expect(document.body.textContent).not.toMatch(/вашего решения|принимает только владелец|выйдет|начало работ|оплат/i);
+  });
+
+  it.each(["scheduled", "setup", "awaiting_payment", "completed", "paused", "finishing", "enabled"])(
+    "демо не раскрывает участнику состояние %s и не останавливает сдачу остатка", async (state) => {
+      const api = createMockApi(memoryStorage(), `?mock=member&mock_login=1&mock_promotion=${state}`);
+      const current = (await api.me())?.projects?.find((p) => p.current);
+      expect(current?.role).toBe("member");
+      if (state === "finishing" || state === "enabled") expect(current).not.toHaveProperty("promotion");
+      else expect(current?.promotion).toBe("paused");
+    },
+  );
 
   it("version_required ведет себя как устаревшая версия: перезагрузка и предупреждение", async () => {
     let first = true;

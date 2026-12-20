@@ -99,6 +99,7 @@ import {
   type GoogleSiteInput,
   type GscSite,
   type Me,
+  type Project,
   type NotifyBot,
   type NotifyChat,
   type NotifyChatPatch,
@@ -1376,6 +1377,16 @@ function applyMockRepo(state: State, mode: string | null, github: string | null 
   );
 }
 
+/** Как в projects.listing, участник получает только общий признак остановки выбранного проекта. */
+function demoPromotion(state: string | null, role: Project["role"], current: boolean): Project["promotion"] {
+  if (state === "enabled" || state === "finishing") return role === "owner" ? state : undefined;
+  if (state === "scheduled" || state === "paused" || state === "setup" || state === "awaiting_payment" || state === "completed") {
+    if (role === "owner") return state;
+    if (current) return "paused";
+  }
+  return undefined;
+}
+
 export function createMockApi(storage: Storage = sessionStorage, search: string = location.search): Api {
   const params = new URLSearchParams(search);
   const asked = params.get("mock") as MockScenario | null;
@@ -2056,13 +2067,12 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       const all = [main, ...state.extraProjects];
       const now = all.find((p) => p.id === state.currentProject) ?? main;
       const role = state.scenario === "member" ? "member" : "owner";
-      const hold = params.get("mock_promotion");
+      const promotion = demoPromotion(params.get("mock_promotion"), role, now.id === main.id);
       return {
         user: { id: "u1", display_name: "Иван Петров", yandex_login: state.account.yandexLinked ? "ivan.petrov" : null, email: state.account.email, yandex_linked: state.account.yandexLinked },
         client: { id: now.id, name: now.name, slug: now.id === "c1" ? "ventprom" : now.id, site_off: now.id === "c1" ? siteOff : null },
         projects: all.map((p) => ({ id: p.id, name: p.name, slug: p.id === "c1" ? "ventprom" : p.id, role, site_url: p.site_url, current: p.id === now.id,
-          ...(p.id === "c1" && ((role === "owner" && (hold === "paused" || hold === "scheduled")) ||
-            (role === "member" && p.id === now.id && hold === "paused")) ? { promotion: hold } : {}) })),
+          ...(p.id === main.id && promotion ? { promotion } : {}) })),
         platform_role: state.scenario === "admin" ? "super_admin" : state.scenario === "staff" ? "admin" : "client",
         membership_role: state.scenario === "member" ? "member" : "owner",
         connections: state.google ? [state.connection, state.google] : [state.connection],

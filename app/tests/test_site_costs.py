@@ -231,7 +231,7 @@ def test_new_bank_cost_checks_scope_and_active_unlinked_documents(boss, db):  # 
     client, _ = make_client(db)
     other, _ = make_client(db)
     protected = [item(other.id, operation_key="other-site-001"),
-                 item(client.id, occurred_on="2026-12-03", operation_key="other-day-001"),
+                 item(client.id, occurred_on="2026-12-06", operation_key="other-day-001"),
                  item(client.id, amount_minor=126, operation_key="other-amount-001")]
     for body in protected:
         assert boss.post(COST, json=body, headers=H).status_code == 200
@@ -472,6 +472,44 @@ def test_resumed_site_excludes_overlapping_pauses_from_profit_and_coverage(boss,
     assert row["margin_minor"] == 1175
 
 
+def test_historical_pause_before_closure_without_resume(boss, db, monkeypatch):  # noqa: F811
+    from echo_api.finance import payment_routes
+
+    client, _ = contract(db, price=3100, months=2, started=date(2026, 11, 1), at=ON)
+    db.add(ClientPayment(client_id=client.id, amount_minor=3100, paid_on=date(2026, 11, 1),
+                         period_from=date(2026, 11, 1), period_to=date(2026, 11, 30)))
+    db.commit()
+    for month, day, state in ((11, 20, "suspended"), (12, 2, "closed")):
+        at = datetime(2026, month, day, tzinfo=payments.MSK)
+        monkeypatch.setattr(payment_routes, "now", lambda: at)
+        response = boss.post(f"{ROOT}/clients/{client.id}/status", json={"status": state}, headers=H)
+        assert response.status_code == 200, response.text
+    past = site(boss.get(REPORT + "?month=2026-11").json(), client.id)
+    assert past["accrual_state"] == "paused"
+    assert past["accrued_minor"] == past["covered_minor"] == 3100 * 19 // 30
+    current = site(boss.get(REPORT).json(), client.id)
+    assert current["accrued_minor"] is None and current["covered_minor"] is None
+    assert commerce.build(db, ON)[0]["business"]["estimated_month_minor"] is None
+
+
+@pytest.mark.parametrize("missing", ["suspend", "close", "mismatch", "future"])
+def test_historical_closure_requires_confirmed_pause_and_closure(db, missing):
+    client, pkg = contract(db, price=3100, months=2, started=date(2026, 11, 1), at=ON)
+    stop = datetime(2026, 11, 20, tzinfo=payments.MSK)
+    close = datetime(2026, 12, 20 if missing == "future" else 2, tzinfo=payments.MSK)
+    client.status, client.status_changed_at = "closed", close
+    if missing == "mismatch":
+        close += timedelta(hours=1)
+    for action, at in (("suspend", stop), ("close", close)):
+        if action != missing:
+            db.add(ServicePackageEvent(client_id=client.id, package_id=pkg.id, action=action, created_at=at))
+    db.commit()
+    report = costs.profitability(db, date(2026, 11, 1), date(2026, 11, 30), ON, False)
+    past = site(report, client.id)
+    assert past["accrual_state"] == "paused"
+    assert past["accrued_minor"] is None and past["covered_minor"] is None
+
+
 def test_historical_pause_continues_through_closure_until_resume(boss, db, monkeypatch):  # noqa: F811
     from echo_api.finance import payment_routes
 
@@ -510,13 +548,14 @@ def test_historical_site_pause_before_later_resume_and_replacement(boss, db):  #
 
 
 @pytest.mark.parametrize("bank_first", [False, True])
-def test_statement_day_after_document_requires_separate_cost_confirmation(boss, db, bank_first):  # noqa: F811
+@pytest.mark.parametrize("gap", [-3, -2, -1, 1, 2, 3])
+def test_nearby_statement_requires_separate_cost_confirmation(boss, db, bank_first, gap):  # noqa: F811
     client, _ = make_client(db)
     bank = tx(db, client.id, amount=125, direction="out")
     db.get(FinTransaction, uuid.UUID(bank)).occurred_on = START
     db.commit()
-    document = item(client.id, occurred_on="2026-11-30")
-    statement = item(client.id, occurred_on="2026-12-01", operation_key="next-day-debit", fin_transaction_id=bank)
+    document = item(client.id, occurred_on=(START - timedelta(days=gap)).isoformat())
+    statement = item(client.id, occurred_on="2026-12-01", operation_key="nearby-debit", fin_transaction_id=bank)
     first, second = (statement, document) if bank_first else (document, statement)
     assert boss.post(COST, json=first, headers=H).status_code == 200
     blocked = boss.post(COST, json=second, headers=H)
@@ -527,10 +566,37 @@ def test_statement_day_after_document_requires_separate_cost_confirmation(boss, 
 
 
 @pytest.mark.parametrize("bank_first", [False, True])
-def test_shared_next_day_warning_ignores_voided_cost(boss, db, bank_first):  # noqa: F811
+@pytest.mark.parametrize("gap", [-4, 4])
+def test_no_warning_four_days_apart(boss, db, bank_first, gap):  # noqa: F811
+    client, _ = make_client(db)
+    bank = tx(db, client.id, amount=125, direction="out")
+    document = item(client.id, occurred_on=(date(2026, 12, 2) - timedelta(days=gap)).isoformat())
+    statement = item(client.id, operation_key="distinct-debit", fin_transaction_id=bank)
+    for body in ((statement, document) if bank_first else (document, statement)):
+        assert boss.post(COST, json=body, headers=H).status_code == 200
+
+
+def test_same_day_link_takes_priority_over_nearby_document(boss, db):  # noqa: F811
+    client, _ = make_client(db)
+    nearby = item(client.id, occurred_on="2026-12-01", operation_key="earlier")
+    earlier = boss.post(COST, json=nearby, headers=H).json()
+    assert boss.post(COST, json=item(client.id), headers=H).status_code == 200
+    bank = tx(db, client.id, amount=125, direction="out")
+    statement = item(client.id, operation_key="same-day-debit", fin_transaction_id=bank, confirm_similar=True)
+    assert boss.post(COST, json=statement, headers=H).json() == {"error": "cost_link_required"}
+    wrong = {"existing_cost_id": earlier["id"], "fin_transaction_id": bank}
+    assert boss.post(COST, json=wrong, headers=H).json() == {"error": "cost_mismatch"}
+
+
+@pytest.mark.parametrize("bank_first", [False, True])
+@pytest.mark.parametrize("doc_day, debit_day", [(1, 2), (4, 7), (7, 4)])
+def test_shared_nearby_warning_ignores_voided_cost(boss, db, bank_first, doc_day, debit_day):  # noqa: F811
     bank = tx(db, None, amount=125, direction="out")
-    document = item(None, kind="claude", occurred_on="2026-12-01")
-    statement = item(None, kind="claude", operation_key="shared-debit", fin_transaction_id=bank)
+    db.get(FinTransaction, uuid.UUID(bank)).occurred_on = START.replace(day=debit_day)
+    db.commit()
+    document = item(None, kind="claude", occurred_on=START.replace(day=doc_day).isoformat())
+    statement = item(None, kind="claude", occurred_on=START.replace(day=debit_day).isoformat(),
+                     operation_key="shared-debit", fin_transaction_id=bank)
     first, second = (statement, document) if bank_first else (document, statement)
     saved = boss.post(COST, json=first, headers=H).json()
     blocked = boss.post(COST, json=second, headers=H)

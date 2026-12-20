@@ -95,8 +95,11 @@ def _accrual(client, pkg, periods, start, end, changed, history):
         return None, None, "changed"
     suspended = client.status == "suspended" and (
         client.status_changed_at is None or sp.local_day(client.status_changed_at) <= end)
-    paused = suspended or (client.site_off_at is not None and sp.local_day(client.site_off_at) <= end)
-    if client.status == "closed" or (paused and (client.internal or not pkg or pkg.kind != "paid")):
+    closed = client.status == "closed"
+    if closed and (client.status_changed_at is None or sp.local_day(client.status_changed_at) <= end):
+        return None, None, "paused"
+    paused = closed or suspended or (client.site_off_at is not None and sp.local_day(client.site_off_at) <= end)
+    if paused and (client.internal or not pkg or pkg.kind != "paid"):
         return None, None, "paused"
     if client.internal:
         return 0, 0, "internal"

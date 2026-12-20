@@ -1341,12 +1341,26 @@ export const scenarios = {
         state + ": запуск стратегии недоступен");
       await noOverflow(state + ": стратегия");
     }
-    await start("member", "/?mock_promotion=paused");
-    await page.getByRole("heading", { name: "Продвижение приостановлено" }).waitFor();
-    await page.getByRole("link", { name: "Вышедшие материалы" }).first().waitFor();
-    check(await page.getByText(/Плановая дата начала работ|Оплачен до|Ожидается оплата/i).count() === 0,
-      "участнику доступна история без условий договора");
-    await noOverflow("пауза у участника");
+    const terms = /Плановая дата начала работ|Начало продвижения запланировано|Оплачен до|Ожидается оплата|Ждем подтверждения оплаты/i;
+    for (const state of ["paused", "scheduled"]) {
+      await start("member", `/?mock_promotion=${state}`);
+      await page.getByRole("heading", { name: "Продвижение приостановлено" }).waitFor();
+      await page.getByRole("link", { name: "Вышедшие материалы" }).first().waitFor();
+      check(await page.getByText(terms).count() === 0 && await page.getByText(/выйдет/i).count() === 0,
+        state + ": участнику доступна история без условий договора и обещаний публикации");
+      await noOverflow(state + ": главная участника");
+    }
+    await start("member", "/articles?mock_promotion=awaiting_payment");
+    await page.getByLabel("Статус статьи").waitFor();
+    await page.getByText(/Продвижение приостановлено/).first().waitFor();
+    check(await page.getByText(terms).count() === 0 && await page.getByText(/вашего решения|выйдет|Требуется ваше действие: подключить блог/i).count() === 0,
+      "список статей участника без причины остановки и призывов к действию");
+    await page.getByRole("link", { name: /Расчет воздухообмена склада/ }).click();
+    await page.getByRole("heading", { name: /Расчет воздухообмена/ }).waitFor();
+    await page.getByText("На согласовании", { exact: true }).waitFor();
+    check(await page.getByText(terms).count() === 0 && await page.getByText(/вашего решения|выйдет/i).count() === 0,
+      "карточка статьи участника остается доступной для чтения");
+    await noOverflow("карточка статьи участника");
   },
 
   async articles({ page, check, go, noOverflow, noYo, shot, start }) {

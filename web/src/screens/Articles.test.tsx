@@ -90,7 +90,7 @@ describe("список статей", () => {
     expect(await screen.findByText("Черновик статьи")).toBeTruthy();
   });
 
-  it.each(["scheduled", "paused"] as const)("при состоянии %s сохраняет статьи, но не призывает принимать новые", async (promotion) => {
+  it.each(["scheduled", "paused", "setup", "awaiting_payment", "completed"] as const)("при состоянии %s сохраняет статьи, но не призывает принимать новые", async (promotion) => {
     const item = a("a2", "in_review", "Ждет решения статья");
     const me: Me = {
       user: { id: "u", display_name: "Иван", yandex_login: "ivan", email: null, yandex_linked: true },
@@ -107,7 +107,10 @@ describe("список статей", () => {
       </ApiProvider>,
     );
     expect(await screen.findByText("Ждет решения статья")).toBeTruthy();
-    expect(await screen.findByText(promotion === "scheduled" ? /сохранены до начала работ/ : /сохранены на время паузы/)).toBeTruthy();
+    expect(await screen.findByText({
+      scheduled: /сохранены до начала работ/, paused: /сохранены на время паузы/, setup: /Согласование пока недоступно/,
+      awaiting_payment: /только для просмотра/, completed: /сохранена история статей/,
+    }[promotion])).toBeTruthy();
     expect(screen.getByText("На согласовании")).toBeTruthy();
     expect(screen.getByText("Запланирована ранее")).toBeTruthy();
     expect(screen.getByRole("link", { name: /Раздел сайта/ })).toBeTruthy();

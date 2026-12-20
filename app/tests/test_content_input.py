@@ -262,6 +262,27 @@ def test_plan_without_human_ymyl_is_not_given_but_input_is(web, db, gw, monkeypa
     assert out["counts"]["plan_ymyl_missing"] == 1
 
 
+def test_partial_plan_only_needs_labels_for_eligible_rows(web, db, gw, monkeypatch):
+    from test_strategy_api import t
+    from test_strategy_steps import put_ymyl, view
+
+    boss, cid = ready(web, db, gw, monkeypatch, t("кухонный уголок", demand=3000),
+                      t("шкаф купе на заказ", asset="таблица"), t("диваны с доставкой"))
+    pending = run(db)
+    assert pending["counts"]["plan_ymyl_missing"] == 1
+    assert "plan_topics_dropped" not in pending["counts"]
+    assert "plan.tsv" not in item_of(pending)["files"]
+    (topic,) = view(boss, cid)["plan_topics"]
+    assert put_ymyl(boss, cid, topic["key"], "нет").status_code == 200
+    out = run(db)
+    item = item_of(out)
+    plan = item["files"]["plan.tsv"]
+    assert "кухонный уголок" in plan and "шкаф купе" not in plan and "диваны" not in plan
+    assert out["counts"]["plan_topics_dropped"] == 1
+    repeated = run(db, manifest_of(item))
+    assert not repeated["items"] and "plan_topics_dropped" not in repeated["counts"]
+
+
 def test_bad_ymyl_value_is_not_given(web, db, gw, monkeypatch):
     boss, cid = ready(web, db, gw, monkeypatch)
     give_ymyl(db, cid, "здоровье")
@@ -454,7 +475,7 @@ def test_main_refuses_bad_arguments_and_manifest(tmp_path, capsys):
 
 def test_every_count_key_is_whitelisted():
     for k in ("file_brief_public", "file_site_pages", "file_plan", "plan_ymyl_missing", "blocked", "too_large",
-              "deferred_size", "plan_stale_brief"):
+              "deferred_size", "plan_stale_brief", "plan_topics_dropped"):
         assert ci.COUNT_KEY.fullmatch(k)
     for code in list(gen.MESSAGES) + list(brief_mod.BriefError.__dict__.get("codes", [])):
         assert ci.COUNT_KEY.fullmatch("plan_" + code), code

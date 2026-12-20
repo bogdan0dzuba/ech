@@ -146,9 +146,9 @@ def _ymyl(db: Session, cid, plan: dict) -> tuple[dict, list]:
     left = [t for t in topics if not t["ymyl"]]
     # часть тем плана отсеяна выгрузкой (похоже на ПДн, короткий актив, пустой запрос, нет slug): молча готов шаг не
     # бывает, согласованная тема иначе не будет написана и никто об этом не узнает (приемка PR #833, С4)
-    dropped = sum(1 for x in prep["skipped"] if x.get("kind") == "topic_set")
+    dropped = gen.dropped_topics(prep)
     note = ("Отсеяно %d из %d тем плана (похоже на ПДн, короткий актив, пустой запрос или нет slug; причины в ручной "
-            "выгрузке): исправьте набор тем." % (dropped, len(plan["topics"]))) if dropped else ""
+            "выгрузке): исправьте набор тем." % (dropped, len(topics) + dropped)) if dropped else ""
     if left:
         prev = sum(1 for t in left if t["ymyl_prev"])
         text = "Тем без ymyl: %d. Назовите по брифу клиента ниже: без этого план не уходит в генерацию." % len(left)
@@ -156,7 +156,8 @@ def _ymyl(db: Session, cid, plan: dict) -> tuple[dict, list]:
             text += " Из них названо по прежнему брифу и ждет подтверждения: %d." % prev
         return _step("ymyl", False, "admin", (text + " " + note).strip(), "ymyl", code="ymyl_missing"), topics
     if dropped:
-        return _step("ymyl", False, "admin", "ymyl назван у всех остальных тем. " + note, "topics_input",
+        return _step("ymyl", False, "admin", "К передаче автору готова только часть плана. "
+                     "Тем с разметкой для выгрузки — %d. " % len(topics) + note, "topics_input",
                      code="topics_dropped"), topics
     if any(t["ymyl"] != "нет" for t in topics):
         # роль специалиста в брифе проверяют генератор и CI (ymyl-specialist): шаг ее не видит и «готово» не обещает

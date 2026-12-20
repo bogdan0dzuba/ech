@@ -1768,10 +1768,11 @@ export const scenarios = {
     await page.getByText(/Google подключен\. Теперь выберите сайт Search Console в мастере подключения/).waitFor();
     check(!page.url().includes("connected="), "параметр connected убран из адреса");
     check((await page.getByText(/ресурс GA4|частично/).count()) === 0, "возврат из Google: GA4 выбирать не зовем, не «частично»");
-    check(await page.getByText("Google Search Console").first().isVisible(), "шаг Search Console в запуске");
     await homeReady(page);
+    const searchConsole = page.locator('[data-step="search_console"]');
+    await searchConsole.getByText("Google Search Console").waitFor();
     check((await page.locator('[data-step="ga4"]').count()) === 0, "шага GA4 в запуске нет");
-    check((await page.locator('[data-step="search_console"]').getByText("По желанию", { exact: true }).count()) === 1, "шаг Search Console помечен «по желанию»");
+    check((await searchConsole.getByText("По желанию", { exact: true }).count()) === 1, "шаг Search Console помечен «по желанию»");
     await noOverflow("обзор после возврата из Google");
     await noYo("обзор после возврата из Google");
     await shot("g2-home-google");

@@ -23,6 +23,8 @@ export const timings = {
   "blogSection": {"iphone13": 5176, "desktop": 4832},
   "brief": {"iphone13": 4046, "desktop": 3345},
   "briefDraft": {"iphone13": 4889, "desktop": 4388},
+  // businessAndAudit замерен в Actions 50623275854.
+  "businessAndAudit": {"iphone13": 2785, "desktop": 2618},
   "companyEntrepreneurPath": {"iphone13": 4748, "desktop": 3801},
   "companyOff": {"iphone13": 2008, "desktop": 1591},
   "companySettings": {"iphone13": 4463, "desktop": 3750},
@@ -61,6 +63,4 @@ export const timings = {
   "siteHealthExpired": {"iphone13": 974, "desktop": 1014},
   "siteHealthNoSite": {"iphone13": 1170, "desktop": 1064},
   "siteHealthRevoked": {"iphone13": 2348, "desktop": 2106},
-  // До первого замера для новых сценариев берем стандартный вес из duration() в shards.mjs.
-  "businessAndAudit": {"iphone13": 5000, "desktop": 5000},
 };

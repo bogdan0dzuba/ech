@@ -1,10 +1,10 @@
 // Синхронизация «О компании» с сервером (решение 935, раздел 8.3а, пакет П3): гонки опроса и сохранения, смена проекта,
 // отказы 501 и 422, уход со страницы, двойное подтверждение. Случаи П1-П7 пришли из приемки «сломай» PR 977.
-import { act, fireEvent, render, renderHook, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, renderHook, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { ApiProvider } from "../api/context";
 import { createMockApi } from "../api/mock";
 import { activeProject, setActiveProject } from "../api/project";
@@ -12,7 +12,7 @@ import { ApiRequestError, type Api, type CompanyConfirmBody, type CompanyDraftOp
 import { SessionProvider, useSession } from "../auth/session";
 import { applyOps } from "../companyForm";
 import CompanyProfileScreen, { CompanyStep } from "./CompanyProfile";
-import { split422, useCompanyDraft } from "./companyProfile/useCompanyDraft";
+import { SAVE_DELAY_MS, split422, useCompanyDraft } from "./companyProfile/useCompanyDraft";
 import { resetCompanyOnCache, useCompanyOn } from "./companyProfile/useCompanyOn";
 
 function memoryStorage(): Storage {
@@ -101,33 +101,92 @@ function mount(api: Api) {
     </ApiProvider>,
   );
 }
+// Управляем только временем таймеров. Асинхронные ответы и React остаются в act.
+async function advance(ms: number) {
+  await act(async () => { await vi.advanceTimersByTimeAsync(ms); });
+}
+
+async function until<T>(check: () => T): Promise<T> {
+  const timeout = 6000;
+  for (let elapsed = 0; ; elapsed += 100) {
+    await advance(0);
+    try {
+      return check();
+    } catch (error) {
+      if (elapsed >= timeout) throw error;
+    }
+    await advance(100);
+  }
+}
+
+// При таймауте Vitest завершает тест до его finally. Восстанавливаем часы и в afterEach.
+async function restoreClock() {
+  if (!vi.isFakeTimers()) return;
+  try {
+    await act(async () => { cleanup(); });
+    vi.clearAllTimers();
+  } finally {
+    vi.useRealTimers();
+    setActiveProject(null);
+  }
+}
+afterEach(restoreClock);
+
+function clockIt(
+  name: string,
+  run: (srv: Awaited<ReturnType<typeof fakeServer>>) => Promise<void>,
+  timeout?: number,
+  kind = "ready",
+) {
+  it(name, async () => {
+    // Подготовка поддельного сервера использует реальные задержки.
+    const srv = await fakeServer(kind);
+    vi.useFakeTimers();
+    try {
+      await run(srv);
+    } finally {
+      await restoreClock();
+    }
+  }, timeout);
+}
+
+async function clickWithClock(element: HTMLElement) {
+  const user = userEvent.setup({ advanceTimers: (ms) => vi.advanceTimersByTime(ms) });
+  let settled = false;
+  const click = user.click(element);
+  void click.then(() => { settled = true; }, () => { settled = true; });
+  // RTL завершает асинхронную обертку собственным таймером с нулевой задержкой.
+  for (let i = 0; i < 100 && !settled; i++) await advance(0);
+  if (!settled) throw new Error("Клик не завершился при продвижении часов");
+  await click;
+}
+
 const SLOW = { timeout: 6000 };
 const box = () => screen.getByLabelText("Чем занимается компания") as HTMLTextAreaElement;
 const companyText = (s: CompanyProfileState) => s.fields.find((f) => f.id === "company")!.items[0].text;
 
 describe("«О компании»: синхронизация с сервером", () => {
-  it("П1 ответ опроса, ушедший до сохранения, не откатывает сохраненный ввод", async () => {
-    const srv = await fakeServer("researching");
+  clockIt("П1 ответ опроса, ушедший до сохранения, не откатывает сохраненный ввод", async (srv) => {
     mount(srv.api);
-    await screen.findByLabelText("Чем занимается компания", undefined, SLOW);
+    await until(() => screen.getByLabelText("Чем занимается компания"));
     let release!: () => void;
     const gate = new Promise<void>((r) => (release = r));
     srv.hold(async (snap) => {
       await gate;
       return snap;
     });
-    await waitFor(() => expect(srv.log.filter((l) => l.op === "get").length).toBeGreaterThanOrEqual(2), SLOW);
+    await until(() => expect(srv.log.filter((l) => l.op === "get").length).toBeGreaterThanOrEqual(2));
     fireEvent.change(box(), { target: { value: "Вентиляция складов, 15 лет" } });
-    await screen.findByText("Изменения сохранены", undefined, SLOW);
+    await until(() => screen.getByText("Изменения сохранены"));
     await act(async () => {
       release();
-      await sleep(50);
+      await vi.advanceTimersByTimeAsync(50);
     });
     expect(box().value).toBe("Вентиляция складов, 15 лет");
     fireEvent.change(box(), { target: { value: box().value + "!" } });
-    await waitFor(() => expect(companyText(srv.state)).toBe("Вентиляция складов, 15 лет!"), SLOW);
+    await until(() => expect(companyText(srv.state)).toBe("Вентиляция складов, 15 лет!"));
     expect(srv.patches().every((p) => p.version !== undefined)).toBe(true);
-  }, 20000);
+  }, 20000, "researching");
 
   it("П2 смена проекта: несохраненные правки не уходят с заголовком другого проекта", async () => {
     const srv = await fakeServer("ready");
@@ -174,20 +233,19 @@ describe("«О компании»: синхронизация с серверо�
     setActiveProject(null);
   });
 
-  it("П3 501: ввод остается на экране, повторов нет, следующая правка тоже не шлется", async () => {
-    const srv = await fakeServer("ready");
+  clockIt("П3 501: ввод остается на экране, повторов нет, следующая правка тоже не шлется", async (srv) => {
     srv.setPatch(async () => {
       throw new ApiRequestError("not_implemented", 501);
     });
     mount(srv.api);
-    await screen.findByLabelText("Чем занимается компания", undefined, SLOW);
+    await until(() => screen.getByLabelText("Чем занимается компания"));
     fireEvent.change(box(), { target: { value: "Мой текст о компании" } });
-    await screen.findByText(/Изменения на экране не потеряются/, undefined, SLOW);
-    await sleep(2500);
+    await until(() => screen.getByText(/Изменения на экране не потеряются/));
+    await advance(2500);
     expect(box().value).toBe("Мой текст о компании");
     expect(srv.patches()).toHaveLength(1);
     fireEvent.change(box(), { target: { value: "Мой текст о компании." } });
-    await sleep(1200);
+    await advance(1200);
     expect(srv.patches()).toHaveLength(1);
     expect(screen.getByText(/Изменения на экране не потеряются/)).toBeTruthy();
   }, 15000);
@@ -319,14 +377,16 @@ describe("«О компании»: синхронизация с серверо�
     await waitFor(() => expect(companyText(srv.state)).toBe("Новый текст"), SLOW);
   }, 20000);
 
-  it("набор текста в одном поле: одна операция с последним значением", async () => {
-    const srv = await fakeServer("ready");
+  clockIt("набор текста в одном поле: одна операция с последним значением", async (srv) => {
     mount(srv.api);
-    await screen.findByLabelText("Чем занимается компания", undefined, SLOW);
+    await until(() => screen.getByLabelText("Чем занимается компания"));
     fireEvent.change(box(), { target: { value: "В" } });
     fireEvent.change(box(), { target: { value: "Ве" } });
     fireEvent.change(box(), { target: { value: "Вен" } });
-    await waitFor(() => expect(srv.patches()).toHaveLength(1), SLOW);
+    await advance(SAVE_DELAY_MS - 1);
+    expect(srv.patches()).toHaveLength(0);
+    await advance(1);
+    expect(srv.patches()).toHaveLength(1);
     expect(srv.patches()[0].ops).toEqual([expect.objectContaining({ op: "set_text", field: "company", value: "Вен" })]);
   });
 
@@ -366,13 +426,12 @@ describe("«О компании»: синхронизация с серверо�
     await waitFor(() => expect(srv.log.filter((l) => l.op === "start")).toHaveLength(1));
   });
 
-  it("без права записи правка ничего не шлет", async () => {
-    const srv = await fakeServer("ready");
+  clockIt("без права записи правка ничего не шлет", async (srv) => {
     const wrapper = ({ children }: { children: ReactNode }) => <ApiProvider api={srv.api}>{children}</ApiProvider>;
     const { result } = renderHook(() => useCompanyDraft({ canWrite: false }), { wrapper });
-    await waitFor(() => expect(result.current.load.status).toBe("ready"));
+    await until(() => expect(result.current.load.status).toBe("ready"));
     act(() => result.current.edit({ op: "set_text", field: "company", item_id: "i1", value: "x" }));
-    await sleep(1200);
+    await advance(1200);
     expect(srv.patches()).toHaveLength(0);
     expect(result.current.dirty()).toBe(false);
   });
@@ -477,20 +536,19 @@ describe("отказ 422 не стопорит очередь (повторна�
 });
 
 describe("синхронизация: защиты внутри хука", () => {
-  it("повтор при сбое сети дольше ожидания смены проекта: после смены запись не идет", async () => {
-    const srv = await fakeServer("ready");
+  clockIt("повтор при сбое сети дольше ожидания смены проекта: после смены запись не идет", async (srv) => {
     let fail = true;
     srv.setPatch(async (v, ops) => {
       if (fail) throw new ApiRequestError("network", 0);
       return srv.doPatch(v, ops);
     });
     const r = mount(srv.api);
-    await screen.findByLabelText("Чем занимается компания", undefined, SLOW);
-    await userEvent.click(screen.getByRole("button", { name: "Больше заявок с сайта" }));
-    await waitFor(() => expect(srv.patches()).toHaveLength(1), SLOW);
+    await until(() => screen.getByLabelText("Чем занимается компания"));
+    await clickWithClock(screen.getByRole("button", { name: "Больше заявок с сайта" }));
+    await until(() => expect(srv.patches()).toHaveLength(1));
     setActiveProject("project-B");
     fail = false;
-    await sleep(4600);
+    await advance(4600);
     expect(srv.patches().filter((p) => p.project === "project-B")).toHaveLength(0);
     r.unmount();
     setActiveProject(null);

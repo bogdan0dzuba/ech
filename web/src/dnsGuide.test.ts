@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { describe, expect, it } from "vitest";
 import type { BlogView, WebmasterStatus } from "./api/types";
 import { blogAiTask, CLOUDFLARE_HINT, guideRecords, parseHostInput, rowHint, rowState, shortName, webmasterAiTask, zoneFor } from "./dnsGuide";

@@ -3,6 +3,8 @@ import os
 import pytest
 from fastapi.testclient import TestClient
 from helpers import FakeGateway
+from shard_distribution import shard_files
+from shard_timing import ShardTimings
 from sqlalchemy import event, text
 from sqlalchemy.engine import Engine
 
@@ -34,7 +36,7 @@ TABLES = (
     "ai_probe_spend, ai_probe_answer, ai_probe_run, ai_brand_alias, ai_panel_question, ai_panel, "
     "wm_snapshot, wm_query, site, site_probe, site_plan, site_metric, wm_sync, site_baseline_item, site_baseline, "
     "brief, app_user, "
-    "client"
+    "support_session, service_package_event, site_speed_run, client"
 )
 
 
@@ -45,6 +47,9 @@ GUARD_ROW = ("INSERT INTO publisher_guard (id, db_identity, hold_reason, alert_p
 def pytest_configure(config):
     config.addinivalue_line("markers", "real_mfa: тест проверяет настоящую проверку кода TOTP админа (Issue #64)")
     _worker_database(config)
+    report = os.getenv("ECHO_TEST_SHARD_REPORT")
+    if report and not hasattr(config, "workerinput"):
+        config.pluginmanager.register(ShardTimings(report), "echo-shard-timings")
 
 
 def _worker_database(config):
@@ -85,19 +90,6 @@ def _shard_spec(spec):
     return k, n
 
 
-def shard_files(counts, n):
-    """Раскладка файлов тестов по n частям: файл целиком в одной части, крупные файлы первыми в самую легкую часть
-    (вес = число тестов в файле). Результат зависит только от собранного набора, поэтому все части и все воркеры
-    xdist считают одну и ту же раскладку, и каждый файл попадает ровно в одну часть."""
-    load = [0] * n
-    owner = {}
-    for f in sorted(counts, key=lambda f: (-counts[f], f)):
-        i = min(range(n), key=lambda j: (load[j], j))
-        owner[f] = i + 1
-        load[i] += counts[f]
-    return owner
-
-
 def _file_of(item):
     return item.nodeid.split("::", 1)[0]
 
@@ -118,7 +110,15 @@ def pytest_collection_modifyitems(config, items):
     drop = [it for it in items if owner[_file_of(it)] != k]
     if not keep:
         raise pytest.UsageError("ECHO_TEST_SHARD=%s: части не досталось тестов (всего %d)" % (spec, len(items)))
-    config._echo_shard = (k, n, len(items))
+    import hashlib
+    import json
+
+    # Одинаковое число тестов еще не гарантирует одинаковый набор на всех машинах.
+    ids = sorted(it.nodeid for it in items)
+    if len(set(ids)) != len(ids):
+        raise pytest.UsageError("Повторяющиеся идентификаторы тестов")
+    digest = hashlib.sha256(json.dumps(ids, separators=(",", ":")).encode()).hexdigest()
+    config._echo_shard = (k, n, len(items), digest)
     config.hook.pytest_deselected(items=drop)
     items[:] = keep
 
@@ -132,12 +132,16 @@ def pytest_collection_finish(session):
         return
     import json
 
-    k, n, total = shard
+    k, n, total, digest = shard
     files = {}
     for item in session.items:
         files[_file_of(item)] = files.get(_file_of(item), 0) + 1
     with open(report, "w", encoding="utf-8") as fh:
-        json.dump({"shard": k, "of": n, "total": total, "files": dict(sorted(files.items()))}, fh, ensure_ascii=False)
+        data = {
+            "shard": k, "of": n, "total": total, "collection_sha256": digest,
+            "nodeids": sorted(item.nodeid for item in session.items), "files": dict(sorted(files.items())),
+        }
+        json.dump(data, fh, ensure_ascii=False)
 
 
 @event.listens_for(Engine, "checkin")
@@ -206,21 +210,52 @@ def env(monkeypatch):
     monkeypatch.delenv("ECHO_CONSENT_VERSION", raising=False)
 
 
+# Финансовая схема очищается вместе с public. В alembic_version остаются сведения о миграциях.
+FINANCE_TABLES = (
+    "finance.client_payment, finance.fin_balance_check, finance.fin_transaction, finance.fin_import, "
+    "finance.fin_counterparty_rule, finance.fin_category, finance.fin_account"
+)
+CLEAN_TABLES = tuple(name.strip() for name in (TABLES + ", " + FINANCE_TABLES).split(","))
+
+
+def _cleanup_sql(tables):
+    """Имена берутся только из констант тестового набора. Один запрос очищает все таблицы."""
+    deletes = " ".join("DELETE FROM %s;" % name for name in tables)
+    # TRUNCATE сохраняет прежнюю семантику при запуске под ролью без права менять replication_role.
+    return ("DO $cleanup$ BEGIN IF current_setting('is_superuser') = 'on' THEN "
+            "PERFORM set_config('session_replication_role', 'replica', true); "
+            + deletes + " PERFORM set_config('session_replication_role', 'origin', true); "
+            "ELSE TRUNCATE %s CASCADE; END IF; END; $cleanup$" % ", ".join(tables))
+
+
+@pytest.fixture(autouse=True)
+def clean_test_database(request):
+    """Очистка до каждого теста нужна и для тестов, открывающих сессии без фикстуры db.
+
+    После теста сессии закрываются своими владельцами. Фиксация нужна перед тестом,
+    поскольку приложение открывает независимые соединения и фиксирует данные.
+    """
+    if not os.getenv("DATABASE_URL") or os.getenv("ECHO_TESTS_ALLOW_TRUNCATE") != "1":
+        return
+    from echo_api.database import session_factory
+
+    with session_factory()() as s:
+        s.execute(text(_cleanup_sql(CLEAN_TABLES)))
+        if "db" in request.fixturenames:
+            s.execute(text(GUARD_ROW))  # вставляем с обычными триггерами
+        s.commit()
+
+
 @pytest.fixture
 def db(env):
-    """Сессия отдельной тестовой базы. Очистка таблиц только при явном разрешении (CI): иначе тест пропускается."""
+    """Сессия разрешенной одноразовой базы; очистка выполняется перед тестом."""
     if not os.getenv("DATABASE_URL") or os.getenv("ECHO_TESTS_ALLOW_TRUNCATE") != "1":
         pytest.skip("нужны DATABASE_URL тестовой базы и ECHO_TESTS_ALLOW_TRUNCATE=1")
     from echo_api.database import session_factory
 
     with session_factory()() as s:
-        s.execute(text("TRUNCATE %s CASCADE" % TABLES))
-        s.execute(text(GUARD_ROW))  # опознание базы как после миграции 0033: без строки публикатор держит запрет
-        s.commit()
         yield s
         s.rollback()
-        s.execute(text("TRUNCATE %s CASCADE" % TABLES))
-        s.commit()
 
 
 @pytest.fixture

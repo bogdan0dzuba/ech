@@ -202,7 +202,9 @@ def test_contacts_put_validate_and_audit_without_values(web, db, gw, monkeypatch
     assert b.put(contacts_url(cid), json={"name": 5}, headers=H).status_code == 422
     card = b.get(f"/api/admin/clients/{cid}/overview").json()
     assert card["contacts"]["name"] == "Ольга Петрова" and card["contacts"]["phone"] is None
-    logs = db.scalars(select(PlatformAuditLog).where(PlatformAuditLog.action == "client.contacts")).all()
+    logs = db.scalars(
+        select(PlatformAuditLog).where(PlatformAuditLog.action == "client.contacts").order_by(PlatformAuditLog.id)
+    ).all()
     assert len(logs) == 2
     # значения ищутся в подробностях, а id записи проверяется точно: в случайном uuid клиента бывают цифры «555»
     # (нестабильность CI), а строгое равенство ловит и ПДн в object_id (приемка PR 999)

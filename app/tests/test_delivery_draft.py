@@ -5,8 +5,10 @@ from datetime import date
 import pytest
 from helpers import sign_in
 from sqlalchemy import select
+from test_publisher import make_client
 from test_strategy_api import H, setup_site, sign_boss
 
+from echo_api import content_input
 from echo_api import strategy_service as svc
 from echo_api.database import session_factory
 from echo_api.models import AuditLog, Brief, Client, SitePlan, Strategy, StrategyTopicSet
@@ -66,6 +68,51 @@ def test_delivery_creates_unapproved_first_draft(web, db, gw, monkeypatch, tmp_p
     [log] = builds(db, cid)
     assert log.actor_role == "system" and log.actor_user_id is None
     assert log.object_id == str(draft.id)
+
+
+def test_writer_receives_only_approved_and_classified_draft(web, db, gw, monkeypatch, tmp_path):
+    cid = prepare(web, db, gw, monkeypatch)
+    assert deliver(db, tmp_path, cid)[0].status == "topics_loaded"
+    [draft] = versions(db, cid)
+    version = {"version": draft.version, "plan_sha": draft.plan_sha}
+    before = content_input.build(db, {})
+    assert before["counts"]["plan_not_approved"] == 1
+    assert all("plan.tsv" not in item["files"] for item in before["items"])
+    assert web.post("/api/strategy/approve", json=version, headers=H).status_code == 200
+    db.expire_all()
+    pending = content_input.build(db, {})
+    assert pending["counts"]["plan_ymyl_missing"] == 1
+    assert all("plan.tsv" not in item["files"] for item in pending["items"])
+    [key] = draft.result["month_plan"]["topics"]
+    svc.set_ymyl(db, cid, None, key, "нет")
+    db.commit()
+    slug = db.get(Client, cid).slug
+    [plan] = [item["files"]["plan.tsv"] for item in content_input.build(db, {})["items"] if item["slug"] == slug]
+    assert "# plan_sha=" + draft.plan_sha in plan and "выбор кухонного уголка" in plan
+    repeat = content_input.build(db, {slug: {"plan.tsv": draft.plan_sha}})
+    assert all("plan.tsv" not in item["files"] for item in repeat["items"])
+
+
+def test_same_site_brief_and_topics_have_independent_drafts(web, db, gw, monkeypatch, tmp_path):
+    first = prepare(web, db, gw, monkeypatch)
+    brief, plan = db.get(Brief, first), db.get(SitePlan, first)
+    other = make_client(db, slug="second-shop", site=plan.site_url, baseline=False)
+    db.add(Brief(client_id=other, data=brief.data, approved_sha=brief.approved_sha, approved_at=brief.approved_at))
+    db.add(SitePlan(client_id=other, host=plan.host, site_url=plan.site_url, finished_at=plan.finished_at,
+                    result=plan.result))
+    svc.set_month(db, other, 3, "по договору")
+    db.commit()
+    assert svc.cloud_brief_sha(db, first) == svc.cloud_brief_sha(db, other)
+    assert deliver(db, tmp_path, first)[0].status == "topics_loaded"
+    assert versions(db, other) == [] and builds(db, other) == []
+    assert deliver(db, tmp_path, other)[0].status == "topics_loaded"
+    [a], [b] = versions(db, first), versions(db, other)
+    assert a.version == b.version == 1
+    assert a.site_id != b.site_id and a.topic_set_id != b.topic_set_id
+    for cid, draft in ((first, a), (other, b)):
+        assert db.get(StrategyTopicSet, draft.topic_set_id).client_id == cid
+        [log] = builds(db, cid)
+        assert log.object_id == str(draft.id)
 
 
 def test_redelivery_does_not_build_again(web, db, gw, monkeypatch, tmp_path):

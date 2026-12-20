@@ -14,6 +14,7 @@ from echo_api.config import CONSENT_KINDS, Settings
 from echo_api.database import Base, session_factory
 from echo_api.finance.finance_db import client_has_finance_records
 from echo_api.models import (
+    AccessGrant,
     AppUser,
     Client,
     Connection,
@@ -140,6 +141,21 @@ def _record_consents(db: Session, user: AppUser, version: str):
             db.add(Consent(user_id=user.id, kind=kind, version=version))
 
 
+def _finish_login(db, user, created, target):
+    """Исключение для сотрудника действительно, только если роль фактически выдана до фиксации входа."""
+    from echo_api.work_access import enforcing
+
+    invited = access.apply_on_login(db, user, created)
+    if created and user.platform_role == "client" and enforcing():
+        # Приглашение могло истечь между проверкой и погашением. Незаконченный вход откатываем целиком.
+        if target is None or not db.scalar(select(AccessGrant.id).where(
+                AccessGrant.kind == "client_invite", AccessGrant.used_by == user.id,
+                AccessGrant.invited_client_id == target.id, AccessGrant.used_at.is_not(None))):
+            db.rollback()
+            raise AuthError("signup_closed")
+    return invited
+
+
 def sign_in(db: Session, info, settings: Settings) -> AppUser:
     """Найти или создать человека по yandex_uid. info: YandexUser. Согласие уже получено на шаге /start."""
     if len(info.login or "") > 128:  # колонка yandex_login; у Яндекса логины до 30 символов, длиннее = сбой ответа
@@ -148,12 +164,14 @@ def sign_in(db: Session, info, settings: Settings) -> AppUser:
         user = db.scalar(select(AppUser).where(AppUser.yandex_uid == info.uid))
         created = user is None
         if created:
-            if not access.signup_allowed(db, settings, {access.identity_lenient(info.login)} - {None}):
+            allowed, target = access.registration_target(
+                db, settings, {access.identity_lenient(info.login)} - {None}, yandex=True)
+            if not allowed:
                 raise AuthError("signup_closed")
             user = AppUser(yandex_uid=info.uid, yandex_login=info.login, display_name=info.display_name)
             # владелец платформы получает такой же клиент, как любой человек: Echo AI и Лида это его обычные проекты
             # (решение 99, Issue #440), особого клиента и сайта при входе нет
-            client = Client(name=info.display_name, slug=_new_slug(db))
+            client = target or Client(name=info.display_name, slug=_new_slug(db))
             db.add_all([user, client])
             db.flush()
             db.add(Membership(user_id=user.id, client_id=client.id, role="owner"))
@@ -165,7 +183,7 @@ def sign_in(db: Session, info, settings: Settings) -> AppUser:
             user.yandex_email, user.yandex_email_at = info.email, now()
         if _is_owner(settings, info.login):
             _ensure_super_admin(db, user, settings.owner_login_source)
-        invited = access.apply_on_login(db, user, created)
+        invited = _finish_login(db, user, created, target if created else None)
         _record_consents(db, user, settings.consent_version)
         try:
             db.commit()
@@ -195,11 +213,12 @@ def sign_in_email(db: Session, email: str, settings: Settings) -> AppUser:
     for attempt in (1, 2):
         user = db.scalar(select(AppUser).where(AppUser.email == email))
         if user is None:
-            if not access.signup_allowed(db, settings, {access.identity_lenient(email)} - {None}):
+            allowed, target = access.registration_target(db, settings, {access.identity_lenient(email)} - {None})
+            if not allowed:
                 raise AuthError("signup_closed")
             name = _name_from_email(email)
             user = AppUser(email=email, email_verified_at=now(), display_name=name)
-            client = Client(name=name, slug=_new_slug(db))
+            client = target or Client(name=name, slug=_new_slug(db))
             db.add_all([user, client])
             db.flush()
             db.add(Membership(user_id=user.id, client_id=client.id, role="owner"))
@@ -211,7 +230,7 @@ def sign_in_email(db: Session, email: str, settings: Settings) -> AppUser:
         else:
             created = False
         user.last_login_at = now()
-        invited = access.apply_on_login(db, user, created)
+        invited = _finish_login(db, user, created, target if created else None)
         _record_consents(db, user, settings.consent_version)
         try:
             db.commit()

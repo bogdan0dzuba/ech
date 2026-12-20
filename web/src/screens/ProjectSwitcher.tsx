@@ -5,6 +5,16 @@ import { projectErrorText } from "../errors";
 import { toast } from "../ui/kit";
 import type { Project } from "../api/types";
 
+const promotionLabel: Record<NonNullable<Project["promotion"]>, string> = {
+  enabled: "Продвижение подключено",
+  finishing: "Завершаем оплаченные статьи",
+  completed: "Продвижение завершено",
+  scheduled: "Начало работ запланировано",
+  setup: "Продвижение не подключено",
+  awaiting_payment: "Ждем подтверждения оплаты",
+  paused: "Работы приостановлены",
+};
+
 /** Текущий проект как карточка; для обычного входа это переключатель проектов и кнопка «Новый проект» (решение 107). */
 export function ProjectSwitcher() {
   const me = useMe();
@@ -114,6 +124,7 @@ export function ProjectSwitcher() {
               <span className="proj-name">
                 <b>{p.name}</b>
                 <span>{p.site_url?.replace(/^https?:\/\//, "") ?? "сайт не указан"}{p.role === "member" ? " · вы участник" : ""}</span>
+                {p.role === "owner" && p.promotion && <span>{promotionLabel[p.promotion]}</span>}
               </span>
               {p.id === me.client.id && <span aria-hidden="true">✓</span>}
             </button>
@@ -129,6 +140,7 @@ export function ProjectSwitcher() {
                 Адрес сайта (можно указать позже)
                 <input value={site} onChange={(e) => setSite(e.target.value)} maxLength={300} placeholder="example.ru" autoComplete="off" inputMode="url" />
               </label>
+              <p className="small muted">Для нового сайта тариф и оплату оформляют отдельно. Оплата другого сайта на него не переносится.</p>
               {error && <div className="err" role="alert">{error}</div>}
               <div className="row">
                 <button type="submit" className="btn sm primary" disabled={busy || name.trim() === ""}>

@@ -9,6 +9,7 @@ import Attention from "./Attention";
 import AiKeys from "./AiKeys";
 import ArticleRules from "./ArticleRules";
 import Audit from "./Audit";
+import BusinessOverview from "./BusinessOverview";
 import Clients from "./Clients";
 import { Dds, FinanceOverview, FinanceSettings, Imports, Income, Transactions } from "./Ledger";
 import Leads from "./Leads";
@@ -119,6 +120,7 @@ export default function AdminApp() {
   return (
     <Routes>
       <Route index element={<AdminIndex />} />
+      <Route path="overview" element={<BusinessOverview />} />
       <Route path="security" element={<Security />} />
       <Route
         element={

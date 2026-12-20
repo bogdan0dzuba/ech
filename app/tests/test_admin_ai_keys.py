@@ -127,6 +127,7 @@ ADMIN_READ = {("/api/admin/ai-keys", "GET"), ("/api/admin/ai-keys/{key_id}/check
               ("/api/admin/clients", "GET"),
               # приглашения клиентов: раздел «clients» (миграция 0083)
               ("/api/admin/client-invites", "GET"), ("/api/admin/client-invites", "POST"),
+              ("/api/admin/client-invites/prepare", "POST"),
               ("/api/admin/client-invites/{invite_id}/resend", "POST"),
               ("/api/admin/client-invites/{invite_id}", "DELETE"),
               ("/api/admin/clients/{client_id}/overview", "GET"),  # карточка клиента: раздел «clients» (18.12)
@@ -200,6 +201,7 @@ FINANCE = {("/api/admin/finance", "GET"), ("/api/admin/finance/accounts", "POST"
            # раздел «leads» (Issue #202): закрыт по умолчанию, то же поведение
            ("/api/admin/audit-leads", "GET"), ("/api/admin/audit-leads/erase-by-contact", "POST"),
            ("/api/admin/audit-leads/{report_id}/contact", "POST"),
+           ("/api/admin/audit-leads/{report_id}/pdf", "POST"),
            ("/api/admin/audit-leads/{report_id}/status", "POST"),
            ("/api/admin/audit-leads/{report_id}/erase", "POST"), ("/api/admin/audit-consent", "GET")}
 SUPER_ONLY = {

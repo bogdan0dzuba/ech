@@ -66,7 +66,9 @@ describe("финансовый статус (решение 945)", () => {
   it("показатели: средний без данных не ноль", () => {
     expect(commerceSummaryText(null)).toBeNull();
     const t = commerceSummaryText({ paying: 0, mrr_minor: 0, avg_minor: null, expected_30d_minor: 0, price_missing: 0, internal: 0 });
-    expect(t).toMatch(/средний платеж: нет данных/);
+    expect(t).toMatch(/средняя цена сайта: нет данных/);
+    expect(t).toMatch(/Сайтов с действующим договором: 0/);
+    expect(t).not.toMatch(/Платящих клиентов/);
     expect(t).not.toMatch(/цена не задана/);
   });
 });

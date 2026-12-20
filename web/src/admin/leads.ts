@@ -33,6 +33,14 @@ export function leadErrorText(e: unknown): string {
     switch (e.code) {
       case "not_found":
         return "Такой заявки уже нет. Обновите список.";
+      case "pdf_unavailable":
+        return "Возьмите телефонную заявку в работу и обновите список.";
+      case "not_ready":
+        return "Отчет пока не готов. Обновите список позже.";
+      case "rate_limited":
+        return "Превышен лимит скачиваний. Повторите попытку позже.";
+      case "demo_pdf":
+        return "В демонстрационном режиме нет файла проверки сайта.";
       case "bad_transition":
         return "Статус можно менять только вперед: новая, в работе, обработана. Обновите список.";
       case "bad_status":

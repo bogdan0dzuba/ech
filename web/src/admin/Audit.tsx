@@ -7,6 +7,9 @@ import { aiKeyErrorText, fmtDateTime, isAdminOnly, isSectionClosed } from "./aiK
 
 /** Понятные названия действий. Незнакомое действие показываем как есть: журнал не прячет записи. */
 export const ACTION_LABEL: Record<string, string> = {
+  "client.prepare": "Создана карточка для оплаты",
+  "client.invite_link": "Приглашение связано с оплаченной карточкой",
+  "client.claimed": "Клиент получил доступ к оплаченной карточке",
   "admin.grant": "Выданы права админа",
   "admin.revoke": "Сняты права админа",
   "admin.sections": "Изменены доступы админа",

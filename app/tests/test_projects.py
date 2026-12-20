@@ -474,3 +474,25 @@ def test_cors_preflight_allows_the_project_header(web):
                                         "Access-Control-Request-Headers": "x-echo-project"})
     assert r.status_code == 200
     assert "x-echo-project" in r.headers.get("access-control-allow-headers", "").lower()
+
+
+def test_paid_only_extra_project_needs_owner_and_does_not_start_diagnostics(ivan, db, monkeypatch):
+    from echo_api import projects_routes
+
+    monkeypatch.setenv("ECHO_PAID_ACCESS", "enforce")
+    data = {"name": "Второй проект", "site_url": "other.example"}
+    blocked = ivan.post("/api/projects", json=data, headers=H)
+    assert (blocked.status_code, blocked.json()) == (403, {"error": "paid_project_required"})
+    first = uuid.UUID(me(ivan)["client"]["id"])
+    db.get(Client, first).internal = True
+    db.commit()
+    monkeypatch.setattr(projects_routes.site_plan_service, "after_save", lambda *a: pytest.fail("Ранний запуск"))
+    second = new(ivan, **data)
+    client = db.get(Client, uuid.UUID(second["id"]))
+    assert not client.internal and client.id != first
+    own = {p["id"]: p["promotion"] for p in me(ivan)["projects"]}
+    assert own == {str(first): "enabled", second["id"]: "setup"}
+    db.scalar(select(Membership).where(Membership.client_id == first)).role = "member"
+    db.commit()
+    assert "promotion" not in next(p for p in me(ivan)["projects"] if p["id"] == str(first))
+    assert ivan.post("/api/projects", json={"name": "Третий"}, headers=H).status_code == 403

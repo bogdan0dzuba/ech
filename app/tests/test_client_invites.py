@@ -5,12 +5,16 @@
 название компании и тариф; повторная отправка с паузой и пределом, общий предел писем в час; отмена закрывает допуск;
 доступ по разделу «clients», тариф только с разделом «finance» и окном 10 минут; журнал без адресов.
 """
+import uuid
+from datetime import timedelta
+
 import pytest
 from fastapi.testclient import TestClient
 from helpers import ORIGIN, sign_in
 from sqlalchemy import select, text
 
 from echo_api import client_invite_mail, mail
+from echo_api import service_package as sp
 from echo_api import yandex_oauth as y
 from echo_api.email_routes import get_mailer
 from echo_api.main import app
@@ -431,3 +435,111 @@ def test_signup_check_holds_invite_until_commit(boss, box, db):
         signup.rollback()
         other.close()
         signup.close()
+
+# ---- выдача доступа только после оплаты --------------------------------------------------------------------------
+
+
+def _prepare_paid(boss, db):
+    p = plan(db)
+    response = boss.post(f"{URL}/prepare", headers=H, json={
+        "company": "Тестовая компания", "plan_id": str(p.id), "price_minor": 125000, "months": 1})
+    assert response.status_code == 201, response.text
+    return response.json()["id"]
+
+
+def _pay(boss, cid):
+    today = sp.today()
+    response = boss.post(f"/api/admin/finance/clients/{cid}/payments", headers=H, json={
+        "amount_minor": 125000, "paid_on": today.isoformat(), "period_from": today.isoformat(),
+        "period_to": (sp.add_months(today, 1) - timedelta(days=1)).isoformat()})
+    assert response.status_code == 200, response.text
+    return response.json()["id"]
+
+
+def test_prepared_card_requires_payment_and_goes_to_its_only_owner(boss, box, db, monkeypatch):
+    monkeypatch.setenv("ECHO_PAID_ACCESS", "enforce")
+    cid = _prepare_paid(boss, db)
+    client_id = uuid.UUID(cid)
+    original = db.scalar(select(ServicePackage.id).where(ServicePackage.client_id == client_id))
+    assert original and not db.scalar(select(Membership.user_id).where(Membership.client_id == client_id))
+    assert not db.scalar(select(AccessGrant.id))
+    listed = boss.get(URL).json()
+    assert listed["paid_only"] and [c["id"] for c in listed["prepared"]] == [cid]
+    assert invite(boss).json() == {"error": "prepared_client_required"}
+    assert invite(boss, prepared_client_id=cid).json() == {"error": "payment_required"}
+    assert email_login(box, "unknown@mail.ru")[1] is None and not box.sent
+    _pay(boss, cid)
+    for extra in ({"kind": "trial"}, {"kind": "free"}, {"price_minor": 1}):
+        assert invite(boss, prepared_client_id=cid, **extra).json() == {"error": "prepared_client_required"}
+    response = invite(boss, prepared_client_id=cid, contact_name="Анна")
+    assert response.status_code == 201, response.text
+    assert len(box.sent) == 1 and not boss.get(URL).json()["prepared"]
+    assert invite(boss, "second@mail.ru", prepared_client_id=cid).json() == {"error": "client_unavailable"}
+    customer, login = email_login(box, "shop@mail.ru")
+    assert login.status_code == 200 and login.json()["created"]
+    assert [c["id"] for c in customer.get("/api/me").json()["projects"]] == [cid]
+    db.expire_all()
+    assert db.get(Client, client_id).contact_name == "Анна"
+    assert list(db.scalars(select(ServicePackage.id).where(ServicePackage.client_id == client_id))) == [original]
+    assert invite(boss, "other@mail.ru", prepared_client_id=cid).json() == {"error": "client_unavailable"}
+
+
+def test_void_between_code_and_login_prevents_signup_and_resend(boss, box, db, monkeypatch):
+    monkeypatch.setenv("ECHO_PAID_ACCESS", "enforce")
+    cid = _prepare_paid(boss, db)
+    payment = _pay(boss, cid)
+    iid = invite(boss, prepared_client_id=cid).json()["item"]["id"]
+    customer = TestClient(app, follow_redirects=False)
+    email = "shop@mail.ru"
+    assert customer.post("/auth/email/start", json={"email": email, "consent": True}, headers=H).status_code == 200
+    code = box.code(email)
+    response = boss.post(f"/api/admin/finance/payments/{payment}/void", headers=H, json={"reason": "Ошибка"})
+    assert response.status_code == 200, response.text
+    login = customer.post("/auth/email/verify", json={"code": code}, headers=H)
+    assert (login.status_code, login.json()) == (403, {"error": "signup_closed"})
+    assert not db.scalar(select(AppUser.id).where(AppUser.email == email))
+    db.execute(text("UPDATE access_grant SET mail_sent_at = now() - interval '20 minutes'"))
+    db.commit()
+    assert boss.post(f"{URL}/{iid}/resend", headers=H).json() == {"error": "payment_required"}
+
+
+def test_paid_access_preserves_old_invites_but_does_not_open_signup(boss, box, db, monkeypatch):
+    monkeypatch.setenv("ECHO_PAID_ACCESS", "observe")
+    iid = invite(boss).json()["item"]["id"]
+    monkeypatch.setenv("ECHO_PAID_ACCESS", "enforce")
+    assert boss.get(URL).json()["items"][0]["needs_payment_link"]
+    box.sent.clear()  # Письмо старого приглашения не является кодом входа.
+    assert email_login(box, "shop@mail.ru")[1] is None
+    assert boss.delete(f"{URL}/{iid}", headers=H).status_code == 204
+
+
+def test_paid_invitation_only_for_explicit_preparation_and_fresh_finance(boss, box, db, gw, monkeypatch):
+    monkeypatch.setenv("ECHO_PAID_ACCESS", "enforce")
+    other = Client(name="Карточка без участников", slug="test-no-members")
+    db.add(other)
+    db.commit()
+    assert invite(boss, prepared_client_id=str(other.id)).json() == {"error": "client_unavailable"}
+    cid = _prepare_paid(boss, db)
+    _pay(boss, cid)
+    staff = other_admin(gw, db)
+    assert staff.get(URL).json()["prepared"] == []
+    assert invite(staff, prepared_client_id=cid).status_code == 403
+    age_sessions(db, 15)
+    assert invite(boss, prepared_client_id=cid).json() == {"error": "reauth_required"}
+    assert not box.sent
+
+
+def test_yandex_claims_same_prepared_card_and_existing_owner_keeps_login(boss, db, gw, monkeypatch):
+    monkeypatch.setenv("ECHO_PAID_ACCESS", "enforce")
+    cid = _prepare_paid(boss, db)
+    payment = _pay(boss, cid)
+    assert invite(boss, "Petr.Ivanov@yandex.ru", prepared_client_id=cid).status_code == 201
+    gw.info = y.YandexUser("7007", "petr-ivanov", "Петр Иванов")
+    customer = TestClient(app, follow_redirects=False)
+    assert "auth_error" not in sign_in(customer).headers["location"]
+    assert customer.get("/api/me").json()["client"]["id"] == cid
+    response = boss.post(f"/api/admin/finance/payments/{payment}/void", headers=H, json={"reason": "Ошибка"})
+    assert response.status_code == 200
+    again = TestClient(app, follow_redirects=False)
+    assert "auth_error" not in sign_in(again).headers["location"]
+    assert again.get("/api/me").json()["client"]["id"] == cid

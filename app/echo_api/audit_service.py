@@ -549,8 +549,8 @@ def normalize_contact(kind, value) -> str:
 
 
 def submit_lead(db: Session, row: AuditReport, ip: str | None, kind, value, version, settings: Settings) -> None:
-    """Записать заявку: контакт (зашифрован), версию согласия и время. Повтор с тем же контактом безвреден; другой
-    контакт заменяет прежний, пока менеджер заявку не обработал."""
+    """Записать заявку: телефон (зашифрован), версию согласия и время. Повтор с тем же телефоном безвреден; другой
+    телефон заменяет прежний, пока менеджер заявку не обработал."""
     current = consent_version(db, settings)
     if not current:
         raise AuditError("leads_disabled", 503)
@@ -558,7 +558,11 @@ def submit_lead(db: Session, row: AuditReport, ip: str | None, kind, value, vers
         raise AuditError("consent_required")
     if version != current:
         raise AuditError("consent_version_mismatch", 409)
+    if kind != "phone":
+        raise AuditError("bad_contact")
     contact = normalize_contact(kind, value)
+    if contact.startswith("+7") and len(contact) != 12:
+        raise AuditError("bad_contact")
     if row.status != "done":
         raise AuditError("not_ready", 409)
     check_hit(db, "lead", visitor_subject(ip), LIMIT_LEAD, scope="visitor")

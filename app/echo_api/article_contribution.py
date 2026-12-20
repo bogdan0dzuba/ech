@@ -563,6 +563,14 @@ def _block(source: str, row: ArticleWindow | None, subject: str | None, reason: 
     return body
 
 
+def hidden_google() -> dict:
+    """Ответ поддержки не зависит от наличия и состояния данных Google (решение 110)."""
+    empty = {"impressions": None, "clicks": None}
+    return {"source": ORIGIN["google_search"], "status": "no_data", "reason": "support_hidden",
+            "from": None, "to": None, "fetched_at": None, "stale": None, "articles": None,
+            "values": dict(empty), "site": dict(empty), "share": dict(empty), "last_error": None}
+
+
 def view(db: Session, client_id, period: str, hide_google: bool = False, today: date | None = None) -> dict:
     """Ответ GET /api/site/articles-contribution: вариант «Статьи Echo AI» за период. Только чтение.
     hide_google: режим «поддержка», числа Google админу не показываются (решение 110)."""
@@ -588,20 +596,20 @@ def view(db: Session, client_id, period: str, hide_google: bool = False, today: 
                                                                 ArticleWindowPage.period == period)))
     lead_ids = lead_goals.chosen(site) if site is not None else []
     leads_set = lead_goals.fingerprint(lead_ids) if lead_ids else None
-    gconn = conns.get(db, client_id, provider=conns.GOOGLE)
     yconn = conns.get(db, client_id)
-    g_reason = _google_gate(site, gconn)
-    if g_reason is None and (span[1] - span[0]).days + 1 > GSC_MAX_DAYS:
-        g_reason = "start_before_history"
-    g_rows = [p for p in page_rows if p.source == "google_search"]
+    g_rows = [] if hide_google else [p for p in page_rows if p.source == "google_search"]
     m_rows = [p for p in page_rows if p.source == "metrika"]
-    google = _block("google_search", rows.get("google_search"), site.gsc_site_url if site else None, g_reason, win,
-                    today, g_rows, None)
+    if hide_google:
+        google = hidden_google()
+    else:
+        gconn = conns.get(db, client_id, provider=conns.GOOGLE)
+        g_reason = _google_gate(site, gconn)
+        if g_reason is None and (span[1] - span[0]).days + 1 > GSC_MAX_DAYS:
+            g_reason = "start_before_history"
+        google = _block("google_search", rows.get("google_search"), site.gsc_site_url if site else None, g_reason, win,
+                        today, g_rows, None)
     metrika = _block("metrika", rows.get("metrika"), str(site.metrika_counter_id or "") if site else None,
                      _metrika_gate(site, yconn), win, today, m_rows, leads_set)
-    if hide_google and google["status"] == "ok":
-        google = dict(google, status="no_data", reason="support_hidden", values={k: None for k in google["values"]},
-                      site={k: None for k in google["site"]}, share={k: None for k in google["share"]})
     body.update(google_search=google, metrika=metrika)
     body["top"] = _top(db, client_id, win, g_rows if google["status"] == "ok" else [],
                        m_rows if metrika["status"] == "ok" else [], metrika.get("leads_reason") is None)

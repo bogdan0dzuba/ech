@@ -50,6 +50,11 @@ export async function walk(label, contextOpts, scenarios) {
     // Буфер обмена может быть общим для контекстов Chrome. Сценарии, которые
     // читают или пишут его, выполняем последовательно друг с другом.
     const clipboard = new Set(["blogSection", "blogDnsGuide", "manualPublish", "help"]);
+    // Сценарии без соседа: при втором параллельном контексте на занятом runner они падали по таймауту ожидания
+    // (adminClients: 11 падений в 7 коммитах 19.12 22:49 - 20.12 13:38 после PR 1057, при перезапуске проходил; Issue #931). Идут первыми, по одному.
+    const alone = new Set(["adminClients"]);
+    for (const entry of queue.filter(([name]) => alone.has(name))) await runScenario(entry);
+    queue.splice(0, queue.length, ...queue.filter(([name]) => !alone.has(name)));
     let clipboardTurn = Promise.resolve();
     async function runScenario([name, fn]) {
       const started = performance.now();

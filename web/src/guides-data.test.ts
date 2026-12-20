@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { describe, expect, it } from "vitest";
 import { getGuide, guideIds, parseGuide } from "./guides-data";
 import { accessGuideFor, GUIDE, guideUrl } from "./guides";

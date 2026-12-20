@@ -14,6 +14,43 @@ concurrency:
   group: ${{ github.event_name == 'pull_request' && format('ci-{0}', github.ref) || 'ci-main' }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
+  # Независимые проверки идут параллельно подготовке частей backend.
+  backend-check:
+    name: 'backend: проверка workflow'
+    needs: changes
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.code == 'true') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.14'
+      - name: Все workflow разбираются как YAML
+        # Обязательная проверка (backend): ошибка отступа в workflow (PR 296, строка в блоке run) не ловится ничем, кроме запуска: файл просто не запускается
+        working-directory: .
+        run: |
+          python3 -m pip install -q pyyaml
+          python3 - <<'PY'
+          import glob, sys, yaml
+          bad = 0
+          for f in sorted(glob.glob('.github/workflows/*.yml')):
+              try:
+                  yaml.safe_load(open(f, encoding='utf-8'))
+              except yaml.YAMLError as e:
+                  print('%s: %s' % (f, str(e).splitlines()[0] if str(e) else 'ошибка YAML')); bad += 1
+          sys.exit(1 if bad else 0)
+          PY
+      - name: Секреты только в защищенных окружениях, выкат только коммитов main (Issue 617)
+        # Обязательная проверка (backend): задание с секретами объявляет окружение с правилом «только main»
+        # (docs/DEPLOY-SECURITY.md); тест ожидания проверок CI перед выкатом (scripts/wait-checks.sh)
+        working-directory: .
+        run: |
+          (cd scripts && python3 -m unittest test_check_workflow_secrets test_check_test_shards test_shard_distribution test_ci_paths test_deploy_auto_gate test_review_gate)
+          python3 -I scripts/check_workflow_secrets.py
+          scripts/test-wait-checks.sh
   # Что изменено в PR (Issue 490). code=false только если база PR это main, КАЖДЫЙ измененный файл это документ .md
   # в docs/ или в корне и ни один из них не читается кодом тестов (список read_by_code, его сверяет
   # scripts/test_ci_paths.py). Тогда тяжелые задания пропускаются, а обязательные итоговые проверки (backend,
@@ -59,22 +96,22 @@ jobs:
             echo "code=false" >> "$GITHUB_OUTPUT"
             echo "Только документы: тесты сервера, кабинета и браузерные пропущены (проверка документов идет)"
           fi
-  # Серверные тесты двумя машинами (ECHO_TEST_SHARD=k/2, app/tests/conftest.py): файл тестов целиком в одной части,
-  # раскладка по числу тестов в файле. Внутри части 4 процесса pytest-xdist, у каждого своя база из шаблона.
+  # Серверные тесты четырьмя машинами (ECHO_TEST_SHARD=k/4, app/tests/conftest.py): файл тестов целиком в одной части,
+  # раскладка по времени файлов с учетом миграций. Внутри части 4 процесса pytest-xdist, у каждого своя база из шаблона.
   # База PostgreSQL в памяти (tmpfs) и без fsync: одноразовая база CI, надежность записи на диск не нужна, а тесты
   # 4000+ раз очищают таблицы (локально полный набор 533 с -> 205 с, тот же состав тестов). Набор тестов не меняется.
   backend-part:
-    name: 'backend: часть ${{ matrix.part }} из 2'
+    name: 'backend: часть ${{ matrix.part }} из 4'
     needs: changes
     # !cancelled(): при сбое задания «changes» части идут (сбой определения файлов = полная проверка)
     if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.code == 'true') }}
     runs-on: ubuntu-latest
-    # 25 минут: запас на рост набора и медленный runner; обычно задание идет 2-3 минуты.
+    # 25 минут: запас на рост набора и медленный runner; обычно задание идет 3-5 минут.
     timeout-minutes: 25
     strategy:
       fail-fast: false
       matrix:
-        part: [1, 2]
+        part: [1, 2, 3, 4]
     services:
       postgres:
         # Зеркало Docker Hub: скачивания не считаются в лимит Docker Hub (тот же официальный образ, тот же дайджест, что у postgres:18 на Docker Hub).
@@ -120,31 +157,6 @@ jobs:
           got="$(q 'SHOW fsync') $(q 'SHOW synchronous_commit') $(q 'SHOW full_page_writes') $(q 'SHOW data_directory')"
           echo "fsync, synchronous_commit, full_page_writes, data_directory: $got"
           [ "${got% *}" = "off off off" ] || { echo "::error::настройки тестовой базы не применились: $got"; exit 1; }
-      - name: Все workflow разбираются как YAML
-        # Обязательная проверка (backend): ошибка отступа в workflow (PR 296, строка в блоке run) не ловится ничем, кроме запуска: файл просто не запускается
-        if: matrix.part == 1
-        working-directory: .
-        run: |
-          python3 -m pip install -q pyyaml
-          python3 - <<'PY'
-          import glob, sys, yaml
-          bad = 0
-          for f in sorted(glob.glob('.github/workflows/*.yml')):
-              try:
-                  yaml.safe_load(open(f, encoding='utf-8'))
-              except yaml.YAMLError as e:
-                  print('%s: %s' % (f, str(e).splitlines()[0] if str(e) else 'ошибка YAML')); bad += 1
-          sys.exit(1 if bad else 0)
-          PY
-      - name: Секреты только в защищенных окружениях, выкат только коммитов main (Issue 617)
-        # Обязательная проверка (backend): задание с секретами объявляет окружение с правилом «только main»
-        # (docs/DEPLOY-SECURITY.md); тест ожидания проверок CI перед выкатом (scripts/wait-checks.sh)
-        if: matrix.part == 1
-        working-directory: .
-        run: |
-          (cd scripts && python3 -m unittest test_check_workflow_secrets test_check_test_shards test_ci_paths test_deploy_auto_gate test_review_gate)
-          python3 -I scripts/check_workflow_secrets.py
-          scripts/test-wait-checks.sh
       - name: Установить age (шифрование акта удаления, Issue 627)
         # акт исполнения удаления шифруется age ключом владельца (app/echo_api/client_delete.py); на сервере age ставит
         # ops/launch-setup.sh, тесты test_client_delete.py шифруют и расшифровывают настоящим age
@@ -179,7 +191,7 @@ jobs:
         # ECHO_TEST_SHARD: часть набора этой машины; отчет части сверяет итоговое задание backend.
         # Весь набор одной машиной: pytest -q -n 4 --dist loadfile без ECHO_TEST_SHARD.
         env:
-          ECHO_TEST_SHARD: ${{ matrix.part }}/2
+          ECHO_TEST_SHARD: ${{ matrix.part }}/4
           ECHO_TEST_SHARD_REPORT: ${{ runner.temp }}/shard/shard.json
         run: |
           mkdir -p "$(dirname "$ECHO_TEST_SHARD_REPORT")"
@@ -192,10 +204,11 @@ jobs:
           if-no-files-found: error
           retention-days: 3
   # Итоговая проверка с прежним именем «backend»: оно записано в обязательных проверках main и в scripts/wait-checks.sh.
-  # Зеленая, если обе части прошли и вместе покрыли весь собранный набор (scripts/check_test_shards.py), либо если
-  # в PR изменены только документы и части пропущены по решению задания «changes».
+  # Зеленая, если все четыре части и задание backend-check (проверки workflow и unittest scripts) прошли, а части вместе
+  # покрыли весь собранный набор (scripts/check_test_shards.py), либо если в PR изменены только документы и части
+  # и backend-check пропущены по решению задания «changes».
   backend:
-    needs: [changes, backend-part]
+    needs: [changes, backend-part, backend-check]
     if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -206,12 +219,14 @@ jobs:
           CHANGES: ${{ needs.changes.result }}
           CODE: ${{ needs.changes.outputs.code }}
           PARTS: ${{ needs.backend-part.result }}
+          CHECK: ${{ needs.backend-check.result }}
         run: |
-          echo "Задание changes: $CHANGES, code=$CODE; части backend: $PARTS"
-          if [ "$CHANGES" = success ] && [ "$CODE" = false ] && [ "$PARTS" = skipped ]; then
+          echo "Задание changes: $CHANGES, code=$CODE; части backend: $PARTS; проверка workflow: $CHECK"
+          if [ "$CHANGES" = success ] && [ "$CODE" = false ] && [ "$PARTS" = skipped ] && [ "$CHECK" = skipped ]; then
             echo "Только документы: серверные тесты не нужны"; echo "run=false" >> "$GITHUB_OUTPUT"; exit 0
           fi
           [ "$PARTS" = success ] || { echo "::error::части backend: $PARTS"; exit 1; }
+          [ "$CHECK" = success ] || { echo "::error::проверка workflow: $CHECK"; exit 1; }
           echo "run=true" >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@v4
         if: steps.parts.outputs.run == 'true'
@@ -225,7 +240,18 @@ jobs:
           path: ${{ runner.temp }}/shards
       - name: Части покрыли весь набор тестов
         if: steps.parts.outputs.run == 'true'
-        run: python3 -I scripts/check_test_shards.py "$RUNNER_TEMP/shards" 2
+        run: python3 -I scripts/check_test_shards.py "$RUNNER_TEMP/shards" 4
+      - name: Сводка времени файлов
+        if: steps.parts.outputs.run == 'true'
+        run: python3 -I scripts/shard_timings.py collect "$RUNNER_TEMP/shards" "$RUNNER_TEMP/file-timings.json"
+      - name: Замеры времени файлов
+        if: steps.parts.outputs.run == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: backend-file-timings
+          path: ${{ runner.temp }}/file-timings.json
+          if-no-files-found: error
+          retention-days: 30
   docs:
     name: Проверка документов
     runs-on: ubuntu-latest

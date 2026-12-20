@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { describe, expect, it } from "vitest";
 import type { ArticleSummary, PublishTarget } from "./api/types";
 import { type ArticlesLoad, blockedArticles, headline, needFromYou } from "./overview";

@@ -5,6 +5,10 @@ const homeReady = async (page) => {
   // ответы о шагах (бриф, доступ, блог, статьи) пришли: пока они в пути, шаг без ответа скрыт, и «шага нет» доказывает ничего
   await page.locator('[data-launch][data-pending="false"]').first().waitFor();
 };
+// После изменения размера даем браузеру обработать resize и пересчитать раскладку.
+const afterResize = (page) => page.evaluate(() => new Promise((resolve) =>
+  requestAnimationFrame(() => requestAnimationFrame(resolve))));
+
 /** Строка Google на «Подключениях»: метка видна, не заходит на заметку, строка не разъезжается на 360, 700, 1024 и 1280 px (приемка PR 752, О2 и О3). */
 const googleRowLayout = async (page, check, label) => {
   const row = page.locator('[data-service="google"]');
@@ -12,7 +16,7 @@ const googleRowLayout = async (page, check, label) => {
   const orig = page.viewportSize();
   for (const w of [360, 700, 1024, 1280]) {
     await page.setViewportSize({ width: w, height: orig?.height ?? 800 });
-    await page.waitForTimeout(150);
+    await afterResize(page);
     const m = await row.evaluate((el) => {
       const r = (q) => el.querySelector(q)?.getBoundingClientRect();
       const badge = el.querySelector(".badge");
@@ -511,7 +515,15 @@ export const scenarios = {
     await note.waitFor();
     check(await note.isVisible(), "подсказка про адрес с путем у поля");
     const vh = page.viewportSize()?.height ?? 0;
-    await page.waitForTimeout(400); // плавная прокрутка к полю
+    const noteHandle = await note.elementHandle();
+    try {
+      await page.waitForFunction((el) => {
+        const r = el.getBoundingClientRect();
+        return r.height > 0 && r.top >= 0 && r.bottom <= window.innerHeight;
+      }, noteHandle);
+    } finally {
+      await noteHandle?.dispose();
+    }
     const box2 = await note.boundingBox();
     check(Boolean(box2) && box2.y >= 0 && box2.y + box2.height <= vh, `подсказка в пределах экрана (y=${box2?.y}, экран ${vh})`);
     await page.getByRole("button", { name: "Подставить blog.nocounter.example" }).click();
@@ -993,7 +1005,7 @@ export const scenarios = {
       await page.getByText(hold).first().waitFor();
       for (const w of widths) {
         await page.setViewportSize({ width: w, height: 900 });
-        await page.waitForTimeout(150);
+        await afterResize(page);
         const r = await page.evaluate(() => {
           const bad = [];
           let docOver = document.documentElement.scrollWidth - window.innerWidth;
@@ -1090,7 +1102,7 @@ export const scenarios = {
     check(await page.getByText("Как решить").first().isVisible(), "дубль: сравнение и порядок решения в карточке");
     for (const w of [375, 768, 1024, 1440]) {
       await page.setViewportSize({ width: w, height: 900 });
-      await page.waitForTimeout(150);
+      await afterResize(page);
       for (const path of ["/admin/clients", "/admin/clients/c2"]) {
         await go(path);
         await page.getByText("ВентПром (демо)").first().waitFor();
@@ -1225,14 +1237,14 @@ export const scenarios = {
     check((await page.getByLabel("Логин Яндекса или e-mail", { exact: true }).inputValue()) === "new.person", "введенный логин остался в поле");
     const accessBar = page.getByRole("group", { name: "Доступы: anna.sidorova" });
     await accessBar.getByRole("checkbox", { name: "ДДС и финансы" }).click();
-    await page.waitForTimeout(400);
+    await page.waitForTimeout(400); // проверка отказа после обработки запроса демо-API
     check(!(await accessBar.getByRole("checkbox", { name: "ДДС и финансы" }).isChecked()), "без свежего кода раздел не включился");
     check(await page.getByLabel("Код из приложения").isVisible(), "после отказа в доступах плашка остается");
     await page.getByLabel("Код из приложения").fill("123456");
     await page.getByRole("button", { name: "Подтвердить" }).click();
     await page.getByLabel("Код из приложения").waitFor({ state: "detached" });
     await accessBar.getByRole("checkbox", { name: "ДДС и финансы" }).click();
-    await page.waitForTimeout(400);
+    await accessBar.getByRole("checkbox", { name: "ДДС и финансы", checked: true }).waitFor();
     check(await accessBar.getByRole("checkbox", { name: "ДДС и финансы" }).isChecked(), "после кода раздел включается");
   },
 
@@ -1408,7 +1420,7 @@ export const scenarios = {
     check(await page.getByText(/· вручную/).isVisible(), "в списке отмечено, что вышла вручную");
     check(await page.getByText("Шум вентиляции").isVisible(), "ранее вышедшая статья в списке");
     check((await page.locator("ul[aria-label=\"Вышедшие материалы\"] a[href^=\"https://ventprom.example\"]").count()) === 2, "у каждой строки ссылка на статью");
-    check(!/позици[яи] [0-9]|трафик: \d/i.test(await page.locator("main").innerText().catch(() => "")), "в списке нет обещаний позиций и трафика");
+    check(!/позици[яи] [0-9]|трафик: \d/i.test(await page.locator("body").innerText()), "в списке нет обещаний позиций и трафика");
     // Итоги и подробности по запросу (Issue #453, #865): числа с периодом и источником, «рано судить» и «нет данных» словами, не нулями
     check(await page.locator("[data-metric=\"published\"]").isVisible(), "над списком итоги по вышедшим статьям");
     check((await page.getByRole("region", { name: "В поиске: показы и переходы" }).count()) === 0, "подробности не открыты, пока не нажали");
@@ -1756,10 +1768,11 @@ export const scenarios = {
     await page.getByText(/Google подключен\. Теперь выберите сайт Search Console в мастере подключения/).waitFor();
     check(!page.url().includes("connected="), "параметр connected убран из адреса");
     check((await page.getByText(/ресурс GA4|частично/).count()) === 0, "возврат из Google: GA4 выбирать не зовем, не «частично»");
-    check(await page.getByText("Google Search Console").first().isVisible(), "шаг Search Console в запуске");
     await homeReady(page);
+    const searchConsole = page.locator('[data-step="search_console"]');
+    await searchConsole.getByText("Google Search Console").waitFor();
     check((await page.locator('[data-step="ga4"]').count()) === 0, "шага GA4 в запуске нет");
-    check((await page.locator('[data-step="search_console"]').getByText("По желанию", { exact: true }).count()) === 1, "шаг Search Console помечен «по желанию»");
+    check((await searchConsole.getByText("По желанию", { exact: true }).count()) === 1, "шаг Search Console помечен «по желанию»");
     await noOverflow("обзор после возврата из Google");
     await noYo("обзор после возврата из Google");
     await shot("g2-home-google");

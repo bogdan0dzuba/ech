@@ -71,12 +71,14 @@ def test_0101_downgrade_refuses_to_drop_saved_organization(db):
     spec = importlib.util.spec_from_file_location("mig_0101_business", path)
     migration = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(migration)
-    migration.op = Operations(MigrationContext.configure(db.connection()))
+    connection = db.connection()
+    migration.op = Operations(MigrationContext.configure(connection))
     db.execute(text(
         "INSERT INTO finance.organization (id, label, label_key, created_at) "
         "VALUES ('00000000-0000-0000-0000-000000000101', 'Проба', 'проба', now())"
     ))
     with pytest.raises(DBAPIError, match="Есть сохраненные данные"):
-        with db.begin_nested():
+        # Alembic выполняет SQL напрямую, поэтому точку сохранения открываем на том же соединении.
+        with connection.begin_nested():
             migration.downgrade()
     assert db.execute(text("SELECT label FROM finance.organization WHERE label_key = 'проба'")).scalar_one() == "Проба"

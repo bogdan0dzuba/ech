@@ -100,7 +100,8 @@ def test_new_delivery_preserves_existing_draft_or_approved_plan(web, db, gw, mon
         db.refresh(before)
         assert before.approved_sha == before.plan_sha
     original = (before.id, before.plan_sha, before.approved_sha)
-    assert deliver(db, tmp_path, cid, name="2026-12-18.json", query="размеры мебельных фасадов")[0].status == "topics_loaded"
+    result = deliver(db, tmp_path, cid, name="2026-12-18.json", query="размеры мебельных фасадов")
+    assert result[0].status == "topics_loaded"
     [after] = versions(db, cid)
     assert (after.id, after.plan_sha, after.approved_sha) == original
     assert len(builds(db, cid)) == 1
@@ -173,4 +174,35 @@ def test_storage_error_rolls_back_both_and_retry_succeeds(web, db, gw, monkeypat
     assert versions(db, cid) == [] and builds(db, cid) == []
     assert svc.topic_set_of(db, cid, svc.site_of(db, cid)) is None
     assert deliver(db, tmp_path, cid)[0].status == "topics_loaded"
+    assert len(versions(db, cid)) == len(builds(db, cid)) == 1
+
+
+def test_parallel_delivery_creates_one_draft(web, db, gw, monkeypatch, tmp_path):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import sessionmaker
+    from sqlalchemy.pool import NullPool
+
+    from echo_api.database import database_url
+
+    cid = prepare(web, db, gw, monkeypatch)
+    assert deliver(db, tmp_path, cid, dry_run=True)[0].status == "topics_loaded"
+    slug = db.get(Client, cid).slug
+    engine = create_engine(database_url(), poolclass=NullPool)
+    sessions = sessionmaker(bind=engine, expire_on_commit=False)
+    start = Barrier(2, timeout=10)
+
+    def run():
+        start.wait()
+        return import_client_topics(sessions, slug, tmp_path / "content" / slug, merge_sha="c" * 40,
+                                    today=date(2026, 12, 17))[0].status
+
+    try:
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            futures = [pool.submit(run) for _ in range(2)]
+            assert sorted(f.result(timeout=30) for f in futures) == ["topics_loaded", "topics_unchanged"]
+    finally:
+        engine.dispose()
     assert len(versions(db, cid)) == len(builds(db, cid)) == 1

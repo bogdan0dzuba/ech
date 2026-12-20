@@ -322,9 +322,7 @@ def _check_first_draft(db: Session, site: Site, delivery: StrategyTopicSet) -> N
 def build(db: Session, client_id, user_id, *, delivery: StrategyTopicSet | None = None) -> Strategy:
     """Ручная сборка читает здоровье до блокировки. При доставке блокировка уже взята вместе с записью набора.
     В этом случае сбой необязательного источника откатывает только точку сохранения (PR 465, B1)."""
-    initial = _site_required(db, client_id)
-    if delivery is not None:
-        _check_first_draft(db, initial, delivery)
+    _site_required(db, client_id)
     health = None
     try:
         if delivery is None:
@@ -347,8 +345,10 @@ def build(db: Session, client_id, user_id, *, delivery: StrategyTopicSet | None 
         health = None  # здоровье собрано по прежнему адресу: числа чужого сайта в стратегию не идут
     plan_row = _plan_row(db, client_id, site)
     ts = topic_set_of(db, client_id, site)
-    if delivery is not None and (ts is None or ts.id != delivery.id or ts.site_url != site.url):
-        raise StrategyError("draft_not_ready")
+    if delivery is not None:
+        _check_first_draft(db, site, delivery)
+        if ts is None or ts.id != delivery.id:
+            raise StrategyError("draft_not_ready")
     topic_set = None
     if ts is not None:
         topic_set = {"source": ts.source, "generator": ts.generator, "brief_sha": ts.brief_sha,

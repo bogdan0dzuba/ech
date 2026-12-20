@@ -3,6 +3,8 @@ import os
 import pytest
 from fastapi.testclient import TestClient
 from helpers import FakeGateway
+from shard_distribution import shard_files
+from shard_timing import ShardTimings
 from sqlalchemy import event, text
 from sqlalchemy.engine import Engine
 
@@ -45,6 +47,9 @@ GUARD_ROW = ("INSERT INTO publisher_guard (id, db_identity, hold_reason, alert_p
 def pytest_configure(config):
     config.addinivalue_line("markers", "real_mfa: тест проверяет настоящую проверку кода TOTP админа (Issue #64)")
     _worker_database(config)
+    report = os.getenv("ECHO_TEST_SHARD_REPORT")
+    if report and not hasattr(config, "workerinput"):
+        config.pluginmanager.register(ShardTimings(report), "echo-shard-timings")
 
 
 def _worker_database(config):
@@ -83,19 +88,6 @@ def _shard_spec(spec):
     if not 1 <= k <= n:
         raise pytest.UsageError("ECHO_TEST_SHARD: нужно 1 <= k <= n, а не «%s»" % spec)
     return k, n
-
-
-def shard_files(counts, n):
-    """Раскладка файлов тестов по n частям: файл целиком в одной части, крупные файлы первыми в самую легкую часть
-    (вес = число тестов в файле). Результат зависит только от собранного набора, поэтому все части и все воркеры
-    xdist считают одну и ту же раскладку, и каждый файл попадает ровно в одну часть."""
-    load = [0] * n
-    owner = {}
-    for f in sorted(counts, key=lambda f: (-counts[f], f)):
-        i = min(range(n), key=lambda j: (load[j], j))
-        owner[f] = i + 1
-        load[i] += counts[f]
-    return owner
 
 
 def _file_of(item):

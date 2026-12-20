@@ -508,7 +508,8 @@ def build(*, brief: dict, site_url: str, health: dict | None, plan_row: dict | N
                        else "нет допущенных тем")
         del c["_score"]
     admitted = [c for c in topics_out if c["decision"] in ("new", "update") and not c["vetoed"]]
-    admitted.sort(key=lambda c: (RANK[c["priority"]], -c["_score"],
+    # Обновления не идут в генерацию статей. Явные замены клиента учитывает apply_pins ниже.
+    admitted.sort(key=lambda c: (c["decision"] != "new", RANK[c["priority"]], -c["_score"],
                                  -(c["demand"]["count"] if c["demand"] else -1), c["query"]))
     if topic_set is None:
         plan = {"status": "no_data", "reason": "набор тем еще не загружен", "month_articles": month_articles, "topics": []}

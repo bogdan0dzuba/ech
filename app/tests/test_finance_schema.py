@@ -162,7 +162,7 @@ def test_only_finance_package_touches_finance_tables():
                   "deletion_rules.py": {"echo_api.finance.finance_db", "DELETION_RULES_FINANCE"},
                   "client_delete.py": {"echo_api.finance", "finance_db"}}
     import re
-    raw_sql = re.compile(r"\bfinance\.(fin_|client_payment)")  # прямой SQL в схему finance мимо импортов
+    raw_sql = re.compile(r"\bfinance\.(fin_|client_payment|organization|site_cost|lead_credit)")
     for path in root.rglob("*.py"):
         if "finance" in path.relative_to(root).parts[:1] or path.name in allowed or path.parent.name == "finance":
             continue

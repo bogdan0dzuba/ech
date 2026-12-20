@@ -1,5 +1,6 @@
 import { useEffect, useId, useState } from "react";
 import { useApi } from "../api/context";
+import { Link } from "react-router-dom";
 import type { ArticleVisits, PublishedItem, PublishedResultItem } from "../api/types";
 import { errorText } from "../errors";
 import { Hint } from "../ui/Hint";
@@ -70,8 +71,11 @@ export function PublishedList() {
   const state = systemState(results, sys);
   // Результаты относятся к конкретному адресу, а не только к статье. Не переносим числа на другую публикацию.
   const rowResult = (it: PublishedItem): PublishedResultItem | undefined => {
-    if (it.channel !== "site" || it.withdrawn || !it.url) return undefined;
-    const found = results?.items.filter((r) => r.article_id === it.article_id && r.url === it.url) ?? [];
+    if (it.channel !== "site" || it.withdrawn || !it.url || !it.published_at) return undefined;
+    const time = Date.parse(it.published_at);
+    if (!Number.isFinite(time)) return undefined;
+    const day = new Date(time).toISOString().slice(0, 10);
+    const found = results?.items.filter((r) => r.article_id === it.article_id && r.url === it.url && r.published_on === day) ?? [];
     return found.length === 1 ? found[0] : undefined;
   };
   const forSite = [...new Map(items.map(rowResult).filter((x): x is PublishedResultItem => !!x).map((r) => [r.publication_id, r])).values()];
@@ -83,11 +87,16 @@ export function PublishedList() {
     return r ? cell(windowOf(r, sys, span), f, fmtDate).value : null;
   };
   const visitCount = (it: PublishedItem): number | null => {
-    if (!visits || visits.status !== "ok" || it.channel !== "site" || it.withdrawn || !it.url || !it.published_at) return null;
+    if (!visits || visits.period !== visitPeriod || visits.status !== "ok" || it.channel !== "site" || it.withdrawn || !it.url || !it.published_at) return null;
     const time = Date.parse(it.published_at);
     if (!Number.isFinite(time)) return null;
     const day = new Date(time).toISOString().slice(0, 10);
-    const matches = visits.items.filter((r) => r.url === it.url && r.published_on === day);
+    const samePublications = items.filter((p) => p.channel === "site" && !p.withdrawn && p.url === it.url && p.published_at && Number.isFinite(Date.parse(p.published_at)) && new Date(p.published_at).toISOString().slice(0, 10) === day);
+    if (samePublications.length !== 1) return null;
+    const matches = visits.items.filter((r) => {
+      const articleId = (r as typeof r & { article_id?: string }).article_id;
+      return r.url === it.url && r.published_on === day && (articleId === undefined || articleId === it.article_id);
+    });
     const n = matches.length === 1 ? matches[0].visits : null;
     return typeof n === "number" && Number.isFinite(n) && n >= 0 ? n : null;
   };
@@ -117,6 +126,8 @@ export function PublishedList() {
     const x = sort === "visits" ? visitCount(a) : metric(a, sort), y = sort === "visits" ? visitCount(b) : metric(b, sort);
     return x === null && y === null ? 0 : x === null ? 1 : y === null ? -1 : y - x;
   });
+  const groups = new Map<string, PublishedItem[]>();
+  for (const item of ordered) groups.set(item.article_id, [...(groups.get(item.article_id) ?? []), item]);
   const toggle = (id: string) => setOpen((s) => { const n = new Set(s); if (n.has(id)) n.delete(id); else n.add(id); return n; });
   const pending = res.status === "loading";
   const hidden = forSite.some((r) => Object.values(r.windows).some((w) => w.status === "support_hidden"));
@@ -157,11 +168,11 @@ export function PublishedList() {
           <label>Дата выхода с <input type="date" value={from} onChange={(e) => setFrom(e.target.value)} /></label>
           <label>Дата выхода по <input type="date" value={to} onChange={(e) => setTo(e.target.value)} /></label>
         </div>
-        <p className="small muted">Итоги выше относятся ко всем публикациям. Визиты: люди из поиска без роботов, вошедшие на страницу сайта, по данным Яндекс Метрики. Это не просмотры публикаций в каналах.</p>
+        <p className="small muted">Итоги выше относятся ко всем публикациям. Фильтры применяются к каждой площадке отдельно. Визиты: люди из поиска без роботов, вошедшие на страницу сайта, по данным Яндекс Метрики. Это не просмотры публикаций в каналах.</p>
         {!visitsEnabled ? <button type="button" className="btn sm" onClick={() => setVisitsEnabled(true)}>Загрузить визиты</button> : <div className="row">
           <label>Период визитов <select value={visitPeriod} onChange={(e) => setVisitPeriod(e.target.value as "28" | "90")}><option value="28">28 дней</option><option value="90">90 дней</option></select></label>
           <label>Минимум визитов <input type="number" min="0" step="1" value={minVisits} onChange={(e) => setMinVisits(e.target.value)} /></label>
-          <span className="small muted">{visitError ? "Не удалось загрузить визиты." : !visits ? "Загружаем визиты." : visits.status !== "ok" ? "За этот период нет полных данных о визитах." : `Период: ${fmtDate(visits.from)} - ${fmtDate(visits.to)}.`}</span>
+          <span className="small muted">{visitError ? "Не удалось загрузить визиты." : !visits || visits.period !== visitPeriod ? "Загружаем визиты." : visits.status !== "ok" ? "За этот период нет полных данных о визитах." : `Период: ${fmtDate(visits.from)} - ${fmtDate(visits.to)}.`}</span>
         </div>}
         <div className="alist-bar">
           <div className="seg-group">
@@ -192,43 +203,43 @@ export function PublishedList() {
         </div>
         {ordered.length === 0 && <p className="small">По выбранным условиям публикаций нет.</p>}
         <ul className="arows" aria-label="Вышедшие материалы">
-          {ordered.map((it) => {
-            const link = safeHttps(it.url);
-            const key = `${it.article_id}-${it.channel}`;
-            const r = rowResult(it);
-            const w = r && state.ok ? windowOf(r, sys, span) : undefined;
-            const isOpen = open.has(key);
-            const collected = it.channel === "site" && !it.withdrawn; // числа поиска собираем только для статей на сайте
-            const none: Cell = { value: null, note: !collected ? "не собираем" : res.status === "ready" ? "нет данных" : "" };
+          {[...groups.entries()].map(([articleId, publications]) => {
+            const title = publications[0].title;
+            const isOpen = open.has(articleId);
             return (
-              <li key={key} className="arow" data-open={isOpen}>
-                <div className="arow-line">
-                  <div className="arow-main">
-                    <div className="arow-title">{it.title}{it.withdrawn && <> <Badge tone="warn">Снята у нас</Badge></>}</div>
-                    <div className="small muted">
-                      {fmtDate(it.published_at)} · {CHANNEL[it.channel] ?? it.channel}{it.host ? ` · ${it.host}` : ""}{it.manual ? " · вручную" : ""}
-                    </div>
-                    {it.blog && <div className="small muted">Статья передана в блог. Страница откроется после ближайшего обновления блога, обычно в течение часа.</div>}
-                    {visitsEnabled && <div className="small muted">Визиты из поиска: {visitCount(it) === null ? "нет данных" : fmtInt(visitCount(it)!)}</div>}
-                    {link ? <a href={link} target="_blank" rel="noopener noreferrer" className="small">Открыть: {CHANNEL[it.channel] ?? it.channel}</a> : <span className="small muted">Ссылка не указана</span>}
-                  </div>
-                  <div className="arow-cell" data-label="В Яндексе">
-                    {r ? (indexShort(r) === "yes" ? <Badge tone="ok">в поиске</Badge> : indexShort(r) === "no" ? <Badge tone="warn">не найдена</Badge> : <span className="muted">нет данных</span>) : <span className="muted">нет данных</span>}
-                  </div>
-                  <NumCell c={w ? cell(w, "impressions", fmtDate) : none} label="Показы" />
-                  <NumCell c={w ? cell(w, "clicks", fmtDate) : none} label="Переходы" />
-                  <NumCell c={w ? cell(w, "position", fmtDate) : none} label="Позиция" pos />
-                  <div className="arow-toggle">
-                    <button type="button" className="btn ghost sm" aria-expanded={isOpen} aria-controls={`${uid}-${key}`} aria-label={`${isOpen ? "Свернуть" : "Подробнее"} про статью «${it.title}»`} onClick={() => toggle(key)}>
-                      {isOpen ? "Свернуть" : "Подробнее"} <span className="chev" aria-hidden="true">{"\u25BE"}</span>
-                    </button>
-                  </div>
+              <li key={articleId} className="arow" data-open={isOpen}>
+                <div className="publication-header">
+                  <Link className="arow-title" to={`/articles/${articleId}?section=published`}>{title}</Link>
+                  <button type="button" className="btn ghost sm" aria-expanded={isOpen} aria-controls={`${uid}-${articleId}`} aria-label={`${isOpen ? "Свернуть" : "Подробнее"} про статью «${title}»`} onClick={() => toggle(articleId)}>
+                    {isOpen ? "Свернуть" : "Подробнее"} <span className="chev" aria-hidden="true">{"\u25BE"}</span>
+                  </button>
                 </div>
-                {isOpen && (
-                  <div className="arow-detail" id={`${uid}-${key}`}>
-                    <ArticleCard articleId={it.article_id} initialSystem={sys} />
-                  </div>
-                )}
+                {publications.map((it, index) => {
+                  const link = safeHttps(it.url);
+                  const r = rowResult(it);
+                  const w = r && state.ok ? windowOf(r, sys, span) : undefined;
+                  const collected = it.channel === "site" && !it.withdrawn;
+                  const none: Cell = { value: null, note: !collected ? "не собираем" : res.status === "ready" ? "нет данных" : "" };
+                  return (
+                    <div className="arow-line publication-place" key={`${it.channel}-${it.url ?? ""}-${it.published_at ?? ""}-${index}`}>
+                      <div className="arow-main">
+                        <div className="small muted">
+                          {fmtDate(it.published_at)} · {CHANNEL[it.channel] ?? it.channel}{it.host ? ` · ${it.host}` : ""}{it.manual ? " · вручную" : ""}{it.withdrawn && <> · <Badge tone="warn">Снята у нас</Badge></>}
+                        </div>
+                        {it.blog && <div className="small muted">Статья передана в блог. Страница откроется после ближайшего обновления блога, обычно в течение часа.</div>}
+                        {visitsEnabled && <div className="small muted">Визиты из поиска: {visitCount(it) === null ? "нет данных" : fmtInt(visitCount(it)!)}</div>}
+                        {link ? <a href={link} target="_blank" rel="noopener noreferrer" className="small">Открыть: {CHANNEL[it.channel] ?? it.channel}</a> : <span className="small muted">Ссылка не указана</span>}
+                      </div>
+                      <div className="arow-cell" data-label="В Яндексе">
+                        {r ? (indexShort(r) === "yes" ? <Badge tone="ok">в поиске</Badge> : indexShort(r) === "no" ? <Badge tone="warn">не найдена</Badge> : <span className="muted">нет данных</span>) : <span className="muted">нет данных</span>}
+                      </div>
+                      <NumCell c={w ? cell(w, "impressions", fmtDate) : none} label="Показы" />
+                      <NumCell c={w ? cell(w, "clicks", fmtDate) : none} label="Переходы" />
+                      <NumCell c={w ? cell(w, "position", fmtDate) : none} label="Позиция" pos />
+                    </div>
+                  );
+                })}
+                {isOpen && <div className="arow-detail" id={`${uid}-${articleId}`}><ArticleCard articleId={articleId} initialSystem={sys} returnToPublished /></div>}
               </li>
             );
           })}

@@ -9,6 +9,9 @@ import Attention from "./Attention";
 import AiKeys from "./AiKeys";
 import ArticleRules from "./ArticleRules";
 import Audit from "./Audit";
+import Organizations from "./Organizations";
+import Profitability from "./Profitability";
+import LeadCredit from "./LeadCredit";
 import BusinessOverview from "./BusinessOverview";
 import Clients from "./Clients";
 import { Dds, FinanceOverview, FinanceSettings, Imports, Income, Transactions } from "./Ledger";
@@ -75,6 +78,8 @@ function KeysAndBots() {
 const FINANCE_TABS = [
   { to: "/admin/finance", label: "Обзор", end: true },
   { to: "/admin/finance/dds", label: "ДДС", end: false },
+  { to: "/admin/finance/organizations", label: "Организации", end: false },
+  { to: "/admin/finance/profitability", label: "Прибыльность", end: false },
   { to: "/admin/finance/clients", label: "По клиентам", end: false },
   { to: "/admin/finance/transactions", label: "Операции", end: false },
   { to: "/admin/finance/import", label: "Загрузка", end: false },
@@ -86,6 +91,8 @@ const FINANCE_TABS = [
 
 /** «Финансы» с вкладками; раздел «finance» проверяет Gate, данные решает сервер на каждом запросе. */
 function Finance() {
+  const me = useMe();
+  const sales = hasSection(me, "leads") && hasSection(me, "clients");
   return (
     <div className="stack-lg">
       <PageHead title="Финансы" />
@@ -95,6 +102,7 @@ function Finance() {
             {t.label}
           </NavLink>
         ))}
+        {sales && <NavLink to="/admin/finance/lead-credit">Первые оплаты</NavLink>}
       </nav>
       <InTabs.Provider value={true}>
         <Outlet />
@@ -188,6 +196,9 @@ export default function AdminApp() {
         <Route path="transactions" element={<Transactions />} />
         <Route path="import" element={<Imports />} />
         <Route path="settings" element={<FinanceSettings />} />
+        <Route path="organizations" element={<Organizations />} />
+        <Route path="profitability" element={<Profitability />} />
+        <Route path="lead-credit" element={<Gate section="leads"><Gate section="clients"><LeadCredit /></Gate></Gate>} />
         <Route path="payments/*" element={<Payments />} />
         <Route path="reconciliation" element={<Reconciliation />} />
         <Route path="tariffs" element={<Tariffs />} />

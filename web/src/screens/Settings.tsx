@@ -19,6 +19,7 @@ import { LeadGoalsCard } from "./LeadGoals";
 import { LoginMethodsCard } from "./LoginMethodsCard";
 import { PackageCard } from "./PackageCard";
 import { ProjectName } from "./ProjectName";
+import { MySites } from "./MySites";
 import { PublishingCard } from "./PublishingCard";
 import { SessionsCard } from "./SessionsCard";
 import { SiteOffCard } from "./SiteOff";
@@ -110,6 +111,7 @@ export default function Settings() {
           <div><dt className="muted">Код проекта для поддержки</dt><dd style={{ margin: 0 }}><code>{me.client.slug}</code></dd></div>
         </dl>
       </section>
+      {!me.support && <MySites />}
       <EmailNudge />
       {/* контактное лицо: здесь при включенном «О компании» (решение 935, раздел 6.5), иначе в анкете */}
       <BriefPartIfMoved section="contact" />

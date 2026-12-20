@@ -48,7 +48,7 @@ def unlock(pub, db, key, monkeypatch):
     # сбор включает только настройка админки, переменная окружения его не включает (Issue #202, Р1)
     db.add(PlatformSetting(key="audit_consent_version", value="2026-12-01"))
     db.commit()
-    r = pub.post("/public/audit/%s/lead" % key, json={"contact": {"kind": "telegram", "value": "@vasya_test"},
+    r = pub.post("/public/audit/%s/lead" % key, json={"contact": {"kind": "phone", "value": "+79990000001"},
                                                       "consent": {"version": "2026-12-01"}})
     assert r.status_code == 200, r.text
     return r.json()

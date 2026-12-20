@@ -82,9 +82,18 @@ def view(client: Client, role: str, url: str | None, current_id: uuid.UUID | Non
 
 
 def listing(db: Session, user: AppUser, current_id: uuid.UUID) -> list[dict]:
+    from echo_api import work_access
+
     items = memberships(db, user)
     urls = site_urls(db, [c.id for c, _ in items])
-    return [view(c, r, urls.get(c.id), current_id) for c, r in items]
+    strict = work_access.enforcing()
+    result = []
+    for client, role in items:
+        item = view(client, role, urls.get(client.id), current_id)
+        if strict and role == "owner":
+            item["promotion"] = work_access.project_state(db, client.id)
+        result.append(item)
+    return result
 
 
 def clean_name(text: str) -> str:

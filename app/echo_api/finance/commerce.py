@@ -26,6 +26,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from echo_api import service_package as sp
+from echo_api.finance import business
 from echo_api.finance import payments as pay
 from echo_api.models import Client, ServicePackage
 
@@ -87,19 +88,25 @@ def build(db: Session, on: date | None = None, client_ids=None) -> tuple[dict, d
     """(сводка, {client_id: финансовые поля}) по всем клиентам или по client_ids (тогда сводка только по ним).
     Без commit."""
     on = on or pay.today()
-    who = select(Client.id, Client.status, Client.internal)
+    who = select(Client.id, Client.status, Client.internal, Client.site_off_at)
     open_pkg = select(ServicePackage).where(ServicePackage.closed_at.is_(None))
     if client_ids is not None:
         who = who.where(Client.id.in_(client_ids))
         open_pkg = open_pkg.where(ServicePackage.client_id.in_(client_ids))
     clients = db.execute(who).all()
-    ids = [cid for cid, _, _ in clients]
-    periods = pay.live_periods(db, ids)
+    ids = [cid for cid, _, _, _ in clients]
+    periods = pay.live_periods(db, ids, paid_by=on)
+    # Сохраняем показ предоплаты будущего пакета в карточке (решение 945).
+    # Она не входит в число оплаченных сегодня сайтов.
     last = pay.last_payments(db, ids) if ids else {}
     packages = {p.client_id: p for p in db.scalars(open_pkg)}
+    future = [cid for cid, pkg in packages.items() if pkg.started_on > on]
+    if future:
+        periods.update(pay.live_periods(db, future))
     per, mrr, paying, priced, missing, expected, internal_n = {}, 0, 0, 0, 0, 0, 0
+    covered = accrued = debt = missing_due = missing_estimate = estimated = 0
     horizon = on + timedelta(days=EXPECT_DAYS)
-    for cid, status, internal in clients:
+    for cid, status, internal, site_off_at in clients:
         pkg = packages.get(cid)
         fields = row(pkg, internal, status, periods.get(cid, []), on)
         lp = last.get(cid)
@@ -107,14 +114,28 @@ def build(db: Session, on: date | None = None, client_ids=None) -> tuple[dict, d
                     "last_paid_on": lp.paid_on.isoformat() if lp is not None else None}
         internal_n += bool(internal)
         external_paid = pkg is not None and pkg.kind == "paid" and not internal and status not in STOPPED
-        if not external_paid or fields["finance_status"] == "ended":
+        if not external_paid or site_off_at is not None:
+            continue
+        if client_ids is None and pkg.started_on <= on:
+            if pkg.price_minor is None:
+                missing_estimate += 1
+            else:
+                current, unpaid = business.accrued(pkg, periods.get(cid, []), on)
+                accrued += current
+                debt += unpaid
+                estimated += 1
+        if fields["finance_status"] == "ended":
             continue
         nxt = fields["next_payment_on"]
-        if pkg.price_minor is not None and nxt is not None and date.fromisoformat(nxt) <= horizon:
-            expected += pkg.price_minor  # и договор, который еще не начался: платеж к его началу
+        if nxt is not None and date.fromisoformat(nxt) <= horizon:
+            if pkg.price_minor is None:
+                missing_due += 1
+            else:
+                expected += pkg.price_minor  # и договор, который еще не начался: платеж к его началу
         if not (pkg.started_on <= on <= sp.last_day(pkg)):
             continue
         paying += 1
+        covered += fields["finance_status"] in ("paid", "expiring")
         if pkg.price_minor is None:
             missing += 1
             continue
@@ -123,4 +144,13 @@ def build(db: Session, on: date | None = None, client_ids=None) -> tuple[dict, d
     summary = {"paying": paying, "mrr_minor": mrr, "avg_minor": (mrr // priced) if priced else None,
                "expected_30d_minor": expected, "price_missing": missing, "internal": internal_n,
                "today": on.isoformat()}
+    # Общие суммы и выписки только для полного списка. В карточку одного клиента они не попадают.
+    if client_ids is None:
+        summary["business"] = {
+            "covered_today": covered, "expected_missing": missing_due,
+            "annual_minor": mrr * 12 if priced else None,
+            "estimated_month_minor": accrued if estimated else None,
+            "estimated_debt_minor": debt if estimated else None,
+            "estimate_missing": missing_estimate, **business.receipts(db, on),
+        }
     return summary, per

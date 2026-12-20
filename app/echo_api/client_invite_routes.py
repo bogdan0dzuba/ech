@@ -16,16 +16,27 @@ from sqlalchemy.orm import Session
 
 from echo_api import access, client_invite_mail
 from echo_api import client_invites as ci
+from echo_api import service_package as sp
 from echo_api.admin_routes import FRESH_LOGIN, TEAM_FRESH_LOGIN, Admin, fresh_until, require_admin, require_section
 from echo_api.config import Settings, get_settings
 from echo_api.database import get_db
 from echo_api.models import AppUser, ServicePlan
+from echo_api.work_access import enforcing
 
 router = APIRouter(prefix="/api/admin", dependencies=[Depends(require_admin)])
 require_clients = require_section("clients")
 
 
+class PrepareIn(BaseModel):
+    company: StrictStr = Field(max_length=400)
+    plan_id: StrictStr = Field(max_length=64)
+    price_minor: StrictInt | None = None
+    months: StrictInt | None = None
+    start_on: StrictStr | None = Field(None, max_length=10)
+
+
 class InviteIn(BaseModel):
+    prepared_client_id: StrictStr | None = Field(None, max_length=64)
     email: StrictStr = Field(max_length=320)
     company: StrictStr | None = Field(None, max_length=400)
     site_url: StrictStr | None = Field(None, max_length=300)
@@ -110,6 +121,7 @@ def _view(grant, plans: dict, clients: dict, names: dict, money: bool = False) -
         "mail_status": grant.mail_status,
         "mail_sent_at": _iso(grant.mail_sent_at),
         "mail_count": grant.mail_count or 0,
+        "needs_payment_link": enforcing() and not grant.invited_client_id and not grant.used_at,
         "can_resend": status != "registered" and (grant.mail_count or 0) < client_invite_mail.MAX_PER_INVITE,
         "resend_after": _iso(after),
     }
@@ -140,6 +152,7 @@ def list_invites(limit: int = Query(200, ge=1, le=500), admin: Admin = Depends(r
                  for p in db.scalars(select(ServicePlan).where(ServicePlan.active.is_(True))
                                      .order_by(ServicePlan.title))]
     return {"items": _views(db, ci.listing(db, limit), can_plan), "can_set_plan": can_plan, "plans": plans,
+            "paid_only": enforcing(), "prepared": ci.prepared_clients(db) if can_plan and enforcing() else [],
             "ttl_days": ci.TTL.days, "fresh_until": _iso(fresh_until(admin.session, TEAM_FRESH_LOGIN)),
             "strict_fresh_until": _iso(fresh_until(admin.session, FRESH_LOGIN)),
             # режим «закрыта»: приглашение этого админа регистрацию не откроет, пока режим не сменят (решение 894)
@@ -161,6 +174,40 @@ def _send(db: Session, grant, settings: Settings, sender, renew=None, money: boo
     return view
 
 
+def _require_paid_admin(db, admin, settings):
+    if not _can_plan(db, admin):
+        raise HTTPException(403, "section_closed")
+    _require_fresh(admin, FRESH_LOGIN)
+    if access.signup_mode(db, settings)[0] == "closed" and admin.user.platform_role != "super_admin":
+        raise HTTPException(403, "signup_closed")
+
+
+@router.post("/client-invites/prepare", status_code=201)
+def prepare(body: PrepareIn, response: Response, admin: Admin = Depends(require_clients),
+            db: Session = Depends(get_db), settings: Settings = Depends(get_settings)):
+    """Карточка для учета оплаты. Имя, тариф и начало задает администратор с финансовыми правами."""
+    if not enforcing():
+        raise HTTPException(409, "mode_changed")
+    _require_paid_admin(db, admin, settings)
+    try:
+        plan = ci.clean_plan(db, body.plan_id)
+        if plan is None:
+            raise ci.InviteError("paid_plan_required")
+        terms = ci.clean_terms(plan, kind="paid", price_minor=body.price_minor, months=body.months,
+                               start_mode="date", start_on=_day(body.start_on) or sp.today())
+        client = ci.prepare_client(db, admin.user, ci.clean_company(body.company), plan, terms)
+        data = {"id": str(client.id), "name": client.name, "slug": client.slug}
+        db.commit()
+        return data
+    except ci.InviteError as e:
+        db.rollback()
+        return _fail(response, e)
+    except SQLAlchemyError:
+        db.rollback()
+        response.status_code = 503
+        return {"error": "invite_save_failed"}
+
+
 @router.post("/client-invites", status_code=201)
 def create_invite(body: InviteIn, response: Response, admin: Admin = Depends(require_clients),
                   db: Session = Depends(get_db), settings: Settings = Depends(get_settings),
@@ -173,6 +220,13 @@ def create_invite(body: InviteIn, response: Response, admin: Admin = Depends(req
         contact_name, contact_phone = ci.clean_contact(body.contact_name, body.contact_phone)
         note = ci.clean_note(body.note)
         can_plan = _can_plan(db, admin)
+        client = None
+        if enforcing() or body.prepared_client_id is not None:
+            _require_paid_admin(db, admin, settings)
+            if body.plan_id or body.terms_given() or company:
+                raise ci.InviteError("prepared_client_required")
+            client = ci.paid_client(db, body.prepared_client_id)
+            company = ci.clean_company(client.name)
         if body.plan_id or body.terms_given():
             if not can_plan:
                 raise HTTPException(403, "section_closed")  # тариф, цену и срок назначает раздел «finance»
@@ -182,6 +236,15 @@ def create_invite(body: InviteIn, response: Response, admin: Admin = Depends(req
                                trial_days=body.trial_days, start_mode=body.start_mode, start_on=_day(body.start_on))
         grant = ci.create(db, admin.user, email=email, identity=identity, company=company, site_url=site_url,
                           plan=plan, contact_name=contact_name, contact_phone=contact_phone, note=note, terms=terms)
+        if client is not None:
+            package = sp.open_package(db, client.id)
+            if not package or package.kind != "paid":
+                raise ci.InviteError("paid_plan_required", 409)
+            grant.invited_client_id = client.id
+            grant.plan_id, grant.package_kind, grant.price_minor = package.plan_id, "paid", package.price_minor
+            grant.term_months, grant.package_applied_at = package.term_months, package.created_at
+            grant.start_mode, grant.start_on = "date", package.started_on
+            access.audit(db, admin.user, "client.invite_link", grant.id, client_id=str(client.id))
         view = _send(db, grant, settings, sender, money=can_plan)
     except ci.InviteError as e:
         db.rollback()
@@ -200,6 +263,11 @@ def resend_invite(invite_id: str, response: Response, admin: Admin = Depends(req
     _require_fresh(admin, TEAM_FRESH_LOGIN)
     try:
         grant = ci.prepare_resend(db, admin.user, invite_id)
+        if enforcing() or grant.invited_client_id is not None:
+            _require_paid_admin(db, admin, settings)
+            ci.paid_client(db, grant.invited_client_id, grant.id)
+            if access.signup_mode(db, settings)[0] == "closed" and grant.created_by != admin.user.id:
+                raise ci.InviteError("signup_closed", 403)
         view = _send(db, grant, settings, sender, renew=ci.TTL, money=_can_plan(db, admin))
     except ci.InviteError as e:
         db.rollback()

@@ -34,6 +34,7 @@ from echo_api.config import Settings, get_settings
 from echo_api.database import get_db
 from echo_api.models import AccessGrant, AdminAccess, AppUser, PlatformSetting, UserSession, UserTotp, now
 from echo_api.source_limit import sessions as known_sessions
+from echo_api.work_access import enforcing
 
 router = APIRouter(prefix="/api/admin", dependencies=[Depends(require_super)])
 
@@ -346,7 +347,8 @@ def cancel_invite(invite_id: str, admin: Admin = Depends(require_team_fresh), db
 def _signup_view(db: Session, settings: Settings, admin: Admin) -> dict:
     mode, source = access.signup_mode(db, settings)
     rows = db.scalars(select(AccessGrant).where(AccessGrant.kind == "signup").order_by(AccessGrant.created_at))
-    return {"mode": mode, "mode_source": source, "server_allowlist_count": len(access.server_allowlist(settings)),
+    return {"mode": mode, "mode_source": source, "paid_only": enforcing(),
+            "server_allowlist_count": len(access.server_allowlist(settings)),
             "allowlist": [_grant_view(g) for g in rows], "fresh_until": _fresh(admin),
             "strict_fresh_until": _strict_fresh(admin)}
 
@@ -362,6 +364,8 @@ def set_signup(body: ModeIn, response: Response, admin: Admin = Depends(require_
                db: Session = Depends(get_db), settings: Settings = Depends(get_settings)):
     if body.mode not in access.MODES:
         return _error(response, "invalid_mode", 400)
+    if enforcing() and body.mode == "open":
+        return _error(response, "signup_closed", 403)
     if body.mode == "open":
         require_strict(admin)  # допуск всем: окно 10 минут (решение 112)
     before, source = access.signup_mode(db, settings)
@@ -377,6 +381,8 @@ def set_signup(body: ModeIn, response: Response, admin: Admin = Depends(require_
 @router.post("/signup/allowlist", status_code=201)
 def allow_login(body: LoginIn, response: Response, admin: Admin = Depends(require_team_fresh),
                 db: Session = Depends(get_db)):
+    if enforcing():
+        return _error(response, "signup_closed", 403)
     identity = access.identity_of(body.login)
     if identity is None:
         return _error(response, "invalid_login", 400)

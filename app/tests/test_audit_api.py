@@ -288,7 +288,7 @@ def leads_on(db, monkeypatch):
     db.commit()
 
 
-def lead(c, key, kind="telegram", value="@ivan_seo", version="2026-12-10", **kw):
+def lead(c, key, kind="phone", value="+79990000000", version="2026-12-10", **kw):
     body = {"contact": {"kind": kind, "value": value}}
     if version is not None:
         body["consent"] = {"version": version}
@@ -309,17 +309,18 @@ def test_lead_opens_full_report_and_stores_encrypted_contact(pub, db, leads_on, 
     first = start(pub).json()
     assert first["lead"] == {"open": True, "consent_version": "2026-12-10"}
     caplog.set_level(logging.DEBUG)
-    r = lead(pub, first["key"], value="https://t.me/Ivan_Seo")
+    r = lead(pub, first["key"], value="8 (999) 000-00-00")
     assert r.status_code == 200
     body = r.json()
     assert body["locked"] is False and len(body["full"]["checks"]) == 8 and body["full"]["totals"]["hidden"] == 0
     assert all(c["detail"] for c in body["full"]["checks"])
-    assert "ivan_seo" not in r.text.lower() and "ivan_seo" not in caplog.text.lower()
+    for phone in ("+79990000000", "8 (999) 000-00-00"):
+        assert phone not in r.text and phone not in caplog.text
     row = db.scalar(select(AuditReport))
-    assert row.contact_kind == "telegram" and row.consent_version == "2026-12-10" and row.lead_at is not None
-    assert b"ivan_seo" not in row.contact_enc.lower() and row.lead_status == "new"
+    assert row.contact_kind == "phone" and row.consent_version == "2026-12-10" and row.lead_at is not None
+    assert b"+79990000000" not in row.contact_enc and row.lead_status == "new"
     from echo_api import crypto
-    assert crypto.decrypt(row.contact_enc, row.id, "audit", "contact") == "@Ivan_Seo"
+    assert crypto.decrypt(row.contact_enc, row.id, "audit", "contact") == "+79990000000"
     assert pub.get("/public/audit/" + first["key"]).json()["full"] is not None  # открыто и при повторном заходе
 
 
@@ -338,9 +339,9 @@ def test_lead_validation(pub, db, leads_on):
     assert lead(pub, key, version="").status_code == 422
     r = lead(pub, key, version="2025-01-01")
     assert r.status_code == 409 and r.json() == {"error": "consent_version_mismatch"}
-    for kind, value in (("telegram", "ab"), ("telegram", "@иван"), ("telegram", "@bad name"), ("telegram", "a" * 40),
-                        ("phone", "123"), ("phone", "+7 (999) abc"), ("phone", "+" + "9" * 20), ("email", "a@b.ru"),
-                        ("phone", ""), ("telegram", "t.me/")):
+    for kind, value in (("telegram", "@ivan_seo"), ("phone", "123"), ("phone", "+7 (999) abc"),
+                        ("phone", "+7999123456"), ("phone", "+799912345678"), ("phone", "+" + "9" * 20),
+                        ("phone", "+09991234567"), ("email", "a@b.ru"), ("phone", "")):
         r = lead(pub, key, kind, value)
         assert r.status_code == 422 and r.json() == {"error": "bad_contact"}, (kind, value)
     assert lead(pub, key, "phone", "x" * 100).status_code == 422
@@ -369,7 +370,7 @@ def test_lead_is_idempotent_and_can_be_replaced_until_processed(pub, db, leads_o
     assert row.contact_kind == "phone" and row.lead_at >= first_at
     db.execute(text("UPDATE audit_report SET lead_status = 'done'"))
     db.commit()
-    r = lead(pub, key, "telegram", "@someone_else")
+    r = lead(pub, key, value="+79990000001")
     assert r.status_code == 409 and r.json() == {"error": "already_processed"}
 
 
@@ -414,7 +415,9 @@ def test_pdf_locked_and_full(pub, db, leads_on):
     closed = pub.get("/public/audit/%s/pdf" % key)
     assert closed.status_code == 200 and closed.headers["content-type"] == "application/pdf"
     assert closed.content.startswith(b"%PDF") and "echo-ai-audit-example.ru.pdf" in closed.headers["content-disposition"]
-    lead(pub, key)
+    assert lead(pub, key, version=None).status_code == 422
+    assert pub.get("/public/audit/" + key).json()["full"] is None
+    assert lead(pub, key).status_code == 200
     opened = pub.get("/public/audit/%s/pdf" % key)
     assert opened.content.startswith(b"%PDF") and len(opened.content) > len(closed.content)
 
@@ -462,14 +465,14 @@ def test_lead_rereads_row_after_lock(pub, db, leads_on):
     key = start(pub).json()["key"]
     stale = audit_service.find(db, key)  # прочитан до чужой заявки
     assert stale.lead_at is None
-    assert lead(other("203.0.113.9"), key, "telegram", "@first_person").status_code == 200
+    assert lead(other("203.0.113.9"), key).status_code == 200
     db.execute(text("UPDATE audit_report SET lead_status = 'done'"))
     db.commit()
     with pytest.raises(audit_service.AuditError) as e:
         audit_service.submit_lead(db, stale, "203.0.113.5", "phone", "+79991234567", "2026-12-10", get_settings())
     assert e.value.code == "already_processed"
     db.expire_all()
-    assert db.scalar(select(AuditReport.contact_kind)) == "telegram" and db.scalar(select(AuditReport.lead_status)) == "done"
+    assert db.scalar(select(AuditReport.contact_kind)) == "phone" and db.scalar(select(AuditReport.lead_status)) == "done"
 
 
 def test_key_rotation_rewraps_lead_contacts(pub, db, leads_on, monkeypatch):
@@ -486,7 +489,7 @@ def test_key_rotation_rewraps_lead_contacts(pub, db, leads_on, monkeypatch):
     assert audit_service.rewrap_all(db) == (1, 0) and audit_service.rewrap_all(db) == (0, 0)
     monkeypatch.delenv("TOKEN_ENC_KEY_PREV")
     row = db.scalar(select(AuditReport))
-    assert crypto.decrypt(row.contact_enc, row.id, "audit", "contact") == "@ivan_seo"
+    assert crypto.decrypt(row.contact_enc, row.id, "audit", "contact") == "+79990000000"
 
 
 def test_unreadable_old_contact_is_replaced_not_500(pub, db, leads_on, monkeypatch):
@@ -572,4 +575,4 @@ def test_rewrap_main_covers_lead_contacts(pub, db, leads_on, monkeypatch, capsys
     monkeypatch.delenv("TOKEN_ENC_KEY_PREV")
     db.expire_all()
     row = db.scalar(select(AuditReport))
-    assert crypto.decrypt(row.contact_enc, row.id, "audit", "contact") == "@ivan_seo"
+    assert crypto.decrypt(row.contact_enc, row.id, "audit", "contact") == "+79990000000"

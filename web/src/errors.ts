@@ -152,6 +152,7 @@ export function githubConnectErrorText(code: string | null): string | null {
 
 /** Проекты (решение 107): свои коды сервера, остальное как в errorText. */
 const PROJECT_ERRORS: Record<string, string> = {
+  paid_project_required: "Добавить сайт может владелец проекта с действующей оплатой. Если вы уже оплатили, напишите администратору.",
   project_limit: "Достигнут предел сайтов в одном аккаунте (10 сайтов, где вы владелец).",
   project_exists: "Этот сайт у вас уже добавлен.",
   bad_name: "Название сайта: от 1 до 200 знаков без служебных символов.",

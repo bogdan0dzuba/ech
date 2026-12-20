@@ -2,16 +2,19 @@ import { fireEvent, render, screen, waitFor, within } from "@testing-library/rea
 import { MemoryRouter } from "react-router-dom";
 import { describe, expect, it, vi } from "vitest";
 import { ApiProvider } from "../api/context";
-import { normalizeAuditConsent, normalizeAuditLeadPage, normalizeLeadContact } from "../api/client";
+import { createHttpApi, normalizeAuditConsent, normalizeAuditLeadPage, normalizeLeadContact } from "../api/client";
 import { ApiRequestError, type Api, type AuditConsent, type AuditLead, type AuditLeadPage } from "../api/types";
 import Leads from "./Leads";
+import { saveBlob } from "./ledger";
 import { daysLeft, leadErrorText, nextStatus, todayIso } from "./leads";
+
+vi.mock("./ledger", () => ({ saveBlob: vi.fn() }));
 
 const lead = (id: string, over: Partial<AuditLead> = {}): AuditLead => ({
   id,
   domain: `${id}.example`,
   lead_at: "2026-12-10T09:20:00Z",
-  expires_at: "2027-12-10T09:20:00Z",
+  expires_at: new Date(Date.now() + 86_400_000).toISOString(),
   status: "new",
   contact_kind: "telegram",
   contact_masked: "@iv***",
@@ -80,6 +83,115 @@ describe("Заявки аудита", () => {
     fireEvent.change(screen.getByLabelText("Показать"), { target: { value: "in_work" } });
     await waitFor(() => expect(list).toHaveBeenLastCalledWith({ status: "in_work", before: undefined }));
     await waitFor(() => expect(screen.queryByTestId("contact-value")).toBeNull());
+  });
+
+  it("менеджер берет телефонную заявку и скачивает отчет без автоматического показа телефона или смены статуса", async () => {
+    const phone = lead("a", { contact_kind: "phone", contact_masked: "+7********00" });
+    const set = vi.fn().mockResolvedValue({ ...phone, status: "in_work" });
+    const pdf = new Blob(["%PDF"], { type: "application/pdf" });
+    const getPdf = vi.fn().mockResolvedValue(pdf);
+    const reveal = vi.fn();
+    open({
+      listAuditLeads: vi.fn().mockResolvedValue(page([phone])),
+      getAuditConsent: vi.fn().mockResolvedValue(consent({ can_edit: false })),
+      setAuditLeadStatus: set, getAuditLeadPdf: getPdf, revealAuditLead: reveal,
+    });
+    const take = await screen.findByText("Взять в работу");
+    expect(screen.queryByText("Скачать полный PDF")).toBeNull();
+    fireEvent.click(take);
+    fireEvent.click(await screen.findByText("Скачать полный PDF"));
+    expect(await screen.findByText(/Отправьте файл вручную/)).toBeTruthy();
+    expect(getPdf).toHaveBeenCalledWith("a");
+    expect(saveBlob).toHaveBeenCalledWith(pdf, "echo-ai-audit-a.example.pdf");
+    expect(reveal).not.toHaveBeenCalled();
+    expect(set.mock.calls).toEqual([["a", "in_work"]]);
+    expect(screen.getByText("Всего 1: новых 0, в работе 1, обработанных 0")).toBeTruthy();
+  });
+
+  it("не предлагает скачивание для старой заявки Telegram, истекшей заявки или незавершенной проверки", async () => {
+    const items = [
+      lead("a", { status: "in_work" }),
+      lead("b", { status: "in_work", contact_kind: "phone", expires_at: "2000-01-01T00:00:00Z" }),
+      lead("c", { status: "in_work", contact_kind: "phone", report_status: "running" }),
+    ];
+    open({ listAuditLeads: vi.fn().mockResolvedValue(page(items)), getAuditConsent: vi.fn().mockResolvedValue(consent()) });
+    await screen.findByText(/срок вышел/);
+    expect(screen.queryByText("Скачать полный PDF")).toBeNull();
+  });
+
+  it("запрашивает PDF по идентификатору заявки с правами текущего пользователя и обрабатывает отзыв", async () => {
+    const f = vi.fn().mockResolvedValueOnce(new Response("%PDF", { headers: { "Content-Type": "application/pdf" } }))
+      .mockResolvedValueOnce(new Response('{"error":"not_found"}', { status: 404 }));
+    const api = createHttpApi("https://api.test", f as unknown as typeof fetch);
+    expect((await api.getAuditLeadPdf("a/b")).type).toBe("application/pdf");
+    expect(f.mock.calls[0][0]).toBe("https://api.test/api/admin/audit-leads/a%2Fb/pdf");
+    expect(f.mock.calls[0][1]).toMatchObject({ method: "POST", credentials: "include" });
+    expect(f.mock.calls[0][1].body).toBeUndefined();
+    await expect(api.getAuditLeadPdf("a/b")).rejects.toMatchObject({ code: "not_found", status: 404 });
+  });
+
+  it("доска показывает загруженную часть, скрывает контакт при смене вида и сохраняет действия списка", async () => {
+    const phone = lead("a", { contact_kind: "phone", contact_masked: "+7********00" });
+    const set = vi.fn().mockResolvedValue({ ...phone, status: "in_work" });
+    const pdf = vi.fn().mockResolvedValue(new Blob(["%PDF"], { type: "application/pdf" }));
+    const reveal = vi.fn().mockResolvedValue({ id: "a", kind: "phone", value: "+79990000000" });
+    open({
+      listAuditLeads: vi.fn().mockResolvedValue(page([phone], { counts: { ...counts, new: 2, total: 2 }, next_before: "more" })),
+      getAuditConsent: vi.fn().mockResolvedValue(consent()), setAuditLeadStatus: set, getAuditLeadPdf: pdf, revealAuditLead: reveal,
+    });
+    fireEvent.click(await screen.findByText("Показать контакт"));
+    await screen.findByTestId("contact-value");
+    fireEvent.click(screen.getByRole("button", { name: "Доска" }));
+    const incoming = within(screen.getByRole("region", { name: "Новые" }));
+    expect(incoming.getByText("1 из 2")).toBeTruthy();
+    expect(incoming.getByText("+7********00")).toBeTruthy();
+    expect(screen.queryByTestId("contact-value")).toBeNull();
+    expect(screen.getByText("Показать более старые")).toBeTruthy();
+    fireEvent.click(incoming.getByText("Взять в работу"));
+    const work = within(screen.getByRole("region", { name: "В работе" }));
+    fireEvent.click(await work.findByText("Скачать полный PDF"));
+    await screen.findByText(/Отправьте файл вручную/);
+    expect(pdf).toHaveBeenCalledWith("a");
+    expect(set.mock.calls).toEqual([["a", "in_work"]]);
+    fireEvent.click(work.getByText("Показать контакт"));
+    expect((await work.findByTestId("contact-value")).textContent).toBe("+79990000000");
+    fireEvent.click(screen.getByRole("button", { name: "Список" }));
+    expect(screen.queryByTestId("contact-value")).toBeNull();
+    expect(screen.getByRole("table")).toBeTruthy();
+  });
+
+  it.each(["mouse", "touch"])("перенос указателем (%s) только на следующий этап и только после ответа сервера", async (pointerType) => {
+    const set = vi.fn().mockRejectedValueOnce(new ApiRequestError("bad_transition", 409))
+      .mockResolvedValueOnce(lead("a", { status: "in_work" }));
+    open({ listAuditLeads: vi.fn().mockResolvedValue(page([lead("a")])), getAuditConsent: vi.fn().mockResolvedValue(consent()), setAuditLeadStatus: set });
+    fireEvent.click(await screen.findByText("Доска"));
+    const work = screen.getByRole("region", { name: "В работе" });
+    const done = screen.getByRole("region", { name: "Обработанные" });
+    const original = Object.getOwnPropertyDescriptor(document, "elementFromPoint");
+    const drag = (target: HTMLElement, cancel = false) => {
+      const grip = screen.getByTitle("Перетащить в следующую колонку");
+      Object.defineProperty(grip, "setPointerCapture", { configurable: true, value: vi.fn() });
+      Object.defineProperty(document, "elementFromPoint", { configurable: true, value: () => target });
+      const pointer = { pointerType, pointerId: 7, isPrimary: true, button: 0 };
+      fireEvent.pointerDown(grip, pointer);
+      fireEvent.pointerMove(grip, { ...pointer, clientX: 270 });
+      if (cancel) fireEvent.pointerCancel(grip, pointer);
+      fireEvent.pointerUp(grip, { ...pointer, clientX: 270 });
+    };
+    try {
+      drag(done);
+      drag(work, true);
+      expect(set).not.toHaveBeenCalled();
+      drag(work);
+      await screen.findByText(/Статус можно менять только вперед/);
+      expect(within(work).queryByRole("article")).toBeNull();
+      drag(work);
+      expect(await within(work).findByRole("article", { name: "a.example" })).toBeTruthy();
+      expect(set.mock.calls).toEqual([["a", "in_work"], ["a", "in_work"]]);
+    } finally {
+      if (original) Object.defineProperty(document, "elementFromPoint", original);
+      else Reflect.deleteProperty(document, "elementFromPoint");
+    }
   });
 
   it("статус двигается вперед: новая, в работе, обработана", async () => {

@@ -174,6 +174,7 @@ import {
   type ClientStatus,
   type FinClientCard,
   type FinClientList,
+  type BusinessSummary,
   type FinCommerce,
   type FinCommerceSummary,
   type FinanceStatus,
@@ -319,6 +320,8 @@ export function normalizeProject(raw: unknown): Project | null {
     role: r.role === "owner" ? "owner" : "member", // нет сведений о роли = не владелец
     site_url: strOrNull(r.site_url),
     current: r.current === true,
+    ...(r.role === "owner" && typeof r.promotion === "string" && ["enabled", "finishing", "completed", "scheduled", "setup", "awaiting_payment", "paused"].includes(r.promotion)
+      ? { promotion: r.promotion as Project["promotion"] } : {}),
   };
 }
 
@@ -679,8 +682,13 @@ export function normalizeClientInvite(raw: unknown): ClientInvite {
     mail_sent_at: strOrNull(r.mail_sent_at),
     mail_count: count,
     can_resend: r.can_resend === true,
+    ...(r.needs_payment_link === true ? { needs_payment_link: true } : {}),
     resend_after: strOrNull(r.resend_after),
   };
+}
+function preparedClient(raw: unknown) {
+  const r = asObj(raw);
+  return { id: reqId(r.id), name: str(r.name), slug: str(r.slug) };
 }
 export function normalizeClientInviteList(raw: unknown): ClientInviteList {
   const r = asObj(raw);
@@ -700,6 +708,7 @@ export function normalizeClientInviteList(raw: unknown): ClientInviteList {
     fresh_until: strOrNull(r.fresh_until),
     strict_fresh_until: strOrNull(r.strict_fresh_until),
     signup_closed: r.signup_closed === true,
+    ...(r.paid_only === true ? { paid_only: true, prepared: Array.isArray(r.prepared) ? r.prepared.map(preparedClient) : [] } : {}),
   };
 }
 export function normalizeAdminTeam(raw: unknown): AdminTeam {
@@ -728,6 +737,7 @@ export function normalizeSignup(raw: unknown): SignupSettings {
   const count = typeof r.server_allowlist_count === "number" && Number.isFinite(r.server_allowlist_count) && r.server_allowlist_count > 0 ? Math.floor(r.server_allowlist_count) : 0;
   return {
     mode: r.mode as SignupMode,
+    ...(r.paid_only === true ? { paid_only: true } : {}),
     mode_source: r.mode_source === "server" ? "server" : "interface",
     server_allowlist_count: count,
     allowlist: Array.isArray(r.allowlist) ? r.allowlist.map(normalizeSignupItem) : [],
@@ -1265,16 +1275,45 @@ export function normalizeFinCommerce(raw: unknown): FinCommerce | null {
   };
 }
 
+function normalizeBusiness(raw: unknown): BusinessSummary | null {
+  if (!raw || typeof raw !== "object") return null;
+  const b = asObj(raw);
+  const covered = intOrNull(b.covered_today);
+  const due = intOrNull(b.expected_missing);
+  const missing = intOrNull(b.estimate_missing);
+  const count = intOrNull(b.marked_count);
+  if (covered === null || covered < 0 || due === null || due < 0 || missing === null || missing < 0 ||
+      count === null || count < 0 || typeof b.statement_complete !== "boolean") return null;
+  return {
+    covered_today: covered,
+    expected_missing: due,
+    annual_minor: intOrNull(b.annual_minor),
+    estimated_month_minor: intOrNull(b.estimated_month_minor),
+    estimated_debt_minor: intOrNull(b.estimated_debt_minor),
+    estimate_missing: missing,
+    marked_minor: intOrNull(b.marked_minor),
+    marked_count: count,
+    statement_minor: intOrNull(b.statement_minor),
+    statement_complete: b.statement_complete,
+    unassigned_minor: intOrNull(b.unassigned_minor),
+    difference_minor: intOrNull(b.difference_minor),
+  };
+}
+
 export function normalizeFinCommerceSummary(raw: unknown): FinCommerceSummary | null {
   if (!raw || typeof raw !== "object") return null;
-  const o = raw as Record<string, unknown>;
+  const o = asObj(raw);
+  const paying = intOrNull(o.paying);
+  const monthly = intOrNull(o.mrr_minor);
+  const expected = intOrNull(o.expected_30d_minor);
+  const missing = intOrNull(o.price_missing);
+  const internal = intOrNull(o.internal);
+  if (paying === null || paying < 0 || monthly === null || monthly < 0 || expected === null || expected < 0 ||
+      missing === null || missing < 0 || missing > paying || internal === null || internal < 0) return null;
   return {
-    paying: countOr0(o.paying),
-    mrr_minor: countOr0(o.mrr_minor),
-    avg_minor: intOrNull(o.avg_minor),
-    expected_30d_minor: countOr0(o.expected_30d_minor),
-    price_missing: countOr0(o.price_missing),
-    internal: countOr0(o.internal),
+    paying, mrr_minor: monthly, avg_minor: intOrNull(o.avg_minor),
+    expected_30d_minor: expected, price_missing: missing, internal,
+    business: normalizeBusiness(o.business),
   };
 }
 
@@ -3094,7 +3133,7 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
   const must = async <T>(method: string, path: string, body?: unknown) => (await call<T>(method, path, body)) as T;
 
   /** Файл в теле запроса или в ответе (выписка CSV, выгрузка, шаблон). Ошибки разбираются так же, как у call. */
-  async function raw(method: string, path: string, file?: Blob, json?: unknown): Promise<Response> {
+  async function raw(method: string, path: string, file?: Blob, json?: unknown, accept = "application/json, text/csv"): Promise<Response> {
     let res: Response;
     const project = activeProject();
     try {
@@ -3105,7 +3144,7 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
           ...(json !== undefined
             ? { Accept: "application/zip, application/json", "Content-Type": "application/json" }
             : file === undefined
-              ? { Accept: "application/json, text/csv" }
+              ? { Accept: accept }
               : { Accept: "application/json", "Content-Type": "text/csv" }),
           ...(project ? { [PROJECT_HEADER]: project } : {}),
           ...accountHeader(path),
@@ -3292,6 +3331,7 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
     },
     getArticlesContribution: async (period: AnalyticsPeriod, range?: DateRange) =>
       normalizeArticlesContribution(await must<unknown>("GET", `/api/site/articles-contribution?${periodQuery({}, period, range)}`), period),
+    getArticleVisits: (period) => must("GET", `/api/site/article-visits?period=${period}`),
     getSitePages: async (period: MetricPeriod) => normalizeSitePages(await must<unknown>("GET", `/api/site/pages?period=${period}`), period),
     getAiResults: async () => normalizeAiResults(await must<unknown>("GET", "/api/ai-panel/results")),
     getAiAnswers: async (key: string) => normalizeAiAnswers(await must<unknown>("GET", `/api/ai-panel/results/${encodeURIComponent(key)}`)),
@@ -3501,6 +3541,11 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
       return normalizeAuditLeadPage(await must<unknown>("GET", `/api/admin/audit-leads${qs ? `?${qs}` : ""}`));
     },
     revealAuditLead: async (id: string) => normalizeLeadContact(await must<unknown>("POST", `/api/admin/audit-leads/${encodeURIComponent(id)}/contact`)),
+    getAuditLeadPdf: async (id: string) => {
+      const res = await raw("POST", `/api/admin/audit-leads/${encodeURIComponent(id)}/pdf`, undefined, undefined, "application/pdf, application/json");
+      if (res.headers.get("content-type")?.split(";")[0].trim() !== "application/pdf") throw new ApiRequestError("not_ready", 409);
+      return res.blob();
+    },
     setAuditLeadStatus: async (id: string, status: "in_work" | "done") =>
       normalizeAuditLead(await must<unknown>("POST", `/api/admin/audit-leads/${encodeURIComponent(id)}/status`, { status })),
     eraseAuditLead: async (id: string, input: LeadEraseInput = {}) =>
@@ -3663,6 +3708,7 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
     cancelAdminInvite: async (inviteId: string) => {
       await call("DELETE", `/api/admin/admin-invites/${encodeURIComponent(inviteId)}`);
     },
+    prepareClient: async (input: Parameters<Api["prepareClient"]>[0]) => preparedClient(await must<unknown>("POST", "/api/admin/client-invites/prepare", input)),
     listClientInvites: async () => normalizeClientInviteList(await must<unknown>("GET", "/api/admin/client-invites")),
     createClientInvite: async (input: ClientInviteInput) =>
       normalizeClientInvite(asObj(await must<unknown>("POST", "/api/admin/client-invites", input)).item),

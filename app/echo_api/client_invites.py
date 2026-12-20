@@ -1,8 +1,11 @@
 """Приглашение клиента из раздела «Клиенты» админки (поручение владельца 18.12.2026, пункт 4; миграция 0083).
 
 Приглашение это строка access_grant вида client_invite: допуск к регистрации ровно одному адресу при любом режиме
-регистрации (access.signup_allowed), срок TTL. Владение адресом человек доказывает кодом входа на этот адрес (или
+регистрации с учетом режима оплаты. Владение адресом человек доказывает кодом входа на этот адрес (или
 входом через Яндекс ID с этой почтой на домене Яндекса), поэтому ссылка в письме доступа не дает и токена в ней нет.
+
+При обязательной оплате клиент создается заранее без владельца для записи оплаты, тариф не назначается повторно.
+Старые приглашения без связи с оплатой остаются в списке, но не открывают регистрацию.
 
 Правила:
 - приглашают только новый адрес: аккаунт с этим ключом уже есть -> already_registered (не дублируем и не объединяем);
@@ -20,12 +23,12 @@ import re
 import uuid
 from datetime import date, timedelta
 
-from sqlalchemy import select
+from sqlalchemy import String, cast, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from echo_api import access, mail
-from echo_api.models import AccessGrant, AppUser, Client, Membership, ServicePlan, now
+from echo_api.models import AccessGrant, AppUser, Client, Membership, PlatformAuditLog, ServicePlan, Site, now
 
 KIND = "client_invite"
 TTL = timedelta(days=14)
@@ -161,6 +164,65 @@ def clean_terms(plan: ServicePlan | None, *, kind=None, price_minor=None, months
             "start_mode": mode, "start_on": start_on if mode == "date" else None}
 
 
+def prepare_client(db: Session, actor: AppUser, company, plan, terms: dict) -> Client:
+    """Создать пустую карточку для учета платежа. Ни владельца, ни допуска, ни письма на этом шаге нет."""
+    from echo_api import service_package as sp
+    from echo_api.auth_service import _new_slug
+
+    if not company:
+        raise InviteError("invalid_company")
+    if not plan or terms.get("package_kind") != "paid":
+        raise InviteError("paid_plan_required")
+    client = Client(name=company, slug=_new_slug(db))
+    db.add(client)
+    db.flush()
+    try:
+        sp.assign(db, client.id, actor, plan.id, terms.get("start_on") or sp.today(),
+                  price_minor=terms["price_minor"], months=terms["term_months"], reason="до приглашения")
+    except sp.PackageError as e:
+        raise InviteError(e.code, e.status) from None
+    access.audit(db, actor, "client.prepare", client.id)
+    return client
+
+
+def _prepared(except_grant=None):
+    """Только специально созданная пустая карточка. Потеря отметки подготовки закрывает доступ."""
+    def marked(action):
+        return select(PlatformAuditLog.id).where(
+            PlatformAuditLog.action == action, PlatformAuditLog.object_id == cast(Client.id, String)).exists()
+
+    active = access._active(select(AccessGrant.id).where(
+        AccessGrant.kind == KIND, AccessGrant.invited_client_id == Client.id))
+    if except_grant is not None:
+        active = active.where(AccessGrant.id != except_grant)
+    return select(Client).where(
+        marked("client.prepare"), ~marked("client.claimed"), ~active.exists(),
+        Client.internal.is_(False), Client.status.is_distinct_from("deleted"),
+        ~select(Membership.user_id).where(Membership.client_id == Client.id).exists(),
+        ~select(Site.id).where(Site.client_id == Client.id).exists())
+
+
+def prepared_clients(db: Session) -> list[dict]:
+    return [{"id": str(c.id), "name": c.name, "slug": c.slug}
+            for c in db.scalars(_prepared().order_by(Client.created_at.desc(), Client.id))]
+
+
+def paid_client(db: Session, client_id, except_grant=None) -> Client:
+    """Доступ только к назначенной оплаченной карточке. После ожидания блокировки заново читаем допуски."""
+    from echo_api.work_access import paid_access
+
+    if not client_id:
+        raise InviteError("prepared_client_required", 409)
+    cid = _uuid(client_id)
+    db.execute(select(Client.id).where(Client.id == cid).with_for_update())
+    client = db.scalar(_prepared(except_grant).where(Client.id == cid).execution_options(populate_existing=True))
+    if client is None:
+        raise InviteError("client_unavailable", 409)
+    if not paid_access(db, cid):
+        raise InviteError("payment_required", 409)
+    return client
+
+
 def status_of(grant: AccessGrant) -> str:
     if grant.used_at is not None:
         return "registered"
@@ -258,6 +320,8 @@ def listing(db: Session, limit: int = 200) -> list[AccessGrant]:
 def apply_on_signup(db: Session, user: AppUser, keys: set, created: bool) -> int:
     """Из access.apply_on_login, до commit входа. Погасить действующие приглашения клиента на ключи человека; если
     аккаунт создан этим входом, перенести в его клиента название компании и тариф. Вернуть число погашенных."""
+    from echo_api.work_access import enforcing
+
     if not keys:
         return 0
     grants = list(db.scalars(access._active(select(AccessGrant).where(
@@ -272,11 +336,24 @@ def apply_on_signup(db: Session, user: AppUser, keys: set, created: bool) -> int
         client_id = owned[0] if owned else None
     applied = False
     for grant in grants:
+        if enforcing() and grant.invited_client_id is None:
+            continue  # старый допуск не назначает тариф сотруднику
+        if grant.invited_client_id is not None and grant.invited_client_id != client_id:
+            # Вход сотрудника и вход существующего человека не присваивают им подготовленную карточку.
+            continue
         grant.used_at, grant.used_by = current, user.id
         detail = {"created": created, "company": False, "contact": False, "plan": None}
         if client_id is not None and not applied:
             applied = True  # несколько приглашений на ключи одного человека: применяется самое раннее
             client = db.get(Client, client_id)
+            if grant.invited_client_id is not None:
+                # Пакет уже назначен до платежа. Не менять цену, срок, название и баланс при первом входе.
+                if grant.contact_name or grant.contact_phone:
+                    detail["contact"] = _set_contact(db, client, grant)
+                access.audit(db, None, "client.claimed", client_id, invite_id=str(grant.id))
+                detail["plan"] = "already_assigned"
+                access.audit(db, None, "client.invite_used", grant.id, client_id=str(client_id), **detail)
+                continue
             grant.invited_client_id = client_id  # к какому клиенту применено: ожидание активации только у него
             if grant.company:
                 client.name = grant.company
@@ -290,7 +367,7 @@ def apply_on_signup(db: Session, user: AppUser, keys: set, created: bool) -> int
                     detail["plan"] = _assign_plan(db, client_id, grant, current)
         access.audit(db, None, "client.invite_used", grant.id, client_id=str(client_id) if client_id else None,
                      **detail)
-    return len(grants)
+    return sum(g.used_by == user.id for g in grants)
 
 
 def _set_contact(db: Session, client: Client, grant: AccessGrant) -> bool:

@@ -9,11 +9,11 @@ import Published from "./Published";
 
 const NONE: PublishedResults = { google: "ok", min_age_days: 14, items: [] };
 
-function show(list: PublishedList | Error, results: PublishedResults | Error = NONE, getArticleCard: unknown = vi.fn().mockResolvedValue(null)) {
+function show(list: PublishedList | Error, results: PublishedResults | Error = NONE, getArticleCard: unknown = vi.fn().mockResolvedValue(null), getArticleVisits: unknown = vi.fn()) {
   const listPublished = list instanceof Error ? vi.fn().mockRejectedValue(list) : vi.fn().mockResolvedValue(list);
   const listPublishedResults = results instanceof Error ? vi.fn().mockRejectedValue(results) : vi.fn().mockResolvedValue(results);
   render(
-    <ApiProvider api={{ listPublished, listPublishedResults, getArticleCard } as unknown as Api}>
+    <ApiProvider api={{ listPublished, listPublishedResults, getArticleCard, getArticleVisits } as unknown as Api}>
       <MemoryRouter><Published /></MemoryRouter>
     </ApiProvider>,
   );
@@ -59,6 +59,43 @@ describe("вышедшие материалы", () => {
   it("ошибка загрузки показана, список не выдуман", async () => {
     show(new Error("boom"));
     expect(await screen.findByText("Не удалось загрузить список")).toBeTruthy();
+  });
+
+  it("фильтры площадки и даты используют данные публикации, а не статьи на сайте", async () => {
+    show({ site_host: "v.example", items: [
+      { article_id: "a1", title: "На сайте", channel: "site", manual: true, published_at: "2026-12-10T09:00:00Z", url: "https://v.example/a", host: "v.example", withdrawn: false },
+      { article_id: "a1", title: "В канале", channel: "tg", manual: true, published_at: "2026-12-12T09:00:00Z", url: "https://t.me/example/1", host: "t.me", withdrawn: false },
+      { article_id: "a2", title: "Без даты", channel: "tg", manual: true, published_at: null, url: null, host: null, withdrawn: false },
+    ] });
+    await screen.findByText("На сайте");
+    expect(screen.getByRole("link", { name: "Открыть: Telegram" }).getAttribute("href")).toBe("https://t.me/example/1");
+    await userEvent.selectOptions(screen.getByLabelText("Площадка"), "tg");
+    expect(screen.queryByText("На сайте")).toBeNull();
+    expect(screen.getByText("Без даты")).toBeTruthy();
+    await userEvent.type(screen.getByLabelText("Дата выхода с"), "2026-12-11");
+    expect(screen.queryByText("Без даты")).toBeNull();
+    expect(screen.getByText("В канале")).toBeTruthy();
+    expect(screen.getByText(/Это не просмотры публикаций в каналах/)).toBeTruthy();
+  });
+
+  it("фильтрует визиты только сайта, отличает ноль от отсутствия и не переносит число в канал", async () => {
+    const items: PublishedList = { site_host: "v.example", items: [
+      { article_id: "a1", title: "Сайт", channel: "site", manual: true, published_at: "2026-10-01T09:00:00Z", url: "https://v.example/a", host: "v.example", withdrawn: false },
+      { article_id: "a1", title: "Канал", channel: "tg", manual: true, published_at: "2026-10-01T09:00:00Z", url: "https://v.example/a", host: "v.example", withdrawn: false },
+      { article_id: "a2", title: "Ноль", channel: "site", manual: true, published_at: "2026-10-01T09:00:00Z", url: "https://v.example/b", host: "v.example", withdrawn: false },
+    ] };
+    const getVisits = vi.fn().mockResolvedValue({ status: "ok", period: "28", from: "2026-11-01", to: "2026-11-28", reason: null, items: [
+      { url: "https://v.example/a", published_on: "2026-10-01", visits: 4 }, { url: "https://v.example/b", published_on: "2026-10-01", visits: 0 },
+    ] });
+    show(items, NONE, vi.fn(), getVisits);
+    await userEvent.click(await screen.findByRole("button", { name: "Загрузить визиты" }));
+    expect(await screen.findByText("Визиты из поиска: 4")).toBeTruthy();
+    expect(screen.getByText("Визиты из поиска: 0")).toBeTruthy();
+    expect(screen.getByText("Визиты из поиска: нет данных")).toBeTruthy();
+    await userEvent.type(screen.getByLabelText("Минимум визитов"), "0");
+    expect(screen.queryByText("Канал")).toBeNull();
+    expect(screen.getByText("Ноль")).toBeTruthy();
+    expect(getVisits).toHaveBeenCalledWith("28");
   });
 
   describe("результаты по статье (Issue #453, #865)", () => {
@@ -178,12 +215,19 @@ describe("вышедшие материалы", () => {
       ] };
       show(two, { google: "ok", min_age_days: 14, items: [
         item({ article_id: "a1", windows: { ...item().windows, after28: win("pending", "2026-11-20", "2026-12-17", { ready_on: "2026-12-21" }) } }),
-        item({ article_id: "a2", windows: { ...item().windows, after28: win("ok", "2026-11-20", "2026-12-17", { impressions: 50, clicks: 7, position: 12.2 }) } }),
+        item({ article_id: "a2", url: "https://v.example/b/", windows: { ...item().windows, after28: win("ok", "2026-11-20", "2026-12-17", { impressions: 50, clicks: 7, position: 12.2 }) } }),
       ] });
       await screen.findByText("Первая без чисел");
       await userEvent.click(screen.getByRole("button", { name: "по переходам" }));
       const titles = [...document.querySelectorAll(".arow .arow-title")].map((e) => e.textContent);
       expect(titles).toEqual(["Вторая с числами", "Первая без чисел"]);
+    });
+
+    it("не переносит показатели на другой адрес той же статьи", async () => {
+      show(list, { google: "ok", min_age_days: 14, items: [item({ url: "https://v.example/other/" })] });
+      await screen.findByText("Расчет воздухообмена");
+      expect(document.querySelector(".arow")!.textContent).toContain("нет данных");
+      expect(tile("impressions")).toContain("нет данных");
     });
 
     it("«Вышло статей» считает разные статьи, а не публикации по каналам; карточка берет систему из списка", async () => {

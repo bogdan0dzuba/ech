@@ -28,11 +28,12 @@ require_clients = require_section("clients")
 
 
 class PrepareIn(BaseModel):
+    email: StrictStr = Field(max_length=320)
     company: StrictStr = Field(max_length=400)
     plan_id: StrictStr = Field(max_length=64)
     price_minor: StrictInt | None = None
     months: StrictInt | None = None
-    start_on: StrictStr | None = Field(None, max_length=10)
+    start_on: StrictStr = Field(max_length=10)
 
 
 class InviteIn(BaseModel):
@@ -190,11 +191,14 @@ def prepare(body: PrepareIn, response: Response, admin: Admin = Depends(require_
         raise HTTPException(409, "mode_changed")
     _require_paid_admin(db, admin, settings)
     try:
+        _, identity = ci.clean_email(body.email)
+        if access.users_by_identity(db, identity, lock=True):
+            raise ci.InviteError("already_registered", 409)
         plan = ci.clean_plan(db, body.plan_id)
         if plan is None:
             raise ci.InviteError("paid_plan_required")
         terms = ci.clean_terms(plan, kind="paid", price_minor=body.price_minor, months=body.months,
-                               start_mode="date", start_on=_day(body.start_on) or sp.today())
+                               start_mode="date", start_on=_day(body.start_on))
         client = ci.prepare_client(db, admin.user, ci.clean_company(body.company), plan, terms)
         data = {"id": str(client.id), "name": client.name, "slug": client.slug}
         db.commit()

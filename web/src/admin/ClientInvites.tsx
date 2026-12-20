@@ -60,12 +60,14 @@ function PrepareForm({ data, onSave }: {
     if (saving) return;
     const body = inviteInput(values);
     if (typeof body === "string") return setError(body);
+    if (!body.email) return setError("Укажите почту нового клиента для проверки.");
     if (!body.company || !body.plan_id) return setError("Укажите компанию и выберите тариф.");
+    if (!values.startOn) return setError("Укажите первый оплаченный день тарифа.");
     setError(null);
     setSaving(true);
     try {
-      if (await onSave({ company: body.company, plan_id: body.plan_id, price_minor: body.price_minor,
-        months: body.months, start_on: values.startOn || undefined })) set(EMPTY);
+      if (await onSave({ email: body.email, company: body.company, plan_id: body.plan_id, price_minor: body.price_minor,
+        months: body.months, start_on: values.startOn })) set(EMPTY);
     } finally {
       setSaving(false);
     }
@@ -75,7 +77,11 @@ function PrepareForm({ data, onSave }: {
     <details className="card">
       <summary>Создать карточку для оплаты</summary>
       <form className="stack" onSubmit={(e) => void submit(e)}>
-        <p>Письмо не отправится. Запишите поступление в разделе «Финансы» → «Оплаты клиентов», затем пригласите клиента по почте.</p>
+        <p>Карточка предназначена для нового клиента. Если человек уже зарегистрирован и добавляет второй сайт, он создает отдельный проект, а его тариф и оплату укажите в карточке этого проекта в разделе «Клиенты» → «Тариф и оплата».</p>
+        <p>Проверим почту до создания карточки. Письмо на этом шаге не отправляется. После подготовки запишите оплату и пригласите клиента по почте. Адрес для приглашения проверяется повторно.</p>
+        <label>Почта нового клиента
+          <input className="input" type="email" required maxLength={254} autoComplete="off" value={values.email} onChange={(e) => set({ ...values, email: e.target.value })} />
+        </label>
         <label>Компания
           <input className="input" required maxLength={200} value={values.company} onChange={(e) => set({ ...values, company: e.target.value })} />
         </label>
@@ -94,10 +100,10 @@ function PrepareForm({ data, onSave }: {
             <input className="input" inputMode="numeric" placeholder={String(plan?.term_months ?? "")} value={values.months} onChange={(e) => set({ ...values, months: e.target.value })} />
           </label>
           <label>Дата начала тарифа
-            <input className="input" type="date" value={values.startOn} onChange={(e) => set({ ...values, startOn: e.target.value })} />
+            <input className="input" type="date" required value={values.startOn} onChange={(e) => set({ ...values, startOn: e.target.value })} />
           </label>
         </div>
-        <p className="hint">Если дату не задать, срок тарифа начнется сегодня по Москве. Доступ откроется только после оплаты и приглашения.</p>
+        <p className="hint">Дата начала тарифа — первый оплаченный день. Начисление начинается с этой даты, даже если оплата еще не записана. Доступ откроется только после оплаты и приглашения.</p>
         {error && <span className="error-text" role="alert">{error}</span>}
         <button className="btn" type="submit" disabled={saving || !plan}>{saving ? "Сохраняем…" : "Создать карточку без доступа"}</button>
       </form>
@@ -138,7 +144,7 @@ function InviteForm({ data, busy, error, onSubmit, onCancel }: { data: ClientInv
   return (
     <form className="card stack" onSubmit={(e) => void submit(e)} noValidate aria-label="Пригласить клиента">
       <h2>Пригласить клиента</h2>
-      <p className="muted">{data.paid_only ? "Выберите карточку с действующим оплаченным тарифом. На эту почту придет приглашение. Код для входа клиент запросит сам." : INVITE_HINT}</p>
+      <p className="muted">{data.paid_only ? "Выберите карточку клиента. Если первый день тарифа уже оплачен, пригласить клиента можно до старта работ. Перед отправкой проверим почту и оплату. Код для входа клиент запросит сам." : INVITE_HINT}</p>
       {data.signup_closed && <p className="hint">{SIGNUP_CLOSED_NOTE}</p>}
       <div className="field">
         <label htmlFor="ci-email">Электронная почта клиента</label>
@@ -469,6 +475,10 @@ export default function ClientInvites() {
       {data?.paid_only && !data.can_set_plan && <p>Приглашение после оплаты выдает администратор с доступом к разделам «Клиенты» и «Финансы».</p>}
       {data?.paid_only && data.can_set_plan && data.signup_closed && <p>Сейчас приглашения выдает только суперадмин.</p>}
       {data?.paid_only && data.can_set_plan && !data.signup_closed && <PrepareForm data={data} onSave={prepare} />}
+      {data?.paid_only && data.can_set_plan && !!data.prepared?.length && <section aria-label="Подготовленные карточки">
+        <h3>Подготовлено, клиент еще не вошел</h3>
+        <ul>{data.prepared.map((card) => <li key={card.id}>{card.name} · {card.slug}</li>)}</ul>
+      </section>}
       {!open && (!data?.paid_only || (data.can_set_plan && !data.signup_closed)) && (
         <div className="row">
           <button className="btn primary" disabled={!data} onClick={() => { setOpen(true); setFormError(null); setNotice(null); }}>

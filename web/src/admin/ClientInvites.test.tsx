@@ -38,13 +38,19 @@ describe("Пригласить клиента (админка)", () => {
     const card = { id: "c1", name: "Компания", slug: "c-test" };
     const api = mount({ listClientInvites: vi.fn().mockResolvedValue(list([], { paid_only: true, prepared: [card] })) });
     await userEvent.click(await screen.findByText("Создать карточку для оплаты"));
+    expect(screen.getByText(/Карточка предназначена для нового клиента/)).toBeTruthy();
+    expect(screen.getByText(/Дата начала тарифа — первый оплаченный день/)).toBeTruthy();
+    expect(screen.getByRole("heading", { name: "Подготовлено, клиент еще не вошел" })).toBeTruthy();
+    await userEvent.type(screen.getByLabelText("Почта нового клиента"), "new@mail.ru");
     await userEvent.type(screen.getByLabelText("Компания"), "Компания");
     await userEvent.selectOptions(screen.getByLabelText("Платный тариф"), "p1");
+    await userEvent.type(screen.getByLabelText("Дата начала тарифа"), "2026-12-20");
     await userEvent.click(screen.getByRole("button", { name: "Создать карточку без доступа" }));
-    expect(api.prepareClient).toHaveBeenCalledWith(expect.objectContaining({ company: "Компания", plan_id: "p1" }));
+    expect(api.prepareClient).toHaveBeenCalledWith(expect.objectContaining({ email: "new@mail.ru", company: "Компания", plan_id: "p1", start_on: "2026-12-20" }));
     expect((await screen.findByRole("link", { name: "Внести оплату" })).getAttribute("href")).toBe("/admin/finance/payments/c1?from=invite");
     expect(api.createClientInvite).not.toHaveBeenCalled();
     await userEvent.click(screen.getByRole("button", { name: "Пригласить клиента" }));
+    expect(screen.getByText(/Если первый день тарифа уже оплачен, пригласить клиента можно до старта работ/)).toBeTruthy();
     expect(screen.queryByLabelText("Вид")).toBeNull();
     await userEvent.type(screen.getByLabelText("Электронная почта клиента"), "new@mail.ru");
     await userEvent.click(screen.getByRole("button", { name: "Отправить приглашение" }));
@@ -52,6 +58,12 @@ describe("Пригласить клиента (админка)", () => {
     await userEvent.selectOptions(screen.getByLabelText("Карточка клиента"), "c1");
     await userEvent.click(screen.getByRole("button", { name: "Отправить приглашение" }));
     expect(api.createClientInvite).toHaveBeenCalledWith({ email: "new@mail.ru", prepared_client_id: "c1" });
+  });
+
+  it("не показывает статус подготовки без подтвержденных карточек", async () => {
+    mount({ listClientInvites: vi.fn().mockResolvedValue(list([], { paid_only: true, prepared: [] })) });
+    await screen.findByText("Создать карточку для оплаты");
+    expect(screen.queryByRole("heading", { name: "Подготовлено, клиент еще не вошел" })).toBeNull();
   });
 
   it("старое приглашение без оплаты не предлагает отправку", async () => {

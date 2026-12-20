@@ -77,3 +77,10 @@ def covers_service(db: Session, pkg, through, on, *, lock=False) -> bool:
     periods = db.execute(query.with_for_update(read=True) if lock else query).all()
     until = covered_until(pkg, periods)
     return until is not None and until >= through
+
+
+def has_payment_history(db: Session, client_id) -> bool:
+    """Даже отмена платежа не разрешает незаметно перенести договор на другой домен."""
+    from echo_api.finance.models import ClientPayment
+
+    return db.scalar(select(ClientPayment.id).where(ClientPayment.client_id == client_id).limit(1)) is not None

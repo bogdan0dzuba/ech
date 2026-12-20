@@ -4,6 +4,7 @@ import { describe, expect, it, vi } from "vitest";
 import { ApiProvider } from "../api/context";
 import type { Api, Me } from "../api/types";
 import { RequireAdmin, RequireAuth, SessionProvider } from "../auth/session";
+import { visibleAdminItems } from "../screens/Layout";
 import AdminApp from "./AdminApp";
 
 const me = (role: Me["platform_role"], sections: string[]): Me => ({
@@ -148,4 +149,12 @@ describe("закрытые разделы админки", () => {
     await screen.findByText("Раздел только для суперадмина");
     expect(api.listAdmins).not.toHaveBeenCalled();
   });
+});
+
+it("показывает обзор по любому доступному блоку без открытия финансов продавцу", () => {
+  const links = (sections: string[]) => visibleAdminItems(me("admin", sections)).map((item) => item.to);
+  for (const section of ["clients", "finance", "leads"]) expect(links([section])).toContain("/admin/overview");
+  expect(links(["leads"])).not.toContain("/admin/finance");
+  expect(links(["audit"])).not.toContain("/admin/overview");
+  expect(links([])).not.toContain("/admin/overview");
 });

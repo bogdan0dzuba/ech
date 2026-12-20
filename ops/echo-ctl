@@ -22,7 +22,8 @@
 #   publisher-init           создать /etc/echo/publisher.env с ECHO_MARKER_SECRET, если файла нет (секрет не печатается, существующий не меняется)
 #   sync-env                 обновить в /etc/echo/api.env имена белого списка из secrets.env echo-deploy; прочие строки api.env (их пишет root) сохраняются, кроме платных ключей (Вордстат, выдача Яндекса)
 #   gh-app-key               закрытый ключ GitHub App (base64 файла .pem) из stdin прямо в api.env, минуя secrets.env (Issue #757); значение не печатается
-#   set-public NAME          несекретная настройка из stdin (ECHO_SIGNUP, ECHO_SIGNUP_ALLOWLIST, ECHO_GOOGLE_SCOPES: gsc или gsc,ga4, ECHO_ADMIN_INVITE_MAIL: on или off, ECHO_COMPANY_PROFILE: off, all или clients:<id клиента>,..., ECHO_GH_PROTECTED_REPO_IDS: номера репозиториев продукта через запятую; действует после перезапуска служб)
+#   work-access              сверка допуска проектов к работе, только чтение, вывод без имен и сумм
+#   set-public NAME          несекретная настройка из stdin (ECHO_PAID_ACCESS: observe или enforce, ECHO_SIGNUP, ECHO_SIGNUP_ALLOWLIST, ECHO_GOOGLE_SCOPES: gsc или gsc,ga4, ECHO_ADMIN_INVITE_MAIL: on или off, ECHO_COMPANY_PROFILE: off, all или clients:<id клиента>,..., ECHO_GH_PROTECTED_REPO_IDS: номера репозиториев продукта через запятую; действует после перезапуска служб)
 #   token-health-run         разовый запуск проверки живости токенов и сбора чисел (echo-token-health.service) и ожидание итога до 10 минут; печатает Result, ExecMainStatus, строку «итог:» со счетчиками (Issue #511) и строки счетчиков сборщиков Метрики, Вебмастера, Google, результатов статей, сверки репозиториев и скорости PageSpeed (Issue #454, решение 1021, Issue #38: только закрытые коды и числа); коды 0 (успех или еще идет: служба с новыми сборщиками работает до 30 минут, это не ошибка), 1, 3 (запуск невозможен)
 #   backup-run | backup-verify | backup-protect (защита копий от удаления в хранилище, только чтение)
 #   backup-drill-enable | backup-drill-disable | backup-drill   проверка восстановления боевой копии на сервере (решение 75): включить, выключить, выполнить
@@ -575,9 +576,40 @@ db_url() {
   [[ "$line" =~ ^DATABASE_URL=postgresql\+psycopg://echo_app:[a-f0-9]{64}@127\.0\.0\.1:5432/echo$ ]] || die "неожиданный формат database.env"
   printf '%s' "${line#DATABASE_URL=}"
 }
+paid_access_mode() {
+  # Как у echo-api и echo-publisher: последнее EnvironmentFile имеет приоритет. Не исполняем файлы и
+  # не передаем другие настройки. Старое ручное назначение в api.env действует до первого set-public.
+  local f mode bad
+  for f in "$ETC/api-public.env" "$ETC/api.env"; do
+    [[ -e "$f" || -L "$f" ]] || continue
+    [[ -f "$f" && ! -L "$f" ]] || return 1
+    # Однострочный формат sync-env. Не угадываем режим по фрагменту многострочного значения.
+    bad=$(tr -cd '\000\r' < "$f" | wc -c) || return 1
+    [[ $bad -eq 0 ]] || return 1
+    mode=$(awk '
+      /\\$/ {exit 1}
+      /^[[:space:]]*([#;]|$)/ {next}
+      # Кавычки у других настроек допустимы. Незакрытый литерал может захватить строку режима.
+      /^[^=]*=[[:space:]]*"/ && !/^[^=]*=[[:space:]]*"([^"\\]|\\.)*"[[:space:]]*$/ {exit 1}
+      /^[^=]*=[[:space:]]*\047/ && !/^[^=]*=[[:space:]]*\047[^\047]*\047[[:space:]]*$/ {exit 1}
+      /^[[:space:]]*ECHO_PAID_ACCESS[[:space:]]*=/ {
+        if (++seen > 1 || $0 !~ /^ECHO_PAID_ACCESS=(observe|enforce)$/) exit 1
+        print substr($0, index($0, "=") + 1)
+      }' "$f") || return 1
+    if [[ -n $mode ]]; then printf '%s' "$mode"; return 0; fi
+  done
+  printf 'observe'
+}
 run_py_as_echo() {  # run_py_as_echo VENV_ID APIDIR args...  : python от пользователя echo, пароль базы только в окружении процесса
   local vid=$1 apidir=$2 url; shift 2
   url=$(db_url) || exit 1   # отдельной строкой и с явным выходом: функция вызывается и там, где errexit подавлен (|| rc=$?, конвейер), и пустой DATABASE_URL уходить в python не должен
+  # Ошибка режима блокирует работу с контентом и сверку, не мешая обслуживанию базы.
+  case "${2:-}" in
+    echo_api.publishing|echo_api.content_input|echo_api.work_access)
+      local ECHO_PAID_ACCESS
+      ECHO_PAID_ACCESS=$(paid_access_mode) || die "не удалось определить ECHO_PAID_ACCESS, проверьте настройки служб"
+      export ECHO_PAID_ACCESS ;;
+  esac
   DATABASE_URL=$url PYTHONPATH=$apidir PYTHONDONTWRITEBYTECODE=1 HOME=/var/lib/echo \
     runuser -u echo -m -- /bin/sh -c 'cd "$1" && shift && exec "$@"' sh "$apidir" "$VENVS/$vid/bin/python" "$@"
 }
@@ -916,6 +948,26 @@ token_health_run() {  # token_health_run: разовый запуск служб
   return 0
 }
 
+work_access_preview() {
+  local cur api vid heads mode flag=false out key pair pattern
+  cur=$(current_release)
+  api=$(release_api "$cur") || exit 1; vid=$(lock_id "$api") || exit 1
+  [[ -x $VENVS/$vid/bin/python ]] || die "сначала api-install $cur"
+  mode=$(paid_access_mode) || die "не удалось определить ECHO_PAID_ACCESS"
+  if [[ "$mode" == enforce ]]; then flag=true; fi
+  local ro='-c default_transaction_read_only=on'
+  heads=$(PGOPTIONS=$ro run_py_as_echo "$vid" "$api" -m alembic current </dev/null 2>/dev/null) || die "work-access: не удалось проверить миграции"
+  [[ "$heads" == *'(head)'* ]] || die "миграции не на head: сначала migrate $cur"
+  # Вывод Python и сообщения об ошибках не попадают в публичный журнал без проверки.
+  out=$(PGOPTIONS=$ro run_py_as_echo "$vid" "$api" -m echo_api.work_access </dev/null 2>/dev/null \
+    | head -c 1025 | tr '\000' '?') || die "work-access: сверка не выполнена"
+  key='allowed|service_hold|missing_project|paid_package_required|not_started|payment_required|ended'
+  pair="\"($key)\": [0-9]{1,10}"
+  pattern='^\{"day": "[0-9]{4}-[0-9]{2}-[0-9]{2}", "enforcing": '"$flag"', "projects": \{('"$pair"'(, '"$pair"')*)?\}, "unlinked_invites": [0-9]{1,10}\}$'
+  [[ ${#out} -le 1024 && "$out" =~ $pattern ]] || die "work-access: неожиданный формат или режим сверки"
+  printf '%s\n' "$out"
+}
+
 numbers_summary() {  # numbers_summary: сводка чисел клиентов (Issue #553). Читает базу от пользователя echo в режиме READ ONLY, ничего не меняет.
   # Журнал Actions публичный (Issue #180): в канал SSH уходит только вывод, прошедший белый список знаков (ASCII без «://» и «@»), а ошибки python
   # с redaction адреса базы только в журнал сервера $LOG. Значений метрик, имен, адресов сайтов и логинов в выводе нет по построению (echo_api.numbers_summary).
@@ -1087,6 +1139,9 @@ content_input() {  # content_input: вход для тредов в ech-content 
 
 cmd=${1:-}
 case "$cmd" in
+  work-access)
+    [[ $# -eq 1 ]] || die "work-access без аргументов"
+    work_access_preview ;;
   status)
     [[ $# -eq 1 ]] || die "лишние аргументы"
     echo "== служба"
@@ -1097,6 +1152,8 @@ case "$cmd" in
     done
     # Репозиторий публичный (Issue 180): значения, идентифицирующие людей (логины списка допуска), в журнал не идут.
     echo "== несекретные настройки (режим и «задан/не задан», логины не печатаются)"
+    if paid=$(paid_access_mode); then echo "ECHO_PAID_ACCESS: $paid (для новых процессов)"
+    else echo "ECHO_PAID_ACCESS: ошибка настройки"; fi
     if [[ -f $ETC/api-public.env ]]; then
       mode=$(sed -n 's/^ECHO_SIGNUP=//p' "$ETC/api-public.env" | tail -1)
       echo "ECHO_SIGNUP: ${mode:-не задан}"
@@ -1114,7 +1171,7 @@ case "$cmd" in
       pr=$(sed -n 's/^ECHO_GH_PROTECTED_REPO_IDS=//p' "$ETC/api-public.env" | tail -1)
       if [[ "$pr" =~ ^[1-9][0-9]{0,11}(,[1-9][0-9]{0,11}){0,9}$ ]]; then echo "ECHO_GH_PROTECTED_REPO_IDS: задан, номеров: $(tr ',' '\n' <<< "$pr" | grep -c .)"
       elif [[ -n "$pr" ]]; then echo "ECHO_GH_PROTECTED_REPO_IDS: задан"; else echo "ECHO_GH_PROTECTED_REPO_IDS: не задан"; fi
-      echo "прочих строк: $(grep -Evc '^(ECHO_SIGNUP|ECHO_SIGNUP_ALLOWLIST|ECHO_GOOGLE_SCOPES|ECHO_ADMIN_INVITE_MAIL|ECHO_COMPANY_PROFILE|ECHO_GH_PROTECTED_REPO_IDS)=|^#|^$' "$ETC/api-public.env" || true)"
+      echo "прочих строк: $(grep -Evc '^(ECHO_PAID_ACCESS|ECHO_SIGNUP|ECHO_SIGNUP_ALLOWLIST|ECHO_GOOGLE_SCOPES|ECHO_ADMIN_INVITE_MAIL|ECHO_COMPANY_PROFILE|ECHO_GH_PROTECTED_REPO_IDS)=|^#|^$' "$ETC/api-public.env" || true)"
     else echo "нет"; fi
     # Охрана репозиториев GitHub (решения 895, 1021; Issue 1022): номера в api.env пишет root, там номера репозиториев клиентов (решение 83),
     # поэтому только число номеров, которые прочтет gh_guard._ids (через запятую, пробелы по краям, без повторов), и число неверных частей
@@ -1411,8 +1468,13 @@ case "$cmd" in
   set-public)
     [[ $# -eq 2 ]] || die "нужно имя настройки"
     name=$2
-    IFS= read -r value || true
+    if [[ "$name" == ECHO_PAID_ACCESS ]]; then
+      # Значение ровно одно. NUL, вторая строка или лишние байты не должны менять режим.
+      if IFS= read -r -d '' -n 9 value; then die "ECHO_PAID_ACCESS: нужна одна строка"; fi
+      value=${value%$'\n'}
+    else IFS= read -r value || true; fi
     case "$name" in
+      ECHO_PAID_ACCESS) [[ "$value" == observe || "$value" == enforce ]] || die "ECHO_PAID_ACCESS: только observe или enforce" ;;
       ECHO_SIGNUP) [[ "$value" == allowlist || "$value" == closed ]] || die "ECHO_SIGNUP: только allowlist или closed (open включается отдельным решением после текстов согласия и оферты)" ;;
       ECHO_SIGNUP_ALLOWLIST) [[ "$value" =~ ^[A-Za-z0-9.-]{1,60}(,[A-Za-z0-9.-]{1,60}){0,19}$ ]] || die "ECHO_SIGNUP_ALLOWLIST: логины Яндекса через запятую" ;;
       ECHO_GOOGLE_SCOPES) [[ "$value" == gsc || "$value" == gsc,ga4 ]] || die "ECHO_GOOGLE_SCOPES: только gsc или gsc,ga4" ;;
@@ -1436,9 +1498,24 @@ case "$cmd" in
     shown=$value  # что идет в журнал; id клиентов выключателя «О компании» в журнал не пишем (публичный репозиторий, Issue 180)
     [[ "$name" == ECHO_COMPANY_PROFILE && "$value" == clients:* ]] && shown="clients, клиентов: $(tr ',' '\n' <<< "${value#clients:}" | grep -c .)"
     [[ "$name" == ECHO_GH_PROTECTED_REPO_IDS ]] && shown="задан, номеров: $(tr ',' '\n' <<< "$value" | grep -c .)"
-    tmp=$(mktemp); trap 'rm -f -- "$tmp"' EXIT
-    { [[ -f $ETC/api-public.env ]] && grep -v "^$name=" "$ETC/api-public.env" || true; printf '%s=%s\n' "$name" "$value"; } > "$tmp"
-    install -T -m 0640 -o root -g echo "$tmp" "$ETC/api-public.env"
+    # При замене даже другой настройки ни одна стартующая служба не должна увидеть пустой файл.
+    # Рабочий каталог в той же файловой системе, доступен только root.
+    stage=$(mktemp -d "$ETC/.api-public.XXXXXXXX") || die "не удалось создать временный каталог"
+    trap 'rm -rf -- "$stage"' EXIT
+    tmp=$stage/content
+    if [[ -e $ETC/api-public.env || -L $ETC/api-public.env ]]; then
+      [[ -f $ETC/api-public.env && ! -L $ETC/api-public.env ]] || die "api-public.env не обычный файл"
+      awk -v prefix="$name=" 'index($0, prefix) != 1' "$ETC/api-public.env" > "$tmp" || die "не удалось прочесть api-public.env"
+    fi
+    printf '%s=%s\n' "$name" "$value" >> "$tmp" || die "ошибка записи настройки"
+    install -T -m 0640 -o root -g echo "$tmp" "$stage/api-public.env" || die "не удалось подготовить api-public.env"
+    if [[ "$name" == ECHO_PAID_ACCESS ]]; then
+      [[ $(ETC=$stage paid_access_mode) == "$value" ]] || die "проверьте формат api-public.env"
+    fi
+    mv -fT "$stage/api-public.env" "$ETC/api-public.env" || die "не удалось заменить api-public.env"
+    if [[ "$name" == ECHO_PAID_ACCESS ]]; then
+      log "set-public: для новых процессов; перезапустите echo-api, дождитесь завершения прежнего прохода публикатора"
+    fi
     # значение не печатаем: список допуска содержит логины (Issue 180)
     if [[ "$name" == ECHO_SIGNUP_ALLOWLIST ]]; then log "set-public: $name задан, записей: $(tr ',' '\n' <<< "$value" | grep -c .)"; else log "set-public: $name=$shown"; fi ;;
   backup-run)    [[ $# -eq 1 ]] || die "лишние аргументы"; "$BACKUP" run ;;
@@ -1493,5 +1570,5 @@ case "$cmd" in
     sed -E 's#(postgresql[^ ]*://)[^ ]*#\1***#' "$out" | tee -a "$LOG" || true
     log "backup-token-check $rdb: код выхода $rc (0 прочитано, 1 есть нечитаемые, 2 нет ключа, 3 нет данных)"
     exit "$rc" ;;
-  *) die "команды: status | api-install SHA | migrate SHA | api-start SHA | api-stop | content-import SHA | content-ext-prepare | content-import-ext SHA CT | blog-export | content-input | numbers | metrika-probe МЕТКА | publisher-status | publication-decide КЛИЕНТ ПУБЛИКАЦИЯ ИСХОД КТО | sync-env | gh-app-key | publisher-init | publisher-run | publisher-enable | publisher-disable | token-health-run | set-public NAME | backup-run | backup-verify | backup-protect | backup-token-check ИМЯ_БАЗЫ | backup-drill-enable | backup-drill-disable | backup-drill | site-blog-decide | site-live-set ИМЯ ОЖИДАЕМЫЙ | site-live-follow | site-live-status | site-live-gc | sysupdate-apply | sysupdate-check | sysupdate-status" ;;
+  *) die "команды: status | work-access | api-install SHA | migrate SHA | api-start SHA | api-stop | content-import SHA | content-ext-prepare | content-import-ext SHA CT | blog-export | content-input | numbers | metrika-probe МЕТКА | publisher-status | publication-decide КЛИЕНТ ПУБЛИКАЦИЯ ИСХОД КТО | sync-env | gh-app-key | publisher-init | publisher-run | publisher-enable | publisher-disable | token-health-run | set-public NAME | backup-run | backup-verify | backup-protect | backup-token-check ИМЯ_БАЗЫ | backup-drill-enable | backup-drill-disable | backup-drill | site-blog-decide | site-live-set ИМЯ ОЖИДАЕМЫЙ | site-live-follow | site-live-status | site-live-gc | sysupdate-apply | sysupdate-check | sysupdate-status" ;;
 esac

@@ -27,6 +27,7 @@ from .marker import ARTICLE_URL_MARK, article_link, channel_key, host_belongs, r
 def sha256_bytes(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
+VARIANT_REVISION = "variant_revision_requested"
 LOCK_CLASS = 95  # первое число pg_advisory_xact_lock(int, int): пространство блокировок публикатора
 SHA_RE = re.compile(r"^[0-9a-f]{64}$")
 GIT_SHA_RE = re.compile(r"^[0-9a-f]{40}$")
@@ -38,7 +39,7 @@ def _started(pub) -> bool:
     """Начатая строка: пост вышел или мог выйти (в том числе failed после unknown по решению человека)."""
     return pub is not None and (pub.status in STARTED or bool(pub.maybe_posted))
 # каналы без адаптера публикует человек: кнопка «Скопировать текст» и отметка «вышло» (раздел 14.1)
-MANUAL_CHANNELS = ("max", "vk", "ok", "dzen")
+MANUAL_CHANNELS = ("max", "vk", "ok", "dzen", "threads")
 # автослияние PR статьи (Issue #755): отказов GitHub на раунд до решения человека. MERGE_STOPPED (больше любого счета)
 # ставит остановка автослияния импортом (статью сняли или изменили в main, пока публикация начата): дальше PR сливает
 # только владелец сайта. Счет отказов обнуляет новый захват, а остановку снимает только новый принятый импорт статьи
@@ -336,6 +337,8 @@ def _sync_variants(db, client_id, art, item, now, *, article_changed) -> tuple[s
                 continue
             var.body, var.body_sha256, var.content_sha256 = new.body, sha256_text(new.body), new.content_sha256
             var.approved_sha256, var.approved_at, var.approved_by, var.updated_at = None, None, None, now
+            if pub is not None and pub.last_reason == VARIANT_REVISION:
+                pub.last_reason, pub.updated_at = "", now
             audit(db, client_id, "variant_content_changed", role="system", object_id=var.id, now=now, channel=channel)
         elif article_changed and var.approved_sha256 is not None and not started:
             # факты варианта взяты из статьи: новый текст статьи снимает согласование вариантов (14.6)
@@ -417,6 +420,9 @@ def approve_variant(db: Session, client_id, article_id, channel: str, expected_s
     lock_client(db, client_id)
     withdrawn = db.scalar(select(Article.withdrawn_at).where(Article.id == article_id, Article.client_id == client_id))
     if withdrawn is not None:  # снятая статья: варианты тоже не согласуются до нового импорта (решение 84)
+        return False
+    pub = _pub(db, article_id, channel)
+    if pub is not None and pub.last_reason == VARIANT_REVISION:
         return False
     done = db.execute(
         update(ArticleVariant)
@@ -582,8 +588,31 @@ class ManualMaterial:
 MANUAL_ROW_CHANNELS = ("site",) + MANUAL_CHANNELS
 # адрес вышедшего поста ручного канала должен быть на площадке этого канала (хост или его поддомен): ссылка из кабинета
 # не должна вести на чужой сайт; полный список площадок расширяется решением, не вводом человека
-CHANNEL_HOSTS = {"max": ("max.ru",), "vk": ("vk.com", "vk.ru"), "ok": ("ok.ru",), "dzen": ("dzen.ru", "zen.yandex.ru")}
+CHANNEL_HOSTS = {"max": ("max.ru",), "vk": ("vk.com", "vk.ru"), "ok": ("ok.ru",), "dzen": ("dzen.ru", "zen.yandex.ru"),
+                 "threads": ("threads.com", "threads.net")}
 MAX_MANUAL_URL = 990
+
+
+def threads_size(text: str) -> int:
+    """Консервативный подсчет Threads совпадает с проверкой адаптера и статей."""
+    return sum(len(c.encode("utf-8")) if ord(c) >= 0x1F000 or 0x2600 <= ord(c) <= 0x27BF
+               or ord(c) in (0x200D, 0xFE0F, 0x20E3) else 1 for c in text)
+
+
+def is_dzen_material_url(url: str) -> bool:
+    """Проверяет форму публичного адреса материала. Наличие материала подтверждает человек."""
+    try:
+        parts = urlsplit(url)
+        return (parts.scheme == "https" and parts.netloc.lower() in ("dzen.ru", "m.dzen.ru")
+                and re.fullmatch(r"/[ab]/[A-Za-z0-9_-]+/?", parts.path) is not None)
+    except (TypeError, ValueError):
+        return False
+
+
+def channel_url_belongs(channel: str, url: str) -> bool:
+    if channel == "dzen":
+        return is_dzen_material_url(url)
+    return any(host_belongs(url, "https://" + h) for h in CHANNEL_HOSTS.get(channel, ()))
 
 
 def clean_manual_url(url) -> str:
@@ -693,6 +722,8 @@ def manual_material(db: Session, client_id, publication_id, *, secret: bytes | N
                               channel=pub.channel, secret=secret)
     except ValueError as e:  # VariantError: нет метки или адрес статьи не на сайте клиента
         raise ManualError("variant_invalid", str(e)) from None
+    if pub.channel == "threads" and threads_size(body) > 500:
+        raise ManualError("text_too_long", "текст Threads со ссылкой длиннее 500 знаков")
     return ManualMaterial(pub.id, art.id, pub.channel, art.title, art.meta_description, body, sha256_text(body))
 
 
@@ -784,7 +815,7 @@ def mark_manual_published(db: Session, client_id, publication_id, *, url: str, u
             article_link(url, "site", "0" * 24)
         except ValueError:
             raise ManualError("invalid_url", "адрес для анонсов: до 400 знаков, без # и utm_") from None
-    elif not any(host_belongs(url, "https://" + h) for h in CHANNEL_HOSTS[material.channel]):
+    elif not channel_url_belongs(material.channel, url):
         raise ManualError("foreign_host", "адрес поста не на площадке этого канала")
     done = db.execute(
         update(Publication).where(Publication.id == publication_id, Publication.client_id == client_id,

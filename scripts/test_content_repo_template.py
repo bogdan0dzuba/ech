@@ -6,6 +6,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import textwrap
 import unittest
 from pathlib import Path
 
@@ -101,9 +102,11 @@ class GenerateTemplate(unittest.TestCase):
         self.assertIn("^[1-3]$", self.gen)
 
     def test_pr_job_accepts_only_new_article_paths(self):
-        self.assertIn("^content/${CLIENT}/[0-9]{4}-(0[1-9]|1[0-2])/", self.pr)
-        self.assertIn('[ ! -e "$f" ]', self.pr)
-        self.assertIn('[ ! -L "$src" ]', self.pr)
+        self.assertIn('re.escape(client)', self.pr)
+        self.assertIn('/channels/', self.pr)
+        self.assertIn('dst.open("xb")', self.pr)
+        self.assertIn('x.is_symlink()', self.pr)
+        self.assertIn('not in articles', self.pr)
         self.assertIn("-f base=main", self.pr)
         self.assertIn("actions/workflows/content-ci.yml/dispatches", self.pr)
 
@@ -148,7 +151,7 @@ def run_block(step: str) -> str:
     if "run: |\n" not in step:  # однострочный run:
         line = re.search(r"(?m)^\s+run: (.+)$", step).group(1)
         return line[1:-1] if line[:1] == "'" and line[-1:] == "'" else line  # YAML-строка в одинарных кавычках
-    return step.split("run: |\n", 1)[1]
+    return textwrap.dedent(step.split("run: |\n", 1)[1])
 
 
 class EchGenerate(unittest.TestCase):
@@ -335,7 +338,9 @@ class EchGenerate(unittest.TestCase):
 
     # --- ветка со статьями ---
     def test_push_job_only_touches_client_dir(self):
-        self.assertIn("^content/${CLIENT}/[0-9]{4}-(0[1-9]|1[0-2])/", self.push)
+        self.assertIn('re.escape(client)', self.push)
+        self.assertIn('not in articles', self.push)
+        self.assertIn('dst.open("xb")', self.push)
         self.assertIn('git diff --cached --name-only | grep -v -c "^content/${CLIENT}/"', self.push)
         self.assertIn('branch="gen/${CLIENT}/${GITHUB_RUN_ID}"', self.push)
 

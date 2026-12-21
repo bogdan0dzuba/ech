@@ -27,6 +27,12 @@ def domain_locked(db: Session, client: Client) -> bool:
     return db.scalar(paid.limit(1)) is not None or has_payment_history(db, client.id)
 
 
+def payment_covers_day(db: Session, pkg: ServicePackage, on: date, *, lock: bool = False) -> bool:
+    """До старта проверяем первый день, при сдаче остатка — весь срок пакета."""
+    through = max(pkg.started_on, min(on, sp.last_day(pkg)))
+    return covers_service(db, pkg, through, on, lock=lock)
+
+
 def _result(db: Session, client_id, on: date, *, delivery: bool, lock: bool = False,
             setup: bool = False, activating: bool = False) -> str | None:
     if service_hold.service_hold(db, client_id) is not None:
@@ -47,9 +53,9 @@ def _result(db: Session, client_id, on: date, *, delivery: bool, lock: bool = Fa
         if not setup:
             return "not_started"
         # Покрыт первый день, но дата фактического получения должна быть не позже сегодняшней.
-        return None if covers_service(db, pkg, pkg.started_on, on, lock=lock) else "payment_required"
+        return None if payment_covers_day(db, pkg, on, lock=lock) else "payment_required"
     last = sp.last_day(pkg)
-    if not covers_service(db, pkg, min(on, last), on, lock=lock):
+    if not payment_covers_day(db, pkg, on, lock=lock):
         return "payment_required"
     if on <= last:
         return None

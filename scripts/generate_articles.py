@@ -41,6 +41,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 import check_articles as ca
+import article_variants as variants
 
 BASE = os.environ.get("AI_BASE", "https://routerai.ru/api/v1")
 FAMILY = r"gemini.*flash"  # решение 49: Gemini Flash, новейшая версия из /v1/models
@@ -392,10 +393,12 @@ def parse_answer(text: str) -> tuple[str, str, str]:
     return title, description, body + "\n"
 
 
-def render(t: Topic, title: str, description: str, body: str, day: dt.date, brief_sha: str) -> str:
+def render(t: Topic, title: str, description: str, body: str, day: dt.date, brief_sha: str, channels=()) -> str:
     meta = [("title", f'"{title}"'), ("description", f'"{description}"'), ("date", day.isoformat()), ("status", "published"),
             ("primary_query", t.query), ("intent", t.intent), ("asset", t.asset), ("decision", t.decision),
             ("closest", t.closest), ("demand", t.demand), ("brief_sha", brief_sha), ("ymyl", t.ymyl)]
+    if channels:
+        meta.append(("channels", ", ".join(("site", *channels))))
     return "---\n" + "\n".join(f"{k}: {v}" for k, v in meta) + "\n---\n" + body
 
 
@@ -460,6 +463,7 @@ def run(repo: Path, client: str, max_articles: int, model: str, cfg_path: Path |
     result["model"] = chosen["id"]
     result["price_snapshot"] = {**price, "unit": price_unit or None, "date": today.isoformat()}
     created = []
+    channels = variants.selected_channels(brief)
     for t in todo:
         first = len(router.attempts)
         day = days[t.slug]
@@ -489,7 +493,13 @@ def run(repo: Path, client: str, max_articles: int, model: str, cfg_path: Path |
             if "потолок" in str(e) or "срок" in str(e):
                 break
             continue
+        written = []
+        extra, warnings = variants.write_variants(path, channels, title, body, written, brief, cfg)
+        notes.extend(warnings)
+        ready_channels = [p.stem.rsplit(".", 1)[1] for p in extra]
+        path.write_text(render(t, title, description, body, day, brief_sha, ready_channels), encoding="utf-8")
         rel = path.relative_to(repo).as_posix()
+        created.extend(p.relative_to(repo).as_posix() for p in extra)
         created.append(rel)
         u = usage_of(resp)
         result["articles"].append({"slug": t.slug, "file": rel, "date": day.isoformat(), "title": title,
@@ -724,6 +734,9 @@ def ingest(repo: Path, task_path: Path, answers: Path, cfg_path: Path | None, mo
             raise GenError(f"тема {slug}: на {day} уже {task['per_day']} статьи клиента (предел в день)")
         per_day[day] = per_day.get(day, 0) + 1
     created, written = [], []
+    brief, _ = read_brief(cdir)
+    channels = variants.selected_channels(brief)
+    variant_warnings = []
     try:
         for slug, (title, description, body) in parsed.items():
             e = entries[slug]
@@ -738,6 +751,12 @@ def ingest(repo: Path, task_path: Path, answers: Path, cfg_path: Path | None, mo
             except FileExistsError:
                 raise GenError(f"файл {e['file']} уже есть, не перезаписан") from None
             created.append(e["file"])
+            extra, warnings = variants.write_variants(path, channels, title, body, written, brief, cfg)
+            variant_warnings.extend(warnings)
+            ready_channels = [p.stem.rsplit(".", 1)[1] for p in extra]
+            path.write_text(render(t, title, description, body, dt.date.fromisoformat(e["date"]), task["brief_sha"], ready_channels),
+                            encoding="utf-8")
+            created.extend(p.relative_to(repo).as_posix() for p in extra)
     except BaseException:
         for p in written:  # частичной выдачи не остается
             p.unlink(missing_ok=True)
@@ -745,7 +764,7 @@ def ingest(repo: Path, task_path: Path, answers: Path, cfg_path: Path | None, mo
     findings = ca.run(repo / "content", set(created), today, cfg, repo)
     articles = [{"slug": s, "file": entries[s]["file"], "date": entries[s]["date"], "title": parsed[s][0],
                  "words": len(parsed[s][2].split())} for s in parsed]
-    notes = list(task["notes"])
+    notes = list(task["notes"]) + variant_warnings
     hard = [s for s in parsed if entries[s]["card"]["ymyl"] != "нет" or entries[s]["card"]["decision"] != "новая"]
     if hard and not re.search(r"(?i)opus", model):
         notes.append("темы " + ", ".join(hard) + ": ymyl не «нет» или обновление страницы, по docs/CONTENT-GENERATION.md "

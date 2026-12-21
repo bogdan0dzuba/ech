@@ -814,3 +814,26 @@ describe("Клиенты: владелец, почта, контакт и дуб
     expect(c.duplicates).toEqual([]);
   });
 });
+
+it("переходит из списка клиента к обслуживанию с доступом к пакетам без финансов", async () => {
+  const row = item("service");
+  const me = { user: { id: "u", display_name: "Помощник", yandex_login: "helper", email: null, yandex_linked: true }, client: { id: "c", name: "К", slug: "k" }, platform_role: "admin", membership_role: "owner", admin_sections: ["clients", "service_packages"], connections: [], site: null };
+  const getServicePackage = vi.fn().mockResolvedValue({ package: null, plans: [] });
+  const getServiceActivation = vi.fn().mockResolvedValue({ site_id: null, package_id: null, enabled: false, eligible: false, reason: null, sites: [{ id: "s1", url: "https://a.ru" }] });
+  render(
+    <ApiProvider api={{ ...noDeletions, me: vi.fn().mockResolvedValue(me), listClients: vi.fn().mockResolvedValue(list([row])),
+      getClientOverview: vi.fn().mockResolvedValue(card(row)), getServicePackage, getServiceActivation } as unknown as Api}>
+      <SessionProvider>
+        <MemoryRouter initialEntries={["/admin/clients"]}>
+          <Routes><Route path="/admin/clients/*" element={<Clients />} /></Routes>
+        </MemoryRouter>
+      </SessionProvider>
+    </ApiProvider>,
+  );
+  fireEvent.click(await screen.findByRole("link", { name: "Клиент service" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Настроить" }));
+  expect(await screen.findByText("Сайт клиента: https://a.ru")).toBeTruthy();
+  expect(getServicePackage).toHaveBeenCalledWith("service");
+  expect(getServiceActivation).toHaveBeenCalledWith("service");
+  expect(screen.queryByRole("button", { name: "Тариф" })).toBeNull();
+});

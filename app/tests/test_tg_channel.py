@@ -468,7 +468,7 @@ def test_cover_telegram_would_refuse_falls_back_to_text(bot, kw):
     assert [m for m, _ in bot.calls] == ["sendMessage"]  # не failed: анонс выходит без картинки
 
 
-@pytest.mark.parametrize("name,mime", [("a b.png", "image/png"), ("x\r\ny.png", "image/png"), ("a.png", "text/html"),
+@pytest.mark.parametrize("name,mime", [("a b.png", "image/png"), ("x\r\ny.png", "image/png"),
                                        ("../a.png", "image/png")])
 def test_photo_refuses_bad_file_name_or_type_without_request(bot, name, mime):
     with pytest.raises(Rejected):
@@ -673,3 +673,39 @@ def test_revoke_all_includes_the_client_bot(web, db, bot):
     assert state["tg_channel"] == "erased_client_must_revoke"
     db.expire_all()
     assert row(db).status == "revoked" and row(db).token_enc is None
+
+
+@pytest.mark.parametrize("kw", [
+    dict(width=6000, height=5000),
+    dict(mime="image/webp"),
+    dict(mime="image/jpeg"),
+    dict(data=b"not a photo"),
+])
+def test_unusable_cover_uses_one_text_request(bot, kw):
+    channel(bot).publish(with_images(item(), cover_image(**kw)))
+    assert [method for method, _ in bot.calls] == ["sendMessage"]
+
+
+@pytest.mark.parametrize("suffix", ["/other", "?extra=1", "&extra=1", "#fragment", "%2fother", ".evil"])
+def test_link_with_suffix_is_rejected_before_photo_or_message(bot, suffix):
+    it = item()
+    with pytest.raises(Rejected):
+        channel(bot).publish(with_images(replace(it, body=it.body + suffix), cover_image()))
+    assert bot.calls == []
+
+
+def test_long_text_is_rejected_before_request(bot):
+    it = item()
+    with pytest.raises(Rejected):
+        channel(bot).publish(with_images(replace(it, body=it.body + "я" * 1024), cover_image()))
+    assert bot.calls == []
+
+
+@pytest.mark.parametrize("mime,data,method", [
+    ("image/png", b"\x89PNG\r\n\x1a\nphoto", "sendPhoto"),
+    ("image/jpeg", b"\xff\xd8\xffphoto", "sendPhoto"),
+    ("image/webp", b"RIFFxxxxWEBPphoto", "sendMessage"),
+])
+def test_cover_formats(bot, mime, data, method):
+    channel(bot).publish(with_images(item(), cover_image(mime=mime, data=data)))
+    assert [m for m, _ in bot.calls] == [method]

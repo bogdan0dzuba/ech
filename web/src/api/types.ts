@@ -606,7 +606,27 @@ export interface PublishTarget {
   reason: "no_access" | "needs_attention" | "engine_unknown" | "engine_changed" | "format_pending" | "place_unknown" | "manual_section" | "place_conflict" | "server_pending" | null;
 }
 /** ПРЕДЛОЖЕНИЕ. GET /api/articles/{id}. Текст в простом виде: абзацы и заголовки, без HTML. */
+export interface ArticleVariant {
+  channel: string;
+  body: string;
+  content_sha256: string;
+  approved: boolean;
+  mode: "manual" | "auto";
+  status: string;
+  can_approve: boolean;
+  can_decline: boolean;
+  can_request_revision?: boolean;
+  revision_requested?: boolean;
+  preview_body?: string | null;
+  preview_estimated?: boolean;
+}
+export type VariantDecision = {
+  decision: "approve" | "decline" | "request_revision";
+  content_sha256: string;
+  article_sha256: string;
+};
 export interface ArticleDetail extends ArticleSummary {
+  variants?: ArticleVariant[];
   meta_description: string;
   /** Блоки: h2, h3, p, ul, table, image. Текст без разметки, экранируется при показе. */
   blocks: ArticleBlock[];
@@ -1606,6 +1626,14 @@ export interface AdminBaseline {
   /** Итог последнего действия: у capture {источник: added или код пропуска}. */
   result?: unknown;
 }
+/** Состояние подключения Threads текущего проекта. */
+export interface ThreadsConnection {
+  available: boolean;
+  connected: boolean;
+  status: "disconnected" | "connected" | "needs_action";
+  username: string | null;
+}
+
 export interface PublishingState {
   site: { url: string; engine: string } | null;
   paused: { at: string; reason: string; by: "client" | "admin" | null } | null;
@@ -3154,6 +3182,34 @@ export interface SiteEditProposal {
   value: string;
 }
 
+/** Канал клиента Telegram. Токен сервер возвращает только маской. */
+export interface TelegramAccess {
+  autopost_enabled?: boolean;
+  connection_version?: string;
+  status: "none" | "active" | "needs_action";
+  reason: string | null;
+  bot: string | null;
+  token_mask: string | null;
+  channel: string | null;
+  channel_title: string | null;
+  checked_at: string | null;
+  consent_version: string;
+  problem: string | null;
+}
+export interface TelegramInput {
+  token: string;
+  channel: string;
+  consent: boolean;
+  consent_version: string;
+}
+export interface VkAccess {
+  available: boolean;
+  status: "disconnected" | "choose_group" | "connected" | "needs_action";
+  group_id: number | null;
+  can_publish: false;
+}
+export interface VkGroup { id: number; name: string }
+
 /** Доступ к сайту на WordPress (GET /api/connections/wordpress). Пароль приложения обратно не возвращается никогда. */
 export type WordPressStatus = "not_connected" | "connected" | "action_required" | "revoked";
 export interface WordPressAccess {
@@ -3332,6 +3388,35 @@ export interface LeadAttribution {
     history: { report_id: string; reason: string; recorded_at: string }[];
   }[];
 }
+/** Настройка обслуживания выбранного сайта в админке. */
+export interface ServiceActivation {
+  site_id: string | null;
+  package_id: string | null;
+  enabled: boolean;
+  eligible: boolean;
+  reason: string | null;
+  sites: { id: string; url: string }[];
+}
+
+export interface ServicePackageView {
+  package: { id: string; title: string; articles_per_month: number; term_months: number; started_on: string; ends_on: string | null; kind: PackageKind } | null;
+  plans: { id: string; title: string; articles_per_month: number; term_months: number; active: boolean }[];
+}
+
+export interface ServicePackageBody {
+  expected_package_id: string | null;
+  plan_id: string;
+  started_on: string;
+  carry_over: boolean;
+}
+
+export interface ServiceActivationBody {
+  site_id: string;
+  site_url: string;
+  package_id: string;
+  enabled: boolean;
+}
+
 export interface Api {
   listOrganizations(): Promise<OrganizationData>;
   renameOrganization(id: string, input: { label: string; expected_version: string | null }): Promise<OrganizationData>;
@@ -3390,7 +3475,17 @@ export interface Api {
   rollbackSiteEdit(id: string): Promise<SiteEditItem>;
   /** POST /api/site/edit/{id}/check (только владелец): сверить правку с неизвестным исходом. */
   checkSiteEdit(id: string): Promise<SiteEditItem>;
+  setTelegramAutopost(input: { enabled: boolean; connection_version: string }): Promise<TelegramAccess>;
+  getTelegramAccess(): Promise<TelegramAccess>;
+  saveTelegramAccess(input: TelegramInput): Promise<TelegramAccess>;
+  checkTelegramAccess(): Promise<TelegramAccess>;
+  disconnectTelegram(): Promise<{ disconnected: boolean }>;
   /** GET /api/connections/wordpress: статус доступа к WordPress (читают все участники клиента). */
+  getVkAccess(): Promise<VkAccess>;
+  startVkAccess(): Promise<{ url: string }>;
+  getVkGroups(): Promise<{ groups: VkGroup[] }>;
+  selectVkGroup(groupId: number): Promise<VkAccess>;
+  disconnectVk(): Promise<void>;
   getWordPressAccess(): Promise<WordPressAccess>;
   /** PUT /api/connections/wordpress (только владелец): проверить права и сохранить пароль приложения в зашифрованном виде. */
   saveWordPressAccess(input: WordPressInput): Promise<WordPressAccess>;
@@ -3486,6 +3581,10 @@ export interface Api {
   startSupport(clientId: string, reason: string): Promise<void>;
   /** POST /api/support/end: выйти из режима поддержки. */
   endSupport(): Promise<void>;
+  /** Подключение Threads текущего проекта. */
+  getThreadsConnection(): Promise<ThreadsConnection>;
+  startThreadsConnect(): Promise<string>;
+  disconnectThreads(): Promise<void>;
   /** GET /api/publishing: куда уходят статьи, пауза, пределы в сутки. */
   getPublishing(): Promise<PublishingState>;
   /** POST /api/publishing/pause (только владелец, причина обязательна). */
@@ -3584,6 +3683,10 @@ export interface Api {
   /** PATCH /api/admin/tariffs/{id}: правка условий или active; назначенные пакеты не меняются. */
   updateTariff(id: string, body: Partial<{ title: string; articles_per_month: number; term_months: number; active: boolean; price_minor: number | null }>): Promise<ServicePlan[]>;
   /** GET /api/admin/clients/{id}/package: пакет клиента, прежние назначения, справочник. */
+  getServicePackage(clientId: string): Promise<ServicePackageView>;
+  setServicePackage(clientId: string, body: ServicePackageBody): Promise<ServicePackageView>;
+  getServiceActivation(clientId: string): Promise<ServiceActivation>;
+  setServiceActivation(clientId: string, body: ServiceActivationBody): Promise<ServiceActivation>;
   getClientPackage(clientId: string): Promise<PackageView>;
   /** PUT /api/admin/clients/{id}/package: назначить тариф с даты (ГГГГ-ММ-ДД); открытый пакет закрывается, остаток переносится при carry_over. 404 plan_not_found, 409 plan_inactive, 422 bad_start. */
   assignClientPackage(clientId: string, body: AssignPackageBody): Promise<PackageView>;
@@ -3624,6 +3727,7 @@ export interface Api {
   /** Файл картинки версии статьи (Issue #806): с выбранным проектом вкладки, поэтому не адрес для img. */
   getArticleMedia(id: string, name: string): Promise<Blob>;
   decideArticle(id: string, d: ArticleDecision): Promise<ArticleDetail>;
+  decideArticleVariant(id: string, channel: string, d: VariantDecision): Promise<ArticleDetail>;
   /** GET /api/articles/{id}/manual: ручные строки статьи. Читают все участники. */
   getManualState(articleId: string): Promise<ManualState>;
   /** POST .../manual/site/take (только владелец): публиковать статью на сайт вручную, автоматика строку не берет. */

@@ -606,6 +606,8 @@ class TgChannel(Base):
     checked_at: Mapped[datetime | None] = _ts(nullable=True)
     last_check_at: Mapped[datetime | None] = _ts(nullable=True)  # ограничение частоты обращений к Telegram
     revoked_at: Mapped[datetime | None] = _ts(nullable=True)
+    autopost_since: Mapped[datetime | None] = _ts(nullable=True)
+    autopost_site_url: Mapped[str | None] = mapped_column(String(255), nullable=True)
 
 
 class WpCredential(Base):
@@ -1492,7 +1494,7 @@ class SiteBaselineItem(Base):
 
 # awaiting: канал «репозиторий сайта» (решение 131): PR со статьей открыт или слит, страницы на сайте еще нет
 PUB_STATUSES = "('pending', 'publishing', 'published', 'failed', 'unknown', 'awaiting')"
-CHANNELS = "('site', 'tg', 'max', 'vk', 'ok', 'dzen')"
+CHANNELS = "('site', 'tg', 'max', 'vk', 'ok', 'dzen', 'threads')"
 
 
 class Article(Base):
@@ -1609,6 +1611,7 @@ class Publication(Base):
         CheckConstraint("channel IN %s" % CHANNELS, name="ck_publication_channel"),
         CheckConstraint("(channel = 'site') = (variant_id IS NULL)", name="ck_publication_variant"),
         CheckConstraint("mode IN ('auto', 'manual')", name="ck_publication_mode"),
+        CheckConstraint("channel <> 'threads' OR mode = 'manual'", name="ck_publication_threads_manual"),
         CheckConstraint("status <> 'publishing' OR (attempt_id IS NOT NULL AND attempt_started_at IS NOT NULL"
                         " AND heartbeat_at IS NOT NULL)", name="ck_publication_attempt"),
         Index("ix_publication_client_status", "client_id", "status"),

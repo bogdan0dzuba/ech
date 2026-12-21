@@ -826,7 +826,8 @@ def due_clients(factory) -> list:
     """Клиенты с активным подключением Яндекса или Google."""
     with factory() as db:
         return list(dict.fromkeys(db.scalars(
-            select(Connection.client_id).where(Connection.status == "active")
+            select(Connection.client_id).where(Connection.status == "active",
+                                               Connection.provider.in_((conns.PROVIDER, conns.GOOGLE)))
             .order_by(Connection.created_at, Connection.client_id))))
 
 

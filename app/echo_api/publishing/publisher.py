@@ -56,7 +56,7 @@ from echo_api.models import (
     Site,
 )
 
-from . import live_page, media, restore_guard
+from . import crosspost, live_page, media, restore_guard, service_publication
 from .base import (
     AMBIGUOUS,
     FOUND,
@@ -201,6 +201,8 @@ class Claimed:
     prev_attempt_sha256: str | None = None
     prev_reconcile_after: datetime | None = None
     reconcile_errors: int = 0
+    service_authorized: bool = False
+    automatic_versions: tuple[str, str] | None = None
 
 
 @dataclass
@@ -362,9 +364,12 @@ class Publisher:
             Publication.status == "pending", Publication.restore_check.is_(False), Client.publishing_paused_at.is_(None),
             service_hold.not_held(Client.id, service_hold.LIGHT, now),  # остановка по заявке и статусу, не пауза (#627)
             or_(Publication.not_before.is_(None), Publication.not_before <= now),
-            Article.status == "approved", Article.approved_sha256 == Article.content_sha256,
+            or_(and_(Article.status == "approved", Article.approved_sha256 == Article.content_sha256),
+                and_(Publication.channel == "site", Article.status == "in_review", Article.source == "import",
+                     service_publication.candidate())),
             Article.withdrawn_at.is_(None), or_(Article.publish_after.is_(None), Article.publish_after <= now),
-            or_(Publication.channel == "site", variant_ready))  # анонс без согласования варианта работой не считается
+            or_(Publication.channel == "site", crosspost.candidate(site_pub),
+                and_(variant_ready, ~service_publication.service_approval_exists())))
         return or_(reconcile, restored, follow, claimable)
 
     def _clients_with_work(self, held: bool, report: RunReport) -> list[tuple[uuid.UUID, tuple[str, ...]]]:
@@ -740,6 +745,8 @@ class Publisher:
             if (art is None or art.client_id != client_id or art.withdrawn_at is not None or art.status != "approved"
                     or art.approved_sha256 is None or art.approved_sha256 != art.content_sha256):
                 return None
+            if service_publication.service_approved(db, art) and not service_publication.authorized(db, art, now):
+                return None
             if not work_access.allows(db, client_id, "merge"):
                 return None
             access = repo_access.get(db, client_id)
@@ -944,8 +951,11 @@ class Publisher:
                        Publication.mode == "auto", Publication.channel.in_(list(adapters)),
                        Publication.restore_check.is_(False),
                        or_(Publication.not_before.is_(None), Publication.not_before <= now),
-                       Article.client_id == client_id, Article.status == "approved",
-                       Article.approved_sha256 == Article.content_sha256, Article.withdrawn_at.is_(None),
+                       Article.client_id == client_id,
+                       or_(and_(Article.status == "approved", Article.approved_sha256 == Article.content_sha256),
+                           and_(Publication.channel == "site", Article.status == "in_review",
+                                Article.source == "import", service_publication.candidate())),
+                       Article.withdrawn_at.is_(None),
                        or_(Article.publish_after.is_(None), Article.publish_after <= now))
                 .order_by(func.coalesce(Article.publish_after, Article.approved_at), Article.created_at,
                           Publication.channel)
@@ -956,7 +966,37 @@ class Publisher:
                 return None
             used: dict[str, int] = {}
             site_cap = publish_pace.site_limit(db, client, now) if rows else client.site_daily_limit  # решение 959
+            service_enabled = any(pub.channel == "site" for pub, _, _ in rows) and service_publication.enabled(db, client_id)
+            service_on = service_enabled and service_publication.site_allowed(db, client_id, now)
+            if service_on:
+                site_cap = min(site_cap, 1)
             for pub, art, var in rows:
+                if pub.channel == "site" and service_enabled:
+                    if not service_on:
+                        report.add("service_permission_missing")
+                        continue
+                    # Незавершенная отправка или PR могут выйти позднее. Пока исход неизвестен,
+                    # следующую статью не выпускаем даже после истечения суток.
+                    open_site = db.scalar(select(Publication.id).where(
+                        Publication.client_id == client_id, Publication.channel == "site", Publication.id != pub.id,
+                        or_(Publication.status.in_(("publishing", "unknown", "awaiting")),
+                            Publication.maybe_posted.is_(True))).limit(1))
+                    if open_site is not None:
+                        report.add("service_site_open")
+                        continue
+                    # Для PR момент отправки и момент появления страницы могут различаться на дни.
+                    last_live = db.scalar(select(Publication.id).where(
+                        Publication.client_id == client_id, Publication.channel == "site",
+                        Publication.status == "published", Publication.published_at > now - WINDOW).limit(1))
+                    if last_live is not None:
+                        report.add("limit")
+                        continue
+                service = art.status == "approved" and service_publication.service_approved(db, art)
+                automatic = pub.channel != "site" and (
+                    service or var is None or var.approved_sha256 != var.content_sha256)
+                if service and pub.channel == "site" and not service_publication.authorized(db, art, now):
+                    report.add("service_permission_missing")
+                    continue
                 limit = site_cap if pub.channel == "site" else client.channel_daily_limit
                 if pub.channel not in used:
                     used[pub.channel] = self._used(db, client_id, pub.channel, now)
@@ -975,10 +1015,13 @@ class Publisher:
                     report.add("open_pr_limit")
                     continue
                 target = fit_target(adapter.target())  # без обрезки: длинная площадка идет хешем (A-WP-01)
+                if automatic and not crosspost.permitted(db, art, pub, var, target, now):
+                    report.add("crosspost_permission_missing")
+                    continue
                 if pub.target and pub.target != target:
                     self._fail_in_claim(db, pub, now, "target_changed: подключение сменили, повтор вручную", report)
                     continue
-                built = self._build(db, client_id, pub, art, var, now)
+                built = self._build(db, client_id, pub, art, var, now, automatic=automatic)
                 if built is None:
                     report.add("variant_waits_for_site")
                     continue
@@ -989,6 +1032,9 @@ class Publisher:
                 if item.images and not getattr(adapter, "supports_media", False):
                     # площадка не умеет картинки: статья ушла бы без них или со сломанными ссылками (Issue #806)
                     self._fail_in_claim(db, pub, now, "media_unsupported: площадка не принимает картинки статьи", report)
+                    continue
+                if art.status == "in_review" and not service_publication.approve(db, art, now):
+                    report.add("service_approval_missing")
                     continue
                 attempt_id = uuid.uuid4()
                 prev = (pub.attempt_started_at, pub.attempt_sha256, pub.reconcile_after)
@@ -1001,9 +1047,14 @@ class Publisher:
                 ).rowcount
                 if done != 1:
                     continue
+                if automatic:
+                    audit(db, client_id, "variant_auto_claimed", role="system", object_id=var.id, now=now,
+                          sha=var.content_sha256, channel=pub.channel)
                 report.add("claimed")
                 return Claimed(pub.id, client_id, attempt_id, now, pub.attempts, pub.page_checks, pub.channel, item,
-                               sha, pub.reconcile_first, prev[0], prev[1], prev[2], pub.reconcile_errors)
+                               sha, pub.reconcile_first, prev[0], prev[1], prev[2], pub.reconcile_errors,
+                               service_publication.service_approved(db, art),
+                               (art.content_sha256, var.content_sha256) if automatic else None)
             return None
 
     @staticmethod
@@ -1019,7 +1070,7 @@ class Publisher:
             or_(Publication.status.in_(COUNTED), Publication.maybe_posted),
             Publication.attempt_started_at > now - WINDOW))
 
-    def _build(self, db, client_id, pub, art, var, now):
+    def _build(self, db, client_id, pub, art, var, now, *, automatic=False):
         """(Outgoing, sha256) или None (вариант ждет статью на сайте) или строка причины failed."""
         published_on = now.date().isoformat()
         if pub.channel == "site":
@@ -1033,8 +1084,8 @@ class Publisher:
                             published_on=published_on, content_sha256=art.html_sha256,
                             description=art.meta_description or "", repo_round=pub.repo_round or 0,
                             images=images, markdown=markdown, markdown_mismatch=md_bad), art.html_sha256
-        if var is None or var.article_id != art.id or var.approved_sha256 is None \
-                or var.approved_sha256 != var.content_sha256:
+        if var is None or var.article_id != art.id or (not automatic and (
+                var.approved_sha256 is None or var.approved_sha256 != var.content_sha256)):
             return None
         site_pub = db.scalar(select(Publication).where(Publication.article_id == art.id, Publication.channel == "site"))
         if site_pub is None or site_pub.status != "published" or not site_pub.url:
@@ -1042,11 +1093,17 @@ class Publisher:
         site_url = db.scalar(select(Site.url).where(Site.client_id == client_id)) or ""
         if sha256_text(var.body) != var.body_sha256:
             return "variant_hash_mismatch"
+        images = ()
+        if pub.channel == "tg":
+            media_images = self._images(db, art, cover_only=True)
+            if isinstance(media_images, str):
+                return media_images
+            images = tuple(image for image in media_images if image.role == "cover")
         try:
             rendered = render_variant(var.body, article_url=site_pub.url, site_url=site_url,
                                       key=pub.idempotency_key, channel=pub.channel, secret=self._secret)
             item = Outgoing(key=pub.idempotency_key, channel=pub.channel, slug=art.slug, title=art.title,
-                            body=rendered, published_on=published_on, article_url=site_pub.url)
+                            body=rendered, published_on=published_on, article_url=site_pub.url, images=images)
         except (VariantError, ValueError) as e:
             return "variant: " + str(e)[:200]
         return item, sha256_text(rendered)
@@ -1072,13 +1129,15 @@ class Publisher:
         return "", True
 
     @staticmethod
-    def _images(db, art) -> tuple | str:
+    def _images(db, art, *, cover_only=False) -> tuple | str:
         """Картинки версии статьи из базы (кортеж Image) или строка причины failed. Байты сверяются с хешем импорта, а
         каждая ссылка `echo-media:` в html должна иметь файл в тексте: иначе статья ушла бы на площадку со сломанной картинкой."""
         rows = db.scalars(select(ArticleMedia).where(ArticleMedia.article_id == art.id, ArticleMedia.client_id == art.client_id)
                           .order_by(ArticleMedia.role, ArticleMedia.name)).all()
+        if cover_only:
+            rows = [r for r in rows if r.role == "cover"]
         inline = {r.name for r in rows if r.role == "inline"}
-        if any(n not in inline for n in media.names_in(art.html)):
+        if not cover_only and any(n not in inline for n in media.names_in(art.html)):
             return "media_missing: в тексте ссылка на картинку, которой нет в базе"
         for r in rows:
             if sha256_bytes(r.data) != r.sha256:
@@ -1189,6 +1248,37 @@ class Publisher:
         # Повторно после сверки прошлой попытки и проверки страницы, прямо перед отправкой.
         with self._sessions() as db:
             allowed = work_access.allows(db, c.client_id, "publish")
+            if c.automatic_versions:
+                now = self._clock()
+                pub = db.get(Publication, c.publication_id)
+                client = db.get(Client, c.client_id)
+                art = db.get(Article, pub.article_id) if pub else None
+                var = db.get(ArticleVariant, pub.variant_id) if pub and pub.variant_id else None
+                allowed = (allowed and art is not None and art.client_id == c.client_id
+                           and pub.status == "publishing" and pub.attempt_id == c.attempt_id
+                           and client is not None and client.publishing_paused_at is None
+                           and service_hold.service_hold(db, c.client_id, now) is None and not restore_guard.is_held(db)
+                           and var is not None and (art.content_sha256, var.content_sha256) == c.automatic_versions
+                           and crosspost.permitted(db, art, pub, var, fit_target(adapter.target()), now))
+                if allowed:
+                    # За время проверки страницы могли смениться ссылка, текст или обложка.
+                    rebuilt = self._build(db, c.client_id, pub, art, var, now, automatic=True)
+                    allowed = (isinstance(rebuilt, tuple) and rebuilt[1] == c.sha256
+                               and rebuilt[0].images == c.item.images)
+            if c.channel == "site":
+                pub = db.get(Publication, c.publication_id)
+                art = db.get(Article, pub.article_id) if pub is not None and pub.client_id == c.client_id else None
+                if c.service_authorized:
+                    client = db.get(Client, c.client_id)
+                    allowed = (allowed and pub is not None and art is not None and art.client_id == c.client_id
+                               and service_publication.service_approved(db, art) and pub.status == "publishing" and pub.attempt_id == c.attempt_id
+                               and art.status == "approved" and art.withdrawn_at is None
+                               and art.approved_sha256 == art.content_sha256
+                               and art.html_sha256 == c.sha256 and sha256_text(art.html) == c.sha256
+                               and client is not None and client.publishing_paused_at is None
+                               and service_hold.service_hold(db, c.client_id, self._clock()) is None
+                               and not restore_guard.is_held(db)
+                               and service_publication.authorized(db, art, self._clock()))
         if not allowed:
             return self._outcome(c, "pending", report, last_reason="work_unavailable", attempt_id=None,
                                  not_before=self._clock() + timedelta(minutes=5))

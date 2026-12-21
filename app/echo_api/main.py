@@ -64,6 +64,7 @@ from echo_api import (
     publishing_routes,
     repo_routes,
     sales_routes,
+    service_activation_routes,
     site_edit_routes,
     site_health_routes,
     site_off_routes,
@@ -74,7 +75,9 @@ from echo_api import (
     support_routes,
     team_routes,
     tg_routes,
+    threads_routes,
     traffic_sources_routes,
+    vk_routes,
     webmaster_routes,
     weekly_report_routes,
     wp_routes,
@@ -176,11 +179,13 @@ app.include_router(account_switch_routes.router)  # смена аккаунта 
 app.include_router(api_routes.router)
 app.include_router(projects_routes.router)  # проекты человека: список, создание, переключение (Issue #436)
 app.include_router(deletion_routes.router)  # заявка на удаление данных, клиент (Issue #195)
+app.include_router(vk_routes.router)
 app.include_router(wp_routes.router)  # доступ к сайту на WordPress (решение 76)
 app.include_router(publish_connection_routes.router)  # единый статус подключения публикации
 app.include_router(repo_routes.router)  # доступ к репозиторию сайта (решение 131, этап 3)
 app.include_router(github_app_routes.router)  # тот же доступ через GitHub App Echo AI (этап 5, Issue #757)
 app.include_router(tg_routes.router)  # бот и канал Telegram клиента (Issue #109)
+app.include_router(threads_routes.router)  # подключение Threads владельцем проекта
 app.include_router(google_routes.router)  # Search Console и GA4 клиента (Issue #332)
 app.include_router(articles_routes.router)
 app.include_router(publishing_routes.router)
@@ -238,6 +243,7 @@ app.include_router(admin_site_links_routes.router)  # входящие ссыл�
 app.include_router(admin_strategy_routes.router)  # набор тем стратегии и потолок статей в месяц (Issue #452)
 app.include_router(admin_ai_panel_routes.router)  # панель контрольных вопросов к нейросетям (Issue #658)
 app.include_router(admin_ai_insights_routes.router)  # выводы из замеров нейросетей, только чтение (Issue #972)
+app.include_router(service_activation_routes.router)
 app.include_router(package_routes.admin_router)  # тарифы и пакет услуги, админ (Issue #601)
 app.include_router(package_routes.client_router)  # пакет услуги в кабинете клиента, чтение (Issue #601)
 app.include_router(admin_ai_probe_routes.router)  # лимиты расходов на замеры нейросетей, только суперадмин (Issue #661)

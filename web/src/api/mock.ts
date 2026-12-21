@@ -15,6 +15,8 @@
 // Логины для проб: existing.user (пользователь уже есть: права выдаются сразу), disabled.user (учетная запись отключена), любой другой верный логин дает приглашение.
 // ?mock_reauth=1 включает «нужен повторный вход» (изменения дают 403 reauth_required), ?mock_reauth=0 или новый вход выключает.
 // Сами ключи в демо не хранятся и не возвращаются: остается только маска из последних четырех знаков.
+import { TELEGRAM_CONSENT_VERSION } from "../tgChannel";
+import { activeProject } from "./project";
 import { ALL_FIELDS, textLength } from "../brief-fields";
 import { APP_AUTO_MERGE_VERSION, APP_CONSENT_VERSION, AUTO_MERGE_VERSION, CONSENT_VERSION } from "../repoAccess";
 import { createLedgerMock } from "./mockLedger";
@@ -336,6 +338,7 @@ const SECTION_CATALOG: AdminSection[] = [
   { key: "clients", label: "Клиенты", hint: "Сопровождение клиентов: список, статусы, оплаты", default_for_admin: true, grantable: true },
   { key: "articles", label: "Статьи", hint: "Статьи клиентов на проверке и в публикации", default_for_admin: true, grantable: true },
   { key: "ai_keys", label: "Ключи ИИ", hint: "Только просмотр и проверка; менять может только суперадмин", default_for_admin: false, grantable: true },
+  { key: "service_packages", label: "Тарифы и автопубликация", hint: "Назначение тарифа и автопубликации без доступа к финансам", default_for_admin: false, grantable: true },
   { key: "finance", label: "ДДС и финансы", hint: "Счета, выписки, движение денег", default_for_admin: false, grantable: true },
   { key: "api", label: "API и интеграции", hint: "Ключи и подключения внешних сервисов компании", default_for_admin: false, grantable: true },
   { key: "audit", label: "Журнал действий", hint: "Кто что менял в админке", default_for_admin: false, grantable: true },
@@ -1388,6 +1391,12 @@ function demoPromotion(state: string | null, role: Project["role"], current: boo
 }
 
 export function createMockApi(storage: Storage = sessionStorage, search: string = location.search): Api {
+  const telegramStates = new Map<string, import("./types").TelegramAccess>();
+  const telegramEmpty = (): import("./types").TelegramAccess => ({
+    status: "none", reason: null, bot: null, token_mask: null, channel: null,
+    channel_title: null, checked_at: null, consent_version: TELEGRAM_CONSENT_VERSION, problem: null,
+  });
+  const telegramKey = () => activeProject() ?? "default";
   const params = new URLSearchParams(search);
   const asked = params.get("mock") as MockScenario | null;
   let state: State;
@@ -1400,6 +1409,19 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
   }
   if (!state || (asked && SCENARIOS.includes(asked) && asked !== state.scenario)) {
     state = initial(asked && SCENARIOS.includes(asked) ? asked : "fresh");
+  }
+  if (asked === "connected" && params.get("mock_variants") === "1") {
+    const article = state.articles.find((a) => a.id === "a1");
+    if (article && !article.variants) {
+      article.variants = ["tg", "vk", "dzen"].map((channel) => ({
+        channel, body: "Таблица расчета воздухообмена склада.\n{{article_url}}",
+        content_sha256: `mock-${channel}-v1`, approved: false, mode: "auto", status: "pending",
+        can_approve: true, can_decline: true, can_request_revision: true,
+        preview_body: `Таблица расчета воздухообмена склада.\nhttps://ventprom.example/blog/raschet-vozdukhoobmena-sklada?utm_source=${channel}&utm_medium=social&utm_campaign=echo`,
+        preview_estimated: true,
+      }));
+      storage.setItem(KEY, JSON.stringify(state));
+    }
   }
   state.audit ??= [];
   state.manual ??= {};
@@ -1621,6 +1643,7 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
     { id: "p2", title: "Рост: 30 статей, 3 месяца", articles_per_month: 30, term_months: 3, price_minor: 1_000_000, active: true },
   ];
   const demoPackages: Record<string, PackageInfo[]> = {};
+  const demoActivations: Record<string, { site_id: string; package_id: string }> = {};
   const demoClientFlags: Record<string, { internal: boolean; status: string | null; status_changed_at: string | null }> = {};
   const demoEvents: Record<string, PackageEvent[]> = {};
   const demoEvent = (clientId: string, action: PackageEvent["action"], reason: string | null = null) => {
@@ -2284,6 +2307,18 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
     async endSupport(): Promise<void> {
       await delay(100);
     },
+    async getThreadsConnection() {
+      need();
+      return { available: false, connected: false, status: "disconnected" as const, username: null };
+    },
+    async startThreadsConnect(): Promise<string> {
+      need();
+      throw new ApiRequestError("not_configured", 503);
+    },
+    async disconnectThreads(): Promise<void> {
+      need();
+      throw new ApiRequestError("not_connected", 409);
+    },
     async getPublishing(): Promise<PublishingState> {
       need();
       await delay(100);
@@ -2756,6 +2791,40 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       demoPlans = demoPlans.map((p) => (p.id === id ? { ...p, ...body } : p));
       return demoPlans;
     },
+    async getServicePackage(clientId: string) {
+      needAdmin();
+      const v = demoPackageView(clientId, true);
+      const p = v.package;
+      return {
+        package: p?.id ? { id: p.id, title: p.title, articles_per_month: p.articles_per_month, term_months: p.term_months, started_on: p.started_on, ends_on: p.ends_on ?? v.ends_on, kind: p.kind ?? "paid" as const } : null,
+        plans: demoPlans.map(({ id, title, articles_per_month, term_months, active }) => ({ id, title, articles_per_month, term_months, active })),
+      };
+    },
+    async setServicePackage(clientId, body) {
+      needAdmin();
+      if (demoActivations[clientId]) throw new ApiRequestError("service_active", 409);
+      if ((demoPackageView(clientId, true).package?.id ?? null) !== body.expected_package_id) throw new ApiRequestError("package_changed", 409);
+      await this.assignClientPackage(clientId, { ...body, kind: "paid" });
+      return this.getServicePackage(clientId);
+    },
+    async getServiceActivation(clientId) {
+      needAdmin();
+      const c = demoClients.find((x) => x.id === clientId);
+      const sites = c?.site_url ? [{ id: "site-" + clientId, url: c.site_url }] : [];
+      const p = demoPackageView(clientId, true).package;
+      const a = demoActivations[clientId];
+      const payment = demoState(clientId);
+      const eligible = !!p && p.kind === "paid" && (payment.state === "paid" || payment.state === "expiring");
+      return { site_id: a?.site_id ?? null, package_id: a?.package_id ?? p?.id ?? null, enabled: !!a, eligible, reason: eligible ? null : "Ожидается оплаченный пакет.", sites };
+    },
+    async setServiceActivation(clientId, body) {
+      const v = await this.getServiceActivation(clientId);
+      const site = v.sites.find((s) => s.id === body.site_id && s.url === body.site_url);
+      if (!site || (body.enabled && (!v.eligible || v.package_id !== body.package_id))) throw new ApiRequestError("service_ineligible", 409);
+      if (body.enabled) demoActivations[clientId] = { site_id: body.site_id, package_id: body.package_id };
+      else delete demoActivations[clientId];
+      return this.getServiceActivation(clientId);
+    },
     async getClientPackage(clientId: string): Promise<PackageView> {
       needAdmin();
       await delay(80);
@@ -3086,6 +3155,49 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       repoAccess = { ...repoAccess, auto_merge: enabled, auto_merge_outdated: false };
       return withApp(repoAccess);
     },
+    async getTelegramAccess() {
+      need();
+      return { ...(telegramStates.get(telegramKey()) ?? telegramEmpty()) };
+    },
+    async saveTelegramAccess(input) {
+      need();
+      if (state.scenario === "member") throw new ApiRequestError("owner_only", 403);
+      if (!input.consent || input.consent_version !== TELEGRAM_CONSENT_VERSION) throw new ApiRequestError("consent_required", 422);
+      if (!/^\d+:[A-Za-z0-9_-]{30,}$/.test(input.token)) throw new ApiRequestError("bad_token", 422);
+      const result: import("./types").TelegramAccess = {
+        ...telegramEmpty(), status: "active", bot: "demo_bot", token_mask: "…" + input.token.slice(-4),
+        channel: input.channel, channel_title: input.channel, checked_at: new Date().toISOString(),
+        autopost_enabled: false, connection_version: crypto.randomUUID(),
+      };
+      telegramStates.set(telegramKey(), result);
+      return { ...result };
+    },
+    async setTelegramAutopost(input) {
+      need();
+      if (state.scenario === "member") throw new ApiRequestError("owner_only", 403);
+      const key = telegramKey();
+      const row = telegramStates.get(key);
+      if (!row || row.status !== "active" || row.connection_version !== input.connection_version) throw new ApiRequestError("reconnect_needed", 409);
+      const result = { ...row, autopost_enabled: input.enabled };
+      telegramStates.set(key, result);
+      return { ...result };
+    },
+    async checkTelegramAccess() {
+      need();
+      if (state.scenario === "member") throw new ApiRequestError("owner_only", 403);
+      return { ...(telegramStates.get(telegramKey()) ?? telegramEmpty()) };
+    },
+    async disconnectTelegram() {
+      need();
+      if (state.scenario === "member") throw new ApiRequestError("owner_only", 403);
+      telegramStates.delete(telegramKey());
+      return { disconnected: true };
+    },
+    async getVkAccess() { need(); return { available: false, status: "disconnected", group_id: null, can_publish: false }; },
+    async startVkAccess() { throw new ApiRequestError("unavailable", 503); },
+    async getVkGroups() { throw new ApiRequestError("unavailable", 503); },
+    async selectVkGroup() { throw new ApiRequestError("unavailable", 503); },
+    async disconnectVk() { throw new ApiRequestError("unavailable", 503); },
     async getWordPressAccess(): Promise<WordPressAccess> {
       need();
       await delay(100);
@@ -3213,6 +3325,23 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
         a.client_comment = d.comment;
       }
       a.updated_at = new Date().toISOString();
+      save();
+      return a;
+    },
+    async decideArticleVariant(id, channel, d) {
+      need();
+      await delay();
+      const a = state.articles.find((x) => x.id === id);
+      if (!a) throw new ApiRequestError("not_found", 404);
+      if (state.scenario === "member") throw new ApiRequestError("owner_only", 403);
+      const v = a.variants?.find((x) => x.channel === channel);
+      if (!v || !d.content_sha256 || !d.article_sha256 || v.content_sha256 !== d.content_sha256 || a.content_sha256 !== d.article_sha256)
+        throw new ApiRequestError("stale_version", 409);
+      if (pausedAt !== null) throw new ApiRequestError("paused", 409);
+      if (d.decision === "approve" ? !v.can_approve : d.decision === "request_revision" ? !v.can_request_revision : !v.can_decline) throw new ApiRequestError("not_decidable", 409);
+      if (d.decision === "decline") a.variants = a.variants?.filter((x) => x.channel !== channel);
+      else if (d.decision === "request_revision") { v.approved = false; v.revision_requested = true; v.can_request_revision = false; v.can_approve = false; }
+      else { v.approved = true; v.can_approve = false; v.revision_requested = false; }
       save();
       return a;
     },

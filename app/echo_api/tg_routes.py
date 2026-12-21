@@ -36,6 +36,21 @@ class ChannelBody(BaseModel):
     consent_version: StrictStr = Field(max_length=32)
 
 
+class AutopostBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    enabled: StrictBool
+    connection_version: StrictStr = Field(max_length=160)
+
+
+@router.put("/autopost")
+def put_autopost(body: AutopostBody, cur: Current = Depends(owner), db: Session = Depends(get_db)):
+    try:
+        row = tg.set_autopost(db, cur.client.id, cur.user.id, body.enabled, body.connection_version)
+    except tg.ConnectError as e:
+        return _error(e.code, e.status)
+    return _reply(tg.view(row))
+
+
 @router.get("")
 def get_channel(cur: Current = Depends(current), db: Session = Depends(get_db)):
     return _reply(tg.view(tg.get(db, cur.client.id)))

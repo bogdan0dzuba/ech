@@ -71,6 +71,7 @@ FULL_FILES = frozenset({
     "AGENTS.md", "CLAUDE.md", "docs/COORDINATOR.md", "docs/COORDINATION.md", "docs/REVIEW-TIERS.md",
     "docs/DEPLOY-SECURITY.md", "app/pyproject.toml", "app/requirements.in", "app/requirements.lock",
     "web/src/test-setup.ts",
+    "web/src/screens/articles/VariantDecisions.tsx",  # решение по анонсу меняет данные клиента
     # документы о доступах, ключах, входе, удалении и копиях (REVIEW-TIERS §1 п. 3 и раздел 2)
     "docs/oauth-google.md", "docs/oauth-yandex.md", "docs/set-secret.md", "docs/google-verification.md",
     "docs/server-setup.md", "docs/SYSUPDATE.md", "docs/BACKUP.md", "docs/DATA-DELETION.md", "docs/TILDA-LOGIN.md",
@@ -88,6 +89,8 @@ SCREEN_SENSITIVE = frozenset({
     # экраны с изменяющими методами api (REVIEW-TIERS §1 п. 2): токен и согласие на автослияние, место блога (#801, С2), выбор репозитория приложения GitHub (решение 819), экран «Подключение блога» (docs/CONNECT-BLOG.md), отключение сайта владельцем (решение 917).
     # Полноту списка сверяет тест test_screens_with_mutating_api_are_full по той же логике, что команда §1.
     "repoaccess", "blogplace", "githubappconnect", "blogconnect", "siteoff",
+    # Подключение Telegram: токен бота, согласие и права владельца (Refs #1127).
+    "telegramaccess",
     # план месяца: комментарий к теме и замена темы из резерва (приоритет 3 владельца 18.12.2026)
     "planmonth",
     # способы входа (пароль, отвязка) и сеансы в настройках (решение 900)

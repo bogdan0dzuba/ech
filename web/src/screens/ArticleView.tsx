@@ -11,6 +11,7 @@ import { articleSiteNote, safePrUrl } from "../repoAccess";
 import { articleBadge, articleDateCaption, formatPending, manualSection, publishBlocked, serverPending, publishBlockLink, publishBlockText } from "../ui/status";
 import { ManualPublishing } from "./ManualPublishing";
 import { heldArticle } from "./articles/heldArticle";
+import { VariantDecisions } from "./articles/VariantDecisions";
 import { promotionHold } from "./home/PromotionHome";
 
 /** Картинка статьи из нашей базы. Запрос идет с выбранным проектом вкладки, поэтому файл берется как Blob, а не адресом img. */
@@ -174,12 +175,13 @@ export default function ArticleView() {
   const api = useApi();
   const me = useMe();
   const { refreshQuiet } = useSession();
-  const q = useAsync(() => api.getArticle(id), [api, id]);
+  const q = useAsync(() => api.getArticle(id), [api, id, me.client.id]);
   const [override, setOverride] = useState<ArticleDetail | null>(null);
   const [noticeFor, setNoticeFor] = useState<{ id: string; text: string; held?: boolean } | null>(null);
   const notice = noticeFor && noticeFor.id === id ? noticeFor.text : null; // предупреждение относится к одной статье
   // Решение относится к одной статье: при смене адреса показываем свежие данные новой статьи.
-  const shown = override && override.id === id ? override : null;
+  const [overrideProject, setOverrideProject] = useState(me.client.id);
+  const shown = override && override.id === id && overrideProject === me.client.id ? override : null;
 
   if (q.status === "loading") return (<><PageHead title="Статья" /><LoadingBlock rows={6} label="Загружаем статью" /></>);
   if (q.status === "error") {
@@ -249,15 +251,20 @@ export default function ArticleView() {
         </Banner>
       )}
       {a.client_comment && <Banner kind="info"><b>Ваш комментарий:</b> {a.client_comment}</Banner>}
+      <VariantDecisions key={a.id} article={a} held={!!saved || !!promotionHold(me)}
+        onDone={(n) => { setNoticeFor(null); setOverrideProject(me.client.id); setOverride(n); }}
+        onRefresh={(message) => { setNoticeFor({ id, text: message }); setOverride(null); q.retry(); }}
+        articleContent={<>
       <section className="card">
         <p className="small muted" style={{ marginBottom: 12 }}>Описание для поиска: {a.meta_description || "нет данных"}</p>
         <Body a={a} />
       </section>
       {!saved && a.publish_target?.kind !== "tilda" && !me.site?.tilda_connected && (a.status === "approved" || a.status === "scheduled" || a.status === "published" || a.status === "failed") && <ManualPublishing key={a.id} articleId={a.id} onPublished={q.retry} />}
-      {!saved && a.status === "in_review" && <Decision a={a} onDone={(n) => { setNoticeFor(null); setOverride(n); }} onStale={(m) => { setNoticeFor({ id, text: m }); setOverride(null); q.retry(); }} onHold={() => {
+      {!saved && a.status === "in_review" && <Decision a={a} onDone={(n) => { setNoticeFor(null); setOverrideProject(me.client.id); setOverride(n); }} onStale={(m) => { setNoticeFor({ id, text: m }); setOverride(null); q.retry(); }} onHold={() => {
         setNoticeFor({ id, held: true, text: "Статья не утверждена. Согласование сейчас недоступно. Текст сохранен для просмотра." });
         void refreshQuiet();
       }} />}
+        </>} />
     </>
   );
 }

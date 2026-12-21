@@ -27,7 +27,8 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from echo_api import crypto
-from echo_api.models import AuditLog, TgChannel, now
+from echo_api.models import AuditLog, Site, TgChannel, now
+from echo_api.publishing.content import lock_client
 from echo_api.telegram_publisher import OK, REJECTED, TOKEN_RE, TelegramApi, TelegramConfig
 
 PROVIDER = "telegram"
@@ -232,6 +233,7 @@ def connect(db: Session, checker: Checker, client_id, user_id, token_raw, channe
         raise ConnectError("busy", 503) from None
     if report.problem is not None:
         raise ConnectError(report.problem)
+    lock_client(db, client_id)
     _release_stale(db, client_id, report.chat_id)
     taken = db.scalar(select(func.count()).select_from(TgChannel).where(
         TgChannel.chat_id == report.chat_id, TgChannel.client_id != client_id, TgChannel.status != "revoked"))
@@ -252,6 +254,8 @@ def connect(db: Session, checker: Checker, client_id, user_id, token_raw, channe
     row.created_by = user_id
     row.created_at = row.updated_at = row.checked_at = now()
     row.revoked_at = None
+    row.autopost_since = None
+    row.autopost_site_url = None
     _audit(db, client_id, user_id, "tg.connect", replaced=replaced, same_channel=same_channel,
            consent_version=consent_version)
     try:
@@ -274,7 +278,8 @@ def _release_stale(db: Session, client_id, chat_id: str) -> None:
     for other in others:
         db.execute(update(TgChannel).where(TgChannel.id == other.id).values(
             status="revoked", reason="channel_released", token_enc=None, token_last4=None, bot_username=None,
-            chat_id=None, chat_username=None, chat_title=None, revoked_at=now(), updated_at=now()))
+            chat_id=None, chat_username=None, chat_title=None, autopost_since=None, autopost_site_url=None,
+            revoked_at=now(), updated_at=now()))
         _audit(db, other.client_id, None, "tg.disconnect", role="system", reason="channel_released")
 
 
@@ -340,13 +345,15 @@ def mark_problem(db: Session, client_id, chat_id: str, reason: str) -> bool:
 
 def revoke(db: Session, client_id, user_id, reason: str = "client") -> bool:
     """Стереть доступ у нас. True, если он был. Под блокировкой строки: два отключения подряд дают одно «был»."""
+    lock_client(db, client_id)
     row = get(db, client_id, lock=True)
     if row is None or row.status == "revoked":
         db.rollback()
         return False
     db.execute(update(TgChannel).where(TgChannel.id == row.id).values(
         status="revoked", reason=reason, token_enc=None, token_last4=None, bot_username=None, chat_id=None,
-        chat_username=None, chat_title=None, revoked_at=now(), updated_at=now()))
+        chat_username=None, chat_title=None, autopost_since=None, autopost_site_url=None,
+        revoked_at=now(), updated_at=now()))
     _audit(db, client_id, user_id, "tg.disconnect", reason=reason)
     db.commit()
     return True
@@ -397,6 +404,51 @@ def _iso(value):
     return value.isoformat() if value is not None else None
 
 
+def on_site_changed(db: Session, client_id, user_id) -> None:
+    """Смена сайта не должна переносить разрешение даже при последующем возврате адреса."""
+    row = get(db, client_id, lock=True)
+    if row and row.autopost_since is not None:
+        row.autopost_since = row.autopost_site_url = None
+        row.updated_at = now()
+        _audit(db, client_id, user_id, "tg.autopost", enabled=False, reason="site_changed")
+
+
+def connection_version(row: TgChannel) -> str:
+    return f"{row.id}:{row.created_at.isoformat()}:{row.updated_at.isoformat()}"
+
+
+def set_autopost(db: Session, client_id, user_id, enabled: bool, version: str) -> TgChannel:
+    lock_client(db, client_id)
+    site_url = (db.scalar(select(Site.url).where(Site.client_id == client_id).with_for_update(read=True))
+                if enabled else None)
+    row = get(db, client_id, lock=True)
+    if row is None or row.status == "revoked" or (enabled and row.status != "active"):
+        db.rollback()
+        raise ConnectError("not_connected", 409)
+    if connection_version(row) != version:
+        db.rollback()
+        raise ConnectError("connection_changed", 409)
+    from echo_api import service_hold
+
+    if enabled and service_hold.is_held(db, client_id, service_hold.FULL):
+        db.rollback()
+        raise ConnectError("service_hold", 409)
+    if enabled and not site_url:
+        db.rollback()
+        raise ConnectError("site_missing", 409)
+    if enabled and row.autopost_since is not None and row.autopost_site_url != site_url:
+        db.rollback()
+        raise ConnectError("site_changed", 409)
+    if (row.autopost_since is not None) != enabled:
+        stamp = now()
+        row.autopost_since = stamp if enabled else None
+        row.autopost_site_url = site_url
+        row.updated_at = stamp
+        _audit(db, client_id, user_id, "tg.autopost", enabled=enabled)
+    db.commit()
+    return row
+
+
 def view(row: TgChannel | None) -> dict:
     """Для кабинета: без токена, только маска. Числового id канала тоже нет: клиенту он не нужен."""
     if row is None or row.status == "revoked":
@@ -404,4 +456,6 @@ def view(row: TgChannel | None) -> dict:
                 "consent_version": CONSENT_VERSION}
     return {"status": row.status, "reason": row.reason, "bot": row.bot_username,
             "token_mask": "…" + (row.token_last4 or ""), "channel": row.chat_username,
-            "channel_title": row.chat_title, "checked_at": _iso(row.checked_at), "consent_version": CONSENT_VERSION}
+            "channel_title": row.chat_title, "checked_at": _iso(row.checked_at), "consent_version": CONSENT_VERSION,
+            "autopost_enabled": row.status == "active" and row.autopost_since is not None,
+            "connection_version": connection_version(row)}

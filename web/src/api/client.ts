@@ -119,6 +119,10 @@ import {
   type PublishConnectionCheck,
   type PublishHandoff,
   type RepoAccessInput,
+  type TelegramAccess,
+  type TelegramInput,
+  type VkAccess,
+  type VkGroup,
   type WordPressAccess,
   type WordPressInput,
   type WebmasterStatus,
@@ -277,6 +281,16 @@ import {
 import { emitProjectLost, emitUnauthorized } from "./events";
 import { ACCOUNT_HEADER, emitAccountChanged, expectedAccount } from "./account";
 import { PROJECT_HEADER, activeProject, setActiveProject } from "./project";
+
+/** Адрес согласия Threads должен вести на официальный узел OAuth. */
+export function isThreadsUrl(value: string): boolean {
+  try {
+    const url = new URL(value);
+    return url.origin === "https://threads.com" && url.pathname === "/oauth/authorize" && !url.username && !url.password;
+  } catch {
+    return false;
+  }
+}
 
 /** Переходим только на https-адрес Яндекса: ответ сервера не должен уводить клиента на чужой сайт. */
 export function isYandexUrl(u: string): boolean {
@@ -1387,6 +1401,40 @@ export function normalizeReconciliation(raw: unknown): Reconciliation {
 const WP_STATUSES = ["not_connected", "connected", "action_required", "revoked"] as const;
 
 /** Ответ доступа к WordPress: копируем только известные поля, пароль до экрана не дойдет, даже если сервер его по ошибке пришлет. Неизвестный статус = not_connected. */
+/** Принимаем только известные поля. Неизвестный статус не считаем отсутствием подключения. */
+export function normalizeTelegram(raw: unknown): TelegramAccess {
+  const r = asObj(raw);
+  if (r.status !== "none" && r.status !== "active" && r.status !== "needs_action") {
+    throw new ApiRequestError("unexpected", 502);
+  }
+  return {
+    ...(typeof r.autopost_enabled === "boolean" ? { autopost_enabled: r.autopost_enabled } : {}),
+    ...(typeof r.connection_version === "string" && r.connection_version ? { connection_version: r.connection_version } : {}),
+    status: r.status, reason: strOrNull(r.reason), bot: strOrNull(r.bot),
+    token_mask: strOrNull(r.token_mask), channel: strOrNull(r.channel),
+    channel_title: strOrNull(r.channel_title), checked_at: strOrNull(r.checked_at),
+    consent_version: typeof r.consent_version === "string" ? r.consent_version : "",
+    problem: strOrNull(r.problem),
+  };
+}
+export function normalizeVk(raw: unknown): VkAccess {
+  const r = asObj(raw);
+  if (typeof r.available !== "boolean" || !["disconnected", "choose_group", "connected", "needs_action"].includes(String(r.status))) {
+    throw new ApiRequestError("unexpected", 502);
+  }
+  return { available: r.available, status: r.status as VkAccess["status"],
+    group_id: typeof r.group_id === "number" && Number.isSafeInteger(r.group_id) && r.group_id > 0 ? r.group_id : null,
+    can_publish: false };
+}
+
+export function vkAuthorizeUrl(raw: unknown): string {
+  try {
+    const url = new URL(typeof raw === "string" ? raw : "");
+    if (url.origin === "https://id.vk.com" && url.pathname === "/authorize" && !url.username && !url.password && !url.hash) return url.href;
+  } catch { /* отклоняем неверный адрес */ }
+  throw new ApiRequestError("unexpected", 502);
+}
+
 export function normalizeWordPress(raw: unknown): WordPressAccess {
   const r = asObj(raw);
   const status = (WP_STATUSES as readonly unknown[]).includes(r.status) ? (r.status as WordPressAccess["status"]) : "not_connected";
@@ -3308,6 +3356,13 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
     endSupport: async () => {
       await call("POST", "/api/support/end");
     },
+    getThreadsConnection: () => must<import("./types").ThreadsConnection>("GET", "/api/connections/threads"),
+    startThreadsConnect: async () => {
+      const r = await must<{ url?: unknown }>("POST", "/api/connections/threads/start");
+      if (typeof r.url !== "string" || !isThreadsUrl(r.url)) throw new ApiRequestError("bad_login_url", 502);
+      return r.url;
+    },
+    disconnectThreads: async () => { await call("DELETE", "/api/connections/threads"); },
     getPublishing: async () => normalizePublishing(await must<unknown>("GET", "/api/publishing")),
     pausePublishing: async (reason: string) => normalizePublishing(await must<unknown>("POST", "/api/publishing/pause", { reason })),
     resumePublishing: async () => normalizePublishing(await must<unknown>("POST", "/api/publishing/resume")),
@@ -3393,6 +3448,14 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
       normalizePlans(asObj(await must<unknown>("POST", "/api/admin/tariffs", body)).plans),
     updateTariff: async (id: string, body: Record<string, unknown>) =>
       normalizePlans(asObj(await must<unknown>("PATCH", `/api/admin/tariffs/${encodeURIComponent(id)}`, body)).plans),
+    getServicePackage: async (clientId: string) =>
+      must<import("./types").ServicePackageView>("GET", `/api/admin/clients/${encodeURIComponent(clientId)}/service-package`),
+    setServicePackage: async (clientId: string, body: import("./types").ServicePackageBody) =>
+      must<import("./types").ServicePackageView>("PUT", `/api/admin/clients/${encodeURIComponent(clientId)}/service-package`, body),
+    getServiceActivation: async (clientId: string) =>
+      must<import("./types").ServiceActivation>("GET", `/api/admin/clients/${encodeURIComponent(clientId)}/service-activation`),
+    setServiceActivation: async (clientId: string, body: import("./types").ServiceActivationBody) =>
+      must<import("./types").ServiceActivation>("PUT", `/api/admin/clients/${encodeURIComponent(clientId)}/service-activation`, body),
     getClientPackage: async (clientId: string) =>
       normalizePackageView(await must<unknown>("GET", `/api/admin/clients/${encodeURIComponent(clientId)}/package`)),
     assignClientPackage: async (clientId: string, body: AssignPackageBody) =>
@@ -3456,6 +3519,27 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
       normalizeRepoAccess(await must<unknown>("POST", "/api/repo-access/consent", { consent: true, consent_version: consentVersion })),
     setRepoAutoMerge: async (enabled: boolean, consentVersion?: string) =>
       normalizeRepoAccess(await must<unknown>("PUT", "/api/repo-access/auto-merge", enabled ? { enabled: true, consent_version: consentVersion ?? "" } : { enabled: false })),
+    setTelegramAutopost: async (input) => normalizeTelegram(await must<unknown>("PUT", "/api/connections/telegram/autopost", input)),
+    getTelegramAccess: async () => normalizeTelegram(await must<unknown>("GET", "/api/connections/telegram")),
+    saveTelegramAccess: async (input: TelegramInput) => normalizeTelegram(await must<unknown>("PUT", "/api/connections/telegram", input)),
+    checkTelegramAccess: async () => normalizeTelegram(await must<unknown>("POST", "/api/connections/telegram/check")),
+    disconnectTelegram: async () => {
+      const r = asObj(await must<unknown>("DELETE", "/api/connections/telegram"));
+      return { disconnected: r.disconnected === true };
+    },
+    getVkAccess: async () => normalizeVk(await must<unknown>("GET", "/api/connections/vk")),
+    startVkAccess: async () => ({ url: vkAuthorizeUrl(asObj(await must<unknown>("POST", "/api/connections/vk/start")).url) }),
+    getVkGroups: async () => {
+      const r = asObj(await must<unknown>("POST", "/api/connections/vk/groups"));
+      const groups: VkGroup[] = Array.isArray(r.groups) ? r.groups.flatMap((g: unknown) => {
+        const v = asObj(g);
+        return typeof v.id === "number" && Number.isSafeInteger(v.id) && v.id > 0 && typeof v.name === "string"
+          ? [{ id: v.id, name: v.name }] : [];
+      }) : [];
+      return { groups };
+    },
+    selectVkGroup: async (groupId) => normalizeVk(await must<unknown>("PUT", "/api/connections/vk/group", { group_id: groupId })),
+    disconnectVk: async () => { await must<unknown>("DELETE", "/api/connections/vk"); },
     getWordPressAccess: async () => normalizeWordPress(await must<unknown>("GET", "/api/connections/wordpress")),
     saveWordPressAccess: async (input: WordPressInput) =>
       normalizeWordPress(await must<unknown>("PUT", "/api/connections/wordpress", { username: input.username, app_password: input.app_password, path: input.path ?? "" })),
@@ -3483,6 +3567,7 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
       return res.blob();
     },
     decideArticle: (id: string, d: ArticleDecision) => must<ArticleDetail>("POST", `/api/articles/${encodeURIComponent(id)}/decision`, d),
+    decideArticleVariant: (id, channel, d) => must<ArticleDetail>("POST", `/api/articles/${encodeURIComponent(id)}/variants/${encodeURIComponent(channel)}/decision`, d),
     getManualState: (articleId: string) => must<ManualState>("GET", `/api/articles/${encodeURIComponent(articleId)}/manual`),
     takeManual: async (articleId: string, channel: string) => {
       await must<unknown>("POST", `/api/articles/${encodeURIComponent(articleId)}/manual/${encodeURIComponent(channel)}/take`);

@@ -5,6 +5,13 @@
 export const PROJECT_HEADER = "X-Echo-Project";
 const KEY = "echo_project";
 let memory: string | null = null;
+const listeners = new Set<() => void>();
+
+/** Подписка на смену проекта вкладки. */
+export function subscribeActiveProject(listener: () => void): () => void {
+  listeners.add(listener);
+  return () => void listeners.delete(listener);
+}
 
 export function activeProject(): string | null {
   try {
@@ -15,6 +22,7 @@ export function activeProject(): string | null {
 }
 
 export function setActiveProject(id: string | null): void {
+  const previous = activeProject();
   memory = id;
   try {
     if (id === null) sessionStorage.removeItem(KEY);
@@ -22,6 +30,7 @@ export function setActiveProject(id: string | null): void {
   } catch {
     /* память страницы уже обновлена */
   }
+  if (previous !== activeProject()) listeners.forEach((listener) => listener());
 }
 
 // Перед сменой проекта вкладки экраны с несохраненными правками (автосохранение «О компании») дописывают их со старым

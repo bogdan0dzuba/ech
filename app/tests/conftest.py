@@ -37,7 +37,7 @@ TABLES = (
     "ai_probe_spend, ai_probe_answer, ai_probe_run, ai_brand_alias, ai_panel_question, ai_panel, "
     "wm_snapshot, wm_query, site, site_probe, site_plan, site_metric, wm_sync, site_baseline_item, site_baseline, "
     "brief, app_user, "
-    "support_session, service_package_event, site_speed_run, client"
+    "support_session, service_activation, service_package_event, site_speed_run, client"
 )
 
 

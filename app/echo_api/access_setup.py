@@ -159,7 +159,7 @@ class SetupPort(Protocol):
         ...
 
     def verify(self, context: Context, provider: str, resource_id: str) -> bool: ...
-    def rollback_install(self, context: Context, receipt: str) -> bool:
+    def rollback_install(self, context: Context, receipt: str, permit: Permit) -> bool:
         """Restore only if current content still equals the installed version."""
         ...
 
@@ -221,7 +221,8 @@ def execute_setup(
         restored = False
         if receipt:
             try:
-                restored = port.rollback_install(plan.context, receipt)
+                permit = Permit(_SEAL, plan, "rollback", receipt, consent.expires_at)
+                restored = port.rollback_install(plan.context, receipt, permit)
             except Exception:
                 pass
         journal.record(key, "rolled_back" if restored else "uncertain")

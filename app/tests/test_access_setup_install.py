@@ -35,20 +35,31 @@ class InstallTests(unittest.TestCase):
     def permit(self, provider, resource):
         return Permit(_SEAL, Plan(self.context, provider, ()), "install", resource, 10**12)
 
+    def rollback_permit(self, provider, receipt):
+        return Permit(_SEAL, Plan(self.context, provider, ()), "rollback", receipt, 10**12)
+
     def test_install_duplicate_and_rollback(self):
         original = self.store.content
         receipt = self.installer.install(self.context, "metrika", "123", self.permit("metrika", "123"))
         self.assertIn("ym(123", self.store.content)
         with self.assertRaisesRegex(SetupError, "existing_tag"):
             self.installer.install(self.context, "metrika", "123", self.permit("metrika", "123"))
-        self.assertTrue(self.installer.rollback(self.context, receipt))
+        self.assertTrue(self.installer.rollback(self.context, receipt, self.rollback_permit("metrika", receipt)))
         self.assertEqual(self.store.content, original)
 
     def test_rollback_preserves_later_edits(self):
         receipt = self.installer.install(self.context, "ga4", "G-ABC123", self.permit("ga4", "G-ABC123"))
         self.store.content += "changed"
-        self.assertFalse(self.installer.rollback(self.context, receipt))
+        self.assertFalse(self.installer.rollback(self.context, receipt, self.rollback_permit("ga4", receipt)))
         self.assertTrue(self.store.content.endswith("changed"))
+
+    def test_rollback_requires_matching_permit(self):
+        receipt = self.installer.install(self.context, "metrika", "123", self.permit("metrika", "123"))
+        installed = self.store.content
+        for permit in (None, self.permit("metrika", receipt), self.rollback_permit("metrika", "other")):
+            with self.assertRaisesRegex(SetupError, "consent_required"):
+                self.installer.rollback(self.context, receipt, permit)
+            self.assertEqual(self.store.content, installed)
 
     def test_invalid_and_missing_head(self):
         with self.assertRaises(SetupError):

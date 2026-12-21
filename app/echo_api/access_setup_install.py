@@ -73,6 +73,9 @@ class TagInstaller:
             raise SetupError("site_changed")
         return receipt
 
-    def rollback(self, context, receipt):
+    def rollback(self, context, receipt, permit=None):
+        if not isinstance(permit, Permit):
+            raise SetupError("consent_required")
+        permit.consume(context, permit.plan.provider, "rollback", receipt, time.time())
         original, installed_hash = self.store.backup_read(context, receipt)
         return self.store.compare_swap(context, installed_hash, original)

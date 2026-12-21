@@ -52,7 +52,7 @@ class Port:
     def verify(self, context, provider, resource):
         return self.verified
 
-    def rollback_install(self, context, receipt):
+    def rollback_install(self, context, receipt, permit):
         self.calls.append("rollback")
         return True
 

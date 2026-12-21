@@ -101,6 +101,8 @@ def sql_closed(text):
     outside = re.sub(r"'[^']*'", "''", text)
     if "\0" in text or outside.replace("''", "").count("'") or re.search(r"[A-Za-z0-9_&]'", outside):
         return False  # буква перед кавычкой: E'...', U&'...' (в них \\' не закрывает строку)
+    if re.search(r"(?<![:\w\\]):\w", text):
+        return False  # sa.text читает :слово как параметр, даже внутри кавычек, и подставит NULL
     if any(x in outside for x in (";", "--", "/*", "$", "\\", '"')):
         return False
     depth = 0
@@ -281,6 +283,8 @@ class Checker:
         self.new_tables = set()   # (схема, таблица), созданные этой миграцией
         self.added = {}           # (схема, таблица) -> {колонка: что в ней оставит прежний код} (None: NULL)
         self.not_null = {}        # новая таблица -> колонки NOT NULL
+        self.set_null = {}        # таблица -> колонки внешних ключей ON DELETE SET NULL
+        self.checks = []          # (вызов, таблица, условие CHECK)
 
     # --- модуль ---
     def run(self):
@@ -307,6 +311,11 @@ class Checker:
             need(self.consts.get(name) is None, self.tree, "%s задан" % name)
         for st in upgrades[0].body:
             self.operation(st)
+        for node, key, text in self.checks:
+            words = set(re.findall(r"\w+", re.sub(r"'[^']*'", " ", text).lower()))
+            both = sorted(c for c in self.set_null.get(key, ()) if c.lower() in words)
+            need(not both, node, "CHECK по колонке с ON DELETE SET NULL (%s): удаление строки, на которую она ссылается, "
+                 "может нарушить условие" % ", ".join(both))
 
     def module_const(self, st):
         if isinstance(st, ast.AnnAssign):
@@ -501,8 +510,8 @@ class Checker:
         else:
             self.constant_default(node)
 
-    def table_element(self, node, not_null, set_null):
-        """not_null и set_null: колонки NOT NULL и колонки внешних ключей ON DELETE SET NULL этой таблицы."""
+    def table_element(self, node, key, not_null, set_null):
+        """not_null и set_null: колонки NOT NULL и колонки внешних ключей ON DELETE SET NULL таблицы key."""
         need(isinstance(node, ast.Call), node, "create_table: элемент не разобран")
         name = dotted(node.func)
         if name == "sa.Column":
@@ -514,7 +523,7 @@ class Checker:
         elif name == "sa.CheckConstraint":
             kw = keywords(node, {"name"}, name)
             need(len(node.args) == 1, node, name)
-            self.sql(node.args[0], name)
+            self.checks.append((node, key, self.sql(node.args[0], name)))
             self.opt_name(kw)
         elif name in ("sa.PrimaryKeyConstraint", "sa.UniqueConstraint"):
             kw = keywords(node, {"name"}, name)
@@ -562,13 +571,14 @@ class Checker:
         kw = keywords(call, {"schema"}, "op.create_table")
         need(call.args, call, "op.create_table без имени")
         table = self.string(call.args[0], "op.create_table")
+        key = (self.schema(kw), table)
         not_null, set_null = set(), set()
         for el in call.args[1:]:
-            self.table_element(el, not_null, set_null)
+            self.table_element(el, key, not_null, set_null)
         need(not not_null & set_null, call, "ON DELETE SET NULL при NOT NULL: %s" % ", ".join(sorted(not_null & set_null)))
-        key = (self.schema(kw), table)
         self.new_tables.add(key)
         self.not_null[key] = not_null
+        self.set_null[key] = set_null
 
     def op_add_column(self, call):
         kw = keywords(call, {"schema"}, "op.add_column")
@@ -576,6 +586,8 @@ class Checker:
         key = (self.schema(kw), self.string(call.args[0], "op.add_column"))
         name, nullable, default = self.column(call.args[1], key in self.new_tables)
         self.added.setdefault(key, {})[name] = default
+        if any(self.foreign_key(fk, key in self.new_tables) == "SET NULL" for fk in call.args[1].args[2:]):
+            self.set_null.setdefault(key, set()).add(name)
         if key in self.new_tables and not nullable:
             self.not_null[key].add(name)
 
@@ -625,6 +637,7 @@ class Checker:
         self.string(call.args[0], what)
         key = (self.schema(kw), self.string(call.args[1], what))
         text = self.sql(call.args[2], what)
+        self.checks.append((call, key, text))
         if key not in self.new_tables:
             need(Condition(call, text, self.added.get(key, {})).value() is not False, call,
                  "%s: %s отвергнет строки прежнего кода (новые колонки в них NULL или по умолчанию)" % (what, key[1]))
@@ -645,6 +658,8 @@ class Checker:
             need(od != "SET NULL" or not self.not_null[key] & set(cols), call, "%s: ON DELETE SET NULL при NOT NULL" % what)
         else:
             self.new_columns_only(call, key, cols, what, no_default=True)
+        if od == "SET NULL":
+            self.set_null.setdefault(key, set()).update(cols)
 
 
 def reasons(source):

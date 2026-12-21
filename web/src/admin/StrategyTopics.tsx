@@ -339,6 +339,7 @@ export default function StrategyTopicsPanel({ clientId, name, onClose, onOpenBri
         ) : v.review.topics.length === 0 ? (
           <p className="small">В версии {v.review.version} нет тем на проверку.</p>
         ) : (
+          <div className="stable-wrap">
           <table className="table small">
             <thead>
               <tr>
@@ -395,6 +396,7 @@ export default function StrategyTopicsPanel({ clientId, name, onClose, onOpenBri
               ))}
             </tbody>
           </table>
+          </div>
         )}
       </div>
       {v.plan_topics.length > 0 && (
@@ -404,6 +406,7 @@ export default function StrategyTopicsPanel({ clientId, name, onClose, onOpenBri
             По умолчанию особая тематика не указана. Если тема касается медицины, права, финансов или безопасности, отметьте ее по брифу клиента.
             Если план уже передан в работу, сообщите исполнителю об изменении.
           </p>
+          <div className="stable-wrap">
           <table className="table small">
             <thead>
               <tr>
@@ -436,6 +439,7 @@ export default function StrategyTopicsPanel({ clientId, name, onClose, onOpenBri
               ))}
             </tbody>
           </table>
+          </div>
         </details>
       )}
       <details className="stack" data-testid="strategy-tech">
@@ -485,6 +489,7 @@ export default function StrategyTopicsPanel({ clientId, name, onClose, onOpenBri
             {gen.slug_auto && <p className="small">Папка клиента назначается автоматически из адреса сайта при выгрузке: {gen.slug_auto}.</p>}
             {gen.blocked && <Banner kind="warn">{gen.blocked.message}</Banner>}
             {gen.topics.length > 0 && (
+              <div className="stable-wrap">
               <table className="table small">
                 <thead>
                   <tr>
@@ -505,6 +510,7 @@ export default function StrategyTopicsPanel({ clientId, name, onClose, onOpenBri
                   ))}
                 </tbody>
               </table>
+              </div>
             )}
             {gen.topics.length > 0 && (
               <details>

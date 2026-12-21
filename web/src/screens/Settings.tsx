@@ -125,7 +125,7 @@ export default function Settings() {
       <ThreadsAccess />
       <ConnectSocialAutopost platform="threads" />
       <ConnectSocialAutopost platform="vk" />
-      <VkAccess key={`${me.client.id}:${me.membership_role}:${Boolean(me.support)}`} />
+      <VkAccess key={`vk:${me.client.id}:${me.membership_role}:${Boolean(me.support)}`} />
       {me.site && <BlogConnect />}
       <SessionsCard />
       <section className="card stack" aria-labelledby="ya-h">

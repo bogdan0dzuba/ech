@@ -1,10 +1,10 @@
 import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { MemoryRouter } from "react-router-dom";
+import { MemoryRouter, useLocation } from "react-router-dom";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { ApiProvider } from "../api/context";
 import { activeProject, setActiveProject } from "../api/project";
-import { ApiRequestError, type Api, type Me, type Project } from "../api/types";
+import { type Api, type Me, type Project } from "../api/types";
 import { SessionProvider, useSession } from "../auth/session";
 import { ProjectSwitcher } from "./ProjectSwitcher";
 
@@ -18,12 +18,17 @@ function meOf(current: Project, all: Project[], extra: Partial<Me> = {}): Me {
     client: { id: current.id, name: current.name, slug: current.slug },
     projects: all.map((p) => ({ ...p, current: p.id === current.id })),
     platform_role: "client",
-    membership_role: current.role,
+    membership_role: current.role === "owner" ? "owner" : "member",
     admin_sections: [],
     connections: [],
     site: current.site_url ? { url: current.site_url, engine: "unknown", metrika_counter_id: null, webmaster_host_id: null } : null,
     ...extra,
   };
+}
+
+function CurrentPath() {
+  const location = useLocation();
+  return <span data-testid="path">{location.pathname}{location.search}</span>;
 }
 
 function Ready() {
@@ -36,6 +41,7 @@ async function show(api: Partial<Api>) {
     <ApiProvider api={api as Api}>
       <SessionProvider>
         <MemoryRouter>
+          <CurrentPath />
           <Ready />
         </MemoryRouter>
       </SessionProvider>
@@ -87,47 +93,22 @@ describe("переключатель проектов", () => {
     expect(api.me).toHaveBeenCalledTimes(2);
   });
 
-  it("новый проект: название и сайт уходят на сервер, проект выбирается", async () => {
-    let current = own;
-    const created: Project = { ...lida, current: true };
-    const api = {
-      me: vi.fn().mockImplementation(async () => meOf(current, current === own ? [own] : [own, created])),
-      createProject: vi.fn().mockImplementation(async () => {
-        current = created;
-        return created;
-      }),
-    };
-    await show(api);
-    await userEvent.click(screen.getByRole("button", { name: /Сменить сайт/ }));
-    await userEvent.click(screen.getByRole("menuitem", { name: "Добавить сайт" }));
-    await userEvent.type(screen.getByLabelText("Название сайта или компании"), "  Лида ");
-    await userEvent.type(screen.getByLabelText(/Адрес сайта/), "lida-ai.ru");
-    await userEvent.click(screen.getByRole("button", { name: "Создать" }));
-    await waitFor(() => expect(api.createProject).toHaveBeenCalledWith({ name: "Лида", site_url: "lida-ai.ru" }));
-    await waitFor(() => expect(screen.getByRole("button", { name: /Сайт: Лида/ })).toBeTruthy());
-    expect(activeProject()).toBe("p2");
-  });
-
-  it("ошибки сервера читаются по-русски, форма остается", async () => {
-    const api = {
-      me: vi.fn().mockResolvedValue(meOf(own, [own])),
-      createProject: vi.fn().mockRejectedValue(new ApiRequestError("project_limit", 409)),
-    };
-    await show(api);
-    await userEvent.click(screen.getByRole("button", { name: /Сменить сайт/ }));
-    await userEvent.click(screen.getByRole("menuitem", { name: "Добавить сайт" }));
-    await userEvent.type(screen.getByLabelText("Название сайта или компании"), "Еще один");
-    await userEvent.click(screen.getByRole("button", { name: "Создать" }));
-    expect((await screen.findByRole("alert")).textContent).toContain("Достигнут предел сайтов");
-    expect((screen.getByLabelText("Название сайта или компании") as HTMLInputElement).value).toBe("Еще один");
-    expect(activeProject()).toBe("p1");
-  });
-
-  it("пустое название не отправляется", async () => {
+  it("открывает форму добавления в списке сайтов", async () => {
     await show({ me: vi.fn().mockResolvedValue(meOf(own, [own])) });
     await userEvent.click(screen.getByRole("button", { name: /Сменить сайт/ }));
     await userEvent.click(screen.getByRole("menuitem", { name: "Добавить сайт" }));
-    expect((screen.getByRole("button", { name: "Создать" }) as HTMLButtonElement).disabled).toBe(true);
+    expect(screen.getByTestId("path").textContent).toBe("/sites?add=1");
+  });
+
+  it("открывает общий обзор без выбора проекта в сессии", async () => {
+    const team: Project = { ...shared, role: "team_viewer", team_shared: true };
+    const api = { me: vi.fn().mockResolvedValue(meOf(own, [own, team])), selectProject: vi.fn() };
+    await show(api);
+    await userEvent.click(screen.getByRole("button", { name: /Сменить сайт/ }));
+    await userEvent.click(screen.getByRole("menuitemradio", { name: /Общий сайт команды|общий сайт команды/ }));
+    expect(screen.getByTestId("path").textContent).toBe("/sites?team=p2");
+    expect(api.selectProject).not.toHaveBeenCalled();
+    expect(activeProject()).toBe("p1");
   });
 
   it("режим поддержки: проекты админа не показываются и не переключаются, проект вкладки не запоминается", async () => {
@@ -137,7 +118,8 @@ describe("переключатель проектов", () => {
       <ApiProvider api={{ me: vi.fn().mockResolvedValue(support) } as unknown as Api}>
         <SessionProvider>
           <MemoryRouter>
-            <Ready />
+            <CurrentPath />
+          <Ready />
           </MemoryRouter>
         </SessionProvider>
       </ApiProvider>,
@@ -154,3 +136,4 @@ describe("переключатель проектов", () => {
     expect(screen.getAllByRole("menuitemradio")).toHaveLength(1);
   });
 });
+

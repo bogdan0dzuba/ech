@@ -1,0 +1,304 @@
+"""Общий проект команды: выдача, отзыв и границы доступа (Issue #1194)."""
+from datetime import timedelta
+import uuid
+
+import pytest
+from fastapi.testclient import TestClient
+from helpers import ORIGIN, sign_in
+from sqlalchemy import select
+
+from echo_api import alerts, mail, mfa, projects, totp
+from echo_api import yandex_oauth as y
+from echo_api.main import app
+from echo_api.models import (
+    AppUser, Client, DeletionRequest, Membership, PlatformAuditLog, UserSession, UserTotp, now,
+)
+
+pytestmark = pytest.mark.real_mfa
+H = {"Origin": ORIGIN}
+
+
+@pytest.fixture
+def boss(web, gw, monkeypatch):
+    monkeypatch.setenv("ECHO_SUPERADMIN_YANDEX_LOGIN", "ivan")
+    monkeypatch.setattr(alerts, "send", lambda *a, **k: True)
+    monkeypatch.setattr(alerts, "send_async", lambda *a, **k: None)
+    monkeypatch.setattr(mail, "send", lambda *a, **k: None)
+    monkeypatch.setattr(mfa, "_clock", lambda: 1_800_000_015.0)
+    assert sign_in(web).status_code in (200, 302, 303)
+    return web
+
+
+def enroll(session):
+    setup = session.post("/api/account/totp/setup", headers=H)
+    assert setup.status_code == 200, setup.text
+    secret = setup.json()["secret"]
+    code = totp.code_at(secret, totp.step_at(mfa._clock()))
+    confirm = session.post("/api/account/totp/confirm", json={"code": code}, headers=H)
+    assert confirm.status_code == 200, confirm.text
+    return secret
+
+
+def login(gw, uid, login_name):
+    gw.info = y.YandexUser(uid, login_name, "Тест")
+    session = TestClient(app, follow_redirects=False)
+    response = sign_in(session)
+    assert response.status_code in (200, 302, 303), response.text
+    return session
+
+
+def project(session, name, host):
+    response = session.post("/api/projects", json={"name": name, "site_url": host}, headers=H)
+    assert response.status_code == 201, response.text
+    return response.json()["id"]
+
+
+def user_id(db, login_name):
+    return db.scalar(select(AppUser.id).where(AppUser.yandex_login == login_name))
+
+
+def assign(session, pid):
+    return session.put("/api/projects/team", json={"project_id": pid}, headers=H)
+
+
+def listed(session):
+    response = session.get("/api/projects")
+    assert response.status_code == 200, response.text
+    return response.json()["projects"]
+
+
+def viewer(session, pid):
+    return session.get(f"/api/projects/team/{pid}")
+
+
+def test_assignment_requires_fresh_verified_mfa_and_ownership(boss, db, gw):
+    pid = project(boss, "Рабочий", "work.example")
+    foreign = login(gw, "2002", "petr")
+    foreign_id = project(foreign, "Рабочий", "work.example")
+    assert boss.get("/api/projects/team").json() == {"project_id": None}
+    assert viewer(boss, pid).status_code == 404
+    assert assign(boss, pid).status_code == 403  # без приложения входа недостаточно
+    enroll(boss)
+    assert assign(boss, foreign_id).status_code == 404  # одинаковые названия и домены не дают права
+    assert assign(boss, "work.example").status_code == 422
+    assert boss.put("/api/projects/team", json={"project_id": pid, "slug": "work"}, headers=H).status_code == 422
+    assert boss.put("/api/projects/team", json={"project_id": pid}).status_code == 403
+    assert assign(boss, pid).json() == {"project_id": pid}
+    assert boss.get("/api/projects/team").json() == {"project_id": pid}
+    db.expire_all()
+    logs = db.scalars(select(PlatformAuditLog).where(PlatformAuditLog.action == "team_project.assign")).all()
+    assert len(logs) == 1 and logs[0].actor_user_id == user_id(db, "ivan")
+    assert logs[0].detail["after"] == pid
+    db.query(UserSession).filter(UserSession.user_id == user_id(db, "ivan")).update(
+        {"mfa_at": now() - timedelta(minutes=11)})
+    db.query(UserTotp).filter(UserTotp.user_id == user_id(db, "ivan")).update(
+        {"confirmed_at": now() - timedelta(minutes=20)})
+    db.commit()
+    assert assign(boss, None).status_code == 403
+    assert boss.get("/api/projects/team").json() == {"project_id": pid}
+
+
+def test_existing_and_new_admin_get_only_safe_view_and_revoke_live(boss, db, gw):
+    pid = project(boss, "Рабочий", "work.example")
+    existing = login(gw, "3003", "olga")
+    client = login(gw, "4004", "petr")
+    assert boss.post("/api/admin/admins", json={"login": "olga"}, headers=H).status_code == 200
+    invited = boss.post("/api/admin/admins", json={"login": "anna"}, headers=H)
+    assert invited.status_code == 201
+    assert viewer(existing, pid).status_code == 404
+    assert viewer(client, pid).status_code == 404
+    enroll(boss)
+    assert assign(boss, pid).status_code == 200
+    assert viewer(client, pid).status_code == 404
+    new_admin = login(gw, "5005", "anna")
+    for admin in (existing, new_admin):
+        entry = listed(admin)[0]
+        assert entry["id"] == pid and entry["role"] == "team_viewer" and entry["team_shared"] is True
+        view = viewer(admin, pid)
+        assert view.status_code == 200 and view.headers["cache-control"] == "no-store"
+        assert set(view.json()) == {"id", "name", "site_url", "slug", "published_articles"}
+        assert view.json()["published_articles"] == 0
+        headers = {**H, projects.HEADER: pid}
+        for method, path in (("GET", "/api/brief"), ("GET", "/api/connections/wordpress"),
+                             ("PUT", "/api/brief"), ("PUT", "/api/site"),
+                             ("GET", "/api/publishing"), ("POST", "/api/connections/yandex/start")):
+            r = admin.request(method, path, json={} if method != "GET" else None, headers=headers)
+            assert (r.status_code, r.json()) == (404, {"error": "project_not_found"}), (method, path)
+        assert admin.patch(f"/api/projects/{pid}", json={"name": "Подмена"}, headers=H).status_code == 404
+        assert assign(admin, None).status_code == 403
+    assert assign(boss, None).status_code == 200
+    for admin in (existing, new_admin):
+        assert viewer(admin, pid).status_code == 404
+        assert pid not in {p["id"] for p in listed(admin)}
+
+
+def test_independent_membership_survives_reassignment_and_cookie_fallback(boss, db, gw):
+    pid = project(boss, "Рабочий", "work.example")
+    replacement = project(boss, "Замена", "replacement.example")
+    admin = login(gw, "3003", "olga")
+    own = admin.get("/api/me").json()["client"]["id"]
+    assert boss.post("/api/admin/admins", json={"login": "olga"}, headers=H).status_code == 200
+    db.add(Membership(user_id=user_id(db, "olga"), client_id=uuid.UUID(pid), role="member"))
+    db.commit()
+    enroll(boss)
+    assert assign(boss, pid).status_code == 200
+    items = listed(admin)
+    assert len([p for p in items if p["id"] == pid]) == 1
+    assert next(p for p in items if p["id"] == pid)["role"] == "member"
+    assert admin.get("/api/brief", headers={**H, projects.HEADER: pid}).status_code == 200
+    assert assign(boss, replacement).status_code == 200
+    assert viewer(admin, pid).status_code == 404
+    assert viewer(admin, replacement).status_code == 200
+    assert admin.get("/api/brief", headers={**H, projects.HEADER: pid}).status_code == 200
+    assert assign(boss, None).status_code == 200
+    admin.cookies.set(projects.COOKIE, replacement, path="/")
+    assert admin.get("/api/brief", headers={**H, projects.HEADER: replacement}).status_code == 404
+    assert admin.get("/api/me").json()["client"]["id"] == own
+    assert boss.get("/api/brief", headers={**H, projects.HEADER: pid}).status_code == 200
+
+
+@pytest.mark.parametrize("state", ["off", "suspended", "closed", "deleted", "new", "approved"])
+def test_unavailable_project_revokes_existing_view(boss, db, gw, state):
+    pid = project(boss, "Рабочий", "work.example")
+    admin = login(gw, "3003", "olga")
+    assert boss.post("/api/admin/admins", json={"login": "olga"}, headers=H).status_code == 200
+    enroll(boss)
+    assert assign(boss, pid).status_code == 200
+    assert viewer(admin, pid).status_code == 200
+    db.expire_all()
+    client = db.get(Client, uuid.UUID(pid))
+    if state == "off":
+        client.site_off_at = now()
+    elif state in ("new", "approved"):
+        db.add(DeletionRequest(client_id=client.id, client_ref=pid, status=state))
+    else:
+        client.status = state
+    db.commit()
+    assert viewer(admin, pid).status_code == 404
+    assert pid not in {p["id"] for p in listed(admin)}
+    assert assign(boss, pid).status_code == 404
+    admin.cookies.set(projects.COOKIE, pid, path="/")
+    assert admin.get("/api/brief", headers={**H, projects.HEADER: pid}).status_code == 404
+
+
+@pytest.mark.parametrize("change", ["role", "disabled"])
+def test_admin_revocation_is_checked_on_each_request(boss, db, gw, change):
+    pid = project(boss, "Рабочий", "work.example")
+    admin = login(gw, "3003", "olga")
+    assert boss.post("/api/admin/admins", json={"login": "olga"}, headers=H).status_code == 200
+    enroll(boss)
+    assert assign(boss, pid).status_code == 200
+    assert viewer(admin, pid).status_code == 200
+    db.expire_all()
+    person = db.get(AppUser, user_id(db, "olga"))
+    if change == "role":
+        person.platform_role = "client"
+    else:
+        person.disabled_at = now()
+    db.commit()
+    assert viewer(admin, pid).status_code in (401, 404)
+    response = admin.get("/api/projects")
+    assert response.status_code == 401 or pid not in {p["id"] for p in response.json()["projects"]}
+
+
+def test_support_cannot_use_team_view_or_change_setting(boss, db, gw):
+    pid = project(boss, "Рабочий", "work.example")
+    other = login(gw, "2002", "petr")
+    foreign = other.get("/api/me").json()["client"]["id"]
+    enroll(boss)
+    assert assign(boss, pid).status_code == 200
+    response = boss.post("/api/support/start", json={"client_id": foreign, "reason": "Проверка"}, headers=H)
+    assert response.status_code == 200, response.text
+    assert viewer(boss, pid).status_code == 403
+    assert assign(boss, None).status_code == 403
+    assert boss.post("/api/support/end", headers=H).status_code == 200
+    assert viewer(boss, pid).status_code == 200
+
+
+def test_view_counts_only_published_site_articles_of_shared_project(boss, db, gw):
+    from notify_support import make_published
+
+    pid = project(boss, "Рабочий", "work.example")
+    other = project(boss, "Другой", "other.example")
+    admin = login(gw, "3003", "olga")
+    assert boss.post("/api/admin/admins", json={"login": "olga"}, headers=H).status_code == 200
+    db.expire_all()
+    shared = db.get(Client, uuid.UUID(pid))
+    foreign = db.get(Client, uuid.UUID(other))
+    make_published(db, shared, "Первая", now())
+    make_published(db, shared, "Вторая", now(), channel="tg")
+    make_published(db, foreign, "Чужая", now())
+    enroll(boss)
+    assert assign(boss, pid).status_code == 200
+    assert viewer(admin, pid).json()["published_articles"] == 1
+
+
+def test_admin_with_totp_needs_verified_session_for_team_view(boss, db, gw):
+    pid = project(boss, "Рабочий", "work.example")
+    admin = login(gw, "3003", "olga")
+    assert boss.post("/api/admin/admins", json={"login": "olga"}, headers=H).status_code == 200
+    enroll(boss)
+    assert assign(boss, pid).status_code == 200
+    enroll(admin)
+    second = login(gw, "3003", "olga")
+    assert viewer(admin, pid).status_code == 200
+    for response in (viewer(second, pid), second.get("/api/projects")):
+        assert (response.status_code, response.json()) == (403, {"error": "totp_required"})
+
+
+@pytest.mark.parametrize("change", ["ownership", "super_role", "disabled"])
+def test_assignment_stops_when_assigning_owner_loses_authority(boss, db, gw, change):
+    pid = project(boss, "Рабочий", "work.example")
+    admin = login(gw, "3003", "olga")
+    assert boss.post("/api/admin/admins", json={"login": "olga"}, headers=H).status_code == 200
+    enroll(boss)
+    assert assign(boss, pid).status_code == 200
+    assert viewer(admin, pid).status_code == 200
+    db.expire_all()
+    owner = db.get(AppUser, user_id(db, "ivan"))
+    if change == "ownership":
+        db.query(Membership).filter(Membership.user_id == owner.id,
+                                    Membership.client_id == uuid.UUID(pid)).delete()
+    elif change == "super_role":
+        owner.platform_role = "admin"
+    else:
+        owner.disabled_at = now()
+    db.commit()
+    assert viewer(admin, pid).status_code == 404
+    assert pid not in {p["id"] for p in listed(admin)}
+
+
+def test_assignment_rejects_project_without_site_and_nonowner_membership(boss, db, gw):
+    response = boss.post("/api/projects", json={"name": "Без сайта"}, headers=H)
+    assert response.status_code == 201
+    no_site = response.json()["id"]
+    other = login(gw, "2002", "petr")
+    foreign_id = project(other, "Другой", "other.example")
+    db.add(Membership(user_id=user_id(db, "ivan"), client_id=uuid.UUID(foreign_id), role="member"))
+    db.commit()
+    enroll(boss)
+    for pid in (no_site, foreign_id, str(uuid.uuid4())):
+        response = assign(boss, pid)
+        assert (response.status_code, response.json()) == (404, {"error": "project_not_found"})
+    assert boss.get("/api/projects/team").json() == {"project_id": None}
+
+
+def test_revoked_and_reinvited_admin_gets_only_current_assignment(boss, db, gw):
+    pid = project(boss, "Рабочий", "work.example")
+    replacement = project(boss, "Замена", "replacement.example")
+    admin = login(gw, "3003", "olga")
+    assert boss.post("/api/admin/admins", json={"login": "olga"}, headers=H).status_code == 200
+    uid = user_id(db, "olga")
+    assert boss.put(f"/api/admin/admins/{uid}/sections", json={"sections": []}, headers=H).status_code == 200
+    enroll(boss)
+    assert assign(boss, pid).status_code == 200
+    assert viewer(admin, pid).status_code == 200  # закрытые разделы не снимают роль администратора
+    assert boss.delete(f"/api/admin/admins/{uid}", headers=H).status_code == 204
+    assert viewer(admin, pid).status_code == 401
+    assert assign(boss, replacement).status_code == 200
+    client = login(gw, "3003", "olga")
+    assert viewer(client, pid).status_code == 404
+    assert viewer(client, replacement).status_code == 404
+    assert boss.post("/api/admin/admins", json={"login": "olga"}, headers=H).status_code == 200
+    assert viewer(client, pid).status_code == 404
+    assert viewer(client, replacement).status_code == 200

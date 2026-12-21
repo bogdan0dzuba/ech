@@ -8,6 +8,11 @@ import { ApiRequestError, type Api, type Me, type Project } from "../api/types";
 import { SessionProvider, useSession } from "../auth/session";
 import { existingSite, MySites, siteHost } from "./MySites";
 
+vi.mock("./TeamOverview", () => ({
+  TeamOverview: ({ projectId }: { projectId: string }) => <div>Обзор {projectId}</div>,
+  TeamSettings: () => <div>Настройка общего сайта</div>,
+}));
+
 const own: Project = { id: "p1", name: "Первый", slug: "first", role: "owner", site_url: "https://example.ru", current: true, promotion: "enabled" };
 const shared: Project = { id: "p2", name: "Общий", slug: "shared", role: "member", site_url: "https://shared.ru", current: false, promotion: "paused" };
 const next: Project = { id: "p3", name: "Новый", slug: "new", role: "owner", site_url: "https://new.ru", current: false, promotion: "setup" };
@@ -15,7 +20,7 @@ const next: Project = { id: "p3", name: "Новый", slug: "new", role: "owner"
 function meOf(p: Project, support = false): Me {
   return {
     user: { id: "u", display_name: "Иван", yandex_login: null, email: null, yandex_linked: false },
-    client: { id: p.id, name: p.name, slug: p.slug }, platform_role: "client", membership_role: p.role,
+    client: { id: p.id, name: p.name, slug: p.slug }, platform_role: "client", membership_role: p.role === "owner" ? "owner" : "member",
     admin_sections: [], connections: [], site: null, ...(support ? { support: { expires_at: "2026-12-20T12:00:00Z" } } : {}),
   };
 }
@@ -29,8 +34,8 @@ function CurrentPath() {
   return <span data-testid="path">{useLocation().pathname}</span>;
 }
 
-function mount(api: Partial<Api>) {
-  render(<ApiProvider api={api as Api}><SessionProvider><MemoryRouter initialEntries={["/settings"]}><CurrentPath /><Ready /></MemoryRouter></SessionProvider></ApiProvider>);
+function mount(api: Partial<Api>, path = "/settings") {
+  render(<ApiProvider api={api as Api}><SessionProvider><MemoryRouter initialEntries={[path]}><CurrentPath /><Ready /></MemoryRouter></SessionProvider></ApiProvider>);
 }
 
 function fixture(limit = 10, role: Me["platform_role"] = "client") {
@@ -64,10 +69,28 @@ describe("Мои сайты", () => {
     it("открывает обзор выбранного сайта", async () => {
       mount(fixture(10, role));
       const card = await screen.findByRole("article", { name: "Сайт Общий" });
-      await userEvent.click(within(card).getByRole("button", { name: "Переключиться" }));
+      await userEvent.click(within(card).getByRole("button", { name: "Открыть обзор" }));
       await waitFor(() => expect(screen.getByTestId("path").textContent).toBe(path));
       expect(activeProject()).toBe("p2");
     });
+  });
+
+  it("показывает общий сайт первым и открывает его без смены проекта", async () => {
+    const api = fixture();
+    const team: Project = { ...next, role: "team_viewer", team_shared: true };
+    api.listProjects.mockResolvedValueOnce({ projects: [own, shared, team], current: own.id, limit: 10 });
+    mount(api, "/sites");
+    const card = await screen.findByRole("article", { name: "Сайт Новый" });
+    expect(screen.getAllByRole("article")[0]).toBe(card);
+    await userEvent.click(within(card).getByRole("button", { name: "Открыть обзор" }));
+    expect(await screen.findByText("Обзор p3")).toBeTruthy();
+    expect(api.selectProject).not.toHaveBeenCalled();
+    expect(activeProject()).toBe("p1");
+  });
+
+  it("открывает форму добавления по прямой ссылке", async () => {
+    mount(fixture(), "/sites?add=1");
+    expect(await screen.findByLabelText("Адрес сайта")).toBeTruthy();
   });
 
   it("сверяет домены без протокола, www и пути", () => {
@@ -127,7 +150,7 @@ describe("Мои сайты", () => {
     const api = fixture();
     mount(api);
     const card = await screen.findByRole("article", { name: "Сайт Общий" });
-    await userEvent.click(within(card).getByRole("button", { name: "Переключиться" }));
+    await userEvent.click(within(card).getByRole("button", { name: "Открыть обзор" }));
     await waitFor(() => expect(api.selectProject).toHaveBeenCalledWith("p2"));
     await waitFor(() => expect(activeProject()).toBe("p2"));
     expect(api.createProject).not.toHaveBeenCalled();
@@ -148,3 +171,4 @@ describe("Мои сайты", () => {
     expect(api.listProjects).not.toHaveBeenCalled();
   });
 });
+

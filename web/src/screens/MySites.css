@@ -1,0 +1,24 @@
+.my-sites .site-card-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
+.my-sites .site-team-badge {
+  align-self: flex-start;
+  border: 1px solid currentColor;
+  border-radius: 1rem;
+  padding: 0.15rem 0.65rem;
+  font-size: 0.8rem;
+}
+.v10-sites-button span {
+  display: grid;
+  min-width: 0;
+  text-align: left;
+}
+.v10-sites-button small {
+  max-width: 15rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 0.75rem;
+}

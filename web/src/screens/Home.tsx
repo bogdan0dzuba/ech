@@ -396,6 +396,13 @@ function ActiveHome({ notice }: { notice: { ok: boolean; text: string } | null }
           <V10Health google={{ gsc: googleNums, ga4: freshGoogle.ga4 }} />
         </div>}
         {v10 && <p className="small muted" data-testid="home-launch-summary">{head}</p>}
+        {!me.site && isOwner(me) && !support && (
+          <section className="card stack" aria-label="Подключение сайта">
+            <h2 style={{ fontSize: 18, margin: 0 }}>Подключите сайт</h2>
+            <p className="small muted" style={{ margin: 0 }}>Укажите адрес сайта в текущем проекте.</p>
+            <div><Link className="btn primary" to="/connect?step=site&guided=1">Подключить сайт</Link></div>
+          </section>
+        )}
         {!me.site && launchCard}
         {me.site ? (
           <>

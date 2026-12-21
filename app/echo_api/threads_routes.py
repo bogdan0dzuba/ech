@@ -7,12 +7,12 @@ from fastapi.responses import JSONResponse, RedirectResponse, Response
 from sqlalchemy.orm import Session
 
 from echo_api import auth_service as auth
-from echo_api import mfa, support
+from echo_api import support
 from echo_api import threads_connection as tc
 from echo_api import threads_oauth as oauth
 from echo_api import yandex_oauth as shared
-from echo_api.api_routes import Current, owner
-from echo_api.auth_routes import SESSION_COOKIE, _peek_ref, put_cookie
+from echo_api.api_routes import Account, Current, account, owner
+from echo_api.auth_routes import _peek_ref, put_cookie
 from echo_api.config import Settings, get_settings
 from echo_api.database import get_db
 
@@ -48,12 +48,8 @@ def start(cur: Current = Depends(owner), db: Session = Depends(get_db), settings
     return response
 
 
-def _finish(request, db, settings):
-    found = auth.user_for_session(db, request.cookies.get(SESSION_COOKIE), settings)
-    if found is None:
-        return False
-    user, session, _ = found
-    mfa.check_session(db, user, session)
+def _finish(request, db, settings, identity):
+    user, session = identity.user, identity.session
     if support.active(db, request, user) is not None:
         return False
     ref = _peek_ref(request.query_params.get("state", ""))
@@ -88,9 +84,10 @@ def _finish(request, db, settings):
 
 
 @router.get("/callback")
-def callback(request: Request, db: Session = Depends(get_db), settings: Settings = Depends(get_settings)):
+def callback(request: Request, identity: Account = Depends(account),
+             db: Session = Depends(get_db), settings: Settings = Depends(get_settings)):
     try:
-        ok = _finish(request, db, settings)
+        ok = _finish(request, db, settings, identity)
     except Exception as exc:  # noqa: BLE001 - сообщения исключений могут содержать секреты
         db.rollback()
         log.warning("сбой подключения Threads: %s", type(exc).__name__)

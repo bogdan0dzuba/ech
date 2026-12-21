@@ -33,7 +33,7 @@ from math import log, sqrt
 from echo_api import company_extract_data as data
 from echo_api import page_capture, pii, query_norm, site_pages
 
-EXTRACTOR_VERSION = 3
+EXTRACTOR_VERSION = 4
 
 MAX_FACTS = 300
 MAX_SERVICES = 30
@@ -195,10 +195,11 @@ def profile_order(urls: list[str], probe: dict | None = None, index_hints=()) ->
 # ---------------------------------------------------------------- подготовка страниц: отбор строк
 
 class Line:
-    __slots__ = ("source", "text", "tag", "pos", "row", "level", "boiler", "faq")
+    __slots__ = ("source", "text", "tag", "pos", "row", "level", "boiler", "faq", "foreign_offer")
 
     def __init__(self, source, text, tag=None, pos=0, row=None, level=None):
         self.source, self.text, self.tag, self.pos, self.row, self.level = source, text, tag, pos, row, level
+        self.foreign_offer = False
         self.boiler = False
         self.faq = False  # строка раздела частых вопросов на странице: фактом не становится (раздел 4.2)
 
@@ -286,6 +287,70 @@ def _clean_ld(obj: dict, dropped: dict) -> dict:
     return out
 
 
+# Цена в примере, кейсе или партнерской программе не является ценой услуги.
+# Не исключаем всю страницу из-за одного такого раздела: свои тарифы внутри него разбираются отдельно.
+_PARTNER_SECTION = re.compile(
+    r"^(?:(?:наш|наша|наши)\s+)?(?:"
+    r"партнерск\w*\s+(?:программ|сет[ьи]|вознагражден|выплат|бонус|услови)|"
+    r"(?:выплат\w*|вознагражден\w*|бонус\w*)\s+(?:для\s+)?партнер|"
+    r"как\s+(?:\w+\s+)?зараб\w+\s+(?:с\s+нами|вместе|на\s+рекомендац)|"
+    r"реферальн\w*\s+программ|affiliate program\b|referral program\b)"
+)
+_EXAMPLE_SECTION = re.compile(
+    r"^(?:(?:наш|наши|наша|нашего|живые|готовые|реальные)\s+)?"
+    r"(?:примеры?\b|образец|образцы\b|кейсы?\b|истории успеха\b|партнерам\b|examples?\b|case studies\b)"
+)
+_SECTION_PRICES = re.compile(
+    r"\b(?:цен(?:а|ы|е|у|ам|ах|ами)?|тариф\w*|прайс\w*|расцен\w*|стоимост\w*|prices?|pricing)\b")
+_TARIFF_HEADING = re.compile(
+    r"^(?:наш\w*\s+)?(?:тарифы?|цены|прайс\w*|расценки|стоимость\s+услуг|prices|pricing)\b")
+# «Тарифы» внутри партнерской программы это ставки выплат, поэтому там нужен явный признак своих цен
+_OWN_TARIFF_HEADING = re.compile(
+    r"^наш\w*\s|\b(?:услуг\w*|сервис\w*|компани\w*|для\s+клиентов)\b")
+_CALCULATION = re.compile(r"\bрасчет\w*\b")
+
+
+def _section_kind(text: str, outer: str | None) -> str | None:
+    """Вид раздела по заголовку: partner, example, own (свои тарифы внутри чужого раздела) или None."""
+    low = _low(text)
+    if _PARTNER_SECTION.match(low) or _foreign_offer(text):
+        return "partner"
+    if _EXAMPLE_SECTION.match(low):
+        # «Примеры работ и цены» это прайс, «Примеры расчета стоимости» нет
+        return None if _SECTION_PRICES.search(low) and not _CALCULATION.search(low) else "example"
+    if outer in ("partner", "example") and _TARIFF_HEADING.match(low) \
+            and (outer == "example" or _OWN_TARIFF_HEADING.search(low)):
+        return "own"
+    return None
+
+
+def _mark_other_offers(page: Page):
+    """Отметить строки чужих разделов и таблиц выплат. Раздел действует до заголовка того же или старшего уровня."""
+    opened: list[tuple[int, str]] = []  # (уровень заголовка, вид раздела)
+    rows: dict[int, list[Line]] = {}
+    for line in page.lines:
+        if line.row is not None:
+            rows.setdefault(line.row, []).append(line)
+    payouts = False  # внутри таблицы, в шапке которой колонка выплат и нет колонки цен
+    for line in page.lines:
+        if line.source == "heading":
+            level = line.level or 2
+            while opened and opened[-1][0] >= level:
+                opened.pop()
+            kind = _section_kind(line.text, opened[-1][1] if opened else None)
+            if kind:
+                opened.append((level, kind))
+        if line.row is None:
+            payouts = False
+        elif line is rows[line.row][0]:
+            cells = [_low(c.text) for c in rows[line.row]]
+            if any(_SECTION_PRICES.search(c) for c in cells):
+                payouts = False
+            elif any(_PAYOUT_COLUMN.match(c) for c in cells[1:]) and not any(numbers(c) for c in cells):
+                payouts = True
+        line.foreign_offer = payouts or bool(opened) and opened[-1][1] != "own"
+
+
 def _prepare(capture: dict, dropped: dict) -> Page | None:
     if not isinstance(capture, dict):
         return None
@@ -355,6 +420,7 @@ def _prepare(capture: dict, dropped: dict) -> Page | None:
                 page.kind = text_kind
     if any(o.get("group") == "faq" for o in page.ld):
         page.kinds.add("faq")
+    _mark_other_offers(page)
     faq_level = None
     for ln in page.lines:  # раздел «Частые вопросы» внутри страницы: до заголовка того же или старшего уровня
         if ln.source == "heading":
@@ -617,7 +683,7 @@ def _pricing_sections(page: Page):
         if ln.source == "heading":
             if current:
                 yield current
-            current = [] if _PRICING_HEADING.search(ln.text) else None
+            current = [] if not ln.foreign_offer and _PRICING_HEADING.search(ln.text) else None
         elif current is not None:
             current.append(ln)
     if current:
@@ -901,6 +967,100 @@ def _item_before(text: str, m) -> str:
     return text[:m.start()].strip(" —–-:,").strip()
 
 
+# Денежная сумма сама по себе не означает цену услуги компании. Эти признаки
+# относятся к предмету строки, а не ко всей странице или отрасли.
+_REFERRAL = re.compile(
+    r"\bза\s+(?:кажд\w*\s+)?(?:(?:приведен\w*|привлечен\w*|приглашен\w*|нов\w*)\s+)?"
+    r"(?:клиент\w*|пользовател\w*|друга|реферал\w*|приглашение|регистраци\w*|покупател\w*|заявк\w*)\b|"
+    r"\b(?:привед\w*|приглас\w*)\s+друг\w*"
+)
+# «Вы получаете заявки, 500 ₽ за заявку» это цена: после «получите» и «даем» должна стоять сама сумма
+_PAYOUT = re.compile(
+    r"\b(?:начисл\w*|выплат\w*|выплач\w*|платим|заплатим|заработ\w*|бонус\w*|вознагражден\w*|"
+    r"(?<!без )комисси\w*)\b|"
+    r"\b(?:получи(?:те|шь)?|получаете|даем|дарим)\s+(?:(?:до|от|по)\s+)?(?:" + _PRICE_NUM + r")\s*(?:тыс\.?\s*)?"
+    + _CURRENCY
+)
+# шапка колонки целиком: «Выплата», «Вознаграждение партнера, ₽», но не «Выплата частями»
+_PAYOUT_COLUMN = re.compile(
+    r"^(?:выплат[аы]?|вознаграждение|ваш\s+(?:доход|заработок)|заработок)"
+    r"(?:\s+(?:партнер\w*|агент\w*|за\s+\w+(?:\s+\w+)?))?(?:\s*,?\s*\(?(?:₽|руб\w*\.?|%)\)?)?$")
+_FOREIGN_SUBJECTS = tuple(re.compile(p) for p in (
+    r"^(?:партнер(?:ы|ам|у)?|реферер(?:ы|ам|у)?|вознаграждение|выплаты?)[.:!? ]*$",
+    r"\b(?:получа\w*|получит|зарабатыва\w*|заработа\w*|платим|выплачива\w*|выплатим|начисл\w*)\s+"
+    r"(?:наш\w*\s+)?(?:партнер\w*|реферер\w*|агентам)\b",
+    r"\b(?:партнер\w*|реферер\w*|агент(?:ы|ам|у)?)\s+"
+    r"(?:получа\w*|зарабатыва\w*|выплачива\w*|платим|начисля\w*)\b",
+    r"\b(?:вознагражден\w*|выплат\w*)\s+состав\w*\b",
+    r"\b(?:комисси\w*|вознагражден\w*|выплат\w*)\s+за\s+(?:кажд\w*|привлеч\w*)\b",
+    r"\b(?:заработок|вознаграждение|бонус|выплат[аы])\s+за\s+(?:кажд\w*|клиента|приглашение|привлеч\w*)\b",
+    r"\b(?:вознаграждение|выплаты?)\s+(?:кредитами|баллами|деньгами)\b",
+    r"\b(?:выплат\w*|вознагражден\w*|комисси\w*|скидк\w*)\s+(?:для\s+)?"
+    r"(?:партнер\w*|агентам|исполнител\w*|сотрудник\w*)\b",
+    r"\b(?:выплат\w*|вознагражден\w*)\s*[:—–-]\s*(?:от\s+)?\d",
+    r"\bпартнерск\w*\s+(?:вознагражден\w*|комисси\w*|выплат\w*)\b",
+    r"\b(?:реферальн\w*|партнерск\w*)\s+(?:бонус\w*|программ\w*|ссылк\w*)\b",
+    r"\b(?:affiliate (?:payout|commission)|referral (?:bonus|reward)|revenue threshold)\b",
+    r"\bденьги\s+выплачива\w*\b",
+    r"\b(?:первая|первичная)\s*/\s*повторн\w*\s+оплат\w*",
+    r"\bпорог\w*\s+(?:выручк\w*|оборот\w*|доход\w*)\b",
+    r"\b(?:критери\w*|требовани\w*)\s+(?:к\s+)?(?:выручк\w*|оборот\w*)\b",
+    r"^(?:выручка|оборот|доход|прибыль)\s*[:—–-]?\s*$",
+    r"\b(?:в|на)\s+(?:(?:нашем|этом|данном|таком|условном|конкретном)\s+)?примере\b",
+    r"^(?:пример|образец|кейс|например|к\s+примеру|example)\s*[:—–,-]",
+    r"\b(?:пример|образец|демонстрация)\s+(?:базы|расчета|сметы|данных|кейса)\b",
+))
+# сама услуга про выплаты, программы и требования: «Разработка партнерской программы — 50 000 ₽»
+_SERVICE_VERB = re.compile(
+    r"\b(?:расчет\w*|учет\w*|автоматизаци\w*|проверк\w*|сопровождени\w*|разработк\w*|создани\w*|настройк\w*|"
+    r"запуск\w*|внедрени\w*|аудит\w*|анализ\w*|подготовк\w*)\s+$")
+# пояснения о работе сервиса и баллах: не условия оплаты и не факты о компании
+_SERVICE_NOTES = re.compile(
+    r"^(?:кредитами|баллами|бонусами)\s+(?:можно\s+)?оплатить\s+до\s+\d+\s*%|"
+    r"^эти\s+шаги\s+бесплатны[.!]?$|"
+    r"\bдоставка\s+во\s+[«\"]?входящие\b|"
+    r"^что\s+входит\s+в\s+(?:сервис|пакет|тариф|стоимость)[.!]?$")
+# Порог оборота или дохода. Сама сумма порога не цена, но за ней часто стоит цена услуги:
+# «ООО с оборотом до 5 млн ₽ — 15 000 ₽ в месяц». Формы «о доходах», «учет доходов» это название услуги.
+_AMOUNT = (r"(?:" + _PRICE_NUM + r")(?:\s*(?:тыс|млн|млрд|миллион\w*|миллиард\w*)\b\.?)?(?:\s*" + _CURRENCY + r")?")
+_THRESHOLD_SUBJECT = (r"(?:выручк(?:а|ой|е|у)|оборот(?:ом|е|ы)?|доход(?:ом|е)?|контракт(?:ами|ы)|"
+                      r"сумма\s+контракта)")
+_THRESHOLD = re.compile(
+    r"(?i)\b(?:"
+    + _THRESHOLD_SUBJECT + r"\s+(?:"
+    r"от\s+" + _AMOUNT + r"\s*до\s+|"
+    r"(?:от|до|свыше|больше|меньше|(?:не\s+)?(?:более|менее|выше|ниже))\s+|"
+    r"(?:" + _PRICE_NUM + r")\s*[—–-]\s*(?=[\d\s.,]+(?:тыс|млн|млрд|миллион|миллиард))|)"
+    # «Доход — 45000 рублей» целиком, но не «Справка о доходах — 1500 рублей»
+    r"|(?<![а-яё]\s)(?:(?:наш\w*|годов\w*|месячн\w*)\s+)?(?:выручка|оборот|доход)\s*[:—–-]\s*(?:(?:от|до)\s+)?"
+    r")" + _AMOUNT + r"(?:\s*(?:в|за)\s+(?:месяц|год|квартал)\b)?")
+
+
+def _foreign_offer(text: str) -> bool:
+    """Предмет строки это выплата партнеру, пример или порог отбора, а не услуга компании."""
+    normalized = _low(text)
+    if _REFERRAL.search(normalized) and _PAYOUT.search(normalized):
+        return True
+    return any(not _SERVICE_VERB.search(normalized[:match.start()])
+               for pattern in _FOREIGN_SUBJECTS for match in pattern.finditer(normalized))
+
+
+def _price_match(text: str):
+    """Первая сумма строки, которая не является порогом оборота или дохода."""
+    spans = [m.span() for m in _THRESHOLD.finditer(text)]
+    for m in PRICE_RE.finditer(text):
+        if not any(start < m.end() and m.start() < end for start, end in spans):
+            return m
+    return None
+
+
+def _offer_parts(sentence: str) -> list[str]:
+    """Предложение целиком либо, если часть между точками с запятой про чужое, только остальные части дословно."""
+    if ";" not in sentence or not _foreign_offer(sentence):
+        return [sentence]
+    return [part.strip() for part in sentence.split(";") if part.strip()]
+
+
 def _rule_prices(pages: list[Page], out: Facts):
     order = sorted(pages, key=lambda p: (0 if "prices" in p.kinds else 1 if "services" in p.kinds else 2))
     for page in order:
@@ -920,7 +1080,7 @@ def _rule_prices(pages: list[Page], out: Facts):
                 prev = None
                 continue
             text = ln.text
-            if "?" in text or _GUARANTEE_RE.search(text) or _CONDITION_RE.search(text):
+            if ln.foreign_offer or "?" in text:
                 prev = ln
                 continue
             only = _price_only(text)
@@ -936,14 +1096,17 @@ def _rule_prices(pages: list[Page], out: Facts):
                     item_line = prev
                 elif heading is not None and _is_service_heading(heading.text):
                     item_line = heading
-                if item_line is not None and _words(item_line.text):
+                if item_line is not None and _words(item_line.text) \
+                        and not _foreign_offer(item_line.text):
                     item = _bare(item_line.text)
                     _add_price(out, page, item, only, "%s: %s" % (item, only), [item_line.text, text],
                                "price_pair")
                 prev = ln
                 continue
-            for sent in sentences(text):
-                m = PRICE_RE.search(sent)
+            for sent in (part for sentence in sentences(text) for part in _offer_parts(sentence)):
+                if _GUARANTEE_RE.search(sent) or _CONDITION_RE.search(sent) or _foreign_offer(sent):
+                    continue
+                m = _price_match(sent)
                 if not m:
                     continue
                 item = _item_before(sent, m)
@@ -983,11 +1146,17 @@ def _rule_conditions(pages: list[Page], out: Facts):
         money_page = bool(page.kinds & {"prices", "payment", "delivery"})
         for section in _pricing_sections(page):
             for label, term in _deferred_pairs(section):
+                if _foreign_offer(label.text + " " + term.text):
+                    continue
                 out.add("price_note", "condition", "%s: %s" % (_bare(label.text), _bare(term.text)),
                         [label.text, term.text], page, "condition_pair")
         for ln in _content_lines(page, headings=False):
-            parts = sentences(ln.text)
+            if ln.foreign_offer:
+                continue
+            parts = [part for sentence in sentences(ln.text) for part in _offer_parts(sentence)]
             for index, sent in enumerate(parts):
+                if _foreign_offer(sent) or _SERVICE_NOTES.search(_low(sent)):
+                    continue
                 if "?" in sent or len(_words(sent)) < 3 or len(sent) > MAX_QUOTE or _GUARANTEE_RE.search(sent):
                     continue
                 # Упоминание доставки само по себе не сообщает условий заказа.
@@ -997,7 +1166,8 @@ def _rule_conditions(pages: list[Page], out: Facts):
                     continue
                 if _CONDITION_RE.search(sent) or (money_page and _FREE_WORD.search(sent)):
                     following = parts[index + 1] if index + 1 < len(parts) else ""
-                    if (following and _FREE_WORD.search(following) and len(sent + " " + following) <= MAX_QUOTE
+                    if (following and not _foreign_offer(following) and _FREE_WORD.search(following)
+                            and sent + " " + following in ln.text and len(sent + " " + following) <= MAX_QUOTE
                             and re.search(r"(?i)стоимост\w*\s+зависит|price\s+depends", sent)):
                         combined = sent + " " + following
                         out.add("price_note", "condition", _bare(combined), [combined], page, "condition")
@@ -1013,7 +1183,7 @@ def _rule_experience(pages: list[Page], home: Page | None, out: Facts):
             continue
         for ln in _fact_lines(page):
             for sent in sentences(ln.text):
-                if "?" in sent or len(sent) > MAX_QUOTE:
+                if "?" in sent or len(sent) > MAX_QUOTE or _foreign_offer(sent):
                     continue
                 m = _SINCE_RE.search(sent)
                 if m and (_SINCE_CONTEXT.search(sent) or ln.source == "heading" or ln.tag == "li"):
@@ -1027,7 +1197,10 @@ def _rule_experience(pages: list[Page], home: Page | None, out: Facts):
                     out.add("experience", "experience", _bare(sent), [sent], page, "years_experience",
                             key="years:" + " ".join(numbers(m.group(0))))
                     used.add(sent)
+                limits = [t.span() for t in _THRESHOLD.finditer(sent)]
                 for m in _COUNT_RE.finditer(sent):
+                    if any(start <= m.start() < end for start, end in limits):
+                        continue  # «с выручкой более 60 млн ₽»: порог тарифа, а не опыт компании
                     end = _clause_end(sent, m.end())
                     start = m.start()
                     value = sent[start:end].strip()
@@ -1078,7 +1251,8 @@ def _rule_facts(pages: list[Page], used: set[str], out: Facts):
             if ln.source == "heading" and "," in ln.text:
                 continue  # перечень тем заголовка не подтверждает каждое утверждение
             for sent in sentences(ln.text):
-                if "?" in sent or len(sent) > MAX_QUOTE or len(_words(sent)) < 2 or _DOC_LISTING.search(sent):
+                if ("?" in sent or len(sent) > MAX_QUOTE or len(_words(sent)) < 2
+                        or _DOC_LISTING.search(sent) or _foreign_offer(sent) or _SERVICE_NOTES.search(_low(sent))):
                     continue
                 if "©" in sent or sent.lstrip().startswith("("):
                     continue
@@ -1100,6 +1274,8 @@ def _rule_facts(pages: list[Page], used: set[str], out: Facts):
                                 key="guarantee|" + " ".join(sorted(stem_key(part))) + "|" + " ".join(numbers(part)))
                     continue
                 m = _LICENSE_RE.search(sent)
+                if m and _THRESHOLD.search(sent):
+                    continue  # «Предприятия в СРО с выручкой от 70 млн ₽»: отбор компаний, а не допуск самой
                 if m:
                     ident = re.search(r"(?i)(ГОСТ\s*[\d.\-]+|ISO\s*[\d:]+|СРО)", sent)
                     key = "license|" + (re.sub(r"\s", "", ident.group(1)).upper() if ident else

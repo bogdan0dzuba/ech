@@ -108,3 +108,27 @@ def test_thresholds_reject_incomplete_or_inaccurate_results(monkeypatch):
                   {"invariant_errors": ["Цена без цитаты"]}, {"analysis_errors": ["Нет страницы"]}):
         monkeypatch.setattr(measure, "run_case", lambda name, variant, patch=patch: {**sample, **patch})
         assert measure.main(["--strict", "--json"]) == 1
+
+
+@pytest.mark.parametrize("actual,quoted", [
+    ("Гарантия действует", "Гарантия не действует"),
+    ("Монтаж с гарантией", "Монтаж без гарантии"),
+    ("Выезжаем на дом", "Не выезжаем на дом"),
+    ("Доставка до 5 дней", "Доставка от 5 дней"),
+    ("Мы не продаем, а покупаем", "Мы продаем, а не покупаем"),
+    ("Shipping available", "Shipping not available"),
+])
+def test_qualifiers_and_negation_must_match(actual, quoted):
+    assert not measure.same(actual, quoted)
+    capture = {"path": "/", "blocks": [{"text": quoted}]}
+    item = fact("facts", actual, quotes=[quoted], sensitive=True)
+    assert not measure._matches(fact("facts", quoted), item)
+    assert any("не покрыто" in e for e in measure.invariant_errors([item], [capture], {}))
+
+
+def test_extra_requires_allowed_value_and_status():
+    rules = [{"fields": ["services"], "pages": "/", "values": ["Изготовление металлоконструкций"]}]
+    assert measure._extra(fact("services", "Изготовление металлоконструкций"), rules)
+    assert not measure._extra(fact("services", "Незаявленная услуга"), rules)
+    assert not measure._extra(fact("services", "Изготовление металлоконструкций", "needs_input"), rules)
+    assert not measure.same("/", "/about/")

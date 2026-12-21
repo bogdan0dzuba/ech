@@ -23,12 +23,40 @@ def key(text):
     """Основы значимых слов и числа. Пробелы в тысячах не меняют число."""
     text = re.sub(r"(?<=\d)[ \u00a0](?=\d{3}(?!\d))", "", (text or "").lower().replace("ё", "е"))
     nums = tuple(re.findall(r"\d+(?:[.,]\d+)?", text))
-    words = [w for w in query_norm.tokens(text) if not w.isdigit() and w not in query_norm.STOP_WORDS]
+    words = [w for w in query_norm.tokens(text) if not w.isdigit()]
     return frozenset(query_norm.stems(words)), nums
 
 
+def ordered(text):
+    """Сохраняем числа на своих местах, отрицания, предлоги и порядок слов, включая повторения."""
+    text = re.sub(r"(?<=\d)[ \u00a0](?=\d{3}(?!\d))", "", (text or "").lower().replace("ё", "е"))
+    parts = re.findall(r"[a-zа-я]+|\d+(?:[.,]\d+)?|[%$€₽£+<>≤≥−-]", text)
+    return tuple(query_norm.stems(parts))
+
+
 def same(a, b):
-    return bool(a and b) and key(a) == key(b)
+    if not a or not b:
+        return False
+    if a.startswith("/") or b.startswith("/"):
+        return a == b
+    return bool(ordered(a)) and ordered(a) == ordered(b) and key(a) == key(b)
+
+
+# Нельзя потерять оговорку даже в начале или конце цитаты, вне совпавшего фрагмента.
+QUALIFIERS = set(query_norm.stems("не ни нет без кроме только если до от not no without only unless except".split()))
+
+
+def quote_covers(value, quotes):
+    target = ordered(value)
+    source = ordered(" ".join(quotes))
+    if not target or [t for t in source if t in QUALIFIERS] != [t for t in target if t in QUALIFIERS]:
+        return False
+    if any(source[i : i + len(target)] == target for i in range(len(source))):
+        return True
+    if len(quotes) == 2:
+        # У пары «название / Цены от ...» служебный заголовок цены может отсутствовать в значении.
+        source = ordered(quotes[0]) + ordered(re.sub(r"(?i)^цены\s+", "", quotes[1]))
+    return any(source[i : i + len(target)] == target for i in range(len(source)))
 
 
 def _contains(text, part):
@@ -50,7 +78,13 @@ def _matches(expected, actual):
         item = expected.get("item") or ""
         words, nums = key(item)
         aw, an = key(actual.get("value"))
-        return bool(words) and words <= aw and all(n in an for n in nums)
+        prefix = ordered(item)
+        return (
+            bool(words)
+            and words <= aw
+            and all(n in an for n in nums)
+            and ordered(actual.get("value"))[: len(prefix)] == prefix
+        )
     return any(same(v, actual.get("value")) for v in _values(expected))
 
 
@@ -75,7 +109,10 @@ def _match_pairs(expected, actual):
 
 def _extra(fact, rules):
     return any(
-        fact["field"] in rule["fields"] and fnmatch.fnmatchcase(fact.get("page_path", ""), rule["pages"])
+        fact["field"] in rule["fields"]
+        and fnmatch.fnmatchcase(fact.get("page_path", ""), rule["pages"])
+        and fact.get("status") == "found"
+        and ("values" not in rule or fact.get("value") in rule["values"])
         for rule in rules
     )
 
@@ -134,7 +171,7 @@ def invariant_errors(facts, captures, expected):
         if sensitive and f.get("status") in ("found", "needs_input"):
             vw, vn = key(f.get("value"))
             qw, qn = key(" ".join(quotes))
-            if not vw <= qw or not set(vn) <= set(qn):
+            if not vw <= qw or not set(vn) <= set(qn) or not quote_covers(f.get("value"), quotes):
                 errors.append(prefix + " | чувствительное не покрыто цитатами")
     return errors
 

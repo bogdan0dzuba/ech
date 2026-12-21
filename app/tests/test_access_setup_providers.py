@@ -32,7 +32,10 @@ class CreationTests(unittest.TestCase):
 
     def test_ga4(self):
         grant = Grant(self.context, "secret", frozenset({"https://www.googleapis.com/auth/analytics.edit"}))
-        self.assertEqual(self.api.ga4_property(self.context, grant, "12", "Site", "UTC", "USD"), "456")
-        self.assertEqual(self.api.ga4_stream(self.context, grant, "456", "Site"), "G-ABC123")
+        prop = self.api.ga4_property_payload(self.context, grant, "12", "Site", "UTC", "USD")
+        self.assertEqual(prop["parent"], "accounts/12")
+        stream = self.api.ga4_stream_payload(self.context, grant, "456", "Site")
+        self.assertEqual(stream["webStreamData"]["defaultUri"], self.context.site_url)
         with self.assertRaises(SetupError):
-            self.api.ga4_stream(self.context, grant, "../other", "Site")
+            self.api.ga4_stream_payload(self.context, grant, "../other", "Site")
+        self.assertEqual(self.calls, [])

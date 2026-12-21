@@ -44,37 +44,24 @@ class CreationApi:
         )
         return _id(str((data.get("counter") or {}).get("id") or ""))
 
-    def ga4_property(self, context, grant, account_id, name, timezone, currency):
+    def ga4_property_payload(self, context, grant, account_id, name, timezone, currency):
+        """Подготовка параметров. Запись в Google отключена до отдельного допуска."""
         _require(grant, context, "https://www.googleapis.com/auth/analytics.edit")
         _site(context.site_url)
-        data = self.request(
-            "POST",
-            "https://analyticsadmin.googleapis.com/v1beta/properties",
-            {"Authorization": "Bearer " + grant.token},
-            {
-                "parent": "accounts/" + _id(account_id),
-                "displayName": name,
-                "timeZone": timezone,
-                "currencyCode": currency,
-                "propertyType": "PROPERTY_TYPE_ORDINARY",
-            },
-        )
-        match = re.fullmatch(r"properties/([1-9][0-9]*)", data.get("name") or "")
-        if not match:
-            raise SetupError("invalid_resource")
-        return match.group(1)
+        return {
+            "parent": "accounts/" + _id(account_id),
+            "displayName": name,
+            "timeZone": timezone,
+            "currencyCode": currency,
+            "propertyType": "PROPERTY_TYPE_ORDINARY",
+        }
 
-    def ga4_stream(self, context, grant, property_id, name):
+    def ga4_stream_payload(self, context, grant, property_id, name):
         _require(grant, context, "https://www.googleapis.com/auth/analytics.edit")
         _site(context.site_url)
-        data = self.request(
-            "POST",
-            "https://analyticsadmin.googleapis.com/v1beta/properties/" + _id(property_id) + "/dataStreams",
-            {"Authorization": "Bearer " + grant.token},
-            {"type": "WEB_DATA_STREAM", "displayName": name, "webStreamData": {"defaultUri": context.site_url}},
-        )
-        match = re.fullmatch(r"properties/" + property_id + r"/dataStreams/([1-9][0-9]*)", data.get("name") or "")
-        measurement = (data.get("webStreamData") or {}).get("measurementId")
-        if not match or not isinstance(measurement, str) or not re.fullmatch(r"G-[A-Z0-9]+", measurement):
-            raise SetupError("invalid_resource")
-        return measurement
+        return {
+            "parent": "properties/" + _id(property_id),
+            "type": "WEB_DATA_STREAM",
+            "displayName": name,
+            "webStreamData": {"defaultUri": context.site_url},
+        }

@@ -1,4 +1,4 @@
-"""Извлечение сведений о компании с сайта правилами, без моделей (пакет П1 плана docs/COMPANY-PROFILE.md, решение 935).
+"""Сведения с сайта по правилам и локальной модели (docs/COMPANY-PROFILE.md, решения 935 и 1184).
 
 Чистые функции без сети и базы (контракт 8.1 плана):
 - profile_order(urls, probe, index_hints) -> urls: порядок обхода первой диагностики, когда для клиента включено
@@ -27,11 +27,13 @@ from __future__ import annotations
 
 import re
 import urllib.parse
+from collections import Counter
+from math import log, sqrt
 
 from echo_api import company_extract_data as data
 from echo_api import page_capture, pii, query_norm, site_pages
 
-EXTRACTOR_VERSION = 1
+EXTRACTOR_VERSION = 2
 
 MAX_FACTS = 300
 MAX_SERVICES = 30
@@ -40,6 +42,9 @@ MAX_QUOTE = 300
 MAX_PAGE_TITLE = 200
 MAX_BLOCK = page_capture.MAX_BLOCK
 PRIORITY_PAGES = 30  # страниц приоритета в начале очереди обхода (раздел 4.1)
+DESCRIPTION_PAGES = 6  # главная и до пяти страниц о компании
+DESCRIPTION_BLOCKS = 24  # предел кандидатов на страницу
+DESCRIPTION_HEADINGS = 24  # предел заголовков для запроса
 SCRIPT_SITE_WORDS = 50  # меньше слов на главной при скриптах: сайт собирается в браузере
 PAGE_KINDS = data.PAGE_KINDS
 INJECTION_MARKERS = data.INJECTION_MARKERS
@@ -491,6 +496,68 @@ def _describes(ln: Line) -> bool:
             and not _COUNT_RE.search(t) and not _ACHIEVEMENT_RE.search(t) and not _LICENSE_RE.search(t))
 
 
+def _description_query(home: Page | None, pages: list[Page]) -> list[str]:
+    """Заголовки задают запрос для локального выбора абзаца. Строки уже прошли _admit."""
+    labels = []
+    if home:
+        labels.extend(t for t in (home.title_text, home.h1()) if t)
+    for page in pages:
+        if not _usable(page) or not page.kinds & {"services", "catalog"}:
+            continue
+        for ln in _content_lines(page):
+            if ln.source == "heading" and _is_service_heading(ln.text):
+                labels.append(ln.text)
+                if len(labels) >= DESCRIPTION_HEADINGS:
+                    return labels
+    return labels
+
+
+def _rank_descriptions(texts: list[str], labels: list[str]) -> list[int]:
+    """Косинус TF-IDF по основам слов. При равных оценках сохраняется порядок страницы."""
+    if not texts:
+        return []
+    def terms(t):
+        return query_norm.stems([w for w in _words(t[:MAX_BLOCK]) if w not in query_norm.STOP_WORDS])
+
+    docs = [Counter(terms(t)) for t in texts]
+    query = {term for label in labels[:DESCRIPTION_HEADINGS] for term in terms(label)}
+    if not query:
+        return list(range(len(texts)))
+    df = Counter(term for doc in docs for term in doc)
+    idf = {term: log(1 + (len(docs) - count + 0.5) / (count + 0.5)) for term, count in df.items()}
+    q = {term: idf[term] for term in sorted(query) if term in idf}
+    qnorm = sqrt(sum(v * v for v in q.values()))
+    if not qnorm:
+        return list(range(len(texts)))
+
+    def score(index):
+        weights = {term: (1 + log(count)) * idf[term] for term, count in sorted(docs[index].items())}
+        norm = sqrt(sum(v * v for v in weights.values()))
+        return sum(weight * q.get(term, 0) for term, weight in weights.items()) / (norm * qnorm) if norm else 0
+
+    return sorted(range(len(texts)), key=lambda i: (-score(i), i))
+
+
+def _description_paragraphs(pages: list[Page], home: Page | None) -> list[tuple[str, Page, str]]:
+    """Выбирает по одному дословному абзацу с главной и со страницы о компании."""
+    targets = ([home] if home and _usable(home) else []) + [
+        p for p in pages if not p.home and "about" in p.kinds and _usable(p)
+    ][:DESCRIPTION_PAGES - 1]
+    candidates = []
+    for page in targets:
+        blocks = [ln.text for ln in _content_lines(page, headings=False)
+                  if _describes(ln) and (page.home or len(_words(ln.text)) >= 5)]
+        candidates.extend((t, page, "home_paragraph" if page.home else "about_paragraph")
+                          for t in blocks[:DESCRIPTION_BLOCKS])
+    order = _rank_descriptions([c[0] for c in candidates], _description_query(home, pages))
+    selected = {}
+    for index in order:
+        candidate = candidates[index]
+        selected.setdefault(candidate[1].path, candidate)
+    # Порядок источников сохраняется независимо от оценки.
+    return [selected[p.path] for p in targets if p.path in selected]
+
+
 def _rule_company(pages: list[Page], home: Page | None, out: Facts):
     cands: list[tuple[str, str, Page, str]] = []  # (значение, цитата, страница, правило)
     if home is not None:
@@ -500,18 +567,7 @@ def _rule_company(pages: list[Page], home: Page | None, out: Facts):
                 break
         if home.meta:
             cands.append((home.meta, home.meta, home, "meta_description"))
-    if home is not None:
-        for ln in home.blocks():
-            if _describes(ln):
-                cands.append((ln.text, ln.text, home, "home_paragraph"))
-                break
-    for page in pages:
-        if "about" in page.kinds and not page.home:
-            for ln in page.blocks():
-                if _describes(ln) and len(_words(ln.text)) >= 5:
-                    cands.append((ln.text, ln.text, page, "about_paragraph"))
-                    break
-            break
+    cands.extend((value, value, page, rule) for value, page, rule in _description_paragraphs(pages, home))
     if home is not None:
         if home.og:
             cands.append((home.og, home.og, home, "og_description"))

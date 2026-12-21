@@ -393,6 +393,37 @@ def _page(path, body, head="", title="Проба"):
     return page_capture.capture("https://synth.example" + path, 200, html)
 
 
+def test_company_description_ranks_relevant_paragraph_and_excludes_faq():
+    pages = [
+        _page("/", """<h1>Монтаж вентиляции</h1>
+          <p>Мы рады приветствовать посетителей нашего сайта.</p>
+          <p>Проектируем и выполняем монтаж вентиляции для зданий.</p>
+          <h2>Частые вопросы</h2><p>Монтаж вентиляции монтаж вентиляции монтаж вентиляции.</p>""",
+              title="Монтаж вентиляции"),
+        _page("/o-kompanii/", """<h1>О компании</h1>
+          <p>Добро пожаловать на наш сайт, здесь много полезной информации.</p>
+          <p>Компания занимается проектированием и монтажом вентиляции.</p>"""),
+        _page("/faq/", "<h1>Частые вопросы</h1><p>Монтаж вентиляции монтаж вентиляции.</p>"),
+    ]
+    result = ce.extract(pages)
+    descriptions = {f["rule"]: f for f in result["facts"] if f["rule"] in ("home_paragraph", "about_paragraph")}
+    assert descriptions["home_paragraph"]["value"] == "Проектируем и выполняем монтаж вентиляции для зданий."
+    assert descriptions["about_paragraph"]["value"] == "Компания занимается проектированием и монтажом вентиляции."
+    assert _check_invariants(pages, result) == []
+    assert ce.extract(pages) == result
+
+
+def test_description_ranking_improves_first_paragraph_baseline():
+    paragraphs = [
+        "Мы рады приветствовать посетителей нашего сайта.",
+        "Проектируем и выполняем монтаж вентиляции для зданий.",
+        "Здесь вы найдете полезные материалы и новости.",
+    ]
+    ranked = ce._rank_descriptions(paragraphs, ["Монтаж вентиляции"])
+    assert ranked[0] == 1  # точность первого выбора на этом примере растет с 0 до 1
+    assert ce._rank_descriptions(paragraphs, []) == [0, 1, 2]
+
+
 SYNTH = [
     _page("/", """<header><nav><ul><li>Услуги<ul><li><a href="/uslugi/implantaciya/">Имплантация зубов</a></li>
     <li><a href="/uslugi/otbelivanie/">Отбеливание зубов</a></li></ul></li></ul></nav></header>

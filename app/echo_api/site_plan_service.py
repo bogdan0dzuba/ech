@@ -17,6 +17,7 @@ import os
 import sys
 import threading
 import time
+import uuid
 from concurrent.futures import ThreadPoolExecutor
 
 from sqlalchemy import func, null, select, text, update
@@ -28,6 +29,7 @@ from echo_api import (
     audit_service,
     company_extract,
     company_profile_service,
+    config,
     service_hold,
     site_edit,
     site_health,
@@ -411,20 +413,42 @@ def waiting_ids(db: Session, limit: int = SWEEP_BATCH) -> list:
     """Клиенты, у которых первая диагностика сохраненного адреса еще не запускалась (waiting): строки плана нет, она
     относится к другому адресу или запуск оборван без результата. Полностью остановленные (service_hold FULL: удаление,
     отключенный сайт) не берутся. Сначала те, у кого строки нет, затем по давности прошлого запуска: клиент, которого
-    проход взял и не смог запустить (рано, домен занят), не держит голову очереди вечно."""
+    проход взял и не смог запустить (рано, домен занят), не держит голову очереди вечно. Оставшиеся места
+    доступны сайтам с готовой диагностикой, для которых еще нужна подготовка профиля компании."""
     q = (select(Site.client_id).outerjoin(SitePlan, SitePlan.client_id == Site.client_id)
          .where((SitePlan.client_id.is_(None)) | (SitePlan.site_url != Site.url) | _orphan(),
                 service_hold.not_held(Site.client_id, service_hold.FULL))
          .order_by(SitePlan.started_at.asc().nulls_first(), Site.client_id))
-    if not work_access.enforcing():
-        return list(db.scalars(q.limit(limit)))
-    # Неоплаченные сайты в начале очереди не должны вытеснять оплаченные из первых limit мест.
-    result = []
-    for cid in db.scalars(q.execution_options(yield_per=SWEEP_BATCH)):
+    enforcing = work_access.enforcing()
+    if not enforcing:
+        result = list(db.scalars(q.limit(limit)))
+    else:
+        # Неоплаченные сайты в начале очереди не должны вытеснять оплаченные из первых limit мест.
+        result = []
+        for cid in db.scalars(q.execution_options(yield_per=SWEEP_BATCH)):
+            if len(result) >= limit:
+                break
+            if work_access.allows(db, cid, "diagnostics"):
+                result.append(cid)
+    if len(result) >= limit:
+        return result
+    # Включение профиля для уже проверенного сайта не меняет строку плана.
+    # Такие сайты тоже должны попасть в досылку без обращения клиента к API.
+    mode = config.get_settings().company_profile
+    if mode == "off":
+        return result
+    sites = select(Site).where(service_hold.not_held(Site.client_id, service_hold.FULL))
+    if mode.startswith("clients:"):
+        ids = [uuid.UUID(value) for value in mode[len("clients:"):].split(",")]
+        sites = sites.where(Site.client_id.in_(ids))
+    if result:
+        sites = sites.where(Site.client_id.not_in(result))
+    for site in db.scalars(sites.order_by(Site.client_id).execution_options(yield_per=SWEEP_BATCH)):
         if len(result) >= limit:
             break
-        if work_access.allows(db, cid, "diagnostics"):
-            result.append(cid)
+        if ((not enforcing or work_access.allows(db, site.client_id, "diagnostics"))
+                and company_profile_service.needs_run(db, site.client_id, site)):
+            result.append(site.client_id)
     return result
 
 

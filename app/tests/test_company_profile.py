@@ -143,6 +143,28 @@ def test_switch_off_means_previous_crawl_and_no_run(web, gw, db, tools, monkeypa
     assert count(db, CompanyProfileRun) == 0 and count(db, CompanyProfileDraft) == 0
 
 
+def test_sweep_prepares_existing_site_after_profile_enabled(web, gw, db, tools, monkeypatch):
+    from echo_api.database import session_factory
+
+    sign_in(web)
+    monkeypatch.setenv("ECHO_COMPANY_PROFILE", "off")
+    save_site(web)
+    cid = uuid.UUID(cid_of(web))
+    web.put("/api/brief", json={"data": {"goal": "Заявки"}}, headers=H)
+    assert svc.waiting_ids(db) == []
+    monkeypatch.setenv("ECHO_COMPANY_PROFILE", "clients:" + str(cid))
+    assert svc.waiting_ids(db) == [cid]
+    expire(db)  # интервал между обычной диагностикой и обходом профиля
+    result = svc.sweep_once(tools=tools, runner=svc.InlineRunner(), factory=session_factory())
+    assert result["run"] == 1
+    db.expire_all()
+    assert db.scalar(select(CompanyProfileRun.status)) == "done"
+    assert db.scalar(select(CompanyProfileDraft.client_id)) == cid
+    assert brief_data(db) == {"goal": "Заявки"}  # анкета меняется только при подтверждении
+    assert svc.waiting_ids(db) == []
+    assert tools.profile_calls == 1
+
+
 def test_autosave_keeps_brief_and_cloud_sha(owner, db):
     owner.put("/api/brief", json={"data": {"goal": "Заявки"}}, headers=H)
     sha = public_sha(owner)
@@ -759,3 +781,31 @@ def test_accepting_one_card_retires_other_card_on_same_value(owner, db, tools):
     db.expire_all()
     assert db.get(CompanyProfileChange, other.id).status == "superseded"
     assert changes(owner) == []
+
+
+def test_owner_approval_supplies_topics_without_admin_and_rejects_changed_version(owner, db):
+    """Сайт -> черновик -> проверенная анкета -> разрешение -> штатная выдача для подбора тем."""
+    from echo_api import content_input
+    from echo_api.models import BriefExport
+
+    def delivery():
+        db.expire_all()
+        return content_input.build(db, {})["items"]
+
+    view = get(owner)
+    assert view["needs_confirm"] and not delivery()
+    assert confirm(owner, view["version"], view["version"]).status_code == 200
+    public = owner.get("/api/brief/public").json()
+    assert public["ready"] and not public["approved"] and not delivery()
+    assert count(db, BriefExport) == 0
+    r = owner.post("/api/brief/public/approve", json={"sha": public["full_sha"]}, headers=H)
+    assert r.status_code == 200 and r.json()["approved"]
+    [item] = delivery()
+    assert set(item["files"]) == {"brief-public.md", "site-pages.tsv"}
+    assert item["files"]["brief-public.md"] == public["text"]
+    assert "shop.ru" in item["files"]["site-pages.tsv"]
+    exported = db.scalar(select(BriefExport))
+    assert exported.recipient == "ech-content" and exported.approved_by == db.scalar(select(Brief.approved_by))
+    assert owner.put("/api/brief", json={"data": {"goal": "Новые заказы"}}, headers=H).status_code == 200
+    assert not owner.get("/api/brief/public").json()["approved"]
+    assert not delivery() and count(db, BriefExport) == 1

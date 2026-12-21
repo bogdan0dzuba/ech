@@ -215,6 +215,10 @@ export const scenarios = {
     const filledAfter = await page.locator(".cp input, .cp textarea").evaluateAll((els) => els.map((e) => e.value));
     check(JSON.stringify(filledBefore) === JSON.stringify(filledAfter), "текст не вводили");
     await click(page.getByRole("button", { name: "Подтвердить и продолжить" }));
+    await page.getByRole("heading", { name: "Что прочтет ИИ-автор" }).waitFor();
+    await noOverflow("Проверка брифа");
+    await noYo("Проверка брифа");
+    await click(page.getByRole("button", { name: "Подтвердить бриф для ИИ" }));
     await page.getByRole("heading", { name: "Подключение блога" }).waitFor();
     check(clicks <= 12, `не больше 12 нажатий от адреса сайта до «Блога» (было ${clicks})`);
     await shot("company-after");

@@ -42,7 +42,9 @@ def test_decisions_independent_of_site_and_other_channels(sample, db):
     before = rows(web.get(f"{URL}/{aid}").json())
     assert set(before) == {"tg", "vk", "dzen"}
     assert before["tg"] == dict(channel="tg", body=packet().variants[0].body, approved=False, content_sha256=sha("tg"),
-                                mode="auto", status="pending", can_approve=True, can_decline=True)
+                                mode="auto", status="pending", can_approve=True, can_decline=True,
+                                can_request_revision=True, revision_requested=False, preview_body=None,
+                                preview_estimated=False)
     assert before["vk"]["mode"] == "manual"
     card = post(web, aid).json()
     assert card["status"] == "in_review"
@@ -81,7 +83,7 @@ def test_reimport_invalidates_both_actions(sample, db, new):
     web, client, aid = sample
     content.import_article(db, client.id, new, now=T0)
     db.commit()
-    for decision in ("approve", "decline"):
+    for decision in ("approve", "decline", "request_revision"):
         r = post(web, aid, decision=decision)
         assert (r.status_code, r.json()) == (409, {"error": "stale_version"})
     assert not rows(web.get(f"{URL}/{aid}").json())["tg"]["approved"]
@@ -108,7 +110,7 @@ def test_refuse_stopped_or_started(sample, db, monkeypatch, stop):
     db.commit()
     variant = rows(web.get(f"{URL}/{aid}").json())["vk"]
     assert not variant["can_approve"] and not variant["can_decline"]
-    for decision in ("approve", "decline"):
+    for decision in ("approve", "decline", "request_revision"):
         assert post(web, aid, "vk", decision).status_code == 409
     assert "channel_declined" not in actions(db, client)
     assert "variant_approved" not in actions(db, client)
@@ -152,3 +154,51 @@ def test_site_approval_and_telegram_delivery_are_separate(sample, db):
     assert pub(db, aid, "tg").status == "published"
     assert "https://kuhni.ru/kitchen/?utm_source=tg" in tg.payloads[0]["text"]
     assert pub(db, aid, "vk").status == pub(db, aid, "dzen").status == "pending"
+
+
+def test_revision_keeps_other_channels_and_requires_new_text(sample, db):
+    from echo_api.publishing import attention
+
+    web, client, aid = sample
+    assert post(web, aid).status_code == post(web, aid, "vk").status_code == 200
+    card = post(web, aid, decision="request_revision").json()
+    tg = rows(card)["tg"]
+    assert tg["revision_requested"] and not tg["approved"] and not tg["can_approve"]
+    assert not tg["can_request_revision"] and tg["can_decline"]
+    assert rows(card)["vk"]["approved"] and card["status"] == "in_review"
+    assert post(web, aid).status_code == post(web, aid, decision="request_revision").status_code == 409
+    assert actions(db, client).count(content.VARIANT_REVISION) == 1
+    assert not content.approve_variant(db, client.id, aid, "tg", sha("tg"), user_id=None, role="admin", now=T0)
+    content.import_article(db, client.id, packet(), now=T0)
+    db.commit()
+    assert attention.counts(db)["revision_requested"] == 1
+    assert attention.articles(db, client.id)[0]["channel"] == "tg"
+    assert not attention.articles(db, aid)
+    exported = attention.revisions_text(db, client, T0)
+    assert exported.articles == 1 and "только файл варианта" in exported.text and sha("tg") in exported.text
+    content.import_article(db, client.id, packet(suffix=" 2"), now=T0)
+    db.commit()
+    assert not attention.articles(db, client.id)
+    assert post(web, aid).status_code == 409
+    assert rows(post(web, aid, content_sha256=sha("tg 2")).json())["tg"]["approved"]
+
+
+def test_preview_address_before_and_after_publication(sample, db, monkeypatch):
+    from echo_api.models import Site
+    from echo_api.publishing.marker import generate_secret
+
+    web, client, aid = sample
+    db.add(Site(client_id=client.id, url="https://kuhni.ru", engine="wordpress", blog_place="path",
+                blog_url="https://kuhni.ru/blog/"))
+    db.commit()
+    monkeypatch.setenv("ECHO_MARKER_SECRET", generate_secret())
+    before = rows(web.get(f"{URL}/{aid}").json())["tg"]
+    assert before["preview_estimated"] and "https://kuhni.ru/blog/kitchen/?utm_source=tg" in before["preview_body"]
+    pub = db.scalar(select(Publication).where(Publication.channel == "site"))
+    pub.status, pub.url = "published", "https://kuhni.ru/?p=456"
+    db.commit()
+    after = rows(web.get(f"{URL}/{aid}").json())["tg"]
+    assert not after["preview_estimated"] and "https://kuhni.ru/?p=456&utm_source=tg" in after["preview_body"]
+    assert after["preview_body"].split("utm_content=")[1] == before["preview_body"].split("utm_content=")[1]
+    monkeypatch.delenv("ECHO_MARKER_SECRET")
+    assert rows(web.get(f"{URL}/{aid}").json())["tg"]["preview_body"] is None

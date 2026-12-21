@@ -460,6 +460,18 @@ class Publish(unittest.TestCase):
         self.assertEqual((res["conflict"], res["pushed"]), (0, 1))
         self.assertEqual(self.remote_text("content/acme/plan.tsv"), fresh)
 
+    def test_removed_client_folder_is_not_recreated(self):
+        """Удаление данных клиента (приемка PR 1094, З2): выгрузка, начатая до удаления, папку не возвращает."""
+        cia.apply(self.chan, resp(("acme", {"brief-public.md": NO_PRICE_BRIEF, "plan.tsv": PLAN}),
+                                  ("beta", {"brief-public.md": tca.BRIEF.replace("acme", "beta")})))
+        git(self.seed, "rm", "-rq", "content/acme")
+        git(self.seed, "commit", "-q", "-m", "удален клиент")
+        git(self.seed, "push", "-q", "origin", "HEAD:main")
+        res = cia.publish(self.chan, ECH, self.base, rules=lambda *a: True)
+        self.assertEqual((res["conflict"], res["accepted"], res["pushed"]), (1, 1, 1))
+        self.assertFalse(self.remote_has("content/acme"))
+        self.assertTrue(self.remote_has("content/beta/brief-public.md"))
+
     def test_conflict_with_human_edit_skips_only_that_client(self):
         cia.apply(self.chan, resp(("acme", {"brief-public.md": NO_PRICE_BRIEF}),
                                   ("beta", {"brief-public.md": tca.BRIEF.replace("acme", "beta")})))

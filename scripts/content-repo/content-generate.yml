@@ -97,11 +97,57 @@ jobs:
           python -E -s ech/scripts/generate_articles.py --repo . --client "$CLIENT" --max-articles "$MAX" --model "$MODEL" \
             --config ech/content/quality.toml --out gen-out || rc=$?
           cat gen-out/report.md >> "$GITHUB_STEP_SUMMARY"
-          mkdir -p gen-out/files
-          while IFS= read -r f; do
-            [ -n "$f" ] || continue
-            install -D -m 0644 -- "$f" "gen-out/files/$f"
-          done < gen-out/files.txt
+          # Проверяем пути до упаковки выдачи.
+          python3 -I - <<'PY'
+          import os
+          import re
+          import shutil
+          import subprocess
+          from pathlib import Path
+
+          client = os.environ["CLIENT"]
+          if not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,62}", client):
+              raise SystemExit("Неверный клиент")
+          article = rf"content/{re.escape(client)}/[0-9]{{4}}-(?:0[1-9]|1[0-2])/[0-9]{{2,3}}-[a-z0-9]+(?:-[a-z0-9]+)*"
+          def safe_file(path):
+              p = Path(path)
+              if any(x.is_symlink() for x in (p, *p.parents)):
+                  raise SystemExit("Ссылка в пути")
+              return p
+
+          listing = safe_file("gen-out/files.txt").read_bytes().decode("utf-8")
+          if any(c in listing for c in ("\r", "\0")):
+              raise SystemExit("Недопустимые знаки в списке")
+          paths = [line for line in listing.split("\n") if line]
+          if len(paths) != len(set(paths)):
+              raise SystemExit("Повтор пути")
+          articles = {p[:-3] for p in paths if re.fullmatch(article + r"\.md", p)}
+
+
+          for name in paths:
+              if re.fullmatch(article + r"\.md", name):
+                  pass
+              else:
+                  m = re.fullmatch(rf"(content/{re.escape(client)}/[0-9]{{4}}-(?:0[1-9]|1[0-2]))/channels/([0-9]{{2,3}}-[a-z0-9]+(?:-[a-z0-9]+)*)\.(tg|vk|dzen|max|ok)\.md", name)
+                  if not m or f"{m[1]}/{m[2]}" not in articles:
+                      raise SystemExit("Чужой путь или нет парной статьи")
+                  src = safe_file(name)
+                  header = src.read_text(encoding="utf-8").split("---\n", 2) if src.is_file() else []
+                  if len(header) != 3 or header[0] or f"article: {m[2]}\n" not in header[1] + "\n" or f"channel: {m[3]}\n" not in header[1] + "\n":
+                      raise SystemExit("Неверная карточка анонса")
+              src = safe_file(name)
+              dst = safe_file("gen-out/files/" + name)
+              if not src.is_file() or dst.exists():
+                  raise SystemExit("Нет файла в выдаче или файл уже существует")
+
+          for name in paths:
+              src = safe_file(name)
+              dst = safe_file("gen-out/files/" + name)
+              dst.parent.mkdir(parents=True, exist_ok=True)
+              safe_file(name)
+              with src.open("rb") as inp, dst.open("xb") as out:
+                  shutil.copyfileobj(inp, out)
+          PY
           echo "count=$(grep -c . gen-out/files.txt || true)" >> "$GITHUB_OUTPUT"
           exit $rc
       - uses: actions/upload-artifact@v4
@@ -136,18 +182,59 @@ jobs:
           [[ "$CLIENT" =~ ^[a-z0-9][a-z0-9-]{0,62}$ ]] || exit 1
           branch="gen/${CLIENT}/${GITHUB_RUN_ID}"
           git switch -c "$branch"
-          n=0
-          while IFS= read -r f; do
-            [ -n "$f" ] || continue
-            # только новые статьи этого клиента: content/<клиент>/<ГГГГ-ММ>/NN-slug.md, без ссылок и перезаписи
-            [[ "$f" =~ ^content/${CLIENT}/[0-9]{4}-(0[1-9]|1[0-2])/[0-9]{2,3}-[a-z0-9]+(-[a-z0-9]+)*\.md$ ]] || { echo "::error::чужой путь в выдаче генерации"; exit 1; }
-            src="gen-out/files/$f"
-            [ -f "$src" ] && [ ! -L "$src" ] || { echo "::error::нет файла статьи в выдаче"; exit 1; }
-            [ ! -e "$f" ] || { echo "::error::файл статьи уже есть в main"; exit 1; }
-            install -D -m 0644 -- "$src" "$f"
-            git add -- "$f"
-            n=$((n + 1))
-          done < gen-out/files.txt
+          # Проверяем всю выдачу до записи. Анонс допустим только вместе с новой статьей.
+          python3 -I - <<'PY'
+          import os
+          import re
+          import shutil
+          import subprocess
+          from pathlib import Path
+
+          client = os.environ["CLIENT"]
+          if not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,62}", client):
+              raise SystemExit("Неверный клиент")
+          article = rf"content/{re.escape(client)}/[0-9]{{4}}-(?:0[1-9]|1[0-2])/[0-9]{{2,3}}-[a-z0-9]+(?:-[a-z0-9]+)*"
+          def safe_file(path):
+              p = Path(path)
+              if any(x.is_symlink() for x in (p, *p.parents)):
+                  raise SystemExit("Ссылка в пути")
+              return p
+
+          listing = safe_file("gen-out/files.txt").read_bytes().decode("utf-8")
+          if any(c in listing for c in ("\r", "\0")):
+              raise SystemExit("Недопустимые знаки в списке")
+          paths = [line for line in listing.split("\n") if line]
+          if len(paths) != len(set(paths)):
+              raise SystemExit("Повтор пути")
+          articles = {p[:-3] for p in paths if re.fullmatch(article + r"\.md", p)}
+
+
+          for name in paths:
+              if re.fullmatch(article + r"\.md", name):
+                  pass
+              else:
+                  m = re.fullmatch(rf"(content/{re.escape(client)}/[0-9]{{4}}-(?:0[1-9]|1[0-2]))/channels/([0-9]{{2,3}}-[a-z0-9]+(?:-[a-z0-9]+)*)\.(tg|vk|dzen|max|ok)\.md", name)
+                  if not m or f"{m[1]}/{m[2]}" not in articles:
+                      raise SystemExit("Чужой путь или нет парной статьи")
+                  src = safe_file("gen-out/files/" + name)
+                  header = src.read_text(encoding="utf-8").split("---\n", 2) if src.is_file() else []
+                  if len(header) != 3 or header[0] or f"article: {m[2]}\n" not in header[1] + "\n" or f"channel: {m[3]}\n" not in header[1] + "\n":
+                      raise SystemExit("Неверная карточка анонса")
+              src = safe_file("gen-out/files/" + name)
+              dst = safe_file(name)
+              if not src.is_file() or dst.exists():
+                  raise SystemExit("Нет файла в выдаче или файл уже существует")
+
+          for name in paths:
+              src = safe_file("gen-out/files/" + name)
+              dst = safe_file(name)
+              dst.parent.mkdir(parents=True, exist_ok=True)
+              safe_file(name)
+              with src.open("rb") as inp, dst.open("xb") as out:
+                  shutil.copyfileobj(inp, out)
+              subprocess.run(["git", "add", "--", name], check=True)
+          PY
+          n=$(git diff --cached --name-only | wc -l)
           [ "$n" -gt 0 ] || { echo "Новых статей нет"; exit 0; }
           git -c user.name="echo-ai-content" -c user.email="content@users.noreply.github.com" \
             commit -q -m "Статьи клиента ${CLIENT}: генерация, запуск ${GITHUB_RUN_ID} (Refs ech#320)"

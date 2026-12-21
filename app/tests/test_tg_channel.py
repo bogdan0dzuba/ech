@@ -521,11 +521,13 @@ def test_disconnect_erases_everything_and_is_idempotent(web, db, bot):
 def test_channel_cannot_be_taken_from_working_connection(web, db, bot, gw):
     sign_in(web)
     assert connect(web).status_code == 200
+    cid = row(db).client_id
     other = web_user(gw, "4004", "kirill")
     r = connect(web, other)
     assert (r.status_code, r.json()) == (409, {"error": "channel_taken"})
-    assert row(db).status == "active"
-    assert len(db.scalars(select(TgChannel).where(TgChannel.chat_id.is_not(None))).all()) == 1
+    db.expire_all()
+    held = db.scalars(select(TgChannel).where(TgChannel.chat_id.is_not(None))).all()
+    assert [(r.client_id, r.status) for r in held] == [(cid, "active")]
 
 
 def test_new_owner_takes_channel_after_removing_the_bot(web, db, bot, gw):

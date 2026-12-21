@@ -113,7 +113,8 @@ export function SupportNextStep({ probe, me }: { probe: SiteProbe; me?: Me }) {
   const connected = connections.filter((c) => c.status === "connected");
   const trouble = connections.some((c) => ["revoked", "action_required", "error"].includes(c.status))
     || Boolean(site?.webmaster_rights && site.webmaster_rights !== "ok");
-  const ready = matches && !trouble && connected.length > 0 && connected.every((c) =>
+  const bothProviders = connected.some((c) => c.provider === "yandex") && connected.some((c) => c.provider === "google");
+  const ready = matches && !trouble && bothProviders && connected.every((c) =>
     c.provider === "yandex" ? Boolean(site?.metrika_counter_id && site.webmaster_host_id)
       : Boolean(site?.gsc_site_url && site.ga4_property_id));
   const content = <SupportContent probe={probe} me={me} />;

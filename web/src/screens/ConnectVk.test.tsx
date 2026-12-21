@@ -23,7 +23,7 @@ async function show(user = me, state = access) {
     disconnectVk: vi.fn().mockResolvedValue(undefined), startVkAccess: vi.fn(),
   };
   render(<ApiProvider api={api as unknown as Api}><SessionProvider><MemoryRouter><Ready /></MemoryRouter></SessionProvider></ApiProvider>);
-  await screen.findByRole("heading", { name: "Сообщество ВКонтакте" });
+  await waitFor(() => expect(Boolean(screen.queryByText("Сообщество ВКонтакте")) || user.membership_role !== "owner" || Boolean(user.support)).toBeTruthy());
   return api;
 }
 describe("Подключение ВКонтакте", () => {
@@ -45,6 +45,13 @@ describe("Подключение ВКонтакте", () => {
     await screen.findByText(/сейчас не настроено/);
     expect(screen.queryByRole("button", { name: "Подключить ВКонтакте" })).toBeNull();
     void view;
+  });
+  it("не запрашивает доступ у участника и в режиме поддержки", async () => {
+    for (const user of [{ ...me, membership_role: "member" as const }, { ...me, support: { expires_at: "2030-01-01" } }]) {
+      const api = await show(user);
+      expect(screen.queryByRole("heading", { name: "Сообщество ВКонтакте" })).toBeNull();
+      expect(api.getVkAccess).not.toHaveBeenCalled();
+    }
   });
   it("не меняет группу при смене проекта", async () => {
     const api = await show();

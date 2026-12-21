@@ -196,7 +196,7 @@ def test_run_wires_telegram_notifier(monkeypatch, db):
 
     class Fake:
         def __init__(self, sessions, source, notifier, **kw):
-            got["notifier"] = notifier
+            got.update(kw, notifier=notifier)
 
         def run_once(self):
             from echo_api.publishing.publisher import RunReport
@@ -205,6 +205,10 @@ def test_run_wires_telegram_notifier(monkeypatch, db):
     monkeypatch.setattr(pmain, "Publisher", Fake)
     assert pmain.run() == 0
     assert got["notifier"] is telegram_notifier
+    # проверка страницы статьи подключена: без нее публикатор не отправил бы ни одного анонса
+    seen = []
+    monkeypatch.setattr(pmain.live_page, "check", lambda url: seen.append(url) or "ok" if "ok" in url else "not_ready")
+    assert got["page_ok"]("https://ok.ru/a") is True and got["page_ok"]("https://no.ru/a") is False
 
 
 def test_status_shows_pending_alerts(db, capsys):

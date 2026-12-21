@@ -17,6 +17,7 @@ from test_publisher import (
     FakeClock,
     Platform,
     Source,
+    consent,
     make_client,
     make_user,
     new_article,
@@ -421,7 +422,8 @@ def announce(db, monkeypatch, page_ok):
 
     cid = blog_client(db)
     aid = new_article(db, cid, variants=[variant()])
-    c.approve_variant(db, cid, aid, "tg", variant().content_sha256, user_id=None, role="client", now=now())
+    c.approve_variant(db, cid, aid, "tg", variant().content_sha256, user_id=consent(db, cid, now=now()),
+                      role="client", now=now())
     db.commit()
     run(db, cid)
     confirm(db)

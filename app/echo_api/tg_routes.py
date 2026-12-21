@@ -2,7 +2,8 @@
 
 Клиент берется из сессии (api_routes.current), менять доступ может только владелец клиента; режим «поддержка» только
 читает. Порядок: POST /code (одноразовый код), клиент публикует код в своем канале, webhook бота запоминает канал, GET
-показывает его в `pending`, POST /confirm подключает. Код отдается один раз, в ответе на свою выдачу. Токена бота и id
+показывает его в `pending`, POST /confirm подключает и разрешает анонсы, PUT /autopost включает и выключает их.
+Код отдается один раз, в ответе на свою выдачу. Токена бота и id
 канала в ответах нет. Ответы не кэшируются.
 """
 from fastapi import APIRouter, Depends
@@ -69,6 +70,23 @@ def confirm_channel(body: ConfirmBody, cur: Current = Depends(owner), db: Sessio
     try:
         row = tg.confirm(db, checker, cur.client.id, cur.user.id, body.found_at, consent=body.consent,
                          consent_version=body.consent_version)
+    except tg.ConnectError as e:
+        return _error(e.code, e.status)
+    return _reply(tg.view(db, row))
+
+
+class AutopostBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    enabled: StrictBool
+
+
+@router.put("/autopost")
+def set_autopost(body: AutopostBody, cur: Current = Depends(owner), db: Session = Depends(get_db)):
+    """Автоматические анонсы новых статей в подключенном канале. Выключить можно и под остановкой."""
+    if body.enabled and (held := _held(db, cur.client.id)) is not None:
+        return held
+    try:
+        row = tg.set_autopost(db, cur.client.id, cur.user.id, body.enabled)
     except tg.ConnectError as e:
         return _error(e.code, e.status)
     return _reply(tg.view(db, row))

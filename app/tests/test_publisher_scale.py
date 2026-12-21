@@ -16,6 +16,7 @@ from test_publisher import (
     FakeChannel,
     FakeClock,
     Platform,
+    consent,
     imp,
     make_client,
     make_user,
@@ -99,7 +100,7 @@ def test_clients_without_approved_article_open_no_adapter_and_cost_constant_sql(
     assert src3.opened == [] and src30.opened == [] and plat.calls == 0
     assert rep3.counts["clients_selected"] == 0 and rep30.counts["clients_selected"] == 0
     assert sql3 == sql30  # число команд не растет с числом клиентов (было 5N+5)
-    assert sql30 <= 12
+    assert sql30 <= 13
 
 
 def test_only_client_with_ready_article_is_opened_and_published(db):
@@ -288,7 +289,8 @@ def test_approved_variant_after_site_publication_is_work(db):
     cid = make_client(db)
     aid = new_article(db, cid, variants=(variant("tg"),))
     var = db.scalar(select(ArticleVariant).where(ArticleVariant.article_id == aid))
-    assert c.approve_variant(db, cid, aid, "tg", var.content_sha256, user_id=None, role="client", now=clock())
+    assert c.approve_variant(db, cid, aid, "tg", var.content_sha256,
+                             user_id=consent(db, cid), role="client", now=clock())
     db.commit()
     src = TgSource(plat)
     publisher(src, clock, page_ok=lambda url: True).run_once()

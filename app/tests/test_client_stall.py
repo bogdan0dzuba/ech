@@ -5,11 +5,11 @@ from collections import Counter
 from datetime import UTC, datetime, timedelta
 
 from helpers import sign_in
-from sqlalchemy import func, select, update
+from sqlalchemy import func, select, text, update
 from test_strategy_api import client_of, sign_boss
 from test_strategy_generation_input import H
 
-from echo_api import alerts, client_stall
+from echo_api import alerts, client_stall, domain_moves
 from echo_api.database import session_factory
 from echo_api.models import Client, PlatformAuditLog, TeamAlertChat
 from echo_api.notify import sender
@@ -288,6 +288,87 @@ def test_scan_mark_is_one_row(web, db, gw, monkeypatch):
     rows = db.scalars(select(PlatformAuditLog.created_at)
                       .where(PlatformAuditLog.action == client_stall.SCAN)).all()
     assert rows == [T0 + timedelta(hours=4)]
+
+
+def test_new_reason_after_alert_is_reported_again(web, db, gw, monkeypatch):
+    fake_clients(db, 1)
+    state = {"code": "topics_none"}
+    fake_progress(monkeypatch, lambda c: [("strategy", state["code"], "team")])
+    box = Box()
+    go(box, T0)
+    go(box, T0 + timedelta(hours=25))
+    state["code"] = "review_left"  # другой этап того же шага после оповещения
+    go(box, T0 + timedelta(hours=26))
+    go(box, T0 + timedelta(hours=49))
+    assert len(box.sent) == 1
+    go(box, T0 + timedelta(hours=50))
+    assert len(box.sent) == 2 and "Причина review_left" in box.sent[1]
+    go(box, T0 + timedelta(hours=100))
+    assert len(box.sent) == 2
+
+
+def test_days_line_has_single_period(web, db, gw, monkeypatch):
+    fake_clients(db, 1)
+    fake_progress(monkeypatch, lambda c: [("package", "none", "team")])
+    box = Box()
+    go(box, T0)
+    go(box, T0 + timedelta(days=3))
+    assert "3 дн. Причина none" in box.sent[0] and ".." not in box.sent[0]
+
+
+def test_unissued_domain_card_is_silent(web, db, gw, monkeypatch):
+    bad, good = fake_clients(db, 2)
+    fake_progress(monkeypatch, lambda c: [("package", "none", "team")])
+    box = Box()
+    go(box, T0)
+    db.add(PlatformAuditLog(actor_role="super_admin", action=domain_moves.PREPARE, object_id=str(bad), detail={}))
+    db.commit()
+    go(box, T0 + timedelta(hours=25))
+    assert box.sent[0].count("\n- ") == 1 and (client_stall.CLEARED, "package") in actions(db, bad)
+
+
+def test_notify_exception_is_a_failed_send(web, db, gw, monkeypatch):
+    fake_clients(db, 1)
+    fake_progress(monkeypatch, lambda c: [("package", "none", "team")])
+
+    def boom(text):
+        raise RuntimeError("секрет")
+
+    go(boom, T0)
+    assert go(boom, T0 + timedelta(hours=25))["send_failed"] == 1 and failed_rows(db) == 1
+
+
+def test_broken_session_of_one_client_does_not_spoil_next(web, db, gw, monkeypatch):
+    bad, good = fake_clients(db, 2)
+
+    def build(db_, client):
+        if client.id == bad:
+            db_.execute(text("SELECT no_such_column"))  # транзакция сессии остается сломанной без rollback
+        return {"steps": [{"key": "package", "state": "blocked", "code": "none", "who": "team", "title": "package",
+                           "text": "Причина"}]}
+
+    monkeypatch.setattr(client_stall.progress, "build", build)
+    counts = go(Box(), T0)
+    assert (counts["failed"], counts["seen"], counts["clients"]) == (1, 1, 1)
+
+
+def test_since_is_per_client_and_only_for_blocked(web, db, gw, monkeypatch):
+    cid = new_client(web, db)
+    other = fake_clients(db, 1)[0]
+    for who, step, hours in ((other, "package", 1), (cid, "plan", 2), (cid, "package", 3)):
+        db.add(PlatformAuditLog(actor_role="system", action=client_stall.SEEN, object_id=str(who),
+                                detail={"step": step, "code": "none", "who": "team"},
+                                created_at=T0 + timedelta(hours=hours)))
+    db.add(PlatformAuditLog(actor_role="system", action=client_stall.SEEN, object_id=str(other),
+                            detail={"step": "site", "code": "no_site", "who": "client"}, created_at=T0))
+    db.commit()
+    assert client_stall.since_of(db, cid) == {"plan": (T0 + timedelta(hours=2)).isoformat(),
+                                              "package": (T0 + timedelta(hours=3)).isoformat()}
+    boss = sign_boss(gw, monkeypatch)
+    steps = {s["key"]: s for s in boss.get("/api/admin/clients/%s/overview" % cid).json()["progress"]["steps"]}
+    assert steps["package"]["since"].startswith("2026-12-18T15:00")
+    assert steps["plan"]["state"] == "wait" and steps["plan"]["since"] is None
+    assert steps["site"]["since"] is None  # застой чужого клиента на карточке не виден
 
 
 def test_card_shows_since_for_blocked_steps(web, db, gw, monkeypatch):

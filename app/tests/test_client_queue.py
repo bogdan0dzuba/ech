@@ -1,0 +1,124 @@
+"""Очередь сайта в «Ходе работы» клиента (client_progress.site_queue) против настоящего публикатора: если ход работы
+говорит «в очереди», публикатор берет статью, и наоборот (иначе ложный или пропущенный застой, client_stall)."""
+from datetime import UTC, timedelta
+
+import pytest
+from sqlalchemy import delete, select, text
+from test_publisher import (
+    T0,
+    FakeChannel,
+    FakeClock,
+    Platform,
+    Source,
+    approve,
+    imp,
+    make_client,
+    pub,
+    publisher,
+    variant,
+)
+from test_service_publication import activate
+
+from echo_api import client_progress, service_activation
+from echo_api.models import Article, Client, Publication, ServicePackage
+from echo_api.publishing import content
+
+
+def queue(db, cid, now=T0):
+    db.expire_all()
+    return client_progress.site_queue(db, db.get(Client, cid), now)
+
+
+def taken(db):
+    """Настоящий проход публикатора: сколько раз он пошел на площадку."""
+    db.commit()
+    site = Platform()
+    publisher(Source(site=FakeChannel(site)), FakeClock()).run_once()
+    return site.calls
+
+
+def manual(db, cid, aid):
+    assert content.take_manual(db, cid, pub(db, aid).id, user_id=None, role="admin", now=T0)
+
+
+def later(db, cid, aid):
+    db.get(Article, aid).publish_after = T0 + timedelta(days=3)
+
+
+def block_payment(monkeypatch):
+    monkeypatch.setattr(service_activation, "allowed", lambda *a: False)
+
+
+CASES = ("approved", "in_review", "auto", "auto_reimported", "auto_unpaid_approved", "auto_package_changed",
+         "auto_package_changed_approved", "manual", "no_baseline", "restore_hold", "later", "limit_zero",
+         "content_changed_in_db")
+EXPECTED = {"approved": "go", "in_review": "", "auto": "go", "auto_reimported": "",
+            "auto_unpaid_approved": "auto_blocked", "auto_package_changed": "auto_blocked",
+            "auto_package_changed_approved": "go", "manual": "manual", "no_baseline": "baseline_missing",
+            "restore_hold": "restore_hold", "later": "date", "limit_zero": "limit_zero", "content_changed_in_db": ""}
+
+
+@pytest.mark.parametrize("case", CASES)
+def test_queue_matches_publisher(db, monkeypatch, case):
+    cid = make_client(db, baseline=case != "no_baseline", **({"site_daily_limit": 0} if case == "limit_zero" else {}))
+    if case.startswith("auto"):
+        activate(db, monkeypatch, cid)
+    aid = imp(db, cid).article_id
+    if case in ("approved", "auto_unpaid_approved", "auto_package_changed_approved", "manual", "no_baseline",
+                "restore_hold", "later", "limit_zero", "content_changed_in_db"):
+        approve(db, cid, aid)
+    if case == "auto_reimported":
+        imp(db, cid, body="v2")
+    if case == "auto_unpaid_approved":
+        block_payment(monkeypatch)
+    if case.startswith("auto_package_changed"):
+        old = db.scalar(select(ServicePackage).where(ServicePackage.client_id == cid))
+        row = db.get(service_activation.ServiceActivation, cid)
+        row.site_url = "https://old.example"  # адрес сменился после включения: нужно включить заново
+        assert old is not None
+        block_payment(monkeypatch)  # настоящая allowed при другом адресе отказывает; подмена activate адрес не смотрит
+    if case == "manual":
+        manual(db, cid, aid)
+    if case == "restore_hold":
+        db.execute(text("UPDATE publisher_guard SET hold_since = now(), hold_reason = 'manual' WHERE id = 1"))
+    if case == "later":
+        later(db, cid, aid)
+    if case == "content_changed_in_db":
+        db.get(Article, aid).approved_sha256 = "0" * 64
+    db.commit()
+    state = queue(db, cid)[0]
+    assert state == EXPECTED[case]
+    assert taken(db) == (1 if state == "go" else 0)
+
+
+def test_queue_waits_for_package_start(db, monkeypatch):
+    cid = make_client(db)
+    activate(db, monkeypatch, cid)
+    imp(db, cid)
+    pkg = db.scalar(select(ServicePackage).where(ServicePackage.client_id == cid))
+    pkg.started_on = T0.date() + timedelta(days=10)
+    db.commit()
+    block_payment(monkeypatch)
+    monkeypatch.setattr(service_activation, "eligibility", lambda *a, **k: "payment_required")
+    assert queue(db, cid) == ("auto_blocked", None)  # не оплачено: ждать начала нечего, действует команда
+    monkeypatch.setattr(service_activation, "eligibility", lambda *a, **k: None)
+    assert queue(db, cid) == ("starts", pkg.started_on)
+
+
+def test_queue_is_scoped_to_client_channel_and_live_articles(db):
+    mine = make_client(db)
+    other = make_client(db, slug="drugoy", site="https://drugoy.ru")
+    theirs = imp(db, other).article_id
+    approve(db, other, theirs)
+    assert queue(db, mine) == ("", None) and queue(db, other)[0] == "go"  # чужая очередь не моя
+    aid = imp(db, mine, variants=(variant(),)).article_id
+    approve(db, mine, aid)
+    db.execute(delete(Publication).where(Publication.article_id == aid, Publication.channel == "site"))
+    db.commit()
+    assert pub(db, aid, "tg").status == "pending" and queue(db, mine) == ("", None)  # анонс это не статья на сайт
+    db.execute(delete(Publication).where(Publication.client_id == mine))
+    gone = imp(db, mine, slug="snyataya").article_id
+    approve(db, mine, gone)
+    db.get(Article, gone).withdrawn_at = T0.astimezone(UTC)
+    db.commit()
+    assert queue(db, mine) == ("", None)

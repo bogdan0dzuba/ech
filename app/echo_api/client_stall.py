@@ -5,6 +5,7 @@
 и оповещение:
 - шаг стал blocked (или сменился исполнитель): запись `client.stall_seen`, с этого момента считается застой; смена
   кода при том же исполнителе отсчет не сбрасывает, в сообщении код и слова текущие (приемка PR 964, Н1);
+- после оповещения смена кода тоже начинает новый отсчет: это уже другая причина;
 - шаг blocked с тем же исполнителем дольше порога (`THRESHOLD`: ждем клиента 72 часа, команду или сервер 24 часа):
   шаг попадает в общее сообщение команде в Telegram (`alerts.send`), после доставки запись `client.stall_alert`;
   повторно не шлется, пока шаг не сдвинется (один раз на причину: шаг и исполнитель);
@@ -38,7 +39,7 @@ from datetime import UTC, datetime, timedelta
 from sqlalchemy import func, select, update
 from sqlalchemy.orm import Session
 
-from echo_api import alerts, service_hold
+from echo_api import alerts, domain_moves, service_hold
 from echo_api import client_progress as progress
 from echo_api.models import Client, PlatformAuditLog
 
@@ -76,8 +77,9 @@ def open_stalls(db: Session, client_ids=None) -> dict[tuple[str, str], dict]:
             out[key] = {"code": detail.get("code"), "who": detail.get("who"), "since": _aware(at), "alerted": False}
         elif action == CLEARED:
             out.pop(key, None)
-        elif key in out:  # ALERT
+        elif key in out:  # ALERT: запоминаем, о какой причине сообщили
             out[key]["alerted"] = True
+            out[key]["code"] = (detail or {}).get("code")
     return out
 
 
@@ -109,12 +111,16 @@ def scan(db: Session, moment: datetime) -> tuple[Counter, list[dict]]:
     counts: Counter = Counter()
     known = open_stalls(db)
     due = []
+    unissued = domain_moves.unissued_ids(db)  # карточка переноса домена без владельца: работы по ней еще нет
     clients = db.execute(select(Client.id, Client.slug).order_by(Client.created_at, Client.id)).all()
     for cid, slug in clients:
         mine = {step: v for (obj, step), v in known.items() if obj == str(cid)}
-        if service_hold.service_hold(db, cid) is not None:
+        why = "domain_move" if cid in unissued else None
+        if why is None and service_hold.service_hold(db, cid) is not None:
+            why = "service_hold"
+        if why is not None:
             for step in mine:
-                _log(db, CLEARED, cid, moment, step=step, why="service_hold")
+                _log(db, CLEARED, cid, moment, step=step, why=why)
             db.commit()
             counts["held"] += 1
             continue
@@ -131,7 +137,8 @@ def scan(db: Session, moment: datetime) -> tuple[Counter, list[dict]]:
             counts["cleared"] += 1
         for step, s in blocked.items():
             state = mine.get(step)
-            if state is None or state["who"] != s["who"]:  # смена кода при том же исполнителе не сброс (Н1)
+            # смена кода до оповещения не сброс (Н1); после оповещения новая причина считается заново
+            if state is None or state["who"] != s["who"] or (state["alerted"] and state["code"] != s["code"]):
                 _log(db, SEEN, cid, moment, step=step, code=s["code"], who=s["who"])
                 counts["seen"] += 1
                 continue
@@ -149,8 +156,9 @@ MORE = "И еще застоев: %d (придут следующим сообщ
 
 
 def _line(x: dict) -> str:
-    return "- %s: «%s», %s, %s. %s" % (x["slug"], x["title"], WHO_TEXT.get(x["who"], x["who"]), _days(x["age"]),
-                                      x["text"])
+    age = _days(x["age"])  # «3 дн.» уже с точкой
+    return "- %s: «%s», %s, %s%s %s" % (x["slug"], x["title"], WHO_TEXT.get(x["who"], x["who"]), age,
+                                       "" if age.endswith(".") else ".", x["text"])
 
 
 def message(items: list[dict], more: int) -> str:

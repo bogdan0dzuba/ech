@@ -116,7 +116,7 @@ def process(db: Session, body: bytes, bot: str) -> Optional[dict]:
     # повторит доставку (и после разумного числа попыток сам прекратит, core.telegram.org/bots/api, setWebhook).
     reply = dispatch(db, update_obj, bot)
     db.commit()
-    # то, что можно делать только после commit (сообщение прежнему чату оповещений команды, решение DECNUM): сбой не мешает
+    # то, что можно делать только после commit (сообщение прежнему чату оповещений команды, решение 1228)
     for action in db.info.pop("after_commit", []):
         try:
             action()
@@ -176,7 +176,7 @@ def on_member(db: Session, member: dict) -> None:
         return
     reason = "user_blocked" if chat_type == "private" else "bot_removed"
     block(db, chat_id, reason, since=since)
-    team.drop_blocked(db, chat_id, since)  # чат оповещений команды тоже перестал принимать (решение DECNUM)
+    team.drop_blocked(db, chat_id, since)  # чат оповещений команды тоже перестал принимать (решение 1228)
 
 
 def _date(obj: dict) -> Optional[datetime]:
@@ -225,7 +225,7 @@ def migrate(db: Session, old_id: int, new_id: int) -> int:
     на id супергруппы: иначе поддельное обновление перенаправило бы сводки в чужой чат. Возвращает число привязок."""
     if not isinstance(new_id, int) or new_id > SUPERGROUP_MAX_ID:
         return 0
-    # чат оповещений команды (решение DECNUM): группа стала супергруппой, иначе оповещения уходили бы по старому id
+    # чат оповещений команды (решение 1228): группа стала супергруппой, иначе оповещения уходили бы по старому id
     db.execute(update(TeamAlertChat).where(TeamAlertChat.chat_type == "group", TeamAlertChat.tg_chat_id == old_id)
                .values(tg_chat_id=new_id, chat_type="supergroup", updated_at=now()))
     rows = db.execute(select(NotifyChat.id, NotifyChat.client_id).where(NotifyChat.tg_chat_id == old_id,
@@ -277,7 +277,7 @@ def on_message(db: Session, message: dict, bot: str, channel: bool) -> Optional[
 
 def _start(db: Session, chat_id: int, chat_type: str, title: Optional[str], code: str,
            thread: Optional[int] = None) -> str:
-    if team.is_team_code(code):  # оповещения команды, а не сводки клиента (решение DECNUM)
+    if team.is_team_code(code):  # оповещения команды, а не сводки клиента (решение 1228)
         return TEXT_TEAM_OK if team.redeem(db, code, chat_id, chat_type) else TEXT_TEAM_BAD
     result = link.redeem(db, code, chat_id, chat_type, title, thread)
     if result.status == "ok":

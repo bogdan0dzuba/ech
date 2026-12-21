@@ -948,7 +948,7 @@ export interface NotifyBot {
   webhook: NotifyBotWebhook | null;
 }
 
-/** Админка: чат оповещений команды (решение DECNUM). Id чата и кода в ответах нет: тип чата и время. */
+/** Админка: чат оповещений команды (решение 1228). Id чата и кода в ответах нет: тип чата и время. */
 export interface TeamAlertChat {
   linked: boolean;
   chat_type: "private" | "group" | "supergroup" | null;

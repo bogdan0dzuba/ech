@@ -338,7 +338,7 @@ def bot_remove(admin: Admin = Depends(require_super_fresh), db: Session = Depend
     return {"configured": False}
 
 
-# Оповещения команды: чат привязывается кодом из этой страницы, а не ручным TELEGRAM_ALERT_CHAT_ID (решение DECNUM).
+# Оповещения команды: чат привязывается кодом из этой страницы, а не ручным TELEGRAM_ALERT_CHAT_ID (решение 1228).
 
 @router.get("/telegram-bot/team-chat")
 def team_chat(response: Response, admin: Admin = Depends(require_ai_keys), db: Session = Depends(get_db)):

@@ -1807,7 +1807,7 @@ class PlatformAuditLog(Base):
 
 
 class TeamAlertChat(Base):
-    """Чат оповещений команды Echo AI (решение DECNUM, миграция 0107, docs/TELEGRAM-NOTIFY.md).
+    """Чат оповещений команды Echo AI (решение 1228, миграция 0107, docs/TELEGRAM-NOTIFY.md).
 
     Одна строка `team`. Суперадмин в админке получает одноразовый код (в базе только sha256, срок 30 минут), пишет боту
     `/start team-<код>`, и webhook записывает id чата сюда: искать id вручную и класть его в

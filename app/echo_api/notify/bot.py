@@ -103,7 +103,7 @@ def _safe(value, token: Optional[str] = None, limit: int = 200) -> str:
 
 
 def _tell_team(db: Session, row: PlatformSecret, transport, text: str) -> None:
-    """Чату оповещений команды сообщить о смене или удалении бота (решение DECNUM, вывод приемки: тихая подмена опасна).
+    """Чату оповещений команды сообщить о смене или удалении бота (решение 1228, вывод приемки: тихая подмена опасна).
     Сбой отправки ничего не меняет. Без id чата и токена в тексте."""
     from echo_api import alerts
 

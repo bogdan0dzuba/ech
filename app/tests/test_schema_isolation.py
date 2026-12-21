@@ -10,7 +10,7 @@ FINANCE_SCHEMA = "finance"  # финансы компании: схема иск
 PLATFORM_TABLES = {
     "client", "app_user", "user_session", "user_totp", "oauth_nonce", "consent",
     "platform_secret", "platform_audit_log",  # ключи и журнал компании, не клиента (решение 48)
-    "team_alert_chat",  # чат оповещений команды, не клиента (решение DECNUM)
+    "team_alert_chat",  # чат оповещений команды, не клиента (решение 1228)
     "access_grant", "platform_setting", "admin_access",  # допуск регистрации и приглашения админов (решение 52)
     "email_challenge",  # коды входа по почте до появления аккаунта (решение 50)
     "user_password", "password_attempt",  # пароль человека и неверные попытки по HMAC адреса и IP (решение 900)

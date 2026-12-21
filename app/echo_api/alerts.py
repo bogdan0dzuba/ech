@@ -3,7 +3,7 @@
 Бот один на сводки клиентам и оповещения нам (решение 54; публикацию в канал клиента делает бот клиента,
 решение 810): токен берется из кабинета (platform_secret, kind `telegram_notify`, зашифрован; модуль
 echo_api.notify.bot), а не из окружения. Чат, куда идут оповещения, привязывает суперадмин в админке
-кодом (`team_alert_chat`, echo_api.notify.team, решение DECNUM); если не привязан, берется настройка
+кодом (`team_alert_chat`, echo_api.notify.team, решение 1228); если не привязан, берется настройка
 `TELEGRAM_ALERT_CHAT_ID` в окружении службы (api.env), не секрет. Нет токена в кабинете или нет чата: запись в журнал
 и False, повтор в следующий раз. Отправка через TelegramApi: адрес с токеном бота не журналируется, причины отказа
 проходят redact.
@@ -53,7 +53,7 @@ def send(text: str, api_provider: Callable[[], Optional[TelegramApi]] = cabinet_
 
 
 def send_to(chat: str, text: str, api_provider: Optional[Callable[[], Optional[TelegramApi]]] = None) -> bool:
-    """То же в указанный чат (прежний чат при замене, решение DECNUM). api_provider None: бот из кабинета."""
+    """То же в указанный чат (прежний чат при замене, решение 1228). api_provider None: бот из кабинета."""
     if api_provider is None:
         api_provider = cabinet_api
     try:

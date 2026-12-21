@@ -115,6 +115,9 @@ describe("Мои сайты", () => {
     expect(within(screen.getByRole("article", { name: "Сайт example.ru" })).getByText(/Продвижение подключено/)).toBeTruthy();
     const card = screen.getByRole("article", { name: "Сайт shared.ru" });
     expect(screen.getByRole("heading", { name: "Вы участник" })).toBeTruthy();
+    expect(screen.getByRole("heading", { name: "Вы владелец" })).toBeTruthy();
+    expect(within(card).queryByText("Выбран")).toBeNull();
+    expect(within(screen.getByRole("article", { name: "Сайт example.ru" })).getByText("Выбран")).toBeTruthy();
     expect(within(card).queryByText(/Работы приостановлены/)).toBeNull();
     expect((screen.getByRole("button", { name: "Добавить сайт" }) as HTMLButtonElement).disabled).toBe(true);
   });

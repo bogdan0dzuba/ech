@@ -325,6 +325,21 @@ describe("«О компании»: экран и шаг мастера (реше
     expect(screen.queryByRole("button", { name: /^Убрать/ })).toBeNull();
   });
 
+  it("мастер показывает форму, даже когда все подтверждено", async () => {
+    setup("changes", { wizard: true });
+    expect(await screen.findByRole("heading", { name: "Главное" }, SLOW)).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Изменить сведения" })).toBeNull();
+  });
+
+  it("сводка: сбой изучения сайта не спрятан, обычное «изучили» не занимает место", async () => {
+    setup("changes", { wrap: (api) => ({ getCompanyProfile: async () => {
+        const [s, failed] = [await api.getCompanyProfile(), await createMockApi(memoryStorage(), "?mock=connected&mock_login=1&mock_company=unavailable").getCompanyProfile()];
+        return { ...s!, analysis: failed!.analysis } as Awaited<ReturnType<Api["getCompanyProfile"]>>;
+      } }) });
+    expect(await screen.findByRole("button", { name: "Изменить сведения" }, SLOW)).toBeTruthy();
+    expect(screen.getByText(/Сайт не открылся/)).toBeTruthy();
+  });
+
   it.each([
     ["ждет подтверждения", { needs_confirm: true }],
     ["пустое обязательное поле", { required_missing: ["company"] }],

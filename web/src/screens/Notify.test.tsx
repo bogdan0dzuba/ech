@@ -141,6 +141,22 @@ describe("экран «Уведомления»", () => {
     for (const part of ["названия и адреса статей", "статусы", "показы, клики, визиты и заявки", "все участники чата", "/stop"]) expect(text).toContain(part);
   });
 
+  it.each([
+    ["нет согласия", { consent_at: null }],
+    ["ничего не выбрано", { kinds: [] }],
+  ])("%s: строка чата раскрыта сразу", async (_, over) => {
+    await show({}, owner, overview([chat(over)]));
+    await screen.findByRole("article", { name: /Команда сайта/ });
+    expect(row("Команда сайта").open).toBe(true);
+  });
+
+  it("выбранная ранее сводка видна, даже если ее больше нельзя выбрать; потерянный чат не занимает место", async () => {
+    await show({}, owner, overview([chat({ kinds: ["positions"] }), chat({ id: "n2", title: "Второй", status: "blocked", needs_relink: true })]));
+    const a = within(await screen.findByRole("article", { name: /Команда сайта/ }));
+    expect((a.getByLabelText(/Позиции в поиске/) as HTMLInputElement).checked).toBe(true);
+    expect(row("Добавить чат").querySelector(".set-value")!.textContent).toBe("1 из 5");
+  });
+
   it("пауза и «Включить снова»", async () => {
     const patch = vi.fn().mockResolvedValueOnce(chat({ paused: true })).mockResolvedValueOnce(chat());
     await show({ notifyPatchChat: patch });

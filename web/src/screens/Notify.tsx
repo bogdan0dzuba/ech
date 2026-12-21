@@ -177,7 +177,7 @@ function ChatCard({
       {error && <Banner kind="crit">{error}</Banner>}
       {confirm ? (
         <Banner kind="warn">
-          <b>Отвязать этот чат?</b> Бот перестанет в него писать. Вернуть можно новым кодом.
+          <b>Отвязать этот чат?</b> Бот перестанет в него писать, выбор сводок сотрется. Вернуть можно новым кодом.
           <span className="row" style={{ marginTop: 10 }}>
             <button className="btn danger sm" onClick={() => void unlink()} disabled={busy !== null}>
               {busy === "unlink" ? "Отвязываем…" : "Да, отвязать"}

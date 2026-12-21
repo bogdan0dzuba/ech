@@ -15,10 +15,15 @@ from echo_api.models import Client
 
 
 def check(db: Session, slug: str, plan_sha: str, topic_keys: list[str]) -> str:
-    """Код допуска: ok, invalid, no_client, service_hold, no_brief, no_plan, stale_plan, no_topic или no_ymyl.
+    """Код допуска: ok, invalid, no_client, service_hold, no_brief, no_plan, stale_plan, no_topic или ymyl_bad.
 
-    Только точное имя клиента и полный хеш плана. Ошибки базы передаются вызывающему.
+    Только точное имя клиента и полный хеш плана. Темы задаются ключами стратегии (`key`), а не slug строки plan.tsv.
+    Тема без отметки ymyl проходит со значением «нет» (решение 1226), ymyl_bad только при недопустимом значении.
+    no_plan объединяет отказы generation_input.prepare: тариф или оплата, план не согласован или устарел, тем нет,
+    имя клиента не назначено, клиент из публичного репозитория, срок тарифа. Ошибки базы передаются вызывающему.
     """
+    db.flush()
+    db.expire_all()  # без этого повторная проверка в той же сессии вернет ранее прочитанный бриф или клиента
     if (not isinstance(slug, str) or not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,63}", slug)
             or not isinstance(plan_sha, str) or not re.fullmatch(r"[0-9a-f]{64}", plan_sha)
             or not isinstance(topic_keys, list) or not topic_keys
@@ -45,5 +50,5 @@ def check(db: Session, slug: str, plan_sha: str, topic_keys: list[str]) -> str:
     try:
         generation_input.check_ymyl(prep["rows"], generation_input.stored_ymyl(prep))
     except generation_input.GenerationError:
-        return "no_ymyl"
+        return "ymyl_bad"
     return "ok"

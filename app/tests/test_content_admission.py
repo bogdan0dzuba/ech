@@ -1,14 +1,14 @@
 """Синтетическая проверка допуска после выгрузки (Issue #1111)."""
 from sqlalchemy import text
+from sqlalchemy.orm import Session
 from test_content_input import give_ymyl
 from test_strategy_generation_input import ready
 
-from echo_api import content_admission, strategy_service
+from echo_api import brief, content_admission, strategy_service
 
 
 def test_hold_blocks_old_export_and_resume_restores_access(web, db, gw, monkeypatch):
     _, cid = ready(web, db, gw, monkeypatch)
-    give_ymyl(db, cid)
     from echo_api.models import Client
     client = db.get(Client, cid)
     slug = client.slug
@@ -24,6 +24,7 @@ def test_hold_blocks_old_export_and_resume_restores_access(web, db, gw, monkeypa
     assert content_admission.check(db, slug, sha, keys) == "ok"
     assert content_admission.check(db, slug, "0" * 64, keys) == "stale_plan"
     assert content_admission.check(db, slug, sha, ["foreign-topic"]) == "no_topic"
+    assert content_admission.check(db, slug, sha, [*keys, "foreign-topic"]) == "no_topic"
 
 
 def test_unknown_client_and_invalid_input_are_denied(db):
@@ -33,24 +34,48 @@ def test_unknown_client_and_invalid_input_are_denied(db):
     assert content_admission.check(db, "missing-client", "0" * 64, []) == "invalid"
 
 
-def test_missing_ymyl_and_revoked_brief_block_old_plan(web, db, gw, monkeypatch):
+def test_topic_without_ymyl_mark_passes_and_bad_value_is_denied(web, db, gw, monkeypatch):
+    _, cid = ready(web, db, gw, monkeypatch)
+    from echo_api.models import Client
+    slug = db.get(Client, cid).slug
+    plan = strategy_service.approved_plan(db, cid)
+    keys = [plan["topics"][0]["key"]]
+    assert plan["topics"][0]["ymyl_source"] == "default"
+    assert content_admission.check(db, slug, plan["plan_sha"], keys) == "ok"
+    give_ymyl(db, cid, "медицина")
+    assert content_admission.check(db, slug, plan["plan_sha"], keys) == "ok"
+    give_ymyl(db, cid, "неизвестно")
+    assert content_admission.check(db, slug, plan["plan_sha"], keys) == "ymyl_bad"
+
+
+def test_revoked_brief_is_seen_by_the_same_session(web, db, gw, monkeypatch):
     _, cid = ready(web, db, gw, monkeypatch)
     from echo_api.models import Brief, Client
     slug = db.get(Client, cid).slug
     plan = strategy_service.approved_plan(db, cid)
     keys = [plan["topics"][0]["key"]]
-    assert content_admission.check(db, slug, plan["plan_sha"], keys) == "no_ymyl"
-    give_ymyl(db, cid)
     assert content_admission.check(db, slug, plan["plan_sha"], keys) == "ok"
-    brief = db.get(Brief, cid)
-    brief.approved_sha = None
-    db.commit()
+    held = db.get(Brief, cid)  # вызывающий держит объект в своей сессии
+    assert held.approved_sha is not None
+    with Session(db.get_bind()) as other:
+        other.execute(text("UPDATE brief SET approved_sha = NULL WHERE client_id = :id"), {"id": cid})
+        other.commit()
+    assert content_admission.check(db, slug, plan["plan_sha"], keys) == "no_brief"
+
+
+def test_findings_in_approved_brief_block_plan(web, db, gw, monkeypatch):
+    _, cid = ready(web, db, gw, monkeypatch)
+    from echo_api.models import Client
+    slug = db.get(Client, cid).slug
+    plan = strategy_service.approved_plan(db, cid)
+    keys = [plan["topics"][0]["key"]]
+    assert content_admission.check(db, slug, plan["plan_sha"], keys) == "ok"
+    monkeypatch.setattr(brief, "cloud_findings", lambda data: [{"field": "company"}])  # правило ужесточили позже
     assert content_admission.check(db, slug, plan["plan_sha"], keys) == "no_brief"
 
 
 def test_changed_brief_invalidates_old_plan_even_after_approval(web, db, gw, monkeypatch):
     boss, cid = ready(web, db, gw, monkeypatch)
-    give_ymyl(db, cid)
     from helpers import ORIGIN
 
     from echo_api.models import Client

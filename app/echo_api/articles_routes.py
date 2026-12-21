@@ -10,15 +10,15 @@ from typing import Literal
 
 from fastapi import APIRouter, Depends
 from fastapi.responses import JSONResponse, Response
-from pydantic import BaseModel, StrictStr
+from pydantic import BaseModel, ConfigDict, Field, StrictStr
 from sqlalchemy import select
 from sqlalchemy.orm import Session, defer
 
-from echo_api import repo_access, work_access
+from echo_api import repo_access, service_hold, work_access
 from echo_api.api_routes import Current, current, owner
 from echo_api.database import get_db
-from echo_api.models import Article, ArticleMedia, Client, Publication, now
-from echo_api.publishing import content
+from echo_api.models import Article, ArticleMedia, ArticleVariant, AuditLog, Client, Publication, now
+from echo_api.publishing import content, restore_guard
 from echo_api.publishing.live import site_target
 from echo_api.publishing.media import NAME_RE
 from echo_api.publishing.media import SCHEME as MEDIA_SCHEME
@@ -345,8 +345,7 @@ def get_article(article_id: str, cur: Current = Depends(current), db: Session = 
     art = _article(db, cur.client.id, article_id)
     if art is None:
         return _error("not_found", 404)
-    pub = _site_pub(db, art.id)
-    return _detail(art, pub, site_target(db, cur.client.id), _repo_name(db, cur.client.id), _cover(db, art))
+    return _card(db, cur, art)
 
 
 @router.get("/{article_id}/media/{name}")
@@ -427,5 +426,95 @@ def decide(article_id: str, body: Decision, cur: Current = Depends(owner), db: S
         return _error("not_decidable", 409)  # статья отклонена, публикуется или уже вышла
     db.commit()
     db.refresh(art)
-    pub = _site_pub(db, art.id)
-    return _detail(art, pub, site_target(db, cur.client.id), _repo_name(db, cur.client.id), _cover(db, art))
+    return _card(db, cur, art)
+
+
+def _variants(art: Article):
+    """Отказ убирает строку публикации. Оставшийся шаблон не должен дать новое согласование."""
+    return (select(ArticleVariant, Publication)
+            .join(Publication, Publication.variant_id == ArticleVariant.id)
+            .where(ArticleVariant.client_id == art.client_id, ArticleVariant.article_id == art.id,
+                   Publication.client_id == art.client_id, Publication.article_id == art.id,
+                   Publication.channel == ArticleVariant.channel)
+            .order_by(ArticleVariant.channel))
+
+
+def _available(db: Session, art: Article, *, write: bool) -> bool:
+    """Проверки из карточки повторяем под блокировкой при записи. Пауза действует и в режиме наблюдения."""
+    if art.withdrawn_at or art.status not in ("in_review", "approved"):
+        return False
+    cid = art.client_id
+    if content.client_paused(db, cid) or service_hold.service_hold(db, cid) or restore_guard.is_held(db):
+        return False
+    return not work_access.enforcing() or work_access.allows(db, cid, "approve" if write else "publish")
+
+
+def _editable(db: Session, pub: Publication) -> bool:
+    """Нельзя скрыть возможную отправку, в том числе после выдачи текста для ручного размещения."""
+    if pub.status != "pending" or pub.maybe_posted or pub.restore_check or pub.attempts or pub.needs_human:
+        return False
+    if pub.mode == "manual":
+        shown = select(AuditLog.id).where(AuditLog.client_id == pub.client_id,
+                                          AuditLog.object_id == str(pub.id), AuditLog.action == "manual_text_shown")
+        return not db.scalar(shown.limit(1))
+    return True
+
+
+def _card(db: Session, cur: Current, art: Article) -> dict:
+    cid = art.client_id
+    card = _detail(art, _site_pub(db, art.id), site_target(db, cid), _repo_name(db, cid), _cover(db, art))
+    rows = db.execute(_variants(art)).all()
+    if rows:
+        available = cur.role == "owner" and _available(db, art, write=False)
+        variants = []
+        for variant, pub in rows:
+            approved = variant.approved_sha256 == variant.content_sha256
+            editable = available and _editable(db, pub)
+            variants.append({"channel": variant.channel, "body": variant.body, "content_sha256": variant.content_sha256,
+                             "approved": approved, "mode": pub.mode, "status": pub.status,
+                             "can_approve": editable and not approved, "can_decline": editable})
+        card["variants"] = variants
+    return card
+
+
+class VariantDecision(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    decision: Literal["approve", "decline"]
+    content_sha256: StrictStr = Field(pattern=r"^[a-f0-9]{64}$")
+    article_sha256: StrictStr = Field(pattern=r"^[a-f0-9]{64}$")
+
+
+@router.post("/{article_id}/variants/{channel}/decision")
+def decide_variant(article_id: str, channel: str, body: VariantDecision, cur: Current = Depends(owner),
+                   db: Session = Depends(get_db)):
+    """Одно решение по варианту, без согласования самой статьи и без отправки на площадку (R138)."""
+    cid = cur.client.id
+    content.lock_client(db, cid)
+    # Как у решения по статье, пауза и изменение пакета ждут commit. Читаем обе версии после блокировки.
+    if db.scalar(select(Client.id).where(Client.id == cid).with_for_update(read=True)) is None:
+        return _error("not_found", 404)
+    art = _article(db, cid, article_id)
+    if art is None or not channel.isascii() or not channel.isalpha() or len(channel) > 8:
+        return _error("not_found", 404)
+    row = db.execute(_variants(art).where(ArticleVariant.channel == channel).with_for_update()).one_or_none()
+    if row is None:
+        return _error("not_decidable", 409)
+    variant, pub = row
+    if body.article_sha256 != art.content_sha256 or body.content_sha256 != variant.content_sha256:
+        return _error("stale_version", 409)
+    if not _available(db, art, write=True):
+        return _error("work_unavailable", 409)
+    if not _editable(db, pub):
+        return _error("not_decidable", 409)
+    common = dict(user_id=cur.user.id, role="client", now=now())
+    if body.decision == "decline":
+        done = content.decline_channel(db, cid, art.id, channel, **common)
+    else:
+        done = (variant.approved_sha256 == variant.content_sha256 or
+                content.approve_variant(db, cid, art.id, channel, body.content_sha256, **common))
+    if not done:
+        db.rollback()
+        return _error("not_decidable", 409)
+    card = _card(db, cur, art)
+    db.commit()
+    return card

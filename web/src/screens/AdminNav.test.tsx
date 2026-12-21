@@ -369,10 +369,10 @@ describe("меню клиента: подписи и пункты", () => {
     expect(document.activeElement).toBe(opener);
   });
 
-  it("админ видит текущий сайт и переход в кабинет клиента", async () => {
+  it("админ видит список сайтов в боковой панели управления", async () => {
     await show("admin", undefined, undefined, "/admin/overview");
     const card = within(document.querySelector(".v10-sidebar") as HTMLElement);
-    expect(card.getByRole("link", { name: /Текущий сайт.*ВентПром/ }).getAttribute("href")).toBe("/overview");
+    expect(card.getByRole("link", { name: "Мои сайты" }).getAttribute("href")).toBe("/sites");
     expect(screen.getByRole("navigation", { name: "Управление" })).toBeTruthy();
     expect(screen.queryByRole("navigation", { name: "Разделы кабинета" })).toBeNull();
   });
@@ -381,7 +381,25 @@ describe("меню клиента: подписи и пункты", () => {
     await show("admin", ["clients"], undefined, "/admin/overview");
     const sidebar = within(document.querySelector(".v10-sidebar") as HTMLElement);
     expect(sidebar.getByRole("link", { name: /на главную/ }).getAttribute("href")).toBe("/admin/overview");
-    expect(screen.getByRole("link", { name: "Текущий сайт" }).getAttribute("href")).toBe("/overview");
+    const header = within(document.querySelector(".v10-header") as HTMLElement);
+    expect(header.getByRole("link", { name: /Мои сайты.*ВентПром/ }).getAttribute("href")).toBe("/sites");
+  });
+
+  it.each(["/overview", "/admin/overview"])("на широком экране сайт выбирают только под логотипом: %s", async (path) => {
+    vi.stubGlobal("matchMedia", () => ({ matches: true, addEventListener: vi.fn(), removeEventListener: vi.fn() }));
+    try {
+      await show("admin", ["clients"], undefined, path);
+      const button = screen.getByRole("button", { name: /Сайт: ВентПром. Сменить сайт/ });
+      expect(button.closest(".v10-sidebar .v10-project")).toBeTruthy();
+      expect(document.querySelector(".v10-project-bar")).toBeNull();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("на узком экране выбор сайта остается над содержимым кабинета", async () => {
+    await show("admin", ["clients"], undefined, "/overview");
+    expect(screen.getByRole("button", { name: /Сменить сайт/ }).closest(".v10-project-bar")).toBeTruthy();
   });
 
   it("обзор сайта активен по адресу /overview, возврат ведет в управление", async () => {
@@ -421,7 +439,7 @@ describe("меню клиента: подписи и пункты", () => {
     const who = me("admin", ["clients"]);
     who.client.id = "";
     await show("admin", [], who, "/admin/overview");
-    expect(screen.queryByRole("link", { name: "Текущий сайт" })).toBeNull();
+    expect(screen.queryByRole("link", { name: /Мои сайты/ })).toBeNull();
     expect(document.querySelector(".v10-project")).toBeNull();
     expect(screen.getByRole("navigation", { name: "Управление" })).toBeTruthy();
   });
@@ -476,5 +494,51 @@ describe("пункты меню по открытым разделам", () => {
     await show("client", ["finance"]);
     expect(visible()).toEqual([]);
     expect(screen.queryByRole("group", { name: ADMIN_GROUP })).toBeNull();
+  });
+});
+
+describe("экран кода администратора", () => {
+  const gated = (role: Me["platform_role"] = "admin"): Me => ({ ...me(role, ["clients"]), admin_mfa: "verify" });
+
+  async function gate(path: string) {
+    window.scrollTo = vi.fn();
+    const switchAccount = vi.fn().mockResolvedValue(undefined);
+    const logout = vi.fn().mockResolvedValue(undefined);
+    const api = {
+      me: vi.fn().mockResolvedValue(gated()), logout, switchAccount,
+      browserAccounts: vi.fn().mockResolvedValue([{ key: "k2", name: "Второй", hint: null, role: "client", current: false }]),
+    } as unknown as Api;
+    render(
+      <ApiProvider api={api}><SessionProvider><MemoryRouter initialEntries={[path]}><Routes>
+        <Route element={<RequireAuth />}><Route element={<Layout />}>
+          <Route path="help" element={<span>справка</span>} />
+          <Route path="*" element={<span>закрытый экран</span>} />
+        </Route></Route>
+      </Routes></MemoryRouter></SessionProvider></ApiProvider>,
+    );
+    return { logout, switchAccount };
+  }
+
+  it("до кода нет разделов и сайтов, но можно выйти, сменить аккаунт и открыть помощь", async () => {
+    const { logout } = await gate("/overview");
+    expect(await screen.findByRole("button", { name: "Войти в админку" })).toBeTruthy();
+    expect(document.querySelector(".content")?.contains(screen.getByRole("button", { name: "Войти в админку" }))).toBe(true);
+    expect(screen.queryByText("закрытый экран")).toBeNull();
+    expect(screen.queryByRole("navigation")).toBeNull();
+    expect(document.body.textContent).not.toMatch(/ВентПром|Мои сайты/);
+    await userEvent.click(screen.getByRole("button", { name: /Иван Петров/ }));
+    const menu = within(screen.getByRole("menu", { name: "Меню аккаунта" }));
+    expect(await menu.findByRole("menuitem", { name: /Перейти: Второй/ })).toBeTruthy();
+    expect(menu.getByRole("menuitem", { name: "Добавить аккаунт" })).toBeTruthy();
+    await userEvent.click(menu.getByRole("menuitem", { name: "Выйти" }));
+    expect(logout).toHaveBeenCalledTimes(1);
+  });
+
+  it("помощь открывается до кода, остальные экраны нет", async () => {
+    await gate("/overview");
+    await screen.findByRole("button", { name: "Войти в админку" });
+    await userEvent.click(screen.getByRole("link", { name: "Нужна помощь" }));
+    expect(await screen.findByText("справка")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Войти в админку" })).toBeNull();
   });
 });

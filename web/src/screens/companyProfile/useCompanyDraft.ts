@@ -499,7 +499,7 @@ export function useCompanyDraft({ canWrite }: { canWrite: boolean }) {
     [api, flushAll, reload],
   );
 
-  /** «Обновить информацию с сайта» (раздел 6.4): новая проверка с прежними лимитами. Текст итога для экрана. */
+  /** «Заполнить с сайта» (раздел 6.4): новая проверка с прежними лимитами. Текст итога для экрана. */
   const refresh = useCallback(async (): Promise<string> => {
     try {
       const res = await api.refreshCompanyProfile();

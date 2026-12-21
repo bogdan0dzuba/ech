@@ -104,15 +104,17 @@ export async function walk(label, contextOpts, scenarios) {
 }
 
 import { scenarios as all } from "./scenarios.mjs";
+import { siteScenarios } from "./sites.mjs";
+const allScenarios = { ...all, ...siteScenarios };
 
 // Отладка: ONLY=revoke,member (через запятую) и DEVICE=desktop|iphone13 запускают часть сценариев, REPEAT=N повторяет.
 const only = process.env.ONLY?.split(",").filter(Boolean);
-const unknown = (only ?? []).filter((n) => !(n in all));
+const unknown = (only ?? []).filter((n) => !(n in allScenarios));
 if (unknown.length) {
-  console.error(`e2e: нет сценариев: ${unknown.join(", ")}. Есть: ${Object.keys(all).join(", ")}`);
+  console.error(`e2e: нет сценариев: ${unknown.join(", ")}. Есть: ${Object.keys(allScenarios).join(", ")}`);
   process.exit(2);
 }
-const picked = only ? Object.entries(all).filter(([n]) => only.includes(n)) : Object.entries(all);
+const picked = only ? Object.entries(allScenarios).filter(([n]) => only.includes(n)) : Object.entries(allScenarios);
 // Часть сценариев для одной машины CI: E2E_SHARD=k/n (.github/workflows/ci.yml).
 // Каждый сценарий ровно в одной части; часть без сценариев или неверное значение это ошибка, а не «все прошли».
 const shard = process.env.E2E_SHARD;

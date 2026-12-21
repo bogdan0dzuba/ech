@@ -88,20 +88,23 @@ def escaped_fragment(data: str, fragment: str) -> bool:
 
 
 def fragment_of(article_html: str) -> str:
-    """Нормализованный текст первого абзаца статьи не короче MIN_FRAGMENT знаков (иначе первые абзацы подряд), до
-    MAX_FRAGMENT знаков; пусто, если текста меньше."""
+    """Нормализованный текст первого абзаца статьи не короче MIN_FRAGMENT знаков, до MAX_FRAGMENT знаков. Короткие абзацы
+    перед ним пропускаются, а не склеиваются с ним: между абзацами может стоять список, подзаголовок или таблица, и
+    такой склейки на странице нет (Issue #1244). Склейка первых абзацев только когда длинного абзаца нет совсем; пусто,
+    если и в ней текста меньше."""
     parser = _Text(paragraphs=True)
     try:
         parser.feed(article_html or "")
         parser.close()
     except (ValueError, AssertionError):
         return ""
-    acc = ""
-    for para in parser.paragraphs:
-        acc = (acc + " " + para).strip()
-        if len(norm_text(acc)) >= MIN_FRAGMENT:
-            break
-    text = norm_text(acc)
+    paragraphs = [norm_text(para) for para in parser.paragraphs]
+    text = next((para for para in paragraphs if len(para) >= MIN_FRAGMENT), "")
+    if not text:
+        for para in paragraphs:
+            text = (text + " " + para).strip()
+            if len(text) >= MIN_FRAGMENT:
+                break
     if len(text) < MIN_FRAGMENT:
         return ""
     return text[:MAX_FRAGMENT].rsplit(" ", 1)[0] if len(text) > MAX_FRAGMENT else text

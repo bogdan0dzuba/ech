@@ -184,7 +184,7 @@ export function manualReason(engine: Engine | null, tildaReady: boolean): string
 
 /**
  * Статус одной строкой (поручение владельца 18.12.2026, пункт 7), раздельно: «Ожидается настройка» (задание передано),
- * «Доступ предоставлен» (настраиваем мы), «Подключение проверено» (канал рабочий, но сами статьи не выйдут),
+ * «Доступ предоставлен» (настраиваем мы), «Подключено» (канал рабочий, но сами статьи не выйдут),
  * «Автопубликация доступна». «Задание скопировано» говорит панель задания сразу после копирования. Сохраненный только
  * адрес блога никогда не дает успеха: решает state сервера.
  */
@@ -193,7 +193,7 @@ export function statusView(pc: PublishConnection, now: number = Date.now(), engi
     case "connected": {
       const limits = autoLimits(pc);
       if (limits.length === 0) return { tone: "ok", title: "Автопубликация доступна", text: "Согласованные вами статьи будут выходить на сайте сами." };
-      return { tone: "info", title: "Подключение проверено", text: limits.join(" ") };
+      return { tone: "ok", title: "Подключено", text: limits.join(" ") };
     }
     case "team_pending":
       return {

@@ -3106,8 +3106,19 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       const result: import("./types").TelegramAccess = {
         ...telegramEmpty(), status: "active", bot: "demo_bot", token_mask: "…" + input.token.slice(-4),
         channel: input.channel, channel_title: input.channel, checked_at: new Date().toISOString(),
+        autopost_enabled: false, connection_version: crypto.randomUUID(),
       };
       telegramStates.set(telegramKey(), result);
+      return { ...result };
+    },
+    async setTelegramAutopost(input) {
+      need();
+      if (state.scenario === "member") throw new ApiRequestError("owner_only", 403);
+      const key = telegramKey();
+      const row = telegramStates.get(key);
+      if (!row || row.status !== "active" || row.connection_version !== input.connection_version) throw new ApiRequestError("reconnect_needed", 409);
+      const result = { ...row, autopost_enabled: input.enabled };
+      telegramStates.set(key, result);
       return { ...result };
     },
     async checkTelegramAccess() {

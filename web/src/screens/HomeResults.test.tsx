@@ -309,7 +309,7 @@ describe("Главная: что сделал Echo AI и результат ст
     });
     await waitFor(() => expect(tile("site_leads")?.textContent).toContain("цели-заявки не отмечены"));
     expect(tile("site_leads")!.textContent).not.toMatch(/\b0\b/);
-    expect(within(tile("site_leads")!).getByRole("link").getAttribute("href")).toBe("/settings");
+    expect(within(tile("site_leads")!).getByRole("link").getAttribute("href")).toBe("/settings#lead-goals");
   });
 
   it("цели-заявки не выбраны: у лучших статей заявок нет вовсе, даже нулем (приемка F9)", async () => {
@@ -356,7 +356,7 @@ describe("Главная: что сделал Echo AI и результат ст
     await show(base, {
       getHomeResults: vi.fn().mockResolvedValue(res28((r) => { r.planned.edits_waiting = 2; })),
       getInsights: vi.fn((p: MetricPeriod) => Promise.resolve({ period: p, caption: "", status: "ok", changes: [], not_compared: [], context: null, google_hidden: false, nothing_to_do: false,
-        actions: [{ code: "lead_goals", kind: "client", system: "yandex", text: "Отметьте в Метрике цели, которые считаются заявками.", link: "/settings", link_text: "Выбрать цели-заявки" }] })),
+        actions: [{ code: "lead_goals", kind: "client", system: "yandex", text: "Отметьте в Метрике цели, которые считаются заявками.", link: "/settings#lead-goals", link_text: "Выбрать цели-заявки" }] })),
     });
     const need = (await screen.findByRole("heading", { name: "Нужно от вас" })).closest("section")!;
     expect(within(need).getByText("Отметьте цели-заявки")).toBeTruthy();

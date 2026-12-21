@@ -96,7 +96,7 @@ export function V10Metrics({ period, range, google, support, onDates }: { period
           const tile = tileIds[def.id];
           const missingLead = def.id === "goals:leads" && data?.status === "ok" && data.current && data.current.values.leads == null;
           if (tile && data && !model?.chartable && (data.status !== "ok" || !data.current || missingLead)) {
-            const reason = missingLead ? { text: "Нет данных: цели-заявки не отмечены или изменились", link: "/settings" } : periodReason(data);
+            const reason = missingLead ? { text: "Нет данных: цели-заявки не отмечены или изменились", link: "/settings#lead-goals" } : periodReason(data);
             return <SumTile key={def.id} t={{ id: tile, label: def.label, value: null, foot: def.origin, why: { text: reason.text, link: reason.link ?? undefined, linkText: missingLead ? "Цели" : "Подключения" } }} />;
           }
           return <KpiTile key={def.id} label={def.label} value={model?.value ?? "нет данных"}

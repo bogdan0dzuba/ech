@@ -234,7 +234,7 @@ function ActiveHome({ notice }: { notice: { ok: boolean; text: string } | null }
   const extra: { key: string; title: string; note: string; link: string; linkText: string }[] = [];
   if (insights.status === "ready") {
     for (const a of insights.data.actions.filter((x) => x.kind === "client" && x.code === "lead_goals").slice(0, 1)) {
-      extra.push({ key: a.code, title: "Отметьте цели-заявки", note: a.text, link: a.link ?? "/settings", linkText: a.link_text ?? "Открыть" });
+      extra.push({ key: a.code, title: "Отметьте цели-заявки", note: a.text, link: a.link ?? "/settings#lead-goals", linkText: a.link_text ?? "Открыть" });
     }
   }
   if (canDecide && res && res.planned.edits_waiting > 0) {

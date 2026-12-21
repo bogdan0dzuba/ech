@@ -325,7 +325,7 @@ describe("Нейросети: люди из нейросетей", () => {
     const people = await section("Люди из нейросетей");
     expect(await within(people).findByText(/^Цели заявок не выбраны\./)).toBeTruthy();
     // следующий шаг: где отметить цели-заявки (Лида, 18.12)
-    expect(within(people).getByRole("link", { name: "«Настройках»" }).getAttribute("href")).toBe("/settings");
+    expect(within(people).getByRole("link", { name: "«Настройках»" }).getAttribute("href")).toBe("/settings#lead-goals");
     expect(within(people).getByText("нет данных")).toBeTruthy();
     expect(within(people).queryByRole("columnheader", { name: "Заявок" })).toBeNull();
     expect(within(people).queryByRole("columnheader", { name: "Прежний период" })).toBeNull();

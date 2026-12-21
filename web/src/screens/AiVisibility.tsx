@@ -330,7 +330,7 @@ function PeopleNumbers({ d, total }: { d: TrafficAi; total: TrafficAiRow }) {
           {d.leads_text}.
           {d.leads === "not_chosen" && (
             <>
-              {" "}Отметить, какие цели Метрики считать заявками, можно в <Link to="/settings">«Настройках»</Link>, блок «Заявки на сайте».
+              {" "}Отметить, какие цели Метрики считать заявками, можно в <Link to="/settings#lead-goals">«Настройках»</Link>, строка «Цели Метрики».
             </>
           )}
         </p>

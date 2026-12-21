@@ -78,6 +78,12 @@ describe("настройки: способы входа", () => {
     Object.defineProperty(window, "location", { value: { ...window.location, assign }, writable: true });
   });
 
+  it("по ссылке «Выбрать цели-заявки» раскрывает строку «Цели Метрики»", async () => {
+    await show(yandexUser, "/settings#lead-goals");
+    const row = document.querySelector<HTMLDetailsElement>('details[data-setting="lead-goals"]')!;
+    await waitFor(() => expect(row.open).toBe(true));
+  });
+
   it("почтовый пользователь: Яндекс не привязан, почта показана, логина нет", async () => {
     await show(emailUser);
     expect(screen.getByText("не привязан")).toBeTruthy();

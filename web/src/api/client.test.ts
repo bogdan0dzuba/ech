@@ -916,9 +916,14 @@ describe("клиент ответа и режим поддержки (A10-01, A1
       () => own.discover(), () => own.discoverGoogle(), () => own.probeSite("a.ru"), () => own.checkPublishConnection(), () => own.checkRepoAccess(),
       () => own.detectRepoFormat(), () => own.checkWordPressAccess(), () => own.checkAuditClaim("k"), () => own.webmasterCheck(), () => own.checkBlog(),
       () => own.startCompanyProfile(), () => own.listLeadGoals(), () => own.startConnect(), () => own.startGoogleConnect(), () => own.authorizeWordPress(),
+      () => own.refreshCompanyProfile(), () => own.startGithubApp("install", "v1"), () => own.runSitePlan(), () => own.autoSitePlan(), () => own.notifyNewCode("private"),
     ];
     expect(lookups).toHaveLength(LOOKUP_PATHS.size);
+    lookups.push(() => own.checkSiteEdit("e1"), () => own.getManualText("a1", "vk")); // пути с id
     for (const run of lookups) await expect(run()).rejects.toMatchObject({ code: "project_changed" });
+    await expect(own.rollbackSiteEdit("e1")).rejects.toMatchObject({ code: "project_changed" }); // решение человека по той же правке
+    expect(unsaved).toHaveBeenCalledTimes(1);
+    unsaved.mockClear();
     await expect(base.forScreen!({ client: "x", support: true }).saveBrief({} as never)).rejects.toMatchObject({ code: "project_changed" });
     expect(unsaved).not.toHaveBeenCalled();
     expect(f).not.toHaveBeenCalled();

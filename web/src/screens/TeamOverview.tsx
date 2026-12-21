@@ -1,6 +1,9 @@
 import { useEffect, useState } from "react";
 import { useApi } from "../api/context";
 import { ApiRequestError, type Api, type Project } from "../api/types";
+import { TeamContent } from "./TeamContent";
+import { DayChart } from "../ui/DayChart";
+import { KpiRow, KpiTile } from "../ui/KpiTile";
 import { useSession } from "../auth/session";
 
 type Overview = Awaited<ReturnType<Api["teamOverview"]>>;
@@ -30,12 +33,28 @@ export function TeamOverview({ projectId }: { projectId: string }) {
   }, [api, projectId]);
   if (data === null) return <p role="alert">Общий сайт недоступен.</p>;
   if (data?.id !== projectId) return <p role="status">Проверяем доступ…</p>;
-  return <article className="card stack">
-    <h2>Обзор сайта команды</h2>
-    <div><strong>{data.name}</strong><p style={{ overflowWrap: "anywhere" }}>{data.site_url}</p></div>
-    <p>Статей опубликовано на сайте: <strong>{data.published_articles}</strong></p>
-    <p className="muted small">Только просмотр. Подключения и настройки доступны владельцу сайта.</p>
-  </article>;
+  const trend = data.metrics.visits_trend;
+  return <div className="stack-lg v10-home">
+    <header className="v10-home-head">
+      <div><h1>Обзор сайта команды</h1>
+        <p className="small muted" style={{ overflowWrap: "anywhere" }}>{data.name} · {data.site_url} · Только просмотр</p>
+      </div>
+    </header>
+    <TeamContent data={data}>
+      <KpiRow label="Показатели сайта">
+        <KpiTile label="Визиты" value={data.metrics.visits_28d?.toLocaleString("ru-RU") ?? "Нет данных"} foot="За 28 полных дней" />
+        <KpiTile label="Опубликовано на сайте" value={String(data.published_articles)} foot="За все время" />
+        <KpiTile label="Черновики" value={String(data.articles.filter((a) => a.status === "draft" || a.status === "in_review" || a.status === "revision_requested").length)} />
+      </KpiRow>
+      <section className="sec v10-chart">
+        <h2>Визиты по дням</h2>
+        {trend.some((d) => d.visits !== null)
+          ? <DayChart days={trend.map((d) => d.day)} current={trend.map((d) => d.visits)} label="Визиты" ariaLabel="Визиты по дням" />
+          : <p className="small muted">За последние 28 дней данных о визитах пока нет.</p>}
+        <p className="small muted">Яндекс Метрика</p>
+      </section>
+    </TeamContent>
+  </div>;
 }
 
 export function TeamSettings({ projects, onChanged }: { projects: Project[]; onChanged: () => void }) {
@@ -71,7 +90,7 @@ export function TeamSettings({ projects, onChanged }: { projects: Project[]; onC
   return <details>
     <summary>Настроить общий сайт команды</summary>
     <div className="stack">
-      <p className="small">Все действующие и будущие администраторы увидят название, адрес и число опубликованных статей. Доступ к управлению сайтом не изменится.</p>
+      <p className="small">Все действующие и будущие администраторы увидят показатели сайта, тексты статей и черновики. Доступ к управлению сайтом не изменится.</p>
       {current !== undefined && <>
         <label>Сайт для команды
           <select style={{ width: "100%" }} disabled={busy} value={choice} onChange={(e) => setChoice(e.target.value)}>

@@ -224,6 +224,8 @@ import {
   type NotifyOverview,
   type NotifyPurpose,
   type Project,
+  type TeamArticleSummary,
+  type TeamSite,
   type ProjectInput,
   type ProjectList,
   type Ga4Property,
@@ -3275,7 +3277,9 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
       const raw = await call<unknown>("GET", "/api/me", undefined, { allow401: true });
       return raw ? normalizeMe(raw) : null;
     },
-    teamOverview: (id) => must<{ id: string; name: string; site_url: string; published_articles: number }>("GET", "/api/projects/team/" + encodeURIComponent(id)),
+    teamArticle: (id, articleId) => must<TeamArticleSummary & { text: string }>("GET",
+      "/api/projects/team/" + encodeURIComponent(id) + "/articles/" + encodeURIComponent(articleId)),
+    teamOverview: (id) => must<TeamSite>("GET", "/api/projects/team/" + encodeURIComponent(id)),
     teamSetting: () => must<{ project_id: string | null }>("GET", "/api/projects/team"),
     setTeamProject: (project_id) => must<{ project_id: string | null }>("PUT", "/api/projects/team", { project_id }),
     listProjects: async () => normalizeProjectList(await must<unknown>("GET", "/api/projects")),

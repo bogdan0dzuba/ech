@@ -10,7 +10,7 @@ async function teamJourney(h, account) {
   await start(account + "&mock_team=1", "/sites");
   const team = card(page, "Общий проект");
   await team.waitFor();
-  await team.getByText("Общий сайт команды").waitFor();
+  await sites(page).getByRole("heading", { name: "Общий сайт команды" }).waitFor();
   check(await team.getByText(/team\.example/).isVisible(), "домен общего сайта виден");
   check(await sites(page).getByText(/Сайтов в собственности:/).isVisible(), "предел собственных сайтов виден");
   await noOverflow("список сайтов команды");
@@ -25,6 +25,19 @@ async function teamJourney(h, account) {
   // Перезагрузка сохраняет выбранный обзор и повторно проверяет доступ.
   await page.reload();
   await heading(page, "Обзор сайта команды").waitFor();
+  await page.getByRole("button", { name: "Статьи", exact: true }).click();
+  for (const [title, status] of [["Первая публикация", "Опубликована"], ["Новый черновик", "Черновик"]]) {
+    const article = page.getByRole("button", { name: new RegExp(title) });
+    await article.waitFor();
+    await article.click();
+    await heading(page, title).waitFor();
+    await page.getByText("Текст материала для команды", { exact: true }).waitFor();
+    check(await page.getByText(status, { exact: true }).isVisible(), `статус материала «${title}»`);
+    check(await page.getByRole("button", { name: /Редактировать|Опубликовать|Удалить/ }).count() === 0, "материал доступен только для просмотра");
+    await noOverflow(`материал «${title}»`);
+    await shot(title === "Первая публикация" ? "03-published" : "04-draft");
+    await page.getByRole("button", { name: "К статьям" }).click();
+  }
   await page.getByRole("link", { name: "Все мои сайты" }).click();
   await team.waitFor();
 }
@@ -56,11 +69,13 @@ export const siteScenarios = {
     await card(page, "ВентПром").waitFor();
     check(await list.getByRole("article").count() === 1, "один сайт");
     await list.getByRole("button", { name: "Добавить сайт" }).waitFor();
-    await card(page, "ВентПром").getByRole("button", { name: "Подключения" }).waitFor();
+    await card(page, "ВентПром").getByRole("link", { name: "Подключения" }).waitFor();
     await noOverflow("один сайт");
     await shot("01-one");
     await list.getByRole("button", { name: "Добавить сайт" }).click();
-    await page.getByLabel("Адрес сайта", { exact: true }).waitFor();
+    const address = page.getByLabel("Адрес сайта", { exact: true });
+    await address.waitFor();
+    await page.waitForFunction(el => document.activeElement === el, await address.elementHandle());
     await noOverflow("форма добавления");
     await shot("02-add");
   },
@@ -71,7 +86,7 @@ export const siteScenarios = {
     await second.waitFor();
     check(await sites(page).getByRole("article").count() === 2, "два сайта");
     await sites(page).getByRole("button", { name: "Добавить сайт" }).waitFor();
-    await second.getByRole("button", { name: "Подключения" }).waitFor();
+    await second.getByRole("link", { name: "Подключения" }).waitFor();
     await noOverflow("несколько сайтов");
     await shot("01-many");
     await second.getByRole("button", { name: "Открыть обзор" }).click();

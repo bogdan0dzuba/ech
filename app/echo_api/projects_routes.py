@@ -106,14 +106,15 @@ class TeamProjectBody(BaseModel):
 
 
 @router.get("/team")
-def get_team_setting(admin: Admin = Depends(require_super), db: Session = Depends(get_db)):
+def get_team_setting(admin: Admin = Depends(require_super), acc: Account = Depends(account),
+                     db: Session = Depends(get_db)):
     project_id = team_project.configured_id(db)
     return JSONResponse({"project_id": str(project_id) if project_id else None}, headers=NO_STORE)
 
 
 @router.put("/team")
 def set_team_project(body: TeamProjectBody, admin: Admin = Depends(require_super_fresh),
-                     db: Session = Depends(get_db)):
+                     acc: Account = Depends(account), db: Session = Depends(get_db)):
     """Назначение требует свежего кода приложения и владения выбранным проектом."""
     if mfa.status(db, admin.user, admin.session) != "ok" or mfa.fresh_until(db, admin.user, admin.session) is None:
         raise HTTPException(403, "reauth_required")
@@ -128,6 +129,18 @@ def get_team_project(project_id: UUID, acc: Account = Depends(account), db: Sess
     if shared is None or shared[0].id != project_id:
         raise HTTPException(404, "project_not_found")
     return JSONResponse(team_project.overview(db, *shared), headers=NO_STORE)
+
+
+@router.get("/team/{project_id}/articles/{article_id}")
+def get_team_article(project_id: UUID, article_id: UUID, acc: Account = Depends(account),
+                     db: Session = Depends(get_db)):
+    shared = team_project.shared(db, acc.user)
+    if shared is None or shared[0].id != project_id:
+        raise HTTPException(404, "project_not_found")
+    article = team_project.article_detail(db, project_id, article_id)
+    if article is None:
+        raise HTTPException(404, "article_not_found")
+    return JSONResponse(article, headers=NO_STORE)
 
 
 class RenameBody(BaseModel):

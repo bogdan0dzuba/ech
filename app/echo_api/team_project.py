@@ -1,10 +1,22 @@
 """Один общий проект команды. Допуск дает только просмотр отдельного краткого представления."""
-from sqlalchemy import func, select
+from html.parser import HTMLParser
+
+from sqlalchemy import select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
 from echo_api import access, projects
-from echo_api.models import AppUser, Client, DeletionRequest, Membership, PlatformSetting, Publication, Site, now
+from echo_api.models import (
+    AppUser,
+    Article,
+    Client,
+    DeletionRequest,
+    Membership,
+    PlatformSetting,
+    Publication,
+    Site,
+    now,
+)
 
 SETTING = "team_project_id"
 
@@ -54,10 +66,74 @@ def view(client: Client, url: str):
     return {"id": str(client.id), "name": client.name, "site_url": url, "slug": client.slug}
 
 
+class _PlainText(HTMLParser):
+    """Текст статьи без разметки, скриптов и скрытых служебных комментариев."""
+    blocks = {"p", "div", "br", "li", "h1", "h2", "h3", "h4", "h5", "h6", "blockquote", "tr"}
+
+    def __init__(self):
+        super().__init__(convert_charrefs=True)
+        self.parts = []
+        self.hidden = 0
+
+    def handle_starttag(self, tag, attrs):
+        if tag in ("script", "style"):
+            self.hidden += 1
+        elif not self.hidden and tag in self.blocks:
+            self.parts.append("\n")
+
+    def handle_endtag(self, tag):
+        if tag in ("script", "style") and self.hidden:
+            self.hidden -= 1
+        elif not self.hidden and tag in self.blocks:
+            self.parts.append("\n")
+
+    def handle_data(self, data):
+        if not self.hidden:
+            self.parts.append(data)
+
+
+def plain_text(html: str) -> str:
+    parser = _PlainText()
+    parser.feed(html or "")
+    parser.close()
+    return "\n".join(line.strip() for line in "".join(parser.parts).splitlines() if line.strip())
+
+
+def article_rows(db: Session, client_id, article_id=None):
+    """Выборка ограничена проектом, даже если идентификатор статьи известен."""
+    q = select(Article.id, Article.title, Article.status, Article.publish_after,
+               Publication.id.label("publication_id"), Publication.published_at).outerjoin(Publication, (
+        (Publication.article_id == Article.id) & (Publication.client_id == Article.client_id)
+        & (Publication.channel == "site") & (Publication.status == "published")
+    )).where(Article.client_id == client_id)
+    if article_id is not None:
+        q = q.where(Article.id == article_id)
+    return db.execute(q.order_by(Article.created_at.desc(), Article.id)).all()
+
+
+def article_view(row):
+    date = row.published_at if row.publication_id is not None else row.publish_after
+    return {"id": str(row.id), "title": row.title,
+            "status": "published" if row.publication_id is not None else row.status,
+            "publish_at": date.isoformat() if date else None}
+
+
 def overview(db: Session, client: Client, url: str):
-    count = db.scalar(select(func.count(func.distinct(Publication.article_id))).where(
-        Publication.client_id == client.id, Publication.channel == "site", Publication.status == "published"))
-    return {**view(client, url), "published_articles": count or 0}
+    from echo_api.team_metrics import team_metrics
+
+    articles = [article_view(row) for row in article_rows(db, client.id)]
+    return {**view(client, url), "articles": articles, "metrics": team_metrics(db, client.id),
+            "published_articles": sum(a["status"] == "published" for a in articles)}
+
+
+def article_detail(db: Session, client_id, article_id):
+    rows = article_rows(db, client_id, article_id)
+    if not rows:
+        return None
+    html = db.scalar(select(Article.html).where(Article.client_id == client_id, Article.id == article_id))
+    if html is None:
+        return None
+    return {**article_view(rows[0]), "text": plain_text(html)}
 
 
 def assign(db: Session, actor: AppUser, project_id):
@@ -78,9 +154,11 @@ def assign(db: Session, actor: AppUser, project_id):
         from sqlalchemy import delete
         db.execute(delete(PlatformSetting).where(PlatformSetting.key == SETTING))
     else:
-        stmt = insert(PlatformSetting).values(key=SETTING, value=str(project_id), updated_by=actor.id, updated_at=now())
+        stmt = insert(PlatformSetting).values(
+            key=SETTING, value=str(project_id), updated_by=actor.id, updated_at=now())
         db.execute(stmt.on_conflict_do_update(index_elements=["key"], set_={
-            "value": stmt.excluded.value, "updated_by": stmt.excluded.updated_by, "updated_at": stmt.excluded.updated_at}))
+            "value": stmt.excluded.value, "updated_by": stmt.excluded.updated_by,
+            "updated_at": stmt.excluded.updated_at}))
     access.audit(db, actor, "team_project.assign", SETTING,
                  before=str(before) if before else None, after=str(project_id) if project_id else None)
     db.commit()

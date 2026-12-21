@@ -72,6 +72,7 @@ function SitesForAccount() {
   const member = list?.projects.filter((p) => p.role === "member") ?? [];
   const team = list?.projects.filter((p) => p.team_shared || p.role === "team_viewer") ?? [];
   const atLimit = list !== null && owned.length >= list.limit;
+  const matchingSite = duplicate ?? existingSite(list?.projects ?? [], address);
 
   useEffect(() => {
     if (addRequested) setAdding(true);
@@ -160,7 +161,8 @@ function SitesForAccount() {
             {p.role === "owner" && <span className="small">{p.promotion ? promotionLabel[p.promotion] : "Нет данных о продвижении"}</span>}
             <div className="site-card-actions">
               <button type="button" className="btn sm" disabled={busy} onClick={() => void choose(p)}>Открыть обзор</button>
-              {p.role !== "team_viewer" && <button type="button" className="btn sm" disabled={busy} onClick={() => void choose(p, false, true)}>Подключения</button>}
+              {p.role !== "team_viewer" && <Link className="btn sm" to="/connect" aria-disabled={busy}
+                onClick={(e) => { e.preventDefault(); if (!busy) void choose(p, false, true); }}>Подключения</Link>}
             </div>
           </article>
         ))}
@@ -191,9 +193,9 @@ function SitesForAccount() {
             <input ref={addressInput} value={address} onChange={(e) => { setAddress(e.target.value); setDuplicate(null); }} placeholder="example.ru" maxLength={300} required />
           </label>
           <p className="small muted">Новый сайт создается отдельно. Состояние продвижения зависит от подтверждения работ и оплаты.</p>
-          {duplicate && <div role="alert">
-            Сайт уже добавлен как «{duplicate.name}».
-            <button type="button" className="btn sm" disabled={busy} onClick={() => void choose(duplicate, true)}>Открыть карточку сайта</button>
+          {matchingSite && <div role="alert">
+            Сайт уже добавлен как «{matchingSite.name}».
+            <button type="button" className="btn sm" disabled={busy} onClick={() => void choose(matchingSite, true)}>Открыть карточку сайта</button>
           </div>}
           <div className="row">
             <button type="submit" className="btn primary" disabled={busy || atLimit || !name.trim() || !address.trim()}>{busy ? "Подождите…" : "Создать сайт"}</button>

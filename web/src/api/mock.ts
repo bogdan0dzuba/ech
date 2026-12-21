@@ -2101,7 +2101,20 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       need();
       const p = (await this.me())?.projects?.find((item) => item.id === id && item.team_shared);
       if (!p?.site_url) throw new ApiRequestError("project_not_found", 404);
-      return { id, name: p.name, site_url: p.site_url, published_articles: 4 };
+      const visits_trend = Array.from({ length: 28 }, (_, i) => ({
+        day: new Date(Date.UTC(2026, 10, i + 1)).toISOString().slice(0, 10), visits: 35 + (i * 7) % 19 + i,
+      }));
+      return { id, name: p.name, site_url: p.site_url, published_articles: 1,
+        metrics: { visits_trend, visits_28d: visits_trend.reduce((sum, row) => sum + row.visits, 0) },
+        articles: [
+          { id: "a1", title: "Первая публикация", status: "published", publish_at: "2026-11-20T10:00:00Z" },
+          { id: "a2", title: "Новый черновик", status: "in_review", publish_at: null },
+        ] };
+    },
+    async teamArticle(id, articleId) {
+      const article = (await this.teamOverview(id)).articles.find((a) => a.id === articleId);
+      if (!article) throw new ApiRequestError("article_not_found", 404);
+      return { ...article, text: "Текст материала для команды" };
     },
     async teamSetting() {
       need();

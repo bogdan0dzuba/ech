@@ -21,7 +21,7 @@ export function viewedSite(me: Me, pathname: string, search: string) {
   const team = !me.support && id ? me.projects?.find((p) => p.id === id && p.role === "team_viewer") : undefined;
   return team
     ? { id: team.id, name: team.name, url: team.site_url, team: true }
-    : { id: me.client.id, name: me.client.name, url: me.site?.url ?? null, team: false };
+    : { id: me.client?.id ?? "", name: me.client?.name ?? "", url: me.site?.url ?? null, team: false };
 }
 
 /** Текущий проект как карточка; для обычного входа это переключатель проектов и кнопка «Новый проект» (решение 107). */

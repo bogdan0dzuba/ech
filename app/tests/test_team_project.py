@@ -1,6 +1,6 @@
 """Общий проект команды: выдача, отзыв и границы доступа (Issue #1194)."""
-from datetime import timedelta
 import uuid
+from datetime import timedelta, timezone
 
 import pytest
 from fastapi.testclient import TestClient
@@ -11,7 +11,16 @@ from echo_api import alerts, mail, mfa, projects, totp
 from echo_api import yandex_oauth as y
 from echo_api.main import app
 from echo_api.models import (
-    AppUser, Client, DeletionRequest, Membership, PlatformAuditLog, UserSession, UserTotp, now,
+    AppUser,
+    Client,
+    DeletionRequest,
+    Membership,
+    PlatformAuditLog,
+    Site,
+    SiteTrafficDay,
+    UserSession,
+    UserTotp,
+    now,
 )
 
 pytestmark = pytest.mark.real_mfa
@@ -79,7 +88,8 @@ def test_assignment_requires_fresh_verified_mfa_and_ownership(boss, db, gw):
     assert viewer(boss, pid).status_code == 404
     assert assign(boss, pid).status_code == 403  # без приложения входа недостаточно
     enroll(boss)
-    assert assign(boss, foreign_id).status_code == 404  # одинаковые названия и домены не дают права
+    # Одинаковые названия и домены не дают права.
+    assert assign(boss, foreign_id).status_code == 404
     assert assign(boss, "work.example").status_code == 422
     assert boss.put("/api/projects/team", json={"project_id": pid, "slug": "work"}, headers=H).status_code == 422
     assert boss.put("/api/projects/team", json={"project_id": pid}).status_code == 403
@@ -116,8 +126,9 @@ def test_existing_and_new_admin_get_only_safe_view_and_revoke_live(boss, db, gw)
         assert entry["id"] == pid and entry["role"] == "team_viewer" and entry["team_shared"] is True
         view = viewer(admin, pid)
         assert view.status_code == 200 and view.headers["cache-control"] == "no-store"
-        assert set(view.json()) == {"id", "name", "site_url", "slug", "published_articles"}
+        assert set(view.json()) == {"id", "name", "site_url", "slug", "published_articles", "articles", "metrics"}
         assert view.json()["published_articles"] == 0
+        assert view.json()["metrics"]["visits_28d"] is None
         headers = {**H, projects.HEADER: pid}
         for method, path in (("GET", "/api/brief"), ("GET", "/api/connections/wordpress"),
                              ("PUT", "/api/brief"), ("PUT", "/api/site"),
@@ -242,6 +253,7 @@ def test_admin_with_totp_needs_verified_session_for_team_view(boss, db, gw):
     enroll(admin)
     second = login(gw, "3003", "olga")
     assert viewer(admin, pid).status_code == 200
+    assert second.get("/api/me").json()["projects"] == []
     for response in (viewer(second, pid), second.get("/api/projects")):
         assert (response.status_code, response.json()) == (403, {"error": "totp_required"})
 
@@ -292,7 +304,8 @@ def test_revoked_and_reinvited_admin_gets_only_current_assignment(boss, db, gw):
     assert boss.put(f"/api/admin/admins/{uid}/sections", json={"sections": []}, headers=H).status_code == 200
     enroll(boss)
     assert assign(boss, pid).status_code == 200
-    assert viewer(admin, pid).status_code == 200  # закрытые разделы не снимают роль администратора
+    # Закрытые разделы не снимают роль администратора.
+    assert viewer(admin, pid).status_code == 200
     assert boss.delete(f"/api/admin/admins/{uid}", headers=H).status_code == 204
     assert viewer(admin, pid).status_code == 401
     assert assign(boss, replacement).status_code == 200
@@ -302,3 +315,89 @@ def test_revoked_and_reinvited_admin_gets_only_current_assignment(boss, db, gw):
     assert boss.post("/api/admin/admins", json={"login": "olga"}, headers=H).status_code == 200
     assert viewer(client, pid).status_code == 404
     assert viewer(client, replacement).status_code == 200
+
+
+def test_team_articles_are_scoped_read_only_and_revoked_live(boss, db, gw):
+    from notify_support import make_article, make_published
+
+    pid = project(boss, "Рабочий", "work.example")
+    other = project(boss, "Другой", "other.example")
+    admin = login(gw, "3003", "olga")
+    client = login(gw, "4004", "petr")
+    assert boss.post("/api/admin/admins", json={"login": "olga"}, headers=H).status_code == 200
+    shared = db.get(Client, uuid.UUID(pid))
+    foreign = db.get(Client, uuid.UUID(other))
+    draft = make_article(db, shared, "Черновик")
+    draft.html = ("<p>Текст черновика</p><script>секрет</script><style>скрыто</style>"
+                  "<!--комментарий--><p>Вторая строка</p>")
+    draft.body_md = "Текст черновика\n\nВторая строка"
+    db.commit()
+    published = make_published(db, shared, "Опубликованная", now())
+    secret = make_article(db, foreign, "Чужой черновик")
+    draft_id, published_id, secret_id = str(draft.id), str(published.id), str(secret.id)
+    enroll(boss)
+    assert assign(boss, pid).status_code == 200
+    overview = viewer(admin, pid)
+    assert overview.status_code == 200
+    articles = {item["id"]: item for item in overview.json()["articles"]}
+    assert set(articles) == {draft_id, published_id}
+    assert articles[draft_id] == {
+        "id": draft_id, "title": "Черновик", "status": "in_review", "publish_at": None,
+    }
+    assert articles[published_id]["status"] == "published"
+    assert articles[published_id]["publish_at"] is not None
+    assert "text" not in articles[draft_id]
+    path = f"/api/projects/team/{pid}/articles/"
+    for aid in (draft_id, published_id):
+        response = admin.get(path + aid)
+        assert response.status_code == 200 and response.headers["cache-control"] == "no-store"
+        assert response.json()["id"] == aid
+        assert isinstance(response.json()["text"], str)
+        assert "<p>" not in response.json()["text"]
+    text = admin.get(path + draft_id).json()["text"]
+    assert "Текст черновика" in text and "Вторая строка" in text
+    assert not any(hidden in text for hidden in ("секрет", "скрыто", "комментарий"))
+    assert admin.get(path + secret_id).status_code == 404
+    assert admin.get(f"/api/projects/team/{other}/articles/{secret_id}").status_code == 404
+    assert client.get(path + draft_id).status_code == 404
+    assert admin.post(path + draft_id, json={}, headers=H).status_code in (404, 405)
+    assert admin.post(f"/api/articles/{draft_id}/decision", json={"decision": "approve"},
+                      headers={**H, projects.HEADER: pid}).status_code == 404
+    assert assign(boss, None).status_code == 200
+    assert admin.get(path + draft_id).status_code == 404
+
+
+def test_team_metrics_use_only_current_counter_and_complete_days(boss, db, gw):
+    pid = project(boss, "Рабочий", "work.example")
+    other = project(boss, "Другой", "other.example")
+    admin = login(gw, "3003", "olga")
+    assert boss.post("/api/admin/admins", json={"login": "olga"}, headers=H).status_code == 200
+    site = db.scalar(select(Site).where(Site.client_id == uuid.UUID(pid)))
+    site.metrika_counter_id = 123
+    today = now().astimezone(timezone(timedelta(hours=3))).date()
+    days = [today - timedelta(days=n) for n in range(28, 0, -1)]
+
+    def traffic(client_id, subject, day, visits):
+        return SiteTrafficDay(client_id=uuid.UUID(client_id), subject=subject, day=day, bucket="total",
+                              system="", visits=visits, fetched_at=now())
+
+    db.add_all(traffic(pid, "123", day, 2) for day in days[:-1])
+    db.add(traffic(other, "123", days[-1], 500))
+    db.add(traffic(pid, "456", days[-1], 600))
+    db.add(traffic(pid, "123", today, 700))
+    db.commit()
+    enroll(boss)
+    assert assign(boss, pid).status_code == 200
+    metrics = viewer(admin, pid).json()["metrics"]
+    assert metrics["visits_28d"] is None
+    assert metrics["visits_trend"] == [
+        {"day": day.isoformat(), "visits": 2 if day != days[-1] else None} for day in days
+    ]
+    db.add(traffic(pid, "123", days[-1], 3))
+    db.commit()
+    metrics = viewer(admin, pid).json()["metrics"]
+    assert metrics["visits_28d"] == 57
+    assert metrics["visits_trend"][-1] == {"day": days[-1].isoformat(), "visits": 3}
+    site.metrika_counter_id = 789
+    db.commit()
+    assert viewer(admin, pid).json()["metrics"]["visits_28d"] is None

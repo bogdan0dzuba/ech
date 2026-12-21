@@ -400,6 +400,7 @@ export default function Layout() {
   const selected = viewedSite(me, loc.pathname, loc.search);
   const promotion = !hasProject || inAdmin || loc.pathname.startsWith("/help") ? undefined : currentPromotion(me);
   const closeMenu = () => setMenu(false);
+  if (mfaGate) return <Suspense fallback={<LoadingBlock rows={3} />}><TotpGate /></Suspense>;
   return (
     <div className={`v10-shell${admin ? " v10-managed" : ""}`}>
       {admin && <aside className="v10-sidebar">
@@ -426,7 +427,7 @@ export default function Layout() {
           {inAdmin && <div className="v10-crumb"><span>Управление</span> / <b>{visibleAdminItems(me).find((item) => loc.pathname === item.to || item.also?.includes(loc.pathname))?.label ?? "Обзор бизнеса"}</b></div>}
           <div className="v10-header-actions">
             {admin && !inAdmin && <Link className="btn sm" to={adminHome}>В управление</Link>}
-            {hasProject && !me.support && <Link className="btn sm v10-sites-button" to="/sites">
+            {admin && hasProject && <Link className="btn sm v10-sites-button" to="/sites">
               <span><b>Мои сайты</b><small>{selected.name} · {selected.url?.replace(/^https?:\/\//, "") ?? "сайт не указан"}</small></span>
             </Link>}
             {(admin || me.support) && hasProject && !selected.team && <SiteTools />}
@@ -436,17 +437,10 @@ export default function Layout() {
           </div>
         </header>
         <div className="content">
-          {!mfaGate && !inAdmin && hasProject && <div className="v10-project-bar">
-            <Link to="/sites"><b>Мои сайты</b></Link><ProjectSwitcher />
+          {!inAdmin && hasProject && <div className="v10-project-bar">
+            {me.support ? <b>Сайт клиента</b> : <Link to="/sites"><b>Мои сайты</b></Link>}<ProjectSwitcher />
             {IS_MOCK && <DemoTag label="Демо-режим: данные вымышленные" />}
           </div>}
-          {mfaGate ? (
-            // у админа с подключенным приложением кабинет целиком только после кода (решения 82 и 93): сервер без кода
-            // отвечает 403 totp_required. Без приложения кода нет и экрана подключения тоже нет
-            <Suspense fallback={<LoadingBlock rows={3} />}>
-              <TotpGate />
-            </Suspense>
-          ) : (
             <>
               <SupportBanner />
               {hasProject && !selected.team && <SiteOffBanner />}
@@ -467,12 +461,11 @@ export default function Layout() {
                 <Banner kind="warn">Продвижение приостановлено. Новые статьи не готовятся и не публикуются, а история и аналитика остаются доступны.</Banner>
               )}
               {hasProject && !selected.team && <ReconnectBanner />}
-              <AuditPendingClaim />
+              {!selected.team && <AuditPendingClaim />}
               {/* экраны другого проекта монтируются заново: данные прежнего проекта не остаются на странице */}
               {/* Ключ проекта перемонтирует экраны при смене проекта: на нем держится и изоляция черновиков анкеты (Issue #694). */}
               <Outlet key={me.client?.id} />
             </>
-          )}
         </div>
       </div>
       {menu && (

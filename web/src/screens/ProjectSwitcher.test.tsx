@@ -106,7 +106,7 @@ describe("переключатель проектов", () => {
     await show(api);
     await userEvent.click(screen.getByRole("button", { name: /Сменить сайт/ }));
     await userEvent.click(screen.getByRole("menuitemradio", { name: /Общий сайт команды|общий сайт команды/ }));
-    expect(screen.getByTestId("path").textContent).toBe("/sites?team=p2");
+    expect(screen.getByTestId("path").textContent).toBe("/sites?team=p3");
     expect(api.selectProject).not.toHaveBeenCalled();
     expect(activeProject()).toBe("p1");
   });

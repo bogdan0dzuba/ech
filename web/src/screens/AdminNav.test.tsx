@@ -372,7 +372,7 @@ describe("меню клиента: подписи и пункты", () => {
   it("админ видит текущий сайт и переход в кабинет клиента", async () => {
     await show("admin", undefined, undefined, "/admin/overview");
     const card = within(document.querySelector(".v10-sidebar") as HTMLElement);
-    expect(card.getByRole("link", { name: /Текущий сайт.*ВентПром/ }).getAttribute("href")).toBe("/overview");
+    expect(card.getByRole("link", { name: /Мои сайты.*ВентПром/ }).getAttribute("href")).toBe("/sites");
     expect(screen.getByRole("navigation", { name: "Управление" })).toBeTruthy();
     expect(screen.queryByRole("navigation", { name: "Разделы кабинета" })).toBeNull();
   });
@@ -381,7 +381,8 @@ describe("меню клиента: подписи и пункты", () => {
     await show("admin", ["clients"], undefined, "/admin/overview");
     const sidebar = within(document.querySelector(".v10-sidebar") as HTMLElement);
     expect(sidebar.getByRole("link", { name: /на главную/ }).getAttribute("href")).toBe("/admin/overview");
-    expect(screen.getByRole("link", { name: "Текущий сайт" }).getAttribute("href")).toBe("/overview");
+    const header = within(document.querySelector(".v10-header") as HTMLElement);
+    expect(header.getByRole("link", { name: /Мои сайты.*ВентПром/ }).getAttribute("href")).toBe("/sites");
   });
 
   it("обзор сайта активен по адресу /overview, возврат ведет в управление", async () => {
@@ -421,7 +422,7 @@ describe("меню клиента: подписи и пункты", () => {
     const who = me("admin", ["clients"]);
     who.client.id = "";
     await show("admin", [], who, "/admin/overview");
-    expect(screen.queryByRole("link", { name: "Текущий сайт" })).toBeNull();
+    expect(screen.queryByRole("link", { name: /Мои сайты/ })).toBeNull();
     expect(document.querySelector(".v10-project")).toBeNull();
     expect(screen.getByRole("navigation", { name: "Управление" })).toBeTruthy();
   });
@@ -478,3 +479,4 @@ describe("пункты меню по открытым разделам", () => {
     expect(screen.queryByRole("group", { name: ADMIN_GROUP })).toBeNull();
   });
 });
+

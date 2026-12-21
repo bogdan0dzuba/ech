@@ -3,13 +3,6 @@
   flex-wrap: wrap;
   gap: 0.5rem;
 }
-.my-sites .site-team-badge {
-  align-self: flex-start;
-  border: 1px solid currentColor;
-  border-radius: 1rem;
-  padding: 0.15rem 0.65rem;
-  font-size: 0.8rem;
-}
 .v10-sites-button span {
   display: grid;
   min-width: 0;
@@ -21,4 +14,14 @@
   text-overflow: ellipsis;
   white-space: nowrap;
   font-size: 0.75rem;
+}
+@media (max-width: 620px) {
+  .v10-managed .v10-header .v10-mobile-logo,
+  .v10-managed .v10-header .v10-tools,
+  .v10-sites-button small {
+    display: none;
+  }
+  .v10-sites-button {
+    white-space: nowrap;
+  }
 }

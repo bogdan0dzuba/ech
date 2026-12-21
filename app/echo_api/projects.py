@@ -42,7 +42,7 @@ def parse_id(raw) -> uuid.UUID | None:
 
 
 def memberships(db: Session, user: AppUser) -> list[tuple[Client, str]]:
-    """Проекты человека от старого к новому. Единственный источник «какие проекты ему доступны»."""
+    """Проекты человека от старого к новому. Только независимые членства, без отдельного просмотра команды."""
     rows = db.execute(
         select(Client, Membership.role)
         .join(Membership, Membership.client_id == Client.id)
@@ -109,8 +109,7 @@ def listing(db: Session, user: AppUser, current_id: uuid.UUID) -> list[dict]:
         else:
             item = view(client, "team_viewer", url)
             item["team_shared"] = True
-            result.append(item)
-            return [item, *result[:-1]]
+            return [item, *result]
         result.sort(key=lambda item: not item.get("team_shared", False))
     return result
 

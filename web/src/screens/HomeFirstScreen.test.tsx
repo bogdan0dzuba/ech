@@ -141,6 +141,17 @@ describe("Обзор: замечания приемки «сломай»", () =>
     expect(outside(row)).toBe(true);
   });
 
+  it("устаревший несогласованный план виден: его надо собрать заново", async () => {
+    await show({ getStrategy: vi.fn().mockResolvedValue({ strategy: { approved: false, approved_at: null, result: { topics: [{ key: "a" }], month_plan: { status: "ok", reason: null, topics: ["a"] } } }, stale: ["brief"] }) });
+    const row = await waitFor(() => {
+      const el = document.querySelector('[data-need-extra="plan"]');
+      expect(el).toBeTruthy();
+      return el!;
+    });
+    expect(row.textContent).toContain("План тем нужно собрать заново");
+    expect(outside(row)).toBe(true);
+  });
+
   it("остановка публикатора видна сразу", async () => {
     await show({ getPublishConnection: vi.fn().mockResolvedValue({ ...pcStub("connected", "wordpress"), publisher: "hold" }) });
     const note = await screen.findByTestId("home-publish-notes");

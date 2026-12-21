@@ -266,8 +266,10 @@ function ActiveHome({ notice }: { notice: { ok: boolean; text: string } | null }
   // План тем без согласования не дает писать статьи: это действие клиента, оно не прячется в раскрытии.
   const strategy = useBlock(() => api.getStrategy(), [api], Boolean(me.site) && canDecide);
   const plan = strategy.status === "ready" ? planSummary(strategy.data) : null;
-  if (plan?.kind === "ok" && !plan.approved && !plan.stale && plan.topics > 0) {
-    extra.push({ key: "plan", title: "План тем ждет вашего согласования", note: "Пока план не согласован, статьи по нему не пишутся.", link: "/strategy", linkText: "Согласовать план" });
+  if (plan?.kind === "ok" && !plan.approved) {
+    // устаревший план согласовать нельзя: сначала владелец собирает его заново
+    if (plan.stale) extra.push({ key: "plan", title: "План тем нужно собрать заново", note: "После сборки изменились данные. Соберите план и согласуйте: пока он не согласован, статьи по нему не пишутся.", link: "/strategy", linkText: "Открыть план" });
+    else if (plan.topics > 0) extra.push({ key: "plan", title: "План тем ждет вашего согласования", note: "Пока план не согласован, статьи по нему не пишутся.", link: "/strategy", linkText: "Согласовать план" });
   }
   // Остановка выпуска и ожидание на нашей стороне не прячутся в раскрытии.
   const pub = useBlock(() => api.getPublishing(), [api], Boolean(me.site) && !support);

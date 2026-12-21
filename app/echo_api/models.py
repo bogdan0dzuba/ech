@@ -1803,6 +1803,35 @@ class PlatformAuditLog(Base):
     created_at: Mapped[datetime] = _ts(default=now)
 
 
+class TeamAlertChat(Base):
+    """Чат оповещений команды Echo AI (решение 1228, миграция 0103, docs/TELEGRAM-NOTIFY.md).
+
+    Одна строка `team`. Суперадмин в админке получает одноразовый код (в базе только sha256, срок 30 минут), пишет боту
+    `/start team-<код>`, и webhook записывает id чата сюда: искать id вручную и класть его в
+    TELEGRAM_ALERT_CHAT_ID не нужно. echo_api.alerts берет чат отсюда, а если не привязан, из окружения.
+    Клиентского здесь нет.
+    """
+
+    __tablename__ = "team_alert_chat"
+    __table_args__ = (
+        CheckConstraint("name = 'team'", name="ck_team_alert_chat_name"),
+        CheckConstraint("chat_type IS NULL OR chat_type IN ('private', 'group', 'supergroup')",
+                        name="ck_team_alert_chat_type"),
+        CheckConstraint("(tg_chat_id IS NULL) = (chat_type IS NULL) AND (tg_chat_id IS NULL) = (linked_at IS NULL)",
+                        name="ck_team_alert_chat_linked"),
+        CheckConstraint("(code_sha256 IS NULL) = (code_expires_at IS NULL)", name="ck_team_alert_chat_code"),
+    )
+    name: Mapped[str] = mapped_column(String(16), primary_key=True)
+    code_sha256: Mapped[bytes | None] = mapped_column(LargeBinary, nullable=True)
+    code_expires_at: Mapped[datetime | None] = _ts(nullable=True)
+    tg_chat_id: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    chat_type: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    linked_at: Mapped[datetime | None] = _ts(nullable=True)
+    updated_by: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("app_user.id", ondelete="SET NULL"),
+                                                         nullable=True)
+    updated_at: Mapped[datetime] = _ts(default=now)
+
+
 class AccessGrant(Base):
     """Допуск по логину Яндекса или e-mail до того, как человек вошел (решение 52, миграция 0010).
 

@@ -101,6 +101,8 @@ import {
   type Me,
   type Project,
   type NotifyBot,
+  type TeamAlertChat,
+  type TeamAlertCode,
   type NotifyChat,
   type NotifyChatPatch,
   type NotifyCode,
@@ -298,6 +300,8 @@ interface State {
   signup: Omit<SignupSettings, "fresh_until">;
   /** Бот Telegram: настроен ли, имя и маска токена (сам токен в демо нигде не хранится). */
   notifyBot: { bot: string; key_hint: string; status: NotifyBot["status"]; updated_at: string } | null;
+  /** Чат оповещений команды (демо): привязан ли и сколько раз после выдачи кода опрошено состояние (после двух «привязался»). */
+  teamAlert?: { linked_at: string | null; polls: number | null };
   notifyChats: NotifyChat[];
   /** Выданный код: через два обновления списка демо «привязывает» чат. */
   notifyPending: { purpose: NotifyPurpose; polls: number } | null;
@@ -4360,6 +4364,53 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       needFresh();
       await delay(250);
       state.notifyBot = null;
+      save();
+    },
+    async getTeamAlertChat(): Promise<TeamAlertChat> {
+      needAdmin();
+      await delay(150);
+      const t = (state.teamAlert ??= { linked_at: null, polls: null });
+      if (t.polls !== null && t.linked_at === null) {
+        t.polls += 1;
+        if (t.polls >= 3) {
+          t.linked_at = new Date().toISOString();
+          t.polls = null;
+          save();
+        }
+      }
+      const linked = t.linked_at !== null;
+      return {
+        linked,
+        chat_type: linked ? "private" : null,
+        linked_at: t.linked_at,
+        code_pending: t.polls !== null && !linked,
+        code_expires_at: t.polls !== null && !linked ? new Date(Date.now() + 25 * 60_000).toISOString() : null,
+        env_fallback: false,
+      };
+    },
+    async issueTeamAlertCode(): Promise<TeamAlertCode> {
+      needFresh();
+      await delay(250);
+      if (!state.notifyBot) throw new ApiRequestError("not_configured", 409);
+      const t = (state.teamAlert ??= { linked_at: null, polls: null });
+      t.polls = 0;
+      save();
+      return {
+        link: "https://t.me/echo_demo_bot?start=team-demo",
+        group_link: "https://t.me/echo_demo_bot?startgroup=team-demo",
+        expires_at: new Date(Date.now() + 30 * 60_000).toISOString(),
+      };
+    },
+    async testTeamAlertChat() {
+      needFresh();
+      await delay(300);
+      if (!state.teamAlert?.linked_at) throw new ApiRequestError("not_linked", 409);
+      return { sent: true };
+    },
+    async unlinkTeamAlertChat() {
+      needFresh();
+      await delay(200);
+      state.teamAlert = { linked_at: null, polls: null };
       save();
     },
     async notifyOverview(): Promise<NotifyOverview> {

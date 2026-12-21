@@ -3559,7 +3559,7 @@ export interface Api {
   /**
    * POST /api/admin/publications/{clientId}/{publicationId}/decision (раздел clients, свежий вход 10 минут): человек решает исход.
    * published (адрес https на сайте клиента или площадке канала), not_published (только confirmed=true), failed.
-   * Ошибки: reauth_required, section_closed, not_found, not_waiting (уже решено), bad_outcome, confirm_required, invalid_url, foreign_host.
+   * Ошибки: reauth_required, section_closed, not_found, not_waiting (уже решено), bad_outcome, confirm_required, invalid_url, foreign_host, not_material.
    */
   decidePublication(clientId: string, publicationId: string, outcome: AttentionOutcome, url?: string, confirmed?: boolean): Promise<{ status: string }>;
   /**

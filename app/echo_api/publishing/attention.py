@@ -17,7 +17,7 @@
   на площадке без автосверки публикатор отправит пост сразу, без поиска прежнего (publisher._publish_claimed).
 
 Адрес «вышло» проверяется как у ручной публикации: только https без логина и управляющих знаков, на сайте клиента для
-канала `site` и по правилам ссылки анонсов (article_link: до 400 знаков, без # и utm_), на площадке канала для остальных (DECISION_HOSTS: площадки ручной публикации и t.me); канал без списка
+канала `site` и по правилам ссылки анонсов (article_link: до 400 знаков, без # и utm_), на площадке канала для остальных (DECISION_HOSTS: площадки ручной публикации и t.me; у Дзена только адрес самой публикации, content.channel_url_error); канал без списка
 площадок адрес не принимает.
 
 Выгрузка правок для автора (`revisions_text`): комментарии клиента к правкам и отказам одним файлом Markdown. Автор это
@@ -173,10 +173,9 @@ def check_url(db: Session, client_id, channel: str, url) -> str:
             article_link(url, "site", "0" * 24)
         except ValueError:
             raise DecisionError("invalid_url", 400, "адрес для анонсов: до 400 знаков, без # и utm_") from None
-    elif channel == "dzen" and not content.channel_url_belongs(channel, url):
-        raise DecisionError("foreign_host", 400, "нужен адрес материала Дзена")
-    elif not any(host_belongs(url, "https://" + h) for h in DECISION_HOSTS.get(channel, ())):
-        raise DecisionError("foreign_host", 400, "адрес поста не на площадке этого канала")
+    elif refused := content.channel_url_error(channel, url, DECISION_HOSTS):
+        raise DecisionError(refused, 400, "нужен адрес самой публикации" if refused == "not_material"
+                            else "адрес поста не на площадке этого канала")
     return url
 
 

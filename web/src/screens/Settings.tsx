@@ -50,7 +50,9 @@ export default function Settings() {
   // группы свернуты: то, что требует внимания, называет сама строка
   const [deletion, setDeletion] = useState<DeletionStatus | null>(null);
   const broken = me.connections
-    .filter((c) => (c.provider === "yandex" || (c.provider === "google" && googleVisible(me))) && ["action_required", "error", "revoked"].includes(c.status))
+    // «отозвано» у Google это и намеренное отключение: действия не требует (Google по желанию, решение 110)
+    .filter((c) => c.provider === "yandex" ? ["action_required", "error", "revoked"].includes(c.status)
+      : c.provider === "google" && googleVisible(me) && ["action_required", "error"].includes(c.status))
     .map((c) => (c.provider === "yandex" ? "Яндекс" : "Google"));
   // Возврат с привязки Яндекс ID: ?linked=yandex или ?link_error=<код>. Читаем один раз и убираем из адреса.
   const [params, setParams] = useSearchParams();

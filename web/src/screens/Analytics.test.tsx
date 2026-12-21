@@ -737,6 +737,8 @@ describe("Аналитика", () => {
     await waitFor(() => expect(api.getSitePages).toHaveBeenCalledWith("28"));
     fireEvent.click(screen.getByRole("button", { name: "90 дней" }));
     await waitFor(() => expect(api.getSitePages).toHaveBeenLastCalledWith("90"));
+    fireEvent.click(screen.getByRole("button", { name: "7 дней" }));
+    await waitFor(() => expect(screen.getByText(/Страницы сайта за 7 дней пока не считаются: показан период «90 дней»/)).toBeTruthy());
     fireEvent.click(screen.getByRole("button", { name: "Свои даты" }));
     const form = screen.getByRole("form", { name: "Свои даты" });
     const last = demoPeriods(st(), "search", "28").current!.to;

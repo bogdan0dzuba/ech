@@ -95,6 +95,13 @@ describe("настройки: способы входа", () => {
     expect(summary("connections")).toContain("Нужно действие: Яндекс");
   });
 
+  it.each([["revoked", false], ["action_required", true], ["error", true]] as const)("Google в состоянии %s: пометка действия %s; намеренное отключение действия не требует", async (status, warn) => {
+    const me = { ...yandexUser, google_available: true, connections: [{ provider: "google" as const, status, scopes: [], checked_at: null, updated_at: "2026-12-21T10:00:00Z" }] };
+    await show(me);
+    const text = document.querySelector('details[data-setting="connections"] > summary')!.textContent!;
+    expect(text.includes("Нужно действие: Google")).toBe(warn);
+  });
+
   it("без заявки и сбоев в свернутых строках нет пометок", async () => {
     await show(yandexUser);
     expect(document.querySelector('details[data-setting="danger"] > summary')!.textContent).toBe("Опасные действия");

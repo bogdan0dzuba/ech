@@ -933,7 +933,7 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual(d["outputs"]["switched"].replace(" ", ""), "${{steps.switch.outcome=='success'}}")
 
     def test_backup_and_restore_check_before_migration(self):
-        """Дополнение к решению 739: автовыкат миграции не обходит копию. Миграция только через echo-ctl migrate до
+        """Решение 1250: автовыкат миграции не обходит копию. Миграция только через echo-ctl migrate до
         переключения; там условие проверенного восстановления, свежая копия и ее проверка раньше alembic upgrade."""
         st = self.jobs["deploy"]["steps"]
         mig = [i for i, s in enumerate(st) if "echo-ctl migrate" in s.get("run", "")]

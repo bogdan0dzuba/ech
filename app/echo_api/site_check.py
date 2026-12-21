@@ -12,7 +12,7 @@ from sqlalchemy import and_, func, or_, select, text, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
-from echo_api import blog, blog_dns, domain_info, site_probe
+from echo_api import blog, blog_dns, domain_info, site_diagnostics, site_probe
 from echo_api.models import SiteProbe
 
 PROBE_INTERVAL = 30  # секунд: один запуск на клиента и один на домен (проба делает до ~48 запросов к сайту)
@@ -61,7 +61,7 @@ def _no_data(url: str, checked_at, reason: str, result: dict | None = None) -> d
             "blog": {"status": "no_data", "url": None, "via": None}}
 
 
-def view_of(result: dict, url: str) -> dict:
+def _view_of(result: dict, url: str) -> dict:
     """Краткий вид результата пробы. engine: wordpress, tilda, bitrix, static, unknown (нет признаков или они спорят)
     или null (нет данных). counters.status: found, not_in_html (в коде главной нет, внешние скрипты не проверялись),
     not_determined (тег-менеджер или страница прочитана не полностью), no_data."""
@@ -98,6 +98,13 @@ def view_of(result: dict, url: str) -> dict:
         "blog": _blog_view(result.get("blog")),
     }
 
+
+
+def view_of(result: dict, url: str) -> dict:
+    """Краткий вид и подсказки сохраняют время исходной проверки."""
+    view = _view_of(result, url)
+    view['diagnostics'] = site_diagnostics.diagnose(result, url)
+    return site_diagnostics.with_freshness(view)
 
 def _ga4_view(found) -> dict:
     """Как counters: found, not_in_html, not_determined, no_data (проба старой версии или блок не прочитан)."""
@@ -181,7 +188,7 @@ def claim(db: Session, client_id, host: str, url: str) -> Claim:
     if shared is None and db.scalar(running):
         db.rollback()
         return Claim("limited")
-    view = None if shared is None else dict(shared.result, url=url)
+    view = None if shared is None else site_diagnostics.with_freshness(dict(shared.result, url=url))
     values = {"client_id": client_id, "host": host, "probed_at": func.now(), "running": shared is None}
     # прежний result остается до конца пробы
     update_set = {"host": host, "probed_at": func.now(), "running": shared is None}
@@ -221,4 +228,5 @@ def store(db: Session, client_id, claimed_at: datetime, view: dict) -> None:
 
 def last(db: Session, client_id) -> dict | None:
     row = db.scalar(select(SiteProbe).where(SiteProbe.client_id == client_id))
-    return None if row is None or row.result is None else row.result
+    return None if row is None or row.result is None else site_diagnostics.with_freshness(row.result)
+

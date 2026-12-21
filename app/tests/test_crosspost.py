@@ -121,7 +121,7 @@ def test_permission_of_another_client_does_not_help(db):
 
 
 def test_ready_row_is_judged_by_permission_of_its_own_client(db):
-    """Готовый согласованный анонс ждет, у другого клиента разрешение на такой же канал включено: наш все равно не уходит."""
+    """Готовый согласованный анонс ждет, разрешение на такой же канал включено у другого клиента: наш не уходит."""
     w, other = World(db), World(db, slug="other")
     other.allow()
     user = w.allow()

@@ -652,6 +652,48 @@ def test_digest_is_silent_when_the_system_approves(cycle, db):
     assert digest.collect(db, cid, ["awaiting"], *window) == []
 
 
+def test_digest_names_a_plan_approved_by_the_system_once(auto, db):
+    """Issue #1276: строка о готовом плане приходит в одной сводке, соседние окна ее не повторяют и не теряют."""
+    cid, row = auto
+    other = make_client(db, slug="second-shop", site="https://second-shop.ru", baseline=False)
+    [log] = approvals(db, cid)
+    line = "Готов план статей на месяц, 3 темы. Лишние можно убрать: кабинет Echo AI, «Статьи», «План месяца»"
+
+    def lines(client_id, start, end, kinds=("awaiting",)):
+        at = log.created_at + timedelta(hours=1)  # окно сдвинуто на час назад
+        return digest.collect(db, client_id, list(kinds), at + timedelta(minutes=start), at + timedelta(minutes=end))
+
+    assert lines(cid, -30, 0) == [line]
+    assert lines(cid, 0, 30) == [] and lines(cid, -60, -1) == []
+    assert lines(cid, -30, 30, ("published", "connections")) == [] and lines(other, -30, 30) == []
+    svc.reject(db, cid, None, row.result["month_plan"]["topics"][0], "")
+    db.commit()
+    assert lines(cid, -30, 30) == [line.replace("3 темы", "2 темы")]
+    db.get(Brief, cid).data = {**db.get(Brief, cid).data, "company": "Другая компания"}
+    db.commit()
+    db.expire_all()
+    assert lines(cid, -30, 30) == []  # план уже не действует
+
+
+def test_digest_does_not_call_a_plan_ready_when_the_client_approved_it(cycle, db):
+    cid, _ = cycle
+    window = (datetime.now(UTC) - timedelta(days=1), datetime.now(UTC) + timedelta(hours=2))
+    assert digest.collect(db, cid, ["awaiting"], *window) == []
+
+
+def test_client_who_approves_may_swap_a_written_topic(auto, db):
+    """Приемка 1267: запрет замены написанной темы действует, только когда планы согласует система."""
+    cid, row = auto
+    site = svc.site_of(db, cid)
+    write(db, cid, planned(row)[:1], published=False)
+    svc.set_approval_mode(db, cid, None, False)
+    row.approved_sha = row.approved_at = None
+    db.commit()
+    done, spare = svc.st.topic_key(planned(row)[0]), svc.plan_mod.reserve(row.result, {})[0]
+    svc.swap(db, cid, None, done, spare)
+    assert done in svc._vetoes(db, cid, site)
+
+
 @pytest.mark.parametrize("mode", [True, False])
 def test_team_sees_who_acts(cycle, db, mode):
     cid, first = cycle

@@ -645,13 +645,15 @@ def test_link_account_after_check_gets_webmaster_but_no_counter(db, world, write
 def test_account_check_does_not_pass_to_another_account(db, world, by_link):
     cid, uid = by_link()
     begin(db, cid, uid, CHECKED)
+    ss.stop(db, cid, user_id=uid)  # согласие отозвано вместе с подтверждением
+    begin(db, cid, uid)
+    assert "account_checked" not in ss.setup_of(db, cid).consent_actions
+    begin(db, cid, uid, CHECKED)
     connections.save_tokens(db, cid, uid, "ya-stranger", y.Tokens("t2", "r2", 9999999999, READ))
     go(db, cid, world)
     assert codes(db, cid) == ["check_account"] and world.added == 0
     begin(db, cid, uid)
     assert "account_checked" not in ss.setup_of(db, cid).consent_actions
-    ss.stop(db, cid, user_id=uid)
-    assert ss.setup_of(db, cid).account_mark is None
 
 
 def test_account_check_means_nothing_for_an_ordinary_connection(db, world):
@@ -718,13 +720,17 @@ def test_actions_take_people_before_the_site(db, world):
     begin(db, cid, uid)
     go(db, cid, world)
 
+    done = []
+
     def start():
         with session_factory()() as other:
             begin(other, cid, uid)
+        done.append("start")
 
     def stop():
         with session_factory()() as other:
             ss.stop(other, cid, user_id=uid)
+        done.append("stop")
 
     for action in (start, stop):
         with session_factory()() as holder:
@@ -745,7 +751,7 @@ def test_actions_take_people_before_the_site(db, world):
             holder.execute(select(SiteSetup.site_id).where(SiteSetup.client_id == cid).with_for_update())
             holder.rollback()
             thread.join(10)
-            assert not thread.is_alive()
+            assert done[-1:] == [action.__name__]  # жертва встречной блокировки сюда не дошла бы
 
 
 # ---------- Вебмастер ----------

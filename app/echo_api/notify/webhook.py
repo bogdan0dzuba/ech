@@ -259,7 +259,9 @@ def on_message(db: Session, message: dict, bot: str, channel: bool) -> Optional[
         return None
     text = message.get("text")
     if channel and (code := tg_channel.code_in(text)) is not None:  # канал для публикации анонсов, а не для сводок
-        tg_channel.redeem(db, code, chat_id, title, message["chat"].get("username"))
+        # пересланный пост ничего не доказывает: код мог опубликовать у себя посторонний, а админ канала переслать
+        if not any(key in message for key in ("forward_origin", "forward_date", "forward_from_chat")):
+            tg_channel.redeem(db, code, chat_id, title, message["chat"].get("username"))
         return None
     found = _COMMAND.fullmatch(text.strip()) if isinstance(text, str) else None
     if found is None:

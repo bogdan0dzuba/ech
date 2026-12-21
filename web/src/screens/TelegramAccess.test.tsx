@@ -87,6 +87,15 @@ describe("Telegram-канал", () => {
     expect(button("Подключить Telegram")).toBeTruthy();
   });
 
+  it("канал подключили в другой вкладке: ошибки о коде нет", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const getTelegramAccess = vi.fn().mockResolvedValueOnce(waiting).mockResolvedValue({ ...connected, checked_at: "2026-12-21T10:01:00Z" });
+    await show(me, { getTelegramAccess });
+    await act(async () => { await vi.advanceTimersByTimeAsync(POLL_MS + 50); });
+    expect(screen.getByText("Подключен")).toBeTruthy();
+    expect(screen.queryByText(/Код устарел/)).toBeNull();
+  });
+
   it("отмена и уход со страницы прекращают опрос", async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });

@@ -31,7 +31,7 @@ from sqlalchemy import and_, func, or_, select
 from sqlalchemy.orm import Session
 
 from echo_api import pii, service_hold, service_package, work_access
-from echo_api.models import Article, Client, Publication, ServicePackage, Site
+from echo_api.models import Article, ArticleVariant, Client, Publication, ServicePackage, Site
 
 from . import content
 from .marker import article_link, host_belongs
@@ -39,6 +39,8 @@ from .marker import article_link, host_belongs
 PUB_FILTER = or_(Publication.status.in_(("unknown", "failed")),
                  and_(Publication.status == "awaiting", Publication.needs_human.is_(True)))
 ARTICLE_STATUSES = ("revision_requested", "rejected")
+VARIANT_FILTER = and_(Publication.status == "pending", Publication.last_reason == content.VARIANT_REVISION,
+                      Publication.variant_id.is_not(None))
 OUTCOMES = {"unknown": ("published", "not_published", "failed"), "awaiting": ("published", "failed")}
 # площадки каналов для адреса «вышло»: правила ручной публикации (content.CHANNEL_HOSTS) и Telegram; канал без списка
 # площадок адрес не принимает (список расширяется решением, не вводом человека)
@@ -132,7 +134,28 @@ def articles(db: Session, client_id=None, limit: int = MAX_ROWS) -> list[dict]:
             "comment_pii": pii.kinds(comment) if comment else [], "content_sha256": art.content_sha256,
             "updated_at": _iso(art.updated_at),
         })
-    return out
+    # Запросы анонсов хранятся в строках публикаций. Сопоставляем все части ключа клиента и статьи.
+    vq = (select(Publication, ArticleVariant, Article, Client.name, Client.slug).select_from(Publication)
+          .join(ArticleVariant, and_(ArticleVariant.id == Publication.variant_id,
+                                     ArticleVariant.client_id == Publication.client_id,
+                                     ArticleVariant.article_id == Publication.article_id,
+                                     ArticleVariant.channel == Publication.channel))
+          .join(Article, and_(Article.id == Publication.article_id, Article.client_id == Publication.client_id))
+          .join(Client, Client.id == Publication.client_id)
+          .where(VARIANT_FILTER, Article.withdrawn_at.is_(None))
+          .order_by(Publication.updated_at, ArticleVariant.id).limit(limit))
+    if client_id is not None:
+        vq = vq.where(Publication.client_id == client_id)
+    for pub, variant, art, client_name, client_slug in db.execute(vq):
+        out.append({
+            "id": str(variant.id), "client_id": str(art.client_id), "client_name": client_name,
+            "client_slug": client_slug, "slug": art.slug, "title": art.title, "status": "revision_requested",
+            "comment": "Правки анонса: %s" % pub.channel, "comment_pii": [],
+            "content_sha256": variant.content_sha256, "updated_at": _iso(pub.updated_at), "channel": pub.channel,
+        })
+    # Общий предел для статей и анонсов, старые решения первыми.
+    out.sort(key=lambda r: (r["updated_at"] or "", r["id"]))
+    return out[:limit]
 
 
 def counts(db: Session) -> dict:
@@ -143,9 +166,12 @@ def counts(db: Session) -> dict:
         Publication.status == "unknown", Publication.needs_human.is_(True))) or 0
     arts = dict(db.execute(select(Article.status, func.count()).where(
         Article.status.in_(ARTICLE_STATUSES), Article.withdrawn_at.is_(None)).group_by(Article.status)).all())
+    variants = db.scalar(select(func.count()).select_from(Publication)
+                         .join(Article, and_(Article.id == Publication.article_id, Article.client_id == Publication.client_id))
+                         .where(VARIANT_FILTER, Article.withdrawn_at.is_(None))) or 0
     return {"unknown": pubs.get("unknown", 0), "unknown_needs_human": human, "failed": pubs.get("failed", 0),
             "awaiting_needs_human": pubs.get("awaiting", 0),
-            "revision_requested": arts.get("revision_requested", 0), "rejected": arts.get("rejected", 0)}
+            "revision_requested": arts.get("revision_requested", 0) + variants, "rejected": arts.get("rejected", 0)}
 
 
 def _row(db: Session, client_id, publication_id) -> Publication:
@@ -234,6 +260,11 @@ def revisions_text(db: Session, client: Client, now: datetime) -> RevisionExport
              ""]
     withheld = 0
     for r in rows:
+        if r.get("channel"):
+            lines += ["## %s · %s" % (r["slug"], r["channel"]), "",
+                      "Канал: %s. Измените только файл варианта этого канала. Файл статьи и другие варианты не меняйте." % r["channel"],
+                      "", "- Версия анонса (sha256): %s" % r["content_sha256"], "- Когда: %s" % (r["updated_at"] or "нет данных"), ""]
+            continue
         lines += ["## %s" % r["slug"], "", "- Статус: %s" % r["status"], "- Версия текста (sha256): %s" % r["content_sha256"],
                   "- Когда: %s" % (r["updated_at"] or "нет данных"), ""]
         if not r["comment"].strip():

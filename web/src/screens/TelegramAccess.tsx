@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
+import { useLocation } from "react-router-dom";
 import { useApi } from "../api/context";
 import { activeProject } from "../api/project";
 import type { TelegramAccess as Access } from "../api/types";
@@ -6,6 +7,7 @@ import { useMe } from "../auth/session";
 import { isOwner } from "../roles";
 import { TELEGRAM_CONSENT_TEXT, TELEGRAM_CONSENT_VERSION, telegramError, telegramReason } from "../tgChannel";
 import { Badge, Banner, fmtDate, LoadingBlock } from "../ui/kit";
+import "./Settings.css";
 
 /** Ключ проекта у родителя сбрасывает форму и игнорирует ответы старого проекта. */
 export function TelegramAccess() {
@@ -23,6 +25,15 @@ export function TelegramAccess() {
   const [channel, setChannel] = useState("");
   const [consent, setConsent] = useState(false);
   const alive = useRef(false);
+  const root = useRef<HTMLElement>(null);
+  const { hash } = useLocation();
+
+  // Ссылка из «Настроек» (/connect#telegram): оболочка после смены маршрута прокручивает страницу в начало, поэтому кадром позже.
+  useEffect(() => {
+    if (hash !== "#telegram" || loading) return;
+    const frame = requestAnimationFrame(() => root.current?.scrollIntoView?.({ block: "start" }));
+    return () => cancelAnimationFrame(frame);
+  }, [hash, loading]);
 
   function clearForm() {
     setToken("");
@@ -122,7 +133,7 @@ export function TelegramAccess() {
   const live = data?.status === "active" || data?.status === "needs_action";
   const outdated = data !== null && data.consent_version !== TELEGRAM_CONSENT_VERSION;
   return (
-    <section className="card stack" aria-labelledby="tg-h">
+    <section className="card stack tg-card" id="telegram" ref={root} aria-labelledby="tg-h">
       <div className="panel-title">
         <h2 id="tg-h">Telegram-канал</h2>
         {data && <Badge tone={data.status === "active" ? "ok" : data.status === "needs_action" ? "warn" : undefined}>
@@ -136,18 +147,21 @@ export function TelegramAccess() {
       {notice && <Banner kind="info">{notice}</Banner>}
       {!loading && !data && <button className="btn" onClick={() => void reload()}>Повторить</button>}
       {!loading && data && <>
-        {live && <dl className="stack small" style={{ margin: 0 }}>
-          <div><dt className="muted">Канал</dt><dd style={{ margin: 0 }}>{data.channel_title ?? data.channel ?? "Нет данных"}{data.channel && data.channel_title ? ` (${data.channel})` : ""}</dd></div>
+        {!live && !form && <p className="small muted">Анонсы статей в вашем канале от имени вашего бота.</p>}
+        {live && <dl className="settings-dl small">
+          <div><dt className="muted">Канал</dt><dd style={{ margin: 0 }}>{data.channel_title ?? data.channel ?? "Нет данных"}{data.channel && data.channel_title && data.channel !== data.channel_title ? ` (${data.channel})` : ""}</dd></div>
           <div><dt className="muted">Бот</dt><dd style={{ margin: 0 }}>{data.bot ?? "Нет данных"} {data.token_mask ?? ""}</dd></div>
           <div><dt className="muted">Последняя проверка</dt><dd style={{ margin: 0 }}>{data.checked_at ? fmtDate(data.checked_at) : "Нет данных"}</dd></div>
         </dl>}
         {data.reason && <Banner kind={data.status === "needs_action" ? "warn" : "info"}>
           {telegramReason(data.reason) ?? "Состояние подключения изменилось. Проверьте доступ."}
         </Banner>}
+        {data.status === "active" && !form && <p className="small muted">Канал готов. Автоматическая отправка анонсов пока не включена.</p>}
         {!owner && <p className="small muted">Подключением управляет только владелец клиента.</p>}
+        {/* не синяя: на «Подключениях» единственная синяя кнопка у текущего шага (решение 101) */}
         {owner && !form && !confirm && <div className="row">
           {live && <button className="btn" disabled={busy} onClick={() => void check()}>Проверить доступ</button>}
-          <button className="btn primary" disabled={busy} onClick={() => { setForm(true); setError(null); setNotice(null); }}>
+          <button className="btn" disabled={busy} onClick={() => { setForm(true); setError(null); setNotice(null); }}>
             {live ? "Заменить подключение" : "Подключить Telegram"}
           </button>
           {live && <button className="btn danger" disabled={busy} onClick={() => setConfirm(true)}>Отключить</button>}
@@ -160,17 +174,21 @@ export function TelegramAccess() {
           </div>
         </Banner>}
         {owner && form && <form className="stack" onSubmit={(e) => void submit(e)} autoComplete="off">
-          <ol className="small">
-            <li>Создайте бота в @BotFather и получите токен.</li>
-            <li>Добавьте бота в администраторы вашего канала. Выдайте только право «Публикация сообщений», остальные права отключите.</li>
-            <li>Введите токен и адрес канала. Для закрытого канала нужен числовой ID. Тестовое сообщение не отправляется.</li>
+          <ol className="small tg-steps">
+            <li>Создайте бота в <a href="https://t.me/BotFather" target="_blank" rel="noopener noreferrer">@BotFather</a> и скопируйте токен.</li>
+            <li>Добавьте бота в администраторы канала. Оставьте ему только право «Публикация сообщений».</li>
+            <li>Вставьте токен и адрес канала ниже.</li>
           </ol>
-          <p className="small muted">Для отзыва токена в Telegram используйте @BotFather и команду /revoke. Отключение в кабинете удаляет токен только у нас.</p>
-          <label htmlFor="tg-token">Токен бота</label>
-          <input id="tg-token" type="password" autoComplete="new-password" maxLength={200} value={token} onChange={(e) => setToken(e.target.value)} required />
-          <label htmlFor="tg-channel">Канал</label>
-          <input id="tg-channel" placeholder="@channel или -100…" maxLength={200} value={channel} onChange={(e) => setChannel(e.target.value)} required />
-          <label className="row"><input type="checkbox" checked={consent} onChange={(e) => setConsent(e.target.checked)} /> {TELEGRAM_CONSENT_TEXT}</label>
+          <div className="field">
+            <label htmlFor="tg-token">Токен бота</label>
+            <input id="tg-token" className="input" autoFocus type="password" autoComplete="new-password" maxLength={200} value={token} onChange={(e) => setToken(e.target.value)} required />
+          </div>
+          <div className="field">
+            <label htmlFor="tg-channel">Канал</label>
+            <input id="tg-channel" className="input" placeholder="@channel или https://t.me/channel" aria-describedby="tg-hint" maxLength={200} value={channel} onChange={(e) => setChannel(e.target.value)} required />
+            <p id="tg-hint" className="hint">У закрытого канала нужен числовой ID вида -100… При проверке в канал ничего не отправляем. Отозвать токен можно в @BotFather командой /revoke: отключение в кабинете стирает его только у нас.</p>
+          </div>
+          <label className="check-row"><input type="checkbox" checked={consent} onChange={(e) => setConsent(e.target.checked)} /><span className="small">{TELEGRAM_CONSENT_TEXT}</span></label>
           {outdated && <Banner kind="warn">Версия кабинета устарела. Обновите страницу перед подключением.</Banner>}
           <div className="row">
             <button className="btn primary" type="submit" disabled={busy || outdated || !token.trim() || !channel.trim() || !consent}>{busy ? "Проверяем…" : "Проверить и подключить"}</button>

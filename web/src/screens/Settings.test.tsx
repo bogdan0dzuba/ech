@@ -80,7 +80,7 @@ describe("настройки: способы входа", () => {
     Object.defineProperty(window, "location", { value: { ...window.location, assign }, writable: true });
   });
 
-  it("по ссылке «Выбрать цели-заявки» раскрывает строку «Цели Метрики»", async () => {
+  it("по ссылке «Выбрать цели-заявки» раскрывает строку «Заявки с сайта»", async () => {
     await show(yandexUser, "/settings#lead-goals");
     const row = document.querySelector<HTMLDetailsElement>('details[data-setting="lead-goals"]')!;
     await waitFor(() => expect(row.open).toBe(true));
@@ -92,19 +92,53 @@ describe("настройки: способы входа", () => {
       getDeletionRequest: vi.fn().mockResolvedValue({ request: { status: "new", created_at: "2026-12-20T10:00:00Z", due_on: "2027-01-05", can_withdraw: true, note: null, decided_at: null }, response_working_days: 10, backup_retention_days: 56 }),
     });
     const summary = (name: string) => document.querySelector(`details[data-setting="${name}"] > summary`)!.textContent;
-    await waitFor(() => expect(summary("danger")).toContain("Удаление данных: На рассмотрении"));
+    await waitFor(() => expect(summary("danger")).toContain("На рассмотрении"));
     expect(summary("connections")).toContain("Нужно действие: Яндекс");
   });
 
   it("без заявки и сбоев в свернутых строках нет пометок", async () => {
-    await show(yandexUser);
-    expect(document.querySelector('details[data-setting="danger"] > summary')!.textContent).toBe("Опасные действия");
-    expect(document.querySelector('details[data-setting="connections"] > summary')!.textContent).toBe("Связи и разрешения");
+    await show({ ...yandexUser, connections: [{ provider: "yandex", status: "connected", scopes: [], checked_at: null, updated_at: "2026-12-21T10:00:00Z" }] });
+    expect(document.querySelector('details[data-setting="danger"] > summary')!.textContent).toBe("Удалить аккаунт и данные");
+    expect(document.querySelector('details[data-setting="connections"] > summary')!.textContent).toBe("ЯндексПодключено: Яндекс");
+  });
+
+  it.each([
+    ["не подключен", { status: "none" }, "Не подключен"],
+    ["подключен", { status: "active", channel: "@ventprom", channel_title: "ВентПром" }, "ВентПром"],
+    ["сломан", { status: "needs_action", reason: "bot_not_admin" }, "Нужно действие"],
+  ])("Telegram-канал %s: состояние в строке, владельца ведет в «Подключения», формы токена здесь нет", async (_n, state, text) => {
+    await show(yandexUser, "/settings", { getTelegramAccess: vi.fn().mockResolvedValue({ reason: null, channel: null, channel_title: null, ...state }) });
+    const row = document.querySelector('[data-setting="telegram"]')!;
+    await waitFor(() => expect(row.textContent).toBe(`Telegram-канал${text}`));
+    expect(row.querySelector("a")!.getAttribute("href")).toBe("/connect#telegram");
+    expect(screen.queryByLabelText("Токен бота")).toBeNull();
+  });
+
+  it("Telegram-канал: сбой чтения это «Нет данных», участнику ссылки нет", async () => {
+    await show({ ...yandexUser, membership_role: "member" }, "/settings", { getTelegramAccess: vi.fn().mockRejectedValue(new ApiRequestError("network", 0)) });
+    const row = document.querySelector('[data-setting="telegram"]')!;
+    await waitFor(() => expect(row.textContent).toBe("Telegram-каналНет данных"));
+    expect(row.querySelector("a")).toBeNull();
+  });
+
+  it("свернутые строки показывают паузу, тариф и состояние блога", async () => {
+    const site = { url: "https://ventprom.example", engine: "wordpress", metrika_counter_id: null, webmaster_host_id: null } as Me["site"];
+    await show({ ...yandexUser, site }, "/settings", {
+      getPublishing: vi.fn().mockResolvedValue({ site: null, paused: { at: "2026-12-20T10:00:00Z", reason: "ремонт", by: "client" }, limits: { site_per_day: 2, channel_per_day: 1 }, channels: [] }),
+      getProbe: vi.fn().mockResolvedValue(null),
+      getWordPressAccess: vi.fn().mockResolvedValue({ status: "not_connected" }),
+      getRepoAccess: vi.fn().mockResolvedValue({ status: "none", reason: null, consent_version: "v" }),
+      getPublishConnection: vi.fn().mockRejectedValue(new ApiRequestError("network", 0)),
+    });
+    const value = (id: string) => document.querySelector(`[data-setting="${id}"] .set-value`)!.textContent;
+    await waitFor(() => expect(value("publishing")).toBe("На паузе"));
+    await waitFor(() => expect(value("package")).toBe("Тариф не назначен"));
+    await waitFor(() => expect(value("blog-connect")).toBe("Нет данных"));
   });
 
   it("почтовый пользователь: Яндекс не привязан, почта показана, логина нет", async () => {
     await show(emailUser);
-    expect(screen.getByText("не привязан")).toBeTruthy();
+    expect(await screen.findByText("Не привязан")).toBeTruthy();
     expect(screen.getAllByText(/ivan@example\.ru/).length).toBeGreaterThan(0);
     expect(screen.getByRole("button", { name: "Привязать Яндекс ID" })).toBeTruthy();
     expect((await screen.findByRole("button", { name: "Сменить почту" }))).toBeTruthy();

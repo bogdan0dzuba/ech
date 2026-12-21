@@ -1,4 +1,5 @@
 import { render, screen, waitFor } from "@testing-library/react";
+import { MemoryRouter } from "react-router-dom";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import { ApiProvider } from "../api/context";
@@ -24,7 +25,7 @@ function Ready({ project }: { project: string }) {
 }
 async function show(user: Me = me, overrides: Record<string, unknown> = {}) {
   const api = { me: vi.fn().mockResolvedValue(user), getTelegramAccess: vi.fn().mockResolvedValue(empty), ...overrides };
-  const tree = (project: string) => <ApiProvider api={api as unknown as Api}><SessionProvider><Ready project={project} /></SessionProvider></ApiProvider>;
+  const tree = (project: string) => <ApiProvider api={api as unknown as Api}><SessionProvider><MemoryRouter><Ready project={project} /></MemoryRouter></SessionProvider></ApiProvider>;
   const view = render(tree("a"));
   await screen.findByText(/^(Не подключено|Подключено|Нужно действие)$/);
   return { api, unmount: view.unmount, switchProject: () => view.rerender(tree("b")) };
@@ -122,6 +123,11 @@ describe("Telegram-канал", () => {
     await userEvent.click(screen.getByRole("button", { name: "Да, отключить" }));
     await screen.findByText(/Подключение удалено у нас/);
     expect(disconnect).toHaveBeenCalledOnce();
+  });
+
+  it("подключенный канал не обещает автоматическую отправку", async () => {
+    await show(me, { getTelegramAccess: vi.fn().mockResolvedValue(connected) });
+    expect(screen.getByText(/Автоматическая отправка анонсов пока не включена/)).toBeTruthy();
   });
 
   it("устаревшее согласие требует обновления страницы", async () => {

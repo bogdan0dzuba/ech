@@ -136,6 +136,22 @@ export function needFromYou(steps: SetupStep[], articles: ArticlesLoad, pending:
   return step(pick((x) => Boolean(x.optional) && x.state === "todo"));
 }
 
+/** Почему статьи не выходят, когда от клиента это не зависит или он сам пропустил шаг: видно на первом экране «Обзора». */
+export function publishNotes(steps: SetupStep[], articles: ArticlesLoad): string[] {
+  const parts: string[] = [];
+  const waitingForUs = formatPendingArticles(articles).length;
+  if (waitingForUs > 0) parts.push(`${plural(waitingForUs, "Утвержденная статья ждет", "Утвержденные статьи ждут", "Утвержденных статей ждут")} настройки формата командой Echo AI: ${waitingForUs}.`);
+  const tildaWaiting = serverPendingArticles(articles).length;
+  if (tildaWaiting > 0) parts.push(`Подключение к блогу на Тильде мы еще настраиваем, от вас ничего не нужно: статей ждет ${tildaWaiting}.`);
+  // Клиент свое сделал, а статьи еще не выходят: говорим, кого ждем, а не «все пройдено» без оговорок (приемка PR 926, С1).
+  const access = steps.find((s) => s.id === "access");
+  if (access?.waitingUs && waitingForUs === 0 && tildaWaiting === 0) parts.push("Публикацию статей еще настраиваем мы, от вас ничего не нужно.");
+  if (access?.helper) parts.push("Подключение блога ждет помощника, которому вы его передали.");
+  const skippedPub = steps.find(isSkippedPublishing);
+  if (skippedPub) parts.push(`Статьи не будут выходить: пропущен шаг «${skippedPub.title}».`);
+  return parts;
+}
+
 /**
  * Шапка «Обзора». «Все обязательные шаги запуска пройдены» только когда это известно: ни одного обязательного шага без данных,
  * шаг публикации не пропущен, статьи загружены и ни одна утвержденная не стоит без площадки. Шаги без данных называются по имени, не числом.
@@ -162,16 +178,7 @@ export function headline(steps: SetupStep[], articles: ArticlesLoad, pending: bo
   if (analyticsAttention.length > 0) parts.push(`Аналитика: нужно действие (${analyticsAttention.map((s) => s.title).join(", ")}).`);
   if (leftArticles.length > 0) parts.push(`Для публикации статей осталось: ${leftArticles.length} (${leftArticles.map((s) => s.title).join(", ")}).`);
   // Пропуск шага публикации не «пройдено»: статьи без него не выйдут, даже если сейчас ни одной утвержденной нет.
-  const waitingForUs = formatPendingArticles(articles).length;
-  if (waitingForUs > 0) parts.push(`${plural(waitingForUs, "Утвержденная статья ждет", "Утвержденные статьи ждут", "Утвержденных статей ждут")} настройки формата командой Echo AI: ${waitingForUs}.`);
-  const tildaWaiting = serverPendingArticles(articles).length;
-  if (tildaWaiting > 0) parts.push(`Подключение к блогу на Тильде мы еще настраиваем, от вас ничего не нужно: статей ждет ${tildaWaiting}.`);
-  // Клиент свое сделал, а статьи еще не выходят: говорим, кого ждем, а не «все пройдено» без оговорок (приемка PR 926, С1).
-  const access = steps.find((s) => s.id === "access");
-  if (access?.waitingUs && waitingForUs === 0 && tildaWaiting === 0) parts.push("Публикацию статей еще настраиваем мы, от вас ничего не нужно.");
-  if (access?.helper) parts.push("Подключение блога ждет помощника, которому вы его передали.");
-  const skippedPub = steps.find(isSkippedPublishing);
-  if (skippedPub) parts.push(`Статьи не будут выходить: пропущен шаг «${skippedPub.title}».`);
+  parts.push(...publishNotes(steps, articles));
   if (parts.length === 0 && (pending || articles.status === "loading")) return "Загружаем…";
   if (unknown.length > 0 && !pending) parts.push(`Нет данных: ${unknown.map((s) => s.title).join(", ")}.`);
   if (articles.status === "failed") parts.push("Нет данных о статьях.");

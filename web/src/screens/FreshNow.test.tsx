@@ -44,8 +44,8 @@ describe("Сейчас на сайте (решение 937)", () => {
     const row = await screen.findByText("Визиты, все");
     const cells = [...row.closest("tr")!.querySelectorAll("td")].map((c) => c.textContent);
     expect(cells).toEqual(["Визиты, все", "5", "не зафиксировано", "5данные за 1 из 7 дн."]);
-    expect(screen.getByText(/Предварительные данные, обновлено 18\.12 в 16:05 \(МСК\)/).textContent).toMatch(/входят дни по 15\.12: последние 3 дня Метрика еще дорабатывает/);
-    expect(screen.getByText(/Вебмастер отдает данные поиска с задержкой/).textContent).toMatch(/14\.12/);
+    expect(screen.getByText(/Предварительные данные, обновлено 18\.12 в 16:05 \(МСК\)/).textContent).toMatch(/входят дни по 15\.12: свежее Метрика еще дорабатывает/);
+    expect(screen.getByText(/Вебмастер отдает поиск с задержкой/).textContent).toMatch(/14\.12/);
     // заявки без выбранных целей: «нет данных», не ноль
     expect([...screen.getByText("Заявки").closest("tr")!.querySelectorAll("td")].map((c) => c.textContent).slice(1, 2)).toEqual(["нет данных"]);
   });

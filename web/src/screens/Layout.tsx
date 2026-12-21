@@ -9,6 +9,7 @@ import { onLeftUnsaved } from "../api/events";
 import type { Me } from "../api/types";
 import { errorText, googleErrorText } from "../errors";
 import { ACCESS_INVITE_PATH } from "../accessLink";
+import { readableSite } from "../domain";
 import { reconnectNotice } from "../setup";
 import { GOOGLE_UNVERIFIED_NOTE, googleReconnectNotice } from "../google";
 import { helpUrl } from "../help";
@@ -426,7 +427,7 @@ export default function Layout() {
   const promotion = !hasProject || inAdmin || loc.pathname.startsWith("/help") ? undefined : currentPromotion(me);
   const closeMenu = () => setMenu(false);
   const sideSwitcher = admin && wide && hasProject;
-  const siteUrl = selected.url?.replace(/^https?:\/\//, "") ?? "сайт не указан";
+  const siteUrl = readableSite(selected.url) ?? "сайт не указан";
   const help = <Link className="btn sm v10-help" to={helpUrl(loc.pathname, loc.search)} aria-label="Нужна помощь">{ICONS.heart}<span>Нужна помощь</span></Link>;
   // У админа с подключенным приложением кабинет только после кода (решения 82 и 93): сервер без кода отвечает
   // 403 totp_required. Разделов и сайтов здесь нет, но выйти, сменить аккаунт (решение 954) и открыть помощь можно.
@@ -449,7 +450,7 @@ export default function Layout() {
         <V10Logo to={adminHome} />
         {hasProject && <div className="v10-project">
           <Link to="/sites" className={loc.pathname === "/sites" ? "v10-site-link active" : "v10-site-link"}>
-            {ICONS.overview}<b>Мои сайты</b>
+            {ICONS.overview}Мои сайты
           </Link>
           {sideSwitcher && <ProjectSwitcher />}
         </div>}
@@ -472,7 +473,7 @@ export default function Layout() {
             {admin && !inAdmin && <Link className="btn sm" to={adminHome}>В управление</Link>}
             {/* На широком экране «Мои сайты» уже в боковой панели. Вторая кнопка вытесняла «Настройки» из меню. */}
             {admin && hasProject && !sideSwitcher && <Link className="btn sm v10-sites-button" to="/sites">
-              <span><b>Мои сайты</b><small>{selected.name} · {siteUrl}</small></span>
+              <span>Мои сайты<small>{selected.url ? siteUrl : selected.name}</small></span>
             </Link>}
             {(admin || me.support) && hasProject && !selected.team && <SiteTools />}
             {IS_MOCK && inAdmin && <DemoTag label="Демо-режим: данные вымышленные" />}
@@ -482,7 +483,7 @@ export default function Layout() {
         </header>
         <div className="content">
           {!inAdmin && hasProject && !sideSwitcher && <div className="v10-project-bar">
-            {me.support ? <b>Сайт клиента</b> : <Link to="/sites"><b>Мои сайты</b></Link>}<ProjectSwitcher />
+            {me.support ? <span>Сайт клиента</span> : <Link to="/sites">Мои сайты</Link>}<ProjectSwitcher />
             {IS_MOCK && <DemoTag label="Демо-режим: данные вымышленные" />}
           </div>}
             <>
@@ -528,7 +529,7 @@ export default function Layout() {
             onKeyDown={onDrawerKeyDown}>
             <div className="v10-drawer-head"><V10Logo to={adminHome} /><button className="btn sm" onClick={dismissMenu} autoFocus>Закрыть</button></div>
             {hasProject && <div className="v10-project">
-              <Link className="v10-site-link" to="/sites" onClick={closeMenu}>{ICONS.overview}<span><b>Мои сайты</b><small>{selected.name}</small><small>{siteUrl}</small></span></Link>
+              <Link className="v10-site-link" to="/sites" onClick={closeMenu}>{ICONS.overview}Мои сайты</Link>
               <ProjectSwitcher onNavigate={closeMenu} />
               {!selected.team && <ClientNav onNavigate={closeMenu} />}
               {(admin || me.support) && !selected.team && <SiteTools onNavigate={closeMenu} />}

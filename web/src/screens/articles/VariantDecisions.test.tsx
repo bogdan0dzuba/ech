@@ -36,6 +36,7 @@ describe("согласование анонсов", () => {
     await screen.findByRole("button", { name: "Telegram" });
     await userEvent.click(screen.getByRole("button", { name: "Telegram" }));
     expect(screen.getByText("ссылка на статью", { exact: false })).toBeTruthy();
+    expect(screen.getByText("На согласовании")).toBeTruthy();
     await userEvent.click(screen.getByRole("button", { name: "Утвердить анонс" }));
     await screen.findByText("Анонс утвержден");
     expect(calls).toEqual([["a1", "tg", { decision: "approve", content_sha256: "hash-tg", article_sha256: "mock-a1-v1" }]]);

@@ -17,7 +17,7 @@ from sqlalchemy.orm import Session
 from echo_api import access, client_contacts, client_overview, client_slug, domain_moves, index_gate
 from echo_api import brief as brief_svc
 from echo_api import site_baseline as sb
-from echo_api.admin_routes import Admin, require_admin, require_section, require_super_fresh
+from echo_api.admin_routes import Admin, require_admin, require_section, require_super, require_super_fresh
 from echo_api.database import get_db
 from echo_api.models import AppUser, Client, Connection, Membership, Site, now
 from echo_api.publishing import content
@@ -260,9 +260,9 @@ def brief_public(client_id: str, admin: Admin = Depends(require_clients), db: Se
 
 
 @router.post("/clients/{client_id}/brief-public/approve")
-def brief_public_approve(client_id: str, body: BriefShaIn, admin: Admin = Depends(require_super_fresh),
+def brief_public_approve(client_id: str, body: BriefShaIn, admin: Admin = Depends(require_super),
                          db: Session = Depends(get_db)):
-    """Только владелец (super_admin) со свежим входом (передача брифа за пределы России).
+    """Только владелец (super_admin) с действующей сессией (передача брифа за пределы России).
     Просмотрено: версия с полным хешем sha.
     Правка облачного поля делает просмотр недействительным."""
     client = _client(db, client_id)

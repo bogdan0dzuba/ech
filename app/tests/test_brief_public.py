@@ -386,7 +386,7 @@ def test_invisible_characters_do_not_reach_stored_text(web, db, gw):
     assert r.json()["data"]["facts"] == "abc"
 
 
-def test_approve_and_export_need_fresh_login(web, db, gw, monkeypatch):
+def test_approve_allows_valid_older_session_but_export_needs_fresh_login(web, db, gw, monkeypatch):
     from sqlalchemy import text
 
     admin, petr, cid = admin_and_client(web, gw, monkeypatch)
@@ -394,10 +394,27 @@ def test_approve_and_export_need_fresh_login(web, db, gw, monkeypatch):
     v = admin.get(url(cid)).json()
     db.execute(text("UPDATE user_session SET created_at = now() - make_interval(mins => 30)"))
     db.commit()
-    for action in ("/approve", "/export"):
-        r = admin.post(url(cid, action), json=exp(v["full_sha"]), headers=H)
-        assert (r.status_code, r.json()) == (403, {"error": "reauth_required"})
-    assert admin.get(url(cid)).status_code == 200  # смотреть можно и без свежего входа
+    approved = admin.post(url(cid, "/approve"), json={"sha": v["full_sha"]}, headers=H)
+    assert approved.status_code == 200 and approved.json()["approved"] is True
+    db.expire_all()
+    assert db.get(Brief, cid).approved_sha == v["full_sha"]
+    r = admin.post(url(cid, "/export"), json=exp(v["full_sha"]), headers=H)
+    assert (r.status_code, r.json()) == (403, {"error": "reauth_required"})
+    assert admin.get(url(cid)).status_code == 200
+
+
+def test_older_session_without_super_admin_cannot_approve(web, db, gw, monkeypatch):
+    from sqlalchemy import text
+
+    admin, petr, cid = admin_and_client(web, gw, monkeypatch)
+    put(petr, FULL)
+    sha = admin.get(url(cid)).json()["full_sha"]
+    db.execute(text("UPDATE user_session SET created_at = now() - make_interval(mins => 30)"))
+    db.commit()
+    r = petr.post(url(cid, "/approve"), json={"sha": sha}, headers=H)
+    assert (r.status_code, r.json()) == (403, {"error": "admin_only"})
+    db.expire_all()
+    assert db.get(Brief, cid).approved_sha is None
 
 
 SETTING_BYPASSES = [

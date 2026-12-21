@@ -20,6 +20,7 @@ import hashlib
 import re
 import secrets
 import threading
+import unicodedata
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 
@@ -27,7 +28,7 @@ from sqlalchemy import func, select, text, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from echo_api.models import AuditLog, TgChannel, now
+from echo_api.models import AuditLog, NotifyChat, TgChannel, now
 from echo_api.notify import bot as platform_bot
 from echo_api.publishing import crosspost
 from echo_api.telegram_publisher import OK, REJECTED, TelegramApi, TelegramConfig
@@ -113,10 +114,12 @@ class Report:
 
 
 def _clean(value, limit: int = 256) -> str | None:
-    """Строка от Telegram для записи в базу: без NUL (PostgreSQL его не хранит) и без управляющих знаков."""
+    """Строка от Telegram для записи в базу и показа владельцу: без NUL и суррогатов (PostgreSQL их не хранит), без
+    управляющих и невидимых знаков (смена направления, нулевая ширина): по названию отличают свой канал от чужого."""
     if not isinstance(value, str):
         return None
-    return "".join(ch for ch in value if ch >= " " and ch != "\x7f")[:limit] or None
+    shown = "".join(ch for ch in value if unicodedata.category(ch) not in ("Cc", "Cf", "Cs", "Co", "Zl", "Zp"))
+    return shown[:limit].strip() or None
 
 
 def _fail(reply) -> str:
@@ -260,6 +263,10 @@ def confirm(db: Session, checker: Checker, client_id, user_id, found_at: str, *,
         raise ConnectError("busy", 503) from None
     if report.problem is not None:
         raise _refusal(report.problem)
+    # свою строку и строку, которая держит этот канал, берем одним запросом в порядке id: два клиента, которые меняются
+    # каналами одновременно, иначе ждали бы друг друга (взаимная блокировка)
+    db.execute(select(TgChannel.id).where((TgChannel.client_id == client_id) | (TgChannel.chat_id == chat_id))
+               .order_by(TgChannel.id).with_for_update())
     _release_stale(db, client_id, chat_id)
     taken = db.scalar(select(func.count()).select_from(TgChannel).where(
         TgChannel.chat_id == chat_id, TgChannel.client_id != client_id))
@@ -430,6 +437,24 @@ def set_autopost(db: Session, client_id, user_id, on: bool) -> TgChannel:
         crosspost.revoke(db, client_id, "tg", user_id=user_id, now=now())
     db.commit()
     return row
+
+
+def chats(db: Session, client_id) -> list[str]:
+    """Каналы, где бот стоит ради этого клиента: подключенный и найденный по коду, но не подтвержденный."""
+    row = get(db, client_id)
+    return list(dict.fromkeys(c for c in (row.chat_id, row.found_chat_id) if c)) if row is not None else []
+
+
+def used_by_others(db: Session, client_id, chat_id) -> bool:
+    """Бот в этом чате нужен еще кому-то: туда идут анонсы или сводки другого клиента. Выйти из чата значит отключить
+    и его (удаление данных клиента, deletion_revoke)."""
+    channel = select(TgChannel.id).where(
+        TgChannel.client_id != client_id,
+        (TgChannel.chat_id == str(chat_id))
+        | ((TgChannel.found_chat_id == str(chat_id)) & (TgChannel.code_expires_at > now())))
+    digest = select(NotifyChat.id).where(NotifyChat.client_id != client_id, NotifyChat.tg_chat_id == int(chat_id),
+                                         NotifyChat.status != "unlinked")
+    return db.scalar(channel.limit(1)) is not None or db.scalar(digest.limit(1)) is not None
 
 
 @dataclass(frozen=True)

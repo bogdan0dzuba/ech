@@ -233,6 +233,53 @@ describe("«О компании»: синхронизация с серверо�
     setActiveProject(null);
   });
 
+  it("смена проекта: правка, введенная до ответа /api/me нового проекта, уходит в прежний (Issue #623)", async () => {
+    const srv = await fakeServer("ready");
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    const me = vi.fn(async (project?: string) => {
+      const m = (await srv.api.me())!;
+      if (!project) return m;
+      await gate;
+      return { ...m, client: { ...m.client, id: project } };
+    });
+    const api = { ...srv.api, me, selectProject: async () => undefined } as unknown as Api;
+    let switchTo!: (id: string) => Promise<void>;
+    function Grab() {
+      switchTo = useSession().switchProject;
+      return null;
+    }
+    render(
+      <ApiProvider api={api}>
+        <SessionProvider>
+          <Ready>
+            <MemoryRouter>
+              <Grab />
+              <CompanyProfileScreen />
+            </MemoryRouter>
+          </Ready>
+        </SessionProvider>
+      </ApiProvider>,
+    );
+    await screen.findByLabelText("Чем занимается компания", undefined, SLOW);
+    const before = activeProject();
+    let done!: Promise<void>;
+    act(() => {
+      done = switchTo("project-B");
+    });
+    await waitFor(() => expect(me).toHaveBeenLastCalledWith("project-B"));
+    await userEvent.click(screen.getByRole("button", { name: "Больше заявок с сайта" }));
+    expect(activeProject()).toBe(before);
+    await act(async () => {
+      release();
+      await done;
+    });
+    expect(srv.patches().length).toBeGreaterThanOrEqual(1);
+    expect(srv.patches().every((p) => p.project === before)).toBe(true);
+    expect(activeProject()).toBe("project-B");
+    setActiveProject(null);
+  });
+
   clockIt("П3 501: ввод остается на экране, повторов нет, следующая правка тоже не шлется", async (srv) => {
     srv.setPatch(async () => {
       throw new ApiRequestError("not_implemented", 501);

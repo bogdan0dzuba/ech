@@ -81,8 +81,9 @@ def authorized(db, art, now: datetime) -> bool:
         AuditLog.detail["site_url_sha256"].as_string() == _url_hash(activation.site_url)).limit(1)) is not None
 
 
-def approve(db, art, now: datetime) -> bool:
-    """Вызывается под блокировкой клиента. Решения клиента и варианты каналов не меняются."""
+def approvable(db, art) -> bool:
+    """Можно ли согласовать эту версию автоматически: все проверки approve, кроме пакета, оплаты и адреса сайта
+    (site_allowed). Только чтение: этим же пользуется «Ход работы» клиента."""
     if (
         art.source != "import"
         or art.status != "in_review"
@@ -90,7 +91,6 @@ def approve(db, art, now: datetime) -> bool:
         or art.approved_sha256 is not None
         or not _SHA.fullmatch(art.content_sha256 or "")
         or not _COMMIT.fullmatch(art.merge_sha or "")
-        or not site_allowed(db, art.client_id, now)
     ):
         return False
     # Импорт пишет журнал версии. Без записи о происхождении автоматического разрешения нет.
@@ -118,7 +118,12 @@ def approve(db, art, now: datetime) -> bool:
         )
         .limit(1)
     )
-    if changed_or_decided is not None:
+    return changed_or_decided is None
+
+
+def approve(db, art, now: datetime) -> bool:
+    """Вызывается под блокировкой клиента. Решения клиента и варианты каналов не меняются."""
+    if not approvable(db, art) or not site_allowed(db, art.client_id, now):
         return False
     if not content.approve_article(db, art.client_id, art.id, art.content_sha256, user_id=None, role="system", now=now):
         return False

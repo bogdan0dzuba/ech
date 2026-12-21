@@ -6,7 +6,9 @@
 import json
 import logging
 import re
+import threading
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from datetime import timedelta
 from types import SimpleNamespace
@@ -306,6 +308,43 @@ def test_code_outside_a_channel_is_ignored(web, db, bot):
     assert pending(web)["state"] == "waiting"
 
 
+@pytest.mark.parametrize("mark", [{"forward_origin": {"type": "channel"}}, {"forward_date": 1},
+                                  {"forward_from_chat": {"id": 1}}])
+def test_forwarded_code_proves_nothing(web, db, bot, mark):
+    """Код опубликовал у себя посторонний, а админ чужого канала переслал пост к себе."""
+    sign_in(web)
+    code = take_code(web)
+    data = channel_post(next(UID), code)
+    data["channel_post"].update(mark)
+    assert post_update(web, data).status_code == 200
+    assert pending(web)["state"] == "waiting"
+    post_code(web, code)  # тот же код, опубликованный в канале, по-прежнему годится
+    assert pending(web)["state"] == "found"
+
+
+def test_code_must_be_the_whole_post():
+    code = "kanal-" + "a" * 22
+    assert tg_channel.code_in(code) == code and tg_channel.code_in(" /start %s " % code) == code
+    for text_value in (code + "b", "a" + code, code + " и текст", code[:-1], None, 5):
+        assert tg_channel.code_in(text_value) is None
+
+
+@pytest.mark.parametrize("chat_id", [-5, 5, -100123, -10012345678901234567])
+def test_strange_channel_id_is_not_remembered(web, db, bot, chat_id):
+    sign_in(web)
+    assert tg_channel.redeem(db, take_code(web), chat_id, "Канал", None) is False
+    db.rollback()
+    assert pending(web)["state"] == "waiting"
+
+
+def test_invisible_characters_are_removed_from_channel_title(web, db, bot):
+    sign_in(web)
+    post_code(web, take_code(web), title="Ку\u200bхни\u202e \u2028")
+    assert pending(web)["channel_title"] == "Кухни"
+    assert tg_channel._clean("Ку\u2028х\u2029ни") == "Кухни"
+    assert tg_channel._clean("a\ud800\x00\x7f🙂") == "a🙂" and tg_channel._clean("\u200b ") is None
+
+
 def test_expired_code_finds_nothing_and_expired_find_is_not_confirmed(web, db, bot):
     sign_in(web)
     code = take_code(web)
@@ -484,11 +523,13 @@ def test_disconnect_erases_everything_and_is_idempotent(web, db, bot):
 def test_channel_cannot_be_taken_from_working_connection(web, db, bot, gw):
     sign_in(web)
     assert connect(web).status_code == 200
+    cid = row(db).client_id
     other = web_user(gw, "4004", "kirill")
     r = connect(web, other)
     assert (r.status_code, r.json()) == (409, {"error": "channel_taken"})
-    assert row(db).status == "active"
-    assert len(db.scalars(select(TgChannel).where(TgChannel.chat_id.is_not(None))).all()) == 1
+    db.expire_all()
+    held = db.scalars(select(TgChannel).where(TgChannel.chat_id.is_not(None))).all()
+    assert [(r.client_id, r.status) for r in held] == [(cid, "active")]
 
 
 def test_new_owner_takes_channel_after_removing_the_bot(web, db, bot, gw):
@@ -525,6 +566,66 @@ def test_old_client_bot_token_is_erased_on_reconnect_and_disconnect(web, db, bot
         assert act().status_code == 200
         assert row(db).token_enc is None and row(db).token_last4 is None
         unlimit(db)
+
+
+def test_two_clients_confirm_one_channel_at_once(web, db, bot, gw):
+    """Второй успел закрепить канал между проверкой и записью: отвечает уникальный индекс, а не ошибка 500."""
+    sign_in(web)
+    post_code(web, take_code(web))
+    cid, found_at, bind = row(db).client_id, pending(web)["found_at"], db.get_bind()
+    web_user(gw, "4004", "kirill")
+    rival = db.scalar(select(Client.id).where(Client.id != cid))
+    db.rollback()
+    original = tg_channel._audit
+
+    def rush(session, client_id, user_id, action, **kw):
+        if action == "tg.connect":
+            with Session(bind=bind) as other:
+                other.add(TgChannel(client_id=rival, status="active", chat_id=str(CHAT)))
+                other.commit()
+        original(session, client_id, user_id, action, **kw)
+
+    with pytest.MonkeyPatch.context() as mp, pytest.raises(tg_channel.ConnectError) as e:
+        mp.setattr(tg_channel, "_audit", rush)
+        tg_channel.confirm(db, tg_channel.Checker(transport=bot.transport), cid, None, found_at, consent=True,
+                           consent_version=VERSION)
+    assert e.value.code == "channel_taken"
+    db.expire_all()
+    assert db.scalar(select(TgChannel.client_id).where(TgChannel.status == "active")) == rival
+
+
+def test_clients_swapping_channels_do_not_deadlock(web, db, bot, gw):
+    """А держит канал P и подтверждает Q, Б держит Q и подтверждает P, оба прежних подключения ждут действия."""
+    sign_in(web)
+    other_chat = -1009876543210
+    assert connect(web).status_code == 200
+    rival = web_user(gw, "4004", "kirill")
+    assert connect(web, rival, other_chat).status_code == 200
+    unlimit(db)
+    post_code(web, take_code(web), other_chat)
+    post_code(web, take_code(rival), CHAT)
+    db.execute(text("UPDATE tg_channel SET status = 'needs_action', reason = 'bot_removed'"))
+    db.commit()
+    jobs = [(r.client_id, r.found_at.isoformat()) for r in db.scalars(select(TgChannel)).all()]
+    db.rollback()
+    bind, start = db.get_bind(), threading.Barrier(2)
+
+    class Together(tg_channel.Checker):
+        def check(self, token, chat_id):
+            report = super().check(token, chat_id)
+            start.wait(10)
+            return report
+
+    def run(job):
+        with Session(bind=bind) as session:
+            tg_channel.confirm(session, Together(transport=bot.transport), job[0], None, job[1], consent=True,
+                               consent_version=VERSION)
+
+    with ThreadPoolExecutor(2) as pool:
+        for done in [pool.submit(run, job) for job in jobs]:
+            done.result(timeout=30)
+    db.expire_all()
+    assert {r.status for r in db.scalars(select(TgChannel)).all()} == {"active"}
 
 
 def test_database_refuses_second_owner_of_channel(web, db, bot, gw):
@@ -581,6 +682,28 @@ def test_stale_or_foreign_member_event_changes_nothing(web, db, bot):
     past(db)
     deliver(web, make=rights, can_post=True)
     assert row(db).status == "active"
+
+
+def test_member_event_of_the_same_second_counts(web, db, bot):
+    """Время события Telegram в целых секундах: событие сразу после подключения «раньше» его на доли секунды."""
+    sign_in(web)
+    connect(web)
+    at = row(db).created_at
+    db.rollback()
+    tg_channel.on_bot_member(db, CHAT, {"status": "left"}, at - timedelta(milliseconds=900))
+    db.commit()
+    assert row(db).reason == "bot_removed"
+
+
+def test_bot_change_overrides_lost_right(web, db, bot):
+    """«Нет права» снимается кнопкой «Проверить», но нового бота в канале нет: нужен новый код."""
+    sign_in(web)
+    connect(web)
+    past(db)
+    deliver(web, make=rights, can_post=False)
+    assert tg_channel.bot_changed(db) == 1
+    db.commit()
+    assert row(db).reason == "bot_changed"
 
 
 def test_other_bot_or_no_bot_makes_channels_wait(web, db, bot):
@@ -668,6 +791,34 @@ def test_check_result_does_not_override_removed_bot(web, db, bot):
 
     tg_channel.recheck(db, Late(), cid, None)
     assert row(db).reason == "bot_removed"
+
+
+def test_check_result_does_not_touch_new_connection(web, db, bot):
+    """Пока шла проверка, тот же канал подключили заново: отказ прежней проверки его не гасит."""
+    sign_in(web)
+    connect(web)
+    unlimit(db)
+    cid, bind = row(db).client_id, db.get_bind()
+
+    class Late(tg_channel.Checker):
+        def check(self, token, chat_id):
+            with Session(bind=bind) as other:
+                other.execute(text("UPDATE tg_channel SET created_at = now() + interval '1 second'"))
+                other.commit()
+            return tg_channel.Report("bot_not_admin", chat_id=chat_id)
+
+    tg_channel.recheck(db, Late(), cid, None)
+    assert row(db).status == "active"
+
+
+def test_check_is_rate_limited(web, db, bot):
+    sign_in(web)
+    connect(web)
+    unlimit(db)
+    assert web.post(URL + "/check", headers=H).status_code == 200
+    calls = len(bot.calls)
+    r = web.post(URL + "/check", headers=H)
+    assert (r.status_code, r.json()) == (429, {"error": "rate_limited"}) and len(bot.calls) == calls
 
 
 def test_service_hold_blocks_connection_and_calls(web, db, bot):
@@ -962,6 +1113,7 @@ def test_mark_problem_only_for_the_same_channel_and_client_reason(web, db, bot):
 @pytest.mark.parametrize("reply,want", [
     (None, "revoked"),
     ((403, {"ok": False, "error_code": 403, "description": "Forbidden: bot is not a member"}), "revoked"),
+    ((400, {"ok": False, "error_code": 400, "description": "Bad Request"}), "not_confirmed"),
     ((502, {"ok": False, "description": "Bad Gateway"}), "not_confirmed"),
 ])
 def test_deletion_erases_channel_and_bot_leaves(web, db, bot, reply, want):
@@ -977,6 +1129,139 @@ def test_deletion_erases_channel_and_bot_leaves(web, db, bot, reply, want):
     assert bot.calls[-1] == ("leaveChat", {"chat_id": str(CHAT)})
     assert dr._tg_channel(db, cid, gw) == "none"
     assert "tg_channel" not in dr.live_access(db, cid) and row(db).chat_id is None
+
+
+def leaving(bot):
+    from echo_api import deletion_revoke as dr
+
+    return dr.Gateways(telegram=tp.TelegramApi(tp.TelegramConfig(TOKEN), bot.transport))
+
+
+def left(bot):
+    return [fields["chat_id"] for method, fields in bot.calls if method == "leaveChat"]
+
+
+def test_deletion_keeps_bot_in_channel_with_digests_of_another_client(web, db, bot, gw):
+    """Бот один: анонсы удаляемого клиента и сводки действующего идут в один канал."""
+    from echo_api import deletion_revoke as dr
+
+    sign_in(web)
+    connect(web)
+    cid = row(db).client_id
+    web_user(gw, "4004", "kirill")
+    alive = db.scalar(select(Client.id).where(Client.id != cid))
+    chat = NotifyChat(client_id=alive, tg_chat_id=CHAT, chat_type="channel")
+    db.add(chat)
+    db.commit()
+    assert dr._tg_channel(db, cid, leaving(bot)) == "shared" and left(bot) == []
+    assert row(db).status == "revoked" and row(db).chat_id is None  # у нас канал удаляемого стерт
+    chat.status = "unlinked"
+    db.commit()
+    connect(web)
+    assert dr._tg_channel(db, cid, leaving(bot)) == "revoked" and left(bot) == [str(CHAT)]
+
+
+def test_deletion_keeps_bot_in_channel_with_posts_of_another_client(web, db, bot, gw):
+    from echo_api import deletion_revoke as dr
+
+    sign_in(web)
+    connect(web)
+    web_user(gw, "4004", "kirill")
+    gone = db.scalar(select(Client.id).where(Client.id != row(db).client_id))
+    db.add_all([NotifyChat(client_id=gone, tg_chat_id=CHAT, chat_type="channel"),
+                NotifyChat(client_id=gone, tg_chat_id=-300, chat_type="group")])
+    db.commit()
+    assert dr._telegram(db, gone, leaving(bot)) == {"left": 1, "failed": 0, "private": 0, "shared": 1}
+    assert left(bot) == [-300] and row(db).status == "active"
+
+
+def test_own_digests_and_posts_in_one_channel_do_not_hold_the_bot(web, db, bot):
+    from echo_api import deletion_revoke as dr
+
+    sign_in(web)
+    connect(web)
+    cid = row(db).client_id
+    db.add(NotifyChat(client_id=cid, tg_chat_id=CHAT, chat_type="channel"))
+    db.commit()
+    assert dr._telegram(db, cid, leaving(bot)) == {"left": 1, "failed": 0, "private": 0}
+    assert left(bot) == [CHAT]
+
+
+def two_clients(web, db, gw):
+    """Удаляемый клиент с подключенным каналом и действующий: (id первого, id второго, браузер второго)."""
+    sign_in(web)
+    connect(web)
+    gone = row(db).client_id
+    other = web_user(gw, "4004", "kirill")
+    return gone, db.scalar(select(Client.id).where(Client.id != gone)), other
+
+
+@pytest.mark.parametrize("live,want", [(True, "shared"), (False, "revoked")])
+def test_channel_found_by_another_client_holds_the_bot_while_code_lives(web, db, bot, gw, live, want):
+    from echo_api import deletion_revoke as dr
+
+    gone, alive, other = two_clients(web, db, gw)
+    post_code(web, take_code(other))
+    if not live:
+        db.execute(text("UPDATE tg_channel SET code_expires_at = now() - interval '1 minute' WHERE client_id = :c"),
+                   {"c": alive})
+        db.commit()
+    assert dr._tg_channel(db, gone, leaving(bot)) == want
+    assert left(bot) == ([] if live else [str(CHAT)])
+
+
+def test_digests_in_another_chat_or_own_digests_do_not_hold_the_bot(web, db, bot, gw):
+    from echo_api import deletion_revoke as dr
+
+    gone, alive, _ = two_clients(web, db, gw)
+    db.add_all([NotifyChat(client_id=alive, tg_chat_id=CHAT - 1, chat_type="channel"),
+                NotifyChat(client_id=gone, tg_chat_id=CHAT, chat_type="channel")])
+    db.commit()
+    assert dr._tg_channel(db, gone, leaving(bot)) == "revoked" and left(bot) == [str(CHAT)]
+
+
+@pytest.mark.parametrize("held,reply,want", [
+    (True, (400, {"ok": False, "error_code": 400, "description": "Bad Request"}), "not_confirmed"),
+    (True, None, "shared"),
+    (False, None, "revoked"),
+])
+def test_worst_result_of_two_channels_is_reported(web, db, bot, gw, held, reply, want):
+    """Подключен один канал, найден другой: итог один, и человек видит то, что еще надо сделать руками."""
+    from echo_api import deletion_revoke as dr
+
+    gone, alive, _ = two_clients(web, db, gw)
+    if held:
+        db.add(NotifyChat(client_id=alive, tg_chat_id=CHAT, chat_type="channel"))
+        db.commit()
+    unlimit(db)
+    post_code(web, take_code(web), CHAT - 1)
+    bot.leave_reply = reply
+    assert dr._tg_channel(db, gone, leaving(bot)) == want
+    assert left(bot) == ([] if held else [str(CHAT)]) + [str(CHAT - 1)]
+
+
+def test_deletion_leaves_found_but_not_confirmed_channel(web, db, bot):
+    from echo_api import deletion_revoke as dr
+
+    sign_in(web)
+    post_code(web, take_code(web))
+    cid = row(db).client_id
+    assert dr._tg_channel(db, cid, leaving(bot)) == "revoked" and left(bot) == [str(CHAT)]
+    assert row(db).found_chat_id is None
+    assert dr._tg_channel(db, cid, leaving(bot)) == "none"
+
+
+def test_deletion_survives_telegram_failure(web, db, bot):
+    from echo_api import deletion_revoke as dr
+
+    sign_in(web)
+    connect(web)
+
+    def broken(*a, **kw):
+        raise RuntimeError("сеть")
+
+    assert dr._tg_channel(db, row(db).client_id, dr.Gateways(telegram=SimpleNamespace(call=broken))) == "not_confirmed"
+    assert row(db).status == "revoked"
 
 
 def test_revoke_all_includes_the_channel(web, db, bot):

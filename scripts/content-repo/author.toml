@@ -1,0 +1,27 @@
+# ШАБЛОН настроек исполнителя статей: копируется в корень закрытого репозитория (docs/AUTHOR-CYCLE.md, раздел 2).
+# Модель, цены и лимиты согласует владелец. Менять строку mode на trial или on можно только после его ответа.
+mode = "off"
+clients = []
+
+# рублей на все проекты вместе; день и месяц по Москве
+day_rub = 100
+month_rub = 100
+
+articles_per_run = 1
+trial_articles = 1
+lead_days = 7
+topics_total = 75
+
+# потолок цены, рублей за миллион токенов: дороже запрос не идет
+[author]
+model = "google/gemini-3.8-flash"
+max_in = 170
+max_out = 850
+
+[editor]
+model = "anthropic/claude-haiku-5.5"
+max_in = 25
+max_out = 110
+
+# какая тема клиента первая: клиент = "slug темы"
+[first]

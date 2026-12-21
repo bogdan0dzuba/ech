@@ -61,6 +61,7 @@ export function TelegramAccess() {
   const waiting = owner && !hidden && data?.pending?.state === "waiting";
   useEffect(() => {
     if (!waiting) return;
+    const before = data;
     let stop = false;
     let timer = 0;
     const tick = async () => {
@@ -71,7 +72,8 @@ export function TelegramAccess() {
         if (r && r.pending?.state !== "waiting") {
           setCode(null);
           setData(r);
-          if (!r.pending) setError(telegramReason("code_expired"));
+          // ожидания больше нет: код догорел или канал подключили в другой вкладке, тогда состояние уже другое
+          if (!r.pending && r.status === before?.status && r.checked_at === before.checked_at) setError(telegramReason("code_expired"));
           return;
         }
       }

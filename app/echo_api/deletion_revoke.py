@@ -12,8 +12,10 @@
 | WordPress | удаление пароля приложения на сайте по uuid, стирание у нас | revoked, not_confirmed, none |
 | Репозиторий сайта | отзыв токена в GitHub, стирание у нас | revoked, not_confirmed, none |
 | Репозиторий сайта, приложение | стирание у нас, установку удаляет клиент | erased_client_must_revoke, none |
-| Канал клиента | канал стирается у нас, общий бот выходит из канала | revoked, not_confirmed (бот мог остаться), none |
-| Telegram | бот выходит из групп и каналов, чаты отвязываются, сводки отменяются | {left, failed, private}, none |
+| Канал клиента | стирание у нас, общий бот выходит из канала | revoked, not_confirmed (бот остался), shared, none |
+| Telegram | бот выходит из групп и каналов, чаты и сводки отменяются | {left, failed, private, shared}, none |
+
+shared: бот остался в канале или группе, потому что они нужны и другому клиенту.
 
 Итог хранится без значений: ни токенов, ни адресов сайтов, ни id чатов; пишется по виду сразу после его шага.
 Повторный вызов (команда revoke до сухого прогона) не затирает прежний итог словом none: стертый токен второй раз
@@ -160,6 +162,10 @@ def _telegram(db: Session, client_id, gw: Gateways):
         if kind == "private":
             result["private"] += 1  # из личного чата бот не выходит; сводок больше нет: чат отвязан
             continue
+        if tg_channel.used_by_others(db, client_id, chat_id):
+            result["shared"] = result.get("shared", 0) + 1  # бот остается: чатом пользуется другой клиент
+            continue
+        db.rollback()
         try:
             ok = api is not None and api.call("leaveChat", {"chat_id": chat_id}).kind == OK
         except Exception:  # noqa: BLE001 - чат отвязан у нас; бота из группы удаляет клиент
@@ -169,11 +175,19 @@ def _telegram(db: Session, client_id, gw: Gateways):
 
 
 def _tg_channel(db: Session, client_id, gw: Gateways) -> str:
-    """Канал клиента для анонсов: стираем у нас, и общий бот выходит из канала (токена клиента здесь нет)."""
-    row = tg_channel.get(db, client_id)
-    chat_id = row.chat_id if row is not None else None
-    if not tg_channel.revoke(db, client_id, None, reason="client"):  # commit внутри
-        return NONE
+    """Канал клиента для анонсов: стираем у нас, и общий бот выходит из канала (токена клиента здесь нет). Найденный, но
+    не подтвержденный канал тоже: бота туда добавили ради этого клиента. `shared`: у нас стерто, бот остался, потому что
+    каналом пользуется другой клиент."""
+    chats = tg_channel.chats(db, client_id)
+    tg_channel.revoke(db, client_id, None, reason="client")  # commit внутри
+    results = {_leave(db, client_id, gw, chat_id) for chat_id in chats}
+    return next((r for r in ("not_confirmed", "shared", "revoked") if r in results), NONE)
+
+
+def _leave(db: Session, client_id, gw: Gateways, chat_id: str) -> str:
+    if tg_channel.used_by_others(db, client_id, chat_id):
+        db.rollback()
+        return "shared"
     try:
         api = gw.telegram(db)
         db.rollback()

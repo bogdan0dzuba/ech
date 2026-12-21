@@ -794,5 +794,82 @@ class GenBranchBoundary(unittest.TestCase):
         self.assertEqual(self.run_check("gen/c-1a2b3c4d/2026-12-16-1")[0], 1)
 
 
+
+AUTHOR = Path(__file__).resolve().parent / "content-repo" / "author.yml"
+AUTHOR_TOML = AUTHOR.with_suffix(".toml")
+
+
+class AuthorTemplate(unittest.TestCase):
+    """Почасовой исполнитель (Issue #625, docs/AUTHOR-CYCLE.md): ключ у одного шага, код из main ech, шаблон не платит."""
+
+    def setUp(self):
+        import yaml
+        text = AUTHOR.read_text(encoding="utf-8")
+        self.code = "\n".join(l for l in text.splitlines() if not l.lstrip().startswith("#"))
+        self.doc = yaml.safe_load(text)
+        self.on = self.doc[True]  # YAML 1.1 читает ключ on как true
+        self.job = self.doc["jobs"]["author"]
+        self.steps = self.job["steps"]
+
+    def test_only_schedule_and_manual_trigger(self):
+        self.assertEqual(set(self.on), {"schedule", "workflow_dispatch"})
+        self.assertEqual(self.on["schedule"], [{"cron": "35 * * * *"}])
+        command = self.on["workflow_dispatch"]["inputs"]["command"]
+        self.assertEqual((command["default"], set(command["options"])), ("status", {"run", "status", "release", "init"}))
+
+    def test_model_key_only_in_run_step(self):
+        self.assertEqual(self.code.count("secrets."), 1)
+        with_key = [s["name"] for s in self.steps if "secrets." in str(s)]
+        self.assertEqual(with_key, ["Проход"])
+        self.assertEqual(self.steps[-1]["env"]["ROUTER_AI_RU"], "${{ secrets.router_ai_ru }}")
+
+    def test_rights_branch_and_single_run(self):
+        self.assertEqual(self.doc["permissions"], {})
+        self.assertEqual(self.job["permissions"], {"contents": "write", "id-token": "write"})
+        self.assertEqual(self.job["if"], "${{ github.ref == 'refs/heads/main' }}")
+        self.assertEqual(self.doc["concurrency"], {"group": "author", "cancel-in-progress": False})
+        self.assertNotIn("upload-artifact", self.code)
+
+    def test_rules_from_ech_main_by_pinned_sha(self):
+        ech = next(s["with"] for s in self.steps if s.get("with", {}).get("repository"))
+        self.assertEqual((ech["repository"], ech["ref"], ech["persist-credentials"]),
+                         ("bogdan0dzuba/ech", "${{ steps.pin.outputs.sha }}", False))
+        self.assertIn("^[0-9a-f]{40}$", self.code)
+        self.assertIn("git -C ech merge-base --is-ancestor HEAD origin/main", self.code)
+
+    def test_no_expression_inside_shell(self):
+        for step in self.steps:
+            self.assertNotIn("${{", step.get("run", ""), step.get("name"))
+
+    def test_server_expects_this_file(self):
+        source = (AUTHOR.parents[2] / "app" / "echo_api" / "github_oidc.py").read_text(encoding="utf-8")
+        self.assertIn(".github/workflows/author.yml", source)
+
+    def test_schedule_pays_only_when_on(self):
+        script = next(s["run"] for s in self.steps if s.get("id") == "pin")
+        for event, mode, go in (("schedule", "off", "0"), ("schedule", "trial", "0"), ("schedule", "on", "1"),
+                                ("workflow_dispatch", "off", "1"), ("workflow_dispatch", "trial", "1")):
+            with self.subTest(event=event, mode=mode), tempfile.TemporaryDirectory() as tmp:
+                Path(tmp, "author.toml").write_text(f'mode = "{mode}"\n', encoding="utf-8")
+                Path(tmp, "ech.sha").write_text("a" * 40 + "\n", encoding="utf-8")
+                out = Path(tmp, "out")
+                subprocess.run(["bash", "-e", "-o", "pipefail", "-c", script], cwd=tmp, check=True, capture_output=True,
+                               env={"PATH": os.environ["PATH"], "EVENT": event, "GITHUB_OUTPUT": str(out)})
+                self.assertIn(f"go={go}\n", out.read_text(encoding="utf-8"))
+
+    def test_unknown_mode_fails(self):
+        script = next(s["run"] for s in self.steps if s.get("id") == "pin")
+        with tempfile.TemporaryDirectory() as tmp:
+            Path(tmp, "author.toml").write_text('mode = "always"\n', encoding="utf-8")
+            r = subprocess.run(["bash", "-e", "-o", "pipefail", "-c", script], cwd=tmp, capture_output=True,
+                               env={"PATH": os.environ["PATH"], "EVENT": "schedule", "GITHUB_OUTPUT": str(Path(tmp, "out"))})
+        self.assertNotEqual(r.returncode, 0)
+
+    def test_settings_template_is_valid_and_off(self):
+        import author_cycle
+        cfg = author_cycle.load_config(AUTHOR_TOML)
+        self.assertEqual((cfg.mode, cfg.clients), ("off", ()))
+
+
 if __name__ == "__main__":
     unittest.main()

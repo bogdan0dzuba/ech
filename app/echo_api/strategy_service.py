@@ -120,6 +120,19 @@ def _pins(db: Session, client_id, site: Site) -> dict:
             for r in rows}
 
 
+def _open_pins(db: Session, client_id, site: Site) -> dict:
+    """Закрепления, которые еще держат место в плане: без тех, по которым статья уже написана после замены. Иначе
+    выполненная замена занимала бы место новой темы в каждом следующем плане. В хеш решений входят все закрепления."""
+    from echo_api import generation_input as gen  # модули ссылаются друг на друга
+
+    rows = db.scalars(select(StrategyTopicPin).where(StrategyTopicPin.client_id == client_id,
+                                                     StrategyTopicPin.site_id == site.id)).all()
+    written = dict(db.execute(select(Article.slug, Article.created_at).where(Article.client_id == client_id)).all())
+    done = {st.topic_key(r.query) for r in rows
+            if (at := written.get(gen.translit(r.query))) is not None and at > r.pinned_at}
+    return {k: v for k, v in _pins(db, client_id, site).items() if k not in done}
+
+
 def _notes(db: Session, client_id, site: Site) -> dict:
     rows = db.scalars(select(StrategyTopicNote).where(StrategyTopicNote.client_id == client_id,
                                                       StrategyTopicNote.site_id == site.id)).all()
@@ -323,22 +336,28 @@ def _check_first_draft(db: Session, site: Site, delivery: StrategyTopicSet) -> N
         raise StrategyError("draft_not_ready")
 
 
-def build(db: Session, client_id, user_id, *, delivery: StrategyTopicSet | None = None) -> Strategy:
+def build(db: Session, client_id, user_id, *, delivery: StrategyTopicSet | None = None,
+          follow_up: bool = False) -> Strategy:
     """Ручная сборка читает здоровье до блокировки. При доставке блокировка уже взята вместе с записью набора.
-    В этом случае сбой необязательного источника откатывает только точку сохранения (PR 465, B1)."""
+    В этом случае сбой необязательного источника откатывает только точку сохранения (PR 465, B1).
+    Системные сборки: `delivery` это первый черновик после набора тем, `follow_up` это черновик следующего плана
+    (`strategy_next`, звать через его `run`). Условия обеих проверяются здесь под блокировкой сайта."""
+    from echo_api import strategy_next  # модули ссылаются друг на друга
+
+    system = delivery is not None or follow_up
     _site_required(db, client_id)
     if not work_access.allows(db, client_id, "strategy"):
         raise StrategyError("work_unavailable")
     health = None
     try:
-        if delivery is None:
+        if not system:
             health = site_health.build(db, client_id)
         else:
             with db.begin_nested():
                 health = site_health.build(db, client_id, nested=True)
     except Exception:  # noqa: BLE001 - числа источников необязательны: без них «нет данных»
         log.warning("стратегия: здоровье сайта не собрано (%s)", type(sys.exc_info()[1]).__name__)
-        if delivery is None:
+        if not system:
             db.rollback()
     db.expire_all()  # сайт читается заново из базы: адрес мог смениться, пока собиралось здоровье (до сборки записей нет)
     site = _site_required(db, client_id)
@@ -357,6 +376,7 @@ def build(db: Session, client_id, user_id, *, delivery: StrategyTopicSet | None 
         _check_first_draft(db, site, delivery)
         if ts is None or ts.id != delivery.id:
             raise StrategyError("draft_not_ready")
+    known = strategy_next.check(db, client_id, site, ts) if follow_up else None
     topic_set = None
     if ts is not None:
         topic_set = {"source": ts.source, "generator": ts.generator, "brief_sha": ts.brief_sha,
@@ -377,13 +397,17 @@ def build(db: Session, client_id, user_id, *, delivery: StrategyTopicSet | None 
                       articles=_articles(db, client_id), vetoes=vetoes, month_articles=month,
                       brief_sha=cloud_brief_sha(db, client_id),
                       google={"gsc": bool(site.gsc_site_url), "ga4": bool(site.ga4_property_id)},
-                      page_index=index, reviews=reviews, yandex=yandex, month_note=month_note, pins=pins)
+                      page_index=index, reviews=reviews, yandex=yandex, month_note=month_note,
+                      pins=_open_pins(db, client_id, site),
+                      writable=strategy_next.writable(db, client_id, ts) if follow_up else None)
     if delivery is not None:
         # Обновления не идут в генерацию. Новая тема в резерве за пределом месяца тоже не дает задания автору.
         chosen = set(result["month_plan"]["topics"])
         if (result["brief_sha"] != delivery.brief_sha or result["pages"]["status"] != "ok"
                 or not any(t["key"] in chosen and t["decision"] == "new" for t in result["topics"])):
             raise StrategyError("draft_not_ready")
+    if follow_up:
+        strategy_next.accept(db, client_id, result, known)
     inputs = [
         {"name": "brief", "status": "ok" if brief_row and brief_row.data else "no_data",
          "at": _iso(brief_row.updated_at) if brief_row else None, "ref": result["brief_sha"]},
@@ -407,7 +431,7 @@ def build(db: Session, client_id, user_id, *, delivery: StrategyTopicSet | None 
                    topic_set_id=ts.id if ts else None, veto_sha=_veto_sha(vetoes, pins), inputs=inputs, result=result,
                    plan_sha=st.plan_sha(result), built_at=now(), built_by=user_id)
     db.add(row)
-    role = "system" if delivery is not None else "client"
+    role = "system" if system else "client"
     db.add(AuditLog(client_id=client_id, actor_user_id=user_id, actor_role=role, action="strategy.build",
                     object_id=str(row.id), detail={"version": version}))
     db.flush()
@@ -415,8 +439,10 @@ def build(db: Session, client_id, user_id, *, delivery: StrategyTopicSet | None 
 
 
 def latest(db: Session, client_id, site: Site) -> Strategy | None:
+    """Последняя версия. Поля читаются из базы заново: версию могли согласовать, пока вызывающий ждал блокировку, а
+    объект сеанса прочитан до нее (1267, С1: система перезаписывала согласование клиента)."""
     return db.scalar(select(Strategy).where(Strategy.client_id == client_id, Strategy.site_id == site.id)
-                     .order_by(Strategy.version.desc()).limit(1))
+                     .order_by(Strategy.version.desc()).limit(1).execution_options(populate_existing=True))
 
 
 def _stale(db: Session, row: Strategy, site: Site, ts: StrategyTopicSet | None, vetoes: dict) -> list:
@@ -504,7 +530,7 @@ def _hide_google(source):
 def view(db: Session, client_id, hide_google: bool = False) -> dict:
     site = site_of(db, client_id)
     out = {"site": site.url if site else None, "strategy": None, "versions": [], "topic_set": None, "vetoes": [],
-           "stale": [], "builds_left": 0}
+           "stale": [], "builds_left": 0, "auto_approve": auto_approves(db, client_id)}
     if site is None:
         return out
     ts = topic_set_of(db, client_id, site)
@@ -530,11 +556,15 @@ def view(db: Session, client_id, hide_google: bool = False) -> dict:
         out["strategy"] = {"version": row.version, "built_at": _iso(row.built_at), "inputs": row.inputs,
                            "result": result, "plan_sha": row.plan_sha, "approved_at": _iso(row.approved_at),
                            "approved": row.approved_sha is not None and row.approved_sha == row.plan_sha}
+        out["strategy"]["approved_by_system"] = db.scalar(select(AuditLog.id).where(
+            AuditLog.client_id == client_id, AuditLog.action == APPROVED_BY_SYSTEM,
+            AuditLog.object_id == str(row.id)).limit(1)) is not None
         out["strategy"]["generation"] = _generation_state(db, client_id, row)
         out["stale"] = _stale(db, row, site, ts, vetoes)
         # плановые даты, этап по теме, резерв и возможность замены (приоритет 3 владельца 18.12.2026)
         out["strategy"]["plan"] = plan_mod.view(db, client_id, result, vetoes, out["strategy"]["approved"],
-                                                row.approved_at, out["strategy"]["generation"], out["stale"])
+                                                row.approved_at, out["strategy"]["generation"], out["stale"],
+                                                swap_approved=out["auto_approve"])
     return out
 
 
@@ -614,8 +644,10 @@ MAX_NOTE = 1000
 
 def swap(db: Session, client_id, user_id, out_key, in_key) -> None:
     """Явная замена темы плана темой из резерва (приоритет 3 владельца 18.12.2026). Только в актуальном несогласованном
-    плане: согласованный план неизменен (хеш согласован), в нем остаются комментарий и отклонение. Замененная тема
-    отклоняется клиентом с причиной «заменена», выбранная закрепляется на ее месте (`StrategyTopicPin.slot`), потолок
+    плане: согласованный план неизменен (хеш согласован), в нем остаются комментарий и отклонение. Если планы согласует
+    система, клиент не успел бы заменить тему до согласования, поэтому замена доступна и после: прежний план теряет
+    замененную тему, выбранная войдет в следующую версию. Тему, по которой статья уже написана, в этом режиме заменить
+    нельзя: вместо замены вышла бы статья сверх нее. Замененная тема отклоняется клиентом с причиной «заменена», выбранная закрепляется на ее месте (`StrategyTopicPin.slot`), потолок
     статей в месяц и порядок остальных тем не меняются. Новая версия собирается следующим шагом (версия устарела:
     vetoes_changed). Возврат замененной темы отменяет замену."""
     for k in (out_key, in_key):
@@ -628,7 +660,8 @@ def swap(db: Session, client_id, user_id, out_key, in_key) -> None:
     row = latest(db, client_id, site)
     if row is None:
         raise StrategyError("topic_not_found", 404)
-    if row.approved_sha is not None:
+    auto = auto_approves(db, client_id)
+    if row.approved_sha is not None and not auto:
         raise StrategyError("already_approved")
     vetoes = _vetoes(db, client_id, site)
     if _stale(db, row, site, topic_set_of(db, client_id, site), vetoes):
@@ -643,6 +676,8 @@ def swap(db: Session, client_id, user_id, out_key, in_key) -> None:
         raise StrategyError("topic_not_found", 404)
     if in_key in plan_keys:
         raise StrategyError("already_in_plan")
+    if auto and plan_mod.progress(db, client_id, [by_key[out_key]], True, None, [], list(by_key.values()))[0]["article_id"]:
+        raise StrategyError("already_written")
     if card.get("decision") not in plan_mod.PRESENT or in_key in vetoes:
         raise StrategyError("not_in_reserve")
     out_card = by_key[out_key]
@@ -807,10 +842,34 @@ def review_view(db: Session, client_id) -> dict:
     return out
 
 
-def approve(db: Session, client_id, user_id, version, plan_sha) -> Strategy:
-    """Согласовать план месяца последней версии. Только если версия последняя, не устарела и клиент видел тот же план."""
+APPROVAL_MODE = "strategy.approval_mode"
+APPROVED_BY_SYSTEM = "strategy.approve_system"
+
+
+def auto_approves(db: Session, client_id) -> bool:
+    """Согласует ли планы месяца система (решение 1267): да, пока владелец проекта не взял это на себя. Режим это
+    последняя запись журнала клиента: журнал живет, пока жив клиент, отдельной таблицы не нужно."""
+    detail = db.scalar(select(AuditLog.detail).where(AuditLog.client_id == client_id, AuditLog.action == APPROVAL_MODE)
+                       .order_by(AuditLog.id.desc()).limit(1))
+    return (detail or {}).get("auto") is not False
+
+
+def set_approval_mode(db: Session, client_id, user_id, auto: bool) -> None:
+    """Кто согласует планы месяца. Уже согласованный план режим не меняет."""
+    _lock(db, _site_required(db, client_id))
+    if auto_approves(db, client_id) is not auto:
+        db.add(AuditLog(client_id=client_id, actor_user_id=user_id, actor_role="client", action=APPROVAL_MODE,
+                        detail={"auto": auto}))
+        db.flush()
+
+
+def approve(db: Session, client_id, user_id, version, plan_sha, *, system: bool = False) -> Strategy:
+    """Согласовать план месяца последней версии. Только если версия последняя, не устарела и клиент видел тот же план.
+    `system`: согласует сервер (звать через `strategy_next.approve_ready`), режим проверяется под блокировкой."""
     site = _site_required(db, client_id)
     _lock(db, site)
+    if system and not auto_approves(db, client_id):
+        raise StrategyError("client_approves")
     row = latest(db, client_id, site)
     if not work_access.allows(db, client_id, "approve"):
         raise StrategyError("work_unavailable")
@@ -823,10 +882,24 @@ def approve(db: Session, client_id, user_id, version, plan_sha) -> Strategy:
     if (row.result.get("month_plan") or {}).get("status") != "ok":
         raise StrategyError("empty_plan")
     row.approved_at, row.approved_by, row.approved_sha = datetime.now(UTC), user_id, row.plan_sha
-    db.add(AuditLog(client_id=client_id, actor_user_id=user_id, actor_role="client", action="strategy.approve",
-                    object_id=str(row.id), detail={"version": row.version}))
+    db.add(AuditLog(client_id=client_id, actor_user_id=user_id, actor_role="system" if system else "client",
+                    action=APPROVED_BY_SYSTEM if system else "strategy.approve", object_id=str(row.id),
+                    detail={"version": row.version} | ({"plan_sha": row.plan_sha} if system else {})))
     db.flush()
     return row
+
+
+def awaits_approval(db: Session, client_id) -> bool:
+    """План месяца собран, и согласовать его может только клиент: он согласует планы сам, условия те же, что у
+    `approve`."""
+    if auto_approves(db, client_id):
+        return False
+    site = site_of(db, client_id)
+    row = latest(db, client_id, site) if site is not None else None
+    return (row is not None and row.approved_sha is None
+            and (row.result.get("month_plan") or {}).get("status") == "ok"
+            and not _stale(db, row, site, topic_set_of(db, client_id, site), _vetoes(db, client_id, site))
+            and work_access.allows(db, client_id, "approve"))
 
 
 def approved_plan(db: Session, client_id) -> dict:

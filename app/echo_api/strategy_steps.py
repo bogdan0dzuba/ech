@@ -22,7 +22,7 @@ TITLES = {
     "site": "Анализ сайта",
     "topics": "Набор тем",
     "review": "Темы «нужна проверка»",
-    "plan": "План месяца согласован клиентом",
+    "plan": "План месяца согласован",
     "ymyl": "Передача плана в генерацию",
 }
 
@@ -89,16 +89,24 @@ def _topics(view: dict) -> dict:
     return _step("topics", True, text="Набор тем загружен.", at=ts["imported_at"])
 
 
-def _review(view: dict) -> dict:
+def _review(view: dict, auto: bool, planned: bool) -> dict:
+    """`auto`: планы собирает и согласует система (решение 1267); `planned`: согласованный план действует, и устаревшая
+    после него версия работы не держит."""
     review = view["review"]
     if review["version"] is None:
+        if auto:
+            return _step("review", False, "system", "Стратегия еще не собрана: система соберет ее при ближайшей "
+                                                    "передаче данных авторам.", code="not_built")
         return _step("review", False, "client", "Стратегия еще не собрана: клиент собирает ее в кабинете.",
                      code="not_built")
     left = [t for t in review["topics"] if t["rule_decision"] == "check" and t["review"] is None]
     if left:
         return _step("review", False, "admin", "Тем без решения: %d. Решите по каждой ниже." % len(left), "review",
                      code="review_left")
-    if review["stale"]:
+    if review["stale"] and not (auto and planned):
+        if auto:
+            return _step("review", False, "system", "Версия стратегии устарела: система соберет новую при ближайшей "
+                                                    "передаче данных авторам.", code="stale")
         return _step("review", False, "client", "Версия стратегии устарела: клиенту нужно собрать ее заново.",
                      code="stale")
     return _step("review", True, text="По всем темам «нужна проверка» есть решение.")
@@ -110,6 +118,13 @@ PLAN_REASONS = {
     "site_changed": ("client", "План устарел: после согласования сменился адрес сайта. Клиенту нужно согласовать новый."),
     "brief_changed": ("client", "План устарел: после согласования изменился облачный бриф. Клиенту нужно согласовать "
                                 "новый."),
+}
+AUTO_PLAN_REASONS = {
+    "not_approved": ("system", "План согласует система при ближайшей передаче данных авторам."),
+    "site_changed": ("system", "План устарел: после согласования сменился адрес сайта. Система соберет новый, когда "
+                               "будет набор тем для этого адреса."),
+    "brief_changed": ("system", "План устарел: после согласования изменился облачный бриф. Система соберет новый, "
+                                "когда будет набор тем по этому брифу."),
 }
 
 
@@ -162,15 +177,17 @@ def _ymyl(db: Session, cid, plan: dict) -> tuple[dict, list]:
 
 def build(db: Session, cid, view: dict) -> dict:
     """Шаги и темы плана для передачи в генерацию. `view`: ответ экрана без шагов (набор тем, потолок, решения по темам)."""
-    plan = svc.approved_plan(db, cid)
-    steps = [_tariff(view), _brief(db, cid), _site(db, cid), _topics(view), _review(view)]
+    plan, auto = svc.approved_plan(db, cid), svc.auto_approves(db, cid)
+    steps = [_tariff(view), _brief(db, cid), _site(db, cid), _topics(view),
+             _review(view, auto, plan["status"] == "ok")]
     topics = []
     if plan["status"] == "ok":
         steps.append(_step("plan", True, text="План версии %s согласован." % plan["version"], at=plan["approved_at"]))
         last, topics = _ymyl(db, cid, plan)
         steps.append(last)
     else:
-        who, text = PLAN_REASONS.get(plan["reason"], ("client", "Плана нет."))
+        who, text = (AUTO_PLAN_REASONS if auto else {}).get(plan["reason"]) or PLAN_REASONS.get(
+            plan["reason"], ("client", "Плана нет."))
         steps.append(_step("plan", False, who, text, code=plan["reason"] if plan["reason"] in PLAN_REASONS else "none"))
         steps.append(_step("ymyl", False, "admin", "После согласования плана.", code="after_plan"))
     current = next((s["key"] for s in steps if not s["done"]), None)

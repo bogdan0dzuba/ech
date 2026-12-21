@@ -2896,7 +2896,7 @@ export interface StrategyPlanView {
   items: StrategyPlanItem[];
   /** Ключи допущенных тем, которые не вошли в план: из них можно выбрать замену. */
   reserve: string[];
-  /** Замену можно сделать сейчас: план не согласован и версия актуальна. */
+  /** Замену можно сделать сейчас: версия актуальна и план не согласован (планы согласует система: и после согласования). */
   swap: boolean;
 }
 export interface StrategyReview {
@@ -2943,7 +2943,11 @@ export interface StrategyResult {
 }
 export interface StrategyState {
   site: string | null;
+  /** Планы месяца согласует система (решение 1267, режим по умолчанию). Нет поля: сервер прежней версии, согласует клиент. */
+  auto_approve?: boolean;
   strategy: { version: number; built_at: string | null; plan_sha: string; approved: boolean; approved_at: string | null; result: StrategyResult;
+    /** Эту версию согласовала система, а не владелец проекта. */
+    approved_by_system?: boolean;
     /** Передача плана (#548). `waiting` до подтверждения, `handed` после сверки манифеста или ручной выдачи архива (`handed_at`). Без статуса возвращается null. */
     generation?: { state: "waiting" | "handed"; handed_at: string | null } | null;
     /** Плановые даты, этап подготовки по каждой теме и резерв для замены (приоритет 3 владельца 18.12.2026). */
@@ -3800,10 +3804,12 @@ export interface Api {
   restoreStrategyTopic(key: string): Promise<StrategyState>;
   /** POST /api/strategy/topics/note (только владелец): комментарий к теме без отклонения; пустой текст удаляет. 422 too_long. */
   noteStrategyTopic(key: string, text: string): Promise<StrategyState>;
-  /** POST /api/strategy/topics/swap (только владелец): заменить тему плана темой из резерва, пока план не согласован. 409 stale, already_approved, already_in_plan, not_in_reserve. */
+  /** POST /api/strategy/topics/swap (только владелец): заменить тему плана темой из резерва (клиент согласует планы сам: пока план не согласован). 409 stale, already_approved, already_in_plan, already_written, not_in_reserve. */
   swapStrategyTopic(key: string, withKey: string): Promise<StrategyState>;
   /** POST /api/strategy/approve (только владелец): согласовать план месяца версии. 409 stale, empty_plan, already_approved. */
   approveStrategy(version: number, planSha: string): Promise<StrategyState>;
+  /** PUT /api/strategy/approval-mode (только владелец): планы месяца согласует система (true) или владелец кнопкой (false). */
+  setStrategyApprovalMode(auto: boolean): Promise<StrategyState>;
   revokeYandex(): Promise<void>;
   getBrief(): Promise<Brief>;
   saveBrief(patch: BriefData): Promise<Brief>;

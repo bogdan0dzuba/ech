@@ -76,7 +76,7 @@ _CONTROL = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
 # Каналы публикации (Issue #327, решение 106): коды те же, что в scripts/check_articles.py (CHANNEL_LIMITS), порядок
 # канонический. `site` есть всегда и в поле не хранится. Значение поля это не свободный текст, а подмножество этого
 # списка: из него сервер сам собирает строку `channels:` облачного брифа, поэтому клиент ее подменить не может.
-CHANNELS = ("tg", "max", "vk", "ok", "dzen")
+CHANNELS = ("tg", "max", "vk", "ok", "dzen", "threads")
 
 
 def normalize_channels(value: str) -> str:

@@ -5,6 +5,7 @@ from datetime import date
 import pytest
 from helpers import sign_in
 from sqlalchemy import select
+from sqlalchemy.exc import OperationalError
 from test_publisher import make_client
 from test_strategy_api import H, setup_site, sign_boss
 
@@ -70,7 +71,7 @@ def test_delivery_creates_unapproved_first_draft(web, db, gw, monkeypatch, tmp_p
     assert log.object_id == str(draft.id)
 
 
-def test_writer_receives_only_approved_and_classified_draft(web, db, gw, monkeypatch, tmp_path):
+def test_writer_receives_only_approved_draft(web, db, gw, monkeypatch, tmp_path):
     cid = prepare(web, db, gw, monkeypatch)
     assert deliver(db, tmp_path, cid)[0].status == "topics_loaded"
     [draft] = versions(db, cid)
@@ -80,15 +81,11 @@ def test_writer_receives_only_approved_and_classified_draft(web, db, gw, monkeyp
     assert all("plan.tsv" not in item["files"] for item in before["items"])
     assert web.post("/api/strategy/approve", json=version, headers=H).status_code == 200
     db.expire_all()
-    pending = content_input.build(db, {})
-    assert pending["counts"]["plan_ymyl_missing"] == 1
-    assert all("plan.tsv" not in item["files"] for item in pending["items"])
-    [key] = draft.result["month_plan"]["topics"]
-    svc.set_ymyl(db, cid, None, key, "нет")
-    db.commit()
     slug = db.get(Client, cid).slug
     [plan] = [item["files"]["plan.tsv"] for item in content_input.build(db, {})["items"] if item["slug"] == slug]
     assert "# plan_sha=" + draft.plan_sha in plan and "выбор кухонного уголка" in plan
+    [row] = [x for x in plan.splitlines() if not x.startswith("#")]
+    assert row.split("\t")[7] == "нет"  # категория по умолчанию (решение 1226), вопроса человеку нет
     repeat = content_input.build(db, {slug: {"plan.tsv": draft.plan_sha}})
     assert all("plan.tsv" not in item["files"] for item in repeat["items"])
 
@@ -207,13 +204,77 @@ def test_health_failure_does_not_rollback_delivery(web, db, gw, monkeypatch, tmp
     assert next(i for i in draft.inputs if i["name"] == "health")["status"] == "no_data"
 
 
+@pytest.mark.parametrize("where", ["расчет", "после записи"])
+def test_calculation_failure_keeps_topic_set(web, db, gw, monkeypatch, tmp_path, caplog, where):
+    """Сбой самого расчета (не базы) не отменяет прием набора и не красит каждую доставку (приемка PR 1087, З1)."""
+    cid = prepare(web, db, gw, monkeypatch)
+    build = svc.build
+
+    def broken(*args, **kwargs):
+        build(*args, **kwargs)
+        raise ValueError("кухонный уголок")
+
+    with monkeypatch.context() as patch:
+        if where == "расчет":
+            patch.setattr(svc.st, "build", lambda **k: 1 / 0)
+        else:
+            patch.setattr(svc, "build", broken)
+        assert deliver(db, tmp_path, cid)[0].status == "topics_loaded"
+        assert deliver(db, tmp_path, cid)[0].status == "topics_unchanged"
+    assert svc.topic_set_of(db, cid, svc.site_of(db, cid)) is not None
+    assert versions(db, cid) == [] and builds(db, cid) == []
+    [record] = [r for r in caplog.records if r.name == "echo_api.publishing.topic_sets"]
+    assert record.getMessage() == "первый черновик стратегии не собран (%s)" % (
+        "ZeroDivisionError" if where == "расчет" else "ValueError")
+
+
+def test_work_unavailable_in_build_keeps_topic_set(web, db, gw, monkeypatch, tmp_path, caplog):
+    """Право на работы закрылось между приемом набора и сборкой: набор остается, это не сбой."""
+    cid = prepare(web, db, gw, monkeypatch)
+    monkeypatch.setattr(svc.work_access, "allows", lambda db, client_id, action, **k: action != "strategy")
+    assert deliver(db, tmp_path, cid)[0].status == "topics_loaded"
+    assert versions(db, cid) == []
+    assert not [r for r in caplog.records if r.name == "echo_api.publishing.topic_sets"]
+
+
+def test_redelivery_after_missing_data_is_fixed_does_not_build(web, db, gw, monkeypatch, tmp_path):
+    """Решение, п. (1): автоматика срабатывает только на новый набор, дальше план собирает клиент."""
+    cid = prepare(web, db, gw, monkeypatch, cap=False)
+    assert deliver(db, tmp_path, cid)[0].status == "topics_loaded"
+    svc.set_month(db, cid, 3, "по договору")
+    db.commit()
+    assert deliver(db, tmp_path, cid)[0].status == "topics_unchanged"
+    assert versions(db, cid) == []
+
+
+def test_unknown_pages_block_draft_even_with_human_decision(web, db, gw, monkeypatch, tmp_path):
+    cid = prepare(web, db, gw, monkeypatch)
+    db.execute(SitePlan.__table__.delete().where(SitePlan.client_id == cid))
+    db.commit()
+    decided = {svc.st.topic_key("выбор кухонного уголка"): {"query": "выбор кухонного уголка", "decision": "new",
+                                                          "reason": "проверено", "at": None}}
+    monkeypatch.setattr(svc, "_reviews", lambda *a: decided)
+    assert deliver(db, tmp_path, cid)[0].status == "topics_loaded"
+    assert versions(db, cid) == []
+    manual = svc.build(db, cid, None)  # руками собрать можно: тема есть, мешает только неполный список страниц
+    assert manual.result["month_plan"]["topics"] and manual.result["pages"]["status"] != "ok"
+
+
+def test_deletion_request_blocks_draft(web, db, gw, monkeypatch, tmp_path):
+    cid = prepare(web, db, gw, monkeypatch)
+    state = svc.brief_mod.public_state
+    monkeypatch.setattr(svc.brief_mod, "public_state", lambda *a, **k: {**state(*a, **k), "deletion_pending": True})
+    assert deliver(db, tmp_path, cid)[0].status == "topics_loaded"
+    assert versions(db, cid) == []
+
+
 def test_storage_error_rolls_back_both_and_retry_succeeds(web, db, gw, monkeypatch, tmp_path):
     cid = prepare(web, db, gw, monkeypatch)
     build = svc.build
 
     def interrupted(*args, **kwargs):
         build(*args, **kwargs)
-        raise RuntimeError("после записи черновика")
+        raise OperationalError("insert", {}, Exception("после записи черновика"))
 
     with monkeypatch.context() as patch:
         patch.setattr(svc, "build", interrupted)

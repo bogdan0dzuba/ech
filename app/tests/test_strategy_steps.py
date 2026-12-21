@@ -240,8 +240,8 @@ def test_partly_filtered_plan_is_not_silently_ready(web, db, gw, monkeypatch):
     v = put_ymyl(boss, cid, v["plan_topics"][0]["key"], "нет").json()
     s = steps(v)["ymyl"]
     assert (s["done"], s["who"], s["action"]) == (False, "admin", "topics_input") and v["current"] == "ymyl"
-    assert "Отсеяно 1 из 2 тем плана" in s["text"] and "набор тем" in s["text"]
-    assert "К передаче автору готова только часть плана" in s["text"]
+    assert "Отсеяно 1 из 2 новых тем плана" in s["text"] and "набор тем" in s["text"]
+    assert "К передаче автору готова только часть плана. Тем готово к передаче: 1." in s["text"]
 
 
 def test_partial_plan_denominator_excludes_updates_and_written(web, db, gw, monkeypatch):
@@ -254,5 +254,19 @@ def test_partial_plan_denominator_excludes_updates_and_written(web, db, gw, monk
     v = view(boss, cid)
     assert len(v["plan_topics"]) == 1
     s = steps(v)["ymyl"]
-    assert "Отсеяно 1 из 2" in s["text"] and s["action"] == "ymyl"
-    assert "готова только часть" not in s["text"]
+    assert "Тем готово к передаче: 1. Отсеяно 1 из 2 новых тем плана" in s["text"]
+    assert not s["done"] and s["action"] == "topics_input" and s["code"] == "topics_dropped"
+
+
+def test_topics_over_paid_rest_are_named(web, db, gw, monkeypatch):
+    from echo_api import service_package, work_access
+
+    boss, cid = ready(web, db, gw, monkeypatch)
+    assert "оплаченного остатка" not in steps(view(boss, cid))["ymyl"]["text"]
+    monkeypatch.setattr(work_access, "enforcing", lambda *a, **k: True)
+    monkeypatch.setattr(work_access, "allows", lambda *a, **k: True)
+    monkeypatch.setattr(service_package, "after_term_slots", lambda *a, **k: 1)
+    v = view(boss, cid)
+    s = steps(v)["ymyl"]
+    assert s["done"] and len(v["plan_topics"]) == 1
+    assert "Тем сверх оплаченного остатка, в передачу не входят: 1." in s["text"]

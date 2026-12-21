@@ -44,7 +44,7 @@ TITLES = {
     "package": "Пакет назначен",
     "strategy": "Стратегия готова",
     "plan": "План месяца согласован",
-    "handoff": "План готов к передаче в подготовку статей",
+    "handoff": "План передан в подготовку статей",
     "articles": "Статьи подготовлены",
     "publish_channel": "Публикация на сайт подключена",
     "published": "Статьи выходят на сайте",
@@ -323,7 +323,10 @@ def build(db: Session, client: Client, info: dict | None = None, publish: dict |
 
 
 def _handoff(db: Session, client: Client, ymyl: dict, plan_topics: list) -> dict:
-    """Готовность входа и подтвержденная передача различаются. Проверку допуска сохраняем и после передачи."""
+    """Готовность к передаче (шаг `ymyl` в strategy_steps, канал входа не закрыт: коды topics_input.preview, те же, что
+    у content-input) и подтвержденная передача (`plan_handed_at`) различаются: шаг сделан только после подтверждения.
+    Допуск проверяется и после передачи. Частичный план (`topics_dropped`) остается за командой, даже если подходящие
+    темы уже переданы и клиент видит «План передан»."""
     if not ymyl["done"]:
         return _from_strategy("handoff", ymyl)
     blocked = tin.preview(db, client)["blocked"]
@@ -339,7 +342,9 @@ def _handoff(db: Session, client: Client, ymyl: dict, plan_topics: list) -> dict
     handed = svc.plan_handed_at(db, client.id, plan["plan_sha"]) if plan["status"] == "ok" else None
     if handed is None:
         return _step("handoff", False, "awaiting_delivery", "system",
-                     "План готов. Ждем подтверждения передачи. Если оно не приходит, проверьте канал входа.")
+                     "План готов. Ждем подтверждения передачи. Если оно не приходит, проверьте канал входа и не лежит "
+                     "ли в ech-content ручной plan.tsv без отметки: такой файл не перезаписывается и не "
+                     "подтверждается.")
     return _step("handoff", True, "ok", text="План передан в подготовку статей.", at=handed)
 
 

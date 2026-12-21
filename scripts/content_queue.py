@@ -26,8 +26,10 @@
 Коды без работы (`reason`): `no_input` (нет брифа или site-pages.tsv, бриф пуст или не UTF-8), `in_progress` (ветка автора без
 PR, моложе ABANDON_H), `plan_pr_open` (открыт перенос входа человеком), `stuck` (PR без итога старше STUCK_H или
 попыток вида за REJECT_DAYS дней не меньше MAX_REJECTS: нужен человек, клиент пропускается), `plan_stale` (бриф
-менялся позже плана), `plan_error`, `waiting_plan` (набор есть, клиент не согласовал план), `needs_specialist`
-(для оставшихся тем нужна роль специалиста в брифе), `plan_done` (все статьи уже есть).
+менялся позже плана и текст его другой), `plan_error` (план или его история не читается: нужен человек),
+`waiting_plan` (набор есть, клиент не согласовал план), `needs_specialist` (для оставшихся тем нужна роль специалиста в
+брифе), `plan_done` (все статьи уже есть). Клиенты с `stuck`, `needs_specialist` и `plan_error` названы отдельными
+списками; два последних считаются и при открытой ветке клиента.
 
 Вывод только служебный: slug, действие, ветка, счетчики, коды. Текста брифа, тем и статей нет: вывод можно
 показывать в Issue и чате (имя папки клиента это slug). Сеть, база и модели не вызываются. Зависимость:
@@ -143,7 +145,7 @@ def topic_set_shas(cdir: Path) -> set:
             continue
         try:
             sha = json.loads(p.read_text(encoding="utf-8")).get("brief_sha")
-        except (ValueError, UnicodeDecodeError, AttributeError):
+        except (ValueError, RecursionError, AttributeError):  # RecursionError: глубокая вложенность JSON
             continue
         if isinstance(sha, str):
             out.add(sha)
@@ -165,7 +167,10 @@ def plan_state(repo: Path, cdir: Path) -> dict:
             or _git(repo, "--no-optional-locks", "status", "--porcelain", "--ignored", "--", *paths) != ""):
         return {"state": "error", "detail": "не подтверждена история плана и брифа"}
     if latest != latest_plan:
-        return {"state": "stale"}
+        # Бриф сменили и вернули прежний текст: план снова действует, а сервер его повторно не выдаст (отметка та же).
+        same = _git(repo, "rev-parse", f"HEAD:{paths[0]}")
+        if not same or same != _git(repo, "rev-parse", f"{latest_plan.strip()}:{paths[0]}"):
+            return {"state": "stale"}
     try:
         topics, _notes = ga.load_plan(cdir)
         have, _per_day = ga.existing_articles(cdir)
@@ -233,6 +238,33 @@ def branch_action(kind: str, lst: list) -> tuple:
     return ("review" if kind == "gen" else "merge_topics"), w["branch"], None
 
 
+def valid_brief(brief: Path) -> bytes | None:
+    try:
+        raw = brief.read_bytes()
+        return raw if raw.decode("utf-8").strip() else None
+    except (OSError, UnicodeDecodeError):
+        return None
+
+
+def safe_plan_state(repo: Path, cdir: Path) -> dict:
+    try:
+        return plan_state(repo, cdir)
+    except (OSError, UnicodeDecodeError):
+        return {"state": "error", "detail": "не удалось прочитать файлы для проверки плана"}
+
+
+def human_marks(repo: Path, cdir: Path) -> dict:
+    """Чего ждет от человека план клиента, у которого открыта ветка работы. На выбор работы не влияет: без этого отметка
+    в Issue «Очередь: нужен человек» снималась бы на время каждой проверки PR."""
+    brief, pages = _file(cdir, "brief-public.md"), _file(cdir, "site-pages.tsv")
+    if brief is None or pages is None or valid_brief(brief) is None:
+        return {}
+    plan = safe_plan_state(repo, cdir)
+    if plan["state"] == "error":
+        return {"plan": "error"}
+    return {"needs_specialist": plan["needs_specialist"]} if plan.get("needs_specialist") else {}
+
+
 def client_item(repo: Path, cdir: Path, info: dict) -> dict:
     slug = cdir.name
     item = {"slug": slug, "action": None, "branch": None, "reason": None}
@@ -253,20 +285,13 @@ def client_item(repo: Path, cdir: Path, info: dict) -> dict:
     if brief is None or pages is None:
         item["reason"] = "no_input"
         return item
-    try:
-        raw = brief.read_bytes()
-        valid = bool(raw.decode("utf-8").strip())
-    except (OSError, UnicodeDecodeError):
-        valid = False
-    if not valid:
+    raw = valid_brief(brief)
+    if raw is None:
         item["reason"] = "no_input"
         return item
     full = hashlib.sha256(raw).hexdigest()
     has_topics = full in topic_set_shas(cdir)
-    try:
-        plan = plan_state(repo, cdir)
-    except (OSError, UnicodeDecodeError):
-        plan = {"state": "error", "detail": "не удалось прочитать файлы для проверки плана"}
+    plan = safe_plan_state(repo, cdir)
     item.update(topic_set=has_topics, plan=plan["state"], rejected=dict(rejected))
     if plan["state"] == "ok":
         item.update(plan_topics=plan["topics"], pending=plan["pending"],
@@ -299,7 +324,7 @@ def client_item(repo: Path, cdir: Path, info: dict) -> dict:
 def build(repo: Path, prs: list, now: int | None = None) -> dict:
     content = repo / "content"
     if content.is_symlink() or not content.is_dir():
-        return {"clients": [], "next": None, "needs_specialist": [], "stuck": [], "expired": []}
+        return {"clients": [], "next": None, "needs_specialist": [], "plan_error": [], "stuck": [], "expired": []}
     now = int(time.time()) if now is None else now
     idx, expired = index_branches(repo, branches(repo), set(prs), now)
     items, last = [], {}
@@ -307,11 +332,15 @@ def build(repo: Path, prs: list, now: int | None = None) -> dict:
         if cdir.is_symlink() or not cdir.is_dir() or not ga.CLIENT_RE.fullmatch(cdir.name):
             continue
         info = idx.get(cdir.name, {})
-        items.append(client_item(repo, cdir, info))
+        item = client_item(repo, cdir, info)
+        if item["branch"]:
+            item.update(human_marks(repo, cdir))
+        items.append(item)
         last[cdir.name] = max(info.get("last", 0), last_commit_time(repo, f"content/{cdir.name}") or 0)
     work = sorted((i for i in items if i["action"]), key=lambda i: (ORDER[i["action"]], last[i["slug"]], i["slug"]))
     return {"clients": items, "next": work[0] if work else None,
             "needs_specialist": [i["slug"] for i in items if i.get("needs_specialist")],
+            "plan_error": [i["slug"] for i in items if i.get("plan") == "error"],
             "stuck": [i["slug"] for i in items if i["reason"] == "stuck"], "expired": expired}
 
 
@@ -325,10 +354,9 @@ def text(res: dict) -> str:
     nxt = res["next"]
     lines.append("next: " + (f"{nxt['action']} {nxt['slug']}" + (f" {nxt['branch']}" if nxt["branch"] else "")
                              + (f" {nxt['code']}" if nxt.get("code") else "") if nxt else "-"))
-    if res.get("stuck"):
-        lines.append("stuck: " + " ".join(res["stuck"]))
-    if res.get("expired"):
-        lines.append("expired: " + " ".join(res["expired"]))
+    for key in ("stuck", "needs_specialist", "plan_error", "expired"):
+        if res.get(key):
+            lines.append(f"{key}: " + " ".join(res[key]))
     return "\n".join(lines)
 
 

@@ -14,7 +14,8 @@
 - вход (бриф и страницы) выдается вместе, когда у клиента есть хотя бы одна своя страница: пустой список дал бы каждой
   теме «нужна проверка»; до этого бриф за пределы России не уходит;
 - plan.tsv использует сохраненную категорию `ymyl` или «нет» по умолчанию. Значение по умолчанию не записывается как
-  ручное решение;
+  ручное решение. Если часть новых тем требует исправления набора, идут только подходящие, счетчик
+  `plan_topics_dropped`;
 - файл plan.tsv без отметки `# plan_sha=` считается ручным (его положил человек) и не перезаписывается; файл с отметкой
   заменяется только новым согласованным планом (другой хеш); правки человека в файле того же плана сохраняются;
 - публичный клиент Echo AI, клиент с остановленным обслуживанием, заявкой на удаление, случайным slug без читаемого
@@ -138,13 +139,14 @@ def _plan_file(db: Session, client: Client, brief_sha: str, have: str | None, co
 
 
 def _record_transfer(db: Session, client_id, seen: str | None) -> None:
-    """После export_public под блокировкой брифа. Выдача файлов сама по себе не означает успешный push."""
+    """После export_public под блокировкой брифа. Выдача файлов сама по себе не означает успешный push. Действует
+    последнее событие клиента (подтверждение, его снятие или ручная выгрузка архива)."""
     last = svc.last_plan_transfer(db, client_id)
     if seen is not None:
         if last is None or last.action != svc.PLAN_SEEN or (last.detail or {}).get("plan_sha") != seen:
             access.audit(db, None, svc.PLAN_SEEN, client_id, plan_sha=seen)
     elif last is not None and last.action == svc.PLAN_SEEN:
-        # Прежнее подтверждение автоматики больше не действует. Ручную выдачу архива не отменяем.
+        # Прежнее подтверждение автоматики больше не действует. Последнюю ручную выдачу архива не отменяем.
         access.audit(db, None, svc.PLAN_MISSING, client_id)
 
 
@@ -209,7 +211,9 @@ def build(db: Session, manifest: dict) -> dict:
             files["plan.tsv"] = plan
         if files:
             access.audit(db, None, "content_input.export", client.id, files=sorted(files))
-        _record_transfer(db, client.id, None if files else seen)
+        # Обновился только список страниц: план и бриф в ech-content те же, подтверждение остается с прежней датой.
+        if seen is None or set(files) != {"site-pages.tsv"}:
+            _record_transfer(db, client.id, None if files else seen)
         db.commit()
         if files:
             items.append({"slug": client.slug, "files": files})

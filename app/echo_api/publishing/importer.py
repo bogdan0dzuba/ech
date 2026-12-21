@@ -12,7 +12,7 @@
   (`content.withdraw_article`): в main этой версии больше нет. Начатая публикация не трогается (отказ, решает человек).
   Статья при этом получает признак `withdrawn_at`: согласовать и опубликовать ее нельзя, даже если хеш прежний; признак
   снимает только следующий импорт ее файла без `status: draft` (в том числе с теми же байтами, итог `readmitted`),
-  согласование после него нужно новое (решение 84).
+  согласование после него нужно новое (решение 84). Возврат тоже требует текущей версии брифа (`brief_stale`, ниже).
 - Удаленный или переименованный файл (Issue #619, аудит A12-01). Импорт всего каталога клиента (`import_tree` с путем
   `content/<клиент>`, его же зовет `import_release`) сверяет статьи клиента в базе (`source = import`) с файлами
   снимка: статья, slug которой нет ни в одном файле статьи клиента, снимается так же, как `status: draft`
@@ -36,7 +36,10 @@
 - Привязка к клиенту (аудит A12-04, Issue #618): `brief_sha` статьи (не черновика) обязан быть началом sha256 одной из
   выгрузок брифа этого клиента в журнале `brief_export`; пусто, не hex или чужой бриф: `error brief_sha_missing`,
   `brief_sha_format`, `brief_mismatch`, файл не импортируется (статья по брифу клиента А в каталоге клиента Б).
-  При наличии брифа в базе новая версия статьи требует актуальной одобренной выгрузки (решение 1095).
+  Если бриф есть в базе, новая статья, правка и возврат снятой требуют текущей одобренной и выгруженной версии брифа,
+  иначе `refused brief_stale` (код 3; каналы после причины уже начаты и не менялись). Файл в main тот же, что в базе:
+  `skipped brief_stale_unchanged`, согласование и очередь сохраняются. Файл другой: новый текст не принимается, а
+  прежняя версия с не начатой публикацией снимается (как черновик), у начатой останавливается автослияние.
 - Потолок статей месяца (З4 docs/CLIENT-PIPELINE.md): новая статья (не черновик), которой нет в базе или которая снята,
   принимается, только если в ее месяце (`date`, по Москве) у клиента еще меньше статей, чем `service_package.month_cap`
   (единственный источник потолка: исключение с причиной, иначе тариф, решения 827 и 134). Сверх потолка файл не импортируется, отчет
@@ -78,6 +81,7 @@ from .content import (
     ImportResult,
     import_article,
     lock_client,
+    reset_stale_variants,
     withdraw_article,
 )
 from .marker import ARTICLE_URL_MARK
@@ -417,8 +421,10 @@ def brief_sha_reason(db, client_id, brief_sha: str) -> str:
     return "" if found is not None else "brief_mismatch"
 
 
-def _stale_brief_report(db, client_id, parsed: ParsedArticle, rel: str) -> FileReport | None:
-    """Под блокировкой импорта. История подтверждает клиента, но не актуальность задания автору."""
+def _stale_brief(db, client_id, parsed: ParsedArticle, *, now: datetime) -> ImportResult | None:
+    """Под блокировкой импорта. История подтверждает клиента, но не актуальность задания автору. None: версия брифа
+    текущая, импорт идет дальше. Иначе новая версия не принимается, а прежняя зависит от main: файл тот же, значит
+    статья и согласование остаются; файл другой, значит прежний текст выйти не должен (снятие, остановка автослияния)."""
     from echo_api import brief
     from echo_api.models import ArticleVariant, Brief, Site
 
@@ -435,16 +441,22 @@ def _stale_brief_report(db, client_id, parsed: ParsedArticle, rel: str) -> FileR
         if exported is not None:
             return None
 
-    # В полном снимке остаются прежние статьи. Не снимать их, не восстанавливать и не обновлять варианты.
-    previous = db.scalar(select(Article.id).where(
+    # Снятую статью не восстанавливаем: ее вернет только версия по текущему брифу.
+    previous = db.execute(select(Article.id, Article.content_sha256).where(
         Article.client_id == client_id, Article.slug == parsed.slug, Article.source == "import",
-        Article.withdrawn_at.is_(None), Article.content_sha256 == parsed.content_sha256))
-    if previous is not None:
-        variants = db.execute(select(ArticleVariant.channel, ArticleVariant.content_sha256).where(
-            ArticleVariant.client_id == client_id, ArticleVariant.article_id == previous))
-        if dict(variants.all()) == {v.channel: v.content_sha256 for v in parsed.variants}:
-            return FileReport(rel, "skipped", "brief_stale_unchanged", parsed.slug)
-    return FileReport(rel, "refused", "brief_stale", parsed.slug)
+        Article.withdrawn_at.is_(None))).first()
+    if previous is None:
+        return ImportResult("refused", None, "brief_stale")
+    if previous.content_sha256 != parsed.content_sha256:
+        withdraw_article(db, client_id, parsed.slug, now=now, reason="brief_stale")
+        return ImportResult("refused", previous.id, "brief_stale")
+    wanted = {v.channel: v.content_sha256 for v in parsed.variants}
+    have = dict(db.execute(select(ArticleVariant.channel, ArticleVariant.content_sha256).where(
+        ArticleVariant.client_id == client_id, ArticleVariant.article_id == previous.id)).all())
+    if have == wanted:
+        return ImportResult("skipped", previous.id, "brief_stale_unchanged")
+    started = reset_stale_variants(db, client_id, previous.id, wanted, now=now)
+    return ImportResult("refused", previous.id, "brief_stale", started)
 
 
 def _month_of(moment: datetime | None) -> tuple[int, int] | None:
@@ -580,15 +592,15 @@ def import_tree(sessions, client_slug: str, root: Path, *, merge_sha: str, pr_nu
                         reports.append(FileReport(rel, "skipped", "work_unavailable", parsed.slug))
                         continue
                     over = month_cap_reason(db, client_id, parsed, probe_new.get(month, 0) if dry_run else 0, now=now)
-                    stale = _stale_brief_report(db, client_id, parsed, rel)
-                    if stale:
-                        reports.append(stale)
-                        continue
-                    if over and prior is None:  # сверх потолка месяца: статья ждет в main до роста потолка или места
+                    stale = _stale_brief(db, client_id, parsed, now=now)
+                    # сверх потолка месяца: статья ждет в main до роста потолка или места
+                    if stale is None and over and prior is None:
                         db.rollback()
                         reports.append(FileReport(rel, "capped", over, parsed.slug))
                         continue
-                    if over:  # принятая статья перенесена в месяц без места: прежняя версия снимается (как черновик)
+                    if stale is not None:
+                        result = stale
+                    elif over:  # принятая статья перенесена в месяц без места: прежняя версия снимается (как черновик)
                         w = withdraw_article(db, client_id, parsed.slug, now=now, reason="month_cap")
                         result = (ImportResult("capped", w.article_id, over) if w.status == "withdrawn" else
                                   ImportResult(w.status, w.article_id, w.reason.replace("draft_article_", "month_cap_article_")))
@@ -607,11 +619,10 @@ def import_tree(sessions, client_slug: str, root: Path, *, merge_sha: str, pr_nu
                                                body_md=parsed.body_md, media=parsed.media)
                         result = import_article(db, client_id, item, now=now)
                 if dry_run:
-                    _, queued, _ = _active_state(db, client_id, parsed.slug)
+                    # поправка пробы: статья заняла месяц или освободила прежний (в базе откат, следующие файлы этого не
+                    # видят). Состояние берется из базы, а не из статуса: отказ brief_stale тоже снимает прежнюю версию
+                    now_active, queued, _ = _active_state(db, client_id, parsed.slug)
                     probe_queue += int(queued) - int(occupied)
-                    # поправка пробы: статья заняла месяц или освободила прежний (в базе откат, следующие файлы этого не видят)
-                    now_active = (month if result.status in ("created", "updated", "readmitted") else
-                                  None if result.status in ("withdrawn", "capped") else prior)
                     if prior != now_active:
                         if prior is not None:
                             probe_new[prior] = probe_new.get(prior, 0) - 1

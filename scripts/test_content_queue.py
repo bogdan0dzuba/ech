@@ -101,7 +101,7 @@ class Base(unittest.TestCase):
 class Queue(Base):
     def test_empty_repo(self):
         self.assertEqual(self.run_queue(), {"clients": [], "next": None, "stuck": [], "expired": [],
-                                            "needs_specialist": []})
+                                            "needs_specialist": [], "plan_error": []})
 
     def test_no_input_until_both_files(self):
         self.client(pages=False)
@@ -340,6 +340,24 @@ class Queue(Base):
             for private in ("финансовый аналитик", "кухня на заказ размеры", "финансы"):
                 self.assertNotIn(private, output)
 
+    def test_specialist_and_plan_error_marks_survive_open_branch(self):
+        # приемка PR 1088, З1: на время проверки PR отметка «нужен человек» не исчезает, выбор работы прежний
+        self.client()
+        self.plan("kuhni", [ROW, ROW2.replace("\tнет данных\tнет", "\tнет данных\tфинансы")])
+        self.client("bad")
+        self.plan("bad", ["Bad Slug\tзапрос\t" + CARD])
+        self.commit()
+        self.branch("gen/kuhni/2026-12-18-1")
+        self.branch("gen/bad/2026-12-18-1")
+        for prs, reason in ((["gen/kuhni/2026-12-18-1", "gen/bad/2026-12-18-1"], None), ([], "in_progress")):
+            with self.subTest(prs=prs):
+                res = self.run_queue(prs)
+                self.assertEqual((res["needs_specialist"], res["plan_error"], res["stuck"]), (["kuhni"], ["bad"], []))
+                for slug in ("kuhni", "bad"):
+                    i = self.one(res, slug)
+                    self.assertEqual((i["action"], i["reason"]), ("review" if prs else None, reason))
+                self.assertIn("needs_specialist: kuhni\nplan_error: bad", cq.text(res))
+
     def test_open_gen_pr_means_review_first(self):
         self.client()
         self.plan("kuhni", [ROW, ROW2])
@@ -439,6 +457,45 @@ class Queue(Base):
                 self.assertEqual(self.one(result)["reason"], "plan_stale")
                 self.assertIsNone(result["next"])
 
+    def test_brief_returned_to_plan_version_makes_plan_current(self):
+        # приемки PR 1089 и 1090, З1: бриф А с планом, бриф Б, снова А. Сервер план не перевыдаст, отметка та же
+        self.topics("kuhni", self.client())
+        self.plan("kuhni", [ROW])
+        self.commit()
+        self.topics("kuhni", self.client(brief=BRIEF + "\nДругая версия.\n"), name="2026-12-19")
+        self.commit()
+        self.assertEqual(self.one(self.run_queue())["reason"], "plan_stale")
+        self.client()
+        self.commit()
+        self.assertEqual(self.one(self.run_queue())["action"], "articles")
+
+    def test_order_follows_first_parent_chain(self):
+        # решение: порядок задает первая родительская цепочка main, а не коммиты внутри влитой ветки
+        self.topics("kuhni", self.client(brief=BRIEF + "\nПрежний факт.\n"))
+        self.plan("kuhni", [ROW])
+        self.commit()
+        main = subprocess.run(["git", "-C", str(self.repo), "branch", "--show-current"], check=True,
+                              capture_output=True, text=True).stdout.strip()
+        self.git("checkout", "-q", "-b", "side")
+        self.plan("kuhni", [ROW, ROW2])
+        self.commit()
+        self.topics("kuhni", self.client(), name="2026-12-19")
+        self.commit()
+        self.git("checkout", "-q", main)
+        self.put("content/kuhni/note.txt", "main ушел вперед")
+        self.commit()
+        self.t += 100
+        self.git("merge", "-q", "--no-ff", "-m", "слияние брифа и плана вместе", "side")
+        self.assertEqual(self.one(self.run_queue())["action"], "articles")
+
+    def test_deeply_nested_topic_set_does_not_stop_queue(self):
+        self.client("bad")
+        self.put("content/bad/topics/2026-12-18.json", "[" * 200_000)
+        self.client("other")
+        self.commit()
+        res = self.run_queue()
+        self.assertEqual([i["action"] for i in res["clients"]], ["topics", "topics"])
+
     def test_plan_after_brief_with_older_clock_is_current(self):
         self.client()
         self.commit()
@@ -478,8 +535,10 @@ class Queue(Base):
         self.topics("kuhni", self.client())
         self.plan("kuhni", ["Bad Slug\tзапрос\t" + CARD])
         self.commit()
-        i = self.one(self.run_queue())
+        res = self.run_queue()
+        i = self.one(res)
         self.assertEqual((i["action"], i["reason"], i["plan"]), (None, "plan_error", "error"))
+        self.assertEqual(res["plan_error"], ["kuhni"])  # человек видит остановку в Issue очереди
 
     def test_order_review_merge_topics_articles(self):
         self.client("a-articles")

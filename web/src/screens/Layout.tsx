@@ -342,6 +342,16 @@ export default function Layout() {
   const { logout } = useSession();
   const loc = useLocation();
   const signOut = () => logout().catch(() => toast("Не удалось выйти: нет связи с сервером. Повторите."));
+  // Та же граница, что у боковой панели в v10-nav.css.
+  const [wide, setWide] = useState(() => window.matchMedia?.("(min-width: 1051px)")?.matches ?? false);
+  useEffect(() => {
+    const media = window.matchMedia?.("(min-width: 1051px)");
+    if (!media) return;
+    const sync = () => setWide(media.matches);
+    sync();
+    media.addEventListener?.("change", sync);
+    return () => media.removeEventListener?.("change", sync);
+  }, []);
   const [menu, setMenu] = useState(false);
   const menuButton = useRef<HTMLButtonElement>(null);
   const drawer = useRef<HTMLDivElement>(null);
@@ -397,6 +407,7 @@ export default function Layout() {
   const siteHome = siteOverviewPath(me);
   const onOverview = loc.pathname === "/" || loc.pathname === "/overview";
   const hasProject = Boolean(me.client?.id);
+  const sideSwitcher = admin && wide && hasProject && !mfaGate;
   const promotion = !hasProject || inAdmin || loc.pathname.startsWith("/help") ? undefined : currentPromotion(me);
   const closeMenu = () => setMenu(false);
   return (
@@ -404,9 +415,10 @@ export default function Layout() {
       {admin && <aside className="v10-sidebar">
         <V10Logo to={adminHome} />
         {hasProject && <div className="v10-project">
-          <Link to={siteHome} className={inAdmin ? "v10-site-link" : "v10-site-link active"}>
-            {ICONS.overview}<span><b>Текущий сайт</b>{inAdmin && <><small>{me.client.name}</small><small>{me.site?.url.replace(/^https?:\/\//, "") ?? "сайт не указан"}</small></>}</span>
+          <Link to={siteHome} aria-label={inAdmin ? `Текущий сайт: ${me.client.name}` : undefined} className={inAdmin ? "v10-site-link" : "v10-site-link active"}>
+            {ICONS.overview}<b>Текущий сайт</b>
           </Link>
+          {sideSwitcher && <ProjectSwitcher />}
         </div>}
         <AdminNav />
         <div className="v10-side-foot">
@@ -433,7 +445,7 @@ export default function Layout() {
           </div>
         </header>
         <div className="content">
-          {!mfaGate && !inAdmin && hasProject && <div className="v10-project-bar">
+          {!mfaGate && !inAdmin && hasProject && !sideSwitcher && <div className="v10-project-bar">
             <b>Мои сайты</b><ProjectSwitcher />
             {IS_MOCK && <DemoTag label="Демо-режим: данные вымышленные" />}
           </div>}

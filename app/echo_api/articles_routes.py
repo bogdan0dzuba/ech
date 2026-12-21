@@ -14,14 +14,16 @@ from pydantic import BaseModel, ConfigDict, Field, StrictStr
 from sqlalchemy import select
 from sqlalchemy.orm import Session, defer
 
-from echo_api import repo_access, service_hold, work_access
+from echo_api import blog, repo_access, service_hold, work_access
 from echo_api.api_routes import Current, current, owner
 from echo_api.database import get_db
-from echo_api.models import Article, ArticleMedia, ArticleVariant, AuditLog, Client, Publication, now
+from echo_api.models import Article, ArticleMedia, ArticleVariant, AuditLog, Client, Publication, Site, now
 from echo_api.publishing import content, restore_guard
 from echo_api.publishing.live import site_target
+from echo_api.publishing.marker import MarkerSecretMissing, marker_secret_from_env, render_variant
 from echo_api.publishing.media import NAME_RE
 from echo_api.publishing.media import SCHEME as MEDIA_SCHEME
+from echo_api.publishing.repo_format import RepoFormat
 
 router = APIRouter(prefix="/api/articles")
 
@@ -460,26 +462,59 @@ def _editable(db: Session, pub: Publication) -> bool:
     return True
 
 
+def _preview_address(db: Session, art: Article, site_pub: Publication | None, target: dict) -> tuple[str, str, bool]:
+    site = db.scalar(select(Site).where(Site.client_id == art.client_id))
+    if site is None:
+        return "", "", False
+    if site_pub is not None and site_pub.status == "published":
+        return site.url, site_pub.url or "", False
+    if target["kind"] == "repo":
+        access = repo_access.get(db, art.client_id)
+        if access and access.status != "revoked" and access.format:
+            try:
+                return site.url, RepoFormat.parse(access.format, site.url).page_url(art.slug), True
+            except ValueError:
+                return site.url, "", False
+    base = site.blog_url or site.url
+    if site.blog_place == "subdomain":
+        sub = blog.get(db, art.client_id)
+        if not sub or not sub.verified_at:
+            return site.url, "", False
+        base = "https://" + sub.host
+    return site.url, base.rstrip("/") + "/" + art.slug + "/", True
+
+
 def _card(db: Session, cur: Current, art: Article) -> dict:
     cid = art.client_id
-    card = _detail(art, _site_pub(db, art.id), site_target(db, cid), _repo_name(db, cid), _cover(db, art))
+    site_pub, target = _site_pub(db, art.id), site_target(db, cid)
+    card = _detail(art, site_pub, target, _repo_name(db, cid), _cover(db, art))
     rows = db.execute(_variants(art)).all()
     if rows:
         available = cur.role == "owner" and _available(db, art, write=False)
+        site_url, address, estimated = _preview_address(db, art, site_pub, target)
         variants = []
         for variant, pub in rows:
             approved = variant.approved_sha256 == variant.content_sha256
             editable = available and _editable(db, pub)
-            variants.append({"channel": variant.channel, "body": variant.body, "content_sha256": variant.content_sha256,
+            revision = pub.last_reason == content.VARIANT_REVISION
+            try:
+                preview = render_variant(variant.body, article_url=address, site_url=site_url,
+                                         key=pub.idempotency_key, channel=variant.channel,
+                                         secret=marker_secret_from_env())
+            except (MarkerSecretMissing, ValueError):
+                preview = None
+            variants.append({"preview_body": preview, "preview_estimated": bool(preview and estimated),
+                             "revision_requested": revision, "can_request_revision": editable and not revision,
+                             "channel": variant.channel, "body": variant.body, "content_sha256": variant.content_sha256,
                              "approved": approved, "mode": pub.mode, "status": pub.status,
-                             "can_approve": editable and not approved, "can_decline": editable})
+                             "can_approve": editable and not approved and not revision, "can_decline": editable})
         card["variants"] = variants
     return card
 
 
 class VariantDecision(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    decision: Literal["approve", "decline"]
+    decision: Literal["approve", "decline", "request_revision"]
     content_sha256: StrictStr = Field(pattern=r"^[a-f0-9]{64}$")
     article_sha256: StrictStr = Field(pattern=r"^[a-f0-9]{64}$")
 
@@ -509,6 +544,16 @@ def decide_variant(article_id: str, channel: str, body: VariantDecision, cur: Cu
     common = dict(user_id=cur.user.id, role="client", now=now())
     if body.decision == "decline":
         done = content.decline_channel(db, cid, art.id, channel, **common)
+    elif pub.last_reason == content.VARIANT_REVISION:
+        return _error("not_decidable", 409)
+    elif body.decision == "request_revision":
+        variant.approved_sha256 = variant.approved_at = variant.approved_by = None
+        pub.last_reason = content.VARIANT_REVISION
+        pub.updated_at = variant.updated_at = common["now"]
+        content.audit(db, cid, content.VARIANT_REVISION, object_id=variant.id, channel=channel,
+                      sha=variant.content_sha256, **common)
+        db.flush()
+        done = True
     else:
         done = (variant.approved_sha256 == variant.content_sha256 or
                 content.approve_variant(db, cid, art.id, channel, body.content_sha256, **common))

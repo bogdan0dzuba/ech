@@ -58,7 +58,7 @@ from echo_api import yandex_oauth as y
 from echo_api.models import AppUser, AuditLog, Client, Site, SiteSetup, SiteSetupOp, now
 from echo_api.publishing import site_template
 from echo_api.publishing.wordpress import EditError, WordPressAdapter
-from echo_api.yandex_api import MAX_ITEMS, UIN_RE, ApiError, host_of
+from echo_api.yandex_api import MAX_ITEMS, UIN_RE, ApiError, clean_text, host_of
 
 log = logging.getLogger("echo_api.site_setup")
 
@@ -405,8 +405,9 @@ class Pass:
         if one is not None:
             return self.attach(one["id"])
         if free:
-            return self.need("choose_counter", counters=[{"id": str(c["id"]), "name": c["name"], "site": c["site"]}
-                                                         for c in free[:MAX_CHOICES]])
+            return self.need("choose_counter", counters=[
+                {"id": str(c["id"]), "name": clean_text(c["name"], 100) or "", "site": clean_text(c["site"], 255) or ""}
+                for c in free[:MAX_CHOICES]])
         if fits:
             return self.need("counter_in_other_project")
         if full:
@@ -531,8 +532,9 @@ class Pass:
                 return
             result = self.api.webmaster_verification(self.token, host_id)
             if (result["state"] not in ("VERIFIED", "IN_PROGRESS") and result["uin"]
-                    and self._found("verification").get("yandex") is True and self.may_write()):
-                self.guard()  # код на главной: просим Яндекс проверить
+                    and self._found("verification").get("yandex") is True and "webmaster_add" in self.actions
+                    and self.may_write()):
+                self.guard("webmaster_add")  # код на главной: просим Яндекс проверить
                 try:
                     result = self.api.webmaster_start_verification(self.token, host_id, "META_TAG")
                 except ApiError as e:
@@ -553,6 +555,8 @@ class Pass:
             self.deps.collect(self.client_id, ("webmaster",))
         elif result["state"] == "IN_PROGRESS":
             self.soon = True
+        elif "webmaster_add" not in self.actions:
+            self.need("add_webmaster")  # подтверждение прав тоже запись в аккаунт: без согласия его делает человек
         elif result["state"] == "VERIFICATION_FAILED" and self._found("verification").get("yandex") is True:
             self.need("webmaster_other_code")  # метатег на главной есть, но Яндекс его не принял
 

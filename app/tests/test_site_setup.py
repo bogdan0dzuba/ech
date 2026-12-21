@@ -361,6 +361,18 @@ def test_foreign_counter_person_asks_for_a_new_one(db, world, write_on):
     assert world.created == 1 and ss.site_of(db, cid).metrika_counter_id == 70001
 
 
+def test_counter_names_from_the_service_are_cleaned(db, world):
+    """Имя счетчика пишет владелец аккаунта: NUL в нем не должен сорвать запись итога в базу."""
+    cid, uid = make(db, world)
+    world.counters = [{"id": n, "name": "Кух\x00ни" + "я" * 300, "site": world.host, "mirrors": []}
+                      for n in (555001, 555002)]
+    begin(db, cid, uid)
+    assert go(db, cid, world) == "ok"
+    need = next(n for n in ss.setup_of(db, cid).needs if n["code"] == "choose_counter")
+    assert [c["id"] for c in need["counters"]] == ["555001", "555002"]
+    assert all("\x00" not in c["name"] and len(c["name"]) <= 100 for c in need["counters"])
+
+
 def test_switch_right_and_consent_gate_creation(db, world, monkeypatch):
     cid, uid = make(db, world)
     begin(db, cid, uid)
@@ -624,6 +636,18 @@ def test_other_code_on_the_page_is_reported(db, world):
     begin(db, cid, uid)
     go(db, cid, world)
     assert "webmaster_other_code" in codes(db, cid) and ss.site_of(db, cid).wm_state == "VERIFICATION_FAILED"
+
+
+def test_rights_are_confirmed_only_with_consent(db, world):
+    """Проверка прав в Вебмастере тоже запись в аккаунт: без согласия на нее Яндекс не просим."""
+    cid, uid = make(db, world)
+    world.hosts, world.html_meta = {"https:client.example:443": "NONE"}, True
+    begin(db, cid, uid, ["install_wordpress"])
+    go(db, cid, world)
+    assert world.started == 0 and "add_webmaster" in codes(db, cid)
+    begin(db, cid, uid)
+    go(db, cid, world)
+    assert world.started == 1 and ss.site_of(db, cid).wm_state == "VERIFIED"
 
 
 # ---------- код на сайте ----------

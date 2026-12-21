@@ -89,6 +89,20 @@ describe("Обзор: источники здоровья сайта", () => {
     expect(within(section).queryByText("Визиты Google")).toBeNull();
   });
 
+  it.each([
+    { offered: "gsc" as const, scope: GSC_SCOPE, shown: "Поиск Google", hidden: "Визиты Google" },
+    { offered: "ga4" as const, scope: GA4_SCOPE, shown: "Визиты Google", hidden: "Поиск Google" },
+  ])("показывает только доступный источник Google: $offered", async ({ offered, scope, shown, hidden }) => {
+    const partial: Me = {
+      ...withGoogle, google_offered: [offered],
+      connections: [...base.connections, { provider: "google", status: "connected", scopes: [scope], updated_at: null }],
+    };
+    await show(partial, { getSiteHealth: vi.fn().mockResolvedValue(health) });
+    const section = await screen.findByRole("region", { name: "Здоровье сайта" });
+    expect(await within(section).findByText(shown)).toBeTruthy();
+    expect(within(section).queryByText(hidden)).toBeNull();
+  });
+
   it("показывает подключенные источники Google", async () => {
     await show(withGoogle, { getSiteHealth: vi.fn().mockResolvedValue(health) });
     const section = await screen.findByRole("region", { name: "Здоровье сайта" });

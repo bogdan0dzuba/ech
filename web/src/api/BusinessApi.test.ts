@@ -44,6 +44,12 @@ describe("HTTP-контракт управления", () => {
     expect(normalizeStatementDaily(undefined, 0)).toBeNull();
   });
 
+  it("отклоняет повтор дня даже при совпадающей сумме", () => {
+    const row = { date: "2026-12-01", amount_minor: 50 };
+    expect(normalizeStatementDaily([row, { ...row }], 100, "2026-12-11")).toBeNull();
+    expect(normalizeStatementDaily([row, { ...row, date: "2026-12-02" }], 100, "2026-12-11")).toHaveLength(2);
+  });
+
   it("отклоняет нарушенный порядок и отрицательные дни даже при совпадающем итоге", () => {
     const today = "2026-12-11";
     const first = { date: "2026-12-01", amount_minor: 100 };

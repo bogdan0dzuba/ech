@@ -340,6 +340,19 @@ describe("меню клиента: подписи и пункты", () => {
     expect(document.activeElement).toBe(opener);
   });
 
+  it("Escape закрывает лист после клика по его фону", async () => {
+    const user = userEvent.setup();
+    await show("admin");
+    const opener = screen.getByRole("button", { name: "Открыть меню" });
+    await user.click(opener);
+    const sheet = screen.getByRole("dialog", { name: "Меню кабинета" });
+    await user.click(sheet);
+    expect(document.activeElement).toBe(document.body);
+    await user.keyboard("{Escape}");
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(document.activeElement).toBe(opener);
+  });
+
   it("Escape сначала закрывает вложенное меню аккаунта", async () => {
     const user = userEvent.setup();
     await show("admin");

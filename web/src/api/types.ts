@@ -3621,6 +3621,8 @@ export interface Api {
   saveBrief(patch: BriefData): Promise<Brief>;
   /** GET /api/brief/public: облачный бриф клиента (что читает ИИ-автор), хеш и находки автопроверки ПДн. */
   getBriefPublic(): Promise<BriefPublic>;
+  /** POST /api/brief/public/approve: владелец подтверждает просмотренный полный хеш. */
+  approveBriefPublic(sha: string): Promise<BriefPublic>;
   listArticles(): Promise<ArticleSummary[]>;
   getArticle(id: string): Promise<ArticleDetail>;
   /** Файл картинки версии статьи (Issue #806): с выбранным проектом вкладки, поэтому не адрес для img. */

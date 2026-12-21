@@ -3501,6 +3501,7 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
     getBrief: () => must<Brief>("GET", "/api/brief"),
     saveBrief: (patch: BriefData) => must<Brief>("PUT", "/api/brief", { data: patch }),
     getBriefPublic: async () => normalizeBriefPublic(await must<unknown>("GET", "/api/brief/public")),
+    approveBriefPublic: async (sha: string) => normalizeBriefPublic(await must<unknown>("POST", "/api/brief/public/approve", { sha })),
     listArticles: () => must<ArticleSummary[]>("GET", "/api/articles"),
     getArticle: (id: string) => must<ArticleDetail>("GET", `/api/articles/${encodeURIComponent(id)}`),
     getArticleMedia: async (id: string, name: string) => {

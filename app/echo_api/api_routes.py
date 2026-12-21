@@ -7,7 +7,7 @@ from urllib.parse import quote, unquote, urlsplit
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel, Field, StrictInt, StrictStr
+from pydantic import BaseModel, ConfigDict, Field, StrictInt, StrictStr
 from sqlalchemy import or_, select, update
 from sqlalchemy.orm import Session
 
@@ -24,6 +24,7 @@ from echo_api import (
     projects,
     repo_access,
     resource_match,
+    service_hold,
     site_check,
     site_edit,
     site_health,
@@ -42,7 +43,7 @@ from echo_api.config import Settings, get_settings
 from echo_api.database import get_db
 from echo_api.gateway import YandexGateway, get_gateway
 from echo_api.google_api import gsc_matches
-from echo_api.models import AppUser, Client, ClientBlog, Membership, Site, now
+from echo_api.models import AppUser, AuditLog, Client, ClientBlog, Membership, Site, now
 from echo_api.site_check import Prober, get_prober
 from echo_api.yandex_api import MAX_ITEMS as YANDEX_MAX_ITEMS
 from echo_api.yandex_api import ApiError, YandexApi, get_api, host_of
@@ -469,9 +470,8 @@ def put_site(
     if projects.site_taken(db, cur.user, url, cur.client.id):
         db.rollback()
         raise HTTPException(409, "project_exists")
-    if site_moved:
-        # Назначение пакета и регистрация платежа не должны пройти между проверкой и сменой адреса.
-        db.execute(select(Client.id).where(Client.id == cur.client.id).with_for_update())
+    # Смена сайта и утверждение брифа используют общую блокировку клиента, в том числе при первом подключении.
+    db.execute(select(Client.id).where(Client.id == cur.client.id).with_for_update())
     # строка сайта блокируется до конца транзакции: вызовы Вебмастера пишут в нее же и не должны затереть эту правку
     site = db.scalar(
         select(Site).where(Site.client_id == cur.client.id).with_for_update().execution_options(populate_existing=True)
@@ -723,3 +723,31 @@ def get_brief_public(cur: Current = Depends(current), db: Session = Depends(get_
     """Что прочтет ИИ-автор статей: текст облачного брифа, его хеш (brief_sha карточки статьи), находки автопроверки
     ПДн по полям и чего не хватает. Контакты сюда не входят никогда (белый список полей)."""
     return brief_svc.public_state(db, cur.client.id)
+
+
+class BriefApproveBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    sha: StrictStr
+
+
+@router.post("/brief/public/approve")
+def approve_brief_public(body: BriefApproveBody, cur: Current = Depends(owner), db: Session = Depends(get_db)):
+    """Владелец утверждает сохраненную анкету по полному хешу просмотренной версии."""
+    db.execute(select(Client.id).where(Client.id == cur.client.id).with_for_update(read=True))
+    # Повторная проверка под блокировкой защищает от одновременного отзыва членства.
+    role = db.scalar(select(Membership.role).where(Membership.client_id == cur.client.id,
+                                                   Membership.user_id == cur.user.id).with_for_update(read=True))
+    if cur.support is not None or role != "owner":
+        raise HTTPException(403, "owner_only")
+    try:
+        if (not brief_svc.deletion_pending(db, cur.client.id)
+                and service_hold.service_hold(db, cur.client.id) is not None):
+            raise brief_svc.BriefError("service_hold")
+        state = brief_svc.approve_public(db, cur.client.id, cur.user.id, body.sha)
+        db.add(AuditLog(client_id=cur.client.id, actor_user_id=cur.user.id, actor_role="client",
+                        action="brief.approve", detail={"sha": body.sha}))
+        db.commit()
+    except brief_svc.BriefError as e:
+        db.rollback()
+        return JSONResponse({"error": e.code}, status_code=404 if e.code == "no_brief" else 409)
+    return state

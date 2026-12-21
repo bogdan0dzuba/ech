@@ -345,6 +345,17 @@ export default function Layout() {
   const [menu, setMenu] = useState(false);
   const menuButton = useRef<HTMLButtonElement>(null);
   const drawer = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!menu) return;
+    const onDocumentKeyDown = (e: globalThis.KeyboardEvent) => {
+      // После нажатия на пустой фон меню фокус может уйти на body.
+      if (e.key !== "Escape" || e.defaultPrevented || (e.target !== document && e.target !== document.body)) return;
+      setMenu(false);
+      menuButton.current?.focus();
+    };
+    document.addEventListener("keydown", onDocumentKeyDown);
+    return () => document.removeEventListener("keydown", onDocumentKeyDown);
+  }, [menu]);
   const dismissMenu = () => {
     setMenu(false);
     menuButton.current?.focus();

@@ -314,12 +314,13 @@ describe("«О компании»: синхронизация с серверо�
       return { confirmed_at: new Date().toISOString(), fields: b.seen, left: [], unseen: [] };
     });
     const onNext = vi.fn();
+    const onLater = vi.fn();
     render(
       <ApiProvider api={srv.api}>
         <SessionProvider>
           <Ready>
             <MemoryRouter>
-              <CompanyStep onNext={onNext} onLater={() => {}} />
+              <CompanyStep onNext={onNext} onLater={onLater} />
             </MemoryRouter>
           </Ready>
         </SessionProvider>
@@ -329,7 +330,9 @@ describe("«О компании»: синхронизация с серверо�
     const keep = await screen.findByRole("button", { name: "Оставить мое" });
     fireEvent.click(keep);
     fireEvent.click(keep);
-    await waitFor(() => expect(onNext).toHaveBeenCalledTimes(1), SLOW);
+    await userEvent.click(await screen.findByRole("button", { name: "Подтвердить позже" }, SLOW));
+    expect(onNext).not.toHaveBeenCalled();
+    expect(onLater).toHaveBeenCalledTimes(1);
     await sleep(300);
     expect(srv.log.filter((l) => l.op === "confirm")).toHaveLength(2);
     expect(srv.patches().flatMap((p) => p.ops!).filter((o) => o.op === "rebase")).toHaveLength(1);
@@ -372,7 +375,7 @@ describe("«О компании»: синхронизация с серверо�
       confirmGate();
       await sleep(50);
     });
-    expect(await screen.findByText(/Подтверждено/, undefined, SLOW)).toBeTruthy();
+    expect(await screen.findByText(/Сведения о компании подтверждены/, undefined, SLOW)).toBeTruthy();
     expect(screen.queryByText(/С сайта пришли новые сведения/)).toBeNull();
     await waitFor(() => expect(companyText(srv.state)).toBe("Новый текст"), SLOW);
   }, 20000);

@@ -81,6 +81,9 @@ async function journey(width, height, scenario) {
             assert.ok(await dialog.evaluate(el => el.contains(document.activeElement)), "Фокус остался в меню");
           }
         }
+        // Щелчок по пустому отступу снимает фокус с кнопки, Escape все равно должен работать.
+        await dialog.click({ position: { x: 5, y: 5 } });
+        assert.ok(await dialog.isVisible());
         await page.keyboard.press("Escape");
         await dialog.waitFor({ state: "hidden" });
         assert.ok(await page.getByRole("button", { name: "Открыть меню" }).evaluate(el => el === document.activeElement));
@@ -118,6 +121,15 @@ async function journey(width, height, scenario) {
       await page.goto(origin + "/connect?step=done&guided=1");
       await page.getByRole("link", { name: "На обзор", exact: true }).click();
       await siteOverview("second.example");
+      await nav.getByRole("link", { name: "Аналитика" }).click();
+      await page.waitForURL("**/analytics");
+      await page.getByRole("button", { name: /Сменить сайт/ }).click();
+      await page.getByRole("menuitem", { name: "Добавить сайт" }).click();
+      await page.getByLabel("Название сайта или компании").fill("Третий сайт");
+      await page.getByLabel(/Адрес сайта/).fill("third.example");
+      await page.getByRole("button", { name: "Создать", exact: true }).click();
+      await siteOverview("third.example");
+      await snap("switcher-create");
       await header.getByRole("link", { name: "В управление" }).click();
       await heading("Обзор бизнеса");
     } else {

@@ -2609,6 +2609,12 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       const left = fields.fields.filter((f) => f.items.some((i) => i.status === "needs_input")).map((f) => f.id);
       const at = new Date().toISOString();
       demoConfirmed(at);
+      const data = { ...state.brief.data };
+      for (const [key] of DEMO_SECTIONS) {
+        const field = fields.fields.find((f) => f.id === key);
+        if (field && body.seen.includes(key)) data[key] = field.items.filter((i) => i.status !== "needs_input").map((i) => i.text).join("\n");
+      }
+      state.brief = { data, updated_at: at };
       const unseen = fields.fields.filter((f) => f.collapsed && f.items.length > 0 && !body.seen.includes(f.id)).map((f) => f.id);
       return { confirmed_at: at, fields: body.seen.filter((id) => !left.includes(id) && fields.fields.some((f) => f.id === id)), left, unseen };
     },
@@ -3172,6 +3178,17 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
     async getBriefPublic() {
       need();
       await delay(150);
+      return demoBriefPublic(state.brief.data);
+    },
+    async approveBriefPublic(sha: string) {
+      need();
+      await delay(150);
+      if (state.scenario === "member") throw new ApiRequestError("owner_only", 403);
+      const v = demoBriefPublic(state.brief.data);
+      if (sha !== v.full_sha) throw new ApiRequestError("stale", 409);
+      if (v.missing.length) throw new ApiRequestError("incomplete", 409);
+      if (v.findings.length) throw new ApiRequestError("pii_found", 409);
+      demoBriefMeta = { ...demoBriefMeta, approved_sha: sha, approved_at: new Date().toISOString() };
       return demoBriefPublic(state.brief.data);
     },
     async listArticles() {
@@ -4352,7 +4369,7 @@ function demoProgress(hasSite: boolean, analytics: boolean): ClientProgress {
     step("service", "Работа по клиенту не остановлена", "done", null, ""),
     hasSite ? step("site", "Сайт добавлен", "done", null, "") : step("site", "Сайт добавлен", "blocked", "client", "Клиент еще не сохранил адрес сайта в «Подключениях»."),
     analytics ? step("yandex", "Яндекс подключен", "done", null, "Счетчик Метрики и сайт Вебмастера выбраны.") : step("yandex", "Яндекс подключен", hasSite ? "blocked" : "wait", hasSite ? "client" : null, "Клиент не подключил Яндекс.", hasSite ? [] : ["Сайт добавлен"]),
-    step("company", "Информация о компании подтверждена", "blocked", "team", "Клиент заполнил анкету, ждет одобрения облачного брифа командой («Облачный бриф» в «Действиях»)."),
+    step("company", "Информация о компании подтверждена", "blocked", "client", "Владельцу проекта нужно подтвердить облачный бриф в «О компании» («Что прочтет ИИ-автор»). При прежней анкете это «Бриф о компании». Команда также может одобрить бриф в карточке клиента."),
     step("package", "Пакет назначен", "done", null, "30 статей в месяц по тарифу «Демо»."),
     step("plan", "План месяца согласован", "wait", null, "", ["Стратегия готова"]),
     step("published", "Статьи выходят на сайте", "wait", null, "", ["Статьи подготовлены"]),

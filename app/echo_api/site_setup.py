@@ -838,33 +838,47 @@ class Pass:
             op = None
         if op is not None and op.status == "done":
             pull = repo.pull(op.id.hex)
-            if pull is None or pull.state == "closed":
+            gone = pull is None or pull.state == "closed"
+            if (gone and op.error == "outdated") or (not gone and pull.state == "open" and self._outdated(op, missing)):
+                op = self._withdraw(repo, op, None if gone else pull)
+            elif gone:
                 with self.factory() as db:
                     _finish_op(db, op.id, ("done",), "failed", error="pr_closed")
                 return self.need("install_code", reason="pr_closed")
-            if pull.state == "open":
+            elif pull.state == "open":
                 return self.need("approve_repo_pr", number=pull.number, url=_pull_url(name, pull.number))
-            old = op.after["code"]
-            if all(site_template.has_value(old, k, v) for k, v in missing.items()):
-                return self._hidden(missing)
-            # принятая вставка без нужного сейчас значения (сменили счетчик, код Вебмастера пришел позже): кэш ни при
-            # чем, предлагаем заменить ее целиком
-        if op is not None and op.status == "failed" and op.created_at >= self.consent_at:
+            else:
+                old = op.after["code"]
+                if all(site_template.has_value(old, k, v) for k, v in missing.items()):
+                    return self._hidden(missing)
+                # принятая вставка без нужного сейчас значения (сменили счетчик, код Вебмастера пришел позже): кэш ни
+                # при чем, предлагаем заменить ее целиком
+        if (op is not None and op.status == "failed" and op.error != "outdated"
+                and op.created_at >= self.consent_at):
             return self.need("install_code", reason=op.error)
         if op is not None and op.status in OPEN and not missing:  # код уже на сайте: только узнать судьбу запроса
             pull = repo.pull(op.id.hex)
             return self.finish_op(op.id, "failed", error="not_applied") if pull is None else self.finish_op(
                 op.id, "done", resource=str(pull.number))
+        if op is not None and op.status in OPEN and self._outdated(op, missing):  # не досылаем уже ненужное
+            pull = repo.pull(op.id.hex)
+            self.finish_op(op.id, "done", resource=None if pull is None else str(pull.number))
+            if pull is not None and pull.state == "merged":
+                self.soon = True
+                return None  # приняли, пока исход был неизвестен: заменит следующий проход
+            op = self._withdraw(repo, op, pull if pull is not None and pull.state == "open" else None)
         if op is not None and op.status in ("failed", "rolled_back"):  # замена не состоялась: прежняя вставка на месте
             old = op.before.get("code", "")
         if op is None or op.status not in OPEN:
             if self.counter is None or self.wm_waiting:
                 return None  # один запрос со всем кодом сразу, а не два подряд
             template = repo.find_template(repo.base())
-            if old:  # в новой вставке остается и то, что уже стояло: без метатега Яндекс снимет подтверждение
-                values = {"metrika_id": str(self.counter), "yandex_verification": self.uin or self._stored_uin(old)}
-            else:
-                values = missing
+            values = dict(missing)
+            if old:  # в новой вставке остается то наше, что нужно и сейчас: без метатега Яндекс снимет подтверждение.
+                # Счетчика в прежней не было: он стоит на сайте сам, второй раз не ставим
+                values.setdefault("yandex_verification", self.uin or self._stored_uin(old))
+                if site_template.has_value(old, "metrika_id", str(self.counter)):
+                    values["metrika_id"] = str(self.counter)
             code = site_template.block(values.get("metrika_id", ""), values.get("yandex_verification", ""),
                                        template.path)
             before = {"code": old} if old else {}
@@ -887,6 +901,27 @@ class Pass:
         self.finish_op(op.id, "done", resource=str(pull.number))
         self.need("approve_repo_pr", number=pull.number, url=_pull_url(name, pull.number))
         return None
+
+    def _outdated(self, op: SiteSetupOp, missing: dict) -> bool:
+        """Запрос еще не принят, а нужно уже другое: нет нужного значения или в нем лишний счетчик (прежний либо тот,
+        что уже стоит на сайте сам). Просить принять такой запрос нельзя."""
+        code, old, counter = op.after["code"], op.before.get("code", ""), str(self.counter)
+        if not all(site_template.has_value(code, k, v) for k, v in missing.items()):
+            return True
+        kept = "metrika_id" in missing or site_template.has_value(old, "metrika_id", counter)
+        return site_template.has_counter(code) and not (kept and site_template.has_value(code, "metrika_id", counter))
+
+    def _withdraw(self, repo, op: SiteSetupOp, pull) -> SiteSetupOp:
+        """Закрыть свой устаревший запрос. Отметка в журнале до вызова: ответ потерян или проход оборвался, следующий
+        увидит, что запрос закрыли мы, а не человек."""
+        if pull is not None:
+            self.guard("install_repo")
+            with self.factory() as db:
+                _finish_op(db, op.id, ("done",), "done", error="outdated")
+            repo.close_pull(pull, op.id.hex)
+        with self.factory() as db:
+            _finish_op(db, op.id, ("done",), "failed", error="outdated")
+        return self.last_op_by_id(op.id)
 
     def _stored_uin(self, code: str) -> str:
         """Код Вебмастера этого сайта, если он уже стоит в нашей вставке."""
@@ -1187,13 +1222,14 @@ def check_now(db: Session, client_id) -> None:
     db.commit()
 
 
-def nudge(db: Session, client_id, *, counter_changed: bool = False) -> None:
+def nudge(db: Session, client_id, *, counter_changed: bool = False, account_changed: bool = False) -> None:
     """Человек сделал свою часть (подключил Яндекс, выбрал счетчик, подключил WordPress или репозиторий): ближайший
     обход пройдет сразу. Без commit. Настройка не запущена: ничего не меняется."""
     values = {"next_at": func.now(), "checks": 0, "updated_at": func.now()}
-    if counter_changed:  # «код найден» и «данные идут» относились к прежнему счетчику
+    if counter_changed or account_changed:  # «код найден» и «данные идут» относились к прежнему счетчику; код на сайте
+        # от аккаунта не зависит, а данные и права в Вебмастере видны не каждому: законченную настройку проверяем снова
         db.execute(update(SiteSetup).where(SiteSetup.client_id == client_id).values(
-            code_seen_at=None, data_seen_at=None))
+            data_seen_at=None, **({"code_seen_at": None} if counter_changed else {})))
         db.execute(update(SiteSetup).where(SiteSetup.client_id == client_id, SiteSetup.status == "done").values(
             status="active", deadline_at=func.now() + _seconds(DEADLINE)))
     db.execute(update(SiteSetup).where(SiteSetup.client_id == client_id, SiteSetup.status == "active").values(**values))

@@ -16,10 +16,6 @@ down_revision = "0104"
 branch_labels = None
 depends_on = None
 
-STATUSES = ("off", "active", "done", "expired")
-ACTIONS = ("counter_create", "webmaster_add", "install_blog", "install_wordpress", "install_repo")
-OP_STATUSES = ("sent", "unknown", "done", "failed", "rolling_back", "rolled_back")
-
 
 def _json():
     return sa.JSON().with_variant(postgresql.JSONB(astext_type=sa.Text()), "postgresql")
@@ -51,7 +47,7 @@ def upgrade() -> None:
         sa.Column("updated_at", sa.DateTime(timezone=True), nullable=False),
         sa.ForeignKeyConstraint(["site_id", "client_id"], ["site.id", "site.client_id"], ondelete="CASCADE",
                                 name="fk_site_setup_site"),
-        sa.CheckConstraint("status IN %s" % (STATUSES,), name="ck_site_setup_status"),
+        sa.CheckConstraint("status IN ('off', 'active', 'done', 'expired')", name="ck_site_setup_status"),
         sa.CheckConstraint("status <> 'active' OR consent_at IS NOT NULL", name="ck_site_setup_consent"),
         sa.CheckConstraint("consent_source IS NULL OR consent_source IN ('owner', 'link')",
                            name="ck_site_setup_source"),
@@ -78,8 +74,10 @@ def upgrade() -> None:
         sa.Column("updated_at", sa.DateTime(timezone=True), nullable=False),
         sa.ForeignKeyConstraint(["site_id", "client_id"], ["site.id", "site.client_id"], ondelete="CASCADE",
                                 name="fk_site_setup_op_site"),
-        sa.CheckConstraint("action IN %s" % (ACTIONS,), name="ck_site_setup_op_action"),
-        sa.CheckConstraint("status IN %s" % (OP_STATUSES,), name="ck_site_setup_op_status"),
+        sa.CheckConstraint("action IN ('counter_create', 'webmaster_add', 'install_blog', 'install_wordpress', "
+                           "'install_repo')", name="ck_site_setup_op_action"),
+        sa.CheckConstraint("status IN ('sent', 'unknown', 'done', 'failed', 'rolling_back', 'rolled_back')",
+                           name="ck_site_setup_op_status"),
     )
     op.create_index("ux_site_setup_op_open", "site_setup_op", ["site_id", "host", "action"], unique=True,
                     postgresql_where=sa.text("status IN ('sent', 'unknown', 'rolling_back')"))

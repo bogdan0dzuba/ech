@@ -1382,6 +1382,14 @@ def test_journal_is_believed_until_a_person_presses_again(db, world, write_on, m
     assert world.created == 1 and ss.site_of(db, cid).metrika_counter_id == 70001
 
 
+def test_pressing_again_at_once_does_not_create_a_second_counter(db, world, write_on, monkeypatch):
+    """Нажали кнопку еще раз сразу после обрыва: список Яндекса мог просто не обновиться."""
+    cid, uid = created_then_broken(db, world, monkeypatch)
+    begin(db, cid, uid)
+    go(db, cid, world)
+    assert world.created == 1 and ss.site_of(db, cid).metrika_counter_id == 70001
+
+
 def test_counter_deleted_by_a_person_is_not_revived(db, world, write_on, monkeypatch):
     """После нового нажатия и четверти часа список Яндекса главнее журнала."""
     cid, uid = created_then_broken(db, world, monkeypatch)
@@ -1643,6 +1651,148 @@ def test_repo_replacement_can_be_withdrawn_and_offered_again(db, world):
     world.github.merge(3)
     page = world.template()
     assert page.count(site_template.START) == 1 and "555001" not in page and "ym(666002," in page
+
+
+def choose(db, cid, world, counter=666002):
+    """Человек выбрал в кабинете другой счетчик."""
+    world.counters.append({"id": counter, "name": "Б", "site": "client.example", "mirrors": []})
+    db.execute(update(Site).where(Site.client_id == cid).values(metrika_counter_id=counter))
+    ss.nudge(db, cid, counter_changed=True)
+    db.commit()
+
+
+def asked_to_accept(db, cid):
+    """Код запроса, который карточка просит принять."""
+    need = next(n for n in ss.setup_of(db, cid).needs if n["code"] == "approve_repo_pr")
+    return next(o for o in ops(db, cid, "install_repo") if o.resource == str(need["number"])).after["code"]
+
+
+def test_open_request_with_the_old_counter_is_replaced(db, world):
+    cid, uid = repo_site(db, world)
+    begin(db, cid, uid, [*ALL, "install_repo"])
+    go(db, cid, world)
+    choose(db, cid, world)
+    go(db, cid, world, 3)
+    assert world.github.prs[1]["state"] == "closed" and world.github.prs[2]["state"] == "open"
+    assert len(world.github.prs) == 2 and codes(db, cid) == ["approve_repo_pr"]
+    assert "ym(666002," in asked_to_accept(db, cid) and UIN in asked_to_accept(db, cid)
+    assert [(o.status, o.error) for o in ops(db, cid, "install_repo")] == [("failed", "outdated"), ("done", None)]
+
+
+def test_open_request_loses_the_counter_that_appeared_on_the_site(db, world):
+    """Пока запрос ждал, счетчик поставили руками: приняв запрос, человек получил бы его второй раз."""
+    cid, uid = repo_site(db, world)
+    begin(db, cid, uid, [*ALL, "install_repo"])
+    go(db, cid, world)
+    world.html_ids = ["555001"]
+    go(db, cid, world, 3)
+    assert len(world.github.prs) == 2 and world.github.prs[1]["state"] == "closed"
+    assert "ym(" not in asked_to_accept(db, cid) and UIN in asked_to_accept(db, cid)
+
+
+def test_open_request_gets_the_code_that_came_later(db, world):
+    """Право Вебмастера дали, пока запрос со счетчиком ждал: один запрос со всем кодом, а не два подряд."""
+    cid, uid = repo_site(db, world)
+    connections.save_tokens(db, cid, uid, "ya-kuhni", y.Tokens("t", "ref", 9999999999, NO_WEBMASTER))
+    begin(db, cid, uid, [*ALL, "install_repo"])
+    go(db, cid, world)
+    connections.save_tokens(db, cid, uid, "ya-kuhni", y.Tokens("t", "ref", 9999999999, WRITE))
+    go(db, cid, world, 3)
+    assert [p["state"] for p in world.github.prs.values()] == ["closed", "open"]
+    assert "ym(555001," in asked_to_accept(db, cid) and UIN in asked_to_accept(db, cid)
+
+
+def test_replacement_waiting_for_a_person_is_not_replaced_again(db, world):
+    """В ждущей замене остается счетчик прежней вставки, он уже на сайте: это не лишний счетчик."""
+    cid, uid = repo_site(db, world)
+    connections.save_tokens(db, cid, uid, "ya-kuhni", y.Tokens("t", "ref", 9999999999, NO_WEBMASTER))
+    begin(db, cid, uid, [*ALL, "install_repo"])
+    go(db, cid, world)
+    world.github.merge(1)
+    connections.save_tokens(db, cid, uid, "ya-kuhni", y.Tokens("t", "ref", 9999999999, WRITE))
+    go(db, cid, world, 5)
+    assert len(world.github.prs) == 2 and world.github.prs[2]["state"] == "open"
+    assert "ym(555001," in asked_to_accept(db, cid)
+
+
+@pytest.mark.parametrize("rx, method", [(r"/pulls/1$", "PATCH"), (r"/git/refs$", "POST"), (r"/pulls$", "POST")])
+def test_break_while_replacing_an_open_request(db, world, rx, method):
+    """Ответ потерян при закрытии прежнего или отправке нового запроса: открытый остается один, с новым счетчиком."""
+    cid, uid = repo_site(db, world)
+    begin(db, cid, uid, [*ALL, "install_repo"])
+    go(db, cid, world)
+    choose(db, cid, world)
+    world.github.fail_after = [(method, rx, 502)]
+    go(db, cid, world)
+    world.github.fail_after = []
+    go(db, cid, world, 2)
+    assert [p["state"] for p in world.github.prs.values()] == ["closed", "open"]
+    assert codes(db, cid) == ["approve_repo_pr"] and "ym(666002," in asked_to_accept(db, cid)
+
+
+@pytest.mark.parametrize("fate", ["open", "none", "merged"])
+def test_request_with_unknown_outcome_and_another_counter(db, world, fate):
+    """Исход отправки неизвестен, а счетчик уже другой: принять прежний запрос не просим."""
+    cid, uid = repo_site(db, world)
+    begin(db, cid, uid, [*ALL, "install_repo"])
+    world.github.fail_after = [("POST", r"/pulls$" if fate != "none" else r"/git/refs$", 502)]
+    go(db, cid, world)
+    assert ops(db, cid, "install_repo")[0].status == "unknown"
+    world.github.fail_after = []
+    if fate == "merged":
+        world.github.merge(1)
+    choose(db, cid, world)
+    go(db, cid, world)
+    if fate == "merged":
+        assert codes(db, cid) == [] and ss.setup_of(db, cid).next_at <= now() + timedelta(seconds=ss.SOON)
+        go(db, cid, world)
+    assert "ym(666002," in asked_to_accept(db, cid)
+    assert [p["state"] for p in world.github.prs.values()].count("open") == 1
+
+
+def test_replacement_does_not_add_a_counter_that_is_on_the_site(db, world, monkeypatch):
+    """Счетчик стоит сам, в нашей вставке только метатег. Код Вебмастера сменился: второй счетчик не предлагаем."""
+    cid, uid = repo_site(db, world)
+    world.html_ids = ["555001"]
+    begin(db, cid, uid, [*ALL, "install_repo"])
+    go(db, cid, world)
+    world.github.merge(1)
+    world.hosts.clear()
+    monkeypatch.setitem(globals(), "UIN", "fedcba9876543210")
+    connections.save_tokens(db, cid, uid, "ya-new", y.Tokens("t", "ref", 9999999999, WRITE))
+    real = world.probe
+    world.probe = lambda url: {**real(url), "verification": {"google": False, "yandex": False}}
+    go(db, cid, world, 2)
+    assert "ym(" not in asked_to_accept(db, cid) and UIN in asked_to_accept(db, cid) and len(world.github.prs) == 2
+
+
+def test_replacement_does_not_add_a_tag_that_was_not_there(db, world):
+    """Права подтверждены другим способом, метатега во вставке не было: при смене счетчика он не появляется."""
+    cid, uid = repo_site(db, world)
+    begin(db, cid, uid, [*ALL, "install_repo"])
+    world.hosts["https:client.example:443"] = "VERIFIED"
+    go(db, cid, world)
+    world.github.merge(1)
+    assert UIN not in world.template() and ss.site_of(db, cid).wm_uin == UIN
+    choose(db, cid, world)
+    go(db, cid, world)
+    assert "ym(666002," in asked_to_accept(db, cid) and UIN not in asked_to_accept(db, cid)
+
+
+@pytest.mark.parametrize("uid_after, status", [("ya-new", "active"), ("ya-kuhni", "done")])
+def test_another_account_reopens_a_finished_setup(db, world, uid_after, status):
+    """Подтверждение Вебмастера сброшено вместе с аккаунтом: «Все готово» было бы неправдой. Тот же аккаунт: ничего."""
+    cid, uid = ready(db, world)
+    go(db, cid, world)
+    assert ss.view(db, cid)["status"] == "done"
+    connections.save_tokens(db, cid, uid, uid_after, y.Tokens("t", "ref", 9999999999, WRITE))
+    db.expire_all()
+    view = ss.view(db, cid)
+    assert (view["status"], view["steps"]["data"], view["steps"]["code"]) == (status, status == "done", True)
+    if status == "active":
+        world.visits, world.hosts = {}, {}
+        go(db, cid, world)
+        assert ss.view(db, cid)["steps"]["data"] is False and world.added == 1
 
 
 def test_replace_in_a_template():

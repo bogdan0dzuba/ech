@@ -228,6 +228,8 @@ function Active({ data, plugin, lock, onYandex, onStart, onCheck, onChoose }: { 
   const stale = consentStale(data); // сначала согласие на новый текст (список ниже), затем кнопки с отдельным действием
   const [chosen, setChosen] = useState<string | null>(null);
   const a = main?.text.act ?? null;
+  // список пуст, а действие кнопки отдельное: согласие на него это сама кнопка, прятать ее нельзя, иначе тупик
+  const startable = a?.kind === "start" && (!stale || (extra.length === 0 && Boolean(a.add)));
   return (
     <div className="stack">
       {data.busy && <p role="status">Работаем с сайтом. Страница обновится сама.</p>}
@@ -288,7 +290,7 @@ function Active({ data, plugin, lock, onYandex, onStart, onCheck, onChoose }: { 
                 {a.label}
               </a>
             )}
-            {a?.kind === "start" && !stale && (
+            {a?.kind === "start" && startable && (
               <button type="button" className="btn primary" disabled={lock} onClick={() => onStart(a.add ? [a.add] : [])}>
                 {a.label}
               </button>

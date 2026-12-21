@@ -88,6 +88,11 @@ def has_value(code: str, key: str, value: str) -> bool:
     return ('ym(%s,"init"' if key == "metrika_id" else 'content="%s"') % value in code
 
 
+def has_counter(code: str) -> bool:
+    """Есть ли в нашей вставке счетчик, все равно какой."""
+    return ',"init"' in code
+
+
 def replace(text: str, old: str, new: str) -> str:
     """Шаблон, где вместо нашей прежней вставки новая. Прежнюю убрали руками: новая ставится как в первый раз."""
     try:

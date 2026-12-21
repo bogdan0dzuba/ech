@@ -252,6 +252,14 @@ describe("Настройка сайта: журнал и отмена", () => {
     expect(startSiteSetup).toHaveBeenCalledWith("v2", ["counter_create", "webmaster_add", "install_wordpress"]);
   });
 
+  it("текст действий сменился, а осталось только отдельное действие: кнопка причины видна, иначе согласиться негде", async () => {
+    const startSiteSetup = vi.fn().mockResolvedValue(active());
+    const repo = { code: "install_repo", text: "Отправить запрос в репозиторий.", separate: true };
+    show(active({ channel: "repo", needs: [need("install_code")], offer: { version: "v2", actions: [repo] }, consent }), { startSiteSetup });
+    await userEvent.click(await screen.findByRole("button", { name: "Отправить запрос в репозиторий" }));
+    expect(startSiteSetup).toHaveBeenCalledWith("v2", ["install_repo"]);
+  });
+
   it("срок вышел: «Продолжить» запускает тот же список", async () => {
     const startSiteSetup = vi.fn().mockResolvedValue(active());
     show(active({ status: "expired" }), { startSiteSetup });

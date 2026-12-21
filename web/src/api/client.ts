@@ -1290,6 +1290,29 @@ export function normalizeFinCommerce(raw: unknown): FinCommerce | null {
   };
 }
 
+/** Проверяем даты, порядок и совпадение суммы со сводкой. Старые ответы без ряда допустимы. */
+export function normalizeStatementDaily(raw: unknown, total: number | null, today?: string): BusinessSummary["statement_daily"] {
+  if (!Array.isArray(raw) || total === null || total < 0 || !Number.isSafeInteger(total)) return null;
+  let sum = 0;
+  let previous = "";
+  const rows: { date: string; amount_minor: number }[] = [];
+  for (const item of raw) {
+    const row = asObj(item);
+    const day = row.date;
+    const amount = intOrNull(row.amount_minor);
+    if (typeof day !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(day) ||
+        !Number.isFinite(Date.parse(day + "T00:00:00Z")) ||
+        new Date(day + "T00:00:00Z").toISOString().slice(0, 10) !== day ||
+        day <= previous || (previous && day.slice(0, 7) !== previous.slice(0, 7)) ||
+        (today !== undefined && (day.slice(0, 7) !== today.slice(0, 7) || day > today)) ||
+        amount === null || amount < 0 || !Number.isSafeInteger(sum + amount)) return null;
+    sum += amount;
+    previous = day;
+    rows.push({ date: day, amount_minor: amount });
+  }
+  return sum === total ? rows : null;
+}
+
 function normalizeBusiness(raw: unknown): BusinessSummary | null {
   if (!raw || typeof raw !== "object") return null;
   const b = asObj(raw);
@@ -1314,6 +1337,8 @@ function normalizeBusiness(raw: unknown): BusinessSummary | null {
     marked_count: count,
     statement_minor: intOrNull(b.statement_minor),
     statement_complete: b.statement_complete,
+    statement_daily: b.statement_complete && intOrNull(b.unassigned_minor) === 0
+      ? normalizeStatementDaily(b.statement_daily, intOrNull(b.statement_minor)) : null,
     unassigned_minor: intOrNull(b.unassigned_minor),
     difference_minor: intOrNull(b.difference_minor),
   };
@@ -3484,6 +3509,7 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
     getBrief: () => must<Brief>("GET", "/api/brief"),
     saveBrief: (patch: BriefData) => must<Brief>("PUT", "/api/brief", { data: patch }),
     getBriefPublic: async () => normalizeBriefPublic(await must<unknown>("GET", "/api/brief/public")),
+    approveBriefPublic: async (sha: string) => normalizeBriefPublic(await must<unknown>("POST", "/api/brief/public/approve", { sha })),
     listArticles: () => must<ArticleSummary[]>("GET", "/api/articles"),
     getArticle: (id: string) => must<ArticleDetail>("GET", `/api/articles/${encodeURIComponent(id)}`),
     getArticleMedia: async (id: string, name: string) => {

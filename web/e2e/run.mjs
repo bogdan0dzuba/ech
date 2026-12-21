@@ -72,7 +72,7 @@ export async function walk(label, contextOpts, scenarios) {
         start: async (scenario, path = "/") => {
           await page.goto(`${BASE}${path}${path.includes("?") ? "&" : "?"}mock=${scenario}&mock_login=1`);
           // Демо-вход выполняется при создании API, поэтому ждем кабинет, а не экран входа.
-          await page.locator(".app").waitFor();
+          await page.locator(".v10-shell").waitFor();
         },
       };
       try {
@@ -157,4 +157,6 @@ if (failures.length) {
   for (const f of failures) console.error(" - " + f);
   process.exit(1);
 }
+// По одному дополнительному визуальному прогону на устройство. Снимки входят в тот же артефакт.
+if (SHOTS && !only && (!shard || shard.startsWith("2/") || shard === "1/1")) await import("./visual-v10.mjs");
 console.log(`e2e: все сценарии прошли (${device ?? "desktop + iPhone 13"}${shard ? `, часть ${shard}` : ""})`);

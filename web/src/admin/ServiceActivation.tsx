@@ -45,7 +45,7 @@ export default function ServiceActivationPanel({ clientId, name, onClose }: { cl
   const [siteId, setSiteId] = useState("");
   const [planId, setPlanId] = useState("");
   const [start, setStart] = useState(todayMsk());
-  const [confirm, setConfirm] = useState(false);
+  const [confirm, setConfirm] = useState<"auto" | "manual" | null>(null);
   const [busy, setBusy] = useState(false);
   const [reauth, setReauth] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -58,13 +58,13 @@ export default function ServiceActivationPanel({ clientId, name, onClose }: { cl
     try {
       await fn();
       setDone(message);
-      setConfirm(false);
+      setConfirm(null);
       setPlanId("");
       setSiteId("");
       q.retry();
     } catch (e) {
       if (isReauth(e)) setReauth(true);
-      setError(serviceErrorText(e));
+      else setError(serviceErrorText(e));
     } finally {
       setBusy(false);
     }
@@ -81,10 +81,12 @@ export default function ServiceActivationPanel({ clientId, name, onClose }: { cl
   const selectedSiteInfo = activation.sites.find((s) => s.id === selectedSite);
   const validSite = !!selectedSiteInfo;
 
-  function assign() {
+  function assign(mode: "auto" | "manual") {
     if (!selectedPlan || !start) return;
-    if (pkg && !confirm) return setConfirm(true);
-    void run(() => api.setServicePackage(clientId, { expected_package_id: pkg?.id ?? null, plan_id: selectedPlan.id, started_on: start, carry_over: true }), "Тариф назначен. Проверьте оплату перед включением публикации.");
+    const autoSite = activation.sites.find((s) => s.id === siteId);
+    if (mode === "auto" && !autoSite) return;
+    if (pkg && confirm !== mode) return setConfirm(mode);
+    void run(() => api.setServicePackage(clientId, { expected_package_id: pkg?.id ?? null, plan_id: selectedPlan.id, started_on: start, carry_over: true, ...(mode === "auto" && autoSite ? { auto_publish: { site_id: autoSite.id, site_url: autoSite.url } } : {}) }), mode === "auto" ? "Тариф назначен, автопубликация включена." : "Тариф назначен. Проверьте оплату перед включением публикации.");
   }
 
   return (
@@ -94,9 +96,9 @@ export default function ServiceActivationPanel({ clientId, name, onClose }: { cl
         <Badge tone={activation.enabled ? "ok" : "warn"}>{activation.enabled ? (activation.eligible ? "Автопубликация включена" : "Разрешение включено, публикация ожидает") : "Автопубликация выключена"}</Badge>
         <button className="btn ghost sm" onClick={onClose}>Закрыть</button>
       </div>
-      {error && <Banner kind="crit">{error} <button className="btn ghost sm" disabled={busy} onClick={() => { setError(null); setConfirm(false); setPlanId(""); setSiteId(""); q.retry(); }}>Обновить данные</button></Banner>}
+      {error && <Banner kind="crit">{error} <button className="btn ghost sm" disabled={busy} onClick={() => { setError(null); setConfirm(null); setPlanId(""); setSiteId(""); q.retry(); }}>Обновить данные</button></Banner>}
       {done && <Banner kind="info">{done}</Banner>}
-      {reauth && <TotpReauth text="Подтвердите вход кодом, затем повторите действие." onDone={() => { setReauth(false); setError(null); }} />}
+      {reauth && <TotpReauth onDone={() => { setReauth(false); setError(null); }} />}
       {activation.sites.length === 1 && <p className="small">Сайт клиента: {activation.sites[0].url}</p>}
       <div className="stack">
         <h3>Тариф</h3>
@@ -104,17 +106,26 @@ export default function ServiceActivationPanel({ clientId, name, onClose }: { cl
           <p className="small">{pkg.title} · {pkg.kind === "paid" ? "Платный" : pkg.kind === "trial" ? "Пробный" : "Бесплатный"}. С {fmtDate(pkg.started_on)}{pkg.ends_on ? ` по ${fmtDate(pkg.ends_on)}` : ""}.</p>
         ) : <p className="small muted">Тариф не назначен.</p>}
         <label htmlFor="service-plan">Тариф</label>
-        <select id="service-plan" value={planId} disabled={busy || activation.enabled} onChange={(e) => { setPlanId(e.target.value); setConfirm(false); }}>
+        <select id="service-plan" value={planId} disabled={busy || activation.enabled} onChange={(e) => { setPlanId(e.target.value); setConfirm(null); }}>
           <option value="">Выберите тариф</option>
           {plans.map((p) => <option key={p.id} value={p.id}>{p.title} · {p.articles_per_month} статей в месяц · {p.term_months} мес.</option>)}
         </select>
         <label htmlFor="service-start">Дата начала</label>
-        <input id="service-start" type="date" value={start} disabled={busy || activation.enabled} onChange={(e) => { setStart(e.target.value); setConfirm(false); }} />
+        <input id="service-start" type="date" value={start} disabled={busy || activation.enabled} onChange={(e) => { setStart(e.target.value); setConfirm(null); }} />
         {pkg && <p className="small muted">При замене остаток оплаченных статей сохранится.</p>}
-        {confirm && <Banner kind="warn">Текущий пакет будет заменен. Подтвердите замену.</Banner>}
+        {selectedPlan && !activation.enabled && <>
+          <label htmlFor="assign-site">Сайт для автопубликации</label>
+          <select id="assign-site" value={siteId} disabled={busy} onChange={(e) => { setSiteId(e.target.value); setConfirm(null); }}>
+            <option value="">Выберите сайт</option>
+            {activation.sites.map((s) => <option key={s.id} value={s.id}>{s.url}</option>)}
+          </select>
+          <p className="small muted">До одной готовой статьи в сутки без согласования с клиентом. Нужна подтвержденная оплата за текущий период. Без оплаты тариф и автопубликация не изменятся.</p>
+        </>}
+        {confirm && <Banner kind="warn">Текущий пакет будет заменен{confirm === "auto" ? ` и автопубликация включена для ${activation.sites.find((s) => s.id === siteId)?.url}` : ""}. Подтвердите замену.</Banner>}
         <div className="row">
-          <button className="btn primary sm" disabled={busy || activation.enabled || !selectedPlan || !start} onClick={assign}>{confirm ? "Да, заменить тариф" : "Назначить платный тариф"}</button>
-          {confirm && <button className="btn ghost sm" onClick={() => setConfirm(false)}>Отмена</button>}
+          <button className="btn primary sm" disabled={busy || activation.enabled || !selectedPlan || !start || !siteId} onClick={() => assign("auto")}>{confirm === "auto" ? "Подтвердить замену и автопубликацию" : "Назначить тариф и включить автопубликацию"}</button>
+          <button className="btn ghost sm" disabled={busy || activation.enabled || !selectedPlan || !start} onClick={() => assign("manual")}>{confirm === "manual" ? "Да, заменить тариф" : "Назначить тариф вручную"}</button>
+          {confirm && <button className="btn ghost sm" onClick={() => setConfirm(null)}>Отмена</button>}
         </div>
         {activation.enabled && <p className="small muted">Для замены тарифа сначала выключите автопубликацию.</p>}
       </div>
@@ -123,7 +134,7 @@ export default function ServiceActivationPanel({ clientId, name, onClose }: { cl
         {activation.sites.length === 0 ? <p className="small muted">У клиента нет доступных сайтов.</p> : activation.sites.length === 1 ? null : (
           <>
             <label htmlFor="service-site">Сайт клиента</label>
-            <select id="service-site" value={selectedSite} disabled={busy || activation.enabled} onChange={(e) => setSiteId(e.target.value)}>
+            <select id="service-site" value={selectedSite} disabled={busy || activation.enabled} onChange={(e) => { setSiteId(e.target.value); setConfirm(null); }}>
               <option value="">Выберите сайт</option>
               {activation.sites.map((s) => <option key={s.id} value={s.id}>{s.url}</option>)}
             </select>

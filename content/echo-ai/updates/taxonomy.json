@@ -78,6 +78,63 @@
           "url": "https://yandex.ru/support/webmaster/ru/service/alice-answers"
         }
       ]
+    },
+    {
+      "id": "bing",
+      "name": "Bing",
+      "group": "search",
+      "order": 30,
+      "title": "Обновления Bing для веб-сайтов и видимости в ответах ИИ",
+      "description": "Как меняется Bing, что проверять владельцу сайта и как отслеживать упоминания и ссылки в ответах ИИ.",
+      "heading": "Обновления Bing",
+      "lead": "Изменения Bing по официальным сообщениям. Рекомендации Echo AI помогают проверить видимость сайта и отличать упоминания от переходов.",
+      "source_prefixes": [
+        "https://blogs.bing.com/webmaster/"
+      ],
+      "sources": [
+        {
+          "label": "Сообщение Bing",
+          "url": "https://blogs.bing.com/webmaster/February-2026/Introducing-AI-Performance-in-Bing-Webmaster-Tools-Public-Preview"
+        }
+      ]
+    },
+    {
+      "id": "gigachat",
+      "name": "GigaChat",
+      "group": "ai",
+      "order": 40,
+      "title": "Обновления GigaChat для сайтов и видимости в ответах ИИ",
+      "description": "Как меняется GigaChat, что проверять владельцу сайта и как отслеживать упоминания и ссылки в ответах ИИ.",
+      "heading": "Обновления GigaChat",
+      "lead": "Изменения GigaChat по официальным сообщениям. Рекомендации Echo AI помогают проверить видимость сайта и отличать упоминания от переходов.",
+      "source_prefixes": [
+        "https://www.sberbank.ru/ru/sberpress/spief25/"
+      ],
+      "sources": [
+        {
+          "label": "Сообщение Сбера",
+          "url": "https://www.sberbank.ru/ru/sberpress/spief25/article?blockID=ffca3e27-534e-49f6-a289-f775b041d403&lang=ru&newsID=40a5111f-6a41-4603-bb90-5bc08af2a0d7&regionID=77&type=NEWS"
+        }
+      ]
+    },
+    {
+      "id": "chatgpt",
+      "name": "ChatGPT",
+      "group": "ai",
+      "order": 100,
+      "title": "ChatGPT: обновления поиска, рекомендаций и видимости",
+      "description": "Хронология изменений ChatGPT: веб-поиск, источники, исследования и ограничения измерения органической видимости в ответах.",
+      "heading": "Обновления ChatGPT",
+      "lead": "Подтвержденные события ChatGPT. Разделяем веб-поиск, исследовательские режимы и персонализацию; не считаем изменение продукта доказательством смены весов ранжирования.",
+      "source_prefixes": [
+        "https://openai.com/index/"
+      ],
+      "sources": [
+        {
+          "label": "Официальные публикации",
+          "url": "https://openai.com/index/introducing-chatgpt-search/"
+        }
+      ]
     }
   ],
   "categories": [

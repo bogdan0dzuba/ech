@@ -55,7 +55,7 @@ function statusText(version: AuditProposal) {
 function errorText(error: unknown) {
   if (error instanceof ApiRequestError) {
     if (error.code === "invalid_request" || error.code === "bad_proposal")
-      return "Заполните все поля, проверьте длину текста и уберите контактные данные.";
+      return "Заполните все поля, проверьте длину текста и уберите контактные данные. Проверка может принять расписание за телефон. Укажите дату и время в формате «19 декабря с 10:30 до 11:45».";
     if (error.code === "section_closed" || error.code === "admin_only" || error.code === "support_mode")
       return "Доступно сотрудникам с правом работы с заявками.";
     if (error.code === "not_found") return "Заявка или версия больше недоступна.";
@@ -413,12 +413,16 @@ function ProposalForLead({ leadId, leadAt, onRejected, draftGuard }: { leadId: s
                   const item = data.items.find((candidate) => candidate.version === number);
                   return item
                     ? <option key={item.id} value={item.id}>{`Версия ${item.version} · ${statusText(item)}`}</option>
-                    : <option key={`hidden-${number}`} disabled>{`Версия ${number} · скрыта для проверки`}</option>;
+                    : <option key={`hidden-${number}`} disabled>{`Версия ${number} · скрыта`}</option>;
                 })}
               </select>
             </label>
           )}
-          {hiddenVersions.length > 0 && <p className="small faint">Некоторые версии скрыты автоматической проверкой на контактные данные. Проверка может ошибиться, поэтому номер версии показан без текста.</p>}
+          {hiddenVersions.length > 0 && (
+            <p className="small faint">
+              Проверка нашла возможные контакты. Скрытые версии открыть нельзя. Составьте предложение заново без контактов и сохраните новую версию.
+            </p>
+          )}
           {checkSave && (
             <Banner kind="warn">
               Нет подтверждения сохранения. Проверьте список версий, чтобы избежать дубля.{" "}

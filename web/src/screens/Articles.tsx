@@ -3,6 +3,7 @@ import { Link } from "react-router-dom";
 import { useApi } from "../api/context";
 import type { ArticleStatus, ArticleSummary } from "../api/types";
 import { useSessionOptional } from "../auth/session";
+import { isOwner } from "../roles";
 import { errorText } from "../errors";
 import { articleSiteNote } from "../repoAccess";
 import { Badge, EmptyState, ErrorState, fmtDate, LoadingBlock, PageHead, plural, useAsync } from "../ui/kit";
@@ -38,16 +39,23 @@ export default function Articles() {
   const items = q.data.filter((a) => a.status !== "published");
   const waiting = items.filter((a) => a.status === "in_review").length;
   const hold = session?.state.status === "ready" ? promotionHold(session.state.me) : null;
+  const canDecide = session?.state.status === "ready" && isOwner(session.state.me) && !session.state.me.support;
   const selected = filter ?? (waiting && !hold ? "review" : "all");
   const f = FILTERS.find((x) => x.id === selected)!;
   const shown = items.filter((a) => f.match(a.status));
-  const sub = hold === "scheduled"
-    ? "История статей и их статусы сохранены до начала работ."
-    : hold === "paused"
-      ? "История статей и их статусы сохранены на время паузы."
-      : waiting > 0
-        ? `${plural(waiting, "статья ждет", "статьи ждут", "статей ждут")} вашего решения. Без вашего согласия ничего не публикуется.`
-        : "Вы утверждаете статью, потом она выходит по расписанию.";
+  const sub = hold
+    ? {
+      scheduled: "История статей и их статусы сохранены до начала работ.",
+      paused: "История статей и их статусы сохранены на время паузы.",
+      setup: "Здесь можно посмотреть сохраненные материалы. Согласование пока недоступно.",
+      awaiting_payment: "До подтверждения оплаты статьи доступны только для просмотра.",
+      completed: "Здесь сохранена история статей. Согласование завершено.",
+    }[hold]
+    : waiting > 0
+        ? canDecide
+          ? `${plural(waiting, "статья ждет", "статьи ждут", "статей ждут")} вашего решения. Без вашего согласия ничего не публикуется.`
+          : `${plural(waiting, "статья", "статьи", "статей")} на согласовании у владельца проекта.`
+        : canDecide ? "Вы утверждаете статью, потом она выходит по расписанию." : "Здесь видны статьи и их статусы.";
   return (
     <>
       {!hold && <BlogStatusLine />}
@@ -57,14 +65,14 @@ export default function Articles() {
       </select></label>
       {shown.length === 0 ? (
         <EmptyState title={items.length === 0 ? "В работе пока нет статей" : "Нет статей с таким статусом"}>
-          {items.length === 0 ? "Как только появится первая статья на утверждение, она будет здесь." : "Выберите другой статус."}
+          {items.length === 0 ? !hold && "Как только появится первая статья на утверждение, она будет здесь." : "Выберите другой статус."}
         </EmptyState>
       ) : (
         <section className="alist" aria-label="Статьи">
           <ul className="arows">
             {shown.map((a) => {
               const saved = hold ? heldArticle(a) : null;
-              const st = saved?.badge ?? articleBadge(a.status, a.publish_target);
+              const st = !canDecide && a.status === "in_review" ? heldArticle(a).badge : saved?.badge ?? articleBadge(a.status, a.publish_target);
               return (
                 <li key={a.id} className="arow">
                   <div className="wrow">

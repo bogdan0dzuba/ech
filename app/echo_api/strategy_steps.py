@@ -62,7 +62,9 @@ def _brief(db: Session, cid) -> dict:
         return _step("brief", False, "admin", "В облачном брифе найдены персональные данные: исправьте бриф.",
                      "open_brief", code="pii")
     if not state["approved"]:
-        return _step("brief", False, "admin", "Анкета заполнена: просмотрите и одобрите облачный бриф.", "open_brief",
+        return _step("brief", False, "client", "Владельцу проекта нужно подтвердить облачный бриф в «О компании» "
+                     "(«Что прочтет ИИ-автор»). При прежней анкете это «Бриф о компании». "
+                     "Команда также может одобрить бриф в карточке клиента.",
                      code="not_approved")
     return _step("brief", True, text="Облачный бриф одобрен.", at=state["approved_at"], code="approved")
 

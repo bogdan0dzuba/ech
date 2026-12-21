@@ -156,7 +156,7 @@ describe("Набор тем стратегии (админка)", () => {
   describe("шаги и ymyl плана (PR #833)", () => {
     const steps = [
       step("tariff", "done", { text: "12 статей в месяц по тарифу «Старт»." }),
-      step("brief", "current", { action: "open_brief", text: "Анкета заполнена: просмотрите и одобрите облачный бриф." }),
+      step("brief", "current", { action: "open_brief", text: "В облачном брифе найдены персональные данные: исправьте бриф." }),
       step("site", "pending", { who: "system" }),
     ];
 

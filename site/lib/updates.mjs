@@ -370,6 +370,11 @@ ${others.length ? html`<p>Другие площадки: ${others.map((x, i) => 
   };
 }
 
+export function alice(r) {
+  return r.platform === 'yandex' && ['ai_search', 'analytics'].includes(r.category)
+    && /(?<![\p{L}\p{N}])алис(?:а|ы|е|у|ой|ою)(?![\p{L}\p{N}])/iu.test(r.title + ' ' + r.summary);
+}
+
 export function hubPage(data) {
   const t = data.taxonomy;
   const s = data.section;
@@ -379,22 +384,49 @@ export function hubPage(data) {
     platforms: t.platforms.filter((p) => p.group === g.id).sort((a, b) => a.order - b.order)
       .map((p) => ({ p, recs: data.records.filter((r) => r.platform === p.id) })).filter((x) => x.recs.length),
   })).filter((x) => x.platforms.length);
-  const latest = data.records.slice(0, 8);
+
   const pname = (id) => byId(t.platforms, id).name;
-  const body = html`<section class="hero hero-small upd-hero"><div class="wrap upd-narrow">
-${crumbs(bc)}
-<h1>${s.heading}</h1>
-<p class="lead">${s.lead}</p>
+  const months = new Map();
+  const platforms = groups.flatMap(group => group.platforms.map(item => item.p));
+  const priority = ['gigachat', 'yandex', 'chatgpt', 'google', 'bing'];
+  platforms.sort((a,b) => (priority.indexOf(a.id) + 1 || 99) - (priority.indexOf(b.id) + 1 || 99));
+  for (const r of data.records) {
+    const key = r.event_date.slice(0, 7);
+    if (!months.has(key)) months.set(key, []);
+    months.get(key).push(r);
+  }
+  const monthName = new Intl.DateTimeFormat('ru-RU', {month:'long',year:'numeric',timeZone:'UTC'});
+  let index = 0;
+  const body = html`<section class="radar">
+<div class="radar-head"><h1>${s.heading}</h1>
+<p>${s.lead}</p>
+<a href="${BASE}metodika/${data.guides.has('ai-visibility') ? '#ai-visibility' : ''}">Как попасть в ответы ИИ →</a></div>
+${data.records.length ? html`<form class="radar-tools" hidden>
+<button type="button" data-p="" aria-pressed="true">Все</button>
+${data.records.some(alice) ? html`<button type="button" data-p="@alice" aria-pressed="false">Алиса AI</button>` : ''}
+${platforms.map(p => html`<button type="button" data-p="${p.id}" aria-pressed="false">${p.id === 'chatgpt' ? 'ChatGPT Search' : p.name}</button>`)}
+<button type="button" data-p="@ai" aria-pressed="false">✧ Поиск с ИИ</button>
+<select aria-label="Год"><option value="">Все годы</option>${[...new Set(data.records.map(r=>r.event_date.slice(0,4)))].map(y=>html`<option>${y}</option>`)}</select>
+<label><input type="checkbox"> Важное</label><input type="search" placeholder="Найти событие" aria-label="Найти событие">
+</form>
+<p class="radar-empty" role="status" hidden>Нет событий с такими фильтрами. <button type="button">Сбросить</button></p>` : ''}
+<div class="radar-line" aria-label="Последние события">
+${[...months].map(([key, rows]) => html`<section class="radar-month"><h2>${monthName.format(new Date(key + '-01'))}</h2>
+${rows.map(r => html`<details class="radar-item ${index++ % 2 ? 'right' : ''}" data-platform="${r.platform}" data-yr="${key.slice(0,4)}" data-major="${r.importance}" data-ai="${alice(r) ? 'alice' : r.category === 'ai_search' ? 'ai' : ''}">
+<summary><span class="radar-meta"><b>${alice(r) ? 'Алиса AI · Яндекс' : pname(r.platform)}</b><time datetime="${r.event_date}">${dateRu(r.event_date)}</time></span>
+<strong>${r.title}</strong><span class="radar-meta"><span>${byId(t.categories,r.category).label}</span>${r.importance==='major' ? '★ Важное' : ''}</span></summary>
+<div><p>${r.summary}</p><b>Что проверить</b><p>${r.echo_advice}</p><b>Что измерять</b><p>${r.what_to_measure}</p><p>${r.interpretation_limit}</p>
+<a href="${recordUrl(r)}">Подробнее</a> · <a href="${r.source_url}" target="_blank" rel="noopener">Первоисточник ↗</a></div></details>`)}
+</section>`)}
 </div></section>
 <section class="wrap upd-wrap">
 ${data.records.length ? '' : html`<p class="notice">Справочник готовим: события появятся после редакционной проверки.</p>`}
 ${groups.map(({ g, platforms }) => html`<h2>${g.label}</h2><ul class="cards upd-plat">${platforms.map(({ p, recs }) => html`<li class="card"><a class="card-t" href="${platformPath(p)}">${p.heading}</a><p class="muted">${events(recs.length)} с ${recs[recs.length - 1].event_date.slice(0, 4)} года, последнее <time datetime="${recs[0].event_date}">${dateRu(recs[0].event_date)}</time></p><p class="small">${p.lead}</p></li>`)}</ul>`)}
-${latest.length ? html`<h2>Последние события</h2><ol class="plain upd-latest">${latest.map((r) => html`<li><time datetime="${r.event_date}">${dateRu(r.event_date)}</time><span class="tag">${pname(r.platform)}</span><a href="${recordUrl(r)}">${r.title}</a></li>`)}</ol>` : ''}
 <div class="prose upd-prose">${raw(s.html)}
 <p><a class="link-arrow" href="${BASE}metodika/">Методика: что проверять после обновления</a></p></div>
 </section>`;
   return {
-    path: BASE, title: s.title, description: s.description, body, nav: BASE, lastmod: lastmodOf(data.records) || undefined,
+    path: BASE, scripts: ['/radar.js'], title: s.title, description: s.description, body, nav: BASE, lastmod: lastmodOf(data.records) || undefined,
     noindex: !data.records.length, breadcrumbs: bc,
     ld: [{ '@type': 'CollectionPage', '@id': abs(BASE) + '#page', url: abs(BASE), name: s.heading, description: s.description, inLanguage: 'ru', isPartOf: { '@id': abs('/#site') }, publisher: { '@id': abs('/#org') }, ...(data.records.length ? { dateModified: lastmodOf(data.records) } : {}) }],
   };

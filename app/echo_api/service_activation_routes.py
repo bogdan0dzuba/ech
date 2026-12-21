@@ -44,6 +44,19 @@ class ActivationBody(BaseModel):
     enabled: StrictBool
 
 
+def _save_activation(db, admin, client_id, site, pkg, enabled):
+    activation = db.get(sa.ServiceActivation, client_id)
+    if activation is None:
+        activation = sa.ServiceActivation(client_id=client_id)
+        db.add(activation)
+    activation.site_id = site.id
+    activation.package_id = pkg.id
+    activation.site_url = site.url
+    activation.enabled = enabled
+    access.audit(db, admin.user, "service.activation", object_id=client_id,
+                 site=str(site.id), package=str(pkg.id), enabled=enabled)
+
+
 def _view(db, cid):
     sites = db.scalars(select(Site).where(Site.client_id == cid).order_by(Site.id)).all()
     pkg = sp.open_package(db, cid)
@@ -89,18 +102,16 @@ def put_activation(client_id: str, body: ActivationBody, admin: Admin = Depends(
         reason = sa.eligibility(db, client.id, site.id, pkg.id, sp.today(), lock=True)
         if reason:
             raise HTTPException(409, reason)
-    activation = db.get(sa.ServiceActivation, client.id)
-    if activation is None:
-        activation = sa.ServiceActivation(client_id=client.id)
-        db.add(activation)
-    activation.site_id = site.id
-    activation.package_id = pkg.id
-    activation.site_url = site.url
-    activation.enabled = body.enabled
-    access.audit(db, admin.user, "service.activation", object_id=client.id,
-                 site=str(site.id), package=str(pkg.id), enabled=body.enabled)
+    _save_activation(db, admin, client.id, site, pkg, body.enabled)
     db.commit()
     return JSONResponse(_view(db, client.id), headers=HEADERS)
+
+
+class AutoPublishBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    site_id: UUID
+    site_url: StrictStr
+
 
 class PackageBody(BaseModel):
     model_config = ConfigDict(extra="forbid")
@@ -108,6 +119,7 @@ class PackageBody(BaseModel):
     expected_package_id: UUID | None
     started_on: StrictStr
     carry_over: StrictBool = True
+    auto_publish: AutoPublishBody | None = None
 
 
 def _package_view(db, cid):
@@ -150,6 +162,15 @@ def assign_package(client_id: str, body: PackageBody, admin: Admin = Depends(req
         if current and current.plan_id == body.plan_id and current.started_on == started:
             raise HTTPException(409, "package_unchanged")
         pkg, carried = sp.assign(db, client.id, admin.user, body.plan_id, started, body.carry_over)
+        if body.auto_publish is not None:
+            site = db.scalar(select(Site).where(
+                Site.id == body.auto_publish.site_id, Site.client_id == client.id).with_for_update())
+            if site is None or site.url != body.auto_publish.site_url:
+                raise HTTPException(409, "assignment_changed")
+            reason = sa.eligibility(db, client.id, site.id, pkg.id, sp.today(), lock=True)
+            if reason:
+                raise HTTPException(409, reason)
+            _save_activation(db, admin, client.id, site, pkg, True)
         access.audit(db, admin.user, "package.assign", object_id=client.id, package=str(pkg.id),
                      plan=str(pkg.plan_id), started_on=pkg.started_on.isoformat(), carried=carried, kind=pkg.kind)
         db.commit()
@@ -159,4 +180,7 @@ def assign_package(client_id: str, body: PackageBody, admin: Admin = Depends(req
     except sp.PackageError as exc:
         db.rollback()
         raise HTTPException(exc.status, exc.code) from None
+    except HTTPException:
+        db.rollback()
+        raise
     return JSONResponse(_package_view(db, client.id), headers=HEADERS)

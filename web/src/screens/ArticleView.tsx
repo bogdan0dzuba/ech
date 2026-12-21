@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { Link, useParams, useSearchParams } from "react-router-dom";
 import { useApi } from "../api/context";
-import { useMe } from "../auth/session";
+import { useMe, useSession } from "../auth/session";
 import { isOwner } from "../roles";
 import type { ArticleDecisionBody, ArticleDetail } from "../api/types";
 import { ApiRequestError } from "../api/types";
@@ -80,7 +80,7 @@ function Body({ a }: { a: ArticleDetail }) {
   );
 }
 
-function Decision({ a, onDone, onStale }: { a: ArticleDetail; onDone: (a: ArticleDetail) => void; onStale: (message: string) => void }) {
+function Decision({ a, onDone, onStale, onHold }: { a: ArticleDetail; onDone: (a: ArticleDetail) => void; onStale: (message: string) => void; onHold: () => void }) {
   const api = useApi();
   const me = useMe();
   const [mode, setMode] = useState<"idle" | "revision" | "reject">("idle");
@@ -102,6 +102,8 @@ function Decision({ a, onDone, onStale }: { a: ArticleDetail; onDone: (a: Articl
         onStale("Текст изменился, откройте новую версию. Мы загрузили ее: прочитайте и утвердите заново.");
       } else if (e instanceof ApiRequestError && (e.code === "not_decidable" || e.code === "not_in_review" || e.code === "withdrawn")) {
         onStale("Статья уже не ждет решения. Мы обновили данные.");
+      } else if (e instanceof ApiRequestError && e.code === "work_unavailable") {
+        onHold();
       } else if (e instanceof ApiRequestError && e.code === "owner_only") {
         setError("Решение по статье принимает только владелец кабинета. Попросите его утвердить или отклонить статью.");
       } else setError(errorText(e));
@@ -110,10 +112,10 @@ function Decision({ a, onDone, onStale }: { a: ArticleDetail; onDone: (a: Articl
     }
   }
   const need = comment.trim().length === 0;
-  if (me.membership_role !== "owner") {
+  if (!isOwner(me) || me.support) {
     return (
       <section className="card decision" aria-labelledby="dec-h">
-        <h2 id="dec-h" style={{ fontSize: 16 }}>Ваше решение</h2>
+        <h2 id="dec-h" style={{ fontSize: 16 }}>Согласование</h2>
         <p className="hint">Решение по статье принимает только владелец кабинета. Вы можете читать статью, но утвердить или отклонить ее не можете.</p>
       </section>
     );
@@ -171,9 +173,10 @@ export default function ArticleView() {
   const listPath = params.get("section") === "published" ? "/articles?section=published" : "/articles";
   const api = useApi();
   const me = useMe();
+  const { refreshQuiet } = useSession();
   const q = useAsync(() => api.getArticle(id), [api, id]);
   const [override, setOverride] = useState<ArticleDetail | null>(null);
-  const [noticeFor, setNoticeFor] = useState<{ id: string; text: string } | null>(null);
+  const [noticeFor, setNoticeFor] = useState<{ id: string; text: string; held?: boolean } | null>(null);
   const notice = noticeFor && noticeFor.id === id ? noticeFor.text : null; // предупреждение относится к одной статье
   // Решение относится к одной статье: при смене адреса показываем свежие данные новой статьи.
   const shown = override && override.id === id ? override : null;
@@ -190,8 +193,10 @@ export default function ArticleView() {
     );
   }
   const a = shown ?? q.data;
-  const saved = promotionHold(me) && a.status !== "published" ? heldArticle(a) : null;
-  const st = saved?.badge ?? articleBadge(a.status, a.publish_target);
+  const saved = (promotionHold(me) || (noticeFor?.id === id && noticeFor.held)) && a.status !== "published" ? heldArticle(a) : null;
+  const st = (!isOwner(me) || me.support) && a.status === "in_review"
+    ? heldArticle(a).badge
+    : saved?.badge ?? articleBadge(a.status, a.publish_target);
   return (
     <>
       <PageHead title={a.title} sub={<span className="row" style={{ gap: 8 }}><Badge tone={st.tone}>{st.label}</Badge><span className="small">{saved?.caption ?? articleDateCaption(a.status, a.publish_at, fmtDate, a.publish_target) ?? `Обновлена: ${fmtDate(a.updated_at)}`}</span></span>}>
@@ -249,7 +254,10 @@ export default function ArticleView() {
         <Body a={a} />
       </section>
       {!saved && a.publish_target?.kind !== "tilda" && !me.site?.tilda_connected && (a.status === "approved" || a.status === "scheduled" || a.status === "published" || a.status === "failed") && <ManualPublishing key={a.id} articleId={a.id} onPublished={q.retry} />}
-      {!saved && a.status === "in_review" && <Decision a={a} onDone={(n) => { setNoticeFor(null); setOverride(n); }} onStale={(m) => { setNoticeFor({ id, text: m }); setOverride(null); q.retry(); }} />}
+      {!saved && a.status === "in_review" && <Decision a={a} onDone={(n) => { setNoticeFor(null); setOverride(n); }} onStale={(m) => { setNoticeFor({ id, text: m }); setOverride(null); q.retry(); }} onHold={() => {
+        setNoticeFor({ id, held: true, text: "Статья не утверждена. Согласование сейчас недоступно. Текст сохранен для просмотра." });
+        void refreshQuiet();
+      }} />}
     </>
   );
 }

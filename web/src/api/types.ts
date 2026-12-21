@@ -1833,6 +1833,8 @@ export interface BusinessSummary {
   marked_count: number;
   statement_minor: number | null;
   statement_complete: boolean;
+  /** Дневные поступления по выпискам, только при полном составе. */
+  statement_daily?: { date: string; amount_minor: number }[] | null;
   unassigned_minor: number | null;
   difference_minor: number | null;
 }
@@ -3352,6 +3354,7 @@ export interface ServicePackageBody {
   plan_id: string;
   started_on: string;
   carry_over: boolean;
+  auto_publish?: { site_id: string; site_url: string };
 }
 
 export interface ServiceActivationBody {
@@ -3652,6 +3655,8 @@ export interface Api {
   saveBrief(patch: BriefData): Promise<Brief>;
   /** GET /api/brief/public: облачный бриф клиента (что читает ИИ-автор), хеш и находки автопроверки ПДн. */
   getBriefPublic(): Promise<BriefPublic>;
+  /** POST /api/brief/public/approve: владелец подтверждает просмотренный полный хеш. */
+  approveBriefPublic(sha: string): Promise<BriefPublic>;
   listArticles(): Promise<ArticleSummary[]>;
   getArticle(id: string): Promise<ArticleDetail>;
   /** Файл картинки версии статьи (Issue #806): с выбранным проектом вкладки, поэтому не адрес для img. */

@@ -5,6 +5,9 @@ const homeReady = async (page) => {
   // ответы о шагах (бриф, доступ, блог, статьи) пришли: пока они в пути, шаг без ответа скрыт, и «шага нет» доказывает ничего
   await page.locator('[data-launch][data-pending="false"]').first().waitFor();
 };
+// Обзор сайта показывает домен, пока сайт не подключен видна форма приветствия.
+const homeHeading = (page) => page.getByRole("heading", { name: /Здравствуйте/ })
+  .or(page.getByTestId("v10-home-head").getByRole("heading", { level: 1 }));
 // Видимость с ожиданием: элемент, который появляется вслед за уже найденным соседом, на занятом runner рисуется позже.
 // Проверка не ослаблена: элемента нет за 10 с -> провал.
 const visible = (locator, timeout = 10000) => locator.waitFor({ state: "visible", timeout }).then(() => true, () => false);
@@ -37,14 +40,30 @@ const googleRowLayout = async (page, check, label) => {
   }
   if (orig) await page.setViewportSize(orig);
 };
-/** Кто вошел, видно в кнопке аккаунта: на компьютере в боковом меню, на телефоне в листе «Меню». */
+/** Меню админа на узком экране открывается в диалоге. */
+const adminNav = async (page) => {
+  if (await page.locator(".v10-burger").isVisible()) {
+    await page.getByRole("button", { name: "Открыть меню" }).click();
+    return page.getByRole("dialog", { name: "Меню кабинета" }).getByRole("navigation", { name: "Управление" });
+  }
+  return page.getByRole("navigation", { name: "Управление" });
+};
+const clientNav = (page) => page.getByRole("navigation", { name: "Разделы кабинета" });
 const accountShows = async (page, text) => {
-  const mobile = await page.locator(".burger").isVisible();
-  if (!mobile) return page.locator(".side .acct").getByText(text).isVisible();
+  const burger = page.locator(".v10-burger");
+  if (!(await burger.isVisible())) {
+    const account = page.locator(".v10-header .acct, .v10-side-foot .acct");
+    await account.click();
+    const seen = await page.getByRole("menu", { name: "Меню аккаунта" }).getByText(text).isVisible();
+    await page.keyboard.press("Escape");
+    return seen;
+  }
   await page.getByRole("button", { name: "Открыть меню" }).click();
-  const dialog = page.getByRole("dialog");
+  const dialog = page.getByRole("dialog", { name: "Меню кабинета" });
   await dialog.waitFor();
-  const seen = await dialog.getByText(text).first().isVisible();
+  await dialog.locator(".acct").click();
+  const seen = await dialog.getByRole("menu", { name: "Меню аккаунта" }).getByText(text).isVisible();
+  await page.keyboard.press("Escape");
   await page.keyboard.press("Escape");
   await dialog.waitFor({ state: "detached" });
   return seen;
@@ -74,7 +93,7 @@ export const scenarios = {
     check(await page.getByText("Без согласия войти нельзя.").isVisible(), "без согласия вход не идет");
     await page.getByRole("checkbox").check();
     await page.getByRole("button", { name: "Войти через Яндекс ID" }).click();
-    await page.getByRole("heading", { name: /Здравствуйте, Иван/ }).waitFor();
+    await homeHeading(page).waitFor();
     await noOverflow("обзор");
     await noYo("обзор");
     // готовый шаг входа на Главной не повторяется (решение 134): кто вошел, видно в кнопке аккаунта
@@ -121,7 +140,7 @@ export const scenarios = {
     await page.getByRole("button", { name: "Показать новый пароль" }).click();
     check((await page.getByLabel("Новый пароль", { exact: true }).getAttribute("type")) === "text", "кнопка «Показать» открывает пароль");
     await page.getByRole("button", { name: "Пропустить" }).click();
-    await page.getByRole("heading", { name: /Здравствуйте, Иван/ }).waitFor();
+    await homeHeading(page).waitFor();
     check(await accountShows(page, "ivan@example.ru"), "вход по почте виден в кнопке аккаунта");
     check((await page.getByText(/войдите в Яндекс ID на следующем шаге/).count()) >= 1, "строка про Яндекс для почтового пользователя");
     await noYo("обзор по почте");
@@ -146,7 +165,7 @@ export const scenarios = {
   async expired({ page, check, go, noOverflow, noYo, shot, start }) {
     // Issue #111: доступ к Яндексу перестал работать, плашка на всех экранах, кнопка ведет к подключению
     await start("expired");
-    await page.getByRole("heading", { name: /Здравствуйте/ }).waitFor();
+    await homeHeading(page).waitFor();
     check(await page.getByText(/Доступ к Яндексу перестал работать/).isVisible(), "плашка с причиной на обзоре");
     check(await page.getByRole("button", { name: "Подключить заново" }).isVisible(), "кнопка у владельца");
     await noOverflow("плашка");
@@ -158,10 +177,8 @@ export const scenarios = {
   },
   async logout({ page, check, go, start }) {
     await start("connected");
-    await page.getByRole("heading", { name: /Здравствуйте/ }).waitFor();
-    const isMobile = await page.locator(".burger").isVisible();
-    if (isMobile) await page.getByRole("button", { name: "Открыть меню" }).click();
-    const nav = isMobile ? page.getByRole("dialog") : page.locator(".side");
+    await homeHeading(page).waitFor();
+    const nav = page.locator(".v10-header");
     // «Выйти» теперь в меню аккаунта: кнопка с именем, пункты «Настройки аккаунта» и «Выйти»
     const acct = nav.getByRole("button", { name: /Иван/ });
     await acct.click();
@@ -215,6 +232,10 @@ export const scenarios = {
     const filledAfter = await page.locator(".cp input, .cp textarea").evaluateAll((els) => els.map((e) => e.value));
     check(JSON.stringify(filledBefore) === JSON.stringify(filledAfter), "текст не вводили");
     await click(page.getByRole("button", { name: "Подтвердить и продолжить" }));
+    await page.getByRole("heading", { name: "Что прочтет ИИ-автор" }).waitFor();
+    await noOverflow("Проверка брифа");
+    await noYo("Проверка брифа");
+    await click(page.getByRole("button", { name: "Подтвердить бриф для ИИ" }));
     await page.getByRole("heading", { name: "Подключение блога" }).waitFor();
     check(clicks <= 12, `не больше 12 нажатий от адреса сайта до «Блога» (было ${clicks})`);
     await shot("company-after");
@@ -328,7 +349,7 @@ export const scenarios = {
     await page.getByRole("heading", { name: "Подключение сохранено" }).waitFor();
     await shot("9-connect-done");
     await go("/");
-    await page.getByRole("heading", { name: /Здравствуйте/ }).waitFor();
+    await homeHeading(page).waitFor();
     await homeReady(page);
     // Главная (решение 134): в карточке запуска только то, что осталось; готовые вход, сайт, Метрика и Вебмастер не повторяются,
     // их метки на «Подключениях» (Issue #568), а сводка подключений та же
@@ -725,7 +746,7 @@ export const scenarios = {
     check(await card("metrika").getByText(/можно подключить позже/).isVisible(), "после перезагрузки пропуск на месте");
     await shot("22-hub-skipped");
     await go("/");
-    await page.getByRole("heading", { name: /Здравствуйте/ }).waitFor();
+    await homeHeading(page).waitFor();
     await homeReady(page);
     check(await page.getByText(/Пропущено, можно подключить позже/).first().isVisible(), "обзор: пропущенное не «не сделано»");
     // Issue #568: второго списка подключений на обзоре нет, сводка из того же источника, что у экрана «Подключения».
@@ -829,13 +850,10 @@ export const scenarios = {
     await page.locator("#f-experience").waitFor();
     await page.locator("#f-experience").fill("С 2010 года, 120 объектов");
     await page.locator("#f-tone").fill("Спокойно, по делу");
-    const isMobile = await page.locator(".burger").isVisible();
-    if (isMobile) await page.getByRole("button", { name: "Открыть меню" }).click();
-    await (isMobile ? page.getByRole("dialog") : page.locator(".side")).getByRole("link", { name: "Главная" }).click();
-    await page.getByRole("heading", { name: /Здравствуйте/ }).waitFor();
-    if (isMobile) await page.getByRole("button", { name: "Открыть меню" }).click();
-    // Меню решения 134: анкета во вкладке «О компании» раздела «Настройки»
-    await (isMobile ? page.getByRole("dialog") : page.locator(".side")).getByRole("link", { name: "Настройки" }).click();
+    await clientNav(page).getByRole("link", { name: "Обзор" }).click();
+    await homeHeading(page).waitFor();
+    // Анкета во вкладке «О компании» раздела «Настройки».
+    await clientNav(page).getByRole("link", { name: "Настройки" }).click();
     await page.locator("nav.tabs").getByRole("link", { name: "О компании" }).click();
     await page.locator("#f-experience").waitFor();
     check((await page.locator("#f-experience").inputValue()) === "С 2010 года, 120 объектов", "правка «Опыт компании» вернулась после перехода в меню");
@@ -876,7 +894,7 @@ export const scenarios = {
 
   async member({ page, check, go, noOverflow, noYo, shot, start }) {
     await start("member");
-    await page.getByRole("heading", { name: /Здравствуйте/ }).waitFor();
+    await homeHeading(page).waitFor();
     await go("/connect");
     await page.getByText(/настраивает владелец вашего клиента/).waitFor();
     check((await page.locator("#site-url").count()) === 0, "не владелец не видит форму сайта");
@@ -918,11 +936,9 @@ export const scenarios = {
     // Админка: «Ключи ИИ» видит только админ. Сам ключ после сохранения нигде не показывается.
     const SECRET = "sk-E2E-SECRET-5f3a9c1d";
     await go("/?mock=admin&mock_login=1");
-    await page.getByRole("heading", { name: /Здравствуйте/ }).waitFor();
-    const isMobile = await page.locator(".burger").isVisible();
-    if (isMobile) await page.getByRole("button", { name: "Открыть меню" }).click();
-    const nav = isMobile ? page.getByRole("dialog") : page.locator(".side");
-    check(await nav.getByRole("group", { name: "Управление · для админов" }).isVisible(), "админ видит блок «Управление · для админов»");
+    await page.locator(".v10-admin-nav").waitFor({ state: "attached" });
+    const nav = await adminNav(page);
+    check(await nav.getByRole("group", { name: "Управление", exact: true }).isVisible(), "админ видит блок «Управление»");
     check((await nav.getByText("Админка").count()) === 0, "слова «Админка» в меню нет");
     check((await nav.getByRole("link", { name: "Telegram-бот" }).count()) === 0, "«Telegram-бот» не отдельным пунктом меню");
     await nav.getByRole("link", { name: "Ключи и боты" }).click();
@@ -976,7 +992,7 @@ export const scenarios = {
   async adminFinance({ page, check, go, noOverflow, noYo, shot }) {
     // Финансы (Issue #69): обзор, ДДС, операции и разметка. Нет данных показывается словами, а не нулем.
     await go("/?mock=admin&mock_login=1");
-    await page.getByRole("heading", { name: /Здравствуйте/ }).waitFor();
+    await page.locator(".v10-admin-nav").waitFor({ state: "attached" });
     await go("/admin/finance");
     await page.getByRole("heading", { name: "Финансы", level: 1 }).waitFor();
     await page.getByText("Расчетный счет (демо)").first().waitFor();
@@ -1026,7 +1042,7 @@ export const scenarios = {
     // «Клиенты» (12 колонок) и «Оплаты клиентов»: на любой ширине окна без горизонтальной прокрутки рамки таблицы и без
     // кнопок и подписей, вылезших за рамку; поля строки подписаны (карточки), шапка таблицы не показывается дважды.
     await go("/?mock=admin&mock_login=1");
-    await page.getByRole("heading", { name: /Здравствуйте/ }).waitFor();
+    await page.locator(".v10-admin-nav").waitFor({ state: "attached" });
     const widths = [375, 768, 1024, 1280, 1440, 1920];
     for (const [path, head, hold] of [
       ["/admin/clients", "Клиенты", "ВентПром (демо)"],
@@ -1063,7 +1079,7 @@ export const scenarios = {
     // «Клиенты» (18.12.2026): список с почтой владельца, этапом и источниками, поиск и фильтры, карточка клиента.
     // На любой ширине без горизонтальной прокрутки страницы и без элементов, вышедших за рамку.
     await go("/?mock=admin&mock_login=1");
-    await page.getByRole("heading", { name: /Здравствуйте/ }).waitFor();
+    await page.locator(".v10-admin-nav").waitFor({ state: "attached" });
     await go("/admin/clients");
     await page.getByRole("link", { name: "ВентПром (демо)" }).waitFor();
     check(await page.getByText("director@ventprom.example").first().isVisible(), "в списке видна почта владельца");
@@ -1193,10 +1209,8 @@ export const scenarios = {
   async adminTeam({ page, check, go, noOverflow, noYo, shot }) {
     // «Команда»: только суперадмин. Выдача, приглашение, снятие с подтверждением, режим регистрации, список логинов.
     await go("/?mock=admin&mock_login=1");
-    await page.getByRole("heading", { name: /Здравствуйте/ }).waitFor();
-    const isMobile = await page.locator(".burger").isVisible();
-    if (isMobile) await page.getByRole("button", { name: "Открыть меню" }).click();
-    const nav = isMobile ? page.getByRole("dialog") : page.locator(".side");
+    await page.locator(".v10-admin-nav").waitFor({ state: "attached" });
+    const nav = await adminNav(page);
     await nav.getByRole("link", { name: "Команда" }).click();
     await page.getByRole("heading", { name: "Команда" }).waitFor();
     check(page.url().endsWith("/admin/team"), "пункт меню ведет на /admin/team");
@@ -1300,10 +1314,8 @@ export const scenarios = {
   async adminStaff({ page, check, go, noOverflow, noYo, shot }) {
     // Обычный админ: ключи только смотрит и проверяет, раздела «Команда» нет
     await go("/?mock=staff&mock_login=1");
-    await page.getByRole("heading", { name: /Здравствуйте/ }).waitFor();
-    const isMobile = await page.locator(".burger").isVisible();
-    if (isMobile) await page.getByRole("button", { name: "Открыть меню" }).click();
-    const nav = isMobile ? page.getByRole("dialog") : page.locator(".side");
+    await page.locator(".v10-admin-nav").waitFor({ state: "attached" });
+    const nav = await adminNav(page);
     check(await nav.getByRole("link", { name: "Ключи и боты" }).isVisible(), "админ видит «Ключи и боты»");
     check((await nav.getByRole("link", { name: "Команда" }).count()) === 0, "админ не видит «Команда»");
     await go("/admin/team");
@@ -1324,8 +1336,7 @@ export const scenarios = {
     await go("/admin");
     await page.getByRole("heading", { name: "Клиенты" }).waitFor();
     check(page.url().endsWith("/admin/clients"), "индекс /admin ведет на первый открытый раздел");
-    if (isMobile) await page.getByRole("button", { name: "Открыть меню" }).click();
-    const menu = isMobile ? page.getByRole("dialog") : page.locator(".side");
+    const menu = await adminNav(page);
     check((await menu.getByRole("link", { name: "Финансы" }).count()) === 0, "админ не видит «Финансы»");
     check((await menu.getByRole("link", { name: "Журнал" }).count()) === 0, "админ не видит «Журнал»");
     await go("/admin/finance");
@@ -1339,19 +1350,17 @@ export const scenarios = {
   async adminForbidden({ page, check, go, noYo }) {
     // Клиент без роли: пункта нет, прямой заход уводит на главную (RequireAdmin)
     await go("/?mock=connected&mock_login=1");
-    await page.getByRole("heading", { name: /Здравствуйте/ }).waitFor();
-    const isMobile = await page.locator(".burger").isVisible();
-    if (isMobile) await page.getByRole("button", { name: "Открыть меню" }).click();
-    const nav = isMobile ? page.getByRole("dialog") : page.locator(".side");
+    await homeHeading(page).waitFor();
+    const nav = clientNav(page);
     check((await nav.getByRole("link", { name: "Ключи и боты" }).count()) === 0, "клиент не видит пункт «Ключи и боты»");
-    check((await nav.getByRole("group", { name: "Управление · для админов" }).count()) === 0, "клиент не видит админский блок");
+    check((await page.getByRole("navigation", { name: "Управление" }).count()) === 0, "клиент не видит админский блок");
     check((await nav.getByRole("link", { name: "Команда" }).count()) === 0, "клиент не видит «Команда»");
     await go("/admin/ai-keys");
-    await page.getByRole("heading", { name: /Здравствуйте/ }).waitFor();
+    await homeHeading(page).waitFor();
     check(!page.url().includes("/admin"), "прямой заход клиента в /admin/ai-keys уводит на главную");
     check((await page.getByText("…a1b2").count()) === 0, "ключей клиенту не показано");
     await go("/admin/team");
-    await page.getByRole("heading", { name: /Здравствуйте/ }).waitFor();
+    await homeHeading(page).waitFor();
     check(!page.url().includes("/admin"), "прямой заход клиента в /admin/team уводит на главную");
     await noYo("доступ запрещен");
   },
@@ -1373,12 +1382,26 @@ export const scenarios = {
         state + ": запуск стратегии недоступен");
       await noOverflow(state + ": стратегия");
     }
-    await start("member", "/?mock_promotion=paused");
-    await page.getByRole("heading", { name: "Продвижение приостановлено" }).waitFor();
-    await page.getByRole("link", { name: "Вышедшие материалы" }).first().waitFor();
-    check(await page.getByText(/Плановая дата начала работ|Оплачен до|Ожидается оплата/i).count() === 0,
-      "участнику доступна история без условий договора");
-    await noOverflow("пауза у участника");
+    const terms = /Плановая дата начала работ|Начало продвижения запланировано|Оплачен до|Ожидается оплата|Ждем подтверждения оплаты/i;
+    for (const state of ["paused", "scheduled"]) {
+      await start("member", `/?mock_promotion=${state}`);
+      await page.getByRole("heading", { name: "Продвижение приостановлено" }).waitFor();
+      await page.getByRole("link", { name: "Вышедшие материалы" }).first().waitFor();
+      check(await page.getByText(terms).count() === 0 && await page.getByText(/выйдет/i).count() === 0,
+        state + ": участнику доступна история без условий договора и обещаний публикации");
+      await noOverflow(state + ": главная участника");
+    }
+    await start("member", "/articles?mock_promotion=awaiting_payment");
+    await page.getByLabel("Статус статьи").waitFor();
+    await page.getByText(/Продвижение приостановлено/).first().waitFor();
+    check(await page.getByText(terms).count() === 0 && await page.getByText(/вашего решения|выйдет|Требуется ваше действие: подключить блог/i).count() === 0,
+      "список статей участника без причины остановки и призывов к действию");
+    await page.getByRole("link", { name: /Расчет воздухообмена склада/ }).click();
+    await page.getByRole("heading", { name: /Расчет воздухообмена/ }).waitFor();
+    await page.getByText("На согласовании", { exact: true }).waitFor();
+    check(await page.getByText(terms).count() === 0 && await page.getByText(/вашего решения|выйдет/i).count() === 0,
+      "карточка статьи участника остается доступной для чтения");
+    await noOverflow("карточка статьи участника");
   },
 
   async articles({ page, check, go, noOverflow, noYo, shot, start }) {
@@ -1423,36 +1446,24 @@ export const scenarios = {
   async projects({ page, check, go, noOverflow, noYo, shot, start }) {
     // Несколько проектов в одном аккаунте (решение 107): создать, переключиться и вернуться
     await start("connected", "/");
-    await page.getByRole("heading", { name: /Здравствуйте/ }).waitFor();
-    const isMobile = await page.locator(".burger").isVisible();
-    // на телефоне переключатель в меню: каждая смена проекта его закрывает
-    const open = async () => {
-      if (isMobile) await page.getByRole("button", { name: "Открыть меню" }).click();
-      const scope = isMobile ? page.getByRole("dialog") : page.locator(".side");
-      await scope.getByRole("button", { name: /Сменить сайт/ }).click();
-      return scope;
-    };
-    let scope = await open();
-    check((await scope.getByRole("button", { name: /Сменить сайт/ }).innerText()).includes("ВентПром"), "текущий проект в карточке");
+    await homeHeading(page).waitFor();
+    const scope = page.locator(".v10-project-bar");
+    const projectButton = scope.getByRole("button", { name: /Сменить сайт/ });
+    await projectButton.click();
+    check((await projectButton.innerText()).includes("ВентПром"), "текущий проект в карточке");
     await page.getByRole("menuitem", { name: "Добавить сайт" }).click();
     await page.getByLabel("Название сайта или компании").fill("Лида");
     await page.getByLabel(/Адрес сайта/).fill("lida-ai.ru");
     await noOverflow("форма нового проекта");
     await shot("14-new-project");
     await page.getByRole("button", { name: "Создать" }).click();
-    if (isMobile) await page.getByRole("dialog").waitFor({ state: "detached" });
-    else await page.locator(".side").getByRole("button", { name: /Сайт: Лида/ }).waitFor(); // форма закрылась, проект выбран
-    scope = await open();
-    check((await scope.getByRole("button", { name: /Сайт: Лида/ }).innerText()).includes("lida-ai.ru"), "после создания выбран новый проект с сайтом");
+    await scope.getByRole("button", { name: /Сайт: Лида/ }).waitFor();
+    await projectButton.click();
+    check((await projectButton.innerText()).includes("lida-ai.ru"), "после создания выбран новый проект с сайтом");
     check((await page.getByRole("menuitemradio").count()) === 2, "в списке два проекта");
     await noOverflow("список проектов");
     await shot("15-project-switcher");
     await page.getByRole("menuitemradio", { name: /ВентПром/ }).click();
-    if (isMobile) {
-      await page.getByRole("dialog").waitFor({ state: "detached" });
-      await page.getByRole("button", { name: "Открыть меню" }).click();
-    }
-    scope = isMobile ? page.getByRole("dialog") : page.locator(".side");
     await scope.getByRole("button", { name: /Сайт: ВентПром/ }).waitFor();
     await noOverflow("после переключения");
     await noYo("переключатель проектов");
@@ -1476,12 +1487,14 @@ export const scenarios = {
       await noYo("добавление сайта в настройках");
       await shot("1047-my-sites-form");
       await sites.getByRole("button", { name: "Создать сайт" }).click();
-      await page.getByRole("heading", { name: /Здравствуйте/ }).waitFor();
+      await page.getByRole("heading", { name: "second.example", level: 1, exact: true }).waitFor();
+      check(new URL(page.url()).pathname === "/", "открыт обзор клиента second.example");
       await go("/settings");
       await sites.getByRole("article", { name: "Сайт Второй сайт" }).waitFor();
       check(await sites.getByText("Текущий сайт").isVisible(), "новый сайт выбран");
       await sites.getByRole("article", { name: "Сайт ВентПром" }).getByRole("button", { name: "Переключиться" }).click();
-      await page.getByRole("heading", { name: /Здравствуйте/ }).waitFor();
+      await page.getByRole("heading", { name: "ventprom.example", level: 1, exact: true }).waitFor();
+      check(new URL(page.url()).pathname === "/", "открыт обзор клиента ventprom.example");
       await go("/settings");
       await sites.getByRole("article", { name: "Сайт Второй сайт" }).waitFor();
       await sites.getByRole("button", { name: "Добавить сайт" }).click();
@@ -1639,24 +1652,24 @@ export const scenarios = {
     const scripts = [];
     page.on("response", (r) => { if (r.url().endsWith(".js") || r.url().includes(".tsx") || r.url().includes(".ts?")) scripts.push(r.url()); });
     await start("connected");
-    await page.getByRole("heading", { name: /Здравствуйте/ }).waitFor();
-    check((await page.getByText("Управление · для админов").count()) === 0, "клиент не видит пункты админки");
+    await homeHeading(page).waitFor();
+    check((await page.getByRole("navigation", { name: "Управление" }).count()) === 0, "клиент не видит пункты админки");
     await go("/admin/finance");
-    await page.getByRole("heading", { name: /Здравствуйте/ }).waitFor();
+    await homeHeading(page).waitFor();
     check(!page.url().includes("/admin"), "клиент с адреса админки уходит на обзор");
     check(!scripts.some((u) => /admin/i.test(u.replace(/^https?:\/\/[^/]+/, ""))), `клиент не скачивает код админки: ${scripts.filter((u) => /admin/i.test(u)).join(", ")}`);
   },
 
   async admin({ page, check, go, noOverflow, noYo, shot, start }) {
     await start("admin");
-    await page.getByRole("heading", { name: /Здравствуйте/ }).waitFor();
-    const mobile = await page.locator(".burger").isVisible();
-    if (mobile) await page.getByRole("button", { name: "Открыть меню" }).click();
-    const group = page.getByRole("group", { name: "Управление · для админов" });
+    await page.locator(".v10-admin-nav").waitFor({ state: "attached" });
+    const nav = await adminNav(page);
+    const group = nav.getByRole("group", { name: "Управление", exact: true });
     await group.waitFor();
-    check(await group.getByText("Управление · для админов").isVisible(), "у админского блока есть подпись, не только цвет");
-    const bg = await group.evaluate((el) => getComputedStyle(el).backgroundColor);
-    check(bg === "rgb(233, 236, 243)", `админский блок нейтрально-серый #e9ecf3, а сейчас ${bg}`);
+    check(await group.getByText("Управление", { exact: true }).isVisible(), "у админского блока есть подпись, не только цвет");
+    const caption = await group.locator(".v10-caption").evaluate((el) => getComputedStyle(el).color);
+    const link = await group.getByRole("link").first().evaluate((el) => getComputedStyle(el).color);
+    check(caption !== link, `подпись группы визуально отличается от ссылок: ${caption}, ${link}`);
     await group.getByRole("link", { name: "Финансы" }).click();
     await page.getByRole("heading", { name: "Финансы" }).waitFor();
     await page.getByRole("link", { name: /^Разметить: \d+$/ }).waitFor(); // обзор финансов вместо заглушки (Issue #69)
@@ -1674,12 +1687,9 @@ export const scenarios = {
   async notifyClient({ page, check, go, noOverflow, noYo, shot, start }) {
     // Кабинет: «Уведомления». Привязка чата кодом, выбор частоты и видов сводок, согласие, пауза, отвязка.
     await start("connected");
-    await page.getByRole("heading", { name: /Здравствуйте/ }).waitFor();
-    const isMobile = await page.locator(".burger").isVisible();
-    if (isMobile) await page.getByRole("button", { name: "Открыть меню" }).click();
-    const nav = isMobile ? page.getByRole("dialog") : page.locator(".side");
-    // «Уведомления» в меню аккаунта внизу слева, рядом с «Настройки аккаунта»
-    await nav.locator(".acct").click();
+    await homeHeading(page).waitFor();
+    // Уведомления открываются из меню аккаунта.
+    await page.locator(".v10-header .acct").click();
     await page.getByRole("menuitem", { name: "Уведомления" }).click();
     await page.getByRole("heading", { name: "Уведомления" }).waitFor();
     check(page.url().endsWith("/notifications"), "пункт меню аккаунта ведет на /notifications");
@@ -1739,15 +1749,14 @@ export const scenarios = {
     // Админка: «Telegram-бот». Токен виден только как маска, менять можно в окне после входа.
     const TOKEN = "123456789:AAH-e2eSECRETtokenSECRETtoken_ab12";
     await go("/?mock=admin&mock_login=1");
-    await page.getByRole("heading", { name: /Здравствуйте/ }).waitFor();
-    const isMobile = await page.locator(".burger").isVisible();
-    if (isMobile) await page.getByRole("button", { name: "Открыть меню" }).click();
-    const nav = isMobile ? page.getByRole("dialog") : page.locator(".side");
-    await nav.getByRole("group", { name: "Управление · для админов" }).getByRole("link", { name: "Ключи и боты" }).click();
+    await page.locator(".v10-admin-nav").waitFor({ state: "attached" });
+    const isMobile = await page.locator(".v10-burger").isVisible();
+    const nav = await adminNav(page);
+    await nav.getByRole("group", { name: "Система" }).getByRole("link", { name: "Ключи и боты" }).click();
     await page.getByRole("navigation", { name: "Ключи и боты" }).getByRole("link", { name: "Telegram-бот" }).click();
     await page.getByRole("heading", { name: "Telegram-бот" }).waitFor();
     check(page.url().endsWith("/admin/telegram-bot"), "вкладка ведет на /admin/telegram-bot");
-    if (!isMobile) check((await page.locator(".side .adm a.active").count()) === 1, "пункт «Ключи и боты» подсвечен на вкладке бота");
+    if (!isMobile) check((await page.locator(".v10-admin-nav a.active").count()) === 1, "пункт «Ключи и боты» подсвечен на вкладке бота");
     const bot = page.getByRole("article");
     await bot.getByText("Бот работает").waitFor();
     check(await bot.getByText("…a1b2").isVisible(), "видна маска токена");
@@ -1795,7 +1804,7 @@ export const scenarios = {
   async adminNotifyBotStaff({ page, check, go, noOverflow, noYo, shot }) {
     // Обычный админ с разделом «Ключи ИИ»: состояние видит и проверяет, токен менять не может
     await go("/?mock=staff&mock_login=1");
-    await page.getByRole("heading", { name: /Здравствуйте/ }).waitFor();
+    await page.locator(".v10-admin-nav").waitFor({ state: "attached" });
     await go("/admin/telegram-bot");
     await page.getByText("Бот работает").waitFor();
     check(await page.getByText(/Менять токен бота может только суперадмин/).isVisible(), "подпись про суперадмина");
@@ -1826,10 +1835,8 @@ export const scenarios = {
     await shot("38-site-health");
     // меню ведет в «Аналитику» (решение 134): «Здоровье сайта» ушло клиенту из меню в «Работу по сайту» команды
     await go("/");
-    await page.getByRole("heading", { name: /Здравствуйте/ }).waitFor();
-    const isMobile = await page.locator(".burger").isVisible();
-    if (isMobile) await page.getByRole("button", { name: "Открыть меню" }).click();
-    const nav = isMobile ? page.getByRole("dialog") : page.locator(".side");
+    await homeHeading(page).waitFor();
+    const nav = clientNav(page);
     check((await nav.getByRole("link", { name: "Здоровье сайта" }).count()) === 0, "клиенту «Здоровья сайта» в меню нет");
     await nav.getByRole("link", { name: "Аналитика" }).click();
     await page.getByRole("heading", { name: "Аналитика", level: 1 }).waitFor();
@@ -1927,7 +1934,7 @@ export const scenarios = {
     await page.getByRole("radio", { name: /^ventprom\.example.*Сайт подтвержден/ }).waitFor();
     check((await page.getByText("Не удалось найти сайты и ресурсы").count()) === 0, "повторный вход в шаг без ошибки поиска");
     await go("/");
-    await page.getByRole("heading", { name: /Здравствуйте/ }).waitFor();
+    await homeHeading(page).waitFor();
     await homeReady(page);
     // выбранный сайт Search Console: шаг выполнен, поэтому в карточке запуска его нет (там только то, что осталось), шага GA4 нет совсем
     check((await page.locator('[data-step="search_console"], [data-step="ga4"]').count()) === 0, "в запуске нет ни Search Console, ни GA4");
@@ -2014,7 +2021,7 @@ export const scenarios = {
     check((await page.getByText(/Google: Search Console/).count()) === 0, "Google выключен: карточки в настройках нет");
     check((await page.getByRole("button", { name: /Подключить Google/ }).count()) === 0, "кнопки нет");
     await go("/");
-    await page.getByRole("heading", { name: /Здравствуйте/ }).waitFor();
+    await homeHeading(page).waitFor();
     check((await page.getByText(/Google/).count()) === 0, "на обзоре про Google ни слова");
     check((await page.getByText(/скоро/i).filter({ hasText: /Google/ }).count()) === 0, "нет «скоро» про Google");
     await go("/connect?step=google");
@@ -2104,7 +2111,7 @@ export const scenarios = {
     await shot("h1-help-connect");
     // шаг мастера: подсказка именно по этому шагу, ошибки раскрываются, сообщение называет страницу
     await go("/connect?step=metrika&guided=1&mock=fresh&mock_login=1");
-    await page.locator(".app").waitFor();
+    await page.locator(".v10-shell").waitFor();
     await page.getByRole("link", { name: "Нужна помощь" }).click();
     await page.getByRole("heading", { name: "Яндекс Метрика", level: 2 }).waitFor();
     await page.getByText("Счетчик на сайте найден, но в вашем списке его нет").click();
@@ -2138,15 +2145,22 @@ export const scenarios = {
   async businessAndAudit({ page, check, start, noOverflow, noYo, shot }) {
     await start("admin", "/admin");
     await page.getByRole("heading", { name: "Обзор бизнеса" }).waitFor();
+    const metrics = page.locator(".business-kpis");
+    await metrics.getByRole("link", { name: /Платящие клиенты/ }).waitFor();
+    check(await metrics.getByRole("link", { name: /Выручка в месяц/ }).isVisible(), "выручка показана в основных показателях");
+    await page.locator(".business-method > summary").click();
     await page.getByText("Оплачено сайтов на сегодня", { exact: true }).waitFor();
     await page.getByText(/Нет данных выписок за период/).waitFor();
-    await page.getByText(/Новые — 1/).waitFor();
+    await page.locator(".business-method > summary").click();
+    const leads = page.getByRole("region", { name: "Заявки аудита" });
+    await leads.getByText("Новые", { exact: true }).waitFor();
+    check(await leads.getByText("Новые", { exact: true }).locator("..").getByText("1", { exact: true }).isVisible(), "одна новая заявка");
     await page.getByText(/На доработке — /).waitFor();
     await page.getByText(/Согласованы и остались в очереди после выпуска всего объема — 0/).waitFor();
     await noOverflow("Обзор бизнеса");
     await noYo("Обзор бизнеса");
     await shot("1047-business");
-    await page.getByRole("heading", { name: "Заявки аудита" }).getByRole("link").click();
+    await leads.getByRole("link", { name: "Все заявки" }).click();
     await page.getByRole("button", { name: "Доска", exact: true }).click();
     const card = page.getByRole("article", { name: "ventprom.example", exact: true });
     const phone = page.getByRole("article", { name: "old-ventprom.example", exact: true });

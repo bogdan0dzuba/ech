@@ -79,7 +79,7 @@ describe("Прибыльность", () => {
     const key = screen.getByLabelText("Номер операции поставщика");
     fireEvent.change(key, { target: { value: "invoice-17" } });
     fireEvent.click(screen.getByText("Записать расход"));
-    expect(await screen.findByText(/Возможный повтор/)).toBeTruthy();
+    expect((await screen.findByText(/Возможный повтор/)).textContent).toContain("списания за три дня до и после");
     expect(save).toHaveBeenCalledTimes(1);
     expect(save.mock.calls[0][0].confirm_similar).toBeUndefined();
     expect(api.getProfitability).toHaveBeenCalledTimes(1);
@@ -92,7 +92,7 @@ describe("Прибыльность", () => {
     await waitFor(() => expect(api.getProfitability).toHaveBeenCalledTimes(2));
   });
 
-  it("предупреждает о списании на следующий день и сбрасывает подтверждение при смене операции", async () => {
+  it("просит сверить документы до и после списания и сбрасывает подтверждение при смене операции", async () => {
     const data = report();
     data.transactions[0].occurred_on = "2026-12-03";
     const save = vi.fn().mockRejectedValueOnce(new ApiRequestError("similar_cost", 409))
@@ -104,7 +104,8 @@ describe("Прибыльность", () => {
     fireEvent.change(statement, { target: { value: "tx1" } });
     fireEvent.change(screen.getByLabelText("Номер операции поставщика"), { target: { value: "invoice-18" } });
     fireEvent.click(screen.getByText("Записать расход"));
-    expect(await screen.findByText(/документ за день до списания/)).toBeTruthy();
+    expect((await screen.findByText(/документы за три дня до и после списания/)).textContent)
+      .toContain("Если даты различаются, связать записи нельзя");
     fireEvent.change(statement, { target: { value: "" } });
     expect(screen.queryByText("Подтвердить отдельный расход")).toBeNull();
     fireEvent.change(statement, { target: { value: "tx1" } });

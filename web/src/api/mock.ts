@@ -99,6 +99,7 @@ import {
   type GoogleSiteInput,
   type GscSite,
   type Me,
+  type Project,
   type NotifyBot,
   type NotifyChat,
   type NotifyChatPatch,
@@ -1377,6 +1378,16 @@ function applyMockRepo(state: State, mode: string | null, github: string | null 
   );
 }
 
+/** Как в projects.listing, участник получает только общий признак остановки выбранного проекта. */
+function demoPromotion(state: string | null, role: Project["role"], current: boolean): Project["promotion"] {
+  if (state === "enabled" || state === "finishing") return role === "owner" ? state : undefined;
+  if (state === "scheduled" || state === "paused" || state === "setup" || state === "awaiting_payment" || state === "completed") {
+    if (role === "owner") return state;
+    if (current) return "paused";
+  }
+  return undefined;
+}
+
 export function createMockApi(storage: Storage = sessionStorage, search: string = location.search): Api {
   const params = new URLSearchParams(search);
   const asked = params.get("mock") as MockScenario | null;
@@ -2058,13 +2069,12 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       const all = [main, ...state.extraProjects];
       const now = all.find((p) => p.id === state.currentProject) ?? main;
       const role = state.scenario === "member" ? "member" : "owner";
-      const hold = params.get("mock_promotion");
+      const promotion = demoPromotion(params.get("mock_promotion"), role, now.id === main.id);
       return {
         user: { id: "u1", display_name: "Иван Петров", yandex_login: state.account.yandexLinked ? "ivan.petrov" : null, email: state.account.email, yandex_linked: state.account.yandexLinked },
         client: { id: now.id, name: now.name, slug: now.id === "c1" ? "ventprom" : now.id, site_off: now.id === "c1" ? siteOff : null },
         projects: all.map((p) => ({ id: p.id, name: p.name, slug: p.id === "c1" ? "ventprom" : p.id, role, site_url: p.site_url, current: p.id === now.id,
-          ...(p.id === "c1" && ((role === "owner" && (hold === "paused" || hold === "scheduled")) ||
-            (role === "member" && p.id === now.id && hold === "paused")) ? { promotion: hold } : {}) })),
+          ...(p.id === main.id && promotion ? { promotion } : {}) })),
         platform_role: state.scenario === "admin" ? "super_admin" : state.scenario === "staff" ? "admin" : "client",
         membership_role: state.scenario === "member" ? "member" : "owner",
         connections: state.google ? [state.connection, state.google] : [state.connection],
@@ -2601,6 +2611,12 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       const left = fields.fields.filter((f) => f.items.some((i) => i.status === "needs_input")).map((f) => f.id);
       const at = new Date().toISOString();
       demoConfirmed(at);
+      const data = { ...state.brief.data };
+      for (const [key] of DEMO_SECTIONS) {
+        const field = fields.fields.find((f) => f.id === key);
+        if (field && body.seen.includes(key)) data[key] = field.items.filter((i) => i.status !== "needs_input").map((i) => i.text).join("\n");
+      }
+      state.brief = { data, updated_at: at };
       const unseen = fields.fields.filter((f) => f.collapsed && f.items.length > 0 && !body.seen.includes(f.id)).map((f) => f.id);
       return { confirmed_at: at, fields: body.seen.filter((id) => !left.includes(id) && fields.fields.some((f) => f.id === id)), left, unseen };
     },
@@ -2761,7 +2777,17 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       needAdmin();
       if (demoActivations[clientId]) throw new ApiRequestError("service_active", 409);
       if ((demoPackageView(clientId, true).package?.id ?? null) !== body.expected_package_id) throw new ApiRequestError("package_changed", 409);
-      await this.assignClientPackage(clientId, { ...body, kind: "paid" });
+      if (body.auto_publish) {
+        const { sites } = await this.getServiceActivation(clientId);
+        if (!sites.some((s) => s.id === body.auto_publish!.site_id && s.url === body.auto_publish!.site_url)) throw new ApiRequestError("site_changed", 409);
+        const payment = demoState(clientId);
+        if (payment.state !== "paid" && payment.state !== "expiring") throw new ApiRequestError("payment_required", 409);
+      }
+      await this.assignClientPackage(clientId, { plan_id: body.plan_id, started_on: body.started_on, carry_over: body.carry_over, kind: "paid" });
+      if (body.auto_publish) {
+        const packageId = demoPackageView(clientId, true).package!.id;
+        demoActivations[clientId] = { site_id: body.auto_publish.site_id, package_id: packageId! };
+      }
       return this.getServicePackage(clientId);
     },
     async getServiceActivation(clientId) {
@@ -3198,6 +3224,17 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
     async getBriefPublic() {
       need();
       await delay(150);
+      return demoBriefPublic(state.brief.data);
+    },
+    async approveBriefPublic(sha: string) {
+      need();
+      await delay(150);
+      if (state.scenario === "member") throw new ApiRequestError("owner_only", 403);
+      const v = demoBriefPublic(state.brief.data);
+      if (sha !== v.full_sha) throw new ApiRequestError("stale", 409);
+      if (v.missing.length) throw new ApiRequestError("incomplete", 409);
+      if (v.findings.length) throw new ApiRequestError("pii_found", 409);
+      demoBriefMeta = { ...demoBriefMeta, approved_sha: sha, approved_at: new Date().toISOString() };
       return demoBriefPublic(state.brief.data);
     },
     async listArticles() {
@@ -4136,6 +4173,16 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
             marked_minor: marked.length ? marked.reduce((n, p) => n + p.amount_minor, 0) : null,
             marked_count: marked.length, statement_minor: null, statement_complete: false,
             unassigned_minor: null, difference_minor: null,
+            ...(state.scenario === "admin" && params.get("mock_business_chart") === "1" ? {
+              statement_complete: true, statement_minor: 4500000, unassigned_minor: 0,
+              statement_daily: [
+                { date: "2026-12-01", amount_minor: 1500000 },
+                { date: "2026-12-04", amount_minor: 2000000 },
+                { date: "2026-12-09", amount_minor: 1000000 },
+              ],
+              difference_minor: marked.length ? marked.reduce((n, p) => n + p.amount_minor, 0) - 4500000 : null,
+              estimated_month_minor: Math.floor(monthly * 11 / 31), estimated_debt_minor: 0,
+            } : {}),
           },
           avg_minor: priced.length ? Math.floor(priced.reduce((n, c) => n + (c.commerce.price_minor ?? 0), 0) / priced.length) : null,
           expected_30d_minor: priced.filter((c) => c.commerce.finance_status !== "paid").reduce((n, c) => n + (c.commerce.price_minor ?? 0), 0),
@@ -4368,7 +4415,7 @@ function demoProgress(hasSite: boolean, analytics: boolean): ClientProgress {
     step("service", "Работа по клиенту не остановлена", "done", null, ""),
     hasSite ? step("site", "Сайт добавлен", "done", null, "") : step("site", "Сайт добавлен", "blocked", "client", "Клиент еще не сохранил адрес сайта в «Подключениях»."),
     analytics ? step("yandex", "Яндекс подключен", "done", null, "Счетчик Метрики и сайт Вебмастера выбраны.") : step("yandex", "Яндекс подключен", hasSite ? "blocked" : "wait", hasSite ? "client" : null, "Клиент не подключил Яндекс.", hasSite ? [] : ["Сайт добавлен"]),
-    step("company", "Информация о компании подтверждена", "blocked", "team", "Клиент заполнил анкету, ждет одобрения облачного брифа командой («Облачный бриф» в «Действиях»)."),
+    step("company", "Информация о компании подтверждена", "blocked", "client", "Владельцу проекта нужно подтвердить облачный бриф в «О компании» («Что прочтет ИИ-автор»). При прежней анкете это «Бриф о компании». Команда также может одобрить бриф в карточке клиента."),
     step("package", "Пакет назначен", "done", null, "30 статей в месяц по тарифу «Демо»."),
     step("plan", "План месяца согласован", "wait", null, "", ["Стратегия готова"]),
     step("published", "Статьи выходят на сайте", "wait", null, "", ["Статьи подготовлены"]),

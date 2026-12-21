@@ -82,7 +82,7 @@ def view(client: Client, role: str, url: str | None, current_id: uuid.UUID | Non
 
 
 def listing(db: Session, user: AppUser, current_id: uuid.UUID) -> list[dict]:
-    from echo_api import service_hold, work_access
+    from echo_api import work_access
 
     items = memberships(db, user)
     urls = site_urls(db, [c.id for c, _ in items])
@@ -93,8 +93,8 @@ def listing(db: Session, user: AppUser, current_id: uuid.UUID) -> list[dict]:
         if strict and role == "owner":
             item["promotion"] = work_access.project_state(db, client.id)
         elif strict and role == "member" and client.id == current_id:
-            # Только факт остановки работ. Причину не раскрываем, договор и оплату не запрашиваем.
-            if service_hold.service_hold(db, client.id) is not None:
+            # Участнику сообщаем только об остановке. Сдача оплаченного остатка продолжается.
+            if work_access.project_state(db, client.id) not in {"enabled", "finishing"}:
                 item["promotion"] = "paused"
         result.append(item)
     return result

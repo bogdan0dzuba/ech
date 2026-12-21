@@ -8,6 +8,31 @@ here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 repo_root=$(cd "$here/../.." && pwd)
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
 fail() { echo "ПРОВАЛ: $*" >&2; exit 1; }
+# Скрипты из git могут не иметь бита исполнения. Рабочие процессы запускают их через bash.
+python3 -I - "$repo_root" <<'PYTEST'
+import pathlib
+import re
+import sys
+
+root = pathlib.Path(sys.argv[1])
+expected = {
+    "site-blog-sync.yml": {"freeze", "ssh-setup", "fetch", "need-build", "build", "deliver"},
+    "deploy.yml": {"freeze", "ssh-setup", "fetch", "build", "deliver"},
+}
+for workflow, required in expected.items():
+    found = set()
+    path = root / ".github" / "workflows" / workflow
+    for number, line in enumerate(path.read_text().splitlines(), 1):
+        if line.lstrip().startswith("#"):
+            continue
+        for match in re.finditer(r"(?:tools/)?scripts/site-live/([a-z-]+)\.sh", line):
+            if not line[:match.start()].endswith("bash "):
+                sys.exit(f"{workflow}:{number}: скрипт site-live должен запускаться через bash")
+            found.add(match.group(1))
+    if required - found:
+        sys.exit(f"{workflow}: нет вызовов {sorted(required - found)}")
+PYTEST
+
 O=$T/opt; mkdir -p "$O/site-builds" "$O/bin" "$T/bin" "$T/state"
 CODE=$(printf 'c%.0s' {1..40}); echo "$CODE" > "$T/state/current"
 : > "$T/state/ours"; : > "$T/state/approved"

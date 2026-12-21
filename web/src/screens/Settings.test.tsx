@@ -66,7 +66,8 @@ describe("настройки: способы входа", () => {
     try {
       await show(yandexUser, "/settings#login-methods");
       const target = document.getElementById("login-methods")!;
-      expect(target.closest("details")?.open).toBe(true);
+      // заголовок рисуется сразу, а раскрывает группу эффект после отрисовки: на занятой машине он чуть позже
+      await waitFor(() => expect(target.closest("details")?.open).toBe(true));
       await waitFor(() => expect(scroll.mock.contexts).toContain(target));
     } finally {
       HTMLElement.prototype.scrollIntoView = original;
@@ -82,6 +83,22 @@ describe("настройки: способы входа", () => {
     await show(yandexUser, "/settings#lead-goals");
     const row = document.querySelector<HTMLDetailsElement>('details[data-setting="lead-goals"]')!;
     await waitFor(() => expect(row.open).toBe(true));
+  });
+
+  it("свернутые строки называют то, что требует внимания", async () => {
+    const broken = { ...yandexUser, connections: [{ provider: "yandex" as const, status: "action_required" as const, scopes: [], checked_at: null, updated_at: "2026-12-21T10:00:00Z" }] };
+    await show(broken, "/settings", {
+      getDeletionRequest: vi.fn().mockResolvedValue({ request: { status: "new", created_at: "2026-12-20T10:00:00Z", due_on: "2027-01-05", can_withdraw: true, note: null, decided_at: null }, response_working_days: 10, backup_retention_days: 56 }),
+    });
+    const summary = (name: string) => document.querySelector(`details[data-setting="${name}"] > summary`)!.textContent;
+    await waitFor(() => expect(summary("danger")).toContain("Удаление данных: На рассмотрении"));
+    expect(summary("connections")).toContain("Нужно действие: Яндекс");
+  });
+
+  it("без заявки и сбоев в свернутых строках нет пометок", async () => {
+    await show(yandexUser);
+    expect(document.querySelector('details[data-setting="danger"] > summary')!.textContent).toBe("Опасные действия");
+    expect(document.querySelector('details[data-setting="connections"] > summary')!.textContent).toBe("Связи и разрешения");
   });
 
   it("почтовый пользователь: Яндекс не привязан, почта показана, логина нет", async () => {

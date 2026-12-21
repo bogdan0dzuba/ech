@@ -5,7 +5,7 @@ import { ApiProvider } from "../api/context";
 import { demoContribution, demoFresh, demoInsights, demoMarkers, demoPeriods, demoSeries, demoSitePages, demoTrafficSources, type MockAnalyticsState } from "../api/mockAnalytics";
 import { ApiRequestError, type AnalyticsPeriod, type Api, type Connection, type DateRange, type MetricPeriod, type MetricPeriods, type Site } from "../api/types";
 import Analytics from "./Analytics";
-import { homeRangeError as rangeError } from "./home/V10Period";
+import { homeRangeError as rangeError, weekEnd } from "./home/V10Period";
 import { SessionProvider, useSession } from "../auth/session";
 import type { Me } from "../api/types";
 
@@ -47,7 +47,7 @@ const chartRows = () => chart().querySelectorAll("tbody tr");
 describe("Аналитика", () => {
   it("7 дней передает точный диапазон во все источники и возвращается к фиксированному периоду", async () => {
     const api = show();
-    const to = new Date(Date.now() + 3 * 3600_000).toISOString().slice(0, 10);
+    const to = weekEnd();
     const from = new Date(Date.parse(to) - 6 * 86400_000).toISOString().slice(0, 10);
     fireEvent.click(screen.getByRole("button", { name: "7 дней" }));
     await waitFor(() => expect(api.getMetricPeriods).toHaveBeenCalledWith("search", "custom", { range: { from, to } }));
@@ -68,7 +68,8 @@ describe("Аналитика", () => {
     const api = show();
     await waitFor(() => expect(val("search", "clicks")).toBeTruthy());
     fireEvent.click(screen.getByRole("button", { name: "Свои даты" }));
-    // пока даты не выбраны, числа прежнего периода остаются, запросов custom нет
+    // пока даты не выбраны, числа прежнего периода остаются, запросов custom нет, и это сказано строкой
+    expect(screen.getByText("Пока даты не выбраны, показан период «28 дней».")).toBeTruthy();
     const form = screen.getByRole("form", { name: "Свои даты" });
     const [from, to] = within(form).getAllByDisplayValue("") as HTMLInputElement[];
     fireEvent.change(from, { target: { value: "2026-12-10" } });

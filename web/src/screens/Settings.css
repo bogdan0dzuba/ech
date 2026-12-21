@@ -26,8 +26,9 @@
   font-weight: 600;
 }
 .settings-detail[open] > summary { margin-bottom: 14px; }
-.settings-detail > .card { box-shadow: none; }
 
 .settings-detail > summary::after { content: "⌄"; margin-left: auto; }
 .settings-detail[open] > summary::after { content: "⌃"; }
-.settings-detail > .card { border: 0; padding: 0; box-shadow: none; }
+/* три класса: сильнее, чем `.v10-shell .card` из v10.css, иначе у вложенной карточки остается рамка без отступов */
+.settings-detail.card > .card { border: 0; padding: 0; box-shadow: none; }
+.settings-detail.card > .card + .card { margin-top: 16px; padding-top: 16px; border-top: 1px solid var(--line); }

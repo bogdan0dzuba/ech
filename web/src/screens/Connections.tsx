@@ -397,7 +397,7 @@ function ServiceRow({
       <h3 className="cx-name" id={heading} data-heading tabIndex={-1}>
         {row.title}
       </h3>
-      {!open && row.note && (state !== "connected" || v?.partial || v?.longNote) && (
+      {!open && row.note && (
         <p className={`cx-note${v?.partial || v?.longNote ? " wrap" : ""}`} title={row.note}>
           {row.note}
         </p>

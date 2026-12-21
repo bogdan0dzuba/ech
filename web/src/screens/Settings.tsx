@@ -4,6 +4,8 @@ import { Link, useLocation, useSearchParams } from "react-router-dom";
 import { useApi } from "../api/context";
 import { beginConnect } from "../auth/login";
 import { isOwner } from "../roles";
+import type { DeletionStatus } from "../api/types";
+import { DELETION_STATUS } from "./deletion";
 import { useMe, useSession } from "../auth/session";
 import { errorText, linkErrorText } from "../errors";
 import { GUIDE, guideUrl } from "../guides";
@@ -45,6 +47,11 @@ export default function Settings() {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const owner = isOwner(me);
+  // группы свернуты: то, что требует внимания, называет сама строка
+  const [deletion, setDeletion] = useState<DeletionStatus | null>(null);
+  const broken = me.connections
+    .filter((c) => (c.provider === "yandex" || (c.provider === "google" && googleVisible(me))) && ["action_required", "error", "revoked"].includes(c.status))
+    .map((c) => (c.provider === "yandex" ? "Яндекс" : "Google"));
   // Возврат с привязки Яндекс ID: ?linked=yandex или ?link_error=<код>. Читаем один раз и убираем из адреса.
   const [params, setParams] = useSearchParams();
   const { hash, key } = useLocation();
@@ -143,7 +150,9 @@ export default function Settings() {
       <details className="card settings-detail" data-setting="publishing"><summary>Разрешения на публикацию</summary><PublishingCard /></details>
       {me.site && <details className="card settings-detail" data-setting="blog-connect"><summary>Подключение блога</summary><BlogConnect /></details>}
       <details className="card settings-detail" data-setting="sessions"><summary>Активные сеансы</summary><SessionsCard /></details>
-      <details className="card settings-detail" data-setting="connections"><summary>Связи и разрешения</summary>
+      <details className="card settings-detail" data-setting="connections"><summary><span>Связи и разрешения</span>
+        {broken.length > 0 && <Badge tone="warn">Нужно действие: {broken.join(", ")}</Badge>}
+      </summary>
       <section className="card stack" aria-labelledby="ya-h">
         <div className="panel-title">
           <h2 id="ya-h">Яндекс ID</h2>
@@ -207,9 +216,11 @@ export default function Settings() {
         </section>
         </details>
       )}
-      <details className="card settings-detail" data-setting="danger"><summary>Опасные действия</summary>
+      <details className="card settings-detail" data-setting="danger"><summary><span>Опасные действия</span>
+        {deletion && <Badge tone={DELETION_STATUS[deletion].tone}>Удаление данных: {DELETION_STATUS[deletion].label}</Badge>}
+      </summary>
         {(me.site || me.client.site_off) && <SiteOffCard />}
-        <DeletionCard />
+        <DeletionCard onStatus={setDeletion} />
       </details>
     </>
   );

@@ -6,7 +6,7 @@ import type { Api, ArticleSummary, HomeResults, Me, MetricDaySource, MetricPerio
 import { SessionProvider, useSession } from "../auth/session";
 import { GA4_SCOPE, GSC_SCOPE } from "../google";
 import Home from "./Home";
-import { homeRangeError } from "./home/V10Period";
+import { homeRangeError, weekEnd } from "./home/V10Period";
 import { emptyHomeResults, homeStubs, pcStub } from "./homeStubs";
 
 // Главная владельца бизнеса (B14.11, решение 134): нет данных не ноль, Google отдельно, «с начала» без контрольного сравнения,
@@ -112,6 +112,14 @@ describe("Обзор: источники здоровья сайта", () => {
 });
 
 describe("Обзор: границы периода и режим поддержки", () => {
+  it("«7 дней» кончаются днем, за который числа уже собраны", () => {
+    // суточный сбор в 06:30 МСК берет дни по «сегодня минус 3»; до 07:00 МСК таких чисел еще нет
+    expect(weekEnd(Date.parse("2026-12-21T12:00:00+03:00"))).toBe("2026-12-18");
+    expect(weekEnd(Date.parse("2026-12-21T07:00:00+03:00"))).toBe("2026-12-18");
+    expect(weekEnd(Date.parse("2026-12-21T06:59:00+03:00"))).toBe("2026-12-17");
+    expect(weekEnd(Date.parse("2026-12-21T00:00:00+03:00"))).toBe("2026-12-17");
+    expect(weekEnd(Date.parse("2027-01-02T12:00:00+03:00"))).toBe("2026-12-30");
+  });
   it("не принимает будущие даты и диапазон длиннее 366 дней", () => {
     expect(homeRangeError("2025-01-01", "2026-01-01", "2026-12-20")).toBeNull();
     expect(homeRangeError("2024-12-31", "2026-01-01", "2026-12-20")).toBe("Диапазон длиннее 366 дней.");
@@ -529,5 +537,6 @@ describe("Главная: периоды показателей", () => {
     const call = calls.find((c) => c[1] === "custom")!;
     const r = (call[2] as { range: { from: string; to: string } }).range;
     expect((Date.parse(r.to) - Date.parse(r.from)) / 86400_000).toBe(6);
+    expect(r.to).toBe(weekEnd());
   });
 });

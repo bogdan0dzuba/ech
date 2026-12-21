@@ -1396,6 +1396,8 @@ export function normalizeTelegram(raw: unknown): TelegramAccess {
     throw new ApiRequestError("unexpected", 502);
   }
   return {
+    ...(typeof r.autopost_enabled === "boolean" ? { autopost_enabled: r.autopost_enabled } : {}),
+    ...(typeof r.connection_version === "string" && r.connection_version ? { connection_version: r.connection_version } : {}),
     status: r.status, reason: strOrNull(r.reason), bot: strOrNull(r.bot),
     token_mask: strOrNull(r.token_mask), channel: strOrNull(r.channel),
     channel_title: strOrNull(r.channel_title), checked_at: strOrNull(r.checked_at),
@@ -3473,6 +3475,7 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
       normalizeRepoAccess(await must<unknown>("POST", "/api/repo-access/consent", { consent: true, consent_version: consentVersion })),
     setRepoAutoMerge: async (enabled: boolean, consentVersion?: string) =>
       normalizeRepoAccess(await must<unknown>("PUT", "/api/repo-access/auto-merge", enabled ? { enabled: true, consent_version: consentVersion ?? "" } : { enabled: false })),
+    setTelegramAutopost: async (input) => normalizeTelegram(await must<unknown>("PUT", "/api/connections/telegram/autopost", input)),
     getTelegramAccess: async () => normalizeTelegram(await must<unknown>("GET", "/api/connections/telegram")),
     saveTelegramAccess: async (input: TelegramInput) => normalizeTelegram(await must<unknown>("PUT", "/api/connections/telegram", input)),
     checkTelegramAccess: async () => normalizeTelegram(await must<unknown>("POST", "/api/connections/telegram/check")),

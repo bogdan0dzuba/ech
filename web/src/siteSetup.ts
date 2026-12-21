@@ -1,0 +1,285 @@
+// Карточка «Настройка сайта» (Issue #1207): тексты и выбор главного действия. Чистые функции, экран только показывает.
+//
+// Сервер отдает коды причин, слова здесь. На экране одна главная кнопка: ее дает первая причина, где от человека что-то
+// нужно. В тексты для разработчика и ИИ попадают только код счетчика и код подтверждения: после установки они видны
+// всем в коде страницы. Паролей, ключей и доступов в них нет.
+import { ApiRequestError, type SiteSetup, type SiteSetupAction, type SiteSetupChannel, type SiteSetupNeed, type SiteSetupOp, type SiteSetupStep } from "./api/types";
+import { errorText, waitText } from "./errors";
+import { GUIDE, guideUrl } from "./guides";
+import type { Tone } from "./ui/kit";
+
+/** Отдельное согласие: счетчик создается, хотя на сайте может стоять чужой. */
+export const COUNTER_NEW = "counter_new";
+export const INSTALL_REPO = "install_repo";
+
+export const STEPS: { id: SiteSetupStep; title: string; wait: string }[] = [
+  { id: "counter", title: "Счетчик посещений Яндекс Метрики", wait: "найдем в вашем аккаунте или создадим" },
+  { id: "webmaster", title: "Сайт подтвержден в Яндекс Вебмастере", wait: "добавим сайт и подтвердим, что он ваш" },
+  { id: "code", title: "Счетчик работает на сайте", wait: "поставим сами, если к сайту есть доступ, иначе покажем, что вставить" },
+  { id: "data", title: "Данные о посещениях идут", wait: "проверяем сами, обычно в течение суток после установки" },
+];
+
+export type NeedAct =
+  | { kind: "yandex"; label: string }
+  | { kind: "to"; label: string; to: string }
+  | { kind: "href"; label: string; href: string }
+  | { kind: "plugin"; label: string }
+  | { kind: "start"; label: string; add?: string }
+  | { kind: "choose" }
+  | { kind: "check"; label: string }
+  | null;
+
+export interface NeedText {
+  title: string;
+  text: string;
+  act: NeedAct;
+  /** Показать готовый код и шаги под движок сайта. */
+  code?: boolean;
+  /** Показать шаги установки плагина. */
+  plugin?: boolean;
+  /** Показать номер счетчика и код подтверждения для полей плагина. */
+  fields?: boolean;
+}
+
+const CHECK: NeedAct = { kind: "check", label: "Проверить сейчас" };
+const ACCESS = "/connect?step=access";
+
+/** Почему запрос в репозиторий не отправлен: коды сервера, остальное общими словами. */
+const REPO_REASON: Record<string, string> = {
+  pr_closed: "Запрос с кодом закрыли без принятия, второй раз мы его не отправляем.",
+  not_determined: "На сайте есть тег-менеджер, и счетчик может стоять внутри него: этого снаружи не видно. Если он там уже стоит, второй раз не ставьте, данные мы увидим сами.",
+  template_unclear: "Мы не нашли в репозитории один общий шаблон страниц, поэтому менять файлы не стали.",
+  template_has_block: "В шаблоне уже есть вставка Echo AI, второй раз мы ее не добавляем.",
+  forbidden: "У доступа к репозиторию нет права предлагать изменения.",
+};
+
+/** Слова и действие для одной причины. Незнакомый код: общий текст без выдумок. */
+export function needText(n: SiteSetupNeed, s: SiteSetup): NeedText {
+  const offered = (code: string) => s.offer.actions.some((a) => a.code === code);
+  const agreed = (code: string) => s.consent?.actions.includes(code) === true;
+  switch (n.code) {
+    case "connect_yandex":
+      return { title: "Подключите Яндекс", text: "Без доступа к Яндексу мы не увидим счетчик и сайт в Вебмастере.", act: { kind: "yandex", label: "Подключить Яндекс" } };
+    case "reconnect_yandex":
+      return { title: "Дайте доступ к Яндексу заново", text: "Яндекс больше не принимает прежний доступ. Настройка продолжится сама, как только вы его вернете.", act: { kind: "yandex", label: "Дать доступ заново" } };
+    case "grant_counter_write":
+      return { title: "Разрешите создать счетчик", text: "Подходящего счетчика в вашем аккаунте нет, а права создать его у нас пока нет. На странице Яндекса отметьте право на изменение Метрики.", act: { kind: "yandex", label: "Дать это право" } };
+    case "grant_webmaster":
+      return { title: "Разрешите работать с Вебмастером", text: "Яндекс не дает добавить и подтвердить сайт с текущим доступом. На странице Яндекса отметьте права Вебмастера.", act: { kind: "yandex", label: "Дать это право" } };
+    case "write_consent":
+      return { title: "Нужно разрешение владельца аккаунта Яндекса", text: "Доступ выдан только на просмотр. Попросите владельца открыть ссылку еще раз и разрешить создать счетчик и сайт в Вебмастере.", act: null };
+    case "choose_counter":
+      return { title: "Выберите счетчик", text: "Подходит несколько счетчиков из вашего аккаунта. Выберите тот, что стоит на сайте.", act: { kind: "choose" } };
+    case "counter_in_other_project":
+      return { title: "Этот счетчик уже занят другим вашим сайтом", text: "Один счетчик подключается к одному сайту. Отключите его у другого сайта или укажите здесь другой.", act: { kind: "to", label: "Выбрать другой счетчик", to: "/connect?step=metrika" } };
+    case "create_counter":
+      return n.reason === "list_full"
+        ? { title: "Укажите счетчик сами", text: "В вашем аккаунте очень много счетчиков, и весь список мы не видим. Чтобы не создать лишний, выберите нужный.", act: { kind: "to", label: "Указать счетчик", to: "/connect?step=metrika" } }
+        : { title: "Создайте счетчик в Яндекс Метрике", text: `Счетчика для сайта ${s.host} в вашем аккаунте нет. Создайте его по инструкции, адрес сайта укажите такой: ${s.host}. Дальше мы найдем его сами.`, act: { kind: "to", label: "Открыть инструкцию", to: guideUrl(GUIDE.metrikaCreate) } };
+    case "foreign_counter":
+    case "counter_maybe": {
+      const text =
+        n.code === "foreign_counter"
+          ? "На сайте уже стоит счетчик, но в вашем аккаунте его нет: возможно, его завел прежний подрядчик. Попросите его дать вам доступ или заведите новый счетчик. Старый останется на месте, прошлые данные в новый не перейдут."
+          : "На сайте видны следы Метрики, но номер счетчика мы не прочитали. Возможно, он стоит в другом аккаунте. Найдите его или заведите новый.";
+      return offered(COUNTER_NEW)
+        ? { title: "На сайте может стоять чужой счетчик", text, act: { kind: "start", label: "Создать новый счетчик", add: COUNTER_NEW } }
+        : { title: "На сайте может стоять чужой счетчик", text, act: { kind: "to", label: "Что делать с чужим счетчиком", to: guideUrl(GUIDE.foreignAccount) } };
+    }
+    case "site_closed":
+      return { title: "Сайт не открылся для проверки", text: "Мы не смогли прочитать главную страницу, поэтому ничего на нем не меняем. Проверьте, что сайт открывается без пароля и заглушки. Мы зайдем еще раз сами.", act: CHECK };
+    case "counter_failed":
+      return { title: "Счетчик не создался", text: "Яндекс не принял запрос, счетчика нет. Можно повторить или создать его самому.", act: { kind: "start", label: "Повторить" } };
+    case "counter_unknown":
+      return { title: "Проверяем, создался ли счетчик", text: "Яндекс не ответил вовремя. Второй счетчик мы не создаем: сначала смотрим, появился ли первый. Делать ничего не нужно.", act: null };
+    case "counter_no_access":
+      return { title: "Счетчик больше не доступен", text: "Счетчик, выбранный для сайта, не виден в вашем аккаунте. Верните доступ к нему или выберите другой.", act: { kind: "to", label: "Выбрать счетчик", to: "/connect?step=metrika" } };
+    case "webmaster_limit":
+      return { title: "В Вебмастере достигнут предел числа сайтов", text: "Уберите лишний сайт в Яндекс Вебмастере, затем вернитесь сюда.", act: CHECK };
+    case "webmaster_other_code":
+      return { title: "На сайте стоит другой код подтверждения", text: "Яндекс ждет новый код, а на главной странице остался прежний. Замените его на этот.", act: CHECK, code: true };
+    case "add_webmaster":
+      return { title: "Добавьте сайт в Яндекс Вебмастер", text: "Подтвержденного сайта в вашем аккаунте нет. Добавьте его по инструкции, мы увидим это сами.", act: { kind: "to", label: "Открыть инструкцию", to: guideUrl(GUIDE.webmasterVerify) } };
+    case "install_code":
+      if (s.channel === "repo" && offered(INSTALL_REPO) && !agreed(INSTALL_REPO))
+        return { title: "Поставьте счетчик на сайт", text: "Мы можем предложить изменение в репозитории сайта: на сайт оно попадет, только когда вы его примете. Или вставьте код сами.", act: { kind: "start", label: "Отправить запрос в репозиторий", add: INSTALL_REPO }, code: true };
+      return { title: "Поставьте счетчик на сайт", text: [n.reason && REPO_REASON[n.reason], "Вставьте готовый код или отправьте его тому, кто ведет сайт. Установку мы заметим сами."].filter(Boolean).join(" "), act: CHECK, code: true };
+    case "install_plugin":
+      return { title: "Поставьте плагин Echo AI на WordPress", text: n.connected ? "Доступ к сайту есть, не хватает только плагина. Номер счетчика мы передадим ему сами." : "Плагин поставит на сайт счетчик и код подтверждения, менять тему не придется.", act: { kind: "plugin", label: "Скачать плагин" }, plugin: true, fields: !n.connected, code: !n.connected };
+    case "allow_plugin":
+      return { title: "Разрешите плагину принимать номера", text: "Плагин стоит, но изменения для него закрыты. В админке сайта откройте «Настройки», «Echo AI Connect» и в поле «Кому разрешить заполнять эти поля» выберите пользователя, доступ которого подключен в кабинете.", act: CHECK };
+    case "plugin_other_values":
+      return { title: "В плагине стоят другие номера", text: "Мы не затираем то, что вписал человек. Откройте на сайте «Настройки», «Echo AI Connect» и замените номера на эти или очистите поля.", act: CHECK, fields: true };
+    case "reconnect_wordpress":
+      return { title: "Верните доступ к WordPress", text: "Сайт не принял прежний доступ. Подключите его заново, настройка продолжится сама.", act: { kind: "to", label: "Подключить WordPress", to: ACCESS } };
+    case "reconnect_repo":
+      return { title: "Верните доступ к репозиторию", text: "GitHub не принял прежний доступ. Подключите его заново, настройка продолжится сама.", act: { kind: "to", label: "Подключить репозиторий", to: ACCESS } };
+    case "approve_repo_pr":
+      return { title: "Примите изменение в репозитории сайта", text: "Мы отправили запрос с кодом счетчика. Проверьте его и примите: на сайт он попадет после вашей сборки.", act: n.url ? { kind: "href", label: "Открыть запрос", href: n.url } : null };
+    case "code_not_visible":
+      return { title: "Код поставлен, но на сайте его не видно", text: "Чаще всего мешает кэш. Очистите кэш сайта и проверьте еще раз.", act: CHECK };
+    default:
+      return { title: "Настройка ждет вас", text: "Обновите страницу. Если надпись не исчезнет, напишите нам.", act: null };
+  }
+}
+
+/** Где вставить код: точные шаги под движок. Названия пунктов сверены со справкой Тильды и Яндекс Метрики 21.12.2026. */
+export function codeSteps(channel: SiteSetupChannel): string[] {
+  switch (channel) {
+    case "tilda":
+      return [
+        "Откройте проект в Тильде, затем «Настройки сайта».",
+        "В разделе «Вставка кода» найдите «HTML-код для вставки внутрь HEAD» и нажмите «Редактировать код». Если такого раздела нет, посмотрите в разделе «Еще».",
+        "Вставьте код в конец, ничего не удаляя, и сохраните.",
+        "Опубликуйте все страницы: без этого код на сайте не появится.",
+      ];
+    case "bitrix":
+      return [
+        "Откройте админку сайта, затем «Настройки», «Настройки продукта», «Сайты», «Шаблоны сайтов» и шаблон, который стоит на сайте.",
+        "В тексте шаблона (файл header.php) найдите строку </head>.",
+        "Вставьте код прямо перед ней и сохраните. Прежний текст не удаляйте.",
+        "Очистите кэш сайта. Если не уверены, отправьте задание тому, кто ведет сайт: ошибка в шаблоне видна на всех страницах.",
+      ];
+    case "wordpress":
+      return [
+        "Поставьте плагин Echo AI из этой карточки: файлы темы менять не нужно.",
+        "Если плагины ставить нельзя, вставьте код в поле «код в шапке» в настройках темы.",
+        "Очистите кэш сайта, если на нем стоит плагин кэширования.",
+      ];
+    case "repo":
+    case "static":
+      return ["Откройте в исходниках сайта общий шаблон страниц: файл, где есть </head>.", "Вставьте код прямо перед </head>.", "Соберите и выложите сайт как обычно."];
+    default:
+      return ["Найдите в настройках сайта место для своего кода в шапке страниц (его называют «код в head»).", "Вставьте код и сохраните. Код должен попасть на все страницы.", "Если такого места нет, отправьте задание тому, кто ведет сайт."];
+  }
+}
+
+/** Установка плагина. Доступ к сайту подключен: номера передаем сами, иначе человек вписывает их в те же поля. */
+export function pluginSteps(connected: boolean): string[] {
+  return [
+    "Скачайте плагин. Распаковывать файл не нужно.",
+    "В админке сайта откройте «Плагины», «Добавить», «Загрузить плагин», выберите файл и нажмите «Установить», затем «Активировать».",
+    connected
+      ? "Откройте «Настройки», «Echo AI Connect», в поле «Кому разрешить заполнять эти поля» выберите пользователя, доступ которого подключен в кабинете, и сохраните."
+      : "Откройте «Настройки», «Echo AI Connect», впишите значения ниже и сохраните.",
+  ];
+}
+
+/** Весь код одним куском: вставляется один раз. null: вставлять пока нечего. */
+export function snippet(s: SiteSetup): string | null {
+  const parts = [s.steps.webmaster ? null : s.values.verification_tag, s.steps.code ? null : s.values.counter_code].filter((x): x is string => Boolean(x));
+  return parts.length ? parts.join("\n") : null;
+}
+
+/** Задание разработчику или ИИ с готовыми значениями. null: вставлять пока нечего. */
+export function developerTask(s: SiteSetup): string | null {
+  const code = snippet(s);
+  if (!code) return null;
+  const metrika = !s.steps.code && Boolean(s.values.counter_code);
+  const tag = !s.steps.webmaster && Boolean(s.values.verification_tag);
+  return [
+    `Задание: поставить код на сайт ${s.site}`,
+    "",
+    "Вставь этот код один раз, перед </head>, так, чтобы он был на всех страницах сайта:",
+    "",
+    code,
+    "",
+    "Как сделать:",
+    ...codeSteps(s.channel).map((x, i) => `${i + 1}. ${x}`),
+    "",
+    "Чего не делать:",
+    "- не удаляй и не меняй другие счетчики, метатеги и настройки сайта;",
+    ...(metrika ? [`- если счетчик Яндекс Метрики № ${s.values.counter_id} уже стоит на сайте, второй раз его не ставь;`] : []),
+    "- не проси у владельца пароли от Яндекса и Echo AI: для этой работы они не нужны.",
+    "",
+    "Как проверить:",
+    ...(metrika ? [`- открой главную страницу и посмотри ее исходный код: в нем есть номер ${s.values.counter_id};`] : []),
+    ...(tag ? [`- в исходном коде главной страницы есть строка ${s.values.verification_tag}.`] : []),
+    "Сервис Echo AI увидит установку сам.",
+  ].join("\n");
+}
+
+/** Общее согласие: предложенное сервером, кроме того, что человек отмечает отдельно. */
+export const common = (s: SiteSetup): SiteSetupAction[] => s.offer.actions.filter((a) => !a.separate);
+
+/** На что еще нет согласия (появился блог, доступ к WordPress или изменился текст): просим отдельно, само не включается. */
+export function missingConsent(s: SiteSetup): SiteSetupAction[] {
+  if (!s.consent) return [];
+  const same = s.consent.version === s.offer.version;
+  return common(s).filter((a) => !same || !s.consent!.actions.includes(a.code));
+}
+
+/** Список для запуска: показанное сейчас и прежнее согласие. Новый счетчик поверх чужого только по отдельной кнопке. */
+export function startActions(s: SiteSetup, add: string[] = []): string[] {
+  const kept = s.consent && s.consent.version === s.offer.version ? s.consent.actions.filter((a) => a !== COUNTER_NEW) : [];
+  return [...new Set([...common(s).map((a) => a.code), ...kept, ...add])];
+}
+
+const ACTION: Record<string, string> = {
+  counter_create: "Счетчик Яндекс Метрики создан",
+  webmaster_add: "Сайт добавлен в Яндекс Вебмастер",
+  install_blog: "Счетчик поставлен на блог",
+  install_wordpress: "Номера переданы плагину на WordPress",
+  install_repo: "Запрос с кодом отправлен в репозиторий сайта",
+};
+const ACTION_PLAN: Record<string, string> = {
+  counter_create: "Создание счетчика Яндекс Метрики",
+  webmaster_add: "Добавление сайта в Яндекс Вебмастер",
+  install_blog: "Установка счетчика на блог",
+  install_wordpress: "Передача номеров плагину на WordPress",
+  install_repo: "Запрос с кодом в репозиторий сайта",
+};
+const OP_STATUS: Record<SiteSetupOp["status"], { label: string; tone?: Tone }> = {
+  sent: { label: "Выполняется", tone: "accent" },
+  unknown: { label: "Проверяем результат", tone: "warn" },
+  done: { label: "Сделано", tone: "ok" },
+  failed: { label: "Не сделано" },
+  rolling_back: { label: "Отменяем", tone: "accent" },
+  rolled_back: { label: "Отменено" },
+};
+const OP_ERROR: Record<string, string> = {
+  changed_since: "После нас это место меняли. Чужие изменения мы не затираем.",
+  undo_unavailable: "Отменить не получилось: сайт не ответил. Попробуйте еще раз.",
+  no_access: "Отменить не получилось: доступа к сайту больше нет. Подключите его и повторите.",
+  pr_closed: "Запрос закрыли без принятия, на сайт он не попал.",
+  not_created: "Счетчик не появился в вашем аккаунте.",
+  not_added: "Сайт не появился в вашем Вебмастере.",
+  not_applied: "Сайт не принял изменение, на нем все по-прежнему.",
+  account_changed: "Подключен другой аккаунт Яндекса, прежний результат проверить нельзя.",
+  forbidden: "Не хватило прав.",
+};
+
+export function opView(op: SiteSetupOp): { title: string; label: string; tone?: Tone; note: string | null } {
+  const st = OP_STATUS[op.status];
+  const note = op.undo_pull !== null ? `Чтобы убрать код с сайта, примите запрос № ${op.undo_pull} в репозитории.` : op.error && op.status !== "rolled_back" ? (OP_ERROR[op.error] ?? null) : null;
+  return { title: (op.status === "done" ? ACTION : ACTION_PLAN)[op.action] ?? "Изменение", label: st.label, tone: st.tone, note };
+}
+
+/** Коротко о ходе: подпись у заголовка карточки. */
+export function badge(s: SiteSetup): { label: string; tone?: Tone } {
+  if (s.held) return { label: "Приостановлено" };
+  if (s.status === "done") return { label: "Готово", tone: "ok" };
+  if (s.status === "expired") return { label: "Остановлено", tone: "warn" };
+  if (s.status === "off") return { label: "Не запущено" };
+  if (s.busy) return { label: "Работаем", tone: "accent" };
+  return s.needs.some((n) => needText(n, s).act !== null) ? { label: "Нужен ваш шаг", tone: "warn" } : { label: "Идет настройка", tone: "accent" };
+}
+
+const ERRORS: Record<string, string> = {
+  consent_outdated: "Список действий изменился. Обновите страницу, прочитайте его и нажмите кнопку еще раз.",
+  service_hold: "Обслуживание сайта остановлено, поэтому настройка недоступна. Напишите нам.",
+  not_active: "Настройка сейчас не запущена.",
+  wrong_state: "Это изменение уже отменено или еще выполняется. Обновите страницу.",
+  not_last: "После этого изменения было более новое. Сначала отмените его.",
+  not_undoable: "Счетчик и сайт в Вебмастере остаются в вашем аккаунте: удалить их можете только вы.",
+  not_found: "Этой записи нет. Обновите страницу.",
+  busy: "Сейчас мы уже работаем с сайтом. Повторите через минуту.",
+};
+export function setupErrorText(e: unknown): string {
+  if (e instanceof ApiRequestError) {
+    if (e.code === "rate_limited") return `Только что проверяли. Повторите через ${waitText(e.data.retry_after ?? 30)}.`;
+    if (e.code === "site_changed" && e.status === 409) return "Адрес сайта с тех пор сменился, доступа к прежнему сайту у нас нет.";
+    if (ERRORS[e.code]) return ERRORS[e.code];
+  }
+  return errorText(e);
+}

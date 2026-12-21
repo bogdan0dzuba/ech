@@ -11,6 +11,7 @@ import { Banner, PageHead, type Tone, toast } from "../ui/kit";
 import { CONNECTION_STATUS } from "../ui/status";
 import { QuickSite } from "./QuickSite";
 import { BriefPartIfMoved } from "./BriefPart";
+import { SiteSetupCard } from "./SiteSetupCard";
 
 /** Ответ сервера для карточки: загружается, не получен или готов. Сбой не прячет остальные карточки. */
 export function useLoadable<T>(load: () => Promise<T>, enabled: boolean): Loadable<T> & { retry: () => void } {
@@ -226,6 +227,7 @@ export function Connections() {
             ))}
           </ol>
         </section>
+        <SiteSetupCard />
         {/* каналы публикации рядом с подключением блога при включенном «О компании» (решение 935, раздел 6.5) */}
         <BriefPartIfMoved section="channels" />
       </div>

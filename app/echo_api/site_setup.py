@@ -622,8 +622,9 @@ class Pass:
             return
         if self.counter is not None and not self.code_seen and not self.data_seen:
             if found == "not_determined" and not self._created_by_us():
-                return self.need("install_code")  # счетчик может стоять внутри тег-менеджера: второй раз не ставим
-            missing["metrika_id"] = str(self.counter)
+                self.need("install_code", reason="not_determined")  # может стоять в тег-менеджере: второй раз не ставим
+            else:
+                missing["metrika_id"] = str(self.counter)
         if self.uin and self.wm_state != "VERIFIED" and self._found("verification").get("yandex") is not True:
             missing["yandex_verification"] = self.uin
         # запись с неизвестным исходом дочитываем, даже если код уже виден и ставить нечего

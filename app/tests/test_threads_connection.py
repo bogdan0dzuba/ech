@@ -132,3 +132,52 @@ def test_threads_is_checked_for_backup_but_not_analytics(web, db):
         counts = backup_check.check(backup)
         backup.rollback()
     assert counts["threads"] == (1, 0)
+
+
+def test_disconnect_invalidates_pending_and_inflight_callback(web, db, monkeypatch):
+    configure(monkeypatch)
+    fake_graph(monkeypatch)
+    sign_in(web)
+    state = start(web)
+    assert web.delete(PATH, headers=HEADERS).status_code == 204
+    assert web.get(PATH + "/callback", params={"state": state, "code": "synthetic-code"}).headers[
+        "location"].endswith("threads=error")
+    state = start(web)
+
+    def exchange(*args):
+        assert web.delete(PATH, headers=HEADERS).status_code == 204
+        return "short-token", "456"
+
+    monkeypatch.setattr(oauth, "exchange_code", exchange)
+    assert web.get(PATH + "/callback", params={"state": state, "code": "synthetic-code"}).headers[
+        "location"].endswith("threads=error")
+    assert web.get(PATH).json()["status"] == "disconnected"
+
+
+def test_deletion_blocks_start_and_save(web, db, monkeypatch):
+    from echo_api.models import DeletionRequest
+
+    configure(monkeypatch)
+    fake_graph(monkeypatch)
+    sign_in(web)
+    state = start(web)
+    member = db.scalar(select(Membership))
+    db.add(DeletionRequest(client_id=member.client_id, client_ref=str(member.client_id), status="new"))
+    db.commit()
+    assert web.post(PATH + "/start", headers=HEADERS).status_code == 409
+    assert web.get(PATH + "/callback", params={"state": state, "code": "synthetic-code"}).headers[
+        "location"].endswith("threads=error")
+    assert web.delete(PATH, headers=HEADERS).status_code == 204
+
+
+def test_support_cannot_finish(web, monkeypatch):
+    from echo_api import support
+
+    configure(monkeypatch)
+    calls = fake_graph(monkeypatch)
+    sign_in(web)
+    state = start(web)
+    monkeypatch.setattr(support, "active", lambda *args: object())
+    assert web.get(PATH + "/callback", params={"state": state, "code": "synthetic-code"}).headers[
+        "location"].endswith("threads=error")
+    assert not calls

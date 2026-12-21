@@ -612,8 +612,11 @@ def test_channel_confirmed_after_the_handoff_is_not_connected(boss, db, world, c
 
 def test_channel_code_of_the_previous_owner_stops(boss, db, world, channel_bot):  # noqa: F811
     client, olga, anna = world["client"], uid(db, "olga"), uid(db, "anna")
-    code = tg_channel.issue_code(db, client, olga)
+    other = project(db, olga, "https://other.example")
+    code, kept = tg_channel.issue_code(db, client, olga), tg_channel.issue_code(db, other, olga)
     assert give(boss, db, client).status_code == 200
+    assert tg_channel.redeem(db, kept, CHANNEL, "Канал", None)  # другой проект того же сотрудника передача не трогает
+    db.rollback()
     assert not tg_channel.redeem(db, code, CHANNEL, "Канал", None)  # опубликован уже после передачи
     db.rollback()
     with pytest.raises(tg_channel.ConnectError) as refusal:  # запрос прошел проверку роли до передачи

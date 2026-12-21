@@ -11,9 +11,13 @@
 ручной запуск с `reimport`), `topics_refused` (набор не принят из-за формата, `source`, ПДн или даты: код 3 команды, каждый следующий
 запуск с этим файлом красный, пока не появится набор с более поздней датой),
 `topics_error` (сбой базы: следующий запуск повторит, код 1). В отчете коды причин без текста запросов и без адресов.
+После нового набора в той же транзакции пробуется первый черновик стратегии (`svc.build` с `delivery`). Его отсутствие
+статус `topics_loaded` не меняет: не готовы данные, исчерпан предел сборок или сбой самого расчета (тип ошибки в журнале
+сервера), клиент собирает план кнопкой. Набор откатывается вместе с черновиком только при ошибке базы.
 Только последний файл по дате: старые наборы в каталоге ничего не значат, а удаление файла набор в базе не снимает.
 """
 import json
+import logging
 import os
 import re
 import stat
@@ -21,6 +25,7 @@ from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 
 from sqlalchemy import select
+from sqlalchemy.exc import SQLAlchemyError
 
 from echo_api import service_hold
 from echo_api import strategy as st
@@ -29,7 +34,10 @@ from echo_api.models import Client
 
 from .importer import HOLD_REASON, FileReport, _lock_client_slug
 
+log = logging.getLogger("echo_api.publishing.topic_sets")
+
 TOPICS_DIR = "topics"
+DRAFT_WAITS = ("draft_not_ready", "rate_limited", "work_unavailable")  # черновика нет по правилам, это не сбой
 NAME_RE = re.compile(r"^(\d{4}-\d{2}-\d{2})\.json$")
 MAX_FILE = st.MAX_BYTES * 2  # как маршрут ручной загрузки: тело больше 512 КБ не разбирается
 
@@ -93,6 +101,16 @@ def import_client_topics(sessions, client_slug: str, client_root: Path, *, merge
                     return [FileReport(rel, "topics_skipped", exc.code)]
                 where = "".join(":%s" % x for x in (exc.extra.get("index"), exc.extra.get("field")) if x is not None)
                 return [FileReport(rel, "topics_refused", exc.code + where)]
+            if new and not dry_run:
+                # Сохраняем набор и первый черновик вместе. Повтор старого файла не запускает сборку.
+                try:
+                    with db.begin_nested():
+                        svc.build(db, client_id, None, delivery=ts)
+                except SQLAlchemyError:
+                    raise
+                except Exception as exc:  # noqa: BLE001 - сбой расчета не отменяет прием набора: только тип, без данных клиента
+                    if getattr(exc, "code", None) not in DRAFT_WAITS:
+                        log.warning("первый черновик стратегии не собран (%s)", type(exc).__name__)
             if dry_run:
                 db.rollback()
             else:

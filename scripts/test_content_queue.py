@@ -100,7 +100,8 @@ class Base(unittest.TestCase):
 
 class Queue(Base):
     def test_empty_repo(self):
-        self.assertEqual(self.run_queue(), {"clients": [], "next": None, "stuck": [], "expired": []})
+        self.assertEqual(self.run_queue(), {"clients": [], "next": None, "stuck": [], "expired": [],
+                                            "needs_specialist": [], "plan_error": []})
 
     def test_no_input_until_both_files(self):
         self.client(pages=False)
@@ -279,13 +280,83 @@ class Queue(Base):
         self.commit()
         i = self.one(self.run_queue())
         self.assertEqual((i["action"], i["reason"]), (None, "plan_done"))
+        self.assertEqual(i["needs_specialist"], 0)
+        self.assertEqual(self.run_queue()["needs_specialist"], [])
 
     def test_ymyl_topic_without_specialist_is_not_pending(self):
         self.client()
         self.plan("kuhni", [ROW.replace("\tнет данных\tнет", "\tнет данных\tфинансы")])
         self.commit()
-        i = self.one(self.run_queue())
-        self.assertEqual((i["pending"], i["reason"]), (0, "plan_done"))
+        res = self.run_queue()
+        i = self.one(res)
+        self.assertEqual((i["action"], i["pending"], i["needs_specialist"], i["reason"]),
+                         (None, 0, 1, "needs_specialist"))
+        self.assertEqual(res["needs_specialist"], ["kuhni"])
+        self.assertEqual(res["stuck"], [])
+        self.assertIsNone(res["next"])
+
+    def test_written_ymyl_topic_does_not_need_specialist(self):
+        self.client()
+        self.plan("kuhni", [ROW.replace("\tнет данных\tнет", "\tнет данных\tфинансы")])
+        self.put("content/kuhni/2027-01/01-kuhnya-razmery.md", ARTICLE)
+        self.commit()
+        res = self.run_queue()
+        i = self.one(res)
+        self.assertEqual((i["reason"], i["pending"], i["needs_specialist"]), ("plan_done", 0, 0))
+        self.assertEqual(res["needs_specialist"], [])
+
+    def test_ymyl_with_specialist_is_available(self):
+        self.client(brief=BRIEF + "\n## Опыт компании\nСпециалист: финансовый аналитик\n")
+        self.plan("kuhni", [ROW.replace("\tнет данных\tнет", "\tнет данных\tфинансы")])
+        self.commit()
+        res = self.run_queue()
+        i = self.one(res)
+        self.assertEqual((i["action"], i["pending"], i["needs_specialist"]), ("articles", 1, 0))
+        self.assertEqual(res["needs_specialist"], [])
+
+    def test_mixed_plan_keeps_available_work_and_reports_specialist(self):
+        self.client()
+        self.plan("kuhni", [ROW, ROW2.replace("\tнет данных\tнет", "\tнет данных\tфинансы")])
+        self.commit()
+        res = self.run_queue()
+        i = self.one(res)
+        self.assertEqual((i["action"], i["pending"], i["needs_specialist"]), ("articles", 1, 1))
+        self.assertEqual(res["needs_specialist"], ["kuhni"])
+        self.assertEqual(res["stuck"], [])
+        self.assertEqual(res["next"]["slug"], "kuhni")
+
+    def test_specialist_is_local_to_one_client_and_not_in_output(self):
+        row = ROW.replace("\tнет данных\tнет", "\tнет данных\tфинансы")
+        self.client()
+        self.client("other", brief=BRIEF + "\nСпециалист: финансовый аналитик\n")
+        for slug in ("kuhni", "other"):
+            self.plan(slug, [row])
+        self.commit()
+        res = self.run_queue()
+        self.assertEqual(res["needs_specialist"], ["kuhni"])
+        self.assertEqual(res["next"]["slug"], "other")
+        self.assertIn("needs_specialist=1", cq.text(res))
+        for output in (cq.text(res), json.dumps(res, ensure_ascii=False)):
+            for private in ("финансовый аналитик", "кухня на заказ размеры", "финансы"):
+                self.assertNotIn(private, output)
+
+    def test_specialist_and_plan_error_marks_survive_open_branch(self):
+        # приемка PR 1088, З1: на время проверки PR отметка «нужен человек» не исчезает, выбор работы прежний
+        self.client()
+        self.plan("kuhni", [ROW, ROW2.replace("\tнет данных\tнет", "\tнет данных\tфинансы")])
+        self.client("bad")
+        self.plan("bad", ["Bad Slug\tзапрос\t" + CARD])
+        self.commit()
+        self.branch("gen/kuhni/2026-12-18-1")
+        self.branch("gen/bad/2026-12-18-1")
+        for prs, reason in ((["gen/kuhni/2026-12-18-1", "gen/bad/2026-12-18-1"], None), ([], "in_progress")):
+            with self.subTest(prs=prs):
+                res = self.run_queue(prs)
+                self.assertEqual((res["needs_specialist"], res["plan_error"], res["stuck"]), (["kuhni"], ["bad"], []))
+                for slug in ("kuhni", "bad"):
+                    i = self.one(res, slug)
+                    self.assertEqual((i["action"], i["reason"]), ("review" if prs else None, reason))
+                self.assertIn("needs_specialist: kuhni\nplan_error: bad", cq.text(res))
 
     def test_open_gen_pr_means_review_first(self):
         self.client()
@@ -372,6 +443,79 @@ class Queue(Base):
         self.assertEqual(i["plan"], "stale")
         self.assertEqual(i["action"], "topics")  # набора по новому брифу нет: новый план начинается с него
 
+    def test_brief_after_plan_same_second_or_backdated_is_stale(self):
+        self.client()
+        self.plan("kuhni", [ROW])
+        self.commit()
+        previous = self.t
+        for offset in (0, -3600):
+            with self.subTest(offset=offset):
+                self.t = previous + offset - 100  # commit() прибавляет 100 секунд
+                self.topics("kuhni", self.client(brief=BRIEF + str(offset)))
+                self.commit()
+                result = self.run_queue()
+                self.assertEqual(self.one(result)["reason"], "plan_stale")
+                self.assertIsNone(result["next"])
+
+    def test_brief_returned_to_plan_version_makes_plan_current(self):
+        # приемки PR 1089 и 1090, З1: бриф А с планом, бриф Б, снова А. Сервер план не перевыдаст, отметка та же
+        self.topics("kuhni", self.client())
+        self.plan("kuhni", [ROW])
+        self.commit()
+        self.topics("kuhni", self.client(brief=BRIEF + "\nДругая версия.\n"), name="2026-12-19")
+        self.commit()
+        self.assertEqual(self.one(self.run_queue())["reason"], "plan_stale")
+        self.client()
+        self.commit()
+        self.assertEqual(self.one(self.run_queue())["action"], "articles")
+
+    def test_order_follows_first_parent_chain(self):
+        # решение: порядок задает первая родительская цепочка main, а не коммиты внутри влитой ветки
+        self.topics("kuhni", self.client(brief=BRIEF + "\nПрежний факт.\n"))
+        self.plan("kuhni", [ROW])
+        self.commit()
+        main = subprocess.run(["git", "-C", str(self.repo), "branch", "--show-current"], check=True,
+                              capture_output=True, text=True).stdout.strip()
+        self.git("checkout", "-q", "-b", "side")
+        self.plan("kuhni", [ROW, ROW2])
+        self.commit()
+        self.topics("kuhni", self.client(), name="2026-12-19")
+        self.commit()
+        self.git("checkout", "-q", main)
+        self.put("content/kuhni/note.txt", "main ушел вперед")
+        self.commit()
+        self.t += 100
+        self.git("merge", "-q", "--no-ff", "-m", "слияние брифа и плана вместе", "side")
+        self.assertEqual(self.one(self.run_queue())["action"], "articles")
+
+    def test_deeply_nested_topic_set_does_not_stop_queue(self):
+        self.client("bad")
+        self.put("content/bad/topics/2026-12-18.json", "[" * 200_000)
+        self.client("other")
+        self.commit()
+        res = self.run_queue()
+        self.assertEqual([i["action"] for i in res["clients"]], ["topics", "topics"])
+
+    def test_plan_after_brief_with_older_clock_is_current(self):
+        self.client()
+        self.commit()
+        self.t -= 3600
+        self.plan("kuhni", [ROW])
+        self.commit()
+        self.assertEqual(self.one(self.run_queue())["action"], "articles")
+
+    def test_bad_brief_does_not_stop_other_clients(self):
+        for slug, raw in (("empty", b"  \n"), ("bad", b"\xff")):
+            self.client(slug)
+            self.plan(slug, [ROW])
+            (self.repo / "content" / slug / "brief-public.md").write_bytes(raw)
+        self.client("other")
+        self.commit()
+        result = self.run_queue()
+        self.assertEqual(result["next"]["slug"], "other")
+        for slug in ("empty", "bad"):
+            self.assertEqual(self.one(result, slug)["reason"], "no_input")
+
     def test_stale_plan_with_new_topics_waits(self):
         self.client()
         self.plan("kuhni", [ROW])
@@ -391,8 +535,10 @@ class Queue(Base):
         self.topics("kuhni", self.client())
         self.plan("kuhni", ["Bad Slug\tзапрос\t" + CARD])
         self.commit()
-        i = self.one(self.run_queue())
+        res = self.run_queue()
+        i = self.one(res)
         self.assertEqual((i["action"], i["reason"], i["plan"]), (None, "plan_error", "error"))
+        self.assertEqual(res["plan_error"], ["kuhni"])  # человек видит остановку в Issue очереди
 
     def test_order_review_merge_topics_articles(self):
         self.client("a-articles")
@@ -432,10 +578,43 @@ class Queue(Base):
             self.assertNotIn(secret, out)
         self.assertEqual(json.loads(out)["next"]["action"], "articles")
 
-    def test_without_git_history_plan_not_stale(self):
+    def test_without_git_history_plan_is_not_dispatched(self):
         self.client()
         self.plan("kuhni", [ROW])  # не закоммичено: времени коммита нет
-        self.assertEqual(self.one(self.run_queue())["plan"], "ok")
+        result = self.run_queue()
+        self.assertEqual(self.one(result)["reason"], "plan_error")
+        self.assertIsNone(result["next"])
+
+    def test_shallow_clone_does_not_authorize_old_plan(self):
+        self.client()
+        self.plan("kuhni", [ROW])
+        self.commit()
+        self.client(brief=BRIEF + "Новые сведения")
+        self.commit()
+        with tempfile.TemporaryDirectory() as dest:
+            self.git("clone", "--depth", "1", self.repo.as_uri(), dest)
+            result = cq.build(Path(dest), [], now=self.now)
+            self.assertEqual(self.one(result)["reason"], "plan_error")
+            self.assertIsNone(result["next"])
+
+    def test_unreadable_or_incomplete_plan_does_not_stop_other_clients(self):
+        for slug, raw in (("bad", b"\xff"), ("empty", b"# slug\n"), ("short", b"slug\tquery\n")):
+            self.client(slug)
+            self.plan(slug, [ROW])
+            (self.repo / "content" / slug / "plan.tsv").write_bytes(raw)
+        self.client("other")
+        self.commit()
+        result = self.run_queue()
+        self.assertEqual(result["next"]["slug"], "other")
+        for slug in ("bad", "empty", "short"):
+            self.assertEqual(self.one(result, slug)["reason"], "plan_error")
+
+    def test_uncommitted_brief_does_not_authorize_old_plan(self):
+        self.client()
+        self.plan("kuhni", [ROW])
+        self.commit()
+        self.client(brief=BRIEF + "Новые сведения")
+        self.assertEqual(self.one(self.run_queue())["reason"], "plan_error")
 
 
 class Contract(unittest.TestCase):

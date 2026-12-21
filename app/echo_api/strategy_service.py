@@ -307,19 +307,39 @@ def topic_set_view(db: Session, client_id) -> dict:
 
 # ---------------------------------------------------------------- сборка версии (кабинет)
 
-def build(db: Session, client_id, user_id) -> Strategy:
-    """Собрать новую версию стратегии. Здоровье сайта собирается до блокировки: site_health.build при сбое источника
-    делает rollback, а при записи чисел commit, и то и другое снимает транзакционную блокировку (приемка PR 465, B1).
-    Дальше одна транзакция под блокировкой сайта: предел сборок и номер версии без гонок."""
+def _check_first_draft(db: Session, site: Site, delivery: StrategyTopicSet) -> None:
+    """Вызывается под блокировкой сайта. Черновик без набора тем не мешает первому плану."""
+    cid = site.client_id
+    if delivery.client_id != cid or delivery.site_id != site.id or delivery.site_url != site.url:
+        raise StrategyError("draft_not_ready")
+    existing = db.scalar(select(Strategy.id).where(
+        Strategy.client_id == cid, Strategy.site_id == site.id, Strategy.topic_set_id.is_not(None)
+    ).limit(1))
+    if existing is not None:
+        raise StrategyError("draft_not_ready")
+    state = brief_mod.public_state(db, cid)
+    if (state["deletion_pending"] or not state["ready"] or not state["approved"]
+            or state["full_sha"] != delivery.brief_sha):
+        raise StrategyError("draft_not_ready")
+
+
+def build(db: Session, client_id, user_id, *, delivery: StrategyTopicSet | None = None) -> Strategy:
+    """Ручная сборка читает здоровье до блокировки. При доставке блокировка уже взята вместе с записью набора.
+    В этом случае сбой необязательного источника откатывает только точку сохранения (PR 465, B1)."""
     _site_required(db, client_id)
     if not work_access.allows(db, client_id, "strategy"):
         raise StrategyError("work_unavailable")
     health = None
     try:
-        health = site_health.build(db, client_id)
+        if delivery is None:
+            health = site_health.build(db, client_id)
+        else:
+            with db.begin_nested():
+                health = site_health.build(db, client_id, nested=True)
     except Exception:  # noqa: BLE001 - числа источников необязательны: без них «нет данных»
         log.warning("стратегия: здоровье сайта не собрано (%s)", type(sys.exc_info()[1]).__name__)
-        db.rollback()
+        if delivery is None:
+            db.rollback()
     db.expire_all()  # сайт читается заново из базы: адрес мог смениться, пока собиралось здоровье (до сборки записей нет)
     site = _site_required(db, client_id)
     _lock(db, site)
@@ -333,6 +353,10 @@ def build(db: Session, client_id, user_id) -> Strategy:
         health = None  # здоровье собрано по прежнему адресу: числа чужого сайта в стратегию не идут
     plan_row = _plan_row(db, client_id, site)
     ts = topic_set_of(db, client_id, site)
+    if delivery is not None:
+        _check_first_draft(db, site, delivery)
+        if ts is None or ts.id != delivery.id:
+            raise StrategyError("draft_not_ready")
     topic_set = None
     if ts is not None:
         topic_set = {"source": ts.source, "generator": ts.generator, "brief_sha": ts.brief_sha,
@@ -354,6 +378,12 @@ def build(db: Session, client_id, user_id) -> Strategy:
                       brief_sha=cloud_brief_sha(db, client_id),
                       google={"gsc": bool(site.gsc_site_url), "ga4": bool(site.ga4_property_id)},
                       page_index=index, reviews=reviews, yandex=yandex, month_note=month_note, pins=pins)
+    if delivery is not None:
+        # Обновления не идут в генерацию. Новая тема в резерве за пределом месяца тоже не дает задания автору.
+        chosen = set(result["month_plan"]["topics"])
+        if (result["brief_sha"] != delivery.brief_sha or result["pages"]["status"] != "ok"
+                or not any(t["key"] in chosen and t["decision"] == "new" for t in result["topics"])):
+            raise StrategyError("draft_not_ready")
     inputs = [
         {"name": "brief", "status": "ok" if brief_row and brief_row.data else "no_data",
          "at": _iso(brief_row.updated_at) if brief_row else None, "ref": result["brief_sha"]},
@@ -377,7 +407,8 @@ def build(db: Session, client_id, user_id) -> Strategy:
                    topic_set_id=ts.id if ts else None, veto_sha=_veto_sha(vetoes, pins), inputs=inputs, result=result,
                    plan_sha=st.plan_sha(result), built_at=now(), built_by=user_id)
     db.add(row)
-    db.add(AuditLog(client_id=client_id, actor_user_id=user_id, actor_role="client", action="strategy.build",
+    role = "system" if delivery is not None else "client"
+    db.add(AuditLog(client_id=client_id, actor_user_id=user_id, actor_role=role, action="strategy.build",
                     object_id=str(row.id), detail={"version": version}))
     db.flush()
     return row
@@ -414,12 +445,29 @@ def _stale(db: Session, row: Strategy, site: Site, ts: StrategyTopicSet | None, 
     return out
 
 
+PLAN_SEEN = "content_input.plan_seen"
+PLAN_MISSING = "content_input.plan_missing"
+MANUAL_EXPORT = "strategy.generation_export"
+
+
+def last_plan_transfer(db: Session, client_id):
+    """Оба кабинета читают одно последнее событие клиента. Возврат к старому хешу не оживляет старую передачу."""
+    log_row = PlatformAuditLog
+    return db.execute(select(log_row.action, log_row.created_at, log_row.detail).where(
+        log_row.action.in_((MANUAL_EXPORT, PLAN_SEEN, PLAN_MISSING)), log_row.object_id == str(client_id))
+        .order_by(log_row.created_at.desc(), log_row.id.desc()).limit(1)).first()
+
+
+def plan_handed_at(db: Session, client_id, plan_sha: str):
+    last = last_plan_transfer(db, client_id)
+    if last is not None and last.action != PLAN_MISSING and (last.detail or {}).get("plan_sha") == plan_sha:
+        return _iso(last.created_at)
+    return None
+
+
 def _generation_state(db: Session, client_id, row: Strategy) -> dict | None:
-    """Видимое клиенту состояние согласованного плана (Issue #548): `waiting` (план согласован, выгрузки этого плана
-    еще не было) или `handed` (последняя выгрузка клиента относится к этому плану, `handed_at` = ее дата).
-    Выгрузка пишется в журнал платформы действием `strategy.generation_export` с `plan_sha`; журнал клиенту не
-    показывается, наружу идет только состояние и дата. Берется именно последняя выгрузка клиента, а не любая с тем же
-    `plan_sha`: хеш плана не содержит номера версии, и после возврата к прежнему плану в ech-content лежит другой план.
+    """Передача согласованного плана (#548): ручная выгрузка или подтверждение при чтении манифеста.
+    Наружу идут только состояние и дата. Это не подтверждение запуска автора.
     None, когда передать нельзя, пока что-то не изменится не по вине админа: план не согласован или устарел (сменились
     адрес сайта или облачный бриф), в плане не осталось тем (все отклонены), заявка на удаление, собственный клиент
     Echo AI (выгрузки нет). Одно правило с выгрузкой: `generation_input.prepare`; `slug_random` (адрес папки еще не
@@ -435,11 +483,9 @@ def _generation_state(db: Session, client_id, row: Strategy) -> dict | None:
             return None
     if brief_mod.public_state(db, client_id)["deletion_pending"]:
         return None
-    last = db.execute(select(PlatformAuditLog.created_at, PlatformAuditLog.detail).where(
-        PlatformAuditLog.action == "strategy.generation_export", PlatformAuditLog.object_id == str(client_id))
-        .order_by(PlatformAuditLog.created_at.desc(), PlatformAuditLog.id.desc()).limit(1)).first()
-    if last is not None and (last.detail or {}).get("plan_sha") == row.plan_sha:
-        return {"state": "handed", "handed_at": _iso(last.created_at)}
+    handed = plan_handed_at(db, client_id, row.plan_sha)
+    if handed is not None:
+        return {"state": "handed", "handed_at": handed}
     return {"state": "waiting", "handed_at": None}
 
 

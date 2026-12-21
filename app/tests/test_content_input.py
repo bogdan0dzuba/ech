@@ -1,7 +1,7 @@
 """Канал входа в ech-content (PR 829, З6, решение 829): echo_api.content_input.
 
-Проверяется: выдается только отличающееся от манифеста (что уже лежит в ech-content); повтор ничего не выдает и не
-пишет в журнал; журнал выгрузки брифа пишется до выдачи, один раз на версию (после неудачной записи в ech-content
+Проверяется: выдается только отличающееся от манифеста (что уже лежит в ech-content); повтор не выдает файлы,
+подтверждает план один раз. Журнал брифа пишется до выдачи, один раз на версию (после неудачной записи в ech-content
 повтор строку не плодит); отказы те же, что у выгрузки в админке (бриф не одобрен, нет страниц, случайный slug,
 Echo AI, остановка обслуживания, заявка на удаление); `ymyl` по умолчанию «нет», явные категории сохраняются.
 Ручной plan.tsv не перезаписывается; файлы читают скрипты генерации и проверки
@@ -19,7 +19,7 @@ import pytest
 from helpers import ORIGIN, stable_text
 from sqlalchemy import select, text
 from sqlalchemy.orm.attributes import flag_modified
-from test_strategy_generation_input import load_script, ready
+from test_strategy_generation_input import gen_state, load_script, ready
 
 from echo_api import brief as brief_mod
 from echo_api import content_input as ci
@@ -141,14 +141,104 @@ def test_no_contacts_google_numbers_or_queries_in_output(full, db):
         assert secret not in text_
 
 
-def test_repeat_with_manifest_gives_nothing_and_writes_no_journal(full, db):
+def test_only_readback_confirms_delivery_and_repeat_is_idempotent(full, db, web):
     first = run(db)
-    n = journal(db)
-    logs = db.scalar(text("SELECT count(*) FROM platform_audit_log"))
-    again = run(db, manifest_of(item_of(first)))
+    assert gen_state(web) == {"state": "waiting", "handed_at": None}
+    manifest = manifest_of(item_of(first))
+    assert item_of(run(db))  # срыв записи: файлы выданы заново, подтверждения нет
+    assert gen_state(web)["state"] == "waiting"
+    again = run(db, manifest)
     assert again["items"] == [] and counts_of(again) == {"unchanged": 1}
-    assert journal(db) == n == 1
+    [event] = db.scalars(select(PlatformAuditLog).where(PlatformAuditLog.action == svc.PLAN_SEEN)).all()
+    assert event.object_id == str(full[1]) and event.actor_role == "system" and event.actor_user_id is None
+    assert event.detail == {"plan_sha": svc.approved_plan(db, full[1])["plan_sha"]}
+    status = gen_state(web)
+    assert status["state"] == "handed" and status["handed_at"]
+    logs = db.scalar(text("SELECT count(*) FROM platform_audit_log"))
+    assert run(db, manifest)["items"] == []
+    assert gen_state(web) == status and journal(db) == 1
     assert db.scalar(text("SELECT count(*) FROM platform_audit_log")) == logs
+
+
+@pytest.mark.parametrize("missing", ["plan.tsv", "brief-public.md"])
+def test_partial_manifest_is_not_confirmation_and_missing_file_invalidates_it(full, db, web, missing):
+    first = item_of(run(db))
+    partial = manifest_of(first, skip=(missing,))
+    assert sorted(item_of(run(db, partial))["files"]) == [missing]
+    assert gen_state(web)["state"] == "waiting"
+    run(db, manifest_of(first))
+    assert gen_state(web)["state"] == "handed"
+    run(db, partial)
+    run(db, partial)
+    assert gen_state(web)["state"] == "waiting"
+    assert len(db.scalars(select(PlatformAuditLog).where(PlatformAuditLog.action == svc.PLAN_MISSING)).all()) == 1
+    run(db, manifest_of(first))
+    assert gen_state(web)["state"] == "handed"
+
+
+def test_new_site_pages_keep_confirmation_and_its_date(full, db, web):
+    """Обновился только список страниц: план и бриф на месте, клиент не видит «ждет передачи» (приемка PR 1089, Д1)."""
+    first = item_of(run(db))
+    only_pages_missing = manifest_of(first, skip=("site-pages.tsv",))
+    assert sorted(item_of(run(db, only_pages_missing))["files"]) == ["site-pages.tsv"]
+    status = gen_state(web)  # первое подтверждение списка страниц не ждет (приемка PR 1256, Н4)
+    assert status["state"] == "handed"
+    for _ in range(2):
+        assert sorted(item_of(run(db, only_pages_missing))["files"]) == ["site-pages.tsv"]
+        assert gen_state(web) == status
+    run(db, manifest_of(first))
+    assert gen_state(web) == status
+    actions = db.scalars(select(PlatformAuditLog.action).where(
+        PlatformAuditLog.action.in_((svc.PLAN_SEEN, svc.PLAN_MISSING)))).all()
+    assert actions == [svc.PLAN_SEEN]
+
+
+def test_manual_file_or_other_clients_manifest_never_confirms_delivery(full, db, web):
+    first = item_of(run(db))
+    run(db, manifest_of(first).replace("shop-ru", "other-ru"))
+    assert gen_state(web)["state"] == "waiting"
+    run(db, manifest_of(first, skip=("plan.tsv",)) + "shop-ru\tplan.tsv\tmanual\n")
+    assert gen_state(web)["state"] == "waiting"
+    db.add(PlatformAuditLog(action=svc.PLAN_SEEN, actor_role="system", object_id="other",
+                            detail={"plan_sha": svc.approved_plan(db, full[1])["plan_sha"]}))
+    db.commit()
+    assert gen_state(web)["state"] == "waiting"
+
+
+def test_manual_export_is_still_visible_without_automatic_confirmation(full, db, web):
+    boss, cid = full
+    view = boss.get("/api/admin/clients/%s/generation-input" % cid).json()
+    data = {"plan_sha": view["plan_sha"], "ymyl": {t["key"]: "нет" for t in view["topics"]}}
+    response = boss.post("/api/admin/clients/%s/generation-input" % cid, json=data, headers=H)
+    assert response.status_code == 200
+    status = gen_state(web)
+    assert status["state"] == "handed"
+    run(db)
+    assert gen_state(web) == status
+
+
+def test_ymyl_change_keeps_confirmation_and_new_plan_needs_its_own(full, db, web):
+    first = item_of(run(db))
+    manifest = manifest_of(first)
+    run(db, manifest)
+    status = gen_state(web)
+    assert status["state"] == "handed"
+    give_ymyl(db, full[1], None)  # без явной категории действует «нет» (решение 1226): передача не отменяется
+    out = run(db, manifest)
+    assert not out["items"] and "plan_ymyl_missing" not in out["counts"]
+    assert gen_state(web) == status
+    row = db.scalar(select(Strategy).where(Strategy.client_id == full[1]))
+    old, new = row.plan_sha, "a" * 64
+    row.plan_sha = row.approved_sha = new
+    db.commit()
+    assert gen_state(web)["state"] == "waiting"
+    # новый план лег в ech-content без промежуточной выдачи (его положил человек): подтверждается своим хешем
+    run(db, manifest.replace(old, new))
+    assert gen_state(web)["state"] == "handed"
+    seen = db.scalars(select(PlatformAuditLog).where(PlatformAuditLog.action == svc.PLAN_SEEN)).all()
+    assert sorted(e.detail["plan_sha"] for e in seen) == sorted([old, new])
+    assert sorted(item_of(run(db, manifest))["files"]) == ["plan.tsv"]
+    assert gen_state(web)["state"] == "waiting"
 
 
 def test_failed_push_repeats_files_without_second_journal_row(full, db):
@@ -261,6 +351,28 @@ def test_plan_without_named_ymyl_is_given_with_defaults(web, db, gw, monkeypatch
     assert sorted(item_of(out)["files"]) == ["brief-public.md", "plan.tsv", "site-pages.tsv"]
     rows = [x for x in item_of(out)["files"]["plan.tsv"].splitlines() if not x.startswith("#")]
     assert [x.split("\t")[7] for x in rows] == ["нет", "нет"]
+
+
+def test_partial_plan_gives_only_eligible_new_topics(web, db, gw, monkeypatch):
+    from test_strategy_api import t
+    from test_strategy_steps import steps, view
+
+    boss, cid = ready(web, db, gw, monkeypatch, t("кухонный уголок", demand=3000),
+                      t("шкаф купе на заказ", asset="таблица"), t("столы", asset="таблица"), t("диваны с доставкой"))
+    out = run(db)
+    item = item_of(out)
+    plan = item["files"]["plan.tsv"]
+    assert "кухонный уголок" in plan and "шкаф купе" not in plan and "столы" not in plan and "диваны" not in plan
+    assert out["counts"]["plan_topics_dropped"] == 1  # один частичный план, а не число отсеянных тем
+    step = steps(view(boss, cid))["ymyl"]
+    assert not step["done"] and step["code"] == "topics_dropped" and step["action"] == "topics_input"
+    assert "готова только часть плана. Тем готово к передаче: 1." in step["text"]
+    assert "Отсеяно 2 из 3 новых тем плана" in step["text"]
+    repeated = run(db, manifest_of(item))
+    assert not repeated["items"] and "plan_topics_dropped" not in repeated["counts"]
+    # решение 1256, п. (3): клиент видит «передан», исправление набора остается за командой
+    assert gen_state(web)["state"] == "handed"
+    assert steps(view(boss, cid))["ymyl"]["code"] == "topics_dropped"
 
 
 def test_legacy_card_preserves_explicit_sensitive_ymyl(web, db, gw, monkeypatch):
@@ -456,7 +568,7 @@ def test_main_refuses_bad_arguments_and_manifest(tmp_path, capsys):
 
 def test_every_count_key_is_whitelisted():
     for k in ("file_brief_public", "file_site_pages", "file_plan", "plan_ymyl_missing", "blocked", "too_large",
-              "deferred_size", "plan_stale_brief"):
+              "deferred_size", "plan_stale_brief", "plan_topics_dropped"):
         assert ci.COUNT_KEY.fullmatch(k)
     for code in list(gen.MESSAGES) + list(brief_mod.BriefError.__dict__.get("codes", [])):
         assert ci.COUNT_KEY.fullmatch("plan_" + code), code

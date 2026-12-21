@@ -351,10 +351,16 @@ def _sync_variants(db, client_id, art, item, now, *, article_changed) -> tuple[s
                              updated_at=now)
         db.add(var)
         db.flush()
+        from echo_api import social_autopost
+
+        auto_social = (channel in ("vk", "threads") and art.source == "import"
+                       and social_autopost.permitted_target(db, client_id, channel, art.created_at, now) is not None
+                       and social_autopost.permitted_target(db, client_id, channel, var.created_at, now) is not None)
+        manual = channel in MANUAL_CHANNELS and not auto_social
         db.add(Publication(client_id=client_id, article_id=art.id, variant_id=var.id, channel=channel,
-                           mode="manual" if channel in MANUAL_CHANNELS else "auto", idempotency_key=channel_key(client_id, art.id, channel), status="pending", attempts=0,
+                           mode="manual" if manual else "auto", idempotency_key=channel_key(client_id, art.id, channel), status="pending", attempts=0,
                            auto_retries_from_unknown=0, last_reason="", needs_human=False, alert_pending=False,
-                           restore_check=channel not in MANUAL_CHANNELS and restore_guard.new_rows_need_check(db),
+                           restore_check=not manual and restore_guard.new_rows_need_check(db),
                            created_at=now, updated_at=now))
         audit(db, client_id, "variant_imported", role="system", object_id=var.id, now=now, channel=channel)
     return tuple(sorted(refused))

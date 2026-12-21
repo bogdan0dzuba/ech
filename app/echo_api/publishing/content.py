@@ -38,7 +38,7 @@ def _started(pub) -> bool:
     """Начатая строка: пост вышел или мог выйти (в том числе failed после unknown по решению человека)."""
     return pub is not None and (pub.status in STARTED or bool(pub.maybe_posted))
 # каналы без адаптера публикует человек: кнопка «Скопировать текст» и отметка «вышло» (раздел 14.1)
-MANUAL_CHANNELS = ("max", "vk", "ok", "dzen")
+MANUAL_CHANNELS = ("max", "vk", "ok", "dzen", "threads")
 # автослияние PR статьи (Issue #755): отказов GitHub на раунд до решения человека. MERGE_STOPPED (больше любого счета)
 # ставит остановка автослияния импортом (статью сняли или изменили в main, пока публикация начата): дальше PR сливает
 # только владелец сайта. Счет отказов обнуляет новый захват, а остановку снимает только новый принятый импорт статьи
@@ -582,8 +582,15 @@ class ManualMaterial:
 MANUAL_ROW_CHANNELS = ("site",) + MANUAL_CHANNELS
 # адрес вышедшего поста ручного канала должен быть на площадке этого канала (хост или его поддомен): ссылка из кабинета
 # не должна вести на чужой сайт; полный список площадок расширяется решением, не вводом человека
-CHANNEL_HOSTS = {"max": ("max.ru",), "vk": ("vk.com", "vk.ru"), "ok": ("ok.ru",), "dzen": ("dzen.ru", "zen.yandex.ru")}
+CHANNEL_HOSTS = {"max": ("max.ru",), "vk": ("vk.com", "vk.ru"), "ok": ("ok.ru",), "dzen": ("dzen.ru", "zen.yandex.ru"),
+                 "threads": ("threads.com", "threads.net")}
 MAX_MANUAL_URL = 990
+
+
+def threads_size(text: str) -> int:
+    """Консервативный подсчет Threads совпадает с проверкой адаптера и статей."""
+    return sum(len(c.encode("utf-8")) if ord(c) >= 0x1F000 or 0x2600 <= ord(c) <= 0x27BF
+               or ord(c) in (0x200D, 0xFE0F, 0x20E3) else 1 for c in text)
 
 
 def clean_manual_url(url) -> str:
@@ -693,6 +700,8 @@ def manual_material(db: Session, client_id, publication_id, *, secret: bytes | N
                               channel=pub.channel, secret=secret)
     except ValueError as e:  # VariantError: нет метки или адрес статьи не на сайте клиента
         raise ManualError("variant_invalid", str(e)) from None
+    if pub.channel == "threads" and threads_size(body) > 500:
+        raise ManualError("text_too_long", "текст Threads со ссылкой длиннее 500 знаков")
     return ManualMaterial(pub.id, art.id, pub.channel, art.title, art.meta_description, body, sha256_text(body))
 
 

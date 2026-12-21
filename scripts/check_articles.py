@@ -48,7 +48,7 @@ CONTENT = ROOT / "content"
 
 INTENTS = {"обучение", "сравнение", "покупка", "навигация"}
 YMYL = {"нет", "медицина", "право", "финансы", "безопасность"}
-CHANNEL_LIMITS = {"tg": 1000, "max": 1000, "vk": 1500, "ok": 1500, "dzen": 1500}
+CHANNEL_LIMITS = {"tg": 1000, "max": 1000, "vk": 1500, "ok": 1500, "dzen": 1500, "threads": 500}
 CHANNEL_MIN = 200
 ALL_CHANNELS = {"site"} | set(CHANNEL_LIMITS)
 # то, что требует серверный импорт файла (app/echo_api/publishing/importer.py и base.py); тест сверяет значения с исходным текстом

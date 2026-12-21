@@ -139,7 +139,7 @@ class SiteAdapter(Protocol):
 # ChannelAdapter. Состояние (строка publication, попытки, пауза, предел, оповещения) держит только публикатор; адаптер
 # состояние не хранит, сам не повторяет, строк не создает, условий публикации не проверяет и не оповещает.
 
-CHANNEL_RE = re.compile(r"^(site|tg|max|vk|ok|dzen)$")
+CHANNEL_RE = re.compile(r"^(site|tg|max|vk|ok|dzen|threads)$")
 
 
 @dataclass(frozen=True)
@@ -147,7 +147,7 @@ class Outgoing:
     """То, что уходит на площадку в одной попытке. Публикатор собирает его из согласованной версии под блокировкой
     клиента; адаптер текст не меняет и не обрезает (вне пределов площадки: Rejected без вызова)."""
     key: str             # echo-<client_id>-<article_id> для сайта, echo-<client_id>-<article_id>-<канал> для каналов
-    channel: str         # site, tg, max, vk, ok, dzen
+    channel: str         # site, tg, max, vk, ok, dzen, threads
     slug: str
     title: str
     body: str            # site: HTML статьи; канал: текст варианта с уже подставленной ссылкой на статью

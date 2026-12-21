@@ -23,6 +23,7 @@ import { MySites } from "./MySites";
 import { ThreadsAccess } from "./ConnectThreads";
 import { PublishingCard } from "./PublishingCard";
 import { VkAccess } from "./ConnectVk";
+import { ConnectSocialAutopost } from "./ConnectSocialAutopost";
 import { SessionsCard } from "./SessionsCard";
 import { SiteOffCard } from "./SiteOff";
 import { TelegramAccess } from "./TelegramAccess";
@@ -122,6 +123,8 @@ export default function Settings() {
       <PublishingCard />
       <TelegramAccess key={`${me.client.id}:${me.membership_role}:${Boolean(me.support)}`} />
       <ThreadsAccess />
+      <ConnectSocialAutopost platform="threads" />
+      <ConnectSocialAutopost platform="vk" />
       <VkAccess key={`${me.client.id}:${me.membership_role}:${Boolean(me.support)}`} />
       {me.site && <BlogConnect />}
       <SessionsCard />

@@ -111,12 +111,12 @@ describe("переключатель проектов", () => {
     };
     await show(api);
     await userEvent.click(screen.getByRole("button", { name: /Сменить сайт/ }));
-    await userEvent.click(screen.getByRole("menuitemradio", { name: /Лида/ }));
+    await userEvent.click(screen.getByRole("menuitemradio", { name: /lida-ai\.ru/ }));
     await waitFor(() => expect(api.me).toHaveBeenLastCalledWith("p2"));
     // ответ /api/me нового проекта еще не пришел: экран прежнего проекта пишет в прежний проект
     expect(activeProject()).toBe("p1");
     release();
-    await waitFor(() => expect(screen.getByRole("button", { name: /Сайт: Лида/ })).toBeTruthy());
+    await waitFor(() => expect(screen.getByRole("button", { name: /Сайт: lida-ai\.ru/ })).toBeTruthy());
     expect(activeProject()).toBe("p2");
   });
 
@@ -137,10 +137,10 @@ describe("переключатель проектов", () => {
     act(() => emitProjectChanged());
     await waitFor(() => expect(calls).toBe(2));
     await userEvent.click(screen.getByRole("button", { name: /Сменить сайт/ }));
-    await userEvent.click(screen.getByRole("menuitemradio", { name: /Лида/ }));
-    await waitFor(() => expect(screen.getByRole("button", { name: /Сайт: Лида/ })).toBeTruthy());
+    await userEvent.click(screen.getByRole("menuitemradio", { name: /lida-ai\.ru/ }));
+    await waitFor(() => expect(screen.getByRole("button", { name: /Сайт: lida-ai\.ru/ })).toBeTruthy());
     await act(async () => slow());
-    expect(screen.getByRole("button", { name: /Сайт: Лида/ })).toBeTruthy();
+    expect(screen.getByRole("button", { name: /Сайт: lida-ai\.ru/ })).toBeTruthy();
     expect(activeProject()).toBe("p2");
   });
 
@@ -171,7 +171,7 @@ describe("переключатель проектов", () => {
         </SessionProvider>
       </ApiProvider>,
     );
-    await screen.findByRole("button", { name: /Сайт: Echo AI/ });
+    await screen.findByRole("button", { name: /Сайт: echo-ai\.tech/ });
     act(() => void session?.refresh());
     act(() => void session?.switchProject("p2"));
     await waitFor(() => expect(Object.keys(waiting)).toEqual(["refresh", "p2"]));
@@ -184,8 +184,8 @@ describe("переключатель проектов", () => {
   });
 
   it.each([
-    ["сбой сети: повтор открывает выбранный сайт", new ApiRequestError("network", 0), "p2", /Сайт: Лида/],
-    ["выбранный сайт недоступен: повтор открывает доступный", new ApiRequestError("project_not_found", 404), undefined, /Сайт: Echo AI/],
+    ["сбой сети: повтор открывает выбранный сайт", new ApiRequestError("network", 0), "p2", /Сайт: lida-ai\.ru/],
+    ["выбранный сайт недоступен: повтор открывает доступный", new ApiRequestError("project_not_found", 404), undefined, /Сайт: echo-ai\.tech/],
   ])("переключение не дочитало /api/me, %s (приемка PR 1261, Ж2)", async (_name, error, asked, site) => {
     const all = [own, lida];
     let fail = true;
@@ -213,7 +213,7 @@ describe("переключатель проектов", () => {
       </ApiProvider>,
     );
     await userEvent.click(await screen.findByRole("button", { name: /Сменить сайт/ }));
-    await userEvent.click(screen.getByRole("menuitemradio", { name: /Лида/ }));
+    await userEvent.click(screen.getByRole("menuitemradio", { name: /lida-ai\.ru/ }));
     await screen.findByText("Не удалось проверить вход");
     await userEvent.click(screen.getByRole("button", { name: /Повторить|Попробовать/ }));
     expect(await screen.findByRole("button", { name: site })).toBeTruthy();
@@ -236,7 +236,7 @@ describe("переключатель проектов", () => {
     };
     await show(api);
     act(() => emitProjectChanged());
-    await waitFor(() => expect(screen.getByRole("button", { name: /Сайт: Лида/ })).toBeTruthy());
+    await waitFor(() => expect(screen.getByRole("button", { name: /Сайт: lida-ai\.ru/ })).toBeTruthy());
     expect(calls).toBe(3);
     expect(activeProject()).toBe("p2");
   });

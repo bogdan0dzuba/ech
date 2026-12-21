@@ -686,7 +686,20 @@ class Pass:
                 self.need("counter_no_access")
             return
         visits = got["values"][0]
-        self.data_seen = visits is not None and visits > 0
+        self.data_seen = visits is not None and visits > 0 and not self._maybe_preview()
+
+    def _maybe_preview(self) -> bool:
+        """Визиты мог дать предпросмотр нашего запроса (Vercel, Netlify, ветка на компьютере владельца): счетчик в нем
+        работает, а на сайте его еще нет. Пока счетчика не видно на главной, такие визиты установку не доказывают."""
+        if self.code_seen:
+            return False
+        with self.factory() as db:
+            rows = db.scalars(select(SiteSetupOp).where(
+                SiteSetupOp.site_id == self.site_id, SiteSetupOp.host == self.host,
+                SiteSetupOp.action == "install_repo",
+                or_(SiteSetupOp.status.not_in(("failed", "rolled_back")),
+                    SiteSetupOp.updated_at > func.now() - _seconds(timedelta(days=DATA_DAYS))))).all()
+            return any(site_template.has_value(op.after["code"], "metrika_id", str(self.counter)) for op in rows)
 
     # --- код на сайте ---
 
@@ -705,9 +718,11 @@ class Pass:
                 missing["metrika_id"] = str(self.counter)
         if self.uin and self.wm_state != "VERIFIED" and self._found("verification").get("yandex") is not True:
             missing["yandex_verification"] = self.uin
-        # запись с неизвестным исходом дочитываем, даже если код уже виден и ставить нечего
-        open_wp, open_repo = (op is not None and op.status in OPEN
-                              for op in (self.last_op("install_wordpress"), self.last_op("install_repo")))
+        # запись с неизвестным исходом дочитываем, даже если код уже виден и ставить нечего; непринятый запрос тоже:
+        # ненужный нужно закрыть, иначе его позднее принятие поставит второй счетчик
+        wp, pr = self.last_op("install_wordpress"), self.last_op("install_repo")
+        open_wp = wp is not None and wp.status in OPEN
+        open_repo = pr is not None and (pr.status in OPEN or pr.status == "done" and not pr.after.get("merged"))
         if not missing and not open_wp and not open_repo:
             return
         with self.factory() as db:
@@ -821,11 +836,15 @@ class Pass:
         try:
             repo, name = _open_repo(self.factory, self.deps, self.client_id)
         except site_template.TemplateError as e:
-            return self.need("reconnect_repo") if e.code == "no_access" else None
+            return self.need("reconnect_repo") if e.code == "no_access" and missing else None
         try:
             self._install_repo(repo, name, missing)
         except site_template.TemplateError as e:
-            if e.code not in ("unavailable", "rate_limited"):
+            op = self.last_op("install_repo")
+            if not missing and op is not None and op.status == "done" and op.resource:
+                # ставить нечего, а закрыть ненужный запрос не вышло: «готово» с ним не пишем, просим человека
+                self.need("close_repo_pr", number=int(op.resource), url=_pull_url(name, int(op.resource)))
+            elif missing and e.code not in ("unavailable", "rate_limited"):
                 self.need("install_code", reason=e.code)
         finally:
             repo.close()
@@ -836,37 +855,40 @@ class Pass:
             if op.status in OPEN:
                 self.finish_op(op.id, "failed", error="repo_changed")
             op = None
+        if op is not None and op.status in OPEN and (not missing or self._outdated(op, missing)):
+            pull = repo.pull(op.id.hex)  # не досылаем уже ненужное, только узнаем судьбу запроса
+            if pull is None:
+                self.finish_op(op.id, "failed", error="outdated" if missing else "not_applied")
+            else:
+                self.finish_op(op.id, "done", resource=str(pull.number))
+            op = self.last_op_by_id(op.id)
         if op is not None and op.status == "done":
             pull = repo.pull(op.id.hex)
-            gone = pull is None or pull.state == "closed"
-            if (gone and op.error == "outdated") or (not gone and pull.state == "open" and self._outdated(op, missing)):
-                op = self._withdraw(repo, op, None if gone else pull)
-            elif gone:
+            state = "closed" if pull is None else pull.state
+            if (state == "closed" and op.error == "outdated") or (state == "open" and self._outdated(op, missing)):
+                op, state = self._withdraw(repo, op, pull if state == "open" else None)
+            if state == "closed" and op.status == "done":
                 with self.factory() as db:
                     _finish_op(db, op.id, ("done",), "failed", error="pr_closed")
-                return self.need("install_code", reason="pr_closed")
-            elif pull.state == "open":
-                return self.need("approve_repo_pr", number=pull.number, url=_pull_url(name, pull.number))
-            else:
+                return self.need("install_code", reason="pr_closed") if missing else None
+            if state == "open":
+                if missing:
+                    self.need("approve_repo_pr", number=pull.number, url=_pull_url(name, pull.number))
+                return None
+            if state == "merged":
+                if not op.after.get("merged"):  # дальше запрос перечитываем, только когда на сайте чего-то не хватает
+                    with self.factory() as db:
+                        _finish_op(db, op.id, ("done",), "done", after={**op.after, "merged": True})
                 old = op.after["code"]
                 if all(site_template.has_value(old, k, v) for k, v in missing.items()):
                     return self._hidden(missing)
                 # принятая вставка без нужного сейчас значения (сменили счетчик, код Вебмастера пришел позже): кэш ни
                 # при чем, предлагаем заменить ее целиком
+        if not missing:
+            return None
         if (op is not None and op.status == "failed" and op.error != "outdated"
                 and op.created_at >= self.consent_at):
             return self.need("install_code", reason=op.error)
-        if op is not None and op.status in OPEN and not missing:  # код уже на сайте: только узнать судьбу запроса
-            pull = repo.pull(op.id.hex)
-            return self.finish_op(op.id, "failed", error="not_applied") if pull is None else self.finish_op(
-                op.id, "done", resource=str(pull.number))
-        if op is not None and op.status in OPEN and self._outdated(op, missing):  # не досылаем уже ненужное
-            pull = repo.pull(op.id.hex)
-            self.finish_op(op.id, "done", resource=None if pull is None else str(pull.number))
-            if pull is not None and pull.state == "merged":
-                self.soon = True
-                return None  # приняли, пока исход был неизвестен: заменит следующий проход
-            op = self._withdraw(repo, op, pull if pull is not None and pull.state == "open" else None)
         if op is not None and op.status in ("failed", "rolled_back"):  # замена не состоялась: прежняя вставка на месте
             old = op.before.get("code", "")
         if op is None or op.status not in OPEN:
@@ -905,23 +927,29 @@ class Pass:
     def _outdated(self, op: SiteSetupOp, missing: dict) -> bool:
         """Запрос еще не принят, а нужно уже другое: нет нужного значения или в нем лишний счетчик (прежний либо тот,
         что уже стоит на сайте сам). Просить принять такой запрос нельзя."""
+        if not missing and self.wm_state == "VERIFIED":
+            return True  # ставить больше нечего
         code, old, counter = op.after["code"], op.before.get("code", ""), str(self.counter)
         if not all(site_template.has_value(code, k, v) for k, v in missing.items()):
             return True
         kept = "metrika_id" in missing or site_template.has_value(old, "metrika_id", counter)
         return site_template.has_counter(code) and not (kept and site_template.has_value(code, "metrika_id", counter))
 
-    def _withdraw(self, repo, op: SiteSetupOp, pull) -> SiteSetupOp:
+    def _withdraw(self, repo, op: SiteSetupOp, pull) -> tuple[SiteSetupOp, str]:
         """Закрыть свой устаревший запрос. Отметка в журнале до вызова: ответ потерян или проход оборвался, следующий
-        увидит, что запрос закрыли мы, а не человек."""
+        увидит, что запрос закрыли мы, а не человек. Возвращает запись и судьбу запроса: merged, если его успели
+        принять, пока мы закрывали."""
         if pull is not None:
             self.guard("install_repo")
             with self.factory() as db:
                 _finish_op(db, op.id, ("done",), "done", error="outdated")
             repo.close_pull(pull, op.id.hex)
+            pull = repo.pull(op.id.hex)
+        if pull is not None and pull.state == "merged":
+            return self.last_op_by_id(op.id), "merged"
         with self.factory() as db:
             _finish_op(db, op.id, ("done",), "failed", error="outdated")
-        return self.last_op_by_id(op.id)
+        return self.last_op_by_id(op.id), "closed"
 
     def _stored_uin(self, code: str) -> str:
         """Код Вебмастера этого сайта, если он уже стоит в нашей вставке."""

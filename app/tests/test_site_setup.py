@@ -1702,6 +1702,199 @@ def test_open_request_gets_the_code_that_came_later(db, world):
     assert "ym(555001," in asked_to_accept(db, cid) and UIN in asked_to_accept(db, cid)
 
 
+@pytest.mark.parametrize("verified", [False, True])
+def test_visits_from_a_preview_do_not_prove_the_code(db, world, verified):
+    """Предпросмотр запроса дал визит, а на сайте счетчика нет: запрос не меняем и «готово» не пишем."""
+    cid, uid = repo_site(db, world)
+    if verified:
+        world.hosts["https:client.example:443"] = "VERIFIED"
+    begin(db, cid, uid, [*ALL, "install_repo"])
+    go(db, cid, world)
+    world.visits[555001] = 1
+    db.execute(update(SiteSetupOp).values(updated_at=func.now() - timedelta(days=20)))  # запрос может ждать долго
+    db.commit()
+    go(db, cid, world, 3)
+    view = ss.view(db, cid)
+    assert (view["status"], view["steps"]["data"], view["steps"]["code"]) == ("active", False, False)
+    assert len(world.github.prs) == 1 and codes(db, cid) == ["approve_repo_pr"]
+    world.github.merge(1)
+    go(db, cid, world, 2)
+    assert "555001" in world.on_page() and ss.view(db, cid)["status"] == "done"
+
+
+@pytest.mark.parametrize("days, data", [(1, False), (8, True)])
+def test_visits_after_a_declined_request_count_when_the_preview_is_out_of_the_window(db, world, days, data):
+    """Запрос отклонили, код поставили внутрь тег-менеджера: верим визитам, когда предпросмотр вышел из срока."""
+    cid, uid = repo_site(db, world)
+    begin(db, cid, uid, [*ALL, "install_repo"])
+    go(db, cid, world)
+    world.github.close(1)
+    go(db, cid, world)
+    assert ops(db, cid, "install_repo")[0].status == "failed"
+    db.execute(update(SiteSetupOp).values(updated_at=func.now() - timedelta(days=days)))
+    db.commit()
+    world.visits[555001] = 4
+    go(db, cid, world)
+    assert ss.view(db, cid)["steps"]["data"] is data
+
+
+@pytest.mark.parametrize("counter, unknown", [(555001, False), (666002, False), (555001, True)])
+def test_needless_request_is_closed_when_all_was_done_by_hand(db, world, counter, unknown):
+    """Пока запрос ждал (или его исход был неизвестен), все сделали руками: открытым его не оставляем, нового нет."""
+    cid, uid = repo_site(db, world)
+    begin(db, cid, uid, [*ALL, "install_repo"])
+    world.github.fail_after = [("POST", r"/pulls$", 502)] if unknown else []
+    go(db, cid, world)
+    world.github.fail_after = []
+    world.html_ids, world.visits[counter] = [str(counter)], 5
+    world.hosts["https:client.example:443"] = "VERIFIED"
+    if counter != 555001:
+        choose(db, cid, world, counter)
+    go(db, cid, world, 3)
+    assert [p["state"] for p in world.github.prs.values()] == ["closed"]
+    assert ss.view(db, cid)["status"] == "done" and codes(db, cid) == []
+    assert ops(db, cid, "install_repo")[0].error == "outdated"
+
+
+def test_needless_tag_request_is_closed_when_the_rights_are_confirmed(db, world):
+    cid, uid = repo_site(db, world)
+    world.html_ids = ["555001"]
+    begin(db, cid, uid, [*ALL, "install_repo"])
+    go(db, cid, world)
+    assert "ym(" not in asked_to_accept(db, cid)
+    world.hosts["https:client.example:443"] = "VERIFIED"
+    go(db, cid, world)
+    assert world.github.prs[1]["state"] == "closed" and len(world.github.prs) == 1
+
+
+@pytest.mark.parametrize("code", [403, 502])
+def test_needless_request_we_cannot_close_is_left_to_a_person(db, world, code):
+    cid, uid = repo_site(db, world)
+    begin(db, cid, uid, [*ALL, "install_repo"])
+    go(db, cid, world)
+    world.html_ids, world.visits[555001] = ["555001"], 5
+    world.hosts["https:client.example:443"] = "VERIFIED"
+    world.github.fail = [("PATCH", r"/pulls/1$", code)]
+    go(db, cid, world)
+    need = ss.setup_of(db, cid).needs
+    assert [n["code"] for n in need] == ["close_repo_pr"] and need[0]["url"].endswith("/pull/1")
+    assert ss.view(db, cid)["status"] == "active"
+    world.github.close(1)  # закрыл человек
+    go(db, cid, world)
+    assert codes(db, cid) == [] and ss.view(db, cid)["status"] == "done"
+
+
+def test_visits_count_when_our_request_has_no_counter(db, world):
+    """Счетчик уже работает внутри тег-менеджера, в запросе только метатег: предпросмотр визитов дать не мог."""
+    cid, uid = repo_site(db, world)
+    world.visits[555001] = 7
+    begin(db, cid, uid, [*ALL, "install_repo"])
+    go(db, cid, world)
+    assert "ym(" not in asked_to_accept(db, cid)
+    world.github.merge(1)
+    go(db, cid, world, 2)
+    assert ss.view(db, cid)["status"] == "done"
+
+
+@pytest.mark.parametrize("unknown", [False, True])
+def test_request_nobody_waits_for_is_neither_closed_nor_asked(db, world, unknown):
+    """Метатег уже на сайте, Яндекс еще проверяет: принять запрос не просим, но и не закрываем до подтверждения."""
+    cid, uid = repo_site(db, world)
+    world.html_ids = ["555001"]
+    world.github.fail_after = [("POST", r"/pulls$", 502)] if unknown else []
+    begin(db, cid, uid, [*ALL, "install_repo"])
+    go(db, cid, world)
+    world.github.fail_after, world.html_meta = [], True
+    world.hosts["https:client.example:443"] = "IN_PROGRESS"
+    go(db, cid, world)
+    assert codes(db, cid) == [] and world.github.prs[1]["state"] == "open"
+    assert [(o.status, o.resource) for o in ops(db, cid, "install_repo")] == [("done", "1")]
+
+
+@pytest.mark.parametrize("fate", ["closed", "forbidden"])
+def test_code_on_the_site_makes_the_fate_of_the_request_unimportant(db, world, fate):
+    """Код поставили руками. Запрос закрыл человек или GitHub не дает узнать, был ли он: ничего не просим."""
+    cid, uid = repo_site(db, world)
+    world.github.fail_after = [("POST", r"/pulls$", 502)] if fate == "forbidden" else []
+    begin(db, cid, uid, [*ALL, "install_repo"])
+    go(db, cid, world)
+    world.html_ids, world.html_meta, world.github.fail_after = ["555001"], True, []
+    world.hosts["https:client.example:443"] = "IN_PROGRESS"
+    if fate == "closed":
+        world.github.close(1)
+    else:
+        world.github.fail = [("GET", r"/pulls$", 403)]
+    go(db, cid, world)
+    assert codes(db, cid) == []
+    if fate == "closed":
+        assert ops(db, cid, "install_repo")[0].error == "pr_closed"
+
+
+def test_accepted_request_is_not_asked_about_again(db, world):
+    """Запрос принят и записан: больше репозиторий не читаем, и потеря доступа к нему «готово» не мешает."""
+    cid, uid = repo_site(db, world)
+    begin(db, cid, uid, [*ALL, "install_repo"])
+    go(db, cid, world)
+    world.github.merge(1)
+    go(db, cid, world, 2)
+    calls = len(world.github.calls)
+    go(db, cid, world, 2)
+    assert len(world.github.calls) == calls and ops(db, cid, "install_repo")[0].after["merged"] is True
+    assert ss.view(db, cid)["steps"]["code"] is True
+
+
+def test_lost_repository_access_does_not_ask_when_nothing_is_needed(db, world, monkeypatch):
+    cid, uid = repo_site(db, world)
+    begin(db, cid, uid, [*ALL, "install_repo"])
+    go(db, cid, world)
+    world.html_ids = ["555001"]
+    world.hosts["https:client.example:443"] = "VERIFIED"
+
+    def lost(*a):
+        raise site_template.TemplateError("no_access")
+
+    monkeypatch.setattr(ss, "_open_repo", lost)
+    go(db, cid, world)
+    assert codes(db, cid) == []
+
+
+def test_request_accepted_while_we_close_it_is_replaced(db, world):
+    cid, uid = repo_site(db, world)
+    begin(db, cid, uid, [*ALL, "install_repo"])
+    go(db, cid, world)
+    choose(db, cid, world)
+
+    def accept(method, path):
+        if method == "PATCH":
+            world.github.on_request = None
+            world.github.merge(1)
+
+    world.github.on_request = accept
+    go(db, cid, world)
+    assert [(o.status, o.error) for o in ops(db, cid, "install_repo")] == [("done", None), ("done", None)]
+    world.github.merge(2)
+    assert "555001" not in world.template() and "ym(666002," in world.template()
+
+
+@pytest.mark.parametrize("change", ["stop", "consent", "hold"])
+def test_request_is_not_closed_without_consent(db, world, change):
+    """Согласие отозвали, настройку остановили или обслуживание приостановлено, пока мы читали запрос."""
+    cid, uid = repo_site(db, world)
+    begin(db, cid, uid, [*ALL, "install_repo"])
+    go(db, cid, world)
+    choose(db, cid, world)
+
+    def interfere(method, path):
+        if path.endswith("/pulls"):
+            world.github.on_request = None
+            aside(lambda s: ss.stop(s, cid, user_id=uid) if change == "stop" else begin(s, cid, uid)
+                  if change == "consent" else s.add(DeletionRequest(client_id=cid, client_ref=str(cid), status="new")))
+
+    world.github.on_request = interfere
+    assert go(db, cid, world) == "stopped"
+    assert world.github.prs[1]["state"] == "open" and world.github.on_request is None
+
+
 def test_replacement_waiting_for_a_person_is_not_replaced_again(db, world):
     """В ждущей замене остается счетчик прежней вставки, он уже на сайте: это не лишний счетчик."""
     cid, uid = repo_site(db, world)
@@ -1743,9 +1936,6 @@ def test_request_with_unknown_outcome_and_another_counter(db, world, fate):
         world.github.merge(1)
     choose(db, cid, world)
     go(db, cid, world)
-    if fate == "merged":
-        assert codes(db, cid) == [] and ss.setup_of(db, cid).next_at <= now() + timedelta(seconds=ss.SOON)
-        go(db, cid, world)
     assert "ym(666002," in asked_to_accept(db, cid)
     assert [p["state"] for p in world.github.prs.values()].count("open") == 1
 

@@ -127,6 +127,8 @@ export function needText(n: SiteSetupNeed, s: SiteSetup): NeedText {
       return { title: "Верните доступ к WordPress", text: "Сайт не принял прежний доступ. Подключите его заново, настройка продолжится сама.", act: { kind: "to", label: "Подключить WordPress", to: ACCESS } };
     case "reconnect_repo":
       return { title: "Верните доступ к репозиторию", text: "GitHub не принял прежний доступ. Подключите его заново, настройка продолжится сама.", act: { kind: "to", label: "Подключить репозиторий", to: ACCESS } };
+    case "close_repo_pr":
+      return { title: "Закройте ненужный запрос в репозитории", text: "Код на сайте уже есть, а наш запрос с кодом закрыть не удалось. Если он еще открыт, закройте его без принятия: иначе счетчик может встать второй раз.", act: n.url ? { kind: "href", label: "Открыть запрос", href: n.url } : CHECK };
     case "approve_repo_pr":
       return { title: "Примите изменение в репозитории сайта", text: "Мы отправили запрос с кодом счетчика. Проверьте его и примите: на сайт он попадет после вашей сборки.", act: n.url ? { kind: "href", label: "Открыть запрос", href: n.url } : null };
     case "code_not_visible":

@@ -322,7 +322,7 @@ def build(db: Session, client: Client, info: dict | None = None, publish: dict |
 
 
 def _handoff(db: Session, client: Client, ymyl: dict) -> dict:
-    """Передача плана в подготовку статей: ymyl назван у тем плана (strategy_steps) и канал входа в ech-content не
+    """Передача плана в подготовку статей: шаг передачи готов (strategy_steps) и канал входа в ech-content не
     закрыт для клиента (коды topics_input.preview, те же, что у content-input)."""
     if not ymyl["done"]:
         return _from_strategy("handoff", ymyl)

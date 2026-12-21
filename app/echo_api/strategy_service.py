@@ -707,8 +707,8 @@ def set_ymyl(db: Session, client_id, admin_user, key, value) -> None:
     """Человек Echo AI называет ymyl темы согласованного плана (PR #833; решения 119 п. 3 и 734 п. 3: сервер его не
     угадывает). value None снимает значение. Только тема действующего плана месяца (approved_plan): ymyl нужен plan.tsv
     генерации, у темы вне плана он ничего не решает. Хранится по ключу темы и brief_sha плана: тема с тем же ключом в
-    следующем плане под тем же брифом получает его снова; после смены брифа он не действует (ymyl_prev), человек его
-    подтверждает. Коммит и журнал платформы делает вызывающий."""
+    следующем плане получает его снова, в том числе после смены брифа. При отсутствии записи действует «нет» без записи
+    решения. Коммит и журнал платформы делает вызывающий."""
     if not isinstance(key, str) or not key or len(key) > 200:
         raise StrategyError("topic_not_found", 404)
     if value is not None and value not in YMYL:
@@ -814,21 +814,15 @@ def approved_plan(db: Session, client_id) -> dict:
                 or (by_key[k].get("rule_decision") == "check" and r.get("decision") != "new"))
 
     excluded = [k for k in keys if dropped(k)]
-    brief = row.result.get("brief_sha")
     named = ymyl_of(db, client_id, site)
 
     def with_ymyl(card):
-        """Копия карточки с ymyl, названным под бриф этого плана. Названный под прежним брифом не действует: он идет
-        в `ymyl_prev` для показа человеку, генерация его не видит (приемка PR #833, С2)."""
-        value, sha = named.get(card["key"], (None, None))
-        if value is None:
-            return dict(card)
-        return {**card, "ymyl": value} if sha == brief else {**card, "ymyl_prev": value}
+        """Сохраненная категория действует и после смены брифа. Значение по умолчанию не записывается как решение."""
+        value, _ = named.get(card["key"], (card.get("ymyl"), None))
+        return {**card, "ymyl": value or "нет", "ymyl_source": "explicit" if value else "default"}
 
     return {"status": "ok", "version": row.version, "approved_at": _iso(row.approved_at), "plan_sha": row.plan_sha,
             "brief_sha": row.result.get("brief_sha"), "month_articles": plan.get("month_articles"), "excluded": excluded,
-            # копии карточек версии (сама версия неизменна) с ymyl, который назвал человек (PR #833): plan.tsv генерации
-            # берет его отсюда; не назван: поля нет, генерация его спросит
             "topics": [with_ymyl(by_key[k]) for k in keys if k not in excluded]}
 
 

@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { Link } from "react-router-dom";
+import { useCompanyOn } from "./companyProfile/useCompanyOn";
 import { useApi } from "../api/context";
 import { activeProject } from "../api/project";
 import type { TelegramAccess as Access } from "../api/types";
@@ -13,6 +14,7 @@ export function TelegramAccess() {
   const api = useApi();
   const me = useMe();
   const owner = isOwner(me) && !me.support;
+  const company = useCompanyOn();
   const [data, setData] = useState<Access | null>(null);
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
@@ -20,7 +22,7 @@ export function TelegramAccess() {
   const [notice, setNotice] = useState<string | null>(null);
   const [form, setForm] = useState(false);
   const [confirm, setConfirm] = useState(false);
-  const [autopostConfirm, setAutopostConfirm] = useState(false);
+  const [autopostConfirm, setAutopostConfirm] = useState<string | null>(null);
   const [token, setToken] = useState("");
   const [channel, setChannel] = useState("");
   const [consent, setConsent] = useState(false);
@@ -44,6 +46,7 @@ export function TelegramAccess() {
 
   async function reload() {
     setLoading(true);
+    setAutopostConfirm(null);
     setError(null);
     try {
       const r = await api.getTelegramAccess();
@@ -73,7 +76,7 @@ export function TelegramAccess() {
     setNotice(null);
     try {
       const r = await api.saveTelegramAccess(input);
-      if (alive.current) { setData(r); clearForm(); setNotice("Канал подключен."); }
+      if (alive.current) { setData(r); setAutopostConfirm(null); clearForm(); setNotice("Канал подключен."); }
     } catch (err) {
       if (alive.current) setError(telegramError(err));
     } finally {
@@ -123,7 +126,7 @@ export function TelegramAccess() {
 
   async function setAutopost(enabled: boolean) {
     if (!owner || busy || !sameProject() || (data?.status !== "active" && (enabled || data?.status !== "needs_action")) || !data.connection_version ||
-        typeof data.autopost_enabled !== "boolean" || (enabled && !autopostConfirm)) return;
+        typeof data.autopost_enabled !== "boolean" || (enabled && autopostConfirm !== data.connection_version)) return;
     setBusy(true);
     setError(null);
     setNotice(null);
@@ -131,11 +134,11 @@ export function TelegramAccess() {
       const r = await api.setTelegramAutopost({ enabled, connection_version: data.connection_version });
       if (alive.current) {
         setData(r);
-        setAutopostConfirm(false);
-        setNotice(enabled ? "Автокросспостинг включен." : "Автокросспостинг выключен.");
+        setAutopostConfirm(null);
+        setNotice(enabled ? "Автопубликация включен." : "Автопубликация выключен.");
       }
     } catch (e) {
-      if (alive.current) { setAutopostConfirm(false); setError(telegramError(e)); }
+      if (alive.current) { setAutopostConfirm(null); setError(telegramError(e)); }
     } finally {
       if (alive.current) setBusy(false);
     }
@@ -168,18 +171,18 @@ export function TelegramAccess() {
         </Banner>}
         {live && data.connection_version && typeof data.autopost_enabled === "boolean" && (
           <div className="stack">
-            <p className="small">{data.status === "needs_action" ? "Для автокросспостинга требуется восстановить доступ." : `Автокросспостинг ${data.autopost_enabled ? "включен" : "выключен"}.`} Только новые статьи после выхода на сайте могут получить анонс в указанном Telegram-канале. Для подготовки анонсов выберите Telegram в дополнительных каналах брифа и согласуйте план месяца. <Link to="/brief">Открыть бриф</Link>.</p>
-            {owner && data.status === "needs_action" && <button className="btn" disabled={busy} onClick={() => void setAutopost(false)}>Выключить автокросспостинг</button>}
+            <p className="small">{data.status === "needs_action" ? "Для автопубликациюа требуется восстановить доступ." : `Автопубликация ${data.autopost_enabled ? "включен" : "выключен"}.`} Только новые статьи после выхода на сайте могут получить анонс в указанном Telegram-канале. Для подготовки анонсов выберите Telegram в дополнительных каналах и согласуйте план месяца. {company.on !== null && <Link to={company.on ? "/connect" : "/brief"}>{company.on ? "Открыть подключения" : "Открыть бриф"}</Link>}</p>
+            {owner && data.status === "needs_action" && <button className="btn" disabled={busy} onClick={() => void setAutopost(false)}>Выключить автопубликацию</button>}
             {owner && data.status === "active" && !autopostConfirm && <div>
-              <button className="btn" disabled={busy} onClick={() => data.autopost_enabled ? void setAutopost(false) : setAutopostConfirm(true)}>
-                {data.autopost_enabled ? "Выключить автокросспостинг" : "Включить автокросспостинг"}
+              <button className="btn" disabled={busy} onClick={() => data.autopost_enabled ? void setAutopost(false) : setAutopostConfirm(data.connection_version ?? null)}>
+                {data.autopost_enabled ? "Выключить автопубликацию" : "Включить автопубликацию"}
               </button>
             </div>}
-            {owner && autopostConfirm && !data.autopost_enabled && <Banner kind="warn">
+            {owner && autopostConfirm === data.connection_version && !data.autopost_enabled && <Banner kind="warn">
               Включить автоматическую отправку анонсов новых статей в Telegram-канал {data.channel_title ?? data.channel ?? "этого подключения"} после выхода на сайте? Для подготовки анонсов Telegram должен быть выбран в брифе.
               <div className="row">
                 <button className="btn primary" disabled={busy} onClick={() => void setAutopost(true)}>Да, включить</button>
-                <button className="btn" disabled={busy} onClick={() => setAutopostConfirm(false)}>Отмена</button>
+                <button className="btn" disabled={busy} onClick={() => setAutopostConfirm(null)}>Отмена</button>
               </div>
             </Banner>}
           </div>

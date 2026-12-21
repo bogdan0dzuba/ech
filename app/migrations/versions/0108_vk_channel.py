@@ -2,8 +2,8 @@
 
 Расширяющая: новая таблица, прежний код ее не читает. Откат: таблица удаляется, владелец подключает сообщество заново.
 
-Revision ID: 0107
-Revises: 0106
+Revision ID: 0108
+Revises: 0107
 Create Date: 2026-12-22
 """
 from typing import Sequence, Union
@@ -11,8 +11,8 @@ from typing import Sequence, Union
 import sqlalchemy as sa
 from alembic import op
 
-revision: str = '0107'
-down_revision: Union[str, Sequence[str], None] = '0106'
+revision: str = '0108'
+down_revision: Union[str, Sequence[str], None] = '0107'
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
 

@@ -78,6 +78,8 @@ DELETION_RULES: dict[str, Rule] = {
     "site_edit": Rule(DELETE, "Б", "правки сайта со снимками текста"),
     "site_edit_event": Rule(DELETE, "Б", "события правок сайта"),
     "site_edit_setting": Rule(DELETE, "Б", "настройки правок сайта"),
+    "site_setup": Rule(DELETE, "Б", "настройка сайта: согласие владельца и состояние наблюдения (Issue 1207)"),
+    "site_setup_op": Rule(DELETE, "Б", "журнал настройки сайта: номер счетчика, код подтверждения, номер запроса"),
     # В. «О компании» с автозаполнением (решение 935): черновик и найденное на сайте; анкета остается в `brief`
     "company_profile_run": Rule(DELETE, "В", "запуски извлечения сведений о компании с сайта"),
     "company_profile_fact": Rule(DELETE, "В", "факты с цитатами, найденные на страницах сайта"),
@@ -175,7 +177,7 @@ DELETE_ORDER: tuple[str, ...] = (
     "notify_link_code", "notify_message", "notify_report_message", "repo_access", "repo_blob_approval",
     "access_invite_provider", "access_invite", "service_activation", "service_package_event",
     "service_package", "tg_channel", "vk_channel", "channel_autopost",
-    "site_baseline_item", "site_edit_event", "site_edit_setting",
+    "site_baseline_item", "site_edit_event", "site_edit_setting", "site_setup_op", "site_setup",
     "site_index_page", "site_index", "site_metric", "site_metric_history", "site_speed_run", "site_plan", "site_probe",
     "site_traffic_day", "site_traffic_state", "site_page_window", "weekly_report_part", "weekly_signal",
     "strategy",

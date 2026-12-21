@@ -96,7 +96,7 @@ describe("экран «Подключения»", () => {
     expect(screen.queryByText("Ваш сайт")).toBeNull();
     expect(screen.queryByText(/Google/)).toBeNull();
     expect(screen.queryByRole("link", { name: "Пройти по шагам" })).toBeNull();
-    expect(screen.getByText("Основные пароли мы не просим. Доступ к сервисам аналитики только на чтение.")).toBeTruthy();
+    expect(screen.getByText("Основные пароли мы не просим. Данные аналитики только читаем: создать счетчик или подтвердить сайт можем лишь после вашего разрешения.")).toBeTruthy();
   });
 
   it("новый клиент без сайта: раскрыта строка сайта с формой, остальные ведут в шаг помощника, «Указать сайт здесь» нет", async () => {

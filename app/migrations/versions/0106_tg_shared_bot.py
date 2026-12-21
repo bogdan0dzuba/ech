@@ -7,8 +7,8 @@
 token_enc и token_last4 удаляет отдельная миграция после выката.
 Откат: подключения через общего бота отключаются (прежнему коду нужен токен бота клиента), новые колонки удаляются.
 
-Revision ID: 0105
-Revises: 0104
+Revision ID: 0106
+Revises: 0105
 Create Date: 2026-12-21
 """
 from typing import Sequence, Union
@@ -16,8 +16,8 @@ from typing import Sequence, Union
 import sqlalchemy as sa
 from alembic import op
 
-revision: str = '0105'
-down_revision: Union[str, Sequence[str], None] = '0104'
+revision: str = '0106'
+down_revision: Union[str, Sequence[str], None] = '0105'
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
 

@@ -1,0 +1,340 @@
+import { render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { MemoryRouter } from "react-router-dom";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { createHttpApi, normalizeSiteSetup } from "../api/client";
+import { ApiProvider } from "../api/context";
+import { ApiRequestError, type Api, type Me, type SiteSetup } from "../api/types";
+import { SessionProvider, useSession } from "../auth/session";
+import { codeSteps, developerTask, needText, snippet, startActions } from "../siteSetup";
+import { SiteSetupCard } from "./SiteSetupCard";
+
+const ACTIONS = [
+  { code: "counter_create", text: "Создать счетчик в вашем аккаунте.", separate: false },
+  { code: "webmaster_add", text: "Добавить сайт в Вебмастер.", separate: false },
+  { code: "counter_new", text: "Создать новый счетчик поверх чужого.", separate: true },
+];
+const setup = (over: Partial<SiteSetup> = {}): SiteSetup => ({
+  site: "https://shop.example",
+  host: "shop.example",
+  status: "off",
+  busy: false,
+  held: false,
+  yandex: true,
+  channel: "tilda",
+  consent: null,
+  offer: { version: "v1", actions: ACTIONS },
+  steps: { counter: false, webmaster: false, code: false, data: false },
+  needs: [],
+  values: { counter_id: null, counter_code: null, verification_code: null, verification_tag: null },
+  checked_at: null,
+  next_at: null,
+  deadline_at: null,
+  journal: [],
+  ...over,
+});
+const consent = { at: "2026-12-21T10:00:00Z", version: "v1", actions: ["counter_create", "webmaster_add"], source: "owner" };
+const active = (over: Partial<SiteSetup> = {}) => setup({ status: "active", consent, ...over });
+const need = (code: string, over: Record<string, unknown> = {}) => ({ code, reason: null, counters: [], url: null, connected: false, link: false, ...over });
+const values = { counter_id: "98765432", counter_code: "<script>счетчик 98765432</script>", verification_code: "abc", verification_tag: '<meta name="yandex-verification" content="abc" />' };
+const op = { id: "o1", action: "install_wordpress", status: "done" as const, error: null, resource: null, url: null, undo_pull: null, at: "2026-12-21T10:00:00Z", undone_at: null, can_undo: true };
+
+const me = (role: "owner" | "member" = "owner"): Me => ({
+  user: { id: "u", display_name: "Иван", yandex_login: "ivan", email: null, yandex_linked: true },
+  client: { id: "c", name: "Магазин", slug: "m" },
+  platform_role: "client",
+  membership_role: role,
+  admin_sections: [],
+  connections: [],
+  site: { url: "https://shop.example", engine: "tilda", metrika_counter_id: null, webmaster_host_id: "h1" },
+});
+
+function Ready() {
+  const { state } = useSession();
+  return state.status === "ready" ? <SiteSetupCard /> : null;
+}
+function show(first: SiteSetup | null, over: Record<string, unknown> = {}, who = me()) {
+  const api = { me: vi.fn().mockResolvedValue(who), getSiteSetup: vi.fn().mockResolvedValue(first), sitePluginUrl: () => "https://api.example/plugin.zip", ...over };
+  render(
+    <ApiProvider api={api as unknown as Api}>
+      <SessionProvider>
+        <MemoryRouter>
+          <Ready />
+        </MemoryRouter>
+      </SessionProvider>
+    </ApiProvider>,
+  );
+  return api;
+}
+/** Синих кнопок в карточке: главная всегда одна. */
+const primary = () => [...document.querySelectorAll(".btn.primary")].filter((b) => !b.closest("details:not([open])"));
+
+afterEach(() => vi.useRealTimers());
+
+describe("Настройка сайта: запуск", () => {
+  it("показывает, на что человек соглашается, и отправляет ровно этот список", async () => {
+    const startSiteSetup = vi.fn().mockResolvedValue(active());
+    show(setup(), { startSiteSetup });
+    await userEvent.click(await screen.findByRole("button", { name: "Настроить сайт" }));
+    expect(startSiteSetup).toHaveBeenCalledWith("v1", ["counter_create", "webmaster_add"]);
+    expect(await screen.findByText(/Сейчас от вас ничего не нужно/)).toBeTruthy();
+  });
+
+  it("новый счетчик поверх чужого в общее согласие не входит и заранее не показан", async () => {
+    show(setup());
+    await screen.findByText("Создать счетчик в вашем аккаунте.");
+    expect(screen.queryByText("Создать новый счетчик поверх чужого.")).toBeNull();
+    expect(primary()).toHaveLength(1);
+  });
+
+  it("запрос в репозиторий: только по отдельной галочке", async () => {
+    const startSiteSetup = vi.fn().mockResolvedValue(active());
+    const repo = { code: "install_repo", text: "Отправить запрос в репозиторий.", separate: true };
+    show(setup({ channel: "repo", offer: { version: "v1", actions: [...ACTIONS, repo] } }), { startSiteSetup });
+    const box = (await screen.findByRole("checkbox")) as HTMLInputElement;
+    expect(box.checked).toBe(false);
+    await userEvent.click(box);
+    await userEvent.click(screen.getByRole("button", { name: "Настроить сайт" }));
+    expect(startSiteSetup).toHaveBeenCalledWith("v1", ["counter_create", "webmaster_add", "install_repo"]);
+  });
+
+  it("без Яндекса главная кнопка подключает Яндекс", async () => {
+    show(setup({ yandex: false }));
+    expect(await screen.findByRole("button", { name: "Подключить Яндекс" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Настроить сайт" })).toBeNull();
+  });
+
+  it("участник видит ход, но кнопок нет", async () => {
+    show(setup(), {}, me("member"));
+    expect(await screen.findByText(/Запускает и отменяет настройку владелец/)).toBeTruthy();
+    expect(screen.queryByRole("button")).toBeNull();
+  });
+
+  it("обслуживание остановлено: запуска нет", async () => {
+    show(setup({ held: true }));
+    expect(await screen.findByText(/Обслуживание сайта остановлено/)).toBeTruthy();
+    expect(screen.queryByRole("button")).toBeNull();
+  });
+
+  it("сайта нет: карточки нет; сбой загрузки: повтор, без падения экрана", async () => {
+    const getSiteSetup = vi.fn().mockRejectedValueOnce(new Error("сеть")).mockResolvedValue(null);
+    show(null, { getSiteSetup });
+    await userEvent.click(await screen.findByRole("button", { name: "Повторить" }));
+    await waitFor(() => expect(screen.queryByText("Настройка сайта")).toBeNull());
+  });
+});
+
+describe("Настройка сайта: что нужно от человека", () => {
+  it("код для сайта: шаги Тильды, готовый код и одно задание помощнику", async () => {
+    show(active({ steps: { counter: true, webmaster: false, code: false, data: false }, values, needs: [need("install_code")] }));
+    const box = (await screen.findByText("Поставьте счетчик на сайт")).closest("[data-need]") as HTMLElement;
+    expect(within(box).getByText("Опубликуйте все страницы: без этого код на сайте не появится.")).toBeTruthy();
+    expect(box.textContent).toContain(values.counter_code);
+    expect(within(box).getByRole("button", { name: "Скопировать для ИИ" })).toBeTruthy();
+    expect(primary()).toHaveLength(1);
+  });
+
+  it("чужой счетчик: новый создается только этой кнопкой", async () => {
+    const startSiteSetup = vi.fn().mockResolvedValue(active());
+    show(active({ needs: [need("foreign_counter")] }), { startSiteSetup });
+    await userEvent.click(await screen.findByRole("button", { name: "Создать новый счетчик" }));
+    expect(startSiteSetup).toHaveBeenCalledWith("v1", ["counter_create", "webmaster_add", "counter_new"]);
+  });
+
+  it("выбор счетчика сохраняется в сайт, остальные поля сайта прежние", async () => {
+    const saveSite = vi.fn().mockResolvedValue({});
+    const counters = [{ id: "111111", name: "Магазин", site: "shop.example" }, { id: "222222", name: "", site: "" }];
+    show(active({ needs: [need("choose_counter", { counters })] }), { saveSite });
+    const go = (await screen.findByRole("button", { name: "Использовать этот счетчик" })) as HTMLButtonElement;
+    expect(go.disabled).toBe(true);
+    await userEvent.click(screen.getByRole("radio", { name: /222222/ }));
+    await userEvent.click(go);
+    expect(saveSite).toHaveBeenCalledWith({ url: "https://shop.example", engine: "tilda", metrika_counter_id: "222222", webmaster_host_id: "h1" });
+  });
+
+  it("плагин: ссылка на архив, шаги и одна главная кнопка; остальные причины строками", async () => {
+    show(active({ channel: "wordpress", values, needs: [need("counter_unknown"), need("install_plugin", { connected: true }), need("grant_webmaster")] }));
+    expect(((await screen.findByRole("link", { name: "Скачать плагин" })) as HTMLAnchorElement).href).toBe("https://api.example/plugin.zip");
+    expect(screen.getByText("Проверяем, создался ли счетчик")).toBeTruthy();
+    expect(screen.getByText("Разрешите работать с Вебмастером")).toBeTruthy();
+    expect(primary()).toHaveLength(1);
+  });
+
+  it("плагин без доступа к сайту: показываем значения для его полей, код без тега", async () => {
+    show(active({ channel: "wordpress", values, needs: [need("install_plugin")] }));
+    expect(await screen.findByText("98765432", { selector: "b" })).toBeTruthy();
+    expect(screen.getByText("abc", { selector: "b" })).toBeTruthy();
+    expect(screen.getByText(/впишите значения ниже/)).toBeTruthy();
+    expect(primary()).toHaveLength(1);
+  });
+
+  it("появилось новое действие: просим разрешить, само не включается", async () => {
+    const startSiteSetup = vi.fn().mockResolvedValue(active());
+    const extra = { code: "install_blog", text: "Поставить счетчик на ваш блог.", separate: false };
+    show(active({ status: "done", offer: { version: "v1", actions: [extra] } }), { startSiteSetup });
+    await userEvent.click(await screen.findByRole("button", { name: "Разрешить" }));
+    expect(startSiteSetup).toHaveBeenCalledWith("v1", ["counter_create", "webmaster_add", "install_blog"]);
+  });
+
+  it("проверка слишком часто: понятная причина, а не код", async () => {
+    show(active(), { checkSiteSetup: vi.fn().mockRejectedValue(new ApiRequestError("rate_limited", 429, { retry_after: 20 })) });
+    await userEvent.click(await screen.findByRole("button", { name: "Проверить сейчас" }));
+    expect((await screen.findByRole("alert")).textContent).toContain("через 20 секунд");
+  });
+
+  it("сервер работает с сайтом: экран опрашивает его и блокирует кнопки", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const api = show(active({ busy: true }), { getSiteSetup: vi.fn().mockResolvedValueOnce(active({ busy: true })).mockResolvedValue(active()) });
+    expect(await screen.findByText(/Работаем с сайтом/)).toBeTruthy();
+    expect((screen.getByRole("button", { name: "Остановить" }) as HTMLButtonElement).disabled).toBe(true);
+    await vi.advanceTimersByTimeAsync(5100);
+    expect(await screen.findByText(/Сейчас от вас ничего не нужно/)).toBeTruthy();
+    expect(api.getSiteSetup).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe("Настройка сайта: журнал и отмена", () => {
+  it("отмена спрашивает подтверждение и отправляется один раз", async () => {
+    const undoSiteSetup = vi.fn().mockResolvedValue(setup({ journal: [{ ...op, status: "rolled_back", can_undo: false }] }));
+    show(active({ status: "done", journal: [op] }), { undoSiteSetup });
+    await userEvent.click(await screen.findByText("Журнал изменений (1)"));
+    await userEvent.click(screen.getByRole("button", { name: "Отменить изменение" }));
+    expect(undoSiteSetup).not.toHaveBeenCalled();
+    await userEvent.click(screen.getByRole("button", { name: "Да, отменить" }));
+    expect(undoSiteSetup).toHaveBeenCalledExactlyOnceWith("o1");
+    expect(await screen.findByText("Отменено")).toBeTruthy();
+  });
+
+  it("отмена доступна и после остановки настройки", async () => {
+    show(setup({ journal: [op] }));
+    await userEvent.click(await screen.findByText("Журнал изменений (1)"));
+    expect((screen.getByRole("button", { name: "Отменить изменение" }) as HTMLButtonElement).disabled).toBe(false);
+  });
+
+  const wp = { code: "install_wordpress", text: "Передать номер плагину.", separate: false };
+  const grown = { version: "v1", actions: [...ACTIONS, wp] };
+
+  it("срок вышел, появилось новое действие: «Продолжить» его не разрешает", async () => {
+    const startSiteSetup = vi.fn().mockResolvedValue(active());
+    show(active({ status: "expired", offer: grown }), { startSiteSetup });
+    await userEvent.click(await screen.findByRole("button", { name: "Продолжить" }));
+    expect(startSiteSetup).toHaveBeenCalledWith("v1", ["counter_create", "webmaster_add"]);
+  });
+
+  it("срок вышел, текст действий сменился: сначала показываем весь список, отдельные действия в него не входят", async () => {
+    const startSiteSetup = vi.fn().mockResolvedValue(active());
+    show(active({ status: "expired", offer: { ...grown, version: "v2" }, consent: { ...consent, actions: ["webmaster_add", "install_repo"] } }), { startSiteSetup });
+    const go = await screen.findByRole("button", { name: "Продолжить" });
+    for (const a of [ACTIONS[0], ACTIONS[1], wp]) expect(screen.getByText(a.text)).toBeTruthy();
+    expect(screen.queryByText(ACTIONS[2].text)).toBeNull();
+    await userEvent.click(go);
+    expect(startSiteSetup).toHaveBeenCalledWith("v2", ["counter_create", "webmaster_add", "install_wordpress"]);
+  });
+
+  it.each([
+    ["check_account", "Это аккаунт клиента", ["account_checked"]],
+    ["counter_failed", "Повторить", []],
+    ["foreign_counter", "Создать новый счетчик", ["counter_new"]],
+  ])("кнопка причины %s разрешает только свое, новое действие ждет «Разрешить»", async (code, name, add) => {
+    const startSiteSetup = vi.fn().mockResolvedValue(active());
+    show(active({ needs: [need(code)], offer: grown }), { startSiteSetup });
+    await userEvent.click(await screen.findByRole("button", { name }));
+    expect(startSiteSetup).toHaveBeenCalledWith("v1", ["counter_create", "webmaster_add", ...add]);
+  });
+
+  it("текст действий сменился посреди настройки: сначала «Разрешить» с новым списком, потом кнопка причины", async () => {
+    const startSiteSetup = vi.fn().mockResolvedValue(active());
+    show(active({ needs: [need("check_account")], offer: { ...grown, version: "v2" } }), { startSiteSetup });
+    const allow = await screen.findByRole("button", { name: "Разрешить" });
+    expect(screen.getByText(wp.text)).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Это аккаунт клиента" })).toBeNull();
+    await userEvent.click(allow);
+    expect(startSiteSetup).toHaveBeenCalledWith("v2", ["counter_create", "webmaster_add", "install_wordpress"]);
+  });
+
+  it("текст действий сменился, а осталось только отдельное действие: кнопка причины видна, иначе согласиться негде", async () => {
+    const startSiteSetup = vi.fn().mockResolvedValue(active());
+    const repo = { code: "install_repo", text: "Отправить запрос в репозиторий.", separate: true };
+    show(active({ channel: "repo", needs: [need("install_code")], offer: { version: "v2", actions: [repo] }, consent }), { startSiteSetup });
+    await userEvent.click(await screen.findByRole("button", { name: "Отправить запрос в репозиторий" }));
+    expect(startSiteSetup).toHaveBeenCalledWith("v2", ["install_repo"]);
+  });
+
+  it("срок вышел: «Продолжить» запускает тот же список", async () => {
+    const startSiteSetup = vi.fn().mockResolvedValue(active());
+    show(active({ status: "expired" }), { startSiteSetup });
+    await userEvent.click(await screen.findByRole("button", { name: "Продолжить" }));
+    expect(startSiteSetup).toHaveBeenCalledWith("v1", ["counter_create", "webmaster_add"]);
+  });
+});
+
+describe("Настройка сайта: тексты и ответ сервера", () => {
+  const CODES = ["close_repo_pr", "check_account", "connect_yandex", "reconnect_yandex", "choose_counter", "counter_in_other_project", "create_counter", "foreign_counter", "counter_maybe", "site_closed", "write_consent", "grant_counter_write", "counter_failed", "counter_unknown", "counter_no_access", "grant_webmaster", "webmaster_limit", "webmaster_other_code", "add_webmaster", "install_code", "install_plugin", "allow_plugin", "plugin_blocked", "plugin_other_values", "reconnect_wordpress", "reconnect_repo", "approve_repo_pr", "code_not_visible"];
+
+  it("у каждой причины сервера свой текст, служебных кодов на экране нет", () => {
+    const unknown = needText(need("незнакомый"), active()).title;
+    for (const code of CODES) {
+      const t = needText(need(code), active());
+      expect(t.title, code).not.toBe(unknown);
+      expect(`${t.title} ${t.text}`, code).not.toMatch(/_|undefined|null/);
+    }
+  });
+
+  it("доступ по ссылке: просим клиента, а не сотрудника подключить свой Яндекс", () => {
+    for (const code of ["reconnect_yandex", "grant_webmaster", "write_consent"]) {
+      expect(needText(need(code, { link: true }), active()).act, code).toEqual({ kind: "to", label: "Запросить доступ", to: "/connect#access-invite" });
+      if (code !== "write_consent") expect(needText(need(code), active()).act?.kind, code).toBe("yandex");
+    }
+    expect(needText(need("create_counter", { link: true, reason: "manual" }), active()).text).toContain("в аккаунте клиента");
+    expect(normalizeSiteSetup({ site: "https://a.example", offer: {}, values: {}, steps: {}, journal: [], needs: [{ code: "x", link: true }, { code: "y", link: "да" }] })!.needs.map((n) => n.link)).toEqual([true, false]);
+  });
+
+  it("«это аккаунт клиента» уходит только по своей кнопке, прежнее подтверждение само не повторяется", async () => {
+    const kept = { ...consent, actions: ["webmaster_add", "account_checked"] };
+    expect(startActions(active({ consent: kept }), [])).toEqual(["webmaster_add"]);
+    const startSiteSetup = vi.fn().mockResolvedValue(active());
+    show(active({ needs: [need("check_account")] }), { startSiteSetup });
+    await userEvent.click(await screen.findByRole("button", { name: "Это аккаунт клиента" }));
+    expect(startSiteSetup).toHaveBeenCalledWith("v1", ["counter_create", "webmaster_add", "account_checked"]);
+  });
+
+  it("задание помощнику: код, запрет удалять чужое, без паролей и без уже сделанного", () => {
+    const s = active({ steps: { counter: true, webmaster: false, code: false, data: false }, values });
+    const text = developerTask(s)!;
+    expect(text).toContain(values.counter_code);
+    expect(text).toContain(values.verification_tag);
+    expect(text).toContain("второй раз его не ставь");
+    const done = active({ steps: { counter: true, webmaster: true, code: false, data: false }, values });
+    expect(snippet(done)).toBe(values.counter_code);
+    expect(developerTask(active())).toBeNull();
+    for (const c of ["wordpress", "repo", "tilda", "bitrix", "static", "other"] as const) expect(codeSteps(c).length).toBeGreaterThan(1);
+  });
+
+  it("старая версия согласия: прежний список не переносится", () => {
+    expect(startActions(active({ consent: { ...consent, version: "v0", actions: ["install_repo", "counter_new"] } }), ["webmaster_add"])).toEqual(["webmaster_add"]);
+    expect(startActions(active({ consent: { ...consent, actions: ["counter_new", "install_repo"] } }), [])).toEqual(["install_repo"]);
+  });
+
+  it("ответ сервера: чужая ссылка отбрасывается, незнакомое состояние не считается успехом", () => {
+    expect(normalizeSiteSetup({ site: null })).toBeNull();
+    const s = normalizeSiteSetup({ site: "https://a.example", status: "что-то", offer: {}, values: {}, needs: [{ code: "approve_repo_pr", url: "javascript:alert(1)" }], journal: [{ id: "1", status: "новое", url: "https://github.com/o/r/pull/7" }], steps: { data: "да" } })!;
+    expect([s.status, s.needs[0].url, s.journal[0].status, s.journal[0].url, s.steps.data, s.journal[0].can_undo]).toEqual(["off", null, "unknown", "https://github.com/o/r/pull/7", false, false]);
+  });
+
+  it("запросы к серверу: пути, тело и адрес плагина", async () => {
+    const calls: [string, string, unknown][] = [];
+    const fetchFn = vi.fn(async (url: RequestInfo | URL, init?: RequestInit) => {
+      calls.push([init?.method ?? "GET", String(url), init?.body ? JSON.parse(String(init.body)) : null]);
+      return new Response(JSON.stringify({ site: null }), { status: 200, headers: { "Content-Type": "application/json" } });
+    });
+    const api = createHttpApi("https://api.example", fetchFn as unknown as typeof fetch);
+    await api.getSiteSetup();
+    await api.startSiteSetup("v1", ["counter_create"]);
+    await api.checkSiteSetup();
+    await api.stopSiteSetup();
+    await api.undoSiteSetup("a/b");
+    const base = "https://api.example/api/site/setup";
+    expect(calls).toEqual([["GET", base, null], ["POST", base, { version: "v1", actions: ["counter_create"] }], ["POST", `${base}/check`, null], ["DELETE", base, null], ["POST", `${base}/ops/a%2Fb/undo`, null]]);
+    expect(api.sitePluginUrl()).toBe("https://api.example/api/public/echo-ai-connect.zip");
+  });
+});

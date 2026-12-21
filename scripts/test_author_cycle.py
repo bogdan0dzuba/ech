@@ -647,13 +647,13 @@ class Settings(Base):
             return io.BytesIO(b'{"code": "ok", "month_left": 5}' if asked[-1]["client"] == "shop-a"
                               else b'{"code": "stale_brief", "month_left": null}')
 
-        before = ac.remote_tip(self.clone()[0], "author-state")
+        before = ast_.remote_tip(self.clone()[0], "author-state")
         with mock.patch.object(ac.ga.OPENER, "open", opened):
             code, data = self.main("status", ROUTER_AI_RU="k", ACTIONS_ID_TOKEN_REQUEST_URL="https://token.test/?v=1",
                                    ACTIONS_ID_TOKEN_REQUEST_TOKEN="t")
         self.assertEqual((code, data["admission"]), (0, {"shop-a": "ok", "shop-b": "server:stale_brief"}))
         self.assertEqual((len(asked), data["month_rub"], data["works"]), (2, "0", []))
-        self.assertEqual(ac.remote_tip(self.clone()[0], "author-state"), before)
+        self.assertEqual(ast_.remote_tip(self.clone()[0], "author-state"), before)
 
     def test_trial_stops_after_one_article_per_client(self):
         for _ in range(2):

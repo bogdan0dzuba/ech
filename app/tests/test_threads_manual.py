@@ -2,8 +2,7 @@
 from datetime import UTC, datetime
 
 import pytest
-from sqlalchemy import select, text
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy import select
 from test_publisher import SECRET, make_client, new_article, pub, variant
 
 from echo_api import brief
@@ -73,13 +72,12 @@ def test_final_text_limit_includes_tracking_link(db):
     assert err.value.code == "text_too_long"
 
 
-def test_database_forbids_automatic_threads(db):
-    _, aid = setup_threads(db)
-    with pytest.raises(IntegrityError):
-        db.execute(text("UPDATE publication SET mode = 'auto' WHERE article_id = :id AND channel = 'threads'"),
-                   {"id": aid})
-    db.rollback()
+def test_threads_defaults_to_manual_without_consent(db):
+    from echo_api import social_autopost
+
+    cid, aid = setup_threads(db)
     assert pub(db, aid, "threads").mode == "manual"
+    assert social_autopost.permitted_target(db, cid, "threads", T0, T0) is None
 
 
 def test_import_threads_variant(tmp_path):

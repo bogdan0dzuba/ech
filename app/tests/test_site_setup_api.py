@@ -243,20 +243,35 @@ def test_create_counter_error_mapping(reply, code):
 
 # ---------- право metrika:write ----------
 
-def test_write_scope_is_optional_and_follows_the_switch(web, db, monkeypatch):
+def test_write_scope_only_at_connect_and_only_with_the_switch(web, db, gw, monkeypatch):
     monkeypatch.delenv("ECHO_METRIKA_WRITE", raising=False)
 
     def asked(url):
         q = parse_qs(urlparse(url).query)
         return q["scope"][0].split(), q.get("optional_scope", [""])[0].split()
-    scope, optional = asked(begin(web))
-    assert y.WRITE_SCOPE not in scope + optional
+
+    def connect():
+        return web.post("/api/connections/yandex/start", headers=H).json()["url"]
+
+    def granted(cid):
+        db.expire_all()
+        return connections.get(db, cid).scopes.split()
+    gw.scope = None  # Яндекс при полной выдаче список прав не присылает
     sign_in(web)
+    cid = web.get("/api/me").json()["client"]["id"]
     for value in ("off", "yes", ""):
         monkeypatch.setenv("ECHO_METRIKA_WRITE", value)
-        scope, optional = asked(web.post("/api/connections/yandex/start", headers=H).json()["url"])
-        assert y.WRITE_SCOPE not in scope + optional
+        assert y.WRITE_SCOPE not in sum(asked(connect()), [])
     monkeypatch.setenv("ECHO_METRIKA_WRITE", "on")
-    for url in (web.post("/api/connections/yandex/start", headers=H).json()["url"], begin(web)):
-        scope, optional = asked(url)
-        assert y.WRITE_SCOPE not in scope and y.WRITE_SCOPE in optional  # отказ от права не ломает подключение
+    assert y.WRITE_SCOPE not in sum(asked(begin(web)), [])  # вход просит прежнее
+    sign_in(web, "code-3")
+    assert y.WRITE_SCOPE not in granted(cid)  # и выданным это право не считает
+    url = connect()
+    scope, optional = asked(url)
+    assert y.WRITE_SCOPE not in scope and y.WRITE_SCOPE in optional  # отказ от права не ломает подключение
+    r = web.get("/auth/yandex/callback", params={"code": "code-4", "state": parse_qs(urlparse(url).query)["state"][0]})
+    assert "connected" in r.headers["location"] and y.WRITE_SCOPE in granted(cid)
+    gw.scope = "login:info metrika:read webmaster:hostinfo webmaster:verify"  # галочку сняли: права нет
+    url = connect()
+    web.get("/auth/yandex/callback", params={"code": "code-5", "state": parse_qs(urlparse(url).query)["state"][0]})
+    assert y.WRITE_SCOPE not in granted(cid)

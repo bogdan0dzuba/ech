@@ -45,7 +45,7 @@ def complete(provider: str, scope: str | None) -> bool:
 def _requested(provider: str):
     # Сервис не прислал список прав (Яндекс при полной выдаче, Google по документации присылает всегда): выдано все,
     # что просило согласие; подключение просит все права чтения сразу, Google вместе с GA4 (решение подключения 19.12)
-    return (g.requested_for(True) or ()) if provider == GOOGLE else (*y.SCOPES, *y.write_scopes())
+    return (g.requested_for(True) or ()) if provider == GOOGLE else y.SCOPES
 
 
 REFRESH_MARGIN = 120  # секунд до конца срока, когда токен обновляем

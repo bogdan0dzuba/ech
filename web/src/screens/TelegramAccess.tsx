@@ -162,7 +162,7 @@ export function TelegramAccess() {
       {!loading && !data && <button className="btn" onClick={() => void reload()}>Повторить</button>}
       {!loading && data && <>
         {live && <dl className="stack small" style={{ margin: 0 }}>
-          <div><dt className="muted">Канал</dt><dd style={{ margin: 0 }}>{data.channel_title ?? data.channel ?? "Нет данных"}{data.channel && data.channel_title ? ` (${data.channel})` : ""}</dd></div>
+          <div><dt className="muted">Канал</dt><dd style={{ margin: 0 }}>{data.channel_title ?? data.channel ?? "Нет данных"}{data.channel && data.channel_title && data.channel !== data.channel_title ? ` (${data.channel})` : ""}</dd></div>
           <div><dt className="muted">Бот</dt><dd style={{ margin: 0 }}>{data.bot ?? "Нет данных"} {data.token_mask ?? ""}</dd></div>
           <div><dt className="muted">Последняя проверка</dt><dd style={{ margin: 0 }}>{data.checked_at ? fmtDate(data.checked_at) : "Нет данных"}</dd></div>
         </dl>}
@@ -171,7 +171,17 @@ export function TelegramAccess() {
         </Banner>}
         {live && data.connection_version && typeof data.autopost_enabled === "boolean" && (
           <div className="stack">
-            <p className="small">{data.status === "needs_action" ? "Чтобы возобновить автопубликацию, восстановите доступ." : `Автопубликация ${data.autopost_enabled ? "включена" : "выключена"}.`} После выхода новой статьи на сайте Echo отправит анонс в этот канал, если автопубликация включена. Для подготовки анонсов выберите Telegram в разделе «Каналы публикации». {company.on !== null && <Link to={company.on ? "/connect" : "/brief"}>{company.on ? "Открыть подключения" : "Открыть бриф"}</Link>}</p>
+            <p className="small">
+              {data.status === "needs_action" ? "Чтобы возобновить автопубликацию, восстановите доступ."
+                : data.autopost_enabled ? "Автопубликация включена. Анонсы новых статей выйдут в этом канале после публикации на сайте."
+                  : "Автопубликация выключена. При включении в канал будут поступать только анонсы новых статей."}
+            </p>
+            <p className="small muted">
+              Для подготовки анонсов выберите Telegram в разделе «Каналы публикации».{" "}
+              {company.on !== null && <Link to={company.on ? "/connect" : "/brief"}>
+                {company.on ? "Открыть подключения" : "Открыть бриф"}
+              </Link>}
+            </p>
             {owner && data.status === "needs_action" && <button className="btn" disabled={busy} onClick={() => void setAutopost(false)}>Выключить автопубликацию</button>}
             {owner && data.status === "active" && !autopostConfirm && <div>
               <button className="btn" disabled={busy} onClick={() => data.autopost_enabled ? void setAutopost(false) : setAutopostConfirm(data.connection_version ?? null)}>

@@ -2,13 +2,13 @@
 
 Маршруты аккаунта, а не проекта: проект здесь не выбирается заголовком. Идентификатор чужого проекта и несуществующий
 дают одинаковый 404 project_not_found. В режиме «поддержка» все четыре закрыты (403 support_forbidden)."""
-from fastapi import APIRouter, Depends, HTTPException, Request, Response
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field, StrictStr
 from sqlalchemy.orm import Session
 
 from echo_api import projects, site_plan_service
-from echo_api.api_routes import Account, _project_of, account, normalize_site_url
+from echo_api.api_routes import Account, account, normalize_site_url
 from echo_api.auth_routes import put_cookie
 from echo_api.config import Settings, get_settings
 from echo_api.database import get_db
@@ -23,15 +23,36 @@ def _remember(response: Response, project_id, settings: Settings) -> None:
     put_cookie(response, projects.COOKIE, str(project_id), settings, "/", projects.COOKIE_DAYS * 86400)
 
 
+def _current_id(db, acc, request):
+    try:
+        return projects.current_project(db, acc.user, request.headers.get(projects.HEADER),
+                                        request.cookies.get(projects.COOKIE))[0].id
+    except projects.ProjectError as error:
+        raise HTTPException(403 if error.code == "no_client" else 404, error.code) from None
+
+
 def _listing(db: Session, acc: Account, request: Request) -> dict:
-    current_id = _project_of(request, db, acc.user)[0].id
+    current_id = _current_id(db, acc, request)
     return {"projects": projects.listing(db, acc.user, current_id), "current": str(current_id),
             "limit": projects.MAX_OWNED}
 
 
 @router.get("")
-def list_projects(request: Request, acc: Account = Depends(account), db: Session = Depends(get_db)):
-    return JSONResponse(_listing(db, acc, request), headers=NO_STORE)
+def list_projects(
+    request: Request,
+    acc: Account = Depends(account),
+    db: Session = Depends(get_db),
+    q: str | None = Query(default=None, max_length=200),
+    limit: int | None = Query(default=None, ge=1, le=projects.MAX_PAGE),
+    offset: int | None = Query(default=None, ge=0, le=2_147_483_647),
+):
+    """Без параметров сохраняет прежний ответ. Поиск и страницы включаются параметрами."""
+    if q is None and limit is None and offset is None:
+        return JSONResponse(_listing(db, acc, request), headers=NO_STORE)
+    current_id = _current_id(db, acc, request)
+    result = projects.page(db, acc.user, current_id, q or "", limit or 50, offset or 0)
+    result.update(current=str(current_id), owned_limit=projects.MAX_OWNED)
+    return JSONResponse(result, headers=NO_STORE)
 
 
 class CreateBody(BaseModel):
@@ -122,3 +143,4 @@ def rename_project(
     projects.rename(db, acc.user, client, name)
     urls = projects.site_urls(db, [client.id])
     return JSONResponse(projects.view(client, role, urls.get(client.id), client.id), headers=NO_STORE)
+

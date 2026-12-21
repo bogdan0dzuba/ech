@@ -8,6 +8,7 @@
    повторная проверка в задании выката до любого изменения на сервере, очередь queue: max, живые проверки только после
    переключения. Мутации этих мест deploy.yml ловятся здесь.
 """
+import base64
 import http.server
 import json
 import os
@@ -23,10 +24,14 @@ import yaml
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "scripts"))
 import deploy_auto_gate as g  # noqa: E402
+import migration_gate  # noqa: E402
 
 DEPLOY = ROOT / ".github" / "workflows" / "deploy.yml"
 REPO = "o/r"
 A, B, C = "a" * 40, "b" * 40, "c" * 40
+VERSIONS = "app/migrations/versions/"
+ADDITIVE = (ROOT / VERSIONS / "0103_team_alert_chat.py").read_text(encoding="utf-8")
+DESTRUCTIVE = ADDITIVE.replace("def upgrade() -> None:\n", "def upgrade() -> None:\n    op.drop_table('client')\n")
 
 
 def job(name, conclusion, switch=None):
@@ -47,6 +52,11 @@ def rolled_back(conclusion="success"):
             job(g.ROLLBACK_JOB, conclusion)]
 
 
+def content(text):
+    # GitHub отдает base64 с переносами строк
+    return {"type": "file", "encoding": "base64", "content": base64.encodebytes(text.encode()).decode()}
+
+
 class FakeApi:
     def __init__(self):
         self.freeze = []
@@ -54,6 +64,16 @@ class FakeApi:
         self.cmp = {}
         self.fail = set()
         self.calls = []
+        self.contents = {}  # "путь?ref=sha" -> ответ contents API
+        self.history = {}  # путь -> коммиты файла (по умолчанию один: добавлен и не правился)
+
+    def add_migrations(self, a, b, *extra, **texts):
+        """Сравнение a...b с новыми файлами миграций name=текст (status added) и прочими путями extra."""
+        self.set_cmp(a, b, "ahead", *extra)
+        for name, text in texts.items():
+            path = VERSIONS + name.lstrip("_") + ".py"
+            self.cmp["%s...%s" % (a, b)]["files"].append({"filename": path, "status": "added"})
+            self.contents["%s?ref=%s" % (path, b)] = content(text)
 
     def set_cmp(self, a, b, status, *files, prev=None):
         fl = [{"filename": f} for f in files]
@@ -78,6 +98,12 @@ class FakeApi:
             if key not in self.cmp:
                 raise RuntimeError("HTTP 404")
             return self.cmp[key]
+        if path.startswith("repos/%s/contents/" % REPO):
+            return self.contents[path.split("/contents/")[1]]
+        if path.startswith("repos/%s/commits?path=" % REPO):
+            name, rest = path.split("?path=")[1].split("&", 1)
+            assert rest == "sha=%s&per_page=2" % B, path
+            return self.history.get(name, [{"sha": B}])
         raise AssertionError("неожиданный запрос " + path)
 
 
@@ -221,6 +247,77 @@ class GateTests(unittest.TestCase):
     def test_migration_is_release_path_and_manual(self):
         self.api.set_cmp(A, B, "ahead", "app/migrations/versions/0090_x.py")
         self.assertManual(self.decide(), "app/migrations/versions/0090_x.py")
+
+    def test_new_additive_migrations_go(self):
+        self.api.add_migrations(A, B, "app/echo_api/main.py", _0200_a=ADDITIVE, _0201_b=ADDITIVE)
+        r = self.decide()
+        self.assertGo(r)
+        self.assertIn("миграции только добавляющие: 0200_a.py, 0201_b.py", r[2])
+        # текст читается из выкатываемого коммита, а не из вершины main
+        self.assertIn("repos/o/r/contents/%s0200_a.py?ref=%s" % (VERSIONS, B), self.api.calls)
+
+    def test_one_non_additive_migration_stops_all(self):
+        self.assertEqual(migration_gate.reasons(ADDITIVE), [])
+        self.api.add_migrations(A, B, _0200_a=ADDITIVE, _0201_b=DESTRUCTIVE)
+        r = self.decide()
+        self.assertManual(r, "0201_b.py (строка")
+        self.assertIn("op.drop_table", r[2])
+        self.assertNotIn("0200_a.py", r[2])
+
+    def test_additive_migration_with_other_manual_path_stops(self):
+        for f in ("ops/echo-ctl", "app/requirements.lock", "app/alembic.ini", "app/migrations/env.py"):
+            self.api.add_migrations(A, B, f, _0200_a=ADDITIVE)
+            self.assertManual(self.decide(), f)
+
+    def test_changed_removed_or_moved_migration_stops(self):
+        # текст добавляющий, но файл не новый: на сервере эта ревизия могла быть уже применена
+        path = VERSIONS + "0103_x.py"
+        for status in ("modified", "removed", "renamed", "copied", "changed", None):
+            self.api.add_migrations(A, B, _0103_x=ADDITIVE)
+            f = self.api.cmp["%s...%s" % (A, B)]["files"][-1]
+            f["status"] = status
+            self.assertManual(self.decide(), path)
+        for prev in (VERSIONS + "0102_x.py", "docs/0103_x.py"):
+            self.api.add_migrations(A, B, _0103_x=ADDITIVE)
+            f = self.api.cmp["%s...%s" % (A, B)]["files"][-1]
+            f.update(status="renamed", previous_filename=prev)
+            self.assertManual(self.decide(), path)
+
+    def test_other_new_files_in_migrations_stop(self):
+        for name in ("app/migrations/x.py", VERSIONS + "x.py", VERSIONS + "0200_x.txt", VERSIONS + "sub/0200_x.py",
+                     VERSIONS + "0200_x.py?ref=main", VERSIONS + "0200_X.py"):
+            self.api.cmp["%s...%s" % (A, B)] = {"status": "ahead", "files": [{"filename": name, "status": "added"}]}
+            self.assertManual(self.decide(), name)
+        self.assertFalse([c for c in self.api.calls if "/contents/" in c])
+
+    def test_unreadable_migration_stops(self):
+        path = "%s0200_a.py?ref=%s" % (VERSIONS, B)
+        for answer in ([], {}, {"type": "symlink"}, dict(content(ADDITIVE), encoding="none", content=""),
+                       dict(content(ADDITIVE), content="")):
+            self.api.add_migrations(A, B, _0200_a=ADDITIVE)
+            self.api.contents[path] = answer
+            self.assertManual(self.decide(), "не удалось прочитать файл")
+        self.api.add_migrations(A, B, _0200_a=ADDITIVE)
+        self.api.fail.add("/contents/")
+        self.assertManual(self.decide(), "не удалось прочитать файл")
+
+    def test_migration_edited_after_merge_stops(self):
+        # прошлый выкат мог упасть после миграции: прежний текст применен, правку alembic не повторит
+        path = VERSIONS + "0200_a.py"
+        self.api.add_migrations(A, B, _0200_a=ADDITIVE)
+        self.api.history[path] = [{"sha": B}, {"sha": C}]
+        self.assertManual(self.decide(), "правили после слияния")
+        for answer in ([], {}, None):
+            self.api.history[path] = answer
+            self.assertManual(self.decide(), "не удалось прочитать файл")
+
+    def test_additive_migration_keeps_other_stops(self):
+        self.api.add_migrations(A, B, _0200_a=ADDITIVE)
+        self.api.freeze = [{"number": 7}]
+        self.assertManual(self.decide(), "стоп-кран")
+        self.api.freeze = []
+        self.api.runs = [(12, rolled_back()), (10, deployed())]
+        self.assertManual(self.decide(), "ручной откат")
 
     def test_rollback_still_stops_release_change(self):
         self.api.runs = [(11, rolled_back()), (10, deployed())]
@@ -555,6 +652,19 @@ class CliTests(unittest.TestCase):
         self.assertIn("ref = %s)" % B, out)
         self.assertNotIn("ref = main", out)
 
+    def test_new_migration_cli(self):
+        # скрипт целиком, обе стадии: добавляющая миграция выкатывается, с удалением нет
+        name = VERSIONS + "0200_x.py"
+        self.put("compare_%s...%s" % (A, B), {"status": "ahead", "files": [{"filename": name, "status": "added"}]})
+        self.put("commits?path=" + name, [{"sha": B}])
+        for text, want in ((ADDITIVE, (0, "true")), (DESTRUCTIVE, (1, "false"))):
+            self.put("contents_%s?ref=%s" % (name, B), content(text))
+            for stage in ("verify", "deploy"):
+                rc, go, out = self.run_gate("--stage", stage, "--prev", A, B)
+                self.assertEqual((rc, go), want, out)
+        self.assertIn("op.drop_table", out)
+        self.assertIn("ref = %s)" % B, out)
+
     def test_rollback_annotation_names_no_sha(self):
         # после ручного отката выбранный коммит содержит откаченный код: его SHA в аннотации быть не должно
         Handler.body = (A + "\n").encode()
@@ -700,6 +810,7 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual(checkout["with"]["ref"], "${{ github.sha }}")
         self.assertIn("scripts/deploy_auto_gate.py", checkout["with"]["sparse-checkout"])
         self.assertIn("scripts/wait-checks.sh", checkout["with"]["sparse-checkout"])
+        self.assertIn("scripts/migration_gate.py", checkout["with"]["sparse-checkout"])
         names = [s.get("id") or s.get("name") for s in v["steps"]]
         wait = "Обязательные проверки CI этого коммита прошли"
         self.assertLess(names.index(names[0]), names.index("latest"))
@@ -836,6 +947,21 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual(d["permissions"].get("actions"), "read")
         self.assertEqual(d["permissions"].get("issues"), "read")
         self.assertEqual(d["outputs"]["switched"].replace(" ", ""), "${{steps.switch.outcome=='success'}}")
+
+    def test_backup_and_restore_check_before_migration(self):
+        """Решение 1250: автовыкат миграции не обходит копию. Миграция только через echo-ctl migrate до
+        переключения; там условие проверенного восстановления, свежая копия и ее проверка раньше alembic upgrade."""
+        st = self.jobs["deploy"]["steps"]
+        mig = [i for i, s in enumerate(st) if "echo-ctl migrate" in s.get("run", "")]
+        self.assertEqual(len(mig), 1)
+        self.assertLess(mig[0], [s.get("id") for s in st].index("switch"))
+        self.assertNotIn("event_name", st[mig[0]]["run"] + st[mig[0]]["if"])  # порядок один для людей и автомата
+        self.assertFalse(st[mig[0]].get("continue-on-error"))
+        ctl = (ROOT / "ops" / "echo-ctl").read_text(encoding="utf-8")
+        body = ctl.split("\n  migrate)\n")[1].split(";;")[0]
+        order = [body.index(x) for x in ('"$BACKUP" gate || die', '"$BACKUP" run\n', '"$BACKUP" verify-remote\n',
+                                         "-m alembic upgrade head")]
+        self.assertEqual(order, sorted(order))
 
     def test_journal_marks_skipped_when_gate_stopped(self):
         j = step(self.jobs, "deploy", lambda s: s.get("name") == "Журнал выката на сервере")

@@ -33,7 +33,7 @@ function restore(def: SectionDef, saved: BriefData, stored: SectionDraft | null)
 }
 
 /** Раздел анкеты с кнопкой «Сохранить раздел». Экспорт: каналы и контакт при включенном «О компании» живут на других экранах (BriefPart.tsx). */
-export function Section({ def, saved, owner, onSaved, onDirty }: { def: SectionDef; saved: BriefData; owner: string | null; onSaved: (b: BriefDto) => void; onDirty?: (id: string, dirty: boolean) => void }) {
+export function Section({ def, saved, owner, onSaved, onDirty, readOnly = false }: { def: SectionDef; saved: BriefData; owner: string | null; onSaved: (b: BriefDto) => void; onDirty?: (id: string, dirty: boolean) => void; readOnly?: boolean }) {
   const api = useApi();
   const [initial] = useState(() => restore(def, saved, owner ? loadSectionDraft(owner, def.id) : null));
   const [edits, setEdits] = useState<Edits>(initial);
@@ -170,6 +170,7 @@ export function Section({ def, saved, owner, onSaved, onDirty }: { def: SectionD
             className: `input ${found.length || tooLong ? "invalid" : ""}`,
             value: shown(f.id),
             onChange: (e: { target: { value: string } }) => edit(f.id, e.target.value),
+            readOnly,
             placeholder: f.placeholder,
             "aria-invalid": found.length > 0 || !!tooLong,
             "aria-describedby": `${id}-d`,
@@ -193,6 +194,7 @@ export function Section({ def, saved, owner, onSaved, onDirty }: { def: SectionD
                     <label className="row" key={c}>
                       <input
                         type="checkbox"
+                        disabled={readOnly}
                         checked={parseChannels(shown(f.id)).includes(c)}
                         onChange={(e) => {
                           const now = parseChannels(shown(f.id)).filter((x) => x !== c);
@@ -227,11 +229,13 @@ export function Section({ def, saved, owner, onSaved, onDirty }: { def: SectionD
         })}
       </div>
       {error && <Banner kind="crit">{error}</Banner>}
-      <div className="row">
-        <button className="btn primary" onClick={() => void save()} disabled={busy || !dirty || hasOver}>
-          {busy ? "Сохраняем…" : "Сохранить раздел"}
-        </button>
-      </div>
+      {!readOnly && (
+        <div className="row">
+          <button className="btn primary" onClick={() => void save()} disabled={busy || !dirty || hasOver}>
+            {busy ? "Сохраняем…" : "Сохранить раздел"}
+          </button>
+        </div>
+      )}
     </section>
   );
 }
@@ -250,6 +254,7 @@ export default function Brief() {
   // вместо данных клиента (приемка PR 705, С3).
   const me = session?.state.status === "ready" ? session.state.me : null;
   const owner = me && !me.support ? draftOwner(me.user.id, me.client.id) : null;
+  const readOnly = Boolean(me?.support); // бриф клиента только для просмотра (Issue #623); запись отклонит и сервер
 
   if (q.status === "loading") return (<><PageHead title="Бриф о компании" /><LoadingBlock rows={5} label="Загружаем бриф" /></>);
   if (q.status === "error") return (<><PageHead title="Бриф о компании" /><ErrorState title="Не удалось загрузить бриф" hint={errorText(q.error)} onRetry={q.retry} /></>);
@@ -262,8 +267,9 @@ export default function Brief() {
       <Banner kind={filled ? "info" : "warn"}>
         {filled ? "Обязательные поля заполнены." : "Для запуска нужны поля с пометкой «обязательно»."} Последнее сохранение: {fmtDate(brief.updated_at)}.
       </Banner>
+      {readOnly && <Banner kind="admin">Режим поддержки: бриф клиента только для просмотра, поля не редактируются.</Banner>}
       {BRIEF_SECTIONS.map((s) => (
-        <Section key={s.id} def={s} saved={brief.data} owner={owner} onSaved={setOverride} onDirty={onDirty} />
+        <Section key={s.id} def={s} saved={brief.data} owner={owner} onSaved={setOverride} onDirty={onDirty} readOnly={readOnly} />
       ))}
       <BriefPublicCard version={brief.updated_at} dirty={Object.values(dirtySections).some(Boolean)} />
     </>

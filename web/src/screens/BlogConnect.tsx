@@ -50,6 +50,12 @@ function SentButton({ busy, onClick }: { busy: boolean; onClick: () => void }) {
 
 const BADGE: Record<Tone, BadgeTone | undefined> = { ok: "ok", info: "accent", warn: "warn", crit: "crit", neutral: undefined };
 
+/** Состояние одной строкой: его показывает и свернутая строка «Настроек». */
+export interface BlogStatus {
+  title: string;
+  tone: BadgeTone | undefined;
+}
+
 async function copy(text: string, ok: string): Promise<boolean> {
   try {
     await navigator.clipboard.writeText(text);
@@ -68,7 +74,7 @@ async function copy(text: string, ok: string): Promise<boolean> {
  * не считается. Задание ИИ-агенту и ТЗ разработчику собирает connectPrompts.ts (одноразовое подключение, без паролей).
  * onLater: что делать после «Подключить позже» (в мастере: следующий шаг).
  */
-export function BlogConnect({ onLater }: { onLater?: () => void }) {
+export function BlogConnect({ onLater, onStatus }: { onLater?: () => void; onStatus?: (status: BlogStatus | null) => void }) {
   const api = useApi();
   const me = useMe();
   const { refresh } = useSession();
@@ -116,12 +122,17 @@ export function BlogConnect({ onLater }: { onLater?: () => void }) {
     if ((method === "github_app" && githubChoosePending()) || (method === "wordpress" && params.get("wordpress"))) setPanel("auto");
   }, [method, params]);
 
+  const shown = site && pc ? statusView(pc, Date.now(), effectiveEngine(site, probe)) : null;
+  const shownTitle = shown?.title ?? (loadError ? "Нет данных" : null);
+  const shownTone = shown ? BADGE[shown.tone] : undefined;
+  useEffect(() => onStatus?.(shownTitle ? { title: shownTitle, tone: shownTone } : null), [onStatus, shownTitle, shownTone]);
+
   if (!site) return null;
 
   const addr = blogAddress(site, probe);
   const ctx = connectContext(site, probe, window.location.origin, tildaReady);
   const engine = effectiveEngine(site, probe);
-  const view = pc ? statusView(pc, Date.now(), engine) : null;
+  const view = shown;
   const connected = pc?.state === "connected" || pc?.state === "team_pending";
   const primary = primaryAction(method, engine);
   const autoLabel = method === "github_app" || method === "wordpress" || method === "subdomain" || method === "tilda" ? AUTO_LABEL[method] : null;

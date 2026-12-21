@@ -23,7 +23,7 @@
 (согласованный план не старше брифа, есть темы без статьи). Внутри одного вида первым идет клиент, у которого дольше
 всего ничего не происходило (обход по кругу), чтобы один клиент не держал остальных.
 
-Коды без работы (`reason`): `no_input` (нет brief-public.md или site-pages.tsv), `in_progress` (ветка автора без
+Коды без работы (`reason`): `no_input` (нет брифа или site-pages.tsv, бриф пуст или не UTF-8), `in_progress` (ветка автора без
 PR, моложе ABANDON_H), `plan_pr_open` (открыт перенос входа человеком), `stuck` (PR без итога старше STUCK_H или
 попыток вида за REJECT_DAYS дней не меньше MAX_REJECTS: нужен человек, клиент пропускается), `plan_stale` (бриф
 менялся позже плана), `plan_error`, `waiting_plan` (набор есть, клиент не согласовал план), `needs_specialist`
@@ -151,20 +151,28 @@ def topic_set_shas(cdir: Path) -> set:
 
 
 def plan_state(repo: Path, cdir: Path) -> dict:
-    """Согласованный план: сколько тем ждут статьи. Устаревший (бриф попал в main позже плана) не годится: статьи по
-    нему отвергнет CI по brief_sha, а новый план клиент еще не согласовал."""
+    """Смена брифа после плана требует нового согласования до выдачи статей."""
     plan = _file(cdir, "plan.tsv")
     if plan is None:
         return {"state": "none"}
-    tb = last_commit_time(repo, f"content/{cdir.name}/brief-public.md")
-    tp = last_commit_time(repo, f"content/{cdir.name}/plan.tsv")
-    if tb is not None and tp is not None and tb > tp:
+    # Порядок появления файлов в main задают коммиты, не часы автора или раннера.
+    # Если последним меняли только бриф, план устарел. Совместный коммит допустим.
+    paths = (f"content/{cdir.name}/brief-public.md", f"content/{cdir.name}/plan.tsv")
+    log = ("log", "--first-parent", "-1", "--format=%H", "HEAD", "--")
+    latest = _git(repo, *log, *paths)
+    latest_plan = _git(repo, *log, paths[1])
+    if (not latest or not latest_plan or _git(repo, "rev-parse", "--is-shallow-repository") != "false\n"
+            or _git(repo, "--no-optional-locks", "status", "--porcelain", "--ignored", "--", *paths) != ""):
+        return {"state": "error", "detail": "не подтверждена история плана и брифа"}
+    if latest != latest_plan:
         return {"state": "stale"}
     try:
         topics, _notes = ga.load_plan(cdir)
         have, _per_day = ga.existing_articles(cdir)
     except ga.GenError as exc:
         return {"state": "error", "detail": str(exc).splitlines()[0][:200]}
+    if not topics:
+        return {"state": "error", "detail": "в плане нет ни одной полной карточки"}
     role = ga.ca.specialist_in_dir(cdir)
     unwritten = [t for t in topics if t.slug not in have]
     waiting = sum(t.ymyl != "нет" and role is None for t in unwritten)
@@ -245,15 +253,27 @@ def client_item(repo: Path, cdir: Path, info: dict) -> dict:
     if brief is None or pages is None:
         item["reason"] = "no_input"
         return item
-    full = hashlib.sha256(brief.read_bytes()).hexdigest()
+    try:
+        raw = brief.read_bytes()
+        valid = bool(raw.decode("utf-8").strip())
+    except (OSError, UnicodeDecodeError):
+        valid = False
+    if not valid:
+        item["reason"] = "no_input"
+        return item
+    full = hashlib.sha256(raw).hexdigest()
     has_topics = full in topic_set_shas(cdir)
-    plan = plan_state(repo, cdir)
+    try:
+        plan = plan_state(repo, cdir)
+    except (OSError, UnicodeDecodeError):
+        plan = {"state": "error", "detail": "не удалось прочитать файлы для проверки плана"}
     item.update(topic_set=has_topics, plan=plan["state"], rejected=dict(rejected))
     if plan["state"] == "ok":
         item.update(plan_topics=plan["topics"], pending=plan["pending"],
                     needs_specialist=plan["needs_specialist"], marked=plan["marked"])
     if plan["state"] == "error":
-        item["detail"] = plan["detail"]
+        item.update(reason="plan_error", detail=plan["detail"])
+        return item
     # 2. Новая работа: предел попыток держит вне очереди клиента, у которого вид работы не получается
     if plan["state"] == "ok" and plan["pending"]:
         if rejected.get("gen", 0) >= MAX_REJECTS:
@@ -272,7 +292,7 @@ def client_item(repo: Path, cdir: Path, info: dict) -> dict:
         else:
             item["action"] = "topics"
         return item
-    item["reason"] = {"stale": "plan_stale", "error": "plan_error"}.get(plan["state"], "waiting_plan")
+    item["reason"] = "plan_stale" if plan["state"] == "stale" else "waiting_plan"
     return item
 
 

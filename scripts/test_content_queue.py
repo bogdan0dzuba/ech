@@ -425,6 +425,40 @@ class Queue(Base):
         self.assertEqual(i["plan"], "stale")
         self.assertEqual(i["action"], "topics")  # набора по новому брифу нет: новый план начинается с него
 
+    def test_brief_after_plan_same_second_or_backdated_is_stale(self):
+        self.client()
+        self.plan("kuhni", [ROW])
+        self.commit()
+        previous = self.t
+        for offset in (0, -3600):
+            with self.subTest(offset=offset):
+                self.t = previous + offset - 100  # commit() прибавляет 100 секунд
+                self.topics("kuhni", self.client(brief=BRIEF + str(offset)))
+                self.commit()
+                result = self.run_queue()
+                self.assertEqual(self.one(result)["reason"], "plan_stale")
+                self.assertIsNone(result["next"])
+
+    def test_plan_after_brief_with_older_clock_is_current(self):
+        self.client()
+        self.commit()
+        self.t -= 3600
+        self.plan("kuhni", [ROW])
+        self.commit()
+        self.assertEqual(self.one(self.run_queue())["action"], "articles")
+
+    def test_bad_brief_does_not_stop_other_clients(self):
+        for slug, raw in (("empty", b"  \n"), ("bad", b"\xff")):
+            self.client(slug)
+            self.plan(slug, [ROW])
+            (self.repo / "content" / slug / "brief-public.md").write_bytes(raw)
+        self.client("other")
+        self.commit()
+        result = self.run_queue()
+        self.assertEqual(result["next"]["slug"], "other")
+        for slug in ("empty", "bad"):
+            self.assertEqual(self.one(result, slug)["reason"], "no_input")
+
     def test_stale_plan_with_new_topics_waits(self):
         self.client()
         self.plan("kuhni", [ROW])
@@ -485,10 +519,43 @@ class Queue(Base):
             self.assertNotIn(secret, out)
         self.assertEqual(json.loads(out)["next"]["action"], "articles")
 
-    def test_without_git_history_plan_not_stale(self):
+    def test_without_git_history_plan_is_not_dispatched(self):
         self.client()
         self.plan("kuhni", [ROW])  # не закоммичено: времени коммита нет
-        self.assertEqual(self.one(self.run_queue())["plan"], "ok")
+        result = self.run_queue()
+        self.assertEqual(self.one(result)["reason"], "plan_error")
+        self.assertIsNone(result["next"])
+
+    def test_shallow_clone_does_not_authorize_old_plan(self):
+        self.client()
+        self.plan("kuhni", [ROW])
+        self.commit()
+        self.client(brief=BRIEF + "Новые сведения")
+        self.commit()
+        with tempfile.TemporaryDirectory() as dest:
+            self.git("clone", "--depth", "1", self.repo.as_uri(), dest)
+            result = cq.build(Path(dest), [], now=self.now)
+            self.assertEqual(self.one(result)["reason"], "plan_error")
+            self.assertIsNone(result["next"])
+
+    def test_unreadable_or_incomplete_plan_does_not_stop_other_clients(self):
+        for slug, raw in (("bad", b"\xff"), ("empty", b"# slug\n"), ("short", b"slug\tquery\n")):
+            self.client(slug)
+            self.plan(slug, [ROW])
+            (self.repo / "content" / slug / "plan.tsv").write_bytes(raw)
+        self.client("other")
+        self.commit()
+        result = self.run_queue()
+        self.assertEqual(result["next"]["slug"], "other")
+        for slug in ("bad", "empty", "short"):
+            self.assertEqual(self.one(result, slug)["reason"], "plan_error")
+
+    def test_uncommitted_brief_does_not_authorize_old_plan(self):
+        self.client()
+        self.plan("kuhni", [ROW])
+        self.commit()
+        self.client(brief=BRIEF + "Новые сведения")
+        self.assertEqual(self.one(self.run_queue())["reason"], "plan_error")
 
 
 class Contract(unittest.TestCase):

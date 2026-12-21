@@ -1,8 +1,10 @@
 import { useState } from "react";
 import type { SiteProbe } from "../api/types";
+import { useSessionOptional } from "../auth/session";
 import { foundRows, LABEL, providerAccess, type FoundRow } from "../found";
 import { providerHasSteps, UNKNOWN_PROVIDER_HINT, UNKNOWN_PROVIDER_QUESTION } from "../providers";
 import { Badge, fmtDate } from "../ui/kit";
+import { ConnectAccessHelp } from "./ConnectAccessHelp";
 import { ProviderGuide } from "./ProviderGuide";
 
 /** Статус показан словом (метка) и цветом: цвет не единственный признак. */
@@ -12,11 +14,13 @@ function StatusBadge({ row }: { row: FoundRow }) {
 }
 
 /**
- * Карточка «Что мы нашли» (Issue #496, #498): простыми словами, что проба увидела на сайте и у домена. Все данные из пробы,
- * сетевых запросов экран не делает. «Не удалось проверить» и «Не проверялось» показываются отдельно от «Не нашли».
+ * Карточка «Что мы нашли» (Issue #496, #498): простыми словами, что проба увидела на сайте и у домена. Строки из пробы;
+ * следующий шаг по доступам (ConnectAccessHelp) учитывает еще подключения и сайт из сеанса. Сетевых запросов экран не делает. «Не удалось проверить» и «Не проверялось» показываются отдельно от «Не нашли».
  */
 export function Found({ probe }: { probe: SiteProbe }) {
   const [open, setOpen] = useState(false);
+  const session = useSessionOptional();
+  const me = session?.state.status === "ready" ? session.state.me : undefined;
   const rows = foundRows(probe);
   const access = providerAccess(probe);
   // Выбор шагов: у провайдера с подтвержденным путем кнопка «как добавить запись»; без шагов (RU-CENTER, REG.RU хостинг) только справка;
@@ -51,6 +55,7 @@ export function Found({ probe }: { probe: SiteProbe }) {
           {UNKNOWN_PROVIDER_QUESTION} {UNKNOWN_PROVIDER_HINT} Если не уверены, напишите нам.
         </p>
       )}
+      <ConnectAccessHelp key={probe.url} probe={probe} me={me} />
       {canGuide && (
         <div className="stack">
           <div>

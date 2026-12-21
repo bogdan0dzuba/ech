@@ -27,6 +27,8 @@ export interface Connection {
   reason?: ConnectionReason | null;
   /** Последняя ежедневная проверка живости токена (ISO). null = еще не проверяли. */
   checked_at?: string | null;
+  /** Доступ дал клиент по ссылке (docs/CABINET.md, «Запросить доступы»): заново его дает он же, а не сотрудник своим аккаунтом. */
+  delegated?: boolean;
 }
 
 export type ConnectionReason = "scopes_missing" | "refresh_rejected" | "no_refresh_token" | "api_rejected";
@@ -1333,6 +1335,8 @@ export interface WebmasterStatus {
   host_id: string | null;
   host_url: string | null;
   host_mismatch: boolean;
+  /** Доступ дан по ссылке, а связь аккаунта с сайтом не доказана: до добавления сайта сотрудник проверяет, чей это аккаунт. */
+  unproven?: boolean;
   state: WebmasterState | null;
   method: string | null;
   fail_reason: string | null;
@@ -2938,7 +2942,7 @@ export interface StrategyResult {
 export interface StrategyState {
   site: string | null;
   strategy: { version: number; built_at: string | null; plan_sha: string; approved: boolean; approved_at: string | null; result: StrategyResult;
-    /** Согласованный план: `waiting` (архив для подготовки статей еще не выгружен) или `handed` (выгружен, `handed_at`). Не согласован: null (Issue #548). */
+    /** Передача плана (#548). `waiting` до подтверждения, `handed` после сверки манифеста или ручной выдачи архива (`handed_at`). Без статуса возвращается null. */
     generation?: { state: "waiting" | "handed"; handed_at: string | null } | null;
     /** Плановые даты, этап подготовки по каждой теме и резерв для замены (приоритет 3 владельца 18.12.2026). */
     plan?: StrategyPlanView | null } | null;
@@ -3399,7 +3403,26 @@ export interface ServiceActivationBody {
   enabled: boolean;
 }
 
+/** lost: доступ по ссылке был и перестал работать, нужна новая ссылка. */
+export type AccessLinkStatus = "pending" | "connected" | "skipped" | "failed" | "waiting" | "missing" | "lost";
+export type AccessLinkReason = "denied" | "scopes" | "other_account" | "unavailable" | "too_many" | "saved" | "unproven";
+export interface AccessLink {
+  active: boolean;
+  domain: string;
+  yandex: AccessLinkStatus;
+  google: AccessLinkStatus;
+  /** Почему шаг не удался или на что посмотреть; null = причины нет или она неизвестна. */
+  reasons: Record<"yandex" | "google", AccessLinkReason | null>;
+  expires_at: string | null;
+  /** Возвращается только при выпуске. */
+  url?: string;
+}
+
 export interface Api {
+  getAccessLink(): Promise<AccessLink>;
+  /** forget: прежний доступ к Яндексу потерян насовсем, снять выбранные счетчик и сайт Вебмастера. */
+  issueAccessLink(domain: string, forget?: boolean): Promise<AccessLink>;
+  revokeAccessLink(domain: string): Promise<AccessLink>;
   listOrganizations(): Promise<OrganizationData>;
   renameOrganization(id: string, input: { label: string; expected_version: string | null }): Promise<OrganizationData>;
   createOrganization(label: string): Promise<OrganizationData>;

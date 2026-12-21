@@ -1,5 +1,6 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
+import { ACCESS_INVITE_PATH } from "../accessLink";
 import { useApi } from "../api/context";
 import { beginConnect } from "../auth/login";
 import { CONNECTIONS_PATH } from "../connectReturn";
@@ -10,6 +11,7 @@ import { EMAIL_USER_YANDEX_HINT, needsYandexHint, yandex } from "../setup";
 import { Banner, PageHead, type Tone, toast } from "../ui/kit";
 import { CONNECTION_STATUS } from "../ui/status";
 import { QuickSite } from "./QuickSite";
+import AccessInvite from "./AccessInvite";
 import { BriefPartIfMoved } from "./BriefPart";
 import "./connections-screen.css";
 
@@ -205,6 +207,7 @@ export function Connections() {
                 index={i}
                 open={i === cur}
                 needsHint={r.id === "yandex" && needsYandexHint(me)}
+                byLink={r.id === "yandex" && Boolean(ya?.delegated)}
                 reconnect={Boolean(ya && ya.status !== "not_connected")}
                 confirming={r.v ? confirming === r.v.id : false}
                 busy={r.v ? busy === r.v.id : false}
@@ -227,6 +230,7 @@ export function Connections() {
             ))}
           </ol>
         </section>
+        <AccessInvite />
         {/* каналы публикации рядом с подключением блога при включенном «О компании» (решение 935, раздел 6.5) */}
         <BriefPartIfMoved section="channels" />
       </div>
@@ -244,6 +248,7 @@ function ServiceRow({
   index,
   open,
   needsHint,
+  byLink,
   reconnect,
   confirming,
   busy,
@@ -259,6 +264,8 @@ function ServiceRow({
   index: number;
   open: boolean;
   needsHint: boolean;
+  /** Доступ давал клиент по ссылке: заново его дает тоже он. */
+  byLink: boolean;
   reconnect: boolean;
   confirming: boolean;
   busy: boolean;
@@ -346,7 +353,13 @@ function ServiceRow({
   let action: React.ReactNode = null;
   if (!open) {
     if (row.id === "yandex") {
-      if (state !== "connected")
+      if (state !== "connected" && byLink)
+        action = (
+          <Link className="cx-link" to={ACCESS_INVITE_PATH}>
+            Запросить доступ
+          </Link>
+        );
+      else if (state !== "connected")
         action = (
           <button className="cx-link" onClick={onYandex}>
             {reconnect ? "Подключить заново" : "Подключить"}
@@ -367,9 +380,15 @@ function ServiceRow({
       <>
         {needsHint && <p className="small muted">{EMAIL_USER_YANDEX_HINT}</p>}
         <div className="row">
-          <button className="btn primary" onClick={onYandex}>
-            {reconnect ? "Подключить заново" : "Подключить Яндекс"}
-          </button>
+          {byLink ? (
+            <Link className="btn primary" to={ACCESS_INVITE_PATH}>
+              Запросить доступ
+            </Link>
+          ) : (
+            <button className="btn primary" onClick={onYandex}>
+              {reconnect ? "Подключить заново" : "Подключить Яндекс"}
+            </button>
+          )}
         </div>
       </>
     );

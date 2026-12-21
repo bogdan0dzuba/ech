@@ -529,7 +529,7 @@ class GoogleApi:
             raise ApiError("unavailable") from None
         return out
 
-    def ga4_daily(self, token, property_id, start, end):
+    def ga4_daily(self, token, property_id, start, end, *, domain=None):
         """Сеансы и пользователи GA4 по дням start..end (YYYY-MM-DD): runReport с измерением date (Issue #643).
         Возвращает {"YYYY-MM-DD": {"sessions", "users"}}; день без строки в ответе отсутствует (нулем не считается).
         Пользователи одного дня не складываются в пользователей периода: это делает вызывающий (не суммирует)."""
@@ -537,6 +537,9 @@ class GoogleApi:
             raise ApiError("bad_id")
         body = {"dateRanges": [{"startDate": start, "endDate": end}], "dimensions": [{"name": "date"}],
                 "metrics": [{"name": "sessions"}, {"name": "totalUsers"}], "limit": DAILY_MAX_ROWS}
+        if domain:
+            body["dimensionFilter"] = {"filter": {"fieldName": "hostName", "inListFilter": {
+                "values": [domain, "www." + domain], "caseSensitive": False}}}
         data = self.request("POST", GA_REPORT % property_id, self._auth(token), body)
         rows = data.get("rows") or []
         if not isinstance(rows, list) or len(rows) > DAILY_MAX_ROWS:
@@ -558,12 +561,15 @@ class GoogleApi:
             raise ApiError("unavailable") from None
         return out
 
-    def ga4_totals(self, token, property_id, start, end):
+    def ga4_totals(self, token, property_id, start, end, *, domain=None):
         """Сеансы и пользователи GA4 за даты start..end. Нет строк = None («нет данных»)."""
         if not valid_property(property_id):
             raise ApiError("bad_id")
         body = {"dateRanges": [{"startDate": start, "endDate": end}],
                 "metrics": [{"name": "sessions"}, {"name": "totalUsers"}]}
+        if domain:
+            body["dimensionFilter"] = {"filter": {"fieldName": "hostName", "inListFilter": {
+                "values": [domain, "www." + domain], "caseSensitive": False}}}
         data = self.request("POST", GA_REPORT % property_id, self._auth(token), body)
         rows = data.get("rows")
         if not rows:

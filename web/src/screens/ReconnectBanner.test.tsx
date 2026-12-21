@@ -58,6 +58,16 @@ async function show(me: Me) {
 }
 
 describe("плашка «Подключить заново» (Issue #111)", () => {
+  it("доступ давал клиент по ссылке: сотруднику предлагаем новую ссылку, а не свой аккаунт (Issue #1206)", async () => {
+    await show(withYa({ status: "action_required", reason: "refresh_rejected", delegated: true }));
+    expect(screen.getByText(/по ссылке клиента перестал работать/)).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Подключить заново" })).toBeNull();
+    expect(screen.getByRole("link", { name: "Запросить доступ" }).getAttribute("href")).toBe("/connect#access-invite");
+    cleanup();
+    await show(withYa({ status: "action_required", reason: "refresh_rejected", delegated: true }, "member"));
+    expect(screen.queryByRole("link", { name: "Запросить доступ" })).toBeNull();
+  });
+
   beforeEach(() => {
     assign.mockReset();
     Object.defineProperty(window, "location", { value: { ...window.location, assign }, writable: true });

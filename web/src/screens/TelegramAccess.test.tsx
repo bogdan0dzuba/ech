@@ -2,6 +2,7 @@ import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import { ApiProvider } from "../api/context";
+import { setActiveProject } from "../api/project";
 import { type Api, type Me, type TelegramAccess as Access } from "../api/types";
 import { SessionProvider, useSession } from "../auth/session";
 import { TELEGRAM_CONSENT_TEXT, TELEGRAM_CONSENT_VERSION } from "../tgChannel";
@@ -59,6 +60,21 @@ describe("Telegram-канал", () => {
     expect(save).toHaveBeenCalledWith({ token: "123:secret", channel: "@example", consent: true, consent_version: TELEGRAM_CONSENT_VERSION });
     expect(screen.queryByLabelText("Токен бота")).toBeNull();
     expect(JSON.stringify({ ...sessionStorage })).not.toContain("secret");
+  });
+
+  it("не отправляет токен при смене заголовка проекта до обновления экрана", async () => {
+    const save = vi.fn();
+    await show(me, { saveTelegramAccess: save });
+    await fill();
+    await userEvent.click(screen.getByLabelText(TELEGRAM_CONSENT_TEXT));
+    setActiveProject("b");
+    try {
+      await userEvent.click(screen.getByRole("button", { name: "Проверить и подключить" }));
+      expect(save).not.toHaveBeenCalled();
+      expect(screen.queryByLabelText("Токен бота")).toBeNull();
+    } finally {
+      setActiveProject(null);
+    }
   });
 
   it("ошибка не раскрывает ответ и стирает токен", async () => {

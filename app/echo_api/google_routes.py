@@ -273,8 +273,10 @@ def _verify_property(db, cur, gateway, api, property_id, url):
         fits = resource_match.ga4_fits(found, url, probe_ids)
     if fits is None:
         raise HTTPException(409, "resource_unverifiable")
+    from echo_api.access_providers import exclusive_ga4
+
     if conn.delegated_domain and (conn.delegated_domain != host_of(url)
-                                  or not resource_match.ga4_fits(found, url)):
+                                  or not exclusive_ga4(found, conn.delegated_domain)):
         raise HTTPException(422, "resource_mismatch")
     if not fits:
         raise HTTPException(422, "resource_mismatch")

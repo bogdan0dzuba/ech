@@ -94,6 +94,7 @@ def test_hidden_resources_and_nested_streams():
     conn = SimpleNamespace(delegated_domain="example.org")
     part = {"status": "ok", "items": [
         {"fits": True, "streams": [{"uri": "https://example.org"}, {"uri": "https://other.org"}]},
+        {"fits": True, "streams": [{"uri": "https://example.org"}]},
         {"fits": False, "streams": [{"uri": "https://other.org"}]},
     ]}
     providers.restrict_discovery(conn, "https://example.org", ga4=part)

@@ -144,6 +144,9 @@ def claim(db, raw_state, provider, browser_secret):
         _step.c.state_hash == digest, _step.c.provider == provider)).scalar_one_or_none()
     if invite_id is None:
         return None
+    # Как при перевыпуске, клиент блокируется до приглашения и записи аудита.
+    cid = sa.select(_inv.c.client_id).where(_inv.c.id == invite_id).scalar_subquery()
+    db.execute(sa.select(_client.c.id).where(_client.c.id == cid).with_for_update()).scalar_one_or_none()
     row = db.execute(sa.select(_inv).where(_inv.c.id == invite_id).with_for_update()).one_or_none()
     now = _now()
     if not _active(row, now) or not _valid_site(db, row, lock=True):

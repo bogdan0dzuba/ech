@@ -67,6 +67,11 @@ def _identity(provider, token):
     return uid, _email(reply.get("email"))
 
 
+def exclusive_ga4(prop, domain):
+    streams = prop.get("streams")
+    return bool(domain and streams) and all(ya.host_of(s.get("uri")) == domain for s in streams)
+
+
 def _matches(provider, token, site_url, db, others, scopes):
     """Возвращает только ресурсы приглашенного сайта, свободные в других проектах."""
     if not ya.host_of(site_url):
@@ -99,7 +104,7 @@ def _matches(provider, token, site_url, db, others, scopes):
             [
                 p["property_id"]
                 for p in api.ga4_properties(token)
-                if match.ga4_fits(p, site_url) is True and not match.ga4_holder(db, others, p)
+                if exclusive_ga4(p, ya.host_of(site_url)) and not match.ga4_holder(db, others, p)
             ]
             if scopes is None or g.GA4_SCOPE in scopes
             else []
@@ -144,6 +149,10 @@ def finish(db, provider, code, expected_email, client_id, user_id, site_url):
     )
     if site is None or site.url != site_url:
         raise AccessError("Адрес сайта изменился")
+    for field, values in resources.items():
+        selected = getattr(site, field, None)
+        if selected is not None and str(selected) not in values:
+            raise AccessError("Прежний выбор не подтвержден для этого сайта")
     existing = connections.get(db, client_id, lock=True, provider=provider)
     if existing is not None:
         old_uid = existing.provider_uid or ""
@@ -152,6 +161,8 @@ def finish(db, provider, code, expected_email, client_id, user_id, site_url):
         ):
             raise AccessError("Подключен другой аккаунт")
     conn = connections.save_tokens(db, client_id, user_id, uid, tokens, provider=provider, commit=False)
+    if conn.status != "active":
+        raise AccessError("Требуется повторное согласие")
     conn.delegated_domain = ya.host_of(site_url)
     for field, values in resources.items():
         if len(values) == 1 and getattr(site, field) is None:
@@ -175,11 +186,8 @@ def restrict_discovery(conn, site_url, **parts):
                 continue
             if kind == "gsc" and ya.host_of(item["site_url"].removeprefix("sc-domain:")) != domain:
                 continue
-            if kind == "ga4":
-                streams = [s for s in item.get("streams") or [] if ya.host_of(s.get("uri")) == domain]
-                if not streams:
-                    continue
-                item["streams"] = streams
+            if kind == "ga4" and not exclusive_ga4(item, domain):
+                continue
             if "in_other_project" in item:
                 item["in_other_project"] = None
             visible.append(item)

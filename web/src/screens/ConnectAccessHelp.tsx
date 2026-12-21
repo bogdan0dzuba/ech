@@ -1,16 +1,17 @@
 // Следующий шаг по доступам под «Что мы нашли» (Issue #1219): что сделать дальше по пробе сайта и состоянию подключений,
 // и готовое сообщение разработчику сайта. Экран ничего не отправляет и не меняет: совет показан словами, текст копируется.
 import { useState } from "react";
+import { useSkipped, type ServiceId } from "../connections";
+import { platformOf } from "../found";
 import type { Connection, Me, Site, SiteProbe } from "../api/types";
-import { google, googleGrants, googleOffers } from "../google";
+import { google, googleAddAdvice, googleGrants, googleOffers } from "../google";
 import { WEBMASTER_RIGHTS, yandex } from "../setup";
 import { engineFromProbe, hostOf } from "../wizard";
 
-/** owner: клиент-владелец проекта; team: сотрудник сопровождения (роль платформы); readonly: менять подключения не может. */
-export type Viewer = "owner" | "team" | "readonly";
+/** Карточку видит только владелец проекта (не владельцу и поддержке Connect отдает другой экран): клиент или сотрудник сопровождения. */
+export type Viewer = "owner" | "team";
 
 export function viewerOf(me: Me): Viewer {
-  if (me.support || me.membership_role !== "owner") return "readonly";
   return me.platform_role === "client" ? "owner" : "team";
 }
 
@@ -28,19 +29,43 @@ function brokenText(service: string, c: Connection, viewer: Viewer): string {
     : `${what} Подключите заново на экране «Подключения».`;
 }
 
+const needsAction = (c?: Connection) => c?.status === "action_required" || c?.status === "error";
+
+/** Выбранные ресурсы Google, на которые не выдано право, хотя сервер его предлагает: «Подключения» пишут «Подключено частично». */
+function googleWithoutRight(me: Me, site: Site): string[] {
+  const g = google(me);
+  if (g?.status !== "connected") return [];
+  const grants = googleGrants(g);
+  const offers = googleOffers(me);
+  return [
+    offers.gsc && grants.gsc === false && site.gsc_site_url ? "Search Console" : "",
+    offers.ga4 && grants.ga4 === false && site.ga4_property_id ? "Google Analytics 4" : "",
+  ].filter(Boolean);
+}
+
+/** Адрес еще не сохранен (или проба про другой): вход через Яндекс уже мог создать подключение, второй раз его не просим. */
+function unsavedSteps(me: Me, viewer: Viewer): string[] {
+  const ya = yandex(me);
+  if (ya && BROKEN.includes(ya.status)) return ["Сохраните адрес сайта.", brokenText("Яндексу", ya, viewer)];
+  if (ya?.status === "connected") {
+    return [viewer === "team"
+      ? "Сохраните адрес сайта: Яндекс уже подключен, дальше выберите счетчик и сайт в Вебмастере. Если ресурсов клиента там нет, запросите у клиента доступы ссылкой: экран «Подключения», кнопка «Запросить доступы»."
+      : "Сохраните адрес сайта: Яндекс уже подключен, дальше выберите счетчик и сайт в Вебмастере. Если их нет в списке, они на другом аккаунте: отправьте его владельцу ссылку (экран «Подключения», кнопка «Запросить доступы»)."];
+  }
+  return [viewer === "team"
+    ? "Сохраните адрес сайта, затем запросите доступы у клиента ссылкой: экран «Подключения», кнопка «Запросить доступы»."
+    : "Сохраните адрес сайта, затем подключите Яндекс на следующих шагах."];
+}
+
 /**
- * Что осталось сделать по доступам. Пустой список: выбранные ресурсы подключены, действий не требуется.
+ * Что осталось сделать по доступам. Пустой список: обязательных шагов нет.
  * Google и GA4 не обязательны (решения 802, 1044): без подключения Google и без ресурса GA4 шагов не появляется.
+ * skipped: отложенное человеком (пометки «Подключений»), выбор этих ресурсов шагом не называем.
  */
-export function accessSteps(probe: SiteProbe, me: Me): string[] {
+export function accessSteps(probe: SiteProbe, me: Me, skipped: ReadonlySet<ServiceId> = new Set()): string[] {
   const viewer = viewerOf(me);
   const site = siteOf(probe, me);
-  if (!site) {
-    if (viewer === "readonly") return ["Сайт еще не сохранен в проекте: это делает владелец проекта."];
-    return viewer === "team"
-      ? ["Сохраните адрес сайта, затем запросите доступы у клиента ссылкой: экран «Подключения», кнопка «Запросить доступы»."]
-      : ["Сохраните адрес сайта, затем подключите Яндекс на следующих шагах."];
-  }
+  if (!site) return unsavedSteps(me, viewer);
   const steps: string[] = [];
   const ya = yandex(me);
   if (ya && BROKEN.includes(ya.status)) {
@@ -51,26 +76,27 @@ export function accessSteps(probe: SiteProbe, me: Me): string[] {
       : "Подключите Яндекс на экране «Подключения». Если счетчик и сайт в Вебмастере на аккаунте другого человека, отправьте ему ссылку: там же кнопка «Запросить доступы».");
   } else {
     const rights = site.webmaster_rights;
-    if (rights === "needs_confirm" || rights === "host_missing") steps.push(`${WEBMASTER_RIGHTS[rights].note}.`);
-    if (!site.metrika_counter_id) {
+    if (rights && rights !== "ok") steps.push(`${WEBMASTER_RIGHTS[rights].note}${rights === "unavailable" ? " «Вебмастер»" : ""}.`);
+    if (!site.metrika_counter_id && !skipped.has("metrika")) {
       steps.push(probe.counters.status === "found" && probe.counters.ids.length > 0
         ? "На сайте стоит счетчик Метрики, но в проекте он не выбран. Выберите его на шаге «Яндекс Метрика». Если в списке его нет, он на другом аккаунте, например у прежнего подрядчика: попросите у него доступ."
         : "Выберите счетчик на шаге «Яндекс Метрика».");
     }
-    if (!site.webmaster_host_id && rights !== "host_missing") steps.push("Выберите сайт на шаге «Яндекс Вебмастер».");
+    if (!site.webmaster_host_id && rights !== "host_missing" && !skipped.has("webmaster")) steps.push("Выберите сайт на шаге «Яндекс Вебмастер».");
   }
   // Отозванный или не подключенный Google не держит блок: подключение по желанию, отключить мог сам клиент.
   const gg = google(me);
-  if (me.google_available && gg && (gg.status === "action_required" || gg.status === "error")) {
-    steps.push(brokenText("Google", gg, viewer));
-  } else if (gg?.status === "connected" && googleOffers(me).gsc && googleGrants(gg).gsc !== false && !site.gsc_site_url) {
-    steps.push("Выберите сайт Search Console на шаге «Google».");
+  if (gg && needsAction(gg)) {
+    steps.push(me.google_available ? brokenText("Google", gg, viewer) : "Подключение Google требует действия: проверьте его на экране «Подключения».");
+  } else if (gg?.status === "connected") {
+    for (const name of googleWithoutRight(me, site)) steps.push(`${name} выбран, но доступ к нему не выдан. ${googleAddAdvice(gg, googleOffers(me))}`);
+    if (googleOffers(me).gsc && googleGrants(gg).gsc !== false && !site.gsc_site_url && !skipped.has("google")) steps.push("Выберите сайт Search Console на шаге «Google».");
   }
   // Только «не нашли» по коду главной: «не определили» и «нет данных» это не отсутствие счетчика.
-  if (!site.metrika_counter_id && !site.ga4_property_id && probe.counters.status === "not_in_html" && probe.ga4?.status === "not_in_html") {
-    steps.push("В коде главной страницы счетчики не нашли: они могут стоять через диспетчер тегов. Если после получения доступа счетчика нет и в аккаунте, его нужно создать, об этом есть сообщение разработчику ниже.");
+  if (!site.metrika_counter_id && !site.ga4_property_id && !skipped.has("metrika") && probe.counters.status === "not_in_html" && probe.ga4?.status === "not_in_html") {
+    steps.push("В коде главной страницы счетчики не нашли: они могут стоять через диспетчер тегов. Если после получения доступа счетчика нет и в аккаунте, его нужно создать: для этого ниже есть сообщение разработчику «Не нашли ни одного счетчика».");
   }
-  return viewer === "readonly" && steps.length > 0 ? ["Это делает владелец проекта:", ...steps] : steps;
+  return steps;
 }
 
 export type DeveloperCase = "analytics" | "no_counter" | "contractor" | "site_access" | "hosting" | "platform";
@@ -102,29 +128,31 @@ const CASES: Record<DeveloperCase, { label: string; request: string }> = {
   },
 };
 
-/** Отозванный или сломанный доступ и права Вебмастера чинятся на наших экранах, а не письмом разработчику. */
+/** Отозванный или сломанный доступ, невыданные права и права Вебмастера чинятся на наших экранах, а не письмом разработчику. */
 function repairNeeded(probe: SiteProbe, me: Me): boolean {
   const ya = yandex(me);
-  const gg = google(me);
-  const rights = siteOf(probe, me)?.webmaster_rights;
+  const site = siteOf(probe, me);
+  const rights = site?.webmaster_rights;
   return Boolean(ya && BROKEN.includes(ya.status))
-    || Boolean(me.google_available && gg && (gg.status === "action_required" || gg.status === "error"))
-    || (ya?.status === "connected" && (rights === "needs_confirm" || rights === "host_missing"));
+    || needsAction(google(me))
+    || Boolean(site && googleWithoutRight(me, site).length > 0)
+    || Boolean(ya?.status === "connected" && rights && rights !== "ok");
 }
 
 /** Какое сообщение предложить первым; человек может выбрать другое. null: ничего не предлагаем, сначала шаг выше. */
 export function developerCase(probe: SiteProbe, me?: Me): DeveloperCase | null {
+  if (me && repairNeeded(probe, me)) return null;
   const site = siteOf(probe, me);
   const chosen = Boolean(site?.metrika_counter_id || site?.ga4_property_id);
   if (!chosen && probe.counters.status === "not_in_html" && probe.ga4?.status === "not_in_html") return "no_counter";
-  if (me && repairNeeded(probe, me)) return null;
   const yaOn = me ? yandex(me)?.status === "connected" : false;
   if (site && yaOn && !site.metrika_counter_id && probe.counters.status === "found") return "contractor";
-  if (!site?.metrika_counter_id) return "analytics";
+  if (!site?.metrika_counter_id || !site.webmaster_host_id) return "analytics";
   // Платформа, которую человек уже указал, важнее пробы.
   const engine = site?.engine && site.engine !== "unknown" && site.engine !== "other" ? site.engine : engineFromProbe(probe);
   if (!engine) return "platform";
-  if (probe.domain?.provider === "unknown" || probe.domain?.provider === "no_data") return "hosting";
+  // На адресе платформы (client.tilda.ws) своего домена нет: спрашивать про хостинг и домен нечего.
+  if (!platformOf(probe.url) && (probe.domain?.provider === "unknown" || probe.domain?.provider === "no_data")) return "hosting";
   return "site_access";
 }
 
@@ -219,7 +247,7 @@ function DeveloperRequest({ probe, me }: { probe: SiteProbe; me?: Me }) {
           </>
         )}
         {notice && <p role="status" className="small" style={{ margin: 0 }}>{notice}</p>}
-        <p className="hint" style={{ margin: 0 }}>Мы его никуда не отправляем. Если разработчика нет, напишите нам.</p>
+        <p className="hint" style={{ margin: 0 }}>Мы его никуда не отправляем.{me && viewerOf(me) === "team" ? "" : " Если разработчика нет, напишите нам."}</p>
       </div>
     </details>
   );
@@ -227,14 +255,19 @@ function DeveloperRequest({ probe, me }: { probe: SiteProbe; me?: Me }) {
 
 /** Без сведений о вошедшем (сеанс еще не загружен) советов нет: остается только сообщение разработчику. */
 export function ConnectAccessHelp({ probe, me }: { probe: SiteProbe; me?: Me }) {
-  const steps = me ? accessSteps(probe, me) : [];
+  const skipped = useSkipped(me?.client.id ?? "");
+  const steps = me ? accessSteps(probe, me, skipped) : [];
   const request = <DeveloperRequest probe={probe} me={me} />;
   if (me && steps.length === 0) {
+    const site = siteOf(probe, me);
+    const complete = Boolean(site?.metrika_counter_id && site.webmaster_host_id);
     return (
       <details>
         <summary className="small">Нужна помощь с доступом?</summary>
         <div className="stack">
-          <p className="small" style={{ margin: 0 }}>Выбранные ресурсы подключены, действий не требуется.</p>
+          <p className="small" style={{ margin: 0 }}>
+            {complete ? "Выбранные ресурсы подключены, действий не требуется." : "Обязательных шагов нет: пропущенное можно подключить позже на экране «Подключения»."}
+          </p>
           {request}
         </div>
       </details>

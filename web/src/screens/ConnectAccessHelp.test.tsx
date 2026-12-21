@@ -3,6 +3,7 @@ import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import type { Connection, Me, Site, SiteProbe } from "../api/types";
+import { setSkipped } from "../connections";
 import { GA4_SCOPE, GSC_SCOPE } from "../google";
 import { accessSteps, ConnectAccessHelp, developerCase, developerMessage, domainForMessage, viewerOf, type DeveloperCase } from "./ConnectAccessHelp";
 
@@ -26,13 +27,18 @@ const text = (p: SiteProbe, m: Me) => accessSteps(p, m).join("\n");
 const empty = { connections: [] as Connection[], site: site({ metrika_counter_id: null, webmaster_host_id: null }) };
 
 describe("Кто смотрит", () => {
-  it("клиент-владелец, сотрудник сопровождения и тот, кто менять не может", () => {
+  it("клиент-владелец и сотрудник сопровождения", () => {
     expect(viewerOf(me())).toBe("owner");
     expect(viewerOf(team())).toBe("team");
     expect(viewerOf(me({ platform_role: "super_admin" }))).toBe("team");
-    expect(viewerOf(me({ membership_role: "member" }))).toBe("readonly");
-    expect(viewerOf(team({ support: { expires_at: "2026-12-22T00:00:00Z" } }))).toBe("readonly");
-    expect(accessSteps(probe(), me({ ...empty, membership_role: "member" }))[0]).toBe("Это делает владелец проекта:");
+  });
+
+  it("сотруднику не предлагают писать нам", () => {
+    const hint = () => screen.getByText(/Мы его никуда не отправляем/).textContent;
+    const { rerender } = render(<ConnectAccessHelp probe={probe()} me={me(empty)} />);
+    expect(hint()).toContain("напишите нам");
+    rerender(<ConnectAccessHelp probe={probe()} me={team(empty)} />);
+    expect(hint()).not.toContain("напишите нам");
   });
 });
 
@@ -50,11 +56,26 @@ describe("Следующий шаг", () => {
     expect(steps).toContain("отправьте ему ссылку");
   });
 
-  it("сайт не сохранен или проба про другой сайт: сначала сохранить адрес", () => {
-    for (const m of [me({ site: null }), me({ site: site({ url: "https://other.ru" }) })]) {
+  it("сайт не сохранен, Яндекса нет: сначала адрес, потом подключение", () => {
+    const none = { connections: [] as Connection[] };
+    for (const m of [me({ ...none, site: null }), me({ ...none, site: site({ url: "https://other.ru" }) })]) {
       expect(accessSteps(probe(), m)).toEqual(["Сохраните адрес сайта, затем подключите Яндекс на следующих шагах."]);
     }
-    expect(text(probe(), team({ site: null }))).toContain("запросите доступы у клиента ссылкой");
+    expect(text(probe(), team({ ...none, site: null }))).toContain("запросите доступы у клиента ссылкой");
+  });
+
+  it("сайт не сохранен, а Яндекс уже подключен входом: подключить его не просим", () => {
+    for (const m of [me({ site: null }), me({ site: site({ url: "https://other.ru" }) }), team({ site: null })]) {
+      const steps = text(probe(), m);
+      expect(steps).toContain("Яндекс уже подключен");
+      expect(steps).not.toContain("подключите Яндекс");
+      expect(steps).not.toContain("затем запросите");
+    }
+    expect(text(probe(), me({ site: null, connections: [link("yandex", "revoked")] }))).toContain("Доступ к Яндексу отозван");
+  });
+
+  it("www и путь в сохраненном адресе не делают сайт чужим", () => {
+    expect(accessSteps(probe(), me({ site: site({ url: "https://www.a.ru/x" }) }))).toEqual([]);
   });
 
   it.each(["revoked", "action_required", "error"] as const)("Яндекс %s: подключить заново, а не к разработчику", (status) => {
@@ -65,13 +86,30 @@ describe("Следующий шаг", () => {
     expect(text(probe(), team({ connections: [link("yandex", status)] }))).toContain("ссылкой еще раз");
   });
 
-  it("права Вебмастера: ждут подтверждения и сайта нет это шаг, проверка и сбой Яндекса нет", () => {
+  it("права Вебмастера: пока не подтверждены, это шаг при любом состоянии, кроме ok", () => {
     expect(text(probe(), me({ site: site({ webmaster_rights: "needs_confirm" }) }))).toContain("Проверить права");
+    expect(text(probe(), me({ site: site({ webmaster_rights: "checking" }) }))).toContain("Яндекс проверяет права");
+    expect(text(probe(), me({ site: site({ webmaster_rights: "unavailable" }) }))).toContain("на шаге «Вебмастер».");
     expect(text(probe(), me({ site: site({ webmaster_rights: "host_missing", webmaster_host_id: null }) }))).toContain("Этого сайта нет в Вебмастере");
     expect(accessSteps(probe(), me({ site: site({ webmaster_rights: "host_missing", webmaster_host_id: null }) }))).toHaveLength(1);
-    for (const webmaster_rights of ["ok", "checking", "unavailable"] as const) {
-      expect(accessSteps(probe(), me({ site: site({ webmaster_rights }) }))).toEqual([]);
-    }
+    expect(accessSteps(probe(), me({ site: site({ webmaster_rights: "ok" }) }))).toEqual([]);
+  });
+
+  it("выбранный ресурс Google без права это шаг, не «действий не требуется»", () => {
+    const gsc = site({ gsc_site_url: "https://a.ru/" });
+    expect(text(probe(), me({ site: gsc, connections: [link("yandex"), link("google", "connected", [GA4_SCOPE])] }))).toContain("Search Console выбран, но доступ к нему не выдан");
+    const ga = site({ ga4_property_id: "123" });
+    expect(text(probe(), me({ site: ga, connections: [link("yandex"), link("google", "connected", [GSC_SCOPE])] }))).toContain("Google Analytics 4 выбран, но доступ к нему не выдан");
+    expect(developerCase(probe(), me({ site: ga, connections: [link("yandex"), link("google", "connected", [GSC_SCOPE])] }))).toBeNull();
+    // сервер сервис не предлагает: переподключение его не даст, шага нет
+    expect(text(probe(), me({ site: ga, google_offered: ["gsc"], connections: [link("yandex"), link("google", "connected", [GSC_SCOPE])] }))).not.toContain("Google Analytics 4");
+  });
+
+  it("пропущенное на «Подключениях» шагом не называем", () => {
+    const m = me({ site: site({ metrika_counter_id: null, webmaster_host_id: null }), connections: [link("yandex"), link("google")] });
+    const none = { status: "not_in_html" as const, ids: [] };
+    expect(accessSteps(probe({ counters: none, ga4: none }), m, new Set(["metrika", "webmaster", "google"]))).toEqual([]);
+    expect(accessSteps(probe(), m, new Set(["metrika"]))).toHaveLength(2);
   });
 
   it("счетчик на сайте есть, а в проекте не выбран: возможен аккаунт прежнего подрядчика", () => {
@@ -101,7 +139,13 @@ describe("Следующий шаг", () => {
     expect(accessSteps(probe(), me({ connections: [link("yandex"), link("google")], site: site({ gsc_site_url: "https://a.ru/", ga4_property_id: null }) }))).toEqual([]);
     // права на Search Console не выданы: ради выбора сайта не держим
     expect(accessSteps(probe(), me({ connections: [link("yandex"), link("google", "connected", [GA4_SCOPE])] }))).toEqual([]);
-    expect(accessSteps(probe(), me({ google_available: false, connections: [link("yandex"), link("google", "action_required")] }))).toEqual([]);
+  });
+
+  it("сломанный Google виден и при выключенном на сервере", () => {
+    for (const status of ["action_required", "error"] as const) {
+      expect(text(probe(), me({ google_available: false, connections: [link("yandex"), link("google", status)] }))).toContain("Подключение Google требует действия");
+      expect(text(probe(), me({ connections: [link("yandex"), link("google", status)] }))).toContain("Доступ к Google перестал работать");
+    }
   });
 
   it("Google подключен без сайта Search Console или сломан: шаг есть", () => {
@@ -139,11 +183,24 @@ describe("Сообщение разработчику", () => {
     for (const status of ["action_required", "error"] as const) {
       expect(developerCase(probe(), me({ connections: [link("yandex"), link("google", status)] }))).toBeNull();
     }
-    for (const webmaster_rights of ["needs_confirm", "host_missing"] as const) {
+    for (const webmaster_rights of ["needs_confirm", "host_missing", "checking", "unavailable"] as const) {
       expect(developerCase(probe(), me({ site: site({ webmaster_rights }) }))).toBeNull();
     }
     expect(developerCase(probe(), me({ connections: [link("yandex"), link("google", "revoked")] }))).toBe("site_access");
-    expect(developerCase(probe(), me({ google_available: false, connections: [link("yandex"), link("google", "error")] }))).toBe("site_access");
+    expect(developerCase(probe(), me({ google_available: false, connections: [link("yandex"), link("google", "error")] }))).toBeNull();
+    const none = { status: "not_in_html" as const, ids: [] };
+    const lost = me({ connections: [link("yandex", "revoked")], site: site({ metrika_counter_id: null }) });
+    expect(developerCase(probe({ counters: none, ga4: none }), lost)).toBeNull();
+  });
+
+  it("не выбран только Вебмастер: просьба о доступе, а не «нет доступа к сайту»", () => {
+    expect(developerCase(probe(), me({ site: site({ webmaster_host_id: null }) }))).toBe("analytics");
+  });
+
+  it("на адресе платформы про домен и хостинг не спрашиваем", () => {
+    const domain = { provider: "unknown", ns: [], zone: null } as unknown as SiteProbe["domain"];
+    const url = "https://client.tilda.ws";
+    expect(developerCase(probe({ url, domain }), me({ site: site({ url }) }))).toBe("site_access");
   });
 
   it("платформа, указанная человеком, важнее пробы", () => {
@@ -208,6 +265,15 @@ describe("Сообщение разработчику", () => {
     rerender(<ConnectAccessHelp probe={probe()} me={me({ connections: [link("yandex", "revoked")] })} />);
     expect(screen.queryByText("Нужна помощь с доступом?")).toBeNull();
     expect(screen.getByRole("heading", { name: "Следующий шаг" })).toBeTruthy();
+  });
+
+  it("обязательное выбрано не все, а шагов нет: «действий не требуется» не пишем", () => {
+    window.localStorage.clear();
+    setSkipped("c", "metrika", true);
+    render(<ConnectAccessHelp probe={probe()} me={me({ site: site({ metrika_counter_id: null }) })} />);
+    expect(screen.getByText(/Обязательных шагов нет/)).toBeTruthy();
+    expect(screen.queryByText(/действий не требуется/)).toBeNull();
+    window.localStorage.clear();
   });
 
   it("без сеанса советов нет, только сообщение", () => {

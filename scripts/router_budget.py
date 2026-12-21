@@ -10,6 +10,12 @@ from generate_articles import (Router as BaseRouter, GenError, PaidBodyError,
 from decimal import Decimal, InvalidOperation
 
 
+# Разрешенные поля запроса. Остальные (n, models, tools, max_completion_tokens, plugins, stream и новые поля роутера)
+# меняют цену мимо резерва, поэтому отклоняются до захвата, а не перечисляются запретом.
+PAYLOAD_KEYS = frozenset(("model", "messages", "max_tokens", "temperature"))
+ROLES = ("system", "user", "assistant")
+
+
 class BudgetError(ValueError):
     """План не допускает платный запрос."""
 
@@ -64,13 +70,30 @@ class Budget:
             raise BudgetError("тема уже запускалась")
         self.topics.add(topic)
 
-    def reserve(self, payload):
-        if payload.get("model") != self.model or payload.get("max_tokens") != self.output_limit:
-            raise BudgetError("модель или лимит ответа изменились")
+    def check_payload(self, payload):
+        """Запрос стоит не больше self.cost: только известные поля, один текстовый ответ в согласованных пределах."""
+        if not isinstance(payload, dict) or set(payload) - PAYLOAD_KEYS:
+            raise BudgetError("в запросе есть поля вне разрешенного списка")
+        if payload.get("model") != self.model:
+            raise BudgetError("модель отличается от согласованной")
+        if type(payload.get("max_tokens")) is not int or payload["max_tokens"] != self.output_limit:
+            raise BudgetError("лимит ответа отличается от согласованного")
+        temperature = payload.get("temperature", 0)
+        if type(temperature) not in (int, float) or not 0 <= temperature <= 2:
+            raise BudgetError("некорректная temperature")
+        messages = payload.get("messages")
+        # Только текст: ссылка на картинку или файл коротка в байтах, но дорога в токенах.
+        if type(messages) is not list or not messages or any(
+                type(m) is not dict or set(m) != {"role", "content"} or m["role"] not in ROLES
+                or not isinstance(m["content"], str) for m in messages):
+            raise BudgetError("сообщения должны быть списком из роли и текста")
         # Размер в байтах дает консервативную оценку текста. Запас учитывает оформление сообщений.
-        size = len(json.dumps(payload.get("messages"), ensure_ascii=False).encode("utf-8")) + 256
+        size = len(json.dumps(messages, ensure_ascii=False).encode("utf-8")) + 256
         if size > self.input_limit:
             raise BudgetError("сообщения превышают согласованный входной лимит")
+
+    def reserve(self, payload):
+        self.check_payload(payload)
         if self.requests >= self.request_limit or self.reserved + self.cost > self.limit:
             raise BudgetError("исчерпан лимит запросов или бюджет")
         self.requests += 1

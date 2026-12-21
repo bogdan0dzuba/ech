@@ -113,7 +113,7 @@ class GitClaims:
                 try:
                     record = json.loads(message)
                     if (record["schema"] != 1 or record["phase"] not in
-                            ("claimed", "started", "uncertain", "complete")
+                            ("claimed", "released", "started", "uncertain", "complete")
                             or not SHA.fullmatch(record["work"])
                             or not re.fullmatch(r"[0-9a-f]{32}", record["owner"])):
                         raise ValueError()
@@ -150,14 +150,15 @@ class GitClaims:
         tip = self._tip(ref)
         if tip:
             history = self._history(ref, tip)
-            if history[0]["phase"] != "complete":
+            if history[0]["phase"] not in ("complete", "released"):
                 raise Busy("Предыдущая работа требует завершения или сверки")
-            if any(r["work"] == work for r in history):
+            # released возможен только до started, то есть до платного запроса. Все остальное повторно не берется.
+            if any(r["work"] == work and r["phase"] not in ("claimed", "released") for r in history):
                 raise Busy("Задание уже было захвачено")
         return self._write(slug, work, uuid.uuid4().hex, "claimed", tip)
 
     def transition(self, claim: Claim, phase: str, result_sha: str | None = None) -> Claim:
-        allowed = {"claimed": ("started",), "started": ("uncertain", "complete"),
+        allowed = {"claimed": ("started", "released"), "released": (), "started": ("uncertain", "complete"),
                    "uncertain": (), "complete": ()}
         if phase not in allowed.get(claim.phase, ()):
             raise ValueError("Недопустимый переход")

@@ -64,6 +64,41 @@ class ClaimsTest(unittest.TestCase):
             results = list(pool.map(acquire, (self.ca, self.cb)))
         self.assertEqual(sum(x is not None for x in results), 1)
 
+    def test_old_work_is_never_repeated(self):
+        """A, B, снова A: запрет смотрит всю историю, а не последнюю запись."""
+        for topic in ("one", "two"):
+            started = self.ca.transition(self.ca.acquire("client", digest(topic)), "started")
+            self.ca.transition(started, "complete", "c" * 64)
+        for topic in ("one", "two"):
+            with self.assertRaises(Busy):
+                self.cb.acquire("client", digest(topic))
+        self.cb.acquire("client", digest("three"))
+
+    def test_released_before_start_can_be_taken_again(self):
+        self.ca.transition(self.ca.acquire("client", digest()), "released")
+        claim = self.cb.acquire("client", digest())
+        with self.assertRaises(ValueError):
+            self.cb.transition(self.cb.transition(claim, "started"), "released")
+        with self.assertRaises(Busy):
+            self.ca.acquire("client", digest())
+
+    def test_lost_race_does_not_rewrite_branch(self):
+        """Конкурент успевает между чтением вершины и push. Проверяются пустая ветка и ветка с историей."""
+        rival = self.cb
+
+        class Late(GitClaims):
+            def _run(self, *args, **kwargs):
+                if args[0] == "push":
+                    self.won = rival.acquire("client", digest(self.topic))
+                return super()._run(*args, **kwargs)
+        late = Late(self.a)
+        for topic in ("one", "two"):
+            late.topic = topic
+            with self.assertRaises(Unknown):
+                late.acquire("client", digest(topic))
+            self.assertEqual(git("-C", self.remote, "rev-parse", "refs/heads/author-claims/client"), late.won.commit)
+            self.cb.transition(late.won, "released")
+
     def test_lost_push_response_blocks_paid_work(self):
         class LostResponse(GitClaims):
             def _run(self, *args, **kwargs):

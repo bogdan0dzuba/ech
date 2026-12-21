@@ -2,6 +2,7 @@
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from decimal import Decimal, InvalidOperation
+from pathlib import Path
 import sqlite3
 from uuid import UUID
 from zoneinfo import ZoneInfo
@@ -44,16 +45,24 @@ def periods(now):
 
 class Ledger:
     """Один файл SQLite для всех проектов. Лимиты передает доверенный вызывающий код."""
-    def __init__(self, path):
+    def __init__(self, path, *, create=False):
         self.path = str(path)
         if not self.path or self.path == ":memory:":
             raise LedgerError("нужен постоянный файл SQLite")
+        # Пустой журнал вместо пропавшего обнулил бы расход дня и месяца. Создание только явное.
+        if not create:
+            if not Path(self.path).is_file():
+                raise LedgerError("журнал резервов не найден")
+            with self.connection() as db:
+                if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='jobs'").fetchone():
+                    raise LedgerError("файл не содержит журнал резервов")
+            return
         with self.connection() as db:
             db.execute("""CREATE TABLE IF NOT EXISTS jobs (
                 id TEXT PRIMARY KEY, project TEXT NOT NULL, day TEXT NOT NULL,
                 month TEXT NOT NULL, reserved INTEGER NOT NULL CHECK(reserved > 0),
                 actual INTEGER CHECK(actual >= 0), status TEXT NOT NULL
-                CHECK(status IN ('reserved','unknown','settled')))""")
+                CHECK(status IN ('reserved','unknown','settled','released')))""")
             db.execute("CREATE INDEX IF NOT EXISTS jobs_day ON jobs(day)")
             db.execute("CREATE INDEX IF NOT EXISTS jobs_month ON jobs(month)")
 
@@ -77,13 +86,14 @@ class Ledger:
             db.execute("BEGIN IMMEDIATE")
             try:
                 day, month = periods(now if now is not None else datetime.now(timezone.utc))
+                db.execute("DELETE FROM jobs WHERE id=? AND status='released'", (ident,))
                 if db.execute("SELECT 1 FROM jobs WHERE id=?", (ident,)).fetchone():
                     raise LedgerError("UUID уже захвачен, повтор запрещен")
                 for column, period, limit in (("day", day, daily), ("month", month, monthly)):
                     # Суммируем в Python, чтобы исключить переполнение SQLite SUM.
-                    rows = db.execute(f"SELECT reserved, actual FROM jobs WHERE {column}=?", (period,))
-                    used = sum(max(r["reserved"], r["actual"] or 0) if r["actual"] is None
-                               else r["actual"] for r in rows)
+                    rows = db.execute(f"SELECT reserved, actual FROM jobs WHERE {column}=? AND status!='released'",
+                                      (period,))
+                    used = sum(r["reserved"] if r["actual"] is None else r["actual"] for r in rows)
                     if used + reserved > limit:
                         raise LedgerError(f"превышен общий лимит периода {period}")
                 db.execute("INSERT INTO jobs VALUES (?, ?, ?, ?, ?, NULL, 'reserved')",
@@ -94,13 +104,21 @@ class Ledger:
                 raise
         return ident
 
-    def unknown(self, job):
+    def _finish(self, job, status):
         ident = work_id(job)
         with self.connection() as db:
-            changed = db.execute("UPDATE jobs SET status='unknown' WHERE id=? AND status='reserved'",
-                                 (ident,)).rowcount
+            changed = db.execute("UPDATE jobs SET status=? WHERE id=? AND status='reserved'",
+                                 (status, ident)).rowcount
             if changed != 1:
                 raise LedgerError("нет активного резерва")
+
+    def unknown(self, job):
+        """Запрос мог быть оплачен: резерв держится до сверки."""
+        self._finish(job, "unknown")
+
+    def release(self, job):
+        """Запрос точно не отправлялся: сумма и работа освобождаются."""
+        self._finish(job, "released")
 
     def settle(self, job, actual):
         """Фиксирует подтвержденный расход, в том числе после неизвестного исхода."""

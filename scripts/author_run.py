@@ -11,13 +11,21 @@ def execute_one(*, claims, slug, identity, router, payload, price_unit, admitted
     work = work_digest(**identity)
     topic = identity["topic_ids"][0]
     budget = router.budget
-    if not budget or payload.get("model") != budget.model or admitted(slug, work) is not True:
-        raise BudgetError("нет допуска или согласованной модели")
+    if not budget:
+        raise BudgetError("нет согласованного бюджета")
+    budget.check_payload(payload)
+    if admitted(slug, work) is not True:
+        raise BudgetError("нет допуска")
     budget.check_plan([topic], REQUESTS_PER_ARTICLE)
     budget.verify_catalog(router.models(), price_unit)
     claim = claims.acquire(slug, work)
-    if admitted(slug, work) is not True:
-        raise BudgetError("допуск снят перед запросом")
+    try:
+        if admitted(slug, work) is not True:
+            raise BudgetError("допуск снят перед запросом")
+    except Exception:
+        # Запроса не было: захват снимается, после возврата допуска задание можно взять снова (#1111).
+        claims.transition(claim, "released")
+        raise
     started = claims.transition(claim, "started")
     try:
         response = router.chat(payload, topic)

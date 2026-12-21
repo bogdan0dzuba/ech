@@ -26,7 +26,7 @@ class LedgerTests(unittest.TestCase):
         self.tmp = TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.path = str(Path(self.tmp.name) / "ledger.sqlite")
-        self.ledger = Ledger(self.path)
+        self.ledger = Ledger(self.path, create=True)
 
     def test_concurrent_global_limit(self):
         jobs = [(self.path, str(uuid4()), f"project-{i}") for i in range(12)]
@@ -65,6 +65,31 @@ class LedgerTests(unittest.TestCase):
             self.ledger.reserve(ident, "a", "1", "10", "10", NOW)
         with self.assertRaises(LedgerError):
             self.ledger.settle(ident, "0")
+
+    def test_release_frees_only_unsent_work(self):
+        ident = uuid4()
+        self.ledger.reserve(ident, "a", "8", "10", "10", NOW)
+        self.ledger.release(ident)
+        other = uuid4()
+        self.ledger.reserve(other, "b", "8", "10", "10", NOW)
+        self.ledger.settle(other, "0")
+        self.ledger.reserve(ident, "a", "8", "10", "10", NOW)
+        self.ledger.unknown(ident)
+        with self.assertRaises(LedgerError):
+            self.ledger.release(ident)
+        self.assertEqual(self.ledger.get(ident)["status"], "unknown")
+
+    def test_lost_journal_is_not_recreated(self):
+        self.ledger.reserve(uuid4(), "a", "8", "10", "10", NOW)
+        self.assertFalse(claim((self.path, str(uuid4()), "b")))
+        path = Path(self.path)
+        path.unlink()
+        with self.assertRaises(LedgerError):
+            Ledger(self.path)
+        self.assertFalse(path.exists())
+        path.touch()
+        with self.assertRaises(LedgerError):
+            Ledger(self.path)
 
     def test_overrun_is_recorded(self):
         ident = uuid4()

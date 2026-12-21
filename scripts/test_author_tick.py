@@ -4,7 +4,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
 
-from author_tick import MSK, next_tick, tick
+from author_tick import MSK, NotStarted, next_tick, tick
 
 
 class TickTests(unittest.TestCase):
@@ -35,6 +35,24 @@ class TickTests(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             tick(**(self.args | {"dispatch": lambda *_: None}))
         self.assertEqual(tick(**(self.args | {"now": self.now + dt.timedelta(hours=1)})), "already_claimed")
+
+    def test_no_request_does_not_stop_queue(self):
+        def refused(*_):
+            raise NotStarted
+        self.assertEqual(tick(**(self.args | {"dispatch": refused})), "not_started")
+        self.assertEqual(tick(**self.args), "already_claimed")
+        self.assertEqual(tick(**(self.args | {"now": self.now + dt.timedelta(hours=1)})), "done")
+
+    def test_read_error_does_not_stop_queue(self):
+        def broken():
+            raise RuntimeError
+        for name in ("queue", "admitted_projects"):
+            self.setUp()
+            with self.subTest(name=name):
+                with self.assertRaises(RuntimeError):
+                    tick(**(self.args | {name: broken}))
+                self.assertFalse(self.calls)
+                self.assertEqual(tick(**(self.args | {"now": self.now + dt.timedelta(hours=1)})), "done")
 
     def test_not_allowed(self):
         self.assertEqual(tick(**(self.args | {"admitted_projects": lambda: {"other": "1"}})), "not_admitted")

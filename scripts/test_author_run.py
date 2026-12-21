@@ -1,5 +1,7 @@
 """Проверка с двумя клонами, без внешнего API."""
+import json
 import unittest
+from decimal import Decimal
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -14,6 +16,7 @@ class OneRun(unittest.TestCase):
         tmp = TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         root = Path(tmp.name)
+        self.remote = root / "remote"
         git("init", "--bare", root / "remote")
         for name in ["a", "b"]:
             git("init", root / name)
@@ -52,6 +55,26 @@ class OneRun(unittest.TestCase):
             execute_one(**self.args)
         self.assertEqual(self.calls, ["POST"])
 
+    def phase(self):
+        """Фаза последней записи захвата, None без ветки."""
+        if not git("-C", self.remote, "for-each-ref", "refs/heads/author-claims/client"):
+            return None
+        return json.loads(git("-C", self.remote, "show", "-s", "--format=%B", "refs/heads/author-claims/client"))["phase"]
+
+    def test_refused_before_claim(self):
+        """Лишние поля, другая модель и нехватка бюджета на повтор: ни захвата, ни запроса."""
+        half = budget().cost * Decimal("1.5")
+        for change, limits in (({"n": 8}, {}), ({"models": ["other"]}, {}), ({"tools": []}, {}),
+                               ({"max_completion_tokens": 1000000}, {}), ({"model": "google/gemini-3.8-pro"}, {}),
+                               ({}, {"approved_budget": half}), ({}, {"request_limit": 1})):
+            self.args["payload"] = payload() | change
+            self.args["router"].budget = budget(**limits)
+            with self.subTest(change=change, limits=limits):
+                with self.assertRaises(BudgetError):
+                    execute_one(**self.args)
+                self.assertIsNone(self.phase())
+        self.assertFalse(self.calls)
+
     def test_changed_price(self):
         for value in ("101", None, "nan", "0"):
             self.price["prompt"] = value
@@ -68,11 +91,27 @@ class OneRun(unittest.TestCase):
                 execute_one(**self.args)
             self.assertEqual(len(self.calls), len(checks) - 2)
             self.assertFalse(self.saved)
+            self.assertEqual(self.phase(), "uncertain" if self.calls else "released")
+
+    def test_resume_after_pause(self):
+        """Допуск снят или недоступен до запроса: после возврата то же задание выполняется один раз."""
+        def unavailable():
+            raise OSError
+        for second in (lambda: False, unavailable):
+            self.setUp()
+            stream = iter([lambda: True, second])
+            self.args["admitted"] = lambda *_: next(stream)()
+            with self.assertRaises((BudgetError, OSError)):
+                execute_one(**self.args)
+            self.args["admitted"] = lambda *_: True
+            self.assertEqual(execute_one(**self.args).phase, "complete")
+            self.assertEqual(self.calls, ["POST"])
 
     def test_missing_usage(self):
         self.usage = None
         with self.assertRaises(GenError):
             execute_one(**self.args)
+        self.assertEqual(self.phase(), "uncertain")
         self.blocked()
 
     def test_lost_save(self):
@@ -81,4 +120,5 @@ class OneRun(unittest.TestCase):
         self.args["persist"] = lost
         with self.assertRaises(TimeoutError):
             execute_one(**self.args)
+        self.assertEqual(self.phase(), "uncertain")
         self.blocked()

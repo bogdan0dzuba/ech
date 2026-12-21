@@ -50,6 +50,42 @@ class BudgetTests(unittest.TestCase):
             r.chat(payload(), "a")
         self.assertEqual(len(calls), 2)
 
+    def test_only_429_is_retried_and_only_once(self):
+        for code, expected in ((429, 2), (400, 1), (408, 1), (500, 1), (502, 1), (503, 1), (504, 1)):
+            calls = []
+
+            def transport(*args):
+                calls.append(1)
+                raise urllib.error.HTTPError("https://example.invalid", code, "error", {}, None)
+            r = Router(key="", max_requests=4, transport=transport, sleep=lambda _: None, budget=budget())
+            with self.subTest(code=code):
+                with self.assertRaises(GenError):
+                    r.chat(payload(), "a")
+                self.assertEqual(len(calls), expected)
+
+    def test_total_limits(self):
+        cost = budget().cost
+        for change in (dict(approved_budget=cost * Decimal("1.5")), dict(request_limit=1)):
+            calls = []
+            r = Router(key="", max_requests=4, budget=budget(**change), transport=lambda *a: calls.append(1) or
+                       {"usage": {"prompt_tokens": 10, "completion_tokens": 20}})
+            with self.subTest(change=change):
+                r.chat(payload(), "a")
+                with self.assertRaises(GenError):
+                    r.chat(payload(), "b")
+                self.assertEqual(len(calls), 1)
+                self.assertEqual((r.budget.requests, r.budget.reserved), (1, cost))
+
+    def test_unexpected_answer_needs_reconciliation(self):
+        good = {"prompt_tokens": 1000, "completion_tokens": 8192}
+        for answer in ({"usage": good | {"prompt_tokens": 1001}}, {"usage": good | {"completion_tokens": 8193}},
+                       {"usage": good, "model": "google/gemini-3.8-pro"}, {"usage": None}, []):
+            r = Router(key="", max_requests=4, transport=lambda *args: answer, budget=budget())
+            with self.subTest(answer=answer), self.assertRaises(GenError):
+                r.chat(payload(), "a")
+        r = Router(key="", max_requests=4, transport=lambda *args: {"usage": good}, budget=budget())
+        self.assertEqual(r.chat(payload(), "a"), {"usage": good})
+
     def test_unknown_outcome_never_retried(self):
         calls = []
         def transport(*args):
@@ -63,10 +99,25 @@ class BudgetTests(unittest.TestCase):
     def test_payload_limits(self):
         b = budget()
         for data in (dict(payload(), model="other"), dict(payload(), max_tokens=9000),
-                     dict(payload(), messages=[{"content": "я" * 1000}])):
+                     dict(payload(), messages=[{"role": "user", "content": "я" * 400}])):
             with self.assertRaises(BudgetError):
                 b.reserve(data)
         self.assertEqual(b.requests, 0)
+
+    def test_only_known_fields_and_text(self):
+        b = budget()
+        text = payload()["messages"][0]
+        bad = [dict(payload(), **extra) for extra in (
+            {"n": 8}, {"models": ["other"]}, {"tools": []}, {"max_completion_tokens": 1000000}, {"plugins": []},
+            {"stream": True}, {"future_field": 1}, {"max_tokens": 8192.0}, {"temperature": True},
+            {"temperature": float("nan")}, {"messages": []}, {"messages": "Тема"}, {"messages": [dict(text, name="x")]},
+            {"messages": [dict(text, role="tool")]},
+            {"messages": [dict(text, content=[{"type": "image_url", "image_url": {"url": "https://example.invalid"}}])]})]
+        for data in bad + [None]:
+            with self.subTest(data=data), self.assertRaises(BudgetError):
+                b.reserve(data)
+        self.assertEqual(b.requests, 0)
+        b.reserve(dict(payload(), temperature=0.5))
 
     def test_missing_budget_never_sends(self):
         r = Router(key="", max_requests=4, transport=lambda *args: self.fail("network"))

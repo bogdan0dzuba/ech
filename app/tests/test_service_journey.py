@@ -151,3 +151,31 @@ def test_paid_service_publishes_only_assigned_project(db, gw, monkeypatch, tmp_p
     assert [(e.client_id, e.actor_role) for e in events] == [(first, "system")]
     publisher(source_for(fake), clock).run_once()
     assert len(fake.posts) == 1
+
+
+def test_assigned_site_enters_existing_generation_input(web, db, gw, monkeypatch):
+    """После назначения готовый проект попадает в штатную выгрузку, без второго расписания."""
+    from test_content_input import H, give_ymyl, item_of, manifest_of, ready, run
+
+    monkeypatch.setenv("ECHO_PAID_ACCESS", "observe")
+    boss, cid = ready(web, db, gw, monkeypatch)
+    give_ymyl(db, cid)
+    base = "/api/admin/clients/%s" % cid
+    assert boss.put(base + "/strategy-month", json={"month_articles": None}, headers=H).status_code == 200
+    day = sp.today()
+    plan = ServicePlan(title="Ежедневный", articles_per_month=30, term_months=1, price_minor=100000)
+    db.add(plan)
+    db.add(ClientPayment(client_id=cid, amount_minor=100000, paid_on=day, period_from=day,
+                         period_to=sp.month_window(day, 1)[1]))
+    db.commit()
+    site = db.scalar(select(Site).where(Site.client_id == cid))
+    body = {"expected_package_id": None, "plan_id": str(plan.id), "started_on": day.isoformat(),
+            "auto_publish": {"site_id": str(site.id), "site_url": site.url}}
+    response = boss.put(base + "/service-package", json=body, headers=H)
+    assert response.status_code == 200, response.text
+    db.expire_all()
+    assert sp.month_cap(db, cid) == (30, "package")
+    assert boss.get(base + "/service-activation").json()["enabled"]
+    item = item_of(run(db))
+    assert set(item["files"]) == {"brief-public.md", "site-pages.tsv", "plan.tsv"}
+    assert item_of(run(db, manifest_of(item))) is None

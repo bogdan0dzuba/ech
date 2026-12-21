@@ -164,7 +164,7 @@ class Outgoing:
 
     def __post_init__(self):
         # Threads разрешен только для изолированного контракта адаптера. Реестр импорта остается закрытым.
-        if not KEY_RE.match(self.key) or not (CHANNEL_RE.match(self.channel) or self.channel == "threads"):
+        if not KEY_RE.match(self.key) or not CHANNEL_RE.fullmatch(self.channel):
             raise ValueError("неверный ключ или канал")
 
 

@@ -7,7 +7,7 @@ from test_publisher import T0, FakeChannel, FakeClock, Platform, Source, imp, ma
 from test_service_publication import activate
 from test_tg_channel import bot  # noqa: F401
 
-from echo_api.models import ArticleVariant, Site, TgChannel
+from echo_api.models import ArticleVariant, Brief, Site, TgChannel
 from echo_api.publishing import content
 
 CHAT = "-100123456789"
@@ -19,6 +19,7 @@ def ready(db, monkeypatch, *, earlier=True):
     row = TgChannel(client_id=cid, token_enc=b"test", token_last4="test", status="active", chat_id=CHAT,
                     autopost_since=T0 - timedelta(minutes=1) if earlier else T0 + timedelta(seconds=1),
                     autopost_site_url="https://kuhni.ru")
+    db.add(Brief(client_id=cid, data={"channels": "tg"}))
     db.add(row)
     db.commit()
     aid = imp(db, cid, variants=(variant(), variant("vk"))).article_id
@@ -113,6 +114,7 @@ def test_owner_connects_once_and_bot_receives_only_new_article(web, db, bot, mon
     monkeypatch.setattr(tg_channel, "now", lambda: T0 - timedelta(seconds=10))
     access = connect(web).json()
     cid = row(db).client_id
+    db.add(Brief(client_id=cid, data={"channels": "tg"}))
     db.add(Site(client_id=cid, url="https://kuhni.ru", engine="wordpress"))
     db.commit()
     seal_baseline(db, cid)
@@ -152,3 +154,16 @@ def test_auto_does_not_override_reimport_or_decline(db, monkeypatch, declined):
     for _ in range(3):
         worker.run_once()
     assert site.calls == 1 and not adapter.items
+
+
+@pytest.mark.parametrize("value", ["vk", "", None, "tg, unknown"])
+def test_telegram_uses_current_brief(db, monkeypatch, value):
+    row, aid = ready(db, monkeypatch)
+    db.get(Brief, row.client_id).data = {"channels": value}
+    db.commit()
+    worker, site, adapter, clock = setup_worker(lambda _: True)
+    for _ in range(3):
+        clock.advance(hours=1)
+        worker.run_once()
+    assert site.calls == 1 and pub(db, aid).status == "published"
+    assert not adapter.items

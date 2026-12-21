@@ -71,6 +71,7 @@ FULL_FILES = frozenset({
     "AGENTS.md", "CLAUDE.md", "docs/COORDINATOR.md", "docs/COORDINATION.md", "docs/REVIEW-TIERS.md",
     "docs/DEPLOY-SECURITY.md", "app/pyproject.toml", "app/requirements.in", "app/requirements.lock",
     "web/src/test-setup.ts",
+    "web/src/screens/articles/VariantDecisions.tsx",  # решение по анонсу меняет данные клиента
     # документы о доступах, ключах, входе, удалении и копиях (REVIEW-TIERS §1 п. 3 и раздел 2)
     "docs/oauth-google.md", "docs/oauth-yandex.md", "docs/set-secret.md", "docs/google-verification.md",
     "docs/server-setup.md", "docs/SYSUPDATE.md", "docs/BACKUP.md", "docs/DATA-DELETION.md", "docs/TILDA-LOGIN.md",

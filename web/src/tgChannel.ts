@@ -3,6 +3,9 @@ export const TELEGRAM_CONSENT_VERSION = "2026-12-17.1";
 export const TELEGRAM_CONSENT_TEXT = "Я разрешаю Echo AI публиковать анонсы моих статей в указанном Telegram-канале от имени моего бота.";
 
 const REASONS: Record<string, string> = {
+  connection_changed: "Подключение изменилось. Обновите состояние перед повторной попыткой.",
+  site_missing: "Сначала укажите сайт проекта.",
+  site_changed: "Адрес сайта изменился. Обновите настройки подключения.",
   bad_token: "Проверьте токен бота из @BotFather.",
   token_invalid: "Telegram отклонил токен. Проверьте его в @BotFather.",
   channel: "Укажите имя, ссылку на публичный канал или числовой ID вида -100… Ссылка-приглашение не подойдет.",

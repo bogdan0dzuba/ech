@@ -428,6 +428,8 @@ jobs:
           DEVICE: ${{ matrix.device }}
           E2E_SHARD: ${{ matrix.part }}/2
           E2E_CHANNEL: chrome
+          # полный текст ошибки Playwright (какой локатор не дождались): разбор нестабильных падений, Issue #931
+          FULL_ERRORS: '1'
         run: |
           npm run dev:mock > /tmp/vite.log 2>&1 &
           up=0

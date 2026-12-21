@@ -1,0 +1,41 @@
+/* Общая палитра и размеры кабинета. Вход и страницы по ссылке живут отдельно. */
+.v10-shell {
+  --bg: #f6f7fa;
+  --fg: #19243a;
+  --muted: #607089;
+  --faint: #64738b;
+  --line: #e4e9f1;
+  --line-strong: #d7dfeb;
+  --hover: #f3f6fb;
+  --surface-2: #f6f8fc;
+  --accent: #2451dc;
+  --accent-soft: #edf3ff;
+  --r-lg: 15px;
+  --pill: 9px;
+  background: var(--bg);
+  color: var(--fg);
+  font: 14px/1.48 -apple-system, BlinkMacSystemFont, "Segoe UI", Arial, sans-serif;
+  font-variant-numeric: tabular-nums;
+}
+.v10-shell .content {
+  margin: 0 auto;
+  padding: 29px clamp(18px, 3vw, 48px) 48px;
+  max-width: 1230px;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 16px;
+}
+.v10-managed .content { max-width: 1450px; }
+.v10-shell h1 { font-size: 30px; letter-spacing: -.9px; line-height: 1.25; font-weight: 670; }
+.v10-shell h2 { font-size: 19px; letter-spacing: -.45px; line-height: 1.35; }
+.v10-shell .card { background: var(--surface); border: 1px solid var(--line); }
+.v10-shell .btn { border-radius: 9px; }
+@media (max-width: 1240px) {
+  .v10-shell .content { padding-inline: 19px; }
+}
+@media (max-width: 820px) {
+  .v10-shell .content { padding: 20px 13px 36px; }
+  .v10-shell h1 { font-size: 25px; }
+}
+.v10-home-head .seg { background: var(--surface); border: 1px solid var(--line); }
+.v10-home-head .seg button[aria-pressed="true"] { background: var(--accent); color: var(--accent-ink); box-shadow: none; }
+.v10-home-head .seg button:not([aria-pressed="true"]) { color: var(--fg); }

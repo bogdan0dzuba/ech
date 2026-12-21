@@ -256,7 +256,7 @@ describe("состояния сервисов на экране «Подключ
     const about = serviceViews(me({ site: site(), google_available: true }), none).find((v) => v.id === "google")!.about;
     expect(about).toContain("раз в сутки");
     expect(about).not.toMatch(/позици|трафик.*обещ|гарант/i);
-    expect(GOOGLE_NOW).toContain("выводятся на «Главной» и в «Аналитике»");
+    expect(GOOGLE_NOW).toContain("выводятся в «Обзоре» и в «Аналитике»");
     expect(GOOGLE_NOW).toContain("не обещаем");
     // выбран только Search Console, GA4 выдан и предлагается: это полное подключение, GA4 назван «по желанию» (решение 802)
     const gscNoGa = gv(me({ site: site({ gsc_site_url: "sc-domain:a.ru" }), google_available: true, connections: [g()] }));

@@ -10,8 +10,20 @@ import { DECISION } from "./strategy";
 type Act = (fn: () => Promise<StrategyState>) => void;
 type Panel = { key: string; kind: "swap" | "note" } | null;
 
+/** В сохраненном плане статус не должен звучать как задание или обещание продолжить работу. */
+const HELD_STAGE: Partial<Record<StrategyPlanItem["stage"], string>> = {
+  topic: "Тема в плане",
+  queued: "Тема согласована",
+  preparing: "Подготовка статьи",
+  review: "Статья на согласовании",
+  revision: "Запрошены правки",
+  approved: "Статья утверждена",
+  awaiting: "Публикация отправлена",
+  withdrawn: "Статья снята",
+};
+
 /** Путь темы: тема, статья, публикация и текущий этап словами (сервер сообщает этап по фактам статей и публикаций). */
-function StagePath({ item }: { item: StrategyPlanItem | undefined }) {
+function StagePath({ item, held }: { item: StrategyPlanItem | undefined; held: boolean }) {
   if (!item) return <span className="muted small">нет данных</span>;
   const s = STAGE[item.stage];
   const page = safeHttps(item.url);
@@ -27,7 +39,7 @@ function StagePath({ item }: { item: StrategyPlanItem | undefined }) {
         ))}
       </ol>
       <div className="small" style={{ marginTop: 4 }}>
-        {s.text}
+        {held ? HELD_STAGE[item.stage] ?? s.text : s.text}
       </div>
       {item.article_id && item.stage !== "published" && (
         <Link className="small" to={`/articles/${item.article_id}`}>
@@ -150,7 +162,9 @@ function NotePanel({ topic, busy, onSave, onClose }: { topic: StrategyTopic; bus
 
 /** План месяца: тема, зачем она, плановая дата, где она на пути до страницы; комментарий и замена из резерва. Данные дат и этапов
  * приходят с сервера (strategy.plan): на экране ничего не считается и не придумывается. */
-export default function PlanMonth({ data, owner, act, busy }: { data: StrategyState; owner: boolean; act: Act; busy: boolean }) {
+export default function PlanMonth({ data, owner, act, busy, held = false }: {
+  data: StrategyState; owner: boolean; act: Act; busy: boolean; held?: boolean;
+}) {
   const api = useApi();
   const [panel, setPanel] = useState<Panel>(null);
   const s = data.strategy;
@@ -176,7 +190,7 @@ export default function PlanMonth({ data, owner, act, busy }: { data: StrategySt
           <strong>Что продвигаем (из вашей анкеты):</strong> {services}
         </p>
       )}
-      {plan && (
+      {plan && !held && (
         <p className="small muted" data-testid="plan-schedule" data-basis={plan.schedule.basis ?? "none"}>
           {scheduleText(plan.schedule, fmtDate)}
         </p>
@@ -204,7 +218,9 @@ export default function PlanMonth({ data, owner, act, busy }: { data: StrategySt
                       {item?.date ? (
                         <>
                           <strong>{fmtDate(item.date)}</strong>
-                          <div className={item.late ? "" : "muted"}>{dateCaption(item)}</div>
+                          <div className={item.late && !held ? "" : "muted"}>
+                            {held && item.date_kind === "plan" ? "плановая дата" : dateCaption(item)}
+                          </div>
                         </>
                       ) : (
                         <span className="muted">нет данных</span>
@@ -229,7 +245,7 @@ export default function PlanMonth({ data, owner, act, busy }: { data: StrategySt
                       <Why t={t} services={services} />
                     </td>
                     <td className="wide" data-label="Что с ней сейчас">
-                      <StagePath item={item} />
+                      <StagePath item={item} held={held} />
                     </td>
                     <td className="wide" data-label="Действия">
                       {t.vetoed_now ? (
@@ -298,7 +314,7 @@ export default function PlanMonth({ data, owner, act, busy }: { data: StrategySt
               <>
                 <p className="small muted">
                   {plural(reserve.length, "Эта тема допущена", "Эти темы допущены", "Эти темы допущены")}, но в план месяца не вошли.{" "}
-                  {plan.swap ? "Любую можно поставить вместо темы плана кнопкой «Заменить»." : "Заменить тему можно до согласования плана, когда версия актуальна."}
+                  {owner && (plan.swap ? "Любую можно поставить вместо темы плана кнопкой «Заменить»." : "Заменить тему можно до согласования плана, когда версия актуальна.")}
                 </p>
                 <ul className="small" style={{ margin: 0, paddingLeft: 16 }}>
                   {reserve.map((t) => (

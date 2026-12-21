@@ -45,6 +45,8 @@
   отклоняется (правка текста, согласование); перенос ее даты в заполненный месяц это новая статья месяца, а прежняя версия при этом снимается
   (как черновик). Месяц раньше текущего для новой или перенесенной статьи отклоняется `capped month_cap_past_month`. Потолка нет
   (`None`: ни исключения, ни начавшегося тарифа) значит нет и ограничения.
+- После срока оплаченного пакета строгий режим допускает новые статьи только на свободный остаток за вычетом очереди.
+  Превышение дает capped delivery_limit. Правка занятого места не занимает новое.
 - Файлы только своего клиента: путь обязан лежать в `content/<имя>`, имя совпадает со slug клиента в базе; ссылки
   (файл, `channels`, месяц, каталог клиента) не допускаются. Одинаковый slug у двух файлов клиента: ошибка у обоих.
 - Файл с управляющими символами и скрытыми разделителями строк (NEL, VT, FF, U+2028, U+2029) не принимается; строки
@@ -61,7 +63,7 @@ from pathlib import Path
 
 from sqlalchemy import func, select
 
-from echo_api import service_hold
+from echo_api import service_hold, service_package, work_access
 from echo_api.models import Article, BriefExport, Client
 
 from . import media as article_media
@@ -344,7 +346,7 @@ def _withdraw_removed(sessions, client_id, client_slug: str, present: set[str], 
                       now: datetime, freed: list | None = None) -> list[FileReport]:
     """Статьи клиента из импорта (`source = import`), slug которых нет ни в одном файле полного снимка каталога клиента:
     снятие как у `status: draft` (Issue #619, аудит A12-01). Каждая статья в своей транзакции, как файлы импорта.
-    `freed`: сюда добавляется месяц (по Москве) каждой снятой статьи, чтобы проба (откат) учла освободившееся место."""
+    Для пробы (откат) сохраняем месяц снятой статьи и занимала ли она место в очереди до снятия."""
     with sessions() as db:
         gone = sorted(set(db.scalars(select(Article.slug).where(Article.client_id == client_id,
                                                                 Article.source == "import"))) - present)
@@ -357,10 +359,11 @@ def _withdraw_removed(sessions, client_id, client_slug: str, present: set[str], 
                     db.rollback()
                     reports.append(FileReport(NO_FILE, "skipped", HOLD_REASON, slug))
                     continue
-                month = _active_month(db, client_id, slug)
+                lock_client(db, client_id)
+                month, occupied, _ = _active_state(db, client_id, slug)
                 result = withdraw_article(db, client_id, slug, now=now, reason=REMOVED)
-                if result.status == "withdrawn" and freed is not None and month is not None:
-                    freed.append(month)
+                if result.status == "withdrawn" and freed is not None:
+                    freed.append((month, occupied))
                 if dry_run:
                     db.rollback()
                 else:
@@ -420,10 +423,17 @@ def _month_of(moment: datetime | None) -> tuple[int, int] | None:
     return local.year, local.month
 
 
-def _active_month(db, client_id, slug: str) -> tuple[int, int] | None:
-    """Месяц (по Москве) неснятой статьи клиента со slug; нет статьи или она снята: None."""
-    return _month_of(db.scalar(select(Article.publish_after).where(
-        Article.client_id == client_id, Article.slug == slug, Article.withdrawn_at.is_(None))))
+def _active_state(db, client_id, slug: str) -> tuple[tuple[int, int] | None, bool, str | None]:
+    """Месяц статьи, занятое место и хеш отклоненного текста. Вышедшую статью импорт не меняет.
+    Отклоненная статья учитывается в потолке месяца, но вернется в очередь только при смене текста."""
+    row = db.execute(select(Article.publish_after, Article.status, Article.withdrawn_at, Article.content_sha256)
+                     .where(Article.client_id == client_id, Article.slug == slug)).first()
+    if row is None:
+        return None, False, None
+    active = row.withdrawn_at is None
+    rejected = row.status == "rejected"
+    return (_month_of(row.publish_after) if active else None, active and not rejected,
+            row.content_sha256 if rejected else None)
 
 
 def month_cap_reason(db, client_id, parsed: ParsedArticle, extra_new: int = 0, *, now: datetime) -> str:
@@ -488,16 +498,20 @@ def import_tree(sessions, client_slug: str, root: Path, *, merge_sha: str, pr_nu
     seen, complete = _client_slugs(client_root)
     dups = _duplicate_slugs(seen)
     probe_new: dict[tuple[int, int], int] = {}  # при пробе (откат) поправка к числу статей месяца: принятые и ушедшие
+    probe_queue = 0  # принятые и снятые при пробе по всем месяцам вместе
+    on = now.astimezone(MOSCOW).date()
     # Статьи без файла снимаются ДО файлов: потолок месяца (решение 826) считает неснятые, и новая статья на месте убранной
     # (замена темы, переименование) должна видеть освободившееся место в том же импорте; отчет о снятых идет после файлов.
     removed: list[FileReport] = []
     if root == client_root and root.is_dir():  # полный снимок каталога клиента: статьи без файла снимаются (#619)
         if complete:
-            freed: list[tuple[int, int]] = []
+            freed = []
             removed = _withdraw_removed(sessions, client_id, client_slug, set(seen), dry_run=dry_run, now=now, freed=freed)
             if dry_run:  # в базе откат: снятая статья в ней еще занимает месяц, пробе это место засчитывается вручную
-                for m in freed:
-                    probe_new[m] = probe_new.get(m, 0) - 1
+                for m, occupied in freed:
+                    if m is not None:
+                        probe_new[m] = probe_new.get(m, 0) - 1
+                    probe_queue -= int(occupied)
         else:  # slug нечитаемого файла неизвестен: его статью снять было бы ошибкой, сверки нет до исправления файла
             removed = [FileReport(NO_FILE, "skipped", REMOVED + "_check")]
     for path in article_files(root):
@@ -519,7 +533,9 @@ def import_tree(sessions, client_slug: str, root: Path, *, merge_sha: str, pr_nu
                     db.rollback()
                     reports.append(FileReport(rel, "skipped", HOLD_REASON, parsed.slug))
                     continue
-                prior = _active_month(db, client_id, parsed.slug)  # месяц статьи до этого файла (None: нет или снята)
+                # Та же блокировка, что у импорта и публикатора, действует до фиксации этого файла.
+                lock_client(db, client_id)
+                prior, occupied, rejected_sha = _active_state(db, client_id, parsed.slug)
                 month = (parsed.date.year, parsed.date.month)
                 if parsed.status == "draft":
                     result = withdraw_article(db, client_id, parsed.slug, now=now)
@@ -528,7 +544,10 @@ def import_tree(sessions, client_slug: str, root: Path, *, merge_sha: str, pr_nu
                     if bad:  # чужой или неизвестный бриф: файл не импортируется, остальные файлы идут своим порядком
                         reports.append(FileReport(rel, "error", bad, parsed.slug))
                         continue
-                    lock_client(db, client_id)  # потолок месяца считается под той же блокировкой, что и импорт
+                    if not work_access.allows(db, client_id, "import", on=on):
+                        db.rollback()
+                        reports.append(FileReport(rel, "skipped", "work_unavailable", parsed.slug))
+                        continue
                     over = month_cap_reason(db, client_id, parsed, probe_new.get(month, 0) if dry_run else 0, now=now)
                     if over and prior is None:  # сверх потолка месяца: статья ждет в main до роста потолка или места
                         db.rollback()
@@ -539,6 +558,13 @@ def import_tree(sessions, client_slug: str, root: Path, *, merge_sha: str, pr_nu
                         result = (ImportResult("capped", w.article_id, over) if w.status == "withdrawn" else
                                   ImportResult(w.status, w.article_id, w.reason.replace("draft_article_", "month_cap_article_")))
                     else:
+                        # Правка уже занятого места не расходует еще одно. Снятая статья и новый текст
+                        # взамен отклоненного займут место заново, даже при переносе в другой месяц.
+                        if not occupied and parsed.content_sha256 != rejected_sha and work_access.enforcing():
+                            if service_package.after_term_slots(db, client_id, on, extra_queued=probe_queue) == 0:
+                                db.rollback()
+                                reports.append(FileReport(rel, "capped", "delivery_limit", parsed.slug))
+                                continue
                         item = ImportedArticle(slug=parsed.slug, title=parsed.title, html=parsed.html,
                                                content_sha256=parsed.content_sha256, merge_sha=merge_sha,
                                                brief_sha=parsed.brief_sha, pr_number=pr_number, variants=parsed.variants,
@@ -546,6 +572,8 @@ def import_tree(sessions, client_slug: str, root: Path, *, merge_sha: str, pr_nu
                                                body_md=parsed.body_md, media=parsed.media)
                         result = import_article(db, client_id, item, now=now)
                 if dry_run:
+                    _, queued, _ = _active_state(db, client_id, parsed.slug)
+                    probe_queue += int(queued) - int(occupied)
                     # поправка пробы: статья заняла месяц или освободила прежний (в базе откат, следующие файлы этого не видят)
                     now_active = (month if result.status in ("created", "updated", "readmitted") else
                                   None if result.status in ("withdrawn", "capped") else prior)

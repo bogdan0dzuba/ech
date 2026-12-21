@@ -1,13 +1,15 @@
 import { useState } from "react";
 import { Link, Route, Routes, useParams } from "react-router-dom";
 import { useApi } from "../api/context";
+import { ApiRequestError } from "../api/types";
 import type { ClientPayment, ClientStatus, FinClientCard, FinTx, PaymentInput } from "../api/types";
 import { Badge, Banner, EmptyState, ErrorState, fmtDate, LoadingBlock, PageHead, useAsync } from "../ui/kit";
 import { AdminOnlyNotice, SectionClosedNotice } from "./AdminOnly";
 import { isAdminOnly, isReauth, isSectionClosed } from "./aiKeys";
 import { ActionError } from "./Totp";
 import { REAUTH_TEXT } from "./totp";
-import { commerceSummaryText, financeText, fmtDay, fmtMoney, LINK_LABEL, overlapping, parseRubles, paymentErrorText, plusMonthsMinusDay, stateText, STATUS_LABEL, STATUSES } from "./payments";
+import { BusinessFigures } from "./BusinessFinance";
+import { financeText, fmtDay, fmtMoney, LINK_LABEL, overlapping, parseRubles, paymentErrorText, plusMonthsMinusDay, stateText, STATUS_LABEL, STATUSES } from "./payments";
 
 // «Оплаты клиентов» (Issue #93, docs/ADMIN.md 4а): раздел «ДДС и финансы». Оплаты вносятся вручную, платежей и
 // списаний здесь нет. Оплата описывает период и в ДДС не входит: деньги считаются только по операциям выписок.
@@ -46,7 +48,7 @@ function List() {
   const api = useApi();
   const [page, setPage] = useState(0);
   const q = useAsync(() => api.listPaymentClients(page * 100), [api, page]);
-  const head = <PageHead title="Оплаты клиентов" sub="Статус аккаунта и оплаченный период. Оплаты вносятся вручную; в ДДС они не входят, деньги считаются по выпискам." />;
+  const head = <PageHead title="Оплаты клиентов" sub="Статус аккаунта и оплаченный период. Оплаты вносятся вручную. Поступления учитываются по выпискам." />;
   if (q.status === "loading") return <div className="stack-lg">{head}<LoadingBlock rows={4} label="Загружаем клиентов" /></div>;
   if (q.status === "error") return <div className="stack-lg">{head}<Gatekeeper error={q.error} title="Не удалось загрузить оплаты" retry={q.retry} /></div>;
   const d = q.data;
@@ -54,9 +56,10 @@ function List() {
     <div className="stack-lg">
       {head}
       <Banner kind="admin">
-        Всего клиентов: {d.total}. Активных: {d.active}. Статус не задан: {d.status_unset}. Оплачено сейчас: {d.paid_now}. Истекает в ближайшие 14 дней: {d.expiring}. Просрочено: {d.expired}. Без данных об оплате: {d.no_data}.
+        Всего проектов: {d.total}. Активных: {d.active}. Статус не задан: {d.status_unset}. С периодом оплаты на сегодня без учета договора: {d.paid_now}. Истекает в ближайшие 14 дней: {d.expiring}. Просрочено: {d.expired}. Без данных об оплате: {d.no_data}.
       </Banner>
-      {commerceSummaryText(d.commerce) && <Banner kind="admin">{commerceSummaryText(d.commerce)}</Banner>}
+      <p className="xs muted">В периоды оплаты входят и поступления по подготовленным или отмененным карточкам. Доступ к работе проверяется отдельно по договору и выдаче сайта.</p>
+      <BusinessFigures summary={d.commerce} today={d.today} />
       {d.items.length === 0 ? (
         <EmptyState title="Нет данных">{page > 0 ? "На этой странице клиентов нет." : "Клиентов пока нет."}</EmptyState>
       ) : (
@@ -119,13 +122,20 @@ function PaymentForm({ card, initial, onDone, onCancel }: { card: FinClientCard;
   const [f, setF] = useState<Form>(initial);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [similar, setSimilar] = useState<"none" | "found" | "confirmed">("none");
   const [confirmOverlap, setConfirmOverlap] = useState(false);
   const amount = parseRubles(f.amount);
   const overlaps = f.period_from && f.period_to ? overlapping(card.payments, f.period_from, f.period_to) : [];
   const periodBad = !f.period_from || !f.period_to || f.period_to < f.period_from;
+  const price = card.commerce?.price_minor;
+  const months = periodBad ? 0 : (Number(f.period_to.slice(0, 4)) - Number(f.period_from.slice(0, 4))) * 12
+    + Number(f.period_to.slice(5, 7)) - Number(f.period_from.slice(5, 7));
+  const fullMonths = [months, months + 1].find((n) => n > 0 && plusMonthsMinusDay(f.period_from, n) === f.period_to);
+  const expected = typeof price === "number" && price > 0 && fullMonths && f.currency === "RUB" ? price * fullMonths : null;
   const set = (patch: Partial<Form>) => {
     setF({ ...f, ...patch });
     setConfirmOverlap(false);
+    setSimilar("none");
     setError(null);
   };
   async function submit() {
@@ -141,13 +151,15 @@ function PaymentForm({ card, initial, onDone, onCancel }: { card: FinClientCard;
       product_label: f.product_label.trim() || null,
       note: f.note,
       allow_overlap: confirmOverlap,
+      ...(similar === "confirmed" ? { confirm_other_project: true } : {}),
       ...(f.tx ? { fin_transaction_id: f.tx.id } : {}),
     };
     try {
       await api.addClientPayment(card.id, input);
       onDone();
     } catch (e) {
-      setError(errText(e));
+      if (e instanceof ApiRequestError && e.code === "similar_project_payment") setSimilar("found");
+      else setError(errText(e));
       setBusy(false);
     }
   }
@@ -193,6 +205,15 @@ function PaymentForm({ card, initial, onDone, onCancel }: { card: FinClientCard;
         ))}
       </span>
       {periodBad && <span className="xs crit">Дата «по» не раньше даты «с».</span>}
+      <p className="small muted">
+        Сверьте поступление с выпиской и проверьте соседние даты. Предупреждение о повторе на другом сайте учитывает только точное совпадение даты, валюты и суммы. Укажите только оплаченные дни. Доступ к работам зависит от периода оплаты. При частичной оплате проверьте дату окончания.
+      </p>
+      {amount !== null && expected !== null && amount !== expected && (
+        <Banner kind="warn">
+          Сумма отличается от тарифа за выбранный период. По месячной цене получается {fmtMoney(expected, "RUB")}.
+          Проверьте сумму, даты и согласованную скидку. Запись можно сохранить.
+        </Banner>
+      )}
       <div className="field">
         <label htmlFor="pay-label">Продукт (необязательно)</label>
         <input id="pay-label" className="input" value={f.product_label} maxLength={200} onChange={(e) => set({ product_label: e.target.value })} />
@@ -201,6 +222,15 @@ function PaymentForm({ card, initial, onDone, onCancel }: { card: FinClientCard;
         <label htmlFor="pay-note">Заметка (необязательно)</label>
         <textarea id="pay-note" className="input" value={f.note} maxLength={2000} onChange={(e) => set({ note: e.target.value })} />
       </div>
+      {similar !== "none" && (
+        <Banner kind="warn">
+          В другом проекте этого владельца уже отмечена такая сумма в тот же день. Сверьте обе записи с выпиской.
+          <label className="row">
+            <input type="checkbox" checked={similar === "confirmed"} disabled={busy}
+              onChange={(e) => setSimilar(e.target.checked ? "confirmed" : "found")} /> Подтверждаю отдельное поступление
+          </label>
+        </Banner>
+      )}
       {overlaps.length > 0 && (
         <Banner kind="warn">
           Период пересекается с оплатами: {overlaps.map((p) => `${fmtDay(p.period_from)} – ${fmtDay(p.period_to)}`).join("; ")}. Это бывает при продлении и досрочной оплате.
@@ -211,7 +241,7 @@ function PaymentForm({ card, initial, onDone, onCancel }: { card: FinClientCard;
       )}
       <ActionError error={error} onReauthDone={() => setError(null)} />
       <span className="row">
-        <button className="btn primary" disabled={busy || amount === null || periodBad || (overlaps.length > 0 && !confirmOverlap)} onClick={() => void submit()}>
+        <button className="btn primary" disabled={busy || similar === "found" || amount === null || periodBad || (overlaps.length > 0 && !confirmOverlap)} onClick={() => void submit()}>
           {busy ? "Сохраняем…" : "Сохранить оплату"}
         </button>
         <button className="btn ghost" disabled={busy} onClick={onCancel}>Отмена</button>
@@ -310,7 +340,9 @@ function Card() {
   const [status, setStatus] = useState<ClientStatus | "">("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const back = <Link to="/admin/finance/payments">← Все клиенты</Link>;
+  const back = new URLSearchParams(window.location.search).get("from") === "invite"
+    ? <Link to={`/admin/clients?invite=${encodeURIComponent(id)}`}>← Вернуться к приглашению</Link>
+    : <Link to="/admin/finance/payments">← Все клиенты</Link>;
   if (q.status === "loading") return <div className="stack-lg">{back}<LoadingBlock rows={4} label="Загружаем карточку" /></div>;
   if (q.status === "error") return <div className="stack-lg">{back}<Gatekeeper error={q.error} title="Не удалось загрузить карточку" retry={q.retry} /></div>;
   const c = q.data;
@@ -358,6 +390,11 @@ function Card() {
         )}
         <div>Последний заход: {c.last_login_at ? fmtDate(c.last_login_at) : "не входил"}</div>
         <div>Оплата: <StateBadge s={c.payment} /></div>
+        {c.commerce?.finance_status === "unissued" && (
+          <Banner kind="warn">
+            {financeText(c.commerce).label}. Запись об оплате сама по себе не открывает доступ к работе на этом сайте.
+          </Banner>
+        )}
       </div>
       <ActionError error={error} onReauthDone={() => setError(null)} />
       {form ? (

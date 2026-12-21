@@ -24,12 +24,12 @@ const SPAN_ROWS: { span: "before28" | "before7" | "after7" | "after28"; label: s
 ];
 
 /** Подробная карточка статьи по запросу (Issue 865, раздел «Статьи»). Грузится, когда клиент раскрыл строку. */
-export default function ArticleCard({ articleId, initialSystem }: { articleId: string; initialSystem?: System }) {
+export default function ArticleCard({ articleId, initialSystem, returnToPublished }: { articleId: string; initialSystem?: System; returnToPublished?: boolean }) {
   const api = useApi();
   const q = useAsync(() => api.getArticleCard(articleId), [api, articleId]);
   if (q.status === "loading") return <LoadingBlock rows={3} label="Загружаем подробности статьи" />;
   if (q.status === "error") return <ErrorState title="Не удалось загрузить подробности" hint={errorText(q.error)} onRetry={q.retry} />;
-  return <CardBody card={q.data} initialSystem={initialSystem} />;
+  return <CardBody card={q.data} initialSystem={initialSystem} returnToPublished={returnToPublished} />;
 }
 
 function Block({ title, hint, children, id }: { title: string; hint?: string; children: React.ReactNode; id?: string }) {
@@ -44,7 +44,7 @@ function Block({ title, hint, children, id }: { title: string; hint?: string; ch
   );
 }
 
-function CardBody({ card, initialSystem }: { card: Card; initialSystem?: System }) {
+function CardBody({ card, initialSystem, returnToPublished }: { card: Card; initialSystem?: System; returnToPublished?: boolean }) {
   const link = safeHttps(card.url);
   const item = card.results.item;
   return (
@@ -58,7 +58,7 @@ function CardBody({ card, initialSystem }: { card: Card; initialSystem?: System 
         </div>
         <div className="acard-links">
           {link ? <a href={link} target="_blank" rel="noopener noreferrer" className="small" style={{ overflowWrap: "anywhere" }}>Открыть на сайте</a> : null}
-          <Link to={`/articles/${card.article_id}`} className="small">Текст и решения</Link>
+          <Link to={`/articles/${card.article_id}${returnToPublished ? "?section=published" : ""}`} className="small">Текст и решения</Link>
         </div>
       </div>
       {card.results.reason === "withdrawn" && <p className="small">Статья снята с публикации, числа по ней больше не собираем.</p>}

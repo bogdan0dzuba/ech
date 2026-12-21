@@ -1,19 +1,20 @@
 """Финансовый статус клиента и показатели выручки по договорам (решение 945, п. 4 и 6): назначение тарифа не
 оплата, внутренние, пробные и бесплатные вне выручки, пакет без цены считается отдельно."""
 import uuid
-from datetime import date, timedelta
+from datetime import UTC, date, datetime, timedelta
 
 import pytest
 from helpers import ORIGIN
 from notify_support import make_client
-from sqlalchemy import text
-from test_client_payments import add, boss, cid, petr  # noqa: F401  фикстуры оплат
+from sqlalchemy import select, text
+from test_client_payments import add, boss, cid, petr, tx  # noqa: F401  фикстуры оплат
 from test_service_package import plan_of
 
 from echo_api import service_package as sp
-from echo_api.finance import commerce
+from echo_api.finance import business, commerce
 from echo_api.finance import payments as pay
-from echo_api.finance.models import ClientPayment
+from echo_api.finance.models import ClientPayment, FinAccount, FinCategory, FinImport, FinTransaction
+from echo_api.models import AuditLog, ServicePackageEvent
 
 H = {"Origin": ORIGIN}
 ON = date(2026, 12, 11)
@@ -24,12 +25,14 @@ PRICE = 1_230_000
 def clean(db):
     yield
     db.rollback()
-    db.execute(text("TRUNCATE finance.client_payment CASCADE"))
+    db.execute(text("TRUNCATE finance.client_payment, finance.fin_transaction, finance.fin_import, "
+                    "finance.fin_account CASCADE"))
     db.commit()
 
 
-def paid(db, client, start, end):
-    db.add(ClientPayment(client_id=client.id, amount_minor=PRICE, paid_on=start, period_from=start, period_to=end))
+def paid(db, client, start, end, *, received=None):
+    db.add(ClientPayment(client_id=client.id, amount_minor=PRICE, paid_on=received or start,
+                         period_from=start, period_to=end))
     db.commit()
 
 
@@ -110,7 +113,8 @@ def test_route_returns_commerce_only_with_finance(boss, petr, db, monkeypatch): 
     monkeypatch.setattr(pay, "today", lambda: ON)
     client_id = cid(petr)
     body = boss.get("/api/admin/finance/clients").json()
-    assert set(body["commerce"]) >= {"mrr_minor", "expected_30d_minor", "price_missing"}
+    assert set(body["commerce"]) >= {"mrr_minor", "expected_30d_minor", "price_missing", "business"}
+    assert body["commerce"]["business"]["covered_today"] == 0
     item = next(i for i in body["items"] if i["id"] == client_id)
     assert item["commerce"]["finance_status"] == "no_tariff"
     assert boss.get(f"/api/admin/finance/clients/{client_id}").json()["commerce"]["finance_status"] == "no_tariff"
@@ -146,7 +150,7 @@ def test_finished_contract_and_closed_client_are_ended_not_overdue(db):
 def test_prepaid_future_contract_is_paid(db):
     """О3 приемки: пакет с 01.01 оплачен заранее: «оплачено», следующий платеж после оплаченного, сводка согласна."""
     client, _ = setup(db, months=3, started=date(2027, 1, 1))
-    paid(db, client, date(2027, 1, 1), date(2027, 1, 31))
+    paid(db, client, date(2027, 1, 1), date(2027, 1, 31), received=ON)
     row = one(db, client)
     assert (row["finance_status"], row["paid_until"], row["next_payment_on"]) == ("paid", "2027-01-31", "2027-02-01")
     summary, _ = commerce.build(db, ON, [client.id])
@@ -155,6 +159,20 @@ def test_prepaid_future_contract_is_paid(db):
     row = one(db, unpaid)
     assert (row["finance_status"], row["next_payment_on"]) == ("awaiting_payment", "2027-01-01")
     assert commerce.build(db, ON, [unpaid.id])[0]["expected_30d_minor"] == PRICE  # платеж к началу договора
+
+
+def test_future_receipt_is_not_an_advance_until_received(db):
+    start = ON + timedelta(days=3)
+    client, _ = setup(db, started=start, at=ON)
+    paid(db, client, start, date(2027, 1, 13), received=ON + timedelta(days=1))
+    summary, rows = commerce.build(db, ON)
+    row = rows[client.id]
+    assert (row["finance_status"], row["last_paid_on"], row["paid_until"]) == ("awaiting_payment", None, None)
+    assert row["next_payment_on"] == start.isoformat()
+    assert summary["business"]["marked_count"] == 0 and summary["expected_30d_minor"] == PRICE
+    later, rows = commerce.build(db, ON + timedelta(days=1))
+    assert rows[client.id]["finance_status"] == "paid" and later["expected_30d_minor"] == 0
+    assert later["business"]["marked_count"] == 1 and later["business"]["covered_today"] == 0
 
 
 def test_trial_after_term_and_closed_debtor_are_ended(db):
@@ -177,7 +195,7 @@ def test_trial_after_term_and_closed_debtor_are_ended(db):
 def test_debt_before_prepaid_future_month_is_expected(db):
     """С2 приемки: пакет идет с 01.12, оплачен только январь: строка «ожидается», и сводка ждет платеж."""
     client, _ = setup(db, months=3)
-    paid(db, client, date(2027, 1, 1), date(2027, 1, 31))
+    paid(db, client, date(2027, 1, 1), date(2027, 1, 31), received=ON)
     row = one(db, client)
     assert (row["finance_status"], row["next_payment_on"]) == ("awaiting_payment", "2026-12-01")
     assert commerce.build(db, ON, [client.id])[0]["expected_30d_minor"] == PRICE
@@ -240,14 +258,14 @@ def test_previous_contract_payments_do_not_drive_new_package(db, started, pay_ja
     """С7 приемки: оплаты прошлого договора статус нового пакета не меняют, следующий платеж не раньше его начала."""
     client = _renewed(db, started)
     if pay_jan:
-        paid(db, client, date(2027, 1, 1), date(2027, 1, 31))
+        paid(db, client, date(2027, 1, 1), date(2027, 1, 31), received=ON)
     row = one(db, client)
     assert (row["finance_status"], row["next_payment_on"]) == (status, nxt)
 
 
 def test_payment_starting_after_package_start_is_not_prepayment(db):
     client, _ = setup(db, months=3, started=date(2027, 1, 1))
-    paid(db, client, date(2027, 1, 5), date(2027, 2, 4))  # первые 4 дня не оплачены
+    paid(db, client, date(2027, 1, 5), date(2027, 2, 4), received=ON)  # первые 4 дня не оплачены
     row = one(db, client)
     assert (row["finance_status"], row["paid_until"], row["next_payment_on"]) == ("awaiting_payment", None,
                                                                                   "2027-01-01")
@@ -317,3 +335,220 @@ def test_debt_after_term_is_not_monthly_revenue(db):
     assert one(db, client)["finance_status"] == "overdue"
     summary, _ = commerce.build(db, ON, [client.id])
     assert (summary["paying"], summary["mrr_minor"], summary["expected_30d_minor"]) == (0, 0, PRICE)
+
+
+def test_business_distinguishes_contract_coverage_and_one_advance(db):
+    client, _ = setup(db, months=3)
+    setup(db)  # есть договор, но нет оплаты
+    setup(db, price=None)
+    db.add(ClientPayment(client_id=client.id, amount_minor=PRICE * 3, paid_on=ON,
+                         period_from=date(2026, 12, 1), period_to=date(2027, 2, 28)))
+    db.commit()
+    summary, _ = commerce.build(db, ON)
+    b = summary["business"]
+    assert (summary["paying"], b["covered_today"], summary["price_missing"]) == (3, 1, 1)
+    assert (summary["mrr_minor"], summary["avg_minor"], b["annual_minor"]) == (2 * PRICE, PRICE, 24 * PRICE)
+    assert (b["expected_missing"], b["estimate_missing"], summary["expected_30d_minor"]) == (1, 1, PRICE)
+    assert (b["marked_count"], b["marked_minor"]) == (1, PRICE * 3)
+    assert (b["estimated_month_minor"], b["estimated_debt_minor"]) == (2 * (PRICE * 11 // 31), PRICE * 11 // 31)
+    assert b["statement_minor"] is None and not b["statement_complete"] and b["difference_minor"] is None
+    assert "business" not in commerce.build(db, ON, [client.id])[0]
+
+
+def test_business_no_coverage_after_void_future_entry_gap_or_pause(db):
+    start = ON.replace(day=1)
+    stop = ON.replace(day=31)
+    for reason in ("void", "future", "gap", "suspended", "off", "internal"):
+        client, _ = setup(db)
+        row = ClientPayment(client_id=client.id, amount_minor=PRICE, paid_on=ON, period_from=start, period_to=stop)
+        if reason == "void":
+            row.voided_at, row.void_reason = datetime.now(UTC), "ошибка"
+        if reason == "future":
+            row.paid_on = ON + timedelta(days=1)
+        if reason == "gap":
+            row.period_from = ON
+        if reason == "suspended":
+            client.status = "suspended"
+        if reason == "off":
+            client.site_off_at = datetime.now(UTC)
+        if reason == "internal":
+            client.internal = True
+        db.add(row)
+        db.commit()
+    summary, _ = commerce.build(db, ON)
+    b = summary["business"]
+    assert (summary["paying"], b["covered_today"]) == (3, 0)
+    assert b["marked_count"] == 3  # реальные отметки внешних проектов не пропадают при паузе
+    assert b["estimated_debt_minor"] == 2 * (PRICE * 11 // 31) + PRICE * 10 // 31
+
+
+def test_accrual_counts_only_gaps_once_and_distributes_every_kopeck(db):
+    client, pkg = setup(db, price=10001, started=date(2024, 1, 31), at=date(2024, 1, 31))
+    start, end = date(2024, 1, 31), date(2024, 2, 28)
+    january, _ = business.accrued(pkg, [], start)
+    february, debt = business.accrued(pkg, [], end)
+    assert january + february == debt == 10001
+    spans = [(start, start), (date(2024, 2, 2), end), (date(2024, 2, 5), end)]
+    assert business.accrued(pkg, spans, end) == (february, 10001 * 2 // 29 - january)
+    sp.extend(db, client.id, None, days=4)
+    assert business.accrued(pkg, [], date(2024, 3, 3)) == (0, 10001)
+
+
+def test_statement_coverage_transfers_and_difference(db):
+    client, _ = setup(db)
+    paid(db, client, ON, ON)
+    db.add(ClientPayment(client_id=client.id, paid_on=ON, period_from=ON, period_to=ON, amount_minor=5, currency="USD"))
+    tx(db, client.id, amount=PRICE + 100)
+    tx(db, client.id, amount=10, deleted=True)
+    tx(db, client.id, amount=20, direction="out")
+    tx(db, client.id, amount=30, currency="USD")
+    transfer = db.get(FinTransaction, uuid.UUID(tx(db, client.id, amount=40)))
+    category = db.scalar(select(FinCategory).where(FinCategory.direction == "transfer"))
+    if not category:
+        category = FinCategory(name="Перевод", direction="transfer", dds_section="operating")
+        db.add(category)
+        db.flush()
+    transfer.category_id = category.id
+    account = db.scalar(select(FinAccount))
+    statement = FinImport(account_id=account.id, filename="test", sha256=uuid.uuid4().hex * 2, status="confirmed",
+                          period_from=ON.replace(day=2), period_to=ON)
+    db.add(statement)
+    db.commit()
+    b = business.receipts(db, ON)
+    assert (b["marked_minor"], b["marked_count"], b["statement_minor"]) == (PRICE, 1, PRICE + 100)
+    assert not b["statement_complete"] and b["difference_minor"] is None
+    assert b["statement_daily"] is None
+    statement.period_from = ON.replace(day=1)
+    db.commit()
+    b = business.receipts(db, ON)
+    assert b["statement_complete"] and b["difference_minor"] == -100
+    assert b["statement_daily"] == [{"date": "2026-12-02", "amount_minor": PRICE + 100}]
+    later = db.get(FinTransaction, uuid.UUID(tx(db, client.id, amount=25)))
+    later.occurred_on = ON
+    db.commit()
+    b = business.receipts(db, ON)
+    assert b["statement_daily"] == [{"date": "2026-12-02", "amount_minor": PRICE + 100},
+                                     {"date": ON.isoformat(), "amount_minor": 25}]
+    assert sum(row["amount_minor"] for row in b["statement_daily"]) == b["statement_minor"]
+    tx(db, None, amount=75)
+    b = business.receipts(db, ON)
+    assert b["unassigned_minor"] == 75 and b["difference_minor"] is None
+    assert b["statement_daily"] is None
+
+
+@pytest.mark.parametrize("reason", ["suspended", "site_off"])
+def test_paused_debt_keeps_worked_days_but_no_active_contract(db, reason):
+    c, _ = setup(db, price=3100, at=ON)
+    stop = datetime(2026, 12, 6, 21, 30, tzinfo=UTC)  # 7 декабря по Москве
+    if reason == "suspended":
+        c.status = "suspended"
+        c.status_changed_at = stop
+    else:
+        c.site_off_at = stop
+    db.commit()
+    paid(db, c, date(2026, 12, 1), date(2026, 12, 2))
+    for day, accrued in ((ON.replace(day=7), 600), (ON, 600), (ON.replace(day=31), 600), (date(2027, 1, 5), None)):
+        summary, _ = commerce.build(db, day)
+        assert (summary["paying"], summary["mrr_minor"], summary["expected_30d_minor"]) == (0, 0, 0)
+        b = summary["business"]
+        assert b["covered_today"] == 0 and b["estimated_month_minor"] == accrued
+        assert b["estimated_debt_minor"] == 400 and b["pause_missing"] == 0
+    db.add(ClientPayment(client_id=c.id, amount_minor=400, paid_on=ON, period_from=date(2026, 12, 3),
+                         period_to=date(2026, 12, 6)))
+    db.commit()
+    settled = commerce.build(db, ON)[0]["business"]
+    assert settled["estimated_debt_minor"] == 0 and settled["estimated_month_minor"] == 600
+    c.status = "closed"
+    db.commit()
+    closed = commerce.build(db, ON)[0]["business"]
+    assert closed["estimated_debt_minor"] is None and closed["estimated_month_minor"] is None
+
+
+def test_paused_debt_unknown_stop_then_dated_history(db):
+    c, pkg = setup(db, price=3100, at=ON)
+    c.status = "suspended"
+    db.commit()
+    unknown = commerce.build(db, ON)[0]["business"]
+    assert unknown["estimated_debt_minor"] is None and unknown["pause_missing"] == 1
+    assert unknown["estimated_month_minor"] is None
+    db.add(ServicePackageEvent(client_id=c.id, package_id=pkg.id, action="suspend",
+                               created_at=datetime(2026, 12, 5, tzinfo=pay.MSK)))
+    db.commit()
+    known = commerce.build(db, ON)[0]["business"]
+    assert known["estimated_debt_minor"] == 400 and known["pause_missing"] == 0
+    assert known["estimated_month_minor"] == 400
+
+
+@pytest.mark.parametrize("stop", [1, 7, 11])
+def test_paused_paid_days_only_count_in_month_of_work(db, stop):
+    c, _ = setup(db, price=3119, months=2, at=ON)
+    c.status = "suspended"
+    c.status_changed_at = datetime(2026, 12, stop, tzinfo=pay.MSK)
+    db.commit()
+    paid(db, c, ON.replace(day=1), ON.replace(day=31))
+    for day, amount in ((ON, 3119 * (stop - 1) // 31), (date(2027, 1, 1), 0)):
+        summary, _ = commerce.build(db, day)
+        b = summary["business"]
+        assert b["estimated_month_minor"] == amount and b["estimated_debt_minor"] == 0
+        assert b["covered_today"] == 0 and b["marked_count"] == int(day == ON)
+        assert summary["paying"] == summary["mrr_minor"] == summary["expected_30d_minor"] == 0
+
+
+def test_overlapping_stops_keep_worked_days_but_only_active_site_counts_toward_contracts(db):
+    c, pkg = setup(db, price=6200, at=ON)
+    setup(db, price=3100, at=ON)
+    for action, day in (("suspend", 3), ("resume", 7)):
+        db.add(ServicePackageEvent(client_id=c.id, package_id=pkg.id, action=action,
+                                   created_at=datetime(2026, 12, day, tzinfo=pay.MSK)))
+    c.site_off_at = datetime(2026, 12, 5, tzinfo=pay.MSK)
+    db.commit()
+    summary, _ = commerce.build(db, ON)
+    assert (summary["paying"], summary["mrr_minor"], summary["expected_30d_minor"]) == (1, 3100, 3100)
+    # Активный сайт за 11 дней и приостановленный только за 1 и 2 декабря.
+    b = summary["business"]
+    assert b["estimated_month_minor"] == b["estimated_debt_minor"] == 1100 + 400
+
+
+def test_resuming_does_not_restore_debt_for_overlapping_pauses(db):
+    c, pkg = setup(db, price=3100, at=ON)
+    for action, day in (("suspend", 3), ("resume", 7)):
+        db.add(ServicePackageEvent(client_id=c.id, package_id=pkg.id, action=action,
+                                   created_at=datetime(2026, 12, day, tzinfo=pay.MSK)))
+    for action, day in (("site.off", 5), ("site.on", 9)):
+        db.add(AuditLog(client_id=c.id, actor_role="client", action=action,
+                        created_at=datetime(2026, 12, day, tzinfo=pay.MSK)))
+    db.commit()
+    paid(db, c, ON.replace(day=2), ON.replace(day=5))
+    summary, _ = commerce.build(db, ON)
+    assert summary["paying"] == 1 and summary["mrr_minor"] == 3100
+    # Работа 1 и 2 числа и с 9 по 11 декабря. Только 2 декабря покрыто оплатой.
+    assert summary["business"]["estimated_month_minor"] == 500
+    assert summary["business"]["estimated_debt_minor"] == 400
+
+
+def test_replacement_does_not_hide_open_debt_or_claim_full_month(db):
+    c, old = setup(db, price=3100, at=ON)
+    sp.assign(db, c.id, None, old.plan_id, ON.replace(day=8), price_minor=6200, at=ON)
+    old.closed_at = datetime(2026, 12, 8, tzinfo=pay.MSK)
+    db.commit()
+    summary, _ = commerce.build(db, ON)
+    b = summary["business"]
+    assert summary["mrr_minor"] == 6200 and b["estimated_debt_minor"] == 800
+    assert b["history_missing"] == 1 and b["estimated_month_minor"] is None
+    setup(db, price=3100, at=ON)
+    b = commerce.build(db, ON)[0]["business"]
+    assert b["history_missing"] == 1 and b["estimated_month_minor"] == 1100
+    assert b["estimated_debt_minor"] == 1900
+
+
+@pytest.mark.parametrize("action", ["site.on", "resume"])
+def test_unpaired_resume_does_not_create_debt(db, action):
+    c, pkg = setup(db, price=3100, at=ON)
+    at = datetime(2026, 12, 8, tzinfo=pay.MSK)
+    if action == "resume":
+        db.add(ServicePackageEvent(client_id=c.id, package_id=pkg.id, action=action, created_at=at))
+    else:
+        db.add(AuditLog(client_id=c.id, actor_role="client", action=action, created_at=at))
+    db.commit()
+    b = commerce.build(db, ON)[0]["business"]
+    assert b["pause_missing"] == 1 and b["estimated_month_minor"] is None and b["estimated_debt_minor"] is None

@@ -64,7 +64,7 @@ def test_ready_client_moves_from_ymyl_to_articles(web, db, gw, monkeypatch):
         assert s[key]["state"] == "done", key
     assert s["package"]["code"] == "override" and s["company"]["code"] == "approved"
     assert s["handoff"]["state"] == "done" and s["handoff"]["code"] == "ok"
-    # ymyl назван: план уходит в подготовку статей, мешает отсутствие статей (это работа команды)
+    # явная отметка необязательна и хода работы не меняет: мешает отсутствие статей (это работа команды)
     view = boss.get("/api/admin/clients/%s/strategy-topics" % cid).json()
     for t in view["plan_topics"]:
         r = boss.put("/api/admin/clients/%s/strategy-ymyl" % cid, json={"key": t["key"], "ymyl": "нет"}, headers=H)

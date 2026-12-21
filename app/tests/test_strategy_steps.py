@@ -3,7 +3,7 @@ import hashlib
 
 from fastapi.testclient import TestClient
 from helpers import sign_in
-from notify_support import make_article
+from notify_support import make_article, make_client
 from sqlalchemy import select, text
 from test_strategy_api import admin_import, client_of, sign_boss, t, topics_body
 from test_strategy_generation_input import H, export, files_of, ready
@@ -13,7 +13,7 @@ from echo_api import brief as brief_mod
 from echo_api import strategy_service as svc
 from echo_api import yandex_oauth as y
 from echo_api.main import app
-from echo_api.models import Client, PlatformAuditLog, StrategyTopicYmyl
+from echo_api.models import Client, PlatformAuditLog, Site, StrategyTopicYmyl
 
 
 def url(cid):
@@ -192,6 +192,25 @@ def test_sensitive_ymyl_survives_changed_brief(web, db, gw, monkeypatch):
     from test_content_input import item_of, run
     automatic = item_of(run(db))["files"]["plan.tsv"].splitlines()
     assert [x.split("\t")[7] for x in automatic if "\t" in x][1:] == ["медицина", "медицина"]
+
+
+def test_named_ymyl_of_another_client_and_site_is_not_used(web, db, gw, monkeypatch):
+    """Изоляция: у другого клиента те же ключи тем с явной категорией, у первого остается значение по умолчанию."""
+    boss, cid = ready(web, db, gw, monkeypatch)
+    keys = [x["key"] for x in view(boss, cid)["plan_topics"]]
+    other, _owner = make_client(db, name="Чужой", owner="petr")
+    site = Site(client_id=other.id, url="https://other.example", engine="wordpress")
+    db.add(site)
+    db.flush()
+    for k in keys:
+        db.add(StrategyTopicYmyl(client_id=other.id, site_id=site.id, topic_key=k, ymyl="медицина", brief_sha="0" * 64))
+    db.commit()
+    assert {(x["ymyl"], x["ymyl_source"]) for x in view(boss, cid)["plan_topics"]} == {("нет", "default")}
+    assert {(x["ymyl"], x["ymyl_source"]) for x in boss.get(gen_url(cid)).json()["topics"]} == {("нет", "default")}
+    assert put_ymyl(boss, cid, keys[0], "право").status_code == 200
+    assert put_ymyl(boss, cid, keys[0], None).status_code == 200
+    rows = db.scalars(select(StrategyTopicYmyl).where(StrategyTopicYmyl.client_id == other.id)).all()
+    assert sorted(r.topic_key for r in rows) == sorted(keys) and {r.ymyl for r in rows} == {"медицина"}
 
 
 def test_hold_and_public_client_are_not_ready_for_generation(web, db, gw, monkeypatch):

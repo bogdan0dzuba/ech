@@ -1370,6 +1370,21 @@ class YmylSource(ContentBase):
         self.r.art(meta=meta)
         self.assertIn("ymyl-topic", codes(self.r.run()))
 
+    def test_brief_topic_without_dictionary_words_goes_to_review(self):
+        """Тематика клиента чувствительная, слов словаря в статье нет: не блок, но проверяющий это видит (PR #1226)."""
+        self.r.client("acme", BRIEF + "\n## Тематика\n\nСтоматологическая клиника\n")
+        self.plan("нет")
+        self.r.art(meta=card(primary_query="имплантация цена", ymyl="нет"))
+        f = self.r.run()
+        self.assertNotIn("ymyl-topic", codes(f))
+        self.assertIn("ymyl-topic", codes(f, "review"))
+
+    def test_neutral_brief_and_topic_give_no_ymyl_notes(self):
+        self.plan("нет")
+        self.r.art(meta=card(ymyl="нет"))
+        f = self.r.run()
+        self.assertNotIn("ymyl-topic", codes(f) + codes(f, "review"))
+
     def test_plan_default_does_not_suppress_sensitive_topic_check(self):
         self.plan("нет")
         self.r.art(meta=card(primary_query="симптомы отравления", title="Симптомы отравления угарным газом: что делать дома 2026",

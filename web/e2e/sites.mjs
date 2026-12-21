@@ -8,7 +8,7 @@ const heading = (page, name) => page.getByRole("heading", { name, exact: true })
 async function teamJourney(h, account) {
   const { page, start, check, go, noOverflow, noYo, shot } = h;
   await start(account + "&mock_team=1", "/sites");
-  const team = card(page, "Общий проект");
+  const team = card(page, "team.example");
   await team.waitFor();
   await sites(page).getByRole("heading", { name: "Общий сайт команды" }).waitFor();
   check(await team.getByText(/team\.example/).isVisible(), "домен общего сайта виден");

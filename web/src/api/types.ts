@@ -3156,6 +3156,8 @@ export interface SiteEditProposal {
 
 /** Канал клиента Telegram. Токен сервер возвращает только маской. */
 export interface TelegramAccess {
+  autopost_enabled?: boolean;
+  connection_version?: string;
   status: "none" | "active" | "needs_action";
   reason: string | null;
   bot: string | null;
@@ -3409,6 +3411,7 @@ export interface Api {
   rollbackSiteEdit(id: string): Promise<SiteEditItem>;
   /** POST /api/site/edit/{id}/check (только владелец): сверить правку с неизвестным исходом. */
   checkSiteEdit(id: string): Promise<SiteEditItem>;
+  setTelegramAutopost(input: { enabled: boolean; connection_version: string }): Promise<TelegramAccess>;
   getTelegramAccess(): Promise<TelegramAccess>;
   saveTelegramAccess(input: TelegramInput): Promise<TelegramAccess>;
   checkTelegramAccess(): Promise<TelegramAccess>;

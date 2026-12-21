@@ -17,6 +17,7 @@ import {
   ApiRequestError,
   BRIEF_FIELDS,
   BRIEF_RECIPIENTS,
+  type AccessLink,
   type AnalysisKey,
   type AnalysisStage,
   type AnalysisStageState,
@@ -226,6 +227,8 @@ import {
   type NotifyOverview,
   type NotifyPurpose,
   type Project,
+  type TeamArticleSummary,
+  type TeamSite,
   type ProjectInput,
   type ProjectList,
   type Ga4Property,
@@ -319,7 +322,8 @@ export function normalizeProject(raw: unknown): Project | null {
     id: r.id,
     name: r.name,
     slug: str(r.slug),
-    role: r.role === "owner" ? "owner" : "member", // нет сведений о роли = не владелец
+    role: r.role === "team_viewer" ? "team_viewer" : r.role === "owner" ? "owner" : "member",
+    ...(r.team_shared === true ? { team_shared: true } : {}),
     site_url: strOrNull(r.site_url),
     current: r.current === true,
     ...((r.role === "member" && r.current === true && r.promotion === "paused") ||
@@ -759,6 +763,7 @@ export function normalizeWebmaster(raw: unknown): WebmasterStatus {
     host_id: strOrNull(r.host_id),
     host_url: strOrNull(r.host_url),
     host_mismatch: r.host_mismatch === true,
+    unproven: r.unproven === true,
     state: (WM_STATES as readonly unknown[]).includes(r.state) ? (r.state as WebmasterStatus["state"]) : null,
     method: strOrNull(r.method),
     fail_reason: strOrNull(r.fail_reason),
@@ -3300,6 +3305,11 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
       const raw = await call<unknown>("GET", "/api/me", undefined, { allow401: true });
       return raw ? normalizeMe(raw) : null;
     },
+    teamArticle: (id, articleId) => must<TeamArticleSummary & { text: string }>("GET",
+      "/api/projects/team/" + encodeURIComponent(id) + "/articles/" + encodeURIComponent(articleId)),
+    teamOverview: (id) => must<TeamSite>("GET", "/api/projects/team/" + encodeURIComponent(id)),
+    teamSetting: () => must<{ project_id: string | null }>("GET", "/api/projects/team"),
+    setTeamProject: (project_id) => must<{ project_id: string | null }>("PUT", "/api/projects/team", { project_id }),
     listProjects: async () => normalizeProjectList(await must<unknown>("GET", "/api/projects")),
     createProject: async (input: ProjectInput) => projectOrFail(await must<unknown>("POST", "/api/projects", input)),
     selectProject: async (id: string) => projectOrFail(await must<unknown>("PUT", "/api/projects/current", { id })),
@@ -3388,6 +3398,9 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
     saveBlogPlace: (place: BlogPlace, url?: string | null) => must<Site>("PUT", "/api/site/blog-place", { place, url: url ?? null }),
     chooseLeadGoals: (counterId: string, ids: string[]) => must<Site>("PUT", "/api/site/lead-goals", { counter_id: counterId, goal_ids: ids }),
     probeSite: (url: string) => must<SiteProbe>("POST", "/api/site/probe", { url }),
+    getAccessLink: () => must<AccessLink>("GET", "/api/access-link"),
+    issueAccessLink: (domain, forget) => must<AccessLink>("POST", "/api/access-link", forget ? { domain, forget } : { domain }),
+    revokeAccessLink: (domain) => must<AccessLink>("POST", "/api/access-link/revoke", { domain }),
     getProbe: () => call<SiteProbe>("GET", "/api/site/probe"),
     getSiteHealth: async () => normalizeSiteHealth(await must<unknown>("GET", "/api/site/health")),
     getMetricPeriods: async (source: MetricDaySource, period: AnalyticsPeriod, opts?: { range?: DateRange; scope?: MetricScope }) =>

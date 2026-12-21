@@ -7,16 +7,18 @@ import { hasSection } from "../roles";
 import { useApi } from "../api/context";
 import type { Me } from "../api/types";
 import { errorText, googleErrorText } from "../errors";
+import { ACCESS_INVITE_PATH } from "../accessLink";
 import { reconnectNotice } from "../setup";
 import { GOOGLE_UNVERIFIED_NOTE, googleReconnectNotice } from "../google";
 import { helpUrl } from "../help";
 import { AuditPendingClaim } from "./Audit";
 import { AccountSwitchItems } from "./AccountSwitcher";
-import { ProjectSwitcher } from "./ProjectSwitcher";
+import { ProjectSwitcher, viewedSite } from "./ProjectSwitcher";
 import { currentPromotion } from "./home/PromotionHome";
 import { SiteOffBanner } from "./SiteOff";
 import { Banner, DemoTag, LoadingBlock, toast } from "../ui/kit";
 import "../styles/v10-nav.css";
+import "./MySites.css";
 import { BRAND } from "../brand";
 
 function V10Logo({ to = "/" }: { to?: string }) {
@@ -194,6 +196,7 @@ export function ReconnectBanner() {
               Подключить заново
             </button>
           )}
+          {notice.byLink && <Link className="btn sm primary" to={ACCESS_INVITE_PATH}>Запросить доступ</Link>}
         </Banner>
       )}
       {googleNotice && (
@@ -204,6 +207,7 @@ export function ReconnectBanner() {
               Подключить Google заново
             </button>
           )}
+          {googleNotice.byLink && <Link className="btn sm primary" to={ACCESS_INVITE_PATH}>Запросить доступ</Link>}
           {/* GA4 выбран: сервер попросит и GA4, а на нем Google может показать экран о непроверенном приложении (Issue #557) */}
           {googleNotice.canReconnect && me.site?.ga4_property_id && (
             <p className="small" data-google-unverified>
@@ -342,6 +346,16 @@ export default function Layout() {
   const { logout } = useSession();
   const loc = useLocation();
   const signOut = () => logout().catch(() => toast("Не удалось выйти: нет связи с сервером. Повторите."));
+  // Та же граница, что у боковой панели в v10-nav.css.
+  const [wide, setWide] = useState(() => window.matchMedia?.("(min-width: 1051px)")?.matches ?? false);
+  useEffect(() => {
+    const media = window.matchMedia?.("(min-width: 1051px)");
+    if (!media) return;
+    const sync = () => setWide(media.matches);
+    sync();
+    media.addEventListener?.("change", sync);
+    return () => media.removeEventListener?.("change", sync);
+  }, []);
   const [menu, setMenu] = useState(false);
   const menuButton = useRef<HTMLButtonElement>(null);
   const drawer = useRef<HTMLDivElement>(null);
@@ -394,19 +408,38 @@ export default function Layout() {
   const inAdmin = loc.pathname.startsWith("/admin");
   const canBusiness = admin && ["finance", "clients", "leads"].some((section) => hasSection(me, section));
   const adminHome = canBusiness ? "/admin/overview" : "/admin/security";
-  const siteHome = siteOverviewPath(me);
   const onOverview = loc.pathname === "/" || loc.pathname === "/overview";
   const hasProject = Boolean(me.client?.id);
+  const selected = viewedSite(me, loc.pathname, loc.search);
   const promotion = !hasProject || inAdmin || loc.pathname.startsWith("/help") ? undefined : currentPromotion(me);
   const closeMenu = () => setMenu(false);
+  const sideSwitcher = admin && wide && hasProject;
+  const siteUrl = selected.url?.replace(/^https?:\/\//, "") ?? "сайт не указан";
+  const help = <Link className="btn sm v10-help" to={helpUrl(loc.pathname, loc.search)} aria-label="Нужна помощь">{ICONS.heart}<span>Нужна помощь</span></Link>;
+  // У админа с подключенным приложением кабинет только после кода (решения 82 и 93): сервер без кода отвечает
+  // 403 totp_required. Разделов и сайтов здесь нет, но выйти, сменить аккаунт (решение 954) и открыть помощь можно.
+  if (mfaGate) return (
+    <div className="v10-shell">
+      <div className="v10-main">
+        <header className="v10-header">
+          <div className="v10-brand"><V10Logo to="/" /></div>
+          <div className="v10-header-actions">{help}<AccountMenu onSignOut={() => void signOut()} /></div>
+        </header>
+        <div className="content">
+          {loc.pathname === "/help" ? <Outlet /> : <Suspense fallback={<LoadingBlock rows={3} />}><TotpGate /></Suspense>}
+        </div>
+      </div>
+    </div>
+  );
   return (
     <div className={`v10-shell${admin ? " v10-managed" : ""}`}>
       {admin && <aside className="v10-sidebar">
         <V10Logo to={adminHome} />
         {hasProject && <div className="v10-project">
-          <Link to={siteHome} className={inAdmin ? "v10-site-link" : "v10-site-link active"}>
-            {ICONS.overview}<span><b>Текущий сайт</b>{inAdmin && <><small>{me.client.name}</small><small>{me.site?.url.replace(/^https?:\/\//, "") ?? "сайт не указан"}</small></>}</span>
+          <Link to="/sites" className={loc.pathname === "/sites" ? "v10-site-link active" : "v10-site-link"}>
+            {ICONS.overview}<b>Мои сайты</b>
           </Link>
+          {sideSwitcher && <ProjectSwitcher />}
         </div>}
         <AdminNav />
         <div className="v10-side-foot">
@@ -421,33 +454,29 @@ export default function Layout() {
             {!admin && <V10Logo to="/" />}
             {admin && <span className="v10-mobile-logo"><V10Logo to={adminHome} /></span>}
           </div>
-          {!inAdmin && hasProject && <ClientNav />}
+          {!inAdmin && hasProject && !selected.team && <ClientNav />}
           {inAdmin && <div className="v10-crumb"><span>Управление</span> / <b>{visibleAdminItems(me).find((item) => loc.pathname === item.to || item.also?.includes(loc.pathname))?.label ?? "Обзор бизнеса"}</b></div>}
           <div className="v10-header-actions">
             {admin && !inAdmin && <Link className="btn sm" to={adminHome}>В управление</Link>}
-            {inAdmin && hasProject && <Link className="btn sm" to={siteHome}>Текущий сайт</Link>}
-            {(admin || me.support) && hasProject && <SiteTools />}
+            {/* На широком экране «Мои сайты» уже в боковой панели. Вторая кнопка вытесняла «Настройки» из меню. */}
+            {admin && hasProject && !sideSwitcher && <Link className="btn sm v10-sites-button" to="/sites">
+              <span><b>Мои сайты</b><small>{selected.name} · {siteUrl}</small></span>
+            </Link>}
+            {(admin || me.support) && hasProject && !selected.team && <SiteTools />}
             {IS_MOCK && inAdmin && <DemoTag label="Демо-режим: данные вымышленные" />}
-            <Link className="btn sm v10-help" to={helpUrl(loc.pathname, loc.search)} aria-label="Нужна помощь">{ICONS.heart}<span>Нужна помощь</span></Link>
+            {help}
             {!admin && <AccountMenu onSignOut={() => void signOut()} />}
           </div>
         </header>
         <div className="content">
-          {!mfaGate && !inAdmin && hasProject && <div className="v10-project-bar">
-            <b>Мои сайты</b><ProjectSwitcher />
+          {!inAdmin && hasProject && !sideSwitcher && <div className="v10-project-bar">
+            {me.support ? <b>Сайт клиента</b> : <Link to="/sites"><b>Мои сайты</b></Link>}<ProjectSwitcher />
             {IS_MOCK && <DemoTag label="Демо-режим: данные вымышленные" />}
           </div>}
-          {mfaGate ? (
-            // у админа с подключенным приложением кабинет целиком только после кода (решения 82 и 93): сервер без кода
-            // отвечает 403 totp_required. Без приложения кода нет и экрана подключения тоже нет
-            <Suspense fallback={<LoadingBlock rows={3} />}>
-              <TotpGate />
-            </Suspense>
-          ) : (
             <>
               <SupportBanner />
-              {hasProject && <SiteOffBanner />}
-              {!onOverview && (promotion === "setup" || promotion === "awaiting_payment") && (
+              {hasProject && !selected.team && <SiteOffBanner />}
+              {!selected.team && !onOverview && (promotion === "setup" || promotion === "awaiting_payment") && (
                 <Banner kind="info">
                   {promotion === "setup"
                     ? "Продвижение этого сайта пока не подключено. Для начала работы свяжитесь с менеджером."
@@ -455,21 +484,20 @@ export default function Layout() {
                   <Link to={helpUrl(loc.pathname, loc.search)}>Как связаться</Link>
                 </Banner>
               )}
-              {promotion === "finishing" && <Banner kind="info">Срок продвижения завершен. Оставшиеся оплаченные статьи выпустим без доплаты.</Banner>}
-              {!onOverview && promotion === "completed" && <Banner kind="info">Продвижение завершено. История работ и аналитика сохранены.</Banner>}
-              {!onOverview && promotion === "scheduled" && (
+              {!selected.team && promotion === "finishing" && <Banner kind="info">Срок продвижения завершен. Оставшиеся оплаченные статьи выпустим без доплаты.</Banner>}
+              {!selected.team && !onOverview && promotion === "completed" && <Banner kind="info">Продвижение завершено. История работ и аналитика сохранены.</Banner>}
+              {!selected.team && !onOverview && promotion === "scheduled" && (
                 <Banner kind="info">Начало работ запланировано. До старта новые статьи не готовятся и не публикуются, а история и аналитика остаются доступны.</Banner>
               )}
-              {!onOverview && promotion === "paused" && (
+              {!selected.team && !onOverview && promotion === "paused" && (
                 <Banner kind="warn">Продвижение приостановлено. Новые статьи не готовятся и не публикуются, а история и аналитика остаются доступны.</Banner>
               )}
-              {hasProject && <ReconnectBanner />}
-              <AuditPendingClaim />
+              {hasProject && !selected.team && <ReconnectBanner />}
+              {!selected.team && <AuditPendingClaim />}
               {/* экраны другого проекта монтируются заново: данные прежнего проекта не остаются на странице */}
               {/* Ключ проекта перемонтирует экраны при смене проекта: на нем держится и изоляция черновиков анкеты (Issue #694). */}
               <Outlet key={me.client?.id} />
             </>
-          )}
         </div>
       </div>
       {menu && (
@@ -478,10 +506,10 @@ export default function Layout() {
             onKeyDown={onDrawerKeyDown}>
             <div className="v10-drawer-head"><V10Logo to={adminHome} /><button className="btn sm" onClick={dismissMenu} autoFocus>Закрыть</button></div>
             {hasProject && <div className="v10-project">
-              <Link className="v10-site-link" to={siteHome} onClick={closeMenu}>{ICONS.overview}<b>Текущий сайт</b></Link>
-              <ProjectSwitcher />
-              <ClientNav onNavigate={closeMenu} />
-              {(admin || me.support) && <SiteTools onNavigate={closeMenu} />}
+              <Link className="v10-site-link" to="/sites" onClick={closeMenu}>{ICONS.overview}<span><b>Мои сайты</b><small>{selected.name}</small><small>{siteUrl}</small></span></Link>
+              <ProjectSwitcher onNavigate={closeMenu} />
+              {!selected.team && <ClientNav onNavigate={closeMenu} />}
+              {(admin || me.support) && !selected.team && <SiteTools onNavigate={closeMenu} />}
             </div>}
             {admin && <AdminNav onNavigate={closeMenu} />}
             <Link className="btn sm" to={helpUrl(loc.pathname, loc.search)} onClick={closeMenu}>Нужна помощь</Link>

@@ -13,6 +13,7 @@ from echo_api.main import app
 from echo_api.publishing.restore_guard import IDENTITY_SQL
 
 TABLES = (
+    "access_invite_provider, access_invite, "
     "audit_proposal, sales_event, "
     "audit_hit, audit_report, notify_tg_update, notify_report_message, notify_message, notify_link_code, notify_chat, "
     "publisher_guard, team_alert_chat, "
@@ -287,3 +288,4 @@ def bot(db, tg):
     from notify_support import configure_bot
 
     return configure_bot(db, tg)
+

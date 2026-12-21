@@ -27,6 +27,8 @@ export interface Connection {
   reason?: ConnectionReason | null;
   /** Последняя ежедневная проверка живости токена (ISO). null = еще не проверяли. */
   checked_at?: string | null;
+  /** Доступ дал клиент по ссылке (docs/CABINET.md, «Запросить доступы»): заново его дает он же, а не сотрудник своим аккаунтом. */
+  delegated?: boolean;
 }
 
 export type ConnectionReason = "scopes_missing" | "refresh_rejected" | "no_refresh_token" | "api_rejected";
@@ -165,12 +167,28 @@ export interface GoogleCapabilities {
   ga4_edit: boolean;
 }
 /** Проект человека (клиент в базе): название, роль в нем и адрес сайта (null: сайт еще не указан). */
+export interface TeamArticleSummary {
+  id: string;
+  title: string;
+  status: string;
+  publish_at: string | null;
+}
+export interface TeamSite {
+  id: string;
+  name: string;
+  site_url: string;
+  published_articles: number;
+  articles: TeamArticleSummary[];
+  metrics: { visits_28d: number | null; visits_trend: { day: string; visits: number | null }[] };
+}
+
 export interface Project {
   promotion?: "enabled" | "finishing" | "completed" | "scheduled" | "setup" | "awaiting_payment" | "paused";
   id: string;
   name: string;
   slug: string;
-  role: MembershipRole;
+  role: MembershipRole | "team_viewer";
+  team_shared?: boolean;
   site_url: string | null;
   current: boolean;
 }
@@ -1317,6 +1335,8 @@ export interface WebmasterStatus {
   host_id: string | null;
   host_url: string | null;
   host_mismatch: boolean;
+  /** Доступ дан по ссылке, а связь аккаунта с сайтом не доказана: до добавления сайта сотрудник проверяет, чей это аккаунт. */
+  unproven?: boolean;
   state: WebmasterState | null;
   method: string | null;
   fail_reason: string | null;
@@ -3383,7 +3403,26 @@ export interface ServiceActivationBody {
   enabled: boolean;
 }
 
+/** lost: доступ по ссылке был и перестал работать, нужна новая ссылка. */
+export type AccessLinkStatus = "pending" | "connected" | "skipped" | "failed" | "waiting" | "missing" | "lost";
+export type AccessLinkReason = "denied" | "scopes" | "other_account" | "unavailable" | "too_many" | "saved" | "unproven";
+export interface AccessLink {
+  active: boolean;
+  domain: string;
+  yandex: AccessLinkStatus;
+  google: AccessLinkStatus;
+  /** Почему шаг не удался или на что посмотреть; null = причины нет или она неизвестна. */
+  reasons: Record<"yandex" | "google", AccessLinkReason | null>;
+  expires_at: string | null;
+  /** Возвращается только при выпуске. */
+  url?: string;
+}
+
 export interface Api {
+  getAccessLink(): Promise<AccessLink>;
+  /** forget: прежний доступ к Яндексу потерян насовсем, снять выбранные счетчик и сайт Вебмастера. */
+  issueAccessLink(domain: string, forget?: boolean): Promise<AccessLink>;
+  revokeAccessLink(domain: string): Promise<AccessLink>;
   listOrganizations(): Promise<OrganizationData>;
   renameOrganization(id: string, input: { label: string; expected_version: string | null }): Promise<OrganizationData>;
   createOrganization(label: string): Promise<OrganizationData>;
@@ -3488,6 +3527,10 @@ export interface Api {
   me(): Promise<Me | null>;
   /** GET /api/projects: проекты человека (переключатель в шапке). */
   listProjects(): Promise<ProjectList>;
+  teamOverview(id: string): Promise<TeamSite>;
+  teamArticle(id: string, articleId: string): Promise<TeamArticleSummary & { text: string }>;
+  teamSetting(): Promise<{ project_id: string | null }>;
+  setTeamProject(id: string | null): Promise<{ project_id: string | null }>;
   /** POST /api/projects: новый проект, человек становится его владельцем. Ошибки: project_limit, project_exists, bad_name, bad_url. */
   createProject(input: ProjectInput): Promise<Project>;
   /** PUT /api/projects/current: проект по умолчанию для этого браузера. Чужой и несуществующий: 404 project_not_found. */
@@ -3616,7 +3659,7 @@ export interface Api {
   patchCompanyDraft(version: number, ops: CompanyDraftOp[]): Promise<{ version: number; saved_at: string }>;
   /** POST /api/company-profile/confirm (редактор): одно подтверждение, пишет анкету. 409 version_conflict, field_changed, service_hold; 422 как у анкеты. */
   confirmCompanyProfile(body: CompanyConfirmBody): Promise<CompanyConfirmResult>;
-  /** POST /api/company-profile/refresh (редактор): «Обновить информацию с сайта». 202 {status: run|running}, 429 rate_limited. */
+  /** POST /api/company-profile/refresh (редактор): «Заполнить с сайта». 202 {status: run|running}, 429 rate_limited. */
   refreshCompanyProfile(): Promise<{ status: string }>;
   /** GET /api/company-profile/changes: предложения изменений, ждущие решения. */
   getCompanyChanges(): Promise<CompanyChange[]>;

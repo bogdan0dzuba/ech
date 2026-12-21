@@ -198,7 +198,10 @@ function ActiveHome({ notice }: { notice: { ok: boolean; text: string } | null }
   };
   const pending = briefLoading || (Boolean(me.site) && ((kind === "wordpress" ? wordpress : kind === "repo" ? repo : blogRaw).status === "loading" || pc.status === "loading"));
   const canDecide = isOwner(me) && !me.support;
-  const need = needFromYou(steps, articles, pending, canDecide);
+  const firstSite = !me.site && canDecide;
+  const suggested = needFromYou(steps, articles, pending, canDecide);
+  // Адрес уже запрашиваем отдельной кнопкой в начале обзора.
+  const need = firstSite && suggested && suggested !== "loading" && suggested.stepId === "site" ? null : suggested;
   const sum = connectionsSummary(me, views);
   const mode = launchMode(steps, pending);
   const progress = launchProgress(steps);
@@ -224,14 +227,17 @@ function ActiveHome({ notice }: { notice: { ok: boolean; text: string } | null }
     if (v.choice === "28" || v.choice === "90" || v.choice === "start") setPeriod(v.choice);
   };
   const results = useBlock(() => api.getHomeResults(period), [api, period], Boolean(me.site));
-  const insights = useBlock(() => api.getInsights(period), [api, period], Boolean(me.site));
+  const insightRangeKey = metricRange.range ? `${metricRange.range.from}/${metricRange.range.to}` : "";
+  const insights = useBlock(() => metricRange.range
+    ? api.getInsights(metricRange.period, metricRange.range)
+    : api.getInsights(metricRange.period), [api, metricRange.period, insightRangeKey], Boolean(me.site));
   const res = results.status === "ready" ? results.data : results.status === "loading" ? results.data : undefined;
   // «Нужно от вас» одним блоком (аудит #865: одно и то же не повторяется в трех местах): шаг запуска или статьи (need),
   // цели-заявки из блока выводов (решение 871, DO-2; переподключение DO-1 уже есть в шагах), правки, ждущие согласия.
   const extra: { key: string; title: string; note: string; link: string; linkText: string }[] = [];
   if (insights.status === "ready") {
     for (const a of insights.data.actions.filter((x) => x.kind === "client" && x.code === "lead_goals").slice(0, 1)) {
-      extra.push({ key: a.code, title: "Отметьте цели-заявки", note: a.text, link: a.link ?? "/settings", linkText: a.link_text ?? "Открыть" });
+      extra.push({ key: a.code, title: "Отметьте цели-заявки", note: a.text, link: a.link ?? "/settings#lead-goals", linkText: a.link_text ?? "Открыть" });
     }
   }
   if (canDecide && res && res.planned.edits_waiting > 0) {
@@ -330,6 +336,13 @@ function ActiveHome({ notice }: { notice: { ok: boolean; text: string } | null }
       {notice && <Banner kind={notice.ok ? "info" : "crit"}>{notice.text}</Banner>}
       <EmailNudge compact />
       <div className={`stack-lg home${v10 ? " v10-home" : ""}`}>
+        {firstSite && (
+          <section className="card stack" aria-label="Подключение сайта">
+            <h2 style={{ fontSize: 18, margin: 0 }}>Подключите сайт</h2>
+            <p className="small muted" style={{ margin: 0 }}>Введите адрес, чтобы начать настройку.</p>
+            <div><Link className="btn primary" to="/connect?step=site&guided=1">Подключить сайт</Link></div>
+          </section>
+        )}
         {((need && need !== "loading") || extra.length > 0) && (
           <section className="sec stack hm-need" aria-labelledby="need-h" data-need={need && need !== "loading" ? need.kind : extra[0].key}>
             <div className="panel-title">
@@ -376,7 +389,7 @@ function ActiveHome({ notice }: { notice: { ok: boolean; text: string } | null }
           const changes = insights.data.changes.filter((c) => c.trend === "up" || c.trend === "down").slice(0, 2);
           const checks = insights.data.actions.filter((a) => a.kind === "check").slice(0, 1);
           if (!changes.length && !checks.length) return null;
-          return <Section title={metricRange.choice === "7" || metricRange.choice === "custom" ? `Что изменилось · ${PERIOD_LABEL[period]}` : "Что изменилось"}>
+          return <Section title="Что изменилось">
             <ul className="hm-list">
               {changes.map((c) => <li key={`${c.source}:${c.metric}`}>{c.text}</li>)}
               {checks.map((a) => <li key={a.code}>{a.text} {a.link && <Link to={a.link}>{a.link_text ?? "Открыть"}</Link>}</li>)}
@@ -402,7 +415,7 @@ function ActiveHome({ notice }: { notice: { ok: boolean; text: string } | null }
             <Section title="Сейчас на сайте" aside={<Link className="small" to="/analytics">Числа для анализа в «Аналитике»</Link>}>
               <FreshNow google={freshGoogle} />
             </Section>
-            {v10 && (metricRange.choice === "7" || metricRange.choice === "custom") && <p className="small muted" data-testid="home-summary-period">Сводка работ и выводы ниже за отдельный период: {PERIOD_LABEL[period]}.</p>}
+            {v10 && (metricRange.choice === "7" || metricRange.choice === "custom") && <p className="small muted" data-testid="home-summary-period">Сводка работ ниже за отдельный период: {PERIOD_LABEL[period]}.</p>}
             <Section
               title="Работа и результаты"
               className="hm-main"
@@ -439,7 +452,7 @@ function ActiveHome({ notice }: { notice: { ok: boolean; text: string } | null }
         ) : (
           <Section title="Работа и результаты">
             <p className="small muted" data-testid="results-no-site">
-              Числа появятся после подключения сайта: статьи, визиты и заявки считаются по вашему сайту. <Link to="/connect?step=site">Указать сайт</Link>
+              Укажите сайт, чтобы здесь появились показатели визитов и заявок при наличии данных. <Link to="/connect?step=site">Указать сайт</Link>
             </p>
           </Section>
         )}

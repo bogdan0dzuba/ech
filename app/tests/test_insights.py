@@ -156,7 +156,7 @@ def test_lead_goals_not_chosen_asks_client_once(web, db, client):
     goals_current(db, client)
     body = insights(web)
     act = [a for a in body["actions"] if a["code"] == "lead_goals"]
-    assert len(act) == 1 and act[0]["kind"] == "client" and act[0]["link"] == "/settings"
+    assert len(act) == 1 and act[0]["kind"] == "client" and act[0]["link"] == "/settings#lead-goals"
     site = db.scalar(select(Site))
     site.lead_goal_ids, site.lead_goals_counter = [11], COUNTER
     db.commit()

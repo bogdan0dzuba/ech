@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { Link } from "react-router-dom";
+import { Link, useSearchParams } from "react-router-dom";
 import { useApi } from "../api/context";
 import type { ArticleStatus, ArticleSummary } from "../api/types";
 import { useSessionOptional } from "../auth/session";
@@ -26,15 +26,24 @@ const caption = (a: ArticleSummary) =>
   articleDateCaption(a.status, a.publish_at, fmtDate, a.publish_target) ??
   `Обновлена: ${fmtDate(a.updated_at)}`;
 
+const draftStatus = (s: ArticleStatus) => ["draft", "in_review", "revision_requested"].includes(s);
+const draftNote = (s: ArticleStatus) => ({
+  draft: "Материал еще не передан на согласование.",
+  in_review: "Текст на согласовании у владельца проекта.",
+  revision_requested: "По статье запрошены правки.",
+} as Partial<Record<ArticleStatus, string>>)[s];
+
 /** Вышедшие статьи и их результаты доступны в разделе «Опубликованы». */
 export default function Articles() {
   const api = useApi();
   const q = useAsync(() => api.listArticles(), [api]);
   const session = useSessionOptional();
+  const [params] = useSearchParams();
+  const drafts = params.get("section") === "drafts";
   const [filter, setFilter] = useState<Filter | null>(null);
 
-  if (q.status === "loading") return (<><PageHead title="Статьи на согласовании и в работе" /><LoadingBlock rows={5} label="Загружаем статьи" /></>);
-  if (q.status === "error") return (<><PageHead title="Статьи на согласовании и в работе" /><ErrorState title="Не удалось загрузить статьи" hint={errorText(q.error)} onRetry={q.retry} /></>);
+  if (q.status === "loading") return (<><PageHead title={drafts ? "Черновики" : "Статьи на согласовании и в работе"} /><LoadingBlock rows={5} label="Загружаем статьи" /></>);
+  if (q.status === "error") return (<><PageHead title={drafts ? "Черновики" : "Статьи на согласовании и в работе"} /><ErrorState title="Не удалось загрузить статьи" hint={errorText(q.error)} onRetry={q.retry} /></>);
 
   const items = q.data.filter((a) => a.status !== "published");
   const waiting = items.filter((a) => a.status === "in_review").length;
@@ -42,7 +51,7 @@ export default function Articles() {
   const canDecide = session?.state.status === "ready" && isOwner(session.state.me) && !session.state.me.support;
   const selected = filter ?? (waiting && !hold ? "review" : "all");
   const f = FILTERS.find((x) => x.id === selected)!;
-  const shown = items.filter((a) => f.match(a.status));
+  const shown = items.filter((a) => drafts ? draftStatus(a.status) : f.match(a.status));
   const sub = hold
     ? {
       scheduled: "История статей и их статусы сохранены до начала работ.",
@@ -59,16 +68,16 @@ export default function Articles() {
   return (
     <>
       {!hold && <BlogStatusLine />}
-      <PageHead title="Статьи на согласовании и в работе" sub={sub} />
-      <label className="article-filter">Статус статьи <select className="input" value={selected} onChange={(e) => setFilter(e.target.value as Filter)}>
+      <PageHead title={drafts ? "Черновики" : "Статьи на согласовании и в работе"} sub={drafts ? "Доступные материалы до утверждения. Откройте статью, чтобы прочитать текст и увидеть ее статус." : sub} />
+      {!drafts && <label className="article-filter">Статус статьи <select className="input" value={selected} onChange={(e) => setFilter(e.target.value as Filter)}>
         {FILTERS.map((x) => <option key={x.id} value={x.id}>{hold && x.id === "review" ? "На согласовании" : x.label} ({items.filter((a) => x.match(a.status)).length})</option>)}
-      </select></label>
+      </select></label>}
       {shown.length === 0 ? (
-        <EmptyState title={items.length === 0 ? "В работе пока нет статей" : "Нет статей с таким статусом"}>
-          {items.length === 0 ? !hold && "Как только появится первая статья на утверждение, она будет здесь." : "Выберите другой статус."}
+        <EmptyState title={drafts ? "Доступных черновиков пока нет" : items.length === 0 ? "В работе пока нет статей" : "Нет статей с таким статусом"}>
+          {drafts ? "Утвержденные материалы доступны во вкладке «В работе»." : items.length === 0 ? !hold && "Как только появится первая статья на утверждение, она будет здесь." : "Выберите другой статус."}
         </EmptyState>
       ) : (
-        <section className="alist" aria-label="Статьи">
+        <section className="alist article-work-list" aria-label="Статьи">
           <ul className="arows">
             {shown.map((a) => {
               const saved = hold ? heldArticle(a) : null;
@@ -76,10 +85,10 @@ export default function Articles() {
               return (
                 <li key={a.id} className="arow">
                   <div className="wrow">
-                    <Link className="wrow-link" to={`/articles/${a.id}`}>
+                    <Link className="wrow-link" to={`/articles/${a.id}${drafts ? "?section=drafts" : ""}`}>
                       <span className="wrow-main">
                         <span className="arow-title">{a.title}</span>
-                        <span className="small muted">{saved?.caption ?? caption(a)}</span>
+                        <span className="small muted">{drafts ? draftNote(a.status) : saved?.caption ?? caption(a)}</span>
                       </span>
                       <Badge tone={st.tone}>{st.label}</Badge>
                     </Link>

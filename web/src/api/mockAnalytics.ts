@@ -480,7 +480,7 @@ export function demoInsights(st: MockAnalyticsState, period: AnalyticsPeriod, ra
   const goals = demoPeriods(st, "goals", period, opts);
   // как у сервера: просим отметить цели-заявки, только если Метрика дает визиты, а заявок нет
   const actions: Insights["actions"] = goals.status === "ok" && goals.current?.values.leads == null
-    ? [{ code: "lead_goals", kind: "client", system: "yandex", text: "Отметьте в Метрике цели, которые считаются заявками: без этого заявки не считаются и не сравниваются.", link: "/settings", link_text: "Выбрать цели-заявки" }]
+    ? [{ code: "lead_goals", kind: "client", system: "yandex", text: "Отметьте в Метрике цели, которые считаются заявками: без этого заявки не считаются и не сравниваются.", link: "/settings#lead-goals", link_text: "Выбрать цели-заявки" }]
     : [];
   return {
     period,

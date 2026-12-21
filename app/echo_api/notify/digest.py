@@ -34,7 +34,7 @@ SLOTS = {  # частота -> часы по Москве
 KINDS = ("published", "awaiting", "connections")
 FOOTER = "Остановить: /stop в этом чате или кабинет Echo AI, Уведомления"  # отписка в каждой сводке, как в письмах
 CHANNEL_LABELS = {"site": "", "tg": " (Telegram)", "max": " (MAX)", "vk": " (ВКонтакте)", "ok": " (Одноклассники)",
-                  "dzen": " (Дзен)"}
+                  "dzen": " (Дзен)", "threads": " (Threads)"}
 PROVIDER_LABELS = {"yandex": "Яндекса", "google": "Google"}  # Google: Search Console и GA4 (Issue #332)
 # что сделать клиенту: Google не способ входа, его подключают заново, а не входят
 PROVIDER_ACTIONS = {"google": "подключите Google заново в кабинете"}

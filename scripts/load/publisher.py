@@ -1,0 +1,64 @@
+"""Проверка обработки очереди настоящим публикатором на локальной базе."""
+import argparse
+import os
+import sys
+import time
+
+from cabinet import ROOT, clear_libpq_environment, guard_network, validate_url
+
+
+def run():
+    clear_libpq_environment()
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--clients", type=int, nargs="+", default=[10, 50])
+    args = parser.parse_args()
+    if any(n not in (10, 50) for n in args.clients):
+        parser.error("Число клиентов 10 или 50")
+    validate_url(os.environ.get("DATABASE_URL", ""))
+    guard_network()
+    sys.path.insert(0, str(ROOT / "app"))
+    sys.path.insert(0, str(ROOT / "app" / "tests"))
+    from echo_api.database import session_factory
+    from echo_api.models import AppUser, Client, Publication
+    from sqlalchemy import func, select
+    from test_publisher import (
+        FakeChannel,
+        FakeClock,
+        Platform,
+        Source,
+        make_client,
+        new_article,
+        publisher,
+    )
+
+    sessions = session_factory()
+    with sessions() as db:
+        for model in (Client, AppUser):
+            if db.scalar(select(func.count()).select_from(model)):
+                raise ValueError("База должна быть пустой. Создайте новую тестовую базу")
+    for batch, count in enumerate(args.clients):
+        clock, platform = FakeClock(), Platform()
+        with sessions() as db:
+            for i in range(count):
+                slug = f"load-{batch}-{i:03d}"
+                cid = make_client(db, slug, f"https://{slug}.example")
+                new_article(db, cid)
+        source = Source(site=FakeChannel(platform))
+        started = time.perf_counter()
+        report = publisher(source, clock).run_once()
+        elapsed = time.perf_counter() - started
+        with sessions() as db:
+            completed = db.scalar(select(func.count()).select_from(Publication)
+                                  .where(Publication.status == "published"))
+        import json
+
+        result = {"clients": count, "seconds": round(elapsed, 3), "transport_calls": platform.calls,
+                  "published_total": completed, "report": dict(report.counts)}
+        print(json.dumps(result, ensure_ascii=False), flush=True)
+        if platform.calls != count or completed != sum(args.clients[:batch + 1]):
+            raise SystemExit(1)
+    sessions.kw["bind"].dispose()
+
+
+if __name__ == "__main__":
+    run()

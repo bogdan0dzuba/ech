@@ -43,8 +43,15 @@ def permitted(db, art, pub, var, target, now):
     history = select(AuditLog.action).where(AuditLog.client_id == art.client_id,
                                              AuditLog.object_id == str(var.id))
     actions = set(db.scalars(history))
-    if "variant_imported" not in actions or ("variant_revision_requested" in actions
-                                             and var.approved_sha256 != var.content_sha256):
+    if "variant_imported" not in actions:
+        return False
+    if actions & {"variant_revision_requested", "variant_content_changed"} and (
+            var.approved_sha256 != var.content_sha256 or not var.approved_by):
+        return False
+    # Удаление файла и его возврат создают новый variant_id, но не отменяют отказ по статье.
+    if db.scalar(select(AuditLog.id).where(
+            AuditLog.client_id == art.client_id, AuditLog.object_id == str(art.id),
+            AuditLog.action == "channel_declined", AuditLog.detail["channel"].as_string() == "tg").limit(1)):
         return False
     if service_publication.service_approved(db, art):
         return service_publication.authorized(db, art, now)

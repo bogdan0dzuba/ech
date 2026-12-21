@@ -93,6 +93,8 @@ def test_timeout_is_unknown_and_never_retried():
     outgoing(body=outgoing().body + " " + outgoing().body),
     outgoing(body="😀" * 750 + outgoing().body),
     outgoing(body="x" + outgoing().body.split(" ", 1)[1]),
+    *[outgoing(body=outgoing().body + suffix)
+      for suffix in ("-other", "_other", "&extra=1", "#fragment", "/path", "%20", "?x=1")],
 ])
 def test_invalid_input_never_sends(item):
     def handler(_):

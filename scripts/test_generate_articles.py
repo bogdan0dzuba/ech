@@ -715,7 +715,7 @@ class Thread(Base):
     def test_ingest_check_errors_give_exit_code_1(self):
         self.prepare()
         self.answer(text=ANSWER.replace(TITLE, "Короткий"))
-        with redirect_stdout(io.StringIO()) as so:
+        with mock.patch.object(ga, "today_moscow", return_value=TODAY), redirect_stdout(io.StringIO()) as so:
             code = ga.main(["ingest", "--repo", str(self.repo), "--task", str(self.task_path), "--answers", str(self.ans),
                             "--model", "Sonnet 5.5", "--effort", "high", "--thread-url", "https://claude.ai/code/x",
                             "--out", str(self.out)])

@@ -42,7 +42,7 @@ function approvalError(e: unknown): string {
 }
 
 /** Просмотр и согласие на конкретную сохраненную версию. */
-export default function BriefPublicCard({ version, dirty = false, onDone, onBusy }: { version: string | null; dirty?: boolean; onDone?: () => void; onBusy?: (busy: boolean) => void }) {
+export default function BriefPublicCard({ version, dirty = false, onDone, onBusy, compact = false }: { compact?: boolean; version: string | null; dirty?: boolean; onDone?: () => void; onBusy?: (busy: boolean) => void }) {
   const api = useApi();
   const session = useSessionOptional();
   const me = session?.state.status === "ready" ? session.state.me : null;
@@ -52,11 +52,18 @@ export default function BriefPublicCard({ version, dirty = false, onDone, onBusy
   const [result, setResult] = useState<{ base: BriefPublic; value: BriefPublic } | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [expanded, setExpanded] = useState(false);
   const flight = useRef(false);
+  const last = useRef<BriefPublic | null>(null);
   useEffect(() => { setError(null); }, [version, api, dirty, project]);
-  if (q.status === "loading") return <LoadingBlock rows={2} label="Загружаем текст для ИИ-автора" />;
   if (q.status === "error") return <ErrorState title="Не удалось загрузить текст для ИИ-автора" hint={errorText(q.error)} onRetry={q.retry} />;
-  const v = result?.base === q.data ? result.value : q.data;
+  if (q.status === "ready") last.current = q.data;
+  // Наверху настроек карточка стоит над анкетой: пока перечитываем версию, прежний вид остается на месте,
+  // чтобы поле под курсором не прыгало. Согласие в это время недоступно.
+  const data = q.status === "ready" ? q.data : compact ? last.current : null;
+  if (!data) return <LoadingBlock rows={2} label="Загружаем текст для ИИ-автора" />;
+  const stale = q.status !== "ready";
+  const v = result?.base === data ? result.value : data;
   const permitted = owner && !dirty && v.ready && !v.deletion_pending && !v.approved && /^[a-f0-9]{64}$/.test(v.full_sha);
   async function approve() {
     if (!permitted || (activeProject() && activeProject() !== project) || flight.current || q.status !== "ready") return;
@@ -79,15 +86,25 @@ export default function BriefPublicCard({ version, dirty = false, onDone, onBusy
     }
   }
   const problems = briefPublicProblems(v);
+  // Одна строка на все состояния: при наборе текста в анкете меняются слова, а не высота карточки.
+  const hint = dirty ? "Есть несохраненные правки. Проверить бриф можно после сохранения."
+    : v.approved ? "Эта версия подтверждена."
+    : !v.ready ? "Дополните сведения, чтобы подтвердить бриф."
+    : owner ? "Данные компании сохранены. Проверьте текст и разрешите передать его ИИ-автору."
+    : "Подтвердить эту версию может владелец проекта.";
   return (
     <section className="card brief-part" aria-labelledby="b-public">
       <div className="panel-title" style={{ marginBottom: 0 }}>
-        <h2 id="b-public">Что прочтет ИИ-автор</h2>
-        {v.approved ? <Badge tone="ok">Подтвержден</Badge> : v.ready ? <Badge tone="ok">Готов</Badge> : <Badge tone="warn">Не готов</Badge>}
+        <h2 id="b-public">Бриф для ИИ-автора</h2>
+        {stale ? <Badge>Обновляем</Badge> : v.approved ? <Badge tone="ok">Подтвержден</Badge> : v.ready ? <Badge tone="warn">Ждет подтверждения</Badge> : <Badge tone="warn">Не готов</Badge>}
       </div>
-      <p className="small muted">
-        В бриф входят только сохраненные сведения. Контактные поля исключены.
-      </p>
+      {compact && !v.deletion_pending && <p className="small muted">{hint}</p>}
+      {compact && !v.deletion_pending && (
+        <button type="button" className={permitted ? "btn primary" : "btn"} aria-expanded={expanded}
+          aria-controls="brief-preview" disabled={busy} onClick={() => setExpanded(!expanded)}>
+          {expanded ? "Свернуть бриф" : permitted ? "Проверить и подтвердить бриф" : "Посмотреть бриф"}
+        </button>
+      )}
       {problems.length > 0 && (
         <Banner kind="warn">
           <ul>
@@ -97,36 +114,39 @@ export default function BriefPublicCard({ version, dirty = false, onDone, onBusy
           </ul>
         </Banner>
       )}
+      {dirty && !compact && <Banner kind="warn">Сначала сохраните все правки. Затем проверьте обновленный текст.</Banner>}
+      {briefChangedAfterExport(v) && (
+        <Banner kind="info">
+          После выгрузки бриф изменился: ИИ-автор и проверка статей пока работают по прежней версии ({v.exported_sha}). Правки начнут действовать после подтверждения новой версии и выгрузки.
+        </Banner>
+      )}
+      {v.deletion_pending && <Banner kind="warn">Подтверждение недоступно из-за заявки на удаление данных.</Banner>}
+      <div className="stack" id={compact ? "brief-preview" : undefined} style={compact && !expanded ? { display: "none" } : undefined}>
+      <p className="small muted">В бриф входят только сохраненные сведения. Контактные поля исключены.</p>
       <details className="small">
         <summary>Версия и выгрузка</summary>
       <dl className="small">
         <dt>Версия брифа</dt>
         <dd>{v.sha}</dd>
         <dt>Утверждение</dt>
-        <dd>{v.approved ? `подтверждено ${v.approved_at ? fmtDate(v.approved_at) : ""}`.trim() : "этой версии еще не было"}</dd>
+        <dd>{v.approved ? `подтверждено ${v.approved_at ? fmtDate(v.approved_at) : ""}`.trim() : "Версия не подтверждена"}</dd>
         <dt>Выгрузка</dt>
         <dd>{v.exported_at ? `${fmtDate(v.exported_at)}, версия ${v.exported_sha ?? "нет данных"}` : "еще не было"}</dd>
       </dl>
       </details>
-      {briefChangedAfterExport(v) && (
-        <Banner kind="info">
-          После выгрузки бриф изменился: ИИ-автор и проверка статей пока работают по прежней версии ({v.exported_sha}). Правки начнут действовать после подтверждения новой версии и выгрузки.
-        </Banner>
-      )}
       {!v.deletion_pending && <>
         <pre className="small" style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>{v.text}</pre>
         <BriefDownload brief={v} />
       </>}
-      {v.deletion_pending && <Banner kind="warn">Подтверждение недоступно из-за заявки на удаление данных.</Banner>}
-      {dirty && <Banner kind="warn">Сначала сохраните все правки. Затем проверьте обновленный текст.</Banner>}
       {error && <Banner kind="crit">{error}</Banner>}
       {permitted && <div className="stack">
         <p className="small">Подтверждая бриф, вы разрешаете передать показанный текст в закрытый репозиторий GitHub за пределами России и внешнему ИИ-автору для подбора тем и подготовки статей.</p>
-        <button type="button" className="btn primary" disabled={busy} onClick={() => void approve()}>
+        <button type="button" className="btn primary" disabled={busy || stale} onClick={() => void approve()}>
           {busy ? "Подтверждаем…" : "Подтвердить бриф для ИИ"}
         </button>
       </div>}
-      {v.approved && !dirty && <p className="small muted">Эта версия подтверждена. Когда страницы сайта будут готовы, система сможет передать бриф для подбора тем.</p>}
+      </div>
+      {v.approved && !dirty && !compact && <p className="small muted">Эта версия подтверждена. Когда страницы сайта будут готовы, система сможет передать бриф для подбора тем.</p>}
       {onDone && v.approved && !dirty && <button type="button" className="btn primary" onClick={onDone}>Продолжить</button>}
     </section>
   );

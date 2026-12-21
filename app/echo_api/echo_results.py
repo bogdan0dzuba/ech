@@ -43,6 +43,7 @@ from echo_api.models import (
     YandexQaDay,
     now,
 )
+from echo_api.publishing.base import waits_page
 from echo_api.site_health import MSK
 
 PERIODS = ("28", "90", "start")
@@ -51,6 +52,11 @@ QUEUE_LIMIT = 5  # строк очереди статей
 HISTORY_MONTHS = 24  # месяцев в динамике с начала работы
 OPEN_PUB = ("pending", "publishing", "unknown", "failed", "awaiting")
 QUEUE_STATE = {"pending": "scheduled", "awaiting": "awaiting_merge"}  # остальные открытые: in_progress
+
+
+def _queue_state(status: str, target: str | None) -> str:
+    """Слияния ждет только канал «репозиторий сайта»; Тильда и блог на поддомене ждут страницу (Issue #620)."""
+    return "in_progress" if status == "awaiting" and waits_page(target) else QUEUE_STATE.get(status, "in_progress")
 
 
 class PeriodError(ValueError):
@@ -320,14 +326,14 @@ def _planned(db: Session, client_id, today: date) -> dict:
                          "remaining": None if m["due"] is None or m["published"] is None
                          else max(0, m["due"] - m["published"])}
     rows = db.execute(
-        select(Article.title, Article.publish_after, Publication.status)
+        select(Article.title, Article.publish_after, Publication.status, Publication.target)
         .join(Publication, Publication.article_id == Article.id)
         .where(Article.client_id == client_id, Publication.client_id == client_id, Publication.channel == "site",
                Article.status == "approved", Article.withdrawn_at.is_(None), Publication.status.in_(OPEN_PUB))
         .order_by(Article.publish_after.asc().nulls_last(), Article.approved_at.asc(), Article.title)
     ).all()
-    queue = [{"title": t, "state": QUEUE_STATE.get(st, "in_progress"),
-              "after": _day(after).isoformat() if after is not None else None} for t, after, st in rows]
+    queue = [{"title": t, "state": _queue_state(st, target),
+              "after": _day(after).isoformat() if after is not None else None} for t, after, st, target in rows]
     revising = db.scalar(select(func.count()).select_from(Article).where(
         Article.client_id == client_id, Article.status == "revision_requested", Article.withdrawn_at.is_(None)))
     edits = db.scalar(select(func.count()).select_from(SiteEdit).where(

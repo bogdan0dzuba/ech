@@ -559,7 +559,7 @@ function ConnectWizard({ notice }: { notice: { ok: boolean; text: string } | nul
             </h2>
             <div className="field">
               <label htmlFor="site-url">Адрес сайта</label>
-              <input id="site-url" className={`input ${urlError ? "invalid" : ""}`} inputMode="url" autoComplete="url" placeholder="company.ru" value={url} onChange={(e) => setUrl(e.target.value)} aria-invalid={Boolean(urlError)} aria-describedby={urlError ? "site-err" : undefined} />
+              <input id="site-url" className={`input ${urlError ? "invalid" : ""}`} inputMode="url" autoComplete="url" autoFocus={guided && !me.site} placeholder="company.ru" value={url} onChange={(e) => setUrl(e.target.value)} aria-invalid={Boolean(urlError)} aria-describedby={urlError ? "site-err" : undefined} />
             </div>
             {probeBusy && (
               <div role="status">

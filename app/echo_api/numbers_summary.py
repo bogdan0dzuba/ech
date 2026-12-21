@@ -407,6 +407,7 @@ def _cycle(db: Session, client: Client) -> dict:
             "package": _code(codes["package"], ("none", "active", "ended")),
             "cap": _code(codes["cap"]), "per_month": str(apm) if isinstance(apm, int) else "-",
             "brief": _code(codes["brief"]), "pages": _code(codes["pages"]),
+            "index": _code(codes["index"]),
             "topics": _code(codes["topics"], ("none", "loaded", "stale")), "review_left": int(codes["review_left"]),
             "plan": _code(codes["plan"]), "ymyl_left": int(codes["ymyl_left"]), "handoff": _compound(codes["handoff"]),
             "articles": counts(codes["articles"]), "pubs": counts(codes["pubs"])}
@@ -663,10 +664,11 @@ def render(views: list[dict], moment: datetime) -> list[str]:
             lines.append("  cycle: failed (%s)" % c["error"])
         elif c is not None:
             # четыре строки: ни одна не подходит к пределу 300 знаков ops/echo-ctl (приемка PR 950, Д1)
-            lines.append(_fit("  cycle: service=%s package=%s cap=%s per_month=%s brief=%s pages=%s topics=%s "
+            lines.append(_fit("  cycle: service=%s package=%s cap=%s per_month=%s brief=%s pages=%s index=%s topics=%s "
                               "review_left=%d plan=%s ymyl_left=%d handoff=%s" % (
                                   c["service"], c["package"], c["cap"], c["per_month"], c["brief"], c["pages"],
-                                  c["topics"], c["review_left"], c["plan"], c["ymyl_left"], c["handoff"])))
+                                  c["index"], c["topics"], c["review_left"], c["plan"], c["ymyl_left"],
+                                  c["handoff"])))
             lines.append(_fit("  cycle articles: %s" % c["articles"]))
             lines.append(_fit("  cycle pubs: %s" % c["pubs"]))
             lines.append(_fit("  cycle blocked: %s" % c["blocked"]))

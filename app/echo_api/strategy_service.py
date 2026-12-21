@@ -184,6 +184,11 @@ def page_index(db: Session, client_id, site: Site) -> dict | None:
     return out
 
 
+def pages_state(db: Session, client_id, site: Site) -> str:
+    """Полнота списка страниц кодом (`strategy.pages_state`) по тем же данным, что у сборки."""
+    return st.pages_state(_plan_row(db, client_id, site), page_index(db, client_id, site))
+
+
 def _index_ref(index: dict | None) -> str | None:
     """Признак версии индекса для «устарела»: новый список адресов (запуск плана) или конец прохода дочитывания."""
     return None if not index else "%s/%s" % (index.get("updated_at"), index.get("finished_at"))

@@ -11,6 +11,7 @@ from sqlalchemy.orm import Session
 
 from echo_api import brief as brief_mod
 from echo_api import generation_input as gen
+from echo_api import strategy_next
 from echo_api import strategy_service as svc
 from echo_api.models import Client
 from echo_api.service_package import month_cap_view
@@ -89,14 +90,50 @@ def _topics(view: dict) -> dict:
     return _step("topics", True, text="Набор тем загружен.", at=ts["imported_at"])
 
 
-def _review(view: dict, auto: bool, planned: bool) -> dict:
+PAGES_GAPS = {
+    "none": "списка страниц нет",
+    "reading": "страницы сайта еще читаются",
+    "unread": "часть адресов карты сайта еще не прочитана, их прочитает следующий запуск плана оптимизации",
+    "no_sitemap": "у сайта нет карты сайта, полноту проверить не по чему",
+    "sitemap_partial": "карта сайта прочитана не вся",
+    "list_cut": "адресов больше предела списка",
+    "unanswered": "слишком много страниц не ответило, их перечитает следующий запуск плана оптимизации",
+    "links_lost": "на прочитанных страницах видны не все ссылки",
+    "crawl_partial": "обход сайта неполный, список обновит следующий запуск плана оптимизации",
+}
+
+
+def _no_draft(db: Session, cid) -> dict | None:
+    """Система сама собирает план, но сейчас не может: чего не хватает и кто действует. None: соберет ближайшим
+    проходом. Тариф, бриф и набор тем названы своими шагами раньше."""
+    site = svc.site_of(db, cid)
+    why = strategy_next.due(db, cid, site, svc.topic_set_of(db, cid, site))[1] if site is not None else None
+    if why == "pages":
+        code = svc.pages_state(db, cid, site)
+        text = "Система пока не соберет план: список страниц сайта неполный (%s)." % PAGES_GAPS.get(
+            code, "страницы не прочитаны")
+        if code == "reading":
+            return _step("review", False, "system", text, code="waits_pages")
+        return _step("review", False, "admin", text + " Обновите план оптимизации. Если не помогло, соберите стратегию "
+                     "в кабинете клиента и решите темы «нужна проверка» вручную.", code="waits_pages")
+    if why == "no_new_topics":
+        return _step("review", False, "admin", "Система не соберет план: в наборе не осталось тем для новых статей. "
+                     "Нужен новый набор.", "topics_input", code="no_new_topics")
+    if why == "limit":
+        return _step("review", False, "admin", "Система пока не соберет план: оплаченный объем занят или обслуживание "
+                     "остановлено.", code="limit")
+    return None
+
+
+def _review(db: Session, cid, view: dict, auto: bool, planned: bool) -> dict:
     """`auto`: планы собирает и согласует система (решение 1267); `planned`: согласованный план действует, и устаревшая
     после него версия работы не держит."""
     review = view["review"]
     if review["version"] is None:
         if auto:
-            return _step("review", False, "system", "Стратегия еще не собрана: система соберет ее при ближайшей "
-                                                    "передаче данных авторам.", code="not_built")
+            return _no_draft(db, cid) or _step(
+                "review", False, "system", "Стратегия еще не собрана: система соберет ее при ближайшей передаче данных "
+                "авторам.", code="not_built")
         return _step("review", False, "client", "Стратегия еще не собрана: клиент собирает ее в кабинете.",
                      code="not_built")
     left = [t for t in review["topics"] if t["rule_decision"] == "check" and t["review"] is None]
@@ -105,8 +142,9 @@ def _review(view: dict, auto: bool, planned: bool) -> dict:
                      code="review_left")
     if review["stale"] and not (auto and planned):
         if auto:
-            return _step("review", False, "system", "Версия стратегии устарела: система соберет новую при ближайшей "
-                                                    "передаче данных авторам.", code="stale")
+            return _no_draft(db, cid) or _step(
+                "review", False, "system", "Версия стратегии устарела: система соберет новую при ближайшей передаче "
+                "данных авторам.", code="stale")
         return _step("review", False, "client", "Версия стратегии устарела: клиенту нужно собрать ее заново.",
                      code="stale")
     return _step("review", True, text="По всем темам «нужна проверка» есть решение.")
@@ -179,7 +217,7 @@ def build(db: Session, cid, view: dict) -> dict:
     """Шаги и темы плана для передачи в генерацию. `view`: ответ экрана без шагов (набор тем, потолок, решения по темам)."""
     plan, auto = svc.approved_plan(db, cid), svc.auto_approves(db, cid)
     steps = [_tariff(view), _brief(db, cid), _site(db, cid), _topics(view),
-             _review(view, auto, plan["status"] == "ok")]
+             _review(db, cid, view, auto, plan["status"] == "ok")]
     topics = []
     if plan["status"] == "ok":
         steps.append(_step("plan", True, text="План версии %s согласован." % plan["version"], at=plan["approved_at"]))

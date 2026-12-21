@@ -214,7 +214,7 @@ def test_stops(cycle, db, monkeypatch, stop):
 def is_due(db, cid):
     db.expire_all()
     site = svc.site_of(db, cid)
-    return strategy_next.due(db, cid, site, svc.topic_set_of(db, cid, site)) is not None
+    return strategy_next.due(db, cid, site, svc.topic_set_of(db, cid, site))[0] is not None
 
 
 @pytest.mark.parametrize("stop", ["set_site", "set_brief", "not_approved", "no_data", "deletion", "no_topics"])

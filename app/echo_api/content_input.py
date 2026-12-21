@@ -30,7 +30,8 @@
 Первое подтверждение плана пишется один раз в журнал платформы.
 Выход одной строкой JSON: {"schema": 1, "items": [{"slug", "files": {имя: текст}}], "counts": {...}}.
 Перед выдачей у каждого клиента сервер согласует готовый план месяца или собирает и согласует следующий
-(`strategy_next`, счетчики `next_draft` и `plan_approved`). Если планы согласует клиент, новый план ждет его.
+(`strategy_next`, счетчики `next_draft` и `plan_approved`; `no_draft_*`: новый план нужен, но не собран, и почему).
+Если планы согласует клиент, новый план ждет его.
 В счетчиках только фиксированные имена и числа, без имен клиентов: их печатает workflow в публичный журнал.
 """
 import hashlib
@@ -166,7 +167,7 @@ def _next_plan(db: Session, client_id) -> strategy_next.Step:
     except Exception as exc:  # noqa: BLE001 - см. выше
         db.rollback()
         log.warning("следующий план статей не подготовлен (%s)", type(exc).__name__)
-        return strategy_next.Step()
+        return strategy_next.Step(why="error")
 
 
 def _size(text: str) -> int:
@@ -205,6 +206,8 @@ def build(db: Session, manifest: dict) -> dict:
             counts["next_draft"] += 1
         if step.approved:
             counts["plan_approved"] += 1
+        if step.why is not None:
+            counts["no_draft_" + step.why] += 1
         have = manifest.get(client.slug, {})
         full_sha = view["brief"]["full_sha"]
         files: dict = {}

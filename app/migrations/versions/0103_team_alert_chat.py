@@ -4,10 +4,10 @@
 чат из `TELEGRAM_ALERT_CHAT_ID`; новый код сначала смотрит в таблицу, потом в окружение. Строки нет или чат не
 привязан: поведение прежнее. Отключено по умолчанию: строка появляется только после нажатия «Подключить оповещения»
 суперадмином.
-Номер 0107 (0103-0106 заняты очередью выпуска, Issue 181); родитель перед слиянием сверяется с головой main
+Номер 0103 назначен очередью выпуска (Issue 181), родитель 0102 это голова main; перед слиянием сверяется с головой main
 (docs/COORDINATION.md, раздел 6). Откат миграции (downgrade): таблица удаляется, оповещения возвращаются к окружению.
 
-Revision ID: 0107
+Revision ID: 0103
 Revises: 0102
 Create Date: 2026-12-21
 """
@@ -16,7 +16,7 @@ from typing import Sequence, Union
 import sqlalchemy as sa
 from alembic import op
 
-revision: str = '0107'
+revision: str = '0103'
 down_revision: Union[str, Sequence[str], None] = '0102'
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None

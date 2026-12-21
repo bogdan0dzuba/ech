@@ -35,6 +35,7 @@
 | Подключение Лиды (lida-ai.ru): путь клиента с одним сайтом, что готово, перенос аккаунта | [CONNECT-LIDA.md](CONNECT-LIDA.md) | инструкция |
 | Пройти путь клиента на Лиде пошагово (сайт, Яндекс, Google, блог на поддомене и записи Cloudflare, Telegram) | [LIDA-WALKTHROUGH.md](LIDA-WALKTHROUGH.md) | инструкция владельцу |
 | Автоматическое подключение клиента: конкуренты, Domain Connect, провайдеры домена, архитектура, этапы | [CONNECT-AUTO.md](CONNECT-AUTO.md) | исследование |
+| Настройка сайта под ключ: счетчик, Вебмастер, код на сайт, журнал и отмена | [SITE-SETUP.md](SITE-SETUP.md) | код в PR 1247 |
 | Кейс аналитики Лиды (seo-engine): правила чисел, ловушки API, уроки индексации, задачи-кандидаты | [LIDA-ANALYTICS-CASE.md](LIDA-ANALYTICS-CASE.md) | исследование |
 | Координация сессий, проверки по SHA (решение 58) | [COORDINATION.md](COORDINATION.md) | правила |
 | Руководство координатора | [COORDINATOR.md](COORDINATOR.md) | процедура |

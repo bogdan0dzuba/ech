@@ -41,11 +41,11 @@ export function V10Period({ value, onChange }: { value: HomeRange; onChange: (v:
       e.preventDefault(); setTried(true);
       if (!err) { onChange({ choice: "custom", period: "custom", range: { from, to } }); setEditing(false); }
     }}>
-      <label>С <input type="date" value={from} max={to || todayMoscow()} onChange={(e) => setFrom(e.target.value)} /></label>
-      <label>По <input type="date" value={to} min={from || undefined} max={todayMoscow()} onChange={(e) => setTo(e.target.value)} /></label>
+      <label>С <input type="date" value={from} max={to || todayMoscow()} aria-invalid={tried && Boolean(err) || undefined} aria-describedby={tried && err ? "v10-range-err" : undefined} onChange={(e) => setFrom(e.target.value)} /></label>
+      <label>По <input type="date" value={to} min={from || undefined} max={todayMoscow()} aria-invalid={tried && Boolean(err) || undefined} aria-describedby={tried && err ? "v10-range-err" : undefined} onChange={(e) => setTo(e.target.value)} /></label>
       <button className="btn sm" type="submit">Показать</button>
       <button className="btn sm" type="button" onClick={() => setEditing(false)}>Отмена</button>
-      {tried && err && <p role="alert" className="small">{err}</p>}
+      {tried && err && <p id="v10-range-err" role="alert" className="small">{err}</p>}
     </form>}
   </div>;
 }

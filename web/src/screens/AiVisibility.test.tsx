@@ -73,8 +73,8 @@ describe("Нейросети: экран", () => {
     // источника нет: подписано «Готовим», с причиной и следующим шагом, не как работающее
     const alice = document.querySelector('[data-source="yandex_alice"]') as HTMLElement;
     expect(alice.textContent).toContain("Готовим");
-    expect(alice.textContent).toContain("доступа к этим данным у нас пока нет");
-    expect(alice.textContent).toContain("От вас ничего не нужно");
+    expect(alice.textContent).toContain("Нет данных");
+    expect(alice.textContent).toContain("когда появится доступ");
   });
 
   it("вопросы не составлены: одна фраза, без нулей", async () => {

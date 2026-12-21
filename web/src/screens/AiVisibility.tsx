@@ -9,6 +9,7 @@ import { botsEmptyText, botsTotals, flagText, hitsText, modelText, noteText, oth
 import { SourceCard } from "./SiteHealth";
 import { HEALTH_STATUS, needsConnectLink } from "./siteHealth";
 import "../styles/ai.css";
+import "./connections-screen.css";
 
 /**
  * Раздел «Нейросети» (Issue #610, B14.14, решение 159). Слои видимости в ИИ отдельно, ни один не складывается с другим
@@ -20,11 +21,11 @@ export default function AiVisibility() {
   const me = useMe();
   return (
     <>
-      <PageHead title="Нейросети" sub="Каждый замер отдельно, со своей датой. Чего еще нет, подписано «Готовим»: это не ноль и не результат." />
+      <PageHead title="Нейросети" sub="Переходы, ответы ИИ и визиты роботов." />
       <div className="stack-lg ai-page">
+        <People support={!!me.support} />
         <GoogleGenai />
         <Probes support={!!me.support} />
-        <People support={!!me.support} />
         <Robots support={!!me.support} blogPlace={me.site?.blog_place ?? null} blogUrl={me.site?.blog_url ?? null} />
       </div>
     </>
@@ -47,8 +48,7 @@ function GoogleGenai() {
             <h3>
               Алиса AI в поиске Яндекса <Badge plain>Готовим</Badge>
             </h3>
-            <p className="small muted">Нет данных: доступа к этим данным у нас пока нет, поэтому числа не показываем.</p>
-            <p className="small muted">Дальше: подключим, когда доступ появится. От вас ничего не нужно.</p>
+            <p className="small muted">Нет данных. Подключим, когда появится доступ.</p>
           </article>
         </div>
       )}
@@ -77,7 +77,7 @@ function ProbeResults() {
         <p className="small">
           <Badge plain>Готовим</Badge> Вопросы еще не составлены. Их готовит команда Echo AI.
         </p>
-        <p className="small muted">Дальше: утвердим список вопросов, затем сделаем первый замер. От вас ничего не нужно.</p>
+        <p className="small muted">После утверждения вопросов проведем первый замер.</p>
       </div>
     );
   }
@@ -90,7 +90,7 @@ function ProbeResults() {
           <p className="small">
             <Badge plain>Готовим</Badge> Замеров еще не было: вопросы утверждены, замеры пока не запущены.
           </p>
-          <p className="small muted">Дальше: результаты появятся здесь после первого замера, дату мы не обещаем. От вас ничего не нужно.</p>
+          <p className="small muted">Результаты появятся после первого замера.</p>
         </div>
       ) : (
         <>
@@ -308,7 +308,7 @@ function PeopleNumbers({ d, total }: { d: TrafficAi; total: TrafficAiRow }) {
           )}
         </>
       ) : (
-        <dl className="health-items">
+        <dl className="health-items v10-ai-totals">
           <div className="health-item">
             <dt className="small muted">Переходов из нейросетей</dt>
             <dd>{nf.format(total.visits)}</dd>
@@ -349,7 +349,11 @@ function PeopleNumbers({ d, total }: { d: TrafficAi; total: TrafficAiRow }) {
             <tbody>
               {d.systems.map((r) => (
                 <tr key={r.key} data-system={r.key}>
-                  <td>{r.label}</td>
+                  <td>{r.label}
+                    {total.visits > 0 && <div aria-hidden="true" className="v10-ai-share">
+                      <span style={{ width: `${Math.min(100, 100 * r.visits / total.visits)}%` }} />
+                    </div>}
+                  </td>
                   <td className="r">{nf.format(r.visits)}</td>
                   {leadsOk && <td className="r">{r.leads === null ? "нет данных" : nf.format(r.leads)}</td>}
                   {d.previous_period && <td className="r">{r.previous ? nf.format(r.previous.visits) : "нет данных"}</td>}

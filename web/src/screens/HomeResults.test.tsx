@@ -440,6 +440,15 @@ describe("Главная: запуск", () => {
 });
 
 describe("Главная: график показателей", () => {
+  it.each([["not_collected_yet", "Собираем первые данные"], ["counter_not_selected", "За этот период нет данных по дням"]])("поясняет отсутствие графика для %s", async (reason, message) => {
+    await show(base, {
+      getMetricPeriods: vi.fn((s: MetricDaySource, p: MetricPeriod) => Promise.resolve(closed(s, p, "no_data", reason))),
+    });
+    const chart = await screen.findByTestId("v10-chart");
+    expect(await within(chart).findByText(message)).toBeTruthy();
+    expect(within(chart).queryByRole("checkbox")).toBeNull();
+  });
+
   it("выбор плитки меняет график, пропуск дня остается пропуском", async () => {
     await show(base, {
       getMetricPeriods: vi.fn((source: MetricDaySource, period: MetricPeriod) => Promise.resolve(ok(source, period,
@@ -461,6 +470,7 @@ describe("Главная: график показателей", () => {
     const chart = screen.getByTestId("v10-chart");
     expect(within(chart).getByRole("heading", { name: "Заявки по дням" })).toBeTruthy();
     expect(chart.querySelector('[data-role="gap"]')).toBeTruthy();
+    expect(within(chart).getByText(/Пока есть данные за один день/)).toBeTruthy();
   });
 
   it("в поддержке не запрашивает показатели Google", async () => {

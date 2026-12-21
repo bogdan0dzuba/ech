@@ -4,7 +4,8 @@ import { describe, expect, it, vi } from "vitest";
 import { ApiProvider } from "../api/context";
 import { demoContribution, demoFresh, demoInsights, demoMarkers, demoPeriods, demoSeries, demoSitePages, demoTrafficSources, type MockAnalyticsState } from "../api/mockAnalytics";
 import { ApiRequestError, type AnalyticsPeriod, type Api, type Connection, type DateRange, type MetricPeriod, type MetricPeriods, type Site } from "../api/types";
-import Analytics, { rangeError } from "./Analytics";
+import Analytics from "./Analytics";
+import { homeRangeError as rangeError } from "./home/V10Period";
 import { SessionProvider, useSession } from "../auth/session";
 import type { Me } from "../api/types";
 
@@ -44,6 +45,17 @@ const chart = () => screen.getByRole("region", { name: "График" });
 const chartRows = () => chart().querySelectorAll("tbody tr");
 
 describe("Аналитика", () => {
+  it("7 дней передает точный диапазон во все источники и возвращается к фиксированному периоду", async () => {
+    const api = show();
+    const to = new Date(Date.now() + 3 * 3600_000).toISOString().slice(0, 10);
+    const from = new Date(Date.parse(to) - 6 * 86400_000).toISOString().slice(0, 10);
+    fireEvent.click(screen.getByRole("button", { name: "7 дней" }));
+    await waitFor(() => expect(api.getMetricPeriods).toHaveBeenCalledWith("search", "custom", { range: { from, to } }));
+    await waitFor(() => expect(api.getTrafficSources).toHaveBeenLastCalledWith(28, { range: { from, to }, source: "all" }));
+    expect(api.getArticlesContribution).toHaveBeenLastCalledWith("custom", { from, to });
+    fireEvent.click(screen.getByRole("button", { name: "90 дней" }));
+    await waitFor(() => expect(api.getMetricPeriods).toHaveBeenCalledWith("goals", "90", undefined));
+  });
   it("шапка, фильтры и вкладки", async () => {
     show();
     expect(screen.getByRole("heading", { name: "Аналитика" })).toBeTruthy();
@@ -77,7 +89,7 @@ describe("Аналитика", () => {
     await waitFor(() => expect(screen.getByRole("region", { name: "Что изменилось и что делать" }).textContent).toMatch(/за выбранные даты/));
     await waitFor(() => expect(api.getTrafficSources).toHaveBeenLastCalledWith(28, { range: { from: first, to: last }, source: "all" }));
     await waitFor(() => expect(chartRows()).toHaveLength(14));
-    expect(screen.getByText(/Показан период: С /)).toBeTruthy();
+    expect(screen.getByText(/Период: С /)).toBeTruthy();
     // 14 дней короче 28: со срезом на момент подключения не сравниваем, сказано словами
     expect(screen.getByRole("region", { name: "Сравнение с исходным срезом" }).textContent).toMatch(/короче 28 дней/);
     // вклад статей за свои даты суммой дней (остаток Issue 865): запрос с диапазоном, таблица лучших статей есть
@@ -304,6 +316,7 @@ describe("Аналитика", () => {
     };
     apply(back(13));
     await waitFor(() => expect(chartRows()).toHaveLength(14));
+    fireEvent.click(screen.getByRole("button", { name: "Свои даты" }));
     apply(back(6));
     const r2 = { from: back(6), to: last };
     await waitFor(() => expect(chartRows()).toHaveLength(7));
@@ -327,9 +340,11 @@ describe("Аналитика", () => {
     };
     apply(back(13));
     await waitFor(() => expect(api.getInsights).toHaveBeenLastCalledWith("custom", { from: back(13), to: last }));
+    fireEvent.click(screen.getByRole("button", { name: "Свои даты" }));
     apply(back(6));
     await waitFor(() => expect(api.getInsights).toHaveBeenLastCalledWith("custom", { from: back(6), to: last }));
     // Х2 «сломай»: меняется только конечная дата, блок тоже перезапрашивается
+    fireEvent.click(screen.getByRole("button", { name: "Свои даты" }));
     apply(back(6), back(1));
     await waitFor(() => expect(api.getInsights).toHaveBeenLastCalledWith("custom", { from: back(6), to: back(1) }));
   });
@@ -340,7 +355,7 @@ describe("Аналитика", () => {
     fireEvent.click(screen.getByRole("button", { name: "90 дней" }));
     await waitFor(() => expect(api.getMetricPeriods).toHaveBeenCalledWith("search", "90", undefined));
     fireEvent.click(screen.getByRole("button", { name: "Свои даты" }));
-    expect(screen.getByText(/Пока даты не выбраны, показан период «90 дней»/)).toBeTruthy();
+    expect(screen.getByRole("form", { name: "Свои даты" })).toBeTruthy();
     expect(api.getMetricPeriods.mock.calls.at(-1)![1]).toBe("90");
   });
 
@@ -403,7 +418,7 @@ describe("Аналитика", () => {
   });
 
   it("проверка своих дат как у сервера: не в будущем, не длиннее 366 дней", () => {
-    expect(rangeError("2026-01-01", "2026-12-19", "2026-12-18")).toMatch(/будущем/);
+    expect(rangeError("2026-01-01", "2026-12-19", "2026-12-18")).toMatch(/сегодняшнего/);
     expect(rangeError("2026-12-18", "2026-12-18", "2026-12-18")).toBeNull();
     expect(rangeError("2025-12-18", "2026-12-18", "2026-12-18")).toBeNull(); // 366 дней
     expect(rangeError("2025-12-17", "2026-12-18", "2026-12-18")).toMatch(/366/); // 367
@@ -418,8 +433,8 @@ describe("Аналитика", () => {
     fireEvent.submit(form);
     const [a] = within(form).getAllByDisplayValue("") as HTMLInputElement[];
     expect(a.getAttribute("aria-invalid")).toBe("true");
-    expect(a.getAttribute("aria-describedby")).toBe("an-range-err");
-    expect(document.getElementById("an-range-err")!.textContent).toMatch(/Укажите обе даты/);
+    expect(a.getAttribute("aria-describedby")).toBe("v10-range-err");
+    expect(document.getElementById("v10-range-err")!.textContent).toMatch(/Укажите обе даты/);
   });
 
   it("пока идут числа Яндекса по статьям, под фильтром групп видна загрузка", async () => {
@@ -598,14 +613,19 @@ describe("Аналитика", () => {
     expect(notes()).toMatch(/со дня выхода первой статьи/);
     expect(notes()).toMatch(/данные последних дней сервисы еще уточняют/);
     mode = "missing";
-    fireEvent.change(a, { target: { value: new Date(Date.parse(`${last}T00:00:00Z`) - 6 * 86_400_000).toISOString().slice(0, 10) } });
-    fireEvent.submit(form);
+    fireEvent.click(screen.getByRole("button", { name: "Свои даты" }));
+    const nextForm = screen.getByRole("form", { name: "Свои даты" });
+    const nextFrom = nextForm.querySelector("input")!;
+    fireEvent.change(nextFrom, { target: { value: new Date(Date.parse(`${last}T00:00:00Z`) - 6 * 86_400_000).toISOString().slice(0, 10) } });
+    fireEvent.submit(nextForm);
     await waitFor(() => expect(notes()).toMatch(/еще собираются по дням/));
     expect(val("metrika", "visits")).toBeNull();
     // весь диапазон в последних днях: честная причина, а не «добавятся в ближайшие запуски»
     mode = "not_final";
-    fireEvent.change(a, { target: { value: new Date(Date.parse(`${last}T00:00:00Z`) - 1 * 86_400_000).toISOString().slice(0, 10) } });
-    fireEvent.submit(form);
+    fireEvent.click(screen.getByRole("button", { name: "Свои даты" }));
+    const finalForm = screen.getByRole("form", { name: "Свои даты" });
+    fireEvent.change(finalForm.querySelector("input")!, { target: { value: new Date(Date.parse(`${last}T00:00:00Z`) - 1 * 86_400_000).toISOString().slice(0, 10) } });
+    fireEvent.submit(finalForm);
     await waitFor(() => expect(notes()).toMatch(/последних трех дней сервисы еще уточняют/));
   });
 
@@ -661,14 +681,14 @@ describe("Аналитика", () => {
     expect(screen.getByText(/Только визиты из поиска Google по Метрике/)).toBeTruthy();
   });
 
-  it("«Что изменилось» первым блоком «Обзора», перед плитками; при «Материалы Echo AI» его нет (числа всего сайта)", async () => {
+  it("«Что изменилось» после показателей и графика; при «Материалы Echo AI» его нет (числа всего сайта)", async () => {
     show();
     await waitFor(() => expect(val("search", "clicks")).toBeTruthy());
     const panel = document.getElementById("an-panel")!;
-    const first = panel.querySelector(".stack-lg")!.firstElementChild as HTMLElement;
-    await waitFor(() => expect(first.textContent).toMatch(/Что изменилось/));
+    const summary = panel.querySelector(".wc")!;
+    await waitFor(() => expect(summary.textContent).toMatch(/Что изменилось/));
     const tiles = panel.querySelector('[data-source="search"]')!;
-    expect(first.compareDocumentPosition(tiles) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(tiles.compareDocumentPosition(summary) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Материалы Echo AI" }));
     await waitFor(() => expect(panel.querySelector('[data-role="wc-note"]')!.textContent).toMatch(/считается по всему сайту/));
     expect(screen.queryByRole("region", { name: "Что изменилось и что делать" })).toBeNull();

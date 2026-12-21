@@ -102,7 +102,13 @@ async function journey(width, height, scenario) {
       };
       const settings = nav.getByRole("link", { name: "Настройки" });
       const sites = page.getByRole("region", { name: "Мои сайты" });
+      const showSites = async () => {
+        const row = page.locator('details[data-setting="my-sites"]');
+        await row.waitFor();
+        if (!(await row.evaluate((el) => el.open))) await row.locator(":scope > summary").click();
+      };
       await settings.click();
+      await showSites();
       await sites.getByRole("button", { name: "Добавить сайт" }).click();
       await sites.getByLabel("Название сайта или компании").fill("Второй сайт");
       await sites.getByLabel("Адрес сайта").fill("second.example");
@@ -110,10 +116,12 @@ async function journey(width, height, scenario) {
       await siteOverview("second.example");
       await snap("settings-create");
       await settings.click();
+      await showSites();
       await sites.getByRole("article", { name: "Сайт ВентПром" }).getByRole("button", { name: "Переключиться" }).click();
       await siteOverview("ventprom.example");
       await snap("settings-switch");
       await settings.click();
+      await showSites();
       await sites.waitFor();
       await page.getByRole("button", { name: /Сменить сайт/ }).click();
       await page.getByRole("menuitemradio", { name: /Второй сайт/ }).click();

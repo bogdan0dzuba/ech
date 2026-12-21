@@ -170,7 +170,8 @@ function Decision({ a, onDone, onStale, onHold }: { a: ArticleDetail; onDone: (a
 export default function ArticleView() {
   const { id = "" } = useParams();
   const [params] = useSearchParams();
-  const listPath = params.get("section") === "published" ? "/articles?section=published" : "/articles";
+  const listPath = params.get("section") === "published" ? "/articles?section=published"
+    : params.get("section") === "drafts" ? "/articles?section=drafts" : "/articles";
   const api = useApi();
   const me = useMe();
   const { refreshQuiet } = useSession();

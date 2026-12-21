@@ -11,6 +11,7 @@ import { Banner, PageHead, type Tone, toast } from "../ui/kit";
 import { CONNECTION_STATUS } from "../ui/status";
 import { QuickSite } from "./QuickSite";
 import { BriefPartIfMoved } from "./BriefPart";
+import "./connections-screen.css";
 
 /** Ответ сервера для карточки: загружается, не получен или готов. Сбой не прячет остальные карточки. */
 export function useLoadable<T>(load: () => Promise<T>, enabled: boolean): Loadable<T> & { retry: () => void } {
@@ -396,7 +397,7 @@ function ServiceRow({
       <h3 className="cx-name" id={heading} data-heading tabIndex={-1}>
         {row.title}
       </h3>
-      {!open && row.note && (
+      {!open && row.note && (state !== "connected" || v?.partial || v?.longNote) && (
         <p className={`cx-note${v?.partial || v?.longNote ? " wrap" : ""}`} title={row.note}>
           {row.note}
         </p>

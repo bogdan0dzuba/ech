@@ -83,7 +83,7 @@ CONSENT = {
 ACCOUNT_CHECKED = "account_checked"
 # в общее согласие не входят, человек отмечает их отдельно
 SEPARATE = ("install_repo", "counter_new", ACCOUNT_CHECKED)
-LINK_ACTIONS = frozenset(("webmaster_add",))  # согласие на странице ссылки только на это (решение 1241, п. 3)
+LINK_ACTIONS = frozenset(("webmaster_add",))  # запуск согласием клиента покрывает только это; счетчику нужен и сотрудник
 INSTALL = ("install_blog", "install_wordpress", "install_repo")
 
 LEASE = timedelta(minutes=15)  # проход: проба до 33 с, до десяти вызовов Яндекса по 20 с, WordPress или GitHub до 100 с
@@ -557,7 +557,7 @@ class Pass:
         if not y.write_enabled():
             return self.ask_access("create_counter", reason="manual")
         if "counter_create" not in self.actions:
-            return self.need("create_counter", reason="consent")
+            return self.ask_access("create_counter", reason="consent")
         if not self.may_create():
             return None
         with self.factory() as db:
@@ -1202,7 +1202,7 @@ def start(db: Session, client_id, *, user_id, actions, version: str, source: str
     chosen = set(actions)
     if not chosen <= set(CONSENT):
         raise Refused("bad_action", 422)
-    if source == "link":  # человек на странице ссылки разрешил только сайт в Вебмастере, счетчик и код на сайт нет
+    if source == "link":  # без согласия сотрудника: ни счетчика (решение 1284, п. 3), ни кода на сайт
         chosen &= LINK_ACTIONS
     if "counter_new" in chosen:
         chosen.add("counter_create")

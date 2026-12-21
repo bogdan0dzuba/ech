@@ -678,7 +678,7 @@ def test_staff_consent_is_asked_before_the_client(db, world, write_on, by_link):
     client_allows(db, cid, uid, READ)
     begin(db, cid, uid, ["webmaster_add", "account_checked"])
     go(db, cid, world)
-    assert {"code": "create_counter", "reason": "consent"} in ss.setup_of(db, cid).needs
+    assert {"code": "create_counter", "reason": "consent", "link": True} in ss.setup_of(db, cid).needs
     assert "grant_counter_write" not in codes(db, cid)
 
 

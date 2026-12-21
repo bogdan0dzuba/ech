@@ -178,6 +178,7 @@ def test_support_cannot_finish(web, monkeypatch):
     sign_in(web)
     state = start(web)
     monkeypatch.setattr(support, "active", lambda *args: object())
-    assert web.get(PATH + "/callback", params={"state": state, "code": "synthetic-code"}).headers[
-        "location"].endswith("threads=error")
+    response = web.get(PATH + "/callback", params={"state": state, "code": "synthetic-code"})
+    assert response.status_code == 403
+    assert response.json()["error"] == "support_forbidden"
     assert not calls

@@ -4,8 +4,8 @@ import { useSessionOptional } from "../auth/session";
 import { clearSectionDraft, draftOwner, loadSectionDraft, saveSectionDraft, type FieldDraft, type SectionDraft } from "../briefDrafts";
 import type { Brief as BriefDto, BriefData, BriefField } from "../api/types";
 import { errorText } from "../errors";
-import { BRIEF_SECTIONS, CHANNEL_LABELS, briefErrorText, briefFilled, joinChannels, overLimitText, parseChannels, piiFindings, textLength, type FieldDef, type SectionDef } from "../brief-fields";
-import { BRIEF_CHANNELS } from "../api/types";
+import { BRIEF_SECTIONS, CHANNEL_LABELS, briefErrorText, briefFilled, overLimitText, piiFindings, textLength, type FieldDef, type SectionDef } from "../brief-fields";
+import { BRIEF_CHANNEL_OPTIONS, selectedChannelCodes, toggleChannel } from "../brief-fields";
 import BriefPublicCard from "./BriefPublicCard";
 import { Badge, Banner, ErrorState, fmtDate, LoadingBlock, PageHead, toast, useAsync } from "../ui/kit";
 
@@ -187,19 +187,24 @@ export function Section({ def, saved, owner, onSaved }: { def: SectionDef; saved
                   <label className="row">
                     <input type="checkbox" checked disabled /> Сайт (всегда)
                   </label>
-                  {BRIEF_CHANNELS.map((c) => (
+                  {BRIEF_CHANNEL_OPTIONS.map((c) => (
                     <label className="row" key={c}>
                       <input
                         type="checkbox"
-                        checked={parseChannels(shown(f.id)).includes(c)}
+                        checked={selectedChannelCodes(shown(f.id)).includes(c)}
                         onChange={(e) => {
-                          const now = parseChannels(shown(f.id)).filter((x) => x !== c);
-                          edit(f.id, joinChannels(e.target.checked ? [...now, c] : now));
+                          edit(f.id, toggleChannel(shown(f.id), c, e.target.checked));
                         }}
                       />{" "}
                       {CHANNEL_LABELS[c]}
                     </label>
                   ))}
+                  <div className="small muted">
+                    <p>Выбор определяет, для каких площадок готовить анонсы. Подключение и разрешение автоматической публикации выполняются отдельно.</p>
+                    <p>Telegram: в <a href="/settings" target="_blank" rel="noreferrer">настройках</a> подключите бота канала и отдельно включите автопубликацию.</p>
+                    <p>Дзен: публикуйте анонс вручную. Синхробот может переносить посты из Telegram, но прием публикаций бота требует проверки. При включенной синхронизации возможны дубли.</p>
+                    <p>ВКонтакте: скопируйте готовый анонс из статьи и разместите его в своем сообществе. MAX, Одноклассники и Threads: при отсутствии действующего подключения скопируйте вариант и опубликуйте вручную.</p>
+                  </div>
                 </fieldset>
               ) : f.multiline ? <textarea rows={3} {...common} /> : <input type={f.id === "contact_email" ? "email" : f.id === "contact_phone" ? "tel" : "text"} {...common} />}
               <div id={`${id}-d`}>

@@ -20,6 +20,9 @@ OK, NOT_FOUND, NOT_READY, MISMATCH = "ok", "not_found", "not_ready", "mismatch"
 LIMIT = 2 * 1024 * 1024
 MIN_FRAGMENT = 40
 MAX_FRAGMENT = 200
+ESCAPED_TAG = re.compile(r"</?([a-z][a-z0-9-]*)(?:\s[^<>]*|/?)>", re.I)
+BLOCK_TAGS = frozenset(("p", "h1", "h2", "h3", "h4", "h5", "h6", "li", "ul", "ol", "div",
+                        "section", "article", "blockquote"))
 
 
 def norm_text(value: str) -> str:
@@ -31,6 +34,57 @@ def norm_text(value: str) -> str:
     value = re.sub(r"[‐‑‒–—―−]", "-", value)
     value = re.sub(r"-{2,3}", "-", value)
     return " ".join(value.split())
+
+
+def escaped_fragment(data: str, fragment: str) -> bool:
+    """Ищет фрагмент статьи внутри показанного текстом блока HTML."""
+    if not fragment or "<" not in data:
+        return False
+    parts, intervals, opened = [], [], {}
+    size = 0
+    last = 0
+    previous_block = False
+
+    def append(value):
+        nonlocal size
+        value = norm_text(value)
+        if value:
+            size += len(value) + bool(parts)
+            parts.append(value)
+
+    for match in ESCAPED_TAG.finditer(data):
+        between = data[last:match.start()]
+        append(between)
+        tag = match.group(1).lower()
+        closing = data[match.start() + 1] == "/"
+        if tag in BLOCK_TAGS:
+            stack = opened.setdefault(tag, [])
+            if closing:
+                if stack:
+                    start = stack.pop()
+                    if start is not None:
+                        intervals.append((start, size))
+            elif not match.group().endswith("/>"):
+                line_tail = between.rsplit("\n", 1)
+                at_start = (not line_tail[-1].strip()
+                            and (len(line_tail) > 1 or previous_block or last == 0))
+                stack.append(size if at_start else None)
+        previous_block = tag in BLOCK_TAGS
+        last = match.end()
+    append(data[last:])
+    if not intervals:
+        return False
+    plain = " ".join(parts)
+    pos = plain.find(fragment)
+    latest = -1
+    # Концы блоков идут в порядке чтения, поэтому каждое совпадение проверяется один раз.
+    for start, end in intervals:
+        while pos >= 0 and pos + len(fragment) <= end:
+            latest = pos
+            pos = plain.find(fragment, pos + 1)
+        if latest >= start:
+            return True
+    return False
 
 
 def fragment_of(article_html: str) -> str:
@@ -60,7 +114,7 @@ class _Text(html.parser.HTMLParser):
     BLOCK = {"p", "div", "br", "li", "ul", "ol", "h1", "h2", "h3", "h4", "h5", "h6", "td", "th", "tr", "table",
              "section", "article", "header", "footer", "main", "blockquote", "pre", "hr"}
 
-    def __init__(self, paragraphs: bool = False):
+    def __init__(self, paragraphs: bool = False, fragment: str = ""):
         super().__init__(convert_charrefs=True)
         self.title = ""
         self.h1 = []
@@ -72,9 +126,14 @@ class _Text(html.parser.HTMLParser):
         self._skip = 0
         self._in_title = False
         self._in_h1 = False
+        self._code_depth = 0
+        self.fragment = fragment
+        self.escaped_article = False
 
     def handle_starttag(self, tag, attrs):
         data = {k.lower(): (v or "") for k, v in attrs}
+        if tag in ("code", "pre"):
+            self._code_depth += 1
         if tag in self.BLOCK:
             self.chunks.append(" ")
         if tag in self.SKIP:
@@ -92,6 +151,8 @@ class _Text(html.parser.HTMLParser):
             self._para += " "  # на странице между строками пробел (br в BLOCK): иначе ложное расхождение фрагмента
 
     def handle_endtag(self, tag):
+        if tag in ("code", "pre") and self._code_depth:
+            self._code_depth -= 1
         if tag in self.BLOCK:
             self.chunks.append(" ")
         if tag in self.SKIP and self._skip:
@@ -108,6 +169,8 @@ class _Text(html.parser.HTMLParser):
     def handle_data(self, data):
         if self._skip:
             return
+        if not self._code_depth and not self.escaped_article:
+            self.escaped_article = escaped_fragment(data, self.fragment)
         if self._in_title:
             self.title += data
         if self._in_h1 and self.h1:
@@ -143,7 +206,7 @@ def check(url: str, title: str = "", fragment: str = "", *, fetcher_factory=None
         return MISMATCH  # переход увел на другую страницу (например, главную)
     if not title:
         return OK
-    parser = _Text()
+    parser = _Text(fragment=fragment)
     try:
         parser.feed(response.text)
         parser.close()
@@ -155,5 +218,7 @@ def check(url: str, title: str = "", fragment: str = "", *, fetcher_factory=None
     if not want or not (want in norm_text(parser.title) or any(want in norm_text(h) for h in parser.h1)):
         return MISMATCH
     if fragment and fragment not in norm_text("".join(parser.chunks)):
+        return MISMATCH
+    if parser.escaped_article:
         return MISMATCH
     return OK

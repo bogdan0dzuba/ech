@@ -114,6 +114,8 @@ export function DayChart(p: DayChartProps) {
   const { y, ticks } = yScale(nums, Boolean(p.lowerIsBetter), PAD.t, H - PAD.b);
   const cur = runs(p.current);
   const prevRuns = runs(prev.slice(0, n));
+  const currentPoints = cur.lines.flat();
+  const single = currentPoints.length === 1 ? currentPoints[0] : null;
   const xTicks = n > 1 ? [...new Set([0, Math.round((n - 1) / 3), Math.round(((n - 1) * 2) / 3), n - 1])] : [0];
   const markers = (p.markers ?? []).map((m) => ({ ...m, i: p.days.indexOf(m.day) })).filter((m) => m.i >= 0);
 
@@ -157,6 +159,12 @@ export function DayChart(p: DayChartProps) {
           onPointerMove={pick}
           onPointerDown={pick}
           onPointerLeave={(e) => e.pointerType === "mouse" && setHover(null)}
+          onFocus={() => {
+            if (single) {
+              setKb(true);
+              setHover(single.i);
+            }
+          }}
           onKeyDown={onKey}
           onBlur={() => setHover(null)}
         >
@@ -192,7 +200,9 @@ export function DayChart(p: DayChartProps) {
                 {dayShort(p.days[i])}
               </text>
             ))}
-          {prevRuns.lines.map((seg, k) => (
+          {prevRuns.lines.map((seg, k) => seg.length === 1 ? (
+            <circle key={`p${k}`} data-role="previous" cx={x(seg[0].i)} cy={y(seg[0].v)} r={2.5} fill="var(--chart-soft)" />
+          ) : (
             <polyline
               key={`p${k}`}
               data-role="previous"
@@ -287,6 +297,7 @@ export function DayChart(p: DayChartProps) {
         )}
         {empty && <span>Нет данных за этот период.</span>}
       </figcaption>
+      {single && <p className="small muted" data-role="single-point">{dayShort(p.days[single.i])}: {p.label} — {fmt(single.v)}.{n > 1 ? " В выбранном периоде есть данные только за один день." : ""}</p>}
       {markers.length > 0 && (
         <details className="dchart-marks">
           <summary>Публикации и правки за период: {markers.length}</summary>

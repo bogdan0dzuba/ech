@@ -2,10 +2,11 @@ import { fireEvent, render, screen, waitFor, within } from "@testing-library/rea
 import { MemoryRouter } from "react-router-dom";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { ApiProvider } from "../api/context";
-import type { Api, HomeResults, Me, MetricDaySource, MetricPeriod, MetricPeriods } from "../api/types";
+import type { Api, ArticleSummary, HomeResults, Me, MetricDaySource, MetricPeriod, MetricPeriods } from "../api/types";
 import { SessionProvider, useSession } from "../auth/session";
 import { GA4_SCOPE, GSC_SCOPE } from "../google";
 import Home from "./Home";
+import { homeRangeError } from "./home/V10Period";
 import { emptyHomeResults, homeStubs, pcStub } from "./homeStubs";
 
 // Главная владельца бизнеса (B14.11, решение 134): нет данных не ноль, Google отдельно, «с начала» без контрольного сравнения,
@@ -22,6 +23,102 @@ const base: Me = {
   site,
 };
 const withGoogle: Me = { ...base, google_available: true, connections: [...base.connections, { provider: "google", status: "connected", scopes: [GSC_SCOPE, GA4_SCOPE], updated_at: null }] };
+
+describe("Обзор: последние публикации", () => {
+  const article = (id: string, status: ArticleSummary["status"], publish_at: string | null): ArticleSummary => ({
+    id, slug: id, title: `Материал ${id}`, status, publish_at, updated_at: "2026-12-20T12:00:00Z",
+  });
+
+  it("показывает три вышедшие статьи по времени публикации, день по Москве", async () => {
+    await show(base, { listArticles: vi.fn().mockResolvedValue([
+      article("старый", "published", "2026-12-01T10:00:00Z"),
+      article("план", "scheduled", "2026-12-31T12:00:00Z"),
+      article("без-даты", "published", null),
+      article("первый", "published", "2026-12-20T22:30:00Z"),
+      article("третий", "published", "2026-12-19T12:00:00Z"),
+      article("второй", "published", "2026-12-21T00:00:00+03:00"),
+    ]) });
+    const section = await screen.findByRole("region", { name: "Статьи" });
+    await within(section).findByRole("link", { name: "Материал первый" });
+    expect(within(section).getAllByRole("link").slice(1).map((link) => link.textContent)).toEqual([
+      "Материал первый", "Материал второй", "Материал третий",
+    ]);
+    expect(within(section).getAllByText("21.12")).toHaveLength(2);
+    expect(within(section).queryByText("Материал план")).toBeNull();
+    expect(within(section).queryByText("Материал старый")).toBeNull();
+  });
+
+  it("не выдумывает день при пустой или некорректной дате", async () => {
+    await show(base, { listArticles: vi.fn().mockResolvedValue([
+      article("пусто", "published", null),
+      article("ошибка", "published", "не дата"),
+      article("дата", "published", "2026-12-01T12:00:00Z"),
+    ]) });
+    const section = await screen.findByRole("region", { name: "Статьи" });
+    expect(await within(section).findByText("Материал дата")).toBeTruthy();
+    expect(within(section).getAllByText("—")).toHaveLength(2);
+    expect(within(section).getAllByRole("listitem")[0].textContent).toContain("Материал дата");
+  });
+
+  it("не показывает материалы без статуса published", async () => {
+    await show(base, { listArticles: vi.fn().mockResolvedValue([
+      article("черновик", "draft", "2026-12-01T12:00:00Z"),
+      article("ожидание", "awaiting_page", "2026-12-02T12:00:00Z"),
+    ]) });
+    expect(await screen.findByText("Опубликованных статей пока нет.")).toBeTruthy();
+    expect(screen.queryByText("Материал черновик")).toBeNull();
+    expect(screen.queryByText("Материал ожидание")).toBeNull();
+  });
+});
+
+describe("Обзор: источники здоровья сайта", () => {
+  const health = {
+    generated_at: "2026-12-20T12:00:00Z", site: "https://example.test",
+    sources: [
+      { key: "search", title: "Поиск Яндекса", status: "ok", observed_at: null },
+      { key: "google_search", title: "Поиск Google", status: "ok", observed_at: null },
+      { key: "google_traffic", title: "Визиты Google", status: "ok", observed_at: null },
+    ],
+  };
+
+  it("скрывает Google без подключения", async () => {
+    await show(base, { getSiteHealth: vi.fn().mockResolvedValue(health) });
+    const section = await screen.findByRole("region", { name: "Здоровье сайта" });
+    expect(await within(section).findByText("Поиск Яндекса")).toBeTruthy();
+    expect(within(section).queryByText("Поиск Google")).toBeNull();
+    expect(within(section).queryByText("Визиты Google")).toBeNull();
+  });
+
+  it("показывает подключенные источники Google", async () => {
+    await show(withGoogle, { getSiteHealth: vi.fn().mockResolvedValue(health) });
+    const section = await screen.findByRole("region", { name: "Здоровье сайта" });
+    expect(await within(section).findByText("Поиск Google")).toBeTruthy();
+    expect(within(section).getByText("Визиты Google")).toBeTruthy();
+  });
+});
+
+describe("Обзор: границы периода и режим поддержки", () => {
+  it("не принимает будущие даты и диапазон длиннее 366 дней", () => {
+    expect(homeRangeError("2025-01-01", "2026-01-01", "2026-12-20")).toBeNull();
+    expect(homeRangeError("2024-12-31", "2026-01-01", "2026-12-20")).toBe("Диапазон длиннее 366 дней.");
+    expect(homeRangeError("2026-12-20", "2026-12-21", "2026-12-20")).toBe("Выберите даты не позже сегодняшнего дня.");
+  });
+
+  it("поддержка игнорирует сохраненный набор и не запрашивает источники визитов", async () => {
+    window.localStorage.setItem("echo.home.metrics.v1:c1:u", JSON.stringify(["goals:leads"]));
+    try {
+      const getTrafficSources = vi.fn().mockResolvedValue(null);
+      await show({ ...base, support: { expires_at: "2027-01-01T00:00:00Z" } }, { getTrafficSources });
+      const metrics = screen.getByTestId("v10-metrics");
+      expect(await within(metrics).findByText("Визиты людей")).toBeTruthy();
+      expect(within(metrics).queryByText("Настроить показатели")).toBeNull();
+      expect(await screen.findByText("Разбивка источников доступна клиенту.")).toBeTruthy();
+      expect(getTrafficSources).not.toHaveBeenCalled();
+    } finally {
+      window.localStorage.removeItem("echo.home.metrics.v1:c1:u");
+    }
+  });
+});
 
 const win = (values: Record<string, number | null>) => ({ from: "2026-11-18", to: "2026-12-15", days: 28, values });
 function ok(source: MetricDaySource, period: MetricPeriod, values: Record<string, number | null>, over: Partial<MetricPeriods> = {}): MetricPeriods {

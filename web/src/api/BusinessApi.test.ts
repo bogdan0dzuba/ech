@@ -44,6 +44,16 @@ describe("HTTP-контракт управления", () => {
     expect(normalizeStatementDaily(undefined, 0)).toBeNull();
   });
 
+  it("отклоняет нарушенный порядок и отрицательные дни даже при совпадающем итоге", () => {
+    const today = "2026-12-11";
+    const first = { date: "2026-12-01", amount_minor: 100 };
+    const second = { date: "2026-12-04", amount_minor: 25 };
+    expect(normalizeStatementDaily([first, second], 125, today)).toEqual([first, second]);
+    expect(normalizeStatementDaily([second, first], 125, today)).toBeNull();
+    expect(normalizeStatementDaily([first, { ...second, amount_minor: -25 }], 75, today)).toBeNull();
+    expect(normalizeStatementDaily([{ ...first, amount_minor: -100 }, second], -75, today)).toBeNull();
+  });
+
   it("различает нули и неполные данные при чтении показателей", async () => {
     const missing = transport(200, { items: [], counts: {} }).api;
     expect((await missing.listAuditLeads()).counts_incomplete).toBe(true);

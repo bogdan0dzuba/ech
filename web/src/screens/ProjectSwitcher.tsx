@@ -1,6 +1,6 @@
 import { useEffect, useId, useRef, useState, type FormEvent, type KeyboardEvent } from "react";
 import { useNavigate } from "react-router-dom";
-import { useMe, useSession } from "../auth/session";
+import { siteOverviewPath, useMe, useSession } from "../auth/session";
 import { projectErrorText } from "../errors";
 import { toast } from "../ui/kit";
 import type { Project } from "../api/types";
@@ -16,7 +16,7 @@ export const promotionLabel: Record<NonNullable<Project["promotion"]>, string> =
 };
 
 /** Текущий проект как карточка; для обычного входа это переключатель проектов и кнопка «Новый проект» (решение 107). */
-export function ProjectSwitcher({ siteHome = "/" }: { siteHome?: string }) {
+export function ProjectSwitcher() {
   const me = useMe();
   const { switchProject, addProject } = useSession();
   const navigate = useNavigate();
@@ -75,7 +75,7 @@ export function ProjectSwitcher({ siteHome = "/" }: { siteHome?: string }) {
     try {
       await switchProject(p.id);
       close(false);
-      navigate(siteHome); // экраны другого проекта начинают с обзора
+      navigate(siteOverviewPath(me)); // экраны другого проекта начинают с обзора
     } catch (e) {
       toast(projectErrorText(e));
     } finally {
@@ -93,7 +93,7 @@ export function ProjectSwitcher({ siteHome = "/" }: { siteHome?: string }) {
       setName("");
       setSite("");
       close(false);
-      navigate(siteHome);
+      navigate(siteOverviewPath(me));
     } catch (err) {
       setError(projectErrorText(err));
     } finally {

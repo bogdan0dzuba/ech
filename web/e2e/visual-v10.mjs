@@ -74,14 +74,50 @@ async function journey(width, height, scenario) {
         await page.getByRole("button", { name: "Открыть меню" }).click();
         await page.getByRole("dialog").getByText("Обзор бизнеса", { exact: true }).waitFor();
         await snap("menu");
+        const dialog = page.getByRole("dialog");
+        for (const key of ["Tab", "Shift+Tab"]) {
+          for (let i = 0; i < 32; i++) {
+            await page.keyboard.press(key);
+            assert.ok(await dialog.evaluate(el => el.contains(document.activeElement)), "Фокус остался в меню");
+          }
+        }
         await page.keyboard.press("Escape");
-        await page.getByRole("dialog").waitFor({ state: "hidden" });
+        await dialog.waitFor({ state: "hidden" });
+        assert.ok(await page.getByRole("button", { name: "Открыть меню" }).evaluate(el => el === document.activeElement));
       }
       await header.getByRole("link", { name: "Текущий сайт" }).click();
       await heading("ventprom.example");
       assert.equal(new URL(page.url()).pathname, "/overview");
       await page.locator(".v10-chart svg").first().waitFor();
       await snap("site");
+
+      // Корневой адрес администратора ведет в управление. Проверяем именно обзор выбранного домена.
+      const siteOverview = async domain => {
+        await heading(domain);
+        assert.equal(new URL(page.url()).pathname, "/overview");
+        assert.equal(await nav.getByRole("link", { name: "Обзор" }).getAttribute("aria-current"), "page");
+      };
+      const settings = nav.getByRole("link", { name: "Настройки" });
+      const sites = page.getByRole("region", { name: "Мои сайты" });
+      await settings.click();
+      await sites.getByRole("button", { name: "Добавить сайт" }).click();
+      await sites.getByLabel("Название сайта или компании").fill("Второй сайт");
+      await sites.getByLabel("Адрес сайта").fill("second.example");
+      await sites.getByRole("button", { name: "Создать сайт" }).click();
+      await siteOverview("second.example");
+      await snap("settings-create");
+      await settings.click();
+      await sites.getByRole("article", { name: "Сайт ВентПром" }).getByRole("button", { name: "Переключиться" }).click();
+      await siteOverview("ventprom.example");
+      await snap("settings-switch");
+      await settings.click();
+      await sites.waitFor();
+      await page.getByRole("button", { name: /Сменить сайт/ }).click();
+      await page.getByRole("menuitemradio", { name: /Второй сайт/ }).click();
+      await siteOverview("second.example");
+      await page.goto(origin + "/connect?step=done&guided=1");
+      await page.getByRole("link", { name: "На обзор", exact: true }).click();
+      await siteOverview("second.example");
       await header.getByRole("link", { name: "В управление" }).click();
       await heading("Обзор бизнеса");
     } else {

@@ -1,6 +1,6 @@
 import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { MemoryRouter } from "react-router-dom";
+import { MemoryRouter, useLocation } from "react-router-dom";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { ApiProvider } from "../api/context";
 import { activeProject, setActiveProject } from "../api/project";
@@ -25,15 +25,19 @@ function Ready() {
   return state.status === "ready" ? <MySites /> : null;
 }
 
-function mount(api: Partial<Api>) {
-  render(<ApiProvider api={api as Api}><SessionProvider><MemoryRouter><Ready /></MemoryRouter></SessionProvider></ApiProvider>);
+function CurrentPath() {
+  return <span data-testid="path">{useLocation().pathname}</span>;
 }
 
-function fixture(limit = 10) {
+function mount(api: Partial<Api>) {
+  render(<ApiProvider api={api as Api}><SessionProvider><MemoryRouter initialEntries={["/settings"]}><CurrentPath /><Ready /></MemoryRouter></SessionProvider></ApiProvider>);
+}
+
+function fixture(limit = 10, role: Me["platform_role"] = "client") {
   let current = own;
   let projects = [own, shared];
   return {
-    me: vi.fn(async () => meOf(current)),
+    me: vi.fn(async () => ({ ...meOf(current), platform_role: role, admin_sections: role === "admin" ? ["leads"] : [] })),
     listProjects: vi.fn(async () => ({ projects, current: current.id, limit })),
     selectProject: vi.fn(async (id: string) => { current = projects.find((p) => p.id === id)!; return current; }),
     createProject: vi.fn(async () => { projects = [...projects, next]; current = next; return next; }),
@@ -43,6 +47,29 @@ function fixture(limit = 10) {
 beforeEach(() => setActiveProject(null));
 
 describe("Мои сайты", () => {
+  describe.each([
+    ["client", "/"], ["admin", "/overview"], ["super_admin", "/overview"],
+  ] as const)("переход из настроек для %s", (role, path) => {
+    it("открывает обзор созданного сайта", async () => {
+      const user = userEvent.setup();
+      mount(fixture(10, role));
+      await user.click(await screen.findByRole("button", { name: "Добавить сайт" }));
+      await user.type(screen.getByLabelText("Название сайта или компании"), "Новый");
+      await user.type(screen.getByLabelText("Адрес сайта"), "new.ru");
+      await user.click(screen.getByRole("button", { name: "Создать сайт" }));
+      await waitFor(() => expect(screen.getByTestId("path").textContent).toBe(path));
+      expect(activeProject()).toBe("p3");
+    });
+
+    it("открывает обзор выбранного сайта", async () => {
+      mount(fixture(10, role));
+      const card = await screen.findByRole("article", { name: "Сайт Общий" });
+      await userEvent.click(within(card).getByRole("button", { name: "Переключиться" }));
+      await waitFor(() => expect(screen.getByTestId("path").textContent).toBe(path));
+      expect(activeProject()).toBe("p2");
+    });
+  });
+
   it("сверяет домены без протокола, www и пути", () => {
     expect(siteHost("https://www.EXAMPLE.ru/path?q=1")).toBe("example.ru");
     expect(existingSite([own, shared], "www.shared.ru/other")).toBe(shared);

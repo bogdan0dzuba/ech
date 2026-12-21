@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import type { MetricPeriod } from "../api/types";
+import type { ArticleSummary, MetricPeriod } from "../api/types";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import { useApi } from "../api/context";
 import { useMe } from "../auth/session";
@@ -35,6 +35,21 @@ import "../styles/home.css";
 import "../styles/v10-home.css";
 
 const PERIODS: MetricPeriod[] = ["28", "90", "start"];
+
+const publicationDay = new Intl.DateTimeFormat("en-GB", {
+  timeZone: "Europe/Moscow", day: "2-digit", month: "2-digit",
+});
+
+function recentPublications(articles: ArticleSummary[]) {
+  return articles.filter((a) => a.status === "published").map((article) => {
+    const time = article.publish_at ? Date.parse(article.publish_at) : NaN;
+    return { article, time: Number.isFinite(time) ? time : null };
+  }).sort((a, b) => {
+    if (a.time === null) return b.time === null ? 0 : 1;
+    if (b.time === null) return -1;
+    return b.time - a.time;
+  }).slice(0, 3);
+}
 
 const STATE_LABEL: Record<SetupStep["state"], { label: string; tone?: "ok" | "warn" }> = {
   done: { label: "Готово", tone: "ok" },
@@ -144,6 +159,7 @@ function ActiveHome({ notice }: { notice: { ok: boolean; text: string } | null }
   const brief = useAsync(() => api.getBrief(), [api]);
   const articlesRaw = useAsync(() => api.listArticles(), [api]);
   const articles: ArticlesLoad = articlesRaw.status === "ready" ? { status: "ready", data: articlesRaw.data } : articlesRaw.status === "error" ? { status: "failed" } : { status: "loading" };
+  const recent = articles.status === "ready" ? recentPublications(articles.data) : [];
   const skipped = useSkipped(me.client.id);
   // Доступ WordPress и блог на поддомене загружаются так же, как на «Подключениях» (Issue #568): одни ответы, одни статусы на обоих экранах.
   // Раньше «Обзор» брал только /api/me и не знал, выдан ли доступ WordPress, поэтому писал «нет данных» там, где «Подключения» видели «не выдан».
@@ -370,9 +386,9 @@ function ActiveHome({ notice }: { notice: { ok: boolean; text: string } | null }
         {v10 && <div className="v10-secondary">
           <Section title="Статьи" aside={<Link className="small" to="/published">Все материалы</Link>}>
             {articles.status === "loading" ? <Skeleton h={14} w="60%" /> : articles.status === "failed" ? <p className="small muted">Не удалось загрузить статьи.</p> :
-              articles.data.filter((a) => a.status === "published").length ? (
-                <ul className="hm-list">{articles.data.filter((a) => a.status === "published").slice(0, 3).map((a) => (
-                  <li key={a.id}><span className="hm-list-day">{a.publish_at ? a.publish_at.slice(5, 10).split("-").reverse().join(".") : "—"}</span><Link to={`/articles/${encodeURIComponent(a.id)}`}>{a.title}</Link></li>
+              recent.length ? (
+                <ul className="hm-list">{recent.map(({ article: a, time }) => (
+                  <li key={a.id}><span className="hm-list-day">{time === null ? "—" : publicationDay.format(time).replace("/", ".")}</span><Link to={`/articles/${encodeURIComponent(a.id)}`}>{a.title}</Link></li>
                 ))}</ul>
               ) : <p className="small muted">Опубликованных статей пока нет.</p>}
           </Section>

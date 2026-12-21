@@ -1,7 +1,7 @@
 import { lazy, Suspense, useEffect, useId, useRef, useState, type KeyboardEvent, type ReactElement } from "react";
 import { Link, NavLink, Outlet, useLocation } from "react-router-dom";
 import { IS_MOCK } from "../api";
-import { isAdmin, useMe, useSession } from "../auth/session";
+import { isAdmin, siteOverviewPath, useMe, useSession } from "../auth/session";
 import { beginConnect, beginGoogleConnect } from "../auth/login";
 import { hasSection } from "../roles";
 import { useApi } from "../api/context";
@@ -125,7 +125,8 @@ function NavigationLink({ item, onNavigate }: { item: NavItem; onNavigate?: () =
   return <NavLink to={item.to} end={item.end} onClick={onNavigate} className={({ isActive }) => isActive ? "active" : ""}>{item.icon}{item.label}</NavLink>;
 }
 
-function ClientNav({ onNavigate, admin = false }: { onNavigate?: () => void; admin?: boolean }) {
+function ClientNav({ onNavigate }: { onNavigate?: () => void }) {
+  const home = siteOverviewPath(useMe());
   const nav = useRef<HTMLElement>(null);
   const path = useLocation().pathname;
   useEffect(() => {
@@ -136,7 +137,7 @@ function ClientNav({ onNavigate, admin = false }: { onNavigate?: () => void; adm
     bar.scrollLeft += rect.left - bar.getBoundingClientRect().left + (rect.width - bar.clientWidth) / 2;
   }, [path]);
   return <nav className="v10-nav" ref={nav} aria-label="Разделы кабинета">
-    {CLIENT_NAV.map((item) => <NavigationLink key={item.to} item={admin && item.to === "/" ? { ...item, to: "/overview" } : item} onNavigate={onNavigate} />)}
+    {CLIENT_NAV.map((item) => <NavigationLink key={item.to} item={item.to === "/" ? { ...item, to: home, also: [home === "/" ? "/overview" : "/"] } : item} onNavigate={onNavigate} />)}
   </nav>;
 }
 
@@ -342,14 +343,36 @@ export default function Layout() {
   const loc = useLocation();
   const signOut = () => logout().catch(() => toast("Не удалось выйти: нет связи с сервером. Повторите."));
   const [menu, setMenu] = useState(false);
-  useEffect(() => {
-    if (!menu) return;
-    const esc = (e: globalThis.KeyboardEvent) => {
-      if (e.key === "Escape") setMenu(false);
-    };
-    document.addEventListener("keydown", esc);
-    return () => document.removeEventListener("keydown", esc);
-  }, [menu]);
+  const menuButton = useRef<HTMLButtonElement>(null);
+  const drawer = useRef<HTMLDivElement>(null);
+  const dismissMenu = () => {
+    setMenu(false);
+    menuButton.current?.focus();
+  };
+  const onDrawerKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
+    if (e.key === "Escape") {
+      e.stopPropagation();
+      dismissMenu();
+      return;
+    }
+    if (e.key !== "Tab" || !drawer.current) return;
+    const items = Array.from(drawer.current.querySelectorAll<HTMLElement>(
+      'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), summary, [tabindex]:not([tabindex="-1"])',
+    )).filter((item) => {
+      if (item.closest("[hidden], [inert]")) return false;
+      const details = item.closest("details:not([open])");
+      return !details || item === details.querySelector("summary");
+    });
+    if (!items.length) return;
+    const index = items.indexOf(document.activeElement as HTMLElement);
+    if (e.shiftKey && index <= 0) {
+      e.preventDefault();
+      items[items.length - 1].focus();
+    } else if (!e.shiftKey && (index === -1 || index === items.length - 1)) {
+      e.preventDefault();
+      items[0].focus();
+    }
+  };
   useEffect(() => {
     window.scrollTo(0, 0);
     setMenu(false);
@@ -360,9 +383,10 @@ export default function Layout() {
   const inAdmin = loc.pathname.startsWith("/admin");
   const canBusiness = admin && ["finance", "clients", "leads"].some((section) => hasSection(me, section));
   const adminHome = canBusiness ? "/admin/overview" : "/admin/security";
-  const siteHome = admin ? "/overview" : "/";
+  const siteHome = siteOverviewPath(me);
+  const onOverview = loc.pathname === "/" || loc.pathname === "/overview";
   const hasProject = Boolean(me.client?.id);
-  const promotion = !hasProject || inAdmin || loc.pathname === "/overview" || loc.pathname.startsWith("/help") ? undefined : currentPromotion(me);
+  const promotion = !hasProject || inAdmin || loc.pathname.startsWith("/help") ? undefined : currentPromotion(me);
   const closeMenu = () => setMenu(false);
   return (
     <div className={`v10-shell${admin ? " v10-managed" : ""}`}>
@@ -382,11 +406,11 @@ export default function Layout() {
       <div className="v10-main">
         <header className="v10-header">
           <div className="v10-brand">
-            {admin && <button type="button" className="v10-burger" onClick={() => setMenu(true)} aria-label="Открыть меню" aria-haspopup="dialog">{ICONS.more}</button>}
+            {admin && <button ref={menuButton} type="button" className="v10-burger" onClick={() => setMenu(true)} aria-label="Открыть меню" aria-haspopup="dialog">{ICONS.more}</button>}
             {!admin && <V10Logo to="/" />}
             {admin && <span className="v10-mobile-logo"><V10Logo to={adminHome} /></span>}
           </div>
-          {!inAdmin && hasProject && <ClientNav admin={admin} />}
+          {!inAdmin && hasProject && <ClientNav />}
           {inAdmin && <div className="v10-crumb"><span>Управление</span> / <b>{visibleAdminItems(me).find((item) => loc.pathname === item.to || item.also?.includes(loc.pathname))?.label ?? "Обзор бизнеса"}</b></div>}
           <div className="v10-header-actions">
             {admin && !inAdmin && <Link className="btn sm" to={adminHome}>В управление</Link>}
@@ -399,7 +423,7 @@ export default function Layout() {
         </header>
         <div className="content">
           {!mfaGate && !inAdmin && hasProject && <div className="v10-project-bar">
-            <b>Мои сайты</b><ProjectSwitcher siteHome={siteHome} />
+            <b>Мои сайты</b><ProjectSwitcher />
             {IS_MOCK && <DemoTag label="Демо-режим: данные вымышленные" />}
           </div>}
           {mfaGate ? (
@@ -412,7 +436,7 @@ export default function Layout() {
             <>
               <SupportBanner />
               {hasProject && <SiteOffBanner />}
-              {loc.pathname !== siteHome && (promotion === "setup" || promotion === "awaiting_payment") && (
+              {!onOverview && (promotion === "setup" || promotion === "awaiting_payment") && (
                 <Banner kind="info">
                   {promotion === "setup"
                     ? "Продвижение этого сайта пока не подключено. Для начала работы свяжитесь с менеджером."
@@ -421,11 +445,11 @@ export default function Layout() {
                 </Banner>
               )}
               {promotion === "finishing" && <Banner kind="info">Срок продвижения завершен. Оставшиеся оплаченные статьи выпустим без доплаты.</Banner>}
-              {loc.pathname !== siteHome && promotion === "completed" && <Banner kind="info">Продвижение завершено. История работ и аналитика сохранены.</Banner>}
-              {loc.pathname !== siteHome && promotion === "scheduled" && (
+              {!onOverview && promotion === "completed" && <Banner kind="info">Продвижение завершено. История работ и аналитика сохранены.</Banner>}
+              {!onOverview && promotion === "scheduled" && (
                 <Banner kind="info">Начало работ запланировано. До старта новые статьи не готовятся и не публикуются, а история и аналитика остаются доступны.</Banner>
               )}
-              {loc.pathname !== siteHome && promotion === "paused" && (
+              {!onOverview && promotion === "paused" && (
                 <Banner kind="warn">Продвижение приостановлено. Новые статьи не готовятся и не публикуются, а история и аналитика остаются доступны.</Banner>
               )}
               {hasProject && <ReconnectBanner />}
@@ -438,14 +462,14 @@ export default function Layout() {
         </div>
       </div>
       {menu && (
-        <div className="v10-overlay" onMouseDown={(e) => { if (e.target === e.currentTarget) closeMenu(); }}>
-          <div className="v10-drawer" role="dialog" aria-modal="true" aria-label="Меню кабинета"
-            onKeyDown={(e) => { if (e.key === "Escape") closeMenu(); }}>
-            <div className="v10-drawer-head"><V10Logo to={adminHome} /><button className="btn sm" onClick={closeMenu} autoFocus>Закрыть</button></div>
+        <div className="v10-overlay" onMouseDown={(e) => { if (e.target === e.currentTarget) dismissMenu(); }}>
+          <div ref={drawer} className="v10-drawer" role="dialog" aria-modal="true" aria-label="Меню кабинета"
+            onKeyDown={onDrawerKeyDown}>
+            <div className="v10-drawer-head"><V10Logo to={adminHome} /><button className="btn sm" onClick={dismissMenu} autoFocus>Закрыть</button></div>
             {hasProject && <div className="v10-project">
               <Link className="v10-site-link" to={siteHome} onClick={closeMenu}>{ICONS.overview}<b>Текущий сайт</b></Link>
-              <ProjectSwitcher siteHome={siteHome} />
-              <ClientNav admin={admin} onNavigate={closeMenu} />
+              <ProjectSwitcher />
+              <ClientNav onNavigate={closeMenu} />
               {(admin || me.support) && <SiteTools onNavigate={closeMenu} />}
             </div>}
             {admin && <AdminNav onNavigate={closeMenu} />}

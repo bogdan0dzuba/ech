@@ -191,6 +191,11 @@ export function isAdmin(role: PlatformRole): boolean {
   return role === "admin" || role === "super_admin";
 }
 
+/** Явный переход на сайт. Корневой адрес при входе администратора может открыть управление. */
+export function siteOverviewPath(me: Me) {
+  return isAdmin(me.platform_role) && !me.support ? "/overview" : "/";
+}
+
 /** Пускает только со входом. Решение о правах всегда у сервера: это лишь удобство интерфейса. */
 export function RequireAuth() {
   const { state, refresh } = useSession();

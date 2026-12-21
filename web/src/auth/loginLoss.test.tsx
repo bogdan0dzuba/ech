@@ -195,6 +195,8 @@ describe("Начальная страница кабинета", () => {
   it.each([
     [owner, "/admin/overview"],
     [{ ...me, platform_role: "admin", admin_sections: ["clients"] }, "/admin/overview"],
+    [{ ...me, platform_role: "admin", admin_sections: ["leads"] }, "/admin/overview"],
+    [{ ...me, platform_role: "admin", admin_sections: ["finance"] }, "/admin/overview"],
     [{ ...me, platform_role: "admin", admin_sections: ["team"] }, "/"],
     [{ ...owner, support: { expires_at: "2030-01-01" } }, "/"],
     [me, "/"],

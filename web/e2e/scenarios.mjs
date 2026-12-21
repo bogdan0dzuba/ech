@@ -1483,12 +1483,14 @@ export const scenarios = {
       await noYo("добавление сайта в настройках");
       await shot("1047-my-sites-form");
       await sites.getByRole("button", { name: "Создать сайт" }).click();
-      await homeHeading(page).waitFor();
+      await page.getByRole("heading", { name: "second.example", level: 1, exact: true }).waitFor();
+      check(new URL(page.url()).pathname === "/", "открыт обзор клиента second.example");
       await go("/settings");
       await sites.getByRole("article", { name: "Сайт Второй сайт" }).waitFor();
       check(await sites.getByText("Текущий сайт").isVisible(), "новый сайт выбран");
       await sites.getByRole("article", { name: "Сайт ВентПром" }).getByRole("button", { name: "Переключиться" }).click();
-      await homeHeading(page).waitFor();
+      await page.getByRole("heading", { name: "ventprom.example", level: 1, exact: true }).waitFor();
+      check(new URL(page.url()).pathname === "/", "открыт обзор клиента ventprom.example");
       await go("/settings");
       await sites.getByRole("article", { name: "Сайт Второй сайт" }).waitFor();
       await sites.getByRole("button", { name: "Добавить сайт" }).click();

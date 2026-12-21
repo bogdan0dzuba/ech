@@ -117,6 +117,31 @@ describe("Обзор бизнеса", () => {
     expect(screen.queryByLabelText("Накопительные поступления")).toBeNull();
   });
 
+  it.each([
+    { today: "2026-12-19", date: "2026-12-20", reason: "будущий день" },
+    { today: "2026-12-19", date: "2026-11-30", reason: "прошлый месяц" },
+    { today: "2026-02-30", date: "2026-02-01", reason: "несуществующий текущий день" },
+  ])("не показывает график для неверного периода · $reason", async ({ today, date }) => {
+    await show(["finance"], (api) => api.listPaymentClients.mockResolvedValue({
+      ...finance, today, commerce: { ...finance.commerce, business: {
+        ...finance.commerce.business, statement_complete: true, statement_minor: 100,
+        unassigned_minor: 0, statement_daily: [{ date, amount_minor: 100 }],
+      } },
+    }));
+    expect(screen.queryByLabelText("Накопительные поступления")).toBeNull();
+  });
+
+  it("не показывает график при непривязанных поступлениях даже при совпадении суммы", async () => {
+    await show(["finance"], (api) => api.listPaymentClients.mockResolvedValue({
+      ...finance, commerce: { ...finance.commerce, business: {
+        ...finance.commerce.business, statement_complete: true, statement_minor: 100,
+        unassigned_minor: 1, statement_daily: [{ date: "2026-12-01", amount_minor: 100 }],
+      } },
+    }));
+    expect(screen.queryByLabelText("Накопительные поступления")).toBeNull();
+    expect(screen.getByText(/Есть поступления без привязки к проекту/)).toBeTruthy();
+  });
+
   it("не выдает число подтвержденных организаций за полное число клиентов", async () => {
     const business = finance.commerce.business;
     await show(["finance"], (api) => api.listPaymentClients.mockResolvedValue({

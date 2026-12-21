@@ -3193,6 +3193,8 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       telegramStates.delete(telegramKey());
       return { disconnected: true };
     },
+    async getSocialAutopost() { need(); return { available: false, enabled: false, target: null, consent_version: "" }; },
+    async setSocialAutopost() { throw new ApiRequestError("unavailable", 503); },
     async getVkAccess() { need(); return { available: false, status: "disconnected", group_id: null, can_publish: false }; },
     async startVkAccess() { throw new ApiRequestError("unavailable", 503); },
     async getVkGroups() { throw new ApiRequestError("unavailable", 503); },

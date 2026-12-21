@@ -29,6 +29,7 @@ from echo_api import (
     site_health,
     site_off,
     site_plan_service,
+    tg_channel,
     wp_credentials,
 )
 from echo_api import auth_service as svc
@@ -511,6 +512,7 @@ def put_site(
     # разрешение на безопасную правку (Issue #365) тоже относилось к прежнему сайту: новому нужно новое согласие
     site_edit.on_site_changed(db, cur.client.id, site, url, body.engine, cur.user.id)
     if site.url != url:
+        tg_channel.on_site_changed(db, cur.client.id, cur.user.id)
         # выбор Google относился к прежнему сайту: сайт Search Console другого домена не подходит, ресурс GA4 тоже
         if site.gsc_site_url and not gsc_matches(site.gsc_site_url, url):
             site.gsc_site_url = None

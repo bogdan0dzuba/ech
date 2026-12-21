@@ -107,8 +107,8 @@ export function freshReason(s: FreshSource): string | null {
       return `${svc} за последние 7 дней данных не прислал. Это не ноль: у нового сайта или ресурса без визитов их может не быть.`;
     case "webmaster_delay":
       return s.latest_settled_day
-        ? `Вебмастер отдает данные поиска с задержкой в несколько дней, свежих чисел у него нет. Последний день с данными: ${dayText(s.latest_settled_day)}.`
-        : "Вебмастер отдает данные поиска с задержкой в несколько дней, свежих чисел у него нет. Данных поиска пока нет.";
+        ? `Вебмастер отдает поиск с задержкой. Последний день с данными: ${dayText(s.latest_settled_day)}.`
+        : "Вебмастер отдает поиск с задержкой. Данных пока нет.";
     case "counter_not_selected":
       return "Счетчик Метрики не выбран: выберите его на странице «Подключения».";
     case "host_not_selected":
@@ -138,7 +138,7 @@ export function freshFoot(s: FreshSource, short = false): string {
   const when = s.fetched_at ? `Предварительные данные, обновлено ${momentText(s.fetched_at)}.` : "Предварительные данные.";
   if (short) return when;
   const settled = s.settled_through
-    ? ` В анализ эффективности (28 и 90 дней) входят дни по ${dayText(s.settled_through)}: последние ${s.lag_days} ${daysWord(s.lag_days)} ${svc} еще дорабатывает, числа могут измениться.`
+    ? ` В анализ входят дни по ${dayText(s.settled_through)}: свежее ${svc} еще дорабатывает.`
     : "";
   const tz = s.source.startsWith("google_") ? " Дни Google считаются по его часовому поясу." : "";
   return when + settled + tz;

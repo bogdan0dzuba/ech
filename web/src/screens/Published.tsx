@@ -18,7 +18,7 @@ import { CHANNEL } from "./PublishingCard";
 export default function Published() {
   return (
     <>
-      <PageHead title="Вышедшие материалы" sub="Что вышло и что стало со страницей в поиске." />
+      <PageHead title="Вышедшие материалы" />
       <PublishedList />
     </>
   );
@@ -199,10 +199,10 @@ export function PublishedList() {
             )}
           </div>
           {datesInvalid && <p role="alert">Дата начала должна быть не позже даты окончания.</p>}
-          <p className="small muted">Даты выхода указаны по Москве. Фильтры меняют список публикаций по площадкам. Итоги выше рассчитаны по всем публикациям.</p>
+          <p className="small muted">Даты по Москве. Итоги выше по всем публикациям, фильтры меняют только список.</p>
           <div className="article-visits" role="group" aria-label="Визиты из поиска по данным Метрики">
             <strong>Визиты из поиска на сайт</strong>
-            <p className="small muted">Яндекс Метрика показывает визиты на сайт без роботов за общий период. Это не просмотры публикаций в каналах. Показы и переходы выше считаются с даты выхода каждой статьи.</p>
+            <p className="small muted">Яндекс Метрика, без роботов, за общий период. Это не просмотры публикаций в каналах.</p>
             {!visitsEnabled ? (
               <button type="button" className="btn sm" onClick={() => setVisitsEnabled(true)}>Загрузить визиты</button>
             ) : (

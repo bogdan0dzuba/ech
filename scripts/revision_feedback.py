@@ -52,3 +52,25 @@ def feedback(current, review, verified, attempts):
     if not set(review["codes"]) <= set(verified["codes"]):
         raise ValueError("unverified")
     return [GUIDANCE[c] for c in sorted(review["codes"])]
+
+
+def prepare_revision(prepare, digest, current, review, verified, attempts, *args, **kwargs):
+    """Обертка штатного prepare. Контекст допуска и счетчик получает доверенный вызывающий."""
+    hints = feedback(current, review, verified, attempts)
+    task = prepare(*args, **kwargs)
+    if task.get("client") != current["client"] or task.get("brief_sha") != current["brief_sha"][:12]:
+        raise ValueError("stale")
+    name = current["article"].rsplit("/", 1)[-1]
+    match = re.fullmatch(r"[0-9]+-([a-z0-9-]+)\.md", name)
+    if not match:
+        raise ValueError("invalid")
+    targets = [t for t in task.get("topics", []) if t.get("slug") == match.group(1)]
+    if len(targets) != 1:
+        raise ValueError("no_topic")
+    messages = targets[0].get("messages", [])
+    users = [m for m in messages if m.get("role") == "user"]
+    if len(users) != 1 or not isinstance(users[0].get("content"), str):
+        raise ValueError("invalid")
+    users[0]["content"] += "\nПроверенные замечания к предыдущей версии:\n" + "\n".join(hints)
+    task["digest"] = digest(task)
+    return task

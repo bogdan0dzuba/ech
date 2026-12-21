@@ -256,6 +256,17 @@ class Path1(Base):
         self.run_once(mode="trial")  # тем больше нет: ни запроса, ни коммита, ни списания
         self.assertEqual((self.model.calls, sh(self.origin, "rev-parse", "main"), self.used()), ([], before, used))
 
+    def test_articles_are_not_written_too_far_ahead(self):
+        for _ in range(3):
+            self.run_once(GOOD, PASS, clients=["shop-a"], ahead_days=8)
+        self.assertEqual((self.code, self.model.calls, self.reasons()["shop-a", "skipped"]), (0, [], "enough_ahead"))
+        dates = [ca.parse_front_matter(sh(self.origin, "show", "main:" + p))[0]["date"] for p in self.articles()]
+        self.assertEqual(dates, ["2026-12-29", "2026-12-30"])
+        self.assertEqual(ac.status(self.last.state, self.last.repo, self.last.cfg, self.now)["clients"]["shop-a"]["articles"], 2)
+        self.now += dt.timedelta(days=1)
+        self.run_once(GOOD, PASS, clients=["shop-a"], ahead_days=8)
+        self.assertEqual(len(self.articles()), 3)
+
     def test_rules_then_editor_then_pass(self):
         self.run_once(BAD, GOOD, review("доработка"), GOOD, PASS)
         self.assertEqual(self.model.roles(), ["author", "author", "editor", "author", "editor"])
@@ -371,6 +382,36 @@ class Money(Base):
                 self.assertEqual((self.cycle(send, clients=["shop-a"]).run(), len(model.calls)), (code, calls))
                 self.assertEqual(self.used(), Decimal("60") if cost == 60 else Decimal(1) if cost == 0.5 else Decimal("0.1014"))
         self.assertEqual(self.works()[0]["phase"], "delivered")
+
+    def test_six_refusals_stop_the_topic(self):
+        for _ in range(ac.MAX_REFUSED):
+            self.run_once(http(402), clients=["shop-a"])
+            self.assertEqual(len(self.model.calls), 1)
+        self.run_once(GOOD, PASS, clients=["shop-a"])
+        self.assertEqual((self.reasons()["shop-a", "stopped"], self.model.calls), ("router_refused", []))
+
+    def test_step_limit(self):
+        steps = [{"status": "ok"}] * ac.MAX_STEPS
+        self.assertEqual(ac.guard_steps({"steps": steps}).reason, "too_many_steps")
+        self.assertIsNone(ac.guard_steps({"steps": steps[1:]}))
+
+    def test_no_new_request_near_deadline(self):
+        cycle = self.cycle(Model(GOOD, PASS), clients=["shop-a"])
+        cycle.deadline = ac.time.monotonic() + 30
+        self.assertEqual((cycle.run(), cycle.transport.calls, cycle.log[-1]["reason"]), (0, [], "time_over"))
+        self.assertEqual(cycle.state.works(), [])
+
+    def test_failure_before_request_leaves_no_reserve(self):
+        real = ast_.State.put
+
+        def put(state, work, now):
+            if work["client"] == "shop-a":
+                raise RuntimeError("диск")  # резерв в ledger.sqlite уже записан, файла работы нет
+            return real(state, work, now)
+        with mock.patch.object(ast_.State, "put", put):
+            self.run_once(GOOD, PASS)
+        self.assertEqual((self.code, self.model.roles(), len(self.articles())), (1, ["author", "editor"], 1))
+        self.assertLess(self.used(), Decimal(1))  # резерв клиента shop-a (больше 3 руб.) в журнал не попал
 
     def test_broken_characters_in_answer(self):
         self.run_once(lambda q: good(q) + "\ud800", GOOD, PASS, clients=["shop-a"])
@@ -515,6 +556,27 @@ class Admission(Base):
         self.assertEqual(self.reasons()["shop-a", "skipped"], "server:service_hold")
         self.assertEqual((self.code, self.articles()), (0, ["content/shop-b/2026-12/01-pervaya.md"]))
 
+    def test_topic_rejected_after_plan_gives_way_to_next(self):
+        self.answer = lambda body: ("no_topic", None) if body["topics"] == ["pervaya"] else ("ok", None)
+        self.run_once(GOOD, PASS, clients=["shop-a"])
+        self.assertEqual((self.code, self.articles()), (0, ["content/shop-a/2026-12/01-vtoraya.md"]))
+        self.assertEqual([(e["event"], e.get("reason"), e.get("topic")) for e in self.last.log if e["event"] != "call"][0],
+                         ("skipped", "server:no_topic", "pervaya"))
+        # сервер не знает ни одной темы: запросов к модели нет, проход конечен
+        self.answer = lambda body: ("no_topic" if body["kind"] == "articles" else "no_brief", None)
+        self.run_once(clients=["shop-a"])
+        self.assertEqual((self.model.calls, self.reasons()["shop-a", "skipped"]), ([], "server:no_brief"))
+        self.assertEqual(self.cycle(Model()).probe("shop-a"), "server:no_topic")
+
+    def test_topic_rejected_after_payment_closes_work(self):
+        self.run_once(GOOD, http(502), clients=["shop-a"])  # автор оплачен, редактор не ответил
+        self.answer = lambda body: ("no_topic" if (body["client"], body["topics"]) == ("shop-a", ["pervaya"]) else "ok", None)
+        self.run_once(GOOD, PASS, GOOD, PASS, articles_per_run=2)
+        self.assertEqual((self.code, self.model.replies), (0, []))
+        self.assertEqual(self.articles(), ["content/shop-a/2026-12/01-vtoraya.md", "content/shop-b/2026-12/01-pervaya.md"])
+        old = next(w for w in self.works() if (w["client"], w["topic"]) == ("shop-a", "pervaya"))
+        self.assertEqual((old["phase"], old["reason"], len(old["steps"])), ("stale", "topic_gone", 2))
+
     def test_refusal_before_delivery_keeps_article_and_costs(self):
         answers = [("ok", None), ("ok", None), ("stale_brief", None)]
         self.answer = lambda b: answers.pop(0)
@@ -606,6 +668,59 @@ class Delivery(Base):
         model.before = other
         self.cycle(model, clients=["shop-a"]).run()
         self.assertEqual(self.articles(), [])
+
+    def during_editor(self, action):
+        """Проход shop-a, во время которого action меняет main перед ответом редактора."""
+        model = Model(GOOD, PASS)
+        model.before = lambda: action() if len(model.calls) == 2 else None
+        self.model, self.code = model, self.cycle(model, clients=["shop-a"]).run()
+
+    def neighbour(self, slug):
+        """Статья того же текста, которую положил кто-то другой."""
+        d = self.seed / "content" / "shop-a" / "2026-12"
+        d.mkdir(exist_ok=True)
+        title, _, body = GOOD("кухня на заказ").partition("\n\n")
+        name, description = title.split("\n")
+        (d / f"05-{slug}.md").write_text(
+            f'---\ntitle: "{name[2:]}"\ndescription: "{description[10:]}"\ndate: 2026-12-28\nstatus: published\n'
+            f"primary_query: кухня своими руками\n---\n{body}", encoding="utf-8")
+        self.commit("чужая статья")
+
+    def test_rules_are_checked_again_before_main(self):
+        self.during_editor(lambda: self.neighbour("chuzhaya"))
+        self.assertEqual(self.articles(), ["content/shop-a/2026-12/05-chuzhaya.md"])
+        self.assertIn("rule_at_delivery:", self.reasons()["shop-a", "stopped"])
+
+    def test_same_topic_written_by_other(self):
+        self.during_editor(lambda: self.neighbour("pervaya"))
+        self.assertEqual((self.code, self.reasons()["shop-a", "skipped"]), (0, "already_written"))
+        self.assertEqual(self.articles(), ["content/shop-a/2026-12/05-pervaya.md"])
+
+    def test_commit_with_foreign_file_is_not_pushed(self):
+        real, before = ac.git, sh(self.origin, "rev-parse", "main")
+
+        def git(repo, *args, **kw):
+            if args[0] == "commit":
+                (repo / "content" / "shop-b" / "lishnee.md").write_text("x")
+                real(repo, "add", "-A", "--", "content")
+            return real(repo, *args, **kw)
+        with mock.patch.object(ac, "git", git):
+            self.run_once(GOOD, PASS, clients=["shop-a"])
+        self.assertEqual((self.code, self.reasons()["-", "halt"]), (1, "коммит статьи меняет лишнее"))
+        self.assertEqual(sh(self.origin, "rev-parse", "main"), before)
+
+    def test_three_stops_in_a_week_need_a_person(self):
+        for _ in range(ac.MAX_STOPPED):
+            self.run_once("мусор", "мусор", clients=["shop-a"])
+        p = self.seed / "content" / "shop-a" / "plan.tsv"
+        p.write_text(p.read_text(encoding="utf-8") + "eshche\tстол в кухню\tобучение\tтаблица размеров модулей\tновая\tнет\tнет данных\tнет\n",
+                     encoding="utf-8")
+        self.commit("четвертая тема")
+        self.run_once("мусор", clients=["shop-a"])
+        self.assertEqual((self.model.calls, self.reasons()["shop-a", "skipped"]), ([], "stuck"))
+        self.now += dt.timedelta(days=8)
+        self.run_once("мусор", "мусор", clients=["shop-a"])
+        self.assertEqual(len(self.model.calls), 2)
 
     def test_pushed_but_not_recorded_is_found(self):
         real = ast_.State.save
@@ -709,6 +824,11 @@ class Topics(Base):
         self.assertEqual((self.model.calls, len(self.files())), ([], 1))
         self.assertEqual([(w["phase"], w["reason"]) for w in self.works()], [("delivered", "found_in_main")])
 
+    def test_stopped_set_is_not_ordered_again_this_month(self):
+        self.run_once("мусор", "мусор", clients=["shop-a"], topics_total=10)
+        self.run_once(topics("как хранить посуду"), clients=["shop-a"], topics_total=10)
+        self.assertEqual((self.model.calls, self.reasons()["shop-a", "skipped"]), ([], "topics_this_month"))
+
     def test_trial_does_not_order_topics(self):
         self.run_once(topics("как хранить посуду"), mode="trial")
         self.assertEqual((self.model.calls, self.files()), ([], []))
@@ -731,7 +851,8 @@ class Settings(Base):
                        ("day_rub = 100", "day_rub = 100\nlimit = 5"), ("shop-b", "echo-ai"), ("shop-b", "../x"), ("shop-b", "shop-a"),
                        (AUTHOR, "openai/gpt-9"), (AUTHOR, "google/gemini-3.8-flash-lite"), (EDITOR, AUTHOR),
                        ("max_in = 170", "max_in = nan"), ("max_in = 170", ""), ("[editor]", "[editor]\nx = 1"),
-                       ("day_rub = 100", "day_rub = 100\narticles_per_run = 9")):
+                       ("day_rub = 100", "day_rub = 100\narticles_per_run = 9"), ("day_rub = 100", "day_rub = 100\nahead_days = 6"),
+                       ("day_rub = 100", "day_rub = 100\narticles_per_day = 3")):
             p.write_text(CONFIG.replace(*change), encoding="utf-8")
             with self.subTest(change=change), self.assertRaises(ac.Halt):
                 ac.load_config(p)

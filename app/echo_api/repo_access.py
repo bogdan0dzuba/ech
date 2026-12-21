@@ -142,6 +142,12 @@ def _audit(db: Session, client_id, user_id, action: str, role: str = "client", *
     db.add(AuditLog(client_id=client_id, actor_user_id=user_id, actor_role=role, action=action, detail=detail))
 
 
+def _nudge_setup(db: Session, client_id) -> None:
+    from echo_api import site_setup  # site_setup -> repo_access: импорт на месте, без цикла
+
+    site_setup.nudge(db, client_id)  # настройка сайта могла ждать доступа к репозиторию (Issue #1207)
+
+
 def consent_version(db: Session, client_id) -> str | None:
     """Версия текста согласия, с которым сохранен нынешний доступ: из последней записи журнала `repo.connect` или
     `repo.consent` (повторное подтверждение без нового ключа; отдельного поля в таблице нет, решение 736). None:
@@ -279,6 +285,7 @@ def connect(db: Session, checker: Checker, client_id, user_id, repo_raw: str, to
     _audit(db, client_id, user_id, "repo.connect", method=METHOD_TOKEN, replaced=replaced, same_repo=same_repo,
            consent_version=consent_version,  # без версии (вызов из кода) запись не считается согласием с текстом
            expires=row.token_expires_at.isoformat() if row.token_expires_at else None)
+    _nudge_setup(db, client_id)
     db.commit()
     return row
 
@@ -347,6 +354,7 @@ def connect_app(db: Session, checker: Checker, client_id, user_id, cand: app_gh.
     _audit(db, client_id, user_id, "repo.connect", method=METHOD_APP, replaced=replaced, same_repo=same_repo,
            installation_id=cand.installation_id, repository_id=cand.repository_id, account=cand.account,
            consent_version=consent_version)
+    _nudge_setup(db, client_id)
     try:
         db.commit()
     except IntegrityError:  # другой клиент подключил тот же репозиторий в ту же секунду (uq_repo_access_repository)

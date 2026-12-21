@@ -353,10 +353,10 @@ export default function Layout() {
   const me = useMe();
   const { logout } = useSession();
   const loc = useLocation();
-  useEffect(
-    () => onLeftUnsaved(() => toast("Кабинет сменился раньше, чем закончилось сохранение. Проверьте прежний сайт: часть изменений могла не сохраниться.")),
-    [],
-  );
+  // Сайт сменили посреди сохранения (Issue #1269): плашка остается, пока человек ее не закроет
+  const [unsaved, setUnsaved] = useState<string | null>(null);
+  useEffect(() => onLeftUnsaved(setUnsaved), []);
+  const unsavedSite = me.projects?.find((p) => p.id === unsaved)?.name;
   const signOut = () => logout().catch(() => toast("Не удалось выйти: нет связи с сервером. Повторите."));
   // Та же граница, что у боковой панели в v10-nav.css.
   const [wide, setWide] = useState(() => window.matchMedia?.("(min-width: 1051px)")?.matches ?? false);
@@ -487,6 +487,12 @@ export default function Layout() {
           </div>}
             <>
               <SupportBanner />
+              {unsaved && (
+                <Banner kind="warn">
+                  {unsavedSite ? `Сайт «${unsavedSite}»` : "Прежний кабинет"}: сохранение прервано, потому что открыт другой. Проверьте его, часть изменений могла не сохраниться.{" "}
+                  <button className="btn sm" onClick={() => setUnsaved(null)}>Понятно</button>
+                </Banner>
+              )}
               {hasProject && !selected.team && <SiteOffBanner />}
               {!selected.team && !onOverview && (promotion === "setup" || promotion === "awaiting_payment") && (
                 <Banner kind="info">

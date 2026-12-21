@@ -294,6 +294,9 @@ def save(db: Session, client_id, user_id, site_url: str, username: str, password
     row.revoked_at = None
     _audit(db, client_id, user_id, "wordpress.connect", replaced=replaced, can_reconcile=result.can_reconcile,
            confirmed=result.app_password_uuid is not None)
+    from echo_api import site_setup  # site_setup -> wp_credentials: импорт на месте, без цикла
+
+    site_setup.nudge(db, client_id)  # настройка сайта могла ждать доступа к WordPress (Issue #1207)
     db.commit()
     return row
 

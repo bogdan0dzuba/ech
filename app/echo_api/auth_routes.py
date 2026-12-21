@@ -210,9 +210,10 @@ def _finish_connect(request, query, nonce, db, settings, gateway, connected=None
         # не выданное право не отменяет подключение, его добирает кнопка статистики (решение 838)
         required = y.STATISTICS_SCOPES if statistics else y.BASE_SCOPES
         tokens = gateway.exchange_code(query["code"], required=required)
-        if statistics and tokens.scope is None:
-            # При полной выдаче Яндекс может опустить scope. Состав известен из подписанного режима.
-            tokens.scope = " ".join(required)
+        if tokens.scope is None:
+            # При полной выдаче Яндекс может опустить scope: выдано все, что просит connect_start. Право создавать
+            # счетчик (Issue #1207) просит только подключение, вход его не просит и выданным не считает.
+            tokens.scope = " ".join((*y.SCOPES, *y.write_scopes()))
         info = gateway.user_info(tokens.access_token)
         if not svc.lock_owner(db, user.id, client.id):  # проект передали, пока отвечал Яндекс
             db.rollback()

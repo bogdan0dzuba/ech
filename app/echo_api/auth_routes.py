@@ -2,7 +2,6 @@
 import secrets
 from urllib.parse import urlencode
 
-from echo_api.source_limit import sessions as known_sessions
 from fastapi import APIRouter, Depends, Request, Response
 from fastapi.responses import JSONResponse, RedirectResponse
 from pydantic import BaseModel, StrictBool
@@ -18,6 +17,7 @@ from echo_api.config import Settings, get_settings
 from echo_api.database import get_db
 from echo_api.gateway import YandexGateway, get_gateway
 from echo_api.models import UserSession
+from echo_api.source_limit import sessions as known_sessions
 
 router = APIRouter()
 SESSION_COOKIE = "echo_session"

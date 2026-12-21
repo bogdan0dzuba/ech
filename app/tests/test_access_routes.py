@@ -100,3 +100,35 @@ def test_hidden_resources_and_nested_streams():
     assert part["items"] == [{"fits": True, "streams": [{"uri": "https://example.org"}]}]
     providers.restrict_discovery(conn, "https://other.org", ga4=part)
     assert part == {"items": [], "status": "none"}
+
+
+def test_two_providers_one_link_and_local_disconnect(web, monkeypatch):
+    sign_in(web)
+    headers = create(web, "example.org")
+    token = invite(web, headers, "example.org")
+    phone = TestClient(app, base_url=API, follow_redirects=False)
+    monkeypatch.setenv("GOOGLE_CLIENT_ID", "test")
+    monkeypatch.setenv("GOOGLE_CLIENT_SECRET", "test")
+    y, g = providers.y, providers.g
+    monkeypatch.setattr(y, "exchange_code", lambda *a, **k: y.Tokens("ys", "yr", 9999999999, None))
+    monkeypatch.setattr(g, "exchange_code", lambda *a, **k: y.Tokens("gs", "gr", 9999999999, g.GSC_SCOPE))
+    monkeypatch.setattr(providers, "_identity", lambda provider, access: (
+        "123", "google@example.org" if provider == "google" else "owner@example.org"))
+    monkeypatch.setattr(providers.ya.YandexApi, "metrika_counters", lambda *a: [
+        {"id": 125, "site": "example.org"}, {"id": 126, "site": "another.org"}])
+    monkeypatch.setattr(providers.ya.YandexApi, "webmaster_hosts", lambda *a: [])
+    monkeypatch.setattr(providers.ga.GoogleApi, "gsc_sites", lambda *a: [
+        {"site_url": "sc-domain:example.org", "verified": True}])
+    for provider in ("yandex", "google"):
+        body = {"token": token, "provider": provider}
+        link = phone.post("/access-link/start", headers=H, json=body).json()["url"]
+        state = parse_qs(urlsplit(link).query)["state"][0]
+        phone.get(f"/auth/{provider}/callback", params={"state": state, "code": "temporary"})
+        assert web.get("/api/access-link", headers=headers).json()[provider] == "connected"
+        assert phone.post("/access-link/start", headers=H, json=body).status_code == 410
+    site = web.get("/api/me", headers=headers).json()["site"]
+    assert str(site["metrika_counter_id"]) == "125"
+    assert site["gsc_site_url"] == "sc-domain:example.org"
+    assert web.delete("/api/connections/google", headers=headers).json() == {"google_revoked": False}
+    summary = web.get("/api/access-link", headers=headers).json()
+    assert summary["yandex"] == "connected" and summary["google"] == "failed"

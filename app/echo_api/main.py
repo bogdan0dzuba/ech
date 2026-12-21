@@ -2,14 +2,6 @@ import logging
 import os
 from contextlib import asynccontextmanager
 
-from echo_api.body_limit import BodyLimit
-from echo_api.crypto import KeyUnavailable
-from echo_api.finance import cost_routes, credit_routes, org_routes
-from echo_api.finance import ledger_routes as finance_ledger_routes
-from echo_api.finance import models as finance_models  # noqa: F401  (регистрирует схему finance)
-from echo_api.finance import payment_routes as finance_payment_routes
-from echo_api.notify import webhook as notify_webhook
-from echo_api.source_limit import RateLimit
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
@@ -90,7 +82,15 @@ from echo_api import (
     wp_routes,
 )
 from echo_api.auth_service import load_sessions
+from echo_api.body_limit import BodyLimit
 from echo_api.config import get_settings
+from echo_api.crypto import KeyUnavailable
+from echo_api.finance import cost_routes, credit_routes, org_routes
+from echo_api.finance import ledger_routes as finance_ledger_routes
+from echo_api.finance import models as finance_models  # noqa: F401  (регистрирует схему finance)
+from echo_api.finance import payment_routes as finance_payment_routes
+from echo_api.notify import webhook as notify_webhook
+from echo_api.source_limit import RateLimit
 
 get_settings()  # неверная настройка (например, версия согласия) останавливает запуск, а не каждый вход
 @asynccontextmanager

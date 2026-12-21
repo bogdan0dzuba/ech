@@ -291,7 +291,8 @@ def disconnect(
     (сеть, доступ уже отозван): тогда кабинет советует проверить доступы в аккаунте Google."""
     conn = connections.get(db, cur.client.id, provider=PROVIDER)
     secret = None
-    if conn is not None and conn.status != "revoked":
+    # У делегированного аккаунта общий грант может обслуживать другие сайты. Отзываем только локально.
+    if conn is not None and conn.status != "revoked" and not conn.delegated_domain:
         blob, field = conn.refresh_token_enc, "refresh"
         if blob is None:
             blob, field = conn.access_token_enc, "access"

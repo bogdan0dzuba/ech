@@ -874,7 +874,7 @@ let demoAdminStrategy: AdminStrategyTopics = {
   },
   steps: [],
   current: null,
-  plan_topics: [{ key: "kuhonnyj-ugolok", query: "кухонный уголок", ymyl: null }],
+  plan_topics: [{ key: "kuhonnyj-ugolok", query: "кухонный уголок", ymyl: "нет", ymyl_source: "default" }],
 };
 
 /** Шаги экрана «Стратегия» в демо (PR #833): тот же порядок и смысл, что у сервера (strategy_steps.py), проще расчет. */
@@ -3962,7 +3962,7 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       await delay(100);
       if (ymyl !== null && !["нет", "медицина", "право", "финансы", "безопасность"].includes(ymyl)) throw new ApiRequestError("bad_ymyl", 422);
       if (!demoAdminStrategy.plan_topics.some((t) => t.key === key)) throw new ApiRequestError("topic_not_found", 404);
-      demoAdminStrategy = { ...demoAdminStrategy, plan_topics: demoAdminStrategy.plan_topics.map((t) => (t.key === key ? { ...t, ymyl } : t)) };
+      demoAdminStrategy = { ...demoAdminStrategy, plan_topics: demoAdminStrategy.plan_topics.map((t) => (t.key === key ? { ...t, ymyl: ymyl ?? "нет", ymyl_source: ymyl === null ? "default" : "explicit" } : t)) };
       return withDemoSteps(demoAdminStrategy);
     },
     async setClientStrategyMonth(_id: string, value: number | null, reason?: string): Promise<AdminStrategyTopics> {

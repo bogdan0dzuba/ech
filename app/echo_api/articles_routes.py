@@ -19,6 +19,7 @@ from echo_api.api_routes import Current, current, owner
 from echo_api.database import get_db
 from echo_api.models import Article, ArticleMedia, Client, Publication, now
 from echo_api.publishing import content
+from echo_api.publishing.base import waits_page
 from echo_api.publishing.live import site_target
 from echo_api.publishing.media import NAME_RE
 from echo_api.publishing.media import SCHEME as MEDIA_SCHEME
@@ -119,7 +120,12 @@ class _Blocks(HTMLParser):
                 self.blocks.append({"type": "image", "name": src[len(MEDIA_SCHEME):][:70], "alt": alt,
                                     "width": _int(data.get("width")), "height": _int(data.get("height"))})
             else:
-                self._buf.append(f" [изображение: {alt}] " if alt else " [изображение без описания] ")
+                # статья, импортированная до решения 806, может ссылаться на картинку с чужого хоста: ее содержимое
+                # можно сменить после согласования, поэтому адрес виден в карточке (Issue #620, A10-03). Новый импорт
+                # такие картинки не принимает
+                where = "" if src.startswith(MEDIA_SCHEME) else _SPACES.sub("", src)[:200]
+                where = f", адрес {where}" if where else ""
+                self._buf.append(f" [изображение: {alt}{where}] " if alt else f" [изображение без описания{where}] ")
         elif tag == "br":
             self._buf.append(" ")
 
@@ -207,7 +213,7 @@ def _status(art: Article, site: Publication | None) -> str:
     if site.status in ("failed", "unknown"):
         return "failed"
     if site.status == "awaiting":  # PR в репозитории сайта открыт или слит, страницы еще нет (решение 131)
-        if _is_tilda(site):  # запись в потоке Тильды есть, страница еще не подтверждена (Issue #807)
+        if waits_page(site.target):  # Тильда (Issue #807) или блог на поддомене (Issue #620): страница не подтверждена
             return "awaiting_page"
         return "awaiting_merge"
     if site.status == "publishing" or art.publish_after is not None:
@@ -242,12 +248,12 @@ def _site_state(site: Publication | None, repo: str | None) -> dict | None:
     `version_unchecked`: версию нечем сравнить). Остальным строкам null."""
     if site is None:
         return None
-    if site.status == "awaiting" and _is_tilda(site):
-        # страница строки Тильды не подтверждена: wait (проверяем) или mismatch (страница есть, а заголовок или начало
-        # текста не те); needs_human: ждем решения команды (6 часов без страницы)
+    if site.status == "awaiting" and waits_page(site.target):
+        # страница не подтверждена: wait (проверяем) или mismatch (страница есть, а заголовок или начало текста не те);
+        # needs_human: ждем решения команды (Тильда 6 часов без страницы, блог на поддомене 48 часов или блог выключен)
         reason = site.last_reason or ""
-        return {"kind": "awaiting_page", "mismatch": reason == "tilda_page_mismatch",
-                "stuck": bool(site.needs_human)}
+        return {"kind": "awaiting_page", "place": "tilda" if _is_tilda(site) else "blog",
+                "mismatch": reason in ("tilda_page_mismatch", "blog_page_mismatch"), "stuck": bool(site.needs_human)}
     if site.status == "awaiting":
         number = site.external_id if (site.external_id or "").isdigit() else None
         # номер PR относится к репозиторию из target строки, а не к нынешнему: после смены репозитория ссылки нет

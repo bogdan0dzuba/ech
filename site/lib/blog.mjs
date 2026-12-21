@@ -45,8 +45,12 @@ export function parseFrontMatter(text, file = '') {
   return { meta, body: m[2] };
 }
 
+// Те же правила, что safe_url в app/echo_api/publishing/mdrender.py (Issue #620, A10-03; общие пробы test/fixtures/url-probes.json):
+// белый список схем, без адреса от корня с двумя косыми, без табуляции, переводов строк, пробелов и обратной косой черты (и их %-кодов).
+// Края обрезаются только от пробелов ASCII, как в Python: trim() и str.strip() режут разные наборы (U+FEFF, U+0085, U+001F).
 export function safeUrl(u) {
-  return /^(https?:\/\/|mailto:|tel:|\/|#)/i.test(u.trim()) && !/^\/[\/\\]/.test(u.trim());
+  const t = u.replace(/^[ \t\n\r\f\v]+|[ \t\n\r\f\v]+$/g, '');
+  return /^(https?:\/\/|mailto:|tel:|\/|#)/i.test(t) && !/^\/[\/\\]/.test(t) && !/%0[9ad]|%5c|[\\\u0000-\u0020\u007f]/i.test(t);
 }
 
 export function validDate(iso) {

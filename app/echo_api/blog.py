@@ -3,7 +3,10 @@
 Правила и схема: docs/CLIENT-BLOG.md. Модуль без обращений к сети: DNS проверяет echo_api.blog_dns (подменяемый
 резолвер), страницы собирает генератор site/client-blog.mjs в Actions. В выгрузку (`export`) попадает только то, что
 публично; из ПДн только имя клиента как название блога (оно публикуется на страницах): имя поддомена, название блога,
-описание, номер счетчика Метрики, карта «slug -> sha256» вышедших статей и адрес нашего сервера.
+описание, номер счетчика Метрики, карта «slug -> sha256» вышедших статей и адрес нашего сервера. Тексты статей блога
+отдает отдельная выгрузка одного клиента (`articles`, Issue #620): html статьи из базы, тот же, что видел клиент
+в карточке и что уходит в WordPress, поэтому страница блога не зависит от файла в репозитории содержимого
+и второго разборщика Markdown.
 """
 import json
 import os
@@ -384,6 +387,43 @@ def export_all(db: Session) -> dict:
     return {"schema": 2, "items": items}
 
 
+ARTICLES_MAX = 2000  # статей в выгрузке одного блога; больше: отказ (генератор и так ограничивает сборку 5000 файлами)
+
+
+def _moscow_day(moment: datetime | None) -> str | None:
+    from echo_api.site_health import MSK
+
+    return None if moment is None else moment.astimezone(MSK).date().isoformat()
+
+
+def articles(db: Session, slug: str) -> tuple[dict, int]:
+    """(выгрузка текстов статей блога клиента, код). 0: блог готов (state ready); 3: выгружать нечего (не готов,
+    выключен, нет клиента или блога: причина в reason). Только статьи `blog_export_rows` (в блоге или ждут живой
+    проверки) с html, чей хеш совпал с хешем при импорте (как перед отправкой у публикатора); несовпавшие
+    не выгружаются, их число в `skipped`. Дата статьи: день календаря (`date` файла) по Москве, без нее день
+    начала попытки публикации."""
+    from echo_api.publishing.marker import sha256_text
+    from echo_api.publishing.publisher import blog_export_rows
+
+    data, code = export(db, slug)
+    if code != 0 or data.get("state") != "ready":
+        return {"schema": 1, "state": "not_ready", "reason": data.get("reason") or data.get("state") or "no_blog"}, 3
+    client = db.scalar(select(Client).where(Client.slug == slug))
+    rows = blog_export_rows(db, client.id, data["host"])
+    if len(rows) > ARTICLES_MAX:
+        raise ValueError("статей блога больше %d" % ARTICLES_MAX)
+    items, skipped = [], 0
+    for art, pub in rows:
+        if sha256_text(art.html or "") != art.html_sha256:
+            skipped += 1  # текст в базе изменен мимо импорта: не согласованная версия, в блог не идет
+            continue
+        items.append({"slug": art.slug, "title": art.title, "description": art.meta_description or "",
+                      "date": _moscow_day(art.publish_after) or _moscow_day(pub.attempt_started_at)
+                      or _moscow_day(pub.published_at),
+                      "html": art.html, "sha256": art.content_sha256})
+    return {"schema": 1, "state": "ready", "client_id": client.slug, "items": items, "skipped": skipped}, 0
+
+
 def blog_channel_for(db: Session, client_id):
     """Канал публикации «блог» для клиента с подтвержденным и согласованным именем, иначе None.
 
@@ -401,20 +441,23 @@ def blog_channel_for(db: Session, client_id):
 
 def main(argv=None) -> int:
     """python -m echo_api.blog export-all: выгрузка по всем клиентам, JSON одной строкой в stdout, код 0.
-    python -m echo_api.blog export <slug клиента>: один клиент; код 0, 3 (нечего выгружать). Код 2: аргументы."""
+    python -m echo_api.blog export <slug клиента>: один клиент; код 0, 3 (нечего выгружать). Код 2: аргументы.
+    python -m echo_api.blog articles <slug клиента>: тексты статей блога клиента (Issue #620);
+    код 0, 3 (блог не готов)."""
     argv = list(sys.argv[1:] if argv is None else argv)
     if argv == ["export-all"]:
         from echo_api.database import session_factory
 
         with session_factory()() as db:
             data, code = export_all(db), 0
-    elif len(argv) == 2 and argv[0] == "export":
+    elif len(argv) == 2 and argv[0] in ("export", "articles"):
         from echo_api.database import session_factory
 
         with session_factory()() as db:
-            data, code = export(db, argv[1])
+            data, code = (export if argv[0] == "export" else articles)(db, argv[1])
     else:
-        print("использование: python -m echo_api.blog export-all | export <slug клиента>", file=sys.stderr)
+        print("использование: python -m echo_api.blog export-all | export <slug клиента> | articles <slug клиента>",
+              file=sys.stderr)
         return 2
     print(json.dumps(data, ensure_ascii=False, sort_keys=True, separators=(",", ":")))
     return code

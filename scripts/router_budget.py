@@ -14,10 +14,22 @@ from decimal import Decimal, InvalidOperation
 # меняют цену мимо резерва, поэтому отклоняются до захвата, а не перечисляются запретом.
 PAYLOAD_KEYS = frozenset(("model", "messages", "max_tokens", "temperature"))
 ROLES = ("system", "user", "assistant")
+# Автор Gemini Flash, независимый редактор Claude Haiku. Конкретную версию и цену согласует владелец (author.json).
+MODELS = re.compile(r"(?:google/gemini-[0-9]+(?:[.][0-9]+)*-flash|anthropic/claude-haiku-[0-9]+(?:[.][0-9]+)*)")
 
 
 class BudgetError(ValueError):
     """План не допускает платный запрос."""
+
+
+def same_model(answered, approved):
+    """Роутер вправе вернуть согласованную модель без имени поставщика или с номером сборки (-001, -20261110). Другое
+    имя или суффикс (-pro, -lite, -thinking) это другая модель и цена."""
+    if not isinstance(answered, str):
+        return False
+    vendor, _, name = approved.partition("/")
+    head, slash, tail = answered.rpartition("/")
+    return (not slash or head == vendor) and re.fullmatch(re.escape(name) + r"(?:-[0-9]{3,8})?", tail) is not None
 
 
 def amount(value, name):
@@ -34,7 +46,7 @@ class Budget:
     """Резервирует полную стоимость каждой попытки без возврата резерва."""
     def __init__(self, *, model, approved_model, input_price, output_price, unit,
                  input_limit, output_limit, request_limit, approved_budget):
-        if not re.fullmatch(r"google/gemini-[0-9]+(?:[.][0-9]+)*-flash", model or "") or model != approved_model:
+        if not isinstance(model, str) or not MODELS.fullmatch(model) or model != approved_model:
             raise BudgetError("нужен явно согласованный id модели")
         if unit not in ("per_token", "per_1m"):
             raise BudgetError("нужна явная единица цены")
@@ -138,7 +150,7 @@ class GuardedRouter(BaseRouter):
                 usage = usage_of(resp)
                 if (not usage or usage["prompt_tokens"] > self.budget.input_limit
                         or usage["completion_tokens"] > self.budget.output_limit
-                        or resp.get("model", self.budget.model) != self.budget.model):
+                        or not same_model(resp.get("model", self.budget.model), self.budget.model)):
                     raise GenError("требуется сверка стоимости и модели")
                 self.attempts[-1]["cost_rub"] = str(
                     usage["prompt_tokens"] * self.budget.prices[0]

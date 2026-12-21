@@ -1082,6 +1082,18 @@ def test_undo_with_unknown_outcome_reads_again(db, world, mode, status, error):
         assert undo(db, world, cid, uid, op_id).status == "rolled_back"
 
 
+def test_only_the_last_change_is_undone(db, world):
+    """Поверх первой записи легла вторая: прежние значения первой уже не те, что вернет отмена."""
+    cid, uid, op_id = installed(db, world)
+    world.plugin = dict(EMPTY)
+    go(db, cid, world)
+    last = ops(db, cid, "install_wordpress")[-1]
+    assert last.id != op_id
+    with pytest.raises(ss.Refused, match="not_last"):
+        undo(db, world, cid, uid, op_id)
+    assert undo(db, world, cid, uid, last.id).status == "rolled_back"
+
+
 def test_undo_refusals(db, world, write_on):
     cid, uid, op_id = installed(db, world)
     created = [o for o in ops(db, cid, "webmaster_add")][0]
@@ -1108,6 +1120,534 @@ def test_undo_interrupted_by_restart_can_be_continued(db, world):
     db.execute(update(SiteSetupOp).where(SiteSetupOp.id == op_id).values(updated_at=func.now() - timedelta(minutes=20)))
     db.commit()
     assert undo(db, world, cid, uid, op_id).status == "rolled_back"
+
+
+# ---------- перемены посреди прохода ----------
+
+def aside(action):
+    """Человек действует в своей сессии, пока проход ждет ответа."""
+    with session_factory()() as s:
+        action(s)
+        s.commit()
+
+
+def during(world, name, action, after=True):
+    """Один раз выполнить action во время вызова name (после его ответа или до)."""
+    real = getattr(world, name)
+
+    def call(*a, **k):
+        setattr(world, name, real)
+        if not after:
+            action()
+        out = real(*a, **k)
+        if after:
+            action()
+        return out
+
+    setattr(world, name, call)
+
+
+def ready(db, world):
+    """Все готово, осталось увидеть код и числа: проход закончился бы «готово»."""
+    cid, uid = with_counter(db, world)
+    world.hosts["https:client.example:443"] = "VERIFIED"
+    world.html_ids, world.visits = ["555001"], {555001: 9}
+    begin(db, cid, uid)
+    return cid, uid
+
+
+def test_counter_changed_during_the_pass_gets_no_marks_of_the_old_one(db, world):
+    cid, _ = ready(db, world)
+
+    def change(s):
+        s.execute(update(Site).where(Site.client_id == cid).values(metrika_counter_id=999999))
+        ss.nudge(s, cid, counter_changed=True)
+
+    during(world, "metrika_totals", lambda: aside(change))
+    go(db, cid, world)
+    view = ss.view(db, cid)
+    assert (view["steps"]["data"], view["steps"]["code"], view["status"]) == (False, False, "active")
+    assert ss.setup_of(db, cid).next_at <= now() and ("metrika",) not in world.collected
+
+
+def test_counter_changed_without_a_nudge_is_noticed_too(db, world):
+    cid, _ = ready(db, world)
+    during(world, "metrika_totals", lambda: aside(
+        lambda s: s.execute(update(Site).where(Site.client_id == cid).values(metrika_counter_id=999999))))
+    go(db, cid, world)
+    setup = ss.setup_of(db, cid)
+    assert (setup.data_seen_at, setup.code_seen_at, setup.status) == (None, None, "active") and setup.next_at <= now()
+
+
+def test_account_changed_during_the_pass_gets_nothing_of_the_old_one(db, world):
+    """Ответ прежнего аккаунта о Вебмастере и числах к новому не относится."""
+    cid, uid = with_counter(db, world)
+    world.hosts["https:client.example:443"] = "VERIFIED"
+    begin(db, cid, uid)
+
+    def other():
+        aside(lambda s: connections.save_tokens(s, cid, uid, "ya-another", y.Tokens("tok-b", "ref", 9999999999, WRITE)))
+        world.hosts.clear()  # в новом аккаунте сайта нет
+
+    during(world, "webmaster_verification", other)
+    assert go(db, cid, world) == "stopped"
+    assert ss.view(db, cid)["steps"]["webmaster"] is False and ss.setup_of(db, cid).next_at <= now()
+    go(db, cid, world)
+    assert world.added == 1 and ss.site_of(db, cid).wm_state == "NONE"  # в новом аккаунте сайт добавлен заново
+
+
+@pytest.mark.parametrize("change", ["account", "revoke"])
+def test_account_changed_before_the_end_does_not_finish(db, world, change):
+    cid, uid = ready(db, world)
+    during(world, "metrika_totals", lambda: aside(
+        lambda s: connections.revoke(s, cid) if change == "revoke" else
+        connections.save_tokens(s, cid, uid, "ya-another", y.Tokens("tok-b", "ref", 9999999999, WRITE))))
+    go(db, cid, world)
+    setup = ss.setup_of(db, cid)
+    assert (setup.data_seen_at, setup.status) == (None, "active") and setup.next_at <= now()
+
+
+def test_consent_changed_during_the_pass_runs_again_at_once(db, world):
+    cid, uid = ready(db, world)
+    during(world, "metrika_totals", lambda: aside(lambda s: begin(s, cid, uid, ["install_wordpress"])))
+    go(db, cid, world)
+    setup = ss.setup_of(db, cid)
+    assert (setup.data_seen_at, setup.status) == (None, "active") and setup.next_at <= now()
+
+
+def test_nudge_during_the_pass_is_not_lost(db, world):
+    cid, uid = with_counter(db, world)
+    begin(db, cid, uid)
+    during(world, "metrika_totals", lambda: aside(lambda s: ss.nudge(s, cid)), after=False)
+    go(db, cid, world)
+    assert ss.setup_of(db, cid).next_at <= now()
+    go(db, cid, world)
+    assert ss.setup_of(db, cid).next_at > now() + timedelta(seconds=30)  # без повода пауза обычная
+
+
+def test_nudge_during_a_broken_pass_is_not_lost(db, world, monkeypatch):
+    cid, uid = with_counter(db, world)
+    begin(db, cid, uid)
+
+    def broken(self):
+        aside(lambda s: ss.nudge(s, cid))
+        raise RuntimeError("обрыв")
+
+    with monkeypatch.context() as m:
+        m.setattr(ss.Pass, "webmaster", broken)
+        go(db, cid, world)
+    assert ss.setup_of(db, cid).next_at <= now()
+    with monkeypatch.context() as m:
+        m.setattr(ss.Pass, "webmaster", lambda self: 1 / 0)
+        go(db, cid, world)
+    assert ss.setup_of(db, cid).next_at > now()
+
+
+def test_nudge_with_a_new_counter_reopens_a_finished_setup(db, world):
+    cid, _ = ready(db, world)
+    go(db, cid, world)
+    assert ss.view(db, cid)["status"] == "done"
+    ss.nudge(db, cid)
+    db.commit()
+    assert ss.view(db, cid)["status"] == "done"  # счетчик прежний: заново не наблюдаем
+    ss.nudge(db, cid, counter_changed=True)
+    db.commit()
+    setup = ss.setup_of(db, cid)
+    assert (setup.status, setup.code_seen_at, setup.data_seen_at) == ("active", None, None)
+    assert setup.deadline_at > now() + timedelta(days=1) and setup.next_at <= now()
+
+
+def test_done_needs_rights_and_no_open_questions(db, world):
+    """Числа идут, но права в Вебмастере не подтверждены или человек еще нужен: это не «готово»."""
+    cid, _ = ready(db, world)
+    world.hosts["https:client.example:443"], world.html_meta = "IN_PROGRESS", True
+    go(db, cid, world)
+    view = ss.view(db, cid)
+    assert view["steps"]["data"] is True and codes(db, cid) == [] and view["status"] == "active"
+
+
+def test_done_waits_for_a_person(db, world, monkeypatch):
+    cid, _ = ready(db, world)
+    keep = ss.Pass.webmaster
+
+    def webmaster(self):
+        keep(self)
+        self.need("webmaster_other_code")
+
+    monkeypatch.setattr(ss.Pass, "webmaster", webmaster)
+    go(db, cid, world)
+    assert ss.view(db, cid)["steps"]["data"] is True and ss.view(db, cid)["status"] == "active"
+
+
+# ---------- счетчик записывается в сайт один раз и только туда ----------
+
+def pass_of(db, cid, world):
+    again(db, cid)
+    run = ss._begin(cid, world)
+    assert run.connect()
+    return run
+
+
+def test_attach_keeps_the_choice_of_a_person(db, world):
+    cid, uid = make(db, world)
+    begin(db, cid, uid)
+    run = pass_of(db, cid, world)
+    db.execute(update(Site).where(Site.client_id == cid).values(metrika_counter_id=777777))
+    db.commit()
+    run.attach(70001)
+    db.expire_all()
+    assert ss.site_of(db, cid).metrika_counter_id == 777777
+
+
+@pytest.mark.parametrize("change", ["site", "account"])
+def test_attach_stops_when_the_site_or_account_changed(db, world, change):
+    cid, uid = make(db, world)
+    begin(db, cid, uid)
+    run = pass_of(db, cid, world)
+    if change == "site":
+        db.execute(update(Site).where(Site.client_id == cid).values(url="https://new.example"))
+        db.commit()
+    else:
+        connections.save_tokens(db, cid, uid, "ya-another", y.Tokens("tok-b", "ref", 9999999999, WRITE))
+    with pytest.raises(ss.Stopped):
+        run.attach(70001)
+    db.expire_all()
+    assert ss.site_of(db, cid).metrika_counter_id is None
+
+
+def test_attach_resets_goals_of_the_previous_counter(db, world, monkeypatch):
+    cid, uid = make(db, world)
+    begin(db, cid, uid)
+    seen = []
+    monkeypatch.setattr(ss.lead_goals, "reset_on_counter_change", lambda site, counter: seen.append(counter))
+    pass_of(db, cid, world).attach(70001)
+    db.expire_all()
+    assert seen == [70001] and ss.site_of(db, cid).metrika_counter_id == 70001
+
+
+def created_then_broken(db, world, monkeypatch):
+    """Счетчик создан и записан в журнал, проход оборвался до записи в сайт, а список Яндекса его еще не показывает."""
+    cid, uid = make(db, world)
+    begin(db, cid, uid)
+    with monkeypatch.context() as m:
+        m.setattr(ss.Pass, "attach", lambda self, counter: 1 / 0)
+        go(db, cid, world)
+    assert [o.status for o in ops(db, cid, "counter_create")] == ["done"]
+    world.counters = []
+    return cid, uid
+
+
+def test_created_counter_is_taken_from_the_journal_while_the_list_lags(db, world, write_on, monkeypatch):
+    cid, _ = created_then_broken(db, world, monkeypatch)
+    go(db, cid, world)
+    assert world.created == 1 and ss.site_of(db, cid).metrika_counter_id == 70001
+
+
+def test_counter_deleted_by_a_person_is_not_revived(db, world, write_on, monkeypatch):
+    """После нового нажатия и четверти часа список Яндекса главнее журнала."""
+    cid, uid = created_then_broken(db, world, monkeypatch)
+    db.execute(update(SiteSetupOp).values(created_at=func.now() - timedelta(minutes=20)))
+    db.commit()
+    begin(db, cid, uid)
+    go(db, cid, world)
+    assert world.created == 2 and ss.site_of(db, cid).metrika_counter_id == 70002
+
+
+def test_counter_created_in_another_account_is_not_taken(db, world, write_on, monkeypatch):
+    cid, uid = created_then_broken(db, world, monkeypatch)
+    connections.save_tokens(db, cid, uid, "ya-another", y.Tokens("tok-b", "ref", 9999999999, WRITE))
+    go(db, cid, world)
+    assert ss.site_of(db, cid).metrika_counter_id != 70001
+
+
+def test_webmaster_site_changed_during_the_call_is_kept(db, world):
+    cid, uid = with_counter(db, world)
+    world.hosts["https:client.example:443"] = "VERIFIED"
+    begin(db, cid, uid)
+    during(world, "webmaster_verification", lambda: aside(lambda s: s.execute(
+        update(Site).where(Site.client_id == cid).values(webmaster_host_id="https:www.client.example:443"))))
+    assert go(db, cid, world) == "stopped"
+    site = ss.site_of(db, cid)
+    assert (site.webmaster_host_id, site.wm_state) == ("https:www.client.example:443", None)
+
+
+def test_guard_needs_our_own_lease(db, world):
+    """Аренду забрал другой запуск (наш завис дольше 15 минут): писать дальше нельзя."""
+    cid, uid = with_counter(db, world)
+    begin(db, cid, uid)
+    run = pass_of(db, cid, world)
+    run.guard("webmaster_add")
+    db.execute(update(SiteSetup).values(lease_token=uuid.uuid4()))
+    db.commit()
+    with pytest.raises(ss.Stopped):
+        run.guard("webmaster_add")
+
+
+# ---------- Вебмастер: код подтверждения ----------
+
+@pytest.mark.parametrize("uin", [None, '"><script>', "abc def", "x" * 200])
+def test_strange_verification_code_is_never_installed(db, world, monkeypatch, uin):
+    cid, uid = with_counter(db, world)
+    wp_access(db, cid, uid, world)
+    world.plugin = dict(EMPTY)
+    monkeypatch.setattr(world, "webmaster_verification",
+                        lambda t, h: {"state": "NONE", "method": None, "uin": uin, "fail_reason": None})
+    begin(db, cid, uid)
+    go(db, cid, world)
+    assert world.plugin["yandex_verification"] == ""
+
+
+def test_repo_request_waits_for_the_verification_code(db, world, monkeypatch):
+    """Кода Вебмастера еще нет: не отправляем запрос только со счетчиком, чтобы не просить принять второй."""
+    cid, uid = repo_site(db, world)
+    begin(db, cid, uid, [*ALL, "install_repo"])
+    with monkeypatch.context() as m:
+        m.setattr(world, "webmaster_verification",
+                  lambda t, h: {"state": "NONE", "method": None, "uin": None, "fail_reason": None})
+        go(db, cid, world)
+        assert world.github.writes() == []
+    go(db, cid, world)
+    assert len(world.github.prs) == 1 and UIN in ops(db, cid, "install_repo")[0].after["code"]
+
+
+# ---------- отказ плагина и честная отмена ----------
+
+def test_plugin_refusing_writes_asks_a_person(db, world):
+    """Читать дают, а запись режет защита сайта: две попытки, дальше просьба вписать номера, а не тишина."""
+    cid, uid = with_counter(db, world)
+    wp_access(db, cid, uid, world)
+    world.plugin, world.plugin_mode = dict(EMPTY), 403
+    begin(db, cid, uid)
+    go(db, cid, world, 5)
+    assert codes(db, cid) == ["plugin_blocked"]
+    assert [o.status for o in ops(db, cid, "install_wordpress")] == ["failed"] * ss.REFUSALS
+    world.plugin_mode = None
+    begin(db, cid, uid)  # человек нажал «Проверить»: пробуем снова
+    go(db, cid, world)
+    assert world.plugin["metrika_id"] == "555001" and codes(db, cid) == []
+
+
+def test_plugin_refusals_are_forgotten_in_a_day(db, world):
+    cid, uid = with_counter(db, world)
+    wp_access(db, cid, uid, world)
+    world.plugin, world.plugin_mode = dict(EMPTY), 403
+    begin(db, cid, uid)
+    go(db, cid, world, 3)
+    world.plugin_mode = None
+    past = func.now() - timedelta(hours=25)
+    db.execute(update(SiteSetupOp).values(created_at=past))
+    db.execute(update(SiteSetup).values(consent_at=past - timedelta(hours=1)))
+    db.commit()
+    go(db, cid, world)
+    assert world.plugin["metrika_id"] == "555001"
+
+
+def test_plugin_that_stored_something_else_is_checked_again(db, world):
+    """Плагин ответил «записано», а значения другие: это не «сделано», решает следующее чтение."""
+    cid, uid = with_counter(db, world)
+    wp_access(db, cid, uid, world)
+    world.plugin, real = dict(EMPTY), world.wp
+
+    def trimmed(request):
+        if request.method == "GET":
+            return real(request)
+        return httpx.Response(200, json={"plugin": "echo-ai-connect", "version": "1.0.0", "values": world.plugin,
+                                         "can_write": True})
+
+    world.wp = trimmed
+    begin(db, cid, uid)
+    go(db, cid, world)
+    op = ops(db, cid, "install_wordpress")[0]
+    assert (op.status, op.error) == ("unknown", "mismatch")
+
+
+def test_answer_of_another_program_is_not_our_plugin(db, world):
+    """Адрес отвечает, но это не наш плагин: не пишем; повторяется раз за разом: просим человека."""
+    cid, uid = with_counter(db, world)
+    wp_access(db, cid, uid, world)
+    asked = []
+
+    def other(request):
+        asked.append(request.method)
+        return httpx.Response(200, json={"plugin": "other", "version": "1.0.0", "values": EMPTY, "can_write": True})
+
+    world.wp = other
+    begin(db, cid, uid)
+    go(db, cid, world)
+    assert codes(db, cid) == []
+    go(db, cid, world, ss.HIDDEN_AFTER + 1)
+    assert codes(db, cid) == ["plugin_blocked"] and set(asked) == {"GET"} and ops(db, cid, "install_wordpress") == []
+
+
+def closed(request):
+    return httpx.Response(404, text="<html>Not found</html>")
+
+
+def test_undo_with_a_silent_plugin_believes_the_page(db, world):
+    """REST API закрыли, плагин работает и код выводит: это не отмена. Плагин удалили: код ушел вместе с ним."""
+    cid, uid, op_id = installed(db, world)
+    world.wp = closed
+    op = undo(db, world, cid, uid, op_id)
+    assert (op.status, op.error) == ("done", "plugin_silent")
+    world.probe_status = "unavailable"
+    op = undo(db, world, cid, uid, op_id)
+    assert (op.status, op.error) == ("done", "undo_unavailable")
+    world.probe_status, world.plugin = "ok", None
+    assert undo(db, world, cid, uid, op_id).status == "rolled_back"
+
+
+def test_undo_with_a_silent_plugin_sees_the_tag_too(db, world):
+    cid, uid, op_id = installed(db, world)
+    world.wp, world.on_page = closed, lambda: []
+    assert undo(db, world, cid, uid, op_id).error == "plugin_silent"  # счетчика нет, метатег подтверждения остался
+
+
+def test_undo_with_a_silent_plugin_waits_for_a_free_probe(db, world, monkeypatch):
+    cid, uid, op_id = installed(db, world)
+    world.wp = closed
+    monkeypatch.setattr(site_check, "try_acquire", lambda: False)
+    monkeypatch.setattr(site_check, "release", lambda: pytest.fail("чужое место не освобождаем"))
+    assert undo(db, world, cid, uid, op_id).error == "undo_unavailable"
+
+
+def test_undo_returns_only_our_values(db, world):
+    """Человек после нас вписал код Google: отмена его не трогает и не считает помехой."""
+    cid, uid, op_id = installed(db, world)
+    world.plugin["google_verification"] = "h" * 30
+    assert undo(db, world, cid, uid, op_id).status == "rolled_back"
+    assert world.plugin == {**EMPTY, "google_verification": "h" * 30}
+
+
+def test_lost_reply_is_settled_by_our_values_only(db, world):
+    cid, uid = with_counter(db, world)
+    wp_access(db, cid, uid, world)
+    world.plugin, world.plugin_mode = dict(EMPTY), "lost"
+    begin(db, cid, uid)
+    go(db, cid, world)
+    world.plugin_mode, world.plugin["google_verification"] = None, "h" * 30
+    go(db, cid, world)
+    assert [o.status for o in ops(db, cid, "install_wordpress")] == ["done"]
+
+
+# ---------- репозиторий: принятая вставка без нужного значения ----------
+
+NO_WEBMASTER = "login:info metrika:read webmaster:hostinfo"
+
+
+def test_repo_code_is_replaced_when_the_rights_came_later(db, world):
+    """Приняли запрос только со счетчиком, право Вебмастера дали потом: просим принять замену, а не чистить кэш."""
+    cid, uid = repo_site(db, world)
+    connections.save_tokens(db, cid, uid, "ya-kuhni", y.Tokens("t", "ref", 9999999999, NO_WEBMASTER))
+    begin(db, cid, uid, [*ALL, "install_repo"])
+    go(db, cid, world)
+    assert UIN not in ops(db, cid, "install_repo")[0].after["code"]
+    world.github.merge(1)
+    connections.save_tokens(db, cid, uid, "ya-kuhni", y.Tokens("t", "ref", 9999999999, WRITE))
+    go(db, cid, world, 6)
+    assert codes(db, cid) == ["approve_repo_pr"] and len(world.github.prs) == 2
+    world.github.merge(2)
+    go(db, cid, world)
+    page = world.template()
+    assert page.count(site_template.START) == 1 and page.count("ym(555001,") == 1 and UIN in page
+    assert ss.view(db, cid)["steps"]["webmaster"] is True and codes(db, cid) == []
+
+
+def merged_with_another_counter(db, world):
+    cid, uid = repo_site(db, world)
+    begin(db, cid, uid, [*ALL, "install_repo"])
+    go(db, cid, world)
+    world.github.merge(1)
+    go(db, cid, world)
+    world.counters.append({"id": 666002, "name": "Б", "site": "client.example", "mirrors": []})
+    db.execute(update(Site).where(Site.client_id == cid).values(metrika_counter_id=666002))
+    ss.nudge(db, cid, counter_changed=True)
+    db.commit()
+    go(db, cid, world, 6)
+    assert codes(db, cid) == ["approve_repo_pr"] and len(world.github.prs) == 2
+    return cid, uid
+
+
+def test_repo_code_is_replaced_when_the_counter_changed(db, world):
+    """Права уже подтверждены: метатег в новой вставке остается, иначе Яндекс снял бы подтверждение."""
+    cid, uid = merged_with_another_counter(db, world)
+    world.github.merge(2)
+    page = world.template()
+    assert "555001" not in page and page.count("ym(666002,") == 1 and UIN in page
+    op = undo(db, world, cid, uid, ops(db, cid, "install_repo")[-1].id)
+    world.github.merge(3)
+    assert op.status == "rolled_back" and world.template() == PAGE.decode()
+
+
+def test_repo_replacement_can_be_withdrawn_and_offered_again(db, world):
+    cid, uid = merged_with_another_counter(db, world)
+    undo(db, world, cid, uid, ops(db, cid, "install_repo")[-1].id)
+    assert world.github.prs[2]["state"] == "closed" and "ym(555001," in world.template()
+    begin(db, cid, uid, [*ALL, "install_repo"])
+    go(db, cid, world)
+    world.github.merge(3)
+    page = world.template()
+    assert page.count(site_template.START) == 1 and "555001" not in page and "ym(666002," in page
+
+
+def test_replace_in_a_template():
+    page = PAGE.decode()
+    old, new = site_template.block("555001", UIN, "index.html"), site_template.block("666002", UIN, "index.html")
+    want = site_template.insert(page, new)
+    assert site_template.replace(site_template.insert(page, old), old, new) == want
+    assert site_template.replace(page, old, new) == want  # прежнюю вставку убрали руками
+    with pytest.raises(site_template.TemplateError, match="changed_since"):
+        site_template.replace(site_template.insert(page, old).replace("555001", "555009"), old, new)
+
+
+@pytest.mark.parametrize("prepare, reason", [
+    (lambda gh: setattr(gh, "archived", True), "archived"),
+    (lambda gh: setattr(gh, "tree_truncated", True), "template_unclear"),
+    (lambda gh: setattr(gh, "repo_id", 1488787173), "repo_protected"),
+])
+def test_repository_we_must_not_touch(db, world, prepare, reason):
+    """Архив, недочитанное дерево и репозиторий самого продукта (gh_guard): ни одной записи, код отдаем человеку."""
+    cid, uid = repo_site(db, world)
+    prepare(world.github)
+    begin(db, cid, uid, [*ALL, "install_repo"])
+    go(db, cid, world)
+    need = next(n for n in ss.setup_of(db, cid).needs if n["code"] == "install_code")
+    assert need["reason"] == reason and world.github.writes() == [] and ops(db, cid, "install_repo") == []
+
+
+def test_built_pages_are_not_templates(db, world):
+    cid, uid = repo_site(db, world)
+    for path in ("dist/index.html", "node_modules/x/index.html", ".vitepress/layout.html"):
+        world.github.foreign_file(path, PAGE)
+    begin(db, cid, uid, [*ALL, "install_repo"])
+    go(db, cid, world)
+    assert [o.after["path"] for o in ops(db, cid, "install_repo")] == ["index.html"]
+
+
+def test_repository_changed_while_the_request_was_unknown(db, world):
+    cid, uid = repo_site(db, world)
+    begin(db, cid, uid, [*ALL, "install_repo"])
+    world.github.fail_after = [("POST", r"/pulls$", 502)]
+    go(db, cid, world)
+    assert ops(db, cid, "install_repo")[0].status == "unknown"
+    world.github.fail_after, world.github.full_name = [], "owner/other"
+    world.github.repo = "owner/other"
+    db.execute(update(RepoAccess).values(repo="owner/other",
+                                         token_enc=repo_access._encrypt(cid, "owner/other", TOKEN)))
+    db.commit()
+    go(db, cid, world)
+    op = ops(db, cid, "install_repo")[0]
+    assert (op.status, op.error) == ("failed", "repo_changed")
+
+
+def test_long_runs_of_spaces_do_not_freeze_the_service():
+    """Разбор линейный: re не отпускает GIL, квадратичный остановил бы все потоки API на минуты."""
+    page = "<head>" + " " * 195_000 + "x\n  </head>"
+    began = time.perf_counter()
+    changed = site_template.insert(page, site_template.block("555001", UIN, "index.html"))
+    assert time.perf_counter() - began < 1 and changed.endswith(site_template.END + "\n  </head>")
+    with pytest.raises(site_template.TemplateError):
+        site_template.insert(" " * 195_000, "x")
+    assert time.perf_counter() - began < 1
 
 
 # ---------- изоляция, расписание, остановка ----------

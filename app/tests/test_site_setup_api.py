@@ -262,6 +262,9 @@ def test_write_scope_only_at_connect_and_only_with_the_switch(web, db, gw, monke
     for value in ("off", "yes", ""):
         monkeypatch.setenv("ECHO_METRIKA_WRITE", value)
         assert y.WRITE_SCOPE not in sum(asked(connect()), [])
+    state = parse_qs(urlparse(connect()).query)["state"][0]
+    web.get("/auth/yandex/callback", params={"code": "code-2", "state": state})
+    assert y.WRITE_SCOPE not in granted(cid)  # выключено: права не просили, полная выдача его не содержит
     monkeypatch.setenv("ECHO_METRIKA_WRITE", "on")
     assert y.WRITE_SCOPE not in sum(asked(begin(web)), [])  # вход просит прежнее
     sign_in(web, "code-3")

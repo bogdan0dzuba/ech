@@ -21,7 +21,9 @@ MAX_CANDIDATES = 15
 _EXT = re.compile(r"\.(?:html?|astro|njk|liquid|hbs|ejs|twig)\Z", re.I)
 _NAME = re.compile(r"(?:^|/)(?:index|base|baseof|head|layout|default|app|main|document|_?document)\.[a-z]+\Z", re.I)
 _SKIP = re.compile(r"(?:^|/)(?:node_modules|dist|build|out|vendor|coverage|tests?|__tests__|examples?|fixtures|\.[^/]+)/", re.I)
-_HEAD_END = re.compile(r"[ \t]*</head\s*>", re.I)
+# отступ перед тегом берется отдельно (insert): «[ \t]*</head» квадратично по длине пробелов, а re не отпускает GIL,
+# и один файл клиента остановил бы все потоки API
+_HEAD_END = re.compile(r"</head\s*>", re.I)
 
 
 class TemplateError(Exception):
@@ -76,9 +78,24 @@ def insert(text: str, code: str) -> str:
     if len(found) != 1:
         raise TemplateError("template_unclear")
     eol = "\r\n" if "\r\n" in text else "\n"
-    at = found[0].start()
+    at = len(text[:found[0].start()].rstrip(" \t"))
     lead = "" if at == 0 or text[at - 1] == "\n" else eol
     return text[:at] + lead + code.replace("\n", eol) + eol + text[at:]
+
+
+def has_value(code: str, key: str, value: str) -> bool:
+    """Есть ли значение плагина (metrika_id, yandex_verification) в нашей вставке."""
+    return ('ym(%s,"init"' if key == "metrika_id" else 'content="%s"') % value in code
+
+
+def replace(text: str, old: str, new: str) -> str:
+    """Шаблон, где вместо нашей прежней вставки новая. Прежнюю убрали руками: новая ставится как в первый раз."""
+    try:
+        text = remove(text, old)
+    except TemplateError as e:
+        if e.code != "template_no_block":
+            raise
+    return insert(text, new)
 
 
 def remove(text: str, code: str) -> str:

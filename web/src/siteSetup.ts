@@ -118,6 +118,8 @@ export function needText(n: SiteSetupNeed, s: SiteSetup): NeedText {
       return { title: "Поставьте плагин Echo AI на WordPress", text: n.connected ? "Доступ к сайту есть, не хватает только плагина. Номер счетчика мы передадим ему сами." : "Плагин поставит на сайт счетчик и код подтверждения, менять тему не придется.", act: { kind: "plugin", label: "Скачать плагин" }, plugin: true, fields: !n.connected, code: !n.connected };
     case "allow_plugin":
       return { title: "Разрешите плагину принимать номера", text: "Плагин стоит, но изменения для него закрыты. В админке сайта откройте «Настройки», «Echo AI Connect» и в поле «Кому разрешить заполнять эти поля» выберите пользователя, доступ которого подключен в кабинете.", act: CHECK };
+    case "plugin_blocked":
+      return { title: "Впишите номера в плагин сами", text: "Сайт не дает нам записать номера в плагин: обычно мешает защита сайта или хостинга. Откройте на сайте «Настройки», «Echo AI Connect» и впишите значения ниже. Мы и сами будем пробовать снова.", act: CHECK, fields: true };
     case "plugin_other_values":
       return { title: "В плагине стоят другие номера", text: "Мы не затираем то, что вписал человек. Откройте на сайте «Настройки», «Echo AI Connect» и замените номера на эти или очистите поля.", act: CHECK, fields: true };
     case "reconnect_wordpress":
@@ -254,6 +256,7 @@ const OP_STATUS: Record<SiteSetupOp["status"], { label: string; tone?: Tone }> =
 const OP_ERROR: Record<string, string> = {
   changed_since: "После нас это место меняли. Чужие изменения мы не затираем.",
   undo_unavailable: "Отменить не получилось: сайт не ответил. Попробуйте еще раз.",
+  plugin_silent: "Плагин не отвечает, а код на сайте остался. Удалите плагин Echo AI Connect в админке сайта и нажмите отмену еще раз.",
   no_access: "Отменить не получилось: доступа к сайту больше нет. Подключите его и повторите.",
   pr_closed: "Запрос закрыли без принятия, на сайт он не попал.",
   not_created: "Счетчик не появился в вашем аккаунте.",

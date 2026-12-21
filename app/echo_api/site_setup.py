@@ -92,6 +92,7 @@ RECONCILE_AFTER = timedelta(minutes=15)  # счетчика нет в списк
 CREATE_PER_DAY = 3  # начатых созданий счетчика на сайт за сутки
 CHECK_INTERVAL = 30  # секунд между нажатиями «Проверить сейчас»
 DATA_DAYS = 7  # за сколько дней смотрим визиты
+REFUSALS = 2  # отказов записи в плагин за сутки: дальше просим человека, а не повторяем
 HIDDEN_AFTER = 3  # проходов подряд код поставлен, а на главной его нет: просим проверить кэш
 JOURNAL_LIMIT = 30
 MAX_CHOICES = 10
@@ -268,12 +269,13 @@ class Pass:
         self.url, self.host = site.url, setup.host
         self.actions, self.consent_at = frozenset(setup.consent_actions), setup.consent_at
         self.role, self.user_id = "client" if setup.consent_source == "owner" else "link", setup.consent_by
-        self.checks = setup.checks
+        self.checks, self.next_at = setup.checks, setup.next_at
+        self.account = None  # отметка аккаунта Яндекса, чьи ответы собрал проход
         self.needs: list[dict] = []
         self.progress = self.soon = False
         self.view = None  # свежая проба главной или None (нет данных)
         self.token = self.api = self.conn = None
-        self.counter: int | None = None
+        self.counter: int | None = site.metrika_counter_id
         self.uin = self.wm_state = None
         self.wm_waiting = False  # код подтверждения еще не получен, но может появиться
         self.code_seen = self.data_seen = False
@@ -303,13 +305,26 @@ class Pass:
         """Нужен новый доступ к Яндексу. По ссылке его дает клиент: сотрудник не подключает свой аккаунт."""
         self.need(code, **({"link": True} if _by_link(self.conn) else {}))
 
+    def same_account(self, db: Session) -> bool:
+        """Подключен ли все еще тот аккаунт Яндекса, который отвечал. Ответ прежнего к новому не относится."""
+        conn = connections.get(db, self.client_id)
+        return self.account == (None if conn is None or conn.status == "revoked" else _account_mark(conn))
+
+    def lock_site(self, db: Session) -> Site:
+        """Строка сайта перед записью в нее ответа Яндекса: адрес и аккаунт прежние, иначе Stopped. Смена аккаунта
+        меняет строку сайта в своей транзакции (connections.save_tokens), поэтому блокировки сайта достаточно."""
+        site = db.scalar(select(Site).where(Site.id == self.site_id, Site.client_id == self.client_id)
+                         .with_for_update().execution_options(populate_existing=True))
+        if site is None or site.url != self.url or not self.same_account(db):
+            raise Stopped()
+        return site
+
     def may_write(self) -> bool:
         """Разрешена ли запись в аккаунт клиента; нет: просим согласие. Подключение перечитывается: пока шли вызовы, его
         могли отключить или заменить другим аккаунтом, тогда прежним токеном не пишем."""
         with self.factory() as db:
             setup, conn = db.get(SiteSetup, self.site_id), connections.get(db, self.client_id)
-            if (setup is None or setup.status != "active" or conn is None or conn.status == "revoked"
-                    or _account_mark(conn) != _account_mark(self.conn)):
+            if setup is None or setup.status != "active" or conn is None or not self.same_account(db):
                 raise Stopped()
             if _may_write_account(conn, setup):
                 return True
@@ -368,7 +383,7 @@ class Pass:
             if conn is None or conn.status == "revoked":
                 self.need("connect_yandex")
                 return False
-            self.conn = conn
+            self.conn, self.account = conn, _account_mark(conn)
             if conn.status != "active":
                 self.ask_access("reconnect_yandex")
                 return False
@@ -449,6 +464,9 @@ class Pass:
             return
         if self.counter is not None:
             return
+        made = self._created(op)
+        if made is not None:
+            return self.attach(made)
         free = self._free(fits)
         in_code = [c for c in free if str(c["id"]) in ids]
         one = free[0] if len(free) == 1 else in_code[0] if len(in_code) == 1 else None
@@ -463,6 +481,15 @@ class Pass:
         if full:
             return self.need("create_counter", reason="list_full")
         self.create_counter(ids)
+
+    def _created(self, op: SiteSetupOp | None) -> int | None:
+        """Счетчик, который мы уже создали, а проход оборвался до записи в сайт. Список Яндекса может его еще не
+        показывать: берем номер из журнала, а не создаем второй. После нового нажатия и четверти часа список главнее:
+        человек мог счетчик удалить."""
+        if op is None or op.status != "done" or op.before.get("account") != self.account:
+            return None
+        fresh = op.created_at >= self.consent_at or now() - op.created_at < RECONCILE_AFTER
+        return int(op.resource) if fresh else None
 
     def _free(self, fits: list) -> list:
         """Без счетчиков, которые уже ведут другой проект этого же человека (правило выбора в кабинете)."""
@@ -545,10 +572,7 @@ class Pass:
         """Записать счетчик в сайт проекта, только если его там все еще нет и сайт тот же."""
         with self.factory() as db:
             _lock_people(db, self.client_id, self.user_id)
-            site = db.scalar(select(Site).where(Site.id == self.site_id, Site.client_id == self.client_id)
-                             .with_for_update())
-            if site is None or site.url != self.url:
-                raise Stopped()
+            site = self.lock_site(db)
             if site.metrika_counter_id is None:
                 lead_goals.reset_on_counter_change(site, counter)
                 site.metrika_counter_id, site.updated_at = counter, now()
@@ -598,8 +622,7 @@ class Pass:
             self._webmaster_error(e)
             return
         with self.factory() as db:
-            site = site_of(db, self.client_id)
-            if site is None or not wm.store(db, site, self.url, before, host_id, result):
+            if not wm.store(db, self.lock_site(db), self.url, before, host_id, result):
                 raise Stopped()
         self.uin = result["uin"] if result["uin"] and UIN_RE.fullmatch(result["uin"]) else None
         self.wm_waiting, self.wm_state = self.uin is None, result["state"]
@@ -748,6 +771,8 @@ class Pass:
                     self.need(code, connected=True)
                 elif code:
                     self.need(code)
+                elif self.checks >= HIDDEN_AFTER:  # не разовый сбой сети: сайт раз за разом отвечает не то
+                    self.need("plugin_blocked")
                 return None  # сеть, лимит, 5xx: следующий проход
             have = state["values"]
             op = self.last_op("install_wordpress")
@@ -762,6 +787,8 @@ class Pass:
                 return self._hidden(missing)
             if not state["can_write"]:
                 return self.need("allow_plugin")
+            if self._refused("install_wordpress") >= REFUSALS:  # читать дают, писать нет: защита сайта или хостинга
+                return self.need("plugin_blocked")
             self.guard("install_wordpress")
             op_id = self.open_op("install_wordpress", have, want)
             if op_id is None:
@@ -780,10 +807,18 @@ class Pass:
 
     def _settle_plugin(self, op: SiteSetupOp, have: dict) -> None:
         """Запись с неизвестным исходом решает чтение. Повтор безопасен: плагин сам сверяет прежние значения."""
-        if have == op.after:
+        if _has(have, op.after, op):
             self.finish_op(op.id, "done")
         else:
-            self.finish_op(op.id, "failed", error="not_applied" if have == op.before else "changed_since")
+            self.finish_op(op.id, "failed", error="not_applied" if _has(have, op.before, op) else "changed_since")
+
+    def _refused(self, action: str) -> int:
+        """Сколько записей этого вида не удалось за сутки. Новое нажатие человека начинает счет заново."""
+        with self.factory() as db:
+            return db.scalar(select(func.count()).select_from(SiteSetupOp).where(
+                SiteSetupOp.site_id == self.site_id, SiteSetupOp.host == self.host, SiteSetupOp.action == action,
+                SiteSetupOp.status == "failed", SiteSetupOp.created_at >= self.consent_at,
+                SiteSetupOp.created_at > func.now() - text("interval '1 day'")))
 
     def install_repo(self, missing: dict) -> None:
         try:
@@ -799,7 +834,7 @@ class Pass:
             repo.close()
 
     def _install_repo(self, repo, name: str, missing: dict) -> None:
-        op = self.last_op("install_repo")
+        op, old = self.last_op("install_repo"), ""
         if op is not None and op.after.get("repo") != name:  # репозиторий в кабинете сменили: прежняя запись не о нем
             if op.status in OPEN:
                 self.finish_op(op.id, "failed", error="repo_changed")
@@ -812,29 +847,40 @@ class Pass:
                 return self.need("install_code", reason="pr_closed")
             if pull.state == "open":
                 return self.need("approve_repo_pr", number=pull.number, url=_pull_url(name, pull.number))
-            return self._hidden(missing)
+            old = op.after["code"]
+            if all(site_template.has_value(old, k, v) for k, v in missing.items()):
+                return self._hidden(missing)
+            # принятая вставка без нужного сейчас значения (сменили счетчик, код Вебмастера пришел позже): кэш ни при
+            # чем, предлагаем заменить ее целиком
         if op is not None and op.status == "failed" and op.created_at >= self.consent_at:
             return self.need("install_code", reason=op.error)
         if op is not None and op.status in OPEN and not missing:  # код уже на сайте: только узнать судьбу запроса
             pull = repo.pull(op.id.hex)
             return self.finish_op(op.id, "failed", error="not_applied") if pull is None else self.finish_op(
                 op.id, "done", resource=str(pull.number))
+        if op is not None and op.status in ("failed", "rolled_back"):  # замена не состоялась: прежняя вставка на месте
+            old = op.before.get("code", "")
         if op is None or op.status not in OPEN:
             if self.counter is None or self.wm_waiting:
                 return None  # один запрос со всем кодом сразу, а не два подряд
             template = repo.find_template(repo.base())
-            code = site_template.block(missing.get("metrika_id", ""), missing.get("yandex_verification", ""),
+            if old:  # в новой вставке остается и то, что уже стояло: без метатега Яндекс снимет подтверждение
+                values = {"metrika_id": str(self.counter), "yandex_verification": self.uin or self._stored_uin(old)}
+            else:
+                values = missing
+            code = site_template.block(values.get("metrika_id", ""), values.get("yandex_verification", ""),
                                        template.path)
-            site_template.insert(template.text, code)  # проверка до записи в журнал
+            before = {"code": old} if old else {}
+            _change(before)(template.text, code)  # проверка до записи в журнал
             self.guard("install_repo")
-            op_id = self.open_op("install_repo", {}, {"path": template.path, "code": code, "repo": name})
+            op_id = self.open_op("install_repo", before, {"path": template.path, "code": code, "repo": name})
             if op_id is None:
                 return None
             op = self.last_op_by_id(op_id)
         else:
             self.guard("install_repo")
         try:
-            pull = _propose(repo, op.id.hex, op.after["path"], op.after["code"], site_template.insert, PR_TITLE,
+            pull = _propose(repo, op.id.hex, op.after["path"], op.after["code"], _change(op.before), PR_TITLE,
                             PR_BODY)
         except site_template.TemplateError as e:
             # ветка и запрос ищутся по метке операции: повтор после обрыва второго запроса не создаст
@@ -845,6 +891,12 @@ class Pass:
         self.need("approve_repo_pr", number=pull.number, url=_pull_url(name, pull.number))
         return None
 
+    def _stored_uin(self, code: str) -> str:
+        """Код Вебмастера этого сайта, если он уже стоит в нашей вставке."""
+        with self.factory() as db:
+            uin = values_of(site_of(db, self.client_id))["verification_code"]
+        return uin if uin and site_template.has_value(code, "yandex_verification", uin) else ""
+
     def last_op_by_id(self, op_id) -> SiteSetupOp:
         with self.factory() as db:
             op = db.get(SiteSetupOp, op_id)
@@ -854,8 +906,10 @@ class Pass:
     # --- итог ---
 
     def finish(self) -> None:
-        """Записать итог прохода, если аренда наша и согласие не отозвали (иначе только отпустить аренду)."""
-        moment = now()
+        """Записать итог прохода, если аренда наша и согласие не отозвали (иначе только отпустить аренду). Пока шел
+        проход, счетчик, аккаунт Яндекса или согласие могли смениться: ответы о прежнем к новому не относятся.
+        Смена счетчика и аккаунта заканчивается на строке настройки (nudge), ее блокировки здесь достаточно."""
+        moment, fresh = now(), False
         with self.factory() as db:
             row = db.scalar(select(SiteSetup).where(
                 SiteSetup.site_id == self.site_id, SiteSetup.lease_token == self.lease).with_for_update())
@@ -865,16 +919,16 @@ class Pass:
             row.lease_token = row.lease_until = None
             if row.status == "active" and row.host == self.host:
                 row.checked_at = row.updated_at = moment
-                if self.code_seen and row.code_seen_at is None:
-                    row.code_seen_at, self.progress = moment, True
-                if self.data_seen and row.data_seen_at is None:
-                    row.data_seen_at, self.progress = moment, True
-                    fresh = True
-                else:
-                    fresh = False
-                row.needs = self.needs
-                if row.consent_at != self.consent_at:
-                    row.next_at = moment  # за время прохода согласие изменили: сразу еще раз с новым списком
+                counter = db.scalar(select(Site.metrika_counter_id).where(Site.id == self.site_id))
+                same = (row.consent_at == self.consent_at and counter == self.counter and self.same_account(db))
+                if same:
+                    if self.code_seen and row.code_seen_at is None:
+                        row.code_seen_at, self.progress = moment, True
+                    if self.data_seen and row.data_seen_at is None:
+                        row.data_seen_at, self.progress, fresh = moment, True, True
+                    row.needs = self.needs
+                if not same or row.next_at != self.next_at:  # nudge во время прохода: его повода проход не видел
+                    row.next_at = moment
                 elif row.data_seen_at is not None and self.wm_state == "VERIFIED" and not self.needs:
                     row.status, row.next_at, row.checks = "done", None, 0
                 else:
@@ -882,8 +936,6 @@ class Pass:
                     usual = DELAYS[min(row.checks, len(DELAYS) - 1)]
                     delay = SOON if self.soon and row.checks <= SOON_CHECKS else usual
                     row.next_at = moment + timedelta(seconds=delay)
-            else:
-                fresh = False
             db.commit()
         if fresh:
             self.deps.collect(self.client_id, ("metrika",))
@@ -891,7 +943,8 @@ class Pass:
     def release(self) -> None:
         with self.factory() as db:
             db.execute(update(SiteSetup).where(
-                SiteSetup.site_id == self.site_id, SiteSetup.lease_token == self.lease, SiteSetup.status == "active")
+                SiteSetup.site_id == self.site_id, SiteSetup.lease_token == self.lease, SiteSetup.status == "active",
+                SiteSetup.next_at.is_not_distinct_from(self.next_at))  # nudge во время прохода не отодвигаем
                 .values(next_at=func.now() + _seconds(timedelta(seconds=DELAYS[1]))))
             _drop_lease(db, self.site_id, self.lease)
 
@@ -904,6 +957,17 @@ PR_BODY = ("Echo AI предлагает добавить в шаблон сай
 UNDO_TITLE = "Echo AI: убрать счетчик Метрики и код подтверждения"
 UNDO_BODY = ("Отмена в кабинете Echo AI: из шаблона убирается вставка между метками `echo-ai-setup:start` и "
              "`echo-ai-setup:end`.\n")
+
+
+def _change(before: dict):
+    """Как менять шаблон: первая вставка или замена прежней нашей (before["code"])."""
+    old = before.get("code")
+    return (lambda text, code: site_template.replace(text, old, code)) if old else site_template.insert
+
+
+def _has(have: dict, want: dict, op: SiteSetupOp) -> bool:
+    """Стоят ли в плагине значения want. Смотрим только те, что меняла операция: остальные мог вписать человек."""
+    return all(have[k] == want[k] for k in want if op.before[k] != op.after[k])
 
 
 def _pull_url(repo: str, number: int) -> str:
@@ -1248,22 +1312,41 @@ def _undo_wordpress(factory, deps, op) -> tuple[str | None, dict]:
     with deps.wordpress(loaded[0]) as adapter:
         try:
             have = adapter.connect_state()["values"]
-            if have == op.before:
+            if _has(have, op.before, op):
                 return None, {}
-            if have != op.after:
+            if not _has(have, op.after, op):
                 return "changed_since", {}
-            adapter.connect_write(op.after, op.before)
+            adapter.connect_write(have, {k: op.before[k] if op.before[k] != op.after[k] else v
+                                         for k, v in have.items()})
         except EditError as e:
-            if e.code == "not_found":  # плагин удалили: код с сайта ушел вместе с ним
-                return None, {}
+            if e.code == "not_found":  # плагин удалили или закрыли REST API, а код он все еще выводит: решает страница
+                return _undo_seen_on_page(factory, deps, op), {}
             if e.code == "conflict":
                 return "changed_since", {}
             if not e.sent:
                 return "no_access" if e.code in ("auth", "forbidden") else "undo_unavailable", {}
         try:  # исход подтверждает чтение
-            return (None if adapter.connect_state()["values"] == op.before else "undo_unavailable"), {}
+            return (None if _has(adapter.connect_state()["values"], op.before, op) else "undo_unavailable"), {}
         except EditError:
             return "undo_unavailable", {}
+
+
+def _undo_seen_on_page(factory, deps, op) -> str | None:
+    """Плагин не отвечает. None: нашего кода на главной уже нет. Есть или страницу не прочитать: отмены не было."""
+    with factory() as db:
+        url = site_of(db, op.client_id).url
+    if not site_check.try_acquire():
+        return "undo_unavailable"
+    try:
+        view = site_check.view_of(deps.probe(url), url)
+    finally:
+        site_check.release()
+    counters, tags = view.get("counters") or {}, view.get("verification") or {}
+    if view.get("status") != "ok" or counters.get("status") in (None, "no_data"):
+        return "undo_unavailable"
+    metrika = op.after["metrika_id"] != op.before["metrika_id"] and op.after["metrika_id"] in counters.get("ids", ())
+    tag = op.after["yandex_verification"] != op.before["yandex_verification"] and tags.get("yandex") is not False
+    return "plugin_silent" if metrika or tag else None
 
 
 def _undo_repo(factory, deps, op) -> tuple[str | None, dict]:

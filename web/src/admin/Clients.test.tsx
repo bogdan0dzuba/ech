@@ -817,7 +817,7 @@ describe("Клиенты: владелец, почта, контакт и дуб
 
 it("переходит из списка клиента к обслуживанию с доступом к пакетам без финансов", async () => {
   const row = item("service");
-  const me = { user: { id: "u", display_name: "Дарья", yandex_login: "d", email: null, yandex_linked: true }, client: { id: "c", name: "К", slug: "k" }, platform_role: "admin", membership_role: "owner", admin_sections: ["clients", "service_packages"], connections: [], site: null };
+  const me = { user: { id: "u", display_name: "Помощник", yandex_login: "helper", email: null, yandex_linked: true }, client: { id: "c", name: "К", slug: "k" }, platform_role: "admin", membership_role: "owner", admin_sections: ["clients", "service_packages"], connections: [], site: null };
   const getServicePackage = vi.fn().mockResolvedValue({ package: null, plans: [] });
   const getServiceActivation = vi.fn().mockResolvedValue({ site_id: null, package_id: null, enabled: false, eligible: false, reason: null, sites: [{ id: "s1", url: "https://a.ru" }] });
   render(

@@ -12,12 +12,16 @@ const SERVICE_ERRORS: Record<string, string> = {
   service_hold: "Обслуживание приостановлено. Сначала возобновите его.",
   site_not_found: "Сайт не найден у этого клиента. Обновите карточку.",
   publishing_paused: "Публикации стоят на паузе. Сначала снимите паузу.",
+  package_exhausted: "Все статьи пакета опубликованы.",
+  monthly_limit: "Лимит этого месяца исчерпан. Выпуск продолжится в следующем месяце пакета.",
   package_ended: "Срок тарифа закончился. Назначьте действующий пакет.",
   site_changed: "Адрес сайта изменился. Обновите карточку и проверьте адрес.",
   package_changed: "Тариф уже изменен другим сотрудником. Обновите карточку.",
   assignment_changed: "Тариф уже изменен другим сотрудником. Обновите карточку.",
   autopublish_enabled: "Сначала выключите автопубликацию.",
   package_unchanged: "Этот тариф уже назначен с указанной датой.",
+  bad_start_replace: "При замене выберите дату от начала текущего пакета до сегодняшнего дня.",
+  carry_too_large: "Остаток слишком велик для переноса. Обратитесь к владельцу.",
   bad_start: "Проверьте дату начала тарифа.",
   plan_not_found: "Тариф не найден. Обновите список.",
   plan_inactive: "Тариф в архиве. Выберите действующий тариф.",
@@ -41,7 +45,6 @@ export default function ServiceActivationPanel({ clientId, name, onClose }: { cl
   const [siteId, setSiteId] = useState("");
   const [planId, setPlanId] = useState("");
   const [start, setStart] = useState(todayMsk());
-  const [carry, setCarry] = useState(true);
   const [confirm, setConfirm] = useState(false);
   const [busy, setBusy] = useState(false);
   const [reauth, setReauth] = useState(false);
@@ -81,7 +84,7 @@ export default function ServiceActivationPanel({ clientId, name, onClose }: { cl
   function assign() {
     if (!selectedPlan || !start) return;
     if (pkg && !confirm) return setConfirm(true);
-    void run(() => api.setServicePackage(clientId, { expected_package_id: pkg?.id ?? null, plan_id: selectedPlan.id, started_on: start, carry_over: carry }), "Тариф назначен. Проверьте оплату перед включением публикации.");
+    void run(() => api.setServicePackage(clientId, { expected_package_id: pkg?.id ?? null, plan_id: selectedPlan.id, started_on: start, carry_over: true }), "Тариф назначен. Проверьте оплату перед включением публикации.");
   }
 
   return (
@@ -107,7 +110,7 @@ export default function ServiceActivationPanel({ clientId, name, onClose }: { cl
         </select>
         <label htmlFor="service-start">Дата начала</label>
         <input id="service-start" type="date" value={start} disabled={busy || activation.enabled} onChange={(e) => { setStart(e.target.value); setConfirm(false); }} />
-        {pkg && <label className="small"><input type="checkbox" checked={carry} disabled={busy || activation.enabled} onChange={(e) => { setCarry(e.target.checked); setConfirm(false); }} /> Перенести остаток прежнего тарифа</label>}
+        {pkg && <p className="small muted">При замене остаток оплаченных статей сохранится.</p>}
         {confirm && <Banner kind="warn">Текущий пакет будет заменен. Подтвердите замену.</Banner>}
         <div className="row">
           <button className="btn primary sm" disabled={busy || activation.enabled || !selectedPlan || !start} onClick={assign}>{confirm ? "Да, заменить тариф" : "Назначить платный тариф"}</button>
@@ -126,7 +129,7 @@ export default function ServiceActivationPanel({ clientId, name, onClose }: { cl
             </select>
           </>
         )}
-        <p className="small muted">Одна готовая статья в день. Публикация начинается без согласования с клиентом в пределах срока оплаченного пакета.</p>
+        <p className="small muted">До одной готовой статьи в сутки без согласования с клиентом. После окончания срока выйдет только остаток полностью оплаченного пакета.</p>
         {!activation.eligible && activation.reason && <p className="small">{SERVICE_ERRORS[activation.reason] ?? "Условия публикации не выполнены. Обновите карточку."}</p>}
         {activation.enabled && activation.site_id && activation.package_id ? (
           <button className="btn danger sm" disabled={busy} onClick={() => void run(() => api.setServiceActivation(clientId, { site_id: activation.site_id!, site_url: activation.sites.find((s) => s.id === activation.site_id)?.url ?? "", package_id: activation.package_id!, enabled: false }), "Автопубликация выключена.")}>Выключить автопубликацию</button>

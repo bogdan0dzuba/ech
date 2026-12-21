@@ -1,6 +1,6 @@
 """Разрешение автопубликации для конкретного проекта, пакета и адреса сайта."""
 import uuid
-from datetime import date, datetime, time
+from datetime import date, datetime, time, timedelta
 
 from sqlalchemy import Boolean, ForeignKey, String, func, select
 from sqlalchemy.orm import Mapped, Session, mapped_column
@@ -22,8 +22,20 @@ class ServiceActivation(Base):
     enabled: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
 
 
+def _published(db: Session, client_id, start: date, end: date) -> int:
+    """Вышедшие статьи сайта за отрезок [start, end) по Москве."""
+    low = datetime.combine(start, time.min, tzinfo=sp.MSK)
+    high = datetime.combine(end, time.min, tzinfo=sp.MSK)
+    return db.scalar(select(func.count(func.distinct(Publication.article_id)))
+                     .join(Article, Article.id == Publication.article_id)
+                     .where(Publication.client_id == client_id, Article.client_id == client_id,
+                            Article.withdrawn_at.is_(None), Publication.channel == "site",
+                            Publication.status == "published", Publication.published_at >= low,
+                            Publication.published_at < high)) or 0
+
+
 def eligibility(db: Session, client_id, site_id, package_id, on: date, *, lock=False) -> str | None:
-    """Причина отказа. Предоплата допускает настройку до начала, но не публикацию."""
+    """Причина отказа. После срока разрешена сдача остатка только по действующему назначению."""
     client = db.scalar(select(Client).where(Client.id == client_id))
     if client is None:
         return "not_found"
@@ -39,9 +51,27 @@ def eligibility(db: Session, client_id, site_id, package_id, on: date, *, lock=F
         return "paid_package_required"
     last = sp.last_day(pkg)
     if on > last:
-        return "package_ended"
+        activation = db.get(ServiceActivation, client_id, populate_existing=True)
+        if not (activation and activation.enabled and activation.site_id == site_id and
+                activation.package_id == package_id and activation.site_url == site.url):
+            return "package_ended"
     if not covers_service(db, pkg, max(pkg.started_on, min(on, last)), on, lock=lock):
         return "payment_required"
+    if on < pkg.started_on:
+        return None  # настройка до старта по предоплате
+    published = _published(db, client_id, pkg.started_on, on + timedelta(days=1))
+    if published >= pkg.opening_balance + pkg.term_months * pkg.articles_per_month:
+        return "package_exhausted"
+    # Невыпущенное за прошлые месяцы переносится. Компенсационные дни объем не увеличивают.
+    month = pkg.term_months
+    for n in range(1, pkg.term_months + 1):
+        _, high = sp.month_window(pkg.started_on, n)
+        if on < high:
+            month = n
+            break
+    due = pkg.opening_balance + month * pkg.articles_per_month
+    if published >= due:
+        return "monthly_limit"
     return None
 
 
@@ -56,19 +86,4 @@ def allowed(db: Session, client_id, site_id, on: date) -> bool:
     if eligibility(db, client_id, site_id, activation.package_id, on) is not None:
         return False
     pkg = sp.open_package(db, client_id)
-    if pkg is None or not pkg.started_on <= on <= sp.last_day(pkg) or sp.remaining_of(db, pkg, at=on) <= 0:
-        return False
-    # Месяц считается от даты начала пакета, как в учете услуги.
-    for n in range(1, pkg.term_months + 1):
-        low, high = sp.month_window(pkg.started_on, n)
-        if low <= on < high:
-            start = datetime.combine(low, time.min, tzinfo=sp.MSK)
-            end = datetime.combine(high, time.min, tzinfo=sp.MSK)
-            count = db.scalar(select(func.count(func.distinct(Publication.article_id)))
-                              .join(Article, Article.id == Publication.article_id)
-                              .where(Publication.client_id == client_id, Article.client_id == client_id,
-                                     Article.withdrawn_at.is_(None), Publication.channel == "site",
-                                     Publication.status == "published", Publication.published_at >= start,
-                                     Publication.published_at < end))
-            return count < pkg.articles_per_month
-    return False
+    return pkg is not None and pkg.started_on <= on

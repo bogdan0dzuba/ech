@@ -136,6 +136,8 @@ def assign_package(client_id: str, body: PackageBody, admin: Admin = Depends(req
                    db: Session = Depends(get_db)):
     try:
         client = _locked(db, client_id)
+        if not body.carry_over:
+            raise HTTPException(422, "carry_required")
         if not _DATE.fullmatch(body.started_on):
             raise ValueError
         started = date.fromisoformat(body.started_on)

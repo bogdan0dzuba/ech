@@ -72,7 +72,7 @@ def test_no_post_without_matching_consent(db, monkeypatch, stop):
     assert pub(db, aid, "tg").status == "pending"
 
 
-@pytest.mark.parametrize("change", ["disable", "domain", "revoke", "pause"])
+@pytest.mark.parametrize("change", ["disable", "domain", "revoke", "pause", "version"])
 def test_check_again_after_page_probe(db, monkeypatch, change):
     row, aid = ready(db, monkeypatch)
     checks = []
@@ -85,6 +85,8 @@ def test_check_again_after_page_probe(db, monkeypatch, change):
             db.scalar(select(Site).where(Site.client_id == row.client_id)).url = "https://another.example"
         if change == "revoke":
             row.status = "needs_action"
+        if change == "version":
+            db.get(ArticleVariant, pub(db, aid, "tg").variant_id).content_sha256 = "0" * 64
         if change == "pause":
             content.set_pause(db, row.client_id, user_id=None, role="admin", reason="пауза", now=T0)
         db.commit()
@@ -136,3 +138,17 @@ def test_owner_connects_once_and_bot_receives_only_new_article(web, db, bot, mon
     assert len(sent) == site.calls == 1 and str(sent[0]["chat_id"]) == str(BOT_CHAT)
     assert "https://kuhni.ru/kak-vybrat/?utm_source=tg" in sent[0]["text"]
     assert pub(db, aid, "tg").status == "published"
+
+
+@pytest.mark.parametrize("declined", [True, False])
+def test_auto_does_not_override_reimport_or_decline(db, monkeypatch, declined):
+    row, aid = ready(db, monkeypatch)
+    if declined:
+        assert content.decline_channel(db, row.client_id, aid, "tg", user_id=None, role="client", now=T0)
+        db.commit()
+        imp(db, row.client_id, variants=(variant("vk"),))
+    imp(db, row.client_id, variants=(variant(body="Другой текст {{article_url}}"), variant("vk")))
+    worker, site, adapter, _ = setup_worker(lambda url: True)
+    for _ in range(3):
+        worker.run_once()
+    assert site.calls == 1 and not adapter.items

@@ -34,7 +34,7 @@ from .base import fit_target
 from .content import PUBLISHED_FILE_REMOVED, audit, lock_client
 from .marker import TOKEN_LEN, VariantError, article_link, channel_key, host_belongs, sha256_text
 
-CHANNELS = ("tg",)  # каналы, где анонс уходит сам; ВКонтакте добавится вместе с подключением сообщества
+CHANNELS = ("tg", "vk")  # каналы, где анонс уходит сам
 WINDOW = timedelta(days=7)  # старше: новость устарела, анонс не готовим
 BATCH = 200
 

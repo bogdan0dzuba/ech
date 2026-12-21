@@ -14,6 +14,7 @@ import { QuickSite } from "./QuickSite";
 import AccessInvite from "./AccessInvite";
 import { BriefPartIfMoved } from "./BriefPart";
 import { TelegramAccess } from "./TelegramAccess";
+import { VkAccess } from "./VkAccess";
 import "./connections-screen.css";
 
 /** Ответ сервера для карточки: загружается, не получен или готов. Сбой не прячет остальные карточки. */
@@ -234,6 +235,7 @@ export function Connections() {
         <AccessInvite />
         {/* ключ: при смене проекта код и найденный канал сбрасываются */}
         <TelegramAccess key={`${me.client.id}:${me.membership_role}:${Boolean(me.support)}`} />
+        <VkAccess key={`vk:${me.client.id}:${me.membership_role}:${Boolean(me.support)}`} />
         {/* каналы публикации рядом с подключением блога при включенном «О компании» (решение 935, раздел 6.5) */}
         <BriefPartIfMoved section="channels" />
       </div>

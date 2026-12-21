@@ -19,7 +19,7 @@ TABLES = (
     "publisher_guard, team_alert_chat, "
     "email_challenge, password_attempt, user_password, admin_access, access_grant, platform_setting, "
     "platform_audit_log, platform_secret, "
-    "wp_credential, repo_blob_approval, repo_access, tg_channel, channel_autopost, "
+    "wp_credential, repo_blob_approval, repo_access, tg_channel, vk_channel, channel_autopost, "
     "publication, article_variant, article_media, article, audit_log, "
     "deletion_request, "
     "brief_export, "

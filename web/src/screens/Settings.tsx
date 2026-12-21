@@ -166,6 +166,7 @@ export default function Settings() {
 
       <Group title="Публикации">
         <TelegramRow />
+        <VkRow />
         {me.site && <Row id="blog-connect" title="Блог" value={blog && (blog.tone ? <Badge tone={blog.tone}>{blog.title}</Badge> : blog.title)}><BlogConnect onStatus={setBlog} /></Row>}
         <Row id="publishing" title="Пауза публикаций" value={paused === null ? null : paused === "error" ? "Нет данных" : paused ? <Badge tone="warn">На паузе</Badge> : "Выключена"}>
           <PublishingCard onPaused={setPaused} />
@@ -270,6 +271,19 @@ function Row({ id, title, value, children }: { id: string; title: string; value?
       <div className="set-body">{children}</div>
     </details>
   );
+}
+
+/** Сообщество ВКонтакте: состояние и переход в «Подключения», как у Telegram-канала. */
+function VkRow() {
+  const api = useApi();
+  const me = useMe();
+  const q = useAsync(() => api.getVkAccess(), [api, me.client.id]);
+  const value = q.status === "loading" ? "" : q.status === "error" ? "Нет данных"
+    : q.data.status === "active" ? q.data.group ?? "Подключено"
+    : q.data.status === "needs_action" ? <Badge tone="warn">Нужно действие</Badge> : "Не подключено";
+  const head = <><span className="set-name">Сообщество ВКонтакте</span><span className="set-value">{value}</span></>;
+  if (!isOwner(me)) return <div className="set-row set-plain" data-setting="vk"><div className="set-head">{head}</div></div>;
+  return <div className="set-row" data-setting="vk"><Link className="set-head" to="/connect#vk">{head}</Link></div>;
 }
 
 /** Канал подключается в «Подключениях»: здесь только состояние и переход. */

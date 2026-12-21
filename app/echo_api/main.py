@@ -79,6 +79,7 @@ from echo_api import (
     team_routes,
     tg_routes,
     traffic_sources_routes,
+    vk_routes,
     webmaster_routes,
     weekly_report_routes,
     wp_routes,
@@ -197,6 +198,7 @@ app.include_router(wp_routes.router)  # доступ к сайту на WordPres
 app.include_router(publish_connection_routes.router)  # единый статус подключения публикации
 app.include_router(repo_routes.router)  # доступ к репозиторию сайта (решение 131, этап 3)
 app.include_router(github_app_routes.router)  # тот же доступ через GitHub App Echo AI (этап 5, Issue #757)
+app.include_router(vk_routes.router)  # сообщество ВКонтакте клиента (Issue #1131)
 app.include_router(tg_routes.router)  # бот и канал Telegram клиента (Issue #109)
 app.include_router(google_routes.router)  # Search Console и GA4 клиента (Issue #332)
 app.include_router(articles_routes.router)

@@ -75,6 +75,8 @@ def test_post_is_exact_and_guid_stable():
     ({"error": {"error_code": 5, "error_msg": "test-token"}}, 200, Rejected),
     ({"error": {"error_code": 15}}, 200, Rejected),
     ({"error": {"error_code": 6}}, 200, NotSent),
+    ({"error": {"error_code": 1}}, 200, Unknown),
+    ({"error": {"error_code": 9}}, 200, Unknown),
     ({"error": {"error_code": 10}}, 200, Unknown),
     ({"response": {"post_id": True}}, 200, Unknown),
     ({"response": {"post_id": 0}}, 200, Unknown),
@@ -258,3 +260,22 @@ def test_whole_call_deadline_is_unknown():
     finally:
         release.set()
         vk.close()
+
+
+@pytest.mark.parametrize("bad", ["[club1|Имя]", "[https://a.example|Имя]", "*id1 (Имя)", "@club1 (Имя)", "@durov"])
+def test_mentions_never_get_out(bad):
+    vk = channel(lambda _: pytest.fail("запрос ушел"))
+    with pytest.raises(Rejected, match="упоминание"):
+        vk.publish(outgoing(body="Анонс %s %s" % (bad, link())))
+
+
+def test_call_fits_adapter_contract_and_access_refusal_stops_the_run():
+    from echo_api.publishing.vk_channel import CALL_DEADLINE
+
+    assert CALL_DEADLINE <= 120
+    got = []
+    vk = channel(lambda _: httpx.Response(200, json={"error": {"error_code": 15}}), on_access_problem=got.append)
+    assert vk.ready() == ""
+    with pytest.raises(Rejected):
+        vk.publish(outgoing())
+    assert got == ["no_wall_right"] and vk.ready() == "vk_access"

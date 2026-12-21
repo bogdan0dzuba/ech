@@ -294,7 +294,21 @@ class Path1(Base):
         self.commit("первая тема")
         self.run_once(GOOD, PASS)
         self.assertEqual(self.reasons()["shop-a", "skipped"], "first_topic_missing")
-        self.assertEqual(self.articles(), ["content/shop-b/2026-12/01-pervaya.md"])
+        self.assertEqual((self.code, self.articles()), (1, ["content/shop-b/2026-12/01-pervaya.md"]))
+
+    def test_stopped_or_refused_named_topic_is_red(self):
+        (self.seed / "author.toml").write_text(CONFIG + '\n[first]\nshop-a = "vtoraya"\n', encoding="utf-8")
+        self.commit("первая тема")
+        self.answer = ("capped", 0)
+        self.run_once(clients=["shop-a"])
+        self.assertEqual((self.code, self.reasons()["shop-a", "skipped"]), (1, "server:capped"))
+        self.answer = ("ok", None)
+        self.run_once(GOOD, review("заблокировано"), clients=["shop-a"])
+        self.run_once(clients=["shop-a"])
+        self.assertEqual((self.code, self.reasons()["shop-a", "skipped"]), (1, "first_topic_stopped"))
+        ac.release(self.last.state, self.works()[0]["id"][:12], self.now)
+        self.run_once(GOOD, PASS, clients=["shop-a"])
+        self.assertEqual((self.code, self.articles()), (0, ["content/shop-a/2026-12/01-vtoraya.md"]))
 
 
 class Money(Base):
@@ -317,6 +331,52 @@ class Money(Base):
         self.assertEqual(cycle.run(), 1)
         self.assertEqual((model.calls, cycle.log[-1]["reason"]), ([], "журнал изменил другой запуск"))
         self.assertEqual(len(self.articles()), 1)
+
+    def test_two_runs_in_one_second_pay_once(self):
+        date = {"GIT_AUTHOR_DATE": "2026-12-21T21:35:00Z", "GIT_COMMITTER_DATE": "2026-12-21T21:35:00Z"}
+        with mock.patch.dict("os.environ", date):  # без метки запуска оба коммита резерва совпали бы до байта
+            one, two = Model(GOOD, KeyboardInterrupt()), Model(GOOD, PASS)
+            late = self.cycle(two, clients=["shop-a"])
+            one.before = lambda: None if len(one.calls) > 1 else self.assertEqual(late.run(), 1)
+            with self.assertRaises(KeyboardInterrupt):
+                self.cycle(one, clients=["shop-a"]).run()
+        self.assertEqual((two.calls, late.log[-1]["reason"]), ([], "журнал изменил другой запуск"))
+
+    def test_price_named_by_router_is_counted(self):
+        def reply(cost):
+            model = Model(GOOD, PASS)
+
+            def send(*args):
+                resp = model(*args)
+                if "usage" in resp:
+                    resp["usage"]["cost"] = cost
+                return resp
+            return model, send
+        for cost, code, calls in ((0.5, 0, 2), ("0.000001", 0, 2), (60, 1, 1), (float("nan"), 0, 2), (True, 0, 2), (-5, 0, 2)):
+            with self.subTest(cost=cost):
+                self.fresh()
+                model, send = reply(cost)
+                self.assertEqual((self.cycle(send, clients=["shop-a"]).run(), len(model.calls)), (code, calls))
+                self.assertEqual(self.used(), Decimal("60") if cost == 60 else Decimal(1) if cost == 0.5 else Decimal("0.1014"))
+        self.assertEqual(self.works()[0]["phase"], "delivered")
+
+    def test_broken_characters_in_answer(self):
+        self.run_once(lambda q: good(q) + "\ud800", GOOD, PASS, clients=["shop-a"])
+        self.assertEqual((self.code, self.model.roles(), len(self.articles())), (0, ["author", "author", "editor"], 1))
+
+    def test_failure_on_one_client_leaves_others_and_journal(self):
+        real = ac.Cycle.evaluate
+
+        def broken(cycle, inp, *args):
+            if inp.client == "shop-a":
+                raise RuntimeError("текст клиента")
+            return real(cycle, inp, *args)
+        with mock.patch.object(ac.Cycle, "evaluate", broken):
+            self.run_once(GOOD, GOOD, PASS)
+        self.assertEqual((self.code, self.reasons()["shop-a", "error"]), (1, "RuntimeError"))
+        self.assertEqual(self.articles(), ["content/shop-b/2026-12/01-pervaya.md"])
+        self.run_once(PASS, clients=["shop-a"])  # оплаченный ответ автора не пропал
+        self.assertEqual((self.code, self.model.roles()), (0, ["editor"]))
 
     def test_killed_after_answer_continues_without_paying_again(self):
         cycle = self.cycle(Model(GOOD, KeyboardInterrupt()), clients=["shop-a"])
@@ -549,6 +609,36 @@ class Delivery(Base):
         self.assertEqual(self.articles(), ["content/shop-a/2026-12/01-pervaya.md", "content/shop-a/2026-12/02-vtoraya.md"])
         self.assertEqual({w["topic"]: w["reason"] for w in self.works()}, {"pervaya": "found_in_main", "vtoraya": None})
 
+    def test_article_removed_by_hand_is_not_written_again(self):
+        self.run_once(GOOD, PASS, clients=["shop-a"])
+        sh(self.seed, "pull", "-q", "origin", "main")
+        (self.seed / self.articles()[0]).unlink()
+        self.commit("статья снята")
+        self.run_once(GOOD, PASS, clients=["shop-a"])
+        self.assertEqual(self.articles(), ["content/shop-a/2026-12/01-vtoraya.md"])
+        ac.release(self.last.state, next(w["id"] for w in self.works() if w["topic"] == "pervaya"), self.now)
+        self.run_once(GOOD, PASS, clients=["shop-a"])
+        self.assertIn("content/shop-a/2026-12/02-pervaya.md", self.articles())
+
+    def test_topic_left_plan_with_same_mark(self):
+        with mock.patch.object(ac.Cycle, "pay", autospec=True, side_effect=Money.pay_once(ac.Cycle.pay)):
+            self.run_once(GOOD, clients=["shop-a"])
+        p = self.seed / "content" / "shop-a" / "plan.tsv"
+        p.write_text("".join(x for x in p.read_text(encoding="utf-8").splitlines(True) if "pervaya" not in x), encoding="utf-8")
+        self.commit("план руками")
+        self.run_once(GOOD, PASS, clients=["shop-a"])
+        self.assertEqual(self.articles(), ["content/shop-a/2026-12/01-vtoraya.md"])
+        self.assertEqual({w["topic"]: w["reason"] for w in self.works()}, {"pervaya": "topic_gone", "vtoraya": None})
+
+    def test_broken_file_stops_only_its_client(self):
+        bad = self.seed / "content" / "shop-a" / "2026-12"
+        bad.mkdir()
+        (bad / "01-staraya.md").write_bytes(b"---\ntitle: \xff\xfe\n---\n")
+        self.commit("файл не в UTF-8")
+        self.run_once(GOOD, PASS)
+        self.assertEqual(self.reasons()["shop-a", "skipped"], "client_files_broken")
+        self.assertIn("content/shop-b/2026-12/01-pervaya.md", self.articles())
+
     def test_unmarked_plan_is_refused(self):
         p = self.seed / "content" / "shop-a" / "plan.tsv"
         p.write_text(plan(["pervaya"]).replace("# plan_sha=", "# x="), encoding="utf-8")
@@ -592,6 +682,20 @@ class Topics(Base):
     def test_bad_portion_repeats_only_itself(self):
         self.run_once(topics("как хранить посуду"), "мусор", topics("какой выбрать цоколь"), clients=["shop-a"], topics_total=30)
         self.assertEqual((len(self.model.calls), len(self.files())), (3, 1))
+
+    def test_pushed_but_not_recorded_set_is_found(self):
+        real = ast_.State.save
+
+        def save(state, message):
+            if message.startswith("Итог"):
+                raise ast_.StateError("обрыв")
+            return real(state, message)
+        with mock.patch.object(ast_.State, "save", save):
+            self.run_once(topics("как хранить посуду"), clients=["shop-a"], topics_total=10)
+        self.now += dt.timedelta(days=1)
+        self.run_once(topics("чем мыть фасады"), clients=["shop-a"], topics_total=10)
+        self.assertEqual((self.model.calls, len(self.files())), ([], 1))
+        self.assertEqual([(w["phase"], w["reason"]) for w in self.works()], [("delivered", "found_in_main")])
 
     def test_trial_does_not_order_topics(self):
         self.run_once(topics("как хранить посуду"), mode="trial")

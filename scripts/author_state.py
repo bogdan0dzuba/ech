@@ -6,7 +6,8 @@
 
 Запись о намерении уходит на GitHub до платного запроса, ответ сразу после него. Каждая запись это обычный push без
 принудительной перезаписи: если ветку успел продвинуть другой запуск, push отклоняется и платный запрос не отправляется.
-Так ветка служит и замком на все проекты. Ветка в main не вливается, доставка статей ее не видит.
+Метка запуска делает коммиты двух запусков разными даже в одну секунду, поэтому «уже есть» от GitHub это только свой
+коммит. Так ветка служит и замком на все проекты. Ветка в main не вливается, доставка статей ее не видит.
 
 Потерянный журнал сам не создается: пустой обнулил бы расход месяца. Создание только явное (`init`).
 """
@@ -17,6 +18,7 @@ import json
 import re
 import subprocess
 import time
+import uuid
 from pathlib import Path
 
 from author_ledger import Ledger
@@ -75,6 +77,7 @@ class State:
     def __init__(self, repo: Path, path: Path, *, create: bool = False):
         """repo: клон ech-content с правом записи. path: каталог, куда положить рабочую копию журнала."""
         self.path = Path(path)
+        self.run = uuid.uuid4().hex
         tip = remote_tip(repo, BRANCH)
         if create:
             if tip:
@@ -97,7 +100,7 @@ class State:
         git(self.path, "add", "-A")
         if not git(self.path, "status", "--porcelain"):
             return
-        git(self.path, "commit", "-q", "-m", message)
+        git(self.path, "commit", "-q", "-m", f"{message}\n\nEcho-Run: {self.run}")
         parent = git(self.path, "rev-parse", "-q", "--verify", "HEAD^", check=False) or None
         for attempt in range(3):
             if attempt:
@@ -112,6 +115,11 @@ class State:
                 raise StateError("журнал изменил другой запуск")
         raise StateError("запись журнала не подтверждена")
 
+    def discard(self) -> None:
+        """Убрать недописанное после сбоя: дальше журнал ровно такой, какой подтвержден на GitHub."""
+        git(self.path, "reset", "-q", "--hard", "HEAD")
+        git(self.path, "clean", "-fdq")
+
     def _file(self, work: dict) -> Path:
         return self.path / "works" / work["client"] / f"{work['topic']}-{work['id'][:12]}.json"
 
@@ -119,7 +127,7 @@ class State:
         work["updated_at"] = stamp(now)
         p = self._file(work)
         p.parent.mkdir(parents=True, exist_ok=True)
-        p.write_text(json.dumps(work, ensure_ascii=False, indent=1, sort_keys=True) + "\n", encoding="utf-8")
+        p.write_bytes((json.dumps(work, ensure_ascii=False, indent=1, sort_keys=True) + "\n").encode())
 
     def works(self, client: str | None = None) -> list[dict]:
         """Все работы. Поврежденный файл останавливает запуск: без него не видно, что уже оплачено."""

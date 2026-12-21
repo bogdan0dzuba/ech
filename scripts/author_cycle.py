@@ -25,7 +25,9 @@ import hashlib
 import json
 import os
 import re
+import shutil
 import sys
+import tempfile
 import time
 import tomllib
 import urllib.error
@@ -208,11 +210,19 @@ class Input:
 
 
 def read_input(repo: Path, client: str, now: dt.datetime) -> Input:
+    """Вход одного клиента. Файл не в UTF-8 останавливает только его."""
+    try:
+        return _read_input(repo, client, now)
+    except UnicodeDecodeError:
+        raise Refusal("client_files_broken") from None
+
+
+def _read_input(repo: Path, client: str, now: dt.datetime) -> Input:
     try:
         cdir = ga.client_dir(repo, client)
         queue = cq.client_item(repo, cdir, {})  # ветки gen/ этот исполнитель не использует
         brief, _ = ga.read_brief(cdir)
-    except (ga.GenError, UnicodeDecodeError):
+    except ga.GenError:
         raise Refusal("no_input") from None
     findings: list = []
     loaded = ca.load_client(cdir, findings)
@@ -252,6 +262,11 @@ def set_queries(cdir: Path, brief_sha: str) -> list:
     return out
 
 
+def writable(inp: Input) -> list:
+    """Темы плана, которые пишет исполнитель: новые и без отметки ymyl."""
+    return [t.slug for t in inp.topics if t.ymyl == "нет" and t.decision == "новая"]
+
+
 def free_topics(inp: Input) -> int:
     """Сколько тем набора не занято ни планом, ни статьей: из них сервер соберет следующий месяц."""
     taken = {at.st.topic_key(q) for q in inp.queries}
@@ -272,6 +287,26 @@ def new_work(inp: Input, kind: str, topic: str, now: dt.datetime, tries: int) ->
 
 def close(work: dict, phase: str, reason: str | None = None) -> None:
     work["phase"], work["reason"] = phase, reason
+
+
+def plain(text) -> tuple[str, bool]:
+    """(текст, цел ли он). Суррогаты из ответа модели не записать ни в файл, ни в журнал: такой ответ негодный."""
+    if not isinstance(text, str):
+        return "", True
+    clean = text.encode("utf-8", "replace").decode()
+    return clean, clean == text
+
+
+def named_cost(usage: dict) -> Decimal | None:
+    """Цена, которую назвал сам роутер (usage.cost). Не число или меньше нуля: ее нет."""
+    value = usage.get("cost") if isinstance(usage, dict) else None
+    if isinstance(value, bool) or not isinstance(value, (int, float, str)):
+        return None
+    try:
+        cost = Decimal(str(value))
+    except ArithmeticError:
+        return None
+    return cost if cost.is_finite() and 0 <= cost < 1_000_000 else None
 
 
 @dataclass
@@ -447,8 +482,12 @@ class Cycle:
         now, inp = self._now(), read_input(self.repo, client, self._now())
         works = self.state.works(client)
         for w in [w for w in works if w["phase"] == "open"]:
-            if w["kind"] == "articles" and w["topic"] in inp.have:
-                close(w, "delivered", "found_in_main")  # push статьи прошел, запись о нем не успела
+            commit = self.pushed(w)
+            if commit or (w["kind"] == "articles" and w["topic"] in inp.have):
+                close(w, "delivered", "found_in_main")  # push в main прошел, запись о нем не успела
+                w["commit"] = commit
+            elif w["kind"] == "articles" and w["topic"] not in writable(inp):
+                close(w, "stale", "topic_gone")  # план поправили, не сменив отметку
             elif w["brief_sha"] != inp.brief_sha or (w["kind"] == "articles" and w["plan_sha"] != inp.plan_sha):
                 close(w, "stale", "input_changed")
             else:
@@ -466,28 +505,42 @@ class Cycle:
         tries = sum(w["base"] == work["base"] for w in works)
         return (new_work(inp, kind, topic, now, tries) if tries else work), inp
 
+    def pushed(self, work: dict) -> str | None:
+        """Коммит этой работы в main: id работы стоит в сообщении каждого коммита исполнителя."""
+        out = git(self.repo, "log", "--format=%H", "--fixed-strings", f"--grep=Echo-Work: {work['id']}",
+                  "refs/remotes/origin/main", "--", f"content/{work['client']}/")
+        return out.splitlines()[0] if out else None
+
     def choose(self, inp: Input, works: list) -> tuple[str, str]:
-        """(вид, тема) новой работы. Остановленная тема сама не повторяется, пока ее не разрешит `release`."""
-        closed = {w["topic"] for w in works if w["phase"] == "stopped" and w["brief_sha"] == inp.brief_sha}
+        """(вид, тема) новой работы. Остановленная тема и статья, которую удалили из main руками, сами не повторяются,
+        пока их не разрешит `release`."""
+        stopped = {w["topic"] for w in works if w["phase"] == "stopped" and w["brief_sha"] == inp.brief_sha}
+        written = {w["topic"] for w in works if w["phase"] == "delivered" and w["kind"] == "articles"}
         plan = inp.queue.get("plan")
         if plan == "ok":
-            todo = [t.slug for t in inp.topics if t.slug not in inp.have and t.ymyl == "нет" and t.decision == "новая"
-                    and t.slug not in closed]
+            todo = [t for t in writable(inp) if t not in inp.have | stopped | written]
+            want = self.first_topic(inp.client, works)
+            if want and want not in inp.have:  # названную владельцем первую тему другой не заменять
+                if want in stopped:
+                    raise Refusal("first_topic_stopped")
+                if want not in todo:
+                    raise Refusal("first_topic_missing")
+                return "articles", want
             if todo:
-                want = self.cfg.first.get(inp.client)
-                if want and want not in inp.have and not any(w["phase"] == "delivered" for w in works):
-                    if want not in todo:
-                        raise Refusal("first_topic_missing")  # названную владельцем первую тему другой не заменять
-                    return "articles", want
                 return "articles", todo[0]
         reason = inp.queue.get("reason")
         refill = plan == "ok" and free_topics(inp) < len(inp.topics)
         if self.cfg.mode == "on" and (inp.queue.get("action") == "topics" or refill):
             topic = "topics-" + self.today().strftime("%Y-%m")
-            if topic in closed or any(w["topic"] == topic and w["brief_sha"] == inp.brief_sha for w in works):
+            if topic in stopped or any(w["topic"] == topic and w["brief_sha"] == inp.brief_sha for w in works):
                 raise Refusal("topics_this_month")
             return "topics", topic
         raise Refusal("plan_done" if plan == "ok" else reason or "topics_off")
+
+    def first_topic(self, client: str, works: list) -> str | None:
+        """Тема из [first], пока у клиента нет ни одной переданной статьи."""
+        done = any(w["phase"] == "delivered" and w["kind"] == "articles" for w in works)
+        return None if done else self.cfg.first.get(client)
 
     # --- допуск ---
 
@@ -573,11 +626,13 @@ class Cycle:
         try:
             resp = router.chat(payload, f"{work['id'][:12]}-{n}")
             choice = resp["choices"][0]
-            text, finish = choice["message"].get("content"), choice.get("finish_reason")
-            billed = resp["usage"].get("cost")  # если роутер сам называет цену, она остается для сверки
-            step.update(status="ok", text=text if isinstance(text, str) else "", finish=str(finish)[:40],
-                        usage=ga.usage_of(resp), billed=billed if isinstance(billed, (int, float, str)) else None)
-            cost = Decimal(router.attempts[-1]["cost_rub"]).quantize(Decimal("0.000001"), rounding=ROUND_CEILING)
+            text, whole = plain(choice["message"].get("content"))
+            billed = named_cost(resp["usage"])
+            step.update(status="ok", text=text, finish=plain(str(choice.get("finish_reason")))[0][:40] if whole else "bad_text",
+                        usage=ga.usage_of(resp), billed=None if billed is None else str(billed))
+            # Роутер назвал больше, чем вышло по каталогу: расходом считается его сумма.
+            cost = max(Decimal(router.attempts[-1]["cost_rub"]), billed or Decimal(0)).quantize(
+                Decimal("0.000001"), rounding=ROUND_CEILING)
         except (ga.GenError, KeyError, IndexError, TypeError, AttributeError) as e:
             error, cost = e, self.failed(step, router)
         if step["status"] in ("unknown", "held"):
@@ -592,6 +647,8 @@ class Cycle:
                   usage=step.get("usage"))
         if error is not None and step["status"] in ("refused", "held"):
             raise Halt("роутер отказал: " + step["error"])
+        if error is None and cost > amount:
+            raise Halt("роутер насчитал больше резерва")
 
     @staticmethod
     def failed(step: dict, router: GuardedRouter) -> Decimal | None:
@@ -618,13 +675,13 @@ class Cycle:
     def evaluate(self, inp: Input, topic: ga.Topic, title: str, description: str, body: str) -> tuple[str, list]:
         """Файл статьи и замечания: правила репозитория и сверка величин и ссылок с брифом."""
         rel, text = self.place(inp, topic, title, description, body)
-        path = self.repo / rel
-        path.parent.mkdir(exist_ok=True)
-        path.write_text(text, encoding="utf-8", newline="\n")
-        try:
-            found = ca.run(self.repo / "content", {rel}, self.today(), self.rules, self.repo)
-        finally:
-            path.unlink()
+        # Правила видят копию каталога одного клиента: испорченный файл соседа чужую статью не останавливает.
+        with tempfile.TemporaryDirectory() as tmp:
+            shutil.copytree(inp.cdir, Path(tmp) / "content" / inp.client, symlinks=True)
+            path = Path(tmp) / rel
+            path.parent.mkdir(exist_ok=True)
+            path.write_text(text, encoding="utf-8", newline="\n")
+            found = ca.run(Path(tmp) / "content", {rel}, self.today(), self.rules, Path(tmp))
         findings = [{"level": f.level, "code": f.code, "message": f.message} for f in found]
         urls = [p[0] for p in at.pages_of(inp.pages)]
         return text, findings + [{k: f[k] for k in ("level", "code", "message")}
@@ -675,7 +732,7 @@ class Cycle:
         work, inp = self.pick(client)
         topic = next((t for t in inp.topics if t.slug == work["topic"]), None) if work["kind"] == "articles" else None
         while True:
-            if topic is not None:
+            if work["kind"] == "articles":
                 move = next_article_move(work, inp, topic, self.rules,
                                          lambda *parts: self.evaluate(inp, topic, *parts))
             else:
@@ -704,6 +761,12 @@ class Cycle:
             return str(e)
         return "ok"
 
+    def refused(self, client: str, reason: str) -> None:
+        """Клиент пропущен. Пока ждет названная владельцем первая тема, пропуск виден красным запуском."""
+        self.note(client, "skipped", reason=reason)
+        if reason.startswith(("first_topic", "server:")) and self.first_topic(client, self.state.works(client)):
+            self.stopped += 1
+
     def run(self) -> int:
         """Код 0: все по плану, 1: остановлена работа или запуск, нужен взгляд человека."""
         self.recover()
@@ -720,7 +783,13 @@ class Cycle:
                 try:
                     left -= self.advance(client)
                 except Refusal as e:
-                    self.note(client, "skipped", reason=str(e))
+                    self.refused(client, str(e))
+                except (Halt, StateError):
+                    raise
+                except Exception as e:  # noqa: BLE001 - сбой на данных одного клиента не останавливает остальных
+                    self.state.discard()
+                    self.stopped += 1
+                    self.note(client, "error", reason=type(e).__name__)  # текст ошибки может нести данные клиента
         except LimitReached as e:
             self.note("-", "limit", reason=str(e))
         except (Halt, StateError) as e:
@@ -760,10 +829,10 @@ def status(state: State, repo: Path, cfg: Config, now: dt.datetime) -> dict:
 
 
 def release(state: State, ident: str, now: dt.datetime) -> str:
-    """Человек сверил остановленную работу и разрешает начать ее заново. Расход прежних запросов остается в журнале."""
+    """Человек сверил остановленную работу или удалил статью и разрешает начать заново. Прежний расход остается."""
     found = [w for w in state.works() if re.fullmatch(r"[0-9a-f]{12,64}", ident) and w["id"].startswith(ident)]
-    if len(found) != 1 or found[0]["phase"] != "stopped":
-        raise Halt("нет одной остановленной работы с таким id")
+    if len(found) != 1 or found[0]["phase"] not in ("stopped", "delivered"):
+        raise Halt("нет одной закрытой работы с таким id")
     close(found[0], "stale", "released:" + str(found[0]["reason"]))
     state.put(found[0], now)
     state.save(f"Повтор разрешен: {found[0]['client']}")
@@ -806,6 +875,8 @@ def main(argv=None) -> int:
                 result = {"log": cycle.log, "status": status(state, a.repo, cfg, now)}
     except (Halt, StateError, LedgerError) as e:
         result, code = {"halt": str(e)}, 1
+    except Exception as e:  # noqa: BLE001 - текст чужой ошибки может нести данные клиента
+        result, code = {"halt": "сбой " + type(e).__name__}, 1
     print(json.dumps(result, ensure_ascii=False, indent=1))
     return code
 

@@ -334,8 +334,9 @@ def test_guards_of_public_and_cabinet_routes(web, staff, phone):
     assert phone.get("/api/access-link").status_code == 401
     bare = {"Origin": ORIGIN}  # без проекта вкладки: выбор мог смениться в другой вкладке
     assert web.get("/api/access-link", headers=bare).status_code == 409
-    assert web.post("/api/access-link", headers=bare, json={"domain": HOST}).json() == {"error": "select_project"}
-    assert web.post("/api/access-link/revoke", headers=bare, json={"domain": HOST}).status_code == 409
+    for path in ("", "/revoke"):  # у человека два проекта: запись без проекта вкладки отклоняет общее правило (1261)
+        resp = web.post("/api/access-link" + path, headers=bare, json={"domain": HOST})
+        assert resp.status_code == 400 and resp.json() == {"error": "project_required"}
     for value in ("other.org", "exa mple", "a" * 200):
         resp = web.post("/api/access-link", headers=staff, json={"domain": value})
         assert resp.status_code == 409 and resp.json() == {"error": "site_changed"}

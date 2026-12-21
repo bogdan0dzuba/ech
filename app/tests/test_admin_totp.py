@@ -408,11 +408,12 @@ def test_deletion_request_needs_fresh_code(owner, db, monkeypatch):
     ввода кода, свежий вход без кода ее не дает."""
     secret, _ = enroll(owner)
     age(db, 11, "mfa_at")
-    r = owner.post("/api/me/deletion-request", json={"confirm": "удалить"}, headers=H)
+    tab = {**H, "X-Echo-Project": owner.get("/api/me").json()["client"]["id"]}  # админ пишет с проектом вкладки (#623)
+    r = owner.post("/api/me/deletion-request", json={"confirm": "удалить"}, headers=tab)
     assert (r.status_code, r.json()) == (403, {"error": "reauth_required"})
     later(monkeypatch, 30)
     assert owner.post("/api/account/totp/verify", json={"code": code_now(secret)}, headers=H).status_code == 200
-    r = owner.post("/api/me/deletion-request", json={"confirm": "удалить"}, headers=H)
+    r = owner.post("/api/me/deletion-request", json={"confirm": "удалить"}, headers=tab)
     assert r.status_code == 201, r.text
 
 

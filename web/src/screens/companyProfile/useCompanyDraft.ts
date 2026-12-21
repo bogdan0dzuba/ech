@@ -107,7 +107,7 @@ export function useCompanyDraft({ canWrite }: { canWrite: boolean }) {
     conflicts: 0,
     fails: 0,
     /** Проект вкладки при открытии экрана: правки пишутся только в него (после смены проекта заголовок уже другой). */
-    project: activeProject(),
+    project: null as string | null,
     /** Идет подтверждение: автосохранение ждет его, а не шлет PATCH со старой версией. */
     confirming: null as Promise<unknown> | null,
     /** Сервер не умеет сохранять (501 до пакета П2): правки остаются на экране, автосохранение не повторяется. */
@@ -414,6 +414,8 @@ export function useCompanyDraft({ canWrite }: { canWrite: boolean }) {
   useEffect(() => {
     const st = r.current;
     st.alive = true;
+    // Не при отрисовке: проект вкладки меняется вместе с экранами (session.tsx, Issue #623), и во время отрисовки он прежний.
+    st.project = activeProject();
     (async () => {
       try {
         const s = await fetchState();

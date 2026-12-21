@@ -134,6 +134,10 @@ async def guard(request: Request, call_next):
     response = await call_next(request)
     if path.startswith(("/api/", "/auth/", "/access-link")):
         response.headers["Cache-Control"] = "no-store"
+    served = getattr(request.state, "echo_served", None)  # клиент запроса из api_routes.current (A10-01, #623)
+    if served is not None:
+        response.headers[api_routes.CLIENT_HEADER] = served[0]
+        response.headers[api_routes.SUPPORT_HEADER] = "1" if served[1] else "0"
     return response
 
 
@@ -164,7 +168,8 @@ class SplitCORS:
             app, allow_origins=[cabinet_origin], allow_credentials=True,
             allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE"],
             # заголовки: проект вкладки (решение 107) и аккаунт вкладки (смена аккаунта, docs/ACCOUNT-SWITCH.md)
-            allow_headers=["Content-Type", "X-Echo-Project", "X-Echo-Account"])
+            allow_headers=["Content-Type", "X-Echo-Project", "X-Echo-Account"],
+            expose_headers=["X-Echo-Client", "X-Echo-Support"])  # клиент ответа: кабинет сверяет с вкладкой (#623)
         self.public = CORSMiddleware(app, allow_origins=public_origins, allow_credentials=False,
                                      allow_methods=["GET", "POST"], allow_headers=["Content-Type"],
                                      expose_headers=["Retry-After", "Content-Disposition"])

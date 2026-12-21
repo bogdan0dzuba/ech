@@ -94,19 +94,42 @@ def account(
     return Account(user, sess)
 
 
+# Ответ каждого маршрута с `current` называет клиента, по которому он выполнен, и признак поддержки (A10-01, Issue
+# #623): кабинет сверяет их с проектом вкладки и при расхождении отбрасывает ответ и перечитывает /api/me. Заголовки
+# ставит `guard` в main.py, в том числе на ответы с ошибкой.
+CLIENT_HEADER = "X-Echo-Client"
+SUPPORT_HEADER = "X-Echo-Support"
+_READ = ("GET", "HEAD")
+
+
+def _asked(request: Request) -> str:
+    raw = request.headers.get(projects.HEADER)
+    return raw.strip() if raw is not None else ""
+
+
+def _served(request: Request, client, support: bool) -> None:
+    request.state.echo_served = (str(client.id), support)
+
+
 def _project_of(request: Request, db: Session, user) -> tuple:
     """Проект запроса из членств человека (решение 107): заголовок вкладки, иначе cookie «по умолчанию», иначе самый
     старый. Проект из заголовка, где человека нет, и несуществующий неразличимы: 404 project_not_found. Устаревший
-    id в cookie молча заменяется самым старым проектом: так бывает после выхода человека из проекта."""
+    id в cookie молча заменяется самым старым проектом: так бывает после выхода человека из проекта.
+
+    Изменяющий запрос без заголовка (A10-01, Issue #623) у человека с несколькими проектами и у админа платформы
+    (у него бывает режим «поддержка» в другой вкладке и его конец) получает 400 project_required: проект по cookie или
+    самый старый мог бы оказаться не тем, что показан на экране. У человека с одним проектом выбора нет."""
     items = projects.memberships(db, user)
     if not items:
         raise HTTPException(403, "no_client")
-    asked = request.headers.get(projects.HEADER)
-    if asked is not None and asked.strip():
-        found = projects.find(items, asked.strip())  # непонятный id не равен «без заголовка»
+    asked = _asked(request)
+    if asked:
+        found = projects.find(items, asked)  # непонятный id не равен «без заголовка»
         if found is None:
             raise HTTPException(404, "project_not_found")
         return found
+    if request.method not in _READ and (len(items) > 1 or user.platform_role in support_mod.ADMIN_ROLES):
+        raise HTTPException(400, "project_required")
     hint = projects.parse_id(request.cookies.get(projects.COOKIE))
     return projects.pick(items, hint) or items[0]
 
@@ -140,10 +163,17 @@ def current(
     if support is not None and not mfa.session_ok(db, user, sess):
         support = None  # с подключенным приложением чужой кабинет только из сессии с кодом (Issue #64): иначе свой
     if support is not None:  # режим «поддержка»: кабинет выбранного клиента, только чтение (Issue #90)
-        support_mod.restrict(db, request, support, user)
         client = db.get(Client, support.client_id)
         if client is None:
             raise HTTPException(403, "no_client")
+        _served(request, client, True)
+        # Вкладка своего проекта при поддержке в другой вкладке (A10-01, Issue #623): заголовок другого проекта не
+        # подменяется клиентом поддержки, а дает 409, и вкладка перечитывает /api/me. /api/me отвечает всегда: он
+        # и показывает вкладке, что браузер в режиме поддержки.
+        asked = _asked(request)
+        if asked and request.url.path != "/api/me" and projects.parse_id(asked) != support.client_id:
+            raise HTTPException(409, "project_mismatch")
+        support_mod.restrict(db, request, support, user)
         cur = Current(user, sess, client, "support")
         cur.support = support
         return cur
@@ -152,6 +182,7 @@ def current(
         # super_admin это клиент «Echo AI». /api/me отвечает всегда: по admin_mfa кабинет покажет ввод кода
         mfa.check_session(db, user, sess)
     client, role = _project_of(request, db, user)
+    _served(request, client, False)
     if request.url.path != "/api/me":  # /api/me грузит и админка (SessionProvider): это не активность в кабинете
         mark_active(db, user.id, client.id)
     if touched:  # срок в базе продлен: браузеру выдаем cookie на новый срок

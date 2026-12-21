@@ -45,7 +45,7 @@ def complete(provider: str, scope: str | None) -> bool:
 def _requested(provider: str):
     # Сервис не прислал список прав (Яндекс при полной выдаче, Google по документации присылает всегда): выдано все,
     # что просило согласие; подключение просит все права чтения сразу, Google вместе с GA4 (решение подключения 19.12)
-    return (g.requested_for(True) or ()) if provider == GOOGLE else y.SCOPES
+    return (g.requested_for(True) or ()) if provider == GOOGLE else (*y.SCOPES, *y.write_scopes())
 
 
 REFRESH_MARGIN = 120  # секунд до конца срока, когда токен обновляем
@@ -104,6 +104,10 @@ def save_tokens(db: Session, client_id, user_id, provider_uid: str, tokens, prov
     conn.updated_at = conn.refreshed_at = now()
     # новое подключение: прежние итоги проверки и отметка оповещения к нему не относятся (новый сбой должен прийти нам)
     conn.check_failures, conn.checked_at, conn.check_result, conn.alert_kind = 0, None, None, None
+    if provider == PROVIDER:
+        from echo_api import site_setup  # site_setup -> connections: импорт на месте, без цикла
+
+        site_setup.nudge(db, client_id)  # настройка сайта ждала подключения или права (Issue #1207)
     db.commit()
     return conn
 

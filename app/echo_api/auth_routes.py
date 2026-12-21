@@ -64,7 +64,7 @@ def start(body: StartBody, settings: Settings = Depends(get_settings)):
     try:
         url, nonce = y.start(
             y.state_key(), client_ref(settings), flow_id, svc.NoNonceStore(),
-            optional_scopes=(y.EMAIL_SCOPE,) if settings.yandex_email else ()
+            optional_scopes=((y.EMAIL_SCOPE,) if settings.yandex_email else ()) + y.write_scopes()
         )
     except y.OAuthError:
         return JSONResponse({"error": "oauth_failed"}, status_code=503)  # ключи приложения не заданы
@@ -205,7 +205,7 @@ def _finish_connect(request, query, nonce, db, settings, gateway, connected=None
         tokens = gateway.exchange_code(query["code"], required=required)
         if statistics and tokens.scope is None:
             # При полной выдаче Яндекс может опустить scope. Состав известен из подписанного режима.
-            tokens.scope = " ".join(required)
+            tokens.scope = " ".join((*required, *y.write_scopes()))
         info = gateway.user_info(tokens.access_token)
         connections.save_tokens(db, client.id, user.id, info.uid, tokens)
     except y.ScopesMissing:

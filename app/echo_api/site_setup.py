@@ -1,0 +1,1366 @@
+"""Настройка сайта под ключ (Issue #1207, docs/SITE-SETUP.md): от подключенного Яндекса до «данные идут».
+
+Один проход (`run`) делает все, что можно сделать сейчас, и записывает, что нужно от человека:
+1. счетчик Метрики: берет подходящий, найденный на сайте или создает новый (право metrika:write и выключатель
+   ECHO_METRIKA_WRITE=on, иначе просит создать самому);
+2. Вебмастер: берет сайт из аккаунта или добавляет, читает код подтверждения, запускает проверку, когда код на сайте;
+3. код на сайте: блог на нашем поддомене, плагин Echo AI на WordPress, запрос на изменение в репозиторий GitHub (нужно
+   отдельное согласие, сливает владелец); у остальных движков готовые значения и инструкция;
+4. наблюдение: сервер сам смотрит главную страницу и числа Метрики с растущим промежутком и общим сроком.
+
+Правила:
+- Без согласия (`site_setup.consent_*`, список действий для этого хоста) ничего не создается, не пишется и сайт ради
+  настройки не читается. Перед каждой внешней записью согласие, сайт, остановка клиента (service_hold) и аренда прохода
+  перечитываются (`Pass.guard`); время берется в этот момент, а не в начале прохода.
+- Строка журнала (`site_setup_op`) фиксируется до внешней записи (sent). Исход неизвестен: unknown, решает чтение,
+  запись вслепую не повторяется. Сбой до записи операцией не считается: следующий проход попробует снова.
+- Блокировок базы на время сети нет. Один проход на сайт: аренда с меткой, условный UPDATE.
+- Отмена (`undo`) возвращает только то, что поставили на сайт мы и что с тех пор не изменилось. От срока и отзыва
+  согласия не зависит. Созданное в аккаунте клиента (счетчик, сайт в Вебмастере) не удаляется.
+- Подключение по ссылке (поля delegated_domain и write_consent_at): в аккаунт клиента пишем только с write_consent_at и
+  только для сайта с этим именем.
+- GA4 не создается и на сайт не ставится (решения 802 и 1044), Search Console ждет проверки приложения Google (#343,
+  #357): здесь их нет. Правка записей клиента это другой механизм (site_edit, решение 109), он не используется.
+Журнал службы: id клиента и короткие коды, без номеров, адресов и ответов сервисов."""
+import hashlib
+import io
+import logging
+import os
+import sys
+import threading
+import time
+import uuid
+import zipfile
+from concurrent.futures import ThreadPoolExecutor
+from datetime import timedelta
+from pathlib import Path
+from zoneinfo import ZoneInfo
+
+from sqlalchemy import func, or_, select, text, update
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm import Session
+
+from echo_api import (
+    blog,
+    connections,
+    crypto,
+    first_collect,
+    lead_goals,
+    repo_access,
+    resource_match,
+    service_hold,
+    site_check,
+    wp_credentials,
+)
+from echo_api import github_app as app_gh
+from echo_api import webmaster as wm
+from echo_api import yandex_oauth as y
+from echo_api.models import AppUser, AuditLog, Client, Site, SiteSetup, SiteSetupOp, now
+from echo_api.publishing import site_template
+from echo_api.publishing.wordpress import EditError, WordPressAdapter
+from echo_api.yandex_api import MAX_ITEMS, UIN_RE, ApiError, host_of
+
+log = logging.getLogger("echo_api.site_setup")
+
+CONSENT_VERSION = "2026-12-21.1"  # меняется вместе с любым текстом CONSENT: прежнее согласие новых действий не дает
+CONSENT = {
+    "counter_create": "Создать счетчик Яндекс Метрики в вашем аккаунте, если подходящего нет. Вебвизор будет выключен.",
+    "webmaster_add": "Добавить сайт в Яндекс Вебмастер вашего аккаунта и подтвердить права на него.",
+    "install_blog": "Поставить счетчик на ваш блог, который ведет Echo AI.",
+    "install_wordpress": "Передать номер счетчика и код подтверждения плагину Echo AI на вашем WordPress.",
+    "install_repo": ("Отправить в репозиторий сайта запрос на изменение шаблона: код счетчика и код подтверждения. "
+                     "На сайт он попадет, только когда вы его примете."),
+    "counter_new": "Создать новый счетчик, хотя на сайте может стоять другой, к которому у вас нет доступа.",
+}
+SEPARATE = ("install_repo", "counter_new")  # в общее согласие не входят, человек отмечает их отдельно
+LINK_ACTIONS = frozenset(("counter_create", "webmaster_add"))
+INSTALL = ("install_blog", "install_wordpress", "install_repo")
+
+LEASE = timedelta(minutes=15)  # проход: проба до 33 с, до десяти вызовов Яндекса по 20 с, WordPress или GitHub до 100 с
+DEADLINE = timedelta(days=30)  # дольше сами не смотрим: expired, кнопка «Продолжить»
+DELAYS = (120, 600, 1800, 3600, 3 * 3600, 6 * 3600, 12 * 3600, 24 * 3600)  # секунд до следующего прохода без перемен
+SOON = 60  # секунд: исход записи неизвестен или занят лимит частоты
+SOON_CHECKS = 5  # столько проходов подряд, дальше обычный промежуток
+HELD_DELAY = timedelta(hours=6)  # клиент остановлен (service_hold)
+RECONCILE_AFTER = timedelta(minutes=15)  # счетчика нет в списке дольше этого после обрыва: он не создан
+CREATE_PER_DAY = 3  # начатых созданий счетчика на сайт за сутки
+CHECK_INTERVAL = 30  # секунд между нажатиями «Проверить сейчас»
+DATA_DAYS = 7  # за сколько дней смотрим визиты
+HIDDEN_AFTER = 3  # проходов подряд код поставлен, а на главной его нет: просим проверить кэш
+JOURNAL_LIMIT = 30
+MAX_CHOICES = 10
+MSK = ZoneInfo("Europe/Moscow")
+SWEEP_INTERVAL, SWEEP_FIRST, SWEEP_BATCH, WORKERS = 60, 45, 50, 3
+OPEN = ("sent", "unknown")
+PLUGIN_DIR = Path(__file__).parent / "assets" / "wp-plugin" / "echo-ai-connect"
+
+
+class Refused(Exception):
+    """Запрос кабинета отклонен. code для кабинета, status HTTP."""
+
+    def __init__(self, code: str, status: int = 409, retry_after: int | None = None):
+        super().__init__(code)
+        self.code, self.status, self.retry_after = code, status, retry_after
+
+
+class Stopped(Exception):
+    """Дальше писать нельзя: согласие отозвано, сайт сменился, клиент остановлен или аренду взял другой проход."""
+
+
+class Deps:
+    """Внешние вызовы прохода. Тесты подменяют (настоящих запросов нет)."""
+
+    @staticmethod
+    def factory():
+        from echo_api.database import session_factory
+
+        return session_factory()
+
+    @staticmethod
+    def yandex():
+        from echo_api.gateway import YandexGateway
+        from echo_api.yandex_api import YandexApi
+
+        return YandexGateway(), YandexApi()
+
+    @staticmethod
+    def probe(url: str) -> dict:
+        return site_check.run_probe(url)
+
+    @staticmethod
+    def wordpress(creds):
+        # секрет метки записей здесь не нужен: адаптер только читает и пишет значения плагина
+        return WordPressAdapter(creds, marker_secret=os.urandom(32))
+
+    @staticmethod
+    def repo(token: str, repo: str):
+        return site_template.TemplateRepo(site_template.GitHubClient(token, repo))
+
+    @staticmethod
+    def github_app():
+        return app_gh.get_gateway()
+
+    @staticmethod
+    def collect(client_id, sources) -> None:
+        first_collect.safely(client_id, sources)
+
+
+class Runner:
+    def __init__(self, workers: int = WORKERS):
+        self._pool = ThreadPoolExecutor(max_workers=workers, thread_name_prefix="site-setup")
+
+    def submit(self, fn) -> None:
+        self._pool.submit(fn)
+
+
+class InlineRunner:
+    """Для тестов: выполняет сразу."""
+
+    def submit(self, fn) -> None:
+        fn()
+
+
+_runner = Runner()
+_deps = Deps()
+_queue_lock = threading.Lock()
+_queued: set = set()  # клиенты, чей проход уже ждет потока в этом процессе
+
+
+def get_runner():
+    return _runner
+
+
+def get_deps():
+    return _deps
+
+
+# ---------- общее ----------
+
+def site_of(db: Session, client_id) -> Site | None:
+    return db.scalar(select(Site).where(Site.client_id == client_id))
+
+
+def setup_of(db: Session, client_id, lock: bool = False) -> SiteSetup | None:
+    query = select(SiteSetup).where(SiteSetup.client_id == client_id)
+    if lock:
+        query = query.with_for_update().execution_options(populate_existing=True)
+    return db.scalar(query)
+
+
+def _seconds(value: timedelta):
+    return text("interval '%d seconds'" % int(value.total_seconds()))
+
+
+def _take_lease(db: Session, site_id) -> uuid.UUID | None:
+    """Аренда прохода или отмены (условный UPDATE по часам базы): None, если ее держит другой."""
+    token = uuid.uuid4()
+    done = db.execute(update(SiteSetup).where(
+        SiteSetup.site_id == site_id, or_(SiteSetup.lease_until.is_(None), SiteSetup.lease_until < func.now()))
+        .values(lease_token=token, lease_until=func.now() + _seconds(LEASE))).rowcount
+    db.commit()
+    return token if done == 1 else None
+
+
+def _account_mark(conn) -> str:
+    """Какой аккаунт Яндекса отвечал: сверка по другому аккаунту ложно сказала бы «счетчика нет». Сам id не хранится."""
+    return hashlib.sha256(("%s:%s" % (conn.id, conn.provider_uid)).encode()).hexdigest()[:16]
+
+
+def _may_write_account(conn, setup: SiteSetup) -> bool:
+    """Можно ли создавать в аккаунте клиента. Обычное подключение: кнопка владельца проекта. Подключение по ссылке:
+    только с согласием на запись и только для сайта, названного в ссылке."""
+    domain = getattr(conn, "delegated_domain", None)
+    if domain is None:
+        return setup.consent_source == "owner"
+    return getattr(conn, "write_consent_at", None) is not None and host_of(domain) == setup.host
+
+
+def _finish_op(db: Session, op_id, expect: tuple, status: str, **values) -> bool:
+    values.setdefault("error", None)
+    values["finished_at"] = func.now() if status in ("done", "failed") else None
+    done = db.execute(update(SiteSetupOp).where(SiteSetupOp.id == op_id, SiteSetupOp.status.in_(expect)).values(
+        status=status, updated_at=func.now(), **values)).rowcount
+    db.commit()
+    return done == 1
+
+
+def _last_op(db: Session, site_id, host: str, action: str) -> SiteSetupOp | None:
+    return db.scalar(select(SiteSetupOp).where(SiteSetupOp.site_id == site_id, SiteSetupOp.host == host,
+                                               SiteSetupOp.action == action)
+                     .order_by(SiteSetupOp.created_at.desc()).limit(1).execution_options(populate_existing=True))
+
+
+# ---------- проход ----------
+
+class Pass:
+    def __init__(self, deps, client_id, site: Site, setup: SiteSetup, lease: uuid.UUID):
+        self.deps, self.factory = deps, deps.factory()
+        self.client_id, self.site_id, self.lease = client_id, site.id, lease
+        self.url, self.host = site.url, setup.host
+        self.actions, self.consent_at = frozenset(setup.consent_actions), setup.consent_at
+        self.role, self.user_id = "client" if setup.consent_source == "owner" else "link", setup.consent_by
+        self.checks = setup.checks
+        self.needs: list[dict] = []
+        self.progress = self.soon = False
+        self.view = None  # свежая проба главной или None (нет данных)
+        self.token = self.api = self.conn = None
+        self.counter: int | None = None
+        self.uin = self.wm_state = None
+        self.wm_waiting = False  # код подтверждения еще не получен, но может появиться
+        self.code_seen = self.data_seen = False
+
+    # --- служебное ---
+
+    def need(self, code: str, **detail) -> None:
+        if all(n["code"] != code for n in self.needs):
+            self.needs.append({"code": code, **detail})
+
+    def guard(self, action: str | None = None) -> None:
+        """Прямо перед внешней записью: аренда наша, согласие на это действие действует, сайт тот же, клиент не
+        остановлен. Аренда продлевается. Иначе Stopped, ничего не пишем."""
+        with self.factory() as db:
+            row = db.execute(update(SiteSetup).where(
+                SiteSetup.site_id == self.site_id, SiteSetup.lease_token == self.lease, SiteSetup.status == "active")
+                .values(lease_until=func.now() + _seconds(LEASE))
+                .returning(SiteSetup.consent_actions, SiteSetup.host)).first()
+            url = db.scalar(select(Site.url).where(Site.id == self.site_id, Site.client_id == self.client_id))
+            held = service_hold.is_held(db, self.client_id)
+            db.commit()
+        if (row is None or row.host != self.host or url != self.url or held
+                or (action is not None and action not in row.consent_actions)):
+            raise Stopped()
+
+    def may_write(self) -> bool:
+        """Разрешена ли запись в аккаунт клиента; нет: просим согласие."""
+        with self.factory() as db:
+            setup = db.get(SiteSetup, self.site_id)
+            if setup is None or setup.status != "active":
+                raise Stopped()
+            if _may_write_account(self.conn, setup):
+                return True
+        self.need("write_consent")
+        return False
+
+    def open_op(self, action: str, before: dict, after: dict) -> uuid.UUID | None:
+        """Строка журнала до внешней записи. None: незаконченная операция этого вида уже есть."""
+        with self.factory() as db:
+            op = SiteSetupOp(client_id=self.client_id, site_id=self.site_id, host=self.host, action=action,
+                             status="sent", before=before, after=after, actor_role=self.role,
+                             actor_user_id=self.user_id)
+            db.add(op)
+            try:
+                db.commit()
+            except IntegrityError:
+                db.rollback()
+                return None
+            return op.id
+
+    def finish_op(self, op_id, status: str, **values) -> None:
+        with self.factory() as db:
+            _finish_op(db, op_id, OPEN, status, **values)
+        if status == "done":
+            self.progress = True
+
+    def last_op(self, action: str) -> SiteSetupOp | None:
+        """Последняя операция вида. sent при нашей аренде оставил оборванный проход: исход неизвестен."""
+        with self.factory() as db:
+            op = _last_op(db, self.site_id, self.host, action)
+            if op is not None and op.status == "sent":
+                _finish_op(db, op.id, ("sent",), "unknown", error="interrupted")
+                op = _last_op(db, self.site_id, self.host, action)
+            if op is not None:
+                db.expunge(op)
+            return op
+
+    # --- шаги ---
+
+    def work(self) -> None:
+        if not self.connect():
+            return
+        self.probe()
+        self.find_counter()
+        self.webmaster()
+        self.data()
+        self.install()
+
+    def connect(self) -> bool:
+        gateway, self.api = self.deps.yandex()
+        with self.factory() as db:
+            conn = connections.get(db, self.client_id)
+            if conn is None or conn.status == "revoked":
+                self.need("connect_yandex")
+                return False
+            if conn.status != "active":
+                self.need("reconnect_yandex")
+                return False
+            try:
+                self.token, _ = connections.access(db, conn, gateway)
+            except connections.TemporaryError:
+                self.soon = True
+                return False
+            except crypto.KeyUnavailable:
+                raise
+            except (y.OAuthError, crypto.CryptoError):
+                self.need("reconnect_yandex")
+                return False
+            db.refresh(conn)
+            db.expunge(conn)
+            self.conn = conn
+            return True
+
+    def probe(self) -> None:
+        """Главная страница сайта: свежая проба (общие пределы site_check) или недавний готовый результат."""
+        if not site_check.try_acquire():
+            self.soon = True
+            return
+        try:
+            with self.factory() as db:
+                claim = site_check.claim(db, self.client_id, self.host, self.url)
+            if claim.kind == "run":
+                try:
+                    view = site_check.view_of(self.deps.probe(self.url), self.url)
+                except Exception:  # noqa: BLE001 - проба не роняет проход: нет данных
+                    view = site_check.view_of({"status": "unavailable", "reason": "Внутренняя ошибка пробы"}, self.url)
+                with self.factory() as db:
+                    site_check.store(db, self.client_id, claim.slot, view)
+                self.view = view
+            elif claim.kind == "cached":
+                self.view = claim.view
+            else:  # пробу только что делал кабинет: ее результат и берем
+                with self.factory() as db:
+                    view = site_check.last(db, self.client_id)
+                if isinstance(view, dict) and host_of(view.get("url")) == self.host:
+                    self.view = view
+        finally:
+            site_check.release()
+
+    def _found(self, block: str) -> dict:
+        ok = self.view if isinstance(self.view, dict) and self.view.get("status") == "ok" else {}
+        value = ok.get(block)
+        return value if isinstance(value, dict) else {}
+
+    def find_counter(self) -> None:
+        with self.factory() as db:
+            self.counter = db.scalar(select(Site.metrika_counter_id).where(Site.id == self.site_id))
+        op = self.last_op("counter_create")
+        if self.counter is not None and (op is None or op.status not in OPEN):
+            return
+        try:
+            items = self.api.metrika_counters(self.token)
+        except ApiError as e:
+            if e.code == "token_rejected":
+                self.need("reconnect_yandex")
+            return
+        full = len(items) >= MAX_ITEMS  # список обрезан: «нет в списке» не значит «нет»
+        ids = frozenset(self._found("counters").get("ids") or ())
+        fits = [c for c in items if resource_match.counter_fits(c, self.url, ids)]
+        if op is not None and op.status in OPEN and not self._settle_create(op, fits, full):
+            return
+        if self.counter is not None:
+            return
+        free = self._free(fits)
+        in_code = [c for c in free if str(c["id"]) in ids]
+        one = free[0] if len(free) == 1 else in_code[0] if len(in_code) == 1 else None
+        if one is not None:
+            return self.attach(one["id"])
+        if free:
+            return self.need("choose_counter", counters=[{"id": str(c["id"]), "name": c["name"], "site": c["site"]}
+                                                         for c in free[:MAX_CHOICES]])
+        if fits:
+            return self.need("counter_in_other_project")
+        if full:
+            return self.need("create_counter", reason="list_full")
+        self.create_counter(ids)
+
+    def _free(self, fits: list) -> list:
+        """Без счетчиков, которые уже ведут другой проект этого же человека (правило выбора в кабинете)."""
+        owner = self.user_id or self.conn.created_by
+        with self.factory() as db:
+            user = db.get(AppUser, owner) if owner else None
+            if user is None:
+                return fits
+            others = resource_match.other_projects(db, user, self.client_id)
+            return [c for c in fits if resource_match.counter_holder(db, others, c) is None]
+
+    def _settle_create(self, op: SiteSetupOp, fits: list, full: bool) -> bool:
+        """Создание с неизвестным исходом решает только список счетчиков. True: операция закрыта."""
+        if op.before.get("account") != _account_mark(self.conn):
+            self.finish_op(op.id, "failed", error="account_changed")
+            return True
+        if fits:  # до создания подходящих не было (иначе бы не создавали)
+            self.finish_op(op.id, "done", resource=str(fits[0]["id"]))
+            return True
+        if full:
+            self.need("counter_unknown")
+            return False
+        if now() - op.created_at < RECONCILE_AFTER:
+            self.soon = True
+            return False
+        self.finish_op(op.id, "failed", error="not_created")
+        return True
+
+    def create_counter(self, ids: frozenset) -> None:
+        if "counter_new" not in self.actions:
+            status = self._found("counters").get("status")
+            if ids:
+                return self.need("foreign_counter", ids=sorted(ids))
+            if self.view is None:
+                self.soon = True
+                return None
+            if status == "not_determined":
+                return self.need("counter_maybe")
+            if status != "not_in_html":
+                return self.need("site_closed")
+        if "counter_create" not in self.actions or not y.write_enabled():
+            return self.need("create_counter", reason="manual")
+        if not self.may_write():
+            return None
+        with self.factory() as db:
+            started = db.scalar(select(func.count()).select_from(SiteSetupOp).where(
+                SiteSetupOp.site_id == self.site_id, SiteSetupOp.action == "counter_create",
+                SiteSetupOp.created_at > func.now() - text("interval '1 day'")))
+        if y.WRITE_SCOPE not in self.conn.scopes.split():
+            return self.need("grant_counter_write")
+        last = self.last_op("counter_create")
+        if (last is not None and last.status == "failed" and last.created_at >= self.consent_at
+                and last.error != "rate_limited"):
+            # отказ по существу: сам сервер не повторяет, повтор только новым нажатием (оно обновляет consent_at)
+            return self.need("grant_counter_write" if last.error == "forbidden" else "counter_failed")
+        if started >= CREATE_PER_DAY:
+            return self.need("counter_failed")
+        self.guard("counter_create")
+        op_id = self.open_op("counter_create", {"account": _account_mark(self.conn)}, {"site": self.host})
+        if op_id is None:
+            return None
+        try:
+            counter = self.api.metrika_create_counter(self.token, self.url, self.host)
+        except ApiError as e:
+            if e.code in ("forbidden", "rejected", "rate_limited", "bad_url", "token_rejected"):  # точно не создан
+                self.finish_op(op_id, "failed", error=e.code)
+                if e.code != "rate_limited":
+                    self.need({"forbidden": "grant_counter_write", "token_rejected": "reconnect_yandex"}.get(
+                        e.code, "counter_failed"))
+            else:
+                self.finish_op(op_id, "unknown", error=e.code)
+                self.soon = True
+            return None
+        self.finish_op(op_id, "done", resource=str(counter))  # номер в журнале остается при любом сбое дальше
+        return self.attach(counter)
+
+    def attach(self, counter: int) -> None:
+        """Записать счетчик в сайт проекта, только если его там все еще нет и сайт тот же."""
+        with self.factory() as db:
+            site = db.scalar(select(Site).where(Site.id == self.site_id, Site.client_id == self.client_id)
+                             .with_for_update())
+            if site is None or site.url != self.url:
+                raise Stopped()
+            if site.metrika_counter_id is None:
+                lead_goals.reset_on_counter_change(site, counter)
+                site.metrika_counter_id, site.updated_at = counter, now()
+                db.add(AuditLog(client_id=self.client_id, actor_user_id=self.user_id, actor_role="system",
+                                action="site_setup.counter", detail={"counter": str(counter)}))
+            self.counter = site.metrika_counter_id
+            db.commit()
+        self.progress = True
+        self.deps.collect(self.client_id, ("metrika",))
+
+    def webmaster(self) -> None:
+        with self.factory() as db:
+            site = site_of(db, self.client_id)
+            if wm.host_matches(site):  # сайт Вебмастера у проекта уже есть: добавление с неизвестным исходом закрыто
+                op = _last_op(db, self.site_id, self.host, "webmaster_add")
+                if op is not None and op.status in OPEN:
+                    _finish_op(db, op.id, OPEN, "done", resource=site.webmaster_host_id)
+                    db.refresh(site)
+            if site.wm_state == "VERIFIED" and wm.host_matches(site):
+                self.wm_state = "VERIFIED"
+                return
+            if "webmaster:verify" not in self.conn.scopes.split():
+                return self.need("grant_webmaster")
+            self.uin = site.wm_uin if wm.host_matches(site) else None
+            self.wm_waiting = self.uin is None
+            if not wm.allow_call(db, site):  # лимит частоты общий с кнопками Вебмастера
+                self.soon = True
+                return
+            before = site.webmaster_host_id
+            host_id = before if wm.host_matches(site) else None
+        try:
+            host_id = host_id or self._webmaster_host()
+            if host_id is None:
+                return
+            result = self.api.webmaster_verification(self.token, host_id)
+            if (result["state"] not in ("VERIFIED", "IN_PROGRESS") and result["uin"]
+                    and self._found("verification").get("yandex") is True and self.may_write()):
+                self.guard()  # код на главной: просим Яндекс проверить
+                try:
+                    result = self.api.webmaster_start_verification(self.token, host_id, "META_TAG")
+                except ApiError as e:
+                    if e.code != "already_in_progress":
+                        raise
+                    result = self.api.webmaster_verification(self.token, host_id)
+        except ApiError as e:
+            self._webmaster_error(e)
+            return
+        with self.factory() as db:
+            site = site_of(db, self.client_id)
+            if site is None or not wm.store(db, site, self.url, before, host_id, result):
+                raise Stopped()
+        self.uin = result["uin"] if result["uin"] and UIN_RE.fullmatch(result["uin"]) else None
+        self.wm_waiting, self.wm_state = self.uin is None, result["state"]
+        if result["state"] == "VERIFIED":
+            self.progress = True
+            self.deps.collect(self.client_id, ("webmaster",))
+        elif result["state"] == "IN_PROGRESS":
+            self.soon = True
+        elif result["state"] == "VERIFICATION_FAILED" and self._found("verification").get("yandex") is True:
+            self.need("webmaster_other_code")  # метатег на главной есть, но Яндекс его не принял
+
+    def _webmaster_error(self, e: ApiError) -> None:
+        if e.code == "token_rejected":
+            self.need("reconnect_yandex")
+        elif e.code == "forbidden":
+            self.need("grant_webmaster")
+        elif e.code == "hosts_limit":
+            self.need("webmaster_limit")
+        # остальное (сеть, лимит, непонятный ответ): следующий проход
+
+    def _webmaster_host(self) -> str | None:
+        """Сайт в Вебмастере аккаунта: подтвержденный, с тем же адресом, любой с этим именем; нет: добавить."""
+        fits = [h for h in self.api.webmaster_hosts(self.token) if resource_match.webmaster_fits(h, self.url)]
+        op = self.last_op("webmaster_add")
+        if fits:
+            best = min(fits, key=lambda h: (not h["verified"], wm.origin_of(h["host_id"]) != self.url.rstrip("/")))
+            if op is not None and op.status in OPEN:
+                self.finish_op(op.id, "done", resource=best["host_id"])
+            return best["host_id"]
+        if op is not None and op.status in OPEN:  # сайта в списке нет; повторное добавление у Яндекса безопасно
+            self.finish_op(op.id, "failed", error="not_added")
+        if "webmaster_add" not in self.actions:
+            self.need("add_webmaster")
+            return None
+        if not self.may_write():
+            return None
+        self.guard("webmaster_add")
+        op_id = self.open_op("webmaster_add", {}, {"site": self.host})
+        if op_id is None:
+            return None
+        try:
+            host_id = self.api.webmaster_add_host(self.token, self.url)["host_id"]
+        except ApiError as e:
+            certain = e.code in ("forbidden", "hosts_limit", "bad_url", "rate_limited", "token_rejected")
+            self.finish_op(op_id, "failed" if certain else "unknown", error=e.code)
+            raise
+        self.finish_op(op_id, "done", resource=host_id)
+        return host_id
+
+    def data(self) -> None:
+        """Визиты Метрики за последние дни. Число больше нуля: данные идут. Нет ответа и ноль различаются только здесь:
+        ни то ни другое кабинет не выдает за «данные идут»."""
+        if self.counter is None:
+            return
+        self.code_seen = str(self.counter) in (self._found("counters").get("ids") or ())
+        today = now().astimezone(MSK).date()
+        try:
+            got = self.api.metrika_totals(self.token, self.counter, ["ym:s:visits"],
+                                          today - timedelta(days=DATA_DAYS - 1), today)
+        except ApiError as e:
+            if e.code in ("token_rejected", "not_found"):  # счетчик выбран, но доступа к нему уже нет
+                self.need("counter_no_access")
+            return
+        visits = got["values"][0]
+        self.data_seen = visits is not None and visits > 0
+
+    # --- код на сайте ---
+
+    def install(self) -> None:
+        self.install_blog()
+        missing = {}
+        found = self._found("counters").get("status")
+        if self.view is None or found in (None, "no_data"):  # что стоит на сайте, неизвестно: вслепую не ставим
+            if self.view is not None:
+                self.need("site_closed")
+            return
+        if self.counter is not None and not self.code_seen and not self.data_seen:
+            if found == "not_determined" and not self._created_by_us():
+                return self.need("install_code")  # счетчик может стоять внутри тег-менеджера: второй раз не ставим
+            missing["metrika_id"] = str(self.counter)
+        if self.uin and self.wm_state != "VERIFIED" and self._found("verification").get("yandex") is not True:
+            missing["yandex_verification"] = self.uin
+        # запись с неизвестным исходом дочитываем, даже если код уже виден и ставить нечего
+        open_wp, open_repo = (op is not None and op.status in OPEN
+                              for op in (self.last_op("install_wordpress"), self.last_op("install_repo")))
+        if not missing and not open_wp and not open_repo:
+            return
+        with self.factory() as db:
+            channel = channel_of(db, self.client_id, site_of(db, self.client_id), self.view)
+        if channel == "wordpress" and "install_wordpress" in self.actions and (missing or open_wp):
+            self.install_wordpress(missing)
+        elif channel == "repo" and "install_repo" in self.actions and (missing or open_repo):
+            self.install_repo(missing)
+        elif missing:
+            self.need("install_code")
+
+    def _created_by_us(self) -> bool:
+        op = self.last_op("counter_create")
+        return op is not None and op.status == "done" and op.resource == str(self.counter)
+
+    def install_blog(self) -> None:
+        """Блог на нашем поддомене: номер счетчика в настройках блога, на страницы попадает с доставкой."""
+        if self.counter is None or "install_blog" not in self.actions:
+            return
+        with self.factory() as db:
+            row = blog.get(db, self.client_id)
+            if row is None or not row.enabled or row.verified_at is None or row.metrika_id is not None:
+                return
+        self.guard("install_blog")
+        op_id = self.open_op("install_blog", {"metrika_id": ""}, {"metrika_id": str(self.counter)})
+        if op_id is None:
+            return
+        with self.factory() as db:
+            done = _set_blog(db, self.client_id, None, self.counter)
+        self.finish_op(op_id, "done" if done else "failed", error=None if done else "changed_since")
+
+    def _hidden(self, missing: dict) -> None:
+        """Код поставлен, а на главной его не видно."""
+        if missing and self.checks >= HIDDEN_AFTER:
+            self.need("code_not_visible")
+
+    def install_wordpress(self, missing: dict) -> None:
+        with self.factory() as db:
+            try:
+                loaded = wp_credentials.load(db, self.client_id)
+            except crypto.KeyUnavailable:
+                raise
+            except crypto.CryptoError:
+                return self.need("reconnect_wordpress")
+        if loaded is None:
+            return self.need("install_plugin", connected=False)
+        try:
+            adapter = self.deps.wordpress(loaded[0])
+        except ValueError:
+            return self.need("reconnect_wordpress")
+        with adapter:
+            try:
+                state = adapter.connect_state()
+            except EditError as e:
+                code = {"not_found": "install_plugin", "forbidden": "allow_plugin",
+                        "auth": "reconnect_wordpress"}.get(e.code)
+                if code == "install_plugin":
+                    self.need(code, connected=True)
+                elif code:
+                    self.need(code)
+                return None  # сеть, лимит, 5xx: следующий проход
+            have = state["values"]
+            op = self.last_op("install_wordpress")
+            if op is not None and op.status in OPEN:
+                self._settle_plugin(op, have)
+                op = self.last_op("install_wordpress")
+            ours = op.after if op is not None and op.status == "done" else {}
+            if any(have[k] not in ("", v, ours.get(k)) for k, v in missing.items()):
+                return self.need("plugin_other_values")
+            want = {**have, **missing}
+            if want == have:
+                return self._hidden(missing)
+            if not state["can_write"]:
+                return self.need("allow_plugin")
+            self.guard("install_wordpress")
+            op_id = self.open_op("install_wordpress", have, want)
+            if op_id is None:
+                return None
+            try:
+                got = adapter.connect_write(have, want)
+            except EditError as e:
+                self.finish_op(op_id, "unknown" if e.sent else "failed", error=e.code)
+                self.soon = True
+                return None
+            if got["values"] != want:
+                self.finish_op(op_id, "unknown", error="mismatch")
+                self.soon = True
+                return None
+            return self.finish_op(op_id, "done")
+
+    def _settle_plugin(self, op: SiteSetupOp, have: dict) -> None:
+        """Запись с неизвестным исходом решает чтение. Повтор безопасен: плагин сам сверяет прежние значения."""
+        if have == op.after:
+            self.finish_op(op.id, "done")
+        else:
+            self.finish_op(op.id, "failed", error="not_applied" if have == op.before else "changed_since")
+
+    def install_repo(self, missing: dict) -> None:
+        try:
+            repo, name = _open_repo(self.factory, self.deps, self.client_id)
+        except site_template.TemplateError as e:
+            return self.need("reconnect_repo") if e.code == "no_access" else None
+        try:
+            self._install_repo(repo, name, missing)
+        except site_template.TemplateError as e:
+            if e.code not in ("unavailable", "rate_limited"):
+                self.need("install_code", reason=e.code)
+        finally:
+            repo.close()
+
+    def _install_repo(self, repo, name: str, missing: dict) -> None:
+        op = self.last_op("install_repo")
+        if op is not None and op.after.get("repo") != name:  # репозиторий в кабинете сменили: прежняя запись не о нем
+            if op.status in OPEN:
+                self.finish_op(op.id, "failed", error="repo_changed")
+            op = None
+        if op is not None and op.status == "done":
+            pull = repo.pull(op.id.hex)
+            if pull is None or pull.state == "closed":
+                with self.factory() as db:
+                    _finish_op(db, op.id, ("done",), "failed", error="pr_closed")
+                return self.need("install_code", reason="pr_closed")
+            if pull.state == "open":
+                return self.need("approve_repo_pr", number=pull.number, url=_pull_url(name, pull.number))
+            return self._hidden(missing)
+        if op is not None and op.status == "failed" and op.created_at >= self.consent_at:
+            return self.need("install_code", reason=op.error)
+        if op is not None and op.status in OPEN and not missing:  # код уже на сайте: только узнать судьбу запроса
+            pull = repo.pull(op.id.hex)
+            return self.finish_op(op.id, "failed", error="not_applied") if pull is None else self.finish_op(
+                op.id, "done", resource=str(pull.number))
+        if op is None or op.status not in OPEN:
+            if self.counter is None or self.wm_waiting:
+                return None  # один запрос со всем кодом сразу, а не два подряд
+            template = repo.find_template(repo.base())
+            code = site_template.block(missing.get("metrika_id", ""), missing.get("yandex_verification", ""),
+                                       template.path)
+            site_template.insert(template.text, code)  # проверка до записи в журнал
+            self.guard("install_repo")
+            op_id = self.open_op("install_repo", {}, {"path": template.path, "code": code, "repo": name})
+            if op_id is None:
+                return None
+            op = self.last_op_by_id(op_id)
+        else:
+            self.guard("install_repo")
+        try:
+            pull = _propose(repo, op.id.hex, op.after["path"], op.after["code"], site_template.insert, PR_TITLE,
+                            PR_BODY)
+        except site_template.TemplateError as e:
+            # ветка и запрос ищутся по метке операции: повтор после обрыва второго запроса не создаст
+            temporary = e.sent or e.code in ("unavailable", "rate_limited")
+            self.finish_op(op.id, "unknown" if temporary else "failed", error=e.code)
+            raise
+        self.finish_op(op.id, "done", resource=str(pull.number))
+        self.need("approve_repo_pr", number=pull.number, url=_pull_url(name, pull.number))
+        return None
+
+    def last_op_by_id(self, op_id) -> SiteSetupOp:
+        with self.factory() as db:
+            op = db.get(SiteSetupOp, op_id)
+            db.expunge(op)
+            return op
+
+    # --- итог ---
+
+    def finish(self) -> None:
+        """Записать итог прохода, если аренда наша и согласие не отозвали (иначе только отпустить аренду)."""
+        moment = now()
+        with self.factory() as db:
+            row = db.scalar(select(SiteSetup).where(
+                SiteSetup.site_id == self.site_id, SiteSetup.lease_token == self.lease).with_for_update())
+            if row is None:
+                db.rollback()
+                return
+            row.lease_token = row.lease_until = None
+            if row.status == "active" and row.host == self.host:
+                row.checked_at = row.updated_at = moment
+                if self.code_seen and row.code_seen_at is None:
+                    row.code_seen_at, self.progress = moment, True
+                if self.data_seen and row.data_seen_at is None:
+                    row.data_seen_at, self.progress = moment, True
+                    fresh = True
+                else:
+                    fresh = False
+                row.needs = self.needs
+                if row.consent_at != self.consent_at:
+                    row.next_at = moment  # за время прохода согласие изменили: сразу еще раз с новым списком
+                elif row.data_seen_at is not None and self.wm_state == "VERIFIED" and not self.needs:
+                    row.status, row.next_at, row.checks = "done", None, 0
+                else:
+                    row.checks = 0 if self.progress else row.checks + 1
+                    usual = DELAYS[min(row.checks, len(DELAYS) - 1)]
+                    delay = SOON if self.soon and row.checks <= SOON_CHECKS else usual
+                    row.next_at = moment + timedelta(seconds=delay)
+            else:
+                fresh = False
+            db.commit()
+        if fresh:
+            self.deps.collect(self.client_id, ("metrika",))
+
+    def release(self) -> None:
+        with self.factory() as db:
+            db.execute(update(SiteSetup).where(
+                SiteSetup.site_id == self.site_id, SiteSetup.lease_token == self.lease, SiteSetup.status == "active")
+                .values(next_at=func.now() + _seconds(timedelta(seconds=DELAYS[1]))))
+            _drop_lease(db, self.site_id, self.lease)
+
+
+PR_TITLE = "Echo AI: счетчик Метрики и код подтверждения"
+PR_BODY = ("Echo AI предлагает добавить в шаблон сайта код Яндекс Метрики и метатег подтверждения прав в Яндекс "
+           "Вебмастере.\n\n"
+           "Меняется один файл, вставка стоит между метками `echo-ai-setup:start` и `echo-ai-setup:end`. На сайт она "
+           "попадет, только когда вы примете этот запрос. Отменить ее можно в кабинете Echo AI.\n")
+UNDO_TITLE = "Echo AI: убрать счетчик Метрики и код подтверждения"
+UNDO_BODY = ("Отмена в кабинете Echo AI: из шаблона убирается вставка между метками `echo-ai-setup:start` и "
+             "`echo-ai-setup:end`.\n")
+
+
+def _pull_url(repo: str, number: int) -> str:
+    return "https://github.com/%s/pull/%d" % (repo, number)
+
+
+def _propose(repo, mark: str, path: str, code: str, change, title: str, body: str) -> site_template.Pull:
+    """Запрос с нынешним текстом шаблона из ветки по умолчанию. Уже отправлен: вернуть его."""
+    found = repo.pull(mark)
+    if found is not None:
+        return found
+    base = repo.base()
+    template = repo.find_template(base)
+    if template.path != path:
+        raise site_template.TemplateError("template_unclear")
+    return repo.propose(mark, base, path, change(template.text, code), title, body)
+
+
+def _open_repo(factory, deps, client_id):
+    """(TemplateRepo, имя репозитория) по действующему доступу клиента. TemplateError no_access или unavailable."""
+    with factory() as db:
+        row = repo_access.get(db, client_id)
+        if row is None or row.status != "active":
+            raise site_template.TemplateError("no_access")
+        try:
+            token = repo_access.token_for(row, write=True, gateway=deps.github_app())
+        except crypto.KeyUnavailable:
+            raise
+        except crypto.CryptoError:
+            raise site_template.TemplateError("no_access") from None
+        except app_gh.AppError as e:
+            raise site_template.TemplateError("no_access" if e.permanent else "unavailable") from None
+        return deps.repo(token, row.repo), row.repo
+
+
+def _set_blog(db: Session, client_id, expected: int | None, value: int | None) -> bool:
+    row = blog.get(db, client_id)
+    if row is None:
+        return False
+    db.refresh(row, with_for_update=True)
+    if row.metrika_id != expected:
+        db.rollback()
+        return False
+    row.metrika_id = value
+    db.commit()
+    return True
+
+
+def channel_of(db: Session, client_id, site: Site | None, view: dict | None) -> str:
+    """Как код попадает на основной сайт: wordpress (плагин), repo (запрос в GitHub) или движок с ручной установкой."""
+    engine = site.engine if site is not None else "unknown"
+    if engine == "unknown" and isinstance(view, dict) and view.get("engine"):
+        engine = view["engine"]
+    if engine == "wordpress":
+        return "wordpress"
+    row = repo_access.get(db, client_id)
+    if engine not in ("tilda", "bitrix") and row is not None and row.status == "active":
+        return "repo"
+    return engine if engine in ("tilda", "bitrix", "static") else "other"
+
+
+def run(client_id, deps=None) -> str:
+    """Один проход настройки сайта клиента. Возвращает короткий итог для журнала службы. Не бросает."""
+    deps = deps or _deps
+    try:
+        current = _begin(client_id, deps)
+    except Exception as e:  # noqa: BLE001
+        log.error("настройка сайта клиента %s: проход не начат (%s)", client_id, type(e).__name__)
+        return "error"
+    if current is None:
+        return "skipped"
+    try:
+        current.work()
+        current.finish()
+        return "ok"
+    except Stopped:
+        current.release()
+        return "stopped"
+    except Exception as e:  # noqa: BLE001 - один клиент не роняет остальных; незаконченная запись станет unknown
+        current.release()
+        log.error("настройка сайта клиента %s: ошибка %s", client_id, type(e).__name__)
+        return "error"
+    finally:
+        if current.api is not None:
+            getattr(current.api, "forget_tokens", lambda: None)()
+
+
+def _begin(client_id, deps) -> Pass | None:
+    with deps.factory()() as db:
+        site, setup = site_of(db, client_id), setup_of(db, client_id)
+        if site is None or setup is None or setup.status != "active":
+            return None
+        if setup.host != host_of(site.url):  # адрес сменили мимо кабинета: согласие было для другого сайта
+            _switch_off(setup)
+            db.commit()
+            return None
+        if service_hold.is_held(db, client_id):
+            setup.next_at = now() + HELD_DELAY
+            db.commit()
+            return None
+        if setup.deadline_at is not None and setup.deadline_at <= now():
+            setup.status, setup.next_at = "expired", None
+            db.commit()
+            return None
+        lease = _take_lease(db, site.id)
+        if lease is None:
+            return None
+        db.refresh(site)
+        db.refresh(setup)
+        return Pass(deps, client_id, site, setup, lease)
+
+
+def submit(client_id, runner=None, deps=None) -> None:
+    """Поставить проход в поток. Уже ждет в этом процессе: не дублируется. Не бросает: досмотрит обход по расписанию."""
+    with _queue_lock:
+        if client_id in _queued:
+            return
+        _queued.add(client_id)
+
+    def job():
+        with _queue_lock:
+            _queued.discard(client_id)
+        run(client_id, deps)
+
+    try:
+        (runner or _runner).submit(job)
+    except Exception:  # noqa: BLE001 - служба останавливается
+        with _queue_lock:
+            _queued.discard(client_id)
+        log.warning("настройка сайта клиента %s не поставлена (%s)", client_id, type(sys.exc_info()[1]).__name__)
+
+
+# ---------- действия человека ----------
+
+def start(db: Session, client_id, *, user_id, actions, version: str, source: str = "owner") -> SiteSetup:
+    """Согласие на список действий для текущего сайта и запуск. Повторное нажатие заменяет список и срок.
+    source link: согласие дал владелец сайта по персональной ссылке (вызывает обработчик ссылки)."""
+    if version != CONSENT_VERSION:
+        raise Refused("consent_outdated")
+    chosen = set(actions)
+    if not chosen <= set(CONSENT):
+        raise Refused("bad_action", 422)
+    if source == "link":  # человек на странице ссылки разрешил только счетчик и сайт в Вебмастере, код на сайт нет
+        chosen &= LINK_ACTIONS
+    if "counter_new" in chosen:
+        chosen.add("counter_create")
+    # порядок блокировок как у сохранения сайта: клиент, затем сайт
+    db.execute(select(Client.id).where(Client.id == client_id).with_for_update())
+    site = db.scalar(select(Site).where(Site.client_id == client_id).with_for_update())
+    if site is None:
+        db.rollback()
+        raise Refused("no_site")
+    if service_hold.is_held(db, client_id):
+        db.rollback()
+        raise Refused("service_hold")
+    setup = setup_of(db, client_id, lock=True)
+    host = host_of(site.url)
+    if setup is None:
+        setup = SiteSetup(site_id=site.id, client_id=client_id, host=host)
+        db.add(setup)
+    elif setup.host != host:
+        _switch_off(setup)
+        setup.host = host
+    moment = now()
+    setup.status, setup.consent_at, setup.consent_by = "active", moment, user_id
+    setup.consent_version, setup.consent_source = version, source
+    setup.consent_actions = [a for a in CONSENT if a in chosen]
+    setup.needs, setup.checks, setup.next_at, setup.deadline_at = [], 0, moment, moment + DEADLINE
+    setup.updated_at = moment
+    db.add(AuditLog(client_id=client_id, actor_user_id=user_id, actor_role="client", action="site_setup.start",
+                    detail={"actions": setup.consent_actions, "consent_version": version, "source": source}))
+    db.commit()
+    return setup
+
+
+def _switch_off(setup: SiteSetup) -> None:
+    """Настройка остановлена, согласие снято. Журнал остается: по нему работает отмена."""
+    setup.status, setup.next_at, setup.deadline_at = "off", None, None
+    setup.consent_at = setup.consent_by = setup.consent_version = setup.consent_source = None
+    setup.consent_actions, setup.needs, setup.checks = [], [], 0
+    setup.code_seen_at = setup.data_seen_at = setup.checked_at = None
+    setup.updated_at = now()
+
+
+def stop(db: Session, client_id, *, user_id) -> None:
+    """Остановить настройку и отозвать согласие. Уже сделанное остается, отмена отдельной кнопкой у каждой записи."""
+    setup = setup_of(db, client_id, lock=True)
+    if setup is None or setup.status == "off":
+        db.rollback()
+        return
+    _switch_off(setup)
+    db.add(AuditLog(client_id=client_id, actor_user_id=user_id, actor_role="client", action="site_setup.stop",
+                    detail={}))
+    db.commit()
+
+
+def check_now(db: Session, client_id) -> None:
+    """«Проверить сейчас»: проход вне очереди, не чаще CHECK_INTERVAL."""
+    setup = setup_of(db, client_id, lock=True)
+    if setup is None or setup.status != "active":
+        db.rollback()
+        raise Refused("not_active")
+    moment = now()
+    if setup.checked_at is not None and moment - setup.checked_at < timedelta(seconds=CHECK_INTERVAL):
+        db.rollback()
+        raise Refused("rate_limited", 429, CHECK_INTERVAL)
+    setup.checks, setup.next_at = 0, moment
+    db.commit()
+
+
+def nudge(db: Session, client_id, *, counter_changed: bool = False) -> None:
+    """Человек сделал свою часть (подключил Яндекс, выбрал счетчик, подключил WordPress или репозиторий): ближайший
+    обход пройдет сразу. Без commit. Настройка не запущена: ничего не меняется."""
+    values = {"next_at": func.now(), "checks": 0, "updated_at": func.now()}
+    if counter_changed:  # «код найден» и «данные идут» относились к прежнему счетчику
+        db.execute(update(SiteSetup).where(SiteSetup.client_id == client_id).values(
+            code_seen_at=None, data_seen_at=None))
+        db.execute(update(SiteSetup).where(SiteSetup.client_id == client_id, SiteSetup.status == "done").values(
+            status="active", deadline_at=func.now() + _seconds(DEADLINE)))
+    db.execute(update(SiteSetup).where(SiteSetup.client_id == client_id, SiteSetup.status == "active").values(**values))
+
+
+def on_site_changed(db: Session, client_id, new_url: str) -> None:
+    """Адрес сайта в кабинете сменился: согласие было для прежнего. Без commit (одна транзакция с сохранением сайта)."""
+    setup = setup_of(db, client_id, lock=True)
+    if setup is not None and setup.host != host_of(new_url):
+        _switch_off(setup)
+        setup.host = host_of(new_url)
+
+
+def _undo_problem(db: Session, op: SiteSetupOp, host: str | None) -> str | None:
+    """Почему операцию нельзя отменить кнопкой; None: можно."""
+    if op.action not in INSTALL:
+        return "not_undoable"
+    if op.host != host:
+        return "site_changed"  # доступы прежнего сайта стерты вместе со сменой адреса
+    stale = op.status == "rolling_back" and op.updated_at < now() - LEASE  # отмену оборвал перезапуск: можно продолжить
+    if op.status != "done" and not stale:
+        return "wrong_state"
+    last = _last_op_done(db, op)
+    return None if last == op.id else "not_last"
+
+
+def _last_op_done(db: Session, op: SiteSetupOp):
+    return db.scalar(select(SiteSetupOp.id).where(
+        SiteSetupOp.site_id == op.site_id, SiteSetupOp.host == op.host, SiteSetupOp.action == op.action,
+        SiteSetupOp.status.in_(("done", "rolling_back"))).order_by(SiteSetupOp.created_at.desc()).limit(1))
+
+
+def undo(db: Session, client_id, op_id, *, user_id, runner=None, deps=None) -> None:
+    """Отменить наше изменение на сайте. Действует и после остановки, отзыва согласия и окончания срока наблюдения.
+    Настройка при этом останавливается: иначе следующий проход поставил бы код снова."""
+    try:
+        key = uuid.UUID(str(op_id))
+    except ValueError:
+        raise Refused("not_found", 404) from None
+    op = db.scalar(select(SiteSetupOp).where(SiteSetupOp.id == key, SiteSetupOp.client_id == client_id))
+    if op is None:
+        raise Refused("not_found", 404)
+    if service_hold.is_held(db, client_id, service_hold.FULL):
+        raise Refused("service_hold")
+    site = site_of(db, client_id)
+    problem = _undo_problem(db, op, None if site is None else host_of(site.url))
+    if problem:
+        raise Refused(problem)
+    lease = _take_lease(db, op.site_id)
+    if lease is None:
+        raise Refused("busy", 409, 30)
+    taken = db.execute(update(SiteSetupOp).where(SiteSetupOp.id == op.id, SiteSetupOp.status == op.status,
+                                                 SiteSetupOp.updated_at == op.updated_at).values(
+        status="rolling_back", error=None, undone_by=user_id, updated_at=func.now())).rowcount
+    if taken != 1:
+        db.rollback()
+        _drop_lease(db, op.site_id, lease)
+        raise Refused("wrong_state")
+    _switch_off(db.get(SiteSetup, op.site_id, populate_existing=True))
+    db.add(AuditLog(client_id=client_id, actor_user_id=user_id, actor_role="client", action="site_setup.undo",
+                    object_id=str(op.id), detail={"action": op.action}))
+    db.commit()
+    deps = deps or _deps
+    try:
+        (runner or _runner).submit(lambda: _undo_job(op.id, lease, deps))
+    except Exception:  # noqa: BLE001 - служба останавливается: запись снова «сделано», отмену можно нажать еще раз
+        _finish_op(db, op.id, ("rolling_back",), "done", error="undo_unavailable")
+        _drop_lease(db, op.site_id, lease)
+        raise Refused("busy", 503, 30) from None
+
+
+def _drop_lease(db: Session, site_id, lease) -> None:
+    db.execute(update(SiteSetup).where(SiteSetup.site_id == site_id, SiteSetup.lease_token == lease)
+               .values(lease_token=None, lease_until=None))
+    db.commit()
+
+
+def _undo_job(op_id, lease, deps) -> None:
+    factory = deps.factory()
+    with factory() as db:
+        op = db.get(SiteSetupOp, op_id)
+        db.expunge(op)
+    try:
+        error, extra = {"install_blog": _undo_blog, "install_wordpress": _undo_wordpress,
+                        "install_repo": _undo_repo}[op.action](factory, deps, op)
+    except Exception as e:  # noqa: BLE001
+        log.error("отмена настройки сайта клиента %s: ошибка %s", op.client_id, type(e).__name__)
+        error, extra = "undo_unavailable", {}
+    with factory() as db:
+        if error is None:
+            _finish_op(db, op.id, ("rolling_back",), "rolled_back", undone_at=func.now(), after={**op.after, **extra})
+        else:
+            # код остался на сайте: запись снова «сделано» с причиной, кнопку можно нажать еще раз (сравнение прежних
+            # значений делает повтор безопасным)
+            _finish_op(db, op.id, ("rolling_back",), "done", error=error)
+        _drop_lease(db, op.site_id, lease)
+
+
+def _undo_blog(factory, deps, op) -> tuple[str | None, dict]:
+    with factory() as db:
+        row = blog.get(db, op.client_id)
+        if row is None or row.metrika_id is None:
+            return None, {}  # блога или счетчика в нем уже нет
+        return (None if _set_blog(db, op.client_id, int(op.after["metrika_id"]), None) else "changed_since"), {}
+
+
+def _undo_wordpress(factory, deps, op) -> tuple[str | None, dict]:
+    with factory() as db:
+        loaded = wp_credentials.load(db, op.client_id)
+    if loaded is None:
+        return "no_access", {}
+    with deps.wordpress(loaded[0]) as adapter:
+        try:
+            have = adapter.connect_state()["values"]
+            if have == op.before:
+                return None, {}
+            if have != op.after:
+                return "changed_since", {}
+            adapter.connect_write(op.after, op.before)
+        except EditError as e:
+            if e.code == "not_found":  # плагин удалили: код с сайта ушел вместе с ним
+                return None, {}
+            if e.code == "conflict":
+                return "changed_since", {}
+            if not e.sent:
+                return "no_access" if e.code in ("auth", "forbidden") else "undo_unavailable", {}
+        try:  # исход подтверждает чтение
+            return (None if adapter.connect_state()["values"] == op.before else "undo_unavailable"), {}
+        except EditError:
+            return "undo_unavailable", {}
+
+
+def _undo_repo(factory, deps, op) -> tuple[str | None, dict]:
+    """Запрос не принят: закрываем. Принят: отправляем обратный запрос, на сайте код уберет его принятие владельцем."""
+    try:
+        repo, name = _open_repo(factory, deps, op.client_id)
+        if name != op.after["repo"]:
+            return "no_access", {}
+        try:
+            pull = repo.pull(op.id.hex)
+            if pull is None or pull.state == "closed":
+                return None, {}
+            if pull.state == "open":
+                repo.close_pull(pull, op.id.hex)
+                return None, {}
+            try:
+                back = _propose(repo, "undo-" + op.id.hex, op.after["path"], op.after["code"], site_template.remove,
+                                UNDO_TITLE, UNDO_BODY)
+            except site_template.TemplateError as e:
+                if e.code == "template_no_block":  # вставку уже убрали руками
+                    return None, {}
+                raise
+            return None, {"undo_pull": back.number}
+        finally:
+            repo.close()
+    except site_template.TemplateError as e:
+        return ("undo_unavailable" if e.code in ("unavailable", "rate_limited") else e.code), {}
+
+
+# ---------- обход по расписанию (поток в процессе API, отдельной службы нет) ----------
+
+def due(db: Session, limit: int = SWEEP_BATCH) -> list:
+    return db.scalars(select(SiteSetup.client_id).where(
+        SiteSetup.status == "active", SiteSetup.next_at <= func.now(),
+        or_(SiteSetup.lease_until.is_(None), SiteSetup.lease_until < func.now()))
+        .order_by(SiteSetup.next_at).limit(limit)).all()
+
+
+def sweep_once(runner=None, deps=None) -> int:
+    deps = deps or _deps
+    with deps.factory()() as db:
+        clients = due(db)
+        db.rollback()
+    for client_id in clients:
+        submit(client_id, runner, deps)
+    return len(clients)
+
+
+def _sweep_loop(interval: int, first: int) -> None:
+    time.sleep(first)
+    while True:
+        try:
+            sweep_once()
+        except Exception:  # noqa: BLE001 - база недоступна: следующий обход
+            log.warning("настройка сайтов: обход не выполнен (%s)", type(sys.exc_info()[1]).__name__)
+        time.sleep(interval)
+
+
+_sweeper_lock = threading.Lock()
+_sweeper: threading.Thread | None = None
+
+
+def start_sweeper(interval: int = SWEEP_INTERVAL, first: int = SWEEP_FIRST) -> bool:
+    """Поток обхода в процессе API (служба одна). Выключатель ECHO_SITE_SETUP_SWEEP=off."""
+    global _sweeper
+    if os.getenv("ECHO_SITE_SETUP_SWEEP", "on").strip().lower() == "off":
+        return False
+    with _sweeper_lock:
+        if _sweeper is not None and _sweeper.is_alive():
+            return False
+        _sweeper = threading.Thread(target=_sweep_loop, args=(interval, first), name="site-setup-sweep", daemon=True)
+        _sweeper.start()
+    return True
+
+
+# ---------- кабинет ----------
+
+def _iso(value):
+    return value.isoformat() if value else None
+
+
+def values_of(site: Site) -> dict:
+    """Готовый код для ручной установки: счетчик и метатег. None: значения еще нет."""
+    counter = str(site.metrika_counter_id) if site.metrika_counter_id else None
+    uin = site.wm_uin if site.wm_uin and UIN_RE.fullmatch(site.wm_uin) and wm.host_matches(site) else None
+    return {"counter_id": counter,
+            "counter_code": None if counter is None else "<script>%s</script>" % site_template.metrika_js(counter),
+            "verification_code": uin,
+            "verification_tag": None if uin is None else wm.instructions(uin, site.url)["META_TAG"]["code"]}
+
+
+def _offer(db: Session, client_id, site: Site, channel: str) -> list[str]:
+    """Действия, которые имеют смысл для этого сайта сейчас (на них владелец и соглашается)."""
+    out = []
+    if site.metrika_counter_id is None and y.write_enabled():
+        out.append("counter_create")
+    if not (site.wm_state == "VERIFIED" and wm.host_matches(site)):
+        out.append("webmaster_add")
+    row = blog.get(db, client_id)
+    if row is not None and row.enabled and row.verified_at is not None and row.metrika_id is None:
+        out.append("install_blog")
+    if channel == "wordpress":
+        out.append("install_wordpress")
+    if channel == "repo":
+        out.append("install_repo")
+    if site.metrika_counter_id is None and y.write_enabled():
+        out.append("counter_new")
+    return out
+
+
+def _op_view(db: Session, op: SiteSetupOp, host: str) -> dict:
+    pull = op.after.get("undo_pull")
+    url = None
+    if op.action == "install_repo" and op.resource and op.after.get("repo"):
+        url = _pull_url(op.after["repo"], pull if pull else int(op.resource))
+    return {"id": str(op.id), "action": op.action, "status": op.status, "error": op.error,
+            "resource": op.resource if op.action != "webmaster_add" else None, "url": url, "undo_pull": pull,
+            "at": _iso(op.created_at), "undone_at": _iso(op.undone_at), "by": op.actor_role,
+            "can_undo": _undo_problem(db, op, host) is None}
+
+
+def view(db: Session, client_id) -> dict:
+    """Карточка «Настройка сайта». Только база, внешних вызовов нет."""
+    site, setup = site_of(db, client_id), setup_of(db, client_id)
+    if site is None:
+        return {"site": None}
+    probe = site_check.last(db, client_id)
+    if not isinstance(probe, dict) or host_of(probe.get("url")) != host_of(site.url):
+        probe = None
+    channel, host = channel_of(db, client_id, site, probe), host_of(site.url)
+    same = setup is not None and setup.host == host
+    verified = site.wm_state == "VERIFIED" and wm.host_matches(site)
+    ops = db.scalars(select(SiteSetupOp).where(SiteSetupOp.client_id == client_id)
+                     .order_by(SiteSetupOp.created_at.desc()).limit(JOURNAL_LIMIT)).all()
+    conn = connections.get(db, client_id)
+    return {
+        "site": site.url,
+        "host": host,
+        "status": setup.status if same else "off",
+        "busy": bool(same and setup.lease_until is not None and setup.lease_until > now()),
+        "held": service_hold.is_held(db, client_id),
+        "yandex": conn is not None and conn.status == "active",
+        "channel": channel,
+        "consent": None if not same or setup.consent_at is None else {
+            "at": _iso(setup.consent_at), "version": setup.consent_version, "actions": setup.consent_actions,
+            "source": setup.consent_source},
+        "offer": {"version": CONSENT_VERSION, "actions": [
+            {"code": a, "text": CONSENT[a], "separate": a in SEPARATE} for a in _offer(db, client_id, site, channel)]},
+        "steps": {
+            "counter": site.metrika_counter_id is not None,
+            "webmaster": verified,
+            "code": bool(same and (setup.code_seen_at or setup.data_seen_at)),
+            "data": bool(same and setup.data_seen_at),
+        },
+        "needs": setup.needs if same and setup.status == "active" else [],
+        "values": values_of(site),
+        "checked_at": _iso(setup.checked_at) if same else None,
+        "next_at": _iso(setup.next_at) if same else None,
+        "deadline_at": _iso(setup.deadline_at) if same else None,
+        "journal": [_op_view(db, op, host) for op in ops],
+    }
+
+
+def plugin_zip() -> bytes:
+    """Архив плагина для WordPress. Одинаковый у всех клиентов: значений и ключей в нем нет."""
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
+        for path in sorted(PLUGIN_DIR.iterdir()):
+            info = zipfile.ZipInfo("echo-ai-connect/" + path.name, (2026, 12, 21, 0, 0, 0))
+            info.compress_type, info.external_attr = zipfile.ZIP_DEFLATED, 0o644 << 16
+            z.writestr(info, path.read_bytes())
+    return buf.getvalue()

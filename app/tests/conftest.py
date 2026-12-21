@@ -30,6 +30,7 @@ TABLES = (
     "site_index_page, site_index, "
     "company_profile_confirm, company_profile_change, company_profile_draft, company_profile_fact, "
     "company_profile_run, "
+    "site_setup_op, site_setup, "
     "site_edit_event, site_edit, site_edit_setting, article_search_day, yandex_qa_day, index_gate, article_result, "
     "site_traffic_day, site_traffic_state, site_page_window, weekly_report_part, weekly_signal, "
     "site_metric_history, service_package, service_plan, ai_bot_visit, ai_bot_collector, "
@@ -203,6 +204,7 @@ def env(monkeypatch):
     monkeypatch.setenv("ECHO_SIGNUP", "open")  # по умолчанию в коде регистрация закрыта
     monkeypatch.setenv("TOKEN_ENC_KEY", "A" * 43)  # 32 нулевых байта в base64url: только для тестов
     monkeypatch.setenv("ECHO_SITE_AUTO_PLAN", "off")  # автозапуск диагностики (Issue #439) включают только его тесты
+    monkeypatch.setenv("ECHO_SITE_SETUP_SWEEP", "off")  # обход настройки сайтов (Issue #1207): тесты зовут его сами
     monkeypatch.setenv("ECHO_FIRST_COLLECT", "off")  # первый сбор после подключения включают только его тесты
     monkeypatch.setenv("ECHO_WM_QUERIES", "0")  # запросы Вебмастера (в коде on, решение 958): только их тесты
     monkeypatch.setenv("ECHO_WM_DETAILS", "off")  # подробности Вебмастера (в коде on, Issue #973): только их тесты

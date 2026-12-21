@@ -30,6 +30,7 @@ from echo_api import (
     site_health,
     site_off,
     site_plan_service,
+    site_setup,
     wp_credentials,
 )
 from echo_api import auth_service as svc
@@ -248,7 +249,8 @@ def connect_start(cur: Current = Depends(owner), body: YandexConnectBody | None 
     ref = (y.STATISTICS_REF if body is not None else "") + str(cur.client.id)
     try:
         url, nonce = y.start(
-            y.state_key(), ref, str(cur.session.id), svc.NoNonceStore(), scopes=scopes
+            y.state_key(), ref, str(cur.session.id), svc.NoNonceStore(), scopes=scopes,
+            optional_scopes=y.write_scopes(),
         )
     except y.OAuthError:
         return JSONResponse({"error": "oauth_failed"}, status_code=503)
@@ -510,6 +512,9 @@ def put_site(
     repo_access.on_site_changed(db, cur.client.id, url, cur.user.id)
     # разрешение на безопасную правку (Issue #365) тоже относилось к прежнему сайту: новому нужно новое согласие
     site_edit.on_site_changed(db, cur.client.id, site, url, body.engine, cur.user.id)
+    # согласие на настройку сайта (Issue #1207) тоже дано для прежнего адреса; тот же адрес: ближайший проход сразу
+    site_setup.on_site_changed(db, cur.client.id, url)
+    site_setup.nudge(db, cur.client.id, counter_changed=site.metrika_counter_id != counter)
     if site.url != url:
         # выбор Google относился к прежнему сайту: сайт Search Console другого домена не подходит, ресурс GA4 тоже
         if site.gsc_site_url and not gsc_matches(site.gsc_site_url, url):

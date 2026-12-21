@@ -586,6 +586,22 @@ CHANNEL_HOSTS = {"max": ("max.ru",), "vk": ("vk.com", "vk.ru"), "ok": ("ok.ru",)
 MAX_MANUAL_URL = 990
 
 
+def is_dzen_material_url(url: str) -> bool:
+    """Проверяет форму публичного адреса материала. Наличие материала подтверждает человек."""
+    try:
+        parts = urlsplit(url)
+        return (parts.scheme == "https" and parts.netloc.lower() in ("dzen.ru", "m.dzen.ru")
+                and re.fullmatch(r"/a/[A-Za-z0-9_-]+/?", parts.path) is not None)
+    except (TypeError, ValueError):
+        return False
+
+
+def channel_url_belongs(channel: str, url: str) -> bool:
+    if channel == "dzen":
+        return is_dzen_material_url(url)
+    return any(host_belongs(url, "https://" + h) for h in CHANNEL_HOSTS.get(channel, ()))
+
+
 def clean_manual_url(url) -> str:
     """Адрес вышедшего материала: только https, имя хоста, без логина и пароля, без пробелов и управляющих знаков.
     Ссылка потом показывается клиенту как гиперссылка, поэтому схема javascript: и подобное отсекаются здесь."""
@@ -784,7 +800,7 @@ def mark_manual_published(db: Session, client_id, publication_id, *, url: str, u
             article_link(url, "site", "0" * 24)
         except ValueError:
             raise ManualError("invalid_url", "адрес для анонсов: до 400 знаков, без # и utm_") from None
-    elif not any(host_belongs(url, "https://" + h) for h in CHANNEL_HOSTS[material.channel]):
+    elif not channel_url_belongs(material.channel, url):
         raise ManualError("foreign_host", "адрес поста не на площадке этого канала")
     done = db.execute(
         update(Publication).where(Publication.id == publication_id, Publication.client_id == client_id,

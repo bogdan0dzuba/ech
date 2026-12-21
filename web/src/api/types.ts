@@ -461,7 +461,7 @@ export type ArticleStatus =
   | "approved"
   | "scheduled"
   | "awaiting_merge" // запрос на слияние (PR) в репозитории сайта открыт или слит, страницы еще нет (решение 131)
-  | "awaiting_page" // запись в потоке блога на Тильде есть, публичная страница еще не подтверждена (Issue #807)
+  | "awaiting_page" // статья записана в блог на Тильде (Issue #807) или передана в блог на поддомене (Issue #620), страница еще не подтверждена
   | "published"
   | "revision_requested"
   | "rejected"
@@ -594,7 +594,8 @@ export interface ArticleSummary {
 }
 export type ArticleSiteState =
   | { kind: "awaiting"; merged: boolean | null; pr_url: string | null }
-  | { kind: "awaiting_page"; mismatch: boolean; stuck: boolean } // Тильда: страница не открылась (mismatch: открылась, но текст не тот; stuck: 6 часов без подтверждения)
+  // страница не открылась; place: блог на Тильде (по умолчанию) или на поддомене; mismatch: открылась, но текст не тот; stuck: решает команда (Тильда 6 часов, поддомен 48 часов)
+  | { kind: "awaiting_page"; place?: "tilda" | "blog"; mismatch: boolean; stuck: boolean }
   | { kind: "published_note"; note: "owner_edited" | "version_unchecked" };
 export interface PublishTarget {
   ready: boolean;
@@ -672,7 +673,7 @@ export interface PublishedItem {
   url: string | null;
   host: string | null;
   withdrawn: boolean;
-  /** Строка записана в блог на поддомене (решение 120): адрес открывается после выкладки блога, а не сразу. */
+  /** Строка записана в блог на поддомене (решение 120); в списке она только после живой проверки страницы (Issue #620). */
   blog?: boolean;
 }
 export interface PublishedList {

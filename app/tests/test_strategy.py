@@ -639,3 +639,24 @@ def test_first_base_href_wins():
                                    "https://shop.ru/catalog/kotly": (200, "<html><head><title>Ремонт газового котла</title></head></html>")}))
     urls = [p["url"] for p in plan["pages"]]
     assert "https://shop.ru/catalog/kotly" in urls and "https://shop.ru/other/kotly" not in urls
+
+
+def test_written_article_slug_blocks_new_topic_with_different_title():
+    plan, _ = plan_of(good_site())
+    result, _ = _one("ремонт котлов", plan, articles=[{
+        "title": "Когда стоит вызвать мастера",
+        "slug": "remont-kotlov",
+        "url": None,
+    }])
+    assert result["decision"] == "update"
+    assert result["nearest"]["slug"] == "remont-kotlov"
+
+
+def test_other_article_slug_does_not_block_new_topic():
+    plan, _ = plan_of(good_site())
+    result, _ = _one("ремонт котлов", plan, articles=[{
+        "title": "Когда стоит вызвать мастера",
+        "slug": "drugaya-tema",
+        "url": None,
+    }])
+    assert result["decision"] == "new"

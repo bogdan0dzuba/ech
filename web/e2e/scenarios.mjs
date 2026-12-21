@@ -276,6 +276,7 @@ export const scenarios = {
     await noYo("О компании в настройках");
     await shot("company-settings");
     await page.getByRole("link", { name: "Аккаунт" }).click();
+    await openSetting(page, "contact");
     await page.getByRole("heading", { name: "Контактное лицо" }).waitFor();
     check(await page.getByText(/в облако к ИИ-автору не уходит/).isVisible(), "контакт с прежней фразой");
     await page.goto(page.url().replace(/\/settings.*/, "/connect"));
@@ -890,6 +891,16 @@ export const scenarios = {
     await page.getByRole("region", { name: "Тон и правила" }).getByRole("button", { name: "Отменить правки" }).click();
     check((await page.locator("#f-tone").inputValue()) === "", "«Отменить правки» вернула сохраненное");
     check((await page.getByText(/Вернули правки/).count()) === 0, "после сохранения и отмены плашек нет");
+  },
+
+  // Поручение владельца 21.12.2026: короткие «Настройки», все строки свернуты.
+  async settingsGroups({ page, check, noOverflow, noYo, shot, start }) {
+    await start("connected", "/settings");
+    await page.locator('details[data-setting="login-methods"]').waitFor();
+    check((await page.locator("details[data-setting][open]").count()) === 0, "настройки открываются свернутыми");
+    await noOverflow("настройки группами");
+    await noYo("настройки группами");
+    await shot("settings-groups");
   },
 
   async revoke({ page, check, go, shot, start }) {

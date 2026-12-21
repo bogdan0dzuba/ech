@@ -31,7 +31,7 @@ def _error(code: str, status: int) -> JSONResponse:
 
 
 def _fail(e: c.ManualError) -> JSONResponse:
-    if e.code in ("invalid_url", "foreign_host"):
+    if e.code in ("invalid_url", "foreign_host", "not_material"):
         return _error(e.code, 400)
     return _error(e.code, _STATUS.get(e.code, 409))
 

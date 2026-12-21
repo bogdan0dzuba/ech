@@ -318,6 +318,13 @@ function SupportBanner() {
   const me = useMe();
   const api = useApi();
   const [busy, setBusy] = useState(false);
+  const [, tick] = useState(0);
+  // минуты до конца поддержки идут на экране; сам конец ловит SessionProvider и перечитывает /api/me (Issue #623)
+  useEffect(() => {
+    if (!me.support) return;
+    const id = setInterval(() => tick((n) => n + 1), 15000);
+    return () => clearInterval(id);
+  }, [me.support]);
   if (!me.support) return null;
   const minutes = Math.max(0, Math.ceil((new Date(me.support.expires_at).getTime() - Date.now()) / 60000));
   async function leave() {
@@ -494,9 +501,10 @@ export default function Layout() {
               )}
               {hasProject && !selected.team && <ReconnectBanner />}
               {!selected.team && <AuditPendingClaim />}
-              {/* экраны другого проекта монтируются заново: данные прежнего проекта не остаются на странице */}
+              {/* экраны другого проекта и вход в поддержку или выход из нее монтируют экраны заново: данные прежнего
+                  кабинета не остаются на странице (решение 107, Issue #623) */}
               {/* Ключ проекта перемонтирует экраны при смене проекта: на нем держится и изоляция черновиков анкеты (Issue #694). */}
-              <Outlet key={me.client?.id} />
+              <Outlet key={me.support ? `${me.client?.id}:support` : me.client?.id} />
             </>
         </div>
       </div>

@@ -31,12 +31,15 @@ function brokenText(service: string, c: Connection, viewer: Viewer): string {
 
 const needsAction = (c?: Connection) => c?.status === "action_required" || c?.status === "error";
 
-/** Выбранные ресурсы Google, на которые не выдано право, хотя сервер его предлагает: «Подключения» пишут «Подключено частично». */
-function googleWithoutRight(me: Me, site: Site): string[] {
+/**
+ * Выбранные ресурсы Google, на которые не выдано право: «Подключения» пишут «Подключено частично».
+ * offered: только те сервисы, что сервер сейчас предлагает (повторное подключение их даст).
+ */
+function googleWithoutRight(me: Me, site: Site, offered: boolean): string[] {
   const g = google(me);
   if (g?.status !== "connected") return [];
   const grants = googleGrants(g);
-  const offers = googleOffers(me);
+  const offers = offered ? googleOffers(me) : { gsc: true, ga4: true };
   return [
     offers.gsc && grants.gsc === false && site.gsc_site_url ? "Search Console" : "",
     offers.ga4 && grants.ga4 === false && site.ga4_property_id ? "Google Analytics 4" : "",
@@ -50,7 +53,7 @@ function unsavedSteps(me: Me, viewer: Viewer): string[] {
   if (ya?.status === "connected") {
     return [viewer === "team"
       ? "Сохраните адрес сайта: Яндекс уже подключен, дальше выберите счетчик и сайт в Вебмастере. Если ресурсов клиента там нет, запросите у клиента доступы ссылкой: экран «Подключения», кнопка «Запросить доступы»."
-      : "Сохраните адрес сайта: Яндекс уже подключен, дальше выберите счетчик и сайт в Вебмастере. Если их нет в списке, они на другом аккаунте: отправьте его владельцу ссылку (экран «Подключения», кнопка «Запросить доступы»)."];
+      : "Сохраните адрес сайта: Яндекс уже подключен, дальше выберите счетчик и сайт в Вебмастере. Если их нет в списке, возможно, они на другом аккаунте: отправьте его владельцу ссылку (экран «Подключения», кнопка «Запросить доступы»)."];
   }
   return [viewer === "team"
     ? "Сохраните адрес сайта, затем запросите доступы у клиента ссылкой: экран «Подключения», кнопка «Запросить доступы»."
@@ -89,7 +92,11 @@ export function accessSteps(probe: SiteProbe, me: Me, skipped: ReadonlySet<Servi
   if (gg && needsAction(gg)) {
     steps.push(me.google_available ? brokenText("Google", gg, viewer) : "Подключение Google требует действия: проверьте его на экране «Подключения».");
   } else if (gg?.status === "connected") {
-    for (const name of googleWithoutRight(me, site)) steps.push(`${name} выбран, но доступ к нему не выдан. ${googleAddAdvice(gg, googleOffers(me))}`);
+    const locked = googleWithoutRight(me, site, true);
+    if (locked.length > 0) {
+      const what = locked.length === 1 ? `${locked[0]} выбран, но доступ к нему не выдан.` : `${locked.join(" и ")} выбраны, но доступ к ним не выдан.`;
+      steps.push(`${what} ${googleAddAdvice(gg, googleOffers(me))}`);
+    }
     if (googleOffers(me).gsc && googleGrants(gg).gsc !== false && !site.gsc_site_url && !skipped.has("google")) steps.push("Выберите сайт Search Console на шаге «Google».");
   }
   // Только «не нашли» по коду главной: «не определили» и «нет данных» это не отсутствие счетчика.
@@ -135,7 +142,7 @@ function repairNeeded(probe: SiteProbe, me: Me): boolean {
   const rights = site?.webmaster_rights;
   return Boolean(ya && BROKEN.includes(ya.status))
     || needsAction(google(me))
-    || Boolean(site && googleWithoutRight(me, site).length > 0)
+    || Boolean(site && googleWithoutRight(me, site, true).length > 0)
     || Boolean(ya?.status === "connected" && rights && rights !== "ok");
 }
 
@@ -260,13 +267,13 @@ export function ConnectAccessHelp({ probe, me }: { probe: SiteProbe; me?: Me }) 
   const request = <DeveloperRequest probe={probe} me={me} />;
   if (me && steps.length === 0) {
     const site = siteOf(probe, me);
-    const complete = Boolean(site?.metrika_counter_id && site.webmaster_host_id);
+    const complete = Boolean(site?.metrika_counter_id && site.webmaster_host_id && googleWithoutRight(me, site, false).length === 0);
     return (
       <details>
         <summary className="small">Нужна помощь с доступом?</summary>
         <div className="stack">
           <p className="small" style={{ margin: 0 }}>
-            {complete ? "Выбранные ресурсы подключены, действий не требуется." : "Обязательных шагов нет: пропущенное можно подключить позже на экране «Подключения»."}
+            {complete ? "Выбранные ресурсы подключены, действий не требуется." : "Обязательных шагов нет. Что еще не подключено, видно на экране «Подключения»."}
           </p>
           {request}
         </div>

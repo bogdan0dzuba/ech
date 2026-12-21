@@ -105,6 +105,24 @@ describe("Следующий шаг", () => {
     expect(text(probe(), me({ site: ga, google_offered: ["gsc"], connections: [link("yandex"), link("google", "connected", [GSC_SCOPE])] }))).not.toContain("Google Analytics 4");
   });
 
+  it("без права на оба сервиса Google совет один", () => {
+    const both = site({ gsc_site_url: "https://a.ru/", ga4_property_id: "123" });
+    const steps = accessSteps(probe(), me({ site: both, connections: [link("yandex"), link("google", "connected", ["openid"])] }));
+    expect(steps).toHaveLength(1);
+    expect(steps[0]).toContain("Search Console и Google Analytics 4 выбраны, но доступ к ним не выдан");
+  });
+
+  it("выбранный ресурс без права, которого сервер не предлагает: шага нет, но «подключены» не пишем", () => {
+    const m = me({ site: site({ ga4_property_id: "123" }), google_offered: ["gsc"], connections: [link("yandex"), link("google", "connected", [GSC_SCOPE])] });
+    window.localStorage.clear();
+    setSkipped("c", "google", true);
+    expect(accessSteps(probe(), m, new Set(["google"]))).toEqual([]);
+    render(<ConnectAccessHelp probe={probe()} me={m} />);
+    expect(screen.getByText(/Обязательных шагов нет/)).toBeTruthy();
+    expect(screen.queryByText(/действий не требуется/)).toBeNull();
+    window.localStorage.clear();
+  });
+
   it("пропущенное на «Подключениях» шагом не называем", () => {
     const m = me({ site: site({ metrika_counter_id: null, webmaster_host_id: null }), connections: [link("yandex"), link("google")] });
     const none = { status: "not_in_html" as const, ids: [] };

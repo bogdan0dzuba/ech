@@ -732,7 +732,7 @@ def put_brief(body: BriefBody, cur: Current = Depends(current), db: Session = De
 
 @router.get("/brief/public")
 def get_brief_public(cur: Current = Depends(current), db: Session = Depends(get_db)):
-    """Что прочтет ИИ-автор статей: текст облачного брифа, его хеш (brief_sha карточки статьи), находки автопроверки
+    """Бриф для ИИ-автора статей: текст облачного брифа, его хеш (brief_sha карточки статьи), находки автопроверки
     ПДн по полям и чего не хватает. Контакты сюда не входят никогда (белый список полей)."""
     return brief_svc.public_state(db, cur.client.id)
 

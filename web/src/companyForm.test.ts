@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { CompanyItem, CompanyProfileState } from "./api/types";
 import { demoCompanyProfile } from "./api/mockCompanyProfile";
 import { nextChoice } from "./screens/CompanyProfile";
-import { analysisLine, applyOp, applyOps, conflictQuestion, confirmLeftText, extraHasItems, fieldLabel, layout, markOf, refreshWaitText, seenFields } from "./companyForm";
+import { analysisLine, applyOp, applyOps, conflictQuestion, confirmLeftText, extraHasItems, fieldLabel, layout, markOf, refreshWaitText, seenFields, sensitiveLines } from "./companyForm";
 
 const item = (over: Partial<CompanyItem> = {}): CompanyItem => ({ id: "x", text: "т", status: "found", origin: "site", sensitive: false, sources: [{ page_title: "П" }], conflict: null, ...over });
 const ready = (): CompanyProfileState => demoCompanyProfile("ready");
@@ -171,7 +171,17 @@ describe("строка состояния изучения сайта", () => {
   it("противоречие: вопрос с обеими ценами и страницами, варианты нажатием", () => {
     const it = demoCompanyProfile("price_conflict").fields.find((f) => f.id === "price_note")!.items[0];
     const q = conflictQuestion("price_note", it);
-    expect(q.text).toBe("На сайте разные цены: 7 500 руб за точку (страница «Цены») и 8 000 руб за точку (страница «Монтаж»). Какую писать в статьях?");
-    expect(q.options.map((o) => o.label)).toEqual(["Первую", "Вторую", "Обе с пояснением", "Не писать цену"]);
+    expect(q.text).toBe("На сайте разные цены. Какую использовать?");
+    expect(q.options.map((o) => o.label)).toEqual(["Вариант 1", "Вариант 2", "Обе с пояснением", "Не писать цену"]);
   });
+});
+
+
+
+it("показывает длинное ценовое сведение строками без потери сумм и номера закона", () => {
+  const text = "По 44-ФЗ стоимость от 7 500 руб.; " + "Условия для организаций уточняются отдельно. ".repeat(5) + "Цена от 8 000 руб.";
+  const lines = sensitiveLines(text);
+  expect(lines.length).toBeGreaterThan(1);
+  expect(lines.join(" ")).toBe(text);
+  expect(lines[0]).toContain("44-ФЗ");
 });

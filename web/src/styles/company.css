@@ -15,7 +15,7 @@
 @keyframes cp-spin { to { transform: rotate(360deg); } }
 @media (prefers-reduced-motion: reduce) { .cp-spin { animation: none; } }
 
-/* ссылка-кнопка: «Откуда», «Обновить информацию с сайта», «Посмотреть» */
+/* ссылка-кнопка: «Откуда», «Посмотреть» */
 .cp-link { border: 0; background: none; padding: 0; color: var(--accent); font: inherit; font-size: 13px; cursor: pointer; text-decoration: underline; text-underline-offset: 2px; display: inline-block; min-height: 24px; line-height: 24px; vertical-align: middle; } /* цель нажатия не меньше 24 px, WCAG 2.5.8 */
 .cp-link:hover { text-decoration-thickness: 2px; }
 

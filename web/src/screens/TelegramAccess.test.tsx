@@ -1,4 +1,5 @@
 import { render, screen, waitFor } from "@testing-library/react";
+import { MemoryRouter } from "react-router-dom";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import { ApiProvider } from "../api/context";
@@ -24,7 +25,7 @@ function Ready({ project }: { project: string }) {
 }
 async function show(user: Me = me, overrides: Record<string, unknown> = {}) {
   const api = { me: vi.fn().mockResolvedValue(user), getTelegramAccess: vi.fn().mockResolvedValue(empty), ...overrides };
-  const tree = (project: string) => <ApiProvider api={api as unknown as Api}><SessionProvider><Ready project={project} /></SessionProvider></ApiProvider>;
+  const tree = (project: string) => <ApiProvider api={api as unknown as Api}><SessionProvider><MemoryRouter><Ready project={project} /></MemoryRouter></SessionProvider></ApiProvider>;
   const view = render(tree("a"));
   await screen.findByText(/^(Не подключено|Подключено|Нужно действие)$/);
   return { api, unmount: view.unmount, switchProject: () => view.rerender(tree("b")) };
@@ -36,6 +37,50 @@ async function fill() {
 }
 
 describe("Telegram-канал", () => {
+  it("включает автокросспостинг только после подтверждения и позволяет выключить", async () => {
+    const access = { ...connected, autopost_enabled: false, connection_version: "v1" };
+    const set = vi.fn().mockResolvedValueOnce({ ...access, autopost_enabled: true }).mockResolvedValueOnce(access);
+    await show(me, { getTelegramAccess: vi.fn().mockResolvedValue(access), setTelegramAutopost: set });
+    await userEvent.click(screen.getByRole("button", { name: "Включить автокросспостинг" }));
+    expect(set).not.toHaveBeenCalled();
+    expect(screen.getByText(/автоматическую отправку анонсов/)).toBeTruthy();
+    await userEvent.click(screen.getByRole("button", { name: "Да, включить" }));
+    await screen.findByRole("button", { name: "Выключить автокросспостинг" });
+    expect(set).toHaveBeenLastCalledWith({ enabled: true, connection_version: "v1" });
+    await userEvent.click(screen.getByRole("button", { name: "Выключить автокросспостинг" }));
+    expect(set).toHaveBeenLastCalledWith({ enabled: false, connection_version: "v1" });
+  });
+
+  it("скрывает управление без версии, при неактивном доступе и для участника", async () => {
+    const view = await show(me, { getTelegramAccess: vi.fn().mockResolvedValue(connected) });
+    expect(screen.queryByText(/Автокросспостинг/)).toBeNull();
+    view.unmount();
+    const other = await show({ ...me, membership_role: "member" }, {
+      getTelegramAccess: vi.fn().mockResolvedValue({ ...connected, autopost_enabled: false, connection_version: "v1" }),
+    });
+    expect(screen.queryByRole("button", { name: "Включить автокросспостинг" })).toBeNull();
+    other.unmount();
+  });
+
+  it("позволяет выключить режим при проблеме доступа", async () => {
+    const set = vi.fn().mockResolvedValue({ ...connected, status: "needs_action", autopost_enabled: false, connection_version: "v1" });
+    await show(me, { getTelegramAccess: vi.fn().mockResolvedValue({ ...connected, status: "needs_action", autopost_enabled: false, connection_version: "v1" }), setTelegramAutopost: set });
+    await userEvent.click(screen.getByRole("button", { name: "Выключить автокросспостинг" }));
+    expect(set).toHaveBeenCalledWith({ enabled: false, connection_version: "v1" });
+    expect(screen.queryByRole("button", { name: "Включить автокросспостинг" })).toBeNull();
+  });
+
+  it("не меняет режим при смене проекта до обновления экрана", async () => {
+    const set = vi.fn();
+    await show(me, { getTelegramAccess: vi.fn().mockResolvedValue({ ...connected, autopost_enabled: false, connection_version: "v1" }), setTelegramAutopost: set });
+    await userEvent.click(screen.getByRole("button", { name: "Включить автокросспостинг" }));
+    setActiveProject("b");
+    try {
+      await userEvent.click(screen.getByRole("button", { name: "Да, включить" }));
+      expect(set).not.toHaveBeenCalled();
+    } finally { setActiveProject(null); }
+  });
+
   it("участник и поддержка видят статус без управления", async () => {
     for (const user of [{ ...me, membership_role: "member" as const }, { ...me, support: { expires_at: "2030-01-01" } }]) {
       const view = await show(user);

@@ -263,7 +263,7 @@ def test_only_change(f: dict) -> bool:
     пропусков, тема файла не из раздела 2. Ослабление через подготовку данных машина не видит: его ищет приемщик."""
     name, patch = f.get("filename") or "", f.get("patch")
     if (f.get("previous_filename") or f.get("status") not in ("added", "modified") or not isinstance(patch, str)
-            or not TEST_FILE.match(name) or FULL_TEST.search(name.rsplit("/", 1)[-1])):
+            or not TEST_FILE.match(name) or name.startswith(FULL_PREFIXES) or FULL_TEST.search(name.rsplit("/", 1)[-1])):
         return False
     lines = patch.split("\n")
     gone = [x[1:] for x in lines if x.startswith("-")]
@@ -668,6 +668,14 @@ class Gate:
         return any(v.role in (role, BOTH) and v.order > origin
                    and (v.verdict == CHANGES or (v.verdict == INCOMPLETE and v.session == session)) for v in self.verdicts)
 
+    def foreign_refusal(self, v: Verdict) -> bool:
+        """Есть ли до v отказ его же роли от другой сессии, который никто не снял. Снимает более поздний APPROVED роли; если
+        это APPROVED по дельте, то только от самой отказавшей сессии: другая видела лишь дельту."""
+        mine = [x for x in self.verdicts if x.role in (v.role, BOTH) and x.order < v.order]
+        return any(c.verdict == CHANGES and c.session != v.session and not any(
+            a.verdict == APPROVED and a.order > c.order and (not a.delta_from or a.session == c.session) for a in mine)
+            for c in mine)
+
     def delta_error(self, old: str, new: str, role: str) -> str | None:
         """Почему одной сессии мало для дельты old..new, или None (У9). Одна сессия принимает дельту, если та отдельным PR
         была бы легкого уровня: каждый файл PR, чье изменение поменялось, легкий по пути или по содержанию либо обычный
@@ -731,9 +739,12 @@ class Gate:
                 old_roles = self.roles_at(v.delta_from, depth + 1)
                 own, base = old_roles.get(v.role), old_roles.get(other)
                 # Прежний head целиком смотрели две разные сессии, по одной на роль (иначе ядро видела бы одна сессия, а вторая
-                # только дельту), вторая роль его приняла и позже не отказала
+                # только дельту), хотя бы одна из них Claude, вторая роль его приняла и позже не
+                # отказала. Своя роль его приняла или отказ был от этой же сессии: чужой отказ по ядру дельта не снимает
                 if (own and base and base.verdict == APPROVED and other not in direct_negative
-                        and base.session not in (v.session, own.session)
+                        and base.session not in (v.session, own.session) and not (own.codex and base.codex)
+                        and (own.session == v.session or (own.verdict == APPROVED and not self.withdrawn(
+                            v.role, own.session, own.origin))) and not self.foreign_refusal(v)
                         and not self.withdrawn(other, base.session, base.origin)):
                     events[other].append(Role(APPROVED, base.session, (v.time, 0, v.cid), "дельта с %s" % v.delta_from[:7],
                                               base.codex, base.origin))

@@ -724,7 +724,8 @@ class TestOnlyChangeTest(unittest.TestCase):
                      "publisher", "migrations_expanding", "google_whitelist", "isolation_clients", "work_access", "gh_guard",
                      "yandex_oauth", "mail", "backup_check", "tilda_live_channel", "service_hold", "account_switch"):
             self.assertFalse(g.test_only_change(self.f(name="app/tests/test_%s.py" % stem)), stem)
-        for name in ("web/src/roles.test.ts", "web/src/auth/Login.test.tsx", "web/src/screens/Settings.test.tsx", "web/src/screens/ConnectVk.test.tsx"):
+        for name in ("web/src/roles.test.ts", "web/src/auth/Login.test.tsx", "web/src/screens/Settings.test.tsx", "web/src/screens/ConnectVk.test.tsx",
+                     "web/src/auth/returnTo.test.ts", "web/src/admin/view.test.ts", "web/src/api/x.test.ts"):
             self.assertFalse(g.test_only_change(self.f(name=name)), name)
 
     def test_touched_check_is_refused(self):
@@ -962,6 +963,43 @@ class DeltaTest(unittest.TestCase):
         old = (("документы", "APPROVED", S1), ("сломай", "APPROVED", S1))
         self.assertEqual(self.run_gate(self.comments(session=S2, old=old)).state, "pending")
 
+    def test_both_roles_by_codex_on_old_head(self):
+        """Обе роли на прежнем head дал Codex: дельта сессии Claude не заменяет проверку ядра сессией Claude."""
+        app = {"performed_via_github_app": {"slug": g.CODEX_APP_SLUG}}
+        old = [{**verdict_comment(1, "документы", head=OLD, session="codex-docs-1213"), **app},
+               {**verdict_comment(2, "сломай", head=OLD, session="codex-break-1213"), **app}]
+        api = pr_api({OLD: (FORK, {self.SRC: "v1", self.DOC: "p1"}), HEAD: (FORK, {self.SRC: "v1", self.DOC: "p2"})}, {(OLD, HEAD): [self.entry(self.DOC)]})
+        delta = verdict_comment(9, "сломай", session=S3, extra="\nдельта=%s" % OLD)
+        def state(first):
+            pr = pr_data()
+            pr["head"]["ref"] = "claude/x"
+            return gate(first + [delta], paths=(self.SRC, self.DOC), pr=pr, commits=self.COMMITS, api=api).evaluate().state
+        self.assertEqual(state(old), "pending")
+        self.assertEqual(state([verdict_comment(1, "документы", head=OLD, session=S1), old[1]]), "success")
+
+    def test_foreign_refusal_of_own_role_is_not_cleared_by_delta(self):
+        """Отказ «сломай» по коду дала S2, S3 смотрела только документ: снять отказ может S2 или полная проверка роли."""
+        self.assertEqual(self.run_gate(self.comments(session=S3)).state, "pending")
+        self.assertEqual(self.run_gate(self.comments(session=S2)).state, "success")
+        approved = (("документы", "APPROVED", S1), ("сломай", "APPROVED", S2))
+        self.assertEqual(self.run_gate(self.comments(session=S3, old=approved)).state, "success")
+        refusal = verdict_comment(5, "сломай", "CHANGES REQUESTED", head=M1, session=S2)
+        self.assertEqual(self.run_gate(self.comments(session=S3, old=approved) + [refusal]).state, "pending")
+        # свой прежний APPROVED позднейший чужой отказ на исчезнувшем head тоже не снимает
+        foreign = {**refusal, "body": refusal["body"].replace(S2, S3)}
+        self.assertEqual(self.run_gate(self.comments(session=S2, old=approved) + [foreign]).state, "pending")
+        self.assertEqual(self.run_gate(self.comments(session=S2, old=approved) + [refusal]).state, "success")
+        withdrawn = verdict_comment(5, "сломай", "INCOMPLETE", head=M1, session=S2)
+        self.assertEqual(self.run_gate(self.comments(session=S3, old=approved) + [withdrawn]).state, "pending")
+
+    def test_refusal_cleared_by_a_full_review_or_by_its_session(self):
+        full = verdict_comment(5, "сломай", head=OLD, session=S3)
+        self.assertEqual(self.run_gate(self.comments(session=S3) + [full]).state, "success")
+        by_delta = verdict_comment(5, "сломай", head=OLD, session=S3, extra="\nдельта=%s" % M1)
+        self.assertEqual(self.run_gate(self.comments(session=S3) + [by_delta]).state, "pending")
+        own_delta = {**by_delta, "body": by_delta["body"].replace(S3, S2)}
+        self.assertEqual(self.run_gate(self.comments(session=S3) + [own_delta]).state, "success")
+
     def test_level_raised_by_content(self):
         """Файлы PR легкие по путям, полный уровень назвал приемщик или автор: машина содержания не видит, нужны обе роли."""
         api = lambda: pr_api({OLD: (FORK, {self.DOC: "p1"}), HEAD: (FORK, {self.DOC: "p2"})}, {(OLD, HEAD): [self.entry(self.DOC)]})
@@ -985,6 +1023,7 @@ class DeltaTest(unittest.TestCase):
         self.assertEqual(self.run_gate(self.comments() + [refusal]).state, "pending")
         both = verdict_comment(5, "", head=M1, session=S3, header="Проверка | head %s | роль: «документы»+«сломай» | вердикт: CHANGES REQUESTED" % M1)
         self.assertEqual(self.run_gate(self.comments() + [both]).state, "pending")
+        self.assertEqual(self.run_gate(self.comments() + [{**both, "body": both["body"].replace(S3, S2)}]).state, "pending")
         cleared = verdict_comment(6, "документы", head=OLD, session=S1)
         self.assertEqual(self.run_gate(self.comments() + [refusal, cleared]).state, "success")
 

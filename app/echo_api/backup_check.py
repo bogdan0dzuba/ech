@@ -15,7 +15,7 @@ import sys
 
 from sqlalchemy import select, text
 
-from echo_api import ai_keys, crypto, repo_access, tg_channel, wp_credentials
+from echo_api import ai_keys, crypto, repo_access, tg_channel, threads_connection, wp_credentials
 from echo_api.connections import PROVIDER, PROVIDERS
 from echo_api.database import session_factory
 from echo_api.models import (
@@ -33,7 +33,8 @@ from echo_api.notify import bot as notify_bot
 def check(db) -> dict:
     """Счетчики {вид: (проверено, нечитаемо)}. KeyUnavailable поднимается наружу."""
     db.execute(text("SET TRANSACTION READ ONLY"))
-    out = {"yandex": [0, 0], "google": [0, 0], "ai_gateway": [0, 0], "telegram_notify": [0, 0], "audit_contact": [0, 0],
+    out = {"yandex": [0, 0], "google": [0, 0], "threads": [0, 0], "ai_gateway": [0, 0],
+           "telegram_notify": [0, 0], "audit_contact": [0, 0],
            "wordpress": [0, 0], "repo_token": [0, 0], "tg_token": [0, 0], "password": [0, 0]}
 
     def probe(kind, blob, client, provider, field):
@@ -49,7 +50,8 @@ def check(db) -> dict:
         for field, attr in (("access", "access_token_enc"), ("refresh", "refresh_token_enc")):
             blob = getattr(conn, attr)
             if blob is not None:
-                if conn.provider not in PROVIDERS:  # неизвестный сервис: код релиза его не знает, считаем нечитаемым
+                if conn.provider not in (*PROVIDERS, threads_connection.PROVIDER):
+                    # Неизвестный сервис считаем нечитаемым.
                     out[PROVIDER][0] += 1
                     out[PROVIDER][1] += 1
                     continue

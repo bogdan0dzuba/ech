@@ -1233,6 +1233,7 @@ export interface AuditLeadCounts {
   total: number;
 }
 export interface AuditLeadPage {
+  counts_incomplete?: true;
   items: AuditLead[];
   next_before: string | null;
   counts: AuditLeadCounts;
@@ -1744,6 +1745,7 @@ export interface AdminBlogFile {
 export type BlogFileOutcome = "approve" | "reject";
 
 export interface AdminAttention {
+  counts_incomplete?: true;
   exhausted?: { client_id: string; client_name: string; title: string; slug: string }[];
   publications: AdminAttentionPublication[];
   articles: AdminAttentionArticle[];
@@ -3644,7 +3646,7 @@ export interface Api {
   /** POST /api/audit/claim/check (только владелец): какой отчет привязывается, без записи. 404 not_found как у claim. */
   checkAuditClaim(key: string): Promise<AuditClaimCheck>;
   /** GET /api/audit/reports/{id}/pdf: файл PDF полного отчета. */
-  getAuditPdf(id: string): Promise<Blob>;
+  getAuditPdf(id: string, scope?: "preview" | "full"): Promise<Blob>;
   /** GET /api/admin/ai-keys (admin, super_admin). */
   listAiKeys(): Promise<AiKeyList>;
   /** POST /api/admin/ai-keys. Ключ уходит на сервер один раз и обратно не возвращается. */

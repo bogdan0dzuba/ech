@@ -1,10 +1,11 @@
+import { normalizeFinCommerceSummary } from "../api/client";
 import { useApi } from "../api/context";
-import type { FinCommerceSummary } from "../api/types";
+import { ApiRequestError, type FinCommerceSummary } from "../api/types";
 import { Banner, ErrorState, LoadingBlock, useAsync } from "../ui/kit";
 import { isAdminOnly, isSectionClosed } from "./aiKeys";
 import { commerceSummaryText, fmtDay, fmtMoney, paymentErrorText } from "./payments";
 
-const rub = (amount: number | null) => amount === null ? "нет данных" : fmtMoney(amount, "RUB");
+const rub = (amount: number | null) => amount === null || !Number.isSafeInteger(amount) ? "нет данных" : fmtMoney(amount, "RUB");
 
 function Figures({ rows }: { rows: [string, string | number][] }) {
   return (
@@ -21,14 +22,19 @@ function Figures({ rows }: { rows: [string, string | number][] }) {
   );
 }
 
-export function BusinessFigures({ summary: s, today }: { summary: FinCommerceSummary | null; today: string }) {
+export function BusinessFigures({ summary: s, today, refresh }: {
+  summary: FinCommerceSummary | null; today: string; refresh?: () => void;
+}) {
   if (!s) return <Banner kind="info">Нет данных для финансовой сводки.</Banner>;
   const b = s.business;
   if (!b) return <Banner kind="admin">{commerceSummaryText(s)}</Banner>;
   const withoutPrice = s.paying > 0 && s.price_missing === s.paying;
   return (
     <section className="card stack" aria-label="Финансовая сводка">
-      <h2>Договоры на {fmtDay(today)}</h2>
+      <div className="panel-title">
+        <h2>Договоры на {fmtDay(today)}</h2>
+        {refresh && <button className="btn sm" onClick={refresh}>Обновить финансы</button>}
+      </div>
       <Figures rows={[
         ["Сайтов с действующим договором", s.paying],
         ["Оплачено сайтов на сегодня", b.covered_today],
@@ -56,7 +62,7 @@ export function BusinessFigures({ summary: s, today }: { summary: FinCommerceSum
         ["Получено по отмеченным оплатам", rub(b.marked_minor)],
         ["Отмечено платежей", b.marked_count],
         ["Разница между отметками и выписками", rub(b.difference_minor)],
-        ["Начислено за месяц, оценка", rub(b.estimated_month_minor)],
+        ["Начислено за месяц без приостановленных и закрытых проектов, оценка", rub(b.estimated_month_minor)],
         ["Долг на сегодня, оценка за весь срок", rub(b.estimated_debt_minor)],
       ]} />
       {(b.pause_missing ?? 0) > 0 && (
@@ -91,12 +97,22 @@ export function BusinessFinance() {
   const api = useApi();
   const q = useAsync(async () => {
     const { commerce, today } = await api.listPaymentClients(0);
-    return { commerce, today };
+    return { commerce: normalizeFinCommerceSummary(commerce), today };
   }, [api]);
   if (q.status === "loading") return <LoadingBlock rows={2} label="Загружаем финансовую сводку" />;
   if (q.status === "error") {
-    if (isAdminOnly(q.error) || isSectionClosed(q.error)) return null;
+    if (isAdminOnly(q.error) || isSectionClosed(q.error) ||
+      (q.error instanceof ApiRequestError && ([401, 403].includes(q.error.status) || q.error.code === "account_changed"))) return null;
     return <ErrorState title="Не удалось загрузить финансовую сводку" hint={paymentErrorText(q.error)} onRetry={q.retry} />;
   }
-  return <BusinessFigures summary={q.data.commerce} today={q.data.today} />;
+  const { commerce, today } = q.data;
+  if (!commerce?.business || !today) {
+    return (
+      <div className="stack">
+        {commerce && today && <BusinessFigures summary={commerce} today={today} />}
+        <ErrorState title="Нет данных для полной финансовой сводки" onRetry={q.retry} />
+      </div>
+    );
+  }
+  return <BusinessFigures summary={commerce} today={today} refresh={q.retry} />;
 }

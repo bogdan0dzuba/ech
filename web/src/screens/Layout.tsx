@@ -506,7 +506,7 @@ export default function Layout() {
             onKeyDown={onDrawerKeyDown}>
             <div className="v10-drawer-head"><V10Logo to={adminHome} /><button className="btn sm" onClick={dismissMenu} autoFocus>Закрыть</button></div>
             {hasProject && <div className="v10-project">
-              <Link className="v10-site-link" to="/sites" onClick={closeMenu}>{ICONS.overview}<span>Мои сайты<small>{selected.url ? siteUrl : selected.name}</small></span></Link>
+              <Link className="v10-site-link" to="/sites" onClick={closeMenu}>{ICONS.overview}Мои сайты</Link>
               <ProjectSwitcher onNavigate={closeMenu} />
               {!selected.team && <ClientNav onNavigate={closeMenu} />}
               {(admin || me.support) && !selected.team && <SiteTools onNavigate={closeMenu} />}

@@ -65,8 +65,12 @@ export function V10Metrics({ period, range, google, support, onDates, onEmpty }:
   const selected = selectable.find((m) => m.def.id === picked) ?? selectable[0];
   const series = selected ? seriesOf(selected.data, selected.def.key) : null;
   // Чисел периода нет ни у одного показателя: «Обзор» показывает свежие числа без раскрытия (решение 937).
-  const empty = !selected && models.every((m) => m.state.status !== "loading");
-  useEffect(() => onEmpty(empty), [onEmpty, empty]);
+  // пока идет запрос, прежний ответ не меняем: блок свежих чисел не прыгает и не запрашивается заново
+  const loading = models.some((m) => m.state.status === "loading");
+  const empty = !selected;
+  useEffect(() => {
+    if (!loading) onEmpty(empty);
+  }, [onEmpty, loading, empty]);
   const knownDays = series?.current.filter((v) => v !== null && Number.isFinite(v)).length ?? 0;
   const collecting = models.some(({ data }) => data?.reason === "not_collected_yet" || data?.reason === "first_collect");
   const tileIds: Record<string, string> = {

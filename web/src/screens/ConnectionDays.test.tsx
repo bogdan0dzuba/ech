@@ -18,7 +18,7 @@ function show(days: Record<string, ReturnType<typeof day>[]>) {
 describe("Подключения: данные по дням", () => {
   it("считает дни с числами; день без числа не засчитан", async () => {
     const api = show({ goals: [day(1, "ok"), day(2, "not_collected"), day(3, "ok")] });
-    expect(await screen.findByText("2 из 3 дней")).toBeTruthy();
+    expect(await screen.findByText(/2 из 3 дней/)).toBeTruthy();
     expect(screen.queryByText("Яндекс Вебмастер")).toBeNull();
     // без подключенного Google ряд Google не запрашивается
     expect(api.mock.calls.map((c) => c[0])).toEqual(["goals", "search"]);

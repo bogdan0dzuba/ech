@@ -274,7 +274,7 @@ function PeopleData() {
   return (
     <div className="card stack" data-block="people" data-status={d.status}>
       <p className="small muted">
-        Переходы по ссылке из ответа нейросети. Яндекс Метрика, без роботов.
+        Переходы по ссылке из ответа нейросети. Яндекс Метрика, без роботов. Считаются только переходы, у которых видно, с какого сайта пришел человек.
       </p>
       {d.status !== "ok" && <Badge tone={st.tone}>{st.label}</Badge>}
       {why && <p className="small">{why}</p>}

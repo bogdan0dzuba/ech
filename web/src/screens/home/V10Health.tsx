@@ -27,7 +27,7 @@ export function V10Health({ google }: { google: { gsc: boolean; ga4: boolean } }
   const problems = sources.filter((s) => s.status === "action_required" || s.status === "error");
   const rest = sources.filter((s) => !problems.includes(s));
   const fine = rest.filter((s) => s.status === "ok").length;
-  const restTitle = [fine ? `Без сбоев: ${fine}` : "", rest.length > fine ? `без свежих данных: ${rest.length - fine}` : ""].filter(Boolean).join(" · ");
+  const restTitle = [fine ? `Без сбоев: ${fine}` : "", rest.length > fine ? `другие состояния: ${rest.length - fine}` : ""].filter(Boolean).join(" · ");
   return (
     <Section title="Здоровье сайта" aside={<Link className="small" to="/health">Открыть</Link>}>
       {q.status === "loading" ? <BlockLoading rows={1} label="Загружаем состояние сайта" /> :

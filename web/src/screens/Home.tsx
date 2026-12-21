@@ -6,7 +6,7 @@ import { useMe } from "../auth/session";
 import { briefFilled } from "../brief-fields";
 import { applyPublishConnection, computeSteps, EMAIL_USER_YANDEX_HINT, needsYandexHint, readiness, type BlogLoad, type Readiness, type SetupStep } from "../setup";
 import { badgeOf as connBadge, connectionsSummary, publishKind, serviceViews, useSkipped } from "../connections";
-import { type ArticlesLoad, headline, needFromYou, STEP_LINKS } from "../overview";
+import { type ArticlesLoad, headline, needFromYou, publishNotes, STEP_LINKS } from "../overview";
 import { useLoadable } from "./Connections";
 import { connectErrorText, githubConnectErrorText } from "../errors";
 import { google as googleConn, googleActive, googleAvailable, googleConnectErrorText, googleOffers, googleVisible } from "../google";
@@ -17,7 +17,8 @@ import { launchMode, launchProgress, PERIOD_LABEL, siteHost, spanText } from "..
 import AnalysisSteps from "./AnalysisSteps";
 import FirstDiagnostics from "./FirstDiagnostics";
 import { EmailNudge } from "./EmailNudge";
-import { useBlock } from "./home/block";
+import { BlockError, useBlock } from "./home/block";
+import { nextFact, stopReason } from "./home/packageNow";
 import { AiBlock, PlanBlock } from "./home/PlanAndAi";
 import { PromotionHome, promotionHold } from "./home/PromotionHome";
 import { PackageNow } from "./home/PackageNow";
@@ -261,6 +262,11 @@ function ActiveHome({ notice }: { notice: { ok: boolean; text: string } | null }
   if (canDecide && inReview > 0 && need !== "loading" && need?.kind !== "review") {
     extra.push({ key: "review", title: `Статьи ждут вашего решения: ${inReview}`, note: "Прочитайте и утвердите или отправьте на правки.", link: "/articles", linkText: "Открыть статьи" });
   }
+  // Остановка выпуска и ожидание на нашей стороне не прячутся в раскрытии.
+  const pub = useBlock(() => api.getPublishing(), [api], Boolean(me.site) && !support);
+  const stop = stopReason({ siteOff: false, paused: pub.status === "ready" ? pub.data.paused : undefined, connection: pc.status === "ready" ? { state: pc.data.state, publisher: pc.data.publisher } : undefined, reasons: undefined });
+  const stopNote = stop && ["publishing_paused", "publishing_paused_client", "publisher_hold", "publisher_off"].includes(stop) ? nextFact(null, "", stop).note : null;
+  const notes = pending || articles.status === "loading" ? [] : publishNotes(steps, articles);
   const needResolved = need !== "loading" && results.status !== "loading" && insights.status !== "loading";
   // выводы или сводка не ответили: нужно ли что-то от клиента, неизвестно (нет данных), «ничего не нужно» не пишем
   const needFailed = needResolved && (insights.status === "error" || results.status === "error");
@@ -407,6 +413,13 @@ function ActiveHome({ notice }: { notice: { ok: boolean; text: string } | null }
             ))}
           </section>
         )}
+        {v10 && (stopNote || notes.length > 0) && (
+          <Banner kind="warn"><span data-testid="home-publish-notes">Выпуск статей. {[stopNote, ...notes].filter(Boolean).join(" ")}</span></Banner>
+        )}
+        {v10 && (results.status === "error" || insights.status === "error") && (
+          <BlockError what="не удалось загрузить часть сводки" onRetry={() => { results.retry(); insights.retry(); }} />
+        )}
+        {v10 && pub.status === "error" && <BlockError what="не удалось проверить паузу выпуска" onRetry={pub.retry} />}
         {v10 && <V10Metrics key={me.client.id} period={metricRange.period} range={metricRange.range} onDates={setSourceDates} onEmpty={setNoNumbers} google={{ gsc: googleNums, ga4: freshGoogle.ga4 }} support={support} />}
         {v10 && insights.status === "ready" && (() => {
           const changes = insights.data.changes.filter((c) => c.trend === "up" || c.trend === "down").slice(0, 2);

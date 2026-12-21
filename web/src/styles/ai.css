@@ -5,3 +5,4 @@
 .v10-questions > summary { cursor: pointer; }
 .v10-questions > summary h3 { display: inline; margin: 0; }
 .v10-questions[open] > summary { margin-bottom: 12px; }
+.v10-questions > .stack { grid-template-columns: minmax(0, 1fr); }

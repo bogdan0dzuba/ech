@@ -4,6 +4,7 @@
 // нужно. В тексты для разработчика и ИИ попадают только код счетчика и код подтверждения: после установки они видны
 // всем в коде страницы. Паролей, ключей и доступов в них нет.
 import { ApiRequestError, type SiteSetup, type SiteSetupAction, type SiteSetupChannel, type SiteSetupNeed, type SiteSetupOp, type SiteSetupStep } from "./api/types";
+import { ACCESS_INVITE_PATH } from "./accessLink";
 import { errorText, waitText } from "./errors";
 import { GUIDE, guideUrl } from "./guides";
 import type { Tone } from "./ui/kit";
@@ -46,7 +47,7 @@ export interface NeedText {
 const CHECK: NeedAct = { kind: "check", label: "Проверить сейчас" };
 const ACCESS = "/connect?step=access";
 /** Карточка «Запросить доступы у клиента»: новый доступ по ссылке дает клиент, а не сотрудник своим аккаунтом. */
-const ASK_CLIENT: NeedAct = { kind: "to", label: "Запросить доступ", to: "/connect#access-invite" };
+const ASK_CLIENT: NeedAct = { kind: "to", label: "Запросить доступ", to: ACCESS_INVITE_PATH };
 
 /** Почему запрос в репозиторий не отправлен: коды сервера, остальное общими словами. */
 const REPO_REASON: Record<string, string> = {

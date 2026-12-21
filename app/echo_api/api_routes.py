@@ -339,6 +339,9 @@ def discover(
         h["suggested"] = bool(wanted) and host_of(h["url"]) == wanted
         h["fits"] = resource_match.webmaster_fits(h, url)
         h["selected"] = site is not None and site.webmaster_host_id == h["id"]
+    from echo_api.access_providers import restrict_discovery
+
+    restrict_discovery(conn, url, metrika=metrika, webmaster=webmaster)
     return {"metrika": metrika, "webmaster": webmaster}
 
 
@@ -363,6 +366,8 @@ def _verify_counter(db, cur, gateway, api, counter, url):
         # список обрезан пределом: счетчик мог остаться за ним, это «нет данных», а не «чужой»
         raise HTTPException(409 if len(items) >= YANDEX_MAX_ITEMS else 422,
                             "resource_unverifiable" if len(items) >= YANDEX_MAX_ITEMS else "resource_mismatch")
+    if conn.delegated_domain and not (host_of(found.get("site")) == host_of(url) == conn.delegated_domain):
+        raise HTTPException(422, "resource_mismatch")
     if not resource_match.counter_fits(found, url, resource_match.probe_counter_ids(db, cur.client.id, url)):
         raise HTTPException(422, "resource_mismatch")
     return found
@@ -424,6 +429,13 @@ def _check_site_domain(db: Session, client: Client, site: Site | None, url: str)
     """После оформления платной услуги сохраняем домен. Путь и www можно менять."""
     from echo_api.work_access import domain_locked
 
+    if site is not None and host_of(site.url) != host_of(url):
+        from echo_api.models import Connection
+
+        if db.scalar(select(Connection.id).where(
+            Connection.client_id == client.id, Connection.delegated_domain.is_not(None),
+            Connection.status != "revoked").limit(1)):
+            raise HTTPException(409, "access_domain_locked")
     if site is not None and host_of(site.url) != host_of(url) and domain_locked(db, client):
         raise HTTPException(409, "site_domain_locked")
 

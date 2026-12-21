@@ -27,6 +27,8 @@ export interface Connection {
   reason?: ConnectionReason | null;
   /** Последняя ежедневная проверка живости токена (ISO). null = еще не проверяли. */
   checked_at?: string | null;
+  /** Доступ дал клиент по ссылке (docs/CABINET.md, «Запросить доступы»): заново его дает он же, а не сотрудник своим аккаунтом. */
+  delegated?: boolean;
 }
 
 export type ConnectionReason = "scopes_missing" | "refresh_rejected" | "no_refresh_token" | "api_rejected";
@@ -1333,6 +1335,8 @@ export interface WebmasterStatus {
   host_id: string | null;
   host_url: string | null;
   host_mismatch: boolean;
+  /** Доступ дан по ссылке, а связь аккаунта с сайтом не доказана: до добавления сайта сотрудник проверяет, чей это аккаунт. */
+  unproven?: boolean;
   state: WebmasterState | null;
   method: string | null;
   fail_reason: string | null;
@@ -3462,7 +3466,26 @@ export interface SiteSetup {
   journal: SiteSetupOp[];
 }
 
+/** lost: доступ по ссылке был и перестал работать, нужна новая ссылка. */
+export type AccessLinkStatus = "pending" | "connected" | "skipped" | "failed" | "waiting" | "missing" | "lost";
+export type AccessLinkReason = "denied" | "scopes" | "other_account" | "unavailable" | "too_many" | "saved" | "unproven";
+export interface AccessLink {
+  active: boolean;
+  domain: string;
+  yandex: AccessLinkStatus;
+  google: AccessLinkStatus;
+  /** Почему шаг не удался или на что посмотреть; null = причины нет или она неизвестна. */
+  reasons: Record<"yandex" | "google", AccessLinkReason | null>;
+  expires_at: string | null;
+  /** Возвращается только при выпуске. */
+  url?: string;
+}
+
 export interface Api {
+  getAccessLink(): Promise<AccessLink>;
+  /** forget: прежний доступ к Яндексу потерян насовсем, снять выбранные счетчик и сайт Вебмастера. */
+  issueAccessLink(domain: string, forget?: boolean): Promise<AccessLink>;
+  revokeAccessLink(domain: string): Promise<AccessLink>;
   listOrganizations(): Promise<OrganizationData>;
   renameOrganization(id: string, input: { label: string; expected_version: string | null }): Promise<OrganizationData>;
   createOrganization(label: string): Promise<OrganizationData>;

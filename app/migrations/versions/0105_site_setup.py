@@ -5,14 +5,14 @@
 этого недоступна, поэтому перед откатом схемы установки кода отменяют из кабинета.
 
 Revision ID: 0105
-Revises: 0103
+Revises: 0104
 """
 import sqlalchemy as sa
 from alembic import op
 from sqlalchemy.dialects import postgresql
 
 revision = "0105"
-down_revision = "0103"
+down_revision = "0104"
 branch_labels = None
 depends_on = None
 

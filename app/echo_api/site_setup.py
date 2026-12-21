@@ -43,6 +43,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from echo_api import (
+    access_providers,
     blog,
     connections,
     crypto,
@@ -215,7 +216,7 @@ def _account_mark(conn) -> str:
 
 def _by_link(conn) -> bool:
     """Доступ дал клиент по ссылке, а не владелец проекта своим аккаунтом."""
-    return conn is not None and getattr(conn, "delegated_domain", None) is not None
+    return conn is not None and conn.delegated_domain is not None
 
 
 def _may_write_account(conn, setup: SiteSetup) -> bool:
@@ -223,18 +224,14 @@ def _may_write_account(conn, setup: SiteSetup) -> bool:
     только с согласием на запись и только для сайта, названного в ссылке."""
     if not _by_link(conn):
         return setup.consent_source == "owner"
-    return getattr(conn, "write_consent_at", None) is not None and host_of(conn.delegated_domain) == setup.host
+    return conn.write_consent_at is not None and host_of(conn.delegated_domain) == setup.host
 
 
 def _unproven(db: Session, conn, site: Site, setup: SiteSetup | None) -> bool:
     """Доступ по ссылке, связь аккаунта с сайтом не доказана, и сотрудник еще не подтвердил, чей это аккаунт.
-    Доказывают сайт в Вебмастере и выбранный счетчик, который стоит в коде сайта. Один адрес у счетчика не
-    доказывает: его вписывает кто угодно (решение 1241, то же правило у access_providers.unproven)."""
-    if not _by_link(conn) or conn.status != "active" or site.webmaster_host_id:
-        return False
-    if setup is not None and setup.account_mark == _account_mark(conn):
-        return False
-    return str(site.metrika_counter_id) not in resource_match.probe_counter_ids(db, site.client_id, site.url)
+    Что доказывает связь, решает access_providers.unproven (решение 1241)."""
+    return (access_providers.unproven(db, conn, site)
+            and (setup is None or setup.account_mark != _account_mark(conn)))
 
 
 def _lock_people(db: Session, client_id, user_id) -> None:

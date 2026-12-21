@@ -581,34 +581,36 @@ def test_counter_access_lost(db, world):
     assert "counter_no_access" in codes(db, cid) and ss.view(db, cid)["steps"]["data"] is False
 
 
-class Delegated:
-    """Подключение по ссылке: поля появятся с миграцией ссылки (PR 1241), здесь подставлены объектом."""
-
-    def __init__(self, domain, consent):
-        self.delegated_domain, self.write_consent_at = domain, consent
+def linked(domain, consent):
+    return Connection(delegated_domain=domain, write_consent_at=consent)
 
 
 @pytest.mark.parametrize("conn, source, allowed", [
-    (Delegated(None, None), "owner", True),
-    (Delegated(None, None), "link", False),
-    (Delegated("client.example", None), "owner", False),
-    (Delegated("client.example", None), "link", False),
-    (Delegated("www.client.example", now()), "link", True),
-    (Delegated("other.example", now()), "link", False),
-    (object(), "owner", True),
+    (linked(None, None), "owner", True),
+    (linked(None, None), "link", False),
+    (linked("client.example", None), "owner", False),
+    (linked("client.example", None), "link", False),
+    (linked("www.client.example", now()), "link", True),
+    (linked("other.example", now()), "link", False),
 ])
 def test_write_into_client_account_needs_its_owner(conn, source, allowed):
     setup = SiteSetup(host="client.example", consent_source=source)
     assert ss._may_write_account(conn, setup) is allowed
 
 
+def link(db, cid, consent=True):
+    """Доступ, который сохраняет страница ссылки (access_providers.save)."""
+    db.execute(update(Connection).where(Connection.client_id == cid).values(
+        delegated_domain="client.example", write_consent_at=now() if consent else None))
+    db.commit()
+
+
 @pytest.fixture
-def by_link(db, world, monkeypatch):
+def by_link(db, world):
     """Проект, доступ к Яндексу которому дал клиент по ссылке: by_link(consent) -> (cid, uid)."""
     def one(consent=True):
         cid, uid = make(db, world)
-        monkeypatch.setattr(Connection, "delegated_domain", "client.example", raising=False)
-        monkeypatch.setattr(Connection, "write_consent_at", now() if consent else None, raising=False)
+        link(db, cid, consent)
         return cid, uid
     return one
 
@@ -651,6 +653,7 @@ def test_account_check_does_not_pass_to_another_account(db, world, by_link):
     assert "account_checked" not in ss.setup_of(db, cid).consent_actions
     begin(db, cid, uid, CHECKED)
     connections.save_tokens(db, cid, uid, "ya-stranger", y.Tokens("t2", "r2", 9999999999, READ))
+    link(db, cid)
     go(db, cid, world)
     assert codes(db, cid) == ["check_account"] and world.added == 0
     begin(db, cid, uid)

@@ -43,6 +43,7 @@ async function show(initial: Me, path = "/connect", over: Record<string, unknown
   const api = {
     getPublishConnection: vi.fn().mockResolvedValue({ state: "action_required", kind: "blog", reason: "place_unknown", fix: "place_unknown", handoff: null, handoff_at: null, blog_place: null, blog_url: null }),
     me: vi.fn(async () => current),
+    getAccessLink: vi.fn(async () => ({ active: false, domain: current.site ? new URL(current.site.url).hostname : "", yandex: "missing", google: "missing", expires_at: null })),
     saveSite: vi.fn(async (input: SiteInput) => {
       current = { ...current, site: { url: input.url, engine: input.engine, metrika_counter_id: input.metrika_counter_id, webmaster_host_id: input.webmaster_host_id } };
       return current.site!;

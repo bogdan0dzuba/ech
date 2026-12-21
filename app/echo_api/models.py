@@ -2,6 +2,7 @@
 import uuid
 from datetime import UTC, date, datetime
 
+import sqlalchemy as sa
 from sqlalchemy import (
     JSON,
     BigInteger,
@@ -327,6 +328,10 @@ class Connection(Base):
     client_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("client.id", ondelete="CASCADE"))
     provider: Mapped[str] = mapped_column(String(32))
     provider_uid: Mapped[str] = mapped_column(String(64))
+    # подключено человеком по ссылке (решение 1241): доступ ограничен ресурсами этого домена; NULL = обычное подключение
+    delegated_domain: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    # когда он же разрешил добавить в своем аккаунте сайт в Вебмастер; NULL = не разрешал
+    write_consent_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     scopes: Mapped[str] = mapped_column(String(500), default="")
     access_token_enc: Mapped[bytes | None] = mapped_column(LargeBinary, nullable=True)
     refresh_token_enc: Mapped[bytes | None] = mapped_column(LargeBinary, nullable=True)
@@ -3076,3 +3081,37 @@ class IndexGate(Base):
     updated_by: Mapped[uuid.UUID | None] = mapped_column(
         ForeignKey("app_user.id", ondelete="SET NULL", name="fk_index_gate_updated_by"), nullable=True)
     updated_at: Mapped[datetime] = _ts(default=now)
+
+
+access_invite = sa.Table(
+    "access_invite", Base.metadata,
+    sa.Column("id", sa.Uuid, primary_key=True),
+    sa.Column("client_id", sa.Uuid, sa.ForeignKey("client.id", ondelete="CASCADE"), nullable=False),
+    sa.UniqueConstraint("id", "client_id", name="uq_access_invite_project"),
+    sa.Index("ix_access_invite_client", "client_id"),
+    sa.Index("uq_access_invite_open", "client_id", unique=True, postgresql_where=sa.text("revoked_at IS NULL"),
+             sqlite_where=sa.text("revoked_at IS NULL")),
+    sa.Column("domain", sa.String(255), nullable=False),
+    sa.Column("secret_hash", sa.LargeBinary, nullable=False, unique=True),
+    sa.Column("created_by", sa.Uuid, sa.ForeignKey("app_user.id", ondelete="SET NULL")),
+    sa.Column("created_at", sa.DateTime(timezone=True), nullable=False),
+    sa.Column("expires_at", sa.DateTime(timezone=True), nullable=False),
+    sa.Column("revoked_at", sa.DateTime(timezone=True)),
+)
+access_invite_provider = sa.Table(
+    "access_invite_provider", Base.metadata,
+    sa.Column("invite_id", sa.Uuid, primary_key=True),
+    sa.Column("client_id", sa.Uuid, nullable=False),
+    sa.ForeignKeyConstraint(["invite_id", "client_id"], ["access_invite.id", "access_invite.client_id"],
+                            name="fk_access_invite_step", ondelete="CASCADE"),
+    sa.Column("provider", sa.String(16), primary_key=True),
+    sa.Column("status", sa.String(16), nullable=False),
+    sa.Column("reason", sa.String(32)),
+    sa.Column("create_allowed", sa.Boolean, nullable=False, server_default=sa.false()),
+    sa.CheckConstraint("provider IN ('yandex', 'google')", name="ck_access_invite_provider"),
+    sa.CheckConstraint("status IN ('pending', 'connected', 'skipped', 'failed', 'waiting', 'missing')",
+                       name="ck_access_invite_status"),
+    sa.Column("state_hash", sa.LargeBinary, unique=True),
+    sa.Column("browser_hash", sa.LargeBinary),
+    sa.Column("state_expires_at", sa.DateTime(timezone=True)),
+)

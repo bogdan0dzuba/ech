@@ -224,6 +224,8 @@ import {
   type NotifyOverview,
   type NotifyPurpose,
   type Project,
+  type TeamArticleSummary,
+  type TeamSite,
   type ProjectInput,
   type ProjectList,
   type Ga4Property,
@@ -317,7 +319,8 @@ export function normalizeProject(raw: unknown): Project | null {
     id: r.id,
     name: r.name,
     slug: str(r.slug),
-    role: r.role === "owner" ? "owner" : "member", // нет сведений о роли = не владелец
+    role: r.role === "team_viewer" ? "team_viewer" : r.role === "owner" ? "owner" : "member",
+    ...(r.team_shared === true ? { team_shared: true } : {}),
     site_url: strOrNull(r.site_url),
     current: r.current === true,
     ...((r.role === "member" && r.current === true && r.promotion === "paused") ||
@@ -3274,6 +3277,11 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
       const raw = await call<unknown>("GET", "/api/me", undefined, { allow401: true });
       return raw ? normalizeMe(raw) : null;
     },
+    teamArticle: (id, articleId) => must<TeamArticleSummary & { text: string }>("GET",
+      "/api/projects/team/" + encodeURIComponent(id) + "/articles/" + encodeURIComponent(articleId)),
+    teamOverview: (id) => must<TeamSite>("GET", "/api/projects/team/" + encodeURIComponent(id)),
+    teamSetting: () => must<{ project_id: string | null }>("GET", "/api/projects/team"),
+    setTeamProject: (project_id) => must<{ project_id: string | null }>("PUT", "/api/projects/team", { project_id }),
     listProjects: async () => normalizeProjectList(await must<unknown>("GET", "/api/projects")),
     createProject: async (input: ProjectInput) => projectOrFail(await must<unknown>("POST", "/api/projects", input)),
     selectProject: async (id: string) => projectOrFail(await must<unknown>("PUT", "/api/projects/current", { id })),

@@ -1452,14 +1452,14 @@ export const scenarios = {
     await projectButton.click();
     check((await projectButton.innerText()).includes("ВентПром"), "текущий проект в карточке");
     await page.getByRole("menuitem", { name: "Добавить сайт" }).click();
-    await page.getByLabel("Название сайта или компании").fill("Лида");
-    await page.getByLabel(/Адрес сайта/).fill("lida-ai.ru");
+    await page.getByLabel("Название сайта или компании").fill("Второй сайт");
+    await page.getByLabel(/Адрес сайта/).fill("second.example");
     await noOverflow("форма нового проекта");
     await shot("14-new-project");
-    await page.getByRole("button", { name: "Создать" }).click();
-    await scope.getByRole("button", { name: /Сайт: Лида/ }).waitFor();
+    await page.getByRole("button", { name: "Создать сайт" }).click();
+    await scope.getByRole("button", { name: /Сайт: Второй сайт/ }).waitFor();
     await projectButton.click();
-    check((await projectButton.innerText()).includes("lida-ai.ru"), "после создания выбран новый проект с сайтом");
+    check((await projectButton.innerText()).includes("second.example"), "после создания выбран новый проект с сайтом");
     check((await page.getByRole("menuitemradio").count()) === 2, "в списке два проекта");
     await noOverflow("список проектов");
     await shot("15-project-switcher");
@@ -1471,7 +1471,7 @@ export const scenarios = {
 
   async mySitesSettings({ page, check, go, start, noOverflow, noYo, shot }) {
     // Только демонстрационный API в браузере. Сценарий запускается для компьютера и телефона.
-    await start("connected", "/settings");
+    await start("connected", "/sites");
     const origin = new URL(page.url()).origin;
     const localOnly = (route) => new URL(route.request().url()).origin === origin ? route.continue() : route.abort();
     await page.route("**/*", localOnly);
@@ -1488,14 +1488,14 @@ export const scenarios = {
       await shot("1047-my-sites-form");
       await sites.getByRole("button", { name: "Создать сайт" }).click();
       await page.getByRole("heading", { name: "second.example", level: 1, exact: true }).waitFor();
-      check(new URL(page.url()).pathname === "/", "открыт обзор клиента second.example");
-      await go("/settings");
+      check(["/", "/overview"].includes(new URL(page.url()).pathname), "открыт обзор клиента second.example");
+      await go("/sites");
       await sites.getByRole("article", { name: "Сайт Второй сайт" }).waitFor();
       check(await sites.getByText("Текущий сайт").isVisible(), "новый сайт выбран");
-      await sites.getByRole("article", { name: "Сайт ВентПром" }).getByRole("button", { name: "Переключиться" }).click();
+      await sites.getByRole("article", { name: "Сайт ВентПром" }).getByRole("button", { name: "Открыть обзор" }).click();
       await page.getByRole("heading", { name: "ventprom.example", level: 1, exact: true }).waitFor();
-      check(new URL(page.url()).pathname === "/", "открыт обзор клиента ventprom.example");
-      await go("/settings");
+      check(["/", "/overview"].includes(new URL(page.url()).pathname), "открыт обзор клиента ventprom.example");
+      await go("/sites");
       await sites.getByRole("article", { name: "Сайт Второй сайт" }).waitFor();
       await sites.getByRole("button", { name: "Добавить сайт" }).click();
       await sites.getByLabel("Название сайта или компании").fill("Дубль");

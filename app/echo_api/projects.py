@@ -53,7 +53,7 @@ def parse_id(raw) -> uuid.UUID | None:
 
 
 def memberships(db: Session, user: AppUser) -> list[tuple[Client, str]]:
-    """Проекты человека от старого к новому. Единственный источник «какие проекты ему доступны»."""
+    """Проекты человека от старого к новому. Только независимые членства, без отдельного просмотра команды."""
     rows = db.execute(
         select(Client, Membership.role)
         .join(Membership, Membership.client_id == Client.id)
@@ -134,6 +134,20 @@ def _listing_items(db, items, current_id):
             if work_access.project_state(db, client.id) not in {"enabled", "finishing"}:
                 item["promotion"] = "paused"
         result.append(item)
+    # Общий проект остается вне членств и выбора текущего проекта.
+    from echo_api import team_project
+    shared = team_project.shared(db, user)
+    if shared is not None:
+        client, url = shared
+        for item in result:
+            if item["id"] == str(client.id):
+                item["team_shared"] = True
+                break
+        else:
+            item = view(client, "team_viewer", url)
+            item["team_shared"] = True
+            return [item, *result]
+        result.sort(key=lambda item: not item.get("team_shared", False))
     return result
 
 
@@ -193,7 +207,12 @@ def reserved(db, user, site_url, *, exclude=None) -> bool:
 
 
 def existing_site(db, user, site_url, own_id=None) -> bool:
+    from echo_api import team_project
+
     mine = [c.id for c, _ in memberships(db, user) if c.id != own_id]
+    shared = team_project.shared(db, user)
+    if shared is not None and shared[0].id != own_id and _host(shared[1]) == _host(site_url):
+        return True
     return any(_host(u) == _host(site_url) for u in site_urls(db, mine).values())
 
 

@@ -353,7 +353,13 @@ export default function Strategy() {
           )}
           {data.site !== null && !data.strategy && (
             <EmptyState title="Стратегия еще не собиралась">{hold
-              ? hold === "scheduled" ? "Ее можно будет собрать после начала работ." : "Ее можно будет собрать после возобновления работ."
+              ? {
+                scheduled: "Ее можно будет собрать после начала работ.",
+                paused: "Ее можно будет собрать после возобновления работ.",
+                setup: "Сборка стратегии доступна после подключения продвижения.",
+                awaiting_payment: "Сборка стратегии пока недоступна.",
+                completed: "За завершенный период стратегии нет.",
+              }[hold]
               : owner && "Нажмите «Собрать стратегию»."}</EmptyState>
           )}
           <Body data={data} owner={owner && !hold} held={!!hold} team={team} act={act} busy={busy} />

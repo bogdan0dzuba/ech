@@ -200,7 +200,7 @@ describe("Стратегия продвижения", () => {
     expect(screen.queryByRole("button", { name: "Согласовать план месяца" })).toBeNull();
   });
 
-  it.each(["scheduled", "paused"] as const)("при состоянии %s показывает историю стратегии без новых действий", async (promotion) => {
+  it.each(["scheduled", "paused", "setup", "awaiting_payment", "completed"] as const)("при состоянии %s показывает историю стратегии без новых действий", async (promotion) => {
     const owner = me("owner");
     const saved = state({ stale: ["brief_changed"] });
     saved.strategy!.plan = {
@@ -223,13 +223,16 @@ describe("Стратегия продвижения", () => {
     expect(api.buildStrategy).not.toHaveBeenCalled();
   });
 
-  it.each(["scheduled", "paused"] as const)("при состоянии %s не обещает сборку отсутствующей стратегии", async (promotion) => {
+  it.each(["scheduled", "paused", "setup", "awaiting_payment", "completed"] as const)("при состоянии %s не обещает сборку отсутствующей стратегии", async (promotion) => {
     const owner = me("owner");
     const api = show({
       me: vi.fn().mockResolvedValue({ ...owner, projects: [{ id: "c", name: "Магазин", slug: "m", current: true, role: "owner", site_url: null, promotion }] }),
       getStrategy: vi.fn().mockResolvedValue(state({ strategy: null })),
     });
-    expect(await screen.findByText(promotion === "scheduled" ? /можно будет собрать после начала работ/ : /можно будет собрать после возобновления работ/)).toBeTruthy();
+    expect(await screen.findByText({
+      scheduled: /можно будет собрать после начала работ/, paused: /можно будет собрать после возобновления работ/,
+      setup: /после подключения продвижения/, awaiting_payment: /Сборка стратегии пока недоступна/, completed: /За завершенный период/,
+    }[promotion])).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Собрать стратегию" })).toBeNull();
     expect(api.buildStrategy).not.toHaveBeenCalled();
   });

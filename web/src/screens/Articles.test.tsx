@@ -40,6 +40,28 @@ function show(items: ArticleSummary[], path = "/articles") {
 }
 
 describe("список статей", () => {
+  it.each([
+    { membership_role: "owner" as const },
+    { membership_role: "member" as const },
+    { membership_role: "member" as const, support: { expires_at: "2026-12-18T20:00:00Z" } },
+  ])("подпись согласования учитывает роль $membership_role", async (role) => {
+    const me: Me = {
+      user: { id: "u", display_name: "Иван", yandex_login: "ivan", email: null, yandex_linked: true },
+      client: { id: "p", name: "Сайт", slug: "site" }, platform_role: "client",
+      admin_sections: [], connections: [], site: null, ...role,
+    };
+    const api = { me: vi.fn().mockResolvedValue(me), listArticles: vi.fn().mockResolvedValue([a("a", "in_review", "Статья")]) };
+    render(<ApiProvider api={api as unknown as Api}><SessionProvider><MemoryRouter><Articles /></MemoryRouter></SessionProvider></ApiProvider>);
+    expect(await screen.findByText("Статья")).toBeTruthy();
+    if (role.membership_role === "owner") {
+      expect(await screen.findByText(/вашего решения. Без вашего согласия/)).toBeTruthy();
+      expect(screen.getByText("Ждет вашего решения")).toBeTruthy();
+    } else {
+      expect(await screen.findByText(/на согласовании у владельца проекта/)).toBeTruthy();
+      expect(document.body.textContent).not.toMatch(/вашего решения|Ваше решение/i);
+      expect(screen.getByText("На согласовании")).toBeTruthy();
+    }
+  });
   it("карточка результатов только у опубликованной статьи, загружается по запросу", async () => {
     const { getArticleCard, listPublished } = show([a("a1", "published", "Вышла"), a("a2", "in_review", "Ждет решения статья")]);
     await userEvent.selectOptions(await screen.findByLabelText("Статус статьи"), "all");
@@ -90,7 +112,7 @@ describe("список статей", () => {
     expect(await screen.findByText("Черновик статьи")).toBeTruthy();
   });
 
-  it.each(["scheduled", "paused"] as const)("при состоянии %s сохраняет статьи, но не призывает принимать новые", async (promotion) => {
+  it.each(["scheduled", "paused", "setup", "awaiting_payment", "completed"] as const)("при состоянии %s сохраняет статьи, но не призывает принимать новые", async (promotion) => {
     const item = a("a2", "in_review", "Ждет решения статья");
     const me: Me = {
       user: { id: "u", display_name: "Иван", yandex_login: "ivan", email: null, yandex_linked: true },
@@ -107,7 +129,10 @@ describe("список статей", () => {
       </ApiProvider>,
     );
     expect(await screen.findByText("Ждет решения статья")).toBeTruthy();
-    expect(await screen.findByText(promotion === "scheduled" ? /сохранены до начала работ/ : /сохранены на время паузы/)).toBeTruthy();
+    expect(await screen.findByText({
+      scheduled: /сохранены до начала работ/, paused: /сохранены на время паузы/, setup: /Согласование пока недоступно/,
+      awaiting_payment: /только для просмотра/, completed: /сохранена история статей/,
+    }[promotion])).toBeTruthy();
     expect(screen.getByText("На согласовании")).toBeTruthy();
     expect(screen.getByText("Запланирована ранее")).toBeTruthy();
     expect(screen.getByRole("link", { name: /Раздел сайта/ })).toBeTruthy();

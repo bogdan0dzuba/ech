@@ -407,7 +407,7 @@ export default function Layout() {
             <>
               <SupportBanner />
               <SiteOffBanner />
-              {(promotion === "setup" || promotion === "awaiting_payment") && (
+              {loc.pathname !== "/" && (promotion === "setup" || promotion === "awaiting_payment") && (
                 <Banner kind="info">
                   {promotion === "setup"
                     ? "Продвижение этого сайта пока не подключено. Для начала работы свяжитесь с менеджером."
@@ -416,7 +416,7 @@ export default function Layout() {
                 </Banner>
               )}
               {promotion === "finishing" && <Banner kind="info">Срок продвижения завершен. Оставшиеся оплаченные статьи выпустим без доплаты.</Banner>}
-              {promotion === "completed" && <Banner kind="info">Продвижение завершено. История работ и аналитика сохранены.</Banner>}
+              {loc.pathname !== "/" && promotion === "completed" && <Banner kind="info">Продвижение завершено. История работ и аналитика сохранены.</Banner>}
               {loc.pathname !== "/" && promotion === "scheduled" && (
                 <Banner kind="info">Начало работ запланировано. До старта новые статьи не готовятся и не публикуются, а история и аналитика остаются доступны.</Banner>
               )}

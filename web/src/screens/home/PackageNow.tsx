@@ -40,7 +40,7 @@ function Fact({ f }: { f: PackageFact }) {
  * что ждет его согласия, когда следующая публикация, какой результат. Данные пакета и сводки; сбой пакета не ломает
  * экран (строки сводки остаются), нет данных не ноль.
  */
-export function PackageNow({ results, resultsFailed, resultsLoading, waiting, edits, periodLabel, siteOff, connection, support }: { results: HomeResults | undefined; resultsFailed: boolean; resultsLoading: boolean; waiting: number | null | "loading"; edits: number | null; periodLabel: string; siteOff: boolean; connection: Pick<PublishConnection, "state" | "publisher"> | null | "loading" | undefined; support: boolean }) {
+export function PackageNow({ results, resultsFailed, resultsLoading, waiting, edits, periodLabel, siteOff, connection, support, canDecide }: { results: HomeResults | undefined; resultsFailed: boolean; resultsLoading: boolean; waiting: number | null | "loading"; edits: number | null; periodLabel: string; siteOff: boolean; connection: Pick<PublishConnection, "state" | "publisher"> | null | "loading" | undefined; support: boolean; canDecide: boolean }) {
   const api = useApi();
   const q = useBlock(() => api.getPackage(), [api]);
   // пауза выпуска: маршрут закрыт в режиме поддержки (там паузу не запрашиваем и о ней не судим)
@@ -56,7 +56,7 @@ export function PackageNow({ results, resultsFailed, resultsLoading, waiting, ed
     if (n) facts.push(n);
   }
   // пока ответы идут, строки без данных не мигают «нет данных»
-  if (q.status !== "loading" && waiting !== "loading" && !resultsLoading) facts.push(approveFact(waiting, edits));
+  if (q.status !== "loading" && waiting !== "loading" && !resultsLoading) facts.push(approveFact(waiting, edits, canDecide));
   // остановка выпуска из данных Главной, а не из `reasons` пакета: их сервер заполняет только при отставании от графика
   const stop = stopReason({ siteOff, paused: pub.status === "ready" ? pub.data.paused : undefined, connection: connection === "loading" ? undefined : connection ?? undefined, reasons: v?.reasons });
   const unknown: string[] = [];

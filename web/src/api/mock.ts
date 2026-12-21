@@ -336,6 +336,7 @@ const SECTION_CATALOG: AdminSection[] = [
   { key: "clients", label: "Клиенты", hint: "Сопровождение клиентов: список, статусы, оплаты", default_for_admin: true, grantable: true },
   { key: "articles", label: "Статьи", hint: "Статьи клиентов на проверке и в публикации", default_for_admin: true, grantable: true },
   { key: "ai_keys", label: "Ключи ИИ", hint: "Только просмотр и проверка; менять может только суперадмин", default_for_admin: false, grantable: true },
+  { key: "service_packages", label: "Тарифы и автопубликация", hint: "Назначение тарифа и автопубликации без доступа к финансам", default_for_admin: false, grantable: true },
   { key: "finance", label: "ДДС и финансы", hint: "Счета, выписки, движение денег", default_for_admin: false, grantable: true },
   { key: "api", label: "API и интеграции", hint: "Ключи и подключения внешних сервисов компании", default_for_admin: false, grantable: true },
   { key: "audit", label: "Журнал действий", hint: "Кто что менял в админке", default_for_admin: false, grantable: true },
@@ -1621,6 +1622,7 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
     { id: "p2", title: "Рост: 30 статей, 3 месяца", articles_per_month: 30, term_months: 3, price_minor: 1_000_000, active: true },
   ];
   const demoPackages: Record<string, PackageInfo[]> = {};
+  const demoActivations: Record<string, { site_id: string; package_id: string }> = {};
   const demoClientFlags: Record<string, { internal: boolean; status: string | null; status_changed_at: string | null }> = {};
   const demoEvents: Record<string, PackageEvent[]> = {};
   const demoEvent = (clientId: string, action: PackageEvent["action"], reason: string | null = null) => {
@@ -2761,6 +2763,50 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       if (!demoPlans.some((p) => p.id === id)) throw new ApiRequestError("not_found", 404);
       demoPlans = demoPlans.map((p) => (p.id === id ? { ...p, ...body } : p));
       return demoPlans;
+    },
+    async getServicePackage(clientId: string) {
+      needAdmin();
+      const v = demoPackageView(clientId, true);
+      const p = v.package;
+      return {
+        package: p?.id ? { id: p.id, title: p.title, articles_per_month: p.articles_per_month, term_months: p.term_months, started_on: p.started_on, ends_on: p.ends_on ?? v.ends_on, kind: p.kind ?? "paid" as const } : null,
+        plans: demoPlans.map(({ id, title, articles_per_month, term_months, active }) => ({ id, title, articles_per_month, term_months, active })),
+      };
+    },
+    async setServicePackage(clientId, body) {
+      needAdmin();
+      if (demoActivations[clientId]) throw new ApiRequestError("service_active", 409);
+      if ((demoPackageView(clientId, true).package?.id ?? null) !== body.expected_package_id) throw new ApiRequestError("package_changed", 409);
+      if (body.auto_publish) {
+        const { sites } = await this.getServiceActivation(clientId);
+        if (!sites.some((s) => s.id === body.auto_publish!.site_id && s.url === body.auto_publish!.site_url)) throw new ApiRequestError("site_changed", 409);
+        const payment = demoState(clientId);
+        if (payment.state !== "paid" && payment.state !== "expiring") throw new ApiRequestError("payment_required", 409);
+      }
+      await this.assignClientPackage(clientId, { plan_id: body.plan_id, started_on: body.started_on, carry_over: body.carry_over, kind: "paid" });
+      if (body.auto_publish) {
+        const packageId = demoPackageView(clientId, true).package!.id;
+        demoActivations[clientId] = { site_id: body.auto_publish.site_id, package_id: packageId! };
+      }
+      return this.getServicePackage(clientId);
+    },
+    async getServiceActivation(clientId) {
+      needAdmin();
+      const c = demoClients.find((x) => x.id === clientId);
+      const sites = c?.site_url ? [{ id: "site-" + clientId, url: c.site_url }] : [];
+      const p = demoPackageView(clientId, true).package;
+      const a = demoActivations[clientId];
+      const payment = demoState(clientId);
+      const eligible = !!p && p.kind === "paid" && (payment.state === "paid" || payment.state === "expiring");
+      return { site_id: a?.site_id ?? null, package_id: a?.package_id ?? p?.id ?? null, enabled: !!a, eligible, reason: eligible ? null : "Ожидается оплаченный пакет.", sites };
+    },
+    async setServiceActivation(clientId, body) {
+      const v = await this.getServiceActivation(clientId);
+      const site = v.sites.find((s) => s.id === body.site_id && s.url === body.site_url);
+      if (!site || (body.enabled && (!v.eligible || v.package_id !== body.package_id))) throw new ApiRequestError("service_ineligible", 409);
+      if (body.enabled) demoActivations[clientId] = { site_id: body.site_id, package_id: body.package_id };
+      else delete demoActivations[clientId];
+      return this.getServiceActivation(clientId);
     },
     async getClientPackage(clientId: string): Promise<PackageView> {
       needAdmin();

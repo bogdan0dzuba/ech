@@ -3334,6 +3334,36 @@ export interface LeadAttribution {
     history: { report_id: string; reason: string; recorded_at: string }[];
   }[];
 }
+/** Настройка обслуживания выбранного сайта в админке. */
+export interface ServiceActivation {
+  site_id: string | null;
+  package_id: string | null;
+  enabled: boolean;
+  eligible: boolean;
+  reason: string | null;
+  sites: { id: string; url: string }[];
+}
+
+export interface ServicePackageView {
+  package: { id: string; title: string; articles_per_month: number; term_months: number; started_on: string; ends_on: string | null; kind: PackageKind } | null;
+  plans: { id: string; title: string; articles_per_month: number; term_months: number; active: boolean }[];
+}
+
+export interface ServicePackageBody {
+  expected_package_id: string | null;
+  plan_id: string;
+  started_on: string;
+  carry_over: boolean;
+  auto_publish?: { site_id: string; site_url: string };
+}
+
+export interface ServiceActivationBody {
+  site_id: string;
+  site_url: string;
+  package_id: string;
+  enabled: boolean;
+}
+
 export interface Api {
   listOrganizations(): Promise<OrganizationData>;
   renameOrganization(id: string, input: { label: string; expected_version: string | null }): Promise<OrganizationData>;
@@ -3586,6 +3616,10 @@ export interface Api {
   /** PATCH /api/admin/tariffs/{id}: правка условий или active; назначенные пакеты не меняются. */
   updateTariff(id: string, body: Partial<{ title: string; articles_per_month: number; term_months: number; active: boolean; price_minor: number | null }>): Promise<ServicePlan[]>;
   /** GET /api/admin/clients/{id}/package: пакет клиента, прежние назначения, справочник. */
+  getServicePackage(clientId: string): Promise<ServicePackageView>;
+  setServicePackage(clientId: string, body: ServicePackageBody): Promise<ServicePackageView>;
+  getServiceActivation(clientId: string): Promise<ServiceActivation>;
+  setServiceActivation(clientId: string, body: ServiceActivationBody): Promise<ServiceActivation>;
   getClientPackage(clientId: string): Promise<PackageView>;
   /** PUT /api/admin/clients/{id}/package: назначить тариф с даты (ГГГГ-ММ-ДД); открытый пакет закрывается, остаток переносится при carry_over. 404 plan_not_found, 409 plan_inactive, 422 bad_start. */
   assignClientPackage(clientId: string, body: AssignPackageBody): Promise<PackageView>;

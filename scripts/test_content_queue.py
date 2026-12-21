@@ -10,6 +10,7 @@ import time
 import unittest
 from contextlib import redirect_stdout
 from pathlib import Path
+from unittest.mock import patch
 
 import content_queue as cq
 
@@ -445,3 +446,38 @@ class Contract(unittest.TestCase):
 
 if __name__ == "__main__":
     sys.exit(unittest.main())
+
+
+class BranchReadFailure(unittest.TestCase):
+    def test_git_failure_stops_queue(self):
+        with patch.object(cq, "_git", return_value=None):
+            with self.assertRaisesRegex(RuntimeError, "Не удалось прочитать ветки"):
+                cq.branches(Path("."))
+
+    def test_empty_refs_remain_empty(self):
+        with patch.object(cq, "_git", return_value=""):
+            self.assertEqual(cq.branches(Path(".")), [])
+
+
+class MergeProbeFailure(unittest.TestCase):
+    def test_merge_tree_failure_stops_queue(self):
+        with patch.object(cq, "_git_merge_probe", side_effect=[(0, "abc"), RuntimeError("git failed")]), \
+                patch.object(cq, "_git", return_value="changed"):
+            with self.assertRaises(RuntimeError):
+                cq.is_merged(Path("."), "branch")
+
+    def test_conflict_and_unrelated_are_not_merged(self):
+        with patch.object(cq, "_git_merge_probe", return_value=(1, "")):
+            self.assertFalse(cq.is_merged(Path("."), "branch"))
+        with patch.object(cq, "_git_merge_probe", side_effect=[(0, "abc"), (1, "conflict")]), \
+                patch.object(cq, "_git", return_value="changed"):
+            self.assertFalse(cq.is_merged(Path("."), "branch"))
+
+    def test_diff_and_tree_read_failures_stop_queue(self):
+        with patch.object(cq, "_git_merge_probe", return_value=(0, "abc")), patch.object(cq, "_git", return_value=None):
+            with self.assertRaises(RuntimeError):
+                cq.is_merged(Path("."), "branch")
+        with patch.object(cq, "_git_merge_probe", side_effect=[(0, "abc"), (0, "tree")]), \
+                patch.object(cq, "_git", side_effect=["changed", None]):
+            with self.assertRaises(RuntimeError):
+                cq.is_merged(Path("."), "branch")

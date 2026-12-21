@@ -3,8 +3,8 @@
 Проверяется: выдается только отличающееся от манифеста (что уже лежит в ech-content); повтор ничего не выдает и не
 пишет в журнал; журнал выгрузки брифа пишется до выдачи, один раз на версию (после неудачной записи в ech-content
 повтор строку не плодит); отказы те же, что у выгрузки в админке (бриф не одобрен, нет страниц, случайный slug,
-Echo AI, остановка обслуживания, заявка на удаление); `ymyl` называет человек (нет значения в карточке: plan.tsv не
-выдается, бриф и страницы выдаются); ручной plan.tsv не перезаписывается; файлы читают скрипты генерации и проверки
+Echo AI, остановка обслуживания, заявка на удаление); `ymyl` по умолчанию «нет», явные категории сохраняются.
+Ручной plan.tsv не перезаписывается; файлы читают скрипты генерации и проверки
 статей; изоляция клиентов; в выдаче нет контактов брифа и чисел Google. Сеть не вызывается.
 """
 import hashlib
@@ -255,18 +255,20 @@ def test_total_limit_defers_rest_without_journal(full, db, monkeypatch):
 
 # ---------- plan.tsv: человек, ручной файл, отметка ----------
 
-def test_plan_without_human_ymyl_is_not_given_but_input_is(web, db, gw, monkeypatch):
+def test_plan_without_named_ymyl_is_given_with_defaults(web, db, gw, monkeypatch):
     boss, cid = ready(web, db, gw, monkeypatch)  # ymyl в карточках нет
     out = run(db)
-    assert sorted(item_of(out)["files"]) == ["brief-public.md", "site-pages.tsv"]
-    assert out["counts"]["plan_ymyl_missing"] == 1
+    assert sorted(item_of(out)["files"]) == ["brief-public.md", "plan.tsv", "site-pages.tsv"]
+    rows = [x for x in item_of(out)["files"]["plan.tsv"].splitlines() if not x.startswith("#")]
+    assert [x.split("\t")[7] for x in rows] == ["нет", "нет"]
 
 
-def test_bad_ymyl_value_is_not_given(web, db, gw, monkeypatch):
+def test_legacy_card_preserves_explicit_sensitive_ymyl(web, db, gw, monkeypatch):
     boss, cid = ready(web, db, gw, monkeypatch)
-    give_ymyl(db, cid, "здоровье")
+    give_ymyl(db, cid, "медицина")
     out = run(db)
-    assert "plan.tsv" not in item_of(out)["files"] and out["counts"]["plan_ymyl_bad"] == 1
+    rows = [x for x in item_of(out)["files"]["plan.tsv"].splitlines() if not x.startswith("#")]
+    assert rows and all(x.split("\t")[7] == "медицина" for x in rows)
 
 
 def test_manual_plan_file_is_never_overwritten(full, db):

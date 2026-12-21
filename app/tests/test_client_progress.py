@@ -63,10 +63,8 @@ def test_ready_client_moves_from_ymyl_to_articles(web, db, gw, monkeypatch):
     for key in ("service", "site", "site_study", "company", "package", "strategy", "plan"):
         assert s[key]["state"] == "done", key
     assert s["package"]["code"] == "override" and s["company"]["code"] == "approved"
-    assert s["handoff"]["state"] == "blocked" and s["handoff"]["who"] == "team"
-    assert s["handoff"]["code"] == "ymyl_missing" and "Тем без ymyl: 2" in s["handoff"]["text"]
-    assert s["articles"]["state"] == "wait"
-    # ymyl назван: план уходит в подготовку статей, мешает отсутствие статей (это работа команды)
+    assert s["handoff"]["state"] == "done" and s["handoff"]["code"] == "ok"
+    # явная отметка необязательна и хода работы не меняет: мешает отсутствие статей (это работа команды)
     view = boss.get("/api/admin/clients/%s/strategy-topics" % cid).json()
     for t in view["plan_topics"]:
         r = boss.put("/api/admin/clients/%s/strategy-ymyl" % cid, json={"key": t["key"], "ymyl": "нет"}, headers=H)
@@ -88,7 +86,7 @@ def test_strategy_screen_steps_carry_codes(web, db, gw, monkeypatch):
     view = boss.get("/api/admin/clients/%s/strategy-topics" % cid).json()
     codes = {x["key"]: x["code"] for x in view["steps"]}
     assert codes == {"tariff": "override", "brief": "approved", "site": "ok", "topics": "ok", "review": "ok",
-                     "plan": "ok", "ymyl": "ymyl_missing"}
+                     "plan": "ok", "ymyl": "ok"}
 
 
 def counts_of(articles=(), pubs=(), human=0):
@@ -239,9 +237,9 @@ def test_numbers_cycle_lines_are_codes_only(web, db, gw, monkeypatch):
         assert word not in text
     assert all(re.fullmatch(r"[A-Za-z0-9 _=:.,()/+-]{0,300}", x) for x in lines)  # то, что пропускает ops/echo-ctl
     assert ("  cycle: service=ok package=none cap=override per_month=5 brief=approved pages=ok topics=loaded "
-            "review_left=0 plan=ok ymyl_left=2 handoff=ymyl_missing") in got
+            "review_left=0 plan=ok ymyl_left=0 handoff=ok") in got
     assert "  cycle articles: in_review:1" in got and "  cycle pubs: 0" in got
-    assert "  cycle blocked: yandex/client,handoff/team,publish_channel/client" in got
+    assert "  cycle blocked: yandex/client,publish_channel/client" in got
     # клиент без сайта (сотрудник из ready): сайт, анкета и пакет
     assert "  cycle blocked: site/client,company/client,package/team" in got
 

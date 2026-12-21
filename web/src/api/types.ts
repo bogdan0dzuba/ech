@@ -4175,8 +4175,8 @@ export interface AdminStrategyTopics {
   steps: AdminStrategyStep[];
   /** Ключ текущего шага (первый неготовый) или null, если готово все. */
   current: string | null;
-  /** Темы согласованного плана, которые уходят в генерацию, и ymyl, названный человеком (null: не назван). ymyl_prev: названо под прежним брифом, не действует, ждет подтверждения. */
-  plan_topics: { key: string; query: string; ymyl: string | null; ymyl_prev?: string | null; client_note?: string | null }[];
+  /** Темы согласованного плана для генерации и категория. ymyl_source различает значение по умолчанию и явную отметку. ymyl_prev оставлено для совместимости со старым сервером. */
+  plan_topics: { key: string; query: string; ymyl: string | null; ymyl_prev?: string | null; ymyl_source?: "default" | "explicit"; client_note?: string | null }[];
 }
 
 export interface AdminStrategyStep {
@@ -4217,8 +4217,8 @@ export interface GenerationInputPreview {
   slug_auto?: string | null;
   /** Причина, по которой выгрузить нельзя (код и текст с сервера), или null. */
   blocked: { code: string; message: string } | null;
-  /** ymyl: названный на экране «Стратегия» (PR #833), подставляется в выгрузку; null: не назван. */
-  topics: { key: string; slug: string; primary_query: string; decision: string; closest: string; demand: string; ymyl?: string | null }[];
+  /** Категория для выгрузки и ее источник. Без отметки используется «нет». */
+  topics: { key: string; slug: string; primary_query: string; decision: string; closest: string; demand: string; ymyl?: string | null; ymyl_source?: "default" | "explicit" }[];
   skipped: { key: string; query: string; reason: string }[];
   /** sha256 согласованного плана из просмотра: уходит в POST, другой план: 409 stale. */
   plan_sha: string;

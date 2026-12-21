@@ -130,12 +130,28 @@ export function briefErrorText(e: unknown): string {
 }
 
 /** Названия каналов в форме и в карточке «Что прочтет ИИ-автор». Коды те же, что в scripts/check_articles.py. */
-export const CHANNEL_LABELS: Record<BriefChannel, string> = {
+/** Выбор площадок в брифе. Новые коды сохраняются и при работе со старой сборкой. */
+export const BRIEF_CHANNEL_OPTIONS = [...BRIEF_CHANNELS, "threads"] as const;
+export type ChannelOption = (typeof BRIEF_CHANNEL_OPTIONS)[number];
+
+export function selectedChannelCodes(value: string | undefined): string[] {
+  return [...new Set((value ?? "").toLowerCase().split(/[\s,;]+/).filter(Boolean))];
+}
+
+export function toggleChannel(value: string | undefined, code: ChannelOption, selected: boolean): string {
+  const codes = selectedChannelCodes(value).filter((c) => c !== code);
+  if (selected) codes.push(code);
+  const known = BRIEF_CHANNEL_OPTIONS.filter((c) => codes.includes(c));
+  return [...known, ...codes.filter((c) => !(BRIEF_CHANNEL_OPTIONS as readonly string[]).includes(c))].join(", ");
+}
+
+export const CHANNEL_LABELS: Record<ChannelOption, string> = {
   tg: "Telegram",
   max: "MAX",
   vk: "ВКонтакте",
   ok: "Одноклассники",
   dzen: "Дзен",
+  threads: "Threads",
 };
 
 /** «tg, vk» в набор кодов; незнакомое отбрасывается (сервер все равно проверит значение сам). */

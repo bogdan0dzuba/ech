@@ -21,8 +21,9 @@ def _channels(values):
 
 def upgrade() -> None:
     _channels(NEW)
-    op.create_check_constraint("ck_publication_threads_manual", "publication",
-                               "channel <> 'threads' OR mode = 'manual'")
+    op.create_check_constraint("ck_publication_threads_target", "publication",
+                               "channel <> 'threads' OR mode = 'manual' OR "
+                               "(target IS NOT NULL AND target ~ '^threads:[0-9]{1,32}$')")
 
 
 def downgrade() -> None:
@@ -33,5 +34,5 @@ def downgrade() -> None:
     )).scalar()
     if exists:
         raise RuntimeError("Откат остановлен: в базе есть материалы Threads")
-    op.drop_constraint("ck_publication_threads_manual", "publication", type_="check")
+    op.drop_constraint("ck_publication_threads_target", "publication", type_="check")
     _channels(OLD)

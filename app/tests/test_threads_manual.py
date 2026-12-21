@@ -91,3 +91,29 @@ def test_import_threads_variant(tmp_path):
     assert parsed.channels == ("site", "threads")
     assert parsed.variants[0].channel == "threads"
     assert parsed.variants[0].body == "Анонс: {{article_url}}"
+
+
+@pytest.mark.parametrize("extra,accepted", [(0, True), (1, False)])
+def test_threads_size_boundary_includes_link_and_emoji(db, extra, accepted):
+    from echo_api.publishing.marker import render_variant
+
+    cid, aid = setup_threads(db)
+    site_published(db, aid)
+    row = pub(db, aid, "threads")
+    var = db.get(ArticleVariant, row.variant_id)
+    # Длина ссылки зависит от адреса статьи и токена, поэтому считаем ее после подстановки.
+    link = render_variant("{{article_url}}", article_url=ARTICLE, site_url="https://kuhni.ru",
+                          key=row.idempotency_key, channel="threads", secret=SECRET)
+    prefix = "👩‍💻" * 30
+    padding = 500 - c.threads_size(prefix + link)
+    assert padding > 0
+    var.body = prefix + "а" * (padding + extra) + "{{article_url}}"
+    var.body_sha256 = c.sha256_text(var.body)
+    db.commit()
+    assert c.threads_size("👩‍💻") == 11
+    if accepted:
+        assert c.threads_size(c.manual_text(db, cid, row.id, secret=SECRET)) == 500
+    else:
+        with pytest.raises(c.ManualError) as err:
+            c.manual_text(db, cid, row.id, secret=SECRET)
+        assert err.value.code == "text_too_long"

@@ -606,6 +606,8 @@ class TgChannel(Base):
     checked_at: Mapped[datetime | None] = _ts(nullable=True)
     last_check_at: Mapped[datetime | None] = _ts(nullable=True)  # ограничение частоты обращений к Telegram
     revoked_at: Mapped[datetime | None] = _ts(nullable=True)
+    autopost_since: Mapped[datetime | None] = _ts(nullable=True)
+    autopost_site_url: Mapped[str | None] = mapped_column(String(255), nullable=True)
 
 
 class WpCredential(Base):

@@ -856,7 +856,8 @@ function demoPlan(url: string): OptimizationPlan {
 }
 
 /** Демо-стратегия (Issue #452): в памяти, как доступ WordPress; темы набора заданы заранее, сборка считает только отклонения. */
-let strategyDemo: { version: number; approvedVersion: number | null; vetoes: Record<string, string>; builtVetoes: string; notes: Record<string, string> } = {
+let strategyDemo: { auto: boolean; version: number; approvedVersion: number | null; vetoes: Record<string, string>; builtVetoes: string; notes: Record<string, string> } = {
+  auto: true,
   version: 0,
   approvedVersion: null,
   vetoes: {},
@@ -946,7 +947,7 @@ function withDemoSteps(v: AdminStrategyTopics): AdminStrategyTopics {
     left
       ? { key: "review", title: "Темы «нужна проверка»", done: false, who: "admin", text: `Тем без решения: ${left}. Решите по каждой ниже.`, action: "review", at: null }
       : { key: "review", title: "Темы «нужна проверка»", done: true, who: null, text: "По всем темам «нужна проверка» есть решение.", action: null, at: null },
-    { key: "plan", title: "План месяца согласован клиентом", done: true, who: null, text: "План версии 1 согласован.", action: null, at: null },
+    { key: "plan", title: "План месяца согласован", done: true, who: null, text: "План версии 1 согласован.", action: null, at: null },
     { key: "ymyl", title: "Передача плана в генерацию", done: true, who: null, text: "Темы готовы к передаче в генерацию.", action: null, at: null },
   ];
   const current = raw.find((x) => !x.done)?.key ?? null;
@@ -1000,7 +1001,7 @@ function demoStrategy(site: string | null): StrategyState {
   const d = strategyDemo;
   const vetoes = Object.entries(d.vetoes).map(([key, reason]) => ({ key, query: demoTopics().find((t) => t.key === key)?.query ?? key, reason: reason || null, rejected_at: NOW }));
   if (!site || d.version === 0) {
-    return { site, strategy: null, versions: [], topic_set: site ? { source: "manual", count: 4, imported_at: NOW } : null, vetoes, stale: [], builds_left: 30 };
+    return { site, auto_approve: d.auto, strategy: null, versions: [], topic_set: site ? { source: "manual", count: 4, imported_at: NOW } : null, vetoes, stale: [], builds_left: 30 };
   }
   const topics = demoTopics().map((t) => ({ ...t, vetoed_now: t.key in d.vetoes ? { reason: d.vetoes[t.key] || null, at: NOW } : null, note: t.key in d.notes ? { text: d.notes[t.key], at: NOW } : null }));
   const built = JSON.parse(d.builtVetoes || "{}") as Record<string, string>;
@@ -1008,6 +1009,7 @@ function demoStrategy(site: string | null): StrategyState {
   const versions = Array.from({ length: d.version }, (_, i) => ({ version: d.version - i, built_at: NOW, approved_at: d.approvedVersion === d.version - i ? NOW : null }));
   return {
     site,
+    auto_approve: d.auto,
     strategy: {
       version: d.version,
       built_at: NOW,
@@ -3061,6 +3063,13 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       if (version !== strategyDemo.version || JSON.stringify(strategyDemo.vetoes) !== strategyDemo.builtVetoes) throw new ApiRequestError("stale", 409);
       await delay(150);
       strategyDemo = { ...strategyDemo, approvedVersion: version };
+      return demoStrategy(state.site?.url ?? null);
+    },
+    async setStrategyApprovalMode(auto: boolean): Promise<StrategyState> {
+      need();
+      if (state.scenario === "member") throw new ApiRequestError("owner_only", 403);
+      await delay(120);
+      strategyDemo = { ...strategyDemo, auto };
       return demoStrategy(state.site?.url ?? null);
     },
     sitePluginUrl: () => "#",

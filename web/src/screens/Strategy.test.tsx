@@ -162,6 +162,62 @@ describe("Стратегия продвижения", () => {
     expect(api.approveStrategy).toHaveBeenCalledWith(2, "abc");
   });
 
+  describe("планы согласует система", () => {
+    const auto = (over: Partial<StrategyState> = {}) => ({ getStrategy: vi.fn().mockResolvedValue(state({ auto_approve: true, ...over })) });
+
+    it("кнопки согласования нет, сказано, что от клиента ничего не нужно", async () => {
+      show(auto());
+      expect((await screen.findByTestId("auto-approve")).textContent).toContain("согласуем сами, от вас ничего не нужно");
+      expect(screen.queryByRole("button", { name: "Согласовать план месяца" })).toBeNull();
+      expect(document.body.textContent).not.toMatch(/Согласуйте план кнопкой/);
+      expect(screen.getAllByRole("button", { name: "Отклонить" }).length).toBeGreaterThan(0); // лишнюю тему по-прежнему можно убрать
+    });
+
+    it("согласованная системой версия подписана, согласованная владельцем нет", async () => {
+      const done = (approved_by_system: boolean) => ({ ...state().strategy!, approved: true, approved_at: "2026-12-15T11:00:00Z", approved_by_system });
+      show(auto({ strategy: done(true) }));
+      expect(await screen.findByText(/согласован автоматически 15\.12\.2026/)).toBeTruthy();
+      expect(screen.queryByTestId("auto-approve")).toBeNull();
+      cleanup();
+      show(auto({ strategy: done(false) }));
+      expect(await screen.findByText(/согласован 15\.12\.2026/)).toBeTruthy();
+    });
+
+    it("устаревшая версия: согласовывать владельцу не предлагаем", async () => {
+      show(auto({ stale: ["brief_changed"] }));
+      expect((await screen.findByText(/изменилась анкета компании/)).textContent).toContain("согласуем его сами");
+      expect(screen.queryByTestId("auto-approve")).toBeNull();
+    });
+
+    it("владелец берет согласование на себя: режим уходит на сервер, появляется кнопка", async () => {
+      const setStrategyApprovalMode = vi.fn().mockResolvedValue(state({ auto_approve: false }));
+      show({ ...auto(), setStrategyApprovalMode });
+      const box = await screen.findByRole<HTMLInputElement>("checkbox", { name: /Согласовывать планы месяца автоматически/ });
+      expect(box.checked).toBe(true);
+      await userEvent.click(box);
+      expect(setStrategyApprovalMode).toHaveBeenCalledWith(false);
+      expect(await screen.findByRole("button", { name: "Согласовать план месяца" })).toBeTruthy();
+      expect(screen.getByRole<HTMLInputElement>("checkbox", { name: /Согласовывать планы месяца автоматически/ }).checked).toBe(false);
+    });
+
+    it("участнику и при прежнем сервере выключателя нет", async () => {
+      show(auto(), "member");
+      expect(await screen.findByText(/Собирать план и менять темы может только владелец/)).toBeTruthy();
+      expect(screen.queryByRole("checkbox")).toBeNull();
+      cleanup();
+      show();
+      expect(await screen.findByRole("button", { name: "Согласовать план месяца" })).toBeTruthy();
+      expect(screen.queryByRole("checkbox")).toBeNull();
+    });
+
+    it("нормализация: режим только по явному ответу сервера", () => {
+      expect(normalizeStrategy({ ...state(), auto_approve: true }).auto_approve).toBe(true);
+      expect(normalizeStrategy({ ...state(), auto_approve: false }).auto_approve).toBe(false);
+      expect(normalizeStrategy(state()).auto_approve).toBeUndefined();
+      expect(normalizeStrategy({ ...state(), strategy: { ...state().strategy!, approved_by_system: true } }).strategy?.approved_by_system).toBe(true);
+    });
+  });
+
   it("согласованный план: ждет передачи в подготовку статей, без обещания, что статьи уже пишутся", async () => {
     const base = state();
     show({ getStrategy: vi.fn().mockResolvedValue({ ...base, strategy: { ...base.strategy!, approved: true, approved_at: "2026-12-15T11:00:00Z", generation: { state: "waiting", handed_at: null } } }) });

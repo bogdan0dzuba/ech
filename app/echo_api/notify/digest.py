@@ -13,6 +13,7 @@ from zoneinfo import ZoneInfo
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
+from echo_api import strategy_service
 from echo_api.models import Article, Connection, NotifyMessage, Publication
 from echo_api.telegram_publisher import _BIDI as BIDI  # символы смены направления текста (U+202E и др.)
 from echo_api.telegram_publisher import tg_len
@@ -102,6 +103,8 @@ def collect(db: Session, client_id, kinds, window_from: datetime, window_to: dat
             line = "Опубликована%s %s: %s" % (CHANNEL_LABELS.get(channel, ""), _local(at), clean(title))
             lines.append(line + (" — " + clean(url, 1000) if url else ""))
     if "awaiting" in kinds:
+        if strategy_service.awaits_approval(db, client_id):
+            lines.append("Ждет согласования план статей на месяц: кабинет Echo AI, «Статьи», «План месяца»")
         published = select(Publication.article_id).where(Publication.client_id == client_id,
                                                          Publication.status == "published")
         titles = list(db.scalars(

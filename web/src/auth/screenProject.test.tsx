@@ -22,7 +22,7 @@ function server() {
   const slow = new Promise<void>((r) => (release = r));
   const s = { support: false, calls: [] as string[], total: 0, release: () => release() };
   const list = (current: string) =>
-    [A, B].map((id) => ({ id, name: id === A ? "Альфа" : "Бета", slug: id === A ? "a" : "b", role: "owner", site_url: null, current: id === current }));
+    [B, A].map((id) => ({ id, name: id === A ? "Альфа" : "Бета", slug: id === A ? "a" : "b", role: "owner", site_url: null, current: id === current }));
   const fetchFn = (async (url: string, init?: RequestInit) => {
     const path = new URL(url).pathname;
     const method = init?.method ?? "GET";
@@ -46,7 +46,7 @@ function server() {
         site: null,
       });
     }
-    if (path === "/api/projects/current") return json(list(B)[1]);
+    if (path === "/api/projects/current") return json(list(B)[0]);
     if (path === "/api/site/probe") {
       await slow;
       s.calls.push(`${method} ${path} ${client}`);
@@ -114,12 +114,12 @@ describe("код прежнего экрана после смены кабин�
     await act(async () => session.switchProject(B));
     expect(at()).toBe(B);
     await act(async () => s.release());
-    expect(await screen.findByText(/Сайт «Альфа»: сохранение прервано/)).toBeTruthy();
+    expect(await screen.findByText(/пока сохранялись изменения сайта «Альфа»/)).toBeTruthy();
     await settle();
     expect(s.calls).toEqual([`POST /api/site/probe ${A}`]);
     expect(at()).toBe(B);
     await userEvent.click(screen.getByRole("button", { name: "Понятно" }));
-    expect(screen.queryByText(/сохранение прервано/)).toBeNull();
+    expect(screen.queryByText(/пока сохранялись изменения/)).toBeNull();
     // новый экран пишет в свой сайт
     await userEvent.type(screen.getByLabelText("Адрес сайта"), "beta.ru");
     await userEvent.click(screen.getByRole("button", { name: "Сохранить сайт" }));

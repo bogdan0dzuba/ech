@@ -692,6 +692,22 @@ class CarryTest(unittest.TestCase):
         refusal = verdict_comment(3, "сломай", "CHANGES REQUESTED", head="9" * 40, session=S3)
         self.assertEqual(self.state(self.comments() + [refusal], self.api())[0], "pending")
 
+    def test_carried_delta_keeps_the_full_review_root(self):
+        """Обе роли целиком смотрел S1, дельту «сломай» принял S3: после переноса номера корень обеих ролей все еще S1."""
+        first, src = "c" * 40, "app/echo_api/mail.py"  # файл сервера: полный уровень по пути, дельта только в документе
+        api = self.api()
+        api.responses["/repos/o/r/compare/%s...%s" % (first, OLD)] = {
+            "status": "ahead", "files": [{"filename": "docs/X.md", "status": "modified", "patch": "@@ -1 +1 @@\n-а\n+б"}]}
+        api.responses.update(pr_api({first: (FORK, {src: "s", "docs/X.md": "v1"}), OLD: (FORK, {src: "s", "docs/X.md": "v2"})}).responses)
+        c = [verdict_comment(1, "документы", head=first, session=S1), verdict_comment(2, "сломай", head=first, session=S1),
+             verdict_comment(3, "сломай", head=OLD, session=S3, extra="\nдельта=%s" % first),
+             self.comments(old=False)[0]]
+        commits = [commit(first, FORK), commit(OLD, first), commit(HEAD, OLD)]
+        res = gate(c, paths=(src, "docs/X.md"), api=api, commits=commits).evaluate()
+        self.assertEqual(res.state, "pending", res)
+        for role in ("сломай", "документы"):  # обе роли перенесены, пару не дает только общий корень
+            self.assertTrue(any("роль «%s»: APPROVED" % role in x and "перенос с %s" % OLD[:7] in x for x in res.lines), res.lines)
+
     def test_negative_at_old_head_is_not_carried(self):
         c = self.comments()
         c.append(verdict_comment(3, "сломай", "CHANGES REQUESTED", head=OLD, session=S3, time="2026-12-16T14:00:00Z"))

@@ -2942,7 +2942,7 @@ export interface StrategyResult {
 export interface StrategyState {
   site: string | null;
   strategy: { version: number; built_at: string | null; plan_sha: string; approved: boolean; approved_at: string | null; result: StrategyResult;
-    /** Согласованный план: `waiting` (архив для подготовки статей еще не выгружен) или `handed` (выгружен, `handed_at`). Не согласован: null (Issue #548). */
+    /** Передача плана (#548). `waiting` до подтверждения, `handed` после сверки манифеста или ручной выдачи архива (`handed_at`). Без статуса возвращается null. */
     generation?: { state: "waiting" | "handed"; handed_at: string | null } | null;
     /** Плановые даты, этап подготовки по каждой теме и резерв для замены (приоритет 3 владельца 18.12.2026). */
     plan?: StrategyPlanView | null } | null;
@@ -3559,7 +3559,7 @@ export interface Api {
   /**
    * POST /api/admin/publications/{clientId}/{publicationId}/decision (раздел clients, свежий вход 10 минут): человек решает исход.
    * published (адрес https на сайте клиента или площадке канала), not_published (только confirmed=true), failed.
-   * Ошибки: reauth_required, section_closed, not_found, not_waiting (уже решено), bad_outcome, confirm_required, invalid_url, foreign_host.
+   * Ошибки: reauth_required, section_closed, not_found, not_waiting (уже решено), bad_outcome, confirm_required, invalid_url, foreign_host, not_material.
    */
   decidePublication(clientId: string, publicationId: string, outcome: AttentionOutcome, url?: string, confirmed?: boolean): Promise<{ status: string }>;
   /**

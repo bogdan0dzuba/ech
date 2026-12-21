@@ -6,6 +6,7 @@ import { ApiProvider } from "../api/context";
 import { ApiRequestError, type Api, type ManualRow, type ManualState, type Me } from "../api/types";
 import { SessionProvider, useSession } from "../auth/session";
 import { ManualPublishing, safeHttps } from "./ManualPublishing";
+import { attentionErrorText } from "../admin/attention";
 
 const me = (role: "owner" | "member"): Me => ({
   user: { id: "u", display_name: "Иван", yandex_login: null, email: "i@example.ru", yandex_linked: false },
@@ -120,6 +121,16 @@ describe("ручная публикация статьи", () => {
     await userEvent.type(await screen.findByLabelText("Адрес вышедшей страницы"), "https://other.example/x");
     await userEvent.click(screen.getByRole("button", { name: "Опубликовано вручную" }));
     expect(await screen.findByText(/Адрес должен быть на вашем сайте/)).toBeTruthy();
+  });
+
+  it("адрес канала Дзена вместо публикации: подсказка называет, что нужно", async () => {
+    const manual = row({ channel: "dzen", mode: "manual", ready: true, can_take: false });
+    const markManualPublished = vi.fn().mockRejectedValue(new ApiRequestError("not_material", 400));
+    show("owner", { getManualState: vi.fn().mockResolvedValue(st([manual])), markManualPublished });
+    await userEvent.type(await screen.findByRole("textbox"), "https://dzen.ru/my_channel");
+    await userEvent.click(screen.getByRole("button", { name: "Опубликовано вручную" }));
+    expect(await screen.findByText(/саму публикацию в Дзене/)).toBeTruthy();
+    expect(attentionErrorText(new ApiRequestError("not_material", 400))).toMatch(/саму публикацию в Дзене/);
   });
 
   it("нет строк: блок не показывается", async () => {

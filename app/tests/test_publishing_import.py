@@ -349,10 +349,263 @@ def test_client_without_any_export_gets_no_articles(db, tmp_path):
 
 
 def test_older_export_and_deleted_copy_still_count_for_own_client(db, cid, tmp_path):
-    """Бриф менялся: статья по прежней выгрузке остается принадлежащей клиенту (допуск к версии это дело проверки статей)."""
+    """Без строки брифа в базе остается проверка принадлежности статьи клиенту по журналу выгрузок."""
     export_brief(db, cid, sha="fedcba654321" + "2" * 52)
     write(tmp_path, brief_sha="abcdef123456")
     assert run_import(tmp_path)[0].status == "created"
+
+
+def _save_live_brief(db, cid, company):
+    from echo_api import brief
+    from echo_api.models import Brief
+
+    data = {"company": company}
+    full = brief.public_full_sha(brief.public_text(data, brief.site_domain(db, cid)))
+    db.merge(Brief(client_id=cid, data=data, approved_sha=full, exported_sha=full))
+    export_brief(db, cid, sha=full)
+    return full
+
+
+def test_live_brief_old_and_current_in_one_snapshot(db, cid, tmp_path):
+    current = _save_live_brief(db, cid, "Новый профиль")
+    write(tmp_path, name="01-old.md")
+    write(tmp_path, name="02-new.md", brief_sha=current[:12], body=BODY + "Другой текст.\n")
+    expected = [("refused", "brief_stale"), ("created", "")]
+    assert [(r.status, r.reason) for r in run_import(tmp_path, dry_run=True)] == expected
+    assert db.query(Article).count() == 0
+    assert [(r.status, r.reason) for r in run_import(tmp_path)] == expected
+    assert db.query(Article).one().brief_sha == current[:12]
+    assert db.query(Publication).count() == 1
+
+
+def _approved_then_new_brief(db, cid, tmp_path, **kw):
+    """Статья принята и согласована, после этого клиент одобрил другой бриф. Возвращает прежний brief_sha и файл."""
+    old = _save_live_brief(db, cid, "Старый профиль")
+    p = write(tmp_path, brief_sha=old, **kw)
+    if "tg" in kw.get("channels", ""):
+        write_variant(p)
+    assert run_import(tmp_path)[0].status == "created"
+    approve(db, cid, art(db).id)
+    if "tg" in kw.get("channels", ""):
+        sha = db.scalar(select(ArticleVariant.content_sha256))
+        assert c.approve_variant(db, cid, art(db).id, "tg", sha, user_id=None, role="client", now=NOW)
+    db.commit()
+    _save_live_brief(db, cid, "Новый профиль")
+    return old, p
+
+
+def _site_pub(db):
+    db.expire_all()
+    return db.scalar(select(Publication).where(Publication.channel == "site"))
+
+
+def test_live_brief_change_alone_keeps_article_and_approval(db, cid, tmp_path):
+    _approved_then_new_brief(db, cid, tmp_path, channels="site, tg")
+    approved = art(db).content_sha256
+    for dry_run in (True, False):
+        (r,) = run_import(tmp_path, dry_run=dry_run)
+        assert (r.status, r.reason) == ("skipped", "brief_stale_unchanged")
+    a = art(db)
+    assert a.approved_sha256 == approved and a.withdrawn_at is None
+    assert db.scalar(select(ArticleVariant.approved_sha256)) is not None
+
+
+@pytest.mark.parametrize("change", [{"body": BODY + "Правка.\n"}, {"date": "2026-12-28"}])
+def test_live_brief_other_version_in_main_withdraws_unstarted(db, cid, tmp_path, change):
+    """Приемки PR 1095, С2 и Д1: прежний согласованный текст, которого в main уже нет, выйти не должен."""
+    old, _ = _approved_then_new_brief(db, cid, tmp_path)
+    html, after = art(db).html, art(db).publish_after
+    write(tmp_path, brief_sha=old, **change)
+    assert [(r.status, r.reason) for r in run_import(tmp_path, dry_run=True)] == [("refused", "brief_stale")]
+    assert art(db).approved_sha256 is not None  # проба ничего не меняет
+    assert [(r.status, r.reason) for r in run_import(tmp_path)] == [("refused", "brief_stale")]
+    a = art(db)
+    assert (a.approved_sha256, a.status) == (None, "in_review") and a.withdrawn_at is not None
+    assert (a.html, a.publish_after) == (html, after)  # новый текст и дата тоже не приняты
+    log = db.scalar(select(AuditLog).where(AuditLog.action == "article_withdrawn"))
+    assert log.detail["reason"] == "brief_stale"
+    # та же версия по текущему брифу возвращает статью на согласование
+    new = _save_live_brief(db, cid, "Новый профиль")
+    write(tmp_path, brief_sha=new, **change)
+    assert run_import(tmp_path)[0].status == "updated"
+    assert art(db).withdrawn_at is None and art(db).approved_sha256 is None
+
+
+def test_live_brief_other_version_in_main_stops_auto_merge(db, cid, tmp_path):
+    """Приемка PR 1095, С1: PR с прежним текстом ждет автослияния, в main текст уже другой."""
+    old, _ = _approved_then_new_brief(db, cid, tmp_path)
+    pub = _site_pub(db)
+    pub.status, pub.last_reason = "awaiting", "auto_merge_wait"
+    db.commit()
+    assert run_import(tmp_path)[0].reason == "brief_stale_unchanged"
+    assert _site_pub(db).last_reason == "auto_merge_wait"  # сменился только бриф: слияние не останавливаем
+    write(tmp_path, brief_sha=old, body=BODY + "Правка.\n")
+    run_import(tmp_path, dry_run=True)
+    assert _site_pub(db).last_reason == "auto_merge_wait"
+    assert [(r.status, r.reason) for r in run_import(tmp_path)] == [("refused", "brief_stale")]
+    pub = _site_pub(db)
+    assert (pub.status, pub.last_reason, pub.merge_tries) == ("awaiting", "auto_merge_stopped", c.MERGE_STOPPED)
+    assert art(db).withdrawn_at is None
+
+
+def test_live_brief_other_variant_in_main_loses_approval(db, cid, tmp_path):
+    old, p = _approved_then_new_brief(db, cid, tmp_path, channels="site, tg")
+    original = db.scalar(select(ArticleVariant.content_sha256))
+    approved = art(db).approved_sha256
+    write_variant(p, body="Другой анонс: {{article_url}}")
+    assert [(r.status, r.reason) for r in run_import(tmp_path)] == [("refused", "brief_stale")]
+    var = db.scalar(select(ArticleVariant).execution_options(populate_existing=True))
+    assert var.content_sha256 == original and var.approved_sha256 is None
+    assert art(db).approved_sha256 == approved and art(db).withdrawn_at is None
+    log = db.scalar(select(AuditLog).where(AuditLog.action == "variant_approval_reset"))
+    assert log.detail == {"channel": "tg", "reason": "brief_stale"}
+    run_import(tmp_path)  # повтор: снимать больше нечего, вторая запись не нужна
+    assert db.scalar(select(func.count()).select_from(AuditLog).where(AuditLog.action == "variant_approval_reset")) == 1
+
+
+def test_live_brief_changed_variant_does_not_touch_the_other_channel(db, cid, tmp_path):
+    """Приемка PR 1256, Н2: другой в main только анонс tg, согласование анонса vk остается."""
+    old = _save_live_brief(db, cid, "Старый профиль")
+    p = write(tmp_path, brief_sha=old, channels="site, tg, vk")
+    write_variant(p)
+    write_variant(p, channel="vk")
+    assert run_import(tmp_path)[0].status == "created"
+    approve(db, cid, art(db).id)
+    for channel, sha in db.execute(select(ArticleVariant.channel, ArticleVariant.content_sha256)).all():
+        assert c.approve_variant(db, cid, art(db).id, channel, sha, user_id=None, role="client", now=NOW)
+    db.commit()
+    _save_live_brief(db, cid, "Новый профиль")
+    write_variant(p, body="Другой анонс: {{article_url}}")
+    assert [(r.status, r.reason) for r in run_import(tmp_path)] == [("refused", "brief_stale")]
+    db.expire_all()
+    got = dict(db.execute(select(ArticleVariant.channel, ArticleVariant.approved_sha256)).all())
+    assert got["tg"] is None and got["vk"] is not None
+
+
+def test_live_brief_started_variant_is_named_and_kept(db, cid, tmp_path):
+    old, p = _approved_then_new_brief(db, cid, tmp_path, channels="site, tg")
+    pub = db.scalar(select(Publication).where(Publication.channel == "tg"))
+    pub.status = "published"
+    db.commit()
+    write_variant(p, body="Другой анонс: {{article_url}}")
+    assert [(r.status, r.reason) for r in run_import(tmp_path)] == [("refused", "brief_stale tg")]
+    db.expire_all()
+    assert db.scalar(select(ArticleVariant.approved_sha256)) is not None
+
+
+def test_live_brief_withdrawal_frees_month_in_dry_run_and_real(db, cid, tmp_path):
+    """Снятая по старому брифу версия освобождает место месяца, проба считает так же, как настоящий импорт."""
+    from echo_api import strategy_service
+
+    old, _ = _approved_then_new_brief(db, cid, tmp_path)
+    strategy_service.set_month(db, cid, 1, "проверка")
+    db.commit()
+    new = _save_live_brief(db, cid, "Новый профиль")
+    write(tmp_path, brief_sha=old, body=BODY + "Правка.\n")
+    write(tmp_path, name="02-new.md", slug="vtoraya", brief_sha=new, body=BODY + "Другой текст.\n")
+    expected = [("refused", "brief_stale"), ("created", "")]
+    assert [(r.status, r.reason) for r in run_import(tmp_path, dry_run=True)] == expected
+    assert [(r.status, r.reason) for r in run_import(tmp_path)] == expected
+
+
+def test_live_brief_exported_but_not_approved_is_stale(db, cid, tmp_path):
+    """Приемка PR 1095, С3: версия есть в журнале выгрузок, но одобрена другая."""
+    from echo_api.models import Brief
+
+    current = _save_live_brief(db, cid, "Новый профиль")
+    db.get(Brief, cid).approved_sha = "0" * 64
+    db.commit()
+    write(tmp_path, brief_sha=current)
+    assert run_import(tmp_path)[0].reason == "brief_stale"
+    assert art(db) is None
+
+
+def test_live_brief_is_checked_per_client(db, cid, tmp_path):
+    """Один slug у двух клиентов: устаревший бриф одного не снимает и не принимает статью другого."""
+    from echo_api.database import session_factory
+
+    old, _ = _approved_then_new_brief(db, cid, tmp_path)
+    other = make_client(db, slug="other-client", baseline=False)
+    db.commit()
+    sha = _save_live_brief(db, other, "Другая компания")
+    path = tmp_path / "content" / "other-client" / "2026-12" / "01-kak-vybrat.md"
+    path.parent.mkdir(parents=True)
+    path.write_text(card(brief_sha=sha) + BODY, encoding="utf-8")
+    assert import_tree(session_factory(), "other-client", path.parents[1], merge_sha=MERGE, now=NOW)[0].status == "created"
+    approve(db, other, db.scalar(select(Article.id).where(Article.client_id == other)))
+    db.commit()
+    write(tmp_path, brief_sha=old, body=BODY + "Правка.\n")
+    assert run_import(tmp_path)[0].reason == "brief_stale"
+    db.expire_all()
+    rows = {a.client_id: a for a in db.scalars(select(Article)).all()}
+    assert rows[cid].withdrawn_at is not None
+    assert rows[other].withdrawn_at is None and rows[other].approved_sha256 is not None
+
+
+def test_live_brief_ignores_neighbour_article_and_export(db, cid, tmp_path):
+    """Приемка PR 1256, Н1: своей статьи нет, у соседа такая же (slug, текст) есть. Берутся только свои статья и
+    запись выгрузки."""
+    from echo_api.database import session_factory
+    from echo_api.models import Brief
+
+    other = make_client(db, slug="other-client", baseline=False)
+    db.commit()
+    sha = _save_live_brief(db, other, "Общий профиль")
+    path = tmp_path / "content" / "other-client" / "2026-12" / "01-kak-vybrat.md"
+    path.parent.mkdir(parents=True)
+    path.write_text(card(brief_sha=sha[:12]) + BODY, encoding="utf-8")
+    assert import_tree(session_factory(), "other-client", path.parents[1], merge_sha=MERGE, now=NOW)[0].status == "created"
+    approve(db, other, db.scalar(select(Article.id).where(Article.client_id == other)))
+    db.commit()
+
+    # у этого клиента прежняя выгрузка своя, текущая версия одобрена, но выгружена только у соседа
+    db.merge(Brief(client_id=cid, data={"company": "Общий профиль"}, approved_sha=sha, exported_sha=sha))
+    export_brief(db, cid, sha=sha[:12] + "f" * 52)
+    db.commit()
+    write(tmp_path, brief_sha=sha[:12])
+    for dry_run in (True, False):  # тот же файл, что у соседа
+        assert [(r.status, r.reason) for r in run_import(tmp_path, dry_run=dry_run)] == [("refused", "brief_stale")]
+    write(tmp_path, brief_sha=sha[:12], body=BODY + "Правка.\n")
+    assert [(r.status, r.reason) for r in run_import(tmp_path)] == [("refused", "brief_stale")]
+    db.expire_all()
+    [row] = db.scalars(select(Article)).all()
+    assert row.client_id == other and row.withdrawn_at is None and row.approved_sha256 is not None
+
+
+def test_live_brief_draft_can_withdraw_but_old_text_cannot_return(db, cid, tmp_path):
+    old = _save_live_brief(db, cid, "Старый профиль")
+    write(tmp_path, brief_sha=old)
+    assert run_import(tmp_path)[0].status == "created"
+    _save_live_brief(db, cid, "Другой профиль")
+    write(tmp_path, brief_sha=old, status="draft")
+    assert run_import(tmp_path)[0].status == "withdrawn"
+    write(tmp_path, brief_sha=old)
+    assert run_import(tmp_path)[0].reason == "brief_stale"
+    assert art(db).withdrawn_at is not None
+
+
+def test_live_brief_changed_after_export_without_new_export(db, cid, tmp_path):
+    from echo_api.models import Brief
+
+    old = _save_live_brief(db, cid, "Старый профиль")
+    db.get(Brief, cid).data = {"company": "Правка после выгрузки"}
+    db.commit()
+    write(tmp_path, brief_sha=old)
+    assert run_import(tmp_path)[0].reason == "brief_stale"
+    assert art(db) is None
+
+
+def test_live_brief_prefix_alone_is_not_an_export(db, cid, tmp_path):
+    from echo_api import brief
+    from echo_api.models import Brief
+
+    data = {"company": "Профиль"}
+    full = brief.public_full_sha(brief.public_text(data, brief.site_domain(db, cid)))
+    db.add(Brief(client_id=cid, data=data, approved_sha=full))
+    export_brief(db, cid, sha=full[:12] + ("0" if full[12] != "0" else "1") + full[13:])
+    write(tmp_path, brief_sha=full[:12])
+    assert run_import(tmp_path)[0].reason == "brief_stale"
+    assert art(db) is None
 
 
 def test_draft_does_not_need_brief_sha(db, cid, tmp_path):

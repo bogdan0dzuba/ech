@@ -177,6 +177,11 @@ def rows_of(db: Session, client_id, plan_topics: list) -> tuple[list, list]:
     return rows, skipped
 
 
+def dropped_topics(prep: dict) -> int:
+    """Новые темы с ошибкой в наборе. Уже написанные статьи и обновления страниц не требуют исправления."""
+    return sum(1 for item in prep["skipped"] if item["kind"] == "topic_set")
+
+
 def prepare(db: Session, client: Client) -> dict:
     """Что войдет в выгрузку (без ymyl и без брифа) или GenerationError с причиной."""
     reason = service_hold.service_hold(db, client.id)

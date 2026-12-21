@@ -4,8 +4,16 @@
 Разрушительная миграция допускается только с комментарием `# destructive-ok: причина` внутри upgrade() и отдельным
 разрешением владельца (решение 6)."""
 import ast
+import os
 import pathlib
 import re
+import subprocess
+import sys
+import uuid
+
+import pytest
+from sqlalchemy import create_engine, text
+from sqlalchemy.engine import make_url
 
 VERSIONS = pathlib.Path(__file__).resolve().parents[1] / "migrations" / "versions"
 BAD_CALLS = re.compile(r"^(drop_.*|alter_column|rename_table)$")
@@ -87,3 +95,46 @@ def test_detector_allows_only_relaxing_not_null(tmp_path):
         "    op.alter_column('t', 'e', type_=sa.Integer(), nullable=True)\n"
     )
     assert len(_violations(f)) == 3
+
+
+def test_busy_table_stops_migration_without_changes():
+    """Миграция автовыкатом идет без человека при работающем сайте: занятую таблицу она ждет ограниченное время
+    (migrations/env.py, LOCK_TIMEOUT), затем отменяется целиком, а повтор после освобождения проходит."""
+    if not os.getenv("DATABASE_URL") or os.getenv("ECHO_TESTS_ALLOW_TRUNCATE") != "1":
+        pytest.skip("нужны DATABASE_URL тестовой базы и ECHO_TESTS_ALLOW_TRUNCATE=1")
+    base = make_url(os.environ["DATABASE_URL"])
+    name = "echo_lock_%s" % uuid.uuid4().hex[:10]
+    url = base.set(database=name)
+
+    def alembic(*args):
+        return subprocess.run([sys.executable, "-m", "alembic", *args], cwd=VERSIONS.parents[1], capture_output=True,
+                              text=True, env=dict(os.environ, DATABASE_URL=url.render_as_string(hide_password=False)))
+
+    admin = create_engine(base, isolation_level="AUTOCOMMIT")
+    with admin.connect() as c:
+        c.execute(text('CREATE DATABASE "%s" ENCODING UTF8 TEMPLATE template0' % name))
+    eng = create_engine(url)
+    try:
+        r = alembic("upgrade", "0102")
+        assert r.returncode == 0, r.stderr[-800:]
+        with eng.connect() as busy:
+            busy.execute(text("LOCK TABLE app_user IN ROW EXCLUSIVE MODE"))  # как незавершенная запись сайта
+            r = alembic("-x", "lock_timeout=300ms", "upgrade", "0103")  # внешний ключ на app_user
+            assert r.returncode != 0
+            assert "LockNotAvailable" in r.stderr, r.stderr[-800:]
+            busy.rollback()
+        with eng.connect() as c:
+            assert c.execute(text("SELECT version_num FROM alembic_version")).scalar() == "0102"
+            assert c.execute(text("SELECT to_regclass('team_alert_chat')")).scalar() is None
+        r = alembic("-x", "lock_timeout=300ms", "upgrade", "0103")
+        assert r.returncode == 0, r.stderr[-800:]
+    finally:
+        eng.dispose()
+        with admin.connect() as c:
+            c.execute(text('DROP DATABASE IF EXISTS "%s" WITH (FORCE)' % name))
+        admin.dispose()
+
+
+def test_default_lock_timeout_is_set():
+    src = (VERSIONS.parent / "env.py").read_text(encoding="utf-8")
+    assert 'LOCK_TIMEOUT = "5s"' in src

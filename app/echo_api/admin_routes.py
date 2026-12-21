@@ -4,6 +4,7 @@
 проверяет, что ни один маршрут /api/admin/* не обходит эту зависимость; тест матрицы маршрутов перебирает их все.
 Роль админа не дает доступа к данным клиентов: здесь только данные компании.
 """
+import os
 import uuid
 from datetime import timedelta
 
@@ -21,6 +22,7 @@ from echo_api.config import Settings, get_settings
 from echo_api.database import get_db
 from echo_api.models import AppUser, PlatformSecret, now
 from echo_api.notify import bot as notify_bot
+from echo_api.notify import team as notify_team
 
 ADMIN_ROLES = ("admin", "super_admin")
 FRESH_LOGIN = timedelta(minutes=10)  # изменения только в первые 10 минут после входа (ADMIN.md, правило 5)
@@ -334,3 +336,61 @@ def bot_remove(admin: Admin = Depends(require_super_fresh), db: Session = Depend
     """deleteWebhook и удаление токена: все сводки стоят (бот не настроен)."""
     notify_bot.remove(db, admin.user, transport)
     return {"configured": False}
+
+
+# Оповещения команды: чат привязывается кодом из этой страницы, а не ручным TELEGRAM_ALERT_CHAT_ID (решение DECNUM).
+
+@router.get("/telegram-bot/team-chat")
+def team_chat(response: Response, admin: Admin = Depends(require_ai_keys), db: Session = Depends(get_db)):
+    """Привязан ли чат оповещений команды (тип и время, без id чата), ждет ли непогашенный код, задан ли запасной
+    TELEGRAM_ALERT_CHAT_ID. Видит раздел «Ключи ИИ»."""
+    return notify_team.view(db, bool((os.getenv("TELEGRAM_ALERT_CHAT_ID") or "").strip()))
+
+
+@router.post("/telegram-bot/team-chat/code")
+def team_chat_code(response: Response, admin: Admin = Depends(require_super_fresh), db: Session = Depends(get_db)):
+    """Одноразовый код на 30 минут и две ссылки: в личный чат с ботом и в группу. Бот должен быть настроен."""
+    username = notify_bot.bot_username(db)
+    if username is None:
+        return _error(response, "not_configured", 409)
+    issued = notify_team.issue(db, admin.user)
+    bare = username.lstrip("@")
+    return {"link": "https://t.me/%s?start=%s" % (bare, issued.code),
+            "group_link": "https://t.me/%s?startgroup=%s" % (bare, issued.code),
+            "expires_at": issued.expires_at.isoformat()}
+
+
+@router.post("/telegram-bot/team-chat/test")
+def team_chat_test(response: Response, admin: Admin = Depends(require_super_fresh), db: Session = Depends(get_db),
+                   transport=Depends(get_notify_transport)):
+    """Пробное сообщение в привязанный чат: тот же путь, что у настоящих оповещений (alerts.send)."""
+    from echo_api import alerts
+
+    row = notify_bot.get_row(db)
+    if row is None:
+        return _error(response, "not_configured", 409)
+    if notify_team.chat_id(db) is None:
+        return _error(response, "not_linked", 409)
+    api = notify_bot.api_for(row, transport)
+    sent = alerts.send("Echo AI: проверка оповещений команды. Если вы видите это сообщение, оповещения подключены.",
+                       api_provider=lambda: api)
+    return {"sent": sent}
+
+
+@router.delete("/telegram-bot/team-chat")
+def team_chat_unlink(admin: Admin = Depends(require_super_fresh), db: Session = Depends(get_db),
+                     transport=Depends(get_notify_transport)):
+    """Отвязать чат и погасить код. Оповещения вернутся к TELEGRAM_ALERT_CHAT_ID, а без него останутся в журнале.
+    Прежний чат получает сообщение об отключении: тихо отключить оповещения (решение 112) нельзя."""
+    from echo_api import alerts
+
+    row = notify_bot.get_row(db)
+    _, old = notify_team.unlink_returning(db, admin.user)
+    db.commit()
+    if old is not None and row is not None:
+        try:
+            alerts.send_to(str(old), notify_team.UNLINKED_TEXT, api_provider=lambda: notify_bot.api_for(row, transport))
+        except Exception:  # noqa: BLE001 - отвязка уже выполнена, сообщение о ней вторично
+            pass
+    return {"linked": False}
+

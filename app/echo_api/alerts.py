@@ -2,7 +2,8 @@
 
 Бот один на сводки клиентам и оповещения нам (решение 54; публикацию в канал клиента делает бот клиента,
 решение 810): токен берется из кабинета (platform_secret, kind `telegram_notify`, зашифрован; модуль
-echo_api.notify.bot), а не из окружения. Чат владельца, куда идут оповещения, это настройка
+echo_api.notify.bot), а не из окружения. Чат, куда идут оповещения, привязывает суперадмин в админке
+кодом (`team_alert_chat`, echo_api.notify.team, решение DECNUM); если не привязан, берется настройка
 `TELEGRAM_ALERT_CHAT_ID` в окружении службы (api.env), не секрет. Нет токена в кабинете или нет чата: запись в журнал
 и False, повтор в следующий раз. Отправка через TelegramApi: адрес с токеном бота не журналируется, причины отказа
 проходят redact.
@@ -31,16 +32,39 @@ def cabinet_api(transport=None) -> Optional[TelegramApi]:
         return bot.api_for(row, transport) if row is not None else None
 
 
+def resolve_chat() -> str:
+    """Чат оповещений: привязанный в админке, иначе TELEGRAM_ALERT_CHAT_ID. Сбой базы не мешает запасному пути."""
+    try:
+        from echo_api.database import session_factory
+        from echo_api.notify import team
+
+        with session_factory()() as db:
+            linked = team.chat_id(db)
+        if linked is not None:
+            return str(linked)
+    except Exception as e:  # noqa: BLE001 - базы может не быть (проверка вне службы): остается окружение
+        log.warning("Чат оповещений из кабинета не прочитан (%s): беру TELEGRAM_ALERT_CHAT_ID", type(e).__name__)
+    return (os.getenv("TELEGRAM_ALERT_CHAT_ID") or "").strip()
+
+
 def send(text: str, api_provider: Callable[[], Optional[TelegramApi]] = cabinet_api) -> bool:
     """True, если Telegram принял сообщение. Нет настроек или сбой: запись в журнал и False (повтор в следующий раз)."""
+    return send_to(resolve_chat(), text, api_provider)
+
+
+def send_to(chat: str, text: str, api_provider: Optional[Callable[[], Optional[TelegramApi]]] = None) -> bool:
+    """То же в указанный чат (прежний чат при замене, решение DECNUM). api_provider None: бот из кабинета."""
+    if api_provider is None:
+        api_provider = cabinet_api
     try:
-        chat = (os.getenv("TELEGRAM_ALERT_CHAT_ID") or "").strip()
+        chat = (chat or "").strip()
         chat = normalize_chat_id(chat, private_ok=True) if chat else ""
     except TelegramError as e:
         log.warning("Оповещение не отправлено: TELEGRAM_ALERT_CHAT_ID: %s. Текст: %s", e, text)
         return False
     if not chat:
-        log.warning("Оповещение не отправлено: не задан TELEGRAM_ALERT_CHAT_ID. Текст: %s", text)
+        log.warning("Оповещение не отправлено: чат не привязан (админка, Telegram-бот) и TELEGRAM_ALERT_CHAT_ID "
+                    "не задан. Текст: %s", text)
         return False
     try:
         api = api_provider()
@@ -56,6 +80,11 @@ def send(text: str, api_provider: Callable[[], Optional[TelegramApi]] = cabinet_
         log.error("Оповещение не отправлено: %s. Текст: %s", reply.reason, text)
         return False
     return True
+
+
+def send_async_to(chat: str, text: str) -> None:
+    """send_to из отдельного потока (после commit webhook: обработчик сам исходящих запросов не делает)."""
+    threading.Thread(target=send_to, args=(chat, text), name="echo-alert-moved", daemon=True).start()
 
 
 def send_async(text: str) -> None:

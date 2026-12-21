@@ -100,6 +100,8 @@ SCREEN_SENSITIVE = frozenset({
     "projectname",
     # настройка сайта под ключ: согласие на запись в аккаунт и на сайт, запуск, отмена (Issue #1207)
     "sitesetupcard",
+    # Общий доступ команды и чтение статей выбранного сайта (решение 1240).
+    "teamoverview", "teamcontent", "mysites",
 })
 SCREEN_PREFIXES = ("connect", "deletion", "brief")
 # Средний уровень по пути в app/echo_api только у явного списка модулей (и их тестов app/tests/test_<модуль>*.py).

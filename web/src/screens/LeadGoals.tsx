@@ -30,11 +30,11 @@ export function LeadGoalsCard() {
       <section className="card stack" aria-labelledby="lead-h">
         <div className="panel-title">
           <h2 id="lead-h">Заявки на сайте</h2>
-          <Badge tone="warn">Цели не выбраны</Badge>
+          <Badge>Цели не выбраны</Badge>
         </div>
         <p className="small">
           {owner ? (
-            <>Чтобы выбрать цели, которые считаются заявками, сначала выберите счетчик Метрики в разделе <Link to="/connect">«Подключения»</Link>.</>
+            <>Для подсчета заявок сначала выберите счетчик Метрики в разделе <Link to="/connect">«Подключения»</Link>.</>
           ) : (
             <>Счетчик Метрики еще не выбран. Счетчик и цели заявок выбирает владелец клиента.</>
           )}
@@ -85,7 +85,7 @@ export function LeadGoalsCard() {
     <section className="card stack" aria-labelledby="lead-h">
       <div className="panel-title">
         <h2 id="lead-h">Заявки на сайте</h2>
-        <Badge tone={saved.length ? "ok" : "warn"}>{saved.length ? `Целей отмечено: ${saved.length}` : "Цели не выбраны"}</Badge>
+        <Badge tone={saved.length ? "ok" : undefined}>{saved.length ? `Целей отмечено: ${saved.length}` : "Цели не выбраны"}</Badge>
       </div>
       <p className="small muted">
         Заявкой считается достижение цели Метрики, которую вы отметите, например отправка формы или звонок. Клик по номеру без звонка, прокрутка и просмотр страницы обычно заявками не бывают, поэтому мы не складываем все цели подряд.
@@ -93,7 +93,7 @@ export function LeadGoalsCard() {
       <p className="small muted">
         Отмечайте по одной цели на одно действие: если одну и ту же заявку засчитывают две отмеченные цели, в кабинете она посчитается дважды.
       </p>
-      {saved.length === 0 && !list && <p className="small">Пока цели заявок не выбраны, число заявок в кабинете не показывается.</p>}
+      {saved.length === 0 && !list && <p className="small">Пока цели не выбраны, число заявок в кабинете не показывается. Это не мешает публикации статей.</p>}
       {error && <Banner kind="crit">{error}</Banner>}
       {!owner && <Banner kind="info">Цели заявок выбирает только владелец клиента.</Banner>}
       {owner && !list && (

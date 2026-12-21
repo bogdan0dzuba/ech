@@ -165,12 +165,28 @@ export interface GoogleCapabilities {
   ga4_edit: boolean;
 }
 /** Проект человека (клиент в базе): название, роль в нем и адрес сайта (null: сайт еще не указан). */
+export interface TeamArticleSummary {
+  id: string;
+  title: string;
+  status: string;
+  publish_at: string | null;
+}
+export interface TeamSite {
+  id: string;
+  name: string;
+  site_url: string;
+  published_articles: number;
+  articles: TeamArticleSummary[];
+  metrics: { visits_28d: number | null; visits_trend: { day: string; visits: number | null }[] };
+}
+
 export interface Project {
   promotion?: "enabled" | "finishing" | "completed" | "scheduled" | "setup" | "awaiting_payment" | "paused";
   id: string;
   name: string;
   slug: string;
-  role: MembershipRole;
+  role: MembershipRole | "team_viewer";
+  team_shared?: boolean;
   site_url: string | null;
   current: boolean;
 }
@@ -3563,6 +3579,10 @@ export interface Api {
   me(): Promise<Me | null>;
   /** GET /api/projects: проекты человека (переключатель в шапке). */
   listProjects(): Promise<ProjectList>;
+  teamOverview(id: string): Promise<TeamSite>;
+  teamArticle(id: string, articleId: string): Promise<TeamArticleSummary & { text: string }>;
+  teamSetting(): Promise<{ project_id: string | null }>;
+  setTeamProject(id: string | null): Promise<{ project_id: string | null }>;
   /** POST /api/projects: новый проект, человек становится его владельцем. Ошибки: project_limit, project_exists, bad_name, bad_url. */
   createProject(input: ProjectInput): Promise<Project>;
   /** PUT /api/projects/current: проект по умолчанию для этого браузера. Чужой и несуществующий: 404 project_not_found. */
@@ -3691,7 +3711,7 @@ export interface Api {
   patchCompanyDraft(version: number, ops: CompanyDraftOp[]): Promise<{ version: number; saved_at: string }>;
   /** POST /api/company-profile/confirm (редактор): одно подтверждение, пишет анкету. 409 version_conflict, field_changed, service_hold; 422 как у анкеты. */
   confirmCompanyProfile(body: CompanyConfirmBody): Promise<CompanyConfirmResult>;
-  /** POST /api/company-profile/refresh (редактор): «Обновить информацию с сайта». 202 {status: run|running}, 429 rate_limited. */
+  /** POST /api/company-profile/refresh (редактор): «Заполнить с сайта». 202 {status: run|running}, 429 rate_limited. */
   refreshCompanyProfile(): Promise<{ status: string }>;
   /** GET /api/company-profile/changes: предложения изменений, ждущие решения. */
   getCompanyChanges(): Promise<CompanyChange[]>;

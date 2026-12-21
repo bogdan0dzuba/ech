@@ -11,6 +11,7 @@ import CompanyProfileScreen from "./screens/CompanyProfile";
 import Connect from "./screens/Connect";
 import Guide from "./screens/Guide";
 import Help from "./screens/Help";
+import { MySites } from "./screens/MySites";
 import Home from "./screens/Home";
 import Layout from "./screens/Layout";
 import Login from "./screens/Login";
@@ -35,6 +36,7 @@ export default function App() {
         <Route element={<RequireAuth />}>
           <Route element={<Layout />}>
             <Route index element={<Home />} />
+            <Route path="sites" element={<MySites />} />
             <Route path="overview" element={<Home />} />
             <Route path="analytics" element={<Analytics />} />
             <Route path="ai" element={<AiVisibility />} />

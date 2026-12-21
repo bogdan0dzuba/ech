@@ -148,7 +148,8 @@ def _clean(db, project):
 
 def _limit_error(db, owner, url, *, exclude=None):
     pending = domain_moves.reservations(db, owner.id, exclude=exclude)
-    if url and (projects.existing_site(db, owner, url) or
+    # Общий сайт команды запрещает только новый переход, подготовленный раньше назначения завершается.
+    if url and (projects.existing_site(db, owner, url) or (exclude is None and projects.team_site(db, owner, url)) or
                 any(e.detail.get("host_stamp") == _digest(projects._host(url)) for e in pending)):
         return "project_exists"
     owned = db.scalar(select(func.count()).select_from(Membership).where(

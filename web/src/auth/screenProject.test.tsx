@@ -68,10 +68,12 @@ function server() {
 let session: ReturnType<typeof useSession>;
 /** API первого открытого экрана: его замыкания живут и после смены сайта. */
 let firstScreen: Api | null;
+let lastScreen: Api | null;
 function Screen() {
   session = useSession();
   const api = useApi();
   firstScreen ??= api;
+  lastScreen = api;
   return <QuickSite />;
 }
 
@@ -112,15 +114,29 @@ describe("код прежнего экрана после смены кабин�
     await act(async () => session.switchProject(B));
     expect(at()).toBe(B);
     await act(async () => s.release());
-    expect(await screen.findByText(/раньше, чем закончилось сохранение/)).toBeTruthy();
+    expect(await screen.findByText(/Сайт «Альфа»: сохранение прервано/)).toBeTruthy();
     await settle();
     expect(s.calls).toEqual([`POST /api/site/probe ${A}`]);
     expect(at()).toBe(B);
+    await userEvent.click(screen.getByRole("button", { name: "Понятно" }));
+    expect(screen.queryByText(/сохранение прервано/)).toBeNull();
     // новый экран пишет в свой сайт
     await userEvent.type(screen.getByLabelText("Адрес сайта"), "beta.ru");
     await userEvent.click(screen.getByRole("button", { name: "Сохранить сайт" }));
     await waitFor(() => expect(s.calls).toHaveLength(3));
     expect(s.calls[2]).toMatch(new RegExp(`^PUT /api/site ${B} .*beta\\.ru`));
+  });
+
+  it("перечитывание /api/me того же кабинета клиент API экрана не меняет: экраны не перезапускают загрузку", async () => {
+    const { fetchFn } = server();
+    show(fetchFn);
+    await waitFor(() => expect(at()).toBe(A));
+    const before = lastScreen;
+    await act(async () => session.refreshQuiet());
+    await act(async () => session.refresh());
+    expect(lastScreen).toBe(before);
+    await act(async () => session.switchProject(B));
+    expect(lastScreen).not.toBe(before);
   });
 
   it("экран клиента из поддержки после ее конца не читает и не пишет свой проект админа", async () => {

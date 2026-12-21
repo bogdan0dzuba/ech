@@ -25,6 +25,11 @@ class Target(BaseModel):
     domain: str = Field(min_length=1, max_length=255)
 
 
+class Issue(Target):
+    # прежний доступ к Яндексу потерян насовсем: снять выбранные счетчик и сайт Вебмастера (`access_providers.forget`)
+    forget: StrictBool = False
+
+
 class Secret(BaseModel):
     model_config = ConfigDict(extra="forbid")
     token: str = Field(min_length=32, max_length=80)
@@ -58,10 +63,15 @@ def _target(db, cur, domain=None):
     return own
 
 
+def _lock_actor(db, cur):
+    """Человек блокируется раньше клиента, как в `put_site`: журнал и ссылка ссылаются на него внешним ключом."""
+    db.execute(select(AppUser.id).where(AppUser.id == cur.user.id).with_for_update())
+
+
 def _status(db, cur, domain):
     """Состояние для сотрудника. `lost`: по ссылке подключали, а доступ больше не работает (клиент отозвал права или
     сервис отключили): нужна новая ссылка."""
-    last = invites.statuses(db, cur.client.id)
+    last, site = invites.statuses(db, cur.client.id), _site(db, cur.client.id)
     if last is None or last["domain"] != domain:
         last = {"active": False, "expires_at": None, "steps": {}}
     out = {"active": last["active"], "domain": domain, "expires_at": last["expires_at"], "reasons": {}}
@@ -74,7 +84,10 @@ def _status(db, cur, domain):
         elif state == "connected" or (conn is not None and conn.status == "needs_action" and conn.delegated_domain
                                       and state not in ("waiting", "failed", "missing")):
             state = "lost"
-        out[provider], out["reasons"][provider] = state, step["reason"] if state == step["status"] else None
+        reason = step["reason"] if state == step["status"] else None
+        if reason == "empty" and (site.metrika_counter_id is not None or site.webmaster_host_id):
+            reason = None  # ресурсы уже выбраны или добавлены
+        out[provider], out["reasons"][provider] = state, reason
     return out
 
 
@@ -84,16 +97,23 @@ def status(cur: Current = Depends(_project), db=Depends(get_db)):
 
 
 @router.post("/api/access-link")
-def issue(body: Target, cur: Current = Depends(_project), db=Depends(get_db)):
+def issue(body: Issue, cur: Current = Depends(_project), db=Depends(get_db)):
     domain = _target(db, cur, body.domain)
     if service_hold.is_held(db, cur.client.id):
         raise HTTPException(409, "service_hold")
+    _lock_actor(db, cur)
     try:
         ident, token = invites.issue(db, cur.client.id, domain, cur.user.id)
     except ValueError:
         raise HTTPException(409, "site_changed") from None
+    if body.forget:
+        conn = connections.get(db, cur.client.id, lock=True)
+        site = db.scalar(select(Site).where(Site.client_id == cur.client.id).with_for_update()
+                         .execution_options(populate_existing=True))
+        if not access_providers.forget(db, site, conn):
+            raise HTTPException(409, "still_connected")
     db.add(AuditLog(client_id=cur.client.id, actor_user_id=cur.user.id, actor_role="client",
-                    action="access.issue", object_id=str(ident)))
+                    action="access.issue", object_id=str(ident), detail={"forget": body.forget}))
     db.commit()
     return {**_status(db, cur, domain), "url": get_settings().api_origin + "/access-link#" + token}
 
@@ -101,6 +121,7 @@ def issue(body: Target, cur: Current = Depends(_project), db=Depends(get_db)):
 @router.post("/api/access-link/revoke")
 def revoke(body: Target, cur: Current = Depends(_project), db=Depends(get_db)):
     domain = _target(db, cur, body.domain)
+    _lock_actor(db, cur)
     invites.revoke(db, cur.client.id)
     db.add(AuditLog(client_id=cur.client.id, actor_user_id=cur.user.id, actor_role="client",
                     action="access.revoke"))
@@ -151,7 +172,7 @@ def start(body: Start, db=Depends(get_db)):
 
 def _save(db, data, provider, found):
     """Сохранение после ответа сервиса. Пока он отвечал, могли отозвать ссылку, сменить домен, снять сотрудника с
-    проекта или остановить работу: все проверяется заново под блокировками."""
+    проекта или остановить работу: все проверяется заново под блокировками. Возвращает (состояние, причина) или None."""
     cid = data["client_id"]
     # порядок блокировок: человек, клиент, ссылка (как в put_site), подключение, сайт (как в connections.revoke)
     user = db.scalar(select(AppUser).where(AppUser.id == data["actor_id"]).with_for_update())
@@ -182,7 +203,7 @@ def callback(request, db, provider, gateway, api, collector, deps):
         if "error" in query or not code:
             raise access_providers.AccessError("denied")
         found = access_providers.fetch(provider, code, gateway, api)
-        result = _save(db, data, provider, found) or "failed"
+        result, reason = _save(db, data, provider, found) or ("failed", None)
     except access_providers.AccessError as e:
         reason = e.reason
     except Exception as e:  # noqa: BLE001 - в тексте может быть токен или адрес, в журнал идет только вид сбоя

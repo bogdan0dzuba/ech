@@ -343,7 +343,7 @@ def erase_google_data(db: Session, client_id) -> None:
     db.execute(update(Site).where(Site.client_id == client_id).values(gsc_site_url=None, ga4_property_id=None))
 
 
-def revoke(db: Session, client_id, provider: str = PROVIDER) -> bool:
+def revoke(db: Session, client_id, provider: str = PROVIDER, *, commit: bool = True) -> bool:
     """Стереть токены у нас. У Яндекса клиент отзывает доступ в настройках Яндекс ID (инструкция в кабинете);
     у Google доступ дополнительно отзывает маршрут отключения (google_routes.py) по прочитанному до стирания токену.
 
@@ -378,7 +378,8 @@ def revoke(db: Session, client_id, provider: str = PROVIDER) -> bool:
         # чтение статей из контентной аналитики Метрики (Issue #858): недели и строки статей (каскадом) стираются при
         # отключении Яндекса; сборщик пишет под блокировкой строки подключения (article_reading._still_same)
         db.execute(delete(ArticleReadingWeek).where(ArticleReadingWeek.client_id == client_id))
-    db.commit()
+    if commit:
+        db.commit()
     return result.rowcount == 1
 
 

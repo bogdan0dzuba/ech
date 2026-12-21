@@ -47,7 +47,7 @@ function setup(hash, {storage = {}, replies = [], agent = 'Mozilla/5.0', noStora
 const settle = () => new Promise(resolve => setImmediate(resolve));
 const step = (status, reason = null) => ({status, reason});
 const status = {domain:'example.org', yandex:step('pending'), google:step('pending'), google_available:true};
-const CREATE = 'Подключить и создать недостающее', READ = 'Только чтение, ничего не создавать';
+const CREATE = 'Подключить и добавить сайт в Вебмастер', READ = 'Только чтение, ничего не добавлять';
 
 (async () => {
   // Яндекс: разрешение создавать уходит только с кнопки, где об этом сказано
@@ -76,8 +76,13 @@ const CREATE = 'Подключить и создать недостающее', 
   // причина отказа словами; Google без ключей на сервере не показывается
   const refused = setup('#secret', {replies: [{...status, yandex:step('failed', 'other_account'), google_available:false}]});
   await settle();
-  assert.match(refused.text(0), /другой аккаунт/);
+  assert.match(refused.text(0), /Сервис уже подключен/);
   assert.equal(refused.elements.cards.children.length, 1);
+  // пустой аккаунт вместо прежнего: причина своя, а не «сайта нет»
+  const saved = setup('#secret', {replies: [{...status, yandex:step('missing', 'saved')}]});
+  await settle();
+  assert.match(saved.text(0), /Раньше сайт был подключен через другой аккаунт/);
+  assert.doesNotMatch(saved.text(0), /разрешите нам добавить/);
   // все пропущено: «Готово» не обещаем
   const none = setup('#secret', {replies: [{...status, yandex:step('skipped'), google:step('skipped')}]});
   await settle();

@@ -112,8 +112,10 @@ function Instruction({ st, method }: { st: WebmasterStatus; method: WebmasterMet
  * каждого нажатия: итог прошлого нажатия рядом со свежей ошибкой не остается.
  * onStatus: что сервер знает о подтверждении (экран шага не говорит «подтвержден, но не читается» про неподтвержденный сайт).
  * primary: «Проверить права» главное действие шага.
+ * byLink: Вебмастер клиента, доступ дан по ссылке. unproven: ничего об этом сайте в его аккаунте не выбрано, поэтому до
+ * добавления просим проверить, чей это аккаунт (решение 1241, п. 2).
  */
-export function WebmasterVerify({ onVerified, onChecked, onStatus, primary = false }: { onVerified: () => void; onChecked?: (r: CheckOutcome | null) => void; onStatus?: (s: WebmasterStatus) => void; primary?: boolean }) {
+export function WebmasterVerify({ onVerified, onChecked, onStatus, primary = false, byLink = false, unproven = false }: { onVerified: () => void; onChecked?: (r: CheckOutcome | null) => void; onStatus?: (s: WebmasterStatus) => void; primary?: boolean; byLink?: boolean; unproven?: boolean }) {
   const api = useApi();
   const [st, setSt] = useState<WebmasterStatus | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -174,7 +176,8 @@ export function WebmasterVerify({ onVerified, onChecked, onStatus, primary = fal
       {error && <Banner kind="crit">{error}</Banner>}
       {!st.host_id && (
         <>
-          <p className="small muted">Можно добавить сайт в ваш Вебмастер прямо отсюда: мы получим код подтверждения, а вы разместите его на сайте.</p>
+          {unproven && <Banner kind="warn">Доступ дан по ссылке, и ничего об этом сайте в этом аккаунте Яндекса пока не выбрано. Сначала убедитесь, что ссылку открыл сам клиент: после подтверждения владелец аккаунта получит права на сайт в Вебмастере.</Banner>}
+          <p className="small muted">Можно добавить сайт в {byLink ? "Вебмастер клиента" : "ваш Вебмастер"} прямо отсюда: мы получим код подтверждения, а вы разместите его на сайте.</p>
           <div className="row">
             <button className="btn" disabled={busy !== null || !st.site} onClick={() => void run("add", () => api.webmasterAdd())}>
               {busy === "add" ? "Добавляем…" : "Добавить сайт в Вебмастер"}

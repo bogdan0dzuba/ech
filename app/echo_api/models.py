@@ -330,7 +330,7 @@ class Connection(Base):
     provider_uid: Mapped[str] = mapped_column(String(64))
     # подключено человеком по ссылке (решение 1241): доступ ограничен ресурсами этого домена; NULL = обычное подключение
     delegated_domain: Mapped[str | None] = mapped_column(String(255), nullable=True)
-    # когда он же разрешил создать в своем аккаунте недостающее для сайта (счетчик, сайт Вебмастера); NULL = не разрешал
+    # когда он же разрешил добавить в своем аккаунте сайт в Вебмастер; NULL = не разрешал
     write_consent_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     scopes: Mapped[str] = mapped_column(String(500), default="")
     access_token_enc: Mapped[bytes | None] = mapped_column(LargeBinary, nullable=True)

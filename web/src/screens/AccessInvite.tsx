@@ -22,15 +22,25 @@ const LABEL: Record<AccessLinkStatus, string> = {
 const REASON: Record<AccessLinkReason, string> = {
   denied: "клиент не подтвердил доступ",
   scopes: "клиент снял часть отметок доступа",
-  other_account: "сайт уже подключен через другой аккаунт. Чтобы сменить его, сначала отключите сервис в «Настройках»",
+  other_account: "сервис уже подключен. Чтобы сменить аккаунт, сначала отключите сервис в «Настройках»",
   unavailable: "сервис не ответил, клиенту нужно попробовать еще раз",
+  too_many: "в аккаунте клиента очень много сайтов, этот среди них не нашелся. Попросите войти в аккаунт, где он есть",
+  saved: "в этом аккаунте нет прежнего счетчика и сайта Вебмастера. Попросите клиента войти в прежний аккаунт",
+  empty: "в аккаунте нет ничего об этом сайте. Прежде чем добавлять сайт в Вебмастер, убедитесь, что это аккаунт клиента",
+};
+
+const CONFIRM = {
+  revoke: "Отозвать ссылку? Она перестанет открываться, уже подключенное останется.",
+  reissue: "Создать новую ссылку? Прежняя сразу перестанет действовать.",
+  forget: "Начать с нового аккаунта? Снимем прежний счетчик Метрики и сайт Вебмастера, сотрем прежний доступ и создадим новую ссылку. Итоговые числа останутся, поисковые запросы соберутся заново. Код на сайте не меняем.",
 };
 
 /** Строка состояния сервиса: причина отказа, если сервер ее назвал. */
 export function stateText(data: AccessLink, service: "yandex" | "google"): string {
   const reason = data.reasons?.[service];
   const label = LABEL[data[service]] ?? "нет данных";
-  return data[service] === "failed" && reason && REASON[reason] ? `${label}: ${REASON[reason]}` : label;
+  if (reason && REASON[reason]) return `${label}: ${REASON[reason]}`;
+  return data[service] === "missing" && data.active ? `${label}: в аккаунте клиента этого сайта нет` : label;
 }
 
 export function siteDomain(url: string | undefined): string | null {
@@ -85,7 +95,7 @@ function InviteCard({ project, domain }: { project: string; domain: string }) {
   const { refresh: refreshMe } = useSession();
   const [data, setData] = useState<AccessLink | null>(null);
   const [url, setUrl] = useState<string | null>(null);
-  const [confirm, setConfirm] = useState<"revoke" | "reissue" | null>(null);
+  const [confirm, setConfirm] = useState<"revoke" | "reissue" | "forget" | null>(null);
   const [showQr, setShowQr] = useState(false);
   const [showMessage, setShowMessage] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -149,7 +159,7 @@ function InviteCard({ project, domain }: { project: string; domain: string }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [api, project, domain]);
 
-  async function issue() {
+  async function issue(forget = false) {
     if (!validScope() || working.current) return;
     working.current = true;
     ++sequence.current;
@@ -157,7 +167,7 @@ function InviteCard({ project, domain }: { project: string; domain: string }) {
     setError(null);
     setNotice(null);
     try {
-      const result = await api.issueAccessLink(domain);
+      const result = await api.issueAccessLink(domain, forget);
       if (!validScope()) return;
       const link = safeInviteUrl(result.url);
       if (result.domain.toLowerCase() !== domain || !result.active || !link) throw new Error("invalid");
@@ -241,12 +251,13 @@ function InviteCard({ project, domain }: { project: string; domain: string }) {
         {data.active
           ? <button type="button" className="btn" disabled={busy} onClick={() => setConfirm("reissue")}>Создать новую ссылку</button>
           : <button type="button" className="btn" disabled={busy} onClick={() => void issue()}>{busy ? "Создаем…" : "Запросить доступы"}</button>}
+        {data.active && data.reasons?.yandex === "saved" && <button type="button" className="btn" disabled={busy} onClick={() => setConfirm("forget")}>Прежнего аккаунта больше нет</button>}
         {data.active && <button type="button" className="btn" disabled={busy} onClick={() => setConfirm("revoke")}>Отозвать ссылку</button>}
       </div>}
       {confirm && <div className="stack" role="group" aria-label="Подтверждение">
-        <p>{confirm === "revoke" ? "Отозвать ссылку? Она перестанет открываться, уже подключенное останется." : "Создать новую ссылку? Прежняя сразу перестанет действовать."}</p>
+        <p>{CONFIRM[confirm]}</p>
         <div className="row">
-          <button type="button" className="btn primary" disabled={busy} onClick={() => void (confirm === "revoke" ? revoke() : issue())}>{confirm === "revoke" ? "Да, отозвать" : "Да, создать"}</button>
+          <button type="button" className="btn primary" disabled={busy} onClick={() => void (confirm === "revoke" ? revoke() : issue(confirm === "forget"))}>{confirm === "revoke" ? "Да, отозвать" : "Да, создать"}</button>
           <button type="button" className="btn ghost" disabled={busy} onClick={() => setConfirm(null)}>Отмена</button>
         </div>
       </div>}

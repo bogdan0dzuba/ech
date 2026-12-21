@@ -3,8 +3,9 @@
 Почту получателя не спрашиваем и у сервисов не запрашиваем: право дает сама ссылка (секрет 256 бит, срок, отзыв), а
 подключить по ней можно только ресурсы домена, на который она выписана. В базе только хеши секретов.
 
-Порядок блокировок во всех функциях один: строка клиента, затем приглашение и шаги. Маршрут возврата до этого
-блокирует строку сотрудника (`access_routes`), как `put_site`, поэтому встречного ожидания нет.
+Порядок блокировок во всех функциях один: строка клиента, затем приглашение и шаги. Маршруты, которые пишут строки со
+ссылкой на сотрудника (выпуск, отзыв, возврат), до этого блокируют его строку (`access_routes`), как `put_site`: внешний
+ключ тоже ждет эту строку, иначе ожидание было бы встречным.
 """
 import hashlib
 import secrets
@@ -14,14 +15,14 @@ from urllib.parse import urlsplit
 
 import sqlalchemy as sa
 
-from echo_api.models import Base, Client, Site
+from echo_api.models import Base, Client, Connection, Site
 
 _inv = Base.metadata.tables["access_invite"]
 _step = Base.metadata.tables["access_invite_provider"]
 PROVIDERS = ("yandex", "google")
 STATUSES = ("pending", "connected", "skipped", "failed", "waiting", "missing")
 # Почему шаг не удался: закрытый набор, слова для человека на странице клиента и в кабинете
-REASONS = ("denied", "scopes", "other_account", "unavailable")
+REASONS = ("denied", "scopes", "other_account", "unavailable", "too_many", "saved", "empty")
 TTL = MAX_TTL = 7 * 86400
 STATE_TTL = 600
 STATE_PREFIX = "access_"
@@ -76,8 +77,11 @@ def issue(db, client_id, domain, actor_id, ttl=TTL):
     ident, raw, at = uuid.uuid4(), secrets.token_urlsafe(32), _now()
     db.execute(_inv.insert().values(id=ident, client_id=client_id, domain=domain_of(domain), secret_hash=_hash(raw),
                                     created_by=actor_id, created_at=at, expires_at=at + timedelta(seconds=ttl)))
-    db.execute(_step.insert(), [{"invite_id": ident, "client_id": client_id, "provider": p,
-                                 "status": "pending", "create_allowed": False} for p in PROVIDERS])
+    # живой Google ссылка не заменяет (`access_providers.save`): клиента о нем не просим, чтобы не вести к отказу
+    google = db.scalar(sa.select(Connection.id).where(
+        Connection.client_id == client_id, Connection.provider == "google", Connection.status == "active"))
+    db.execute(_step.insert(), [{"invite_id": ident, "client_id": client_id, "provider": p, "create_allowed": False,
+                                 "status": "connected" if p == "google" and google else "pending"} for p in PROVIDERS])
     return ident, raw
 
 

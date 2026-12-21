@@ -3386,13 +3386,13 @@ export interface ServiceActivationBody {
 
 /** lost: доступ по ссылке был и перестал работать, нужна новая ссылка. */
 export type AccessLinkStatus = "pending" | "connected" | "skipped" | "failed" | "waiting" | "missing" | "lost";
-export type AccessLinkReason = "denied" | "scopes" | "other_account" | "unavailable";
+export type AccessLinkReason = "denied" | "scopes" | "other_account" | "unavailable" | "too_many" | "saved" | "empty";
 export interface AccessLink {
   active: boolean;
   domain: string;
   yandex: AccessLinkStatus;
   google: AccessLinkStatus;
-  /** Почему шаг не удался; null = причины нет или она неизвестна. */
+  /** Почему шаг не удался или на что посмотреть; null = причины нет или она неизвестна. */
   reasons: Record<"yandex" | "google", AccessLinkReason | null>;
   expires_at: string | null;
   /** Возвращается только при выпуске. */
@@ -3401,7 +3401,8 @@ export interface AccessLink {
 
 export interface Api {
   getAccessLink(): Promise<AccessLink>;
-  issueAccessLink(domain: string): Promise<AccessLink>;
+  /** forget: прежний доступ к Яндексу потерян насовсем, снять выбранные счетчик и сайт Вебмастера. */
+  issueAccessLink(domain: string, forget?: boolean): Promise<AccessLink>;
   revokeAccessLink(domain: string): Promise<AccessLink>;
   listOrganizations(): Promise<OrganizationData>;
   renameOrganization(id: string, input: { label: string; expected_version: string | null }): Promise<OrganizationData>;

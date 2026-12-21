@@ -4,6 +4,7 @@
 запросов наружу нет.
 """
 import threading
+import time
 import uuid
 from datetime import timedelta
 from urllib.parse import parse_qs, urlsplit
@@ -24,7 +25,7 @@ from echo_api.google_api import ApiError as GoogleApiError
 from echo_api.google_api import GoogleApi, get_google_api
 from echo_api.google_oauth import get_google_gateway
 from echo_api.main import app
-from echo_api.models import AppUser, AuditLog, Connection, Membership, Site, SiteProbe, now
+from echo_api.models import AppUser, AuditLog, Client, Connection, Membership, Site, SiteProbe, now
 from echo_api.yandex_api import ApiError, get_api
 
 API = "https://api.echo-ai.tech"
@@ -191,6 +192,8 @@ def change(db, *statements):
 
 
 OK = {"status": "connected", "reason": None}
+EMPTY = {"status": "connected", "reason": "empty"}
+SAVED = {"status": "missing", "reason": "saved"}
 
 
 def failed(reason):
@@ -369,10 +372,12 @@ def test_nothing_about_the_site_saves_nothing(web, staff, phone, ya, goo, db):
 def test_consent_to_create_keeps_access_without_resources(web, staff, phone, ya, goo, db):
     ya.counters, ya.hosts = [], []
     token = issue(web, staff)
-    assert give(phone, token, create=True) == OK
+    assert give(phone, token, create=True) == EMPTY
     got = conn(db, staff)
     assert got.write_consent_at is not None and got.delegated_domain == HOST
+    assert status(web, staff)["reasons"]["yandex"] == "empty"  # сотрудник видит это до добавления сайта
     assert web.post("/api/site/webmaster/add", headers=staff).status_code == 200 and ya.added == ["https://example.org"]
+    assert status(web, staff)["yandex"] == "connected" and status(web, staff)["reasons"]["yandex"] is None
     goo.sites, goo.props = [], []
     assert give(phone, token, "google", create=True)["status"] == "missing"  # в Google ничего не создаем
 
@@ -532,12 +537,127 @@ def test_access_returns_through_another_account(web, staff, phone, ya, goo, gw, 
     assert status(web, staff)["yandex"] == "connected"
 
 
-def test_live_google_selection_is_not_replaced_silently(web, staff, phone, goo, db):
-    """Личность в Google не запрашиваем: другой аккаунт виден по тому, что выбранного ресурса у него нет."""
+def test_live_google_is_never_replaced(web, staff, phone, goo, db):
+    """Личность в Google не запрашиваем: чужой аккаунт с доступом к тем же ресурсам от своего не отличить."""
+    early = issue(web, staff)
+    state = begin(phone, early, "google")["state"][0]
+    connections.save_tokens(db, cid(staff), None, "", y.Tokens("own", "own-r", 9999999999, g.GSC_SCOPE),
+                            provider="google")  # подключили в кабинете, пока человек был на странице Google
+    before = conn(db, staff, "google").refresh_token_enc
+    back(phone, state, "google")
+    assert seen(phone, early)["google"] == failed("other_account")
+    assert conn(db, staff, "google").refresh_token_enc == before
+    # новая ссылка о живом Google уже не просит, о потерянном просит снова
+    token = issue(web, staff)
+    assert seen(phone, token)["google"] == OK
+    resp = phone.post("/access-link/start", headers=H, json={"token": token, "provider": "google", "create": False})
+    assert resp.status_code == 410
+    change(db, update(Connection).values(status="needs_action", reason="refresh_rejected"))
     assert give(phone, issue(web, staff), "google") == OK
-    goo.props = [{"property_id": "777", "streams": [{"uri": "https://example.org"}]}]
-    assert give(phone, issue(web, staff), "google") == failed("other_account")
-    assert site(db, staff).ga4_property_id == "111"
+
+
+@pytest.mark.parametrize("loss", ["disconnect", "rejected"])
+def test_empty_account_does_not_take_over(web, staff, phone, ya, gw, db, loss):
+    """Посторонний с пустым аккаунтом и разрешением «создать» не стирает прежний выбор. Снимает его сотрудник."""
+    assert give(phone, issue(web, staff)) == OK
+    if loss == "disconnect":
+        assert web.delete("/api/connections/yandex", headers=staff).status_code in (200, 204)
+    else:
+        change(db, update(Connection).values(status="needs_action", reason="refresh_rejected"))
+    gw.info, ya.counters, ya.hosts = y.YandexUser("666", "x", "X"), [], []
+    assert give(phone, issue(web, staff), create=True) == SAVED
+    row = site(db, staff)
+    assert (row.metrika_counter_id, row.webmaster_host_id) == (11, "https:example.org:443")
+    assert conn(db, staff).provider_uid == "9001"
+    change(db, update(Site).values(metrika_counter_id=None, webmaster_host_id=None))
+    if loss == "rejected":  # выбора нет, но прежний аккаунт еще числится за проектом
+        assert give(phone, issue(web, staff), create=True) == SAVED
+        assert conn(db, staff).provider_uid == "9001"
+
+
+def test_staff_starts_over_when_the_old_account_is_gone(web, staff, phone, ya, gw, db):
+    def again():
+        return web.post("/api/access-link", headers=staff, json={"domain": HOST, "forget": True})
+
+    assert give(phone, issue(web, staff)) == OK
+    assert again().json() == {"error": "still_connected"} and site(db, staff).metrika_counter_id == 11
+    change(db, update(Connection).values(status="needs_action", reason="refresh_rejected"),
+           update(Site).values(wm_state="VERIFIED", lead_goals_counter=11, lead_goal_ids=[1]))
+    gw.info, ya.counters, ya.hosts = y.YandexUser("777", "new", "Новый"), [], []
+    resp = again()
+    assert resp.status_code == 200, resp.text
+    row = site(db, staff)
+    assert (row.metrika_counter_id, row.webmaster_host_id, row.wm_state, row.lead_goal_ids) == (None, None, None, None)
+    assert db.scalar(select(AuditLog.detail).where(AuditLog.action == "access.issue")
+                     .order_by(AuditLog.id.desc()).limit(1)) == {"forget": True}
+    assert give(phone, urlsplit(resp.json()["url"]).fragment, create=True) == EMPTY
+    assert conn(db, staff).provider_uid == "777"
+
+
+# ---- «не прочитали» это не «нет» -------------------------------------------------------------------------------------
+
+def test_unread_ga4_streams_are_not_absence(web, staff, phone, goo, db):
+    assert give(phone, issue(web, staff), "google") == OK
+    change(db, update(Connection).values(status="needs_action", reason="refresh_rejected"))
+    goo.props[0]["streams"] = None
+    assert give(phone, issue(web, staff), "google") == OK
+    assert site(db, staff).ga4_property_id == "111"  # ресурс в аккаунте есть, потоки не прочитались
+    change(db, update(Connection).values(status="needs_action"))
+    goo.props = goo.props[1:]  # ресурса в полном списке нет
+    assert give(phone, issue(web, staff), "google") == OK
+    assert site(db, staff).ga4_property_id is None
+
+
+@pytest.mark.parametrize("count, reason", [(1, "unavailable"), (21, "too_many")])
+def test_only_unread_ga4_is_a_failure(web, staff, phone, goo, db, count, reason):
+    goo.sites = []
+    goo.props = [{"property_id": str(i), "streams": None} for i in range(1, count + 1)]
+    assert give(phone, issue(web, staff), "google") == failed(reason)
+    assert conn(db, staff, "google") is None
+
+
+@pytest.mark.parametrize("create", [False, True])
+def test_cut_list_is_not_absence(web, staff, phone, ya, db, create):
+    many = [{"id": i, "name": "", "site": "other.org"} for i in range(100, 200)]
+    ya.hosts, ya.counters = [], many
+    assert give(phone, issue(web, staff), create=create) == failed("too_many")
+    assert conn(db, staff) is None
+    ya.counters, ya.hosts = Yandex().counters, Yandex().hosts
+    assert give(phone, issue(web, staff)) == OK
+    ya.counters = many  # счетчик мог остаться за пределом: выбор не снимаем и чужим аккаунт не считаем
+    assert give(phone, issue(web, staff)) == OK
+    assert site(db, staff).metrika_counter_id == 11
+
+
+def test_unread_list_keeps_the_selection(web, staff, phone, ya, db):
+    assert give(phone, issue(web, staff)) == OK
+    change(db, update(Connection).values(status="needs_action", reason="refresh_rejected"))
+    ya.fail = {"metrika"}
+    assert give(phone, issue(web, staff)) == failed("unavailable")
+    assert site(db, staff).metrika_counter_id == 11 and conn(db, staff).status == "needs_action"
+
+
+def test_unverified_resources_are_not_taken(web, staff, phone, ya, goo, db):
+    ya.hosts[0]["verified"] = goo.sites[0]["verified"] = False
+    token = issue(web, staff)
+    assert give(phone, token) == OK and give(phone, token, "google") == OK
+    row = site(db, staff)
+    assert row.webmaster_host_id is None and row.gsc_site_url is None
+    assert (row.metrika_counter_id, row.ga4_property_id) == (11, "111")
+
+
+def test_resources_of_another_project_are_not_taken(web, staff, phone, ya, goo, db):
+    """Тот же сайт в другом проекте сотрудника уже держит счетчик и ресурс GA4 (решение 814)."""
+    other = create(web, "second.org")
+    change(db, update(Site).where(Site.client_id == cid(other)).values(
+        url="https://www.example.org", metrika_counter_id=11, ga4_property_id="111"))
+    token = issue(web, staff)
+    assert give(phone, token) == OK and give(phone, token, "google") == OK
+    row = site(db, staff)
+    assert row.metrika_counter_id is None and row.ga4_property_id is None
+    for provider in invites.PROVIDERS:  # название другого проекта в списках доступа по ссылке не показываем
+        got = web.post(f"/api/connections/{provider}/discover", headers=staff).json()
+        assert "second.org" not in str(got) and '"in_other_project": {' not in str(got).replace("'", '"')
 
 
 def test_ordinary_connection_drops_the_link_marks(web, staff, phone, ya, db):
@@ -555,6 +675,9 @@ def test_domain_is_locked_while_access_is_given_for_it(web, staff, phone, ya, db
     resp = web.put("/api/site", headers=staff, json={"url": "other.org"})
     assert resp.status_code == 409 and resp.json() == {"error": "access_domain_locked"}
     assert web.put("/api/site", headers=staff, json={"url": "www.example.org"}).status_code == 200
+    change(db, update(Connection).values(status="needs_action"))
+    assert web.put("/api/site", headers=staff, json={"url": "other.org"}).json() == {"error": "access_domain_locked"}
+    change(db, update(Connection).values(status="active"))
     change(db, update(Site).values(url="https://other.org"))  # обход маршрута: токен прежнего домена не работает
     with pytest.raises(y.OAuthError):
         connections.access(db, conn(db, staff), gw)
@@ -667,3 +790,30 @@ def test_google_error_is_not_absence(web, staff, phone, goo, monkeypatch):
 
     goo.gsc_sites, goo.props = down, []
     assert give(phone, issue(web, staff), "google") == failed("unavailable")
+
+
+@pytest.mark.parametrize("path", ["/api/access-link", "/api/access-link/revoke"])
+def test_staff_row_is_locked_before_the_client(web, staff, db, path):
+    """`put_site` держит человека и ждет клиента: выпуск и отзыв не должны держать клиента и ждать человека."""
+    client, person = cid(staff), db.scalar(select(AppUser.id))
+    db.rollback()
+    db.execute(select(AppUser.id).where(AppUser.id == person).with_for_update())
+    got = []
+    worker = threading.Thread(target=lambda: got.append(web.post(path, headers=staff, json={"domain": HOST})))
+    worker.start()
+    try:
+        with session_factory()() as watch:
+            for _ in range(100):
+                if watch.scalar(text("SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() "
+                                     "AND wait_event_type = 'Lock'")):
+                    break
+                watch.rollback()
+                time.sleep(0.05)
+            else:
+                pytest.fail("запрос не дождался строки человека")
+        db.execute(text("SET LOCAL lock_timeout = '2s'"))
+        db.execute(select(Client.id).where(Client.id == client).with_for_update())
+    finally:
+        db.rollback()
+        worker.join(30)
+    assert got[0].status_code == 200

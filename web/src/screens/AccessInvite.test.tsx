@@ -46,7 +46,7 @@ describe("«Запросить доступы» (Issue #1206)", () => {
     draw();
     fireEvent.click(await screen.findByRole("button", { name: "Запросить доступы" }));
     await screen.findByDisplayValue(issued.url);
-    expect(mocks.api.issueAccessLink).toHaveBeenCalledWith("www.example.com");
+    expect(mocks.api.issueAccessLink).toHaveBeenCalledWith("www.example.com", false);
     fireEvent.click(screen.getByText("Показать QR-код"));
     expect(screen.getByRole("img", { name: "QR-код приглашения" }).tagName.toLowerCase()).toBe("svg");
     fireEvent.click(screen.getByText("Текст сообщения"));
@@ -71,9 +71,23 @@ describe("«Запросить доступы» (Issue #1206)", () => {
 
   it("причина отказа и потеря доступа словами", () => {
     const failed = { ...issued, yandex: "failed" as const, reasons: { yandex: "other_account" as const, google: null } };
-    expect(stateText(failed, "yandex")).toContain("другой аккаунт");
+    expect(stateText(failed, "yandex")).toContain("Чтобы сменить аккаунт");
+    expect(stateText({ ...issued, yandex: "missing" }, "yandex")).toBe("не подключено: в аккаунте клиента этого сайта нет");
+    expect(stateText({ ...issued, yandex: "connected", reasons: { yandex: "empty", google: null } }, "yandex")).toContain("убедитесь, что это аккаунт клиента");
     expect(stateText({ ...failed, yandex: "lost" }, "yandex")).toContain("отправьте новую ссылку");
     expect(stateText({ ...issued, yandex: "unknown" as never }, "yandex")).toBe("нет данных");
+  });
+
+  it("прежнего аккаунта больше нет: выбор снимается только после подтверждения", async () => {
+    mocks.api.getAccessLink.mockResolvedValue({ ...issued, url: undefined, yandex: "missing", reasons: { yandex: "saved", google: null } });
+    draw();
+    await screen.findByText(/нет прежнего счетчика/);
+    fireEvent.click(screen.getByText("Прежнего аккаунта больше нет"));
+    expect(screen.getByText(/Снимем прежний счетчик/)).toBeTruthy();
+    expect(mocks.api.issueAccessLink).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByText("Да, создать"));
+    await screen.findByDisplayValue(issued.url);
+    expect(mocks.api.issueAccessLink).toHaveBeenCalledWith("www.example.com", true);
   });
 
   it("клиент подключил сервис: остальные строки экрана перечитываются", async () => {

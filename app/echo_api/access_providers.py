@@ -13,8 +13,11 @@ from echo_api import google_oauth as g
 from echo_api import resource_match as match
 from echo_api import webmaster as wm
 from echo_api import yandex_oauth as y
+from echo_api.google_api import MAX_ITEMS as GOOGLE_MAX_ITEMS
+from echo_api.google_api import MAX_STREAM_LOOKUPS
 from echo_api.google_api import ApiError as GoogleApiError
 from echo_api.models import now
+from echo_api.yandex_api import MAX_ITEMS as YANDEX_MAX_ITEMS
 from echo_api.yandex_api import ApiError as YandexApiError
 from echo_api.yandex_api import host_of
 
@@ -96,13 +99,40 @@ def exclusive_ga4(prop, domain):
     return bool(domain and streams) and all(host_of(s.get("uri")) == domain for s in streams)
 
 
+_KEYS = {"metrika_counter_id": "id", "webmaster_host_id": "host_id", "gsc_site_url": "site_url",
+         "ga4_property_id": "property_id"}
+
+
+def _cut(name, items):
+    """Список дошел до предела чтения: чего в нем нет, то могло остаться за пределом."""
+    return len(items) >= (YANDEX_MAX_ITEMS if name in ("metrika_counter_id", "webmaster_host_id") else GOOGLE_MAX_ITEMS)
+
+
+def _gap(name, items):
+    """Почему по списку нельзя сказать «ресурса сайта в аккаунте нет». None: список полный."""
+    if items is None:
+        return "unavailable"
+    unread = name == "ga4_property_id" and any(p.get("streams") is None for p in items)
+    if _cut(name, items) or (unread and len(items) > MAX_STREAM_LOOKUPS):
+        return "too_many"
+    return "unavailable" if unread else None
+
+
+def _keeps(name, items, chosen):
+    """Прежний выбор остается, хотя подходящим его не назвать: он за пределом списка или его потоки не прочитались."""
+    if items is None:
+        raise AccessError("unavailable")
+    item = next((i for i in items if i[_KEYS[name]] == chosen), None)
+    return _cut(name, items) if item is None else "streams" in item and item["streams"] is None
+
+
 def _candidates(db, found, client_id, user, site_url):
-    """{поле сайта: подходящие значения, лучшее первым, или None, если список не прочитан}."""
+    """{поле сайта: подходящие значения, лучшее первым}. Непрочитанный список пуст, причину называет `_gap`."""
     domain, others = host_of(site_url), match.other_projects(db, user, client_id)
     out = {}
     for name, items in found.lists.items():
         if items is None:
-            out[name] = None
+            out[name] = []
         elif name == "metrika_counter_id":
             out[name] = [c["id"] for c in items
                          if host_of(c.get("site")) == domain and not match.counter_holder(db, others, c)]
@@ -133,23 +163,31 @@ def save(db, provider, found, client_id, user, existing, site, create_allowed):
     """Сверить с сайтом и сохранить в текущей транзакции. existing: строка подключения или None. Блокировки (человек,
     клиент, подключение, сайт) и commit за маршрутом.
 
-    "connected" или "missing" (для этого сайта в аккаунте ничего нет и создавать не разрешили: доступ не храним).
-    Живое подключение другого аккаунта ссылка не заменяет. Отключенное или потерянное заменяет, прежний выбор, которого
-    новый аккаунт не видит, снимается: так возвращают доступ после прежнего подрядчика."""
+    Возвращает (состояние, причина). "missing": для этого сайта в аккаунте ничего нет, доступ не храним. Если создавать
+    разрешили, пустой аккаунт подключается, только пока терять нечего: нет ни прежнего выбора, ни другого аккаунта.
+    Сотрудник видит причину "empty": отличить клиента от постороннего в пустом аккаунте нечем.
+    Живое подключение другого аккаунта ссылка не заменяет. Личность в Google не запрашиваем, поэтому свой аккаунт от
+    чужого там не отличить и живое подключение Google не заменяется никогда. Отключенное или потерянное заменяет,
+    прежний выбор, которого новый аккаунт не видит, снимается: так возвращают доступ после прежнего подрядчика."""
     values = _candidates(db, found, client_id, user, site.url)
-    if not any(values.values()) and not create_allowed:
-        if None in values.values():
-            raise AccessError("unavailable")
-        return "missing"
+    empty = not any(values.values())
+    if empty:
+        if gap := next(filter(None, (_gap(name, items) for name, items in found.lists.items())), None):
+            raise AccessError(gap)
+        if not create_allowed:
+            return "missing", None
+        replaced = (existing is not None and existing.status == "needs_action"
+                    and existing.provider_uid != found.uid)
+        if replaced or any(getattr(site, name) is not None for name in values):
+            return "missing", "saved"
     alive = existing is not None and existing.status == "active"
-    if alive and existing.provider_uid and not hmac.compare_digest(existing.provider_uid.encode(), found.uid.encode()):
+    if alive and (provider == "google" or existing.provider_uid
+                  and not hmac.compare_digest(existing.provider_uid.encode(), found.uid.encode())):
         raise AccessError("other_account")
     for name, fits in values.items():
         chosen = getattr(site, name)
-        if chosen is None or (fits is not None and chosen in fits):
+        if chosen is None or chosen in fits or _keeps(name, found.lists[name], chosen):
             continue
-        if fits is None:
-            raise AccessError("unavailable")  # не прочитали список: снимать выбор или подтверждать его нечем
         if alive:
             raise AccessError("other_account")
         setattr(site, name, None)
@@ -172,7 +210,20 @@ def save(db, provider, found, client_id, user, existing, site, create_allowed):
             setattr(site, name, value)
     site.updated_at = now()
     db.flush()
-    return "connected"
+    return "connected", "empty" if empty else None
+
+
+def forget(db, site, existing):
+    """Прежний доступ к Яндексу потерян насовсем: отключить его и снять выбор, иначе новый пустой аккаунт не
+    подключить (`save`). Это явное действие сотрудника. False: Яндекс работает, снимать нечего."""
+    if existing is not None and existing.status == "active":
+        return False
+    connections.revoke(db, site.client_id, commit=False)
+    lead_goals.reset_on_counter_change(site, None)
+    wm.reset(site)
+    site.metrika_counter_id = site.webmaster_host_id = None
+    site.updated_at = now()
+    return True
 
 
 def check_write(conn):

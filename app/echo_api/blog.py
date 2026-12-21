@@ -394,7 +394,7 @@ def export_all(db: Session) -> dict:
     а привязки клиентов не из списка готовых снимаются (смена имени или сайта, удаление клиента, выключение).
     При запрете публикатора или смене опознания базы (восстановление из копии) отказ ExportBlocked: выгрузка из
     восстановленной базы сняла бы блоги, вышедшие после копии, еще до решения человека (Issue #622, решение
-    НОМЕР)."""
+    1259)."""
     _check_blocked(db)
     query = select(Client.slug).join(ClientBlog, ClientBlog.client_id == Client.id).order_by(Client.slug)
     slugs = db.scalars(query).all()

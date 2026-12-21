@@ -959,7 +959,7 @@ def test_cli_import_release_exit_codes(db, cid, tmp_path, capsys):
 
 
 def test_cli_import_release_writes_import_mark_in_db(db, cid, tmp_path, capsys, monkeypatch):
-    """Отметка полного импорта в базе (Issue #622, решение НОМЕР): пишет только import-release с
+    """Отметка полного импорта в базе (Issue #622, решение 1259): пишет только import-release с
     ECHO_IMPORT_SOURCE (его ставит echo-ctl) и только при коде 0 или 3; import-mark ext печатает ее для echo-ctl."""
     from echo_api.models import ContentImportMark
     from echo_api.publishing import restore_guard as rg

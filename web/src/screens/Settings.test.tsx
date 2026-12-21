@@ -95,6 +95,15 @@ describe("настройки: способы входа", () => {
     expect(summary("connections")).toContain("Нужно действие: Яндекс");
   });
 
+  it("сбой чтения в свернутых строках это «Нет данных», а не пусто", async () => {
+    const fail = () => vi.fn().mockRejectedValue(new ApiRequestError("network", 0));
+    await show(yandexUser, "/settings", { getPublishing: fail(), getDeletionRequest: fail(), getPackage: fail() });
+    const summary = (name: string) => document.querySelector(`details[data-setting="${name}"] > summary`)!.textContent;
+    await waitFor(() => expect(summary("publishing")).toBe("Пауза публикацийНет данных"));
+    await waitFor(() => expect(summary("danger")).toBe("Удалить аккаунт и данныеНет данных"));
+    await waitFor(() => expect(summary("package")).toBe("Тариф и статьиНет данных"));
+  });
+
   it("без заявки и сбоев в свернутых строках нет пометок", async () => {
     await show({ ...yandexUser, connections: [{ provider: "yandex", status: "connected", scopes: [], checked_at: null, updated_at: "2026-12-21T10:00:00Z" }] });
     expect(document.querySelector('details[data-setting="danger"] > summary')!.textContent).toBe("Удалить аккаунт и данные");

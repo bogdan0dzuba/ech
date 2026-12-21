@@ -49,8 +49,8 @@ export default function Settings() {
   const [error, setError] = useState<string | null>(null);
   const owner = isOwner(me);
   // группы свернуты: то, что требует внимания, называет сама строка
-  const [deletion, setDeletion] = useState<DeletionStatus | null>(null);
-  const [paused, setPaused] = useState<boolean | null>(null);
+  const [deletion, setDeletion] = useState<DeletionStatus | "error" | null>(null);
+  const [paused, setPaused] = useState<boolean | "error" | null>(null);
   const [blog, setBlog] = useState<BlogStatus | null>(null);
   const [pack, setPack] = useState<string | null>(null);
   const { on: company } = useCompanyOn();
@@ -164,7 +164,7 @@ export default function Settings() {
 
       <Group title="Публикации">
         {me.site && <Row id="blog-connect" title="Блог" value={blog && (blog.tone ? <Badge tone={blog.tone}>{blog.title}</Badge> : blog.title)}><BlogConnect onStatus={setBlog} /></Row>}
-        <Row id="publishing" title="Пауза публикаций" value={paused === null ? null : paused ? <Badge tone="warn">На паузе</Badge> : "Выключена"}>
+        <Row id="publishing" title="Пауза публикаций" value={paused === null ? null : paused === "error" ? "Нет данных" : paused ? <Badge tone="warn">На паузе</Badge> : "Выключена"}>
           <PublishingCard onPaused={setPaused} />
         </Row>
         {/* разрешение нам править сайт живет в «Настройках» (решение 134, раздел 3); сам экран правок у команды */}
@@ -234,7 +234,7 @@ export default function Settings() {
         {(me.site || off) && (
           <Row id="site-off" title={off ? "Сайт отключен" : "Отключить сайт"} value={off ? <Badge tone="warn">Отключен {fmtDate(off.at)}</Badge> : null}><SiteOffCard /></Row>
         )}
-        <Row id="danger" title="Удалить аккаунт и данные" value={deletion ? <Badge tone={DELETION_STATUS[deletion].tone}>{DELETION_STATUS[deletion].label}</Badge> : null}>
+        <Row id="danger" title="Удалить аккаунт и данные" value={deletion === "error" ? "Нет данных" : deletion ? <Badge tone={DELETION_STATUS[deletion].tone}>{DELETION_STATUS[deletion].label}</Badge> : null}>
           <DeletionCard onStatus={setDeletion} />
         </Row>
       </Group>

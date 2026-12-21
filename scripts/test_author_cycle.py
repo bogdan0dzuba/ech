@@ -256,6 +256,17 @@ class Path1(Base):
         self.run_once(mode="trial")  # тем больше нет: ни запроса, ни коммита, ни списания
         self.assertEqual((self.model.calls, sh(self.origin, "rev-parse", "main"), self.used()), ([], before, used))
 
+    def test_articles_are_not_written_too_far_ahead(self):
+        for _ in range(3):
+            self.run_once(GOOD, PASS, clients=["shop-a"], ahead_days=8)
+        self.assertEqual((self.code, self.model.calls, self.reasons()["shop-a", "skipped"]), (0, [], "enough_ahead"))
+        dates = [ca.parse_front_matter(sh(self.origin, "show", "main:" + p))[0]["date"] for p in self.articles()]
+        self.assertEqual(dates, ["2026-12-29", "2026-12-30"])
+        self.assertEqual(ac.status(self.last.state, self.last.repo, self.last.cfg, self.now)["clients"]["shop-a"]["articles"], 2)
+        self.now += dt.timedelta(days=1)
+        self.run_once(GOOD, PASS, clients=["shop-a"], ahead_days=8)
+        self.assertEqual(len(self.articles()), 3)
+
     def test_rules_then_editor_then_pass(self):
         self.run_once(BAD, GOOD, review("доработка"), GOOD, PASS)
         self.assertEqual(self.model.roles(), ["author", "author", "editor", "author", "editor"])
@@ -828,7 +839,7 @@ class Settings(Base):
                        ("day_rub = 100", "day_rub = 100\nlimit = 5"), ("shop-b", "echo-ai"), ("shop-b", "../x"), ("shop-b", "shop-a"),
                        (AUTHOR, "openai/gpt-9"), (AUTHOR, "google/gemini-3.8-flash-lite"), (EDITOR, AUTHOR),
                        ("max_in = 170", "max_in = nan"), ("max_in = 170", ""), ("[editor]", "[editor]\nx = 1"),
-                       ("day_rub = 100", "day_rub = 100\narticles_per_run = 9")):
+                       ("day_rub = 100", "day_rub = 100\narticles_per_run = 9"), ("day_rub = 100", "day_rub = 100\nahead_days = 6")):
             p.write_text(CONFIG.replace(*change), encoding="utf-8")
             with self.subTest(change=change), self.assertRaises(ac.Halt):
                 ac.load_config(p)

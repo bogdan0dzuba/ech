@@ -101,6 +101,8 @@ class Config:
     per_run: int = 1
     trial_articles: int = 1
     lead_days: int = 7
+    ahead_days: int = 14
+    per_day: int = 1
     topics_total: int = 75
     first: dict = field(default_factory=dict)
 
@@ -150,7 +152,9 @@ def load_config(path: Path) -> Config:
     cfg = Config(mode, tuple(clients), str(money(raw.pop("day_rub", None), "day_rub")),
                  str(money(raw.pop("month_rub", None), "month_rub")), author, editor,
                  whole("articles_per_run", 1, 3, 1), whole("trial_articles", 1, 3, 1), whole("lead_days", 1, 30, 7),
-                 whole("topics_total", 10, 200, 75), first)
+                 whole("ahead_days", 1, 60, 14), whole("articles_per_day", 1, 3, 1), whole("topics_total", 10, 200, 75), first)
+    if cfg.ahead_days < cfg.lead_days:
+        raise Halt("author.toml: ahead_days не меньше lead_days")
     if raw:
         raise Halt("author.toml: неизвестные поля")
     return cfg
@@ -552,11 +556,15 @@ class Cycle:
     # --- допуск ---
 
     def date_for(self, inp: Input, topic: ga.Topic) -> dt.date:
+        """Первый свободный день клиента. Дальше ahead_days статьи впрок не пишутся: бриф и план успеют смениться."""
         try:
-            return ga.assign_date(ga.Topic(**{**topic.__dict__}), self.today() + dt.timedelta(days=self.cfg.lead_days),
-                                  dict(inp.per_day), 2)
+            day = ga.assign_date(ga.Topic(**{**topic.__dict__}), self.today() + dt.timedelta(days=self.cfg.lead_days),
+                                 dict(inp.per_day), self.cfg.per_day)
         except ga.GenError:
             raise Refusal("date_taken") from None
+        if day > self.today() + dt.timedelta(days=self.cfg.ahead_days):
+            raise Refusal("enough_ahead")
+        return day
 
     def recent(self, client: str, month: str) -> int:
         out = git(self.repo, "log", f"--since={RECENT_H}.hours", "--diff-filter=A", "--name-only", "--format=",
@@ -837,7 +845,7 @@ def status(state: State, repo: Path, cfg: Config, now: dt.datetime) -> dict:
     for c in cfg.clients:
         try:
             inp = read_input(repo, c, now)
-            clients[c] = {"plan": inp.queue.get("plan"), "reason": inp.queue.get("reason"), "articles": len(inp.have),
+            clients[c] = {"plan": inp.queue.get("plan"), "reason": inp.queue.get("reason"), "articles": sum(inp.per_day.values()),
                           "free_topics": free_topics(inp)}
         except Refusal as e:
             clients[c] = {"reason": str(e)}

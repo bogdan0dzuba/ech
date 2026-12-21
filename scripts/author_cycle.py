@@ -595,11 +595,12 @@ class Cycle:
 
     @staticmethod
     def failed(step: dict, router: GuardedRouter) -> Decimal | None:
-        """Что известно о неудачном запросе. Отказ 4xx приходит до работы модели и не оплачивается. На 5xx роутер прямо
-        сказал, что ответа нет: шаг можно повторить, но резерв остается расходом. Остальное неизвестно."""
+        """Что известно о неудачном запросе. Отказ 4xx приходит до работы модели и не оплачивается, кроме 408 и 499:
+        это срок и обрыв, модель могла отработать. На 5xx роутер прямо сказал, что ответа нет: шаг можно повторить,
+        но резерв остается расходом. Остальное неизвестно."""
         outcomes = [a["outcome"] for a in router.attempts]
         step["error"] = outcomes[-1] if outcomes else "not_sent"
-        if all(re.fullmatch(r"http_4\d\d", x) for x in outcomes):
+        if all(re.fullmatch(r"http_4(?!08|99)\d\d", x) for x in outcomes):
             step["status"] = "refused"
             return Decimal(0)
         step["status"] = "held" if re.fullmatch(r"http_5\d\d", outcomes[-1]) else "unknown"

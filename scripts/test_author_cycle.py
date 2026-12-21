@@ -380,6 +380,16 @@ class Money(Base):
         self.run_once(GOOD, PASS, clients=["shop-b"])  # после 5xx следующий запуск пробует еще раз
         self.assertEqual(len(self.articles()), 2)
 
+    def test_router_timeout_codes_are_unknown(self):
+        base = Decimal(0)
+        for client, code in (("shop-a", 408), ("shop-b", 499)):
+            self.run_once(http(code), clients=[client], mode="trial")
+            self.assertEqual(self.reasons()[client, "stopped"], "unknown_outcome")
+            self.assertGreater(self.used() - base, Decimal("3"))
+            base = self.used()
+            self.run_once(GOOD, PASS, clients=[client], mode="trial")  # без release запрос не повторяется
+            self.assertEqual((self.model.calls, self.articles()), ([], []))
+
     def test_two_5xx_stop_the_topic(self):
         for _ in range(2):
             self.run_once(http(503), clients=["shop-a"])

@@ -306,5 +306,12 @@ describe("переключатель проектов", () => {
     await show({ me: vi.fn().mockResolvedValue(meOf(own, [own, twin])) });
     await userEvent.click(screen.getByRole("button", { name: /Сменить сайт/ }));
     expect(screen.getByRole("menuitemradio", { name: /echo-ai\.tech.*Копия/ })).toBeTruthy();
+    expect(screen.getByRole("button", { name: /Сайт: echo-ai\.tech \(Echo AI\)/ })).toBeTruthy();
+  });
+
+  it("кириллический домен показывается буквами", async () => {
+    const rf: Project = { ...own, site_url: "https://xn--80atjc.xn--p1ai/" };
+    await show({ me: vi.fn().mockResolvedValue(meOf(rf, [rf])) });
+    expect(screen.getByRole("button", { name: /Сайт: окна\.рф\./ })).toBeTruthy();
   });
 });

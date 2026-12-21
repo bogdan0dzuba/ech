@@ -98,9 +98,53 @@ describe("Обзор: первый экран без раскрытия", () => 
     ] }) });
     const section = await screen.findByRole("region", { name: "Здоровье сайта" });
     const details = await within(section).findByTestId("health-ok");
-    expect(details.textContent).toContain("Без сбоев: 1 · другие состояния: 1");
+    expect(details.textContent).toContain("Данные свежие: 1 · другие состояния: 1");
     expect(details.contains(within(section).getByText("Цели и визиты"))).toBe(false);
     expect(details.contains(within(section).getByText("Скорость"))).toBe(true);
+  });
+});
+
+describe("Обзор: замечания приемки «сломай»", () => {
+  const source = (key: string, title: string, status: string, items: { key: string; label: string; value: number }[] = []) => ({ key, title, status, observed_at: null, items });
+  const health = (sources: unknown[]) => ({ getSiteHealth: vi.fn().mockResolvedValue({ generated_at: "2026-12-20T12:00:00Z", site: "https://ventprom.example", sources }) });
+  const numbers = (status: string, reason: string | null) => vi.fn(async (name: string, period: string) => {
+    const window = { from: "2026-11-18", to: "2026-12-15", days: 28, values: { visits_no_robots: 10, leads: 1, clicks: 5, impressions: 50 } };
+    const empty = name === "goals" && status !== "ok";
+    return {
+      source: name, title: "", origin: "Яндекс", period, status: empty ? status : "ok", reason: empty ? reason : null, metrics: [], current: empty ? null : window, previous: null, changes: null, compare_reason: null, no_control: null,
+      days: empty ? [] : [{ day: "2026-12-14", state: "ok", values: window.values }, { day: "2026-12-15", state: "ok", values: window.values }],
+    };
+  });
+
+  it("фатальные проблемы диагностики видны сразу, даже когда данные свежие", async () => {
+    await show(health([source("diagnostics", "Диагностика сайта", "ok", [{ key: "problems_fatal", label: "Фатальные проблемы", value: 3 }]), source("search", "Поиск Яндекса", "ok")]));
+    const section = await screen.findByRole("region", { name: "Здоровье сайта" });
+    const details = await within(section).findByTestId("health-ok");
+    expect(details.textContent).toContain("Данные свежие: 1");
+    expect(details.contains(within(section).getByText("Диагностика сайта"))).toBe(false);
+    expect(section.textContent).toContain("Фатальные проблемы: 3");
+  });
+
+  it("причина на плитке зовет в «Сейчас на сайте»: блок стоит над раскрытием", async () => {
+    await show({ getMetricPeriods: numbers("no_data", "metrika_no_visits"), getHomeResults: vi.fn().mockResolvedValue(emptyHomeResults("28")) });
+    await waitFor(() => expect(outside(screen.getByRole("region", { name: "Сейчас на сайте" }))).toBe(true));
+  });
+
+  it("план без согласования виден в «Нужно от вас»", async () => {
+    await show({ getStrategy: vi.fn().mockResolvedValue({ strategy: { approved: false, approved_at: null, result: { topics: [{ key: "a" }], month_plan: { status: "ok", reason: null, topics: ["a"] } } }, stale: [] }) });
+    const row = await waitFor(() => {
+      const el = document.querySelector('[data-need-extra="plan"]');
+      expect(el).toBeTruthy();
+      return el!;
+    });
+    expect(row.textContent).toContain("План тем ждет вашего согласования");
+    expect(outside(row)).toBe(true);
+  });
+
+  it("остановка публикатора видна сразу", async () => {
+    await show({ getPublishConnection: vi.fn().mockResolvedValue({ ...pcStub("connected", "wordpress"), publisher: "hold" }) });
+    const note = await screen.findByTestId("home-publish-notes");
+    expect(outside(note)).toBe(true);
   });
 });
 

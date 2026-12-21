@@ -13,6 +13,9 @@ import { chartMarkers, seriesOf, siteTile, siteTileDefs, type GoogleShown, type 
 import { V10Traffic } from "./V10Traffic";
 import { BlockError, useBlock } from "./block";
 
+/** Причины, тексты которых зовут в блок «Сейчас на сайте». */
+const FRESH_REASONS = ["metrika_no_visits", "days_not_collected_yet"];
+
 export interface SourceDates { key: string; goals: DateRange | null; search: DateRange | null }
 
 /** Показатели сайта и график используют одни ответы, как в «Аналитике». */
@@ -67,7 +70,9 @@ export function V10Metrics({ period, range, google, support, onDates, onEmpty }:
   // Чисел периода нет ни у одного показателя: «Обзор» показывает свежие числа без раскрытия (решение 937).
   // пока идет запрос, прежний ответ не меняем: блок свежих чисел не прыгает и не запрашивается заново
   const loading = models.some((m) => m.state.status === "loading");
-  const empty = !selected;
+  // то же, когда причина на плитке отсылает к блоку «Сейчас на сайте»: ссылка не должна вести в свернутое
+  const pointsToFresh = models.some(({ data }) => FRESH_REASONS.includes(data?.reason ?? ""));
+  const empty = !selected || pointsToFresh;
   useEffect(() => {
     if (!loading) onEmpty(empty);
   }, [onEmpty, loading, empty]);

@@ -4,6 +4,7 @@ import { siteOverviewPath, useMe, useSession } from "../auth/session";
 import { projectErrorText } from "../errors";
 import { toast } from "../ui/kit";
 import type { Me, Project } from "../api/types";
+import { readableSite } from "../domain";
 
 export const promotionLabel: Record<NonNullable<Project["promotion"]>, string> = {
   enabled: "Продвижение подключено",
@@ -24,7 +25,7 @@ export function viewedSite(me: Me, pathname: string, search: string) {
     : { id: me.client?.id ?? "", name: me.client?.name ?? "", url: me.site?.url ?? null, team: false };
 }
 
-const domain = (p: Project) => p.site_url?.replace(/^https?:\/\//, "").replace(/\/$/, "") || null;
+const domain = (p: Project) => readableSite(p.site_url);
 
 /** Текущий проект как карточка; для обычного входа это переключатель проектов и кнопка «Новый проект» (решение 107). */
 export function ProjectSwitcher({ onNavigate }: { onNavigate?: () => void }) {
@@ -39,7 +40,9 @@ export function ProjectSwitcher({ onNavigate }: { onNavigate?: () => void }) {
   const button = useRef<HTMLButtonElement>(null);
   const popId = useId();
   // В карточке сам сайт, а не имя проекта: оно часто повторяет почту аккаунта (замечание владельца 22.12).
-  const host = selected.url?.replace(/^https?:\/\//, "").replace(/\/$/, "") || null;
+  const host = readableSite(selected.url);
+  // два проекта с одним адресом: без названия их не различить и в закрытой кнопке
+  const twin = Boolean(host) && (me.projects ?? []).filter((p) => domain(p) === host).length > 1;
   const title = host ?? selected.name;
 
   useEffect(() => {
@@ -119,11 +122,12 @@ export function ProjectSwitcher({ onNavigate }: { onNavigate?: () => void }) {
         aria-haspopup="menu"
         aria-expanded={open}
         aria-controls={open ? popId : undefined}
-        aria-label={`Сайт: ${title}. Сменить сайт`}
+        aria-label={`Сайт: ${title}${twin ? ` (${selected.name})` : ""}. Сменить сайт`}
         onClick={() => setOpen((v) => !v)}
       >
         <b>{title}</b>
         {!host && <span>сайт не указан</span>}
+        {twin && <span>{selected.name}</span>}
         <span className="proj-caret" aria-hidden="true">▾</span>
       </button>
       {open && (

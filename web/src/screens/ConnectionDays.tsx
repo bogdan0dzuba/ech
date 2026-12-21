@@ -20,7 +20,8 @@ export function ConnectionDays() {
       api.getMetricPeriods("search", "28"),
       ...(gsc ? [api.getMetricPeriods("google_search", "28")] : []),
     ]),
-    [api, gsc],
+    // отключили или сменили счетчик или сайт: прежние дни не показываем
+    [api, gsc, me.site?.metrika_counter_id, me.site?.webmaster_host_id, me.site?.gsc_site_url],
   );
   if (q.status !== "ready") return null;
   const names = ["Яндекс Метрика", "Яндекс Вебмастер", "Google Search Console"];

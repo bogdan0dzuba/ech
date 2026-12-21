@@ -8,6 +8,7 @@ import { useApi } from "../api/context";
 import type { Me } from "../api/types";
 import { errorText, googleErrorText } from "../errors";
 import { ACCESS_INVITE_PATH } from "../accessLink";
+import { readableSite } from "../domain";
 import { reconnectNotice } from "../setup";
 import { GOOGLE_UNVERIFIED_NOTE, googleReconnectNotice } from "../google";
 import { helpUrl } from "../help";
@@ -421,7 +422,7 @@ export default function Layout() {
   const promotion = !hasProject || inAdmin || loc.pathname.startsWith("/help") ? undefined : currentPromotion(me);
   const closeMenu = () => setMenu(false);
   const sideSwitcher = admin && wide && hasProject;
-  const siteUrl = selected.url?.replace(/^https?:\/\//, "") ?? "сайт не указан";
+  const siteUrl = readableSite(selected.url) ?? "сайт не указан";
   const help = <Link className="btn sm v10-help" to={helpUrl(loc.pathname, loc.search)} aria-label="Нужна помощь">{ICONS.heart}<span>Нужна помощь</span></Link>;
   // У админа с подключенным приложением кабинет только после кода (решения 82 и 93): сервер без кода отвечает
   // 403 totp_required. Разделов и сайтов здесь нет, но выйти, сменить аккаунт (решение 954) и открыть помощь можно.

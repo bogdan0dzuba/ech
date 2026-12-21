@@ -13,7 +13,8 @@ import { google as googleConn, googleActive, googleAvailable, googleConnectError
 import { githubReturnText, googleReturnText, markGithubChoose, pathWithReturn, returnProvider, takeReturn, wizardPath, yandexReturnNotice } from "../connectReturn";
 import { Badge, Banner, fmtDate, PageHead, Skeleton, useAsync } from "../ui/kit";
 import { isOwner } from "../roles";
-import { launchMode, launchProgress, PERIOD_LABEL, siteHost, spanText } from "../home";
+import { launchMode, launchProgress, PERIOD_LABEL, planSummary, siteHost, spanText } from "../home";
+import { decodeHost } from "../domain";
 import AnalysisSteps from "./AnalysisSteps";
 import FirstDiagnostics from "./FirstDiagnostics";
 import { EmailNudge } from "./EmailNudge";
@@ -159,7 +160,7 @@ export default function Home() {
   if (hold) return (
     <>
       {notice && <Banner kind={notice.ok ? "info" : "crit"}>{notice.text}</Banner>}
-      <PromotionHome key={me.client.id} state={hold} name={siteHost(me.site?.url) || me.client.name} />
+      <PromotionHome key={me.client.id} state={hold} name={decodeHost(siteHost(me.site?.url) ?? "") || me.client.name} />
     </>
   );
   return <ActiveHome notice={notice} />;
@@ -218,7 +219,7 @@ function ActiveHome({ notice }: { notice: { ok: boolean; text: string } | null }
   const mode = launchMode(steps, pending);
   const progress = launchProgress(steps);
   const head = headline(steps, articles, pending);
-  const host = siteHost(me.site?.url);
+  const host = decodeHost(siteHost(me.site?.url) ?? "") || null;
   const support = Boolean(me.support);
   // Google в числах Главной: экран Google есть и Search Console предлагается или уже выдана (иначе тупик «подключите» без кнопки).
   // Режим поддержки чисел Google не видит (решение 110): адреса google_* не запрашиваем вовсе.
@@ -262,14 +263,20 @@ function ActiveHome({ notice }: { notice: { ok: boolean; text: string } | null }
   if (canDecide && inReview > 0 && need !== "loading" && need?.kind !== "review") {
     extra.push({ key: "review", title: `Статьи ждут вашего решения: ${inReview}`, note: "Прочитайте и утвердите или отправьте на правки.", link: "/articles", linkText: "Открыть статьи" });
   }
+  // План тем без согласования не дает писать статьи: это действие клиента, оно не прячется в раскрытии.
+  const strategy = useBlock(() => api.getStrategy(), [api], Boolean(me.site) && canDecide);
+  const plan = strategy.status === "ready" ? planSummary(strategy.data) : null;
+  if (plan?.kind === "ok" && !plan.approved && !plan.stale && plan.topics > 0) {
+    extra.push({ key: "plan", title: "План тем ждет вашего согласования", note: "Пока план не согласован, статьи по нему не пишутся.", link: "/strategy", linkText: "Согласовать план" });
+  }
   // Остановка выпуска и ожидание на нашей стороне не прячутся в раскрытии.
   const pub = useBlock(() => api.getPublishing(), [api], Boolean(me.site) && !support);
   const stop = stopReason({ siteOff: false, paused: pub.status === "ready" ? pub.data.paused : undefined, connection: pc.status === "ready" ? { state: pc.data.state, publisher: pc.data.publisher } : undefined, reasons: undefined });
   const stopNote = stop && ["publishing_paused", "publishing_paused_client", "publisher_hold", "publisher_off"].includes(stop) ? nextFact(null, "", stop).note : null;
   const notes = pending || articles.status === "loading" ? [] : publishNotes(steps, articles);
-  const needResolved = need !== "loading" && results.status !== "loading" && insights.status !== "loading";
+  const needResolved = need !== "loading" && results.status !== "loading" && insights.status !== "loading" && !(canDecide && me.site && strategy.status === "loading");
   // выводы или сводка не ответили: нужно ли что-то от клиента, неизвестно (нет данных), «ничего не нужно» не пишем
-  const needFailed = needResolved && (insights.status === "error" || results.status === "error");
+  const needFailed = needResolved && (insights.status === "error" || results.status === "error" || strategy.status === "error");
   const needCount = needResolved && !needFailed ? (need ? 1 : 0) + extra.length : null;
   const summaryLine = (
     <p className="small muted" data-testid="conn-summary">
@@ -420,6 +427,8 @@ function ActiveHome({ notice }: { notice: { ok: boolean; text: string } | null }
           <BlockError what="не удалось загрузить часть сводки" onRetry={() => { results.retry(); insights.retry(); }} />
         )}
         {v10 && pub.status === "error" && <BlockError what="не удалось проверить паузу выпуска" onRetry={pub.retry} />}
+        {v10 && Boolean(me.site) && pc.status === "failed" && steps.find((s) => s.id === "access")?.state !== "skipped" && <BlockError what="не удалось проверить место публикации" onRetry={pc.retry} />}
+        {v10 && strategy.status === "error" && <BlockError what="не удалось проверить согласование плана" onRetry={strategy.retry} />}
         {v10 && <V10Metrics key={me.client.id} period={metricRange.period} range={metricRange.range} onDates={setSourceDates} onEmpty={setNoNumbers} google={{ gsc: googleNums, ga4: freshGoogle.ga4 }} support={support} />}
         {v10 && insights.status === "ready" && (() => {
           const changes = insights.data.changes.filter((c) => c.trend === "up" || c.trend === "down").slice(0, 2);

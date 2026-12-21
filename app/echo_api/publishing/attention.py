@@ -173,6 +173,8 @@ def check_url(db: Session, client_id, channel: str, url) -> str:
             article_link(url, "site", "0" * 24)
         except ValueError:
             raise DecisionError("invalid_url", 400, "адрес для анонсов: до 400 знаков, без # и utm_") from None
+    elif channel == "dzen" and not content.channel_url_belongs(channel, url):
+        raise DecisionError("foreign_host", 400, "нужен адрес материала Дзена")
     elif not any(host_belongs(url, "https://" + h) for h in DECISION_HOSTS.get(channel, ())):
         raise DecisionError("foreign_host", 400, "адрес поста не на площадке этого канала")
     return url

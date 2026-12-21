@@ -4,7 +4,7 @@ import uuid
 from helpers import ORIGIN, sign_in
 
 from echo_api import projects
-from echo_api.models import Client
+from echo_api.models import AppUser, Client, Membership
 
 H = {"Origin": ORIGIN}
 
@@ -51,3 +51,27 @@ def test_current_project_cookie_falls_back_and_header_wins(web, db):
     web.cookies.set(projects.COOKIE, str(uuid.uuid4()))
     page = web.get("/api/projects", params={"limit": 1}).json()
     assert page["current"] == original and second != original
+
+
+def test_search_sees_only_own_memberships(web, db):
+    """Чужой проект со своим владельцем не виден ни списком, ни поиском: отсекает членство человека, а не join."""
+    sign_in(web)
+    other = AppUser(email="other-page@example.org", display_name="Другой")
+    foreign = Client(name="Секрет другого", slug="other-page-secret")
+    db.add_all([other, foreign])
+    db.flush()
+    db.add(Membership(user_id=other.id, client_id=foreign.id, role="owner"))
+    db.commit()
+    for params in ({"limit": 100}, {"q": "Секрет"}, {"q": "other-page-secret"}):
+        page = web.get("/api/projects", params=params).json()
+        assert str(foreign.id) not in [p["id"] for p in page["projects"]]
+        assert page["total"] == (1 if params == {"limit": 100} else 0)
+
+
+def test_nul_in_search_is_removed_not_500(web):
+    sign_in(web)
+    assert web.post("/api/projects", json={"name": "Альфа"}, headers=H).status_code == 201
+    for raw in ("Аль\x00фа", "\x00"):
+        reply = web.get("/api/projects", params={"q": raw})
+        assert reply.status_code == 200, reply.text
+        assert "Альфа" in [p["name"] for p in reply.json()["projects"]]

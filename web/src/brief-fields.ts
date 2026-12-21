@@ -129,7 +129,7 @@ export function briefErrorText(e: unknown): string {
   return errorText(e);
 }
 
-/** Названия каналов в форме и в карточке «Что прочтет ИИ-автор». Коды те же, что в scripts/check_articles.py. */
+/** Названия каналов в форме и в карточке «Бриф для ИИ-автора». Коды те же, что в scripts/check_articles.py. */
 export const CHANNEL_LABELS: Record<BriefChannel, string> = {
   tg: "Telegram",
   max: "MAX",

@@ -74,6 +74,15 @@ describe("Следующий шаг", () => {
     expect(text(probe(), me({ site: null, connections: [link("yandex", "revoked")] }))).toContain("Доступ к Яндексу отозван");
   });
 
+  it("Яндекс подключен, а ресурсов нет: ссылка подключение не заменит, поэтому ее не советуем", () => {
+    for (const m of [me({ site: null }), team({ site: null })]) {
+      const steps = text(probe(), m);
+      expect(steps).toContain("выдать доступ подключенному Яндекс ID");
+      expect(steps).not.toContain("отправьте");
+      expect(steps).not.toContain("запросите");
+    }
+  });
+
   it("www и путь в сохраненном адресе не делают сайт чужим", () => {
     expect(accessSteps(probe(), me({ site: site({ url: "https://www.a.ru/x" }) }))).toEqual([]);
   });
@@ -114,7 +123,7 @@ describe("Следующий шаг", () => {
     const google = text(probe(), me({ connections: [link("yandex"), byLink("google", "action_required")] }));
     expect(google).toContain("Доступ к Google по ссылке клиента");
     const locked = text(probe(), me({ site: site({ ga4_property_id: "123" }), connections: [link("yandex"), byLink("google", "connected", [GSC_SCOPE])] }));
-    expect(locked).toContain("Отправьте клиенту новую ссылку и попросите отметить доступ");
+    expect(locked).toContain("сначала отключите Google в «Настройках» (числа Google и выбор ресурсов сотрутся), затем отправьте клиенту новую ссылку");
     expect(locked).not.toContain("подключите Google заново");
   });
 

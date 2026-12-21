@@ -98,7 +98,7 @@ SCREEN_SENSITIVE = frozenset({
     "accountswitcher",
     # переименование проекта владельцем в настройках (решение 107, PATCH /api/projects/{id})
     "projectname",
-    # Общий доступ команды и чтение статей выбранного сайта (решение 1196).
+    # Общий доступ команды и чтение статей выбранного сайта (решение 1240).
     "teamoverview", "teamcontent", "mysites",
 })
 SCREEN_PREFIXES = ("connect", "deletion", "brief")

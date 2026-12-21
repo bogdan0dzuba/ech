@@ -205,7 +205,7 @@ def reserved(db, user, site_url, *, exclude=None) -> bool:
 
 
 def team_site(db, user, site_url) -> bool:
-    """Адрес занят общим сайтом команды: его открывают из списка, а не заводят второй раз (решение 1196)."""
+    """Адрес занят общим сайтом команды: его открывают из списка, а не заводят второй раз (решение 1240)."""
     from echo_api import team_project
 
     shared = team_project.shared(db, user)

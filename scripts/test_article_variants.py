@@ -93,3 +93,27 @@ class GenerationVariants(Base):
         meta, _ = ga.ca.parse_front_matter(article.read_text())
         self.assertEqual(meta["channels"], "site, vk")
         self.assertEqual([p.name for p in (article.parent / "channels").iterdir()], [f"{article.stem}.vk.md"])
+
+
+class ThreadsVariants(unittest.TestCase):
+    def test_threads_selection_and_size(self):
+        self.assertEqual(variants.selected_channels("channels: site, threads, tg"), ["tg", "threads"])
+        self.assertEqual(checks.threads_size("я👩‍💻"), 1 + len("👩‍💻".encode("utf-8")))
+        text = variants.render_variant("01-test", "threads", "Расчет воздухообмена склада",
+                                       "Для расчета объема воздуха измерьте помещение. " * 20)
+        self.assertEqual(text.count("{{article_url}}"), 1)
+        body = text.split("---\n", 2)[2].replace("{{article_url}}", "")
+        self.assertLessEqual(checks.threads_size(body), 260)
+        self.assertNotIn("\ufffd", body)
+
+    def test_checker_rejects_overlong_threads_with_link_reserve(self):
+        path = Path("/tmp/2026-12/01-test.md")
+        art = checks.Doc(path, path.name, {"channels": "site, threads", "title": "Расчет"}, "Текст", "")
+        client = checks.Client("test", path.parent, articles=[art], brief="channels: site, threads")
+        cfg = checks.load_config(Path(__file__).resolve().parents[1] / "content/quality.toml")
+        body = "Расчет\n" + "👩‍💻" * 50 + "\n{{article_url}}"
+        doc = checks.Doc(path.parent / "channels/01-test.threads.md", "test",
+                         {"article": "01-test", "channel": "threads"}, body, body)
+        findings = []
+        checks.check_variant(doc, client, cfg, findings)
+        self.assertIn("variant-length", [f.code for f in findings])

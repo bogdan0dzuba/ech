@@ -6,7 +6,7 @@ import check_articles as checks
 
 def selected_channels(brief: str) -> list[str]:
     available = checks.brief_channels(brief)
-    return [code for code in ("tg", "vk", "dzen", "max", "ok") if code in available]
+    return [code for code in ("tg", "threads", "vk", "dzen", "max", "ok") if code in available]
 
 
 def render_variant(stem: str, channel: str, title: str, body: str) -> str:
@@ -23,6 +23,8 @@ def render_variant(stem: str, channel: str, title: str, body: str) -> str:
             paragraphs.append(part)
     if len(title.encode("utf-16-le")) // 2 > 100:
         raise ValueError("заголовок длиннее допустимой зацепки")
+    if channel == "threads" and checks.threads_size(title) > 260:
+        raise ValueError("заголовок длиннее допустимого для Threads")
     text = title
     for part in paragraphs:
         # Берем целые предложения, не обрезая слова и числа.
@@ -30,7 +32,9 @@ def render_variant(stem: str, channel: str, title: str, body: str) -> str:
             if not sentence or sentence.startswith(("-", "*", "`")):
                 continue
             candidate = text + "\n\n" + sentence
-            if len(candidate.encode("utf-16-le")) // 2 > checks.CHANNEL_LIMITS[channel] - 500:
+            size = checks.threads_size(candidate) if channel == "threads" else len(candidate.encode("utf-16-le")) // 2
+            reserve = 240 if channel == "threads" else 500
+            if size > checks.CHANNEL_LIMITS[channel] - reserve:
                 continue
             text = candidate
             if len(text) >= 230:

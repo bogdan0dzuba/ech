@@ -407,6 +407,7 @@ def test_one_broken_client_does_not_hide_the_others(db, monkeypatch):
     expected = publish_connection.states(db, ids.values())
     monkeypatch.setattr(publish_connection, "site_target", target)
     assert publish_connection.states(db, ids.values()) == {**expected, ids["wp"]: None}
+    assert db.scalar(select(1)) == 1  # список дальше читает той же сессией
     assert "echo_client_rows" not in db.info  # прочитанное заранее не переживает список
 
 

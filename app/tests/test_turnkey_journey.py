@@ -9,7 +9,7 @@ from helpers import ORIGIN
 from sqlalchemy import select, text
 from test_access_link import OK, browser, give, goo, issue, status, ya  # noqa: F401
 from test_admin_ai_keys import staff_user
-from test_content_input import item_of, run
+from test_content_input import item_of, manifest_of, run
 from test_publisher import FakeClock, pub, seal_baseline
 from test_publishing_import import MERGE, write
 from test_publishing_live import connect, publisher, source_for, wp_fake
@@ -121,6 +121,7 @@ def test_from_domain_to_published_article(team, ya, goo, db, monkeypatch, tmp_pa
     slug = db.scalar(select(Client.slug).where(Client.id == cid))
     item = item_of(run(db), slug)
     assert set(item["files"]) == {"brief-public.md", "site-pages.tsv", "plan.tsv"}
+    assert item_of(run(db, manifest_of(item)), slug) is None  # авторы получили: повторно не выдается
     seal_baseline(db, cid)
     r = anna.put("/api/site", json={"url": HOST, "engine": "wordpress", "metrika_counter_id": 11}, headers=project)
     assert r.status_code == 200, r.text

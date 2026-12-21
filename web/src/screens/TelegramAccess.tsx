@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { useApi } from "../api/context";
+import { activeProject } from "../api/project";
 import type { TelegramAccess as Access } from "../api/types";
 import { useMe } from "../auth/session";
 import { isOwner } from "../roles";
@@ -52,9 +53,16 @@ export function TelegramAccess() {
     }
   }
 
+  function sameProject() {
+    if (activeProject() === me.client.id) return true;
+    clearForm();
+    setError("Проект изменился. Откройте настройки заново.");
+    return false;
+  }
+
   async function submit(e: FormEvent) {
     e.preventDefault();
-    if (!owner || busy || !token.trim() || !channel.trim() || !consent) return;
+    if (!owner || busy || !token.trim() || !channel.trim() || !consent || !sameProject()) return;
     const input = { token: token.trim(), channel: channel.trim(), consent, consent_version: TELEGRAM_CONSENT_VERSION };
     setToken("");
     setConsent(false);
@@ -72,7 +80,7 @@ export function TelegramAccess() {
   }
 
   async function check() {
-    if (!owner || busy) return;
+    if (!owner || busy || !sameProject()) return;
     setBusy(true);
     setError(null);
     setNotice(null);
@@ -91,7 +99,7 @@ export function TelegramAccess() {
   }
 
   async function disconnect() {
-    if (!owner || busy) return;
+    if (!owner || busy || !sameProject()) return;
     setBusy(true);
     setError(null);
     setNotice(null);

@@ -200,7 +200,7 @@ export function sensitiveLines(text: string): string[] {
 export function conflictQuestion(fieldId: string, item: CompanyItem): { text: string; options: { value: string; label: string }[] } {
   const c = item.conflict ?? [];
   const price = fieldId === "price_note";
-  const options = c.slice(0, ORDINAL.length).map((o, n) => ({
+  const options = c.slice(0, ORDINAL.length).map((_, n) => ({
     value: String(n), label: `Вариант ${n + 1}`,
   }));
   options.push({ value: "both", label: c.length > 2 ? "Все с пояснением" : price ? "Обе с пояснением" : "Оба с пояснением" },

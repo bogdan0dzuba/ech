@@ -28,9 +28,11 @@ from sqlalchemy import func, select, text, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
+from echo_api import auth_service as svc
 from echo_api.models import AuditLog, NotifyChat, TgChannel, now
 from echo_api.notify import bot as platform_bot
 from echo_api.publishing import crosspost
+from echo_api.publishing.content import lock_clients
 from echo_api.telegram_publisher import OK, REJECTED, TelegramApi, TelegramConfig
 
 # версия текста согласия из сборки кабинета (web/src/tgChannel.ts): меняется вместе с текстом; подтверждение с другой
@@ -190,10 +192,26 @@ def _platform_token(db: Session) -> str | None:
     return platform_bot.open_token(row) if row is not None else None
 
 
+def _still_owner(db: Session, client_id, user_id) -> None:
+    """Проект передали другому сотруднику, пока запрос ждал Telegram или блокировку (решение 1263): прежнему ни кода, ни
+    подключения. Вызывать до блокировки строк tg_channel: передача берет их последними."""
+    if not svc.lock_owner(db, user_id, client_id):
+        db.rollback()
+        raise ConnectError("owner_only", 403)
+
+
+def drop_code(db: Session, client_id) -> None:
+    """Проект передали: выданный код и найденный, но не подтвержденный канал гаснут, подключенный остается. Фиксирует
+    вызывающий."""
+    db.execute(update(TgChannel).where(TgChannel.client_id == client_id, TgChannel.code_expires_at.is_not(None))
+               .values(**_NO_CODE))
+
+
 def issue_code(db: Session, client_id, user_id) -> str:
     """Новый одноразовый код. Прежний код и найденный по нему канал гаснут, действующее подключение остается."""
     if _ready_bot(db) is None:
         raise ConnectError("bot_unavailable", 409)
+    _still_owner(db, client_id, user_id)
     _ensure(db, client_id)
     row = get(db, client_id, lock=True)
     moment = now()
@@ -263,6 +281,7 @@ def confirm(db: Session, checker: Checker, client_id, user_id, found_at: str, *,
         raise ConnectError("busy", 503) from None
     if report.problem is not None:
         raise _refusal(report.problem)
+    _still_owner(db, client_id, user_id)
     # свою строку и строку, которая держит этот канал, берем одним запросом в порядке id: два клиента, которые меняются
     # каналами одновременно, иначе ждали бы друг друга (взаимная блокировка)
     db.execute(select(TgChannel.id).where((TgChannel.client_id == client_id) | (TgChannel.chat_id == chat_id))
@@ -316,6 +335,8 @@ def _release_stale(db: Session, client_id, chat_id: str) -> None:
     others = db.scalars(select(TgChannel).where(
         TgChannel.chat_id == chat_id, TgChannel.client_id != client_id, TgChannel.status == "needs_action")
         .with_for_update()).all()
+    if others:
+        lock_clients(db, [client_id, *(o.client_id for o in others)])
     for other in others:
         db.execute(update(TgChannel).where(TgChannel.id == other.id).values(
             status="revoked", reason="channel_released", revoked_at=now(), updated_at=now(), **_ERASED))
@@ -427,6 +448,7 @@ def revoke(db: Session, client_id, user_id, reason: str = "client") -> bool:
 
 def set_autopost(db: Session, client_id, user_id, on: bool) -> TgChannel:
     """Переключатель «Публиковать автоматически». Включить можно только у подключенного канала."""
+    _still_owner(db, client_id, user_id)
     row = get(db, client_id, lock=True)
     if row is None or row.status == "revoked":
         db.rollback()

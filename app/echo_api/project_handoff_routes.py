@@ -8,7 +8,7 @@ from pydantic import BaseModel, ConfigDict, Field, StrictStr
 from sqlalchemy import delete, func, or_, select, update
 from sqlalchemy.orm import Session
 
-from echo_api import access, access_invites, connections, domain_moves, projects, team_project
+from echo_api import access, access_invites, connections, domain_moves, projects, team_project, tg_channel
 from echo_api import support as support_mod
 from echo_api.admin_routes import Admin, require_super, require_super_fresh
 from echo_api.database import get_db
@@ -199,6 +199,7 @@ def handoff(client_id: uuid.UUID, body: Handoff, response: Response, admin: Admi
         db.add(Membership(client_id=client_id, user_id=body.to_user_id, role="owner"))
     access_invites.revoke(db, client_id)  # ссылка прежнего сотрудника больше не действует, новую выпустит новый
     chats = _unlink_chats(db, client_id, body.from_user_id)
+    tg_channel.drop_code(db, client_id)  # подключенный канал анонсов остается, начатое прежним подключение нет
     support_mod.end_open(db, body.from_user_id, "project_handoff", client_id)
     detail = {"from_user_id": str(body.from_user_id), "to_user_id": str(body.to_user_id), "chats_unlinked": chats,
               "disconnected": personal}

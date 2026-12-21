@@ -56,6 +56,12 @@ def lock_client(db: Session, client_id) -> None:
     db.execute(text("SELECT pg_advisory_xact_lock(:cls, hashtext(:cid))"), {"cls": LOCK_CLASS, "cid": str(client_id)})
 
 
+def lock_clients(db: Session, client_ids) -> None:
+    """Несколько клиентов в одной транзакции: всегда по возрастанию id, иначе встречные транзакции ждут друг друга."""
+    for client_id in sorted({str(c) for c in client_ids}):
+        lock_client(db, client_id)
+
+
 def audit(db: Session, client_id, action: str, *, role: str, user_id=None, object_id="", now: datetime,
           **detail) -> None:
     if role not in ROLES:

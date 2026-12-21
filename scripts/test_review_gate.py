@@ -995,10 +995,85 @@ class DeltaTest(unittest.TestCase):
     def test_refusal_cleared_by_a_full_review_or_by_its_session(self):
         full = verdict_comment(5, "сломай", head=OLD, session=S3)
         self.assertEqual(self.run_gate(self.comments(session=S3) + [full]).state, "success")
-        by_delta = verdict_comment(5, "сломай", head=OLD, session=S3, extra="\nдельта=%s" % M1)
-        self.assertEqual(self.run_gate(self.comments(session=S3) + [by_delta]).state, "pending")
-        own_delta = {**by_delta, "body": by_delta["body"].replace(S3, S2)}
-        self.assertEqual(self.run_gate(self.comments(session=S3) + [own_delta]).state, "success")
+        # отказ на M1, снятие дельтой с M1 на M2: своей сессией снимает, чужой нет; затем дельта третьей сессии на HEAD
+        m2 = "f" * 40
+        commits = [commit(OLD, FORK), commit(M1, OLD), commit(m2, M1), commit(HEAD, m2)]
+        api = lambda: pr_api({h: (FORK, {self.SRC: "v1", self.DOC: "p%d" % i}) for i, h in enumerate((OLD, M1, m2, HEAD))},
+                             {(a, b): [self.entry(self.DOC)] for a, b in ((M1, m2), (m2, HEAD))})
+        def state(cleaner):
+            c = [verdict_comment(1, "документы", head=M1, session=S1), verdict_comment(2, "сломай", "CHANGES REQUESTED", head=M1, session=S2),
+                 verdict_comment(3, "сломай", head=m2, session=cleaner, extra="\nдельта=%s" % M1),
+                 verdict_comment(9, "сломай", session=S3, extra="\nдельта=%s" % m2)]
+            return self.run_gate(c, commits=commits, api=api()).state
+        self.assertEqual(state(S2), "success")
+        self.assertEqual(state(S3), "pending")
+
+    def test_delta_verdict_is_not_a_full_review_of_its_role(self):
+        """Вторая роль дана прямо на HEAD, перенос не нужен: вердикт с `дельта=` все равно не полная проверка своей роли."""
+        docs = verdict_comment(5, "документы", session=S1)
+        self.assertEqual(self.run_gate(self.comments(session=S3) + [docs]).state, "pending")  # чужой отказ по ядру
+        self.assertEqual(self.run_gate(self.comments(session=S3, old=(("документы", "APPROVED", S1),)) + [docs]).state, "pending")
+        self.assertEqual(self.run_gate(self.comments(session=S2) + [docs]).state, "success")
+        self.assertEqual(self.run_gate(self.comments(session=S3, old=(("сломай", "APPROVED", S2),)) + [docs]).state, "success")
+        # «сломай» целиком смотрела та же S1, что дает «документы»: корень у обеих ролей один
+        res = self.run_gate(self.comments(session=S3, old=(("сломай", "APPROVED", S1),)) + [docs])
+        self.assertEqual(res.state, "pending")
+
+    def test_old_head_reviewed_after_the_delta(self):
+        """Своя роль написала о прежнем head позже дельты: в момент дельты PR целиком она не смотрела."""
+        docs = verdict_comment(5, "документы", session=S1)
+        for verdict in ("CHANGES REQUESTED", "APPROVED"):
+            late = verdict_comment(11, "сломай", verdict, head=OLD, session=S2)
+            c = self.comments(old=(("документы", "APPROVED", S1),)) + [docs, late]
+            self.assertEqual(self.run_gate(c).state, "pending", verdict)
+
+    def test_only_a_full_review_or_its_session_clears_a_vanished_refusal(self):
+        """S2 отказала на исчезнувшем head после своего APPROVED, S4 «сняла» отказ дельтой: дельте S2 чужого снятия мало."""
+        refusal = verdict_comment(4, "сломай", "CHANGES REQUESTED", head=M1, session=S3)
+        old = (("документы", "APPROVED", S1), ("сломай", "APPROVED", S2))
+        s4 = "session_01ReviewerFourth"
+        for extra, want in (("\nдельта=%s" % OLD, "pending"), ("", "success")):
+            c = self.comments(session=S2, old=old) + [refusal, verdict_comment(5, "сломай", head=M1, session=s4, extra=extra)]
+            self.assertEqual(self.run_gate(c).state, want, extra)
+
+    def test_chain_of_deltas_keeps_who_saw_the_whole_pr(self):
+        """Цепочка OLD, M1, HEAD из правок документа: корень роли это сессия полной проверки, а не последняя дельта."""
+        commits = [commit(OLD, FORK), commit(M1, OLD), commit(HEAD, M1)]
+        to = {OLD: "\nдельта=%s" % OLD, M1: "\nдельта=%s" % M1}
+        cx1, cx2 = "codex-break-1213", "codex-docs-1213"
+        def state(*rows):
+            api = pr_api({h: (FORK, {self.SRC: "v1", self.DOC: "p%d" % i}) for i, h in enumerate((OLD, M1, HEAD))},
+                         {(a, b): [self.entry(self.DOC)] for a, b in ((OLD, M1), (M1, HEAD))})
+            c = []
+            for i, (head, role, session, since, verdict) in enumerate(rows, 1):
+                x = verdict_comment(i, role, verdict, head=head, session=session, extra=to.get(since, ""))
+                c.append({**x, "performed_via_github_app": {"slug": g.CODEX_APP_SLUG}} if session.startswith("codex") else x)
+            pr = pr_data()
+            pr["head"]["ref"] = "claude/x"
+            return gate(c, paths=(self.SRC, self.DOC), pr=pr, commits=commits, api=api).evaluate().state
+        b, d, ok, no = "сломай", "документы", "APPROVED", "CHANGES REQUESTED"
+        self.assertEqual(state((OLD, b, S2, None, ok), (OLD, d, S1, None, ok), (M1, b, S2, OLD, ok), (HEAD, b, S3, M1, ok)), "success")
+        self.assertEqual(state((OLD, b, S1, None, ok), (M1, b, S3, OLD, ok), (HEAD, b, S2, M1, ok), (HEAD, d, S1, None, ok)), "pending")
+        self.assertEqual(state((OLD, b, S2, None, ok), (OLD, d, S2, None, ok), (M1, b, S2, OLD, ok), (M1, d, S3, OLD, ok),
+                               (HEAD, b, S2, M1, ok)), "pending")
+        self.assertEqual(state((OLD, b, cx1, None, ok), (OLD, d, cx2, None, ok), (M1, b, S1, OLD, ok), (M1, d, S3, OLD, ok),
+                               (HEAD, b, S1, M1, ok)), "pending")
+        # отказ по дельте, когда прежний head роль не смотрела: он действует, но снятие своей дельтой полной проверкой не станет
+        self.assertEqual(state((HEAD, d, S1, None, ok), (HEAD, b, S2, M1, no)), "failure")
+        self.assertEqual(state((M1, b, S2, OLD, no), (HEAD, d, S1, None, ok), (HEAD, b, S2, M1, ok)), "pending")
+        # одна сессия в обеих ролях на HEAD: двух приемок нет, хотя корни разные
+        self.assertEqual(state((OLD, b, S2, None, ok), (HEAD, d, S1, None, ok), (HEAD, b, S1, OLD, ok)), "pending")
+
+    def test_uncounted_delta_is_explained(self):
+        res = self.run_gate(self.comments(session=S3))
+        self.assertEqual(len([x for x in res.lines if "не засчитан" in x and "полная проверка без строки" in x]), 1)
+
+    def test_delta_against_a_later_head(self):
+        c = [verdict_comment(1, "сломай", head=OLD, session=S2, extra="\nдельта=%s" % HEAD), verdict_comment(2, "сломай", session=S2),
+             verdict_comment(3, "документы", session=S1)]
+        gt = gate(c, paths=(self.SRC,), commits=self.COMMITS)
+        self.assertEqual(gt.roles_at(OLD), {})
+        self.assertEqual(gt.evaluate().state, "success")
 
     def test_level_raised_by_content(self):
         """Файлы PR легкие по путям, полный уровень назвал приемщик или автор: машина содержания не видит, нужны обе роли."""

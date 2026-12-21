@@ -478,7 +478,8 @@ class Role:
     session: str | None
     order: tuple
     via: str  # "прямой", «перенос с <sha7>», «то же изменение на <sha7>» или «дельта с <sha7>»
-    codex: bool = False
+    codex: bool = False  # PR целиком за эту роль смотрел Codex (корень цепочки дельт, см. root)
+    root: str | None = None  # сессия, которая смотрела PR целиком: у вердикта без `дельта=` он сам, у дельты корень прежней
     origin: tuple = ()  # порядок исходного APPROVED; у прямого вердикта это его собственный order
     alt: "Role | None" = None  # APPROVED другого поставщика (Claude или Codex) после последнего отказа роли
 
@@ -520,6 +521,8 @@ class Gate:
         self._same: dict[str, list[str]] = {}
         self._changes: dict[str, tuple[str, dict] | None] = {}
         self._deltas: dict[tuple, str | None] = {}
+        self._roots: dict[tuple, tuple[str, bool] | None] = {}
+        self._roles: dict[tuple, dict[str, Role]] = {}
         self.verdicts = []
         for v in verdicts:
             if not v.session:
@@ -648,7 +651,7 @@ class Gate:
         return self._same[sha]
 
     def delta_ok(self, v: Verdict) -> bool:
-        """Вердикт `дельта=` действует: APPROVED одной роли, не отозван той же сессией позже, проверка delta_error пройдена."""
+        """Вердикт `дельта=` переносит вторую роль: APPROVED одной роли, не отозван той же сессией позже, проверка delta_error пройдена."""
         if not v.delta_from or v.verdict != APPROVED or v.role not in ROLES:
             return False
         if any(x.session == v.session and x.head == v.head and x.verdict != APPROVED and x.order > v.order
@@ -668,13 +671,35 @@ class Gate:
         return any(v.role in (role, BOTH) and v.order > origin
                    and (v.verdict == CHANGES or (v.verdict == INCOMPLETE and v.session == session)) for v in self.verdicts)
 
-    def foreign_refusal(self, v: Verdict) -> bool:
-        """Есть ли до v отказ его же роли от другой сессии, который никто не снял. Снимает более поздний APPROVED роли; если
+    def foreign_refusal(self, v: Verdict, role: str) -> bool:
+        """Есть ли до v отказ этой роли от другой сессии, который никто не снял. Снимает более поздний APPROVED роли; если
         это APPROVED по дельте, то только от самой отказавшей сессии: другая видела лишь дельту."""
-        mine = [x for x in self.verdicts if x.role in (v.role, BOTH) and x.order < v.order]
+        mine = [x for x in self.verdicts if x.role in (role, BOTH) and x.order < v.order]
         return any(c.verdict == CHANGES and c.session != v.session and not any(
             a.verdict == APPROVED and a.order > c.order and (not a.delta_from or a.session == c.session) for a in mine)
             for c in mine)
+
+    def root(self, v: Verdict, role: str, depth: int) -> tuple[str, bool] | None:
+        """Кто смотрел PR целиком за эту роль: (сессия, это Codex). Вердикт без `дельта=` сам полная проверка. С `дельта=` он
+        видел только правки, поэтому корень берется у прежнего head: до v роль его приняла и позже не отказала или отказ был
+        от этой же сессии, и нет чужого неснятого отказа. None: целиком никто не смотрел, APPROVED в счет роли не идет."""
+        if not v.delta_from:
+            return v.session, v.codex
+        key = (v.cid, role)
+        if key not in self._roots:
+            self._roots[key] = None
+            order = [c["sha"].lower() for c in self.commits]
+            if (depth < MAX_CARRY_DEPTH and v.delta_from in order and v.head in order
+                    and order.index(v.delta_from) < order.index(v.head) and not self.foreign_refusal(v, role)):
+                own = self.roles_at(v.delta_from, depth + 1).get(role)
+                if own and own.root and own.order < v.order and (own.session == v.session or (
+                        own.verdict == APPROVED and not self.withdrawn(role, own.session, own.origin))):
+                    self._roots[key] = (own.root, own.codex)
+            if self._roots[key] is None and v.verdict == APPROVED:
+                self.notes.append("вердикт %d с `дельта=` за роль «%s» не засчитан: прежний head %s эта роль целиком не приняла "
+                                  "или на нем чужой неснятый отказ; нужна полная проверка без строки `дельта=`" % (
+                                      v.cid, role, v.delta_from[:7]))
+        return self._roots[key]
 
     def delta_error(self, old: str, new: str, role: str) -> str | None:
         """Почему одной сессии мало для дельты old..new, или None (У9). Одна сессия принимает дельту, если та отдельным PR
@@ -711,6 +736,11 @@ class Gate:
         return None
 
     def roles_at(self, sha: str, depth: int = 0) -> dict[str, Role]:
+        if (sha, depth) not in self._roles:
+            self._roles[sha, depth] = self._roles_at(sha, depth)
+        return self._roles[sha, depth]
+
+    def _roles_at(self, sha: str, depth: int) -> dict[str, Role]:
         events: dict[str, list[Role]] = {r: [] for r in ROLES}
         incomplete: dict[str, list[Verdict]] = {r: [] for r in ROLES}
         heads = [sha] + self.same_heads(sha)
@@ -721,8 +751,10 @@ class Gate:
             for r in (ROLES if v.role == BOTH else (v.role,)):
                 if v.verdict == INCOMPLETE:
                     incomplete[r].append(v)
-                elif v.head == sha or v.verdict == CHANGES or not self.withdrawn(r, v.session, v.order):
-                    events[r].append(Role(v.verdict, v.session, v.order, via, v.codex, v.order))
+                    continue
+                root = self.root(v, r, depth)
+                if v.verdict == CHANGES or (root and (v.head == sha or not self.withdrawn(r, v.session, v.order))):
+                    events[r].append(Role(v.verdict, v.session, v.order, via, bool(root and root[1]), root and root[0], v.order))
         direct_negative = {r for r in ROLES if any(e.verdict == CHANGES for e in events[r])}
         if depth < MAX_CARRY_DEPTH:
             for v, old in (x for h in heads for x in self.carries_at(h)):
@@ -731,23 +763,16 @@ class Gate:
                     if (base.verdict == APPROVED and role not in direct_negative
                             and not self.withdrawn(role, base.session, base.origin)):
                         events[role].append(Role(APPROVED, base.session, (v.time, 0, v.cid), "перенос с %s" % old[:7],
-                                                 base.codex, base.origin))
+                                                 base.codex, base.root, base.origin))
             for v in self.verdicts:  # дельту приняла одна сессия: вторая роль остается за прежней, другой сессией
                 if v.head not in heads or not self.delta_ok(v):
                     continue
                 other = next(r for r in ROLES if r != v.role)
-                old_roles = self.roles_at(v.delta_from, depth + 1)
-                own, base = old_roles.get(v.role), old_roles.get(other)
-                # Прежний head целиком смотрели две разные сессии, по одной на роль (иначе ядро видела бы одна сессия, а вторая
-                # только дельту), хотя бы одна из них Claude, вторая роль его приняла и позже не
-                # отказала. Своя роль его приняла или отказ был от этой же сессии: чужой отказ по ядру дельта не снимает
-                if (own and base and base.verdict == APPROVED and other not in direct_negative
-                        and base.session not in (v.session, own.session) and not (own.codex and base.codex)
-                        and (own.session == v.session or (own.verdict == APPROVED and not self.withdrawn(
-                            v.role, own.session, own.origin))) and not self.foreign_refusal(v)
+                base = self.roles_at(v.delta_from, depth + 1).get(other)
+                if (base and base.verdict == APPROVED and other not in direct_negative and self.root(v, v.role, depth)
                         and not self.withdrawn(other, base.session, base.origin)):
                     events[other].append(Role(APPROVED, base.session, (v.time, 0, v.cid), "дельта с %s" % v.delta_from[:7],
-                                              base.codex, base.origin))
+                                              base.codex, base.root, base.origin))
         for r in ROLES:  # INCOMPLETE той же сессии позже ее APPROVED (прямого или перенесенного) отзывает его
             events[r] = [e for e in events[r] if not (e.verdict == APPROVED and any(
                 i.session == e.session and i.order > e.order for i in incomplete[r]))]
@@ -842,7 +867,7 @@ class Gate:
         lines.extend(self.notes)
         if negative:
             return Result("failure", "есть CHANGES REQUESTED: роль «%s»" % "», «".join(negative), lines)
-        # Codex принимает не больше одной роли: на любом уровне нужен хотя бы один APPROVED сессии Claude
+        # Codex принимает не больше одной роли: на любом уровне хотя бы одну роль PR целиком смотрела сессия Claude
         pairs = [(a, b) for a in approved["сломай"].options() for b in approved["документы"].options()
                  if not (a.codex and b.codex)] if len(approved) == 2 else []
         if level == "легкий":
@@ -851,7 +876,8 @@ class Gate:
         elif level == "средний":
             ok, need = bool(pairs), "нужны APPROVED ролей «сломай» и «документы» (допустима одна сессия) на head %s" % self.head[:7]
         else:
-            ok = any(a.session != b.session for a, b in pairs)
+            # разные и сами сессии, и корни: PR целиком смотрели две сессии, а не одна вместе с проверкой дельты
+            ok = any(a.session != b.session and a.root != b.root for a, b in pairs)
             need = "нужны APPROVED ролей «сломай» и «документы» от двух разных сессий на head %s" % self.head[:7]
         if ok:
             stale = self.stale_migrations()

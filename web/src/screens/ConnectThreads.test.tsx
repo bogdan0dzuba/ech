@@ -1,7 +1,8 @@
-import { render, screen, waitFor } from "@testing-library/react";
+import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter, useLocation } from "react-router-dom";
 import { describe, expect, it, vi } from "vitest";
+import { setActiveProject } from "../api/project";
 import { ApiProvider } from "../api/context";
 import { ApiRequestError, type Api, type Me, type ThreadsConnection } from "../api/types";
 import { SessionProvider, useSession } from "../auth/session";
@@ -63,9 +64,75 @@ describe("подключение Threads", () => {
   });
 
   it("обрабатывает возврат и сохраняет остальные параметры", async () => {
+    sessionStorage.setItem("echo.threads.return.v1", JSON.stringify({ project: "c", at: Date.now() }));
     show("owner", { getThreadsConnection: vi.fn().mockResolvedValue(connected) }, "/settings?threads=connected&other=1");
     expect(await screen.findByText(/Threads подключен. Проверьте/)).toBeTruthy();
     await waitFor(() => expect(screen.getByTestId("location").textContent).toBe("/settings?other=1"));
+  });
+
+  it("не сообщает об успехе по одному параметру адреса", async () => {
+    show("owner", { getThreadsConnection: vi.fn().mockResolvedValue(connected) }, "/settings?threads=connected");
+    expect(await screen.findByText(/ventprom/)).toBeTruthy();
+    expect(screen.queryByText(/Threads подключен. Проверьте/)).toBeNull();
+  });
+
+  it("не сообщает об успехе при неподтвержденном состоянии или другом проекте", async () => {
+    sessionStorage.setItem("echo.threads.return.v1", JSON.stringify({ project: "other", at: Date.now() }));
+    show("owner", { getThreadsConnection: vi.fn().mockResolvedValue(disconnected) }, "/settings?threads=connected");
+    expect(await screen.findByText("Не подключен")).toBeTruthy();
+    expect(screen.queryByText(/Threads подключен. Проверьте/)).toBeNull();
+  });
+
+  it("скрывает старый ответ после смены проекта", async () => {
+    let resolve!: (value: ThreadsConnection) => void;
+    const pending = new Promise<ThreadsConnection>((done) => { resolve = done; });
+    show("owner", { getThreadsConnection: vi.fn().mockReturnValue(pending) });
+    await screen.findByText("Загружаем…");
+    act(() => setActiveProject("other"));
+    await act(async () => { resolve(connected); await pending; });
+    expect(screen.queryByText(/ventprom/)).toBeNull();
+    expect(screen.queryByRole("button", { name: "Отключить Threads" })).toBeNull();
+  });
+
+  it("не перенаправляет и не отключает после смены проекта", async () => {
+    let resolve!: (value: string) => void;
+    const pending = new Promise<string>((done) => { resolve = done; });
+    const disconnectThreads = vi.fn();
+    show("owner", { getThreadsConnection: vi.fn().mockResolvedValue(disconnected), startThreadsConnect: vi.fn().mockReturnValue(pending), disconnectThreads });
+    await userEvent.click(await screen.findByRole("button", { name: "Подключить Threads" }));
+    act(() => setActiveProject("other"));
+    await act(async () => { resolve("https://threads.com/oauth/authorize"); await pending; });
+    expect(screen.queryByRole("button", { name: "Подключить Threads" })).toBeNull();
+    expect(disconnectThreads).not.toHaveBeenCalled();
+  });
+
+  it("не отключает после смены проекта при открытом подтверждении", async () => {
+    const disconnectThreads = vi.fn();
+    show("owner", { getThreadsConnection: vi.fn().mockResolvedValue(connected), disconnectThreads });
+    await userEvent.click(await screen.findByRole("button", { name: "Отключить Threads" }));
+    act(() => setActiveProject("other"));
+    expect(screen.queryByRole("button", { name: "Да, отключить" })).toBeNull();
+    expect(disconnectThreads).not.toHaveBeenCalled();
+  });
+
+  it("не подтверждает подключение, если сервер его не подтвердил", async () => {
+    sessionStorage.setItem("echo.threads.return.v1", JSON.stringify({ project: "c", at: Date.now() }));
+    show("owner", { getThreadsConnection: vi.fn().mockResolvedValue(disconnected) }, "/settings?threads=connected");
+    expect(await screen.findByText(/Подключение Threads не подтверждено/)).toBeTruthy();
+    expect(screen.queryByText(/Threads подключен. Проверьте/)).toBeNull();
+  });
+
+  it("не перечитывает состояние после отключения в другом проекте", async () => {
+    let resolve!: () => void;
+    const pending = new Promise<void>((done) => { resolve = done; });
+    const getThreadsConnection = vi.fn().mockResolvedValue(connected);
+    show("owner", { getThreadsConnection, disconnectThreads: vi.fn().mockReturnValue(pending) });
+    await userEvent.click(await screen.findByRole("button", { name: "Отключить Threads" }));
+    await userEvent.click(screen.getByRole("button", { name: "Да, отключить" }));
+    act(() => setActiveProject("other"));
+    await act(async () => { resolve(); await pending; });
+    expect(getThreadsConnection).toHaveBeenCalledOnce();
+    expect(screen.queryByText(/Доступ к Threads отключен/)).toBeNull();
   });
 
   it("показывает ошибку возврата", async () => {

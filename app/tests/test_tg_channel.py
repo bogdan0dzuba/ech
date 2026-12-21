@@ -340,6 +340,7 @@ def test_invisible_characters_are_removed_from_channel_title(web, db, bot):
     sign_in(web)
     post_code(web, take_code(web), title="Ку\u200bхни\u202e \u2028")
     assert pending(web)["channel_title"] == "Кухни"
+    assert tg_channel._clean("Ку\u2028х\u2029ни") == "Кухни"
     assert tg_channel._clean("a\ud800\x00\x7f🙂") == "a🙂" and tg_channel._clean("\u200b ") is None
 
 
@@ -1125,6 +1126,59 @@ def test_own_digests_and_posts_in_one_channel_do_not_hold_the_bot(web, db, bot):
     db.commit()
     assert dr._telegram(db, cid, leaving(bot)) == {"left": 1, "failed": 0, "private": 0}
     assert left(bot) == [CHAT]
+
+
+def two_clients(web, db, gw):
+    """Удаляемый клиент с подключенным каналом и действующий: (id первого, id второго, браузер второго)."""
+    sign_in(web)
+    connect(web)
+    gone = row(db).client_id
+    other = web_user(gw, "4004", "kirill")
+    return gone, db.scalar(select(Client.id).where(Client.id != gone)), other
+
+
+@pytest.mark.parametrize("live,want", [(True, "shared"), (False, "revoked")])
+def test_channel_found_by_another_client_holds_the_bot_while_code_lives(web, db, bot, gw, live, want):
+    from echo_api import deletion_revoke as dr
+
+    gone, alive, other = two_clients(web, db, gw)
+    post_code(web, take_code(other))
+    if not live:
+        db.execute(text("UPDATE tg_channel SET code_expires_at = now() - interval '1 minute' WHERE client_id = :c"),
+                   {"c": alive})
+        db.commit()
+    assert dr._tg_channel(db, gone, leaving(bot)) == want
+    assert left(bot) == ([] if live else [str(CHAT)])
+
+
+def test_digests_in_another_chat_or_own_digests_do_not_hold_the_bot(web, db, bot, gw):
+    from echo_api import deletion_revoke as dr
+
+    gone, alive, _ = two_clients(web, db, gw)
+    db.add_all([NotifyChat(client_id=alive, tg_chat_id=CHAT - 1, chat_type="channel"),
+                NotifyChat(client_id=gone, tg_chat_id=CHAT, chat_type="channel")])
+    db.commit()
+    assert dr._tg_channel(db, gone, leaving(bot)) == "revoked" and left(bot) == [str(CHAT)]
+
+
+@pytest.mark.parametrize("held,reply,want", [
+    (True, (400, {"ok": False, "error_code": 400, "description": "Bad Request"}), "not_confirmed"),
+    (True, None, "shared"),
+    (False, None, "revoked"),
+])
+def test_worst_result_of_two_channels_is_reported(web, db, bot, gw, held, reply, want):
+    """Подключен один канал, найден другой: итог один, и человек видит то, что еще надо сделать руками."""
+    from echo_api import deletion_revoke as dr
+
+    gone, alive, _ = two_clients(web, db, gw)
+    if held:
+        db.add(NotifyChat(client_id=alive, tg_chat_id=CHAT, chat_type="channel"))
+        db.commit()
+    unlimit(db)
+    post_code(web, take_code(web), CHAT - 1)
+    bot.leave_reply = reply
+    assert dr._tg_channel(db, gone, leaving(bot)) == want
+    assert left(bot) == ([] if held else [str(CHAT)]) + [str(CHAT - 1)]
 
 
 def test_deletion_leaves_found_but_not_confirmed_channel(web, db, bot):

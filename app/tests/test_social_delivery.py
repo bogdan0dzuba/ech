@@ -38,6 +38,7 @@ def setup_social(db, monkeypatch, channel, *, consent=True):
 def test_social_waits_for_page_and_sends_once(db, monkeypatch, channel):
     cid, aid = setup_social(db, monkeypatch, channel)
     assert pub(db, aid, channel).mode == "auto"
+    assert pub(db, aid, channel).target == channel + ":123"
     site, social = Platform(), Platform()
     adapter = FakeChannel(social, channel=channel, target=channel + ":123", auto=False)
     live = False

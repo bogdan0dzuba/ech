@@ -353,12 +353,17 @@ def _sync_variants(db, client_id, art, item, now, *, article_changed) -> tuple[s
         db.flush()
         from echo_api import social_autopost
 
-        auto_social = (channel in ("vk", "threads") and art.source == "import"
-                       and social_autopost.permitted_target(db, client_id, channel, art.created_at, now) is not None
-                       and social_autopost.permitted_target(db, client_id, channel, var.created_at, now) is not None)
-        manual = channel in MANUAL_CHANNELS and not auto_social
+        # У автоматической строки сразу закреплен получатель. Смена профиля
+        # до первой попытки не переносит уже подготовленный анонс.
+        target = None
+        if channel in ("vk", "threads") and art.source == "import":
+            target = social_autopost.permitted_target(db, client_id, channel, art.created_at, now)
+            if target and social_autopost.permitted_target(db, client_id, channel, var.created_at, now) != target:
+                target = None
+        manual = channel in MANUAL_CHANNELS and target is None
         db.add(Publication(client_id=client_id, article_id=art.id, variant_id=var.id, channel=channel,
-                           mode="manual" if manual else "auto", idempotency_key=channel_key(client_id, art.id, channel), status="pending", attempts=0,
+                           mode="manual" if manual else "auto", target=target,
+                           idempotency_key=channel_key(client_id, art.id, channel), status="pending", attempts=0,
                            auto_retries_from_unknown=0, last_reason="", needs_human=False, alert_pending=False,
                            restore_check=not manual and restore_guard.new_rows_need_check(db),
                            created_at=now, updated_at=now))

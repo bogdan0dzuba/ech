@@ -2,7 +2,8 @@
 from datetime import UTC, datetime
 
 import pytest
-from sqlalchemy import select
+from sqlalchemy import select, text
+from sqlalchemy.exc import IntegrityError
 from test_publisher import SECRET, make_client, new_article, pub, variant
 
 from echo_api import brief
@@ -70,6 +71,17 @@ def test_final_text_limit_includes_tracking_link(db):
         c.mark_manual_published(db, cid, row.id, url="https://threads.com/post/abc", user_id=None,
                                 role="client", now=T0, secret=SECRET)
     assert err.value.code == "text_too_long"
+
+
+@pytest.mark.parametrize("target", [None, "", "vk:12", "threads:invalid"])
+def test_database_forbids_unbound_automatic_threads(db, target):
+    _, aid = setup_threads(db)
+    with pytest.raises(IntegrityError):
+        db.execute(text("UPDATE publication SET mode = 'auto', target = :target "
+                        "WHERE article_id = :id AND channel = 'threads'"),
+                   {"id": aid, "target": target})
+    db.rollback()
+    assert pub(db, aid, "threads").mode == "manual"
 
 
 def test_threads_defaults_to_manual_without_consent(db):

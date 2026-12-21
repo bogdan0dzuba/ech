@@ -42,7 +42,7 @@ import content_queue as cq
 import generate_articles as ga
 from author_claim import work_digest
 from author_ledger import LedgerError, periods
-from author_state import SCHEMA, State, StateError, git, push, remote_tip, stamp
+from author_state import SCHEMA, State, StateError, git, push, stamp
 from check_public_content import PUBLIC_CLIENTS
 from router_budget import Budget, BudgetError, GuardedRouter, MODELS
 

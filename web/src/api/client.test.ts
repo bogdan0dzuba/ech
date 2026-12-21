@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { createHttpApi, isGithubUrl, isGoogleUrl, normalizeAppPage, normalizeRepoAccess, normalizeGoogleDiscover, normalizeMe, normalizeProjectList, normalizeRepoFormatSuggestion, normalizeWordPress } from "./client";
 import { errorText } from "../errors";
-import { onProjectChanged, onProjectLost, onUnauthorized } from "./events";
+import { onLeftUnsaved, onProjectChanged, onProjectLost, onUnauthorized } from "./events";
 import { PROJECT_HEADER, activeProject, setActiveProject, setTabView } from "./project";
 import { ApiRequestError } from "./types";
 
@@ -835,6 +835,37 @@ describe("клиент ответа и режим поддержки (A10-01, A1
     const refused = await api.saveBrief({} as never).catch((e: unknown) => e);
     expect(refused).toMatchObject({ code: "project_changed" });
     expect(errorText(refused)).toMatch(/Ничего не сохранено/);
+    setTabView(null);
+    setActiveProject(null);
+  });
+
+  it("forScreen: оставленный экран запросов кабинета не шлет, о прерванной записи есть сигнал (Issue #1269)", async () => {
+    const unsaved = vi.fn();
+    const off = onLeftUnsaved(unsaved);
+    const f = vi.fn().mockImplementation(async () => json({ data: {}, updated_at: null }));
+    const own = createHttpApi("https://api.test", f as unknown as typeof fetch).forScreen!({ client: "p1", support: false });
+    setTabView({ client: "p1", support: false });
+    setActiveProject("p1");
+    await own.getBrief();
+    await own.saveBrief({} as never);
+    expect(f).toHaveBeenCalledTimes(2);
+    // другой сайт, поддержка того же клиента, выход из аккаунта: экран прежний
+    for (const now of [{ client: "p2", support: false }, { client: "p1", support: true }, null]) {
+      unsaved.mockClear();
+      setTabView(now);
+      await expect(own.getBrief()).rejects.toMatchObject({ code: "project_changed", status: 409 });
+      expect(unsaved).not.toHaveBeenCalled(); // чтение ничего не теряет
+      await expect(own.saveBrief({} as never)).rejects.toMatchObject({ code: "project_changed", status: 409 });
+      expect(unsaved).toHaveBeenCalledTimes(1);
+      await expect(own.getArticleMedia("a", "b.webp")).rejects.toMatchObject({ code: "project_changed" });
+    }
+    expect(f).toHaveBeenCalledTimes(2);
+    // маршрутам без проекта вкладки смена сайта не мешает
+    setTabView({ client: "p2", support: false });
+    await own.linkYandex().catch(() => undefined);
+    await own.logout();
+    expect(f).toHaveBeenCalledTimes(4);
+    off();
     setTabView(null);
     setActiveProject(null);
   });

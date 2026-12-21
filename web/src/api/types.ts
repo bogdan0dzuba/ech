@@ -3421,6 +3421,8 @@ export interface AccessLink {
 }
 
 export interface Api {
+  /** Клиент API для экрана одного кабинета: когда вкладка покажет другой, новых запросов он не шлет (Issue #1269). */
+  forScreen?(view: { client: string; support: boolean }): Api;
   getAccessLink(): Promise<AccessLink>;
   /** forget: прежний доступ к Яндексу потерян насовсем, снять выбранные счетчик и сайт Вебмастера. */
   issueAccessLink(domain: string, forget?: boolean): Promise<AccessLink>;

@@ -279,9 +279,9 @@ import {
   type SitePageRow,
   type SitePages,
 } from "./types";
-import { emitProjectChanged, emitProjectLost, emitUnauthorized } from "./events";
+import { emitLeftUnsaved, emitProjectChanged, emitProjectLost, emitUnauthorized } from "./events";
 import { ACCOUNT_HEADER, emitAccountChanged, expectedAccount } from "./account";
-import { CLIENT_HEADER, PROJECT_HEADER, SUPPORT_HEADER, activeProject, setActiveProject, tabView } from "./project";
+import { CLIENT_HEADER, PROJECT_HEADER, SUPPORT_HEADER, activeProject, leftView, setActiveProject, tabView, type TabView } from "./project";
 
 /** Переходим только на https-адрес Яндекса: ответ сервера не должен уводить клиента на чужой сайт. */
 export function isYandexUrl(u: string): boolean {
@@ -3208,10 +3208,24 @@ function elsewhereCode(res: Response, method: string): "project_changed" | "proj
   return res.ok && WRITE_METHODS.has(method) ? "project_changed_done" : "project_changed";
 }
 
-/** Боевой клиент: запросы с cookie echo_session (credentials: include), без токенов в коде. */
-export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: typeof fetch = (...a) => fetch(...a)): Api {
+/**
+ * Боевой клиент: запросы с cookie echo_session (credentials: include), без токенов в коде.
+ * screen: кабинет, для которого открыт экран (forScreen, Issue #1269).
+ */
+export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: typeof fetch = (...a) => fetch(...a), screen: TabView | null = null): Api {
+  /**
+   * Вкладка уже показывает другой кабинет, а код прежнего экрана продолжает работу: его следующий запрос ушел бы с
+   * проектом нового. Такой запрос не отправляется; о прерванной записи человеку скажет Layout.
+   */
+  function refuseLeft(method: string, path: string): void {
+    if (!screen || !leftView(screen) || !path.startsWith("/api/") || under(path, PROJECT_FREE_PATHS)) return;
+    if (WRITE_METHODS.has(method)) emitLeftUnsaved();
+    throw new ApiRequestError("project_changed", 409);
+  }
+
   async function call<T>(method: string, path: string, body?: unknown, opts: { allow401?: boolean; project?: string } = {}): Promise<T | null> {
     let res: Response;
+    refuseLeft(method, path);
     const project = opts.project ?? activeProject();
     const refused = blockedWrite(method, path, project);
     if (refused) refuse(refused);
@@ -3278,6 +3292,7 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
   /** Файл в теле запроса или в ответе (выписка CSV, выгрузка, шаблон). Ошибки разбираются так же, как у call. */
   async function raw(method: string, path: string, file?: Blob, json?: unknown, accept?: string): Promise<Response> {
     let res: Response;
+    refuseLeft(method, path);
     const project = activeProject();
     const refused = blockedWrite(method, path, project);
     if (refused) refuse(refused);
@@ -3323,6 +3338,7 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
   }
 
   return {
+    forScreen: (view) => createHttpApi(origin, fetchFn, view),
     startLogin: async () => {
       const r = await must<{ url?: unknown }>("POST", "/auth/yandex/start", { consent: true });
       if (typeof r.url !== "string" || !isYandexUrl(r.url)) throw new ApiRequestError("bad_login_url", 502);

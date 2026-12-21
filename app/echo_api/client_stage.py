@@ -257,7 +257,9 @@ def stages(db: Session, client_ids, publish_state=None) -> dict[uuid.UUID, dict]
         return {}
     states = source_states(db, ids)
     have_site = set(db.scalars(select(Site.client_id).where(Site.client_id.in_(ids))))
-    have_conn = set(db.scalars(select(Connection.client_id).where(Connection.client_id.in_(ids))))
+    have_conn = set(db.scalars(select(Connection.client_id).where(
+        Connection.client_id.in_(ids), Connection.provider.in_(("yandex", "google"))
+    )))
     # сайт отключен владельцем проекта (решение 917): работа стоит, «Готов к работе» не ставим (приемка PR 926, С2)
     site_off = set(db.scalars(select(Client.id).where(Client.id.in_(ids), Client.site_off_at.is_not(None))))
     out = {}

@@ -152,7 +152,7 @@ class Client:
     brief_files: list = field(default_factory=list)
     plan: list = field(default_factory=list)  # (slug, query)
     site_pages: list = field(default_factory=list)  # (url, title, h1)
-    plan_ymyl: dict = field(default_factory=dict)  # slug темы -> ymyl, который назвал человек при выгрузке плана
+    plan_ymyl: dict = field(default_factory=dict)  # slug темы -> категория из плана, включая значение по умолчанию
     brief_text: str = ""  # только brief*.md (без файлов цен)
     forbidden: list = field(default_factory=list)  # фразы раздела брифа «Запретные слова и обещания»
     forbidden_unparsed: bool = False
@@ -1326,7 +1326,7 @@ def check_import_fields(doc: Doc, slug: str, today: dt.date, added: bool, err):
 
 
 def check_ymyl_source(doc: Doc, c: Client, slug: str, err, review):
-    """ymyl называет человек (в плане при выгрузке) и клиент (тематика в брифе), а не только автор карточки: расхождение
+    """Сверяем категорию карточки с планом, брифом и самой темой. Расхождение
     с планом блокируется; тема статьи из раздела ymyl при `ymyl: нет` и той же теме клиента в брифе блокируется, без темы
     в брифе идет проверяющему."""
     meta = doc.meta
@@ -1335,8 +1335,8 @@ def check_ymyl_source(doc: Doc, c: Client, slug: str, err, review):
     if plan and plan not in YMYL:
         err("ymyl-plan", f"ymyl темы в plan.tsv «{plan}»: нужно одно из {', '.join(sorted(YMYL))}")
     elif plan and card and card in YMYL and plan != card:
-        err("ymyl-plan", f"ymyl карточки «{card}» не совпадает с ymyl темы в plan.tsv «{plan}»: его назвал человек при выгрузке плана")
-    if card != "нет" or plan == "нет":  # «нет» назвал человек в плане: ему верим (его ответственность)
+        err("ymyl-plan", f"ymyl карточки «{card}» не совпадает с ymyl темы в plan.tsv «{plan}»")
+    if card != "нет":  # «нет» в плане может быть значением по умолчанию, проверяем саму тему
         return
     text = " ".join([meta.get("primary_query", ""), meta.get("title", ""), meta.get("description", "")])
     st = set(stems(tokens(flat(text))))

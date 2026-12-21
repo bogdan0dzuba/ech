@@ -1370,11 +1370,11 @@ class YmylSource(ContentBase):
         self.r.art(meta=meta)
         self.assertIn("ymyl-topic", codes(self.r.run()))
 
-    def test_plan_no_is_trusted(self):
+    def test_plan_default_does_not_suppress_sensitive_topic_check(self):
         self.plan("нет")
         self.r.art(meta=card(primary_query="симптомы отравления", title="Симптомы отравления угарным газом: что делать дома 2026",
                              ymyl="нет"))
-        self.assertNotIn("ymyl-topic", codes(self.r.run()))
+        self.assertIn("ymyl-topic", codes(self.r.run()))
 
 
 class ImportFields(ContentBase):

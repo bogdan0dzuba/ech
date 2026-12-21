@@ -156,7 +156,7 @@ class Outgoing:
     content_sha256: str = ""  # sha256 согласованного текста body (hex); Тильда сверяет его с sha256(html) перед входом в браузер
     description: str = ""  # описание статьи (meta_description): канал «репозиторий сайта» пишет его во frontmatter
     repo_round: int = 0  # раунд PR канала «репозиторий сайта» (решение 131): растет только по решению человека
-    images: tuple = ()   # Image: картинки версии (только канал site); адаптер без `supports_media` их не получает, публикатор не вызывает
+    images: tuple = ()   # Image: картинки версии (site или обложка для tg); адаптер без `supports_media` их не получает, публикатор не вызывает
     markdown: str = ""   # текст статьи после front matter, как в файле (только канал site)
     # markdown в базе не дает согласованный html (изменен мимо импорта): канал, которому нужен markdown, отказывает
     # (markdown_hash_mismatch), остальные идут по html, он сверен отдельно (html_hash_mismatch)

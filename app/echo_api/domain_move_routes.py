@@ -63,8 +63,13 @@ def _url(raw: str) -> str:
     return url
 
 
-def _pending(db, source_id):
-    query = domain_moves.open_preparations().where(PlatformAuditLog.detail["client_id"].as_string() == str(source_id))
+def _pending(db, source_id, *, allow_orphan=True):
+    match = PlatformAuditLog.detail["client_id"].as_string() == str(source_id)
+    if allow_orphan:
+        # После client_delete.apply связь с источником стерта. Только для пустого detail
+        # находим незавершенную подготовку по номеру самой новой карточки.
+        match = or_(match, (PlatformAuditLog.object_id == str(source_id)) & (PlatformAuditLog.detail == {}))
+    query = domain_moves.open_preparations().where(match)
     rows = db.scalars(query).all()
     if len(rows) > 1:
         raise HTTPException(409, "project_unavailable")
@@ -78,7 +83,7 @@ def _get(db, query, lock):
 def _source(db, cid, *, lock, allow_deleted=False):
     source = _get(db, select(Client).where(Client.id == cid), lock)
     if source is None or source.status == "deleted":
-        if allow_deleted and _pending(db, cid):
+        if allow_deleted and _pending(db, cid, allow_orphan=False):
             return None, None
         raise HTTPException(404, "not_found")
     site = _get(db, select(Site).where(Site.client_id == cid), lock)
@@ -164,6 +169,8 @@ def _locked(db, cid, body, *, cancel=False):
         raise HTTPException(409, "source_changed")
     event = _pending(db, cid)
     if not cancel:
+        if event and not event.detail:
+            raise HTTPException(409, "project_unavailable")
         # Блокируем все строки, включая участников, чья роль могла стать owner во время ожидания.
         members = db.execute(select(Membership.user_id, Membership.role).where(
             Membership.client_id == cid).with_for_update()).all()

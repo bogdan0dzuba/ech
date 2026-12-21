@@ -127,8 +127,8 @@ export default function ClientCard({ id }: { id: string }) {
           </Banner>
         )}
         {me && hasSection(me, "clients") && hasSection(me, "finance") && (
-          c.row.domain_move_source_deleted && c.row.domain_move_source_id
-            ? <DomainMove key={c.row.domain_move_source_id} id={c.row.domain_move_source_id} url="" />
+          c.row.domain_move === "pending" && (c.row.domain_move_source_deleted || !c.row.domain_move_source_id)
+            ? <DomainMove key={c.row.domain_move_source_id ?? id} id={c.row.domain_move_source_id ?? id} url="" />
             : !c.row.domain_move && <DomainMove key={id + ":" + (c.site?.url ?? "")} id={id} url={c.site?.url ?? ""} />
         )}
         <ClientActions row={c.row} canRename={c.can_rename_slug} onChanged={q.retry} />

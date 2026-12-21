@@ -1393,7 +1393,7 @@ def test_lost_article_returned_with_new_date_is_not_posted_twice(db, cid, tmp_pa
     run_import(tmp_path, now=clock())
     a = art(db, LOST)
     p = db.scalar(select(Publication).where(Publication.article_id == a.id))
-    assert p.restore_check and _unaccepted(db) == set(), "строка помечена, запись больше не нужна"
+    assert p.restore_check
     approve(db, cid, a.id)
     for _ in range(4):
         clock.advance(days=1)
@@ -1478,9 +1478,11 @@ def test_brief_lost_with_database_blocks_release_until_exported_again(db, tmp_pa
     assert rg.release(db, clock(), user_id=None, note="проверено по BACKUP.md", confirmed=True)
 
 
-def test_new_channel_of_unaccepted_article_is_checked(db, cid, tmp_path, monkeypatch):
+@pytest.mark.parametrize("later", [False, True], ids=["with_article", "next_import"])
+def test_new_channel_of_unaccepted_article_is_checked(db, cid, tmp_path, monkeypatch, later):
     """Статья есть в копии, а вариант канала добавили и выпустили после нее. Во время запрета статья черновик, после
-    снятия вернулась с новой датой: новая строка варианта тоже идет на сверку, а не вторым анонсом."""
+    снятия вернулась с новой датой: новая строка варианта тоже идет на сверку, а не вторым анонсом. Вариант могли
+    вернуть и отдельным импортом, когда сама статья уже принята."""
     from echo_api.publishing import restore_guard as rg
 
     clock = FakeClock(datetime(2026, 12, 21, 9, 0, tzinfo=UTC))
@@ -1493,18 +1495,20 @@ def test_new_channel_of_unaccepted_article_is_checked(db, cid, tmp_path, monkeyp
     assert full() == [0, 0]
     assert rg.release(db, clock(), user_id=None, note="проверено по BACKUP.md", confirmed=True)
     db.commit()
+    if later:
+        write(tmp_path, date="2026-12-28")
+        assert [r.status for r in run_import(tmp_path, now=clock())] == ["updated"]
     write_variant(write(tmp_path, date="2026-12-28", channels="site, tg"))
     run_import(tmp_path, now=clock())
     rows = {p.channel: p.restore_check for p in db.scalars(select(Publication))}
     assert rows == {"site": True, "tg": True}
 
 
-def test_unaccepted_keys_by_report_status(tmp_path):
+def test_unaccepted_articles_by_report_status(tmp_path):
     """Непринятой считается статья с любым итогом, кроме принятого: отказ, снятие, потолок, остановка (в том числе всего
     клиента, когда отчет без slug). Принятые статьи (и тот же файл при устаревшем брифе), наборы тем и строка о
     пропуске сверки файлов не попадают."""
-    from echo_api.publishing import restore_guard as rg
-    from echo_api.publishing.importer import HOLD_REASON, FileReport, unaccepted_keys
+    from echo_api.publishing.importer import HOLD_REASON, FileReport, unaccepted_articles
 
     write(tmp_path, name="01-ostanovlen.md")
     reports = [FileReport("p", s, "", "s-" + s) for s in ("created", "updated", "readmitted", "unchanged", "skipped",
@@ -1512,10 +1516,10 @@ def test_unaccepted_keys_by_report_status(tmp_path):
     reports.append(FileReport("-", "skipped", "file_removed_check"))
     reports.append(FileReport("p", "skipped", "brief_stale_unchanged", "tot-zhe-fayl"))  # статья уже в базе (решение 1256)
     root = tmp_path / "content"
-    assert unaccepted_keys(root, {"okna": reports}) == {
-        rg.article_key("okna", "s-" + s) for s in ("skipped", "capped", "refused", "withdrawn")}
+    assert unaccepted_articles(root, {"okna": reports}) == {
+        ("okna", "s-" + s) for s in ("skipped", "capped", "refused", "withdrawn")}
     held = {"kuhni": [FileReport("2026-12/01-ostanovlen.md", "skipped", HOLD_REASON)]}
-    assert unaccepted_keys(root, held) == {rg.article_key("kuhni", "ostanovlen")}
+    assert unaccepted_articles(root, held) == {("kuhni", "ostanovlen")}
 
 
 def test_import_release_uses_start_time_for_month_cap(db, cid, tmp_path, monkeypatch):

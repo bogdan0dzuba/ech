@@ -71,7 +71,6 @@ from echo_api import service_hold, service_package, work_access
 from echo_api.models import Article, BriefExport, Client
 
 from . import media as article_media
-from . import restore_guard
 from .base import CHANNEL_RE, MAX_SLUG, SLUG_RE
 from .content import (
     GIT_SHA_RE,
@@ -675,21 +674,21 @@ def source_of(client_slug: str) -> str:
 UNACCEPTED = ("skipped", "capped", "refused", "withdrawn")  # итоги, при которых файл статьи в базу не принят
 
 
-def unaccepted_keys(content_dir: Path, result: dict[str, list[FileReport]]) -> set[str]:
-    """Ключи статей снимка, которых этот импорт не принял (restore_guard, п. 5): по отчету, а у клиента без записи в базе и
-    остановленного по самим файлам. Файл, slug которого не прочитан, берется по имени файла. Наборы тем не статьи."""
-    keys = set()
+def unaccepted_articles(content_dir: Path, result: dict[str, list[FileReport]]) -> set[tuple[str, str]]:
+    """Статьи снимка (каталог клиента, slug), которых этот импорт не принял (restore_guard, п. 5): по отчету, а у клиента
+    без записи в базе и остановленного по самим файлам. Файл, slug которого не прочитан, берется по имени файла. Наборы тем не статьи."""
+    found = set()
     for client_slug, reports in result.items():
         root = Path(os.path.abspath(content_dir)) / client_slug
         for r in reports:
             if r.status not in UNACCEPTED or r.reason == "brief_stale_unchanged":  # тот же файл уже в базе: принят
                 continue
             if r.slug:
-                keys.add(restore_guard.article_key(client_slug, r.slug))
+                found.add((client_slug, r.slug))
             elif r.reason in ("client_missing", HOLD_REASON) and root.is_dir():
-                keys |= {restore_guard.article_key(client_slug, _slug_of(p, root) or re.sub(r"^\d+-", "", p.stem))
-                         for p in article_files(root)}
-    return keys
+                found |= {(client_slug, _slug_of(p, root) or re.sub(r"^\d+-", "", p.stem))
+                          for p in article_files(root)}
+    return found
 
 
 def import_release(sessions, content_dir: Path, *, merge_sha: str, dry_run: bool = False, source: str | None = None,

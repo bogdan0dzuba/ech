@@ -174,7 +174,6 @@ def import_article(db: Session, client_id, item: ImportedArticle, *, now: dateti
         audit(db, client_id, "article_imported", role="system", object_id=art.id, now=now, sha=item.content_sha256,
               merge_sha=item.merge_sha)
         refused = _sync_variants(db, client_id, art, item, now, article_changed=False, need_check=need_check)
-        restore_guard.forget_unaccepted(db, client_id, item.slug)
         return ImportResult("created", art.id, refused_channels=refused)
 
     site = _pub(db, art.id, "site")
@@ -209,8 +208,6 @@ def import_article(db: Session, client_id, item: ImportedArticle, *, now: dateti
         audit(db, client_id, "article_readmitted", role="system", object_id=art.id, now=now, sha=item.content_sha256,
               merge_sha=item.merge_sha)
     refused = _sync_variants(db, client_id, art, item, now, article_changed=article_changed, need_check=need_check)
-    if not refused:
-        restore_guard.forget_unaccepted(db, client_id, item.slug)
     if article_changed:
         return ImportResult("updated", art.id, refused_channels=refused)
     if refused:  # вариант в начатом канале не принят: нужен человек, код выхода 3, как и без снятия

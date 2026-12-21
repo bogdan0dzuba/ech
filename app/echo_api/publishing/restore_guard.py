@@ -37,7 +37,8 @@
    уже после снятия, когда человек вернет клиента, оплату или потолок, и часто с новой датой: статью прошлого месяца
    импорт с потолком иначе не примет. Поэтому полный импорт во время запрета в одной транзакции со своей отметкой
    записывает непринятые статьи (`restore_unaccepted`), и строка, созданная для такой статьи позже, помечается на
-   сверку при любой дате. Кроме того, после снятия помечается любая новая строка с датой не позже `released_at`.
+   сверку при любой дате. Прием статьи запись не удаляет: вариант канала могут вернуть в файл отдельным импортом, и его
+   строка тоже новая. Запись уходит только с данными клиента. Кроме того, после снятия помечается любая новая строка с датой не позже `released_at`.
 6. Разрыв по времени (Issue #622, A5-03). Откат снимка диска VPS и восстановление поверх той же базы сохраняют
    опознание, поэтому п. 1 их не видит. Но последний запуск в такой базе старый: если с `last_run_at` прошло больше
    RUN_GAP или он в будущем больше чем на CLOCK_SKEW, запрет включается сам (`run_gap`), окно от `last_run_at`.
@@ -131,6 +132,11 @@ def article_key(client_slug: str, slug: str) -> str:
     return hashlib.sha256(("%s/%s" % (client_slug, slug)).encode("utf-8")).hexdigest()
 
 
+def client_key(client_slug: str) -> str:
+    """Ключ клиента в `restore_unaccepted`: по нему записи удаляются вместе с данными клиента."""
+    return hashlib.sha256(client_slug.encode("utf-8")).hexdigest()
+
+
 def _article_key(db: Session, client_id, slug: str) -> str:
     return article_key(db.scalar(select(Client.slug).where(Client.id == client_id)) or "", slug)
 
@@ -150,19 +156,20 @@ def new_rows_need_check(db: Session, client_id, slug: str, publish_after: dateti
     return db.get(RestoreUnaccepted, _article_key(db, client_id, slug)) is not None
 
 
-def record_unaccepted(db: Session, keys: set[str], now: datetime) -> int:
-    """Статьи, которых полный импорт не принял (п. 5): записываются, только пока запрет действует, в транзакции отметки
+def record_unaccepted(db: Session, articles: set[tuple[str, str]], now: datetime) -> int:
+    """Статьи (клиент, slug), которых полный импорт не принял (п. 5): записываются, только пока запрет действует, в транзакции отметки
     импорта. Нет записи, нет и отметки, по которой запрет можно снять."""
-    if not keys or not is_held(db):
+    if not articles or not is_held(db):
         return 0
-    db.execute(insert(RestoreUnaccepted).values([{"key": k, "noted_at": now} for k in sorted(keys)])
+    db.execute(insert(RestoreUnaccepted).values([{"key": article_key(c, s), "client_key": client_key(c),
+                                                    "noted_at": now} for c, s in sorted(articles)])
                .on_conflict_do_nothing())
-    return len(keys)
+    return len(articles)
 
 
-def forget_unaccepted(db: Session, client_id, slug: str) -> None:
-    """Импорт принял статью: ее новые строки уже помечены, дальше она обычная."""
-    db.execute(delete(RestoreUnaccepted).where(RestoreUnaccepted.key == _article_key(db, client_id, slug)))
+def forget_client(db: Session, client_slugs) -> None:
+    """Удаление данных клиента: его записи о непринятых статьях больше не нужны."""
+    db.execute(delete(RestoreUnaccepted).where(RestoreUnaccepted.client_key.in_([client_key(s) for s in client_slugs])))
 
 
 def _audit_clients(db: Session, client_ids, action: str, now: datetime, **detail) -> None:

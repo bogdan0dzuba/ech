@@ -57,6 +57,7 @@ def upgrade() -> None:
     )
     op.create_table('restore_unaccepted',
     sa.Column('key', sa.String(length=64), nullable=False),
+    sa.Column('client_key', sa.String(length=64), nullable=False),
     sa.Column('noted_at', sa.DateTime(timezone=True), nullable=False),
     sa.PrimaryKeyConstraint('key')
     )

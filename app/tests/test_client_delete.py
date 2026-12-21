@@ -240,6 +240,19 @@ def test_apply_is_off_without_flag(db, world, monkeypatch):
     assert n(db, Site) == 2 and n(db, Connection) == 1
 
 
+def test_apply_forgets_unaccepted_articles_of_client(db, world):
+    """Записи о статьях, не принятых при запрете публикатора (решение 1259), уходят с клиентом, в том числе под
+    прежним slug; записи соседа остаются."""
+    from echo_api.models import RestoreUnaccepted
+    from echo_api.publishing import restore_guard as rg
+
+    rg.hold(db, AT, window_from=AT)
+    rg.record_unaccepted(db, {("ivan-petrov", "odna"), ("old-slug", "dve"), ("sosed", "odna")}, AT)
+    db.commit()
+    run_apply(db, world)
+    assert db.scalars(select(RestoreUnaccepted.key)).all() == [rg.article_key("sosed", "odna")]
+
+
 def test_apply_deletes_client_keeps_neighbor_and_money(db, world):
     out = run_apply(db, world)
     db.expire_all()

@@ -1,9 +1,9 @@
-"""Шаги экрана «Стратегия» и ymyl тем плана, названный человеком (PR #833, docs/CLIENT-PIPELINE.md, задача З2)."""
+"""Шаги экрана «Стратегия» и категории ymyl тем плана (docs/CLIENT-PIPELINE.md)."""
 import hashlib
 
 from fastapi.testclient import TestClient
 from helpers import sign_in
-from notify_support import make_article
+from notify_support import make_article, make_client
 from sqlalchemy import select, text
 from test_strategy_api import admin_import, client_of, sign_boss, t, topics_body
 from test_strategy_generation_input import H, export, files_of, ready
@@ -13,7 +13,7 @@ from echo_api import brief as brief_mod
 from echo_api import strategy_service as svc
 from echo_api import yandex_oauth as y
 from echo_api.main import app
-from echo_api.models import Client, PlatformAuditLog, StrategyTopicYmyl
+from echo_api.models import Client, PlatformAuditLog, Site, StrategyTopicYmyl
 
 
 def url(cid):
@@ -57,24 +57,25 @@ def test_steps_follow_the_path_and_ymyl_is_the_last_step(web, db, gw, monkeypatc
     s = steps(v)
     assert s["tariff"]["done"] and "Исключение из тарифа: 5" in s["tariff"]["text"]
     assert s["brief"]["done"] and s["topics"]["done"] and s["plan"]["done"] and s["plan"]["at"]
-    assert v["current"] == "ymyl" and s["ymyl"]["action"] == "ymyl" and s["ymyl"]["who"] == "admin"
+    assert v["current"] is None and s["ymyl"]["done"]
     keys = [x["key"] for x in v["plan_topics"]]
-    assert len(keys) == 2 and all(x["ymyl"] is None and x["query"] for x in v["plan_topics"])
+    assert len(keys) == 2 and all(x["ymyl"] == "нет" and x["ymyl_source"] == "default" and x["query"] for x in v["plan_topics"])
     for k in keys:
         r = put_ymyl(boss, cid, k, "нет")
         assert r.status_code == 200, r.text
     v = r.json()
     assert steps(v)["ymyl"]["done"] and [x["ymyl"] for x in v["plan_topics"]] == ["нет", "нет"]
-    assert steps(v)["ymyl"]["text"] == "ymyl назван у всех тем."
+    assert all(x["ymyl_source"] == "explicit" for x in v["plan_topics"])
     # тема с ymyl не «нет»: шаг назван, но не обещает генерацию без специалиста в брифе (ymyl-specialist)
     v = put_ymyl(boss, cid, keys[0], "медицина").json()
     assert steps(v)["ymyl"]["done"] and "Специалист: <роль>" in steps(v)["ymyl"]["text"]
     assert "готов" not in steps(v)["ymyl"]["text"]
     assert put_ymyl(boss, cid, keys[0], "нет").status_code == 200
     plan = svc.approved_plan(db, cid)
-    # в плане и тема, которая в генерацию не идет: ей ymyl не нужен, поля у нее нет
+    # Все темы плана имеют значение, включая тему вне генерации.
     assert {t["key"]: t.get("ymyl") for t in plan["topics"] if t["key"] in keys} == {k: "нет" for k in keys}
-    assert len(plan["topics"]) == 3 and sum("ymyl" in t for t in plan["topics"]) == 2
+    assert len(plan["topics"]) == 3 and all(t["ymyl"] == "нет" for t in plan["topics"])
+    assert [t["ymyl_source"] for t in plan["topics"]].count("default") == 1
     # версия стратегии неизменна: ymyl лежит отдельно, а не в карточке версии
     assert "ymyl" not in str(db.execute(text("SELECT result FROM strategy WHERE client_id = :c"), {"c": cid}).scalar())
 
@@ -84,9 +85,14 @@ def test_generation_export_takes_named_ymyl_and_choice_in_export_is_stronger(web
     keys = [x["key"] for x in view(boss, cid)["plan_topics"]]
     assert put_ymyl(boss, cid, keys[0], "финансы").status_code == 200
     g = boss.get(gen_url(cid)).json()
-    assert [x["ymyl"] for x in g["topics"]] == ["финансы", None]
+    assert [x["ymyl"] for x in g["topics"]] == ["финансы", "нет"]
+    assert [x["ymyl_source"] for x in g["topics"]] == ["explicit", "default"]
+    from test_content_input import item_of, run
+    automatic = item_of(run(db))["files"]["plan.tsv"].splitlines()
+    assert [x.split("\t")[7] for x in automatic if not x.startswith("#")] == ["финансы", "нет"]
     r = export(boss, cid, g, ymyl={})  # у второй темы значения нет нигде
-    assert (r.status_code, r.json()["error"], r.json()["index"]) == (422, "ymyl_missing", 1)
+    plan = files_of(r)["content/shop-ru/plan.tsv"].decode().splitlines()
+    assert [x.split("\t")[7] for x in plan[1:]] == ["финансы", "нет"]
     assert put_ymyl(boss, cid, keys[1], "право").status_code == 200
     plan = files_of(export(boss, cid, g, ymyl={}))["content/shop-ru/plan.tsv"].decode().splitlines()
     assert [x.split("\t")[7] for x in plan[1:]] == ["финансы", "право"]
@@ -159,13 +165,12 @@ def test_short_asset_only_plan_points_to_topic_set(web, db, gw, monkeypatch):
     assert (s["done"], s["who"], s["action"]) == (False, "admin", "topics_input") and "набор тем" in s["text"]
 
 
-def test_ymyl_named_under_old_brief_needs_confirmation(web, db, gw, monkeypatch):
-    """С2: ymyl, названный под прежним брифом, в новый план не переходит: генерация его не видит, экран показывает
-    прежнее значение (`ymyl_prev`), шаг ждет человека."""
+def test_sensitive_ymyl_survives_changed_brief(web, db, gw, monkeypatch):
+    """Явная чувствительная категория сохраняется при смене брифа."""
     boss, cid = ready(web, db, gw, monkeypatch)
     keys = [x["key"] for x in view(boss, cid)["plan_topics"]]
     for k in keys:
-        assert put_ymyl(boss, cid, k, "нет").status_code == 200
+        assert put_ymyl(boss, cid, k, "медицина").status_code == 200
     web.put("/api/brief", json={"data": {"services": "Диваны, кровати и шкафы", "company": "Мебель Плюс"}}, headers=H)
     sha = boss.get("/api/admin/clients/%s/brief-public" % cid).json()["full_sha"]
     assert boss.post("/api/admin/clients/%s/brief-public/approve" % cid, json={"sha": sha}, headers=H).status_code == 200
@@ -176,15 +181,36 @@ def test_ymyl_named_under_old_brief_needs_confirmation(web, db, gw, monkeypatch)
     r = web.post("/api/strategy/approve", json={"version": s["version"], "plan_sha": s["plan_sha"]}, headers=H)
     assert r.status_code == 200, r.text
     v = view(boss, cid)
-    assert v["current"] == "ymyl" and "ждет подтверждения" in steps(v)["ymyl"]["text"]
-    assert all(x["ymyl"] is None and x["ymyl_prev"] == "нет" for x in v["plan_topics"] if x["key"] in keys)
+    assert v["current"] is None and steps(v)["ymyl"]["done"]
+    assert all(x["ymyl"] == "медицина" and x["ymyl_source"] == "explicit"
+               for x in v["plan_topics"] if x["key"] in keys)
     plan = svc.approved_plan(db, cid)
-    assert all("ymyl" not in x for x in plan["topics"])  # генерация (и канал ech-content) прежнее значение не видит
-    r = export(boss, cid, boss.get(gen_url(cid)).json(), ymyl={})
-    assert (r.status_code, r.json()["error"]) == (422, "ymyl_missing")
-    for x in v["plan_topics"]:
-        assert put_ymyl(boss, cid, x["key"], "нет").status_code == 200  # подтверждение под новым брифом
-    assert steps(view(boss, cid))["ymyl"]["done"]
+    assert all(x["ymyl"] == "медицина" for x in plan["topics"] if x["key"] in keys)
+    g = boss.get(gen_url(cid)).json()
+    plan = files_of(export(boss, cid, g, ymyl={}))["content/shop-ru/plan.tsv"].decode().splitlines()
+    assert [x.split("\t")[7] for x in plan[1:]] == ["медицина", "медицина"]
+    from test_content_input import item_of, run
+    automatic = item_of(run(db))["files"]["plan.tsv"].splitlines()
+    assert [x.split("\t")[7] for x in automatic if "\t" in x][1:] == ["медицина", "медицина"]
+
+
+def test_named_ymyl_of_another_client_and_site_is_not_used(web, db, gw, monkeypatch):
+    """Изоляция: у другого клиента те же ключи тем с явной категорией, у первого остается значение по умолчанию."""
+    boss, cid = ready(web, db, gw, monkeypatch)
+    keys = [x["key"] for x in view(boss, cid)["plan_topics"]]
+    other, _owner = make_client(db, name="Чужой", owner="petr")
+    site = Site(client_id=other.id, url="https://other.example", engine="wordpress")
+    db.add(site)
+    db.flush()
+    for k in keys:
+        db.add(StrategyTopicYmyl(client_id=other.id, site_id=site.id, topic_key=k, ymyl="медицина", brief_sha="0" * 64))
+    db.commit()
+    assert {(x["ymyl"], x["ymyl_source"]) for x in view(boss, cid)["plan_topics"]} == {("нет", "default")}
+    assert {(x["ymyl"], x["ymyl_source"]) for x in boss.get(gen_url(cid)).json()["topics"]} == {("нет", "default")}
+    assert put_ymyl(boss, cid, keys[0], "право").status_code == 200
+    assert put_ymyl(boss, cid, keys[0], None).status_code == 200
+    rows = db.scalars(select(StrategyTopicYmyl).where(StrategyTopicYmyl.client_id == other.id)).all()
+    assert sorted(r.topic_key for r in rows) == sorted(keys) and {r.ymyl for r in rows} == {"медицина"}
 
 
 def test_hold_and_public_client_are_not_ready_for_generation(web, db, gw, monkeypatch):
@@ -210,7 +236,7 @@ def test_partly_filtered_plan_is_not_silently_ready(web, db, gw, monkeypatch):
     v = view(boss, cid)
     assert [x["query"] for x in v["plan_topics"]] == ["кухонный уголок"]
     s = steps(v)["ymyl"]
-    assert s["action"] == "ymyl" and "Отсеяно 1 из 2" in s["text"]
+    assert not s["done"] and "Отсеяно 1 из 2" in s["text"]
     v = put_ymyl(boss, cid, v["plan_topics"][0]["key"], "нет").json()
     s = steps(v)["ymyl"]
     assert (s["done"], s["who"], s["action"]) == (False, "admin", "topics_input") and v["current"] == "ymyl"

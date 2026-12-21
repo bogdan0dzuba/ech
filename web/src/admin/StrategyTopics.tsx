@@ -42,7 +42,6 @@ const ACTION_HINT: Record<string, string> = {
   month_override: "Если нужно другое число статей: «Исключение из тарифа» в блоке «Тариф и объем» ниже.",
   topics_input: "Набор обычно приходит сам. Если его нет: в техническом разделе внизу «Выгрузить вход для набора тем» и передайте архив исполнителю; готовый JSON вставьте и нажмите «Загрузить набор».",
   review: "Решите по каждой теме в блоке «Темы «нужна проверка»» ниже.",
-  ymyl: "Выберите тематику в блоке «Тематика ymyl тем плана» ниже.",
 };
 
 /** Отказы выгрузки для генерации (docs/STRATEGY.md, раздел 6б) словами; тексты те же, что у сервера. */
@@ -68,7 +67,7 @@ export function generationErrorText(e: unknown): string {
   if (e instanceof ApiRequestError) {
     if (e.code === "ymyl_missing" || e.code === "ymyl_bad") {
       const n = e.data.index !== undefined ? ` (тема ${e.data.index + 1})` : "";
-      return (e.code === "ymyl_missing" ? "Для темы не указана тематика ymyl: выберите «нет» или область по брифу клиента" : "Неверное значение ymyl") + `${n}.`;
+      return (e.code === "ymyl_missing" ? "Не удалось определить категорию. Откройте выгрузку заново" : "Неверное значение тематики") + `${n}.`;
     }
     if (GEN_CODES[e.code]) return GEN_CODES[e.code];
   }
@@ -172,8 +171,7 @@ export default function StrategyTopicsPanel({ clientId, name, onClose, onOpenBri
     try {
       const g = await api.getClientGenerationInput(clientId);
       setGen(g);
-      // ymyl, названный на шаге «ymyl тем плана», подставляется; выбор здесь сильнее только для этой выгрузки
-      setYmyl(Object.fromEntries(g.topics.filter((x) => x.ymyl).map((x) => [x.key, x.ymyl as string])));
+      setYmyl({});
     } catch (e) {
       setError(generationErrorText(e));
     } finally {
@@ -244,7 +242,7 @@ export default function StrategyTopicsPanel({ clientId, name, onClose, onOpenBri
   }
 
   function setPlanYmyl(key: string, value: string) {
-    void run(() => api.setClientStrategyYmyl(clientId, key, value === "" ? null : value), value === "" ? "ymyl темы снят." : "ymyl темы сохранен.");
+    void run(() => api.setClientStrategyYmyl(clientId, key, value === "" ? null : value), value === "" ? "Отметка снята." : "Отметка сохранена.");
   }
 
   function undecide(key: string) {
@@ -252,8 +250,6 @@ export default function StrategyTopicsPanel({ clientId, name, onClose, onOpenBri
   }
 
   const idx = v.review.pages;
-  // пустой выбор у темы с названным ymyl не мешает: сервер возьмет названное
-  const ymylReady = !!gen && gen.topics.length > 0 && gen.topics.every((x) => !!ymyl[x.key] || !!x.ymyl);
 
   const cur = v.steps.find((x) => x.state === "current") ?? null;
   const tone = (x: AdminStrategyStep) => (x.state === "done" ? "ok" : x.state === "current" ? "warn" : undefined);
@@ -343,6 +339,7 @@ export default function StrategyTopicsPanel({ clientId, name, onClose, onOpenBri
         ) : v.review.topics.length === 0 ? (
           <p className="small">В версии {v.review.version} нет тем на проверку.</p>
         ) : (
+          <div className="stable-wrap">
           <table className="table small">
             <thead>
               <tr>
@@ -399,21 +396,22 @@ export default function StrategyTopicsPanel({ clientId, name, onClose, onOpenBri
               ))}
             </tbody>
           </table>
+          </div>
         )}
       </div>
       {v.plan_topics.length > 0 && (
-        <div className="stack" data-testid="strategy-ymyl">
-          <h3>Тематика ymyl тем плана</h3>
+        <details className="stack" data-testid="strategy-ymyl">
+          <summary>Темы с особыми требованиями</summary>
           <p className="small muted">
-            Для каждой темы выберите по брифу клиента, касается ли она медицины, права, финансов или безопасности; если нет, выберите «нет». Пока у какой-то темы не
-            выбрано, план не уходит в работу. Выбор по прежнему брифу нужно подтвердить заново. Если план уже передан в работу, правка туда сама не попадет: сообщите
-            исполнителю.
+            По умолчанию особая тематика не указана. Если тема касается медицины, права, финансов или безопасности, отметьте ее по брифу клиента.
+            Если план уже передан в работу, сообщите исполнителю об изменении.
           </p>
+          <div className="stable-wrap">
           <table className="table small">
             <thead>
               <tr>
                 <th>Тема плана</th>
-                <th>ymyl</th>
+                <th>Особая тематика</th>
               </tr>
             </thead>
             <tbody>
@@ -428,16 +426,8 @@ export default function StrategyTopicsPanel({ clientId, name, onClose, onOpenBri
                     )}
                   </td>
                   <td>
-                    {!x.ymyl && x.ymyl_prev && (
-                      <div className="small" data-testid="ymyl-prev">
-                        По прежнему брифу: {x.ymyl_prev}.{" "}
-                        <button className="btn sm" disabled={busy} onClick={() => setPlanYmyl(x.key, x.ymyl_prev as string)}>
-                          Подтвердить «{x.ymyl_prev}»
-                        </button>
-                      </div>
-                    )}
-                    <select aria-label={`ymyl плана: ${x.query}`} disabled={busy} value={x.ymyl ?? ""} onChange={(e) => setPlanYmyl(x.key, e.target.value)}>
-                      <option value="">не выбрано</option>
+                    <select aria-label={`Тематика плана: ${x.query}`} disabled={busy} value={x.ymyl_source === "default" ? "" : x.ymyl ?? ""} onChange={(e) => setPlanYmyl(x.key, e.target.value)}>
+                      <option value="">По умолчанию: нет</option>
                       {YMYL_VALUES.map((y) => (
                         <option key={y} value={y}>
                           {y}
@@ -449,7 +439,8 @@ export default function StrategyTopicsPanel({ clientId, name, onClose, onOpenBri
               ))}
             </tbody>
           </table>
-        </div>
+          </div>
+        </details>
       )}
       <details className="stack" data-testid="strategy-tech">
         <summary>Технический раздел: диагностика и ручной обход</summary>
@@ -498,13 +489,13 @@ export default function StrategyTopicsPanel({ clientId, name, onClose, onOpenBri
             {gen.slug_auto && <p className="small">Папка клиента назначается автоматически из адреса сайта при выгрузке: {gen.slug_auto}.</p>}
             {gen.blocked && <Banner kind="warn">{gen.blocked.message}</Banner>}
             {gen.topics.length > 0 && (
+              <div className="stable-wrap">
               <table className="table small">
                 <thead>
                   <tr>
                     <th>Запрос</th>
                     <th>slug</th>
                     <th>Решение</th>
-                    <th>ymyl (по брифу клиента)</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -515,20 +506,31 @@ export default function StrategyTopicsPanel({ clientId, name, onClose, onOpenBri
                         <code>{x.slug}</code>
                       </td>
                       <td>{x.decision}</td>
-                      <td>
-                        <select aria-label={`ymyl: ${x.primary_query}`} value={ymyl[x.key] ?? ""} onChange={(e) => setYmyl({ ...ymyl, [x.key]: e.target.value })}>
-                          <option value="">{x.ymyl ? `названо на экране: ${x.ymyl}` : "выберите"}</option>
-                          {gen.ymyl_values.map((y) => (
-                            <option key={y} value={y}>
-                              {y}
-                            </option>
-                          ))}
-                        </select>
-                      </td>
                     </tr>
                   ))}
                 </tbody>
               </table>
+              </div>
+            )}
+            {gen.topics.length > 0 && (
+              <details>
+                <summary>Изменить категории для этой выгрузки</summary>
+                <p className="small">Сохраненные отметки используются автоматически. Без отметки используется «нет».</p>
+                {gen.topics.map((x) => (
+                  <div key={x.key} className="row">
+                    <label htmlFor={`export-ymyl-${x.key}`}>{x.primary_query}</label>
+                    <select id={`export-ymyl-${x.key}`} value={ymyl[x.key] ?? ""} onChange={(e) => {
+                      const next = { ...ymyl };
+                      if (e.target.value) next[x.key] = e.target.value;
+                      else delete next[x.key];
+                      setYmyl(next);
+                    }}>
+                      <option value="">{x.ymyl && x.ymyl_source !== "default" ? `По плану: ${x.ymyl}` : "По умолчанию: нет"}</option>
+                      {gen.ymyl_values.map((y) => <option key={y} value={y}>{y}</option>)}
+                    </select>
+                  </div>
+                ))}
+              </details>
             )}
             {gen.skipped.length > 0 && (
               <ul className="small">
@@ -541,7 +543,7 @@ export default function StrategyTopicsPanel({ clientId, name, onClose, onOpenBri
             )}
             <p className="small">В архиве: plan.tsv, site-pages.tsv ({gen.pages} страниц) и brief-public.md (облачный бриф уходит за пределы России, запись в журнал копий).</p>
             <div className="row">
-              <button className="btn primary sm" disabled={busy || !ymylReady || gen.blocked !== null} onClick={() => void downloadGeneration()}>
+              <button className="btn primary sm" disabled={busy || gen.blocked !== null} onClick={() => void downloadGeneration()}>
                 Скачать архив
               </button>
             </div>

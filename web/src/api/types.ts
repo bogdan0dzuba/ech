@@ -3364,7 +3364,21 @@ export interface ServiceActivationBody {
   enabled: boolean;
 }
 
+export type AccessLinkStatus = "pending" | "connected" | "skipped" | "failed" | "waiting" | "missing";
+export interface AccessLink {
+  active: boolean;
+  domain: string;
+  yandex: AccessLinkStatus;
+  google: AccessLinkStatus;
+  expires_at: string | null;
+  /** Возвращается только при выпуске. */
+  url?: string;
+}
+
 export interface Api {
+  getAccessLink(): Promise<AccessLink>;
+  issueAccessLink(input: { email: string; domain: string; google_email?: string }): Promise<AccessLink>;
+  revokeAccessLink(domain: string): Promise<AccessLink>;
   listOrganizations(): Promise<OrganizationData>;
   renameOrganization(id: string, input: { label: string; expected_version: string | null }): Promise<OrganizationData>;
   createOrganization(label: string): Promise<OrganizationData>;

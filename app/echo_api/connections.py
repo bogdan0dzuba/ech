@@ -59,7 +59,8 @@ def get(db: Session, client_id, lock: bool = False, provider: str = PROVIDER) ->
     return db.scalar(query)
 
 
-def save_tokens(db: Session, client_id, user_id, provider_uid: str, tokens, provider: str = PROVIDER) -> Connection:
+def save_tokens(db: Session, client_id, user_id, provider_uid: str, tokens,
+                provider: str = PROVIDER, *, commit: bool = True) -> Connection:
     """Создать или заменить подключение. Права аналитики не выданы полностью: статус needs_action, токены хранятся.
 
     Google: provider_uid пустой (личность в Google не запрашиваем, google_oauth.py), выбор сайта и ресурса при смене
@@ -85,6 +86,7 @@ def save_tokens(db: Session, client_id, user_id, provider_uid: str, tokens, prov
         from echo_api import webmaster_queries
 
         webmaster_queries.erase(db, client_id)
+    conn.delegated_domain = None
     conn.provider_uid = provider_uid
     conn.scopes = " ".join(sorted(granted)) if tokens.scope is not None else " ".join(_requested(provider))
     conn.access_token_enc = crypto.encrypt(tokens.access_token, client_id, provider, "access")
@@ -104,7 +106,10 @@ def save_tokens(db: Session, client_id, user_id, provider_uid: str, tokens, prov
     conn.updated_at = conn.refreshed_at = now()
     # новое подключение: прежние итоги проверки и отметка оповещения к нему не относятся (новый сбой должен прийти нам)
     conn.check_failures, conn.checked_at, conn.check_result, conn.alert_kind = 0, None, None, None
-    db.commit()
+    if commit:
+        db.commit()
+    else:
+        db.flush()
     return conn
 
 
@@ -346,7 +351,7 @@ def revoke(db: Session, client_id, provider: str = PROVIDER) -> bool:
         .where(Connection.client_id == client_id, Connection.provider == provider, Connection.status != "revoked")
         .values(
             access_token_enc=None, refresh_token_enc=None, expires_at=None, status="revoked", reason=None,
-            revoked_at=now(), updated_at=now(), alert_kind=None, check_failures=0,
+            delegated_domain=None, revoked_at=now(), updated_at=now(), alert_kind=None, check_failures=0,
         )
     )
     if provider == GOOGLE:
@@ -382,3 +387,4 @@ def summary(*conns: Connection | None):
         for conn in conns
         if conn is not None
     ]
+

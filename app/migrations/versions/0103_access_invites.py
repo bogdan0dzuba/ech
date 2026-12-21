@@ -1,0 +1,46 @@
+"""Приглашения для подключения конкретного сайта и одноразовые состояния OAuth."""
+import sqlalchemy as sa
+from alembic import op
+
+revision = "0103"
+down_revision = "0102"
+branch_labels = None
+depends_on = None
+
+
+def upgrade():
+    op.add_column("connection", sa.Column("delegated_domain", sa.String(255), nullable=True))
+    op.create_table(
+        "access_invite",
+        sa.Column("id", sa.Uuid(), primary_key=True),
+        sa.Column("client_id", sa.Uuid(), sa.ForeignKey("client.id", ondelete="CASCADE"), nullable=False),
+        sa.Column("domain", sa.String(255), nullable=False),
+        sa.Column("email_hash", sa.LargeBinary(), nullable=False),
+        sa.Column("google_email_hash", sa.LargeBinary()),
+        sa.Column("secret_hash", sa.LargeBinary(), nullable=False, unique=True),
+        sa.Column("created_by", sa.Uuid(), sa.ForeignKey("app_user.id", ondelete="SET NULL")),
+        sa.Column("created_at", sa.DateTime(timezone=True), nullable=False),
+        sa.Column("expires_at", sa.DateTime(timezone=True), nullable=False),
+        sa.Column("revoked_at", sa.DateTime(timezone=True)),
+    )
+    op.create_index("ix_access_invite_client", "access_invite", ["client_id"])
+    op.create_index("uq_access_invite_open", "access_invite", ["client_id"], unique=True,
+                    postgresql_where=sa.text("revoked_at IS NULL"))
+    op.create_table(
+        "access_invite_provider",
+        sa.Column("invite_id", sa.Uuid(), sa.ForeignKey("access_invite.id", ondelete="CASCADE"), primary_key=True),
+        sa.Column("provider", sa.String(16), primary_key=True),
+        sa.Column("status", sa.String(16), nullable=False),
+        sa.Column("state_hash", sa.LargeBinary(), unique=True),
+        sa.Column("browser_hash", sa.LargeBinary()),
+        sa.Column("state_expires_at", sa.DateTime(timezone=True)),
+        sa.CheckConstraint("provider IN ('yandex', 'google')", name="ck_access_invite_provider"),
+        sa.CheckConstraint("status IN ('pending', 'connected', 'skipped', 'failed', 'waiting', 'missing')",
+                           name="ck_access_invite_status"),
+    )
+
+
+def downgrade():
+    op.drop_table("access_invite_provider")
+    op.drop_table("access_invite")
+    op.drop_column("connection", "delegated_domain")

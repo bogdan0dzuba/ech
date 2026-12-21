@@ -17,6 +17,7 @@ import {
   ApiRequestError,
   BRIEF_FIELDS,
   BRIEF_RECIPIENTS,
+  type AccessLink,
   type AnalysisKey,
   type AnalysisStage,
   type AnalysisStageState,
@@ -3362,6 +3363,9 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
     saveBlogPlace: (place: BlogPlace, url?: string | null) => must<Site>("PUT", "/api/site/blog-place", { place, url: url ?? null }),
     chooseLeadGoals: (counterId: string, ids: string[]) => must<Site>("PUT", "/api/site/lead-goals", { counter_id: counterId, goal_ids: ids }),
     probeSite: (url: string) => must<SiteProbe>("POST", "/api/site/probe", { url }),
+    getAccessLink: () => must<AccessLink>("GET", "/api/access-link"),
+    issueAccessLink: (input) => must<AccessLink>("POST", "/api/access-link", input),
+    revokeAccessLink: (domain) => must<AccessLink>("POST", "/api/access-link/revoke", { domain }),
     getProbe: () => call<SiteProbe>("GET", "/api/site/probe"),
     getSiteHealth: async () => normalizeSiteHealth(await must<unknown>("GET", "/api/site/health")),
     getMetricPeriods: async (source: MetricDaySource, period: AnalyticsPeriod, opts?: { range?: DateRange; scope?: MetricScope }) =>

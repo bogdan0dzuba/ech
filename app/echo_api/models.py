@@ -327,6 +327,7 @@ class Connection(Base):
     client_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("client.id", ondelete="CASCADE"))
     provider: Mapped[str] = mapped_column(String(32))
     provider_uid: Mapped[str] = mapped_column(String(64))
+    delegated_domain: Mapped[str | None] = mapped_column(String(255), nullable=True)
     scopes: Mapped[str] = mapped_column(String(500), default="")
     access_token_enc: Mapped[bytes | None] = mapped_column(LargeBinary, nullable=True)
     refresh_token_enc: Mapped[bytes | None] = mapped_column(LargeBinary, nullable=True)

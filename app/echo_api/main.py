@@ -2,6 +2,14 @@ import logging
 import os
 from contextlib import asynccontextmanager
 
+from echo_api.body_limit import BodyLimit
+from echo_api.crypto import KeyUnavailable
+from echo_api.finance import cost_routes, credit_routes, org_routes
+from echo_api.finance import ledger_routes as finance_ledger_routes
+from echo_api.finance import models as finance_models  # noqa: F401  (регистрирует схему finance)
+from echo_api.finance import payment_routes as finance_payment_routes
+from echo_api.notify import webhook as notify_webhook
+from echo_api.source_limit import RateLimit
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
@@ -10,6 +18,7 @@ from starlette.concurrency import run_in_threadpool
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from echo_api import (
+    access_routes,
     account_routes,
     account_switch_routes,
     admin_ai_insights_routes,
@@ -81,15 +90,7 @@ from echo_api import (
     wp_routes,
 )
 from echo_api.auth_service import load_sessions
-from echo_api.body_limit import BodyLimit
 from echo_api.config import get_settings
-from echo_api.crypto import KeyUnavailable
-from echo_api.finance import cost_routes, credit_routes, org_routes
-from echo_api.finance import ledger_routes as finance_ledger_routes
-from echo_api.finance import models as finance_models  # noqa: F401  (регистрирует схему finance)
-from echo_api.finance import payment_routes as finance_payment_routes
-from echo_api.notify import webhook as notify_webhook
-from echo_api.source_limit import RateLimit
 
 get_settings()  # неверная настройка (например, версия согласия) останавливает запуск, а не каждый вход
 @asynccontextmanager
@@ -118,8 +119,11 @@ async def guard(request: Request, call_next):
     if request.method in _UNSAFE and path.startswith(("/api/", "/auth/")):
         if request.headers.get("origin") != get_settings().app_origin:
             return JSONResponse({"error": "forbidden_origin"}, status_code=403)
+    if path.startswith("/access-link") and request.method in _UNSAFE:
+        if request.headers.get("origin") != get_settings().api_origin:
+            return JSONResponse({"error": "forbidden_origin"}, status_code=403)
     response = await call_next(request)
-    if path.startswith(("/api/", "/auth/")):
+    if path.startswith(("/api/", "/auth/", "/access-link")):
         response.headers["Cache-Control"] = "no-store"
     return response
 
@@ -170,6 +174,7 @@ app.add_middleware(RateLimit)
 app.add_middleware(
     SplitCORS, cabinet_origin=get_settings().app_origin, public_origins=list(get_settings().audit_origins)
 )
+app.include_router(access_routes.router)
 app.include_router(auth_routes.router)
 app.include_router(email_routes.router)
 app.include_router(account_routes.router)  # пароль, отвязка способов входа, сеансы (Issue #889)
@@ -274,3 +279,4 @@ _check_token_key()
 @app.get("/health")
 def health() -> dict[str, str]:
     return {"status": "ok", "version": os.getenv("ECHO_VERSION", "development")}
+

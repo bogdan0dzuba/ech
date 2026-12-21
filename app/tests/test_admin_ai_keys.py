@@ -238,7 +238,11 @@ SUPER_ONLY = {
     ("/api/admin/clients/{client_id}/internal", "POST"),  # внутренний проект вне выручки (решение 945)
 }
 # статусы и оплаты клиентов: тоже раздел «finance» (Issue #93)
-PAYMENTS = {("/api/admin/finance/lead-credit", "GET"), ("/api/admin/finance/lead-credit", "POST"),
+PAYMENTS = {("/api/admin/clients/{client_id}/service-activation", "GET"),
+            ("/api/admin/clients/{client_id}/service-activation", "PUT"),
+            ("/api/admin/clients/{client_id}/service-package", "GET"),
+            ("/api/admin/clients/{client_id}/service-package", "PUT"),
+            ("/api/admin/finance/lead-credit", "GET"), ("/api/admin/finance/lead-credit", "POST"),
             # Переход на другой домен требует одновременно clients и finance.
             ("/api/admin/clients/{client_id}/domain-move", "GET"),
             ("/api/admin/clients/{client_id}/domain-move", "POST"),

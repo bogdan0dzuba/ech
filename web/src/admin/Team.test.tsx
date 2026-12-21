@@ -16,6 +16,7 @@ const catalog: AdminSection[] = [
   { key: "clients", label: "Клиенты", hint: "Сопровождение клиентов", default_for_admin: true, grantable: true },
   { key: "articles", label: "Статьи", hint: "Очередь и проверка статей", default_for_admin: true, grantable: true },
   { key: "ai_keys", label: "Ключи ИИ", hint: "Только просмотр и проверка", default_for_admin: false, grantable: true },
+  { key: "service_packages", label: "Тарифы и автопубликация", hint: "Назначение тарифа и автопубликации без доступа к финансам", default_for_admin: false, grantable: true },
   { key: "finance", label: "ДДС и финансы", hint: "Остатки и выписки", default_for_admin: false, grantable: true },
   { key: "team", label: "Команда", hint: "Только суперадмин", default_for_admin: false, grantable: false },
 ];
@@ -253,7 +254,7 @@ describe("экран «Команда»: доступы", () => {
   it("у админа полоса «Доступы» со всеми разделами каталога, кроме «только суперадмин»; открытые отмечены", async () => {
     await show(makeApi());
     const b = bar("anna.sidorova");
-    expect(b.getAllByRole("checkbox")).toHaveLength(4);
+    expect(b.getAllByRole("checkbox")).toHaveLength(5);
     expect((b.getByRole("checkbox", { name: "Клиенты" }) as HTMLInputElement).checked).toBe(true);
     expect((b.getByRole("checkbox", { name: "Статьи" }) as HTMLInputElement).checked).toBe(true);
     expect((b.getByRole("checkbox", { name: "Ключи ИИ" }) as HTMLInputElement).checked).toBe(false);
@@ -275,6 +276,14 @@ describe("экран «Команда»: доступы", () => {
     await show(makeApi());
     expect(screen.getByText("Только у суперадмина, не выдается: «Команда».")).toBeTruthy();
     expect(screen.queryByRole("checkbox", { name: "Команда" })).toBeNull();
+  });
+
+  it("выдает пакеты услуги без доступа к финансам", async () => {
+    const api = makeApi();
+    api.setAdminSections.mockResolvedValue({ ...anna, sections: ["clients", "articles", "service_packages"] });
+    await show(api);
+    await userEvent.click(bar("anna.sidorova").getByRole("checkbox", { name: "Тарифы и автопубликация" }));
+    await waitFor(() => expect(api.setAdminSections).toHaveBeenCalledWith("u2", ["clients", "articles", "service_packages"]));
   });
 
   it("включение раздела отправляет весь набор в порядке каталога и показывает ответ сервера", async () => {

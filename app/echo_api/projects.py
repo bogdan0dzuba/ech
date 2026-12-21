@@ -53,7 +53,7 @@ def parse_id(raw) -> uuid.UUID | None:
 
 
 def memberships(db: Session, user: AppUser) -> list[tuple[Client, str]]:
-    """Проекты человека от старого к новому. Единственный источник «какие проекты ему доступны»."""
+    """Проекты человека от старого к новому. Только независимые членства, без отдельного просмотра команды."""
     rows = db.execute(
         select(Client, Membership.role)
         .join(Membership, Membership.client_id == Client.id)
@@ -116,7 +116,19 @@ def view(client: Client, role: str, url: str | None, current_id: uuid.UUID | Non
 
 
 def listing(db: Session, user: AppUser, current_id: uuid.UUID) -> list[dict]:
-    return _listing_items(db, memberships(db, user), current_id)
+    from echo_api import team_project
+
+    result = _listing_items(db, memberships(db, user), current_id)
+    # Общий проект остается вне членств и выбора текущего проекта, поэтому поиск по страницам (page) его не считает.
+    shared = team_project.shared(db, user)
+    if shared is None:
+        return result
+    client, url = shared
+    own = next((item for item in result if item["id"] == str(client.id)), None)
+    if own is None:
+        return [{**view(client, "team_viewer", url), "team_shared": True}, *result]
+    own["team_shared"] = True
+    return sorted(result, key=lambda item: item is not own)
 
 
 def _listing_items(db, items, current_id):
@@ -179,10 +191,10 @@ def site_taken(db: Session, user: AppUser, site_url: str, own_id: uuid.UUID | No
 
     Вызывать после блокировки строки человека (create, put_site): иначе две правки в разных проектах обходят правило.
     """
-    if reserved(db, user, site_url):
-        # После возврата владельца старый резерв не должен мешать настройке уже занятого им домена.
-        stored = db.scalar(select(Site.url).where(Site.client_id == own_id)) if own_id else None
-        if not stored or _host(stored) != _host(site_url):
+    # Адрес своего проекта не меняется: ни старый резерв перехода, ни общий сайт команды не мешают его настройке.
+    stored = db.scalar(select(Site.url).where(Site.client_id == own_id)) if own_id else None
+    if not stored or _host(stored) != _host(site_url):
+        if reserved(db, user, site_url) or team_site(db, user, site_url):
             return True
     return existing_site(db, user, site_url, own_id)
 
@@ -190,6 +202,14 @@ def site_taken(db: Session, user: AppUser, site_url: str, own_id: uuid.UUID | No
 def reserved(db, user, site_url, *, exclude=None) -> bool:
     stamp = domain_moves.digest(_host(site_url))
     return any(e.detail.get("host_stamp") == stamp for e in domain_moves.reservations(db, user.id, exclude=exclude))
+
+
+def team_site(db, user, site_url) -> bool:
+    """Адрес занят общим сайтом команды: его открывают из списка, а не заводят второй раз (решение 1240)."""
+    from echo_api import team_project
+
+    shared = team_project.shared(db, user)
+    return shared is not None and _host(shared[1]) == _host(site_url)
 
 
 def existing_site(db, user, site_url, own_id=None) -> bool:

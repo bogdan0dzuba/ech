@@ -1,0 +1,42 @@
+.my-sites .site-card-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
+.v10-sites-button span {
+  display: grid;
+  min-width: 0;
+  text-align: left;
+}
+.v10-sites-button small {
+  max-width: 15rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 0.75rem;
+}
+@media (max-width: 620px) {
+  .v10-managed .v10-header .v10-mobile-logo,
+  .v10-managed .v10-header .v10-tools,
+  .v10-sites-button small {
+    display: none;
+  }
+  .v10-sites-button {
+    white-space: nowrap;
+  }
+}
+.my-sites .site-add-form {
+  max-width: 36rem;
+}
+.my-sites .site-add-form label {
+  display: grid;
+  gap: 0.4rem;
+  min-width: 0;
+}
+.my-sites article {
+  overflow-wrap: anywhere;
+}
+.my-sites .site-add-form input {
+  width: 100%;
+  min-width: 0;
+}

@@ -188,7 +188,7 @@ def save(db, provider, found, client_id, user, existing, site, create_allowed):
     Живое подключение другого аккаунта ссылка не заменяет. Личность в Google не запрашиваем, поэтому свой аккаунт от
     чужого там не отличить и живое подключение Google не заменяется никогда. Отключенное или потерянное заменяет аккаунт
     с доказанной связью, прежний выбор, которого он не видит, снимается: так возвращают доступ после подрядчика."""
-    values = _candidates(db, found, client_id, user, site.url)
+    values, before = _candidates(db, found, client_id, user, site.url), site.metrika_counter_id
     gaps = {name: _gap(name, items) for name, items in found.lists.items()}
     same = (existing is not None and existing.status != "revoked" and bool(existing.provider_uid)
             and hmac.compare_digest(existing.provider_uid.encode(), found.uid.encode()))
@@ -232,6 +232,8 @@ def save(db, provider, found, client_id, user, existing, site, create_allowed):
                 wm.reset(site)
             setattr(site, name, value)
     site.updated_at = now()
+    if site.metrika_counter_id != before:
+        _new_counter(db, client_id)
     db.flush()
     return "connected", None if proven else "unproven"
 
@@ -244,6 +246,13 @@ def unproven(db, conn, site):
     return str(site.metrika_counter_id) not in match.probe_counter_ids(db, site.client_id, site.url)
 
 
+def _new_counter(db, client_id):
+    """Настройка сайта (решение 1247): «код найден» и «данные идут» относились к прежнему счетчику."""
+    from echo_api import site_setup  # site_setup -> access_providers: импорт на месте, без цикла
+
+    site_setup.nudge(db, client_id, counter_changed=True)
+
+
 def forget(db, site, existing):
     """Прежний доступ к Яндексу потерян насовсем: отключить его и снять выбор, иначе новый аккаунт клиента
     не подключить (`save`). Это явное действие сотрудника. False: Яндекс работает, снимать нечего."""
@@ -254,6 +263,7 @@ def forget(db, site, existing):
     wm.reset(site)
     site.metrika_counter_id = site.webmaster_host_id = None
     site.updated_at = now()
+    _new_counter(db, site.client_id)
     return True
 
 

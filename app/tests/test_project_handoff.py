@@ -12,7 +12,19 @@ from test_admin_ai_keys import staff_user
 from test_client_payments import boss, cid, petr, stale  # noqa: F401
 from test_google import genv, ggw  # noqa: F401
 
-from echo_api import access_invites, connections, domain_moves, projects, support, team_project, tg_channel
+from echo_api import (
+    access_invites,
+    connections,
+    domain_moves,
+    github_app,
+    projects,
+    repo_access,
+    site_setup,
+    support,
+    team_project,
+    tg_channel,
+    wp_credentials,
+)
 from echo_api import auth_service as svc
 from echo_api.database import session_factory
 from echo_api.models import (
@@ -29,6 +41,7 @@ from echo_api.models import (
     PlatformSetting,
     RepoAccess,
     Site,
+    SiteSetup,
     SupportSession,
     WpCredential,
     now,
@@ -125,7 +138,7 @@ def test_only_the_owner_changes(boss, db, world):  # noqa: F811
         event = db.scalar(select(log).where(log.action == "project.handoff"))
         assert event.object_id == str(client)
         assert event.detail == {"from_user_id": str(olga), "to_user_id": str(uid(db, "anna")), "chats_unlinked": 0,
-                                "disconnected": []}
+                                "disconnected": [], "site_setup_stopped": False}
     # повтор того же запроса ничего не возвращает прежнему сотруднику
     assert give(boss, db, client).json() == {"error": "owner_changed"}
     assert owners(db, client) == ["anna"]
@@ -460,6 +473,28 @@ def test_neighbour_in_progress_does_not_deadlock(boss, db, world, case):  # noqa
         assert answer.result().status_code == 200
 
 
+def test_site_setup_of_the_previous_person_stops(boss, db, world):  # noqa: F811
+    """Разрешение менять сайт и аккаунт давал прежний сотрудник: сервер больше ничего не ставит, новый нажмет сам."""
+    client, olga = world["client"], uid(db, "olga")
+    site = db.scalar(select(Site).where(Site.client_id == client))
+    db.add(SiteSetup(site_id=site.id, client_id=client, host="client.example", status="active", consent_at=now(),
+                     consent_by=olga, consent_version="1", consent_source="owner",
+                     consent_actions=["install_wordpress"], next_at=now()))
+    db.commit()
+    assert give(boss, db, client).status_code == 200
+    db.expire_all()
+    setup = db.scalar(select(SiteSetup).where(SiteSetup.client_id == client))
+    assert (setup.status, setup.consent_by, setup.consent_actions, setup.next_at) == ("off", None, [], None)
+    event = db.scalar(select(AuditLog).where(AuditLog.action == "project.handoff"))
+    assert event.detail["site_setup_stopped"] is True
+    with pytest.raises(site_setup.Refused, match="owner_only"):  # нажатие прежнего сотрудника дождалось передачи
+        site_setup.start(db, client, user_id=olga, actions=["install_wordpress"], version=site_setup.CONSENT_VERSION)
+    assert site_setup.setup_of(db, client).status == "off"
+    site_setup.start(db, client, user_id=uid(db, "anna"), actions=["install_wordpress"],
+                     version=site_setup.CONSENT_VERSION)
+    assert site_setup.setup_of(db, client).status == "active"
+
+
 def test_waits_for_a_telegram_code_being_issued(boss, db, world):  # noqa: F811
     """Код, который как раз выдают прежнему владельцу, передача дожидается и гасит."""
     client = world["client"]
@@ -557,6 +592,38 @@ def test_wordpress_and_github_finished_after_the_handoff_are_not_saved(boss, db,
                             limit=False)
     assert (wp.value.code, wp.value.status, repo.value.code, repo.value.status) == ("owner_only", 403) * 2
     assert not db.scalar(select(WpCredential.id)) and not db.scalar(select(RepoAccess.id))
+
+
+def test_github_app_and_issued_password_after_the_handoff_are_not_saved(boss, db, world):  # noqa: F811
+    """Приложение GitHub и пароль, который WordPress выдал нам сам: ответ пришел после передачи, пароль отзываем."""
+    client, olga, dropped = world["client"], uid(db, "olga"), []
+    assert give(boss, db, client).status_code == 200
+    report = repo_access.gh.AccessReport(None, base_branch="main")
+
+    class Apps:
+        class app:
+            installation_token = staticmethod(lambda *a, **k: "ghs_x")
+
+        check = staticmethod(lambda *a, **k: report)
+
+        def __getattr__(self, name):
+            return lambda *a, **k: report
+
+    class WordPress:
+        check = staticmethod(lambda creds: wp_credentials.CheckResult(None))
+        discard = staticmethod(lambda creds: dropped.append(creds.username))
+
+        def __getattr__(self, name):
+            return lambda *a, **k: None
+
+    with pytest.raises(repo_access.ConnectError) as e:
+        repo_access.connect_app(db, Apps(), client, olga, github_app.Candidate(1, 2, "owner/site", "owner"),
+                                consent_version=repo_access.APP_CONSENT_VERSION)
+    assert e.value.code == "owner_only" and not db.scalar(select(RepoAccess.id))
+    with pytest.raises(wp_credentials.ConnectError):
+        wp_credentials.connect(db, WordPress(), client, olga, URL, "echo-ai", "abcd efgh ijkl mnop qrst uvwx",
+                               limit=False, issued=True)
+    assert dropped == ["echo-ai"] and not db.scalar(select(WpCredential.client_id))
 
 
 CHANNEL = -1001234567890

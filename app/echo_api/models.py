@@ -1187,6 +1187,88 @@ class SiteEditEvent(Base):
     detail: Mapped[dict] = mapped_column(JSON().with_variant(JSONB(), "postgresql"), default=dict)
 
 
+SETUP_STATUSES = ("off", "active", "done", "expired")
+SETUP_ACTIONS = ("counter_create", "webmaster_add", "install_blog", "install_wordpress", "install_repo")
+SETUP_OP_STATUSES = ("sent", "unknown", "done", "failed", "rolling_back", "rolled_back")
+
+
+class SiteSetup(Base):
+    """Настройка сайта под ключ (Issue #1207, echo_api.site_setup): одна строка на сайт. Согласие владельца на список
+    действий для этого хоста, состояние наблюдения и аренда прохода (один проход на сайт за раз). Нет строки или
+    status off: сервер ничего не создает, не ставит и сайт ради настройки не читает."""
+
+    __tablename__ = "site_setup"
+    __table_args__ = (
+        ForeignKeyConstraint(["site_id", "client_id"], ["site.id", "site.client_id"], ondelete="CASCADE",
+                             name="fk_site_setup_site"),
+        CheckConstraint("status IN %s" % (SETUP_STATUSES,), name="ck_site_setup_status"),
+        CheckConstraint("status <> 'active' OR consent_at IS NOT NULL", name="ck_site_setup_consent"),
+        CheckConstraint("consent_source IS NULL OR consent_source IN ('owner', 'link')", name="ck_site_setup_source"),
+        Index("ix_site_setup_due", "next_at", postgresql_where=text("status = 'active'")),
+    )
+    site_id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True)
+    client_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("client.id", ondelete="CASCADE"))
+    host: Mapped[str] = mapped_column(String(253))  # для какого сайта дано согласие (host_of, без www)
+    status: Mapped[str] = mapped_column(String(8), default="off", server_default="off")
+    consent_at: Mapped[datetime | None] = _ts(nullable=True)
+    consent_by: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("app_user.id", ondelete="SET NULL"), nullable=True)
+    consent_version: Mapped[str | None] = mapped_column(String(20), nullable=True)
+    consent_source: Mapped[str | None] = mapped_column(String(8), nullable=True)  # owner (кнопка), link (ссылка)
+    consent_actions: Mapped[list] = mapped_column(JSON().with_variant(JSONB(), "postgresql"), default=list,
+                                                  server_default=text("'[]'::jsonb"))
+    # чей аккаунт Яндекса сотрудник подтвердил при доступе по ссылке (site_setup._account_mark, сам номер не хранится)
+    account_mark: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    # что нужно от человека по итогам последнего прохода: [{"code": ..., подробности без текста}]
+    needs: Mapped[list] = mapped_column(JSON().with_variant(JSONB(), "postgresql"), default=list,
+                                        server_default=text("'[]'::jsonb"))
+    checks: Mapped[int] = mapped_column(Integer, default=0, server_default="0")  # проходов подряд без продвижения
+    next_at: Mapped[datetime | None] = _ts(nullable=True)
+    deadline_at: Mapped[datetime | None] = _ts(nullable=True)
+    lease_token: Mapped[uuid.UUID | None] = mapped_column(Uuid, nullable=True)
+    lease_until: Mapped[datetime | None] = _ts(nullable=True)
+    checked_at: Mapped[datetime | None] = _ts(nullable=True)  # последний завершенный проход
+    code_seen_at: Mapped[datetime | None] = _ts(nullable=True)  # счетчик проекта найден в коде главной
+    data_seen_at: Mapped[datetime | None] = _ts(nullable=True)  # Метрика отдала визиты больше нуля
+    created_at: Mapped[datetime] = _ts(default=now)
+    updated_at: Mapped[datetime] = _ts(default=now)
+
+
+class SiteSetupOp(Base):
+    """Журнал изменений настройки сайта (Issue #1207): строка фиксируется до внешней записи (sent), итог после.
+    before и after: прежнее и новое значение (номер счетчика, код подтверждения, номер PR), без токенов и паролей.
+    Не больше одной незаконченной операции каждого вида на сайт (частичный уникальный индекс): вторую запись при
+    неизвестном исходе первой не сделать."""
+
+    __tablename__ = "site_setup_op"
+    __table_args__ = (
+        ForeignKeyConstraint(["site_id", "client_id"], ["site.id", "site.client_id"], ondelete="CASCADE",
+                             name="fk_site_setup_op_site"),
+        CheckConstraint("action IN %s" % (SETUP_ACTIONS,), name="ck_site_setup_op_action"),
+        CheckConstraint("status IN %s" % (SETUP_OP_STATUSES,), name="ck_site_setup_op_status"),
+        Index("ux_site_setup_op_open", "site_id", "host", "action", unique=True,
+              postgresql_where=text("status IN ('sent', 'unknown', 'rolling_back')")),
+        Index("ix_site_setup_op_site", "site_id", "created_at"),
+    )
+    id: Mapped[uuid.UUID] = _id()
+    client_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("client.id", ondelete="CASCADE"))
+    site_id: Mapped[uuid.UUID] = mapped_column(Uuid)
+    host: Mapped[str] = mapped_column(String(253))
+    action: Mapped[str] = mapped_column(String(20))
+    status: Mapped[str] = mapped_column(String(12))
+    resource: Mapped[str | None] = mapped_column(String(300), nullable=True)
+    before: Mapped[dict] = mapped_column(JSON().with_variant(JSONB(), "postgresql"), default=dict)
+    after: Mapped[dict] = mapped_column(JSON().with_variant(JSONB(), "postgresql"), default=dict)
+    error: Mapped[str | None] = mapped_column(String(40), nullable=True)
+    actor_role: Mapped[str] = mapped_column(String(8))  # client (кнопка владельца), link (согласие по ссылке)
+    actor_user_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("app_user.id", ondelete="SET NULL"),
+                                                             nullable=True)
+    undone_by: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("app_user.id", ondelete="SET NULL"), nullable=True)
+    created_at: Mapped[datetime] = _ts(default=now)
+    finished_at: Mapped[datetime | None] = _ts(nullable=True)
+    undone_at: Mapped[datetime | None] = _ts(nullable=True)
+    updated_at: Mapped[datetime] = _ts(default=now)
+
+
 class SiteMetric(Base):
     """Последние числа для страницы «Здоровье сайта» (Issue #114): одна строка на клиента и источник.
 

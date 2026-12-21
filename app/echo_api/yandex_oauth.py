@@ -38,6 +38,21 @@ SCOPES = (*BASE_SCOPES, 'webmaster:verify')
 # Передается в optional_scope (необязательные права): человек может снять галочку на экране Яндекса, вход без почты
 # работает, адрес только для связи и не способ входа.
 EMAIL_SCOPE = 'login:email'
+# создание счетчика Метрики (Issue #1207): право просится только с ECHO_METRIKA_WRITE=on, после того как владелец добавит
+# его в приложение Яндекс OAuth (решение 838: добавление права отзывает выданные токены, иначе Яндекс откажет:
+# invalid_scope). Вход его не просит, только кнопка подключения. Передается в optional_scope: человек может отказаться, подключение без него остается рабочим, тогда
+# счетчик он создает сам по инструкции.
+WRITE_SCOPE = 'metrika:write'
+
+
+def write_enabled():
+    return os.environ.get('ECHO_METRIKA_WRITE', 'off').strip().lower() == 'on'
+
+
+def write_scopes():
+    return (WRITE_SCOPE,) if write_enabled() else ()
+
+
 STATISTICS_REF = "wm-stats|"  # режим подписан вместе с проектом и сессией
 STATISTICS_SCOPES = SCOPES  # кнопка статистики Вебмастера (решение 838): теперь тот же набор, что у подключения
 STATE_TTL = 600  # секунд; код авторизации живет 10 минут

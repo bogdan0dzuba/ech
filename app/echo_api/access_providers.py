@@ -1,0 +1,287 @@
+"""Подключение сервисов по ссылке (решение 1241): что просим у сервиса, что берем из ответа и что сохраняем.
+
+Два шага, чтобы не держать строки базы во время сетевых вызовов: `fetch` только ходит в сервис, `save` только пишет.
+State, привязку браузера и права сотрудника проверяет маршрут (`access_routes`). Прав сверх обычного подключения не
+просим: тот же набор, что у кнопок кабинета (решение 1044), личность в Google не запрашиваем (решение 100, п. 3).
+"""
+import hmac
+import urllib.parse
+from dataclasses import dataclass, field
+
+from echo_api import connections, lead_goals
+from echo_api import google_oauth as g
+from echo_api import resource_match as match
+from echo_api import webmaster as wm
+from echo_api import yandex_oauth as y
+from echo_api.google_api import MAX_ITEMS as GOOGLE_MAX_ITEMS
+from echo_api.google_api import MAX_STREAM_LOOKUPS
+from echo_api.google_api import ApiError as GoogleApiError
+from echo_api.models import now
+from echo_api.yandex_api import MAX_ITEMS as YANDEX_MAX_ITEMS
+from echo_api.yandex_api import ApiError as YandexApiError
+from echo_api.yandex_api import host_of
+
+
+class AccessError(y.OAuthError):
+    """Подключение по ссылке не состоялось. reason из `access_invites.REASONS`: слова для клиента и сотрудника."""
+
+    def __init__(self, reason):
+        super().__init__(reason)
+        self.reason = reason
+
+
+@dataclass(frozen=True)
+class Found:
+    """Ответ сервиса до сверки с базой. Список None: сервис не ответил, это не «ресурсов нет»."""
+
+    tokens: y.Tokens = field(repr=False)
+    uid: str
+    lists: dict[str, list | None] = field(repr=False)
+
+
+def start(provider, state):
+    """Адрес согласия с одноразовым state, созданным и сохраненным маршрутом."""
+    if provider == "yandex":
+        params = {"client_id": y._env("YANDEX_CLIENT_ID"), "redirect_uri": y.REDIRECT_URI,
+                  "scope": " ".join(y.SCOPES), "force_confirm": "yes"}
+        endpoint = y.AUTHORIZE_URL
+    else:
+        scopes = g.requested_scopes()
+        if not g.configured() or not scopes:
+            raise y.OAuthError("Google не настроен")
+        params = {"client_id": y._env("GOOGLE_CLIENT_ID"), "redirect_uri": g.REDIRECT_URI, "scope": " ".join(scopes),
+                  "access_type": "offline", "prompt": "consent", "include_granted_scopes": "false"}
+        endpoint = g.AUTHORIZE_URL
+    return endpoint + "?" + urllib.parse.urlencode({"response_type": "code", "state": state, **params})
+
+
+def _read(call, token):
+    try:
+        return call(token)
+    except (YandexApiError, GoogleApiError):
+        return None
+
+
+def fetch(provider, code, gateway, api) -> Found:
+    """Обменять код и прочитать списки ресурсов. База не нужна."""
+    try:
+        if provider == "yandex":
+            tokens = gateway.exchange_code(code, required=y.BASE_SCOPES)
+            uid = gateway.user_info(tokens.access_token).uid
+            lists = {"metrika_counter_id": _read(api.metrika_counters, tokens.access_token),
+                     "webmaster_host_id": _read(api.webmaster_hosts, tokens.access_token)}
+        else:
+            # пустое согласие не отзываем: у этого аккаунта могут быть подключены другие сайты (google_oauth)
+            tokens, uid = gateway.exchange_code(code, revoke_missing=False), ""
+            granted = g.granted_set(tokens.scope) if tokens.scope is not None else set(g.SCOPES)
+            lists = {name: _read(call, tokens.access_token) if scope in granted else [] for name, call, scope in (
+                ("gsc_site_url", api.gsc_sites, g.GSC_SCOPE), ("ga4_property_id", api.ga4_properties, g.GA4_SCOPE))}
+    except y.ScopesMissing:
+        raise AccessError("scopes") from None
+    except y.OAuthError:
+        raise AccessError("unavailable") from None
+    if all(items is None for items in lists.values()):
+        raise AccessError("unavailable")
+    return Found(tokens, uid, lists)
+
+
+def _gsc_host(site_url):
+    return host_of(site_url.removeprefix("sc-domain:"))
+
+
+def gsc_exact(site_url, domain):
+    """Свойство ровно этого домена. Свойство родительского домена показало бы числа чужих поддоменов."""
+    return bool(domain) and _gsc_host(site_url) == domain
+
+
+def exclusive_ga4(prop, domain):
+    streams = prop.get("streams")
+    return bool(domain and streams) and all(host_of(s.get("uri")) == domain for s in streams)
+
+
+_KEYS = {"metrika_counter_id": "id", "webmaster_host_id": "host_id", "gsc_site_url": "site_url",
+         "ga4_property_id": "property_id"}
+
+
+def _cut(name, items):
+    """Список дошел до предела чтения: чего в нем нет, то могло остаться за пределом."""
+    return len(items) >= (YANDEX_MAX_ITEMS if name in ("metrika_counter_id", "webmaster_host_id") else GOOGLE_MAX_ITEMS)
+
+
+def _gap(name, items):
+    """Почему по списку нельзя сказать «ресурса сайта в аккаунте нет». None: список полный."""
+    if items is None:
+        return "unavailable"
+    unread = name == "ga4_property_id" and any(p.get("streams") is None for p in items)
+    if _cut(name, items) or (unread and len(items) > MAX_STREAM_LOOKUPS):
+        return "too_many"
+    return "unavailable" if unread else None
+
+
+def _keeps(name, items, chosen):
+    """Прежний выбор остается, хотя подходящим его не назвать: он за пределом списка или его потоки не прочитались."""
+    if items is None:
+        raise AccessError("unavailable")
+    item = next((i for i in items if i[_KEYS[name]] == chosen), None)
+    return _cut(name, items) if item is None else "streams" in item and item["streams"] is None
+
+
+def _candidates(db, found, client_id, user, site_url):
+    """{поле сайта: подходящие значения, лучшее первым}. Непрочитанный список пуст, причину называет `_gap`."""
+    domain, others = host_of(site_url), match.other_projects(db, user, client_id)
+    out = {}
+    for name, items in found.lists.items():
+        if items is None:
+            out[name] = []
+        elif name == "metrika_counter_id":
+            out[name] = [c["id"] for c in items
+                         if host_of(c.get("site")) == domain and not match.counter_holder(db, others, c)]
+        elif name == "webmaster_host_id":
+            # http, https и www одного имени: сначала тот вид адреса, что у сайта
+            fits = [h["host_id"] for h in items if h.get("verified") and match.webmaster_fits(h, site_url)]
+            out[name] = sorted(fits, key=lambda h: (wm.origin_of(h) != site_url, not h.startswith("https:")))
+        elif name == "gsc_site_url":
+            fits = [s["site_url"] for s in items if s.get("verified") and gsc_exact(s["site_url"], domain)]
+            out[name] = sorted(fits, key=lambda s: (not s.startswith("sc-domain:"), not s.startswith("https:")))
+        else:
+            out[name] = [p["property_id"] for p in items
+                         if exclusive_ga4(p, domain) and not match.ga4_holder(db, others, p)]
+    return out
+
+
+def _choice(name, values, installed):
+    """Что выбрать без вопроса. Вебмастер и Search Console: все варианты про один домен, берется первый. Счетчик и GA4:
+    единственный, а если на сайте уже стоит код, то только тот, что на сайте; иначе решает сотрудник."""
+    if name in ("webmaster_host_id", "gsc_site_url"):
+        return values[0] if values else None
+    if name == "metrika_counter_id" and installed:
+        values = [v for v in values if str(v) in installed]
+    return values[0] if len(values) == 1 else None
+
+
+def _proven(db, found, site, values):
+    """Аккаунт имеет отношение к самому сайту. Адрес счетчика и потока GA4 владелец аккаунта пишет сам, поэтому они
+    ничего не доказывают. Доказывают права на сайт (Вебмастер, Search Console), ресурс, код которого стоит на сайте,
+    и счетчик или ресурс GA4, который уже выбран в проекте. Выбранные сайт Вебмастера и свойство Search Console без
+    прав не доказательство: их номер составлен из адреса и одинаков у всех, кто добавил сайт к себе."""
+    if values.get("webmaster_host_id") or values.get("gsc_site_url"):
+        return True
+    if any(getattr(site, name) in {i[_KEYS[name]] for i in found.lists.get(name) or ()}
+           for name in ("metrika_counter_id", "ga4_property_id")):
+        return True
+    counters = match.probe_counter_ids(db, site.client_id, site.url)
+    if any(str(v) in counters for v in values.get("metrika_counter_id", ())):
+        return True
+    streams = match.probe_ga4_ids(db, site.client_id, site.url)
+    return any(s.get("measurement_id") in streams for p in found.lists.get("ga4_property_id") or ()
+               if p["property_id"] in values["ga4_property_id"] for s in p["streams"])
+
+
+def save(db, provider, found, client_id, user, existing, site, create_allowed):
+    """Сверить с сайтом и сохранить в текущей транзакции. existing: строка подключения или None. Блокировки (человек,
+    клиент, подключение, сайт) и commit за маршрутом.
+
+    Возвращает (состояние, причина). "missing": для этого сайта в аккаунте ничего нет и создавать не разрешили, доступ
+    не храним. Аккаунт без доказанной связи с сайтом (`_proven`) подключается, только пока терять нечего: нет ни
+    прежнего выбора, ни прежнего аккаунта (иначе "saved"). Сотрудник видит причину "unproven": отличить клиента от
+    постороннего в таком аккаунте нечем.
+    Живое подключение другого аккаунта ссылка не заменяет. Личность в Google не запрашиваем, поэтому свой аккаунт от
+    чужого там не отличить и живое подключение Google не заменяется никогда. Отключенное или потерянное заменяет аккаунт
+    с доказанной связью, прежний выбор, которого он не видит, снимается: так возвращают доступ после подрядчика."""
+    values = _candidates(db, found, client_id, user, site.url)
+    gaps = {name: _gap(name, items) for name, items in found.lists.items()}
+    same = (existing is not None and existing.status != "revoked" and bool(existing.provider_uid)
+            and hmac.compare_digest(existing.provider_uid.encode(), found.uid.encode()))
+    alive = existing is not None and existing.status == "active"
+    if alive and not same and (provider == "google" or existing.provider_uid):
+        raise AccessError("other_account")
+    empty, proven = not any(values.values()), _proven(db, found, site, values)
+    if empty and not proven:
+        if gap := next(filter(None, gaps.values()), None):
+            raise AccessError(gap)
+        if not create_allowed:
+            return "missing", None
+    if not proven and (empty or not same):
+        lost = existing is not None and existing.status == "needs_action" and not same
+        if lost or any(getattr(site, name) is not None for name in values):
+            if gap := next(filter(None, gaps.values()), None):
+                raise AccessError(gap)  # доказательство могло остаться в непрочитанном списке
+            return "missing", "saved"
+    for name, fits in values.items():
+        chosen = getattr(site, name)
+        if chosen is None or chosen in fits or _keeps(name, found.lists[name], chosen):
+            continue
+        if alive:
+            raise AccessError("other_account")
+        setattr(site, name, None)
+    conn = connections.save_tokens(db, client_id, user.id, found.uid, found.tokens, provider=provider, commit=False)
+    if conn.status != "active":
+        raise AccessError("scopes")
+    conn.delegated_domain = host_of(site.url)
+    conn.write_consent_at = now() if create_allowed else None
+    db.refresh(site)  # save_tokens при смене аккаунта Яндекса сбрасывает сайт Вебмастера запросом
+    installed = match.probe_counter_ids(db, client_id, site.url) if provider == "yandex" else frozenset()
+    for name, fits in values.items():
+        if fits and getattr(site, name) is None:
+            value = _choice(name, fits, installed)
+            if value is None:
+                continue
+            if name == "metrika_counter_id":
+                lead_goals.reset_on_counter_change(site, value)
+            elif name == "webmaster_host_id":
+                wm.reset(site)
+            setattr(site, name, value)
+    site.updated_at = now()
+    db.flush()
+    return "connected", None if proven else "unproven"
+
+
+def unproven(db, conn, site):
+    """Доступ к Яндексу дан по ссылке, а связь аккаунта с сайтом не доказана. До добавления сайта в Вебмастер сотрудник
+    должен убедиться, что это аккаунт клиента: после подтверждения владелец аккаунта получит права на сайт."""
+    if conn is None or conn.status != "active" or not conn.delegated_domain or site is None or site.webmaster_host_id:
+        return False
+    return str(site.metrika_counter_id) not in match.probe_counter_ids(db, site.client_id, site.url)
+
+
+def forget(db, site, existing):
+    """Прежний доступ к Яндексу потерян насовсем: отключить его и снять выбор, иначе новый аккаунт клиента
+    не подключить (`save`). Это явное действие сотрудника. False: Яндекс работает, снимать нечего."""
+    if existing is not None and existing.status == "active":
+        return False
+    connections.revoke(db, site.client_id, commit=False)
+    lead_goals.reset_on_counter_change(site, None)
+    wm.reset(site)
+    site.metrika_counter_id = site.webmaster_host_id = None
+    site.updated_at = now()
+    return True
+
+
+def check_write(conn):
+    """Запись в аккаунт клиента. Обычное подключение: согласие это кнопка владельца. По ссылке: только если человек,
+    который дал доступ, разрешил создавать недостающее."""
+    return not conn.delegated_domain or conn.write_consent_at is not None
+
+
+def restrict_discovery(conn, site_url, **parts):
+    """Аккаунт клиента может обслуживать и другие компании: при доступе по ссылке их ресурсы сотруднику не видны."""
+    domain = conn.delegated_domain
+    if not domain:
+        return
+    for kind, part in parts.items():
+        visible = []
+        for item in part["items"]:
+            if domain != host_of(site_url) or item.get("fits") is not True:
+                continue
+            if kind == "metrika" and host_of(item.get("site")) != domain:
+                continue
+            if kind == "gsc" and not gsc_exact(item["site_url"], domain):
+                continue
+            if kind == "ga4" and not exclusive_ga4(item, domain):
+                continue
+            if "in_other_project" in item:
+                item["in_other_project"] = None
+            visible.append(item)
+        part["items"] = visible
+        if not visible and part["status"] == "ok":
+            part["status"] = "none"

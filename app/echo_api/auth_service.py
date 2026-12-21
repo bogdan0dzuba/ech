@@ -333,6 +333,7 @@ MERGE_RULES = {
     "strategy_topic_set": BLOCK,
     "strategy": BLOCK,
     "strategy_topic_veto": BLOCK,
+    "access_invite": BLOCK,  # приглашение нельзя передавать на другой сайт
     "service_activation": BLOCK,  # разрешение привязано к сайту и пакету
     "service_package": BLOCK,  # оплаченный объем и учет услуги (Issue #601): каскад стер бы его молча
     "service_package_event": BLOCK,  # история изменений тарифа (решение 945): каскад стер бы ее молча

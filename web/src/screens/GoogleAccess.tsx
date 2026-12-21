@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { Link } from "react-router-dom";
+import { ACCESS_INVITE_PATH, accessLostText } from "../accessLink";
 import { useApi } from "../api/context";
 import { ApiRequestError } from "../api/types";
 import type { Ga4Property, GoogleDiscoverResponse, GoogleSiteInput, GoogleSource, GscSite } from "../api/types";
@@ -8,7 +9,7 @@ import { useMe, useSession } from "../auth/session";
 import { LEGAL } from "../config";
 import { googleErrorText } from "../errors";
 import type { GoogleOffers } from "../google";
-import { GA4_ABOUT, GA4_ONLY_EXISTING, GA4_WHY_NOT_ALL, GOOGLE_DISCONNECT_ERASES, GOOGLE_UNVERIFIED_NOTE, GOOGLE_NOW, GOOGLE_PERMISSIONS_URL, GOOGLE_REVOKE_OK, GOOGLE_REVOKE_UNCONFIRMED, google, googleActive, googleAddAdvice, googleAvailable, googleGrants, googleNotOfferedText, googleOffers, googlePartialText, googleReasonText, googleReconnectLoses, googleSourceErrorText, gscLabel } from "../google";
+import { GA4_ABOUT, GA4_ONLY_EXISTING, GA4_WHY_NOT_ALL, GOOGLE_DISCONNECT_ERASES, GOOGLE_DISCONNECT_ERASES_LINK, GOOGLE_REVOKE_LINK, GOOGLE_UNVERIFIED_NOTE, GOOGLE_NOW, GOOGLE_PERMISSIONS_URL, GOOGLE_REVOKE_OK, GOOGLE_REVOKE_UNCONFIRMED, google, googleActive, googleAddAdvice, googleAvailable, googleGrants, googleNotOfferedText, googleOffers, googlePartialText, googleReasonText, googleReconnectLoses, googleSourceErrorText, gscLabel } from "../google";
 import { isOwner } from "../roles";
 import { hostOf } from "../wizard";
 import { clearDiscoverCache, getDiscover, isGoogleDiscover, putDiscover, withSelectedGoogle } from "../discoverCache";
@@ -98,7 +99,7 @@ export function GoogleCard() {
   const [confirm, setConfirm] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [unconfirmed, setUnconfirmed] = useState(false);
+  const [unconfirmed, setUnconfirmed] = useState<string | null>(null);
 
   const active = googleActive(g);
   if (!me.google_available && !active && !unconfirmed) return null;
@@ -116,7 +117,7 @@ export function GoogleCard() {
       const r = await api.revokeGoogle();
       // Токены уже стерты: итог показываем сразу, даже если перечитать состояние не получится.
       setConfirm(false);
-      setUnconfirmed(!r.google_revoked);
+      setUnconfirmed(r.google_revoked ? null : g?.delegated ? GOOGLE_REVOKE_LINK : GOOGLE_REVOKE_UNCONFIRMED);
       if (r.google_revoked) toast(GOOGLE_REVOKE_OK);
     } catch (e) {
       setError(googleErrorText(e));
@@ -150,12 +151,12 @@ export function GoogleCard() {
           </p>
         </>
       )}
-      {g?.status === "action_required" && <Banner kind="warn">{googleReasonText(g.reason, reach, me.google_available === true || me.membership_role !== "owner")}</Banner>}
+      {g?.status === "action_required" && <Banner kind="warn">{g.delegated ? accessLostText("Google", owner) : googleReasonText(g.reason, reach, me.google_available === true || me.membership_role !== "owner")}</Banner>}
       {partial && <Banner kind="info">{partial}</Banner>}
       {active && g?.status === "connected" && (!reach.gsc || !reach.ga4) && <p className="small muted">{googleNotOfferedText(reach.gsc ? "ga4" : "gsc")}</p>}
       {unconfirmed && g?.status !== "connected" && g?.status !== "action_required" && (
         <Banner kind="warn">
-          {GOOGLE_REVOKE_UNCONFIRMED}{" "}
+          {unconfirmed}{" "}
           <a href={GOOGLE_PERMISSIONS_URL} target="_blank" rel="noopener noreferrer">
             Открыть доступы в аккаунте Google
           </a>
@@ -173,7 +174,12 @@ export function GoogleCard() {
               Выбрать сайт
             </Link>
           )}
-          {me.google_available && g?.status !== "connected" && (
+          {active && g?.delegated && g.status !== "connected" && (
+            <Link className="btn primary" to={ACCESS_INVITE_PATH}>
+              Запросить доступ
+            </Link>
+          )}
+          {me.google_available && g?.status !== "connected" && !(active && g?.delegated) && (
             <button className="btn primary" disabled={connect.busy} onClick={() => void connect.start(true)}>
               {connect.busy ? "Переходим в Google…" : active ? "Подключить Google заново" : "Подключить Google"}
             </button>
@@ -190,7 +196,7 @@ export function GoogleCard() {
       {owner && !confirm && me.google_available && g?.status !== "connected" && g?.status !== "action_required" && me.site?.ga4_property_id && <GoogleUnverifiedNote />}
       {confirm && (
         <Banner kind="warn">
-          <b>Отключить Google?</b> {GOOGLE_DISCONNECT_ERASES}
+          <b>Отключить Google?</b> {g?.delegated ? GOOGLE_DISCONNECT_ERASES_LINK : GOOGLE_DISCONNECT_ERASES}
           <span className="row" style={{ marginTop: 10 }}>
             <button className="btn danger sm" onClick={() => void revoke()} disabled={busy}>
               {busy ? "Отключаем…" : "Да, отключить"}
@@ -654,7 +660,10 @@ export function GoogleStep({
   // Выбор ресурса GA4: блок открыт, список получен и право не снято (или ресурс уже выбран: тогда видно, что с ним).
   const gaPickShown = ga4Open && connected && data !== null && (grants.ga4 !== false || savedGa !== null);
   const needConnect = !g || g.status === "revoked" || g.status === "not_connected" || g.status === "action_required" || g.status === "error";
-  const canConnect = me.google_available === true;
+  // Доступ давал клиент по ссылке, и он перестал работать: заново его дает тоже клиент, а не вошедший сотрудник.
+  const byLink = g?.status === "action_required" && Boolean(g.delegated);
+  const owner = isOwner(me);
+  const canConnect = me.google_available === true && !byLink;
 
   return (
     <section className="card stack" aria-labelledby="sg">
@@ -676,7 +685,7 @@ export function GoogleStep({
       <GoogleMore />
       <GooglePolicyLink />
 
-      {g?.status === "action_required" && <Banner kind="warn">{googleReasonText(g.reason, reach, canConnect || me.membership_role !== "owner")}</Banner>}
+      {g?.status === "action_required" && <Banner kind="warn">{byLink ? accessLostText("Google", owner) : googleReasonText(g.reason, reach, canConnect || me.membership_role !== "owner")}</Banner>}
       {needConnect && canConnect && (
         <div className="row">
           <button className="btn primary" disabled={connect.busy} onClick={() => void connect.start(true)}>
@@ -685,7 +694,14 @@ export function GoogleStep({
         </div>
       )}
       {needConnect && canConnect && askGa4 && <GoogleUnverifiedNote />}
-      {needConnect && !canConnect && <Banner kind="info">Подключение Google сейчас недоступно.</Banner>}
+      {byLink && owner && (
+        <div className="row">
+          <Link className="btn primary" to={ACCESS_INVITE_PATH}>
+            Запросить доступ
+          </Link>
+        </div>
+      )}
+      {needConnect && !canConnect && !byLink && <Banner kind="info">Подключение Google сейчас недоступно.</Banner>}
       {partial && <Banner kind="info">{partial}</Banner>}
 
       {connected && state.status === "loading" && <LoadingBlock rows={2} label="Ищем сайты Search Console и ресурсы GA4 на вашем доступе" />}

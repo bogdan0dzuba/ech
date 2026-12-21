@@ -12,7 +12,8 @@ from echo_api.publishing import content
 
 
 def packet(html=HTML, suffix=""):
-    variants = tuple(content.ImportedVariant(c, c + " {{article_url}}" + suffix, sha(c + suffix))
+    body = " Подробности о размерах модулей и расчетах для планировки кухни. " * 3 + "{{article_url}}" + suffix
+    variants = tuple(content.ImportedVariant(c, c + body, sha(c + suffix))
                      for c in ("tg", "vk", "dzen"))
     return content.ImportedArticle(slug="kitchen", title="Размеры кухни", html=html, content_sha256=sha(html),
                                    merge_sha=MERGE, variants=variants)
@@ -40,7 +41,7 @@ def test_decisions_independent_of_site_and_other_channels(sample, db):
     web, client, aid = sample
     before = rows(web.get(f"{URL}/{aid}").json())
     assert set(before) == {"tg", "vk", "dzen"}
-    assert before["tg"] == dict(channel="tg", body="tg {{article_url}}", approved=False, content_sha256=sha("tg"),
+    assert before["tg"] == dict(channel="tg", body=packet().variants[0].body, approved=False, content_sha256=sha("tg"),
                                 mode="auto", status="pending", can_approve=True, can_decline=True)
     assert before["vk"]["mode"] == "manual"
     card = post(web, aid).json()
@@ -119,3 +120,35 @@ def test_parallel_clicks_record_once(sample, db):
         results = list(pool.map(lambda _: post(web, aid).status_code, range(2)))
     assert results == [200, 200]
     assert actions(db, client).count("variant_approved") == 1
+
+
+def test_site_approval_and_telegram_delivery_are_separate(sample, db):
+    """Из кабинета до транспорта Telegram. Весь ввод синтетический, оба адресата поддельные."""
+    from helpers import seal_baseline
+    from test_publisher import SECRET, FakeChannel, FakeClock, Platform, Source, pub, publisher
+    from test_telegram_publisher import TOKEN, FakeTelegram
+
+    from echo_api.models import Site
+    from echo_api.publishing.channels import TelegramChannel
+    from echo_api.telegram_publisher import TelegramApi, TelegramConfig
+
+    web, client, aid = sample
+    db.add(Site(client_id=client.id, url="https://kuhni.ru", engine="wordpress"))
+    db.commit()
+    seal_baseline(db, client.id)
+    site, tg, clock = Platform(), FakeTelegram(), FakeClock()
+    channel = TelegramChannel(TelegramApi(TelegramConfig(TOKEN), tg.transport), "-1001234567890", SECRET)
+    source = Source(site=FakeChannel(site), tg=channel)
+    assert post(web, aid).status_code == 200
+    publisher(source, clock, page_ok=lambda url: True).run_once()
+    assert site.calls == 0 and not tg.calls
+    assert decide(web, aid, "approve").status_code == 200
+    publisher(source, clock, page_ok=lambda url: False).run_once()
+    assert pub(db, aid).status == "published" and not tg.calls
+    for _ in range(2):
+        clock.advance(hours=2)
+        publisher(source, clock, page_ok=lambda url: True).run_once()
+    assert site.calls == 1 and len(tg.calls) == 1
+    assert pub(db, aid, "tg").status == "published"
+    assert "https://kuhni.ru/kitchen/?utm_source=tg" in tg.payloads[0]["text"]
+    assert pub(db, aid, "vk").status == pub(db, aid, "dzen").status == "pending"

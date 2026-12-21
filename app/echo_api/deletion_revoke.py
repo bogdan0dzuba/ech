@@ -12,6 +12,7 @@
 | Репозиторий сайта | отзыв токена в GitHub, стирание у нас | revoked, not_confirmed, none |
 | Репозиторий сайта, приложение | стирание у нас, установку удаляет клиент | erased_client_must_revoke, none |
 | Канал клиента | стирание токена бота у нас, у Telegram его отзывает клиент | erased_client_must_revoke, none |
+| VK и Threads | стирание токенов у нас, разрешение у площадки отзывает клиент | erased_client_must_revoke, none |
 | Telegram | бот выходит из групп и каналов, чаты отвязываются, сводки отменяются | {left, failed, private}, none |
 
 Итог хранится без значений: ни токенов, ни адресов сайтов, ни id чатов; пишется по виду сразу после его шага.
@@ -35,7 +36,7 @@ from echo_api.telegram_publisher import OK
 log = logging.getLogger(__name__)
 
 NONE = "none"
-KINDS = ("google", "yandex", "wordpress", "repo", "telegram", "tg_channel")
+KINDS = ("google", "yandex", "wordpress", "repo", "telegram", "tg_channel", "vk_wall", "threads")
 
 
 class Gateways:
@@ -95,6 +96,19 @@ def _google(db: Session, client_id, gw: Gateways) -> str:
 
 def _yandex(db: Session, client_id) -> str:
     return "erased_client_must_revoke" if connections.revoke(db, client_id, provider=connections.PROVIDER) else NONE
+
+
+def _social(db: Session, client_id, provider: str) -> str:
+    # connections.revoke также стирает данные аналитики Яндекса. Для соцсетей это недопустимо.
+    changed = db.execute(
+        update(Connection).where(Connection.client_id == client_id, Connection.provider == provider,
+                                 Connection.status != "revoked")
+        .values(access_token_enc=None, refresh_token_enc=None, expires_at=None, status="revoked",
+                provider_uid="", scopes="", reason=None, revoked_at=now(), updated_at=now(),
+                alert_kind=None, check_failures=0)
+    ).rowcount
+    db.commit()
+    return "erased_client_must_revoke" if changed else NONE
 
 
 def _wordpress(db: Session, client_id, gw: Gateways) -> str:
@@ -198,8 +212,15 @@ def live_access(db: Session, client_id) -> list:
                                       ("repo", RepoAccess, RepoAccess.status, "revoked"),
                                       ("tg_channel", TgChannel, TgChannel.status, "revoked"),
                                       ("telegram", NotifyChat, NotifyChat.status, "unlinked")):
-        if db.scalar(select(func.count()).select_from(model).where(model.client_id == client_id, column != gone)):
+        query = select(func.count()).select_from(model).where(model.client_id == client_id, column != gone)
+        if kind == "connection":
+            query = query.where(Connection.provider.not_in(("vk_wall", "threads")))
+        if db.scalar(query):
             out.append(kind)
+    for provider in ("vk_wall", "threads"):
+        if db.scalar(select(func.count()).select_from(Connection).where(
+                Connection.client_id == client_id, Connection.provider == provider, Connection.status != "revoked")):
+            out.append(provider)
     return out
 
 
@@ -218,7 +239,9 @@ def revoke_all(db: Session, request_id, gw: Gateways | None = None, at: datetime
     steps = (("google", lambda: _google(db, client_id, gw)), ("yandex", lambda: _yandex(db, client_id)),
              ("wordpress", lambda: _wordpress(db, client_id, gw)), ("repo", lambda: _repo(db, client_id, gw)),
              ("telegram", lambda: _telegram(db, client_id, gw)),
-             ("tg_channel", lambda: _tg_channel(db, client_id)))
+             ("tg_channel", lambda: _tg_channel(db, client_id)),
+             ("vk_wall", lambda: _social(db, client_id, "vk_wall")),
+             ("threads", lambda: _social(db, client_id, "threads")))
     state = {}
     for key, step in steps:
         state[key] = step()

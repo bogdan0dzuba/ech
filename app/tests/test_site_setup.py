@@ -709,6 +709,9 @@ def test_link_right_taken_back_during_the_pass(db, world, write_on, by_link):
 
     world.on_probe = swap
     go(db, cid, world)
+    assert world.created == 0
+    world.on_probe = None
+    go(db, cid, world)
     assert world.created == 0 and "grant_counter_write" in codes(db, cid)
 
 
@@ -734,6 +737,62 @@ def test_new_access_lifts_only_a_refusal_of_access(db, world, write_on, error, a
     go(db, cid, world)
     assert world.created == int(again)
     assert ops(db, cid, "counter_create")[0].error == error  # журнал прежний
+
+
+def test_new_access_of_one_project_does_not_touch_another(db, world, write_on):
+    cid, uid = make(db, world)
+    world.create_mode = "no:forbidden"
+    begin(db, cid, uid)
+    go(db, cid, world)
+    other, person = make(db, world, slug="okna")
+    connections.save_tokens(db, other, person, "ya-okna", y.Tokens("t2", "r2", 9999999999, WRITE))
+    assert not ops(db, cid, "counter_create")[0].after.get(ss.RENEWED)
+
+
+@pytest.mark.parametrize("before, refusal", [(READ, "forbidden"), (WRITE, "token_rejected")])
+@pytest.mark.parametrize("by", ["link", "owner"])
+def test_right_given_during_the_pass_is_used_with_its_own_token(db, world, write_on, by_link, by, before, refusal):
+    """Доступ дали, пока проход читал сайт: прежним токеном не пишем, счетчик создает следующий проход."""
+    cid, uid = by_link() if by == "link" else make(db, world)
+    connections.save_tokens(db, cid, uid, "ya-kuhni", y.Tokens("t1", "r1", 9999999999, before))
+    if by == "link":
+        link(db, cid)
+    begin(db, cid, uid, CHECKED if by == "link" else ALL)
+    real, used = world.metrika_create_counter, []
+
+    def create(token, url, name):
+        used.append(token)
+        if token != "t2":
+            raise ApiError(refusal)
+        return real(token, url, name)
+
+    def give():
+        world.on_probe = None
+        with session_factory()() as other:
+            connections.save_tokens(other, cid, uid, "ya-kuhni", y.Tokens("t2", "r2", 9999999999, WRITE))
+            if by == "link":
+                link(other, cid)
+
+    world.metrika_create_counter, world.on_probe = create, give
+    go(db, cid, world)
+    assert used == [] and "grant_counter_write" not in codes(db, cid)
+    go(db, cid, world)
+    assert used == ["t2"] and world.created == 1
+
+
+def test_link_shared_counter_of_the_client_is_not_doubled(db, world, write_on, by_link, monkeypatch):
+    """Сайт уже считает счетчик другого сайта клиента: сами второй не создаем, чужой номер не показываем."""
+    cid, uid = by_link()
+    world.counters = [{"id": 555100, "name": "Общий", "site": "main.example", "mirrors": ["client.example"]}]
+    begin(db, cid, uid, [*ALL, "account_checked"])
+    for on_site in ([], ["555100"]):
+        world.html_ids = on_site
+        go(db, cid, world, 2)
+        assert world.created == 0 and {"code": "counter_shared", "link": True} in ss.setup_of(db, cid).needs
+    assert "main.example" not in json.dumps(ss.view(db, cid), ensure_ascii=False)
+    begin(db, cid, uid, CHECKED)
+    go(db, cid, world, 2)
+    assert world.created == 1
 
 
 def test_new_access_during_the_refused_write_counts(db, world, write_on):

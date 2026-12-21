@@ -276,7 +276,7 @@ class Pass:
         self.progress = self.soon = False
         self.unsettled = False  # судьбу нашего запроса на изменение узнать не вышло: «готово» не пишем
         self.view = None  # свежая проба главной или None (нет данных)
-        self.token = self.api = self.conn = None
+        self.token = self.token_enc = self.api = self.conn = None  # token_enc: шифртекст этого же токена
         self.counter: int | None = site.metrika_counter_id
         self.uin = self.wm_state = None
         self.wm_waiting = False  # код подтверждения еще не получен, но может появиться
@@ -335,11 +335,14 @@ class Pass:
 
     def may_create(self) -> bool:
         """Можно ли создать счетчик в этом аккаунте. Подключение перечитывается, как в may_write: пока шли вызовы,
-        человек мог дать доступ заново уже без права на счетчик."""
+        доступ могли дать заново. Права новой строки к прежнему токену не относятся: пишет следующий проход, сразу."""
         with self.factory() as db:
             setup, conn = db.get(SiteSetup, self.site_id), connections.get(db, self.client_id)
             if setup is None or setup.status != "active" or conn is None or not self.same_account(db):
                 raise Stopped()
+            if conn.access_token_enc != self.token_enc:
+                self.soon = True
+                return False
             if _may_write_account(conn, setup) and y.WRITE_SCOPE in conn.scopes.split():
                 return True
         self.ask_access("grant_counter_write")
@@ -402,7 +405,7 @@ class Pass:
                 self.ask_access("reconnect_yandex")
                 return False
             try:
-                self.token, _ = connections.access(db, conn, gateway)
+                self.token, self.token_enc = connections.access(db, conn, gateway)
             except connections.TemporaryError:
                 self.soon = True
                 return False
@@ -472,8 +475,10 @@ class Pass:
         full = len(items) >= MAX_ITEMS  # список обрезан: «нет в списке» не значит «нет»
         ids = frozenset(self._found("counters").get("ids") or ())
         fits = [c for c in items if resource_match.counter_fits(c, self.url, ids)]
+        shared = False
         if _by_link(self.conn):  # доступ дан к одному домену: счетчики других сайтов клиента не берем и не показываем
-            fits = [c for c in fits if host_of(c["site"]) == self.host]
+            own = [c for c in fits if host_of(c["site"]) == self.host]
+            shared, fits = bool(fits) and not own, own
         if op is not None and op.status in OPEN and not self._settle_create(op, fits, full):
             return
         if self.counter is not None:
@@ -494,7 +499,7 @@ class Pass:
             return self.need("counter_in_other_project")
         if full:
             return self.ask_access("create_counter", reason="list_full")
-        self.create_counter(ids)
+        self.create_counter(ids, shared)
 
     def _created(self, op: SiteSetupOp | None) -> int | None:
         """Счетчик, который мы уже создали, а проход оборвался до записи в сайт. Список Яндекса может его еще не
@@ -532,10 +537,13 @@ class Pass:
         self.finish_op(op.id, "failed", error="not_created")
         return True
 
-    def create_counter(self, ids: frozenset) -> None:
+    def create_counter(self, ids: frozenset, shared: bool = False) -> None:
         """Порядок причин: что на сайте, согласие владельца проекта, право в аккаунте Яндекса. Клиента по ссылке
-        беспокоим последним, когда осталось только его разрешение."""
+        беспокоим последним, когда осталось только его разрешение. shared: в аккаунте клиента этот сайт уже считает
+        счетчик другого его сайта; второй только отдельной кнопкой."""
         if "counter_new" not in self.actions:
+            if shared:
+                return self.ask_access("counter_shared")
             status = self._found("counters").get("status")
             if ids:
                 return self.ask_access("foreign_counter", ids=sorted(ids))

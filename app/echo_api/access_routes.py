@@ -223,7 +223,7 @@ def callback(request, db, provider, gateway, api, collector, deps):
     invites.finish(db, data["id"], cid, provider, result, reason)
     db.add(AuditLog(client_id=cid, actor_role="system", action="access.callback", object_id=str(data["id"]),
                     detail={"provider": provider, "result": result, "reason": reason,
-                            "create_allowed": data["create_allowed"]}))
+                            "create_allowed": data["create_allowed"], "counter": data["counter"]}))
     db.commit()
     if result == "connected":
         sources = first_collect.YANDEX if provider == "yandex" else first_collect.GOOGLE

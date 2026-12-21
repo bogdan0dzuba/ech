@@ -263,6 +263,8 @@ def test_counter_right_is_asked_and_recorded_only_with_its_words(web, staff, pho
     got = conn(db, staff)
     assert got.status == "active" and (y.WRITE_SCOPE in got.scopes.split()) is asked
     assert (got.write_consent_at is not None) is create
+    detail = db.scalar(select(AuditLog.detail).where(AuditLog.action == "access.callback"))
+    assert (detail["create_allowed"], detail["counter"]) == (create, asked)
 
 
 def test_unticked_counter_right_does_not_break_the_connection(web, staff, phone, ya, gw, db, monkeypatch):

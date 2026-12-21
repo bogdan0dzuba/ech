@@ -45,7 +45,7 @@ def make_pkg(db, client, started=date(2026, 10, 1), apm=3, term=3, opening=0):
     return pkg
 
 
-def publish(db, client, day: date, status="published", withdrawn=False, created=None):
+def publish(db, client, day: date, status="published", withdrawn=False, created=None, target=None, needs_human=False):
     """Статья, вышедшая (или в другом состоянии) на дату `day`."""
     art = make_article(db, client, title="Статья %s" % uuid.uuid4().hex[:6], status="approved", approved=True)
     art.created_at = created or at(day - timedelta(days=2))
@@ -53,8 +53,8 @@ def publish(db, client, day: date, status="published", withdrawn=False, created=
     if withdrawn:
         art.withdrawn_at = at(day)
     pub = Publication(client_id=client.id, article_id=art.id, channel="site", status=status,
-                      idempotency_key="k-%s" % uuid.uuid4().hex, url="https://shop.ru/a",
-                      published_at=at(day) if status == "published" else None)
+                      idempotency_key="k-%s" % uuid.uuid4().hex, url="https://shop.ru/a", target=target,
+                      needs_human=needs_human, published_at=at(day) if status == "published" else None)
     db.add(pub)
     db.commit()
     return art
@@ -168,6 +168,19 @@ def test_tilda_server_pending_is_not_a_missing_access(db, monkeypatch):
     assert sp.view(db, pkg, date(2026, 11, 5))["reasons"] == ["approved_in_queue", "tilda_setup_pending"]
     monkeypatch.setenv("ECHO_TILDA_SERVER", "on")
     assert sp.view(db, pkg, date(2026, 11, 5))["reasons"] == ["approved_in_queue"]
+
+
+def test_blog_awaiting_is_queue_not_site_merge(db):
+    """Issue #620: строка блога на поддомене в awaiting (передана в блог, страницы еще нет) не «ждет слияния на сайте»:
+    это очередь; без страницы 48 часов (needs_human) это проблема публикации."""
+    client, _ = make_client(db)
+    pkg = make_pkg(db, client)
+    publish(db, client, date(2026, 10, 6), status="awaiting", target="blog:blog.shop.ru")
+    publish(db, client, date(2026, 10, 7), status="awaiting", target="blog:blog.shop.ru", needs_human=True)
+    v = sp.view(db, pkg, date(2026, 11, 20))
+    assert months(v)[1]["published"] == 0
+    assert v["pipeline"] == {"waiting_client": 0, "revision": 0, "awaiting_site_merge": 0, "publish_problem": 1,
+                             "queued": 1}
 
 
 def test_reasons_come_only_from_facts(db):

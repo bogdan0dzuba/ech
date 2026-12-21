@@ -29,12 +29,22 @@ export const TILDA_PAGE_REASON: Record<string, string> = {
 export const isTildaWait = (p: Pick<AdminAttentionPublication, "status" | "reason">): boolean =>
   (p.status === "awaiting" || p.status === "failed") && p.reason.startsWith("tilda_page");
 
-/** Метка и причина строки: у строки Тильды не «Ждет слияния PR», а ожидание страницы. */
+/** Блог на поддомене (Issue #620): `awaiting` без PR, строка ждет страницу, которую кладет доставка блогов. */
+export const BLOG_PAGE_REASON: Record<string, string> = {
+  blog_export: "страница статьи в блоге на поддомене еще не открывается",
+  blog_page_mismatch: "страница открывается, но заголовок или начало текста не совпали с нашей статьей",
+  blog_not_live_48h: "страница не открылась за 48 часов: проверьте доставку блогов",
+  blog_target_gone: "блог выключен, не подтвержден или сменил имя: страница не выйдет, решите судьбу статьи",
+};
+
+/** Метка и причина строки: у строк Тильды и блога на поддомене не «Ждет слияния PR», а ожидание страницы. */
 export function publicationStatusView(p: Pick<AdminAttentionPublication, "status" | "reason">): { label: string; tone: "warn" | "crit"; reason: string } {
   if (isTildaWait(p)) {
     const reason = TILDA_PAGE_REASON[p.reason] ?? p.reason;
     return p.status === "failed" ? { label: "Не вышла: страница Тильды не открылась", tone: "crit", reason } : { label: "Ждет страницы Тильды", tone: "warn", reason };
   }
+  const blog = p.status === "awaiting" ? BLOG_PAGE_REASON[p.reason] : undefined;
+  if (blog) return { label: "Ждет страницы блога", tone: "warn", reason: blog };
   return { ...PUBLICATION_STATUS[p.status], reason: p.reason };
 }
 

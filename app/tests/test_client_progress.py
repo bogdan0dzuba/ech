@@ -122,6 +122,12 @@ def test_published_step_reasons():
         assert (got["done"], got["code"], got["who"]) == (False, "paused_" + role, who)
     assert pub(counts_of({"approved": 1}, {"awaiting": 1})) == {**pub(counts_of({"approved": 1}, {"awaiting": 1})),
                                                                  "code": "waiting_site_merge", "who": "client"}
+    # Тильда и блог на поддомене ждут страницу, а не клиента (Issue #620); со строкой репозитория рядом: слияние
+    page = {**counts_of({"approved": 1}, {"awaiting": 1}), "page_wait": 1}
+    assert (pub(page)["code"], pub(page)["who"], pub(page)["done"]) == ("waiting_page", "system", False)
+    assert "слияния" not in pub(page)["text"]
+    mixed = {**counts_of({"approved": 2}, {"awaiting": 2}), "page_wait": 1}
+    assert pub(mixed)["code"] == "waiting_site_merge"
     for status in ("pending", "publishing"):
         got = pub(counts_of({"approved": 1}, {status: 1}))
         assert (got["code"], got["who"]) == ("queued", "system"), status

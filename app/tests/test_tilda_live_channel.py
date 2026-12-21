@@ -289,7 +289,8 @@ def test_cabinet_status_awaiting_page(db, tmp_path):
     run(db, src, clock, live)
     art, row = db.get(Article, aid), pub(db, aid)
     assert ar._status(art, row) == "awaiting_page"
-    assert ar._site_state(row, None) == {"kind": "awaiting_page", "mismatch": True, "stuck": False}
+    assert ar._site_state(row, None) == {"kind": "awaiting_page", "place": "tilda", "mismatch": True,
+                                          "stuck": False}
 
 
 # ---------- админка ----------

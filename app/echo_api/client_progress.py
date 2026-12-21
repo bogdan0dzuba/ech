@@ -23,7 +23,7 @@ who: client (ждем клиента), team (действие команды Ech
 """
 from collections import Counter
 
-from sqlalchemy import func, select
+from sqlalchemy import and_, func, or_, select
 from sqlalchemy.orm import Session
 
 from echo_api import client_stage as stage_mod
@@ -31,6 +31,7 @@ from echo_api import service_hold, strategy_steps
 from echo_api import strategy_service as svc
 from echo_api import topics_input as tin
 from echo_api.models import Article, Client, Connection, Publication, ServicePackage, Site
+from echo_api.publishing.base import PAGE_WAIT_PREFIXES
 
 STEPS = ("service", "site", "yandex", "data", "site_study", "company", "package", "strategy", "plan", "handoff",
          "articles", "publish_channel", "published")
@@ -196,7 +197,9 @@ def article_counts(db: Session, client_ids) -> dict:
     """{client_id: {"articles": {статус: число}, "pubs": {статус: число}}} по каналу site, без снятых статей. Пакетно:
     два запроса на любое число клиентов. Нет строк: пустые счетчики (у клиента статей нет, это не «нет данных»)."""
     ids = list(client_ids)
-    out = {cid: {"articles": Counter(), "pubs": Counter(), "needs_human": 0} for cid in ids}
+    out = {cid: {"articles": Counter(), "pubs": Counter(), "needs_human": 0, "page_wait": 0} for cid in ids}
+    page = and_(Publication.status == "awaiting", or_(*(Publication.target.startswith(p) for p in PAGE_WAIT_PREFIXES)))
+    page = func.coalesce(page, False).label("page")  # ждет страницу (Тильда, блог на поддомене), а не слияния у клиента
     if not ids:
         return out
     for cid, status, n in db.execute(
@@ -204,12 +207,14 @@ def article_counts(db: Session, client_ids) -> dict:
             .where(Article.client_id.in_(ids), Article.withdrawn_at.is_(None))
             .group_by(Article.client_id, Article.status)):
         out[cid]["articles"][status] = n
-    for cid, status, human, n in db.execute(
-            select(Publication.client_id, Publication.status, Publication.needs_human, func.count())
+    for cid, status, human, waits, n in db.execute(
+            select(Publication.client_id, Publication.status, Publication.needs_human, page, func.count())
             .join(Article, Article.id == Publication.article_id)
             .where(Publication.client_id.in_(ids), Publication.channel == "site", Article.withdrawn_at.is_(None))
-            .group_by(Publication.client_id, Publication.status, Publication.needs_human)):
+            .group_by(Publication.client_id, Publication.status, Publication.needs_human, page)):
         out[cid]["pubs"][status] += n
+        if waits:
+            out[cid]["page_wait"] += n
         if human:
             out[cid]["needs_human"] += n
     return out
@@ -244,6 +249,9 @@ def _published(counts: dict, paused: str | None = None) -> dict:
                      out + "Публикация статьи не прошла или ее итог неизвестен: разберите в «Ждет решения».")
     if p["published"]:
         return _step("published", True, "ok", text=out.strip())
+    if p["awaiting"] and p["awaiting"] == counts.get("page_wait", 0):
+        return _step("published", False, "waiting_page", "system",
+                     "Статья передана в блог, ждем, когда откроется ее страница: проверяем сами.")
     if p["awaiting"]:
         return _step("published", False, "waiting_site_merge", "client",
                      "Статья отправлена на сайт клиента и ждет слияния или сборки на его стороне.")

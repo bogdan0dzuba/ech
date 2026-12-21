@@ -126,3 +126,20 @@ def test_wall_permission_refused(web, mock_vk, monkeypatch):
                         {"response": 0} if "Permissions" in url else original(url, data))
     assert web.put(PATH + "/group", json={"group_id": 55}, headers=H).status_code == 403
     assert web.get(PATH).json()["group_id"] is None
+
+
+@pytest.mark.parametrize("previous", [True, False])
+def test_disconnect_invalidates_pending_callback(web, mock_vk, previous):
+    sign_in(web)
+    if previous:
+        web.get(vk.CALLBACK, params=begin(web))
+    params = begin(web)
+    cookie = web.cookies.get(vk.COOKIE)
+    assert web.delete(PATH, headers=H).status_code == 204
+    web.cookies.set(vk.COOKIE, cookie, path=vk.CALLBACK)
+    assert web.get(vk.CALLBACK, params=params).headers["location"].endswith("?vk=error")
+    assert web.get(PATH).json()["status"] == "disconnected"
+    assert len(mock_vk) == int(previous)
+    # Действительно новый вход остается доступен.
+    web.cookies.delete(vk.COOKIE)
+    assert web.get(vk.CALLBACK, params=begin(web)).headers["location"].endswith("?vk=connected")

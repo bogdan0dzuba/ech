@@ -176,7 +176,8 @@ function ActiveHome({ notice }: { notice: { ok: boolean; text: string } | null }
     return v && st.state !== "not_offered" && st.state !== "skipped" ? connBadge(v) : STATE_LABEL[st.state];
   };
   const pending = briefLoading || (Boolean(me.site) && ((kind === "wordpress" ? wordpress : kind === "repo" ? repo : blogRaw).status === "loading" || pc.status === "loading"));
-  const need = needFromYou(steps, articles, pending);
+  const canDecide = isOwner(me) && !me.support;
+  const need = needFromYou(steps, articles, pending, canDecide);
   const sum = connectionsSummary(me, views);
   const mode = launchMode(steps, pending);
   const progress = launchProgress(steps);
@@ -204,7 +205,7 @@ function ActiveHome({ notice }: { notice: { ok: boolean; text: string } | null }
       extra.push({ key: a.code, title: "Отметьте цели-заявки", note: a.text, link: a.link ?? "/settings", linkText: a.link_text ?? "Открыть" });
     }
   }
-  if (res && res.planned.edits_waiting > 0) {
+  if (canDecide && res && res.planned.edits_waiting > 0) {
     const n = res.planned.edits_waiting;
     extra.push({ key: "edits", title: `Правки статей ждут вашего согласия: ${n}`, note: "Посмотрите, что изменится на сайте, и согласуйте или отклоните.", link: "/edit", linkText: "Открыть правки" });
   }
@@ -301,6 +302,7 @@ function ActiveHome({ notice }: { notice: { ok: boolean; text: string } | null }
           siteOff={Boolean(me.client.site_off)}
           connection={!me.site ? undefined : pc.status === "loading" ? "loading" : pc.status === "ready" ? { state: pc.data.state, publisher: pc.data.publisher } : null}
           support={support}
+          canDecide={canDecide}
         />
         {((need && need !== "loading") || extra.length > 0) && (
           <section className="sec stack hm-need" aria-labelledby="need-h" data-need={need && need !== "loading" ? need.kind : extra[0].key}>

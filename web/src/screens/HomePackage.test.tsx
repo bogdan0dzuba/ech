@@ -70,6 +70,19 @@ const fact = (id: string) => document.querySelector(`[data-fact="${id}"]`) as HT
 describe("Главная: ваш пакет и ход работы", () => {
   beforeEach(() => window.localStorage.clear());
 
+  it.each([
+    { membership_role: "member" as const },
+    { membership_role: "member" as const, support: { expires_at: "2026-12-18T20:00:00Z" } },
+  ])("не просит участника или поддержку согласовать материалы", async (role) => {
+    await show({}, { ...base, ...role });
+    await waitFor(() => expect(fact("approve")).toBeTruthy());
+    expect(fact("approve")!.textContent).toContain("На согласовании");
+    expect(fact("approve")!.textContent).not.toContain("вашего согласия");
+    expect(fact("approve")!.querySelector("a")).toBeNull();
+    expect(document.querySelector('[data-need="review"]')).toBeNull();
+    expect(document.querySelector('[data-need-extra="edits"]')).toBeNull();
+  });
+
   it("за 10 секунд: пакет, вышло, делаем, согласовать, следующая публикация", async () => {
     await show();
     await waitFor(() => expect(fact("plan")).toBeTruthy());

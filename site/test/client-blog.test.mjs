@@ -217,7 +217,7 @@ test('общие образцы: каждая статья, принятая и�
   assert.doesNotMatch(links, /href="[^"]*evil\.example/);
   assert.match(links, /href="https:\/\/example\.ru\/kuhni\/"/);
   // отвергнутое импортом в выгрузку не попадает, черновика нет
-  assert.deepEqual(SAMPLES.rejected.map((x) => x.file), ['2026-12/10-bez-title.md']);
+  assert.deepEqual(SAMPLES.rejected.map((x) => x.file), ['2026-12/10-bez-title.md', '2026-12/11-vneshnyaya-kartinka.md']);
   assert.ok(!ALL.some((it) => it.slug === 'chernovik'));
 });
 

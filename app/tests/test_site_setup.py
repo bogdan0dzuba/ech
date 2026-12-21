@@ -1787,12 +1787,14 @@ def test_needless_request_we_cannot_close_is_left_to_a_person(db, world, code):
     assert codes(db, cid) == [] and ss.view(db, cid)["status"] == "done"
 
 
-@pytest.mark.parametrize("trouble", ["token", "site", "slots"])
+@pytest.mark.parametrize("trouble", ["token", "site", "slots", "unknown"])
 def test_needless_request_is_closed_after_a_temporary_failure(db, world, monkeypatch, trouble):
     """Все сделали руками, а проход не дошел до запроса: «готово» не раньше, чем он закрыт."""
     cid, uid = repo_site(db, world)
     begin(db, cid, uid, [*ALL, "install_repo"])
+    world.github.fail_after = [("POST", r"/pulls$", 502)] if trouble == "unknown" else []
     go(db, cid, world)
+    world.github.fail_after = []
     world.html_ids, world.visits[555001] = ["555001"], 5
     world.hosts["https:client.example:443"] = "VERIFIED"
     with monkeypatch.context() as m:
@@ -1800,6 +1802,8 @@ def test_needless_request_is_closed_after_a_temporary_failure(db, world, monkeyp
             def fail(*a, **k):
                 raise app_gh.AppError("unavailable")
             m.setattr(repo_access, "token_for", fail)
+        elif trouble == "unknown":  # запрос на деле открыт, а прочитать его GitHub один раз не дал
+            world.github.fail = [("GET", r"/pulls$", 502)]
         else:
             world.github.fail = [("PATCH", r"/pulls/1$", 502)]
             go(db, cid, world)
@@ -1810,6 +1814,7 @@ def test_needless_request_is_closed_after_a_temporary_failure(db, world, monkeyp
                 m.setattr(site_check, "try_acquire", lambda: False)
         go(db, cid, world)
         assert ss.view(db, cid)["status"] == "active" and world.github.prs[1]["state"] == "open"
+    world.github.fail = []
     go(db, cid, world)
     assert ss.view(db, cid)["status"] == "done" and world.github.prs[1]["state"] == "closed"
 

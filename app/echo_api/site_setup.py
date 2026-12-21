@@ -844,6 +844,7 @@ class Pass:
             self._install_repo(repo, name, missing)
         except site_template.TemplateError as e:
             op = self.last_op("install_repo")
+            self.unsettled = op is not None and op.status in OPEN and e.code in ("unavailable", "rate_limited")
             if not missing and op is not None and op.status == "done" and op.resource:
                 # ставить нечего, а закрыть ненужный запрос не вышло: «готово» с ним не пишем, просим человека
                 self.need("close_repo_pr", number=int(op.resource), url=_pull_url(name, int(op.resource)))

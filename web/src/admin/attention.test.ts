@@ -15,6 +15,13 @@ describe("метка строки «Ждет решения» (решение 81
     expect(v.label).toMatch(/страница Тильды/);
     expect(v.reason).toMatch(/48 часов/);
   });
+  it("строка блога на поддомене ждет страницу, а не слияние PR (Issue #620)", () => {
+    for (const [reason, text] of [["blog_not_live_48h", /проверьте доставку/], ["blog_target_gone", /блог выключен/]] as const) {
+      const v = publicationStatusView({ status: "awaiting", reason });
+      expect(v.label).toBe("Ждет страницы блога");
+      expect(v.reason).toMatch(text);
+    }
+  });
   it("у репозитория прежняя метка и причина как есть", () => {
     expect(publicationStatusView({ status: "awaiting", reason: "pr_open" })).toMatchObject({ label: "Ждет слияния PR", reason: "pr_open" });
     expect(publicationStatusView({ status: "failed", reason: "x" }).label).toBe("Не вышла");

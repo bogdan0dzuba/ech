@@ -40,7 +40,7 @@ class Handoff(BaseModel):
 
 
 def _get(db, query, lock):
-    return db.scalar(query.with_for_update().execution_options(populate_existing=True) if lock else query)
+    return db.scalar(query.with_for_update(key_share=True).execution_options(populate_existing=True) if lock else query)
 
 
 def _was_staff(user):
@@ -143,13 +143,14 @@ def state(client_id: uuid.UUID, response: Response, admin: Admin = Depends(requi
 def _locked(db, client_id, body, actor_id):
     """Порядок блокировок: привязка Telegram и чаты (они сами ссылаются на клиента и человека), затем как у ссылки на
     доступы: люди (и тот, кто передает: на него ссылается журнал), клиент, подключения, сайт. Ссылку меняют только
-    под блокировкой клиента."""
+    под блокировкой клиента. key_share: вставка со ссылкой на клиента или человека (сборщик под блокировкой
+    подключения, журнал) не ждет передачу, иначе они ждали бы друг друга."""
     link.lock_client(db, client_id)
     db.execute(select(NotifyChat.id).where(NotifyChat.client_id == client_id).order_by(NotifyChat.id)
                .with_for_update())
     ids = (body.from_user_id, body.to_user_id, actor_id)
     users = {u.id: u for u in db.scalars(select(AppUser).where(AppUser.id.in_(ids)).order_by(AppUser.id)
-                                         .with_for_update().execution_options(populate_existing=True))}
+                                         .with_for_update(key_share=True).execution_options(populate_existing=True))}
     client = _get(db, select(Client).where(Client.id == client_id), True)
     if client is None:
         raise HTTPException(404, "not_found")

@@ -658,10 +658,11 @@ def end_session(db: Session, raw: str | None):
 def lock_owner(db: Session, user_id, client_id) -> bool:
     """Человек все еще владелец проекта и не отключен. Пока отвечал внешний сервис, проект могли передать другому
     сотруднику (project_handoff_routes). Строки человека и клиента держим до конца транзакции в том же порядке, что
-    и передача, поэтому после проверки владелец уже не сменится."""
-    user = db.scalar(select(AppUser).where(AppUser.id == user_id).with_for_update()
+    и передача, поэтому после проверки владелец уже не сменится. key_share: чужие вставки со ссылкой на эти строки
+    не ждут, иначе сборщик, держащий подключение, и мы ждали бы друг друга."""
+    user = db.scalar(select(AppUser).where(AppUser.id == user_id).with_for_update(key_share=True)
                      .execution_options(populate_existing=True))
-    db.execute(select(Client.id).where(Client.id == client_id).with_for_update())
+    db.execute(select(Client.id).where(Client.id == client_id).with_for_update(key_share=True))
     return user is not None and user.disabled_at is None and db.scalar(select(Membership.user_id).where(
         Membership.user_id == user_id, Membership.client_id == client_id, Membership.role == "owner")) is not None
 

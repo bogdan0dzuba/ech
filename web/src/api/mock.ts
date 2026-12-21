@@ -4537,7 +4537,7 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
 
 /** Демо хода работы клиента (client_progress): слова как у сервера, данные выдуманные. */
 function demoProgress(hasSite: boolean, analytics: boolean): ClientProgress {
-  const step = (key: string, title: string, state: ClientProgressStep["state"], who: ClientProgressStep["who"], text: string, after: string[] = []): ClientProgressStep => ({ key, title, done: state === "done", state, who, text, code: "demo", at: null, after });
+  const step = (key: string, title: string, state: ClientProgressStep["state"], who: ClientProgressStep["who"], text: string, after: string[] = []): ClientProgressStep => ({ key, title, done: state === "done", state, who, text, code: "demo", at: null, after, since: state === "blocked" ? "2026-12-16T09:00:00Z" : null });
   const steps: ClientProgressStep[] = [
     step("service", "Работа по клиенту не остановлена", "done", null, ""),
     hasSite ? step("site", "Сайт добавлен", "done", null, "") : step("site", "Сайт добавлен", "blocked", "client", "Клиент еще не сохранил адрес сайта в «Подключениях»."),

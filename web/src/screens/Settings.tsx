@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import "./Settings.css";
 import { Link, useLocation, useSearchParams } from "react-router-dom";
 import { useApi } from "../api/context";
@@ -9,12 +9,13 @@ import { DELETION_STATUS } from "./deletion";
 import { useMe, useSession } from "../auth/session";
 import { errorText, linkErrorText } from "../errors";
 import { GUIDE, guideUrl } from "../guides";
-import { googleVisible } from "../google";
+import { google, googleVisible } from "../google";
 import { EMAIL_USER_YANDEX_HINT, needsYandexHint, yandex } from "../setup";
 import { Badge, Banner, fmtDate, PageHead, toast } from "../ui/kit";
 import { CONNECTION_STATUS } from "../ui/status";
-import { BlogConnect } from "./BlogConnect";
+import { BlogConnect, type BlogStatus } from "./BlogConnect";
 import { BriefPartIfMoved } from "./BriefPart";
+import { useCompanyOn } from "./companyProfile/useCompanyOn";
 import { DeletionCard } from "./DeletionCard";
 import { EmailNudge } from "./EmailNudge";
 import { GoogleCard } from "./GoogleAccess";
@@ -48,7 +49,11 @@ export default function Settings() {
   const [error, setError] = useState<string | null>(null);
   const owner = isOwner(me);
   // группы свернуты: то, что требует внимания, называет сама строка
-  const [deletion, setDeletion] = useState<DeletionStatus | null>(null);
+  const [deletion, setDeletion] = useState<DeletionStatus | "error" | null>(null);
+  const [paused, setPaused] = useState<boolean | "error" | null>(null);
+  const [blog, setBlog] = useState<BlogStatus | null>(null);
+  const [pack, setPack] = useState<string | null>(null);
+  const { on: company } = useCompanyOn();
   const broken = me.connections
     // «отозвано» у Google это и намеренное отключение: действия не требует (Google по желанию, решение 110)
     .filter((c) => c.provider === "yandex" ? ["action_required", "error", "revoked"].includes(c.status)
@@ -128,102 +133,140 @@ export default function Settings() {
     }
   }
 
+  const linked = [ya?.status === "connected" && "Яндекс", google(me)?.status === "connected" && "Google"].filter(Boolean);
+  const services = broken.length > 0 ? <Badge tone="warn">Нужно действие: {broken.join(", ")}</Badge> : linked.length ? `Подключено: ${linked.join(", ")}` : "Не подключено";
+  const goals = me.site?.lead_goal_ids?.length ?? 0;
+  const login = [me.user.yandex_linked || me.user.yandex_login ? "Яндекс ID" : null, me.user.email].filter(Boolean).join(", ");
+  const off = me.client.site_off ?? null;
+
   return (
-    <>
-      <PageHead title="Аккаунт и вход" sub="Аккаунт, вход и разрешения." />
+    <div className="set">
+      <PageHead title="Аккаунт и вход" />
       {notice && <Banner kind={notice.ok ? "info" : "crit"}>{notice.text}</Banner>}
-      <section className="card stack settings-account" aria-labelledby="acc-h">
-        <div className="panel-title">
-          <h2 id="acc-h">Аккаунт</h2>
-        </div>
-        <dl className="stack small" style={{ margin: 0 }}>
-          <div><dt className="muted">Имя</dt><dd style={{ margin: 0 }}>{me.user.display_name}</dd></div>
-          <div><dt className="muted">Логин Яндекса</dt><dd style={{ margin: 0 }}>{me.user.yandex_login ?? "не привязан"}</dd></div>
-          <div><dt className="muted">Почта</dt><dd style={{ margin: 0 }}>{me.user.email ?? "не привязана"}</dd></div>
-          <ProjectName />
-          <div className="settings-account-code"><dt className="muted">Код проекта для поддержки</dt><dd style={{ margin: 0 }}><code>{me.client.slug}</code></dd></div>
-        </dl>
-      </section>
-      {!me.support && <details className="card settings-detail" data-setting="my-sites"><summary>Список сайтов</summary><MySites /></details>}
       <EmailNudge />
-      {/* контактное лицо: здесь при включенном «О компании» (решение 935, раздел 6.5), иначе в анкете */}
-      <BriefPartIfMoved section="contact" />
-      <details className="card settings-detail" data-setting="login-methods"><summary>Способы входа</summary><LoginMethodsCard /></details>
-      <details className="card settings-detail" data-setting="publishing"><summary>Разрешения на публикацию</summary><PublishingCard /></details>
-      {me.site && <details className="card settings-detail" data-setting="blog-connect"><summary>Подключение блога</summary><BlogConnect /></details>}
-      <details className="card settings-detail" data-setting="sessions"><summary>Активные сеансы</summary><SessionsCard /></details>
-      <details className="card settings-detail" data-setting="connections"><summary><span>Связи и разрешения</span>
-        {broken.length > 0 && <Badge tone="warn">Нужно действие: {broken.join(", ")}</Badge>}
-      </summary>
-      <section className="card stack" aria-labelledby="ya-h">
-        <div className="panel-title">
-          <h2 id="ya-h">Яндекс ID</h2>
-          <Badge tone={st.tone}>{st.label}</Badge>
-        </div>
-        <p className="small muted">
-          Доступ: {scopesText(ya?.scopes ?? [])}. Проверен: {fmtDate(ya?.checked_at)}.
-        </p>
-        {error && <Banner kind="crit">{error}</Banner>}
-        {needsYandexHint(me) && <p className="small muted">{EMAIL_USER_YANDEX_HINT}</p>}
-        {!owner && <Banner kind="info">Подключение Яндекса меняет только владелец клиента.</Banner>}
-        {owner && !confirm && (
-          <div className="row">
-            {active && (
-              <button className="btn danger" onClick={() => setConfirm(true)}>
-                Отозвать доступ
-              </button>
-            )}
-            {(!active || ya?.status !== "connected") && (
-              <button className="btn primary" onClick={() => void reconnect()}>
-                Подключить Метрику и Вебмастер
-              </button>
-            )}
-          </div>
+
+      <Group title="Аккаунт">
+        <Row id="profile" title="Имя" value={me.user.display_name} />
+        <Row id="login-methods" title="Способы входа" value={login}><LoginMethodsCard /></Row>
+        {/* контактное лицо: здесь при включенном «О компании» (решение 935, раздел 6.5), иначе в анкете */}
+        {company && <Row id="contact" title="Контактное лицо"><BriefPartIfMoved section="contact" /></Row>}
+        <Row id="sessions" title="Устройства"><SessionsCard /></Row>
+      </Group>
+
+      <Group title="Сайт">
+        <Row id="project" title="Проект" value={me.client.name}>
+          <dl className="settings-dl small">
+            <ProjectName />
+            <div><dt className="muted">Код проекта для поддержки</dt><dd style={{ margin: 0 }}><code>{me.client.slug}</code></dd></div>
+          </dl>
+        </Row>
+        {!me.support && <Row id="my-sites" title="Мои сайты"><MySites /></Row>}
+        <Row id="package" title="Тариф и статьи" value={pack}><PackageCard onSummary={setPack} /></Row>
+      </Group>
+
+      <Group title="Публикации">
+        {me.site && <Row id="blog-connect" title="Блог" value={blog && (blog.tone ? <Badge tone={blog.tone}>{blog.title}</Badge> : blog.title)}><BlogConnect onStatus={setBlog} /></Row>}
+        <Row id="publishing" title="Пауза публикаций" value={paused === null ? null : paused === "error" ? "Нет данных" : paused ? <Badge tone="warn">На паузе</Badge> : "Выключена"}>
+          <PublishingCard onPaused={setPaused} />
+        </Row>
+        {/* разрешение нам править сайт живет в «Настройках» (решение 134, раздел 3); сам экран правок у команды */}
+        {me.site?.engine === "wordpress" && (
+          <Row id="site-edits" title="Правки записей на сайте">
+            <section className="card stack" aria-labelledby="edit-h">
+              <h2 id="edit-h">Правки наших записей на сайте</h2>
+              <p className="small muted">Можно разрешить нам исправлять заголовок и описание записей, которые опубликовал Echo AI. Каждую правку вы согласуете, ее можно откатить. Страницы, меню, тема и плагины не затрагиваются.</p>
+              <div>
+                <Link className="btn sm" to="/edit">
+                  Открыть разрешение и правки
+                </Link>
+              </div>
+            </section>
+          </Row>
         )}
-        {confirm && (
-          <Banner kind="warn">
-            <b>Отозвать доступ у нас?</b> Мы сотрем сохраненные токены, данные Метрики и Вебмастера перестанут обновляться. Отзыв у самого Яндекса вы делаете в настройках Яндекс ID:{" "}
-            <Link to={guideUrl(GUIDE.yandexLogin)}>как это сделать</Link>.
-            <span className="row" style={{ marginTop: 10 }}>
-              <button className="btn danger sm" onClick={() => void revoke()} disabled={busy}>
-                {busy ? "Отзываем…" : "Да, отозвать"}
-              </button>
-              <button className="btn ghost sm" onClick={() => setConfirm(false)} disabled={busy}>
-                Не отзывать
-              </button>
-            </span>
-          </Banner>
+      </Group>
+
+      <Group title="Аналитика">
+        <Row id="connections" title={googleVisible(me) ? "Яндекс и Google" : "Яндекс"} value={services}>
+          <section className="card stack" aria-labelledby="ya-h">
+            <div className="panel-title">
+              <h2 id="ya-h">Яндекс ID</h2>
+              <Badge tone={st.tone}>{st.label}</Badge>
+            </div>
+            <p className="small muted">
+              Доступ: {scopesText(ya?.scopes ?? [])}. Проверен: {fmtDate(ya?.checked_at)}.
+            </p>
+            {error && <Banner kind="crit">{error}</Banner>}
+            {needsYandexHint(me) && <p className="small muted">{EMAIL_USER_YANDEX_HINT}</p>}
+            {!owner && <Banner kind="info">Подключение Яндекса меняет только владелец клиента.</Banner>}
+            {owner && !confirm && (
+              <div className="row">
+                {active && (
+                  <button className="btn danger" onClick={() => setConfirm(true)}>
+                    Отозвать доступ
+                  </button>
+                )}
+                {(!active || ya?.status !== "connected") && (
+                  <button className="btn primary" onClick={() => void reconnect()}>
+                    Подключить Метрику и Вебмастер
+                  </button>
+                )}
+              </div>
+            )}
+            {confirm && (
+              <Banner kind="warn">
+                <b>Отозвать доступ у нас?</b> Мы сотрем сохраненные токены, данные Метрики и Вебмастера перестанут обновляться. Отзыв у самого Яндекса вы делаете в настройках Яндекс ID:{" "}
+                <Link to={guideUrl(GUIDE.yandexLogin)}>как это сделать</Link>.
+                <span className="row" style={{ marginTop: 10 }}>
+                  <button className="btn danger sm" onClick={() => void revoke()} disabled={busy}>
+                    {busy ? "Отзываем…" : "Да, отозвать"}
+                  </button>
+                  <button className="btn ghost sm" onClick={() => setConfirm(false)} disabled={busy}>
+                    Не отзывать
+                  </button>
+                </span>
+              </Banner>
+            )}
+          </section>
+          <GoogleCard />
+        </Row>
+        <Row id="lead-goals" title="Заявки с сайта" value={goals ? `Целей: ${goals}` : "Цели не выбраны"}><LeadGoalsCard /></Row>
+      </Group>
+
+      <Group title="Отключение и удаление">
+        {(me.site || off) && (
+          <Row id="site-off" title={off ? "Сайт отключен" : "Отключить сайт"} value={off ? <Badge tone="warn">Отключен {fmtDate(off.at)}</Badge> : null}><SiteOffCard /></Row>
         )}
-      </section>
-      <GoogleCard />
-      </details>
-      <details className="card settings-detail" data-setting="lead-goals">
-        <summary><span>Цели Метрики</span><span className="muted small">{me.site?.lead_goal_ids?.length ? `Выбрано: ${me.site.lead_goal_ids.length}` : "Выбрать цели заявок"}</span></summary>
-        <LeadGoalsCard />
-      </details>
-      <PackageCard />
-      {/* разрешение нам править сайт живет в «Настройках» (решение 134, раздел 3); сам экран правок у команды */}
-      {me.site?.engine === "wordpress" && (
-        <details className="card settings-detail" data-setting="site-edits"><summary>Разрешение на правки сайта</summary>
-        <section className="card stack" aria-labelledby="edit-h">
-          <div className="panel-title">
-            <h2 id="edit-h">Правки наших записей на сайте</h2>
-          </div>
-          <p className="small muted">Разрешение нам исправлять заголовок и краткое описание записей, которые опубликовал Echo AI на вашем сайте WordPress. Каждую правку вы согласуете, ее можно откатить; страницы, меню, тема и плагины не затрагиваются.</p>
-          <div>
-            <Link className="btn sm" to="/edit">
-              Открыть разрешение и правки
-            </Link>
-          </div>
-        </section>
-        </details>
-      )}
-      <details className="card settings-detail" data-setting="danger"><summary><span>Опасные действия</span>
-        {deletion && <Badge tone={DELETION_STATUS[deletion].tone}>Удаление данных: {DELETION_STATUS[deletion].label}</Badge>}
-      </summary>
-        {(me.site || me.client.site_off) && <SiteOffCard />}
-        <DeletionCard onStatus={setDeletion} />
-      </details>
+        <Row id="danger" title="Удалить аккаунт и данные" value={deletion === "error" ? "Нет данных" : deletion ? <Badge tone={DELETION_STATUS[deletion].tone}>{DELETION_STATUS[deletion].label}</Badge> : null}>
+          <DeletionCard onStatus={setDeletion} />
+        </Row>
+      </Group>
+    </div>
+  );
+}
+
+/** Группа строк: один блок вместо отдельной карточки на каждую настройку. */
+function Group({ title, children }: { title: string; children: ReactNode }) {
+  return (
+    <section className="set-group" aria-label={title}>
+      <h2 className="set-title">{title}</h2>
+      <div className="set-list">{children}</div>
+    </section>
+  );
+}
+
+/** Строка: название, что сейчас, и содержимое по нажатию. Содержимое есть на странице всегда, поэтому состояние видно и свернутым. */
+function Row({ id, title, value, children }: { id: string; title: string; value?: ReactNode; children?: ReactNode }) {
+  const head = (
+    <>
+      <span className="set-name">{title}</span>
+      <span className="set-value">{value}</span>
     </>
+  );
+  if (!children) return <div className="set-row set-plain" data-setting={id}><div className="set-head">{head}</div></div>;
+  return (
+    <details className="set-row" data-setting={id}>
+      <summary className="set-head">{head}</summary>
+      <div className="set-body">{children}</div>
+    </details>
   );
 }

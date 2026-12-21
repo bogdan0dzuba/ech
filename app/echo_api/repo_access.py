@@ -29,6 +29,7 @@ from sqlalchemy import func, select, text, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
+from echo_api import auth_service as svc
 from echo_api import client_rows, crypto, gh_guard
 from echo_api import github_app as app_gh
 from echo_api.models import AuditLog, RepoAccess, Site, now
@@ -215,6 +216,13 @@ def _directory(row: RepoAccess | None, repo: str) -> str | None:
     return d if isinstance(d, str) else None
 
 
+def _still_owner(db: Session, client_id, user_id) -> None:
+    """Проект передали другому сотруднику, пока GitHub отвечал: доступ прежнего не сохраняется."""
+    if user_id is not None and not svc.lock_owner(db, user_id, client_id):
+        db.rollback()
+        raise ConnectError("owner_only", 403)
+
+
 def connect(db: Session, checker: Checker, client_id, user_id, repo_raw: str, token_raw: str, *, consent: bool,
             limit: bool = True, consent_version: str | None = None) -> RepoAccess:
     """Проверить доступ чтением и сохранить зашифрованным. Непроверенный доступ не сохраняется. ConnectError при отказе.
@@ -239,6 +247,7 @@ def connect(db: Session, checker: Checker, client_id, user_id, repo_raw: str, to
         raise ConnectError("busy", 503) from None
     if report.problem is not None:
         raise ConnectError(report.problem)
+    _still_owner(db, client_id, user_id)
     site = db.scalar(select(Site).where(Site.client_id == client_id).with_for_update()
                      .execution_options(populate_existing=True))
     if site is None or not _host(site.url):
@@ -301,6 +310,7 @@ def connect_app(db: Session, checker: Checker, client_id, user_id, cand: app_gh.
         raise ConnectError("busy", 503) from None
     if report.problem is not None:
         raise ConnectError(report.problem)
+    _still_owner(db, client_id, user_id)
     site = db.scalar(select(Site).where(Site.client_id == client_id).with_for_update()
                      .execution_options(populate_existing=True))
     if site is None or not _host(site.url):

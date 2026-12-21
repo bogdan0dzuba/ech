@@ -1544,6 +1544,8 @@ export interface ClientProgressStep {
   at: string | null;
   /** У шага wait: каких шагов он ждет (их названия). */
   after: string[];
+  /** У шага blocked: с какого времени он мешает (отсчет оповещения о застое); null: нет данных. */
+  since: string | null;
 }
 export interface ClientProgress {
   steps: ClientProgressStep[];
@@ -3536,7 +3538,8 @@ export interface Api {
   verifyAccountEmail(code: string): Promise<{ merged: boolean }>;
   /** POST /api/account/yandex/link: адрес Яндекса, на который переводим браузер для привязки Яндекс ID. */
   linkYandex(): Promise<string>;
-  me(): Promise<Me | null>;
+  /** project: проект для этого запроса вместо проекта вкладки (переключение: сначала данные нового проекта, потом смена вкладки). */
+  me(project?: string): Promise<Me | null>;
   /** GET /api/projects: проекты человека (переключатель в шапке). */
   listProjects(): Promise<ProjectList>;
   teamOverview(id: string): Promise<TeamSite>;
@@ -3571,7 +3574,7 @@ export interface Api {
   /**
    * POST /api/admin/publications/{clientId}/{publicationId}/decision (раздел clients, свежий вход 10 минут): человек решает исход.
    * published (адрес https на сайте клиента или площадке канала), not_published (только confirmed=true), failed.
-   * Ошибки: reauth_required, section_closed, not_found, not_waiting (уже решено), bad_outcome, confirm_required, invalid_url, foreign_host.
+   * Ошибки: reauth_required, section_closed, not_found, not_waiting (уже решено), bad_outcome, confirm_required, invalid_url, foreign_host, not_material.
    */
   decidePublication(clientId: string, publicationId: string, outcome: AttentionOutcome, url?: string, confirmed?: boolean): Promise<{ status: string }>;
   /**

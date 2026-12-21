@@ -10,7 +10,7 @@ export const CHANNEL: Record<string, string> = { site: "Сайт", tg: "Telegram
 const STATUS: Record<string, string> = { pending: "ждут", publishing: "публикуются", published: "вышли", failed: "с ошибкой", unknown: "нужна сверка" };
 
 /** Куда уходят статьи, пауза и пределы в сутки (Issue #193). Паузу ставит и снимает только владелец. */
-export function PublishingCard() {
+export function PublishingCard({ onPaused }: { onPaused?: (paused: boolean | "error" | null) => void } = {}) {
   const api = useApi();
   const owner = isOwner(useMe());
   const [state, setState] = useState<PublishingState | null>(null);
@@ -29,6 +29,10 @@ export function PublishingCard() {
       alive = false;
     };
   }, [api]);
+
+  // строка «Настроек» свернута: паузу называет и она
+  const paused = state ? Boolean(state.paused) : error ? "error" : null;
+  useEffect(() => onPaused?.(paused), [onPaused, paused]);
 
   async function act(run: () => Promise<PublishingState>, done: string) {
     setBusy(true);

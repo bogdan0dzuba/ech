@@ -209,7 +209,7 @@ def test_two_sites_share_reporting_but_not_payments_or_admission(boss, box, db, 
     assert promotions(customer) == {str(first.id): "awaiting_payment", str(second.id): "awaiting_payment"}
     assert customer.post("/api/projects", headers=H, json={"name": "Третий"}).json() == {
         "error": "paid_project_required"}
-    locked = customer.put("/api/site", json={"url": "another.example"}, headers=H)
+    locked = customer.put("/api/site", json={"url": "another.example"}, headers={**H, "X-Echo-Project": project["id"]})
     assert (locked.status_code, locked.json()) == (409, {"error": "site_domain_locked"})
 
 

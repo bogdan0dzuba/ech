@@ -35,6 +35,12 @@ export function carryText(m: PackageMonth): string {
 }
 
 /** Итог «осталось выпустить» одной фразой; без данных пакет еще не начался. */
+/** Одно число для свернутой строки «Настроек»; пока счет не ведется, числа нет. */
+export function shortText(v: PackageView): string {
+  const t = v.totals;
+  return !t || t.published === null || t.remaining === null ? "Назначен" : `Вышло ${t.published} из ${t.obligation}`;
+}
+
 export function remainingText(v: PackageView): string {
   const t = v.totals;
   if (!t || t.remaining === null || t.published === null) return "Пакет еще не начался: счет статей пока не ведется.";

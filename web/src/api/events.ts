@@ -26,3 +26,18 @@ export function onProjectLost(cb: Listener): () => void {
 export function emitProjectLost() {
   for (const l of [...lostListeners]) l();
 }
+
+// Сигнал «сервер выполнил запрос не по тому клиенту, что показан во вкладке» (A10-01, Issue #623): ответ с чужим
+// X-Echo-Client или признаком поддержки, 409 project_mismatch, 400 project_required. SessionProvider перечитывает
+// /api/me, и экраны монтируются заново для того кабинета, который сервер назвал.
+const changedListeners = new Set<Listener>();
+
+export function onProjectChanged(cb: Listener): () => void {
+  changedListeners.add(cb);
+  return () => {
+    changedListeners.delete(cb);
+  };
+}
+export function emitProjectChanged() {
+  for (const l of [...changedListeners]) l();
+}

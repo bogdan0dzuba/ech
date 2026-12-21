@@ -27,8 +27,10 @@ from echo_api.models import (
     NotifyMessage,
     PlatformAuditLog,
     PlatformSetting,
+    RepoAccess,
     Site,
     SupportSession,
+    WpCredential,
     now,
 )
 from echo_api.notify import link
@@ -237,6 +239,28 @@ def test_finished_request_and_guest_places_do_not_stop(boss, db, world, monkeypa
     assert give(boss, db, client).status_code == 200
 
 
+def test_request_about_another_client_does_not_stop(boss, db, world):  # noqa: F811
+    other = project(db, uid(db, "ivan"), "https://other.example")
+    db.add(DeletionRequest(client_id=other, client_ref=str(other), requested_by=uid(db, "ivan"), status="new"))
+    db.commit()
+    assert give(boss, db, world["client"]).status_code == 200
+
+
+def test_failure_in_the_middle_leaves_everything(boss, db, world, monkeypatch):  # noqa: F811
+    """Отключение сервиса и смена владельца в одной транзакции: сбой после отключения ничего не меняет."""
+    client, olga = world["client"], uid(db, "olga")
+    db.add(Connection(client_id=client, provider="google", provider_uid="", status="active", created_by=olga,
+                      access_token_enc=b"personal"))
+    db.get(AppUser, olga).disabled_at = now()
+    db.commit()
+    monkeypatch.setattr(support, "end_open", lambda *a, **k: 1 / 0)
+    with pytest.raises(ZeroDivisionError):
+        give(boss, db, client, disconnect=["google"])
+    assert owners(db, client) == ["olga"]
+    conn = db.scalar(select(Connection).where(Connection.client_id == client, Connection.provider == "google"))
+    assert (conn.status, conn.access_token_enc) == ("active", b"personal")
+
+
 def test_extra_field_is_refused(boss, db, world):  # noqa: F811
     assert give(boss, db, world["client"], force=True).status_code == 422
     assert give(boss, db, world["client"], disconnect=["github"]).status_code == 422
@@ -417,19 +441,20 @@ def test_change_in_progress_is_waited_for_and_seen(boss, db, world, monkeypatch,
         assert answer.result().json() == {"error": code}
 
 
-def test_telegram_settings_in_progress_do_not_deadlock(boss, db, world):  # noqa: F811
-    """Настройки чата держат строку чата и потом пишут журнал со ссылкой на клиента: передача берет чаты раньше."""
+@pytest.mark.parametrize("case", ["telegram", "collector", "journal"])
+def test_neighbour_in_progress_does_not_deadlock(boss, db, world, case):  # noqa: F811
+    """Сосед держит свою строку и потом вставляет запись со ссылкой на клиента и человека: ждет только передача."""
     client, olga = world["client"], uid(db, "olga")
     db.add(NotifyChat(client_id=client, tg_chat_id=1, chat_type="private", linked_by=olga))
     db.commit()
+    held = {"telegram": select(NotifyChat).where(NotifyChat.client_id == client).with_for_update(),
+            "collector": select(Connection).where(Connection.client_id == client).with_for_update(),
+            "journal": select(Site).where(Site.client_id == client).with_for_update()}[case]
     with session_factory()() as other, ThreadPoolExecutor(1) as pool:
-        other.scalar(select(NotifyChat).where(NotifyChat.client_id == client).with_for_update())
+        other.scalar(held)
         answer = pool.submit(give, boss, db, client)
         with session_factory()() as watch:
-            for _ in range(100):
-                if waiting(watch):
-                    break
-                sleep(0.05)
+            assert any(waiting(watch) or sleep(0.05) for _ in range(100))
         other.add(AuditLog(client_id=client, actor_user_id=olga, actor_role="client", action="notify.settings"))
         other.commit()
         assert answer.result().status_code == 200
@@ -507,3 +532,28 @@ def test_telegram_code_only_for_the_current_owner(boss, db, world):  # noqa: F81
     assert give(boss, db, client).status_code == 200
     with pytest.raises(link.LinkError, match="owner_only"):
         link.issue(db, client, db.get(AppUser, uid(db, "olga")), "private", "@bot")
+
+
+def test_wordpress_and_github_finished_after_the_handoff_are_not_saved(boss, db, world, monkeypatch):  # noqa: F811
+    """Сайт или GitHub отвечал, пока проект передавали: доступ, введенный прежним сотрудником, не сохраняется."""
+    from echo_api import repo_access
+    from echo_api import wp_credentials as wpc
+    client, olga, dropped = world["client"], uid(db, "olga"), []
+
+    class Slow:
+        def check(self, *a):
+            assert not dropped
+            return wpc.CheckResult(None) if len(a) == 1 else repo_access.gh.AccessReport(None, base_branch="main")
+
+        def discard(self, creds):
+            dropped.append(creds.username)
+    assert give(boss, db, client).status_code == 200
+    with pytest.raises(wpc.ConnectError) as wp:
+        wpc.connect(db, Slow(), client, olga, URL, "echo-ai", "abcd efgh ijkl mnop qrst uvwx", limit=False, issued=True)
+    with pytest.raises(repo_access.ConnectError) as repo:
+        monkeypatch.setattr(repo_access, "_directory", lambda *a: "")
+        dropped.clear()
+        repo_access.connect(db, Slow(), client, olga, "owner/site", "github_pat_" + "A1" * 20, consent=True,
+                            limit=False)
+    assert (wp.value.code, wp.value.status, repo.value.code, repo.value.status) == ("owner_only", 403) * 2
+    assert not db.scalar(select(WpCredential.id)) and not db.scalar(select(RepoAccess.id))

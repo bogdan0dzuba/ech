@@ -1,15 +1,15 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useApi } from "../api/context";
 import type { PackageHistoryItem, PackageView } from "../api/types";
 import { Badge, Banner, fmtDate, LoadingBlock, useAsync } from "../ui/kit";
 import { safeHttps } from "./ManualPublishing";
-import { carryText, countText, MONTH_STATE_TEXT, PACKAGE_REASON_TEXT, planLabel, remainingText } from "./packageText";
+import { carryText, countText, MONTH_STATE_TEXT, PACKAGE_REASON_TEXT, planLabel, remainingText, shortText } from "./packageText";
 
 /** Месяцы пакета таблицей: оплачено, перенесено, подготовлено, согласовано, вышло. Общая для кабинета и админки. */
 export function PackageMonths({ view }: { view: PackageView }) {
   return (
     <div className="table-wrap">
-      <table className="table" aria-label="Пакет по месяцам">
+      <table className="t" aria-label="Пакет по месяцам">
         <thead>
           <tr>
             <th>Месяц</th>
@@ -84,9 +84,12 @@ function History() {
 }
 
 /** Тариф и учет оплаченных статей в «Настройках» клиента: только чтение, без цен. Тариф назначает администратор. */
-export function PackageCard() {
+export function PackageCard({ onSummary }: { onSummary?: (text: string | null) => void } = {}) {
   const api = useApi();
   const q = useAsync(() => api.getPackage(), [api]);
+  // строка «Настроек» свернута: главное число видно в ней
+  const summary = q.status !== "ready" ? (q.status === "error" ? "Нет данных" : null) : !q.data.package ? "Тариф не назначен" : shortText(q.data);
+  useEffect(() => onSummary?.(summary), [onSummary, summary]);
   if (q.status === "loading") return <LoadingBlock rows={2} label="Загружаем тариф" />;
   if (q.status === "error") {
     return (

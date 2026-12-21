@@ -49,7 +49,7 @@ awk '
         || $0 ~ /^ECHO_SALES_WORKSPACE: ((on|off) \(для новых процессов\)|ошибка настройки)$/ \
         || $0 ~ /^ECHO_GOOGLE_SCOPES: (gsc|gsc,ga4|не задан)$/ || $0 ~ /^ECHO_ADMIN_INVITE_MAIL: (on|off|не задан)$/ \
         || $0 ~ /^ECHO_COMPANY_PROFILE: (off|all|не задан|clients, клиентов: [0-9]+)$/ \
-        || $0 ~ /^ECHO_MAX_OWNED: ([0-9]+|не задан|задан)$/ \
+        || $0 ~ /^ECHO_MAX_OWNED: ([1-9][0-9]?[0-9]?[0-9]?[0-9]?|не задан|задан)$/ \
         || $0 ~ /^ECHO_GH_PROTECTED_REPO_IDS: (не задан|задан|задан, номеров: [0-9]+)$/ \
         || $0 ~ /^ECHO_GH_(GUARDED_ACCOUNTS|GUARDED_REPO_IDS|PROTECTED_REPO_IDS) в api\.env: (не задан|задан, номеров: [0-9]+(, неверных частей: [0-9]+)?( \(не действует: задан в api-public\.env\))?)$/ \
         || $0 ~ /^прочих строк: [0-9]+$/ || $0 ~ /^нет$/) print

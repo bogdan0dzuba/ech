@@ -152,6 +152,12 @@ describe("Обзор: замечания приемки «сломай»", () =>
     expect(outside(row)).toBe(true);
   });
 
+  it.each([[[]], [["brief"]]])("план согласует система (stale %j): в «Нужно от вас» о нем ничего нет", async (stale) => {
+    await show({ getStrategy: vi.fn().mockResolvedValue({ auto_approve: true, strategy: { approved: false, approved_at: null, result: { topics: [{ key: "a" }], month_plan: { status: "ok", reason: null, topics: ["a"] } } }, stale }) });
+    await waitFor(() => expect(document.querySelector('[data-block="plan"] [data-plan]')).toBeTruthy());
+    expect(document.querySelector('[data-need-extra="plan"]')).toBeNull();
+  });
+
   it("остановка публикатора видна сразу", async () => {
     await show({ getPublishConnection: vi.fn().mockResolvedValue({ ...pcStub("connected", "wordpress"), publisher: "hold" }) });
     const note = await screen.findByTestId("home-publish-notes");

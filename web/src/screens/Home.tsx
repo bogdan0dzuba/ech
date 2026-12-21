@@ -263,10 +263,10 @@ function ActiveHome({ notice }: { notice: { ok: boolean; text: string } | null }
   if (canDecide && inReview > 0 && need !== "loading" && need?.kind !== "review") {
     extra.push({ key: "review", title: `Статьи ждут вашего решения: ${inReview}`, note: "Прочитайте и утвердите или отправьте на правки.", link: "/articles", linkText: "Открыть статьи" });
   }
-  // План тем без согласования не дает писать статьи: это действие клиента, оно не прячется в раскрытии.
+  // План тем без согласования не дает писать статьи: когда согласует клиент (не система, решение 1267), это его действие и оно не прячется в раскрытии.
   const strategy = useBlock(() => api.getStrategy(), [api], Boolean(me.site) && canDecide);
   const plan = strategy.status === "ready" ? planSummary(strategy.data) : null;
-  if (plan?.kind === "ok" && !plan.approved) {
+  if (plan?.kind === "ok" && !plan.approved && !plan.auto) {
     // устаревший план согласовать нельзя: сначала владелец собирает его заново
     if (plan.stale) extra.push({ key: "plan", title: "План тем нужно собрать заново", note: "После сборки изменились данные. Соберите план и согласуйте: пока он не согласован, статьи по нему не пишутся.", link: "/strategy", linkText: "Открыть план" });
     else if (plan.topics > 0) extra.push({ key: "plan", title: "План тем ждет вашего согласования", note: "Пока план не согласован, статьи по нему не пишутся.", link: "/strategy", linkText: "Согласовать план" });

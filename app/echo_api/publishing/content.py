@@ -587,6 +587,12 @@ CHANNEL_HOSTS = {"max": ("max.ru",), "vk": ("vk.com", "vk.ru"), "ok": ("ok.ru",)
 MAX_MANUAL_URL = 990
 
 
+def threads_size(text: str) -> int:
+    """Консервативный подсчет Threads совпадает с проверкой адаптера и статей."""
+    return sum(len(c.encode("utf-8")) if ord(c) >= 0x1F000 or 0x2600 <= ord(c) <= 0x27BF
+               or ord(c) in (0x200D, 0xFE0F, 0x20E3) else 1 for c in text)
+
+
 def clean_manual_url(url) -> str:
     """Адрес вышедшего материала: только https, имя хоста, без логина и пароля, без пробелов и управляющих знаков.
     Ссылка потом показывается клиенту как гиперссылка, поэтому схема javascript: и подобное отсекаются здесь."""
@@ -694,7 +700,7 @@ def manual_material(db: Session, client_id, publication_id, *, secret: bytes | N
                               channel=pub.channel, secret=secret)
     except ValueError as e:  # VariantError: нет метки или адрес статьи не на сайте клиента
         raise ManualError("variant_invalid", str(e)) from None
-    if pub.channel == "threads" and len(body.encode("utf-16-le")) // 2 > 500:
+    if pub.channel == "threads" and threads_size(body) > 500:
         raise ManualError("text_too_long", "текст Threads со ссылкой длиннее 500 знаков")
     return ManualMaterial(pub.id, art.id, pub.channel, art.title, art.meta_description, body, sha256_text(body))
 

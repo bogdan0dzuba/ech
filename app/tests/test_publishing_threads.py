@@ -205,3 +205,39 @@ def test_channel_extension_does_not_enable_import_registry():
     assert item().channel == "threads"
     with pytest.raises(ValueError):
         item(channel="other")
+
+
+@pytest.mark.parametrize("failure", [
+    httpx.ConnectError("secret"), httpx.ReadTimeout("secret"), RuntimeError("secret"),
+    (429, {}), (403, {}), (500, {}), (200, {"error": {}}), (200, {}),
+])
+def test_every_post_read_failure_keeps_id(failure):
+    adapter, calls = channel([(200, {"id": "456"}), (200, {"status": "FINISHED"}),
+                              (200, {"id": "789"}), failure])
+    with pytest.raises(UnknownNeedsHuman) as caught:
+        adapter.publish(item())
+    assert caught.value.external_id == "789"
+    assert "secret" not in str(caught.value)
+    assert len(calls) == 4
+    adapter.close()
+
+
+@pytest.mark.parametrize("error", [
+    {"code": 1, "is_transient": True}, {"code": 2}, {"code": 999, "is_transient": True}, {},
+])
+def test_graph_transient_publish_never_retries(error):
+    adapter, calls = channel([(200, {"id": "456"}), (200, {"status": "FINISHED"}),
+                              (400, {"error": error})])
+    with pytest.raises(Unknown):
+        adapter.publish(item())
+    assert len(calls) == 3
+    adapter.close()
+
+
+def test_graph_explicit_permission_denial():
+    adapter, calls = channel([(200, {"id": "456"}), (200, {"status": "FINISHED"}),
+                              (400, {"error": {"code": 200, "is_transient": False}})])
+    with pytest.raises(Rejected):
+        adapter.publish(item())
+    assert len(calls) == 3
+    adapter.close()

@@ -42,7 +42,7 @@ def test_publisher_sends_only_verified_telegram_cover(db, case):
     assert c.approve_variant(db, cid, aid, "tg", var.content_sha256, user_id=None, role="client", now=T0)
     site = pub(db, aid)
     site.status, site.url = "published", "https://kuhni.ru/kak-vybrat/"
-    db.add(media_row(cid, aid, "inline", data=b"inline"))
+    db.add(media_row(cid, aid, "inline", data=b"inline", corrupt=case == "cover"))
     if case != "inline":
         db.add(media_row(cid, aid, "cover", width=4000 if case == "wide" else 1200,
                          height=1 if case == "wide" else 630, corrupt=case == "corrupt"))

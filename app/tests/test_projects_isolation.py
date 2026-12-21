@@ -387,6 +387,7 @@ ISOLATION = {
     # решения по файлам блога echo-ai.tech (решение 895, часть 5а): пишет сверка выкладки (echo-ctl), решает админка
     "repo_blob_approval": WORKER + " (сверка выкладки блога echo-ai.tech, echo-ctl site-blog-decide)",
     # бот и канал Telegram клиента (Issue #109): кабинет по client_id из current, токен читает публикатор
+    "social_autopost": ROUTE + " (согласие владельца); проверка при отправке: " + WORKER,
     "tg_channel": ROUTE + " (подключение Telegram); чтение токена: " + WORKER,
 }
 

@@ -46,6 +46,11 @@ export const ACTION_LABEL: Record<string, string> = {
   "domain_move.prepare": "Подготовлена карточка для нового домена",
   "domain_move.activate": "Выдан доступ к новому домену",
   "domain_move.cancel": "Подготовка нового домена отменена",
+  "client.stall_seen": "Замечен застой в ходе работы клиента",
+  "client.stall_cleared": "Застой клиента снят",
+  "client.stall_alert": "Команде отправлено оповещение о застое",
+  "client.stall_alert_failed": "Оповещение о застое не отправлено",
+  "client.stall_scan": "Последняя проверка застоев",
 };
 
 const GROUPS = [

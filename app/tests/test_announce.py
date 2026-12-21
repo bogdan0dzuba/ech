@@ -1,0 +1,130 @@
+"""Сборка анонса из текста статьи (publishing/announce.py): только слова статьи, без сумм, призывов купить и адресов."""
+import pytest
+
+from echo_api import telegram_publisher as tp
+from echo_api.publishing import announce
+from echo_api.publishing.marker import article_link
+
+LINK = article_link("https://kuhni.ru/kak-vybrat/", "tg", "0" * 24)
+TITLE = "Как выбрать кухню: таблица размеров"
+DESC = "Разбираем, как снять размеры помещения и не ошибиться с высотой верхних шкафов."
+BODY = """## Замер
+
+Начните с длины стены у пола и у потолка: в старых домах они расходятся на 2-3 см. Меньшее число и берите за основу.
+
+- пункт списка
+
+| a | b |
+|---|---|
+| 1 | 2 |
+
+Высоту верхних шкафов считают от столешницы, а не от пола. Обычно между ними оставляют 60 см.
+
+```
+код не попадает в анонс.
+```
+
+Третий абзац рассказывает про [вытяжку](https://kuhni.ru/vytyazhka/) и розетки рядом с ней.
+"""
+
+
+def make(title=TITLE, desc=DESC, body=BODY, channel="tg"):
+    return announce.build(title, desc, body, channel, link_len=announce.utf16(LINK))
+
+
+def test_text_is_title_description_and_plain_paragraphs_with_one_link():
+    text = make()
+    assert text.split("\n\n") == [
+        "**%s**" % TITLE, DESC,
+        "Начните с длины стены у пола и у потолка: в старых домах они расходятся на 2-3 см. "
+        "Меньшее число и берите за основу.",
+        "Высоту верхних шкафов считают от столешницы, а не от пола. Обычно между ними оставляют 60 см.",
+        "Третий абзац рассказывает про вытяжку и розетки рядом с ней.",
+        "Читать статью: {{article_url}}"]
+    plain, entities = tp.prepare_text(text.replace("{{article_url}}", LINK))
+    assert plain.endswith("Читать статью: " + LINK) and len(entities) == 1
+
+
+@pytest.mark.parametrize("bad", [
+    "Кухня стоит от 85 000 рублей.", "Замер обойдется в 1500 за выезд.", "Доставка 900 ₽.", "Цена от $300.",
+    "Закажите замер сегодня.", "Купить такую кухню несложно.", "Можно заказать проект.", "Подробности на kuhni.ru.",
+    "Пишите на info@example.com.", "Звоните +7 (900) 123-45-67.", "Формула a*b важна.", "Смотрите #кухни.",
+    "Бюджетные кухни укладываются в 80-120 тысяч.", "Средний чек составляет 150 000.", "Диван за 90 тысяч.",
+    "Замер стоит полторы тысячи.", "Мастер берет 2000 за метр.", "Скидка 20%.", "Кухня 45 т.р. под ключ.",
+    "Всего 990 в месяц.", "Уход 300/мес без договора.",
+    "Акция действует до 31 декабря.",
+    "Оставьте заявку.", "Запишитесь на замер.", "Оформите рассрочку.", "Смотрите кухни.рф в разделе кухонь.",
+    "Есть example.shop для этого.", "Есть example.info для этого.", "Есть ya.cc для этого.", "Есть kuhni.su тут.",
+    "Есть kuhni.by тут.", "Номер 555-35-35 для связи.", "Обычно просят 85000 сразу.", "Работа 900 за выезд мастера.",
+    "Как видно из таблицы, высота разная.", "Размеры есть на рис. 2.", "Подробности см. в таблице.",
+    "На схеме ниже показаны розетки.", "Таким образом, высота выбрана.",
+    "Картинка ![план](https://kuhni.ru/a.png) тут.",
+    "Фирма A&#64;B тоже подойдет.", "Вот {{article_url}} еще раз.", "Откройте https://a.example/b.",
+    "Текст [club1|Имя] здесь.",
+])
+def test_bad_sentence_stops_its_paragraph_and_never_gets_out(bad):
+    text = make(body="Первое предложение абзаца о замере помещения перед покупкой мебели. %s Хвост без начала.\n\n"
+                     "Следующий абзац целиком про высоту шкафов и столешницы, он остается в анонсе." % bad)
+    assert bad not in text and "Хвост" not in text
+    assert "Первое предложение" in text and "Следующий абзац" in text
+
+
+@pytest.mark.parametrize("good", [
+    "Столешница длиной 1200 мм подходит почти всем.", "В 2026 году размеры не поменялись.",
+    "Меньшее из двух чисел, 60 см. По нему и считайте.", "Между «верхом» и столешницей 60 см &mdash; это норма.",
+])
+def test_ordinary_sentence_with_numbers_stays(good):
+    text = make(body="Первое предложение абзаца о замере помещения для новой мебели. %s Хвост тоже остается." % good)
+    assert good.split()[0] in text and "Хвост тоже остается." in text and "&mdash;" not in text
+
+
+def test_year_in_title_is_not_a_price():
+    title = "Сколько стоит кухня в 2026 году"
+    assert make(title=title).startswith("**%s**" % title)
+    assert "Сколько" not in make(title="Сколько стоит кухня в 2026 году: от 90")
+
+
+def test_indented_code_and_list_tail_are_not_text():
+    tail = "Абзац с отступом под пунктом списка не должен попасть в анонс статьи."
+    text = make(body="- пункт\n\n  %s\n\n    %s\n\n\t%s\n\n• %s\n\n%s" % (tail, tail, tail, tail, BODY))
+    assert "отступом" not in text and "Начните с длины" in text
+
+
+def test_description_equal_to_title_is_said_once():
+    assert make(desc=TITLE + ".").count("таблица размеров") == 1
+
+
+def test_title_or_description_with_offer_is_left_out():
+    text = make(title="Как заказать кухню", desc="Кухни от 50 000 руб.")
+    assert "заказать" not in text and "руб" not in text and text.startswith("Начните с длины")
+
+
+def test_description_repeated_by_first_paragraph_is_said_once():
+    text = make(body=DESC + " Дальше идет подробный разбор замеров с примерами для угловых помещений.\n\n" + BODY)
+    assert text.count("Разбираем, как снять размеры") == 1 and "подробный разбор" in text
+
+
+def test_abbreviation_and_initials_do_not_cut_sentence():
+    assert announce.sentences("В 2020 г. Москва выросла. По данным И. Иванова так.") == [
+        "В 2020 г. Москва выросла.", "По данным И. Иванова так."]
+
+
+@pytest.mark.parametrize("channel,limit", [("tg", 1000), ("vk", 1500)])
+def test_length_stays_inside_limit_with_link(channel, limit):
+    long = "\n\n".join("Предложение номер%s рассказывает про %s и детали %s." % ("ы" * i, "слово " * 30, "ф" * i)
+                       for i in range(1, 30))
+    text = make(body=long, desc="О" * 299 + ".", channel=channel).replace("**", "")
+    assert announce.MIN_LEN <= announce.utf16(text.replace("{{article_url}}", LINK)) <= limit
+
+
+@pytest.mark.parametrize("title,desc,body", [
+    (TITLE, "", ""), (TITLE, "", "- только\n- список"), ("", "", "Коротко."), (TITLE, "", "Кухня стоит 100 000 руб."),
+])
+def test_nothing_to_say_is_refused_not_invented(title, desc, body):
+    with pytest.raises(announce.NoText):
+        make(title, desc, body)
+
+
+def test_control_and_direction_marks_never_get_out():
+    text = make(body="Обычное предложение про кухню и ее размеры без знаков. Плохое \u202e предложение.\n\n" + BODY)
+    assert "\u202e" not in text

@@ -1673,6 +1673,7 @@ class ArticleVariant(Base):
         ForeignKeyConstraint(["article_id", "client_id"], ["article.id", "article.client_id"], ondelete="CASCADE",
                              name="fk_article_variant_article"),
         CheckConstraint("channel IN %s AND channel <> 'site'" % CHANNELS, name="ck_article_variant_channel"),
+        CheckConstraint("origin IN ('import', 'auto')", name="ck_article_variant_origin"),
     )
     id: Mapped[uuid.UUID] = _id()
     client_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("client.id", ondelete="CASCADE"))
@@ -1681,10 +1682,31 @@ class ArticleVariant(Base):
     body: Mapped[str] = mapped_column(Text)
     body_sha256: Mapped[str] = mapped_column(String(64))  # хеш body при импорте: публикатор сверяет перед отправкой
     content_sha256: Mapped[str] = mapped_column(String(64))
+    # import: анонс из репозитория статей; auto: сервер собрал его из вышедшей статьи (publishing/announce.py)
+    origin: Mapped[str] = mapped_column(String(8), default="import", server_default="import")
     approved_sha256: Mapped[str | None] = mapped_column(String(64), nullable=True)
     approved_at: Mapped[datetime | None] = _ts(nullable=True)
     approved_by: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("app_user.id", ondelete="SET NULL"), nullable=True)
     created_at: Mapped[datetime] = _ts(default=now)
+    updated_at: Mapped[datetime] = _ts(default=now)
+
+
+class ChannelAutopost(Base):
+    """Разрешение клиента публиковать анонсы в его канал без согласования каждого (Issue #1131). Дается один раз при
+    подтверждении канала, выключается переключателем. Действует только для площадки target и сайта site_url: сменили
+    канал или сайт, нужно новое.
+    since: с какого момента; статьи, вышедшие на сайте раньше, сами в канал не уходят."""
+
+    __tablename__ = "channel_autopost"
+    __table_args__ = (CheckConstraint("channel IN ('tg', 'vk')", name="ck_channel_autopost_channel"),
+                      CheckConstraint("target <> ''", name="ck_channel_autopost_target"))
+    client_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("client.id", ondelete="CASCADE"), primary_key=True)
+    channel: Mapped[str] = mapped_column(String(8), primary_key=True)
+    enabled: Mapped[bool] = mapped_column(Boolean)
+    target: Mapped[str] = mapped_column(String(255))
+    site_url: Mapped[str] = mapped_column(String(255))  # адрес сайта на момент разрешения
+    since: Mapped[datetime] = _ts()
+    updated_by: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("app_user.id", ondelete="SET NULL"), nullable=True)
     updated_at: Mapped[datetime] = _ts(default=now)
 
 

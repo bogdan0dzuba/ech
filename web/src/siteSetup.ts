@@ -215,15 +215,18 @@ export const common = (s: SiteSetup): SiteSetupAction[] => s.offer.actions.filte
 /** На что еще нет согласия (появился блог, доступ к WordPress или изменился текст): просим отдельно, само не включается. */
 export function missingConsent(s: SiteSetup): SiteSetupAction[] {
   if (!s.consent) return [];
-  const same = s.consent.version === s.offer.version;
-  return common(s).filter((a) => !same || !s.consent!.actions.includes(a.code));
+  return common(s).filter((a) => consentStale(s) || !s.consent!.actions.includes(a.code));
 }
 
-/** Список для запуска: показанное сейчас и прежнее согласие. Новый счетчик поверх чужого и «это аккаунт клиента» только по
- * отдельной кнопке: иначе прежнее подтверждение ушло бы и для нового аккаунта. */
-export function startActions(s: SiteSetup, add: string[] = []): string[] {
-  const kept = s.consent && s.consent.version === s.offer.version ? s.consent.actions.filter((a) => a !== COUNTER_NEW && a !== ACCOUNT_CHECKED) : [];
-  return [...new Set([...common(s).map((a) => a.code), ...kept, ...add])];
+/** Текст действий с тех пор изменился: прежнее согласие в новую версию не переносится, список показываем заново. */
+export const consentStale = (s: SiteSetup): boolean => s.consent !== null && s.consent.version !== s.offer.version;
+
+/** Что отправляет кнопка: прежнее согласие и add, то есть ровно то, что написано у этой кнопки. Предложенное сервером, но не
+ * показанное рядом, сюда не попадает: его разрешают отдельно (missingConsent). Новый счетчик поверх чужого и «это аккаунт
+ * клиента» только по своей кнопке: иначе прежнее подтверждение ушло бы и для нового аккаунта. */
+export function startActions(s: SiteSetup, add: string[]): string[] {
+  const kept = s.consent && !consentStale(s) ? s.consent.actions.filter((a) => a !== COUNTER_NEW && a !== ACCOUNT_CHECKED) : [];
+  return [...new Set([...kept, ...add])];
 }
 
 const ACTION: Record<string, string> = {

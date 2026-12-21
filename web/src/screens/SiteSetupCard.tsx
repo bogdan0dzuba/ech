@@ -1,12 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { useApi } from "../api/context";
-import type { SiteSetup, SiteSetupOp } from "../api/types";
+import type { SiteSetup, SiteSetupAction, SiteSetupOp } from "../api/types";
 import { beginConnect } from "../auth/login";
 import { useMe, useSession } from "../auth/session";
 import { CONNECTIONS_PATH } from "../connectReturn";
 import { isOwner } from "../roles";
-import { badge, codeSteps, common, developerTask, INSTALL_REPO, missingConsent, needText, opView, pluginSteps, setupErrorText, snippet, startActions, STEPS } from "../siteSetup";
+import { badge, codeSteps, common, consentStale, developerTask, INSTALL_REPO, missingConsent, needText, opView, pluginSteps, setupErrorText, snippet, startActions, STEPS } from "../siteSetup";
 import { Badge, Banner, fmtDate, toast } from "../ui/kit";
 import { CopyForAi } from "./CopyForAi";
 import { CopyButton } from "./ProviderGuide";
@@ -98,7 +98,7 @@ export function SiteSetupCard() {
 
   const mark = badge(data);
   const yandex = () => void beginConnect(api, CONNECTIONS_PATH).catch((e) => setError(setupErrorText(e)));
-  const start = (add: string[] = []) => void act(() => api.startSiteSetup(data.offer.version, startActions(data, add)), "Начали: работаем дальше сами");
+  const start = (add: string[]) => void act(() => api.startSiteSetup(data.offer.version, startActions(data, add)), "Начали: работаем дальше сами");
   const check = () => void act(() => api.checkSiteSetup());
   const choose = (id: string) =>
     void act(async () => {
@@ -135,8 +135,9 @@ export function SiteSetupCard() {
       ) : data.status === "expired" ? (
         <div className="stack">
           <p>За 30 дней настройка не завершилась, и мы перестали проверять сайт. Нажмите «Продолжить», когда будете готовы.</p>
+          {consentStale(data) && <Consent title="Список действий изменился. Нажимая «Продолжить», вы разрешаете нам:" list={common(data)} />}
           <div className="row">
-            <button type="button" className="btn primary" disabled={lock} onClick={() => start()}>
+            <button type="button" className="btn primary" disabled={lock} onClick={() => start(consentStale(data) ? common(data).map((a) => a.code) : [])}>
               Продолжить
             </button>
           </div>
@@ -162,8 +163,23 @@ export function SiteSetupCard() {
   );
 }
 
+/** Показанный список: кнопка рядом отправляет ровно его. */
+function Consent({ title, list }: { title: string; list: SiteSetupAction[] }) {
+  if (!list.length) return null;
+  return (
+    <div className="stack small" style={{ gap: 6 }}>
+      <b>{title}</b>
+      <ul style={{ margin: 0, paddingLeft: 18 }}>
+        {list.map((a) => (
+          <li key={a.code}>{a.text}</li>
+        ))}
+      </ul>
+    </div>
+  );
+}
+
 /** До запуска: что именно сделаем и на что человек соглашается. Запрос в репозиторий отмечается отдельно. */
-function StartBlock({ data, owner, lock, onYandex, onStart }: { data: SiteSetup; owner: boolean; lock: boolean; onYandex: () => void; onStart: (add?: string[]) => void }) {
+function StartBlock({ data, owner, lock, onYandex, onStart }: { data: SiteSetup; owner: boolean; lock: boolean; onYandex: () => void; onStart: (add: string[]) => void }) {
   const [repo, setRepo] = useState(false);
   const separate = data.offer.actions.find((a) => a.code === INSTALL_REPO);
   const list = common(data);
@@ -183,16 +199,7 @@ function StartBlock({ data, owner, lock, onYandex, onStart }: { data: SiteSetup;
         </>
       ) : (
         <>
-          {list.length > 0 && (
-            <div className="stack" style={{ gap: 6 }}>
-              <b>Нажимая «Настроить сайт», вы разрешаете нам:</b>
-              <ul className="small" style={{ margin: 0, paddingLeft: 18 }}>
-                {list.map((a) => (
-                  <li key={a.code}>{a.text}</li>
-                ))}
-              </ul>
-            </div>
-          )}
+          <Consent title="Нажимая «Настроить сайт», вы разрешаете нам:" list={list} />
           {separate && owner && (
             <label className="row small" style={{ alignItems: "flex-start", flexWrap: "nowrap" }}>
               <input type="checkbox" checked={repo} onChange={(e) => setRepo(e.target.checked)} />
@@ -201,7 +208,7 @@ function StartBlock({ data, owner, lock, onYandex, onStart }: { data: SiteSetup;
           )}
           {owner && (
             <div className="row">
-              <button type="button" className="btn primary" disabled={lock} onClick={() => onStart(repo ? [INSTALL_REPO] : [])}>
+              <button type="button" className="btn primary" disabled={lock} onClick={() => onStart([...list.map((a) => a.code), ...(repo ? [INSTALL_REPO] : [])])}>
                 Настроить сайт
               </button>
             </div>
@@ -212,12 +219,13 @@ function StartBlock({ data, owner, lock, onYandex, onStart }: { data: SiteSetup;
   );
 }
 
-function Active({ data, plugin, lock, onYandex, onStart, onCheck, onChoose }: { data: SiteSetup; plugin: string; lock: boolean; onYandex: () => void; onStart: (add?: string[]) => void; onCheck: () => void; onChoose: (id: string) => void }) {
+function Active({ data, plugin, lock, onYandex, onStart, onCheck, onChoose }: { data: SiteSetup; plugin: string; lock: boolean; onYandex: () => void; onStart: (add: string[]) => void; onCheck: () => void; onChoose: (id: string) => void }) {
   const needs = data.needs.map((n) => ({ need: n, text: needText(n, data) }));
   // Главная кнопка одна: у первой причины, где человек может что-то сделать; остальные причины строками ниже.
   const main = needs.find((x) => x.text.act !== null) ?? needs[0];
   const rest = needs.filter((x) => x !== main);
   const extra = missingConsent(data);
+  const stale = consentStale(data); // сначала согласие на новый текст (список ниже), затем кнопки с отдельным действием
   const [chosen, setChosen] = useState<string | null>(null);
   const a = main?.text.act ?? null;
   return (
@@ -280,7 +288,7 @@ function Active({ data, plugin, lock, onYandex, onStart, onCheck, onChoose }: { 
                 {a.label}
               </a>
             )}
-            {a?.kind === "start" && (
+            {a?.kind === "start" && !stale && (
               <button type="button" className="btn primary" disabled={lock} onClick={() => onStart(a.add ? [a.add] : [])}>
                 {a.label}
               </button>
@@ -317,14 +325,9 @@ function Active({ data, plugin, lock, onYandex, onStart, onCheck, onChoose }: { 
       )}
       {extra.length > 0 && (
         <div className="stack small" style={{ gap: 6 }} data-extra-consent>
-          <b>Можем сделать еще, если разрешите</b>
-          <ul style={{ margin: 0, paddingLeft: 18 }}>
-            {extra.map((x) => (
-              <li key={x.code}>{x.text}</li>
-            ))}
-          </ul>
+          <Consent title={stale ? "Список действий изменился. Нажимая «Разрешить», вы разрешаете нам:" : "Можем сделать еще, если разрешите"} list={extra} />
           <div className="row">
-            <button type="button" className="btn sm" disabled={lock} onClick={() => onStart()}>
+            <button type="button" className="btn sm" disabled={lock} onClick={() => onStart(extra.map((x) => x.code))}>
               Разрешить
             </button>
           </div>

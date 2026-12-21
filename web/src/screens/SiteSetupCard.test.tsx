@@ -173,7 +173,7 @@ describe("Настройка сайта: что нужно от человека
     const extra = { code: "install_blog", text: "Поставить счетчик на ваш блог.", separate: false };
     show(active({ status: "done", offer: { version: "v1", actions: [extra] } }), { startSiteSetup });
     await userEvent.click(await screen.findByRole("button", { name: "Разрешить" }));
-    expect(startSiteSetup).toHaveBeenCalledWith("v1", ["install_blog", "counter_create", "webmaster_add"]);
+    expect(startSiteSetup).toHaveBeenCalledWith("v1", ["counter_create", "webmaster_add", "install_blog"]);
   });
 
   it("проверка слишком часто: понятная причина, а не код", async () => {
@@ -211,6 +211,47 @@ describe("Настройка сайта: журнал и отмена", () => {
     expect((screen.getByRole("button", { name: "Отменить изменение" }) as HTMLButtonElement).disabled).toBe(false);
   });
 
+  const wp = { code: "install_wordpress", text: "Передать номер плагину.", separate: false };
+  const grown = { version: "v1", actions: [...ACTIONS, wp] };
+
+  it("срок вышел, появилось новое действие: «Продолжить» его не разрешает", async () => {
+    const startSiteSetup = vi.fn().mockResolvedValue(active());
+    show(active({ status: "expired", offer: grown }), { startSiteSetup });
+    await userEvent.click(await screen.findByRole("button", { name: "Продолжить" }));
+    expect(startSiteSetup).toHaveBeenCalledWith("v1", ["counter_create", "webmaster_add"]);
+  });
+
+  it("срок вышел, текст действий сменился: сначала показываем весь список, отдельные действия в него не входят", async () => {
+    const startSiteSetup = vi.fn().mockResolvedValue(active());
+    show(active({ status: "expired", offer: { ...grown, version: "v2" }, consent: { ...consent, actions: ["webmaster_add", "install_repo"] } }), { startSiteSetup });
+    const go = await screen.findByRole("button", { name: "Продолжить" });
+    for (const a of [ACTIONS[0], ACTIONS[1], wp]) expect(screen.getByText(a.text)).toBeTruthy();
+    expect(screen.queryByText(ACTIONS[2].text)).toBeNull();
+    await userEvent.click(go);
+    expect(startSiteSetup).toHaveBeenCalledWith("v2", ["counter_create", "webmaster_add", "install_wordpress"]);
+  });
+
+  it.each([
+    ["check_account", "Это аккаунт клиента", ["account_checked"]],
+    ["counter_failed", "Повторить", []],
+    ["foreign_counter", "Создать новый счетчик", ["counter_new"]],
+  ])("кнопка причины %s разрешает только свое, новое действие ждет «Разрешить»", async (code, name, add) => {
+    const startSiteSetup = vi.fn().mockResolvedValue(active());
+    show(active({ needs: [need(code)], offer: grown }), { startSiteSetup });
+    await userEvent.click(await screen.findByRole("button", { name }));
+    expect(startSiteSetup).toHaveBeenCalledWith("v1", ["counter_create", "webmaster_add", ...add]);
+  });
+
+  it("текст действий сменился посреди настройки: сначала «Разрешить» с новым списком, потом кнопка причины", async () => {
+    const startSiteSetup = vi.fn().mockResolvedValue(active());
+    show(active({ needs: [need("check_account")], offer: { ...grown, version: "v2" } }), { startSiteSetup });
+    const allow = await screen.findByRole("button", { name: "Разрешить" });
+    expect(screen.getByText(wp.text)).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Это аккаунт клиента" })).toBeNull();
+    await userEvent.click(allow);
+    expect(startSiteSetup).toHaveBeenCalledWith("v2", ["counter_create", "webmaster_add", "install_wordpress"]);
+  });
+
   it("срок вышел: «Продолжить» запускает тот же список", async () => {
     const startSiteSetup = vi.fn().mockResolvedValue(active());
     show(active({ status: "expired" }), { startSiteSetup });
@@ -242,7 +283,7 @@ describe("Настройка сайта: тексты и ответ сервер
 
   it("«это аккаунт клиента» уходит только по своей кнопке, прежнее подтверждение само не повторяется", async () => {
     const kept = { ...consent, actions: ["webmaster_add", "account_checked"] };
-    expect(startActions(active({ consent: kept }))).toEqual(["counter_create", "webmaster_add"]);
+    expect(startActions(active({ consent: kept }), [])).toEqual(["webmaster_add"]);
     const startSiteSetup = vi.fn().mockResolvedValue(active());
     show(active({ needs: [need("check_account")] }), { startSiteSetup });
     await userEvent.click(await screen.findByRole("button", { name: "Это аккаунт клиента" }));
@@ -262,8 +303,8 @@ describe("Настройка сайта: тексты и ответ сервер
   });
 
   it("старая версия согласия: прежний список не переносится", () => {
-    expect(startActions(active({ consent: { ...consent, version: "v0", actions: ["install_repo", "counter_new"] } }))).toEqual(["counter_create", "webmaster_add"]);
-    expect(startActions(active({ consent: { ...consent, actions: ["counter_new", "install_repo"] } }))).toEqual(["counter_create", "webmaster_add", "install_repo"]);
+    expect(startActions(active({ consent: { ...consent, version: "v0", actions: ["install_repo", "counter_new"] } }), ["webmaster_add"])).toEqual(["webmaster_add"]);
+    expect(startActions(active({ consent: { ...consent, actions: ["counter_new", "install_repo"] } }), [])).toEqual(["install_repo"]);
   });
 
   it("ответ сервера: чужая ссылка отбрасывается, незнакомое состояние не считается успехом", () => {

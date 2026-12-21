@@ -106,6 +106,16 @@ SCREEN_PREFIXES = ("connect", "deletion", "brief")
 # в список только PR полного уровня, где приемка подтвердила условия §1а для этого модуля.
 MEDIUM_APP_MODULES: frozenset = frozenset()
 LIGHT_ROOT_MD = re.compile(r"^[^/]+\.md$")
+# Легкий уровень по СОДЕРЖАНИЮ для статических ресурсов (решение по PR 1200, REVIEW-TIERS §1б). Путь `site/` и `web/public/`
+# остается полным, но файл получает легкий, если он только растровая картинка или шрифт в каталоге ресурсов, либо
+# единственное изменение в нем это подъем номера версии ресурса `имя.ext?v=N` (сброс кеша), строка в строку.
+# SVG и все исполняемое (js, css, html, mjs) картинкой не считаются: svg может нести скрипт. Переименование, удаление и
+# файл без patch (большой или двоичный сверх лимита API) легким не бывает.
+ASSET_DIRS = ("site/assets/", "site/static/", "site/client-assets/", "web/public/")
+ASSET_EXT = frozenset({".png", ".jpg", ".jpeg", ".webp", ".gif", ".ico", ".woff2"})
+VERSION_DIRS = ("site/", "web/public/")
+ASSET_VERSION = re.compile(r"(\.[A-Za-z0-9]{2,5}\?v=)(\d{1,6})(?![0-9A-Za-z])")
+MAX_VERSION_LINES = 20
 
 
 def path_floor(path: str) -> str:
@@ -134,11 +144,48 @@ def path_floor(path: str) -> str:
     return "полный"
 
 
-def floor_level(paths: list[str]) -> str:
-    """Нижняя граница по всем файлам PR; пустой список (список файлов не получен) это полный."""
+def floor_level(paths: list[str], light: frozenset | set = frozenset()) -> str:
+    """Нижняя граница по всем файлам PR; пустой список (список файлов не получен) это полный. light: пути, которые по
+    содержанию изменения признаны статическими ресурсами (static_asset_change) и получают легкий уровень."""
     if not paths:
         return "полный"
-    return max((path_floor(p) for p in paths), key=RANK.__getitem__)
+    return max(("легкий" if p in light else path_floor(p) for p in paths), key=RANK.__getitem__)
+
+
+def version_bump_only(patch: str) -> bool:
+    """True, если в patch файла изменены только номера версии ресурса `имя.ext?v=N` (N растет), все остальное в строках
+    то же. Строки без пары, пустой patch, пометка «нет перевода строки» и больше MAX_VERSION_LINES пар: False."""
+    lines = patch.split("\n")
+    if any(x.startswith("\\") for x in lines):
+        return False
+    gone = [x[1:] for x in lines if x.startswith("-")]
+    came = [x[1:] for x in lines if x.startswith("+")]
+    if not gone or len(gone) != len(came) or len(gone) > MAX_VERSION_LINES:
+        return False
+    for was, now in zip(gone, came):
+        a, b = list(ASSET_VERSION.finditer(was)), list(ASSET_VERSION.finditer(now))
+        if not a or len(a) != len(b):
+            return False
+        if ASSET_VERSION.sub(lambda m: m.group(1) + "#", was) != ASSET_VERSION.sub(lambda m: m.group(1) + "#", now):
+            return False
+        if any(int(y.group(2)) < int(x.group(2)) for x, y in zip(a, b)) or not any(
+                int(y.group(2)) > int(x.group(2)) for x, y in zip(a, b)):
+            return False
+    return True
+
+
+def static_asset_change(f: dict) -> bool:
+    """Один файл PR (запись API pulls/files) это изменение только статического ресурса: растровая картинка или шрифт в
+    каталоге ресурсов (добавлена или заменена) либо подъем версии `?v=N` в файле под site/ или web/public/."""
+    name = f.get("filename") or ""
+    if not name or f.get("previous_filename") or name.startswith("/") or ".." in name.split("/"):
+        return False
+    status = f.get("status")
+    ext = "." + name.rsplit(".", 1)[-1].lower() if "." in name.rsplit("/", 1)[-1] else ""
+    if status in ("added", "modified") and name.startswith(ASSET_DIRS) and ext in ASSET_EXT:
+        return True
+    return (status == "modified" and name.startswith(VERSION_DIRS) and isinstance(f.get("patch"), str)
+            and version_bump_only(f["patch"]))
 
 
 def _t(value: str) -> str:
@@ -329,6 +376,8 @@ class Gate:
         self.api, self.pr = api, pr
         self.head = pr["head"]["sha"].lower()
         self.paths = sorted({p for f in files for p in (f.get("filename"), f.get("previous_filename")) if p})
+        # пути, легкие по содержанию (статические ресурсы, REVIEW-TIERS §1б); у переименованного файла прежний путь не входит
+        self.light_paths = frozenset(f["filename"] for f in files if static_asset_change(f))
         # API отдает не больше 3000 файлов: если список короче числа файлов PR, часть путей не видна, уровень полный
         self.files_complete = len(files) == pr.get("changed_files", len(files))
         self.commit_shas = {c["sha"].lower() for c in commits}
@@ -352,7 +401,7 @@ class Gate:
 
     # --- уровень
     def level(self) -> tuple[str, list[str]]:
-        floor = floor_level(self.paths) if self.files_complete else "полный"
+        floor = floor_level(self.paths, self.light_paths) if self.files_complete else "полный"
         declared = body_level(self.pr.get("body"))
         heads = set(self.lineage(self.head))
         raised = [v.level for v in self.verdicts if v.head in heads and v.level]
@@ -360,6 +409,10 @@ class Gate:
         info = ["уровень «%s» (по путям файлов не ниже «%s»%s, в описании PR «%s»%s)" % (
             level, floor, "" if self.files_complete else ": список файлов неполон", declared,
             ", приемщики: " + ", ".join(sorted(set(raised))) if raised else "")]
+        lifted = sorted(p for p in self.light_paths if path_floor(p) != "легкий")
+        if lifted and self.files_complete:
+            info.append("легкий по содержанию (только статические ресурсы, §1б): %s" % ", ".join(lifted[:10])
+                        + (" и еще %d" % (len(lifted) - 10) if len(lifted) > 10 else ""))
         return level, info
 
     # --- принятые переносы и роли на SHA

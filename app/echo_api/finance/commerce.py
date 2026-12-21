@@ -136,6 +136,14 @@ def _pauses(events, stopped, stopped_at, on, first_day):
     result = []
     start = None
     for day, is_stop in events:
+        if day > on:
+            # При сверке прошлого месяца следующая запись о возобновлении
+            # подтверждает паузу до конца месяца. Будущие дни не начисляем.
+            if not start:
+                break
+            if is_stop:
+                continue  # переход с паузы на закрытие не прерывает остановку
+            return [*result, (start, on)]
         if is_stop:
             start = start or day
         elif start:

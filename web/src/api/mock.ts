@@ -1464,11 +1464,18 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
   const publicLead = ({ value: _value, ...l }: AuditLead & { value: string }): AuditLead => ({ ...l });
   // Изолированный пример для проверки печати в демо. Утверждение и содержимое живут до перезагрузки.
   const proposalExample = params.get("mock_proposal") === "1";
+  // В двух вкладках демо разделяем только признак отзыва тестовой заявки, без текста и контакта.
+  const revokeKey = proposalExample && params.get("mock_proposal_tabs") === "1" ? "echo.demo.proposal.revoked" : null;
+  const initialRevocation = revokeKey && localStorage.getItem(revokeKey);
   const moveExample = params.get("mock_domain_move") === "1";
   let moveTarget: { id: string; url: string } | null = null;
   const versions: AuditProposal[] = [];
   function demoEvidence(id: string): AuditProposalSource {
     needSuper();
+    if (revokeKey && localStorage.getItem(revokeKey) !== initialRevocation) {
+      const index = demoLeads.findIndex((item) => item.id === id && item.contact_kind === "phone");
+      if (index >= 0) demoLeads.splice(index, 1);
+    }
     const lead = demoLeads.find((item) => item.id === id && item.contact_kind === "phone" && item.status === "in_work");
     if (!proposalExample || !lead) throw new ApiRequestError("not_found", 404);
     return { site: lead.domain, checked_at: lead.checked_at, page_sample: 2,
@@ -2049,10 +2056,13 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       const all = [main, ...state.extraProjects];
       const now = all.find((p) => p.id === state.currentProject) ?? main;
       const role = state.scenario === "member" ? "member" : "owner";
+      const hold = params.get("mock_promotion");
       return {
         user: { id: "u1", display_name: "Иван Петров", yandex_login: state.account.yandexLinked ? "ivan.petrov" : null, email: state.account.email, yandex_linked: state.account.yandexLinked },
         client: { id: now.id, name: now.name, slug: now.id === "c1" ? "ventprom" : now.id, site_off: now.id === "c1" ? siteOff : null },
-        projects: all.map((p) => ({ id: p.id, name: p.name, slug: p.id === "c1" ? "ventprom" : p.id, role, site_url: p.site_url, current: p.id === now.id })),
+        projects: all.map((p) => ({ id: p.id, name: p.name, slug: p.id === "c1" ? "ventprom" : p.id, role, site_url: p.site_url, current: p.id === now.id,
+          ...(p.id === "c1" && ((role === "owner" && (hold === "paused" || hold === "scheduled")) ||
+            (role === "member" && p.id === now.id && hold === "paused")) ? { promotion: hold } : {}) })),
         platform_role: state.scenario === "admin" ? "super_admin" : state.scenario === "staff" ? "admin" : "client",
         membership_role: state.scenario === "member" ? "member" : "owner",
         connections: state.google ? [state.connection, state.google] : [state.connection],
@@ -2169,6 +2179,7 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
         publications: demoAttentionPubs,
         articles: demoAttentionArticles,
         files: demoBlogFiles,
+        exhausted: [],
         counts: {
           unknown: c("unknown").length,
           unknown_needs_human: c("unknown").filter((p) => p.needs_human).length,
@@ -3678,6 +3689,7 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       for (let i = demoLeads.length - 1; i >= 0; i--) {
         const l = demoLeads[i];
         if (l.contact_kind === kind && l.value.toLowerCase().replace(/^@/, "") === v) {
+          if (revokeKey && kind === "phone") localStorage.setItem(revokeKey, crypto.randomUUID());
           demoLeads.splice(i, 1);
           erased++;
         }

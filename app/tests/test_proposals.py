@@ -9,7 +9,7 @@ from test_admin_team import age, login_as, user
 from test_audit_leads import H, make_lead, row
 from test_audit_leads import boss as boss
 
-from echo_api import audit_checks, audit_leads
+from echo_api import audit_checks, audit_leads, proposals, service_package
 from echo_api.main import app
 from echo_api.models import Client, PlatformAuditLog
 from echo_api.proposals import AuditProposal
@@ -63,7 +63,7 @@ def create(boss, rid, content=CONTENT):
     return response.json()
 
 
-def test_snapshot_and_manual_approval_without_contact_or_raw_audit(boss, db, enabled):
+def test_snapshot_and_manual_approval_without_contact_or_raw_audit(boss, db, enabled, monkeypatch):
     rid = report(db)
     original = boss.get(path(rid))
     assert original.status_code == 200 and original.headers["cache-control"] == "no-store"
@@ -81,9 +81,13 @@ def test_snapshot_and_manual_approval_without_contact_or_raw_audit(boss, db, ena
     assert draft["created_at"] and draft["author"] and draft["approved_at"] is None
     assert draft["content"] == CONTENT and draft["source"] == source
     approve_path = f"{path(rid)}/{draft['id']}/approve"
+    stamp = datetime.now(service_package.MSK)
+    monkeypatch.setattr(proposals, "now", lambda: stamp)
     confirmed = boss.post(approve_path, headers=H)
     assert confirmed.status_code == 200
     approved = confirmed.json()
+    assert approved["created_at"] == draft["created_at"]
+    assert approved["approved_at"] == stamp.astimezone(UTC).isoformat()
     assert approved["status"] == "approved" and approved["approved_at"] and approved["approved_by"]
     assert boss.post(approve_path, headers=H).json() == approved
     assert boss.post(f"{path(report(db))}/{draft['id']}/approve", headers=H).status_code == 404
@@ -156,16 +160,23 @@ def test_source_uses_saved_diagnostics_and_versions_keep_their_snapshot(boss, db
     assert listed["items"] == [approved]
 
 
-def test_new_lead_on_same_report_rejects_unsaved_proposal(boss, db, enabled):
+def test_new_lead_on_same_report_drops_old_proposals_and_rejects_stale_save(boss, db, enabled):
     rid = report(db)
     original = boss.get(path(rid)).json()["lead_at"]
     assert boss.post(path(rid), json=CONTENT, headers=H).status_code == 422
+    old = create(boss, rid)
     row(db, rid).lead_at = datetime.now(UTC)
     db.commit()
+    # Триггер 0101 стирает историю предыдущего контакта. Идентификатор новой
+    # версии уникален, хотя нумерация для новой заявки на том же отчете начинается заново.
+    assert db.get(AuditProposal, uuid.UUID(old["id"])) is None
     stale = boss.post(path(rid), json={**CONTENT, "expected_lead_at": original}, headers=H)
     assert stale.status_code == 409 and stale.json() == {"error": "lead_changed"}
     assert boss.get(path(rid)).json()["items"] == []
-    assert create(boss, rid)["content"] == CONTENT
+    fresh = create(boss, rid)
+    assert boss.post(f"{path(rid)}/{old['id']}/approve", headers=H).status_code == 404
+    assert boss.get(path(rid)).json()["items"] == [fresh]
+    assert fresh["content"] == CONTENT and fresh["version"] == 1 and fresh["id"] != old["id"]
 
 
 def test_proposals_off_and_validation(boss, db, monkeypatch):
@@ -201,8 +212,10 @@ def test_contacts_in_proposal_fields_are_rejected_without_logging_payload(boss, 
     contacts = (
         "(999) 000-00-01", "999 000 00 01", "9990000001", "8 (999) 000-00-01", "+7 999 000 00 01",
         "999\u00a0000‑00‑01", "999\u200b0000001", "vk.com/manager", "https://m.VK.ru/manager",
-        "t.me/manager", "wa.me/79990000001", "manager@example.org", "ivan at mail dot ru",
-        "ivan [at] mail [dot] ru", "иван (собака) почта (точка) ру",
+        "t.me/manager", "wa.me/79990000001", "manager@example.org", "@manager", "ivan at mail dot ru",
+        "ivan [at] mail [dot] ru", "иван (собака) почта (точка) ру", "t . me/ivan", "вк: ivan",
+        "telegram: ivan", "ivan(a)mail.ru", "99 90 00 00 01",
+        "девять девять девять девять девять девять девять девять девять девять",
     )
     for index, value in enumerate(contacts):
         field = list(CONTENT)[index % len(CONTENT)]
@@ -215,22 +228,34 @@ def test_contacts_in_proposal_fields_are_rejected_without_logging_payload(boss, 
     assert create(boss, rid, clean)["content"] == clean
 
 
-def test_previously_saved_contacts_are_not_returned_or_approved(boss, db, enabled):
+@pytest.mark.parametrize(("contact", "author"), [
+    ("vk.com/manager", "(999) 000-00-01"),
+    ("telegram: manager", "manager@example.org"),
+    ("Договор № 1234567890", "ИНН 7701234567"),
+])
+def test_previously_saved_contacts_are_not_returned_or_approved(boss, db, enabled, contact, author):
     rid = report(db)
     uri = path(rid)
     source = boss.get(uri).json()["source"]
     first = AuditProposal(audit_report_id=rid, version=1, source=source, author="Сотрудник",
-                          content={**CONTENT, "terms": "Связь через vk.com/manager"})
-    second = AuditProposal(audit_report_id=rid, version=2, source=source, author="(999) 000-00-01",
+                          content={**CONTENT, "terms": f"Связь через {contact}"})
+    second = AuditProposal(audit_report_id=rid, version=2, source=source, author=author,
                            content=CONTENT, approved_at=datetime.now(UTC), approved_by="Сотрудник")
     db.add_all([first, second])
     db.commit()
-    assert boss.get(uri).json()["items"] == []
+    listed = boss.get(uri).json()
+    assert listed["items"] == [] and listed["hidden_versions"] == [2, 1]
+    for private in (contact, author, first.author, second.approved_by, str(first.id), str(second.id),
+                    first.content["terms"], second.content["conclusion"]):
+        assert private not in str(listed)
     for version in (first, second):
         assert boss.post(f"{uri}/{version.id}/approve", headers=H).status_code == 404
     assert not first.approved_at
     saved = create(boss, rid)
-    assert saved["version"] == 3 and boss.get(uri).json()["items"] == [saved]
+    listed = boss.get(uri).json()
+    assert saved["version"] == 3 and listed["items"] == [saved] and listed["hidden_versions"] == [2, 1]
+    for private in (contact, author, str(first.id), str(second.id)):
+        assert private not in str(listed)
 
 
 def test_proposal_routes_require_leads_permission(boss, db, gw, enabled):

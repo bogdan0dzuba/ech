@@ -3,13 +3,14 @@ import userEvent from "@testing-library/user-event";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { describe, expect, it, vi } from "vitest";
 import { ApiProvider } from "../api/context";
-import type { Api, ArticleSummary } from "../api/types";
+import type { Api, ArticleSummary, Me } from "../api/types";
+import { SessionProvider } from "../auth/session";
 import { card } from "./articles/cardFixture";
 import Articles from "./Articles";
 import Published from "./Published";
 import { ArticlesSection } from "./Sections";
 
-vi.mock("./BlogConnect", () => ({ BlogStatusLine: () => null }));
+vi.mock("./BlogConnect", () => ({ BlogStatusLine: () => <p>Подключить блог</p> }));
 
 const a = (id: string, status: ArticleSummary["status"], title: string): ArticleSummary => ({ id, slug: id, title, status, publish_at: "2026-11-20T09:00:00Z", updated_at: "2026-11-20T09:00:00Z" });
 
@@ -87,5 +88,29 @@ describe("список статей", () => {
     await userEvent.click(await screen.findByRole("link", { name: "План месяца" }));
     await userEvent.click(screen.getByRole("link", { name: "К статьям" }));
     expect(await screen.findByText("Черновик статьи")).toBeTruthy();
+  });
+
+  it.each(["scheduled", "paused"] as const)("при состоянии %s сохраняет статьи, но не призывает принимать новые", async (promotion) => {
+    const item = a("a2", "in_review", "Ждет решения статья");
+    const me: Me = {
+      user: { id: "u", display_name: "Иван", yandex_login: "ivan", email: null, yandex_linked: true },
+      client: { id: "p", name: "Сайт", slug: "site" }, platform_role: "client", membership_role: "owner",
+      admin_sections: [], connections: [], site: null,
+      projects: [{ id: "p", name: "Сайт", slug: "site", current: true, role: "owner", site_url: null, promotion }],
+    };
+    const api = { me: vi.fn().mockResolvedValue(me), listArticles: vi.fn().mockResolvedValue([
+      item, a("a3", "scheduled", "Плановая"), { ...a("a4", "approved", "Раздел сайта"), publish_target: { ready: false, reason: "manual_section" } },
+    ]) };
+    render(
+      <ApiProvider api={api as unknown as Api}>
+        <SessionProvider><MemoryRouter><Articles /></MemoryRouter></SessionProvider>
+      </ApiProvider>,
+    );
+    expect(await screen.findByText("Ждет решения статья")).toBeTruthy();
+    expect(await screen.findByText(promotion === "scheduled" ? /сохранены до начала работ/ : /сохранены на время паузы/)).toBeTruthy();
+    expect(screen.getByText("На согласовании")).toBeTruthy();
+    expect(screen.getByText("Запланирована ранее")).toBeTruthy();
+    expect(screen.getByRole("link", { name: /Раздел сайта/ })).toBeTruthy();
+    expect(document.body.textContent).not.toMatch(/вашего решения|Выйдет|Поставьте на сайт|Подключить блог/i);
   });
 });

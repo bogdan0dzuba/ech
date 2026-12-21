@@ -181,7 +181,7 @@ function RecordForm({ report, busy, save, close }: Saving & { report: Profitabil
       kind, client_id: client, operation_key: key, occurred_on: bank?.occurred_on ?? day, amount_minor: minor,
       fin_transaction_id: bank?.id ?? null, model_name: usage ? model : null,
       tokens_in: usage && input ? Number(input) : null, tokens_out: usage && output ? Number(output) : null,
-      ...(similar && !bank ? { confirm_similar: true } : {}),
+      ...(similar ? { confirm_similar: true } : {}),
     };
     setSimilar(false);
     save(() => api.recordSiteCost(body), async (code) => {
@@ -263,16 +263,17 @@ function RecordForm({ report, busy, save, close }: Saving & { report: Profitabil
           <p className="xs muted">Для номера используйте от 4 до 120 символов латиницей, цифры и знаки . _ : / -. Не вводите контакты или ключи доступа. Сохраняется только контрольная сумма номера.</p>
           <p className="xs muted">Чтобы исправить ошибку, аннулируйте прежнюю запись и внесите исправленную с новым уникальным номером. Прежний номер остается занятым.</p>
         </>}
-      {similar && !bank && (
+      {similar && !linking && !bankUnavailable && (
         <Banner kind="warn">
-          Возможный повтор. {shared ? "В общих расходах" : "У этого проекта"} уже есть расход за {fmtDay(day)} на {money(minor)}.
+          Возможный повтор. {shared ? "В общих расходах" : "У этого проекта"} уже есть расход на {money(minor)}.
+          {bank ? " Проверьте документ за день до списания." : " Проверьте эту дату и списания на следующий день."}
           Сверьте документы в журнале. Подтвердите запись только для отдельной операции.
         </Banner>
       )}
       <div className="row">
         <button className="btn primary"
           disabled={busy || bankUnavailable || (linking ? !selectedCost : !valid)} onClick={submit}>
-          {linking ? "Связать с выпиской" : similar && !bank ? "Подтвердить отдельный расход" : "Записать расход"}
+          {linking ? "Связать с выпиской" : similar ? "Подтвердить отдельный расход" : "Записать расход"}
         </button>
         <button className="btn" disabled={busy} onClick={close}>Отмена</button>
       </div>

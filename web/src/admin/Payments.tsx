@@ -58,6 +58,7 @@ function List() {
       <Banner kind="admin">
         Всего проектов: {d.total}. Активных: {d.active}. Статус не задан: {d.status_unset}. С периодом оплаты на сегодня без учета договора: {d.paid_now}. Истекает в ближайшие 14 дней: {d.expiring}. Просрочено: {d.expired}. Без данных об оплате: {d.no_data}.
       </Banner>
+      <p className="xs muted">В периоды оплаты входят и поступления по подготовленным или отмененным карточкам. Доступ к работе проверяется отдельно по договору и выдаче сайта.</p>
       <BusinessFigures summary={d.commerce} today={d.today} />
       {d.items.length === 0 ? (
         <EmptyState title="Нет данных">{page > 0 ? "На этой странице клиентов нет." : "Клиентов пока нет."}</EmptyState>
@@ -205,7 +206,7 @@ function PaymentForm({ card, initial, onDone, onCancel }: { card: FinClientCard;
       </span>
       {periodBad && <span className="xs crit">Дата «по» не раньше даты «с».</span>}
       <p className="small muted">
-        Укажите только оплаченные дни. Доступ к работам зависит от периода оплаты. При частичной оплате проверьте дату окончания.
+        Сверьте поступление с выпиской и проверьте соседние даты. Предупреждение о повторе на другом сайте учитывает только точное совпадение даты, валюты и суммы. Укажите только оплаченные дни. Доступ к работам зависит от периода оплаты. При частичной оплате проверьте дату окончания.
       </p>
       {amount !== null && expected !== null && amount !== expected && (
         <Banner kind="warn">
@@ -389,6 +390,11 @@ function Card() {
         )}
         <div>Последний заход: {c.last_login_at ? fmtDate(c.last_login_at) : "не входил"}</div>
         <div>Оплата: <StateBadge s={c.payment} /></div>
+        {c.commerce?.finance_status === "unissued" && (
+          <Banner kind="warn">
+            {financeText(c.commerce).label}. Запись об оплате сама по себе не открывает доступ к работе на этом сайте.
+          </Banner>
+        )}
       </div>
       <ActionError error={error} onReauthDone={() => setError(null)} />
       {form ? (

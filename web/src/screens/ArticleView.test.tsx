@@ -20,8 +20,8 @@ function Ready({ children }: { children: React.ReactNode }) {
   return state.status === "ready" ? <>{children}</> : null;
 }
 
-function setup(wrap?: (api: Api) => Api, scenario = "connected") {
-  const base = createMockApi(memoryStorage(), `?mock=${scenario}&mock_login=1`);
+function setup(wrap?: (api: Api) => Api, scenario = "connected", promotion?: "paused" | "scheduled") {
+  const base = createMockApi(memoryStorage(), `?mock=${scenario}&mock_login=1${promotion ? "&mock_promotion=" + promotion : ""}`);
   const api = wrap ? wrap(base) : base;
   return render(
     <ApiProvider api={api}>
@@ -40,6 +40,15 @@ function setup(wrap?: (api: Api) => Api, scenario = "connected") {
 }
 
 describe("статья на утверждение", () => {
+  it.each(["scheduled", "paused"] as const)("при %s показывает текст без призыва к решению", async (promotion) => {
+    setup(undefined, "connected", promotion);
+    await screen.findByRole("heading", { name: /Расчет воздухообмена/ });
+    expect(screen.getByText("На согласовании")).toBeTruthy();
+    expect(screen.getByRole("table")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /Утвердить|Попросить правки/ })).toBeNull();
+    expect(document.body.textContent).not.toMatch(/вашего решения|Выйдет|Подключить блог/i);
+  });
+
   it("утверждение меняет статус, а переход на другую статью показывает ее, а не прежнюю", async () => {
     setup();
     await screen.findByRole("heading", { name: /Расчет воздухообмена/ });

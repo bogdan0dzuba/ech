@@ -3,7 +3,7 @@
 import re
 import unicodedata
 import uuid
-from datetime import datetime
+from datetime import UTC, datetime
 
 from pydantic import BaseModel, ConfigDict, Field, StrictStr, field_validator
 from sqlalchemy import CheckConstraint, DateTime, ForeignKey, String, UniqueConstraint, func, select
@@ -35,12 +35,20 @@ class AuditProposal(Base):
     approved_by: Mapped[str | None] = mapped_column(String(200))
 
 
+_DIGIT_WORD = (
+    r"(?:ноль|один|два|три|четыре|пять|шесть|семь|восемь|девять|"
+    r"zero|one|two|three|four|five|six|seven|eight|nine)"
+)
 _CONTACT = re.compile(
-    r"@|(?:mailto|tel|tg|whatsapp):|"
-    r"(?<!\w)(?:t\.me|telegram\.me|vk\.(?:com|ru|me)|wa\.me|whatsapp\.com|ok\.ru|max\.ru)\b|"
+    r"@|"
+    r"(?:mailto|tel|tg|whatsapp):|"
+    r"(?<!\w)(?:t\s*\.\s*me|telegram\.me|vk\.(?:com|ru|me)|wa\s*\.\s*me|whatsapp\.com|ok\.ru|max\.ru)\b|"
+    r"(?<!\w)(?:telegram|вк|vk)\s*:\s*[\w@]|"
     r"\b(?:at|собака)\b[\s)\]]+[\w-]+[\s(\[]*(?:\.|\b(?:dot|точка)\b)[\s)\]]*[\w-]+|"
+    r"(?<!\w)[\w.-]+\s*\(a\)\s*[\w-]+\s*(?:\.|\b(?:dot|точка)\b)\s*[\w-]+|"
     r"(?<!\d)(?:\+\d(?:[\s().-]*\d){9,14}|[78](?:[\s().-]*\d){10}|"
-    r"\(?\d{3}\)?[\s.-]*\d{3}[\s.-]*\d{2}[\s.-]*\d{2})(?!\d)",
+    r"\(?\d{3}\)?[\s.-]*\d{3}[\s.-]*\d{2}[\s.-]*\d{2}|\d{2}(?:[\s.-]+\d{2}){4})(?!\d)|"
+    rf"(?<!\w)(?:{_DIGIT_WORD}[\s,.-]+){{9}}{_DIGIT_WORD}(?!\w)",
     re.IGNORECASE,
 )
 
@@ -149,8 +157,8 @@ def _safe_version(row: AuditProposal) -> bool:
 def _view(row: AuditProposal) -> dict:
     return {
         "id": str(row.id), "version": row.version, "status": "approved" if row.approved_at else "draft",
-        "created_at": row.created_at.isoformat(), "author": row.author,
-        "approved_at": row.approved_at.isoformat() if row.approved_at else None,
+        "created_at": row.created_at.astimezone(UTC).isoformat(), "author": row.author,
+        "approved_at": row.approved_at.astimezone(UTC).isoformat() if row.approved_at else None,
         "approved_by": row.approved_by, "source": row.source, "content": row.content,
     }
 
@@ -159,14 +167,21 @@ def list_versions(db: Session, report_id: uuid.UUID, enabled: bool) -> dict:
     lead = _lead(db, report_id)
     if not enabled:
         return {
-            "enabled": False, "lead_at": lead.lead_at.isoformat(), "items": [],
+            "enabled": False, "lead_at": lead.lead_at.isoformat(), "items": [], "hidden_versions": [],
             "source": {"site": lead.host, "checked_at": None, "page_sample": None, "findings": [], "limits": []},
         }
-    rows = db.scalars(select(AuditProposal).where(AuditProposal.audit_report_id == lead.id)
-                      .order_by(AuditProposal.version.desc()))
+    visible, hidden = [], []
+    for row in db.scalars(select(AuditProposal).where(AuditProposal.audit_report_id == lead.id)
+                          .order_by(AuditProposal.version.desc())):
+        if _safe_version(row):
+            visible.append(_view(row))
+        else:
+            hidden.append(row.version)
     return {
         "enabled": True, "lead_at": lead.lead_at.isoformat(),
-        "items": [_view(row) for row in rows if _safe_version(row)], "source": _snapshot(lead),
+        "items": visible,
+        "hidden_versions": hidden,
+        "source": _snapshot(lead),
     }
 
 

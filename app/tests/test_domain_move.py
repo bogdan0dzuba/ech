@@ -14,7 +14,7 @@ from test_client_invites import invite
 from test_client_payments import add, boss, cid, petr, stale  # noqa: F401
 from test_service_package import make_pkg, plan_of
 
-from echo_api import client_invites, projects, service_package, work_access
+from echo_api import client_invites, client_slug, projects, service_package, work_access
 from echo_api.finance import payments
 from echo_api.finance.models import ClientPayment
 from echo_api.main import app
@@ -249,6 +249,38 @@ def test_changed_owner_or_target_blocks_activation(boss, source, db, change, mon
         assert not owner(db, target)
 
 
+def test_changed_owner_releases_quota_without_transferring_the_preparation(boss, source, db, monkeypatch):  # noqa: F811
+    card = prepare(boss, source)
+    target = UUID(card["id"])
+    contract(db, boss, target)
+    previous = db.get(AppUser, owner(db, source))
+    replacement = make_user(db, "replacement")
+    assert projects.reserved(db, previous, NEW)
+    db.get(Membership, (previous.id, source)).role = "member"
+    db.add(Membership(client_id=source, user_id=replacement.id, role="owner"))
+    db.commit()
+    assert not projects.reserved(db, previous, NEW)
+    assert not projects.reserved(db, replacement, NEW)
+    assert boss.get(path(source)).json() == {"available": False, "pending": card}
+    assert decide(boss, source, card).json() == {"error": "owner_unavailable"}
+    # Прежний владелец может занять освободившееся место и домен в другом проекте.
+    with monkeypatch.context() as limits:
+        limits.setattr(projects, "MAX_OWNED", 1)
+        other = projects.create(db, previous, "Другой сайт", "https://www.second.example")
+
+    # При возврате владельца выдача повторно проверяет домен. Отмена остается доступной.
+    db.get(Membership, (replacement.id, source)).role = "member"
+    db.get(Membership, (previous.id, source)).role = "owner"
+    db.commit()
+    assert boss.get(path(source)).json() == {"available": False, "pending": card}
+    assert decide(boss, source, card).json() == {"error": "project_exists"}
+    assert not projects.site_taken(db, previous, NEW, other.id)
+    assert projects.site_taken(db, previous, NEW, source)
+    assert decide(boss, source, card, "cancel").status_code == 200
+    assert not owner(db, target) and owner(db, other.id) == previous.id
+    assert not projects.reserved(db, previous, NEW)
+
+
 def test_one_pending_host_per_owner_even_across_sources_and_parallel_requests(boss, source, db):  # noqa: F811
     account = db.get(AppUser, owner(db, source))
     second = projects.create(db, account, "Сайт", "https://other.example")
@@ -391,6 +423,23 @@ def test_held_card_and_readable_domain(boss, source, db):  # noqa: F811
     assert decide(boss, source, card).json() == {"error": "service_hold"}
 
 
+def test_pending_preparation_blocks_manual_slug_change_but_activation_assigns_it(boss, source, db):  # noqa: F811
+    """Служебное имя меняется внутри выдачи только после проверки подготовленной карточки."""
+    card = prepare(boss, source)
+    target = UUID(card["id"])
+    before = db.get(Client, target).slug
+    with pytest.raises(client_slug.SlugError) as error:
+        client_slug.rename(db, target, "second")
+    assert error.value.code == "slug_domain_move_pending"
+    assert client_slug.blocked_ids(db, [target]) == {target: "slug_domain_move_pending"}
+    db.rollback()
+
+    contract(db, boss, target)
+    assert decide(boss, source, card).status_code == 200
+    db.expire_all()
+    assert db.get(Client, target).slug == "second" and before.startswith("c-")
+
+
 def test_same_receipt_between_projects_needs_separate_confirmation(boss, source, db):  # noqa: F811
     target = UUID(prepare(boss, source)["id"])
     fields = {"amount_minor": 156000, "paid_on": DAY.isoformat(), "period_from": DAY.isoformat(),
@@ -401,3 +450,19 @@ def test_same_receipt_between_projects_needs_separate_confirmation(boss, source,
     assert blocked.status_code == 409 and blocked.json() == {"error": "similar_project_payment"}
     assert db.scalar(select(ClientPayment.id).where(ClientPayment.client_id == target)) is None
     assert boss.post(path_pay, headers=H, json={**fields, "confirm_other_project": True}).status_code == 200
+
+
+def test_same_receipt_on_cancelled_preparation_still_needs_confirmation(boss, source, db):  # noqa: F811
+    """Отмена подготовки не удаляет факт поступления и не скрывает возможный повтор в другой карточке."""
+    card = prepare(boss, source)
+    target = UUID(card["id"])
+    fields = {"amount_minor": 156000, "paid_on": DAY.isoformat(), "period_from": DAY.isoformat(),
+              "period_to": (DAY + timedelta(days=10)).isoformat()}
+    path_pay = f"/api/admin/finance/clients/{target}/payments"
+    assert boss.post(path_pay, headers=H, json=fields).status_code == 200
+    assert decide(boss, source, card, "cancel").status_code == 200
+
+    blocked = add(boss, source, **fields)
+    assert blocked.status_code == 409 and blocked.json() == {"error": "similar_project_payment"}
+    assert boss.post(f"/api/admin/finance/clients/{source}/payments", headers=H,
+                     json={**fields, "confirm_other_project": True}).status_code == 200

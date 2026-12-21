@@ -92,7 +92,7 @@ describe("Мои сайты", () => {
     await userEvent.type(screen.getByLabelText("Название сайта или компании"), "Новый");
     await userEvent.type(screen.getByLabelText("Адрес сайта"), "new.ru");
     await userEvent.click(screen.getByRole("button", { name: "Создать сайт" }));
-    expect(await screen.findByRole("alert")).toBeTruthy();
+    expect((await screen.findByRole("alert")).textContent).toContain("зарезервирован для перехода");
     expect(api.listProjects).toHaveBeenCalledTimes(2);
   });
 

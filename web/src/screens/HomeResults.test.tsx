@@ -2,10 +2,11 @@ import { fireEvent, render, screen, waitFor, within } from "@testing-library/rea
 import { MemoryRouter } from "react-router-dom";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { ApiProvider } from "../api/context";
-import type { Api, HomeResults, Me, MetricDaySource, MetricPeriod, MetricPeriods } from "../api/types";
+import type { Api, ArticleSummary, HomeResults, Me, MetricDaySource, MetricPeriod, MetricPeriods } from "../api/types";
 import { SessionProvider, useSession } from "../auth/session";
 import { GA4_SCOPE, GSC_SCOPE } from "../google";
 import Home from "./Home";
+import { homeRangeError } from "./home/V10Period";
 import { emptyHomeResults, homeStubs, pcStub } from "./homeStubs";
 
 // Главная владельца бизнеса (B14.11, решение 134): нет данных не ноль, Google отдельно, «с начала» без контрольного сравнения,
@@ -22,6 +23,116 @@ const base: Me = {
   site,
 };
 const withGoogle: Me = { ...base, google_available: true, connections: [...base.connections, { provider: "google", status: "connected", scopes: [GSC_SCOPE, GA4_SCOPE], updated_at: null }] };
+
+describe("Обзор: последние публикации", () => {
+  const article = (id: string, status: ArticleSummary["status"], publish_at: string | null): ArticleSummary => ({
+    id, slug: id, title: `Материал ${id}`, status, publish_at, updated_at: "2026-12-20T12:00:00Z",
+  });
+
+  it("показывает три вышедшие статьи по времени публикации, день по Москве", async () => {
+    await show(base, { listArticles: vi.fn().mockResolvedValue([
+      article("старый", "published", "2026-12-01T10:00:00Z"),
+      article("план", "scheduled", "2026-12-31T12:00:00Z"),
+      article("без-даты", "published", null),
+      article("первый", "published", "2026-12-20T22:30:00Z"),
+      article("третий", "published", "2026-12-19T12:00:00Z"),
+      article("второй", "published", "2026-12-21T00:00:00+03:00"),
+    ]) });
+    const section = await screen.findByRole("region", { name: "Статьи" });
+    await within(section).findByRole("link", { name: "Материал первый" });
+    expect(within(section).getAllByRole("link").slice(1).map((link) => link.textContent)).toEqual([
+      "Материал первый", "Материал второй", "Материал третий",
+    ]);
+    expect(within(section).getAllByText("21.12")).toHaveLength(2);
+    expect(within(section).queryByText("Материал план")).toBeNull();
+    expect(within(section).queryByText("Материал старый")).toBeNull();
+  });
+
+  it("не выдумывает день при пустой или некорректной дате", async () => {
+    await show(base, { listArticles: vi.fn().mockResolvedValue([
+      article("пусто", "published", null),
+      article("ошибка", "published", "не дата"),
+      article("дата", "published", "2026-12-01T12:00:00Z"),
+    ]) });
+    const section = await screen.findByRole("region", { name: "Статьи" });
+    expect(await within(section).findByText("Материал дата")).toBeTruthy();
+    expect(within(section).getAllByText("—")).toHaveLength(2);
+    expect(within(section).getAllByRole("listitem")[0].textContent).toContain("Материал дата");
+  });
+
+  it("не показывает материалы без статуса published", async () => {
+    await show(base, { listArticles: vi.fn().mockResolvedValue([
+      article("черновик", "draft", "2026-12-01T12:00:00Z"),
+      article("ожидание", "awaiting_page", "2026-12-02T12:00:00Z"),
+    ]) });
+    expect(await screen.findByText("Опубликованных статей пока нет.")).toBeTruthy();
+    expect(screen.queryByText("Материал черновик")).toBeNull();
+    expect(screen.queryByText("Материал ожидание")).toBeNull();
+  });
+});
+
+describe("Обзор: источники здоровья сайта", () => {
+  const health = {
+    generated_at: "2026-12-20T12:00:00Z", site: "https://example.test",
+    sources: [
+      { key: "search", title: "Поиск Яндекса", status: "ok", observed_at: null },
+      { key: "google_search", title: "Поиск Google", status: "ok", observed_at: null },
+      { key: "google_traffic", title: "Визиты Google", status: "ok", observed_at: null },
+    ],
+  };
+
+  it("скрывает Google без подключения", async () => {
+    await show(base, { getSiteHealth: vi.fn().mockResolvedValue(health) });
+    const section = await screen.findByRole("region", { name: "Здоровье сайта" });
+    expect(await within(section).findByText("Поиск Яндекса")).toBeTruthy();
+    expect(within(section).queryByText("Поиск Google")).toBeNull();
+    expect(within(section).queryByText("Визиты Google")).toBeNull();
+  });
+
+  it.each([
+    { offered: "gsc" as const, scope: GSC_SCOPE, shown: "Поиск Google", hidden: "Визиты Google" },
+    { offered: "ga4" as const, scope: GA4_SCOPE, shown: "Визиты Google", hidden: "Поиск Google" },
+  ])("показывает только доступный источник Google: $offered", async ({ offered, scope, shown, hidden }) => {
+    const partial: Me = {
+      ...withGoogle, google_offered: [offered],
+      connections: [...base.connections, { provider: "google", status: "connected", scopes: [scope], updated_at: null }],
+    };
+    await show(partial, { getSiteHealth: vi.fn().mockResolvedValue(health) });
+    const section = await screen.findByRole("region", { name: "Здоровье сайта" });
+    expect(await within(section).findByText(shown)).toBeTruthy();
+    expect(within(section).queryByText(hidden)).toBeNull();
+  });
+
+  it("показывает подключенные источники Google", async () => {
+    await show(withGoogle, { getSiteHealth: vi.fn().mockResolvedValue(health) });
+    const section = await screen.findByRole("region", { name: "Здоровье сайта" });
+    expect(await within(section).findByText("Поиск Google")).toBeTruthy();
+    expect(within(section).getByText("Визиты Google")).toBeTruthy();
+  });
+});
+
+describe("Обзор: границы периода и режим поддержки", () => {
+  it("не принимает будущие даты и диапазон длиннее 366 дней", () => {
+    expect(homeRangeError("2025-01-01", "2026-01-01", "2026-12-20")).toBeNull();
+    expect(homeRangeError("2024-12-31", "2026-01-01", "2026-12-20")).toBe("Диапазон длиннее 366 дней.");
+    expect(homeRangeError("2026-12-20", "2026-12-21", "2026-12-20")).toBe("Выберите даты не позже сегодняшнего дня.");
+  });
+
+  it("поддержка игнорирует сохраненный набор и не запрашивает источники визитов", async () => {
+    window.localStorage.setItem("echo.home.metrics.v1:c1:u", JSON.stringify(["goals:leads"]));
+    try {
+      const getTrafficSources = vi.fn().mockResolvedValue(null);
+      await show({ ...base, support: { expires_at: "2027-01-01T00:00:00Z" } }, { getTrafficSources });
+      const metrics = screen.getByTestId("v10-metrics");
+      expect(await within(metrics).findByText("Визиты людей")).toBeTruthy();
+      expect(within(metrics).queryByText("Настроить показатели")).toBeNull();
+      expect(await screen.findByText("Разбивка источников доступна клиенту.")).toBeTruthy();
+      expect(getTrafficSources).not.toHaveBeenCalled();
+    } finally {
+      window.localStorage.removeItem("echo.home.metrics.v1:c1:u");
+    }
+  });
+});
 
 const win = (values: Record<string, number | null>) => ({ from: "2026-11-18", to: "2026-12-15", days: 28, values });
 function ok(source: MetricDaySource, period: MetricPeriod, values: Record<string, number | null>, over: Partial<MetricPeriods> = {}): MetricPeriods {
@@ -59,7 +170,7 @@ async function show(me: Me, over: Record<string, unknown> = {}) {
       </SessionProvider>
     </ApiProvider>,
   );
-  await screen.findByRole("heading", { name: /Здравствуйте/ });
+  await screen.findByRole("heading", { level: 1 });
   return api;
 }
 const tile = (id: string) => document.querySelector(`[data-tile="${id}"]`) as HTMLElement | null;
@@ -162,10 +273,11 @@ describe("Главная: что сделал Echo AI и результат ст
     const getHomeResults = vi.fn().mockRejectedValue(new Error("500"));
     await show(base, { getHomeResults });
     await waitFor(() => expect(screen.getByText("Нет данных: не удалось загрузить результаты.")).toBeTruthy());
-    expect(screen.getByRole("heading", { name: "Весь сайт" })).toBeTruthy();
+    expect(screen.getByTestId("v10-metrics")).toBeTruthy();
     expect(screen.getByRole("heading", { name: "План следующего месяца" })).toBeTruthy();
     getHomeResults.mockResolvedValue(res28());
-    fireEvent.click(screen.getByRole("button", { name: "Повторить" }));
+    const results = screen.getByRole("heading", { name: "Работа и результаты" }).closest("section")!;
+    fireEvent.click(within(results).getByRole("button", { name: "Повторить" }));
     await waitFor(() => expect(tile("published")).toBeTruthy());
   });
 
@@ -316,7 +428,7 @@ describe("Главная: запуск", () => {
     await show({ ...base, google_available: true });
     await waitFor(() => expect(document.querySelector('[data-launch="line"]')).toBeTruthy());
     expect(screen.queryByRole("heading", { name: "Запуск" })).toBeNull();
-    expect(screen.getByText("Сайт ventprom.example.")).toBeTruthy();
+    expect(screen.getByRole("heading", { name: "ventprom.example" })).toBeTruthy();
     expect(screen.getByTestId("conn-summary").textContent).toMatch(/^Подключения: /);
   });
 
@@ -324,5 +436,88 @@ describe("Главная: запуск", () => {
     await show(base, { getBrief: vi.fn().mockResolvedValue({ data: {}, updated_at: null }) });
     await screen.findByRole("heading", { name: "Запуск" });
     expect(screen.getByTestId("launch-progress").textContent).toBe("выполнено 5 из 6");
+  });
+});
+
+describe("Главная: график показателей", () => {
+  it("выбор плитки меняет график, пропуск дня остается пропуском", async () => {
+    await show(base, {
+      getMetricPeriods: vi.fn((source: MetricDaySource, period: MetricPeriod) => Promise.resolve(ok(source, period,
+        source === "goals" ? { visits_no_robots: 12, leads: 2 } : { clicks: 8, impressions: 20 }, {
+          days: [
+            { day: "2026-11-18", state: "ok", values: { visits_no_robots: 12, leads: 2, clicks: 8, impressions: 20 } },
+            { day: "2026-11-19", state: "missing", values: null },
+          ],
+        }))),
+      getChartMarkers: vi.fn().mockResolvedValue({ markers: [], truncated: false }),
+    });
+    const metrics = screen.getByTestId("v10-metrics");
+    const visits = await within(metrics).findByRole("button", { name: /Визиты людей/ });
+    expect(visits.getAttribute("aria-pressed")).toBe("true");
+    const leads = within(metrics).getByRole("button", { name: /Заявки/ });
+    fireEvent.click(leads);
+    expect(leads.getAttribute("aria-pressed")).toBe("true");
+    expect(visits.getAttribute("aria-pressed")).toBe("false");
+    const chart = screen.getByTestId("v10-chart");
+    expect(within(chart).getByRole("heading", { name: "Заявки по дням" })).toBeTruthy();
+    expect(chart.querySelector('[data-role="gap"]')).toBeTruthy();
+  });
+
+  it("в поддержке не запрашивает показатели Google", async () => {
+    const api = await show({ ...withGoogle, support: { admin_id: "admin", expires_at: "2027-01-01T00:00:00Z" } } as Me);
+    await waitFor(() => expect(api.getMetricPeriods).toHaveBeenCalled());
+    expect(api.getMetricPeriods.mock.calls.every((c: unknown[]) => c[0] === "search" || c[0] === "goals")).toBe(true);
+    expect(screen.queryByRole("button", { name: /Переходы из Google/ })).toBeNull();
+  });
+});
+
+describe("Главная: источники визитов", () => {
+  it("показывает доли из ответа и повторяет запрос после сбоя", async () => {
+    const line = (key: string, label: string, visits: number | null) => ({ key, label, visits, leads: null, previous: null, change: null });
+    const getTrafficSources = vi.fn().mockRejectedValueOnce(new Error("сбой")).mockResolvedValue({
+      status: "ok", reason: null, days: 28, period: { from: "2026-11-18", to: "2026-12-15" },
+      total: line("total", "Все визиты", 100),
+      rows: [line("search_yandex", "Яндекс", 20), line("search_google", "Google", 10), line("search_other", "Другие", 0), line("direct", "Прямые заходы", 70)],
+      ai: [], notes: [],
+    });
+    await show(base, { getTrafficSources });
+    const traffic = screen.getByTestId("v10-traffic");
+    fireEvent.click(await within(traffic).findByRole("button", { name: "Повторить" }));
+    await within(traffic).findByText("30%");
+    expect(within(traffic).getByText("70%")).toBeTruthy();
+    expect(getTrafficSources).toHaveBeenCalledWith(28);
+    expect(getTrafficSources).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe("Главная: периоды показателей", () => {
+  it("свои даты применяются только после проверки, сводка остается за отдельный период", async () => {
+    const getTrafficSources = vi.fn().mockResolvedValue(null);
+    const api = await show(base, { getTrafficSources });
+    await waitFor(() => expect(api.getMetricPeriods).toHaveBeenCalledTimes(2));
+    fireEvent.click(screen.getByRole("button", { name: "Свои даты" }));
+    const form = screen.getByRole("form", { name: "Свои даты" });
+    fireEvent.click(within(form).getByRole("button", { name: "Показать" }));
+    expect(within(form).getByRole("alert")).toBeTruthy();
+    expect(api.getMetricPeriods).toHaveBeenCalledTimes(2);
+    fireEvent.change(within(form).getByLabelText("С"), { target: { value: "2025-01-01" } });
+    fireEvent.change(within(form).getByLabelText("По"), { target: { value: "2025-01-14" } });
+    fireEvent.click(within(form).getByRole("button", { name: "Показать" }));
+    const range = { from: "2025-01-01", to: "2025-01-14" };
+    await waitFor(() => expect(api.getMetricPeriods).toHaveBeenCalledWith("goals", "custom", { range }));
+    expect(api.getMetricPeriods).toHaveBeenCalledTimes(4);
+    expect(getTrafficSources).toHaveBeenCalledWith(28, { range });
+    expect(api.getHomeResults).toHaveBeenCalledTimes(1);
+    expect(screen.getByTestId("home-summary-period").textContent).toContain("28 дней");
+  });
+
+  it("7 дней передаются как диапазон по Москве", async () => {
+    const api = await show(base, { getTrafficSources: vi.fn().mockResolvedValue(null) });
+    fireEvent.click(screen.getByRole("button", { name: "7 дней" }));
+    await waitFor(() => expect(api.getMetricPeriods).toHaveBeenCalledWith("goals", "custom", { range: expect.any(Object) }));
+    const calls = api.getMetricPeriods.mock.calls as unknown as unknown[][];
+    const call = calls.find((c) => c[1] === "custom")!;
+    const r = (call[2] as { range: { from: string; to: string } }).range;
+    expect((Date.parse(r.to) - Date.parse(r.from)) / 86400_000).toBe(6);
   });
 });

@@ -412,3 +412,33 @@ def test_blog_files_listed_and_decided_through_route(db, web, monkeypatch):
     audit = db.scalars(select(PlatformAuditLog).where(PlatformAuditLog.action == "repo_blob.decision")).all()
     assert len(audit) == 1 and "chuzhaya" not in str(audit[0].detail)
     assert a.get("/api/admin/publications/attention", headers=H).json()["files"] == []
+
+
+def test_exhausted_balance_visible_without_changing_queue(db, web, monkeypatch):
+    from datetime import timedelta
+
+    from notify_support import make_client as new_project
+    from test_service_package import make_pkg, publish
+    from test_work_access import END, START, pay
+
+    from echo_api import service_package
+
+    a = admin(web, monkeypatch)
+    monkeypatch.setenv("ECHO_PAID_ACCESS", "enforce")
+    day = END + timedelta(days=2)
+    monkeypatch.setattr(service_package, "today", lambda: day)
+    project, _ = new_project(db)
+    make_pkg(db, project, START, apm=1, term=1)
+    pay(db, project)
+    queued = publish(db, project, day, status="pending")
+    publish(db, project, day, status="pending", withdrawn=True)
+    path = "/api/admin/publications/attention"
+    assert a.get(path, headers=H).json()["exhausted"] == []  # остаток еще не выпущен
+    publish(db, project, day)
+    assert a.get(path, headers=H).json()["exhausted"] == [
+        {"client_id": str(project.id), "client_name": project.name, "title": queued.title, "slug": queued.slug}]
+    db.expire_all()
+    assert queued.status == "approved" and queued.approved_sha256 == queued.content_sha256
+    assert db.scalar(select(Publication.status).where(Publication.article_id == queued.id)) == "pending"
+    monkeypatch.setenv("ECHO_PAID_ACCESS", "observe")
+    assert a.get(path, headers=H).json()["exhausted"] == []

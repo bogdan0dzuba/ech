@@ -174,6 +174,7 @@ import {
   type ClientStatus,
   type FinClientCard,
   type FinClientList,
+  type BusinessSummary,
   type FinCommerce,
   type FinCommerceSummary,
   type FinanceStatus,
@@ -319,6 +320,10 @@ export function normalizeProject(raw: unknown): Project | null {
     role: r.role === "owner" ? "owner" : "member", // нет сведений о роли = не владелец
     site_url: strOrNull(r.site_url),
     current: r.current === true,
+    ...((r.role === "member" && r.current === true && r.promotion === "paused") ||
+      (r.role === "owner" && typeof r.promotion === "string" &&
+        ["enabled", "finishing", "completed", "scheduled", "setup", "awaiting_payment", "paused"].includes(r.promotion))
+      ? { promotion: r.promotion as Project["promotion"] } : {}),
   };
 }
 
@@ -679,8 +684,13 @@ export function normalizeClientInvite(raw: unknown): ClientInvite {
     mail_sent_at: strOrNull(r.mail_sent_at),
     mail_count: count,
     can_resend: r.can_resend === true,
+    ...(r.needs_payment_link === true ? { needs_payment_link: true } : {}),
     resend_after: strOrNull(r.resend_after),
   };
+}
+function preparedClient(raw: unknown) {
+  const r = asObj(raw);
+  return { id: reqId(r.id), name: str(r.name), slug: str(r.slug) };
 }
 export function normalizeClientInviteList(raw: unknown): ClientInviteList {
   const r = asObj(raw);
@@ -700,6 +710,7 @@ export function normalizeClientInviteList(raw: unknown): ClientInviteList {
     fresh_until: strOrNull(r.fresh_until),
     strict_fresh_until: strOrNull(r.strict_fresh_until),
     signup_closed: r.signup_closed === true,
+    ...(r.paid_only === true ? { paid_only: true, prepared: Array.isArray(r.prepared) ? r.prepared.map(preparedClient) : [] } : {}),
   };
 }
 export function normalizeAdminTeam(raw: unknown): AdminTeam {
@@ -728,6 +739,7 @@ export function normalizeSignup(raw: unknown): SignupSettings {
   const count = typeof r.server_allowlist_count === "number" && Number.isFinite(r.server_allowlist_count) && r.server_allowlist_count > 0 ? Math.floor(r.server_allowlist_count) : 0;
   return {
     mode: r.mode as SignupMode,
+    ...(r.paid_only === true ? { paid_only: true } : {}),
     mode_source: r.mode_source === "server" ? "server" : "interface",
     server_allowlist_count: count,
     allowlist: Array.isArray(r.allowlist) ? r.allowlist.map(normalizeSignupItem) : [],
@@ -830,6 +842,13 @@ export function normalizeAuditLead(raw: unknown): AuditLead {
     claimed: r.claimed === true,
   };
 }
+function completeCounts(raw: unknown, keys: string[]) {
+  const values = asObj(raw);
+  return keys.every((key) => {
+    const n = values[key];
+    return typeof n === "number" && Number.isSafeInteger(n) && n >= 0;
+  });
+}
 export function normalizeLeadCounts(raw: unknown): AuditLeadCounts {
   const r = asObj(raw);
   return { new: countOr0(r.new), in_work: countOr0(r.in_work), done: countOr0(r.done), total: countOr0(r.total) };
@@ -841,6 +860,7 @@ export function normalizeAuditLeadPage(raw: unknown): AuditLeadPage {
     items: r.items.map(normalizeAuditLead),
     next_before: strOrNull(r.next_before),
     counts: normalizeLeadCounts(r.counts),
+    ...(!completeCounts(r.counts, ["new", "in_work", "done", "total"]) ? { counts_incomplete: true as const } : {}),
     retention_days: countOr0(r.retention_days) || 365,
     revoke_working_days: countOr0(r.revoke_working_days) || 10,
   };
@@ -1017,6 +1037,10 @@ function normalizeAdminClient(x: unknown): AdminClient {
         }
       : null,
     internal: o.internal === true,
+    ...(o.domain_move === "pending" || o.domain_move === "cancelled" ? { domain_move: o.domain_move } : {}),
+    ...(o.domain_move === "pending" && typeof o.domain_move_source_id === "string" ? {
+      domain_move_source_id: o.domain_move_source_id, domain_move_source_deleted: o.domain_move_source_deleted === true,
+    } : {}),
     ...(["registered", "trial", "active", "suspended", "ended", "internal"].includes(o.commerce as string) ? { commerce: o.commerce as ClientCommerce } : {}),
     stage: clientStage(o.stage),
     sources: Object.fromEntries(CLIENT_SOURCE_KEYS.map((k) => [k, sourceState(src[k])])) as Record<ClientSourceKey, ClientSourceState>,
@@ -1247,7 +1271,7 @@ function normalizeFinClientBase(o: Record<string, unknown>) {
   };
 }
 
-const FINANCE_STATUSES: FinanceStatus[] = ["no_tariff", "awaiting_payment", "paid", "expiring", "overdue", "free", "ended"];
+const FINANCE_STATUSES: FinanceStatus[] = ["unissued", "no_tariff", "awaiting_payment", "paid", "expiring", "overdue", "free", "ended"];
 
 export function normalizeFinCommerce(raw: unknown): FinCommerce | null {
   if (!raw || typeof raw !== "object") return null;
@@ -1256,6 +1280,7 @@ export function normalizeFinCommerce(raw: unknown): FinCommerce | null {
   if (!st) return null; // незнакомый статус: «нет данных», а не догадка
   return {
     finance_status: st,
+    ...(o.domain_move === "pending" || o.domain_move === "cancelled" ? { domain_move: o.domain_move } : {}),
     price_minor: intOrNull(o.price_minor),
     paid_until: strOrNull(o.paid_until),
     days_paid_left: intOrNull(o.days_paid_left),
@@ -1265,16 +1290,74 @@ export function normalizeFinCommerce(raw: unknown): FinCommerce | null {
   };
 }
 
+/** Проверяем даты, порядок и совпадение суммы со сводкой. Старые ответы без ряда допустимы. */
+export function normalizeStatementDaily(raw: unknown, total: number | null, today?: string): BusinessSummary["statement_daily"] {
+  if (!Array.isArray(raw) || total === null || total < 0 || !Number.isSafeInteger(total)) return null;
+  let sum = 0;
+  let previous = "";
+  const rows: { date: string; amount_minor: number }[] = [];
+  for (const item of raw) {
+    const row = asObj(item);
+    const day = row.date;
+    const amount = intOrNull(row.amount_minor);
+    if (typeof day !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(day) ||
+        !Number.isFinite(Date.parse(day + "T00:00:00Z")) ||
+        new Date(day + "T00:00:00Z").toISOString().slice(0, 10) !== day ||
+        day <= previous || (previous && day.slice(0, 7) !== previous.slice(0, 7)) ||
+        (today !== undefined && (day.slice(0, 7) !== today.slice(0, 7) || day > today)) ||
+        amount === null || amount < 0 || !Number.isSafeInteger(sum + amount)) return null;
+    sum += amount;
+    previous = day;
+    rows.push({ date: day, amount_minor: amount });
+  }
+  return sum === total ? rows : null;
+}
+
+function normalizeBusiness(raw: unknown): BusinessSummary | null {
+  if (!raw || typeof raw !== "object") return null;
+  const b = asObj(raw);
+  const covered = intOrNull(b.covered_today);
+  const due = intOrNull(b.expected_missing);
+  const missing = intOrNull(b.estimate_missing);
+  const count = intOrNull(b.marked_count);
+  if (covered === null || covered < 0 || due === null || due < 0 || missing === null || missing < 0 ||
+      count === null || count < 0 || typeof b.statement_complete !== "boolean") return null;
+  return {
+    covered_today: covered,
+    history_missing: intOrNull(b.history_missing),
+    pause_missing: intOrNull(b.pause_missing),
+    paid_organizations: intOrNull(b.paid_organizations),
+    covered_without_organization: intOrNull(b.covered_without_organization),
+    expected_missing: due,
+    annual_minor: intOrNull(b.annual_minor),
+    estimated_month_minor: intOrNull(b.estimated_month_minor),
+    estimated_debt_minor: intOrNull(b.estimated_debt_minor),
+    estimate_missing: missing,
+    marked_minor: intOrNull(b.marked_minor),
+    marked_count: count,
+    statement_minor: intOrNull(b.statement_minor),
+    statement_complete: b.statement_complete,
+    statement_daily: b.statement_complete && intOrNull(b.unassigned_minor) === 0
+      ? normalizeStatementDaily(b.statement_daily, intOrNull(b.statement_minor)) : null,
+    unassigned_minor: intOrNull(b.unassigned_minor),
+    difference_minor: intOrNull(b.difference_minor),
+  };
+}
+
 export function normalizeFinCommerceSummary(raw: unknown): FinCommerceSummary | null {
   if (!raw || typeof raw !== "object") return null;
-  const o = raw as Record<string, unknown>;
+  const o = asObj(raw);
+  const paying = intOrNull(o.paying);
+  const monthly = intOrNull(o.mrr_minor);
+  const expected = intOrNull(o.expected_30d_minor);
+  const missing = intOrNull(o.price_missing);
+  const internal = intOrNull(o.internal);
+  if (paying === null || paying < 0 || monthly === null || monthly < 0 || expected === null || expected < 0 ||
+      missing === null || missing < 0 || missing > paying || internal === null || internal < 0) return null;
   return {
-    paying: countOr0(o.paying),
-    mrr_minor: countOr0(o.mrr_minor),
-    avg_minor: intOrNull(o.avg_minor),
-    expected_30d_minor: countOr0(o.expected_30d_minor),
-    price_missing: countOr0(o.price_missing),
-    internal: countOr0(o.internal),
+    paying, mrr_minor: monthly, avg_minor: intOrNull(o.avg_minor),
+    expected_30d_minor: expected, price_missing: missing, internal,
+    business: normalizeBusiness(o.business),
   };
 }
 
@@ -1593,9 +1676,18 @@ export function normalizeAdminAttention(raw: unknown): AdminAttention {
   const r = asObj(raw);
   const c = asObj(r.counts);
   const nonNull = <T,>(x: T | null): x is T => x !== null;
+  const exhausted = Array.isArray(r.exhausted) ? r.exhausted.flatMap((item) => {
+    if (!item || typeof item !== "object") return [];
+    const row = asObj(item);
+    if (!str(row.client_id) || !str(row.slug) || !str(row.title)) return [];
+    return [{ client_id: str(row.client_id), client_name: str(row.client_name), slug: str(row.slug), title: str(row.title) }];
+  }) : [];
   return {
+    ...(!completeCounts(c, ["unknown", "unknown_needs_human", "failed", "awaiting_needs_human", "revision_requested", "rejected", "blog_files"])
+      || !Array.isArray(r.exhausted) || exhausted.length !== r.exhausted.length ? { counts_incomplete: true as const } : {}),
     publications: Array.isArray(r.publications) ? r.publications.map(normalizeAttentionPublication).filter(nonNull) : [],
     articles: Array.isArray(r.articles) ? r.articles.map(normalizeAttentionArticle).filter(nonNull) : [],
+    exhausted,
     files: Array.isArray(r.files) ? r.files.map(normalizeBlogFile).filter(nonNull) : [],
     counts: {
       unknown: countOr0(c.unknown),
@@ -3094,7 +3186,7 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
   const must = async <T>(method: string, path: string, body?: unknown) => (await call<T>(method, path, body)) as T;
 
   /** Файл в теле запроса или в ответе (выписка CSV, выгрузка, шаблон). Ошибки разбираются так же, как у call. */
-  async function raw(method: string, path: string, file?: Blob, json?: unknown): Promise<Response> {
+  async function raw(method: string, path: string, file?: Blob, json?: unknown, accept?: string): Promise<Response> {
     let res: Response;
     const project = activeProject();
     try {
@@ -3103,9 +3195,9 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
         credentials: "include",
         headers: {
           ...(json !== undefined
-            ? { Accept: "application/zip, application/json", "Content-Type": "application/json" }
+            ? { Accept: accept ?? "application/zip, application/json", "Content-Type": "application/json" }
             : file === undefined
-              ? { Accept: "application/json, text/csv" }
+              ? { Accept: accept ?? "application/json, text/csv" }
               : { Accept: "application/json", "Content-Type": "text/csv" }),
           ...(project ? { [PROJECT_HEADER]: project } : {}),
           ...accountHeader(path),
@@ -3292,6 +3384,7 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
     },
     getArticlesContribution: async (period: AnalyticsPeriod, range?: DateRange) =>
       normalizeArticlesContribution(await must<unknown>("GET", `/api/site/articles-contribution?${periodQuery({}, period, range)}`), period),
+    getArticleVisits: (period) => must("GET", `/api/site/article-visits?period=${period}`),
     getSitePages: async (period: MetricPeriod) => normalizeSitePages(await must<unknown>("GET", `/api/site/pages?period=${period}`), period),
     getAiResults: async () => normalizeAiResults(await must<unknown>("GET", "/api/ai-panel/results")),
     getAiAnswers: async (key: string) => normalizeAiAnswers(await must<unknown>("GET", `/api/ai-panel/results/${encodeURIComponent(key)}`)),
@@ -3325,6 +3418,14 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
       normalizePlans(asObj(await must<unknown>("POST", "/api/admin/tariffs", body)).plans),
     updateTariff: async (id: string, body: Record<string, unknown>) =>
       normalizePlans(asObj(await must<unknown>("PATCH", `/api/admin/tariffs/${encodeURIComponent(id)}`, body)).plans),
+    getServicePackage: async (clientId: string) =>
+      must<import("./types").ServicePackageView>("GET", `/api/admin/clients/${encodeURIComponent(clientId)}/service-package`),
+    setServicePackage: async (clientId: string, body: import("./types").ServicePackageBody) =>
+      must<import("./types").ServicePackageView>("PUT", `/api/admin/clients/${encodeURIComponent(clientId)}/service-package`, body),
+    getServiceActivation: async (clientId: string) =>
+      must<import("./types").ServiceActivation>("GET", `/api/admin/clients/${encodeURIComponent(clientId)}/service-activation`),
+    setServiceActivation: async (clientId: string, body: import("./types").ServiceActivationBody) =>
+      must<import("./types").ServiceActivation>("PUT", `/api/admin/clients/${encodeURIComponent(clientId)}/service-activation`, body),
     getClientPackage: async (clientId: string) =>
       normalizePackageView(await must<unknown>("GET", `/api/admin/clients/${encodeURIComponent(clientId)}/package`)),
     assignClientPackage: async (clientId: string, body: AssignPackageBody) =>
@@ -3408,6 +3509,7 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
     getBrief: () => must<Brief>("GET", "/api/brief"),
     saveBrief: (patch: BriefData) => must<Brief>("PUT", "/api/brief", { data: patch }),
     getBriefPublic: async () => normalizeBriefPublic(await must<unknown>("GET", "/api/brief/public")),
+    approveBriefPublic: async (sha: string) => normalizeBriefPublic(await must<unknown>("POST", "/api/brief/public/approve", { sha })),
     listArticles: () => must<ArticleSummary[]>("GET", "/api/articles"),
     getArticle: (id: string) => must<ArticleDetail>("GET", `/api/articles/${encodeURIComponent(id)}`),
     getArticleMedia: async (id: string, name: string) => {
@@ -3435,28 +3537,10 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
     getAuditReport: (id: string) => must<AuditReportDetail>("GET", `/api/audit/reports/${encodeURIComponent(id)}`),
     checkAuditClaim: (key: string) => must<AuditClaimCheck>("POST", "/api/audit/claim/check", { key }),
     claimAuditReport: (key: string) => must<AuditClaim>("POST", "/api/audit/claim", { key }),
-    getAuditPdf: async (id: string) => {
-      let res: Response;
-      try {
-        const project = activeProject();
-        res = await fetchFn(`${origin}/api/audit/reports/${encodeURIComponent(id)}/pdf`, {
-          credentials: "include",
-          headers: { ...(project ? { [PROJECT_HEADER]: project } : {}), ...accountHeader("/api/") },
-        });
-      } catch {
-        throw new ApiRequestError("network", 0);
-      }
-      if (res.status === 401) emitUnauthorized();
-      if (!res.ok) {
-        let code = `http_${res.status}`;
-        try {
-          const j = (await res.json()) as { error?: unknown };
-          if (typeof j.error === "string") code = j.error;
-        } catch {
-          /* тело не JSON */
-        }
-        throw new ApiRequestError(code, res.status);
-      }
+    getAuditPdf: async (id, scope) => {
+      const path = `/api/audit/reports/${encodeURIComponent(id)}/pdf` + (scope ? `?scope=${scope}` : "");
+      const res = await raw("GET", path, undefined, undefined, "application/pdf, application/json");
+      if (res.headers.get("content-type")?.split(";")[0].trim() !== "application/pdf") throw new ApiRequestError("bad_response", 502);
       return res.blob();
     },
     listAiKeys: async () => normalizeAiKeyList(await must<unknown>("GET", "/api/admin/ai-keys")),
@@ -3500,11 +3584,37 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
       const qs = p.toString();
       return normalizeAuditLeadPage(await must<unknown>("GET", `/api/admin/audit-leads${qs ? `?${qs}` : ""}`));
     },
-    revealAuditLead: async (id: string) => normalizeLeadContact(await must<unknown>("POST", `/api/admin/audit-leads/${encodeURIComponent(id)}/contact`)),
-    setAuditLeadStatus: async (id: string, status: "in_work" | "done") =>
-      normalizeAuditLead(await must<unknown>("POST", `/api/admin/audit-leads/${encodeURIComponent(id)}/status`, { status })),
-    eraseAuditLead: async (id: string, input: LeadEraseInput = {}) =>
-      normalizeLeadErase(await must<unknown>("POST", `/api/admin/audit-leads/${encodeURIComponent(id)}/erase`, input)),
+    revealAuditLead: async (id: string, expectedLeadAt: string) =>
+      normalizeLeadContact(await must<unknown>("POST", `/api/admin/audit-leads/${encodeURIComponent(id)}/contact`, { expected_lead_at: expectedLeadAt })),
+    listOrganizations: () => must("GET", "/api/admin/finance/organizations"),
+    renameOrganization: (id, body) => must("PUT", "/api/admin/finance/organizations/" + encodeURIComponent(id), body),
+    createOrganization: (label) => must("POST", "/api/admin/finance/organizations", { label }),
+    setOrganization: (id, body) => must("PUT", "/api/admin/finance/organizations/projects/" + encodeURIComponent(id), body),
+    getProfitability: (month, byArticles) => must("GET", "/api/admin/finance/profitability?month=" + encodeURIComponent(month) + "&by_articles=" + byArticles),
+    recordSiteCost: (body) => must("POST", "/api/admin/finance/costs", body),
+    voidSiteCost: (id) => must("POST", "/api/admin/finance/costs/" + encodeURIComponent(id) + "/void", {}),
+    listLeadAttribution: () => must("GET", "/api/admin/finance/lead-credit"),
+    assignLeadCredit: (body) => must("POST", "/api/admin/finance/lead-credit", body),
+    getSales: (filters) => {
+      const q = new URLSearchParams();
+      for (const [key, value] of Object.entries(filters ?? {})) if (value) q.set(key, value);
+      return must("GET", "/api/admin/sales" + (q.size ? "?" + q.toString() : ""));
+    },
+    getSale: (id) => must("GET", "/api/admin/sales/" + encodeURIComponent(id)),
+    recordSale: (id, body) => must("POST", "/api/admin/sales/" + encodeURIComponent(id), body),
+    listAuditProposals: (id) => must("GET", "/api/admin/audit-leads/" + encodeURIComponent(id) + "/proposals"),
+    createAuditProposal: (id, body, expectedLeadAt) => must("POST", "/api/admin/audit-leads/" + encodeURIComponent(id) + "/proposals",
+      { ...body, expected_lead_at: expectedLeadAt }),
+    approveAuditProposal: (id, proposalId) => must("POST", "/api/admin/audit-leads/" + encodeURIComponent(id) + "/proposals/" + encodeURIComponent(proposalId) + "/approve"),
+    getAuditLeadPdf: async (id: string, expectedLeadAt: string) => {
+      const res = await raw("POST", `/api/admin/audit-leads/${encodeURIComponent(id)}/pdf`, undefined, { expected_lead_at: expectedLeadAt }, "application/pdf, application/json");
+      if (res.headers.get("content-type")?.split(";")[0].trim() !== "application/pdf") throw new ApiRequestError("not_ready", 409);
+      return res.blob();
+    },
+    setAuditLeadStatus: async (id: string, status: "in_work" | "done", expectedLeadAt: string) =>
+      normalizeAuditLead(await must<unknown>("POST", `/api/admin/audit-leads/${encodeURIComponent(id)}/status`, { status, expected_lead_at: expectedLeadAt })),
+    eraseAuditLead: async (id: string, input: LeadEraseInput, expectedLeadAt: string) =>
+      normalizeLeadErase(await must<unknown>("POST", `/api/admin/audit-leads/${encodeURIComponent(id)}/erase`, { ...input, expected_lead_at: expectedLeadAt })),
     eraseAuditLeadsByContact: async (kind: "telegram" | "phone", value: string, receivedOn?: string) =>
       normalizeLeadErase(await must<unknown>("POST", "/api/admin/audit-leads/erase-by-contact", { kind, value, ...(receivedOn ? { received_on: receivedOn } : {}) })),
     getAuditConsent: async () => normalizeAuditConsent(await must<unknown>("GET", "/api/admin/audit-consent")),
@@ -3597,6 +3707,10 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
       return normalizeAdminClients(await must<unknown>("GET", `/api/admin/clients${qs ? `?${qs}` : ""}`));
     },
     getAdminCompanyProfile: async (clientId) => normalizeAdminCompanyProfile(await must<unknown>("GET", `/api/admin/clients/${encodeURIComponent(clientId)}/company-profile`)),
+    getDomainMove: (id) => must("GET", `/api/admin/clients/${encodeURIComponent(id)}/domain-move`),
+    prepareDomainMove: (id, body) => must("POST", `/api/admin/clients/${encodeURIComponent(id)}/domain-move`, body),
+    activateDomainMove: (id, body) => must("POST", `/api/admin/clients/${encodeURIComponent(id)}/domain-move/activate`, body),
+    cancelDomainMove: (id, body) => must("POST", `/api/admin/clients/${encodeURIComponent(id)}/domain-move/cancel`, body),
     getClientOverview: async (clientId) => normalizeClientCard(await must<unknown>("GET", `/api/admin/clients/${encodeURIComponent(clientId)}/overview`)),
     setClientContacts: async (clientId, patch) => {
       const r = asObj(await must<unknown>("PUT", `/api/admin/clients/${encodeURIComponent(clientId)}/contacts`, patch));
@@ -3663,6 +3777,7 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
     cancelAdminInvite: async (inviteId: string) => {
       await call("DELETE", `/api/admin/admin-invites/${encodeURIComponent(inviteId)}`);
     },
+    prepareClient: async (input: Parameters<Api["prepareClient"]>[0]) => preparedClient(await must<unknown>("POST", "/api/admin/client-invites/prepare", input)),
     listClientInvites: async () => normalizeClientInviteList(await must<unknown>("GET", "/api/admin/client-invites")),
     createClientInvite: async (input: ClientInviteInput) =>
       normalizeClientInvite(asObj(await must<unknown>("POST", "/api/admin/client-invites", input)).item),

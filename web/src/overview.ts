@@ -99,7 +99,7 @@ const isSkippedPublishing = (s: SetupStep) => s.id === "access" && s.state === "
  * null: от клиента ничего не нужно. Пока идут ответы (статьи, бриф, доступ или блог: pending), после известных «нужно действие»
  * и «не сделано» решения не принимаем (loading): шапка в это время пишет «Загружаем…», блок не должен ее опережать.
  */
-export function needFromYou(steps: SetupStep[], articles: ArticlesLoad, pending: boolean): Need | null | "loading" {
+export function needFromYou(steps: SetupStep[], articles: ArticlesLoad, pending: boolean, canDecide = true): Need | null | "loading" {
   const blocked = blockedArticles(articles);
   if (blocked.length > 0) {
     const first = blocked[0];
@@ -126,7 +126,7 @@ export function needFromYou(steps: SetupStep[], articles: ArticlesLoad, pending:
   if (todo) return todo;
   if (articles.status === "loading" || pending) return "loading";
   const review = articles.status === "ready" ? articles.data.filter((a) => a.status === "in_review").length : 0;
-  if (review > 0) {
+  if (review > 0 && canDecide) {
     return { kind: "review", title: `${review} ${plural(review, "статья ждет", "статьи ждут", "статей ждут")} вашего решения`, note: "Прочитайте и утвердите или отправьте на правки.", link: "/articles", linkText: "Открыть статьи" };
   }
   const skippedPublishing = step(pick(isSkippedPublishing));

@@ -1,6 +1,7 @@
 name: Интеграции
 
-# Ручной запуск, только из main (Refs #32, #37, #38, #34). Расписания нет: запросы Вордстата платные.
+# Ручной запуск, только из main (Refs #32, #37, #38, #34, #976). Расписания нет: запросы Вордстата и выдачи Яндекса платные.
+# serp-limit без сети проверяет пределы выдачи; serp-smoke шлет ОДИН ручной отложенный запрос; serp-poll забирает результат.
 # Код проверки кладется в ~echo-deploy/echo-tools/<sha>, ключи в ~echo-deploy/.config/echo-ai/secrets.env (0600).
 # install-secrets: значения берутся из GitHub Actions Secrets и уходят на сервер только через stdin.
 on:
@@ -10,7 +11,7 @@ on:
         description: 'Что сделать'
         type: choice
         required: true
-        options: [limit, install-secrets, seed-ledger, wordstat-smoke, wordstat-pilot, wordstat-batch2, wordstat-export, psi, yandex-app, yandex-live, mail-check]
+        options: [limit, install-secrets, seed-ledger, wordstat-smoke, wordstat-pilot, wordstat-batch2, wordstat-export, psi, yandex-app, yandex-live, mail-check, serp-limit, serp-smoke, serp-poll]
 
 permissions:
   contents: read
@@ -55,6 +56,8 @@ jobs:
           PSI_API_KEY: ${{ secrets.PSI_API_KEY }}
           WORDSTAT_API_KEY: ${{ secrets.WORDSTAT_API_KEY }}
           WORDSTAT_FOLDER_ID: ${{ secrets.WORDSTAT_FOLDER_ID }}
+          YANDEX_SEARCH_API_KEY: ${{ secrets.YANDEX_SEARCH_API_KEY }}
+          YANDEX_SEARCH_FOLDER_ID: ${{ secrets.YANDEX_SEARCH_FOLDER_ID }}
           YANDEX_CLIENT_ID: ${{ secrets.YANDEX_CLIENT_ID }}
           YANDEX_CLIENT_SECRET: ${{ secrets.YANDEX_CLIENT_SECRET }}
           GOOGLE_CLIENT_ID: ${{ secrets.GOOGLE_CLIENT_ID }}
@@ -78,7 +81,7 @@ jobs:
             esac
           fi
           unset ECHO_GH_APP_PRIVATE_KEY
-          for name in PSI_API_KEY WORDSTAT_API_KEY WORDSTAT_FOLDER_ID YANDEX_CLIENT_ID YANDEX_CLIENT_SECRET GOOGLE_CLIENT_ID GOOGLE_CLIENT_SECRET OAUTH_STATE_KEY POSTBOX_KEY_ID POSTBOX_KEY_SECRET POSTBOX_FROM TELEGRAM_ALERT_CHAT_ID ECHO_GH_APP_CLIENT_SECRET; do
+          for name in PSI_API_KEY WORDSTAT_API_KEY WORDSTAT_FOLDER_ID YANDEX_SEARCH_API_KEY YANDEX_SEARCH_FOLDER_ID YANDEX_CLIENT_ID YANDEX_CLIENT_SECRET GOOGLE_CLIENT_ID GOOGLE_CLIENT_SECRET OAUTH_STATE_KEY POSTBOX_KEY_ID POSTBOX_KEY_SECRET POSTBOX_FROM TELEGRAM_ALERT_CHAT_ID ECHO_GH_APP_CLIENT_SECRET; do
             value=${!name:-}
             if [ -z "$value" ]; then echo "$name: в GitHub Secrets нет, пропущено"; continue; fi
             printf '%s' "$value" | ssh $SSH_OPTS echo "python3 -I -u \$HOME/echo-tools/$GITHUB_SHA/api/seo/set_secret.py --stdin $name"

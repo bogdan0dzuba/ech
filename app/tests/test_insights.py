@@ -4,7 +4,7 @@ import json
 from datetime import datetime, time, timedelta
 
 import pytest
-from helpers import ORIGIN, sign_in
+from helpers import ORIGIN, sign_in, stable_text
 from sqlalchemy import delete, select
 from test_metric_days import COUNTER, cid_of, put, today
 
@@ -257,7 +257,7 @@ def test_support_mode_sees_no_google_insights(web, db, gw, monkeypatch):
     seen = insights(web)
     assert seen["google_hidden"] is True
     assert all(c["system"] != "google" for c in seen["changes"] + seen["actions"])
-    assert str(70 * 28) not in json.dumps(seen) and str(30 * 28) not in json.dumps(seen)
+    assert str(70 * 28) not in stable_text(seen) and str(30 * 28) not in stable_text(seen)
 
 
 def test_source_with_read_error_is_named_not_silent(web, db, client):

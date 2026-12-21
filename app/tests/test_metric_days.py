@@ -1,12 +1,11 @@
 """Числа одного дня, догрузка и периоды 28, 90 дней и «с начала» (Issue #643, решение 148).
 Внешние сервисы не вызываются: API Яндекса и Google подменены, разбор ответов проверяется на подставленных телах."""
-import json
 from collections import Counter
 from datetime import date, datetime, time, timedelta
 from urllib.parse import parse_qs, urlsplit
 
 import pytest
-from helpers import ORIGIN, sign_in
+from helpers import ORIGIN, sign_in, stable_text
 from sqlalchemy import select, text
 from test_google_metrics import FakeGoogle, connect, genv, ggw  # noqa: F401 - фикстуры подключения Google
 
@@ -244,7 +243,7 @@ def test_support_mode_sees_no_google_periods(web, db, gw, monkeypatch):
                     headers=H).status_code == 200
     seen = periods(web, "google_search")
     assert (seen["status"], seen["reason"], seen["current"]) == ("no_data", "support_hidden", None)
-    assert str(3331 * 28) not in json.dumps(seen)
+    assert str(3331 * 28) not in stable_text(seen)
 
 
 def test_support_mode_sees_no_google_previous_when_current_incomplete(web, db, gw, monkeypatch):
@@ -273,9 +272,9 @@ def test_support_mode_sees_no_google_previous_when_current_incomplete(web, db, g
                     headers=H).status_code == 200
     seen = periods(web, "google_search")
     assert (seen["current"], seen["previous"], seen["changes"]) == (None, None, None)
-    assert str(3331 * 28) not in json.dumps(seen)
+    assert str(3331 * 28) not in stable_text(seen)
     hist = web.get("/api/site/health/history", params={"source": "google_search", "weeks": 13})
-    assert hist.status_code == 200 and "3331" not in hist.text
+    assert hist.status_code == 200 and "3331" not in stable_text(hist.text)
 
 
 # ---- разбор ответов с разрезом по дням ----------------------------------------------------------------------------

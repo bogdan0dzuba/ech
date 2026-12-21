@@ -1,6 +1,5 @@
 """Оперативные числа: сегодня, вчера и 7 дней отдельно от чисел для анализа (решение 937, просьба владельца 18.12).
 Внешние сервисы не вызываются: API Яндекса и Google подменены."""
-import json
 import time
 import uuid
 from collections import Counter
@@ -8,7 +7,7 @@ from datetime import timedelta
 
 import pytest
 from fastapi.testclient import TestClient
-from helpers import sign_in
+from helpers import sign_in, stable_text
 from sqlalchemy import select, text
 from test_google_metrics import connect, genv, ggw  # noqa: F401 - фикстуры подключения Google
 from test_metric_days import COUNTER, FakeGoogleDays, FakeYandex, H, cid_of, put, today
@@ -294,7 +293,7 @@ def test_support_mode_sees_no_google_fresh_numbers(web, db, gw, genv, ggw, monke
     seen = view(web)
     g = src(seen, "google_search")
     assert (g["status"], g["reason"], g["today"], g["days"]) == ("no_data", "support_hidden", None, [])
-    assert "3331" not in json.dumps(seen)
+    assert "3331" not in stable_text(seen)
     assert src(seen, "goals")["today"]["values"]["visits"] == 4441  # Яндекс поддержке виден, как в периодах
 
 
@@ -424,7 +423,7 @@ def test_numbers_summary_fresh_line_has_no_values(web, db, client, gw):
     goals = next(f for f in got if f["key"] == "goals")
     assert (goals["status"], goals["days"], goals["today"], goals["last_error"]) == ("ok", "1/7", "yes", "-")
     assert goals["fetched"] != "-"
-    assert "4441" not in json.dumps(got)
+    assert "4441" not in stable_text(got)
     assert {f["key"] for f in got} == {"goals", "google_search", "google_traffic"}
 
 
@@ -441,7 +440,7 @@ def test_numbers_summary_hides_recorded_google_fresh_numbers(web, db, gw, genv, 
         g = got[key]
         assert (g["status"], g["reason"], g["days"], g["today"], g["fetched"]) == (
             "no_data", "support_hidden", "-", "-", "-"), g
-    text_out = json.dumps(got)
+    text_out = stable_text(got)
     assert "3331" not in text_out and "5551" not in text_out and "5552" not in text_out
 
 

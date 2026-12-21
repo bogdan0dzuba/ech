@@ -1,6 +1,7 @@
-import { useId, useMemo, useState } from "react";
+import { useEffect, useId, useState } from "react";
 import { useApi } from "../api/context";
-import type { PublishedItem, PublishedResultItem } from "../api/types";
+import { Link } from "react-router-dom";
+import type { ArticleVisits, PublishedItem, PublishedResultItem } from "../api/types";
 import { errorText } from "../errors";
 import { Hint } from "../ui/Hint";
 import { KpiRow, KpiTile } from "../ui/KpiTile";
@@ -11,7 +12,6 @@ import ArticleCard from "./articles/ArticleCard";
 import { cell, fmtInt, fmtPos, indexShort, SPAN_TEXT, systemState, SYSTEM_LABEL, totals, windowOf, type Cell, type Span, type System } from "./articles/cardView";
 import { safeHttps } from "./ManualPublishing";
 import { CHANNEL } from "./PublishingCard";
-import { resultsByArticle } from "./results";
 
 /** Вышедшие материалы: дата, площадка, ссылка (Issue #317) и результаты по статьям в поиске (Issue #453). Подробности статьи
  * открываются по запросу (Issue 865). Результаты грузятся отдельно: сбой не прячет сам список. */
@@ -24,7 +24,18 @@ export default function Published() {
   );
 }
 
-type SortKey = "new" | "clicks" | "impressions";
+type SortKey = "new" | "clicks" | "impressions" | "visits";
+
+// Дату фильтра показываем по Москве, как fmtDate. Даты снимков источников остаются в UTC.
+const moscowDay = new Intl.DateTimeFormat("en-CA", { timeZone: "Europe/Moscow", year: "numeric", month: "2-digit", day: "2-digit" });
+function publicationFilterDay(value: string | null): string | null {
+  const time = value ? Date.parse(value) : NaN;
+  if (!Number.isFinite(time)) return null;
+  const parts = moscowDay.formatToParts(time);
+  const part = (type: Intl.DateTimeFormatPartTypes) => parts.find((p) => p.type === type)?.value;
+  return `${part("year")}-${part("month")}-${part("day")}`;
+}
+
 
 function NumCell({ c, label, pos }: { c: Cell; label: string; pos?: boolean }) {
   return (
@@ -42,10 +53,26 @@ export function PublishedList() {
   const [system, setSystem] = useState<System | null>(null);
   const [span, setSpan] = useState<Span>("after28");
   const [sort, setSort] = useState<SortKey>("new");
+  const [channel, setChannel] = useState("all");
+  const [from, setFrom] = useState("");
+  const [to, setTo] = useState("");
+  const [visitsEnabled, setVisitsEnabled] = useState(false);
+  const [visitPeriod, setVisitPeriod] = useState<"28" | "90">("28");
+  const [visits, setVisits] = useState<ArticleVisits | null>(null);
+  const [visitError, setVisitError] = useState(false);
+  const [visitAttempt, setVisitAttempt] = useState(0);
+  const [minVisits, setMinVisits] = useState("");
+  useEffect(() => {
+    if (!visitsEnabled) return;
+    let active = true;
+    setVisits(null);
+    setVisitError(false);
+    api.getArticleVisits(visitPeriod).then((data) => { if (active) setVisits(data); }, () => { if (active) setVisitError(true); });
+    return () => { active = false; };
+  }, [api, visitsEnabled, visitPeriod, visitAttempt]);
   const [open, setOpen] = useState<Set<string>>(new Set());
   const uid = useId();
   const results = res.status === "ready" ? res.data : undefined;
-  const byArticle = useMemo(() => resultsByArticle(results), [results]);
 
   if (q.status === "loading") return <LoadingBlock rows={4} label="Загружаем вышедшие материалы" />;
   if (q.status === "error") return <ErrorState title="Не удалось загрузить список" hint={errorText(q.error)} onRetry={q.retry} />;
@@ -54,8 +81,16 @@ export function PublishedList() {
 
   const sys: System = system ?? (results && systemState(results, "google").ok ? "google" : results && systemState(results, "yandex").ok ? "yandex" : "google");
   const state = systemState(results, sys);
-  const rowResult = (it: PublishedItem): PublishedResultItem | undefined => (it.channel === "site" && !it.withdrawn ? byArticle.get(it.article_id) : undefined);
-  const forSite = items.map(rowResult).filter((x): x is PublishedResultItem => !!x);
+  // Результаты относятся к конкретному адресу, а не только к статье. Не переносим числа на другую публикацию.
+  const rowResult = (it: PublishedItem): PublishedResultItem | undefined => {
+    if (it.channel !== "site" || it.withdrawn || !it.url || !it.published_at) return undefined;
+    const time = Date.parse(it.published_at);
+    if (!Number.isFinite(time)) return undefined;
+    const day = new Date(time).toISOString().slice(0, 10);
+    const found = results?.items.filter((r) => r.article_id === it.article_id && r.url === it.url && r.published_on === day) ?? [];
+    return found.length === 1 ? found[0] : undefined;
+  };
+  const forSite = [...new Map(items.map(rowResult).filter((x): x is PublishedResultItem => !!x).map((r) => [r.publication_id, r])).values()];
   const tot = totals(forSite, sys, span);
   const known = forSite.filter((r) => indexShort(r) !== "unknown");
   const inYandex = known.filter((r) => indexShort(r) === "yes").length;
@@ -63,10 +98,48 @@ export function PublishedList() {
     const r = rowResult(it);
     return r ? cell(windowOf(r, sys, span), f, fmtDate).value : null;
   };
-  const ordered = sort === "new" ? items : [...items].sort((a, b) => {
-    const x = metric(a, sort), y = metric(b, sort);
+  const visitCount = (it: PublishedItem): number | null => {
+    if (!visits || visits.period !== visitPeriod || visits.status !== "ok" || it.channel !== "site" || it.withdrawn || !it.url || !it.published_at) return null;
+    const time = Date.parse(it.published_at);
+    if (!Number.isFinite(time)) return null;
+    const day = new Date(time).toISOString().slice(0, 10);
+    const samePublications = items.filter((p) => p.channel === "site" && !p.withdrawn && p.url === it.url && p.published_at && Number.isFinite(Date.parse(p.published_at)) && new Date(p.published_at).toISOString().slice(0, 10) === day);
+    if (samePublications.length !== 1) return null;
+    const matches = visits.items.filter((r) => {
+      const articleId = (r as typeof r & { article_id?: string }).article_id;
+      return r.url === it.url && r.published_on === day && (articleId === undefined || articleId === it.article_id);
+    });
+    const n = matches.length === 1 ? matches[0].visits : null;
+    return typeof n === "number" && Number.isFinite(n) && n >= 0 ? n : null;
+  };
+  const channels = [...new Set(items.map((item) => item.channel))];
+  const datesInvalid = Boolean(from && to && from > to);
+  const waitingForVisits = minVisits !== "" && (!visits || visits.period !== visitPeriod || visits.status !== "ok");
+  const filtered = items.filter((item) => {
+    if (datesInvalid || waitingForVisits) return false;
+    if (channel !== "all" && item.channel !== channel) return false;
+    if (minVisits !== "") {
+      const count = visitCount(item), min = Number(minVisits);
+      if (!Number.isFinite(min) || min < 0 || count === null || count < min) return false;
+    }
+    if (!from && !to) return true;
+    const day = publicationFilterDay(item.published_at);
+    return day !== null && (!from || day >= from) && (!to || day <= to);
+  });
+  const dateValue = (it: PublishedItem) => {
+    const time = it.published_at ? Date.parse(it.published_at) : NaN;
+    return Number.isFinite(time) ? time : null;
+  };
+  const ordered = [...filtered].sort((a, b) => {
+    if (sort === "new") {
+      const x = dateValue(a), y = dateValue(b);
+      return x === null && y === null ? 0 : x === null ? 1 : y === null ? -1 : y - x;
+    }
+    const x = sort === "visits" ? visitCount(a) : metric(a, sort), y = sort === "visits" ? visitCount(b) : metric(b, sort);
     return x === null && y === null ? 0 : x === null ? 1 : y === null ? -1 : y - x;
   });
+  const groups = new Map<string, PublishedItem[]>();
+  for (const item of ordered) groups.set(item.article_id, [...(groups.get(item.article_id) ?? []), item]);
   const toggle = (id: string) => setOpen((s) => { const n = new Set(s); if (n.has(id)) n.delete(id); else n.add(id); return n; });
   const pending = res.status === "loading";
   const hidden = forSite.some((r) => Object.values(r.windows).some((w) => w.status === "support_hidden"));
@@ -74,6 +147,15 @@ export function PublishedList() {
 
   return (
     <div className="stack">
+      <div className="article-search" role="group" aria-label="Показы и переходы из поиска">
+          <div className="seg-group">
+            <span className="seg-cap">Система</span>
+            <Segmented label="Система поиска" size="sm" value={sys} onChange={setSystem} options={[{ id: "google", label: "Google" }, { id: "yandex", label: "Яндекс" }]} />
+            <span className="seg-cap">После выхода каждой статьи</span>
+            <Segmented label="Период после выхода" size="sm" value={span} onChange={setSpan} options={[{ id: "after7", label: "7 дней" }, { id: "after28", label: "28 дней" }]} />
+            <Hint>Числа считаются за первые 7 или 28 дней после выхода каждой статьи, поэтому статьи разного возраста сравнимы. Яндекс и Google не складываются: у них разный способ счета.</Hint>
+          </div>
+      </div>
       <KpiRow label="Итоги по вышедшим статьям">
         <KpiTile label="Вышло статей" value={fmtInt(new Set(items.map((i) => i.article_id)).size)} foot="разных статей, на сайте и в каналах" data={{ metric: "published" }} />
         <KpiTile
@@ -102,17 +184,48 @@ export function PublishedList() {
       </KpiRow>
 
       <section className="alist" aria-label="Вышедшие материалы">
+        <div className="article-filters">
+          <div className="article-filter-grid" role="group" aria-label="Фильтры публикаций">
+            <label>Площадка
+              <select className="input" value={channel} onChange={(e) => setChannel(e.target.value)}>
+                <option value="all">Все площадки</option>
+                {channels.map((key) => <option key={key} value={key}>{CHANNEL[key] ?? key}</option>)}
+              </select>
+            </label>
+            <label>Дата выхода с <input className="input" type="date" value={from} onChange={(e) => setFrom(e.target.value)} /></label>
+            <label>Дата выхода по <input className="input" type="date" value={to} onChange={(e) => setTo(e.target.value)} /></label>
+            {(channel !== "all" || from || to || minVisits) && (
+              <button type="button" className="btn sm" onClick={() => { setChannel("all"); setFrom(""); setTo(""); setMinVisits(""); }}>Сбросить фильтры</button>
+            )}
+          </div>
+          {datesInvalid && <p role="alert">Дата начала должна быть не позже даты окончания.</p>}
+          <p className="small muted">Даты выхода указаны по Москве. Фильтры меняют список публикаций по площадкам. Итоги выше рассчитаны по всем публикациям.</p>
+          <div className="article-visits" role="group" aria-label="Визиты из поиска по данным Метрики">
+            <strong>Визиты из поиска на сайт</strong>
+            <p className="small muted">Яндекс Метрика показывает визиты на сайт без роботов за общий период. Это не просмотры публикаций в каналах. Показы и переходы выше считаются с даты выхода каждой статьи.</p>
+            {!visitsEnabled ? (
+              <button type="button" className="btn sm" onClick={() => setVisitsEnabled(true)}>Загрузить визиты</button>
+            ) : (
+              <>
+                <div className="article-filter-grid">
+                  <label>Период визитов
+                    <select className="input" value={visitPeriod} onChange={(e) => setVisitPeriod(e.target.value as "28" | "90")}>
+                      <option value="28">Последние 28 дней</option>
+                      <option value="90">Последние 90 дней</option>
+                    </select>
+                  </label>
+                  <label>Минимум визитов <input className="input" type="number" min="0" step="1" value={minVisits} onChange={(e) => setMinVisits(e.target.value)} /></label>
+                  {(visitError || (visits?.period === visitPeriod && visits.status === "no_data")) && <button type="button" className="btn sm" onClick={() => setVisitAttempt((n) => n + 1)}>Повторить загрузку визитов</button>}
+                </div>
+                <span role="status" className="small muted">{visitError ? "Не удалось загрузить визиты." : !visits || visits.period !== visitPeriod ? "Загружаем визиты." : visits.status !== "ok" ? "За этот период нет полных данных о визитах." : `Визиты с ${fmtDate(visits.from)} по ${fmtDate(visits.to)}.`}</span>
+              </>
+            )}
+          </div>
+        </div>
         <div className="alist-bar">
           <div className="seg-group">
-            <span className="seg-cap">Система</span>
-            <Segmented label="Система поиска" size="sm" value={sys} onChange={setSystem} options={[{ id: "google", label: "Google" }, { id: "yandex", label: "Яндекс" }]} />
-            <span className="seg-cap">Период</span>
-            <Segmented label="Период после выхода" size="sm" value={span} onChange={setSpan} options={[{ id: "after7", label: "7 дней" }, { id: "after28", label: "28 дней" }]} />
-            <Hint>Числа считаются за первые 7 или 28 дней после выхода каждой статьи, поэтому статьи разного возраста сравнимы. Яндекс и Google не складываются: у них разный способ счета.</Hint>
-          </div>
-          <div className="seg-group">
             <span className="seg-cap">Сначала</span>
-            <Segmented label="Порядок" size="sm" value={sort} onChange={setSort} options={[{ id: "new", label: "новые" }, { id: "clicks", label: "по переходам" }, { id: "impressions", label: "по показам" }]} />
+            <Segmented label="Порядок" size="sm" value={sort} onChange={setSort} options={[{ id: "new", label: "новые" }, { id: "clicks", label: "по переходам" }, { id: "impressions", label: "по показам" }, ...(visitsEnabled ? [{ id: "visits" as const, label: "по визитам" }] : [])]} />
           </div>
         </div>
         {res.status === "error" && (
@@ -129,43 +242,45 @@ export function PublishedList() {
           <span className="num">Позиция</span>
           <span />
         </div>
+        {datesInvalid ? null : waitingForVisits ? <p className="small">{visitError || visits?.status === "no_data" ? "Фильтр визитов недоступен. Очистите минимум или повторите загрузку." : "Ждем данные для фильтра визитов."}</p> : ordered.length === 0 && <p className="small">По выбранным условиям публикаций нет.</p>}
         <ul className="arows" aria-label="Вышедшие материалы">
-          {ordered.map((it) => {
-            const link = safeHttps(it.url);
-            const key = `${it.article_id}-${it.channel}`;
-            const r = rowResult(it);
-            const w = r && state.ok ? windowOf(r, sys, span) : undefined;
-            const isOpen = open.has(key);
-            const collected = it.channel === "site" && !it.withdrawn; // числа поиска собираем только для статей на сайте
-            const none: Cell = { value: null, note: !collected ? "не собираем" : res.status === "ready" ? "нет данных" : "" };
+          {[...groups.entries()].map(([articleId, publications]) => {
+            const title = publications[0].title;
+            const isOpen = open.has(articleId);
             return (
-              <li key={key} className="arow" data-open={isOpen}>
-                <div className="arow-line">
-                  <div className="arow-main">
-                    <div className="arow-title">{it.title}{it.withdrawn && <> <Badge tone="warn">Снята у нас</Badge></>}</div>
-                    <div className="small muted">
-                      {fmtDate(it.published_at)} · {CHANNEL[it.channel] ?? it.channel}{it.host ? ` · ${it.host}` : ""}{it.manual ? " · вручную" : ""}
-                    </div>
-                    {it.blog && <div className="small muted">Статья передана в блог. Страница откроется после ближайшего обновления блога, обычно в течение часа.</div>}
-                    {link ? <a href={link} target="_blank" rel="noopener noreferrer" className="small">{link}</a> : <span className="small muted">Ссылка не указана</span>}
-                  </div>
-                  <div className="arow-cell" data-label="В Яндексе">
-                    {r ? (indexShort(r) === "yes" ? <Badge tone="ok">в поиске</Badge> : indexShort(r) === "no" ? <Badge tone="warn">не найдена</Badge> : <span className="muted">нет данных</span>) : <span className="muted">нет данных</span>}
-                  </div>
-                  <NumCell c={w ? cell(w, "impressions", fmtDate) : none} label="Показы" />
-                  <NumCell c={w ? cell(w, "clicks", fmtDate) : none} label="Переходы" />
-                  <NumCell c={w ? cell(w, "position", fmtDate) : none} label="Позиция" pos />
-                  <div className="arow-toggle">
-                    <button type="button" className="btn ghost sm" aria-expanded={isOpen} aria-controls={`${uid}-${key}`} aria-label={`${isOpen ? "Свернуть" : "Подробнее"} про статью «${it.title}»`} onClick={() => toggle(key)}>
-                      {isOpen ? "Свернуть" : "Подробнее"} <span className="chev" aria-hidden="true">{"\u25BE"}</span>
-                    </button>
-                  </div>
+              <li key={articleId} className="arow" data-open={isOpen}>
+                <div className="publication-header">
+                  <Link className="arow-title" to={`/articles/${articleId}?section=published`}>{title}</Link>
+                  <button type="button" className="btn ghost sm" aria-expanded={isOpen} aria-controls={`${uid}-${articleId}`} aria-label={`${isOpen ? "Свернуть" : "Подробнее"} про статью «${title}»`} onClick={() => toggle(articleId)}>
+                    {isOpen ? "Свернуть" : "Подробнее"} <span className="chev" aria-hidden="true">{"\u25BE"}</span>
+                  </button>
                 </div>
-                {isOpen && (
-                  <div className="arow-detail" id={`${uid}-${key}`}>
-                    <ArticleCard articleId={it.article_id} initialSystem={sys} />
-                  </div>
-                )}
+                {publications.map((it, index) => {
+                  const link = safeHttps(it.url);
+                  const r = rowResult(it);
+                  const w = r && state.ok ? windowOf(r, sys, span) : undefined;
+                  const collected = it.channel === "site" && !it.withdrawn;
+                  const none: Cell = { value: null, note: !collected ? "не собираем" : res.status === "ready" ? "нет данных" : "" };
+                  return (
+                    <div className="arow-line publication-place" key={`${it.channel}-${it.url ?? ""}-${it.published_at ?? ""}-${index}`}>
+                      <div className="arow-main">
+                        <div className="small muted">
+                          {fmtDate(it.published_at)} · {CHANNEL[it.channel] ?? it.channel}{it.host ? ` · ${it.host}` : ""}{it.manual ? " · вручную" : ""}{it.withdrawn && <> · <Badge tone="warn">Снята у нас</Badge></>}
+                        </div>
+                        {it.blog && <div className="small muted">Статья передана в блог. Страница откроется после ближайшего обновления блога, обычно в течение часа.</div>}
+                        {visitsEnabled && <div className="small muted">Визиты из поиска: {visitCount(it) === null ? "нет данных" : fmtInt(visitCount(it)!)}</div>}
+                        {link ? <a href={link} target="_blank" rel="noopener noreferrer" className="small">Открыть: {CHANNEL[it.channel] ?? it.channel}</a> : <span className="small muted">Ссылка не указана</span>}
+                      </div>
+                      <div className="arow-cell" data-label="В Яндексе">
+                        {r ? (indexShort(r) === "yes" ? <Badge tone="ok">в поиске</Badge> : indexShort(r) === "no" ? <Badge tone="warn">не найдена</Badge> : <span className="muted">нет данных</span>) : <span className="muted">нет данных</span>}
+                      </div>
+                      <NumCell c={w ? cell(w, "impressions", fmtDate) : none} label="Показы" />
+                      <NumCell c={w ? cell(w, "clicks", fmtDate) : none} label="Переходы" />
+                      <NumCell c={w ? cell(w, "position", fmtDate) : none} label="Позиция" pos />
+                    </div>
+                  );
+                })}
+                {isOpen && <div className="arow-detail" id={`${uid}-${articleId}`}><ArticleCard articleId={articleId} initialSystem={sys} returnToPublished /></div>}
               </li>
             );
           })}

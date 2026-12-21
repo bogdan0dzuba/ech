@@ -31,7 +31,7 @@ const itemIds = (s: CompanyProfileState | null) => new Set((s?.fields ?? []).fla
 /** Текст отказа записи черновика (PATCH и подтверждение) для клиента. */
 export function draftErrorText(e: unknown): string {
   if (e instanceof ApiRequestError) {
-    if (e.code === "service_hold") return "Работа по проекту приостановлена, изменения сейчас не сохраняются. Подробности на Главной.";
+    if (e.code === "service_hold") return "Работа по проекту приостановлена, изменения сейчас не сохраняются. Подробности в «Обзоре».";
     if (e.code === "editor_only") return "Менять сведения о компании может владелец или редактор проекта.";
     if (e.code === "support_read_only") return "В режиме поддержки сведения только для просмотра.";
     if (e.code === "not_implemented") return "Сохранение пока не работает: функцию включают. Изменения на экране не потеряются, пока страница открыта.";

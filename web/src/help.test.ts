@@ -186,7 +186,7 @@ describe("Готовое сообщение нам", () => {
     const g = { provider: "google" as const, status: "connected" as const, scopes: ["https://www.googleapis.com/auth/webmasters.readonly", "https://www.googleapis.com/auth/analytics.readonly"], updated_at: null };
     const siteOf = (ga4: string | null) => ({ url: "https://ventprom.example", engine: "wordpress" as const, metrika_counter_id: null, webmaster_host_id: null, gsc_site_url: "sc-domain:ventprom.example", ga4_property_id: ga4 });
     const m = buildHelpMessage({ me: me({ google_available: true, connections: [g], site: siteOf(null) }), skipped: new Set(), topic, from });
-    expect(m).toContain("- Google: Search Console и GA4: Подключено (Search Console: подключен, сайт ventprom.example. GA4: не подключен (по желанию, только с вашего согласия))");
+    expect(m).toContain("- Google: Search Console и GA4: Подключено (Search Console: подключен, сайт ventprom.example. GA4: не подключен (только если счетчик уже стоит на сайте))");
     const stale = buildHelpMessage({ me: me({ google_available: true, connections: [{ ...g, scopes: ["https://www.googleapis.com/auth/webmasters.readonly"] }], site: siteOf("5") }), skipped: new Set(), topic, from });
     expect(stale).toContain("- Google: Search Console и GA4: Подключено частично (");
   });

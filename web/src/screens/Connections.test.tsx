@@ -1,4 +1,4 @@
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter, useLocation } from "react-router-dom";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -56,15 +56,19 @@ async function show(initial: Me, path = "/connect", over: Record<string, unknown
     startConnect: vi.fn().mockResolvedValue("https://oauth.yandex.ru/authorize?c=1"),
     ...over,
   };
-  render(
-    <ApiProvider api={api as unknown as Api}>
-      <SessionProvider>
-        <MemoryRouter initialEntries={[path]}>
-          <Ready />
-        </MemoryRouter>
-      </SessionProvider>
-    </ApiProvider>,
-  );
+  // Дожидаемся ответов начальных запросов до проверки экрана. Иначе поиск Яндекса
+  // может записать список в кеш вкладки уже после очистки между тестами.
+  await act(async () => {
+    render(
+      <ApiProvider api={api as unknown as Api}>
+        <SessionProvider>
+          <MemoryRouter initialEntries={[path]}>
+            <Ready />
+          </MemoryRouter>
+        </SessionProvider>
+      </ApiProvider>,
+    );
+  });
   return api;
 }
 const card = (id: string) => document.querySelector(`[data-service="${id}"]`) as HTMLElement;
@@ -593,6 +597,7 @@ describe("шаг «Вебмастер» при неподтвержденных 
 
   it.each(["checking", "unavailable"] as const)("права %s при подтвержденном сайте в списке: синей «подтвержден» нет, плашка прав одна", async (rights) => {
     await show({ ...baseMe, site: { ...wm, webmaster_rights: rights } }, "/connect?step=webmaster", { webmasterStatus: vi.fn().mockResolvedValue(status) });
+    await screen.findByText("Сайты в Вебмастере");
     expect(await screen.findByText(/Проверить права можно кнопкой ниже/)).toBeTruthy();
     expect(screen.queryByText("Ваш сайт есть в Вебмастере и подтвержден.")).toBeNull();
     expect(screen.queryByText(/Сайт подтвержден в Вебмастере, но Яндекс не дает/)).toBeNull();
@@ -600,7 +605,8 @@ describe("шаг «Вебмастер» при неподтвержденных 
 
   it("список Яндекса не нашел сайт среди подтвержденных: плашка списка одна, без второго «нет доступа»", async () => {
     const unverified = { status: "ok", items: [{ id: "https:ventprom.example:443", url: "https://ventprom.example", verified: false, suggested: true, fits: true, selected: false }] };
-    await show(refused, "/connect?step=webmaster", { discover: vi.fn().mockResolvedValue({ ...discover, webmaster: unverified }), webmasterStatus: vi.fn().mockResolvedValue(status) });
+    const api = await show(refused, "/connect?step=webmaster", { discover: vi.fn().mockResolvedValue({ ...discover, webmaster: unverified }), webmasterStatus: vi.fn().mockResolvedValue(status) });
+    expect(api.discover).toHaveBeenCalledTimes(1);
     expect(await screen.findByText(/но он еще не подтвержден, поэтому читать данные мы не сможем/)).toBeTruthy();
     expect(screen.queryByText(/Нет доступа к данным сайта в Вебмастере/)).toBeNull();
     expect(screen.queryByText(/Сайт подтвержден в Вебмастере, но Яндекс не дает/)).toBeNull();

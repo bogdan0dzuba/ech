@@ -3,6 +3,12 @@
 set -Eeuo pipefail
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 fail() { echo "ПРОВАЛ: $*" >&2; exit 1; }
+paid=$'== несекретные настройки\nECHO_PAID_ACCESS: enforce (для новых процессов)\nECHO_PAID_ACCESS=observe\nECHO_PAID_ACCESS: ошибка настройки\nECHO_PAID_ACCESS: privatemode\nECHO_PAID_ACCESS=privatemode'
+cleaned=$("$here/redact-status.sh" <<< "$paid")
+for good in 'observe (для новых процессов)' 'enforce (для новых процессов)' 'ошибка настройки'; do
+  grep -qxF "ECHO_PAID_ACCESS: $good" <<< "$cleaned" || fail "режим не виден в журнале"
+done
+[[ "$cleaned" != *privatemode* ]] || fail "в журнал попал неизвестный режим"
 in=$'== несекретные настройки (значения)\nECHO_SIGNUP=allowlist\nECHO_SIGNUP_ALLOWLIST=testlogin1,testlogin2\nOTHER_X=secretish\n== копии\nrestore-verified: 2026-01-01T00:00:00Z selftest=ok tables=3 rows=5 rcpt=0123456789abcdef\nkey-confirmed: 2026-01-01T00:00:00Z key=confirmed rcpt=0123456789abcdef\nlast-ok: 2026-01-01 db_sha256=abc123\nUser echo-deploy may run the following commands on fake-host-1:\n    (root) NOPASSWD: /opt/echo/bin/deploy-switch\n'
 out=$("$here/redact-status.sh" <<< "$in")
 for bad in testlogin1 testlogin2 0123456789abcdef secretish fake-host-1 abc123; do
@@ -72,4 +78,11 @@ grep -qxF 'ECHO_COMPANY_PROFILE: clients, клиентов: 2' <<< "$out8" || fa
 grep -qxF 'ECHO_COMPANY_PROFILE: не задан' <<< "$out8" || fail "ECHO_COMPANY_PROFILE: «не задан» потерян"
 grep -qxF 'ECHO_COMPANY_PROFILE: clients' <<< "$out8" || fail "ECHO_COMPANY_PROFILE: clients без id из строки значения потерян"
 [[ $(grep -cxF 'ECHO_COMPANY_PROFILE: задан' <<< "$out8") -eq 3 ]] || fail "ECHO_COMPANY_PROFILE: ожидалось 3 строки «задан»"
+in9=$'== несекретные настройки (значения)\nECHO_SALES_WORKSPACE=on\nECHO_SALES_WORKSPACE=off\nECHO_SALES_WORKSPACE=private-key\n== несекретные настройки (режим)\nECHO_SALES_WORKSPACE: on (для новых процессов)\nECHO_SALES_WORKSPACE: ошибка настройки\nECHO_SALES_WORKSPACE: private-key\n'
+out9=$("$here/redact-status.sh" <<< "$in9")
+[[ "$out9" != *private-key* ]] || fail "ECHO_SALES_WORKSPACE раскрыл значение"
+grep -qxF 'ECHO_SALES_WORKSPACE: on' <<< "$out9" || fail "ECHO_SALES_WORKSPACE: on потерян"
+grep -qxF 'ECHO_SALES_WORKSPACE: off' <<< "$out9" || fail "ECHO_SALES_WORKSPACE: off потерян"
+grep -qxF 'ECHO_SALES_WORKSPACE: on (для новых процессов)' <<< "$out9" || fail "режим не показан"
+grep -qxF 'ECHO_SALES_WORKSPACE: ошибка настройки' <<< "$out9" || fail "ошибка настройки потеряна"
 echo "redact-status: все проверки прошли"

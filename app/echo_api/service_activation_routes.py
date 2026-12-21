@@ -1,0 +1,186 @@
+"""Управление назначением автопубликации в админке."""
+from datetime import date
+from uuid import UUID
+
+from fastapi import APIRouter, Depends, HTTPException
+from fastapi.responses import JSONResponse
+from pydantic import BaseModel, ConfigDict, StrictBool, StrictStr
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from echo_api import access
+from echo_api import service_activation as sa
+from echo_api import service_package as sp
+from echo_api.admin_routes import Admin, fresh_until, require_admin
+from echo_api.database import get_db
+from echo_api.models import ServicePlan, Site
+from echo_api.package_routes import _DATE, _client_id, _locked
+
+
+def require_packages(admin: Admin = Depends(require_admin), db: Session = Depends(get_db)) -> Admin:
+    if admin.user.platform_role != "super_admin" and not (
+            {"finance", "service_packages"} & set(access.sections_of(db, admin.user))):
+        raise HTTPException(403, "section_closed")
+    return admin
+
+
+require_packages.role_guard = True
+
+
+def require_packages_fresh(admin: Admin = Depends(require_packages)) -> Admin:
+    if fresh_until(admin.session) is None:
+        raise HTTPException(403, "reauth_required")
+    return admin
+
+
+router = APIRouter(prefix="/api/admin", dependencies=[Depends(require_packages)])
+HEADERS = {"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"}
+
+
+class ActivationBody(BaseModel):
+    site_id: UUID
+    package_id: UUID
+    site_url: StrictStr
+    enabled: StrictBool
+
+
+def _save_activation(db, admin, client_id, site, pkg, enabled):
+    activation = db.get(sa.ServiceActivation, client_id)
+    if activation is None:
+        activation = sa.ServiceActivation(client_id=client_id)
+        db.add(activation)
+    activation.site_id = site.id
+    activation.package_id = pkg.id
+    activation.site_url = site.url
+    activation.enabled = enabled
+    access.audit(db, admin.user, "service.activation", object_id=client_id,
+                 site=str(site.id), package=str(pkg.id), enabled=enabled)
+
+
+def _view(db, cid):
+    sites = db.scalars(select(Site).where(Site.client_id == cid).order_by(Site.id)).all()
+    pkg = sp.open_package(db, cid)
+    activation = db.get(sa.ServiceActivation, cid, populate_existing=True)
+    site = sites[0] if sites else None
+    reason = (sa.eligibility(db, cid, site.id, pkg.id, sp.today()) if site and pkg else
+              "site_not_found" if not site else "paid_package_required")
+    enabled = bool(activation and activation.enabled and site and pkg and
+                   activation.site_id == site.id and activation.package_id == pkg.id)
+    if enabled and activation.site_url != site.url:
+        reason = "site_changed"
+    return {"site_id": str(site.id) if site else None, "package_id": str(pkg.id) if pkg else None,
+            "sites": [{"id": str(s.id), "url": s.url} for s in sites], "enabled": enabled,
+            "eligible": reason is None, "reason": reason}
+
+
+@router.get("/clients/{client_id}/service-activation")
+def get_activation(client_id: str, db: Session = Depends(get_db)):
+    cid = _client_id(db, client_id)
+    if cid is None:
+        raise HTTPException(404, "not_found")
+    return JSONResponse(_view(db, cid), headers=HEADERS)
+
+
+@router.put("/clients/{client_id}/service-activation")
+def put_activation(client_id: str, body: ActivationBody, admin: Admin = Depends(require_packages_fresh),
+                   db: Session = Depends(get_db)):
+    try:
+        client = _locked(db, client_id)
+    except sp.PackageError:
+        raise HTTPException(404, "not_found") from None
+    site = db.scalar(select(Site).where(Site.id == body.site_id, Site.client_id == client.id))
+    pkg = sp.open_package(db, client.id, lock=True)
+    if site is None or site.url != body.site_url or pkg is None or pkg.id != body.package_id:
+        raise HTTPException(409, "assignment_changed")
+    existing = db.get(sa.ServiceActivation, client.id)
+    if not body.enabled and existing and existing.enabled and (
+            existing.site_id != site.id or existing.package_id != pkg.id):
+        raise HTTPException(409, "assignment_changed")
+    if body.enabled and existing and existing.enabled and existing.site_url != site.url:
+        raise HTTPException(409, "site_changed")
+    if body.enabled:
+        reason = sa.eligibility(db, client.id, site.id, pkg.id, sp.today(), lock=True)
+        if reason:
+            raise HTTPException(409, reason)
+    _save_activation(db, admin, client.id, site, pkg, body.enabled)
+    db.commit()
+    return JSONResponse(_view(db, client.id), headers=HEADERS)
+
+
+class AutoPublishBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    site_id: UUID
+    site_url: StrictStr
+
+
+class PackageBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    plan_id: UUID
+    expected_package_id: UUID | None
+    started_on: StrictStr
+    carry_over: StrictBool = True
+    auto_publish: AutoPublishBody | None = None
+
+
+def _package_view(db, cid):
+    pkg = sp.open_package(db, cid)
+    row = sp.package_row(pkg, admin=True) if pkg else None
+    if row:
+        row.pop("plan_id", None)
+    plans = []
+    for plan in db.scalars(select(ServicePlan).where(ServicePlan.active.is_(True)).order_by(ServicePlan.title)):
+        item = sp.plan_view(plan)
+        item.pop("price_minor", None)
+        plans.append(item)
+    return {"package": row, "plans": plans}
+
+
+@router.get("/clients/{client_id}/service-package")
+def get_package(client_id: str, db: Session = Depends(get_db)):
+    cid = _client_id(db, client_id)
+    if cid is None:
+        raise HTTPException(404, "not_found")
+    return JSONResponse(_package_view(db, cid), headers=HEADERS)
+
+
+@router.put("/clients/{client_id}/service-package")
+def assign_package(client_id: str, body: PackageBody, admin: Admin = Depends(require_packages_fresh),
+                   db: Session = Depends(get_db)):
+    try:
+        client = _locked(db, client_id)
+        if not body.carry_over:
+            raise HTTPException(422, "carry_required")
+        if not _DATE.fullmatch(body.started_on):
+            raise ValueError
+        started = date.fromisoformat(body.started_on)
+        current = sp.open_package(db, client.id, lock=True)
+        if (current.id if current else None) != body.expected_package_id:
+            raise HTTPException(409, "assignment_changed")
+        activation = db.get(sa.ServiceActivation, client.id)
+        if activation and activation.enabled and current and activation.package_id == current.id:
+            raise HTTPException(409, "autopublish_enabled")
+        if current and current.plan_id == body.plan_id and current.started_on == started:
+            raise HTTPException(409, "package_unchanged")
+        pkg, carried = sp.assign(db, client.id, admin.user, body.plan_id, started, body.carry_over)
+        if body.auto_publish is not None:
+            site = db.scalar(select(Site).where(
+                Site.id == body.auto_publish.site_id, Site.client_id == client.id).with_for_update())
+            if site is None or site.url != body.auto_publish.site_url:
+                raise HTTPException(409, "assignment_changed")
+            reason = sa.eligibility(db, client.id, site.id, pkg.id, sp.today(), lock=True)
+            if reason:
+                raise HTTPException(409, reason)
+            _save_activation(db, admin, client.id, site, pkg, True)
+        access.audit(db, admin.user, "package.assign", object_id=client.id, package=str(pkg.id),
+                     plan=str(pkg.plan_id), started_on=pkg.started_on.isoformat(), carried=carried, kind=pkg.kind)
+        db.commit()
+    except ValueError:
+        db.rollback()
+        raise HTTPException(422, "bad_start") from None
+    except sp.PackageError as exc:
+        db.rollback()
+        raise HTTPException(exc.status, exc.code) from None
+    except HTTPException:
+        db.rollback()
+        raise
+    return JSONResponse(_package_view(db, client.id), headers=HEADERS)

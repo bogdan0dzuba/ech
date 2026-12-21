@@ -237,7 +237,7 @@ function repoStep(repo: RepoLoad | undefined, skipped: ReadonlySet<string> | und
 
 /**
  * Шаги Search Console и GA4: по желанию, рядом с Вебмастером и Метрикой. Появляются, только если Google настроен на сервере или уже подключен.
- * GA4 необязателен и по умолчанию не предлагается (решение 802): его шаг есть, только когда ресурс GA4 уже выбран
+ * GA4 необязателен (счетчик есть не у всех сайтов), право на него просится вместе с Search Console: его шаг есть, только когда ресурс GA4 уже выбран
  * (тогда видно, работает ли он) или когда сервер предлагает один GA4 без Search Console. Невыбранный GA4 не попадает ни в «осталось», ни в «Нужно от вас».
  */
 function googleSteps(me: Me): SetupStep[] {
@@ -252,7 +252,7 @@ function googleSteps(me: Me): SetupStep[] {
     if (!offered && right !== true) return { ...base, state: "not_offered", note: googleNotOfferedText(id === "ga4" ? "ga4" : "gsc") };
     if (g?.status === "action_required" || g?.status === "error") return { ...base, state: "attention", note: "Нужно действие: проверьте подключение Google" };
     if (g?.status !== "connected") return { ...base, state: "todo", note: "Google не подключен" };
-    if (right === false) return { ...base, state: "todo", note: `Доступ к этому сервису не выдан. ${googleAddAdvice(g, offers, Boolean(site?.ga4_property_id))}` };
+    if (right === false) return { ...base, state: "todo", note: `Доступ к этому сервису не выдан. ${googleAddAdvice(g, offers)}` };
     if (right === null) return { ...base, state: "unknown", note: "Нет данных о выданных правах" };
     if (!site) return { ...base, state: "todo", note: "Сначала укажите сайт" };
     if (chosen) return { ...base, state: "done", note: chosenNote };

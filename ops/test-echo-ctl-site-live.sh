@@ -46,7 +46,7 @@ mkbuild() {  # mkbuild КОД «строки перечня»: печатает 
 PYRC=0
 site_py() {
   cp "$sl_work/in" "$T/py.in"; echo "$1" >> "$T/py.calls"
-  if [[ "$1" == decide ]]; then echo '{"held":[],"schema":1}' > "$sl_work/out"; fi
+  if [[ "$1" == decide ]]; then echo '{"decisions":"abc","held":[],"schema":1,"tree":[]}' > "$sl_work/out"; fi
   printf '%s' "$PYRC"
 }
 # Вызов как в echo-ctl на сервере: `f || rc=$?`, поэтому errexit внутри функции выключен (подоболочка только ради die)
@@ -169,7 +169,7 @@ sl_work=""
 printf '%s blog/pervaya.md\n%s README.md\n%s blog/sub/x.md\n%s .github/workflows/check.yml\n%s blog/s probelom.md\n' "$P1" "$P2" "$P2" "$P2" "$P3" > "$T/head"
 try site_blog_decide < "$T/head"
 [[ $rc == 0 ]] || { cat "$T/e"; fail "10: rc=$rc"; }
-[[ "$(head -n1 "$T/o")" == "live=$H2" && "$(sed -n 2p "$T/o")" == '{"held":[],"schema":1}' && $(wc -l < "$T/o") == 2 ]] || fail "10: вывод $(cat "$T/o")"
+[[ "$(head -n1 "$T/o")" == "live=$H2" && "$(sed -n 2p "$T/o")" == '{"decisions":"abc","held":[],"schema":1,"tree":[]}' && $(wc -l < "$T/o") == 2 ]] || fail "10: вывод $(cat "$T/o")"
 [[ "$(grep '^H ' "$T/py.in")" == "H $P1 blog/pervaya.md" ]] || fail "10: в python ушло $(cat "$T/py.in")"
 [[ "$(grep '^D ' "$T/py.in")" == "D $P1 blog/pervaya.md" ]] || fail "10: выложенный перечень не передан: $(cat "$T/py.in")"
 for bad in "zz blog/a.md" "$P1" "$P1 " "$(printf '%s blog/a\tb.md' "$P1")"; do
@@ -178,11 +178,17 @@ for bad in "zz blog/a.md" "$P1" "$P1 " "$(printf '%s blog/a\tb.md' "$P1")"; do
 done
 printf '%s blog/a.md' "$P1" > "$T/head"; try site_blog_decide < "$T/head"; [[ $rc == 1 ]] || fail "10: последняя строка без перевода строки принята"
 : > "$T/head"; try site_blog_decide < "$T/head"; [[ $rc == 0 ]] || fail "10: пустая вершина не принята"
+# Реальный вывод отсортирован по ключам, schema не последняя. Неверная схема и JSON отклоняются.
+for bad_json in '{"schema":2}' '{"schema":true}' '{"nested":{"schema":1}}' '{"schema":1' '[]'; do
+  site_py() { printf '%s\n' "$bad_json" > "$sl_work/out"; printf 0; }
+  try site_blog_decide < "$T/head"
+  [[ $rc == 1 && ! -s "$T/o" ]] || fail "10: принят неверный ответ $bad_json"
+done
 site_py() { echo "Traceback" > "$sl_work/out"; printf 0; }
 printf '%s blog/a.md\n' "$P1" > "$T/head"; try site_blog_decide < "$T/head"; [[ $rc == 1 && ! -s "$T/o" ]] || fail "10: вывод не JSON принят"
 site_py() {
   cp "$sl_work/in" "$T/py.in"; echo "$1" >> "$T/py.calls"
-  if [[ "$1" == decide ]]; then echo '{"held":[],"schema":1}' > "$sl_work/out"; fi
+  if [[ "$1" == decide ]]; then echo '{"decisions":"abc","held":[],"schema":1,"tree":[]}' > "$sl_work/out"; fi
   printf '%s' "$PYRC"
 }
 # 10а. копии выложенного перечня у root нет: решение не считается (иначе все выложенное сочлось бы новым)
@@ -243,7 +249,7 @@ done
 cat > "$T/py-stub" <<STUB
 site_py() {
   cp "\$sl_work/in" "$T/py.in"
-  [[ "\$1" != decide ]] || echo '{"held":[],"schema":1}' > "\$sl_work/out"
+  [[ "\$1" != decide ]] || echo '{"decisions":"abc","held":[],"schema":1,"tree":[]}' > "\$sl_work/out"
   printf '%s' "\${TEST_PYRC:-0}"
 }
 STUB

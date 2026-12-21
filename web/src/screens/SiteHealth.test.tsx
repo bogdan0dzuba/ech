@@ -225,7 +225,8 @@ describe("Здоровье сайта: блок Google (Issue #335)", () => {
       expect(reasonText({ status: "no_data", reason })).not.toContain(reason);
       expect(needsConnectLink({ status: "no_data", reason })).toBe(reason !== "ga4_not_selected");
     }
-    expect(reasonText({ status: "no_data", reason: "ga4_not_selected" })).toMatch(/необязателен.*согласия/);
+    expect(reasonText({ status: "no_data", reason: "ga4_not_selected" })).toMatch(/необязателен.*счетчик уже стоит/);
+    expect(reasonText({ status: "no_data", reason: "ga4_not_selected" })).not.toMatch(/согласи/);
     // выдан не тот сервис: совет «подключите заново» может отнять выданное (Issue #561), ведем на «Подключения»
     expect(reasonText({ status: "no_data", reason: "google_scope_not_granted" })).not.toMatch(/Подключите Google заново/);
     expect(reasonText({ status: "action_required", reason: "google_refresh_rejected" })).toMatch(/Подключите Google заново/);

@@ -4,7 +4,7 @@ from datetime import date
 
 import pytest
 from fastapi.testclient import TestClient
-from helpers import ORIGIN, sign_in
+from helpers import ORIGIN, sign_in, stable_text
 from sqlalchemy import func, select, text
 from sqlalchemy.exc import IntegrityError
 
@@ -92,10 +92,10 @@ def test_only_finance_section_and_no_bytes_to_client(boss, petr, db, gw):
                  "/api/admin/finance/reconciliation"):
         r = petr.get(path)
         assert (r.status_code, r.json()) == (403, {"error": "admin_only"}), path
-        assert "900000" not in r.text
+        assert "900000" not in stable_text(r.text)
     r = petr.post(f"/api/admin/finance/clients/{target}/payments", json=payment(), headers=H)
     assert (r.status_code, r.json()) == (403, {"error": "admin_only"})
-    assert "900000" not in petr.get("/api/me").text  # клиент свою оплату в кабинете не видит
+    assert "900000" not in stable_text(petr.get("/api/me").text)  # клиент свою оплату в кабинете не видит
     olga = person(gw, "3003", "olga", "code-2")
     boss.post("/api/admin/admins", json={"login": "olga"}, headers=H)  # «Клиенты» открыт, «finance» нет
     for path in ("/api/admin/finance/clients", "/api/admin/finance/reconciliation"):
@@ -197,9 +197,11 @@ def test_overlap_needs_confirmation_adjacent_does_not(boss, petr, db):
     r = add(boss, target, period_from="2027-02-01", period_to="2027-04-30", allow_overlap=True)
     assert r.status_code == 200 and r.json()["overlap"] is True
     assert db.scalar(select(func.count()).select_from(ClientPayment)) == 3
-    detail = db.scalars(select(PlatformAuditLog.detail).where(PlatformAuditLog.action == "payment.create")).all()
+    detail = db.scalars(
+        select(PlatformAuditLog.detail).where(PlatformAuditLog.action == "payment.create").order_by(PlatformAuditLog.id)
+    ).all()
     assert [d["overlap"] for d in detail] == [False, False, True]
-    assert all("amount_minor" not in d and "900000" not in str(d) for d in detail)  # без сумм в журнале
+    assert all("amount_minor" not in d and "900000" not in stable_text(d) for d in detail)  # без сумм в журнале
 
 
 def test_payment_does_not_touch_cash_flow(boss, petr, db):

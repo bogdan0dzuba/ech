@@ -89,7 +89,7 @@ def import_client_topics(sessions, client_slug: str, client_root: Path, *, merge
                 ts, new = svc.import_delivered_topic_set(db, client_id, body, merge_sha=merge_sha)
             except svc.StrategyError as exc:
                 db.rollback()
-                if exc.code in ("no_site", "brief_mismatch", "rate_limited"):  # не загружен и не нужен человеку по каждому коммиту: ждем нового набора
+                if exc.code in ("no_site", "brief_mismatch", "rate_limited", "work_unavailable"):  # не загружен и не нужен человеку по каждому коммиту: ждем нового набора
                     return [FileReport(rel, "topics_skipped", exc.code)]
                 where = "".join(":%s" % x for x in (exc.extra.get("index"), exc.extra.get("field")) if x is not None)
                 return [FileReport(rel, "topics_refused", exc.code + where)]

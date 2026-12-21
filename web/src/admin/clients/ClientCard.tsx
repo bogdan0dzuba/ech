@@ -15,6 +15,7 @@ import { useClientPayments } from "./useClientPayments";
 import { activityText, ARTICLE_STATUS, ASK_EMAIL_TEXT, countsText, domainOf, loginText, nextActionText, OWNER_STATE, ownerStateOf, problemWhere, PROGRESS_WHO, PUB_STATUS, publishFixText, publishLabel, reasonText, SOURCE, sourceLook, STAGE, whenText } from "./view";
 
 import "../../styles/clients.css";
+import DomainMove from "./DomainMove";
 import { CompanyProfileAdmin } from "./CompanyProfileAdmin";
 
 const WHO = { client: "Ждем клиента", team: "За Echo AI", none: "Все в порядке" } as const;
@@ -117,7 +118,20 @@ export default function ClientCard({ id }: { id: string }) {
       </Section>
 
       <Section title="Действия">
-        <ClientActions row={c.row} canRename={c.can_rename_slug} onChanged={q.retry} />
+        {c.row.domain_move && (
+          <Banner kind="warn">
+            {c.row.domain_move === "cancelled" ? "Переход отменен. Доступ не выдан." : "Доступ на новый домен еще не выдан."}
+            {" "}Карточка не входит в число действующих договоров.
+            {c.row.domain_move_source_id && !c.row.domain_move_source_deleted &&
+              <> <Link to={`/admin/clients/${encodeURIComponent(c.row.domain_move_source_id)}`}>Открыть исходную карточку</Link></>}
+          </Banner>
+        )}
+        {me && hasSection(me, "clients") && hasSection(me, "finance") && (
+          c.row.domain_move === "pending" && (c.row.domain_move_source_deleted || !c.row.domain_move_source_id)
+            ? <DomainMove key={c.row.domain_move_source_id ?? id} id={c.row.domain_move_source_id ?? id} url="" />
+            : !c.row.domain_move && <DomainMove key={id + ":" + (c.site?.url ?? "")} id={id} url={c.site?.url ?? ""} />
+        )}
+        <ClientActions row={c.row} canRename={c.can_rename_slug} canManageFinance={me !== null && hasSection(me, "finance")} canManageService={me !== null && (hasSection(me, "finance") || hasSection(me, "service_packages"))} onChanged={q.retry} />
       </Section>
     </div>
   );

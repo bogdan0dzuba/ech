@@ -1346,6 +1346,47 @@ class WmQuery(Base):
     attempted_at: Mapped[datetime] = _ts(default=now)  # последняя попытка сбора (удачная или нет)
 
 
+class WmSnapshot(Base):
+    """Подробности Яндекс Вебмастера сайта клиента (Issue #973, этап 2, пакет П5 направления OpenSEO): последний снимок
+    по виду, строка на (client_id, kind). kind: diagnostics (коды проблем сайта с важностью, состоянием и датой),
+    events (последние события «появилась в поиске» и «исключена из поиска» по страницам с причиной исключения),
+    links_samples (образцы внешних ссылок на сайт), links_history (число внешних ссылок по дням). Пишет только сборщик
+    Вебмастера (webmaster_collect, шаг details и источник diagnostics); читает админка (GET webmaster-details).
+
+    host_id: сайт Вебмастера, к которому относятся данные; не совпал с нынешним сайтом клиента значит снимок устарел
+    (показывается с пометкой stale, при следующем успехе перезаписывается). status ok: items получены, fetched_at задан.
+    status error: последняя попытка не удалась, error это код из site_health.ERROR_CODES; items, fetched_at и api_count
+    прежнего успеха того же сайта остаются (прежние данные не обнуляются). attempted_at: последняя попытка (удачная или
+    нет), по ней считается пауза. api_count: поле count ответа Яндекса, если оно есть (число адресов или ссылок, которые
+    Яндекс предлагал). truncated: прочитали не все, что предлагал Яндекс, из-за нашего предела страниц. items:
+    разобранные поля (не сырой ответ), без токенов; адреса чужих сайтов из ссылок только хранятся для показа и
+    никогда не запрашиваются. Стирается с клиентом (каскад), при удалении данных клиента (DELETE) и при слиянии
+    аккаунтов (DROP: соберется заново)."""
+
+    __tablename__ = "wm_snapshot"
+    __table_args__ = (
+        UniqueConstraint("client_id", "kind", name="uq_wm_snapshot_kind"),
+        CheckConstraint("kind IN ('diagnostics', 'events', 'links_history', 'links_samples')",
+                        name="ck_wm_snapshot_kind"),
+        CheckConstraint("status IN ('ok', 'error')", name="ck_wm_snapshot_status"),
+        CheckConstraint("(status = 'error') = (error IS NOT NULL)", name="ck_wm_snapshot_error"),
+        CheckConstraint("status <> 'ok' OR fetched_at IS NOT NULL", name="ck_wm_snapshot_fetched"),
+    )
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    client_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("client.id", ondelete="CASCADE"))
+    host_id: Mapped[str] = mapped_column(String(300))
+    kind: Mapped[str] = mapped_column(String(16))
+    attempted_at: Mapped[datetime] = _ts()
+    fetched_at: Mapped[datetime | None] = _ts(nullable=True)
+    status: Mapped[str] = mapped_column(String(5))
+    error: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    api_count: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    truncated: Mapped[bool] = mapped_column(Boolean, default=False, server_default=text("false"))
+    # none_as_null: «нет данных» это SQL NULL, а не JSON null
+    items: Mapped[dict | None] = mapped_column(JSON(none_as_null=True).with_variant(JSONB(none_as_null=True),
+                                                                                    "postgresql"), nullable=True)
+
+
 class IndexnowSubmission(Base):
     """Журнал уведомлений IndexNow по блогам (Issue #39, решение 128, миграция 0046): одна строка на версию страницы
     (клиент, имя блога, адрес, sha256 версии статьи). Строка создается атомарно ДО запроса к поисковику (резерв),

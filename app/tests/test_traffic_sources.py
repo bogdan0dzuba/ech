@@ -7,7 +7,7 @@ from urllib.parse import parse_qs, urlsplit
 
 import pytest
 from fastapi.testclient import TestClient
-from helpers import ORIGIN, sign_in
+from helpers import ORIGIN, sign_in, stable_text
 from sqlalchemy import exc as sa_exc
 from sqlalchemy import func, select, text
 from test_metrika_collect import World, make_client
@@ -49,7 +49,8 @@ def every_day(days, rows_of_day):
 
 def table_calls(world):
     """Отчеты разреза по источнику; отчеты страниц сайта (решение 872) идут своим видом и сюда не входят."""
-    return [c for c in world.calls if "dimensions" in c[2] and not c[2]["dimensions"].startswith("ym:s:startURL")]
+    return [c for c in world.calls if "dimensions" in c[2]
+            and not c[2]["dimensions"].startswith(("ym:s:startURL", "ym:pv:"))]
 
 
 def report(db, cid, days=28):
@@ -171,6 +172,14 @@ def test_table_garbage_is_bad_response(answer):
     ({"limit": 10_001}, "bad_page"),
     ({"limit": True}, "bad_page"),
     ({"date_to": date(2026, 11, 1)}, "bad_period"),
+    # просмотры (решение 1042): группировки и показатели визитов и просмотров не смешиваются, фильтра у просмотров нет
+    ({"dimensions": ["ym:pv:URLDomain", "ym:s:date"]}, "bad_dimension"),
+    ({"metrics": ["ym:pv:pageviews"]}, "bad_metric"),
+    ({"dimensions": ["ym:pv:URLDomain"]}, "bad_metric"),
+    ({"dimensions": ["ym:pv:URLDomain"], "metrics": ["ym:pv:pageviews"], "filters": "ym:s:isRobot=='No'"},
+     "bad_filter"),
+    ({"dimensions": ["ym:pv:URLDomain"], "metrics": ["ym:pv:pageviews"], "sort": "visits"}, "bad_filter"),
+    ({"sort": "pageviews"}, "bad_filter"),
 ])
 def test_table_refuses_bad_input_without_request(kwargs, code):
     api, seen = api_with((200, {}))
@@ -795,13 +804,13 @@ def test_support_mode_traffic_sources_do_not_carry_google_numbers(web, db, gw, w
     assert web.post("/api/support/start", json={"client_id": str(other), "reason": "проверка источников"},
                     headers=H).status_code == 200
     body = web.get("/api/site/traffic-sources").json()
-    blob = str(body)
+    blob = stable_text(body)
     for sentinel in ("918273", "40617", "556677", "445566", "google_search", "google_traffic", "777", "sc-domain"):
         assert sentinel not in blob, sentinel
     assert line(body, "search_google")["visits"] == 3 * 28  # визиты из поиска Google по Метрике: числа Метрики
     health = {s["key"]: s for s in web.get("/api/site/health").json()["sources"]}  # решение 110 держится рядом
     assert health["google_search"]["items"] == [] and health["google_search"]["reason"] == "support_hidden"
-    assert "918273" not in str(health)
+    assert "918273" not in stable_text(health)
 
 
 def test_support_mode_traffic_sources_without_closed_or_foreign_access(web, db, gw, world, monkeypatch):
@@ -834,7 +843,7 @@ def test_values_and_addresses_are_not_logged(db, gw, world, caplog):
     world.counters[111]["table_totals"] = [1.0, 1.0]
     with caplog.at_level(logging.DEBUG):
         assert collect(gw, world, cid) == "sources_totals_more"
-    text = caplog.text
+    text = stable_text(caplog.text)
     assert "987654" not in text and "4321" not in text and "secret-partner" not in text and "TOKEN-A" not in text
 
 

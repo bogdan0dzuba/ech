@@ -60,6 +60,7 @@ export function strategyErrorText(e: unknown): string {
     if (e.code === "rate_limited") return "Собирать стратегию можно не больше 30 раз в сутки. Повторите завтра.";
     if (e.code === "stale") return "После сборки что-то изменилось. Соберите стратегию заново и согласуйте новую версию.";
     if (e.code === "empty_plan") return "В плане месяца нет тем: согласовывать нечего.";
+    if (e.code === "work_unavailable") return "Продвижение этого сайта пока недоступно. Свяжитесь с менеджером.";
     if (e.code === "already_approved") return "Эта версия уже согласована.";
     if (e.code === "topic_not_found") return "Темы нет в последней версии стратегии.";
   }

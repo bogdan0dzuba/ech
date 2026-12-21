@@ -3,7 +3,7 @@ import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import { useApi } from "../api/context";
 import { ApiRequestError } from "../api/types";
 import type { DiscoverResponse, Engine, Me, SiteProbe, SourceResult, WebmasterStatus } from "../api/types";
-import { useMe, useSession } from "../auth/session";
+import { siteOverviewPath, useMe, useSession } from "../auth/session";
 import { checkSiteUrl, webmasterHostName } from "../domain/url";
 import { beginConnect } from "../auth/login";
 import { connectErrorText, errorText, githubConnectErrorText, sourceErrorText } from "../errors";
@@ -307,7 +307,7 @@ function GoogleLines({ me }: { me: Me }) {
   // Выбор сервиса, право на который снято, не считаем подключенным (как в карточке «Подключений»).
   const { gsc, ga4 } = googleGrants(g);
   const gscNote = site?.gsc_site_url && gsc === false ? `сайт ${gscLabel(site.gsc_site_url).title} выбран, но доступ не выдан` : site?.gsc_site_url ? `сайт ${gscLabel(site.gsc_site_url).title}` : "сайт не выбран";
-  const ga4Note = site?.ga4_property_id && ga4 === false ? `ресурс №${site.ga4_property_id} выбран, но доступ не выдан` : site?.ga4_property_id ? `ресурс №${site.ga4_property_id}` : "не подключен (по желанию, только с вашего согласия)";
+  const ga4Note = site?.ga4_property_id && ga4 === false ? `ресурс №${site.ga4_property_id} выбран, но доступ не выдан` : site?.ga4_property_id ? `ресурс №${site.ga4_property_id}` : "не подключен (только если счетчик уже стоит на сайте)";
   return (
     <>
       <li>Search Console: {on ? gscNote : "не подключен"}</li>
@@ -868,7 +868,7 @@ function ConnectWizard({ notice }: { notice: { ok: boolean; text: string } | nul
               <Link className="btn ghost" to="/connect">
                 Все подключения
               </Link>
-              <Link className="btn ghost" to="/">
+              <Link className="btn ghost" to={siteOverviewPath(me)}>
                 На обзор
               </Link>
             </div>

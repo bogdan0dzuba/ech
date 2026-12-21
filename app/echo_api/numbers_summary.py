@@ -83,6 +83,7 @@ GROUPS = (
     ("webmaster", ("indexing", "search", "diagnostics", "sitemap")),
     ("gsc", ("google_search", "google_genai")),
     ("ga4", ("google_traffic",)),
+    ("pagespeed", ("speed",)),  # скорость сайта (Issue #38, решение 1016): ключ сервера, подключения клиента не нужно
 )
 STATUSES = frozenset({"ok", "stale", "no_data", "error", "action_required", "not_connected", "pending"})
 CONN_STATUSES = frozenset({"active", "needs_action", "revoked"})
@@ -185,9 +186,14 @@ def _pages_flags(db: Session, client_id, site: Site | None, row: SiteMetric | No
     неизвестны); pageseg= yes или no (есть ли среди до 500 страниц снимка строки внутри раздела с обычным именем,
     BLOG_SEGMENTS, независимо от site.blog_url; адреса, сведенные к «*», не считаются); pageblogby= site (раздел
     статей указан) или names;
-    pagerows= 0, 1-9, 10-99, 100+ (число страниц окна)."""
+    pagerows= 0, 1-9, 10-99, 100+ (число страниц окна). Просмотры страниц (решение 1042: ставит ли счетчик
+    просмотры там, где визиты не начинаются): pvrows= 0, 1-9, 10-99, 100+ (своих страниц с просмотрами); pvblog= и
+    pvseg= yes (есть просмотры страниц группы «Статьи блога» и раздела с обычным именем), no, cut (не найдено, но
+    отчет просмотров больше одной страницы), error:<код> у pvblog при сбое отчета просмотров, -. pvblog=no значит
+    «счетчик на страницах блога не ставит просмотры» только при pageblogby=site или блоге в разделе с обычным именем:
+    блог на поддомене (раздел статей в корне другого имени) эти признаки не различают."""
     out = {"pages": "-", "pagesum": "-", "pageown": "-", "pageblog": "-", "pagenp": "-", "pageoth": "-",
-           "pageseg": "-", "pageblogby": "-", "pagerows": "-"}
+           "pageseg": "-", "pageblogby": "-", "pagerows": "-", "pvrows": "-", "pvblog": "-", "pvseg": "-"}
     subject = sh.subject_of("goals", site) if site is not None else None
     win = db.get(SitePageWindow, (client_id, "28"))
     if win is None or subject is None or win.subject != subject:
@@ -226,10 +232,23 @@ def _pages_flags(db: Session, client_id, site: Site | None, row: SiteMetric | No
     out["pageblog"] = "yes" if any(sp._group(r[0], {}, blog) == "blog" for r in rows) else "no"
     out["pageseg"] = "yes" if any(sp._group(r[0], {}, None) == "blog" for r in rows) else "no"
     out["pageblogby"] = "site" if blog else "names"
-    n = cur.get("pages")
-    if isinstance(n, int):
-        out["pagerows"] = "0" if n == 0 else "1-9" if n < 10 else "10-99" if n < 100 else "100+"
+    out["pagerows"] = _rows(cur.get("pages"))
+    seen = cur.get("views")
+    if isinstance(seen, dict) and "error" in seen:
+        code = str(seen["error"])
+        out["pvblog"] = "error:" + (code if re.fullmatch(r"[a-z_:]{1,60}", code) else "other")
+    elif isinstance(seen, dict):
+        out["pvrows"] = _rows(seen.get("pages"))
+        for flag, key in (("pvblog", "blog"), ("pvseg", "seg")):
+            out[flag] = "yes" if seen.get(key) else "cut" if seen.get("cut") else "no"
     return out
+
+
+def _rows(n) -> str:
+    """Число страниц словом (решение 110: значений в публичном журнале нет)."""
+    if isinstance(n, bool) or not isinstance(n, int):
+        return "-"
+    return "0" if n == 0 else "1-9" if n < 10 else "10-99" if n < 100 else "100+"
 
 
 def _share(part: int, whole: int) -> str:
@@ -554,7 +573,8 @@ def _line(group: str, s: dict) -> str:
 def _pages_line(s: dict) -> str:
     """Признаки страниц сайта (решение 872) отдельной строкой: в строке metrika/goals они не помещались в предел
     echo-ctl (300 знаков) при длинных кодах сбоя."""
-    keys = ("pages", "pagesum", "pageown", "pageblog", "pagenp", "pageoth", "pageseg", "pageblogby", "pagerows")
+    keys = ("pages", "pagesum", "pageown", "pageblog", "pagenp", "pageoth", "pageseg", "pageblogby", "pagerows",
+            "pvrows", "pvblog", "pvseg")
     return "  metrika/pages: " + " ".join("%s=%s" % (k, s.get(k, "-")) for k in keys)
 
 
@@ -613,7 +633,7 @@ def render(views: list[dict], moment: datetime) -> list[str]:
             lines.append(_fit("  cycle articles: %s" % c["articles"]))
             lines.append(_fit("  cycle pubs: %s" % c["pubs"]))
             lines.append(_fit("  cycle blocked: %s" % c["blocked"]))
-    lines.append("totals (first source of each group: goals, indexing, google_search, google_traffic):")
+    lines.append("totals (first source of each group: goals, indexing, google_search, google_traffic, speed):")
     for group, _ in GROUPS:
         lines.append("  %s: %s" % (group, " ".join("%s=%d" % kv for kv in sorted(totals[group].items())) or "-"))
     return lines

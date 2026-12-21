@@ -37,6 +37,12 @@ METRIKA_MAX_METRICS = 20  # показателей в одном запросе 
 # не проверены; отказ Метрики придет сбоем, а не числами
 METRIKA_DIMENSIONS = ("ym:s:date", "ym:s:lastTrafficSource", "ym:s:referer", "ym:s:startURLDomain",
                       "ym:s:startURLPath")
+# отчет по просмотрам (хитам, решение 1042): имя сайта и путь просмотренной страницы, показатель просмотры.
+# Имена по справочнику Метрики (группировки ym:pv:URLDomain, ym:pv:URLPath, показатель ym:pv:pageviews), на живом
+# счетчике не проверены: отказ придет кодом. Группировки и показатели визитов (ym:s:) и просмотров не смешиваются,
+# фильтр отчету просмотров не передается
+METRIKA_PV_DIMENSIONS = ("ym:pv:URLDomain", "ym:pv:URLPath")
+METRIKA_PV_METRICS = ("ym:pv:pageviews",)
 METRIKA_TABLE_LIMIT = 10_000  # строк на страницу отчета (предел Метрики по движку кейса Лиды)
 METRIKA_DIM_MAX = 2048  # длиннее значение группировки обрезается: это адрес страницы, а не данные посетителя
 # вклад статей (Issue #604): визиты людей из поиска (последний переход organic, без роботов) по странице входа. Имена
@@ -95,6 +101,16 @@ QA_FIELDS = {"IMPRESSIONS": "impressions", "CLICKS": "clicks", "POSITION": "posi
 QA_KNOWN = frozenset((*QA_FIELDS, "CTR", "DEMAND"))  # известные поля ответа; незнакомое поле пропускается
 QA_LOCATION = "WEB_LOCATION"  # только веб-выдача; 400 = bad_request без повтора: числа другого охвата не смешиваем
 MAX_SITEMAP_URL = 500
+# подробности Вебмастера (Issue #973): коды проблем, события страниц, внешние ссылки
+PROBLEM_CODE_RE = re.compile(r"[A-Z0-9_]{1,64}")  # код проблемы диагностики: иной не принимается, считается bad_codes
+PROBLEM_SEVERITY_RE = re.compile(r"[A-Z_]{1,32}")
+PROBLEM_STATES = ("PRESENT", "ABSENT", "UNDEFINED")
+MAX_PROBLEMS = 300  # кодов проблем в одном ответе (в справочнике около 40); лишнее считается в bad_codes
+EVENT_NAME_RE = re.compile(r"[A-Z_]{1,40}")  # event и excluded_url_status; неизвестный будущий код сохраняется кодом
+WM_PAGE = 100  # строк на страницу образцов (справочник: limit 1-100)
+WM_TITLE_MAX = 300
+LINKS_HISTORY_MAX = 400  # точек истории внешних ссылок (самые поздние)
+LINKS_VALUE_RE = re.compile(r"[0-9]{1,15}")
 
 
 def _count(value):
@@ -119,6 +135,80 @@ def _sitemap_address(value):
             or parts.fragment:
         raise ApiError("bad_url")
     return value
+
+
+def clean_text(value, limit: int):
+    """Текст из ответа Яндекса для базы: управляющие символы (в том числе NUL, он роняет запись в PostgreSQL) и
+    суррогаты убраны, пробелы схлопнуты, не длиннее limit. Не строка или пусто: None."""
+    if not isinstance(value, str):
+        return None
+    cleaned = "".join(ch for ch in value if ch.isprintable() or ch.isspace())
+    cleaned = " ".join(cleaned.encode("utf-8", "ignore").decode("utf-8").split())[:limit]
+    return cleaned or None
+
+
+def wm_address(value):
+    """Адрес из ответа Вебмастера для хранения: http(s), не длиннее MAX_URL_LEN, без пробелов и управляющих символов.
+    Иначе None. Адрес только показывается: его никогда не запрашивают (сторонние сайты из ссылок не обходятся)."""
+    if not isinstance(value, str) or not 0 < len(value) <= MAX_URL_LEN:
+        return None
+    if any(c.isspace() or not c.isprintable() for c in value):
+        return None
+    try:
+        value.encode("utf-8")
+    except UnicodeEncodeError:  # одинокий суррогат из JSON
+        return None
+    return value if value.lower().startswith(("http://", "https://")) else None
+
+
+def wm_date(value):
+    """Дата и время из ответа Вебмастера в виде ISO 8601 или None."""
+    if not isinstance(value, str) or not 8 <= len(value) <= 40:
+        return None
+    try:
+        return datetime.fromisoformat(value).isoformat()
+    except ValueError:
+        return None
+
+
+def _problem_row(code, item):
+    """Строка проблемы диагностики или None (код не по форме: пропускается, вызывающий считает bad_codes)."""
+    if not isinstance(code, str) or not PROBLEM_CODE_RE.fullmatch(code) or not isinstance(item, dict):
+        return None
+    severity, state = item.get("severity"), item.get("state")
+    return {"code": code,
+            "severity": severity if isinstance(severity, str) and PROBLEM_SEVERITY_RE.fullmatch(severity) else None,
+            "state": state if state in PROBLEM_STATES else None,
+            "last_state_update": wm_date(item.get("last_state_update"))}
+
+
+def _event_row(item):
+    """Строка события страницы (search-urls/events/samples) или None (не по форме)."""
+    if not isinstance(item, dict):
+        return None
+    url, event = wm_address(item.get("url")), item.get("event")
+    if url is None or not isinstance(event, str) or not EVENT_NAME_RE.fullmatch(event):
+        return None
+    status, http = item.get("excluded_url_status"), item.get("bad_http_status")
+    return {"url": url, "title": clean_text(item.get("title"), WM_TITLE_MAX),
+            "event_date": wm_date(item.get("event_date")), "last_access": wm_date(item.get("last_access")),
+            "event": event,
+            "excluded_url_status": status if isinstance(status, str) and EVENT_NAME_RE.fullmatch(status) else None,
+            "bad_http_status": http if isinstance(http, int) and not isinstance(http, bool) and 100 <= http <= 599
+            else None, "target_url": wm_address(item.get("target_url"))}
+
+
+def _link_row(item):
+    """Строка образца внешней ссылки (links/external/samples) или None: адрес назначения обязателен. source_url чужой
+    сайт: хранится, только если http(s) и не длиннее MAX_URL_LEN, иначе None; никогда не запрашивается."""
+    if not isinstance(item, dict):
+        return None
+    destination = wm_address(item.get("destination_url"))
+    if destination is None:
+        return None
+    return {"source_url": wm_address(item.get("source_url")), "destination_url": destination,
+            "discovery_date": wm_date(item.get("discovery_date")),
+            "source_last_access_date": wm_date(item.get("source_last_access_date"))}
 
 
 class ApiError(RuntimeError):
@@ -547,6 +637,8 @@ class YandexApi:
         dimensions: только из METRIKA_DIMENSIONS (дата визита, источник визита по последнему переходу, адрес
         ссылающейся страницы; имена из движка кейса Лиды, где они отработали на живом счетчике, формат id источника
         по справочнику, не проверен); metrics и filters как у metrika_totals; offset с 1, limit до METRIKA_TABLE_LIMIT.
+        Отчет по просмотрам: только METRIKA_PV_DIMENSIONS и METRIKA_PV_METRICS, без фильтра, sort "pageviews" или
+        False (решение 1042).
         Возвращает {"rows": [{"dims": [{"id", "name"} по каждой группировке], "values": [...]}], "total_rows",
         "totals", "sampled"}; id и name это строка или None (визит без ссылающейся страницы). Строка, у которой число
         показателей или группировок не то, и число вне границ это bad_response: частичного отчета не отдаем."""
@@ -554,12 +646,18 @@ class YandexApi:
             cid = _positive_id(counter_id)
         except ValueError:
             raise ApiError("bad_counter") from None
-        if (not isinstance(dimensions, list | tuple) or not 1 <= len(dimensions) <= len(METRIKA_DIMENSIONS)
-                or len(set(dimensions)) != len(dimensions) or any(d not in METRIKA_DIMENSIONS for d in dimensions)):
+        views = isinstance(dimensions, list | tuple) and any(d in METRIKA_PV_DIMENSIONS for d in dimensions)
+        allowed = METRIKA_PV_DIMENSIONS if views else METRIKA_DIMENSIONS
+        if (not isinstance(dimensions, list | tuple) or not 1 <= len(dimensions) <= len(allowed)
+                or len(set(dimensions)) != len(dimensions) or any(d not in allowed for d in dimensions)):
             raise ApiError("bad_dimension")
         if (not isinstance(metrics, list | tuple) or not 1 <= len(metrics) <= METRIKA_MAX_METRICS
-                or any(not isinstance(m, str) or not METRIKA_METRIC_RE.fullmatch(m) for m in metrics)):
+                or any(not isinstance(m, str) for m in metrics)
+                or any((m not in METRIKA_PV_METRICS) if views else not METRIKA_METRIC_RE.fullmatch(m)
+                       for m in metrics)):
             raise ApiError("bad_metric")
+        if (views and (filters is not None or sort not in (False, "pageviews"))) or (not views and sort == "pageviews"):
+            raise ApiError("bad_filter")
         for day in (date_from, date_to):
             if not isinstance(day, date) or isinstance(day, datetime):
                 raise ApiError("bad_period")
@@ -579,7 +677,9 @@ class YandexApi:
             # вылечил (решение 788), поэтому сбор не полагается на него и берет такие визиты остатком основы; параметр
             # оставлен, он безвреден
             params["include_undefined"] = "true"
-        if sort == "visits":
+        if sort == "pageviews":
+            params["sort"] = ",".join(["-ym:pv:pageviews", *dimensions])  # по убыванию просмотров
+        elif sort == "visits":
             # по убыванию визитов, при равенстве по группировкам: при обрезке отчета остаются строки с большими числами,
             # порядок между страницами не плавает (offset)
             params["sort"] = ",".join(["-ym:s:visits", *dimensions])
@@ -1122,9 +1222,15 @@ class YandexApi:
         if not isinstance(problems, dict):
             raise ApiError("bad_response")
         counts, checked, undefined, unchecked = dict.fromkeys(DIAG_SEVERITIES, 0), 0, 0, set()
-        for item in problems.values():
+        rows, bad_codes = [], 0
+        for code, item in problems.items():
             if not isinstance(item, dict):
                 raise ApiError("bad_response")
+            row = _problem_row(code, item)  # коды проблем для снимка (Issue #973); счетчики ниже от них не зависят
+            if row is None or len(rows) >= MAX_PROBLEMS:
+                bad_codes += 1
+            else:
+                rows.append(row)
             state = item.get("state")
             if state in ("PRESENT", "ABSENT"):
                 checked += 1
@@ -1138,7 +1244,101 @@ class YandexApi:
                     raise ApiError("bad_response")
                 counts[severity] += 1
         counts["checked"], counts["undefined"], counts["unchecked"] = checked, undefined, frozenset(unchecked)
+        counts["problems"], counts["bad_codes"] = rows, bad_codes
         return counts
+
+    def _wm_pages(self, token, host_id, tail, key, parse, pages, check):
+        """Постраничное чтение образцов (offset, limit=WM_PAGE) не больше pages страниц. Стоп: пустая страница, число
+        прочитанных строк дошло до count (без count: страница короче WM_PAGE), страница ничего нового не дала (Яндекс
+        игнорирует offset: truncated). Возвращает {"rows" (разобранные, без точных повторов), "count" (поле count
+        ответа или None), "read" (строк прочитано), "pages", "bad" (строк не по форме), "repeats" (точных повторов),
+        "truncated"}. truncated: прочитали не все, что Яндекс предлагал, из-за нашего предела страниц (или повтора
+        страницы): отсутствие адреса в образцах ничего не доказывает. check: функция перед каждой страницей (предел
+        времени клиента, collect_budget)."""
+        rows, seen, total, offset, bad, repeats, ended, read_pages = [], set(), None, 0, 0, 0, False, 0
+        for _ in range(max(1, pages)):
+            if check is not None:
+                check()
+            data = self._wm_get(token, host_id, tail, {"offset": offset, "limit": WM_PAGE})
+            items = data.get(key) if isinstance(data, dict) else None
+            if not isinstance(items, list):
+                raise ApiError("bad_response")
+            read_pages += 1
+            count = _count(data.get("count"))
+            total = count if count is not None else total
+            if not items:
+                ended = True
+                break
+            moved = 0
+            for item in items:
+                row = parse(item)
+                if row is None:
+                    bad += 1
+                    moved += 1
+                    continue
+                ident = tuple(row.items())
+                if ident in seen:
+                    repeats += 1
+                    continue
+                seen.add(ident)
+                rows.append(row)
+                moved += 1
+            offset += len(items)
+            if total is not None and offset >= total or total is None and len(items) < WM_PAGE:
+                ended = True
+                break
+            if not moved:  # страница целиком повтор прежних: offset не работает, дальше не идем
+                break
+        return {"rows": rows, "count": total, "read": offset, "pages": read_pages, "bad": bad, "repeats": repeats,
+                "truncated": not ended}
+
+    def webmaster_events(self, token, host_id, pages=5, check=None):
+        """GET .../search-urls/events/samples/ (offset, limit=100, не больше pages страниц): последние события страниц
+        «появилась в поиске» и «исключена из поиска» с причиной исключения (Issue #973, справочник «hosts-search-events-
+        samples», T1 #137: до 50 000 образцов, фильтра по дате нет). Строка: url, title (до 300 знаков, без управляющих
+        символов), event_date, last_access, event, excluded_url_status, bad_http_status, target_url. Подробности
+        чтения: _wm_pages. Хост строки и повтор адреса решает вызывающий (wm_details). Формат по справочнику, живьем
+        не проверен."""
+        return self._wm_pages(token, host_id, "search-urls/events/samples/", "samples", _event_row, pages, check)
+
+    def webmaster_links_samples(self, token, host_id, pages=2, check=None):
+        """GET .../links/external/samples/ (offset, limit=100, не больше pages страниц): образцы внешних ссылок на сайт
+        (Issue #973, справочник «host-links-external-samples»: count относится к доступным образцам, общий предел не
+        опубликован). Строка: source_url (чужой сайт, только хранится), destination_url, discovery_date,
+        source_last_access_date. Оценки качества ссылки в ответе нет и мы ее не вводим."""
+        return self._wm_pages(token, host_id, "links/external/samples/", "links", _link_row, pages, check)
+
+    def webmaster_links_history(self, token, host_id):
+        """GET .../links/external/history/?indicator=LINKS_TOTAL_COUNT: число внешних ссылок по дням (Issue #973,
+        справочник «host-links-external-history»; тип value в справочнике расходится: таблица говорит строка, пример
+        число). Принимается целое или строка из цифр, иное значение или дата не по форме: точка пропускается (bad).
+        Повтор даты: последняя точка, не сумма (два замера за день не складываются). Возвращает {"points": [{"date",
+        "value"}] по возрастанию даты, не больше LINKS_HISTORY_MAX самых поздних, "bad", "repeats"}. Нет показателя
+        LINKS_TOTAL_COUNT или он не список: bad_response; пустой список это пустой ряд (нет данных, не ноль)."""
+        data = self._wm_get(token, host_id, "links/external/history/", {"indicator": "LINKS_TOTAL_COUNT"})
+        indicators = data.get("indicators") if isinstance(data, dict) else None
+        series = indicators.get("LINKS_TOTAL_COUNT") if isinstance(indicators, dict) else None
+        if not isinstance(series, list):
+            raise ApiError("bad_response")
+        by_day, bad, repeats = {}, 0, 0
+        for point in series:
+            day = point.get("date") if isinstance(point, dict) else None
+            value = point.get("value") if isinstance(point, dict) else None
+            if isinstance(value, str) and LINKS_VALUE_RE.fullmatch(value):
+                value = int(value)
+            if not (isinstance(day, str) and DAY_RE.match(day)) or isinstance(value, bool) \
+                    or not isinstance(value, int) or not 0 <= value <= HISTORY_MAX_VALUE:
+                bad += 1
+                continue
+            try:
+                date.fromisoformat(day[:10])
+            except ValueError:
+                bad += 1
+                continue
+            repeats += day[:10] in by_day
+            by_day[day[:10]] = value  # повтор даты: последняя точка
+        points = [{"date": d, "value": by_day[d]} for d in sorted(by_day)][-LINKS_HISTORY_MAX:]
+        return {"points": points, "bad": bad, "repeats": repeats}
 
 
 class _BadRow(Exception):

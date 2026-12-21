@@ -84,7 +84,7 @@ export default function Attention() {
 
   if (q.status === "loading") return <LoadingBlock rows={3} label="Загружаем список" />;
   if (q.status === "error") return <Banner kind="crit">Список не загрузился: {attentionErrorText(q.error)}</Banner>;
-  const { publications, articles, files } = q.data;
+  const { publications, articles, files, exhausted = [] } = q.data;
   // адрес обязателен: сервер без него ответит invalid_url; адрес PR (url строки «Ждет слияния PR») не подставляется, это не страница сайта
   const urlOk = safeHttpsUrl(url.trim()) !== null;
 
@@ -95,7 +95,24 @@ export default function Attention() {
         sub="Здесь то, что система сама решить не может: публикатор не понял, вышла ли статья, или публикация не удалась; клиент вернул статью на правки или отказался. Проверьте площадку и отметьте результат."
       />
       <ActionError error={error} onReauthDone={() => setError(null)} />
-      {publications.length === 0 && articles.length === 0 && files.length === 0 && <p className="small muted">Решений не ждет ничего.</p>}
+      {publications.length === 0 && articles.length === 0 && files.length === 0 && exhausted.length === 0 && <p className="small muted">Решений не ждет ничего.</p>}
+      {exhausted.length > 0 && (
+        <section className="card stack" aria-labelledby="att-exhausted">
+          <div className="panel-title">
+            <h2 id="att-exhausted">Остаток выпущен</h2>
+            <Badge tone="warn">{exhausted.length}</Badge>
+          </div>
+          <p>Срок договора закончился, весь объем статей выпущен. Эти статьи остаются согласованными в очереди. Перед публикацией уточните условия продолжения работ.</p>
+          <ul>
+            {exhausted.map((a) => (
+              <li key={a.client_id + "/" + a.slug}>
+                <strong>{a.client_name}</strong> · {a.title} <span className="xs muted">({a.slug})</span>
+              </li>
+            ))}
+          </ul>
+          {exhausted.length === q.data.limit && <p className="xs muted">Показаны первые {q.data.limit} статей.</p>}
+        </section>
+      )}
       {publications.length > 0 && (
         <section className="card stack" aria-labelledby="att-pub-h">
           <div className="panel-title">

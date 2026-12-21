@@ -168,7 +168,7 @@ jobs:
         timeout-minutes: 1
         env:
           GH_TOKEN: ${{ github.token }}
-        run: scripts/site-live/freeze.sh
+        run: bash scripts/site-live/freeze.sh
       - name: SSH и ключ чтения echo-ai-blog (секреты не печатаются)
         id: ssh
         continue-on-error: true
@@ -179,13 +179,13 @@ jobs:
           SSH_PRIVATE_KEY: ${{ secrets.SSH_PRIVATE_KEY }}
           SSH_KNOWN_HOSTS: ${{ secrets.SSH_KNOWN_HOSTS }}
           ECHO_BLOG_READ_KEY: ${{ secrets.ECHO_BLOG_READ_KEY }}
-        run: scripts/site-live/ssh-setup.sh
+        run: bash scripts/site-live/ssh-setup.sh
       - name: Вершина echo-ai-blog и решение сервера по файлам
         id: fetch
         if: ${{ steps.ssh.outcome == 'success' }}
         continue-on-error: true
         timeout-minutes: 5
-        run: scripts/site-live/fetch.sh "$RUNNER_TEMP/blog"
+        run: bash scripts/site-live/fetch.sh "$RUNNER_TEMP/blog"
       - name: Дерево статей заданию сборки (артефакт на 1 сутки)
         id: upload
         if: ${{ steps.fetch.outcome == 'success' }}
@@ -539,7 +539,7 @@ jobs:
         timeout-minutes: 5
         run: |
           rc=0
-          scripts/site-live/deliver.sh "$RUNNER_TEMP/site-live" || rc=$?
+          bash scripts/site-live/deliver.sh "$RUNNER_TEMP/site-live" || rc=$?
           # 3: известная причина сервера (другой запуск выложил блог, решение сменилось): предупреждение уже в журнале
           [ "$rc" = 0 ] || [ "$rc" = 3 ] || exit "$rc"
       - name: 'Блог echo-ai.tech: страницы по текущему релизу (site-live-follow)'

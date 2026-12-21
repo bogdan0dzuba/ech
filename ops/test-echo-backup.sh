@@ -463,11 +463,19 @@ seed 20260111T020000Z 20250101T020000Z                                          
 : > "$T/dir6/db-junk.dump.age"; : > "$T/dir6/set-20261399T000000Z.manifest"; : > "$T/dir6/db-20261399T000000Z.dump.age"; echo x > "$T/dir6/README"   # чужие имена и метки не по дате
 printf '%s db=db-20260103T020000Z.dump.age files=files-20260103T020000Z.tar.age db_sha256=%064d set=20260103T020000Z manifest_sha256=%064d\n' "$(date -u +%s)" 0 0 > "$T/dir6/last-ok"
 touch "$T/down6"; sleep 1.2
+# Отделяем комплект именно этого запуска от заранее подготовленных файлов.
+manifests6() { (cd "$T/dir6" && printf '%s\n' set-*.manifest | LC_ALL=C sort); }
+manifests6 > "$T/before6"
+start6=$(date -u +%Y%m%dT%H%M%SZ)
 rc=0; eb6 run || rc=$?; [[ $rc == 1 ]] || fail "A5-06: run при недоступном хранилище вернул $rc, ожидалась ошибка 1"
 rm -f "$T/down6"
 no_leftovers "недоступное хранилище (подложенные комплекты)"
-newn=$(cd "$T/dir6" && printf '%s\n' set-2*.manifest | sed -n 's/^set-\(2026121[0-9]T[0-9]*Z\)\.manifest$/\1/p')
-[[ -n "$newn" && "$(wc -l <<< "$newn")" == 1 ]] || fail "A5-06: нет локального комплекта запуска при недоступном хранилище: $(cd "$T/dir6" && ls set-*)"
+end6=$(date -u +%Y%m%dT%H%M%SZ)
+manifests6 > "$T/after6"
+added6=$(LC_ALL=C comm -13 "$T/before6" "$T/after6")
+[[ $added6 =~ ^set-([0-9]{8}T[0-9]{6}Z)\.manifest$ ]] || fail "A5-06: ожидался один новый манифест, найдено: $added6"
+newn=${BASH_REMATCH[1]}
+[[ ! $newn < $start6 && ! $newn > $end6 ]] || fail "A5-06: метка $newn вне времени запуска $start6..$end6"
 left=$(cd "$T/dir6" && printf '%s\n' db-* files-* set-* | sort | tr '\n' ' ')
 want=""; for st in 20260103T020000Z 20260107T020000Z; do want+="db-$st.dump.age db-$st.dump.age.sha256 files-$st.tar.age files-$st.tar.age.sha256 set-$st.manifest set-$st.manifest.sha256 "; done
 want+="db-$newn.dump.age files-$newn.tar.age set-$newn.manifest "   # у комплекта неудавшегося запуска сумм рядом нет: отправка не дошла

@@ -8,7 +8,7 @@ import { useMe, useSession } from "../auth/session";
 import { LEGAL } from "../config";
 import { googleErrorText } from "../errors";
 import type { GoogleOffers } from "../google";
-import { GA4_ABOUT, GA4_CONSENT_LABEL, GA4_ONLY_EXISTING, GA4_WHY_NOT_ALL, GOOGLE_DISCONNECT_ERASES, GOOGLE_UNVERIFIED_NOTE, GOOGLE_NOW, GOOGLE_PERMISSIONS_URL, GOOGLE_REVOKE_OK, GOOGLE_REVOKE_UNCONFIRMED, google, googleActive, googleAddAdvice, googleAvailable, googleGrants, googleNotOfferedText, googleOffers, googlePartialText, googleReasonText, googleReconnectLoses, googleSourceErrorText, gscLabel } from "../google";
+import { GA4_ABOUT, GA4_ONLY_EXISTING, GA4_WHY_NOT_ALL, GOOGLE_DISCONNECT_ERASES, GOOGLE_UNVERIFIED_NOTE, GOOGLE_NOW, GOOGLE_PERMISSIONS_URL, GOOGLE_REVOKE_OK, GOOGLE_REVOKE_UNCONFIRMED, google, googleActive, googleAddAdvice, googleAvailable, googleGrants, googleNotOfferedText, googleOffers, googlePartialText, googleReasonText, googleReconnectLoses, googleSourceErrorText, gscLabel } from "../google";
 import { isOwner } from "../roles";
 import { hostOf } from "../wizard";
 import { clearDiscoverCache, getDiscover, isGoogleDiscover, putDiscover, withSelectedGoogle } from "../discoverCache";
@@ -58,8 +58,8 @@ function useGoogleConnect(back?: string | null) {
     window.addEventListener("pageshow", back);
     return () => window.removeEventListener("pageshow", back);
   }, []);
-  /** ga4: просить и право на GA4 (клиент согласился или право уже выдано и терять его нельзя, решение 802). */
-  async function start(ga4 = false) {
+  /** ga4: просить и право на GA4. С решения владельца 19.12 подключение просит его всегда (сервер тоже). */
+  async function start(ga4 = true) {
     setBusy(true);
     setError(null);
     try {
@@ -78,7 +78,7 @@ function GrantList({ conn, offers }: { conn: ReturnType<typeof google>; offers: 
   // Сервис, который сервер не предлагает, и не выдан: это не «не выдан клиентом», а «пока не подключаем».
   const word = (v: boolean | null, offered: boolean) => (v === null ? "нет данных" : v ? "доступ выдан" : offered ? "доступ не выдан" : "пока не подключаем");
   // GA4 необязателен (решение 802): невыданное право на него не недостача, а «по желанию».
-  const gaWord = g.ga4 === false && offers.ga4 ? "не подключен (по желанию, только с вашего согласия)" : word(g.ga4, offers.ga4);
+  const gaWord = g.ga4 === false && offers.ga4 ? "не подключен (только если счетчик уже стоит на сайте)" : word(g.ga4, offers.ga4);
   return (
     <ul className="stack small" style={{ margin: 0, paddingLeft: 18 }}>
       <li>Search Console: {word(g.gsc, offers.gsc)}</li>
@@ -107,8 +107,7 @@ export function GoogleCard() {
   // Что доступно клиенту: предлагаемое плюс уже выданное (решение 103, п. 2). «Пока не подключаем» только для не предлагаемого и не выданного.
   const reach = googleAvailable(me);
   const site = me.site;
-  // GA4 новое согласие просит только при выбранном ресурсе (сервер добавит его сам, решение 802); выданное раньше право без ресурса согласием не считается.
-  const partial = googlePartialText(g, offers, Boolean(site?.ga4_property_id));
+  const partial = googlePartialText(g, offers);
 
   async function revoke() {
     setBusy(true);
@@ -175,7 +174,7 @@ export function GoogleCard() {
             </Link>
           )}
           {me.google_available && g?.status !== "connected" && (
-            <button className="btn primary" disabled={connect.busy} onClick={() => void connect.start(false)}>
+            <button className="btn primary" disabled={connect.busy} onClick={() => void connect.start(true)}>
               {connect.busy ? "Переходим в Google…" : active ? "Подключить Google заново" : "Подключить Google"}
             </button>
           )}
@@ -549,23 +548,6 @@ function Ga4Row({ p }: { p: Ga4Property }) {
   );
 }
 
-/** Флаг в sessionStorage этой вкладки; без хранилища (приватный режим) просто не запоминаем. */
-function readFlag(key: string): boolean {
-  try {
-    return sessionStorage.getItem(key) === "1";
-  } catch {
-    return false;
-  }
-}
-function writeFlag(key: string, on: boolean) {
-  try {
-    if (on) sessionStorage.setItem(key, "1");
-    else sessionStorage.removeItem(key);
-  } catch {
-    // хранилище недоступно: согласие придется отметить еще раз
-  }
-}
-
 /** Шаг мастера «Google»: подключение и выбор сайта Search Console и ресурса GA4 раздельно. Необязательный. */
 export function GoogleStep({
   onNext,
@@ -598,17 +580,6 @@ export function GoogleStep({
   const [busy, setBusy] = useState(false);
   const [clearing, setClearing] = useState<"gsc" | "ga4" | null>(null);
   const [error, setError] = useState<string | null>(null);
-  // GA4 необязателен (решение 802): блок выбора GA4 открывается только явным согласием клиента или если ресурс GA4 уже выбран.
-  // Согласие переживает переход в Google и обратно («Подключить Google с доступом к GA4»): иначе после возврата клиента просили бы отметить его еще раз.
-  // Хранится только в этой вкладке и только для этого сайта (несколько сайтов в аккаунте), снимается после сохранения ресурса или снятием галочки.
-  const consentKey = `echo.ga4Consent:${me.site?.url ?? ""}`;
-  const [ga4Consent, setGa4ConsentState] = useState(() => readFlag(consentKey));
-  // Отметка пишется сразу: любая кнопка подключения шага Google («Подключить Google», «заново», «другой аккаунт», «с доступом к GA4»)
-  // уводит в Google, и после возврата согласие должно стоять (решение 802, п. 3).
-  const setGa4Consent = (on: boolean) => {
-    setGa4ConsentState(on);
-    writeFlag(consentKey, on);
-  };
 
   const savedGsc = me.site?.gsc_site_url ?? null;
   const savedGa = me.site?.ga4_property_id ?? null;
@@ -620,9 +591,9 @@ export function GoogleStep({
   const gscSplit = splitResources(gscItems, (x) => x.site_url === savedGsc, (x) => x.verified);
   const gaSplit = splitResources(gaItems, (x) => x.property_id === savedGa, () => true, { checkUncheckedOnSave: true });
   const gscValue = gscPick !== undefined ? gscPick : initialPick(gscSplit.pickable, savedGsc, (x) => x.site_url, () => true, () => fresh);
-  // GA4 заранее не выбираем никогда: только сохраненный выбор или выбор клиента после согласия.
-  const gaValue = gaPick !== undefined ? gaPick : initialPick(gaSplit.pickable, savedGa, (x) => x.property_id, () => true, () => false);
-  const ga4Open = savedGa !== null || ga4Consent;
+  // GA4 (решение владельца 19.12): доступ просится при подключении, подходящий уже установленный ресурс выбирается заранее, как Search Console.
+  const gaValue = gaPick !== undefined ? gaPick : initialPick(gaSplit.pickable, savedGa, (x) => x.property_id, () => true, () => fresh);
+  const ga4Open = true;
 
   // Подходящего нет ни в Search Console, ни в GA4: возможно, вошли не в тот аккаунт Google (Issue #578). Сбой и «не выдано» сюда не относятся.
   const gscNoFit = data?.search_console.status === "none" || (data?.search_console.status === "ok" && gscSplit.pickable.length === 0 && gscSplit.stale.length === 0);
@@ -636,7 +607,7 @@ export function GoogleStep({
   if (data?.search_console.status === "ok" && gscValue !== savedGsc) body.gsc_site_url = gscValue;
   if (ga4Open && data?.analytics.status === "ok" && gaValue !== savedGa) {
     body.ga4_property_id = gaValue;
-    if (gaValue !== null) body.ga4_consent = true; // блок GA4 открыт согласием или уже выбранным ресурсом: выбор делает сам клиент
+    if (gaValue !== null) body.ga4_consent = true; // сервер согласия больше не требует, поле для совместимости со старым сервером
   }
   const changed = Object.keys(body).length > 0;
   // Заранее выбран единственный подходящий и клиент ничего не менял: одно действие «Все верно». Сохраняется только по нажатию.
@@ -649,7 +620,6 @@ export function GoogleStep({
     try {
       if (changed) {
         await api.saveGoogleSite(body);
-        if (body.ga4_property_id) writeFlag(consentKey, false); // ресурс выбран: согласие больше не нужно хранить
         await refresh();
       }
       onNext(changed);
@@ -676,11 +646,9 @@ export function GoogleStep({
   const offers = googleOffers(me);
   const reach = googleAvailable(me);
   const grants = googleGrants(g);
-  // Новое согласие просит GA4, только если клиент отметил согласие или ресурс GA4 уже выбран (решение 802). Право GA4, выданное раньше
-  // без выбранного ресурса (до решения 802 оно просилось по умолчанию), согласием не считается: без ресурса GA4 ничего не собирается,
-  // поэтому при повторном подключении без галочки оно не просится и пропадает. Выбранный ресурс сервер сохраняет сам (решение 103, п. 2).
-  const askGa4 = ga4Consent || savedGa !== null;
-  const partial = googlePartialText(g, offers, askGa4);
+  // Подключение просит GA4 всегда, когда сервер его предлагает (решение владельца 19.12.2026): тогда Google может показать экран непроверенного приложения.
+  const askGa4 = offers.ga4;
+  const partial = googlePartialText(g, offers);
   // Повторное согласие отнимет выданное (сервер не предлагает Search Console, а он выдан): кнопку «с доступом к GA4» не даем, говорим честно (Issue #561).
   const ga4Loses = googleReconnectLoses(g, offers).length > 0;
   // Выбор ресурса GA4: блок открыт, список получен и право не снято (или ресурс уже выбран: тогда видно, что с ним).
@@ -711,7 +679,7 @@ export function GoogleStep({
       {g?.status === "action_required" && <Banner kind="warn">{googleReasonText(g.reason, reach, canConnect || me.membership_role !== "owner")}</Banner>}
       {needConnect && canConnect && (
         <div className="row">
-          <button className="btn primary" disabled={connect.busy} onClick={() => void connect.start(askGa4)}>
+          <button className="btn primary" disabled={connect.busy} onClick={() => void connect.start(true)}>
             {connect.busy ? "Переходим в Google…" : g?.status === "action_required" || g?.status === "error" ? "Подключить Google заново" : "Подключить Google"}
           </button>
         </div>
@@ -726,7 +694,7 @@ export function GoogleStep({
           <ErrorState title="Не удалось найти сайты и ресурсы" hint={state.message} onRetry={retry} />
           {(state.code === "reconnect_needed" || state.code === "not_connected") && canConnect && (
             <div className="row">
-              <button className="btn primary" disabled={connect.busy} onClick={() => void connect.start(askGa4)}>
+              <button className="btn primary" disabled={connect.busy} onClick={() => void connect.start(true)}>
                 Подключить Google заново
               </button>
             </div>
@@ -743,7 +711,7 @@ export function GoogleStep({
             name="Сайт в Search Console"
             none={<>В Search Console на этом аккаунте Google сайтов нет.</>}
             noFit={<>Подходящего сайта нет: добавьте его по шагам ниже или подключите позже.</>}
-            notGranted={<>Доступ к Search Console вы не выдали. {googleAddAdvice(g, offers, askGa4)}</>}
+            notGranted={<>Доступ к Search Console вы не выдали. {googleAddAdvice(g, offers)}</>}
             notOffered={<>{googleNotOfferedText("gsc")}</>}
             items={gscItems}
             id={(x) => x.site_url}
@@ -759,7 +727,7 @@ export function GoogleStep({
             onClear={() => void clearSaved("gsc")}
             clearing={clearing === "gsc"}
           />
-          {googleNoFit && <OtherAccount service="google" busy={connect.busy} onSwitch={() => void connect.start(askGa4)} />}
+          {googleNoFit && <OtherAccount service="google" busy={connect.busy} onSwitch={() => void connect.start(true)} />}
           {googleNoFit && askGa4 && <GoogleUnverifiedNote />}
           {me.site?.url && <GoogleSetup data={data} siteUrl={me.site.url} saved={{ gsc: savedGsc, ga4: savedGa }} checkAccount={googleNoFit} onCheck={retry} ga4={ga4Open} />}
           {(data.search_console.status === "error" || (ga4Open && data.analytics.status === "error")) && (
@@ -777,7 +745,7 @@ export function GoogleStep({
           <h3 id="sg-ga4" style={{ fontSize: 16, margin: 0 }}>
             Дополнительно: Google Analytics 4 (GA4)
           </h3>
-          <Badge plain>По желанию, только с вашего согласия</Badge>
+          <Badge plain>Если счетчик уже стоит на сайте</Badge>
         </div>
         <p className="small" data-ga4-what>
           {GA4_ABOUT}
@@ -787,12 +755,6 @@ export function GoogleStep({
           <p>{GA4_WHY_NOT_ALL}</p>
           <p>{GA4_ONLY_EXISTING}</p>
         </details>
-        {savedGa === null && reach.ga4 && (
-          <label className="row small" style={{ alignItems: "flex-start", gap: 8 }} data-ga4-consent>
-            <input type="checkbox" checked={ga4Consent} onChange={(e) => setGa4Consent(e.target.checked)} />
-            <span>{GA4_CONSENT_LABEL}</span>
-          </label>
-        )}
         {!reach.ga4 && !gaPickShown && <p className="small">{googleNotOfferedText("ga4")}</p>}
         {ga4Open && reach.ga4 && connected && grants.ga4 === false && savedGa === null && (
           <div className="stack" data-ga4-connect>

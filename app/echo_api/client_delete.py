@@ -47,7 +47,7 @@ from pathlib import Path
 from sqlalchemy import delete, func, select, text, update
 from sqlalchemy.orm import Session
 
-from echo_api import access, client_slug
+from echo_api import access, client_slug, sales
 from echo_api.database import Base
 from echo_api.deletion_revoke import Gateways, live_access, needs_retry, revoke_all
 from echo_api.deletion_rules import (
@@ -63,6 +63,7 @@ from echo_api.finance import finance_db
 from echo_api.models import (
     AppUser,
     AuditLog,
+    AuditReport,
     BriefExport,
     Client,
     DeletionRequest,
@@ -182,6 +183,15 @@ def people(db: Session, client_id, lock: bool = False) -> People:
     return out
 
 
+def _project_rows(name: str, cid):
+    table = _table(name)
+    if name == "audit_proposal":
+        return table.c.audit_report_id.in_(sales.reports_for_deletion(cid))
+    if name == "sales_event":
+        return (table.c.client_id == cid) | table.c.report_id.in_(sales.reports_for_deletion(cid))
+    return table.c.client_id == cid
+
+
 def _table(name: str):
     return Base.metadata.tables[name]
 
@@ -212,7 +222,7 @@ def counts(db: Session, req: DeletionRequest, ppl: People | None = None) -> dict
     ppl = ppl or people(db, cid)
     tables = {}
     for name in DELETE_ORDER:
-        tables[name] = db.scalar(select(func.count()).select_from(_table(name)).where(_table(name).c.client_id == cid))
+        tables[name] = db.scalar(select(func.count()).select_from(_table(name)).where(_project_rows(name, cid)))
     for name in PERSON_ORDER:
         tables[name] = db.scalar(select(func.count()).select_from(_table(name)).where(_person_where(name, ppl)))
     tables["client"] = 1
@@ -420,12 +430,19 @@ def apply(db: Session, client_ref: str, *, backup_at: datetime, overdue: bool = 
     slugs = _old_slugs(db, client)
     stub = _stub_slug(cid)
 
-    done = {}
+    # До стирания событий запоминаем, какие действующие заявки относятся к проекту.
+    # Чужие заявки с исправленной старой привязкой сохраняют свой контакт и свой отчет.
+    linked = list(db.scalars(sales.reports_for_deletion(cid).with_for_update()))
+    done = finance_db.delete_client_links(db, cid)
     for name in DELETE_ORDER:
         t = _table(name)
-        done[name] = db.execute(delete(t).where(t.c.client_id == cid)).rowcount
-    done.update({name: 0 for name in FINANCE_DELETE})
-    done[FINANCE_DELETE[0]] = finance_db.delete_client_counterparty_rules(db, cid)
+        done[name] = db.execute(delete(t).where(_project_rows(name, cid))
+                                .execution_options(synchronize_session=False)).rowcount
+        if name == "sales_event" and linked:
+            db.execute(update(AuditReport).where(AuditReport.id.in_(linked))
+                       .values(contact_kind=None, contact_enc=None, consent_version=None,
+                               lead_at=None, lead_status=None)
+                       .execution_options(synchronize_session=False))
     for name in PERSON_ORDER:
         done[name] = db.execute(delete(_table(name)).where(_person_where(name, ppl))).rowcount
     for name in DELETE_ORDER + FINANCE_DELETE + tuple(n for n in PERSON_ORDER if n not in VOLATILE):
@@ -514,9 +531,11 @@ def residual(db: Session, client_id) -> dict:
     Проверка по client_id заглушки: проверка «нет client_ref в базе» неверна, id заглушки равен client_ref."""
     out = {}
     for name in DELETE_ORDER:
-        n = db.scalar(select(func.count()).select_from(_table(name)).where(_table(name).c.client_id == client_id))
+        n = db.scalar(select(func.count()).select_from(_table(name)).where(_project_rows(name, client_id)))
         if n:
             out[name] = n
+    counts = finance_db.client_deletion_counts(db, client_id)
+    out.update({name: counts[name] for name in FINANCE_DELETE if counts[name]})
     db.rollback()
     return out
 

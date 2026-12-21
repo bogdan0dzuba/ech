@@ -62,13 +62,26 @@ async function show(over: Record<string, unknown> = {}, me: Me = base) {
       </SessionProvider>
     </ApiProvider>,
   );
-  await screen.findByRole("heading", { name: /Здравствуйте/ });
+  await screen.findByRole("heading", { level: 1 });
   return api;
 }
 const fact = (id: string) => document.querySelector(`[data-fact="${id}"]`) as HTMLElement | null;
 
 describe("Главная: ваш пакет и ход работы", () => {
   beforeEach(() => window.localStorage.clear());
+
+  it.each([
+    { membership_role: "member" as const },
+    { membership_role: "member" as const, support: { expires_at: "2026-12-18T20:00:00Z" } },
+  ])("не просит участника или поддержку согласовать материалы", async (role) => {
+    await show({}, { ...base, ...role });
+    await waitFor(() => expect(fact("approve")).toBeTruthy());
+    expect(fact("approve")!.textContent).toContain("На согласовании");
+    expect(fact("approve")!.textContent).not.toContain("вашего согласия");
+    expect(fact("approve")!.querySelector("a")).toBeNull();
+    expect(document.querySelector('[data-need="review"]')).toBeNull();
+    expect(document.querySelector('[data-need-extra="edits"]')).toBeNull();
+  });
 
   it("за 10 секунд: пакет, вышло, делаем, согласовать, следующая публикация", async () => {
     await show();
@@ -86,8 +99,9 @@ describe("Главная: ваш пакет и ход работы", () => {
     await waitFor(() => expect(fact("next")).toBeTruthy());
     expect(fact("next")!.textContent).toContain("21.12");
     expect(fact("next")!.textContent).toContain("Монтаж вентиляции");
-    // блок первый на экране
-    expect(document.querySelector(".home")!.firstElementChild!.contains(fact("plan"))).toBe(true);
+    // Пакет идет после показателей сайта.
+    const metrics = screen.getByTestId("v10-metrics");
+    expect(Boolean(metrics.compareDocumentPosition(fact("plan")!) & Node.DOCUMENT_POSITION_FOLLOWING)).toBe(true);
   });
 
   it("тариф не назначен: так и написано, без нулей и без «сделано»", async () => {

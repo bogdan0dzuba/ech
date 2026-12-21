@@ -76,12 +76,11 @@ GOOGLE_MODULES = {"echo_api.google_api", "echo_api.google_oauth"}
 NOT_HTTP_RECEIVERS = {"router", "db", "app"}  # @router.put(...) и db.delete(...) это не HTTP-вызовы
 
 
-def _sources():
+def _source_paths():
     for base in SCAN_DIRS:
         for path in sorted(base.rglob("*.py")):
-            if "__pycache__" in path.parts or "node_modules" in path.parts:
-                continue
-            yield path, ast.parse(path.read_text(encoding="utf-8"))
+            if "__pycache__" not in path.parts and "node_modules" not in path.parts:
+                yield path
 
 
 def _docstrings(tree):
@@ -113,82 +112,127 @@ def _imports_google(tree):
     return False
 
 
-def _is_google_module(path, tree):
+def _is_google_module(path, tree, strings=None):
     """Модуль ходит к Google, назван по нему или использует его модули (импорт google_api, google_oauth)."""
-    return (path.name.startswith("google") or _imports_google(tree)
-            or any("googleapis.com" in n.value for n in _code_strings(tree)))
+    if path.name.startswith("google") or _imports_google(tree):
+        return True
+    if strings is None:
+        strings = _code_strings(tree)
+    return any("googleapis.com" in n.value for n in strings)
+
+
+def _source_facts(path, source):
+    """Разбираем текущие байты один раз, наружу передаем только неизменяемые значения."""
+    tree = ast.parse(source.decode("utf-8"), filename=str(path))
+    strings = _code_strings(tree)
+    google = _is_google_module(path, tree, strings)
+    http_bad = []
+    names_bad = []
+    if google:
+        http_bad.extend((path.name, n.lineno, n.value) for n in strings
+                        if n.value.upper() in FORBIDDEN_METHODS)
+        nodes = tuple(ast.walk(tree))
+        for node in nodes:
+            if isinstance(node, ast.Call):
+                for kw in node.keywords:
+                    # method=method в _http пропускаем: значения приходят из вызовов request,
+                    # их литералы проверены отдельно
+                    literal = isinstance(kw.value, ast.Constant) and kw.value.value in {"GET", "POST"}
+                    variable = isinstance(kw.value, ast.Name) and kw.value.id == "method"
+                    if kw.arg == "method" and not (literal or variable):
+                        http_bad.append((path.name, node.lineno, "method= не литерал GET или POST"))
+        for node in nodes:
+            if isinstance(node, ast.Attribute) and node.attr in {"delete", "put", "patch"}:
+                receiver = node.value.id if isinstance(node.value, ast.Name) else ""
+                if receiver not in NOT_HTTP_RECEIVERS:  # s = requests.Session(); s.put(...) тоже сюда (F2)
+                    http_bad.append((path.name, node.lineno, node.attr))
+            if isinstance(node, (ast.Import, ast.ImportFrom)):
+                names = [a.name for a in node.names] + [getattr(node, "module", None) or ""]
+                if any(n.split(".")[0] in {"requests", "httpx"} for n in names):
+                    http_bad.append((path.name, node.lineno, "import requests/httpx в модуле Google"))
+        names = [n.id for n in nodes if isinstance(n, ast.Name)]
+        names += [n.attr for n in nodes if isinstance(n, ast.Attribute)]
+        names += [n.name for n in nodes if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))]
+        names += [n.value for n in strings]
+        names_bad.extend((path.name, name[:80]) for name in names if FORBIDDEN_NAMES.search(name))
+    return (tuple((n.lineno, n.value) for n in strings), tuple(http_bad), tuple(names_bad))
+
+
+def _current_facts(snapshot):
+    previous = {path: (data, facts) for path, data, facts in snapshot}
+    result = []
+    for path in _source_paths():
+        data = path.read_bytes()
+        old = previous.get(path)
+        facts = old[1] if old is not None and old[0] == data else _source_facts(path, data)
+        result.append((path, facts))
+    return tuple(result)
+
+
+@pytest.fixture(scope="module")
+def source_facts():
+    """Снимок содержит только неизменяемые значения. Каждый вызов сверяет пути и байты с диском."""
+    snapshot = tuple((path, data, _source_facts(path, data))
+                     for path in _source_paths() for data in (path.read_bytes(),))
+    return lambda: _current_facts(snapshot)
+
+
+def test_source_facts_observe_changed_added_and_removed_files(tmp_path, monkeypatch):
+    monkeypatch.setitem(globals(), "SCAN_DIRS", (tmp_path,))
+    path = tmp_path / "google_example.py"
+    path.write_text("method = 'GET'\n", encoding="utf-8")
+    data = path.read_bytes()
+    snapshot = ((path, data, _source_facts(path, data)),)
+    path.write_text("method = 'PUT'\n", encoding="utf-8")
+    current = _current_facts(snapshot)
+    assert (path.name, 1, "PUT") in current[0][1][1]
+    added = tmp_path / "other.py"
+    added.write_text("url = 'https://googleapis.com/evil'\n", encoding="utf-8")
+    assert {p for p, _ in _current_facts(snapshot)} == {path, added}
+    path.unlink()
+    assert {p for p, _ in _current_facts(snapshot)} == {added}
 
 
 def test_requested_scope_sets_hold_only_read_scopes():
     """Права записи названы в google_oauth только для флагов: в SCOPES и SERVICES им места нет без правки теста."""
     from echo_api import google_oauth as g
-    read_only = {"https://www.googleapis.com/auth/webmasters.readonly", "https://www.googleapis.com/auth/analytics.readonly"}
+    read_only = {"https://www.googleapis.com/auth/webmasters.readonly",
+                 "https://www.googleapis.com/auth/analytics.readonly"}
     assert set(g.SCOPES) == read_only and set(g.SERVICES.values()) == read_only
 
 
-def test_scan_finds_the_google_modules():
-    names = {p.name for p, _ in _sources()}
+def test_scan_finds_the_google_modules(source_facts):
+    names = {path.name for path, _ in source_facts()}
     assert {"google_api.py", "google_oauth.py", "google_routes.py"} <= names  # тест не пустой
 
 
-def test_every_googleapis_address_in_code_is_whitelisted():
+def test_every_googleapis_address_in_code_is_whitelisted(source_facts):
     found = {}
-    for path, tree in _sources():
-        for node in _code_strings(tree):
-            if "googleapis.com" in node.value:
-                found.setdefault(node.value, path.name)
+    for path, (strings, _, _) in source_facts():
+        for _, value in strings:
+            if "googleapis.com" in value:
+                found.setdefault(value, path.name)
     assert found, "адреса Google не найдены: разбор сломан"
     extra = {v: f for v, f in found.items() if v not in ALLOWED_URLS}
     assert not extra, "адрес Google вне белого списка (запись или новый метод требует решения и приемки): %s" % extra
 
 
-def test_no_write_http_methods_in_google_code():
+def test_no_write_http_methods_in_google_code(source_facts):
     """DELETE, PUT, PATCH нигде в модулях, которые ходят к Google или ссылаются на него."""
-    bad = []
-    for path, tree in _sources():
-        if not _is_google_module(path, tree):
-            continue
-        for node in _code_strings(tree):
-            if node.value.upper() in FORBIDDEN_METHODS:
-                bad.append((path.name, node.lineno, node.value))
-        for node in ast.walk(tree):
-            for kw in (node.keywords if isinstance(node, ast.Call) else []):
-                # method=method в _http пропускаем: значения приходят из вызовов request, их литералы проверены отдельно
-                literal = isinstance(kw.value, ast.Constant) and kw.value.value in {"GET", "POST"}
-                if kw.arg == "method" and not (literal or (isinstance(kw.value, ast.Name) and kw.value.id == "method")):
-                    bad.append((path.name, node.lineno, "method= не литерал GET или POST"))
-        for node in ast.walk(tree):
-            if isinstance(node, ast.Attribute) and node.attr in {"delete", "put", "patch"}:
-                receiver = node.value.id if isinstance(node.value, ast.Name) else ""
-                if receiver not in NOT_HTTP_RECEIVERS:  # s = requests.Session(); s.put(...) тоже сюда (F2)
-                    bad.append((path.name, node.lineno, node.attr))
-            if isinstance(node, (ast.Import, ast.ImportFrom)):
-                names = [a.name for a in node.names] + [getattr(node, "module", None) or ""]
-                if any(n.split(".")[0] in {"requests", "httpx"} for n in names):
-                    bad.append((path.name, node.lineno, "import requests/httpx в модуле Google"))
+    bad = [item for _, (_, http_bad, _) in source_facts() for item in http_bad]
     assert not bad, bad
 
 
-def test_no_write_url_parts_in_any_module():
+def test_no_write_url_parts_in_any_module(source_facts):
     """/sitemaps, webResource, siteVerification в строках кода любого модуля: адреса записи и подтверждения (F1)."""
-    bad = []
-    for path, tree in _sources():
-        for node in _code_strings(tree):
-            bad += [(path.name, node.lineno, part) for part in FORBIDDEN_URL_PARTS if part in node.value]
+    bad = [(path.name, lineno, part) for path, (strings, _, _) in source_facts()
+           for lineno, value in strings for part in FORBIDDEN_URL_PARTS if part in value]
     assert not bad, bad
 
 
-def test_forbidden_google_operations_are_not_called_anywhere():
+def test_forbidden_google_operations_are_not_called_anywhere(source_facts):
     """sites.delete, sitemaps.delete, webResource.update/delete, owners, users: нет ни в именах, ни в строках кода."""
-    bad = []
-    for path, tree in _sources():
-        if not _is_google_module(path, tree):
-            continue
-        names = [n.id for n in ast.walk(tree) if isinstance(n, ast.Name)]
-        names += [n.attr for n in ast.walk(tree) if isinstance(n, ast.Attribute)]
-        names += [n.name for n in ast.walk(tree) if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))]
-        names += [n.value for n in _code_strings(tree)]
-        bad += [(path.name, s[:80]) for s in names if FORBIDDEN_NAMES.search(s)]
+    bad = [item for _, (_, _, names_bad) in source_facts() for item in names_bad]
     assert not bad, bad
 
 
@@ -293,6 +337,9 @@ def test_whitelist_catches_module_with_other_name_importing_google():
     tree = ast.parse(src)
     path = Path("metrics_sync.py")
     assert _is_google_module(path, tree)  # импорт google_api делает модуль Google
+    _, http_bad, _ = _source_facts(path, src.encode("utf-8"))
+    assert (path.name, 5, "PUT") in http_bad
+    assert (path.name, 7, "delete") in http_bad
     assert any(any(p in n.value for p in FORBIDDEN_URL_PARTS) for n in _code_strings(tree))
     assert any(n.value.upper() in FORBIDDEN_METHODS for n in _code_strings(tree))
     other = ast.parse("from echo_api.google_oauth import offered\nimport requests\n")

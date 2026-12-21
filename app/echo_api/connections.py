@@ -32,19 +32,20 @@ PROVIDERS = (PROVIDER, GOOGLE)
 
 
 def complete(provider: str, scope: str | None) -> bool:
-    """Выданы ли права, нужные для работы. Яндекс: все запрошенные. Google: хотя бы одно право на данные (клиент мог
+    """Выданы ли права, нужные для работы. Яндекс: базовые (y.BASE_SCOPES; webmaster:verify просится, но без него
+    подключение рабочее, данные Вебмастера добирает кнопка статистики). Google: хотя бы одно право на данные (клиент мог
     подключить только Search Console или только Analytics). scope None: сервис не прислал список, права полные."""
     if scope is None:
         return True
     if provider == GOOGLE:
         return g.complete(scope)
-    return set(y.SCOPES) <= set(scope.split())
+    return set(y.BASE_SCOPES) <= set(scope.split())  # webmaster:verify желателен, но без него подключение рабочее
 
 
 def _requested(provider: str):
-    # Google не прислал список прав (по документации присылает всегда): считаем выданным только то, что согласие
-    # просит без явного согласия на GA4 (google_oauth.requested_for): лучше недосчитать GA4, чем приписать его
-    return (g.requested_for(False) or ()) if provider == GOOGLE else y.SCOPES
+    # Сервис не прислал список прав (Яндекс при полной выдаче, Google по документации присылает всегда): выдано все,
+    # что просило согласие; подключение просит все права чтения сразу, Google вместе с GA4 (решение подключения 19.12)
+    return (g.requested_for(True) or ()) if provider == GOOGLE else y.SCOPES
 
 
 REFRESH_MARGIN = 120  # секунд до конца срока, когда токен обновляем

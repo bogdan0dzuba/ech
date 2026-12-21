@@ -199,7 +199,9 @@ def _finish_connect(request, query, nonce, db, settings, gateway, connected=None
         expected = (y.STATISTICS_REF if statistics else "") + str(client.id)
         if query.get("error") or not query.get("code") or ref != expected:
             raise y.OAuthError("неверный ответ")
-        required = y.STATISTICS_SCOPES if statistics else y.SCOPES
+        # обычное подключение просит и webmaster:verify, но без него подключение рабочее (connections.complete):
+        # не выданное право не отменяет подключение, его добирает кнопка статистики (решение 838)
+        required = y.STATISTICS_SCOPES if statistics else y.BASE_SCOPES
         tokens = gateway.exchange_code(query["code"], required=required)
         if statistics and tokens.scope is None:
             # При полной выдаче Яндекс может опустить scope. Состав известен из подписанного режима.

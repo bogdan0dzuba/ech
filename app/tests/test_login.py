@@ -29,7 +29,7 @@ def test_start_returns_yandex_url_with_all_scopes(web, db):
     q = parse_qs(u.query)
     assert u.netloc == "oauth.yandex.ru" and u.path == "/authorize"
     assert q["redirect_uri"] == ["https://api.echo-ai.tech/auth/yandex/callback"]
-    assert q["scope"] == ["login:info metrika:read webmaster:hostinfo"]
+    assert q["scope"] == ["login:info metrika:read webmaster:hostinfo webmaster:verify"]
     cookies = r.headers.get_list("set-cookie")
     assert len(cookies) == 2 and all("HttpOnly" in c and "samesite=lax" in c.lower() for c in cookies)
     assert count(db, OAuthNonce) == 0  # /start ничего не пишет в базу

@@ -44,17 +44,16 @@ class GoogleStartBody(BaseModel):
 def start(body: GoogleStartBody | None = None, cur: Current = Depends(owner), db: Session = Depends(get_db)):
     """Ссылка на согласие Google (права только на чтение). Ответ: {url}.
 
-    Просим Search Console; GA4 только при {"ga4": true} (явное согласие клиента) или когда ресурс GA4 у клиента уже
-    выбран (повторное согласие заменяет права и иначе отняло бы его, решение 103, п. 2). 422 ga4_consent_required:
-    сервер предлагает только GA4, а согласия нет."""
+    Просим все предлагаемые права чтения сразу: Search Console и GA4 (решение владельца 19.12: при подключении
+    берем все, что нужно для работы; заменяет условие решения 802 «GA4 только с отдельного согласия»). Тело
+    {"ga4": ...} принимается для совместимости и не меняет набор. Чтение уже установленного GA4 не ставит счетчик на
+    сайт клиента: новый ресурс мы не создаем и не предлагаем (решение 802 в этой части остается)."""
     if not g.configured():
         return JSONResponse({"error": "not_configured"}, status_code=503)
-    site = _site(db, cur.client.id)
-    ga4 = (body is not None and body.ga4) or bool(site is not None and site.ga4_property_id)
-    if not g.requested_for(ga4):
-        return JSONResponse({"error": "ga4_consent_required"}, status_code=422)
+    if not g.requested_for(True):
+        return JSONResponse({"error": "not_configured"}, status_code=503)
     try:
-        url, nonce = g.start(y.state_key(), cur.client.id, str(cur.session.id), svc.NoNonceStore(), ga4=ga4)
+        url, nonce = g.start(y.state_key(), cur.client.id, str(cur.session.id), svc.NoNonceStore(), ga4=True)
     except y.OAuthError:
         return JSONResponse({"error": "oauth_failed"}, status_code=503)
     response = JSONResponse({"url": url})
@@ -302,7 +301,7 @@ def disconnect(
 class GoogleSiteBody(BaseModel):
     gsc_site_url: Annotated[StrictStr, Field(max_length=300)] | None = None
     ga4_property_id: Annotated[StrictStr, Field(max_length=20)] | None = None
-    # новый ресурс GA4 сохраняется только с явным согласием клиента (решение 802); снятие выбора его не требует
+    # принимается для совместимости; с решения владельца 19.12 выбор уже установленного ресурса GA4 согласия не требует
     ga4_consent: StrictBool = False
 
 
@@ -321,8 +320,8 @@ def put_site_google(
     Новый или другой ресурс GA4 тоже должен подходить к сайту (resource_match, Issue #494): 422 resource_mismatch,
     409 resource_in_other_project (уже в другом проекте этого аккаунта), 409 not_connected, ga4_not_granted (нет права
     GA4) и resource_unverifiable (сверить не с чем). Тот же ресурс, что уже сохранен, не сверяется: прежний выбор молча
-    не снимается. Новый или другой ресурс GA4 без ga4_consent=true: 422 ga4_consent_required (GA4 необязателен и
-    подключается только после явного согласия клиента, решение 802). Новый или другой выбор ставит первый сбор чисел
+    не снимается. Согласие на GA4 (ga4_consent) больше не требуется: подключение Google сразу дает право на чтение GA4
+    (решение владельца 19.12). Новый или другой выбор ставит первый сбор чисел
     Google (first_collect)."""
     site = _site(db, cur.client.id)
     if site is None:
@@ -343,8 +342,6 @@ def put_site_google(
     checked_url = site.url
     snapshot = (site.url, site.ga4_property_id, site.gsc_site_url)  # по нему считалась сверка
     ga4_changed = ga4_value is not None and ga4_value != site.ga4_property_id
-    if ga4_changed and not body.ga4_consent:
-        raise HTTPException(422, "ga4_consent_required")
     found = None
     if ga4_changed:
         # до блокировок: вызов Google не держит строки

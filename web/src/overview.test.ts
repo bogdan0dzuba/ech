@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { describe, expect, it } from "vitest";
 import type { ArticleSummary, PublishTarget } from "./api/types";
 import { type ArticlesLoad, blockedArticles, headline, needFromYou } from "./overview";
@@ -60,6 +61,8 @@ describe("блок «Нужно от вас»", () => {
     const steps = [st("site", "done"), st("access", "skipped"), st("brief", "unknown"), st("metrika", "done", true), st("webmaster", "todo", true)];
     expect(needFromYou(steps, ready(), false)).toMatchObject({ stepId: "access", required: true, link: "/connect?step=access" });
     expect(needFromYou(steps, ready(art("in_review")), false)).toMatchObject({ kind: "review" });
+    expect(needFromYou(steps, ready(art("in_review")), false, false)).toMatchObject({ stepId: "access" });
+    expect(needFromYou(allDone, ready(art("in_review")), false, false)).toBeNull();
     // пропуск по желанию (Метрика) обязательным действием не становится
     expect(needFromYou([st("access", "done"), st("metrika", "skipped", true)], ready(), false)).toBeNull();
   });

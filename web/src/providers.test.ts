@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { describe, expect, it } from "vitest";
 import { CHECKED_ON, isProviderId, PROVIDER_IDS, PROVIDERS, providerHasSteps, recordsIntro, resolveStep, SELECTEL_LEGACY_HELP, SELECTEL_LEGACY_WARNING } from "./providers";
 

@@ -44,7 +44,7 @@ from datetime import UTC, datetime, timedelta
 from sqlalchemy import and_, case, distinct, func, or_, select, text, update
 from sqlalchemy.orm import Session, aliased
 
-from echo_api import publish_pace, service_hold, site_baseline
+from echo_api import publish_pace, service_hold, site_baseline, work_access
 from echo_api.models import (
     Article,
     ArticleMedia,
@@ -56,7 +56,7 @@ from echo_api.models import (
     Site,
 )
 
-from . import live_page, media, restore_guard
+from . import live_page, media, restore_guard, service_publication
 from .base import (
     AMBIGUOUS,
     FOUND,
@@ -201,6 +201,7 @@ class Claimed:
     prev_attempt_sha256: str | None = None
     prev_reconcile_after: datetime | None = None
     reconcile_errors: int = 0
+    service_authorized: bool = False
 
 
 @dataclass
@@ -362,9 +363,11 @@ class Publisher:
             Publication.status == "pending", Publication.restore_check.is_(False), Client.publishing_paused_at.is_(None),
             service_hold.not_held(Client.id, service_hold.LIGHT, now),  # остановка по заявке и статусу, не пауза (#627)
             or_(Publication.not_before.is_(None), Publication.not_before <= now),
-            Article.status == "approved", Article.approved_sha256 == Article.content_sha256,
+            or_(and_(Article.status == "approved", Article.approved_sha256 == Article.content_sha256),
+                and_(Publication.channel == "site", Article.status == "in_review", Article.source == "import",
+                     service_publication.candidate())),
             Article.withdrawn_at.is_(None), or_(Article.publish_after.is_(None), Article.publish_after <= now),
-            or_(Publication.channel == "site", variant_ready))  # анонс без согласования варианта работой не считается
+            or_(Publication.channel == "site", and_(variant_ready, ~service_publication.service_approval_exists())))  # анонс без согласования варианта работой не считается
         return or_(reconcile, restored, follow, claimable)
 
     def _clients_with_work(self, held: bool, report: RunReport) -> list[tuple[uuid.UUID, tuple[str, ...]]]:
@@ -740,6 +743,10 @@ class Publisher:
             if (art is None or art.client_id != client_id or art.withdrawn_at is not None or art.status != "approved"
                     or art.approved_sha256 is None or art.approved_sha256 != art.content_sha256):
                 return None
+            if service_publication.service_approved(db, art) and not service_publication.authorized(db, art, now):
+                return None
+            if not work_access.allows(db, client_id, "merge"):
+                return None
             access = repo_access.get(db, client_id)
             return access.auto_merge_at if repo_access.auto_merge_on(access) else None
 
@@ -942,16 +949,50 @@ class Publisher:
                        Publication.mode == "auto", Publication.channel.in_(list(adapters)),
                        Publication.restore_check.is_(False),
                        or_(Publication.not_before.is_(None), Publication.not_before <= now),
-                       Article.client_id == client_id, Article.status == "approved",
-                       Article.approved_sha256 == Article.content_sha256, Article.withdrawn_at.is_(None),
+                       Article.client_id == client_id,
+                       or_(and_(Article.status == "approved", Article.approved_sha256 == Article.content_sha256),
+                           and_(Publication.channel == "site", Article.status == "in_review",
+                                Article.source == "import", service_publication.candidate())),
+                       Article.withdrawn_at.is_(None),
                        or_(Article.publish_after.is_(None), Article.publish_after <= now))
                 .order_by(func.coalesce(Article.publish_after, Article.approved_at), Article.created_at,
                           Publication.channel)
                 .execution_options(populate_existing=True)
             ).all()
+            if rows and not work_access.allows(db, client_id, "publish"):
+                report.add("work_unavailable")
+                return None
             used: dict[str, int] = {}
             site_cap = publish_pace.site_limit(db, client, now) if rows else client.site_daily_limit  # решение 959
+            service_enabled = any(pub.channel == "site" for pub, _, _ in rows) and service_publication.enabled(db, client_id)
+            service_on = service_enabled and service_publication.site_allowed(db, client_id, now)
+            if service_on:
+                site_cap = min(site_cap, 1)
             for pub, art, var in rows:
+                if pub.channel == "site" and service_enabled:
+                    if not service_on:
+                        report.add("service_permission_missing")
+                        continue
+                    # Незавершенная отправка или PR могут выйти позднее. Пока исход неизвестен,
+                    # следующую статью не выпускаем даже после истечения суток.
+                    open_site = db.scalar(select(Publication.id).where(
+                        Publication.client_id == client_id, Publication.channel == "site", Publication.id != pub.id,
+                        or_(Publication.status.in_(("publishing", "unknown", "awaiting")),
+                            Publication.maybe_posted.is_(True))).limit(1))
+                    if open_site is not None:
+                        report.add("service_site_open")
+                        continue
+                    # Для PR момент отправки и момент появления страницы могут различаться на дни.
+                    last_live = db.scalar(select(Publication.id).where(
+                        Publication.client_id == client_id, Publication.channel == "site",
+                        Publication.status == "published", Publication.published_at > now - WINDOW).limit(1))
+                    if last_live is not None:
+                        report.add("limit")
+                        continue
+                if art.status == "approved" and service_publication.service_approved(db, art):
+                    if pub.channel != "site" or not service_publication.authorized(db, art, now):
+                        report.add("service_permission_missing")
+                        continue
                 limit = site_cap if pub.channel == "site" else client.channel_daily_limit
                 if pub.channel not in used:
                     used[pub.channel] = self._used(db, client_id, pub.channel, now)
@@ -985,6 +1026,9 @@ class Publisher:
                     # площадка не умеет картинки: статья ушла бы без них или со сломанными ссылками (Issue #806)
                     self._fail_in_claim(db, pub, now, "media_unsupported: площадка не принимает картинки статьи", report)
                     continue
+                if art.status == "in_review" and not service_publication.approve(db, art, now):
+                    report.add("service_approval_missing")
+                    continue
                 attempt_id = uuid.uuid4()
                 prev = (pub.attempt_started_at, pub.attempt_sha256, pub.reconcile_after)
                 done = db.execute(
@@ -998,7 +1042,8 @@ class Publisher:
                     continue
                 report.add("claimed")
                 return Claimed(pub.id, client_id, attempt_id, now, pub.attempts, pub.page_checks, pub.channel, item,
-                               sha, pub.reconcile_first, prev[0], prev[1], prev[2], pub.reconcile_errors)
+                               sha, pub.reconcile_first, prev[0], prev[1], prev[2], pub.reconcile_errors,
+                               service_publication.service_approved(db, art))
             return None
 
     @staticmethod
@@ -1181,6 +1226,26 @@ class Publisher:
                              last_reason="article_page_not_ok")
                 report.add("page_not_ok")
                 return "pending"
+        # Повторно после сверки прошлой попытки и проверки страницы, прямо перед отправкой.
+        with self._sessions() as db:
+            allowed = work_access.allows(db, c.client_id, "publish")
+            if c.channel == "site":
+                pub = db.get(Publication, c.publication_id)
+                art = db.get(Article, pub.article_id) if pub is not None and pub.client_id == c.client_id else None
+                if c.service_authorized:
+                    client = db.get(Client, c.client_id)
+                    allowed = (allowed and pub is not None and art is not None and art.client_id == c.client_id
+                               and service_publication.service_approved(db, art) and pub.status == "publishing" and pub.attempt_id == c.attempt_id
+                               and art.status == "approved" and art.withdrawn_at is None
+                               and art.approved_sha256 == art.content_sha256
+                               and art.html_sha256 == c.sha256 and sha256_text(art.html) == c.sha256
+                               and client is not None and client.publishing_paused_at is None
+                               and service_hold.service_hold(db, c.client_id, self._clock()) is None
+                               and not restore_guard.is_held(db)
+                               and service_publication.authorized(db, art, self._clock()))
+        if not allowed:
+            return self._outcome(c, "pending", report, last_reason="work_unavailable", attempt_id=None,
+                                 not_before=self._clock() + timedelta(minutes=5))
         try:
             post = adapter.publish(c.item)
         except NotSent as e:

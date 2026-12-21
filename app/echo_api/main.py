@@ -25,6 +25,7 @@ from echo_api import (
     admin_site_links_routes,
     admin_strategy_routes,
     admin_tilda_routes,
+    admin_wm_details_routes,
     ai_bots_routes,
     ai_panel_routes,
     api_routes,
@@ -44,6 +45,7 @@ from echo_api import (
     company_profile_routes,
     crypto,
     deletion_routes,
+    domain_move_routes,
     echo_results_routes,
     email_routes,
     finance_routes,
@@ -56,10 +58,13 @@ from echo_api import (
     own_sites,
     package_routes,
     projects_routes,
+    proposal_routes,
     publish_connection_routes,
     publisher_guard_routes,
     publishing_routes,
     repo_routes,
+    sales_routes,
+    service_activation_routes,
     site_edit_routes,
     site_health_routes,
     site_off_routes,
@@ -79,6 +84,7 @@ from echo_api.auth_service import load_sessions
 from echo_api.body_limit import BodyLimit
 from echo_api.config import get_settings
 from echo_api.crypto import KeyUnavailable
+from echo_api.finance import cost_routes, credit_routes, org_routes
 from echo_api.finance import ledger_routes as finance_ledger_routes
 from echo_api.finance import models as finance_models  # noqa: F401  (регистрирует схему finance)
 from echo_api.finance import payment_routes as finance_payment_routes
@@ -211,6 +217,12 @@ app.include_router(clients_routes.router)
 app.include_router(client_invite_routes.router)  # приглашения клиентов из раздела «Клиенты» (миграция 0083)
 app.include_router(deletion_routes.admin_router)  # заявки на удаление данных, админ (Issue #195)
 app.include_router(finance_routes.router)
+app.include_router(cost_routes.router)
+app.include_router(credit_routes.router)
+app.include_router(org_routes.router)
+app.include_router(sales_routes.router)
+app.include_router(domain_move_routes.router)
+app.include_router(proposal_routes.router)
 app.include_router(finance_payment_routes.router)  # статусы и оплаты клиентов (Issue #93)
 app.include_router(finance_ledger_routes.router)  # ДДС, приходы по клиентам, операции, статьи (Issue #69)
 app.include_router(audit_cabinet_routes.router)  # /api/audit: отчеты аудита клиента (Issue #203)
@@ -222,10 +234,12 @@ app.include_router(article_opportunities_routes.router)  # правила улу
 app.include_router(admin_repo_routes.router)  # формат статьи канала «репозиторий сайта» (решение 131)
 app.include_router(admin_tilda_routes.router)  # подключение Тильды у клиента (Issue #807)
 app.include_router(admin_index_gate_routes.router)  # калитка выпуска по индексации (Issue #609)
+app.include_router(admin_wm_details_routes.router)  # подробности Вебмастера: проблемы, события, ссылки (Issue #973)
 app.include_router(admin_site_links_routes.router)  # входящие ссылки сайта и страницы для ссылок на статью (Issue #971)
 app.include_router(admin_strategy_routes.router)  # набор тем стратегии и потолок статей в месяц (Issue #452)
 app.include_router(admin_ai_panel_routes.router)  # панель контрольных вопросов к нейросетям (Issue #658)
 app.include_router(admin_ai_insights_routes.router)  # выводы из замеров нейросетей, только чтение (Issue #972)
+app.include_router(service_activation_routes.router)
 app.include_router(package_routes.admin_router)  # тарифы и пакет услуги, админ (Issue #601)
 app.include_router(package_routes.client_router)  # пакет услуги в кабинете клиента, чтение (Issue #601)
 app.include_router(admin_ai_probe_routes.router)  # лимиты расходов на замеры нейросетей, только суперадмин (Issue #661)

@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { describe, expect, it } from "vitest";
 import type { ProbeBlog, ProbeCounters, ProbeDomain, SiteProbe } from "./api/types";
 import { foundRows, hostInZone, LABEL, platformOf, providerAccess, type FoundRow } from "./found";

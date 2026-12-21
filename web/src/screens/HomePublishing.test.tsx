@@ -168,7 +168,7 @@ describe("«Обзор» и публикация (Issue #568)", () => {
   it("ответ о блоге еще идет: так же", async () => {
     const tilda: Me = { ...lida, site: { ...lida.site!, engine: "tilda", blog_place: "subdomain" } };
     show(api({ me: vi.fn().mockResolvedValue(tilda), getBlog: vi.fn(() => new Promise(() => {})), listArticles: vi.fn().mockResolvedValue([]) }), "home");
-    await screen.findByRole("heading", { name: /Здравствуйте/ });
+    await screen.findByRole("heading", { level: 1 });
     await new Promise((r) => setTimeout(r, 50));
     expect(screen.queryByRole("heading", { name: "Нужно от вас" })).toBeNull();
   });

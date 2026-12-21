@@ -40,6 +40,15 @@ describe("форма брифа: каналы публикации", () => {
     await waitFor(() => expect(save).toHaveBeenCalledWith({ channels: "tg, vk" }));
   });
 
+  it("сохраняет Threads и неизвестные коды при изменении других площадок", async () => {
+    const save = open("threads, future, tg");
+    expect((await screen.findByLabelText("Threads") as HTMLInputElement).checked).toBe(true);
+    fireEvent.click(screen.getByLabelText("ВКонтакте"));
+    const section = screen.getByRole("region", { name: "Каналы публикации" });
+    fireEvent.click(section.querySelector("button.primary") as HTMLButtonElement);
+    await waitFor(() => expect(save).toHaveBeenCalledWith({ channels: "tg, vk, threads, future" }));
+  });
+
   it("снятие всех отметок очищает поле", async () => {
     const save = open("tg");
     fireEvent.click(await screen.findByLabelText("Telegram"));

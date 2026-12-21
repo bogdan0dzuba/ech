@@ -113,6 +113,8 @@ class LiveSource:
         self._tilda_factory = None
 
     def get(self, db, client_id, channel):
+        if channel in ("vk", "threads"):
+            return self._social(db, client_id, channel)
         if channel == CHANNEL_TG:
             return self._telegram(db, client_id)
         if channel != CHANNEL_SITE:
@@ -137,6 +139,33 @@ class LiveSource:
         if blog is not None and place_conflict(_place(db, client_id), "blog"):
             return None  # клиент ставит статьи в раздел сайта сам, а блог не выключен: дубль на двух адресах не делаем
         return blog
+
+    def _social(self, db, client_id, channel):
+        """Открыть адаптер только при действующем согласии. Допуск строки проверяет crosspost."""
+        from echo_api import crypto, social_autopost
+        from echo_api.models import Connection, now
+
+        from .threads import ThreadsChannel
+        from .vk_channel import VkChannel
+
+        current = now()
+        target = social_autopost.permitted_target(db, client_id, channel, current, current)
+        if not target:
+            return None
+        provider = "vk_wall" if channel == "vk" else "threads"
+        row = db.scalar(select(Connection).where(Connection.client_id == client_id,
+                                                  Connection.provider == provider))
+        if row is None or not row.access_token_enc:
+            return None
+        token = crypto.decrypt(row.access_token_enc, client_id, provider, "access")
+        try:
+            if channel == "vk" and target.startswith("vk:"):
+                return VkChannel(int(target[3:]), token, self._secret)
+            if channel == "threads" and target.startswith("threads:"):
+                return ThreadsChannel(target[8:], token, marker_secret=self._secret)
+        except ValueError:
+            return None
+        return None
 
     def _tilda_factory_get(self):
         """Фабрика каналов Тильды один раз на запуск: None, если учетка на сервере не настроена."""

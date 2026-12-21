@@ -16,7 +16,9 @@
     сможет удалить строку, на которую ссылается новая.
 Что всегда ждет человека: удаление, переименование и смена типа (drop_*, alter_column, rename_table), любой SQL текстом
 (op.execute, get_bind, bulk_insert: в том числе перенос, правка и удаление данных), ограничения и индексы по прежним
-колонкам, ON DELETE CASCADE у существующей таблицы, правка или удаление уже существующего файла миграции.
+колонкам, ON DELETE CASCADE у существующей таблицы, CHECK и уникальный индекс с условием или выражением по колонке с ON
+DELETE SET NULL (удаление строки, на которую она ссылается, обнулит колонку), :слово в тексте SQL (для sa.text это
+параметр), правка или удаление уже существующего файла миграции.
 
 Запуск руками: python3 scripts/migration_gate.py ФАЙЛ... (код 0: все добавляющие, 1: есть причины для человека).
 Это защита от ошибки, а не от автора с правом записи: содержание миграции проверяют две приемки полного уровня.
@@ -101,8 +103,8 @@ def sql_closed(text):
     outside = re.sub(r"'[^']*'", "''", text)
     if "\0" in text or outside.replace("''", "").count("'") or re.search(r"[A-Za-z0-9_&]'", outside):
         return False  # буква перед кавычкой: E'...', U&'...' (в них \\' не закрывает строку)
-    if re.search(r"(?<![:\w\\]):\w", text):
-        return False  # sa.text читает :слово как параметр, даже внутри кавычек, и подставит NULL
+    if re.search(r"(?<![:\w]):\w", text):
+        return False  # sa.text читает :слово как параметр даже внутри кавычек (в базе будет NULL), а из \: убирает слеш
     if any(x in outside for x in (";", "--", "/*", "$", "\\", '"')):
         return False
     depth = 0
@@ -284,7 +286,7 @@ class Checker:
         self.added = {}           # (схема, таблица) -> {колонка: что в ней оставит прежний код} (None: NULL)
         self.not_null = {}        # новая таблица -> колонки NOT NULL
         self.set_null = {}        # таблица -> колонки внешних ключей ON DELETE SET NULL
-        self.checks = []          # (вызов, таблица, условие CHECK)
+        self.checks = []          # (вызов, таблица, текст SQL): CHECK и уникальные индексы с условием или выражением
 
     # --- модуль ---
     def run(self):
@@ -313,9 +315,10 @@ class Checker:
             self.operation(st)
         for node, key, text in self.checks:
             words = set(re.findall(r"\w+", re.sub(r"'[^']*'", " ", text).lower()))
-            both = sorted(c for c in self.set_null.get(key, ()) if c.lower() in words)
-            need(not both, node, "CHECK по колонке с ON DELETE SET NULL (%s): удаление строки, на которую она ссылается, "
-                 "может нарушить условие" % ", ".join(both))
+            # имя таблицы в условии это вся строка (z IS NOT NULL, num_nulls(z.*)), то есть все ее колонки
+            both = sorted(c for c in self.set_null.get(key, ()) if {c, key[1]} & words)
+            need(not both, node, "CHECK или UNIQUE с условием по колонке с ON DELETE SET NULL (%s): удаление строки, на "
+                 "которую она ссылается, может его нарушить" % ", ".join(both))
 
     def module_const(self, st):
         if isinstance(st, ast.AnnAssign):
@@ -608,11 +611,18 @@ class Checker:
         key = (self.schema(kw), self.string(call.args[1], what))
         unique = self.flag(kw, "unique", False)
         where = self.sql(kw["postgresql_where"], what) if "postgresql_where" in kw else None
+        if unique and where is not None:
+            self.checks.append((call, key, where))
         if key in self.new_tables:
             if isinstance(call.args[2], (ast.List, ast.Tuple)):
                 need(call.args[2].elts, call, "%s: нет колонок" % what)
                 for el in call.args[2].elts:
-                    self.sql(el, what) if isinstance(el, ast.Call) else self.string(el, what)
+                    if not isinstance(el, ast.Call):
+                        self.string(el, what)
+                        continue
+                    text = self.sql(el, what)
+                    if unique:
+                        self.checks.append((call, key, text))
             else:
                 self.names(call.args[2], what)
             return

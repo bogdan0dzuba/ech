@@ -236,6 +236,7 @@ class Manual(unittest.TestCase):
         for cond, part in (("x IS NOT NULL", "отвергнет"), ("mode IN ('ooo', 'ip')", "отвергнет"),
                            ("(mode = 'auto') = (x IS NOT NULL)", "отвергнет"), ("n > 5", "отвергнет"),
                            ("NOT b", "отвергнет"), ("n BETWEEN 6 AND NULL", "отвергнет"),
+                           ("(n BETWEEN 1 AND NULL) IS TRUE", "отвергнет"),
                            ("yes = false", "отвергнет"), ("no", "отвергнет"), ("raw = 'a'", "raw не вычисляется"),
                            ("x IS NULL AND n BETWEEN 6 AND 9", "отвергнет"),
                            ("x IS DISTINCT FROM NULL", "отвергнет"), ("n NOT BETWEEN 1 AND 9", "отвергнет"),
@@ -291,7 +292,23 @@ class Manual(unittest.TestCase):
                        " ['app_user.id'], ondelete='SET NULL'), sa.CheckConstraint('%s'))" % (at, pair),),
                       ("op.add_column('z', %s)" % at, "op.add_column('z', %s)" % by, check),
                       (plain[0], check, plain[1]), (*plain, check)):
-            self.bad(*lines, part="CHECK по колонке с ON DELETE SET NULL (by)")
+            self.bad(*lines, part="по колонке с ON DELETE SET NULL (by)")
+        # уникальный индекс с условием или выражением: обнуленная колонка даст повтор
+        for tail in ("['at'], unique=True, postgresql_where=sa.text('by IS NULL')",
+                     "[sa.text('coalesce(by, at)')], unique=True"):
+            self.bad(*plain, "op.create_index('ux', 'z', %s)" % tail, part="SET NULL (by)")
+        self.bad("op.add_column('z', %s)" % at, "op.add_column('z', %s)" % by,
+                 "op.create_index('ux', 'z', ['at'], unique=True, postgresql_where=sa.text('by IS NULL'))",
+                 part="SET NULL (by)")
+        for cond in ("z IS NOT NULL", "num_nulls(Z.*) = 0"):  # условие по всей строке
+            self.bad(*plain, "op.create_check_constraint('ck', 'z', '%s')" % cond, part="SET NULL (by)")
+        cascade = by.replace("SET NULL", "CASCADE")
+        for lines in ((plain[0], plain[1].replace("SET NULL", "CASCADE"), check),
+                      ("op.create_table('z', %s)" % at, "op.add_column('z', %s)" % cascade, check),
+                      (*plain, "op.create_index('ix', 'z', [sa.text('coalesce(by, at)')],"
+                               " postgresql_where=sa.text('by IS NULL'))"),
+                      (*plain, "op.create_index('ux', 'z', ['at', 'by'], unique=True)")):
+            self.assertEqual(m.reasons(mig(*lines)), [], lines)
         other = "op.create_check_constraint('ck', 'z', \"at > '2020-01-01' OR 'by' = 'x'\")"
         self.assertEqual(m.reasons(mig(*plain, other)), [])
 
@@ -299,6 +316,8 @@ class Manual(unittest.TestCase):
         # приемка PR 1250, З6: sa.text читает :слово как параметр, в базе окажется NULL
         self.bad("op.add_column('t', sa.Column('st', sa.Text(), server_default=':auto'))",
                  "op.create_check_constraint('ck', 't', \"st = ':auto'\")", part="SQL не разобран")
+        self.bad("op.add_column('t', sa.Column('st', sa.Text(), server_default='\\\\:auto'))",
+                 "op.create_check_constraint('ck', 't', \"st = '\\\\:auto'\")", part="SQL не разобран")
         self.bad("op.create_table('z', sa.Column('n', sa.Text()), sa.CheckConstraint('n = :n'))", part="SQL не разобран")
         self.assertEqual(m.reasons(mig(
             "op.create_table('z', sa.Column('n', sa.Text(), server_default=sa.text(\"'a:b'::text\")))")), [])

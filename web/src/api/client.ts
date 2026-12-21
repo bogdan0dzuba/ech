@@ -3195,6 +3195,24 @@ const CHANGED_CODES = new Set(["project_mismatch", "project_required"]);
 const ACCOUNT_PATHS = ["/api/support/", "/api/account/"];
 /** И еще маршруты, которым проект вкладки не нужен: список и создание проектов, админка. */
 const PROJECT_FREE_PATHS = [...ACCOUNT_PATHS, "/api/projects", "/api/admin/"];
+/** POST без введенных человеком данных (поиск, проверка, начало входа или изучения): прервали, терять нечего. */
+export const LOOKUP_PATHS = new Set([
+  "/api/audit/claim/check",
+  "/api/company-profile/start",
+  "/api/connections/yandex/start",
+  "/api/connections/google/start",
+  "/api/site/lead-goals/list",
+  "/api/connections/yandex/discover",
+  "/api/connections/google/discover",
+  "/api/connections/wordpress/authorize",
+  "/api/connections/wordpress/check",
+  "/api/site/probe",
+  "/api/site/webmaster/check",
+  "/api/publish-connection/check",
+  "/api/repo-access/check",
+  "/api/repo-access/format/detect",
+  "/api/blog/check",
+]);
 const under = (path: string, prefixes: string[]) => prefixes.some((p) => path.startsWith(p));
 
 /**
@@ -3249,8 +3267,13 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
    */
   function refuseLeft(method: string, path: string): void {
     if (!screen || !leftView(screen) || !path.startsWith("/api/") || under(path, PROJECT_FREE_PATHS)) return;
-    if (WRITE_METHODS.has(method)) emitLeftUnsaved();
+    leftUnsaved(method, path);
     throw new ApiRequestError("project_changed", 409);
+  }
+  /** Запись прежнего экрана прервана либо закончилась уже после смены: код экрана дальше не идет, остальное не сохранено. */
+  function leftUnsaved(method: string, path: string): void {
+    if (!screen || screen.support || !leftView(screen) || !WRITE_METHODS.has(method)) return;
+    if (!LOOKUP_PATHS.has(path) && !under(path, PROJECT_FREE_PATHS)) emitLeftUnsaved(screen.client);
   }
 
   async function call<T>(method: string, path: string, body?: unknown, opts: { allow401?: boolean; project?: string } = {}): Promise<T | null> {
@@ -3272,15 +3295,18 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
         body: body === undefined ? undefined : JSON.stringify(body),
       });
     } catch {
+      leftUnsaved(method, path);
       throw new ApiRequestError("network", 0);
     }
     if (res.status === 401 && opts.allow401) return null;
     if (res.status === 401) emitUnauthorized();
     if (servedElsewhere(res, path)) {
       emitProjectChanged();
+      leftUnsaved(method, path);
       throw new ApiRequestError(elsewhereCode(res, method), 409);
     }
     if (!res.ok) {
+      leftUnsaved(method, path);
       let code = `http_${res.status}`;
       const data: ApiErrorData = {};
       try {

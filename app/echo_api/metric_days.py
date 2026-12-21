@@ -601,11 +601,11 @@ def days_from_search_history(got: dict, first: date, last: date, all_days: bool 
 
 
 def _google_days(api, source: str, token: str, subject: str, first: date, last: date,
-                 known: frozenset = frozenset(), fresh: bool = False) -> dict:
+                 known: frozenset = frozenset(), fresh: bool = False, domain=None) -> dict:
     """fresh: оперативные числа (решение 937): Search Console вместе с неокончательными данными (dataState=all)."""
     a, b = first.isoformat(), last.isoformat()
     if source == "google_traffic":
-        got = api.ga4_daily(token, subject, a, b)
+        got = api.ga4_daily(token, subject, a, b, **({"domain": domain} if domain else {}))
         conv = lambda r: {"sessions": r["sessions"], "users": r["users"]}  # noqa: E731
     elif fresh and source == "google_search":
         got = api.gsc_daily(token, subject, a, b, fresh=True)
@@ -798,6 +798,8 @@ def _fetch(factory, client_id, source, subject, first, last, yandex, google, tok
             conn = conns.get(db, client_id, provider=provider)
             if conn is None or conn.status != "active":
                 raise y.OAuthError("подключение не активно")
+            if is_google:
+                tokens["google_domain"] = conn.delegated_domain
             try:
                 if fresh:
                     rejected = tokens[provider][1]
@@ -811,12 +813,14 @@ def _fetch(factory, client_id, source, subject, first, last, yandex, google, tok
     if is_google:
         budget.check()
         try:
-            return _google_days(api, source, token(), subject, first, last, known, fresh=preliminary)
+            return _google_days(api, source, token(), subject, first, last, known, fresh=preliminary,
+                                domain=tokens.get("google_domain"))
         except ga.ApiError as e:
             if e.code != "token_rejected":
                 raise
             budget.check()
-            return _google_days(api, source, token(fresh=True), subject, first, last, known, fresh=preliminary)
+            return _google_days(api, source, token(fresh=True), subject, first, last, known, fresh=preliminary,
+                                domain=tokens.get("google_domain"))
     if source == "goals":
         return _metrika_days(api, token(), int(subject), first, last, lead_ids, budget, known)
     return _search_days(api, token(), subject, first, last, budget, known)

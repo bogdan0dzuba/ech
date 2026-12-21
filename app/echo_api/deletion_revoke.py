@@ -7,6 +7,7 @@
 | Доступ | Что делаем | Итог (код в deletion_request.revoke_state) |
 |---|---|---|
 | Google | отзыв токена у Google, стирание у нас | revoked, not_confirmed (стерто у нас, Google не подтвердил), none |
+| Google по ссылке | стирание у нас, разрешение в аккаунте Google убирает клиент | erased_client_must_revoke, none |
 | Яндекс | стирание у нас; метода отзыва у Яндекса в коде нет (#137) | erased_client_must_revoke, none |
 | WordPress | удаление пароля приложения на сайте по uuid, стирание у нас | revoked, not_confirmed, none |
 | Репозиторий сайта | отзыв токена в GitHub, стирание у нас | revoked, not_confirmed, none |
@@ -70,8 +71,9 @@ class Gateways:
 
 def _google(db: Session, client_id, gw: Gateways) -> str:
     conn = connections.get(db, client_id, provider=connections.GOOGLE)
-    secret = None
-    if conn is not None and conn.status != "revoked":
+    secret, by_link = None, conn is not None and conn.status != "revoked" and bool(conn.delegated_domain)
+    # доступ по ссылке: у Google одно разрешение на аккаунт, а на нем могут быть подключены сайты других клиентов
+    if conn is not None and conn.status != "revoked" and not by_link:
         blob, field = conn.refresh_token_enc, "refresh"
         if blob is None:
             blob, field = conn.access_token_enc, "access"
@@ -87,6 +89,8 @@ def _google(db: Session, client_id, gw: Gateways) -> str:
     erased = connections.revoke(db, client_id, provider=connections.GOOGLE)  # commit внутри
     if not erased:
         return NONE
+    if by_link:
+        return "erased_client_must_revoke"
     try:
         return "revoked" if secret and gw.google().revoke(secret) else "not_confirmed"
     except Exception:  # noqa: BLE001 - у нас уже стерто; клиент проверит доступы в аккаунте Google

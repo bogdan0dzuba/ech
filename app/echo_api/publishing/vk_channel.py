@@ -19,7 +19,7 @@ MAX_TEXT = 1500  # предел Echo AI, docs/CONTENT-QUALITY.md, 14.1
 _UUID = r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"
 _KEY = re.compile(r"echo-(?:%s-%s|[0-9]{1,18}-[0-9]{1,18})-vk" % (_UUID, _UUID))
 _BEFORE = r"(?<![0-9A-Za-z/._~%?&=:;,+!*@$#-])"
-_AFTER = r"(?![0-9A-Za-z])"
+_AFTER = r"(?=\s|$)"
 
 
 class VkChannel:

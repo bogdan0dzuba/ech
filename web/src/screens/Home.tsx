@@ -11,7 +11,7 @@ import { useLoadable } from "./Connections";
 import { connectErrorText, githubConnectErrorText } from "../errors";
 import { google as googleConn, googleActive, googleAvailable, googleConnectErrorText, googleOffers, googleVisible } from "../google";
 import { githubReturnText, googleReturnText, markGithubChoose, pathWithReturn, returnProvider, takeReturn, wizardPath, yandexReturnNotice } from "../connectReturn";
-import { Badge, Banner, PageHead, Skeleton, useAsync } from "../ui/kit";
+import { Badge, Banner, fmtDate, PageHead, Skeleton, useAsync } from "../ui/kit";
 import { isOwner } from "../roles";
 import { launchMode, launchProgress, PERIOD_LABEL, siteHost, spanText } from "../home";
 import AnalysisSteps from "./AnalysisSteps";
@@ -27,7 +27,12 @@ import { TopOfPeriod, WorkAndResults } from "./home/Summary";
 import { Done, History, Next } from "./home/WorkLog";
 import { Hint, Section } from "../ui/Hint";
 import { Segmented } from "../ui/Segmented";
+import { periodRange } from "./analytics";
+import { V10Period, type HomeRange } from "./home/V10Period";
+import { V10Health } from "./home/V10Health";
+import { V10Metrics, type SourceDates } from "./home/V10Metrics";
 import "../styles/home.css";
+import "../styles/v10-home.css";
 
 const PERIODS: MetricPeriod[] = ["28", "90", "start"];
 
@@ -194,6 +199,14 @@ function ActiveHome({ notice }: { notice: { ok: boolean; text: string } | null }
   const freshGoogle = !googleVisible(me) || support ? { gsc: false, ga4: false } : { gsc: googleAvailable(me).gsc, ga4: googleAvailable(me).ga4 && Boolean(me.site?.ga4_property_id) };
   // Один период на экран (Issue 865): сводка, весь сайт и выводы считаются за одни и те же 28, 90 дней или с начала работы.
   const [period, setPeriod] = useState<MetricPeriod>("28");
+  const [metricRange, setMetricRange] = useState<HomeRange>({ choice: "28", period: "28", range: null });
+  const [sourceDates, setSourceDates] = useState<SourceDates | null>(null);
+  const rangeKey = `${metricRange.period}:${metricRange.range ? `${metricRange.range.from}/${metricRange.range.to}` : ""}`;
+  const dates = sourceDates?.key === rangeKey ? sourceDates : null;
+  const changeMetricRange = (v: HomeRange) => {
+    setMetricRange(v);
+    if (v.choice === "28" || v.choice === "90" || v.choice === "start") setPeriod(v.choice);
+  };
   const results = useBlock(() => api.getHomeResults(period), [api, period], Boolean(me.site));
   const insights = useBlock(() => api.getInsights(period), [api, period], Boolean(me.site));
   const res = results.status === "ready" ? results.data : results.status === "loading" ? results.data : undefined;
@@ -274,9 +287,19 @@ function ActiveHome({ notice }: { notice: { ok: boolean; text: string } | null }
     </>
   ) : null;
 
+  const v10 = Boolean(me.site && !me.client.site_off);
   return (
     <>
-      <PageHead
+      {v10 ? <header className="v10-home-head" data-testid="v10-home-head">
+        <div><h1>{host || me.client.name}</h1><p className="small muted">
+          {dates?.goals && dates.search && dates.goals.from === dates.search.from && dates.goals.to === dates.search.to
+            ? periodRange(dates.goals, fmtDate)
+            : dates?.goals || dates?.search
+              ? [dates.goals ? `Метрика: ${periodRange(dates.goals, fmtDate)}` : "", dates.search ? `Вебмастер: ${periodRange(dates.search, fmtDate)}` : ""].filter(Boolean).join(" · ")
+              : metricRange.range ? periodRange(metricRange.range, fmtDate) : PERIOD_LABEL[period]}
+        </p></div>
+        <V10Period value={metricRange} onChange={changeMetricRange} />
+      </header> : <PageHead
         title={`Здравствуйте, ${me.user.display_name.split(" ")[0]}`}
         sub={
           mode === "line" && host ? (
@@ -287,23 +310,10 @@ function ActiveHome({ notice }: { notice: { ok: boolean; text: string } | null }
             head
           )
         }
-      />
+      />}
       {notice && <Banner kind={notice.ok ? "info" : "crit"}>{notice.text}</Banner>}
       <EmailNudge compact />
-      <div className="stack-lg home">
-        {/* за 10 секунд: за что платите, что вышло, что делаем, что ждет согласия, когда следующая публикация (приоритет 6, 18.12) */}
-        <PackageNow
-          results={res}
-          resultsFailed={results.status === "error"}
-          resultsLoading={results.status === "loading" && !res}
-          waiting={articles.status === "ready" ? articles.data.filter((a) => a.status === "in_review").length : articles.status === "failed" ? null : "loading"}
-          edits={!me.site ? 0 : res && results.status !== "error" ? res.planned.edits_waiting : null}
-          periodLabel={PERIOD_LABEL[period]}
-          siteOff={Boolean(me.client.site_off)}
-          connection={!me.site ? undefined : pc.status === "loading" ? "loading" : pc.status === "ready" ? { state: pc.data.state, publisher: pc.data.publisher } : null}
-          support={support}
-          canDecide={canDecide}
-        />
+      <div className={`stack-lg home${v10 ? " v10-home" : ""}`}>
         {((need && need !== "loading") || extra.length > 0) && (
           <section className="sec stack hm-need" aria-labelledby="need-h" data-need={need && need !== "loading" ? need.kind : extra[0].key}>
             <div className="panel-title">
@@ -345,16 +355,42 @@ function ActiveHome({ notice }: { notice: { ok: boolean; text: string } | null }
             ))}
           </section>
         )}
+        {v10 && <V10Metrics key={me.client.id} period={metricRange.period} range={metricRange.range} onDates={setSourceDates} google={{ gsc: googleNums, ga4: freshGoogle.ga4 }} support={support} />}
+        {v10 && insights.status === "ready" && (() => {
+          const changes = insights.data.changes.filter((c) => c.trend === "up" || c.trend === "down").slice(0, 2);
+          const checks = insights.data.actions.filter((a) => a.kind === "check").slice(0, 1);
+          if (!changes.length && !checks.length) return null;
+          return <Section title={metricRange.choice === "7" || metricRange.choice === "custom" ? `Что изменилось · ${PERIOD_LABEL[period]}` : "Что изменилось"}>
+            <ul className="hm-list">
+              {changes.map((c) => <li key={`${c.source}:${c.metric}`}>{c.text}</li>)}
+              {checks.map((a) => <li key={a.code}>{a.text} {a.link && <Link to={a.link}>{a.link_text ?? "Открыть"}</Link>}</li>)}
+            </ul>
+          </Section>;
+        })()}
+        {v10 && <div className="v10-secondary">
+          <Section title="Статьи" aside={<Link className="small" to="/published">Все материалы</Link>}>
+            {articles.status === "loading" ? <Skeleton h={14} w="60%" /> : articles.status === "failed" ? <p className="small muted">Не удалось загрузить статьи.</p> :
+              articles.data.filter((a) => a.status === "published").length ? (
+                <ul className="hm-list">{articles.data.filter((a) => a.status === "published").slice(0, 3).map((a) => (
+                  <li key={a.id}><span className="hm-list-day">{a.publish_at ? a.publish_at.slice(5, 10).split("-").reverse().join(".") : "—"}</span><Link to={`/articles/${encodeURIComponent(a.id)}`}>{a.title}</Link></li>
+                ))}</ul>
+              ) : <p className="small muted">Опубликованных статей пока нет.</p>}
+          </Section>
+          <AiBlock support={support} />
+          <V10Health google={{ gsc: googleNums, ga4: freshGoogle.ga4 }} />
+        </div>}
+        {v10 && <p className="small muted" data-testid="home-launch-summary">{head}</p>}
         {!me.site && launchCard}
         {me.site ? (
           <>
             <Section title="Сейчас на сайте" aside={<Link className="small" to="/analytics">Числа для анализа в «Аналитике»</Link>}>
               <FreshNow google={freshGoogle} />
             </Section>
+            {v10 && (metricRange.choice === "7" || metricRange.choice === "custom") && <p className="small muted" data-testid="home-summary-period">Сводка работ и выводы ниже за отдельный период: {PERIOD_LABEL[period]}.</p>}
             <Section
               title="Работа и результаты"
               className="hm-main"
-              aside={<Segmented label="Период" value={period} options={PERIODS.map((p) => ({ id: p, label: PERIOD_LABEL[p] }))} onChange={setPeriod} size="sm" />}
+              aside={!v10 && <Segmented label="Период" value={period} options={PERIODS.map((p) => ({ id: p, label: PERIOD_LABEL[p] }))} onChange={setPeriod} size="sm" />}
             >
               <WorkAndResults q={results} google={googleNums} />
               {res && (
@@ -365,9 +401,9 @@ function ActiveHome({ notice }: { notice: { ok: boolean; text: string } | null }
                 </p>
               )}
             </Section>
-            <Section title="Весь сайт" aside={<Link className="small" to="/analytics">Подробно в «Аналитике»</Link>}>
+            {!v10 && <Section title="Весь сайт" aside={<Link className="small" to="/analytics">Подробно в «Аналитике»</Link>}>
               <SiteNow period={period} google={googleNums} insights={insights} />
-            </Section>
+            </Section>}
             {res && (
               <div className="hm-pair">
                 <Done data={res} />
@@ -391,9 +427,22 @@ function ActiveHome({ notice }: { notice: { ok: boolean; text: string } | null }
             </p>
           </Section>
         )}
+        {/* за 10 секунд: за что платите, что вышло, что делаем, что ждет согласия, когда следующая публикация (приоритет 6, 18.12) */}
+        <PackageNow
+          results={res}
+          resultsFailed={results.status === "error"}
+          resultsLoading={results.status === "loading" && !res}
+          waiting={articles.status === "ready" ? articles.data.filter((a) => a.status === "in_review").length : articles.status === "failed" ? null : "loading"}
+          edits={!me.site ? 0 : res && results.status !== "error" ? res.planned.edits_waiting : null}
+          periodLabel={PERIOD_LABEL[period]}
+          siteOff={Boolean(me.client.site_off)}
+          connection={!me.site ? undefined : pc.status === "loading" ? "loading" : pc.status === "ready" ? { state: pc.data.state, publisher: pc.data.publisher } : null}
+          support={support}
+          canDecide={canDecide}
+        />
         <div className="home-pair">
           <PlanBlock owner={isOwner(me)} />
-          <AiBlock support={support} />
+          {!v10 && <AiBlock support={support} />}
         </div>
         {mode !== "card" && (
           // Обязательные шаги пройдены (или ответы еще идут): вместо большой карточки одна строка внизу; шаги по желанию ее не держат.

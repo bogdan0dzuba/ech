@@ -59,7 +59,7 @@ async function show(me: Me, over: Record<string, unknown> = {}) {
       </SessionProvider>
     </ApiProvider>,
   );
-  await screen.findByRole("heading", { name: /Здравствуйте/ });
+  await screen.findByRole("heading", { level: 1 });
   return api;
 }
 const tile = (id: string) => document.querySelector(`[data-tile="${id}"]`) as HTMLElement | null;
@@ -162,10 +162,11 @@ describe("Главная: что сделал Echo AI и результат ст
     const getHomeResults = vi.fn().mockRejectedValue(new Error("500"));
     await show(base, { getHomeResults });
     await waitFor(() => expect(screen.getByText("Нет данных: не удалось загрузить результаты.")).toBeTruthy());
-    expect(screen.getByRole("heading", { name: "Весь сайт" })).toBeTruthy();
+    expect(screen.getByTestId("v10-metrics")).toBeTruthy();
     expect(screen.getByRole("heading", { name: "План следующего месяца" })).toBeTruthy();
     getHomeResults.mockResolvedValue(res28());
-    fireEvent.click(screen.getByRole("button", { name: "Повторить" }));
+    const results = screen.getByRole("heading", { name: "Работа и результаты" }).closest("section")!;
+    fireEvent.click(within(results).getByRole("button", { name: "Повторить" }));
     await waitFor(() => expect(tile("published")).toBeTruthy());
   });
 
@@ -316,7 +317,7 @@ describe("Главная: запуск", () => {
     await show({ ...base, google_available: true });
     await waitFor(() => expect(document.querySelector('[data-launch="line"]')).toBeTruthy());
     expect(screen.queryByRole("heading", { name: "Запуск" })).toBeNull();
-    expect(screen.getByText("Сайт ventprom.example.")).toBeTruthy();
+    expect(screen.getByRole("heading", { name: "ventprom.example" })).toBeTruthy();
     expect(screen.getByTestId("conn-summary").textContent).toMatch(/^Подключения: /);
   });
 
@@ -324,5 +325,88 @@ describe("Главная: запуск", () => {
     await show(base, { getBrief: vi.fn().mockResolvedValue({ data: {}, updated_at: null }) });
     await screen.findByRole("heading", { name: "Запуск" });
     expect(screen.getByTestId("launch-progress").textContent).toBe("выполнено 5 из 6");
+  });
+});
+
+describe("Главная: график показателей", () => {
+  it("выбор плитки меняет график, пропуск дня остается пропуском", async () => {
+    await show(base, {
+      getMetricPeriods: vi.fn((source: MetricDaySource, period: MetricPeriod) => Promise.resolve(ok(source, period,
+        source === "goals" ? { visits_no_robots: 12, leads: 2 } : { clicks: 8, impressions: 20 }, {
+          days: [
+            { day: "2026-11-18", state: "ok", values: { visits_no_robots: 12, leads: 2, clicks: 8, impressions: 20 } },
+            { day: "2026-11-19", state: "missing", values: null },
+          ],
+        }))),
+      getChartMarkers: vi.fn().mockResolvedValue({ markers: [], truncated: false }),
+    });
+    const metrics = screen.getByTestId("v10-metrics");
+    const visits = await within(metrics).findByRole("button", { name: /Визиты людей/ });
+    expect(visits.getAttribute("aria-pressed")).toBe("true");
+    const leads = within(metrics).getByRole("button", { name: /Заявки/ });
+    fireEvent.click(leads);
+    expect(leads.getAttribute("aria-pressed")).toBe("true");
+    expect(visits.getAttribute("aria-pressed")).toBe("false");
+    const chart = screen.getByTestId("v10-chart");
+    expect(within(chart).getByRole("heading", { name: "Заявки по дням" })).toBeTruthy();
+    expect(chart.querySelector('[data-role="gap"]')).toBeTruthy();
+  });
+
+  it("в поддержке не запрашивает показатели Google", async () => {
+    const api = await show({ ...withGoogle, support: { admin_id: "admin", expires_at: "2027-01-01T00:00:00Z" } } as Me);
+    await waitFor(() => expect(api.getMetricPeriods).toHaveBeenCalled());
+    expect(api.getMetricPeriods.mock.calls.every((c: unknown[]) => c[0] === "search" || c[0] === "goals")).toBe(true);
+    expect(screen.queryByRole("button", { name: /Переходы из Google/ })).toBeNull();
+  });
+});
+
+describe("Главная: источники визитов", () => {
+  it("показывает доли из ответа и повторяет запрос после сбоя", async () => {
+    const line = (key: string, label: string, visits: number | null) => ({ key, label, visits, leads: null, previous: null, change: null });
+    const getTrafficSources = vi.fn().mockRejectedValueOnce(new Error("сбой")).mockResolvedValue({
+      status: "ok", reason: null, days: 28, period: { from: "2026-11-18", to: "2026-12-15" },
+      total: line("total", "Все визиты", 100),
+      rows: [line("search_yandex", "Яндекс", 20), line("search_google", "Google", 10), line("search_other", "Другие", 0), line("direct", "Прямые заходы", 70)],
+      ai: [], notes: [],
+    });
+    await show(base, { getTrafficSources });
+    const traffic = screen.getByTestId("v10-traffic");
+    fireEvent.click(await within(traffic).findByRole("button", { name: "Повторить" }));
+    await within(traffic).findByText("30%");
+    expect(within(traffic).getByText("70%")).toBeTruthy();
+    expect(getTrafficSources).toHaveBeenCalledWith(28);
+    expect(getTrafficSources).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe("Главная: периоды показателей", () => {
+  it("свои даты применяются только после проверки, сводка остается за отдельный период", async () => {
+    const getTrafficSources = vi.fn().mockResolvedValue(null);
+    const api = await show(base, { getTrafficSources });
+    await waitFor(() => expect(api.getMetricPeriods).toHaveBeenCalledTimes(2));
+    fireEvent.click(screen.getByRole("button", { name: "Свои даты" }));
+    const form = screen.getByRole("form", { name: "Свои даты" });
+    fireEvent.click(within(form).getByRole("button", { name: "Показать" }));
+    expect(within(form).getByRole("alert")).toBeTruthy();
+    expect(api.getMetricPeriods).toHaveBeenCalledTimes(2);
+    fireEvent.change(within(form).getByLabelText("С"), { target: { value: "2025-01-01" } });
+    fireEvent.change(within(form).getByLabelText("По"), { target: { value: "2025-01-14" } });
+    fireEvent.click(within(form).getByRole("button", { name: "Показать" }));
+    const range = { from: "2025-01-01", to: "2025-01-14" };
+    await waitFor(() => expect(api.getMetricPeriods).toHaveBeenCalledWith("goals", "custom", { range }));
+    expect(api.getMetricPeriods).toHaveBeenCalledTimes(4);
+    expect(getTrafficSources).toHaveBeenCalledWith(28, { range });
+    expect(api.getHomeResults).toHaveBeenCalledTimes(1);
+    expect(screen.getByTestId("home-summary-period").textContent).toContain("28 дней");
+  });
+
+  it("7 дней передаются как диапазон по Москве", async () => {
+    const api = await show(base, { getTrafficSources: vi.fn().mockResolvedValue(null) });
+    fireEvent.click(screen.getByRole("button", { name: "7 дней" }));
+    await waitFor(() => expect(api.getMetricPeriods).toHaveBeenCalledWith("goals", "custom", { range: expect.any(Object) }));
+    const calls = api.getMetricPeriods.mock.calls as unknown as unknown[][];
+    const call = calls.find((c) => c[1] === "custom")!;
+    const r = (call[2] as { range: { from: string; to: string } }).range;
+    expect((Date.parse(r.to) - Date.parse(r.from)) / 86400_000).toBe(6);
   });
 });

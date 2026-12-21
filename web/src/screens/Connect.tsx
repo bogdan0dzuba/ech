@@ -3,7 +3,7 @@ import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import { useApi } from "../api/context";
 import { ApiRequestError } from "../api/types";
 import type { DiscoverResponse, Engine, Me, SiteProbe, SourceResult, WebmasterStatus } from "../api/types";
-import { useMe, useSession } from "../auth/session";
+import { isAdmin, useMe, useSession } from "../auth/session";
 import { checkSiteUrl, webmasterHostName } from "../domain/url";
 import { beginConnect } from "../auth/login";
 import { connectErrorText, errorText, githubConnectErrorText, sourceErrorText } from "../errors";
@@ -868,7 +868,7 @@ function ConnectWizard({ notice }: { notice: { ok: boolean; text: string } | nul
               <Link className="btn ghost" to="/connect">
                 Все подключения
               </Link>
-              <Link className="btn ghost" to="/">
+              <Link className="btn ghost" to={isAdmin(me.platform_role) && !me.support ? "/overview" : "/"}>
                 На обзор
               </Link>
             </div>

@@ -1833,6 +1833,8 @@ export interface BusinessSummary {
   marked_count: number;
   statement_minor: number | null;
   statement_complete: boolean;
+  /** Дневные поступления по выпискам, только при полном составе. */
+  statement_daily?: { date: string; amount_minor: number }[] | null;
   unassigned_minor: number | null;
   difference_minor: number | null;
 }

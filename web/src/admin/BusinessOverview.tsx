@@ -6,6 +6,7 @@ import { hasSection } from "../roles";
 import { ErrorState, LoadingBlock, PageHead, useAsync } from "../ui/kit";
 import { SectionClosedNotice } from "./AdminOnly";
 import { BusinessFinance } from "./BusinessFinance";
+import "./v10-business.css";
 
 const known = (value: unknown): value is number => typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
 const count = (value: unknown) => known(value) ? value : "нет данных";
@@ -15,22 +16,26 @@ function Unavailable({ title, retry, error }: { title: string; retry: () => void
   return <ErrorState title={title} onRetry={retry} />;
 }
 
-function LeadNumbers({ counts, refresh }: { counts: AuditLeadCounts | undefined; refresh: () => void }) {
+function LeadNumbers({ counts, refresh, sales }: { counts: AuditLeadCounts | undefined; refresh: () => void; sales: boolean }) {
   if (!counts || ![counts.new, counts.in_work, counts.done].every(known)) {
     return <Unavailable title="Нет данных по заявкам" retry={refresh} />;
   }
   return (
-    <section className="card stack" aria-label="Заявки аудита">
-      <div className="panel-title">
-        <h2><Link to="/admin/leads">Заявки аудита</Link></h2>
-        <button className="btn sm" onClick={refresh}>Обновить заявки</button>
+    <section className="business-panel business-sales" aria-label={sales ? "Заявки и продажи" : "Заявки аудита"}>
+      <div className="business-panel-head">
+        <h2>{sales ? "Заявки и продажи" : "Заявки аудита"}</h2>
+        <Link to="/admin/leads">{sales ? "Доска" : "Все заявки"}</Link>
       </div>
-      <p>Новые — {counts.new} · В работе — {counts.in_work} · Обработанные — {counts.done}</p>
+      <div className="business-table">
+        {([["Новые", counts.new], ["В работе", counts.in_work], ["Обработанные", counts.done]] as const).map(([label, value]) =>
+          <div key={label}><span>{label}</span><strong>{value}</strong></div>)}
+      </div>
+      <button className="btn sm" onClick={refresh}>Обновить заявки</button>
     </section>
   );
 }
 
-// Второй запрос нужен только при выключенных переговорах и пока раздел еще открыт.
+// При выключенной доске доступны только счетчики аудита.
 function AuditLeads({ refresh }: { refresh: () => void }) {
   const api = useApi();
   const q = useAsync(async () => {
@@ -39,22 +44,22 @@ function AuditLeads({ refresh }: { refresh: () => void }) {
   }, [api]);
   if (q.status === "loading") return <LoadingBlock rows={1} label="Загружаем заявки" />;
   if (q.status === "error") return <Unavailable title="Не удалось загрузить заявки" retry={refresh} error={q.error} />;
-  return <LeadNumbers counts={q.data} refresh={refresh} />;
+  return <LeadNumbers counts={q.data} refresh={refresh} sales={false} />;
 }
 
 function Sales() {
   const api = useApi();
-  // Та же область заявок, что в разделе «Заявки аудита». При отказе сервера не переходим на другой список.
+  // При отказе сервера не переходим на другой список.
   const q = useAsync(async () => {
     if (!api.getSales) return { enabled: false } as const;
     const index = await api.getSales();
     if (index?.enabled === false) return index;
     if (index?.enabled !== true) throw new ApiRequestError("bad_response", 502);
-    return { enabled: true, counts: index.page?.counts } as const;
+    return { enabled: true, counts: index.page?.counts_incomplete ? undefined : index.page?.counts } as const;
   }, [api]);
   if (q.status === "loading") return <LoadingBlock rows={1} label="Загружаем заявки" />;
   if (q.status === "error") return <Unavailable title="Не удалось загрузить заявки" retry={q.retry} error={q.error} />;
-  return q.data.enabled ? <LeadNumbers counts={q.data.counts} refresh={q.retry} /> : <AuditLeads refresh={q.retry} />;
+  return q.data.enabled ? <LeadNumbers counts={q.data.counts} refresh={q.retry} sales /> : <AuditLeads refresh={q.retry} />;
 }
 
 function Decisions() {
@@ -75,25 +80,23 @@ function Decisions() {
   const capped = exhausted !== null && exhausted > 0 && (!known(limit) || !limit || exhausted >= limit);
   const partial = ![c.unknown, human, c.failed, c.awaiting_needs_human, c.revision_requested, c.rejected, c.blog_files, exhausted].every(known);
   return (
-    <section className="card stack" aria-label="Ждет решения">
-      <div className="panel-title">
-        <h2><Link to="/admin/attention">Ждет решения</Link></h2>
-        <button className="btn sm" onClick={q.retry}>Обновить очередь</button>
+    <section className="business-panel business-attention" aria-label="Требует внимания">
+      <div className="business-panel-head"><h2>Требует внимания</h2><Link to="/admin/attention">Ждет решения</Link></div>
+      <div className="business-table">
+        <div><span>Публикации
+          <small>Неясно, вышли ли — {count(c.unknown)}, из них требуют проверки сотрудником — {count(human)}</small>
+          <small>Не вышли — {count(c.failed)} · Ожидают публикации и требуют решения — {count(c.awaiting_needs_human)}</small>
+        </span></div>
+        <div><span>Статьи
+          <small>На доработке — {count(c.revision_requested)} · Отклонено — {count(c.rejected)}</small>
+          <small>Согласованы и остались в очереди после выпуска всего объема — {capped && "не менее "}{count(exhausted)}</small>
+        </span></div>
+        <div><span>Файлы блога</span><strong>{count(c.blog_files)}</strong></div>
       </div>
-      <div>
-        <h3>Публикации</h3>
-        <p>Неясно, вышли ли — {count(c.unknown)}, из них требуют проверки сотрудником — {count(human)}</p>
-        <p>Не вышли — {count(c.failed)} · Ожидают публикации и требуют решения — {count(c.awaiting_needs_human)}</p>
-      </div>
-      <div>
-        <h3>Статьи</h3>
-        <p>На доработке — {count(c.revision_requested)} · Отклонено — {count(c.rejected)}</p>
-        <p>Согласованы и остались в очереди после выпуска всего объема — {capped && "не менее "}{count(exhausted)}</p>
-        {exhausted !== null && exhausted > 0 && <p className="muted">Список этих статей находится в блоке «Остаток выпущен».</p>}
-      </div>
-      <p>Файлы блога — {count(c.blog_files)}</p>
-      {partial && <p className="muted">Часть данных недоступна. Обновите очередь, чтобы повторить запрос.</p>}
-      <Link to="/admin/clients">Все клиенты</Link>
+      {exhausted !== null && exhausted > 0 && <p className="business-caption">Список этих статей находится в блоке «Остаток выпущен».</p>}
+      {partial && <p className="business-caption">Часть данных недоступна. Обновите очередь, чтобы повторить запрос.</p>}
+      <div className="business-actions"><button className="btn sm" onClick={q.retry}>Обновить очередь</button>
+        <Link to="/admin/clients">Все клиенты</Link></div>
     </section>
   );
 }
@@ -103,13 +106,19 @@ export default function BusinessOverview() {
   const finance = hasSection(me, "finance");
   const sales = hasSection(me, "leads");
   const clients = hasSection(me, "clients");
+  const currentSite = !!me.site?.url && !me.client.site_off;
   if (me.support || (!finance && !sales && !clients)) return <SectionClosedNotice />;
   return (
-    <div key={me.user.id + ":" + me.platform_role} className="stack-lg">
-      <PageHead title="Обзор бизнеса" />
-      {finance && <BusinessFinance />}
-      {sales && <Sales />}
-      {clients && <Decisions />}
+    <div key={me.user.id + ":" + me.platform_role} className="business-overview">
+      <PageHead title="Обзор бизнеса">
+        {clients && <Link className="btn" to="/admin/clients">Клиенты</Link>}
+        {currentSite && <Link className="btn primary" to="/audit">Аудит сайта</Link>}
+      </PageHead>
+      <div className="business-grid">
+        {finance && <BusinessFinance overview />}
+        {clients && <Decisions />}
+        {sales && <Sales />}
+      </div>
     </div>
   );
 }

@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { createHttpApi, normalizeProject } from "./client";
+import { createHttpApi, normalizeProject, normalizeStatementDaily } from "./client";
 import { ApiRequestError } from "./types";
 
 /** Проверяем HTTP-контракт на искусственных ответах, без сетевых вызовов. */
@@ -24,6 +24,24 @@ describe("HTTP-контракт управления", () => {
       expect(normalizeProject({ ...row, promotion })?.promotion).toBeUndefined();
       expect(normalizeProject({ ...row, role: "owner", promotion })?.promotion).toBe(promotion);
     }
+  });
+
+  it("принимает только согласованный дневной ряд поступлений", () => {
+    const rows = [{ date: "2026-12-01", amount_minor: 100 }, { date: "2026-12-04", amount_minor: 25 }];
+    expect(normalizeStatementDaily(rows, 125, "2026-12-11")).toEqual(rows);
+    expect(normalizeStatementDaily([], 0, "2026-12-11")).toEqual([]);
+    for (const invalid of [
+      [{ date: "2026-12-32", amount_minor: 125 }],
+      [{ date: "2026-02-30", amount_minor: 125 }],
+      [{ date: "2026-12-12", amount_minor: 125 }],
+      [{ date: "2026-11-01", amount_minor: 125 }],
+      [{ date: "2026-12-01", amount_minor: 125.5 }],
+      [{ date: "2026-12-01", amount_minor: -125 }],
+      [...rows].reverse(),
+      [rows[0], rows[0]],
+    ]) expect(normalizeStatementDaily(invalid, 125, "2026-12-11")).toBeNull();
+    expect(normalizeStatementDaily(rows, 126, "2026-12-11")).toBeNull();
+    expect(normalizeStatementDaily(undefined, 0)).toBeNull();
   });
 
   it("различает нули и неполные данные при чтении показателей", async () => {

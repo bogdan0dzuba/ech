@@ -16,7 +16,7 @@ export const promotionLabel: Record<NonNullable<Project["promotion"]>, string> =
 };
 
 /** Текущий проект как карточка; для обычного входа это переключатель проектов и кнопка «Новый проект» (решение 107). */
-export function ProjectSwitcher() {
+export function ProjectSwitcher({ siteHome = "/" }: { siteHome?: string }) {
   const me = useMe();
   const { switchProject, addProject } = useSession();
   const navigate = useNavigate();
@@ -75,7 +75,7 @@ export function ProjectSwitcher() {
     try {
       await switchProject(p.id);
       close(false);
-      navigate("/"); // экраны другого проекта начинают с обзора
+      navigate(siteHome); // экраны другого проекта начинают с обзора
     } catch (e) {
       toast(projectErrorText(e));
     } finally {
@@ -93,7 +93,7 @@ export function ProjectSwitcher() {
       setName("");
       setSite("");
       close(false);
-      navigate("/");
+      navigate(siteHome);
     } catch (err) {
       setError(projectErrorText(err));
     } finally {

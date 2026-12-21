@@ -265,6 +265,36 @@ def test_cabinet_does_not_ask_client_and_client_can_take_over(owner, db, monkeyp
     assert [(e.actor_role, e.detail["enabled"], e.detail["by_client"]) for e in log] == [("client", False, True)]
 
 
+@pytest.mark.parametrize("who", ["client", "staff"])
+def test_turning_off_returns_unsent_versions_to_client(owner, db, who):
+    web, client = owner
+    site, package = db.scalar(select(Site).where(Site.client_id == client.id)), sp.open_package(db, client.id)
+    accepted, started, by_client = (add_article(db, client, slug=s) for s in ("prinyata", "nachata", "klient"))
+    for aid in (accepted, started):
+        assert service_publication.approve(db, db.get(Article, aid), T0)
+    art = db.get(Article, by_client)
+    assert content.approve_article(db, client.id, art.id, art.content_sha256,
+                                   user_id=db.scalar(text("SELECT user_id FROM membership LIMIT 1")),
+                                   role="client", now=T0)
+    pub(db, started).status = "unknown"
+    if who == "staff":
+        db.execute(text("UPDATE app_user SET platform_role = 'super_admin'"))
+    db.commit()
+    if who == "client":
+        r = web.put("/api/articles/auto-accept", json={"enabled": False}, headers=HEADERS)
+    else:
+        r = web.put(urls(client)[0], headers=H, json={
+            "site_id": str(site.id), "site_url": site.url, "package_id": str(package.id), "enabled": False})
+    assert r.status_code == 200, r.text
+    db.expire_all()
+    rows = {aid: db.get(Article, aid) for aid in (accepted, started, by_client)}
+    assert [(a.status, a.approved_sha256 is not None) for a in rows.values()] == [
+        ("in_review", False), ("approved", True), ("approved", True)]
+    returned = db.scalars(select(AuditLog.object_id).where(AuditLog.action == "article_service_returned")).all()
+    assert returned == [str(accepted)]
+    assert service_publication.automatic_ids(db, client.id, T0) == set()  # второй раз сама не принимается
+
+
 def test_revised_version_waits_for_client(owner, db):
     web, client = owner
     aid = add_article(db, client)
@@ -373,7 +403,8 @@ def test_any_earlier_decision_keeps_version_for_client(owner, db, event):
     assert service_publication.automatic_ids(db, client.id, T0) == set()
 
 
-@pytest.mark.parametrize("broken", ["sha", "merge_sha", "role", "source", "withdrawn", "approved_sha256"])
+@pytest.mark.parametrize("broken", ["sha", "merge_sha", "ymyl_other", "ymyl_absent", "role", "source", "withdrawn",
+                                    "approved_sha256"])
 def test_only_proven_first_import_is_accepted(owner, db, broken):
     _, client = owner
     aid = add_article(db, client)
@@ -381,6 +412,10 @@ def test_only_proven_first_import_is_accepted(owner, db, broken):
     log = db.scalar(select(AuditLog).where(AuditLog.action == "article_imported", AuditLog.object_id == str(aid)))
     if broken in ("sha", "merge_sha"):
         log.detail = {**log.detail, broken: "0" * len(log.detail[broken])}
+    elif broken == "ymyl_other":
+        log.detail = {**log.detail, "ymyl": "медицина"}
+    elif broken == "ymyl_absent":  # импорт до решения 1277
+        log.detail = {k: v for k, v in log.detail.items() if k != "ymyl"}
     elif broken == "role":
         log.actor_role = "admin"
     elif broken == "source":

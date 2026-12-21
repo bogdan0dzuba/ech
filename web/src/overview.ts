@@ -106,7 +106,7 @@ export function needFromYou(steps: SetupStep[], articles: ArticlesLoad, pending:
     const n = blocked.length;
     return {
       kind: "blocked",
-      title: `${n} ${plural(n, "утвержденная статья не выйдет", "утвержденные статьи не выйдут", "утвержденных статей не выйдут")}`,
+      title: `${n} ${plural(n, "готовая статья не выйдет", "готовые статьи не выйдут", "готовых статей не выйдут")}`,
       note: blockedNote(first),
       link: first.publish_target ? publishBlockLink(first.publish_target) : "/connect?step=access",
       linkText: blockedLinkText(first.publish_target),

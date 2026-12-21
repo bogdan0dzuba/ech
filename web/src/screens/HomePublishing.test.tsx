@@ -66,7 +66,7 @@ describe("«Обзор» и публикация (Issue #568)", () => {
     show(api(), "home");
     await screen.findByText("Готовые статьи не выходят: 1. Для публикации статей осталось: 1 (Доступ к сайту для публикации).");
     const need = screen.getByRole("heading", { name: "Нужно от вас" }).closest("section")!;
-    expect(within(need).getByText("1 утвержденная статья не выйдет")).toBeTruthy();
+    expect(within(need).getByText("1 готовая статья не выйдет")).toBeTruthy();
     expect(within(need).getByRole("link", { name: "Подключить доступ к сайту" }).getAttribute("href")).toBe("/connect?step=access");
     // Одно действие: в блоке ровно одна кнопка.
     expect(within(need).getAllByRole("link")).toHaveLength(1);

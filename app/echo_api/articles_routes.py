@@ -387,6 +387,7 @@ def turn_off_auto_accept(body: AutoAccept, cur: Current = Depends(owner), db: Se
         if site is None or pkg is None:
             return _error("auto_accept_unavailable", 409)
         service_activation.save(db, cur.user, cur.client.id, site, pkg, False, by_client=True)
+        service_publication.return_unsent(db, cur.client.id, now())
         db.commit()
     return _auto_accept(db, cur.client.id)
 

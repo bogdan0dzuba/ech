@@ -38,12 +38,15 @@ def site_allowed(db, client_id, now: datetime) -> bool:
 
 def acceptable():
     """Версия, которую можно принять без клиента: первичный импорт с записью о происхождении, хеш и коммит на месте,
-    решений клиента и правок не было. Импорт пишет журнал версии, без него автоматического принятия нет."""
+    решений клиента и правок не было. Импорт пишет журнал версии, без него автоматического принятия нет.
+    Медицина, право, финансы и безопасность (ymyl не «нет») и записи без категории ждут клиента: текст проверяет его
+    специалист (решение 33)."""
     log = and_(AuditLog.client_id == Article.client_id, AuditLog.object_id == cast(Article.id, String))
     imported = select(AuditLog.id).where(
         log, AuditLog.actor_role == "system", AuditLog.action == "article_imported",
         AuditLog.detail["sha"].as_string() == Article.content_sha256,
-        AuditLog.detail["merge_sha"].as_string() == Article.merge_sha)
+        AuditLog.detail["merge_sha"].as_string() == Article.merge_sha,
+        AuditLog.detail["ymyl"].as_string() == "нет")
     decided = select(AuditLog.id).where(log, AuditLog.action.in_(DECIDED))
     return and_(
         Article.source == "import", Article.status == "in_review", Article.withdrawn_at.is_(None),
@@ -116,6 +119,23 @@ def authorized(db, art, now: datetime) -> bool:
         AuditLog.detail["sha"].as_string() == art.content_sha256,
         AuditLog.detail["site_id"].as_string() == str(activation.site_id),
         AuditLog.detail["site_url_sha256"].as_string() == _url_hash(activation.site_url)).limit(1)) is not None
+
+
+def return_unsent(db, client_id, now: datetime) -> int:
+    """Режим выключили: принятые системой, но еще не начатые версии снова ждут клиента, иначе он видел бы «Утверждена»
+    у статьи, которая не выйдет. Согласованное человеком и начатую отправку не трогаем. Держать content.lock_client."""
+    done = 0
+    for art in db.scalars(select(Article).where(Article.client_id == client_id, Article.status == "approved",
+                                                Article.approved_by.is_(None), service_approval_exists())
+                          .execution_options(populate_existing=True)):
+        if content.site_started(db, art.id):
+            continue
+        art.status, art.updated_at = "in_review", now
+        art.approved_sha256, art.approved_at, art.approved_by = None, None, None
+        content.audit(db, client_id, "article_service_returned", role="system", object_id=art.id, now=now,
+                      sha=art.content_sha256)
+        done += 1
+    return done
 
 
 def approvable(db, art) -> bool:

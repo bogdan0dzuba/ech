@@ -51,6 +51,7 @@ HISTORY_ACTIONS = {
     "article_content_changed": "Текст статьи обновлен",
     "article_approved": "Статья утверждена",
     "article_service_approved": "Статья принята автоматически: без вашего решения",
+    "article_service_returned": "Автоматическое принятие выключено: статья ждет вашего решения",
     "article_revision_requested": "Попросили правки",
     "article_rejected": "Статья отклонена",
     "article_withdrawn": "Статья снята с публикации",

@@ -13,9 +13,9 @@ from echo_api import service_activation as sa
 from echo_api import service_package as sp
 from echo_api.admin_routes import Admin, fresh_until, require_admin
 from echo_api.database import get_db
-from echo_api.models import ServicePlan, Site
+from echo_api.models import ServicePlan, Site, now
 from echo_api.package_routes import _DATE, _client_id, _locked
-from echo_api.publishing import content
+from echo_api.publishing import content, service_publication
 
 
 def require_packages(admin: Admin = Depends(require_admin), db: Session = Depends(get_db)) -> Admin:
@@ -98,6 +98,8 @@ def put_activation(client_id: str, body: ActivationBody, admin: Admin = Depends(
         if reason:
             raise HTTPException(409, reason)
     sa.save(db, admin.user, client.id, site, pkg, body.enabled)
+    if not body.enabled:
+        service_publication.return_unsent(db, client.id, now())
     db.commit()
     return JSONResponse(_view(db, client.id), headers=HEADERS)
 

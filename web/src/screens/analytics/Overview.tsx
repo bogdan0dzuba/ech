@@ -164,6 +164,17 @@ function SiteOverview({ period, range, system, google, states, markers: marks, s
       </KpiRow>
       {failed.length > 0 && <ErrorState title="Часть чисел не загрузилась" hint={`Не загрузилось: ${failed.map((s) => SOURCE_TITLE[s]).join(", ")}.`} onRetry={() => failed.forEach((s) => states[s].retry())} />}
       <Notes notes={notes} />
+      {used.flatMap((source) => {
+        const state = states[source];
+        if (state.status !== "ready" || !state.data || state.data.status !== "no_data") return [];
+        const available = models.find((m) => m.def.source === source && m.m?.chartable);
+        if (!available) return [];
+        return [<p className="small" key={source}>
+          {SOURCE_TITLE[source]}: итог за весь период недоступен, отдельные дни есть.{" "}
+          <button type="button" className="btn sm" aria-label={`Показать доступные дни: ${SOURCE_TITLE[source]}`}
+            onClick={() => setPicked(available.def.id)}>Показать доступные дни</button>
+        </p>];
+      })}
       <div className="an-chart-pair">
       <Section
         title={sel ? `${sel.def.label} по дням` : "График по дням"}

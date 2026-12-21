@@ -663,6 +663,24 @@ describe("Аналитика", () => {
     expect(document.querySelector('[data-source="goals"][data-blocked]')).toBeNull();
   });
 
+  it("доступный день виден на графике без подстановки итога неполного периода", async () => {
+    const state = st();
+    const base = demoPeriods(state, "goals", "28");
+    const days = (base.days ?? []).map((d, i, a) => i === a.length - 1
+      ? { ...d, day: "2026-05-07", state: "ok" as const, values: { visits_no_robots: 26 } }
+      : { ...d, state: "empty" as const, values: null });
+    const partial: MetricPeriods = { ...base, status: "no_data", reason: "history_short",
+      data_from: "2026-05-07", current: null, previous: null, changes: null, days };
+    show({ state, api: { getMetricPeriods: vi.fn(async (s, p) => s === "goals" ? partial : demoPeriods(state, s, p)) } });
+    const action = await screen.findByRole("button", { name: "Показать доступные дни: Яндекс Метрика" });
+    fireEvent.click(action);
+    expect(within(chart()).getByRole("heading").textContent).toBe("Визиты людей по дням");
+    expect(val("goals", "visits_no_robots")).toBe("нет данных");
+    expect(chart().querySelector('[data-role="single-point"]')?.textContent).toContain("07.05: Визиты людей — 26");
+    fireEvent.focus(chart().querySelector("svg")!);
+    expect(within(chart()).getByRole("status").textContent).toContain("Визиты людей: 26");
+  });
+
   it("источники: период 90 дней запрашивает 90 дней", async () => {
     const api = show({ path: "/analytics?tab=sources" });
     await screen.findByText("Все источники");

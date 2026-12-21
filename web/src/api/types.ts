@@ -3770,7 +3770,7 @@ export interface Api {
   renameClientSlug(clientId: string, slug: string): Promise<{ slug: string; previous: string }>;
   /** GET /api/admin/clients/{id}/brief-public (раздел «Клиенты»): облачный бриф клиента на просмотр. */
   getClientBriefPublic(clientId: string): Promise<BriefPublic>;
-  /** POST .../brief-public/approve (только super_admin со свежим входом): версия с полным хешем sha (full_sha) просмотрена. 409: stale, incomplete, pii_found. */
+  /** POST .../brief-public/approve (только super_admin): версия с полным хешем sha (full_sha) просмотрена. 409: stale, incomplete, pii_found. */
   approveClientBriefPublic(clientId: string, sha: string): Promise<BriefPublic>;
   /** POST .../brief-public/export (только super_admin со свежим входом): текст для content/<клиент>/brief-public.md названному получателю; выгрузка пишется в журнал. 422 bad_recipient, 409 recipient_not_allowed. */
   exportClientBriefPublic(clientId: string, sha: string, recipient: BriefRecipient): Promise<BriefPublic>;
@@ -4174,8 +4174,8 @@ export interface AdminStrategyTopics {
   steps: AdminStrategyStep[];
   /** Ключ текущего шага (первый неготовый) или null, если готово все. */
   current: string | null;
-  /** Темы согласованного плана, которые уходят в генерацию, и ymyl, названный человеком (null: не назван). ymyl_prev: названо под прежним брифом, не действует, ждет подтверждения. */
-  plan_topics: { key: string; query: string; ymyl: string | null; ymyl_prev?: string | null; client_note?: string | null }[];
+  /** Темы согласованного плана для генерации и категория. ymyl_source различает значение по умолчанию и явную отметку. ymyl_prev оставлено для совместимости со старым сервером. */
+  plan_topics: { key: string; query: string; ymyl: string | null; ymyl_prev?: string | null; ymyl_source?: "default" | "explicit"; client_note?: string | null }[];
 }
 
 export interface AdminStrategyStep {
@@ -4216,8 +4216,8 @@ export interface GenerationInputPreview {
   slug_auto?: string | null;
   /** Причина, по которой выгрузить нельзя (код и текст с сервера), или null. */
   blocked: { code: string; message: string } | null;
-  /** ymyl: названный на экране «Стратегия» (PR #833), подставляется в выгрузку; null: не назван. */
-  topics: { key: string; slug: string; primary_query: string; decision: string; closest: string; demand: string; ymyl?: string | null }[];
+  /** Категория для выгрузки и ее источник. Без отметки используется «нет». */
+  topics: { key: string; slug: string; primary_query: string; decision: string; closest: string; demand: string; ymyl?: string | null; ymyl_source?: "default" | "explicit" }[];
   skipped: { key: string; query: string; reason: string }[];
   /** sha256 согласованного плана из просмотра: уходит в POST, другой план: 409 stale. */
   plan_sha: string;

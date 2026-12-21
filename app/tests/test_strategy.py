@@ -231,6 +231,40 @@ def test_priority_reasons_and_plan_cap():
     assert build(topic("установка бойлера", asset="к"), month=None)["month_plan"]["reason"].startswith("нет тарифа")
 
 
+def test_month_two_prefers_new_article_to_updates_unless_pinned():
+    popular = "установка бойлера"
+    fresh = "промывка системы отопления"
+    page = "ремонт котла"
+    topics = st.validate_topic_set(body(
+        topic(popular, intent="покупка", demand=demand(5000)),
+        topic(page, intent="покупка", demand=demand(3000)),
+        topic(fresh, asset="схема промывки"),
+    ), today=TODAY)
+    topics["imported_at"] = "2026-12-15T09:00:00Z"
+
+    def plan(articles, cap=1, pins=None, vetoes=None):
+        return st.build(brief={}, site_url="https://shop.example", health=None, plan_row=None,
+                        page_index={"complete": True, "pages": [{"url": "https://shop.example/service", "title": page}]},
+                        topic_set=topics, articles=articles, vetoes=vetoes or {}, month_articles=cap,
+                        brief_sha=BRIEF_SHA, pins=pins)
+
+    first = plan([])
+    old_key = card(first, popular)["key"]
+    new_key = card(first, fresh)["key"]
+    page_key = card(first, page)["key"]
+    assert first["month_plan"]["topics"] == [old_key]
+    written = [{"title": popular, "slug": "ustanovka-boilera"}]
+    second = plan(written)
+    assert card(second, popular)["decision"] == card(second, page)["decision"] == "update"
+    assert card(second, fresh)["decision"] == "new"
+    assert second["month_plan"]["topics"] == [new_key]
+    assert plan(written, cap=3)["month_plan"]["topics"] == [new_key, old_key, page_key]
+    pins = {old_key: {"slot": 0, "replaces": fresh}}
+    assert plan(written, pins=pins)["month_plan"]["topics"] == [old_key]
+    assert plan(written, pins=pins, vetoes={old_key: {}})["month_plan"]["topics"] == [new_key]
+    assert plan(written, vetoes={new_key: {}})["month_plan"]["topics"] == [old_key]
+
+
 def test_vetoed_topic_leaves_plan():
     t1 = topic("установка бойлера", intent="покупка", asset="калькулятор")
     t2 = topic("замена теплообменника котла", asset="таблица")

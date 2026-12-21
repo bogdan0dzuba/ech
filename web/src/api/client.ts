@@ -2905,7 +2905,7 @@ export function normalizeAdminStrategyTopics(raw: unknown): AdminStrategyTopics 
     current: strOrNull(r.current),
     plan_topics: (Array.isArray(r.plan_topics) ? r.plan_topics : [])
       .filter((t): t is Record<string, unknown> => !!t && typeof t === "object" && !Array.isArray(t))
-      .map((t) => ({ key: str(t.key), query: str(t.query), ymyl: strOrNull(t.ymyl), ymyl_prev: strOrNull(t.ymyl_prev), client_note: strOrNull(t.client_note) })),
+      .map((t) => ({ key: str(t.key), query: str(t.query), ymyl: strOrNull(t.ymyl), ymyl_prev: strOrNull(t.ymyl_prev), ...(t.ymyl_source === "default" || t.ymyl_source === "explicit" ? { ymyl_source: t.ymyl_source } : {}), client_note: strOrNull(t.client_note) })),
   };
 }
 
@@ -2959,7 +2959,7 @@ export function normalizeGenerationInput(raw: unknown): GenerationInputPreview {
   return {
     slug: str(r.slug),
     blocked: b ? { code: str(b.code), message: str(b.message) } : null,
-    topics: list(r.topics).map((x) => ({ key: str(x.key), slug: str(x.slug), primary_query: str(x.primary_query), decision: str(x.decision), closest: str(x.closest), demand: str(x.demand), ymyl: strOrNull(x.ymyl) })),
+    topics: list(r.topics).map((x) => ({ key: str(x.key), slug: str(x.slug), primary_query: str(x.primary_query), decision: str(x.decision), closest: str(x.closest), demand: str(x.demand), ymyl: strOrNull(x.ymyl), ...(x.ymyl_source === "default" || x.ymyl_source === "explicit" ? { ymyl_source: x.ymyl_source } : {}) })),
     skipped: list(r.skipped).map((x) => ({ key: str(x.key), query: str(x.query), reason: str(x.reason) })),
     plan_sha: str(r.plan_sha),
     ymyl_values: stringList(r.ymyl_values),

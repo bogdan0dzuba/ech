@@ -5,7 +5,7 @@ import re
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
-from sqlalchemy import String, cast, select
+from sqlalchemy import select
 
 from echo_api import service_activation
 from echo_api.models import Article, AuditLog, ServicePackage, Site
@@ -56,22 +56,6 @@ def _event(db, art, action, field):
             .limit(1)
         )
         is not None
-    )
-
-
-def service_approval_exists():
-    """Коррелированное условие для исключения вариантов из автоматической очереди."""
-    return (
-        select(AuditLog.id)
-        .where(
-            AuditLog.client_id == Article.client_id,
-            AuditLog.object_id == cast(Article.id, String),
-            AuditLog.actor_role == "system",
-            AuditLog.action == ACTION,
-            AuditLog.detail["sha"].as_string() == Article.content_sha256,
-        )
-        .correlate(Article)
-        .exists()
     )
 
 

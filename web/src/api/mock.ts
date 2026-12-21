@@ -283,7 +283,7 @@ function setupView(site: Site | null, yandex: boolean): SiteSetup | null {
   const data = setupDemo.status === "done";
   const code = data || (on && setupDemo.checks > 0);
   const actions = ["counter_create", "webmaster_add", ...(wp ? ["install_wordpress"] : [])].filter((a) => a !== "counter_create" || !site.metrika_counter_id);
-  const need = (c: string): SiteSetup["needs"][number] => ({ code: c, reason: null, counters: [], url: null, connected: false });
+  const need = (c: string): SiteSetup["needs"][number] => ({ code: c, reason: null, counters: [], url: null, connected: false, link: false });
   return {
     site: site.url,
     host: googleHost(site.url),

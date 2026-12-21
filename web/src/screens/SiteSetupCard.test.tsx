@@ -35,7 +35,7 @@ const setup = (over: Partial<SiteSetup> = {}): SiteSetup => ({
 });
 const consent = { at: "2026-12-21T10:00:00Z", version: "v1", actions: ["counter_create", "webmaster_add"], source: "owner" };
 const active = (over: Partial<SiteSetup> = {}) => setup({ status: "active", consent, ...over });
-const need = (code: string, over: Record<string, unknown> = {}) => ({ code, reason: null, counters: [], url: null, connected: false, ...over });
+const need = (code: string, over: Record<string, unknown> = {}) => ({ code, reason: null, counters: [], url: null, connected: false, link: false, ...over });
 const values = { counter_id: "98765432", counter_code: "<script>счетчик 98765432</script>", verification_code: "abc", verification_tag: '<meta name="yandex-verification" content="abc" />' };
 const op = { id: "o1", action: "install_wordpress", status: "done" as const, error: null, resource: null, url: null, undo_pull: null, at: "2026-12-21T10:00:00Z", undone_at: null, can_undo: true };
 
@@ -220,7 +220,7 @@ describe("Настройка сайта: журнал и отмена", () => {
 });
 
 describe("Настройка сайта: тексты и ответ сервера", () => {
-  const CODES = ["connect_yandex", "reconnect_yandex", "choose_counter", "counter_in_other_project", "create_counter", "foreign_counter", "counter_maybe", "site_closed", "write_consent", "grant_counter_write", "counter_failed", "counter_unknown", "counter_no_access", "grant_webmaster", "webmaster_limit", "webmaster_other_code", "add_webmaster", "install_code", "install_plugin", "allow_plugin", "plugin_other_values", "reconnect_wordpress", "reconnect_repo", "approve_repo_pr", "code_not_visible"];
+  const CODES = ["check_account", "connect_yandex", "reconnect_yandex", "choose_counter", "counter_in_other_project", "create_counter", "foreign_counter", "counter_maybe", "site_closed", "write_consent", "grant_counter_write", "counter_failed", "counter_unknown", "counter_no_access", "grant_webmaster", "webmaster_limit", "webmaster_other_code", "add_webmaster", "install_code", "install_plugin", "allow_plugin", "plugin_other_values", "reconnect_wordpress", "reconnect_repo", "approve_repo_pr", "code_not_visible"];
 
   it("у каждой причины сервера свой текст, служебных кодов на экране нет", () => {
     const unknown = needText(need("незнакомый"), active()).title;
@@ -229,6 +229,24 @@ describe("Настройка сайта: тексты и ответ сервер
       expect(t.title, code).not.toBe(unknown);
       expect(`${t.title} ${t.text}`, code).not.toMatch(/_|undefined|null/);
     }
+  });
+
+  it("доступ по ссылке: просим клиента, а не сотрудника подключить свой Яндекс", () => {
+    for (const code of ["reconnect_yandex", "grant_webmaster", "write_consent"]) {
+      expect(needText(need(code, { link: true }), active()).act, code).toEqual({ kind: "to", label: "Запросить доступ", to: "/connect#access-invite" });
+      if (code !== "write_consent") expect(needText(need(code), active()).act?.kind, code).toBe("yandex");
+    }
+    expect(needText(need("create_counter", { link: true, reason: "manual" }), active()).text).toContain("в аккаунте клиента");
+    expect(normalizeSiteSetup({ site: "https://a.example", offer: {}, values: {}, steps: {}, journal: [], needs: [{ code: "x", link: true }, { code: "y", link: "да" }] })!.needs.map((n) => n.link)).toEqual([true, false]);
+  });
+
+  it("«это аккаунт клиента» уходит только по своей кнопке, прежнее подтверждение само не повторяется", async () => {
+    const kept = { ...consent, actions: ["webmaster_add", "account_checked"] };
+    expect(startActions(active({ consent: kept }))).toEqual(["counter_create", "webmaster_add"]);
+    const startSiteSetup = vi.fn().mockResolvedValue(active());
+    show(active({ needs: [need("check_account")] }), { startSiteSetup });
+    await userEvent.click(await screen.findByRole("button", { name: "Это аккаунт клиента" }));
+    expect(startSiteSetup).toHaveBeenCalledWith("v1", ["counter_create", "webmaster_add", "account_checked"]);
   });
 
   it("задание помощнику: код, запрет удалять чужое, без паролей и без уже сделанного", () => {

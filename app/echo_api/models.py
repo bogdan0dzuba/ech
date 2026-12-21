@@ -1197,6 +1197,8 @@ class SiteSetup(Base):
     consent_source: Mapped[str | None] = mapped_column(String(8), nullable=True)  # owner (кнопка), link (ссылка)
     consent_actions: Mapped[list] = mapped_column(JSON().with_variant(JSONB(), "postgresql"), default=list,
                                                   server_default=text("'[]'::jsonb"))
+    # чей аккаунт Яндекса сотрудник подтвердил при доступе по ссылке (site_setup._account_mark, сам номер не хранится)
+    account_mark: Mapped[str | None] = mapped_column(String(16), nullable=True)
     # что нужно от человека по итогам последнего прохода: [{"code": ..., подробности без текста}]
     needs: Mapped[list] = mapped_column(JSON().with_variant(JSONB(), "postgresql"), default=list,
                                         server_default=text("'[]'::jsonb"))

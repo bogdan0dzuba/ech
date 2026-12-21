@@ -11,6 +11,8 @@ import type { Tone } from "./ui/kit";
 /** Отдельное согласие: счетчик создается, хотя на сайте может стоять чужой. */
 export const COUNTER_NEW = "counter_new";
 export const INSTALL_REPO = "install_repo";
+/** Сотрудник подтвердил, что доступ по ссылке дал сам клиент. Относится к подключенному сейчас аккаунту, помнит это сервер. */
+export const ACCOUNT_CHECKED = "account_checked";
 
 export const STEPS: { id: SiteSetupStep; title: string; wait: string }[] = [
   { id: "counter", title: "Счетчик посещений Яндекс Метрики", wait: "найдем в вашем аккаунте или создадим" },
@@ -43,6 +45,8 @@ export interface NeedText {
 
 const CHECK: NeedAct = { kind: "check", label: "Проверить сейчас" };
 const ACCESS = "/connect?step=access";
+/** Карточка «Запросить доступы у клиента»: новый доступ по ссылке дает клиент, а не сотрудник своим аккаунтом. */
+const ASK_CLIENT: NeedAct = { kind: "to", label: "Запросить доступ", to: "/connect#access-invite" };
 
 /** Почему запрос в репозиторий не отправлен: коды сервера, остальное общими словами. */
 const REPO_REASON: Record<string, string> = {
@@ -59,20 +63,26 @@ export function needText(n: SiteSetupNeed, s: SiteSetup): NeedText {
   const agreed = (code: string) => s.consent?.actions.includes(code) === true;
   switch (n.code) {
     case "connect_yandex":
-      return { title: "Подключите Яндекс", text: "Без доступа к Яндексу мы не увидим счетчик и сайт в Вебмастере.", act: { kind: "yandex", label: "Подключить Яндекс" } };
+      return { title: "Подключите Яндекс", text: "Без доступа к Яндексу мы не увидим счетчик и сайт в Вебмастере. Если сайт не ваш, отправьте его владельцу ссылку из карточки «Запросить доступы у клиента».", act: { kind: "yandex", label: "Подключить Яндекс" } };
+    case "check_account":
+      return { title: "Проверьте, что доступ дал клиент", text: "Доступ к Яндексу дан по ссылке, но об этом сайте в аккаунте ничего не выбрано, а открыть ссылку мог не только клиент. Спросите его, он ли подтвердил доступ: владелец этого аккаунта получит права на сайт в Вебмастере.", act: { kind: "start", label: "Это аккаунт клиента", add: ACCOUNT_CHECKED } };
     case "reconnect_yandex":
+      if (n.link) return { title: "Попросите клиента дать доступ заново", text: "Доступ к Яндексу по ссылке перестал работать. Отправьте клиенту новую ссылку, настройка продолжится сама.", act: ASK_CLIENT };
       return { title: "Дайте доступ к Яндексу заново", text: "Яндекс больше не принимает прежний доступ. Настройка продолжится сама, как только вы его вернете.", act: { kind: "yandex", label: "Дать доступ заново" } };
     case "grant_counter_write":
       return { title: "Разрешите создать счетчик", text: "Подходящего счетчика в вашем аккаунте нет, а права создать его у нас пока нет. На странице Яндекса отметьте право на изменение Метрики.", act: { kind: "yandex", label: "Дать это право" } };
     case "grant_webmaster":
+      if (n.link) return { title: "Попросите клиента разрешить Вебмастер", text: "Яндекс не дает добавить и подтвердить сайт с доступом, который дал клиент. Отправьте новую ссылку: на странице Яндекса он отметит права Вебмастера.", act: ASK_CLIENT };
       return { title: "Разрешите работать с Вебмастером", text: "Яндекс не дает добавить и подтвердить сайт с текущим доступом. На странице Яндекса отметьте права Вебмастера.", act: { kind: "yandex", label: "Дать это право" } };
     case "write_consent":
-      return { title: "Нужно разрешение владельца аккаунта Яндекса", text: "Доступ выдан только на просмотр. Попросите владельца открыть ссылку еще раз и разрешить создать счетчик и сайт в Вебмастере.", act: null };
+      return { title: "Нужно разрешение клиента", text: "Доступ по ссылке дан только на просмотр. Отправьте клиенту новую ссылку: на ее странице он разрешит добавить сайт в свой Вебмастер.", act: ASK_CLIENT };
     case "choose_counter":
       return { title: "Выберите счетчик", text: "Подходит несколько счетчиков из вашего аккаунта. Выберите тот, что стоит на сайте.", act: { kind: "choose" } };
     case "counter_in_other_project":
       return { title: "Этот счетчик уже занят другим вашим сайтом", text: "Один счетчик подключается к одному сайту. Отключите его у другого сайта или укажите здесь другой.", act: { kind: "to", label: "Выбрать другой счетчик", to: "/connect?step=metrika" } };
     case "create_counter":
+      if (n.link && n.reason !== "list_full")
+        return { title: "Попросите клиента создать счетчик", text: `Счетчика для сайта ${s.host} в аккаунте клиента нет, а создать его за клиента мы не можем. Отправьте ему инструкцию, адрес сайта пусть укажет такой: ${s.host}. Дальше мы найдем счетчик сами.`, act: { kind: "to", label: "Открыть инструкцию", to: guideUrl(GUIDE.metrikaCreate) } };
       return n.reason === "list_full"
         ? { title: "Укажите счетчик сами", text: "В вашем аккаунте очень много счетчиков, и весь список мы не видим. Чтобы не создать лишний, выберите нужный.", act: { kind: "to", label: "Указать счетчик", to: "/connect?step=metrika" } }
         : { title: "Создайте счетчик в Яндекс Метрике", text: `Счетчика для сайта ${s.host} в вашем аккаунте нет. Создайте его по инструкции, адрес сайта укажите такой: ${s.host}. Дальше мы найдем его сами.`, act: { kind: "to", label: "Открыть инструкцию", to: guideUrl(GUIDE.metrikaCreate) } };
@@ -209,9 +219,10 @@ export function missingConsent(s: SiteSetup): SiteSetupAction[] {
   return common(s).filter((a) => !same || !s.consent!.actions.includes(a.code));
 }
 
-/** Список для запуска: показанное сейчас и прежнее согласие. Новый счетчик поверх чужого только по отдельной кнопке. */
+/** Список для запуска: показанное сейчас и прежнее согласие. Новый счетчик поверх чужого и «это аккаунт клиента» только по
+ * отдельной кнопке: иначе прежнее подтверждение ушло бы и для нового аккаунта. */
 export function startActions(s: SiteSetup, add: string[] = []): string[] {
-  const kept = s.consent && s.consent.version === s.offer.version ? s.consent.actions.filter((a) => a !== COUNTER_NEW) : [];
+  const kept = s.consent && s.consent.version === s.offer.version ? s.consent.actions.filter((a) => a !== COUNTER_NEW && a !== ACCOUNT_CHECKED) : [];
   return [...new Set([...common(s).map((a) => a.code), ...kept, ...add])];
 }
 

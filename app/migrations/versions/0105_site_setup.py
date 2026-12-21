@@ -37,6 +37,7 @@ def upgrade() -> None:
         sa.Column("consent_version", sa.String(20), nullable=True),
         sa.Column("consent_source", sa.String(8), nullable=True),
         sa.Column("consent_actions", _json(), nullable=False, server_default=sa.text("'[]'::jsonb")),
+        sa.Column("account_mark", sa.String(16), nullable=True),
         sa.Column("needs", _json(), nullable=False, server_default=sa.text("'[]'::jsonb")),
         sa.Column("checks", sa.Integer(), nullable=False, server_default="0"),
         sa.Column("next_at", sa.DateTime(timezone=True), nullable=True),

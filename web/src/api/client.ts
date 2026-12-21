@@ -2505,6 +2505,7 @@ export function normalizeSiteSetup(raw: unknown): SiteSetup | null {
       counters: list(n.counters).map((c) => ({ id: str(c.id), name: str(c.name), site: str(c.site) })),
       url: pullLink(n.url),
       connected: n.connected === true,
+      link: n.link === true,
     })),
     values: {
       counter_id: strOrNull(values.counter_id),

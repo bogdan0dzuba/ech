@@ -6,6 +6,7 @@
 import base64
 import json
 import threading
+import time
 import uuid
 from datetime import timedelta
 
@@ -13,7 +14,7 @@ import httpx
 import pytest
 from fake_github import REPO, TOKEN, FakeGitHub
 from helpers import FakeGateway
-from sqlalchemy import func, select, update
+from sqlalchemy import func, select, text, update
 from test_publisher import make_client
 
 from echo_api import connections, repo_access, site_check
@@ -448,6 +449,17 @@ def test_refused_creation_is_final_until_person_repeats(db, world, write_on, cod
     assert len(ops(db, cid, "counter_create")) == 1 and need in codes(db, cid)
 
 
+def test_rate_limited_creation_has_a_daily_limit(db, world, write_on):
+    """Лимит частоты повторяем сами, но не больше трех начатых созданий на сайт за сутки."""
+    cid, uid = make(db, world)
+    world.create_mode = "no:rate_limited"
+    begin(db, cid, uid)
+    go(db, cid, world, ss.CREATE_PER_DAY)
+    assert "counter_failed" not in codes(db, cid)
+    go(db, cid, world, 2)
+    assert len(ops(db, cid, "counter_create")) == ss.CREATE_PER_DAY and "counter_failed" in codes(db, cid)
+
+
 def test_two_runs_at_once_create_one_counter(db, world, write_on):
     cid, uid = make(db, world)
     begin(db, cid, uid)
@@ -570,7 +582,7 @@ def test_counter_access_lost(db, world):
 
 
 class Delegated:
-    """Подключение по ссылке: поля появятся с миграцией ссылки (PR 1228), здесь подставлены объектом."""
+    """Подключение по ссылке: поля появятся с миграцией ссылки (PR 1241), здесь подставлены объектом."""
 
     def __init__(self, domain, consent):
         self.delegated_domain, self.write_consent_at = domain, consent
@@ -590,12 +602,150 @@ def test_write_into_client_account_needs_its_owner(conn, source, allowed):
     assert ss._may_write_account(conn, setup) is allowed
 
 
-def test_delegated_without_write_consent_creates_nothing(db, world, write_on, monkeypatch):
+@pytest.fixture
+def by_link(db, world, monkeypatch):
+    """Проект, доступ к Яндексу которому дал клиент по ссылке: by_link(consent) -> (cid, uid)."""
+    def one(consent=True):
+        cid, uid = make(db, world)
+        monkeypatch.setattr(Connection, "delegated_domain", "client.example", raising=False)
+        monkeypatch.setattr(Connection, "write_consent_at", now() if consent else None, raising=False)
+        return cid, uid
+    return one
+
+
+CHECKED = [*ALL, "counter_new", "account_checked"]
+
+
+def test_link_account_without_the_site_waits_for_a_person(db, world, write_on, by_link):
+    """В пустом аккаунте клиента не отличить от постороннего: до слова сотрудника аккаунт даже не читаем."""
+    cid, uid = by_link()
+    world.hosts = {"https:client.example:443": "NONE"}  # неподтвержденный сайт мог добавить кто угодно
+    world.counters = [{"id": 555009, "name": "x", "site": "client.example", "mirrors": []}]
+    begin(db, cid, uid)
+    go(db, cid, world, 2)
+    site = ss.site_of(db, cid)
+    assert codes(db, cid) == ["check_account"] and ops(db, cid) == []
+    assert (site.metrika_counter_id, site.webmaster_host_id, world.added) == (None, None, 0)
+    offer = [a["code"] for a in ss.view(db, cid)["offer"]["actions"]]
+    assert "account_checked" in offer and not {"counter_create", "counter_new"} & set(offer)
+
+
+def test_link_account_after_check_gets_webmaster_but_no_counter(db, world, write_on, by_link):
+    cid, uid = by_link()
+    begin(db, cid, uid, CHECKED)
+    go(db, cid, world, 2)
+    assert (world.created, world.added) == (0, 1)
+    need = next(n for n in ss.setup_of(db, cid).needs if n["code"] == "create_counter")
+    assert need == {"code": "create_counter", "reason": "manual", "link": True}
+    assert "account_checked" not in [a["code"] for a in ss.view(db, cid)["offer"]["actions"]]
+    begin(db, cid, uid)  # обычный повтор подтверждение не теряет
+    assert "account_checked" in ss.setup_of(db, cid).consent_actions
+
+
+def test_account_check_does_not_pass_to_another_account(db, world, by_link):
+    cid, uid = by_link()
+    begin(db, cid, uid, CHECKED)
+    connections.save_tokens(db, cid, uid, "ya-stranger", y.Tokens("t2", "r2", 9999999999, READ))
+    go(db, cid, world)
+    assert codes(db, cid) == ["check_account"] and world.added == 0
+    begin(db, cid, uid)
+    assert "account_checked" not in ss.setup_of(db, cid).consent_actions
+    ss.stop(db, cid, user_id=uid)
+    assert ss.setup_of(db, cid).account_mark is None
+
+
+def test_account_check_means_nothing_for_an_ordinary_connection(db, world):
+    cid, uid = make(db, world)
+    begin(db, cid, uid, CHECKED)
+    row = ss.setup_of(db, cid)
+    assert row.account_mark is None and "account_checked" not in row.consent_actions
+
+
+def test_link_account_with_known_site_needs_only_write_consent(db, world, by_link):
+    cid, uid = by_link(consent=False)
+    db.execute(update(Site).values(metrika_counter_id=555001))
+    db.commit()
+    begin(db, cid, uid)
+    go(db, cid, world)
+    assert world.added == 0 and "write_consent" in codes(db, cid) and "check_account" not in codes(db, cid)
+
+
+def test_link_account_shows_only_counters_of_its_domain(db, world, by_link):
+    """Номер с сайта у счетчика другого домена: аккаунт обслуживает и другие компании, чужое не берем."""
+    cid, uid = by_link()
+    world.counters = [{"id": 555009, "name": "Другая компания", "site": "other.example", "mirrors": ["client.example"]}]
+    begin(db, cid, uid, CHECKED)
+    go(db, cid, world)
+    assert ss.site_of(db, cid).metrika_counter_id is None
+    assert "Другая" not in json.dumps(ss.view(db, cid), ensure_ascii=False)
+
+
+def test_lost_link_access_is_asked_from_the_client(db, world, by_link):
+    cid, uid = by_link()
+    begin(db, cid, uid, CHECKED)
+    db.execute(update(Connection).values(scopes="login:info metrika:read"))
+    db.commit()
+    go(db, cid, world)
+    assert {"code": "grant_webmaster", "link": True} in ss.setup_of(db, cid).needs
+    db.execute(update(Connection).values(status="needs_action"))
+    db.commit()
+    go(db, cid, world)
+    assert ss.setup_of(db, cid).needs == [{"code": "reconnect_yandex", "link": True}]
+
+
+@pytest.mark.parametrize("change", ["revoked", "other_account"])
+def test_replaced_account_is_not_written_with_the_old_token(db, world, write_on, change):
+    """Подключение сменили, пока читали сайт и списки: прежним токеном в прежний аккаунт не пишем."""
     cid, uid = make(db, world)
     begin(db, cid, uid)
-    monkeypatch.setattr(Connection, "delegated_domain", "client.example", raising=False)
+
+    def swap():
+        with session_factory()() as other:
+            if change == "revoked":
+                connections.revoke(other, cid)
+            else:
+                connections.save_tokens(other, cid, uid, "ya-new", y.Tokens("t2", "r2", 9999999999, WRITE))
+
+    world.on_probe = swap
     go(db, cid, world)
-    assert (world.created, world.added) == (0, 0) and "write_consent" in codes(db, cid)
+    assert (world.created, world.added) == (0, 0)
+
+
+def test_actions_take_people_before_the_site(db, world):
+    """Порядок блокировок кабинета: человек раньше клиента, сайта и настройки. Сессия, которая держит человека,
+    спокойно берет сайт: встречного ожидания нет."""
+    cid, uid = make(db, world)
+    begin(db, cid, uid)
+    go(db, cid, world)
+
+    def start():
+        with session_factory()() as other:
+            begin(other, cid, uid)
+
+    def stop():
+        with session_factory()() as other:
+            ss.stop(other, cid, user_id=uid)
+
+    for action in (start, stop):
+        with session_factory()() as holder:
+            holder.execute(select(AppUser.id).where(AppUser.id == uid).with_for_update())
+            thread = threading.Thread(target=action)
+            thread.start()
+            for _ in range(100):
+                waiting = db.scalar(text("SELECT count(*) FROM pg_stat_activity WHERE datname = current_database()"
+                                         " AND wait_event_type = 'Lock'"))
+                db.rollback()
+                if waiting:
+                    break
+                time.sleep(0.05)
+            assert waiting
+            holder.execute(text("SET LOCAL lock_timeout = '2s'"))
+            holder.execute(select(Client.id).where(Client.id == cid).with_for_update())
+            holder.execute(select(Site.id).where(Site.client_id == cid).with_for_update())
+            holder.execute(select(SiteSetup.site_id).where(SiteSetup.client_id == cid).with_for_update())
+            holder.rollback()
+            thread.join(10)
+            assert not thread.is_alive()
 
 
 # ---------- Вебмастер ----------
@@ -802,6 +952,19 @@ def test_repo_merged_then_undo_opens_removal(db, world):
     assert ss.view(db, cid)["journal"][0]["undo_pull"] == 2
 
 
+def test_undo_does_not_touch_another_repository(db, world):
+    """Репозиторий в кабинете сменили: отмена не ищет наш запрос в чужом месте."""
+    cid, uid = repo_site(db, world)
+    begin(db, cid, uid, [*ALL, "install_repo"])
+    go(db, cid, world)
+    db.execute(update(RepoAccess).values(repo="owner/other",
+                                         token_enc=repo_access._encrypt(cid, "owner/other", TOKEN)))
+    db.commit()
+    before = len(world.github.writes())
+    op = undo(db, world, cid, uid, ops(db, cid, "install_repo")[0].id)
+    assert (op.status, op.error) == ("done", "no_access") and len(world.github.writes()) == before
+
+
 @pytest.mark.parametrize("rx, method", [(r"/git/refs$", "POST"), (r"/contents/", "PUT"), (r"/pulls$", "POST")])
 def test_repo_break_at_every_step_gives_one_pull(db, world, rx, method):
     cid, uid = repo_site(db, world)
@@ -836,12 +999,12 @@ def test_repo_declined_pull_is_not_sent_again(db, world):
 
 
 def test_template_block_round_trip():
-    for text in (PAGE.decode(), PAGE.decode().replace("\n", "\r\n"), "<head></head>"):
+    for page in (PAGE.decode(), PAGE.decode().replace("\n", "\r\n"), "<head></head>"):
         code = site_template.block("555001", UIN, "index.html")
-        changed = site_template.insert(text, code)
+        changed = site_template.insert(page, code)
         assert "{{" not in changed and "{%" not in changed
         back = site_template.remove(changed, code)
-        assert back == text or (text == "<head></head>" and back.replace("\n", "") == text)
+        assert back == page or (page == "<head></head>" and back.replace("\n", "") == page)
     assert "<script is:inline>" in site_template.block("555001", "", "src/layouts/Base.astro")
     with pytest.raises(site_template.TemplateError, match="changed_since"):
         site_template.remove(changed.replace("555001", "555002"), code)
@@ -1018,10 +1181,10 @@ def test_busy_probe_slot_does_not_break_the_pass(db, world, monkeypatch, write_o
 
 
 def test_link_consent_covers_only_account_resources(db, world):
-    """Страница ссылки обещает счетчик и сайт в Вебмастере: код на сайт по этому согласию не ставится."""
+    """Страница ссылки обещает только сайт в Вебмастере: счетчик и код на сайт по этому согласию не ставятся."""
     cid, uid = make(db, world)
     begin(db, cid, None, [*ALL, "install_repo", "counter_new"], source="link")
-    assert ss.setup_of(db, cid).consent_actions == ["counter_create", "webmaster_add"]
+    assert ss.setup_of(db, cid).consent_actions == ["webmaster_add"]
 
 
 def test_no_secrets_in_the_journal(db, world, write_on):

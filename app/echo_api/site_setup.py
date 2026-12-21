@@ -17,8 +17,10 @@
 - Блокировок базы на время сети нет. Один проход на сайт: аренда с меткой, условный UPDATE.
 - Отмена (`undo`) возвращает только то, что поставили на сайт мы и что с тех пор не изменилось. От срока и отзыва
   согласия не зависит. Созданное в аккаунте клиента (счетчик, сайт в Вебмастере) не удаляется.
-- Подключение по ссылке (поля delegated_domain и write_consent_at): в аккаунт клиента пишем только с write_consent_at и
-  только для сайта с этим именем.
+- Подключение по ссылке (поля delegated_domain и write_consent_at, решение 1241): в аккаунт клиента пишем только с
+  write_consent_at, только сайт в Вебмастер и только для этого имени; счетчик не создаем. Если у сайта нет ни счетчика,
+  ни сайта Вебмастера, сначала сотрудник подтверждает, что это аккаунт клиента (`account_checked`): отличить клиента от
+  постороннего в пустом аккаунте нечем. Подтверждение привязано к аккаунту и к другому аккаунту не переходит.
 - GA4 не создается и на сайт не ставится (решения 802 и 1044), Search Console ждет проверки приложения Google (#343,
   #357): здесь их нет. Правка записей клиента это другой механизм (site_edit, решение 109), он не используется.
 Журнал службы: id клиента и короткие коды, без номеров, адресов и ответов сервисов."""
@@ -72,9 +74,12 @@ CONSENT = {
                      "счетчика и код подтверждения. "
                      "На сайт он попадет, только когда вы его примете."),
     "counter_new": "Создать новый счетчик, хотя на сайте может стоять другой, к которому у вас нет доступа.",
+    "account_checked": "Я спросил клиента: ссылку открыл он сам, это его аккаунт Яндекса.",
 }
-SEPARATE = ("install_repo", "counter_new")  # в общее согласие не входят, человек отмечает их отдельно
-LINK_ACTIONS = frozenset(("counter_create", "webmaster_add"))
+ACCOUNT_CHECKED = "account_checked"
+# в общее согласие не входят, человек отмечает их отдельно
+SEPARATE = ("install_repo", "counter_new", ACCOUNT_CHECKED)
+LINK_ACTIONS = frozenset(("webmaster_add",))  # согласие на странице ссылки только на это (решение 1241, п. 3)
 INSTALL = ("install_blog", "install_wordpress", "install_repo")
 
 LEASE = timedelta(minutes=15)  # проход: проба до 33 с, до десяти вызовов Яндекса по 20 с, WordPress или GitHub до 100 с
@@ -207,13 +212,31 @@ def _account_mark(conn) -> str:
     return hashlib.sha256(("%s:%s" % (conn.id, conn.provider_uid)).encode()).hexdigest()[:16]
 
 
+def _by_link(conn) -> bool:
+    """Доступ дал клиент по ссылке, а не владелец проекта своим аккаунтом."""
+    return conn is not None and getattr(conn, "delegated_domain", None) is not None
+
+
 def _may_write_account(conn, setup: SiteSetup) -> bool:
-    """Можно ли создавать в аккаунте клиента. Обычное подключение: кнопка владельца проекта. Подключение по ссылке:
+    """Можно ли добавлять в аккаунт клиента. Обычное подключение: кнопка владельца проекта. Подключение по ссылке:
     только с согласием на запись и только для сайта, названного в ссылке."""
-    domain = getattr(conn, "delegated_domain", None)
-    if domain is None:
+    if not _by_link(conn):
         return setup.consent_source == "owner"
-    return getattr(conn, "write_consent_at", None) is not None and host_of(domain) == setup.host
+    return getattr(conn, "write_consent_at", None) is not None and host_of(conn.delegated_domain) == setup.host
+
+
+def _unproven(conn, site: Site, setup: SiteSetup | None) -> bool:
+    """Доступ по ссылке, о сайте в этом аккаунте ничего не выбрано, и сотрудник еще не подтвердил, чей это аккаунт."""
+    return (_by_link(conn) and site.metrika_counter_id is None and site.webmaster_host_id is None
+            and (setup is None or setup.account_mark != _account_mark(conn)))
+
+
+def _lock_people(db: Session, client_id, user_id) -> None:
+    """Строки человека и клиента до остальных. Порядок блокировок во всем кабинете: человек, клиент, ссылка,
+    подключение, сайт (решение 1241, п. 5). Вставка в журнал сама берет их через внешние ключи, но в своем порядке."""
+    for model, key in ((AppUser, user_id), (Client, client_id)):
+        if key is not None:
+            db.execute(select(model.id).where(model.id == key).with_for_update(read=True, key_share=True))
 
 
 def _finish_op(db: Session, op_id, expect: tuple, status: str, **values) -> bool:
@@ -271,13 +294,19 @@ class Pass:
                 or (action is not None and action not in row.consent_actions)):
             raise Stopped()
 
+    def ask_access(self, code: str) -> None:
+        """Нужен новый доступ к Яндексу. По ссылке его дает клиент: сотрудник не подключает свой аккаунт."""
+        self.need(code, **({"link": True} if _by_link(self.conn) else {}))
+
     def may_write(self) -> bool:
-        """Разрешена ли запись в аккаунт клиента; нет: просим согласие."""
+        """Разрешена ли запись в аккаунт клиента; нет: просим согласие. Подключение перечитывается: пока шли вызовы, его
+        могли отключить или заменить другим аккаунтом, тогда прежним токеном не пишем."""
         with self.factory() as db:
-            setup = db.get(SiteSetup, self.site_id)
-            if setup is None or setup.status != "active":
+            setup, conn = db.get(SiteSetup, self.site_id), connections.get(db, self.client_id)
+            if (setup is None or setup.status != "active" or conn is None or conn.status == "revoked"
+                    or _account_mark(conn) != _account_mark(self.conn)):
                 raise Stopped()
-            if _may_write_account(self.conn, setup):
+            if _may_write_account(conn, setup):
                 return True
         self.need("write_consent")
         return False
@@ -285,6 +314,7 @@ class Pass:
     def open_op(self, action: str, before: dict, after: dict) -> uuid.UUID | None:
         """Строка журнала до внешней записи. None: незаконченная операция этого вида уже есть."""
         with self.factory() as db:
+            _lock_people(db, self.client_id, self.user_id)
             op = SiteSetupOp(client_id=self.client_id, site_id=self.site_id, host=self.host, action=action,
                              status="sent", before=before, after=after, actor_role=self.role,
                              actor_user_id=self.user_id)
@@ -331,8 +361,12 @@ class Pass:
             if conn is None or conn.status == "revoked":
                 self.need("connect_yandex")
                 return False
+            self.conn = conn
             if conn.status != "active":
-                self.need("reconnect_yandex")
+                self.ask_access("reconnect_yandex")
+                return False
+            if _unproven(conn, site_of(db, self.client_id), db.get(SiteSetup, self.site_id)):
+                self.need("check_account")  # до ответа не читаем аккаунт, ничего не выбираем и не добавляем
                 return False
             try:
                 self.token, _ = connections.access(db, conn, gateway)
@@ -342,11 +376,10 @@ class Pass:
             except crypto.KeyUnavailable:
                 raise
             except (y.OAuthError, crypto.CryptoError):
-                self.need("reconnect_yandex")
+                self.ask_access("reconnect_yandex")
                 return False
             db.refresh(conn)
             db.expunge(conn)
-            self.conn = conn
             return True
 
     def probe(self) -> None:
@@ -390,11 +423,13 @@ class Pass:
             items = self.api.metrika_counters(self.token)
         except ApiError as e:
             if e.code == "token_rejected":
-                self.need("reconnect_yandex")
+                self.ask_access("reconnect_yandex")
             return
         full = len(items) >= MAX_ITEMS  # список обрезан: «нет в списке» не значит «нет»
         ids = frozenset(self._found("counters").get("ids") or ())
         fits = [c for c in items if resource_match.counter_fits(c, self.url, ids)]
+        if _by_link(self.conn):  # доступ дан к одному домену: счетчики других сайтов клиента не берем и не показываем
+            fits = [c for c in fits if host_of(c["site"]) == self.host]
         if op is not None and op.status in OPEN and not self._settle_create(op, fits, full):
             return
         if self.counter is not None:
@@ -442,6 +477,8 @@ class Pass:
         return True
 
     def create_counter(self, ids: frozenset) -> None:
+        if _by_link(self.conn):  # согласие клиента на странице ссылки только на Вебмастер
+            return self.need("create_counter", reason="manual", link=True)
         if "counter_new" not in self.actions:
             status = self._found("counters").get("status")
             if ids:
@@ -492,6 +529,7 @@ class Pass:
     def attach(self, counter: int) -> None:
         """Записать счетчик в сайт проекта, только если его там все еще нет и сайт тот же."""
         with self.factory() as db:
+            _lock_people(db, self.client_id, self.user_id)
             site = db.scalar(select(Site).where(Site.id == self.site_id, Site.client_id == self.client_id)
                              .with_for_update())
             if site is None or site.url != self.url:
@@ -518,7 +556,7 @@ class Pass:
                 self.wm_state = "VERIFIED"
                 return
             if "webmaster:verify" not in self.conn.scopes.split():
-                return self.need("grant_webmaster")
+                return self.ask_access("grant_webmaster")
             self.uin = site.wm_uin if wm.host_matches(site) else None
             self.wm_waiting = self.uin is None
             if not wm.allow_call(db, site):  # лимит частоты общий с кнопками Вебмастера
@@ -562,9 +600,9 @@ class Pass:
 
     def _webmaster_error(self, e: ApiError) -> None:
         if e.code == "token_rejected":
-            self.need("reconnect_yandex")
+            self.ask_access("reconnect_yandex")
         elif e.code == "forbidden":
-            self.need("grant_webmaster")
+            self.ask_access("grant_webmaster")
         elif e.code == "hosts_limit":
             self.need("webmaster_limit")
         # остальное (сеть, лимит, непонятный ответ): следующий проход
@@ -987,18 +1025,21 @@ def submit(client_id, runner=None, deps=None) -> None:
 
 def start(db: Session, client_id, *, user_id, actions, version: str, source: str = "owner") -> SiteSetup:
     """Согласие на список действий для текущего сайта и запуск. Повторное нажатие заменяет список и срок.
-    source link: согласие дал владелец сайта по персональной ссылке (вызывает обработчик ссылки)."""
+    source link: согласие дал владелец сайта по персональной ссылке (вызывает обработчик ссылки).
+    account_checked относится к подключенному сейчас аккаунту и держится, пока аккаунт и сайт те же."""
     if version != CONSENT_VERSION:
         raise Refused("consent_outdated")
     chosen = set(actions)
     if not chosen <= set(CONSENT):
         raise Refused("bad_action", 422)
-    if source == "link":  # человек на странице ссылки разрешил только счетчик и сайт в Вебмастере, код на сайт нет
+    if source == "link":  # человек на странице ссылки разрешил только сайт в Вебмастере, счетчик и код на сайт нет
         chosen &= LINK_ACTIONS
     if "counter_new" in chosen:
         chosen.add("counter_create")
-    # порядок блокировок как у сохранения сайта: клиент, затем сайт
+    # порядок блокировок: человек, клиент, подключение, сайт (_lock_people); клиент целиком, как у сохранения сайта
+    _lock_people(db, None, user_id)
     db.execute(select(Client.id).where(Client.id == client_id).with_for_update())
+    conn = connections.get(db, client_id)
     site = db.scalar(select(Site).where(Site.client_id == client_id).with_for_update())
     if site is None:
         db.rollback()
@@ -1014,6 +1055,13 @@ def start(db: Session, client_id, *, user_id, actions, version: str, source: str
     elif setup.host != host:
         _switch_off(setup)
         setup.host = host
+    mark = _account_mark(conn) if _by_link(conn) and conn.status != "revoked" else None
+    if ACCOUNT_CHECKED not in chosen and setup.account_mark != mark:
+        mark = None
+    setup.account_mark = mark
+    chosen.discard(ACCOUNT_CHECKED)
+    if mark:
+        chosen.add(ACCOUNT_CHECKED)
     moment = now()
     setup.status, setup.consent_at, setup.consent_by = "active", moment, user_id
     setup.consent_version, setup.consent_source = version, source
@@ -1031,12 +1079,14 @@ def _switch_off(setup: SiteSetup) -> None:
     setup.status, setup.next_at, setup.deadline_at = "off", None, None
     setup.consent_at = setup.consent_by = setup.consent_version = setup.consent_source = None
     setup.consent_actions, setup.needs, setup.checks = [], [], 0
+    setup.account_mark = None
     setup.code_seen_at = setup.data_seen_at = setup.checked_at = None
     setup.updated_at = now()
 
 
 def stop(db: Session, client_id, *, user_id) -> None:
     """Остановить настройку и отозвать согласие. Уже сделанное остается, отмена отдельной кнопкой у каждой записи."""
+    _lock_people(db, client_id, user_id)
     setup = setup_of(db, client_id, lock=True)
     if setup is None or setup.status == "off":
         db.rollback()
@@ -1119,6 +1169,7 @@ def undo(db: Session, client_id, op_id, *, user_id, runner=None, deps=None) -> N
     lease = _take_lease(db, op.site_id)
     if lease is None:
         raise Refused("busy", 409, 30)
+    _lock_people(db, client_id, user_id)
     taken = db.execute(update(SiteSetupOp).where(SiteSetupOp.id == op.id, SiteSetupOp.status == op.status,
                                                  SiteSetupOp.updated_at == op.updated_at).values(
         status="rolling_back", error=None, undone_by=user_id, updated_at=func.now())).rowcount
@@ -1289,10 +1340,11 @@ def values_of(site: Site) -> dict:
             "verification_tag": None if uin is None else wm.instructions(uin, site.url)["META_TAG"]["code"]}
 
 
-def _offer(db: Session, client_id, site: Site, channel: str) -> list[str]:
+def _offer(db: Session, client_id, site: Site, channel: str, conn, setup: SiteSetup | None) -> list[str]:
     """Действия, которые имеют смысл для этого сайта сейчас (на них владелец и соглашается)."""
     out = []
-    if site.metrika_counter_id is None and y.write_enabled():
+    create = site.metrika_counter_id is None and y.write_enabled() and not _by_link(conn)
+    if create:
         out.append("counter_create")
     if not (site.wm_state == "VERIFIED" and wm.host_matches(site)):
         out.append("webmaster_add")
@@ -1303,8 +1355,10 @@ def _offer(db: Session, client_id, site: Site, channel: str) -> list[str]:
         out.append("install_wordpress")
     if channel == "repo":
         out.append("install_repo")
-    if site.metrika_counter_id is None and y.write_enabled():
+    if create:
         out.append("counter_new")
+    if conn is not None and conn.status != "revoked" and _unproven(conn, site, setup):
+        out.append(ACCOUNT_CHECKED)
     return out
 
 
@@ -1345,7 +1399,8 @@ def view(db: Session, client_id) -> dict:
             "at": _iso(setup.consent_at), "version": setup.consent_version, "actions": setup.consent_actions,
             "source": setup.consent_source},
         "offer": {"version": CONSENT_VERSION, "actions": [
-            {"code": a, "text": CONSENT[a], "separate": a in SEPARATE} for a in _offer(db, client_id, site, channel)]},
+            {"code": a, "text": CONSENT[a], "separate": a in SEPARATE}
+            for a in _offer(db, client_id, site, channel, conn, setup if same else None)]},
         "steps": {
             "counter": site.metrika_counter_id is not None,
             "webmaster": verified,

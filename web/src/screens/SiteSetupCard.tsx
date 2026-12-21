@@ -172,7 +172,7 @@ function StartBlock({ data, owner, lock, onYandex, onStart }: { data: SiteSetup;
       <p>Найдем счетчик и сайт в вашем Яндексе, поставим счетчик на сайт и проверим, что данные идут. Если понадобитесь вы, скажем, что сделать.</p>
       {!data.yandex ? (
         <>
-          <p className="small muted">Начнем с доступа к Яндексу: без него не видно ни счетчика, ни сайта в Вебмастере.</p>
+          <p className="small muted">Начнем с доступа к Яндексу: без него не видно ни счетчика, ни сайта в Вебмастере. Если сайт не ваш, отправьте его владельцу ссылку из карточки «Запросить доступы у клиента».</p>
           {owner && (
             <div className="row">
               <button type="button" className="btn primary" disabled={lock} onClick={onYandex}>

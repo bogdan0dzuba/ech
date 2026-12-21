@@ -3394,6 +3394,8 @@ export interface SiteSetupNeed {
   counters: { id: string; name: string; site: string }[];
   url: string | null;
   connected: boolean;
+  /** Доступ к Яндексу дал клиент по ссылке: шаг за ним, а не за сотрудником. */
+  link: boolean;
 }
 export interface SiteSetupAction {
   code: string;

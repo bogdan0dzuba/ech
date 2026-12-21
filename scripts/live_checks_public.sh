@@ -65,11 +65,11 @@ home=$(body "$SITE/" | head -c 300000)
 if [[ -z "$home" ]]; then row "счетчик Метрики на главной" "нет данных" "главная не прочитана (см. строку про страницу $SITE/)"
 elif grep -Fq 'ym(114964106,"init"' <<<"$home"; then row "счетчик Метрики на главной" "прошло" "ym(114964106,\"init\") в коде"
 else row "счетчик Метрики на главной" "не прошло" "кода счетчика 114964106 на главной нет (проверить METRIKA_ID и выкат сайта)"; fi
-# Страница клиента «дать доступы» (решение 1241): открывается без входа, адрес страницы дальше не передает; чужой секрет не
-# подходит (410), а не принимается и не роняет сервер
-c=$(code "$API/access-link"); h=$(hdrs "$API/access-link")
-if [[ "$c" == 200 ]] && grep -qi '^referrer-policy: *no-referrer' <<<"$h"; then row "страница /access-link" "прошло" "код 200, no-referrer"
-else row "страница /access-link" "не прошло" "код $c, нужны код 200 и Referrer-Policy: no-referrer"; fi
+# Страница клиента «дать доступы» (решение 1241): открывается без входа, запрещает встраивание и передачу своего адреса
+# (правило в самой странице: заголовок Referrer-Policy Caddy заменяет общим); неизвестный секрет не подходит (410)
+p=$(body "$API/access-link" | head -c 100000); h=$(hdrs "$API/access-link")
+if grep -Fq 'name="referrer" content="no-referrer"' <<<"$p" && grep -qi "^content-security-policy:.*frame-ancestors 'none'" <<<"$h"; then row "страница /access-link" "прошло" "адрес дальше не передает, встраивание запрещено"
+else row "страница /access-link" "не прошло" "код $(code "$API/access-link"), нет страницы, no-referrer или запрета встраивания"; fi
 for path in status skip start; do
   extra=',"provider":"yandex"'; [[ "$path" == status ]] && extra=""
   c=$(code -X POST -H "Origin: $API" -H 'Content-Type: application/json' -d "{\"token\":\"$(printf '0%.0s' {1..43})\"$extra}" "$API/access-link/$path")

@@ -171,6 +171,26 @@ grep -qxF 'ECHO_GH_PROTECTED_REPO_IDS: задан' <<< "$out" && ! grep -q x9 <<
 # имя без хвоста и регистра по-прежнему не из белого списка
 for n in ECHO_COMPANY_PROFILE_X ECHO_COMPANY echo_company_profile; do setpub "$n" off >/dev/null && fail "имя $n принято"; done
 
+# 8. ECHO_MAX_OWNED (решение 1213): целое 1-99999; другие строки не меняются, status показывает число (не секрет)
+printf 'ECHO_SIGNUP=allowlist\nECHO_MAX_OWNED=10\nECHO_GOOGLE_SCOPES=gsc\n' > "$F"; : > "$T/log"
+setpub ECHO_MAX_OWNED 500 >/dev/null || fail "ECHO_MAX_OWNED: 500 отвергнуто"
+[[ "$(cat "$F")" == $'ECHO_SIGNUP=allowlist\nECHO_GOOGLE_SCOPES=gsc\nECHO_MAX_OWNED=500' ]] || fail "замена задела другие строки или дублирует: $(cat "$F")"
+grep -qxF 'log: set-public: ECHO_MAX_OWNED=500' "$T/log" || fail "журнал: $(cat "$T/log")"
+for good in 1 99999; do setpub ECHO_MAX_OWNED "$good" >/dev/null || fail "ECHO_MAX_OWNED: «$good» отвергнуто"; done
+before=$(cat "$F")
+for bad in '' 0 010 -1 +5 1.5 ' 10' '10 ' 10x 100000 '1;id' '$(id)' 'a[$(id)]' off; do
+  if out=$(setpub ECHO_MAX_OWNED "$bad"); then fail "ECHO_MAX_OWNED: принято «$bad»: $out"; fi
+  [[ "$(cat "$F")" == "$before" ]] || fail "файл изменен после отказа для «$bad»"
+done
+printf 'ECHO_MAX_OWNED=500\n' > "$F"; out=$(status)
+grep -qxF 'ECHO_MAX_OWNED: 500' <<< "$out" || fail "status: число не показано: $out"
+grep -qxF 'прочих строк: 0' <<< "$out" || fail "status: ECHO_MAX_OWNED посчитан как прочая строка: $out"
+printf 'ECHO_MAX_OWNED=fakevalue96\n' > "$F"; out=$(status)
+grep -q fakevalue96 <<< "$out" && fail "status напечатал недопустимое значение"
+grep -qxF 'ECHO_MAX_OWNED: задан' <<< "$out" || fail "status: недопустимое значение не помечено: $out"
+printf 'ECHO_SIGNUP=allowlist\n' > "$F"; out=$(status)
+grep -qxF 'ECHO_MAX_OWNED: не задан' <<< "$out" || fail "status без строки: $out"
+
 # Режим проверяется в тех же ветках set-public, status и run_py_as_echo, что на сервере.
 rm -f "$F"; : > "$T/log"
 export ECHO_PAID_ACCESS=enforce

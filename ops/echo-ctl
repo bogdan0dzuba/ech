@@ -24,7 +24,7 @@
 #   gh-app-key               закрытый ключ GitHub App (base64 файла .pem) из stdin прямо в api.env, минуя secrets.env (Issue #757); значение не печатается
 #   work-access [--details [--limit N] [--offset N]]  сверка допуска, только чтение; подробности только в интерактивном терминале
 #   unset-public ECHO_SALES_WORKSPACE  убрать публичное назначение, если прежнее не включает раздел
-#   set-public NAME          несекретная настройка из stdin (ECHO_PAID_ACCESS: observe или enforce, ECHO_SIGNUP, ECHO_SIGNUP_ALLOWLIST, ECHO_GOOGLE_SCOPES: gsc или gsc,ga4, ECHO_ADMIN_INVITE_MAIL и ECHO_SALES_WORKSPACE: on или off, ECHO_COMPANY_PROFILE: off, all или clients:<id клиента>,..., ECHO_GH_PROTECTED_REPO_IDS: номера репозиториев продукта через запятую; действует после перезапуска служб)
+#   set-public NAME          несекретная настройка из stdin (ECHO_PAID_ACCESS: observe или enforce, ECHO_SIGNUP, ECHO_SIGNUP_ALLOWLIST, ECHO_GOOGLE_SCOPES: gsc или gsc,ga4, ECHO_ADMIN_INVITE_MAIL и ECHO_SALES_WORKSPACE: on или off, ECHO_COMPANY_PROFILE: off, all или clients:<id клиента>,..., ECHO_GH_PROTECTED_REPO_IDS: номера репозиториев продукта через запятую, ECHO_MAX_OWNED: предел своих проектов у владельца, число 1-99999; действует после перезапуска служб)
 #   token-health-run         разовый запуск проверки живости токенов и сбора чисел (echo-token-health.service) и ожидание итога до 10 минут; печатает Result, ExecMainStatus, строку «итог:» со счетчиками (Issue #511) и строки счетчиков сборщиков Метрики, Вебмастера, Google, результатов статей, сверки репозиториев и скорости PageSpeed (Issue #454, решение 1021, Issue #38: только закрытые коды и числа); коды 0 (успех или еще идет: служба с новыми сборщиками работает до 30 минут, это не ошибка), 1, 3 (запуск невозможен)
 #   backup-run | backup-verify | backup-protect (защита копий от удаления в хранилище, только чтение)
 #   backup-drill-enable | backup-drill-disable | backup-drill   проверка восстановления боевой копии на сервере (решение 75): включить, выключить, выполнить
@@ -1306,7 +1306,9 @@ case "$cmd" in
       pr=$(sed -n 's/^ECHO_GH_PROTECTED_REPO_IDS=//p' "$ETC/api-public.env" | tail -1)
       if [[ "$pr" =~ ^[1-9][0-9]{0,11}(,[1-9][0-9]{0,11}){0,9}$ ]]; then echo "ECHO_GH_PROTECTED_REPO_IDS: задан, номеров: $(tr ',' '\n' <<< "$pr" | grep -c .)"
       elif [[ -n "$pr" ]]; then echo "ECHO_GH_PROTECTED_REPO_IDS: задан"; else echo "ECHO_GH_PROTECTED_REPO_IDS: не задан"; fi
-      echo "прочих строк: $(grep -Evc '^(ECHO_PAID_ACCESS|ECHO_SALES_WORKSPACE|ECHO_SIGNUP|ECHO_SIGNUP_ALLOWLIST|ECHO_GOOGLE_SCOPES|ECHO_ADMIN_INVITE_MAIL|ECHO_COMPANY_PROFILE|ECHO_GH_PROTECTED_REPO_IDS)=|^#|^$' "$ETC/api-public.env" || true)"
+      mo=$(sed -n 's/^ECHO_MAX_OWNED=//p' "$ETC/api-public.env" | tail -1)
+      if [[ "$mo" =~ ^[1-9][0-9]{0,4}$ ]]; then echo "ECHO_MAX_OWNED: $mo"; elif [[ -n "$mo" ]]; then echo "ECHO_MAX_OWNED: задан"; else echo "ECHO_MAX_OWNED: не задан"; fi
+      echo "прочих строк: $(grep -Evc '^(ECHO_PAID_ACCESS|ECHO_SALES_WORKSPACE|ECHO_SIGNUP|ECHO_SIGNUP_ALLOWLIST|ECHO_GOOGLE_SCOPES|ECHO_ADMIN_INVITE_MAIL|ECHO_COMPANY_PROFILE|ECHO_GH_PROTECTED_REPO_IDS|ECHO_MAX_OWNED)=|^#|^$' "$ETC/api-public.env" || true)"
     else echo "нет"; fi
     # Охрана репозиториев GitHub (решения 895, 1021; Issue 1022): номера в api.env пишет root, там номера репозиториев клиентов (решение 83),
     # поэтому только число номеров, которые прочтет gh_guard._ids (через запятую, пробелы по краям, без повторов), и число неверных частей
@@ -1639,6 +1641,7 @@ case "$cmd" in
         # добавляют к зашитому в код ech; пустое значение не принимается (сняло бы прежние номера), повтор номера тоже
         [[ "$value" =~ ^[1-9][0-9]{0,11}(,[1-9][0-9]{0,11}){0,9}$ ]] || die "ECHO_GH_PROTECTED_REPO_IDS: номера репозиториев (числа) через запятую, от 1 до 10"
         [[ -z "$(tr ',' '\n' <<< "$value" | sort | uniq -d)" ]] || die "ECHO_GH_PROTECTED_REPO_IDS: номер повторяется" ;;
+      ECHO_MAX_OWNED) [[ "$value" =~ ^[1-9][0-9]{0,4}$ ]] || die "ECHO_MAX_OWNED: целое число от 1 до 99999 (предел своих проектов у владельца, решение 1213)" ;;
       ECHO_SUPERADMIN_YANDEX_LOGIN) die "ECHO_SUPERADMIN_YANDEX_LOGIN задается только в консоли root (ops/launch-setup.sh): по нему владелец получает роль super_admin при входе (решение 48), поэтому через CI его задавать нельзя" ;;
       *) die "имя не из белого списка" ;;
     esac

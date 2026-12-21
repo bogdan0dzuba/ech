@@ -1,7 +1,7 @@
 """Локальная связка редактора. Сетевых вызовов и публикации нет.
 
 К очереди (docs/CONTENT-QUEUE-RUN.md) не подключена: статьи ech-content сливает запуск по
-content_review_check.py. Условия подключения в решении, которое ввело этот файл.
+content_review_check.py. Условия подключения: docs/decisions/1235.md.
 """
 import hashlib
 import re

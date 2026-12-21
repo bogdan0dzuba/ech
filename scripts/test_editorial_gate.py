@@ -97,6 +97,29 @@ class GateTest(unittest.TestCase):
         with self.assertRaisesRegex(Blocked, "source_mismatch"):
             self.send()
 
+    def test_checkout_must_be_clean_and_on_head(self):
+        extra = self.repo / "content/extra.md"
+        extra.write_text("x", encoding="utf-8")
+        with self.assertRaisesRegex(Blocked, "dirty_checkout"):
+            self.send()
+        self.git("add", "content")
+        self.git("-c", "user.name=Test", "-c", "user.email=test@example.test", "commit", "-qm", "next")
+        with self.assertRaisesRegex(Blocked, "checkout_mismatch"):
+            self.send()
+
+    def test_source_changed_during_check(self):
+        self.checker.callback = lambda: self.path.write_bytes(b"other")
+        with self.assertRaisesRegex(Blocked, "source_changed"):
+            self.send()
+
+    def test_foreign_review_and_unknown_level(self):
+        foreign = self.review | {"context": self.c.context() | {"plan_sha": "e"*64}}
+        with self.assertRaisesRegex(Blocked, "stale_or_unapproved_review"):
+            self.send(review=foreign)
+        self.checker.findings = [SimpleNamespace(level="fatal", code="x", file=self.c.article)]
+        with self.assertRaisesRegex(Blocked, "unknown_quality_level"):
+            self.send()
+
     def test_router_requires_verified_roles(self):
         router = "routerai:12345678-1234-1234-1234-123456789abc"
         self.c = replace(self.c, author_session=router, commit_sessions=(router,))
@@ -136,7 +159,8 @@ class GateTest(unittest.TestCase):
     def test_revision_with_red_ci(self):
         """Замечания уровня error приходят вместе с красным content-ci, незавершенная проверка не годится."""
         prepare = lambda: {"client": "shop", "brief_sha": "b"*12, "topics": [
-            {"slug": "test", "file": self.c.article, "messages": [{"role": "user", "content": "user"}]}]}
+            {"slug": "test", "file": self.target, "messages": [{"role": "user", "content": "user"}]}]}
+        self.target = self.c.article
         review = {"context": self.c.context(), "verdict": "доработка", "reviewed_sha": self.c.head_sha,
                   "codes": ["front-matter"]}
         with TemporaryDirectory() as tmp:
@@ -148,6 +172,10 @@ class GateTest(unittest.TestCase):
                        {"head_sha": "d"*40, "conclusion": "failure"}):
                 with self.subTest(ci=ci), self.assertRaisesRegex(Blocked, "^ci_not_passed_on_head$"):
                     request(**ci)
+            path, self.target = self.target, "content/shop/2026-12/02-test.md"
+            with self.assertRaisesRegex(Blocked, "target_path_changed"):
+                request(conclusion="failure")
+            self.target = path  # отказ при подготовке попытку не тратит
             self.assertIn("начала статьи", request(conclusion="failure")["topics"][0]["messages"][0]["content"])
 
     def test_revisions_limited_and_verified(self):

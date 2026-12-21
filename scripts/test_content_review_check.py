@@ -147,6 +147,8 @@ class CollectTest(unittest.TestCase):
         self.assertEqual(self.errors(), [])
         self.runs["workflow_runs"] = [self.run_(7), self.run_(8, status="in_progress", conclusion=None)]
         self.assertEqual(self.errors(), ["ci_not_passed_on_head"])
+        self.runs["workflow_runs"] = [self.run_(7), self.run_(9, head_sha="b" * 40, conclusion="failure")]
+        self.assertEqual(self.errors(), [])
         self.runs["workflow_runs"] = [self.run_(7, head_sha="b" * 40)]
         self.assertEqual(self.errors(), ["ci_not_passed_on_head"])
         self.runs["workflow_runs"] = []

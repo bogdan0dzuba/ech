@@ -45,6 +45,7 @@ async function show(me: Me, path = "/settings", over: Record<string, unknown> = 
     getTelegramAccess: vi.fn().mockResolvedValue({ status: "none", reason: null, bot: null, token_mask: null, channel: null, channel_title: null, checked_at: null, consent_version: "2026-12-17.1", problem: null }),
     getThreadsConnection: vi.fn().mockResolvedValue({ available: false, connected: false, status: "disconnected", username: null }),
     getVkAccess: vi.fn().mockResolvedValue({ available: false, status: "disconnected", group_id: null, can_publish: false }),
+    getSocialAutopost: vi.fn().mockResolvedValue({ available: false, enabled: false, target: null, consent_version: "" }),
     getPublishing: vi.fn().mockResolvedValue({ site: null, paused: null, limits: { site_per_day: 2, channel_per_day: 1 }, channels: [] }),
     ...over,
   };

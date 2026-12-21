@@ -10,6 +10,7 @@ import time
 import unittest
 from contextlib import redirect_stdout
 from pathlib import Path
+from unittest.mock import patch
 
 import content_queue as cq
 
@@ -445,3 +446,14 @@ class Contract(unittest.TestCase):
 
 if __name__ == "__main__":
     sys.exit(unittest.main())
+
+
+class BranchReadFailure(unittest.TestCase):
+    def test_git_failure_stops_queue(self):
+        with patch.object(cq, "_git", return_value=None):
+            with self.assertRaisesRegex(RuntimeError, "Не удалось прочитать ветки"):
+                cq.branches(Path("."))
+
+    def test_empty_refs_remain_empty(self):
+        with patch.object(cq, "_git", return_value=""):
+            self.assertEqual(cq.branches(Path(".")), [])

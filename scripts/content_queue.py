@@ -72,10 +72,12 @@ def _file(cdir: Path, name: str) -> Path | None:
 
 
 def branches(repo: Path) -> list:
-    """[(ветка без origin/, время вершины)] всех веток origin. Без git или истории: пусто."""
+    """[(ветка без origin/, время вершины)] всех веток origin. Ошибка Git останавливает очередь."""
     out = _git(repo, "for-each-ref", "--format=%(refname:strip=3) %(committerdate:unix)", "refs/remotes/origin/")
+    if out is None:
+        raise RuntimeError("Не удалось прочитать ветки origin")
     res = []
-    for line in (out or "").splitlines():
+    for line in out.splitlines():
         name, _, ts = line.rpartition(" ")
         if name and ts.isdigit():
             res.append((name, int(ts)))

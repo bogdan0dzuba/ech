@@ -19,7 +19,7 @@ from ipaddress import IPv4Address, ip_address
 from sqlalchemy import func, select, text, update
 from sqlalchemy.orm import Session
 
-from echo_api import blog_dns
+from echo_api import blog_dns, client_rows
 from echo_api.models import AuditLog, Client, ClientBlog, Site, now
 
 # адрес сервера Echo AI (docs/dns-beget.md); ECHO_BLOG_IP заменяет его только другим IPv4
@@ -139,7 +139,7 @@ def clean_metrika(value) -> int | None:
 
 
 def get(db: Session, client_id) -> ClientBlog | None:
-    return db.scalar(select(ClientBlog).where(ClientBlog.client_id == client_id))
+    return client_rows.one(db, ClientBlog, client_id)
 
 
 def _verified_elsewhere(db: Session, host: str, client_id) -> bool:
@@ -433,7 +433,7 @@ def blog_channel_for(db: Session, client_id):
     blog = get(db, client_id)
     if blog is None or not blog.enabled or blog.verified_at is None:
         return None
-    site = db.scalar(select(Site).where(Site.client_id == client_id))
+    site = client_rows.one(db, Site, client_id)
     if issues(blog, site):
         return None
     return BlogChannel(blog.host)

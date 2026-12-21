@@ -16,6 +16,7 @@ import { activityText, ARTICLE_STATUS, ASK_EMAIL_TEXT, countsText, domainOf, log
 
 import "../../styles/clients.css";
 import DomainMove from "./DomainMove";
+import ProjectHandoff from "./ProjectHandoff";
 import { CompanyProfileAdmin } from "./CompanyProfileAdmin";
 
 const WHO = { client: "Ждем клиента", team: "За Echo AI", none: "Все в порядке" } as const;
@@ -130,6 +131,9 @@ export default function ClientCard({ id }: { id: string }) {
           c.row.domain_move === "pending" && (c.row.domain_move_source_deleted || !c.row.domain_move_source_id)
             ? <DomainMove key={c.row.domain_move_source_id ?? id} id={c.row.domain_move_source_id ?? id} url="" />
             : !c.row.domain_move && <DomainMove key={id + ":" + (c.site?.url ?? "")} id={id} url={c.site?.url ?? ""} />
+        )}
+        {me?.platform_role === "super_admin" && c.site && !c.row.domain_move && (
+          <ProjectHandoff key={id + "|" + c.site.url} id={id} url={c.site.url} onChanged={q.retry} />
         )}
         <ClientActions row={c.row} canRename={c.can_rename_slug} canManageFinance={me !== null && hasSection(me, "finance")} canManageService={me !== null && (hasSection(me, "finance") || hasSection(me, "service_packages"))} onChanged={q.retry} />
       </Section>

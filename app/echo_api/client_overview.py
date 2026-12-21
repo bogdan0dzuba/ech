@@ -140,17 +140,6 @@ def commerce_of(status: str | None, internal: bool, plan: dict | None, on=None) 
     return "trial" if plan["kind"] == "trial" else "active"
 
 
-def publish_state(db: Session, client_id) -> str | None:
-    """Состояние публикации статей клиента (`publish_connection.status`); сбой проверки не роняет список."""
-    from echo_api import publish_connection as pc  # тяжелый импорт: только когда нужен
-
-    try:
-        return pc.status(db, client_id)["state"]
-    except Exception:  # noqa: BLE001 - одна строка списка не должна ронять остальные
-        db.rollback()
-        return None
-
-
 def _like(text: str) -> str:
     return "%" + text.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
 
@@ -238,7 +227,9 @@ def _derive(db: Session, base: list[tuple]) -> list[dict]:
     источники, публикация, признак проблемы."""
     ids = [r[0] for r in base]
     who = owners(db, ids)
-    infos = stage_mod.stages(db, ids, publish_state)
+    from echo_api import publish_connection as pc  # тяжелый импорт: только когда нужен
+
+    infos = stage_mod.stages(db, ids, pc.states)
     pack = plans(db, ids)
     dups = duplicates(db, ids)
     internal = set(db.scalars(select(Client.id).where(Client.id.in_(ids), Client.internal.is_(True)))) if ids else set()
@@ -269,8 +260,8 @@ def rows_for(db: Session, client_ids) -> list[dict]:
 def build_rows(db: Session, q: str = "", stage: str | None = None, problem: bool = False, no_email: bool = False,
                sort: str = "created", desc: bool = True, dup: bool = False) -> tuple[list[dict], dict]:
     """Все подходящие клиенты с производными полями, отфильтрованные и отсортированные, и счетчики этапов по поиску.
-    Размер ограничен числом клиентов. Предел: проверка публикации (около 5 запросов) идет у каждого клиента с сайтом
-    (решение 926), а не только у страницы; для десятков клиентов терпимо, пакетная проверка в Issue #913."""
+    Размер ограничен числом клиентов. Проверка публикации (решение 926) идет у каждого клиента с сайтом, но строки
+    читаются одним проходом: число запросов от числа клиентов не зависит (publish_connection.states, решение 1263)."""
     rows = _derive(db, _matching(db, q))
     counts = {k: 0 for k in stage_mod.STAGES}
     for r in rows:

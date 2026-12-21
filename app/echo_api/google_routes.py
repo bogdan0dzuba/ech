@@ -77,6 +77,10 @@ def callback(
     collector=Depends(first_collect.get_runner),
     collect_deps=Depends(first_collect.get_deps),
 ):
+    if request.query_params.get("state", "").startswith("access_"):
+        from echo_api import access_routes
+
+        return access_routes.callback(request, db, "google", collector, collect_deps)
     result = _finish(request, dict(request.query_params), request.cookies.get(NONCE_COOKIE, ""), db, settings, gateway,
                      lambda client_id: first_collect.safely(client_id, first_collect.GOOGLE, collector, collect_deps))
     result.delete_cookie(NONCE_COOKIE, path=OAUTH_PATH)
@@ -215,6 +219,9 @@ def discover(
         p["fits"] = resource_match.ga4_fits(p, url, probe_ids)
         p["in_other_project"] = resource_match.ga4_holder(db, others, p)  # занят, если подходит сайту того проекта
         p["selected"] = site is not None and p["property_id"] == site.ga4_property_id
+    from echo_api.access_providers import restrict_discovery
+
+    restrict_discovery(conn, url, gsc=gsc, ga4=ga4)
     return {"search_console": gsc, "analytics": ga4}
 
 
@@ -266,6 +273,11 @@ def _verify_property(db, cur, gateway, api, property_id, url):
         fits = resource_match.ga4_fits(found, url, probe_ids)
     if fits is None:
         raise HTTPException(409, "resource_unverifiable")
+    from echo_api.access_providers import exclusive_ga4
+
+    if conn.delegated_domain and (conn.delegated_domain != host_of(url)
+                                  or not exclusive_ga4(found, conn.delegated_domain)):
+        raise HTTPException(422, "resource_mismatch")
     if not fits:
         raise HTTPException(422, "resource_mismatch")
     return found
@@ -281,7 +293,8 @@ def disconnect(
     (сеть, доступ уже отозван): тогда кабинет советует проверить доступы в аккаунте Google."""
     conn = connections.get(db, cur.client.id, provider=PROVIDER)
     secret = None
-    if conn is not None and conn.status != "revoked":
+    # У делегированного аккаунта общий грант может обслуживать другие сайты. Отзываем только локально.
+    if conn is not None and conn.status != "revoked" and not conn.delegated_domain:
         blob, field = conn.refresh_token_enc, "refresh"
         if blob is None:
             blob, field = conn.access_token_enc, "access"
@@ -385,3 +398,4 @@ def put_site_google(
     if fresh:
         first_collect.safely(cur.client.id, first_collect.GOOGLE, collector, collect_deps)
     return view
+

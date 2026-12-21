@@ -10,6 +10,7 @@ import { EMAIL_USER_YANDEX_HINT, needsYandexHint, yandex } from "../setup";
 import { Banner, PageHead, type Tone, toast } from "../ui/kit";
 import { CONNECTION_STATUS } from "../ui/status";
 import { QuickSite } from "./QuickSite";
+import AccessInvite from "./AccessInvite";
 import { BriefPartIfMoved } from "./BriefPart";
 
 /** Ответ сервера для карточки: загружается, не получен или готов. Сбой не прячет остальные карточки. */
@@ -226,6 +227,7 @@ export function Connections() {
             ))}
           </ol>
         </section>
+        <AccessInvite />
         {/* каналы публикации рядом с подключением блога при включенном «О компании» (решение 935, раздел 6.5) */}
         <BriefPartIfMoved section="channels" />
       </div>

@@ -20,6 +20,8 @@ SCAN_DIRS = (REPO / "app" / "echo_api", REPO / "api")  # код сервера �
 
 # Все адреса googleapis.com, которые вправе встречаться в коде (вне docstring): точные значения строк.
 ALLOWED_URLS = {
+    # Делегированная ссылка, только GET подтвержденного адреса получателя (решение 1214).
+    "https://openidconnect.googleapis.com/v1/userinfo",
     # Search Console: список сайтов (GET) и поисковая статистика (POST searchAnalytics.query: чтение)
     "https://www.googleapis.com/webmasters/v3/sites",
     "https://www.googleapis.com/webmasters/v3/sites/%s/searchAnalytics/query",

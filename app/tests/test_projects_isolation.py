@@ -338,6 +338,8 @@ ISOLATION = {
     "site_index": WORKER + " (дочитывание после плана оптимизации), в кабинете через стратегию",
     "site_index_page": WORKER + " (дочитывание после плана оптимизации), в кабинете через стратегию",
     # пакет услуги (Issue #601): кабинет читает по client_id из current, назначает админ (раздел finance)
+    "access_invite": ROUTE + " (владелец вкладки, домен и хеш приглашения)",
+    "access_invite_provider": ROUTE + " (составной внешний ключ по приглашению и проекту)",
     "service_activation": ADMIN + " (проект, сайт, адрес и пакет проверяются при каждой отправке)",
     "service_package": ROUTE + " (чтение); назначение: " + ADMIN,
     # история тарифа (решение 945): только админка, раздел finance, по client_id из пути; кабинету не отдается
@@ -415,3 +417,4 @@ def test_client_tables_never_gain_a_project_pointer_on_the_user():
     клиента не задевают выбор (решение 107: заголовок и cookie, миграции нет)."""
     for name in ("app_user", "user_session"):
         assert not [fk for fk in Base.metadata.tables[name].foreign_keys if fk.column.table.name == "client"], name
+

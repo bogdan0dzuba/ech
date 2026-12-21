@@ -82,6 +82,7 @@ FULL_BASENAMES = frozenset({"conftest.py", "package.json", "package-lock.json", 
 # чувствительные файлы web/src (REVIEW-TIERS §1 п. 2); совпадение по имени до первой точки, тесты тех же файлов тоже
 ROOT_SENSITIVE = frozenset({"app", "layout", "roles", "setup", "config", "connections", "google", "errors"})
 SCREEN_SENSITIVE = frozenset({
+    "accessinvite",  # создание и отзыв ссылки на подключение одного сайта (решение 1214)
     "layout", "googleaccess", "wordpressaccess", "webmasterverify", "publishingcard", "manualpublishing", "published", "siteedit",
     "login", "settings", "notify", "projectswitcher", "strategy", "articles", "articleview", "articlecard", "cardview", "readerslot",
     "packagecard", "packagetext", "blogcard", "quicksite", "leadgoals", "siteplan", "firstdiagnostics", "audit",
@@ -819,3 +820,4 @@ def main() -> int:
 
 if __name__ == "__main__":
     sys.exit(main())
+

@@ -100,6 +100,10 @@ def callback(
     collector=Depends(first_collect.get_runner),
     collect_deps=Depends(first_collect.get_deps),
 ):
+    if request.query_params.get("state", "").startswith("access_"):
+        from echo_api import access_routes
+
+        return access_routes.callback(request, db, "yandex", collector, collect_deps)
     query = dict(request.query_params)
     nonce = request.cookies.get(NONCE_COOKIE, "")
     ref = _peek_ref(query.get("state", ""))
@@ -293,3 +297,4 @@ def logout_all(request: Request, db: Session = Depends(get_db), settings: Settin
     response.delete_cookie(SESSION_COOKIE, path="/")
     response.delete_cookie("echo_support", path="/")  # режим поддержки не переживает выход
     return response
+

@@ -1524,6 +1524,8 @@ export interface ClientProgressStep {
   at: string | null;
   /** У шага wait: каких шагов он ждет (их названия). */
   after: string[];
+  /** У шага blocked: с какого времени он мешает (отсчет оповещения о застое); null: нет данных. */
+  since: string | null;
 }
 export interface ClientProgress {
   steps: ClientProgressStep[];

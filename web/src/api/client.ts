@@ -1156,6 +1156,7 @@ export function normalizeClientProgress(raw: unknown): ClientProgress | null {
       code: str(o.code),
       at: strOrNull(o.at),
       after: Array.isArray(o.after) ? o.after.filter((a): a is string => typeof a === "string") : [],
+      since: state === "blocked" ? strOrNull(o.since) : null,
     };
   });
   return {

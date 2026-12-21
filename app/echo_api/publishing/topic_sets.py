@@ -11,7 +11,8 @@
 ручной запуск с `reimport`), `topics_refused` (набор не принят из-за формата, `source`, ПДн или даты: код 3 команды, каждый следующий
 запуск с этим файлом красный, пока не появится набор с более поздней датой),
 `topics_error` (сбой базы: следующий запуск повторит, код 1). В отчете коды причин без текста запросов и без адресов.
-После нового набора в той же транзакции пробуется первый черновик стратегии (`svc.build` с `delivery`). Его отсутствие
+После нового набора в той же транзакции пробуется первый черновик стратегии (`svc.build` с `delivery`), а если план у
+клиента уже был, черновик следующего (`strategy_next.run`). Его отсутствие
 статус `topics_loaded` не меняет: не готовы данные, исчерпан предел сборок или сбой самого расчета (тип ошибки в журнале
 сервера), клиент собирает план кнопкой. Набор откатывается вместе с черновиком только при ошибке базы.
 Только последний файл по дате: старые наборы в каталоге ничего не значат, а удаление файла набор в базе не снимает.
@@ -27,7 +28,7 @@ from pathlib import Path
 from sqlalchemy import select
 from sqlalchemy.exc import SQLAlchemyError
 
-from echo_api import service_hold
+from echo_api import service_hold, strategy_next
 from echo_api import strategy as st
 from echo_api import strategy_service as svc
 from echo_api.models import Client
@@ -55,6 +56,20 @@ def _latest(topics_dir: Path) -> tuple[str, date] | None:
         if best is None or day > best[1]:
             best = (name, day)
     return best
+
+
+def _draft(db, client_id, ts) -> None:
+    """Первый черновик по новому набору; если план у клиента уже был, черновик следующего (strategy_next)."""
+    try:
+        with db.begin_nested():
+            svc.build(db, client_id, None, delivery=ts)
+            return
+    except svc.StrategyError as exc:
+        if exc.code not in DRAFT_WAITS:
+            raise
+        if exc.code != "draft_not_ready":
+            return
+    strategy_next.run(db, client_id)
 
 
 def import_client_topics(sessions, client_slug: str, client_root: Path, *, merge_sha: str, dry_run: bool = False,
@@ -104,13 +119,11 @@ def import_client_topics(sessions, client_slug: str, client_root: Path, *, merge
             if new and not dry_run:
                 # Сохраняем набор и первый черновик вместе. Повтор старого файла не запускает сборку.
                 try:
-                    with db.begin_nested():
-                        svc.build(db, client_id, None, delivery=ts)
+                    _draft(db, client_id, ts)
                 except SQLAlchemyError:
                     raise
                 except Exception as exc:  # noqa: BLE001 - сбой расчета не отменяет прием набора: только тип, без данных клиента
-                    if getattr(exc, "code", None) not in DRAFT_WAITS:
-                        log.warning("первый черновик стратегии не собран (%s)", type(exc).__name__)
+                    log.warning("черновик стратегии не собран (%s)", type(exc).__name__)
             if dry_run:
                 db.rollback()
             else:

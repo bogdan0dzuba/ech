@@ -28,10 +28,13 @@
 отметки `# plan_sha=` или `manual`). Выдается только отличающееся: повтор без изменений не выдает файлы.
 Первое подтверждение плана пишется один раз в журнал платформы.
 Выход одной строкой JSON: {"schema": 1, "items": [{"slug", "files": {имя: текст}}], "counts": {...}}.
+Перед выдачей каждому клиенту пробуется черновик следующего плана (`strategy_next`, счетчик `next_draft`): это запись в
+базе, в выдачу она попадет только после согласования клиентом.
 В счетчиках только фиксированные имена и числа, без имен клиентов: их печатает workflow в публичный журнал.
 """
 import hashlib
 import json
+import logging
 import re
 import sys
 from collections import Counter
@@ -39,12 +42,14 @@ from collections import Counter
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from echo_api import access, client_slug
+from echo_api import access, client_slug, strategy_next
 from echo_api import brief as brief_mod
 from echo_api import generation_input as gen
 from echo_api import strategy_service as svc
 from echo_api import topics_input as tin
 from echo_api.models import Client
+
+log = logging.getLogger("echo_api.content_input")
 
 SCHEMA = 1
 RECIPIENT = gen.RECIPIENT  # ech-content
@@ -150,6 +155,19 @@ def _record_transfer(db: Session, client_id, seen: str | None) -> None:
         access.audit(db, None, svc.PLAN_MISSING, client_id)
 
 
+def _next_draft(db: Session, client_id) -> bool:
+    """Темы согласованного плана написаны: собрать черновик следующего (strategy_next). Выдаче он не мешает:
+    до согласования действует прежний план, сбой черновика канал входа не останавливает (в журнале только тип)."""
+    try:
+        made = strategy_next.run(db, client_id) is not None
+        db.commit()
+        return made
+    except Exception as exc:  # noqa: BLE001 - см. выше
+        db.rollback()
+        log.warning("черновик следующего плана не собран (%s)", type(exc).__name__)
+        return False
+
+
 def _size(text: str) -> int:
     return len(text.encode("utf-8"))
 
@@ -181,6 +199,8 @@ def build(db: Session, manifest: dict) -> dict:
         if total >= MAX_TOTAL_BYTES:
             counts["deferred_size"] += 1  # до журнала брифа: файл не выдан, значит и записи нет
             continue
+        if _next_draft(db, client.id):
+            counts["next_draft"] += 1
         have = manifest.get(client.slug, {})
         full_sha = view["brief"]["full_sha"]
         files: dict = {}

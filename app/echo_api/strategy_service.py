@@ -323,22 +323,28 @@ def _check_first_draft(db: Session, site: Site, delivery: StrategyTopicSet) -> N
         raise StrategyError("draft_not_ready")
 
 
-def build(db: Session, client_id, user_id, *, delivery: StrategyTopicSet | None = None) -> Strategy:
+def build(db: Session, client_id, user_id, *, delivery: StrategyTopicSet | None = None,
+          follow_up: bool = False) -> Strategy:
     """Ручная сборка читает здоровье до блокировки. При доставке блокировка уже взята вместе с записью набора.
-    В этом случае сбой необязательного источника откатывает только точку сохранения (PR 465, B1)."""
+    В этом случае сбой необязательного источника откатывает только точку сохранения (PR 465, B1).
+    Системные сборки: `delivery` это первый черновик после набора тем, `follow_up` это черновик следующего плана
+    (`strategy_next`, звать через его `run`). Условия обеих проверяются здесь под блокировкой сайта."""
+    from echo_api import strategy_next  # модули ссылаются друг на друга
+
+    system = delivery is not None or follow_up
     _site_required(db, client_id)
     if not work_access.allows(db, client_id, "strategy"):
         raise StrategyError("work_unavailable")
     health = None
     try:
-        if delivery is None:
+        if not system:
             health = site_health.build(db, client_id)
         else:
             with db.begin_nested():
                 health = site_health.build(db, client_id, nested=True)
     except Exception:  # noqa: BLE001 - числа источников необязательны: без них «нет данных»
         log.warning("стратегия: здоровье сайта не собрано (%s)", type(sys.exc_info()[1]).__name__)
-        if delivery is None:
+        if not system:
             db.rollback()
     db.expire_all()  # сайт читается заново из базы: адрес мог смениться, пока собиралось здоровье (до сборки записей нет)
     site = _site_required(db, client_id)
@@ -357,6 +363,7 @@ def build(db: Session, client_id, user_id, *, delivery: StrategyTopicSet | None 
         _check_first_draft(db, site, delivery)
         if ts is None or ts.id != delivery.id:
             raise StrategyError("draft_not_ready")
+    known = strategy_next.check(db, client_id, site, ts) if follow_up else None
     topic_set = None
     if ts is not None:
         topic_set = {"source": ts.source, "generator": ts.generator, "brief_sha": ts.brief_sha,
@@ -384,6 +391,8 @@ def build(db: Session, client_id, user_id, *, delivery: StrategyTopicSet | None 
         if (result["brief_sha"] != delivery.brief_sha or result["pages"]["status"] != "ok"
                 or not any(t["key"] in chosen and t["decision"] == "new" for t in result["topics"])):
             raise StrategyError("draft_not_ready")
+    if follow_up:
+        strategy_next.accept(db, client_id, result, known)
     inputs = [
         {"name": "brief", "status": "ok" if brief_row and brief_row.data else "no_data",
          "at": _iso(brief_row.updated_at) if brief_row else None, "ref": result["brief_sha"]},
@@ -407,7 +416,7 @@ def build(db: Session, client_id, user_id, *, delivery: StrategyTopicSet | None 
                    topic_set_id=ts.id if ts else None, veto_sha=_veto_sha(vetoes, pins), inputs=inputs, result=result,
                    plan_sha=st.plan_sha(result), built_at=now(), built_by=user_id)
     db.add(row)
-    role = "system" if delivery is not None else "client"
+    role = "system" if system else "client"
     db.add(AuditLog(client_id=client_id, actor_user_id=user_id, actor_role=role, action="strategy.build",
                     object_id=str(row.id), detail={"version": version}))
     db.flush()
@@ -827,6 +836,15 @@ def approve(db: Session, client_id, user_id, version, plan_sha) -> Strategy:
                     object_id=str(row.id), detail={"version": row.version}))
     db.flush()
     return row
+
+
+def awaits_approval(db: Session, client_id) -> bool:
+    """Последний план месяца собран, и клиент может согласовать его сейчас: те же условия, что у `approve`."""
+    site = site_of(db, client_id)
+    row = latest(db, client_id, site) if site is not None else None
+    return (row is not None and row.approved_sha is None and row.result["month_plan"]["status"] == "ok"
+            and not _stale(db, row, site, topic_set_of(db, client_id, site), _vetoes(db, client_id, site))
+            and work_access.allows(db, client_id, "approve"))
 
 
 def approved_plan(db: Session, client_id) -> dict:

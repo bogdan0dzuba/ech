@@ -224,7 +224,7 @@ def test_calculation_failure_keeps_topic_set(web, db, gw, monkeypatch, tmp_path,
     assert svc.topic_set_of(db, cid, svc.site_of(db, cid)) is not None
     assert versions(db, cid) == [] and builds(db, cid) == []
     [record] = [r for r in caplog.records if r.name == "echo_api.publishing.topic_sets"]
-    assert record.getMessage() == "первый черновик стратегии не собран (%s)" % (
+    assert record.getMessage() == "черновик стратегии не собран (%s)" % (
         "ZeroDivisionError" if where == "расчет" else "ValueError")
 
 

@@ -1286,6 +1286,7 @@ function normalizeBusiness(raw: unknown): BusinessSummary | null {
       count === null || count < 0 || typeof b.statement_complete !== "boolean") return null;
   return {
     covered_today: covered,
+    history_missing: intOrNull(b.history_missing),
     pause_missing: intOrNull(b.pause_missing),
     paid_organizations: intOrNull(b.paid_organizations),
     covered_without_organization: intOrNull(b.covered_without_organization),
@@ -3142,7 +3143,7 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
   const must = async <T>(method: string, path: string, body?: unknown) => (await call<T>(method, path, body)) as T;
 
   /** Файл в теле запроса или в ответе (выписка CSV, выгрузка, шаблон). Ошибки разбираются так же, как у call. */
-  async function raw(method: string, path: string, file?: Blob, json?: unknown, accept = "application/json, text/csv"): Promise<Response> {
+  async function raw(method: string, path: string, file?: Blob, json?: unknown, accept?: string): Promise<Response> {
     let res: Response;
     const project = activeProject();
     try {
@@ -3151,9 +3152,9 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
         credentials: "include",
         headers: {
           ...(json !== undefined
-            ? { Accept: "application/zip, application/json", "Content-Type": "application/json" }
+            ? { Accept: accept ?? "application/zip, application/json", "Content-Type": "application/json" }
             : file === undefined
-              ? { Accept: accept }
+              ? { Accept: accept ?? "application/json, text/csv" }
               : { Accept: "application/json", "Content-Type": "text/csv" }),
           ...(project ? { [PROJECT_HEADER]: project } : {}),
           ...accountHeader(path),
@@ -3549,8 +3550,10 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
       const qs = p.toString();
       return normalizeAuditLeadPage(await must<unknown>("GET", `/api/admin/audit-leads${qs ? `?${qs}` : ""}`));
     },
-    revealAuditLead: async (id: string) => normalizeLeadContact(await must<unknown>("POST", `/api/admin/audit-leads/${encodeURIComponent(id)}/contact`)),
+    revealAuditLead: async (id: string, expectedLeadAt: string) =>
+      normalizeLeadContact(await must<unknown>("POST", `/api/admin/audit-leads/${encodeURIComponent(id)}/contact`, { expected_lead_at: expectedLeadAt })),
     listOrganizations: () => must("GET", "/api/admin/finance/organizations"),
+    renameOrganization: (id, body) => must("PUT", "/api/admin/finance/organizations/" + encodeURIComponent(id), body),
     createOrganization: (label) => must("POST", "/api/admin/finance/organizations", { label }),
     setOrganization: (id, body) => must("PUT", "/api/admin/finance/organizations/projects/" + encodeURIComponent(id), body),
     getProfitability: (month, byArticles) => must("GET", "/api/admin/finance/profitability?month=" + encodeURIComponent(month) + "&by_articles=" + byArticles),
@@ -3566,17 +3569,18 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
     getSale: (id) => must("GET", "/api/admin/sales/" + encodeURIComponent(id)),
     recordSale: (id, body) => must("POST", "/api/admin/sales/" + encodeURIComponent(id), body),
     listAuditProposals: (id) => must("GET", "/api/admin/audit-leads/" + encodeURIComponent(id) + "/proposals"),
-    createAuditProposal: (id, body) => must("POST", "/api/admin/audit-leads/" + encodeURIComponent(id) + "/proposals", body),
+    createAuditProposal: (id, body, expectedLeadAt) => must("POST", "/api/admin/audit-leads/" + encodeURIComponent(id) + "/proposals",
+      { ...body, expected_lead_at: expectedLeadAt }),
     approveAuditProposal: (id, proposalId) => must("POST", "/api/admin/audit-leads/" + encodeURIComponent(id) + "/proposals/" + encodeURIComponent(proposalId) + "/approve"),
-    getAuditLeadPdf: async (id: string) => {
-      const res = await raw("POST", `/api/admin/audit-leads/${encodeURIComponent(id)}/pdf`, undefined, undefined, "application/pdf, application/json");
+    getAuditLeadPdf: async (id: string, expectedLeadAt: string) => {
+      const res = await raw("POST", `/api/admin/audit-leads/${encodeURIComponent(id)}/pdf`, undefined, { expected_lead_at: expectedLeadAt }, "application/pdf, application/json");
       if (res.headers.get("content-type")?.split(";")[0].trim() !== "application/pdf") throw new ApiRequestError("not_ready", 409);
       return res.blob();
     },
-    setAuditLeadStatus: async (id: string, status: "in_work" | "done") =>
-      normalizeAuditLead(await must<unknown>("POST", `/api/admin/audit-leads/${encodeURIComponent(id)}/status`, { status })),
-    eraseAuditLead: async (id: string, input: LeadEraseInput = {}) =>
-      normalizeLeadErase(await must<unknown>("POST", `/api/admin/audit-leads/${encodeURIComponent(id)}/erase`, input)),
+    setAuditLeadStatus: async (id: string, status: "in_work" | "done", expectedLeadAt: string) =>
+      normalizeAuditLead(await must<unknown>("POST", `/api/admin/audit-leads/${encodeURIComponent(id)}/status`, { status, expected_lead_at: expectedLeadAt })),
+    eraseAuditLead: async (id: string, input: LeadEraseInput, expectedLeadAt: string) =>
+      normalizeLeadErase(await must<unknown>("POST", `/api/admin/audit-leads/${encodeURIComponent(id)}/erase`, { ...input, expected_lead_at: expectedLeadAt })),
     eraseAuditLeadsByContact: async (kind: "telegram" | "phone", value: string, receivedOn?: string) =>
       normalizeLeadErase(await must<unknown>("POST", "/api/admin/audit-leads/erase-by-contact", { kind, value, ...(receivedOn ? { received_on: receivedOn } : {}) })),
     getAuditConsent: async () => normalizeAuditConsent(await must<unknown>("GET", "/api/admin/audit-consent")),
@@ -3669,6 +3673,10 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
       return normalizeAdminClients(await must<unknown>("GET", `/api/admin/clients${qs ? `?${qs}` : ""}`));
     },
     getAdminCompanyProfile: async (clientId) => normalizeAdminCompanyProfile(await must<unknown>("GET", `/api/admin/clients/${encodeURIComponent(clientId)}/company-profile`)),
+    getDomainMove: (id) => must("GET", `/api/admin/clients/${encodeURIComponent(id)}/domain-move`),
+    prepareDomainMove: (id, body) => must("POST", `/api/admin/clients/${encodeURIComponent(id)}/domain-move`, body),
+    activateDomainMove: (id, body) => must("POST", `/api/admin/clients/${encodeURIComponent(id)}/domain-move/activate`, body),
+    cancelDomainMove: (id, body) => must("POST", `/api/admin/clients/${encodeURIComponent(id)}/domain-move/cancel`, body),
     getClientOverview: async (clientId) => normalizeClientCard(await must<unknown>("GET", `/api/admin/clients/${encodeURIComponent(clientId)}/overview`)),
     setClientContacts: async (clientId, patch) => {
       const r = asObj(await must<unknown>("PUT", `/api/admin/clients/${encodeURIComponent(clientId)}/contacts`, patch));

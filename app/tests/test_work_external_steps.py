@@ -3,10 +3,11 @@ from unittest.mock import Mock
 import pytest
 import test_ai_probe_runner as probes
 import test_site_edit as edits
+from sqlalchemy import select
 from test_work_access import START, make_pkg, pay
 
 from echo_api import ai_probe_runner, service_package
-from echo_api.models import Client
+from echo_api.models import AiProbeAnswer, Client, now
 
 
 def test_probe_checks_payment_before_model_lookup_reserve_and_network(db, monkeypatch):
@@ -43,7 +44,7 @@ def test_probe_preserves_observation_and_authorized_runs(db, monkeypatch, access
     assert probes.spent_rows(db, run)
 
 
-def test_probe_rechecks_after_reserve_and_does_not_count_unsent_attempt(db, monkeypatch):
+def test_probe_rechecks_after_reserve_and_does_not_count_unsent_attempt(db, monkeypatch, caplog):
     monkeypatch.setenv("ECHO_PAID_ACCESS", "observe")
     cid, _ = probes.approved_panel(db)
     boss = probes.make_user(db)
@@ -58,6 +59,31 @@ def test_probe_rechecks_after_reserve_and_does_not_count_unsent_attempt(db, monk
     assert run.status == "failed"
     assert [row.outcome for row in probes.spent_rows(db, run)] == ["not_sent"]
     ask.assert_not_called()
+    assert "нет допуска к работе (work_unavailable)" in caplog.text
+
+
+def test_lost_payment_between_questions_keeps_first_answer_and_logs_only_the_reason(db, monkeypatch, caplog):
+    monkeypatch.setenv("ECHO_PAID_ACCESS", "enforce")
+    monkeypatch.setattr(service_package, "today", lambda: START)
+    cid, _ = probes.approved_panel(db)
+    probes.set_limits(db, probes.make_user(db))
+    client = db.get(Client, cid)
+    make_pkg(db, client, START, term=1)
+    payment = pay(db, client)
+    run = probes.new_run(db, cid)
+
+    def answer_during_void(_question):
+        payment.voided_at, payment.void_reason = now(), "Ошибка платежа"
+        db.commit()
+        return probes.Answer(text="Ответ на первый вопрос")
+
+    provider = probes.FakeProvider(script=[answer_during_void])
+    assert ai_probe_runner.execute_run(db, run, provider, notify=probes.Notes()) == "work_unavailable"
+    assert run.status == "failed" and len(provider.calls) == 1
+    assert [row.outcome for row in probes.spent_rows(db, run)] == ["answered"]
+    assert list(db.scalars(select(AiProbeAnswer.status).where(AiProbeAnswer.run_id == run.id))) == ["ok"]
+    warnings = [r.getMessage() for r in caplog.records if r.name == "echo_api.ai_probe" and r.levelname == "WARNING"]
+    assert warnings == ["ai_probe: замер fake прерван, нет допуска к работе (work_unavailable)"]
 
 
 def test_edit_stops_before_proposal_read_and_before_approval(db, monkeypatch):

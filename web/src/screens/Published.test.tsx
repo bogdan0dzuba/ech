@@ -124,6 +124,51 @@ describe("вышедшие материалы", () => {
     expect(getVisits).toHaveBeenCalledWith("28");
   });
 
+  it("фильтрует дату по Москве, сохраняя дату снимка UTC для визитов", async () => {
+    const url = "https://v.example/late";
+    show({ site_host: "v.example", items: [
+      { article_id: "a1", title: "Ночная статья", channel: "site", manual: true, published_at: "2026-12-10T21:30:00Z", url, host: "v.example", withdrawn: false },
+    ] }, NONE, vi.fn(), vi.fn().mockResolvedValue({
+      status: "ok", period: "28", from: "2026-12-01", to: "2026-12-28", reason: null,
+      items: [{ article_id: "a1", url, published_on: "2026-12-10", visits: 4 }],
+    }));
+    await screen.findByText("Ночная статья");
+    expect(screen.getByText(/11\.12\.2026/)).toBeTruthy();
+    await userEvent.type(screen.getByLabelText("Дата выхода с"), "2026-12-11");
+    await userEvent.type(screen.getByLabelText("Дата выхода по"), "2026-12-11");
+    await userEvent.click(screen.getByRole("button", { name: "Загрузить визиты" }));
+    expect(await screen.findByText("Визиты из поиска: 4")).toBeTruthy();
+  });
+
+  it("при сбое визитов не выдает отсутствие публикаций и позволяет повторить", async () => {
+    const url = "https://v.example/a";
+    const visits = vi.fn().mockRejectedValueOnce(new Error("boom")).mockResolvedValueOnce({
+      status: "ok", period: "28", from: "2026-12-01", to: "2026-12-28", reason: null,
+      items: [{ article_id: "a1", url, published_on: "2026-12-10", visits: 2 }],
+    });
+    show({ site_host: "v.example", items: [
+      { article_id: "a1", title: "Статья", channel: "site", manual: true, published_at: "2026-12-10T09:00:00Z", url, host: "v.example", withdrawn: false },
+    ] }, NONE, vi.fn(), visits);
+    await userEvent.click(await screen.findByRole("button", { name: "Загрузить визиты" }));
+    await screen.findByText("Не удалось загрузить визиты.");
+    await userEvent.type(screen.getByLabelText("Минимум визитов"), "1");
+    expect(screen.queryByText("По выбранным условиям публикаций нет.")).toBeNull();
+    await userEvent.click(screen.getByRole("button", { name: "Повторить загрузку визитов" }));
+    expect(await screen.findByText("Визиты из поиска: 2")).toBeTruthy();
+    expect(visits).toHaveBeenCalledTimes(2);
+  });
+
+  it("показывает ошибку обратного диапазона дат", async () => {
+    show({ site_host: "v.example", items: [
+      { article_id: "a1", title: "Статья", channel: "site", manual: true, published_at: "2026-12-10T09:00:00Z", url: "https://v.example/a", host: "v.example", withdrawn: false },
+    ] });
+    await screen.findByRole("link", { name: "Статья" });
+    await userEvent.type(screen.getByLabelText("Дата выхода с"), "2026-12-12");
+    await userEvent.type(screen.getByLabelText("Дата выхода по"), "2026-12-10");
+    expect(screen.getByRole("alert").textContent).toContain("Дата начала");
+    expect(screen.queryByText("По выбранным условиям публикаций нет.")).toBeNull();
+  });
+
   it("не присваивает визиты другому материалу по совпадающему адресу и дате", async () => {
     const base = { channel: "site", manual: true, published_at: "2026-10-01T09:00:00Z", url: "https://v.example/shared", host: "v.example", withdrawn: false };
     show({ site_host: "v.example", items: [{ ...base, article_id: "a1", title: "Первая" }, { ...base, article_id: "a2", title: "Вторая" }] }, NONE, vi.fn(), vi.fn().mockResolvedValue({ status: "ok", period: "28", from: "2026-11-01", to: "2026-11-28", reason: null, items: [{ article_id: "a1", url: base.url, published_on: "2026-10-01", visits: 4 }] }));

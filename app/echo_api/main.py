@@ -45,6 +45,7 @@ from echo_api import (
     company_profile_routes,
     crypto,
     deletion_routes,
+    domain_move_routes,
     echo_results_routes,
     email_routes,
     finance_routes,
@@ -219,6 +220,7 @@ app.include_router(cost_routes.router)
 app.include_router(credit_routes.router)
 app.include_router(org_routes.router)
 app.include_router(sales_routes.router)
+app.include_router(domain_move_routes.router)
 app.include_router(proposal_routes.router)
 app.include_router(finance_payment_routes.router)  # статусы и оплаты клиентов (Issue #93)
 app.include_router(finance_ledger_routes.router)  # ДДС, приходы по клиентам, операции, статьи (Issue #69)

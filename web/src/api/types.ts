@@ -1813,6 +1813,7 @@ export interface FinCommerce {
 }
 /** Сводка раздела «Финансы». Даты относятся к текущему месяцу по Москве. */
 export interface BusinessSummary {
+  history_missing?: number | null;
   pause_missing?: number | null;
   paid_organizations?: number | null;
   covered_without_organization?: number | null;
@@ -3288,9 +3289,12 @@ export type PublishConnectionCheck = PublishConnection & {
   check: { ran: boolean; kind: "repo" | "wordpress" | "blog" | null; error: string | null; problem: string | null };
 };
 
+export type DomainMoveTarget = { id: string; url: string };
+export type DomainMoveAction = { expected_url: string; project_id: string; url: string; confirmed: true };
+export type DomainMoveRequest = { expected_url: string; url: string; reason: "relocation" | "correction" | "new_site"; confirmed: true };
 export interface OrganizationData {
   today: string;
-  organizations: { id: string; label: string; sites: number; covered_today: number; mrr_minor: number | null; price_missing: number }[];
+  organizations: { id: string; label: string; version?: string | null; sites: number; covered_today: number; mrr_minor: number | null; price_missing: number }[];
   projects: { id: string; name: string; site_url: string | null; slug: string; organization_id: string | null;
     link_id: string | null; covered: boolean; mrr_minor: number | null; active: boolean }[];
   history: { client_id: string; organization_id: string; started_at: string; ended_at: string | null }[];
@@ -3308,7 +3312,7 @@ export interface AuditProposal {
   id: string; version: number; status: "draft" | "approved"; created_at: string; author: string;
   approved_at: string | null; approved_by: string | null; source: AuditProposalSource; content: AuditProposalContent;
 }
-export interface AuditProposalList { enabled: boolean; items: AuditProposal[]; source: AuditProposalSource }
+export interface AuditProposalList { enabled: boolean; lead_at: string; items: AuditProposal[]; source: AuditProposalSource }
 export interface LeadAttribution {
   enabled: boolean;
   total: number;
@@ -3323,6 +3327,7 @@ export interface LeadAttribution {
 }
 export interface Api {
   listOrganizations(): Promise<OrganizationData>;
+  renameOrganization(id: string, input: { label: string; expected_version: string | null }): Promise<OrganizationData>;
   createOrganization(label: string): Promise<OrganizationData>;
   setOrganization(clientId: string, input: { organization_id: string | null; expected_link_id: string | null; confirmed: boolean }): Promise<OrganizationData>;
   getProfitability(month: string, byArticles: boolean): Promise<ProfitabilityReport>;
@@ -3332,7 +3337,7 @@ export interface Api {
   getSale(id: string): Promise<SaleDetail>;
   recordSale(id: string, input: SaleInput): Promise<SaleDetail>;
   listAuditProposals(leadId: string): Promise<AuditProposalList>;
-  createAuditProposal(leadId: string, content: AuditProposalContent): Promise<AuditProposal>;
+  createAuditProposal(leadId: string, content: AuditProposalContent, expectedLeadAt: string): Promise<AuditProposal>;
   approveAuditProposal(leadId: string, proposalId: string): Promise<AuditProposal>;
   listLeadAttribution(): Promise<LeadAttribution>;
   assignLeadCredit(input: { expected_link: string; payment_id: string; report_id: string; expected_version: string | null; reason: string }): Promise<{ id: string }>;
@@ -3685,13 +3690,13 @@ export interface Api {
   /** GET /api/admin/audit-leads (раздел «Заявки аудита»): список с замаскированными контактами и счетчиками. */
   listAuditLeads(q?: AuditLeadQuery): Promise<AuditLeadPage>;
   /** POST /api/admin/audit-leads/{id}/contact: контакт целиком; каждый показ пишется в журнал действий. */
-  revealAuditLead(id: string): Promise<LeadContact>;
+  revealAuditLead(id: string, expectedLeadAt: string): Promise<LeadContact>;
   /** Полный PDF по телефонной заявке. Не отправляет файл и не меняет статус. */
-  getAuditLeadPdf(id: string): Promise<Blob>;
+  getAuditLeadPdf(id: string, expectedLeadAt: string): Promise<Blob>;
   /** POST /api/admin/audit-leads/{id}/status: new -> in_work -> done, назад нельзя. */
-  setAuditLeadStatus(id: string, status: "in_work" | "done"): Promise<AuditLead>;
+  setAuditLeadStatus(id: string, status: "in_work" | "done", expectedLeadAt: string): Promise<AuditLead>;
   /** POST /api/admin/audit-leads/{id}/erase: удалить заявку (отзыв согласия). */
-  eraseAuditLead(id: string, input?: LeadEraseInput): Promise<LeadErase>;
+  eraseAuditLead(id: string, input: LeadEraseInput, expectedLeadAt: string): Promise<LeadErase>;
   /** POST /api/admin/audit-leads/erase-by-contact: удалить все заявки человека по его контакту. */
   eraseAuditLeadsByContact(kind: "telegram" | "phone", value: string, receivedOn?: string): Promise<LeadErase>;
   /** GET /api/admin/audit-consent: версия согласия, при которой сбор контактов включен, и чего не хватает. */
@@ -3703,6 +3708,10 @@ export interface Api {
   /** GET /api/admin/clients (admin с открытым разделом «Клиенты», super_admin). */
   listClients(query?: AdminClientsQuery): Promise<AdminClientList>;
   /** GET /api/admin/clients/{id}/overview (раздел «Клиенты»): карточка клиента. */
+  getDomainMove(id: string): Promise<{ available: boolean; pending: DomainMoveTarget | null }>;
+  prepareDomainMove(id: string, input: DomainMoveRequest): Promise<DomainMoveTarget>;
+  activateDomainMove(id: string, input: DomainMoveAction): Promise<DomainMoveTarget>;
+  cancelDomainMove(id: string, input: DomainMoveAction): Promise<DomainMoveTarget>;
   getClientOverview(clientId: string): Promise<AdminClientCard>;
   /** GET /api/admin/clients/{id}/company-profile (решение 935, раздел 6.6): «О компании» клиента для админа и поддержки. 404 feature_off: не включено для клиента. */
   getAdminCompanyProfile(clientId: string): Promise<AdminCompanyProfile>;

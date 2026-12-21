@@ -19,6 +19,13 @@ describe("Сравнение визитов", () => {
     expect(within(region).getByText("3")).toBeTruthy();
     expect(within(region).queryByText("99")).toBeNull();
     expect(region.textContent).toContain("01.11.2026 - 28.11.2026");
+    expect(region.textContent).toContain("Последний сбор: нет данных");
+  });
+
+  it("указывает дату сбора отдельно от периода чисел", () => {
+    const data = { ...traffic([line("search_yandex", 1), line("search_google", 1), line("search_other", 0), line("ai", 0)]), fetched_at: "2026-12-01T10:00:00Z" };
+    render(<VisitComparison traffic={data} />);
+    expect(screen.getByText("Последний сбор: 01.12.2026.")).toBeTruthy();
   });
 
   it("не подставляет ноль вместо отсутствующего источника", () => {

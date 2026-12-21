@@ -14,6 +14,7 @@ export function VisitComparison({ traffic }: { traffic: TrafficSources }) {
     <section className="card stack" aria-labelledby="visit-comparison">
       <h2 id="visit-comparison">Сравнить визиты</h2>
       <p className="small muted">Яндекс Метрика, визиты без роботов. Период: {periodRange(traffic.period, fmtDate)}.</p>
+      <p className="small muted">Последний сбор: {fmtDate(traffic.fetched_at)}.</p>
       <dl className="health-items">
         <div className="health-item"><dt>Все визиты</dt><dd>{fmtValue(traffic.total?.visits)}</dd></div>
         <div className="health-item"><dt>Из поиска</dt><dd>{fmtValue(search)}</dd></div>

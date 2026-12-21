@@ -27,11 +27,15 @@ pdf_limiter = audit_service.MemoryLimiter(*audit_service.LIMIT_PDF[0])
 NO_STORE = {"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"}
 
 
-class StatusIn(BaseModel):
-    status: StrictStr = Field(max_length=12)
+class LeadActionIn(BaseModel):
+    expected_lead_at: StrictStr | None = None
 
 
-class EraseIn(BaseModel):
+class StatusIn(LeadActionIn):
+    status: StrictStr | None = Field(default=None, max_length=12)
+
+
+class EraseIn(LeadActionIn):
     reason: StrictStr = Field("revocation", max_length=16)
     received_on: date | None = None  # дата получения отзыва (по умолчанию сегодня): от нее считаются 10 рабочих дней
 
@@ -88,20 +92,23 @@ def leads_erase_by_contact(body: EraseByContactIn, admin: Admin = Depends(requir
 
 
 @router.post("/audit-leads/{report_id}/contact")
-def lead_contact(report_id: str, admin: Admin = Depends(require_leads), db: Session = Depends(get_db)):
+def lead_contact(report_id: str, body: LeadActionIn | None = None,
+                 admin: Admin = Depends(require_leads), db: Session = Depends(get_db)):
     try:
-        return reply(audit_leads.reveal(db, admin.user, _id(report_id)))
+        return reply(audit_leads.reveal(db, admin.user, _id(report_id),
+                                       expected_lead_at=body.expected_lead_at if body else None))
     except LeadError as exc:
         return fail(exc)
 
 
 @router.post("/audit-leads/{report_id}/pdf")
-def lead_pdf(report_id: str, admin: Admin = Depends(require_leads), db: Session = Depends(get_db)):
+def lead_pdf(report_id: str, body: LeadActionIn | None = None,
+             admin: Admin = Depends(require_leads), db: Session = Depends(get_db)):
     """Полный отчет по телефонной заявке. В работу ее берут до скачивания, чтобы посетитель
     уже не мог заменить контакт. Для PDF достаточно результатов публичной проверки сайта.
     """
     try:
-        row = audit_leads.active_lead(db, _id(report_id))
+        row = audit_leads.lead_for_action(db, _id(report_id), body.expected_lead_at if body else None)
         if row.contact_kind != "phone" or row.lead_status not in ("in_work", "done"):
             raise LeadError("pdf_unavailable", 409)
         if row.status != "done" or not row.result:
@@ -125,17 +132,23 @@ def lead_pdf(report_id: str, admin: Admin = Depends(require_leads), db: Session 
 
 
 @router.post("/audit-leads/{report_id}/status")
-def lead_status(report_id: str, body: StatusIn, admin: Admin = Depends(require_leads), db: Session = Depends(get_db)):
+def lead_status(report_id: str, body: StatusIn | None = None,
+                admin: Admin = Depends(require_leads), db: Session = Depends(get_db)):
+    body = body or StatusIn()
     try:
-        return reply(audit_leads.set_status(db, admin.user, _id(report_id), body.status))
+        return reply(audit_leads.set_status(db, admin.user, _id(report_id), body.status,
+                                           expected_lead_at=body.expected_lead_at))
     except LeadError as exc:
         return fail(exc)
 
 
 @router.post("/audit-leads/{report_id}/erase")
-def lead_erase(report_id: str, body: EraseIn, admin: Admin = Depends(require_leads), db: Session = Depends(get_db)):
+def lead_erase(report_id: str, body: EraseIn | None = None,
+               admin: Admin = Depends(require_leads), db: Session = Depends(get_db)):
+    body = body or EraseIn()
     try:
-        return reply(audit_leads.erase(db, admin.user, _id(report_id), body.reason, body.received_on))
+        return reply(audit_leads.erase(db, admin.user, _id(report_id), body.reason, body.received_on,
+                                       expected_lead_at=body.expected_lead_at))
     except LeadError as exc:
         return fail(exc)
 

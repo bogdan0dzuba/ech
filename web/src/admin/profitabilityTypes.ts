@@ -5,6 +5,7 @@ export type CostInput = { existing_cost_id: string; fin_transaction_id: string }
   client_id: string | null;
   fin_transaction_id: string | null;
   operation_key: string;
+  confirm_similar?: boolean;
   kind: CostKind;
   occurred_on: string;
   amount_minor: number;

@@ -1,5 +1,6 @@
 // Замер Actions 50520148917, мс с подготовкой и очисткой. Для manualPublish вычтено ожидание отсутствующего main (30 с).
 export const timings = {
+  "domainMove": {"iphone13": 5000, "desktop": 5000},
   "admin": {"iphone13": 3966, "desktop": 3384},
   "adminClients": {"iphone13": 15675, "desktop": 13040},
   "adminFinance": {"iphone13": 3435, "desktop": 2223},

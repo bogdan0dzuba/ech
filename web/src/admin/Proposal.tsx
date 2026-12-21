@@ -9,7 +9,8 @@ import {
   type AuditProposalSource,
 } from "../api/types";
 import { Banner, LoadingBlock } from "../ui/kit";
-import { fmtDateTime } from "./aiKeys";
+import { fmtDateTime, isReauth } from "./aiKeys";
+import { TotpReauth } from "./Totp";
 
 const EMPTY: AuditProposalContent = {
   package: "", prerequisites: "", validity: "",
@@ -64,6 +65,10 @@ function errorText(error: unknown) {
   }
   return "Не удалось выполнить действие. Повторите попытку.";
 }
+
+const staleAccess = (error: unknown) => error instanceof ApiRequestError && [401, 403, 404, 409, 410].includes(error.status);
+const staleMessage = "Заявка изменилась или больше недоступна. Черновик и прежние данные закрыты. Вернитесь к списку заявок и откройте актуальную заявку.";
+const sameLead = (a: string | null | undefined, b: string | null | undefined) => Boolean(a && b && a === b);
 
 function Evidence({ source, area }: { source: AuditProposalSource; area: "search" | "ai" }) {
   const findings = source.findings.filter((finding) => finding.area === area);
@@ -127,51 +132,85 @@ function ProposalDocument({ proposal }: { proposal: AuditProposal }) {
   );
 }
 
-function ProposalForLead({ leadId }: { leadId: string }) {
+type Rejection = { onRejected?: (error: unknown) => void };
+
+function ProposalForLead({ leadId, leadAt, onRejected }: { leadId: string; leadAt: string | null } & Rejection) {
   const api = useApi();
   const paper = useRef<HTMLElement>(null);
   const [data, setData] = useState<AuditProposalList | null>(null);
   const [versionId, setVersionId] = useState("");
   const [form, setForm] = useState<AuditProposalContent | null>(null);
   const [confirmed, setConfirmed] = useState(false);
+  const [reauth, setReauth] = useState(false);
+  const restoreVersion = useRef<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [attempt, setAttempt] = useState(0);
   const version = data?.items.find((item) => item.id === versionId);
 
+  const mounted = useRef(false);
   useEffect(() => {
+    mounted.current = true;
+    return () => { mounted.current = false; };
+  }, []);
+
+  function invalidate(failure?: unknown) {
+    if (!mounted.current) return;
+    if (failure instanceof ApiRequestError && [401, 403].includes(failure.status)) onRejected?.(failure);
+    else onRejected?.(new ApiRequestError("lead_changed", 409));
+    setData(null);
+    setForm(null);
+    setVersionId("");
+    restoreVersion.current = null;
+    setConfirmed(false);
+  }
+
+  useEffect(() => {
+    if (reauth) return;
     let active = true;
     void api.listAuditProposals(leadId).then((list) => {
       if (!active) return;
+      const requested = restoreVersion.current;
+      if (!sameLead(list.lead_at, leadAt) ||
+          (requested && (!list.enabled || !list.items.some((item) => item.id === requested)))) {
+        invalidate();
+        setError(staleMessage);
+        return;
+      }
       setData(list);
-      setVersionId(list.items[0]?.id ?? "");
+      setVersionId(requested ?? list.items[0]?.id ?? "");
+      restoreVersion.current = null;
       setForm(list.enabled && !list.items.length ? EMPTY : null);
     }).catch((failure) => {
-      if (active) setError(errorText(failure));
+      if (active) {
+        if (staleAccess(failure)) invalidate(failure);
+        setError(staleAccess(failure) ? staleMessage : errorText(failure));
+      }
     });
     return () => { active = false; };
-  }, [api, leadId, attempt]);
+  }, [api, leadId, leadAt, attempt, reauth]);
 
   async function save(event: FormEvent) {
     event.preventDefault();
-    if (!form || busy) return;
+    if (!form || !data || !sameLead(data.lead_at, leadAt) || busy) return;
     setBusy(true);
     setError("");
     try {
-      const saved = await api.createAuditProposal(leadId, form);
+      const saved = await api.createAuditProposal(leadId, form, data.lead_at);
       setData((current) => current && { ...current, items: [saved, ...current.items] });
       setVersionId(saved.id);
       setConfirmed(false);
       setForm(null);
     } catch (failure) {
-      setError(errorText(failure));
+      if (staleAccess(failure)) invalidate(failure);
+      setError(staleAccess(failure) ? staleMessage : errorText(failure));
     } finally {
       setBusy(false);
     }
   }
 
   async function approve() {
-    if (busy || !confirmed || version?.status !== "draft") return;
+    if (busy || reauth || !confirmed || version?.status !== "draft" || !sameLead(data?.lead_at, leadAt)) return;
     setBusy(true);
     setError("");
     try {
@@ -179,7 +218,16 @@ function ProposalForLead({ leadId }: { leadId: string }) {
       setData((current) => current && { ...current, items: current.items.map((item) => item.id === saved.id ? saved : item) });
       setConfirmed(false);
     } catch (failure) {
-      setError(errorText(failure));
+      if (isReauth(failure)) {
+        // После подтверждения входа заново сверяем заявку и выбранную версию, без повтора утверждения.
+        restoreVersion.current = version.id;
+        setConfirmed(false);
+        setData(null);
+        setReauth(true);
+        return;
+      }
+      if (staleAccess(failure)) invalidate(failure);
+      setError(staleAccess(failure) ? staleMessage : errorText(failure));
     } finally {
       setBusy(false);
     }
@@ -199,9 +247,10 @@ function ProposalForLead({ leadId }: { leadId: string }) {
     try {
       // Перед печатью заново проверяем право, ключ заявки, отзыв согласия и срок хранения.
       const current = await api.listAuditProposals(leadId);
-      if (!current.enabled || !current.items.some((item) => item.id === version.id && item.status === "approved")) {
+      if (!sameLead(current.lead_at, data?.lead_at) || !current.enabled || !current.items.some((item) => item.id === version.id && item.status === "approved")) {
         tab.close();
-        setError("Эта версия коммерческого предложения больше недоступна.");
+        invalidate();
+        setError(staleMessage);
         return;
       }
       if (tab.closed) return;
@@ -219,7 +268,8 @@ function ProposalForLead({ leadId }: { leadId: string }) {
       tab.print();
     } catch (failure) {
       tab.close();
-      setError(errorText(failure));
+      if (staleAccess(failure)) invalidate(failure);
+      setError(staleAccess(failure) ? staleMessage : errorText(failure));
     } finally {
       setBusy(false);
     }
@@ -229,7 +279,15 @@ function ProposalForLead({ leadId }: { leadId: string }) {
     <section className="card stack" aria-label="Коммерческое предложение">
       <h2>Коммерческое предложение</h2>
       {error && <Banner kind="warn">{error}</Banner>}
-      {!data && (error ? <button className="btn" type="button" onClick={() => {
+      {reauth && (
+        <TotpReauth
+          text="Чтобы утвердить предложение, подтвердите вход кодом из приложения."
+          hint="После этого еще раз проверьте выбранную версию и подтвердите условия."
+          offText="Чтобы утвердить предложение, войдите заново и проверьте выбранную версию."
+          onDone={() => setReauth(false)}
+        />
+      )}
+      {!reauth && !data && (error ? <button className="btn" type="button" onClick={() => {
         setError("");
         setAttempt((n) => n + 1);
       }}>Загрузить снова</button> : <LoadingBlock rows={2} label="Загружаем предложения" />)}
@@ -316,8 +374,8 @@ function ProposalForLead({ leadId }: { leadId: string }) {
   );
 }
 
-export default function Proposal({ lead }: { lead: AuditLead }) {
+export default function Proposal({ lead, onRejected }: { lead: AuditLead } & Rejection) {
   if (lead.contact_kind !== "phone" || !["in_work", "done"].includes(lead.status ?? "") || lead.report_status !== "done")
     return null;
-  return <ProposalForLead key={lead.id} leadId={lead.id} />;
+  return <ProposalForLead key={`${lead.id}:${lead.lead_at ?? ""}`} leadId={lead.id} leadAt={lead.lead_at} onRejected={onRejected} />;
 }

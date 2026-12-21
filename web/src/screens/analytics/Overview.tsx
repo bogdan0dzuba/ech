@@ -56,7 +56,7 @@ export function Overview({ period, range, system, scope, google, support, openTa
       {scope !== "site" ? (
         <p className="small muted" data-role="wc-note">«Что изменилось и что делать» считается по всему сайту: блок виден при «Весь сайт».</p>
       ) : (
-        <WhatChanged period={period} range={range} system={system} />
+        <WhatChanged period={period} range={range} system={support ? "yandex" : system} />
       )}
       {/* оперативные числа (решение 937): сегодня, вчера, 7 дней, предварительные; отдельно от чисел периода ниже */}
       {scope === "site" && (
@@ -403,7 +403,7 @@ function SourcesMini({ period, range, system, scope, support, openTab }: { perio
 
 function SourceBars({ t, system }: { t: TrafficSources; system: System }) {
   const blocked = trafficBlocked(t);
-  if (blocked) return <p className="small">{blocked}</p>;
+  if (blocked) return <p className="small">{blocked}{needsConnectLink({ status: t.status, reason: t.reason }) && <> <Link to="/connect">Открыть «Подключения»</Link></>}</p>;
   // при «Яндекс» и «Google» только строка поиска этой системы (визиты по последнему переходу Метрики, решение 879)
   const engine = system === "all" ? null : ENGINE_ROW[system];
   const total = t.total?.visits ?? null;
@@ -411,7 +411,7 @@ function SourceBars({ t, system }: { t: TrafficSources; system: System }) {
     .filter((r) => (engine ? r.key === engine : r.visits !== null && r.visits > 0))
     .sort((a, b) => (b.visits ?? 0) - (a.visits ?? 0))
     .slice(0, 6);
-  if (!rows.length) return <p className="small">За этот период визитов нет.</p>;
+  if (!rows.length) return <p className="small">{total === 0 ? "За этот период визитов нет." : "Нет данных о распределении визитов по источникам."}</p>;
   const max = engine ? Math.max(total ?? 0, rows[0].visits ?? 0, 1) : Math.max(...rows.map((r) => r.visits ?? 0), 1);
   return (
     <>
@@ -431,7 +431,7 @@ function SourceBars({ t, system }: { t: TrafficSources; system: System }) {
         {engine
           ? `Яндекс Метрика: визиты людей из поиска ${system === "google" ? "Google" : "Яндекса"} (это визиты на сайт, а не показы в поиске). Остальные источники при «Все системы».`
           : `Яндекс Метрика, визиты людей${total !== null ? `, всего ${fmtValue(total)}` : ""}.`}{" "}
-        {t.period ? periodRange(t.period, fmtDate) : ""}
+        {t.period ? periodRange(t.period, fmtDate) : ""}. Последний сбор: {fmtDate(t.fetched_at)}.
       </p>
     </>
   );

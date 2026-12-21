@@ -15,6 +15,7 @@ import { useClientPayments } from "./useClientPayments";
 import { activityText, ARTICLE_STATUS, ASK_EMAIL_TEXT, countsText, domainOf, loginText, nextActionText, OWNER_STATE, ownerStateOf, problemWhere, PROGRESS_WHO, PUB_STATUS, publishFixText, publishLabel, reasonText, SOURCE, sourceLook, STAGE, whenText } from "./view";
 
 import "../../styles/clients.css";
+import DomainMove from "./DomainMove";
 import { CompanyProfileAdmin } from "./CompanyProfileAdmin";
 
 const WHO = { client: "Ждем клиента", team: "За Echo AI", none: "Все в порядке" } as const;
@@ -117,6 +118,9 @@ export default function ClientCard({ id }: { id: string }) {
       </Section>
 
       <Section title="Действия">
+        {me && hasSection(me, "clients") && hasSection(me, "finance") && (
+          <DomainMove key={id + ":" + (c.site?.url ?? "")} id={id} url={c.site?.url ?? ""} />
+        )}
         <ClientActions row={c.row} canRename={c.can_rename_slug} onChanged={q.retry} />
       </Section>
     </div>

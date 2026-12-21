@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type FormEvent } from "react";
+import { useLayoutEffect, useRef, useState, type FormEvent } from "react";
 import { Link } from "react-router-dom";
 import { useApi } from "../api/context";
 import { ApiRequestError, type AuditLead } from "../api/types";
@@ -79,6 +79,7 @@ export function SalesSummary({ index, id }: { index: ActiveSales; id: string }) 
 function errorMessage(e: unknown) {
   if (e instanceof ApiRequestError) {
     switch (e.code) {
+      case "lead_changed":
       case "stale_sale":
       case "already_linked": return "Заявка изменилась в другой вкладке. Обновите список перед продолжением.";
       case "bad_result": return "Для повторного звонка укажите дату. Для отказа выберите причину.";
@@ -91,8 +92,8 @@ function errorMessage(e: unknown) {
   return leadErrorText(e);
 }
 
-export default function SalesPanel({ lead, index, close, refresh }: {
-  lead: AuditLead; index: ActiveSales; close: () => void; refresh: () => void;
+export default function SalesPanel({ lead, index, close, refresh, onRejected }: {
+  lead: AuditLead; index: ActiveSales; close: () => void; refresh: () => void; onRejected?: (e: unknown) => void;
 }) {
   const api = useApi();
   const heading = useRef<HTMLHeadingElement>(null);
@@ -105,27 +106,47 @@ export default function SalesPanel({ lead, index, close, refresh }: {
   const [reason, setReason] = useState<SaleReason | "">("");
   const [project, setProject] = useState("");
 
-  useEffect(() => {
-    let closed = false;
+  const generation = useRef(0);
+  useLayoutEffect(() => {
+    const current = ++generation.current;
+    setDetail(null);
+    setError(null);
+    setBusy(false);
+    setProject("");
+    setResult("");
+    setReason("");
     heading.current?.focus();
     void api.getSale(lead.id).then((value) => {
-      if (closed) return;
+      if (generation.current !== current) return;
+      if (!lead.lead_at || value.lead_at !== lead.lead_at) {
+        const changed = new ApiRequestError("lead_changed", 409);
+        setError(changed);
+        onRejected?.(changed);
+        return;
+      }
       const last = value.events[0];
       setDetail(value);
       setOwner(last?.owner_id && index.staff.includes(last.owner_id) ? last.owner_id : index.me);
       setNext(last?.next_on ?? "");
-    }, (e) => { if (!closed) setError(e); });
-    return () => { closed = true; };
-  }, [api, lead.id, index]);
+    }, (e) => {
+      if (generation.current !== current) return;
+      setError(e);
+      onRejected?.(e);
+    });
+    return () => { generation.current++; };
+  }, [api, lead.id, lead.lead_at, index, onRejected]);
 
   async function save(input: SaleInput) {
-    if (busy) return;
+    if (busy || !detail || detail.lead_at !== lead.lead_at) return;
+    const current = generation.current;
     setBusy(true);
     try {
       await api.recordSale(lead.id, input);
-      refresh();
+      if (generation.current === current) refresh();
     } catch (e) {
+      if (generation.current !== current) return;
       setDetail(null);
+      onRejected?.(e);
       setError(e);
       setBusy(false);
     }
@@ -134,7 +155,8 @@ export default function SalesPanel({ lead, index, close, refresh }: {
   const revision = detail?.events[0]?.revision ?? null;
   function submit(e: FormEvent) {
     e.preventDefault();
-    const base = { owner_id: owner, next_on: result === "declined" ? null : next || null, revision };
+    if (!detail) return;
+    const base = { expected_lead_at: detail.lead_at, owner_id: owner, next_on: result === "declined" ? null : next || null, revision };
     void save(result ? { ...base, kind: "contact", result, reason: result === "declined" ? reason || null : null }
       : { ...base, kind: "plan" });
   }
@@ -185,7 +207,7 @@ export default function SalesPanel({ lead, index, close, refresh }: {
           {detail.project_id ? (
             <div className="row">
               <Link to={`/admin/clients/${encodeURIComponent(detail.project_id)}`}>Открыть карточку проекта · {detail.project_id.slice(0, 8)}</Link>
-              <button className="btn sm" disabled={busy} onClick={() => void save({ kind: "unlink", revision })}>Снять связь</button>
+              <button className="btn sm" disabled={busy} onClick={() => void save({ kind: "unlink", revision, expected_lead_at: detail.lead_at })}>Снять связь</button>
             </div>
           ) : (
             <div className="row">
@@ -195,7 +217,7 @@ export default function SalesPanel({ lead, index, close, refresh }: {
                   {detail.projects?.map((p) => <option key={p.id} value={p.id}>{p.domain ?? "Сайт не указан"} · {p.id.slice(0, 8)}</option>)}
                 </select>
               </label>
-              <button className="btn sm" disabled={busy || !project} onClick={() => void save({ kind: "link", project_id: project, revision })}>
+              <button className="btn sm" disabled={busy || !project} onClick={() => void save({ kind: "link", project_id: project, revision, expected_lead_at: detail.lead_at })}>
                 Подтвердить связь
               </button>
             </div>
@@ -220,7 +242,7 @@ export default function SalesPanel({ lead, index, close, refresh }: {
         </div>
       )}
       {detail && lead.contact_kind === "phone" && (detail.status === "in_work" || detail.status === "done") && (
-        <Proposal lead={lead} />
+        <Proposal lead={lead} onRejected={onRejected} />
       )}
     </section>
   );

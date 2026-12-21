@@ -5,7 +5,7 @@ import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import func, select, text
 from sqlalchemy.exc import DBAPIError
-from test_admin_team import login_as, user
+from test_admin_team import age, login_as, user
 from test_audit_leads import H, make_lead, row
 from test_audit_leads import boss as boss
 
@@ -57,7 +57,8 @@ def path(rid):
 
 
 def create(boss, rid, content=CONTENT):
-    response = boss.post(path(rid), json=content, headers=H)
+    stamp = boss.get(path(rid)).json()["lead_at"]
+    response = boss.post(path(rid), json={**content, "expected_lead_at": stamp}, headers=H)
     assert response.status_code == 201, response.text
     return response.json()
 
@@ -105,6 +106,25 @@ def test_snapshot_and_manual_approval_without_contact_or_raw_audit(boss, db, ena
     db.rollback()
 
 
+def test_only_approval_requires_fresh_login(boss, db, enabled):
+    rid = report(db)
+    age(db, minutes=11)
+    draft = create(boss, rid)
+    approve = f"{path(rid)}/{draft['id']}/approve"
+    refused = boss.post(approve, headers=H)
+    assert (refused.status_code, refused.json()) == (403, {"error": "reauth_required"})
+    assert boss.get(path(rid)).json()["items"] == [draft]
+    approvals = select(func.count()).select_from(PlatformAuditLog).where(
+        PlatformAuditLog.action == "audit_proposal.approve",
+    )
+    assert db.scalar(approvals) == 0
+
+    age(db, minutes=1)
+    approved = boss.post(approve, headers=H)
+    assert approved.status_code == 200 and approved.json()["approved_by"] == draft["author"]
+    assert db.scalar(approvals) == 1
+
+
 def test_source_uses_saved_diagnostics_and_versions_keep_their_snapshot(boss, db, enabled):
     rid = report(db)
     audit = row(db, rid)
@@ -136,21 +156,35 @@ def test_source_uses_saved_diagnostics_and_versions_keep_their_snapshot(boss, db
     assert listed["items"] == [approved]
 
 
+def test_new_lead_on_same_report_rejects_unsaved_proposal(boss, db, enabled):
+    rid = report(db)
+    original = boss.get(path(rid)).json()["lead_at"]
+    assert boss.post(path(rid), json=CONTENT, headers=H).status_code == 422
+    row(db, rid).lead_at = datetime.now(UTC)
+    db.commit()
+    stale = boss.post(path(rid), json={**CONTENT, "expected_lead_at": original}, headers=H)
+    assert stale.status_code == 409 and stale.json() == {"error": "lead_changed"}
+    assert boss.get(path(rid)).json()["items"] == []
+    assert create(boss, rid)["content"] == CONTENT
+
+
 def test_proposals_off_and_validation(boss, db, monkeypatch):
     monkeypatch.delenv("ECHO_SALES_WORKSPACE", raising=False)
     rid = report(db)
     response = boss.get(path(rid))
     assert response.status_code == 200 and response.json()["enabled"] is False
-    assert boss.post(path(rid), json=CONTENT, headers=H).json() == {"error": "proposals_disabled"}
+    disabled = boss.post(path(rid), json={**CONTENT, "expected_lead_at": "previous"}, headers=H)
+    assert disabled.json() == {"error": "proposals_disabled"}
     assert db.scalar(select(func.count()).select_from(AuditProposal)) == 0
 
     monkeypatch.setenv("ECHO_SALES_WORKSPACE", "on")
+    response_stamp = response.json()["lead_at"]
     for invalid in (
         {**CONTENT, "prerequisites": PHONE}, {**CONTENT, "package": ""}, {**CONTENT, "validity": " "},
         {**CONTENT, "terms": "   "}, {**CONTENT, "price": "x" * 121},
         {**CONTENT, "note": "Служебные заметки"}, {**CONTENT, "terms": f"Телефон {PHONE}"},
     ):
-        response = boss.post(path(rid), json=invalid, headers=H)
+        response = boss.post(path(rid), json={**invalid, "expected_lead_at": response_stamp}, headers=H)
         assert response.status_code == 422 and response.json() == {"error": "invalid_request"}
     assert db.scalar(select(func.count()).select_from(AuditProposal)) == 0
     draft = create(boss, rid)
@@ -171,7 +205,7 @@ def test_proposal_routes_require_leads_permission(boss, db, gw, enabled):
     assert boss.post("/api/admin/admins", json={"login": "testmanager"}, headers=H).status_code < 300
     for session, error in ((anonymous, "unauthorized"), (client, "admin_only"), (manager, "section_closed")):
         assert session.get(uri).json() == {"error": error}
-        assert session.post(uri, json=CONTENT, headers=H).json() == {"error": error}
+        assert session.post(uri, json={**CONTENT, "expected_lead_at": "previous"}, headers=H).json() == {"error": error}
         assert session.post(approve, headers=H).json() == {"error": error}
 
     manager_id = user(db, "testmanager").id
@@ -184,7 +218,8 @@ def test_proposal_routes_require_leads_permission(boss, db, gw, enabled):
 def test_ineligible_lead_revocation_and_expiry(boss, db, enabled):
     for rid in (report(db, kind="telegram"), report(db, status="new"), report(db, days=366)):
         assert boss.get(path(rid)).status_code in (404, 409)
-        assert boss.post(path(rid), json=CONTENT, headers=H).status_code in (404, 409)
+        response = boss.post(path(rid), json={**CONTENT, "expected_lead_at": "previous"}, headers=H)
+        assert response.status_code in (404, 409)
 
     client = Client(name="Тестовый клиент", slug="proposal-revocation-example")
     db.add(client)
@@ -195,7 +230,8 @@ def test_ineligible_lead_revocation_and_expiry(boss, db, enabled):
     for rid in (retained, uncoupled, expired):
         create(boss, rid)
     for rid in (retained, uncoupled):
-        response = boss.post(f"/api/admin/audit-leads/{rid}/erase", json={"reason": "revocation"}, headers=H)
+        payload = {"reason": "revocation", "expected_lead_at": boss.get(path(rid)).json()["lead_at"]}
+        response = boss.post(f"/api/admin/audit-leads/{rid}/erase", json=payload, headers=H)
         assert response.status_code == 200
         assert boss.get(path(rid)).status_code == 404
     assert row(db, retained).lead_at is None and row(db, uncoupled) is None

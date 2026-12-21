@@ -1,6 +1,6 @@
-import { useCallback, useEffect, useState, type FormEvent } from "react";
+import { useCallback, useLayoutEffect, useRef, useState, type FormEvent } from "react";
 import { useApi } from "../api/context";
-import type { AuditConsent, AuditLead, AuditLeadPage, LeadErase, LeadStatus } from "../api/types";
+import { ApiRequestError, type AuditConsent, type AuditLead, type AuditLeadPage, type LeadErase, type LeadStatus } from "../api/types";
 import { Badge, Banner, EmptyState, ErrorState, LoadingBlock, PageHead } from "../ui/kit";
 import { AdminOnlyNotice, SectionClosedNotice } from "./AdminOnly";
 import { fmtDateTime, isAdminOnly, isReauth, isSectionClosed } from "./aiKeys";
@@ -11,6 +11,20 @@ import SalesPanel, { SalesFilters, SalesSummary } from "./SalesPanel";
 import type { ActiveSales, SalesQuery } from "./salesTypes";
 import { needsReauth, TEAM_REAUTH_TEXT } from "./team";
 import { TotpReauth } from "./Totp";
+
+const BOARD_KEY = "echo.admin.leads.view";
+
+function savedBoard() {
+  try {
+    return sessionStorage.getItem(BOARD_KEY) === "board";
+  } catch {
+    return false;
+  }
+}
+
+function denied(error: unknown) {
+  return error instanceof ApiRequestError && (error.status === 401 || error.status === 403 || error.code === "account_changed");
+}
 
 const FILTERS: { id: "" | LeadStatus; label: string }[] = [
   { id: "", label: "Все заявки" },
@@ -25,12 +39,22 @@ function eraseText(r: LeadErase, limit: number): string {
   return parts.join(" ");
 }
 
+function useActivePanel() {
+  const active = useRef(false);
+  useLayoutEffect(() => {
+    active.current = true;
+    return () => { active.current = false; };
+  }, []);
+  return active;
+}
+
 /** Сбор контактов: чего не хватает, включение для версии согласия (только суперадмин со свежим входом), выключение. */
-function ConsentCard({ consent, onChanged, onReauth, busy, setBusy }: {
+function ConsentCard({ consent, onChanged, onReauth, busy, setBusy, onRejected }: {
   consent: AuditConsent; onChanged: (c: AuditConsent) => void; onReauth: () => void;
-  busy: boolean; setBusy: (value: boolean) => void;
+  busy: boolean; setBusy: (value: boolean) => void; onRejected: (e: unknown) => void;
 }) {
   const api = useApi();
+  const active = useActivePanel();
   const [version, setVersion] = useState("");
   const [checked, setChecked] = useState<string[]>([]);
   const [error, setError] = useState<unknown>(null);
@@ -43,12 +67,16 @@ function ConsentCard({ consent, onChanged, onReauth, busy, setBusy }: {
     setBusy(true);
     setError(null);
     try {
-      onChanged(await api.setAuditConsent(version, checked));
+      const changed = await api.setAuditConsent(version, checked);
+      if (!active.current) return;
+      onChanged(changed);
       setChecked([]);
     } catch (err) {
+      if (!active.current) return;
+      onRejected(err);
       setError(err);
     } finally {
-      setBusy(false);
+      if (active.current) setBusy(false);
     }
   }
   async function disable() {
@@ -56,11 +84,14 @@ function ConsentCard({ consent, onChanged, onReauth, busy, setBusy }: {
     setBusy(true);
     setError(null);
     try {
-      onChanged(await api.disableAuditConsent());
+      const changed = await api.disableAuditConsent();
+      if (active.current) onChanged(changed);
     } catch (err) {
+      if (!active.current) return;
+      onRejected(err);
       setError(err);
     } finally {
-      setBusy(false);
+      if (active.current) setBusy(false);
     }
   }
 
@@ -131,8 +162,11 @@ function ConsentCard({ consent, onChanged, onReauth, busy, setBusy }: {
 }
 
 /** Отзыв согласия: человек написал «удалите мои данные» и назвал контакт. Удаляет все его заявки. */
-function RevokeCard({ limit, onDone }: { limit: number; onDone: (message: string) => void }) {
+function RevokeCard({ limit, onDone, onRejected }: {
+  limit: number; onDone: (message: string) => void; onRejected: (e: unknown) => void;
+}) {
   const api = useApi();
+  const active = useActivePanel();
   const [kind, setKind] = useState<"telegram" | "phone">("telegram");
   const [value, setValue] = useState("");
   const [received, setReceived] = useState(todayIso());
@@ -145,13 +179,16 @@ function RevokeCard({ limit, onDone }: { limit: number; onDone: (message: string
     setError(null);
     try {
       const r = await api.eraseAuditLeadsByContact(kind, value, received);
+      if (!active.current) return;
       setValue("");
       setAsk(false);
       onDone(eraseText(r, limit));
     } catch (err) {
+      if (!active.current) return;
+      onRejected(err);
       setError(err);
     } finally {
-      setBusy(false);
+      if (active.current) setBusy(false);
     }
   }
   return (
@@ -209,7 +246,7 @@ function RevokeCard({ limit, onDone }: { limit: number; onDone: (message: string
 
 export default function Leads() {
   const api = useApi();
-  const [board, setBoard] = useState(false);
+  const [board, setBoard] = useState(savedBoard);
   const [settings, setSettings] = useState(false);
   const [savingConsent, setSavingConsent] = useState(false);
   const [filter, setFilter] = useState<"" | LeadStatus>("");
@@ -228,22 +265,60 @@ export default function Leads() {
   const [notice, setNotice] = useState<string | null>(null);
   const [more, setMore] = useState(false);
 
+  // При смене контекста ответ предыдущего запроса больше не относится к открытому списку.
+  const generation = useRef(0);
+  const loadedFor = useRef<string | null>(null);
+  const status = board ? undefined : filter || undefined;
+  const navigationBusy = more || savingConsent || (!!busy && busy !== "reveal");
+
+  const resetView = useCallback(() => {
+    generation.current++;
+    setSavingConsent(false);
+    setBusy(null);
+    setShown({});
+    setSelected(null);
+    setAskErase(null);
+    setNotice(null);
+    setActionError(null);
+  }, []);
+
+  const failPage = useCallback((e: unknown) => {
+    resetView();
+    setMore(false);
+    setItems([]);
+    setPage(null);
+    setSales(null);
+    setConsent(null);
+    setError(e);
+    setState("error");
+  }, [resetView]);
+
+  const onRejected = useCallback((e: unknown) => {
+    if (denied(e) && !isReauth(e)) failPage(e);
+  }, [failPage]);
+
   const load = useCallback(
     async (before?: string) => {
+      const current = ++generation.current;
       setSelected(null);
-      if (before) setMore(true);
-      else {
-        setState("loading");
-        setShown({});
-        setAskErase(null);
-      }
+      setBusy(null);
+      setShown({});
+      setAskErase(null);
+      setActionError(null);
+      setMore(!!before);
+      if (!before) setState("loading");
       try {
-        const params = { status: filter || undefined, before };
+        const params = { status, before };
         const [index, c] = await Promise.all([
           api.getSales?.({ ...query, ...params }),
           before ? Promise.resolve(null) : api.getAuditConsent(),
         ]);
+        if (generation.current !== current) return;
+        const account = index?.enabled ? index.me : null;
+        if (before && loadedFor.current !== account) throw new ApiRequestError("account_changed", 409);
         const p = index?.enabled ? index.page : await api.listAuditLeads(params);
+        if (generation.current !== current) return;
+        loadedFor.current = account;
         setSales((old) => index?.enabled
           ? { ...index, summaries: before && old ? { ...old.summaries, ...index.summaries } : index.summaries }
           : null);
@@ -253,50 +328,94 @@ export default function Leads() {
         setState("ready");
         setError(null);
       } catch (e) {
-        setError(e);
-        if (!before) setState("error");
+        if (generation.current !== current) return;
+        if (!before || denied(e)) failPage(e);
+        else setActionError(e);
       } finally {
-        setMore(false);
+        if (generation.current === current) setMore(false);
       }
     },
-    [api, filter, query],
+    [api, status, query, failPage],
   );
-  useEffect(() => {
-    void load();
-  }, [load]);
 
-  function resetView() {
-    setShown({});
-    setSelected(null);
-    setAskErase(null);
-    setNotice(null);
-    setActionError(null);
-  }
+  const onLeadRejected = useCallback((e: unknown) => {
+    if (denied(e)) {
+      failPage(e);
+    } else if (e instanceof ApiRequestError && (e.status === 404 ||
+      (e.status === 409 && (e.code === "lead_changed" || e.code === "stale_sale")))) {
+      // Не повторяем действие над новой заявкой, даже если у нее тот же идентификатор.
+      setNotice(e.status === 404
+        ? "Данные заявки недоступны. Проверьте обновленный список."
+        : "Заявка изменилась. Действие отменено. Проверьте обновленный список.");
+      void load();
+    } else {
+      return false;
+    }
+    return true;
+  }, [failPage, load]);
+
+  useLayoutEffect(() => {
+    resetView();
+    void load();
+    return () => { generation.current++; };
+  }, [load, resetView]);
+
+  useLayoutEffect(() => {
+    // При уходе из вкладки убираем открытые контакты, включая еще не полученные ответы.
+    const hideContacts = () => {
+      if (!document.hidden) return;
+      setShown({});
+      if (busy === "reveal") {
+        generation.current++;
+        setBusy(null);
+      }
+    };
+    document.addEventListener("visibilitychange", hideContacts);
+    return () => document.removeEventListener("visibilitychange", hideContacts);
+  }, [busy]);
 
   function switchTab(next: boolean) {
-    if (settings === next || busy || more || savingConsent) return;
-    resetView();
+    if (settings === next || navigationBusy) return;
     setSettings(next);
+    // Быстрый возврат в настройки не должен показывать прежние права до ответа сервера.
+    if (state === "loading") return;
+    resetView();
+    if (!next) void load();
   }
 
   function switchView(showBoard: boolean) {
-    if (showBoard === board) return;
+    if (showBoard === board || navigationBusy) return;
     resetView();
-    setFilter("");
     setBoard(showBoard);
+    try {
+      sessionStorage.setItem(BOARD_KEY, showBoard ? "board" : "list");
+    } catch {
+      // При закрытом хранилище выбор действует до выхода из раздела.
+    }
   }
 
-  async function act<T>(id: string, fn: () => Promise<T>): Promise<T | null> {
-    setBusy(id);
+  async function act<T>(lead: AuditLead, fn: (leadAt: string) => Promise<T>, busyKey = lead.id): Promise<T | null> {
+    const current = generation.current;
+    setBusy(busyKey);
     setActionError(null);
     setNotice(null);
     try {
-      return await fn();
+      if (!lead.lead_at) {
+        setNotice("Нет времени поступления заявки. Действие отменено. Проверьте обновленный список.");
+        void load();
+        return null;
+      }
+      const result = await fn(lead.lead_at);
+      return generation.current === current ? result : null;
     } catch (e) {
-      setActionError(e);
+      if (generation.current !== current) return null;
+      if (!onLeadRejected(e)) {
+        setShown({});
+        setActionError(e);
+      }
       return null;
     } finally {
-      setBusy(null);
+      if (generation.current === current) setBusy(null);
     }
   }
   function hide(id: string) {
@@ -306,24 +425,22 @@ export default function Leads() {
       return next;
     });
   }
-  async function reveal(id: string) {
-    const r = await act(id, () => api.revealAuditLead(id));
-    if (r) setShown((old) => ({ ...old, [id]: r.value }));
+  async function reveal(l: AuditLead) {
+    const r = await act(l, (at) => api.revealAuditLead(l.id, at), "reveal");
+    if (r?.id === l.id) setShown((old) => ({ ...old, [l.id]: r.value }));
   }
   async function download(l: AuditLead) {
-    const file = await act(l.id, () => api.getAuditLeadPdf(l.id));
+    const file = await act(l, (at) => api.getAuditLeadPdf(l.id, at));
     if (file) {
       saveBlob(file, `echo-ai-audit-${l.domain.replace(/[^a-z0-9.-]/gi, "_")}.pdf`);
       setNotice(`Скачивание отчета для ${l.domain} началось. Отправьте файл вручную согласованным способом.`);
-    } else {
-      setShown({});
     }
   }
   async function advance(l: AuditLead) {
-    if (busy || (daysLeft(l.expires_at) ?? 1) <= 0) return;
+    if (busy || more || (daysLeft(l.expires_at) ?? 1) <= 0) return;
     const step = nextStatus(l.status);
     if (!step) return;
-    const r = await act(l.id, () => api.setAuditLeadStatus(l.id, step.to));
+    const r = await act(l, (at) => api.setAuditLeadStatus(l.id, step.to, at));
     if (r) {
       // До взятия в работу посетитель еще мог заменить контакт.
       setShown({});
@@ -332,7 +449,7 @@ export default function Leads() {
         setNotice(`${r.domain}. Статус «${STATUS_LABEL[r.status]}».`);
         window.requestAnimationFrame?.(() => document.getElementById(`lead-card-${r.id}`)?.focus());
       }
-      if (sales || filter || !l.status || !r.status) {
+      if (sales || status || !l.status || !r.status) {
         void load();
       } else {
         const from = l.status, to = r.status;
@@ -345,7 +462,7 @@ export default function Leads() {
     }
   }
   async function erase(l: AuditLead) {
-    const r = await act(l.id, () => api.eraseAuditLead(l.id, { reason: "revocation" }));
+    const r = await act(l, (at) => api.eraseAuditLead(l.id, { reason: "revocation" }, at));
     if (r) {
       setAskErase(null);
       hide(l.id);
@@ -366,7 +483,7 @@ export default function Leads() {
     const canDownload = l.contact_kind === "phone" && l.consent_version && !expired &&
       (l.status === "in_work" || l.status === "done") && l.report_status === "done";
     const statusButton = step && (
-      <button className="btn sm" disabled={!!busy || expired} onClick={() => void advance(l)}>
+      <button className="btn sm" disabled={!!busy || more || expired} onClick={() => void advance(l)}>
         {step.label}
       </button>
     );
@@ -398,19 +515,19 @@ export default function Leads() {
         <span className="row" style={{ flexWrap: "wrap", gap: 6 }}>
           {l.status === "new" && statusButton}
           {expired || shown[l.id] === undefined ? (
-            <button className="btn sm" disabled={!!busy || expired || l.contact_readable === false} onClick={() => void reveal(l.id)}>
+            <button className="btn sm" disabled={!!busy || more || expired || l.contact_readable === false} onClick={() => void reveal(l)}>
               Показать контакт
             </button>
           ) : (
             <button className="btn sm" onClick={() => hide(l.id)}>Скрыть</button>
           )}
           {canDownload && (
-            <button className="btn admin sm" disabled={!!busy} onClick={() => void download(l)}>
+            <button className="btn admin sm" disabled={!!busy || more} onClick={() => void download(l)}>
               Скачать полный PDF
             </button>
           )}
           {sales && !expired && l.contact_kind === "phone" && l.consent_version && (l.status === "in_work" || l.status === "done") && (
-            <button type="button" className="btn sm" disabled={!!busy}
+            <button type="button" className="btn sm" disabled={!!busy || more}
               aria-expanded={selected?.id === l.id} onClick={() => {
                 setShown({});
                 setAskErase(null);
@@ -422,7 +539,7 @@ export default function Leads() {
           {l.status !== "new" && statusButton}
           {askErase === l.id ? (
             <>
-              <button className="btn danger sm" disabled={!!busy} onClick={() => void erase(l)}>
+              <button className="btn danger sm" disabled={!!busy || more} onClick={() => void erase(l)}>
                 Да, удалить
               </button>
               <button className="btn sm" onClick={() => setAskErase(null)}>
@@ -430,7 +547,7 @@ export default function Leads() {
               </button>
             </>
           ) : (
-            <button className="btn sm" disabled={!!busy} onClick={() => setAskErase(l.id)}>
+            <button className="btn sm" disabled={!!busy || more} onClick={() => setAskErase(l.id)}>
               Удалить
             </button>
           )}
@@ -444,14 +561,14 @@ export default function Leads() {
       <PageHead title="Заявки аудита" />
       {state === "loading" && <LoadingBlock rows={4} label="Загружаем заявки" />}
       {state === "error" && <ErrorState title="Не удалось загрузить заявки" hint={leadErrorText(error)} onRetry={() => void load()} />}
-      {state === "ready" && (
+      {(state === "ready" || (state === "loading" && consent)) && (
         <div className="row" role="tablist" aria-label="Разделы заявок аудита">
           {(["work", "settings"] as const).map((id) => {
             const active = settings === (id === "settings");
             return (
               <button key={id} type="button" className={active ? "btn admin" : "btn"} role="tab"
                 id={`leads-tab-${id}`} aria-controls={`leads-${id}`} aria-selected={active} tabIndex={active ? 0 : -1}
-                disabled={!!busy || more || savingConsent}
+                disabled={navigationBusy}
                 onClick={() => switchTab(id === "settings")}
                 onKeyDown={(e) => {
                   if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(e.key)) return;
@@ -479,28 +596,29 @@ export default function Leads() {
           <div className="row" style={{ justifyContent: "space-between" }}>
             <div className="row" role="group" aria-label="Вид заявок" style={{ gap: 6 }}>
               <button type="button" className={board ? "btn sm" : "btn sm admin"} aria-pressed={!board}
-                disabled={!!busy || more} onClick={() => switchView(false)}>Список</button>
+                disabled={navigationBusy} onClick={() => switchView(false)}>Список</button>
               <button type="button" className={board ? "btn sm admin" : "btn sm"} aria-pressed={board}
-                disabled={!!busy || more} onClick={() => switchView(true)}>Доска</button>
+                disabled={navigationBusy} onClick={() => switchView(true)}>Доска</button>
             </div>
             {!board && (
               <div className="row">
                 <label htmlFor="leads-filter">Показать</label>
                 <select id="leads-filter" className="input" style={{ width: "auto" }} value={filter}
-                  disabled={!!busy || more} onChange={(e) => setFilter(e.target.value as "" | LeadStatus)}>
+                  disabled={navigationBusy} onChange={(e) => setFilter(e.target.value as "" | LeadStatus)}>
                   {FILTERS.map((f) => <option key={f.id} value={f.id}>{f.label}</option>)}
                 </select>
               </div>
             )}
           </div>
-          {sales && <SalesFilters index={sales} query={query} change={setQuery} disabled={!!busy || more} />}
+          {sales && <SalesFilters index={sales} query={query} change={setQuery} disabled={navigationBusy} />}
           {sales && selected && (
-            <SalesPanel key={selected.id} lead={selected} index={sales} close={() => setSelected(null)} refresh={() => void load()} />
+            <SalesPanel key={`${selected.id}:${selected.lead_at}`} lead={selected} index={sales} close={() => setSelected(null)}
+              refresh={() => void load()} onRejected={onLeadRejected} />
           )}
           {notice && <div role="status"><Banner kind="info">{notice}</Banner></div>}
           {actionError !== null && <Banner kind="crit">{leadErrorText(actionError)}</Banner>}
           {board && counts ? (
-            <LeadsBoard rows={rows} counts={counts} busy={!!busy} onAdvance={(lead) => void advance(lead)} />
+            <LeadsBoard rows={rows} counts={counts} busy={!!busy || more} onAdvance={(lead) => void advance(lead)} />
           ) : items.length === 0 ? (
             <EmptyState title="Нет данных">{(sales && (query.owner || query.due || query.result)) || (counts && counts.total > 0) ? "По этому условию заявок нет." : "Заявок пока нет: сбор контактов выключен или никто не оставил контакт."}</EmptyState>
           ) : (
@@ -533,12 +651,12 @@ export default function Leads() {
           )}
           {page?.next_before && (
             <div>
-              <button className="btn" disabled={more} onClick={() => void load(page.next_before ?? undefined)}>
+              <button className="btn" disabled={!!busy || more} onClick={() => void load(page.next_before ?? undefined)}>
                 {more ? "Загружаем…" : "Показать более старые"}
               </button>
             </div>
           )}
-          {page && <RevokeCard limit={page.revoke_working_days} onDone={(message) => { setNotice(message); void load(); }} />}
+          {page && <RevokeCard onRejected={onRejected} limit={page.revoke_working_days} onDone={(message) => { setNotice(message); void load(); }} />}
         </section>
       )}
       {state === "ready" && settings && consent && (
@@ -554,7 +672,7 @@ export default function Leads() {
             {!consent.enabled && <Banner kind="info">Сбор выключен. Посетитель видит только открытую часть отчета. Ранее полученные заявки остаются доступны до отзыва или окончания срока хранения.</Banner>}
           </div>
           <ConsentCard consent={consent} onChanged={setConsent} onReauth={() => void load()}
-            busy={savingConsent} setBusy={setSavingConsent} />
+            busy={savingConsent} setBusy={setSavingConsent} onRejected={onRejected} />
         </section>
       )}
     </div>

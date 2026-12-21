@@ -3,8 +3,8 @@ import hashlib
 import re
 
 from fastapi import APIRouter, Depends, HTTPException, Query
-from pydantic import BaseModel, ConfigDict, Field, StrictInt, StrictStr
-from sqlalchemy import select
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt, StrictStr
+from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -19,6 +19,7 @@ from echo_api.models import now
 
 router = APIRouter(prefix="/api/admin/finance", dependencies=[Depends(require_admin)])
 require_finance = require_section("finance")
+SHARED_COST_LOCK = 1_052_001  # общие затраты без проекта, второй ключ — дата
 
 
 class CostIn(BaseModel):
@@ -26,6 +27,7 @@ class CostIn(BaseModel):
     client_id: StrictStr | None = None
     fin_transaction_id: StrictStr | None = None
     operation_key: StrictStr = Field(min_length=4, max_length=120)
+    confirm_similar: StrictBool = False
     kind: StrictStr
     occurred_on: StrictStr
     amount_minor: StrictInt = Field(gt=0, le=MAX_AMOUNT_MINOR)
@@ -72,6 +74,17 @@ def _new_cost(db, body: CostIn) -> SiteCost:
     cost = SiteCost(client_id=client.id if client else None, occurred_on=day, amount_minor=body.amount_minor,
                     kind=body.kind, operation_hash=hashlib.sha256(body.operation_key.lower().encode()).hexdigest(),
                     model_name=body.model_name, tokens_in=body.tokens_in, tokens_out=body.tokens_out)
+    # Проект уже заблокирован в _client. Для подписки без проекта сериализуем ввод за один день.
+    if client is None:
+        db.execute(select(func.pg_advisory_xact_lock(SHARED_COST_LOCK, day.toordinal())))
+    if body.fin_transaction_id is None and not body.confirm_similar:
+        similar = select(SiteCost.id).where(SiteCost.client_id == cost.client_id, SiteCost.occurred_on == day,
+                                            SiteCost.amount_minor == cost.amount_minor, SiteCost.voided_at.is_(None))
+        if db.scalar(similar.limit(1)) is not None:
+            # Уникальный номер нельзя подтвердить повторно, даже если исходный документ аннулирован.
+            if db.scalar(select(SiteCost.id).where(SiteCost.operation_hash == cost.operation_hash)) is not None:
+                raise HTTPException(409, "duplicate_cost")
+            raise HTTPException(409, "similar_cost")
     return cost
 
 

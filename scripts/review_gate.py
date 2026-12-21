@@ -106,16 +106,23 @@ SCREEN_PREFIXES = ("connect", "deletion", "brief")
 # в список только PR полного уровня, где приемка подтвердила условия §1а для этого модуля.
 MEDIUM_APP_MODULES: frozenset = frozenset()
 LIGHT_ROOT_MD = re.compile(r"^[^/]+\.md$")
-# Легкий уровень по СОДЕРЖАНИЮ для статических ресурсов (решение по PR 1200, REVIEW-TIERS §1б). Путь `site/` и `web/public/`
-# остается полным, но файл получает легкий, если он только растровая картинка или шрифт в каталоге ресурсов, либо
-# единственное изменение в нем это подъем номера версии ресурса `имя.ext?v=N` (сброс кеша), строка в строку.
-# SVG и все исполняемое (js, css, html, mjs) картинкой не считаются: svg может нести скрипт. Переименование, удаление и
-# файл без patch (большой или двоичный сверх лимита API) легким не бывает.
+# Легкий уровень по СОДЕРЖАНИЮ для статических ресурсов (решение 1199, REVIEW-TIERS §1б). Путь `site/` и `web/public/`
+# остается полным, но файл получает легкий уровень, если он только растровая картинка или шрифт в каталоге ресурсов,
+# либо единственное изменение в нем это подъем номера версии ссылки на ресурс `/имя.ext?v=N` (сброс кеша), строка в
+# строку на своем месте. SVG и все исполняемое (js, css, html, mjs) картинкой не считаются: svg может нести скрипт.
+# Переименование, удаление, симлинк и текст под видом картинки легкими не бывают: картинка это двоичный файл обычного
+# режима (в записи API нет patch, по дереву head это `file`, а не `symlink`), сборка Vite идет по симлинку и кладет
+# содержимое цели в релиз.
 ASSET_DIRS = ("site/assets/", "site/static/", "site/client-assets/", "web/public/")
 ASSET_EXT = frozenset({".png", ".jpg", ".jpeg", ".webp", ".gif", ".ico", ".woff2"})
 VERSION_DIRS = ("site/", "web/public/")
-ASSET_VERSION = re.compile(r"(\.[A-Za-z0-9]{2,5}\?v=)(\d{1,6})(?![0-9A-Za-z])")
+# ссылка на ресурс своего сайта: кавычка или скобка, затем путь от корня или имя без схемы и хоста, расширение ресурса,
+# `?v=` и число, после которого сразу конец ссылки. Версия API (`https://x/rates.json?v=1`), тернарник и константы кода не подходят.
+ASSET_VERSION = re.compile(
+    r"(['\"(])(/?[A-Za-z0-9_\-][A-Za-z0-9_\-./]*\.(?:png|jpe?g|webp|gif|ico|svg|css|js|mjs|webmanifest|woff2?)\?v=)"
+    r"(\d{1,6})(?=['\"&#)\s>]|$)")
 MAX_VERSION_LINES = 20
+MAX_REGULAR_CHECKS = 30  # проверок режима файла (запросов к API) на один PR; больше файлов: полный уровень
 
 
 def path_floor(path: str) -> str:
@@ -152,38 +159,75 @@ def floor_level(paths: list[str], light: frozenset | set = frozenset()) -> str:
     return max(("легкий" if p in light else path_floor(p) for p in paths), key=RANK.__getitem__)
 
 
+def _split_versions(line: str) -> tuple[list[str], list[int]] | None:
+    """Строка без чисел версий (куски между ними) и сами числа; None, если ссылок на ресурс с `?v=N` в строке нет."""
+    parts, nums, pos = [], [], 0
+    for m in ASSET_VERSION.finditer(line):
+        parts.append(line[pos:m.start(3)])
+        nums.append(int(m.group(3)))
+        pos = m.end(3)
+    if not nums:
+        return None
+    parts.append(line[pos:])
+    return parts, nums
+
+
 def version_bump_only(patch: str) -> bool:
-    """True, если в patch файла изменены только номера версии ресурса `имя.ext?v=N` (N растет), все остальное в строках
-    то же. Строки без пары, пустой patch, пометка «нет перевода строки» и больше MAX_VERSION_LINES пар: False."""
+    """True, если в patch файла изменены только номера версии ссылки на ресурс `/имя.ext?v=N` (N растет), а остальное в
+    строках то же и стоит на том же месте. Разбор по ханкам: изменение это блок из k строк `-`, сразу за ним k строк `+`,
+    строки блока сопоставляются по порядку; между блоками только контекст. Перенос строки в другое место, строка без
+    пары, пометка «нет перевода строки», больше MAX_VERSION_LINES строк и patch без изменений дают False."""
     lines = patch.split("\n")
-    if any(x.startswith("\\") for x in lines):
+    minus: list[str] = []
+    plus: list[str] = []
+    state, total = "ctx", 0  # ctx: вне блока, minus: идут `-`, plus: идут `+`
+
+    def close() -> bool:
+        nonlocal total
+        if len(minus) != len(plus):
+            return False
+        for was, now in zip(minus, plus):
+            a, b = _split_versions(was), _split_versions(now)
+            if not a or not b or a[0] != b[0] or len(a[1]) != len(b[1]):
+                return False
+            if any(y < x for x, y in zip(a[1], b[1])) or not any(y > x for x, y in zip(a[1], b[1])):
+                return False
+        total += len(minus)
+        minus.clear()
+        plus.clear()
+        return True
+
+    for line in lines:
+        if line.startswith("\\"):
+            return False
+        if line.startswith("-"):
+            if state == "plus":
+                return False  # `+` и сразу `-`: не блок «было, стало»
+            state = "minus"
+            minus.append(line[1:])
+        elif line.startswith("+"):
+            state = "plus"
+            plus.append(line[1:])
+        else:  # контекст или заголовок ханка закрывает блок
+            if state != "ctx" and not close():
+                return False
+            state = "ctx"
+    if state != "ctx" and not close():
         return False
-    gone = [x[1:] for x in lines if x.startswith("-")]
-    came = [x[1:] for x in lines if x.startswith("+")]
-    if not gone or len(gone) != len(came) or len(gone) > MAX_VERSION_LINES:
-        return False
-    for was, now in zip(gone, came):
-        a, b = list(ASSET_VERSION.finditer(was)), list(ASSET_VERSION.finditer(now))
-        if not a or len(a) != len(b):
-            return False
-        if ASSET_VERSION.sub(lambda m: m.group(1) + "#", was) != ASSET_VERSION.sub(lambda m: m.group(1) + "#", now):
-            return False
-        if any(int(y.group(2)) < int(x.group(2)) for x, y in zip(a, b)) or not any(
-                int(y.group(2)) > int(x.group(2)) for x, y in zip(a, b)):
-            return False
-    return True
+    return 0 < total <= MAX_VERSION_LINES
 
 
 def static_asset_change(f: dict) -> bool:
-    """Один файл PR (запись API pulls/files) это изменение только статического ресурса: растровая картинка или шрифт в
-    каталоге ресурсов (добавлена или заменена) либо подъем версии `?v=N` в файле под site/ или web/public/."""
+    """Один файл PR (запись API pulls/files) по именам, статусу и patch это изменение только статического ресурса:
+    двоичная растровая картинка или шрифт в каталоге ресурсов (добавлена или заменена) либо подъем версии `?v=N` в файле
+    под site/ или web/public/. Режим файла (не симлинк) проверяет вызывающий, см. Gate.regular_file."""
     name = f.get("filename") or ""
     if not name or f.get("previous_filename") or name.startswith("/") or ".." in name.split("/"):
         return False
     status = f.get("status")
     ext = "." + name.rsplit(".", 1)[-1].lower() if "." in name.rsplit("/", 1)[-1] else ""
     if status in ("added", "modified") and name.startswith(ASSET_DIRS) and ext in ASSET_EXT:
-        return True
+        return not f.get("patch")  # двоичный файл patch не получает; текст и симлинк под видом картинки получают
     return (status == "modified" and name.startswith(VERSION_DIRS) and isinstance(f.get("patch"), str)
             and version_bump_only(f["patch"]))
 
@@ -377,7 +421,10 @@ class Gate:
         self.head = pr["head"]["sha"].lower()
         self.paths = sorted({p for f in files for p in (f.get("filename"), f.get("previous_filename")) if p})
         # пути, легкие по содержанию (статические ресурсы, REVIEW-TIERS §1б); у переименованного файла прежний путь не входит
-        self.light_paths = frozenset(f["filename"] for f in files if static_asset_change(f))
+        self._regular: dict[str, bool] = {}
+        cand = [f["filename"] for f in files if static_asset_change(f)]
+        self.light_paths = frozenset(cand) if len(cand) <= MAX_REGULAR_CHECKS and all(
+            self.regular_file(n) for n in cand) else frozenset()
         # API отдает не больше 3000 файлов: если список короче числа файлов PR, часть путей не видна, уровень полный
         self.files_complete = len(files) == pr.get("changed_files", len(files))
         self.commit_shas = {c["sha"].lower() for c in commits}
@@ -398,6 +445,18 @@ class Gate:
                 self.notes.append("вердикт %d от сессии автора PR: не засчитан (самоприемка запрещена)" % v.cid)
             else:
                 self.verdicts.append(v)
+
+    def regular_file(self, path: str) -> bool:
+        """Файл на head PR это обычный файл (`type: file` в contents API), а не симлинк, каталог или подмодуль. Любой
+        сбой API это False (уровень остается по путям). Нужно, потому что запись pulls/files режима файла не содержит."""
+        if path not in self._regular:
+            try:
+                data = self.api.get("/repos/%s/contents/%s" % (self.api.repo, urllib.parse.quote(path, safe="/")),
+                                    {"ref": self.head})
+                self._regular[path] = isinstance(data, dict) and data.get("type") == "file" and data.get("path") == path
+            except (ApiError, KeyError, TypeError, AttributeError):
+                self._regular[path] = False
+        return self._regular[path]
 
     # --- уровень
     def level(self) -> tuple[str, list[str]]:

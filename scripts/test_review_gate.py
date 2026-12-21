@@ -290,12 +290,21 @@ def asset_file(name, status="modified", patch=None, **kw):
     return f
 
 
+def contents_api(*names, kind="file"):
+    """FakeApi с ответами contents API для имен: `type` файла на head (file, symlink, dir)."""
+    return FakeApi({"/repos/o/r/contents/" + n: {"type": kind, "path": n} for n in names})
+
+
 def bump_patch(old, new, line="<meta property=\"og:image\" content=\"${abs('/og.png?v=%s')}\">"):
     return "@@ -102,7 +102,7 @@ export function layout(page) {\n context\n-" + line % old + "\n+" + line % new + "\n context"
 
 
 class StaticAssetTest(unittest.TestCase):
     """Легкий уровень по содержанию для статических ресурсов (REVIEW-TIERS §1б): картинки, шрифты, подъем ?v=N."""
+
+    def light(self, fl, api=None, body="Уровень приемки: легкий"):
+        api = api or contents_api(*[f["filename"] for f in fl])
+        return g.Gate(api, pr_data(body), fl, [{"sha": HEAD, "commit": {"message": "x"}}], [])
 
     def test_raster_image_in_asset_dir_is_light(self):
         for name in ("site/assets/og.png", "site/assets/apple-touch-icon.png", "web/public/icon-192.png",
@@ -313,11 +322,42 @@ class StaticAssetTest(unittest.TestCase):
                   asset_file("ops/og.png"), asset_file(".github/og.png"), asset_file("docs/a.png"),
                   asset_file("web/src/a.png"), asset_file("app/echo_api/a.png"),
                   asset_file("site/assets/og.png", "removed"),            # удаление может сломать страницу
+                  asset_file("site/assets/og.png", "changed"), asset_file("site/assets/og.png", "copied"),
                   asset_file("site/assets/og.png", "renamed", previous_filename="site/assets/x.png"),
                   asset_file("site/assets/og.png", "modified", previous_filename="ops/og.png"),
                   asset_file("site/assets/../../ops/a.png"), asset_file("/site/assets/a.png"),
                   asset_file("site/assets/png"), asset_file("")):
             self.assertFalse(g.static_asset_change(f), f["filename"])
+
+    def test_text_under_image_name_is_not_light(self):
+        # текст и симлинк получают patch в pulls/files, двоичная картинка нет
+        for st in ("added", "modified"):
+            self.assertFalse(g.static_asset_change(asset_file("site/assets/x.png", st, patch="@@ -0,0 +1 @@\n+<html>")))
+            self.assertFalse(g.static_asset_change(asset_file("web/public/x.png", st, patch="@@ -0,0 +1 @@\n+/proc/self/environ\n\\ No newline at end of file")))
+
+    def test_symlink_or_unreadable_image_is_not_light(self):
+        fl = [asset_file("web/public/x.png", "added")]
+        for kind in ("symlink", "dir", "submodule"):
+            self.assertEqual(self.light(fl, contents_api("web/public/x.png", kind=kind)).level()[0], "полный", kind)
+        self.assertEqual(self.light(fl, FakeApi({"/repos/o/r/contents/web/public/x.png": g.ApiError("404")})).level()[0], "полный")
+        self.assertEqual(self.light(fl, FakeApi()).level()[0], "полный")  # ответа нет: полный
+        bad = FakeApi({"/repos/o/r/contents/web/public/x.png": {"type": "file", "path": "web/public/other.png"}})
+        self.assertEqual(self.light(fl, bad).level()[0], "полный")        # путь в ответе не тот
+        self.assertEqual(self.light(fl, contents_api("web/public/x.png")).level()[0], "легкий")
+        api = contents_api("web/public/x.png")
+        self.light(fl, api).level()
+        self.assertIn(("GET", "/repos/o/r/contents/web/public/x.png"), api.calls)
+
+    def test_one_symlink_among_images_makes_all_full(self):
+        fl = [asset_file("site/assets/a.png"), asset_file("site/assets/b.png", "added")]
+        api = FakeApi({"/repos/o/r/contents/site/assets/a.png": {"type": "file", "path": "site/assets/a.png"},
+                       "/repos/o/r/contents/site/assets/b.png": {"type": "symlink", "path": "site/assets/b.png"}})
+        self.assertEqual(self.light(fl, api).level()[0], "полный")
+
+    def test_too_many_images_is_full(self):
+        fl = [asset_file("site/assets/f%d.png" % i) for i in range(g.MAX_REGULAR_CHECKS + 1)]
+        self.assertEqual(self.light(fl).level()[0], "полный")
+        self.assertEqual(self.light(fl[:g.MAX_REGULAR_CHECKS]).level()[0], "легкий")
 
     def test_version_bump_in_template_is_light(self):
         f = asset_file("site/lib/layout.mjs", patch=bump_patch(2, 3))
@@ -325,24 +365,69 @@ class StaticAssetTest(unittest.TestCase):
         self.assertTrue(g.static_asset_change(asset_file("web/public/sw.js", patch=bump_patch(9, 10))))
         two = "@@ -1,2 +1,2 @@\n-<link href=\"/a.css?v=1\"><script src=\"/b.js?v=4\">\n+<link href=\"/a.css?v=2\"><script src=\"/b.js?v=4\">"
         self.assertTrue(g.static_asset_change(asset_file("site/lib/layout.mjs", patch=two)))  # одна из двух растет
+        multi = "@@ -1,5 +1,5 @@\n ctx\n-a('/a.png?v=1')\n-b('/b.png?v=1')\n+a('/a.png?v=2')\n+b('/b.png?v=2')\n ctx\n@@ -40 +40 @@\n-c(\"/c.css?v=7\")\n+c(\"/c.css?v=8\")"
+        self.assertTrue(g.static_asset_change(asset_file("site/lib/layout.mjs", patch=multi)))  # блоки и ханки по порядку
+        self.assertTrue(g.static_asset_change(asset_file("site/assets/styles.css", patch="@@ -1 +1 @@\n-a{background:url(/i.png?v=1)}\n+a{background:url(/i.png?v=2)}")))
 
     def test_version_bump_with_any_other_change_is_not_light(self):
+        one = "x('/og.png?v=%d')"
         bad = {
             "иная строка": "@@ -1 +1 @@\n-x('/og.png?v=2')\n+y('/og.png?v=3')",
             "версия вниз": bump_patch(3, 2),
-            "версия та же в строке, другое слово": "@@ -1 +1 @@\n-a('/og.png?v=2')\n+a('/og2.png?v=2')",
+            "одно растет, другое падает": "@@ -1 +1 @@\n-a('/a.png?v=1'),b('/b.png?v=5')\n+a('/a.png?v=2'),b('/b.png?v=4')",
+            "иное слово, версия та же": "@@ -1 +1 @@\n-a('/og.png?v=2')\n+a('/og2.png?v=2')",
             "добавлена строка": bump_patch(2, 3) + "\n+extra();",
             "удалена строка": bump_patch(2, 3) + "\n-gone();",
             "нет версии в строке": "@@ -1 +1 @@\n-a(1)\n+a(2)",
             "версия не число": "@@ -1 +1 @@\n-a('/og.png?v=a')\n+a('/og.png?v=b')",
             "число добавлено после": "@@ -1 +1 @@\n-a('/og.png?v=2')\n+a('/og.png?v=2');evil()",
-            "пусто": "",
+            "пусто": "", "только контекст": "@@ -1 +1 @@\n ctx",
             "без перевода строки": bump_patch(2, 3) + "\n\\ No newline at end of file",
-            "слишком много строк": "@@ -1 +1 @@\n" + "".join("-a('/o.png?v=%d')\n+a('/o.png?v=%d')\n" % (i, i + 1)
-                                                          for i in range(g.MAX_VERSION_LINES + 1)),
+            "слишком много строк в блоке": "@@ -1 +1 @@\n" + "".join("-a('/o.png?v=%d')\n" % i for i in range(g.MAX_VERSION_LINES + 1))
+                                           + "".join("+a('/o.png?v=%d')\n" % (i + 1) for i in range(g.MAX_VERSION_LINES + 1)),
+            "слишком много строк в ханках": "".join("@@ -%d +%d @@\n-a('/o.png?v=%d')\n+a('/o.png?v=%d')\n ctx\n" % (i * 9, i * 9, i, i + 1)
+                                                    for i in range(g.MAX_VERSION_LINES + 1)),
+            # перенос строки кода (Б2): убрана в одной ханке, вставлена в другой, версия растет или та же
+            "перенос в другую ханку": "@@ -10 +9,0 @@\n-" + one % 1 + "\n@@ -50,0 +50 @@\n+" + one % 2,
+            "перенос в другую ханку, версия та же": "@@ -10 +9,0 @@\n-" + one % 1 + "\n@@ -50,0 +50 @@\n+" + one % 1,
+            "перенос через контекст": "@@ -10,3 +10,3 @@\n-" + one % 1 + "\n ctx\n ctx\n+" + one % 2,
+            "плюс затем минус": "@@ -1 +1 @@\n+" + one % 2 + "\n-" + one % 1,
+            "два минуса, один плюс": "@@ -1 +1 @@\n-" + one % 1 + "\n-" + one % 1 + "\n+" + one % 2,
+            "блок -,+ затем лишний +": "@@ -1 +1 @@\n-" + one % 1 + "\n+" + one % 2 + "\n+" + one % 3,
+            "чистый перенос с той же версией": "@@ -1,2 +1,2 @@\n-" + one % 1 + "\n ctx\n+" + one % 1,
         }
         for why, patch in bad.items():
             self.assertFalse(g.static_asset_change(asset_file("site/lib/layout.mjs", patch=patch)), why)
+
+    def test_version_bump_only_direct(self):
+        b = g.version_bump_only
+        self.assertTrue(b("@@ -1 +1 @@\n-a('/o.png?v=1')\n+a('/o.png?v=2')"))
+        self.assertFalse(b("@@ -1 +1 @@\n-a('/o.png?v=1')\n+a('/o.png?v=1')"))  # версия не выросла: не подъем
+        ok = "".join("@@ -%d +%d @@\n-a('/o.png?v=%d')\n+a('/o.png?v=%d')\n ctx\n" % (i * 9, i * 9, i, i + 1)
+                     for i in range(g.MAX_VERSION_LINES))
+        self.assertTrue(b(ok))  # ровно предел
+
+    def test_version_mark_must_be_a_resource_link(self):
+        """В1: константы кода, версия API и чужой хост не подъем версии ресурса."""
+        cases = [("cfg.slow?v=1000:v=10", "cfg.slow?v=99999:v=10"),
+                 ("const ms = cfg.slow?v=1000:v=10;", "const ms = cfg.slow?v=99999:v=10;"),
+                 ("fetch('https://api.example.com/rates.json?v=1')", "fetch('https://api.example.com/rates.json?v=2')"),
+                 ("fetch('//cdn.example.com/a.js?v=1')", "fetch('//cdn.example.com/a.js?v=2')"),
+                 ("a.png?v=1 b.png?v=#", "a.png?v=# b.png?v=2"),                    # заполнитель в исходнике
+                 ("x('/api/rates.json?v=1')", "x('/api/rates.json?v=2')"),          # расширение json не ресурс
+                 ("x('/a.png?id=1')", "x('/a.png?id=2')"),                          # другой параметр
+                 ("x('/a.png?v=1&w=1')", "x('/a.png?v=1&w=2')"),
+                 ("if (a.js?v=1:2) run()", "if (a.js?v=9:2) run()"),
+                 ("x('/a.png?v=1x')", "x('/a.png?v=2x')")]
+        for was, now in cases:
+            patch = "@@ -1 +1 @@\n-%s\n+%s" % (was, now)
+            self.assertFalse(g.static_asset_change(asset_file("site/assets/site.js", patch=patch)), was)
+        ok = [("<link href=\"/assets/styles.css?v=4\">", "<link href=\"/assets/styles.css?v=5\">"),
+              ("src: url('/assets/fonts/m.woff2?v=1&x=1')", "src: url('/assets/fonts/m.woff2?v=2&x=1')"),
+              ("'/manifest.webmanifest?v=1'", "'/manifest.webmanifest?v=2'")]
+        for was, now in ok:
+            patch = "@@ -1 +1 @@\n-%s\n+%s" % (was, now)
+            self.assertTrue(g.static_asset_change(asset_file("site/lib/layout.mjs", patch=patch)), was)
 
     def test_version_bump_only_under_site_and_public(self):
         patch = bump_patch(2, 3)
@@ -364,36 +449,39 @@ class StaticAssetTest(unittest.TestCase):
     def test_pr_1195_shape_is_light_for_the_gate(self):
         """Форма PR 1195: картинка og.png и подъем версии в layout.mjs. Автор объявляет легкий, одного APPROVED хватает."""
         fl = [asset_file("site/assets/og.png", patch=None), asset_file("site/lib/layout.mjs", patch=bump_patch(2, 3))]
-        pr = pr_data("Уровень приемки: легкий\n\nhttps://claude.ai/code/%s" % AUTHOR)
         commits = [{"sha": HEAD, "commit": {"message": "x"}}]
-        gt = g.Gate(FakeApi(), pr, fl, commits, [verdict_comment(1, "документы")])
+        body = "Уровень приемки: легкий\n\nhttps://claude.ai/code/%s" % AUTHOR
+        gt = g.Gate(contents_api("site/assets/og.png", "site/lib/layout.mjs"), pr_data(body), fl, commits, [verdict_comment(1, "документы")])
         level, info = gt.level()
         self.assertEqual(level, "легкий")
         self.assertTrue(any("статические ресурсы" in x for x in info), info)
         self.assertEqual(gt.evaluate().state, "success")
         # без объявления автором: полный (нет блока уровня), одного вердикта мало
-        pr2 = pr_data("без блока")
-        gt = g.Gate(FakeApi(), pr2, fl, commits, [verdict_comment(1, "документы")])
+        gt = g.Gate(contents_api("site/assets/og.png", "site/lib/layout.mjs"), pr_data("без блока"), fl, commits, [verdict_comment(1, "документы")])
         self.assertEqual(gt.level()[0], "полный")
 
     def test_light_by_content_does_not_lower_mixed_pr(self):
         for extra in (asset_file("site/lib/home.mjs", patch="@@ -1 +1 @@\n-a\n+b"), asset_file("ops/a.sh", patch="@@ -1 +1 @@\n-a\n+b"),
                       asset_file("app/echo_api/auth.py", patch="@@ -1 +1 @@\n-a\n+b"), asset_file("web/src/api/client.ts", patch="@@ -1 +1 @@\n-a\n+b")):
-            fl = [asset_file("site/assets/og.png"), extra]
-            pr = pr_data("Уровень приемки: легкий")
-            gt = g.Gate(FakeApi(), pr, fl, [{"sha": HEAD, "commit": {"message": "x"}}], [])
-            self.assertEqual(gt.level()[0], "полный", extra["filename"])
+            self.assertEqual(self.light([asset_file("site/assets/og.png"), extra]).level()[0], "полный", extra["filename"])
+
+    def test_renamed_file_is_not_in_light_paths(self):
+        fl = [asset_file("site/assets/og.png", "renamed", previous_filename="ops/og.png")]
+        gt = self.light(fl)
+        self.assertEqual(gt.light_paths, frozenset())
+        self.assertEqual(gt.level()[0], "полный")
 
     def test_incomplete_file_list_stays_full(self):
         fl = [asset_file("site/assets/og.png")]
         pr = dict(pr_data("Уровень приемки: легкий"), changed_files=5)
-        gt = g.Gate(FakeApi(), pr, fl, [{"sha": HEAD, "commit": {"message": "x"}}], [])
+        gt = g.Gate(contents_api("site/assets/og.png"), pr, fl, [{"sha": HEAD, "commit": {"message": "x"}}], [])
         self.assertEqual(gt.level()[0], "полный")
+        self.assertFalse(any("статические ресурсы" in x for x in gt.level()[1]))
 
     def test_reviewer_can_still_raise_level(self):
         fl = [asset_file("site/assets/og.png")]
-        gt = g.Gate(FakeApi(), pr_data("Уровень приемки: легкий"), fl, [{"sha": HEAD, "commit": {"message": "x"}}],
-                    [verdict_comment(1, "документы", level="полный")])
+        gt = g.Gate(contents_api("site/assets/og.png"), pr_data("Уровень приемки: легкий"), fl,
+                    [{"sha": HEAD, "commit": {"message": "x"}}], [verdict_comment(1, "документы", level="полный")])
         self.assertEqual(gt.level()[0], "полный")
 
 

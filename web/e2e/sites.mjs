@@ -60,7 +60,7 @@ async function wideHeader({ page, check, shot }, go) {
   }
   await page.setViewportSize({ width: 1280, height: size.height });
   await choose.click();
-  await page.getByRole("menuitemradio", { name: /Общий проект/ }).waitFor();
+  await page.getByRole("menuitemradio", { name: /team\.example/ }).waitFor();
   const [pop, side] = [await page.locator(".proj-pop").boundingBox(), await page.locator(".v10-sidebar").boundingBox()];
   check(pop.x >= side.x && pop.x + pop.width <= side.x + side.width, "список сайтов помещается в боковой панели");
   await shot("05-sidebar-1280");

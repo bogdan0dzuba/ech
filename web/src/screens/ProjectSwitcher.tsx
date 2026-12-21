@@ -24,6 +24,8 @@ export function viewedSite(me: Me, pathname: string, search: string) {
     : { id: me.client?.id ?? "", name: me.client?.name ?? "", url: me.site?.url ?? null, team: false };
 }
 
+const domain = (p: Project) => p.site_url?.replace(/^https?:\/\//, "").replace(/\/$/, "") || null;
+
 /** Текущий проект как карточка; для обычного входа это переключатель проектов и кнопка «Новый проект» (решение 107). */
 export function ProjectSwitcher({ onNavigate }: { onNavigate?: () => void }) {
   const me = useMe();
@@ -36,7 +38,9 @@ export function ProjectSwitcher({ onNavigate }: { onNavigate?: () => void }) {
   const wrap = useRef<HTMLDivElement>(null);
   const button = useRef<HTMLButtonElement>(null);
   const popId = useId();
-  const url = selected.url?.replace(/^https?:\/\//, "") ?? "сайт не указан";
+  // В карточке сам сайт, а не имя проекта: оно часто повторяет почту аккаунта (замечание владельца 22.12).
+  const host = selected.url?.replace(/^https?:\/\//, "").replace(/\/$/, "") || null;
+  const title = host ?? selected.name;
 
   useEffect(() => {
     if (!open) return;
@@ -55,8 +59,8 @@ export function ProjectSwitcher({ onNavigate }: { onNavigate?: () => void }) {
   if (me.support) {
     return (
       <div className="site-card">
-        <b>{selected.name}</b>
-        <span>{url}</span>
+        <b>{title}</b>
+        {!host && <span>сайт не указан</span>}
       </div>
     );
   }
@@ -115,25 +119,33 @@ export function ProjectSwitcher({ onNavigate }: { onNavigate?: () => void }) {
         aria-haspopup="menu"
         aria-expanded={open}
         aria-controls={open ? popId : undefined}
-        aria-label={`Сайт: ${selected.name}. Сменить сайт`}
+        aria-label={`Сайт: ${title}. Сменить сайт`}
         onClick={() => setOpen((v) => !v)}
       >
-        <b>{selected.name}</b>
-        <span>{url}</span>
+        <b>{title}</b>
+        {!host && <span>сайт не указан</span>}
         <span className="proj-caret" aria-hidden="true">▾</span>
       </button>
       {open && (
         <div className="pop proj-pop" id={popId} role="menu" aria-label="Сайты">
-          {projects.map((p) => (
+          {projects.map((p) => {
+            const site = domain(p);
+            // имя проекта только там, где без него два пункта не различить или сайта нет
+            const extra = [
+              !site ? "сайт не указан" : projects.filter((x) => domain(x) === site).length > 1 ? p.name : "",
+              p.team_shared || p.role === "team_viewer" ? "общий сайт команды" : p.role === "member" ? "вы участник" : "",
+            ].filter(Boolean).join(" · ");
+            return (
             <button key={p.id} type="button" role="menuitemradio" aria-checked={p.id === selected.id} className="it proj-item" disabled={busy} onClick={() => void choose(p)}>
               <span className="proj-name">
-                <b>{p.name}</b>
-                <span>{p.site_url?.replace(/^https?:\/\//, "") ?? "сайт не указан"}{p.team_shared || p.role === "team_viewer" ? " · общий сайт команды" : p.role === "member" ? " · вы участник" : ""}</span>
+                <b>{site ?? p.name}</b>
+                {extra && <span>{extra}</span>}
                 {p.role === "owner" && p.promotion && <span>{promotionLabel[p.promotion]}</span>}
               </span>
               {p.id === selected.id && <span aria-hidden="true">✓</span>}
             </button>
-          ))}
+            );
+          })}
           <hr />
           <button type="button" role="menuitem" className="it" onClick={() => {
             close(false);

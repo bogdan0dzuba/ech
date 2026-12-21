@@ -1,4 +1,5 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
+import { ConnectionDays } from "./ConnectionDays";
 import { Link } from "react-router-dom";
 import { ACCESS_INVITE_PATH } from "../accessLink";
 import { useApi } from "../api/context";
@@ -231,6 +232,7 @@ export function Connections() {
           </ol>
         </section>
         <AccessInvite />
+        {me.site && <ConnectionDays />}
         {/* каналы публикации рядом с подключением блога при включенном «О компании» (решение 935, раздел 6.5) */}
         <BriefPartIfMoved section="channels" />
       </div>

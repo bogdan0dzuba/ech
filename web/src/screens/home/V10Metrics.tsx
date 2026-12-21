@@ -16,7 +16,7 @@ import { BlockError, useBlock } from "./block";
 export interface SourceDates { key: string; goals: DateRange | null; search: DateRange | null }
 
 /** Показатели сайта и график используют одни ответы, как в «Аналитике». */
-export function V10Metrics({ period, range, google, support, onDates }: { period: AnalyticsPeriod; range: DateRange | null; google: GoogleShown; support: boolean; onDates: (dates: SourceDates) => void }) {
+export function V10Metrics({ period, range, google, support, onDates, onEmpty }: { period: AnalyticsPeriod; range: DateRange | null; google: GoogleShown; support: boolean; onDates: (dates: SourceDates) => void; onEmpty: (empty: boolean) => void }) {
   const api = useApi();
   const me = useMe();
   const defaults = ["goals:visits_no_robots", "search:clicks", "goals:leads", "search:impressions"];
@@ -64,6 +64,9 @@ export function V10Metrics({ period, range, google, support, onDates }: { period
   const selectable = models.filter((m) => m.model?.chartable);
   const selected = selectable.find((m) => m.def.id === picked) ?? selectable[0];
   const series = selected ? seriesOf(selected.data, selected.def.key) : null;
+  // Чисел периода нет ни у одного показателя: «Обзор» показывает свежие числа без раскрытия (решение 937).
+  const empty = !selected && models.every((m) => m.state.status !== "loading");
+  useEffect(() => onEmpty(empty), [onEmpty, empty]);
   const knownDays = series?.current.filter((v) => v !== null && Number.isFinite(v)).length ?? 0;
   const collecting = models.some(({ data }) => data?.reason === "not_collected_yet" || data?.reason === "first_collect");
   const tileIds: Record<string, string> = {
@@ -101,7 +104,7 @@ export function V10Metrics({ period, range, google, support, onDates }: { period
           }
           return <KpiTile key={def.id} label={def.label} value={model?.value ?? "нет данных"}
             busy={state.status === "loading"} delta={model?.delta} spark={model?.spark}
-            lowerIsBetter={def.lowerIsBetter} foot={`${model?.foot ?? def.origin}${data?.current ? ` · ${periodRange(data.current, fmtDate)}` : ""}${period === "start" && data?.current ? ", без контрольного сравнения" : ""}`}
+            lowerIsBetter={def.lowerIsBetter} foot={`${model?.foot ?? def.origin}${data?.current && def.source.startsWith("google_") ? ` · ${periodRange(data.current, fmtDate)}` : ""}${period === "start" && data?.current ? ", без контрольного сравнения" : ""}`}
             warn={state.status === "error" ? "Не удалось загрузить" : model?.warn}
             selected={selected?.def.id === def.id}
             onSelect={model?.chartable ? () => setPicked(def.id) : undefined}
@@ -132,7 +135,7 @@ export function V10Metrics({ period, range, google, support, onDates }: { period
           {knownDays > 0 && knownDays < 3 && <p className="small muted" role="status">
             {knownDays === 1 ? "Пока есть данные за один день." : "Пока есть данные за два дня."} Для оценки динамики нужно больше наблюдений.
           </p>}
-          <p className="small muted">{selected.def.origin}{selected.data?.current ? ` · ${periodRange(selected.data.current, fmtDate)}` : ""}</p>
+          <p className="small muted">{selected.def.origin}</p>
         </> : <div className="v10-chart-empty" role="status">
           {models.some((m) => m.state.status === "loading") ? "Загружаем график…" : collecting ? <>
             <strong>Собираем первые данные</strong>

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import type { ArticleSummary, MetricPeriod } from "../api/types";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import { useApi } from "../api/context";
@@ -101,6 +101,17 @@ function ReadinessRows({ steps, pending }: { steps: SetupStep[]; pending: boolea
         </li>
       ))}
     </ul>
+  );
+}
+
+/** «Обзор» v10: на первом экране числа и действия, остальное открывается по нажатию. */
+function More({ wrap, children }: { wrap: boolean; children: ReactNode }) {
+  if (!wrap) return <>{children}</>;
+  return (
+    <details className="v10-more" data-testid="home-more">
+      <summary>Ход работы и пакет</summary>
+      <div className="stack-lg">{children}</div>
+    </details>
   );
 }
 
@@ -220,6 +231,7 @@ function ActiveHome({ notice }: { notice: { ok: boolean; text: string } | null }
   const [period, setPeriod] = useState<MetricPeriod>("28");
   const [metricRange, setMetricRange] = useState<HomeRange>({ choice: "28", period: "28", range: null });
   const [sourceDates, setSourceDates] = useState<SourceDates | null>(null);
+  const [noNumbers, setNoNumbers] = useState(false);
   const rangeKey = `${metricRange.period}:${metricRange.range ? `${metricRange.range.from}/${metricRange.range.to}` : ""}`;
   const dates = sourceDates?.key === rangeKey ? sourceDates : null;
   const changeMetricRange = (v: HomeRange) => {
@@ -243,6 +255,11 @@ function ActiveHome({ notice }: { notice: { ok: boolean; text: string } | null }
   if (canDecide && res && res.planned.edits_waiting > 0) {
     const n = res.planned.edits_waiting;
     extra.push({ key: "edits", title: `Правки статей ждут вашего согласия: ${n}`, note: "Посмотрите, что изменится на сайте, и согласуйте или отклоните.", link: "/edit", linkText: "Открыть правки" });
+  }
+  // Статьи на согласовании не прячутся в раскрытии: если первым действием стоит другое, они идут отдельной строкой.
+  const inReview = articles.status === "ready" ? articles.data.filter((a) => a.status === "in_review").length : 0;
+  if (canDecide && inReview > 0 && need !== "loading" && need?.kind !== "review") {
+    extra.push({ key: "review", title: `Статьи ждут вашего решения: ${inReview}`, note: "Прочитайте и утвердите или отправьте на правки.", link: "/articles", linkText: "Открыть статьи" });
   }
   const needResolved = need !== "loading" && results.status !== "loading" && insights.status !== "loading";
   // выводы или сводка не ответили: нужно ли что-то от клиента, неизвестно (нет данных), «ничего не нужно» не пишем
@@ -310,6 +327,12 @@ function ActiveHome({ notice }: { notice: { ok: boolean; text: string } | null }
   ) : null;
 
   const v10 = Boolean(me.site && !me.client.site_off);
+  const month = res?.planned.month;
+  const freshNow = (
+    <Section title="Сейчас на сайте" aside={<Link className="small" to="/analytics">Числа для анализа в «Аналитике»</Link>}>
+      <FreshNow google={freshGoogle} />
+    </Section>
+  );
   return (
     <>
       {v10 ? <header className="v10-home-head" data-testid="v10-home-head">
@@ -384,7 +407,7 @@ function ActiveHome({ notice }: { notice: { ok: boolean; text: string } | null }
             ))}
           </section>
         )}
-        {v10 && <V10Metrics key={me.client.id} period={metricRange.period} range={metricRange.range} onDates={setSourceDates} google={{ gsc: googleNums, ga4: freshGoogle.ga4 }} support={support} />}
+        {v10 && <V10Metrics key={me.client.id} period={metricRange.period} range={metricRange.range} onDates={setSourceDates} onEmpty={setNoNumbers} google={{ gsc: googleNums, ga4: freshGoogle.ga4 }} support={support} />}
         {v10 && insights.status === "ready" && (() => {
           const changes = insights.data.changes.filter((c) => c.trend === "up" || c.trend === "down").slice(0, 2);
           const checks = insights.data.actions.filter((a) => a.kind === "check").slice(0, 1);
@@ -398,6 +421,12 @@ function ActiveHome({ notice }: { notice: { ok: boolean; text: string } | null }
         })()}
         {v10 && <div className="v10-secondary">
           <Section title="Статьи" aside={<Link className="small" to="/published">Все материалы</Link>}>
+            {month && month.due !== null && month.published !== null && month.due > 0 && (
+              <div className="v10-month" data-testid="home-month">
+                <span className="small">В этом месяце вышло {month.published} из {month.due}</span>
+                <span className="v10-month-bar" aria-hidden="true"><span style={{ width: `${Math.min(100, Math.round((month.published / month.due) * 100))}%` }} /></span>
+              </div>
+            )}
             {articles.status === "loading" ? <Skeleton h={14} w="60%" /> : articles.status === "failed" ? <p className="small muted">Не удалось загрузить статьи.</p> :
               recent.length ? (
                 <ul className="hm-list">{recent.map(({ article: a, time }) => (
@@ -408,13 +437,13 @@ function ActiveHome({ notice }: { notice: { ok: boolean; text: string } | null }
           <AiBlock support={support} />
           <V10Health google={{ gsc: googleNums, ga4: freshGoogle.ga4 }} />
         </div>}
+        {v10 && noNumbers && freshNow}
+        <More wrap={v10}>
         {v10 && <p className="small muted" data-testid="home-launch-summary">{head}</p>}
         {!me.site && launchCard}
         {me.site ? (
           <>
-            <Section title="Сейчас на сайте" aside={<Link className="small" to="/analytics">Числа для анализа в «Аналитике»</Link>}>
-              <FreshNow google={freshGoogle} />
-            </Section>
+            {!(v10 && noNumbers) && freshNow}
             {v10 && (metricRange.choice === "7" || metricRange.choice === "custom") && <p className="small muted" data-testid="home-summary-period">Сводка работ ниже за отдельный период: {PERIOD_LABEL[period]}.</p>}
             <Section
               title="Работа и результаты"
@@ -485,6 +514,7 @@ function ActiveHome({ notice }: { notice: { ok: boolean; text: string } | null }
             </div>
           </div>
         )}
+        </More>
       </div>
     </>
   );

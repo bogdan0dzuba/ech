@@ -131,7 +131,7 @@ export function WhatChanged({ period, range, system }: { period: AnalyticsPeriod
       {q.status === "ready" && (
         <>
           <WhatChangedBody data={forSystem(q.data, system)} />
-          <p className="small muted">Сравнение {q.data.caption}. Только наблюдения по числам: причины не угадываем, позиции и трафик не обещаем.</p>
+          <p className="small muted">Сравнение {q.data.caption}.</p>
         </>
       )}
     </section>

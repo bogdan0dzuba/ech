@@ -307,8 +307,11 @@ class TelegramChannel:
         if cover is None:
             return None
         width, height, data = getattr(cover, "width", 0), getattr(cover, "height", 0), getattr(cover, "data", b"")
-        if not width or not height or not data or len(data) > self.MAX_PHOTO_BYTES \
-                or max(width, height) / min(width, height) > self.MAX_PHOTO_RATIO:
+        mime = getattr(cover, "mime", "")
+        signature_ok = (mime == "image/jpeg" and data.startswith(b"\xff\xd8\xff")) or (
+            mime == "image/png" and data.startswith(b"\x89PNG\r\n\x1a\n"))
+        if width <= 0 or height <= 0 or width + height > 10000 or not data or not signature_ok \
+                or len(data) > self.MAX_PHOTO_BYTES or max(width, height) > self.MAX_PHOTO_RATIO * min(width, height):
             return None
         return cover
 
@@ -322,11 +325,11 @@ class TelegramChannel:
         except tp.PostError as e:
             raise Rejected("telegram: пост не принят к отправке: %s" % e) from None
         # ссылка не вложена в чужой адрес: перед ней не символ адреса (эмодзи, «:», «→», скобка допустимы)
-        boundary = r"(?<![0-9A-Za-z/._~%?&=:;,+!*$@#-])" + re.escape(preview) + r"(?![0-9A-Za-z])"
+        boundary = r"(?<![0-9A-Za-z/._~%?&=:;,+!*$@#-])" + re.escape(preview) + r"(?=$|\s|[)\]»](?=$|\s))"
         if plain.count(preview) != 1 or len(re.findall(boundary, plain)) != 1:
             raise Rejected("telegram: в тексте нет ровно одной ссылки статьи с токеном")
         # обложка статьи (контракт картинок, Issue #806, раздел 6): sendPhoto с текстом варианта подписью
-        cover = self._cover(item)
+        cover = self._cover(item) if tp.tg_len(plain) <= tp.CAPTION_LIMIT else None
         try:
             if cover is not None:
                 reply = self._api.send_photo(self._chat, cover.data, cover.name, cover.mime, plain, entities)

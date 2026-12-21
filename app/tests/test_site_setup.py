@@ -617,11 +617,12 @@ CHECKED = [*ALL, "counter_new", "account_checked"]
 
 
 def test_link_account_without_the_site_waits_for_a_person(db, world, write_on, by_link):
-    """В пустом аккаунте клиента не отличить от постороннего: до слова сотрудника аккаунт даже не читаем."""
+    """Ссылку мог открыть посторонний: до слова сотрудника списки аккаунта даже не читаем."""
     cid, uid = by_link()
     world.hosts = {"https:client.example:443": "NONE"}  # неподтвержденный сайт мог добавить кто угодно
     world.counters = [{"id": 555009, "name": "x", "site": "client.example", "mirrors": []}]
     begin(db, cid, uid)
+    world.metrika_counters = world.webmaster_hosts = lambda token: pytest.fail("чужой аккаунт не читаем")
     go(db, cid, world, 2)
     site = ss.site_of(db, cid)
     assert codes(db, cid) == ["check_account"] and ops(db, cid) == []
@@ -663,13 +664,25 @@ def test_account_check_means_nothing_for_an_ordinary_connection(db, world):
     assert row.account_mark is None and "account_checked" not in row.consent_actions
 
 
-def test_link_account_with_known_site_needs_only_write_consent(db, world, by_link):
+@pytest.mark.parametrize("on_site, asked", [(["555001"], False), (["555002"], True), ([], True)])
+def test_only_a_counter_from_the_page_proves_the_account(db, world, by_link, on_site, asked):
+    """Адрес у счетчика вписывает кто угодно; номер в коде сайта ставит тот, кто ведет сайт."""
     cid, uid = by_link(consent=False)
     db.execute(update(Site).values(metrika_counter_id=555001))
     db.commit()
+    world.html_ids = on_site
     begin(db, cid, uid)
     go(db, cid, world)
-    assert world.added == 0 and "write_consent" in codes(db, cid) and "check_account" not in codes(db, cid)
+    assert world.added == 0 and ("check_account" in codes(db, cid)) is asked
+    assert ("write_consent" in codes(db, cid)) is not asked
+
+
+def test_unread_site_is_not_a_reason_to_ask(db, world, by_link, monkeypatch):
+    cid, uid = by_link()
+    begin(db, cid, uid)
+    monkeypatch.setattr(site_check, "try_acquire", lambda: False)
+    go(db, cid, world)
+    assert codes(db, cid) == [] and world.added == 0
 
 
 def test_link_account_shows_only_counters_of_its_domain(db, world, by_link):

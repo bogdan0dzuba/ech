@@ -18,9 +18,9 @@
 - Отмена (`undo`) возвращает только то, что поставили на сайт мы и что с тех пор не изменилось. От срока и отзыва
   согласия не зависит. Созданное в аккаунте клиента (счетчик, сайт в Вебмастере) не удаляется.
 - Подключение по ссылке (поля delegated_domain и write_consent_at, решение 1241): в аккаунт клиента пишем только с
-  write_consent_at, только сайт в Вебмастер и только для этого имени; счетчик не создаем. Если у сайта нет ни счетчика,
-  ни сайта Вебмастера, сначала сотрудник подтверждает, что это аккаунт клиента (`account_checked`): отличить клиента от
-  постороннего в пустом аккаунте нечем. Подтверждение привязано к аккаунту и к другому аккаунту не переходит.
+  write_consent_at, только сайт в Вебмастер и только для этого имени; счетчик не создаем. Если связь аккаунта с сайтом
+  не доказана (`_unproven`), сначала сотрудник подтверждает, что это аккаунт клиента (`account_checked`). Подтверждение
+  привязано к аккаунту и к другому аккаунту не переходит.
 - GA4 не создается и на сайт не ставится (решения 802 и 1044), Search Console ждет проверки приложения Google (#343,
   #357): здесь их нет. Правка записей клиента это другой механизм (site_edit, решение 109), он не используется.
 Журнал службы: id клиента и короткие коды, без номеров, адресов и ответов сервисов."""
@@ -225,10 +225,15 @@ def _may_write_account(conn, setup: SiteSetup) -> bool:
     return getattr(conn, "write_consent_at", None) is not None and host_of(conn.delegated_domain) == setup.host
 
 
-def _unproven(conn, site: Site, setup: SiteSetup | None) -> bool:
-    """Доступ по ссылке, о сайте в этом аккаунте ничего не выбрано, и сотрудник еще не подтвердил, чей это аккаунт."""
-    return (_by_link(conn) and site.metrika_counter_id is None and site.webmaster_host_id is None
-            and (setup is None or setup.account_mark != _account_mark(conn)))
+def _unproven(db: Session, conn, site: Site, setup: SiteSetup | None) -> bool:
+    """Доступ по ссылке, связь аккаунта с сайтом не доказана, и сотрудник еще не подтвердил, чей это аккаунт.
+    Доказывают сайт в Вебмастере и выбранный счетчик, который стоит в коде сайта. Один адрес у счетчика не
+    доказывает: его вписывает кто угодно (решение 1241, то же правило у access_providers.unproven)."""
+    if not _by_link(conn) or conn.status != "active" or site.webmaster_host_id:
+        return False
+    if setup is not None and setup.account_mark == _account_mark(conn):
+        return False
+    return str(site.metrika_counter_id) not in resource_match.probe_counter_ids(db, site.client_id, site.url)
 
 
 def _lock_people(db: Session, client_id, user_id) -> None:
@@ -349,6 +354,8 @@ class Pass:
         if not self.connect():
             return
         self.probe()
+        if not self.account_known():
+            return
         self.find_counter()
         self.webmaster()
         self.data()
@@ -364,9 +371,6 @@ class Pass:
             self.conn = conn
             if conn.status != "active":
                 self.ask_access("reconnect_yandex")
-                return False
-            if _unproven(conn, site_of(db, self.client_id), db.get(SiteSetup, self.site_id)):
-                self.need("check_account")  # до ответа не читаем аккаунт, ничего не выбираем и не добавляем
                 return False
             try:
                 self.token, _ = connections.access(db, conn, gateway)
@@ -407,6 +411,17 @@ class Pass:
                     self.view = view
         finally:
             site_check.release()
+
+    def account_known(self) -> bool:
+        """Нет: списки аккаунта не читаем, ничего не выбираем и не добавляем, пока сотрудник не ответит, чей он."""
+        with self.factory() as db:
+            if not _unproven(db, self.conn, site_of(db, self.client_id), db.get(SiteSetup, self.site_id)):
+                return True
+        if self.view is None:
+            self.soon = True  # сайт еще не прочитан: счетчик в его коде может доказать связь без вопроса
+        else:
+            self.need("check_account")
+        return False
 
     def _found(self, block: str) -> dict:
         ok = self.view if isinstance(self.view, dict) and self.view.get("status") == "ok" else {}
@@ -1357,7 +1372,7 @@ def _offer(db: Session, client_id, site: Site, channel: str, conn, setup: SiteSe
         out.append("install_repo")
     if create:
         out.append("counter_new")
-    if conn is not None and conn.status != "revoked" and _unproven(conn, site, setup):
+    if _unproven(db, conn, site, setup):
         out.append(ACCOUNT_CHECKED)
     return out
 

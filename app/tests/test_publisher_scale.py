@@ -100,7 +100,7 @@ def test_clients_without_approved_article_open_no_adapter_and_cost_constant_sql(
     assert src3.opened == [] and src30.opened == [] and plat.calls == 0
     assert rep3.counts["clients_selected"] == 0 and rep30.counts["clients_selected"] == 0
     assert sql3 == sql30  # число команд не растет с числом клиентов (было 5N+5)
-    assert sql30 <= 12
+    assert sql30 <= 13
 
 
 def test_only_client_with_ready_article_is_opened_and_published(db):

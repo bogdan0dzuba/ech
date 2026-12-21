@@ -27,9 +27,19 @@ from test_publisher import (
     variant,
 )
 
-from echo_api.models import Article, ArticleVariant, AuditLog, ChannelAutopost, Client, Publication, PublisherGuard
+from echo_api import service_hold
+from echo_api.models import (
+    Article,
+    ArticleVariant,
+    AuditLog,
+    ChannelAutopost,
+    Client,
+    Publication,
+    PublisherGuard,
+    Site,
+)
+from echo_api.publishing import attention, crosspost, restore_guard
 from echo_api.publishing import content as c
-from echo_api.publishing import crosspost, restore_guard
 
 CHAT = "-1001234567890"
 DAY = timedelta(days=1)
@@ -165,8 +175,8 @@ def test_switch_off_keeps_published_and_unknown_rows(db):
     assert w.tg_platform.calls == 1
 
 
-@pytest.mark.parametrize("change", ["off", "pause", "withdrawn", "target"])
-def test_change_during_page_check_stops_the_post(db, change):
+@pytest.mark.parametrize("change", ["off", "pause", "withdrawn", "target", "site", "hold", "unapproved", "restore"])
+def test_change_during_page_check_stops_the_post(db, change, monkeypatch):
     """Страницу статьи проверяли, а клиент в это время выключил анонсы, поставил паузу или сменил канал."""
     w = World(db)
     user = w.allow()
@@ -182,6 +192,15 @@ def test_change_during_page_check_stops_the_post(db, change):
             c.set_pause(db, w.cid, user_id=user, role="client", reason="стоп", now=w.clock())
         elif change == "withdrawn":
             db.execute(update(Article).values(withdrawn_at=w.clock()))
+        elif change == "site":
+            db.execute(update(Site).values(url="https://novyi.ru"))
+        elif change == "hold":
+            monkeypatch.setattr(service_hold, "service_hold", lambda *a, **k: "closed")
+        elif change == "unapproved":
+            db.execute(update(ArticleVariant).values(approved_sha256=None))
+        elif change == "restore":
+            restore_guard.check(db, w.clock())
+            restore_guard.hold(db, w.clock(), window_from=T0)
         else:
             crosspost.grant(db, w.cid, "tg", "-1009999999999", user_id=user, now=w.clock())
         db.commit()
@@ -199,6 +218,120 @@ def test_permission_is_for_one_target_only(db):
     aid = article(db, w.cid)
     counts = w.run(times=2)
     assert counts["autopost_off"] == 1 and w.tg_platform.calls == 0 and w.tg_row(aid).status == "pending"
+
+
+def test_site_change_switches_announcements_off_until_owner_allows_again(db):
+    w = World(db, page=False)
+    w.allow()
+    aid = article(db, w.cid)
+    w.run(times=2)
+    assert crosspost.enabled(db, w.cid, "tg") and w.tg_row(aid).status == "pending"
+    db.execute(update(Site).values(url="https://novyi.ru"))
+    db.commit()
+    w.page = True
+    second = article(db, w.cid, slug="vtoraya")
+    w.run(times=2, hours=13)
+    assert not crosspost.enabled(db, w.cid, "tg") and w.tg_platform.calls == 0 and w.tg_row(second) is None
+    w.allow()
+    row = crosspost.get(db, w.cid, "tg")
+    assert row.site_url == "https://novyi.ru" and row.since == w.clock() and crosspost.enabled(db, w.cid, "tg")
+
+
+def test_waiting_announcement_expires_with_article_age(db):
+    """Канал чинили неделю: собранный анонс снят, согласованный системой готовый анонс тоже не уходит."""
+    w = World(db, page=False, site_daily_limit=2)
+    w.allow()
+    auto, ready = article(db, w.cid), article(db, w.cid, slug="gotovaya", variants=[variant("tg")])
+    w.run(times=3)
+    assert w.tg_row(auto).status == w.tg_row(ready).status == "pending"
+    w.page = True
+    w.clock.advance(days=8)
+    w.run(times=3, hours=25)
+    assert w.tg_platform.calls == 0 and w.tg_row(auto) is None and log(db, "announce_removed") == 1
+    assert w.tg_row(ready).status == "pending"
+
+
+@pytest.mark.parametrize("how", ["retry", "not_published"])
+def test_human_decision_sends_old_announcement_once(db, how):
+    """Человек вернул анонс в очередь через месяц и после перевключения анонсов: уходит, и ровно один раз."""
+    w = World(db, ["reject"] if how == "retry" else ["timeout_before_accept"])
+    user = w.allow()
+    aid = article(db, w.cid)
+    w.run(times=2)
+    row = w.tg_row(aid)
+    assert row.status == ("failed" if how == "retry" else "unknown")
+    crosspost.revoke(db, w.cid, "tg", user_id=user, now=w.clock())
+    db.commit()
+    w.clock.advance(days=30)
+
+    def act():
+        if how == "retry":
+            return attention.retry(db, w.cid, row.id, user_id=user, role="admin", now=w.clock(), confirmed=True)
+        return attention.decide(db, w.cid, row.id, "not_published", user_id=user, role="admin", now=w.clock(),
+                                confirmed=True)
+
+    with pytest.raises(attention.DecisionError) as e:  # анонсы выключены: строка не должна молча висеть в очереди
+        act()
+    assert e.value.code == "autopost_off"
+    db.rollback()
+    w.allow()
+    assert act() == "pending"
+    db.commit()
+    before = w.tg_platform.calls
+    w.run(times=4, hours=1)
+    assert w.tg_platform.calls == before + 1 and w.tg_row(aid).status == "published"
+
+
+def test_cli_decision_without_user_cannot_revive_old_announcement(db):
+    w = World(db, ["reject"])
+    w.allow()
+    aid = article(db, w.cid)
+    w.run(times=2)
+    w.clock.advance(days=30)
+    with pytest.raises(attention.DecisionError):
+        attention.retry(db, w.cid, w.tg_row(aid).id, user_id=None, role="admin", now=w.clock(), confirmed=True)
+
+
+@pytest.mark.parametrize("flag", ["maybe_posted", "restore_check"])
+def test_waiting_row_that_may_be_posted_is_never_dropped(db, flag):
+    w = World(db, page=False)
+    user = w.allow()
+    aid = article(db, w.cid)
+    w.run(times=2)
+    db.execute(update(Publication).where(Publication.channel == "tg").values(**{flag: True}))
+    db.commit()
+    crosspost.revoke(db, w.cid, "tg", user_id=user, now=w.clock())
+    crosspost.expire(db, w.clock() + 30 * DAY)
+    db.commit()
+    assert w.tg_row(aid) is not None and db.scalar(select(ArticleVariant)) is not None
+
+
+def test_late_human_decision_about_site_still_counts_as_restore_window(db):
+    """Статья отправлена до запрета, дату выхода человек проставил через 5 дней: анонс все равно решает человек."""
+    w = World(db)
+    w.allow()
+    aid = article(db, w.cid)
+    w.run()
+    restore_guard.check(db, w.clock())
+    restore_guard.hold(db, w.clock(), window_from=T0)
+    db.commit()
+    assert restore_guard.release(db, w.clock(), user_id=make_user(db), note="сверено по порядку", confirmed=True)
+    w.clock.advance(days=5)
+    db.execute(update(Publication).values(published_at=w.clock()))
+    db.commit()
+    w.run(times=2)
+    assert w.tg_platform.calls == 0 and w.tg_row(aid).status == "unknown"
+
+
+def test_page_address_outside_client_site_gives_no_announcement(db):
+    w = World(db)
+    w.allow()
+    aid = article(db, w.cid)
+    w.run()
+    db.execute(update(Publication).values(url="https://chuzhoy.ru/kak-vybrat/"))
+    db.commit()
+    w.run(times=2)
+    assert w.tg_row(aid) is None and w.tg_platform.calls == 0
 
 
 def test_same_channel_again_keeps_date_new_channel_starts_over(db):

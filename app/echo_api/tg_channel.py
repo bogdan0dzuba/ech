@@ -288,8 +288,8 @@ def confirm(db: Session, checker: Checker, client_id, user_id, found_at: str, *,
         setattr(row, name, value)
     _audit(db, client_id, user_id, "tg.connect", replaced=replaced, same_channel=same_channel,
            consent_version=consent_version)
-    crosspost.grant(db, client_id, "tg", chat_id, user_id=user_id, now=now())  # подтверждение канала и есть разрешение
-    try:
+    try:  # запись строки канала уходит в базу уже на первом запросе grant, поэтому и он под защитой
+        crosspost.grant(db, client_id, "tg", chat_id, user_id=user_id, now=now())  # подтверждение и есть разрешение
         db.commit()
     except IntegrityError:  # два клиента одновременно заняли один канал: последний рубеж, уникальный индекс chat_id
         db.rollback()

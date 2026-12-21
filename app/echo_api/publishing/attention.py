@@ -229,7 +229,7 @@ def _resend(db: Session, pub: Publication, user_id, now: datetime) -> None:
         db.execute(update(ArticleVariant).where(ArticleVariant.id == pub.variant_id).values(approved_by=user_id))
     db.flush()
     if not crosspost.sendable(db, pub.id, now):
-        raise DecisionError("autopost_off", 409, "автоматические анонсы в этом канале выключены или статья старая")
+        raise DecisionError("autopost_off", 409, "анонсы в этом канале выключены или решение без пользователя")
 
 
 @dataclass(frozen=True)

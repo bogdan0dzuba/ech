@@ -138,7 +138,10 @@ def rows_of(db: Session, client_id, plan_topics: list) -> tuple[list, list]:
         query, asset = field(card.get("query")), field(card.get("asset"))
         near = card.get("nearest") if isinstance(card.get("nearest"), dict) else None
         if card.get("decision") == "update":
-            if near and near.get("kind") == "article":  # генератор такую строку пропустил бы молча (slug уже есть)
+            base = translit(query)
+            if base and base in taken:
+                skip(card, "статья со slug %s уже есть у клиента: тема уже выгружена и написана" % base, "written")
+            elif near and near.get("kind") == "article":  # генератор такую строку пропустил бы молча (slug уже есть)
                 skip(card, "правка опубликованной статьи отложена (решение 33): в генерацию не идет")
             else:
                 skip(card, "обновление страницы сайта: правка страницы клиента (план оптимизации), в генерацию не идет")

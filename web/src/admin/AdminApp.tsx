@@ -13,6 +13,7 @@ import Organizations from "./Organizations";
 import Profitability from "./Profitability";
 import LeadCredit from "./LeadCredit";
 import BusinessOverview from "./BusinessOverview";
+import EngineStatus from "./EngineStatus";
 import Clients from "./Clients";
 import { Dds, FinanceOverview, FinanceSettings, Imports, Income, Transactions } from "./Ledger";
 import Leads from "./Leads";
@@ -31,6 +32,12 @@ import { Security, TotpGate } from "./Totp";
 function Gate({ section, children }: { section: string; children: ReactNode }) {
   const me = useMe();
   return hasSection(me, section) ? <>{children}</> : <SectionClosedNotice />;
+}
+
+/** Сводка движка доступна только владельцу платформы вне режима поддержки. */
+function EngineStatusRoute() {
+  const me = useMe();
+  return me.platform_role === "super_admin" && !me.support ? <EngineStatus /> : <SuperAdminOnlyNotice />;
 }
 
 /** «Команда»: только super_admin. Сервер все равно отвечает admin 403 super_admin_only на каждом запросе. */
@@ -129,6 +136,7 @@ export default function AdminApp() {
     <Routes>
       <Route index element={<AdminIndex />} />
       <Route path="overview" element={<BusinessOverview />} />
+      <Route path="engine-status" element={<EngineStatusRoute />} />
       <Route path="security" element={<Security />} />
       <Route
         element={

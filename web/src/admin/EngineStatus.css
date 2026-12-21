@@ -1,0 +1,38 @@
+.engine-status-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 16px;
+  align-items: start;
+}
+
+.engine-status-grid .kv {
+  grid-template-columns: minmax(0, 1fr) auto;
+}
+
+.engine-status-grid .kv dd {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+@media (max-width: 720px) {
+  .engine-status-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+.engine-summary {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(200px, 100%), 1fr));
+  gap: 12px;
+}
+
+.engine-summary > div {
+  display: grid;
+  gap: 6px;
+  align-content: start;
+}
+
+.engine-summary strong {
+  font-size: 1.5rem;
+  font-variant-numeric: tabular-nums;
+}

@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useId, useRef, useState, type KeyboardEvent, type ReactElement } from "react";
+import { Fragment, lazy, Suspense, useEffect, useId, useRef, useState, type KeyboardEvent, type ReactElement } from "react";
 import { Link, NavLink, Outlet, useLocation } from "react-router-dom";
 import { IS_MOCK } from "../api";
 import { isAdmin, useMe, useSession } from "../auth/session";
@@ -95,8 +95,9 @@ export const ADMIN_NAV: NavItem[] = [
   // правила улучшения статей на вымышленных примерах (Issue #859): раздел «Клиенты»
   { to: "/admin/article-rules", label: "Улучшение статей", icon: ICONS.log, section: "clients" },
   { to: "/admin/finance", label: "Финансы", icon: ICONS.money, section: "finance" },
-  { to: "/admin/team", label: "Команда", icon: ICONS.users, superOnly: true, section: "team" },
   { to: "/admin/leads", label: "Заявки аудита", icon: ICONS.users, section: "leads" },
+  { to: "/admin/engine-status", label: "Состояние движка", icon: ICONS.diag, superOnly: true },
+  { to: "/admin/team", label: "Команда", icon: ICONS.users, superOnly: true, section: "team" },
   { to: "/admin/audit", label: "Журнал", icon: ICONS.log, section: "audit" },
   // Один пункт с вкладками «Ключи ИИ» | «Telegram-бот» (оба в разделе ai_keys, решение 52). Старые адреса открываются.
   { to: "/admin/ai-keys", label: "Ключи и боты", icon: ICONS.key, section: "ai_keys", also: ["/admin/telegram-bot"] },
@@ -107,7 +108,7 @@ export const ADMIN_NAV: NavItem[] = [
 const ADMIN_TITLE = "Управление · для админов";
 
 export function visibleAdminItems(me: Me) {
-  return ADMIN_NAV.filter((it) => (!it.superOnly || me.platform_role === "super_admin")
+  return ADMIN_NAV.filter((it) => (!it.superOnly || (me.platform_role === "super_admin" && !me.support))
     && (!it.section || hasSection(me, it.section) || it.alternativeSections?.some((key) => hasSection(me, key))));
 }
 
@@ -160,17 +161,21 @@ function Nav({ onNavigate }: { onNavigate?: () => void }) {
           {adminItems.map((it) => {
             // Пункт подсвечен и на адресах своих вкладок (also): и цветом, и для чтения с экрана.
             const onTab = it.also?.some((p) => path === p || path.startsWith(`${p}/`)) ?? false;
+            const owner = me.platform_role === "super_admin" && !me.support;
             return (
-              <NavLink
-                key={it.to}
-                to={it.to}
-                onClick={onNavigate}
-                aria-current={onTab ? "page" : undefined}
-                className={({ isActive }) => (isActive || onTab ? "active" : "")}
-              >
-                {it.icon}
-                {it.label}
-              </NavLink>
+              <Fragment key={it.to}>
+                {owner && it.to === "/admin/leads" && <div className="nav-head">Продажи</div>}
+                {owner && it.to === "/admin/engine-status" && <div className="nav-head">Система</div>}
+                <NavLink
+                  to={it.to}
+                  onClick={onNavigate}
+                  aria-current={onTab ? "page" : undefined}
+                  className={({ isActive }) => (isActive || onTab ? "active" : "")}
+                >
+                  {it.icon}
+                  {it.label}
+                </NavLink>
+              </Fragment>
             );
           })}
         </div>

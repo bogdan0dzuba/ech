@@ -21,9 +21,15 @@ function Where() {
   return <span data-testid="where">{useLocation().pathname}</span>;
 }
 
-async function open(path: string, role: Me["platform_role"], sections: string[]) {
+async function open(path: string, role: Me["platform_role"], sections: string[], support = false) {
   const api = {
-    me: vi.fn().mockResolvedValue(me(role, sections)),
+    me: vi.fn().mockResolvedValue({ ...me(role, sections), support: support ? { expires_at: "2026-12-21T11:00:00Z" } : null }),
+    getEngineStatus: vi.fn().mockResolvedValue({
+      generated_at: "2026-12-21T10:00:00Z", clients: { total: 5, active: 3 }, connections: { yandex_active: 3 },
+      sites: { total: 6, enabled: 4, unique_domains: 3, without_data_24h: 1, published_30d: 2 },
+      analytics: { sites_with_data: 3, latest_at: null }, articles: { total: 10, published: 2 },
+      queue: { queued: 4, running: 1 }, errors: { publications: 0, analytics: 1 },
+    }),
     listAuditLeads: vi.fn().mockResolvedValue({ counts: { new: 2, in_work: 3, done: 1 } }),
     listAttention: vi.fn().mockResolvedValue({ counts: { revision_requested: 1, rejected: 0, failed: 2, blog_files: 0 } }),
     listClients: vi.fn().mockResolvedValue({ total: 0, with_site: 0, yandex_connected: 0, matched: 0, counts: { registered: 0, site_added: 0, connecting: 0, analytics_connected: 0, problem: 0, no_email: 0 }, items: [] }),
@@ -142,6 +148,31 @@ describe("закрытые разделы админки", () => {
   it("неизвестный адрес ведет через индекс на первый доступный раздел", async () => {
     await open("/admin/neizvestno", "admin", ["audit"]);
     await waitFor(() => expect(where()).toBe("/admin/audit"));
+  });
+
+  it("состояние движка недоступно админу даже по прямой ссылке", async () => {
+    const api = await open("/admin/engine-status", "admin", ["clients", "finance"]);
+    await screen.findByText("Раздел только для суперадмина");
+    expect(api.getEngineStatus).not.toHaveBeenCalled();
+    expect(visibleAdminItems(me("admin", ["clients", "finance"])).map((item) => item.to)).not.toContain("/admin/engine-status");
+  });
+
+  it("режим поддержки не открывает сводку движка", async () => {
+    const api = await open("/admin/engine-status", "super_admin", [], true);
+    await screen.findByText("Раздел только для суперадмина");
+    expect(api.getEngineStatus).not.toHaveBeenCalled();
+    expect(visibleAdminItems({ ...me("super_admin", []), support: { expires_at: "2026-12-21T11:00:00Z" } }).map((item) => item.to)).not.toContain("/admin/engine-status");
+  });
+
+  it("владелец видит сводку движка и ссылки на детализацию", async () => {
+    const api = await open("/admin/engine-status", "super_admin", []);
+    await screen.findByRole("heading", { name: "Состояние движка" });
+    await screen.findByText("Уникальные домены активных сайтов");
+    expect(api.getEngineStatus).toHaveBeenCalledTimes(1);
+    expect(screen.getByText("Клиенты с активным подключением Яндекса").nextElementSibling?.textContent).toBe("3");
+    expect(screen.getByRole("link", { name: "Все клиенты" }).getAttribute("href")).toBe("/admin/clients");
+    expect(screen.getByRole("link", { name: "Публикации, требующие решения" }).getAttribute("href")).toBe("/admin/attention");
+    expect(visibleAdminItems(me("super_admin", [])).map((item) => item.to)).toContain("/admin/engine-status");
   });
 
   it("«Команда» для админа: «Раздел только для суперадмина» даже при ключе team, список не грузится", async () => {

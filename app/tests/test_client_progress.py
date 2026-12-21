@@ -8,6 +8,7 @@ from datetime import UTC, datetime
 from helpers import sign_in
 from notify_support import make_article, make_published
 from sqlalchemy import create_engine
+from test_content_input import item_of, manifest_of, run
 from test_strategy_api import client_of, sign_boss
 from test_strategy_generation_input import H, ready
 
@@ -70,7 +71,15 @@ def test_ready_client_moves_from_ymyl_to_articles(web, db, gw, monkeypatch):
         r = boss.put("/api/admin/clients/%s/strategy-ymyl" % cid, json={"key": t["key"], "ymyl": "нет"}, headers=H)
         assert r.status_code == 200, r.text
     s = steps(card(boss, cid)["progress"])
-    assert s["handoff"]["state"] == "done"
+    assert (s["handoff"]["state"], s["handoff"]["who"], s["handoff"]["code"]) == (
+        "blocked", "system", "awaiting_delivery")
+    assert s["articles"]["state"] == "wait"
+    first = run(db)
+    item = item_of(first)
+    assert sorted(item["files"]) == ["brief-public.md", "plan.tsv", "site-pages.tsv"]
+    run(db, manifest_of(item))
+    s = steps(card(boss, cid)["progress"])
+    assert s["handoff"]["state"] == "done" and s["handoff"]["code"] == "ok"
     assert (s["articles"]["state"], s["articles"]["who"], s["articles"]["code"]) == ("blocked", "team", "none_yet")
     # статья пришла и ждет клиента: подготовлено, счетчики по статусам
     client = db.get(Client, cid)
@@ -168,6 +177,14 @@ def test_handoff_blocked_by_content_input(web, db, gw, monkeypatch):
     for t in view["plan_topics"]:
         assert boss.put("/api/admin/clients/%s/strategy-ymyl" % cid, json={"key": t["key"], "ymyl": "нет"},
                         headers=H).status_code == 200
+    s = steps(card(boss, cid)["progress"])
+    assert (s["handoff"]["state"], s["handoff"]["who"], s["handoff"]["code"]) == (
+        "blocked", "system", "awaiting_delivery")
+    assert s["articles"]["state"] == "wait"
+    first = run(db)
+    item = item_of(first)
+    assert sorted(item["files"]) == ["brief-public.md", "plan.tsv", "site-pages.tsv"]
+    run(db, manifest_of(item))
     assert steps(card(boss, cid)["progress"])["handoff"]["code"] == "ok"
     # ymyl назван, но канал входа в ech-content закрыт (те же коды, что у content-input)
     real = client_progress.tin.preview

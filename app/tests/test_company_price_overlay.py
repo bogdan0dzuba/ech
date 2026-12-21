@@ -3,6 +3,8 @@ import copy
 import unittest
 
 from echo_api import company_draft as cd
+from echo_api import company_extract as ce
+from echo_api import page_capture
 
 
 def price(value):
@@ -24,6 +26,15 @@ class OverlayTests(unittest.TestCase):
         self.assertTrue(changed)
         self.assertEqual(original, before)
         self.assertEqual([i["text"] for i in result["fields"]["price_note"]], ["Монтаж 200 руб"])
+
+    def test_untouched_threshold_tariffs_survive_rescan(self):
+        html = ("<table><tr><td>Оборот до 1 млн</td><td>8 000 ₽</td></tr>"
+                "<tr><td>Оборот до 5 млн</td><td>15 000 ₽</td></tr></table>")
+        found = ce.extract([page_capture.capture("https://example.test/prices", 200, html)])["facts"]
+        original = cd.build(found, {}, None, {}, version=1, host="example.test", origin="https://example.test")
+        result, _ = cd.overlay(original, found, 2)
+        self.assertEqual([i["text"] for i in result["fields"]["price_note"]],
+                         ["Оборот до 1 млн: 8 000 ₽", "Оборот до 5 млн: 15 000 ₽"])
 
     def test_confirmed_and_manual_items_survive_rescan(self):
         for origin, status, flags in [

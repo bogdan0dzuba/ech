@@ -3216,6 +3216,22 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       save();
       return a;
     },
+    async decideArticleVariant(id, channel, d) {
+      need();
+      await delay();
+      const a = state.articles.find((x) => x.id === id);
+      if (!a) throw new ApiRequestError("not_found", 404);
+      if (state.scenario === "member") throw new ApiRequestError("owner_only", 403);
+      const v = a.variants?.find((x) => x.channel === channel);
+      if (!v || !d.content_sha256 || !d.article_sha256 || v.content_sha256 !== d.content_sha256 || a.content_sha256 !== d.article_sha256)
+        throw new ApiRequestError("stale_version", 409);
+      if (pausedAt !== null) throw new ApiRequestError("paused", 409);
+      if (d.decision === "approve" ? !v.can_approve : !v.can_decline) throw new ApiRequestError("not_decidable", 409);
+      if (d.decision === "decline") a.variants = a.variants?.filter((x) => x.channel !== channel);
+      else { v.approved = true; v.can_approve = false; }
+      save();
+      return a;
+    },
     async getManualState(articleId): Promise<ManualState> {
       need();
       await delay(100);

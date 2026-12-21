@@ -32,6 +32,7 @@ from echo_api import auth_service as svc
 from echo_api.models import AuditLog, NotifyChat, TgChannel, now
 from echo_api.notify import bot as platform_bot
 from echo_api.publishing import crosspost
+from echo_api.publishing.content import lock_clients
 from echo_api.telegram_publisher import OK, REJECTED, TelegramApi, TelegramConfig
 
 # версия текста согласия из сборки кабинета (web/src/tgChannel.ts): меняется вместе с текстом; подтверждение с другой
@@ -334,6 +335,8 @@ def _release_stale(db: Session, client_id, chat_id: str) -> None:
     others = db.scalars(select(TgChannel).where(
         TgChannel.chat_id == chat_id, TgChannel.client_id != client_id, TgChannel.status == "needs_action")
         .with_for_update()).all()
+    if others:
+        lock_clients(db, [client_id, *(o.client_id for o in others)])
     for other in others:
         db.execute(update(TgChannel).where(TgChannel.id == other.id).values(
             status="revoked", reason="channel_released", revoked_at=now(), updated_at=now(), **_ERASED))
@@ -445,6 +448,7 @@ def revoke(db: Session, client_id, user_id, reason: str = "client") -> bool:
 
 def set_autopost(db: Session, client_id, user_id, on: bool) -> TgChannel:
     """Переключатель «Публиковать автоматически». Включить можно только у подключенного канала."""
+    _still_owner(db, client_id, user_id)
     row = get(db, client_id, lock=True)
     if row is None or row.status == "revoked":
         db.rollback()

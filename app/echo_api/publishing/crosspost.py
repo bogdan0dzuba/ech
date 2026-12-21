@@ -31,7 +31,7 @@ from echo_api.models import (
 
 from . import announce, restore_guard
 from .base import fit_target
-from .content import PUBLISHED_FILE_REMOVED, audit, lock_client
+from .content import PUBLISHED_FILE_REMOVED, audit, lock_client, lock_clients
 from .marker import TOKEN_LEN, VariantError, article_link, channel_key, host_belongs, sha256_text
 
 CHANNELS = ("tg",)  # каналы, где анонс уходит сам; ВКонтакте добавится вместе с подключением сообщества
@@ -115,9 +115,9 @@ def expire(db: Session, now: datetime) -> int:
            .where(ArticleVariant.origin == "auto", ArticleVariant.approved_by.is_(None), Publication.status == "pending",
                   Publication.maybe_posted.is_(False), Publication.restore_check.is_(False),
                   site_pub.published_at < now - WINDOW).limit(BATCH))
-    clients = sorted({v.client_id for v in db.scalars(old)}, key=str)
+    clients = {v.client_id for v in db.scalars(old)}
+    lock_clients(db, clients)
     for client_id in clients:
-        lock_client(db, client_id)
         drop_auto(db, client_id, db.scalars(old.where(ArticleVariant.client_id == client_id)).all(), now)
     return len(clients)
 

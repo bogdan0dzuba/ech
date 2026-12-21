@@ -883,6 +883,13 @@ def test_switch_turns_announcements_off_and_on(web, db, bot):
     actions = db.scalars(select(AuditLog.action).where(AuditLog.action.like("autopost%"))
                          .order_by(AuditLog.id)).all()
     assert actions == ["autopost_on", "autopost_off", "autopost_on"]
+    # проект передали, пока запрос выполнялся: прежний владелец анонсы не включит
+    cid, user = db.execute(select(Membership.client_id, Membership.user_id)).one()
+    db.execute(text("UPDATE membership SET role='member'"))
+    db.commit()
+    with pytest.raises(tg_channel.ConnectError) as e:
+        tg_channel.set_autopost(db, cid, user, False)
+    assert e.value.code == "owner_only" and autopost(db).enabled is True
 
 
 def test_on_hold_switch_only_turns_off(web, db, bot):

@@ -1557,6 +1557,8 @@ export const scenarios = {
     check(await page.getByText("Оценки", { exact: true }).isVisible(), "оценки SEO и GEO показаны");
     check(await page.getByText("нет данных", { exact: true }).first().isVisible(), "GEO без данных: «нет данных», не ноль");
     check(await page.getByText(/первых 10 страниц без адресов/).isVisible(), "закрытая часть страниц объяснена");
+    await page.getByRole("button", { name: "Скачать открытую часть в PDF", exact: true }).waitFor();
+    check(await page.getByRole("button", { name: "Скачать полный PDF", exact: true }).count() === 0, "до заявки полный PDF не предлагается");
     await noOverflow("аудит: треть");
     await noYo("аудит: треть");
     await shot("15-audit-locked");
@@ -1567,6 +1569,8 @@ export const scenarios = {
     check(await page.getByText("/catalog/, /about/, /contacts/").isVisible(), "после контакта у вида проблемы страницы видны адреса");
     check(await page.getByText(/Что сделать:/).first().isVisible(), "после контакта у проблемы есть совет");
     check(await page.getByText("Нет данных", { exact: true }).first().isVisible(), "нет данных не выдано за «в порядке»");
+    await page.getByRole("button", { name: "Скачать полный PDF", exact: true }).waitFor();
+    check(await page.getByRole("button", { name: "Скачать открытую часть в PDF", exact: true }).count() === 0, "после заявки предлагается полный PDF");
     await noOverflow("аудит: полный отчет");
     await noYo("аудит: полный отчет");
     await shot("16-audit-report");
@@ -2221,5 +2225,76 @@ export const scenarios = {
     } finally {
       await paper.close();
     }
+  },
+
+  async publicAuditPdf({ page, check }) {
+    // Реальные форма и скрипт сайта в отдельной вкладке. Сервер, номер и файлы тестовые.
+    const { SITE } = await import("../../site/config.mjs");
+    const { homePage } = await import("../../site/lib/home.mjs");
+    const saved = { auditApi: SITE.auditApi, auditConsentVersion: SITE.auditConsentVersion };
+    let body;
+    try {
+      Object.assign(SITE, { auditApi: "https://audit.test", auditConsentVersion: "2026-12-10" });
+      body = String(homePage([]).body);
+    } finally {
+      Object.assign(SITE, saved);
+    }
+    const form = body.match(/<form class="audit"[\s\S]+?<\/form>/)?.[0];
+    const dialog = body.match(/<dialog class="lead-dlg"[\s\S]+?<\/dialog>/)?.[0];
+    if (!form || !dialog) throw new Error("На странице нет формы аудита или заявки");
+    await page.route("https://audit.test/**", route => route.fulfill({
+      contentType: "text/html; charset=utf-8",
+      body: '<!doctype html><meta name="viewport" content="width=device-width"><link rel="icon" href="data:,">' + form + dialog,
+    }));
+    await page.goto("https://audit.test/");
+    await page.evaluate(() => {
+      const key = "x".repeat(43), path = "/public/audit/" + key;
+      const preview = { checks: [{ title: "Открытые сведения", status: "ok" }], totals: {} };
+      const full = { checks: [...preview.checks, { title: "Закрытые сведения", status: "problem" }], totals: {} };
+      window.auditTest = { allowed: false, gone: false, scopes: [] };
+      window.fetch = async (input, options) => {
+        const url = new URL(input);
+        const state = window.auditTest;
+        if (state.gone) return Response.json({ error: "not_found" }, { status: 404 });
+        if (url.pathname === path + "/lead") {
+          const { consent, contact } = JSON.parse(options.body);
+          state.allowed = consent.version === "2026-12-10" && contact.kind === "phone";
+        }
+        if (url.pathname === path + "/pdf") {
+          const scope = url.searchParams.get("scope");
+          state.scopes.push(scope);
+          if (!state.allowed && scope === "full") return Response.json({ error: "report_locked" }, { status: 409 });
+          return new Response("%PDF-" + scope, { headers: { "content-type": "application/pdf" } });
+        }
+        return Response.json({ key, domain: "example.com", status: "done", pdf_url: path + "/pdf", preview,
+          lead: { open: true, consent_version: "2026-12-10" }, locked: !state.allowed, full: state.allowed ? full : null });
+      };
+    });
+    const { fileURLToPath } = await import("node:url");
+    await page.addScriptTag({ path: fileURLToPath(new URL("../../site/assets/site.js", import.meta.url)) });
+    const pdf = page.locator("[data-act=pdf]");
+    const download = async scope => {
+      const [file] = await Promise.all([page.waitForEvent("download", { timeout: 8000 }), pdf.click()]);
+      check(file.suggestedFilename().endsWith("-" + scope + ".pdf") && !(await file.failure()), "скачан вариант " + scope);
+      await file.delete();
+    };
+    await page.locator("[data-f=url]").fill("example.com");
+    await page.locator("form.audit button[type=submit]").click();
+    await download("preview");
+    await page.locator("[data-act=get-full]").click();
+    await page.locator("[data-f=contact]").fill("+79990000001");
+    await page.locator("[data-f=consent]").check();
+    await page.locator("[data-act=send]").click();
+    await page.getByRole("button", { name: "Скачать полный PDF" }).waitFor();
+    await download("full");
+    await page.evaluate(() => { window.auditTest.allowed = false; });
+    await pdf.click();
+    await page.getByRole("button", { name: "Скачать предварительный PDF" }).waitFor();
+    check(await page.getByText("Закрытые сведения").count() === 0, "после отзыва полный отчет скрыт");
+    check(await page.evaluate(() => window.auditTest.scopes.join() === "preview,full,full"), "вариант PDF не подменен при отказе");
+    await page.evaluate(() => { window.auditTest.gone = true; });
+    await pdf.click();
+    await pdf.waitFor({ state: "detached" });
+    check(await page.evaluate(() => localStorage.getItem("echo-audit") === null), "ключ удаленного отчета очищен");
   },
 };

@@ -5,7 +5,7 @@ import { ApiRequestError, type AuditLead } from "../api/types";
 import { Banner } from "../ui/kit";
 import { fmtDateTime } from "./aiKeys";
 import { leadErrorText } from "./leads";
-import Proposal from "./Proposal";
+import Proposal, { type ProposalGuard } from "./Proposal";
 import type { ActiveSales, SaleDetail, SaleEvent, SaleInput, SaleReason, SaleResult, SalesQuery } from "./salesTypes";
 
 const RESULTS: Record<SaleResult, string> = {
@@ -92,11 +92,14 @@ function errorMessage(e: unknown) {
   return leadErrorText(e);
 }
 
-export default function SalesPanel({ lead, index, close, refresh, onRejected }: {
+export default function SalesPanel({ lead, index, close, refresh, onRejected, draftGuard }: {
   lead: AuditLead; index: ActiveSales; close: () => void; refresh: () => void; onRejected?: (e: unknown) => void;
+  draftGuard?: ProposalGuard;
 }) {
   const api = useApi();
   const heading = useRef<HTMLHeadingElement>(null);
+  const localGuard = useRef<(() => boolean) | null>(null);
+  const guard = draftGuard ?? localGuard;
   const [detail, setDetail] = useState<SaleDetail | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<unknown>(null);
@@ -137,7 +140,7 @@ export default function SalesPanel({ lead, index, close, refresh, onRejected }: 
   }, [api, lead.id, lead.lead_at, index, onRejected]);
 
   async function save(input: SaleInput) {
-    if (busy || !detail || detail.lead_at !== lead.lead_at) return;
+    if (busy || !detail || detail.lead_at !== lead.lead_at || guard.current?.() === false) return;
     const current = generation.current;
     setBusy(true);
     try {
@@ -165,7 +168,7 @@ export default function SalesPanel({ lead, index, close, refresh, onRejected }: 
     <section className="card stack" aria-label="Переговоры">
       <div className="panel-title">
         <h3 ref={heading} tabIndex={-1}>Переговоры · {lead.domain}</h3>
-        <button className="btn sm" disabled={busy} onClick={close}>Закрыть переговоры</button>
+        <button className="btn sm" disabled={busy} onClick={() => { if (guard.current?.() !== false) close(); }}>Закрыть переговоры</button>
       </div>
       {error !== null && <Banner kind="crit">{errorMessage(error)} <button className="btn sm" onClick={refresh}>Обновить список</button></Banner>}
       {!detail && !error && <span role="status">Загружаем историю</span>}
@@ -206,7 +209,10 @@ export default function SalesPanel({ lead, index, close, refresh, onRejected }: 
           <div className="small faint">Связь учитывается в продажах. Она не дает прав, не приглашает клиента и не открывает ему отчет.</div>
           {detail.project_id ? (
             <div className="row">
-              <Link to={`/admin/clients/${encodeURIComponent(detail.project_id)}`}>Открыть карточку проекта · {detail.project_id.slice(0, 8)}</Link>
+              <Link to={`/admin/clients/${encodeURIComponent(detail.project_id)}`} onClick={(event) => {
+                if (!event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey && guard.current?.() === false)
+                  event.preventDefault();
+              }}>Открыть карточку проекта · {detail.project_id.slice(0, 8)}</Link>
               <button className="btn sm" disabled={busy} onClick={() => void save({ kind: "unlink", revision, expected_lead_at: detail.lead_at })}>Снять связь</button>
             </div>
           ) : (
@@ -242,7 +248,7 @@ export default function SalesPanel({ lead, index, close, refresh, onRejected }: 
         </div>
       )}
       {detail && lead.contact_kind === "phone" && (detail.status === "in_work" || detail.status === "done") && (
-        <Proposal lead={lead} onRejected={onRejected} />
+        <Proposal lead={lead} onRejected={onRejected} draftGuard={guard} />
       )}
     </section>
   );

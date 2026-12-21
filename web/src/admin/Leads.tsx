@@ -252,6 +252,7 @@ export default function Leads() {
   const [filter, setFilter] = useState<"" | LeadStatus>("");
   const [sales, setSales] = useState<ActiveSales | null>(null);
   const [query, setQuery] = useState<SalesQuery>({});
+  const draftGuard = useRef<(() => boolean) | null>(null);
   const [selected, setSelected] = useState<AuditLead | null>(null);
   const [page, setPage] = useState<AuditLeadPage | null>(null);
   const [items, setItems] = useState<AuditLead[]>([]);
@@ -375,16 +376,18 @@ export default function Leads() {
   }, [busy]);
 
   function switchTab(next: boolean) {
-    if (settings === next || navigationBusy) return;
+    if (settings === next || navigationBusy || draftGuard.current?.() === false) return false;
     setSettings(next);
     // Быстрый возврат в настройки не должен показывать прежние права до ответа сервера.
-    if (state === "loading") return;
-    resetView();
-    if (!next) void load();
+    if (state !== "loading") {
+      resetView();
+      if (!next) void load();
+    }
+    return true;
   }
 
   function switchView(showBoard: boolean) {
-    if (showBoard === board || navigationBusy) return;
+    if (showBoard === board || navigationBusy || draftGuard.current?.() === false) return;
     resetView();
     setBoard(showBoard);
     try {
@@ -439,7 +442,7 @@ export default function Leads() {
   async function advance(l: AuditLead) {
     if (busy || more || (daysLeft(l.expires_at) ?? 1) <= 0) return;
     const step = nextStatus(l.status);
-    if (!step) return;
+    if (!step || draftGuard.current?.() === false) return;
     const r = await act(l, (at) => api.setAuditLeadStatus(l.id, step.to, at));
     if (r) {
       // До взятия в работу посетитель еще мог заменить контакт.
@@ -529,6 +532,7 @@ export default function Leads() {
           {sales && !expired && l.contact_kind === "phone" && l.consent_version && (l.status === "in_work" || l.status === "done") && (
             <button type="button" className="btn sm" disabled={!!busy || more}
               aria-expanded={selected?.id === l.id} onClick={() => {
+                if (draftGuard.current?.() === false) return;
                 setShown({});
                 setAskErase(null);
                 setSelected(selected?.id === l.id ? null : l);
@@ -574,7 +578,7 @@ export default function Leads() {
                   if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(e.key)) return;
                   e.preventDefault();
                   const next = e.key === "End" || (e.key !== "Home" && !settings);
-                  switchTab(next);
+                  if (!switchTab(next)) return;
                   document.getElementById(next ? "leads-tab-settings" : "leads-tab-work")?.focus();
                 }}>
                 {id === "work" ? "Заявки" : "Настройки"}
@@ -604,16 +608,20 @@ export default function Leads() {
               <div className="row">
                 <label htmlFor="leads-filter">Показать</label>
                 <select id="leads-filter" className="input" style={{ width: "auto" }} value={filter}
-                  disabled={navigationBusy} onChange={(e) => setFilter(e.target.value as "" | LeadStatus)}>
+                  disabled={navigationBusy} onChange={(e) => {
+                    if (draftGuard.current?.() !== false) setFilter(e.target.value as "" | LeadStatus);
+                  }}>
                   {FILTERS.map((f) => <option key={f.id} value={f.id}>{f.label}</option>)}
                 </select>
               </div>
             )}
           </div>
-          {sales && <SalesFilters index={sales} query={query} change={setQuery} disabled={navigationBusy} />}
+          {sales && <SalesFilters index={sales} query={query} change={(next) => {
+            if (draftGuard.current?.() !== false) setQuery(next);
+          }} disabled={navigationBusy} />}
           {sales && selected && (
             <SalesPanel key={`${selected.id}:${selected.lead_at}`} lead={selected} index={sales} close={() => setSelected(null)}
-              refresh={() => void load()} onRejected={onLeadRejected} />
+              refresh={() => void load()} onRejected={onLeadRejected} draftGuard={draftGuard} />
           )}
           {notice && <div role="status"><Banner kind="info">{notice}</Banner></div>}
           {actionError !== null && <Banner kind="crit">{leadErrorText(actionError)}</Banner>}
@@ -651,7 +659,9 @@ export default function Leads() {
           )}
           {page?.next_before && (
             <div>
-              <button className="btn" disabled={!!busy || more} onClick={() => void load(page.next_before ?? undefined)}>
+              <button className="btn" disabled={!!busy || more} onClick={() => {
+                if (draftGuard.current?.() !== false) void load(page.next_before ?? undefined);
+              }}>
                 {more ? "Загружаем…" : "Показать более старые"}
               </button>
             </div>

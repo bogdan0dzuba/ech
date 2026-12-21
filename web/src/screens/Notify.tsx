@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useApi } from "../api/context";
+import { ApiRequestError } from "../api/types";
 import type { NotifyChat, NotifyChatPatch, NotifyCode, NotifyFrequency, NotifyKind, NotifyOverview, NotifyPurpose } from "../api/types";
 import { isOwner } from "../roles";
 import { useMe } from "../auth/session";
@@ -223,7 +224,7 @@ function LinkCard({
   full: boolean;
   initial: NotifyPurpose | null;
   onLinked: () => void;
-  reload: () => Promise<string[]>;
+  reload: () => Promise<NotifyChat[]>;
 }) {
   const api = useApi();
   const [purpose, setPurpose] = useState<NotifyPurpose | null>(initial);
@@ -233,60 +234,90 @@ function LinkCard({
   const [tick, setTick] = useState(() => Date.now());
   const [copied, setCopied] = useState(false);
   const alive = useRef(true);
-  const baseline = useRef<string[]>([]);
+  const baseline = useRef(new Set<string>());
+  const generation = useRef(0);
+  const [pollError, setPollError] = useState(false);
   useEffect(() => {
     alive.current = true;
     return () => {
       alive.current = false;
+      generation.current++;
     };
   }, []);
+  const selectPurpose = useCallback((value: NotifyPurpose) => {
+    generation.current++;
+    setPurpose(value);
+    setCode(null);
+    setBusy(false);
+    setError(null);
+    setPollError(false);
+    setCopied(false);
+  }, []);
   useEffect(() => {
-    if (initial) setPurpose(initial);
-  }, [initial]);
+    if (initial) selectPurpose(initial);
+  }, [initial, selectPurpose]);
 
   const expired = code !== null && Date.parse(code.expires_at) <= tick;
-  // Пока код действует: секундомер и опрос списка чатов. Увеличился список: чат привязан, код больше не нужен.
   useEffect(() => {
     if (!code || expired) return;
+    let cancelled = false;
+    let checking = false;
+    const seq = generation.current;
+    const current = () => !cancelled && seq === generation.current && Date.now() < Date.parse(code.expires_at);
     const clock = setInterval(() => setTick(Date.now()), 1000);
     const poll = setInterval(() => {
-      void reload().then((ids) => {
-        // новый рабочий чат (или вернувшийся в работу): отвязка другого чата за это время код не гасит
-        if (alive.current && ids.some((id) => !baseline.current.includes(id))) {
+      if (checking || !current()) return;
+      checking = true;
+      void reload().then((chats) => {
+        if (!current()) return;
+        setPollError(false);
+        // Параллельная привязка получателя другого типа не подтверждает этот код.
+        if (chats.some((c) => (c.chat_type === "supergroup" ? "group" : c.chat_type) === code.purpose &&
+          !baseline.current.has(c.id))) {
+          generation.current++;
           setCode(null);
           onLinked();
         }
-      }, () => undefined);
+      }, () => {
+        if (current()) setPollError(true);
+      }).finally(() => { checking = false; });
     }, POLL_MS);
     return () => {
+      cancelled = true;
       clearInterval(clock);
       clearInterval(poll);
     };
   }, [code, expired, reload, onLinked]);
 
   async function issue() {
-    if (!purpose) return;
+    if (!purpose || busy) return;
+    const seq = ++generation.current;
     setBusy(true);
     setError(null);
+    setPollError(false);
     setCopied(false);
     try {
-      baseline.current = await reload();
+      const chats = await reload();
+      if (seq !== generation.current) return;
+      baseline.current = new Set(chats.map((c) => c.id));
       const c = await api.notifyNewCode(purpose);
-      if (!alive.current) return;
+      if (seq !== generation.current) return;
+      if (c.purpose !== purpose || !(Date.parse(c.expires_at) > Date.now())) throw new ApiRequestError("bad_response", 502);
       setTick(Date.now());
       setCode(c);
     } catch (e) {
-      if (alive.current) setError(notifyErrorText(e));
+      if (seq === generation.current) setError(notifyErrorText(e));
     } finally {
-      if (alive.current) setBusy(false);
+      if (seq === generation.current) setBusy(false);
     }
   }
   async function copy(text: string) {
+    const seq = generation.current;
     try {
       await navigator.clipboard.writeText(text);
-      setCopied(true);
+      if (alive.current && seq === generation.current) setCopied(true);
     } catch {
-      setError("Не удалось скопировать: выделите код и скопируйте вручную.");
+      if (alive.current && seq === generation.current) setError("Не удалось скопировать: выделите код и скопируйте вручную.");
     }
   }
 
@@ -303,7 +334,7 @@ function LinkCard({
           <div className="stack" role="radiogroup" aria-label="Куда присылать">
             {(["private", "group", "channel"] as NotifyPurpose[]).map((p) => (
               <label key={p} className="check-row">
-                <input type="radio" name="purpose" checked={purpose === p} onChange={() => { setPurpose(p); setCode(null); setError(null); }} />
+                <input type="radio" name="purpose" checked={purpose === p} onChange={() => selectPurpose(p)} />
                 <span>
                   {PURPOSE_LABEL[p]}
                   <span className="hint" style={{ display: "block" }}>
@@ -314,6 +345,7 @@ function LinkCard({
             ))}
           </div>
           {error && <Banner kind="crit">{error}</Banner>}
+          {pollError && code && !expired && <Banner kind="warn">Не удалось проверить привязку. Повторим автоматически, пока код действует.</Banner>}
           {!code || expired ? (
             <div className="row">
               <button className="btn primary" onClick={() => void issue()} disabled={!purpose || busy}>
@@ -352,8 +384,11 @@ function LinkCard({
 
 export default function Notify() {
   const me = useMe();
+  return <ProjectNotify key={JSON.stringify([me.user.id, me.client.id, isOwner(me)])} owner={isOwner(me)} />;
+}
+
+function ProjectNotify({ owner }: { owner: boolean }) {
   const api = useApi();
-  const owner = isOwner(me);
   const [load, setLoad] = useState<Load>({ status: "loading" });
   const [data, setData] = useState<NotifyOverview | null>(null);
   const [relink, setRelink] = useState<NotifyPurpose | null>(null);
@@ -365,12 +400,26 @@ export default function Notify() {
     };
   }, []);
 
-  /** Обновить список. Возвращает id рабочих чатов: по ним опрос привязки видит новый или вернувшийся в работу чат. */
-  const fetchData = useCallback(async (): Promise<string[]> => {
-    const d = await api.notifyOverview();
-    if (alive.current) setData(d);
-    return d.chats.filter((c) => c.status === "active").map((c) => c.id);
+  const latest = useRef(0);
+  const fetchData = useCallback(async (): Promise<NotifyChat[]> => {
+    const seq = ++latest.current;
+    try {
+      const d = await api.notifyOverview();
+      if (alive.current && seq === latest.current) setData(d);
+      return d.chats.filter((c) => c.status === "active" && !c.needs_relink);
+    } catch (error) {
+      if (alive.current && seq === latest.current && error instanceof ApiRequestError &&
+        (error.status === 401 || error.status === 403 || error.code === "account_changed")) {
+        setData(null);
+        setLoad({ status: "error", error });
+      }
+      throw error;
+    }
   }, [api]);
+  const linked = useCallback(() => {
+    setRelink(null);
+    toast("Новый чат в списке. Проверьте получателя и выберите, что присылать");
+  }, []);
   const reload = useCallback(() => {
     setLoad({ status: "loading" });
     fetchData().then(
@@ -443,10 +492,7 @@ export default function Notify() {
         bot={data.bot}
         full={data.chats.filter((c) => !c.needs_relink).length >= data.max_chats}
         initial={relink}
-        onLinked={() => {
-          setRelink(null);
-          toast("Чат привязан. Выберите, что присылать");
-        }}
+        onLinked={linked}
         reload={fetchData}
       />
       )}

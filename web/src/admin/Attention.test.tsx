@@ -64,6 +64,7 @@ describe("экран «Ждет решения»", () => {
     const row = { client_id: "c1", client_name: "Проект", slug: "article-1", title: "Согласованная статья" };
     const response = normalizeAdminAttention({ ...data([]), exhausted: [row, null, { slug: "broken" }] });
     expect(response.exhausted).toEqual([row]);
+    expect(response.counts_incomplete).toBe(true);
     show({}, response);
     const section = await screen.findByRole("region", { name: "Остаток выпущен" });
     expect(section.textContent).toContain("Согласованная статья");

@@ -240,11 +240,13 @@ test('ссылки с ключом отчета не отдаются Метри
 
 test('Вебвизор: ключ отчета аудита не попадает в страницу, поле контакта скрыто от записи, согласие закрыто от индекса', () => {
   const js = readFileSync(join(root, 'assets', 'site.js'), 'utf8');
-  // адрес PDF с ключом: одно вычисление и одно использование (в window.open по нажатию); в атрибуты и текст он не идет
-  assert.equal((js.match(/\bpdf_url\b/g) || []).length, 3); // условие, проверка формата, вычисление pdfUrl
-  assert.equal((js.match(/\bpdfUrl\b/g) || []).length, 2);
-  assert.match(js, /var pdfUrl = api \+ d\.pdf_url;/);
-  assert.match(js, /window\.open\(pdfUrl, '_blank', 'noopener'\)/);
+  // Адрес API с ключом используется только в сетевом запросе. Ссылка скачивания получает локальный адрес файла.
+  const download = js.slice(js.indexOf('function downloadPdf('), js.indexOf('function refreshVisibleReport('));
+  assert.match(download, /fetch\(state\.api \+ auditPath\(state\) \+ '\/pdf\?scope=' \+ scope/);
+  assert.match(download, /var file = URL\.createObjectURL\(blob\)/);
+  assert.match(download, /link\.href = file/);
+  assert.match(download, /URL\.revokeObjectURL\(file\)/);
+  assert.doesNotMatch(download, /window\.open|link\.href = .*\b(state|pdf_url)\b/);
   const pdfBlock = js.slice(js.indexOf("var a = el('button'"), js.indexOf('acts.appendChild(a)'));
   assert.ok(pdfBlock.length > 100);
   assert.ok(!/\ba\.(href|title|src)\b|setAttribute\('(?!data-act|type)/.test(pdfBlock.replace(/setAttribute\('data-act'[^)]*\)/, '')), 'в блоке кнопки PDF нет атрибутов, куда мог бы попасть адрес');

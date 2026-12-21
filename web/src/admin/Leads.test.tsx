@@ -292,6 +292,49 @@ describe("Заявки аудита", () => {
     },
   );
 
+  it("черновик предложения защищен при ручных переходах, но сразу закрывается при потере доступа", async () => {
+    const current = lead("a", { status: "in_work", contact_kind: "phone", contact_masked: "+7********00" });
+    const getSales = vi.fn().mockResolvedValue({
+      enabled: true, today: "2026-12-11", staff: ["me"], me: "me", summaries: {}, page: page([current], { next_before: "more" }),
+    });
+    const recordSale = vi.fn();
+    const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
+    try {
+      open({
+        getSales, getAuditConsent: vi.fn().mockResolvedValue(consent()), recordSale,
+        getSale: vi.fn().mockResolvedValue({ lead_at: leadAt, status: "in_work", can_link: false, events: [] }),
+        listAuditProposals: vi.fn().mockResolvedValue({
+          enabled: true, lead_at: leadAt, items: [],
+          source: { site: current.domain, checked_at: null, page_sample: null, limits: [], findings: [] },
+        }),
+        revealAuditLead: vi.fn().mockRejectedValue(new ApiRequestError("section_closed", 403)),
+      });
+      fireEvent.click(await screen.findByText("Переговоры"));
+      await screen.findByLabelText("Главный вывод");
+      fireEvent.click(screen.getByText("Закрыть переговоры"));
+      expect(confirm).not.toHaveBeenCalled();
+      fireEvent.click(screen.getByText("Переговоры"));
+      fireEvent.change(await screen.findByLabelText("Главный вывод"), { target: { value: "Рабочий текст" } });
+      for (const label of ["Переговоры", "Закрыть переговоры", "Сохранить переговоры", "Доска", "Настройки",
+        "Показать более старые", "Отметить обработанной"]) {
+        fireEvent.click(screen.getByText(label));
+        expect((screen.getByLabelText("Главный вывод") as HTMLTextAreaElement).value).toBe("Рабочий текст");
+      }
+      fireEvent.change(screen.getByLabelText("Показать"), { target: { value: "new" } });
+      fireEvent.change(screen.getByLabelText(/Следующий контакт/), { target: { value: "today" } });
+      expect(confirm).toHaveBeenCalledTimes(9);
+      expect(getSales).toHaveBeenCalledTimes(1);
+      expect(recordSale).not.toHaveBeenCalled();
+      fireEvent.click(screen.getByText("Показать контакт"));
+      await screen.findByText("Раздел закрыт");
+      expect(confirm).toHaveBeenCalledTimes(9);
+      expect(screen.queryByLabelText("Главный вывод")).toBeNull();
+      expect(window.dispatchEvent(new Event("beforeunload", { cancelable: true }))).toBe(true);
+    } finally {
+      confirm.mockRestore();
+    }
+  });
+
   it("без времени заявки не запрашивает контакт", async () => {
     const reveal = vi.fn();
     const list = vi.fn().mockResolvedValueOnce(page([lead("a", { lead_at: null })])).mockResolvedValue(page([lead("a")]));

@@ -15,6 +15,26 @@ function transport(status = 200, body: unknown = { marker: "ответ" }) {
 }
 
 describe("HTTP-контракт управления", () => {
+  it("различает нули и неполные данные при чтении показателей", async () => {
+    const missing = transport(200, { items: [], counts: {} }).api;
+    expect((await missing.listAuditLeads()).counts_incomplete).toBe(true);
+    expect((await missing.listAttention()).counts_incomplete).toBe(true);
+    const complete = transport(200, { items: [], exhausted: [], counts: { new: 0, in_work: 0, done: 0, total: 0,
+      unknown: 0, unknown_needs_human: 0, failed: 0, awaiting_needs_human: 0, revision_requested: 0, rejected: 0, blog_files: 0 } }).api;
+    expect((await complete.listAuditLeads()).counts_incomplete).toBeUndefined();
+    expect((await complete.listAttention()).counts_incomplete).toBeUndefined();
+  });
+
+  it("запрашивает точный вариант PDF и отклоняет подмену файлом другого типа", async () => {
+    const { api, request, fetcher } = transport();
+    await expect(api.getAuditPdf("a/b", "full")).rejects.toMatchObject({ code: "bad_response" });
+    expect(request(0)).toMatchObject({ url: "https://example.test/api/audit/reports/a%2Fb/pdf?scope=full", credentials: "include" });
+    fetcher.mockResolvedValueOnce(new Response("%PDF", { headers: { "content-type": "application/pdf" } }));
+    expect((await api.getAuditPdf("a/b", "preview")).size).toBe(4);
+    expect(request(1).url).toContain("/pdf?scope=preview");
+    await expect(transport(409, { error: "report_locked" }).api.getAuditPdf("a", "full")).rejects.toMatchObject({ code: "report_locked" });
+  });
+
   it("подготовка нового домена, выдача доступа и отмена работают с исходным проектом", async () => {
     const { api, request } = transport();
     const urls = { expected_url: "https://old.example/", url: "https://new.example/", confirmed: true as const };

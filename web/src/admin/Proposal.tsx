@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ChangeEvent, type FormEvent, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type ChangeEvent, type FormEvent, type ReactNode } from "react";
 import { useApi } from "../api/context";
 import {
   ApiRequestError,
@@ -66,18 +66,40 @@ function errorText(error: unknown) {
   return "Не удалось выполнить действие. Повторите попытку.";
 }
 
-const staleAccess = (error: unknown) => error instanceof ApiRequestError && [401, 403, 404, 409, 410].includes(error.status);
+const staleAccess = (error: unknown) => error instanceof ApiRequestError &&
+  (error.code === "proposals_disabled" || [401, 403, 404, 409, 410].includes(error.status));
 const staleMessage = "Заявка изменилась или больше недоступна. Черновик и прежние данные закрыты. Вернитесь к списку заявок и откройте актуальную заявку.";
 const sameLead = (a: string | null | undefined, b: string | null | undefined) => Boolean(a && b && a === b);
 
+function SourceDetails({ source }: { source: AuditProposalSource }) {
+  const date = source.checked_at && Number.isFinite(Date.parse(source.checked_at)) ? source.checked_at : null;
+  const sample = source.page_sample;
+  const known = sample !== null && Number.isSafeInteger(sample) && sample >= 0;
+  return (
+    <>
+      <dl>
+        <dt>Дата проверки</dt><dd>{date ? <time dateTime={date}>{fmtDateTime(date)}</time> : "Дата не сохранена"}</dd>
+        <dt>Проверено страниц</dt><dd>{known ? sample : "Размер выборки неизвестен"}</dd>
+      </dl>
+      {known && <p className="small">{sample === 0
+        ? "В выборку не вошла ни одна страница."
+        : "Выводы по этой выборке относятся только к проверенным страницам."}</p>}
+      <ul className="small">{source.limits.map((limit) => <li key={limit}>{limit}</li>)}</ul>
+    </>
+  );
+}
+
 function Evidence({ source, area }: { source: AuditProposalSource; area: "search" | "ai" }) {
   const findings = source.findings.filter((finding) => finding.area === area);
-  if (!findings.length) return <p>Нет данных технических проверок.</p>;
+  if (!findings.length) return <p>Результаты технических проверок не сохранены.</p>;
   return (
     <ul className="small">
       {findings.map((item) => (
         <li key={item.title}>
-          <strong>{item.title}.</strong> {STATUS[item.status] ?? "Нет данных"}. Источник — {item.summary}.
+          <strong>{item.title}.</strong> {STATUS[item.status] ?? "Нет данных"}.{" "}
+          {item.summary?.trim()
+            ? `${item.status === "no_data" ? "Объект проверки" : "Источник"} — ${item.summary}.`
+            : "Источник не указан."}
         </li>
       ))}
     </ul>
@@ -101,18 +123,16 @@ function ProposalDocument({ proposal }: { proposal: AuditProposal }) {
           <dt>Версия</dt><dd>{proposal.version} · {statusText(proposal)}</dd>
           <dt>Подготовлено</dt><dd>{fmtDateTime(proposal.created_at)} · {proposal.author}</dd>
           {proposal.approved_at && <><dt>Утверждено</dt><dd>{fmtDateTime(proposal.approved_at)} · {proposal.approved_by}</dd></>}
-          <dt>Дата проверки</dt><dd>{source.checked_at ? fmtDateTime(source.checked_at) : "Нет данных"}</dd>
-          <dt>Проверено страниц</dt><dd>{source.page_sample ?? "Нет данных"}</dd>
         </dl>
-        <ul className="small">{source.limits.map((limit) => <li key={limit}>{limit}</li>)}</ul>
+        <SourceDetails source={source} />
       </header>
       <Part heading="Главный вывод"><strong>Оценка специалиста</strong><p style={{ whiteSpace: "pre-wrap" }}>{content.conclusion}</p></Part>
       <Part heading="Поисковая видимость">
-        <p>Данные о показах, позициях и переходах отсутствуют. По сохраненной проверке доступны технические наблюдения.</p>
+        <p>Проверка сайта не измеряет показы, позиции и переходы из поиска.</p>
         <Evidence source={source} area="search" />
       </Part>
       <Part heading="Нейросети">
-        <p>Данных об упоминаниях и ссылках в ответах нет. Ниже результаты проверки доступности сайта для роботов.</p>
+        <p>По техническим проверкам нельзя определить, упоминают ли нейросети сайт в ответах.</p>
         <Evidence source={source} area="ai" />
       </Part>
       <Part heading="Конкуренты"><p>Нет данных о конкурентах по региону, поисковым запросам и ответам нейросетей.</p></Part>
@@ -132,13 +152,20 @@ function ProposalDocument({ proposal }: { proposal: AuditProposal }) {
   );
 }
 
-type Rejection = { onRejected?: (error: unknown) => void };
+// Через границы компонентов передаем только проверку выхода. Текст остается в форме этой заявки.
+export type ProposalGuard = { current: (() => boolean) | null };
+type ProposalOptions = { onRejected?: (error: unknown) => void; draftGuard?: ProposalGuard };
 
-function ProposalForLead({ leadId, leadAt, onRejected }: { leadId: string; leadAt: string | null } & Rejection) {
+function discardChanges() {
+  return window.confirm("Несохраненные изменения предложения будут потеряны. Продолжить?");
+}
+
+function ProposalForLead({ leadId, leadAt, onRejected, draftGuard }: { leadId: string; leadAt: string | null } & ProposalOptions) {
   const api = useApi();
   const paper = useRef<HTMLElement>(null);
   const [data, setData] = useState<AuditProposalList | null>(null);
   const [versionId, setVersionId] = useState("");
+  const [previewId, setPreviewId] = useState("");
   const [form, setForm] = useState<AuditProposalContent | null>(null);
   const [confirmed, setConfirmed] = useState(false);
   const [reauth, setReauth] = useState(false);
@@ -146,12 +173,34 @@ function ProposalForLead({ leadId, leadAt, onRejected }: { leadId: string; leadA
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [attempt, setAttempt] = useState(0);
-  const version = data?.items.find((item) => item.id === versionId);
+  const [checkSave, setCheckSave] = useState(false);
+  const base = data?.items.find((item) => item.id === versionId);
+  const version = previewId ? data?.items.find((item) => item.id === previewId) : base;
+  const dirty = !!form && FIELDS.some(({ key }) => form[key] !== (base?.content ?? EMPTY)[key]);
+
+  useLayoutEffect(() => {
+    if (!dirty) return;
+    if (draftGuard) draftGuard.current = discardChanges;
+    const warn = (event: BeforeUnloadEvent) => {
+      event.preventDefault();
+      event.returnValue = true;
+    };
+    window.addEventListener("beforeunload", warn);
+    return () => {
+      if (draftGuard) draftGuard.current = null;
+      window.removeEventListener("beforeunload", warn);
+    };
+  }, [dirty, draftGuard]);
 
   const mounted = useRef(false);
-  useEffect(() => {
+  const pendingPrint = useRef<Window | null>(null);
+  useLayoutEffect(() => {
     mounted.current = true;
-    return () => { mounted.current = false; };
+    return () => {
+      mounted.current = false;
+      pendingPrint.current?.close();
+      pendingPrint.current = null;
+    };
   }, []);
 
   function invalidate(failure?: unknown) {
@@ -161,6 +210,8 @@ function ProposalForLead({ leadId, leadAt, onRejected }: { leadId: string; leadA
     setData(null);
     setForm(null);
     setVersionId("");
+    setCheckSave(false);
+    setPreviewId("");
     restoreVersion.current = null;
     setConfirmed(false);
   }
@@ -178,6 +229,9 @@ function ProposalForLead({ leadId, leadAt, onRejected }: { leadId: string; leadA
         return;
       }
       setData(list);
+      setCheckSave(false);
+      setPreviewId("");
+      setConfirmed(false);
       setVersionId(requested ?? list.items[0]?.id ?? "");
       restoreVersion.current = null;
       setForm(list.enabled && !list.items.length ? EMPTY : null);
@@ -192,7 +246,7 @@ function ProposalForLead({ leadId, leadAt, onRejected }: { leadId: string; leadA
 
   async function save(event: FormEvent) {
     event.preventDefault();
-    if (!form || !data || !sameLead(data.lead_at, leadAt) || busy) return;
+    if (!form || checkSave || previewId || !data || !sameLead(data.lead_at, leadAt) || busy) return;
     setBusy(true);
     setError("");
     try {
@@ -202,6 +256,41 @@ function ProposalForLead({ leadId, leadAt, onRejected }: { leadId: string; leadA
       setConfirmed(false);
       setForm(null);
     } catch (failure) {
+      // При потере ответа сервер мог уже создать версию. Перед повтором перечитываем список.
+      if (!staleAccess(failure) && (!(failure instanceof ApiRequestError) || !failure.status || failure.status >= 500)) {
+        setCheckSave(true);
+        return;
+      }
+      if (staleAccess(failure)) invalidate(failure);
+      setError(staleAccess(failure) ? staleMessage : errorText(failure));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function checkVersions() {
+    if (!checkSave || busy || !data || !form) return;
+    setBusy(true);
+    setError("");
+    try {
+      const current = await api.listAuditProposals(leadId);
+      if (!mounted.current) return;
+      if (!sameLead(current.lead_at, leadAt) || !current.enabled ||
+          (versionId && !current.items.some((item) => item.id === versionId))) {
+        invalidate();
+        setError(staleMessage);
+        return;
+      }
+      const latest = current.items[0];
+      setData(current);
+      setCheckSave(false);
+      if (latest && latest.id !== data.items[0]?.id) {
+        setPreviewId(latest.id);
+        setError("Появилась новая версия. Сверьте ее с введенным текстом перед повторным сохранением.");
+      } else {
+        setError("Новых версий нет. Можно повторить сохранение.");
+      }
+    } catch (failure) {
       if (staleAccess(failure)) invalidate(failure);
       setError(staleAccess(failure) ? staleMessage : errorText(failure));
     } finally {
@@ -210,7 +299,7 @@ function ProposalForLead({ leadId, leadAt, onRejected }: { leadId: string; leadA
   }
 
   async function approve() {
-    if (busy || reauth || !confirmed || version?.status !== "draft" || !sameLead(data?.lead_at, leadAt)) return;
+    if (busy || form || reauth || !confirmed || version?.status !== "draft" || !sameLead(data?.lead_at, leadAt)) return;
     setBusy(true);
     setError("");
     try {
@@ -242,11 +331,13 @@ function ProposalForLead({ leadId, leadAt, onRejected }: { leadId: string; leadA
       return;
     }
     tab.opener = null;
+    pendingPrint.current = tab;
     setBusy(true);
     setError("");
     try {
       // Перед печатью заново проверяем право, ключ заявки, отзыв согласия и срок хранения.
       const current = await api.listAuditProposals(leadId);
+      if (pendingPrint.current !== tab) return;
       if (!sameLead(current.lead_at, data?.lead_at) || !current.enabled || !current.items.some((item) => item.id === version.id && item.status === "approved")) {
         tab.close();
         invalidate();
@@ -267,10 +358,12 @@ function ProposalForLead({ leadId, leadAt, onRejected }: { leadId: string; leadA
       target.body.replaceChildren(target.importNode(snapshot, true));
       tab.print();
     } catch (failure) {
+      if (pendingPrint.current !== tab) return;
       tab.close();
       if (staleAccess(failure)) invalidate(failure);
       setError(staleAccess(failure) ? staleMessage : errorText(failure));
     } finally {
+      pendingPrint.current = null;
       setBusy(false);
     }
   }
@@ -297,19 +390,30 @@ function ProposalForLead({ leadId, leadAt, onRejected }: { leadId: string; leadA
           {data.items.length > 0 && (
             <label className="field">
               <span>Сохраненная версия</span>
-              <select className="input" value={versionId} disabled={busy || !!form} onChange={(event) => {
-                setVersionId(event.target.value);
+              <select className="input" value={form ? previewId : versionId} disabled={busy} onChange={(event) => {
+                if (form) setPreviewId(event.target.value);
+                else setVersionId(event.target.value);
                 setConfirmed(false);
                 setError("");
               }}>
+                {form && <option value="">Редактируемое предложение</option>}
                 {data.items.map((item) => (
                   <option key={item.id} value={item.id}>{`Версия ${item.version} · ${statusText(item)}`}</option>
                 ))}
               </select>
             </label>
           )}
-          {form ? (
-            <form className="stack" onSubmit={(event) => void save(event)}>
+          {checkSave && (
+            <Banner kind="warn">
+              Нет подтверждения сохранения. Проверьте список версий, чтобы избежать дубля.{" "}
+              <button type="button" className="btn sm" disabled={busy} onClick={() => void checkVersions()}>Проверить версии</button>
+            </Banner>
+          )}
+          {dirty && !checkSave && <p role="status" className="small">Изменения не сохранены. {data.items.length
+            ? "Пока заявка открыта, можно сравнить версии и вернуться к редактированию."
+            : "Сохраните черновик перед выходом из заявки."}</p>}
+          {form && !previewId ? (
+            <form className="stack" autoComplete="off" onSubmit={(event) => void save(event)}>
               <p>Условия, срок, объем, стоимость и план заполняет сотрудник. Используйте данные проверки и согласованные условия.</p>
               <p className="small faint">В документ входят только открытые для клиента сведения. Контакты и внутренние заметки в текст не добавляйте.</p>
               {FIELDS.map(({ key, label, max, multiline }) => {
@@ -327,24 +431,38 @@ function ProposalForLead({ leadId, leadAt, onRejected }: { leadId: string; leadA
                 );
               })}
               <div className="row">
-                <button className="btn admin" type="submit" disabled={busy}>Сохранить черновик</button>
-                {version && <button className="btn" type="button" disabled={busy} onClick={() => setForm(null)}>Отмена</button>}
+                <button className="btn admin" type="submit" disabled={busy || checkSave}>Сохранить черновик</button>
+                {data.items.length > 0 && <button className="btn" type="button" disabled={busy} onClick={() => {
+                  if (dirty && !discardChanges()) return;
+                  if (!base) setVersionId(data.items[0].id);
+                  setCheckSave(false);
+                  setError("");
+                  setForm(null);
+                }}>Отмена</button>}
               </div>
             </form>
           ) : version && (
             <div className="stack">
               <div className="row" style={{ flexWrap: "wrap" }}>
-                <button className="btn" type="button" disabled={busy} onClick={() => {
-                  setConfirmed(false);
-                  setForm({ ...version.content });
-                }}>Подготовить новую версию</button>
+                {form ? (
+                  <button className="btn" type="button" disabled={busy} onClick={() => {
+                    setPreviewId("");
+                    setError("");
+                  }}>Вернуться к редактированию</button>
+                ) : (
+                  <button className="btn" type="button" disabled={busy} onClick={() => {
+                    setConfirmed(false);
+                    setError("");
+                    setForm({ ...version.content });
+                  }}>Подготовить новую версию</button>
+                )}
                 {version.status === "approved" && (
                   <button className="btn admin" type="button" disabled={busy} onClick={() => void print()}>
                     Печать или сохранение в PDF
                   </button>
                 )}
               </div>
-              {version.status === "draft" && (
+              {!form && version.status === "draft" && (
                 <div className="stack">
                   <label className="row">
                     <input type="checkbox" checked={confirmed} disabled={busy} onChange={(event) => setConfirmed(event.target.checked)} />
@@ -360,11 +478,13 @@ function ProposalForLead({ leadId, leadAt, onRejected }: { leadId: string; leadA
               </article>
             </div>
           )}
-          {form && (
+          {form && !previewId && (
             <details>
-              <summary>Данные проверки для предложения</summary>
-              <p>{data.source.site} · {data.source.checked_at ? fmtDateTime(data.source.checked_at) : "Дата проверки неизвестна"}</p>
+              <summary>Данные проверки для предложения · {data.source.site}</summary>
+              <SourceDetails source={data.source} />
+              <strong>Поиск</strong>
               <Evidence source={data.source} area="search" />
+              <strong>Нейросети</strong>
               <Evidence source={data.source} area="ai" />
             </details>
           )}
@@ -374,8 +494,8 @@ function ProposalForLead({ leadId, leadAt, onRejected }: { leadId: string; leadA
   );
 }
 
-export default function Proposal({ lead, onRejected }: { lead: AuditLead } & Rejection) {
+export default function Proposal({ lead, onRejected, draftGuard }: { lead: AuditLead } & ProposalOptions) {
   if (lead.contact_kind !== "phone" || !["in_work", "done"].includes(lead.status ?? "") || lead.report_status !== "done")
     return null;
-  return <ProposalForLead key={`${lead.id}:${lead.lead_at ?? ""}`} leadId={lead.id} leadAt={lead.lead_at} onRejected={onRejected} />;
+  return <ProposalForLead key={`${lead.id}:${lead.lead_at ?? ""}`} leadId={lead.id} leadAt={lead.lead_at} onRejected={onRejected} draftGuard={draftGuard} />;
 }

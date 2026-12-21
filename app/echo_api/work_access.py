@@ -27,7 +27,7 @@ def domain_locked(db: Session, client: Client) -> bool:
     return db.scalar(paid.limit(1)) is not None or has_payment_history(db, client.id)
 
 
-def _reason(db: Session, client_id, on: date, *, delivery: bool, lock: bool = False,
+def _result(db: Session, client_id, on: date, *, delivery: bool, lock: bool = False,
             setup: bool = False) -> str | None:
     if service_hold.service_hold(db, client_id) is not None:
         return "service_hold"
@@ -51,8 +51,14 @@ def _reason(db: Session, client_id, on: date, *, delivery: bool, lock: bool = Fa
         return None
     # B14.3: после срока разрешена только сдача остатка полностью оплаченного пакета.
     if delivery and sp.remaining_of(db, pkg, at=on) > 0:
-        return None
+        return "finishing"
     return "ended"
+
+
+def _reason(db: Session, client_id, on: date, *, delivery: bool, lock: bool = False,
+            setup: bool = False) -> str | None:
+    result = _result(db, client_id, on, delivery=delivery, lock=lock, setup=setup)
+    return None if result == "finishing" else result
 
 
 def paid_access(db: Session, client_id) -> bool:
@@ -92,32 +98,100 @@ def allows(db: Session, client_id, operation: str, *, on: date | None = None) ->
     return not block
 
 
+_MAX_OFFSET = 999999
+_MAX_LIMIT = 100
+
+
 def preview(db: Session, on: date) -> dict:
-    """Сверка перед включением. Только счетчики, без имен, контактов и сумм."""
+    """Безопасная сводка. Подробности доступны отдельно при ручной сверке."""
+    return _report(db, on)[0]
+
+
+def _report(db: Session, on: date, *, limit: int | None = None, offset: int = 0) -> list[dict]:
+    """Один снимок. Сводка по всем проектам, затем при запросе две независимые страницы по номеру."""
     from collections import Counter
 
-    from sqlalchemy import func
+    from sqlalchemy import false, func
 
     from echo_api.models import AccessGrant
 
     reasons = Counter()
-    for cid in db.scalars(select(Client.id)):
-        reason = _reason(db, cid, on, delivery=True)
-        reasons[reason or "allowed"] += 1
-    old = db.scalar(select(func.count()).select_from(AccessGrant).where(
+    blocked = 0
+    projects = []
+    query = select(Client.id, false())
+    if limit is not None:
+        # Снятый тариф без замены в сводке по-прежнему означает отсутствие платного пакета.
+        # Для сотрудника уточняем причину без запроса на каждый договор.
+        packages = select(ServicePackage.id).where(ServicePackage.client_id == Client.id)
+        ended = packages.where(ServicePackage.closed_reason == "ended").exists()
+        current = packages.where(ServicePackage.closed_at.is_(None)).exists()
+        query = select(Client.id, ended & ~current).order_by(Client.id)
+    for cid, closed in db.execute(query):
+        # Одна проверка на проект. Сдача остатка разрешена, а запуск новых работ уже нет.
+        result = _result(db, cid, on, delivery=True)
+        delivery = "allowed" if result in (None, "finishing") else result
+        reasons[delivery] += 1
+        if limit is None or result in (None, "service_hold"):
+            continue
+        if offset <= blocked < offset + limit:
+            launch = "ended" if result == "finishing" else result
+            if closed and result == "paid_package_required":
+                launch = delivery = "ended"
+            projects.append({"project_id": str(cid), "launch": launch, "delivery": delivery})
+        blocked += 1
+
+    old = select(AccessGrant.id).where(
         AccessGrant.kind == "client_invite", AccessGrant.used_at.is_(None),
-        AccessGrant.invited_client_id.is_(None), AccessGrant.expires_at > func.now()))
-    return {"day": on.isoformat(), "enforcing": enforcing(), "projects": dict(reasons),
-            "unlinked_invites": old}
+        AccessGrant.invited_client_id.is_(None), AccessGrant.expires_at > func.now())
+    count = db.scalar(select(func.count()).select_from(old.subquery()))
+    summary = {"day": on.isoformat(), "enforcing": enforcing(), "projects": dict(reasons),
+               "unlinked_invites": count}
+    if limit is None:
+        return [summary]
+
+    next_offset = offset + limit if offset + limit < max(blocked, count) else None
+    if next_offset is not None and next_offset > _MAX_OFFSET:
+        raise ValueError("Слишком много строк для сверки")
+    page = {"blocked_projects": blocked, "limit": limit, "offset": offset, "next_offset": next_offset}
+    invites = db.scalars(old.order_by(AccessGrant.id).offset(offset).limit(limit))
+    return [summary, page, *projects, *({"invite_id": str(i)} for i in invites)]
 
 
-if __name__ == "__main__":
+def _main(argv=None):
+    import argparse
     import json
 
     from sqlalchemy import text
 
     from echo_api.database import session_factory
 
-    with session_factory()() as session:
-        session.execute(text("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY"))
-        print(json.dumps(preview(session, sp.today()), sort_keys=True))
+    parser = argparse.ArgumentParser(
+        description="Сверка допуска к работам, только чтение.", allow_abbrev=False,
+        epilog="Сводка учитывает все проекты по допуску к сдаче. В подробностях нет разрешенных запусков "
+               "и проектов на остановке (пауза, отключение сайта, закрытие, удаление или заявка на удаление). "
+               "launch означает запуск, delivery — сдачу остатка. Снятый без замены тариф отмечен как ended. "
+               "Приглашения только действующие, неиспользованные, без связи с проектом. "
+               "Для продолжения передайте next_offset как --offset с тем же лимитом.")
+    parser.add_argument("--details", action="store_true", help="Номера проектов и приглашений для сотрудника")
+    parser.add_argument("--limit", type=int, help="Строк каждого вида от 1 до 100, по умолчанию 50")
+    parser.add_argument("--offset", type=int, help="Пропустить столько строк каждого вида от 0 до 999999")
+    args = parser.parse_args(argv)
+    if not args.details and (args.limit is not None or args.offset is not None):
+        parser.error("Параметры страницы доступны только с --details")
+    limit = args.limit if args.limit is not None else 50
+    offset = args.offset if args.offset is not None else 0
+    if not 1 <= limit <= _MAX_LIMIT or not 0 <= offset <= _MAX_OFFSET:
+        parser.error("Недопустимый размер или смещение страницы")
+    try:
+        with session_factory()() as session:
+            session.execute(text("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY"))
+            rows = _report(session, sp.today(), limit=limit if args.details else None, offset=offset)
+    except Exception:
+        # Ошибка запроса может содержать параметры. Не выдаем ни их, ни неполный отчет.
+        raise SystemExit("Сверка не выполнена") from None
+    for row in rows:
+        print(json.dumps(row, sort_keys=True))
+
+
+if __name__ == "__main__":
+    _main()

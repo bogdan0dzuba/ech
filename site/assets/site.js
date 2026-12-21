@@ -106,7 +106,22 @@
   }
   function save(key, domain) { try { localStorage.setItem(STORE, JSON.stringify({ key: key, domain: domain })); } catch (e) { /* приватный режим */ } }
   function load() { try { var v = JSON.parse(localStorage.getItem(STORE) || 'null'); return v && typeof v.key === 'string' && /^[A-Za-z0-9_-]{20,100}$/.test(v.key) ? v : null; } catch (e) { return null; } }
-  function forget() { try { localStorage.removeItem(STORE); } catch (e) { /* нет доступа */ } }
+  function forget(key) {
+    try { var saved = load(); if (saved && saved.key === key) localStorage.removeItem(STORE); } catch (e) { /* нет доступа */ }
+  }
+
+  function auditPath(state) { return '/public/audit/' + encodeURIComponent(state.key); }
+  function fullReport(data) { return data && data.locked === false && data.full; }
+  function acceptsLead(state, data) {
+    var consent = state.form.getAttribute('data-consent');
+    return !!(data && data.status === 'done' && !fullReport(data) && data.lead && data.lead.open &&
+      dlg && consent && data.lead.consent_version === consent);
+  }
+  function consentNotice(state, data) {
+    return state.form.getAttribute('data-consent') && data.lead && data.lead.open
+      ? 'Текст согласия обновился. Обновите страницу.'
+      : 'Заявки на полный отчет сейчас не принимаются.';
+  }
 
   function call(api, method, path, body, signal) {
     var opt = { method: method, credentials: 'omit', headers: {} };
@@ -175,7 +190,7 @@
     out.hidden = false;
     var pr = d.progress || null;
     var running = d.status === 'queued' || d.status === 'running';
-    var full = d.full && !d.locked ? d.full : null;
+    var full = fullReport(d);
     var part = full || d.preview;
     if (running && !part && !d.summary) {
       var pg = el('div', 'audit-prog');
@@ -282,9 +297,6 @@
       if (pages.scope === 'first_10' && num(pages.total) && num(pages.checked)) hiddenPages = Math.max(0, pages.total - pages.checked);
     }
 
-    var api = form.getAttribute('data-api');
-    var consent = form.getAttribute('data-consent') || '';
-    var leadOpen = d.status === 'done' && !!(d.lead && d.lead.open && dlg && consent && d.lead.consent_version === consent);
     if (!full && d.status === 'done') {
       var lock = el('div', 'arep-lock');
       var ghost = el('ul', 'arep-ghost');
@@ -296,7 +308,7 @@
       if (hiddenChecks) parts.push(hiddenChecks + ' ' + plural(hiddenChecks, 'проверка', 'проверки', 'проверок'));
       if (hiddenPages) parts.push(hiddenPages + ' ' + plural(hiddenPages, 'страница', 'страницы', 'страниц'));
       cardL.appendChild(el('b', '', parts.length ? 'Еще ' + parts.join(' и ') + ', что исправить на сайте' : 'Полный отчет по сайту'));
-      if (leadOpen) {
+      if (acceptsLead(state, d)) {
         cardL.appendChild(el('span', '', 'Оставьте номер телефона, чтобы получить полный отчет в PDF.'));
         var get = el('button', 'btn btn-accent', 'Получить полный отчет');
         get.type = 'button';
@@ -304,23 +316,18 @@
         get.addEventListener('click', function () { openLead(state); });
         cardL.appendChild(get);
       } else {
-        cardL.appendChild(el('span', '', 'Заявки на полный отчет сейчас не принимаются.'));
+        cardL.appendChild(el('span', '', consentNotice(state, d)));
       }
       lock.appendChild(cardL);
       rep.appendChild(lock);
     }
     var acts = el('div', 'arep-acts');
-    if (!running && d.pdf_url && /^\/public\/audit\/[A-Za-z0-9_-]+\/pdf$/.test(d.pdf_url)) {
-      var a = el('button', 'btn btn-ghost ym-disable-tracklink', full ? 'Скачать полный отчет PDF' : 'Скачать эту часть PDF'); // ключ в пути: Метрике как загрузку файла не отдаем
+    if (d.status === 'done' && d.pdf_url === auditPath(state) + '/pdf') {
+      var a = el('button', 'btn btn-ghost ym-disable-tracklink', full ? 'Скачать полный PDF' : 'Скачать предварительный PDF');
       a.setAttribute('data-act', 'pdf');
-      // Ключ отчета в адрес ссылки в странице не кладем: Вебвизор Метрики записывает страницу вместе с адресами ссылок.
-      // Адрес с ключом вычисляется только в момент нажатия; без JavaScript этой кнопки нет вовсе (отчет строит скрипт).
       a.type = 'button';
-      var pdfUrl = api + d.pdf_url;
-      a.addEventListener('click', function (ev) {
-        ev.preventDefault();
-        window.open(pdfUrl, '_blank', 'noopener'); // другой домен: страница с отчетом не должна закрываться
-      });
+      a.disabled = !!state.downloading;
+      a.addEventListener('click', function () { downloadPdf(state, a, full ? 'full' : 'preview'); });
       acts.appendChild(a);
     }
     // Привязка отчета к кабинету (Issue #203, #284, docs/CABINET.md раздел 4а): в адрес кабинета уходит не ключ отчета, а
@@ -368,25 +375,146 @@
     if (refocus) { var f = out.querySelector('[data-act="' + refocus + '"]'); if (f) f.focus({ preventScroll: true }); }
   }
 
-  function poll(state, started) {
-    call(state.api, 'GET', '/public/audit/' + encodeURIComponent(state.key)).then(function (res) {
+  function closeLead(state) {
+    if (dlg && dlg._state === state && dlg.open) dlg.close();
+  }
+
+  function applyReport(state, data) {
+    var old = state.data;
+    state.data = data;
+    state.ready = data.status === 'done';
+    if (!acceptsLead(state, data)) closeLead(state);
+    if (JSON.stringify(old) !== JSON.stringify(data)) render(state);
+    if (fullReport(old) && !fullReport(data)) {
+      state.say('Полный отчет больше недоступен. Ниже открытая часть.', 'info');
+    } else if (old && !fullReport(old) && fullReport(data)) {
+      state.say('Полный PDF доступен для скачивания.', 'ok');
+    } else if (acceptsLead(state, old) && !acceptsLead(state, data) && !fullReport(data)) {
+      state.say(consentNotice(state, data), 'info');
+    }
+  }
+
+  function invalidateRefresh(state) {
+    state.revision++;
+    state.refreshing = null;
+  }
+
+  function clearReport(state) {
+    invalidateRefresh(state);
+    state.data = null;
+    closeLead(state);
+    var out = state.form.querySelector('.audit-out');
+    out.hidden = true;
+    out.textContent = '';
+  }
+
+  function reportMissing(state) {
+    clearReport(state);
+    state.ready = false;
+    forget(state.key);
+    state.say('Отчет больше недоступен. Запустите проверку заново.', 'info');
+  }
+
+  function refreshReport(state) {
+    if (state !== active || state.submitting) return Promise.resolve(false);
+    if (state.refreshing) return state.refreshing;
+    var revision = state.revision;
+    var ac = typeof AbortController === 'function' ? new AbortController() : null;
+    var timer = ac ? setTimeout(function () { ac.abort(); }, 10000) : 0;
+    var pending = call(state.api, 'GET', auditPath(state), null, ac && ac.signal).then(function (res) {
+      if (state !== active || revision !== state.revision) return false;
+      if (res.status === 404) { reportMissing(state); return false; }
+      if (res.status !== 200 || res.body.key !== state.key) return false;
+      applyReport(state, res.body);
+      return true;
+    }).catch(function () { return false; }).then(function (ok) {
+      clearTimeout(timer);
+      if (state.refreshing === pending) state.refreshing = null;
+      return ok;
+    });
+    state.refreshing = pending;
+    return pending;
+  }
+
+  function downloadPdf(state, button, scope) {
+    if (state !== active || state.downloading) return;
+    state.downloading = button.disabled = true;
+    var revision = state.revision;
+    fetch(state.api + auditPath(state) + '/pdf?scope=' + scope, { credentials: 'omit' }).then(function (response) {
       if (state !== active) return;
-      if (res.status !== 200) { if (res.status === 404) forget(); state.say(errText(res, state.mail), 'err'); state.done(); return; }
-      // После заявки не возвращаем закрытую часть поверх полного отчета.
-      if (!(state.leadDone && res.body.locked)) { state.data = res.body; render(state); }
+      if (response.status === 404) { reportMissing(state); return; }
+      if (response.status === 409) {
+        clearReport(state);
+        state.say(scope === 'full' ? 'Полный отчет больше недоступен. Уточняем, какая часть доступна.' :
+          'Отчет пока нельзя скачать. Уточняем состояние проверки.', 'info');
+        return refreshReport(state).then(function (ok) {
+          if (state !== active || !state.ready) return;
+          if (!ok) {
+            state.say('Не удалось обновить отчет. Попробуйте позже.', 'err');
+          } else if (scope === 'full') {
+            state.say(fullReport(state.data) ? 'Полный PDF снова доступен для скачивания.' :
+              'Полный отчет больше недоступен. Можно скачать предварительный PDF.', 'info');
+          }
+        });
+      }
+      if (response.status === 429) { state.say('Слишком много скачиваний. Попробуйте позже.', 'err'); return; }
+      if (!response.ok || !/^application\/pdf(?:;|$)/i.test(response.headers.get('Content-Type') || '')) throw new Error('pdf');
+      return response.blob().then(function (blob) {
+        if (state !== active || revision !== state.revision || !state.data ||
+            (scope === 'full' && !fullReport(state.data))) return;
+        // Адрес API с ключом не попадает в разметку и не передается счетчику переходов.
+        var link = el('a', 'ym-disable-tracklink');
+        var file = URL.createObjectURL(blob);
+        link.href = file;
+        var domain = (state.domain || 'site').replace(/[^a-z0-9.-]/gi, '_');
+        link.download = 'echo-ai-audit-' + domain + '-' + scope + '.pdf';
+        link.hidden = true;
+        document.body.appendChild(link);
+        link.click();
+        link.remove();
+        setTimeout(function () { URL.revokeObjectURL(file); }, 30000);
+      });
+    }).catch(function () {
+      if (state === active) state.say('Не удалось скачать PDF. Попробуйте позже.', 'err');
+    }).then(function () {
+      state.downloading = button.disabled = false;
+      if (state === active) {
+        var current = state.form.querySelector('[data-act=pdf]');
+        if (current) current.disabled = false;
+      }
+    });
+  }
+
+  function refreshVisibleReport() {
+    if (!document.hidden && active && active.ready) void refreshReport(active);
+  }
+  document.addEventListener('visibilitychange', refreshVisibleReport);
+  window.addEventListener('pageshow', function (event) { if (event.persisted) refreshVisibleReport(); });
+  setInterval(refreshVisibleReport, 60000);
+
+  function poll(state, started) {
+    call(state.api, 'GET', auditPath(state)).then(function (res) {
+      if (state !== active) return;
+      if (res.status === 404) { reportMissing(state); state.done(); return; }
+      if (res.status !== 200) { state.say(errText(res, state.mail), 'err'); state.done(); return; }
+      applyReport(state, res.body);
       if (res.body.status === 'queued' || res.body.status === 'running') {
         if (Date.now() - started > 150000) { state.say('Сайт проверяется дольше обычного. Обновите страницу через минуту, отчет сохранится.', 'info'); state.done(); return; }
         setTimeout(function () { poll(state, started); }, Math.min(Math.max(+res.body.poll_after_ms || 1500, 500), 5000));
-      } else { if (!state.leadDone) state.say('', ''); state.done(); }
+      } else { state.say('', ''); state.done(); }
     }).catch(function () { if (state === active) { state.say('Нет связи с сервером. Попробуйте позже.', 'err'); state.done(); } });
   }
 
   function startState(form, key, domain) {
     var msg = form.querySelector('.audit-msg');
     var btn = form.querySelector('button[type=submit]');
-    if (active && active.form !== form) active.done();
+    if (active) {
+      closeLead(active);
+      if (active.form !== form) active.done();
+    }
     var st = {
       form: form, api: form.getAttribute('data-api'), mail: form.getAttribute('data-mail') || '', key: key, domain: domain, data: null,
+      revision: 0,
       say: function (text, kind) { msg.textContent = text; msg.className = 'audit-msg' + (kind ? ' ' + kind : ''); },
       done: function () { btn.disabled = false; },
     };
@@ -420,8 +548,7 @@
         if ((res.status !== 200 && res.status !== 202) || !res.body.key) { say(errText(res, mail), 'err'); btn.disabled = false; return; }
         save(res.body.key, res.body.domain);
         var st = startState(form, res.body.key, res.body.domain);
-        st.data = res.body;
-        render(st);
+        applyReport(st, res.body);
         if (res.body.status === 'done' || res.body.status === 'failed') { say('', ''); btn.disabled = false; }
         else setTimeout(function () { poll(st, Date.now()); }, Math.min(Math.max(+res.body.poll_after_ms || 1500, 500), 5000));
       }).catch(function () { say('Нет связи с сервером. Попробуйте позже.', 'err'); btn.disabled = false; });
@@ -456,9 +583,17 @@
   }
   function openLead(state) {
     if (!dlg || typeof dlg.showModal !== 'function' || dlg.open) return;
-    dlg._state = state;
-    dlg.querySelector('#lead-h').textContent = 'Полный отчет' + (state.data && state.data.domain ? ' по ' + state.data.domain : '');
-    dlg.showModal();
+    void refreshReport(state).then(function (ok) {
+      if (state !== active || dlg.open) return;
+      if (!ok) {
+        if (state.data) state.say('Не удалось проверить, принимаются ли заявки. Попробуйте позже.', 'err');
+        return;
+      }
+      if (!acceptsLead(state, state.data)) return;
+      dlg._state = state;
+      dlg.querySelector('#lead-h').textContent = 'Полный отчет' + (state.data.domain ? ' по ' + state.data.domain : '');
+      dlg.showModal();
+    });
   }
   if (dlg) {
     var lf = dlg.querySelector('form');
@@ -477,37 +612,43 @@
       e.preventDefault();
       if (send.disabled) return;
       var st = dlg._state;
-      if (!st || st !== active) { dlg.close(); return; }
+      if (!st || st !== active || !acceptsLead(st, st.data)) { dlg.close(); return; }
       var value = normPhone(contact.value);
       if (!value) { lsay('Введите полный номер телефона, например +7 999 123-45-67.', 'err'); contact.focus(); return; }
       if (!agree.checked) { lsay('Отметьте согласие на обработку персональных данных.', 'err'); agree.focus(); return; }
       send.disabled = true;
+      st.submitting = true;
+      invalidateRefresh(st);
       lsay('Отправляем...', '');
-      call(st.api, 'POST', '/public/audit/' + encodeURIComponent(st.key) + '/lead', { contact: { kind: 'phone', value: value }, consent: { version: st.form.getAttribute('data-consent') } }).then(function (res) {
+      call(st.api, 'POST', auditPath(st) + '/lead', { contact: { kind: 'phone', value: value }, consent: { version: st.form.getAttribute('data-consent') } }).then(function (res) {
+        st.submitting = false;
         if (st !== active) return;
-        if (res.status === 200 && res.body.key === st.key && res.body.locked === false && res.body.full) {
-          st.data = res.body;
-          st.leadDone = true;
-          if (dlg._state === st && dlg.open) dlg.close();
-          render(st);
-          st.say('Заявка принята. Полный PDF доступен для скачивания.', 'ok');
+        if (res.status === 404) { reportMissing(st); return; }
+        if (res.status === 200 && res.body.key === st.key && fullReport(res.body)) {
+          applyReport(st, res.body);
+          st.say('Заявка принята. Скачайте полный PDF. Если нужен другой способ отправки, менеджер уточнит его по телефону из заявки.', 'ok');
           var out = st.form.querySelector('.audit-out');
           var pdf = out.querySelector('[data-act=pdf]');
           if (pdf) pdf.focus();
           return;
         }
-        if (dlg._state !== st || !dlg.open) return;
         var code = res.body && res.body.error;
-        var messages = {
-          bad_contact: 'Проверьте номер телефона.',
-          consent_version_mismatch: 'Текст согласия обновился. Обновите страницу и отметьте согласие снова.',
-          leads_disabled: 'Прием заявок временно выключен. Попробуйте позже.',
-          already_processed: 'Менеджер уже обработал эту заявку. Откройте отчет заново.',
-        };
-        lsay(messages[code] || (res.status === 429 ? 'Слишком много попыток. Попробуйте позже.' : 'Не получилось отправить. Попробуйте позже.'), 'err');
+        if (code === 'consent_version_mismatch' || code === 'leads_disabled') {
+          applyReport(st, Object.assign({}, st.data, { lead: { open: false } }));
+          st.say(code === 'consent_version_mismatch' ? 'Текст согласия обновился. Обновите страницу и отметьте согласие снова.' :
+            'Прием заявок временно выключен.', 'info');
+          return refreshReport(st);
+        }
+        if (code === 'already_processed') {
+          closeLead(st);
+          st.say('Заявка уже принята. Уточняем, какая часть отчета доступна.', 'info');
+          return refreshReport(st);
+        }
+        if (dlg._state === st && dlg.open) lsay(code === 'bad_contact' ? 'Проверьте номер телефона.' :
+          res.status === 429 ? 'Слишком много попыток. Попробуйте позже.' : 'Не получилось отправить. Попробуйте позже.', 'err');
       }).catch(function () {
         if (dlg._state === st && dlg.open) lsay('Нет связи с сервером. Попробуйте позже.', 'err');
-      }).then(function () { send.disabled = false; });
+      }).then(function () { st.submitting = false; send.disabled = false; });
     });
   }
 })();

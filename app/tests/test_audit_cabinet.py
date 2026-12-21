@@ -121,6 +121,11 @@ def test_full_detail_and_pdf_only_after_lead(owner, db):
     assert all("fix" in c and "detail" in c for c in d["full"]["checks"])
     assert d["lead"] == {"open": True} and "consent" not in json.dumps(d)
     assert web.get(d["pdf_url"]).status_code == 200
+    preview = web.get(d["pdf_url"] + "?scope=preview")
+    full = web.get(d["pdf_url"] + "?scope=full")
+    assert preview.content.startswith(b"%PDF") and full.content.startswith(b"%PDF")
+    assert len(preview.content) < len(full.content)
+    assert "no-store" in full.headers["cache-control"]
 
 
 def test_expired_lead_closes_claimed_report_and_pdf_before_cleanup(owner, db):
@@ -138,6 +143,9 @@ def test_expired_lead_closes_claimed_report_and_pdf_before_cleanup(owner, db):
     closed = web.get(path + "/pdf")
     assert closed.status_code == 200 and closed.content.startswith(b"%PDF")
     assert len(closed.content) < len(opened.content)
+    denied = web.get(path + "/pdf?scope=full")
+    assert denied.status_code == 409 and denied.json() == {"error": "report_locked"}
+    assert web.get(LIST).json()[0]["totals"] == preview["preview"]["totals"]
     db.refresh(row)
     assert row.client_id == client.id and row.contact_enc is not None
 

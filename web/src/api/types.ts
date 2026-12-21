@@ -615,9 +615,13 @@ export interface ArticleVariant {
   status: string;
   can_approve: boolean;
   can_decline: boolean;
+  can_request_revision?: boolean;
+  revision_requested?: boolean;
+  preview_body?: string | null;
+  preview_estimated?: boolean;
 }
 export type VariantDecision = {
-  decision: "approve" | "decline";
+  decision: "approve" | "decline" | "request_revision";
   content_sha256: string;
   article_sha256: string;
 };

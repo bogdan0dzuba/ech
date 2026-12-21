@@ -1,0 +1,150 @@
+import { render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { MemoryRouter, useLocation } from "react-router-dom";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { ApiProvider } from "../api/context";
+import { activeProject, setActiveProject } from "../api/project";
+import { ApiRequestError, type Api, type Me, type Project } from "../api/types";
+import { SessionProvider, useSession } from "../auth/session";
+import { existingSite, MySites, siteHost } from "./MySites";
+
+const own: Project = { id: "p1", name: "Первый", slug: "first", role: "owner", site_url: "https://example.ru", current: true, promotion: "enabled" };
+const shared: Project = { id: "p2", name: "Общий", slug: "shared", role: "member", site_url: "https://shared.ru", current: false, promotion: "paused" };
+const next: Project = { id: "p3", name: "Новый", slug: "new", role: "owner", site_url: "https://new.ru", current: false, promotion: "setup" };
+
+function meOf(p: Project, support = false): Me {
+  return {
+    user: { id: "u", display_name: "Иван", yandex_login: null, email: null, yandex_linked: false },
+    client: { id: p.id, name: p.name, slug: p.slug }, platform_role: "client", membership_role: p.role,
+    admin_sections: [], connections: [], site: null, ...(support ? { support: { expires_at: "2026-12-20T12:00:00Z" } } : {}),
+  };
+}
+
+function Ready() {
+  const { state } = useSession();
+  return state.status === "ready" ? <MySites /> : null;
+}
+
+function CurrentPath() {
+  return <span data-testid="path">{useLocation().pathname}</span>;
+}
+
+function mount(api: Partial<Api>) {
+  render(<ApiProvider api={api as Api}><SessionProvider><MemoryRouter initialEntries={["/settings"]}><CurrentPath /><Ready /></MemoryRouter></SessionProvider></ApiProvider>);
+}
+
+function fixture(limit = 10, role: Me["platform_role"] = "client") {
+  let current = own;
+  let projects = [own, shared];
+  return {
+    me: vi.fn(async () => ({ ...meOf(current), platform_role: role, admin_sections: role === "admin" ? ["leads"] : [] })),
+    listProjects: vi.fn(async () => ({ projects, current: current.id, limit })),
+    selectProject: vi.fn(async (id: string) => { current = projects.find((p) => p.id === id)!; return current; }),
+    createProject: vi.fn(async () => { projects = [...projects, next]; current = next; return next; }),
+  };
+}
+
+beforeEach(() => setActiveProject(null));
+
+describe("Мои сайты", () => {
+  describe.each([
+    ["client", "/"], ["admin", "/overview"], ["super_admin", "/overview"],
+  ] as const)("переход из настроек для %s", (role, path) => {
+    it("открывает обзор созданного сайта", async () => {
+      const user = userEvent.setup();
+      mount(fixture(10, role));
+      await user.click(await screen.findByRole("button", { name: "Добавить сайт" }));
+      await user.type(screen.getByLabelText("Название сайта или компании"), "Новый");
+      await user.type(screen.getByLabelText("Адрес сайта"), "new.ru");
+      await user.click(screen.getByRole("button", { name: "Создать сайт" }));
+      await waitFor(() => expect(screen.getByTestId("path").textContent).toBe(path));
+      expect(activeProject()).toBe("p3");
+    });
+
+    it("открывает обзор выбранного сайта", async () => {
+      mount(fixture(10, role));
+      const card = await screen.findByRole("article", { name: "Сайт Общий" });
+      await userEvent.click(within(card).getByRole("button", { name: "Переключиться" }));
+      await waitFor(() => expect(screen.getByTestId("path").textContent).toBe(path));
+      expect(activeProject()).toBe("p2");
+    });
+  });
+
+  it("сверяет домены без протокола, www и пути", () => {
+    expect(siteHost("https://www.EXAMPLE.ru/path?q=1")).toBe("example.ru");
+    expect(existingSite([own, shared], "www.shared.ru/other")).toBe(shared);
+    expect(siteHost("ftp://example.ru")).toBeNull();
+  });
+
+  it("разделяет владельцев и участников и показывает предел сервера", async () => {
+    mount(fixture(1));
+    expect(await screen.findByText(/Сайтов в собственности: 1 из 1/)).toBeTruthy();
+    expect(within(screen.getByRole("article", { name: "Сайт Первый" })).getByText("Продвижение подключено")).toBeTruthy();
+    const card = screen.getByRole("article", { name: "Сайт Общий" });
+    expect(within(card).getByText("Вы участник")).toBeTruthy();
+    expect(within(card).queryByText("Работы приостановлены")).toBeNull();
+    expect((screen.getByRole("button", { name: "Добавить сайт" }) as HTMLButtonElement).disabled).toBe(true);
+  });
+
+  it("создает сайт существующим методом и выбирает новую вкладку", async () => {
+    const api = fixture();
+    mount(api);
+    await userEvent.click(await screen.findByRole("button", { name: "Добавить сайт" }));
+    await userEvent.type(screen.getByLabelText("Название сайта или компании"), "Новый");
+    await userEvent.type(screen.getByLabelText("Адрес сайта"), "new.ru");
+    await userEvent.click(screen.getByRole("button", { name: "Создать сайт" }));
+    await waitFor(() => expect(api.createProject).toHaveBeenCalledWith({ name: "Новый", site_url: "new.ru" }));
+    await waitFor(() => expect(api.me).toHaveBeenCalledTimes(2));
+    expect(api.selectProject).not.toHaveBeenCalled();
+  });
+
+  it("открывает карточку существующего сайта без создания дубля", async () => {
+    const api = fixture();
+    mount(api);
+    await userEvent.click(await screen.findByRole("button", { name: "Добавить сайт" }));
+    await userEvent.type(screen.getByLabelText("Название сайта или компании"), "Дубль");
+    await userEvent.type(screen.getByLabelText("Адрес сайта"), "https://www.shared.ru/path");
+    await userEvent.click(screen.getByRole("button", { name: "Создать сайт" }));
+    await userEvent.click(screen.getByRole("button", { name: "Открыть карточку сайта" }));
+    await waitFor(() => expect(api.selectProject).toHaveBeenCalledWith("p2"));
+    await waitFor(() => expect(document.activeElement).toBe(screen.getByRole("article", { name: "Сайт Общий" })));
+    expect(api.createProject).not.toHaveBeenCalled();
+  });
+
+  it("обрабатывает конфликт сервера и повторно получает список", async () => {
+    const api = fixture();
+    api.createProject.mockRejectedValueOnce(new ApiRequestError("project_exists", 409));
+    mount(api);
+    await userEvent.click(await screen.findByRole("button", { name: "Добавить сайт" }));
+    await userEvent.type(screen.getByLabelText("Название сайта или компании"), "Новый");
+    await userEvent.type(screen.getByLabelText("Адрес сайта"), "new.ru");
+    await userEvent.click(screen.getByRole("button", { name: "Создать сайт" }));
+    expect((await screen.findByRole("alert")).textContent).toContain("зарезервирован для перехода");
+    expect(api.listProjects).toHaveBeenCalledTimes(2);
+  });
+
+  it("переключает выбранный сайт через сессию и сохраняет выбор вкладки", async () => {
+    const api = fixture();
+    mount(api);
+    const card = await screen.findByRole("article", { name: "Сайт Общий" });
+    await userEvent.click(within(card).getByRole("button", { name: "Переключиться" }));
+    await waitFor(() => expect(api.selectProject).toHaveBeenCalledWith("p2"));
+    await waitFor(() => expect(activeProject()).toBe("p2"));
+    expect(api.createProject).not.toHaveBeenCalled();
+  });
+
+  it("показывает отсутствие данных о продвижении без предположений", async () => {
+    const api = fixture();
+    api.listProjects.mockResolvedValueOnce({ projects: [{ ...own, promotion: undefined }, shared], current: own.id, limit: 10 });
+    mount(api);
+    expect(await screen.findByText("Нет данных о продвижении")).toBeTruthy();
+  });
+
+  it("скрывает список и не запрашивает проекты в режиме поддержки", async () => {
+    const api = { me: vi.fn(async () => meOf(own, true)), listProjects: vi.fn() };
+    mount(api);
+    await waitFor(() => expect(api.me).toHaveBeenCalled());
+    expect(screen.queryByRole("heading", { name: "Мои сайты" })).toBeNull();
+    expect(api.listProjects).not.toHaveBeenCalled();
+  });
+});

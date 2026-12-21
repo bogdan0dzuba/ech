@@ -335,7 +335,7 @@ def check_serp_limit():
                     for _ in range(max(count, 0)):
                         ledger.add(old, client_id, row_kind)
             client = yandex_search.SearchClient(ledger, 'checkfolder', lambda: 'check', transport=fake,
-                                                clock=lambda: now)
+                                                clock=lambda: now, authorize=lambda slug: slug == SERP_CLIENT)
             before = len(calls)
             try:
                 client.submit(SERP_CLIENT, kind, 'проверка ограничителя', SERP_REGION)
@@ -417,9 +417,9 @@ def serp_open_ops(ledger):
     return [(row_id, op) for row_id, _, _, _, outcome, op in ledger.rows(now - SERP_KEEP) if outcome == 'accepted' and op]
 
 
-def serp_client(ledger):
+def serp_client(ledger, *, authorize=None):
     key = secret('YANDEX_SEARCH_API_KEY')
-    return yandex_search.SearchClient(ledger, secret('YANDEX_SEARCH_FOLDER_ID'), lambda: key), key
+    return yandex_search.SearchClient(ledger, secret('YANDEX_SEARCH_FOLDER_ID'), lambda: key, authorize=authorize), key
 
 
 def serp_smoke():
@@ -432,7 +432,8 @@ def _serp_smoke(ledger):
     окна (00:00-07:59 МСК), поэтому запускать лучше ночью. Отказ без запроса, если за 12 часов есть ожидающая операция,
     строка с неясным исходом или строка без исхода (процесс оборвался между резервом и отправкой): сначала разбор.
     Неясный исход не повторяется. Сырая выдача не сохраняется (хранение ждет юриста, #976)."""
-    client, key = serp_client(ledger)
+    # Внутренний служебный запрос: клиент и нейтральная фраза заданы здесь, входных данных клиента нет.
+    client, key = serp_client(ledger, authorize=lambda slug: slug == SERP_CLIENT)
     scope_probe(key, client.folder_id)
     pending = serp_open_ops(ledger)
     if pending:
@@ -445,6 +446,8 @@ def _serp_smoke(ledger):
         client.submit(SERP_CLIENT, 'manual', SERP_QUERY, SERP_REGION)
     except yandex_search.SearchUnknown:
         raise CheckError('Исход отправки неясен: запрос учтен как оплаченный, повтор вручную только после разбора') from None
+    except yandex_search.SearchAccessDenied:
+        raise CheckError('Запрос отклонен до обращения к выдаче') from None
     except yandex_search.SearchError as error:
         raise CheckError(f'Запрос отклонен ({error}); учтен как оплаченный') from None
     print('запрос принят (отложенный, ручной), номер операции записан в журнал; ждем до 25 минут')

@@ -121,6 +121,24 @@ describe("Аудит сайта в кабинете", () => {
     expect(screen.getByText(/Дописывается позже: Упоминают ли ваш сайт нейросети/)).toBeTruthy();
   });
 
+  it("при закрытии полного отчета обновляет карточку и запрашивает только открытую часть", async () => {
+    const locked = { ...detail, locked: true, full: null, preview: { checks: [], totals: summary.totals } };
+    const getAuditReport = vi.fn().mockResolvedValueOnce(detail).mockResolvedValue(locked);
+    const getAuditPdf = vi.fn().mockRejectedValueOnce(new ApiRequestError("report_locked", 409))
+      .mockRejectedValueOnce(new ApiRequestError("not_found", 404));
+    await show("/audit/r1", owner, { getAuditReport, getAuditPdf });
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole("button", { name: "Скачать полный PDF" }));
+    expect(getAuditPdf).toHaveBeenCalledWith("r1", "full");
+    const button = await screen.findByRole("button", { name: "Скачать открытую часть в PDF" });
+    expect(screen.queryByText(/Уберите Disallow/)).toBeNull();
+    getAuditReport.mockRejectedValueOnce(new ApiRequestError("not_found", 404));
+    await user.click(button);
+    expect(getAuditPdf).toHaveBeenLastCalledWith("r1", "preview");
+    expect(await screen.findByText("Отчет не найден")).toBeTruthy();
+    expect(screen.queryByText("Самое заметное")).toBeNull();
+  });
+
   it("до контакта только открытая треть и объяснение, советов нет", async () => {
     const locked = {
       ...detail, locked: true, full: null,

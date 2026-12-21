@@ -3,6 +3,7 @@
 import json
 import threading
 import uuid
+from datetime import UTC, datetime, timedelta
 
 import pytest
 import test_audit_api as base
@@ -22,7 +23,7 @@ H = {"Origin": ORIGIN}
 CLAIM = "/api/audit/claim"
 LIST = "/api/audit/reports"
 CONSENT = "2026-12-01"
-SECRET_CONTACT = "@secret_visitor_name"
+SECRET_CONTACT = "+79990000001"
 
 
 @pytest.fixture(autouse=True)
@@ -44,7 +45,7 @@ def report(db, host="example.ru", lead=False, runner=None, prober=None):
     if lead:
         db.merge(PlatformSetting(key="audit_consent_version", value=CONSENT))
         db.commit()
-        audit_service.submit_lead(db, row, "198.51.100.200", "telegram", SECRET_CONTACT, CONSENT, get_settings())
+        audit_service.submit_lead(db, row, "198.51.100.200", "phone", SECRET_CONTACT, CONSENT, get_settings())
     return row, key
 
 
@@ -120,6 +121,33 @@ def test_full_detail_and_pdf_only_after_lead(owner, db):
     assert all("fix" in c and "detail" in c for c in d["full"]["checks"])
     assert d["lead"] == {"open": True} and "consent" not in json.dumps(d)
     assert web.get(d["pdf_url"]).status_code == 200
+    preview = web.get(d["pdf_url"] + "?scope=preview")
+    full = web.get(d["pdf_url"] + "?scope=full")
+    assert preview.content.startswith(b"%PDF") and full.content.startswith(b"%PDF")
+    assert len(preview.content) < len(full.content)
+    assert "no-store" in full.headers["cache-control"]
+
+
+def test_expired_lead_closes_claimed_report_and_pdf_before_cleanup(owner, db):
+    web, client = owner
+    row, key = report(db, lead=True)
+    assert claim(web, key).status_code == 200
+    path = f"{LIST}/{row.id}"
+    opened = web.get(path + "/pdf")
+    assert opened.status_code == 200 and opened.content.startswith(b"%PDF")
+
+    row.lead_at = datetime.now(UTC) - timedelta(days=365, seconds=1)
+    db.commit()
+    preview = web.get(path).json()
+    assert preview["locked"] is True and preview["full"] is None and preview["preview"]["checks"]
+    closed = web.get(path + "/pdf")
+    assert closed.status_code == 200 and closed.content.startswith(b"%PDF")
+    assert len(closed.content) < len(opened.content)
+    denied = web.get(path + "/pdf?scope=full")
+    assert denied.status_code == 409 and denied.json() == {"error": "report_locked"}
+    assert web.get(LIST).json()[0]["totals"] == preview["preview"]["totals"]
+    db.refresh(row)
+    assert row.client_id == client.id and row.contact_enc is not None
 
 
 def test_lead_after_claim_unlocks_cabinet_report(owner, db):
@@ -130,7 +158,7 @@ def test_lead_after_claim_unlocks_cabinet_report(owner, db):
     assert web.get(f"{LIST}/{row.id}").json()["full"] is None
     db.merge(PlatformSetting(key="audit_consent_version", value=CONSENT))
     db.commit()
-    audit_service.submit_lead(db, db.get(AuditReport, row.id), "198.51.100.201", "telegram", SECRET_CONTACT, CONSENT,
+    audit_service.submit_lead(db, db.get(AuditReport, row.id), "198.51.100.201", "phone", SECRET_CONTACT, CONSENT,
                               get_settings())
     assert len(web.get(f"{LIST}/{row.id}").json()["full"]["checks"]) == 8
 
@@ -227,7 +255,7 @@ def test_lead_contact_never_reaches_cabinet(owner, db):
     for r in answers:
         assert r.status_code == 200
         text_ = r.text
-        assert SECRET_CONTACT not in text_ and "secret_visitor" not in text_ and CONSENT not in text_
+        assert SECRET_CONTACT not in text_ and CONSENT not in text_
         assert "contact" not in text_ and "consent" not in text_
     db.expire_all()
     after = db.get(AuditReport, row.id)
@@ -417,7 +445,7 @@ def test_v2_detail_locked_then_unlocked(owner, db):
     listed = web.get(LIST).json()[0]
     assert listed["scores"]["seo"]["value"] == d["summary"]["scores"]["seo"]["value"]
     _consent(db)
-    audit_service.submit_lead(db, db.get(AuditReport, row.id), "198.51.100.230", "telegram", SECRET_CONTACT, CONSENT,
+    audit_service.submit_lead(db, db.get(AuditReport, row.id), "198.51.100.230", "phone", SECRET_CONTACT, CONSENT,
                               get_settings())
     full = web.get(f"{LIST}/{row.id}").json()
     assert full["locked"] is False and full["pages"]["scope"] == "all" and full["pages"]["checked"] == 30

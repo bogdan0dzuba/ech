@@ -14,13 +14,13 @@ describe("slug клиента: форма и тексты", () => {
   });
   it("причины запрета: слова, а не коды", () => {
     expect(lockedText(null)).toBeNull();
-    for (const code of ["slug_has_articles", "slug_has_blog", "slug_has_brief_export", "slug_public_repo", "что-то новое"]) {
+    for (const code of ["slug_has_articles", "slug_has_blog", "slug_has_brief_export", "slug_public_repo", "slug_domain_move_pending", "что-то новое"]) {
       const t = lockedText(code)!;
       expect(t).not.toMatch(/slug_|_/);
     }
   });
   it("отказы сервера", () => {
-    for (const code of ["invalid_slug", "slug_reserved", "slug_taken", "slug_was_used", "slug_unchanged", "slug_has_articles", "slug_public_repo", "super_admin_only", "not_found", "reauth_required", "unknown_code"]) {
+    for (const code of ["invalid_slug", "slug_reserved", "slug_taken", "slug_was_used", "slug_unchanged", "slug_has_articles", "slug_public_repo", "slug_domain_move_pending", "super_admin_only", "not_found", "reauth_required", "unknown_code"]) {
       const t = slugErrorText(new ApiRequestError(code, 409));
       expect(t.length).toBeGreaterThan(5);
       expect(t).not.toMatch(/slug_[a-z]|invalid_|_only/);

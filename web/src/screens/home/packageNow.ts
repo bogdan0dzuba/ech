@@ -116,7 +116,7 @@ export function nowFact(v: PackageView): PackageFact | null {
   if (p.revision > 0) parts.push(`дорабатываем по вашим правкам: ${p.revision}`);
   if (p.publish_problem > 0) parts.push(`проверяем публикацию: ${p.publish_problem}`);
   if (parts.length === 0) {
-    return { id: "now", label: "Делаем сейчас", value: "Статей в очереди и на доработке нет", muted: true, note: "Статья на вашем согласовании учтена в соседней строке." };
+    return { id: "now", label: "Делаем сейчас", value: "Статей в очереди и на доработке нет", muted: true, note: "Статьи на согласовании показаны отдельно." };
   }
   const total = p.queued + p.awaiting_site_merge + p.revision + p.publish_problem;
   return { id: "now", label: "Делаем сейчас", value: arts(total), note: `${parts.join("; ")}.`, link: { to: "/articles", text: "Статьи" } };
@@ -126,15 +126,18 @@ export function nowFact(v: PackageView): PackageFact | null {
  * «Ждет вашего согласия»: статьи (список статей Главной) и правки статей (сводка). Не загрузилось: «нет данных», не ноль;
  * «ничего» только когда известны обе половины.
  */
-export function approveFact(waiting: number | null, edits: number | null): PackageFact {
-  const label = "Ждет вашего согласия";
+export function approveFact(waiting: number | null, edits: number | null, canDecide = true): PackageFact {
+  const label = canDecide ? "Ждет вашего согласия" : "На согласовании";
   const parts: string[] = [];
   if (waiting !== null && waiting > 0) parts.push(`${arts(waiting)} на согласовании`);
   if (edits !== null && edits > 0) parts.push(plural(edits, "правка статьи", "правки статей", "правок статей"));
   if (parts.length > 0) {
-    return { id: "approve", label, value: parts.join(", "), link: waiting && waiting > 0 ? { to: "/articles", text: "Открыть статьи" } : { to: "/edit", text: "Открыть правки" } };
+    const fact: PackageFact = { id: "approve", label, value: parts.join(", ") };
+    if (!canDecide) return fact;
+    const link = waiting && waiting > 0 ? { to: "/articles", text: "Открыть статьи" } : { to: "/edit", text: "Открыть правки" };
+    return { ...fact, link };
   }
-  if (waiting !== null && edits !== null) return { id: "approve", label, value: "Ничего", muted: true, note: "Согласовывать сейчас нечего." };
+  if (waiting !== null && edits !== null) return { id: "approve", label, value: "Ничего", muted: true, note: canDecide ? "Согласовывать сейчас нечего." : "Материалов на согласовании нет." };
   const unknown = waiting === null && edits === null ? "статьи и правки статей" : waiting === null ? "статьи" : "правки статей";
   return { id: "approve", label, value: "Нет данных", muted: true, note: `Не загрузилось: ${unknown}.` };
 }

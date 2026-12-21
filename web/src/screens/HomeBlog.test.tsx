@@ -41,7 +41,7 @@ async function show(me: Me, getBlog?: ReturnType<typeof vi.fn>, brief: Record<st
       </SessionProvider>
     </ApiProvider>,
   );
-  await screen.findByRole("heading", { name: /Здравствуйте/ });
+  await screen.findByRole("heading", { level: 1 });
   // Пока идут ответы (бриф, доступ, блог), Главная не решает, показывать ли карточку запуска (не мигает): ждем решения.
   await waitFor(() => expect(document.querySelector('[data-launch="loading"]')).toBeNull());
   return api;

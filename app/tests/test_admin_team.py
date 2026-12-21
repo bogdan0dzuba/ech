@@ -1005,3 +1005,19 @@ def test_alert_on_enable_only_and_counts_sensitive_sections(boss, db, gw, monkey
     assert boss.post(f"/api/admin/admins/{oid}/enable", headers=H).status_code == 403  # отказ: оповещения нет
     assert boss.post(f"/api/admin/admins/{oid}/enable", headers=H).json() == {"error": "reauth_required"}
     assert owner_alerts == []
+
+
+def test_paid_only_blocks_public_and_listed_signup_but_keeps_team(boss, gw, monkeypatch):
+    monkeypatch.setenv("ECHO_PAID_ACCESS", "observe")
+    assert boss.put("/api/admin/signup", json={"mode": "open"}, headers=H).status_code == 200
+    assert boss.post("/api/admin/signup/allowlist", json={"login": "anna"}, headers=H).status_code == 201
+    monkeypatch.setenv("ECHO_PAID_ACCESS", "enforce")
+    assert boss.get("/api/admin/signup").json()["paid_only"] is True
+    assert boss.put("/api/admin/signup", json={"mode": "open"}, headers=H).status_code == 403
+    assert errors(login_as(gw, "201", "petr")[1]) == ["signup_closed"]
+    assert boss.put("/api/admin/signup", json={"mode": "allowlist"}, headers=H).status_code == 200
+    assert errors(login_as(gw, "202", "anna")[1]) == ["signup_closed"]
+    assert boss.post("/api/admin/signup/allowlist", json={"login": "maria"}, headers=H).status_code == 403
+    assert boss.post("/api/admin/admins", json={"login": "olga"}, headers=H).status_code == 201
+    olga, result = login_as(gw, "203", "olga")
+    assert errors(result) is None and olga.get("/api/me").json()["platform_role"] == "admin"

@@ -162,7 +162,9 @@ export function normalizeAdminCompanyProfile(raw: unknown): AdminCompanyProfile 
       trigger: strOrNull(o.trigger),
       pages_read: int(o.pages_read),
       facts: int(o.facts),
-      extractor_version: strOrNull(o.extractor_version),
+      extractor_version: typeof o.extractor_version === "number"
+        ? (Number.isSafeInteger(o.extractor_version) && o.extractor_version > 0 ? String(o.extractor_version) : null)
+        : (typeof o.extractor_version === "string" && /^[1-9][0-9]*$/.test(o.extractor_version) ? o.extractor_version : null),
       started_at: strOrNull(o.started_at),
       finished_at: strOrNull(o.finished_at),
       host: strOrNull(o.host),

@@ -6,7 +6,7 @@ import { ApiProvider } from "../api/context";
 import { emitUnauthorized } from "../api/events";
 import type { Api, Me } from "../api/types";
 import { clearReturn, rememberReturn } from "./returnTo";
-import { RequireAuth, SessionProvider, useSession } from "./session";
+import { RequireAuth, SessionProvider, siteOverviewPath, useSession } from "./session";
 
 const me: Me = {
   user: { id: "u", display_name: "Иван", yandex_login: "ivan", email: null, yandex_linked: true },
@@ -117,5 +117,14 @@ describe("сессия", () => {
     await screen.findByText("выйти");
     emitUnauthorized();
     expect(await screen.findByText("экран входа")).toBeTruthy();
+  });
+});
+
+describe("Переход на обзор сайта", () => {
+  it("учитывает режим поддержки администратора", () => {
+    const admin: Me = { ...me, platform_role: "admin" };
+    expect(siteOverviewPath(admin)).toBe("/overview");
+    expect(siteOverviewPath({ ...admin, support: { expires_at: "2030-01-01" } })).toBe("/");
+    expect(siteOverviewPath(me)).toBe("/");
   });
 });

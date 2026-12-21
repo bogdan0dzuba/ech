@@ -19,12 +19,13 @@ from sqlalchemy import select, text
 from test_admin_team import actions, age, login_as
 from test_audit_api import Prober, lead, start  # noqa: F401  (вспомогательные для публичной части)
 
-from echo_api import audit_leads, audit_retention, audit_service, crypto
+from echo_api import admin_leads_routes, audit_leads, audit_pdf, audit_retention, audit_service, crypto
 from echo_api.main import app
 from echo_api.models import AuditReport, Client, PlatformAuditLog, PlatformSetting
 
 H = {"Origin": ORIGIN}
 ALL = list(audit_leads.CHECKLIST_KEYS)
+LEAD_ACTIONS = (("contact", {}), ("pdf", {}), ("status", {"status": "in_work"}), ("erase", {}))
 
 
 def make_lead(db, host="a-site.ru", kind="telegram", value="@ivan_seo", days=1, status="new", client=None):
@@ -41,6 +42,10 @@ def make_lead(db, host="a-site.ru", kind="telegram", value="@ivan_seo", days=1, 
 def row(db, rid):
     db.expire_all()
     return db.get(AuditReport, rid)
+
+
+def action_body(db, rid, **fields):
+    return {"expected_lead_at": row(db, rid).lead_at.isoformat(), **fields}
 
 
 def log_rows(db, prefix="audit_"):
@@ -155,13 +160,38 @@ def test_access_matrix(web, db, gw, monkeypatch):
     web.post("/api/admin/admins", json={"login": "olga"}, headers=H)
     assert olga.get("/api/admin/audit-leads").json() == {"error": "section_closed"}
     assert olga.get("/api/admin/audit-consent").json() == {"error": "section_closed"}
+    rid = make_lead(db, kind="phone", value="+79990000000", status="in_work")
+    row(db, rid).result = {"checks": [], "preview_ids": []}
+    db.commit()
+    pdf = f"/api/admin/audit-leads/{rid}/pdf"
+    assert olga.post(pdf, headers=H).json() == {"error": "section_closed"}
     olga_id = db.scalar(text("SELECT id FROM app_user WHERE yandex_login = 'olga'"))
     web.put(f"/api/admin/admins/{olga_id}/sections", json={"sections": ["leads"]}, headers=H)
     assert olga.get("/api/admin/audit-leads").status_code == 200
+    assert olga.post(pdf, json=action_body(db, rid), headers=H).content.startswith(b"%PDF")
     # админ с разделом включить сбор не может ни при каких условиях
     assert olga.put("/api/admin/audit-consent", json={"version": "2026-12-10", "confirmed": ALL},
                     headers=H).json() == {"error": "super_admin_only"}
     assert olga.post("/api/admin/audit-consent/off", headers=H).json() == {"error": "super_admin_only"}
+
+
+def test_lead_actions_check_access_again_after_section_revocation(boss, db, gw):
+    olga, _ = login_as(gw, "3003", "olga")
+    assert boss.post("/api/admin/admins", json={"login": "olga"}, headers=H).status_code < 300
+    olga_id = db.scalar(text("SELECT id FROM app_user WHERE yandex_login = 'olga'"))
+    sections = f"/api/admin/admins/{olga_id}/sections"
+    assert boss.put(sections, json={"sections": ["leads"]}, headers=H).status_code == 200
+    rid = make_lead(db, kind="phone", value="+79990000000", status="in_work")
+    listed = olga.get("/api/admin/audit-leads").json()["items"][0]
+    assert listed["id"] == str(rid) and listed["lead_at"]
+
+    assert boss.put(sections, json={"sections": []}, headers=H).status_code == 200
+    for action, fields in LEAD_ACTIONS:
+        response = olga.post(f"/api/admin/audit-leads/{rid}/{action}",
+                             json={"expected_lead_at": listed["lead_at"], **fields}, headers=H)
+        assert (response.status_code, response.json()) == (403, {"error": "section_closed"})
+    assert not log_rows(db)
+    assert row(db, rid).lead_status == "in_work"
 
 
 # ---------------------------------------------------------------- список и показ
@@ -195,16 +225,17 @@ def test_unreadable_contact_is_listed_but_not_shown(boss, db, monkeypatch):
     monkeypatch.setenv("TOKEN_ENC_KEY", "B" * 43)  # ключ сменили без перешифровки
     item = boss.get("/api/admin/audit-leads").json()["items"][0]
     assert item["contact_masked"] is None and item["contact_readable"] is False
-    r = boss.post(f"/api/admin/audit-leads/{rid}/contact", headers=H)
+    r = boss.post(f"/api/admin/audit-leads/{rid}/contact", json=action_body(db, rid), headers=H)
     assert (r.status_code, r.json()) == (409, {"error": "contact_unreadable"})
     monkeypatch.delenv("TOKEN_ENC_KEY")
-    assert boss.post(f"/api/admin/audit-leads/{rid}/contact", headers=H).json() == {"error": "key_unavailable"}
+    assert boss.post(f"/api/admin/audit-leads/{rid}/contact",
+                     json=action_body(db, rid), headers=H).json() == {"error": "key_unavailable"}
 
 
 def test_reveal_returns_contact_and_logs_without_value(boss, db, caplog):
     rid = make_lead(db, kind="phone", value="+79991112233")
     with caplog.at_level(logging.DEBUG):
-        r = boss.post(f"/api/admin/audit-leads/{rid}/contact", headers=H)
+        r = boss.post(f"/api/admin/audit-leads/{rid}/contact", json=action_body(db, rid), headers=H)
     assert r.status_code == 200 and r.headers["cache-control"] == "no-store"
     assert r.json() == {"id": str(rid), "kind": "phone", "value": "+79991112233"}
     entry = log_rows(db)[-1]
@@ -214,14 +245,65 @@ def test_reveal_returns_contact_and_logs_without_value(boss, db, caplog):
     assert boss.post("/api/admin/audit-leads/not-a-uuid/contact", headers=H).status_code == 404
 
 
+def test_manager_pdf_needs_a_current_phone_lead_and_ready_report(boss, db):
+    old = make_lead(db, kind="phone", value="+79990000000", status="in_work", days=366)
+    assert boss.get("/api/admin/audit-leads").json()["items"][0]["contact_masked"] is None
+    assert boss.post(f"/api/admin/audit-leads/{old}/contact", headers=H).status_code == 404
+    assert boss.post(f"/api/admin/audit-leads/{old}/pdf", headers=H).status_code == 404
+    for rid in (make_lead(db, status="in_work"), make_lead(db, kind="phone", value="+79990000000")):
+        assert boss.post(f"/api/admin/audit-leads/{rid}/pdf",
+                         json=action_body(db, rid), headers=H).json() == {"error": "pdf_unavailable"}
+    new = make_lead(db, kind="phone", value="+79990000000", status="in_work")
+    assert boss.post(f"/api/admin/audit-leads/{new}/pdf",
+                     json=action_body(db, new), headers=H).json() == {"error": "not_ready"}
+    assert not log_rows(db, "audit_lead.pdf")
+
+
+def test_manager_pdf_uses_public_checks_only_and_revocation_closes_access(boss, db, monkeypatch):
+    client = Client(name="Клиент", slug="klient-" + uuid.uuid4().hex[:6])
+    db.add(client)
+    db.commit()
+    rid = make_lead(db, kind="phone", value="+79990000000", status="in_work", client=client.id)
+    report = row(db, rid)
+    report.result = {"checks": [{"group": "site", "id": "test", "title": "Проверка", "status": "ok",
+                                 "summary": "Итог", "detail": "Подробности"}], "preview_ids": []}
+    db.commit()
+    calls = []
+
+    def render(*args, **kwargs):
+        calls.append((args, kwargs))
+        return b"%PDF-test"
+
+    monkeypatch.setattr(audit_pdf, "render", render)
+    monkeypatch.setattr(admin_leads_routes, "pdf_limiter", audit_service.MemoryLimiter(maximum=1))
+    path = f"/api/admin/audit-leads/{rid}"
+    generation = action_body(db, rid)
+    r = boss.post(path + "/pdf", json=generation, headers=H)
+    assert r.content == b"%PDF-test" and r.headers["content-type"] == "application/pdf"
+    assert r.headers["cache-control"] == "no-store" and r.headers["referrer-policy"] == "no-referrer"
+    assert r.headers["content-disposition"].startswith("attachment;")
+    args, kwargs = calls[0]
+    assert kwargs["full"] is True and args[3]["checks"][0]["detail"] == "Подробности"
+    assert str(client.id) not in str(calls) and "79990000000" not in str(calls)
+    assert row(db, rid).lead_status == "in_work"
+    assert boss.post(path + "/pdf", json=generation, headers=H).status_code == 429
+    assert boss.post(path + "/erase", json=generation, headers=H).status_code == 200
+    assert row(db, rid).client_id == client.id
+    assert boss.post(path + "/pdf", headers=H).status_code == 404
+    assert len(calls) == 1
+    entries = log_rows(db, "audit_lead.")
+    assert [e.action for e in entries] == ["audit_lead.pdf", "audit_lead.erase"]
+    assert entries[0].object_id == str(rid) and entries[0].detail == {}
+
+
 def test_status_moves_forward_only(boss, db):
     rid = make_lead(db)
     url = f"/api/admin/audit-leads/{rid}/status"
-    assert boss.post(url, json={"status": "new"}, headers=H).json() == {"error": "bad_status"}
-    assert boss.post(url, json={"status": "in_work"}, headers=H).json()["status"] == "in_work"
-    assert boss.post(url, json={"status": "in_work"}, headers=H).json() == {"error": "bad_transition"}
-    assert boss.post(url, json={"status": "done"}, headers=H).json()["status"] == "done"
-    assert boss.post(url, json={"status": "in_work"}, headers=H).json() == {"error": "bad_transition"}
+    assert boss.post(url, json=action_body(db, rid, status="new"), headers=H).json() == {"error": "bad_status"}
+    assert boss.post(url, json=action_body(db, rid, status="in_work"), headers=H).json()["status"] == "in_work"
+    assert boss.post(url, json=action_body(db, rid, status="in_work"), headers=H).json() == {"error": "bad_transition"}
+    assert boss.post(url, json=action_body(db, rid, status="done"), headers=H).json()["status"] == "done"
+    assert boss.post(url, json=action_body(db, rid, status="in_work"), headers=H).json() == {"error": "bad_transition"}
     assert [e.detail for e in log_rows(db)] == [{"before": "new", "after": "in_work"}, {"before": "in_work", "after": "done"}]
 
 
@@ -237,9 +319,67 @@ def test_processed_lead_is_not_replaced_by_visitor(db, boss, monkeypatch, caplog
     key = start(pub).json()["key"]
     assert lead(pub, key).status_code == 200
     rid = db.scalar(select(AuditReport.id))
-    boss.post(f"/api/admin/audit-leads/{rid}/status", json={"status": "in_work"}, headers=H)
-    r = lead(pub, key, value="@other_person")
+    boss.post(f"/api/admin/audit-leads/{rid}/status", json=action_body(db, rid, status="in_work"), headers=H)
+    r = lead(pub, key, value="+79990000001")
     assert (r.status_code, r.json()) == (409, {"error": "already_processed"})
+
+
+def test_lead_actions_require_a_timestamp_from_the_list(boss, db):
+    rid = make_lead(db, kind="phone", value="+79990000000")
+    expected = action_body(db, rid)["expected_lead_at"]
+    for action, fields in LEAD_ACTIONS:
+        path = f"/api/admin/audit-leads/{rid}/{action}"
+        absent = boss.post(path, headers=H)
+        assert (absent.status_code, absent.json()) == (409, {"error": "lead_changed"})
+        for invalid in (None, expected + " "):
+            stale = boss.post(path, json={**fields, "expected_lead_at": invalid}, headers=H)
+            assert (stale.status_code, stale.json()) == (409, {"error": "lead_changed"})
+        assert boss.post(path, json={**fields, "expected_lead_at": 123}, headers=H).status_code == 422
+    assert not log_rows(db)
+    assert row(db, rid).lead_status == "new"
+
+
+@pytest.mark.parametrize("revoke", [False, True])
+def test_lead_actions_reject_an_old_timestamp_after_replacement_or_revocation(boss, db, revoke):
+    db.add(PlatformSetting(key=audit_leads.CONSENT_SETTING, value="2026-12-10"))
+    db.commit()
+    app.dependency_overrides[audit_service.get_prober] = Prober
+    app.dependency_overrides[audit_service.get_runner] = audit_service.InlineRunner
+    audit_service.reads = audit_service.MemoryLimiter()
+    public = TestClient(app, client=("203.0.113.5", 50000), follow_redirects=False)
+    key = start(public).json()["key"]
+    assert lead(public, key).status_code == 200
+    card = boss.get("/api/admin/audit-leads").json()["items"][0]
+    rid = uuid.UUID(card["id"])
+    path = f"/api/admin/audit-leads/{rid}"
+    old = {"expected_lead_at": card["lead_at"]}
+
+    if revoke:
+        client = Client(name="Клиент", slug="audit-generation-test")
+        db.add(client)
+        db.flush()
+        db.get(AuditReport, rid).client_id = client.id
+        db.commit()
+        assert boss.post(path + "/erase", json=old, headers=H).json()["how"] == "wiped"
+        for action, fields in LEAD_ACTIONS:
+            response = boss.post(f"{path}/{action}", json={**old, **fields}, headers=H)
+            assert (response.status_code, response.json()) == (404, {"error": "not_found"})
+
+    assert lead(public, key, value="+79990000001").status_code == 200
+    fresh = boss.get("/api/admin/audit-leads").json()["items"][0]
+    assert fresh["id"] == card["id"] and fresh["lead_at"] != card["lead_at"]
+    for action, fields in LEAD_ACTIONS:
+        response = boss.post(f"{path}/{action}", json={**old, **fields}, headers=H)
+        assert (response.status_code, response.json()) == (409, {"error": "lead_changed"})
+    assert row(db, rid).lead_status == "new"
+    assert not log_rows(db, "audit_lead.reveal")
+    assert len(log_rows(db, "audit_lead.erase")) == int(revoke)
+
+    current = {"expected_lead_at": fresh["lead_at"]}
+    assert boss.post(path + "/contact", json=current, headers=H).json()["value"] == "+79990000001"
+    assert boss.post(path + "/status", json={**current, "status": "in_work"}, headers=H).json()["status"] == "in_work"
+    assert boss.post(path + "/pdf", json=old, headers=H).json() == {"error": "lead_changed"}
+    assert boss.post(path + "/pdf", json=current, headers=H).content.startswith(b"%PDF")
 
 
 # ---------------------------------------------------------------- удаление по отзыву
@@ -247,7 +387,7 @@ def test_processed_lead_is_not_replaced_by_visitor(db, boss, monkeypatch, caplog
 def test_erase_one_deletes_unclaimed_report(boss, db):
     rid = make_lead(db, value="@ivan_seo")
     other = make_lead(db, "b.ru", value="@petr_seo")
-    r = boss.post(f"/api/admin/audit-leads/{rid}/erase", json={"reason": "revocation"}, headers=H)
+    r = boss.post(f"/api/admin/audit-leads/{rid}/erase", json=action_body(db, rid, reason="revocation"), headers=H)
     assert r.status_code == 200 and r.json() == {"erased": 1, "how": "deleted", "working_days": 0, "overdue": False}
     assert row(db, rid) is None and row(db, other) is not None
     entry = log_rows(db)[-1]
@@ -261,7 +401,8 @@ def test_erase_claimed_keeps_report_and_drops_lead(boss, db):
     db.add(client)
     db.commit()
     rid = make_lead(db, client=client.id)
-    assert boss.post(f"/api/admin/audit-leads/{rid}/erase", json={}, headers=H).json()["how"] == "wiped"
+    assert boss.post(f"/api/admin/audit-leads/{rid}/erase", json=action_body(db, rid),
+                     headers=H).json()["how"] == "wiped"
     r = row(db, rid)
     assert r is not None and r.client_id == client.id and r.contact_enc is None and r.lead_at is None
 
@@ -269,7 +410,8 @@ def test_erase_claimed_keeps_report_and_drops_lead(boss, db):
 def test_erase_counts_working_days_for_the_ten_day_deadline(boss, db):
     for received, over in ((date.today(), False), (date.today() - timedelta(days=30), True)):
         rid = make_lead(db)
-        r = boss.post(f"/api/admin/audit-leads/{rid}/erase", json={"received_on": received.isoformat()}, headers=H).json()
+        r = boss.post(f"/api/admin/audit-leads/{rid}/erase",
+                      json=action_body(db, rid, received_on=received.isoformat()), headers=H).json()
         assert r["overdue"] is over and (r["working_days"] > 10) is over
     assert audit_leads.working_days_since(date(2026, 12, 4), date(2026, 12, 14)) == 6  # пт -> пн: 4 рабочих дня и т. д.
     assert audit_leads.working_days_since(date(2026, 12, 11), date(2026, 12, 11)) == 0
@@ -279,11 +421,11 @@ def test_erase_counts_working_days_for_the_ten_day_deadline(boss, db):
 def test_erase_rejects_bad_input(boss, db):
     rid = make_lead(db)
     url = f"/api/admin/audit-leads/{rid}/erase"
-    assert boss.post(url, json={"reason": "whim"}, headers=H).json() == {"error": "bad_reason"}
+    assert boss.post(url, json=action_body(db, rid, reason="whim"), headers=H).json() == {"error": "bad_reason"}
     future = (date.today() + timedelta(days=1)).isoformat()
-    assert boss.post(url, json={"received_on": future}, headers=H).json() == {"error": "bad_date"}
-    assert boss.post(url, json={"received_on": "2000-01-01"}, headers=H).json() == {"error": "bad_date"}
-    assert boss.post(url, json={"received_on": "вчера"}, headers=H).status_code == 422
+    assert boss.post(url, json=action_body(db, rid, received_on=future), headers=H).json() == {"error": "bad_date"}
+    assert boss.post(url, json=action_body(db, rid, received_on="2000-01-01"), headers=H).json() == {"error": "bad_date"}
+    assert boss.post(url, json=action_body(db, rid, received_on="вчера"), headers=H).status_code == 422
     assert row(db, rid) is not None  # ни одна ошибка ничего не удалила
 
 
@@ -380,7 +522,8 @@ def test_enable_then_public_lead_then_disable(boss, db, monkeypatch):
     assert lead(pub, key).status_code == 200
     assert lead(pub, key, version="2026-01-01").json() == {"error": "consent_version_mismatch"}
     rid = db.scalar(select(AuditReport.id))
-    assert boss.post(f"/api/admin/audit-leads/{rid}/contact", headers=H).json()["value"] == "@ivan_seo"
+    assert boss.post(f"/api/admin/audit-leads/{rid}/contact",
+                     json=action_body(db, rid), headers=H).json()["value"] == "+79990000000"
     off = boss.post("/api/admin/audit-consent/off", headers=H)
     assert off.json()["enabled"] is False and off.json()["version"] is None
     key2 = start(pub, "other.ru").json()["key"]

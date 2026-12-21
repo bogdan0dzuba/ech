@@ -1,0 +1,139 @@
+import { useEffect, useState } from "react";
+import { Link } from "react-router-dom";
+import { useMe } from "../../auth/session";
+import { useApi } from "../../api/context";
+import type { AnalyticsPeriod, DateRange } from "../../api/types";
+import { DayChart } from "../../ui/DayChart";
+import { KpiRow, KpiTile } from "../../ui/KpiTile";
+import { periodReason } from "../../home";
+import { SumTile } from "./Summary";
+import { fmtDate } from "../../ui/kit";
+import { periodNotes, periodRange } from "../analytics";
+import { chartMarkers, seriesOf, siteTile, siteTileDefs, type GoogleShown, type SiteSource } from "../analytics/overviewModel";
+import { V10Traffic } from "./V10Traffic";
+import { BlockError, useBlock } from "./block";
+
+export interface SourceDates { key: string; goals: DateRange | null; search: DateRange | null }
+
+/** Показатели сайта и график используют одни ответы, как в «Аналитике». */
+export function V10Metrics({ period, range, google, support, onDates }: { period: AnalyticsPeriod; range: DateRange | null; google: GoogleShown; support: boolean; onDates: (dates: SourceDates) => void }) {
+  const api = useApi();
+  const me = useMe();
+  const defaults = ["goals:visits_no_robots", "search:clicks", "goals:leads", "search:impressions"];
+  const storageKey = `echo.home.metrics.v1:${me.client.id}:${me.user.id}`;
+  const [visible, setVisible] = useState<string[]>(() => {
+    if (support) return defaults;
+    try {
+      const raw: unknown = JSON.parse(localStorage.getItem(storageKey) ?? "null");
+      return Array.isArray(raw) && raw.length > 0 && raw.length <= 4 && raw.every((v) => typeof v === "string") ? raw : defaults;
+    } catch { return defaults; }
+  });
+  const [draft, setDraft] = useState(visible);
+  const rangeKey = range ? `${range.from}/${range.to}` : "";
+  const opts = range ? { range } : undefined;
+  const load = (source: "search" | "goals" | "google_search" | "google_traffic") =>
+    opts ? api.getMetricPeriods(source, period, opts) : api.getMetricPeriods(source, period);
+  const search = useBlock(() => load("search"), [api, period, rangeKey]);
+  const goals = useBlock(() => load("goals"), [api, period, rangeKey]);
+  const gs = useBlock(() => load("google_search"), [api, period, rangeKey], google.gsc);
+  const gt = useBlock(() => load("google_traffic"), [api, period, rangeKey], google.ga4);
+  const marks = useBlock(() => range ? api.getChartMarkers(period, range) : api.getChartMarkers(period), [api, period, rangeKey]);
+  const searchData = search.status === "ready" && search.data.period === period ? search.data.current : null;
+  const goalsData = goals.status === "ready" && goals.data.period === period ? goals.data.current : null;
+  useEffect(() => {
+    const dates = (v: DateRange | null) => v ? { from: v.from, to: v.to } : null;
+    onDates({ key: `${period}:${rangeKey}`, goals: dates(goalsData), search: dates(searchData) });
+  }, [onDates, period, rangeKey, goalsData, searchData]);
+  const [picked, setPicked] = useState<string | null>(null);
+  const [previous, setPrevious] = useState(false);
+  const states = { search, goals, google_search: gs, google_traffic: gt };
+  const defs = siteTileDefs("all", google);
+  // На Главной сначала визиты, переходы, заявки и показы.
+  const priority = ["goals:visits_no_robots", "search:clicks", "goals:leads", "search:impressions"];
+  const validVisible = visible.filter((id) => defs.some((d) => d.id === id));
+  const shown = validVisible.length ? validVisible : defaults;
+  const ordered = defs.filter((d) => shown.includes(d.id)).sort((a, b) => {
+    const rank = (id: string) => priority.includes(id) ? priority.indexOf(id) : 100;
+    return rank(a.id) - rank(b.id);
+  });
+  const models = ordered.map((def) => {
+    const state = states[def.source];
+    const data = state.status === "ready" ? state.data : null;
+    return { def, state, data, model: data ? siteTile(def, data) : null };
+  });
+  const selectable = models.filter((m) => m.model?.chartable);
+  const selected = selectable.find((m) => m.def.id === picked) ?? selectable[0];
+  const series = selected ? seriesOf(selected.data, selected.def.key) : null;
+  const tileIds: Record<string, string> = {
+    "search:clicks": "site_ya_clicks", "google_search:clicks": "site_g_clicks",
+    "goals:visits_no_robots": "site_visits", "goals:leads": "site_leads",
+  };
+  const sources = [...new Set(ordered.map((d) => d.source))];
+  return (
+    <section className="v10-metrics stack-lg" aria-label="Показатели сайта" data-testid="v10-metrics">
+      {!support && <details className="v10-metric-settings">
+        <summary>Настроить показатели</summary>
+        <fieldset>
+          <legend>Выберите до четырех показателей</legend>
+          {defs.map((d) => <label key={d.id}>
+            <input type="checkbox" checked={draft.includes(d.id)}
+              disabled={!draft.includes(d.id) && draft.filter((id) => defs.some((x) => x.id === id)).length >= 4}
+              onChange={(e) => setDraft((v) => e.target.checked ? [...v, d.id] : v.filter((id) => id !== d.id))} />
+            {d.label}
+          </label>)}
+          <button type="button" className="btn sm" disabled={!draft.some((id) => defs.some((d) => d.id === id))}
+            onClick={() => {
+              const next = draft.filter((id) => defs.some((d) => d.id === id));
+              setVisible(next);
+              try { localStorage.setItem(storageKey, JSON.stringify(next)); } catch { /* Настройка остается на время сеанса. */ }
+            }}>Сохранить</button>
+        </fieldset>
+      </details>}
+      <KpiRow label="Показатели сайта">
+        {models.map(({ def, state, model, data }) => {
+          const tile = tileIds[def.id];
+          const missingLead = def.id === "goals:leads" && data?.status === "ok" && data.current && data.current.values.leads == null;
+          if (tile && data && (data.status !== "ok" || !data.current || missingLead)) {
+            const reason = missingLead ? { text: "Нет данных: цели-заявки не отмечены или изменились", link: "/settings" } : periodReason(data);
+            return <SumTile key={def.id} t={{ id: tile, label: def.label, value: null, foot: def.origin, why: { text: reason.text, link: reason.link ?? undefined, linkText: missingLead ? "Цели" : "Подключения" } }} />;
+          }
+          return <KpiTile key={def.id} label={def.label} value={model?.value ?? "нет данных"}
+            busy={state.status === "loading"} delta={model?.delta} spark={model?.spark}
+            lowerIsBetter={def.lowerIsBetter} foot={`${model?.foot ?? def.origin}${data?.current ? ` · ${periodRange(data.current, fmtDate)}` : ""}${period === "start" && data?.current ? ", без контрольного сравнения" : ""}`}
+            warn={state.status === "error" ? "Не удалось загрузить" : model?.warn}
+            selected={selected?.def.id === def.id}
+            onSelect={model?.chartable ? () => setPicked(def.id) : undefined}
+            data={{ source: def.source, metric: def.key, ...(tile ? { tile } : {}) }} />;
+        })}
+      </KpiRow>
+      {sources.map((source: SiteSource) => {
+        const state = states[source];
+        if (state.status === "error") return <BlockError key={source} onRetry={state.retry} what="не удалось загрузить показатели" />;
+        if (state.status !== "ready") return null;
+        const note = periodNotes(state.data).blocked;
+        return note ? <p key={source} className="small muted">{state.data.title}: {note}</p> : null;
+      })}
+      <div className="v10-chart-layout">
+      <section className="sec v10-chart" aria-label="График" data-testid="v10-chart">
+        <div className="panel-title">
+          <h2>{selected ? `${selected.def.label} по дням` : "График по дням"}</h2>
+          {period !== "start" && <label className="v10-previous"><input type="checkbox" checked={previous} onChange={(e) => setPrevious(e.target.checked)} /> Предыдущий период</label>}
+        </div>
+        {selected && series ? <>
+          <DayChart days={series.days} current={series.current}
+            previous={period !== "start" && previous ? series.previous : undefined}
+            previousDays={period !== "start" && previous ? series.previousDays : undefined}
+            label={selected.def.label} ariaLabel={`${selected.def.label} по дням`}
+            lowerIsBetter={selected.def.lowerIsBetter}
+            markers={marks.status === "ready" ? chartMarkers(marks.data.markers, series.days) : []}
+            renderMarkerLink={(m) => <Link to={m.href!}>{m.label}</Link>} />
+          <p className="small muted">{selected.def.origin}{selected.data?.current ? ` · ${periodRange(selected.data.current, fmtDate)}` : ""}</p>
+        </> : <p className="small muted" role="status">
+          {models.some((m) => m.state.status === "loading") ? "Загружаем график…" : "По дням за выбранный период пока нет данных."}
+        </p>}
+      </section>
+      <V10Traffic period={period} range={range} support={support} />
+      </div>
+    </section>
+  );
+}

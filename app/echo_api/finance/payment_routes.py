@@ -17,14 +17,14 @@ from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from echo_api import access
+from echo_api import access, domain_moves
 from echo_api import service_package as sp
 from echo_api.admin_routes import Admin, fresh_until, require_admin, require_section
 from echo_api.database import get_db
 from echo_api.finance import commerce
 from echo_api.finance import payments as pay
 from echo_api.finance.models import ClientPayment, FinTransaction
-from echo_api.models import Client, now
+from echo_api.models import Client, Membership, PlatformAuditLog, now
 
 router = APIRouter(prefix="/api/admin/finance", dependencies=[Depends(require_admin)])
 require_finance = require_section("finance")
@@ -60,6 +60,7 @@ class PaymentIn(BaseModel):
     product_label: StrictStr | None = Field(None, max_length=200)
     note: StrictStr = Field("", max_length=2000)
     fin_transaction_id: StrictStr | None = None
+    confirm_other_project: StrictBool = False
     allow_overlap: StrictBool = False  # пересечение периодов допускается только после явного подтверждения
 
 
@@ -254,11 +255,38 @@ def set_status(client_id: str, body: StatusIn, admin: Admin = Depends(require_fi
     client.status, client.status_changed_at = body.status, now()
     access.audit(db, admin.user, "client.status", client.id, before=before, after=body.status)
     action = {"suspended": "suspend", "closed": "close"}.get(body.status)
-    action = action or ("resume" if before == "suspended" else None)
+    action = action or ("resume" if before in ("suspended", "closed") else None)
     if action:  # история тарифа (решение 945): пауза и завершение этим маршрутом тоже видны, но без причины
-        sp.record(db, client.id, action, admin.user, sp.open_package(db, client.id), via="status")
+        event = sp.record(db, client.id, action, admin.user, sp.open_package(db, client.id), via="status")
+        event.created_at = client.status_changed_at
     db.commit()
     return {"id": str(client.id), "status": client.status, "status_changed_at": client.status_changed_at.isoformat()}
+
+
+def _similar_receipt(db, client_id, paid_on, amount, currency):
+    """Ищем совпадения только между карточками одного владельца, включая подготовленные и отмененные."""
+    # Один и тот же день и сумма могут одновременно вводиться на двух разных карточках.
+    key = f"receipt:{paid_on}:{amount}:{currency}"
+    db.execute(select(func.pg_advisory_xact_lock(1047, func.hashtext(key))))
+    other = set(db.scalars(select(ClientPayment.client_id).where(
+        ClientPayment.client_id != client_id, ClientPayment.voided_at.is_(None),
+        ClientPayment.paid_on == paid_on, ClientPayment.amount_minor == amount, ClientPayment.currency == currency)))
+    if not other:
+        return False
+    ids = other | {client_id}
+    owners = {cid: set() for cid in ids}
+    for cid, uid in db.execute(select(Membership.client_id, Membership.user_id).where(
+            Membership.client_id.in_(ids), Membership.role == "owner")):
+        owners[cid].add(str(uid))
+    # После выдачи приоритет у фактического владельца, прежнего владельца сюда не подмешиваем.
+    pending = set(domain_moves.unissued_ids(db)).intersection(ids)
+    if pending:
+        for target, info in db.execute(select(PlatformAuditLog.object_id, PlatformAuditLog.detail).where(
+                PlatformAuditLog.action == domain_moves.PREPARE,
+                PlatformAuditLog.object_id.in_([str(cid) for cid in pending]))):
+            if info.get("owner_id"):
+                owners[uuid.UUID(target)].add(info["owner_id"])
+    return any(owners[client_id] & owners[cid] for cid in other)
 
 
 @router.post("/clients/{client_id}/payments")
@@ -294,6 +322,10 @@ def create_payment(client_id: str, body: PaymentIn, admin: Admin = Depends(requi
         return JSONResponse({"error": "period_overlap", "overlaps": [
             {"id": str(p.id), "period_from": p.period_from.isoformat(), "period_to": p.period_to.isoformat()}
             for p in overlap]}, status_code=409)
+    similar = _similar_receipt(db, client.id, paid_on, body.amount_minor, body.currency)
+    if similar and not body.confirm_other_project:
+        db.rollback()
+        raise HTTPException(409, "similar_project_payment")
     payment = ClientPayment(client_id=client.id, amount_minor=body.amount_minor, currency=body.currency,
                             paid_on=paid_on, period_from=start, period_to=end, product_label=label, note=note,
                             fin_transaction_id=tx.id if tx else None, entered_by=admin.user.id)
@@ -305,7 +337,8 @@ def create_payment(client_id: str, body: PaymentIn, admin: Admin = Depends(requi
         raise HTTPException(409, "transaction_taken") from None
     link = pay.link_of(payment, tx)
     access.audit(db, admin.user, "payment.create", payment.id, client_id=str(client.id), overlap=bool(overlap),
-                 linked=tx is not None, mismatch=link.state == "mismatch")
+                 linked=tx is not None, mismatch=link.state == "mismatch",
+                 **({"other_project_confirmed": True} if similar else {}))
     db.commit()
     return {**_payment_view(payment, tx), "overlap": bool(overlap)}
 

@@ -2265,7 +2265,7 @@ export const scenarios = {
     check(await button("Проверить и передать").isDisabled(), "без выбора сотрудника передать нельзя");
     await panel.getByLabel("Кому передать").selectOption({ label: "Анна (anna)" });
     await button("Проверить и передать").click();
-    await panel.getByText(/сразу потеряет доступ/).waitFor();
+    await panel.getByText(/сразу пропадет из/).waitFor();
     await noOverflow("подтверждение передачи проекта");
     await noYo("передача проекта");
     await shot("project-handoff");

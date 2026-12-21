@@ -1,16 +1,20 @@
 """Передача проекта сотруднику: меняется только владелец, личные доступы прежнего сотрудника не переходят."""
 from concurrent.futures import ThreadPoolExecutor
 from threading import Barrier
+from time import sleep
 from uuid import UUID, uuid4
 
 import pytest
-from helpers import ORIGIN
+from helpers import ORIGIN, state_of
 from notify_support import make_user
-from sqlalchemy import func, select
+from sqlalchemy import select, text
 from test_admin_ai_keys import staff_user
 from test_client_payments import boss, cid, petr, stale  # noqa: F401
+from test_google import genv, ggw  # noqa: F401
 
-from echo_api import access_invites, domain_moves, projects, support, team_project
+from echo_api import access_invites, connections, domain_moves, projects, support, team_project
+from echo_api import auth_service as svc
+from echo_api.database import session_factory
 from echo_api.models import (
     AppUser,
     AuditLog,
@@ -27,6 +31,7 @@ from echo_api.models import (
     SupportSession,
     now,
 )
+from echo_api.notify import link
 
 H = {"Origin": ORIGIN}
 URL = "https://client.example"
@@ -117,7 +122,8 @@ def test_only_the_owner_changes(boss, db, world):  # noqa: F811
     for log in (PlatformAuditLog, AuditLog):
         event = db.scalar(select(log).where(log.action == "project.handoff"))
         assert event.object_id == str(client)
-        assert event.detail == {"from_user_id": str(olga), "to_user_id": str(uid(db, "anna")), "chats_unlinked": 0}
+        assert event.detail == {"from_user_id": str(olga), "to_user_id": str(uid(db, "anna")), "chats_unlinked": 0,
+                                "disconnected": []}
     # повтор того же запроса ничего не возвращает прежнему сотруднику
     assert give(boss, db, client).json() == {"error": "owner_changed"}
     assert owners(db, client) == ["anna"]
@@ -156,6 +162,9 @@ def test_client_cabinet_is_never_given_away(boss, db, petr):  # noqa: F811
     db.commit()
     offer = boss.get(path(client)).json()
     assert (offer["reason"], offer["owner"], offer["staff"]) == ("owner_unavailable", None, [])
+    # роль сняли у другого человека: кабинет клиента от этого не становится проектом сотрудника
+    db.add(PlatformAuditLog(action="admin.revoke", object_id=str(uuid4()), actor_role="super_admin", detail={}))
+    db.commit()
     r = boss.post(path(client), headers=H, json={"expected_url": URL, "from_user_id": str(uid(db, "petr")),
                                                  "to_user_id": str(uid(db, "ivan"))})
     assert r.json() == {"error": "owner_unavailable"}
@@ -167,7 +176,8 @@ def test_client_cabinet_is_never_given_away(boss, db, petr):  # noqa: F811
     ("move", "domain_move_pending"), ("two_owners", "owner_changed"), ("url", "site_changed"),
     ("no_site", "site_changed"), ("disabled", "staff_unavailable"), ("client", "staff_unavailable"),
     ("same_site", "project_exists"), ("limit", "project_limit"), ("team", "team_project"),
-    ("team_site", "project_exists"), ("reserved", "project_exists"),
+    ("team_site", "project_exists"), ("reserved", "project_exists"), ("approved", "project_unavailable"),
+    ("reserved_place", "project_limit"),
 ])
 def test_refusals_change_nothing(boss, db, world, monkeypatch, case, code):  # noqa: F811
     client, anna, over = world["client"], uid(db, "anna"), {}
@@ -176,8 +186,9 @@ def test_refusals_change_nothing(boss, db, world, monkeypatch, case, code):  # n
         row.internal = True
     elif case == "deleted":
         row.status = "deleted"
-    elif case == "deletion":
-        db.add(DeletionRequest(client_id=client, client_ref=str(client), requested_by=uid(db, "olga"), status="new"))
+    elif case in ("deletion", "approved"):
+        db.add(DeletionRequest(client_id=client, client_ref=str(client), requested_by=uid(db, "olga"),
+                               status="new" if case == "deletion" else case))
     elif case == "move":
         db.add(PlatformAuditLog(action="domain_move.prepare", object_id=str(uuid4()), actor_role="super_admin",
                                 detail={"client_id": str(client), "owner_id": str(uid(db, "olga"))}))
@@ -199,16 +210,37 @@ def test_refusals_change_nothing(boss, db, world, monkeypatch, case, code):  # n
     elif case == "reserved":  # сотруднику уже готовят переход другого проекта на этот домен
         db.add(PlatformAuditLog(action="domain_move.prepare", object_id=str(uuid4()), actor_role="super_admin", detail={
             "client_id": str(uuid4()), "owner_id": str(anna), "host_stamp": domain_moves.digest("client.example")}))
+    elif case == "reserved_place":  # подготовленный переход занимает место, хотя проекта еще нет
+        db.add(PlatformAuditLog(action="domain_move.prepare", object_id=str(uuid4()), actor_role="super_admin", detail={
+            "client_id": str(uuid4()), "owner_id": str(anna), "host_stamp": domain_moves.digest("new.example")}))
+        monkeypatch.setattr(projects, "MAX_OWNED", 2)
     elif case == "limit":
         monkeypatch.setattr(projects, "MAX_OWNED", 1)
     access_invites.issue(db, client, "client.example", uid(db, "olga")) if case != "no_site" else None
     db.commit()
     refused(boss, db, client, code, **over)
     problems = {u["login"]: u["problem"] for u in boss.get(path(client)).json()["staff"]}
-    if case in ("same_site", "limit", "team_site", "reserved"):
+    if case in ("same_site", "limit", "team_site", "reserved", "reserved_place"):
         assert problems["anna"] == code
     if case in ("disabled", "client"):
         assert "anna" not in problems
+
+
+def test_finished_request_and_guest_places_do_not_stop(boss, db, world, monkeypatch):  # noqa: F811
+    """Отклоненная заявка на удаление не держит проект, участие в чужом проекте места у получателя не занимает."""
+    client, anna = world["client"], uid(db, "anna")
+    db.add(DeletionRequest(client_id=client, client_ref=str(client), requested_by=uid(db, "olga"), status="declined"))
+    other = project(db, uid(db, "ivan"), "https://other.example")
+    db.add(Membership(client_id=other, user_id=anna, role="member"))
+    db.commit()
+    monkeypatch.setattr(projects, "MAX_OWNED", 2)
+    assert give(boss, db, client).status_code == 200
+
+
+def test_extra_field_is_refused(boss, db, world):  # noqa: F811
+    assert give(boss, db, world["client"], force=True).status_code == 422
+    assert give(boss, db, world["client"], disconnect=["github"]).status_code == 422
+    assert owners(db, world["client"]) == ["olga"]
 
 
 def test_unknown_people_and_client(boss, db, world):  # noqa: F811
@@ -233,9 +265,39 @@ def test_last_project_stays_unless_the_person_left(boss, db, world):  # noqa: F8
     assert owners(db, client) == ["anna"]
 
 
+@pytest.mark.parametrize("left", ["disabled", "revoked"])
+def test_services_of_a_person_who_left_are_disconnected(boss, db, world, left):  # noqa: F811
+    """Отключенный сам свой Google уже не отключит. Передача стирает его токен, но только с ведома передающего."""
+    client, olga = world["client"], uid(db, "olga")
+    db.add(Connection(client_id=client, provider="google", provider_uid="", status="active", created_by=olga,
+                      access_token_enc=b"personal", refresh_token_enc=b"personal"))
+    db.commit()
+    refused(boss, db, client, "personal_connection", disconnect=["google"])  # действующий отключает сам
+    if left == "disabled":
+        db.get(AppUser, olga).disabled_at = now()
+        db.commit()
+    else:
+        db.rollback()
+        assert boss.delete(f"/api/admin/admins/{olga}", headers=H).status_code == 204
+    offer = boss.get(path(client)).json()
+    assert (offer["reason"], offer["personal"]) == (None, ["google"])
+    for seen in ([], ["yandex"], ["google", "yandex"]):
+        refused(boss, db, client, "personal_connection", disconnect=seen)
+    assert give(boss, db, client, disconnect=["google"]).status_code == 200
+    db.expire_all()
+    google, yandex = (db.scalar(select(Connection).where(Connection.client_id == client, Connection.provider == p))
+                      for p in ("google", "yandex"))
+    assert (google.status, google.access_token_enc, google.refresh_token_enc) == ("revoked", None, None)
+    assert (yandex.status, yandex.access_token_enc) == ("active", b"token")
+    event = db.scalar(select(AuditLog).where(AuditLog.action == "project.handoff"))
+    assert event.detail["disconnected"] == ["google"]
+
+
 def test_projects_of_a_removed_admin_can_be_taken(boss, db, world):  # noqa: F811
     client, olga = world["client"], uid(db, "olga")
-    db.rollback()
+    for own in db.scalars(select(Membership).where(Membership.user_id == olga, Membership.client_id != client)):
+        db.delete(own)
+    db.commit()
     assert boss.delete(f"/api/admin/admins/{olga}", headers=H).status_code == 204
     assert boss.get(path(client)).json()["owner"]["login"] == "olga"
     assert give(boss, db, client).status_code == 200
@@ -268,16 +330,21 @@ def test_personal_chat_code_and_support_of_previous_person_stop(boss, db, world)
     foreign, elsewhere = chat(client, "private", 3, uid(db, "anna")), chat(other, "private", 1, olga)
     db.add(NotifyMessage(chat_id=personal.id, client_id=client, slot_at=now(), window_from=now(), window_to=now(),
                          text="Сводка", text_sha256="0" * 64, status="pending"))
-    db.add(NotifyLinkCode(client_id=client, created_by=olga, purpose="private", code_sha256=b"x" * 32,
-                          expires_at=now()))
-    ids = [c.id for c in (personal, group, foreign, elsewhere)]
+    stopped = chat(client, "private", 4, olga)
+    stopped.status = "stopped"
+    for n, (owner_client, used) in enumerate([(client, None), (client, now()), (other, None)]):
+        db.add(NotifyLinkCode(client_id=owner_client, created_by=olga, purpose="private", code_sha256=bytes([n]) * 32,
+                              expires_at=now(), used_at=used))
+    ids = [c.id for c in (personal, group, foreign, elsewhere, stopped)]
     support.start_session(db, db.get(AppUser, olga), db.get(Client, client), "Проверка")
     db.commit()
     assert give(boss, db, client).status_code == 200
     db.expire_all()
-    assert [db.get(NotifyChat, i).status for i in ids] == ["unlinked", "active", "active", "active"]
+    assert [db.get(NotifyChat, i).status for i in ids] == ["unlinked", "active", "active", "active",
+                                                            "unlinked"]
     assert db.scalar(select(NotifyMessage.status)) == "cancelled"
-    assert not db.scalar(select(func.count()).select_from(NotifyLinkCode))
+    assert {(c.client_id, c.used_at is None) for c in db.scalars(select(NotifyLinkCode))} == {
+        (client, False), (other, True)}
     assert db.scalar(select(SupportSession.ended_at)) is not None
     end = db.scalar(select(PlatformAuditLog).where(PlatformAuditLog.action == "support.end"))
     assert end.detail["reason"] == "project_handoff"
@@ -306,3 +373,137 @@ def test_parallel_requests_leave_one_owner(boss, db, world):  # noqa: F811
     with ThreadPoolExecutor(2) as pool:
         assert sorted(pool.map(send, bodies)) == [200, 409]
     assert len(owners(db, client)) == 1
+
+
+def waiting(db):
+    db.rollback()
+    return db.scalar(text("SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() "
+                          "AND wait_event_type = 'Lock'"))
+
+
+@pytest.mark.parametrize("case,code", [("person", "project_limit"), ("client", "project_unavailable"),
+                                       ("connection", "personal_connection"), ("site", "site_changed"),
+                                       ("member", "owner_changed")])
+def test_change_in_progress_is_waited_for_and_seen(boss, db, world, monkeypatch, case, code):  # noqa: F811
+    """Чужая транзакция уже меняет строку. Передача ждет ее и решает по новому состоянию."""
+    client, anna = world["client"], uid(db, "anna")
+    monkeypatch.setattr(projects, "MAX_OWNED", 2)
+    with session_factory()() as other, ThreadPoolExecutor(1) as pool:
+        if case == "person":  # projects.create: строка человека, потом проект
+            other.scalar(select(AppUser.id).where(AppUser.id == anna).with_for_update())
+            row = Client(name="Новый", slug="c-" + uuid4().hex[:8])
+            other.add(row)
+            other.flush()
+            other.add(Membership(client_id=row.id, user_id=anna, role="owner"))
+        elif case == "client":
+            other.get(Client, client).status = "deleted"
+        elif case == "connection":
+            other.scalar(select(Connection).where(Connection.client_id == client)).delegated_domain = None
+        elif case == "site":
+            other.scalar(select(Site).where(Site.client_id == client)).url = "https://changed.example"
+        elif case == "member":
+            other.get(Membership, (uid(other, "olga"), client)).role = "member"
+        other.flush()
+        answer = pool.submit(give, boss, db, client)
+        with session_factory()() as watch:
+            for _ in range(100):
+                if waiting(watch):
+                    break
+                sleep(0.05)
+            else:
+                other.rollback()
+                pytest.fail("передача не ждет чужую транзакцию")
+        other.commit()
+        assert answer.result().json() == {"error": code}
+
+
+def test_telegram_settings_in_progress_do_not_deadlock(boss, db, world):  # noqa: F811
+    """Настройки чата держат строку чата и потом пишут журнал со ссылкой на клиента: передача берет чаты раньше."""
+    client, olga = world["client"], uid(db, "olga")
+    db.add(NotifyChat(client_id=client, tg_chat_id=1, chat_type="private", linked_by=olga))
+    db.commit()
+    with session_factory()() as other, ThreadPoolExecutor(1) as pool:
+        other.scalar(select(NotifyChat).where(NotifyChat.client_id == client).with_for_update())
+        answer = pool.submit(give, boss, db, client)
+        with session_factory()() as watch:
+            for _ in range(100):
+                if waiting(watch):
+                    break
+                sleep(0.05)
+        other.add(AuditLog(client_id=client, actor_user_id=olga, actor_role="client", action="notify.settings"))
+        other.commit()
+        assert answer.result().status_code == 200
+
+
+def test_waits_for_a_telegram_code_being_issued(boss, db, world):  # noqa: F811
+    """Код, который как раз выдают прежнему владельцу, передача дожидается и гасит."""
+    client = world["client"]
+    with session_factory()() as other, ThreadPoolExecutor(1) as pool:
+        link.lock_client(other, client)
+        answer = pool.submit(give, boss, db, client)
+        with session_factory()() as watch:
+            waited = any(waiting(watch) or sleep(0.05) for _ in range(100))
+        link.issue(other, client, other.get(AppUser, uid(other, "olga")), "private", "@bot")
+        other.commit()
+        assert waited and answer.result().status_code == 200
+    db.expire_all()
+    assert not db.scalar(select(NotifyLinkCode.id))
+
+
+@pytest.mark.parametrize("provider", ["yandex", "google"])
+def test_answer_that_came_after_the_handoff_is_not_saved(boss, db, world, gw, genv, ggw, monkeypatch,  # noqa: F811
+                                                         provider):
+    """Сотрудник нажал «Подключить», и пока сервис отвечал, проект передали: его личный токен новому не достается."""
+    client, gate = world["client"], gw if provider == "yandex" else ggw
+    gw.scope = "login:info metrika:read webmaster:hostinfo"
+    r = world["olga"].post(f"/api/connections/{provider}/start", headers={**H, projects.HEADER: str(client)})
+    assert r.status_code == 200, r.text
+    real = gate.exchange_code
+
+    def slow(*a, **k):
+        assert give(boss, db, client).status_code == 200
+        return real(*a, **k)
+    monkeypatch.setattr(gate, "exchange_code", slow)
+    back = world["olga"].get(f"/auth/{provider}/callback", params={"code": "c", "state": state_of(r.json()["url"])})
+    assert "connect_error=oauth_failed" in back.headers["location"]
+    db.expire_all()
+    rows = list(db.scalars(select(Connection).where(Connection.client_id == client)))
+    assert [(c.provider, c.access_token_enc, c.delegated_domain) for c in rows] == [
+        ("yandex", b"token", "client.example")]
+
+
+def test_login_does_not_save_tokens_into_a_given_project(boss, db, world, gw, monkeypatch):  # noqa: F811
+    client, olga = world["client"], uid(db, "olga")
+    for own in db.scalars(select(Membership).where(Membership.user_id == olga, Membership.client_id != client)):
+        db.delete(own)
+    db.scalar(select(Connection).where(Connection.client_id == client)).status = "needs_action"
+    db.commit()
+    row = db.get(Client, client)
+    monkeypatch.setattr(svc, "client_for_user", lambda *a, **k: (row, "owner"))  # прочитано до передачи
+    db.get(Membership, (olga, client)).user_id = uid(db, "anna")
+    db.commit()
+    gw.scope, gw.info = "login:info metrika:read webmaster:hostinfo", type(gw.info)("1", "olga", "Ольга")
+    monkeypatch.setattr(connections, "save_tokens", lambda *a, **k: pytest.fail("токен сохранен"))
+    from echo_api.auth_routes import _store_login_tokens
+    assert _store_login_tokens(db, db.get(AppUser, olga), gw.info, gw.exchange_code("c")) is True
+
+
+def test_owner_is_checked_again_after_the_service_answered(db, world):
+    client, olga, anna = world["client"], uid(db, "olga"), uid(db, "anna")
+    assert svc.lock_owner(db, olga, client)
+    assert not svc.lock_owner(db, anna, client)
+    db.add(Membership(client_id=client, user_id=anna, role="member"))
+    db.get(AppUser, olga).disabled_at = now()
+    db.commit()
+    assert not svc.lock_owner(db, anna, client)
+    assert not svc.lock_owner(db, olga, client)
+
+
+def test_telegram_code_only_for_the_current_owner(boss, db, world):  # noqa: F811
+    """Запрос кода прошел проверку роли и ждал передачу: код прежнему сотруднику не выдается."""
+    client, olga = world["client"], db.get(AppUser, uid(db, "olga"))
+    assert link.issue(db, client, olga, "private", "@bot")["code"]
+    db.rollback()
+    assert give(boss, db, client).status_code == 200
+    with pytest.raises(link.LinkError, match="owner_only"):
+        link.issue(db, client, db.get(AppUser, uid(db, "olga")), "private", "@bot")

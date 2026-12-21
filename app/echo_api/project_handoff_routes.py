@@ -1,13 +1,14 @@
 """Передача проекта клиента от одного сотрудника другому. Данные, тариф, статьи и доступы клиента не меняются:
 меняется только владелец проекта. Доступно суперадминистратору со свежим входом."""
 import uuid
+from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Response
 from pydantic import BaseModel, ConfigDict, Field, StrictStr
 from sqlalchemy import delete, func, or_, select, update
 from sqlalchemy.orm import Session
 
-from echo_api import access, access_invites, domain_moves, projects, team_project
+from echo_api import access, access_invites, connections, domain_moves, projects, team_project
 from echo_api import support as support_mod
 from echo_api.admin_routes import Admin, require_super, require_super_fresh
 from echo_api.database import get_db
@@ -35,6 +36,7 @@ class Handoff(BaseModel):
     expected_url: StrictStr = Field(max_length=300)
     from_user_id: uuid.UUID
     to_user_id: uuid.UUID
+    disconnect: list[Literal["google", "yandex"]] = Field(default=[], max_length=2)
 
 
 def _get(db, query, lock):
@@ -69,6 +71,11 @@ def _personal(db, client_id):
         .order_by(Connection.provider)))
 
 
+def _left(owner):
+    """Человек отключен или снят с роли: кабинет ему не нужен, и отключить свои сервисы сам он уже не может."""
+    return owner.platform_role not in STAFF or owner.disabled_at is not None
+
+
 def _blocked(db, client, site, owner):
     """Почему проект нельзя передать никому. None: можно выбирать сотрудника."""
     if client.internal or client.status == "deleted" or site is None:
@@ -83,12 +90,13 @@ def _blocked(db, client, site, owner):
     pending = PlatformAuditLog.detail["client_id"].as_string() == str(client.id)
     if db.scalar(domain_moves.open_preparations().where(pending).limit(1)):
         return "domain_move_pending"
+    if _left(owner):
+        return None  # его личные сервисы отключит сама передача (Handoff.disconnect)
     # Доступ сотрудника к его личному аккаунту не должен перейти к другому человеку вместе с проектом
     if _personal(db, client.id):
         return "personal_connection"
-    # Без единого проекта кабинет не открывается. Отключенному или снятому сотруднику он уже не нужен
-    if owner.platform_role in STAFF and owner.disabled_at is None and db.scalar(
-            select(func.count()).select_from(Membership).where(Membership.user_id == owner.id)) <= 1:
+    # Без единого проекта кабинет не открывается
+    if db.scalar(select(func.count()).select_from(Membership).where(Membership.user_id == owner.id)) <= 1:
         return "last_project"
     return None
 
@@ -126,17 +134,19 @@ def state(client_id: uuid.UUID, response: Response, admin: Admin = Depends(requi
     return {
         "reason": reason,
         "owner": _person(owner) if shown else None,
-        "personal": _personal(db, client_id) if reason == "personal_connection" else [],
+        "personal": _personal(db, client_id) if reason in (None, "personal_connection") else [],
         "staff": [{**_person(u), "problem": _target_error(db, u, site, client_id)}
                   for u in staff if u.id != owner.id] if shown and site else [],
     }
 
 
 def _locked(db, client_id, body, actor_id):
-    """Порядок блокировок: привязка Telegram (она сама ссылается на клиента и человека), затем как у ссылки на
+    """Порядок блокировок: привязка Telegram и чаты (они сами ссылаются на клиента и человека), затем как у ссылки на
     доступы: люди (и тот, кто передает: на него ссылается журнал), клиент, подключения, сайт. Ссылку меняют только
     под блокировкой клиента."""
     link.lock_client(db, client_id)
+    db.execute(select(NotifyChat.id).where(NotifyChat.client_id == client_id).order_by(NotifyChat.id)
+               .with_for_update())
     ids = (body.from_user_id, body.to_user_id, actor_id)
     users = {u.id: u for u in db.scalars(select(AppUser).where(AppUser.id.in_(ids)).order_by(AppUser.id)
                                          .with_for_update().execution_options(populate_existing=True))}
@@ -153,9 +163,13 @@ def _locked(db, client_id, body, actor_id):
         raise HTTPException(409, "owner_changed")
     error = (_blocked(db, client, site, users[body.from_user_id])
              or _target_error(db, users.get(body.to_user_id), site, client_id))
+    # отключаем только то, что человек видел на экране; у действующего сотрудника сюда не доходит
+    personal = _personal(db, client_id)
+    if error is None and personal != sorted(set(body.disconnect)):
+        error = "personal_connection"
     if error:
         raise HTTPException(409, error)
-    return member
+    return member, personal
 
 
 def _unlink_chats(db, client_id, user_id):
@@ -172,7 +186,11 @@ def _unlink_chats(db, client_id, user_id):
 def handoff(client_id: uuid.UUID, body: Handoff, response: Response, admin: Admin = Depends(require_super_fresh),
             db: Session = Depends(get_db)):
     response.headers["Cache-Control"] = "no-store"
-    db.delete(_locked(db, client_id, body, admin.user.id))
+    member, personal = _locked(db, client_id, body, admin.user.id)
+    for provider in personal:
+        # Стираем у себя. Разрешение у Google не отзываем: оно одно на аккаунт, а на нем могут работать другие проекты
+        connections.revoke(db, client_id, provider=provider, commit=False)
+    db.delete(member)
     existing = db.get(Membership, (body.to_user_id, client_id))  # участник без прав владельца становится владельцем
     if existing is not None:
         existing.role = "owner"
@@ -181,7 +199,8 @@ def handoff(client_id: uuid.UUID, body: Handoff, response: Response, admin: Admi
     access_invites.revoke(db, client_id)  # ссылка прежнего сотрудника больше не действует, новую выпустит новый
     chats = _unlink_chats(db, client_id, body.from_user_id)
     support_mod.end_open(db, body.from_user_id, "project_handoff", client_id)
-    detail = {"from_user_id": str(body.from_user_id), "to_user_id": str(body.to_user_id), "chats_unlinked": chats}
+    detail = {"from_user_id": str(body.from_user_id), "to_user_id": str(body.to_user_id), "chats_unlinked": chats,
+              "disconnected": personal}
     access.audit(db, admin.user, ACTION, client_id, **detail)
     db.add(AuditLog(client_id=client_id, actor_user_id=admin.user.id, actor_role="admin", action=ACTION,
                     object_id=str(client_id), detail=detail))

@@ -3347,7 +3347,7 @@ export interface ProjectHandoff {
   personal: ("yandex" | "google")[];
   staff: (HandoffPerson & { problem: "project_limit" | "project_exists" | "staff_unavailable" | null })[];
 }
-export type ProjectHandoffRequest = { expected_url: string; from_user_id: string; to_user_id: string };
+export type ProjectHandoffRequest = { expected_url: string; from_user_id: string; to_user_id: string; disconnect: ("yandex" | "google")[] };
 export type DomainMoveTarget = { id: string; url: string; display_url?: string };
 export type DomainMoveAction = { cancel_reason?: "client_request" | "duplicate" | "error" | "other"; expected_url: string; project_id: string; url: string; confirmed: true };
 export type DomainMoveRequest = { expected_url: string; url: string; reason: "relocation" | "correction" | "new_site"; confirmed: true };

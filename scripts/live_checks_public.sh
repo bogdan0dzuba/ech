@@ -25,7 +25,7 @@ if printf '%s' "$h" | grep -Eq '"status" *: *"ok"' && [[ -n "$ver" && "$ver" == 
 else va=${ver:0:7}; vs=${site_ver:0:7}; row "0.1 /health и версия релиза" "не прошло" "api=${va:-нет} сайт=${vs:-нет}"; fi
 
 # 1.1 без сессии данные не отдаются (кабинет и админка): только 401/403 и пустые тела
-for path in /api/me /api/articles /api/brief /api/admin/clients /api/admin/admins /api/admin/audit /api/admin/finance /api/publishing; do
+for path in /api/me /api/articles /api/brief /api/admin/clients /api/admin/admins /api/admin/audit /api/admin/finance /api/publishing /api/access-link; do
   c=$(code "$API$path"); b=$(body "$API$path" | head -c 300)
   if [[ "$c" == 401 || "$c" == 403 ]]; then
     if printf '%s' "$b" | grep -Eqi '@|token|secret|password|login"'; then row "1.x $path без сессии" "не прошло" "код $c, в теле похоже на данные"
@@ -65,6 +65,16 @@ home=$(body "$SITE/" | head -c 300000)
 if [[ -z "$home" ]]; then row "счетчик Метрики на главной" "нет данных" "главная не прочитана (см. строку про страницу $SITE/)"
 elif grep -Fq 'ym(114964106,"init"' <<<"$home"; then row "счетчик Метрики на главной" "прошло" "ym(114964106,\"init\") в коде"
 else row "счетчик Метрики на главной" "не прошло" "кода счетчика 114964106 на главной нет (проверить METRIKA_ID и выкат сайта)"; fi
+# Страница клиента «дать доступы» (решение 1241): открывается без входа, адрес страницы дальше не передает; чужой секрет не
+# подходит (410), а не принимается и не роняет сервер
+c=$(code "$API/access-link"); h=$(hdrs "$API/access-link")
+if [[ "$c" == 200 ]] && grep -qi '^referrer-policy: *no-referrer' <<<"$h"; then row "страница /access-link" "прошло" "код 200, no-referrer"
+else row "страница /access-link" "не прошло" "код $c, нужны код 200 и Referrer-Policy: no-referrer"; fi
+for path in status skip start; do
+  extra=',"provider":"yandex"'; [[ "$path" == status ]] && extra=""
+  c=$(code -X POST -H "Origin: $API" -H 'Content-Type: application/json' -d "{\"token\":\"$(printf '0%.0s' {1..43})\"$extra}" "$API/access-link/$path")
+  [[ "$c" == 410 ]] && row "/access-link/$path с неизвестным секретом" "прошло" "код 410" || row "/access-link/$path с неизвестным секретом" "не прошло" "код $c, ожидалось 410"
+done
 c=$(code "$API/public/audit/nonexistent-key"); [[ "$c" == 404 || "$c" == 422 || "$c" == 400 ]] && row "/public/audit/<неизвестный ключ>" "прошло" "код $c" || row "/public/audit/<неизвестный ключ>" "не прошло" "код $c, ожидалось 404 или 422"
 h=$(hdrs "$API/public/audit/nonexistent-key" -H 'Origin: https://evil.example')
 printf '%s' "$h" | grep -qi '^access-control-allow-credentials: *true' && row "audit: credentials для чужого источника" "не прошло" "allow-credentials: true" || row "audit: credentials для чужого источника" "прошло" "нет"

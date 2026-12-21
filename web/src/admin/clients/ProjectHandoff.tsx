@@ -19,9 +19,9 @@ export function handoffProblem(code: string, personal: State["personal"] = []): 
   switch (code) {
     case "personal_connection": {
       const names = personal.map((p) => SERVICE[p]).join(" и ") || "Аналитика";
-      return `${names}: подключено личным аккаунтом сотрудника, такой доступ другому не передаем. Пусть сотрудник отключит сервис в «Настройках» проекта и отправит клиенту ссылку «Запросить доступы». Когда клиент подтвердит, проект можно передать. При отключении Google его числа стираются и соберутся заново.`;
+      return `${names}: подключено личным аккаунтом сотрудника, такой доступ другому не передаем. Пусть сотрудник отключит сервис в «Настройках» проекта и отправит клиенту ссылку «Запросить доступы». Когда клиент подтвердит, проект можно передать. При отключении Google его числа стираются и соберутся заново. Если человек уже ушел, отключите его в «Команде»: тогда сервис отключит сама передача.`;
     }
-    case "last_project": return "Это единственный проект сотрудника, без проекта его кабинет не откроется. Сначала заведите ему другой проект или отключите его в «Команде».";
+    case "last_project": return "Это единственный проект сотрудника, без проекта его кабинет не откроется. Сначала заведите ему другой проект. Если человек уходит, отключите его в «Команде»: тогда передать можно и последний.";
     case "team_project": return "Это общий сайт команды. Сначала уберите назначение: «Мои сайты», «Настроить общий сайт команды».";
     case "domain_move_pending": return "Подготовлен переход на другой домен. Сначала завершите или отмените его.";
     case "project_unavailable": return "Проект сейчас нельзя передать: он внутренний, удаляется или у него нет сайта.";
@@ -57,13 +57,14 @@ function Controls({ id, url, state, owner, reload }: { id: string; url: string; 
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const target = state.staff.find((p) => p.id === to);
+  const personal = state.reason ? [] : state.personal; // сервисы ушедшего сотрудника: их отключит сама передача
 
   async function submit() {
     if (busy || !target) return;
     setBusy(true);
     setError("");
     try {
-      await api.handoffProject(id, { expected_url: url, from_user_id: owner.id, to_user_id: target.id });
+      await api.handoffProject(id, { expected_url: url, from_user_id: owner.id, to_user_id: target.id, disconnect: personal });
       reload();
     } catch (e) {
       const code = e instanceof ApiRequestError ? e.code : "network";
@@ -99,9 +100,10 @@ function Controls({ id, url, state, owner, reload }: { id: string; url: string; 
             </> : target && <>
               <p>Передать {url} от <b>{person(owner)}</b> к <b>{person(target)}</b>?</p>
               <ul className="small">
-                <li>{owner.name} сразу потеряет доступ к проекту.</li>
+                <li>{owner.name}: проект сразу пропадет из «Моих сайтов». Просмотр через раздел «Клиенты», если он открыт сотруднику, останется.</li>
+                {personal.length > 0 && <li>{personal.map((p) => SERVICE[p]).join(" и ")}: личное подключение прежнего сотрудника отключится, доступ у клиента запросит новый.{personal.includes("google") && " Числа Google сотрутся и соберутся заново."}</li>}
                 <li>Неотвеченная ссылка «Запросить доступы» перестанет действовать, новую отправит новый сотрудник.</li>
-                <li>Личный чат Telegram прежнего сотрудника отвяжется, группы и каналы останутся.</li>
+                <li>Личный чат Telegram, привязанный по коду прежнего сотрудника, отвяжется, группы и каналы останутся.</li>
               </ul>
               {error === "reauth_required" ? <TotpReauth onDone={() => setError("")} />
                 : <button type="button" className="btn admin" disabled={busy} onClick={() => void submit()}>{busy ? "Передаем…" : "Передать проект"}</button>}

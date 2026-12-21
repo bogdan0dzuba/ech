@@ -44,11 +44,12 @@ describe("Передача проекта сотруднику", () => {
     expect(busyPerson.disabled).toBe(true);
     fireEvent.change(screen.getByLabelText("Кому передать"), { target: { value: "u2" } });
     await click("Проверить и передать");
-    expect(screen.getByText(/сразу потеряет доступ/)).toBeTruthy();
+    expect(screen.getByText(/сразу пропадет из/)).toBeTruthy();
     expect(api.handoffProject).not.toHaveBeenCalled();
     await click("Передать проект");
     await waitFor(() => expect(onChanged).toHaveBeenCalledTimes(1));
-    expect(api.handoffProject).toHaveBeenCalledWith("c1", { expected_url: url, from_user_id: "u1", to_user_id: "u2" });
+    expect(api.handoffProject).toHaveBeenCalledWith("c1", { expected_url: url, from_user_id: "u1", to_user_id: "u2", disconnect: [] });
+    expect(screen.queryByText(/личное подключение/)).toBeNull();
     await waitFor(() => expect(api.getProjectHandoff).toHaveBeenCalledTimes(2));
   });
 
@@ -59,13 +60,21 @@ describe("Передача проекта сотруднику", () => {
     expect(screen.queryByLabelText("Кому передать")).toBeNull();
   });
 
+  it("ушедший сотрудник: называет сервисы, которые отключит передача, и отправляет их список", async () => {
+    const { api } = show({ ...free, personal: ["google", "yandex"] });
+    await choose();
+    expect(screen.getByText(/Google и Яндекс: личное подключение прежнего сотрудника отключится.*Числа Google сотрутся/)).toBeTruthy();
+    await click("Передать проект");
+    await waitFor(() => expect(api.handoffProject).toHaveBeenCalledWith("c1", expect.objectContaining({ disconnect: ["google", "yandex"] })));
+  });
+
   it("старый вход: просит код и не теряет выбор", async () => {
     const handoffProject = vi.fn().mockRejectedValue(new ApiRequestError("reauth_required", 403));
     show(free, { handoffProject });
     await choose();
     await click("Передать проект");
     await waitFor(() => expect(screen.queryByRole("button", { name: "Передать проект" })).toBeNull());
-    expect(screen.getByText(/сразу потеряет доступ/)).toBeTruthy();
+    expect(screen.getByText(/сразу пропадет из/)).toBeTruthy();
   });
 
   it("отказ сервера словами и кнопка «Обновить данные»", async () => {

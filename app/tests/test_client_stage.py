@@ -4,9 +4,9 @@ import uuid
 from datetime import timedelta
 
 import pytest
-from sqlalchemy import event, select
+from sqlalchemy import event, select, text
 
-from echo_api import client_overview, publish_connection
+from echo_api import client_overview, client_rows, publish_connection
 from echo_api import client_stage as cs
 from echo_api import fresh_numbers as fn
 from echo_api import google_oauth as go
@@ -402,9 +402,16 @@ def test_one_broken_client_does_not_hide_the_others(db, monkeypatch):
 
     def target(session, cid):
         if cid == ids["wp"]:
-            raise RuntimeError("сбой")
+            session.execute(text("SELECT 1 / 0"))  # сбой запроса: без отката упали бы и все следующие
         return real(session, cid)
     expected = publish_connection.states(db, ids.values())
     monkeypatch.setattr(publish_connection, "site_target", target)
     assert publish_connection.states(db, ids.values()) == {**expected, ids["wp"]: None}
     assert "echo_client_rows" not in db.info  # прочитанное заранее не переживает список
+
+
+def test_client_outside_the_list_is_still_read(db):
+    known, outside = make(db), make(db)
+    with client_rows.reading(db, [known], Site):
+        assert client_rows.one(db, Site, outside).client_id == outside
+        assert client_rows.one(db, WpCredential, known) is None  # таблица не прочитана заранее: обычный запрос

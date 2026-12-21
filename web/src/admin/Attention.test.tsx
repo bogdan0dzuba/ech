@@ -60,6 +60,18 @@ describe("экран «Ждет решения»", () => {
     expect(await screen.findByText("Решений не ждет ничего.")).toBeTruthy();
   });
 
+  it("показывает очередь сверх остатка без действий над публикацией и согласованием", async () => {
+    const row = { client_id: "c1", client_name: "Проект", slug: "article-1", title: "Согласованная статья" };
+    const response = normalizeAdminAttention({ ...data([]), exhausted: [row, null, { slug: "broken" }] });
+    expect(response.exhausted).toEqual([row]);
+    expect(response.counts_incomplete).toBe(true);
+    show({}, response);
+    const section = await screen.findByRole("region", { name: "Остаток выпущен" });
+    expect(section.textContent).toContain("Согласованная статья");
+    expect(section.querySelector("button")).toBeNull();
+    expect(screen.queryByText("Решений не ждет ничего.")).toBeNull();
+  });
+
   it("«Вышла» отправляет адрес и перечитывает список", async () => {
     const decidePublication = vi.fn().mockResolvedValue({ status: "published" });
     const api = show({ decidePublication });

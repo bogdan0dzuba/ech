@@ -866,7 +866,7 @@ def test_account_with_payment_is_not_dropped_on_merge(web, box, db):
         period_to=date(2027, 2, 28))))
     assert r.status_code == 409 and r.json() == {"error": "merge_needs_support"}
     assert count(db, Client) == 2
-    db.execute(text("TRUNCATE finance.client_payment"))
+    db.execute(text("TRUNCATE finance.lead_credit, finance.client_payment"))
     db.commit()
 
 
@@ -889,7 +889,7 @@ def test_empty_current_account_merges_into_paid_one(web, box, db):
     r = link_verify(web, box.code("ivan@mail.ru"))
     assert r.status_code == 200, r.text
     assert count(db, Client) == 1 and db.scalar(select(Client.id)) == paid
-    db.execute(text("TRUNCATE finance.client_payment"))
+    db.execute(text("TRUNCATE finance.lead_credit, finance.client_payment"))
     db.commit()
 
 

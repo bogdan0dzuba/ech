@@ -8,7 +8,7 @@ import { ApiProvider } from "../api/context";
 import { emitUnauthorized } from "../api/events";
 import type { Api, Me } from "../api/types";
 import Login from "../screens/Login";
-import { clearReturn } from "./returnTo";
+import { clearReturn, rememberReturn } from "./returnTo";
 import { loadSectionDraft, saveSectionDraft } from "../briefDrafts";
 import { RequireAuth, SessionProvider, useSession } from "./session";
 
@@ -42,6 +42,8 @@ function setup(path: string, api: Partial<Api>) {
             <Route path="/login" element={<Login />} />
             <Route element={<RequireAuth />}>
               <Route index element={<Home />} />
+              <Route path="admin/overview" element={<p>бизнес</p>} />
+              <Route path="overview" element={<p>сайт</p>} />
               <Route path="brief" element={<p>анкета</p>} />
               <Route path="articles/:id" element={<p>статья</p>} />
               <Route path="admin/team" element={<p>команда</p>} />
@@ -135,7 +137,9 @@ describe("истекший сеанс (#575)", () => {
             <Routes>
               <Route path="/login" element={<Login />} />
               <Route element={<RequireAuth />}>
-                <Route path="brief" element={<Out />} />
+                <Route path="admin/overview" element={<p>бизнес</p>} />
+              <Route path="overview" element={<p>сайт</p>} />
+              <Route path="brief" element={<Out />} />
               </Route>
             </Routes>
           </MemoryRouter>
@@ -183,5 +187,33 @@ describe("истекший сеанс и несохраненные правки
     await userEvent.click(await screen.findByText("выйти"));
     await screen.findByRole("heading", { name: "Вход в кабинет" });
     expect(loadSectionDraft("u|c", "rules")).toBeNull();
+  });
+});
+
+describe("Начальная страница кабинета", () => {
+  const owner: Me = { ...me, platform_role: "super_admin" };
+  it.each([
+    [owner, "/admin/overview"],
+    [{ ...me, platform_role: "admin", admin_sections: ["clients"] }, "/admin/overview"],
+    [{ ...me, platform_role: "admin", admin_sections: ["leads"] }, "/admin/overview"],
+    [{ ...me, platform_role: "admin", admin_sections: ["finance"] }, "/admin/overview"],
+    [{ ...me, platform_role: "admin", admin_sections: ["team"] }, "/"],
+    [{ ...owner, support: { expires_at: "2030-01-01" } }, "/"],
+    [me, "/"],
+  ] as const)("выбирает маршрут по разрешенным разделам %#", async (user, home) => {
+    setup("/", { me: vi.fn().mockResolvedValue(user) });
+    await screen.findByText(home === "/" ? "выйти" : "бизнес");
+    expect(where()).toBe(home);
+  });
+
+  it.each(["?connected=github&choose=1", "?connect_error=denied&provider=google"])("возврат с подключения %s попадает на сайт", async (query) => {
+    setup("/" + query, { me: vi.fn().mockResolvedValue(owner) });
+    await waitFor(() => expect(where()).toBe("/overview" + query));
+  });
+
+  it.each(["/admin/team", "/overview"])("сохраненный адрес %s важнее обзора бизнеса", async (path) => {
+    rememberReturn(path);
+    setup("/", { me: vi.fn().mockResolvedValue(owner) });
+    await waitFor(() => expect(where()).toBe(path));
   });
 });

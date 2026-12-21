@@ -7,7 +7,7 @@ from urllib.parse import quote, unquote, urlsplit
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel, Field, StrictInt, StrictStr
+from pydantic import BaseModel, ConfigDict, Field, StrictInt, StrictStr
 from sqlalchemy import or_, select, update
 from sqlalchemy.orm import Session
 
@@ -24,6 +24,7 @@ from echo_api import (
     projects,
     repo_access,
     resource_match,
+    service_hold,
     site_check,
     site_edit,
     site_health,
@@ -42,7 +43,7 @@ from echo_api.config import Settings, get_settings
 from echo_api.database import get_db
 from echo_api.gateway import YandexGateway, get_gateway
 from echo_api.google_api import gsc_matches
-from echo_api.models import AppUser, Client, ClientBlog, Membership, Site, now
+from echo_api.models import AppUser, AuditLog, Client, ClientBlog, Membership, Site, now
 from echo_api.site_check import Prober, get_prober
 from echo_api.yandex_api import MAX_ITEMS as YANDEX_MAX_ITEMS
 from echo_api.yandex_api import ApiError, YandexApi, get_api, host_of
@@ -417,6 +418,14 @@ class SiteBody(BaseModel):
     webmaster_host_id: str | None = Field(default=None, max_length=300, pattern=r"^[A-Za-z0-9:._-]*$")
 
 
+def _check_site_domain(db: Session, client: Client, site: Site | None, url: str) -> None:
+    """После оформления платной услуги сохраняем домен. Путь и www можно менять."""
+    from echo_api.work_access import domain_locked
+
+    if site is not None and host_of(site.url) != host_of(url) and domain_locked(db, client):
+        raise HTTPException(409, "site_domain_locked")
+
+
 @router.put("/site")
 def put_site(
     body: SiteBody,
@@ -444,6 +453,7 @@ def put_site(
         raise HTTPException(422, "bad_url") from None
     counter = _counter_id(body.metrika_counter_id)
     stored = _site(db, cur.client.id)
+    _check_site_domain(db, cur.client, stored, url)
     snapshot = None if stored is None else (stored.url, stored.metrika_counter_id)  # по нему считается сверка
     counter_changed = counter is not None and (stored is None or stored.metrika_counter_id != counter)
     # смена домена сайта с тем же сохраненным счетчиком: счетчик относился к прежнему сайту (кабинет шлет сохраненный
@@ -460,10 +470,14 @@ def put_site(
     if projects.site_taken(db, cur.user, url, cur.client.id):
         db.rollback()
         raise HTTPException(409, "project_exists")
+    # Смена сайта и утверждение брифа используют общую блокировку клиента, в том числе при первом подключении.
+    db.execute(select(Client.id).where(Client.id == cur.client.id).with_for_update())
     # строка сайта блокируется до конца транзакции: вызовы Вебмастера пишут в нее же и не должны затереть эту правку
     site = db.scalar(
         select(Site).where(Site.client_id == cur.client.id).with_for_update().execution_options(populate_existing=True)
     )
+    # Повторная проверка под блокировкой закрывает гонку двух первых подключений.
+    _check_site_domain(db, cur.client, site, url)
     # снимок сверен и без сверки: запрос, который оставляет счетчик как был, не должен молча вернуть старое значение,
     # если за время ожидания блокировки его изменили (адрес или счетчик); явная смена или снятие счетчика пишет как есть
     keeps = counter is not None and snapshot is not None and counter == snapshot[1]  # без счетчика беречь нечего
@@ -709,3 +723,31 @@ def get_brief_public(cur: Current = Depends(current), db: Session = Depends(get_
     """Что прочтет ИИ-автор статей: текст облачного брифа, его хеш (brief_sha карточки статьи), находки автопроверки
     ПДн по полям и чего не хватает. Контакты сюда не входят никогда (белый список полей)."""
     return brief_svc.public_state(db, cur.client.id)
+
+
+class BriefApproveBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    sha: StrictStr
+
+
+@router.post("/brief/public/approve")
+def approve_brief_public(body: BriefApproveBody, cur: Current = Depends(owner), db: Session = Depends(get_db)):
+    """Владелец утверждает сохраненную анкету по полному хешу просмотренной версии."""
+    db.execute(select(Client.id).where(Client.id == cur.client.id).with_for_update(read=True))
+    # Повторная проверка под блокировкой защищает от одновременного отзыва членства.
+    role = db.scalar(select(Membership.role).where(Membership.client_id == cur.client.id,
+                                                   Membership.user_id == cur.user.id).with_for_update(read=True))
+    if cur.support is not None or role != "owner":
+        raise HTTPException(403, "owner_only")
+    try:
+        if (not brief_svc.deletion_pending(db, cur.client.id)
+                and service_hold.service_hold(db, cur.client.id) is not None):
+            raise brief_svc.BriefError("service_hold")
+        state = brief_svc.approve_public(db, cur.client.id, cur.user.id, body.sha)
+        db.add(AuditLog(client_id=cur.client.id, actor_user_id=cur.user.id, actor_role="client",
+                        action="brief.approve", detail={"sha": body.sha}))
+        db.commit()
+    except brief_svc.BriefError as e:
+        db.rollback()
+        return JSONResponse({"error": e.code}, status_code=404 if e.code == "no_brief" else 409)
+    return state

@@ -56,3 +56,29 @@ def test_cleanup_bypasses_row_delete_guards(db):
     db.execute(text(_cleanup_sql(["cleanup_guard_test"])))
     assert db.execute(text("SELECT count(*) FROM cleanup_guard_test")).scalar_one() == 0
     assert db.execute(text("SHOW session_replication_role")).scalar_one() == "origin"
+
+
+def test_0101_downgrade_refuses_to_drop_saved_organization(db):
+    """Откат не должен удалить данные, записанные после перехода на 0101 (Issue #1047)."""
+    import importlib.util
+    from pathlib import Path
+
+    from alembic.migration import MigrationContext
+    from alembic.operations import Operations
+    from sqlalchemy.exc import DBAPIError
+
+    path = Path(__file__).resolve().parents[1] / "migrations" / "versions" / "0101_business.py"
+    spec = importlib.util.spec_from_file_location("mig_0101_business", path)
+    migration = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(migration)
+    connection = db.connection()
+    migration.op = Operations(MigrationContext.configure(connection))
+    db.execute(text(
+        "INSERT INTO finance.organization (id, label, label_key, created_at) "
+        "VALUES ('00000000-0000-0000-0000-000000000101', 'Проба', 'проба', now())"
+    ))
+    with pytest.raises(DBAPIError, match="Есть сохраненные данные"):
+        # Alembic выполняет SQL напрямую, поэтому точку сохранения открываем на том же соединении.
+        with connection.begin_nested():
+            migration.downgrade()
+    assert db.execute(text("SELECT label FROM finance.organization WHERE label_key = 'проба'")).scalar_one() == "Проба"

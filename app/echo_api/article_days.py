@@ -330,23 +330,22 @@ def view(db: Session, client_id, first: date, last: date, hide_google: bool = Fa
     page_rows = _page_sums(db, client_id, start, last)
     lead_ids = lead_goals.chosen(site) if site is not None else []
     leads_set = lead_goals.fingerprint(lead_ids) if lead_ids else None
-    g_reason = ac._google_gate(site, conns.get(db, client_id, provider=conns.GOOGLE))
-    if g_reason is None and (now().date() - start).days + 1 > ac.GSC_MAX_DAYS:
-        g_reason = "start_before_history"
     by = {s: {r.day: r for r in day_rows if r.source == s} for s in ac.SOURCES}
-    g_rows = [p for p in page_rows if p.source == "google_search"]
+    g_rows = [] if hide_google else [p for p in page_rows if p.source == "google_search"]
     m_rows = [p for p in page_rows if p.source == "metrika"]
-    google = _block("google_search", site.gsc_site_url if site else None, g_reason, pages, start, last,
-                    by["google_search"], g_rows, None,
-                    _google_earliest(db, client_id, site.gsc_site_url if site else None) if g_reason is None else None)
+    if hide_google:
+        google = dict(ac.hidden_google(), days_missing=None)
+    else:
+        g_reason = ac._google_gate(site, conns.get(db, client_id, provider=conns.GOOGLE))
+        if g_reason is None and (now().date() - start).days + 1 > ac.GSC_MAX_DAYS:
+            g_reason = "start_before_history"
+        google = _block("google_search", site.gsc_site_url if site else None, g_reason, pages, start, last,
+                        by["google_search"], g_rows, None,
+                        _google_earliest(db, client_id, site.gsc_site_url if site else None)
+                        if g_reason is None else None)
     metrika = _block("metrika", str(site.metrika_counter_id or "") if site else None,
                      ac._metrika_gate(site, conns.get(db, client_id)), pages, start, last, by["metrika"], m_rows,
                      leads_set)
-    if hide_google and google["status"] == "ok":
-        # режим «поддержка» (решение 110): от Google не остается ни чисел, ни дат, ни счета нулевых дней
-        google = dict(google, status="no_data", reason="support_hidden", values={k: None for k in google["values"]},
-                      site={k: None for k in google["site"]}, share={k: None for k in google["share"]},
-                      **{"from": None, "to": None}, fetched_at=None, articles=None, zero_days=None)
     body.update(google_search=google, metrika=metrika)
     body["top"] = ac._top(db, client_id, win, g_rows if google["status"] == "ok" else [],
                           m_rows if metrika["status"] == "ok" else [], metrika.get("leads_reason") is None)

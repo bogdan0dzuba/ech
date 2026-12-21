@@ -47,7 +47,7 @@ jobs:
       - name: Стоп-кран блога (открытая Issue с меткой blog-freeze)
         env:
           GH_TOKEN: ${{ github.token }}
-        run: scripts/site-live/freeze.sh
+        run: bash scripts/site-live/freeze.sh
       - name: SSH и ключ чтения echo-ai-blog (секреты не печатаются)
         env:
           SSH_HOST: ${{ secrets.SSH_HOST }}
@@ -55,19 +55,19 @@ jobs:
           SSH_PRIVATE_KEY: ${{ secrets.SSH_PRIVATE_KEY }}
           SSH_KNOWN_HOSTS: ${{ secrets.SSH_KNOWN_HOSTS }}
           ECHO_BLOG_READ_KEY: ${{ secrets.ECHO_BLOG_READ_KEY }}
-        run: scripts/site-live/ssh-setup.sh
+        run: bash scripts/site-live/ssh-setup.sh
       - name: Вершина echo-ai-blog и решение сервера по файлам
         id: fetch
         run: |
           rc=0
-          scripts/site-live/fetch.sh "$RUNNER_TEMP/blog" || rc=$?
+          bash scripts/site-live/fetch.sh "$RUNNER_TEMP/blog" || rc=$?
           # 2: на сервере еще нет части 5а (системное обновление не применено): запуск без действий, не сбой
           if [ "$rc" = 2 ]; then echo "absent=1" >> "$GITHUB_OUTPUT"; exit 0; fi
           exit "$rc"
       - name: Нужна ли сборка
         id: cmp
         if: ${{ steps.fetch.outputs.absent != '1' }}
-        run: scripts/site-live/need-build.sh "$RUNNER_TEMP/blog/meta"
+        run: bash scripts/site-live/need-build.sh "$RUNNER_TEMP/blog/meta"
       - name: Дерево статей заданию сборки (артефакт на 1 сутки)
         if: ${{ steps.cmp.outputs.go == 'true' }}
         uses: actions/upload-artifact@v4
@@ -153,11 +153,11 @@ jobs:
           SSH_USER: ${{ secrets.SSH_USER }}
           SSH_PRIVATE_KEY: ${{ secrets.SSH_PRIVATE_KEY }}
           SSH_KNOWN_HOSTS: ${{ secrets.SSH_KNOWN_HOSTS }}
-        run: scripts/site-live/ssh-setup.sh
+        run: bash scripts/site-live/ssh-setup.sh
       - name: Выкладка (сравнение с заменой на сервере) и проверка /site-version.txt
         run: |
           rc=0
-          scripts/site-live/deliver.sh "$RUNNER_TEMP/site-live" || rc=$?
+          bash scripts/site-live/deliver.sh "$RUNNER_TEMP/site-live" || rc=$?
           # 3: известная причина сервера (выкат сменил код, другой запуск выложил блог, решение сменилось): соберет следующий круг
           [ "$rc" = 0 ] || [ "$rc" = 3 ] || exit "$rc"
       - name: Вершина echo-ai-blog не прошла проверку (выложен прежний перечень)

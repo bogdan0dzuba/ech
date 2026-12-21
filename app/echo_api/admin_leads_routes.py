@@ -10,11 +10,11 @@ import uuid
 from datetime import date
 
 from fastapi import APIRouter, Depends, Query
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel, Field, StrictStr
 from sqlalchemy.orm import Session
 
-from echo_api import audit_leads
+from echo_api import access, audit_checks, audit_leads, audit_pdf, audit_service
 from echo_api.admin_routes import Admin, fresh_until, require_admin, require_section, require_super, require_super_fresh
 from echo_api.audit_leads import LeadError
 from echo_api.config import Settings, get_settings
@@ -23,14 +23,19 @@ from echo_api.database import get_db
 router = APIRouter(prefix="/api/admin", dependencies=[Depends(require_admin)])
 require_leads = require_section("leads")
 MAX_LIMIT = 100
+pdf_limiter = audit_service.MemoryLimiter(*audit_service.LIMIT_PDF[0])
 NO_STORE = {"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"}
 
 
-class StatusIn(BaseModel):
-    status: StrictStr = Field(max_length=12)
+class LeadActionIn(BaseModel):
+    expected_lead_at: StrictStr | None = None
 
 
-class EraseIn(BaseModel):
+class StatusIn(LeadActionIn):
+    status: StrictStr | None = Field(default=None, max_length=12)
+
+
+class EraseIn(LeadActionIn):
     reason: StrictStr = Field("revocation", max_length=16)
     received_on: date | None = None  # дата получения отзыва (по умолчанию сегодня): от нее считаются 10 рабочих дней
 
@@ -87,25 +92,63 @@ def leads_erase_by_contact(body: EraseByContactIn, admin: Admin = Depends(requir
 
 
 @router.post("/audit-leads/{report_id}/contact")
-def lead_contact(report_id: str, admin: Admin = Depends(require_leads), db: Session = Depends(get_db)):
+def lead_contact(report_id: str, body: LeadActionIn | None = None,
+                 admin: Admin = Depends(require_leads), db: Session = Depends(get_db)):
     try:
-        return reply(audit_leads.reveal(db, admin.user, _id(report_id)))
+        return reply(audit_leads.reveal(db, admin.user, _id(report_id),
+                                       expected_lead_at=body.expected_lead_at if body else None))
     except LeadError as exc:
         return fail(exc)
 
 
-@router.post("/audit-leads/{report_id}/status")
-def lead_status(report_id: str, body: StatusIn, admin: Admin = Depends(require_leads), db: Session = Depends(get_db)):
+@router.post("/audit-leads/{report_id}/pdf")
+def lead_pdf(report_id: str, body: LeadActionIn | None = None,
+             admin: Admin = Depends(require_leads), db: Session = Depends(get_db)):
+    """Полный отчет по телефонной заявке. В работу ее берут до скачивания, чтобы посетитель
+    уже не мог заменить контакт. Для PDF достаточно результатов публичной проверки сайта.
+    """
     try:
-        return reply(audit_leads.set_status(db, admin.user, _id(report_id), body.status))
+        row = audit_leads.lead_for_action(db, _id(report_id), body.expected_lead_at if body else None)
+        if row.contact_kind != "phone" or row.lead_status not in ("in_work", "done"):
+            raise LeadError("pdf_unavailable", 409)
+        if row.status != "done" or not row.result:
+            raise LeadError("not_ready", 409)
+    except LeadError as exc:
+        return fail(exc)
+    wait = pdf_limiter.allow(str(admin.user.id))
+    if wait is not None:
+        return JSONResponse({"error": "rate_limited"}, status_code=429, headers={**NO_STORE, "Retry-After": str(wait)})
+    content = audit_pdf.render(
+        audit_service.display_domain(row.host), audit_service._iso(row.checked_at), row.site_status,
+        audit_checks.full(row.result), full=True, summary=audit_checks.summary(row.result, True),
+        pages=audit_checks.pages(row.result, True),
+    )
+    access.audit(db, admin.user, "audit_lead.pdf", row.id)
+    db.commit()
+    return Response(content, media_type="application/pdf", headers={
+        **NO_STORE, "X-Content-Type-Options": "nosniff",
+        "Content-Disposition": 'attachment; filename="echo-ai-audit.pdf"',
+    })
+
+
+@router.post("/audit-leads/{report_id}/status")
+def lead_status(report_id: str, body: StatusIn | None = None,
+                admin: Admin = Depends(require_leads), db: Session = Depends(get_db)):
+    body = body or StatusIn()
+    try:
+        return reply(audit_leads.set_status(db, admin.user, _id(report_id), body.status,
+                                           expected_lead_at=body.expected_lead_at))
     except LeadError as exc:
         return fail(exc)
 
 
 @router.post("/audit-leads/{report_id}/erase")
-def lead_erase(report_id: str, body: EraseIn, admin: Admin = Depends(require_leads), db: Session = Depends(get_db)):
+def lead_erase(report_id: str, body: EraseIn | None = None,
+               admin: Admin = Depends(require_leads), db: Session = Depends(get_db)):
+    body = body or EraseIn()
     try:
-        return reply(audit_leads.erase(db, admin.user, _id(report_id), body.reason, body.received_on))
+        return reply(audit_leads.erase(db, admin.user, _id(report_id), body.reason, body.received_on,
+                                       expected_lead_at=body.expected_lead_at))
     except LeadError as exc:
         return fail(exc)
 

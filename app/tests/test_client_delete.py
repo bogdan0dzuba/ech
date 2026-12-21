@@ -78,7 +78,10 @@ def test_delete_order_is_explicit_and_children_first():
     assert len(DELETE_ORDER) + len(FINANCE_DELETE) == len(deletes)
     assert not set(DELETE_ORDER) & set(FINANCE_DELETE) and all(n.startswith("finance.") for n in FINANCE_DELETE)
     for name in DELETE_ORDER + FINANCE_DELETE:
-        assert "client_id" in tables[name].c, name
+        if name == "audit_proposal":
+            assert {fk.target_fullname for fk in tables[name].foreign_keys} == {"audit_report.id"}
+        else:
+            assert "client_id" in tables[name].c, name
     pos = {n: i for i, n in enumerate(DELETE_ORDER)}
     for name in DELETE_ORDER:
         for fk in tables[name].foreign_keys:

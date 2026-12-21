@@ -1,4 +1,5 @@
 from alembic import context
+from sqlalchemy import text
 
 from echo_api import (  # noqa: F401
     models,  # noqa: F401  (регистрирует таблицы для autogenerate и alembic check)
@@ -10,6 +11,12 @@ from echo_api.database import Base, database_url, get_engine
 from echo_api.finance import models as finance_models  # noqa: F401  (схема finance)
 
 target_metadata = Base.metadata
+
+# Миграция идет при работающем прежнем релизе, в том числе автовыкатом без человека. Пока ALTER TABLE ждет блокировку
+# таблицы, за ним в очередь встают все запросы к ней. Не дождались за это время: вся миграция отменяется (одна
+# транзакция), выкат останавливается до переключения релиза, следующий запуск повторит. Другое значение на один
+# запуск: alembic -x lock_timeout=5s upgrade head.
+LOCK_TIMEOUT = "30s"
 
 
 def include_object(obj, name, type_, reflected, compare_to):
@@ -37,6 +44,8 @@ def run_migrations_online():
             context.configure(connection=connection, target_metadata=target_metadata, include_schemas=True,
                               include_object=include_object)
             with context.begin_transaction():
+                limit = context.get_x_argument(as_dictionary=True).get("lock_timeout", LOCK_TIMEOUT)
+                connection.execute(text("SELECT set_config('lock_timeout', :limit, true)"), {"limit": limit})
                 context.run_migrations()
     finally:
         engine.dispose()

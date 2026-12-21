@@ -19,10 +19,14 @@
   go=false, код 0: выкатывать нечего (этот или более новый релиз уже на сервере; с текущего релиза не менялся ни один
                    путь релиза; перед переключением: есть более новый проверенный коммит, его выкатит следующий запуск);
   go=false, код 1: нужен человек, запуск красный: стоп-кран (открытая Issue с меткой deploy-freeze), последним на
-                   сервере был ручной откат, с текущего релиза менялись миграции, зависимости, alembic.ini или ops/,
-                   либо решить нельзя (нет версии, сбой API, история расходится, список файлов неполный).
+                   сервере был ручной откат, с текущего релиза менялись зависимости, alembic.ini, ops/ или миграции
+                   (кроме новых файлов только с добавляющими операциями), либо решить нельзя (нет версии, сбой API,
+                   история расходится, список файлов неполный).
+Новые миграции (решение 739 с дополнением): каждый файл читается из выкатываемого коммита и разбирается
+scripts/migration_gate.py; хоть одна операция не из списка добавляющих, и весь выкат ждет человека.
 """
 import argparse
+import base64
 import json
 import os
 import re
@@ -31,10 +35,13 @@ import sys
 import time
 import urllib.request
 
+import migration_gate
+
 SHA_RE = re.compile(r"^[0-9a-f]{40}$")
 FREEZE_LABEL = "deploy-freeze"
-# Пути, изменение которых с текущего релиза требует человека: миграции базы, окружение python, настройка alembic
-# (script_location), root-части сервера (их доставляет sysupdate.yml отдельно, выкат его не ждет).
+# Пути, изменение которых с текущего релиза требует человека: миграции базы (кроме новых файлов только с добавляющими
+# операциями, см. manual_changes), окружение python, настройка alembic (script_location), root-части сервера (их
+# доставляет sysupdate.yml отдельно, выкат его не ждет).
 MANUAL_RE = re.compile(r"^(app/migrations/|app/requirements\.lock$|app/alembic\.ini$|ops/)")
 # Пути релиза (до решения 932 это был фильтр on.push.paths в deploy.yml; теперь фильтра события нет, и если с текущего
 # релиза не менялся ни один из этих путей, выкатывать нечего); ! исключает.
@@ -184,6 +191,37 @@ def compare(api, repo, a, b):
     return c.get("status"), files
 
 
+def read_file(api, repo, path, sha):
+    """Текст файла из выкатываемого коммита. Не вся вершина main: выкатывается именно sha."""
+    d = api("repos/%s/contents/%s?ref=%s" % (repo, path, sha))
+    if not isinstance(d, dict) or d.get("type") != "file" or d.get("encoding") != "base64" or not d.get("content"):
+        raise RuntimeError("неожиданный ответ")
+    return base64.b64decode(d["content"]).decode("utf-8")
+
+
+def manual_changes(api, repo, sha, files):
+    """(ручные пути с причинами, новые миграции только с добавляющими операциями) между текущим релизом и sha."""
+    manual, additive = {}, []
+    for f in files:
+        name = f.get("filename") or ""
+        hit = sorted({n for n in (name, f.get("previous_filename")) if n and MANUAL_RE.match(n)})
+        if not hit:
+            continue
+        # Без человека только НОВЫЙ файл миграции: правка, удаление и перенос прежних всегда ручные (status от compare)
+        if f.get("status") != "added" or not migration_gate.VERSION_RE.match(name):
+            manual.update((n, "") for n in hit)
+            continue
+        try:
+            why = migration_gate.reasons(read_file(api, repo, name, sha))
+        except Exception as e:  # noqa: BLE001 - не прочитали: решает человек
+            why = ["не удалось прочитать файл: %s" % migration_gate.clean(str(e))]
+        if why:
+            manual[name] = why[0]
+        else:
+            additive.append(name)
+    return manual, sorted(additive)
+
+
 def decide(sha, prev, api, repo, own_run, stage):
     if not SHA_RE.match(sha or ""):
         raise Stop("false", 1, "нужен полный sha, получено '%s'" % sha)
@@ -213,10 +251,11 @@ def decide(sha, prev, api, repo, own_run, stage):
     # фильтр путей события push; ops/ без путей релиза доставляет sysupdate.yml, выкат его не ждет (решение 932 (3)).
     if not any(is_release_path(n) for n in names):
         raise Stop("false", 0, "с релиза %s не менялся ни один путь релиза: выкатывать нечего" % prev)
-    manual = sorted(n for n in names if MANUAL_RE.match(n))
+    manual, additive = manual_changes(api, repo, sha, files)
     if manual:
-        raise Stop("false", 1, "с релиза %s изменены миграции, зависимости, alembic.ini или ops/, нужен ручной выкат: %s"
-                   % (prev, ", ".join(manual[:20])), ref=sha)
+        raise Stop("false", 1, "с релиза %s изменены зависимости, alembic.ini, ops/ или миграции не только с добавляющими "
+                   "операциями, нужен ручной выкат: %s" % (prev, ", ".join(
+                       n + (" (%s)" % why if why else "") for n, why in sorted(manual.items())[:20])), ref=sha)
     # На выборе коммита правила «в main есть более новый коммит» нет (решение 932 (4)): более новый может быть не проверен.
     # Перед переключением (stage deploy) пропуск, если в main уже есть более новый ПРОВЕРЕННЫЙ коммит с путями релиза:
     # его событие поставило ожидающий запуск в группе deploy-auto, он выкатит вершину; без этого запуск, ждавший в
@@ -242,6 +281,9 @@ def decide(sha, prev, api, repo, own_run, stage):
                 if st2 != "ahead" or len(files2) >= MAX_FILES or rel:
                     raise Stop("false", 0, "в main есть более новый проверенный коммит %s%s: его ожидающий запуск "
                                "выкатит вершину" % (newer[:12], " с путями релиза (%s)" % ", ".join(rel[:5]) if rel else ""))
+    if additive:
+        return "%s после %s, миграции только добавляющие: %s; зависимостей и ops/ нет (этап %s)" % (
+            sha, prev, ", ".join(n.rsplit("/", 1)[1] for n in additive), stage)
     return "%s после %s, миграций, зависимостей и ops/ нет (этап %s)" % (sha, prev, stage)
 
 

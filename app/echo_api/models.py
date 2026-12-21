@@ -328,7 +328,7 @@ class Connection(Base):
     client_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("client.id", ondelete="CASCADE"))
     provider: Mapped[str] = mapped_column(String(32))
     provider_uid: Mapped[str] = mapped_column(String(64))
-    # подключено человеком по ссылке (решение 1214): доступ ограничен ресурсами этого домена; NULL = обычное подключение
+    # подключено человеком по ссылке (решение 1241): доступ ограничен ресурсами этого домена; NULL = обычное подключение
     delegated_domain: Mapped[str | None] = mapped_column(String(255), nullable=True)
     # когда он же разрешил создать в своем аккаунте недостающее для сайта (счетчик, сайт Вебмастера); NULL = не разрешал
     write_consent_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)

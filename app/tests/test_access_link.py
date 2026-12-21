@@ -247,7 +247,9 @@ def test_state_belongs_to_one_browser_one_service_and_one_return(web, staff, pho
     token = issue(web, staff)
     state = begin(phone, token)["state"][0]
     begin(browser(), token, "google")
-    for other in (web, browser()):
+    forged = browser()
+    forged.cookies.set("__Host-echo-access-yandex", "другой браузер".encode().hex(), domain="api.echo-ai.tech")
+    for other in (web, browser(), forged):
         back(other, state)
     back(phone, state, "google")
     assert conn(db, staff) is None and conn(db, staff, "google") is None
@@ -272,7 +274,7 @@ def test_new_start_replaces_the_previous_one(web, staff, phone, ya, db):
 def test_state_expires_in_ten_minutes(web, staff, phone, ya, db, monkeypatch):
     token = issue(web, staff)
     state = begin(phone, token)["state"][0]
-    clock = now() + timedelta(seconds=invites.STATE_TTL + 1)
+    clock = now() + timedelta(seconds=601)
     monkeypatch.setattr(invites, "_now", lambda: clock)
     back(phone, state)
     assert conn(db, staff) is None
@@ -301,6 +303,14 @@ def test_reissue_and_revoke_stop_the_old_link(web, staff, phone, ya, db):
     assert resp.status_code == 200 and resp.json()["active"] is False
     assert phone.post("/access-link/status", headers=H, json={"token": new}).status_code == 410
     assert conn(db, staff).status == "active"  # отзыв ссылки не отключает подключенное
+
+
+def test_link_stops_when_the_site_domain_changes(web, staff, phone):
+    token = issue(web, staff)
+    assert web.put("/api/site", headers=staff, json={"url": "other.org"}).status_code == 200
+    for path, body in (("status", {}), ("start", {"provider": "yandex"}), ("skip", {"provider": "yandex"})):
+        assert phone.post("/access-link/" + path, headers=H, json={"token": token, **body}).status_code == 410
+    assert status(web, staff)["domain"] == "other.org" and status(web, staff)["active"] is False
 
 
 def test_skip_and_change_of_mind(web, staff, phone, ya):
@@ -443,7 +453,7 @@ def test_reasons_for_the_person(web, staff, phone, ya, goo, gw, db):
     assert give(phone, token) == failed("scopes")
     gw.scope = None
     ya.fail = {"metrika", "webmaster"}
-    assert give(phone, token) == failed("unavailable")
+    assert give(phone, token) == give(phone, token, create=True) == failed("unavailable")
     ya.fail, ya.counters = {"webmaster"}, []  # половина ответа не доказывает, что сайта в аккаунте нет
     assert give(phone, token) == failed("unavailable")
     goo.scope = ""

@@ -1050,5 +1050,87 @@ class Thread(Base):
         self.assertIn("AI_KEY", (self.out / "report.md").read_text(encoding="utf-8"))
 
 
+class ExecutorSelection(Base):
+    def budget(self, topics=2, inp=1000, out=ga.MAX_TOKENS, pin="1", pout="2", cap="1", confirmed=True, floor=1000):
+        return ga.router_budget(topics, inp, out, pin, pout, cap, confirmed, min_input_tokens=floor)
+
+    def args(self, **over):
+        opts = {"model": "google/gemini-3.8-flash", "input-tokens": "20000", "output-tokens": str(ga.MAX_TOKENS),
+                "input-rub-per-million": "1", "output-rub-per-million": "2", "budget-rub": "1", **over}
+        flat = [x for k, v in opts.items() for x in ("--" + k, v)]
+        return ["router-dry-run", "--repo", str(self.repo), "--client", "c-1a2b3c4d", "--out", str(self.out),
+                "--executor", "routerai", *flat, "--confirm-budget"]
+
+    def router_main(self, argv):
+        err = io.StringIO()
+        with mock.patch.object(ga, "Router", side_effect=AssertionError("Router")), \
+                redirect_stdout(io.StringIO()), redirect_stderr(err):
+            code = ga.main(argv)
+        return code, err.getvalue()
+
+    def floor(self):
+        return ga.input_token_floor(ga.prepare(self.repo, "c-1a2b3c4d", 1, None)["topics"])
+
+    def test_router_budget_limits(self):
+        b = self.budget()
+        self.assertEqual(b["max_requests"], 4)
+        for bad in [{"cap": "0.001"}, {"pin": "NaN"}, {"pin": "Infinity"}, {"cap": "Infinity"}, {"pin": "1e999999"},
+                    {"confirmed": False}, {"topics": 0}, {"inp": 0, "floor": 0}, {"out": 0}, {"inp": 999},
+                    {"out": ga.MAX_TOKENS - 1}]:
+            with self.subTest(bad=bad), self.assertRaises(ga.GenError):
+                self.budget(**bad)
+
+    def test_input_floor_is_bytes_of_largest_topic(self):
+        small, big = [{"role": "user", "content": "a"}], [{"role": "user", "content": "я" * 500}]
+        size = len(json.dumps(big, ensure_ascii=False).encode("utf-8"))
+        self.assertEqual(ga.input_token_floor([{"messages": small}, {"messages": big}]), size + ga.MESSAGE_OVERHEAD)
+        self.assertGreater(size, 1000)
+
+    def test_router_dry_run_rejects_understated_token_limits(self):
+        floor = self.floor()
+        self.assertGreater(floor, ga.MESSAGE_OVERHEAD)
+        for over, flag in [({"input-tokens": "1", "output-tokens": "1", "budget-rub": "0.01"}, "--input-tokens"),
+                           ({"input-tokens": str(floor - 1)}, "--input-tokens"),
+                           ({"output-tokens": str(ga.MAX_TOKENS - 1)}, "--output-tokens")]:
+            with self.subTest(over=over):
+                code, err = self.router_main(self.args(**over))
+                self.assertEqual(code, 1)
+                self.assertIn(flag, err)
+                self.assertFalse(self.out.exists())
+        self.assertEqual(self.router_main(self.args(**{"input-tokens": str(floor)}))[0], 0)
+
+    def test_router_dry_run_never_calls_router_and_keeps_claude_task(self):
+        self.out.mkdir()
+        (self.out / "task.json").write_text("задание Claude", encoding="utf-8")
+        self.assertEqual(self.router_main(self.args())[0], 0)
+        self.assertEqual((self.out / "task.json").read_text(encoding="utf-8"), "задание Claude")
+        path = self.out / "router-task.json"
+        task = json.loads(path.read_text(encoding="utf-8"))
+        self.assertEqual(task["executor"], "routerai")
+        self.assertEqual(task["router_dry_run"]["max_requests"], ga.REQUESTS_PER_ARTICLE)
+        with self.assertRaisesRegex(ga.GenError, "RouterAI"):
+            ga.load_task(path)
+
+    def test_load_task_rejects_each_router_mark(self):
+        path = self.repo / "task.json"
+        for mark in ({"executor": "routerai"}, {"router_dry_run": {}}):
+            task = ga.prepare(self.repo, "c-1a2b3c4d", 1, None)
+            task.update(mark)
+            task["digest"] = ga.task_digest(task)
+            path.write_text(json.dumps(task, ensure_ascii=False), encoding="utf-8")
+            with self.subTest(mark=mark), self.assertRaisesRegex(ga.GenError, "RouterAI"):
+                ga.load_task(path)
+
+    def test_prepare_rejects_router(self):
+        code, _ = self.router_main(["prepare", "--repo", str(self.repo), "--client", "c-1a2b3c4d",
+                                    "--out", str(self.out), "--executor", "routerai"])
+        self.assertEqual(code, 1)
+
+    def test_router_dry_run_rejects_unapproved_models(self):
+        for model in ("other-model", "gemini-..-flash", "google/gemini-3.8-flash-lite", "gemini-3.8-flash-preview"):
+            with self.subTest(model=model):
+                self.assertEqual(self.router_main(self.args(model=model))[0], 1)
+
+
 if __name__ == "__main__":
     unittest.main()

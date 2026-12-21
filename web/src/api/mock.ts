@@ -122,6 +122,8 @@ import {
   type SiteEditItem,
   type SiteEditProposal,
   type SiteEditState,
+  type SiteSetup,
+  type SiteSetupOp,
   type SitePlanState,
   type AdminStrategyStep,
   type AdminStrategyTopics,
@@ -261,6 +263,51 @@ const setEdit = (id: string, patch: Partial<SiteEditItem>): SiteEditItem => {
   editItems = editItems.map((e) => (e.id === id ? next : e));
   return next;
 };
+
+/** Демо настройки сайта (Issue #1207): в памяти, сайт и Яндекс не вызываются. Запуск создает счетчик, первая проверка ждет код или плагин, вторая видит данные. */
+interface SetupDemo { status: SiteSetup["status"]; actions: string[]; checks: number; journal: SiteSetupOp[]; }
+let setupDemo: SetupDemo = { status: "off", actions: [], checks: 0, journal: [] };
+const SETUP_VERSION = "demo.1";
+const SETUP_TEXT: Record<string, string> = {
+  counter_create: "Создать счетчик Яндекс Метрики в вашем аккаунте, если подходящего нет. Вебвизор будет выключен.",
+  webmaster_add: "Добавить сайт в Яндекс Вебмастер вашего аккаунта и подтвердить права на него.",
+  install_wordpress: "Передать номер счетчика и код подтверждения плагину Echo AI на вашем WordPress.",
+};
+const setupOp = (action: string, status: SiteSetupOp["status"], resource: string | null = null): SiteSetupOp => ({
+  id: `setup-${setupDemo.journal.length + 1}`, action, status, error: null, resource, url: null, undo_pull: null, at: "2026-12-08T12:00:00Z", undone_at: null, can_undo: action.startsWith("install_") && status === "done",
+});
+function setupView(site: Site | null, yandex: boolean): SiteSetup | null {
+  if (!site) return null;
+  const wp = site.engine === "wordpress";
+  const on = setupDemo.status !== "off";
+  const data = setupDemo.status === "done";
+  const code = data || (on && setupDemo.checks > 0);
+  const actions = ["counter_create", "webmaster_add", ...(wp ? ["install_wordpress"] : [])].filter((a) => a !== "counter_create" || !site.metrika_counter_id);
+  const need = (c: string): SiteSetup["needs"][number] => ({ code: c, reason: null, counters: [], url: null, connected: false, link: false });
+  return {
+    site: site.url,
+    host: googleHost(site.url),
+    status: setupDemo.status,
+    busy: false,
+    held: false,
+    yandex,
+    channel: site.engine === "wordpress" || site.engine === "tilda" || site.engine === "bitrix" || site.engine === "static" ? site.engine : "other",
+    consent: on ? { at: "2026-12-08T12:00:00Z", version: SETUP_VERSION, actions: setupDemo.actions, source: "owner" } : null,
+    offer: { version: SETUP_VERSION, actions: actions.map((a) => ({ code: a, text: SETUP_TEXT[a], separate: false })) },
+    steps: { counter: Boolean(site.metrika_counter_id), webmaster: data || Boolean(site.webmaster_host_id), code, data },
+    needs: on && !code ? [need(wp ? "install_plugin" : "install_code")] : [],
+    values: {
+      counter_id: site.metrika_counter_id,
+      counter_code: site.metrika_counter_id ? `<script>/* счетчик ${site.metrika_counter_id} */</script>` : null,
+      verification_code: "a1b2c3d4e5f60718",
+      verification_tag: '<meta name="yandex-verification" content="a1b2c3d4e5f60718" />',
+    },
+    checked_at: on ? "2026-12-08T12:00:00Z" : null,
+    next_at: null,
+    deadline_at: on ? "2027-01-07T12:00:00Z" : null,
+    journal: setupDemo.journal,
+  };
+}
 
 const delay = (ms = 220) => new Promise((r) => setTimeout(r, ms));
 
@@ -3006,6 +3053,50 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       await delay(150);
       strategyDemo = { ...strategyDemo, approvedVersion: version };
       return demoStrategy(state.site?.url ?? null);
+    },
+    sitePluginUrl: () => "#",
+    async getSiteSetup(): Promise<SiteSetup | null> {
+      need();
+      await delay(80);
+      return setupView(state.site, state.connection.status === "connected");
+    },
+    async startSiteSetup(_version: string, actions: string[]): Promise<SiteSetup | null> {
+      need();
+      if (state.scenario === "member") throw new ApiRequestError("owner_only", 403);
+      if (!state.site) throw new ApiRequestError("no_site", 409);
+      await delay(200);
+      setupDemo = { ...setupDemo, status: "active", actions, checks: 0 };
+      if (!state.site.metrika_counter_id) {
+        state.site = { ...state.site, metrika_counter_id: "98765432" };
+        setupDemo.journal = [setupOp("counter_create", "done", "98765432"), ...setupDemo.journal];
+        save();
+      }
+      return setupView(state.site, true);
+    },
+    async checkSiteSetup(): Promise<SiteSetup | null> {
+      need();
+      if (state.scenario === "member") throw new ApiRequestError("owner_only", 403);
+      if (setupDemo.status !== "active") throw new ApiRequestError("not_active", 409);
+      await delay(200);
+      if (setupDemo.checks === 0 && state.site?.engine === "wordpress") setupDemo.journal = [setupOp("install_wordpress", "done"), ...setupDemo.journal];
+      setupDemo = { ...setupDemo, checks: setupDemo.checks + 1, status: setupDemo.checks > 0 ? "done" : "active" };
+      return setupView(state.site, true);
+    },
+    async stopSiteSetup(): Promise<SiteSetup | null> {
+      need();
+      if (state.scenario === "member") throw new ApiRequestError("owner_only", 403);
+      await delay(120);
+      setupDemo = { ...setupDemo, status: "off", actions: [], checks: 0 };
+      return setupView(state.site, state.connection.status === "connected");
+    },
+    async undoSiteSetup(id: string): Promise<SiteSetup | null> {
+      need();
+      if (state.scenario === "member") throw new ApiRequestError("owner_only", 403);
+      if (!setupDemo.journal.some((o) => o.id === id && o.can_undo)) throw new ApiRequestError("wrong_state", 409);
+      await delay(150);
+      const journal = setupDemo.journal.map((o) => (o.id === id ? { ...o, status: "rolled_back" as const, can_undo: false, undone_at: "2026-12-08T12:00:00Z" } : o));
+      setupDemo = { status: "off", actions: [], checks: 0, journal };
+      return setupView(state.site, state.connection.status === "connected");
     },
     async getSiteEdit(): Promise<SiteEditState> {
       need();

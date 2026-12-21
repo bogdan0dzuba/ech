@@ -22,6 +22,7 @@ from email.utils import parsedate_to_datetime
 METRIKA_COUNTERS = "https://api-metrika.yandex.net/management/v1/counters?per_page=100&field=mirrors"
 METRIKA_COUNTERS_PLAIN = "https://api-metrika.yandex.net/management/v1/counters?per_page=100"
 METRIKA_PING = "https://api-metrika.yandex.net/management/v1/counters?per_page=1"
+METRIKA_CREATE = "https://api-metrika.yandex.net/management/v1/counters"
 METRIKA_COUNTER = "https://api-metrika.yandex.net/management/v1/counter/%d"
 METRIKA_GOALS = "https://api-metrika.yandex.net/management/v1/counter/%d/goals"
 METRIKA_STAT = "https://api-metrika.yandex.net/stat/v1/data"
@@ -461,6 +462,28 @@ class YandexApi:
         if status == 401:
             raise ApiError("token_rejected")
         return status, data
+
+    def metrika_create_counter(self, token, site_url, name):
+        """POST /management/v1/counters, право metrika:write: счетчик на имя сайта, Вебвизор выключен. Возвращает номер.
+
+        Формат тела по документации Яндекса, живьем НЕ проверен (Issue #1207). Повтор создает второй счетчик, поэтому
+        вызывающий пишет операцию в журнал до вызова, а при unavailable и bad_response сверяет список, не повторяя.
+        ApiError: forbidden (нет права), rejected (Яндекс не принял запрос, счетчика нет), rate_limited (не выполнен),
+        token_rejected, unavailable и bad_response (исход неизвестен)."""
+        host = host_of(site_url)
+        if not host:
+            raise ApiError("bad_url")
+        body = {"counter": {"name": (clean_text(name, 100) or host), "site2": {"site": host},
+                            "code_options": {"async": 1, "visor": 0, "clickmap": 1}}}
+        status, data = self._write_call("POST", METRIKA_CREATE, token, body)
+        if status == 403:
+            raise ApiError("forbidden")
+        if not 200 <= status < 300:
+            raise ApiError("rejected")
+        try:
+            return _positive_id(data["counter"]["id"])
+        except (KeyError, TypeError, ValueError):
+            raise ApiError("bad_response") from None
 
     def webmaster_add_host(self, token, site_url):
         """POST /v4/user/{id}/hosts, тело {"host_url": ...}. Уже добавленный сайт (409 HOST_ALREADY_ADDED) не ошибка.

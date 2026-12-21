@@ -107,6 +107,8 @@ SCREEN_SENSITIVE = frozenset({
     "accountswitcher",
     # переименование проекта владельцем в настройках (решение 107, PATCH /api/projects/{id})
     "projectname",
+    # настройка сайта под ключ: согласие на запись в аккаунт и на сайт, запуск, отмена (Issue #1207)
+    "sitesetupcard",
     # Общий доступ команды и чтение статей выбранного сайта (решение 1240).
     "teamoverview", "teamcontent", "mysites",
 })

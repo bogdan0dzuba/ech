@@ -3417,6 +3417,69 @@ export interface ServiceActivationBody {
   enabled: boolean;
 }
 
+// ---------- настройка сайта под ключ (Issue #1207) ----------
+
+export type SiteSetupStatus = "off" | "active" | "done" | "expired";
+export type SiteSetupChannel = "wordpress" | "repo" | "tilda" | "bitrix" | "static" | "other";
+export type SiteSetupStep = "counter" | "webmaster" | "code" | "data";
+/** Что нужно от человека. code: причина словом сервера, тексты в src/siteSetup.ts. */
+export interface SiteSetupNeed {
+  code: string;
+  reason: string | null;
+  counters: { id: string; name: string; site: string }[];
+  url: string | null;
+  connected: boolean;
+  /** Доступ к Яндексу дал клиент по ссылке: шаг за ним, а не за сотрудником. */
+  link: boolean;
+}
+export interface SiteSetupAction {
+  code: string;
+  /** Текст, на который человек соглашается; пишет сервер. */
+  text: string;
+  /** В общее согласие не входит: человек отмечает отдельно. */
+  separate: boolean;
+}
+export interface SiteSetupOp {
+  id: string;
+  action: string;
+  status: "sent" | "unknown" | "done" | "failed" | "rolling_back" | "rolled_back";
+  error: string | null;
+  resource: string | null;
+  url: string | null;
+  /** Номер запроса, который убирает наш код из репозитория; его принимает человек. */
+  undo_pull: number | null;
+  at: string | null;
+  undone_at: string | null;
+  can_undo: boolean;
+}
+export interface SiteSetupValues {
+  counter_id: string | null;
+  counter_code: string | null;
+  verification_code: string | null;
+  verification_tag: string | null;
+}
+/** GET /api/site/setup. null: сайт еще не указан. */
+export interface SiteSetup {
+  site: string;
+  host: string;
+  status: SiteSetupStatus;
+  /** Сервер сейчас работает с сайтом: экран опрашивает его. */
+  busy: boolean;
+  /** Обслуживание клиента остановлено: сами ничего не делаем. */
+  held: boolean;
+  yandex: boolean;
+  channel: SiteSetupChannel;
+  consent: { at: string | null; version: string; actions: string[]; source: string } | null;
+  offer: { version: string; actions: SiteSetupAction[] };
+  steps: Record<SiteSetupStep, boolean>;
+  needs: SiteSetupNeed[];
+  values: SiteSetupValues;
+  checked_at: string | null;
+  next_at: string | null;
+  deadline_at: string | null;
+  journal: SiteSetupOp[];
+}
+
 /** lost: доступ по ссылке был и перестал работать, нужна новая ссылка. */
 export type AccessLinkStatus = "pending" | "connected" | "skipped" | "failed" | "waiting" | "missing" | "lost";
 export type AccessLinkReason = "denied" | "scopes" | "other_account" | "unavailable" | "too_many" | "saved" | "unproven";
@@ -3482,6 +3545,18 @@ export interface Api {
   reconfirmRepoConsent(consentVersion: string): Promise<RepoAccess>;
   /** Включить (с версией текста) или выключить автослияние (PUT /api/repo-access/auto-merge). */
   setRepoAutoMerge(enabled: boolean, consentVersion?: string): Promise<RepoAccess>;
+  /** Адрес архива плагина Echo AI Connect: открыт без входа, данных клиентов в нем нет. */
+  sitePluginUrl(): string;
+  /** GET /api/site/setup: ход настройки сайта под ключ (читают все участники клиента). */
+  getSiteSetup(): Promise<SiteSetup | null>;
+  /** POST /api/site/setup (только владелец): согласие на показанные действия и запуск. */
+  startSiteSetup(version: string, actions: string[]): Promise<SiteSetup | null>;
+  /** POST /api/site/setup/check (только владелец): проверить сейчас. */
+  checkSiteSetup(): Promise<SiteSetup | null>;
+  /** DELETE /api/site/setup (только владелец): остановить и отозвать согласие; сделанное остается. */
+  stopSiteSetup(): Promise<SiteSetup | null>;
+  /** POST /api/site/setup/ops/{id}/undo (только владелец): убрать наш код с сайта. */
+  undoSiteSetup(id: string): Promise<SiteSetup | null>;
   /** GET /api/site/edit: разрешение, записи, которые можно править, правки и журнал (читают все участники клиента). */
   getSiteEdit(): Promise<SiteEditState>;
   /** PUT /api/site/edit/permission (только владелец): включить или выключить безопасную правку. */

@@ -128,7 +128,7 @@ jobs:
               if re.fullmatch(article + r"\.md", name):
                   pass
               else:
-                  m = re.fullmatch(rf"(content/{re.escape(client)}/[0-9]{{4}}-(?:0[1-9]|1[0-2]))/channels/([0-9]{{2,3}}-[a-z0-9]+(?:-[a-z0-9]+)*)\.(tg|vk|dzen|max|ok)\.md", name)
+                  m = re.fullmatch(rf"(content/{re.escape(client)}/[0-9]{{4}}-(?:0[1-9]|1[0-2]))/channels/([0-9]{{2,3}}-[a-z0-9]+(?:-[a-z0-9]+)*)\.(tg|vk|dzen|max|ok|threads)\.md", name)
                   if not m or f"{m[1]}/{m[2]}" not in articles:
                       raise SystemExit("Чужой путь или нет парной статьи")
                   src = safe_file(name)
@@ -213,7 +213,7 @@ jobs:
               if re.fullmatch(article + r"\.md", name):
                   pass
               else:
-                  m = re.fullmatch(rf"(content/{re.escape(client)}/[0-9]{{4}}-(?:0[1-9]|1[0-2]))/channels/([0-9]{{2,3}}-[a-z0-9]+(?:-[a-z0-9]+)*)\.(tg|vk|dzen|max|ok)\.md", name)
+                  m = re.fullmatch(rf"(content/{re.escape(client)}/[0-9]{{4}}-(?:0[1-9]|1[0-2]))/channels/([0-9]{{2,3}}-[a-z0-9]+(?:-[a-z0-9]+)*)\.(tg|vk|dzen|max|ok|threads)\.md", name)
                   if not m or f"{m[1]}/{m[2]}" not in articles:
                       raise SystemExit("Чужой путь или нет парной статьи")
                   src = safe_file("gen-out/files/" + name)

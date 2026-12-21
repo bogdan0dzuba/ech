@@ -655,7 +655,10 @@ def test_tag_manager_site_is_not_touched_by_guess(db, world):
     world.plugin, world.tag_manager = dict(EMPTY), True
     begin(db, cid, uid)
     go(db, cid, world)
-    assert world.plugin == EMPTY and "install_code" in codes(db, cid)
+    # счетчик может стоять внутри тег-менеджера: второй не ставим; код подтверждения безвреден и передается
+    assert world.plugin == {**EMPTY, "yandex_verification": UIN}
+    need = next(n for n in ss.setup_of(db, cid).needs if n["code"] == "install_code")
+    assert need["reason"] == "not_determined"
 
 
 @pytest.mark.parametrize("prepare, need", [

@@ -68,6 +68,12 @@ grep -q 'fakemail' <<< "$out7" && fail "ECHO_ADMIN_INVITE_MAIL: посторон
 grep -qxF 'ECHO_ADMIN_INVITE_MAIL: off' <<< "$out7" || fail "ECHO_ADMIN_INVITE_MAIL с пробелами и кавычками потерян"
 grep -qxF 'ECHO_ADMIN_INVITE_MAIL: не задан' <<< "$out7" || fail "ECHO_ADMIN_INVITE_MAIL: «не задан» потерян"
 [[ $(grep -cxF 'ECHO_ADMIN_INVITE_MAIL: задан' <<< "$out7") -eq 2 ]] || fail "ECHO_ADMIN_INVITE_MAIL: ожидалось 2 строки «задан»"
+# ECHO_METRIKA_WRITE (не секрет, Issue 1207): то же правило
+in7b=$'== несекретные настройки (значения)\nECHO_METRIKA_WRITE=on\nECHO_METRIKA_WRITE=fakewrite21\n== несекретные настройки (режим)\nECHO_METRIKA_WRITE: off\nECHO_METRIKA_WRITE: не задан\nECHO_METRIKA_WRITE: fakewrite22\n'
+out7b=$("$here/redact-status.sh" <<< "$in7b")
+grep -q 'fakewrite' <<< "$out7b" && fail "ECHO_METRIKA_WRITE: постороннее значение прошло"
+for v in on off 'не задан'; do grep -qxF "ECHO_METRIKA_WRITE: $v" <<< "$out7b" || fail "ECHO_METRIKA_WRITE: «$v» потерян"; done
+[[ $(grep -cxF 'ECHO_METRIKA_WRITE: задан' <<< "$out7b") -eq 2 ]] || fail "ECHO_METRIKA_WRITE: ожидалось 2 строки «задан»"
 # ECHO_COMPANY_PROFILE (решение 935): off, all и число клиентов проходят, id клиентов и посторонние значения нет
 in8=$'== несекретные настройки (значения)\nECHO_COMPANY_PROFILE=all\n ECHO_COMPANY_PROFILE = "off"\nECHO_COMPANY_PROFILE=clients:fa000001-0000-4000-8000-00000000fa01,fa000002-0000-4000-8000-00000000fa02\nECHO_COMPANY_PROFILE=fakeprofile23\n== несекретные настройки (режим)\nECHO_COMPANY_PROFILE: off\nECHO_COMPANY_PROFILE: clients, клиентов: 2\nECHO_COMPANY_PROFILE: не задан\nECHO_COMPANY_PROFILE: clients:fa000003-0000-4000-8000-00000000fa03\nECHO_COMPANY_PROFILE: fakeprofile24\n'
 out8=$("$here/redact-status.sh" <<< "$in8")

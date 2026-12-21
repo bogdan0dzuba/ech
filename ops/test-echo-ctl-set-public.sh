@@ -107,6 +107,28 @@ grep -q fakevalue98 <<< "$out" && fail "status напечатал недопус
 grep -qxF 'ECHO_ADMIN_INVITE_MAIL: задан' <<< "$out" || fail "status: недопустимое значение не помечено: $out"
 printf 'ECHO_SIGNUP=allowlist\n' > "$F"; out=$(status)
 grep -qxF 'ECHO_ADMIN_INVITE_MAIL: не задан' <<< "$out" || fail "status без строки: $out"
+# 6а. ECHO_METRIKA_WRITE (Issue 1207): только on и off, остальные строки файла не меняются, status показывает значение
+rm -f "$F"
+for v in on off; do
+  setpub ECHO_METRIKA_WRITE "$v" >/dev/null || fail "ECHO_METRIKA_WRITE: $v отвергнуто"
+  [[ "$(cat "$F")" == "ECHO_METRIKA_WRITE=$v" ]] || fail "файл после $v: $(cat "$F")"
+  grep -qxF "log: set-public: ECHO_METRIKA_WRITE=$v" "$T/log" || fail "нет строки журнала для $v"
+  out=$(status)
+  grep -qxF "ECHO_METRIKA_WRITE: $v" <<< "$out" || fail "status: $v не показан: $out"
+  grep -qxF 'прочих строк: 0' <<< "$out" || fail "status: ECHO_METRIKA_WRITE посчитан как прочая строка: $out"
+done
+printf 'ECHO_SIGNUP=allowlist\nECHO_METRIKA_WRITE=on\nECHO_GOOGLE_SCOPES=gsc\n' > "$F"
+setpub ECHO_METRIKA_WRITE off >/dev/null || fail "замена отвергнута"
+[[ "$(cat "$F")" == $'ECHO_SIGNUP=allowlist\nECHO_GOOGLE_SCOPES=gsc\nECHO_METRIKA_WRITE=off' ]] || fail "замена задела другие строки: $(cat "$F")"
+for bad in '' ON 1 true 'on ' ' on' 'on;off' 'on,off' yes; do
+  if out=$(setpub ECHO_METRIKA_WRITE "$bad"); then fail "ECHO_METRIKA_WRITE: принято значение «$bad»: $out"; fi
+done
+grep -qxF 'ECHO_METRIKA_WRITE=off' "$F" || fail "отказ изменил файл: $(cat "$F")"
+printf 'ECHO_METRIKA_WRITE=fakevalue96\n' > "$F"; out=$(status)
+if grep -q fakevalue96 <<< "$out"; then fail "status печатает постороннее значение: $out"; fi
+grep -qxF 'ECHO_METRIKA_WRITE: задан' <<< "$out" || fail "status: недопустимое значение не помечено: $out"
+printf 'ECHO_SIGNUP=closed\n' > "$F"; out=$(status)
+grep -qxF 'ECHO_METRIKA_WRITE: не задан' <<< "$out" || fail "status без строки: $out"
 # 7. ECHO_COMPANY_PROFILE (решение 935): off, all или clients:<id клиента>,... (id строчными, без повторов, не больше 20); slug не
 # принимается; в журнал и status id клиентов не попадают; остальные строки файла не меняются
 CA=aaaaaaaa-1111-4111-8111-bbbbbbbbbbbb; CB=cccccccc-2222-4222-8222-dddddddddddd

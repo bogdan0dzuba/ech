@@ -26,6 +26,7 @@ import { MySites } from "./MySites";
 import { PublishingCard } from "./PublishingCard";
 import { SessionsCard } from "./SessionsCard";
 import { SiteOffCard } from "./SiteOff";
+import { TelegramAccess } from "./TelegramAccess";
 
 /** Права Яндекса простыми словами (Issue #569). Незнакомый код показываем как есть: не выдумываем, что он значит. */
 const YANDEX_SCOPE: Record<string, string> = {
@@ -148,6 +149,7 @@ export default function Settings() {
       <BriefPartIfMoved section="contact" />
       <details className="card settings-detail" data-setting="login-methods"><summary>Способы входа</summary><LoginMethodsCard /></details>
       <details className="card settings-detail" data-setting="publishing"><summary>Разрешения на публикацию</summary><PublishingCard /></details>
+      <details className="card settings-detail" data-setting="telegram"><summary>Telegram-канал</summary><TelegramAccess key={`${me.client.id}:${me.membership_role}:${Boolean(me.support)}`} /></details>
       {me.site && <details className="card settings-detail" data-setting="blog-connect"><summary>Подключение блога</summary><BlogConnect /></details>}
       <details className="card settings-detail" data-setting="sessions"><summary>Активные сеансы</summary><SessionsCard /></details>
       <details className="card settings-detail" data-setting="connections"><summary><span>Связи и разрешения</span>

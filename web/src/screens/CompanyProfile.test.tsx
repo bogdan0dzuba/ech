@@ -189,10 +189,22 @@ describe("«О компании»: экран и шаг мастера (реше
 
   it("противоречие цен решается нажатием, без ввода текста", async () => {
     const { patches } = setup("price_conflict", { wizard: true });
-    expect(await screen.findByText(/На сайте разные цены: 7 500 руб за точку \(страница «Цены»\) и 8 000 руб за точку/)).toBeTruthy();
+    expect(await screen.findByText("На сайте разные цены. Какую использовать?")).toBeTruthy();
     await userEvent.click(screen.getByRole("button", { name: "Не писать цену" }));
     await screen.findByText("Изменения сохранены", undefined, SLOW);
     expect(patches[0].ops).toEqual([{ op: "resolve", field: "price_note", item_id: "i7", value: "none" }]);
+  });
+
+  it("настройки показывают автозаполнение и бриф до основной анкеты", async () => {
+    setup("ready");
+    expect(await screen.findByRole("button", { name: "Заполнить с сайта" })).toBeTruthy();
+    const brief = await screen.findByRole("heading", { name: "Бриф для ИИ-автора" });
+    const main = screen.getByRole("heading", { name: "Главное" });
+    expect(brief.compareDocumentPosition(main) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    const open = screen.getByRole("button", { name: /^(Проверить и подтвердить|Посмотреть) бриф$/ });
+    expect(open.getAttribute("aria-expanded")).toBe("false");
+    await userEvent.click(open);
+    expect(open.getAttribute("aria-expanded")).toBe("true");
   });
 
   it("настройки: «Подтвердить изменения» неактивна без изменений, предложения с сайта принимаются", async () => {
@@ -282,3 +294,4 @@ describe("«О компании»: право записи по роли (реш
     expect(canWriteCompany({ ...base, membership_role: "observer" as MembershipRole })).toBe(false);
   });
 });
+

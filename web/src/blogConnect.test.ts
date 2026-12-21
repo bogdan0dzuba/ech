@@ -84,13 +84,16 @@ describe("статус", () => {
 
   it("не обещаем выход статей при ручном слиянии и при выключенном публикаторе (пункт 8)", () => {
     const merge = pc({ state: "connected", kind: "repo", publisher: "on", merge: "manual" });
-    expect(statusView(merge).title).toBe("Подключение проверено");
+    expect(statusView(merge).title).toBe("Подключено");
+    expect(statusView(merge).tone).toBe("ok");
+    expect(statusView(pc({ state: "error" })).tone).toBe("crit");
+    expect(statusView(pc({ state: "manual" })).tone).toBe("warn");
     expect(statusView(merge).text).toMatch(/когда вы его сливаете/);
     expect(autoAvailable(merge)).toBe(false);
     expect(autoAvailable(pc({ state: "connected", kind: "repo", publisher: "on", merge: "auto" }))).toBe(true);
     for (const publisher of ["off", "hold"] as const) {
       const v = statusView(pc({ state: "connected", kind: "wordpress", publisher }));
-      expect(v.title).toBe("Подключение проверено");
+      expect(v.title).toBe("Подключено");
       expect(v.text).toMatch(/От вас ничего не нужно/);
     }
     // формат не настроен: доступ есть, сами статьи не выйдут
@@ -134,3 +137,4 @@ describe("статус", () => {
     expect(checkNote(r({ ran: true, kind: "repo", error: null, problem: null }, { state: "connected" }))).toMatch(/доступ работает/);
   });
 });
+

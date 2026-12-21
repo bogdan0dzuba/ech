@@ -191,15 +191,21 @@ export function applyOps(state: CompanyProfileState, ops: readonly CompanyDraftO
 const ORDINAL = ["Первую", "Вторую", "Третью", "Четвертую", "Пятую"];
 export const ordinal = (n: number) => ORDINAL[n] ?? `Вариант ${n + 1}`;
 
-/** Вопрос о противоречии: «На сайте разные цены: 7 500 руб (страница «Цены») и 8 000 руб (страница «Монтаж»). Какую писать в статьях?» */
+/** Разделяем длинную цитату только для показа. Исходное значение сохраняется целиком. */
+export function sensitiveLines(text: string): string[] {
+  if (text.length < 160) return [text];
+  return text.split(/(?<=[.!?;])\s+(?=[А-ЯA-Z0-9])/u);
+}
+
 export function conflictQuestion(fieldId: string, item: CompanyItem): { text: string; options: { value: string; label: string }[] } {
   const c = item.conflict ?? [];
-  const parts = c.map((o) => (o.page_title ? `${o.text} (страница «${o.page_title}»)` : o.text));
-  const list = parts.length <= 2 ? parts.join(" и ") : `${parts.slice(0, -1).join(", ")} и ${parts[parts.length - 1]}`;
   const price = fieldId === "price_note";
-  const options = c.slice(0, ORDINAL.length).map((_, n) => ({ value: String(n), label: ordinal(n) }));
-  options.push({ value: "both", label: c.length > 2 ? "Все с пояснением" : "Обе с пояснением" }, { value: "none", label: price ? "Не писать цену" : "Не писать" });
-  return { text: `${price ? "На сайте разные цены" : "На сайте разные сведения"}: ${list}. ${price ? "Какую писать в статьях?" : "Что писать в статьях?"}`, options };
+  const options = c.slice(0, ORDINAL.length).map((o, n) => ({
+    value: String(n), label: `Вариант ${n + 1}`,
+  }));
+  options.push({ value: "both", label: c.length > 2 ? "Все с пояснением" : price ? "Обе с пояснением" : "Оба с пояснением" },
+    { value: "none", label: price ? "Не писать цену" : "Не писать" });
+  return { text: price ? "На сайте разные цены. Какую использовать?" : "На сайте разные сведения. Что использовать?", options };
 }
 
 /** Строка состояния изучения сайта (раздел 6.1), одна, без кодов. tone: info обычное, warn сайт не открылся. */
@@ -252,3 +258,4 @@ export function confirmLeftText(left: string[], unseen: string[], extraNames: Se
 
 /** Есть ли что подтверждать: сервер говорит needs_confirm или на экране правки после подтверждения. */
 export const canConfirm = (state: CompanyProfileState, dirty: boolean) => state.needs_confirm || dirty;
+

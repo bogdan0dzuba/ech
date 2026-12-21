@@ -204,7 +204,7 @@ describe("шаг «Блог»: экран «Подключение блога»"
     await show(meWith("static", "path", "https://ventprom.example/blog/"), "/connect?step=access", {
       getPublishConnection: vi.fn().mockResolvedValue(pc({ state: "connected", kind: "repo", reason: null, fix: null, publisher: "off", merge: "manual", checkable: true })),
     });
-    expect(await screen.findByText("Подключение проверено")).toBeTruthy();
+    expect(await screen.findByText("Подключено")).toBeTruthy();
     const text = visibleText();
     expect(text).toMatch(/когда вы его сливаете/);
     expect(text).toMatch(/на нашей стороне сейчас не запущена/);
@@ -338,3 +338,4 @@ describe("шаг «Блог»: экран «Подключение блога»"
     expect(within(more).getByRole("group", { name: "Где будут выходить статьи?" })).toBeTruthy();
   });
 });
+

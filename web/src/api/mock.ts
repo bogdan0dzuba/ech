@@ -1391,6 +1391,7 @@ function demoPromotion(state: string | null, role: Project["role"], current: boo
 }
 
 export function createMockApi(storage: Storage = sessionStorage, search: string = location.search): Api {
+  const handedOver = new Set<string>();
   const accessLinks = new Map<string, import("./types").AccessLink>();
   const params = new URLSearchParams(search);
   const asked = params.get("mock") as MockScenario | null;
@@ -4137,6 +4138,18 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
         facts: demoAdminFacts(s),
       };
     },
+    async getProjectHandoff(id) {
+      needSuper();
+      const done = handedOver.has(id);
+      const people = [{ id: "u-olga", name: "Ольга", login: "olga" }, { id: "u-anna", name: "Анна", login: "anna" }];
+      const [owner, other] = done ? [people[1], people[0]] : people;
+      return { reason: null, owner, personal: [], staff: [{ ...other, problem: null }] };
+    },
+    async handoffProject(id, body) {
+      needSuper();
+      handedOver.add(id);
+      return { id, owner_id: body.to_user_id };
+    },
     async getDomainMove(id) {
       needAdmin();
       return moveExample && id === "c2" ? { available: true, pending: moveTarget } : { available: false, pending: null };
@@ -4530,11 +4543,11 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
 
 /** Демо хода работы клиента (client_progress): слова как у сервера, данные выдуманные. */
 function demoProgress(hasSite: boolean, analytics: boolean): ClientProgress {
-  const step = (key: string, title: string, state: ClientProgressStep["state"], who: ClientProgressStep["who"], text: string, after: string[] = []): ClientProgressStep => ({ key, title, done: state === "done", state, who, text, code: "demo", at: null, after });
+  const step = (key: string, title: string, state: ClientProgressStep["state"], who: ClientProgressStep["who"], text: string, after: string[] = []): ClientProgressStep => ({ key, title, done: state === "done", state, who, text, code: "demo", at: null, after, since: state === "blocked" ? "2026-12-16T09:00:00Z" : null });
   const steps: ClientProgressStep[] = [
     step("service", "Работа по клиенту не остановлена", "done", null, ""),
     hasSite ? step("site", "Сайт добавлен", "done", null, "") : step("site", "Сайт добавлен", "blocked", "client", "Клиент еще не сохранил адрес сайта в «Подключениях»."),
-    analytics ? step("yandex", "Яндекс подключен", "done", null, "Счетчик Метрики и сайт Вебмастера выбраны.") : step("yandex", "Яндекс подключен", hasSite ? "blocked" : "wait", hasSite ? "client" : null, "Клиент не подключил Яндекс.", hasSite ? [] : ["Сайт добавлен"]),
+    analytics ? step("yandex", "Яндекс подключен", "done", null, "Счетчик Метрики и сайт Вебмастера выбраны.") : step("yandex", "Яндекс подключен", hasSite ? "blocked" : "wait", hasSite ? "client" : null, "Яндекс не подключен.", hasSite ? [] : ["Сайт добавлен"]),
     step("company", "Информация о компании подтверждена", "blocked", "client", "Владельцу проекта нужно подтвердить облачный бриф в «О компании» (блок «Бриф для ИИ-автора»). При прежней анкете это «Бриф о компании». Команда также может одобрить бриф в карточке клиента."),
     step("package", "Пакет назначен", "done", null, "30 статей в месяц по тарифу «Демо»."),
     step("plan", "План месяца согласован", "wait", null, "", ["Стратегия готова"]),

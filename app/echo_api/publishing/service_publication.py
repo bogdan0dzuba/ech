@@ -118,13 +118,17 @@ def authorized(db, art, now: datetime) -> bool:
         AuditLog.detail["site_url_sha256"].as_string() == _url_hash(activation.site_url)).limit(1)) is not None
 
 
+def approvable(db, art) -> bool:
+    """Можно ли принять эту версию автоматически: все проверки approve, кроме пакета, оплаты и адреса сайта
+    (site_allowed). Только чтение: этим же пользуется «Ход работы» клиента."""
+    return db.scalar(select(Article.id).where(Article.id == art.id, acceptable())) is not None
+
+
 def approve(db, art, now: datetime) -> bool:
     """Вызывается под блокировкой клиента. Решения клиента и варианты каналов не меняются."""
     # смена адреса сайта держит строку клиента: ждем ее до проверки, иначе новый адрес запомнился бы без сверки
     db.scalar(select(Client.id).where(Client.id == art.client_id).with_for_update(read=True))
-    if not site_allowed(db, art.client_id, now):
-        return False
-    if db.scalar(select(Article.id).where(Article.id == art.id, acceptable())) is None:
+    if not site_allowed(db, art.client_id, now) or not approvable(db, art):
         return False
     if not content.approve_article(db, art.client_id, art.id, art.content_sha256, user_id=None, role="system", now=now):
         return False

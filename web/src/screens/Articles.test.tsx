@@ -75,7 +75,7 @@ describe("список статей", () => {
     render(<ApiProvider api={api as unknown as Api}><SessionProvider><MemoryRouter><Articles /></MemoryRouter></SessionProvider></ApiProvider>);
     expect(await screen.findByText("Статья")).toBeTruthy();
     if (role.membership_role === "owner") {
-      expect(await screen.findByText(/вашего решения. Без вашего согласия/)).toBeTruthy();
+      expect(await screen.findByText(/вашего решения\./)).toBeTruthy();
       expect(screen.getByText("Ждет вашего решения")).toBeTruthy();
     } else {
       expect(await screen.findByText(/на согласовании у владельца проекта/)).toBeTruthy();

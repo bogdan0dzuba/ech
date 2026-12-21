@@ -4,7 +4,8 @@ import { IS_MOCK } from "../api";
 import { isAdmin, siteOverviewPath, useMe, useSession } from "../auth/session";
 import { beginConnect, beginGoogleConnect } from "../auth/login";
 import { hasSection } from "../roles";
-import { useApi } from "../api/context";
+import { ScreenApi, useApi } from "../api/context";
+import { onLeftUnsaved } from "../api/events";
 import type { Me } from "../api/types";
 import { errorText, googleErrorText } from "../errors";
 import { ACCESS_INVITE_PATH } from "../accessLink";
@@ -352,6 +353,10 @@ export default function Layout() {
   const me = useMe();
   const { logout } = useSession();
   const loc = useLocation();
+  useEffect(
+    () => onLeftUnsaved(() => toast("Кабинет сменился раньше, чем закончилось сохранение. Проверьте прежний сайт: часть изменений могла не сохраниться.")),
+    [],
+  );
   const signOut = () => logout().catch(() => toast("Не удалось выйти: нет связи с сервером. Повторите."));
   // Та же граница, что у боковой панели в v10-nav.css.
   const [wide, setWide] = useState(() => window.matchMedia?.("(min-width: 1051px)")?.matches ?? false);
@@ -504,7 +509,10 @@ export default function Layout() {
               {/* экраны другого проекта и вход в поддержку или выход из нее монтируют экраны заново: данные прежнего
                   кабинета не остаются на странице (решение 107, Issue #623) */}
               {/* Ключ проекта перемонтирует экраны при смене проекта: на нем держится и изоляция черновиков анкеты (Issue #694). */}
-              <Outlet key={me.support ? `${me.client?.id}:support` : me.client?.id} />
+              {/* Код экрана, который вкладка уже не показывает, запросов в новый сайт не шлет (Issue #1269). */}
+              <ScreenApi client={me.client?.id} support={Boolean(me.support)}>
+                <Outlet key={me.support ? `${me.client?.id}:support` : me.client?.id} />
+              </ScreenApi>
             </>
         </div>
       </div>

@@ -2266,6 +2266,48 @@ export const scenarios = {
     await noOverflow("отмена перехода");
   },
 
+  async accessInvite({ page, check, start, noOverflow, noYo, shot }) {
+    await start("connected", "/connect");
+    const card = page.getByRole("region", { name: "Запросить доступы у клиента" });
+    const button = (name) => card.getByRole("button", { name, exact: true });
+    await button("Запросить доступы").click();
+    const link = card.getByLabel("Ссылка для клиента");
+    await link.waitFor();
+    check(/\/access-link#.+/.test(await link.inputValue()), "секрет ссылки стоит после #: на сервер и в журналы он не попадает");
+    await button("Показать QR-код").click();
+    await card.getByRole("img", { name: /QR/ }).waitFor();
+    await button("Текст сообщения").click();
+    check((await card.getByLabel("Сообщение клиенту").inputValue()).includes(await link.inputValue()), "в сообщении есть ссылка");
+    await noOverflow("ссылка, QR-код и сообщение");
+    await noYo("запрос доступов");
+    await shot("access-invite");
+    await button("Создать новую ссылку").click();
+    await button("Да, создать").click();
+    await card.getByText("Да, создать").waitFor({ state: "detached" });
+    await link.waitFor();
+    await button("Отозвать ссылку").click();
+    await button("Да, отозвать").click();
+    await card.getByText(/Ссылка отозвана/).waitFor();
+    check(await link.count() === 0 && await button("Запросить доступы").isVisible(), "после отзыва ссылки на экране нет");
+  },
+
+  async projectHandoff({ page, check, go, noOverflow, noYo, shot }) {
+    await go("/admin/clients/c2?mock=admin&mock_login=1");
+    const panel = page.getByRole("region", { name: "Передача проекта" });
+    const button = (name) => panel.getByRole("button", { name, exact: true });
+    await panel.getByText("Проект ведет Ольга (olga)").waitFor();
+    await button("Передать другому сотруднику").click();
+    check(await button("Проверить и передать").isDisabled(), "без выбора сотрудника передать нельзя");
+    await panel.getByLabel("Кому передать").selectOption({ label: "Анна (anna)" });
+    await button("Проверить и передать").click();
+    await panel.getByText(/сразу пропадет из/).waitFor();
+    await noOverflow("подтверждение передачи проекта");
+    await noYo("передача проекта");
+    await shot("project-handoff");
+    await button("Передать проект").click();
+    await panel.getByText("Проект ведет Анна (anna)").waitFor();
+  },
+
   async proposalPrint({ page, check, go, noOverflow, noYo, shot }) {
     await go("/admin/leads?mock=admin&mock_login=1&mock_proposal=1");
     await page.getByRole("button", { name: "Переговоры", exact: true }).click();

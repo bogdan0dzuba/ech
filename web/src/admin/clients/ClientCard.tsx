@@ -16,6 +16,7 @@ import { activityText, ARTICLE_STATUS, ASK_EMAIL_TEXT, countsText, domainOf, log
 
 import "../../styles/clients.css";
 import DomainMove from "./DomainMove";
+import ProjectHandoff from "./ProjectHandoff";
 import { CompanyProfileAdmin } from "./CompanyProfileAdmin";
 
 const WHO = { client: "Ждем клиента", team: "За Echo AI", none: "Все в порядке" } as const;
@@ -131,6 +132,9 @@ export default function ClientCard({ id }: { id: string }) {
             ? <DomainMove key={c.row.domain_move_source_id ?? id} id={c.row.domain_move_source_id ?? id} url="" />
             : !c.row.domain_move && <DomainMove key={id + ":" + (c.site?.url ?? "")} id={id} url={c.site?.url ?? ""} />
         )}
+        {me?.platform_role === "super_admin" && c.site && !c.row.domain_move && (
+          <ProjectHandoff key={id + "|" + c.site.url} id={id} url={c.site.url} onChanged={q.retry} />
+        )}
         <ClientActions row={c.row} canRename={c.can_rename_slug} canManageFinance={me !== null && hasSection(me, "finance")} canManageService={me !== null && (hasSection(me, "finance") || hasSection(me, "service_packages"))} onChanged={q.retry} />
       </Section>
     </div>
@@ -147,7 +151,7 @@ function Progress({ p }: { p: ClientProgress | null | undefined }) {
   return (
     <div className="stack cl-tight">
       {blockers.length === 0 ? (
-        <p className="small">Все шаги пройдены: ничего не мешает.</p>
+        <p className="small">{p.steps.every((s) => s.state === "done") ? "Все шаги пройдены: ничего не мешает." : "Сейчас ничего не мешает: следующий шаг ждет даты."}</p>
       ) : (
         <>
         <p className="small muted">Что мешает сейчас:</p>
@@ -159,6 +163,7 @@ function Progress({ p }: { p: ClientProgress | null | undefined }) {
                 {s.who && <Badge tone={PROGRESS_WHO[s.who].tone}>{PROGRESS_WHO[s.who].label}</Badge>}
               </div>
               <p className="small muted">{s.text}</p>
+              {s.since && <p className="xs muted">Мешает с {fmtDate(s.since)}. Порог оповещения команде, если настроен чат оповещений: 24 часа (за Echo AI или ждем сервер), 72 часа (ждем клиента).</p>}
             </li>
           ))}
         </ul>
@@ -179,7 +184,7 @@ function Progress({ p }: { p: ClientProgress | null | undefined }) {
 const MARK = { done: "✓", blocked: "!", wait: "…" } as const;
 
 function StepRow({ s }: { s: ClientProgressStep }) {
-  const note = s.state === "wait" ? (s.after.length ? `После шага: ${s.after.join(", ")}` : "Ждет предыдущих шагов") : s.text;
+  const note = s.state === "wait" ? (s.after.length ? `После шага: ${s.after.join(", ")}` : s.text || "Ждет предыдущих шагов") : s.text;
   return (
     <li className={`cl-step cl-step-${s.state}`} data-step={s.key}>
       <span aria-hidden="true" className="cl-step-mark">{MARK[s.state]}</span>

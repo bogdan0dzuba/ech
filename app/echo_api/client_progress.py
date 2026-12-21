@@ -22,17 +22,20 @@ who: client (ждем клиента), team (действие команды Ech
 `echo-ctl numbers` считает этот же ход в сессии READ ONLY.
 """
 from collections import Counter
+from datetime import UTC, date, datetime
 
 from sqlalchemy import and_, func, or_, select
 from sqlalchemy.orm import Session
 
 from echo_api import client_stage as stage_mod
-from echo_api import service_hold, strategy_steps
+from echo_api import publish_pace, service_activation, service_hold, site_baseline, strategy_steps, work_access
+from echo_api import service_package as sp
 from echo_api import strategy_service as svc
 from echo_api import topics_input as tin
 from echo_api.models import Article, Client, Connection, Publication, ServicePackage, Site, now
-from echo_api.publishing import service_publication
+from echo_api.publishing import restore_guard, service_publication
 from echo_api.publishing.base import PAGE_WAIT_PREFIXES
+from echo_api.publishing.live import site_target
 
 STEPS = ("service", "site", "yandex", "data", "site_study", "company", "package", "strategy", "plan", "handoff",
          "articles", "publish_channel", "published")
@@ -83,7 +86,8 @@ def _step(key: str, done: bool, code: str, who: str | None = None, text: str = "
 # --- сайт, Яндекс, данные (client_stage) ---------------------------------------------------------------------------
 
 _YANDEX_TEXT = {
-    "connect_yandex": "Клиент не подключил Яндекс: нужен вход через Яндекс ID с доступом к Метрике и Вебмастеру.",
+    "connect_yandex": "Яндекс не подключен: нужен доступ к Метрике и Вебмастеру. Если проект ведет сотрудник, он "
+                      "отправляет клиенту ссылку: «Подключения», «Запросить доступы».",
     "reconnect_metrika": "Клиенту нужно заново разрешить доступ Яндекса к Метрике в «Подключениях».",
     "reconnect_webmaster": "Клиенту нужно заново разрешить доступ Яндекса к Вебмастеру в «Подключениях».",
     "fix_metrika": "Подключение Метрики требует действия клиента в «Подключениях».",
@@ -228,6 +232,83 @@ def article_counts(db: Session, client_ids) -> dict:
     return out
 
 
+def site_queue(db: Session, client: Client, now: datetime) -> tuple[str, date | datetime | None]:
+    """Что публикатор сделает со строками `pending` сайта клиента: те же проверки, что в `Publisher.claim`, только
+    чтение. Строку `pending` импорт создает сразу, еще до согласования, поэтому сама по себе она не очередь.
+
+    ("", None): брать нечего (нет согласованной или допустимой к автосогласованию статьи). ("go", None): возьмет.
+    ("date", когда): дата по календарю впереди. ("starts", день): оплаченный пакет еще не начался. Остальное без
+    человека не выйдет: "manual" (взята на ручную публикацию), "restore_hold", "work_access", "limit_zero",
+    "auto_blocked", "baseline_missing", "baseline_unsealed". Паузу клиента и service_hold проверяют отдельные шаги.
+    Паузы повтора (`not_before`) и суточный предел после вышедших статей не учитываются: они короче порога застоя."""
+    rows = db.execute(select(Publication, Article).join(Article, Article.id == Publication.article_id)
+                      .where(Publication.client_id == client.id, Article.client_id == client.id,
+                             Publication.channel == "site", Publication.status == "pending",
+                             Article.withdrawn_at.is_(None))).all()
+    if not rows:
+        return "", None
+    today = now.astimezone(service_publication.MSK).date()
+    # тот же отбор, что service_publication.candidate; статьи, которые клиент ставит на сайт сам, ждут его решения
+    selected = select(Client.id).where(Client.id == client.id, service_activation.candidate(Client.id, today))
+    auto_on = db.scalar(selected) is not None and site_target(db, client.id)["reason"] != "manual_section"
+    due, later = [], []
+    for pub, art in rows:
+        if art.status == "approved" and art.approved_sha256 == art.content_sha256:
+            auto = False
+        elif auto_on and service_publication.approvable(db, art):
+            auto = True
+        else:
+            continue
+        if art.publish_after is not None and art.publish_after > now:
+            later.append(art.publish_after)
+        else:
+            due.append((pub, art, auto))
+    if not due:
+        return ("date", min(later)) if later else ("", None)
+    due = [row for row in due if row[0].mode == "auto"]
+    if not due:
+        return "manual", None
+    if restore_guard.held_readonly(db):
+        return "restore_hold", None
+    if not work_access.allows(db, client.id, "publish"):
+        return "work_access", None
+    if publish_pace.site_limit(db, client, now) <= 0:
+        return "limit_zero", None
+    enabled = service_publication.enabled(db, client.id, now)
+    if enabled and not service_publication.site_allowed(db, client.id, now):
+        # при включенной автопубликации публикатор пропускает и статьи, согласованные клиентом
+        pkg = sp.open_package(db, client.id)
+        site_id = db.scalar(select(Site.id).where(Site.client_id == client.id))
+        if pkg is not None and pkg.started_on > today and service_activation.eligibility(
+                db, client.id, site_id, pkg.id, today) is None:
+            return "starts", pkg.started_on
+        return "auto_blocked", None
+
+    def takes(art, auto: bool) -> bool:
+        if auto:
+            return enabled  # адрес сменился: автосогласование откажет
+        return not service_publication.service_approved(db, art) or service_publication.authorized(db, art, now)
+
+    if not any(takes(art, auto) for _, art, auto in due):
+        return "auto_blocked", None
+    gate = site_baseline.publish_gate(db, client.id)
+    return (gate, None) if gate is not None else ("go", None)
+
+
+_QUEUE_STOP = {
+    "manual": ("manual_pending", "Статья взята на ручную публикацию: сама она не выйдет, ее нужно выложить и отметить "
+                                 "вышедшей в кабинете."),
+    "restore_hold": ("restore_hold", "После восстановления базы публикации остановлены до ручной сверки."),
+    "work_access": ("work_access", "Публикация остановлена: нет допуска к работе, проверьте оплату проекта."),
+    "limit_zero": ("limit_zero", "Дневной предел публикаций на сайт равен нулю: статьи не выходят."),
+    "auto_blocked": ("auto_publish_blocked", "Автопубликация по пакету включена, но выпуск сейчас не разрешен: "
+                                             "проверьте пакет, оплату и адрес сайта."),
+    "baseline_missing": ("baseline_missing", "Нет исходного среза сайта: без него первая статья не выйдет."),
+    "baseline_unsealed": ("baseline_unsealed", "Исходный срез сайта не зафиксирован: без этого первая статья не "
+                                               "выйдет."),
+}
+
+
 def _articles(counts: dict) -> dict:
     a = counts["articles"]
     total = sum(n for k, n in a.items() if k != "rejected")  # отклоненная клиентом статья не подготовлена к выходу
@@ -241,9 +322,24 @@ def _articles(counts: dict) -> dict:
     return _step("articles", True, "ok", text="Подготовлено статей (без отклоненных): %d." % total)
 
 
-def _published(counts: dict, paused: str | None = None) -> dict:
+def _by_date(text: str) -> dict:
+    """Шаг ждет даты из календаря или начала пакета: никто не должен действовать (не мешает и не застой)."""
+    out = _step("published", False, "scheduled", None, text)
+    out["waits_date"] = True
+    return out
+
+
+def _package(tariff: dict) -> dict:
+    """Пакет назначен с датой начала впереди: тоже ждет даты, действовать некому."""
+    out = _from_strategy("package", tariff)
+    if tariff["code"] == "future":
+        out.update(who=None, waits_date=True)
+    return out
+
+
+def _published(counts: dict, paused: str | None = None, queue: tuple = ("", None)) -> dict:
     """Сбой и пауза проверяются раньше «вышло»: вышедшая статья не прячет сбой или остановку следующих (приемка
-    PR 950, Д2 и Д3). paused: роль, поставившая паузу публикаций (client или admin), или None."""
+    PR 950, Д2 и Д3). paused: роль, поставившая паузу публикаций (client или admin), или None. queue: `site_queue`."""
     a, p = counts["articles"], counts["pubs"]
     out = "Вышло статей на сайте: %d. " % p["published"] if p["published"] else ""
     if paused == "client":
@@ -263,8 +359,17 @@ def _published(counts: dict, paused: str | None = None) -> dict:
     if p["awaiting"]:
         return _step("published", False, "waiting_site_merge", "client",
                      "Статья отправлена на сайт клиента и ждет слияния или сборки на его стороне.")
-    if p["pending"] or p["publishing"]:
+    state, when = queue
+    if p["publishing"] or state == "go":
         return _step("published", False, "queued", "system", "Статья в очереди публикации.")
+    if state == "date":
+        day = when.astimezone(service_publication.MSK).strftime("%d.%m.%Y")
+        return _by_date("Статья выйдет по календарю %s." % day)
+    if state == "starts":
+        return _by_date("Статья выйдет после начала пакета %s." % when.strftime("%d.%m.%Y"))
+    if state:
+        code, text = _QUEUE_STOP[state]
+        return _step("published", False, code, "team", text)
     if a["approved"]:
         return _step("published", False, "approved_no_publication", "team",
                      "Согласованная статья есть, а публикации по ней нет: проверьте публикатор.")
@@ -281,10 +386,14 @@ def _published(counts: dict, paused: str | None = None) -> dict:
 def _states(steps: list[dict]) -> None:
     done = {s["key"] for s in steps if s["done"]}
     for s in steps:
+        dated = s.pop("waits_date", False)
         if s["done"]:
             s["state"] = "done"
         elif all(n in done for n in NEEDS[s["key"]]):
-            s["state"] = "blocked"
+            if dated:  # ждет даты из календаря: не мешает и не застой (приемка PR 964, Д1)
+                s["state"], s["who"], s["after"] = "wait", None, []
+            else:
+                s["state"] = "blocked"
         else:
             s["state"] = "wait"
             s["who"] = None  # ждет другого шага: действует не он
@@ -312,6 +421,7 @@ def build(db: Session, client: Client, info: dict | None = None, publish: dict |
             publish = None
     if counts is None:
         counts = article_counts(db, [cid])[cid]
+    queue = site_queue(db, client, datetime.now(UTC))
     view = strategy_steps.screen(db, cid)
     st = {s["key"]: s for s in view["steps"]}
 
@@ -323,13 +433,13 @@ def build(db: Session, client: Client, info: dict | None = None, publish: dict |
         _data(stage, sources),
         _from_strategy("site_study", st["site"]),
         _company(st["brief"]),
-        _from_strategy("package", st["tariff"]),
+        _package(st["tariff"]),
         _strategy(st),
         _from_strategy("plan", st["plan"]),
         _handoff(db, client, st["ymyl"], view["plan_topics"]),
         _articles(counts),
         _publish_channel(has_site, publish),
-        _published(counts, client.publishing_paused_role if client.publishing_paused_at is not None else None),
+        _published(counts, client.publishing_paused_role if client.publishing_paused_at is not None else None, queue),
     ]
     _states(steps)
     blockers = [s["key"] for s in steps if s["state"] == "blocked"]

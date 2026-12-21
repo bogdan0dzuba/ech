@@ -440,3 +440,24 @@ def test_staff_cannot_confirm_new_address_by_repeat_or_new_package(db, gw):
     assert (r.status_code, r.json()["error"]) == (409, "site_changed")
     db.expire_all()
     assert sp.open_package(db, client.id).id == pkg.id and not sa.enabled(db, client.id, DAY)
+
+
+def test_progress_queue_follows_default_mode(db):
+    """«Ход работы» и публикатор согласны и без строки режима: в очереди, ждет сверки адреса, ждет решения клиента."""
+    client, _, site = project(db)
+    imp(db, client.id)
+
+    def queue():
+        db.expire_all()
+        return client_progress.site_queue(db, db.get(Client, client.id), T0)[0]
+
+    assert queue() == "go"
+    site.engine, site.blog_place, site.blog_url = "other", "path", site.url + "/blog"
+    db.commit()
+    assert queue() == ""  # на сайт ставит клиент: сначала его решение
+    site.engine, site.blog_place, site.blog_url = "wordpress", None, None
+    sa.on_site_changed(db, client.id, None, "client")
+    db.commit()
+    assert queue() == "auto_blocked"
+    platform, _ = run()
+    assert platform.calls == 0

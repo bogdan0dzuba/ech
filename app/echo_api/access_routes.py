@@ -10,6 +10,7 @@ from sqlalchemy import select
 
 from echo_api import access_invites as invites
 from echo_api import access_page, access_providers, connections, first_collect, google_oauth, projects, service_hold
+from echo_api import yandex_oauth as y
 from echo_api.api_routes import Current, _site, owner
 from echo_api.config import get_settings
 from echo_api.database import get_db
@@ -42,6 +43,8 @@ class Step(Secret):
 class Start(Step):
     # человек на странице разрешил создать в своем аккаунте недостающее для этого сайта; только Яндекс
     create: StrictBool = False
+    # страница показала слова про счетчик Метрики: без них право на него не просим, даже если выключатель уже включен
+    counter: StrictBool = False
 
 
 def _project(request: Request, cur: Current = Depends(owner), db=Depends(get_db)):
@@ -135,7 +138,8 @@ def _view(db, token):
     data = invites.lookup(db, token)
     if not data:
         raise HTTPException(410, "invalid_link")
-    return {"domain": data["domain"], **data["steps"], "google_available": google_oauth.configured()}
+    return {"domain": data["domain"], **data["steps"], "google_available": google_oauth.configured(),
+            "counter_offered": y.write_enabled()}
 
 
 @router.post("/access-link/status")
@@ -158,11 +162,12 @@ def _cookie(provider):
 @router.post("/access-link/start")
 def start(body: Start, db=Depends(get_db)):
     browser = secrets.token_urlsafe(32)
-    state = invites.begin(db, body.token, body.provider, browser, body.create and body.provider == "yandex")
+    create = body.create and body.provider == "yandex"
+    state = invites.begin(db, body.token, body.provider, browser, create)
     if not state:
         raise HTTPException(410, "invalid_link")
     try:
-        url = access_providers.start(body.provider, state)
+        url = access_providers.start(body.provider, state, counter=create and body.counter)
     except (RuntimeError, ValueError):
         raise HTTPException(503, "not_configured") from None
     db.commit()

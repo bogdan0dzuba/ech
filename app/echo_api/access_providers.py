@@ -3,6 +3,8 @@
 Два шага, чтобы не держать строки базы во время сетевых вызовов: `fetch` только ходит в сервис, `save` только пишет.
 State, привязку браузера и права сотрудника проверяет маршрут (`access_routes`). Прав сверх обычного подключения не
 просим: тот же набор, что у кнопок кабинета (решение 1044), личность в Google не запрашиваем (решение 100, п. 3).
+Право создать счетчик (`metrika:write`) просим только у клиента, который нажал кнопку с этими словами: выданное право
+и есть след его согласия (`may_create_counter`).
 """
 import hmac
 import urllib.parse
@@ -39,11 +41,13 @@ class Found:
     lists: dict[str, list | None] = field(repr=False)
 
 
-def start(provider, state):
-    """Адрес согласия с одноразовым state, созданным и сохраненным маршрутом."""
+def start(provider, state, counter=False):
+    """Адрес согласия с одноразовым state, созданным и сохраненным маршрутом. counter: клиент разрешил и счетчик."""
     if provider == "yandex":
         params = {"client_id": y._env("YANDEX_CLIENT_ID"), "redirect_uri": y.REDIRECT_URI,
                   "scope": " ".join(y.SCOPES), "force_confirm": "yes"}
+        if counter and y.write_enabled():
+            params["optional_scope"] = " ".join(y.write_scopes())  # можно отказаться, подключение останется рабочим
         endpoint = y.AUTHORIZE_URL
     else:
         scopes = g.requested_scopes()
@@ -236,6 +240,13 @@ def save(db, provider, found, client_id, user, existing, site, create_allowed):
         _new_counter(db, client_id)
     db.flush()
     return "connected", None if proven else "unproven"
+
+
+def may_create_counter(conn, host):
+    """Клиент по ссылке разрешил создать счетчик Метрики для этого сайта. Право metrika:write по ссылке просит только
+    кнопка со словами про счетчик, поэтому прежнее разрешение «только Вебмастер» сюда не попадает."""
+    return (conn.write_consent_at is not None and host_of(conn.delegated_domain) == host
+            and y.WRITE_SCOPE in conn.scopes.split())
 
 
 def unproven(db, conn, site):

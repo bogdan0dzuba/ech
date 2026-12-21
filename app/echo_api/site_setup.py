@@ -18,9 +18,10 @@
 - Отмена (`undo`) возвращает только то, что поставили на сайт мы и что с тех пор не изменилось. От срока и отзыва
   согласия не зависит. Созданное в аккаунте клиента (счетчик, сайт в Вебмастере) не удаляется.
 - Подключение по ссылке (поля delegated_domain и write_consent_at, решение 1241): в аккаунт клиента пишем только с
-  write_consent_at, только сайт в Вебмастер и только для этого имени; счетчик не создаем. Если связь аккаунта с сайтом
-  не доказана (`_unproven`), сначала сотрудник подтверждает, что это аккаунт клиента (`account_checked`). Подтверждение
-  привязано к аккаунту и к другому аккаунту не переходит.
+  write_consent_at и только для этого имени: сайт в Вебмастер, а счетчик Метрики, если клиент разрешил и его
+  (access_providers.may_create_counter). Если связь аккаунта с сайтом не доказана (`_unproven`), сначала сотрудник
+  подтверждает, что это аккаунт клиента (`account_checked`). Подтверждение привязано к аккаунту и к другому аккаунту
+  не переходит.
 - GA4 не создается и на сайт не ставится (решения 802 и 1044), Search Console ждет проверки приложения Google (#343,
   #357): здесь их нет. Правка записей клиента это другой механизм (site_edit, решение 109), он не используется.
 Журнал службы: id клиента и короткие коды, без номеров, адресов и ответов сервисов."""
@@ -299,9 +300,9 @@ class Pass:
                 or (action is not None and action not in row.consent_actions)):
             raise Stopped()
 
-    def ask_access(self, code: str) -> None:
-        """Нужен новый доступ к Яндексу. По ссылке его дает клиент: сотрудник не подключает свой аккаунт."""
-        self.need(code, **({"link": True} if _by_link(self.conn) else {}))
+    def ask_access(self, code: str, **extra) -> None:
+        """Нужно действие в аккаунте Яндекса. Доступ по ссылке: в аккаунте клиента, сотрудник свой не подключает."""
+        self.need(code, **extra, **({"link": True} if _by_link(self.conn) else {}))
 
     def same_account(self, db: Session) -> bool:
         """Подключен ли все еще тот аккаунт Яндекса, который отвечал. Ответ прежнего к новому не относится."""
@@ -517,21 +518,23 @@ class Pass:
         return True
 
     def create_counter(self, ids: frozenset) -> None:
-        if _by_link(self.conn):  # согласие клиента на странице ссылки только на Вебмастер
+        if _by_link(self.conn) and not y.write_enabled():
             return self.need("create_counter", reason="manual", link=True)
+        if _by_link(self.conn) and not access_providers.may_create_counter(self.conn, self.host):
+            return self.ask_access("grant_counter_write")  # клиент разрешает счетчик на странице новой ссылки
         if "counter_new" not in self.actions:
             status = self._found("counters").get("status")
             if ids:
-                return self.need("foreign_counter", ids=sorted(ids))
+                return self.ask_access("foreign_counter", ids=sorted(ids))
             if self.view is None:
                 self.soon = True
                 return None
             if status == "not_determined":
-                return self.need("counter_maybe")
+                return self.ask_access("counter_maybe")
             if status != "not_in_html":
                 return self.need("site_closed")
         if "counter_create" not in self.actions or not y.write_enabled():
-            return self.need("create_counter", reason="manual")
+            return self.ask_access("create_counter", reason="manual")
         if not self.may_write():
             return None
         with self.factory() as db:
@@ -539,12 +542,12 @@ class Pass:
                 SiteSetupOp.site_id == self.site_id, SiteSetupOp.action == "counter_create",
                 SiteSetupOp.created_at > func.now() - text("interval '1 day'")))
         if y.WRITE_SCOPE not in self.conn.scopes.split():
-            return self.need("grant_counter_write")
+            return self.ask_access("grant_counter_write")
         last = self.last_op("counter_create")
         if (last is not None and last.status == "failed" and last.created_at >= self.consent_at
                 and last.error != "rate_limited"):
             # отказ по существу: сам сервер не повторяет, повтор только новым нажатием (оно обновляет consent_at)
-            return self.need("grant_counter_write" if last.error == "forbidden" else "counter_failed")
+            return self.ask_access("grant_counter_write" if last.error == "forbidden" else "counter_failed")
         if started >= CREATE_PER_DAY:
             return self.need("counter_failed")
         self.guard("counter_create")
@@ -557,7 +560,7 @@ class Pass:
             if e.code in ("forbidden", "rejected", "rate_limited", "bad_url", "token_rejected"):  # точно не создан
                 self.finish_op(op_id, "failed", error=e.code)
                 if e.code != "rate_limited":
-                    self.need({"forbidden": "grant_counter_write", "token_rejected": "reconnect_yandex"}.get(
+                    self.ask_access({"forbidden": "grant_counter_write", "token_rejected": "reconnect_yandex"}.get(
                         e.code, "counter_failed"))
             else:
                 self.finish_op(op_id, "unknown", error=e.code)
@@ -1521,7 +1524,7 @@ def values_of(site: Site) -> dict:
 def _offer(db: Session, client_id, site: Site, channel: str, conn, setup: SiteSetup | None) -> list[str]:
     """Действия, которые имеют смысл для этого сайта сейчас (на них владелец и соглашается)."""
     out = []
-    create = site.metrika_counter_id is None and y.write_enabled() and not _by_link(conn)
+    create = site.metrika_counter_id is None and y.write_enabled()  # по ссылке еще нужно разрешение самого клиента
     if create:
         out.append("counter_create")
     if not (site.wm_state == "VERIFIED" and wm.host_matches(site)):

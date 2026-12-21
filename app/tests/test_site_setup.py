@@ -631,10 +631,10 @@ def test_link_account_without_the_site_waits_for_a_person(db, world, write_on, b
     assert codes(db, cid) == ["check_account"] and ops(db, cid) == []
     assert (site.metrika_counter_id, site.webmaster_host_id, world.added) == (None, None, 0)
     offer = [a["code"] for a in ss.view(db, cid)["offer"]["actions"]]
-    assert "account_checked" in offer and not {"counter_create", "counter_new"} & set(offer)
+    assert "account_checked" in offer
 
 
-def test_link_account_after_check_gets_webmaster_but_no_counter(db, world, write_on, by_link):
+def test_link_account_without_the_switch_gets_webmaster_but_no_counter(db, world, by_link):
     cid, uid = by_link()
     begin(db, cid, uid, CHECKED)
     go(db, cid, world, 2)
@@ -644,6 +644,38 @@ def test_link_account_after_check_gets_webmaster_but_no_counter(db, world, write
     assert "account_checked" not in [a["code"] for a in ss.view(db, cid)["offer"]["actions"]]
     begin(db, cid, uid)  # обычный повтор подтверждение не теряет
     assert "account_checked" in ss.setup_of(db, cid).consent_actions
+
+
+def test_link_counter_waits_for_the_client_then_is_created(db, world, write_on, by_link):
+    """Согласия сотрудника мало: счетчик в аккаунте клиента создаем, только когда право дал сам клиент."""
+    cid, uid = by_link()
+    db.execute(update(Connection).values(scopes=READ))
+    db.commit()
+    begin(db, cid, uid, CHECKED)
+    go(db, cid, world, 2)
+    assert (world.created, world.added) == (0, 1)
+    assert {"code": "grant_counter_write", "link": True} in ss.setup_of(db, cid).needs
+    db.execute(update(Connection).values(scopes=WRITE, write_consent_at=None))
+    db.commit()
+    go(db, cid, world)
+    assert world.created == 0 and "grant_counter_write" in codes(db, cid)  # право есть, разрешения писать нет
+    link(db, cid)  # клиент открыл новую ссылку и разрешил; сотрудник больше ничего не нажимает
+    go(db, cid, world, 2)
+    assert world.created == 1 and ss.site_of(db, cid).metrika_counter_id is not None
+    assert not {"grant_counter_write", "create_counter"} & set(codes(db, cid))
+
+
+def test_link_foreign_counter_needs_the_person(db, world, write_on, by_link):
+    """Счетчик прежнего подрядчика на сайте: новый в аккаунте клиента только по отдельной кнопке."""
+    cid, uid = by_link()
+    world.html_ids = ["555777"]
+    begin(db, cid, uid, [*ALL, "account_checked"])
+    go(db, cid, world, 2)
+    assert world.created == 0
+    assert {"code": "foreign_counter", "ids": ["555777"], "link": True} in ss.setup_of(db, cid).needs
+    begin(db, cid, uid, CHECKED)
+    go(db, cid, world, 2)
+    assert world.created == 1
 
 
 def test_account_check_does_not_pass_to_another_account(db, world, by_link):

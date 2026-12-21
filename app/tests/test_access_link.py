@@ -205,7 +205,7 @@ def failed(reason):
 def test_one_link_connects_both_services_without_sign_in(web, staff, phone, ya, goo, db):
     token = issue(web, staff)
     assert phone.get("/access-link").status_code == 200
-    assert seen(phone, token) == {"domain": HOST, "google_available": True,
+    assert seen(phone, token) == {"domain": HOST, "google_available": True, "counter_offered": False,
                                   "yandex": {"status": "pending", "reason": None},
                                   "google": {"status": "pending", "reason": None}}
     assert give(phone, token) == OK and give(phone, token, "google") == OK
@@ -232,6 +232,36 @@ def test_asked_rights_are_the_usual_ones(web, staff, phone, ya, goo):
     asked = begin(phone, token, "google")
     assert asked["scope"][0].split() == [g.GSC_SCOPE, g.GA4_SCOPE]  # ни почты, ни личности
     assert asked["access_type"] == ["offline"] and asked["include_granted_scopes"] == ["false"]
+
+
+@pytest.mark.parametrize("switch, create, counter, asked", [
+    ("on", True, True, True),
+    ("on", True, False, False),   # страница открыта до включения: слов про счетчик человек не видел
+    ("on", False, True, False),   # «Только чтение»
+    ("off", True, True, False),   # права в приложении Яндекса нет: иначе invalid_scope у всех
+])
+def test_counter_right_is_asked_only_with_its_words(web, staff, phone, ya, db, monkeypatch, switch, create, counter,
+                                                    asked):
+    monkeypatch.setenv("ECHO_METRIKA_WRITE", switch)
+    token = issue(web, staff)
+    assert seen(phone, token)["counter_offered"] is (switch == "on")
+    resp = phone.post("/access-link/start", headers=H, json={
+        "token": token, "provider": "yandex", "create": create, "counter": counter})
+    query = parse_qs(urlsplit(resp.json()["url"]).query)
+    assert query["scope"] == [" ".join(y.SCOPES)]  # обязательный набор прежний
+    assert query.get("optional_scope") == ([y.WRITE_SCOPE] if asked else None)
+
+
+def test_counter_right_is_kept_only_when_given(web, staff, phone, ya, gw, db, monkeypatch):
+    """Снятая отметка на странице Яндекса подключение не ломает."""
+    monkeypatch.setenv("ECHO_METRIKA_WRITE", "on")
+    for scope, allowed in ((" ".join(y.SCOPES), False), (" ".join((*y.SCOPES, y.WRITE_SCOPE)), True)):
+        gw.scope = scope
+        assert give(phone, issue(web, staff), create=True) == OK
+        assert providers.may_create_counter(conn(db, staff), HOST) is allowed
+    assert not providers.may_create_counter(conn(db, staff), "other.org")
+    assert give(phone, issue(web, staff)) == OK  # заново, «Только чтение»
+    assert not providers.may_create_counter(conn(db, staff), HOST)
 
 
 def test_database_and_journal_keep_no_secret(web, staff, phone, ya, db):

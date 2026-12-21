@@ -591,7 +591,7 @@ def is_dzen_material_url(url: str) -> bool:
     try:
         parts = urlsplit(url)
         return (parts.scheme == "https" and parts.netloc.lower() in ("dzen.ru", "m.dzen.ru")
-                and re.fullmatch(r"/a/[A-Za-z0-9_-]+/?", parts.path) is not None)
+                and re.fullmatch(r"/[ab]/[A-Za-z0-9_-]+/?", parts.path) is not None)
     except (TypeError, ValueError):
         return False
 

@@ -10,9 +10,10 @@ from datetime import timedelta
 from urllib.parse import urlencode, urlsplit
 
 import httpx
+from sqlalchemy import select
 
 from echo_api import connections, crypto
-from echo_api.models import AuditLog, Connection, now
+from echo_api.models import AuditLog, Client, Connection, DeletionRequest, Membership, now
 
 CALLBACK = "/api/connections/vk/callback"
 PROVIDER = "vk_wall"
@@ -142,8 +143,28 @@ def audit(db, cid, user_id, action):
     db.add(AuditLog(client_id=cid, actor_user_id=user_id, actor_role="client", action=action, detail={}))
 
 
-def save(db, cid, user_id, token, ttl):
-    row = lookup(db, cid, lock=True)
+def version(row):
+    return "none" if row is None else challenge(f"{row.id}|{row.updated_at.isoformat()}")
+
+
+def owned_row(db, cid, user_id, *, disconnect=False):
+    # Блокировка клиента сериализует также первый вход с отключением без существующей строки.
+    db.execute(select(Client.id).where(Client.id == cid).with_for_update())
+    role = db.scalar(select(Membership.role).where(
+        Membership.client_id == cid, Membership.user_id == user_id
+    ).with_for_update())
+    deleting = db.scalar(select(DeletionRequest.id).where(
+        DeletionRequest.client_id == cid, DeletionRequest.status.in_(("new", "approved"))
+    ).limit(1))
+    if role != "owner" or (deleting and not disconnect):
+        raise VkError()
+    return lookup(db, cid, lock=True)
+
+
+def save(db, cid, user_id, token, ttl, expected):
+    row = owned_row(db, cid, user_id)
+    if version(row) != expected:
+        raise VkError()
     if row is None:
         row = Connection(client_id=cid, provider=PROVIDER)
         db.add(row)

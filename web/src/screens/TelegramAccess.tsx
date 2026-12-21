@@ -1,0 +1,204 @@
+import { useCallback, useEffect, useRef, useState } from "react";
+import { useLocation } from "react-router-dom";
+import { useApi } from "../api/context";
+import { activeProject } from "../api/project";
+import type { TelegramAccess as Access } from "../api/types";
+import { useMe } from "../auth/session";
+import { isOwner } from "../roles";
+import { TELEGRAM_CONSENT_TEXT, TELEGRAM_CONSENT_VERSION, telegramError, telegramReason } from "../tgChannel";
+import { Badge, Banner, fmtDate, LoadingBlock } from "../ui/kit";
+import { CopyButton } from "./ProviderGuide";
+
+/** Как часто спрашивать сервер, появился ли в канале пост с кодом. */
+export const POLL_MS = 4000;
+
+const channelName = (c: { channel: string | null; channel_title: string | null }) =>
+  c.channel_title ? `${c.channel_title}${c.channel ? ` (@${c.channel})` : ""}` : c.channel ? `@${c.channel}` : "без названия";
+
+/** Telegram-канал клиента: общий бот Echo AI и код в канале. Ключ проекта у родителя сбрасывает код и поздние ответы. */
+export function TelegramAccess() {
+  const api = useApi();
+  const me = useMe();
+  const owner = isOwner(me) && !me.support;
+  const [data, setData] = useState<Access | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+  const [code, setCode] = useState<string | null>(null); // сервер показывает код один раз, после перезагрузки нужен новый
+  const [hidden, setHidden] = useState(false); // «Отмена»: шаги свернуты, выданный код догорит сам
+  const [confirm, setConfirm] = useState(false);
+  const alive = useRef(false);
+  const root = useRef<HTMLElement>(null);
+  const { hash } = useLocation();
+
+  // Ссылка из «Настроек» (/connect#telegram): оболочка после смены маршрута прокручивает страницу в начало, поэтому кадром позже.
+  useEffect(() => {
+    if (hash !== "#telegram" || loading) return;
+    const frame = requestAnimationFrame(() => root.current?.scrollIntoView?.({ block: "start" }));
+    return () => cancelAnimationFrame(frame);
+  }, [hash, loading]);
+
+  const load = useCallback(async () => {
+    setLoading(true);
+    setError(null);
+    try {
+      const r = await api.getTelegramAccess();
+      if (alive.current) setData(r);
+    } catch (e) {
+      if (alive.current) { setData(null); setError(telegramError(e)); }
+    } finally {
+      if (alive.current) setLoading(false);
+    }
+  }, [api]);
+
+  useEffect(() => {
+    alive.current = true;
+    void load();
+    return () => { alive.current = false; };
+  }, [load]);
+
+  const waiting = owner && !hidden && data?.pending?.state === "waiting";
+  useEffect(() => {
+    if (!waiting) return;
+    let stop = false;
+    let timer = 0;
+    const tick = async () => {
+      if (!document.hidden) {
+        // сбой опроса не показываем: следующая попытка через несколько секунд
+        const r = await api.getTelegramAccess().catch(() => null);
+        if (stop) return;
+        if (r && r.pending?.state !== "waiting") {
+          setCode(null);
+          setData(r);
+          if (!r.pending) setError(telegramReason("code_expired"));
+          return;
+        }
+      }
+      timer = window.setTimeout(() => void tick(), POLL_MS);
+    };
+    timer = window.setTimeout(() => void tick(), POLL_MS);
+    return () => { stop = true; window.clearTimeout(timer); };
+  }, [api, waiting]);
+
+  /** Одно изменение за раз и только в том проекте, который открыт. */
+  async function act(run: () => Promise<void>) {
+    if (!owner || busy) return;
+    if (activeProject() !== me.client.id) {
+      setError("Проект изменился. Обновите страницу.");
+      return;
+    }
+    setBusy(true);
+    setError(null);
+    setNotice(null);
+    try {
+      await run();
+    } catch (e) {
+      if (alive.current) setError(telegramError(e));
+    } finally {
+      if (alive.current) setBusy(false);
+    }
+  }
+
+  const start = () => act(async () => {
+    const { code: fresh, ...r } = await api.issueTelegramCode();
+    if (alive.current) { setData(r); setCode(fresh); setHidden(false); setConfirm(false); }
+  });
+
+  const accept = (found_at: string) => act(async () => {
+    const r = await api.confirmTelegram({ found_at, consent: true, consent_version: TELEGRAM_CONSENT_VERSION });
+    if (alive.current) { setData(r); setNotice("Канал подключен. Пост с кодом можно удалить."); }
+  });
+
+  const check = () => act(async () => {
+    const r = await api.checkTelegramAccess();
+    if (!alive.current) return;
+    setData(r);
+    if (r.problem) setError(telegramReason(r.problem) ?? telegramError(null));
+    else if (r.status === "active") setNotice("Все в порядке.");
+  });
+
+  const disconnect = () => act(async () => {
+    const r = await api.disconnectTelegram();
+    if (!r.disconnected) throw new Error();
+    if (!alive.current) return;
+    setCode(null);
+    setConfirm(false);
+    await load();
+    if (alive.current) setNotice("Канал отключен. Уберите бота из администраторов канала.");
+  });
+
+  const live = data?.status === "active" || data?.status === "needs_action";
+  const pending = owner && !hidden ? data?.pending ?? null : null;
+  // право вернули: хватит проверки; бота убирали: канал подключают заново (сервер вернет reconnect_needed)
+  const checkable = data?.status === "active" || data?.reason === "no_post_right";
+  const outdated = data !== null && data.consent_version !== TELEGRAM_CONSENT_VERSION;
+  return (
+    <section className="card stack tg-card" id="telegram" ref={root} aria-labelledby="tg-h">
+      <div className="panel-title">
+        <h2 id="tg-h">Telegram-канал</h2>
+        {data && <Badge tone={data.status === "active" ? "ok" : data.status === "needs_action" ? "warn" : undefined}>
+          {data.status === "active" ? "Подключен" : data.status === "needs_action" ? "Нужно действие" : "Не подключен"}
+        </Badge>}
+      </div>
+      {loading && <LoadingBlock rows={1} label="Загружаем Telegram-канал" />}
+      {error && <Banner kind="crit">{error}</Banner>}
+      {notice && <Banner kind="info">{notice}</Banner>}
+      {!loading && !data && <div className="row"><button className="btn" onClick={() => void load()}>Повторить</button></div>}
+      {!loading && data && <>
+        {live && <p className="tg-now"><b>{channelName(data)}</b>{data.checked_at && <span className="muted small"> проверен {fmtDate(data.checked_at)}</span>}</p>}
+        {data.reason && data.reason !== "client" && <Banner kind={data.status === "needs_action" ? "warn" : "info"}>
+          {telegramReason(data.reason) ?? "Проверьте подключение канала."}
+        </Banner>}
+        {data.status === "active" && !pending && <p className="small muted">Автоматическая отправка анонсов пока не включена.</p>}
+        {data.status === "none" && !pending && <p className="small muted">
+          {data.bot ? "Сюда бот Echo AI будет публиковать анонсы статей." : "Подключение пока недоступно: бот Echo AI не настроен."}
+        </p>}
+        {!owner && <p className="small muted">Каналом управляет владелец проекта.</p>}
+
+        {pending?.state === "waiting" && <div className="stack">
+          <ol className="tg-steps">
+            <li>
+              Добавьте бота @{data.bot} в администраторы канала с правом «Публикация сообщений».
+              {data.add_url && <div className="row"><a className="btn sm" href={data.add_url} target="_blank" rel="noopener noreferrer">Добавить в Telegram</a></div>}
+            </li>
+            <li>
+              Опубликуйте в канале код:
+              {code
+                ? <div className="row tg-code"><code>{code}</code><CopyButton value={code} what="код" /></div>
+                : <div className="row"><button className="btn sm" disabled={busy} onClick={() => void start()}>Показать новый код</button></div>}
+            </li>
+          </ol>
+          <p className="small muted" role="status">Ждем код из канала. Он действует 30 минут, после подключения пост можно удалить.</p>
+          <div className="row"><button className="btn" onClick={() => { setHidden(true); setCode(null); }}>Отмена</button></div>
+        </div>}
+
+        {pending?.state === "found" && <div className="stack" role="status">
+          <p className="tg-now">Нашли канал <b>{channelName(pending)}</b>. Это ваш?</p>
+          <p className="small muted">{TELEGRAM_CONSENT_TEXT}</p>
+          {outdated && <Banner kind="warn">{telegramReason("consent_outdated")}</Banner>}
+          {/* не синяя: на «Подключениях» единственная синяя кнопка у текущего шага (решение 101) */}
+          <div className="row">
+            <button className="btn" disabled={busy || outdated} onClick={() => void accept(pending.found_at)}>{busy ? "Проверяем…" : "Да, разрешить и подключить"}</button>
+            <button className="btn ghost" disabled={busy} onClick={() => void start()}>Нет, другой канал</button>
+          </div>
+        </div>}
+
+        {owner && !pending && !confirm && <div className="row">
+          {live && checkable && <button className="btn" disabled={busy} onClick={() => void check()}>Проверить</button>}
+          {data.bot && <button className="btn" disabled={busy} onClick={() => void start()}>
+            {!live ? "Подключить Telegram" : data.status === "active" ? "Сменить канал" : "Подключить заново"}
+          </button>}
+          {live && <button className="btn danger" disabled={busy} onClick={() => setConfirm(true)}>Отключить</button>}
+        </div>}
+        {owner && confirm && <Banner kind="warn">
+          Отключить канал? Анонсы в нем больше не появятся.
+          <div className="row">
+            <button className="btn danger" disabled={busy} onClick={() => void disconnect()}>Да, отключить</button>
+            <button className="btn" disabled={busy} onClick={() => setConfirm(false)}>Отмена</button>
+          </div>
+        </Banner>}
+      </>}
+    </section>
+  );
+}

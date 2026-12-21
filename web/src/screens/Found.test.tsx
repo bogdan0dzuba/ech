@@ -461,8 +461,9 @@ describe("Подсказки сопровождения", () => {
 });
 
 it("скрывает помощь при работающем подключении и показывает ее при отзыве", async () => {
-  const current: Me = { ...me(), site: { ...me().site!, url: "https://a.ru", metrika_counter_id: "123", webmaster_host_id: "host" },
-    connections: [{ provider: "yandex", status: "connected", scopes: [], updated_at: null }] };
+  const current: Me = { ...me(),
+    connections: [{ provider: "yandex", status: "connected", scopes: [], updated_at: null }, { provider: "google", status: "connected", scopes: [], updated_at: null }],
+    site: { ...me().site!, url: "https://a.ru", metrika_counter_id: "123", webmaster_host_id: "host", gsc_site_url: "https://a.ru", ga4_property_id: "456" } };
   const { rerender } = render(<SupportNextStep probe={probe()} me={current} />);
   const summary = screen.getByText("Нужна помощь с доступом?");
   expect(summary.closest("details")?.open).toBe(false);
@@ -471,4 +472,13 @@ it("скрывает помощь при работающем подключен
   rerender(<SupportNextStep probe={probe()} me={{ ...current, connections: [{ ...current.connections[0], status: "revoked" }] }} />);
   expect(screen.queryByText("Нужна помощь с доступом?")).toBeNull();
   expect(screen.getByRole("heading", { name: "Следующий шаг" })).toBeTruthy();
+});
+
+it("показывает следующий шаг сразу, если подключен только один провайдер", () => {
+  const current: Me = { ...me(), site: { ...me().site!, url: "https://a.ru", metrika_counter_id: "123", webmaster_host_id: "host", gsc_site_url: null, ga4_property_id: null },
+    connections: [{ provider: "yandex", status: "connected", scopes: [], updated_at: null }] };
+  render(<SupportNextStep probe={probe()} me={current} />);
+  expect(screen.queryByText("Нужна помощь с доступом?")).toBeNull();
+  expect(screen.getByRole("heading", { name: "Следующий шаг" })).toBeTruthy();
+  expect(screen.getByText("Проверьте доступ к оставшемуся сервису, если клиент его использует.")).toBeTruthy();
 });

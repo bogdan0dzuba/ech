@@ -394,6 +394,14 @@ describe("Главная: план и нейросети", () => {
     expect(screen.getByRole("link", { name: "Открыть план" }).getAttribute("href")).toBe("/strategy");
   });
 
+  it("план согласует система: от клиента ничего не нужно", async () => {
+    const strategy = { site: "x", auto_approve: true, stale: [], versions: [], topic_set: null, vetoes: [], builds_left: 3, strategy: { version: 2, built_at: null, plan_sha: "s", approved: false, approved_at: null, result: { month_plan: { status: "ok", reason: null, month_articles: 4, topics: ["t1"] }, topics: [{ key: "t1" }] } } };
+    await show(base, { getStrategy: vi.fn().mockResolvedValue(strategy) });
+    const text = (await screen.findByText(/В плане 1 тема/)).textContent;
+    expect(text).toContain("Согласуем его сами");
+    expect(text).not.toContain("Ждет вашего");
+  });
+
   it("план не собран и замера нейросетей не было: честные пустые состояния", async () => {
     await show(base);
     expect(await screen.findByText("План еще не собран.")).toBeTruthy();

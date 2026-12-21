@@ -434,7 +434,7 @@ def build(*, brief: dict, site_url: str, health: dict | None, plan_row: dict | N
           articles: list, vetoes: dict, month_articles: int | None, brief_sha: str | None,
           google: dict | None = None, now: datetime | None = None, page_index: dict | None = None,
           reviews: dict | None = None, yandex: dict | None = None, month_note: str | None = None,
-          pins: dict | None = None) -> dict:
+          pins: dict | None = None, writable: frozenset | None = None) -> dict:
     """Собрать стратегию. brief: данные анкеты; brief_sha: полный sha256 текущего облачного брифа; plan_row: {"plan":
     result плана того же адреса} или {"plan": None, "reason"}; topic_set: проверенный набор (validate_topic_set) с
     imported_at или None; articles: [{"title", "url"}] статей клиента; vetoes: ключ темы -> {"reason", "rejected_at"};
@@ -444,6 +444,8 @@ def build(*, brief: dict, site_url: str, health: dict | None, plan_row: dict | N
     month_note: причина «потолка нет», если она не «нет тарифа» (тариф назначен, но еще не начался);
     pins: ключ закрепленной темы -> {"slot": место в плане, "replaces": запрос замененной темы} (явная замена темы из
     резерва, приоритет 3 владельца 18.12.2026): закрепленная допущенная тема встает на свое место в плане.
+    writable: ключи тем, по которым выгрузка даст задание автору (`strategy_next.writable`); новая тема вне них место в
+    плане не занимает. None: без этой проверки (сборка клиента).
     Не бросает исключений на неожиданный вид входных данных плана и чисел."""
     stamp = (now or datetime.now(UTC)).strftime("%Y-%m-%dT%H:%M:%SZ")
     brief = brief if isinstance(brief, dict) else {}
@@ -513,7 +515,8 @@ def build(*, brief: dict, site_url: str, health: dict | None, plan_row: dict | N
         c["reason"] = ("допущено тем: %d из %d" % (c["admitted"], len(c["topics"])) if c["admitted"]
                        else "нет допущенных тем")
         del c["_score"]
-    admitted = [c for c in topics_out if c["decision"] in ("new", "update") and not c["vetoed"]]
+    admitted = [c for c in topics_out if c["decision"] in ("new", "update") and not c["vetoed"]
+                and (writable is None or c["decision"] != "new" or c["key"] in writable)]
     # Обновления не идут в генерацию статей. Явные замены клиента учитывает apply_pins ниже.
     admitted.sort(key=lambda c: (c["decision"] != "new", RANK[c["priority"]], -c["_score"],
                                  -(c["demand"]["count"] if c["demand"] else -1), c["query"]))

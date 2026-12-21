@@ -16,7 +16,7 @@ from echo_api.models import AuditLog, Brief, Client, SitePlan, Strategy, Strateg
 from echo_api.publishing.topic_sets import import_client_topics
 
 
-def prepare(web, db, gw, monkeypatch, *, approved=True, cap=True):
+def prepare(web, db, gw, monkeypatch, *, approved=True, cap=True, auto=True):
     sign_in(web)
     cid = setup_site(web, db)
     response = web.put("/api/brief", json={"data": {"company": "Мебель Плюс"}}, headers=H)
@@ -29,6 +29,8 @@ def prepare(web, db, gw, monkeypatch, *, approved=True, cap=True):
         assert response.status_code == 200, response.text
     if cap:
         svc.set_month(db, cid, 3, "по договору")
+    if not auto:  # владелец проекта согласует планы сам
+        svc.set_approval_mode(db, cid, None, False)
     db.commit()
     return cid
 
@@ -53,17 +55,18 @@ def versions(db, cid):
 
 def builds(db, cid):
     return db.scalars(select(AuditLog).where(AuditLog.client_id == cid, AuditLog.action == "strategy.build")
-                      .execution_options(populate_existing=True)).all()
+                      .order_by(AuditLog.id).execution_options(populate_existing=True)).all()
 
 
-def test_delivery_creates_unapproved_first_draft(web, db, gw, monkeypatch, tmp_path):
-    cid = prepare(web, db, gw, monkeypatch)
+@pytest.mark.parametrize("auto", [True, False])
+def test_delivery_creates_first_plan(web, db, gw, monkeypatch, tmp_path, auto):
+    cid = prepare(web, db, gw, monkeypatch, auto=auto)
     assert deliver(db, tmp_path, cid)[0].status == "topics_loaded"
     [draft] = versions(db, cid)
     [topic_set] = db.scalars(select(StrategyTopicSet).where(StrategyTopicSet.client_id == cid)).all()
     assert draft.topic_set_id == topic_set.id
     assert draft.version == 1 and draft.built_by is None
-    assert draft.approved_at is None and draft.approved_sha is None and draft.approved_by is None
+    assert draft.approved_by is None and draft.approved_sha == (draft.plan_sha if auto else None)
     assert draft.result["month_plan"]["status"] == "ok"
     assert any(t["decision"] == "new" for t in draft.result["topics"])
     [log] = builds(db, cid)
@@ -72,7 +75,7 @@ def test_delivery_creates_unapproved_first_draft(web, db, gw, monkeypatch, tmp_p
 
 
 def test_writer_receives_only_approved_draft(web, db, gw, monkeypatch, tmp_path):
-    cid = prepare(web, db, gw, monkeypatch)
+    cid = prepare(web, db, gw, monkeypatch, auto=False)
     assert deliver(db, tmp_path, cid)[0].status == "topics_loaded"
     [draft] = versions(db, cid)
     version = {"version": draft.version, "plan_sha": draft.plan_sha}
@@ -129,12 +132,12 @@ def test_prior_version_without_topic_set_does_not_block_first_draft(web, db, gw,
     assert deliver(db, tmp_path, cid)[0].status == "topics_loaded"
     earlier, draft = versions(db, cid)
     assert draft.version == earlier.version + 1
-    assert draft.topic_set_id is not None and draft.approved_sha is None
+    assert draft.topic_set_id is not None and draft.approved_sha == draft.plan_sha
 
 
 @pytest.mark.parametrize("approve", [False, True])
 def test_new_delivery_preserves_existing_draft_or_approved_plan(web, db, gw, monkeypatch, tmp_path, approve):
-    cid = prepare(web, db, gw, monkeypatch)
+    cid = prepare(web, db, gw, monkeypatch, auto=False)
     assert deliver(db, tmp_path, cid)[0].status == "topics_loaded"
     [before] = versions(db, cid)
     if approve:
@@ -146,9 +149,14 @@ def test_new_delivery_preserves_existing_draft_or_approved_plan(web, db, gw, mon
     original = (before.id, before.plan_sha, before.approved_sha)
     result = deliver(db, tmp_path, cid, name="2026-12-18.json", query="размеры мебельных фасадов")
     assert result[0].status == "topics_loaded"
-    [after] = versions(db, cid)
+    after, *newer = versions(db, cid)
     assert (after.id, after.plan_sha, after.approved_sha) == original
-    assert len(builds(db, cid)) == 1
+    if approve:  # план согласован и не написан: следующий рано
+        assert newer == [] and len(builds(db, cid)) == 1
+    else:  # черновик системы по прежнему набору согласовать уже нельзя: собран новый, он тоже ждет клиента
+        [draft] = newer
+        assert draft.topic_set_id == svc.topic_set_of(db, cid, svc.site_of(db, cid)).id
+        assert draft.approved_sha is None and draft.built_by is None
 
 
 def test_dry_run_does_not_persist_set_draft_or_audit(web, db, gw, monkeypatch, tmp_path):

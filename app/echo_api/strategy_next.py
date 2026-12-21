@@ -1,12 +1,14 @@
-"""Черновик следующего плана (docs/STRATEGY.md, «Черновик следующего плана»).
+"""План статей без кнопок (docs/STRATEGY.md, «Черновик следующего плана» и «Кто согласует план»).
 
-Первый черновик собирает доставка набора тем (решение 1256). Когда темы согласованного плана написаны, очередь отвечает
-`plan_done`, и без нового плана цикл встает до нажатия клиента. Здесь сервер сам собирает следующую версию стратегии из
-сохраненных данных: без сети, модели и новых тем. План по-прежнему согласует клиент; до этого действует прежний.
+Сервер сам собирает следующую версию стратегии из сохраненных данных (без сети, модели и новых тем) и, если клиент не
+взял согласование на себя, сам согласует план месяца. Раньше после первого черновика (решение 1256) цикл вставал до
+нажатия клиента: темы написаны, очередь отвечает `plan_done`, следующего плана нет.
 
-`due` это проверка условий (вызывается без блокировки, чтобы не считать стратегию на каждом проходе, и второй раз под
-блокировкой сайта внутри `strategy_service.build`), `accept` проверяет готовый расчет, `run` собирает версию или
-возвращает None. Повтор второй черновик не создает: последняя версия уже не согласована, а это условие `due`."""
+`due` это проверка условий (без блокировки, чтобы не считать стратегию на каждом проходе, и второй раз под блокировкой
+сайта внутри `strategy_service.build`), `accept` проверяет готовый расчет, `approve_ready` согласует готовый план,
+`run` делает оба шага. Повтор второй версии не создает: актуальный несогласованный план `due` не пересобирает."""
+from typing import NamedTuple
+
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
@@ -15,7 +17,7 @@ from echo_api import generation_input as gen
 from echo_api import service_hold, service_package
 from echo_api import strategy as st
 from echo_api import strategy_service as svc
-from echo_api.models import Article, Publication, Site, StrategyTopicSet
+from echo_api.models import Article, Publication, Site, Strategy, StrategyTopicSet
 
 # Запас работы, при котором пора готовить следующий план. Ненаписанных тем осталось не больше чем на неделю, а вместе с
 # написанными, но еще не вышедшими статьями не больше чем на две: неделя на согласование плана клиентом и неделя на
@@ -24,6 +26,12 @@ UNWRITTEN_DAYS = 7
 AHEAD_DAYS = 14
 MONTH_DAYS = 30
 WAITS = ("draft_not_ready", "rate_limited", "work_unavailable", "no_site")  # черновика нет по правилам, это не сбой
+NOT_NOW = ("stale", "already_approved", "client_approves", "empty_plan", "work_unavailable", "no_site")
+
+
+class Step(NamedTuple):
+    built: Strategy | None = None  # собранная версия
+    approved: bool = False  # план согласован системой
 
 
 def _waiting_articles(db: Session, client_id) -> int:
@@ -40,12 +48,18 @@ def _brief_ready(db: Session, client_id, ts: StrategyTopicSet) -> bool:
             and state["full_sha"] == ts.brief_sha)
 
 
+def _outdated(db: Session, row: Strategy, site: Site, ts: StrategyTopicSet) -> bool:
+    """Несогласованную версию пора пересобрать: она устарела, и согласовать ее нельзя. Если план согласует клиент, его
+    собственную версию и версию, где он уже отклонял или менял темы, не трогаем: он работает с ней на экране."""
+    why = svc._stale(db, row, site, ts, svc._vetoes(db, row.client_id, site))
+    if not why:
+        return False
+    return svc.auto_approves(db, row.client_id) or (row.built_by is None and "vetoes_changed" not in why)
+
+
 def due(db: Session, client_id, site: Site, ts: StrategyTopicSet | None) -> frozenset | None:
     """Пора ли собирать следующий план. None: нет. Иначе ключи тем действующего плана: новый план обязан принести хотя
     бы одну тему сверх них."""
-    row = svc.latest(db, client_id, site)
-    if row is None or row.approved_sha != row.plan_sha:  # смену адреса сайта ниже назовет approved_plan
-        return None
     if ts is None or ts.site_url != site.url or service_hold.service_hold(db, client_id) is not None:
         return None
     if not _brief_ready(db, client_id, ts):
@@ -53,13 +67,13 @@ def due(db: Session, client_id, site: Site, ts: StrategyTopicSet | None) -> froz
     cap = service_package.month_cap(db, client_id)[0]
     if not cap:
         return None
+    row = svc.latest(db, client_id, site)
+    if row is not None and row.approved_sha is None and not _outdated(db, row, site, ts):
+        return None  # план ждет согласования
     plan = svc.approved_plan(db, client_id)
+    known, unwritten = frozenset(), 0  # плана не было или он по прежнему брифу или адресу: его никто уже не пишет
     if plan["status"] == "ok":
         known, unwritten = frozenset(t["key"] for t in plan["topics"]), len(gen.rows_of(db, client_id, plan["topics"])[0])
-    elif plan["reason"] == "brief_changed":  # прежний план по старому брифу никто уже не пишет
-        known, unwritten = frozenset(), 0
-    else:
-        return None
     if unwritten * MONTH_DAYS > cap * UNWRITTEN_DAYS:
         return None
     if (unwritten + _waiting_articles(db, client_id)) * MONTH_DAYS > cap * AHEAD_DAYS:
@@ -67,20 +81,18 @@ def due(db: Session, client_id, site: Site, ts: StrategyTopicSet | None) -> froz
     pkg = service_package.open_package(db, client_id)
     if pkg is not None and service_package.remaining_of(db, pkg, reserve_queue=True, extra_queued=unwritten) <= 0:
         return None  # оплаченный объем уже занят написанным и согласованным
-    return known if _unused(db, client_id, site, ts, known) else None
-
-
-def _unused(db: Session, client_id, site: Site, ts: StrategyTopicSet, known: frozenset) -> bool:
-    """Есть ли в наборе тема, которой нет в плане, среди статей и среди отклоненных. Дубли и похожие страницы сайта
-    проверит сама сборка."""
     closed = known | set(svc._vetoes(db, client_id, site))
     closed |= {k for k, r in svc._reviews(db, client_id, site).items() if r["decision"] == "refuse"}
-    written = set(db.scalars(select(Article.slug).where(Article.client_id == client_id)))
-    for topic in ts.topics or []:
-        query = topic.get("query") if isinstance(topic, dict) else None
-        if isinstance(query, str) and st.topic_key(query) not in closed and gen.translit(query) not in written:
-            return True
-    return False
+    return known if writable(db, client_id, ts) - closed else None
+
+
+def writable(db: Session, client_id, ts: StrategyTopicSet) -> frozenset:
+    """Темы набора, по которым выгрузка даст автору задание. Остальные (статья уже есть, в том числе отклоненная или
+    снятая, короткий актив, ПДн, пустой slug) места в плане не занимают: статьи по ним не будет, и цикл встал бы."""
+    cards = [{"key": st.topic_key(t["query"]), "query": t["query"], "asset": t.get("asset"), "intent": t.get("intent"),
+              "demand": t.get("demand"), "decision": "new"}
+             for t in ts.topics or [] if isinstance(t, dict) and isinstance(t.get("query"), str)]
+    return frozenset(r["key"] for r in gen.rows_of(db, client_id, cards)[0])
 
 
 def check(db: Session, client_id, site: Site, ts: StrategyTopicSet | None) -> frozenset:
@@ -100,15 +112,42 @@ def accept(db: Session, client_id, result: dict, known: frozenset) -> None:
         raise svc.StrategyError("draft_not_ready")
 
 
-def run(db: Session, client_id):
-    """Собрать черновик следующего плана или вернуть None. Коммит за вызывающим; сбой расчета или базы уходит наверх."""
+def approve_ready(db: Session, client_id) -> bool:
+    """Согласовать последний план месяца от имени системы, если клиент не согласует планы сам. Условия те же, что у
+    кнопки (`strategy_service.approve`), и сверх них: обслуживание не остановлено, потолок месяца задан, облачный бриф
+    заполнен, одобрен и без заявки на удаление."""
     site = svc.site_of(db, client_id)
-    if site is None or due(db, client_id, site, svc.topic_set_of(db, client_id, site)) is None:
-        return None
+    row = svc.latest(db, client_id, site) if site is not None else None
+    if row is None or row.approved_sha is not None or not svc.auto_approves(db, client_id):
+        return False
+    if service_hold.service_hold(db, client_id) is not None or not service_package.month_cap(db, client_id)[0]:
+        return False
+    state = brief_mod.public_state(db, client_id)
+    if state["deletion_pending"] or not state["ready"] or not state["approved"]:
+        return False
     try:
         with db.begin_nested():
-            return svc.build(db, client_id, None, follow_up=True)
+            svc.approve(db, client_id, None, row.version, row.plan_sha, system=True)
+    except svc.StrategyError as exc:
+        if exc.code not in NOT_NOW:
+            raise
+        return False
+    return True
+
+
+def run(db: Session, client_id) -> Step:
+    """Согласовать готовый план или собрать следующий и согласовать его. Коммит за вызывающим; сбой расчета или базы
+    уходит наверх."""
+    if approve_ready(db, client_id):
+        return Step(approved=True)
+    site = svc.site_of(db, client_id)
+    if site is None or due(db, client_id, site, svc.topic_set_of(db, client_id, site)) is None:
+        return Step()
+    try:
+        with db.begin_nested():
+            row = svc.build(db, client_id, None, follow_up=True)
     except svc.StrategyError as exc:
         if exc.code not in WAITS:
             raise
-        return None
+        return Step()
+    return Step(row, approve_ready(db, client_id))

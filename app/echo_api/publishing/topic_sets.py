@@ -59,11 +59,11 @@ def _latest(topics_dir: Path) -> tuple[str, date] | None:
 
 
 def _draft(db, client_id, ts) -> None:
-    """Первый черновик по новому набору; если план у клиента уже был, черновик следующего (strategy_next)."""
+    """Первый план по новому набору; если план у клиента уже был, следующий. Согласует его система, если клиент не
+    согласует планы сам (strategy_next)."""
     try:
         with db.begin_nested():
             svc.build(db, client_id, None, delivery=ts)
-            return
     except svc.StrategyError as exc:
         if exc.code not in DRAFT_WAITS:
             raise

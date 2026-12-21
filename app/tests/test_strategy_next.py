@@ -1,4 +1,4 @@
-"""Черновик следующего плана (strategy_next): условия, границы, изоляция, гонка с кнопкой клиента, сводка."""
+"""Планы статей без кнопок (strategy_next): следующий план, согласование системой, условия, изоляция, гонки, сводка."""
 import json
 from datetime import UTC, date, datetime, timedelta
 
@@ -7,11 +7,23 @@ from notify_support import make_article, make_published
 from sqlalchemy import select
 from test_delivery_draft import builds, prepare, versions
 from test_publisher import make_client
+from test_strategy_api import H
 
-from echo_api import content_input, service_package, strategy_next
+from echo_api import content_input, service_package, strategy_next, strategy_steps
 from echo_api import strategy_service as svc
 from echo_api.database import session_factory
-from echo_api.models import Article, Brief, Client, SitePlan, Strategy, StrategyTopicVeto
+from echo_api.models import (
+    Article,
+    AuditLog,
+    Brief,
+    Client,
+    Membership,
+    SitePlan,
+    Strategy,
+    StrategyTopicPin,
+    StrategyTopicReview,
+    StrategyTopicVeto,
+)
 from echo_api.notify import digest
 from echo_api.publishing.topic_sets import import_client_topics
 
@@ -71,8 +83,8 @@ def tick(db):
 
 @pytest.fixture
 def cycle(web, db, gw, monkeypatch, tmp_path):
-    """Потолок 3, тем 5: первый план из трех тем согласован клиентом, статей еще нет."""
-    cid = prepare(web, db, gw, monkeypatch)
+    """Потолок 3, тем 5: клиент согласует планы сам, первый план из трех тем согласован, статей еще нет."""
+    cid = prepare(web, db, gw, monkeypatch, auto=False)
     deliver(db, tmp_path, cid)
     row = approve_last(db, cid)
     assert len(planned(row)) == 3
@@ -103,7 +115,7 @@ def test_next_draft_when_plan_is_written(cycle, db):
 
 
 def test_no_topics_left_in_set_waits_for_a_new_set(web, db, gw, monkeypatch, tmp_path):
-    cid = prepare(web, db, gw, monkeypatch)
+    cid = prepare(web, db, gw, monkeypatch, auto=False)
     deliver(db, tmp_path, cid, QUERIES[:2])
     write(db, cid, planned(approve_last(db, cid)))
     assert tick(db) == 0
@@ -193,7 +205,7 @@ def test_stops(cycle, db, monkeypatch, stop):
     else:
         site.url = "https://other-shop.ru"
     db.commit()
-    assert strategy_next.run(db, cid) is None
+    assert strategy_next.run(db, cid) == strategy_next.Step()
     db.commit()
     assert len(versions(db, cid)) == 1
 
@@ -235,7 +247,7 @@ def test_failure_does_not_stop_the_channel(cycle, db, monkeypatch, caplog):
         assert tick(db) == 0
     assert len(versions(db, cid)) == 1
     [record] = [r for r in caplog.records if r.name == "echo_api.content_input"]
-    assert record.getMessage() == "черновик следующего плана не собран (ZeroDivisionError)"
+    assert record.getMessage() == "следующий план статей не подготовлен (ZeroDivisionError)"
     assert tick(db) == 1
 
 
@@ -247,6 +259,7 @@ def test_two_clients_are_independent(cycle, db, tmp_path):
     db.add(SitePlan(client_id=other, host=plan.host, site_url=plan.site_url, finished_at=plan.finished_at,
                     result=plan.result))
     svc.set_month(db, other, 3, "по договору")
+    svc.set_approval_mode(db, other, None, False)
     db.commit()
     deliver(db, tmp_path, other)
     approve_last(db, other)
@@ -298,3 +311,282 @@ def test_digest_tells_about_plan_waiting_for_approval(cycle, db, monkeypatch):
     approve_last(db, cid)
     assert digest.collect(db, cid, ["awaiting"], *window) == []
     assert db.scalar(select(Strategy.version).where(Strategy.client_id == cid).order_by(Strategy.version.desc())) == 2
+
+
+# ---------------------------------------------------------------- план согласует система (режим по умолчанию)
+
+@pytest.fixture
+def auto(web, db, gw, monkeypatch, tmp_path):
+    """Потолок 3, тем 5: план собран и согласован системой при доставке набора."""
+    cid = prepare(web, db, gw, monkeypatch)
+    deliver(db, tmp_path, cid)
+    [row] = versions(db, cid)
+    return cid, row
+
+
+def approvals(db, cid):
+    return db.scalars(select(AuditLog).where(AuditLog.client_id == cid, AuditLog.action == svc.APPROVED_BY_SYSTEM)
+                      .order_by(AuditLog.id).execution_options(populate_existing=True)).all()
+
+
+def current(db, cid):
+    db.expire_all()
+    plan = svc.approved_plan(db, cid)
+    return plan["status"], plan.get("version")
+
+
+def counts(db, manifest=None):
+    db.expire_all()
+    out = content_input.build(db, manifest or {})
+    db.expire_all()
+    return out
+
+
+def test_system_approves_first_and_next_plan(auto, db, web):
+    cid, row = auto
+    assert (row.approved_sha, row.approved_by) == (row.plan_sha, None)
+    [log] = approvals(db, cid)
+    assert (log.actor_role, log.actor_user_id, log.object_id) == ("system", None, str(row.id))
+    assert log.detail == {"version": 1, "plan_sha": row.plan_sha}
+    view = web.get("/api/strategy").json()
+    assert view["auto_approve"] is True and view["strategy"]["approved_by_system"] is True
+    assert tick(db) == 0
+    write(db, cid, planned(row))
+    out = counts(db)
+    assert (out["counts"]["next_draft"], out["counts"]["plan_approved"]) == (1, 1)
+    assert current(db, cid) == ("ok", 2) and len(approvals(db, cid)) == 2
+    [item] = out["items"]  # новый план уходит авторам этим же проходом
+    assert "# plan_sha=" + versions(db, cid)[-1].plan_sha in item["files"]["plan.tsv"]
+    again = counts(db)["counts"]
+    assert "next_draft" not in again and "plan_approved" not in again and len(versions(db, cid)) == 2
+
+
+def test_changed_brief_and_new_set_need_no_buttons(auto, db, tmp_path):
+    """Echo AI 21.12: анкету дополнили, прежний план в состоянии brief_changed, набор новый, согласованных тем нет."""
+    cid, row = auto
+    brief = db.get(Brief, cid)
+    brief.data = {**brief.data, "company": "Мебель Плюс и партнеры"}
+    db.commit()
+    db.expire_all()
+    brief = db.get(Brief, cid)
+    brief.approved_sha, brief.approved_at = svc.cloud_brief_sha(db, cid), PAST
+    ts = svc.topic_set_of(db, cid, svc.site_of(db, cid))
+    ts.brief_sha, ts.id = svc.cloud_brief_sha(db, cid), ts.id  # набор загружен вручную, доставка его не увидит
+    db.commit()
+    assert svc.approved_plan(db, cid)["reason"] == "brief_changed"
+    out = counts(db)
+    assert (out["counts"]["next_draft"], out["counts"]["plan_approved"]) == (1, 1)
+    assert current(db, cid) == ("ok", 2)
+    [item] = out["items"]
+    assert "# plan_sha=" + versions(db, cid)[-1].plan_sha in item["files"]["plan.tsv"]
+
+
+def test_first_plan_from_manual_set_needs_no_button(auto, db):
+    """Набор есть, а версии нет (набор вставил админ или при доставке не было списка страниц)."""
+    cid, row = auto
+    db.delete(row)
+    db.commit()
+    assert tick(db) == 1 and current(db, cid) == ("ok", 1)
+
+
+def test_draft_built_by_client_is_approved_on_the_next_pass(cycle, db):
+    cid, first = cycle
+    write(db, cid, planned(first))
+    assert tick(db) == 1  # клиент согласует сам: ждет
+    draft = versions(db, cid)[-1]
+    assert draft.approved_sha is None
+    draft.built_by = db.scalar(select(Membership.user_id).where(Membership.client_id == cid))
+    svc.set_approval_mode(db, cid, None, True)
+    db.commit()
+    out = counts(db)["counts"]
+    assert out["plan_approved"] == 1 and "next_draft" not in out
+    assert current(db, cid) == ("ok", 2)
+
+
+@pytest.mark.parametrize("stop", ["mode", "hold", "no_cap", "access", "brief", "no_data", "deletion", "stale"])
+def test_system_does_not_approve(cycle, db, monkeypatch, stop):
+    cid, first = cycle
+    write(db, cid, planned(first))
+    assert tick(db) == 1
+    if stop != "mode":
+        svc.set_approval_mode(db, cid, None, True)
+    if stop == "hold":
+        monkeypatch.setattr(strategy_next.service_hold, "service_hold", lambda db, client_id: "paused")
+    elif stop == "no_cap":
+        monkeypatch.setattr(strategy_next.service_package, "month_cap", lambda db, client_id, on=None: (None, None))
+    elif stop == "access":
+        monkeypatch.setattr(svc.work_access, "allows", lambda db, client_id, action, **k: action != "approve")
+    elif stop == "brief":
+        db.get(Brief, cid).approved_sha = None
+    elif stop == "no_data":
+        monkeypatch.setattr(strategy_next.brief_mod, "REQUIRED", (*strategy_next.brief_mod.REQUIRED, "нет такого"))
+    elif stop == "deletion":
+        monkeypatch.setattr(strategy_next.brief_mod, "deletion_pending", lambda db, client_id: True)
+    elif stop == "stale":
+        svc.set_month(db, cid, 4, "по договору")
+    db.commit()
+    db.expire_all()
+    assert strategy_next.approve_ready(db, cid) is False
+    db.commit()
+    assert versions(db, cid)[-1].approved_sha is None and approvals(db, cid) == []
+
+
+def test_client_takes_approval_back_during_the_pass(cycle, db, monkeypatch):
+    """Клиент выключил режим между проверкой и блокировкой: план остается ждать его."""
+    cid, first = cycle
+    write(db, cid, planned(first))
+    assert tick(db) == 1
+    svc.set_approval_mode(db, cid, None, True)
+    db.commit()
+    lock, pressed = svc._lock, []
+
+    def late(session, site):
+        if not pressed:
+            pressed.append(1)
+            with session_factory()() as own:
+                svc.set_approval_mode(own, cid, None, False)
+                own.commit()
+        lock(session, site)
+
+    monkeypatch.setattr(svc, "_lock", late)
+    assert strategy_next.approve_ready(db, cid) is False
+    assert pressed and versions(db, cid)[-1].approved_sha is None
+
+
+def test_mode_belongs_to_one_client_and_keeps_current_plan(auto, db, web, tmp_path):
+    cid, row = auto
+    other = make_client(db, slug="second-shop", site="https://second-shop.ru", baseline=False)
+    r = web.put("/api/strategy/approval-mode", json={"auto": False}, headers=H)
+    assert r.status_code == 200 and r.json()["auto_approve"] is False
+    assert r.json()["strategy"]["approved"] is True  # согласованный план действует
+    db.expire_all()
+    assert svc.auto_approves(db, other) and not svc.auto_approves(db, cid)
+    assert web.put("/api/strategy/approval-mode", json={"auto": False}, headers=H).status_code == 200
+    logs = db.scalars(select(AuditLog).where(AuditLog.action == svc.APPROVAL_MODE)).all()
+    assert [(x.client_id, x.actor_role, x.detail) for x in logs] == [(cid, "client", {"auto": False})]
+    assert logs[0].actor_user_id is not None
+    write(db, cid, planned(row))
+    assert tick(db) == 1 and current(db, cid) == ("ok", 1)  # следующий план ждет клиента
+    assert web.put("/api/strategy/approval-mode", json={"auto": "нет"}, headers=H).status_code == 422
+
+
+def test_client_edits_plan_approved_by_the_system(auto, db, web):
+    """Отклонение действует сразу, замена входит в следующую версию, система ее согласует."""
+    cid, row = auto
+    keys = row.result["month_plan"]["topics"]
+    spare = web.get("/api/strategy").json()["strategy"]["plan"]["reserve"]
+    web.post("/api/strategy/topics/reject", json={"key": keys[0], "reason": "не наше"}, headers=H)
+    db.expire_all()
+    assert [t["key"] for t in svc.approved_plan(db, cid)["topics"]] == keys[1:]
+    assert web.post("/api/strategy", headers=H).status_code == 201
+    assert web.post("/api/strategy/topics/swap", json={"key": keys[1], "with_key": spare[1]}, headers=H).status_code == 200
+    assert web.post("/api/strategy", headers=H).status_code == 201
+    assert counts(db)["counts"]["plan_approved"] == 1
+    now = [t["key"] for t in svc.approved_plan(db, cid)["topics"]]
+    assert set(now) == {spare[0], spare[1], keys[2]}
+
+
+def test_outdated_system_draft_is_rebuilt(cycle, db):
+    """Потолок сменился, пока черновик ждал клиента: согласовать его нельзя, система собирает новый."""
+    cid, first = cycle
+    write(db, cid, planned(first))
+    assert tick(db) == 1
+    svc.set_month(db, cid, 4, "по договору")
+    db.commit()
+    assert tick(db) == 1 and [v.version for v in versions(db, cid)] == [1, 2, 3]
+    assert tick(db) == 0
+    # клиент начал менять темы: его экран не трогаем
+    draft = versions(db, cid)[-1]
+    svc.reject(db, cid, None, draft.result["month_plan"]["topics"][0], "")
+    db.commit()
+    assert tick(db) == 0
+    svc.set_approval_mode(db, cid, None, True)  # согласует система: собирает и согласует сама
+    db.commit()
+    assert tick(db) == 1 and current(db, cid) == ("ok", 4)
+
+
+def test_outdated_version_built_by_the_client_stays(cycle, db):
+    """Клиент согласует планы сам и сам собрал версию: устаревшую пересобирает он, а не сервер у него за спиной."""
+    cid, first = cycle
+    write(db, cid, planned(first))
+    owner = db.scalar(select(Membership.user_id).where(Membership.client_id == cid))
+    svc.build(db, cid, owner)
+    svc.set_month(db, cid, 4, "по договору")
+    db.commit()
+    assert tick(db) == 0 and [v.version for v in versions(db, cid)] == [1, 2]
+    svc.set_approval_mode(db, cid, None, True)
+    db.commit()
+    assert tick(db) == 1 and current(db, cid) == ("ok", 3)
+
+
+def test_topics_refused_by_echo_ai_are_not_a_reason_to_build(auto, db):
+    cid, row = auto
+    write(db, cid, planned(row))
+    site = svc.site_of(db, cid)
+    for q in set(QUERIES) - set(planned(row)):
+        db.add(StrategyTopicReview(client_id=cid, site_id=site.id, topic_key=svc.st.topic_key(q), query=q,
+                                   decision="refuse", reason="не подходит", decided_at=PAST))
+    db.commit()
+    assert not is_due(db, cid)
+
+
+@pytest.mark.parametrize("case", ["rejected", "pinned", "bad_topics"])
+def test_topics_without_an_article_do_not_take_places(web, db, gw, monkeypatch, tmp_path, case):
+    """Самопроверка PR 1267: такие темы занимали весь план, и следующий не собирался никогда."""
+    cid = prepare(web, db, gw, monkeypatch)
+    deliver(db, tmp_path, cid)
+    [row] = versions(db, cid)
+    old = planned(row)
+    left = sorted(set(QUERIES) - set(old))
+    if case == "rejected":
+        write(db, cid, old, published=False)
+        for a in db.scalars(select(Article).where(Article.client_id == cid)):
+            a.status = "rejected"
+    elif case == "pinned":  # клиент заменил все три темы, статьи по выбранным написаны
+        site = svc.site_of(db, cid)
+        for i, q in enumerate(old):
+            db.add(StrategyTopicPin(client_id=cid, site_id=site.id, topic_key=svc.st.topic_key(q), query=q,
+                                    replaces_key="было%d" % i, replaces_query="было%d" % i, slot=i, pinned_at=PAST))
+        write(db, cid, old)
+    else:  # статьи нет, а описание актива у тем плана слишком короткое: автору они не уйдут
+        ts = svc.topic_set_of(db, cid, svc.site_of(db, cid))
+        ts.topics = [{**t, "asset": "таблица"} if t["query"] in old else t for t in ts.topics]
+        db.delete(row)
+    db.commit()
+    assert tick(db) == 1
+    assert sorted(fresh(versions(db, cid)[-1])) == left
+    assert current(db, cid)[0] == "ok"
+
+
+def test_open_pin_keeps_its_place(auto, db):
+    """Замена, по которой статья еще не написана, держит место; статья, вышедшая до замены, ее не отменяет."""
+    cid, row = auto
+    site, q = svc.site_of(db, cid), planned(row)[0]
+    db.add(StrategyTopicPin(client_id=cid, site_id=site.id, topic_key=svc.st.topic_key(q), query=q, replaces_key="было",
+                            replaces_query="было", slot=0, pinned_at=datetime.now(UTC) + timedelta(hours=1)))
+    db.commit()
+    assert list(svc._open_pins(db, cid, site)) == [svc.st.topic_key(q)]
+    write(db, cid, [q])
+    assert list(svc._open_pins(db, cid, site)) == [svc.st.topic_key(q)]
+
+
+def test_digest_is_silent_when_the_system_approves(cycle, db):
+    cid, first = cycle
+    window = (datetime.now(UTC) - timedelta(days=1), datetime.now(UTC))
+    write(db, cid, planned(first))
+    assert tick(db) == 1
+    assert len(digest.collect(db, cid, ["awaiting"], *window)) == 1
+    svc.set_approval_mode(db, cid, None, True)
+    db.commit()
+    assert digest.collect(db, cid, ["awaiting"], *window) == []
+
+
+@pytest.mark.parametrize("mode", [True, False])
+def test_team_sees_who_acts(cycle, db, mode):
+    cid, first = cycle
+    write(db, cid, planned(first))
+    first.approved_sha = first.approved_at = None
+    svc.set_approval_mode(db, cid, None, mode)
+    db.commit()
+    plan = next(s for s in strategy_steps.screen(db, cid)["steps"] if s["key"] == "plan")
+    assert (plan["code"], plan["who"]) == ("not_approved", "system" if mode else "client")

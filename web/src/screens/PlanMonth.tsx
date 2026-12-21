@@ -97,12 +97,12 @@ function Why({ t, services }: { t: StrategyTopic; services: string | null }) {
   );
 }
 
-function SwapPanel({ topic, reserve, busy, onSwap, onClose }: { topic: StrategyTopic; reserve: StrategyTopic[]; busy: boolean; onSwap: (withKey: string) => void; onClose: () => void }) {
+function SwapPanel({ topic, reserve, auto, busy, onSwap, onClose }: { topic: StrategyTopic; reserve: StrategyTopic[]; auto: boolean; busy: boolean; onSwap: (withKey: string) => void; onClose: () => void }) {
   const [pick, setPick] = useState<string>("");
   return (
     <div className="stack" data-testid="swap-panel">
       <p className="small">
-        Заменить «{topic.query}» темой из резерва. Выбранная тема встанет на то же место, а замененная будет отклонена. План после этого соберется заново, и выбранная тема войдет в него только после того, как вы согласуете новый план.
+        Заменить «{topic.query}» темой из резерва. Выбранная тема встанет на то же место, а замененная будет отклонена. План после этого соберется заново, и выбранная тема войдет в него только после того, как {auto ? "новый план будет согласован: это мы сделаем сами" : "вы согласуете новый план"}.
       </p>
       {reserve.length === 0 ? (
         <p className="small muted">В резерве нет тем: допущенных тем не больше, чем влезает в план.</p>
@@ -180,7 +180,7 @@ export default function PlanMonth({ data, owner, act, busy, held = false }: {
   const close = () => setPanel(null);
   const swap = (key: string, withKey: string) => {
     close();
-    // замена делает версию устаревшей: сразу собираем новую, чтобы клиент увидел итоговый план и мог его согласовать
+    // замена делает версию устаревшей: сразу собираем новую, чтобы клиент увидел итоговый план, а его могли согласовать
     act(() => api.swapStrategyTopic(key, withKey).then(() => api.buildStrategy().catch(() => api.getStrategy())));
   };
   return (
@@ -281,7 +281,7 @@ export default function PlanMonth({ data, owner, act, busy, held = false }: {
                     <tr data-panel={open}>
                       <td colSpan={5} className="wide">
                         {open === "swap" ? (
-                          <SwapPanel topic={t} reserve={reserve} busy={busy} onSwap={(w) => swap(t.key, w)} onClose={close} />
+                          <SwapPanel topic={t} reserve={reserve} auto={data.auto_approve === true} busy={busy} onSwap={(w) => swap(t.key, w)} onClose={close} />
                         ) : (
                           <NotePanel
                             topic={t}
@@ -314,7 +314,7 @@ export default function PlanMonth({ data, owner, act, busy, held = false }: {
               <>
                 <p className="small muted">
                   {plural(reserve.length, "Эта тема допущена", "Эти темы допущены", "Эти темы допущены")}, но в план месяца не вошли.{" "}
-                  {owner && (plan.swap ? "Любую можно поставить вместо темы плана кнопкой «Заменить»." : "Заменить тему можно до согласования плана, когда версия актуальна.")}
+                  {owner && (plan.swap ? "Любую можно поставить вместо темы плана кнопкой «Заменить»." : data.auto_approve ? "Заменить тему можно, когда версия плана актуальна: соберите стратегию заново." : "Заменить тему можно до согласования плана, когда версия актуальна.")}
                 </p>
                 <ul className="small" style={{ margin: 0, paddingLeft: 16 }}>
                   {reserve.map((t) => (

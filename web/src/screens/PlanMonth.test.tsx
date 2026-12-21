@@ -1,4 +1,4 @@
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 import { describe, expect, it, vi } from "vitest";
@@ -290,6 +290,17 @@ describe("План месяца клиента", () => {
     expect(reserve.textContent).toContain("Резерв тем (2)");
     expect(reserve.textContent).toContain("диван угловой");
     expect(reserve.textContent).toContain("Заменить тему можно до согласования плана");
+  });
+
+  it("планы согласует система: замена и резерв не просят согласовать план", async () => {
+    const user = userEvent.setup();
+    show({ getStrategy: vi.fn().mockResolvedValue(state({ auto_approve: true }, planView(), true)) });
+    await screen.findByRole("table", { name: "План месяца" });
+    await user.click(within(row("b")).getByRole("button", { name: "Заменить" }));
+    expect((await screen.findByTestId("swap-panel")).textContent).toContain("новый план будет согласован: это мы сделаем сами");
+    cleanup();
+    show({ getStrategy: vi.fn().mockResolvedValue(state({ auto_approve: true }, planView({ swap: false }), true)) });
+    expect((await screen.findByTestId("reserve")).textContent).toContain("соберите стратегию заново");
   });
 
   it("отклоненная тема: «Вернуть» работает, как прежде", async () => {

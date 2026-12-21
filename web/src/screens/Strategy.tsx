@@ -151,13 +151,14 @@ function Body({ data, owner, team, act, busy, held }: {
   const r = s.result;
   const byKey = new Map(r.topics.map((t) => [t.key, t]));
   const planTopics = r.month_plan.topics.map((k) => byKey.get(k)).filter((t): t is StrategyTopic => !!t);
-  const canApprove = owner && !s.approved && data.stale.length === 0 && r.month_plan.status === "ok";
+  const auto = data.auto_approve === true;
+  const waits = !s.approved && data.stale.length === 0 && r.month_plan.status === "ok";
   const noBrief = briefEmpty(r.goals);
   return (
     <div className="stack-lg">
       {data.stale.length > 0 && (
         <Banner kind="warn">
-          После сборки версии {s.version}: {staleText(data.stale)}.{owner && " Соберите стратегию заново, чтобы увидеть и согласовать актуальный план."}
+          После сборки версии {s.version}: {staleText(data.stale)}.{owner && (auto ? " Соберите стратегию заново, чтобы увидеть актуальный план: согласуем его сами." : " Соберите стратегию заново, чтобы увидеть и согласовать актуальный план.")}
         </Banner>
       )}
       {noBrief && !held && (
@@ -231,7 +232,7 @@ function Body({ data, owner, team, act, busy, held }: {
               {r.month_plan.reason ? ` ${r.month_plan.reason.charAt(0).toUpperCase()}${r.month_plan.reason.slice(1)}.` : ""}
             </p>
             {owner && <p className="small muted">
-              Лишнюю тему уберите кнопкой «Отклонить», вместо нее можно взять тему из резерва («Заменить»), а свое замечание к теме оставьте в «Комментарии»: он ничего не отклоняет. Согласуйте план кнопкой под таблицей, каждую статью вы утвердите отдельно. Спрос и похожие страницы: в «Все темы по группам» ниже.
+              Лишнюю тему уберите кнопкой «Отклонить», вместо нее можно взять тему из резерва («Заменить»), а свое замечание к теме оставьте в «Комментарии»: он ничего не отклоняет. {auto ? "Согласовывать план не нужно, это мы делаем сами." : "Согласуйте план кнопкой под таблицей, каждую статью вы утвердите отдельно."} Спрос и похожие страницы: в «Все темы по группам» ниже.
             </p>}
             {held && <p className="small muted">Сохраненный план доступен для просмотра. Даты в нем могут измениться.</p>}
             <PlanMonth key={owner ? "edit" : "read"} data={data} owner={owner} held={held} act={act} busy={busy} />
@@ -240,16 +241,24 @@ function Body({ data, owner, team, act, busy, held }: {
         {s.approved ? (
           <Banner kind="info">
             <span data-generation={s.generation?.state ?? "none"}>
-              План версии {s.version} согласован {fmtDate(s.approved_at)}. {!held && generationText(s.generation, fmtDate(s.generation?.handed_at ?? null))}
+              План версии {s.version} согласован {s.approved_by_system ? "автоматически " : ""}{fmtDate(s.approved_at)}. {!held && generationText(s.generation, fmtDate(s.generation?.handed_at ?? null))}
             </span>
           </Banner>
         ) : (
-          canApprove && (
-            <div className="row">
-              <button className="btn primary" onClick={() => act(() => api.approveStrategy(s.version, s.plan_sha))}>
-                Согласовать план месяца
-              </button>
-            </div>
+          waits && auto ? (
+            !held && (
+              <Banner kind="info">
+                <span data-testid="auto-approve">Этот план согласуем сами, от вас ничего не нужно. Обычно это занимает несколько часов; анкета «О компании» должна быть подтверждена.</span>
+              </Banner>
+            )
+          ) : (
+            waits && owner && (
+              <div className="row">
+                <button className="btn primary" onClick={() => act(() => api.approveStrategy(s.version, s.plan_sha))}>
+                  Согласовать план месяца
+                </button>
+              </div>
+            )
           )
         )}
       </section>
@@ -341,13 +350,29 @@ export default function Strategy() {
               <p className="small">
                 Сайт: <strong>{data.site}</strong>.{data.topic_set || hold ? "" : " Темы готовит команда Echo AI."}
               </p>
-              {!owner && !hold && <Banner kind="info">Собирать, отклонять темы и согласовывать план может только владелец проекта.</Banner>}
+              {!owner && !hold && <Banner kind="info">{data.auto_approve ? "Собирать план и менять темы может только владелец проекта." : "Собирать, отклонять темы и согласовывать план может только владелец проекта."}</Banner>}
               {owner && !hold && (
                 <div className="row">
                   <button className="btn primary" disabled={busy || data.builds_left === 0} onClick={() => act(() => api.buildStrategy())}>
                     {data.strategy ? "Собрать заново" : "Собрать стратегию"}
                   </button>
                 </div>
+              )}
+              {owner && !hold && data.auto_approve !== undefined && (
+                <label className="check-row">
+                  <input type="checkbox" checked={data.auto_approve} disabled={busy} onChange={(e) => {
+                    const auto = e.target.checked;
+                    act(() => api.setStrategyApprovalMode(auto));
+                  }} />
+                  <span>
+                    Согласовывать планы месяца автоматически
+                    <span className="hint" style={{ display: "block" }}>
+                      {data.auto_approve
+                        ? "Новый план начинает действовать без вашего участия. Лишнюю тему можно отклонить в любой момент."
+                        : "Новый план ждет вашей кнопки «Согласовать план месяца», все темы согласуются одним нажатием. До этого статьи по нему не готовятся."}
+                    </span>
+                  </span>
+                </label>
               )}
             </div>
           )}
@@ -360,7 +385,7 @@ export default function Strategy() {
                 awaiting_payment: "Сборка стратегии пока недоступна.",
                 completed: "За завершенный период стратегии нет.",
               }[hold]
-              : owner && "Нажмите «Собрать стратегию»."}</EmptyState>
+              : owner && (data.auto_approve ? "Соберем ее сами, когда будут готовы темы. Можно не ждать и нажать «Собрать стратегию»." : "Нажмите «Собрать стратегию».")}</EmptyState>
           )}
           <Body data={data} owner={owner && !hold} held={!!hold} team={team} act={act} busy={busy} />
         </div>

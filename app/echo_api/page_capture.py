@@ -364,6 +364,8 @@ class CaptureParser(html.parser.HTMLParser):
                 self.scripts += 1
             if "ld+json" in a.get("type", "").lower():
                 self._ld, self._ld_len = [], 0
+        if tag == "br" and self._has(("pre",)) and not self._hidden():
+            self._flush()
         if tag in VOID:
             return
         if tag in AUTO_CLOSE and self.open.get(tag):
@@ -457,7 +459,20 @@ class CaptureParser(html.parser.HTMLParser):
             self._li[-1]["label"] = norm(data)[:200]  # пункт меню без ссылки («Услуги» над вложенным списком)
         if self._has(("nav",)):
             return  # меню только ссылками nav: в блоки текста не идет
-        self.buf.append(data)
+        # Числа по разные стороны разметки не должны превращаться в одно
+        # число. Выделение внутри слова по-прежнему не добавляет пробел.
+        if self.buf and self.buf[-1] and self.buf[-1][-1:].isdigit() and data[:1].isdigit():
+            self._soft()
+        if self._has(("pre",)):
+            # В pre перенос строки разделяет записи прайса даже без тегов.
+            parts = re.split(r"\r\n|\r|\n", data)
+            for index, part in enumerate(parts):
+                if index:
+                    self._flush()
+                if part:
+                    self.buf.append(part)
+        else:
+            self.buf.append(data)
 
     def handle_comment(self, data):
         pass  # комментарии не захватываются

@@ -7,7 +7,7 @@ from fastapi.responses import JSONResponse, RedirectResponse, Response
 from sqlalchemy.orm import Session
 
 from echo_api import auth_service as auth
-from echo_api import mfa
+from echo_api import mfa, support
 from echo_api import threads_connection as tc
 from echo_api import threads_oauth as oauth
 from echo_api import yandex_oauth as shared
@@ -34,9 +34,15 @@ def start(cur: Current = Depends(owner), db: Session = Depends(get_db), settings
     if config is None:
         return JSONResponse({"error": "not_configured"}, status_code=503, headers=HEADERS)
     app_id, _, uri = config
-    url, nonce = oauth.start_flow(
-        app_id, uri, cur.client.id, str(cur.session.id), shared.state_key(), auth.DbNonceStore(db)
-    )
+    try:
+        tc.guard(db, cur.client.id, cur.user.id)
+        ref = f"threads|{cur.client.id}|{tc.version(db, cur.client.id)}"
+        state, nonce = shared.make_state(shared.state_key(), ref, str(cur.session.id), auth.DbNonceStore(db))
+        url = oauth.authorization_url(app_id, uri, state)
+        db.commit()
+    except oauth.ThreadsOAuthError:
+        db.rollback()
+        return JSONResponse({"error": "access_unavailable"}, status_code=409, headers=HEADERS)
     response = JSONResponse({"url": url}, headers=HEADERS)
     put_cookie(response, COOKIE, nonce, settings, CALLBACK, shared.STATE_TTL)
     return response
@@ -48,11 +54,14 @@ def _finish(request, db, settings):
         return False
     user, session, _ = found
     mfa.check_session(db, user, session)
+    if support.active(db, request, user) is not None:
+        return False
     ref = _peek_ref(request.query_params.get("state", ""))
     if not ref or not ref.startswith("threads|"):
         return False
     try:
-        project = uuid.UUID(ref.split("|", 1)[1])
+        _, project_raw, version = ref.split("|", 2)
+        project = uuid.UUID(project_raw)
     except ValueError:
         return False
     member = auth.client_for_user(db, user, project)
@@ -62,12 +71,19 @@ def _finish(request, db, settings):
     if config is None:
         return False
     app_id, secret, uri = config
-    code = oauth.finish_flow(request.query_params, request.cookies.get(COOKIE, ""), project, str(session.id),
-                             shared.state_key(), auth.DbNonceStore(db))
+    verified = shared.check_state(shared.state_key(), request.query_params.get("state", ""),
+                                  request.cookies.get(COOKIE, ""), str(session.id), auth.DbNonceStore(db))
+    if verified != ref:
+        return False
+    code = oauth.callback_code(request.query_params, request.query_params["state"])
+    tc.guard(db, project, user.id)
+    db.commit()
     short, uid = oauth.exchange_code(app_id, secret, uri, code)
     token, ttl = tc.long_token(short, secret)
     tc.verify_token(token, app_id, secret, uid)
-    tc.save(db, project, user.id, uid, token, ttl)
+    if support.active(db, request, user) is not None:
+        return False
+    tc.save(db, project, user.id, uid, token, ttl, expected_version=version)
     return True
 
 
@@ -88,5 +104,9 @@ def callback(request: Request, db: Session = Depends(get_db), settings: Settings
 
 @router.delete("")
 def disconnect(cur: Current = Depends(owner), db: Session = Depends(get_db)):
-    tc.disconnect(db, cur.client.id, cur.user.id)
+    try:
+        tc.disconnect(db, cur.client.id, cur.user.id)
+    except oauth.ThreadsOAuthError:
+        db.rollback()
+        return JSONResponse({"error": "access_unavailable"}, status_code=403, headers=HEADERS)
     return Response(status_code=204, headers=HEADERS)

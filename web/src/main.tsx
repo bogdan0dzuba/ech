@@ -8,6 +8,7 @@ import App from "./App";
 import Handoff, { isHandoffPath } from "./screens/Handoff";
 import { ToastHost } from "./ui/kit";
 import "./styles.css";
+import "./styles/v10.css";
 
 if (isHandoffPath(window.location.pathname)) {
   // задание помощнику по ссылке (docs/CONNECT-HANDOFF.md): без API, сессии и проверки входа, страница ничего не

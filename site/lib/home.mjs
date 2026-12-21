@@ -11,7 +11,7 @@ function blogTeaser(posts) {
 }
 
 // Форма бесплатного аудита по адресу сайта. Поле без name: без скрипта браузер ничего не отправит, кнопка ведет в «Контакты».
-// Скрипт /site.js запускает проверку на SITE.auditApi, показывает треть отчета и PDF; остальное после контакта
+// Скрипт /site.js запускает проверку на SITE.auditApi, показывает треть отчета и PDF; остальное после телефона
 // (окно #lead), и только если на сайте есть согласие (SITE.auditConsentVersion) и сервер принимает заявки.
 function auditForm(id) {
   return html`<form class="audit" id="${id}" action="/kontakty/" method="get" data-api="${SITE.auditApi}" data-app="${SITE.auditApi ? SITE.appUrl : ''}" data-consent="${SITE.auditConsentVersion}" data-mail="${SITE.contact.email}">
@@ -33,16 +33,12 @@ function leadDialog() {
 <form class="lead-form" method="dialog">
 <button class="lead-x" type="button" data-act="close" aria-label="Закрыть">×</button>
 <h3 id="lead-h">Полный отчет</h3>
-<p class="muted">Все найденные проблемы и что исправить в первую очередь. Пришлем туда, где вам удобнее, и откроем полный PDF здесь.</p>
-<div class="seg" role="radiogroup" aria-label="Куда прислать">
-<label><input type="radio" data-f="kind" value="telegram" checked><span>Telegram</span></label>
-<label><input type="radio" data-f="kind" value="phone"><span>Телефон</span></label>
-</div>
-<label class="sr" for="lead-contact">Telegram или телефон</label>
-<input class="fld ym-hide-content ym-disable-keys" id="lead-contact" data-f="contact" type="text" autocomplete="off" placeholder="@username или ссылка на Telegram">
+<p class="muted">После заявки скачаете полный отчет в PDF. Менеджер свяжется с вами и уточнит, куда отправить файл.</p>
+<label for="lead-contact">Номер телефона</label>
+<input class="fld ym-hide-content ym-disable-keys" id="lead-contact" data-f="contact" type="tel" inputmode="tel" autocomplete="off" maxlength="64" required placeholder="+7 999 123-45-67">
 <label class="audit-consent"><input type="checkbox" data-f="consent"> <span>Даю <a href="/soglasie/" target="_blank" rel="noopener">согласие на обработку персональных данных</a> · <a href="/politika-konfidencialnosti/" target="_blank" rel="noopener">Политика</a></span></label>
 <p class="audit-msg" role="status" aria-live="polite"></p>
-<button class="btn btn-accent btn-lg" type="submit" data-act="send">Получить полный отчет</button>
+<button class="btn btn-accent btn-lg" type="submit" data-act="send">Отправить заявку</button>
 </form>
 </dialog>`;
 }
@@ -239,9 +235,9 @@ ${r.bars !== false ? html`<div class="r-bars" aria-hidden="true"><span style="--
 
 const FAQ = [
   ['Что такое GEO и чем оно отличается от SEO?', 'SEO помогает странице попасть в поисковую выдачу. GEO помогает сайту попасть в ответ нейросети: Алисы, ГигаЧата, ChatGPT, Claude. Нейросети отвечают по страницам, которые могут прочитать и которым доверяют, поэтому основа одна: полезные статьи с фактами, источниками и понятной структурой.'],
-  ['Что входит в бесплатный аудит?', 'Проверка того, что видно снаружи: открывается ли сайт, HTTPS, robots.txt, карта сайта, закрыт ли сайт от роботов, Яндекс Метрика и движок сайта. Часть отчета видна сразу, полный отчет пришлем туда, куда вам удобнее: в Telegram или по телефону.'],
-  ['Нужна ли регистрация?', 'Нет. Достаточно адреса сайта. Контакт нужен только для полного отчета, и только с вашего согласия.'],
-  ['Сколько это стоит?', 'Стоимость зависит от сайта и каналов, поэтому называем ее после бесплатного аудита. До этого вы ничего не платите.'],
+  ['Что входит в бесплатный аудит?', 'Проверяем доступность сайта, HTTPS, правила для поисковых роботов, карту сайта и страницы. Часть отчета открывается после проверки. Когда прием заявок открыт, для полного отчета в PDF можно оставить номер телефона и дать согласие на обработку данных.'],
+  ['Нужна ли регистрация?', 'Для бесплатного аудита достаточно адреса сайта. Кабинет доступен клиентам Echo AI с оплаченным доступом.'],
+  ['Сколько это стоит?', 'Аудит и полный отчет бесплатны. Стоимость услуг для сайта обсуждается отдельно.'],
   ['Сколько статей в месяц?', 'Столько, сколько в вашем тарифе. В план входят только темы, которые прошли проверку: слабую статью ради числа не публикуем.'],
   ['Кто пишет статьи?', 'Черновик готовит нейросеть по вашему брифу, затем статья проходит проверки на пользу, факты, цены и повторы. Факты берем только из брифа, цены только из вашего файла цен. Публикуется только то, что вы согласовали.'],
   ['Куда публикуются статьи?', 'На ваш сайт: WordPress напрямую, для Тильды и сайтов без такой возможности на блог на поддомене. Анонсы идут в Telegram, ВКонтакте, MAX, Одноклассники, Дзен, VC.ru и на другие площадки. Telegram уже работает автоматически, ВКонтакте, MAX и Одноклассники подключаем, в Дзен и VC.ru пока публикуем вручную.'],

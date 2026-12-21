@@ -12,12 +12,14 @@
 import hashlib
 import re
 import unicodedata
+import uuid
 from urllib.parse import urlsplit
 
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
+from echo_api import domain_moves
 from echo_api.brief import PUBLIC_REPO_CLIENTS
 from echo_api.models import Article, BriefExport, Client, ClientBlog, PlatformAuditLog, Site
 
@@ -51,6 +53,12 @@ def blocker(db: Session, client: Client) -> str | None:
         # папка клиента лежит в публичном репозитории ech (решение 83): правило любого такого клиента, а не «нашего»;
         # уходит вместе с переносом его содержимого в ech-content (решение 99, Issue #440)
         return "slug_public_repo"
+    # Подготовка выдачи сверяет первоначальные slug и имя карточки. Ручная смена slug между подготовкой и
+    # выдачей сделала бы карточку недоступной для активации. В выдаче событие activate записывается и
+    # сбрасывается в БД до автоматического имени, поэтому открытой подготовки к тому моменту уже нет.
+    if db.scalar(domain_moves.open_preparations().where(
+            PlatformAuditLog.object_id == str(client.id)).limit(1)) is not None:
+        return "slug_domain_move_pending"
     if db.scalar(select(Article.id).where(Article.client_id == client.id).limit(1)) is not None:
         return "slug_has_articles"
     if db.scalar(select(ClientBlog.id).where(ClientBlog.client_id == client.id).limit(1)) is not None:
@@ -81,10 +89,13 @@ def _was_used_by_other(db: Session, client_id, slug: str) -> bool:
 
 
 def blocked_ids(db: Session, ids: list) -> dict:
-    """Для страницы списка клиентов: {id: код причины}. Те же правила, что blocker, тремя запросами на страницу."""
+    """Для списка клиентов возвращает {id: код причины} по правилам blocker без запроса на каждого клиента."""
     out: dict = {}
     if not ids:
         return out
+    pending = domain_moves.open_preparations().with_only_columns(PlatformAuditLog.object_id)
+    for target in db.scalars(pending.where(PlatformAuditLog.object_id.in_([str(cid) for cid in ids]))):
+        out[uuid.UUID(target)] = "slug_domain_move_pending"
     for code, query in (
         ("slug_has_articles", select(Article.client_id).where(Article.client_id.in_(ids))),
         ("slug_has_blog", select(ClientBlog.client_id).where(ClientBlog.client_id.in_(ids))),

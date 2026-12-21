@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
 import { describe, expect, it, vi } from "vitest";
 import { ApiProvider } from "../api/context";
@@ -70,6 +70,43 @@ const mount = (api: Record<string, unknown>, path = "/admin/clients") =>
 const openCard = (row: ReturnType<typeof item>, extra: Record<string, unknown> = {}, over = {}) =>
   mount({ getClientOverview: vi.fn().mockResolvedValue(card(row, over)), ...extra }, `/admin/clients/${row.id}`);
 
+it("после удаления источника позволяет только отменить переход из целевой карточки", async () => {
+  const row = item("target", { domain_move: "pending", site_url: null, owner: null, stage: "registered" });
+  const me = {
+    user: { id: "u", display_name: "И", yandex_login: "i", email: null, yandex_linked: true },
+    client: { id: "c", name: "К", slug: "k" }, platform_role: "admin",
+    membership_role: "owner", admin_sections: ["clients", "finance"], connections: [], site: null,
+  };
+  const pending = { id: row.id, url: "" };
+  const getDomainMove = vi.fn().mockResolvedValue({ available: false, pending });
+  const cancelDomainMove = vi.fn().mockResolvedValue(pending);
+  const activateDomainMove = vi.fn();
+  render(
+    <ApiProvider api={{ ...noDeletions, me: vi.fn().mockResolvedValue(me),
+      getClientOverview: vi.fn().mockResolvedValue(card(row)), listPaymentClients: vi.fn().mockResolvedValue({ total: 0, items: [] }),
+      getDomainMove, cancelDomainMove, activateDomainMove } as unknown as Api}>
+      <SessionProvider>
+        <MemoryRouter initialEntries={["/admin/clients/target"]}>
+          <Routes><Route path="/admin/clients/*" element={<Clients />} /></Routes>
+        </MemoryRouter>
+      </SessionProvider>
+    </ApiProvider>,
+  );
+  fireEvent.click(await screen.findByRole("button", { name: "Проверить переход" }));
+  expect(getDomainMove).toHaveBeenCalledWith(row.id);
+  expect(screen.queryByRole("button", { name: "Выдать доступ" })).toBeNull();
+  expect(screen.queryByRole("link", { name: /Запишите фактическую оплату/ })).toBeNull();
+  expect(screen.queryByRole("link", { name: /Назначьте тариф/ })).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Отменить подготовку" }));
+  expect(cancelDomainMove).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole("button", { name: "Подтвердить отмену" }));
+  await screen.findByText(/Подготовка отменена/);
+  expect(cancelDomainMove).toHaveBeenCalledWith(row.id, {
+    expected_url: "", project_id: row.id, url: "", confirmed: true,
+  });
+  expect(activateDomainMove).not.toHaveBeenCalled();
+});
+
 describe("Клиенты: список", () => {
   it("основное сразу: компания, домен, почта, способ входа, этап, источники, публикация", async () => {
     const row = item("1", { name: "Вентпром", site_url: "https://www.vent.ru/", stage: "analytics_connected", sources: { metrika: "ok", webmaster: "stale", gsc: "problem", ga4: "off" }, publish: "connected", plan: { title: "Старт" }, last_activity_at: new Date().toISOString() });
@@ -130,6 +167,27 @@ describe("Клиенты: список", () => {
     fireEvent.click(screen.getByRole("button", { name: "Сбросить поиск и фильтры" }));
     expect(await screen.findByText("Клиент 1")).toBeTruthy();
     expect(screen.getByTestId("where").textContent).toBe("/admin/clients");
+  });
+
+  it("после Enter отложенный поиск не заменяет следующую навигацию", async () => {
+    mount({ listClients: vi.fn().mockResolvedValue(list([item("1")])) });
+    await screen.findByText("Клиент 1");
+    vi.useFakeTimers();
+    try {
+      fireEvent.change(screen.getByRole("searchbox"), { target: { value: "vent" } });
+      await act(async () => { fireEvent.submit(screen.getByRole("search")); });
+      expect(screen.getByTestId("where").textContent).toBe("/admin/clients?q=vent");
+      await act(async () => {
+        fireEvent.change(screen.getByLabelText("Сортировка"), { target: { value: "email:asc" } });
+      });
+      const address = screen.getByTestId("where");
+      expect(address.textContent).toContain("sort=email%3Aasc");
+      await act(async () => { await vi.advanceTimersByTimeAsync(500); });
+      expect(address.textContent).toContain("sort=email%3Aasc");
+      expect(address.textContent).toContain("q=vent");
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("фильтры по этапу, вниманию и почте, счетчики; сортировка", async () => {

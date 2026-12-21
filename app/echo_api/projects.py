@@ -13,7 +13,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from echo_api import auth_service as svc
-from echo_api import client_slug
+from echo_api import client_slug, domain_moves
 from echo_api.models import AppUser, AuditLog, Client, Membership, Site
 
 HEADER = "X-Echo-Project"  # выбор проекта вкладкой: приоритетный, на каждый запрос
@@ -82,9 +82,22 @@ def view(client: Client, role: str, url: str | None, current_id: uuid.UUID | Non
 
 
 def listing(db: Session, user: AppUser, current_id: uuid.UUID) -> list[dict]:
+    from echo_api import work_access
+
     items = memberships(db, user)
     urls = site_urls(db, [c.id for c, _ in items])
-    return [view(c, r, urls.get(c.id), current_id) for c, r in items]
+    strict = work_access.enforcing()
+    result = []
+    for client, role in items:
+        item = view(client, role, urls.get(client.id), current_id)
+        if strict and role == "owner":
+            item["promotion"] = work_access.project_state(db, client.id)
+        elif strict and role == "member" and client.id == current_id:
+            # Участнику сообщаем только об остановке. Сдача оплаченного остатка продолжается.
+            if work_access.project_state(db, client.id) not in {"enabled", "finishing"}:
+                item["promotion"] = "paused"
+        result.append(item)
+    return result
 
 
 def clean_name(text: str) -> str:
@@ -110,6 +123,20 @@ def site_taken(db: Session, user: AppUser, site_url: str, own_id: uuid.UUID | No
 
     Вызывать после блокировки строки человека (create, put_site): иначе две правки в разных проектах обходят правило.
     """
+    if reserved(db, user, site_url):
+        # После возврата владельца старый резерв не должен мешать настройке уже занятого им домена.
+        stored = db.scalar(select(Site.url).where(Site.client_id == own_id)) if own_id else None
+        if not stored or _host(stored) != _host(site_url):
+            return True
+    return existing_site(db, user, site_url, own_id)
+
+
+def reserved(db, user, site_url, *, exclude=None) -> bool:
+    stamp = domain_moves.digest(_host(site_url))
+    return any(e.detail.get("host_stamp") == stamp for e in domain_moves.reservations(db, user.id, exclude=exclude))
+
+
+def existing_site(db, user, site_url, own_id=None) -> bool:
     mine = [c.id for c, _ in memberships(db, user) if c.id != own_id]
     return any(_host(u) == _host(site_url) for u in site_urls(db, mine).values())
 
@@ -124,7 +151,7 @@ def create(db: Session, user: AppUser, name: str, site_url: str | None) -> Clien
         db.execute(select(AppUser.id).where(AppUser.id == user.id).with_for_update())
         owned = db.scalar(select(func.count()).select_from(Membership).where(
             Membership.user_id == user.id, Membership.role == "owner"))
-        if owned >= MAX_OWNED:
+        if owned + len(domain_moves.reservations(db, user.id)) >= MAX_OWNED:
             db.rollback()
             raise ProjectError("project_limit")
         if site_url is not None:

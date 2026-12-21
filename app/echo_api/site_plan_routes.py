@@ -36,6 +36,8 @@ def run_plan(cur: Current = Depends(owner), db: Session = Depends(get_db), tools
     if not svc.try_acquire():  # слот процесса занят до запроса к базе: у клиента лимит не тратится
         return JSONResponse({"error": "busy"}, status_code=503, headers={"Retry-After": "30"})
     claim = svc.start(db, cur.client.id, site, tools, runner)
+    if claim.kind == "unavailable":
+        return JSONResponse({"error": "work_unavailable"}, status_code=403)
     if claim.kind == "limited":
         return JSONResponse({"error": "rate_limited", "retry_after": claim.retry_after}, status_code=429,
                             headers={"Retry-After": str(claim.retry_after)})

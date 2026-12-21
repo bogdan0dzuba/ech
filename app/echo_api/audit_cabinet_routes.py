@@ -51,7 +51,7 @@ def _totals(row: AuditReport):
     if row.status != "done" or not row.result:
         return None
     # итоги закрытого отчета: те же, что в его карточке (`hidden`, `shown` считаются по открытой трети)
-    data = audit_checks.full(row.result) if row.lead_at is not None else audit_checks.preview(row.result)
+    data = audit_checks.full(row.result) if audit_service.lead_is_current(row) else audit_checks.preview(row.result)
     return data.get("totals")
 
 
@@ -59,7 +59,7 @@ def _scores(row: AuditReport):
     """Оценки SEO и GEO (контракт v2) для списка; None, пока отчет не готов. Оценка по всем проверкам, как в карточке."""
     if row.status != "done" or not row.result:
         return None
-    return audit_checks.summary(row.result, row.lead_at is not None)["scores"]
+    return audit_checks.summary(row.result, audit_service.lead_is_current(row))["scores"]
 
 
 def summary(row: AuditReport) -> dict:
@@ -74,7 +74,7 @@ def summary(row: AuditReport) -> dict:
 def detail(db: Session, row: AuditReport) -> dict:
     """Вид отчета для владельца: тот же, что у посетителя (audit_service.view, поэтому расширения контракта доезжают
     сами), но без ключа и без данных заявки. Решение 59 действует всегда: полный отчет (`full`) только после того, как
-    оставлен контакт (`lead_at`), иначе открытая треть (`preview`) и `locked: true`. Привязка к кабинету полный отчет
+    оставлен контакт и действует срок заявки, иначе открытая треть (`preview`) и `locked: true`. Привязка к кабинету полный отчет
     не открывает: контакт нужен, чтобы с клиентом можно было связаться (решение 70). Строка отцепляется от сессии
     перед правкой ключа: изменения в базу не пишутся."""
     db.refresh(row)  # после отката в _reap_one поля сброшены: читаем их до отцепления
@@ -147,7 +147,8 @@ def report(report_id: str, cur: Current = Depends(current), db: Session = Depend
 
 
 @router.get("/reports/{report_id}/pdf")
-def report_pdf(report_id: str, cur: Current = Depends(current), db: Session = Depends(get_db)):
+def report_pdf(report_id: str, cur: Current = Depends(current), db: Session = Depends(get_db),
+               scope: audit_service.PdfScope | None = None):
     try:
         row = _own(db, cur, report_id)
         if row.status != "done" or not row.result:
@@ -155,9 +156,9 @@ def report_pdf(report_id: str, cur: Current = Depends(current), db: Session = De
         wait = pdf_limiter.allow(str(cur.user.id))
         if wait is not None:
             raise AuditError("rate_limited", 429, retry_after=wait)
+        row, unlocked = audit_service.pdf_report(db, row.id, scope, client_id=cur.client.id)
     except AuditError as exc:
         return _error(exc)
-    unlocked = row.lead_at is not None  # как у публичного PDF: до заявки только открытая треть
     data = audit_checks.full(row.result) if unlocked else audit_checks.preview(row.result)
     # контракт v2 (решение 71): оценки и страницы в PDF те же, что у публичного PDF этого отчета
     content = audit_pdf.render(audit_service.display_domain(row.host), audit_service._iso(row.checked_at),
@@ -165,4 +166,4 @@ def report_pdf(report_id: str, cur: Current = Depends(current), db: Session = De
                                pages=audit_checks.pages(row.result, unlocked))
     return Response(content, media_type="application/pdf", headers={
         "Content-Disposition": 'attachment; filename="echo-ai-audit-%s.pdf"' % row.host,
-        "X-Content-Type-Options": "nosniff"})
+        "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"})

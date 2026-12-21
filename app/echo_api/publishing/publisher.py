@@ -44,7 +44,7 @@ from datetime import UTC, datetime, timedelta
 from sqlalchemy import and_, case, distinct, func, or_, select, text, update
 from sqlalchemy.orm import Session, aliased
 
-from echo_api import publish_pace, service_hold, site_baseline
+from echo_api import publish_pace, service_hold, site_baseline, work_access
 from echo_api.models import (
     Article,
     ArticleMedia,
@@ -740,6 +740,8 @@ class Publisher:
             if (art is None or art.client_id != client_id or art.withdrawn_at is not None or art.status != "approved"
                     or art.approved_sha256 is None or art.approved_sha256 != art.content_sha256):
                 return None
+            if not work_access.allows(db, client_id, "merge"):
+                return None
             access = repo_access.get(db, client_id)
             return access.auto_merge_at if repo_access.auto_merge_on(access) else None
 
@@ -949,6 +951,9 @@ class Publisher:
                           Publication.channel)
                 .execution_options(populate_existing=True)
             ).all()
+            if rows and not work_access.allows(db, client_id, "publish"):
+                report.add("work_unavailable")
+                return None
             used: dict[str, int] = {}
             site_cap = publish_pace.site_limit(db, client, now) if rows else client.site_daily_limit  # решение 959
             for pub, art, var in rows:
@@ -1181,6 +1186,12 @@ class Publisher:
                              last_reason="article_page_not_ok")
                 report.add("page_not_ok")
                 return "pending"
+        # Повторно после сверки прошлой попытки и проверки страницы, прямо перед отправкой.
+        with self._sessions() as db:
+            allowed = work_access.allows(db, c.client_id, "publish")
+        if not allowed:
+            return self._outcome(c, "pending", report, last_reason="work_unavailable", attempt_id=None,
+                                 not_before=self._clock() + timedelta(minutes=5))
         try:
             post = adapter.publish(c.item)
         except NotSent as e:

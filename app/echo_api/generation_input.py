@@ -29,7 +29,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from echo_api import brief as brief_mod
-from echo_api import client_slug, pii, service_hold
+from echo_api import client_slug, pii, service_hold, service_package, work_access
 from echo_api import strategy as st
 from echo_api import strategy_service as svc
 from echo_api.models import Article, Client
@@ -61,8 +61,11 @@ MESSAGES = {
     "brief_stale": "Облачный бриф изменился после просмотра: откройте бриф клиента и одобрите новую версию.",
     "incomplete": "В облачном брифе не заполнены обязательные поля.",
     "pii_found": "В облачном брифе найдены персональные данные: исправьте бриф и одобрите его снова.",
-    "not_approved_brief": "Нет одобренного облачного брифа: владелец одобряет его на экране брифа клиента.",
+    "not_approved_brief": "Нет одобренного облачного брифа: владельцу проекта нужно подтвердить его в «О компании» "
+                          "(«Что прочтет ИИ-автор»), при прежней анкете в «Брифе о компании».",
     "deletion_pending": "По клиенту есть заявка на удаление данных: бриф за пределы России не выгружается.",
+    "delivery_full": "Срок тарифа истек. На весь оплаченный остаток уже есть статьи в очереди.",
+    "work_unavailable": "Работы по сайту недоступны. Проверьте статус сайта, тариф и оплаченный период.",
     "service_hold": "Обслуживание клиента остановлено (заявка на удаление данных, статус аккаунта или сайт отключен "
                     "владельцем): план и бриф для генерации не выгружаются.",
 }
@@ -183,6 +186,9 @@ def prepare(db: Session, client: Client) -> dict:
         # приостановка, закрытие, удаление (#627): задания для генерации не собираются. Заявка на удаление отказывает
         # на шаге брифа своим кодом deletion_pending (решение 79): тот же результат, прежний код сохранен
         raise GenerationError("service_hold", hold=reason)
+    today = service_package.today()
+    if not work_access.allows(db, client.id, "generate", on=today):
+        raise GenerationError("work_unavailable")
     plan = svc.approved_plan(db, client.id)
     if plan["status"] != "ok":
         raise GenerationError(plan["reason"])
@@ -191,6 +197,15 @@ def prepare(db: Session, client: Client) -> dict:
     rows, skipped = rows_of(db, client.id, plan["topics"])
     if not rows:
         raise GenerationError("no_topics", skipped=skipped)
+    if work_access.enforcing():
+        slots = service_package.after_term_slots(db, client.id, today)
+        if slots is not None and slots < len(rows):
+            skipped.extend({"key": r["key"], "query": r["primary_query"], "kind": "delivery_limit",
+                            "reason": "После окончания срока эта тема не помещается в оплаченный остаток."}
+                           for r in rows[slots:])
+            rows = rows[:slots]
+            if not rows:
+                raise GenerationError("delivery_full", skipped=skipped)
     # после «нет тем»: нечего передавать важнее имени. Случайный slug выгрузка сама заменит читаемым из адреса сайта
     # (решение 825), отказ только когда это невозможно
     if client_slug.needs_manual(db, client):

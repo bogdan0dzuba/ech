@@ -67,7 +67,8 @@ class Base(unittest.TestCase):
         self.addCleanup(self.ledger.conn.close)
 
     def client(self, transport, at=NOON):
-        return y.SearchClient(self.ledger, 'folder1', lambda: 'key', transport=transport, clock=lambda: at)
+        return y.SearchClient(self.ledger, 'folder1', lambda: 'key', transport=transport, clock=lambda: at,
+                              authorize=lambda _: True)
 
     def fill(self, n, client_id='c1', kind='night', at=NOON - dt.timedelta(hours=1)):
         with self.ledger.transaction():
@@ -298,7 +299,8 @@ class ClientTests(Base):
     def test_key_problems_stop_before_reserve(self):
         fake = Fake()
         for source in [lambda: '', lambda: None, lambda: 1 / 0]:
-            client = y.SearchClient(self.ledger, 'folder1', source, transport=fake, clock=lambda: NOON)
+            client = y.SearchClient(self.ledger, 'folder1', source, transport=fake, clock=lambda: NOON,
+                                    authorize=lambda _: True)
             with self.assertRaisesRegex(y.SearchError, 'Ключ'):
                 client.submit('c1', 'manual', 'фраза', '225')
         self.assertEqual(self.ledger.rows(g.month_start(NOON)), [])
@@ -428,7 +430,8 @@ class CommandTests(unittest.TestCase):
         with mock.patch.object(c, 'secret', secrets.__getitem__), \
                 mock.patch.object(c, 'fetch', return_value=resource) as probe, \
                 mock.patch.object(c.yandex_search, 'SearchClient',
-                                  lambda ledger, folder, source: real_client(ledger, folder, source, transport=fake)):
+                                  lambda ledger, folder, source, **kw: real_client(ledger, folder, source,
+                                                                                 transport=fake, **kw)):
             code, out = run('serp-smoke')
         self.assertNotIn('AQVN', out)
         self.assertNotIn('b1folder', out)
@@ -496,7 +499,8 @@ class CommandTests(unittest.TestCase):
         secrets = {'YANDEX_SEARCH_API_KEY': 'k', 'YANDEX_SEARCH_FOLDER_ID': 'f1'}
         with mock.patch.object(c, 'secret', secrets.__getitem__), \
                 mock.patch.object(c.yandex_search, 'SearchClient',
-                                  lambda ledger, folder, source: real_client(ledger, folder, source, transport=fake)):
+                                  lambda ledger, folder, source, **kw: real_client(ledger, folder, source,
+                                                                                 transport=fake, **kw)):
             code, out = run('serp-poll')
         self.assertEqual(code, 0, out)
         self.assertIn('failed bad_response', out)

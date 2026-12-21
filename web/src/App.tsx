@@ -35,7 +35,7 @@ export default function App() {
         <Route element={<RequireAuth />}>
           <Route element={<Layout />}>
             <Route index element={<Home />} />
-            {/* шесть разделов меню клиента (решение 134): Главная, Аналитика, Нейросети, Статьи, Подключения, Настройки */}
+            <Route path="overview" element={<Home />} />
             <Route path="analytics" element={<Analytics />} />
             <Route path="ai" element={<AiVisibility />} />
             <Route element={<ArticlesSection />}>

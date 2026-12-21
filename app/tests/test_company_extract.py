@@ -25,9 +25,9 @@ IDS = ["%s-%s" % c if c[1] else c[0] for c in CASES]
 # инварианты (test_every_rule_fires_and_keeps_invariants).
 RULES = {
     "ld_description", "meta_description", "home_paragraph", "about_paragraph", "og_description", "home_h1",
-    "services_heading", "service_page_h1", "nav_services", "services_list", "ld_service",
+    "services_heading", "service_page_h1", "nav_services", "services_list", "ld_service", "pricing_services_list",
     "ld_area", "text_country", "text_region",
-    "price_pair", "price_line", "condition",
+    "price_pair", "price_line", "condition", "condition_pair",
     "since_year", "years_experience", "count", "staff", "capacity", "ld_founding",
     "restriction", "guarantee", "license", "achievement",
     "ymyl", "audience_markers", "tone_friendly", "tone_official", "tone_calm",
@@ -391,6 +391,72 @@ def test_recall_floor_on_corpus():
 def _page(path, body, head="", title="Проба"):
     html = "<html lang=\"ru\"><head><title>%s</title>%s</head><body>%s</body></html>" % (title, head, body)
     return page_capture.capture("https://synth.example" + path, 200, html)
+
+
+def test_deferred_pricing_list_is_scoped_to_its_offer():
+    pages = [_page("/", """<h1>Обслуживание оборудования</h1>
+        <h2>Стоимость работ</h2><p>Сервис оборудования</p><p>По запросу</p>
+        <ul><li>Диагностика оборудования</li><li>Замена деталей</li></ul>
+        <h2>Частые вопросы</h2><ul><li>Как оформить заявку?</li></ul>""")]
+    result = ce.extract(pages)
+    services = [f["value"] for f in result["facts"] if f["field"] == "services"]
+    assert services == ["Диагностика оборудования", "Замена деталей"]
+    assert any(f["field"] == "price_note" and f["value"] == "Сервис оборудования: По запросу"
+               for f in result["facts"])
+    assert _check_invariants(pages, result) == []
+
+
+def test_restrictions_keep_their_exceptions():
+    pages = [_page("/", """<h1>Ремонт техники</h1>
+        <p>Не выезжаем на дом, если оборудование снято с гарантии.</p>""")]
+    result = ce.extract(pages)
+    limits = [f["value"] for f in result["facts"] if f["rule"] == "restriction"]
+    assert limits == ["Не выезжаем на дом, если оборудование снято с гарантии"]
+    assert _check_invariants(pages, result) == []
+
+
+def test_generic_delivery_and_page_footer_do_not_become_terms():
+    pages = [_page("/", """<h1>Мастерская</h1>
+        <p>Доставка по всей стране транспортными компаниями.</p>
+        <p>Стоимость доставки от 300 рублей.</p>
+        <p>© 2026 Сервис на стадии запуска.</p>
+        <h2>Чего мы не обещаем</h2>""")]
+    result = ce.extract(pages)
+    terms = [f["value"] for f in result["facts"] if f["field"] in ("price_note", "facts")]
+    assert not any("транспортными" in t or "©" in t or "Чего мы" in t for t in terms)
+    assert any("300" in t for t in terms)
+    assert _check_invariants(pages, result) == []
+
+
+def test_company_description_ranks_relevant_paragraph_and_excludes_faq():
+    pages = [
+        _page("/", """<h1>Монтаж вентиляции</h1>
+          <p>Мы рады приветствовать посетителей нашего сайта.</p>
+          <p>Проектируем и выполняем монтаж вентиляции для зданий.</p>
+          <h2>Частые вопросы</h2><p>Монтаж вентиляции монтаж вентиляции монтаж вентиляции.</p>""",
+              title="Монтаж вентиляции"),
+        _page("/o-kompanii/", """<h1>О компании</h1>
+          <p>Добро пожаловать на наш сайт, здесь много полезной информации.</p>
+          <p>Компания занимается проектированием и монтажом вентиляции.</p>"""),
+        _page("/faq/", "<h1>Частые вопросы</h1><p>Монтаж вентиляции монтаж вентиляции.</p>"),
+    ]
+    result = ce.extract(pages)
+    descriptions = {f["rule"]: f for f in result["facts"] if f["rule"] in ("home_paragraph", "about_paragraph")}
+    assert descriptions["home_paragraph"]["value"] == "Проектируем и выполняем монтаж вентиляции для зданий."
+    assert descriptions["about_paragraph"]["value"] == "Компания занимается проектированием и монтажом вентиляции."
+    assert _check_invariants(pages, result) == []
+    assert ce.extract(pages) == result
+
+
+def test_description_ranking_improves_first_paragraph_baseline():
+    paragraphs = [
+        "Мы рады приветствовать посетителей нашего сайта.",
+        "Проектируем и выполняем монтаж вентиляции для зданий.",
+        "Здесь вы найдете полезные материалы и новости.",
+    ]
+    ranked = ce._rank_descriptions(paragraphs, ["Монтаж вентиляции"])
+    assert ranked[0] == 1  # точность первого выбора на этом примере растет с 0 до 1
+    assert ce._rank_descriptions(paragraphs, []) == [0, 1, 2]
 
 
 SYNTH = [

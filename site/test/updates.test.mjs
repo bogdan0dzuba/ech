@@ -50,6 +50,12 @@ test('страницы: раздел, методика, страница пло�
   assert.match(hub, /href="\/obnovleniya\/google\/"/);
   assert.match(hub, /href="\/obnovleniya\/yandex\/"/);
   assert.match(hub, /Последние события/);
+  assert.match(hub, /<h1>Радар <span>поиска<\/span><\/h1>/);
+  assert.match(hub, /<form class="radar-tools" hidden>/);
+  assert.match(hub, /<script src="\/radar\.js" defer>/);
+  assert.ok(existsSync(join(out, 'radar.js')));
+  assert.equal((hub.match(/<details class="radar-item /g) || []).length, loadUpdates(fixtures, { today: TODAY }).records.length);
+  assert.match(hub, /href="\/obnovleniya\/google\/#google-2026-11-core"/);
   assert.match(g, /<article class="upd" id="google-2026-11-core"/);
   assert.match(g, /data-category="core" data-importance="major" data-status="completed" data-year="2026"/);
   assert.doesNotMatch(g, /google-2026-12-draft|Черновик, который/);

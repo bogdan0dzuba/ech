@@ -360,18 +360,27 @@ def test_change_during_first_acceptance_is_respected(db, change):
     assert row is None if change == "address" else row.enabled is False
 
 
-def test_turning_off_takes_locks_in_same_order_as_site_change(owner, db):
-    """Смена адреса держит строку человека и ждет строку клиента. Выключение в это время клиента занимать не должно."""
+@pytest.mark.parametrize("rival", ["site_change", "article_decision"])
+def test_turning_off_does_not_deadlock_with_same_person_in_other_tab(owner, db, rival):
+    """Смена адреса держит строку человека и ждет строку клиента: выключение клиента занимать не должно. Решение по
+    статье держит блокировку клиента и пишет журнал со ссылкой на человека: его строку выключение запирать не должно."""
     web, client = owner
     cid, other, codes = client.id, session_factory()(), []
     try:
         other.execute(text("SET LOCAL lock_timeout = '3s'"))
-        other.execute(text("SELECT id FROM app_user FOR UPDATE"))
+        user_id = other.scalar(text("SELECT user_id FROM membership"))
+        if rival == "site_change":
+            other.execute(text("SELECT id FROM app_user FOR UPDATE"))
+        else:
+            content.lock_client(other, cid)
         worker = threading.Thread(target=lambda: codes.append(
             web.put("/api/articles/auto-accept", json={"enabled": False}, headers=HEADERS).status_code))
         worker.start()
         waited = waiting_for_lock(db)
-        other.scalar(select(Client.id).where(Client.id == cid).with_for_update())
+        if rival == "site_change":
+            other.scalar(select(Client.id).where(Client.id == cid).with_for_update())
+        else:
+            content.audit(other, cid, "article_approved", role="client", user_id=user_id, now=T0)
         other.commit()
         worker.join(30)
     finally:

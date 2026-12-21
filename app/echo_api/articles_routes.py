@@ -379,8 +379,8 @@ def turn_off_auto_accept(body: AutoAccept, cur: Current = Depends(owner), db: Se
     """Владелец проекта берет согласование статей на себя. Само обратно не включается: включает сотрудник, потому что
     выключить режим мог и он. Уже начатую отправку это не отменяет."""
     # строка человека первой, как в put_site: журнал ссылается на нее, иначе одновременная смена адреса дала бы взаимную
-    # блокировку
-    db.execute(select(AppUser.id).where(AppUser.id == cur.user.id).with_for_update())
+    # блокировку. Только KEY SHARE: решение по статье держит блокировку клиента и тоже пишет журнал с этим человеком
+    db.execute(select(AppUser.id).where(AppUser.id == cur.user.id).with_for_update(read=True, key_share=True))
     content.lock_client(db, cur.client.id)
     db.scalar(select(Client.id).where(Client.id == cur.client.id).with_for_update())
     if not _auto_accept(db, cur.client.id)["turned_off"]:

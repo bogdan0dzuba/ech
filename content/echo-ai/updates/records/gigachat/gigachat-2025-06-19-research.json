@@ -1,0 +1,21 @@
+{
+  "id": "gigachat-2025-06-19-research",
+  "platform": "gigachat",
+  "event_date": "2025-06-19",
+  "title": "GigaChat научился проводить глубокие исследования",
+  "summary": "Сбер представил режим «Провести исследование». GigaChat ищет и анализирует информацию для подробного ответа.",
+  "echo_advice": "Выберите три вопроса, по которым клиенты сравнивают поставщиков. Проверьте, какие источники приводит GigaChat и насколько точно описывает вашу компанию.",
+  "what_to_measure": "Упоминания компании и ссылки на ее страницы по одинаковому набору запросов.",
+  "source_url": "https://www.sberbank.ru/ru/sberpress/spief25/article?blockID=ffca3e27-534e-49f6-a289-f775b041d403&lang=ru&newsID=40a5111f-6a41-4603-bb90-5bc08af2a0d7&regionID=77&type=NEWS",
+  "category": "ai_search",
+  "importance": "major",
+  "status": "published",
+  "audience": "Владельцам сайтов и редакторам",
+  "interpretation_limit": "Доступность страницы не гарантирует ее цитирование.",
+  "checked_at": "2026-12-21",
+  "end_date": null,
+  "scope": "unspecified",
+  "guide_id": "ai-visibility",
+  "date_basis": "Дата публикации официального сообщения о функции.",
+  "editorial_status": "draft"
+}

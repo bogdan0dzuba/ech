@@ -11,16 +11,6 @@ function count(value: unknown): string {
     ? value.toLocaleString("ru-RU") : "нет данных";
 }
 
-function quantity(value: unknown): string {
-  return typeof value === "number" && Number.isFinite(value) && value >= 0
-    ? value.toLocaleString("ru-RU", { maximumFractionDigits: 2 }) : "нет данных";
-}
-
-function size(value: unknown): string {
-  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0
-    ? `${(value / 1024 ** 3).toLocaleString("ru-RU", { maximumFractionDigits: 2 })} ГиБ` : "нет данных";
-}
-
 function moment(value: unknown): string {
   if (typeof value !== "string" || !value) return "нет данных";
   const date = new Date(value);
@@ -61,13 +51,21 @@ export default function EngineStatus() {
         : <ErrorState title="Не удалось загрузить состояние движка" onRetry={q.retry} />)}
       {q.status === "ready" && <>
         <p className="muted">Сводка на {moment(q.data?.generated_at)}</p>
+        <div className="engine-summary">
+          {[
+            ["Активные клиенты", count(q.data?.clients?.active), "Всего клиентов · " + count(q.data?.clients?.total)],
+            ["Сайты без паузы", count(q.data?.sites?.enabled), "Уникальных доменов · " + count(q.data?.sites?.unique_domains)],
+            ["Без свежих данных", count(q.data?.sites?.without_data_24h), "Среди сайтов без паузы за 24 часа"],
+            ["Сайты с публикациями", count(q.data?.sites?.published_30d), "За последние 30 дней"],
+          ].map(([label, value, detail]) => (
+            <div className="card" key={label}><span>{label}</span><strong>{value}</strong><small>{detail}</small></div>
+          ))}
+        </div>
         <div className="engine-status-grid">
         <Metrics title="Клиенты и сайты" rows={[
           ["Клиенты всего", count(q.data?.clients?.total)],
-          ["Активные клиенты", count(q.data?.clients?.active)],
           ["Клиенты с активным подключением Яндекса", count(q.data?.connections?.yandex_active)],
           ["Сайты всего", count(q.data?.sites?.total)],
-          ["Сайты без паузы", count(q.data?.sites?.enabled)],
           ["Уникальные домены активных сайтов", count(q.data?.sites?.unique_domains)],
         ]}><Link to="/admin/clients">Все клиенты</Link></Metrics>
         <Metrics title="Свежесть аналитики" rows={[
@@ -78,7 +76,6 @@ export default function EngineStatus() {
         <Metrics title="Публикации" rows={[
           ["Статьи всего", count(q.data?.articles?.total)],
           ["Статьи с публикацией", count(q.data?.articles?.published)],
-          ["Сайты с публикациями за 30 дней", count(q.data?.sites?.published_30d)],
         ]}><Link to="/admin/attention">Публикации, требующие решения</Link></Metrics>
         <Metrics title="Очередь и ошибки" rows={[
           ["Ожидают автопубликации", count(q.data?.queue?.queued)],
@@ -86,17 +83,6 @@ export default function EngineStatus() {
           ["Неудачные публикации", count(q.data?.errors?.publications)],
           ["Ошибки сбора аналитики", count(q.data?.errors?.analytics)],
         ]} note="В ожидание входят и те записи, для которых еще не наступил срок, требуется согласование или действует пауза." />
-        <Metrics title="Мощность" rows={[
-          ["Лимит клиентов за проход публикатора", count(q.data?.capacity?.publisher_clients_per_run)],
-        ]} note="Лимит за проход не показывает фактическую скорость публикации." />
-        <Metrics title="Ресурсы сервера приложения" rows={[
-          ["Средняя нагрузка за минуту", quantity(q.data?.resources?.cpu_load_1m)],
-          ["Доступные процессоры", count(q.data?.resources?.cpu_visible)],
-          ["Доступная память", size(q.data?.resources?.ram_available_bytes)],
-          ["Всего памяти", size(q.data?.resources?.ram_total_bytes)],
-          ["Свободно на диске", size(q.data?.resources?.disk_free_bytes)],
-          ["Размер диска", size(q.data?.resources?.disk_total_bytes)],
-        ]} note="Показатели среды приложения. Доступность данных зависит от среды запуска." />
         </div>
       </>}
     </div>

@@ -103,14 +103,14 @@ export const WORK_NAV: NavItem[] = [
 /** Блок «Управление · для админов». Добавляется только для admin и super_admin. */
 export const ADMIN_NAV: NavItem[] = [
   { to: "/admin/overview", label: "Обзор бизнеса", icon: ICONS.overview, section: "finance", alternativeSections: ["clients", "leads"] },
-  { to: "/admin/engine-status", label: "Состояние движка", icon: ICONS.diag, superOnly: true },
   { to: "/admin/clients", label: "Клиенты", icon: ICONS.users, section: "clients" },
   { to: "/admin/attention", label: "Ждет решения", icon: ICONS.bell, section: "clients" },
   // правила улучшения статей на вымышленных примерах (Issue #859): раздел «Клиенты»
   { to: "/admin/article-rules", label: "Улучшение статей", icon: ICONS.log, section: "clients" },
   { to: "/admin/finance", label: "Финансы", icon: ICONS.money, section: "finance" },
-  { to: "/admin/team", label: "Команда", icon: ICONS.users, superOnly: true, section: "team" },
   { to: "/admin/leads", label: "Заявки аудита", icon: ICONS.users, section: "leads" },
+  { to: "/admin/engine-status", label: "Состояние движка", icon: ICONS.diag, superOnly: true },
+  { to: "/admin/team", label: "Команда", icon: ICONS.users, superOnly: true, section: "team" },
   { to: "/admin/audit", label: "Журнал", icon: ICONS.log, section: "audit" },
   // Один пункт с вкладками «Ключи ИИ» | «Telegram-бот» (оба в разделе ai_keys, решение 52). Старые адреса открываются.
   { to: "/admin/ai-keys", label: "Ключи и боты", icon: ICONS.key, section: "ai_keys", also: ["/admin/telegram-bot"] },
@@ -149,7 +149,7 @@ function ClientNav({ onNavigate }: { onNavigate?: () => void }) {
 const ADMIN_GROUPS = [
   { name: "Управление", paths: ["/admin/overview", "/admin/clients", "/admin/attention", "/admin/article-rules", "/admin/finance"] },
   { name: "Продажи", paths: ["/admin/leads"] },
-  { name: "Система", paths: ["/admin/team", "/admin/audit", "/admin/ai-keys", "/admin/security"] },
+  { name: "Система", paths: ["/admin/engine-status", "/admin/team", "/admin/audit", "/admin/ai-keys", "/admin/security"] },
 ];
 
 function AdminNav({ onNavigate }: { onNavigate?: () => void }) {

@@ -66,6 +66,12 @@ describe("пункт «Ключи ИИ» в меню", () => {
     expect(screen.queryByRole("link", { name: "Здоровье сайта" })).toBeNull();
   });
 
+  it("состояние движка идет в разделе системы перед командой", async () => {
+    await show("super_admin");
+    const group = screen.getByRole("group", { name: ADMIN_GROUP });
+    expect(group.textContent).toMatch(/СистемаСостояние движкаКоманда/);
+  });
+
   for (const role of ["admin", "super_admin"] as const) {
     it(`${role} видит его в сером блоке «${ADMIN_GROUP}» с замком, без слова «Админка»`, async () => {
       await show(role);

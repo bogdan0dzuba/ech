@@ -73,8 +73,8 @@ describe("Нейросети: экран", () => {
     // источника нет: подписано «Готовим», с причиной и следующим шагом, не как работающее
     const alice = document.querySelector('[data-source="yandex_alice"]') as HTMLElement;
     expect(alice.textContent).toContain("Готовим");
-    expect(alice.textContent).toContain("доступа к этим данным у нас пока нет");
-    expect(alice.textContent).toContain("От вас ничего не нужно");
+    expect(alice.textContent).toContain("Нет данных");
+    expect(alice.textContent).toContain("когда появится доступ");
   });
 
   it("вопросы не составлены: одна фраза, без нулей", async () => {
@@ -325,7 +325,7 @@ describe("Нейросети: люди из нейросетей", () => {
     const people = await section("Люди из нейросетей");
     expect(await within(people).findByText(/^Цели заявок не выбраны\./)).toBeTruthy();
     // следующий шаг: где отметить цели-заявки (Лида, 18.12)
-    expect(within(people).getByRole("link", { name: "«Настройках»" }).getAttribute("href")).toBe("/settings");
+    expect(within(people).getByRole("link", { name: "«Настройках»" }).getAttribute("href")).toBe("/settings#lead-goals");
     expect(within(people).getByText("нет данных")).toBeTruthy();
     expect(within(people).queryByRole("columnheader", { name: "Заявок" })).toBeNull();
     expect(within(people).queryByRole("columnheader", { name: "Прежний период" })).toBeNull();

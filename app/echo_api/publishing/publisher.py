@@ -202,7 +202,7 @@ class Claimed:
     prev_reconcile_after: datetime | None = None
     reconcile_errors: int = 0
     service_authorized: bool = False
-    automatic_variant: bool = False
+    automatic_versions: tuple[str, str] | None = None
 
 
 @dataclass
@@ -1053,7 +1053,8 @@ class Publisher:
                 report.add("claimed")
                 return Claimed(pub.id, client_id, attempt_id, now, pub.attempts, pub.page_checks, pub.channel, item,
                                sha, pub.reconcile_first, prev[0], prev[1], prev[2], pub.reconcile_errors,
-                               service_publication.service_approved(db, art), automatic)
+                               service_publication.service_approved(db, art),
+                               (art.content_sha256, var.content_sha256) if automatic else None)
             return None
 
     @staticmethod
@@ -1239,7 +1240,7 @@ class Publisher:
         # Повторно после сверки прошлой попытки и проверки страницы, прямо перед отправкой.
         with self._sessions() as db:
             allowed = work_access.allows(db, c.client_id, "publish")
-            if c.automatic_variant:
+            if c.automatic_versions:
                 now = self._clock()
                 pub = db.get(Publication, c.publication_id)
                 client = db.get(Client, c.client_id)
@@ -1249,6 +1250,7 @@ class Publisher:
                            and pub.status == "publishing" and pub.attempt_id == c.attempt_id
                            and client is not None and client.publishing_paused_at is None
                            and service_hold.service_hold(db, c.client_id, now) is None and not restore_guard.is_held(db)
+                           and var is not None and (art.content_sha256, var.content_sha256) == c.automatic_versions
                            and crosspost.permitted(db, art, pub, var, fit_target(adapter.target()), now))
                 if allowed:
                     # За время проверки страницы могли смениться ссылка, текст или обложка.

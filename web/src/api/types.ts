@@ -3343,7 +3343,8 @@ export type HandoffPerson = { id: string; name: string; login: string };
 export interface ProjectHandoff {
   reason: HandoffReason | null;
   owner: HandoffPerson | null;
-  /** Сервисы, подключенные личным аккаунтом сотрудника: только при reason personal_connection. */
+  /** Сервисы, подключенные личным аккаунтом сотрудника. При reason personal_connection передать нельзя, при null (человек
+   *  отключен или снят с роли) их отключит сама передача: этот список повторяется в disconnect. */
   personal: ("yandex" | "google")[];
   staff: (HandoffPerson & { problem: "project_limit" | "project_exists" | "staff_unavailable" | null })[];
 }

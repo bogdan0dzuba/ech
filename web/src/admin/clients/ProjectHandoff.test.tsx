@@ -57,13 +57,17 @@ describe("Передача проекта сотруднику", () => {
     show({ ...free, reason: "personal_connection", personal: ["yandex", "google"] });
     await click("Передать другому сотруднику");
     expect(screen.getByText(/Яндекс и Google: подключено личным аккаунтом/)).toBeTruthy();
+    expect(screen.getByText(/популярные запросы Вебмастера.*При отключении Google/)).toBeTruthy();
     expect(screen.queryByLabelText("Кому передать")).toBeNull();
   });
 
   it("ушедший сотрудник: называет сервисы, которые отключит передача, и отправляет их список", async () => {
     const { api } = show({ ...free, personal: ["google", "yandex"] });
     await choose();
-    expect(screen.getByText(/Google и Яндекс: личное подключение прежнего сотрудника отключится.*Числа Google сотрутся/)).toBeTruthy();
+    expect(screen.getByText(/Google и Яндекс: личное подключение прежнего сотрудника отключится/)).toBeTruthy();
+    expect(screen.getByText(/популярные запросы Вебмастера.*чтение статей.*не вернутся/)).toBeTruthy();
+    expect(screen.getByText(/При отключении Google его числа сотрутся/)).toBeTruthy();
+    expect(screen.queryByText(/числа тоже/)).toBeNull();
     await click("Передать проект");
     await waitFor(() => expect(api.handoffProject).toHaveBeenCalledWith("c1", expect.objectContaining({ disconnect: ["google", "yandex"] })));
   });

@@ -18,6 +18,7 @@ from sqlalchemy import func, select, text, update
 from test_publisher import make_client
 
 from echo_api import connections, repo_access, site_check
+from echo_api import github_app as app_gh
 from echo_api import site_setup as ss
 from echo_api import wp_credentials as wpc
 from echo_api import yandex_oauth as y
@@ -1722,16 +1723,18 @@ def test_visits_from_a_preview_do_not_prove_the_code(db, world, verified):
     assert "555001" in world.on_page() and ss.view(db, cid)["status"] == "done"
 
 
-@pytest.mark.parametrize("days, data", [(1, False), (8, True)])
-def test_visits_after_a_declined_request_count_when_the_preview_is_out_of_the_window(db, world, days, data):
-    """Запрос отклонили, код поставили внутрь тег-менеджера: верим визитам, когда предпросмотр вышел из срока."""
+@pytest.mark.parametrize("days, host, data", [(1, "client.example", False), (8, "client.example", True),
+                                              (1, "old.example", True)])
+def test_visits_after_a_declined_request_count_when_the_preview_is_out_of_the_window(db, world, days, host, data):
+    """Запрос отклонили, код поставили внутрь тег-менеджера: верим визитам, когда предпросмотр вышел из срока.
+    Запрос для прежнего адреса сайта к новому не относится."""
     cid, uid = repo_site(db, world)
     begin(db, cid, uid, [*ALL, "install_repo"])
     go(db, cid, world)
     world.github.close(1)
     go(db, cid, world)
     assert ops(db, cid, "install_repo")[0].status == "failed"
-    db.execute(update(SiteSetupOp).values(updated_at=func.now() - timedelta(days=days)))
+    db.execute(update(SiteSetupOp).values(updated_at=func.now() - timedelta(days=days), host=host))
     db.commit()
     world.visits[555001] = 4
     go(db, cid, world)
@@ -1782,6 +1785,33 @@ def test_needless_request_we_cannot_close_is_left_to_a_person(db, world, code):
     world.github.close(1)  # закрыл человек
     go(db, cid, world)
     assert codes(db, cid) == [] and ss.view(db, cid)["status"] == "done"
+
+
+@pytest.mark.parametrize("trouble", ["token", "site", "slots"])
+def test_needless_request_is_closed_after_a_temporary_failure(db, world, monkeypatch, trouble):
+    """Все сделали руками, а проход не дошел до запроса: «готово» не раньше, чем он закрыт."""
+    cid, uid = repo_site(db, world)
+    begin(db, cid, uid, [*ALL, "install_repo"])
+    go(db, cid, world)
+    world.html_ids, world.visits[555001] = ["555001"], 5
+    world.hosts["https:client.example:443"] = "VERIFIED"
+    with monkeypatch.context() as m:
+        if trouble == "token":
+            def fail(*a, **k):
+                raise app_gh.AppError("unavailable")
+            m.setattr(repo_access, "token_for", fail)
+        else:
+            world.github.fail = [("PATCH", r"/pulls/1$", 502)]
+            go(db, cid, world)
+            world.github.fail = []
+            if trouble == "site":
+                m.setattr(world, "probe_status", "unavailable")
+            else:
+                m.setattr(site_check, "try_acquire", lambda: False)
+        go(db, cid, world)
+        assert ss.view(db, cid)["status"] == "active" and world.github.prs[1]["state"] == "open"
+    go(db, cid, world)
+    assert ss.view(db, cid)["status"] == "done" and world.github.prs[1]["state"] == "closed"
 
 
 def test_visits_count_when_our_request_has_no_counter(db, world):
@@ -1854,8 +1884,9 @@ def test_lost_repository_access_does_not_ask_when_nothing_is_needed(db, world, m
         raise site_template.TemplateError("no_access")
 
     monkeypatch.setattr(ss, "_open_repo", lost)
+    world.visits[555001] = 5
     go(db, cid, world)
-    assert codes(db, cid) == []
+    assert codes(db, cid) == [] and ss.view(db, cid)["status"] == "done"  # доступа не будет: ждать нечего
 
 
 def test_request_accepted_while_we_close_it_is_replaced(db, world):

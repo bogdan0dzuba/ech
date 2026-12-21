@@ -270,6 +270,7 @@ class Pass:
         self.account = None  # отметка аккаунта Яндекса, чьи ответы собрал проход
         self.needs: list[dict] = []
         self.progress = self.soon = False
+        self.unsettled = False  # судьбу нашего запроса на изменение узнать не вышло: «готово» не пишем
         self.view = None  # свежая проба главной или None (нет данных)
         self.token = self.api = self.conn = None
         self.counter: int | None = site.metrika_counter_id
@@ -706,10 +707,14 @@ class Pass:
     def install(self) -> None:
         self.install_blog()
         missing = {}
+        wp, pr = self.last_op("install_wordpress"), self.last_op("install_repo")
+        open_wp = wp is not None and wp.status in OPEN
+        open_repo = pr is not None and (pr.status in OPEN or pr.status == "done" and not pr.after.get("merged"))
         found = self._found("counters").get("status")
         if self.view is None or found in (None, "no_data"):  # что стоит на сайте, неизвестно: вслепую не ставим
             if self.view is not None:
                 self.need("site_closed")
+            self.unsettled = open_repo
             return
         if self.counter is not None and not self.code_seen and not self.data_seen:
             if found == "not_determined" and not self._created_by_us():
@@ -720,9 +725,6 @@ class Pass:
             missing["yandex_verification"] = self.uin
         # запись с неизвестным исходом дочитываем, даже если код уже виден и ставить нечего; непринятый запрос тоже:
         # ненужный нужно закрыть, иначе его позднее принятие поставит второй счетчик
-        wp, pr = self.last_op("install_wordpress"), self.last_op("install_repo")
-        open_wp = wp is not None and wp.status in OPEN
-        open_repo = pr is not None and (pr.status in OPEN or pr.status == "done" and not pr.after.get("merged"))
         if not missing and not open_wp and not open_repo:
             return
         with self.factory() as db:
@@ -836,6 +838,7 @@ class Pass:
         try:
             repo, name = _open_repo(self.factory, self.deps, self.client_id)
         except site_template.TemplateError as e:
+            self.unsettled = e.code in ("unavailable", "rate_limited")  # судьбу запроса узнаем в следующий проход
             return self.need("reconnect_repo") if e.code == "no_access" and missing else None
         try:
             self._install_repo(repo, name, missing)
@@ -989,7 +992,8 @@ class Pass:
                     row.needs = self.needs
                 if not same or row.next_at != self.next_at:  # nudge во время прохода: его повода проход не видел
                     row.next_at = moment
-                elif row.data_seen_at is not None and self.wm_state == "VERIFIED" and not self.needs:
+                elif (row.data_seen_at is not None and self.wm_state == "VERIFIED" and not self.needs
+                      and not self.unsettled):
                     row.status, row.next_at, row.checks = "done", None, 0
                 else:
                     row.checks = 0 if self.progress else row.checks + 1

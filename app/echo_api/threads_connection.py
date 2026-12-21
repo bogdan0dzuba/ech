@@ -10,7 +10,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from echo_api import crypto
-from echo_api.models import AuditLog, Client, Connection, Membership, now
+from echo_api.models import AuditLog, Client, Connection, DeletionRequest, Membership, now
 from echo_api.threads_oauth import ThreadsOAuthError
 
 PROVIDER = "threads"
@@ -99,15 +99,31 @@ def _audit(db, client_id, user_id, action):
     db.add(AuditLog(client_id=client_id, actor_user_id=user_id, actor_role="client", action=action, detail={}))
 
 
-def save(db, client_id, user_id, uid, token, ttl):
-    # Блокировка клиента защищает также первое создание строки от гонки.
-    db.execute(select(Client.id).where(Client.id == client_id).with_for_update())
+def version(db, client_id):
+    row = get(db, client_id)
+    return row.updated_at.isoformat() if row else "none"
+
+
+def guard(db, client_id, user_id, allow_deleting=False):
+    client = db.scalar(select(Client).where(Client.id == client_id).with_for_update()
+                       .execution_options(populate_existing=True))
     role = db.scalar(select(Membership.role).where(
         Membership.client_id == client_id, Membership.user_id == user_id
     ).with_for_update())
-    if role != "owner":
+    if client is None or client.status == "deleted" or role != "owner":
         raise ThreadsOAuthError("права владельца изменились")
+    if not allow_deleting and db.scalar(select(DeletionRequest.id).where(
+        DeletionRequest.client_id == client_id, DeletionRequest.status.in_(("new", "approved"))
+    ).limit(1)) is not None:
+        raise ThreadsOAuthError("удаление клиента начато")
+
+
+def save(db, client_id, user_id, uid, token, ttl, expected_version=None):
+    # Блокировка клиента защищает также первое создание строки от гонки.
+    guard(db, client_id, user_id)
     row = get(db, client_id, lock=True)
+    if expected_version is not None and version(db, client_id) != expected_version:
+        raise ThreadsOAuthError("подключение изменилось")
     if row is None:
         row = Connection(client_id=client_id, provider=PROVIDER, created_by=user_id)
         db.add(row)
@@ -127,12 +143,14 @@ def save(db, client_id, user_id, uid, token, ttl):
 
 
 def disconnect(db, client_id, user_id):
-    db.execute(select(Client.id).where(Client.id == client_id).with_for_update())
+    guard(db, client_id, user_id, allow_deleting=True)
     row = get(db, client_id, lock=True)
-    if row and row.status != "revoked":
-        row.access_token_enc = row.refresh_token_enc = row.expires_at = None
-        row.status, row.reason, row.revoked_at, row.updated_at = "revoked", None, now(), now()
-        row.check_result = row.alert_kind = None
-        row.check_failures = 0
-        _audit(db, client_id, user_id, "threads.disconnect")
+    if row is None:
+        row = Connection(client_id=client_id, provider=PROVIDER, provider_uid="", scopes="", created_by=user_id)
+        db.add(row)
+    row.access_token_enc = row.refresh_token_enc = row.expires_at = None
+    row.status, row.reason, row.revoked_at, row.updated_at = "revoked", None, now(), now()
+    row.check_result = row.alert_kind = None
+    row.check_failures = 0
+    _audit(db, client_id, user_id, "threads.disconnect")
     db.commit()

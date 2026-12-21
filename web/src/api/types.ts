@@ -3332,7 +3332,23 @@ export interface LeadAttribution {
     history: { report_id: string; reason: string; recorded_at: string }[];
   }[];
 }
+/** Сводка владельца платформы. null означает, что показатель неизвестен. */
+export interface EngineStatus {
+  generated_at: string;
+  clients: { total: number | null; active: number | null };
+  connections: { yandex_active: number | null };
+  sites: { total: number | null; enabled: number | null; unique_domains: number | null; without_data_24h: number | null; published_30d: number | null };
+  analytics: { sites_with_data: number | null; latest_at: string | null };
+  articles: { total: number | null; published: number | null };
+  queue: { queued: number | null; running: number | null };
+  errors: { publications: number | null; analytics: number | null };
+  capacity: { publisher_clients_per_run: number | null };
+  resources: { cpu_load_1m: number | null; cpu_visible: number | null; ram_available_bytes: number | null; ram_total_bytes: number | null; disk_free_bytes: number | null; disk_total_bytes: number | null };
+}
+
 export interface Api {
+  /** GET /api/admin/engine-status, только суперадмин. */
+  getEngineStatus(): Promise<EngineStatus>;
   listOrganizations(): Promise<OrganizationData>;
   renameOrganization(id: string, input: { label: string; expected_version: string | null }): Promise<OrganizationData>;
   createOrganization(label: string): Promise<OrganizationData>;

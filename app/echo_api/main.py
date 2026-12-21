@@ -17,6 +17,7 @@ from echo_api import (
     admin_ai_probe_routes,
     admin_audit_routes,
     admin_baseline_routes,
+    admin_engine_routes,
     admin_index_gate_routes,
     admin_leads_routes,
     admin_publication_routes,
@@ -210,6 +211,7 @@ app.include_router(notify_routes.router)
 app.include_router(notify_webhook.router)  # POST /tg/notify вне /api/: Origin кабинета не проверяется
 app.include_router(mfa_routes.router)  # второй фактор админа (Issue #64), вне /api/admin
 app.include_router(admin_routes.router)
+app.include_router(admin_engine_routes.router)  # сводка движка только для владельца
 app.include_router(support_routes.router)
 app.include_router(team_routes.router)
 app.include_router(clients_routes.router)

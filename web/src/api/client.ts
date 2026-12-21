@@ -3269,6 +3269,7 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
     getDeletionRequest: async () => normalizeDeletionState(await must<unknown>("GET", "/api/me/deletion-request")),
     requestDeletion: async (confirm: string) => normalizeDeletionState(await must<unknown>("POST", "/api/me/deletion-request", { confirm })),
     withdrawDeletion: async () => normalizeDeletionState(await must<unknown>("DELETE", "/api/me/deletion-request")),
+    getEngineStatus: async () => must<import("./types").EngineStatus>("GET", "/api/admin/engine-status"),
     listAttention: async () => normalizeAdminAttention(await must<unknown>("GET", "/api/admin/publications/attention")),
     decidePublication: async (clientId: string, publicationId: string, outcome: AttentionOutcome, url?: string, confirmed?: boolean) => {
       const r = asObj(

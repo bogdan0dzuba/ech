@@ -101,6 +101,8 @@ import {
   type Me,
   type Project,
   type NotifyBot,
+  type TeamAlertChat,
+  type TeamAlertCode,
   type NotifyChat,
   type NotifyChatPatch,
   type NotifyCode,
@@ -298,10 +300,13 @@ interface State {
   signup: Omit<SignupSettings, "fresh_until">;
   /** Бот Telegram: настроен ли, имя и маска токена (сам токен в демо нигде не хранится). */
   notifyBot: { bot: string; key_hint: string; status: NotifyBot["status"]; updated_at: string } | null;
+  /** Чат оповещений команды (демо): привязан ли и сколько раз после выдачи кода опрошено состояние (после двух «привязался»). */
+  teamAlert?: { linked_at: string | null; polls: number | null };
   notifyChats: NotifyChat[];
   /** Выданный код: через два обновления списка демо «привязывает» чат. */
   notifyPending: { purpose: NotifyPurpose; polls: number } | null;
   /** Дополнительные проекты (демо, решение 107): данные экранов в демо одни на все проекты, различаются название и сайт. */
+  teamId?: string | null;
   extraProjects: { id: string; name: string; site_url: string | null }[];
   /** Выбранный проект: "c1" это «ВентПром», остальные из extraProjects. */
   currentProject: string;
@@ -1411,6 +1416,11 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
   state.notifyChats ??= notifyChatsInitial(state.scenario);
   state.notifyPending ??= null;
   state.extraProjects ??= [];
+  if (params.get("mock_many") === "1" && !state.extraProjects.length)
+    state.extraProjects.push({ id: "p2", name: "Второй сайт", site_url: "https://second.example" });
+  // Демо экрана кода: до верного кода админ видит только его (admin_mfa verify).
+  let codeNeeded = params.get("mock_mfa") === "verify";
+  if (params.get("mock_team") === "1") state.teamId = "team-demo";
   state.currentProject ??= "c1";
   state.account ??= { email: null, yandexLinked: true };
   state.pendingEmail ??= null;
@@ -2067,11 +2077,18 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       const now = all.find((p) => p.id === state.currentProject) ?? main;
       const role = state.scenario === "member" ? "member" : "owner";
       const promotion = demoPromotion(params.get("mock_promotion"), role, now.id === main.id);
+      const team = state.scenario === "admin" || state.scenario === "staff" ? state.teamId : null;
+      const projects: Project[] = all.map((p) => ({
+        id: p.id, name: p.name, slug: p.id === "c1" ? "ventprom" : p.id, role, site_url: p.site_url,
+        current: p.id === now.id, ...(team === p.id ? { team_shared: true } : {}),
+        ...(p.id === main.id && promotion ? { promotion } : {}),
+      }));
+      if (team === "team-demo") projects.unshift({ id: team, name: "Общий проект", slug: "team-demo",
+        site_url: "https://team.example", role: "team_viewer", team_shared: true, current: false });
       return {
         user: { id: "u1", display_name: "Иван Петров", yandex_login: state.account.yandexLinked ? "ivan.petrov" : null, email: state.account.email, yandex_linked: state.account.yandexLinked },
         client: { id: now.id, name: now.name, slug: now.id === "c1" ? "ventprom" : now.id, site_off: now.id === "c1" ? siteOff : null },
-        projects: all.map((p) => ({ id: p.id, name: p.name, slug: p.id === "c1" ? "ventprom" : p.id, role, site_url: p.site_url, current: p.id === now.id,
-          ...(p.id === main.id && promotion ? { promotion } : {}) })),
+        projects,
         platform_role: state.scenario === "admin" ? "super_admin" : state.scenario === "staff" ? "admin" : "client",
         membership_role: state.scenario === "member" ? "member" : "owner",
         connections: state.google ? [state.connection, state.google] : [state.connection],
@@ -2082,8 +2099,40 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
         support: null,
         admin_sections: state.scenario === "admin" ? [...ALL_SECTIONS] : state.scenario === "staff" ? [...STAFF_SECTIONS] : [],
         // демо: приложение-аутентификатор считается подключенным, код в этой сессии введен
-        admin_mfa: state.scenario === "admin" || state.scenario === "staff" ? "ok" : null,
+        admin_mfa: state.scenario === "admin" || state.scenario === "staff" ? (codeNeeded ? "verify" : "ok") : null,
       };
+    },
+    async teamOverview(id) {
+      need();
+      const p = (await this.me())?.projects?.find((item) => item.id === id && item.team_shared);
+      if (!p?.site_url) throw new ApiRequestError("project_not_found", 404);
+      const visits_trend = Array.from({ length: 28 }, (_, i) => ({
+        day: new Date(Date.UTC(2026, 10, i + 1)).toISOString().slice(0, 10), visits: 35 + (i * 7) % 19 + i,
+      }));
+      return { id, name: p.name, site_url: p.site_url, published_articles: 1,
+        metrics: { visits_trend, visits_28d: visits_trend.reduce((sum, row) => sum + row.visits, 0) },
+        articles: [
+          { id: "a1", title: "Первая публикация", status: "published", publish_at: "2026-11-20T10:00:00Z" },
+          { id: "a2", title: "Новый черновик", status: "in_review", publish_at: null },
+        ] };
+    },
+    async teamArticle(id, articleId) {
+      const article = (await this.teamOverview(id)).articles.find((a) => a.id === articleId);
+      if (!article) throw new ApiRequestError("article_not_found", 404);
+      return { ...article, text: "Текст материала для команды" };
+    },
+    async teamSetting() {
+      need();
+      if (state.scenario !== "admin") throw new ApiRequestError("super_admin_only", 403);
+      return { project_id: state.teamId ?? null };
+    },
+    async setTeamProject(id) {
+      await this.teamSetting();
+      if (id && !(await this.me())?.projects?.some((p) => p.id === id && p.role === "owner" && p.site_url))
+        throw new ApiRequestError("project_not_found", 404);
+      state.teamId = id;
+      save();
+      return { project_id: id };
     },
     async listProjects() {
       need();
@@ -3566,6 +3615,7 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       await delay(80);
       if (!/^\d{6}$/.test(code.replace(/\s/g, ""))) throw new ApiRequestError("bad_code", 400, { attempts_left: 4 });
       state.reauth = false;
+      codeNeeded = false;
       save();
       return { method: "totp", fresh_until: new Date(Date.now() + 10 * 60_000).toISOString(), recovery_left: 10 };
     },
@@ -4316,6 +4366,53 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       state.notifyBot = null;
       save();
     },
+    async getTeamAlertChat(): Promise<TeamAlertChat> {
+      needAdmin();
+      await delay(150);
+      const t = (state.teamAlert ??= { linked_at: null, polls: null });
+      if (t.polls !== null && t.linked_at === null) {
+        t.polls += 1;
+        if (t.polls >= 3) {
+          t.linked_at = new Date().toISOString();
+          t.polls = null;
+          save();
+        }
+      }
+      const linked = t.linked_at !== null;
+      return {
+        linked,
+        chat_type: linked ? "private" : null,
+        linked_at: t.linked_at,
+        code_pending: t.polls !== null && !linked,
+        code_expires_at: t.polls !== null && !linked ? new Date(Date.now() + 25 * 60_000).toISOString() : null,
+        env_fallback: false,
+      };
+    },
+    async issueTeamAlertCode(): Promise<TeamAlertCode> {
+      needFresh();
+      await delay(250);
+      if (!state.notifyBot) throw new ApiRequestError("not_configured", 409);
+      const t = (state.teamAlert ??= { linked_at: null, polls: null });
+      t.polls = 0;
+      save();
+      return {
+        link: "https://t.me/echo_demo_bot?start=team-demo",
+        group_link: "https://t.me/echo_demo_bot?startgroup=team-demo",
+        expires_at: new Date(Date.now() + 30 * 60_000).toISOString(),
+      };
+    },
+    async testTeamAlertChat() {
+      needFresh();
+      await delay(300);
+      if (!state.teamAlert?.linked_at) throw new ApiRequestError("not_linked", 409);
+      return { sent: true };
+    },
+    async unlinkTeamAlertChat() {
+      needFresh();
+      await delay(200);
+      state.teamAlert = { linked_at: null, polls: null };
+      save();
+    },
     async notifyOverview(): Promise<NotifyOverview> {
       need();
       if (state.scenario === "member") throw new ApiRequestError("owner_only", 403);
@@ -4412,7 +4509,7 @@ function demoProgress(hasSite: boolean, analytics: boolean): ClientProgress {
     step("service", "Работа по клиенту не остановлена", "done", null, ""),
     hasSite ? step("site", "Сайт добавлен", "done", null, "") : step("site", "Сайт добавлен", "blocked", "client", "Клиент еще не сохранил адрес сайта в «Подключениях»."),
     analytics ? step("yandex", "Яндекс подключен", "done", null, "Счетчик Метрики и сайт Вебмастера выбраны.") : step("yandex", "Яндекс подключен", hasSite ? "blocked" : "wait", hasSite ? "client" : null, "Клиент не подключил Яндекс.", hasSite ? [] : ["Сайт добавлен"]),
-    step("company", "Информация о компании подтверждена", "blocked", "client", "Владельцу проекта нужно подтвердить облачный бриф в «О компании» («Что прочтет ИИ-автор»). При прежней анкете это «Бриф о компании». Команда также может одобрить бриф в карточке клиента."),
+    step("company", "Информация о компании подтверждена", "blocked", "client", "Владельцу проекта нужно подтвердить облачный бриф в «О компании» (блок «Бриф для ИИ-автора»). При прежней анкете это «Бриф о компании». Команда также может одобрить бриф в карточке клиента."),
     step("package", "Пакет назначен", "done", null, "30 статей в месяц по тарифу «Демо»."),
     step("plan", "План месяца согласован", "wait", null, "", ["Стратегия готова"]),
     step("published", "Статьи выходят на сайте", "wait", null, "", ["Статьи подготовлены"]),

@@ -152,8 +152,12 @@ export function repoStateNote(a: RepoAccess): { state: "not_connected" | "in_pro
 }
 
 /** Состояние статьи для клиента на карточке: PR открыт, слит или «вышла с правками». null: ничего особенного. */
-export function articleSiteNote(state: { kind: string; merged?: boolean | null; note?: string; mismatch?: boolean; stuck?: boolean } | null | undefined): string | null {
+export function articleSiteNote(state: { kind: string; merged?: boolean | null; note?: string; mismatch?: boolean; stuck?: boolean; place?: "tilda" | "blog" } | null | undefined): string | null {
   if (!state) return null;
+  if (state.kind === "awaiting_page" && state.place === "blog") {
+    if (state.stuck) return "Страница статьи в вашем блоге так и не подтвердилась: команда Echo AI уже знает и разбирается";
+    return state.mismatch ? "Страница в блоге открывается, но заголовок или начало текста не такие, как в согласованной статье: мы продолжаем проверять" : "Статья передана в ваш блог, ждем, когда ее страница откроется для читателей: проверяем сами";
+  }
   if (state.kind === "awaiting_page") {
     if (state.stuck) return "Запись в блоге на Тильде есть, но страница за 6 часов не подтвердилась: команда Echo AI уже знает. Проверьте у себя в потоке блога, не осталась ли запись скрытой или черновиком";
     return state.mismatch ? "Страница в блоге открывается, но заголовок или начало текста не такие, как в согласованной статье: мы продолжаем проверять" : "Статья записана в блог на Тильде, ждем, когда ее страница откроется для читателей: проверяем сами";

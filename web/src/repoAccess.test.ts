@@ -50,6 +50,17 @@ describe("статья в канале Тильды", () => {
   });
 });
 
+describe("статья в блоге на поддомене (Issue #620)", () => {
+  it("страницы еще нет: проверяем сами, без слов про Тильду, слияние и «вышла»", () => {
+    const wait = articleSiteNote({ kind: "awaiting_page", place: "blog", mismatch: false, stuck: false })!;
+    expect(wait).toMatch(/ждем, когда ее страница откроется/);
+    const stuck = articleSiteNote({ kind: "awaiting_page", place: "blog", mismatch: false, stuck: true })!;
+    expect(stuck).toMatch(/команда Echo AI уже знает/);
+    for (const t of [wait, stuck]) expect(t).not.toMatch(/Тильд|слиян|репозитор|вышла/i);
+    expect(articleSiteNote({ kind: "awaiting_page", place: "blog", mismatch: true, stuck: false })).toMatch(/не такие, как в согласованной/);
+  });
+});
+
 describe("статья в канале репозитория", () => {
   it("открытый и слитый запрос, правки владельца", () => {
     expect(articleSiteNote({ kind: "awaiting", merged: false })).toBe("Ждет слияния в вашем репозитории");

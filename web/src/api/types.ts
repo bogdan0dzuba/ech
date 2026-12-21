@@ -165,12 +165,28 @@ export interface GoogleCapabilities {
   ga4_edit: boolean;
 }
 /** Проект человека (клиент в базе): название, роль в нем и адрес сайта (null: сайт еще не указан). */
+export interface TeamArticleSummary {
+  id: string;
+  title: string;
+  status: string;
+  publish_at: string | null;
+}
+export interface TeamSite {
+  id: string;
+  name: string;
+  site_url: string;
+  published_articles: number;
+  articles: TeamArticleSummary[];
+  metrics: { visits_28d: number | null; visits_trend: { day: string; visits: number | null }[] };
+}
+
 export interface Project {
   promotion?: "enabled" | "finishing" | "completed" | "scheduled" | "setup" | "awaiting_payment" | "paused";
   id: string;
   name: string;
   slug: string;
-  role: MembershipRole;
+  role: MembershipRole | "team_viewer";
+  team_shared?: boolean;
   site_url: string | null;
   current: boolean;
 }
@@ -459,7 +475,7 @@ export type ArticleStatus =
   | "approved"
   | "scheduled"
   | "awaiting_merge" // запрос на слияние (PR) в репозитории сайта открыт или слит, страницы еще нет (решение 131)
-  | "awaiting_page" // запись в потоке блога на Тильде есть, публичная страница еще не подтверждена (Issue #807)
+  | "awaiting_page" // статья записана в блог на Тильде (Issue #807) или передана в блог на поддомене (Issue #620), страница еще не подтверждена
   | "published"
   | "revision_requested"
   | "rejected"
@@ -592,7 +608,8 @@ export interface ArticleSummary {
 }
 export type ArticleSiteState =
   | { kind: "awaiting"; merged: boolean | null; pr_url: string | null }
-  | { kind: "awaiting_page"; mismatch: boolean; stuck: boolean } // Тильда: страница не открылась (mismatch: открылась, но текст не тот; stuck: 6 часов без подтверждения)
+  // страница не открылась; place: блог на Тильде (по умолчанию) или на поддомене; mismatch: открылась, но текст не тот; stuck: решает команда (Тильда 6 часов, поддомен 48 часов)
+  | { kind: "awaiting_page"; place?: "tilda" | "blog"; mismatch: boolean; stuck: boolean }
   | { kind: "published_note"; note: "owner_edited" | "version_unchecked" };
 export interface PublishTarget {
   ready: boolean;
@@ -670,7 +687,7 @@ export interface PublishedItem {
   url: string | null;
   host: string | null;
   withdrawn: boolean;
-  /** Строка записана в блог на поддомене (решение 120): адрес открывается после выкладки блога, а не сразу. */
+  /** Строка записана в блог на поддомене (решение 120); в списке она только после живой проверки страницы (Issue #620). */
   blog?: boolean;
 }
 export interface PublishedList {
@@ -946,6 +963,24 @@ export interface NotifyBot {
   updated_at: string | null;
   /** null: состояние webhook не запрашивали или нет данных. */
   webhook: NotifyBotWebhook | null;
+}
+
+/** Админка: чат оповещений команды (решение 1228). Id чата и кода в ответах нет: тип чата и время. */
+export interface TeamAlertChat {
+  linked: boolean;
+  chat_type: "private" | "group" | "supergroup" | null;
+  linked_at: string | null;
+  /** Выдан код, который еще не погашен и не истек. */
+  code_pending: boolean;
+  code_expires_at: string | null;
+  /** Задан старый ручной TELEGRAM_ALERT_CHAT_ID на сервере (запасной путь). */
+  env_fallback: boolean;
+}
+/** Ссылки со вшитым одноразовым кодом: показывать только как кнопки, текстом код не выводить. */
+export interface TeamAlertCode {
+  link: string;
+  group_link: string;
+  expires_at: string;
 }
 
 /** Кабинет: уведомления клиенту в Telegram (docs/TELEGRAM-NOTIFY.md, раздел «API кабинета»). Только владелец клиента. */
@@ -3469,6 +3504,10 @@ export interface Api {
   me(): Promise<Me | null>;
   /** GET /api/projects: проекты человека (переключатель в шапке). */
   listProjects(): Promise<ProjectList>;
+  teamOverview(id: string): Promise<TeamSite>;
+  teamArticle(id: string, articleId: string): Promise<TeamArticleSummary & { text: string }>;
+  teamSetting(): Promise<{ project_id: string | null }>;
+  setTeamProject(id: string | null): Promise<{ project_id: string | null }>;
   /** POST /api/projects: новый проект, человек становится его владельцем. Ошибки: project_limit, project_exists, bad_name, bad_url. */
   createProject(input: ProjectInput): Promise<Project>;
   /** PUT /api/projects/current: проект по умолчанию для этого браузера. Чужой и несуществующий: 404 project_not_found. */
@@ -3597,7 +3636,7 @@ export interface Api {
   patchCompanyDraft(version: number, ops: CompanyDraftOp[]): Promise<{ version: number; saved_at: string }>;
   /** POST /api/company-profile/confirm (редактор): одно подтверждение, пишет анкету. 409 version_conflict, field_changed, service_hold; 422 как у анкеты. */
   confirmCompanyProfile(body: CompanyConfirmBody): Promise<CompanyConfirmResult>;
-  /** POST /api/company-profile/refresh (редактор): «Обновить информацию с сайта». 202 {status: run|running}, 429 rate_limited. */
+  /** POST /api/company-profile/refresh (редактор): «Заполнить с сайта». 202 {status: run|running}, 429 rate_limited. */
   refreshCompanyProfile(): Promise<{ status: string }>;
   /** GET /api/company-profile/changes: предложения изменений, ждущие решения. */
   getCompanyChanges(): Promise<CompanyChange[]>;
@@ -3706,6 +3745,14 @@ export interface Api {
   setNotifyBotToken(token: string): Promise<NotifyBot>;
   /** DELETE /api/admin/telegram-bot: только super_admin со свежим входом. */
   removeNotifyBot(): Promise<void>;
+  /** GET /api/admin/telegram-bot/team-chat (раздел «Ключи ИИ»): привязан ли чат оповещений команды. */
+  getTeamAlertChat(): Promise<TeamAlertChat>;
+  /** POST /api/admin/telegram-bot/team-chat/code: только super_admin со свежим входом; код на 30 минут. */
+  issueTeamAlertCode(): Promise<TeamAlertCode>;
+  /** POST /api/admin/telegram-bot/team-chat/test: пробное сообщение в привязанный чат; sent=false: Telegram не принял. */
+  testTeamAlertChat(): Promise<{ sent: boolean }>;
+  /** DELETE /api/admin/telegram-bot/team-chat: отвязать чат. */
+  unlinkTeamAlertChat(): Promise<void>;
   /** GET /api/notify/telegram (владелец клиента). */
   notifyOverview(): Promise<NotifyOverview>;
   /** POST /api/notify/telegram/codes: одноразовый код привязки (30 минут). */

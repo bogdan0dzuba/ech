@@ -16,6 +16,7 @@ export const ACTION_LABEL: Record<string, string> = {
   "admin.invite": "Приглашение админа",
   "admin.invite_cancel": "Приглашение отменено",
   "admin.invite_used": "Приглашение использовано",
+  "team_project.assign": "Изменен общий сайт команды",
   "admin.totp_enroll": "Подключено приложение для кодов",
   "admin.totp_reset": "Сброшено приложение для кодов админа",
   "admin.totp_recovery_regenerate": "Выпущены новые коды восстановления",
@@ -56,6 +57,7 @@ const GROUPS = [
   { id: "audit_lead", label: "Заявки аудита" },
   { id: "audit_consent", label: "Согласие на сбор контактов" },
   { id: "ai_probe", label: "Замеры нейросетей" },
+  { id: "team_project", label: "Общий сайт команды" },
   { id: "domain_move", label: "Переходы на другой домен" },
   { id: "role", label: "Роли" },
 ];

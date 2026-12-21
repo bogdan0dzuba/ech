@@ -216,6 +216,8 @@ import {
   type Me,
   type NotifyBot,
   type NotifyBotWebhook,
+  type TeamAlertChat,
+  type TeamAlertCode,
   type NotifyChat,
   type NotifyChatPatch,
   type NotifyCode,
@@ -224,6 +226,8 @@ import {
   type NotifyOverview,
   type NotifyPurpose,
   type Project,
+  type TeamArticleSummary,
+  type TeamSite,
   type ProjectInput,
   type ProjectList,
   type Ga4Property,
@@ -317,7 +321,8 @@ export function normalizeProject(raw: unknown): Project | null {
     id: r.id,
     name: r.name,
     slug: str(r.slug),
-    role: r.role === "owner" ? "owner" : "member", // нет сведений о роли = не владелец
+    role: r.role === "team_viewer" ? "team_viewer" : r.role === "owner" ? "owner" : "member",
+    ...(r.team_shared === true ? { team_shared: true } : {}),
     site_url: strOrNull(r.site_url),
     current: r.current === true,
     ...((r.role === "member" && r.current === true && r.promotion === "paused") ||
@@ -1708,6 +1713,30 @@ const CHAT_TYPES = ["private", "group", "supergroup", "channel"] as const;
 const CHAT_STATUSES = ["active", "stopped", "blocked", "unlinked"] as const;
 const boolOrNull = (v: unknown): boolean | null => (typeof v === "boolean" ? v : null);
 const countOrNull = (v: unknown): number | null => (typeof v === "number" && Number.isFinite(v) && v >= 0 ? Math.floor(v) : null);
+
+/** Чат оповещений команды: только известные поля. */
+export function normalizeTeamAlertChat(raw: unknown): TeamAlertChat {
+  const r = asObj(raw);
+  const type = r.chat_type === "private" || r.chat_type === "group" || r.chat_type === "supergroup" ? r.chat_type : null;
+  const linked = r.linked === true && type !== null;
+  return {
+    linked,
+    chat_type: linked ? type : null,
+    linked_at: linked ? strOrNull(r.linked_at) : null,
+    code_pending: r.code_pending === true,
+    code_expires_at: r.code_pending === true ? strOrNull(r.code_expires_at) : null,
+    env_fallback: r.env_fallback === true,
+  };
+}
+
+/** Ссылки привязки: только адреса Telegram (t.me), любой другой адрес считается ошибкой ответа. */
+export function normalizeTeamAlertCode(raw: unknown): TeamAlertCode {
+  const r = asObj(raw);
+  const ok = (v: unknown) => typeof v === "string" && /^https:\/\/t\.me\/[A-Za-z0-9_]+\?(start|startgroup)=[A-Za-z0-9_-]+$/.test(v);
+  const expires = strOrNull(r.expires_at);
+  if (!ok(r.link) || !ok(r.group_link) || !expires) throw new ApiRequestError("bad_response", 502);
+  return { link: r.link as string, group_link: r.group_link as string, expires_at: expires };
+}
 
 /** Ответ админки бота. Копирует только известные поля: даже если сервер по ошибке пришлет токен, до экрана он не дойдет. */
 export function normalizeNotifyBot(raw: unknown): NotifyBot {
@@ -3274,6 +3303,11 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
       const raw = await call<unknown>("GET", "/api/me", undefined, { allow401: true });
       return raw ? normalizeMe(raw) : null;
     },
+    teamArticle: (id, articleId) => must<TeamArticleSummary & { text: string }>("GET",
+      "/api/projects/team/" + encodeURIComponent(id) + "/articles/" + encodeURIComponent(articleId)),
+    teamOverview: (id) => must<TeamSite>("GET", "/api/projects/team/" + encodeURIComponent(id)),
+    teamSetting: () => must<{ project_id: string | null }>("GET", "/api/projects/team"),
+    setTeamProject: (project_id) => must<{ project_id: string | null }>("PUT", "/api/projects/team", { project_id }),
     listProjects: async () => normalizeProjectList(await must<unknown>("GET", "/api/projects")),
     createProject: async (input: ProjectInput) => projectOrFail(await must<unknown>("POST", "/api/projects", input)),
     selectProject: async (id: string) => projectOrFail(await must<unknown>("PUT", "/api/projects/current", { id })),
@@ -3554,6 +3588,12 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
     setNotifyBotToken: async (token: string) => normalizeNotifyBot(await must<unknown>("PUT", "/api/admin/telegram-bot", { token })),
     removeNotifyBot: async () => {
       await call("DELETE", "/api/admin/telegram-bot");
+    },
+    getTeamAlertChat: async () => normalizeTeamAlertChat(await must<unknown>("GET", "/api/admin/telegram-bot/team-chat")),
+    issueTeamAlertCode: async () => normalizeTeamAlertCode(await must<unknown>("POST", "/api/admin/telegram-bot/team-chat/code")),
+    testTeamAlertChat: async () => ({ sent: asObj(await must<unknown>("POST", "/api/admin/telegram-bot/team-chat/test")).sent === true }),
+    unlinkTeamAlertChat: async () => {
+      await call("DELETE", "/api/admin/telegram-bot/team-chat");
     },
     notifyOverview: async () => normalizeNotifyOverview(await must<unknown>("GET", "/api/notify/telegram")),
     notifyNewCode: async (purpose: NotifyPurpose) => normalizeNotifyCode(await must<unknown>("POST", "/api/notify/telegram/codes", { purpose })),

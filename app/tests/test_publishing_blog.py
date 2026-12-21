@@ -1,7 +1,11 @@
 """Блог на поддомене на пути публикатора (Issue #513, решения 43, 90, 120): выбор адаптера `LiveSource`, фильтр карты
 `blog_export_map` по назначению строки, смена площадки без молчаливой переотправки, изоляция клиентов, повторный запуск.
+Issue #620 (A12-02, решение 1229): итог публикации в блог `awaiting`, «вышла» только после живой проверки адреса;
+тексты статей для доставки (`blog.articles`) из базы.
 
 База настоящая (PostgreSQL), WordPress и площадки поддельные, сети нет, настоящие адреса клиентов не используются."""
+from datetime import timedelta
+
 import httpx
 import pytest
 from sqlalchemy import func, select
@@ -18,6 +22,7 @@ from test_publisher import (
     new_article,
     pub,
     publisher,
+    variant,
 )
 from test_publishing_live import connect, wp_fake
 from test_publishing_wordpress import resolve_public
@@ -26,10 +31,13 @@ from echo_api import blog as b
 from echo_api import wp_credentials as wpc
 from echo_api.models import Article, ClientBlog, Publication, Site, WpCredential, now
 from echo_api.publishing import content as c
+from echo_api.publishing import live_page
 from echo_api.publishing.channels import BlogChannel, WordPressChannel, blog_target
 from echo_api.publishing.live import LiveSource
+from echo_api.publishing.marker import sha256_text
 from echo_api.publishing.publisher import blog_export_map
 from echo_api.publishing.wordpress import WordPressAdapter
+from echo_api.site_health import MSK
 
 HOST = "blog.kuhni.ru"
 SITE = "https://kuhni.ru"
@@ -181,20 +189,331 @@ def test_blog_name_does_not_reach_publisher_log(db, capsys):
 # ---------- публикация и карта ----------
 
 def run(db, cid, source=None, clock=None):
-    publisher(source or live(), clock or FakeClock(now())).run_once()
+    publisher(source or live(), clock or FakeClock(now()), live_check=no_page).run_once()
+
+
+def no_page(url, title, fragment):
+    return "not_found"
+
+
+class Page:
+    """Поддельная живая проверка адреса: запоминает вызовы, отвечает заданным итогом."""
+
+    def __init__(self, answer="ok"):
+        self.answer, self.calls = answer, []
+
+    def __call__(self, url, title, fragment):
+        self.calls.append((url, title, fragment))
+        return self.answer
+
+
+def confirm(db, minutes=16, answer="ok"):
+    """Следующий проход публикатора через `minutes` минут: живая проверка страниц блога отвечает `answer`."""
+    page = Page(answer)
+    publisher(live(), FakeClock(now() + timedelta(minutes=minutes)), live_check=page).run_once()
+    return page
 
 
 def test_run_publishes_to_blog_and_map_has_it(db):
+    """Публикация в блог: строка в выгрузке (awaiting), «вышла» только после живой проверки адреса (Issue #620)."""
     cid = blog_client(db)
     aid = new_article(db, cid)
     run(db, cid)
     p = pub(db, aid)
-    assert p.status == "published" and p.target == "blog:" + HOST and p.mode == "auto"
+    assert p.status == "awaiting" and p.target == "blog:" + HOST and p.mode == "auto"
+    assert p.last_reason == "blog_export" and p.published_at is None and p.published_sha256 is None
     assert p.url == "https://%s/kak-vybrat/" % HOST and p.external_id == "kak-vybrat"
     sha = db.get(Article, aid).content_sha256
     assert blog_export_map(db, cid, HOST) == {"kak-vybrat": sha}
     data, code = b.export(db, "kuhni")
     assert code == 0 and data["approved"] == {"kak-vybrat": sha}
+    page = confirm(db)
+    art = db.get(Article, aid)
+    assert page.calls == [("https://%s/kak-vybrat/" % HOST, art.title, live_page.fragment_of(art.html))]
+    p = pub(db, aid)
+    assert p.status == "published" and p.last_reason == "blog_live" and p.published_at is not None
+    assert p.published_sha256 == art.html_sha256 and not p.needs_human
+    assert blog_export_map(db, cid, HOST) == {"kak-vybrat": sha}  # вышедшая остается в выгрузке
+
+
+@pytest.mark.parametrize("answer", ["not_found", "not_ready", "mismatch"])
+def test_blog_row_without_live_page_stays_awaiting_and_alerts_once_after_48h(db, answer):
+    """Страницы нет (или чужая): строка ждет, в выгрузке остается; через 48 часов одно оповещение, failed сама не ставит."""
+    cid = blog_client(db)
+    aid = new_article(db, cid)
+    run(db, cid)
+    confirm(db, answer=answer)
+    p = pub(db, aid)
+    assert p.status == "awaiting" and not p.needs_human and not p.alert_pending
+    assert p.last_reason == ("blog_page_mismatch" if answer == "mismatch" else "blog_export")
+    alerts = Alerts()
+    publisher(live(), FakeClock(now() + timedelta(hours=49)), alerts, live_check=Page(answer)).run_once()
+    p = pub(db, aid)
+    assert p.status == "awaiting" and p.needs_human and p.last_reason == "blog_not_live_48h"
+    assert len(alerts) == 1 and "страницы на поддомене нет" in alerts[0]
+    publisher(live(), FakeClock(now() + timedelta(days=9)), Alerts(), live_check=Page(answer)).run_once()
+    p = pub(db, aid)
+    assert p.status == "awaiting" and p.last_reason == "blog_not_live_48h"
+    assert set(blog_export_map(db, cid, HOST)) == {"kak-vybrat"}
+    # страница появилась после починки доставки: вышла, needs_human снят
+    confirm(db, minutes=60 * 24 * 10)
+    assert pub(db, aid).status == "published" and not pub(db, aid).needs_human
+
+
+def test_live_check_of_blog_reaches_own_server_address_in_publisher_process(db, monkeypatch):
+    """Приемка PR 698, С1: имя блога ведет на собственный адрес сервера, а процесс публикатора не вызывает
+    own_sites.install(). Настоящая проверка (live_page.check и site_probe.Fetcher без подмен) должна идти к этому
+    адресу с именем блога, а не отказывать blocked_address. Соединение подменено (сети нет) и отказывает."""
+    import socket
+
+    from echo_api import site_probe
+
+    cid = blog_client(db)
+    aid = new_article(db, cid)
+    run(db, cid)
+    own = sorted(site_probe.OWN_ADDRESSES)[0]
+    asked, connected = [], []
+
+    def fake_dns(host, port, *a, **k):
+        asked.append(host)
+        return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", (own, port))]
+
+    def fake_connect(address, *a, **k):
+        connected.append(address)
+        raise ConnectionRefusedError("сети в тестах нет")
+
+    monkeypatch.setattr(socket, "getaddrinfo", fake_dns)
+    monkeypatch.setattr(socket, "create_connection", fake_connect)
+    # процесс таймера публикатора: источник блогов (own_sites.install) не поставлен, общий список блога не знает
+    monkeypatch.setattr(site_probe, "_own_hosts_source", site_probe._no_extra_hosts)
+    assert HOST not in site_probe.own_hosts()
+    publisher(live(), FakeClock(now() + timedelta(minutes=16))).run_once()
+    assert asked == [HOST] and connected == [(own, 443)]
+    p = pub(db, aid)
+    assert p.status == "awaiting" and p.last_reason == "blog_export" and not p.needs_human
+
+
+def test_live_check_of_blog_refuses_own_address_for_another_name(db, monkeypatch):
+    """Исключение для собственного адреса только для имени этого блога: адрес статьи с другим именем не проверяется."""
+    import socket
+
+    cid = blog_client(db)
+    aid = new_article(db, cid)
+    run(db, cid)
+    db.execute(Publication.__table__.update().where(Publication.article_id == aid)
+               .values(url="https://other.kuhni.ru/kak-vybrat/"))
+    db.commit()
+    connected = []
+    monkeypatch.setattr(socket, "create_connection", lambda address, *a, **k: connected.append(address))
+    alerts = Alerts()
+    publisher(live(), FakeClock(now() + timedelta(minutes=16)), alerts).run_once()
+    p = pub(db, aid)
+    assert connected == [] and p.status == "awaiting" and p.needs_human and p.last_reason == "blog_target_gone"
+
+
+def test_blog_switched_off_after_export_is_one_alert_not_48h_wait(db):
+    """Приемка PR 698, С4: блог выключили (или сменили имя) после передачи статьи: страницы не будет, сразу одно
+    оповещение blog_target_gone; если тот же блог подтвердят снова, проверка страницы возобновляется."""
+    cid = blog_client(db)
+    aid = new_article(db, cid)
+    run(db, cid)
+    blog = db.scalar(select(ClientBlog).where(ClientBlog.client_id == cid))
+    blog.enabled, blog.verified_at = False, None
+    db.commit()
+    alerts, page = Alerts(), Page()
+    publisher(live(), FakeClock(now() + timedelta(minutes=16)), alerts, live_check=page).run_once()
+    p = pub(db, aid)
+    assert page.calls == [] and p.status == "awaiting" and p.needs_human and p.last_reason == "blog_target_gone"
+    assert len(alerts) == 1 and "блог выключен" in alerts[0]
+    publisher(live(), FakeClock(now() + timedelta(hours=7)), alerts, live_check=page).run_once()
+    assert len(alerts) == 1 and page.calls == [] and pub(db, aid).last_reason == "blog_target_gone"
+    db.expire_all()
+    blog = db.scalar(select(ClientBlog).where(ClientBlog.client_id == cid))
+    blog.enabled, blog.verified_at = True, now()
+    db.commit()
+    confirm(db, minutes=60 * 14)
+    p = pub(db, aid)
+    assert p.status == "published" and not p.needs_human
+
+
+def test_blog_live_check_is_not_due_before_its_time(db):
+    cid = blog_client(db)
+    aid = new_article(db, cid)
+    run(db, cid)
+    page = confirm(db, minutes=5)   # срок проверки 15 минут после передачи
+    assert page.calls == [] and pub(db, aid).status == "awaiting"
+
+
+def test_awaiting_blog_article_is_not_shown_as_published(db):
+    """Кабинет: статья в выгрузке блога без живой страницы не «вышла» (критерий Issue #620)."""
+    from echo_api.articles_routes import _site_state, _status
+
+    cid = blog_client(db)
+    aid = new_article(db, cid)
+    run(db, cid)
+    art, p = db.get(Article, aid), pub(db, aid)
+    assert p.status == "awaiting" and _status(art, p) == "awaiting_page"
+    assert _site_state(p, None) == {"kind": "awaiting_page", "place": "blog", "mismatch": False, "stuck": False}
+    confirm(db, answer="mismatch")
+    p = pub(db, aid)
+    assert p.last_reason == "blog_page_mismatch"
+    assert _site_state(p, None) == {"kind": "awaiting_page", "place": "blog", "mismatch": True, "stuck": False}
+    confirm(db, minutes=60)
+    p = pub(db, aid)
+    assert _status(db.get(Article, aid), p) == "published" and _site_state(p, None) is None
+
+
+def test_blog_reasons_replace_each_other_and_each_is_reported(db):
+    """Статья сначала не вышла за 48 часов, потом блог выключили, потом вернули: каждая причина названа один раз, старая
+    причина не остается на строке."""
+    cid = blog_client(db)
+    aid = new_article(db, cid)
+    run(db, cid)
+    alerts = Alerts()
+
+    def step(hours):
+        publisher(live(), FakeClock(now() + timedelta(hours=hours)), alerts, live_check=Page("not_found")).run_once()
+        db.expire_all()
+        p = pub(db, aid)
+        return p.last_reason, p.needs_human, len(alerts)
+
+    def switch(on):
+        blog = db.scalar(select(ClientBlog).where(ClientBlog.client_id == cid))
+        blog.enabled = on
+        db.commit()
+
+    assert step(49) == ("blog_not_live_48h", True, 1)
+    switch(False)
+    assert step(60) == ("blog_target_gone", True, 2) and "блог выключен" in alerts[1]
+    assert step(70) == ("blog_target_gone", True, 2)
+    switch(True)
+    assert step(80) == ("blog_not_live_48h", True, 3)
+    assert step(90) == ("blog_not_live_48h", True, 3)
+
+
+def test_returned_blog_waits_for_page_without_stale_reason(db):
+    """Блог выключили на час и вернули: 48 часов не прошло, строка снова просто ждет страницу, решать нечего."""
+    cid = blog_client(db)
+    aid = new_article(db, cid)
+    run(db, cid)
+    blog = db.scalar(select(ClientBlog).where(ClientBlog.client_id == cid))
+    blog.enabled = False
+    db.commit()
+    alerts = Alerts()
+    publisher(live(), FakeClock(now() + timedelta(minutes=16)), alerts, live_check=Page("not_found")).run_once()
+    assert pub(db, aid).last_reason == "blog_target_gone"
+    db.expire_all()
+    db.scalar(select(ClientBlog).where(ClientBlog.client_id == cid)).enabled = True
+    db.commit()
+    publisher(live(), FakeClock(now() + timedelta(hours=7)), alerts, live_check=Page("not_found")).run_once()
+    p = pub(db, aid)
+    assert p.status == "awaiting" and p.last_reason == "blog_export" and not p.needs_human and len(alerts) == 1
+
+
+# ---------- анонс статьи блога в канал ----------
+
+def announce(db, monkeypatch, page_ok):
+    """Статья блога вышла, очередь за анонсом в Telegram. Общая проверка страницы `page_ok` подменена, запрос к имени
+    блога идет настоящим кодом до соединения (соединение подменено). Итог: ответы площадки и куда шли соединения."""
+    import socket
+
+    from echo_api import site_probe
+
+    cid = blog_client(db)
+    aid = new_article(db, cid, variants=[variant()])
+    c.approve_variant(db, cid, aid, "tg", variant().content_sha256, user_id=None, role="client", now=now())
+    db.commit()
+    run(db, cid)
+    confirm(db)
+    assert pub(db, aid).status == "published"
+    address = sorted(site_probe.OWN_ADDRESSES)[0]
+    connected = []
+
+    def fake_connect(addr, *a, **k):
+        connected.append(addr)
+        raise ConnectionRefusedError("сети в тестах нет")
+
+    monkeypatch.setattr(socket, "getaddrinfo", lambda host, port, *a, **k: [
+        (socket.AF_INET, socket.SOCK_STREAM, 6, "", (address, port))])
+    monkeypatch.setattr(socket, "create_connection", fake_connect)
+    monkeypatch.setattr(site_probe, "_own_hosts_source", site_probe._no_extra_hosts)
+    platform = Platform()
+    kw = {} if page_ok is None else {"page_ok": page_ok}
+    publisher(Source(tg=FakeChannel(platform, channel="tg")), FakeClock(now() + timedelta(days=2)), **kw).run_once()
+    return aid, platform, connected, address
+
+
+def test_announce_of_blog_article_checks_page_on_own_address(db, monkeypatch):
+    """Общая проверка страницы в процессе публикатора собственный адрес сервера не пускает (blocked_address), и анонс
+    статьи блога не вышел бы никогда. Для статьи блога запрос идет к этому адресу с именем блога."""
+    asked = []
+    aid, platform, connected, address = announce(db, monkeypatch, lambda u: asked.append(u) or False)
+    assert connected == [(address, 443)] and asked == []
+    assert platform.calls == 0 and pub(db, aid, "tg").status == "pending"  # страница не ответила: анонс ждет
+
+
+def test_announce_goes_out_when_blog_page_answers(db, monkeypatch):
+    monkeypatch.setattr(live_page, "check", lambda url, *a, **k: live_page.OK if k.get("fetcher_factory") else "not_ready")
+    aid, platform, _, _ = announce(db, monkeypatch, lambda u: False)
+    assert platform.calls == 1 and pub(db, aid, "tg").status == "published"
+
+
+def test_announce_without_page_check_sends_nothing(db, monkeypatch):
+    """Проверка страницы не подключена (`page_ok` не передан): анонсов нет, исключение для блога ее не заменяет."""
+    aid, platform, connected, _ = announce(db, monkeypatch, None)
+    assert platform.calls == 0 and connected == [] and pub(db, aid, "tg").status == "pending"
+
+
+def test_articles_export_gives_db_html_of_rows_in_the_blog(db):
+    """Тексты для доставки (Issue #620): html статьи из базы (тот же, что в карточке), хеш файла, дата по Москве."""
+    cid = blog_client(db)
+    aid = new_article(db, cid)
+    data, code = b.articles(db, "kuhni")
+    assert code == 0 and data["items"] == [] and data["client_id"] == "kuhni" and data["state"] == "ready"
+    run(db, cid)
+    art = db.get(Article, aid)
+    data, code = b.articles(db, "kuhni")
+    assert code == 0 and data["skipped"] == 0
+    [item] = data["items"]
+    assert item["slug"] == "kak-vybrat" and item["html"] == art.html and item["sha256"] == art.content_sha256
+    assert item["title"] == art.title and item["description"] == art.meta_description
+    assert item["date"] == (art.publish_after or pub(db, aid).attempt_started_at).astimezone(MSK).date().isoformat()
+    assert set(item) == {"slug", "title", "description", "date", "html", "sha256"}
+    # карта и тексты из одних строк
+    assert {i["slug"]: i["sha256"] for i in data["items"]} == b.export(db, "kuhni")[0]["approved"]
+
+
+def test_articles_export_skips_html_changed_past_import(db):
+    cid = blog_client(db)
+    aid = new_article(db, cid)
+    run(db, cid)
+    art = db.get(Article, aid)
+    art.html = art.html + "<p>дописано мимо импорта</p>"
+    db.commit()
+    data, code = b.articles(db, "kuhni")
+    assert code == 0 and data["items"] == [] and data["skipped"] == 1
+    # та же проверка, что у публикатора перед отправкой (_build): хеш html при импорте; вернули текст: строка снова в выгрузке
+    art.html = art.html[: -len("<p>дописано мимо импорта</p>")]
+    db.commit()
+    assert sha256_text(art.html) == art.html_sha256 and len(b.articles(db, "kuhni")[0]["items"]) == 1
+
+
+@pytest.mark.parametrize("kw,reason", [({"verified": False}, "not_verified"), ({"enabled": False}, "disabled")])
+def test_articles_export_of_not_ready_blog_is_code_3(db, kw, reason):
+    blog_client(db, **kw)
+    data, code = b.articles(db, "kuhni")
+    assert code == 3 and data == {"schema": 1, "state": "not_ready", "reason": reason}
+    assert b.articles(db, "net-takogo")[1] == 3 and b.articles(db, "../x")[1] == 3
+
+
+def test_articles_export_isolation_between_clients(db):
+    a = blog_client(db, slug="a", site="https://a.example", host="blog.a.example")
+    bb = blog_client(db, slug="b", site="https://b.example", host="blog.b.example")
+    new_article(db, a, slug="statya-a")
+    new_article(db, bb, slug="statya-b")
+    run(db, a)
+    assert [i["slug"] for i in b.articles(db, "a")[0]["items"]] == ["statya-a"]
+    assert [i["slug"] for i in b.articles(db, "b")[0]["items"]] == ["statya-b"]
 
 
 def test_second_run_is_idempotent(db):
@@ -233,7 +552,7 @@ def test_map_has_only_the_blog_rows_not_wordpress_or_manual(db):
     # 3) блог: подключения WordPress нет, публикатор берет третью строку и пишет blog:
     blog_art = new_article(db, cid, slug="cherez-blog")
     publisher(live(), FakeClock(now())).run_once()
-    assert pub(db, blog_art).status == "published" and pub(db, blog_art).target == "blog:blog.client.example"
+    assert pub(db, blog_art).status == "awaiting" and pub(db, blog_art).target == "blog:blog.client.example"
     assert pub(db, manual_art).mode == "manual" and pub(db, wp_art).target == "wordpress:client.example"
     assert blog_export_map(db, cid, "blog.client.example") == {"cherez-blog": db.get(Article, blog_art).content_sha256}
     data, _ = b.export(db, "kuhni")
@@ -364,7 +683,7 @@ def test_blog_rename_fails_pending_row_with_attempt(db):
     c.retry_failed(db, cid, p.id, user_id=user, role="admin", now=clock())
     db.commit()
     publisher(live(), clock).run_once()
-    assert pub(db, aid).status == "published" and pub(db, aid).target == "blog:news.kuhni.ru"
+    assert pub(db, aid).status == "awaiting" and pub(db, aid).target == "blog:news.kuhni.ru"
     assert blog_export_map(db, cid, "news.kuhni.ru") == {"kak-vybrat": db.get(Article, aid).content_sha256}
 
 
@@ -373,7 +692,8 @@ def test_published_rows_do_not_follow_a_rename(db):
     cid = blog_client(db)
     aid = new_article(db, cid)
     run(db, cid)
-    assert blog_export_map(db, cid, HOST) != {}
+    confirm(db)
+    assert blog_export_map(db, cid, HOST) != {} and pub(db, aid).status == "published"
     db.scalar(select(ClientBlog).where(ClientBlog.client_id == cid)).host = "news.kuhni.ru"
     db.commit()
     run(db, cid)
@@ -426,6 +746,6 @@ def test_longest_blog_host_fits_the_target_field_without_hash(db):
     aid = new_article(db, cid)
     run(db, cid)
     p = pub(db, aid)
-    assert p.status == "published" and p.target == "blog:" + host and len(p.target) <= 255
+    assert p.status == "awaiting" and p.target == "blog:" + host and len(p.target) <= 255
     assert blog_export_map(db, cid, host) == {"kak-vybrat": db.get(Article, aid).content_sha256}
     assert blog_export_map(db, cid, host[:-1] + "x") == {}

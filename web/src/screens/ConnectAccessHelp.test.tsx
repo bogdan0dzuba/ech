@@ -4,7 +4,7 @@ import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import type { Connection, Me, Site, SiteProbe } from "../api/types";
 import { GA4_SCOPE, GSC_SCOPE } from "../google";
-import { accessSteps, ConnectAccessHelp, developerCase, developerMessage, viewerOf, type DeveloperCase } from "./ConnectAccessHelp";
+import { accessSteps, ConnectAccessHelp, developerCase, developerMessage, domainForMessage, viewerOf, type DeveloperCase } from "./ConnectAccessHelp";
 
 const probe = (over: Partial<SiteProbe> = {}): SiteProbe => ({
   url: "https://a.ru", checked_at: null, status: "ok", reason: null, engine: "tilda",
@@ -123,8 +123,63 @@ describe("Сообщение разработчику", () => {
 
   it("первым предлагается подходящий случай", () => {
     expect(developerCase(probe(), me(empty))).toBe("analytics");
-    expect(developerCase(probe({ engine: "unknown" }), me())).toBe("platform");
+    expect(developerCase(probe({ engine: "unknown" }), me({ site: site({ engine: "unknown" }) }))).toBe("platform");
     expect(developerCase(probe({ domain: undefined }), me())).toBe("site_access");
+  });
+
+  it("счетчик или сайт Вебмастера не выбраны: есть шаг про каждый", () => {
+    expect(text(probe({ counters: { status: "not_determined", ids: [] } }), me({ site: site({ metrika_counter_id: null }) }))).toBe("Выберите счетчик на шаге «Яндекс Метрика».");
+    expect(text(probe(), me({ site: site({ webmaster_host_id: null }) }))).toBe("Выберите сайт на шаге «Яндекс Вебмастер».");
+  });
+
+  it("доступ сломан или нет прав Вебмастера: письмо разработчику не подставляется", () => {
+    for (const status of ["revoked", "action_required", "error"] as const) {
+      expect(developerCase(probe(), me({ connections: [link("yandex", status)] }))).toBeNull();
+    }
+    for (const status of ["action_required", "error"] as const) {
+      expect(developerCase(probe(), me({ connections: [link("yandex"), link("google", status)] }))).toBeNull();
+    }
+    for (const webmaster_rights of ["needs_confirm", "host_missing"] as const) {
+      expect(developerCase(probe(), me({ site: site({ webmaster_rights }) }))).toBeNull();
+    }
+    expect(developerCase(probe(), me({ connections: [link("yandex"), link("google", "revoked")] }))).toBe("site_access");
+    expect(developerCase(probe(), me({ google_available: false, connections: [link("yandex"), link("google", "error")] }))).toBe("site_access");
+  });
+
+  it("платформа, указанная человеком, важнее пробы", () => {
+    expect(developerCase(probe({ engine: "unknown" }), me({ site: site({ engine: "wordpress" }) }))).toBe("site_access");
+    expect(developerCase(probe({ engine: "unknown" }), me({ site: site({ engine: "other" }) }))).toBe("platform");
+    expect(developerCase(probe({ engine: "tilda" }), me({ site: site({ engine: "unknown" }) }))).toBe("site_access");
+    expect(developerCase(probe({ domain: { provider: "unknown", ns: [], zone: null } as unknown as SiteProbe["domain"] }), me())).toBe("hosting");
+    expect(developerCase(probe({ domain: { provider: "no_data", ns: [], zone: null } as unknown as SiteProbe["domain"] }), me())).toBe("hosting");
+  });
+
+  it("просьба о доступе называет недостающее", () => {
+    const only = (over: Partial<Site>) => developerMessage("a.ru", "analytics", site(over));
+    expect(only({ metrika_counter_id: null })).toContain("к Яндекс Метрике этого сайта");
+    expect(only({ metrika_counter_id: null })).not.toContain("Вебмастеру");
+    expect(only({ webmaster_host_id: null })).toContain("к Яндекс Вебмастеру этого сайта");
+    expect(only({ metrika_counter_id: null, webmaster_host_id: null })).toContain("к Яндекс Метрике и Яндекс Вебмастеру");
+    expect(only({ metrika_counter_id: null })).toContain("Search Console");
+    expect(only({ metrika_counter_id: null, gsc_site_url: "https://a.ru/" })).not.toContain("Search Console");
+  });
+
+  it("кириллический домен в письме читается, рядом латинская запись; лишнее из адреса не попадает", () => {
+    expect(domainForMessage("https://www.xn--80atjc.xn--p1ai/x")).toBe("окна.рф (в латинской записи xn--80atjc.xn--p1ai)");
+    expect(domainForMessage("https://окна.рф")).toBe("окна.рф (в латинской записи xn--80atjc.xn--p1ai)");
+    expect(domainForMessage("https://xn--e1afmkfd.xn--80akhbyknj4f")).toBe("пример.испытание (в латинской записи xn--e1afmkfd.xn--80akhbyknj4f)");
+    expect(domainForMessage("https://xn--mnchen-3ya.de")).toBe("münchen.de (в латинской записи xn--mnchen-3ya.de)");
+    expect(domainForMessage("https://user:secret@a.ru/x?token=1")).toBe("a.ru");
+  });
+
+  it("при сломанном доступе случай выбирает человек", async () => {
+    const user = userEvent.setup();
+    render(<ConnectAccessHelp probe={probe()} me={me({ connections: [link("yandex", "revoked")] })} />);
+    await user.click(screen.getByText("Сообщение разработчику сайта"));
+    expect(screen.queryByLabelText("Сообщение разработчику")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Скопировать сообщение" })).toBeNull();
+    await user.selectOptions(screen.getByLabelText("Ситуация"), "contractor");
+    expect((screen.getByLabelText("Сообщение разработчику") as HTMLTextAreaElement).value).toBe(developerMessage("a.ru", "contractor"));
   });
 
   it("копируется по нажатию, случай можно сменить, при отказе буфера есть подсказка", async () => {

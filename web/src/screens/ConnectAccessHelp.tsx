@@ -1,10 +1,10 @@
 // Следующий шаг по доступам под «Что мы нашли» (Issue #1219): что сделать дальше по пробе сайта и состоянию подключений,
 // и готовое сообщение разработчику сайта. Экран ничего не отправляет и не меняет: совет показан словами, текст копируется.
 import { useState } from "react";
-import type { Connection, Me, SiteProbe } from "../api/types";
+import type { Connection, Me, Site, SiteProbe } from "../api/types";
 import { google, googleGrants, googleOffers } from "../google";
 import { WEBMASTER_RIGHTS, yandex } from "../setup";
-import { hostOf } from "../wizard";
+import { engineFromProbe, hostOf } from "../wizard";
 
 /** owner: клиент-владелец проекта; team: сотрудник сопровождения (роль платформы); readonly: менять подключения не может. */
 export type Viewer = "owner" | "team" | "readonly";
@@ -78,7 +78,7 @@ export type DeveloperCase = "analytics" | "no_counter" | "contractor" | "site_ac
 const CASES: Record<DeveloperCase, { label: string; request: string }> = {
   analytics: {
     label: "Нужен доступ к аналитике",
-    request: "Помогите получить доступ на чтение к Яндекс Метрике и Яндекс Вебмастеру этого сайта, а если используется Google, то и к Search Console: подскажите, на чьем аккаунте они и как добавить доступ.",
+    request: "", // собирает analyticsRequest: зависит от того, чего не хватает
   },
   no_counter: {
     label: "Не нашли ни одного счетчика",
@@ -102,28 +102,93 @@ const CASES: Record<DeveloperCase, { label: string; request: string }> = {
   },
 };
 
-/** Какое сообщение предложить первым; человек может выбрать другое. */
-export function developerCase(probe: SiteProbe, me?: Me): DeveloperCase {
+/** Отозванный или сломанный доступ и права Вебмастера чинятся на наших экранах, а не письмом разработчику. */
+function repairNeeded(probe: SiteProbe, me: Me): boolean {
+  const ya = yandex(me);
+  const gg = google(me);
+  const rights = siteOf(probe, me)?.webmaster_rights;
+  return Boolean(ya && BROKEN.includes(ya.status))
+    || Boolean(me.google_available && gg && (gg.status === "action_required" || gg.status === "error"))
+    || (ya?.status === "connected" && (rights === "needs_confirm" || rights === "host_missing"));
+}
+
+/** Какое сообщение предложить первым; человек может выбрать другое. null: ничего не предлагаем, сначала шаг выше. */
+export function developerCase(probe: SiteProbe, me?: Me): DeveloperCase | null {
   const site = siteOf(probe, me);
   const chosen = Boolean(site?.metrika_counter_id || site?.ga4_property_id);
   if (!chosen && probe.counters.status === "not_in_html" && probe.ga4?.status === "not_in_html") return "no_counter";
+  if (me && repairNeeded(probe, me)) return null;
   const yaOn = me ? yandex(me)?.status === "connected" : false;
   if (site && yaOn && !site.metrika_counter_id && probe.counters.status === "found") return "contractor";
   if (!site?.metrika_counter_id) return "analytics";
-  if (probe.engine === "unknown" || !probe.engine) return "platform";
+  // Платформа, которую человек уже указал, важнее пробы.
+  const engine = site?.engine && site.engine !== "unknown" && site.engine !== "other" ? site.engine : engineFromProbe(probe);
+  if (!engine) return "platform";
   if (probe.domain?.provider === "unknown" || probe.domain?.provider === "no_data") return "hosting";
   return "site_access";
 }
 
-export function developerMessage(host: string, kind: DeveloperCase): string {
-  return `Здравствуйте! Просьба помочь по сайту ${host}. ${CASES[kind].request} Пароли и ключи передавать не нужно.`;
+/** Метка xn-- обратно в буквы (RFC 3492): сервер хранит адрес в punycode, а в письме нужен читаемый домен. */
+function decodeLabel(label: string): string {
+  if (!label.startsWith("xn--")) return label;
+  const input = label.slice(4);
+  const cut = input.lastIndexOf("-");
+  const out = cut > 0 ? Array.from(input.slice(0, cut)) : [];
+  let n = 128;
+  let i = 0;
+  let bias = 72;
+  for (let pos = cut > 0 ? cut + 1 : 0; pos < input.length;) {
+    const start = i;
+    for (let w = 1, k = 36; ; k += 36) {
+      const c = input.charCodeAt(pos++);
+      const digit = c >= 48 && c <= 57 ? c - 22 : c >= 97 && c <= 122 ? c - 97 : 36;
+      if (digit >= 36) return label;
+      i += digit * w;
+      const t = k <= bias ? 1 : k >= bias + 26 ? 26 : k - bias;
+      if (digit < t) break;
+      w *= 36 - t;
+    }
+    const size = out.length + 1;
+    let delta = Math.floor((i - start) / (start === 0 ? 700 : 2));
+    delta += Math.floor(delta / size);
+    let k = 0;
+    for (; delta > 455; k += 36) delta = Math.floor(delta / 35);
+    bias = k + Math.floor((36 * delta) / (delta + 38));
+    n += Math.floor(i / size);
+    i %= size;
+    if (n > 0x10ffff) return label;
+    out.splice(i++, 0, String.fromCodePoint(n));
+  }
+  return out.join("");
+}
+
+/** Домен для письма; у кириллического рядом латинская запись, чтобы похожие по виду адреса не путались. */
+export function domainForMessage(url: string): string {
+  const ascii = hostOf(url);
+  const shown = ascii.split(".").map(decodeLabel).join(".");
+  return shown === ascii ? ascii : `${shown} (в латинской записи ${ascii})`;
+}
+
+/** Просьба о доступе называет то, чего в проекте еще нет. */
+function analyticsRequest(site?: Site | null): string {
+  const metrika = "Яндекс Метрике";
+  const webmaster = "Яндекс Вебмастеру";
+  const missing = [!site?.metrika_counter_id && metrika, !site?.webmaster_host_id && webmaster].filter(Boolean);
+  const services = (missing.length > 0 ? missing : [metrika, webmaster]).join(" и ");
+  const searchConsole = site?.gsc_site_url ? "" : ", а если используется Google, то и к Search Console";
+  return `Помогите получить доступ на чтение к ${services} этого сайта${searchConsole}: подскажите, на чьем аккаунте они и как добавить доступ.`;
+}
+
+export function developerMessage(host: string, kind: DeveloperCase, site?: Site | null): string {
+  const request = kind === "analytics" ? analyticsRequest(site) : CASES[kind].request;
+  return `Здравствуйте! Просьба помочь по сайту ${host}. ${request} Пароли и ключи передавать не нужно.`;
 }
 
 function DeveloperRequest({ probe, me }: { probe: SiteProbe; me?: Me }) {
   const [choice, setChoice] = useState<DeveloperCase | null>(null);
   const [notice, setNotice] = useState("");
   const kind = choice ?? developerCase(probe, me);
-  const message = developerMessage(hostOf(probe.url), kind);
+  const message = kind ? developerMessage(domainForMessage(probe.url), kind, siteOf(probe, me)) : "";
   async function copy() {
     try {
       await navigator.clipboard.writeText(message);
@@ -138,16 +203,21 @@ function DeveloperRequest({ probe, me }: { probe: SiteProbe; me?: Me }) {
       <div className="stack">
         <label className="field">
           <span className="label">Ситуация</span>
-          <select className="input" value={kind} onChange={(e) => { setChoice(e.target.value as DeveloperCase); setNotice(""); }}>
+          <select className="input" value={kind ?? ""} onChange={(e) => { setChoice(e.target.value as DeveloperCase); setNotice(""); }}>
+            {!kind && <option value="" disabled>Выберите ситуацию</option>}
             {(Object.keys(CASES) as DeveloperCase[]).map((id) => (
               <option key={id} value={id}>{CASES[id].label}</option>
             ))}
           </select>
         </label>
-        <textarea className="input" rows={6} readOnly aria-label="Сообщение разработчику" value={message} onFocus={(e) => e.currentTarget.select()} />
-        <div>
-          <button type="button" className="btn sm" onClick={() => void copy()}>Скопировать сообщение</button>
-        </div>
+        {kind && (
+          <>
+            <textarea className="input" rows={6} readOnly aria-label="Сообщение разработчику" value={message} onFocus={(e) => e.currentTarget.select()} />
+            <div>
+              <button type="button" className="btn sm" onClick={() => void copy()}>Скопировать сообщение</button>
+            </div>
+          </>
+        )}
         {notice && <p role="status" className="small" style={{ margin: 0 }}>{notice}</p>}
         <p className="hint" style={{ margin: 0 }}>Мы его никуда не отправляем. Если разработчика нет, напишите нам.</p>
       </div>

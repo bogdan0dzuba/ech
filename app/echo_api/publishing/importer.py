@@ -36,6 +36,7 @@
 - Привязка к клиенту (аудит A12-04, Issue #618): `brief_sha` статьи (не черновика) обязан быть началом sha256 одной из
   выгрузок брифа этого клиента в журнале `brief_export`; пусто, не hex или чужой бриф: `error brief_sha_missing`,
   `brief_sha_format`, `brief_mismatch`, файл не импортируется (статья по брифу клиента А в каталоге клиента Б).
+  При наличии брифа в базе новая версия статьи требует актуальной одобренной выгрузки (решение 1095).
 - Потолок статей месяца (З4 docs/CLIENT-PIPELINE.md): новая статья (не черновик), которой нет в базе или которая снята,
   принимается, только если в ее месяце (`date`, по Москве) у клиента еще меньше статей, чем `service_package.month_cap`
   (единственный источник потолка: исключение с причиной, иначе тариф, решения 827 и 134). Сверх потолка файл не импортируется, отчет
@@ -416,6 +417,36 @@ def brief_sha_reason(db, client_id, brief_sha: str) -> str:
     return "" if found is not None else "brief_mismatch"
 
 
+def _stale_brief_report(db, client_id, parsed: ParsedArticle, rel: str) -> FileReport | None:
+    """Под блокировкой импорта. История подтверждает клиента, но не актуальность задания автору."""
+    from echo_api import brief
+    from echo_api.models import ArticleVariant, Brief, Site
+
+    # Если есть только журнал выгрузок, сохраняем проверку принадлежности из brief_sha_reason.
+    row = db.scalar(select(Brief).where(Brief.client_id == client_id).with_for_update(read=True))
+    if row is None:
+        return None
+    # Домен тоже входит в публичный текст. Блокировки действуют до завершения транзакции файла.
+    db.scalar(select(Site.id).where(Site.client_id == client_id).with_for_update(read=True))
+    current = brief.public_full_sha(brief.public_text(row.data, brief.site_domain(db, client_id)))
+    if current.startswith(parsed.brief_sha) and row.approved_sha == current:
+        exported = db.scalar(select(BriefExport.id).where(BriefExport.client_ref == str(client_id),
+                                                         BriefExport.sha == current).limit(1))
+        if exported is not None:
+            return None
+
+    # В полном снимке остаются прежние статьи. Не снимать их, не восстанавливать и не обновлять варианты.
+    previous = db.scalar(select(Article.id).where(
+        Article.client_id == client_id, Article.slug == parsed.slug, Article.source == "import",
+        Article.withdrawn_at.is_(None), Article.content_sha256 == parsed.content_sha256))
+    if previous is not None:
+        variants = db.execute(select(ArticleVariant.channel, ArticleVariant.content_sha256).where(
+            ArticleVariant.client_id == client_id, ArticleVariant.article_id == previous))
+        if dict(variants.all()) == {v.channel: v.content_sha256 for v in parsed.variants}:
+            return FileReport(rel, "skipped", "brief_stale_unchanged", parsed.slug)
+    return FileReport(rel, "refused", "brief_stale", parsed.slug)
+
+
 def _month_of(moment: datetime | None) -> tuple[int, int] | None:
     if moment is None:
         return None
@@ -549,6 +580,10 @@ def import_tree(sessions, client_slug: str, root: Path, *, merge_sha: str, pr_nu
                         reports.append(FileReport(rel, "skipped", "work_unavailable", parsed.slug))
                         continue
                     over = month_cap_reason(db, client_id, parsed, probe_new.get(month, 0) if dry_run else 0, now=now)
+                    stale = _stale_brief_report(db, client_id, parsed, rel)
+                    if stale:
+                        reports.append(stale)
+                        continue
                     if over and prior is None:  # сверх потолка месяца: статья ждет в main до роста потолка или места
                         db.rollback()
                         reports.append(FileReport(rel, "capped", over, parsed.slug))

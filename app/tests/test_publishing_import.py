@@ -349,10 +349,90 @@ def test_client_without_any_export_gets_no_articles(db, tmp_path):
 
 
 def test_older_export_and_deleted_copy_still_count_for_own_client(db, cid, tmp_path):
-    """Бриф менялся: статья по прежней выгрузке остается принадлежащей клиенту (допуск к версии это дело проверки статей)."""
+    """Без строки брифа в базе остается проверка принадлежности статьи клиенту по журналу выгрузок."""
     export_brief(db, cid, sha="fedcba654321" + "2" * 52)
     write(tmp_path, brief_sha="abcdef123456")
     assert run_import(tmp_path)[0].status == "created"
+
+
+def _save_live_brief(db, cid, company):
+    from echo_api import brief
+    from echo_api.models import Brief
+
+    data = {"company": company}
+    full = brief.public_full_sha(brief.public_text(data, brief.site_domain(db, cid)))
+    db.merge(Brief(client_id=cid, data=data, approved_sha=full, exported_sha=full))
+    export_brief(db, cid, sha=full)
+    return full
+
+
+def test_live_brief_old_and_current_in_one_snapshot(db, cid, tmp_path):
+    current = _save_live_brief(db, cid, "Новый профиль")
+    write(tmp_path, name="01-old.md")
+    write(tmp_path, name="02-new.md", brief_sha=current[:12], body=BODY + "Другой текст.\n")
+    expected = [("refused", "brief_stale"), ("created", "")]
+    assert [(r.status, r.reason) for r in run_import(tmp_path, dry_run=True)] == expected
+    assert db.query(Article).count() == 0
+    assert [(r.status, r.reason) for r in run_import(tmp_path)] == expected
+    assert db.query(Article).one().brief_sha == current[:12]
+    assert db.query(Publication).count() == 1
+
+
+def test_live_brief_previous_article_and_variant_are_frozen(db, cid, tmp_path):
+    old = _save_live_brief(db, cid, "Старый профиль")
+    p = write(tmp_path, brief_sha=old, channels="site, tg")
+    write_variant(p)
+    assert run_import(tmp_path)[0].status == "created"
+    a = art(db)
+    approve(db, cid, a.id)
+    db.commit()
+    original = db.scalar(select(ArticleVariant.content_sha256))
+    approved = a.content_sha256
+    _save_live_brief(db, cid, "Новый профиль")
+    (r,) = run_import(tmp_path)
+    assert (r.status, r.reason) == ("skipped", "brief_stale_unchanged")
+    write_variant(p, body="Другой анонс: {{article_url}}")
+    assert run_import(tmp_path)[0].reason == "brief_stale"
+    assert db.scalar(select(ArticleVariant.content_sha256)) == original
+    write(tmp_path, brief_sha=old, channels="site, tg", body=BODY + "Правка.\n")
+    assert run_import(tmp_path)[0].reason == "brief_stale"
+    assert art(db).approved_sha256 == approved and "Правка." not in art(db).html
+
+
+def test_live_brief_draft_can_withdraw_but_old_text_cannot_return(db, cid, tmp_path):
+    old = _save_live_brief(db, cid, "Старый профиль")
+    write(tmp_path, brief_sha=old)
+    assert run_import(tmp_path)[0].status == "created"
+    _save_live_brief(db, cid, "Другой профиль")
+    write(tmp_path, brief_sha=old, status="draft")
+    assert run_import(tmp_path)[0].status == "withdrawn"
+    write(tmp_path, brief_sha=old)
+    assert run_import(tmp_path)[0].reason == "brief_stale"
+    assert art(db).withdrawn_at is not None
+
+
+def test_live_brief_changed_after_export_without_new_export(db, cid, tmp_path):
+    from echo_api.models import Brief
+
+    old = _save_live_brief(db, cid, "Старый профиль")
+    db.get(Brief, cid).data = {"company": "Правка после выгрузки"}
+    db.commit()
+    write(tmp_path, brief_sha=old)
+    assert run_import(tmp_path)[0].reason == "brief_stale"
+    assert art(db) is None
+
+
+def test_live_brief_prefix_alone_is_not_an_export(db, cid, tmp_path):
+    from echo_api import brief
+    from echo_api.models import Brief
+
+    data = {"company": "Профиль"}
+    full = brief.public_full_sha(brief.public_text(data, brief.site_domain(db, cid)))
+    db.add(Brief(client_id=cid, data=data, approved_sha=full))
+    export_brief(db, cid, sha=full[:12] + ("0" if full[12] != "0" else "1") + full[13:])
+    write(tmp_path, brief_sha=full[:12])
+    assert run_import(tmp_path)[0].reason == "brief_stale"
+    assert art(db) is None
 
 
 def test_draft_does_not_need_brief_sha(db, cid, tmp_path):

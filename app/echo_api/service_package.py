@@ -36,6 +36,7 @@ from echo_api.models import (
     ServicePlan,
     now,
 )
+from echo_api.publishing.base import waits_page
 from echo_api.publishing.live import site_target
 from echo_api.site_health import MSK
 
@@ -259,8 +260,9 @@ def _facts(db: Session, client_id, since: date) -> dict:
         elif a.status == "revision_requested":
             pipeline["revision"] += 1
         elif a.status == "approved":
-            # слияние ждет только канал «репозиторий сайта»; запись Тильды в потоке ждет страницу: очередь (Issue #807)
-            if any(r.status == "awaiting" and not (r.target or "").startswith("tilda:") for r in rows):
+            # слияние ждет только канал «репозиторий сайта»; запись Тильды в потоке (Issue #807) и статья, переданная
+            # в блог на поддомене (Issue #620), ждут страницу: это очередь
+            if any(r.status == "awaiting" and not waits_page(r.target) for r in rows):
                 pipeline["awaiting_site_merge"] += 1
             elif any(r.status in ("failed", "unknown") or r.needs_human for r in rows):
                 pipeline["publish_problem"] += 1

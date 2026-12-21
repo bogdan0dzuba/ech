@@ -100,6 +100,23 @@ describe("переключатель проектов", () => {
     expect(screen.getByTestId("path").textContent).toBe("/sites?add=1");
   });
 
+  it("Tab внутри списка его не закрывает, уход за пределы закрывает", async () => {
+    await show({ me: vi.fn().mockResolvedValue(meOf(own, [own])) });
+    const outside = document.body.appendChild(document.createElement("button"));
+    try {
+      await userEvent.click(screen.getByRole("button", { name: /Сменить сайт/ }));
+      for (let i = 0; i < 3; i++) {
+        await userEvent.tab();
+        expect(screen.getByRole("menu", { name: "Сайты" }).contains(document.activeElement)).toBe(true);
+      }
+      await userEvent.tab();
+      expect(document.activeElement).toBe(outside);
+      expect(screen.queryByRole("menu", { name: "Сайты" })).toBeNull();
+    } finally {
+      outside.remove();
+    }
+  });
+
   it("открывает общий обзор без выбора проекта в сессии", async () => {
     const team: Project = { ...shared, role: "team_viewer", team_shared: true };
     const api = { me: vi.fn().mockResolvedValue(meOf(own, [own, team])), selectProject: vi.fn() };

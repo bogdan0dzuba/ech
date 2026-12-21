@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState, type KeyboardEvent } from "react";
+import { useEffect, useId, useRef, useState, type FocusEvent, type KeyboardEvent } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
 import { siteOverviewPath, useMe, useSession } from "../auth/session";
 import { projectErrorText } from "../errors";
@@ -74,6 +74,11 @@ export function ProjectSwitcher({ onNavigate }: { onNavigate?: () => void }) {
     }
   };
 
+  // Уход клавишей Tab закрывает список, как в меню аккаунта: иначе фокус попадал на пункты, которые он закрывает.
+  const onBlur = (e: FocusEvent<HTMLDivElement>) => {
+    if (open && e.relatedTarget && !wrap.current?.contains(e.relatedTarget as Node)) setOpen(false);
+  };
+
   async function choose(p: Project) {
     if (p.role === "team_viewer") {
       close(false);
@@ -102,7 +107,7 @@ export function ProjectSwitcher({ onNavigate }: { onNavigate?: () => void }) {
 
 
   return (
-    <div className="proj-wrap" ref={wrap} onKeyDown={onKeyDown}>
+    <div className="proj-wrap" ref={wrap} onKeyDown={onKeyDown} onBlur={onBlur}>
       <button
         ref={button}
         type="button"

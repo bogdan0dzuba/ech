@@ -581,6 +581,8 @@ def task_text(task: dict) -> str:
              f"brief_sha: {task['brief_sha']}. Тем: {len(task['topics'])}. Ответ на каждую тему: файл <slug>.md в каталоге "
              "ответов, формат как в системном задании ('# Заголовок', 'Описание: ...', текст). Файл статьи, дату и карточку "
              "выставляет `ingest`, руками их не писать.", ""]
+    if task.get("executor") == "routerai":
+        lines.insert(2, "Только проверка бюджета RouterAI. Вызов модели и прием ответа отключены.")
     for n in task["notes"]:
         lines.append(f"Замечание плана: {n}")
     for t in task["topics"]:
@@ -602,6 +604,8 @@ def load_task(path: Path) -> dict:
         raise GenError("task.json не той версии или не по формату: повторите prepare")
     if task.get("digest") != task_digest(task):
         raise GenError("task.json изменен после prepare (не совпал отпечаток): повторите prepare, задание руками не правится")
+    if task.get("executor", "claude") != "claude" or "router_dry_run" in task:
+        raise GenError("задание RouterAI в режиме проверки нельзя принимать как ответ Claude")
     need = {"client": str, "brief_sha": str, "today": str, "start": str, "per_day": int, "notes": list, "topics": list}
     for k, typ in need.items():
         if not isinstance(task.get(k), typ) or isinstance(task.get(k), bool):
@@ -785,16 +789,47 @@ def thread_args(ap: argparse.ArgumentParser) -> None:
     ap.add_argument("--out", default="gen-out", help="каталог задания и отчета (вне content/, в коммит не добавлять)")
 
 
-def main_prepare(argv) -> int:
+def router_budget(topics: int, input_tokens: int, output_tokens: int, input_price: str,
+                  output_price: str, budget: str, confirmed: bool) -> dict:
+    """Верхняя оценка в RUB по подтвержденным ценам за миллион токенов."""
+    from decimal import Decimal, InvalidOperation
+    try:
+        pin, pout, cap = map(Decimal, (input_price, output_price, budget))
+    except InvalidOperation:
+        raise GenError("некорректные цены или бюджет") from None
+    if (not confirmed or not all(v.is_finite() and v > 0 for v in (pin, pout, cap))
+            or input_tokens <= 0 or output_tokens <= 0 or not 1 <= topics <= MAX_ARTICLES):
+        raise GenError("нужны подтвержденные цены, бюджет, лимиты токенов и непустой план")
+    requests = topics * REQUESTS_PER_ARTICLE
+    estimate = requests * (input_tokens * pin + output_tokens * pout) / Decimal(1000000)
+    if estimate > cap:
+        raise GenError("верхняя оценка превышает подтвержденный бюджет")
+    return {"currency": "RUB", "max_requests": requests, "input_tokens_per_request": input_tokens,
+            "output_tokens_per_request": output_tokens, "input_rub_per_million": str(pin),
+            "output_rub_per_million": str(pout), "budget_rub": str(cap), "estimate_rub": str(estimate)}
+
+
+def main_prepare(argv, router_dry_run=False) -> int:
     ap = argparse.ArgumentParser(prog="generate_articles.py prepare", description="Задание треду-автору (без модели и сети)")
     thread_args(ap)
     ap.add_argument("--client", required=True, help="slug клиента: имя каталога content/<slug>/")
     ap.add_argument("--max-articles", type=int, default=1, help=f"тем за тред, 1-{MAX_ARTICLES}")
     ap.add_argument("--start", help="первая дата публикации ГГГГ-ММ-ДД (по умолчанию через 7 дней по Москве)")
     ap.add_argument("--per-day", type=int, default=2, help="не больше статей клиента в день (CONTENT-QUALITY.md, 7)")
+    ap.add_argument("--executor", choices=("claude", "routerai"), default="claude", help="явный выбор исполнителя")
+    if router_dry_run:
+        ap.add_argument("--model", required=True)
+        ap.add_argument("--input-tokens", type=int, required=True)
+        ap.add_argument("--output-tokens", type=int, required=True)
+        ap.add_argument("--input-rub-per-million", required=True)
+        ap.add_argument("--output-rub-per-million", required=True)
+        ap.add_argument("--budget-rub", required=True)
+        ap.add_argument("--confirm-budget", action="store_true")
     args = ap.parse_args(argv)
     out = Path(args.out)
     try:
+        if args.executor != ("routerai" if router_dry_run else "claude"):
+            raise GenError("RouterAI доступен только через router-dry-run; переход между исполнителями запрещен")
         if not 1 <= args.max_articles <= MAX_ARTICLES:
             raise GenError(f"--max-articles от 1 до {MAX_ARTICLES}")
         if not 1 <= args.per_day <= 2:
@@ -803,10 +838,22 @@ def main_prepare(argv) -> int:
             raise GenError("нет файла порогов --config")
         task = prepare(Path(args.repo).resolve(), args.client, args.max_articles, Path(args.config) if args.config else None,
                        dt.date.fromisoformat(args.start) if args.start else None, args.per_day)
+        task["executor"] = args.executor
+        if router_dry_run:
+            if not re.fullmatch(r"(?:google/)?gemini-[a-z0-9.]+-flash(?:-[a-z0-9.-]+)?", args.model, re.I):
+                raise GenError("разрешены только модели Gemini Flash")
+            pick_model([{"id": args.model}], args.model)
+            task["router_dry_run"] = {"model": args.model, **router_budget(
+                len(task["topics"]), args.input_tokens, args.output_tokens, args.input_rub_per_million,
+                args.output_rub_per_million, args.budget_rub, args.confirm_budget)}
+        task["digest"] = task_digest(task)
         out.mkdir(parents=True, exist_ok=True)
         (out / "task.json").write_text(json.dumps(task, ensure_ascii=False, indent=1), encoding="utf-8")
         (out / "task.md").write_text(task_text(task), encoding="utf-8")
         print(f"Задание: {out / 'task.json'} (тем: {len(task['topics'])}); читать {out / 'task.md'}")
+        if router_dry_run:
+            print(f"Верхняя оценка: {task['router_dry_run']['estimate_rub']} RUB; "
+                  f"бюджет: {task['router_dry_run']['budget_rub']} RUB")
         for n in task["notes"]:
             print(f"Замечание плана: {n}")
         return 0
@@ -845,6 +892,8 @@ def main(argv=None) -> int:
     argv = sys.argv[1:] if argv is None else list(argv)
     if argv and argv[0] == "prepare":
         return main_prepare(argv[1:])
+    if argv and argv[0] == "router-dry-run":
+        return main_prepare(argv[1:], router_dry_run=True)
     if argv and argv[0] == "ingest":
         return main_ingest(argv[1:])
     return main_paid(argv)

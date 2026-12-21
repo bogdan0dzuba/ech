@@ -1052,3 +1052,43 @@ class Thread(Base):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ExecutorSelection(Base):
+    def test_router_budget_limits(self):
+        b = ga.router_budget(2, 1000, 2000, "1", "2", "1", True)
+        self.assertEqual(b["max_requests"], 4)
+        for args in [(2, 1000, 2000, "1", "2", "0.001", True),
+                     (1, 1000, 2000, "NaN", "2", "1", True),
+                     (1, 1000, 2000, "Infinity", "2", "1", True),
+                     (1, 1000, 2000, "1", "2", "Infinity", True),
+                     (1, 1000, 2000, "1", "2", "1", False)]:
+            with self.assertRaises(ga.GenError):
+                ga.router_budget(*args)
+
+    def test_router_dry_run_never_calls_router(self):
+        args = ["router-dry-run", "--repo", str(self.repo), "--client", "c-1a2b3c4d",
+                "--out", str(self.out), "--executor", "routerai", "--model", "google/gemini-3.8-flash",
+                "--input-tokens", "1000", "--output-tokens", "2000", "--input-rub-per-million", "1",
+                "--output-rub-per-million", "2", "--budget-rub", "1", "--confirm-budget"]
+        with mock.patch.object(ga, "Router", side_effect=AssertionError("Router")):
+            self.assertEqual(ga.main(args), 0)
+        task_path = self.out / "task.json"
+        task = json.loads(task_path.read_text())
+        self.assertEqual(task["executor"], "routerai")
+        with self.assertRaises(ga.GenError):
+            ga.load_task(task_path)
+
+    def test_prepare_rejects_router(self):
+        with mock.patch.object(ga, "Router", side_effect=AssertionError("Router")):
+            self.assertEqual(ga.main(["prepare", "--repo", str(self.repo), "--client", "c-1a2b3c4d",
+                                      "--out", str(self.out), "--executor", "routerai"]), 1)
+
+    def test_router_dry_run_rejects_unapproved_models(self):
+        args = ["router-dry-run", "--repo", str(self.repo), "--client", "c-1a2b3c4d",
+                "--out", str(self.out), "--executor", "routerai", "--input-tokens", "1000",
+                "--output-tokens", "2000", "--input-rub-per-million", "1",
+                "--output-rub-per-million", "2", "--budget-rub", "1", "--confirm-budget"]
+        for model in ("other-model", "google/gemini-3.8-flash-lite", "gemini-3.8-flash-preview"):
+            with self.subTest(model=model), mock.patch.object(ga, "Router", side_effect=AssertionError("Router")):
+                self.assertEqual(ga.main(args + ["--model", model]), 1)

@@ -851,6 +851,9 @@ def main_prepare(argv, router_dry_run=False) -> int:
         (out / "task.json").write_text(json.dumps(task, ensure_ascii=False, indent=1), encoding="utf-8")
         (out / "task.md").write_text(task_text(task), encoding="utf-8")
         print(f"Задание: {out / 'task.json'} (тем: {len(task['topics'])}); читать {out / 'task.md'}")
+        if router_dry_run:
+            print(f"Верхняя оценка: {task['router_dry_run']['estimate_rub']} RUB; "
+                  f"бюджет: {task['router_dry_run']['budget_rub']} RUB")
         for n in task["notes"]:
             print(f"Замечание плана: {n}")
         return 0

@@ -2190,8 +2190,6 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
         clients: { total: null, active: null }, connections: { yandex_active: null }, sites: { total: null, enabled: null, unique_domains: null, without_data_24h: null, published_30d: null },
         analytics: { sites_with_data: null, latest_at: null }, articles: { total: null, published: null },
         queue: { queued: null, running: null }, errors: { publications: null, analytics: null },
-        capacity: { publisher_clients_per_run: null },
-        resources: { cpu_load_1m: null, cpu_visible: null, ram_available_bytes: null, ram_total_bytes: null, disk_free_bytes: null, disk_total_bytes: null },
       };
     },
     async listAttention(): Promise<AdminAttention> {

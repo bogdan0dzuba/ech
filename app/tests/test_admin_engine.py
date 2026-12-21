@@ -1,14 +1,11 @@
 """Сводка движка: доступ владельца и агрегаты без данных отдельных клиентов."""
 from datetime import timedelta
-from types import SimpleNamespace
 
 from helpers import sign_in
 from sqlalchemy import select
 
-from echo_api import admin_engine_routes as engine
 from echo_api.admin_engine_routes import summary
 from echo_api.models import AppUser, Article, Client, Connection, Publication, Site, SiteMetric, now
-from echo_api.publishing.publisher import MAX_CLIENTS_PER_RUN
 
 PATH = "/api/admin/engine-status"
 
@@ -40,7 +37,7 @@ def test_empty_summary(db):
     assert result["articles"] == {"total": 0, "published": 0}
     assert result["queue"] == {"queued": 0, "running": 0}
     assert result["errors"] == {"publications": 0, "analytics": 0}
-    assert result["capacity"] == {"publisher_clients_per_run": MAX_CLIENTS_PER_RUN}
+    assert "resources" not in result and "capacity" not in result
 
 
 def test_summary_counts_real_rows_and_hides_google(db):
@@ -124,23 +121,3 @@ def test_domains_freshness_and_publication_windows(db):
                                "without_data_24h": 3, "published_30d": 1}
     assert result["analytics"]["sites_with_data"] == 2
     assert result["errors"]["analytics"] == 2
-
-
-def test_resources_use_os_values_and_handle_unavailable(monkeypatch):
-    monkeypatch.setattr(engine.os, "getloadavg", lambda: (1.5, 2, 3))
-    monkeypatch.setattr(engine.os, "sched_getaffinity", lambda _: {1, 2})
-    monkeypatch.setattr(engine, "_memory", lambda: (100, 200))
-    monkeypatch.setattr(engine.shutil, "disk_usage", lambda _: SimpleNamespace(free=300, total=400))
-    assert engine.resources() == {"cpu_load_1m": 1.5, "cpu_visible": 2, "ram_available_bytes": 100,
-                                  "ram_total_bytes": 200, "disk_free_bytes": 300, "disk_total_bytes": 400}
-
-    def unavailable(*args):
-        raise OSError()
-
-    monkeypatch.setattr(engine.os, "getloadavg", unavailable)
-    monkeypatch.setattr(engine.os, "sched_getaffinity", unavailable)
-    monkeypatch.setattr(engine.os, "cpu_count", lambda: None)
-    monkeypatch.setattr(engine, "open", unavailable, raising=False)
-    monkeypatch.setattr(engine, "_memory", lambda: (None, None))
-    monkeypatch.setattr(engine.shutil, "disk_usage", unavailable)
-    assert all(value is None for value in engine.resources().values())

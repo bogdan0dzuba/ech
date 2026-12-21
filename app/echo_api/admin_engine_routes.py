@@ -1,6 +1,4 @@
 """Сводка движка для владельца платформы. Только агрегаты, без данных отдельных клиентов."""
-import os
-import shutil
 from datetime import timedelta
 from urllib.parse import urlsplit
 
@@ -13,7 +11,6 @@ from echo_api.admin_routes import Admin, require_super
 from echo_api.database import get_db
 from echo_api.domain_names import ascii_domain, registrable_domain
 from echo_api.models import Article, Client, Connection, Publication, Site, SiteMetric, now
-from echo_api.publishing.publisher import MAX_CLIENTS_PER_RUN
 
 router = APIRouter(prefix="/api/admin", dependencies=[Depends(require_super)])
 
@@ -49,40 +46,6 @@ def _domain(url: str) -> str | None:
         return registrable_domain(ascii_domain(host)) if host else None
     except ValueError:
         return None
-
-
-def _memory() -> tuple[int | None, int | None]:
-    """Доступная и общая память ОС в байтах. MemAvailable отсутствует на старых ядрах."""
-    try:
-        with open("/proc/meminfo", encoding="ascii") as stream:
-            values = {}
-            for line in stream:
-                parts = line.split()
-                if len(parts) == 3 and parts[0] in ("MemAvailable:", "MemTotal:") and parts[2] == "kB":
-                    values[parts[0]] = int(parts[1]) * 1024
-        return values.get("MemAvailable:"), values.get("MemTotal:")
-    except (OSError, ValueError, UnicodeError):
-        return None, None
-
-
-def resources() -> dict:
-    """Показатели ОС процесса. Нагрузка и память могут относиться ко всему узлу."""
-    try:
-        load = os.getloadavg()[0]
-    except (AttributeError, OSError):
-        load = None
-    try:
-        cpus = len(os.sched_getaffinity(0))
-    except (AttributeError, OSError):
-        cpus = os.cpu_count()
-    available, total = _memory()
-    try:
-        disk = shutil.disk_usage(__file__)
-        free, size = disk.free, disk.total
-    except OSError:
-        free, size = None, None
-    return {"cpu_load_1m": load, "cpu_visible": cpus, "ram_available_bytes": available, "ram_total_bytes": total,
-            "disk_free_bytes": free, "disk_total_bytes": size}
 
 
 def summary(db: Session) -> dict:
@@ -137,8 +100,6 @@ def summary(db: Session) -> dict:
         "articles": {"total": articles, "published": pubs[0]},
         "queue": {"queued": pubs[1], "running": pubs[2]},
         "errors": {"publications": pubs[3], "analytics": metrics[2]},
-        "capacity": {"publisher_clients_per_run": MAX_CLIENTS_PER_RUN},
-        "resources": resources(),
     }
 
 

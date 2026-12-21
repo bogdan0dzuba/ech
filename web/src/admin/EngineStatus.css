@@ -19,3 +19,20 @@
     grid-template-columns: minmax(0, 1fr);
   }
 }
+
+.engine-summary {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(200px, 100%), 1fr));
+  gap: 12px;
+}
+
+.engine-summary > div {
+  display: grid;
+  gap: 6px;
+  align-content: start;
+}
+
+.engine-summary strong {
+  font-size: 1.5rem;
+  font-variant-numeric: tabular-nums;
+}

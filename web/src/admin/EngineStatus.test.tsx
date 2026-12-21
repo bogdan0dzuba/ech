@@ -11,8 +11,7 @@ const data: EngineStatus = {
   sites: { total: 0, enabled: 0, unique_domains: 0, without_data_24h: null, published_30d: 0 },
   analytics: { sites_with_data: null, latest_at: "invalid" },
   articles: { total: 0, published: 0 }, queue: { queued: 0, running: 0 },
-  errors: { publications: 0, analytics: null }, capacity: { publisher_clients_per_run: 100 },
-      resources: { cpu_load_1m: 1.25, cpu_visible: 4, ram_available_bytes: 1073741824, ram_total_bytes: 2147483648, disk_free_bytes: null, disk_total_bytes: null },
+  errors: { publications: 0, analytics: null },
 };
 
 function show(getEngineStatus: ReturnType<typeof vi.fn>) {

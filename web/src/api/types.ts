@@ -3342,8 +3342,6 @@ export interface EngineStatus {
   articles: { total: number | null; published: number | null };
   queue: { queued: number | null; running: number | null };
   errors: { publications: number | null; analytics: number | null };
-  capacity: { publisher_clients_per_run: number | null };
-  resources: { cpu_load_1m: number | null; cpu_visible: number | null; ram_available_bytes: number | null; ram_total_bytes: number | null; disk_free_bytes: number | null; disk_total_bytes: number | null };
 }
 
 export interface Api {

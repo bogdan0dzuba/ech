@@ -119,8 +119,6 @@ import {
   type PublishConnectionCheck,
   type PublishHandoff,
   type RepoAccessInput,
-  type TelegramAccess,
-  type TelegramInput,
   type WordPressAccess,
   type WordPressInput,
   type WebmasterStatus,
@@ -1416,21 +1414,6 @@ export function normalizeReconciliation(raw: unknown): Reconciliation {
 const WP_STATUSES = ["not_connected", "connected", "action_required", "revoked"] as const;
 
 /** Ответ доступа к WordPress: копируем только известные поля, пароль до экрана не дойдет, даже если сервер его по ошибке пришлет. Неизвестный статус = not_connected. */
-/** Принимаем только известные поля. Неизвестный статус не считаем отсутствием подключения. */
-export function normalizeTelegram(raw: unknown): TelegramAccess {
-  const r = asObj(raw);
-  if (r.status !== "none" && r.status !== "active" && r.status !== "needs_action") {
-    throw new ApiRequestError("unexpected", 502);
-  }
-  return {
-    status: r.status, reason: strOrNull(r.reason), bot: strOrNull(r.bot),
-    token_mask: strOrNull(r.token_mask), channel: strOrNull(r.channel),
-    channel_title: strOrNull(r.channel_title), checked_at: strOrNull(r.checked_at),
-    consent_version: typeof r.consent_version === "string" ? r.consent_version : "",
-    problem: strOrNull(r.problem),
-  };
-}
-
 export function normalizeWordPress(raw: unknown): WordPressAccess {
   const r = asObj(raw);
   const status = (WP_STATUSES as readonly unknown[]).includes(r.status) ? (r.status as WordPressAccess["status"]) : "not_connected";
@@ -3532,13 +3515,6 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
       normalizeRepoAccess(await must<unknown>("POST", "/api/repo-access/consent", { consent: true, consent_version: consentVersion })),
     setRepoAutoMerge: async (enabled: boolean, consentVersion?: string) =>
       normalizeRepoAccess(await must<unknown>("PUT", "/api/repo-access/auto-merge", enabled ? { enabled: true, consent_version: consentVersion ?? "" } : { enabled: false })),
-    getTelegramAccess: async () => normalizeTelegram(await must<unknown>("GET", "/api/connections/telegram")),
-    saveTelegramAccess: async (input: TelegramInput) => normalizeTelegram(await must<unknown>("PUT", "/api/connections/telegram", input)),
-    checkTelegramAccess: async () => normalizeTelegram(await must<unknown>("POST", "/api/connections/telegram/check")),
-    disconnectTelegram: async () => {
-      const r = asObj(await must<unknown>("DELETE", "/api/connections/telegram"));
-      return { disconnected: r.disconnected === true };
-    },
     getWordPressAccess: async () => normalizeWordPress(await must<unknown>("GET", "/api/connections/wordpress")),
     saveWordPressAccess: async (input: WordPressInput) =>
       normalizeWordPress(await must<unknown>("PUT", "/api/connections/wordpress", { username: input.username, app_password: input.app_password, path: input.path ?? "" })),

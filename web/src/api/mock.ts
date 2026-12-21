@@ -15,8 +15,6 @@
 // Логины для проб: existing.user (пользователь уже есть: права выдаются сразу), disabled.user (учетная запись отключена), любой другой верный логин дает приглашение.
 // ?mock_reauth=1 включает «нужен повторный вход» (изменения дают 403 reauth_required), ?mock_reauth=0 или новый вход выключает.
 // Сами ключи в демо не хранятся и не возвращаются: остается только маска из последних четырех знаков.
-import { TELEGRAM_CONSENT_VERSION } from "../tgChannel";
-import { activeProject } from "./project";
 import { ALL_FIELDS, textLength } from "../brief-fields";
 import { APP_AUTO_MERGE_VERSION, APP_CONSENT_VERSION, AUTO_MERGE_VERSION, CONSENT_VERSION } from "../repoAccess";
 import { createLedgerMock } from "./mockLedger";
@@ -1392,12 +1390,6 @@ function demoPromotion(state: string | null, role: Project["role"], current: boo
 }
 
 export function createMockApi(storage: Storage = sessionStorage, search: string = location.search): Api {
-  const telegramStates = new Map<string, import("./types").TelegramAccess>();
-  const telegramEmpty = (): import("./types").TelegramAccess => ({
-    status: "none", reason: null, bot: null, token_mask: null, channel: null,
-    channel_title: null, checked_at: null, consent_version: TELEGRAM_CONSENT_VERSION, problem: null,
-  });
-  const telegramKey = () => activeProject() ?? "default";
   const params = new URLSearchParams(search);
   const asked = params.get("mock") as MockScenario | null;
   let state: State;
@@ -3146,33 +3138,6 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       await delay(150);
       repoAccess = { ...repoAccess, auto_merge: enabled, auto_merge_outdated: false };
       return withApp(repoAccess);
-    },
-    async getTelegramAccess() {
-      need();
-      return { ...(telegramStates.get(telegramKey()) ?? telegramEmpty()) };
-    },
-    async saveTelegramAccess(input) {
-      need();
-      if (state.scenario === "member") throw new ApiRequestError("owner_only", 403);
-      if (!input.consent || input.consent_version !== TELEGRAM_CONSENT_VERSION) throw new ApiRequestError("consent_required", 422);
-      if (!/^\d+:[A-Za-z0-9_-]{30,}$/.test(input.token)) throw new ApiRequestError("bad_token", 422);
-      const result: import("./types").TelegramAccess = {
-        ...telegramEmpty(), status: "active", bot: "demo_bot", token_mask: "…" + input.token.slice(-4),
-        channel: input.channel, channel_title: input.channel, checked_at: new Date().toISOString(),
-      };
-      telegramStates.set(telegramKey(), result);
-      return { ...result };
-    },
-    async checkTelegramAccess() {
-      need();
-      if (state.scenario === "member") throw new ApiRequestError("owner_only", 403);
-      return { ...(telegramStates.get(telegramKey()) ?? telegramEmpty()) };
-    },
-    async disconnectTelegram() {
-      need();
-      if (state.scenario === "member") throw new ApiRequestError("owner_only", 403);
-      telegramStates.delete(telegramKey());
-      return { disconnected: true };
     },
     async getWordPressAccess(): Promise<WordPressAccess> {
       need();

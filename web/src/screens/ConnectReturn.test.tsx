@@ -46,7 +46,6 @@ async function show(me: Me, path: string, over: Record<string, unknown> = {}) {
   const api = {
     getPublishConnection: vi.fn().mockResolvedValue({ state: "action_required", kind: "blog", reason: "place_unknown", fix: "place_unknown", handoff: null, handoff_at: null, blog_place: null, blog_url: null }),
     me: vi.fn().mockResolvedValue(me),
-    getTelegramAccess: vi.fn().mockResolvedValue({ status: "none", reason: null, bot: null, token_mask: null, channel: null, channel_title: null, checked_at: null, consent_version: "2026-12-17.1", problem: null }),
     getBrief: vi.fn().mockResolvedValue({ data: {}, updated_at: null }),
     listArticles: vi.fn().mockResolvedValue([]),
     getSitePlan: vi.fn().mockResolvedValue({ site: null, running: false, started_at: null, finished_at: null, plan: null, outdated: false, retry_after: 0, waiting: false }),

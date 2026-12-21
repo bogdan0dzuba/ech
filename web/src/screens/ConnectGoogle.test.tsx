@@ -29,7 +29,6 @@ async function show(me: Me, path: string) {
   const api = {
     getPublishConnection: vi.fn().mockResolvedValue({ state: "action_required", kind: "blog", reason: "place_unknown", fix: "place_unknown", handoff: null, handoff_at: null, blog_place: null, blog_url: null }),
     me: vi.fn().mockResolvedValue(me),
-    getTelegramAccess: vi.fn().mockResolvedValue({ status: "none", reason: null, bot: null, token_mask: null, channel: null, channel_title: null, checked_at: null, consent_version: "2026-12-17.1", problem: null }),
     getProbe: vi.fn().mockResolvedValue(null),
     discover: vi.fn().mockResolvedValue({ metrika: { status: "none", items: [] }, webmaster: { status: "ok", items: [{ id: "h", url: "https://ventprom.example", verified: true }] } }),
     discoverGoogle: vi.fn().mockResolvedValue({ search_console: { status: "none", items: [] }, analytics: { status: "none", items: [] } }),

@@ -2,9 +2,3 @@
 .cx-wrap .cx-sum {
   padding-bottom: 4px;
 }
-
-/* Telegram-канал: значок и строка как у списка подключений, форма узкая */
-.tg-card { scroll-margin-top: 90px; }
-.tg-card .panel-title { margin: 0; align-items: center; }
-.tg-card form { max-width: 520px; }
-.tg-steps { margin: 0; padding-left: 20px; display: grid; gap: 6px; }

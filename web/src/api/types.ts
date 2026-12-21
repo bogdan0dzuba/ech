@@ -3174,25 +3174,6 @@ export interface SiteEditProposal {
   value: string;
 }
 
-/** Канал клиента Telegram. Токен сервер возвращает только маской. */
-export interface TelegramAccess {
-  status: "none" | "active" | "needs_action";
-  reason: string | null;
-  bot: string | null;
-  token_mask: string | null;
-  channel: string | null;
-  channel_title: string | null;
-  checked_at: string | null;
-  consent_version: string;
-  problem: string | null;
-}
-export interface TelegramInput {
-  token: string;
-  channel: string;
-  consent: boolean;
-  consent_version: string;
-}
-
 /** Доступ к сайту на WordPress (GET /api/connections/wordpress). Пароль приложения обратно не возвращается никогда. */
 export type WordPressStatus = "not_connected" | "connected" | "action_required" | "revoked";
 export interface WordPressAccess {
@@ -3459,10 +3440,6 @@ export interface Api {
   rollbackSiteEdit(id: string): Promise<SiteEditItem>;
   /** POST /api/site/edit/{id}/check (только владелец): сверить правку с неизвестным исходом. */
   checkSiteEdit(id: string): Promise<SiteEditItem>;
-  getTelegramAccess(): Promise<TelegramAccess>;
-  saveTelegramAccess(input: TelegramInput): Promise<TelegramAccess>;
-  checkTelegramAccess(): Promise<TelegramAccess>;
-  disconnectTelegram(): Promise<{ disconnected: boolean }>;
   /** GET /api/connections/wordpress: статус доступа к WordPress (читают все участники клиента). */
   getWordPressAccess(): Promise<WordPressAccess>;
   /** PUT /api/connections/wordpress (только владелец): проверить права и сохранить пароль приложения в зашифрованном виде. */

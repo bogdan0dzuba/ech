@@ -889,31 +889,14 @@ export const scenarios = {
     check((await page.getByText(/Вернули правки/).count()) === 0, "после сохранения и отмены плашек нет");
   },
 
-  // Поручение владельца 21.12.2026: короткие «Настройки» и подключение Telegram-канала из «Подключений».
-  async telegramChannel({ page, check, noOverflow, noYo, shot, start }) {
+  // Поручение владельца 21.12.2026: короткие «Настройки», все строки свернуты.
+  async settingsGroups({ page, check, noOverflow, noYo, shot, start }) {
     await start("connected", "/settings");
-    const row = page.locator('[data-setting="telegram"]');
-    await row.getByText("Не подключен").waitFor();
+    await page.locator('details[data-setting="login-methods"]').waitFor();
     check((await page.locator("details[data-setting][open]").count()) === 0, "настройки открываются свернутыми");
     await noOverflow("настройки группами");
     await noYo("настройки группами");
     await shot("settings-groups");
-    await row.getByRole("link").click();
-    const card = page.getByRole("region", { name: "Telegram-канал" });
-    await card.getByRole("button", { name: "Подключить Telegram" }).click();
-    await card.getByLabel("Токен бота").fill("123456789:demo-token-demo-token-demo-token");
-    await card.getByLabel("Канал", { exact: true }).fill("@ventprom");
-    check(await card.getByRole("button", { name: "Проверить и подключить" }).isDisabled(), "без согласия подключить нельзя");
-    await card.getByRole("checkbox").check();
-    await noOverflow("форма Telegram");
-    await noYo("форма Telegram");
-    await shot("telegram-form");
-    await card.getByRole("button", { name: "Проверить и подключить" }).click();
-    await card.getByText("Канал подключен.").waitFor();
-    check(await card.getByText(/Автоматическая отправка анонсов пока не включена/).isVisible(), "автоотправку не обещаем");
-    await shot("telegram-connected");
-    await clientNav(page).getByRole("link", { name: "Настройки" }).click();
-    await row.getByText("@ventprom").waitFor();
   },
 
   async revoke({ page, check, go, shot, start }) {

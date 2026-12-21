@@ -74,39 +74,43 @@ def tick(*, db_path, now, enabled, queue, admitted_projects, dispatch):
 def run_reserved(*, ledger, daily_limit, monthly_limit, now, **job):
     """Резерв на одну работу до первого обращения. Сверка факта отдельно.
 
-    NotStarted: запроса не было, резерв снят. Прочие ошибки после отправки держат резерв до сверки.
+    NotStarted: запроса не было, резерв снят. Ошибка после отправки держит резерв до сверки и поднимается как есть.
     """
+    router = job["router"]
+    if router.budget is None:
+        raise NotStarted("нет согласованного бюджета")
+    if router.attempts or router.requests or router.budget.requests:
+        # Прежние запросы этого исполнителя могли быть оплачены, поэтому это не NotStarted.
+        raise ValueError("нужен новый исполнитель на одну работу")
+    try:
+        return _run_reserved(ledger, daily_limit, monthly_limit, now, job)
+    except Exception as exc:
+        # Счетчик растет до отправки, поэтому ноль доказывает, что запроса не было, где бы ни случился отказ.
+        if router.requests:
+            raise
+        raise NotStarted("платный запрос не отправлен") from exc
+
+
+def _run_reserved(ledger, daily_limit, monthly_limit, now, job):
     from uuid import UUID
     from author_claim import work_digest
-    from author_ledger import LedgerError
     from author_run import execute_one
-    from router_budget import REQUESTS_PER_ARTICLE
+    from router_budget import BudgetError, REQUESTS_PER_ARTICLE
 
-    identity = job["identity"]
+    identity, router = job["identity"], job["router"]
     work = work_digest(**identity)
-    project = identity["client_id"]
     if job["admitted"](job["slug"], work) is not True:
-        raise NotStarted("нет допуска к резерву")
-    router = job["router"]
-    if router.attempts or router.requests or router.budget.requests:
-        raise ValueError("нужен новый исполнитель на одну работу")
+        raise BudgetError("нет допуска к резерву")
     amount = router.budget.check_plan(identity["topic_ids"], REQUESTS_PER_ARTICLE)
     # Журнал хранит миллионные доли рубля. Округление вверх, чтобы резерв не стал меньше стоимости.
     amount = amount.quantize(Decimal("0.000001"), rounding=ROUND_CEILING)
     ident = UUID(hex=work[:32])
-    try:
-        ledger.reserve(ident, project, amount, daily_limit, monthly_limit, now)
-    except LedgerError as exc:
-        raise NotStarted(str(exc)) from exc
+    ledger.reserve(ident, identity["client_id"], amount, daily_limit, monthly_limit, now)
     try:
         result = execute_one(**job)
-    except Exception as exc:
-        # Счетчик растет до отправки, поэтому ноль доказывает, что запроса не было.
-        if router.requests:
-            ledger.unknown(ident)
-            raise
-        ledger.release(ident)
-        raise NotStarted("платный запрос не отправлен") from exc
+    except Exception:
+        (ledger.unknown if router.requests else ledger.release)(ident)
+        raise
     # Подтверждение от поставщика приходит отдельно. Расчет по usage
     # не является подтверждением списания. До сверки остается полный резерв.
     return ident, result

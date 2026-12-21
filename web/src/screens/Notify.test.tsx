@@ -1,4 +1,4 @@
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -218,6 +218,43 @@ describe("экран «Уведомления»", () => {
     expect(screen.queryByRole("link", { name: "Открыть в Telegram" })).toBeNull();
   }, 15000);
 
+  it("не показывает поздно полученный код после смены получателя", async () => {
+    let finish!: (value: unknown) => void;
+    const issue = vi.fn().mockReturnValue(new Promise((resolve) => { finish = resolve; }));
+    await show({ notifyNewCode: issue }, owner, overview([]));
+    await userEvent.click(await screen.findByLabelText(/Личный чат/));
+    await userEvent.click(screen.getByRole("button", { name: "Получить код" }));
+    await waitFor(() => expect(issue).toHaveBeenCalledWith("private"));
+    await userEvent.click(screen.getByLabelText(/Канал/));
+    await act(async () => finish({ purpose: "private", code: "OLD", link: "https://t.me/example_bot?start=OLD",
+      expires_at: new Date(Date.now() + 30000).toISOString() }));
+    expect(screen.queryByRole("link", { name: "Открыть в Telegram" })).toBeNull();
+    expect((screen.getByRole("button", { name: "Получить код" }) as HTMLButtonElement).disabled).toBe(false);
+  });
+
+  it("переживает сбой опроса и появление другой группы, а при потере доступа убирает код", async () => {
+    const list = vi.fn().mockResolvedValueOnce(overview([])).mockResolvedValueOnce(overview([]))
+      .mockRejectedValueOnce(new ApiRequestError("network", 0)).mockResolvedValueOnce(overview([chat()]))
+      .mockRejectedValueOnce(new ApiRequestError("owner_only", 403));
+    const issue = vi.fn().mockResolvedValue({ purpose: "private", code: "ONCE", link: "https://t.me/example_bot?start=ONCE",
+      expires_at: new Date(Date.now() + 300000).toISOString(), instruction: "Нажмите Start" });
+    await show({ notifyOverview: list, notifyNewCode: issue }, owner, overview([]));
+    await userEvent.click(await screen.findByLabelText(/Личный чат/));
+    const button = screen.getByRole("button", { name: "Получить код" });
+    vi.useFakeTimers();
+    await act(async () => button.click());
+    const poll = () => act(async () => { await vi.advanceTimersByTimeAsync(4000); });
+    await poll();
+    expect(screen.getByText(/Не удалось проверить привязку/)).toBeTruthy();
+    await poll();
+    expect(screen.queryByText(/Не удалось проверить привязку/)).toBeNull();
+    expect(screen.getByRole("link", { name: "Открыть в Telegram" })).toBeTruthy();
+    await poll();
+    expect(screen.queryByRole("link", { name: "Открыть в Telegram" })).toBeNull();
+    expect(screen.queryByRole("article")).toBeNull();
+    expect(issue).toHaveBeenCalledTimes(1);
+  });
+
   it("лимит кодов: понятный текст, а не код ошибки", async () => {
     const issue = vi.fn().mockRejectedValue(new ApiRequestError("rate_limited", 429));
     await show({ notifyNewCode: issue }, owner, overview([]));
@@ -260,7 +297,7 @@ describe("экран «Уведомления»", () => {
     await new Promise((r) => setTimeout(r, 4600)); // один опрос списка
     expect(list.mock.calls.length).toBeGreaterThanOrEqual(3);
     expect(screen.getByRole("link", { name: "Открыть в Telegram" })).toBeTruthy();
-    expect(screen.queryByText("Чат привязан. Выберите, что присылать")).toBeNull();
+    expect(screen.queryByText(/Новый чат в списке/)).toBeNull();
   }, 15000);
 
   it("не владелец: запросов нет, понятное объяснение", async () => {

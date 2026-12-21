@@ -45,6 +45,7 @@ from echo_api import (
     company_profile_routes,
     crypto,
     deletion_routes,
+    domain_move_routes,
     echo_results_routes,
     email_routes,
     finance_routes,
@@ -57,10 +58,12 @@ from echo_api import (
     own_sites,
     package_routes,
     projects_routes,
+    proposal_routes,
     publish_connection_routes,
     publisher_guard_routes,
     publishing_routes,
     repo_routes,
+    sales_routes,
     site_edit_routes,
     site_health_routes,
     site_off_routes,
@@ -80,6 +83,7 @@ from echo_api.auth_service import load_sessions
 from echo_api.body_limit import BodyLimit
 from echo_api.config import get_settings
 from echo_api.crypto import KeyUnavailable
+from echo_api.finance import cost_routes, credit_routes, org_routes
 from echo_api.finance import ledger_routes as finance_ledger_routes
 from echo_api.finance import models as finance_models  # noqa: F401  (регистрирует схему finance)
 from echo_api.finance import payment_routes as finance_payment_routes
@@ -212,6 +216,12 @@ app.include_router(clients_routes.router)
 app.include_router(client_invite_routes.router)  # приглашения клиентов из раздела «Клиенты» (миграция 0083)
 app.include_router(deletion_routes.admin_router)  # заявки на удаление данных, админ (Issue #195)
 app.include_router(finance_routes.router)
+app.include_router(cost_routes.router)
+app.include_router(credit_routes.router)
+app.include_router(org_routes.router)
+app.include_router(sales_routes.router)
+app.include_router(domain_move_routes.router)
+app.include_router(proposal_routes.router)
 app.include_router(finance_payment_routes.router)  # статусы и оплаты клиентов (Issue #93)
 app.include_router(finance_ledger_routes.router)  # ДДС, приходы по клиентам, операции, статьи (Issue #69)
 app.include_router(audit_cabinet_routes.router)  # /api/audit: отчеты аудита клиента (Issue #203)

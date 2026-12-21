@@ -1,5 +1,9 @@
 // Замер Actions 50520148917, мс с подготовкой и очисткой. Для manualPublish вычтено ожидание отсутствующего main (30 с).
 export const timings = {
+  "proposalRevokedInAnotherTab": {"iphone13": 5000, "desktop": 5000},
+  "promotionHold": {"iphone13": 5000, "desktop": 5000},
+  "publicAuditPdf": {"iphone13": 5000, "desktop": 5000},
+  "domainMove": {"iphone13": 5000, "desktop": 5000},
   "admin": {"iphone13": 3966, "desktop": 3384},
   "adminClients": {"iphone13": 15675, "desktop": 13040},
   "adminFinance": {"iphone13": 3435, "desktop": 2223},
@@ -23,6 +27,8 @@ export const timings = {
   "blogSection": {"iphone13": 5176, "desktop": 4832},
   "brief": {"iphone13": 4046, "desktop": 3345},
   "briefDraft": {"iphone13": 4889, "desktop": 4388},
+  // businessAndAudit замерен в Actions 50623275854.
+  "businessAndAudit": {"iphone13": 2785, "desktop": 2618},
   "companyEntrepreneurPath": {"iphone13": 4748, "desktop": 3801},
   "companyOff": {"iphone13": 2008, "desktop": 1591},
   "companySettings": {"iphone13": 4463, "desktop": 3750},
@@ -61,4 +67,6 @@ export const timings = {
   "siteHealthExpired": {"iphone13": 974, "desktop": 1014},
   "siteHealthNoSite": {"iphone13": 1170, "desktop": 1064},
   "siteHealthRevoked": {"iphone13": 2348, "desktop": 2106},
+  "mySitesSettings": {"iphone13": 5000, "desktop": 5000},
+  "proposalPrint": {"iphone13": 5000, "desktop": 5000},
 };

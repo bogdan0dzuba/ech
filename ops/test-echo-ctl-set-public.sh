@@ -8,7 +8,10 @@ T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
 fail() { echo "ПРОВАЛ: $*" >&2; exit 1; }
 BLOCK=$(sed -n '/^  set-public)$/,/^    if \[\[ "\$name" == ECHO_SIGNUP_ALLOWLIST \]\]/p' "$here/echo-ctl" | sed '1d; $ s/ ;;$//')
 [[ -n "$BLOCK" ]] || fail "ветка set-public не найдена в echo-ctl"
-grep -q 'install -T -m 0640 -o root -g echo "\$tmp" "\$ETC/api-public.env"' <<< "$BLOCK" || fail "ветка set-public изменилась: проверьте подмену install"
+grep -q 'install -T -m 0640 -o root -g echo "\$tmp" "\$stage/api-public.env"' <<< "$BLOCK" || fail "ветка set-public изменилась: проверьте подмену install"
+eval "$(sed -n '/^paid_access_mode() {/,/^}/p' "$here/echo-ctl")"
+eval "$(sed -n '/^sales_workspace_mode() {/,/^}/p' "$here/echo-ctl")"
+eval "$(sed -n '/^public_mode_from_files() {/,/^}/p' "$here/echo-ctl")"
 STATUS=$(sed -n '/^    echo "== несекретные настройки/,/^    echo "== копии"/p' "$here/echo-ctl" | sed '$d')
 grep -q 'ECHO_GOOGLE_SCOPES' <<< "$STATUS" || fail "в status нет ECHO_GOOGLE_SCOPES (или раздел изменился)"
 grep -q 'ECHO_ADMIN_INVITE_MAIL' <<< "$STATUS" || fail "в status нет ECHO_ADMIN_INVITE_MAIL"
@@ -167,4 +170,183 @@ printf 'ECHO_GH_PROTECTED_REPO_IDS=x9\n' > "$F"; out=$(status)
 grep -qxF 'ECHO_GH_PROTECTED_REPO_IDS: задан' <<< "$out" && ! grep -q x9 <<< "$out" || fail "status неверного значения: $out"
 # имя без хвоста и регистра по-прежнему не из белого списка
 for n in ECHO_COMPANY_PROFILE_X ECHO_COMPANY echo_company_profile; do setpub "$n" off >/dev/null && fail "имя $n принято"; done
+
+# Режим проверяется в тех же ветках set-public, status и run_py_as_echo, что на сервере.
+rm -f "$F"; : > "$T/log"
+export ECHO_PAID_ACCESS=enforce
+grep -qxF 'ECHO_PAID_ACCESS: observe (для новых процессов)' <<< "$(status)" || fail "по умолчанию нужен observe"
+printf 'OTHER="a b"\nTHING=\047x y\047\nECHO_PAID_ACCESS=enforce\n' > "$ETC/api.env"
+grep -qxF 'ECHO_PAID_ACCESS: enforce (для новых процессов)' <<< "$(status)" || fail "потерян прежний режим api.env"
+printf 'ECHO_SIGNUP=closed\n' > "$F"
+for good in observe enforce; do
+  setpub ECHO_PAID_ACCESS "$good" >/dev/null || fail "отвергнут $good"
+  [[ "$(cat "$F")" == "ECHO_SIGNUP=closed"$'\n'"ECHO_PAID_ACCESS=$good" ]] || fail "затронут сосед или остался дубль"
+  out=$(status)
+  grep -qxF "ECHO_PAID_ACCESS: $good (для новых процессов)" <<< "$out" || fail "режим не виден в status"
+  grep -qxF 'прочих строк: 0' <<< "$out" || fail "режим посчитан как посторонняя строка"
+done
+before=$(cat "$F")
+for bad in '' ENFORCE enforceX ' enforce' 'observe ' on 1 'observe;id' $'observe\nenforce' $'observe\r'; do
+  if setpub ECHO_PAID_ACCESS "$bad" >/dev/null; then fail "принято «$bad»"; fi
+  [[ "$(cat "$F")" == "$before" ]] || fail "режим изменился после отказа"
+done
+if printf 'ob\0serve\n' | ( set -- set-public ECHO_PAID_ACCESS; eval "$BLOCK" ) >/dev/null 2>&1; then fail "принят NUL"; fi
+if setpub ECHO_PAID_ACCESS_X observe >/dev/null; then fail "принято чужое имя"; fi
+setpub ECHO_SIGNUP allowlist >/dev/null || fail "ошибка смены соседней настройки"
+grep -qxF 'ECHO_PAID_ACCESS=enforce' "$F" || fail "сброшен режим при смене соседней настройки"
+for service in "$here/echo-api.service" "$here/systemd/echo-publisher.service"; do
+  [[ "$(grep '^EnvironmentFile=' "$service" | tail -2)" == $'EnvironmentFile=-/etc/echo/api.env\nEnvironmentFile=-/etc/echo/api-public.env' ]] ||
+    fail "порядок настроек $service отличается от echo-ctl"
+done
+[[ "$(grep '^EnvironmentFile=' "$here/echo-api.service")" == $'EnvironmentFile=/etc/echo/database.env\nEnvironmentFile=/etc/echo/token.env\nEnvironmentFile=-/etc/echo/api.env\nEnvironmentFile=-/etc/echo/api-public.env' ]] ||
+  fail "порядок файлов echo-api изменился"
+[[ "$(grep '^EnvironmentFile=' "$here/systemd/echo-publisher.service")" == $'EnvironmentFile=/etc/echo/database.env\nEnvironmentFile=/etc/echo/token.env\nEnvironmentFile=/etc/echo/publisher.env\nEnvironmentFile=-/etc/echo/api.env\nEnvironmentFile=-/etc/echo/api-public.env' ]] ||
+  fail "порядок файлов публикатора изменился"
+
+# Прогоняем настоящий запускатель с заменой процессов. Нет доступа к базе, sudo и службам.
+for fn in run_py_as_echo details_terminal work_access_preview; do eval "$(sed -n "/^$fn() {/,/^}/p" "$here/echo-ctl")"; done
+PREVIEW=$(sed -n '/^  work-access)$/,/^    shift; work_access_preview /p' "$here/echo-ctl" | sed '1d; $ s/ ;;$//')
+[[ -n "$PREVIEW" ]] || fail "нет команды сверки"
+preview() { ( set -- work-access "$@"; eval "$PREVIEW" ) 2>&1; }
+# shellcheck disable=SC2034  # VENVS читает функция из echo-ctl
+VENVS=$T/venvs; mkdir -p "$VENVS/test/bin"; touch "$VENVS/test/bin/python"; chmod +x "$VENVS/test/bin/python"
+db_url() { echo mockdb; }
+current_release() { echo current; }
+release_api() { echo "$T"; }
+lock_id() { echo test; }
+runuser() {
+  [[ "$1 $2 $3" == "-u echo -m" && "$DATABASE_URL" == mockdb ]] || return 1
+  printf '%s %s\n' "$ECHO_PAID_ACCESS" "$*" >> "$T/called"
+  case "$*" in
+    *"-m alembic current") [[ "$PGOPTIONS" == '-c default_transaction_read_only=on' ]] || return 1; echo 'abc (head)' ;;
+    *"-m echo_api.work_access --details"*) [[ "$PGOPTIONS" == '-c default_transaction_read_only=on' ]] || return 1
+      echo 'private-error' >&2; printf '%s\n' "$details_report" ;;
+    *"-m echo_api.work_access") [[ "$PGOPTIONS" == '-c default_transaction_read_only=on' ]] || return 1
+      echo 'private-error' >&2; printf '%s\n' "$report" ;;
+    *) printf '%s\n' "$ECHO_PAID_ACCESS" ;;
+  esac
+}
+export ECHO_PAID_ACCESS=observe
+for target in echo_api.content_input echo_api.publishing; do
+  [[ "$(run_py_as_echo test "$T" -m "$target")" == enforce ]] || fail "режим не передан в $target"
+done
+report='{"day": "2026-12-19", "enforcing": true, "projects": {"allowed": 2, "payment_required": 1}, "unlinked_invites": 1}'
+[[ "$(preview)" == "$report" ]] || fail "сверка: нет ожидаемых счетчиков"
+# Проверка интерактивного режима заменена только в тесте.
+details_terminal() { return 1; }
+if out=$(preview --details); then fail "подробности без терминала разрешены"; fi
+[[ "$out" != *private-* ]] || fail "ошибка раскрыла данные"
+details_terminal() { return 0; }
+id=00000000-0000-4000-8000-000000000001
+details_report=$(printf '%s\n' "$report" \
+  '{"blocked_projects": 1, "limit": 50, "next_offset": null, "offset": 0}' \
+  "{\"delivery\": \"allowed\", \"launch\": \"payment_required\", \"project_id\": \"$id\"}" \
+  "{\"invite_id\": \"$id\"}")
+[[ "$(preview --details)" == "$details_report" ]] || fail "не показана проверенная страница"
+grep -qF -- '--details --limit 50 --offset 0' "$T/called" || fail "не переданы параметры страницы"
+grep -qF "$id" "$T/log" && fail "id попал в журнал"
+for args in '--details --limit 0' '--details --limit 101' '--details --offset 1000000' \
+    '--details --limit 01' '--details --offset -1' '--details --limit' \
+    '--details --limit 1 --limit 2' '--details --offset 1 --offset 2' \
+    '--details --unknown 1' '--limit 1'; do
+  if preview $args >/dev/null; then fail "приняты параметры $args"; fi
+done
+details_report=$(printf '%s\n' "$report" '{"blocked_projects": 2, "limit": 1, "next_offset": 1, "offset": 0}' \
+  "{\"delivery\": \"allowed\", \"launch\": \"ended\", \"project_id\": \"$id\"}")
+[[ "$(preview --details --limit 1 --offset 0)" == "$details_report" ]] || fail "не показана страница"
+good_details=$details_report
+for bad in "$report" "$good_details"$'\nprivate-key' \
+    "$good_details"$'\n''{"invite_id": "private-key"}'; do
+  details_report=$bad
+  if out=$(preview --details --limit 1); then fail "принят неверный отчет"; fi
+  [[ "$out" != *private-* && "$out" != *"$id"* ]] || fail "непроверенный отчет раскрыт"
+done
+details_report=$(printf '%s\n' "$report" '{"blocked_projects": 2, "limit": 1, "next_offset": 1, "offset": 1}')
+if out=$(preview --details --limit 1); then fail "принят неверный offset"; fi
+[[ "$out" != *private-* ]] || fail "ошибка раскрыла данные"
+if preview extra >/dev/null; then fail "сверка приняла аргументы"; fi
+setpub ECHO_PAID_ACCESS observe >/dev/null || fail "ошибка отката"
+if preview >/dev/null; then fail "принят отчет с неверным режимом"; fi
+report='{"day": "2026-12-19", "enforcing": false, "projects": {}, "unlinked_invites": 0}'
+[[ "$(preview)" == "$report" ]] || fail "сверка при пустой базе"
+for report in 'private-key' "$report"$'\nprivate-key' '{"day": "2026-12-19", "enforcing": false, "projects": {"private-key": 2}, "unlinked_invites": 0}'; do
+  if out=$(preview); then fail "принят посторонний вывод"; fi
+  [[ "$out" != *private-* ]] || fail "посторонний вывод стал публичным"
+done
+: > "$T/called"
+for bad in 'ECHO_PAID_ACCESS=private-key' ' ECHO_PAID_ACCESS =observe' $'ECHO_PAID_ACCESS=enforce\nECHO_PAID_ACCESS=observe' 'ECHO_PAID_ACCESS="observe"' \
+    $'OTHER="unfinished\nECHO_PAID_ACCESS=observe' $'OTHER=next\\\nECHO_PAID_ACCESS=observe'; do
+  printf '%s\n' "$bad" > "$F"
+  out=$(status)
+  grep -qxF 'ECHO_PAID_ACCESS: ошибка настройки' <<< "$out" || fail "нет предупреждения"
+  [[ "$out" != *private-key* ]] || fail "напечатано значение из файла"
+  if ( run_py_as_echo test "$T" -m echo_api.publishing ) >/dev/null 2>&1; then fail "небезопасный запуск при ошибке"; fi
+done
+[[ ! -s "$T/called" ]] || fail "python запустился с ошибочным режимом"
+[[ "$(PGOPTIONS='-c default_transaction_read_only=on' run_py_as_echo test "$T" -m alembic current)" == 'abc (head)' ]] ||
+  fail "ошибка режима помешала проверке миграций"
+# Раздел продаж выключен по умолчанию. Проверяем приоритет, отказ и безопасное снятие настройки.
+UNSET=$(sed -n '/^  unset-public)$/,/^    log "unset-public:/p' "$here/echo-ctl" | sed '1d; $ s/ ;;$//')
+[[ -n "$UNSET" ]] || fail "нет unset-public"
+unsetpub() { ( set -- unset-public "$1"; eval "$UNSET" ) 2>&1; }
+rm -f "$F" "$ETC/api.env"
+export ECHO_SALES_WORKSPACE=on
+grep -qxF 'ECHO_SALES_WORKSPACE: off (для новых процессов)' <<< "$(status)" || fail "по умолчанию off"
+printf 'OTHER=private-key\nECHO_SALES_WORKSPACE=on\n' > "$ETC/api.env"
+printf 'ECHO_SIGNUP=closed\n' > "$F"
+grep -qxF 'ECHO_SALES_WORKSPACE: on (для новых процессов)' <<< "$(status)" || fail "не прочитан старый режим"
+for good in on off; do
+  setpub ECHO_SALES_WORKSPACE "$good" >/dev/null || fail "отвергнут $good"
+  [[ "$(cat "$F")" == "ECHO_SIGNUP=closed"$'\n'"ECHO_SALES_WORKSPACE=$good" ]] || fail "потеря соседних строк"
+  out=$(status)
+  grep -qxF "ECHO_SALES_WORKSPACE: $good (для новых процессов)" <<< "$out" || fail "нет режима"
+  grep -qxF 'прочих строк: 0' <<< "$out" || fail "режим посчитан посторонним"
+  [[ "$out" != *private-key* ]] || fail "status раскрыл значение"
+done
+before=$(cat "$F")
+for bad in '' ON true ' on' 'off ' $'on\noff' $'off\r' 'private-key'; do
+  if setpub ECHO_SALES_WORKSPACE "$bad" >/dev/null; then fail "принято неверное значение"; fi
+  [[ "$(cat "$F")" == "$before" ]] || fail "файл изменен после отказа"
+done
+if printf 'o\0n\n' | ( set -- set-public ECHO_SALES_WORKSPACE; eval "$BLOCK" ) >/dev/null 2>&1; then fail "принят NUL"; fi
+if setpub ECHO_SALES_WORKSPACE_X on >/dev/null; then fail "принято чужое имя"; fi
+if unsetpub ECHO_SALES_WORKSPACE >/dev/null; then fail "снятие открыло старый on"; fi
+[[ "$(cat "$F")" == "$before" ]] || fail "файл изменен после отказа снятия"
+printf 'OTHER=private-key\n' > "$ETC/api.env"
+unsetpub ECHO_SALES_WORKSPACE >/dev/null || fail "не удалось снять назначение"
+[[ "$(cat "$F")" == ECHO_SIGNUP=closed ]] || fail "сняты соседние строки"
+grep -qxF 'ECHO_SALES_WORKSPACE: off (для новых процессов)' <<< "$(status)" || fail "снятие не выключило раздел"
+for bad in 'ECHO_SALES_WORKSPACE=private-key' ' ECHO_SALES_WORKSPACE =on' $'ECHO_SALES_WORKSPACE=on\nECHO_SALES_WORKSPACE=off' 'ECHO_SALES_WORKSPACE="on"'; do
+  printf '%s\n' "$bad" > "$F"
+  out=$(status)
+  grep -qxF 'ECHO_SALES_WORKSPACE: ошибка настройки' <<< "$out" || fail "неверный формат не обнаружен"
+  [[ "$out" != *private-key* ]] || fail "постороннее значение выведено"
+done
+# Приоритет файлов совпадает с EnvironmentFile. Чужие значения не выходят в status.
+rm -f "$F" "$ETC/api.env" "$ETC/token.env" "$ETC/database.env" "$ETC/publisher.env"
+printf 'DATABASE_URL=private-key\nECHO_PAID_ACCESS=enforce\nECHO_SALES_WORKSPACE=on\n' > "$ETC/database.env"
+[[ "$(paid_access_mode)" == enforce && "$(sales_workspace_mode)" == on ]] || fail "не прочитан нижний файл службы"
+printf 'TOKEN_ENC_KEY=private-key\nECHO_PAID_ACCESS=observe\nECHO_SALES_WORKSPACE=off\n' > "$ETC/token.env"
+[[ "$(paid_access_mode)" == observe && "$(sales_workspace_mode)" == off ]] || fail "token.env не имеет приоритета"
+printf 'ECHO_MARKER_SECRET=private-key\nECHO_PAID_ACCESS=enforce\n' > "$ETC/publisher.env"
+if out=$(paid_access_mode); then fail "разные режимы API и публикатора приняты"; fi
+[[ -z "$out" ]] || fail "режим или секрет попал в вывод при расхождении"
+printf 'ECHO_PAID_ACCESS=observe\nECHO_SALES_WORKSPACE=on\n' > "$ETC/api.env"
+[[ "$(paid_access_mode)" == observe && "$(sales_workspace_mode)" == on ]] || fail "api.env не имеет приоритета"
+printf 'ECHO_PAID_ACCESS=enforce\nECHO_SALES_WORKSPACE=off\n' > "$F"
+[[ "$(paid_access_mode)" == enforce && "$(sales_workspace_mode)" == off ]] || fail "публичный файл не имеет приоритета"
+out=$(status)
+[[ "$out" != *private-key* ]] || fail "status раскрыл секрет"
+if unsetpub ECHO_SALES_WORKSPACE >/dev/null; then fail "снятие включило старый режим"; fi
+rm -f "$F" "$ETC/api.env" "$ETC/publisher.env"
+printf 'TOKEN_ENC_KEY=private-key\nECHO_PAID_ACCESS=private-key\nECHO_SALES_WORKSPACE=private-key\n' > "$ETC/token.env"
+if out=$(paid_access_mode); then fail "неверный режим token.env принят"; fi
+[[ "$out" != *private-key* ]] || fail "неверное значение раскрыто"
+if out=$(sales_workspace_mode); then fail "неверный режим продаж принят"; fi
+[[ "$out" != *private-key* ]] || fail "неверное значение раскрыто"
+rm -f "$ETC/token.env" "$ETC/database.env"
+printf 'ECHO_PAID_ACCESS=observe\n' > "$F"
+mv "$F" "$T/target"; ln -s "$T/target" "$F"
+if setpub ECHO_PAID_ACCESS observe >/dev/null; then fail "принята ссылка"; fi
+[[ -L "$F" ]] || fail "ссылка заменена"
 echo "echo-ctl set-public: все проверки прошли"

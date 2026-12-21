@@ -12,6 +12,7 @@ import { Badge, Banner, EmptyState, ErrorState, fmtDate, LoadingBlock, PageHead,
 export function auditErrorText(e: unknown): string {
   if (e instanceof ApiRequestError) {
     if (e.code === "not_found") return "Отчет не найден или ссылка устарела. Проверьте ссылку или ключ: он должен быть из вашего отчета на сайте echo-ai.tech. Отчет, который уже привязан к другому кабинету, привязать нельзя. Ссылка с сайта действует 10 минут: если вход занял больше, нажмите кнопку на странице отчета еще раз.";
+    if (e.code === "report_locked") return "Полный отчет больше недоступен. Обновляем открытую часть.";
     if (e.code === "bad_key") return "Это не похоже на ключ отчета. Вставьте ссылку на отчет целиком или ключ из 43 знаков.";
     if (e.code === "owner_only") return "Привязать отчет может только владелец кабинета. Попросите его выполнить это действие.";
     if (e.code === "limit_reached") return "В кабинете уже собрано максимальное число отчетов. Напишите нам, если нужен еще один.";
@@ -215,7 +216,8 @@ function ClaimForm({ onClaimed }: { onClaimed: (id: string, claimed: boolean) =>
 export default function Audit() {
   const api = useApi();
   const nav = useNavigate();
-  const q = useAsync(() => api.listAuditReports(), [api]);
+  const me = useMe();
+  const q = useAsync(() => api.listAuditReports(), [api, me.user.id, me.client.id]);
   const claimed = (id: string, isNew: boolean) => {
     toast(isNew ? "Отчет привязан к вашему кабинету" : "Этот отчет уже в вашем кабинете");
     nav(`/audit/${id}`);
@@ -279,8 +281,14 @@ function CheckItem({ c }: { c: AuditCheck }) {
 }
 
 export function AuditReport() {
-  const api = useApi();
+  const me = useMe();
   const { id = "" } = useParams();
+  return <ReportView key={JSON.stringify([me.user.id, me.client.id, id])} id={id} />;
+}
+
+function ReportView({ id }: { id: string }) {
+  const api = useApi();
+  const request = useRef(0);
   const [tick, setTick] = useState(0);
   const q = useAsync(() => api.getAuditReport(id), [api, id, tick]);
   const [pdfBusy, setPdfBusy] = useState(false);
@@ -294,11 +302,32 @@ export function AuditReport() {
     return () => clearTimeout(t);
   }, [waiting, wait, tick]);
 
+  useEffect(() => {
+    function refresh() {
+      if (document.visibilityState !== "visible") return;
+      request.current++;
+      setPdfBusy(false);
+      setTick((n) => n + 1);
+    }
+    function restored(e: PageTransitionEvent) {
+      if (e.persisted) refresh();
+    }
+    document.addEventListener("visibilitychange", refresh);
+    window.addEventListener("pageshow", restored);
+    return () => {
+      request.current++;
+      document.removeEventListener("visibilitychange", refresh);
+      window.removeEventListener("pageshow", restored);
+    };
+  }, [api]);
+
   async function pdf() {
-    if (!data) return;
+    if (!data || pdfBusy || data.id !== id) return;
+    const seq = ++request.current;
     setPdfBusy(true);
     try {
-      const blob = await api.getAuditPdf(data.id);
+      const blob = await api.getAuditPdf(data.id, data.locked ? "preview" : "full");
+      if (request.current !== seq) return;
       const url = URL.createObjectURL(blob);
       const a = document.createElement("a");
       a.href = url;
@@ -308,9 +337,13 @@ export function AuditReport() {
       a.remove();
       setTimeout(() => URL.revokeObjectURL(url), 10_000);
     } catch (e) {
+      if (request.current !== seq) return;
+      if (e instanceof ApiRequestError && (e.code === "report_locked" || [401, 403, 404].includes(e.status))) {
+        setTick((n) => n + 1);
+      }
       toast(auditErrorText(e));
     } finally {
-      setPdfBusy(false);
+      if (request.current === seq) setPdfBusy(false);
     }
   }
 
@@ -352,7 +385,7 @@ export function AuditReport() {
         </Link>
         {data.status === "done" && (
           <button className="btn" type="button" onClick={() => void pdf()} disabled={pdfBusy}>
-            {pdfBusy ? "Готовим PDF…" : "Скачать PDF"}
+            {pdfBusy ? "Готовим PDF…" : data.locked ? "Скачать открытую часть в PDF" : "Скачать полный PDF"}
           </button>
         )}
       </PageHead>

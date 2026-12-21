@@ -49,6 +49,15 @@ beforeEach(() => {
 });
 
 describe("переключатель проектов", () => {
+  it("каждый сайт показывает свое состояние, участнику условия продвижения не видны", async () => {
+    await show({ me: vi.fn().mockResolvedValue(meOf(own, [
+      { ...own, promotion: "finishing" }, { ...lida, promotion: "setup" }, { ...shared, promotion: "awaiting_payment" },
+    ])) });
+    await userEvent.click(screen.getByRole("button", { name: /Сменить сайт/ }));
+    expect(screen.getByRole("menuitemradio", { name: /Echo AI.*Завершаем оплаченные статьи/ })).toBeTruthy();
+    expect(screen.getByRole("menuitemradio", { name: /Лида.*Продвижение не подключено/ })).toBeTruthy();
+    expect(screen.queryByText("Ждем подтверждения оплаты")).toBeNull();
+  });
   it("показывает текущий проект и запоминает его для вкладки", async () => {
     await show({ me: vi.fn().mockResolvedValue(meOf(own, [own, lida])) });
     expect(screen.getByText("Echo AI")).toBeTruthy();

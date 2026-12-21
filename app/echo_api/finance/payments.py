@@ -88,9 +88,13 @@ def state_of(periods, on: date) -> dict:
     return {**out, "state": "upcoming", "period_from": start.isoformat(), "period_to": end.isoformat()}
 
 
-def live_periods(db: Session, client_ids=None) -> dict[uuid.UUID, list[tuple[date, date]]]:
+def live_periods(db: Session, client_ids=None, *,
+                 paid_by: date | None = None) -> dict[uuid.UUID, list[tuple[date, date]]]:
+    """Действующие периоды. Для проверки покрытия на дату исключаем будущие отметки оплаты."""
     query = select(ClientPayment.client_id, ClientPayment.period_from, ClientPayment.period_to).where(
         ClientPayment.voided_at.is_(None))
+    if paid_by is not None:
+        query = query.where(ClientPayment.paid_on <= paid_by)
     if client_ids is not None:
         query = query.where(ClientPayment.client_id.in_(client_ids))
     out: dict[uuid.UUID, list[tuple[date, date]]] = {}

@@ -8,7 +8,7 @@ import { errorText } from "../../errors";
 import { DayChart } from "../../ui/DayChart";
 import { Hint, Section } from "../../ui/Hint";
 import { DeltaChip, KpiRow, KpiTile } from "../../ui/KpiTile";
-import { EmptyState, ErrorState, fmtDate, LoadingBlock, useAsync, type Async } from "../../ui/kit";
+import { ErrorState, fmtDate, LoadingBlock, useAsync, type Async } from "../../ui/kit";
 import { SortTable, type SortColumn } from "../../ui/SortTable";
 import { fmtValue, NO_DATA, periodLabel, periodNotes, periodRange, trafficBlocked, type System } from "../analytics";
 import { needsConnectLink } from "../siteHealth";
@@ -39,8 +39,8 @@ export function Overview({ period, range, system, scope, google, support, openTa
   const goals = useAsync<MetricPeriods | null>(() => api.getMetricPeriods("goals", period, opt), [api, period, rk]);
   const gsearch = useAsync<MetricPeriods | null>(() => (google.gsc ? api.getMetricPeriods("google_search", period, opt) : Promise.resolve(null)), [api, period, rk, google.gsc]);
   const gtraffic = useAsync<MetricPeriods | null>(() => (google.ga4 ? api.getMetricPeriods("google_traffic", period, opt) : Promise.resolve(null)), [api, period, rk, google.ga4]);
-  // вклад статей режиму поддержки закрыт (нет в ALLOWED_GET); за свои даты сервер считает его суммой дней (article_days)
-  const contrib = useAsync<ArticlesContribution | null>(() => (support ? Promise.resolve(null) : api.getArticlesContribution(period, r)), [api, period, rk, support]);
+  // За свои даты сервер считает вклад суммой дней. Поддержке сервер скрывает числа Google.
+  const contrib = useAsync<ArticlesContribution | null>(() => api.getArticlesContribution(period, r), [api, period, rk]);
   // Яндекс по адресам статей под фильтром групп (решение 879): сервер сам говорит, считается ли группа
   const yscope = useAsync<MetricPeriods | null>(
     () => (scope === "site" || support ? Promise.resolve(null) : api.getMetricPeriods("search", period, { ...opt, scope: scope === "echo" ? "echo" : "rest" })),
@@ -56,7 +56,7 @@ export function Overview({ period, range, system, scope, google, support, openTa
       {scope !== "site" ? (
         <p className="small muted" data-role="wc-note">«Что изменилось и что делать» считается по всему сайту: блок виден при «Весь сайт».</p>
       ) : (
-        <WhatChanged period={period} range={range} system={system} />
+        <WhatChanged period={period} range={range} system={support ? "yandex" : system} />
       )}
       {/* оперативные числа (решение 937): сегодня, вчера, 7 дней, предварительные; отдельно от чисел периода ниже */}
       {scope === "site" && (
@@ -284,11 +284,10 @@ const yandexScopeTiles = (scope: Exclude<Scope, "site">): TileDef[] => {
 
 function ScopeOverview({ scope, period, system, google, support, contrib, yandex, markers: marks }: { scope: Exclude<Scope, "site">; period: AnalyticsPeriod; system: System; google: GoogleShown; support: boolean; contrib: Load<ArticlesContribution | null>; yandex: Load<MetricPeriods | null>; markers: ChartMarkers | null }) {
   const [picked, setPicked] = useState<string | null>(null);
-  if (support) return <EmptyState title="В режиме поддержки не показываются">Разделение по материалам Echo AI видит только клиент. Выберите «Весь сайт».</EmptyState>;
   if (contrib.status === "loading") return <LoadingBlock rows={3} label="Загружаем числа по материалам" />;
   if (contrib.status === "error") return <ErrorState title="Не удалось загрузить числа по материалам" hint={errorText(contrib.error)} onRetry={contrib.retry} />;
   const c = contrib.data;
-  const { tiles, notes } = c ? scopeTiles(c, scope, system, google) : { tiles: [] as TileModel[], notes: [] as SourceNote[] };
+  const { tiles, notes } = c ? scopeTiles(c, scope, system, support ? { gsc: false, ga4: false } : google) : { tiles: [] as TileModel[], notes: [] as SourceNote[] };
   if (c && c.status !== "ok" && c.reason && !c.google_search && !c.metrika) notes.unshift({ source: SCOPE_LABEL[scope], text: contribReason(c.reason), connect: false });
   // свои даты начаты до выхода первой статьи: дни до нее не наши, суммы с первой статьи
   if (c?.data_from) notes.unshift({ source: SCOPE_LABEL[scope], text: `числа по статьям с ${fmtDate(c.data_from)}: со дня выхода первой статьи, раньше дни не наши.`, connect: false });
@@ -404,7 +403,7 @@ function SourcesMini({ period, range, system, scope, support, openTab }: { perio
 
 function SourceBars({ t, system }: { t: TrafficSources; system: System }) {
   const blocked = trafficBlocked(t);
-  if (blocked) return <p className="small">{blocked}</p>;
+  if (blocked) return <p className="small">{blocked}{needsConnectLink({ status: t.status, reason: t.reason }) && <> <Link to="/connect">Открыть «Подключения»</Link></>}</p>;
   // при «Яндекс» и «Google» только строка поиска этой системы (визиты по последнему переходу Метрики, решение 879)
   const engine = system === "all" ? null : ENGINE_ROW[system];
   const total = t.total?.visits ?? null;
@@ -412,7 +411,7 @@ function SourceBars({ t, system }: { t: TrafficSources; system: System }) {
     .filter((r) => (engine ? r.key === engine : r.visits !== null && r.visits > 0))
     .sort((a, b) => (b.visits ?? 0) - (a.visits ?? 0))
     .slice(0, 6);
-  if (!rows.length) return <p className="small">За этот период визитов нет.</p>;
+  if (!rows.length) return <p className="small">{total === 0 ? "За этот период визитов нет." : "Нет данных о распределении визитов по источникам."}</p>;
   const max = engine ? Math.max(total ?? 0, rows[0].visits ?? 0, 1) : Math.max(...rows.map((r) => r.visits ?? 0), 1);
   return (
     <>
@@ -432,7 +431,7 @@ function SourceBars({ t, system }: { t: TrafficSources; system: System }) {
         {engine
           ? `Яндекс Метрика: визиты людей из поиска ${system === "google" ? "Google" : "Яндекса"} (это визиты на сайт, а не показы в поиске). Остальные источники при «Все системы».`
           : `Яндекс Метрика, визиты людей${total !== null ? `, всего ${fmtValue(total)}` : ""}.`}{" "}
-        {t.period ? periodRange(t.period, fmtDate) : ""}
+        {t.period ? periodRange(t.period, fmtDate) : ""}. Последний сбор: {fmtDate(t.fetched_at)}.
       </p>
     </>
   );
@@ -440,13 +439,12 @@ function SourceBars({ t, system }: { t: TrafficSources; system: System }) {
 
 function TopArticles({ system, scope, google, support, contrib }: { system: System; scope: Scope; google: GoogleShown; support: boolean; contrib: Load<ArticlesContribution | null> }) {
   const body = (() => {
-    if (support) return <p className="small muted">В режиме поддержки не показываются.</p>;
     if (contrib.status === "loading") return <LoadingBlock rows={4} label="Загружаем статьи" />;
     if (contrib.status === "error") return <ErrorState title="Не удалось загрузить статьи" hint={errorText(contrib.error)} onRetry={contrib.retry} />;
     const c = contrib.data;
     if (!c) return null;
     if (c.status !== "ok") return <p className="small">{contribReason(c.reason)}</p>;
-    const g = google.gsc && system !== "yandex" && c.google_search?.status === "ok";
+    const g = !support && google.gsc && system !== "yandex" && c.google_search?.status === "ok";
     // визиты и заявки Метрики через статьи по системам не делятся (все поисковые системы вместе): только при «Все системы»
     const m = system === "all" && c.metrika?.status === "ok";
     if (!g && !m) {

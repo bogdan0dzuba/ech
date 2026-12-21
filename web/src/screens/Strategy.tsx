@@ -8,6 +8,7 @@ import { isOwner } from "../roles";
 import { Badge, Banner, EmptyState, ErrorState, fmtDate, LoadingBlock, PageHead } from "../ui/kit";
 import { safeHttps } from "./ManualPublishing";
 import PlanMonth from "./PlanMonth";
+import { promotionHold } from "./home/PromotionHome";
 import { briefEmpty, DECISION, fmtNumber, generationText, nearestMissingText, noDataText, pagesText, planEmptyText, PRIORITY, staleText, strategyErrorText } from "./strategy";
 
 type Act = (fn: () => Promise<StrategyState>) => void;
@@ -141,7 +142,9 @@ function TopicTable({ topics, owner, act, label, compact = false, pages }: { top
   );
 }
 
-function Body({ data, owner, team, act, busy }: { data: StrategyState; owner: boolean; team: boolean; act: Act; busy: boolean }) {
+function Body({ data, owner, team, act, busy, held }: {
+  data: StrategyState; owner: boolean; team: boolean; act: Act; busy: boolean; held: boolean;
+}) {
   const api = useApi();
   const s = data.strategy;
   if (!s) return null;
@@ -154,10 +157,10 @@ function Body({ data, owner, team, act, busy }: { data: StrategyState; owner: bo
     <div className="stack-lg">
       {data.stale.length > 0 && (
         <Banner kind="warn">
-          После сборки версии {s.version}: {staleText(data.stale)}. Соберите стратегию заново, чтобы увидеть и согласовать актуальный план.
+          После сборки версии {s.version}: {staleText(data.stale)}.{owner && " Соберите стратегию заново, чтобы увидеть и согласовать актуальный план."}
         </Banner>
       )}
-      {noBrief && (
+      {noBrief && !held && (
         <Banner kind="warn">
           <span data-testid="brief-empty">
             Анкета не заполнена: цели, регионы, аудитория, услуги и конкуренты пустые, без них темы статей подобрать не на что.{" "}
@@ -218,7 +221,7 @@ function Body({ data, owner, team, act, busy }: { data: StrategyState; owner: bo
       <section className="stack" data-testid="month-plan">
         <h3>План месяца</h3>
         {r.month_plan.status !== "ok" ? (
-          <Banner kind="info">{planEmptyText(r.month_plan.reason, noBrief)}</Banner>
+          <Banner kind="info">{held ? "В этой версии нет плана месяца." : planEmptyText(r.month_plan.reason, noBrief)}</Banner>
         ) : (
           <>
             <p className="small">
@@ -227,16 +230,17 @@ function Body({ data, owner, team, act, busy }: { data: StrategyState; owner: bo
               {/* заметка сервера начинается со строчной: здесь она отдельное предложение (Issue #696) */}
               {r.month_plan.reason ? ` ${r.month_plan.reason.charAt(0).toUpperCase()}${r.month_plan.reason.slice(1)}.` : ""}
             </p>
-            <p className="small muted">
+            {owner && <p className="small muted">
               Лишнюю тему уберите кнопкой «Отклонить», вместо нее можно взять тему из резерва («Заменить»), а свое замечание к теме оставьте в «Комментарии»: он ничего не отклоняет. Согласуйте план кнопкой под таблицей, каждую статью вы утвердите отдельно. Спрос и похожие страницы: в «Все темы по группам» ниже.
-            </p>
-            <PlanMonth data={data} owner={owner} act={act} busy={busy} />
+            </p>}
+            {held && <p className="small muted">Сохраненный план доступен для просмотра. Даты в нем могут измениться.</p>}
+            <PlanMonth key={owner ? "edit" : "read"} data={data} owner={owner} held={held} act={act} busy={busy} />
           </>
         )}
         {s.approved ? (
           <Banner kind="info">
             <span data-generation={s.generation?.state ?? "none"}>
-              План версии {s.version} согласован {fmtDate(s.approved_at)}. {generationText(s.generation, fmtDate(s.generation?.handed_at ?? null))}
+              План версии {s.version} согласован {fmtDate(s.approved_at)}. {!held && generationText(s.generation, fmtDate(s.generation?.handed_at ?? null))}
             </span>
           </Banner>
         ) : (
@@ -277,6 +281,7 @@ export default function Strategy() {
   const api = useApi();
   const session = useSessionOptional();
   const owner = !!session && session.state.status === "ready" && isOwner(session.state.me);
+  const hold = session?.state.status === "ready" ? promotionHold(session.state.me) : null;
   const team = !!session && session.state.status === "ready" && (isAdmin(session.state.me.platform_role) || Boolean(session.state.me.support));
   const [view, setView] = useState<{ status: "loading" } | { status: "error"; error: Error } | { status: "ready"; data: StrategyState }>({ status: "loading" });
   const [busy, setBusy] = useState(false);
@@ -323,21 +328,21 @@ export default function Strategy() {
           {data.site === null ? (
             <EmptyState
               title="Адрес сайта не указан"
-              action={
+              action={!hold && (
                 <Link className="btn primary" to="/connect">
                   Открыть «Подключения»
                 </Link>
-              }
+              )}
             >
-              Стратегия строится для сайта: сначала сохраните его адрес.
+              {!hold && "Стратегия строится для сайта: сначала сохраните его адрес."}
             </EmptyState>
           ) : (
             <div className="card stack">
               <p className="small">
-                Сайт: <strong>{data.site}</strong>.{data.topic_set ? "" : " Темы готовит команда Echo AI."}
+                Сайт: <strong>{data.site}</strong>.{data.topic_set || hold ? "" : " Темы готовит команда Echo AI."}
               </p>
-              {!owner && <Banner kind="info">Собирать, отклонять темы и согласовывать план может только владелец проекта.</Banner>}
-              {owner && (
+              {!owner && !hold && <Banner kind="info">Собирать, отклонять темы и согласовывать план может только владелец проекта.</Banner>}
+              {owner && !hold && (
                 <div className="row">
                   <button className="btn primary" disabled={busy || data.builds_left === 0} onClick={() => act(() => api.buildStrategy())}>
                     {data.strategy ? "Собрать заново" : "Собрать стратегию"}
@@ -347,9 +352,17 @@ export default function Strategy() {
             </div>
           )}
           {data.site !== null && !data.strategy && (
-            <EmptyState title="Стратегия еще не собиралась">Нажмите «Собрать стратегию».</EmptyState>
+            <EmptyState title="Стратегия еще не собиралась">{hold
+              ? {
+                scheduled: "Ее можно будет собрать после начала работ.",
+                paused: "Ее можно будет собрать после возобновления работ.",
+                setup: "Сборка стратегии доступна после подключения продвижения.",
+                awaiting_payment: "Сборка стратегии пока недоступна.",
+                completed: "За завершенный период стратегии нет.",
+              }[hold]
+              : owner && "Нажмите «Собрать стратегию»."}</EmptyState>
           )}
-          <Body data={data} owner={owner} team={team} act={act} busy={busy} />
+          <Body data={data} owner={owner && !hold} held={!!hold} team={team} act={act} busy={busy} />
         </div>
       )}
     </>

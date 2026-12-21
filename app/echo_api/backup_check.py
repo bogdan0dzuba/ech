@@ -15,7 +15,7 @@ import sys
 
 from sqlalchemy import select, text
 
-from echo_api import ai_keys, crypto, repo_access, tg_channel, wp_credentials
+from echo_api import ai_keys, crypto, repo_access, wp_credentials
 from echo_api.connections import PROVIDER, PROVIDERS
 from echo_api.database import session_factory
 from echo_api.models import (
@@ -23,7 +23,6 @@ from echo_api.models import (
     Connection,
     PlatformSecret,
     RepoAccess,
-    TgChannel,
     UserPassword,
     WpCredential,
 )
@@ -34,7 +33,7 @@ def check(db) -> dict:
     """Счетчики {вид: (проверено, нечитаемо)}. KeyUnavailable поднимается наружу."""
     db.execute(text("SET TRANSACTION READ ONLY"))
     out = {"yandex": [0, 0], "google": [0, 0], "ai_gateway": [0, 0], "telegram_notify": [0, 0], "audit_contact": [0, 0],
-           "wordpress": [0, 0], "repo_token": [0, 0], "tg_token": [0, 0], "password": [0, 0]}
+           "wordpress": [0, 0], "repo_token": [0, 0], "password": [0, 0]}
 
     def probe(kind, blob, client, provider, field):
         out[kind][0] += 1
@@ -61,8 +60,6 @@ def check(db) -> dict:
               wp_credentials._aad_field(row.site_url, row.username))
     for row in db.scalars(select(RepoAccess).where(RepoAccess.token_enc.is_not(None))):  # решение 131
         probe("repo_token", row.token_enc, row.client_id, repo_access.PROVIDER, repo_access._aad_field(row.repo))
-    for row in db.scalars(select(TgChannel).where(TgChannel.token_enc.is_not(None))):  # бот клиента (Issue #109)
-        probe("tg_token", row.token_enc, row.client_id, tg_channel.PROVIDER, tg_channel._aad_field(row.chat_id))
     for row in db.scalars(select(UserPassword)):  # пароли входа (решение 900): строка argon2id под ключом
         probe("password", row.hash_enc, row.user_id, "password", "hash")
     for row in db.scalars(select(PlatformSecret)):

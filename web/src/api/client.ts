@@ -120,6 +120,9 @@ import {
   type PublishConnectionCheck,
   type PublishHandoff,
   type RepoAccessInput,
+  type TelegramAccess,
+  type TelegramConfirm,
+  type TelegramPending,
   type WordPressAccess,
   type WordPressInput,
   type WebmasterStatus,
@@ -1417,6 +1420,33 @@ export function normalizeReconciliation(raw: unknown): Reconciliation {
 }
 
 const WP_STATUSES = ["not_connected", "connected", "action_required", "revoked"] as const;
+
+/** Подключение Telegram в работе. Незнакомое состояние: подключения в работе нет, владелец получит новый код. */
+function telegramPending(raw: unknown): TelegramPending | null {
+  if (!raw) return null;
+  const r = asObj(raw);
+  if (typeof r.expires_at !== "string") return null;
+  if (r.state === "waiting") return { state: "waiting", expires_at: r.expires_at };
+  if (r.state !== "found" || typeof r.found_at !== "string") return null;
+  return { state: "found", expires_at: r.expires_at, found_at: r.found_at, channel: strOrNull(r.channel), channel_title: strOrNull(r.channel_title) };
+}
+
+/** Принимаем только известные поля. Неизвестный статус не считаем отсутствием подключения. */
+export function normalizeTelegram(raw: unknown): TelegramAccess {
+  const r = asObj(raw);
+  if (r.status !== "none" && r.status !== "active" && r.status !== "needs_action") {
+    throw new ApiRequestError("unexpected", 502);
+  }
+  return {
+    status: r.status, reason: strOrNull(r.reason), bot: strOrNull(r.bot),
+    // адрес уходит в href: только Telegram, что бы ни прислал сервер
+    add_url: typeof r.add_url === "string" && r.add_url.startsWith("https://t.me/") ? r.add_url : null,
+    channel: strOrNull(r.channel), channel_title: strOrNull(r.channel_title), checked_at: strOrNull(r.checked_at),
+    pending: telegramPending(r.pending),
+    consent_version: typeof r.consent_version === "string" ? r.consent_version : "",
+    problem: strOrNull(r.problem),
+  };
+}
 
 /** Ответ доступа к WordPress: копируем только известные поля, пароль до экрана не дойдет, даже если сервер его по ошибке пришлет. Неизвестный статус = not_connected. */
 export function normalizeWordPress(raw: unknown): WordPressAccess {
@@ -3528,6 +3558,19 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
       normalizeRepoAccess(await must<unknown>("POST", "/api/repo-access/consent", { consent: true, consent_version: consentVersion })),
     setRepoAutoMerge: async (enabled: boolean, consentVersion?: string) =>
       normalizeRepoAccess(await must<unknown>("PUT", "/api/repo-access/auto-merge", enabled ? { enabled: true, consent_version: consentVersion ?? "" } : { enabled: false })),
+    getTelegramAccess: async () => normalizeTelegram(await must<unknown>("GET", "/api/connections/telegram")),
+    issueTelegramCode: async () => {
+      const r = await must<unknown>("POST", "/api/connections/telegram/code");
+      const code = asObj(r).code;
+      if (typeof code !== "string") throw new ApiRequestError("unexpected", 502);
+      return { ...normalizeTelegram(r), code };
+    },
+    confirmTelegram: async (input: TelegramConfirm) => normalizeTelegram(await must<unknown>("POST", "/api/connections/telegram/confirm", input)),
+    checkTelegramAccess: async () => normalizeTelegram(await must<unknown>("POST", "/api/connections/telegram/check")),
+    disconnectTelegram: async () => {
+      const r = asObj(await must<unknown>("DELETE", "/api/connections/telegram"));
+      return { disconnected: r.disconnected === true };
+    },
     getWordPressAccess: async () => normalizeWordPress(await must<unknown>("GET", "/api/connections/wordpress")),
     saveWordPressAccess: async (input: WordPressInput) =>
       normalizeWordPress(await must<unknown>("PUT", "/api/connections/wordpress", { username: input.username, app_password: input.app_password, path: input.path ?? "" })),

@@ -1,4 +1,4 @@
-"""Текстовый адаптер Threads. Подключение к реестру выполняется отдельной задачей."""
+"""Текстовый адаптер Threads. LiveSource передает доступ выбранного профиля."""
 import re
 from datetime import timedelta
 from urllib.parse import urlsplit

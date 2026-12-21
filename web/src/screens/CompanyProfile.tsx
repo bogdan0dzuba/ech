@@ -6,7 +6,7 @@ import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { useApi } from "../api/context";
 import { ApiRequestError, type CompanyChange, type CompanyField, type CompanyItem, type CompanyProfileState, type CompanyQuestion, type CompanySource, type Me, type MembershipRole } from "../api/types";
 import { useMe } from "../auth/session";
-import { analysisLine, conflictQuestion, confirmLeftText, extraHasItems, fieldLabel, hasSource, isListField, layout, markOf, newItemId, PRIORITY_TOP, seenFields, valueLimit } from "../companyForm";
+import { analysisLine, conflictQuestion, confirmLeftText, extraHasItems, fieldLabel, hasSource, isListField, layout, markOf, newItemId, PRIORITY_TOP, seenFields, sensitiveLines, valueLimit } from "../companyForm";
 import { errorText } from "../errors";
 import { Section } from "../ui/Hint";
 import { Banner, ErrorState, LoadingBlock, PageHead, toast } from "../ui/kit";
@@ -59,7 +59,7 @@ function SourceLink({ item, inlineQuote }: { item: CompanyItem; inlineQuote?: bo
   const quote = src?.status === "ready" ? src.data.quotes[0] : null;
   return (
     <>
-      {inlineQuote && quote && <q className="cp-quote">{quote}</q>}
+      {inlineQuote && quote && !open && quote.trim().replace(/[.]+$/, "") !== item.text.trim().replace(/[.]+$/, "") && <q className="cp-quote">{quote}</q>}
       <button type="button" className="cp-link" aria-expanded={open} aria-controls={id} onClick={() => { setOpen((x) => !x); load(); }}>
         Откуда
       </button>
@@ -96,7 +96,7 @@ function MarkLine({ item, fresh, inlineQuote }: { item: CompanyItem; fresh: bool
   );
 }
 
-/** Противоречие на сайте: «На сайте разные цены: ... Какую писать в статьях?» с вариантами нажатием. */
+/** Противоречие на сайте: «На сайте разные цены. Какую использовать?», значения списком и варианты нажатием. */
 function ConflictChoice({ field, item, edit, readOnly }: { field: string; item: CompanyItem; edit: Edit; readOnly: boolean }) {
   const q = conflictQuestion(field, item);
   return (
@@ -106,7 +106,7 @@ function ConflictChoice({ field, item, edit, readOnly }: { field: string; item: 
         <ul className="cp-quotes">
           {item.conflict.map((c, n) => (
             <li key={n} className="small">
-              <q className="cp-quote">{c.quote}</q> {c.page_title && <span className="muted">страница «{c.page_title}»</span>}
+              <strong>Вариант {n + 1} · {c.text}</strong>{c.quote !== c.text && <q className="cp-quote">{c.quote}</q>} {c.page_title && <span className="muted">страница «{c.page_title}»</span>}
             </li>
           ))}
         </ul>
@@ -319,29 +319,25 @@ function Question({ q, edit, readOnly }: { q: CompanyQuestion; edit: Edit; readO
   );
 }
 
-/** «Цены, цифры и обещания»: развернут всегда, каждое значение строкой с цитатой и «Откуда». */
+/** Цены и обещания остаются видимыми до подтверждения. Источники раскрываются отдельно. */
 function SensitiveBlock({ groups, edit, readOnly, fresh }: { groups: ReturnType<typeof layout>["sensitive"]; edit: Edit; readOnly: boolean; fresh: ReadonlySet<string> }) {
   return (
     <Section title="Цены, цифры и обещания">
-      <p className="small muted">В статьях будут только цены, числа и обещания, которые вы подтвердите. Проверьте каждое: рядом цитата с вашего сайта.</p>
+      <p className="small muted">Оставьте только то, что можно использовать в статьях. Уберите чужие примеры, устаревшие суммы и условия партнерских программ, если они не относятся к вашим услугам.</p>
       <div className="stack">
         {groups.map(({ field, items }) => (
           <div className="cp-field" key={field.id}>
-            <div className="cp-field-head">
-              <h3>{fieldLabel(field.id)}</h3>
-            </div>
+            <div className="cp-field-head"><h3>{field.id === "price_note" ? "Цены и условия" : fieldLabel(field.id)}</h3></div>
             {items.length > 0 && (
               <ul className="cp-list plain" aria-label={fieldLabel(field.id)}>
                 {items.map((it) => (
                   <li key={it.id} className={`cp-item${fresh.has(it.id) ? " fresh" : ""}`}>
                     <div className="cp-row">
-                      <span className="cp-text">{it.text}</span>
+                      <span className="cp-text" style={{ overflowWrap: "anywhere" }}>
+                        {sensitiveLines(it.text).map((line, n) => <span key={n} style={{ display: "block" }}>{line}</span>)}
+                      </span>
                       {!readOnly && it.status !== "needs_input" && (
-                        <span className="cp-actions">
-                          <button type="button" className="btn ghost sm" onClick={() => edit({ op: "remove", field: field.id, item_id: it.id })} aria-label={`Убрать: ${it.text}`}>
-                            убрать
-                          </button>
-                        </span>
+                        <button type="button" className="btn ghost sm" onClick={() => edit({ op: "remove", field: field.id, item_id: it.id })} aria-label={`Убрать: ${it.text}`}>убрать</button>
                       )}
                     </div>
                     <MarkLine item={it} fresh={fresh.has(it.id)} inlineQuote />
@@ -486,6 +482,7 @@ export function CompanyProfileForm({ draft, view, mode, onConfirmed, onLater }: 
   const confirming = useRef(false);
   const [outcome, setOutcome] = useState<{ tone: "info" | "warn" | "crit"; text: string } | null>(null);
   const [changed, setChanged] = useState<{ field: string; brief_value: string; draft_value: string } | null>(null);
+  const [refreshing, setRefreshing] = useState(false);
   const [refreshNote, setRefreshNote] = useState<string | null>(null);
   const [review, setReview] = useState(false);
   const [approving, setApproving] = useState(false);
@@ -548,8 +545,12 @@ export function CompanyProfileForm({ draft, view, mode, onConfirmed, onLater }: 
 
   async function refresh() {
     setRefreshNote(null);
-    const res = await draft.refresh();
-    setRefreshNote(res);
+    setRefreshing(true);
+    try {
+      setRefreshNote(await draft.refresh());
+    } finally {
+      setRefreshing(false);
+    }
   }
 
   const version = `${view.version}:${view.saved_at}:${view.confirmed_at}`;
@@ -567,16 +568,24 @@ export function CompanyProfileForm({ draft, view, mode, onConfirmed, onLater }: 
     <div className="cp stack-lg">
       <div className="stack">
         {mode === "wizard" ? <h2 className="cp-title">{WIZARD_TITLE}</h2> : <PageHead title="О компании" />}
-        <p className="cp-lead">{LEAD}.</p>
-        <p className="small muted">{WHY}.</p>
+        {mode === "wizard" ? <>
+          <p className="cp-lead">{LEAD}.</p>
+          <p className="small muted">{WHY}.</p>
+        </> : <>
+          {!readOnly && <div className="row cp-actions-row">
+            <button type="button" className="btn" disabled={busy || refreshing || status.running || approving}
+              onClick={() => void refresh()}>
+              {refreshing || status.running ? "Изучаем сайт…" : "Заполнить с сайта"}
+            </button>
+            <span className="small muted">Новые сведения появятся как предложения. Ваши ответы сохранятся.</span>
+          </div>}
+          <div id="company-brief" tabIndex={-1}>
+            <BriefPublicCard compact key={me.client.id} version={version} dirty={dirtyNow || busy} onBusy={setApproving} />
+          </div>
+        </>}
         <div className={`cp-status ${status.tone}`} role="status" aria-live="polite">
           {status.running && <span className="cp-spin" aria-hidden="true" />}
           <span>{status.text}.</span>
-          {mode === "settings" && !readOnly && !status.running && (
-            <button type="button" className="cp-link" onClick={() => void refresh()}>
-              Обновить информацию с сайта
-            </button>
-          )}
         </div>
         {refreshNote && <p className="small muted" role="status">{refreshNote}.</p>}
         {draft.startNote && <Banner kind="warn">{draft.startNote}</Banner>}
@@ -638,10 +647,11 @@ export function CompanyProfileForm({ draft, view, mode, onConfirmed, onLater }: 
         {draft.saveError && <Banner kind="crit">{draft.saveError}</Banner>}
         {view.required_missing.length > 0 && <p className="small muted">Не заполнено обязательное: {view.required_missing.map(fieldLabel).join(", ")}.</p>}
         {extraUnseen && !outcome && <p className="small muted">Не просмотрено: Дополнительно. Без просмотра эти поля не подтверждаются.</p>}
-        {mode === "settings" && <p className="small muted">После сохранения проверьте текст для ИИ-автора и подтвердите его отдельно.</p>}
+        {mode === "settings" && <p className="small muted">Сохранение сведений не дает разрешения на передачу текста.{" "}
+          <button type="button" className="cp-link" onClick={() => document.getElementById("company-brief")?.focus()}>Перейти к брифу для ИИ</button></p>}
         <div className="row cp-actions-row">
           {!readOnly && (
-            <button type="button" className="btn primary" disabled={busy || !canConfirm} onClick={() => void doConfirm()}>
+            <button type="button" className="btn primary" disabled={busy || approving || !canConfirm} onClick={() => void doConfirm()}>
               {busy ? "Подтверждаем…" : mode === "wizard" ? "Подтвердить и продолжить" : "Подтвердить изменения"}
             </button>
           )}
@@ -663,7 +673,6 @@ export function CompanyProfileForm({ draft, view, mode, onConfirmed, onLater }: 
           </span>
         </div>
       </div>
-      {mode === "settings" && <BriefPublicCard key={me.client.id} version={version} dirty={dirtyNow || busy} />}
     </div>
   );
 }

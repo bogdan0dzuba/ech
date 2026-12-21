@@ -106,6 +106,8 @@ SCREEN_SENSITIVE = frozenset({
     "accountswitcher",
     # переименование проекта владельцем в настройках (решение 107, PATCH /api/projects/{id})
     "projectname",
+    # Общий доступ команды и чтение статей выбранного сайта (решение 1240).
+    "teamoverview", "teamcontent", "mysites",
 })
 SCREEN_PREFIXES = ("connect", "deletion", "brief")
 # Средний уровень по пути в app/echo_api только у явного списка модулей (и их тестов app/tests/test_<модуль>*.py).

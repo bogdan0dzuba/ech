@@ -1,9 +1,9 @@
-import { useEffect, useId, useRef, useState, type FormEvent, type KeyboardEvent } from "react";
-import { useNavigate } from "react-router-dom";
+import { useEffect, useId, useRef, useState, type FocusEvent, type KeyboardEvent } from "react";
+import { useLocation, useNavigate } from "react-router-dom";
 import { siteOverviewPath, useMe, useSession } from "../auth/session";
 import { projectErrorText } from "../errors";
 import { toast } from "../ui/kit";
-import type { Project } from "../api/types";
+import type { Me, Project } from "../api/types";
 
 export const promotionLabel: Record<NonNullable<Project["promotion"]>, string> = {
   enabled: "Продвижение подключено",
@@ -15,21 +15,28 @@ export const promotionLabel: Record<NonNullable<Project["promotion"]>, string> =
   paused: "Работы приостановлены",
 };
 
+/** Общий обзор открывается отдельно от проекта, выбранного для запросов кабинета. */
+export function viewedSite(me: Me, pathname: string, search: string) {
+  const id = pathname === "/sites" ? new URLSearchParams(search).get("team") : null;
+  const team = !me.support && id ? me.projects?.find((p) => p.id === id && p.role === "team_viewer") : undefined;
+  return team
+    ? { id: team.id, name: team.name, url: team.site_url, team: true }
+    : { id: me.client?.id ?? "", name: me.client?.name ?? "", url: me.site?.url ?? null, team: false };
+}
+
 /** Текущий проект как карточка; для обычного входа это переключатель проектов и кнопка «Новый проект» (решение 107). */
-export function ProjectSwitcher() {
+export function ProjectSwitcher({ onNavigate }: { onNavigate?: () => void }) {
   const me = useMe();
-  const { switchProject, addProject } = useSession();
+  const { switchProject } = useSession();
   const navigate = useNavigate();
+  const location = useLocation();
+  const selected = viewedSite(me, location.pathname, location.search);
   const [open, setOpen] = useState(false);
-  const [adding, setAdding] = useState(false);
   const [busy, setBusy] = useState(false);
-  const [name, setName] = useState("");
-  const [site, setSite] = useState("");
-  const [error, setError] = useState<string | null>(null);
   const wrap = useRef<HTMLDivElement>(null);
   const button = useRef<HTMLButtonElement>(null);
   const popId = useId();
-  const url = me.site?.url.replace(/^https?:\/\//, "") ?? "сайт не указан";
+  const url = selected.url?.replace(/^https?:\/\//, "") ?? "сайт не указан";
 
   useEffect(() => {
     if (!open) return;
@@ -48,7 +55,7 @@ export function ProjectSwitcher() {
   if (me.support) {
     return (
       <div className="site-card">
-        <b>{me.client.name}</b>
+        <b>{selected.name}</b>
         <span>{url}</span>
       </div>
     );
@@ -57,8 +64,6 @@ export function ProjectSwitcher() {
   const projects: Project[] = me.projects && me.projects.length > 0 ? me.projects : [{ id: me.client.id, name: me.client.name, slug: me.client.slug, role: me.membership_role, site_url: me.site?.url ?? null, current: true }];
   const close = (refocus: boolean) => {
     setOpen(false);
-    setAdding(false);
-    setError(null);
     if (refocus) button.current?.focus();
   };
   const onKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
@@ -69,13 +74,30 @@ export function ProjectSwitcher() {
     }
   };
 
+  // Уход клавишей Tab закрывает список, как в меню аккаунта: иначе фокус попадал на пункты, которые он закрывает.
+  const onBlur = (e: FocusEvent<HTMLDivElement>) => {
+    if (open && e.relatedTarget && !wrap.current?.contains(e.relatedTarget as Node)) setOpen(false);
+  };
+
   async function choose(p: Project) {
-    if (p.id === me.client.id) return close(true);
+    if (p.role === "team_viewer") {
+      close(false);
+      navigate(`/sites?team=${encodeURIComponent(p.id)}`);
+      onNavigate?.();
+      return;
+    }
+    if (p.id === me.client.id) {
+      close(false);
+      navigate(siteOverviewPath(me));
+      onNavigate?.();
+      return;
+    }
     setBusy(true);
     try {
       await switchProject(p.id);
       close(false);
       navigate(siteOverviewPath(me)); // экраны другого проекта начинают с обзора
+      onNavigate?.();
     } catch (e) {
       toast(projectErrorText(e));
     } finally {
@@ -83,26 +105,9 @@ export function ProjectSwitcher() {
     }
   }
 
-  async function create(e: FormEvent) {
-    e.preventDefault();
-    if (busy) return;
-    setBusy(true);
-    setError(null);
-    try {
-      await addProject({ name: name.trim(), ...(site.trim() ? { site_url: site.trim() } : {}) });
-      setName("");
-      setSite("");
-      close(false);
-      navigate(siteOverviewPath(me));
-    } catch (err) {
-      setError(projectErrorText(err));
-    } finally {
-      setBusy(false);
-    }
-  }
 
   return (
-    <div className="proj-wrap" ref={wrap} onKeyDown={onKeyDown}>
+    <div className="proj-wrap" ref={wrap} onKeyDown={onKeyDown} onBlur={onBlur}>
       <button
         ref={button}
         type="button"
@@ -110,52 +115,37 @@ export function ProjectSwitcher() {
         aria-haspopup="menu"
         aria-expanded={open}
         aria-controls={open ? popId : undefined}
-        aria-label={`Сайт: ${me.client.name}. Сменить сайт`}
+        aria-label={`Сайт: ${selected.name}. Сменить сайт`}
         onClick={() => setOpen((v) => !v)}
       >
-        <b>{me.client.name}</b>
+        <b>{selected.name}</b>
         <span>{url}</span>
         <span className="proj-caret" aria-hidden="true">▾</span>
       </button>
       {open && (
         <div className="pop proj-pop" id={popId} role="menu" aria-label="Сайты">
           {projects.map((p) => (
-            <button key={p.id} type="button" role="menuitemradio" aria-checked={p.id === me.client.id} className="it proj-item" disabled={busy} onClick={() => void choose(p)}>
+            <button key={p.id} type="button" role="menuitemradio" aria-checked={p.id === selected.id} className="it proj-item" disabled={busy} onClick={() => void choose(p)}>
               <span className="proj-name">
                 <b>{p.name}</b>
-                <span>{p.site_url?.replace(/^https?:\/\//, "") ?? "сайт не указан"}{p.role === "member" ? " · вы участник" : ""}</span>
+                <span>{p.site_url?.replace(/^https?:\/\//, "") ?? "сайт не указан"}{p.team_shared || p.role === "team_viewer" ? " · общий сайт команды" : p.role === "member" ? " · вы участник" : ""}</span>
                 {p.role === "owner" && p.promotion && <span>{promotionLabel[p.promotion]}</span>}
               </span>
-              {p.id === me.client.id && <span aria-hidden="true">✓</span>}
+              {p.id === selected.id && <span aria-hidden="true">✓</span>}
             </button>
           ))}
           <hr />
-          {adding ? (
-            <form className="proj-form" onSubmit={(e) => void create(e)}>
-              <label>
-                Название сайта или компании
-                <input value={name} onChange={(e) => setName(e.target.value)} maxLength={200} required autoFocus autoComplete="off" />
-              </label>
-              <label>
-                Адрес сайта (можно указать позже)
-                <input value={site} onChange={(e) => setSite(e.target.value)} maxLength={300} placeholder="example.ru" autoComplete="off" inputMode="url" />
-              </label>
-              <p className="small muted">Для нового сайта тариф и оплату оформляют отдельно. Оплата другого сайта на него не переносится.</p>
-              {error && <div className="err" role="alert">{error}</div>}
-              <div className="row">
-                <button type="submit" className="btn sm primary" disabled={busy || name.trim() === ""}>
-                  {busy ? "Создаем…" : "Создать"}
-                </button>
-                <button type="button" className="btn sm" onClick={() => close(true)} disabled={busy}>
-                  Отмена
-                </button>
-              </div>
-            </form>
-          ) : (
-            <button type="button" role="menuitem" className="it" onClick={() => setAdding(true)}>
-              Добавить сайт
-            </button>
-          )}
+          <button type="button" role="menuitem" className="it" onClick={() => {
+            close(false);
+            navigate("/sites");
+            onNavigate?.();
+          }}>Все мои сайты</button>
+          <button type="button" role="menuitem" className="it" onClick={() => {
+            close(false);
+            const first = me.platform_role === "client" && projects.length === 1 && !me.site && me.membership_role === "owner";
+            navigate(first ? "/connect?step=site&guided=1" : "/sites?add=1");
+            onNavigate?.();
+          }}>Добавить сайт</button>
         </div>
       )}
     </div>

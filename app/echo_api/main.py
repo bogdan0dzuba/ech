@@ -10,6 +10,7 @@ from starlette.concurrency import run_in_threadpool
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from echo_api import (
+    access_handoff_routes,
     access_routes,
     account_routes,
     account_switch_routes,
@@ -174,6 +175,7 @@ app.add_middleware(RateLimit)
 app.add_middleware(
     SplitCORS, cabinet_origin=get_settings().app_origin, public_origins=list(get_settings().audit_origins)
 )
+app.include_router(access_handoff_routes.router)
 app.include_router(access_routes.router)
 app.include_router(auth_routes.router)
 app.include_router(email_routes.router)

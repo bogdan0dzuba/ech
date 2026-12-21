@@ -79,7 +79,7 @@ describe("Прибыльность", () => {
     const key = screen.getByLabelText("Номер операции поставщика");
     fireEvent.change(key, { target: { value: "invoice-17" } });
     fireEvent.click(screen.getByText("Записать расход"));
-    expect(await screen.findByText(/Возможный повтор/)).toBeTruthy();
+    expect((await screen.findByText(/Возможный повтор/)).textContent).toContain("списания за три дня до и после");
     expect(save).toHaveBeenCalledTimes(1);
     expect(save.mock.calls[0][0].confirm_similar).toBeUndefined();
     expect(api.getProfitability).toHaveBeenCalledTimes(1);
@@ -90,6 +90,29 @@ describe("Прибыльность", () => {
     expect(save.mock.calls[1][0].confirm_similar).toBeUndefined();
     expect(save).toHaveBeenLastCalledWith({ ...save.mock.calls[1][0], operation_key: "invoice-18", confirm_similar: true });
     await waitFor(() => expect(api.getProfitability).toHaveBeenCalledTimes(2));
+  });
+
+  it("просит сверить документы до и после списания и сбрасывает подтверждение при смене операции", async () => {
+    const data = report();
+    data.transactions[0].occurred_on = "2026-12-03";
+    const save = vi.fn().mockRejectedValueOnce(new ApiRequestError("similar_cost", 409))
+      .mockRejectedValueOnce(new ApiRequestError("similar_cost", 409)).mockResolvedValueOnce({ id: "cost2" });
+    show({ getProfitability: async () => data, recordSiteCost: save });
+    fireEvent.click(await screen.findByText("Внести расход"));
+    fireEvent.change(screen.getByLabelText("Проект"), { target: { value: "c1" } });
+    const statement = screen.getByLabelText("Операция для сверки");
+    fireEvent.change(statement, { target: { value: "tx1" } });
+    fireEvent.change(screen.getByLabelText("Номер операции поставщика"), { target: { value: "invoice-18" } });
+    fireEvent.click(screen.getByText("Записать расход"));
+    expect((await screen.findByText(/документы за три дня до и после списания/)).textContent)
+      .toContain("Если даты различаются, связать записи нельзя");
+    fireEvent.change(statement, { target: { value: "" } });
+    expect(screen.queryByText("Подтвердить отдельный расход")).toBeNull();
+    fireEvent.change(statement, { target: { value: "tx1" } });
+    fireEvent.click(screen.getByText("Записать расход"));
+    fireEvent.click(await screen.findByText("Подтвердить отдельный расход"));
+    expect(save.mock.calls[1][0].confirm_similar).toBeUndefined();
+    expect(save).toHaveBeenLastCalledWith({ ...save.mock.calls[1][0], fin_transaction_id: "tx1", confirm_similar: true });
   });
 
   it("связывает запись с выпиской только после выбора и подтверждения", async () => {

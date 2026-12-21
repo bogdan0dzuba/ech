@@ -99,6 +99,7 @@ import {
   type GoogleSiteInput,
   type GscSite,
   type Me,
+  type Project,
   type NotifyBot,
   type NotifyChat,
   type NotifyChatPatch,
@@ -335,6 +336,7 @@ const SECTION_CATALOG: AdminSection[] = [
   { key: "clients", label: "Клиенты", hint: "Сопровождение клиентов: список, статусы, оплаты", default_for_admin: true, grantable: true },
   { key: "articles", label: "Статьи", hint: "Статьи клиентов на проверке и в публикации", default_for_admin: true, grantable: true },
   { key: "ai_keys", label: "Ключи ИИ", hint: "Только просмотр и проверка; менять может только суперадмин", default_for_admin: false, grantable: true },
+  { key: "service_packages", label: "Тарифы и автопубликация", hint: "Назначение тарифа и автопубликации без доступа к финансам", default_for_admin: false, grantable: true },
   { key: "finance", label: "ДДС и финансы", hint: "Счета, выписки, движение денег", default_for_admin: false, grantable: true },
   { key: "api", label: "API и интеграции", hint: "Ключи и подключения внешних сервисов компании", default_for_admin: false, grantable: true },
   { key: "audit", label: "Журнал действий", hint: "Кто что менял в админке", default_for_admin: false, grantable: true },
@@ -872,13 +874,12 @@ let demoAdminStrategy: AdminStrategyTopics = {
   },
   steps: [],
   current: null,
-  plan_topics: [{ key: "kuhonnyj-ugolok", query: "кухонный уголок", ymyl: null }],
+  plan_topics: [{ key: "kuhonnyj-ugolok", query: "кухонный уголок", ymyl: "нет", ymyl_source: "default" }],
 };
 
 /** Шаги экрана «Стратегия» в демо (PR #833): тот же порядок и смысл, что у сервера (strategy_steps.py), проще расчет. */
 function withDemoSteps(v: AdminStrategyTopics): AdminStrategyTopics {
   const left = v.review.topics.filter((t) => t.rule_decision === "check" && !t.review).length;
-  const noYmyl = v.plan_topics.filter((t) => !t.ymyl).length;
   const raw: Omit<AdminStrategyStep, "state">[] = [
     v.month_articles_source === "none"
       ? { key: "tariff", title: "Тариф и объем", done: false, who: "admin", text: "Нет тарифа: план не строится. Тариф назначает раздел «Финансы».", action: "month_override", at: null }
@@ -892,9 +893,7 @@ function withDemoSteps(v: AdminStrategyTopics): AdminStrategyTopics {
       ? { key: "review", title: "Темы «нужна проверка»", done: false, who: "admin", text: `Тем без решения: ${left}. Решите по каждой ниже.`, action: "review", at: null }
       : { key: "review", title: "Темы «нужна проверка»", done: true, who: null, text: "По всем темам «нужна проверка» есть решение.", action: null, at: null },
     { key: "plan", title: "План месяца согласован клиентом", done: true, who: null, text: "План версии 1 согласован.", action: null, at: null },
-    noYmyl
-      ? { key: "ymyl", title: "Тематика ymyl тем плана", done: false, who: "admin", text: `Тем без ymyl: ${noYmyl}. Назовите по брифу клиента ниже.`, action: "ymyl", at: null }
-      : { key: "ymyl", title: "Тематика ymyl тем плана", done: true, who: null, text: "ymyl назван у всех тем.", action: null, at: null },
+    { key: "ymyl", title: "Передача плана в генерацию", done: true, who: null, text: "Темы готовы к передаче в генерацию.", action: null, at: null },
   ];
   const current = raw.find((x) => !x.done)?.key ?? null;
   return { ...v, current, steps: raw.map((x) => ({ ...x, state: x.done ? "done" : x.key === current ? "current" : "pending" })) };
@@ -1376,6 +1375,16 @@ function applyMockRepo(state: State, mode: string | null, github: string | null 
   );
 }
 
+/** Как в projects.listing, участник получает только общий признак остановки выбранного проекта. */
+function demoPromotion(state: string | null, role: Project["role"], current: boolean): Project["promotion"] {
+  if (state === "enabled" || state === "finishing") return role === "owner" ? state : undefined;
+  if (state === "scheduled" || state === "paused" || state === "setup" || state === "awaiting_payment" || state === "completed") {
+    if (role === "owner") return state;
+    if (current) return "paused";
+  }
+  return undefined;
+}
+
 export function createMockApi(storage: Storage = sessionStorage, search: string = location.search): Api {
   const params = new URLSearchParams(search);
   const asked = params.get("mock") as MockScenario | null;
@@ -1464,11 +1473,18 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
   const publicLead = ({ value: _value, ...l }: AuditLead & { value: string }): AuditLead => ({ ...l });
   // Изолированный пример для проверки печати в демо. Утверждение и содержимое живут до перезагрузки.
   const proposalExample = params.get("mock_proposal") === "1";
+  // В двух вкладках демо разделяем только признак отзыва тестовой заявки, без текста и контакта.
+  const revokeKey = proposalExample && params.get("mock_proposal_tabs") === "1" ? "echo.demo.proposal.revoked" : null;
+  const initialRevocation = revokeKey && localStorage.getItem(revokeKey);
   const moveExample = params.get("mock_domain_move") === "1";
   let moveTarget: { id: string; url: string } | null = null;
   const versions: AuditProposal[] = [];
   function demoEvidence(id: string): AuditProposalSource {
     needSuper();
+    if (revokeKey && localStorage.getItem(revokeKey) !== initialRevocation) {
+      const index = demoLeads.findIndex((item) => item.id === id && item.contact_kind === "phone");
+      if (index >= 0) demoLeads.splice(index, 1);
+    }
     const lead = demoLeads.find((item) => item.id === id && item.contact_kind === "phone" && item.status === "in_work");
     if (!proposalExample || !lead) throw new ApiRequestError("not_found", 404);
     return { site: lead.domain, checked_at: lead.checked_at, page_sample: 2,
@@ -1603,6 +1619,7 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
     { id: "p2", title: "Рост: 30 статей, 3 месяца", articles_per_month: 30, term_months: 3, price_minor: 1_000_000, active: true },
   ];
   const demoPackages: Record<string, PackageInfo[]> = {};
+  const demoActivations: Record<string, { site_id: string; package_id: string }> = {};
   const demoClientFlags: Record<string, { internal: boolean; status: string | null; status_changed_at: string | null }> = {};
   const demoEvents: Record<string, PackageEvent[]> = {};
   const demoEvent = (clientId: string, action: PackageEvent["action"], reason: string | null = null) => {
@@ -2049,10 +2066,12 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       const all = [main, ...state.extraProjects];
       const now = all.find((p) => p.id === state.currentProject) ?? main;
       const role = state.scenario === "member" ? "member" : "owner";
+      const promotion = demoPromotion(params.get("mock_promotion"), role, now.id === main.id);
       return {
         user: { id: "u1", display_name: "Иван Петров", yandex_login: state.account.yandexLinked ? "ivan.petrov" : null, email: state.account.email, yandex_linked: state.account.yandexLinked },
         client: { id: now.id, name: now.name, slug: now.id === "c1" ? "ventprom" : now.id, site_off: now.id === "c1" ? siteOff : null },
-        projects: all.map((p) => ({ id: p.id, name: p.name, slug: p.id === "c1" ? "ventprom" : p.id, role, site_url: p.site_url, current: p.id === now.id })),
+        projects: all.map((p) => ({ id: p.id, name: p.name, slug: p.id === "c1" ? "ventprom" : p.id, role, site_url: p.site_url, current: p.id === now.id,
+          ...(p.id === main.id && promotion ? { promotion } : {}) })),
         platform_role: state.scenario === "admin" ? "super_admin" : state.scenario === "staff" ? "admin" : "client",
         membership_role: state.scenario === "member" ? "member" : "owner",
         connections: state.google ? [state.connection, state.google] : [state.connection],
@@ -2169,6 +2188,7 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
         publications: demoAttentionPubs,
         articles: demoAttentionArticles,
         files: demoBlogFiles,
+        exhausted: [],
         counts: {
           unknown: c("unknown").length,
           unknown_needs_human: c("unknown").filter((p) => p.needs_human).length,
@@ -2588,6 +2608,12 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       const left = fields.fields.filter((f) => f.items.some((i) => i.status === "needs_input")).map((f) => f.id);
       const at = new Date().toISOString();
       demoConfirmed(at);
+      const data = { ...state.brief.data };
+      for (const [key] of DEMO_SECTIONS) {
+        const field = fields.fields.find((f) => f.id === key);
+        if (field && body.seen.includes(key)) data[key] = field.items.filter((i) => i.status !== "needs_input").map((i) => i.text).join("\n");
+      }
+      state.brief = { data, updated_at: at };
       const unseen = fields.fields.filter((f) => f.collapsed && f.items.length > 0 && !body.seen.includes(f.id)).map((f) => f.id);
       return { confirmed_at: at, fields: body.seen.filter((id) => !left.includes(id) && fields.fields.some((f) => f.id === id)), left, unseen };
     },
@@ -2734,6 +2760,50 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       if (!demoPlans.some((p) => p.id === id)) throw new ApiRequestError("not_found", 404);
       demoPlans = demoPlans.map((p) => (p.id === id ? { ...p, ...body } : p));
       return demoPlans;
+    },
+    async getServicePackage(clientId: string) {
+      needAdmin();
+      const v = demoPackageView(clientId, true);
+      const p = v.package;
+      return {
+        package: p?.id ? { id: p.id, title: p.title, articles_per_month: p.articles_per_month, term_months: p.term_months, started_on: p.started_on, ends_on: p.ends_on ?? v.ends_on, kind: p.kind ?? "paid" as const } : null,
+        plans: demoPlans.map(({ id, title, articles_per_month, term_months, active }) => ({ id, title, articles_per_month, term_months, active })),
+      };
+    },
+    async setServicePackage(clientId, body) {
+      needAdmin();
+      if (demoActivations[clientId]) throw new ApiRequestError("service_active", 409);
+      if ((demoPackageView(clientId, true).package?.id ?? null) !== body.expected_package_id) throw new ApiRequestError("package_changed", 409);
+      if (body.auto_publish) {
+        const { sites } = await this.getServiceActivation(clientId);
+        if (!sites.some((s) => s.id === body.auto_publish!.site_id && s.url === body.auto_publish!.site_url)) throw new ApiRequestError("site_changed", 409);
+        const payment = demoState(clientId);
+        if (payment.state !== "paid" && payment.state !== "expiring") throw new ApiRequestError("payment_required", 409);
+      }
+      await this.assignClientPackage(clientId, { plan_id: body.plan_id, started_on: body.started_on, carry_over: body.carry_over, kind: "paid" });
+      if (body.auto_publish) {
+        const packageId = demoPackageView(clientId, true).package!.id;
+        demoActivations[clientId] = { site_id: body.auto_publish.site_id, package_id: packageId! };
+      }
+      return this.getServicePackage(clientId);
+    },
+    async getServiceActivation(clientId) {
+      needAdmin();
+      const c = demoClients.find((x) => x.id === clientId);
+      const sites = c?.site_url ? [{ id: "site-" + clientId, url: c.site_url }] : [];
+      const p = demoPackageView(clientId, true).package;
+      const a = demoActivations[clientId];
+      const payment = demoState(clientId);
+      const eligible = !!p && p.kind === "paid" && (payment.state === "paid" || payment.state === "expiring");
+      return { site_id: a?.site_id ?? null, package_id: a?.package_id ?? p?.id ?? null, enabled: !!a, eligible, reason: eligible ? null : "Ожидается оплаченный пакет.", sites };
+    },
+    async setServiceActivation(clientId, body) {
+      const v = await this.getServiceActivation(clientId);
+      const site = v.sites.find((s) => s.id === body.site_id && s.url === body.site_url);
+      if (!site || (body.enabled && (!v.eligible || v.package_id !== body.package_id))) throw new ApiRequestError("service_ineligible", 409);
+      if (body.enabled) demoActivations[clientId] = { site_id: body.site_id, package_id: body.package_id };
+      else delete demoActivations[clientId];
+      return this.getServiceActivation(clientId);
     },
     async getClientPackage(clientId: string): Promise<PackageView> {
       needAdmin();
@@ -3151,6 +3221,17 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
     async getBriefPublic() {
       need();
       await delay(150);
+      return demoBriefPublic(state.brief.data);
+    },
+    async approveBriefPublic(sha: string) {
+      need();
+      await delay(150);
+      if (state.scenario === "member") throw new ApiRequestError("owner_only", 403);
+      const v = demoBriefPublic(state.brief.data);
+      if (sha !== v.full_sha) throw new ApiRequestError("stale", 409);
+      if (v.missing.length) throw new ApiRequestError("incomplete", 409);
+      if (v.findings.length) throw new ApiRequestError("pii_found", 409);
+      demoBriefMeta = { ...demoBriefMeta, approved_sha: sha, approved_at: new Date().toISOString() };
       return demoBriefPublic(state.brief.data);
     },
     async listArticles() {
@@ -3678,6 +3759,7 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       for (let i = demoLeads.length - 1; i >= 0; i--) {
         const l = demoLeads[i];
         if (l.contact_kind === kind && l.value.toLowerCase().replace(/^@/, "") === v) {
+          if (revokeKey && kind === "phone") localStorage.setItem(revokeKey, crypto.randomUUID());
           demoLeads.splice(i, 1);
           erased++;
         }
@@ -3880,7 +3962,7 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       await delay(100);
       if (ymyl !== null && !["нет", "медицина", "право", "финансы", "безопасность"].includes(ymyl)) throw new ApiRequestError("bad_ymyl", 422);
       if (!demoAdminStrategy.plan_topics.some((t) => t.key === key)) throw new ApiRequestError("topic_not_found", 404);
-      demoAdminStrategy = { ...demoAdminStrategy, plan_topics: demoAdminStrategy.plan_topics.map((t) => (t.key === key ? { ...t, ymyl } : t)) };
+      demoAdminStrategy = { ...demoAdminStrategy, plan_topics: demoAdminStrategy.plan_topics.map((t) => (t.key === key ? { ...t, ymyl: ymyl ?? "нет", ymyl_source: ymyl === null ? "default" : "explicit" } : t)) };
       return withDemoSteps(demoAdminStrategy);
     },
     async setClientStrategyMonth(_id: string, value: number | null, reason?: string): Promise<AdminStrategyTopics> {
@@ -4088,6 +4170,16 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
             marked_minor: marked.length ? marked.reduce((n, p) => n + p.amount_minor, 0) : null,
             marked_count: marked.length, statement_minor: null, statement_complete: false,
             unassigned_minor: null, difference_minor: null,
+            ...(state.scenario === "admin" && params.get("mock_business_chart") === "1" ? {
+              statement_complete: true, statement_minor: 4500000, unassigned_minor: 0,
+              statement_daily: [
+                { date: "2026-12-01", amount_minor: 1500000 },
+                { date: "2026-12-04", amount_minor: 2000000 },
+                { date: "2026-12-09", amount_minor: 1000000 },
+              ],
+              difference_minor: marked.length ? marked.reduce((n, p) => n + p.amount_minor, 0) - 4500000 : null,
+              estimated_month_minor: Math.floor(monthly * 11 / 31), estimated_debt_minor: 0,
+            } : {}),
           },
           avg_minor: priced.length ? Math.floor(priced.reduce((n, c) => n + (c.commerce.price_minor ?? 0), 0) / priced.length) : null,
           expected_30d_minor: priced.filter((c) => c.commerce.finance_status !== "paid").reduce((n, c) => n + (c.commerce.price_minor ?? 0), 0),
@@ -4320,7 +4412,7 @@ function demoProgress(hasSite: boolean, analytics: boolean): ClientProgress {
     step("service", "Работа по клиенту не остановлена", "done", null, ""),
     hasSite ? step("site", "Сайт добавлен", "done", null, "") : step("site", "Сайт добавлен", "blocked", "client", "Клиент еще не сохранил адрес сайта в «Подключениях»."),
     analytics ? step("yandex", "Яндекс подключен", "done", null, "Счетчик Метрики и сайт Вебмастера выбраны.") : step("yandex", "Яндекс подключен", hasSite ? "blocked" : "wait", hasSite ? "client" : null, "Клиент не подключил Яндекс.", hasSite ? [] : ["Сайт добавлен"]),
-    step("company", "Информация о компании подтверждена", "blocked", "team", "Клиент заполнил анкету, ждет одобрения облачного брифа командой («Облачный бриф» в «Действиях»)."),
+    step("company", "Информация о компании подтверждена", "blocked", "client", "Владельцу проекта нужно подтвердить облачный бриф в «О компании» («Что прочтет ИИ-автор»). При прежней анкете это «Бриф о компании». Команда также может одобрить бриф в карточке клиента."),
     step("package", "Пакет назначен", "done", null, "30 статей в месяц по тарифу «Демо»."),
     step("plan", "План месяца согласован", "wait", null, "", ["Стратегия готова"]),
     step("published", "Статьи выходят на сайте", "wait", null, "", ["Статьи подготовлены"]),

@@ -395,7 +395,8 @@ def _locked(db: Session, client_id) -> Brief:
     # Строка клиента FOR SHARE до проверки заявки: подача заявки берет ее FOR UPDATE (deletion_routes.create),
     # поэтому заявка и выгрузка идут по очереди, а не «проверили, заявка пришла, выгрузили» (приемка PR 369).
     db.execute(select(Client.id).where(Client.id == client_id).with_for_update(read=True))
-    row = db.scalar(select(Brief).where(Brief.client_id == client_id).with_for_update())
+    row = db.scalar(select(Brief).where(Brief.client_id == client_id).with_for_update()
+                    .execution_options(populate_existing=True))
     if row is None:
         raise BriefError("no_brief")
     return row

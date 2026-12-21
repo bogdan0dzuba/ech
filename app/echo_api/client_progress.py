@@ -43,7 +43,7 @@ TITLES = {
     "package": "Пакет назначен",
     "strategy": "Стратегия готова",
     "plan": "План месяца согласован",
-    "handoff": "План передан в подготовку статей",
+    "handoff": "План готов к передаче в подготовку статей",
     "articles": "Статьи подготовлены",
     "publish_channel": "Публикация на сайт подключена",
     "published": "Статьи выходят на сайте",
@@ -174,12 +174,8 @@ def _service(db: Session, client: Client) -> dict:
 
 
 def _company(s: dict) -> dict:
-    """Сведения о компании: анкету заполняет клиент, облачный бриф одобряет команда (решение 935): текст шага у
-    команды не должен читаться как «клиент не подтвердил» (приемка PR 950, Д6)."""
-    out = _from_strategy("company", s)
-    if s["code"] == "not_approved":
-        out["text"] = "Клиент заполнил анкету, ждет одобрения облачного брифа командой («Облачный бриф» в «Действиях»)."
-    return out
+    """Сведения о компании: подтверждение сохраненного брифа ожидается от владельца проекта."""
+    return _from_strategy("company", s)
 
 
 def _strategy(steps: dict) -> dict:
@@ -326,7 +322,7 @@ def build(db: Session, client: Client, info: dict | None = None, publish: dict |
 
 
 def _handoff(db: Session, client: Client, ymyl: dict) -> dict:
-    """Передача плана в подготовку статей: ymyl назван у тем плана (strategy_steps) и канал входа в ech-content не
+    """Передача плана в подготовку статей: шаг передачи готов (strategy_steps) и канал входа в ech-content не
     закрыт для клиента (коды topics_input.preview, те же, что у content-input)."""
     if not ymyl["done"]:
         return _from_strategy("handoff", ymyl)

@@ -4,6 +4,7 @@ from echo_api import (  # noqa: F401
     models,  # noqa: F401  (регистрирует таблицы для autogenerate и alembic check)
     proposals,
     sales,
+    service_activation,
 )
 from echo_api.database import Base, database_url, get_engine
 from echo_api.finance import models as finance_models  # noqa: F401  (схема finance)

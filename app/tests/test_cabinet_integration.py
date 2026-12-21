@@ -5,6 +5,7 @@ from uuid import UUID
 import pytest
 from helpers import ORIGIN
 from notify_support import make_client
+from test_articles_api import actions, add_article, decide
 from test_client_invites import boss, box, email_login, invite, plan  # noqa: F401
 from test_client_payments import add
 from test_finance_org import URL, change, create
@@ -84,6 +85,58 @@ def check_totals(db, admin, *, sites, active, covered, receipts):
 
 def promotions(customer):
     return {p["id"]: p["promotion"] for p in me(customer)["projects"]}
+
+
+def test_article_approval_from_open_tab_rechecks_access(boss, box, db, calendar, monkeypatch):  # noqa: F811
+    customer, project, _, receipt = register(db, boss, box, TODAY)
+    aid = add_article(db, project)
+    url = f"/api/articles/{aid}"
+    seen = customer.get(url).json()["content_sha256"]
+    status = f"/api/admin/finance/clients/{project.id}/status"
+    assert boss.post(status, headers=H, json={"status": "suspended"}).status_code == 200
+    assert decide(customer, UUID(int=0), "approve", sha=seen).status_code == 404
+    assert decide(customer, aid, "approve", sha="0" * 64).json() == {"error": "stale_version"}
+    blocked = decide(customer, aid, "approve", sha=seen)
+    assert (blocked.status_code, blocked.json()) == (409, {"error": "work_unavailable"})
+    assert customer.get(url).json()["status"] == "in_review"
+    assert "article_approved" not in actions(db, project)
+
+    assert boss.post(status, headers=H, json={"status": "active"}).status_code == 200
+    calendar(sp.last_day(sp.open_package(db, project.id)) + DAY)
+    assert promotions(customer) == {str(project.id): "finishing"}
+    from sqlalchemy import select
+    from sqlalchemy.exc import OperationalError
+
+    from echo_api.finance.models import ClientPayment
+    from echo_api.publishing import content
+
+    engine, project_id = db.get_bind(), project.id
+    approve = content.approve_article
+    checked = []
+
+    def check_locks(*args, **kwargs):
+        # После проверки допуска и до записи решения пауза и отмена оплаты должны ждать.
+        with engine.connect() as other:
+            for model, row_id in ((Client, project_id), (ClientPayment, UUID(receipt))):
+                with pytest.raises(OperationalError) as exc:
+                    other.execute(select(model.id).where(model.id == row_id).with_for_update(nowait=True))
+                assert exc.value.orig.sqlstate == "55P03"
+                other.rollback()
+                checked.append(model)
+        return approve(*args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(content, "approve_article", check_locks)
+        assert decide(customer, aid, "approve", sha=seen).json()["status"] == "approved"
+    assert checked == [Client, ClientPayment]
+    void(boss, receipt)
+    # Повтор без новой записи и отзыв согласования доступны после потери допуска.
+    assert decide(customer, aid, "approve", sha=seen).json()["status"] == "approved"
+    assert actions(db, project).count("article_approved") == 1
+    revision = decide(customer, aid, "request_revision", "Уточнить пример", sha=seen)
+    assert revision.json()["status"] == "revision_requested"
+    assert decide(customer, aid, "approve", sha=seen).json() == {"error": "work_unavailable"}
+    assert decide(customer, aid, "reject", "Выбрали другую тему", sha=seen).json()["status"] == "rejected"
 
 
 def test_prepayment_opens_the_prepared_site_but_work_begins_on_the_start_date(boss, box, db, calendar):  # noqa: F811
@@ -184,3 +237,38 @@ def test_payment_beyond_individual_end_only_allows_finishing_the_balance(boss, d
     assert work_access.project_state(db, project.id) == "completed"
     assert not work_access.allows(db, project.id, "publish")
     check_totals(db, boss, sites=1, active=0, covered=0, receipts=1)
+
+
+def test_invited_owner_keeps_history_and_finishes_after_pause(boss, box, db, calendar):  # noqa: F811
+    start = TODAY + DAY
+    customer, project, _, _ = register(db, boss, box, start)
+    pid = str(project.id)
+    assert promotions(customer) == {pid: "scheduled"}
+    calendar(start)
+    assert promotions(customer) == {pid: "enabled"}
+    assert work_access.allows(db, project.id, "publish")
+    package = sp.open_package(db, project.id)
+    publish(db, project, start)  # Только тестовые записи, без обращений к площадкам.
+    assert sp.remaining_of(db, package) == 3
+
+    status = f"/api/admin/finance/clients/{pid}/status"
+    assert boss.post(status, headers=H, json={"status": "suspended"}).status_code == 200
+    db.expire_all()
+    assert promotions(customer) == {pid: "paused"}
+    assert not work_access.allows(db, project.id, "publish")
+    after = sp.last_day(package) + DAY
+    calendar(after)
+    assert promotions(customer) == {pid: "paused"}
+    assert not work_access.allows(db, project.id, "generate")
+
+    assert boss.post(status, headers=H, json={"status": "active"}).status_code == 200
+    db.expire_all()
+    assert promotions(customer) == {pid: "finishing"}
+    assert not work_access.allows(db, project.id, "probe")
+    for remaining in (3, 2, 1):
+        assert sp.after_term_slots(db, project.id, after) == remaining
+        assert work_access.allows(db, project.id, "publish")
+        publish(db, project, after)
+    assert promotions(customer) == {pid: "completed"}
+    assert sp.after_term_slots(db, project.id, after) == 0
+    assert not work_access.allows(db, project.id, "publish")

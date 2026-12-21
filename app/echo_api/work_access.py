@@ -27,6 +27,12 @@ def domain_locked(db: Session, client: Client) -> bool:
     return db.scalar(paid.limit(1)) is not None or has_payment_history(db, client.id)
 
 
+def payment_covers_day(db: Session, pkg: ServicePackage, on: date, *, lock: bool = False) -> bool:
+    """До старта проверяем первый день, при сдаче остатка — весь срок пакета."""
+    through = max(pkg.started_on, min(on, sp.last_day(pkg)))
+    return covers_service(db, pkg, through, on, lock=lock)
+
+
 def _result(db: Session, client_id, on: date, *, delivery: bool, lock: bool = False,
             setup: bool = False, activating: bool = False) -> str | None:
     if service_hold.service_hold(db, client_id) is not None:
@@ -47,9 +53,9 @@ def _result(db: Session, client_id, on: date, *, delivery: bool, lock: bool = Fa
         if not setup:
             return "not_started"
         # Покрыт первый день, но дата фактического получения должна быть не позже сегодняшней.
-        return None if covers_service(db, pkg, pkg.started_on, on, lock=lock) else "payment_required"
+        return None if payment_covers_day(db, pkg, on, lock=lock) else "payment_required"
     last = sp.last_day(pkg)
-    if not covers_service(db, pkg, min(on, last), on, lock=lock):
+    if not payment_covers_day(db, pkg, on, lock=lock):
         return "payment_required"
     if on <= last:
         return None
@@ -81,6 +87,15 @@ def activation_access(db: Session, client_id) -> bool:
             _result(db, client_id, sp.today(), delivery=False, lock=True, setup=True, activating=True) is None)
 
 
+def _ended_without_replacement(client_id, *, paid_only: bool):
+    """Признак для отображения. Даже бесплатный открытый пакет заменяет прежний статус."""
+    packages = select(ServicePackage.id).where(ServicePackage.client_id == client_id)
+    ended = packages.where(ServicePackage.closed_reason == "ended")
+    if paid_only:
+        ended = ended.where(ServicePackage.kind == "paid")
+    return ended.exists() & ~packages.where(ServicePackage.closed_at.is_(None)).exists()
+
+
 def project_state(db: Session, client_id) -> str:
     """Короткое пояснение для владельца сайта. Полномочия на действие проверяются заново при запуске."""
     on = sp.today()
@@ -92,6 +107,8 @@ def project_state(db: Session, client_id) -> str:
             if not db.scalar(select(Client.internal).where(Client.id == client_id)):
                 return "scheduled" if on < pkg.started_on else "finishing"
         return "enabled"
+    if reason == "paid_package_required" and db.scalar(select(_ended_without_replacement(client_id, paid_only=True))):
+        return "completed"
     return {"paid_package_required": "setup", "payment_required": "awaiting_payment",
             "ended": "completed"}.get(reason, "paused")
 
@@ -100,7 +117,7 @@ def allows(db: Session, client_id, operation: str, *, on: date | None = None) ->
     """Проверка на границе каждой операции. В журнал не попадают контакты, тариф и суммы."""
     reason = _reason(db, client_id, on or sp.today(), delivery=operation in {
         "topics", "strategy", "approve", "generate", "import", "publish", "merge",
-    })
+    }, lock=operation == "approve" and enforcing())
     if reason is None:
         return True
     block = enforcing()
@@ -132,10 +149,7 @@ def _report(db: Session, on: date, *, limit: int | None = None, offset: int = 0)
     if limit is not None:
         # Снятый тариф без замены в сводке по-прежнему означает отсутствие платного пакета.
         # Для сотрудника уточняем причину без запроса на каждый договор.
-        packages = select(ServicePackage.id).where(ServicePackage.client_id == Client.id)
-        ended = packages.where(ServicePackage.closed_reason == "ended").exists()
-        current = packages.where(ServicePackage.closed_at.is_(None)).exists()
-        query = select(Client.id, ended & ~current).order_by(Client.id)
+        query = select(Client.id, _ended_without_replacement(Client.id, paid_only=False)).order_by(Client.id)
     for cid, closed in db.execute(query):
         # Одна проверка на проект. Сдача остатка разрешена, а запуск новых работ уже нет.
         result = _result(db, cid, on, delivery=True)

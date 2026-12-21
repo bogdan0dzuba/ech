@@ -1833,6 +1833,8 @@ export interface BusinessSummary {
   marked_count: number;
   statement_minor: number | null;
   statement_complete: boolean;
+  /** Дневные поступления по выпискам, только при полном составе. */
+  statement_daily?: { date: string; amount_minor: number }[] | null;
   unassigned_minor: number | null;
   difference_minor: number | null;
 }
@@ -3319,7 +3321,7 @@ export interface AuditProposal {
   id: string; version: number; status: "draft" | "approved"; created_at: string; author: string;
   approved_at: string | null; approved_by: string | null; source: AuditProposalSource; content: AuditProposalContent;
 }
-export interface AuditProposalList { enabled: boolean; lead_at: string; items: AuditProposal[]; source: AuditProposalSource }
+export interface AuditProposalList { enabled: boolean; lead_at: string; items: AuditProposal[]; hidden_versions?: number[]; source: AuditProposalSource }
 export interface LeadAttribution {
   enabled: boolean;
   total: number;
@@ -3332,6 +3334,36 @@ export interface LeadAttribution {
     history: { report_id: string; reason: string; recorded_at: string }[];
   }[];
 }
+/** Настройка обслуживания выбранного сайта в админке. */
+export interface ServiceActivation {
+  site_id: string | null;
+  package_id: string | null;
+  enabled: boolean;
+  eligible: boolean;
+  reason: string | null;
+  sites: { id: string; url: string }[];
+}
+
+export interface ServicePackageView {
+  package: { id: string; title: string; articles_per_month: number; term_months: number; started_on: string; ends_on: string | null; kind: PackageKind } | null;
+  plans: { id: string; title: string; articles_per_month: number; term_months: number; active: boolean }[];
+}
+
+export interface ServicePackageBody {
+  expected_package_id: string | null;
+  plan_id: string;
+  started_on: string;
+  carry_over: boolean;
+  auto_publish?: { site_id: string; site_url: string };
+}
+
+export interface ServiceActivationBody {
+  site_id: string;
+  site_url: string;
+  package_id: string;
+  enabled: boolean;
+}
+
 export interface Api {
   listOrganizations(): Promise<OrganizationData>;
   renameOrganization(id: string, input: { label: string; expected_version: string | null }): Promise<OrganizationData>;
@@ -3584,6 +3616,10 @@ export interface Api {
   /** PATCH /api/admin/tariffs/{id}: правка условий или active; назначенные пакеты не меняются. */
   updateTariff(id: string, body: Partial<{ title: string; articles_per_month: number; term_months: number; active: boolean; price_minor: number | null }>): Promise<ServicePlan[]>;
   /** GET /api/admin/clients/{id}/package: пакет клиента, прежние назначения, справочник. */
+  getServicePackage(clientId: string): Promise<ServicePackageView>;
+  setServicePackage(clientId: string, body: ServicePackageBody): Promise<ServicePackageView>;
+  getServiceActivation(clientId: string): Promise<ServiceActivation>;
+  setServiceActivation(clientId: string, body: ServiceActivationBody): Promise<ServiceActivation>;
   getClientPackage(clientId: string): Promise<PackageView>;
   /** PUT /api/admin/clients/{id}/package: назначить тариф с даты (ГГГГ-ММ-ДД); открытый пакет закрывается, остаток переносится при carry_over. 404 plan_not_found, 409 plan_inactive, 422 bad_start. */
   assignClientPackage(clientId: string, body: AssignPackageBody): Promise<PackageView>;
@@ -3619,6 +3655,8 @@ export interface Api {
   saveBrief(patch: BriefData): Promise<Brief>;
   /** GET /api/brief/public: облачный бриф клиента (что читает ИИ-автор), хеш и находки автопроверки ПДн. */
   getBriefPublic(): Promise<BriefPublic>;
+  /** POST /api/brief/public/approve: владелец подтверждает просмотренный полный хеш. */
+  approveBriefPublic(sha: string): Promise<BriefPublic>;
   listArticles(): Promise<ArticleSummary[]>;
   getArticle(id: string): Promise<ArticleDetail>;
   /** Файл картинки версии статьи (Issue #806): с выбранным проектом вкладки, поэтому не адрес для img. */
@@ -3732,7 +3770,7 @@ export interface Api {
   renameClientSlug(clientId: string, slug: string): Promise<{ slug: string; previous: string }>;
   /** GET /api/admin/clients/{id}/brief-public (раздел «Клиенты»): облачный бриф клиента на просмотр. */
   getClientBriefPublic(clientId: string): Promise<BriefPublic>;
-  /** POST .../brief-public/approve (только super_admin со свежим входом): версия с полным хешем sha (full_sha) просмотрена. 409: stale, incomplete, pii_found. */
+  /** POST .../brief-public/approve (только super_admin): версия с полным хешем sha (full_sha) просмотрена. 409: stale, incomplete, pii_found. */
   approveClientBriefPublic(clientId: string, sha: string): Promise<BriefPublic>;
   /** POST .../brief-public/export (только super_admin со свежим входом): текст для content/<клиент>/brief-public.md названному получателю; выгрузка пишется в журнал. 422 bad_recipient, 409 recipient_not_allowed. */
   exportClientBriefPublic(clientId: string, sha: string, recipient: BriefRecipient): Promise<BriefPublic>;
@@ -4136,8 +4174,8 @@ export interface AdminStrategyTopics {
   steps: AdminStrategyStep[];
   /** Ключ текущего шага (первый неготовый) или null, если готово все. */
   current: string | null;
-  /** Темы согласованного плана, которые уходят в генерацию, и ymyl, названный человеком (null: не назван). ymyl_prev: названо под прежним брифом, не действует, ждет подтверждения. */
-  plan_topics: { key: string; query: string; ymyl: string | null; ymyl_prev?: string | null; client_note?: string | null }[];
+  /** Темы согласованного плана для генерации и категория. ymyl_source различает значение по умолчанию и явную отметку. ymyl_prev оставлено для совместимости со старым сервером. */
+  plan_topics: { key: string; query: string; ymyl: string | null; ymyl_prev?: string | null; ymyl_source?: "default" | "explicit"; client_note?: string | null }[];
 }
 
 export interface AdminStrategyStep {
@@ -4178,8 +4216,8 @@ export interface GenerationInputPreview {
   slug_auto?: string | null;
   /** Причина, по которой выгрузить нельзя (код и текст с сервера), или null. */
   blocked: { code: string; message: string } | null;
-  /** ymyl: названный на экране «Стратегия» (PR #833), подставляется в выгрузку; null: не назван. */
-  topics: { key: string; slug: string; primary_query: string; decision: string; closest: string; demand: string; ymyl?: string | null }[];
+  /** Категория для выгрузки и ее источник. Без отметки используется «нет». */
+  topics: { key: string; slug: string; primary_query: string; decision: string; closest: string; demand: string; ymyl?: string | null; ymyl_source?: "default" | "explicit" }[];
   skipped: { key: string; query: string; reason: string }[];
   /** sha256 согласованного плана из просмотра: уходит в POST, другой план: 409 stale. */
   plan_sha: string;

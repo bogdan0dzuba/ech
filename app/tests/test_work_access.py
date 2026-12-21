@@ -95,6 +95,36 @@ def test_internal_site_and_no_implicit_trial(db):
     assert not work_access.paid_access(db, client.id)
 
 
+def test_project_state_distinguishes_ended_paid_package_from_setup_without_granting_work(db):
+    client, _ = make_client(db)
+    assert work_access.project_state(db, client.id) == "setup"
+    make_pkg(db, client, START)
+    payment = pay(db, client)
+    assert work_access.project_state(db, client.id) == "enabled"
+    payment.voided_at, payment.void_reason = now(), "ошибка ввода"
+    db.commit()
+    assert work_access.project_state(db, client.id) == "awaiting_payment"
+    service_package.end(db, client.id)
+    db.commit()
+    assert work_access.project_state(db, client.id) == "completed"
+    assert not work_access.allows(db, client.id, "publish")
+    assert not work_access.paid_access(db, client.id)
+    client.status = "suspended"
+    db.commit()
+    assert work_access.project_state(db, client.id) == "paused"
+
+
+@pytest.mark.parametrize("kind", ["trial", "free"])
+def test_project_state_does_not_count_an_ended_nonpaid_package_as_promotion(db, kind):
+    client, _ = make_client(db)
+    package = make_pkg(db, client, START)
+    package.kind, package.ends_on = kind, END
+    db.commit()
+    service_package.end(db, client.id)
+    db.commit()
+    assert work_access.project_state(db, client.id) == "setup"
+
+
 def test_read_only_preview_distinguishes_coverage_from_contract(db, monkeypatch):
     monkeypatch.setenv("ECHO_PAID_ACCESS", "observe")
     client, _ = make_client(db)
@@ -270,6 +300,8 @@ def test_operator_preview_keeps_holds_in_totals_and_recognizes_manually_ended_co
     tariff.kind = "free"
     db.commit()
 
+    assert work_access.project_state(db, ended.id) == "completed"
+    assert work_access.project_state(db, resumed.id) == "setup"
     summary, page, *rows = _run(capsys, "--details")
     assert summary["projects"] == {"service_hold": 6, "paid_package_required": 2}
     assert page["blocked_projects"] == 2

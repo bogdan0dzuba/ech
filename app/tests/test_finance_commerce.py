@@ -417,13 +417,23 @@ def test_statement_coverage_transfers_and_difference(db):
     b = business.receipts(db, ON)
     assert (b["marked_minor"], b["marked_count"], b["statement_minor"]) == (PRICE, 1, PRICE + 100)
     assert not b["statement_complete"] and b["difference_minor"] is None
+    assert b["statement_daily"] is None
     statement.period_from = ON.replace(day=1)
     db.commit()
     b = business.receipts(db, ON)
     assert b["statement_complete"] and b["difference_minor"] == -100
+    assert b["statement_daily"] == [{"date": "2026-12-02", "amount_minor": PRICE + 100}]
+    later = db.get(FinTransaction, uuid.UUID(tx(db, client.id, amount=25)))
+    later.occurred_on = ON
+    db.commit()
+    b = business.receipts(db, ON)
+    assert b["statement_daily"] == [{"date": "2026-12-02", "amount_minor": PRICE + 100},
+                                     {"date": ON.isoformat(), "amount_minor": 25}]
+    assert sum(row["amount_minor"] for row in b["statement_daily"]) == b["statement_minor"]
     tx(db, None, amount=75)
     b = business.receipts(db, ON)
     assert b["unassigned_minor"] == 75 and b["difference_minor"] is None
+    assert b["statement_daily"] is None
 
 
 @pytest.mark.parametrize("reason", ["suspended", "site_off"])

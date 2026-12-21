@@ -4,7 +4,7 @@ import re
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt, StrictStr
-from sqlalchemy import func, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -20,6 +20,7 @@ from echo_api.models import now
 router = APIRouter(prefix="/api/admin/finance", dependencies=[Depends(require_admin)])
 require_finance = require_section("finance")
 SHARED_COST_LOCK = 1_052_001  # общие затраты без проекта, второй ключ — дата
+STATEMENT_GAP_DAYS = 3  # от пятницы до понедельника, в обе стороны
 
 
 class CostIn(BaseModel):
@@ -56,8 +57,10 @@ def overview(month: str = Query("", max_length=7), by_articles: bool = False,
 
 
 def _similar_costs(cost: SiteCost):
-    return select(SiteCost.id).where(
-        SiteCost.client_id == cost.client_id, SiteCost.occurred_on == cost.occurred_on,
+    gap = STATEMENT_GAP_DAYS * payments.ONE_DAY
+    return select(SiteCost.occurred_on).where(
+        SiteCost.client_id == cost.client_id,
+        SiteCost.occurred_on.between(cost.occurred_on - gap, cost.occurred_on + gap),
         SiteCost.amount_minor == cost.amount_minor, SiteCost.voided_at.is_(None),
     )
 
@@ -81,11 +84,17 @@ def _new_cost(db, body: CostIn) -> SiteCost:
     cost = SiteCost(client_id=client.id if client else None, occurred_on=day, amount_minor=body.amount_minor,
                     kind=body.kind, operation_hash=hashlib.sha256(body.operation_key.lower().encode()).hexdigest(),
                     model_name=body.model_name, tokens_in=body.tokens_in, tokens_out=body.tokens_out)
-    # Проект уже заблокирован в _client. Для подписки без проекта сериализуем ввод за один день.
+    # У общей подписки нет блокировки проекта. Берем ключи по возрастанию.
+    # При разнице до трех дней интервалы пересекутся независимо от порядка ввода.
     if client is None:
-        db.execute(select(func.pg_advisory_xact_lock(SHARED_COST_LOCK, day.toordinal())))
-    if (body.fin_transaction_id is None and not body.confirm_similar
-            and db.scalar(_similar_costs(cost).limit(1)) is not None):
+        first = day.toordinal()
+        for key in range(first, first + STATEMENT_GAP_DAYS + 1):
+            db.execute(select(func.pg_advisory_xact_lock(SHARED_COST_LOCK, key)))
+    if body.fin_transaction_id is None and not body.confirm_similar:
+        # Два документа без выписки сравниваем только в один день.
+        similar = _similar_costs(cost).where(or_(SiteCost.occurred_on == day, SiteCost.fin_transaction_id.is_not(None)))
+        if db.scalar(similar.limit(1)) is None:
+            return cost
         # Уникальный номер нельзя подтвердить повторно, даже если исходный документ аннулирован.
         if db.scalar(select(SiteCost.id).where(SiteCost.operation_hash == cost.operation_hash)) is not None:
             raise HTTPException(409, "duplicate_cost")
@@ -113,9 +122,13 @@ def record(body: CostIn | CostMatch, admin: Admin = Depends(require_finance_fres
             if db.scalar(used.limit(1)) is not None:
                 raise HTTPException(409, "duplicate_cost")
             # Удерживаем блокировки проекта (или даты общей подписки) и операции выписки.
+            # Точное совпадение требует привязки даже при наличии документов за соседние дни.
             documents = _similar_costs(cost).where(SiteCost.fin_transaction_id.is_(None))
-            if db.scalar(documents.limit(1)) is not None:
+            matching_day = db.scalar(documents.order_by((SiteCost.occurred_on == cost.occurred_on).desc()).limit(1))
+            if matching_day == cost.occurred_on:
                 raise HTTPException(409, "cost_link_required")
+            if matching_day is not None and not body.confirm_similar:
+                raise HTTPException(409, "similar_cost")
         cost.fin_transaction_id = tid
     db.add(cost)
     try:

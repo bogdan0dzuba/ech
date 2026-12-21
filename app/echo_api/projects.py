@@ -5,6 +5,7 @@
 создание проекта и переименование. Изоляция данных остается прежней: каждая таблица с `client_id` читается и
 пишется по клиенту, который выбрал `current`, а `current` выбирает только из членств человека.
 """
+import os
 import uuid
 from urllib.parse import urlsplit
 
@@ -19,7 +20,17 @@ from echo_api.models import AppUser, AuditLog, Client, Membership, Site
 HEADER = "X-Echo-Project"  # выбор проекта вкладкой: приоритетный, на каждый запрос
 COOKIE = "echo_project"  # выбор по умолчанию для запросов без заголовка (переход по ссылке, перезагрузка)
 COOKIE_DAYS = 365
-MAX_OWNED = 10  # проектов, где человек владелец (решение 107); участие в чужих проектах не ограничено
+def _owned_limit(raw):
+    """Предел пилота задается при запуске. Ошибка настройки оставляет безопасный предел."""
+    try:
+        value = int(raw)
+    except (TypeError, ValueError):
+        return 10
+    return value if 1 <= value <= 2_147_483_647 else 10
+
+
+MAX_OWNED = _owned_limit(os.getenv("ECHO_MAX_OWNED"))  # участие в чужих проектах не ограничено
+MAX_PAGE = 100
 MAX_NAME = 200
 
 
@@ -52,6 +63,29 @@ def memberships(db: Session, user: AppUser) -> list[tuple[Client, str]]:
     return [(c, r) for c, r in rows]
 
 
+
+def _members_query(user):
+    return (select(Client, Membership.role).join(Membership, Membership.client_id == Client.id)
+            .where(Membership.user_id == user.id))
+
+
+def current_project(db, user, header, cookie):
+    """Тот же порядок выбора, что у кабинета, с выборкой только одного членства."""
+    query = _members_query(user)
+    if header is not None and header.strip():
+        wanted = parse_id(header.strip())
+        row = db.execute(query.where(Client.id == wanted)).first() if wanted else None
+        if row is None:
+            raise ProjectError("project_not_found" if db.execute(query.limit(1)).first() else "no_client")
+        return row[0], row[1]
+    hint = parse_id(cookie)
+    row = db.execute(query.where(Client.id == hint)).first() if hint else None
+    if row is None:
+        row = db.execute(query.order_by(Client.created_at, Client.id).limit(1)).first()
+    if row is None:
+        raise ProjectError("no_client")
+    return row[0], row[1]
+
 def pick(items: list[tuple[Client, str]], requested: uuid.UUID | None) -> tuple[Client, str] | None:
     """requested None: самый старый проект. Иначе только проект из списка человека, чужого и несуществующего нет."""
     if requested is None:
@@ -82,9 +116,12 @@ def view(client: Client, role: str, url: str | None, current_id: uuid.UUID | Non
 
 
 def listing(db: Session, user: AppUser, current_id: uuid.UUID) -> list[dict]:
+    return _listing_items(db, memberships(db, user), current_id)
+
+
+def _listing_items(db, items, current_id):
     from echo_api import work_access
 
-    items = memberships(db, user)
     urls = site_urls(db, [c.id for c, _ in items])
     strict = work_access.enforcing()
     result = []
@@ -92,9 +129,32 @@ def listing(db: Session, user: AppUser, current_id: uuid.UUID) -> list[dict]:
         item = view(client, role, urls.get(client.id), current_id)
         if strict and role == "owner":
             item["promotion"] = work_access.project_state(db, client.id)
+        elif strict and role == "member" and client.id == current_id:
+            # Участнику сообщаем только об остановке. Сдача оплаченного остатка продолжается.
+            if work_access.project_state(db, client.id) not in {"enabled", "finishing"}:
+                item["promotion"] = "paused"
         result.append(item)
     return result
 
+
+
+def page(db, user, current_id, query="", limit=50, offset=0):
+    """Поиск только среди членств человека. Стабильный порядок сохраняет страницы при равных названиях."""
+    if not 1 <= limit <= MAX_PAGE or offset < 0:
+        raise ValueError("bad_page")
+    stmt = _members_query(user)
+    term = query.strip()
+    if term:
+        stmt = stmt.where(
+            Client.name.icontains(term, autoescape=True) | Client.slug.icontains(term, autoescape=True)
+            | select(Site.client_id).where(
+                Site.client_id == Client.id, Site.url.icontains(term, autoescape=True)).exists()
+        )
+    total = db.scalar(select(func.count()).select_from(stmt.subquery()))
+    rows = db.execute(stmt.order_by(Client.created_at, Client.id).limit(limit).offset(offset)).all()
+    return {"projects": _listing_items(db, [(r[0], r[1]) for r in rows], current_id),
+            "total": total, "limit": limit, "offset": offset,
+            "next_offset": offset + limit if offset + limit < total else None}
 
 def clean_name(text: str) -> str:
     """Название проекта: пробелы схлопываются, 1-200 знаков, без управляющих символов и одиночных суррогатов."""
@@ -120,7 +180,10 @@ def site_taken(db: Session, user: AppUser, site_url: str, own_id: uuid.UUID | No
     Вызывать после блокировки строки человека (create, put_site): иначе две правки в разных проектах обходят правило.
     """
     if reserved(db, user, site_url):
-        return True
+        # После возврата владельца старый резерв не должен мешать настройке уже занятого им домена.
+        stored = db.scalar(select(Site.url).where(Site.client_id == own_id)) if own_id else None
+        if not stored or _host(stored) != _host(site_url):
+            return True
     return existing_site(db, user, site_url, own_id)
 
 
@@ -176,3 +239,4 @@ def rename(db: Session, user: AppUser, client: Client, name: str) -> Client:
                     object_id=str(client.id), detail={}))
     db.commit()
     return client
+

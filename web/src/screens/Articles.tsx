@@ -2,12 +2,16 @@ import { useState } from "react";
 import { Link } from "react-router-dom";
 import { useApi } from "../api/context";
 import type { ArticleStatus, ArticleSummary } from "../api/types";
+import { useSessionOptional } from "../auth/session";
+import { isOwner } from "../roles";
 import { errorText } from "../errors";
 import { articleSiteNote } from "../repoAccess";
 import { Badge, EmptyState, ErrorState, fmtDate, LoadingBlock, PageHead, plural, useAsync } from "../ui/kit";
 import { articleBadge, articleDateCaption } from "../ui/status";
 import "../styles/articles.css";
 import { BlogStatusLine } from "./BlogConnect";
+import { heldArticle } from "./articles/heldArticle";
+import { promotionHold } from "./home/PromotionHome";
 
 type Filter = "review" | "work" | "inactive" | "all";
 const FILTERS: { id: Filter; label: string; match: (s: ArticleStatus) => boolean }[] = [
@@ -26,6 +30,7 @@ const caption = (a: ArticleSummary) =>
 export default function Articles() {
   const api = useApi();
   const q = useAsync(() => api.listArticles(), [api]);
+  const session = useSessionOptional();
   const [filter, setFilter] = useState<Filter | null>(null);
 
   if (q.status === "loading") return (<><PageHead title="Статьи на согласовании и в работе" /><LoadingBlock rows={5} label="Загружаем статьи" /></>);
@@ -33,32 +38,48 @@ export default function Articles() {
 
   const items = q.data.filter((a) => a.status !== "published");
   const waiting = items.filter((a) => a.status === "in_review").length;
-  const selected = filter ?? (waiting ? "review" : "all");
+  const hold = session?.state.status === "ready" ? promotionHold(session.state.me) : null;
+  const canDecide = session?.state.status === "ready" && isOwner(session.state.me) && !session.state.me.support;
+  const selected = filter ?? (waiting && !hold ? "review" : "all");
   const f = FILTERS.find((x) => x.id === selected)!;
   const shown = items.filter((a) => f.match(a.status));
+  const sub = hold
+    ? {
+      scheduled: "История статей и их статусы сохранены до начала работ.",
+      paused: "История статей и их статусы сохранены на время паузы.",
+      setup: "Здесь можно посмотреть сохраненные материалы. Согласование пока недоступно.",
+      awaiting_payment: "До подтверждения оплаты статьи доступны только для просмотра.",
+      completed: "Здесь сохранена история статей. Согласование завершено.",
+    }[hold]
+    : waiting > 0
+        ? canDecide
+          ? `${plural(waiting, "статья ждет", "статьи ждут", "статей ждут")} вашего решения. Без вашего согласия ничего не публикуется.`
+          : `${plural(waiting, "статья", "статьи", "статей")} на согласовании у владельца проекта.`
+        : canDecide ? "Вы утверждаете статью, потом она выходит по расписанию." : "Здесь видны статьи и их статусы.";
   return (
     <>
-      <BlogStatusLine />
-      <PageHead title="Статьи на согласовании и в работе" sub={waiting > 0 ? `${plural(waiting, "статья ждет", "статьи ждут", "статей ждут")} вашего решения. Без вашего согласия ничего не публикуется.` : "Вы утверждаете статью, потом она выходит по расписанию."} />
+      {!hold && <BlogStatusLine />}
+      <PageHead title="Статьи на согласовании и в работе" sub={sub} />
       <label className="article-filter">Статус статьи <select className="input" value={selected} onChange={(e) => setFilter(e.target.value as Filter)}>
-        {FILTERS.map((x) => <option key={x.id} value={x.id}>{x.label} ({items.filter((a) => x.match(a.status)).length})</option>)}
+        {FILTERS.map((x) => <option key={x.id} value={x.id}>{hold && x.id === "review" ? "На согласовании" : x.label} ({items.filter((a) => x.match(a.status)).length})</option>)}
       </select></label>
       {shown.length === 0 ? (
         <EmptyState title={items.length === 0 ? "В работе пока нет статей" : "Нет статей с таким статусом"}>
-          {items.length === 0 ? "Как только появится первая статья на утверждение, она будет здесь." : "Выберите другой статус."}
+          {items.length === 0 ? !hold && "Как только появится первая статья на утверждение, она будет здесь." : "Выберите другой статус."}
         </EmptyState>
       ) : (
         <section className="alist" aria-label="Статьи">
           <ul className="arows">
             {shown.map((a) => {
-              const st = articleBadge(a.status, a.publish_target);
+              const saved = hold ? heldArticle(a) : null;
+              const st = !canDecide && a.status === "in_review" ? heldArticle(a).badge : saved?.badge ?? articleBadge(a.status, a.publish_target);
               return (
                 <li key={a.id} className="arow">
                   <div className="wrow">
                     <Link className="wrow-link" to={`/articles/${a.id}`}>
                       <span className="wrow-main">
                         <span className="arow-title">{a.title}</span>
-                        <span className="small muted">{caption(a)}</span>
+                        <span className="small muted">{saved?.caption ?? caption(a)}</span>
                       </span>
                       <Badge tone={st.tone}>{st.label}</Badge>
                     </Link>

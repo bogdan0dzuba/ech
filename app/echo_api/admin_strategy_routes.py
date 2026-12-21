@@ -186,9 +186,8 @@ def review_remove(client_id: str, body: KeyIn, admin: Admin = Depends(require_cl
 
 @router.put("/{client_id}/strategy-ymyl")
 def ymyl_set(client_id: str, body: YmylIn, admin: Admin = Depends(require_clients), db: Session = Depends(get_db)):
-    """Тематика ymyl темы согласованного плана (PR #833): называет человек, сервер не угадывает (решения 119, 734).
-    План месяца для генерации (approved_plan) несет ее в карточке темы; канал входа ech-content кладет plan.tsv, когда
-    она названа у каждой темы. Значение (одно из пяти слов) в журнал платформы пишется, ключ темы только хешем."""
+    """Задать или снять явную категорию темы. Без нее применяется «нет» (решение 1226).
+    В журнал попадают категория и хеш ключа темы."""
     cid = _client_id(db, client_id)
     if cid is None:
         return _reply({"error": "not_found"}, 404)
@@ -203,7 +202,7 @@ def ymyl_set(client_id: str, body: YmylIn, admin: Admin = Depends(require_client
 
 
 class GenerationIn(BaseModel):
-    """ymyl по ключу темы (docs/STRATEGY.md, раздел 6б): сервер его не угадывает, называет человек."""
+    """Необязательные категории для этой выгрузки по ключу темы (docs/STRATEGY.md, раздел 6б)."""
     model_config = ConfigDict(extra="forbid")
     ymyl: dict[StrictStr, StrictStr] = {}
     plan_sha: StrictStr  # из просмотра: другой согласованный план, чем видел админ, выгружать нельзя (409)

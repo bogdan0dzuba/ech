@@ -55,7 +55,7 @@ function statusText(version: AuditProposal) {
 function errorText(error: unknown) {
   if (error instanceof ApiRequestError) {
     if (error.code === "invalid_request" || error.code === "bad_proposal")
-      return "Заполните все поля, проверьте длину текста и уберите контактные данные.";
+      return "Заполните все поля, проверьте длину текста и уберите контактные данные. Проверка может принять расписание за телефон. Укажите дату и время в формате «19 декабря с 10:30 до 11:45».";
     if (error.code === "section_closed" || error.code === "admin_only" || error.code === "support_mode")
       return "Доступно сотрудникам с правом работы с заявками.";
     if (error.code === "not_found") return "Заявка или версия больше недоступна.";
@@ -185,6 +185,9 @@ function ProposalForLead({ leadId, leadAt, onRejected, draftGuard }: { leadId: s
   const [checkSave, setCheckSave] = useState(false);
   const base = data?.items.find((item) => item.id === versionId);
   const version = previewId ? data?.items.find((item) => item.id === previewId) : base;
+  const hiddenVersions = data?.hidden_versions ?? [];
+  const versionNumbers = data ? [...new Set([...data.items.map((item) => item.version), ...hiddenVersions])]
+    .sort((a, b) => b - a) : [];
   const dirty = !!form && FIELDS.some(({ key }) => form[key] !== (base?.content ?? EMPTY)[key]);
 
   useLayoutEffect(() => {
@@ -396,7 +399,7 @@ function ProposalForLead({ leadId, leadAt, onRejected, draftGuard }: { leadId: s
       {data && !data.enabled && <p>Сохранение коммерческих предложений выключено.</p>}
       {data?.enabled && (
         <>
-          {data.items.length > 0 && (
+          {versionNumbers.length > 0 && (
             <label className="field">
               <span>Сохраненная версия</span>
               <select className="input" value={form ? previewId : versionId} disabled={busy} onChange={(event) => {
@@ -406,11 +409,19 @@ function ProposalForLead({ leadId, leadAt, onRejected, draftGuard }: { leadId: s
                 setError("");
               }}>
                 {form && <option value="">Редактируемое предложение</option>}
-                {data.items.map((item) => (
-                  <option key={item.id} value={item.id}>{`Версия ${item.version} · ${statusText(item)}`}</option>
-                ))}
+                {versionNumbers.map((number) => {
+                  const item = data.items.find((candidate) => candidate.version === number);
+                  return item
+                    ? <option key={item.id} value={item.id}>{`Версия ${item.version} · ${statusText(item)}`}</option>
+                    : <option key={`hidden-${number}`} disabled>{`Версия ${number} · скрыта`}</option>;
+                })}
               </select>
             </label>
+          )}
+          {hiddenVersions.length > 0 && (
+            <p className="small faint">
+              Проверка нашла возможные контакты. Скрытые версии открыть нельзя. Составьте предложение заново без контактов и сохраните новую версию.
+            </p>
           )}
           {checkSave && (
             <Banner kind="warn">

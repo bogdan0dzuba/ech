@@ -1,0 +1,162 @@
+"""Автопубликация оплаченного сайта: версия, разрешение, темп и незавершенная доставка."""
+
+from datetime import timedelta
+
+import pytest
+from sqlalchemy import delete, select
+from test_publisher import T0, FakeChannel, FakeClock, Platform, Source, imp, make_client, pub, publisher, variant
+
+from echo_api import service_activation
+from echo_api.models import Article, AuditLog, ServicePackage, Site
+from echo_api.publishing import content as content
+
+
+def activate(db, monkeypatch, cid):
+    site = db.scalar(select(Site).where(Site.client_id == cid))
+    pkg = ServicePackage(
+        client_id=cid, plan_title="Тест", articles_per_month=60, term_months=1, started_on=T0.date(), kind="paid"
+    )
+    db.add(pkg)
+    db.flush()
+    db.add(
+        service_activation.ServiceActivation(
+            client_id=cid, site_id=site.id, package_id=pkg.id, site_url=site.url, enabled=True
+        )
+    )
+    db.commit()
+    # Оплата и срок проверяются тестами service_activation. Здесь моделируем смену разрешения.
+    monkeypatch.setattr(
+        service_activation,
+        "allowed",
+        lambda session, client, site_id, on: bool(
+            (a := session.get(service_activation.ServiceActivation, client, populate_existing=True))
+            and a.enabled
+            and a.site_id == site_id
+        ),
+    )
+
+
+def test_service_publishes_only_site_one_per_rolling_day(db, monkeypatch):
+    cid = make_client(db, site_daily_limit=2)
+    activate(db, monkeypatch, cid)
+    first = imp(db, cid, slug="first", variants=(variant(),), now=T0 - timedelta(seconds=1)).article_id
+    second = imp(db, cid, slug="second").article_id
+    assert content.approve_variant(
+        db,
+        cid,
+        first,
+        "tg",
+        db.scalar(
+            select(content.ArticleVariant.content_sha256).where(
+                content.ArticleVariant.article_id == first, content.ArticleVariant.channel == "tg"
+            )
+        ),
+        user_id=None,
+        role="client",
+        now=T0,
+    )
+    db.commit()
+    site, social, clock = Platform(), Platform(), FakeClock()
+    worker = publisher(Source(site=FakeChannel(site), tg=FakeChannel(social, channel="tg")), clock)
+    worker.run_once()
+    worker.run_once()
+    assert site.calls == 1 and social.calls == 0
+    assert db.get(Article, first, populate_existing=True).status == "approved"
+    assert pub(db, first, "tg").status == "pending"
+    clock.advance(hours=23, minutes=59)
+    worker.run_once()
+    assert site.calls == 1
+    clock.advance(minutes=2)
+    worker.run_once()
+    assert site.calls == 2
+    assert pub(db, second).status == "published"
+
+
+@pytest.mark.parametrize("decision", ["reject", "revision", "edit", "no_proof", "api"])
+def test_no_automatic_approval_after_decision_or_edit(db, monkeypatch, decision):
+    cid = make_client(db)
+    activate(db, monkeypatch, cid)
+    aid = imp(db, cid).article_id
+    art = db.get(Article, aid, populate_existing=True)
+    if decision in ("reject", "revision"):
+        fn = content.reject_article if decision == "reject" else content.request_revision
+        assert fn(db, cid, aid, "Проверить", user_id=None, role="client", now=T0)
+    elif decision == "edit":
+        imp(db, cid, body="v2")
+    elif decision == "no_proof":
+        db.execute(delete(AuditLog).where(AuditLog.client_id == cid, AuditLog.action == "article_imported"))
+    else:
+        art.source = "api"
+    db.commit()
+    site = Platform()
+    publisher(Source(site=FakeChannel(site)), FakeClock()).run_once()
+    assert site.calls == 0
+    assert db.get(Article, aid, populate_existing=True).status != "approved"
+
+
+def test_revoked_permission_after_claim_prevents_send(db, monkeypatch):
+    cid = make_client(db)
+    activate(db, monkeypatch, cid)
+    aid = imp(db, cid).article_id
+    platform = Platform()
+    channel = FakeChannel(platform)
+    worker = publisher(Source(site=channel), FakeClock())
+    from echo_api.publishing.publisher import RunReport
+
+    claim = worker.claim(cid, {"site": channel}, RunReport())
+    assert claim and claim.service_authorized
+    db.get(service_activation.ServiceActivation, cid).enabled = False
+    db.commit()
+    worker.publish_claimed(claim, channel, RunReport())
+    assert platform.calls == 0 and pub(db, aid).status == "pending"
+
+
+def test_awaiting_site_blocks_next_even_after_day(db, monkeypatch):
+    cid = make_client(db)
+    activate(db, monkeypatch, cid)
+    first = imp(db, cid, slug="first").article_id
+    imp(db, cid, slug="second")
+    row = pub(db, first)
+    row.status = "awaiting"
+    row.attempt_started_at = T0
+    db.commit()
+    clock = FakeClock(T0 + timedelta(days=2))
+    platform = Platform()
+    publisher(Source(site=FakeChannel(platform)), clock).run_once()
+    assert platform.calls == 0
+
+
+@pytest.mark.parametrize("change", ["package", "site_url"])
+def test_old_service_approval_cannot_send_under_new_activation(db, monkeypatch, change):
+    from echo_api.publishing import service_publication
+    from echo_api.publishing.publisher import RunReport
+
+    cid = make_client(db)
+    activate(db, monkeypatch, cid)
+    aid = imp(db, cid).article_id
+    platform = Platform()
+    channel = FakeChannel(platform)
+    worker = publisher(Source(site=channel), FakeClock())
+    claim = worker.claim(cid, {"site": channel}, RunReport())
+    assert claim and claim.service_authorized
+    activation = db.get(service_activation.ServiceActivation, cid)
+    if change == "package":
+        pkg = db.get(ServicePackage, activation.package_id)
+        pkg.closed_at, pkg.closed_reason = T0, "replaced"
+        db.flush()
+        replacement = ServicePackage(client_id=cid, plan_title="Новый", articles_per_month=30,
+                                     term_months=1, started_on=T0.date(), kind="paid")
+        db.add(replacement)
+        db.flush()
+        assert not service_publication.enabled(db, cid)
+        activation.package_id = replacement.id
+    else:
+        site = db.get(Site, activation.site_id)
+        site.url = "https://new.example"
+        db.flush()
+        assert not service_publication.enabled(db, cid)
+        activation.site_url = site.url
+    db.commit()
+    assert not service_publication.authorized(db, db.get(Article, aid), T0)
+    worker.publish_claimed(claim, channel, RunReport())
+    assert platform.calls == 0 and pub(db, aid).status == "pending"

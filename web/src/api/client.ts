@@ -320,7 +320,9 @@ export function normalizeProject(raw: unknown): Project | null {
     role: r.role === "owner" ? "owner" : "member", // нет сведений о роли = не владелец
     site_url: strOrNull(r.site_url),
     current: r.current === true,
-    ...(r.role === "owner" && typeof r.promotion === "string" && ["enabled", "finishing", "completed", "scheduled", "setup", "awaiting_payment", "paused"].includes(r.promotion)
+    ...((r.role === "member" && r.current === true && r.promotion === "paused") ||
+      (r.role === "owner" && typeof r.promotion === "string" &&
+        ["enabled", "finishing", "completed", "scheduled", "setup", "awaiting_payment", "paused"].includes(r.promotion))
       ? { promotion: r.promotion as Project["promotion"] } : {}),
   };
 }
@@ -1288,6 +1290,29 @@ export function normalizeFinCommerce(raw: unknown): FinCommerce | null {
   };
 }
 
+/** Проверяем даты, порядок и совпадение суммы со сводкой. Старые ответы без ряда допустимы. */
+export function normalizeStatementDaily(raw: unknown, total: number | null, today?: string): BusinessSummary["statement_daily"] {
+  if (!Array.isArray(raw) || total === null || total < 0 || !Number.isSafeInteger(total)) return null;
+  let sum = 0;
+  let previous = "";
+  const rows: { date: string; amount_minor: number }[] = [];
+  for (const item of raw) {
+    const row = asObj(item);
+    const day = row.date;
+    const amount = intOrNull(row.amount_minor);
+    if (typeof day !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(day) ||
+        !Number.isFinite(Date.parse(day + "T00:00:00Z")) ||
+        new Date(day + "T00:00:00Z").toISOString().slice(0, 10) !== day ||
+        day <= previous || (previous && day.slice(0, 7) !== previous.slice(0, 7)) ||
+        (today !== undefined && (day.slice(0, 7) !== today.slice(0, 7) || day > today)) ||
+        amount === null || amount < 0 || !Number.isSafeInteger(sum + amount)) return null;
+    sum += amount;
+    previous = day;
+    rows.push({ date: day, amount_minor: amount });
+  }
+  return sum === total ? rows : null;
+}
+
 function normalizeBusiness(raw: unknown): BusinessSummary | null {
   if (!raw || typeof raw !== "object") return null;
   const b = asObj(raw);
@@ -1312,6 +1337,8 @@ function normalizeBusiness(raw: unknown): BusinessSummary | null {
     marked_count: count,
     statement_minor: intOrNull(b.statement_minor),
     statement_complete: b.statement_complete,
+    statement_daily: b.statement_complete && intOrNull(b.unassigned_minor) === 0
+      ? normalizeStatementDaily(b.statement_daily, intOrNull(b.statement_minor)) : null,
     unassigned_minor: intOrNull(b.unassigned_minor),
     difference_minor: intOrNull(b.difference_minor),
   };
@@ -2878,7 +2905,7 @@ export function normalizeAdminStrategyTopics(raw: unknown): AdminStrategyTopics 
     current: strOrNull(r.current),
     plan_topics: (Array.isArray(r.plan_topics) ? r.plan_topics : [])
       .filter((t): t is Record<string, unknown> => !!t && typeof t === "object" && !Array.isArray(t))
-      .map((t) => ({ key: str(t.key), query: str(t.query), ymyl: strOrNull(t.ymyl), ymyl_prev: strOrNull(t.ymyl_prev), client_note: strOrNull(t.client_note) })),
+      .map((t) => ({ key: str(t.key), query: str(t.query), ymyl: strOrNull(t.ymyl), ymyl_prev: strOrNull(t.ymyl_prev), ...(t.ymyl_source === "default" || t.ymyl_source === "explicit" ? { ymyl_source: t.ymyl_source } : {}), client_note: strOrNull(t.client_note) })),
   };
 }
 
@@ -2932,7 +2959,7 @@ export function normalizeGenerationInput(raw: unknown): GenerationInputPreview {
   return {
     slug: str(r.slug),
     blocked: b ? { code: str(b.code), message: str(b.message) } : null,
-    topics: list(r.topics).map((x) => ({ key: str(x.key), slug: str(x.slug), primary_query: str(x.primary_query), decision: str(x.decision), closest: str(x.closest), demand: str(x.demand), ymyl: strOrNull(x.ymyl) })),
+    topics: list(r.topics).map((x) => ({ key: str(x.key), slug: str(x.slug), primary_query: str(x.primary_query), decision: str(x.decision), closest: str(x.closest), demand: str(x.demand), ymyl: strOrNull(x.ymyl), ...(x.ymyl_source === "default" || x.ymyl_source === "explicit" ? { ymyl_source: x.ymyl_source } : {}) })),
     skipped: list(r.skipped).map((x) => ({ key: str(x.key), query: str(x.query), reason: str(x.reason) })),
     plan_sha: str(r.plan_sha),
     ymyl_values: stringList(r.ymyl_values),
@@ -3391,6 +3418,14 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
       normalizePlans(asObj(await must<unknown>("POST", "/api/admin/tariffs", body)).plans),
     updateTariff: async (id: string, body: Record<string, unknown>) =>
       normalizePlans(asObj(await must<unknown>("PATCH", `/api/admin/tariffs/${encodeURIComponent(id)}`, body)).plans),
+    getServicePackage: async (clientId: string) =>
+      must<import("./types").ServicePackageView>("GET", `/api/admin/clients/${encodeURIComponent(clientId)}/service-package`),
+    setServicePackage: async (clientId: string, body: import("./types").ServicePackageBody) =>
+      must<import("./types").ServicePackageView>("PUT", `/api/admin/clients/${encodeURIComponent(clientId)}/service-package`, body),
+    getServiceActivation: async (clientId: string) =>
+      must<import("./types").ServiceActivation>("GET", `/api/admin/clients/${encodeURIComponent(clientId)}/service-activation`),
+    setServiceActivation: async (clientId: string, body: import("./types").ServiceActivationBody) =>
+      must<import("./types").ServiceActivation>("PUT", `/api/admin/clients/${encodeURIComponent(clientId)}/service-activation`, body),
     getClientPackage: async (clientId: string) =>
       normalizePackageView(await must<unknown>("GET", `/api/admin/clients/${encodeURIComponent(clientId)}/package`)),
     assignClientPackage: async (clientId: string, body: AssignPackageBody) =>
@@ -3474,6 +3509,7 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
     getBrief: () => must<Brief>("GET", "/api/brief"),
     saveBrief: (patch: BriefData) => must<Brief>("PUT", "/api/brief", { data: patch }),
     getBriefPublic: async () => normalizeBriefPublic(await must<unknown>("GET", "/api/brief/public")),
+    approveBriefPublic: async (sha: string) => normalizeBriefPublic(await must<unknown>("POST", "/api/brief/public/approve", { sha })),
     listArticles: () => must<ArticleSummary[]>("GET", "/api/articles"),
     getArticle: (id: string) => must<ArticleDetail>("GET", `/api/articles/${encodeURIComponent(id)}`),
     getArticleMedia: async (id: string, name: string) => {

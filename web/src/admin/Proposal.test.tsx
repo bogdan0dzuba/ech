@@ -83,6 +83,34 @@ describe("Коммерческое предложение", () => {
     expect(screen.queryByRole("region", { name: "Коммерческое предложение" })).toBeNull();
   });
 
+  it("обозначает скрытую версию без ее содержимого", async () => {
+    const listAuditProposals = vi.fn().mockResolvedValue({
+      lead_at: lead.lead_at, enabled: true, items: [draft], hidden_versions: [2], source: draft.source,
+    });
+    open({ listAuditProposals });
+    expect(await screen.findByText(/Скрытые версии открыть нельзя. Составьте предложение заново без контактов/)).toBeTruthy();
+    const versions = screen.getByLabelText("Сохраненная версия") as HTMLSelectElement;
+    expect(within(versions).getByRole("option", { name: "Версия 2 · скрыта" })).toHaveProperty("disabled", true);
+    expect(versions.options).toHaveLength(2);
+  });
+
+  it("когда скрыты все версии, оставляет их номера и открывает пустую форму без действий с прежним текстом", async () => {
+    const listAuditProposals = vi.fn().mockResolvedValue({
+      lead_at: lead.lead_at, enabled: true, items: [], hidden_versions: [2, 1], source: draft.source,
+    });
+    open({ listAuditProposals });
+    const versions = await screen.findByLabelText("Сохраненная версия") as HTMLSelectElement;
+    expect(Array.from(versions.options, (item) => [item.text, item.disabled])).toEqual([
+      ["Редактируемое предложение", false],
+      ["Версия 2 · скрыта", true],
+      ["Версия 1 · скрыта", true],
+    ]);
+    expect((screen.getByLabelText("Главный вывод") as HTMLTextAreaElement).value).toBe("");
+    expect(screen.queryByRole("article")).toBeNull();
+    expect(screen.queryByText("Печать или сохранение в PDF")).toBeNull();
+    expect(screen.queryByText("Утвердить версию")).toBeNull();
+  });
+
   it("после подтверждения входа заново сверяет версию и требует явного утверждения", async () => {
     const current = { lead_at: lead.lead_at, enabled: true, items: [draft], source: draft.source };
     const newer = { ...draft, id: "proposal-2", version: 2 };
@@ -429,6 +457,26 @@ describe("Коммерческое предложение", () => {
     expect((screen.getByLabelText("Главный вывод") as HTMLTextAreaElement).value).toBe(draft.content.conclusion);
   });
 
+  it("при отклонении расписания подсказывает формат и дает сохранить исправленный текст", async () => {
+    const listAuditProposals = vi.fn().mockResolvedValue({ lead_at: lead.lead_at, enabled: true, items: [draft], source: draft.source });
+    const terms = "19 декабря с 10:30 до 11:45";
+    const content = { ...draft.content, terms };
+    const createAuditProposal = vi.fn().mockRejectedValueOnce(new ApiRequestError("invalid_request", 422))
+      .mockResolvedValueOnce({ ...draft, id: "proposal-2", version: 2, content });
+    open({ listAuditProposals, createAuditProposal });
+    fireEvent.click(await screen.findByRole("button", { name: "Подготовить новую версию" }));
+    const field = screen.getByLabelText("Условия работы") as HTMLTextAreaElement;
+    fireEvent.change(field, { target: { value: "19.12 10.30 11.45" } });
+    fireEvent.click(screen.getByText("Сохранить черновик"));
+    const hint = await screen.findByText(/Проверка может принять расписание за телефон/);
+    expect(hint.textContent).toContain(terms);
+    expect(field.value).toBe("19.12 10.30 11.45");
+    fireEvent.change(field, { target: { value: terms } });
+    fireEvent.click(screen.getByText("Сохранить черновик"));
+    expect(await screen.findByText("Версия 2 · Черновик")).toBeTruthy();
+    expect(createAuditProposal).toHaveBeenLastCalledWith(lead.id, content, lead.lead_at);
+  });
+
   it("новая заявка с прежним идентификатором закрывает снимок и отменяет печать", async () => {
     const child = mockPrintWindow();
     const listAuditProposals = vi.fn()
@@ -474,6 +522,7 @@ describe("Коммерческое предложение", () => {
     { lead_at: lead.lead_at, enabled: false, items: [approved] },
     { lead_at: lead.lead_at, enabled: true, items: [{ ...approved, id: "proposal-2" }] },
     { lead_at: lead.lead_at, enabled: true, items: [draft] },
+    { lead_at: lead.lead_at, enabled: true, items: [], hidden_versions: [approved.version] },
   ])("закрывает окно, если повторная проверка не подтвердила выбранную версию", async (snapshot) => {
     const child = mockPrintWindow();
     const listAuditProposals = vi.fn()

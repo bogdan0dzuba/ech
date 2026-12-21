@@ -6,7 +6,7 @@
 как у назначения пакета (package_routes.require_finance_fresh). Каждое действие в журнале платформы без адресов.
 """
 import re
-from datetime import date
+from datetime import UTC, date
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from pydantic import BaseModel, Field, StrictInt, StrictStr
@@ -60,7 +60,7 @@ class InviteIn(BaseModel):
 
 
 def _iso(value):
-    return value.isoformat() if value else None
+    return value.astimezone(UTC).isoformat() if value else None
 
 
 def _can_plan(db: Session, admin: Admin) -> bool:

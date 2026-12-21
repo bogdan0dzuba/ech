@@ -95,8 +95,11 @@ def _accrual(client, pkg, periods, start, end, changed, history):
         return None, None, "changed"
     suspended = client.status == "suspended" and (
         client.status_changed_at is None or sp.local_day(client.status_changed_at) <= end)
-    paused = suspended or (client.site_off_at is not None and sp.local_day(client.site_off_at) <= end)
-    if client.status == "closed" or (paused and (client.internal or not pkg or pkg.kind != "paid")):
+    closed = client.status == "closed"
+    if closed and (client.status_changed_at is None or sp.local_day(client.status_changed_at) <= end):
+        return None, None, "paused"
+    paused = closed or suspended or (client.site_off_at is not None and sp.local_day(client.site_off_at) <= end)
+    if paused and (client.internal or not pkg or pkg.kind != "paid"):
         return None, None, "paused"
     if client.internal:
         return 0, 0, "internal"
@@ -109,6 +112,7 @@ def _accrual(client, pkg, periods, start, end, changed, history):
     pauses = commerce.project_pauses(history, client, pkg.started_on, end)
     if pauses is None:
         return None, None, "paused" if paused else "changed"
+    paused = paused or any(first <= end <= last for first, last in pauses)
     # Изменение долга внутри месяца считаем на тех же днях работы, что и начисление в обзоре.
     accrued, unpaid = commerce.estimate(pkg, periods, end, pauses)
     _, previous = business.accrued(pkg, [*periods, *pauses], start - payments.ONE_DAY)
@@ -206,7 +210,7 @@ def profitability(db: Session, start: date, end: date, today: date, by_articles:
     shares = split_articles(pool, counts) if by_articles and pool is not None and None not in conflicts else {}
     packages = {p.client_id: p for p in db.scalars(select(ServicePackage).where(ServicePackage.closed_at.is_(None)))}
     changed = commerce.changed_contracts(db, ids, end)
-    history = commerce.pause_history(db, ids, end)
+    history = commerce.pause_history(db, ids, today)
     unissued = domain_moves.unissued_ids(db)
     # Даты закрытия и возврата учтены в истории пауз. Вид проекта может меняться независимо от этого.
     events = db.execute(select(ServicePackageEvent.client_id, ServicePackageEvent.action,

@@ -1,7 +1,7 @@
 import { lazy, Suspense, useEffect, useId, useRef, useState, type KeyboardEvent, type ReactElement } from "react";
 import { Link, NavLink, Outlet, useLocation } from "react-router-dom";
 import { IS_MOCK } from "../api";
-import { isAdmin, useMe, useSession } from "../auth/session";
+import { isAdmin, siteOverviewPath, useMe, useSession } from "../auth/session";
 import { beginConnect, beginGoogleConnect } from "../auth/login";
 import { hasSection } from "../roles";
 import { useApi } from "../api/context";
@@ -13,8 +13,22 @@ import { helpUrl } from "../help";
 import { AuditPendingClaim } from "./Audit";
 import { AccountSwitchItems } from "./AccountSwitcher";
 import { ProjectSwitcher } from "./ProjectSwitcher";
+import { currentPromotion } from "./home/PromotionHome";
 import { SiteOffBanner } from "./SiteOff";
-import { Banner, DemoTag, LoadingBlock, Logo, toast } from "../ui/kit";
+import { Banner, DemoTag, LoadingBlock, toast } from "../ui/kit";
+import "../styles/v10-nav.css";
+import { BRAND } from "../brand";
+
+function V10Logo({ to = "/" }: { to?: string }) {
+  return <Link className="v10-logo" to={to} aria-label={`${BRAND}, на главную`}>
+    <span className="v10-logo-mark" aria-hidden="true">
+      <svg viewBox="0 0 24 24" fill="none" stroke="white" strokeWidth="2.6" strokeLinecap="round">
+        <path d="m7 15 2-8m3 12 3-14m2 12 2-8" />
+      </svg>
+    </span>
+    {BRAND}
+  </Link>;
+}
 
 const I = (d: string) => (
   <svg className="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
@@ -62,16 +76,13 @@ export interface NavItem {
  * подсвечивают его пункт (also): «Статьи» это и план месяца, и вышедшие; «Настройки» это и анкета о компании, и уведомления.
  */
 export const CLIENT_NAV: NavItem[] = [
-  { to: "/", label: "Главная", icon: ICONS.overview, end: true },
+  { to: "/", label: "Обзор", icon: ICONS.overview, end: true },
   { to: "/analytics", label: "Аналитика", icon: ICONS.chart },
-  { to: "/ai", label: "Нейросети", icon: ICONS.ai },
   { to: "/articles", label: "Статьи", icon: ICONS.blog, also: ["/published", "/strategy"] },
+  { to: "/ai", label: "Нейросети", icon: ICONS.ai },
   { to: "/connect", label: "Подключения", icon: ICONS.plug },
   { to: "/settings", label: "Настройки", icon: ICONS.set, also: ["/notifications", "/brief"] },
 ];
-
-/** Быстрые разделы на телефоне: остальные в «Меню». */
-const MOBILE_NAV = ["/", "/analytics", "/articles", "/connect"];
 
 /**
  * «Работа по сайту»: технические экраны клиента для нашей команды (решение 134, раздел 3). Видят админ и режим
@@ -84,7 +95,6 @@ export const WORK_NAV: NavItem[] = [
   { to: "/edit", label: "Безопасная правка", icon: ICONS.log },
   { to: "/audit", label: "Аудит сайта", icon: ICONS.diag },
 ];
-const WORK_TITLE = "Работа по сайту · для команды";
 
 /** Блок «Управление · для админов». Добавляется только для admin и super_admin. */
 export const ADMIN_NAV: NavItem[] = [
@@ -103,79 +113,62 @@ export const ADMIN_NAV: NavItem[] = [
   { to: "/admin/security", label: "Защита входа", icon: ICONS.lock },
 ];
 
-const ADMIN_TITLE = "Управление · для админов";
-
 export function visibleAdminItems(me: Me) {
   return ADMIN_NAV.filter((it) => (!it.superOnly || me.platform_role === "super_admin")
     && (!it.section || hasSection(me, it.section) || it.alternativeSections?.some((key) => hasSection(me, key))));
 }
 
-function Nav({ onNavigate }: { onNavigate?: () => void }) {
-  const me = useMe();
+function NavigationLink({ item, onNavigate }: { item: NavItem; onNavigate?: () => void }) {
   const path = useLocation().pathname;
-  const adminItems = visibleAdminItems(me);
-  return (
-    <nav className="nav" aria-label="Разделы кабинета">
-      {CLIENT_NAV.map((it) => {
-        // Пункт подсвечен и на адресах своих вкладок (also), например «Уведомления» у «Настроек».
-        const onTab = it.also?.some((p) => path === p || path.startsWith(`${p}/`)) ?? false;
-        // NavLink сам ставит aria-current только на своем адресе, поэтому на чужой вкладке пункт рисуем обычной ссылкой
-        if (onTab) {
-          return (
-            <Link key={it.to} to={it.to} onClick={onNavigate} aria-current="page" className="active">
-              {it.icon}
-              {it.label}
-            </Link>
-          );
-        }
-        return (
-          <NavLink key={it.to} to={it.to} end={it.end} onClick={onNavigate} className={({ isActive }) => (isActive ? "active" : "")}>
-            {it.icon}
-            {it.label}
-          </NavLink>
-        );
-      })}
-      {(isAdmin(me.platform_role) || me.support) && (
-        <div className="adm" role="group" aria-label={WORK_TITLE} data-group="work">
-          <div className="nav-head">
-            {ICONS.diag}
-            {WORK_TITLE}
-          </div>
-          {WORK_NAV.map((it) => (
-            <NavLink key={it.to} to={it.to} onClick={onNavigate} className={({ isActive }) => (isActive ? "active" : "")}>
-              {it.icon}
-              {it.label}
-            </NavLink>
-          ))}
-        </div>
-      )}
-      {/* у админа без разделов в блоке остается «Защита входа» (Issue #64): иначе экран кода и замены приложения не найти */}
-      {isAdmin(me.platform_role) && adminItems.length > 0 && (
-        <div className="adm" role="group" aria-label={ADMIN_TITLE}>
-          <div className="nav-head">
-            {ICONS.lock}
-            {ADMIN_TITLE}
-          </div>
-          {adminItems.map((it) => {
-            // Пункт подсвечен и на адресах своих вкладок (also): и цветом, и для чтения с экрана.
-            const onTab = it.also?.some((p) => path === p || path.startsWith(`${p}/`)) ?? false;
-            return (
-              <NavLink
-                key={it.to}
-                to={it.to}
-                onClick={onNavigate}
-                aria-current={onTab ? "page" : undefined}
-                className={({ isActive }) => (isActive || onTab ? "active" : "")}
-              >
-                {it.icon}
-                {it.label}
-              </NavLink>
-            );
-          })}
-        </div>
-      )}
-    </nav>
-  );
+  const onTab = item.also?.some((p) => path === p || path.startsWith(`${p}/`)) ?? false;
+  if (onTab) return <Link to={item.to} onClick={onNavigate} aria-current="page" className="active">{item.icon}{item.label}</Link>;
+  return <NavLink to={item.to} end={item.end} onClick={onNavigate} className={({ isActive }) => isActive ? "active" : ""}>{item.icon}{item.label}</NavLink>;
+}
+
+function ClientNav({ onNavigate }: { onNavigate?: () => void }) {
+  const home = siteOverviewPath(useMe());
+  const nav = useRef<HTMLElement>(null);
+  const path = useLocation().pathname;
+  useEffect(() => {
+    const bar = nav.current;
+    const link = bar?.querySelector<HTMLElement>('[aria-current="page"]');
+    if (!bar || !link || bar.scrollWidth <= bar.clientWidth) return;
+    const rect = link.getBoundingClientRect();
+    bar.scrollLeft += rect.left - bar.getBoundingClientRect().left + (rect.width - bar.clientWidth) / 2;
+  }, [path]);
+  return <nav className="v10-nav" ref={nav} aria-label="Разделы кабинета">
+    {CLIENT_NAV.map((item) => <NavigationLink key={item.to} item={item.to === "/" ? { ...item, to: home, also: [home === "/" ? "/overview" : "/"] } : item} onNavigate={onNavigate} />)}
+  </nav>;
+}
+
+const ADMIN_GROUPS = [
+  { name: "Управление", paths: ["/admin/overview", "/admin/clients", "/admin/attention", "/admin/article-rules", "/admin/finance"] },
+  { name: "Продажи", paths: ["/admin/leads"] },
+  { name: "Система", paths: ["/admin/team", "/admin/audit", "/admin/ai-keys", "/admin/security"] },
+];
+
+function AdminNav({ onNavigate }: { onNavigate?: () => void }) {
+  const me = useMe();
+  const items = visibleAdminItems(me);
+  return <nav className="v10-admin-nav" aria-label="Управление">
+    {ADMIN_GROUPS.map(({ name, paths }) => {
+      const group = paths.map((path) => items.find((it) => it.to === path)).filter((it): it is NavItem => Boolean(it));
+      return group.length > 0 && <div key={name} role="group" aria-label={name}>
+        <div className="v10-caption">{name}</div>
+        {group.map((item) => <NavigationLink key={item.to} item={item} onNavigate={onNavigate} />)}
+      </div>;
+    })}
+  </nav>;
+}
+
+function SiteTools({ onNavigate }: { onNavigate?: () => void }) {
+  const ref = useRef<HTMLDetailsElement>(null);
+  return <details className="v10-tools" ref={ref}>
+    <summary>Работа по сайту</summary>
+    <div role="group" aria-label="Работа по сайту">
+      {WORK_NAV.map((item) => <NavigationLink key={item.to} item={item} onNavigate={() => { if (ref.current) ref.current.open = false; onNavigate?.(); }} />)}
+    </div>
+  </details>;
 }
 
 /** На всех экранах, пока подключение Яндекса или Google требует действия. Плашки отдельные: у каждого свои причины и своя кнопка. */
@@ -305,7 +298,7 @@ function AccountMenu({ onNavigate, onSignOut }: { onNavigate?: () => void; onSig
           </button>
         </div>
       )}
-      <button ref={button} type="button" className={`acct${onSettings ? " active" : ""}`} aria-haspopup="menu" aria-expanded={open} aria-controls={open ? popId : undefined} onClick={() => setOpen((v) => !v)}>
+      <button ref={button} type="button" aria-label={[name, ident, role].filter(Boolean).join(" ")} className={`acct${onSettings ? " active" : ""}`} aria-haspopup="menu" aria-expanded={open} aria-controls={open ? popId : undefined} onClick={() => setOpen((v) => !v)}>
         <span className="ava" aria-hidden="true">{letter}</span>
         <span className="t">
           <b>{name}</b>
@@ -350,53 +343,100 @@ export default function Layout() {
   const loc = useLocation();
   const signOut = () => logout().catch(() => toast("Не удалось выйти: нет связи с сервером. Повторите."));
   const [menu, setMenu] = useState(false);
+  const menuButton = useRef<HTMLButtonElement>(null);
+  const drawer = useRef<HTMLDivElement>(null);
   useEffect(() => {
     if (!menu) return;
-    const esc = (e: globalThis.KeyboardEvent) => {
-      if (e.key === "Escape") setMenu(false);
+    const onDocumentKeyDown = (e: globalThis.KeyboardEvent) => {
+      // После нажатия на пустой фон меню фокус может уйти на body.
+      if (e.key !== "Escape" || e.defaultPrevented || (e.target !== document && e.target !== document.body)) return;
+      setMenu(false);
+      menuButton.current?.focus();
     };
-    document.addEventListener("keydown", esc);
-    return () => document.removeEventListener("keydown", esc);
+    document.addEventListener("keydown", onDocumentKeyDown);
+    return () => document.removeEventListener("keydown", onDocumentKeyDown);
   }, [menu]);
+  const dismissMenu = () => {
+    setMenu(false);
+    menuButton.current?.focus();
+  };
+  const onDrawerKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
+    if (e.key === "Escape") {
+      e.stopPropagation();
+      dismissMenu();
+      return;
+    }
+    if (e.key !== "Tab" || !drawer.current) return;
+    const items = Array.from(drawer.current.querySelectorAll<HTMLElement>(
+      'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), summary, [tabindex]:not([tabindex="-1"])',
+    )).filter((item) => {
+      if (item.closest("[hidden], [inert]")) return false;
+      const details = item.closest("details:not([open])");
+      return !details || item === details.querySelector("summary");
+    });
+    if (!items.length) return;
+    const index = items.indexOf(document.activeElement as HTMLElement);
+    if (e.shiftKey && index <= 0) {
+      e.preventDefault();
+      items[items.length - 1].focus();
+    } else if (!e.shiftKey && (index === -1 || index === items.length - 1)) {
+      e.preventDefault();
+      items[0].focus();
+    }
+  };
   useEffect(() => {
     window.scrollTo(0, 0);
     setMenu(false);
-  }, [loc.pathname, me.client.id]); // и смена проекта закрывает меню телефона
+  }, [loc.pathname, me.client?.id]); // и смена проекта закрывает меню телефона
 
   const mfaGate = isAdmin(me.platform_role) && me.admin_mfa === "verify";
-  const project = me.client.name;
-  const promotion = !me.support && me.membership_role === "owner" && !loc.pathname.startsWith("/admin") && !loc.pathname.startsWith("/help")
-    ? me.projects?.find((p) => p.id === me.client.id)?.promotion : undefined;
-  const mobile = MOBILE_NAV.map((to) => CLIENT_NAV.find((it) => it.to === to)).filter((it): it is NavItem => Boolean(it));
+  const admin = isAdmin(me.platform_role) && !me.support;
+  const inAdmin = loc.pathname.startsWith("/admin");
+  const canBusiness = admin && ["finance", "clients", "leads"].some((section) => hasSection(me, section));
+  const adminHome = canBusiness ? "/admin/overview" : "/admin/security";
+  const siteHome = siteOverviewPath(me);
+  const onOverview = loc.pathname === "/" || loc.pathname === "/overview";
+  const hasProject = Boolean(me.client?.id);
+  const promotion = !hasProject || inAdmin || loc.pathname.startsWith("/help") ? undefined : currentPromotion(me);
+  const closeMenu = () => setMenu(false);
   return (
-    <div className="app">
-      <aside className="side">
-        <Logo to="/" />
-        <ProjectSwitcher />
-        <Nav />
-        <div className="side-foot">
+    <div className={`v10-shell${admin ? " v10-managed" : ""}`}>
+      {admin && <aside className="v10-sidebar">
+        <V10Logo to={adminHome} />
+        {hasProject && <div className="v10-project">
+          <Link to={siteHome} className={inAdmin ? "v10-site-link" : "v10-site-link active"}>
+            {ICONS.overview}<span><b>Текущий сайт</b>{inAdmin && <><small>{me.client.name}</small><small>{me.site?.url.replace(/^https?:\/\//, "") ?? "сайт не указан"}</small></>}</span>
+          </Link>
+        </div>}
+        <AdminNav />
+        <div className="v10-side-foot">
           {IS_MOCK && <DemoTag label="Демо-режим" />}
           <AccountMenu onSignOut={() => void signOut()} />
         </div>
-      </aside>
-      <div className="main">
-        <div className="topbar">
-          <div className="row">
-            <button className="btn sm burger" onClick={() => setMenu(true)} aria-label="Открыть меню">
-              {ICONS.more}
-            </button>
-            <span className="small">
-              <b>{project}</b>
-            </span>
+      </aside>}
+      <div className="v10-main">
+        <header className="v10-header">
+          <div className="v10-brand">
+            {admin && <button ref={menuButton} type="button" className="v10-burger" onClick={() => setMenu(true)} aria-label="Открыть меню" aria-haspopup="dialog">{ICONS.more}</button>}
+            {!admin && <V10Logo to="/" />}
+            {admin && <span className="v10-mobile-logo"><V10Logo to={adminHome} /></span>}
           </div>
-          <div className="row">
-            {IS_MOCK && <DemoTag label="Демо-режим: данные вымышленные" />}
-            <Link className="btn sm" to={helpUrl(loc.pathname, loc.search)}>
-              Нужна помощь
-            </Link>
+          {!inAdmin && hasProject && <ClientNav />}
+          {inAdmin && <div className="v10-crumb"><span>Управление</span> / <b>{visibleAdminItems(me).find((item) => loc.pathname === item.to || item.also?.includes(loc.pathname))?.label ?? "Обзор бизнеса"}</b></div>}
+          <div className="v10-header-actions">
+            {admin && !inAdmin && <Link className="btn sm" to={adminHome}>В управление</Link>}
+            {inAdmin && hasProject && <Link className="btn sm" to={siteHome}>Текущий сайт</Link>}
+            {(admin || me.support) && hasProject && <SiteTools />}
+            {IS_MOCK && inAdmin && <DemoTag label="Демо-режим: данные вымышленные" />}
+            <Link className="btn sm v10-help" to={helpUrl(loc.pathname, loc.search)} aria-label="Нужна помощь">{ICONS.heart}<span>Нужна помощь</span></Link>
+            {!admin && <AccountMenu onSignOut={() => void signOut()} />}
           </div>
-        </div>
+        </header>
         <div className="content">
+          {!mfaGate && !inAdmin && hasProject && <div className="v10-project-bar">
+            <b>Мои сайты</b><ProjectSwitcher />
+            {IS_MOCK && <DemoTag label="Демо-режим: данные вымышленные" />}
+          </div>}
           {mfaGate ? (
             // у админа с подключенным приложением кабинет целиком только после кода (решения 82 и 93): сервер без кода
             // отвечает 403 totp_required. Без приложения кода нет и экрана подключения тоже нет
@@ -406,8 +446,8 @@ export default function Layout() {
           ) : (
             <>
               <SupportBanner />
-              <SiteOffBanner />
-              {(promotion === "setup" || promotion === "awaiting_payment") && (
+              {hasProject && <SiteOffBanner />}
+              {!onOverview && (promotion === "setup" || promotion === "awaiting_payment") && (
                 <Banner kind="info">
                   {promotion === "setup"
                     ? "Продвижение этого сайта пока не подключено. Для начала работы свяжитесь с менеджером."
@@ -416,60 +456,36 @@ export default function Layout() {
                 </Banner>
               )}
               {promotion === "finishing" && <Banner kind="info">Срок продвижения завершен. Оставшиеся оплаченные статьи выпустим без доплаты.</Banner>}
-              {promotion === "completed" && <Banner kind="info">Продвижение завершено. История работ и аналитика сохранены.</Banner>}
-              <ReconnectBanner />
+              {!onOverview && promotion === "completed" && <Banner kind="info">Продвижение завершено. История работ и аналитика сохранены.</Banner>}
+              {!onOverview && promotion === "scheduled" && (
+                <Banner kind="info">Начало работ запланировано. До старта новые статьи не готовятся и не публикуются, а история и аналитика остаются доступны.</Banner>
+              )}
+              {!onOverview && promotion === "paused" && (
+                <Banner kind="warn">Продвижение приостановлено. Новые статьи не готовятся и не публикуются, а история и аналитика остаются доступны.</Banner>
+              )}
+              {hasProject && <ReconnectBanner />}
               <AuditPendingClaim />
               {/* экраны другого проекта монтируются заново: данные прежнего проекта не остаются на странице */}
               {/* Ключ проекта перемонтирует экраны при смене проекта: на нем держится и изоляция черновиков анкеты (Issue #694). */}
-              <Outlet key={me.client.id} />
+              <Outlet key={me.client?.id} />
             </>
           )}
         </div>
       </div>
-      <nav className="mobile-nav" aria-label="Быстрые разделы">
-        {mobile.map((it) => {
-          // как в боковом меню: «Статьи» подсвечены и на «Плане месяца», и на «Вышли» (also)
-          const onTab = it.also?.some((p) => loc.pathname === p || loc.pathname.startsWith(`${p}/`)) ?? false;
-          // NavLink сам ставит aria-current только на своем адресе: на вкладке раздела пункт обычная ссылка
-          if (onTab) {
-            return (
-              <Link key={it.to} to={it.to} aria-current="page" className="active">
-                {it.icon}
-                {it.short ?? it.label}
-              </Link>
-            );
-          }
-          return (
-            <NavLink key={it.to} to={it.to} end={it.end} className={({ isActive }) => (isActive ? "active" : "")}>
-              {it.icon}
-              {it.short ?? it.label}
-            </NavLink>
-          );
-        })}
-        <button type="button" onClick={() => setMenu(true)} aria-haspopup="dialog">
-          {ICONS.more}Меню
-        </button>
-      </nav>
       {menu && (
-        <div
-          className="sheet"
-          role="dialog"
-          aria-modal="true"
-          aria-label="Меню кабинета"
-          onKeyDown={(e) => {
-            if (e.key === "Escape") setMenu(false);
-          }}
-        >
-          <div className="row-between">
-            <Logo to="/" />
-            <button className="btn sm" onClick={() => setMenu(false)} autoFocus>
-              Закрыть
-            </button>
-          </div>
-          <ProjectSwitcher />
-          <Nav onNavigate={() => setMenu(false)} />
-          <div className="side-foot">
-            <AccountMenu onNavigate={() => setMenu(false)} onSignOut={() => void signOut()} />
+        <div className="v10-overlay" onMouseDown={(e) => { if (e.target === e.currentTarget) dismissMenu(); }}>
+          <div ref={drawer} className="v10-drawer" role="dialog" aria-modal="true" aria-label="Меню кабинета"
+            onKeyDown={onDrawerKeyDown}>
+            <div className="v10-drawer-head"><V10Logo to={adminHome} /><button className="btn sm" onClick={dismissMenu} autoFocus>Закрыть</button></div>
+            {hasProject && <div className="v10-project">
+              <Link className="v10-site-link" to={siteHome} onClick={closeMenu}>{ICONS.overview}<b>Текущий сайт</b></Link>
+              <ProjectSwitcher />
+              <ClientNav onNavigate={closeMenu} />
+              {(admin || me.support) && <SiteTools onNavigate={closeMenu} />}
+            </div>}
+            {admin && <AdminNav onNavigate={closeMenu} />}
+            <Link className="btn sm" to={helpUrl(loc.pathname, loc.search)} onClick={closeMenu}>Нужна помощь</Link>
+            <AccountMenu onNavigate={closeMenu} onSignOut={() => { closeMenu(); void signOut(); }} />
           </div>
         </div>
       )}

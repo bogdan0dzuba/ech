@@ -118,16 +118,15 @@ def pause_history(db, ids, on):
     stops = defaultdict(list)
     if ids:
         # Закрытие и приостановка останавливают один и тот же период обслуживания.
-        for model, stop, resume, actions in (
-                (ServicePackageEvent, "suspend", "resume", ("suspend", "close", "resume")),
-                (AuditLog, "site.off", "site.on", ("site.off", "site.on"))):
+        for model, stop, actions in (
+                (ServicePackageEvent, "suspend", ("suspend", "close", "resume")),
+                (AuditLog, "site.off", ("site.off", "site.on"))):
             query = (select(model.client_id, model.action, model.created_at)
                      .where(model.client_id.in_(ids), model.action.in_(actions))
                      .order_by(model.created_at, model.id))
             for cid, action, at in db.execute(query):
-                day = sp.local_day(at)
-                if day <= on:
-                    stops[cid, stop].append((day, action != resume))
+                if sp.local_day(at) <= on:
+                    stops[cid, stop].append((at, action))
     return stops
 
 
@@ -135,7 +134,17 @@ def _pauses(events, stopped, stopped_at, on, first_day):
     """День остановки пропускаем, день возобновления учитываем. None означает неизвестное начало паузы."""
     result = []
     start = None
-    for day, is_stop in events:
+    for at, action in events:
+        day = sp.local_day(at)
+        is_stop = action not in ("resume", "site.on")
+        if day > on:
+            # При сверке прошлого месяца следующая запись о возобновлении
+            # подтверждает паузу до конца месяца. Будущие дни не начисляем.
+            if not start:
+                break
+            if is_stop:
+                continue  # переход с паузы на закрытие не прерывает остановку
+            return [*result, (start, on)]
         if is_stop:
             start = start or day
         elif start:
@@ -157,8 +166,13 @@ def _pauses(events, stopped, stopped_at, on, first_day):
 
 def project_pauses(history, client, first_day, on):
     """Паузы обслуживания и отключения сайта могут пересекаться. Неизвестные даты не заменяем нулями."""
-    service = _pauses(history[client.id, "suspend"], client.status == "suspended",
-                      client.status_changed_at, on, first_day)
+    events = history[client.id, "suspend"]
+    closed = client.status == "closed"
+    if closed and (not events or events[-1] != (client.status_changed_at, "close")):
+        return None
+    # При переходе с паузы на закрытие дата статуса перезаписана. Начало паузы берем только из журнала.
+    service = _pauses(events, closed or client.status == "suspended",
+                      None if closed else client.status_changed_at, on, first_day)
     site = _pauses(history[client.id, "site.off"], client.site_off_at is not None,
                    client.site_off_at, on, first_day)
     return None if service is None or site is None else service + site

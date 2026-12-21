@@ -100,7 +100,11 @@ describe("«О компании»: экран и шаг мастера (реше
     const list = screen.getByRole("list", { name: "Услуги и товары" });
     await userEvent.click(within(list).getByRole("button", { name: "Убрать: Расчет воздухообмена" }));
     await userEvent.click(screen.getByRole("button", { name: "Подтвердить и продолжить" }));
-    await waitFor(() => expect(onNext).toHaveBeenCalled());
+    const submit = await screen.findByRole("button", { name: "Подтвердить бриф для ИИ" }, SLOW);
+    expect(onNext).not.toHaveBeenCalled();
+    expect(screen.getByText(/закрытый репозиторий GitHub/)).toBeTruthy();
+    await userEvent.click(submit);
+    await waitFor(() => expect(onNext).toHaveBeenCalledTimes(1));
     expect(patches).toHaveLength(0);
     expect(confirms[0].ops).toEqual([{ op: "remove", field: "services", item_id: "i4" }]);
     expect(confirms[0]).toMatchObject({ version: 3, seen_version: 3 });
@@ -116,7 +120,7 @@ describe("«О компании»: экран и шаг мастера (реше
     await userEvent.click(screen.getByRole("button", { name: "Подтвердить изменения" }));
     await waitFor(() => expect(confirms).toHaveLength(1));
     expect(confirms[0].seen).toContain("topic");
-    expect(await screen.findByText("Подтверждено. ИИ-автор получит эту версию после нашей проверки на личные данные.")).toBeTruthy();
+    expect(await screen.findByText("Сведения о компании подтверждены. Проверьте текст для ИИ-автора и подтвердите его отдельно.")).toBeTruthy();
   });
 
   it("409 у автосохранения: черновик перечитан, свои операции наложены и отправлены снова, клиент конфликта не видит", async () => {

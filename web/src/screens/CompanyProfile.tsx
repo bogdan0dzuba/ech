@@ -11,6 +11,8 @@ import { errorText } from "../errors";
 import { Section } from "../ui/Hint";
 import { Banner, ErrorState, LoadingBlock, PageHead, toast } from "../ui/kit";
 import Brief from "./Brief";
+import BriefPublicCard from "./BriefPublicCard";
+import CompanyDraftDownload from "./CompanyDraftDownload";
 import { draftErrorText, useCompanyDraft, type SaveStatus } from "./companyProfile/useCompanyDraft";
 import "../styles/company.css";
 
@@ -485,6 +487,8 @@ export function CompanyProfileForm({ draft, view, mode, onConfirmed, onLater }: 
   const [outcome, setOutcome] = useState<{ tone: "info" | "warn" | "crit"; text: string } | null>(null);
   const [changed, setChanged] = useState<{ field: string; brief_value: string; draft_value: string } | null>(null);
   const [refreshNote, setRefreshNote] = useState<string | null>(null);
+  const [review, setReview] = useState(false);
+  const [approving, setApproving] = useState(false);
   const [showChanges, setShowChanges] = useState(false);
   const status = analysisLine(view.analysis);
   const extraUnseen = !extraOpen && extraHasItems(view);
@@ -514,11 +518,13 @@ export function CompanyProfileForm({ draft, view, mode, onConfirmed, onLater }: 
       draft.clearFresh();
       const left = confirmLeftText(res.result.left, res.result.unseen, extraNames);
       if (mode === "wizard") {
-        toast(left ? `Подтверждено. ${left}` : "Подтверждено");
-        onConfirmed?.();
+        if (left) toast(`Подтверждено. ${left}`);
+        if (me.membership_role === "owner" && !me.support && !draft.dirty()) setReview(true);
+        else if (!draft.dirty()) onConfirmed?.();
+        else setOutcome({ tone: "warn", text: "Появились новые правки. Проверьте их перед продолжением." });
         return;
       }
-      setOutcome({ tone: left ? "warn" : "info", text: left ? `Подтверждено. ${left}.` : "Подтверждено. ИИ-автор получит эту версию после нашей проверки на личные данные." });
+      setOutcome({ tone: left ? "warn" : "info", text: left ? `Подтверждено. ${left}.` : "Сведения о компании подтверждены. Проверьте текст для ИИ-автора и подтвердите его отдельно." });
     } else if (res.kind === "conflict") setOutcome({ tone: "warn", text: "С сайта пришли новые сведения: проверьте. Новое отмечено словом «Новое», затем подтвердите еще раз." });
     else if (res.kind === "field_changed") setChanged(res);
     else setOutcome({ tone: "crit", text: res.text });
@@ -545,6 +551,17 @@ export function CompanyProfileForm({ draft, view, mode, onConfirmed, onLater }: 
     const res = await draft.refresh();
     setRefreshNote(res);
   }
+
+  const version = `${view.version}:${view.saved_at}:${view.confirmed_at}`;
+  if (review && mode === "wizard") return (
+    <div className="cp stack-lg">
+      <BriefPublicCard key={me.client.id} version={version} dirty={dirtyNow} onDone={onConfirmed} onBusy={setApproving} />
+      <div className="row cp-actions-row">
+        <button type="button" className="btn ghost" disabled={approving} onClick={() => setReview(false)}>Вернуться к сведениям</button>
+        <button type="button" className="btn ghost" disabled={approving} onClick={onLater}>Подтвердить позже</button>
+      </div>
+    </div>
+  );
 
   return (
     <div className="cp stack-lg">
@@ -613,13 +630,15 @@ export function CompanyProfileForm({ draft, view, mode, onConfirmed, onLater }: 
         </section>
       )}
 
+      <CompanyDraftDownload profile={view} disabled={dirtyNow} />
+
       <div className="cp-foot" ref={outcomeRef} tabIndex={-1}>
         {changed && <FieldChanged c={changed} busy={busy} onPick={(k) => void pick(k)} />}
         {outcome && <Banner kind={outcome.tone}>{outcome.text}</Banner>}
         {draft.saveError && <Banner kind="crit">{draft.saveError}</Banner>}
         {view.required_missing.length > 0 && <p className="small muted">Не заполнено обязательное: {view.required_missing.map(fieldLabel).join(", ")}.</p>}
         {extraUnseen && !outcome && <p className="small muted">Не просмотрено: Дополнительно. Без просмотра эти поля не подтверждаются.</p>}
-        {mode === "settings" && <p className="small muted">ИИ-автор получит подтвержденную версию после нашей проверки на личные данные.</p>}
+        {mode === "settings" && <p className="small muted">После сохранения проверьте текст для ИИ-автора и подтвердите его отдельно.</p>}
         <div className="row cp-actions-row">
           {!readOnly && (
             <button type="button" className="btn primary" disabled={busy || !canConfirm} onClick={() => void doConfirm()}>
@@ -644,6 +663,7 @@ export function CompanyProfileForm({ draft, view, mode, onConfirmed, onLater }: 
           </span>
         </div>
       </div>
+      {mode === "settings" && <BriefPublicCard key={me.client.id} version={version} dirty={dirtyNow || busy} />}
     </div>
   );
 }

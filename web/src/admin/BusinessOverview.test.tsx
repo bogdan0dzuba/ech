@@ -64,12 +64,11 @@ async function click(name: string) {
 }
 
 function visible(rights: string[]) {
-  expect(!!screen.queryByText("Сайтов с действующим договором")).toBe(rights.includes("finance"));
-  expect(!!screen.queryByText(/Новые — 19/)).toBe(rights.includes("leads"));
-  expect(!!screen.queryByText(/На доработке — 10/)).toBe(rights.includes("clients"));
+  expect(!!screen.queryByLabelText("Основные показатели")).toBe(rights.includes("finance"));
+  expect(!!screen.queryByRole("region", { name: "Заявки аудита" })).toBe(rights.includes("leads"));
+  expect(!!screen.queryByRole("region", { name: "Требует внимания" })).toBe(rights.includes("clients"));
   expect(!!screen.queryByRole("link", { name: "Все клиенты" })).toBe(rights.includes("clients"));
-  expect(!!screen.queryByRole("link", { name: "Состав организаций" })).toBe(rights.includes("finance"));
-  expect(!!screen.queryByRole("link", { name: "Заявки аудита" })).toBe(rights.includes("leads"));
+  expect(!!screen.queryByRole("link", { name: "Организации" })).toBe(rights.includes("finance"));
 }
 
 describe("Обзор бизнеса", () => {
@@ -88,10 +87,102 @@ describe("Обзор бизнеса", () => {
     if (!next.length) expect(screen.getByText("Раздел закрыт")).toBeTruthy();
   });
 
+  it("показывает отдельные финансовые показатели и ведет в доступные разделы", async () => {
+    await show(["finance", "clients"]);
+    const metrics = screen.getByLabelText("Основные показатели");
+    expect(within(metrics).getByRole("link", { name: /Платящие клиенты/ }).getAttribute("href")).toBe("/admin/finance/organizations");
+    expect(within(metrics).getByRole("link", { name: /Выручка в месяц/ }).getAttribute("href")).toBe("/admin/finance");
+    expect(within(metrics).getByRole("link", { name: /Поступило за месяц/ }).textContent).toContain("нет данных");
+    const receipts = screen.getByRole("region", { name: "Поступления с начала месяца" });
+    expect(within(receipts).getByText("По выпискам").parentElement?.textContent).toContain("нет данных");
+    expect(within(receipts).getByText(/По отмеченным оплатам/).parentElement?.textContent).toContain("1 500,00");
+    expect(screen.queryByRole("link", { name: "Аудит сайта" })).toBeNull();
+  });
+
+  it("рисует накопительные поступления только для полного сверенного ряда", async () => {
+    const business = { ...finance.commerce.business, statement_complete: true, statement_minor: 125,
+      unassigned_minor: 0, statement_daily: [{ date: "2026-12-01", amount_minor: 100 }, { date: "2026-12-04", amount_minor: 25 }] };
+    const api = await show(["finance"], (a) => a.listPaymentClients.mockResolvedValue({
+      ...finance, commerce: { ...finance.commerce, business },
+    }));
+    expect(screen.getByLabelText("Накопительные поступления")).toBeTruthy();
+    expect(screen.getByLabelText(/19\.12\.2026 · 1,25/)).toBeTruthy();
+    api.listPaymentClients.mockResolvedValue({ ...finance, commerce: { ...finance.commerce,
+      business: { ...business, statement_minor: 126 } } });
+    await click("Обновить финансы");
+    expect(screen.queryByLabelText("Накопительные поступления")).toBeNull();
+    api.listPaymentClients.mockResolvedValue({ ...finance, commerce: { ...finance.commerce,
+      business: { ...business, unassigned_minor: 1 } } });
+    await click("Обновить финансы");
+    expect(screen.queryByLabelText("Накопительные поступления")).toBeNull();
+  });
+
+  it.each([
+    { today: "2026-12-19", date: "2026-12-20", reason: "будущий день" },
+    { today: "2026-12-19", date: "2026-11-30", reason: "прошлый месяц" },
+    { today: "2026-02-30", date: "2026-02-01", reason: "несуществующий текущий день" },
+  ])("не показывает график для неверного периода · $reason", async ({ today, date }) => {
+    await show(["finance"], (api) => api.listPaymentClients.mockResolvedValue({
+      ...finance, today, commerce: { ...finance.commerce, business: {
+        ...finance.commerce.business, statement_complete: true, statement_minor: 100,
+        unassigned_minor: 0, statement_daily: [{ date, amount_minor: 100 }],
+      } },
+    }));
+    expect(screen.queryByLabelText("Накопительные поступления")).toBeNull();
+  });
+
+  it("не показывает график при непривязанных поступлениях даже при совпадении суммы", async () => {
+    await show(["finance"], (api) => api.listPaymentClients.mockResolvedValue({
+      ...finance, commerce: { ...finance.commerce, business: {
+        ...finance.commerce.business, statement_complete: true, statement_minor: 100,
+        unassigned_minor: 1, statement_daily: [{ date: "2026-12-01", amount_minor: 100 }],
+      } },
+    }));
+    expect(screen.queryByLabelText("Накопительные поступления")).toBeNull();
+    expect(screen.getByText(/Есть поступления без привязки к проекту/)).toBeTruthy();
+  });
+
+  it("не выдает число подтвержденных организаций за полное число клиентов", async () => {
+    const business = finance.commerce.business;
+    await show(["finance"], (api) => api.listPaymentClients.mockResolvedValue({
+      ...finance, commerce: { ...finance.commerce, business: {
+        ...business, covered_today: 1, paid_organizations: 0, covered_without_organization: 1,
+      } },
+    }));
+    const metric = within(screen.getByLabelText("Основные показатели")).getByRole("link", { name: /Платящие клиенты/ });
+    expect(metric.textContent).toContain("нет данных");
+    expect(metric.textContent).toContain("Оплачено сайтов · 1");
+    expect(metric.textContent).toContain("подтверждено организаций · 0");
+  });
+
+  it("показывает нижнюю границу при неполной группировке", async () => {
+    await show(["finance"]);
+    const metric = within(screen.getByLabelText("Основные показатели")).getByRole("link", { name: /Платящие клиенты/ });
+    expect(metric.textContent).toContain("не менее 3");
+    expect(metric.textContent).toContain("Оплачено сайтов · 5");
+  });
+
+  it("ведет к аудиту текущего сайта и ко всем заявкам при выключенной доске", async () => {
+    await show(["leads"], (api) => api.me.mockResolvedValue({
+      ...me(["leads"]), site: { url: "https://example.test" } as Me["site"],
+    }));
+    expect(screen.getByRole("link", { name: "Аудит сайта" }).getAttribute("href")).toBe("/audit");
+    expect(screen.getByRole("link", { name: "Все заявки" }).getAttribute("href")).toBe("/admin/leads");
+    expect(screen.queryByRole("link", { name: "Доска" })).toBeNull();
+  });
+
+  it("не предлагает аудит без текущего сайта", async () => {
+    await show(["leads", "audit"]);
+    expect(screen.queryByRole("link", { name: "Аудит сайта" })).toBeNull();
+  });
+
   it("использует счетчики доски продаж, а не неотфильтрованный список заявок", async () => {
     const api = await show(["leads"], (a) => a.getSales.mockResolvedValue({ enabled: true,
       page: { counts: { new: 1, in_work: 2, done: 3, total: 6 } } }));
-    expect(screen.getByText(/Новые — 1 · В работе — 2 · Обработанные — 3/)).toBeTruthy();
+    const panel = screen.getByRole("region", { name: "Заявки и продажи" });
+    expect(within(panel).getByText("Новые").parentElement?.textContent).toBe("Новые1");
+    expect(within(panel).getByText("В работе").parentElement?.textContent).toBe("В работе2");
+    expect(within(panel).getByText("Обработанные").parentElement?.textContent).toBe("Обработанные3");
     expect(api.listAuditLeads).not.toHaveBeenCalled();
   });
 
@@ -100,7 +191,7 @@ describe("Обзор бизнеса", () => {
     expect(screen.getByText(/Неясно, вышли ли — 9, из них требуют проверки сотрудником — 4/)).toBeTruthy();
     expect(screen.getByText(/Не вышли — 6 · Ожидают публикации и требуют решения — 5/)).toBeTruthy();
     expect(screen.getByText(/На доработке — 10 · Отклонено — 7/)).toBeTruthy();
-    expect(screen.getByText("Файлы блога — 11")).toBeTruthy();
+    expect(screen.getByText("Файлы блога").parentElement?.textContent).toBe("Файлы блога11");
     expect(screen.getByText(/после выпуска всего объема — не менее 2/)).toBeTruthy();
     api.listAttention.mockResolvedValue({ ...queue, limit: 200 });
     await click("Обновить очередь");
@@ -121,7 +212,7 @@ describe("Обзор бизнеса", () => {
       if (!alert) throw new Error(title);
       await act(async () => { fireEvent.click(within(alert as HTMLElement).getByRole("button", { name: "Повторить" })); });
     };
-    expect(screen.queryByText(/Новые — 0/)).toBeNull();
+    expect(screen.queryByRole("region", { name: "Заявки аудита" })).toBeNull();
     await retry("Не удалось загрузить очередь");
     expect(api.listPaymentClients).toHaveBeenCalledTimes(1);
     expect(api.listAuditLeads).toHaveBeenCalledTimes(1);

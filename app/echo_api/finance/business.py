@@ -63,27 +63,34 @@ def receipts(db: Session, on: date) -> dict:
     # Как в reports.income_by_client: незакрепленные приходы не относятся к клиентам, переводы исключены.
     tx = FinTransaction
     totals = db.execute(
-        select(tx.client_id.is_(None), FinAccount.currency, func.sum(tx.amount_minor))
+        select(tx.client_id.is_(None), FinAccount.currency, tx.occurred_on, func.sum(tx.amount_minor))
         .join(FinAccount, FinAccount.id == tx.account_id)
         .outerjoin(Client, Client.id == tx.client_id)
         .outerjoin(FinCategory, FinCategory.id == tx.category_id)
         .where(tx.deleted_at.is_(None), tx.occurred_on.between(start, on), tx.currency == "RUB",
                tx.direction == "in", tx.is_manual.is_(False), Client.internal.is_not(True),
                FinCategory.direction.is_distinct_from("transfer"))
-        .group_by(tx.client_id.is_(None), FinAccount.currency)
+        .group_by(tx.client_id.is_(None), FinAccount.currency, tx.occurred_on)
     )
     unassigned = 0
-    for no_client, currency, total in totals:
+    has_unassigned = False
+    daily = {}
+    for no_client, currency, day, total in totals:
         if currency != "RUB":
             complete = False
         if no_client:
+            has_unassigned = True
             unassigned += int(total)
         else:
             bank += int(total)
+            daily[day] = daily.get(day, 0) + int(total)
     present = bank or unassigned or any(s != "none" for s in states)
     return {
         "marked_minor": int(amount) if count else None, "marked_count": count,
         "statement_minor": bank if present else None, "statement_complete": complete,
         "unassigned_minor": unassigned if present else None,
         "difference_minor": int(amount) - bank if complete and count and not unassigned else None,
+        # Только дневные суммы, без сведений об операциях и клиентах.
+        "statement_daily": [{"date": day.isoformat(), "amount_minor": daily[day]} for day in sorted(daily)]
+        if complete and present and not has_unassigned else None,
     }

@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from "@testing-library/react";
+import { render, screen, waitFor, within } from "@testing-library/react";
 import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
 import { describe, expect, it, vi } from "vitest";
 import { ApiProvider } from "../api/context";
@@ -127,14 +127,16 @@ describe("закрытые разделы админки", () => {
     const api = await open("/admin", "super_admin", []);
     await screen.findByRole("heading", { name: "Обзор бизнеса" });
     expect(where()).toBe("/admin/overview");
-    await screen.findByText(/Новые — 2/);
+    const leads = await screen.findByRole("region", { name: "Заявки аудита" });
+    expect(within(leads).getByText("Новые").parentElement?.textContent).toBe("Новые2");
     await screen.findByText(/На доработке — 1/);
     expect(api.listPaymentClients).toHaveBeenCalled();
   });
 
   it("прямая ссылка на обзор не дает продавцу сведения об оплатах и клиентах", async () => {
     const api = await open("/admin/overview", "admin", ["leads"]);
-    await screen.findByText(/Новые — 2/);
+    const leads = await screen.findByRole("region", { name: "Заявки аудита" });
+    expect(within(leads).getByText("Новые").parentElement?.textContent).toBe("Новые2");
     expect(api.listPaymentClients).not.toHaveBeenCalled();
     expect(api.listAttention).not.toHaveBeenCalled();
   });

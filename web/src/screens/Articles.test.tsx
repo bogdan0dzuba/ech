@@ -3,13 +3,14 @@ import userEvent from "@testing-library/user-event";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { describe, expect, it, vi } from "vitest";
 import { ApiProvider } from "../api/context";
-import type { Api, ArticleSummary } from "../api/types";
+import type { Api, ArticleSummary, Me } from "../api/types";
+import { SessionProvider } from "../auth/session";
 import { card } from "./articles/cardFixture";
 import Articles from "./Articles";
 import Published from "./Published";
 import { ArticlesSection } from "./Sections";
 
-vi.mock("./BlogConnect", () => ({ BlogStatusLine: () => null }));
+vi.mock("./BlogConnect", () => ({ BlogStatusLine: () => <p>Подключить блог</p> }));
 
 const a = (id: string, status: ArticleSummary["status"], title: string): ArticleSummary => ({ id, slug: id, title, status, publish_at: "2026-11-20T09:00:00Z", updated_at: "2026-11-20T09:00:00Z" });
 
@@ -39,6 +40,28 @@ function show(items: ArticleSummary[], path = "/articles") {
 }
 
 describe("список статей", () => {
+  it.each([
+    { membership_role: "owner" as const },
+    { membership_role: "member" as const },
+    { membership_role: "member" as const, support: { expires_at: "2026-12-18T20:00:00Z" } },
+  ])("подпись согласования учитывает роль $membership_role", async (role) => {
+    const me: Me = {
+      user: { id: "u", display_name: "Иван", yandex_login: "ivan", email: null, yandex_linked: true },
+      client: { id: "p", name: "Сайт", slug: "site" }, platform_role: "client",
+      admin_sections: [], connections: [], site: null, ...role,
+    };
+    const api = { me: vi.fn().mockResolvedValue(me), listArticles: vi.fn().mockResolvedValue([a("a", "in_review", "Статья")]) };
+    render(<ApiProvider api={api as unknown as Api}><SessionProvider><MemoryRouter><Articles /></MemoryRouter></SessionProvider></ApiProvider>);
+    expect(await screen.findByText("Статья")).toBeTruthy();
+    if (role.membership_role === "owner") {
+      expect(await screen.findByText(/вашего решения. Без вашего согласия/)).toBeTruthy();
+      expect(screen.getByText("Ждет вашего решения")).toBeTruthy();
+    } else {
+      expect(await screen.findByText(/на согласовании у владельца проекта/)).toBeTruthy();
+      expect(document.body.textContent).not.toMatch(/вашего решения|Ваше решение/i);
+      expect(screen.getByText("На согласовании")).toBeTruthy();
+    }
+  });
   it("карточка результатов только у опубликованной статьи, загружается по запросу", async () => {
     const { getArticleCard, listPublished } = show([a("a1", "published", "Вышла"), a("a2", "in_review", "Ждет решения статья")]);
     await userEvent.selectOptions(await screen.findByLabelText("Статус статьи"), "all");
@@ -87,5 +110,32 @@ describe("список статей", () => {
     await userEvent.click(await screen.findByRole("link", { name: "План месяца" }));
     await userEvent.click(screen.getByRole("link", { name: "К статьям" }));
     expect(await screen.findByText("Черновик статьи")).toBeTruthy();
+  });
+
+  it.each(["scheduled", "paused", "setup", "awaiting_payment", "completed"] as const)("при состоянии %s сохраняет статьи, но не призывает принимать новые", async (promotion) => {
+    const item = a("a2", "in_review", "Ждет решения статья");
+    const me: Me = {
+      user: { id: "u", display_name: "Иван", yandex_login: "ivan", email: null, yandex_linked: true },
+      client: { id: "p", name: "Сайт", slug: "site" }, platform_role: "client", membership_role: "owner",
+      admin_sections: [], connections: [], site: null,
+      projects: [{ id: "p", name: "Сайт", slug: "site", current: true, role: "owner", site_url: null, promotion }],
+    };
+    const api = { me: vi.fn().mockResolvedValue(me), listArticles: vi.fn().mockResolvedValue([
+      item, a("a3", "scheduled", "Плановая"), { ...a("a4", "approved", "Раздел сайта"), publish_target: { ready: false, reason: "manual_section" } },
+    ]) };
+    render(
+      <ApiProvider api={api as unknown as Api}>
+        <SessionProvider><MemoryRouter><Articles /></MemoryRouter></SessionProvider>
+      </ApiProvider>,
+    );
+    expect(await screen.findByText("Ждет решения статья")).toBeTruthy();
+    expect(await screen.findByText({
+      scheduled: /сохранены до начала работ/, paused: /сохранены на время паузы/, setup: /Согласование пока недоступно/,
+      awaiting_payment: /только для просмотра/, completed: /сохранена история статей/,
+    }[promotion])).toBeTruthy();
+    expect(screen.getByText("На согласовании")).toBeTruthy();
+    expect(screen.getByText("Запланирована ранее")).toBeTruthy();
+    expect(screen.getByRole("link", { name: /Раздел сайта/ })).toBeTruthy();
+    expect(document.body.textContent).not.toMatch(/вашего решения|Выйдет|Поставьте на сайт|Подключить блог/i);
   });
 });

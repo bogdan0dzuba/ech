@@ -49,6 +49,68 @@ def test_me_lists_projects_and_marks_the_current_one(ivan):
     assert body["projects"][0]["site_url"] is None
 
 
+def test_member_only_gets_pause_for_selected_project(ivan, db, monkeypatch):
+    from echo_api import work_access
+
+    first = uuid.UUID(me(ivan)["client"]["id"])
+    second = new(ivan, name="Другой", site_url="another.example")
+    db.scalar(select(Membership).where(Membership.client_id == first)).role = "member"
+    client = db.get(Client, first)
+    client.status = "suspended"
+    db.commit()
+    monkeypatch.setattr(work_access, "enforcing", lambda: False)
+    assert all("promotion" not in p for p in me(ivan, at(first))["projects"])
+    monkeypatch.setattr(work_access, "enforcing", lambda: True)
+    other = me(ivan, at(second["id"]))["projects"]
+    assert "promotion" not in next(p for p in other if p["id"] == str(first))
+    selected = me(ivan, at(first))
+    assert selected["membership_role"] == "member"
+    member = next(p for p in selected["projects"] if p["current"])
+    assert set(member) == {"name", "slug", "id", "site_url", "current", "role", "promotion"}
+    assert member["promotion"] == "paused"
+    client.status = "active"
+    client.internal = True
+    db.commit()
+    assert "promotion" not in next(p for p in me(ivan, at(first))["projects"] if p["current"])
+
+
+def test_member_sees_only_work_stop_until_start_and_after_last_article(ivan, db, monkeypatch):
+    from datetime import timedelta
+
+    from test_service_package import make_pkg, publish
+    from test_work_access import END, START, pay
+
+    from echo_api import service_package, work_access
+
+    pid = uuid.UUID(me(ivan)["client"]["id"])
+    client = db.get(Client, pid)
+    db.scalar(select(Membership).where(Membership.client_id == pid)).role = "member"
+    db.commit()
+    monkeypatch.setenv("ECHO_PAID_ACCESS", "enforce")
+
+    def check(day, state, stopped):
+        monkeypatch.setattr(service_package, "today", lambda: day)
+        assert work_access.project_state(db, pid) == state
+        assert work_access.allows(db, pid, "approve") is not stopped
+        expected = projects.view(client, "member", None, pid)
+        if stopped:
+            expected["promotion"] = "paused"
+        assert me(ivan)["projects"] == [expected]
+        assert ivan.get("/api/projects").json()["projects"] == [expected]
+
+    check(START, "setup", True)
+    make_pkg(db, client, START, apm=1, term=1)
+    check(START, "awaiting_payment", True)
+    before = START - timedelta(days=1)
+    pay(db, client, received=before)
+    check(before, "scheduled", True)
+    check(START, "enabled", False)
+    after = END + timedelta(days=1)
+    check(after, "finishing", False)
+    publish(db, client, after)
+    check(after, "completed", True)
+
+
 def test_create_project_selects_it_and_creates_site_and_journal(ivan, db):
     first = me(ivan)["client"]["id"]
     project = new(ivan)

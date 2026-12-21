@@ -156,13 +156,23 @@ def test_swap_puts_reserve_topic_on_the_same_place(web, db, gw, monkeypatch):
     assert out_key not in v2["strategy"]["plan"]["reserve"] and in_key not in v2["strategy"]["plan"]["reserve"]
     log = db.scalars(select(AuditLog.detail).where(AuditLog.action == "strategy.topic_swap")).all()
     assert log == [{"out": out_key, "in": in_key}]
-    # согласование прежним путем, после него план неизменен: замена отказывает, комментарий и отклонение остаются
+    # планы согласует клиент: после согласования план неизменен, замена отказывает, комментарий и отклонение остаются
+    r = web.put("/api/strategy/approval-mode", json={"auto": False}, headers=H)
+    assert r.status_code == 200 and r.json()["auto_approve"] is False
     r = web.post("/api/strategy/approve", json={"version": 2, "plan_sha": v2["strategy"]["plan_sha"]}, headers=H)
     assert r.status_code == 200
     assert v2["strategy"]["plan"]["swap"] is True and r.json()["strategy"]["plan"]["swap"] is False
     spare = r.json()["strategy"]["plan"]["reserve"][0]
     assert web.post("/api/strategy/topics/swap", json={"key": in_key, "with_key": spare},
                     headers=H).json() == {"error": "already_approved"}
+    # планы согласует система: клиент не успел бы до согласования, поэтому замена доступна и после него
+    r = web.put("/api/strategy/approval-mode", json={"auto": True}, headers=H)
+    assert r.json()["auto_approve"] is True and r.json()["strategy"]["plan"]["swap"] is True
+    r = web.post("/api/strategy/topics/swap", json={"key": in_key, "with_key": spare}, headers=H)
+    assert r.status_code == 200 and r.json()["stale"] == ["vetoes_changed"]
+    assert in_key not in [c["key"] for c in svc.approved_plan(db, cid)["topics"]]
+    v3 = web.post("/api/strategy", headers=H).json()
+    assert spare in v3["strategy"]["result"]["month_plan"]["topics"]
 
 
 def test_restore_of_replaced_topic_cancels_the_swap(web, db, gw, monkeypatch):

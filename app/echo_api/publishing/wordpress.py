@@ -105,6 +105,9 @@ class AccessReport:
 
 
 EDIT_FIELDS = ("title", "excerpt")
+# плагин Echo AI на сайте клиента (Issue #1207, assets/wp-plugin/echo-ai-connect): только эти три значения
+CONNECT_API, CONNECT_ROUTE = "/wp-json/echo-ai-connect/v1", "/settings"
+CONNECT_KEYS = ("metrika_id", "yandex_verification", "google_verification")
 _MARKER_RE = re.compile(r"<!-- ref:[0-9a-f]{24} -->")
 
 
@@ -633,6 +636,38 @@ class WordPressAdapter:
             raise err
         return _post_state(_edit_json(status, raw, write=True), write=True)
 
+    # --- плагин Echo AI на сайте клиента: номер счетчика и код подтверждения (Issue #1207) --------------------------
+
+    def connect_state(self, deadline=None):
+        """Что сейчас стоит в плагине Echo AI: {"can_write": bool, "values": {...}}. Один GET. EditError not_found:
+        плагина нет (или REST API закрыт), forbidden: пользователь не может читать."""
+        err = None
+        try:
+            status, _, raw = self._request("GET", CONNECT_ROUTE, api=CONNECT_API, deadline=deadline, max_body=SMALL_BODY)
+        except Exception as e:  # без цепочки: в исключении запрос с паролем
+            err = _edit_net_error(e)
+        if err is not None:
+            raise err
+        return _connect_view(_edit_json(status, raw, write=False), write=False)
+
+    def connect_write(self, expected, values, deadline=None):
+        """Записать значения, только если на сайте все еще expected (сравнение делает плагин). Ответ как у connect_state.
+        EditError: conflict (значения на сайте другие, ничего не записано), sent=True: запрос мог дойти до сайта."""
+        for part in (expected, values):
+            if set(part) != set(CONNECT_KEYS) or not all(isinstance(v, str) for v in part.values()):
+                raise ValueError("значения плагина: %s" % ", ".join(CONNECT_KEYS))
+        err = None
+        try:
+            status, _, raw = self._request("POST", CONNECT_ROUTE, api=CONNECT_API, deadline=deadline, max_body=SMALL_BODY,
+                                           payload={"expected": expected, "values": values})
+        except Exception as e:
+            err = _edit_net_error(e, write=True)
+        if err is not None:
+            raise err
+        if status == 409:
+            raise EditError("conflict")
+        return _connect_view(_edit_json(status, raw, write=True), write=True)
+
     # --- пароль приложения: подтверждение и отзыв (решение 76) ---------------------------------------------------
 
     def introspect(self, deadline=None):
@@ -878,6 +913,15 @@ def _edit_json(status, raw, write):
     if status >= 500 or status == 408 or status < 200:
         raise EditError("server", sent=write)
     raise EditError("unexpected", sent=write)
+
+
+def _connect_view(data, write):
+    """Ответ плагина Echo AI. Чужая форма ответа за состояние не принимается (unexpected)."""
+    values = data.get("values") if isinstance(data, dict) and data.get("plugin") == "echo-ai-connect" else None
+    if (not isinstance(values, dict) or not isinstance(data.get("can_write"), bool)
+            or any(not isinstance(values.get(k), str) or len(values[k]) > 128 for k in CONNECT_KEYS)):
+        raise EditError("unexpected", sent=write)
+    return {"can_write": data["can_write"], "values": {k: values[k] for k in CONNECT_KEYS}}
 
 
 def _raw(node):

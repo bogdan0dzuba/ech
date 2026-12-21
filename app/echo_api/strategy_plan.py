@@ -152,7 +152,7 @@ def reserve(result: dict, vetoes: dict) -> list:
 
 
 def view(db: Session, client_id, result: dict, vetoes: dict, approved: bool, approved_at, generation: dict | None,
-         stale: list) -> dict:
+         stale: list, swap_approved: bool = False) -> dict:
     """Дополнение к версии для кабинета: график, этап по каждой теме плана, резерв, можно ли заменять тему."""
     by_key = {t["key"]: t for t in result.get("topics") or [] if t.get("key")}
     month_plan = result.get("month_plan") or {}
@@ -160,6 +160,7 @@ def view(db: Session, client_id, result: dict, vetoes: dict, approved: bool, app
     sched, dates = schedule(db, client_id, month_plan, approved_at if approved else None, len(cards))
     items = progress(db, client_id, cards, approved, generation, dates, list(by_key.values()))
     spare = reserve(result, vetoes) if month_plan.get("status") == "ok" else []
-    # замена возможна, пока план не согласован и версия актуальна: после согласования план неизменен (хеш согласован)
+    # замена возможна, пока план не согласован и версия актуальна: после согласования план неизменен (хеш согласован);
+    # планы, которые согласует система, можно менять и после (strategy_service.swap)
     return {"schedule": sched, "items": items, "reserve": spare,
-            "swap": bool(spare and cards and not approved and not stale)}
+            "swap": bool(spare and cards and (swap_approved or not approved) and not stale)}

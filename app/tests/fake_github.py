@@ -188,7 +188,8 @@ class FakeGitHub:
             br = self.branches.get(unquote(m.group(1)))
             if br is None:
                 return httpx.Response(404, json={"message": "Not Found"})
-            return httpx.Response(200, json={"tree": [{"path": p, "type": "blob"} for p in sorted(br["files"])],
+            return httpx.Response(200, json={"tree": [{"path": p, "type": "blob", "size": len(br["files"][p])}
+                                                      for p in sorted(br["files"])],
                                              "truncated": self.tree_truncated})
         if rest == "/git/refs" and method == "POST":
             name = body["ref"][len("refs/heads/"):]
@@ -258,6 +259,15 @@ class FakeGitHub:
                 files = sorted({p for c in commits for p in c["files"]})
                 return httpx.Response(200, json=[{"filename": p} for p in files])
             return httpx.Response(200, json=self.pr_payload(pr))
+        if m and method == "PATCH":  # закрытие своего PR без слияния (настройка сайта, Issue #1207)
+            pr = self.prs.get(int(m.group(1)))
+            if pr is None:
+                return httpx.Response(404, json={})
+            pr["state"] = body["state"]
+            return httpx.Response(200, json=self.pr_payload(pr))
+        m = re.fullmatch(r"/git/refs/heads/(.+)", rest)
+        if m and method == "DELETE":
+            return httpx.Response(204 if self.branches.pop(unquote(m.group(1)), None) else 422)
         m = re.fullmatch(r"/pulls/(\d+)/merge", rest)
         if m and method == "PUT":
             pr = self.prs.get(int(m.group(1)))

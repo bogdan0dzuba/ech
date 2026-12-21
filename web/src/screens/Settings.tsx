@@ -141,7 +141,7 @@ export default function Settings() {
     <div className="set">
       <PageHead title="Аккаунт и вход" />
       {notice && <Banner kind={notice.ok ? "info" : "crit"}>{notice.text}</Banner>}
-      <EmailNudge compact />
+      <EmailNudge />
 
       <Group title="Аккаунт">
         <Row id="profile" title="Имя" value={me.user.display_name} />

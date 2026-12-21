@@ -912,7 +912,7 @@ export const scenarios = {
     await card.getByText("Канал подключен.").waitFor();
     check(await card.getByText(/Автоматическая отправка анонсов пока не включена/).isVisible(), "автоотправку не обещаем");
     await shot("telegram-connected");
-    await page.locator("header").getByRole("link", { name: "Настройки" }).first().click();
+    await clientNav(page).getByRole("link", { name: "Настройки" }).click();
     await row.getByText("@ventprom").waitFor();
   },
 

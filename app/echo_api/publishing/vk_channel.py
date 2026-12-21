@@ -15,18 +15,19 @@ import httpx
 from echo_api.telegram_publisher import _BIDI  # один перечень символов смены направления на все каналы
 
 from . import marker
-from .base import NotSent, Outgoing, Published, ReconcileError, Rejected, Unknown
+from .base import NotSent, NotSentFree, Outgoing, Published, ReconcileError, Rejected, Unknown
 
 API_ROOT = "https://api.vk.com/method/"
 API_URL = API_ROOT + "wall.post"
 API_VERSION = "5.199"
 MAX_TEXT = 1500  # предел Echo AI, docs/CONTENT-QUALITY.md, 14.1
 CALL_DEADLINE = 90.0  # весь вызов: контракт ChannelAdapter дает не больше 2 минут, timeout httpx считает каждое чтение
-# коды из error списка wall.post и общие отказы доступа и параметров: записи нет
-REFUSED = (5, 7, 15, 27, 28, 100, 200, 214, 219, 220, 222, 224, 1051)
-# отказ по доступу, а не по тексту: подключение ждет владельца (vk_access.PERMANENT)
-ACCESS = {5: "key_invalid", 7: "no_wall_right", 15: "no_wall_right", 27: "not_community_key", 28: "not_community_key",
+# отказ по доступу, а не по тексту: подключение ждет владельца, анонс остается в очереди. Те же причины у vk_access
+ACCESS = {5: "key_invalid", 7: "no_wall_right", 15: "no_wall_right", 27: "key_invalid", 28: "not_community_key",
           1051: "not_community_key"}
+# отказ по тексту и параметрам из error списка wall.post: записи нет
+REFUSED = (100, 200, 219, 220, 222, 224)
+LIMIT = 214  # «запись сейчас запрещена»: чаще всего суточный предел стены, повтор через час
 # упоминания ВКонтакте превращает в ссылки на чужие страницы: [club1|Имя], *id1 (Имя), @club1 (Имя), @имя
 _MENTION = re.compile(r"\[[^\[\]|\n]+\|[^\]\n]*\]|[*@](?:id|club|public|event)\d|(?<![\w.])@[A-Za-z]")
 _UUID = r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"
@@ -80,8 +81,6 @@ class VkChannel:
         return "vk_access" if self._blocked else ""
 
     def _report_problem(self, code: int) -> None:
-        if code not in ACCESS:
-            return
         self._blocked = True
         if self._on_problem is None:
             return
@@ -144,9 +143,13 @@ class VkChannel:
             code = error.get("error_code") if isinstance(error, dict) else None
             # VK возвращает 6 при превышении частоты. Остальные неизвестные коды
             # могут означать сбой выполнения, поэтому требуют сверки человеком.
-            if type(code) is int and code in REFUSED:
+            if type(code) is int and code in ACCESS:
                 self._report_problem(code)
+                raise NotSentFree("vk: отказ в доступе (%d)" % code)
+            if type(code) is int and code in REFUSED:
                 raise Rejected("vk: отказ API (%d)" % code)
+            if type(code) is int and code == LIMIT:
+                raise NotSent("vk: стена временно не принимает записи", retry_after=3600)
             if type(code) is int and code == 6:
                 raise NotSent("vk: превышена частота запросов")
             raise Unknown("vk: ошибка API")

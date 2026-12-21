@@ -36,13 +36,19 @@ class FakeVk:
     def __init__(self):
         self.calls, self.mask, self.group, self.errors, self.down = [], 8192 | 262144, GROUP, {}, False
         self.name = "Кухни: заметки"
+        self.dead = self.down_for = self.hook = None
 
     def __call__(self, request):
         method = request.url.path.rsplit("/", 1)[-1]
         assert request.url.host == "api.vk.com" and request.method == "POST" and not request.url.query
         fields = {k: v[0] for k, v in parse_qs(request.content.decode()).items()}
         self.calls.append((method, fields))
-        if self.down:
+        if self.hook is not None:
+            hook, self.hook = self.hook, None
+            hook()
+        if self.dead and self.dead in fields["access_token"]:
+            return httpx.Response(200, json={"error": {"error_code": 5}})
+        if self.down or (self.down_for and self.down_for in fields["access_token"]):
             raise httpx.ConnectError("нет сети", request=request)
         if method in self.errors:
             return httpx.Response(200, json={"error": {"error_code": self.errors[method], "error_msg": KEY}})
@@ -69,6 +75,18 @@ def web(web, monkeypatch):
     return web
 
 
+def sites(db):
+    """Разрешение на анонсы дается для сайта клиента: у каждого клиента есть сайт."""
+    for cid in db.scalars(select(Client.id).where(Client.id.not_in(select(Site.client_id)))).all():
+        db.add(Site(client_id=cid, url="https://kuhni.ru", engine="wordpress"))
+    db.commit()
+
+
+def enter(web, db):
+    sign_in(web)
+    sites(db)
+
+
 def put(web, **over):
     return web.put(URL, headers=H, json={"key": KEY, "consent": True, "consent_version": vk_access.CONSENT_VERSION,
                                          **over})
@@ -86,7 +104,7 @@ def autopost(db):
 
 def test_connect_checks_key_and_allows_announcements(web, db, fake, caplog):
     caplog.set_level(logging.DEBUG)
-    sign_in(web)
+    enter(web, db)
     assert web.get(URL).json()["status"] == "none"
     r = put(web, key="  %s \n" % KEY)
     assert r.status_code == 200 and r.headers["Cache-Control"] == "no-store"
@@ -109,7 +127,7 @@ def test_connect_checks_key_and_allows_announcements(web, db, fake, caplog):
     (8192, {"groups.getById": 10}, "network", 502), ("x", {}, "network", 502),
 ])
 def test_unfit_key_is_not_saved_and_previous_access_stays(web, db, fake, mask, errors, code, status):
-    sign_in(web)
+    enter(web, db)
     assert put(web).status_code == 200
     before = row(db).token_enc
     fake.mask, fake.errors = mask, errors
@@ -122,19 +140,19 @@ def test_unfit_key_is_not_saved_and_previous_access_stays(web, db, fake, mask, e
     ({"key": "короткий"}, "key_format"), ({"key": "a b" * 40}, "key_format"), ({"key": "a" * 513}, "key_format"),
     ({"consent": False}, "consent_required"), ({"consent_version": "старая"}, "consent_outdated")])
 def test_bad_input_never_goes_to_vk(web, db, fake, over, code):
-    sign_in(web)
+    enter(web, db)
     assert put(web, **over).json() == {"error": code}
     assert fake.calls == [] and autopost(db) is None
 
 
-def test_bad_body_does_not_echo_key(web, fake):
-    sign_in(web)
+def test_bad_body_does_not_echo_key(web, db, fake):
+    enter(web, db)
     r = put(web, consent="да")
     assert r.status_code == 422 and KEY not in r.text
 
 
 def test_network_failure_is_not_a_verdict(web, db, fake):
-    sign_in(web)
+    enter(web, db)
     put(web)
     fake.down = True
     r = web.post(URL + "/check", headers=H).json()
@@ -142,7 +160,7 @@ def test_network_failure_is_not_a_verdict(web, db, fake):
 
 
 def test_recheck_finds_revoked_key_and_brings_access_back(web, db, fake):
-    sign_in(web)
+    enter(web, db)
     assert web.post(URL + "/check", headers=H).json() == {"error": "not_connected"}
     put(web)
     fake.errors = {"groups.getTokenPermissions": 5}
@@ -156,14 +174,14 @@ def test_recheck_finds_revoked_key_and_brings_access_back(web, db, fake):
 
 def test_rate_limit(web, db, fake, monkeypatch):
     monkeypatch.setattr(vk_access, "CHECK_INTERVAL", 60)
-    sign_in(web)
+    enter(web, db)
     assert put(web).status_code == 200
     r = put(web)
     assert r.status_code == 429 and r.headers["Retry-After"] == "60" and len(fake.calls) == 2
 
 
 def test_switch_disconnect_and_rights(web, db, gw, fake):
-    sign_in(web)
+    enter(web, db)
     assert web.put(URL + "/autopost", json={"enabled": True}, headers=H).json() == {"error": "not_connected"}
     assert web.delete(URL, headers=H).json() == {"error": "not_connected"}
     put(web)
@@ -188,9 +206,10 @@ def test_switch_disconnect_and_rights(web, db, gw, fake):
 
 
 def test_community_belongs_to_one_client(web, db, gw, fake):
-    sign_in(web)
+    enter(web, db)
     put(web)
     other = web_user(gw, "4004", "kirill")
+    sites(db)
     assert put(other).json() == {"error": "group_taken"}
     # ключ первого клиента удалили в сообществе: новый ключ администратора его вытесняет
     fake.errors = {"groups.getTokenPermissions": 5}
@@ -201,16 +220,69 @@ def test_community_belongs_to_one_client(web, db, gw, fake):
     assert [a.enabled for a in db.scalars(select(ChannelAutopost).order_by(ChannelAutopost.since))] == [False, True]
 
 
-def test_two_clients_at_once_get_one_community(web, db, gw, fake):
-    sign_in(web)
+@pytest.mark.parametrize("answer,status", [(5, "active"), (None, None)])
+def test_deleted_key_of_holder_does_not_keep_community_forever(web, db, gw, fake, answer, status):
+    """Держатель удалил ключ, мы об этом не знаем: перед отказом проверяем его ключ. Сбой сети держателя не трогает."""
+    enter(web, db)
+    put(web, key="vk1.a." + "O" * 60)
     other = web_user(gw, "4004", "kirill")
+    sites(db)
+    if answer is None:
+        fake.down_for = "O" * 60
+        assert put(other).json() == {"error": "group_taken"} and web.get(URL).json()["status"] == "active"
+    else:
+        fake.dead = "O" * 60
+        assert put(other).json()["status"] == "active"
+        assert web.get(URL).json()["reason"] == "group_released"
+
+
+def test_unreadable_key_is_a_verdict_not_a_crash(web, db, fake):
+    enter(web, db)
+    put(web)
+    db.execute(update(VkChannelAccess).values(token_enc=crypto.encrypt(KEY, row(db).client_id, "vk", "group:1")))
+    db.commit()
+    r = web.post(URL + "/check", headers=H)
+    assert (r.status_code, r.json()["status"], r.json()["reason"]) == (200, "needs_action", "key_invalid")
+    assert put(web).json()["status"] == "active"
+
+
+@pytest.mark.parametrize("change", ["replace", "disconnect"])
+def test_check_does_not_judge_access_changed_meanwhile(web, db, fake, change):
+    enter(web, db)
+    put(web)
+
+    def meanwhile():
+        fake.errors = {}
+        put(web) if change == "replace" else web.delete(URL, headers=H)
+        fake.errors = {"groups.getTokenPermissions": 5}
+
+    fake.errors, fake.hook = {"groups.getTokenPermissions": 5}, meanwhile
+    web.post(URL + "/check", headers=H)
+    r = row(db)
+    assert (r.status, r.reason) == (("active", None) if change == "replace" else ("revoked", "client"))
+
+
+def test_no_site_and_former_owner_get_nothing(web, db, fake):
+    sign_in(web)
+    assert put(web).json() == {"error": "no_site"} and fake.calls == []
+    sites(db)
+    fake.hook = lambda: (db.execute(text("UPDATE membership SET role = 'member'")), db.commit())
+    r = put(web)
+    assert (r.status_code, r.json()) == (403, {"error": "owner_only"})
+    assert row(db).status == "revoked" and autopost(db) is None
+
+
+def test_two_clients_at_once_get_one_community(web, db, gw, fake):
+    enter(web, db)
+    other = web_user(gw, "4004", "kirill")
+    sites(db)
     with ThreadPoolExecutor(2) as pool:
         got = sorted(r.status_code for r in pool.map(put, (web, other)))
     assert got == [200, 409]
 
 
 def test_service_hold_blocks_connect_but_not_switching_off(web, db, fake):
-    sign_in(web)
+    enter(web, db)
     put(web)
     db.execute(update(Client).values(status="closed"))
     db.commit()
@@ -225,10 +297,8 @@ def test_service_hold_blocks_connect_but_not_switching_off(web, db, fake):
 @pytest.fixture
 def ready(web, db, fake):
     """Клиент подключил сообщество; статья согласована. run: запуск публикатора с настоящим источником канала."""
-    sign_in(web)
+    enter(web, db)
     cid = db.scalar(select(Client.id))
-    db.add(Site(client_id=cid, url="https://kuhni.ru", engine="wordpress"))
-    db.commit()
     seal_baseline(db, cid)
     put(web)
     clock, site = FakeClock(now() + timedelta(seconds=1)), Platform()
@@ -238,10 +308,10 @@ def ready(web, db, fake):
         def get(self, db_, client_id, channel):
             return FakeChannel(site) if channel == "site" else live.get(db_, client_id, channel)
 
-    def article(slug="kak-vybrat"):
+    def article(slug="kak-vybrat", **over):
         r = c.import_article(db, cid, c.ImportedArticle(
             slug=slug, title="Как выбрать кухню: таблица размеров", html="<p>%s</p>" % slug, merge_sha=MERGE,
-            content_sha256=sha(slug), meta_description=DESC, body_md=BODY), now=clock())
+            content_sha256=sha(slug), meta_description=DESC, body_md=BODY, **over), now=clock())
         db.commit()
         approve(db, cid, r.article_id)
         return r.article_id
@@ -276,13 +346,13 @@ def test_switched_off_community_gets_nothing(web, db, fake, ready):
     assert fake.posts() == [] and pub(db, aid, "vk") is None
 
 
-@pytest.mark.parametrize("code,reason", [(5, "key_invalid"), (15, "no_wall_right"), (27, "not_community_key")])
-def test_access_refusal_waits_for_owner_and_next_article_does_not_burn(web, db, fake, ready, code, reason):
+@pytest.mark.parametrize("code,reason", [(5, "key_invalid"), (15, "no_wall_right"), (27, "key_invalid")])
+def test_access_refusal_waits_for_owner_and_no_announcement_is_lost(web, db, fake, ready, code, reason):
     cid, article, run = ready
     fake.errors = {"wall.post": code}
     first = article()
     run()
-    assert len(fake.posts()) == 1 and pub(db, first, "vk").status == "failed"
+    assert len(fake.posts()) == 1 and pub(db, first, "vk").status == "pending"
     r = row(db)
     assert (r.status, r.reason) == ("needs_action", reason)
     second = article("vtoraya")
@@ -291,19 +361,75 @@ def test_access_refusal_waits_for_owner_and_next_article_does_not_burn(web, db, 
     fake.errors = {}
     assert put(web).json()["status"] == "active"
     run(hours=13)
-    assert len(fake.posts()) == 2 and pub(db, second, "vk").status == "published"
+    assert len(fake.posts()) == 3 and {pub(db, a, "vk").status for a in (first, second)} == {"published"}
 
 
 def test_refusal_of_text_does_not_touch_connection(web, db, fake, ready):
     cid, article, run = ready
-    fake.errors = {"wall.post": 214}
+    fake.errors = {"wall.post": 222}
     aid = article()
     run()
     assert pub(db, aid, "vk").status == "failed" and row(db).status == "active"
 
 
+def test_wall_limit_is_retried_later(web, db, fake, ready):
+    cid, article, run = ready
+    fake.errors = {"wall.post": 214}
+    aid = article()
+    run()
+    assert len(fake.posts()) == 1 and pub(db, aid, "vk").status == "pending" and row(db).status == "active"
+    fake.errors = {}
+    run(hours=2)
+    assert len(fake.posts()) == 2 and pub(db, aid, "vk").status == "published"
+
+
+def test_unreadable_key_does_not_stop_site(web, db, fake, ready):
+    cid, article, run = ready
+    db.execute(update(VkChannelAccess).values(token_enc=crypto.encrypt(KEY, cid, "vk", "group:1")))
+    db.commit()
+    aid = article()
+    run()
+    assert pub(db, aid, "site").status == "published" and fake.posts() == []
+    assert (row(db).status, row(db).reason) == ("needs_action", "key_invalid")
+
+
+READY = "Готовый анонс про кухню.\n\nЧитать: {{article_url}}"
+
+
+@pytest.mark.parametrize("shown", [False, True])
+def test_ready_announcement_from_repo_goes_by_same_permission(web, db, fake, ready, shown):
+    """Одно правило: разрешение есть, готовый анонс уходит сам; текст уже выдан человеку: решает человек."""
+    cid, article, run = ready
+    aid = article(variants=(c.ImportedVariant("vk", READY, sha("vk")),))
+    p = pub(db, aid, "vk")
+    assert p.mode == "manual"
+    if shown:
+        c.audit(db, cid, "manual_text_shown", role="client", object_id=p.id, now=now())
+        db.commit()
+    run()
+    db.refresh(p)
+    if shown:
+        assert (p.mode, p.status, fake.posts()) == ("manual", "pending", [])
+    else:
+        assert (p.mode, p.status) == ("auto", "published")
+        assert fake.posts()[0]["message"].startswith("Готовый анонс про кухню.")
+
+
+def test_ready_announcement_returns_to_person_when_switched_off(web, db, fake, ready):
+    cid, article, run = ready
+    fake.errors = {"wall.post": 214}
+    aid = article(variants=(c.ImportedVariant("vk", READY, sha("vk")),))
+    run()
+    assert (pub(db, aid, "vk").mode, len(fake.posts())) == ("auto", 1)
+    web.put(URL + "/autopost", json={"enabled": False}, headers=H)
+    fake.errors = {}
+    run(hours=2)
+    p = pub(db, aid, "vk")
+    assert (p.mode, p.status, len(fake.posts())) == ("manual", "pending", 1)
+
+
 def test_mark_problem_ignores_replaced_key(web, db, fake):
-    sign_in(web)
+    enter(web, db)
     put(web)
     old, cid = row(db).token_enc, row(db).client_id
     put(web)
@@ -315,7 +441,7 @@ def test_mark_problem_ignores_replaced_key(web, db, fake):
 
 
 def test_deletion_backup_check_and_rewrap(web, db, fake, monkeypatch):
-    sign_in(web)
+    enter(web, db)
     put(web)
     cid = row(db).client_id
     assert backup_check(db)["vk_group"] == (1, 0)
@@ -326,7 +452,7 @@ def test_deletion_backup_check_and_rewrap(web, db, fake, monkeypatch):
     assert rewrap.main() == 0
     assert row(db).token_enc != before
     monkeypatch.delenv("TOKEN_ENC_KEY_PREV")
-    assert vk_access.load(db, cid).token == KEY and KEY not in repr(vk_access.load(db, cid))
+    assert vk_access.load(row(db)).token == KEY and KEY not in repr(vk_access.load(row(db)))
     assert "vk" in deletion_revoke.live_access(db, cid)
     assert deletion_revoke._vk(db, cid) == "erased_client_must_revoke"
     assert deletion_revoke._vk(db, cid) == "none" and "vk" not in deletion_revoke.live_access(db, cid)

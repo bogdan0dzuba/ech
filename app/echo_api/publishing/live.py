@@ -37,7 +37,7 @@
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from echo_api import client_rows, github_app, repo_access, tg_channel, vk_access, wp_credentials
+from echo_api import client_rows, crypto, github_app, repo_access, tg_channel, vk_access, wp_credentials
 from echo_api.blog import blog_channel_for
 from echo_api.config import get_settings
 from echo_api.models import Site
@@ -202,15 +202,22 @@ class LiveSource:
 
     def _vk(self, db, client_id):
         """Канал `vk`: стена сообщества клиента (vk_access, Issue #1131). Нет действующего ключа: None, строки ждут."""
-        loaded = vk_access.load(db, client_id)
-        if loaded is None:
-            return None
-        bind = db.get_bind()
+        row, bind = vk_access.get(db, client_id), db.get_bind()
+        blob = row.token_enc if row is not None else None
 
         def on_access_problem(reason: str) -> None:
             with Session(bind=bind) as own:
-                vk_access.mark_problem(own, client_id, loaded.token_enc, reason)
+                vk_access.mark_problem(own, client_id, blob, reason)
 
+        try:
+            loaded = vk_access.load(row)
+        except crypto.KeyUnavailable:  # нет ключа шифрования: сбой сервера, доступ клиента ни при чем
+            raise
+        except crypto.CryptoError:  # строка не читается: остальные каналы клиента, и прежде всего сайт, работают
+            on_access_problem("key_invalid")
+            return None
+        if loaded is None:
+            return None
         try:
             return VkChannel(loaded.group_id, loaded.token, self._secret, transport=self._vk_transport,
                              on_access_problem=on_access_problem)

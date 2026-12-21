@@ -143,7 +143,7 @@ export function VkAccess() {
             <li>Отметьте только доступ к стене сообщества и подтвердите.</li>
             <li>
               <label htmlFor="vk-key">Скопируйте ключ сюда</label>
-              <div className="row"><input id="vk-key" type="password" autoComplete="off" spellCheck={false} maxLength={2000} value={key} onChange={(e) => setKey(e.target.value)} /></div>
+              <input id="vk-key" className="input" type="password" autoComplete="off" spellCheck={false} maxLength={2000} value={key} onChange={(e) => setKey(e.target.value)} />
             </li>
           </ol>
           <p className="small muted">{VK_CONSENT_TEXT}</p>

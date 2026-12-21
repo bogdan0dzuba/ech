@@ -5,7 +5,7 @@
 и выбирает сообщество. Вход через VK ID права «Стена» не дает, пока ВКонтакте не одобрит приложение (docs/VK.md).
 - Принимается только ключ сообщества с правом «Стена»; непроверенный ключ не сохраняется, прежний доступ остается.
 - Ключ хранится зашифрованным (crypto.py, в AAD клиент и сообщество), не попадает в ответы, журналы и исключения.
-- Одно сообщество у одного клиента; чужая строка в needs_action уступает тому, кто принес действующий ключ.
+- Одно сообщество у одного клиента; строка с недействующим ключом уступает тому, кто принес действующий.
 - Подключение и есть разрешение на анонсы новых статей (`crosspost.grant`), дальше переключатель.
 - Обращения к ВКонтакте из кабинета не чаще раза в CHECK_INTERVAL секунд на клиента и не больше MAX_PARALLEL на процесс.
 """
@@ -20,10 +20,12 @@ from sqlalchemy import func, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
+from echo_api import auth_service as svc
 from echo_api import crypto
-from echo_api.models import AuditLog, VkChannelAccess, now
+from echo_api.models import AuditLog, Site, VkChannelAccess, now
 from echo_api.publishing import crosspost
-from echo_api.publishing.vk_channel import API_ROOT, API_VERSION
+from echo_api.publishing.content import lock_clients
+from echo_api.publishing.vk_channel import ACCESS, API_ROOT, API_VERSION
 
 PROVIDER = "vk"
 CHANNEL = "vk"
@@ -37,8 +39,6 @@ _KEY = re.compile(r"[A-Za-z0-9._-]{40,512}")
 WALL = 8192  # бит права «Стена» в маске ключа
 # отказы, после которых без действия владельца публиковать нельзя (needs_action); остальное временный сбой
 PERMANENT = frozenset({"key_invalid", "not_community_key", "no_wall_right"})
-_DENIED = {5: "key_invalid", 7: "no_wall_right", 15: "no_wall_right", 27: "not_community_key",
-           28: "not_community_key", 1051: "not_community_key"}
 
 
 class ConnectError(Exception):
@@ -84,7 +84,7 @@ class Checker:
             return None, "network"
         if "error" in body:
             error = body["error"]
-            return None, _DENIED.get(error.get("error_code") if isinstance(error, dict) else None, "network")
+            return None, ACCESS.get(error.get("error_code") if isinstance(error, dict) else None, "network")
         return body.get("response"), None
 
     def check(self, token: str) -> Report:
@@ -151,6 +151,20 @@ def _allow_call(db: Session, client_id) -> None:
         raise ConnectError("rate_limited", 429)
 
 
+def _still_owner(db: Session, client_id, user_id) -> None:
+    """Проект передали другому сотруднику, пока запрос ждал ВКонтакте или блокировку (решение 1263). Вызывать до
+    блокировки строк vk_channel, как у tg_channel."""
+    if not svc.lock_owner(db, user_id, client_id):
+        db.rollback()
+        raise ConnectError("owner_only", 403)
+
+
+def _has_site(db: Session, client_id) -> None:
+    """Разрешение дается для сайта клиента: без него анонсы молча не начнутся."""
+    if not db.scalar(select(Site.url).where(Site.client_id == client_id)):
+        raise ConnectError("no_site", 409)
+
+
 def _field(group_id: int) -> str:
     return "group:%d" % group_id
 
@@ -168,11 +182,40 @@ def _release_stale(db: Session, client_id, group_id: int) -> None:
     others = db.scalars(select(VkChannelAccess).where(
         VkChannelAccess.group_id == group_id, VkChannelAccess.client_id != client_id,
         VkChannelAccess.status == "needs_action")).all()
+    if others:
+        lock_clients(db, [client_id, *(o.client_id for o in others)])
     for other in others:
         db.execute(update(VkChannelAccess).where(VkChannelAccess.id == other.id).values(
             status="revoked", reason="group_released", revoked_at=now(), updated_at=now(), **_ERASED))
         _audit(db, other.client_id, None, "vk.disconnect", role="system", reason="group_released")
         crosspost.revoke(db, other.client_id, CHANNEL, user_id=None, now=now(), role="system")
+
+
+def _verdict(checker: Checker, blob: bytes, client_id, group_id: int) -> tuple[str | None, Report | None]:
+    """Действует ли сохраненный ключ: (причина или None, ответ ВКонтакте). Нечитаемый у нас ключ не действует."""
+    try:
+        key = crypto.decrypt(blob, client_id, PROVIDER, _field(group_id))
+    except crypto.KeyUnavailable:
+        raise
+    except crypto.CryptoError:
+        return "key_invalid", None
+    report = checker.check(key)
+    return ("key_invalid" if report.problem is None and report.group_id != group_id else report.problem), report
+
+
+def _check_holder(db: Session, checker: Checker, client_id, group_id: int) -> None:
+    """Сообщество числится за другим клиентом. Его ключ могли удалить, а мы об этом не знаем: проверяем, прежде чем
+    отказать тому, кто принес действующий. Сбой сети ничего не меняет. Вызывать без блокировок строк."""
+    holder = db.scalar(select(VkChannelAccess).where(
+        VkChannelAccess.group_id == group_id, VkChannelAccess.client_id != client_id,
+        VkChannelAccess.status == "active"))
+    if holder is None:
+        return
+    holder_id, blob = holder.client_id, holder.token_enc
+    db.commit()  # запрос к ВКонтакте идет без открытой транзакции
+    problem, _ = _verdict(checker, blob, holder_id, group_id)
+    if problem is not None:
+        mark_problem(db, holder_id, blob, problem)
 
 
 def connect(db: Session, checker: Checker, client_id, user_id, key: str, *, consent: bool,
@@ -185,14 +228,17 @@ def connect(db: Session, checker: Checker, client_id, user_id, key: str, *, cons
     key = (key or "").strip()
     if not _KEY.fullmatch(key):
         raise ConnectError("key_format")
+    _has_site(db, client_id)
     _allow_call(db, client_id)
     try:
         report = checker.check(key)
+        if report.problem is not None:
+            raise ConnectError(report.problem, 502 if report.problem == "network" else 422)
+        gid = report.group_id
+        _check_holder(db, checker, client_id, gid)
     except Busy:
         raise ConnectError("busy", 503) from None
-    if report.problem is not None:
-        raise ConnectError(report.problem, 502 if report.problem == "network" else 422)
-    gid = report.group_id
+    _still_owner(db, client_id, user_id)
     # свою строку и строку, которая держит сообщество, берем в порядке id: встречные подключения не ждут друг друга
     db.execute(select(VkChannelAccess.id).where((VkChannelAccess.client_id == client_id)
                                                 | (VkChannelAccess.group_id == gid))
@@ -223,15 +269,12 @@ def recheck(db: Session, checker: Checker, client_id, user_id) -> tuple[VkChanne
     row = get(db, client_id)
     if row is None or row.status == "revoked":
         raise ConnectError("not_connected", 409)
-    used, blob = row.id, row.token_enc
-    key = crypto.decrypt(blob, client_id, PROVIDER, _field(row.group_id))
-    gid = row.group_id
+    used, blob, gid = row.id, row.token_enc, row.group_id
     _allow_call(db, client_id)
     try:
-        report = checker.check(key)
+        problem, report = _verdict(checker, blob, client_id, gid)
     except Busy:
         raise ConnectError("busy", 503) from None
-    problem = "key_invalid" if report.problem is None and report.group_id != gid else report.problem
     values, transient = {"checked_at": now()}, None
     if problem is None:
         values.update(status="active", reason=None, group_name=report.group_name, screen_name=report.screen_name,
@@ -250,6 +293,9 @@ def recheck(db: Session, checker: Checker, client_id, user_id) -> tuple[VkChanne
 
 
 def set_autopost(db: Session, client_id, user_id, on: bool) -> VkChannelAccess:
+    if on:
+        _has_site(db, client_id)
+    _still_owner(db, client_id, user_id)
     row = get(db, client_id, lock=True)
     if row is None or row.status == "revoked":
         db.rollback()
@@ -282,19 +328,17 @@ def revoke(db: Session, client_id, user_id, reason: str = "client") -> bool:
 class Loaded:
     token: str
     group_id: int
-    token_enc: bytes
 
 
-def load(db: Session, client_id) -> Loaded | None:
-    """Действующий доступ для публикатора, иначе None (строки ждут). Сбой ключа шифрования идет наружу."""
-    row = get(db, client_id)
+def load(row: VkChannelAccess | None) -> Loaded | None:
+    """Действующий доступ для публикатора, иначе None (строки ждут). CryptoError и KeyUnavailable идут наружу."""
     if row is None or row.status != "active":
         return None
-    return Loaded(crypto.decrypt(row.token_enc, client_id, PROVIDER, _field(row.group_id)), row.group_id, row.token_enc)
+    return Loaded(crypto.decrypt(row.token_enc, row.client_id, PROVIDER, _field(row.group_id)), row.group_id)
 
 
-def mark_problem(db: Session, client_id, token_enc: bytes, reason: str) -> bool:
-    """Публикатор получил отказ по доступу: needs_action, если ключ в строке тот же самый."""
+def mark_problem(db: Session, client_id, token_enc: bytes | None, reason: str) -> bool:
+    """Ключ больше не дает публиковать: needs_action, если ключ в строке тот же самый."""
     if reason not in PERMANENT:
         return False
     done = db.execute(update(VkChannelAccess).where(

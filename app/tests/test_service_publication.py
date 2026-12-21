@@ -39,7 +39,7 @@ def activate(db, monkeypatch, cid):
 def test_service_publishes_only_site_one_per_rolling_day(db, monkeypatch):
     cid = make_client(db, site_daily_limit=2)
     activate(db, monkeypatch, cid)
-    first = imp(db, cid, slug="first", variants=(variant(),)).article_id
+    first = imp(db, cid, slug="first", variants=(variant(),), now=T0 - timedelta(seconds=1)).article_id
     second = imp(db, cid, slug="second").article_id
     assert content.approve_variant(
         db,

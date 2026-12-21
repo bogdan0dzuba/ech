@@ -8,8 +8,8 @@ from sqlalchemy.orm import Mapped, Session, mapped_column
 from echo_api import service_hold
 from echo_api import service_package as sp
 from echo_api.database import Base
-from echo_api.finance.finance_db import covers_service
 from echo_api.models import Article, Client, Publication, Site
+from echo_api.work_access import payment_covers_day
 
 
 class ServiceActivation(Base):
@@ -55,7 +55,7 @@ def eligibility(db: Session, client_id, site_id, package_id, on: date, *, lock=F
         if not (activation and activation.enabled and activation.site_id == site_id and
                 activation.package_id == package_id and activation.site_url == site.url):
             return "package_ended"
-    if not covers_service(db, pkg, max(pkg.started_on, min(on, last)), on, lock=lock):
+    if not payment_covers_day(db, pkg, on, lock=lock):
         return "payment_required"
     if on < pkg.started_on:
         return None  # настройка до старта по предоплате

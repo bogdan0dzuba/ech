@@ -1,9 +1,9 @@
 """Синтетическая проверка допуска после выгрузки (Issue #1111)."""
 from sqlalchemy import text
-
-from echo_api import content_admission, strategy_service
 from test_content_input import give_ymyl
 from test_strategy_generation_input import ready
+
+from echo_api import content_admission, strategy_service
 
 
 def test_hold_blocks_old_export_and_resume_restores_access(web, db, gw, monkeypatch):
@@ -52,6 +52,7 @@ def test_changed_brief_invalidates_old_plan_even_after_approval(web, db, gw, mon
     boss, cid = ready(web, db, gw, monkeypatch)
     give_ymyl(db, cid)
     from helpers import ORIGIN
+
     from echo_api.models import Client
     slug = db.get(Client, cid).slug
     plan = strategy_service.approved_plan(db, cid)

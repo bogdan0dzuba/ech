@@ -100,7 +100,8 @@ class Base(unittest.TestCase):
 
 class Queue(Base):
     def test_empty_repo(self):
-        self.assertEqual(self.run_queue(), {"clients": [], "next": None, "stuck": [], "expired": []})
+        self.assertEqual(self.run_queue(), {"clients": [], "next": None, "stuck": [], "expired": [],
+                                            "needs_specialist": []})
 
     def test_no_input_until_both_files(self):
         self.client(pages=False)
@@ -279,13 +280,65 @@ class Queue(Base):
         self.commit()
         i = self.one(self.run_queue())
         self.assertEqual((i["action"], i["reason"]), (None, "plan_done"))
+        self.assertEqual(i["needs_specialist"], 0)
+        self.assertEqual(self.run_queue()["needs_specialist"], [])
 
     def test_ymyl_topic_without_specialist_is_not_pending(self):
         self.client()
         self.plan("kuhni", [ROW.replace("\tнет данных\tнет", "\tнет данных\tфинансы")])
         self.commit()
-        i = self.one(self.run_queue())
-        self.assertEqual((i["pending"], i["reason"]), (0, "plan_done"))
+        res = self.run_queue()
+        i = self.one(res)
+        self.assertEqual((i["action"], i["pending"], i["needs_specialist"], i["reason"]),
+                         (None, 0, 1, "needs_specialist"))
+        self.assertEqual(res["needs_specialist"], ["kuhni"])
+        self.assertEqual(res["stuck"], [])
+        self.assertIsNone(res["next"])
+
+    def test_written_ymyl_topic_does_not_need_specialist(self):
+        self.client()
+        self.plan("kuhni", [ROW.replace("\tнет данных\tнет", "\tнет данных\tфинансы")])
+        self.put("content/kuhni/2027-01/01-kuhnya-razmery.md", ARTICLE)
+        self.commit()
+        res = self.run_queue()
+        i = self.one(res)
+        self.assertEqual((i["reason"], i["pending"], i["needs_specialist"]), ("plan_done", 0, 0))
+        self.assertEqual(res["needs_specialist"], [])
+
+    def test_ymyl_with_specialist_is_available(self):
+        self.client(brief=BRIEF + "\n## Опыт компании\nСпециалист: финансовый аналитик\n")
+        self.plan("kuhni", [ROW.replace("\tнет данных\tнет", "\tнет данных\tфинансы")])
+        self.commit()
+        res = self.run_queue()
+        i = self.one(res)
+        self.assertEqual((i["action"], i["pending"], i["needs_specialist"]), ("articles", 1, 0))
+        self.assertEqual(res["needs_specialist"], [])
+
+    def test_mixed_plan_keeps_available_work_and_reports_specialist(self):
+        self.client()
+        self.plan("kuhni", [ROW, ROW2.replace("\tнет данных\tнет", "\tнет данных\tфинансы")])
+        self.commit()
+        res = self.run_queue()
+        i = self.one(res)
+        self.assertEqual((i["action"], i["pending"], i["needs_specialist"]), ("articles", 1, 1))
+        self.assertEqual(res["needs_specialist"], ["kuhni"])
+        self.assertEqual(res["stuck"], [])
+        self.assertEqual(res["next"]["slug"], "kuhni")
+
+    def test_specialist_is_local_to_one_client_and_not_in_output(self):
+        row = ROW.replace("\tнет данных\tнет", "\tнет данных\tфинансы")
+        self.client()
+        self.client("other", brief=BRIEF + "\nСпециалист: финансовый аналитик\n")
+        for slug in ("kuhni", "other"):
+            self.plan(slug, [row])
+        self.commit()
+        res = self.run_queue()
+        self.assertEqual(res["needs_specialist"], ["kuhni"])
+        self.assertEqual(res["next"]["slug"], "other")
+        self.assertIn("needs_specialist=1", cq.text(res))
+        for output in (cq.text(res), json.dumps(res, ensure_ascii=False)):
+            for private in ("финансовый аналитик", "кухня на заказ размеры", "финансы"):
+                self.assertNotIn(private, output)
 
     def test_open_gen_pr_means_review_first(self):
         self.client()

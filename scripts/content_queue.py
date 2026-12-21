@@ -26,7 +26,8 @@
 Коды без работы (`reason`): `no_input` (нет brief-public.md или site-pages.tsv), `in_progress` (ветка автора без
 PR, моложе ABANDON_H), `plan_pr_open` (открыт перенос входа человеком), `stuck` (PR без итога старше STUCK_H или
 попыток вида за REJECT_DAYS дней не меньше MAX_REJECTS: нужен человек, клиент пропускается), `plan_stale` (бриф
-менялся позже плана), `plan_error`, `waiting_plan` (набор есть, клиент не согласовал план), `plan_done`.
+менялся позже плана), `plan_error`, `waiting_plan` (набор есть, клиент не согласовал план), `needs_specialist`
+(для оставшихся тем нужна роль специалиста в брифе), `plan_done` (все статьи уже есть).
 
 Вывод только служебный: slug, действие, ветка, счетчики, коды. Текста брифа, тем и статей нет: вывод можно
 показывать в Issue и чате (имя папки клиента это slug). Сеть, база и модели не вызываются. Зависимость:
@@ -165,10 +166,12 @@ def plan_state(repo: Path, cdir: Path) -> dict:
     except ga.GenError as exc:
         return {"state": "error", "detail": str(exc).splitlines()[0][:200]}
     role = ga.ca.specialist_in_dir(cdir)
-    todo = [t for t in topics if t.slug not in have and (t.ymyl == "нет" or role is not None)]
+    unwritten = [t for t in topics if t.slug not in have]
+    waiting = sum(t.ymyl != "нет" and role is None for t in unwritten)
     lines = plan.read_text(encoding="utf-8").splitlines()
     marked = any(line.startswith(MARK_PREFIX) for line in lines[:2])  # отметка сервера второй строкой (plan_text)
-    return {"state": "ok", "topics": len(topics), "pending": len(todo), "marked": marked}
+    return {"state": "ok", "topics": len(topics), "pending": len(unwritten) - waiting,
+            "needs_specialist": waiting, "marked": marked}
 
 
 def index_branches(repo: Path, heads: list, prs: set, now: int) -> tuple:
@@ -247,7 +250,8 @@ def client_item(repo: Path, cdir: Path, info: dict) -> dict:
     plan = plan_state(repo, cdir)
     item.update(topic_set=has_topics, plan=plan["state"], rejected=dict(rejected))
     if plan["state"] == "ok":
-        item.update(plan_topics=plan["topics"], pending=plan["pending"], marked=plan["marked"])
+        item.update(plan_topics=plan["topics"], pending=plan["pending"],
+                    needs_specialist=plan["needs_specialist"], marked=plan["marked"])
     if plan["state"] == "error":
         item["detail"] = plan["detail"]
     # 2. Новая работа: предел попыток держит вне очереди клиента, у которого вид работы не получается
@@ -258,7 +262,7 @@ def client_item(repo: Path, cdir: Path, info: dict) -> dict:
             item["action"] = "articles"
         return item
     if plan["state"] == "ok":
-        item["reason"] = "plan_done"
+        item["reason"] = "needs_specialist" if plan["needs_specialist"] else "plan_done"
         return item
     if not has_topics:
         if work.get("plan"):
@@ -275,7 +279,7 @@ def client_item(repo: Path, cdir: Path, info: dict) -> dict:
 def build(repo: Path, prs: list, now: int | None = None) -> dict:
     content = repo / "content"
     if content.is_symlink() or not content.is_dir():
-        return {"clients": [], "next": None, "stuck": [], "expired": []}
+        return {"clients": [], "next": None, "needs_specialist": [], "stuck": [], "expired": []}
     now = int(time.time()) if now is None else now
     idx, expired = index_branches(repo, branches(repo), set(prs), now)
     items, last = [], {}
@@ -287,14 +291,15 @@ def build(repo: Path, prs: list, now: int | None = None) -> dict:
         last[cdir.name] = max(info.get("last", 0), last_commit_time(repo, f"content/{cdir.name}") or 0)
     work = sorted((i for i in items if i["action"]), key=lambda i: (ORDER[i["action"]], last[i["slug"]], i["slug"]))
     return {"clients": items, "next": work[0] if work else None,
+            "needs_specialist": [i["slug"] for i in items if i.get("needs_specialist")],
             "stuck": [i["slug"] for i in items if i["reason"] == "stuck"], "expired": expired}
 
 
 def text(res: dict) -> str:
     lines = []
+    fields = ("code", "branch", "topic_set", "plan", "plan_topics", "pending", "needs_specialist", "marked")
     for i in res["clients"]:
-        extra = " ".join(f"{k}={i[k]}" for k in ("code", "branch", "topic_set", "plan", "plan_topics", "pending", "marked")
-                         if i.get(k) is not None)
+        extra = " ".join(f"{k}={i[k]}" for k in fields if i.get(k) is not None)
         head = f"{i['slug']}: {i['action'] or '-'}" + (f" reason={i['reason']}" if i["reason"] else "")
         lines.append(f"{head} {extra}".rstrip())
     nxt = res["next"]

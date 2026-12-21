@@ -17,9 +17,9 @@
 2. `git clone --depth 1 https://github.com/bogdan0dzuba/ech /tmp/ech`; `python3 -m venv /tmp/v && /tmp/v/bin/pip install --require-hashes -r /tmp/ech/scripts/requirements-articles.txt`.
 3. Полный клон содержимого со всеми ветками: `git clone https://github.com/bogdan0dzuba/ech-content /tmp/q`. Файлы `/tmp/q` сессия сама не открывает: их читает только скрипт очереди (там папки всех клиентов).
 4. Головные ветки открытых PR, все страницы: `gh api "repos/bogdan0dzuba/ech-content/pulls?state=open&per_page=100&page=N" --jq '.[].head.ref'`, N = 1, 2, ... до пустого ответа.
-5. `/tmp/v/bin/python -E -s /tmp/ech/scripts/content_queue.py --repo /tmp/q --pr <ветка> ... --json`. Запомнить `next`, `stuck` и `expired`, затем `rm -rf /tmp/q`.
+5. `/tmp/v/bin/python -E -s /tmp/ech/scripts/content_queue.py --repo /tmp/q --pr <ветка> ... --json`. Запомнить `next`, `stuck`, `needs_specialist` и `expired`, затем `rm -rf /tmp/q`.
 6. `expired` (ветки `rejected/...` старше 7 дней: срок хранения текстов клиента вне main): удалить каждую, `gh api -X DELETE repos/bogdan0dzuba/ech-content/git/refs/heads/<ветка>`. Удалять только ветки из этого списка и только начинающиеся с `rejected/`.
-7. `stuck` не пуст: обновить Issue застрявших (раздел 4). `next` пуст: закончить запуск.
+7. Если есть `stuck` или `needs_specialist`, обновить Issue застрявших по разделу 4 до проверки `next`. Если оба списка пусты, убрать предыдущие отметки `needs_specialist` из открытого Issue, если они есть. Остальные отметки при такой очистке сохранить. Если `next` пуст, закончить запуск.
 
 ## 2. Рабочий клон одного клиента
 
@@ -39,4 +39,6 @@
 
 ## 4. Issue застрявших
 
-Одно открытое Issue в `ech-content` с заголовком «Очередь: нужен человек» (нет: создать). Тело заменяется целиком: дата, строка на клиента `slug: код` из `stuck` очереди и коды этого запуска (`injected`, `needs_opus`, `reject_failed`). Без текста клиента. Пустой `stuck` и нет своих кодов: тело «пусто», Issue не закрывать. Его читает координатор проекта.
+Одно открытое Issue в `ech-content` с заголовком «Очередь: нужен человек». Если есть коды и Issue нет, создать его. При обновлении записать дату и по одной строке на клиента в формате `slug: код`. Собрать вместе коды из списков `stuck` и `needs_specialist` и коды этого запуска (`injected`, `needs_opus`, `reject_failed`). Если кодов у клиента несколько, перечислить их в одной строке. Без текстов клиента, роли специалиста и тем. Если строк не осталось, написать «пусто». Issue не закрывать. Его читает координатор проекта.
+
+`needs_specialist` означает, что для части ненаписанных статей в брифе не указана роль специалиста. Не подбирать роль самостоятельно, не менять бриф и пометки тем. Ожидание не считается отказом. Если `next` у того же клиента указывает на `articles`, брать только темы, которые выдаст штатный `prepare`.

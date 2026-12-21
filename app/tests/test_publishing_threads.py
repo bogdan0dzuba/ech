@@ -198,10 +198,11 @@ def test_wrong_marker_and_raw_link_never_sent():
     adapter.close()
 
 
-def test_channel_extension_does_not_enable_import_registry():
+def test_channel_extension_matches_import_registry():
     from echo_api.publishing.base import CHANNEL_RE
 
-    assert not CHANNEL_RE.fullmatch("threads")
+    assert CHANNEL_RE.fullmatch("threads")
+    assert not CHANNEL_RE.fullmatch("threads-other")
     assert item().channel == "threads"
     with pytest.raises(ValueError):
         item(channel="other")

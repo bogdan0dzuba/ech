@@ -122,7 +122,7 @@ export default function Settings() {
       <PublishingCard />
       <TelegramAccess key={`${me.client.id}:${me.membership_role}:${Boolean(me.support)}`} />
       <ThreadsAccess />
-      <VkAccess key={`${me.client.id}:${me.membership_role}:${Boolean(me.support)}`} />
+      <VkAccess key={`vk:${me.client.id}:${me.membership_role}:${Boolean(me.support)}`} />
       {me.site && <BlogConnect />}
       <SessionsCard />
       <section className="card stack" aria-labelledby="ya-h">

@@ -10,7 +10,10 @@
   - новая таблица (op.create_table), индексы, UNIQUE, CHECK и внешние ключи на таблицах, созданных этой же миграцией;
   - новая колонка существующей таблицы (op.add_column): допускает NULL или имеет постоянное значение по умолчанию;
   - на существующей таблице CHECK, индекс, UNIQUE и внешний ключ только по колонкам, добавленным этой же миграцией:
-    прежний код их не пишет, поэтому его вставки и правки ограничение не заденет.
+    прежний код их не пишет. CHECK еще и вычисляется на значениях, которые колонки получат от прежнего кода (NULL или
+    значение по умолчанию): отвергает их, значит, ручной выкат, иначе вставки прежнего кода остановятся;
+  - внешний ключ только с ON DELETE CASCADE или SET NULL (у существующей таблицы только SET NULL): иначе прежний код не
+    сможет удалить строку, на которую ссылается новая.
 Что всегда ждет человека: удаление, переименование и смена типа (drop_*, alter_column, rename_table), любой SQL текстом
 (op.execute, get_bind, bulk_insert: в том числе перенос, правка и удаление данных), ограничения и индексы по прежним
 колонкам, ON DELETE CASCADE у существующей таблицы, правка или удаление уже существующего файла миграции.
@@ -19,8 +22,10 @@
 Это защита от ошибки, а не от автора с правом записи: содержание миграции проверяют две приемки полного уровня.
 """
 import ast
+import io
 import re
 import sys
+import tokenize
 
 # Единственное место, где новый файл миграции может быть добавляющим; env.py, шаблон и остальное в app/migrations/ вручную
 VERSION_RE = re.compile(r"^app/migrations/versions/[0-9]{4}_[a-z0-9_]{1,80}\.py$")
@@ -44,15 +49,23 @@ TYPE_KW = {"length", "timezone", "precision", "scale", "asdecimal", "as_uuid", "
 COLUMN_KW = {"nullable", "server_default", "comment"}
 NEW_TABLE_COLUMN_KW = COLUMN_KW | {"primary_key", "autoincrement", "unique", "index"}
 FK_KW = {"name", "ondelete"}
-ONDELETE = {None, "CASCADE", "SET NULL", "RESTRICT", "NO ACTION"}
 
-# Условие CHECK и WHERE на существующей таблице: кроме новых колонок допустимы только эти слова
-SQL_WORDS = {"and", "or", "not", "is", "null", "in", "between", "true", "false", "distinct", "from"}
-SQL_FUNCS = {"length", "char_length", "lower", "upper", "btrim"}
-SQL_TOKEN = re.compile(r"\s+|(?P<str>'[^']*')|(?P<num>\d+(?:\.\d+)?)|(?P<word>[A-Za-z_][A-Za-z0-9_]*)"
-                       r"|(?P<sym><=|>=|<>|!=|[=<>(),~])")
+TEXT_TYPES = {"sa.String", "sa.Text", "sa.Unicode", "sa.UnicodeText"}
+INT_TYPES = {"sa.SmallInteger", "sa.Integer", "sa.BigInteger"}
+BOOL_TEXT = {"true": True, "t": True, "1": True, "false": False, "f": False, "0": False}
+
+# Условие CHECK и WHERE на существующей таблице (Condition): слова SQL, которые не могут быть именем колонки. Вторая
+# строка: без кавычек PostgreSQL читает их как функцию, даже если такая колонка есть
+SQL_WORDS = {"and", "or", "not", "is", "null", "in", "between", "true", "false", "distinct", "from",
+             "user", "current_user", "session_user", "system_user", "current_role", "current_catalog", "current_schema",
+             "current_date", "current_time", "current_timestamp", "localtime", "localtimestamp"}
+SQL_TOKEN = re.compile(r"\s*(?:(?P<str>'[^']*')|(?P<num>\d+)(?![\w.])|(?P<word>[A-Za-z_][A-Za-z0-9_]*)"
+                       r"|(?P<sym><=|>=|<>|!=|[=<>(),~]))")
 # sa.text() в значении по умолчанию новой колонки существующей таблицы: только постоянная (без переписывания таблицы)
 CONST_DEFAULT = re.compile(r"^(?:'[^'\\]*'(?:::[a-z]+)?|-?\d+(?:\.\d+)?|true|false|now\(\))$", re.I)
+
+
+UNKNOWN = object()  # значение по умолчанию есть, но здесь не вычисляется
 
 
 class Manual(Exception):
@@ -98,24 +111,166 @@ def sql_closed(text):
     return depth == 0
 
 
-def only_new_columns(text, columns):
-    """Условие (уже проверенное sql_closed) использует только колонки columns, простые сравнения и SQL_FUNCS."""
-    pos, seen = 0, False
-    while pos < len(text):
-        m = SQL_TOKEN.match(text, pos)
-        if not m:
-            return False
-        word = m.group("word")
-        if word:
-            if word in columns:
-                seen = True
-            elif word.lower() in SQL_FUNCS:
-                if not text[m.end():].lstrip().startswith("("):
-                    return False
-            elif word.lower() not in SQL_WORDS:
-                return False
-        pos = m.end()
-    return seen
+class Condition:
+    """Условие SQL на значениях новых колонок, какими их оставит прежний код: NULL или значение по умолчанию.
+
+    Понимает только малую часть SQL с однозначным для PostgreSQL порядком (одно сравнение на уровень скобок) и строгими
+    типами; все прочее это Manual. Логика трехзначная: None это NULL.
+    """
+
+    def __init__(self, node, text, columns):
+        self.node, self.columns, self.used = node, columns, False
+        self.tokens, pos, text = [], 0, text.strip()
+        while pos < len(text):
+            m = SQL_TOKEN.match(text, pos)
+            self.need(m, "не разобрано")
+            self.tokens.append((m.lastgroup, m.group(m.lastgroup)))
+            pos = m.end()
+        self.i = 0
+
+    def need(self, cond, msg):
+        need(cond, self.node, "условие по новым колонкам: %s" % msg)
+
+    def value(self):
+        v = self.either()
+        self.need(self.i == len(self.tokens), "не разобрано")
+        self.need(v is None or isinstance(v, bool), "не логическое")
+        self.need(self.used, "нет новых колонок")
+        return v
+
+    # --- чтение ---
+    def take(self, *words):
+        """Следующий знак или слово из words (строчными), если он там стоит; иначе None и позиция прежняя."""
+        if self.i < len(self.tokens):
+            kind, val = self.tokens[self.i]
+            if kind in ("word", "sym") and val.lower() in words:
+                self.i += 1
+                return val.lower()
+        return None
+
+    def expect(self, word):
+        self.need(self.take(word), "не разобрано")
+
+    def logical(self, v):
+        self.need(v is None or isinstance(v, bool), "не логическое")
+        return v
+
+    def either(self):
+        v = self.both()  # одиночное значение: тип проверит тот, кто его использует
+        while self.take("or"):
+            a, b = self.logical(v), self.logical(self.both())
+            v = True if a is True or b is True else (None if a is None or b is None else False)
+        return v
+
+    def both(self):
+        v = self.negation()
+        while self.take("and"):
+            a, b = self.logical(v), self.logical(self.negation())
+            v = False if a is False or b is False else (None if a is None or b is None else True)
+        return v
+
+    def negation(self):
+        if self.take("not"):
+            return self.invert(self.logical(self.negation()))
+        return self.predicate()
+
+    @staticmethod
+    def invert(v):
+        return None if v is None else not v
+
+    def predicate(self):
+        a = self.primary()
+        if self.take("is"):
+            no = bool(self.take("not"))
+            if self.take("distinct"):
+                self.expect("from")
+                b = self.primary()
+                r = (a is not b) if a is None or b is None else not self.equal(a, b)
+            else:
+                word = self.take("null", "true", "false")
+                self.need(word, "не разобрано")
+                r = a is None if word == "null" else self.logical(a) is (word == "true")
+            return not r if no else r
+        no = bool(self.take("not"))
+        if self.take("in"):
+            self.expect("(")
+            found = [self.equal(a, self.primary())]
+            while self.take(","):
+                found.append(self.equal(a, self.primary()))
+            self.expect(")")
+            r = True if True in found else (None if None in found else False)
+            return self.invert(r) if no else r
+        if self.take("between"):
+            low = self.primary()
+            self.expect("and")
+            x, y = self.less(low, a, True), self.less(a, self.primary(), True)
+            r = False if x is False or y is False else (None if x is None or y is None else True)
+            return self.invert(r) if no else r
+        self.need(not no, "не разобрано")
+        op = self.take("=", "<>", "!=", "<", ">", "<=", ">=", "~")
+        if op is None:
+            return a
+        b = self.primary()
+        if op == "~":
+            self.need(a is None, "регулярное выражение на значении по умолчанию")
+            return None
+        if op in ("=", "<>", "!="):
+            r = self.equal(a, b)
+            return r if op == "=" else self.invert(r)
+        return self.less(a, b, op == "<=") if op in ("<", "<=") else self.less(b, a, op == ">=")
+
+    def equal(self, a, b):
+        if a is None or b is None:
+            return None
+        self.need(type(a) is type(b), "сравнение разных типов")
+        return a == b
+
+    def less(self, a, b, or_equal):
+        if a is None or b is None:
+            return None
+        self.need(type(a) is int and type(b) is int, "порядок не чисел")  # порядок строк зависит от базы
+        return a <= b if or_equal else a < b
+
+    def primary(self):
+        if self.take("("):
+            v = self.either()
+            self.expect(")")
+            return v
+        self.need(self.i < len(self.tokens), "не разобрано")
+        kind, val = self.tokens[self.i]
+        self.i += 1
+        if kind == "num":
+            return int(val)
+        if kind == "str":
+            return val[1:-1]
+        self.need(kind == "word", "не разобрано")
+        word = val.lower()  # без кавычек PostgreSQL читает имя строчными
+        if word in ("null", "true", "false"):
+            return {"null": None, "true": True, "false": False}[word]
+        if self.take("("):
+            return self.function(word)
+        self.need(word not in SQL_WORDS and word in self.columns, "прежняя колонка или неизвестное имя %s" % val)
+        self.used = True
+        v = self.columns[word]
+        self.need(v is not UNKNOWN, "значение по умолчанию %s не вычисляется" % val)
+        return v
+
+    def function(self, name):
+        args = [self.either()]
+        while self.take(","):
+            args.append(self.either())
+        self.expect(")")
+        self.need(name in ("length", "char_length", "lower", "upper", "btrim"), "функция %s" % name)
+        self.need(len(args) == 1 or (name == "btrim" and len(args) == 2), "функция %s" % name)
+        self.need(all(a is None or isinstance(a, str) for a in args), "функция %s не от строки" % name)
+        if None in args:
+            return None
+        if name in ("length", "char_length"):
+            return len(args[0])
+        if name == "btrim":
+            return args[0].strip(args[1] if len(args) == 2 else " ")
+        self.need(args[0].isascii(), "регистр зависит от базы")
+        return args[0].lower() if name == "lower" else args[0].upper()
 
 
 class Checker:
@@ -124,7 +279,8 @@ class Checker:
         self.consts = {}
         self.type_helpers = {}
         self.new_tables = set()   # (схема, таблица), созданные этой миграцией
-        self.added = {}           # (схема, таблица) -> {колонка: есть ли значение по умолчанию}
+        self.added = {}           # (схема, таблица) -> {колонка: что в ней оставит прежний код} (None: NULL)
+        self.not_null = {}        # новая таблица -> колонки NOT NULL
 
     # --- модуль ---
     def run(self):
@@ -270,13 +426,14 @@ class Checker:
         kw = keywords(call, FK_KW, "ForeignKey")
         need(len(call.args) == 1, call, "ForeignKey")
         self.string(call.args[0], "ForeignKey")
-        self.fk_kw(call, kw, new_table)
+        return self.fk_kw(call, kw, new_table)
 
     def fk_kw(self, call, kw, new_table):
         if "name" in kw:
             self.string(kw["name"], "имя внешнего ключа")
         od = self.const(kw["ondelete"], "ondelete") if "ondelete" in kw else None
-        need(od in ONDELETE, call, "ondelete %r" % (od,))
+        need(od in ("CASCADE", "SET NULL"), call, "внешний ключ без ON DELETE CASCADE или SET NULL (прежний код не сможет "
+             "удалить строку, на которую ссылается новая)")
         need(new_table or od != "CASCADE", call, "ON DELETE CASCADE у существующей таблицы (удалит прежние строки)")
         return od
 
@@ -287,17 +444,18 @@ class Checker:
         need(len(node.args) >= 2, node, "колонка без имени или типа")
         name = self.string(node.args[0], "имя колонки")
         self.column_type(node.args[1])
+        for k in ("primary_key", "unique", "index"):
+            self.flag(kw, k, False)
+        nullable = self.flag(kw, "nullable", not self.flag(kw, "primary_key", False))
         fks = node.args[2:]
         for fk in fks:
             need(isinstance(fk, ast.Call) and dotted(fk.func) == "sa.ForeignKey", fk, "колонка %s: не ForeignKey" % name)
-            self.foreign_key(fk, new_table)
-        for k in ("primary_key", "unique", "index"):
-            self.flag(kw, k, False)
+            need(self.foreign_key(fk, new_table) != "SET NULL" or nullable, fk,
+                 "колонка %s: ON DELETE SET NULL при NOT NULL" % name)
         if "autoincrement" in kw:
             need(self.const(kw["autoincrement"], "autoincrement") in (True, False, "auto"), node, "autoincrement")
         if "comment" in kw:
             self.string(kw["comment"], "comment")
-        nullable = self.flag(kw, "nullable", True)
         default = "server_default" in kw and not (
             isinstance(kw["server_default"], ast.Constant) and kw["server_default"].value is None)
         if new_table:
@@ -309,7 +467,33 @@ class Checker:
                 self.constant_default(kw["server_default"])
             need(nullable or default, node, "колонка %s: NOT NULL без значения по умолчанию" % name)
             need(not (fks and default), node, "колонка %s: внешний ключ со значением по умолчанию" % name)
-        return name, default
+            if default:
+                kind = node.args[1].func if isinstance(node.args[1], ast.Call) else node.args[1]
+                return name, nullable, self.default_value(dotted(kind), kw["server_default"])
+        return name, nullable, None
+
+    def default_value(self, type_name, node):
+        """Значение по умолчанию как значение Python; UNKNOWN, если тип или запись не из простых."""
+        if isinstance(node, ast.Call):
+            name = dotted(node.func)
+            if name in ("sa.false", "sa.true"):
+                return name == "sa.true" if type_name == "sa.Boolean" else UNKNOWN
+            if name != "sa.text":
+                return UNKNOWN
+            text = self.sql(node, "server_default").strip()
+            quoted = re.fullmatch(r"'([^']*)'", text)
+            if not quoted and type_name in TEXT_TYPES:
+                return UNKNOWN
+            text = quoted.group(1) if quoted else text
+        else:
+            text = self.const(node, "server_default")
+        if type_name in TEXT_TYPES:
+            return text
+        if type_name in INT_TYPES and re.fullmatch(r"-?[0-9]{1,18}", text):
+            return int(text)
+        if type_name == "sa.Boolean":
+            return BOOL_TEXT.get(text.lower(), UNKNOWN)
+        return UNKNOWN
 
     def new_table_default(self, node):
         if isinstance(node, ast.Call) and dotted(node.func) == "sa.text":
@@ -317,11 +501,16 @@ class Checker:
         else:
             self.constant_default(node)
 
-    def table_element(self, node):
+    def table_element(self, node, not_null, set_null):
+        """not_null и set_null: колонки NOT NULL и колонки внешних ключей ON DELETE SET NULL этой таблицы."""
         need(isinstance(node, ast.Call), node, "create_table: элемент не разобран")
         name = dotted(node.func)
         if name == "sa.Column":
-            self.column(node, True)
+            column, nullable, _ = self.column(node, True)
+            if not nullable:
+                not_null.add(column)
+            if any(self.foreign_key(fk, True) == "SET NULL" for fk in node.args[2:]):
+                set_null.add(column)
         elif name == "sa.CheckConstraint":
             kw = keywords(node, {"name"}, name)
             need(len(node.args) == 1, node, name)
@@ -330,15 +519,17 @@ class Checker:
         elif name in ("sa.PrimaryKeyConstraint", "sa.UniqueConstraint"):
             kw = keywords(node, {"name"}, name)
             need(node.args, node, name)
-            for a in node.args:
-                self.string(a, name)
+            cols = [self.string(a, name) for a in node.args]
+            if name == "sa.PrimaryKeyConstraint":
+                not_null.update(cols)
             self.opt_name(kw)
         elif name == "sa.ForeignKeyConstraint":
             kw = keywords(node, FK_KW, name)
             need(len(node.args) == 2, node, name)
-            self.names(node.args[0], name)
+            cols = self.names(node.args[0], name)
             self.names(node.args[1], name)
-            self.fk_kw(node, kw, True)
+            if self.fk_kw(node, kw, True) == "SET NULL":
+                set_null.update(cols)
         else:
             raise Manual(node, "create_table: элемент %s" % (name or "не разобран"))
 
@@ -371,16 +562,22 @@ class Checker:
         kw = keywords(call, {"schema"}, "op.create_table")
         need(call.args, call, "op.create_table без имени")
         table = self.string(call.args[0], "op.create_table")
+        not_null, set_null = set(), set()
         for el in call.args[1:]:
-            self.table_element(el)
-        self.new_tables.add((self.schema(kw), table))
+            self.table_element(el, not_null, set_null)
+        need(not not_null & set_null, call, "ON DELETE SET NULL при NOT NULL: %s" % ", ".join(sorted(not_null & set_null)))
+        key = (self.schema(kw), table)
+        self.new_tables.add(key)
+        self.not_null[key] = not_null
 
     def op_add_column(self, call):
         kw = keywords(call, {"schema"}, "op.add_column")
         need(len(call.args) == 2, call, "op.add_column: параметры")
         key = (self.schema(kw), self.string(call.args[0], "op.add_column"))
-        name, default = self.column(call.args[1], key in self.new_tables)
+        name, nullable, default = self.column(call.args[1], key in self.new_tables)
         self.added.setdefault(key, {})[name] = default
+        if key in self.new_tables and not nullable:
+            self.not_null[key].add(name)
 
     def new_columns_only(self, call, key, cols, what, no_default=False):
         """Ограничение или индекс существующей таблицы держится только на колонках этой же миграции."""
@@ -388,7 +585,7 @@ class Checker:
         old = [c for c in cols if c not in added]
         need(not old, call, "%s на существующей таблице %s по прежней колонке %s" % (what, key[1], ", ".join(old[:5])))
         if no_default:
-            need(not any(added[c] for c in cols), call,
+            need(all(added[c] is None for c in cols), call,
                  "%s на существующей таблице %s: у колонки есть значение по умолчанию" % (what, key[1]))
 
     def op_create_index(self, call):
@@ -409,7 +606,7 @@ class Checker:
             return
         self.new_columns_only(call, key, self.names(call.args[2], what), what, no_default=unique)
         if where is not None:
-            need(only_new_columns(where, self.added[key]), call, "%s: условие не только по новым колонкам" % what)
+            Condition(call, where, self.added[key]).value()
 
     def op_create_unique_constraint(self, call):
         what = "op.create_unique_constraint"
@@ -428,8 +625,9 @@ class Checker:
         self.string(call.args[0], what)
         key = (self.schema(kw), self.string(call.args[1], what))
         text = self.sql(call.args[2], what)
-        need(key in self.new_tables or only_new_columns(text, self.added.get(key, {})), call,
-             "%s на существующей таблице %s не только по новым колонкам" % (what, key[1]))
+        if key not in self.new_tables:
+            need(Condition(call, text, self.added.get(key, {})).value() is not False, call,
+                 "%s: %s отвергнет строки прежнего кода (новые колонки в них NULL или по умолчанию)" % (what, key[1]))
 
     def op_create_foreign_key(self, call):
         what = "op.create_foreign_key"
@@ -442,15 +640,22 @@ class Checker:
         cols = self.names(call.args[3], what)
         self.names(call.args[4], what)
         new = key in self.new_tables
-        self.fk_kw(call, {k: v for k, v in kw.items() if k == "ondelete"}, new)
-        if not new:
+        od = self.fk_kw(call, {k: v for k, v in kw.items() if k == "ondelete"}, new)
+        if new:
+            need(od != "SET NULL" or not self.not_null[key] & set(cols), call, "%s: ON DELETE SET NULL при NOT NULL" % what)
+        else:
             self.new_columns_only(call, key, cols, what, no_default=True)
 
 
 def reasons(source):
-    """Причины, по которым миграцию выкатывает человек; пустой список: только добавляющие операции."""
+    """Причины, по которым миграцию выкатывает человек; пустой список: только добавляющие операции.
+
+    source: байты файла, как их прочитает Python на сервере (строка кодируется в UTF-8)."""
     try:
-        tree = ast.parse(source)
+        data = source.encode("utf-8") if isinstance(source, str) else source
+        # другая кодировка в шапке файла показала бы Python не тот текст, который видят приемки
+        need(tokenize.detect_encoding(io.BytesIO(data).readline)[0] == "utf-8", None, "кодировка файла не UTF-8")
+        tree = ast.parse(data)
         Checker(tree).run()
     except Manual as e:
         return ["строка %d: %s" % (e.line, clean(str(e)))]
@@ -467,7 +672,7 @@ def clean(text):
 def main(argv):
     bad = 0
     for path in argv:
-        with open(path, encoding="utf-8") as f:
+        with open(path, "rb") as f:
             why = reasons(f.read())
         print("%s: %s" % (path, "; ".join(why) if why else "только добавляющие операции"))
         bad = bad or bool(why)

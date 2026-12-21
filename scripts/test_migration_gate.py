@@ -54,7 +54,7 @@ class RealMigrations(unittest.TestCase):
                           ("0049", "op.execute"),        # перенос данных
                           ("0069", "op.execute"),        # UPDATE прежних строк
                           ("0076", "NEW_REASONS"),       # вычисляемый текст и замена CHECK
-                          ("0092", "service_package"),   # CHECK с прежней колонкой started_on
+                          ("0092", "started_on"),        # CHECK с прежней колонкой started_on
                           ("0101", "op.execute")):       # функции и триггеры текстом
             why = self.reasons(num)
             self.assertEqual(len(why), 1, num)
@@ -114,7 +114,19 @@ class Additive(unittest.TestCase):
     def test_constants_and_type_helper(self):
         self.ok("op.add_column('client', sa.Column('x', _json(), nullable=True))",
                 "op.create_check_constraint('ck', 'client', RULE)",
-                top="RULE = 'x IS NOT NULL'\n\n\ndef _json():\n    return sa.JSON()\n")
+                top="RULE = 'x IS NULL'\n\n\ndef _json():\n    return sa.JSON()\n")
+
+
+    def test_checks_that_accept_old_code_rows(self):
+        cols = ("op.add_column('t', sa.Column('mode', sa.String(8), server_default='auto', nullable=False))",
+                "op.add_column('t', sa.Column('by', sa.Uuid()))",
+                "op.add_column('t', sa.Column('n', sa.Integer(), server_default=sa.text('5'), nullable=False))",
+                "op.add_column('t', sa.Column('on', sa.Boolean(), server_default='false', nullable=False))",
+                "op.add_column('t', sa.Column('at', sa.DateTime(), server_default=sa.func.now()))")
+        for cond in ("mode IN ('auto', 'hand')", "(mode = 'hand') = (by IS NOT NULL)", "n BETWEEN 1 AND 9 AND NOT by IS NOT NULL",
+                     "MODE = 'auto'", "by ~ '^[a-z]\\\\d$'", "n NOT IN (1, 2) OR mode IS DISTINCT FROM 'auto'",
+                     "by IS NULL OR length(mode) < 0", "btrim(lower(mode)) = 'auto' AND n >= 5 AND n <> 6"):
+            self.ok(*cols, "op.create_check_constraint('ck', 't', \"%s\")" % cond)
 
 
 class Manual(unittest.TestCase):
@@ -203,6 +215,72 @@ class Manual(unittest.TestCase):
                      "op.create_foreign_key('fk', 'client', 'app_user', ['x'], ['id'], ondelete='CASCADE')",
                      "op.create_foreign_key('fk', 'client', 'app_user', ['x', 'id'], ['a', 'b'], ondelete='SET NULL')"):
             self.bad(COL, COL_DEF, line)
+
+    def test_checks_that_reject_old_code_rows(self):
+        # приемка PR 1250, Б1: на пустой таблице миграция проходит, вставки прежнего кода падают
+        cols = ("op.add_column('t', sa.Column('x', sa.Text()))",
+                "op.add_column('t', sa.Column('mode', sa.String(8), server_default='auto', nullable=False))",
+                "op.add_column('t', sa.Column('n', sa.Integer(), server_default='5', nullable=False))",
+                "op.add_column('t', sa.Column('b', sa.Boolean(), server_default='true', nullable=False))",
+                "op.add_column('t', sa.Column('at', sa.DateTime(), server_default=sa.func.now()))",
+                "op.add_column('t', sa.Column('num', sa.Numeric(), server_default='1.5'))",
+                "op.add_column('t', sa.Column('Owner_id', sa.Uuid()))", "op.add_column('t', sa.Column('user', sa.Text()))")
+        self.assertEqual(m.reasons(mig(*cols)), [])
+        for cond, part in (("x IS NOT NULL", "отвергнет"), ("mode IN ('ooo', 'ip')", "отвергнет"),
+                           ("(mode = 'auto') = (x IS NOT NULL)", "отвергнет"), ("n > 5", "отвергнет"),
+                           ("NOT b", "отвергнет"), ("x IS NULL AND n BETWEEN 6 AND 9", "отвергнет"),
+                           ("x IS DISTINCT FROM NULL", "отвергнет"), ("n NOT BETWEEN 1 AND 9", "отвергнет"),
+                           ("Owner_id IS NULL", "Owner_id"), ("user IS NULL", "user"), ("USER IS NULL", "USER"),
+                           ("at IS NOT NULL", "at не вычисляется"), ("num > 1", "num не вычисляется"),
+                           ("mode > 'a'", "порядок"), ("mode <> 5", "разных типов"), ("mode ~ '^a'", "регулярное"),
+                           ("n", "не логическое"), ("n AND b", "не логическое"), ("1 = 1", "нет новых"),
+                           ("x IS NULL = b", "не разобрано"), ("n = 5 = b", "не разобрано"), ("n = 5.0", "не разобрано"),
+                           ("lower(n) = '5'", "не от строки"), ("x IS NULL OR", "не разобрано"),
+                           ("mode = 'a' 'b'", "не разобрано"), ("coalesce(x, 'a') = 'a'", "coalesce")):
+            self.bad(*cols, "op.create_check_constraint('ck', 't', \"%s\")" % cond, part=part)
+
+    def test_foreign_keys_that_block_old_code_deletes(self):
+        for fk in ("sa.ForeignKey('client.id')", "sa.ForeignKey('client.id', ondelete='RESTRICT')",
+                   "sa.ForeignKey('client.id', ondelete='NO ACTION')", "sa.ForeignKey('client.id', ondelete='SET DEFAULT')"):
+            self.bad("op.create_table('z', sa.Column('c', sa.Uuid(), %s))" % fk, part="ON DELETE")
+            self.bad("op.add_column('client', sa.Column('c', sa.Uuid(), %s))" % fk, part="ON DELETE")
+        self.bad("op.create_table('z', sa.Column('c', sa.Uuid()), sa.ForeignKeyConstraint(['c'], ['client.id']))",
+                 part="ON DELETE")
+        self.bad(NEW, "op.create_foreign_key('fk', 't_new', 'client', ['id'], ['id'])", part="ON DELETE")
+
+    def test_set_null_on_not_null_column(self):
+        for line in ("op.create_table('z', sa.Column('c', sa.Uuid(), sa.ForeignKey('client.id', ondelete='SET NULL'),"
+                     " nullable=False))",
+                     "op.create_table('z', sa.Column('c', sa.Uuid(), sa.ForeignKey('client.id', ondelete='SET NULL'),"
+                     " primary_key=True))",
+                     "op.create_table('z', sa.Column('c', sa.Uuid(), sa.ForeignKey('client.id', ondelete='SET NULL')),"
+                     " sa.PrimaryKeyConstraint('c'))",
+                     "op.create_table('z', sa.Column('c', sa.Uuid(), nullable=False), sa.Column('d', sa.Uuid()),"
+                     " sa.ForeignKeyConstraint(['c', 'd'], ['x.a', 'x.b'], ondelete='SET NULL'))",
+                     "op.create_foreign_key('fk', 't_new', 'client', ['id'], ['id'], ondelete='SET NULL')"):
+            self.bad(NEW, line, part="SET NULL при NOT NULL")
+        self.bad(NEW, "op.add_column('t_new', sa.Column('q', sa.Uuid(), nullable=False))",
+                 "op.create_foreign_key('fk', 't_new', 'client', ['q'], ['id'], ondelete='SET NULL')", part="NOT NULL")
+        self.bad(NEW, "op.add_column('t_new', sa.Column('q', sa.Uuid(), sa.ForeignKey('client.id', ondelete='SET NULL'),"
+                 " nullable=False))", part="NOT NULL")
+
+    def test_foreign_key_on_new_column_with_default(self):
+        # прежний код запишет значение по умолчанию, которого может не быть в чужой таблице
+        self.bad(COL_DEF, "op.create_foreign_key('fk', 'client', 'app_user', ['y'], ['id'], ondelete='SET NULL')",
+                 part="по умолчанию")
+
+    def test_unique_on_new_column_with_default(self):
+        # вторая вставка прежнего кода повторит значение по умолчанию
+        self.bad(COL_DEF, "op.create_unique_constraint('uq', 'client', ['y'])", part="по умолчанию")
+
+    def test_source_encoding(self):
+        src = mig(NEW)
+        self.assertEqual(m.reasons(("# coding: utf-8\n" + src).encode()), [])
+        for name in ("raw_unicode_escape", "latin-1", "cp1251", "no-such-codec"):
+            self.assertTrue(m.reasons(("# coding: %s\n" % name + src).encode()), name)
+        hidden = "# coding: raw_unicode_escape\n" + src.replace("def upgrade() -> None:\n", (
+            "def upgrade() -> None:\n    # \\u000a    op.drop_table('client')\n"))
+        self.assertIn("кодировка", m.reasons(hidden.encode())[0])
 
     def test_same_name_in_other_schema_is_not_new(self):
         self.bad(NEW, "op.create_index('ix', 't_new', ['n'], schema='finance')")

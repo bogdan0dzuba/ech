@@ -65,6 +65,7 @@ class FakeApi:
         self.fail = set()
         self.calls = []
         self.contents = {}  # "путь?ref=sha" -> ответ contents API
+        self.history = {}  # путь -> коммиты файла (по умолчанию один: добавлен и не правился)
 
     def add_migrations(self, a, b, *extra, **texts):
         """Сравнение a...b с новыми файлами миграций name=текст (status added) и прочими путями extra."""
@@ -99,6 +100,10 @@ class FakeApi:
             return self.cmp[key]
         if path.startswith("repos/%s/contents/" % REPO):
             return self.contents[path.split("/contents/")[1]]
+        if path.startswith("repos/%s/commits?path=" % REPO):
+            name, rest = path.split("?path=")[1].split("&", 1)
+            assert rest == "sha=%s&per_page=2" % B, path
+            return self.history.get(name, [{"sha": B}])
         raise AssertionError("неожиданный запрос " + path)
 
 
@@ -295,6 +300,16 @@ class GateTests(unittest.TestCase):
         self.api.add_migrations(A, B, _0200_a=ADDITIVE)
         self.api.fail.add("/contents/")
         self.assertManual(self.decide(), "не удалось прочитать файл")
+
+    def test_migration_edited_after_merge_stops(self):
+        # прошлый выкат мог упасть после миграции: прежний текст применен, правку alembic не повторит
+        path = VERSIONS + "0200_a.py"
+        self.api.add_migrations(A, B, _0200_a=ADDITIVE)
+        self.api.history[path] = [{"sha": B}, {"sha": C}]
+        self.assertManual(self.decide(), "правили после слияния")
+        for answer in ([], {}, None):
+            self.api.history[path] = answer
+            self.assertManual(self.decide(), "не удалось прочитать файл")
 
     def test_additive_migration_keeps_other_stops(self):
         self.api.add_migrations(A, B, _0200_a=ADDITIVE)
@@ -641,6 +656,7 @@ class CliTests(unittest.TestCase):
         # скрипт целиком, обе стадии: добавляющая миграция выкатывается, с удалением нет
         name = VERSIONS + "0200_x.py"
         self.put("compare_%s...%s" % (A, B), {"status": "ahead", "files": [{"filename": name, "status": "added"}]})
+        self.put("commits?path=" + name, [{"sha": B}])
         for text, want in ((ADDITIVE, (0, "true")), (DESTRUCTIVE, (1, "false"))):
             self.put("contents_%s?ref=%s" % (name, B), content(text))
             for stage in ("verify", "deploy"):

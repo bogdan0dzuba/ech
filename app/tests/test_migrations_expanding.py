@@ -137,4 +137,4 @@ def test_busy_table_stops_migration_without_changes():
 
 def test_default_lock_timeout_is_set():
     src = (VERSIONS.parent / "env.py").read_text(encoding="utf-8")
-    assert 'LOCK_TIMEOUT = "30s"' in src
+    assert 'LOCK_TIMEOUT = "5s"' in src

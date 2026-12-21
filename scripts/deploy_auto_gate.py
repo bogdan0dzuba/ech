@@ -192,11 +192,21 @@ def compare(api, repo, a, b):
 
 
 def read_file(api, repo, path, sha):
-    """Текст файла из выкатываемого коммита. Не вся вершина main: выкатывается именно sha."""
+    """Байты файла из выкатываемого коммита (не из вершины main: выкатывается именно sha)."""
     d = api("repos/%s/contents/%s?ref=%s" % (repo, path, sha))
     if not isinstance(d, dict) or d.get("type") != "file" or d.get("encoding") != "base64" or not d.get("content"):
         raise RuntimeError("неожиданный ответ")
-    return base64.b64decode(d["content"]).decode("utf-8")
+    return base64.b64decode(d["content"])
+
+
+def edited_after_merge(api, repo, path, sha):
+    """Новый файл миграции в истории main больше чем в одном коммите: его правили после слияния.
+
+    Если прошлый выкат упал после миграции, прежний текст уже применен и alembic не повторит его с правкой."""
+    commits = api("repos/%s/commits?path=%s&sha=%s&per_page=2" % (repo, path, sha))
+    if not isinstance(commits, list) or not commits:
+        raise RuntimeError("неожиданный ответ")
+    return len(commits) > 1
 
 
 def manual_changes(api, repo, sha, files):
@@ -213,6 +223,8 @@ def manual_changes(api, repo, sha, files):
             continue
         try:
             why = migration_gate.reasons(read_file(api, repo, name, sha))
+            if not why and edited_after_merge(api, repo, name, sha):
+                why = ["файл правили после слияния, прежний текст мог быть уже применен"]
         except Exception as e:  # noqa: BLE001 - не прочитали: решает человек
             why = ["не удалось прочитать файл: %s" % migration_gate.clean(str(e))]
         if why:

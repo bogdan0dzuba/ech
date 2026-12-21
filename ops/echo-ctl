@@ -691,7 +691,13 @@ site_blog_decide() {  # stdin: строки «blob путь» вершины ech
   rc=$(site_py decide) || exit 1
   [[ "$rc" == 0 ]] || die "site-blog-decide: python завершился с кодом $rc (подробности в журнале сервера)"
   [[ "$(wc -l < "$sl_work/out")" == 1 && "$(stat -c %s "$sl_work/out")" -le 4194304 ]] || die "site-blog-decide: вывод не одна строка"
-  LC_ALL=C grep -q '^{.*"schema":1}$' "$sl_work/out" || die "site-blog-decide: вывод не того вида"
+  python3 -I -c 'import json, sys
+try:
+    d = json.load(sys.stdin)
+    ok = isinstance(d, dict) and type(d.get("schema")) is int and d["schema"] == 1
+except (ValueError, RecursionError):
+    ok = False
+sys.exit(0 if ok else 1)' < "$sl_work/out" || die "site-blog-decide: вывод не того вида"
   echo "live=$live"
   cat -- "$sl_work/out"
 }

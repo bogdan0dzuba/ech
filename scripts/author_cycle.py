@@ -380,8 +380,10 @@ def next_article_move(work: dict, inp: Input, topic: ga.Topic, cfg: dict, evalua
         if ae.unfixable(findings):
             return Done(reason="rule:" + ",".join(ae.unfixable(findings)))
         if review is None and not errors:
+            # Самую близкую страницу план уже сравнил с темой и решил «новая»: редактору этот вопрос не передается.
+            near = {p[1] for p in at.pages_of(inp.pages) if p[0] == topic.closest}
             call = Call("editor", ae.editor_messages(inp.brief, ga.card_of(topic), article, findings,
-                                                     inp.written[:TITLES_SHOWN]),
+                                                     [t for t in inp.written if t not in near][:TITLES_SHOWN]),
                         ae.EDITOR_MAX_TOKENS, 0)
             continue
         if review is not None and review.verdict == ae.PASS:

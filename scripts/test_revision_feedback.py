@@ -1,7 +1,7 @@
 """Синтетический контракт замечаний без доступа к сети."""
 import unittest
 
-from revision_feedback import feedback
+from revision_feedback import feedback, prepare_revision
 
 
 class FeedbackTest(unittest.TestCase):
@@ -40,6 +40,24 @@ class FeedbackTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "invalid"):
             feedback(context, {**context, "codes": ["front-matter"]},
                      {**context, "codes": ["front-matter"]}, 0)
+
+    def test_prepare_only_changes_target_user_message(self):
+        task = {"client": "shop", "brief_sha": "b" * 12, "topics": [
+            {"slug": "test", "messages": [{"role": "system", "content": "system"},
+                                           {"role": "user", "content": "user"}]},
+            {"slug": "other", "messages": [{"role": "user", "content": "other"}]}]}
+        result = prepare_revision(lambda: task, lambda t: "digest", self.current, self.review, self.verified, 0)
+        self.assertEqual(result["topics"][0]["messages"][0]["content"], "system")
+        self.assertIn("Проверьте", result["topics"][0]["messages"][1]["content"])
+        self.assertEqual(result["topics"][1]["messages"][0]["content"], "other")
+        self.assertEqual(result["digest"], "digest")
+
+    def test_prepare_rejects_changed_brief_or_missing_topic(self):
+        for task in ({"client": "shop", "brief_sha": "e" * 12},
+                     {"client": "shop", "brief_sha": "b" * 12, "topics": []}):
+            with self.subTest(task=task), self.assertRaises(ValueError):
+                prepare_revision(lambda task=task: task, lambda t: "digest",
+                                 self.current, self.review, self.verified, 0)
 
 
 if __name__ == "__main__":

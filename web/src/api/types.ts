@@ -3202,6 +3202,13 @@ export interface TelegramInput {
   consent: boolean;
   consent_version: string;
 }
+export type SocialPlatform = "vk" | "threads";
+export interface SocialAutopost {
+  available: boolean;
+  enabled: boolean;
+  target: string | null;
+  consent_version: string;
+}
 export interface VkAccess {
   available: boolean;
   status: "disconnected" | "choose_group" | "connected" | "needs_action";
@@ -3481,6 +3488,8 @@ export interface Api {
   checkTelegramAccess(): Promise<TelegramAccess>;
   disconnectTelegram(): Promise<{ disconnected: boolean }>;
   /** GET /api/connections/wordpress: статус доступа к WordPress (читают все участники клиента). */
+  getSocialAutopost(platform: SocialPlatform): Promise<SocialAutopost>;
+  setSocialAutopost(platform: SocialPlatform, input: { enabled: boolean; consent_version: string; target: string }): Promise<SocialAutopost>;
   getVkAccess(): Promise<VkAccess>;
   startVkAccess(): Promise<{ url: string }>;
   getVkGroups(): Promise<{ groups: VkGroup[] }>;

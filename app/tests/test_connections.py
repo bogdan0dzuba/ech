@@ -708,7 +708,9 @@ def test_owner_first_login_gets_ordinary_client(web, db, gw, api, monkeypatch):
     assert db.scalar(select(func.count()).select_from(Site)) == 0
     # подключение Метрики у него то же, что у обычных клиентов
     assert me["connections"][0]["status"] == "connected"
-    assert web.post("/api/connections/yandex/discover", headers=H).status_code == 200
+    # админ платформы пишет только с проектом вкладки (A10-01, Issue #623)
+    assert web.post("/api/connections/yandex/discover",
+                    headers={**H, "X-Echo-Project": me["client"]["id"]}).status_code == 200
 
 
 def test_owner_and_other_user_get_the_same_kind_of_client(web, db, gw, monkeypatch):

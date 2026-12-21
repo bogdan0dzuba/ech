@@ -109,7 +109,8 @@ class Additive(unittest.TestCase):
                 "op.create_check_constraint('ck2', 'client', '(x IS NULL) = (y = 0) AND length(x) BETWEEN 1 AND 5')",
                 "op.create_index('ix', 'client', ['x'], unique=True, postgresql_where=sa.text('x IS NOT NULL'))",
                 "op.create_index('ix2', 'client', ['y'])",
-                "op.create_foreign_key('fk', 'client', 'app_user', ['x'], ['id'], ondelete='SET NULL')")
+                "op.add_column('client', sa.Column('v', sa.Uuid()))",
+                "op.create_foreign_key('fk', 'client', 'app_user', ['v'], ['id'], ondelete='SET NULL')")
 
     def test_constants_and_type_helper(self):
         self.ok("op.add_column('client', sa.Column('x', _json(), nullable=True))",
@@ -122,9 +123,12 @@ class Additive(unittest.TestCase):
                 "op.add_column('t', sa.Column('by', sa.Uuid()))",
                 "op.add_column('t', sa.Column('n', sa.Integer(), server_default=sa.text('5'), nullable=False))",
                 "op.add_column('t', sa.Column('on', sa.Boolean(), server_default='false', nullable=False))",
-                "op.add_column('t', sa.Column('at', sa.DateTime(), server_default=sa.func.now()))")
+                "op.add_column('t', sa.Column('at', sa.DateTime(), server_default=sa.func.now()))",
+                "op.add_column('t', sa.Column('yes', sa.Boolean(), server_default=sa.true(), nullable=False))",
+                "op.add_column('t', sa.Column('no', sa.Boolean(), server_default=sa.false(), nullable=False))")
         for cond in ("mode IN ('auto', 'hand')", "(mode = 'hand') = (by IS NOT NULL)", "n BETWEEN 1 AND 9 AND NOT by IS NOT NULL",
                      "MODE = 'auto'", "by ~ '^[a-z]\\\\d$'", "n NOT IN (1, 2) OR mode IS DISTINCT FROM 'auto'",
+                     "mode IN ('ooo', NULL)", "n BETWEEN 5 AND 5", "NOT (NOT by = 'a')", "yes AND NOT no",
                      "by IS NULL OR length(mode) < 0", "btrim(lower(mode)) = 'auto' AND n >= 5 AND n <> 6"):
             self.ok(*cols, "op.create_check_constraint('ck', 't', \"%s\")" % cond)
 
@@ -224,11 +228,17 @@ class Manual(unittest.TestCase):
                 "op.add_column('t', sa.Column('b', sa.Boolean(), server_default='true', nullable=False))",
                 "op.add_column('t', sa.Column('at', sa.DateTime(), server_default=sa.func.now()))",
                 "op.add_column('t', sa.Column('num', sa.Numeric(), server_default='1.5'))",
+                "op.add_column('t', sa.Column('yes', sa.Boolean(), server_default=sa.true()))",
+                "op.add_column('t', sa.Column('no', sa.Boolean(), server_default=sa.false()))",
+                "op.add_column('t', sa.Column('raw', sa.Text(), server_default=sa.text('5')))",
                 "op.add_column('t', sa.Column('Owner_id', sa.Uuid()))", "op.add_column('t', sa.Column('user', sa.Text()))")
         self.assertEqual(m.reasons(mig(*cols)), [])
         for cond, part in (("x IS NOT NULL", "отвергнет"), ("mode IN ('ooo', 'ip')", "отвергнет"),
                            ("(mode = 'auto') = (x IS NOT NULL)", "отвергнет"), ("n > 5", "отвергнет"),
-                           ("NOT b", "отвергнет"), ("x IS NULL AND n BETWEEN 6 AND 9", "отвергнет"),
+                           ("NOT b", "отвергнет"), ("n BETWEEN 6 AND NULL", "отвергнет"),
+                           ("(n BETWEEN 1 AND NULL) IS TRUE", "отвергнет"),
+                           ("yes = false", "отвергнет"), ("no", "отвергнет"), ("raw = 'a'", "raw не вычисляется"),
+                           ("x IS NULL AND n BETWEEN 6 AND 9", "отвергнет"),
                            ("x IS DISTINCT FROM NULL", "отвергнет"), ("n NOT BETWEEN 1 AND 9", "отвергнет"),
                            ("Owner_id IS NULL", "Owner_id"), ("user IS NULL", "user"), ("USER IS NULL", "USER"),
                            ("at IS NOT NULL", "at не вычисляется"), ("num > 1", "num не вычисляется"),
@@ -268,6 +278,49 @@ class Manual(unittest.TestCase):
         # прежний код запишет значение по умолчанию, которого может не быть в чужой таблице
         self.bad(COL_DEF, "op.create_foreign_key('fk', 'client', 'app_user', ['y'], ['id'], ondelete='SET NULL')",
                  part="по умолчанию")
+
+    def test_check_on_set_null_column(self):
+        # приемка PR 1250, З8: удаление пользователя обнулит by, условие не выполнится, удаление не пройдет
+        by = "sa.Column('by', sa.Uuid(), sa.ForeignKey('app_user.id', ondelete='SET NULL'))"
+        pair = "(at IS NULL) = (BY IS NULL)"
+        at = "sa.Column('at', sa.Date())"
+        plain = ("op.create_table('z', %s, sa.Column('by', sa.Uuid()))" % at,
+                 "op.create_foreign_key('fk', 'z', 'app_user', ['by'], ['id'], ondelete='SET NULL')")
+        check = "op.create_check_constraint('ck', 'z', '%s')" % pair
+        for lines in (("op.create_table('z', %s, %s, sa.CheckConstraint('%s'))" % (at, by, pair),),
+                      ("op.create_table('z', %s, sa.Column('by', sa.Uuid()), sa.ForeignKeyConstraint(['by'],"
+                       " ['app_user.id'], ondelete='SET NULL'), sa.CheckConstraint('%s'))" % (at, pair),),
+                      ("op.add_column('z', %s)" % at, "op.add_column('z', %s)" % by, check),
+                      (plain[0], check, plain[1]), (*plain, check)):
+            self.bad(*lines, part="по колонке с ON DELETE SET NULL (by)")
+        # уникальный индекс с условием или выражением: обнуленная колонка даст повтор
+        for tail in ("['at'], unique=True, postgresql_where=sa.text('by IS NULL')",
+                     "[sa.text('coalesce(by, at)')], unique=True"):
+            self.bad(*plain, "op.create_index('ux', 'z', %s)" % tail, part="SET NULL (by)")
+        self.bad("op.add_column('z', %s)" % at, "op.add_column('z', %s)" % by,
+                 "op.create_index('ux', 'z', ['at'], unique=True, postgresql_where=sa.text('by IS NULL'))",
+                 part="SET NULL (by)")
+        for cond in ("z IS NOT NULL", "num_nulls(Z.*) = 0"):  # условие по всей строке
+            self.bad(*plain, "op.create_check_constraint('ck', 'z', '%s')" % cond, part="SET NULL (by)")
+        cascade = by.replace("SET NULL", "CASCADE")
+        for lines in ((plain[0], plain[1].replace("SET NULL", "CASCADE"), check),
+                      ("op.create_table('z', %s)" % at, "op.add_column('z', %s)" % cascade, check),
+                      (*plain, "op.create_index('ix', 'z', [sa.text('coalesce(by, at)')],"
+                               " postgresql_where=sa.text('by IS NULL'))"),
+                      (*plain, "op.create_index('ux', 'z', ['at', 'by'], unique=True)")):
+            self.assertEqual(m.reasons(mig(*lines)), [], lines)
+        other = "op.create_check_constraint('ck', 'z', \"at > '2020-01-01' OR 'by' = 'x'\")"
+        self.assertEqual(m.reasons(mig(*plain, other)), [])
+
+    def test_text_parameter(self):
+        # приемка PR 1250, З6: sa.text читает :слово как параметр, в базе окажется NULL
+        self.bad("op.add_column('t', sa.Column('st', sa.Text(), server_default=':auto'))",
+                 "op.create_check_constraint('ck', 't', \"st = ':auto'\")", part="SQL не разобран")
+        self.bad("op.add_column('t', sa.Column('st', sa.Text(), server_default='\\\\:auto'))",
+                 "op.create_check_constraint('ck', 't', \"st = '\\\\:auto'\")", part="SQL не разобран")
+        self.bad("op.create_table('z', sa.Column('n', sa.Text()), sa.CheckConstraint('n = :n'))", part="SQL не разобран")
+        self.assertEqual(m.reasons(mig(
+            "op.create_table('z', sa.Column('n', sa.Text(), server_default=sa.text(\"'a:b'::text\")))")), [])
 
     def test_unique_on_new_column_with_default(self):
         # вторая вставка прежнего кода повторит значение по умолчанию

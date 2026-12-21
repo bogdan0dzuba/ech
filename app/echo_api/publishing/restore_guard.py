@@ -119,6 +119,12 @@ def is_held(db: Session) -> bool:
     return held is None or bool(held)
 
 
+def held_readonly(db: Session) -> bool:
+    """То же, что is_held, без блокировки строки: для показа состояния, в том числе в сессии READ ONLY."""
+    held = db.execute(text("SELECT hold_since IS NOT NULL FROM publisher_guard WHERE id = 1")).scalar()
+    return held is None or bool(held)
+
+
 def article_key(client_slug: str, slug: str) -> str:
     """Ключ статьи в `restore_unaccepted`: sha256, чтобы имени клиента в служебной таблице не было. Каталог клиента и
     slug статьи не содержат `/`, поэтому разные пары одну строку не дают."""
@@ -131,10 +137,10 @@ def _article_key(db: Session, client_id, slug: str) -> str:
 
 def new_rows_need_check(db: Session, client_id, slug: str, publish_after: datetime | None) -> bool:
     """Для импорта: новая строка публикации во время запрета помечается на сверку (п. 3 описания модуля), а после
-    снятия помечается, если импорт во время запрета статью не принял или ее дата не позже снятия (п. 5). FOR SHARE до конца транзакции импорта: включение
-    запрета (FOR UPDATE) ждет коммита импорта и затем помечает его строки, а импорт, начатый после включения, видит
-    запрет. Без блокировки импорт, начатый до запрета и закоммиченный после, оставлял строку без пометки (приемка
-    «сломай» PR 399, A2)."""
+    снятия помечается, если импорт во время запрета статью не принял или ее дата не позже снятия (п. 5). FOR SHARE до
+    конца транзакции импорта: включение запрета (FOR UPDATE) ждет коммита импорта и затем помечает его строки, а
+    импорт, начатый после включения, видит запрет. Без блокировки импорт, начатый до запрета и закоммиченный после,
+    оставлял строку без пометки (приемка «сломай» PR 399, A2)."""
     row = db.execute(text("SELECT hold_since IS NOT NULL, released_at FROM publisher_guard WHERE id = 1 "
                           "FOR SHARE")).one_or_none()
     if row is None or row[0]:

@@ -9,7 +9,6 @@ depends_on = None
 
 
 def upgrade() -> None:
-    op.drop_constraint("ck_publication_threads_manual", "publication", type_="check")
     op.create_table(
         "social_autopost",
         sa.Column("client_id", sa.Uuid(), sa.ForeignKey("client.id", ondelete="CASCADE"), primary_key=True),
@@ -67,5 +66,3 @@ def downgrade() -> None:
     op.execute("DROP TRIGGER social_autopost_connection_changed ON connection")
     op.execute("DROP FUNCTION invalidate_social_autopost_connection()")
     op.drop_table("social_autopost")
-    op.create_check_constraint("ck_publication_threads_manual", "publication",
-                               "channel <> 'threads' OR mode = 'manual'")

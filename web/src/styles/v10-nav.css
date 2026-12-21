@@ -25,6 +25,11 @@
 .v10-sidebar > .logo, .v10-drawer-head .logo, .v10-brand .logo { font-size: 22px; font-weight: 720; letter-spacing: -.85px; text-decoration: none; white-space: nowrap; }
 .v10-sidebar > .logo { margin: 0 12px 10px; }
 .v10-project { display: grid; gap: 5px; min-width: 0; }
+.v10-sidebar .proj-wrap, .v10-sidebar .proj-form input { min-width: 0; }
+.v10-sidebar .proj-btn { grid-template-columns: minmax(0, 1fr); }
+.v10-sidebar .proj-btn > :not(.proj-caret) { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.v10-sidebar .proj-form { grid-template-columns: minmax(0, 1fr); }
+.v10-sidebar .proj-form .row { flex-wrap: wrap; }
 .v10-site-link {
   display: flex;
   align-items: center;

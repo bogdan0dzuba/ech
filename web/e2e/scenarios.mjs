@@ -232,7 +232,7 @@ export const scenarios = {
     const filledAfter = await page.locator(".cp input, .cp textarea").evaluateAll((els) => els.map((e) => e.value));
     check(JSON.stringify(filledBefore) === JSON.stringify(filledAfter), "текст не вводили");
     await click(page.getByRole("button", { name: "Подтвердить и продолжить" }));
-    await page.getByRole("heading", { name: "Что прочтет ИИ-автор" }).waitFor();
+    await page.getByRole("heading", { name: "Бриф для ИИ-автора" }).waitFor();
     await noOverflow("Проверка брифа");
     await noYo("Проверка брифа");
     await click(page.getByRole("button", { name: "Подтвердить бриф для ИИ" }));
@@ -257,7 +257,8 @@ export const scenarios = {
     await page.getByText(/На сайте нашли изменения: 2/).waitFor();
     check(await page.getByRole("button", { name: "Подтвердить изменения" }).isDisabled(), "без изменений подтверждать нечего");
     check((await page.getByRole("button", { name: "Сохранить раздел" }).count()) === 0, "кнопок «Сохранить раздел» нет");
-    await page.getByRole("button", { name: "Посмотреть" }).click();
+    await page.getByRole("heading", { name: "Бриф для ИИ-автора" }).waitFor();
+    await page.getByRole("button", { name: "Посмотреть", exact: true }).click();
     await page.getByRole("button", { name: "Принять все" }).click();
     await page.getByText("Новых изменений нет.").waitFor();
     await noOverflow("О компании в настройках");
@@ -453,7 +454,7 @@ export const scenarios = {
   },
 
   // Сайт как у Лиды (Astro, раздел /blog/): проба узнает генератор, «Подключить через GitHub» сам сохраняет движок и раздел
-  // и открывает установку приложения GitHub; после подключения без автослияния «Подключение проверено» (решение 911).
+  // и открывает установку приложения GitHub; после подключения без автослияния «Подключено» (решение 911).
   async blogLida({ page, check, go, noOverflow, noYo, shot, start }) {
     await start("connected", "/connect?step=access&mock_site=astro.example");
     await page.locator('[data-blog-connect="action_required"]').waitFor();
@@ -473,7 +474,7 @@ export const scenarios = {
     await go("/connect?step=access&mock_repo=app");
     await page.locator('[data-blog-connect="connected"]').waitFor();
     // PR статей сливает владелец (автослияние не включено): выход статей не обещаем (решение 911, пункт 8)
-    check(await page.getByText("Подключение проверено").first().isVisible(), "статус «Подключение проверено»");
+    check(await page.locator('[data-blog-connect="connected"]').getByText("Подключено", { exact: true }).first().isVisible(), "статус «Подключено»");
     check((await page.getByText("Автопубликация доступна").count()) === 0, "без автослияния «Автопубликация доступна» нет");
     check((await page.locator("[data-auto]").count()) === 0, "после подключения кнопки подключения нет");
     await page.getByRole("button", { name: "Проверить подключение" }).click();
@@ -1452,14 +1453,14 @@ export const scenarios = {
     await projectButton.click();
     check((await projectButton.innerText()).includes("ВентПром"), "текущий проект в карточке");
     await page.getByRole("menuitem", { name: "Добавить сайт" }).click();
-    await page.getByLabel("Название сайта или компании").fill("Лида");
-    await page.getByLabel(/Адрес сайта/).fill("lida-ai.ru");
+    await page.getByLabel("Название сайта или компании").fill("Второй сайт");
+    await page.getByLabel(/Адрес сайта/).fill("second.example");
     await noOverflow("форма нового проекта");
     await shot("14-new-project");
-    await page.getByRole("button", { name: "Создать" }).click();
-    await scope.getByRole("button", { name: /Сайт: Лида/ }).waitFor();
+    await page.getByRole("button", { name: "Создать сайт" }).click();
+    await scope.getByRole("button", { name: /Сайт: Второй сайт/ }).waitFor();
     await projectButton.click();
-    check((await projectButton.innerText()).includes("lida-ai.ru"), "после создания выбран новый проект с сайтом");
+    check((await projectButton.innerText()).includes("second.example"), "после создания выбран новый проект с сайтом");
     check((await page.getByRole("menuitemradio").count()) === 2, "в списке два проекта");
     await noOverflow("список проектов");
     await shot("15-project-switcher");
@@ -1471,7 +1472,7 @@ export const scenarios = {
 
   async mySitesSettings({ page, check, go, start, noOverflow, noYo, shot }) {
     // Только демонстрационный API в браузере. Сценарий запускается для компьютера и телефона.
-    await start("connected", "/settings");
+    await start("connected", "/sites");
     const origin = new URL(page.url()).origin;
     const localOnly = (route) => new URL(route.request().url()).origin === origin ? route.continue() : route.abort();
     await page.route("**/*", localOnly);
@@ -1488,14 +1489,14 @@ export const scenarios = {
       await shot("1047-my-sites-form");
       await sites.getByRole("button", { name: "Создать сайт" }).click();
       await page.getByRole("heading", { name: "second.example", level: 1, exact: true }).waitFor();
-      check(new URL(page.url()).pathname === "/", "открыт обзор клиента second.example");
-      await go("/settings");
+      check(["/", "/overview"].includes(new URL(page.url()).pathname), "открыт обзор клиента second.example");
+      await go("/sites");
       await sites.getByRole("article", { name: "Сайт Второй сайт" }).waitFor();
       check(await sites.getByText("Текущий сайт").isVisible(), "новый сайт выбран");
-      await sites.getByRole("article", { name: "Сайт ВентПром" }).getByRole("button", { name: "Переключиться" }).click();
+      await sites.getByRole("article", { name: "Сайт ВентПром" }).getByRole("button", { name: "Открыть обзор" }).click();
       await page.getByRole("heading", { name: "ventprom.example", level: 1, exact: true }).waitFor();
-      check(new URL(page.url()).pathname === "/", "открыт обзор клиента ventprom.example");
-      await go("/settings");
+      check(["/", "/overview"].includes(new URL(page.url()).pathname), "открыт обзор клиента ventprom.example");
+      await go("/sites");
       await sites.getByRole("article", { name: "Сайт Второй сайт" }).waitFor();
       await sites.getByRole("button", { name: "Добавить сайт" }).click();
       await sites.getByLabel("Название сайта или компании").fill("Дубль");

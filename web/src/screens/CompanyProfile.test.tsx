@@ -189,10 +189,48 @@ describe("«О компании»: экран и шаг мастера (реше
 
   it("противоречие цен решается нажатием, без ввода текста", async () => {
     const { patches } = setup("price_conflict", { wizard: true });
-    expect(await screen.findByText(/На сайте разные цены: 7 500 руб за точку \(страница «Цены»\) и 8 000 руб за точку/)).toBeTruthy();
+    expect(await screen.findByText("На сайте разные цены. Какую использовать?")).toBeTruthy();
     await userEvent.click(screen.getByRole("button", { name: "Не писать цену" }));
     await screen.findByText("Изменения сохранены", undefined, SLOW);
     expect(patches[0].ops).toEqual([{ op: "resolve", field: "price_note", item_id: "i7", value: "none" }]);
+  });
+
+  it("настройки показывают автозаполнение и бриф до основной анкеты", async () => {
+    setup("ready");
+    expect(await screen.findByRole("button", { name: "Заполнить с сайта" })).toBeTruthy();
+    const brief = await screen.findByRole("heading", { name: "Бриф для ИИ-автора" });
+    const main = screen.getByRole("heading", { name: "Главное" });
+    expect(brief.compareDocumentPosition(main) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    const open = screen.getByRole("button", { name: /^(Проверить и подтвердить|Посмотреть) бриф$/ });
+    expect(open.getAttribute("aria-expanded")).toBe("false");
+    await userEvent.click(open);
+    expect(open.getAttribute("aria-expanded")).toBe("true");
+  });
+
+  it("пока согласие на бриф отправляется, «Подтвердить изменения» недоступна", async () => {
+    const approveBriefPublic = vi.fn().mockReturnValue(new Promise(() => {}));
+    const brief = {
+      text: "# Бриф", sha: "abc123def456", full_sha: "a".repeat(64), findings: [], missing: [], ready: true, approved: false,
+      approved_at: null, exported_sha: null, exported_at: null, deletion_pending: false, schema_version: 2, path: null,
+    };
+    setup("ready", { wrap: () => ({ getBriefPublic: vi.fn().mockResolvedValue(brief), approveBriefPublic }) });
+    const confirm = (await screen.findByRole("button", { name: "Подтвердить изменения" })) as HTMLButtonElement;
+    await userEvent.click(await screen.findByRole("button", { name: "Проверить и подтвердить бриф" }));
+    expect(confirm.disabled).toBe(false);
+    await userEvent.click(screen.getByRole("button", { name: "Подтвердить бриф для ИИ" }));
+    expect(confirm.disabled).toBe(true);
+  });
+
+  it("наблюдатель не запускает заполнение с сайта", async () => {
+    setup("ready", { wrap: (api) => ({ me: async () => ({ ...(await api.me())!, membership_role: "observer" as MembershipRole }) }) });
+    expect(await screen.findByRole("heading", { name: "Бриф для ИИ-автора" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Заполнить с сайта" })).toBeNull();
+  });
+
+  it("противоречие цен: у каждого варианта видно само значение", async () => {
+    setup("price_conflict", { wizard: true });
+    expect(await screen.findByText("Вариант 1 · 7 500 руб за точку")).toBeTruthy();
+    expect(screen.getByText("Вариант 2 · 8 000 руб за точку")).toBeTruthy();
   });
 
   it("настройки: «Подтвердить изменения» неактивна без изменений, предложения с сайта принимаются", async () => {

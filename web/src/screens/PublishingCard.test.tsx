@@ -41,6 +41,13 @@ describe("PublishingCard", () => {
     expect(screen.getByText("на сайт: 2, в каждый канал: 1")).toBeTruthy();
   });
 
+  it("сайт указан, публикаций не было: значок говорит только о паузе и не обещает работу", async () => {
+    show("owner", { getPublishing: vi.fn().mockResolvedValue(base) });
+    const badge = await screen.findByText("Паузы нет");
+    expect(badge.className).not.toMatch(/\bok\b/);
+    expect(screen.queryByText("В работе")).toBeNull();
+  });
+
   it("пауза требует причину и отправляет ее", async () => {
     const paused = { ...base, paused: { at: "2026-12-10T10:00:00Z", reason: "ремонт", by: "client" as const } };
     const pausePublishing = vi.fn().mockResolvedValue(paused);

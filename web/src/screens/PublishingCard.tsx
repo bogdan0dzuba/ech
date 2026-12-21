@@ -49,7 +49,7 @@ export function PublishingCard() {
     <section className="card stack" aria-labelledby="pub-h">
       <div className="panel-title">
         <h2 id="pub-h">Публикации</h2>
-        {state && <Badge tone={state.paused ? "warn" : "ok"}>{state.paused ? "На паузе" : "Не на паузе"}</Badge>}
+        {state && <Badge tone={state.paused ? "warn" : undefined}>{state.paused ? "На паузе" : "Паузы нет"}</Badge>}
       </div>
       {error && <Banner kind="crit">{error}</Banner>}
       {!state && !error && <p className="small muted">Загружаем…</p>}

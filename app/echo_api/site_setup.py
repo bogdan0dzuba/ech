@@ -83,7 +83,7 @@ CONSENT = {
 ACCOUNT_CHECKED = "account_checked"
 # в общее согласие не входят, человек отмечает их отдельно
 SEPARATE = ("install_repo", "counter_new", ACCOUNT_CHECKED)
-LINK_ACTIONS = frozenset(("webmaster_add",))  # запуск согласием клиента покрывает только это; счетчику нужен и сотрудник
+LINK_ACTIONS = frozenset(("webmaster_add",))  # запуск согласием клиента: счетчику нужен и сотрудник
 INSTALL = ("install_blog", "install_wordpress", "install_repo")
 
 LEASE = timedelta(minutes=15)  # проход: проба до 33 с, до десяти вызовов Яндекса по 20 с, WordPress или GitHub до 100 с

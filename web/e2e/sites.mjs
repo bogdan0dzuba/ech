@@ -59,9 +59,20 @@ export const siteScenarios = {
     await connect.click();
     const url = new URL(page.url());
     check(url.pathname === "/connect" && url.searchParams.get("step") === "site", "сразу открыт шаг сайта");
-    await page.getByLabel("Адрес сайта", { exact: true }).waitFor();
+    const address = page.getByLabel("Адрес сайта", { exact: true });
+    await address.waitFor();
+    await page.waitForFunction(el => document.activeElement === el, await address.elementHandle());
     await noOverflow("ввод адреса");
     await shot("02-address");
+    await address.fill("ventprom.example");
+    await page.getByRole("button", { name: "Проверить сайт" }).click();
+    await page.getByText(/Определили по коду сайта/).waitFor();
+    await page.getByRole("button", { name: "Дальше" }).click();
+    await heading(page, "Яндекс Метрика").waitFor();
+    await page.goto(new URL("/sites", page.url()).href);
+    await card(page, "ВентПром").getByText(/ventprom\.example/).waitFor();
+    check(await sites(page).getByRole("article").count() === 1, "первый адрес сохранен без второго проекта");
+    await shot("03-connected");
   },
   async clientOneSite({ page, start, check, noOverflow, shot }) {
     await start("connected", "/sites");

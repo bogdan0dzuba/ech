@@ -164,7 +164,10 @@ def test_independent_membership_survives_reassignment_and_cookie_fallback(boss, 
     assert assign(boss, None).status_code == 200
     admin.cookies.set(projects.COOKIE, replacement, path="/")
     assert admin.get("/api/brief", headers={**H, projects.HEADER: replacement}).status_code == 404
-    assert admin.get("/api/me").json()["client"]["id"] == own
+    # По решению 107 устаревший cookie заменяется самым старым доступным проектом.
+    # pid создан до регистрации сотрудника, членство выдано независимо и осталось в силе.
+    assert admin.get("/api/me").json()["client"]["id"] == pid
+    assert admin.get("/api/me", headers={projects.HEADER: own}).json()["client"]["id"] == own
     assert boss.get("/api/brief", headers={**H, projects.HEADER: pid}).status_code == 200
 
 

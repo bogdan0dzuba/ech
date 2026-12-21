@@ -198,7 +198,10 @@ function ActiveHome({ notice }: { notice: { ok: boolean; text: string } | null }
   };
   const pending = briefLoading || (Boolean(me.site) && ((kind === "wordpress" ? wordpress : kind === "repo" ? repo : blogRaw).status === "loading" || pc.status === "loading"));
   const canDecide = isOwner(me) && !me.support;
-  const need = needFromYou(steps, articles, pending, canDecide);
+  const firstSite = !me.site && canDecide;
+  const suggested = needFromYou(steps, articles, pending, canDecide);
+  // Адрес уже запрашиваем отдельной кнопкой в начале обзора.
+  const need = firstSite && suggested && suggested !== "loading" && suggested.stepId === "site" ? null : suggested;
   const sum = connectionsSummary(me, views);
   const mode = launchMode(steps, pending);
   const progress = launchProgress(steps);
@@ -330,10 +333,10 @@ function ActiveHome({ notice }: { notice: { ok: boolean; text: string } | null }
       {notice && <Banner kind={notice.ok ? "info" : "crit"}>{notice.text}</Banner>}
       <EmailNudge compact />
       <div className={`stack-lg home${v10 ? " v10-home" : ""}`}>
-        {!me.site && isOwner(me) && !support && (
+        {firstSite && (
           <section className="card stack" aria-label="Подключение сайта">
             <h2 style={{ fontSize: 18, margin: 0 }}>Подключите сайт</h2>
-            <p className="small muted" style={{ margin: 0 }}>Укажите адрес сайта в текущем проекте.</p>
+            <p className="small muted" style={{ margin: 0 }}>Введите адрес, чтобы начать настройку.</p>
             <div><Link className="btn primary" to="/connect?step=site&guided=1">Подключить сайт</Link></div>
           </section>
         )}

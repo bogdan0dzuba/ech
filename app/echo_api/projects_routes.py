@@ -1,7 +1,7 @@
 """Проекты человека: список, создание, переключение и переименование (Issue #436, решение 107, docs/PROJECTS.md).
 
 Маршруты аккаунта, а не проекта: проект здесь не выбирается заголовком. Идентификатор чужого проекта и несуществующий
-дают одинаковый 404 project_not_found. В режиме «поддержка» все четыре закрыты (403 support_forbidden)."""
+дают одинаковый 404 project_not_found. В режиме «поддержка» маршруты закрыты (403)."""
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
@@ -27,8 +27,8 @@ def _remember(response: Response, project_id, settings: Settings) -> None:
 
 
 def _listing(db: Session, acc: Account, request: Request) -> dict:
-    current_id = _project_of(request, db, acc.user)[0].id if projects.memberships(db, acc.user) else None
-    return {"projects": projects.listing(db, acc.user, current_id), "current": str(current_id) if current_id else None,
+    current_id = _project_of(request, db, acc.user)[0].id
+    return {"projects": projects.listing(db, acc.user, current_id), "current": str(current_id),
             "limit": projects.MAX_OWNED}
 
 

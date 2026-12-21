@@ -439,8 +439,10 @@ def build(db: Session, client_id, user_id, *, delivery: StrategyTopicSet | None 
 
 
 def latest(db: Session, client_id, site: Site) -> Strategy | None:
+    """Последняя версия. Поля читаются из базы заново: версию могли согласовать, пока вызывающий ждал блокировку, а
+    объект сеанса прочитан до нее (1267, С1: система перезаписывала согласование клиента)."""
     return db.scalar(select(Strategy).where(Strategy.client_id == client_id, Strategy.site_id == site.id)
-                     .order_by(Strategy.version.desc()).limit(1))
+                     .order_by(Strategy.version.desc()).limit(1).execution_options(populate_existing=True))
 
 
 def _stale(db: Session, row: Strategy, site: Site, ts: StrategyTopicSet | None, vetoes: dict) -> list:
@@ -644,8 +646,8 @@ def swap(db: Session, client_id, user_id, out_key, in_key) -> None:
     """Явная замена темы плана темой из резерва (приоритет 3 владельца 18.12.2026). Только в актуальном несогласованном
     плане: согласованный план неизменен (хеш согласован), в нем остаются комментарий и отклонение. Если планы согласует
     система, клиент не успел бы заменить тему до согласования, поэтому замена доступна и после: прежний план теряет
-    замененную тему, выбранная войдет в следующую версию. Замененная тема
-    отклоняется клиентом с причиной «заменена», выбранная закрепляется на ее месте (`StrategyTopicPin.slot`), потолок
+    замененную тему, выбранная войдет в следующую версию. Тему, по которой статья уже написана, в этом режиме заменить
+    нельзя: вместо замены вышла бы статья сверх нее. Замененная тема отклоняется клиентом с причиной «заменена», выбранная закрепляется на ее месте (`StrategyTopicPin.slot`), потолок
     статей в месяц и порядок остальных тем не меняются. Новая версия собирается следующим шагом (версия устарела:
     vetoes_changed). Возврат замененной темы отменяет замену."""
     for k in (out_key, in_key):
@@ -658,7 +660,8 @@ def swap(db: Session, client_id, user_id, out_key, in_key) -> None:
     row = latest(db, client_id, site)
     if row is None:
         raise StrategyError("topic_not_found", 404)
-    if row.approved_sha is not None and not auto_approves(db, client_id):
+    auto = auto_approves(db, client_id)
+    if row.approved_sha is not None and not auto:
         raise StrategyError("already_approved")
     vetoes = _vetoes(db, client_id, site)
     if _stale(db, row, site, topic_set_of(db, client_id, site), vetoes):
@@ -673,6 +676,8 @@ def swap(db: Session, client_id, user_id, out_key, in_key) -> None:
         raise StrategyError("topic_not_found", 404)
     if in_key in plan_keys:
         raise StrategyError("already_in_plan")
+    if auto and plan_mod.progress(db, client_id, [by_key[out_key]], True, None, [], list(by_key.values()))[0]["article_id"]:
+        raise StrategyError("already_written")
     if card.get("decision") not in plan_mod.PRESENT or in_key in vetoes:
         raise StrategyError("not_in_reserve")
     out_card = by_key[out_key]

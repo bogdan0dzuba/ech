@@ -264,7 +264,7 @@ export default function PlanMonth({ data, owner, act, busy, held = false }: {
                             <button className="btn ghost sm" disabled={busy} onClick={() => act(() => api.rejectStrategyTopic(t.key, ""))}>
                               Отклонить
                             </button>
-                            {canSwap && (
+                            {canSwap && !(data.auto_approve && item?.article_id) && (
                               <button className="btn ghost sm" disabled={busy} aria-expanded={open === "swap"} onClick={() => setPanel(open === "swap" ? null : { key: t.key, kind: "swap" })}>
                                 Заменить
                               </button>

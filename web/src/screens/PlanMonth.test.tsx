@@ -299,6 +299,12 @@ describe("План месяца клиента", () => {
     await user.click(within(row("b")).getByRole("button", { name: "Заменить" }));
     expect((await screen.findByTestId("swap-panel")).textContent).toContain("новый план будет согласован: это мы сделаем сами");
     cleanup();
+    // по теме уже есть статья: замена дала бы статью сверх нее
+    show({ getStrategy: vi.fn().mockResolvedValue(state({ auto_approve: true }, planView({ items: [item("a"), item("b", { stage: "review", article_id: "x" })] }), true)) });
+    await screen.findByRole("table", { name: "План месяца" });
+    expect(within(row("b")).queryByRole("button", { name: "Заменить" })).toBeNull();
+    expect(within(row("a")).getByRole("button", { name: "Заменить" })).toBeTruthy();
+    cleanup();
     show({ getStrategy: vi.fn().mockResolvedValue(state({ auto_approve: true }, planView({ swap: false }), true)) });
     expect((await screen.findByTestId("reserve")).textContent).toContain("соберите стратегию заново");
   });

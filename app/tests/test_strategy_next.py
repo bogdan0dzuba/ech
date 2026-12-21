@@ -4,7 +4,8 @@ from datetime import UTC, date, datetime, timedelta
 
 import pytest
 from notify_support import make_article, make_published
-from sqlalchemy import select
+from sqlalchemy import select, text
+from sqlalchemy.exc import OperationalError
 from test_delivery_draft import builds, prepare, versions
 from test_publisher import make_client
 from test_strategy_api import H
@@ -453,6 +454,63 @@ def test_client_takes_approval_back_during_the_pass(cycle, db, monkeypatch):
     assert pressed and versions(db, cid)[-1].approved_sha is None
 
 
+@pytest.mark.parametrize("who", ["client", "system"])
+def test_system_does_not_overwrite_an_approval_made_meanwhile(cycle, db, monkeypatch, who):
+    """Приемка 1267, С1: план согласовали, пока проход ждал блокировку. Остается первое согласование."""
+    cid, first = cycle
+    write(db, cid, planned(first))
+    assert tick(db) == 1
+    svc.set_approval_mode(db, cid, None, True)
+    db.commit()
+    owner = db.scalar(select(Membership.user_id).where(Membership.client_id == cid)) if who == "client" else None
+    lock, pressed = svc._lock, []
+
+    def late(session, site):
+        if not pressed:
+            pressed.append(1)
+            with session_factory()() as own:
+                row = svc.latest(own, cid, svc.site_of(own, cid))
+                svc.approve(own, cid, owner, row.version, row.plan_sha, system=owner is None)
+                own.commit()
+        lock(session, site)
+
+    monkeypatch.setattr(svc, "_lock", late)
+    assert "plan_approved" not in counts(db)["counts"] and pressed
+    draft = versions(db, cid)[-1]
+    assert draft.approved_sha == draft.plan_sha and draft.approved_by == owner
+    logs = db.scalars(select(AuditLog.action).where(AuditLog.client_id == cid, AuditLog.object_id == str(draft.id),
+                                                    AuditLog.action.like("strategy.approve%"))).all()
+    assert logs == ["strategy.approve" if owner else svc.APPROVED_BY_SYSTEM]
+
+
+def test_only_owner_changes_the_mode(auto, db, web):
+    cid, _ = auto
+    db.scalar(select(Membership).where(Membership.client_id == cid)).role = "member"
+    db.commit()
+    assert web.put("/api/strategy/approval-mode", json={"auto": False}, headers=H).status_code == 403
+    web.cookies.clear()
+    assert web.put("/api/strategy/approval-mode", json={"auto": False}, headers=H).status_code == 401
+    db.expire_all()
+    assert svc.auto_approves(db, cid)
+
+
+def test_mode_change_waits_for_the_site_lock(auto, db):
+    """Режим читают под блокировкой сайта, поэтому и меняют под ней."""
+    cid, _ = auto
+    svc._lock(db, svc.site_of(db, cid))
+    with session_factory()() as own:
+        own.execute(text("SET LOCAL lock_timeout = '200ms'"))
+        with pytest.raises(OperationalError):
+            svc.set_approval_mode(own, cid, None, False)
+    db.rollback()
+
+
+def test_broken_transaction_does_not_stop_the_channel(auto, db, monkeypatch):
+    monkeypatch.setattr(strategy_next, "run", lambda session, client_id: session.execute(text("SELECT 1/0")))
+    out = counts(db)
+    assert out["counts"]["items"] == 1 and "plan.tsv" in out["items"][0]["files"]
+
+
 def test_mode_belongs_to_one_client_and_keeps_current_plan(auto, db, web, tmp_path):
     cid, row = auto
     other = make_client(db, slug="second-shop", site="https://second-shop.ru", baseline=False)
@@ -484,6 +542,19 @@ def test_client_edits_plan_approved_by_the_system(auto, db, web):
     assert counts(db)["counts"]["plan_approved"] == 1
     now = [t["key"] for t in svc.approved_plan(db, cid)["topics"]]
     assert set(now) == {spare[0], spare[1], keys[2]}
+
+
+def test_topic_with_an_article_is_not_swapped_after_the_system(auto, db, web):
+    """Приемка 1267, Н2: замена написанной темы дала бы новую статью сверх прежней."""
+    cid, row = auto
+    keys = row.result["month_plan"]["topics"]
+    write(db, cid, planned(row)[:1], published=False)
+    done = svc.st.topic_key(planned(row)[0])
+    spare = web.get("/api/strategy").json()["strategy"]["plan"]["reserve"][0]
+    r = web.post("/api/strategy/topics/swap", json={"key": done, "with_key": spare}, headers=H)
+    assert (r.status_code, r.json()["error"]) == (409, "already_written")
+    free = next(k for k in keys if k != done)
+    assert web.post("/api/strategy/topics/swap", json={"key": free, "with_key": spare}, headers=H).status_code == 200
 
 
 def test_outdated_system_draft_is_rebuilt(cycle, db):

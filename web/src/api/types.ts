@@ -3727,7 +3727,7 @@ export interface Api {
   restoreStrategyTopic(key: string): Promise<StrategyState>;
   /** POST /api/strategy/topics/note (только владелец): комментарий к теме без отклонения; пустой текст удаляет. 422 too_long. */
   noteStrategyTopic(key: string, text: string): Promise<StrategyState>;
-  /** POST /api/strategy/topics/swap (только владелец): заменить тему плана темой из резерва (клиент согласует планы сам: пока план не согласован). 409 stale, already_approved, already_in_plan, not_in_reserve. */
+  /** POST /api/strategy/topics/swap (только владелец): заменить тему плана темой из резерва (клиент согласует планы сам: пока план не согласован). 409 stale, already_approved, already_in_plan, already_written, not_in_reserve. */
   swapStrategyTopic(key: string, withKey: string): Promise<StrategyState>;
   /** POST /api/strategy/approve (только владелец): согласовать план месяца версии. 409 stale, empty_plan, already_approved. */
   approveStrategy(version: number, planSha: string): Promise<StrategyState>;

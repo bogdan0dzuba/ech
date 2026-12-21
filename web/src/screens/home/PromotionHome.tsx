@@ -5,10 +5,16 @@ import { helpUrl } from "../../help";
 import { fmtDate, PageHead, useAsync } from "../../ui/kit";
 
 /** Только текущее состояние от сервера. Не делаем выводов о допуске по календарю или наличию тарифа. */
+export function currentPromotion(me: Me) {
+  if (me.support) return undefined;
+  const project = me.projects?.find((p) => p.id === me.client.id && p.current && p.role === me.membership_role);
+  if (project?.role === "owner" || project?.promotion === "paused") return project.promotion;
+  return undefined;
+}
+
 export function promotionHold(me: Me) {
-  if (me.support || me.membership_role !== "owner") return null;
-  const project = me.projects?.find((p) => p.id === me.client.id && p.current && p.role === "owner");
-  return project?.promotion === "scheduled" || project?.promotion === "paused" ? project.promotion : null;
+  const state = currentPromotion(me);
+  return state === "scheduled" || state === "paused" ? state : null;
 }
 
 function ScheduledStart() {

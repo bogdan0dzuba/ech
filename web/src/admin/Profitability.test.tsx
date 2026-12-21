@@ -92,6 +92,28 @@ describe("Прибыльность", () => {
     await waitFor(() => expect(api.getProfitability).toHaveBeenCalledTimes(2));
   });
 
+  it("предупреждает о списании на следующий день и сбрасывает подтверждение при смене операции", async () => {
+    const data = report();
+    data.transactions[0].occurred_on = "2026-12-03";
+    const save = vi.fn().mockRejectedValueOnce(new ApiRequestError("similar_cost", 409))
+      .mockRejectedValueOnce(new ApiRequestError("similar_cost", 409)).mockResolvedValueOnce({ id: "cost2" });
+    show({ getProfitability: async () => data, recordSiteCost: save });
+    fireEvent.click(await screen.findByText("Внести расход"));
+    fireEvent.change(screen.getByLabelText("Проект"), { target: { value: "c1" } });
+    const statement = screen.getByLabelText("Операция для сверки");
+    fireEvent.change(statement, { target: { value: "tx1" } });
+    fireEvent.change(screen.getByLabelText("Номер операции поставщика"), { target: { value: "invoice-18" } });
+    fireEvent.click(screen.getByText("Записать расход"));
+    expect(await screen.findByText(/документ за день до списания/)).toBeTruthy();
+    fireEvent.change(statement, { target: { value: "" } });
+    expect(screen.queryByText("Подтвердить отдельный расход")).toBeNull();
+    fireEvent.change(statement, { target: { value: "tx1" } });
+    fireEvent.click(screen.getByText("Записать расход"));
+    fireEvent.click(await screen.findByText("Подтвердить отдельный расход"));
+    expect(save.mock.calls[1][0].confirm_similar).toBeUndefined();
+    expect(save).toHaveBeenLastCalledWith({ ...save.mock.calls[1][0], fin_transaction_id: "tx1", confirm_similar: true });
+  });
+
   it("связывает запись с выпиской только после выбора и подтверждения", async () => {
     const api = show();
     fireEvent.click(await screen.findByText("Сверить"));

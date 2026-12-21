@@ -200,6 +200,40 @@ describe("Стратегия продвижения", () => {
     expect(screen.queryByRole("button", { name: "Согласовать план месяца" })).toBeNull();
   });
 
+  it.each(["scheduled", "paused"] as const)("при состоянии %s показывает историю стратегии без новых действий", async (promotion) => {
+    const owner = me("owner");
+    const saved = state({ stale: ["brief_changed"] });
+    saved.strategy!.plan = {
+      items: [{ key: "калькулятор котл", stage: "review", date: "2026-12-17", date_kind: "plan", late: true, article_id: "a1", url: null }],
+      schedule: { status: "ok", reason: null, basis: "preview", from: "2026-12-17", per_month: 4, window_days: 30, lead_days: 2 },
+      reserve: [], swap: false,
+    };
+    const api = show({
+      me: vi.fn().mockResolvedValue({ ...owner, projects: [{ id: "c", name: "Магазин", slug: "m", current: true, role: "owner", site_url: null, promotion }] }),
+      getStrategy: vi.fn().mockResolvedValue(saved),
+    });
+    await screen.findByRole("table", { name: "План месяца" });
+    expect(screen.getByText(/Сохраненный план доступен для просмотра/)).toBeTruthy();
+    expect(screen.getByText("Статья на согласовании")).toBeTruthy();
+    expect(screen.getByRole("link", { name: "Открыть статью" }).getAttribute("href")).toBe("/articles/a1");
+    expect(document.body.textContent).not.toMatch(/Соберите стратегию|Согласуйте план кнопкой|Лишнюю тему уберите|вашего решения|согласовать план сегодня/);
+    expect(screen.queryByRole("button", { name: /Собрать стратегию|Собрать заново/ })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Согласовать план месяца" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Отклонить" })).toBeNull();
+    expect(api.buildStrategy).not.toHaveBeenCalled();
+  });
+
+  it.each(["scheduled", "paused"] as const)("при состоянии %s не обещает сборку отсутствующей стратегии", async (promotion) => {
+    const owner = me("owner");
+    const api = show({
+      me: vi.fn().mockResolvedValue({ ...owner, projects: [{ id: "c", name: "Магазин", slug: "m", current: true, role: "owner", site_url: null, promotion }] }),
+      getStrategy: vi.fn().mockResolvedValue(state({ strategy: null })),
+    });
+    expect(await screen.findByText(promotion === "scheduled" ? /можно будет собрать после начала работ/ : /можно будет собрать после возобновления работ/)).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Собрать стратегию" })).toBeNull();
+    expect(api.buildStrategy).not.toHaveBeenCalled();
+  });
+
   it("устаревшая версия: баннер с причиной, согласования нет", async () => {
     show({ getStrategy: vi.fn().mockResolvedValue(state({ stale: ["vetoes_changed", "brief_changed"] })) });
     expect(await screen.findByText(/вы отклонили, вернули или заменили тему, изменилась анкета компании/)).toBeTruthy();

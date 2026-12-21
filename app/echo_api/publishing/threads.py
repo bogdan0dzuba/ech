@@ -79,6 +79,15 @@ class ThreadsChannel:
             retry = response.headers.get("Retry-After", "")
             raise NotSent("threads: предел запросов", retry_after=min(int(retry), 3600) if re.fullmatch(r"[0-9]{1,8}", retry) else None)
         if 400 <= response.status_code < 500:
+            # Graph может вернуть HTTP 400 при временном сбое уже принятой отправки.
+            if sending:
+                try:
+                    error = response.json().get("error")
+                except (ValueError, AttributeError):
+                    error = None
+                if (not isinstance(error, dict) or not error or error.get("is_transient") is True
+                        or error.get("code") in (1, 2)):
+                    raise Unknown("threads: исход отправки неизвестен") from None
             raise Rejected("threads: отказ API (%d)" % response.status_code)
         if not 200 <= response.status_code < 300:
             raise Unknown("threads: ответ API не подтвержден")
@@ -132,7 +141,7 @@ class ThreadsChannel:
                     or not re.fullmatch(r"/@[A-Za-z0-9._]+/post/[A-Za-z0-9_-]+/?", parsed.path)
                     or parsed.query or parsed.fragment or re.search(r"[\s\x00-\x1f\x7f\\]", permalink)):
                 raise ValueError()
-        except (NotSent, Rejected, Unknown, ValueError, TypeError):
+        except Exception:  # noqa: BLE001 - после отправки любой сбой должен сохранить ID поста
             raise UnknownNeedsHuman("threads: публикация создана, адрес не подтвержден", external_id=post) from None
         return Published(post, permalink, "publish")
 

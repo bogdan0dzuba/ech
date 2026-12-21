@@ -453,7 +453,7 @@ export const scenarios = {
   },
 
   // Сайт как у Лиды (Astro, раздел /blog/): проба узнает генератор, «Подключить через GitHub» сам сохраняет движок и раздел
-  // и открывает установку приложения GitHub; после подключения без автослияния «Подключение проверено» (решение 911).
+  // и открывает установку приложения GitHub; после подключения без автослияния «Подключено» (решение 911).
   async blogLida({ page, check, go, noOverflow, noYo, shot, start }) {
     await start("connected", "/connect?step=access&mock_site=astro.example");
     await page.locator('[data-blog-connect="action_required"]').waitFor();
@@ -473,7 +473,7 @@ export const scenarios = {
     await go("/connect?step=access&mock_repo=app");
     await page.locator('[data-blog-connect="connected"]').waitFor();
     // PR статей сливает владелец (автослияние не включено): выход статей не обещаем (решение 911, пункт 8)
-    check(await page.getByText("Подключение проверено").first().isVisible(), "статус «Подключение проверено»");
+    check(await page.locator('[data-blog-connect="connected"]').getByText("Подключено", { exact: true }).first().isVisible(), "статус «Подключено»");
     check((await page.getByText("Автопубликация доступна").count()) === 0, "без автослияния «Автопубликация доступна» нет");
     check((await page.locator("[data-auto]").count()) === 0, "после подключения кнопки подключения нет");
     await page.getByRole("button", { name: "Проверить подключение" }).click();

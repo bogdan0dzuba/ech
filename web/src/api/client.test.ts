@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { createHttpApi, isGithubUrl, isGoogleUrl, normalizeAppPage, normalizeRepoAccess, normalizeGoogleDiscover, normalizeMe, normalizeProjectList, normalizeRepoFormatSuggestion, normalizeWordPress } from "./client";
+import { errorText } from "../errors";
 import { onProjectChanged, onProjectLost, onUnauthorized } from "./events";
 import { PROJECT_HEADER, activeProject, setActiveProject, setTabView } from "./project";
 import { ApiRequestError } from "./types";
@@ -804,6 +805,36 @@ describe("клиент ответа и режим поддержки (A10-01, A1
     await api.saveBrief({} as never).catch(() => undefined);
     expect(f).toHaveBeenCalledTimes(3);
     off();
+    setTabView(null);
+    setActiveProject(null);
+  });
+
+  it("файлы (raw): чужой ответ отбрасывается, в поддержке изменяющий запрос не уходит (приемка PR 1261)", async () => {
+    const cb = vi.fn();
+    const off = onProjectChanged(cb);
+    setTabView({ client: "p1", support: false });
+    const f = vi.fn().mockImplementation(async () => served({}, "x", true));
+    const api = createHttpApi("https://api.test", f as unknown as typeof fetch);
+    await expect(api.getStatementTemplate()).rejects.toMatchObject({ code: "project_changed", status: 409 });
+    expect(cb).toHaveBeenCalledTimes(1);
+    setTabView({ client: "x", support: true });
+    await expect(api.downloadRevisions("c1")).rejects.toMatchObject({ code: "support_read_only", status: 403 });
+    expect(f).toHaveBeenCalledTimes(1);
+    off();
+    setTabView(null);
+  });
+
+  it("запись выполнена, а вкладка уже сменила кабинет: код отличается от «ничего не сохранено» (приемка PR 1261)", async () => {
+    setTabView({ client: "p2", support: false });
+    setActiveProject("p2");
+    const f = vi.fn().mockResolvedValueOnce(served({ data: {} }, "p1", false)).mockResolvedValueOnce(served({ error: "forbidden" }, "p1", false, 403));
+    const api = createHttpApi("https://api.test", f as unknown as typeof fetch);
+    const done = await api.saveBrief({} as never).catch((e: unknown) => e);
+    expect(done).toMatchObject({ code: "project_changed_done", status: 409 });
+    expect(errorText(done)).toMatch(/выполнен для прежнего кабинета/);
+    const refused = await api.saveBrief({} as never).catch((e: unknown) => e);
+    expect(refused).toMatchObject({ code: "project_changed" });
+    expect(errorText(refused)).toMatch(/Ничего не сохранено/);
     setTabView(null);
     setActiveProject(null);
   });

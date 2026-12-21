@@ -3202,6 +3202,11 @@ function servedElsewhere(res: Response, path: string): boolean {
   return client !== view.client || (res.headers.get(SUPPORT_HEADER) === "1") !== view.support;
 }
 
+/** Запись успела выполниться по прежнему кабинету (вкладка сменилась, пока шел ответ): «ничего не сохранено» было бы неверно. */
+function elsewhereCode(res: Response, method: string): "project_changed" | "project_changed_done" {
+  return res.ok && WRITE_METHODS.has(method) ? "project_changed_done" : "project_changed";
+}
+
 /** Боевой клиент: запросы с cookie echo_session (credentials: include), без токенов в коде. */
 export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: typeof fetch = (...a) => fetch(...a)): Api {
   async function call<T>(method: string, path: string, body?: unknown, opts: { allow401?: boolean; project?: string } = {}): Promise<T | null> {
@@ -3228,7 +3233,7 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
     if (res.status === 401) emitUnauthorized();
     if (servedElsewhere(res, path)) {
       emitProjectChanged();
-      throw new ApiRequestError("project_changed", 409);
+      throw new ApiRequestError(elsewhereCode(res, method), 409);
     }
     if (!res.ok) {
       let code = `http_${res.status}`;
@@ -3296,7 +3301,7 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
     if (res.status === 401) emitUnauthorized();
     if (servedElsewhere(res, path)) {
       emitProjectChanged();
-      throw new ApiRequestError("project_changed", 409);
+      throw new ApiRequestError(elsewhereCode(res, method), 409);
     }
     if (!res.ok) {
       let code = `http_${res.status}`;

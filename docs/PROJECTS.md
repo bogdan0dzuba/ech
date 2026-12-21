@@ -64,7 +64,7 @@
 
 ## 7. Проверка
 
-Тесты: `app/tests/test_projects.py` (функции, роли, предел, подключение Яндекса, Яндекс ID другого аккаунта ничего не сливает), `app/tests/test_google.py` (Google в выбранный сайт), `app/tests/test_projects_isolation.py` (три проекта у двух людей, данные во всех таблицах, чужие id, структура маршрутов), `web/src/screens/ProjectSwitcher.test.tsx`, `web/src/api/client.test.ts`, сценарий `projects` в `web/e2e`. После выката: живая проверка на двух проектах владельца (Issue #264).
+Тесты: `app/tests/test_projects.py` (функции, роли, предел, подключение Яндекса, Яндекс ID другого аккаунта ничего не сливает), `app/tests/test_google.py` (Google в выбранный сайт), `app/tests/test_projects_isolation.py` (три проекта у двух людей, данные во всех таблицах, чужие id, структура маршрутов), `app/tests/test_support_tab_project.py` и `web/src/auth/supportTab.test.tsx` (проект вкладки и режим поддержки, решение 1261), `web/src/screens/ProjectSwitcher.test.tsx`, `web/src/api/client.test.ts`, сценарий `projects` в `web/e2e`. После выката: живая проверка на двух проектах владельца (Issue #264).
 
 ## Общий сайт команды (решение [1240](decisions/1240.md))
 

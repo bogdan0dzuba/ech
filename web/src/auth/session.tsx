@@ -5,7 +5,7 @@ import { onProjectChanged, onProjectLost, onUnauthorized } from "../api/events";
 import { expectedAccount, onAccountChanged, onOtherTabAccountChange, setExpectedAccount } from "../api/account";
 import { leaveAccount, pageNav } from "./accountSwitch";
 import { setActiveProject, setTabView, settleBeforeProjectSwitch } from "../api/project";
-import type { Me, PlatformRole, Project, ProjectInput } from "../api/types";
+import { ApiRequestError, type Me, type PlatformRole, type Project, type ProjectInput } from "../api/types";
 import { ErrorState, LoadingBlock } from "../ui/kit";
 import { hasSection } from "../roles";
 import { errorText } from "../errors";
@@ -59,6 +59,8 @@ function rememberAccount(me: Me | null) {
 
 /** Самая большая задержка setTimeout; больше браузер считает нулем. */
 const MAX_DELAY = 2 ** 31 - 1;
+/** Как часто вкладка перечитывает /api/me после срока поддержки, если сервер еще не подтвердил ее конец. */
+const SUPPORT_END_RETRY = 15_000;
 
 export function SessionProvider({ children }: { children: ReactNode }) {
   const api = useApi();
@@ -71,21 +73,32 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     else if (state.status === "anon") rememberProject(null);
   }, [state]);
 
-  // Номер последнего чтения /api/me для смены кабинета: тихое перечитывание, начатое раньше, его ответ не заменяет.
+  // Номер последнего чтения /api/me для смены кабинета: ответ чтения, начатого раньше, его итог не заменяет.
   const epoch = useRef(0);
+  // Цель переключения, пока /api/me нового проекта не показан: ее читает и refresh() экрана прежнего сайта, начатый во
+  // время переключения, и повтор после сбоя. reading: чтение еще идет.
+  const wanted = useRef<{ id: string; reading: boolean } | null>(null);
   /** project: прочитать /api/me сразу с этим проектом, не трогая проект вкладки до ответа (переключение, A10-07). */
   const load = useCallback(
     async (project?: string) => {
-      epoch.current += 1;
+      const mine = ++epoch.current;
+      const target = project ?? wanted.current?.id;
+      wanted.current = target ? { id: target, reading: true } : null;
       try {
-        const me = await api.me(project);
+        const me = await api.me(target);
         // Правки, введенные до ответа, дописываются в прежний проект: заголовок вкладки еще прежний
-        if (project) await settleBeforeProjectSwitch();
+        if (target) await settleBeforeProjectSwitch();
+        if (epoch.current !== mine) return;
+        wanted.current = null;
         rememberAccount(me);
         // Причину прежнего «не вошли» (сеанс закончился) обновление не стирает
         setState((s) => (me ? { status: "ready", me } : s.status === "anon" ? s : { status: "anon" }));
         epoch.current += 1;
       } catch (e) {
+        if (epoch.current !== mine) return;
+        // Выбранный проект недоступен: следующее чтение без него, сервер назовет доступный
+        const lost = e instanceof ApiRequestError && e.code === "project_not_found";
+        wanted.current = target && !lost ? { id: target, reading: false } : null;
         setState({ status: "error", message: errorText(e) });
       }
     },
@@ -97,8 +110,8 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     void refresh();
   }, [refresh]);
 
-  // Несколько экранов могут одновременно получить ответ «не тот проект»: /api/me перечитывается один раз. Если это
-  // чтение само получило отказ (проект вкладки пропал), сигнал, пришедший во время него, дает еще одно.
+  // Несколько экранов могут одновременно получить ответ «не тот проект»: /api/me перечитывается один раз. Сигнал,
+  // пришедший во время чтения, дает еще одно: чтение могло уйти до начала поддержки или получить отказ (проект пропал).
   const quiet = useRef<{ at: number; again: boolean; run: Promise<void> } | null>(null);
   const refreshQuiet = useCallback(() => {
     const at = epoch.current;
@@ -110,12 +123,14 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     const read = async () => {
       const me = await api.me();
       if (!me || epoch.current !== at) return;
+      if (!wanted.current?.reading) wanted.current = null; // показан сайт сервера: прежний неудачный выбор забыт
       rememberAccount(me);
       setState({ status: "ready", me });
     };
     quiet.current = mine;
     mine.run = read()
-      .catch(() => (mine.again ? read() : undefined))
+      .catch(() => undefined)
+      .then(() => (mine.again && epoch.current === at ? read() : undefined))
       .catch(() => undefined) // экран остается прежним
       .finally(() => {
         if (quiet.current === mine) quiet.current = null;
@@ -123,9 +138,16 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     return mine.run;
   }, [api]);
 
+  /** Вышли из аккаунта: поздний ответ /api/me, начатого до выхода, кабинет не возвращает. */
+  const forgetReads = () => {
+    epoch.current += 1;
+    wanted.current = null;
+  };
+
   // Выход считается выполненным, только когда сервер закрыл сессию. Иначе cookie жива, а экран врет.
   const logout = useCallback(async () => {
     await api.logout();
+    forgetReads();
     clearReturn();
     clearDiscoverCache();
     clearBriefDrafts();
@@ -136,6 +158,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
 
   const logoutBrowser = useCallback(async () => {
     await api.logoutBrowser();
+    forgetReads();
     leaveAccount();
     setState({ status: "anon", reason: "logout" });
   }, [api]);
@@ -179,6 +202,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     () =>
       onUnauthorized(() => {
         setActiveProject(null);
+        wanted.current = null;
         clearDiscoverCache();
         // Был вход, и сервер перестал его признавать: сеанс закончился. На экране входа скажем об этом (Issue #575).
         setState((s) => (s.status === "ready" ? { status: "anon", reason: "expired" } : s.status === "anon" ? s : { status: "anon" }));
@@ -189,13 +213,22 @@ export function SessionProvider({ children }: { children: ReactNode }) {
   useEffect(() => onProjectLost(() => void refreshQuiet()), [refreshQuiet]);
   // Сервер выполнил запрос не по тому кабинету, что показан (поддержка началась или кончилась в другой вкладке)
   useEffect(() => onProjectChanged(() => void refreshQuiet()), [refreshQuiet]);
-  // Конец режима поддержки по сроку (A10-01, Issue #623): вкладка сама перечитывает /api/me и уходит из чужого кабинета
+  // Конец режима поддержки по сроку (A10-01, Issue #623): вкладка сама перечитывает /api/me и уходит из чужого кабинета.
+  // Часы компьютера могут спешить, а сеть пропасть: чтение повторяется, пока сервер не назовет кабинет без поддержки.
   const supportUntil = state.status === "ready" ? (state.me.support?.expires_at ?? null) : null;
   useEffect(() => {
     if (!supportUntil) return;
     const at = new Date(supportUntil).getTime();
     if (!Number.isFinite(at)) return;
-    const t = setTimeout(() => void refreshQuiet(), Math.min(MAX_DELAY, Math.max(0, at - Date.now()) + 1000));
+    let t: ReturnType<typeof setTimeout>;
+    const arm = (least: number) => {
+      const wait = Math.min(MAX_DELAY, Math.max(least, at - Date.now() + 1000));
+      t = setTimeout(() => {
+        void refreshQuiet();
+        arm(SUPPORT_END_RETRY);
+      }, wait);
+    };
+    arm(1000);
     return () => clearTimeout(t);
   }, [supportUntil, refreshQuiet]);
   // Аккаунт сменили в другой вкладке: сервер ответил 409 account_changed или пришел сигнал вкладки. Экран прежнего

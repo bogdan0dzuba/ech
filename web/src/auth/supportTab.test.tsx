@@ -22,6 +22,7 @@ const X = "99999999-9999-9999-9999-999999999999";
 function server() {
   const s = {
     support: false,
+    of: X, // клиент поддержки
     supportMs: 30 * 60000,
     briefs: { [P1]: { company: "Свой бриф Echo AI" }, [X]: { company: "ООО Клиент Икс", services: "Окна и двери" } } as Record<string, Record<string, string>>,
     puts: [] as { project: string | null; into: string }[],
@@ -53,12 +54,12 @@ function server() {
     const header = (init?.headers as Record<string, string> | undefined)?.["X-Echo-Project"] ?? null;
     s.calls.push({ method, path, project: header });
     if (s.support) {
-      if (header && header !== X && path !== "/api/me") return json({ error: "project_mismatch" }, 409, X);
-      if (method !== "GET") return json({ error: "support_read_only" }, 403, X);
+      if (header && header !== s.of && path !== "/api/me") return json({ error: "project_mismatch" }, 409, s.of);
+      if (method !== "GET") return json({ error: "support_read_only" }, 403, s.of);
     } else if (method !== "GET" && !header) {
       return json({ error: "project_required" }, 400, null);
     }
-    const client = s.support ? X : (header ?? P1);
+    const client = s.support ? s.of : (header ?? P1);
     if (path === "/api/me") return json(me(client), 200, client);
     if (path === "/api/brief" && method === "GET") return json({ data: s.briefs[client], updated_at: "2026-12-16T09:00:00+00:00" }, 200, client);
     if (path === "/api/brief" && method === "PUT") {
@@ -175,6 +176,20 @@ describe("вкладка и режим поддержки (A10-01, Issue #623)",
     const phone = (await screen.findByLabelText(/Телефон/)) as HTMLInputElement;
     expect(phone.readOnly).toBe(true);
     expect(screen.queryByRole("button", { name: "Сохранить раздел" })).toBeNull();
+  });
+
+  it("поддержка своего же проекта: клиент тот же, экран монтируется заново, несохраненный ввод не остается под плашкой", async () => {
+    const { s, fetchFn } = server();
+    show(fetchFn, "/brief");
+    await screen.findByText("Не удалось загрузить текст для ИИ-автора");
+    s.support = true;
+    s.of = P1;
+    await userEvent.type(await companyField(), " и правка");
+    await userEvent.click(screen.getAllByRole("button", { name: "Сохранить раздел" })[0]);
+    expect(await screen.findByText(/режим поддержки: только просмотр/)).toBeTruthy();
+    await waitFor(async () => expect((await companyField()).value).toBe("Свой бриф Echo AI"));
+    expect((await companyField()).readOnly).toBe(true);
+    expect(s.puts).toEqual([]);
   });
 
   it("в режиме поддержки клиент API не отправляет изменяющих запросов кабинета", async () => {

@@ -85,8 +85,8 @@ def _status(db, cur, domain):
                                       and state not in ("waiting", "failed", "missing")):
             state = "lost"
         reason = step["reason"] if state == step["status"] else None
-        if reason == "empty" and (site.metrika_counter_id is not None or site.webmaster_host_id):
-            reason = None  # ресурсы уже выбраны или добавлены
+        if provider == "yandex" and state == "connected":
+            reason = "unproven" if access_providers.unproven(db, conn, site) else None  # сайт могли уже добавить
         out[provider], out["reasons"][provider] = state, reason
     return out
 

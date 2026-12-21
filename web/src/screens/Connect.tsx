@@ -794,7 +794,6 @@ function ConnectWizard({ notice }: { notice: { ok: boolean; text: string } | nul
             {showVerify && (
               <WebmasterVerify
                 byLink={Boolean(ya?.delegated)}
-                unproven={Boolean(ya?.delegated) && !me.site?.metrika_counter_id && !me.site?.webmaster_host_id}
                 primary={Boolean(rightsProblem)}
                 onChecked={setRightsCheck}
                 onStatus={setWmStatus}

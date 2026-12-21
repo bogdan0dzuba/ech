@@ -82,7 +82,7 @@ a { color: #2358b8 }
      'тому, кто прислал ссылку.',
    saved:'Раньше сайт был подключен через другой аккаунт. Войдите в него. Если его больше нет, напишите тому, кто ' +
      'прислал ссылку.',
-   empty:''
+   unproven:''
  };
  async function request(path, data) {
    const response = await fetch('/access-link/' + path, {

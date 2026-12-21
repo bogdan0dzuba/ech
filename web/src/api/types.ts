@@ -1318,6 +1318,8 @@ export interface WebmasterStatus {
   host_id: string | null;
   host_url: string | null;
   host_mismatch: boolean;
+  /** Доступ дан по ссылке, а связь аккаунта с сайтом не доказана: до добавления сайта сотрудник проверяет, чей это аккаунт. */
+  unproven?: boolean;
   state: WebmasterState | null;
   method: string | null;
   fail_reason: string | null;
@@ -3386,7 +3388,7 @@ export interface ServiceActivationBody {
 
 /** lost: доступ по ссылке был и перестал работать, нужна новая ссылка. */
 export type AccessLinkStatus = "pending" | "connected" | "skipped" | "failed" | "waiting" | "missing" | "lost";
-export type AccessLinkReason = "denied" | "scopes" | "other_account" | "unavailable" | "too_many" | "saved" | "empty";
+export type AccessLinkReason = "denied" | "scopes" | "other_account" | "unavailable" | "too_many" | "saved" | "unproven";
 export interface AccessLink {
   active: boolean;
   domain: string;

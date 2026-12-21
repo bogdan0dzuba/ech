@@ -159,31 +159,52 @@ def _choice(name, values, installed):
     return values[0] if len(values) == 1 else None
 
 
+def _proven(db, found, site, values):
+    """Аккаунт имеет отношение к самому сайту. Адрес счетчика и потока GA4 владелец аккаунта пишет сам, поэтому они
+    ничего не доказывают. Доказывают права на сайт (Вебмастер, Search Console), ресурс, код которого стоит на сайте,
+    и ресурс, который уже выбран в проекте."""
+    if values.get("webmaster_host_id") or values.get("gsc_site_url"):
+        return True
+    if any(getattr(site, name) in {i[_KEYS[name]] for i in items or ()} for name, items in found.lists.items()):
+        return True
+    counters = match.probe_counter_ids(db, site.client_id, site.url)
+    if any(str(v) in counters for v in values.get("metrika_counter_id", ())):
+        return True
+    streams = match.probe_ga4_ids(db, site.client_id, site.url)
+    return any(s.get("measurement_id") in streams for p in found.lists.get("ga4_property_id") or ()
+               if p["property_id"] in values["ga4_property_id"] for s in p["streams"])
+
+
 def save(db, provider, found, client_id, user, existing, site, create_allowed):
     """Сверить с сайтом и сохранить в текущей транзакции. existing: строка подключения или None. Блокировки (человек,
     клиент, подключение, сайт) и commit за маршрутом.
 
-    Возвращает (состояние, причина). "missing": для этого сайта в аккаунте ничего нет, доступ не храним. Если создавать
-    разрешили, пустой аккаунт подключается, только пока терять нечего: нет ни прежнего выбора, ни другого аккаунта.
-    Сотрудник видит причину "empty": отличить клиента от постороннего в пустом аккаунте нечем.
+    Возвращает (состояние, причина). "missing": для этого сайта в аккаунте ничего нет и создавать не разрешили, доступ
+    не храним. Аккаунт без доказанной связи с сайтом (`_proven`) подключается, только пока терять нечего: нет ни
+    прежнего выбора, ни прежнего аккаунта (иначе "saved"). Сотрудник видит причину "unproven": отличить клиента от
+    постороннего в таком аккаунте нечем.
     Живое подключение другого аккаунта ссылка не заменяет. Личность в Google не запрашиваем, поэтому свой аккаунт от
-    чужого там не отличить и живое подключение Google не заменяется никогда. Отключенное или потерянное заменяет,
-    прежний выбор, которого новый аккаунт не видит, снимается: так возвращают доступ после прежнего подрядчика."""
+    чужого там не отличить и живое подключение Google не заменяется никогда. Отключенное или потерянное заменяет аккаунт
+    с доказанной связью, прежний выбор, которого он не видит, снимается: так возвращают доступ после подрядчика."""
     values = _candidates(db, found, client_id, user, site.url)
-    empty = not any(values.values())
-    if empty:
-        if gap := next(filter(None, (_gap(name, items) for name, items in found.lists.items())), None):
+    gaps = {name: _gap(name, items) for name, items in found.lists.items()}
+    same = (existing is not None and existing.status != "revoked" and bool(existing.provider_uid)
+            and hmac.compare_digest(existing.provider_uid.encode(), found.uid.encode()))
+    alive = existing is not None and existing.status == "active"
+    if alive and not same and (provider == "google" or existing.provider_uid):
+        raise AccessError("other_account")
+    empty, proven = not any(values.values()), _proven(db, found, site, values)
+    if empty and not proven:
+        if gap := next(filter(None, gaps.values()), None):
             raise AccessError(gap)
         if not create_allowed:
             return "missing", None
-        replaced = (existing is not None and existing.status == "needs_action"
-                    and existing.provider_uid != found.uid)
-        if replaced or any(getattr(site, name) is not None for name in values):
+    if not proven and (empty or not same):
+        lost = existing is not None and existing.status == "needs_action" and not same
+        if lost or any(getattr(site, name) is not None for name in values):
+            if gap := next(filter(None, gaps.values()), None):
+                raise AccessError(gap)  # доказательство могло остаться в непрочитанном списке
             return "missing", "saved"
-    alive = existing is not None and existing.status == "active"
-    if alive and (provider == "google" or existing.provider_uid
-                  and not hmac.compare_digest(existing.provider_uid.encode(), found.uid.encode())):
-        raise AccessError("other_account")
     for name, fits in values.items():
         chosen = getattr(site, name)
         if chosen is None or chosen in fits or _keeps(name, found.lists[name], chosen):
@@ -210,12 +231,20 @@ def save(db, provider, found, client_id, user, existing, site, create_allowed):
             setattr(site, name, value)
     site.updated_at = now()
     db.flush()
-    return "connected", "empty" if empty else None
+    return "connected", None if proven else "unproven"
+
+
+def unproven(db, conn, site):
+    """Доступ к Яндексу дан по ссылке, а связь аккаунта с сайтом не доказана. До добавления сайта в Вебмастер сотрудник
+    должен убедиться, что это аккаунт клиента: после подтверждения владелец аккаунта получит права на сайт."""
+    if conn is None or conn.status != "active" or not conn.delegated_domain or site is None or site.webmaster_host_id:
+        return False
+    return str(site.metrika_counter_id) not in match.probe_counter_ids(db, site.client_id, site.url)
 
 
 def forget(db, site, existing):
-    """Прежний доступ к Яндексу потерян насовсем: отключить его и снять выбор, иначе новый пустой аккаунт не
-    подключить (`save`). Это явное действие сотрудника. False: Яндекс работает, снимать нечего."""
+    """Прежний доступ к Яндексу потерян насовсем: отключить его и снять выбор, иначе новый аккаунт клиента
+    не подключить (`save`). Это явное действие сотрудника. False: Яндекс работает, снимать нечего."""
     if existing is not None and existing.status == "active":
         return False
     connections.revoke(db, site.client_id, commit=False)

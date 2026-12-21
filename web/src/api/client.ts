@@ -760,6 +760,7 @@ export function normalizeWebmaster(raw: unknown): WebmasterStatus {
     host_id: strOrNull(r.host_id),
     host_url: strOrNull(r.host_url),
     host_mismatch: r.host_mismatch === true,
+    unproven: r.unproven === true,
     state: (WM_STATES as readonly unknown[]).includes(r.state) ? (r.state as WebmasterStatus["state"]) : null,
     method: strOrNull(r.method),
     fail_reason: strOrNull(r.fail_reason),

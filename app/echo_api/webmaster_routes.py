@@ -12,7 +12,7 @@ from sqlalchemy.orm import Session
 from echo_api import connections, crypto, first_collect, site_health
 from echo_api import webmaster as wm
 from echo_api import yandex_oauth as y
-from echo_api.access_providers import check_write
+from echo_api.access_providers import check_write, unproven
 from echo_api.api_routes import Current, _site, current, owner
 from echo_api.database import get_db
 from echo_api.gateway import YandexGateway, get_gateway
@@ -111,7 +111,9 @@ def _save(db: Session, site: Site, url: str, expected_host: str | None, host_id:
 @router.get("")
 def get_state(cur: Current = Depends(current), db: Session = Depends(get_db)):
     """Что мы знаем о подтверждении (из базы, Яндекс не вызывается). state=None: данных нет, проверки не было."""
-    return wm.view(_site(db, cur.client.id))
+    site = _site(db, cur.client.id)
+    doubt = unproven(db, connections.get(db, cur.client.id), site)
+    return {**wm.view(site), **({"unproven": True} if doubt else {})}
 
 
 @router.post("/add")

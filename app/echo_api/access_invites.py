@@ -22,7 +22,7 @@ _step = Base.metadata.tables["access_invite_provider"]
 PROVIDERS = ("yandex", "google")
 STATUSES = ("pending", "connected", "skipped", "failed", "waiting", "missing")
 # Почему шаг не удался: закрытый набор, слова для человека на странице клиента и в кабинете
-REASONS = ("denied", "scopes", "other_account", "unavailable", "too_many", "saved", "empty")
+REASONS = ("denied", "scopes", "other_account", "unavailable", "too_many", "saved", "unproven")
 TTL = MAX_TTL = 7 * 86400
 STATE_TTL = 600
 STATE_PREFIX = "access_"
@@ -73,6 +73,7 @@ def issue(db, client_id, domain, actor_id, ttl=TTL):
         raise ValueError("Клиент не найден")
     if _site_domain(db, client_id) != domain_of(domain):
         raise ValueError("Домен сайта изменился")
+    previous = statuses(db, client_id)
     _revoke(db, client_id)
     ident, raw, at = uuid.uuid4(), secrets.token_urlsafe(32), _now()
     db.execute(_inv.insert().values(id=ident, client_id=client_id, domain=domain_of(domain), secret_hash=_hash(raw),
@@ -80,8 +81,12 @@ def issue(db, client_id, domain, actor_id, ttl=TTL):
     # живой Google ссылка не заменяет (`access_providers.save`): клиента о нем не просим, чтобы не вести к отказу
     google = db.scalar(sa.select(Connection.id).where(
         Connection.client_id == client_id, Connection.provider == "google", Connection.status == "active"))
-    db.execute(_step.insert(), [{"invite_id": ident, "client_id": client_id, "provider": p, "create_allowed": False,
-                                 "status": "connected" if p == "google" and google else "pending"} for p in PROVIDERS])
+    last = previous["steps"]["google"] if previous else {"status": None}
+    doubt = last["reason"] if last["status"] == "connected" else None  # предупреждение сотруднику не теряется
+    db.execute(_step.insert(), [
+        {"invite_id": ident, "client_id": client_id, "provider": p, "create_allowed": False,
+         "status": "connected" if p == "google" and google else "pending",
+         "reason": doubt if p == "google" and google else None} for p in PROVIDERS])
     return ident, raw
 
 

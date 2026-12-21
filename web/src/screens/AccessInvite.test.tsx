@@ -73,7 +73,8 @@ describe("«Запросить доступы» (Issue #1206)", () => {
     const failed = { ...issued, yandex: "failed" as const, reasons: { yandex: "other_account" as const, google: null } };
     expect(stateText(failed, "yandex")).toContain("Чтобы сменить аккаунт");
     expect(stateText({ ...issued, yandex: "missing" }, "yandex")).toBe("не подключено: в аккаунте клиента этого сайта нет");
-    expect(stateText({ ...issued, yandex: "connected", reasons: { yandex: "empty", google: null } }, "yandex")).toContain("убедитесь, что это аккаунт клиента");
+    expect(stateText({ ...issued, yandex: "connected", reasons: { yandex: "unproven", google: null } }, "yandex")).toContain("убедитесь, что это аккаунт клиента");
+    expect(stateText({ ...issued, google: "missing", reasons: { yandex: null, google: "saved" } }, "google")).toContain("отключите Google в «Настройках»");
     expect(stateText({ ...failed, yandex: "lost" }, "yandex")).toContain("отправьте новую ссылку");
     expect(stateText({ ...issued, yandex: "unknown" as never }, "yandex")).toBe("нет данных");
   });
@@ -81,7 +82,7 @@ describe("«Запросить доступы» (Issue #1206)", () => {
   it("прежнего аккаунта больше нет: выбор снимается только после подтверждения", async () => {
     mocks.api.getAccessLink.mockResolvedValue({ ...issued, url: undefined, yandex: "missing", reasons: { yandex: "saved", google: null } });
     draw();
-    await screen.findByText(/нет прежнего счетчика/);
+    await screen.findByText(/прав на сайт не видно/);
     fireEvent.click(screen.getByText("Прежнего аккаунта больше нет"));
     expect(screen.getByText(/Снимем прежний счетчик/)).toBeTruthy();
     expect(mocks.api.issueAccessLink).not.toHaveBeenCalled();

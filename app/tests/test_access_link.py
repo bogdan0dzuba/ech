@@ -192,7 +192,7 @@ def change(db, *statements):
 
 
 OK = {"status": "connected", "reason": None}
-EMPTY = {"status": "connected", "reason": "empty"}
+UNPROVEN = {"status": "connected", "reason": "unproven"}
 SAVED = {"status": "missing", "reason": "saved"}
 
 
@@ -372,10 +372,10 @@ def test_nothing_about_the_site_saves_nothing(web, staff, phone, ya, goo, db):
 def test_consent_to_create_keeps_access_without_resources(web, staff, phone, ya, goo, db):
     ya.counters, ya.hosts = [], []
     token = issue(web, staff)
-    assert give(phone, token, create=True) == EMPTY
+    assert give(phone, token, create=True) == UNPROVEN
     got = conn(db, staff)
     assert got.write_consent_at is not None and got.delegated_domain == HOST
-    assert status(web, staff)["reasons"]["yandex"] == "empty"  # сотрудник видит это до добавления сайта
+    assert status(web, staff)["reasons"]["yandex"] == "unproven"  # сотрудник видит это до добавления сайта
     assert web.post("/api/site/webmaster/add", headers=staff).status_code == 200 and ya.added == ["https://example.org"]
     assert status(web, staff)["yandex"] == "connected" and status(web, staff)["reasons"]["yandex"] is None
     goo.sites, goo.props = [], []
@@ -384,7 +384,7 @@ def test_consent_to_create_keeps_access_without_resources(web, staff, phone, ya,
 
 def test_read_only_access_never_writes(web, staff, phone, ya):
     ya.hosts = []
-    assert give(phone, issue(web, staff)) == OK
+    assert give(phone, issue(web, staff)) == UNPROVEN
     resp = web.post("/api/site/webmaster/add", headers=staff)
     assert resp.status_code == 403 and resp.json() == {"error": "write_consent_required"}
     assert ya.added == []
@@ -575,6 +575,15 @@ def test_empty_account_does_not_take_over(web, staff, phone, ya, gw, db, loss):
         assert conn(db, staff).provider_uid == "9001"
 
 
+def test_failed_start_over_changes_nothing(web, staff, phone, ya, db, monkeypatch):
+    assert give(phone, issue(web, staff)) == OK
+    change(db, update(Connection).values(status="needs_action", reason="refresh_rejected"))
+    monkeypatch.setattr(providers.wm, "reset", lambda *a: 1 / 0)  # после стирания доступа, до конца выпуска
+    with pytest.raises(ZeroDivisionError):
+        web.post("/api/access-link", headers=staff, json={"domain": HOST, "forget": True})
+    assert conn(db, staff).status == "needs_action" and site(db, staff).metrika_counter_id == 11
+
+
 def test_staff_starts_over_when_the_old_account_is_gone(web, staff, phone, ya, gw, db):
     def again():
         return web.post("/api/access-link", headers=staff, json={"domain": HOST, "forget": True})
@@ -590,8 +599,79 @@ def test_staff_starts_over_when_the_old_account_is_gone(web, staff, phone, ya, g
     assert (row.metrika_counter_id, row.webmaster_host_id, row.wm_state, row.lead_goal_ids) == (None, None, None, None)
     assert db.scalar(select(AuditLog.detail).where(AuditLog.action == "access.issue")
                      .order_by(AuditLog.id.desc()).limit(1)) == {"forget": True}
-    assert give(phone, urlsplit(resp.json()["url"]).fragment, create=True) == EMPTY
+    assert give(phone, urlsplit(resp.json()["url"]).fragment, create=True) == UNPROVEN
     assert conn(db, staff).provider_uid == "777"
+
+
+def typed(site_host=HOST):
+    """Счетчик и поток с адресом чужого сайта: адрес пишет сам владелец аккаунта, это не доказательство."""
+    return ([{"id": 666, "name": "", "site": site_host}],
+            [{"property_id": "666", "streams": [{"uri": "https://" + site_host, "measurement_id": "G-STRANGER"}]}])
+
+
+def probe(db, headers, **blocks):
+    view = {"status": "ok", "url": "https://example.org",
+            **{k: {"status": "found", "ids": ids} for k, ids in blocks.items()}}
+    change(db, SiteProbe.__table__.delete(), SiteProbe.__table__.insert().values(
+        client_id=cid(headers), host=HOST, result=view, result_at=now()))
+
+
+@pytest.mark.parametrize("installed", [False, True])
+def test_typed_address_is_not_a_proof(web, staff, phone, ya, goo, gw, db, installed):
+    """Посторонний завел у себя счетчик и GA4 с адресом сайта клиента: прежний выбор и аккаунт остаются."""
+    token = issue(web, staff)
+    assert give(phone, token) == OK and give(phone, token, "google") == OK
+    if installed:
+        probe(db, staff, counters=["11"])
+    change(db, update(Connection).values(status="needs_action", reason="refresh_rejected"))
+    gw.info, ya.hosts, goo.sites = y.YandexUser("666", "x", "X"), [], []
+    ya.counters, goo.props = typed()
+    token = issue(web, staff)
+    assert give(phone, token, create=True) == SAVED and give(phone, token, "google") == SAVED
+    row = site(db, staff)
+    assert (row.metrika_counter_id, row.webmaster_host_id) == (11, "https:example.org:443")
+    assert (row.gsc_site_url, row.ga4_property_id) == ("sc-domain:example.org", "111")
+    assert conn(db, staff).provider_uid == "9001"
+    # код счетчика и потока стоит на сайте: это уже доказательство
+    probe(db, staff, counters=["666"], ga4=["G-STRANGER"])
+    token = issue(web, staff)
+    assert give(phone, token) == OK and give(phone, token, "google") == OK
+    row = site(db, staff)
+    assert (row.metrika_counter_id, row.webmaster_host_id, row.gsc_site_url, row.ga4_property_id) == (
+        666, None, None, "666")
+
+
+def test_first_unproven_access_warns_until_the_site_is_added(web, staff, phone, ya, goo, db):
+    ya.hosts, goo.sites = [], []
+    ya.counters, goo.props = typed()
+    token = issue(web, staff)
+    assert give(phone, token, create=True) == UNPROVEN and give(phone, token, "google") == UNPROVEN
+    assert site(db, staff).metrika_counter_id == 666  # выбранный счетчик предупреждение не гасит
+    assert status(web, staff)["reasons"] == {"yandex": "unproven", "google": "unproven"}
+    assert web.get("/api/site/webmaster", headers=staff).json()["unproven"] is True
+    issue(web, staff)  # новая ссылка предупреждение не теряет
+    assert status(web, staff)["reasons"] == {"yandex": "unproven", "google": "unproven"}
+    probe(db, staff, counters=["666"])
+    assert web.get("/api/site/webmaster", headers=staff).json().get("unproven") is None
+    change(db, SiteProbe.__table__.delete())
+    assert web.post("/api/site/webmaster/add", headers=staff).status_code == 200
+    assert status(web, staff)["reasons"]["yandex"] is None
+
+
+def test_hidden_proof_is_not_a_refusal(web, staff, phone, ya, gw, db):
+    """Доказательство могло остаться в непрочитанном списке: «другой аккаунт» не говорим."""
+    assert give(phone, issue(web, staff)) == OK
+    change(db, update(Connection).values(status="needs_action", reason="refresh_rejected"))
+    gw.info, ya.fail = y.YandexUser("777", "new", "Новый"), {"webmaster"}
+    ya.counters, _ = typed()
+    assert give(phone, issue(web, staff)) == failed("unavailable")
+    assert conn(db, staff).provider_uid == "9001"
+
+
+def test_google_of_another_project_does_not_mark_the_step(web, staff, phone, goo, db):
+    other = create(web, "second.org")
+    connections.save_tokens(db, cid(other), None, "", y.Tokens("a", "r", 9999999999, g.GSC_SCOPE), provider="google")
+    assert seen(phone, issue(web, staff))["google"]["status"] == "pending"
 
 
 # ---- «не прочитали» это не «нет» -------------------------------------------------------------------------------------
@@ -617,13 +697,15 @@ def test_only_unread_ga4_is_a_failure(web, staff, phone, goo, db, count, reason)
 
 
 @pytest.mark.parametrize("create", [False, True])
-def test_cut_list_is_not_absence(web, staff, phone, ya, db, create):
+def test_cut_list_is_not_absence(web, staff, phone, ya, goo, db, create):
     many = [{"id": i, "name": "", "site": "other.org"} for i in range(100, 200)]
     ya.hosts, ya.counters = [], many
     assert give(phone, issue(web, staff), create=create) == failed("too_many")
     assert conn(db, staff) is None
     ya.counters, ya.hosts = Yandex().counters, Yandex().hosts
     assert give(phone, issue(web, staff)) == OK
+    goo.sites, goo.props = [{"site_url": f"https://s{i}.org/", "verified": True} for i in range(100)], []
+    assert give(phone, issue(web, staff), "google") == failed("too_many")
     ya.counters = many  # счетчик мог остаться за пределом: выбор не снимаем и чужим аккаунт не считаем
     assert give(phone, issue(web, staff)) == OK
     assert site(db, staff).metrika_counter_id == 11
@@ -640,7 +722,7 @@ def test_unread_list_keeps_the_selection(web, staff, phone, ya, db):
 def test_unverified_resources_are_not_taken(web, staff, phone, ya, goo, db):
     ya.hosts[0]["verified"] = goo.sites[0]["verified"] = False
     token = issue(web, staff)
-    assert give(phone, token) == OK and give(phone, token, "google") == OK
+    assert give(phone, token) == UNPROVEN and give(phone, token, "google") == UNPROVEN
     row = site(db, staff)
     assert row.webmaster_host_id is None and row.gsc_site_url is None
     assert (row.metrika_counter_id, row.ga4_property_id) == (11, "111")

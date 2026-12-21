@@ -9,14 +9,14 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from echo_api import auth_service as auth
-from echo_api import crypto, mfa
+from echo_api import crypto, support
 from echo_api import vk_access as vk
 from echo_api import yandex_oauth as oauth
-from echo_api.api_routes import Current, owner
-from echo_api.auth_routes import SESSION_COOKIE, put_cookie
+from echo_api.api_routes import Account, Current, account, owner
+from echo_api.auth_routes import put_cookie
 from echo_api.config import Settings, get_settings
 from echo_api.database import get_db
-from echo_api.models import now
+from echo_api.models import Connection, now
 from echo_api.publishing import vk_connection as permissions
 
 router = APIRouter(prefix="/api/connections/vk")
@@ -38,24 +38,25 @@ def start(
     if not config:
         raise HTTPException(503, "vk_not_configured")
     proof = vk.verifier()
-    ref = f"vk|{cur.client.id}|{vk.challenge(proof)}"
+    version = vk.version(vk.lookup(db, cur.client.id))
+    ref = f"vk|{cur.client.id}|{vk.challenge(proof)}|{version}"
     state, nonce = oauth.make_state(oauth.state_key(), ref, str(cur.session.id), auth.DbNonceStore(db))
     put_cookie(response, vk.COOKIE, nonce + "." + proof, settings, vk.CALLBACK, oauth.STATE_TTL)
     return {"url": vk.start_url(config, state, proof)}
 
 
-def _finish(request, db, settings):
+def _finish(request, db, settings, identity):
+    user, session = identity.user, identity.session
     config = vk.configuration(settings)
-    found = auth.user_for_session(db, request.cookies.get(SESSION_COOKIE), settings)
-    if not config or not found:
+    if not config:
         return False
-    user, session, _ = found
-    mfa.check_session(db, user, session)
+    if support.active(db, request, user) is not None:
+        return False
     query = request.query_params
     nonce, _, proof = request.cookies.get(vk.COOKIE, "").partition(".")
     state = query.get("state", "")
     ref = oauth.check_state(oauth.state_key(), state, nonce, str(session.id), auth.DbNonceStore(db))
-    provider, project, expected = ref.split("|")
+    provider, project, expected, version = ref.split("|")
     if (
         provider != "vk"
         or not proof
@@ -68,15 +69,18 @@ def _finish(request, db, settings):
     membership = auth.client_for_user(db, user, cid)
     if not membership or membership[1] != "owner":
         return False
+    if vk.version(vk.lookup(db, cid)) != version:
+        return False
     token, _, ttl = vk.exchange(config, state, query["code"], query["device_id"], proof)
-    vk.save(db, cid, user.id, token, ttl)
+    vk.save(db, cid, user.id, token, ttl, version)
     return True
 
 
 @router.get("/callback")
-def callback(request: Request, db: Session = Depends(get_db), settings: Settings = Depends(get_settings)):
+def callback(request: Request, identity: Account = Depends(account),
+             db: Session = Depends(get_db), settings: Settings = Depends(get_settings)):
     try:
-        ok = _finish(request, db, settings)
+        ok = _finish(request, db, settings, identity)
     except (vk.VkError, oauth.OAuthError, ValueError, IntegrityError, crypto.CryptoError, HTTPException):
         db.rollback()
         ok = False
@@ -128,7 +132,10 @@ def select_group(
     wall = permissions.check_user_wall_permission(call)
     if wall != "granted":
         raise HTTPException(503 if wall == "unavailable" else 403, "vk_wall_required")
-    row = vk.lookup(db, cid, lock=True)
+    try:
+        row = vk.owned_row(db, cid, cur.user.id)
+    except vk.VkError:
+        raise HTTPException(403, "owner_only") from None
     if not row or row.access_token_enc != encrypted or row.status != "active" or row.expires_at <= now():
         raise HTTPException(409, "vk_reconnect")
     row.provider_uid, row.scopes, row.updated_at = str(body.group_id), "wall", now()
@@ -140,13 +147,19 @@ def select_group(
 
 @router.delete("", status_code=204)
 def disconnect(cur: Current = Depends(owner), db: Session = Depends(get_db)):
-    row = vk.lookup(db, cur.client.id, lock=True)
-    if row and row.status != "revoked":
+    try:
+        row = vk.owned_row(db, cur.client.id, cur.user.id, disconnect=True)
+    except vk.VkError:
+        raise HTTPException(403, "owner_only") from None
+    if row is None:
+        row = Connection(client_id=cur.client.id, provider=vk.PROVIDER, created_by=cur.user.id)
+        db.add(row)
+    if row.status != "revoked":
         row.access_token_enc = row.refresh_token_enc = row.expires_at = None
         row.status, row.provider_uid, row.scopes = "revoked", "", ""
-        row.revoked_at = row.updated_at = now()
         vk.audit(db, cur.client.id, cur.user.id, "vk.disconnected")
-        db.commit()
+    row.revoked_at = row.updated_at = now()
+    db.commit()
     response = Response(status_code=204)
     response.delete_cookie(vk.COOKIE, path=vk.CALLBACK)
     return response

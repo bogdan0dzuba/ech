@@ -3086,6 +3086,11 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       repoAccess = { ...repoAccess, auto_merge: enabled, auto_merge_outdated: false };
       return withApp(repoAccess);
     },
+    async getVkAccess() { need(); return { available: false, status: "disconnected", group_id: null, can_publish: false }; },
+    async startVkAccess() { throw new ApiRequestError("unavailable", 503); },
+    async getVkGroups() { throw new ApiRequestError("unavailable", 503); },
+    async selectVkGroup() { throw new ApiRequestError("unavailable", 503); },
+    async disconnectVk() { throw new ApiRequestError("unavailable", 503); },
     async getWordPressAccess(): Promise<WordPressAccess> {
       need();
       await delay(100);

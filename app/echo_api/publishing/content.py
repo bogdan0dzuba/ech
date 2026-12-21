@@ -253,12 +253,15 @@ def _stop_auto_merge(db: Session, client_id, site, now: datetime, reason: str) -
     audit(db, client_id, "auto_merge_stopped", role="system", object_id=site.id, now=now, reason=reason)
 
 
-WITHDRAW_REASONS = {"draft": "draft_in_main", "file_removed": "file_removed_from_main", "month_cap": "month_cap"}  # причина снятия -> запись в журнале
+WITHDRAW_REASONS = {"draft": "draft_in_main", "file_removed": "file_removed_from_main", "month_cap": "month_cap",
+                    "brief_stale": "brief_stale"}  # причина снятия -> запись в журнале
 
 
 def withdraw_article(db: Session, client_id, slug: str, *, now: datetime, reason: str = "draft") -> ImportResult:
     """В main у статьи `status: draft` (reason `draft`) или файла статьи в полном снимке каталога клиента больше нет
-    (reason `file_removed`, Issue #619, аудит A12-01): прежняя согласованная версия больше не опубликована в main. Пока публикация сайта
+    (reason `file_removed`, Issue #619, аудит A12-01): прежняя согласованная версия больше не опубликована в main. То же, когда
+    в main другая версия статьи, но принять ее нельзя: нет места в месяце (`month_cap`) или она написана не по текущему
+    брифу (`brief_stale`): прежний текст выйти не должен. Пока публикация сайта
     не начата, у статьи ставится признак снятия `withdrawn_at`, согласование статьи и ее вариантов снимается (статья в
     in_review, событие в журнале), так что публикатор ее не берет. Пока признак стоит, статью нельзя согласовать
     (`approve_article`, `approve_variant`) и взять в публикацию (захват), даже если хеш содержимого прежний: право
@@ -292,6 +295,25 @@ def withdraw_article(db: Session, client_id, slug: str, *, now: datetime, reason
     audit(db, client_id, "article_withdrawn", role="system", object_id=art.id, now=now, reason=WITHDRAW_REASONS[reason],
           was_approved=was_approved)
     return ImportResult("withdrawn", art.id, kind)
+
+
+def reset_stale_variants(db: Session, client_id, article_id, wanted: dict, *, now: datetime) -> tuple[str, ...]:
+    """Текст статьи прежний, а анонсы в main другие и написаны не по текущему брифу: новые не принимаются, но и прежние
+    выйти не должны. У не начатых каналов, где анонс в main изменен или убран, согласование снимается (сам анонс и строка
+    канала остаются до принятого импорта). `wanted`: канал -> хеш в main. Возвращает каналы, которые уже начаты."""
+    lock_client(db, client_id)
+    started = []
+    for var in db.scalars(select(ArticleVariant).where(ArticleVariant.client_id == client_id,
+                                                       ArticleVariant.article_id == article_id)):
+        if wanted.get(var.channel) == var.content_sha256:
+            continue
+        if _started(_pub(db, article_id, var.channel)):
+            started.append(var.channel)
+        elif var.approved_sha256 is not None:
+            var.approved_sha256, var.approved_at, var.approved_by, var.updated_at = None, None, None, now
+            audit(db, client_id, "variant_approval_reset", role="system", object_id=var.id, now=now,
+                  channel=var.channel, reason="brief_stale")
+    return tuple(sorted(started))
 
 
 PUBLISHED_FILE_REMOVED = "article_file_removed_published"  # событие: файла вышедшей статьи нет в main (Issue #619)

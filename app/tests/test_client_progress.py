@@ -8,6 +8,7 @@ from datetime import UTC, datetime
 from helpers import sign_in
 from notify_support import make_article, make_published
 from sqlalchemy import create_engine
+from test_content_input import item_of, manifest_of, run
 from test_strategy_api import client_of, sign_boss
 from test_strategy_generation_input import H, ready
 
@@ -63,14 +64,25 @@ def test_ready_client_moves_from_ymyl_to_articles(web, db, gw, monkeypatch):
     for key in ("service", "site", "site_study", "company", "package", "strategy", "plan"):
         assert s[key]["state"] == "done", key
     assert s["package"]["code"] == "override" and s["company"]["code"] == "approved"
-    assert s["handoff"]["state"] == "done" and s["handoff"]["code"] == "ok"
-    # явная отметка необязательна и хода работы не меняет: мешает отсутствие статей (это работа команды)
+    # план согласован и готов к передаче, но файлов в ech-content еще нет: ждем систему
+    assert (s["handoff"]["state"], s["handoff"]["who"], s["handoff"]["code"]) == (
+        "blocked", "system", "awaiting_delivery")
+    assert "ручной plan.tsv без отметки" in s["handoff"]["text"]
+    # явная отметка ymyl необязательна и хода работы не меняет
     view = boss.get("/api/admin/clients/%s/strategy-topics" % cid).json()
     for t in view["plan_topics"]:
         r = boss.put("/api/admin/clients/%s/strategy-ymyl" % cid, json={"key": t["key"], "ymyl": "нет"}, headers=H)
         assert r.status_code == 200, r.text
     s = steps(card(boss, cid)["progress"])
-    assert s["handoff"]["state"] == "done"
+    assert (s["handoff"]["state"], s["handoff"]["who"], s["handoff"]["code"]) == (
+        "blocked", "system", "awaiting_delivery")
+    assert s["articles"]["state"] == "wait"
+    first = run(db)
+    item = item_of(first)
+    assert sorted(item["files"]) == ["brief-public.md", "plan.tsv", "site-pages.tsv"]
+    run(db, manifest_of(item))
+    s = steps(card(boss, cid)["progress"])
+    assert s["handoff"]["state"] == "done" and s["handoff"]["code"] == "ok"
     assert (s["articles"]["state"], s["articles"]["who"], s["articles"]["code"]) == ("blocked", "team", "none_yet")
     # статья пришла и ждет клиента: подготовлено, счетчики по статусам
     client = db.get(Client, cid)
@@ -174,8 +186,16 @@ def test_handoff_blocked_by_content_input(web, db, gw, monkeypatch):
     for t in view["plan_topics"]:
         assert boss.put("/api/admin/clients/%s/strategy-ymyl" % cid, json={"key": t["key"], "ymyl": "нет"},
                         headers=H).status_code == 200
+    s = steps(card(boss, cid)["progress"])
+    assert (s["handoff"]["state"], s["handoff"]["who"], s["handoff"]["code"]) == (
+        "blocked", "system", "awaiting_delivery")
+    assert s["articles"]["state"] == "wait"
+    first = run(db)
+    item = item_of(first)
+    assert sorted(item["files"]) == ["brief-public.md", "plan.tsv", "site-pages.tsv"]
+    run(db, manifest_of(item))
     assert steps(card(boss, cid)["progress"])["handoff"]["code"] == "ok"
-    # ymyl назван, но канал входа в ech-content закрыт (те же коды, что у content-input)
+    # план передан, но канал входа в ech-content закрыт (те же коды, что у content-input)
     real = client_progress.tin.preview
 
     def closed(db_, client_):
@@ -189,6 +209,16 @@ def test_handoff_blocked_by_content_input(web, db, gw, monkeypatch):
                                                                                   "input_public_client")
     assert s["articles"]["state"] == "wait"
     assert any(" handoff=input_public_client" in x for x in numbers(db))
+
+
+def test_handoff_not_required_when_plan_has_no_new_topics(web, db, gw, monkeypatch):
+    boss, cid = ready(web, db, gw, monkeypatch)
+    rows = boss.get("/api/admin/clients/%s/generation-input" % cid).json()["topics"]
+    for n, row in enumerate(rows):
+        make_article(db, db.get(Client, cid), title="Статья %d" % n, slug=row["slug"])
+    s = steps(card(boss, cid)["progress"])
+    assert (s["handoff"]["state"], s["handoff"]["code"]) == ("done", "not_required")
+    assert "Новых тем для генерации в этом плане нет" in s["handoff"]["text"]
 
 
 def test_counts_skip_withdrawn_and_other_channels(web, db, gw, monkeypatch):
@@ -237,9 +267,9 @@ def test_numbers_cycle_lines_are_codes_only(web, db, gw, monkeypatch):
         assert word not in text
     assert all(re.fullmatch(r"[A-Za-z0-9 _=:.,()/+-]{0,300}", x) for x in lines)  # то, что пропускает ops/echo-ctl
     assert ("  cycle: service=ok package=none cap=override per_month=5 brief=approved pages=ok topics=loaded "
-            "review_left=0 plan=ok ymyl_left=0 handoff=ok") in got
+            "review_left=0 plan=ok ymyl_left=0 handoff=awaiting_delivery") in got
     assert "  cycle articles: in_review:1" in got and "  cycle pubs: 0" in got
-    assert "  cycle blocked: yandex/client,publish_channel/client" in got
+    assert "  cycle blocked: yandex/client,handoff/system,publish_channel/client" in got
     # клиент без сайта (сотрудник из ready): сайт, анкета и пакет
     assert "  cycle blocked: site/client,company/client,package/team" in got
 

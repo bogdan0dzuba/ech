@@ -283,6 +283,18 @@ class Path1(Base):
         self.run_once(lambda q: good(q, "\n## Источники\n\n- https://vydumka.example/tseny, проверено 01.12.2026\n"), GOOD, PASS)
         self.assertEqual(self.model.roles(), ["author", "author", "editor"])
 
+    def test_editor_does_not_reopen_topic_choice(self):
+        p = self.seed / "content" / "shop-a"
+        (p / "site-pages.tsv").write_text("https://shop-a.example/k\tКухни по размерам\tКухни\nhttps://shop-a.example/o\tО мастерской\tО\n",
+                                          encoding="utf-8")
+        (p / "plan.tsv").write_text(plan(["pervaya"]).replace("\tновая\tнет\t", "\tновая\thttps://shop-a.example/k\t"), encoding="utf-8")
+        self.commit("близкая страница")
+        self.run_once(GOOD, PASS, clients=["shop-a"])
+        seen = self.model.calls[1]["messages"][1]["content"]
+        self.assertNotIn("Кухни по размерам", seen)  # план уже решил, что тема новая
+        self.assertIn("О мастерской", seen)
+        self.assertEqual(len(self.articles()), 1)
+
     def test_first_topic_is_the_named_one(self):
         (self.seed / "author.toml").write_text(CONFIG + '\n[first]\nshop-a = "vtoraya"\n', encoding="utf-8")
         self.commit("первая тема")

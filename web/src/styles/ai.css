@@ -2,3 +2,7 @@
 .ai-page .health-grid { grid-template-columns: repeat(auto-fit, minmax(min(300px, 100%), 1fr)); }
 /* карточка-сетка не растет от широкого содержимого (таблицы прокручиваются внутри обертки) */
 .ai-page .card.stack { grid-template-columns: minmax(0, 1fr); }
+.v10-questions > summary { cursor: pointer; }
+.v10-questions > summary h3 { display: inline; margin: 0; }
+.v10-questions[open] > summary { margin-bottom: 12px; }
+.v10-questions > .stack { grid-template-columns: minmax(0, 1fr); }

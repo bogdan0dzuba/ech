@@ -36,7 +36,16 @@ from sqlalchemy.orm import Session
 from echo_api import telegram_publisher as tp
 from echo_api import tg_channel
 from echo_api.main import app
-from echo_api.models import AuditLog, Client, Membership, NotifyChat, PlatformSecret, TgChannel, now
+from echo_api.models import (
+    AuditLog,
+    ChannelAutopost,
+    Client,
+    Membership,
+    NotifyChat,
+    PlatformSecret,
+    TgChannel,
+    now,
+)
 from echo_api.notify import bot as bot_mod
 from echo_api.publishing.base import NotSent, Outgoing, Published, Rejected, Unknown
 from echo_api.publishing.channels import TelegramChannel
@@ -229,6 +238,7 @@ def test_only_owner_changes_member_reads(web, db, bot, gw):
     assert confirm(member).status_code == 403
     assert member.post(URL + "/check", headers=H).status_code == 403
     assert member.delete(URL, headers=H).status_code == 403
+    assert member.put(URL + "/autopost", json={"enabled": False}, headers=H).status_code == 403
     assert row(db).status == "active"
 
 
@@ -836,6 +846,71 @@ def test_service_hold_blocks_connection_and_calls(web, db, bot):
         r = web.post(URL + path, headers=H)
         assert (r.status_code, r.json()) == (409, {"error": "service_hold"})
     assert confirm(web).json() == {"error": "service_hold"} and len(bot.calls) == before
+
+
+# ---- автоматические анонсы -------------------------------------------------------------------------------------------
+
+def autopost(db):
+    db.expire_all()
+    return db.scalar(select(ChannelAutopost))
+
+
+def test_confirm_is_the_permission_and_disconnect_ends_it(web, db, bot):
+    sign_in(web)
+    code = take_code(web)
+    post_code(web, code)
+    assert autopost(db) is None and "autopost" not in web.get(URL).json()  # канал только найден
+    assert confirm(web).json()["autopost"] is True
+    allowed = autopost(db)
+    assert allowed.enabled and allowed.target == str(CHAT) and allowed.updated_by is not None
+    assert web.delete(URL, headers=H).status_code == 200
+    assert autopost(db).enabled is False
+
+
+def test_switch_turns_announcements_off_and_on(web, db, bot):
+    sign_in(web)
+    assert web.put(URL + "/autopost", json={"enabled": True}, headers=H).json() == {"error": "not_connected"}
+    assert autopost(db) is None
+    connect(web)
+    since = autopost(db).since
+    r = web.put(URL + "/autopost", json={"enabled": False}, headers=H)
+    assert r.status_code == 200 and r.json()["autopost"] is False and r.json()["status"] == "active"
+    assert web.get(URL).json()["autopost"] is False
+    r = web.put(URL + "/autopost", json={"enabled": True}, headers=H)
+    assert r.json()["autopost"] is True and autopost(db).since > since  # старые статьи после паузы не пойдут
+    assert web.put(URL + "/autopost", json={"enabled": True}, headers={}).status_code == 403
+    assert web.put(URL + "/autopost", json={"enabled": "yes"}, headers=H).status_code == 422
+    actions = db.scalars(select(AuditLog.action).where(AuditLog.action.like("autopost%"))
+                         .order_by(AuditLog.id)).all()
+    assert actions == ["autopost_on", "autopost_off", "autopost_on"]
+    # проект передали, пока запрос выполнялся: прежний владелец анонсы не включит
+    cid, user = db.execute(select(Membership.client_id, Membership.user_id)).one()
+    db.execute(text("UPDATE membership SET role='member'"))
+    db.commit()
+    with pytest.raises(tg_channel.ConnectError) as e:
+        tg_channel.set_autopost(db, cid, user, False)
+    assert e.value.code == "owner_only" and autopost(db).enabled is True
+
+
+def test_on_hold_switch_only_turns_off(web, db, bot):
+    sign_in(web)
+    connect(web)
+    db.execute(text("UPDATE client SET status = 'closed'"))
+    db.commit()
+    r = web.put(URL + "/autopost", json={"enabled": True}, headers=H)
+    assert (r.status_code, r.json()) == (409, {"error": "service_hold"})
+    assert web.put(URL + "/autopost", json={"enabled": False}, headers=H).json()["autopost"] is False
+
+
+def test_released_channel_loses_permission_of_previous_client(web, db, bot, gw):
+    sign_in(web)
+    connect(web)
+    past(db)
+    deliver(web, make=member_update, chat_id=CHAT, status="left", chat_type="channel")
+    unlimit(db)
+    assert connect(web, web_user(gw, "4004", "kirill")).json()["autopost"] is True
+    db.expire_all()
+    assert sorted(a.enabled for a in db.scalars(select(ChannelAutopost))) == [False, True]
 
 
 # ---- публикатор: канал tg --------------------------------------------------------------------------------------------

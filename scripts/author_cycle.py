@@ -69,6 +69,10 @@ class Refusal(RuntimeError):
     """Клиент сейчас не в работе. Запрос не отправлялся, очередь идет к следующему."""
 
 
+class TopicGone(Refusal):
+    """Сервер не знает эту тему плана. В сообщении slug темы."""
+
+
 class Halt(RuntimeError):
     """Дальше в этом запуске платить нельзя: настройки, ключ, журнал, сервер."""
 
@@ -97,6 +101,8 @@ class Config:
     per_run: int = 1
     trial_articles: int = 1
     lead_days: int = 7
+    ahead_days: int = 14
+    per_day: int = 1
     topics_total: int = 75
     first: dict = field(default_factory=dict)
 
@@ -146,7 +152,9 @@ def load_config(path: Path) -> Config:
     cfg = Config(mode, tuple(clients), str(money(raw.pop("day_rub", None), "day_rub")),
                  str(money(raw.pop("month_rub", None), "month_rub")), author, editor,
                  whole("articles_per_run", 1, 3, 1), whole("trial_articles", 1, 3, 1), whole("lead_days", 1, 30, 7),
-                 whole("topics_total", 10, 200, 75), first)
+                 whole("ahead_days", 1, 60, 14), whole("articles_per_day", 1, 2, 1), whole("topics_total", 10, 200, 75), first)
+    if cfg.ahead_days < cfg.lead_days:
+        raise Halt("author.toml: ahead_days не меньше lead_days")
     if raw:
         raise Halt("author.toml: неизвестные поля")
     return cfg
@@ -448,6 +456,7 @@ class Cycle:
         self.catalog: list | None = None
         self.log: list[dict] = []  # только slug, коды и счетчики
         self.stopped = 0
+        self.denied: set = set()  # (клиент, тема): сервер в этом запуске ответил, что темы в плане уже нет
 
     def note(self, client: str, event: str, **extra) -> None:
         self.log.append({"client": client, "event": event, **extra})
@@ -520,7 +529,7 @@ class Cycle:
         written = {w["topic"] for w in works if w["phase"] == "delivered" and w["kind"] == "articles"}
         plan = inp.queue.get("plan")
         if plan == "ok":
-            todo = [t for t in writable(inp) if t not in inp.have | stopped | written]
+            todo = [t for t in writable(inp) if t not in inp.have | stopped | written and (inp.client, t) not in self.denied]
             want = self.first_topic(inp.client, works)
             if want and want not in inp.have:  # названную владельцем первую тему другой не заменять
                 if want in stopped:
@@ -547,11 +556,15 @@ class Cycle:
     # --- допуск ---
 
     def date_for(self, inp: Input, topic: ga.Topic) -> dt.date:
+        """Первый свободный день клиента. Дальше ahead_days статьи впрок не пишутся: бриф и план успеют смениться."""
         try:
-            return ga.assign_date(ga.Topic(**{**topic.__dict__}), self.today() + dt.timedelta(days=self.cfg.lead_days),
-                                  dict(inp.per_day), 2)
+            day = ga.assign_date(ga.Topic(**{**topic.__dict__}), self.today() + dt.timedelta(days=self.cfg.lead_days),
+                                 dict(inp.per_day), self.cfg.per_day)
         except ga.GenError:
             raise Refusal("date_taken") from None
+        if day > self.today() + dt.timedelta(days=self.cfg.ahead_days):
+            raise Refusal("enough_ahead")
+        return day
 
     def recent(self, client: str, month: str) -> int:
         out = git(self.repo, "log", f"--since={RECENT_H}.hours", "--diff-filter=A", "--name-only", "--format=",
@@ -567,6 +580,8 @@ class Cycle:
         code, left = self.ask(body)
         if code == "ok" and left is not None and month and left - self.recent(inp.client, month) < 1:
             code = "capped"
+        if code == "no_topic" and topic is not None:
+            raise TopicGone(topic.slug)
         if code != "ok":
             raise Refusal("server:" + code)
 
@@ -730,7 +745,21 @@ class Cycle:
         raise Halt("main не принял статью: ветка занята")
 
     def advance(self, client: str) -> bool:
-        """Довести одну работу клиента до итога. True: передана в main."""
+        """Довести одну работу клиента до итога. True: передана в main. Тему, которую клиент отклонил после выдачи плана,
+        сервер не допускает (`no_topic`): начатая работа закрывается, ее расход остается, берется следующая тема."""
+        while True:
+            try:
+                return self._advance(client)
+            except TopicGone as e:
+                self.note(client, "skipped", reason="server:no_topic", topic=str(e))
+                self.denied.add((client, str(e)))
+                for w in self.state.works(client):
+                    if w["phase"] == "open" and w["kind"] == "articles" and w["topic"] == str(e):
+                        close(w, "stale", "topic_gone")
+                        self.state.put(w, self._now())
+                        self.state.save(f"Темы нет в плане: {client}")
+
+    def _advance(self, client: str) -> bool:
         work, inp = self.pick(client)
         topic = next((t for t in inp.topics if t.slug == work["topic"]), None) if work["kind"] == "articles" else None
         while True:
@@ -759,6 +788,8 @@ class Cycle:
             work, inp = self.pick(client)
             topic = next((t for t in inp.topics if t.slug == work["topic"]), None) if work["kind"] == "articles" else None
             self.admit(work, inp, topic)
+        except TopicGone:
+            return "server:no_topic"
         except (Refusal, Halt) as e:
             return str(e)
         return "ok"
@@ -819,7 +850,7 @@ def status(state: State, repo: Path, cfg: Config, now: dt.datetime) -> dict:
     for c in cfg.clients:
         try:
             inp = read_input(repo, c, now)
-            clients[c] = {"plan": inp.queue.get("plan"), "reason": inp.queue.get("reason"), "articles": len(inp.have),
+            clients[c] = {"plan": inp.queue.get("plan"), "reason": inp.queue.get("reason"), "articles": sum(inp.per_day.values()),
                           "free_topics": free_topics(inp)}
         except Refusal as e:
             clients[c] = {"reason": str(e)}

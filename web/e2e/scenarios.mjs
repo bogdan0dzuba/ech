@@ -1,6 +1,9 @@
 // Сценарии e2e. Демо-сценарий сервера выбирается параметром ?mock=...
 // Главная (B14.11): карточка запуска или строка подключений появляются после ответов о брифе, доступе и блоге.
 const homeReady = async (page) => {
+  // v10: ход работы и пакет свернуты на «Обзоре»; сценарии проверяют их раскрытыми
+  await page.locator('[data-launch="card"], [data-launch="line"]').first().waitFor({ state: "attached" });
+  await page.evaluate(() => document.querySelectorAll("details.v10-more").forEach((d) => { d.open = true; }));
   await page.locator('[data-launch="card"], [data-launch="line"]').first().waitFor();
   // ответы о шагах (бриф, доступ, блог, статьи) пришли: пока они в пути, шаг без ответа скрыт, и «шага нет» доказывает ничего
   await page.locator('[data-launch][data-pending="false"]').first().waitFor();
@@ -918,10 +921,15 @@ export const scenarios = {
     await noOverflow("найденный Telegram-канал");
     await shot("telegram-found");
     await card.getByRole("button", { name: "Да, разрешить и подключить" }).click();
-    await card.getByText("Канал подключен.").waitFor();
-    check(await card.getByText(/Автоматическая отправка анонсов пока не включена/).isVisible(), "автоотправку не обещаем");
+    await card.getByText("Канал подключен, анонсы новых статей включены.").waitFor();
+    const auto = card.getByRole("checkbox", { name: "Публиковать анонсы новых статей автоматически" });
+    check(await auto.isChecked(), "подтверждение канала включает анонсы");
     await noYo("подключенный Telegram-канал");
+    await noOverflow("подключенный Telegram-канал");
     await shot("telegram-connected");
+    await auto.click();
+    await card.getByText(/Анонсы выключены/).waitFor();
+    check(!(await auto.isChecked()), "анонсы выключаются одним нажатием");
     await clientNav(page).getByRole("link", { name: "Настройки" }).click();
     await row.getByText("ВентПром: вентиляция").waitFor();
   },
@@ -1498,21 +1506,21 @@ export const scenarios = {
     const scope = page.locator(".v10-project-bar");
     const projectButton = scope.getByRole("button", { name: /Сменить сайт/ });
     await projectButton.click();
-    check((await projectButton.innerText()).includes("ВентПром"), "текущий проект в карточке");
+    check((await projectButton.innerText()).includes("ventprom.example"), "текущий сайт в карточке");
     await page.getByRole("menuitem", { name: "Добавить сайт" }).click();
     await page.getByLabel("Название сайта или компании").fill("Второй сайт");
     await page.getByLabel(/Адрес сайта/).fill("second.example");
     await noOverflow("форма нового проекта");
     await shot("14-new-project");
     await page.getByRole("button", { name: "Создать сайт" }).click();
-    await scope.getByRole("button", { name: /Сайт: Второй сайт/ }).waitFor();
+    await scope.getByRole("button", { name: /Сайт: second\.example/ }).waitFor();
     await projectButton.click();
     check((await projectButton.innerText()).includes("second.example"), "после создания выбран новый проект с сайтом");
     check((await page.getByRole("menuitemradio").count()) === 2, "в списке два проекта");
     await noOverflow("список проектов");
     await shot("15-project-switcher");
-    await page.getByRole("menuitemradio", { name: /ВентПром/ }).click();
-    await scope.getByRole("button", { name: /Сайт: ВентПром/ }).waitFor();
+    await page.getByRole("menuitemradio", { name: /ventprom\.example/ }).click();
+    await scope.getByRole("button", { name: /Сайт: ventprom\.example/ }).waitFor();
     await noOverflow("после переключения");
     await noYo("переключатель проектов");
   },
@@ -2147,6 +2155,7 @@ export const scenarios = {
     await shot("g7-google-banner");
     // Обзор: названия шагов запуска не сжимаются и не перекрываются плашкой «Нужно действие» (на 390 раньше было 18 px при тексте 92 px)
     await go("/");
+    await homeReady(page);
     await page.getByRole("heading", { name: "Запуск" }).first().waitFor();
     const narrow = await page.evaluate(() =>
       [...document.querySelectorAll(".list-item .title")]

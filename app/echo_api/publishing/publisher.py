@@ -368,7 +368,7 @@ class Publisher:
                 and_(Publication.channel == "site", Article.status == "in_review", Article.source == "import",
                      service_publication.candidate())),
             Article.withdrawn_at.is_(None), or_(Article.publish_after.is_(None), Article.publish_after <= now),
-            or_(Publication.channel == "site", crosspost.candidate(site_pub),
+            or_(Publication.channel == "site", crosspost.candidate(site_pub, now),
                 and_(variant_ready, ~service_publication.service_approval_exists())))
         return or_(reconcile, restored, follow, claimable)
 
@@ -993,7 +993,8 @@ class Publisher:
                         continue
                 service = art.status == "approved" and service_publication.service_approved(db, art)
                 automatic = pub.channel != "site" and (
-                    service or var is None or var.approved_sha256 != var.content_sha256)
+                    pub.channel in ("vk", "threads") or service or var is None
+                    or var.approved_sha256 != var.content_sha256)
                 if service and pub.channel == "site" and not service_publication.authorized(db, art, now):
                     report.add("service_permission_missing")
                     continue

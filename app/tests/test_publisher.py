@@ -239,6 +239,9 @@ def pub(db, article_id, channel="site"):
 
 
 def publisher(source, clock, alerts=None, **kw):
+    # поддельные часы перескакивают часы и дни между запусками, а настоящий таймер шел бы каждые 5 минут: разрыв по
+    # времени (Issue #622) здесь выключен, его проверяют тесты test_publisher_restore.py с явным run_gap
+    kw.setdefault("run_gap", None)
     return Publisher(session_factory(), source, alerts if alerts is not None else Alerts(), secret=SECRET,
                      clock=clock, **kw)
 

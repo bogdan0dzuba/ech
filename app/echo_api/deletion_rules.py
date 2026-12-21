@@ -144,6 +144,7 @@ DELETION_RULES: dict[str, Rule] = {
     "team_alert_chat": Rule(NOT_CLIENT_DATA, "К", "чат оповещений команды Echo AI (решение 1228)"),
     "platform_setting": Rule(NOT_CLIENT_DATA, "К", "настройки платформы"),
     "publisher_guard": Rule(NOT_CLIENT_DATA, "К", "запрет публикатора после восстановления"),
+    "content_import_mark": Rule(NOT_CLIENT_DATA, "К", "отметка последнего импорта статей: коммит, время, счетчик"),
     "audit_hit": Rule(NOT_CLIENT_DATA, "К", "HMAC адресов посетителей лендинга, сутки"),
     "password_attempt": Rule(NOT_CLIENT_DATA, "К", "неверные попытки пароля: HMAC адреса и IP, сутки"),
     "oauth_nonce": Rule(NOT_CLIENT_DATA, "К", "одноразовые значения входа"),

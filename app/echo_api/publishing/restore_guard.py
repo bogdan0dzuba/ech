@@ -20,7 +20,29 @@
    импортирована и выйти после копии, а затем пропасть вместе с базой; повторный импорт дал бы ей новый ключ.
 4. Снять запрет может только человек (`release`, админка, суперадмин со свежим входом), после проверки по
    docs/BACKUP.md: посты на площадках за окно, отзывы доступа, паузы и удаления за окно. Пометки строк снятие запрета
-   не снимает: непроверенная строка по-прежнему не уходит.
+   не снимает: непроверенная строка по-прежнему не уходит. Снятие отказывает в неопознанной базе (опознание не
+   совпадает: восстановлена из копии, снятой во время запрета) и записывает время снятия как последний запуск.
+   Ручной запрет (`hold`) записывает опознание текущей базы и время запуска (отсчет п. 6). Любое новое включение запрета (публикатор, человек)
+   переносит его начало на сейчас, даже если запрет уже действовал: импорт из копии не засчитывается.
+5. Повторный импорт до снятия (Issue #622, A5-02, решение НОМЕР). Статья, импортированная после копии и
+   потерянная вместе с базой, при новом импорте получает новый id и новый ключ маркера: сверка окна ее пост не найдет.
+   Пока запрет действует, новая строка помечается (п. 3), и сверка отдает ее человеку (WordPress видит занятый slug);
+   после снятия пометки нет, и вышел бы второй пост. Поэтому `release` отказывает, пока после включения запрета не
+   было полного импорта обоих источников (`content_import_mark`: релиз и ech-content), начатого не раньше часа до
+   снятия (IMPORT_FRESH): отметка из копии, снятой во время запрета и восстановленной с прежним опознанием (откат
+   снимка диска), иначе засчиталась бы (С4). ech-content можно пропустить
+   явным решением (`without_ext`), только если в базе нет ни одного его импорта (доставка не настроена).
+   Полный импорт принимает не каждый файл: клиента нет в базе, остановка обслуживания, нет оплаченного доступа, потолок
+   месяца (`skipped`, `capped`). Такая статья могла выйти до аварии, а в базу попадет уже после снятия, когда человек
+   вернет клиента, оплату или потолок. Поэтому и после снятия новая строка статьи с датой не позже `released_at`
+   помечается на сверку (`new_rows_need_check`): до аварии выйти могла только такая статья.
+6. Разрыв по времени (Issue #622, A5-03). Откат снимка диска VPS и восстановление поверх той же базы сохраняют
+   опознание, поэтому п. 1 их не видит. Но последний запуск в такой базе старый: если с `last_run_at` прошло больше
+   RUN_GAP или он в будущем больше чем на CLOCK_SKEW, запрет включается сам (`run_gap`), окно от `last_run_at`.
+   Ложный запрет после долгого простоя (таймер выключали, сервер стоял) снимает человек тем же порядком.
+7. Выгрузка блогов (`blog.export_all`, A12-03) при запрете, пропавшей строке или смене опознания отказывает
+   (`publish_block`): восстановленная база с меньшим числом блогов иначе сняла бы страницы через час, еще до первого
+   запуска публикатора (его таймер может быть выключен).
 
 Публикатор при запрете не отправляет ничего; сверка (только чтение площадки), разбор зависших и оповещения идут.
 """
@@ -32,7 +54,7 @@ from sqlalchemy import func, select, text, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
-from echo_api.models import AuditLog, Publication, PublisherGuard
+from echo_api.models import AuditLog, ContentImportMark, Publication, PublisherGuard
 
 # идентификатор кластера (pg_control_system, читается ролью приложения) и oid текущей базы; та же строка в миграции 0033
 IDENTITY_SQL = (
@@ -42,7 +64,14 @@ IDENTITY_SQL = (
 )
 # окно, если время последнего запуска неизвестно: копии моложе 36 часов (BACKUP.md), с запасом
 FALLBACK_WINDOW = timedelta(hours=48)
-REASONS = ("db_identity_changed", "guard_missing", "manual")
+# разрыв между запусками (п. 6): таймер раз в 5 минут, проход до 10 минут; час без запуска это простой или откат
+RUN_GAP = timedelta(hours=1)
+CLOCK_SKEW = timedelta(minutes=5)  # последний запуск «в будущем» на столько еще не считается откатом часов
+# импорт для снятия запрета свежий: отметка импорта, пришедшая в базу из копии (снята во время запрета, восстановлена
+# с прежним опознанием, приемка PR 697 С4), старше этого срока, если копию восстановили позже чем через час после импорта
+IMPORT_FRESH = timedelta(hours=1)
+REASONS = ("db_identity_changed", "guard_missing", "manual", "run_gap")
+IMPORT_SOURCES = ("release", "ext")  # content/ релиза (публичные клиенты) и закрытый ech-content (внешние)
 
 
 class GuardError(Exception):
@@ -87,13 +116,17 @@ def is_held(db: Session) -> bool:
     return held is None or bool(held)
 
 
-def new_rows_need_check(db: Session) -> bool:
-    """Для импорта: новая строка публикации во время запрета помечается на сверку (п. 3 описания модуля). FOR SHARE
-    до конца транзакции импорта: включение запрета (FOR UPDATE) ждет коммита импорта и затем помечает его строки, а
-    импорт, начатый после включения, видит запрет. Без блокировки импорт, начатый до запрета и закоммиченный после,
-    оставлял строку без пометки (приемка «сломай» PR 399, A2)."""
-    held = db.execute(text("SELECT hold_since IS NOT NULL FROM publisher_guard WHERE id = 1 FOR SHARE")).scalar()
-    return held is None or bool(held)
+def new_rows_need_check(db: Session, publish_after: datetime | None) -> bool:
+    """Для импорта: новая строка публикации во время запрета помечается на сверку (п. 3 описания модуля), а после
+    снятия помечается, если дата статьи не позже снятия (п. 5). FOR SHARE до конца транзакции импорта: включение
+    запрета (FOR UPDATE) ждет коммита импорта и затем помечает его строки, а импорт, начатый после включения, видит
+    запрет. Без блокировки импорт, начатый до запрета и закоммиченный после, оставлял строку без пометки (приемка
+    «сломай» PR 399, A2)."""
+    row = db.execute(text("SELECT hold_since IS NOT NULL, released_at FROM publisher_guard WHERE id = 1 "
+                          "FOR SHARE")).one_or_none()
+    if row is None or row[0]:
+        return True
+    return row[1] is not None and (publish_after is None or publish_after <= row[1])
 
 
 def _audit_clients(db: Session, client_ids, action: str, now: datetime, **detail) -> None:
@@ -115,18 +148,20 @@ def _mark(db: Session, now: datetime, reason: str) -> int:
 
 
 def _enter(db: Session, g: PublisherGuard, now: datetime, reason: str, window_from: datetime) -> int:
-    if g.hold_since is None:
-        g.hold_since, g.hold_reason, g.window_from = now, reason, window_from
-    else:  # второй повод при действующем запрете: окно только расширяется
-        g.window_from = min(g.window_from or window_from, window_from)
+    # Начало запрета всегда переносится на сейчас, даже если запрет уже действует: запрет и отметки импорта могли
+    # прийти из копии, снятой во время прежнего запрета, и импорт «после включения» из копии засчитался бы
+    # (приемка «сломай» PR 697, С3). Окно только расширяется.
+    g.window_from = window_from if g.hold_since is None else min(g.window_from or window_from, window_from)
+    g.hold_since, g.hold_reason = now, reason
     g.alert_pending = True
     g.released_at, g.released_by, g.release_note = None, None, ""
     g.updated_at = now
     return _mark(db, now, reason)
 
 
-def check(db: Session, now: datetime) -> GuardState:
-    """Начало запуска публикатора, в транзакции вызывающего: опознать базу, при несовпадении включить запрет."""
+def check(db: Session, now: datetime, *, run_gap: timedelta | None = RUN_GAP) -> GuardState:
+    """Начало запуска публикатора, в транзакции вызывающего: опознать базу, при несовпадении или разрыве по времени
+    (п. 6) включить запрет. run_gap=None выключает разрыв (только тесты с перескоком поддельных часов)."""
     ident = db_identity(db)
     g = _row(db, lock=True)
     if g is None:
@@ -138,13 +173,18 @@ def check(db: Session, now: datetime) -> GuardState:
         # окно начинается не позже последнего запуска, записанного в копии: захват после него в копию не попал
         _enter(db, g, now, "db_identity_changed", g.last_run_at or now - FALLBACK_WINDOW)
         g.db_identity = ident
+    elif run_gap is not None and g.last_run_at is not None and (now - g.last_run_at > run_gap
+                                                                 or g.last_run_at > now + CLOCK_SKEW):
+        # откат снимка VPS или восстановление поверх той же базы (п. 6); время в будущем: окно не известно
+        _enter(db, g, now, "run_gap", g.last_run_at if g.last_run_at <= now else now - FALLBACK_WINDOW)
     g.last_run_at = now
     db.flush()
     return _state(g)
 
 
 def hold(db: Session, now: datetime, *, window_from: datetime) -> int:
-    """Ручное включение запрета (CLI `restore-hold`, админка). Возвращает число помеченных строк."""
+    """Ручное включение запрета (CLI `restore-hold`, админка). Возвращает число помеченных строк. Записывает
+    опознание текущей базы: человек сказал, что эта база восстановлена, и снятие дальше идет в ней (С1, С3)."""
     if window_from.tzinfo is None:
         raise GuardError("время начала окна: с часовым поясом")
     if window_from > now:
@@ -156,6 +196,9 @@ def hold(db: Session, now: datetime, *, window_from: datetime) -> int:
                    .on_conflict_do_nothing())
         g = _row(db, lock=True)
     marked = _enter(db, g, now, "manual", window_from)
+    # отсчет разрыва (п. 6) от ручного запрета: иначе первый запуск публикатора после restore-hold в базе со старым
+    # last_run_at перенес бы начало запрета еще раз, и импорт между ними не засчитался бы
+    g.db_identity, g.last_run_at = db_identity(db), now
     db.flush()
     return marked
 
@@ -165,8 +208,53 @@ def _visible(note: str) -> int:
     return sum(1 for ch in note if not ch.isspace() and unicodedata.category(ch)[0] != "C")
 
 
-def release(db: Session, now: datetime, *, user_id, note: str, confirmed: bool) -> bool:
-    """Снятие запрета человеком после проверки по BACKUP.md. Пометки строк остаются (сверка идет дальше)."""
+def imports(db: Session) -> dict:
+    """Последний полный импорт по источнику (п. 5) или None."""
+    marks = {m.source: m for m in db.scalars(select(ContentImportMark).execution_options(populate_existing=True))}
+    return {s: marks.get(s) for s in IMPORT_SOURCES}
+
+
+def missing_imports(db: Session, hold_since: datetime | None, now: datetime, *, without_ext: bool = False) -> list[str]:
+    """Источники без свежего полного импорта (п. 5): начатого после включения запрета и не раньше IMPORT_FRESH до
+    `now`. ech-content пропускается только по `without_ext` и только если его импортов в базе нет вовсе."""
+    since = None if hold_since is None else max(hold_since, now - IMPORT_FRESH)
+    out = []
+    for source, m in imports(db).items():
+        # отметка «из будущего» (часы сервера уходили вперед) свежей не считается: срок иначе не действует (Ж2)
+        if m is not None and since is not None and since <= m.started_at <= now + CLOCK_SKEW:
+            continue
+        if source == "ext" and without_ext and m is None:
+            continue
+        out.append(source)
+    return out
+
+
+def record_import(db: Session, source: str, *, sha: str, commit_time: int | None, missing: int, rc: int,
+                  started_at: datetime, finished_at: datetime) -> None:
+    """Отметка полного импорта (п. 5): только `import-release` с кодом 0 или 3, в транзакции вызывающего."""
+    if source not in IMPORT_SOURCES or rc not in (0, 3):
+        raise ValueError("отметка импорта: источник release|ext и код 0|3")
+    values = dict(sha=sha, commit_time=commit_time, missing=missing, rc=rc, started_at=started_at,
+                  finished_at=finished_at)
+    db.execute(insert(ContentImportMark).values(source=source, **values)
+               .on_conflict_do_update(index_elements=[ContentImportMark.source], set_=values))
+
+
+def publish_block(db: Session) -> str | None:
+    """Для выгрузки блогов (п. 7): причина отказа или None. Только чтение: запрет включает публикатор или человек."""
+    g = _row(db, lock=False)
+    if g is None:
+        return "guard_missing"
+    if g.hold_since is not None:
+        return "restore_hold"
+    if g.db_identity != db_identity(db):
+        return "db_identity_changed"
+    return None
+
+
+def release(db: Session, now: datetime, *, user_id, note: str, confirmed: bool, without_ext: bool = False) -> bool:
+    """Снятие запрета человеком после проверки по BACKUP.md. Пометки строк остаются (сверка идет дальше).
+    Отказ, пока после включения запрета не было полного импорта обоих источников (п. 5)."""
     note = (note or "").strip()
     if not confirmed:
         raise GuardError("снятие запрета требует подтверждения: проверка по docs/BACKUP.md выполнена")
@@ -175,8 +263,24 @@ def release(db: Session, now: datetime, *, user_id, note: str, confirmed: bool) 
     g = _row(db, lock=True)
     if g is None or g.hold_since is None:
         return False
+    if g.db_identity != db_identity(db):
+        # база не та, где включен запрет: восстановлена из копии, снятой во время запрета (С3). Запрет и отметки
+        # импорта в ней из копии; сначала опознать базу заново (запуск публикатора или restore-hold), затем импорт
+        raise GuardError("база восстановлена или перенесена после включения запрета: сначала включите запрет заново "
+                         "(restore-hold или запуск публикатора), затем полный импорт (docs/BACKUP.md)")
+    missing = missing_imports(db, g.hold_since, now, without_ext=without_ext)
+    if missing:
+        names = {"release": "статьи релиза (echo-ctl content-import)", "ext": "ech-content (доставка с reimport)"}
+        hint = ("; без ech-content можно, только если его импортов в базе нет: в базе есть"
+                if "ext" in missing and without_ext else "")
+        raise GuardError("сначала полный импорт после включения запрета и не раньше часа назад: "
+                         + ", ".join(names[s] for s in missing) + hint
+                         + ". После восстановления базы или отката снимка диска сначала restore-hold, даже если запрет"
+                         " уже действует, затем импорт (docs/BACKUP.md)")
     g.hold_since, g.alert_pending = None, False
     g.released_at, g.released_by, g.release_note = now, user_id, note[:300]
+    # отсчет разрыва от снятия: человек подтвердил эту базу и это время (С1); опознание уже записано (check, hold)
+    g.last_run_at = now
     g.updated_at = now
     db.flush()
     return True

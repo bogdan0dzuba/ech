@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from "@testing-library/react";
+import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { describe, expect, it, vi } from "vitest";
@@ -85,6 +85,7 @@ describe("возврат после повторного входа (решен�
     clearReturn();
     setup({ me: vi.fn().mockResolvedValue(me), logout: vi.fn().mockResolvedValue(undefined) });
     const exit = await screen.findByText("выйти");
+    await act(async () => {}); // кнопка видна раньше, чем RequireAuth заберет запись: иначе он уведет на экран команды (Issue #783)
     rememberReturn("/admin/team"); // запись появилась уже после загрузки: ее заберет только выход
     expect(sessionStorage.getItem("echo.returnTo")).not.toBeNull();
     await userEvent.click(exit);

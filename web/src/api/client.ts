@@ -2708,6 +2708,7 @@ export function normalizeStrategy(raw: unknown): StrategyState {
       plan_sha: str(s.plan_sha),
       approved: s.approved === true,
       approved_at: strOrNull(s.approved_at),
+      approved_by_system: s.approved_by_system === true,
       // неизвестное или отсутствующее состояние у согласованного плана читается как «ждет»: «передан» только по явному ответу сервера
       generation: isObj(s.generation)
         ? { state: s.generation.state === "handed" ? "handed" : "waiting", handed_at: s.generation.state === "handed" ? strOrNull(s.generation.handed_at) : null }
@@ -2752,6 +2753,7 @@ export function normalizeStrategy(raw: unknown): StrategyState {
   const ts = isObj(r.topic_set) ? r.topic_set : null;
   return {
     site: strOrNull(r.site),
+    ...(typeof r.auto_approve === "boolean" ? { auto_approve: r.auto_approve } : {}),
     strategy,
     versions: list(r.versions).map((v) => ({ version: count(v.version), built_at: strOrNull(v.built_at), approved_at: strOrNull(v.approved_at) })),
     topic_set: ts ? { source: str(ts.source), count: count(ts.count), imported_at: strOrNull(ts.imported_at) } : null,
@@ -3278,6 +3280,7 @@ const PROJECT_FREE_PATHS = [...ACCOUNT_PATHS, "/api/projects", "/api/admin/"];
 export const LOOKUP_PATHS = new Set([
   "/api/audit/claim/check",
   "/api/company-profile/start",
+  "/api/company-profile/refresh",
   "/api/connections/yandex/start",
   "/api/connections/google/start",
   "/api/site/lead-goals/list",
@@ -3290,8 +3293,14 @@ export const LOOKUP_PATHS = new Set([
   "/api/publish-connection/check",
   "/api/repo-access/check",
   "/api/repo-access/format/detect",
+  "/api/repo-access/github-app/start",
+  "/api/site/plan",
+  "/api/site/plan/auto",
+  "/api/notify/telegram/codes",
   "/api/blog/check",
 ]);
+/** То же для путей с id: проверка правки сайта и текст для ручной публикации. */
+const LOOKUP_BY_ID = /^\/api\/(site\/edit\/[^/]+\/check|articles\/[^/]+\/manual\/[^/]+\/text)$/;
 const under = (path: string, prefixes: string[]) => prefixes.some((p) => path.startsWith(p));
 
 /**
@@ -3352,7 +3361,7 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
   /** Запись прежнего экрана прервана либо закончилась уже после смены: код экрана дальше не идет, остальное не сохранено. */
   function leftUnsaved(method: string, path: string): void {
     if (!screen || screen.support || !leftView(screen) || !WRITE_METHODS.has(method)) return;
-    if (!LOOKUP_PATHS.has(path) && !under(path, PROJECT_FREE_PATHS)) emitLeftUnsaved(screen.client);
+    if (!LOOKUP_PATHS.has(path) && !LOOKUP_BY_ID.test(path) && !under(path, PROJECT_FREE_PATHS)) emitLeftUnsaved(screen.client);
   }
 
   async function call<T>(method: string, path: string, body?: unknown, opts: { allow401?: boolean; project?: string } = {}): Promise<T | null> {
@@ -3707,6 +3716,7 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
       normalizeStrategy(await must<unknown>("POST", "/api/strategy/topics/swap", { key, with_key: withKey })),
     approveStrategy: async (version: number, planSha: string) =>
       normalizeStrategy(await must<unknown>("POST", "/api/strategy/approve", { version, plan_sha: planSha })),
+    setStrategyApprovalMode: async (auto: boolean) => normalizeStrategy(await must<unknown>("PUT", "/api/strategy/approval-mode", { auto })),
     sitePluginUrl: () => `${origin}/api/public/echo-ai-connect.zip`,
     getSiteSetup: async () => normalizeSiteSetup(await must<unknown>("GET", "/api/site/setup")),
     startSiteSetup: async (version: string, actions: string[]) =>

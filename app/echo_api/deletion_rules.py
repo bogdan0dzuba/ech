@@ -141,6 +141,7 @@ DELETION_RULES: dict[str, Rule] = {
     # К. Служебные таблицы без данных клиента
     "admin_access": Rule(NOT_CLIENT_DATA, "К", "разделы админов"),
     "platform_secret": Rule(NOT_CLIENT_DATA, "К", "ключи платформы"),
+    "team_alert_chat": Rule(NOT_CLIENT_DATA, "К", "чат оповещений команды Echo AI (решение 1228)"),
     "platform_setting": Rule(NOT_CLIENT_DATA, "К", "настройки платформы"),
     "publisher_guard": Rule(NOT_CLIENT_DATA, "К", "запрет публикатора после восстановления"),
     "audit_hit": Rule(NOT_CLIENT_DATA, "К", "HMAC адресов посетителей лендинга, сутки"),

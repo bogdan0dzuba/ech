@@ -51,6 +51,8 @@ export function notifyBotErrorText(e: unknown): string {
         return "Другой администратор только что изменил токен. Обновите страницу и проверьте состояние.";
       case "not_configured":
         return "Бот уже удален. Обновите страницу.";
+      case "not_linked":
+        return "Чат оповещений еще не привязан.";
       case "invalid_request":
         return "Проверьте токен: он заполнен неверно.";
       case "storage_unavailable":

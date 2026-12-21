@@ -1,0 +1,173 @@
+"""Чат оповещений команды Echo AI: привязка кодом из админки, без ручного TELEGRAM_ALERT_CHAT_ID (решение 1228).
+
+Порядок: суперадмин нажимает «Подключить оповещения» (код 128 бит, срок 30 минут, в базе только sha256), открывает
+ссылку `t.me/<бот>?start=team-<код>` и нажимает Start. Webhook (`/tg/notify`) гасит код одним условным UPDATE и
+записывает id чата в `team_alert_chat`. `alerts.send` берет чат оттуда, а если не привязан, из окружения.
+
+Чат только личный или группа (в канал бот не отвечает, подтверждения не будет). Код выдает и чат отвязывает только
+super_admin со свежим входом (admin_routes). Ни токена, ни id чата в ответы API не попадает: админ видит тип чата и
+время.
+"""
+import hashlib
+import os
+import secrets
+from dataclasses import dataclass
+from datetime import timedelta
+from typing import Optional
+
+from sqlalchemy import select, text, update
+from sqlalchemy.dialects.postgresql import insert as pg_insert
+from sqlalchemy.orm import Session
+
+from echo_api.models import AppUser, PlatformAuditLog, TeamAlertChat, now
+
+NAME = "team"
+PREFIX = "team-"
+CODE_TTL = timedelta(minutes=30)
+CHAT_TYPES = ("private", "group", "supergroup")
+
+
+@dataclass
+class Issued:
+    code: str
+    expires_at: object
+
+
+def is_team_code(code: str) -> bool:
+    return code.startswith(PREFIX)
+
+
+def _hash(code: str) -> bytes:
+    return hashlib.sha256(code.encode("utf-8")).digest()
+
+
+def _lock(db: Session) -> None:
+    """Сериализовать выдачу, погашение и отвязку: одна строка, один владелец состояния."""
+    db.execute(text("SELECT pg_advisory_xact_lock(hashtext(:k))"), {"k": "team_alert_chat"})
+
+
+def _audit(db: Session, actor, action: str, **detail) -> None:
+    """Без кода, без id чата: только тип чата и флаги."""
+    db.add(PlatformAuditLog(actor_user_id=getattr(actor, "id", None),
+                            actor_role=getattr(actor, "platform_role", "system"), action=action, object_id=NAME,
+                            detail=detail))
+
+
+def _row(db: Session) -> Optional[TeamAlertChat]:
+    return db.get(TeamAlertChat, NAME)
+
+
+def issue(db: Session, actor) -> Issued:
+    """Новый код. Прежний непогашенный код гаснет; уже привязанный чат остается, пока не погашен новый код."""
+    _lock(db)
+    code = PREFIX + secrets.token_urlsafe(16)  # 22 знака base64url после приставки: payload ссылки 27 знаков из 64
+    moment = now()
+    db.execute(pg_insert(TeamAlertChat).values(name=NAME, code_sha256=_hash(code), code_expires_at=moment + CODE_TTL,
+                                               updated_by=actor.id, updated_at=moment)
+               .on_conflict_do_update(index_elements=[TeamAlertChat.name],
+                                      set_=dict(code_sha256=_hash(code), code_expires_at=moment + CODE_TTL,
+                                                updated_by=actor.id, updated_at=moment)))
+    _audit(db, actor, "team_alert.code")
+    db.commit()
+    return Issued(code, moment + CODE_TTL)
+
+
+MOVED_TEXT = ("Echo AI: оповещения команды перенесены в другой чат (%s). Сюда они больше приходить не будут. "
+              "Если это были не вы: Админка, Команда, снимите права и закройте сессии.")
+UNLINKED_TEXT = ("Echo AI: оповещения команды отключены в админке. Если это были не вы: Админка, Команда, "
+                 "снимите права и закройте сессии.")
+BOT_CHANGED_TEXT = ("Echo AI: бот оповещений команды заменен или удален в админке. Если это были не вы: Админка, "
+                    "Команда, снимите права и закройте сессии.")
+TYPE_LABEL = {"private": "личный чат", "group": "группа", "supergroup": "группа"}
+
+
+def effective_chat(db: Session) -> Optional[str]:
+    """Чат, куда оповещения идут сейчас: привязанный в кабинете, иначе TELEGRAM_ALERT_CHAT_ID (alerts.resolve_chat)."""
+    linked = chat_id(db)
+    if linked is not None:
+        return str(linked)
+    return (os.getenv("TELEGRAM_ALERT_CHAT_ID") or "").strip() or None
+
+
+def redeem(db: Session, code: str, tg_chat_id: int, chat_type: str) -> bool:
+    """Webhook: погасить код и привязать чат. False: код неверный, устарел, уже использован или тип чата не подходит.
+    Условный UPDATE: код гасится ровно один раз даже при двух одновременных доставках. Выдавший код должен до сих пор
+    быть суперадмином. Прежний чат оповещений после commit получает сообщение о переносе (db.info["after_commit"])."""
+    if chat_type not in CHAT_TYPES or not is_team_code(code) or len(code) != len(PREFIX) + 22:
+        return False
+    _lock(db)
+    moment = now()
+    previous = effective_chat(db)
+    issuer = select(AppUser.id).where(AppUser.platform_role == "super_admin").scalar_subquery()
+    row = db.execute(update(TeamAlertChat)
+                     .where(TeamAlertChat.name == NAME, TeamAlertChat.code_sha256 == _hash(code),
+                            TeamAlertChat.code_expires_at > moment, TeamAlertChat.updated_by.in_(issuer))
+                     .values(tg_chat_id=tg_chat_id, chat_type=chat_type, linked_at=moment, code_sha256=None,
+                             code_expires_at=None, updated_at=moment)
+                     .returning(TeamAlertChat.updated_by)).first()
+    if row is None:
+        return False
+    db.add(PlatformAuditLog(actor_user_id=row.updated_by, actor_role="system", action="team_alert.linked",
+                            object_id=NAME, detail={"chat_type": chat_type}))
+    if previous is not None and previous != str(tg_chat_id):
+        from echo_api import alerts
+
+        db.info.setdefault("after_commit", []).append(
+            lambda: alerts.send_async_to(previous, MOVED_TEXT % TYPE_LABEL[chat_type]))
+    return True  # commit делает webhook вместе с отметкой update_id
+
+
+def drop_blocked(db: Session, tg_chat_id: int, since) -> bool:
+    """Бот удален из чата или заблокирован (my_chat_member kicked/left): привязка снимается, экран честно покажет
+    «Не подключены». Только привязки, сделанные не позже события (как `_not_newer` у клиентских чатов)."""
+    _lock(db)
+    moment = now()
+    rows = db.execute(update(TeamAlertChat)
+                      .where(TeamAlertChat.name == NAME, TeamAlertChat.tg_chat_id == tg_chat_id,
+                             TeamAlertChat.linked_at < since + timedelta(seconds=1))
+                      .values(tg_chat_id=None, chat_type=None, linked_at=None, updated_at=moment)
+                      .returning(TeamAlertChat.chat_type)).all()
+    if rows:
+        db.add(PlatformAuditLog(actor_user_id=None, actor_role="system", action="team_alert.blocked", object_id=NAME,
+                                detail={}))
+    return bool(rows)
+
+
+def chat_id(db: Session) -> Optional[int]:
+    row = _row(db)
+    return row.tg_chat_id if row is not None else None
+
+
+def unlink(db: Session, actor=None) -> bool:
+    """Отвязать чат и погасить непогашенный код. False: ничего не было."""
+    return unlink_returning(db, actor)[0]
+
+
+def unlink_returning(db: Session, actor=None) -> tuple[bool, Optional[int]]:
+    """unlink и id прежнего чата, прочитанный под той же блокировкой (одновременное погашение кода не разминется)."""
+    _lock(db)
+    row = _row(db)
+    if row is None:
+        return False, None
+    previous = row.tg_chat_id
+    had = previous is not None or row.code_sha256 is not None
+    db.delete(row)
+    if had:
+        _audit(db, actor, "team_alert.unlink")
+    db.flush()
+    return had, previous
+
+
+def view(db: Session, env_chat: bool) -> dict:
+    """Состояние для админки. id чата и кода здесь нет. env_chat: задан ли TELEGRAM_ALERT_CHAT_ID (запасной путь)."""
+    row = _row(db)
+    moment = now()
+    return {
+        "linked": row is not None and row.tg_chat_id is not None,
+        "chat_type": row.chat_type if row is not None else None,
+        "linked_at": row.linked_at.isoformat() if row is not None and row.linked_at is not None else None,
+        "code_pending": row is not None and row.code_expires_at is not None and row.code_expires_at > moment,
+        "code_expires_at": row.code_expires_at.isoformat()
+        if row is not None and row.code_expires_at is not None and row.code_expires_at > moment else None,
+        "env_fallback": env_chat,
+    }

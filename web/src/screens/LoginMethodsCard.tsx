@@ -161,6 +161,8 @@ export function LoginMethodsCard() {
         <div>
           <b>Почта</b>
           <p className="small muted">{email ? `Привязана: ${email}` : "Не привязана"}</p>
+          {/* решение 949: адрес из Яндекс ID только пример, привязывается любая почта и только кодом из письма */}
+          {!email && emailOn && me.user.yandex_email && <p className="small muted">Например, адрес из Яндекс ID: {me.user.yandex_email}</p>}
         </div>
         <div className="lm-actions">
           {open !== "email" && emailOn && (

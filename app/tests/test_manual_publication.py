@@ -3,6 +3,7 @@
 Служебная часть (content.py) проверяется на поддельной площадке из test_publisher, маршруты кабинета на клиенте
 браузера. Главное: публикатор не берет строку, переведенную на ручную публикацию; пауза, снятие и смена текста
 останавливают выдачу текста и отметку «вышло» в самом коде; вышедшие материалы без позиций и трафика."""
+import base64
 import hashlib
 from datetime import UTC, datetime, timedelta
 
@@ -29,6 +30,7 @@ from echo_api.main import app
 from echo_api.models import Article, ArticleVariant, AuditLog, Site
 from echo_api.publishing import content as c
 from echo_api.publishing import restore_guard
+from echo_api.publishing.attention import DecisionError, check_url
 
 T0 = datetime(2026, 12, 10, 9, 0, tzinfo=UTC)
 SITE_URL = "https://kuhni.ru"
@@ -523,6 +525,58 @@ def test_channel_post_url_must_be_on_channel_platform(db):
                                    secret=SECRET)
 
 
+@pytest.mark.parametrize(("url", "code"), [
+    *[(u, "not_material") for u in (
+        "https://dzen.ru/", "https://dzen.ru/my_channel", "https://dzen.ru/studio", "https://dzen.ru/a/",
+        "https://dzen.ru/b/", "https://dzen.ru/shorts/", "https://dzen.ru/video/watch/", "https://dzen.ru/video/abc",
+        "https://dzen.ru/d/abc", "https://dzen.ru/id/abc", "https://dzen.ru/b/xyz/other", "https://dzen.ru/a/xyz/other",
+        "https://zen.yandex.ru/")],
+    *[(u, "foreign_host") for u in (
+        "https://evil.dzen.ru/a/xyz", "https://dzen.ru:443/a/xyz", "https://dzen.ru.evil.example/a/xyz",
+        "https://yandex.ru/a/xyz")],
+])
+def test_dzen_requires_material_address_in_both_confirmation_paths(url, code):
+    with pytest.raises(DecisionError) as e:
+        check_url(None, None, "dzen", url)
+    assert (e.value.code, e.value.status) == (code, 400)
+    assert c.channel_url_error("dzen", url) == code
+
+
+@pytest.mark.parametrize("url", [
+    "https://dzen.ru/a/abc123", "https://www.dzen.ru/a/abc123", "https://zen.yandex.ru/a/abc123",
+    "https://DZEN.ru/b/abc123/", "https://dzen.ru/shorts/abc123", "https://dzen.ru/video/watch/abc123",
+])
+def test_dzen_material_addresses_are_accepted(url):
+    assert check_url(None, None, "dzen", url) == url
+
+
+@pytest.mark.parametrize("url", ["https://dzen.ru/a/abc123?from=channel",
+                                  "https://dzen.ru/b/aX4jPP-Vg1CfPOkZ",
+                                  "https://m.dzen.ru/b/aX4jPP-Vg1CfPOkZ"])
+def test_dzen_invalid_address_does_not_mark_or_release_manual_row(db, url):
+    cid = make_client(db)
+    aid = new_article(db, cid, variants=[variant("dzen")])
+    var = db.scalar(select(ArticleVariant).where(ArticleVariant.article_id == aid))
+    c.approve_variant(db, cid, aid, "dzen", var.content_sha256, user_id=None, role="client", now=T0)
+    row = pub(db, aid)
+    row.status, row.url, row.attempt_started_at = "published", ART_URL, T0
+    db.commit()
+    rid = pub(db, aid, "dzen").id
+    for invalid_url in ("https://dzen.ru/", "https://dzen.ru/b/", "https://dzen.ru/b/xyz/other"):
+        with pytest.raises(c.ManualError) as e:
+            c.mark_manual_published(db, cid, rid, url=invalid_url, user_id=None, role="client",
+                                    now=T0, secret=SECRET)
+        assert e.value.code == "not_material"
+        db.rollback()
+    assert pub(db, aid, "dzen").status == "pending"
+    assert check_url(db, cid, "dzen", url) == url
+    assert c.mark_manual_published(db, cid, rid, url=url, user_id=None, role="client", now=T0, secret=SECRET)
+    db.commit()
+    with pytest.raises(c.ManualError) as e:
+        c.mark_manual_published(db, cid, rid, url=url, user_id=None, role="client", now=T0, secret=SECRET)
+    assert e.value.code == "not_pending"
+
+
 # ---------- приемка «сломай» PR 419: адреса и дата ----------
 
 def test_site_url_rejects_backslash_fragment_utm_long_and_non_ascii_host(db):
@@ -631,3 +685,16 @@ def _imported_after_hold(db):
     st = restore_guard.state(db)
     restore_guard.record_import(db, "release", sha="a" * 40, commit_time=None, missing=0, rc=0,
                                 started_at=st.hold_since, finished_at=st.hold_since)
+
+
+def test_channel_address_of_dzen_channel_page_gets_400_not_material(owner, db, monkeypatch):
+    web, cl = owner
+    monkeypatch.setenv("ECHO_MARKER_SECRET", base64.urlsafe_b64encode(SECRET).decode())
+    aid = new_article(db, cl.id, variants=[variant("dzen")])
+    var = db.scalar(select(ArticleVariant).where(ArticleVariant.article_id == aid))
+    c.approve_variant(db, cl.id, aid, "dzen", var.content_sha256, user_id=None, role="client", now=T0)
+    row = pub(db, aid)
+    row.status, row.url, row.attempt_started_at = "published", ART_URL, T0
+    db.commit()
+    r = post(web, aid, "published", channel="dzen", url="https://dzen.ru/my_channel")
+    assert (r.status_code, r.json()) == (400, {"error": "not_material"})

@@ -41,10 +41,10 @@ function show(me: Me, email: boolean) {
 }
 
 describe("EmailNudge", () => {
-  it("почты нет и вход по почте включен: просьба с подсказкой адреса из Яндекс ID, без обещания отчетов", async () => {
+  it("почты нет и вход по почте включен: короткая просьба со ссылкой на «Способы входа», без обещания отчетов", async () => {
     show(base, true);
     expect(await screen.findByText(/Привяжите почту: по ней можно будет войти без Яндекс ID/)).toBeTruthy();
-    expect(screen.getByText(/ivan@yandex\.example/)).toBeTruthy();
+    expect(screen.getByRole("link", { name: "Указать почту" }).getAttribute("href")).toBe("/settings#login-methods");
     expect(screen.queryByText(/отчет/)).toBeNull();
   });
 

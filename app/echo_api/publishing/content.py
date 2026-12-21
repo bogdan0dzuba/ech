@@ -607,8 +607,24 @@ class ManualMaterial:
 MANUAL_ROW_CHANNELS = ("site",) + MANUAL_CHANNELS
 # адрес вышедшего поста ручного канала должен быть на площадке этого канала (хост или его поддомен): ссылка из кабинета
 # не должна вести на чужой сайт; полный список площадок расширяется решением, не вводом человека
-CHANNEL_HOSTS = {"max": ("max.ru",), "vk": ("vk.com", "vk.ru"), "ok": ("ok.ru",), "dzen": ("dzen.ru", "zen.yandex.ru")}
+CHANNEL_HOSTS = {"max": ("max.ru",), "vk": ("vk.com", "vk.ru"), "ok": ("ok.ru",),
+                 "dzen": ("dzen.ru", "www.dzen.ru", "m.dzen.ru", "zen.yandex.ru")}
+# статья, пост, короткое видео и видео Дзена
+_DZEN_MATERIAL = re.compile(r"/(?:a|b|shorts|video/watch)/[A-Za-z0-9_-]+/?")
 MAX_MANUAL_URL = 990
+
+
+def channel_url_error(channel: str, url: str, hosts: dict = CHANNEL_HOSTS) -> str:
+    """Почему адрес не годится для отметки «вышла» в канале, или пустая строка. Адрес уже прошел clean_manual_url.
+
+    Дзен (решение 1266): нужен адрес самой публикации, а не канала или главной, на перечисленном хосте без поддоменов
+    и порта. Наличие и содержание материала по сети не проверяются, их подтверждает человек."""
+    if channel == "dzen":
+        parts = urlsplit(url)
+        if parts.netloc.lower() not in hosts["dzen"]:
+            return "foreign_host"
+        return "" if _DZEN_MATERIAL.fullmatch(parts.path) else "not_material"
+    return "" if any(host_belongs(url, "https://" + h) for h in hosts.get(channel, ())) else "foreign_host"
 
 
 def clean_manual_url(url) -> str:
@@ -809,8 +825,9 @@ def mark_manual_published(db: Session, client_id, publication_id, *, url: str, u
             article_link(url, "site", "0" * 24)
         except ValueError:
             raise ManualError("invalid_url", "адрес для анонсов: до 400 знаков, без # и utm_") from None
-    elif not any(host_belongs(url, "https://" + h) for h in CHANNEL_HOSTS[material.channel]):
-        raise ManualError("foreign_host", "адрес поста не на площадке этого канала")
+    elif refused := channel_url_error(material.channel, url):
+        raise ManualError(refused, "нужен адрес самой публикации" if refused == "not_material"
+                          else "адрес поста не на площадке этого канала")
     done = db.execute(
         update(Publication).where(Publication.id == publication_id, Publication.client_id == client_id,
                                   Publication.mode == "manual", Publication.status == "pending")

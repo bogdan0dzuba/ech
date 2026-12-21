@@ -2284,6 +2284,18 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
     async endSupport(): Promise<void> {
       await delay(100);
     },
+    async getThreadsConnection() {
+      need();
+      return { available: false, connected: false, status: "disconnected" as const, username: null };
+    },
+    async startThreadsConnect(): Promise<string> {
+      need();
+      throw new ApiRequestError("not_configured", 503);
+    },
+    async disconnectThreads(): Promise<void> {
+      need();
+      throw new ApiRequestError("not_connected", 409);
+    },
     async getPublishing(): Promise<PublishingState> {
       need();
       await delay(100);

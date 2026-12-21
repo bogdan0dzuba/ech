@@ -266,7 +266,7 @@ class LevelTest(unittest.TestCase):
         self.assertEqual(f(["docs/STATUS.md", "web/src/a.tsx", "README.md"]), "легкий")
         self.assertEqual(f(["web/src/a.tsx", "app/echo_api/query_norm.py"]), "полный")  # список средних модулей пуст
         self.assertEqual(f(["docs/A.md", ".github/workflows/ci.yml"]), "полный")
-        for p in ("ops/x.sh", "scripts/a.py", "app/migrations/versions/0064.py", "AGENTS.md", "CLAUDE.md",
+        for p in ("ops/x.sh", "scripts/a.py", "app/migrations/versions/0064.py", "AGENTS.md", "CLAUDE.md", "REVIEW.md",
                   "docs/REVIEW-TIERS.md", "docs/COORDINATION.md", "docs/security/a.md", "app/tests/conftest.py",
                   "web/package.json", "app/requirements.lock", "unknown/file", "../x", "/etc/passwd", "docs/../ops/a"):
             self.assertEqual(g.path_floor(p), "полный", p)

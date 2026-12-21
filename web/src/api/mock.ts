@@ -1401,6 +1401,19 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
   if (!state || (asked && SCENARIOS.includes(asked) && asked !== state.scenario)) {
     state = initial(asked && SCENARIOS.includes(asked) ? asked : "fresh");
   }
+  if (asked === "connected" && params.get("mock_variants") === "1") {
+    const article = state.articles.find((a) => a.id === "a1");
+    if (article && !article.variants) {
+      article.variants = ["tg", "vk", "dzen"].map((channel) => ({
+        channel, body: "Таблица расчета воздухообмена склада.\n{{article_url}}",
+        content_sha256: `mock-${channel}-v1`, approved: false, mode: "auto", status: "pending",
+        can_approve: true, can_decline: true, can_request_revision: true,
+        preview_body: `Таблица расчета воздухообмена склада.\nhttps://ventprom.example/blog/raschet-vozdukhoobmena-sklada?utm_source=${channel}&utm_medium=social&utm_campaign=echo`,
+        preview_estimated: true,
+      }));
+      storage.setItem(KEY, JSON.stringify(state));
+    }
+  }
   state.audit ??= [];
   state.manual ??= {};
   state.aiKeys ??= state.scenario === "admin" || state.scenario === "staff" ? aiKeysInitial() : [];
@@ -3226,9 +3239,10 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       if (!v || !d.content_sha256 || !d.article_sha256 || v.content_sha256 !== d.content_sha256 || a.content_sha256 !== d.article_sha256)
         throw new ApiRequestError("stale_version", 409);
       if (pausedAt !== null) throw new ApiRequestError("paused", 409);
-      if (d.decision === "approve" ? !v.can_approve : !v.can_decline) throw new ApiRequestError("not_decidable", 409);
+      if (d.decision === "approve" ? !v.can_approve : d.decision === "request_revision" ? !v.can_request_revision : !v.can_decline) throw new ApiRequestError("not_decidable", 409);
       if (d.decision === "decline") a.variants = a.variants?.filter((x) => x.channel !== channel);
-      else { v.approved = true; v.can_approve = false; }
+      else if (d.decision === "request_revision") { v.approved = false; v.revision_requested = true; v.can_request_revision = false; v.can_approve = false; }
+      else { v.approved = true; v.can_approve = false; v.revision_requested = false; }
       save();
       return a;
     },

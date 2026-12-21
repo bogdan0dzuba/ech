@@ -346,6 +346,23 @@ class Connection(Base):
     alert_kind: Mapped[str | None] = mapped_column(String(32), nullable=True)  # одно оповещение на один сбой
 
 
+class SocialAutopost(Base):
+    """Разрешение владельца на новые статьи для конкретного подключения и сайта."""
+
+    __tablename__ = "social_autopost"
+    __table_args__ = (
+        CheckConstraint("channel IN ('vk', 'threads')", name="ck_social_autopost_channel"),
+    )
+    client_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("client.id", ondelete="CASCADE"), primary_key=True)
+    channel: Mapped[str] = mapped_column(String(8), primary_key=True)
+    connection_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("connection.id", ondelete="CASCADE"))
+    connection_updated_at: Mapped[datetime] = _ts()
+    site_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("site.id", ondelete="CASCADE"))
+    site_url: Mapped[str] = mapped_column(String(255))
+    target: Mapped[str] = mapped_column(String(64))
+    enabled_since: Mapped[datetime] = _ts()
+
+
 class Site(Base):
     """Сайт клиента (в первой версии один на клиента)."""
 
@@ -1611,7 +1628,6 @@ class Publication(Base):
         CheckConstraint("channel IN %s" % CHANNELS, name="ck_publication_channel"),
         CheckConstraint("(channel = 'site') = (variant_id IS NULL)", name="ck_publication_variant"),
         CheckConstraint("mode IN ('auto', 'manual')", name="ck_publication_mode"),
-        CheckConstraint("channel <> 'threads' OR mode = 'manual'", name="ck_publication_threads_manual"),
         CheckConstraint("status <> 'publishing' OR (attempt_id IS NOT NULL AND attempt_started_at IS NOT NULL"
                         " AND heartbeat_at IS NOT NULL)", name="ck_publication_attempt"),
         Index("ix_publication_client_status", "client_id", "status"),

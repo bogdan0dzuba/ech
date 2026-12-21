@@ -75,6 +75,7 @@ from echo_api import (
     team_routes,
     tg_routes,
     traffic_sources_routes,
+    vk_routes,
     webmaster_routes,
     weekly_report_routes,
     wp_routes,
@@ -176,6 +177,7 @@ app.include_router(account_switch_routes.router)  # смена аккаунта 
 app.include_router(api_routes.router)
 app.include_router(projects_routes.router)  # проекты человека: список, создание, переключение (Issue #436)
 app.include_router(deletion_routes.router)  # заявка на удаление данных, клиент (Issue #195)
+app.include_router(vk_routes.router)
 app.include_router(wp_routes.router)  # доступ к сайту на WordPress (решение 76)
 app.include_router(publish_connection_routes.router)  # единый статус подключения публикации
 app.include_router(repo_routes.router)  # доступ к репозиторию сайта (решение 131, этап 3)

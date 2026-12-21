@@ -29,11 +29,11 @@ function mount(overrides: Partial<Api> = {}) {
 describe("Организации в финансах", () => {
   it("оставляет два сайта одного домена раздельными до подтверждения", async () => {
     const api = mount();
-    await screen.findByText(/Платящих компаний — 1/);
-    expect(screen.getByText(/сайтов без подтвержденной компании — 1/)).toBeTruthy();
+    await screen.findByText(/Платящих организаций — 1/);
+    expect(screen.getByText(/сайтов без подтвержденной организации — 1/)).toBeTruthy();
     expect(screen.getByText("История связей")).toBeTruthy();
     expect(screen.getByText("Цена не задана")).toBeTruthy();
-    fireEvent.change(screen.getByLabelText("Компания для c-two"), { target: { value: "g1" } });
+    fireEvent.change(screen.getByLabelText("Организация для c-two"), { target: { value: "g1" } });
     expect(api.setOrganization).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole("button", { name: "Подтвердить привязку" }));
     await waitFor(() => expect(api.setOrganization).toHaveBeenCalledWith("p2", {
@@ -42,21 +42,21 @@ describe("Организации в финансах", () => {
     await screen.findByText(/Состав изменен/);
   });
 
-  it("сверяет сумму с группой без компании и фильтрует проекты по клику на группу", async () => {
+  it("сверяет сумму с группой без организации и фильтрует проекты по клику на группу", async () => {
     mount();
-    const group = await screen.findByRole("link", { name: "Без подтвержденной компании" });
+    const group = await screen.findByRole("link", { name: "Без подтвержденной организации" });
     expect(group.closest("tr")?.textContent).toContain("Без цены — 1");
     const total = screen.getByRole("link", { name: "Все сайты" }).closest("tr");
     expect(total?.textContent).toMatch(/1\s250,00/);
     expect(total?.textContent).toContain("Без цены — 1");
     fireEvent.click(group);
-    expect(screen.queryByLabelText("Компания для c-one")).toBeNull();
-    expect(screen.getByLabelText("Компания для c-two")).toBeTruthy();
+    expect(screen.queryByLabelText("Организация для c-one")).toBeNull();
+    expect(screen.getByLabelText("Организация для c-two")).toBeTruthy();
   });
 
   it("перенос и отвязка передают версию показанной связи, отмена не делает запроса", async () => {
     const api = mount();
-    const select = await screen.findByLabelText("Компания для c-one");
+    const select = await screen.findByLabelText("Организация для c-one");
     fireEvent.change(select, { target: { value: "g2" } });
     fireEvent.click(screen.getByRole("button", { name: "Отмена" }));
     expect(api.setOrganization).not.toHaveBeenCalled();
@@ -75,9 +75,9 @@ describe("Организации в финансах", () => {
 
   it("создание не привязывает проекты и не отправляет контакты", async () => {
     const api = mount();
-    fireEvent.change(await screen.findByLabelText("Метка компании"), { target: { value: "  Осина  " } });
-    fireEvent.click(screen.getByRole("button", { name: "Создать компанию" }));
-    await screen.findByText(/Компания создана/);
+    fireEvent.change(await screen.findByLabelText("Метка организации"), { target: { value: "  Осина  " } });
+    fireEvent.click(screen.getByRole("button", { name: "Создать организацию" }));
+    await screen.findByText(/Организация создана/);
     expect(api.createOrganization).toHaveBeenCalledWith("Осина");
     expect(api.setOrganization).not.toHaveBeenCalled();
     expect(screen.getByText(/Не указывайте ФИО/)).toBeTruthy();
@@ -119,7 +119,7 @@ describe("Организации в финансах", () => {
   it("при конфликте предлагает перечитать данные, без автоматического повтора", async () => {
     const set = vi.fn().mockRejectedValue(new ApiRequestError("organization_changed", 409));
     mount({ setOrganization: set });
-    fireEvent.change(await screen.findByLabelText("Компания для c-one"), { target: { value: "g2" } });
+    fireEvent.change(await screen.findByLabelText("Организация для c-one"), { target: { value: "g2" } });
     fireEvent.click(screen.getByRole("button", { name: "Подтвердить перенос" }));
     await screen.findByText(/Состав изменился/);
     expect(set).toHaveBeenCalledTimes(1);
@@ -128,7 +128,7 @@ describe("Организации в финансах", () => {
 
   it("после отзыва раздела скрывает названия и суммы", async () => {
     mount({ setOrganization: vi.fn().mockRejectedValue(new ApiRequestError("section_closed", 403)) });
-    fireEvent.change(await screen.findByLabelText("Компания для c-one"), { target: { value: "g2" } });
+    fireEvent.change(await screen.findByLabelText("Организация для c-one"), { target: { value: "g2" } });
     fireEvent.click(screen.getByRole("button", { name: "Подтвердить перенос" }));
     await screen.findByText("Раздел закрыт");
     expect(screen.queryByText("Кедр")).toBeNull();

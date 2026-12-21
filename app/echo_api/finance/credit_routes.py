@@ -115,8 +115,7 @@ def assign(body: Assignment, response: Response, admin: Admin = Depends(require_
     cid = event.client_id if event else None
     if not cid or not event.linked_at or event.linked_at.isoformat() != body.expected_link:
         raise HTTPException(409, "stale_credit")
-    if (report.client_id and report.client_id != cid) or not db.scalar(select(Client.id).where(
-            Client.id == cid, Client.internal.is_(False), Client.id.in_(sales._projects())).with_for_update()):
+    if (report.client_id and report.client_id != cid) or not sales.lock_project(db, cid, external_only=True):
         raise HTTPException(409, "unlinked")
     today = now().astimezone(MSK).date()
     payment = db.scalar(_first(today).where(ClientPayment.client_id == cid).limit(1).with_for_update())

@@ -44,7 +44,7 @@ interface ProfitAmounts {
 export interface ProfitSite extends ProfitAmounts {
   name: string;
   site_url: string | null;
-  accrual_state: "changed" | "paused" | "internal" | "no_package" | "free" | "price_missing" | "estimated";
+  accrual_state: "unissued" | "changed" | "paused" | "internal" | "no_package" | "free" | "price_missing" | "estimated";
   organization_id: string | null;
   organization_state: "linked" | "changed" | "missing" | "internal";
 }

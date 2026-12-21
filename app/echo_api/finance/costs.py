@@ -9,6 +9,7 @@ from datetime import date, datetime, time
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session, load_only
 
+from echo_api import domain_moves
 from echo_api import service_package as sp
 from echo_api.finance import business, commerce, payments
 from echo_api.finance.cost_models import MODEL_KINDS, SiteCost
@@ -92,9 +93,10 @@ def _probes(db, start, end, ids):
 def _accrual(client, pkg, periods, start, end, changed, history):
     if changed:
         return None, None, "changed"
-    if (client.status == "closed" or (client.status == "suspended" and
-            (client.status_changed_at is None or sp.local_day(client.status_changed_at) <= end))
-            or (client.site_off_at is not None and sp.local_day(client.site_off_at) <= end)):
+    suspended = client.status == "suspended" and (
+        client.status_changed_at is None or sp.local_day(client.status_changed_at) <= end)
+    paused = suspended or (client.site_off_at is not None and sp.local_day(client.site_off_at) <= end)
+    if client.status == "closed" or (paused and (client.internal or not pkg or pkg.kind != "paid")):
         return None, None, "paused"
     if client.internal:
         return 0, 0, "internal"
@@ -104,13 +106,13 @@ def _accrual(client, pkg, periods, start, end, changed, history):
         return 0, 0, "free"
     if pkg.price_minor is None:
         return None, None, "price_missing"
-    pauses = commerce.project_pauses(history, client, start, end)
+    pauses = commerce.project_pauses(history, client, pkg.started_on, end)
     if pauses is None:
-        return None, None, "changed"
+        return None, None, "paused" if paused else "changed"
     # Изменение долга внутри месяца считаем на тех же днях работы, что и начисление в обзоре.
     accrued, unpaid = commerce.estimate(pkg, periods, end, pauses)
     _, previous = business.accrued(pkg, [*periods, *pauses], start - payments.ONE_DAY)
-    return accrued, accrued - (unpaid - previous), "estimated"
+    return accrued, accrued - (unpaid - previous), "paused" if paused else "estimated"
 
 
 def _group_total(members: list[dict], field: str) -> int | None:
@@ -205,17 +207,17 @@ def profitability(db: Session, start: date, end: date, today: date, by_articles:
     packages = {p.client_id: p for p in db.scalars(select(ServicePackage).where(ServicePackage.closed_at.is_(None)))}
     changed = commerce.changed_contracts(db, ids, end)
     history = commerce.pause_history(db, ids, end)
-    # Даты пауз учитываются отдельно. Закрытие и смену вида проекта не восстанавливаем из текущего состояния.
+    unissued = domain_moves.unissued_ids(db)
+    # Даты закрытия и возврата учтены в истории пауз. Вид проекта может меняться независимо от этого.
     events = db.execute(select(ServicePackageEvent.client_id, ServicePackageEvent.action,
                                ServicePackageEvent.created_at)
                         .where(ServicePackageEvent.created_at < until,
-                               ServicePackageEvent.action.in_(("close", "internal_on", "internal_off")))
+                               ServicePackageEvent.action.in_(("internal_on", "internal_off")))
                         .order_by(ServicePackageEvent.created_at.desc(), ServicePackageEvent.id))
     internal_now = {c.id for c, _ in clients if c.internal}
     seen = set()
     for cid, action, moment in events:
-        if action == "close" or (cid not in seen and (moment >= since or
-                                 (action == "internal_on") != (cid in internal_now))):
+        if cid not in seen and (moment >= since or (action == "internal_on") != (cid in internal_now)):
             changed.add(cid)
         seen.add(cid)
     periods = payments.live_periods(db, ids, paid_by=end)
@@ -225,8 +227,11 @@ def profitability(db: Session, start: date, end: date, today: date, by_articles:
     sites = []
     for c, site in clients:
         key = str(c.id)
-        revenue, covered, reason = _accrual(c, packages.get(c.id), periods.get(c.id, []),
-                                             start, end, c.id in changed, history)
+        if c.id in unissued:
+            revenue, covered, reason = None, None, "unissued"
+        else:
+            revenue, covered, reason = _accrual(c, packages.get(c.id), periods.get(c.id, []),
+                                                 start, end, c.id in changed, history)
         cost = direct.get(key)
         margin = result = None
         if revenue is not None and cost is not None and key not in conflicts and not unknown[key]:

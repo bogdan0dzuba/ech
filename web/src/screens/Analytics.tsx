@@ -11,12 +11,12 @@ import { ScrollTabs } from "../ui/ScrollTabs";
 import { Segmented, type SegOption } from "../ui/Segmented";
 import { Overview } from "./analytics/Overview";
 import { Pages } from "./analytics/Pages";
-import { VisitComparison } from "./analytics/VisitComparison";
+import { TrafficWindow, VisitComparison } from "./analytics/VisitComparison";
 import { ENGINE_ROW, SCOPE_LABEL, type GoogleShown, type Scope } from "./analytics/overviewModel";
 import { SourceCard } from "./SiteHealth";
 import { needsConnectLink } from "./siteHealth";
 import {
-  blockedText, PERIOD_LABEL, periodLabel, SYSTEM_LABEL, fmtValue, hasNumbers, indexingLines, indexingNotes, lineChangeText, periodRange, trafficBlocked, trafficNotes,
+  blockedText, PERIOD_LABEL, periodLabel, SYSTEM_LABEL, fmtValue, hasNumbers, indexingLines, indexingNotes, lineChangeText, trafficBlocked, trafficNotes,
   type System,
 } from "./analytics";
 
@@ -135,13 +135,12 @@ function SourcesBody({ t, system }: { t: import("../api/types").TrafficSources; 
   const rows = engine ? t.rows.filter((r) => r.key === engine) : t.rows;
   return (
     <>
-      {!engine && <VisitComparison traffic={t} />}
-      <p className="small muted">
-        {engine ? `Только визиты из поиска ${system === "google" ? "Google" : "Яндекса"} по Метрике: это визиты на сайт, а не показы в поиске. Остальные источники при «Все системы». ` : ""}
-        Источник: Яндекс Метрика, визиты без роботов. Период: {t.period ? periodRange(t.period, fmtDate) : "нет данных"}
-        {t.previous_period ? `; прошлый период: ${periodRange(t.previous_period, fmtDate)}` : ""}.
-        {` Последний сбор: ${fmtDate(t.fetched_at)}.`}
-      </p>
+      {!engine && t.period ? <VisitComparison traffic={t} /> : (
+        <div className="stack">
+          {engine && <p className="small">Только визиты из поиска {system === "google" ? "Google" : "Яндекса"} по Метрике. Для сравнения всех источников выберите «Все системы».</p>}
+          <TrafficWindow traffic={t} />
+        </div>
+      )}
       <div className="table-wrap">
         <table className="t an-table">
           <thead>
@@ -161,8 +160,9 @@ function SourcesBody({ t, system }: { t: import("../api/types").TrafficSources; 
       </div>
       <div className="stack" style={{ gap: 4 }}>
         <p className="small muted">Заявка считается один раз, по источнику визита.</p>
-        {t.notes.filter((n) => !/один раз, по источнику визита/.test(n)).map((n) => <p key={n} className="small muted">{n}</p>)}
-        {notes.map((n) => <p key={n} className="small">{n}</p>)}
+        {[...new Set([...t.notes, ...notes])].filter((n) => !/один раз, по источнику визита/.test(n)).map((n) => (
+          <p key={n} className={notes.includes(n) ? "small" : "small muted"}>{n}</p>
+        ))}
       </div>
     </>
   );

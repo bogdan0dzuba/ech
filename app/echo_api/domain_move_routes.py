@@ -1,26 +1,26 @@
 """Новый сайт действующего владельца. Подготовка дает только карточку для учета нового договора."""
-import hashlib
 import re
 import uuid
 from typing import Literal
+from urllib.parse import urlsplit
 
 from fastapi import APIRouter, Depends, HTTPException, Response
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictStr
 from sqlalchemy import func, or_, select
-from sqlalchemy.orm import Session, aliased
+from sqlalchemy.orm import Session
 
-from echo_api import access, auth_service, client_slug, projects, work_access
+from echo_api import access, auth_service, client_slug, domain_moves, projects, service_hold, work_access
 from echo_api.admin_routes import Admin, fresh_until, require_admin, require_section
 from echo_api.api_routes import normalize_site_url
+from echo_api.audit_service import display_domain
 from echo_api.database import Base, get_db
+from echo_api.domain_moves import ACTIVATE, CANCEL, PREPARE
+from echo_api.domain_moves import digest as _digest
 from echo_api.models import AccessGrant, AppUser, Client, DeletionRequest, Membership, PlatformAuditLog, Site
 
 router = APIRouter(prefix="/api/admin/clients/{client_id}/domain-move", dependencies=[
     Depends(require_admin), Depends(require_section("clients")), Depends(require_section("finance")),
 ])
-PREPARE = "domain_move.prepare"
-ACTIVATE = "domain_move.activate"
-CANCEL = "domain_move.cancel"
 
 
 class Confirmation(BaseModel):
@@ -36,6 +36,10 @@ class Preparation(Confirmation):
 
 class Decision(Confirmation):
     project_id: uuid.UUID
+
+
+class Cancellation(Decision):
+    cancel_reason: Literal["client_request", "duplicate", "error", "other"] = "other"
 
 
 def _fresh(admin: Admin = Depends(require_admin)):
@@ -59,20 +63,14 @@ def _url(raw: str) -> str:
     return url
 
 
-def _digest(*parts):
-    return hashlib.sha256("\0".join(str(p) for p in parts).encode()).hexdigest()
-
-
-def _open():
-    """Один целевой проект может появиться только в одной подготовке. Отмена и выдача окончательны."""
-    closed = aliased(PlatformAuditLog)
-    finished = select(closed.id).where(closed.object_id == PlatformAuditLog.object_id,
-                                       closed.action.in_((ACTIVATE, CANCEL))).exists()
-    return select(PlatformAuditLog).where(PlatformAuditLog.action == PREPARE, ~finished)
-
-
-def _pending(db, source_id):
-    rows = db.scalars(_open().where(PlatformAuditLog.detail["client_id"].as_string() == str(source_id))).all()
+def _pending(db, source_id, *, allow_orphan=True):
+    match = PlatformAuditLog.detail["client_id"].as_string() == str(source_id)
+    if allow_orphan:
+        # После client_delete.apply связь с источником стерта. Только для пустого detail
+        # находим незавершенную подготовку по номеру самой новой карточки.
+        match = or_(match, (PlatformAuditLog.object_id == str(source_id)) & (PlatformAuditLog.detail == {}))
+    query = domain_moves.open_preparations().where(match)
+    rows = db.scalars(query).all()
     if len(rows) > 1:
         raise HTTPException(409, "project_unavailable")
     return rows[0] if rows else None
@@ -82,9 +80,11 @@ def _get(db, query, lock):
     return db.scalar(query.with_for_update().execution_options(populate_existing=True) if lock else query)
 
 
-def _source(db, cid, *, lock):
+def _source(db, cid, *, lock, allow_deleted=False):
     source = _get(db, select(Client).where(Client.id == cid), lock)
     if source is None or source.status == "deleted":
+        if allow_deleted and _pending(db, cid, allow_orphan=False):
+            return None, None
         raise HTTPException(404, "not_found")
     site = _get(db, select(Site).where(Site.client_id == cid), lock)
     return source, site
@@ -109,6 +109,14 @@ def _eligible(db, source, site, owner, event):
     return db.scalar(deleting.limit(1)) is None
 
 
+def _display(url, key="display_url"):
+    host = urlsplit(url).hostname
+    if not host or "xn--" not in host:
+        return {}
+    shown = display_domain(host)
+    return {key: url.replace(host, shown, 1)} if shown != host else {}
+
+
 def _target(db, event, *, lock):
     """Имя не доказывает право. Измененная карточка остается доступной для отмены только по номеру."""
     project = _get(db, select(Client).where(Client.id == uuid.UUID(event.object_id)), lock)
@@ -116,7 +124,7 @@ def _target(db, event, *, lock):
     if (project and not project.internal and project.status != "deleted"
             and event.detail.get("target_stamp") == _digest(project.id, project.slug, project.name)):
         url = "https://" + project.name
-    return project, {"id": event.object_id, "url": url}
+    return project, {"id": event.object_id, "url": url, **_display(url)}
 
 
 def _clean(db, project):
@@ -138,18 +146,14 @@ def _clean(db, project):
     return not db.scalar(select(or_(*checks)))
 
 
-def _limits(db, owner, url, *, preparing):
-    if projects.site_taken(db, owner, url):
-        raise HTTPException(409, "project_exists")
+def _limit_error(db, owner, url, *, exclude=None):
+    pending = domain_moves.reservations(db, owner.id, exclude=exclude)
+    if url and (projects.existing_site(db, owner, url) or
+                any(e.detail.get("host_stamp") == _digest(projects._host(url)) for e in pending)):
+        return "project_exists"
     owned = db.scalar(select(func.count()).select_from(Membership).where(
         Membership.user_id == owner.id, Membership.role == "owner"))
-    if preparing:
-        pending = db.scalars(_open().where(PlatformAuditLog.detail["owner_id"].as_string() == str(owner.id))).all()
-        if any(e.detail.get("host_stamp") == _digest(projects._host(url)) for e in pending):
-            raise HTTPException(409, "project_exists")
-        owned += len(pending)
-    if owned >= projects.MAX_OWNED:
-        raise HTTPException(409, "project_limit")
+    return "project_limit" if owned + len(pending) >= projects.MAX_OWNED else None
 
 
 def _locked(db, cid, body, *, cancel=False):
@@ -160,11 +164,13 @@ def _locked(db, cid, body, *, cancel=False):
     # Как при создании проектов и смене сайта: сначала строка человека. Другой исходный проект
     # того же владельца ждет, затем заново проверяет домен и лимит, включая открытые подготовки.
     owner = None if cancel else _owner(db, cid, lock=True)
-    source, site = _source(db, cid, lock=True)
+    source, site = _source(db, cid, lock=True, allow_deleted=cancel)
     if body.expected_url != (site.url if site else ""):
         raise HTTPException(409, "source_changed")
     event = _pending(db, cid)
     if not cancel:
+        if event and not event.detail:
+            raise HTTPException(409, "project_unavailable")
         # Блокируем все строки, включая участников, чья роль могла стать owner во время ожидания.
         members = db.execute(select(Membership.user_id, Membership.role).where(
             Membership.client_id == cid).with_for_update()).all()
@@ -177,15 +183,18 @@ def _locked(db, cid, body, *, cancel=False):
 @router.get("")
 def state(client_id: uuid.UUID, response: Response, db: Session = Depends(get_db)):
     response.headers["Cache-Control"] = "no-store"
-    source, site = _source(db, client_id, lock=False)
+    source, site = _source(db, client_id, lock=False, allow_deleted=True)
     event = _pending(db, client_id)
     owner = _owner(db, client_id, lock=False)
-    available = work_access.enforcing() and _eligible(db, source, site, owner, event)
+    available = source is not None and work_access.enforcing() and _eligible(db, source, site, owner, event)
     pending = None
     if event:
         project, pending = _target(db, event, lock=False)
-        available = available and bool(pending["url"]) and _clean(db, project)
-    return {"available": available, "pending": pending}
+        available = (available and bool(pending["url"]) and _clean(db, project)
+                     and _limit_error(db, owner, pending["url"], exclude=event.object_id) is None)
+    elif available:
+        available = _limit_error(db, owner, None) is None
+    return {"available": available, "pending": pending, **_display(site.url if site else "", "source_display_url")}
 
 
 @router.post("", status_code=201)
@@ -194,7 +203,8 @@ def prepare(client_id: uuid.UUID, body: Preparation, admin: Admin = Depends(_fre
     if event:
         raise HTTPException(409, "domain_move_pending")
     url = _url(body.url)
-    _limits(db, owner, url, preparing=True)
+    if error := _limit_error(db, owner, url):
+        raise HTTPException(409, error)
     # Пока нет Site, фоновый обход не начнется даже после ввода оплаты.
     target = Client(name=url.removeprefix("https://"), slug=auth_service._new_slug(db))
     db.add(target)
@@ -202,7 +212,7 @@ def prepare(client_id: uuid.UUID, body: Preparation, admin: Admin = Depends(_fre
     access.audit(db, admin.user, PREPARE, target.id, client_id=str(client_id), owner_id=str(owner.id),
                  reason=body.reason, source_stamp=_digest(site.id, site.url),
                  target_stamp=_digest(target.id, target.slug, target.name), host_stamp=_digest(projects._host(url)))
-    result = {"id": str(target.id), "url": url}
+    result = {"id": str(target.id), "url": url, **_display(url)}
     db.commit()
     return result
 
@@ -212,20 +222,26 @@ def _decision(db, admin, cid, body, *, cancel):
     if not event or event.object_id != str(body.project_id):
         raise HTTPException(409, "project_unavailable")
     target, result = _target(db, event, lock=True)
+    # Если исходный клиент уже удален, от повторной отмены защищает блокировка целевой карточки.
+    if cancel and (not target or not _pending(db, cid)):
+        raise HTTPException(409, "project_unavailable")
     if body.url != result["url"]:
         raise HTTPException(409, "project_unavailable")
     if not cancel:
+        if target and service_hold.service_hold(db, target.id) is not None:
+            raise HTTPException(409, "service_hold")
         if not result["url"] or not _clean(db, target):
             raise HTTPException(409, "project_unavailable")
-        _limits(db, owner, body.url, preparing=False)
-        if not work_access.invitation_access(db, target.id):
+        if error := _limit_error(db, owner, body.url, exclude=event.object_id):
+            raise HTTPException(409, error)
+        if not work_access.activation_access(db, target.id):
             raise HTTPException(409, "payment_required")
         db.add(Site(client_id=target.id, url=body.url, engine="unknown"))
         db.add(Membership(client_id=target.id, user_id=owner.id, role="owner"))
         db.flush()
         client_slug.auto_assign(db, target.id, body.url)
     access.audit(db, admin.user, CANCEL if cancel else ACTIVATE, event.object_id, client_id=str(cid),
-                 preparation=event.id)
+                 preparation=event.id, **({"cancel_reason": body.cancel_reason} if cancel else {}))
     db.commit()
     return result
 
@@ -236,5 +252,5 @@ def activate(client_id: uuid.UUID, body: Decision, admin: Admin = Depends(_fresh
 
 
 @router.post("/cancel")
-def cancel(client_id: uuid.UUID, body: Decision, admin: Admin = Depends(_fresh), db: Session = Depends(get_db)):
+def cancel(client_id: uuid.UUID, body: Cancellation, admin: Admin = Depends(_fresh), db: Session = Depends(get_db)):
     return _decision(db, admin, client_id, body, cancel=True)

@@ -194,6 +194,45 @@ def test_proposals_off_and_validation(boss, db, monkeypatch):
     assert boss.post(f"{path(rid)}/{draft['id']}/approve", headers=H).json() == {"error": "proposals_disabled"}
 
 
+def test_contacts_in_proposal_fields_are_rejected_without_logging_payload(boss, db, enabled):
+    rid = report(db)
+    uri = path(rid)
+    stamp = boss.get(uri).json()["lead_at"]
+    contacts = (
+        "(999) 000-00-01", "999 000 00 01", "9990000001", "8 (999) 000-00-01", "+7 999 000 00 01",
+        "999\u00a0000‑00‑01", "999\u200b0000001", "vk.com/manager", "https://m.VK.ru/manager",
+        "t.me/manager", "wa.me/79990000001", "manager@example.org", "ivan at mail dot ru",
+        "ivan [at] mail [dot] ru", "иван (собака) почта (точка) ру",
+    )
+    for index, value in enumerate(contacts):
+        field = list(CONTENT)[index % len(CONTENT)]
+        payload = {**CONTENT, field: f"Связь {value}", "expected_lead_at": stamp}
+        response = boss.post(uri, json=payload, headers=H)
+        assert (response.status_code, response.json()) == (422, {"error": "invalid_request"}), field
+    assert not db.scalar(select(AuditProposal.id))
+    assert not db.scalar(select(PlatformAuditLog.id).where(PlatformAuditLog.action == "audit_proposal.create"))
+    clean = {**CONTENT, "price": "1 250 000 рублей", "validity": "До 30.12.2026", "duration": "30 дней"}
+    assert create(boss, rid, clean)["content"] == clean
+
+
+def test_previously_saved_contacts_are_not_returned_or_approved(boss, db, enabled):
+    rid = report(db)
+    uri = path(rid)
+    source = boss.get(uri).json()["source"]
+    first = AuditProposal(audit_report_id=rid, version=1, source=source, author="Сотрудник",
+                          content={**CONTENT, "terms": "Связь через vk.com/manager"})
+    second = AuditProposal(audit_report_id=rid, version=2, source=source, author="(999) 000-00-01",
+                           content=CONTENT, approved_at=datetime.now(UTC), approved_by="Сотрудник")
+    db.add_all([first, second])
+    db.commit()
+    assert boss.get(uri).json()["items"] == []
+    for version in (first, second):
+        assert boss.post(f"{uri}/{version.id}/approve", headers=H).status_code == 404
+    assert not first.approved_at
+    saved = create(boss, rid)
+    assert saved["version"] == 3 and boss.get(uri).json()["items"] == [saved]
+
+
 def test_proposal_routes_require_leads_permission(boss, db, gw, enabled):
     rid = report(db)
     draft = create(boss, rid)

@@ -29,6 +29,13 @@ function domain(value: string) {
   }
 }
 
+// Для запроса всегда используется точный адрес сервера, отображение приходит отдельно.
+function Address({ value, display }: { value: string; display?: string }) {
+  return <>{display || value}{display && display !== value && <span className="small muted"> ({value})</span>}</>;
+}
+
+type DisplayTarget = DomainMoveTarget & { display_url?: string };
+
 function sameDomain(url: string, host: string) {
   try {
     return new URL(url).hostname.toLowerCase().replace(/\.$/, "").replace(/^www\./, "") === host.replace(/^www\./, "");
@@ -44,6 +51,7 @@ function failure(code: string) {
     case "project_limit": return "Достигнут лимит проектов владельца.";
     case "confirmation_required": return "Проверьте адреса и подтвердите действие еще раз.";
     case "payment_required": return "Доступ не выдан. Проверьте платный тариф и покрытие оплатой с начала договора по сегодня в новой карточке.";
+    case "service_hold": return "Доступ не выдан. Работы по новой карточке приостановлены. Проверьте состояние договора и снимите приостановку штатным способом.";
     case "domain_move_pending": return "Другой сотрудник уже подготовил переход. Обновите данные.";
     case "source_changed": return "Адрес исходного сайта изменился. Откройте карточку заново.";
     case "owner_unavailable": return "Состав владельцев изменился. Проверьте исходную карточку.";
@@ -53,6 +61,13 @@ function failure(code: string) {
     default: return "Не удалось подтвердить результат. Обновите данные перед повтором.";
   }
 }
+
+const cancelReasons = {
+  client_request: "По просьбе клиента",
+  duplicate: "Дубликат",
+  error: "Ошибка подготовки",
+  other: "Другая причина",
+} as const;
 
 export default function DomainMove({ id, url }: Props) {
   const api = useApi();
@@ -70,11 +85,11 @@ function MoveState({ id, url }: Props) {
     return <button type="button" className="btn sm" style={buttonStyle} onClick={q.retry}>Повторить проверку перехода на другой домен</button>;
   }
   if (!q.data?.available && !q.data?.pending) return null;
-  return <Controls id={id} url={url} available={q.data.available} initial={q.data.pending} reload={q.retry} />;
+  return <Controls id={id} url={url} sourceDisplay={(q.data as typeof q.data & { source_display_url?: string }).source_display_url} available={q.data.available} initial={q.data.pending} reload={q.retry} />;
 }
 
-function Controls({ id, url, available, initial, reload }: Props & {
-  available: boolean; initial: DomainMoveTarget | null; reload: () => void;
+function Controls({ id, url, sourceDisplay, available, initial, reload }: Props & {
+  available: boolean; initial: DisplayTarget | null; sourceDisplay?: string; reload: () => void;
 }) {
   const api = useApi();
   const panel = useId();
@@ -82,19 +97,21 @@ function Controls({ id, url, available, initial, reload }: Props & {
   const [pending, setPending] = useState(initial);
   const [input, setInput] = useState("");
   const [reason, setReason] = useState<DomainMoveRequest["reason"] | "">("");
+  const [cancelReason, setCancelReason] = useState<keyof typeof cancelReasons | "">("");
   const [ask, setAsk] = useState<Action | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
-  const [done, setDone] = useState<{ action: "activate" | "cancel"; target: DomainMoveTarget } | null>(null);
+  const [done, setDone] = useState<{ action: "activate" | "cancel"; target: DisplayTarget } | null>(null);
   const host = domain(input.trim());
   const invalid = !host ? "Введите только имя домена, например example.ru."
     : sameDomain(url, host) ? "Укажите другой домен. Адреса с www и без него считаются одним сайтом." : "";
   const next = pending ? pending.url || "Карточка " + pending.id : "https://" + host;
   const newId = pending ? encodeURIComponent(pending.id) : "";
-  const stale = error && !["payment_required", "bad_url", "project_exists", "project_limit", "confirmation_required", "reauth_required"].includes(error);
+  const stale = error && !["payment_required", "service_hold", "bad_url", "project_exists", "project_limit", "confirmation_required", "reauth_required"].includes(error);
 
   function review(action: Action | null) {
     setError("");
+    if (action === "cancel") setCancelReason("");
     setAsk(action);
   }
 
@@ -110,7 +127,8 @@ function Controls({ id, url, available, initial, reload }: Props & {
       } else {
         if (!pending || (ask === "activate" && (!available || !pending.url))) return;
         const body = { expected_url: url, project_id: pending.id, url: pending.url, confirmed: true } as const;
-        const target = ask === "activate" ? await api.activateDomainMove(id, body) : await api.cancelDomainMove(id, body);
+        const target = ask === "activate" ? await api.activateDomainMove(id, body)
+          : await api.cancelDomainMove(id, cancelReason ? { ...body, cancel_reason: cancelReason } : body);
         setDone({ action: ask, target });
         setPending(null);
       }
@@ -130,7 +148,7 @@ function Controls({ id, url, available, initial, reload }: Props & {
       <div className="cl-action">
         <div>
           <b>Переход на другой домен</b>
-          <p className="small muted">{pending ? "Подготовлена отдельная карточка · " + (pending.url || pending.id) : "Новый проект для владельца этого сайта."}</p>
+          <p className="small muted">{pending ? <>Подготовлена отдельная карточка · {pending.url ? <Address value={pending.url} display={pending.display_url} /> : pending.id}</> : "Новый проект для владельца этого сайта."}</p>
         </div>
         <button type="button" className="btn sm" style={buttonStyle} aria-expanded={open} aria-controls={panel}
           disabled={busy} onClick={() => { setOpen(!open); setAsk(null); }}>
@@ -139,11 +157,12 @@ function Controls({ id, url, available, initial, reload }: Props & {
       </div>
       <div id={panel} hidden={!open}>
         {open && <div className="stack">
-          <Banner kind="warn">Прежний сайт{url ? " " + url : ""} и работы по нему не останавливаются автоматически. При необходимости приостановите их отдельно. Письмо клиенту не отправляется.</Banner>
+          <Banner kind="warn">{url ? <>Прежний сайт <Address value={url} display={sourceDisplay} /> и работы по нему не останавливаются автоматически. При необходимости приостановите их отдельно.</> : <>Исходный сайт отсутствует. Выдача доступа невозможна, подготовку можно отменить.</>} Письмо клиенту не отправляется. До выдачи доступа не меняйте название и короткий адрес (slug) новой карточки. Изменение помешает выдаче.</Banner>
           {done ? <div role="status" className="stack">
-            <p>{done.action === "activate" ? "Владельцу выдан доступ к " + done.target.url + ". Подключите интеграции заново."
+            <p>{done.action === "activate" ? <>Владельцу выдан доступ к <Address value={done.target.url} display={done.target.display_url} />. Подключите интеграции заново.</>
               : "Подготовка отменена. Доступ не выдан. Карточка, договор и записи об оплатах сохранены."}</p>
-            <a href={"/admin/clients/" + encodeURIComponent(done.target.id)}>Открыть карточку {done.target.url || done.target.id}</a>
+            <a href={"/admin/clients/" + encodeURIComponent(done.target.id)}>Открыть карточку {done.target.url ? <Address value={done.target.url} display={done.target.display_url} /> : done.target.id}</a>
+            <button type="button" className="btn" onClick={reload}>Обновить данные</button>
           </div> : <>
             {!stale && !pending && !ask && available && <>
               <p>Создайте отдельную карточку для единственного владельца исходного сайта. Доступ сразу не откроется. Тариф, оплаты, история, команда и источники не переносятся. Интеграции нужно подключить заново.</p>
@@ -165,7 +184,7 @@ function Controls({ id, url, available, initial, reload }: Props & {
             </>}
             {!stale && pending && !ask && <>
               {available && pending.url ? <>
-                <p role="status">Карточка {pending.url} подготовлена. Доступ владельцу еще не выдан.</p>
+                <p role="status">Карточка <Address value={pending.url} display={pending.display_url} /> подготовлена. Доступ владельцу еще не выдан.</p>
                 <ol className="stack">
                   <li><a href={"/admin/clients/" + newId} target="_blank" rel="noopener noreferrer">Назначьте тариф в новой карточке</a> в разделе «Действия» → «Тариф».</li>
                   <li><a href={"/admin/finance/payments/" + newId} target="_blank" rel="noopener noreferrer">Запишите фактическую оплату</a> за новый сайт.</li>
@@ -177,18 +196,27 @@ function Controls({ id, url, available, initial, reload }: Props & {
               <button type="button" className="btn" style={buttonStyle} onClick={() => review("cancel")}>Отменить подготовку</button>
             </>}
             {ask && <>
-              <p>Исходный сайт <b>{url || "адрес не указан"}</b></p>
-              <p>Новый сайт <b>{next}</b></p>
+              <p>Исходный сайт <b>{url ? <Address value={url} display={sourceDisplay} /> : "отсутствует"}</b></p>
+              <p>Новый сайт <b><Address value={next} display={pending?.display_url || (!pending && host ? "https://" + input.trim().toLowerCase().replace(/\.$/, "") : undefined)} /></b></p>
               {ask === "prepare" && reason && <p>{reasons[reason]}. Создать отдельную карточку без доступа, тарифа и оплаты?</p>}
               {ask === "activate" && <p>Открыть единственному владельцу исходного сайта доступ к новому проекту после проверки оплаты?</p>}
-              {ask === "cancel" && <p>Отменить подготовку без выдачи доступа? Карточка, договор и оплаты сохранятся.</p>}
+              {ask === "cancel" && <>
+                <p>Отменить подготовку без выдачи доступа? Карточка, договор и оплаты сохранятся.</p>
+                <label className="field">Причина отмены (необязательно)
+                  <select className="input" value={cancelReason} onChange={(e) => setCancelReason(e.target.value as typeof cancelReason)}>
+                    <option value="">Не указана</option>
+                    {Object.entries(cancelReasons).map(([v, label]) => <option key={v} value={v}>{label}</option>)}
+                  </select>
+                </label>
+              </>}
               {error === "reauth_required" ? <TotpReauth onDone={() => setError("")} /> :
                 <button type="button" className={ask === "cancel" ? "btn danger" : "btn admin"}
                   style={buttonStyle} disabled={busy} onClick={() => void submit()}>{busy ? "Сохраняем…" : confirms[ask]}</button>}
               <button type="button" className="btn ghost" style={buttonStyle} disabled={busy} onClick={() => review(null)}>Вернуться</button>
             </>}
             {error && error !== "reauth_required" && <Banner kind="crit">{failure(error)}</Banner>}
-            {stale && (error === "source_changed" ? <a href={"/admin/clients/" + encodeURIComponent(id)}>Открыть исходную карточку заново</a>
+            {error === "not_found" && pending && <p>Отмена или выдача не подтверждена. Проверьте исходную и подготовленную карточки. <a href={"/admin/clients/" + newId}>Открыть подготовленную карточку</a></p>}
+            {stale && (error === "source_changed" && url ? <a href={"/admin/clients/" + encodeURIComponent(id)}>Открыть исходную карточку заново</a>
               : <button type="button" className="btn" style={buttonStyle} onClick={reload}>Обновить данные</button>)}
           </>}
         </div>}

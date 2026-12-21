@@ -229,12 +229,17 @@ def test_changed_owner_or_target_blocks_activation(boss, source, db, change, mon
     elif change == "limit":
         monkeypatch.setattr(projects, "MAX_OWNED", 1)
     else:
-        projects.create(db, db.get(AppUser, original_owner), "Третий", "https://www.second.example")
+        # Дубль, уже существовавший до проверки резервов, по-прежнему блокирует выдачу.
+        duplicate, _ = make_client(db)
+        db.add(Membership(client_id=duplicate.id, user_id=original_owner, role="member"))
+        db.add(Site(client_id=duplicate.id, url="https://www.second.example"))
     db.commit()
     assert decide(boss, source, card).status_code == 409
     assert not owner(db, target)
     state = boss.get(path(source)).json()
     assert "another.example" not in str(state) and "other.example" not in str(state)
+    if change in ("limit", "duplicate"):
+        assert not state["available"]
     if change in ("name", "internal"):
         assert state == {"available": False, "pending": {**card, "url": ""}}
         assert decide(boss, source, card, url="").status_code == 409
@@ -267,3 +272,132 @@ def test_one_pending_host_per_owner_even_across_sources_and_parallel_requests(bo
     db.add(Site(client_id=foreign.id, url=OLD))
     db.commit()
     assert prepare(boss, foreign.id, reason="new_site")["url"] == NEW
+
+
+def test_owner_creation_respects_pending_host_and_quota(boss, petr, source, db, monkeypatch):  # noqa: F811
+    contract(db, boss, source)
+    card = prepare(boss, source)
+    target = UUID(card["id"])
+    payload = {"name": "Еще один", "site_url": "https://www.second.example/"}
+    duplicate = petr.post("/api/projects", headers=H, json=payload)
+    assert duplicate.status_code == 409 and duplicate.json() == {"error": "project_exists"}
+    monkeypatch.setattr(projects, "MAX_OWNED", 2)
+    extra = petr.post("/api/projects", headers=H, json={"name": "Третий"})
+    assert extra.status_code == 409 and extra.json() == {"error": "project_limit"}
+    assert boss.get(path(source)).json()["available"]
+    assert decide(boss, source, card, "cancel", cancel_reason="duplicate").status_code == 200
+    event = db.scalar(select(PlatformAuditLog).where(PlatformAuditLog.action == "domain_move.cancel"))
+    assert event.detail["cancel_reason"] == "duplicate"
+    assert petr.post("/api/projects", headers=H, json=payload).status_code == 201
+    assert not owner(db, target)
+
+
+def test_pending_and_cancelled_keep_payment_without_allowing_work(boss, source, db):  # noqa: F811
+    card = prepare(boss, source)
+    target = UUID(card["id"])
+    payment = contract(db, boss, target)
+    for move, status in (("pending", "registered"), ("cancelled", "ended")):
+        if move == "cancelled":
+            assert decide(boss, source, card, "cancel").status_code == 200
+        assert not work_access.allows(db, target, "generate", on=DAY)
+        assert not work_access.invitation_access(db, target)
+        assert work_access.preview(db, DAY)["projects"]["unissued"] == 1
+        rows = boss.get("/api/admin/clients").json()["items"]
+        row = next(item for item in rows if item["id"] == card["id"])
+        assert row["domain_move"] == move and row["commerce"] == status
+        assert db.get(ClientPayment, UUID(payment)).voided_at is None
+
+
+def test_deleted_source_with_retained_preparation(boss, source, db):  # noqa: F811
+    card = prepare(boss, source)
+    db.get(Client, source).status = "deleted"
+    db.commit()
+    assert boss.get(path(source)).json() == {"available": False, "pending": card}
+    row = boss.get(f"/api/admin/clients/{card['id']}/overview").json()["row"]
+    assert row["domain_move_source_deleted"] and row["domain_move_source_id"] == str(source)
+    assert decide(boss, source, card, expected_url="").status_code == 404
+    assert decide(boss, source, card, "cancel", expected_url="").status_code == 200
+    assert boss.get(path(source)).status_code == 404
+
+
+def test_orphan_preparation_can_only_be_cancelled(boss, source, db, monkeypatch, tmp_path):  # noqa: F811
+    from test_client_delete import AT, gw
+
+    from echo_api import client_delete as cd
+
+    card = prepare(boss, source)
+    target = UUID(card["id"])
+    payment = contract(db, boss, target)
+    neighbor, _ = make_client(db)
+    db.add(Site(client_id=neighbor.id, url="https://neighbor.example"))
+    db.commit()
+    neighbor_payment = add(boss, neighbor.id, amount_minor=310000, paid_on=DAY.isoformat())
+    assert neighbor_payment.status_code == 200
+    # Нельзя обойти проверку живого источника через целевую карточку.
+    assert decide(boss, target, card, expected_url="").status_code == 409
+    assert decide(boss, target, card, "cancel", expected_url="").status_code == 409
+    source_payment = add(boss, source, amount_minor=230000, paid_on=DAY.isoformat())
+    assert source_payment.status_code == 200
+    req = DeletionRequest(client_id=source, client_ref=str(source), status="approved",
+                          created_at=AT - timedelta(days=10), decided_at=AT - timedelta(days=8))
+    db.add(req)
+    db.commit()
+    monkeypatch.setenv(cd.FLAG_ENV, "1")
+    monkeypatch.setenv(cd.PLANS_DIR_ENV, str(tmp_path / "plans"))
+    monkeypatch.setenv(cd.ACTS_DIR_ENV, str(tmp_path / "acts"))
+    monkeypatch.setenv(cd.RECIPIENT_ENV, "age1" + "a" * 58)
+    # Шифрование акта проверяется в test_client_delete; здесь важен жизненный цикл переезда.
+    monkeypatch.setattr(cd, "_age", lambda recipient, data, out: out.write_bytes(b"test"))
+    cd.revoke(db, str(source), gw=gw(), at=AT - timedelta(minutes=6))
+    cd.dry_run(db, str(source), at=AT - timedelta(minutes=5))
+    result = cd.apply(db, str(source), backup_at=AT - timedelta(minutes=10), at=AT)
+    assert result["residual"] == {} and cd.verify(db, str(source))["ok"]
+    assert boss.get(path(source)).status_code == 404
+    assert db.scalar(select(PlatformAuditLog.detail).where(
+        PlatformAuditLog.action == "domain_move.prepare", PlatformAuditLog.object_id == card["id"])) == {}
+    orphan = {"id": card["id"], "url": ""}
+    assert boss.get(path(target)).json() == {"available": False, "pending": orphan}
+    rows = boss.get("/api/admin/clients").json()["items"]
+    row = next(item for item in rows if item["id"] == card["id"])
+    assert "domain_move_source_id" not in row
+    assert row["domain_move"] == "pending"
+    assert decide(boss, target, orphan, expected_url="").status_code == 409
+    assert decide(boss, target, orphan, "cancel", expected_url="", project_id=str(neighbor.id)).status_code == 409
+    assert not owner(db, target)
+    assert card["id"] not in [p["id"] for p in client_invites.prepared_clients(db)]
+    assert invite(boss, prepared_client_id=card["id"]).json() == {"error": "client_unavailable"}
+    assert decide(boss, target, card, "cancel", expected_url="").status_code == 409
+    assert decide(boss, target, orphan, "cancel", expected_url="").status_code == 200
+    assert boss.get(path(source)).status_code == 404
+    assert boss.get(path(target)).json() == {"available": False, "pending": None}
+    assert decide(boss, target, orphan, "cancel", expected_url="").status_code == 409
+    rows = boss.get("/api/admin/clients").json()["items"]
+    assert next(item for item in rows if item["id"] == card["id"])["domain_move"] == "cancelled"
+    assert db.get(ClientPayment, UUID(payment)).voided_at is None
+    assert db.get(ClientPayment, UUID(source_payment.json()["id"])).voided_at is None
+    assert db.get(Client, source).status == "deleted"
+    assert not owner(db, target)
+    assert not db.scalar(select(Site.id).where(Site.client_id == target))
+    assert db.scalar(select(Site.url).where(Site.client_id == neighbor.id)) == "https://neighbor.example"
+    assert db.get(ClientPayment, UUID(neighbor_payment.json()["id"])).voided_at is None
+
+
+def test_held_card_and_readable_domain(boss, source, db):  # noqa: F811
+    card = prepare(boss, source, url="пример.рф")
+    assert card["url"] == "https://xn--e1afmkfd.xn--p1ai" and card["display_url"] == "https://пример.рф"
+    assert boss.get(path(source)).json()["pending"] == card
+    db.get(Client, UUID(card["id"])).status = "suspended"
+    db.commit()
+    assert decide(boss, source, card).json() == {"error": "service_hold"}
+
+
+def test_same_receipt_between_projects_needs_separate_confirmation(boss, source, db):  # noqa: F811
+    target = UUID(prepare(boss, source)["id"])
+    fields = {"amount_minor": 156000, "paid_on": DAY.isoformat(), "period_from": DAY.isoformat(),
+              "period_to": (DAY + timedelta(days=10)).isoformat()}
+    assert add(boss, source, **fields).status_code == 200
+    path_pay = f"/api/admin/finance/clients/{target}/payments"
+    blocked = boss.post(path_pay, headers=H, json={**fields, "allow_overlap": True})
+    assert blocked.status_code == 409 and blocked.json() == {"error": "similar_project_payment"}
+    assert db.scalar(select(ClientPayment.id).where(ClientPayment.client_id == target)) is None
+    assert boss.post(path_pay, headers=H, json={**fields, "confirm_other_project": True}).status_code == 200

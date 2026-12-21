@@ -8,6 +8,9 @@ from notify_support import make_article, make_client
 from sqlalchemy import func, select, text
 from test_ai_probe_store import approved_panel, general_keys, run_of
 from test_client_payments import boss, cid, petr, stale, tx  # noqa: F401
+from test_domain_move import DAY, decide, prepare
+from test_domain_move import contract as move_contract
+from test_domain_move import source as source
 from test_finance_commerce import setup as contract
 
 from echo_api import ai_probe_store as store
@@ -204,6 +207,10 @@ def test_late_statement_links_to_same_cost_without_second_charge(boss, db):  # n
     a, _ = make_client(db)
     saved = boss.post(COST, json=item(a.id), headers=H).json()
     bank = tx(db, a.id, amount=125, direction="out")
+    new = item(a.id, fin_transaction_id=bank, operation_key="other-document-001")
+    for confirm_similar in (False, True):
+        response = boss.post(COST, json={**new, "confirm_similar": confirm_similar}, headers=H)
+        assert response.status_code == 409 and response.json() == {"error": "cost_link_required"}
     assert boss.get(REPORT).json()["direct_minor"] == 125
     body = {"existing_cost_id": saved["id"], "fin_transaction_id": bank}
     assert boss.post(COST, json=body, headers=H).json() == saved
@@ -211,6 +218,53 @@ def test_late_statement_links_to_same_cost_without_second_charge(boss, db):  # n
     report = boss.get(REPORT).json()
     assert len(report["entries"]) == 1 and report["entries"][0]["state"] == "matched"
     assert report["direct_minor"] == 125 and not report["transactions"]
+    row = db.get(SiteCost, uuid.UUID(saved["id"]))
+    assert str(row.fin_transaction_id) == bank and row.kind == "work"
+    actions = db.scalars(select(PlatformAuditLog).where(PlatformAuditLog.action.in_(("cost.create", "cost.link")))
+                         .order_by(PlatformAuditLog.created_at)).all()
+    assert [(log.action, log.object_id, log.detail) for log in actions] == [
+        ("cost.create", saved["id"], {"linked": False}), ("cost.link", saved["id"], {"linked": True}),
+    ]
+
+
+def test_new_bank_cost_checks_scope_and_active_unlinked_documents(boss, db):  # noqa: F811
+    client, _ = make_client(db)
+    other, _ = make_client(db)
+    protected = [item(other.id, operation_key="other-site-001"),
+                 item(client.id, occurred_on="2026-12-03", operation_key="other-day-001"),
+                 item(client.id, amount_minor=126, operation_key="other-amount-001")]
+    for body in protected:
+        assert boss.post(COST, json=body, headers=H).status_code == 200
+    void_id = boss.post(COST, json=item(client.id, operation_key="void-expense-001"), headers=H).json()["id"]
+    assert boss.post(f"{COST}/{void_id}/void", headers=H).status_code == 200
+    for key in ("bank-expense-001", "bank-expense-002"):
+        bank = tx(db, client.id, amount=125, direction="out")
+        body = item(client.id, operation_key=key, fin_transaction_id=bank)
+        assert boss.post(COST, json=body, headers=H).status_code == 200
+    subscription = item(None, kind="claude", operation_key="subscription-001")
+    assert boss.post(COST, json=subscription, headers=H).status_code == 200
+    bank = tx(db, None, amount=125, direction="out")
+    body = {**subscription, "operation_key": "subscription-002", "fin_transaction_id": bank}
+    assert boss.post(COST, json=body, headers=H).json() == {"error": "cost_link_required"}
+    assert boss.get(REPORT).json()["subscription_minor"] == 125
+
+
+def test_link_cost_requires_finance_freshness_and_matching_operation(boss, petr, db, gw):  # noqa: F811
+    from test_admin_ai_keys import staff_user
+
+    client, _ = make_client(db)
+    other, _ = make_client(db)
+    saved = boss.post(COST, json=item(client.id), headers=H).json()
+    body = {"existing_cost_id": saved["id"], "fin_transaction_id": tx(db, other.id, amount=125, direction="out")}
+    assert boss.post(COST, json=body, headers=H).json() == {"error": "cost_mismatch"}
+    body["fin_transaction_id"] = tx(db, client.id, amount=125, direction="out")
+    for user in (petr, staff_user(gw, db, sections=("clients",))):
+        assert user.post(COST, json=body, headers=H).status_code == 403
+    stale(db)
+    response = boss.post(COST, json=body, headers=H)
+    assert response.status_code == 403 and response.json() == {"error": "reauth_required"}
+    assert db.get(SiteCost, uuid.UUID(saved["id"])).fin_transaction_id is None
+    assert boss.get(REPORT).json()["direct_minor"] == 125
 
 
 def test_past_pause_is_not_lost_after_later_resume(db):
@@ -298,6 +352,101 @@ def test_past_grouping_ignores_new_owner_and_rejects_overlaps(db, monkeypatch):
     group, = data["organizations"]
     assert group["label"] == "Прежняя" and group["site_ids"] == [str(a.id)]
     assert site(data, b.id)["organization_state"] == "changed"
+
+
+@pytest.mark.parametrize("decision", ["cancel", "activate"])
+def test_unissued_project_preserves_receipts_and_costs_without_contract_totals(boss, source, db, decision):  # noqa: F811
+    card = prepare(boss, source)
+    target = uuid.UUID(card["id"])
+    move_contract(db, boss, target)
+    assert boss.post(COST, json=item(target), headers=H).status_code == 200
+    for status in ("pending", "cancelled" if decision == "cancel" else None):
+        report = boss.get(ROOT + "/clients").json()
+        summary = report["commerce"]
+        b = summary["business"]
+        single = boss.get(ROOT + "/clients/" + card["id"]).json()["commerce"]
+        row = next(r for r in report["items"] if r["id"] == card["id"])
+        assert single == row["commerce"]
+        assert single["price_minor"] == 156000 and single["last_paid_on"] == DAY.isoformat()
+        assert b["marked_minor"] == 156000 and b["marked_count"] == 1
+        project = next(r for r in boss.get(ROOT + "/organizations").json()["projects"] if r["id"] == card["id"])
+        result = site(boss.get(REPORT).json(), target)
+        assert result["direct_minor"] == 125 and result["marked_minor"] == 156000
+        if status:
+            assert single["finance_status"] == "unissued" and single["domain_move"] == status
+            assert single["paid_until"] is None and single["next_payment_on"] is None
+            assert summary["paying"] == summary["mrr_minor"] == summary["expected_30d_minor"] == 0
+            assert b["covered_today"] == 0 and b["estimated_month_minor"] is None and b["estimated_debt_minor"] is None
+            assert project["mrr_minor"] is None and not project["active"] and not project["covered"]
+            assert result["accrual_state"] == "unissued"
+            assert result["accrued_minor"] is result["covered_minor"] is result["margin_minor"] is None
+        else:
+            assert "domain_move" not in single and single["finance_status"] == "paid"
+            assert summary["paying"] == b["covered_today"] == 1 and summary["mrr_minor"] == 156000
+            assert project["active"] and project["covered"] and project["mrr_minor"] == 156000
+            assert result["accrued_minor"] == b["estimated_month_minor"] == 156000 // 31
+        if status == "pending":
+            response = decide(boss, source, card, action=decision)
+            assert response.status_code == 200, response.text
+
+
+def test_reopening_closed_records_resume_and_excludes_closed_days_from_both_reports(boss, db, monkeypatch):  # noqa: F811
+    from echo_api.finance import payment_routes
+
+    client, _ = contract(db, price=3100, at=ON)
+    for day, state in ((5, "closed"), (12, "active")):
+        at = datetime(2026, 12, day, tzinfo=payments.MSK)
+        monkeypatch.setattr(payment_routes, "now", lambda: at)
+        reply = boss.post(f"{ROOT}/clients/{client.id}/status", json={"status": state}, headers=H)
+        assert reply.status_code == 200, reply.text
+    db.expire_all()
+    events = db.scalars(select(ServicePackageEvent.action).where(
+        ServicePackageEvent.client_id == client.id, ServicePackageEvent.action.in_(("close", "resume")))
+        .order_by(ServicePackageEvent.created_at)).all()
+    assert events == ["close", "resume"]
+    row = site(boss.get(REPORT).json(), client.id)
+    b = commerce.build(db, ON)[0]["business"]
+    # С 1 по 4 и с 12 по 19 включительно. Дни с 5 по 11 исключены.
+    assert row["accrued_minor"] == b["estimated_month_minor"] == b["estimated_debt_minor"] == 1200
+    assert row["covered_minor"] == b["pause_missing"] == 0
+
+
+@pytest.mark.parametrize("action", ["close", "resume", "site.on"])
+def test_incomplete_earlier_month_blocks_current_accrual_in_both_reports(db, action):
+    client, pkg = contract(db, price=3100, started=date(2026, 11, 1), months=2, at=ON)
+    at = datetime(2026, 11, 20, tzinfo=payments.MSK)
+    if action == "site.on":
+        db.add(AuditLog(client_id=client.id, actor_role="client", action=action, created_at=at))
+    else:
+        db.add(ServicePackageEvent(client_id=client.id, package_id=pkg.id, action=action, created_at=at))
+    client.status, client.status_changed_at = "active", datetime(2026, 11, 25, tzinfo=payments.MSK)
+    db.commit()
+    row = site(costs.profitability(db, START, ON, ON, False), client.id)
+    b = commerce.build(db, ON)[0]["business"]
+    assert row["accrual_state"] == "changed" and row["accrued_minor"] is None and row["margin_minor"] is None
+    assert b["estimated_month_minor"] is None and b["estimated_debt_minor"] is None and b["pause_missing"] == 1
+
+
+@pytest.mark.parametrize("reason", ["suspended", "site_off"])
+def test_open_pause_counts_worked_days_once_in_overview_and_profitability(boss, db, reason):  # noqa: F811
+    client, _ = contract(db, price=3100, months=2, at=ON)
+    assert boss.post(COST, json=item(client.id), headers=H).status_code == 200
+    db.add(ClientPayment(client_id=client.id, paid_on=START, amount_minor=400,
+                         period_from=START, period_to=START.replace(day=4)))
+    stop = datetime(2026, 12, 7, tzinfo=payments.MSK)
+    if reason == "suspended":
+        client.status = "suspended"
+        client.status_changed_at = stop
+    else:
+        client.site_off_at = stop
+    db.commit()
+    for day, amount, covered in ((ON, 600, 400), (date(2027, 1, 2), 0, 0)):
+        row = site(costs.profitability(db, day.replace(day=1), day, day, False), client.id)
+        b = commerce.build(db, day)[0]["business"]
+        assert row["accrual_state"] == "paused"
+        assert row["accrued_minor"] == b["estimated_month_minor"] == amount
+        assert row["covered_minor"] == covered and b["estimated_debt_minor"] == 200
+        assert row["margin_minor"] == (475 if day == ON else None)
 
 
 def test_resumed_site_excludes_overlapping_pauses_from_profit_and_coverage(boss, db):  # noqa: F811

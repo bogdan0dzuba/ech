@@ -152,6 +152,8 @@ export function financeText(c: FinCommerce | null | undefined): { label: string;
 function financeLabel(c: FinCommerce): { label: string; tone?: "ok" | "warn" | "crit"; next?: string } {
   const next = c.next_payment_on ? `Следующий платеж: ${fmtDay(c.next_payment_on)}` : undefined;
   switch (c.finance_status) {
+    case "unissued":
+      return { label: c.domain_move === "cancelled" ? "Переход отменен" : "Доступ на новый домен не выдан", tone: "warn" };
     case "no_tariff":
       return { label: "Тариф не назначен" };
     case "awaiting_payment":

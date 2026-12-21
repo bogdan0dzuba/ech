@@ -715,6 +715,9 @@ describe("Аналитика", () => {
     expect(await screen.findByText("Все источники")).toBeTruthy();
     expect(screen.getByText("Нейросети по системам", { exact: false })).toBeTruthy();
     expect(screen.getAllByText(/Заявка считается один раз, по источнику визита/)).toHaveLength(1);
+    expect(screen.getAllByText(/Яндекс Метрика, визиты без роботов/)).toHaveLength(1);
+    expect(screen.getAllByText(/Последний сбор:/)).toHaveLength(1);
+    expect(screen.getAllByText(/Период для сравнения:/)).toHaveLength(1);
   });
 
   it("сбой getTrafficSources не роняет вкладку, повтор работает", async () => {

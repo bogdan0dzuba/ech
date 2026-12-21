@@ -7,8 +7,18 @@
 
 .alist { border: 1px solid var(--line); border-radius: var(--r); background: var(--surface); min-width: 0; overflow: hidden; }
 .alist-bar { display: flex; flex-wrap: wrap; gap: 10px 16px; align-items: center; justify-content: space-between; padding: 12px 18px; border-bottom: 1px solid var(--line); }
-.alist-bar .seg-group { display: flex; flex-wrap: wrap; gap: 8px 14px; align-items: center; min-width: 0; }
-.alist-bar .seg-cap { font-size: 13px; color: var(--muted); }
+.alist-bar .seg-group, .article-search .seg-group { display: flex; flex-wrap: wrap; gap: 8px 14px; align-items: center; min-width: 0; }
+.alist-bar .seg-cap, .article-search .seg-cap { font-size: 13px; color: var(--muted); }
+.article-filter, .article-filter-grid label { display: grid; min-width: 0; gap: 5px; font-size: 13px; font-weight: 500; }
+.article-filter { width: min(100%, 290px); }
+.article-filter .input, .article-filter-grid .input { min-width: 0; max-width: 100%; color: var(--fg); font-size: 15px; font-weight: 400; }
+.article-filters { display: grid; gap: 12px; padding: 16px 18px; border-bottom: 1px solid var(--line); }
+.article-filters p { margin: 0; }
+.article-filter-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 172px), 1fr)); gap: 12px; align-items: end; }
+.article-filter-grid .btn { min-height: 42px; }
+.article-visits { display: grid; gap: 9px; padding-top: 12px; border-top: 1px solid var(--line); }
+.article-visits > .btn { justify-self: start; }
+.article-search, .article-filter-grid, .article-visits { min-width: 0; }
 .alist-empty { padding: 20px 18px; }
 
 .arows { list-style: none; margin: 0; padding: 0; }
@@ -30,7 +40,7 @@
 .arow-toggle[aria-expanded="true"] .chev { transform: rotate(180deg); }
 .arow-detail { padding: 4px 18px 18px; }
 
-/* Список «На согласовании и в работе»: строка-ссылка с плашкой статуса; у вышедших рядом кнопка «Результаты» */
+/* В работе: ссылка на статью с плашкой статуса. */
 .wrow { display: flex; gap: 10px 16px; align-items: center; padding: 14px 18px; }
 .wrow-link { flex: 1 1 auto; min-width: 0; display: flex; gap: 10px 16px; align-items: flex-start; justify-content: space-between; color: inherit; text-decoration: none !important; }
 .wrow-main { display: grid; gap: 3px; min-width: 0; }
@@ -66,7 +76,11 @@
   .arow-toggle { grid-column: 1 / -1; justify-self: stretch; }
   .arow-toggle .btn { width: 100%; }
   .arow-detail { padding: 0 14px 16px; }
-  .alist-bar { padding: 10px 14px; }
+  .alist-bar, .article-filters { padding: 12px 14px; }
+  .article-filter .input, .article-filter-grid .input { font-size: 16px; }
+  .article-search .seg-group { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; }
+  .article-search .seg-cap, .article-search .seg:first-of-type { grid-column: 1 / -1; }
+  .article-search .seg { justify-self: start; }
   .wrow { padding: 12px 14px; flex-wrap: wrap; }
   .wrow-link { flex-wrap: wrap; }
   .acard-history li { grid-template-columns: 84px minmax(0, 1fr); }

@@ -1,6 +1,7 @@
 """Версии предложения по аудиту. Исходные данные берутся только из сохраненной проверки сайта."""
 
 import re
+import unicodedata
 import uuid
 from datetime import datetime
 
@@ -35,10 +36,21 @@ class AuditProposal(Base):
 
 
 _CONTACT = re.compile(
-    r"[^\s@]+@[^\s@]+\.[^\s@]+|(?:https?://)?(?:t\.me|telegram\.me)/|"
-    r"(?<!\w)@[a-z][a-z0-9_]{3,31}\b|(?<!\w)(?:\+\d(?:[\s().-]*\d){9,14}|[78](?:[\s().-]*\d){10})\b",
+    r"@|(?:mailto|tel|tg|whatsapp):|"
+    r"(?<!\w)(?:t\.me|telegram\.me|vk\.(?:com|ru|me)|wa\.me|whatsapp\.com|ok\.ru|max\.ru)\b|"
+    r"\b(?:at|собака)\b[\s)\]]+[\w-]+[\s(\[]*(?:\.|\b(?:dot|точка)\b)[\s)\]]*[\w-]+|"
+    r"(?<!\d)(?:\+\d(?:[\s().-]*\d){9,14}|[78](?:[\s().-]*\d){10}|"
+    r"\(?\d{3}\)?[\s.-]*\d{3}[\s.-]*\d{2}[\s.-]*\d{2})(?!\d)",
     re.IGNORECASE,
 )
+
+
+def _has_contact(value: str) -> bool:
+    # Проверяем также неразрывные пробелы, невидимые разделители и типографские дефисы.
+    # В сам снимок попадает исходный текст сотрудника.
+    normalized = unicodedata.normalize("NFKC", value)
+    visible = "".join(c for c in normalized if unicodedata.category(c) != "Cf")
+    return _CONTACT.search(re.sub("[‐‑‒–—−]", "-", visible)) is not None
 
 
 class ProposalContent(BaseModel):
@@ -61,7 +73,7 @@ class ProposalContent(BaseModel):
         if not isinstance(value, str):
             return value
         value = value.strip()
-        if "\x00" in value or _CONTACT.search(value):
+        if "\x00" in value or _has_contact(value):
             raise ValueError("В предложении не должно быть контактных данных")
         return value
 
@@ -124,7 +136,14 @@ def _lead(db: Session, report_id: uuid.UUID) -> AuditReport:
 
 def _name(actor: AppUser) -> str:
     name = " ".join(actor.display_name.split())
-    return name if name and not _CONTACT.search(name) and "@" not in name else "Сотрудник Echo AI"
+    return name if name and not _has_contact(name) else "Сотрудник Echo AI"
+
+
+def _safe_version(row: AuditProposal) -> bool:
+    # Старые версии неизменяемы. Не выдаем в кабинет, на утверждение и печать
+    # снимки, которые больше не проходят проверку контактов.
+    return not any(_has_contact(value) for value in (row.author, row.approved_by, *row.content.values())
+                   if isinstance(value, str))
 
 
 def _view(row: AuditProposal) -> dict:
@@ -147,7 +166,7 @@ def list_versions(db: Session, report_id: uuid.UUID, enabled: bool) -> dict:
                       .order_by(AuditProposal.version.desc()))
     return {
         "enabled": True, "lead_at": lead.lead_at.isoformat(),
-        "items": [_view(row) for row in rows], "source": _snapshot(lead),
+        "items": [_view(row) for row in rows if _safe_version(row)], "source": _snapshot(lead),
     }
 
 
@@ -179,7 +198,7 @@ def approve_version(db: Session, actor: AppUser, report_id: uuid.UUID, proposal_
     row = db.scalar(select(AuditProposal).where(
         AuditProposal.audit_report_id == lead.id, AuditProposal.id == proposal_id,
     ).execution_options(populate_existing=True))
-    if row is None:
+    if row is None or not _safe_version(row):
         raise LeadError("not_found", 404)
     if row.approved_at is None:
         row.approved_at, row.approved_by = now(), _name(actor)

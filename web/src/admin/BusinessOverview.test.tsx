@@ -68,7 +68,7 @@ function visible(rights: string[]) {
   expect(!!screen.queryByText(/Новые — 19/)).toBe(rights.includes("leads"));
   expect(!!screen.queryByText(/На доработке — 10/)).toBe(rights.includes("clients"));
   expect(!!screen.queryByRole("link", { name: "Все клиенты" })).toBe(rights.includes("clients"));
-  expect(!!screen.queryByRole("link", { name: "Состав компаний" })).toBe(rights.includes("finance"));
+  expect(!!screen.queryByRole("link", { name: "Состав организаций" })).toBe(rights.includes("finance"));
   expect(!!screen.queryByRole("link", { name: "Заявки аудита" })).toBe(rights.includes("leads"));
 }
 

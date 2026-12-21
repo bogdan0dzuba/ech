@@ -9,6 +9,7 @@ from test_admin_ai_keys import staff_user
 from test_audit_leads import boss, make_lead  # noqa: F401
 from test_client_delete import run_apply, world  # noqa: F401
 
+from echo_api import access
 from echo_api.finance.credit_model import LeadCredit
 from echo_api.finance.credit_routes import MSK
 from echo_api.finance.models import ClientPayment
@@ -64,6 +65,24 @@ def test_authorization_and_switch(boss, db, gw, monkeypatch):  # noqa: F811
         assert staff.get(URL).status_code == 403
     monkeypatch.delenv("ECHO_SALES_WORKSPACE")
     assert boss.get(URL).json()["enabled"] is False
+
+
+@pytest.mark.parametrize("cancelled", [False, True])
+def test_unissued_project_cannot_receive_credit_even_with_old_link(boss, db, cancelled):  # noqa: F811
+    cid = customer(db)
+    rid = link(db, cid)
+    p = payment(db, cid)
+    stamp = boss.get(URL).json()["items"][0]["candidates"][0]["link_version"]
+    access.audit(db, None, "domain_move.prepare", cid)
+    if cancelled:
+        access.audit(db, None, "domain_move.cancel", cid)
+    db.commit()
+
+    result = boss.get(URL).json()
+    assert result["linked"] == 0 and result["items"] == []
+    refused = assign(boss, p, rid, expected=stamp)
+    assert refused.status_code == 409 and refused.json() == {"error": "unlinked"}
+    assert not db.scalar(select(LeadCredit.id))
 
 
 def test_one_confirmed_credit_correction_stale_and_void(boss, db):  # noqa: F811

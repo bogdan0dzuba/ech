@@ -5,6 +5,7 @@
 Финансовый статус:
 - free: действующий пробный или бесплатный пакет, внутренний проект;
 - no_tariff: открытого пакета нет;
+- unissued: новый проект при смене домена еще не выдан или подготовка отменена;
 - ended: обслуживание завершено (статус closed или deleted) или срок пакета прошел, а долга нет (платный оплачен до
   последнего дня; у пробного, бесплатного и внутреннего долга не бывает); следующего платежа нет;
 - «оплачено до» считается только по оплатам внутри дат пакета: непрерывно с его первого дня (оплаты прошлого
@@ -26,6 +27,7 @@ from datetime import date, datetime, time, timedelta
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
+from echo_api import domain_moves
 from echo_api import service_package as sp
 from echo_api.finance import business
 from echo_api.finance import payments as pay
@@ -115,14 +117,17 @@ def pause_history(db, ids, on):
     """Два независимых источника остановок. Дни считаются по Москве, без чтения причин и содержимого журнала."""
     stops = defaultdict(list)
     if ids:
-        for model, stop, resume in ((ServicePackageEvent, "suspend", "resume"), (AuditLog, "site.off", "site.on")):
+        # Закрытие и приостановка останавливают один и тот же период обслуживания.
+        for model, stop, resume, actions in (
+                (ServicePackageEvent, "suspend", "resume", ("suspend", "close", "resume")),
+                (AuditLog, "site.off", "site.on", ("site.off", "site.on"))):
             query = (select(model.client_id, model.action, model.created_at)
-                     .where(model.client_id.in_(ids), model.action.in_((stop, resume)))
+                     .where(model.client_id.in_(ids), model.action.in_(actions))
                      .order_by(model.created_at, model.id))
             for cid, action, at in db.execute(query):
                 day = sp.local_day(at)
                 if day <= on:
-                    stops[cid, stop].append((day, action == stop))
+                    stops[cid, stop].append((day, action != resume))
     return stops
 
 
@@ -182,6 +187,11 @@ def build(db: Session, on: date | None = None, client_ids=None) -> tuple[dict, d
         open_pkg = open_pkg.where(ServicePackage.client_id.in_(client_ids))
     clients = db.execute(who).all()
     ids = [c.id for c in clients]
+    if len(ids) == 1:
+        state = domain_moves.unissued(db, ids[0])
+        unissued = {ids[0]: state} if state else {}
+    else:
+        unissued = domain_moves.unissued_ids(db) if ids else {}
     periods = pay.live_periods(db, ids, paid_by=on)
     # Будущий период можно покрыть авансом, но дата самого поступления должна уже наступить.
     last = dict(db.execute(select(ClientPayment.client_id, func.max(ClientPayment.paid_on))
@@ -194,17 +204,22 @@ def build(db: Session, on: date | None = None, client_ids=None) -> tuple[dict, d
     accrued = debt = missing_due = missing_estimate = estimated = 0
     debt_known = pause_missing = 0
     history = pause_history(db, list(packages), on) if client_ids is None else {}
-    changed = changed_contracts(db, [c.id for c in clients if not c.internal and c.status not in CLOSED],
-                                on) if client_ids is None else set()
+    eligible = [c.id for c in clients if not c.internal and c.status not in CLOSED and c.id not in unissued]
+    changed = changed_contracts(db, eligible, on) if client_ids is None else set()
     horizon = on + timedelta(days=EXPECT_DAYS)
     for client in clients:
         cid, status, internal, site_off_at = client.id, client.status, client.internal, client.site_off_at
         pkg = packages.get(cid)
-        fields = row(pkg, internal, status, periods.get(cid, []), on)
+        if cid in unissued:
+            # Поступление остается фактом. До выдачи карточки владелец не получает услугу по этому договору.
+            fields = row(None, False, None, [], on)
+            fields.update(finance_status="unissued", domain_move=unissued[cid])
+        else:
+            fields = row(pkg, internal, status, periods.get(cid, []), on)
         per[cid] = {**fields, "price_minor": pkg.price_minor if pkg is not None else None,
                     "last_paid_on": last[cid].isoformat() if cid in last else None}
         internal_n += bool(internal)
-        if pkg is None or pkg.kind != "paid" or internal or status in CLOSED:
+        if cid in unissued or pkg is None or pkg.kind != "paid" or internal or status in CLOSED:
             continue
         paused = status == "suspended" or site_off_at is not None
         if client_ids is None and pkg.started_on <= on:
@@ -217,7 +232,8 @@ def build(db: Session, on: date | None = None, client_ids=None) -> tuple[dict, d
                 current, unpaid = estimate(pkg, periods.get(cid, []), on, pauses)
                 debt += unpaid
                 debt_known += 1
-                if not paused and cid not in changed and sp.last_day(pkg) >= on.replace(day=1):
+                # Остановка не отменяет начисление за уже отработанные дни. Дни паузы исключены в estimate.
+                if cid not in changed and sp.last_day(pkg) >= on.replace(day=1):
                     accrued += current
                     estimated += 1
         if paused or fields["finance_status"] == "ended":

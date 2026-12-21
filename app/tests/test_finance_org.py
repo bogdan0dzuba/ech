@@ -54,6 +54,13 @@ def snapshot(db):
                                   ClientPayment.voided_at))))
 
 
+def test_organization_label_accepts_full_russian_alphabet(boss):  # noqa: F811
+    label = "\u0401лки зел\u0451ные"
+    group = create(boss, label)
+    assert org(boss, group)["label"] == label
+    assert boss.post(URL, headers=H, json={"label": label.lower()}).status_code == 409
+
+
 def test_confirmed_companies_unassigned_and_commercial_totals(boss, db):  # noqa: F811
     a, _ = setup(db, at=ON)
     b, _ = setup(db, at=ON)

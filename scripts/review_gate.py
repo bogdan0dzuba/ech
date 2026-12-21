@@ -131,18 +131,22 @@ ASSET_VERSION = re.compile(
     r"(\d{1,6})(?=['\"&#)\s>]|$)")
 MAX_VERSION_LINES = 20
 MAX_REGULAR_CHECKS = 30  # проверок режима файла (запросов к API) на один PR; больше файлов: полный уровень
-# Средний уровень по СОДЕРЖАНИЮ для файлов тестов (REVIEW-TIERS §1в): тест не попадает на сервер и в кабинет, риск у него
-# один: ослабить проверку. Файл средний, если patch не убирает проверки и тесты, не пропускает их и не трогает таблицы
-# доступа. Тесты-сторожа (белые списки, изоляция, доступы) и обвязка (conftest, helpers, e2e) остаются полными.
+# Правка обычного теста в дельте (У9, test_only_change): тест не попадает на сервер и в кабинет, риск у него один, ослабить
+# проверку. Поэтому прежние проверки и объявления тестов должны остаться нетронутыми строка в строку, а тесты тем раздела 2
+# REVIEW-TIERS (вход, деньги, данные клиентов, миграции, публикация и другие, по имени файла) в дельте смотрят обе роли.
 TEST_FILE = re.compile(r"^(?:app/tests/test_[A-Za-z0-9_]+\.py|web/src/(?:[A-Za-z0-9_\-]+/)*[A-Za-z0-9_\-]+\.test\.tsx?)$")
-GUARD_TEST = re.compile(r"whitelist|allowlist|isolation|attack|access|guard|gate|scope|roles?(?![a-z])", re.IGNORECASE)
-TEST_ASSERT = re.compile(r"\bassert\b|\bassert_\w+|\bexpect\s*\(|\bpytest\.raises\b|\.toThrow\b")
-TEST_CASE = re.compile(r"\bdef test_|(?<![\w.])(?:it|test)(?:\.each)?\s*\(")
+FULL_TEST = re.compile(
+    r"whitelist|allowlist|isolation|attack|access|guard|gate|scope|roles?(?![a-z])|switch|auth|login|logout|passw|session|totp|mfa"
+    r"|csrf|token|secret|crypt|rewrap|cred|key|invite|team|account|admin|support|pay|billing|financ|ledger|tariff|commerce|packag"
+    r"|profit|sales|proposal|activation|budget|cost|limit|delet|erase|retention|consent|contact|lead|pii|personal|client|brief"
+    r"|compan|project|migrat|model|database|config|backup|restore|hold|publi|wordpress|wp_|tilda|telegram|tg_|threads|vk|social"
+    r"|crosspost|site_edit|siteedit|site_off|siteoff|blog|repo|github|mail|notify|alert|google|yandex|webmaster|metrika|connect"
+    r"|content|import|article|generat|author|settings|audit|manual|probe|fetch|gateway|indexnow", re.IGNORECASE)
+TEST_ASSERT = re.compile(r"\bassert|\bexpect\b|\braises\b|\btoThrow\b")
+TEST_CASE = re.compile(r"\bdef test|\bclass Test|\b(?:it|test|describe)\b[\w.]*\s*\(")
 TEST_WEAKENING = re.compile(
     r"\bskip(?:if|_module)?\b|\bskipIf\b|\brunIf\b|\bxfail\b|\bimportorskip\b|\.only\b|\.todo\b|\.fails\b|\bx(?:it|describe)\b"
     r"|\b__test__\b|\bcollect_ignore\b|\bpytestmark\b|\beslint-disable|@ts-(?:ignore|nocheck|expect-error)", re.IGNORECASE)
-TEST_ROUTE_TABLE = re.compile(r"[\"']/[^\"']*[\"']\s*,\s*[\"'](?:GET|POST|PUT|PATCH|DELETE)[\"']")
-
 
 def path_floor(path: str) -> str:
     """Нижняя граница уровня для одного пути."""
@@ -170,14 +174,12 @@ def path_floor(path: str) -> str:
     return "полный"
 
 
-def floor_level(paths: list[str], light: frozenset | set = frozenset(), medium: frozenset | set = frozenset()) -> str:
-    """Нижняя граница по всем файлам PR; пустой список (список файлов не получен) это полный. light и medium: пути,
-    которые по содержанию изменения признаны статическими ресурсами (static_asset_change, легкий уровень) и тестами без
-    ослабления (test_only_change, средний уровень)."""
+def floor_level(paths: list[str], light: frozenset | set = frozenset()) -> str:
+    """Нижняя граница по всем файлам PR; пустой список (список файлов не получен) это полный. light: пути, которые по
+    содержанию изменения признаны статическими ресурсами (static_asset_change) и получают легкий уровень."""
     if not paths:
         return "полный"
-    return max(("легкий" if p in light else "средний" if p in medium and path_floor(p) == "полный" else path_floor(p)
-                for p in paths), key=RANK.__getitem__)
+    return max(("легкий" if p in light else path_floor(p) for p in paths), key=RANK.__getitem__)
 
 
 def _split_versions(line: str) -> tuple[list[str], list[int]] | None:
@@ -254,20 +256,18 @@ def static_asset_change(f: dict) -> bool:
 
 
 def test_only_change(f: dict) -> bool:
-    """Один файл PR (запись API pulls/files или compare) это правка обычного теста, которая его не ослабляет: файл
-    добавлен или изменен, patch есть, проверок и тестов не стало меньше, нет пропусков, таблицы «маршрут, метод» не
-    тронуты. Ослабление без этих признаков (`== 5` на `>= 0`) машина не видит: его ищет приемщик."""
+    """Один файл дельты (запись API compare) это правка обычного теста, которая не трогает прежние проверки: файл добавлен
+    или изменен, patch есть, ни одна убранная строка не содержит проверку или объявление теста, в добавленных нет
+    пропусков, тема файла не из раздела 2. Ослабление через подготовку данных машина не видит: его ищет приемщик."""
     name, patch = f.get("filename") or "", f.get("patch")
     if (f.get("previous_filename") or f.get("status") not in ("added", "modified") or not isinstance(patch, str)
-            or not TEST_FILE.match(name) or path_floor(name) != "полный" or GUARD_TEST.search(name.rsplit("/", 1)[-1])):
+            or not TEST_FILE.match(name) or FULL_TEST.search(name.rsplit("/", 1)[-1])):
         return False
     lines = patch.split("\n")
     gone = [x[1:] for x in lines if x.startswith("-")]
     came = [x[1:] for x in lines if x.startswith("+")]
-    if not came or any(TEST_WEAKENING.search(x) for x in came) or any(TEST_ROUTE_TABLE.search(x) for x in gone + came):
-        return False
-    return all(sum(len(pat.findall(x)) for x in gone) <= sum(len(pat.findall(x)) for x in came)
-               for pat in (TEST_ASSERT, TEST_CASE))
+    return (bool(came) and not any(TEST_WEAKENING.search(x) for x in came)
+            and not any(TEST_ASSERT.search(x) or TEST_CASE.search(x) for x in gone))
 
 
 def _t(value: str) -> str:
@@ -477,6 +477,7 @@ class Role:
     order: tuple
     via: str  # "прямой", «перенос с <sha7>», «то же изменение на <sha7>» или «дельта с <sha7>»
     codex: bool = False
+    origin: tuple = ()  # порядок исходного APPROVED; у прямого вердикта это его собственный order
     alt: "Role | None" = None  # APPROVED другого поставщика (Claude или Codex) после последнего отказа роли
 
     def options(self) -> list["Role"]:
@@ -495,11 +496,6 @@ class Gate:
         cand = [f["filename"] for f in files if static_asset_change(f)]
         self.light_paths = frozenset(cand) if len(cand) <= MAX_REGULAR_CHECKS and all(
             self.regular_file(n) for n in cand) else frozenset()
-        tests = [f["filename"] for f in files if test_only_change(f)]
-        # режим файла запрашивается, только если остальные файлы PR не держат полный уровень: иначе ответ ничего не меняет
-        self.medium_paths = frozenset(tests) if (
-            len(tests) <= MAX_REGULAR_CHECKS and floor_level(self.paths, self.light_paths, set(tests)) != "полный"
-            and all(self.regular_file(n) for n in tests)) else frozenset()
         # API отдает не больше 3000 файлов: если список короче числа файлов PR, часть путей не видна, уровень полный
         self.files_complete = len(files) == pr.get("changed_files", len(files))
         self.commits = commits
@@ -508,7 +504,7 @@ class Gate:
         self.notes: list[str] = []
         if not self.codex_ok(pr, commits) and any(is_codex(c) for c in comments):
             comments = [c for c in comments if not is_codex(c)]
-            self.notes.append("вердикты Codex не засчитываются: это не PR Claude (ветка %s, без коммитов Codex)" % CLAUDE_BRANCH)
+            self.notes.append("вердикты Codex не засчитываются: это не PR Claude (нужна ветка %s и ссылка на сессию Claude в каждом коммите)" % CLAUDE_BRANCH)
         verdicts = [v for v in (parse_verdict(c) for c in comments) if v]
         near = [c for c in comments if is_trusted(c) and parse_verdict(c) is None
                 and NEAR_MISS.search((c.get("body") or "").split("\n", 1)[0][:400])]
@@ -533,18 +529,12 @@ class Gate:
 
     @staticmethod
     def codex_ok(pr: dict, commits: list[dict]) -> bool:
-        """Codex может принимать этот PR: ветка Claude и ни одного коммита Codex. На своих PR Codex не засчитывается:
-        номер сессии он придумывает сам, и отличить автора от приемщика нельзя."""
-        if not str((pr.get("head") or {}).get("ref") or "").startswith(CLAUDE_BRANCH):
-            return False
-        for c in commits:
-            commit = c.get("commit") or {}
-            who = [str((x or {}).get(k) or "") for x in (commit.get("author"), commit.get("committer"), c.get("author"),
-                                                         c.get("committer")) for k in ("name", "email", "login")]
-            trailers = re.findall(r"(?im)^co-authored-by:.*$", commit.get("message") or "")
-            if re.search(r"codex|chatgpt|openai", " ".join(who + trailers), re.IGNORECASE):
-                return False
-        return True
+        """Codex может принимать этот PR: ветка Claude, и у каждого обычного коммита (не слияния) есть ссылка на сессию
+        Claude. Коммиты Codex подписаны той же учетной записью и ссылки не несут, а в ветках `claude/`, которые заменяют
+        PR Codex, они лежат как есть. Свой код Codex не принимает."""
+        ordinary = [c for c in commits if len(c.get("parents") or []) < 2]
+        return (str((pr.get("head") or {}).get("ref") or "").startswith(CLAUDE_BRANCH) and bool(ordinary)
+                and all(SESSION_URL.search((c.get("commit") or {}).get("message") or "") for c in ordinary))
 
     def regular_file(self, path: str) -> bool:
         """Файл на head PR это обычный файл (`type: file` в contents API), а не симлинк, каталог или подмодуль. Любой
@@ -560,7 +550,7 @@ class Gate:
 
     # --- уровень
     def level(self) -> tuple[str, list[str]]:
-        floor = floor_level(self.paths, self.light_paths, self.medium_paths) if self.files_complete else "полный"
+        floor = floor_level(self.paths, self.light_paths) if self.files_complete else "полный"
         declared = body_level(self.pr.get("body"))
         heads = set(self.lineage(self.head))
         raised = [v.level for v in self.verdicts if v.head in heads and v.level]
@@ -572,10 +562,6 @@ class Gate:
         if lifted and self.files_complete:
             info.append("легкий по содержанию (только статические ресурсы, §1б): %s" % ", ".join(lifted[:10])
                         + (" и еще %d" % (len(lifted) - 10) if len(lifted) > 10 else ""))
-        if self.medium_paths and self.files_complete:
-            tests = sorted(self.medium_paths)
-            info.append("средний по содержанию (только тесты без ослабления, §1в): %s" % ", ".join(tests[:10])
-                        + (" и еще %d" % (len(tests) - 10) if len(tests) > 10 else ""))
         return level, info
 
     # --- принятые переносы и роли на SHA
@@ -673,17 +659,18 @@ class Gate:
                 self.notes.append("дельта с %s в вердикте %d не переносит вторую роль: %s" % (v.delta_from[:7], v.cid, why))
         return self._deltas[key] is None
 
-    def refused_after(self, role: str, old: str) -> bool:
-        """Есть ли CHANGES REQUESTED роли на head новее old: его снимает только сама роль, а не чужая дельта."""
-        order = [c["sha"].lower() for c in self.commits]
-        newer = set(order[order.index(old) + 1:])
-        return any(v.head in newer and v.role in (role, BOTH) and v.verdict == CHANGES for v in self.verdicts)
+    def withdrawn(self, role: str, session: str | None, origin: tuple) -> bool:
+        """Нельзя переносить APPROVED роли, данный в момент origin: позже эта роль отказала (любая сессия) или та же сессия
+        написала INCOMPLETE. Смотрятся все head, в том числе исчезнувшие из PR после переписывания ветки: отказ снимает
+        только сама роль, а не слияние main и не чужая дельта."""
+        return any(v.role in (role, BOTH) and v.order > origin
+                   and (v.verdict == CHANGES or (v.verdict == INCOMPLETE and v.session == session)) for v in self.verdicts)
 
     def delta_error(self, old: str, new: str, role: str) -> str | None:
         """Почему одной сессии мало для дельты old..new, или None (У9). Одна сессия принимает дельту, если та отдельным PR
-        была бы легкого или среднего уровня: каждый файл PR, чье изменение поменялось, легкий по пути или по содержанию
-        либо тест без ослабления. Код в дельте смотрит роль «сломай»; роли «документы» хватает, когда поменялись только
-        документы."""
+        была бы легкого уровня: каждый файл PR, чье изменение поменялось, легкий по пути или по содержанию либо обычный
+        тест с нетронутыми проверками (test_only_change). Содержание файлов легкого пути сверяет приемщик. Код в дельте
+        смотрит роль «сломай»; роли «документы» хватает, когда поменялись только документы."""
         if old not in self.commit_shas or new not in self.commit_shas or old == new:
             return "это не прежний head этого PR"
         paths = self.changed_paths(old, new)
@@ -691,6 +678,9 @@ class Gate:
             return "изменение не сверено, нужны обе роли"
         if len(paths) > MAX_CARRY_FILES:
             return "изменилось больше %d файлов" % MAX_CARRY_FILES
+        if floor_level(self.paths, self.light_paths) != "полный" and (body_level(self.pr.get("body")) == "полный" or any(
+                v.level == "полный" for v in self.verdicts)):
+            return "полный уровень назван по содержанию, а не по путям: путь файла его не показывает, нужны обе роли"
         if role != "сломай" and not all(p.endswith(".md") for p in paths):
             return "в дельте не только документы, ее принимает роль «сломай»"
         try:
@@ -721,26 +711,30 @@ class Gate:
             for r in (ROLES if v.role == BOTH else (v.role,)):
                 if v.verdict == INCOMPLETE:
                     incomplete[r].append(v)
-                else:
-                    events[r].append(Role(v.verdict, v.session, v.order, via, v.codex))
+                elif v.head == sha or v.verdict == CHANGES or not self.withdrawn(r, v.session, v.order):
+                    events[r].append(Role(v.verdict, v.session, v.order, via, v.codex, v.order))
         direct_negative = {r for r in ROLES if any(e.verdict == CHANGES for e in events[r])}
         if depth < MAX_CARRY_DEPTH:
             for v, old in (x for h in heads for x in self.carries_at(h)):
                 for role, base in self.roles_at(old, depth + 1).items():
                     # перенос не перекрывает отрицательный вердикт роли на новом head: его снимает только прямой APPROVED
-                    if base.verdict == APPROVED and role not in direct_negative:
-                        events[role].append(Role(APPROVED, base.session, (v.time, 0, v.cid), "перенос с %s" % old[:7], base.codex))
+                    if (base.verdict == APPROVED and role not in direct_negative
+                            and not self.withdrawn(role, base.session, base.origin)):
+                        events[role].append(Role(APPROVED, base.session, (v.time, 0, v.cid), "перенос с %s" % old[:7],
+                                                 base.codex, base.origin))
             for v in self.verdicts:  # дельту приняла одна сессия: вторая роль остается за прежней, другой сессией
                 if v.head not in heads or not self.delta_ok(v):
                     continue
                 other = next(r for r in ROLES if r != v.role)
                 old_roles = self.roles_at(v.delta_from, depth + 1)
-                base = old_roles.get(other)
-                # своя роль уже смотрела прежний head целиком (иначе она видела бы только дельту), вторая приняла его и
-                # не отказала на более новом head
-                if (v.role in old_roles and base and other not in direct_negative and base.verdict == APPROVED
-                        and base.session != v.session and not self.refused_after(other, v.delta_from)):
-                    events[other].append(Role(APPROVED, base.session, (v.time, 0, v.cid), "дельта с %s" % v.delta_from[:7], base.codex))
+                own, base = old_roles.get(v.role), old_roles.get(other)
+                # Прежний head целиком смотрели две разные сессии, по одной на роль (иначе ядро видела бы одна сессия, а вторая
+                # только дельту), вторая роль его приняла и позже не отказала
+                if (own and base and base.verdict == APPROVED and other not in direct_negative
+                        and base.session not in (v.session, own.session)
+                        and not self.withdrawn(other, base.session, base.origin)):
+                    events[other].append(Role(APPROVED, base.session, (v.time, 0, v.cid), "дельта с %s" % v.delta_from[:7],
+                                              base.codex, base.origin))
         for r in ROLES:  # INCOMPLETE той же сессии позже ее APPROVED (прямого или перенесенного) отзывает его
             events[r] = [e for e in events[r] if not (e.verdict == APPROVED and any(
                 i.session == e.session and i.order > e.order for i in incomplete[r]))]

@@ -120,6 +120,21 @@ def test_permission_of_another_client_does_not_help(db):
     assert w.tg_platform.calls == 0 and w.tg_row(aid) is None
 
 
+def test_ready_row_is_judged_by_permission_of_its_own_client(db):
+    """Готовый согласованный анонс ждет, у другого клиента разрешение на такой же канал включено: наш все равно не уходит."""
+    w, other = World(db), World(db, slug="other")
+    other.allow()
+    user = w.allow()
+    aid = article(db, w.cid, variants=[variant("tg")])
+    c.approve_variant(db, w.cid, aid, "tg", variant("tg").content_sha256, user_id=user, role="client", now=w.clock())
+    crosspost.revoke(db, w.cid, "tg", user_id=user, now=w.clock())
+    db.commit()
+    w.run(times=4)
+    p = w.tg_row(aid)
+    assert w.site.calls == 1 and w.tg_platform.calls == 0 and p.status == "pending"
+    assert crosspost.sendable(db, p.id, w.clock()) is False
+
+
 def test_article_published_before_permission_is_not_announced(db):
     w = World(db)
     aid = article(db, w.cid)
@@ -498,15 +513,24 @@ def test_failure_of_one_article_does_not_stop_others(db, monkeypatch):
     assert counts["announce_error:RuntimeError"] == 1
 
 
-def test_daily_limit_of_channel_holds(db):
+def test_channel_keeps_pace_with_site(db):
+    """Анонс есть у каждой статьи: канал не реже сайта и не чаще. Предел канала 0 его останавливает."""
     w = World(db, site_daily_limit=2)
     w.allow()
+    for slug in ("pervaya", "vtoraya", "tretya"):
+        article(db, w.cid, slug=slug)
+    w.run(times=6)
+    assert w.site.calls == 2 and w.tg_platform.calls == 2
+    w.run(times=12, hours=5)
+    assert w.site.calls == 3 and w.tg_platform.calls == 3
+
+
+def test_zero_channel_limit_stops_announcements(db):
+    w = World(db, site_daily_limit=2, channel_daily_limit=0)
+    w.allow()
     article(db, w.cid)
-    article(db, w.cid, slug="vtoraya")
     w.run(times=5)
-    assert w.site.calls == 2 and w.tg_platform.calls == 1
-    w.run(times=2, hours=24)
-    assert w.tg_platform.calls == 2
+    assert w.site.calls == 1 and w.tg_platform.calls == 0
 
 
 def test_nothing_is_prepared_under_restore_hold_and_lost_row_goes_to_human(db):

@@ -257,6 +257,6 @@ def summary(state: dict | None, rows: dict) -> dict | None:
     share = len(urls) // NEAR_SHARE
     near = (not complete and state.get("sitemap_state") == "complete" and sitemap > 0 and not cut
             and done + unreadable == len(urls) and unreadable <= share and lost + unreadable <= max(1, share))
-    return {"complete": complete, "near": near, "total": len(urls), "sitemap": sitemap, "sitemap_state": state.get("sitemap_state"),
-            "cut": cut, "read": done, "unreadable": unreadable, "lost": lost,
-            "pending": len(urls) - done - unreadable, "pages": pages}
+    return {"complete": complete, "near": near, "total": len(urls), "sitemap": sitemap,
+            "sitemap_state": state.get("sitemap_state"), "cut": cut, "read": done, "unreadable": unreadable,
+            "lost": lost, "pending": len(urls) - done - unreadable, "pages": pages}

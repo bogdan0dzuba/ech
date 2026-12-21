@@ -280,8 +280,8 @@ def _index_why(index: dict | None, crawl: dict, checked: int) -> str:
     elif index["sitemap_state"] != "complete" or not index["sitemap"]:
         parts.append("карта сайта прочитана не вся")
     if index.get("lost"):
-        parts.append("на прочитанных страницах %d своих ссылок не видно (страница прочитана не вся или адрес глубже "
-                     "предела)" % index["lost"])
+        parts.append("на прочитанных страницах видны не все свои ссылки (не видно: %d, страница прочитана не вся или "
+                     "адрес глубже предела)" % index["lost"])
     if index["cut"]:
         parts.append("адресов больше предела списка")
     return "список страниц сайта %s (%s)" % ("почти полный" if index.get("near") else "неполный", ", ".join(parts))

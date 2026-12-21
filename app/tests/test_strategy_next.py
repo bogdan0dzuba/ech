@@ -4,13 +4,13 @@ from datetime import UTC, date, datetime, timedelta
 
 import pytest
 from notify_support import make_article, make_published
-from sqlalchemy import select, text
+from sqlalchemy import delete, select, text
 from sqlalchemy.exc import OperationalError
 from test_delivery_draft import builds, prepare, versions
 from test_publisher import make_client
 from test_strategy_api import H
 
-from echo_api import content_input, service_package, strategy_next, strategy_steps
+from echo_api import client_progress, content_input, service_package, strategy_next, strategy_steps
 from echo_api import strategy_service as svc
 from echo_api.database import session_factory
 from echo_api.models import (
@@ -19,6 +19,8 @@ from echo_api.models import (
     Brief,
     Client,
     Membership,
+    SiteIndex,
+    SiteIndexPage,
     SitePlan,
     Strategy,
     StrategyTopicPin,
@@ -206,7 +208,7 @@ def test_stops(cycle, db, monkeypatch, stop):
     else:
         site.url = "https://other-shop.ru"
     db.commit()
-    assert strategy_next.run(db, cid) == strategy_next.Step()
+    assert strategy_next.run(db, cid) == strategy_next.Step(why="topics" if stop == "site" else "limit")
     db.commit()
     assert len(versions(db, cid)) == 1
 
@@ -661,3 +663,102 @@ def test_team_sees_who_acts(cycle, db, mode):
     db.commit()
     plan = next(s for s in strategy_steps.screen(db, cid)["steps"] if s["key"] == "plan")
     assert (plan["code"], plan["who"]) == ("not_approved", "system" if mode else "client")
+
+
+# ---------------------------------------------------------------- почему плана нет, почти полный список страниц
+
+def set_index(db, cid, *, lost=0, unread=0, total=10):
+    """Обход плана неполный, список страниц держится на индексе по карте сайта: total адресов, у первой страницы не
+    видно lost ссылок, последние unread адресов не прочитаны."""
+    db.expire_all()
+    site, row = svc.site_of(db, cid), db.get(SitePlan, cid)
+    row.result = {**row.result, "crawl": {**row.result["crawl"], "links_dropped": 1}}
+    urls = ["https://shop.ru/i%d" % i for i in range(total)]
+    db.execute(delete(SiteIndexPage).where(SiteIndexPage.client_id == cid))
+    db.execute(delete(SiteIndex).where(SiteIndex.client_id == cid))
+    db.add(SiteIndex(client_id=cid, site_id=site.id, site_url=site.url, targets=urls, sitemap_count=total,
+                     sitemap_state="complete", targets_cut=False, running=False))
+    db.flush()
+    for i, u in enumerate(urls[:total - unread]):
+        db.add(SiteIndexPage(client_id=cid, site_id=site.id, url=u, kind="page", status=200, title="Заметка %d" % i,
+                             links=[], links_lost=lost if i == 0 else 0))
+    db.commit()
+
+
+def step(db, cid, key="review"):
+    db.expire_all()
+    return next(s for s in strategy_steps.screen(db, cid)["steps"] if s["key"] == key)
+
+
+def test_plan_with_one_page_not_read_to_the_end(web, db, gw, monkeypatch, tmp_path):
+    """Случай Echo AI целиком: пришел набор, у списка страниц один невидимый хвост: план собран и согласован сразу."""
+    cid = prepare(web, db, gw, monkeypatch)
+    set_index(db, cid, lost=1)
+    deliver(db, tmp_path, cid)
+    [row] = versions(db, cid)
+    assert current(db, cid) == ("ok", 1) and len(planned(row)) == 3
+    card = next(t for t in row.result["topics"] if t["query"] == planned(row)[0])
+    assert card["decision"] == "new" and "почти полный" in card["decision_reason"]
+    write(db, cid, planned(row))
+    got = counts(db)["counts"]  # следующий план: тем же правилом, одним проходом
+    assert (got["next_draft"], got["plan_approved"]) == (1, 1) and not [k for k in got if k.startswith("no_draft")]
+    assert client_progress.build(db, db.get(Client, cid))["codes"]["index"] == "near"
+
+
+def test_missing_pages_are_named_and_do_not_build(web, db, gw, monkeypatch, tmp_path):
+    cid = prepare(web, db, gw, monkeypatch)
+    set_index(db, cid, unread=4)
+    deliver(db, tmp_path, cid)
+    assert versions(db, cid) == []
+    monkeypatch.setattr(svc.st, "build", lambda **k: pytest.fail("лишний расчет на каждом проходе"))
+    assert counts(db)["counts"]["no_draft_pages"] == 1
+    monkeypatch.undo()
+    got = step(db, cid)
+    assert (got["code"], got["who"]) == ("waits_pages", "admin") and "еще не прочитана" in got["text"]
+    assert "соберет ее" not in got["text"]
+    db.get(SiteIndex, cid).running, db.get(SiteIndex, cid).heartbeat_at = True, datetime.now(UTC)
+    db.commit()
+    assert (step(db, cid)["code"], step(db, cid)["who"]) == ("waits_pages", "system")
+    assert client_progress.build(db, db.get(Client, cid))["codes"]["index"] == "reading"
+    set_index(db, cid)
+    assert step(db, cid)["code"] == "not_built"
+    got = counts(db)["counts"]
+    assert (got["next_draft"], got["plan_approved"]) == (1, 1) and "no_draft_pages" not in got
+
+
+def test_empty_version_does_not_hold_the_system(web, db, gw, monkeypatch, tmp_path):
+    """Клиент нажал кнопку, пока страницы не прочитаны: пустой план согласовать нельзя, и он не держит следующий."""
+    cid = prepare(web, db, gw, monkeypatch)
+    set_index(db, cid, unread=4)
+    deliver(db, tmp_path, cid)
+    row = svc.build(db, cid, None)
+    db.commit()
+    assert row.result["month_plan"]["status"] == "no_data"
+    monkeypatch.setattr(svc, "_stale", lambda *a: [])  # версия не устарела: держала бы очередь без конца
+    assert counts(db)["counts"]["no_draft_pages"] == 1
+    monkeypatch.undo()
+    set_index(db, cid)
+    assert counts(db)["counts"]["next_draft"] == 1 and current(db, cid) == ("ok", 2)
+
+
+def test_reasons_are_counted_only_when_a_plan_is_needed(auto, db, tmp_path, monkeypatch):
+    cid, row = auto
+
+    def reasons():
+        return {k: v for k, v in counts(db)["counts"].items() if k.startswith("no_draft")}
+
+    assert reasons() == {}  # план есть и не написан
+    write(db, cid, QUERIES)
+    assert reasons() == {"no_draft_no_new_topics": 1}
+    ts = svc.topic_set_of(db, cid, svc.site_of(db, cid))
+    ts.brief_sha = "0" * 64
+    db.commit()
+    assert reasons() == {"no_draft_topics": 1}
+    svc.set_month(db, cid, None)
+    db.commit()
+    assert reasons() == {"no_draft_limit": 1}
+
+    def broken(*a):
+        raise RuntimeError("сбой")
+    monkeypatch.setattr(strategy_next, "due", broken)
+    assert reasons() == {"no_draft_error": 1}

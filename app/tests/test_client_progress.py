@@ -296,7 +296,7 @@ def test_numbers_cycle_lines_are_codes_only(web, db, gw, monkeypatch):
     for word in ("Мебель", "shop.ru", "уголок", "Иван", "@"):
         assert word not in text
     assert all(re.fullmatch(r"[A-Za-z0-9 _=:.,()/+-]{0,300}", x) for x in lines)  # то, что пропускает ops/echo-ctl
-    assert ("  cycle: service=ok package=none cap=override per_month=5 brief=approved pages=ok index=%s topics=loaded "
+    assert ("  cycle: service=ok package=none cap=override per_month=5 brief=approved pages=ok index=full topics=loaded "
             "review_left=0 plan=ok ymyl_left=0 handoff=awaiting_delivery") in got
     assert "  cycle articles: in_review:1" in got and "  cycle pubs: 0" in got
     assert "  cycle blocked: yandex/client,handoff/system,publish_channel/client" in got
@@ -307,7 +307,8 @@ def test_numbers_cycle_lines_are_codes_only(web, db, gw, monkeypatch):
 # Самые длинные коды, которые бывают у каждого поля (решение 950), и шестизначные числа: строки сводки не подходят
 # к пределу ops/echo-ctl (приемка 950, Д1 и С1)
 WORST = {"service": "deletion_approved", "package": "active", "cap": "override", "articles_per_month": 999999,
-         "brief": "not_approved", "pages": "no_pages", "index": "sitemap_partial", "topics": "stale", "review_left": 999999,
+         "brief": "not_approved", "pages": "no_pages", "index": "sitemap_partial", "topics": "stale",
+         "review_left": 999999,
          "plan": "brief_changed", "ymyl_left": 999999, "handoff": "input_not_approved_brief",
          "articles": ",".join("%s:999999" % k for k in client_progress.ARTICLE_STATUSES),
          "pubs": ",".join("%s:999999" % k for k in client_progress.PUB_STATUSES),

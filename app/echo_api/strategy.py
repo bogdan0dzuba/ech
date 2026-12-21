@@ -379,7 +379,13 @@ def _unanswered(n) -> str:
 
 
 def _decide(card: dict, stems: frozenset, pages: list, page_status: str, why: str | None) -> None:
-    match = next((p for p in pages if _similar(stems, p["key"])), None)
+    # Генерация использует транслитерацию запроса как slug. Заголовок готовой статьи может отличаться.
+    from echo_api.generation_input import translit
+
+    slug = translit(card["query"])
+    match = next((p for p in pages if slug and p["kind"] == "article" and p["slug"] == slug), None)
+    if match is None:
+        match = next((p for p in pages if _similar(stems, p["key"])), None)
     if match is not None:
         card["nearest"] = {"url": match["url"], "slug": match["slug"], "title": match["title"], "kind": match["kind"]}
         if match.get("noindex"):

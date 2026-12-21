@@ -257,7 +257,8 @@ export const scenarios = {
     await page.getByText(/На сайте нашли изменения: 2/).waitFor();
     check(await page.getByRole("button", { name: "Подтвердить изменения" }).isDisabled(), "без изменений подтверждать нечего");
     check((await page.getByRole("button", { name: "Сохранить раздел" }).count()) === 0, "кнопок «Сохранить раздел» нет");
-    await page.getByRole("button", { name: "Посмотреть" }).click();
+    await page.getByRole("heading", { name: "Бриф для ИИ-автора" }).waitFor();
+    await page.getByRole("button", { name: "Посмотреть", exact: true }).click();
     await page.getByRole("button", { name: "Принять все" }).click();
     await page.getByText("Новых изменений нет.").waitFor();
     await noOverflow("О компании в настройках");

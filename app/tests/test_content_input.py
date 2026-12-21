@@ -180,10 +180,8 @@ def test_new_site_pages_keep_confirmation_and_its_date(full, db, web):
     """Обновился только список страниц: план и бриф на месте, клиент не видит «ждет передачи» (приемка PR 1089, Д1)."""
     first = item_of(run(db))
     only_pages_missing = manifest_of(first, skip=("site-pages.tsv",))
-    run(db, only_pages_missing)
-    assert gen_state(web)["state"] == "waiting"  # первое подтверждение требует и списка страниц
-    run(db, manifest_of(first))
-    status = gen_state(web)
+    assert sorted(item_of(run(db, only_pages_missing))["files"]) == ["site-pages.tsv"]
+    status = gen_state(web)  # первое подтверждение списка страниц не ждет (приемка PR 1256, Н4)
     assert status["state"] == "handed"
     for _ in range(2):
         assert sorted(item_of(run(db, only_pages_missing))["files"]) == ["site-pages.tsv"]
@@ -372,7 +370,7 @@ def test_partial_plan_gives_only_eligible_new_topics(web, db, gw, monkeypatch):
     assert "Отсеяно 2 из 3 новых тем плана" in step["text"]
     repeated = run(db, manifest_of(item))
     assert not repeated["items"] and "plan_topics_dropped" not in repeated["counts"]
-    # решение сборного PR, п. (6): клиент видит «передан», исправление набора остается за командой
+    # решение 1256, п. (3): клиент видит «передан», исправление набора остается за командой
     assert gen_state(web)["state"] == "handed"
     assert steps(view(boss, cid))["ymyl"]["code"] == "topics_dropped"
 

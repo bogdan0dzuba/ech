@@ -211,9 +211,8 @@ def build(db: Session, manifest: dict) -> dict:
             files["plan.tsv"] = plan
         if files:
             access.audit(db, None, "content_input.export", client.id, files=sorted(files))
-        # Обновился только список страниц: план и бриф в ech-content те же, подтверждение остается с прежней датой.
-        if seen is None or set(files) != {"site-pages.tsv"}:
-            _record_transfer(db, client.id, None if files else seen)
+        # Передачу плана подтверждают план и бриф, лежащие в ech-content; новый список страниц ее не отменяет.
+        _record_transfer(db, client.id, None if set(files) - {"site-pages.tsv"} else seen)
         db.commit()
         if files:
             items.append({"slug": client.slug, "files": files})

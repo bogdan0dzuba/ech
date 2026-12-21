@@ -463,6 +463,25 @@ def test_live_brief_other_variant_in_main_loses_approval(db, cid, tmp_path):
     assert db.scalar(select(func.count()).select_from(AuditLog).where(AuditLog.action == "variant_approval_reset")) == 1
 
 
+def test_live_brief_changed_variant_does_not_touch_the_other_channel(db, cid, tmp_path):
+    """Приемка PR 1256, Н2: другой в main только анонс tg, согласование анонса vk остается."""
+    old = _save_live_brief(db, cid, "Старый профиль")
+    p = write(tmp_path, brief_sha=old, channels="site, tg, vk")
+    write_variant(p)
+    write_variant(p, channel="vk")
+    assert run_import(tmp_path)[0].status == "created"
+    approve(db, cid, art(db).id)
+    for channel, sha in db.execute(select(ArticleVariant.channel, ArticleVariant.content_sha256)).all():
+        assert c.approve_variant(db, cid, art(db).id, channel, sha, user_id=None, role="client", now=NOW)
+    db.commit()
+    _save_live_brief(db, cid, "Новый профиль")
+    write_variant(p, body="Другой анонс: {{article_url}}")
+    assert [(r.status, r.reason) for r in run_import(tmp_path)] == [("refused", "brief_stale")]
+    db.expire_all()
+    got = dict(db.execute(select(ArticleVariant.channel, ArticleVariant.approved_sha256)).all())
+    assert got["tg"] is None and got["vk"] is not None
+
+
 def test_live_brief_started_variant_is_named_and_kept(db, cid, tmp_path):
     old, p = _approved_then_new_brief(db, cid, tmp_path, channels="site, tg")
     pub = db.scalar(select(Publication).where(Publication.channel == "tg"))
@@ -521,6 +540,36 @@ def test_live_brief_is_checked_per_client(db, cid, tmp_path):
     rows = {a.client_id: a for a in db.scalars(select(Article)).all()}
     assert rows[cid].withdrawn_at is not None
     assert rows[other].withdrawn_at is None and rows[other].approved_sha256 is not None
+
+
+def test_live_brief_ignores_neighbour_article_and_export(db, cid, tmp_path):
+    """Приемка PR 1256, Н1: своей статьи нет, у соседа такая же (slug, текст) есть. Берутся только свои статья и
+    запись выгрузки."""
+    from echo_api.database import session_factory
+    from echo_api.models import Brief
+
+    other = make_client(db, slug="other-client", baseline=False)
+    db.commit()
+    sha = _save_live_brief(db, other, "Общий профиль")
+    path = tmp_path / "content" / "other-client" / "2026-12" / "01-kak-vybrat.md"
+    path.parent.mkdir(parents=True)
+    path.write_text(card(brief_sha=sha[:12]) + BODY, encoding="utf-8")
+    assert import_tree(session_factory(), "other-client", path.parents[1], merge_sha=MERGE, now=NOW)[0].status == "created"
+    approve(db, other, db.scalar(select(Article.id).where(Article.client_id == other)))
+    db.commit()
+
+    # у этого клиента прежняя выгрузка своя, текущая версия одобрена, но выгружена только у соседа
+    db.merge(Brief(client_id=cid, data={"company": "Общий профиль"}, approved_sha=sha, exported_sha=sha))
+    export_brief(db, cid, sha=sha[:12] + "f" * 52)
+    db.commit()
+    write(tmp_path, brief_sha=sha[:12])
+    for dry_run in (True, False):  # тот же файл, что у соседа
+        assert [(r.status, r.reason) for r in run_import(tmp_path, dry_run=dry_run)] == [("refused", "brief_stale")]
+    write(tmp_path, brief_sha=sha[:12], body=BODY + "Правка.\n")
+    assert [(r.status, r.reason) for r in run_import(tmp_path)] == [("refused", "brief_stale")]
+    db.expire_all()
+    [row] = db.scalars(select(Article)).all()
+    assert row.client_id == other and row.withdrawn_at is None and row.approved_sha256 is not None
 
 
 def test_live_brief_draft_can_withdraw_but_old_text_cannot_return(db, cid, tmp_path):

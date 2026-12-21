@@ -384,7 +384,7 @@ class Publisher:
                      service_publication.candidate())),
             Article.withdrawn_at.is_(None), or_(Article.publish_after.is_(None), Article.publish_after <= now),
             # анонс без согласования варианта или без разрешения клиента на канал работой не считается
-            or_(Publication.channel == "site", and_(variant_ready, crosspost.may_send())))
+            or_(Publication.channel == "site", and_(variant_ready, crosspost.may_send(now))))
         return or_(reconcile, restored, follow, claimable)
 
     def _clients_with_work(self, held: bool, report: RunReport) -> list[tuple[uuid.UUID, tuple[str, ...]]]:
@@ -454,6 +454,9 @@ class Publisher:
         одной статьи не мешает остальным и самой публикации."""
         now = self._clock()
         try:
+            with self._sessions() as db, db.begin():
+                if expired := crosspost.expire(db, now):
+                    report.add("announce_expired", expired)
             with self._sessions() as db:
                 found = crosspost.candidates(db, now)
         except Exception as e:  # noqa: BLE001 - публикация на сайт важнее анонсов
@@ -1131,7 +1134,7 @@ class Publisher:
                 if pub.target and pub.target != target:
                     self._fail_in_claim(db, pub, now, "target_changed: подключение сменили, повтор вручную", report)
                     continue
-                if pub.channel != "site" and not crosspost.allows(db, pub.id, adapter.target()):
+                if pub.channel != "site" and not crosspost.allows(db, pub.id, adapter.target(), now):
                     report.add("autopost_off")  # клиент не разрешал анонсы в этом канале, выключил их или сменил канал
                     continue
                 built = self._build(db, client_id, pub, art, var, now)
@@ -1424,7 +1427,7 @@ class Publisher:
                 and pub.status == "publishing" and pub.attempt_id == c.attempt_id
                 and art.withdrawn_at is None and var.approved_sha256 == var.content_sha256
                 and service_hold.service_hold(db, c.client_id, self._clock()) is None and not restore_guard.is_held(db)
-                and crosspost.allows(db, pub.id, adapter.target()))
+                and crosspost.allows(db, pub.id, adapter.target(), self._clock()))
 
     def _outcome(self, c: Claimed, status: str, report: RunReport, **values) -> str:
         alert = status in ("failed", "unknown")

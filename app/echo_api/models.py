@@ -1611,7 +1611,8 @@ class ArticleVariant(Base):
 
 class ChannelAutopost(Base):
     """Разрешение клиента публиковать анонсы в его канал без согласования каждого (Issue #1131). Дается один раз при
-    подтверждении канала, выключается переключателем. Действует только для площадки target: сменили канал, нужно новое.
+    подтверждении канала, выключается переключателем. Действует только для площадки target и сайта site_url: сменили
+    канал или сайт, нужно новое.
     since: с какого момента; статьи, вышедшие на сайте раньше, сами в канал не уходят."""
 
     __tablename__ = "channel_autopost"
@@ -1621,6 +1622,7 @@ class ChannelAutopost(Base):
     channel: Mapped[str] = mapped_column(String(8), primary_key=True)
     enabled: Mapped[bool] = mapped_column(Boolean)
     target: Mapped[str] = mapped_column(String(255))
+    site_url: Mapped[str] = mapped_column(String(255))  # адрес сайта на момент разрешения
     since: Mapped[datetime] = _ts()
     updated_by: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("app_user.id", ondelete="SET NULL"), nullable=True)
     updated_at: Mapped[datetime] = _ts(default=now)

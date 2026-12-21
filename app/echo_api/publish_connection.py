@@ -33,9 +33,9 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from echo_api import blog as blog_mod
-from echo_api import repo_access, service_hold, wp_credentials
+from echo_api import client_rows, repo_access, service_hold, wp_credentials
 from echo_api.config import get_settings
-from echo_api.models import AuditLog, PublisherGuard, Site, now
+from echo_api.models import AuditLog, ClientBlog, PublisherGuard, RepoAccess, Site, WpCredential, now
 from echo_api.publishing.live import site_target
 
 HANDOFFS = ("agent", "developer", "later")
@@ -60,7 +60,7 @@ def _iso(value):
 
 
 def _site(db: Session, client_id) -> Site | None:
-    return db.scalar(select(Site).where(Site.client_id == client_id))
+    return client_rows.one(db, Site, client_id)
 
 
 def _attention_fix(db: Session, client_id, kind: str) -> str:
@@ -123,10 +123,25 @@ def _merge(db: Session, client_id, kind: str | None) -> str | None:
     return "auto" if repo_access.auto_merge_on(row) else "manual"
 
 
-def status(db: Session, client_id) -> dict:
-    """Единый статус подключения (формат: docs в модуле). Без обращения к сайту клиента."""
+def states(db: Session, client_ids) -> dict:
+    """{client_id: state} списком: то же правило `status`, но строки всех клиентов прочитаны заранее, поэтому число
+    запросов от числа клиентов не зависит. Сбой у одного клиента не роняет остальных: у него None."""
+    out, publisher = {}, publisher_state(db)
+    with client_rows.reading(db, client_ids, Site, WpCredential, RepoAccess, ClientBlog):
+        for cid in client_ids:
+            try:
+                out[cid] = status(db, cid, publisher)["state"]
+            except Exception:  # noqa: BLE001 - одна строка списка не должна ронять остальные
+                db.rollback()
+                out[cid] = None
+    return out
+
+
+def status(db: Session, client_id, publisher: str | None = None) -> dict:
+    """Единый статус подключения (формат: docs в модуле). Без обращения к сайту клиента. publisher: уже прочитанное
+    состояние публикатора (`states`)."""
     site = _site(db, client_id)
-    publisher = publisher_state(db)
+    publisher = publisher or publisher_state(db)
     if site is None:
         return {"state": "action_required", "kind": None, "reason": "no_site", "fix": "no_site", "handoff": None,
                 "handoff_at": None, "blog_place": None, "blog_url": None, "publisher": publisher, "merge": None,

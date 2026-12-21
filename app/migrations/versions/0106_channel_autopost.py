@@ -4,8 +4,8 @@
 (import: анонс из репозитория статей, auto: собран сервером из вышедшей статьи). Прежний код их не читает.
 Откат: таблица и колонка удаляются, разрешения клиент дает заново.
 
-Revision ID: 0108
-Revises: 0107
+Revision ID: 0106
+Revises: 0105
 Create Date: 2026-12-21
 """
 from typing import Sequence, Union
@@ -13,8 +13,8 @@ from typing import Sequence, Union
 import sqlalchemy as sa
 from alembic import op
 
-revision: str = '0108'
-down_revision: Union[str, Sequence[str], None] = '0107'
+revision: str = '0106'
+down_revision: Union[str, Sequence[str], None] = '0105'
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
 
@@ -26,6 +26,7 @@ def upgrade() -> None:
         sa.Column('channel', sa.String(length=8), nullable=False),
         sa.Column('enabled', sa.Boolean(), nullable=False),
         sa.Column('target', sa.String(length=255), nullable=False),
+        sa.Column('site_url', sa.String(length=255), nullable=False),
         sa.Column('since', sa.DateTime(timezone=True), nullable=False),
         sa.Column('updated_by', sa.Uuid(), nullable=True),
         sa.Column('updated_at', sa.DateTime(timezone=True), nullable=False),

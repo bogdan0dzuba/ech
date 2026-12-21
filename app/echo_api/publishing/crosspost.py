@@ -1,11 +1,13 @@
 """Автоматические анонсы в каналы клиента (Issue #1131): одно разрешение на канал и подготовка анонса вышедшей статьи.
 
-Правило: без действующего разрешения клиента (`channel_autopost`: включено, площадка та же) в канал не уходит ничего,
+Правило: без действующего разрешения клиента (`channel_autopost`: включено, площадка и сайт те же) в канал не уходит ничего,
 кто бы ни согласовал анонс. Проверяется при выборе работы, при захвате и еще раз перед отправкой (publisher.py).
 - Клиент дает разрешение один раз, подтверждая канал, и выключает его переключателем. Каждый анонс отдельно не согласуется.
 - `prepare`: статья вышла на сайте после включения (`since`) и не раньше WINDOW назад, строки канала нет: сервер собирает
   анонс из текста статьи (announce.py) и ставит в очередь. Готовый анонс из репозитория статей (origin import) важнее
   собранного: он согласуется этим же разрешением.
+- Срок WINDOW действует и при отправке: канал чинили месяц, старые анонсы не посыплются (`expire`). Анонс, который согласовал
+  или вернул в очередь человек, сроком и датой включения не ограничен.
 - Не готовим, если клиент отказался от канала у этой статьи, файла статьи больше нет в main или текст не собрался.
 Функции не делают commit, работают под блокировкой клиента (`content.lock_client`), кроме `candidates` (только чтение).
 """
@@ -34,7 +36,6 @@ from .marker import TOKEN_LEN, VariantError, article_link, channel_key, host_bel
 
 CHANNELS = ("tg",)  # каналы, где анонс уходит сам; ВКонтакте добавится вместе с подключением сообщества
 WINDOW = timedelta(days=7)  # старше: новость устарела, анонс не готовим
-RESTORE_MARGIN = timedelta(days=1)  # после снятия запрета сайт досверяется часами: такие статьи еще «окно восстановления»
 BATCH = 200
 
 
@@ -45,9 +46,14 @@ def get(db: Session, client_id, channel: str) -> ChannelAutopost | None:
     return db.get(ChannelAutopost, (client_id, channel), populate_existing=True)
 
 
+def _site(db: Session, client_id) -> str:
+    return db.scalar(select(Site.url).where(Site.client_id == client_id)) or ""
+
+
 def enabled(db: Session, client_id, channel: str) -> bool:
+    """Разрешение действует для нынешнего сайта. Сайт сменили: переключатель выключен, пока владелец не включит снова."""
     row = get(db, client_id, channel)
-    return row is not None and row.enabled
+    return row is not None and row.enabled and row.site_url == _site(db, client_id)
 
 
 def grant(db: Session, client_id, channel: str, target: str, *, user_id, now: datetime) -> None:
@@ -55,15 +61,16 @@ def grant(db: Session, client_id, channel: str, target: str, *, user_id, now: da
     вышедшие, пока канал чинили, уйдут. Новый канал или повторное включение: только статьи, вышедшие после."""
     target = fit_target(target)
     lock_client(db, client_id)
-    row = get(db, client_id, channel)
-    if row is not None and row.enabled and row.target == target:
+    row, site = get(db, client_id, channel), _site(db, client_id)
+    if row is not None and row.enabled and row.target == target and row.site_url == site:
         return
     if row is None:
         row = ChannelAutopost(client_id=client_id, channel=channel)
         db.add(row)
     else:
         _drop_waiting(db, client_id, channel, now)
-    row.enabled, row.target, row.since, row.updated_by, row.updated_at = True, target, now, user_id, now
+    row.enabled, row.target, row.site_url, row.since = True, target, site, now
+    row.updated_by, row.updated_at = user_id, now
     db.flush()
     audit(db, client_id, "autopost_on", role="client", user_id=user_id, now=now, channel=channel)
 
@@ -99,25 +106,49 @@ def drop_auto(db: Session, client_id, variants, now: datetime) -> None:
     db.flush()
 
 
-def may_send():
-    """Условие запроса публикатора для строки канала (Publication и ArticleVariant уже соединены): разрешение включено, а
-    анонс без согласования человеком относится к статье, вышедшей после включения."""
+def expire(db: Session, now: datetime) -> int:
+    """Собранные анонсы статей, вышедших раньше WINDOW, которые так и не начали отправлять (канал чинили, стояла пауза,
+    держал суточный предел), удаляются. Анонс, возвращенный в очередь человеком, остается. Коммит делает вызывающий."""
+    site_pub = aliased(Publication)
+    old = (select(ArticleVariant).join(Publication, Publication.variant_id == ArticleVariant.id)
+           .join(site_pub, and_(site_pub.article_id == ArticleVariant.article_id, site_pub.channel == "site"))
+           .where(ArticleVariant.origin == "auto", ArticleVariant.approved_by.is_(None), Publication.status == "pending",
+                  Publication.maybe_posted.is_(False), Publication.restore_check.is_(False),
+                  site_pub.published_at < now - WINDOW).limit(BATCH))
+    clients = sorted({v.client_id for v in db.scalars(old)}, key=str)
+    for client_id in clients:
+        lock_client(db, client_id)
+        drop_auto(db, client_id, db.scalars(old.where(ArticleVariant.client_id == client_id)).all(), now)
+    return len(clients)
+
+
+def may_send(now: datetime):
+    """Условие запроса публикатора для строки канала (Publication и ArticleVariant уже соединены): разрешение включено для
+    нынешнего сайта, а анонс без согласования человеком относится к статье, вышедшей после включения и не раньше WINDOW."""
     site_pub, auto = aliased(Publication), aliased(ChannelAutopost)
     late = select(site_pub.id).where(
         site_pub.article_id == Publication.article_id, site_pub.channel == "site", site_pub.status == "published",
-        site_pub.published_at >= auto.since).correlate(Publication, auto).exists()
+        site_pub.published_at >= auto.since, site_pub.published_at >= now - WINDOW).correlate(Publication, auto).exists()
     return select(auto.client_id).where(
         auto.client_id == Publication.client_id, auto.channel == Publication.channel, auto.enabled.is_(True),
+        select(Site.id).where(Site.client_id == auto.client_id, Site.url == auto.site_url).correlate(auto).exists(),
         or_(ArticleVariant.approved_by.is_not(None), late)).correlate(Publication, ArticleVariant).exists()
 
 
-def allows(db: Session, publication_id, target: str) -> bool:
+def sendable(db: Session, publication_id, now: datetime) -> bool:
+    """Уйдет ли анонс, если вернуть его в очередь (решение человека по unknown и failed, attention.py)."""
+    return db.scalar(select(Publication.id).join(ArticleVariant, ArticleVariant.id == Publication.variant_id)
+                     .where(Publication.id == publication_id, may_send(now))) is not None
+
+
+def allows(db: Session, publication_id, target: str, now: datetime) -> bool:
     """То же правило для одной строки перед захватом и перед отправкой, с площадкой адаптера."""
     return db.scalar(
         select(Publication.id).join(ArticleVariant, ArticleVariant.id == Publication.variant_id)
         .join(ChannelAutopost, and_(ChannelAutopost.client_id == Publication.client_id,
                                     ChannelAutopost.channel == Publication.channel))
-        .where(Publication.id == publication_id, ChannelAutopost.target == fit_target(target), may_send())) is not None
+        .where(Publication.id == publication_id, ChannelAutopost.target == fit_target(target),
+               may_send(now))) is not None
 
 
 # ---------- подготовка анонсов ----------
@@ -142,6 +173,7 @@ def _candidates(now: datetime):
         select(Article.client_id, Article.id, ChannelAutopost.channel)
         .join(ChannelAutopost, ChannelAutopost.client_id == Article.client_id)
         .join(Client, Client.id == Article.client_id)
+        .join(Site, and_(Site.client_id == Article.client_id, Site.url == ChannelAutopost.site_url))
         .join(site_pub, and_(site_pub.article_id == Article.id, site_pub.channel == "site"))
         .outerjoin(own, and_(own.article_id == Article.id, own.channel == ChannelAutopost.channel))
         .outerjoin(ArticleVariant, and_(ArticleVariant.article_id == Article.id,
@@ -184,7 +216,7 @@ def prepare(db: Session, client_id, article_id, channel: str, now: datetime) -> 
         return "approved"
     site = db.scalar(select(Publication).where(Publication.article_id == article_id, Publication.channel == "site"))
     try:
-        body = compose(art, site.url, db.scalar(select(Site.url).where(Site.client_id == client_id)) or "", channel)
+        body = compose(art, site.url, _site(db, client_id), channel)
     except (announce.NoText, VariantError, telegram_publisher.PostError) as e:
         reason = str(e) if isinstance(e, (announce.NoText, VariantError)) else "text_rejected"
         audit(db, client_id, "announce_skipped", role="system", object_id=article_id, now=now, channel=channel,
@@ -218,8 +250,9 @@ def compose(art: Article, article_url: str, site_url: str, channel: str) -> str:
 
 
 def _maybe_lost(db: Session, art: Article, site: Publication) -> bool:
-    """Базу восстанавливали из копии: анонс статьи, вышедшей до снятия запрета, мог уже уйти, а строка о нем пропала.
+    """Базу восстанавливали из копии: анонс статьи, отправленной на сайт до снятия запрета, мог уже уйти, а строка о нем
+    пропала. Смотрим начало отправки, а не дату выхода: ее человек мог проставить и через несколько дней после запрета.
     Такая строка помечается на сверку (restore_check), дубль без человека не уходит."""
     released = db.scalar(select(PublisherGuard.released_at).where(PublisherGuard.id == 1))
     return released is not None and art.created_at <= released and (
-        site.published_at is not None and site.published_at <= released + RESTORE_MARGIN)
+        site.attempt_started_at is None or site.attempt_started_at <= released)

@@ -16,7 +16,7 @@ from sqlalchemy import func, select, text, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.orm import Session
 
-from echo_api.models import Client, NotifyChat, NotifyLinkCode, NotifyMessage, NotifyReportMessage, now
+from echo_api.models import Client, Membership, NotifyChat, NotifyLinkCode, NotifyMessage, NotifyReportMessage, now
 from echo_api.publishing.content import audit as client_audit
 
 CODE_TTL = timedelta(minutes=30)
@@ -76,6 +76,9 @@ def issue(db: Session, client_id, user, purpose: str, bot: str) -> dict:
     if purpose not in PURPOSES:
         raise LinkError("invalid_request")
     lock_client(db, client_id)
+    if db.scalar(select(Membership.user_id).where(Membership.client_id == client_id, Membership.user_id == user.id,
+                                                  Membership.role == "owner")) is None:
+        raise LinkError("owner_only")  # проект передали, пока запрос ждал блокировку
     moment = now()
     recent = db.scalar(select(func.count()).select_from(NotifyLinkCode).where(
         NotifyLinkCode.client_id == client_id, NotifyLinkCode.created_at > moment - timedelta(hours=1)))

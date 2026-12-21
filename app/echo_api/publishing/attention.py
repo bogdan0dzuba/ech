@@ -27,13 +27,13 @@
 from dataclasses import dataclass
 from datetime import datetime
 
-from sqlalchemy import and_, func, or_, select
+from sqlalchemy import and_, func, or_, select, update
 from sqlalchemy.orm import Session
 
 from echo_api import pii, service_hold, service_package, work_access
-from echo_api.models import Article, Client, Publication, ServicePackage, Site
+from echo_api.models import Article, ArticleVariant, Client, Publication, ServicePackage, Site
 
-from . import content
+from . import content, crosspost
 from .marker import article_link, host_belongs
 
 PUB_FILTER = or_(Publication.status.in_(("unknown", "failed")),
@@ -201,6 +201,8 @@ def decide(db: Session, client_id, publication_id, outcome: str, *, user_id, rol
                                         url=url)
     if not done:  # строку успел решить другой человек или публикатор между чтением и блокировкой
         raise DecisionError("not_waiting")
+    if outcome == "not_published":
+        _resend(db, pub, user_id, now)
     return {"published": "published", "not_published": "pending", "failed": "failed"}[outcome]
 
 
@@ -214,7 +216,20 @@ def retry(db: Session, client_id, publication_id, *, user_id, role: str, now: da
         raise DecisionError("confirm_required", 400, "прошлая попытка могла выйти: проверьте площадку")
     if not content.retry_failed(db, client_id, publication_id, user_id=user_id, role=role, now=now):
         raise DecisionError("not_waiting")
+    _resend(db, pub, user_id, now)
     return "pending"
+
+
+def _resend(db: Session, pub: Publication, user_id, now: datetime) -> None:
+    """Человек вернул анонс канала в очередь: он и согласовал его, срок и дата включения анонсов больше не мешают. Если анонсы
+    в канале выключены, отказ: иначе строка молча ждала бы вечно. Для строк сайта ничего не меняется."""
+    if pub.channel == "site" or pub.mode != "auto":
+        return
+    if user_id is not None:
+        db.execute(update(ArticleVariant).where(ArticleVariant.id == pub.variant_id).values(approved_by=user_id))
+    db.flush()
+    if not crosspost.sendable(db, pub.id, now):
+        raise DecisionError("autopost_off", 409, "автоматические анонсы в этом канале выключены или статья старая")
 
 
 @dataclass(frozen=True)

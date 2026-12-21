@@ -5,6 +5,7 @@
 купить, без посторонних адресов; предложение, которое им не подходит, не берется, и абзац дальше не читается (следующее
 предложение без него теряет смысл). Текст с меткой {{article_url}}, ссылку подставляет публикатор.
 """
+import html
 import re
 
 from .marker import ARTICLE_URL_MARK
@@ -14,14 +15,23 @@ MIN_LEN = 200
 BODY_TARGET = 500  # набрали столько знаков текста статьи: анонс готов
 TAIL = "Читать статью: " + ARTICLE_URL_MARK
 
-_LINK = re.compile(r"\[([^\]\[]*)\]\([^()\s]*(?:\s+\"[^\"]*\")?\)")
-_NOT_PLAIN = re.compile(r"\s*(?:#|\||>|[-*+]\s|\d+[.)]\s|```|~~~|<|!\[|\[|\{|:::)")  # заголовок, таблица, список, код, картинка, html
-_RESIDUE = re.compile(r"[\[\]{}<>*_`|@#\\]|https?:|www\.|\bt\.me\b|[a-z0-9-]+\.(?:ru|com|рф|net|org|tech|io)\b", re.I)
+_LINK = re.compile(r"(?<!!)\[([^\]\[]*)\]\([^()\s]*(?:\s+\"[^\"]*\")?\)")
+_NOT_PLAIN = re.compile(r"(?:\t| {2,})|\s*(?:#|\||>|[-*+•·▪–—]\s|\d+[.)]\s|```|~~~|<|!\[|\[|\{|:::)")  # заголовок, таблица, список, код, картинка, html
+_RESIDUE = re.compile(r"[\[\]{}<>*_`|@#\\]|https?:|www\.|(?<![\w.])[\w-]{2,}(?:\.[\w-]+)*\.[a-zа-я]{2,}(?!\w)", re.I)
 _MONEY = re.compile(r"\d[\s\u00a0\u202f]*(?:тыс[а-я.]*|млн\.?|млрд\.?|к)?[\s\u00a0\u202f]*(?:₽|руб|р\.|р\b|\$|€|£|¥|долл|евро|юан|тенге|rub|usd|eur)"
-                    r"|[$€£¥₽][\s\u00a0\u202f]*\d|\b(?:рубл|доллар)", re.I)
-_PRICE = re.compile(r"(?:\bцен|\bрасценк|\bстоимост|\bстоит\b|\bстоят\b|\bстоил|\bобойд|\bпрайс|\bтариф|\bплат)", re.I)
-_BUY = re.compile(r"\b(?:купи|покупа|закаж|заказа|заказыва|приобре|оформ\w*\s+заказ)", re.I)
-_PHONE = re.compile(r"\+?\d[\d\s()\u00a0-]{8,}\d")
+                    r"|[$€£¥₽][\s\u00a0\u202f]*\d|\b(?:рубл|доллар|тысяч|миллион)|\d\s*(?:тыс|млн|млрд)"
+                    r"|\d[\s\u00a0\u202f]*за\s+(?:метр|кв|м2|м²|штук|шт|час|день|месяц|выезд|услуг|один|одну)", re.I)
+# число от 1000, кроме года: рядом может быть цена, написанная любым способом
+_BIG = re.compile(r"(?<![\d.,])(?!(?:20[1-3]\d|2040)(?!\d))(?:\d{4,}|\d{1,3}(?:[\s\u00a0\u202f]\d{3})+)(?!\d)")
+_YEAR = re.compile(r"\b(?:201[5-9]|202\d|203\d|2040)\b")
+_PRICE = re.compile(r"(?:\bцен|\bрасценк|\bстоимост|\bстоит\b|\bстоят\b|\bстоил|\bобойд|\bпрайс|\bтариф|\bплат|\bчек\b|\bбюджет|\bберет\b|\bберут\b)", re.I)
+_BUY = re.compile(r"\b(?:купи|покупа|закаж|заказа|заказыва|приобре|оформ\w*\s+(?:заказ|рассрочк|кредит)|скидк|распродаж"
+                  r"|промокод|рассрочк|акци\w+\s+(?:действ|до\b|на\b)|остав\w*\s+(?:заявк|номер|контакт)|отправ\w*\s+заявк"
+                  r"|(?:по)?звоните|запишитесь|записаться|обращайтесь|обратитесь|бесплатн)", re.I)
+# ссылка на соседнее место статьи: в анонсе его нет
+_CONTEXT = re.compile(r"\b(?:рис\.|табл\.|см\.|как видно|на (?:схеме|рисунке|фото|скриншоте)|(?:в|из) таблиц|таблиц\w* (?:выше|ниже)"
+                      r"|(?:выше|ниже) (?:мы|я|привед|опис|разбер)|(?:таким образом|итак|поэтому|однако|кроме того)\b)", re.I)
+_PHONE = re.compile(r"\+?\d[\d\s()\u00a0-]{8,}\d|\b\d{2,3}-\d{2}-\d{2}\b")
 # точка после сокращения или инициала предложение не кончает
 _SENTENCE = re.compile(r"(?<=[.!?…])\s+(?=[«\"(A-ZА-Я\d])")
 _ABBR = re.compile(r"(?:^|[\s(«\"])(?:[А-ЯA-Zа-яa-z]|им|ул|рис|табл|стр|гл|ст|обл|тыс|млн|млрд|руб|см|др|пр|напр|соц|мин|макс|ок)\.$")
@@ -37,7 +47,7 @@ def utf16(text: str) -> int:
 
 def _plain(text: str) -> str:
     """Абзац без разметки: ссылка остается своим текстом, выделение снимается."""
-    text = _LINK.sub(r"\1", text)
+    text = _LINK.sub(r"\1", html.unescape(text))
     text = re.sub(r"(\*\*|__)(.+?)\1", r"\2", text)
     text = re.sub(r"(?<![\w*])\*([^*\n]+)\*(?![\w*])", r"\1", text)
     text = re.sub(r"`([^`\n]*)`", r"\1", text)
@@ -45,10 +55,10 @@ def _plain(text: str) -> str:
 
 
 def clean(sentence: str) -> bool:
-    """Предложение годится для анонса: без адресов, остатков разметки, сумм, цен с числом, призывов купить и телефонов."""
+    """Предложение годится для анонса: без адресов, остатков разметки, сумм, цен с числом, рекламы и телефонов."""
     return bool(sentence) and not (
         _RESIDUE.search(sentence) or _MONEY.search(sentence) or _BUY.search(sentence) or _PHONE.search(sentence)
-        or (_PRICE.search(sentence) and re.search(r"\d", sentence))
+        or _BIG.search(sentence) or (_PRICE.search(sentence) and re.search(r"\d", _YEAR.sub("", sentence)))
         or any(ord(ch) < 32 or 0xD800 <= ord(ch) <= 0xDFFF or ch in "\u2028\u2029\u200e\u200f"
                or 0x202A <= ord(ch) <= 0x202E or 0x2066 <= ord(ch) <= 0x2069 for ch in sentence))
 
@@ -99,7 +109,7 @@ def build(title: str, description: str, body_md: str, channel: str, *, link_len:
     if clean(title) and utf16(title) <= limit:
         blocks.append("**%s**" % title)
         said.append(title)
-    if description and all(clean(s) for s in sentences(description)) and size(description) + 2 <= limit:
+    if description and not _repeats(description, said) and all(clean(s) for s in sentences(description)) and size(description) + 2 <= limit:
         blocks.append(description)
         said += sentences(description)
     taken = utf16(description) if description in blocks else 0
@@ -108,7 +118,7 @@ def build(title: str, description: str, body_md: str, channel: str, *, link_len:
             break
         kept: list[str] = []
         for s in sentences(paragraph):
-            if not clean(s) or s.endswith(":") or not s.endswith((".", "!", "?", "…", "»", ")")):
+            if not clean(s) or _CONTEXT.search(s) or s.endswith(":") or not s.endswith((".", "!", "?", "…", "»", ")")):
                 break
             if _repeats(s, said):
                 if kept:

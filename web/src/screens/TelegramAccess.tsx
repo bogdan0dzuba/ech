@@ -135,7 +135,7 @@ export function TelegramAccess() {
       if (alive.current) {
         setData(r);
         setAutopostConfirm(null);
-        setNotice(enabled ? "Автопубликация включен." : "Автопубликация выключен.");
+        setNotice("Настройки публикации сохранены.");
       }
     } catch (e) {
       if (alive.current) { setAutopostConfirm(null); setError(telegramError(e)); }
@@ -171,7 +171,7 @@ export function TelegramAccess() {
         </Banner>}
         {live && data.connection_version && typeof data.autopost_enabled === "boolean" && (
           <div className="stack">
-            <p className="small">{data.status === "needs_action" ? "Для автопубликациюа требуется восстановить доступ." : `Автопубликация ${data.autopost_enabled ? "включен" : "выключен"}.`} Только новые статьи после выхода на сайте могут получить анонс в указанном Telegram-канале. Для подготовки анонсов выберите Telegram в дополнительных каналах и согласуйте план месяца. {company.on !== null && <Link to={company.on ? "/connect" : "/brief"}>{company.on ? "Открыть подключения" : "Открыть бриф"}</Link>}</p>
+            <p className="small">{data.status === "needs_action" ? "Чтобы возобновить автопубликацию, восстановите доступ." : `Автопубликация ${data.autopost_enabled ? "включена" : "выключена"}.`} После выхода новой статьи на сайте Echo отправит анонс в этот канал, если автопубликация включена. Для подготовки анонсов выберите Telegram в разделе «Каналы публикации». {company.on !== null && <Link to={company.on ? "/connect" : "/brief"}>{company.on ? "Открыть подключения" : "Открыть бриф"}</Link>}</p>
             {owner && data.status === "needs_action" && <button className="btn" disabled={busy} onClick={() => void setAutopost(false)}>Выключить автопубликацию</button>}
             {owner && data.status === "active" && !autopostConfirm && <div>
               <button className="btn" disabled={busy} onClick={() => data.autopost_enabled ? void setAutopost(false) : setAutopostConfirm(data.connection_version ?? null)}>
@@ -179,7 +179,7 @@ export function TelegramAccess() {
               </button>
             </div>}
             {owner && autopostConfirm === data.connection_version && !data.autopost_enabled && <Banner kind="warn">
-              Включить автоматическую отправку анонсов новых статей в Telegram-канал {data.channel_title ?? data.channel ?? "этого подключения"} после выхода на сайте? Для подготовки анонсов Telegram должен быть выбран в брифе.
+              Включить автоматическую отправку анонсов в канал «{data.channel_title ?? data.channel ?? "Telegram"}»? Только для новых статей, после их выхода на сайте.
               <div className="row">
                 <button className="btn primary" disabled={busy} onClick={() => void setAutopost(true)}>Да, включить</button>
                 <button className="btn" disabled={busy} onClick={() => setAutopostConfirm(null)}>Отмена</button>

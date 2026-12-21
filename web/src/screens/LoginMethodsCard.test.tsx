@@ -1,4 +1,4 @@
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 import { describe, expect, it, vi } from "vitest";
@@ -65,6 +65,30 @@ async function show(lm: LoginMethods, over: Record<string, unknown> = {}, card: 
   await screen.findByRole("heading", { name: card === "methods" ? "Способы входа" : "Сеансы" });
   return api;
 }
+
+describe("способы входа: почта", () => {
+  const noEmail = (yandex_email: string | null) => ({ me: vi.fn().mockResolvedValue({ ...me, user: { ...me.user, email: null, yandex_email } }) });
+  const lm = () => methods({ email: { address: null }, can_unlink: { yandex: false, email: false } });
+
+  it("почты нет: адрес из Яндекс ID показан примером (решение 949)", async () => {
+    await show(lm(), noEmail("ivan@yandex.example"));
+    expect(await screen.findByText("Например, адрес из Яндекс ID: ivan@yandex.example")).toBeTruthy();
+  });
+
+  it("примера нет, если Яндекс адрес не отдал, почта уже есть или вход по почте выключен", async () => {
+    await show(lm(), noEmail(null));
+    await screen.findByRole("button", { name: "Привязать почту" });
+    expect(screen.queryByText(/Например, адрес/)).toBeNull();
+    cleanup();
+    await show(methods(), { me: vi.fn().mockResolvedValue({ ...me, user: { ...me.user, yandex_email: "ivan@yandex.example" } }) });
+    await screen.findByRole("button", { name: "Сменить почту" });
+    expect(screen.queryByText(/Например, адрес/)).toBeNull();
+    cleanup();
+    const api = await show(lm(), { ...noEmail("ivan@yandex.example"), authMethods: vi.fn().mockResolvedValue({ yandex: true, email: false, password: false }) });
+    await waitFor(() => expect(api.loginMethods).toHaveBeenCalled());
+    expect(screen.queryByText(/Например, адрес/)).toBeNull();
+  });
+});
 
 describe("способы входа: пароль", () => {
   it("свежий вход: пароль задается без текущего, другие сеансы закрыты", async () => {

@@ -334,7 +334,7 @@ function ActiveHome({ notice }: { notice: { ok: boolean; text: string } | null }
         }
       />}
       {notice && <Banner kind={notice.ok ? "info" : "crit"}>{notice.text}</Banner>}
-      <EmailNudge compact />
+      <EmailNudge />
       <div className={`stack-lg home${v10 ? " v10-home" : ""}`}>
         {firstSite && (
           <section className="card stack" aria-label="Подключение сайта">

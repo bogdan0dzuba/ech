@@ -498,6 +498,7 @@ def test_admin_routes(db, web, gw, monkeypatch):
     h = {"Origin": ORIGIN}
     r = web.get("/api/admin/publisher/guard", headers=h)
     assert r.status_code == 200 and r.json()["held"] is False
+    assert r.json()["missing_imports"] == [], "запрета нет: импорт для снятия не нужен"
     r = web.post("/api/admin/publisher/guard/release", json={"note": "проверено по BACKUP.md", "confirmed": True},
                  headers=h)
     assert r.status_code == 409
@@ -523,6 +524,8 @@ def test_admin_routes(db, web, gw, monkeypatch):
     db.expire_all()
     acts = db.scalars(select(PlatformAuditLog.action).order_by(PlatformAuditLog.id)).all()
     assert "publisher_hold" in acts and "publisher_release" in acts
+    detail = db.scalar(select(PlatformAuditLog.detail).where(PlatformAuditLog.action == "publisher_release"))
+    assert detail["without_ext"] is True, "снятие без ech-content видно в журнале"
     # несвежий вход: изменения закрыты
     db.execute(text("UPDATE user_session SET created_at = now() - interval '2 hours'"))
     db.commit()
@@ -602,6 +605,28 @@ def test_a4_downgrade_refused_while_hold_or_marks(db):
         assert guard(db).hold_since is not None
     finally:
         subprocess.run([*alembic, "upgrade", "head"], cwd=app_dir, capture_output=True, text=True)
+
+
+def test_migration_0105_forgets_only_idle_time_of_this_database(db):
+    """Миграция стирает время последнего запуска старше часа только без запрета и только в опознанной базе: в копии с
+    чужим опознанием по нему ставится начало окна (приемка PR 1259)."""
+    import importlib.util
+    import pathlib
+
+    path = pathlib.Path(__file__).resolve().parents[1] / "migrations" / "versions" / "0105_content_import_mark.py"
+    spec = importlib.util.spec_from_file_location("m0105", path)
+    m = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(m)
+    assert m.IDENTITY_SQL == rg.IDENTITY_SQL
+    ident = rg.db_identity(db)
+    for minutes, hold, identity, erased in (
+            (61, False, ident, True), (59, False, ident, False), (-600, False, ident, False),
+            (6000, True, ident, False), (6000, False, "copy-of-another-db:1", False)):
+        db.execute(text("UPDATE publisher_guard SET db_identity = :i, last_run_at = now() - make_interval(mins => :m), "
+                        "hold_since = CASE WHEN :h THEN now() END"), {"i": identity, "m": minutes, "h": hold})
+        db.execute(text(m.FORGET_IDLE_SQL))
+        db.commit()
+        assert (guard(db).last_run_at is None) is erased, (minutes, hold, identity)
 
 
 # ---------- Issue #622: повторный импорт до снятия запрета (A5-02), разрыв по времени (A5-03) ----------
@@ -777,7 +802,8 @@ def test_release_records_this_db_so_manual_hold_does_not_repeat(db):
 
 # ---------- приемка «сломай» PR 697, С3: копия, снятая во время действующего запрета ----------
 
-COPY_TABLES = ("article", "article_variant", "publication", "publisher_guard", "content_import_mark")
+COPY_TABLES = ("article", "article_variant", "publication", "publisher_guard", "content_import_mark",
+               "restore_unaccepted")
 
 
 def _copy(db) -> dict:

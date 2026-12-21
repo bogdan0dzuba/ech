@@ -290,7 +290,7 @@ def _mark_source(source: str | None) -> tuple[str, int | None]:
 def import_release_cmd(argv) -> int:
     """`import-release <каталог content релиза> --merge-sha SHA [--dry-run]`: все клиенты каталога (сервер, echo-ctl)."""
     from .content import ContentError
-    from .importer import ImportFileError, import_release
+    from .importer import ImportFileError, import_release, unaccepted_keys
 
     ap = argparse.ArgumentParser(prog="python -m echo_api.publishing import-release")
     ap.add_argument("content", type=Path, help="каталог content/ релиза")
@@ -318,7 +318,7 @@ def import_release_cmd(argv) -> int:
     started = utcnow()  # до чтения файлов: для снятия запрета считается импорт, начатый после его включения
     try:
         reports = import_release(session_factory(), args.content, merge_sha=args.merge_sha, dry_run=args.dry_run,
-                                 topic_sets=args.topic_sets, source=args.source)
+                                 topic_sets=args.topic_sets, source=args.source, now=started)
     except (ContentError, ImportFileError) as e:
         print("import-release: %s" % e, file=sys.stderr)
         return 1
@@ -327,6 +327,7 @@ def import_release_cmd(argv) -> int:
         missing = sum(1 for rs in reports.values() for r in rs if r.status == "skipped" and r.reason == "client_missing")
         try:
             with session_factory()() as db, db.begin():
+                restore_guard.record_unaccepted(db, unaccepted_keys(args.content, reports), utcnow())
                 restore_guard.record_import(db, source, sha=args.merge_sha, commit_time=commit_time, missing=missing,
                                             rc=rc, started_at=started, finished_at=utcnow())
         except Exception as e:  # noqa: BLE001 - без отметки импорт для запрета и доставки не засчитан: код 1, повтор

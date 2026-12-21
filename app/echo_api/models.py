@@ -1720,6 +1720,18 @@ class ContentImportMark(Base):
     finished_at: Mapped[datetime] = _ts()
 
 
+class RestoreUnaccepted(Base):
+    """Статья, файл которой полный импорт во время запрета публикатора не принял (Issue #622, решение 1259): клиента нет
+    в базе, потолок месяца, нет оплаты, остановка, черновик, отказ. До аварии она могла выйти, поэтому строка, которую
+    импорт создаст позже, идет на сверку при любой дате. Удаляется, когда импорт принял статью.
+
+    `key` это sha256 «имя каталога клиента/slug статьи» (restore_guard.article_key): имен клиентов в таблице нет."""
+
+    __tablename__ = "restore_unaccepted"
+    key: Mapped[str] = mapped_column(String(64), primary_key=True)
+    noted_at: Mapped[datetime] = _ts()
+
+
 class AuditLog(Base):
     """Журнал действий по клиенту: согласование, пауза, решения человека, смена хеша при импорте. Без ПДн и текстов."""
 

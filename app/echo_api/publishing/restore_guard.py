@@ -33,9 +33,11 @@
    снимка диска), иначе засчиталась бы (С4). ech-content можно пропустить
    явным решением (`without_ext`), только если в базе нет ни одного его импорта (доставка не настроена).
    Полный импорт принимает не каждый файл: клиента нет в базе, остановка обслуживания, нет оплаченного доступа, потолок
-   месяца (`skipped`, `capped`). Такая статья могла выйти до аварии, а в базу попадет уже после снятия, когда человек
-   вернет клиента, оплату или потолок. Поэтому и после снятия новая строка статьи с датой не позже `released_at`
-   помечается на сверку (`new_rows_need_check`): до аварии выйти могла только такая статья.
+   месяца, черновик (`skipped`, `capped`, `withdrawn`, `refused`). Такая статья могла выйти до аварии, а в базу попадет
+   уже после снятия, когда человек вернет клиента, оплату или потолок, и часто с новой датой: статью прошлого месяца
+   импорт с потолком иначе не примет. Поэтому полный импорт во время запрета в одной транзакции со своей отметкой
+   записывает непринятые статьи (`restore_unaccepted`), и строка, созданная для такой статьи позже, помечается на
+   сверку при любой дате. Кроме того, после снятия помечается любая новая строка с датой не позже `released_at`.
 6. Разрыв по времени (Issue #622, A5-03). Откат снимка диска VPS и восстановление поверх той же базы сохраняют
    опознание, поэтому п. 1 их не видит. Но последний запуск в такой базе старый: если с `last_run_at` прошло больше
    RUN_GAP или он в будущем больше чем на CLOCK_SKEW, запрет включается сам (`run_gap`), окно от `last_run_at`.
@@ -46,15 +48,16 @@
 
 Публикатор при запрете не отправляет ничего; сверка (только чтение площадки), разбор зависших и оповещения идут.
 """
+import hashlib
 import unicodedata
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 
-from sqlalchemy import func, select, text, update
+from sqlalchemy import delete, func, select, text, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
-from echo_api.models import AuditLog, ContentImportMark, Publication, PublisherGuard
+from echo_api.models import AuditLog, Client, ContentImportMark, Publication, PublisherGuard, RestoreUnaccepted
 
 # идентификатор кластера (pg_control_system, читается ролью приложения) и oid текущей базы; та же строка в миграции 0033
 IDENTITY_SQL = (
@@ -116,9 +119,19 @@ def is_held(db: Session) -> bool:
     return held is None or bool(held)
 
 
-def new_rows_need_check(db: Session, publish_after: datetime | None) -> bool:
+def article_key(client_slug: str, slug: str) -> str:
+    """Ключ статьи в `restore_unaccepted`: sha256, чтобы имени клиента в служебной таблице не было. Каталог клиента и
+    slug статьи не содержат `/`, поэтому разные пары одну строку не дают."""
+    return hashlib.sha256(("%s/%s" % (client_slug, slug)).encode("utf-8")).hexdigest()
+
+
+def _article_key(db: Session, client_id, slug: str) -> str:
+    return article_key(db.scalar(select(Client.slug).where(Client.id == client_id)) or "", slug)
+
+
+def new_rows_need_check(db: Session, client_id, slug: str, publish_after: datetime | None) -> bool:
     """Для импорта: новая строка публикации во время запрета помечается на сверку (п. 3 описания модуля), а после
-    снятия помечается, если дата статьи не позже снятия (п. 5). FOR SHARE до конца транзакции импорта: включение
+    снятия помечается, если импорт во время запрета статью не принял или ее дата не позже снятия (п. 5). FOR SHARE до конца транзакции импорта: включение
     запрета (FOR UPDATE) ждет коммита импорта и затем помечает его строки, а импорт, начатый после включения, видит
     запрет. Без блокировки импорт, начатый до запрета и закоммиченный после, оставлял строку без пометки (приемка
     «сломай» PR 399, A2)."""
@@ -126,7 +139,24 @@ def new_rows_need_check(db: Session, publish_after: datetime | None) -> bool:
                           "FOR SHARE")).one_or_none()
     if row is None or row[0]:
         return True
-    return row[1] is not None and (publish_after is None or publish_after <= row[1])
+    if row[1] is not None and (publish_after is None or publish_after <= row[1]):
+        return True
+    return db.get(RestoreUnaccepted, _article_key(db, client_id, slug)) is not None
+
+
+def record_unaccepted(db: Session, keys: set[str], now: datetime) -> int:
+    """Статьи, которых полный импорт не принял (п. 5): записываются, только пока запрет действует, в транзакции отметки
+    импорта. Нет записи, нет и отметки, по которой запрет можно снять."""
+    if not keys or not is_held(db):
+        return 0
+    db.execute(insert(RestoreUnaccepted).values([{"key": k, "noted_at": now} for k in sorted(keys)])
+               .on_conflict_do_nothing())
+    return len(keys)
+
+
+def forget_unaccepted(db: Session, client_id, slug: str) -> None:
+    """Импорт принял статью: ее новые строки уже помечены, дальше она обычная."""
+    db.execute(delete(RestoreUnaccepted).where(RestoreUnaccepted.key == _article_key(db, client_id, slug)))
 
 
 def _audit_clients(db: Session, client_ids, action: str, now: datetime, **detail) -> None:
@@ -275,8 +305,9 @@ def release(db: Session, now: datetime, *, user_id, note: str, confirmed: bool, 
                 if "ext" in missing and without_ext else "")
         raise GuardError("сначала полный импорт после включения запрета и не раньше часа назад: "
                          + ", ".join(names[s] for s in missing) + hint
-                         + ". После восстановления базы или отката снимка диска сначала restore-hold, даже если запрет"
-                         " уже действует, затем импорт (docs/BACKUP.md)")
+                         + ". Импорт с кодом 1 не засчитывается: ошибку в его отчете нужно исправить (brief_mismatch:"
+                         " снова выгрузить бриф клиента). После восстановления базы или отката снимка диска сначала"
+                         " restore-hold, даже если запрет уже действует, затем импорт (docs/BACKUP.md)")
     g.hold_since, g.alert_pending = None, False
     g.released_at, g.released_by, g.release_note = now, user_id, note[:300]
     # отсчет разрыва от снятия: человек подтвердил эту базу и это время (С1); опознание уже записано (check, hold)

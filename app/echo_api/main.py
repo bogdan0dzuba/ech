@@ -71,6 +71,7 @@ from echo_api import (
     site_pages_routes,
     site_plan_routes,
     site_plan_service,
+    social_autopost_routes,
     strategy_routes,
     support_routes,
     team_routes,
@@ -185,6 +186,7 @@ app.include_router(publish_connection_routes.router)  # единый стату�
 app.include_router(repo_routes.router)  # доступ к репозиторию сайта (решение 131, этап 3)
 app.include_router(github_app_routes.router)  # тот же доступ через GitHub App Echo AI (этап 5, Issue #757)
 app.include_router(tg_routes.router)  # бот и канал Telegram клиента (Issue #109)
+app.include_router(social_autopost_routes.router)
 app.include_router(threads_routes.router)  # подключение Threads владельцем проекта
 app.include_router(google_routes.router)  # Search Console и GA4 клиента (Issue #332)
 app.include_router(articles_routes.router)

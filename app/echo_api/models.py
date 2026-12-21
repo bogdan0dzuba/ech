@@ -1611,7 +1611,9 @@ class Publication(Base):
         CheckConstraint("channel IN %s" % CHANNELS, name="ck_publication_channel"),
         CheckConstraint("(channel = 'site') = (variant_id IS NULL)", name="ck_publication_variant"),
         CheckConstraint("mode IN ('auto', 'manual')", name="ck_publication_mode"),
-        CheckConstraint("channel <> 'threads' OR mode = 'manual'", name="ck_publication_threads_manual"),
+        CheckConstraint("channel <> 'threads' OR mode = 'manual' OR "
+                        "(target IS NOT NULL AND target ~ '^threads:[0-9]{1,32}$')",
+                        name="ck_publication_threads_target"),
         CheckConstraint("status <> 'publishing' OR (attempt_id IS NOT NULL AND attempt_started_at IS NOT NULL"
                         " AND heartbeat_at IS NOT NULL)", name="ck_publication_attempt"),
         Index("ix_publication_client_status", "client_id", "status"),

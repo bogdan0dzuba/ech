@@ -28,15 +28,15 @@ function takeThreads(project: string): boolean {
 }
 
 /** Управление доступом к Threads в текущем проекте. */
-export function ThreadsAccess() {
+export function ThreadsAccess({ onConnectionChanged }: { onConnectionChanged?: () => void }) {
   const me = useMe();
   const project = useSyncExternalStore(subscribeActiveProject, activeProject, activeProject);
   return isOwner(me) && !me.support && project === me.client.id
-    ? <OwnerThreadsAccess key={project} project={project} />
+    ? <OwnerThreadsAccess key={project} project={project} onConnectionChanged={onConnectionChanged} />
     : null;
 }
 
-function OwnerThreadsAccess({ project }: { project: string }) {
+function OwnerThreadsAccess({ project, onConnectionChanged }: { project: string; onConnectionChanged?: () => void }) {
   const api = useApi();
   const [params, setParams] = useSearchParams();
   const [state, setState] = useState<ThreadsConnection | null>(null);
@@ -44,6 +44,7 @@ function OwnerThreadsAccess({ project }: { project: string }) {
   const [notice, setNotice] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [confirm, setConfirm] = useState(false);
+  const [attempt, setAttempt] = useState(0);
   const alive = useRef(false);
   const returning = useRef<"connected" | "error" | null>(null);
 
@@ -66,7 +67,7 @@ function OwnerThreadsAccess({ project }: { project: string }) {
       );
     }
     return () => { alive.current = false; };
-  }, [api, project]);
+  }, [api, project, attempt]);
 
   useEffect(() => {
     const result = params.get("threads");
@@ -112,6 +113,7 @@ function OwnerThreadsAccess({ project }: { project: string }) {
       if (!current()) return;
       setConfirm(false);
       setState((previous) => previous && { ...previous, connected: false, status: "disconnected", username: null });
+      onConnectionChanged?.();
       setNotice("Доступ к Threads отключен у нас.");
       const value = await api.getThreadsConnection();
       if (current()) setState(value);
@@ -133,6 +135,7 @@ function OwnerThreadsAccess({ project }: { project: string }) {
       <p className="small muted">Подключите учетную запись Threads к этому проекту. Подключение само по себе не включает автоматическую отправку публикаций.</p>
       {notice && <Banner kind="info">{notice}</Banner>}
       {error && <Banner kind="crit">{error}</Banner>}
+      {!state && error && <button className="btn" onClick={() => { setError(null); setAttempt((n) => n + 1); }}>Повторить загрузку</button>}
       {!state && !error && <p className="small muted">Загружаем…</p>}
       {state?.username && <p className="small">Учетная запись: {state.username}</p>}
       {state && !state.available && <p className="small muted">Подключение Threads сейчас недоступно.</p>}
@@ -142,7 +145,7 @@ function OwnerThreadsAccess({ project }: { project: string }) {
             {state.connected ? "Подключить заново" : "Подключить Threads"}
           </button>
         )}
-        {state.connected && <button className="btn danger" disabled={busy} onClick={() => setConfirm(true)}>Отключить Threads</button>}
+        {(state.connected || state.status === "needs_action") && <button className="btn danger" disabled={busy} onClick={() => setConfirm(true)}>Отключить Threads</button>}
       </div>}
       {confirm && <Banner kind="warn">
         <b>Отключить Threads?</b> Мы удалим сохраненный у нас доступ. Опубликованные записи останутся.

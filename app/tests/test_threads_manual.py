@@ -73,11 +73,13 @@ def test_final_text_limit_includes_tracking_link(db):
     assert err.value.code == "text_too_long"
 
 
-def test_database_forbids_automatic_threads(db):
+@pytest.mark.parametrize("target", [None, "", "vk:12", "threads:invalid"])
+def test_database_forbids_unbound_automatic_threads(db, target):
     _, aid = setup_threads(db)
     with pytest.raises(IntegrityError):
-        db.execute(text("UPDATE publication SET mode = 'auto' WHERE article_id = :id AND channel = 'threads'"),
-                   {"id": aid})
+        db.execute(text("UPDATE publication SET mode = 'auto', target = :target "
+                        "WHERE article_id = :id AND channel = 'threads'"),
+                   {"id": aid, "target": target})
     db.rollback()
     assert pub(db, aid, "threads").mode == "manual"
 

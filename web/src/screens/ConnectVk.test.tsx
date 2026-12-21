@@ -14,31 +14,34 @@ const me: Me = {
   admin_sections: [], connections: [], site: null,
 };
 const access: Access = { available: true, status: "choose_group", group_id: null, can_publish: false };
-function Ready() { return useSession().state.status === "ready" ? <VkAccess /> : null; }
-async function show(user = me, state = access) {
+function Ready({ changed }: { changed?: () => void }) { return useSession().state.status === "ready" ? <VkAccess onConnectionChanged={changed} /> : null; }
+async function show(user = me, state = access, changed?: () => void) {
   const api = {
     me: vi.fn().mockResolvedValue(user), getVkAccess: vi.fn().mockResolvedValue(state),
     getVkGroups: vi.fn().mockResolvedValue({ groups: [{ id: 10, name: "Группа" }] }),
     selectVkGroup: vi.fn().mockResolvedValue({ ...access, status: "connected", group_id: 10 }),
     disconnectVk: vi.fn().mockResolvedValue(undefined), startVkAccess: vi.fn(),
   };
-  render(<ApiProvider api={api as unknown as Api}><SessionProvider><MemoryRouter><Ready /></MemoryRouter></SessionProvider></ApiProvider>);
+  render(<ApiProvider api={api as unknown as Api}><SessionProvider><MemoryRouter><Ready changed={changed} /></MemoryRouter></SessionProvider></ApiProvider>);
   await waitFor(() => expect(Boolean(screen.queryByText("Сообщество ВКонтакте")) || user.membership_role !== "owner" || Boolean(user.support)).toBeTruthy());
   return api;
 }
 describe("Подключение ВКонтакте", () => {
   it("выбирает проверенную группу и отключает с подтверждением", async () => {
-    const api = await show();
+    const changed = vi.fn();
+    const api = await show(me, access, changed);
     fireEvent.click(await screen.findByRole("button", { name: /Проверить права/ }));
     const select = await screen.findByLabelText("Сообщество");
     fireEvent.change(select, { target: { value: "10" } });
     fireEvent.click(screen.getByRole("button", { name: "Сохранить сообщество" }));
     await screen.findByText("Сообщество выбрано.");
     expect(api.selectVkGroup).toHaveBeenCalledWith(10);
+    expect(changed).toHaveBeenCalledTimes(1);
     fireEvent.click(screen.getByRole("button", { name: "Отключить" }));
     expect(api.disconnectVk).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole("button", { name: "Да, отключить" }));
     await waitFor(() => expect(api.disconnectVk).toHaveBeenCalledOnce());
+    await waitFor(() => expect(changed).toHaveBeenCalledTimes(2));
   });
   it("скрывает управление без доступа и у участника", async () => {
     const view = await show(me, { ...access, available: false, status: "disconnected" });

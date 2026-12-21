@@ -17,7 +17,7 @@ function vkError(e: unknown): string {
   return "Не удалось выполнить запрос. Обновите состояние и повторите позже.";
 }
 
-export function VkAccess() {
+export function VkAccess({ onConnectionChanged }: { onConnectionChanged?: () => void }) {
   const api = useApi();
   const me = useMe();
   const owner = isOwner(me) && !me.support;
@@ -86,7 +86,7 @@ export function VkAccess() {
     {error && <Banner kind="crit">{error}</Banner>}
     {notice && <Banner kind="info">{notice}</Banner>}
     {data && <>
-      <p className="small muted">Подключение подтверждает доступ к сообществу. Автоматическая отправка анонсов пока недоступна.</p>
+      <p className="small muted">Подключение подтверждает доступ к сообществу. Автопубликация включается отдельно с разрешения владельца.</p>
       {data.group_id && <p>Сообщество: {data.group_id}</p>}
       {!data.available && <p>Подключение ВКонтакте сейчас не настроено.</p>}
       {!owner && <p className="small muted">Подключением управляет только владелец клиента.</p>}
@@ -110,6 +110,7 @@ export function VkAccess() {
           <button className="btn primary" disabled={busy || !group} onClick={() => void run(async () => {
             if (!groups.some((g) => String(g.id) === group)) return;
             const r = await api.selectVkGroup(Number(group));
+            onConnectionChanged?.();
             if (alive.current) { setData(r); setGroups(null); setGroup(""); setNotice("Сообщество выбрано."); }
           })}>Сохранить сообщество</button>
         </>}
@@ -119,6 +120,7 @@ export function VkAccess() {
         <div className="row">
           <button className="btn danger" disabled={busy} onClick={() => void run(async () => {
             await api.disconnectVk();
+            onConnectionChanged?.();
             const r = await api.getVkAccess();
             if (alive.current) { setData(r); setGroups(null); setGroup(""); setConfirm(false); setNotice("Доступ отключен."); }
           })}>Да, отключить</button>

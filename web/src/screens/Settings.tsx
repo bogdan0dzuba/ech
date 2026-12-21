@@ -40,6 +40,8 @@ export const scopesText = (scopes: string[]): string => (scopes.length ? scopes.
 
 export default function Settings() {
   const me = useMe();
+  const [threadsRevision, setThreadsRevision] = useState(0);
+  const [vkRevision, setVkRevision] = useState(0);
   const ya = yandex(me);
   const st = CONNECTION_STATUS[ya?.status ?? "not_connected"];
   const api = useApi();
@@ -122,10 +124,10 @@ export default function Settings() {
       <LoginMethodsCard />
       <PublishingCard />
       <TelegramAccess key={`${me.client.id}:${me.membership_role}:${Boolean(me.support)}`} />
-      <ThreadsAccess />
-      <ConnectSocialAutopost platform="threads" />
-      <ConnectSocialAutopost platform="vk" />
-      <VkAccess key={`vk:${me.client.id}:${me.membership_role}:${Boolean(me.support)}`} />
+      <ThreadsAccess onConnectionChanged={() => setThreadsRevision((v) => v + 1)} />
+      <ConnectSocialAutopost key={`threads-auto:${threadsRevision}`} platform="threads" />
+      <VkAccess key={`vk:${me.client.id}:${me.membership_role}:${Boolean(me.support)}`} onConnectionChanged={() => setVkRevision((v) => v + 1)} />
+      <ConnectSocialAutopost key={`vk-auto:${vkRevision}`} platform="vk" />
       {me.site && <BlogConnect />}
       <SessionsCard />
       <section className="card stack" aria-labelledby="ya-h">

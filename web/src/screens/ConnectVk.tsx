@@ -33,14 +33,16 @@ export function VkAccess() {
 
   useEffect(() => {
     alive.current = true;
+    if (!owner) return () => { alive.current = false; };
     Promise.resolve().then(() => api.getVkAccess()).then(
       (r) => { if (alive.current) setData(r); },
       (e: unknown) => { if (alive.current) setError(vkError(e)); },
     );
     return () => { alive.current = false; };
-  }, [api]);
+  }, [api, owner]);
 
   useEffect(() => {
+    if (!owner) return;
     const result = params.get("vk");
     if (result === null) return;
     if (result === "connected") setNotice("Авторизация завершена. Проверьте состояние и выберите сообщество.");
@@ -48,7 +50,7 @@ export function VkAccess() {
     const next = new URLSearchParams(params);
     next.delete("vk");
     setParams(next, { replace: true });
-  }, [params, setParams]);
+  }, [params, setParams, owner]);
 
   async function run(action: () => Promise<void>) {
     if (!owner || busy) return;
@@ -71,6 +73,8 @@ export function VkAccess() {
     } catch (e) { if (alive.current) setError(vkError(e)); }
     finally { if (alive.current) setBusy(false); }
   }
+
+  if (!owner) return null;
 
   return <section className="card stack" aria-labelledby="vk-h">
     <div className="panel-title"><h2 id="vk-h">Сообщество ВКонтакте</h2>

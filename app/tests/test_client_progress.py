@@ -296,8 +296,8 @@ def test_numbers_cycle_lines_are_codes_only(web, db, gw, monkeypatch):
     for word in ("Мебель", "shop.ru", "уголок", "Иван", "@"):
         assert word not in text
     assert all(re.fullmatch(r"[A-Za-z0-9 _=:.,()/+-]{0,300}", x) for x in lines)  # то, что пропускает ops/echo-ctl
-    assert ("  cycle: service=ok package=none cap=override per_month=5 brief=approved pages=ok index=full topics=loaded "
-            "review_left=0 plan=ok ymyl_left=0 handoff=awaiting_delivery") in got
+    assert ("  cycle: service=ok package=none cap=override per_month=5 brief=approved pages=ok index=full "
+            "topics=loaded review_left=0 plan=ok ymyl_left=0 handoff=awaiting_delivery") in got
     assert "  cycle articles: in_review:1" in got and "  cycle pubs: 0" in got
     assert "  cycle blocked: yandex/client,handoff/system,publish_channel/client" in got
     # клиент без сайта (сотрудник из ready): сайт, анкета и пакет

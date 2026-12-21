@@ -602,7 +602,8 @@ def _state(n, rows=None, **over):
     out = {u: {"kind": "page", "links": [], "lost": 0, "title": "Страница"} for u in urls}
     for i, row in (rows or {}).items():
         out[urls[i]] = {**out[urls[i]], **row}
-    return site_index.summary({"urls": urls, "sitemap_count": n, "sitemap_state": "complete", "cut": False, **over}, out)
+    state = {"urls": urls, "sitemap_count": n, "sitemap_state": "complete", "cut": False, **over}
+    return site_index.summary(state, out)
 
 
 LOST, SILENT = {"lost": 1}, {"kind": "unreadable"}
@@ -643,7 +644,8 @@ def test_pages_state_codes():
     assert code({1: LOST}, sitemap_state="partial") == "sitemap_partial"
     assert code({1: LOST}, cut=True) == "list_cut" and code({1: SILENT}) == "unanswered"
     assert code({1: {"lost": 5}}) == "links_lost"
-    crawl = {"plan": {"status": "ok", "crawl": {"partial": True}, "pages": [{"url": "https://shop.ru/", "title": "Печи"}]}}
+    crawl = {"plan": {"status": "ok", "crawl": {"partial": True},
+                      "pages": [{"url": "https://shop.ru/", "title": "Печи"}]}}
     assert st.pages_state(crawl, None) == "crawl_partial"
     full = {"plan": {**crawl["plan"], "crawl": {"partial": False, "stop": None, "unreadable": 0, "links_dropped": 0,
                                                 "sitemap": "complete"}}}

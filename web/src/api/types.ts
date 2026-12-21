@@ -948,6 +948,24 @@ export interface NotifyBot {
   webhook: NotifyBotWebhook | null;
 }
 
+/** Админка: чат оповещений команды (решение 1228). Id чата и кода в ответах нет: тип чата и время. */
+export interface TeamAlertChat {
+  linked: boolean;
+  chat_type: "private" | "group" | "supergroup" | null;
+  linked_at: string | null;
+  /** Выдан код, который еще не погашен и не истек. */
+  code_pending: boolean;
+  code_expires_at: string | null;
+  /** Задан старый ручной TELEGRAM_ALERT_CHAT_ID на сервере (запасной путь). */
+  env_fallback: boolean;
+}
+/** Ссылки со вшитым одноразовым кодом: показывать только как кнопки, текстом код не выводить. */
+export interface TeamAlertCode {
+  link: string;
+  group_link: string;
+  expires_at: string;
+}
+
 /** Кабинет: уведомления клиенту в Telegram (docs/TELEGRAM-NOTIFY.md, раздел «API кабинета»). Только владелец клиента. */
 export type NotifyFrequency = "daily1" | "daily2" | "daily3" | "weekly";
 export type NotifyKind = "published" | "awaiting" | "connections" | "weekly_report" | "positions";
@@ -3706,6 +3724,14 @@ export interface Api {
   setNotifyBotToken(token: string): Promise<NotifyBot>;
   /** DELETE /api/admin/telegram-bot: только super_admin со свежим входом. */
   removeNotifyBot(): Promise<void>;
+  /** GET /api/admin/telegram-bot/team-chat (раздел «Ключи ИИ»): привязан ли чат оповещений команды. */
+  getTeamAlertChat(): Promise<TeamAlertChat>;
+  /** POST /api/admin/telegram-bot/team-chat/code: только super_admin со свежим входом; код на 30 минут. */
+  issueTeamAlertCode(): Promise<TeamAlertCode>;
+  /** POST /api/admin/telegram-bot/team-chat/test: пробное сообщение в привязанный чат; sent=false: Telegram не принял. */
+  testTeamAlertChat(): Promise<{ sent: boolean }>;
+  /** DELETE /api/admin/telegram-bot/team-chat: отвязать чат. */
+  unlinkTeamAlertChat(): Promise<void>;
   /** GET /api/notify/telegram (владелец клиента). */
   notifyOverview(): Promise<NotifyOverview>;
   /** POST /api/notify/telegram/codes: одноразовый код привязки (30 минут). */

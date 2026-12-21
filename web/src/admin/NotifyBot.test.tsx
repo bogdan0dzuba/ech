@@ -26,6 +26,7 @@ function makeApi(bot: Bot = ready, over: Record<string, unknown> = {}, fresh: st
     getNotifyBot: vi.fn().mockResolvedValue(bot),
     setNotifyBotToken: vi.fn().mockResolvedValue(ready),
     removeNotifyBot: vi.fn().mockResolvedValue(undefined),
+    getTeamAlertChat: vi.fn().mockResolvedValue({ linked: false, chat_type: null, linked_at: null, code_pending: false, code_expires_at: null, env_fallback: false }),
     listAiKeys: vi.fn().mockResolvedValue({ items: [], fresh_until: fresh }),
     startLogin: vi.fn().mockResolvedValue("https://oauth.yandex.ru/authorize?x=1"),
     ...over,

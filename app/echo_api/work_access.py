@@ -111,7 +111,7 @@ def allows(db: Session, client_id, operation: str, *, on: date | None = None) ->
     """Проверка на границе каждой операции. В журнал не попадают контакты, тариф и суммы."""
     reason = _reason(db, client_id, on or sp.today(), delivery=operation in {
         "topics", "strategy", "approve", "generate", "import", "publish", "merge",
-    })
+    }, lock=operation == "approve" and enforcing())
     if reason is None:
         return True
     block = enforcing()

@@ -17,7 +17,7 @@ from sqlalchemy.orm import Session, defer
 from echo_api import repo_access, work_access
 from echo_api.api_routes import Current, current, owner
 from echo_api.database import get_db
-from echo_api.models import Article, ArticleMedia, Publication, now
+from echo_api.models import Article, ArticleMedia, Client, Publication, now
 from echo_api.publishing import content
 from echo_api.publishing.live import site_target
 from echo_api.publishing.media import NAME_RE
@@ -392,6 +392,9 @@ def decide(article_id: str, body: Decision, cur: Current = Depends(owner), db: S
     if body.decision == "approve" and work_access.enforcing():
         # После ожидания импорта или публикации заново читаем версию статьи и остаток пакета.
         content.lock_client(db, cur.client.id)
+        # Пауза, удаление и смена пакета блокируют строку клиента. SHARE удерживает допуск до commit.
+        if db.scalar(select(Client.id).where(Client.id == cur.client.id).with_for_update(read=True)) is None:
+            return _error("not_found", 404)
     art = _article(db, cur.client.id, article_id)
     if art is None:
         return _error("not_found", 404)

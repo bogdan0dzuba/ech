@@ -87,7 +87,7 @@ def promotions(customer):
     return {p["id"]: p["promotion"] for p in me(customer)["projects"]}
 
 
-def test_article_approval_from_open_tab_rechecks_access(boss, box, db, calendar):  # noqa: F811
+def test_article_approval_from_open_tab_rechecks_access(boss, box, db, calendar, monkeypatch):  # noqa: F811
     customer, project, _, receipt = register(db, boss, box, TODAY)
     aid = add_article(db, project)
     url = f"/api/articles/{aid}"
@@ -104,7 +104,31 @@ def test_article_approval_from_open_tab_rechecks_access(boss, box, db, calendar)
     assert boss.post(status, headers=H, json={"status": "active"}).status_code == 200
     calendar(sp.last_day(sp.open_package(db, project.id)) + DAY)
     assert promotions(customer) == {str(project.id): "finishing"}
-    assert decide(customer, aid, "approve", sha=seen).json()["status"] == "approved"
+    from sqlalchemy import select
+    from sqlalchemy.exc import OperationalError
+
+    from echo_api.finance.models import ClientPayment
+    from echo_api.publishing import content
+
+    engine, project_id = db.get_bind(), project.id
+    approve = content.approve_article
+    checked = []
+
+    def check_locks(*args, **kwargs):
+        # После проверки допуска и до записи решения пауза и отмена оплаты должны ждать.
+        with engine.connect() as other:
+            for model, row_id in ((Client, project_id), (ClientPayment, UUID(receipt))):
+                with pytest.raises(OperationalError) as exc:
+                    other.execute(select(model.id).where(model.id == row_id).with_for_update(nowait=True))
+                assert exc.value.orig.sqlstate == "55P03"
+                other.rollback()
+                checked.append(model)
+        return approve(*args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(content, "approve_article", check_locks)
+        assert decide(customer, aid, "approve", sha=seen).json()["status"] == "approved"
+    assert checked == [Client, ClientPayment]
     void(boss, receipt)
     # Повтор без новой записи и отзыв согласования доступны после потери допуска.
     assert decide(customer, aid, "approve", sha=seen).json()["status"] == "approved"

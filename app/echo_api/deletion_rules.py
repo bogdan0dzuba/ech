@@ -103,6 +103,7 @@ DELETION_RULES: dict[str, Rule] = {
     "brief": Rule(DELETE, "В", "бриф"),
     "brief_export": Rule(ANONYMIZE, "В", "журнал выгрузок брифа: путь файла со slug"),
     # Г. Доступы и каналы: внешний отзыв до исполнения (deletion_revoke), строки удаляются здесь
+    "social_autopost": Rule(DELETE, "Г", "разрешения владельца на автопубликацию VK и Threads"),
     "connection": Rule(DELETE, "Г", "подключения Яндекса и Google (токены)"),
     "wp_credential": Rule(DELETE, "Г", "доступ WordPress"),
     "repo_access": Rule(DELETE, "Г", "доступ к репозиторию сайта"),
@@ -166,7 +167,7 @@ DELETE_ORDER: tuple[str, ...] = (
     "audit_proposal", "sales_event", "audit_report",
     "brief", "client_blog", "company_profile_fact", "company_profile_run", "company_profile_draft",
     "company_profile_change", "company_profile_confirm",
-    "connection", "index_gate", "indexnow_submission", "membership",
+    "social_autopost", "connection", "index_gate", "indexnow_submission", "membership",
     "notify_link_code", "notify_message", "notify_report_message", "repo_access", "repo_blob_approval",
     "service_activation", "service_package_event",
     "service_package", "tg_channel",

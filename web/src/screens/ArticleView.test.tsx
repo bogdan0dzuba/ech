@@ -59,6 +59,12 @@ describe("статья на утверждение", () => {
     expect(screen.getByRole("button", { name: "Утвердить" })).toBeTruthy();
   });
 
+  it.each([true, false])("чувствительная тема %s: сказано, почему статья ждет решения", async (sensitive) => {
+    setup((api) => ({ ...api, getArticle: async (id) => ({ ...(await api.getArticle(id)), sensitive }) }));
+    await screen.findByRole("heading", { name: /Расчет воздухообмена/ });
+    expect(screen.queryAllByText(/без вашего решения статья не выйдет/)).toHaveLength(sensitive ? 1 : 0);
+  });
+
   it("правки без комментария не отправляются", async () => {
     setup();
     await screen.findByRole("heading", { name: /Расчет воздухообмена/ });

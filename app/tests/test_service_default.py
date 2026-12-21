@@ -300,6 +300,32 @@ def test_turning_off_returns_unsent_versions_to_client(owner, db, who):
     assert service_publication.return_unsent(db, client.id, T0) == 0
 
 
+@pytest.mark.parametrize("decline", [content.reject_article, content.request_revision])
+def test_declined_text_is_not_accepted_under_new_name(owner, db, decline):
+    """Файл переименовали: импорт заводит новую статью с теми же байтами. Решение клиента по ним остается в силе."""
+    web, client = owner
+    old = add_article(db, client)
+    assert decline(db, client.id, old, "Не нужно", user_id=None, role="client", now=T0)
+    sha = db.get(Article, old).content_sha256
+    renamed, fresh = add_article(db, client, slug="novoe-imya"), add_article(db, client, slug="drugaya")
+    assert service_publication.automatic_ids(db, client.id, T0) == {renamed, fresh}
+    db.execute(text("UPDATE article SET content_sha256 = :s WHERE id = :a"), {"s": sha, "a": renamed})
+    db.execute(text("UPDATE audit_log SET detail = jsonb_set(detail, '{sha}', to_jsonb(CAST(:s AS text))) "
+                    "WHERE object_id = :a"), {"s": sha, "a": str(renamed)})
+    db.commit()
+    assert service_publication.automatic_ids(db, client.id, T0) == {fresh}
+
+
+@pytest.mark.parametrize("ymyl, sensitive", [("медицина", True), ("нет", False), (None, False)])
+def test_card_says_why_sensitive_article_waits(owner, db, ymyl, sensitive):
+    web, client = owner
+    aid = str(add_article(db, client))
+    log = db.scalar(select(AuditLog).where(AuditLog.action == "article_imported"))
+    log.detail = {**{k: v for k, v in log.detail.items() if k != "ymyl"}, **({"ymyl": ymyl} if ymyl else {})}
+    db.commit()
+    assert web.get("/api/articles/" + aid).json()["sensitive"] is sensitive
+
+
 def test_revised_version_waits_for_client(owner, db):
     web, client = owner
     aid = add_article(db, client)

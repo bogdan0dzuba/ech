@@ -299,7 +299,7 @@ def _media_blocks(art: Article, cover: ArticleMedia | None) -> tuple[list[dict],
 
 
 def _detail(art: Article, site: Publication | None, target: dict | None = None, repo: str | None = None,
-            cover: ArticleMedia | None = None, automatic: bool = False) -> dict:
+            cover: ArticleMedia | None = None, automatic: bool = False, sensitive: bool = False) -> dict:
     status = _status(art, site)
     blocks, cover_json = _media_blocks(art, cover)
     return {
@@ -308,6 +308,7 @@ def _detail(art: Article, site: Publication | None, target: dict | None = None, 
         "blocks": blocks,
         "cover": cover_json,
         "client_comment": art.client_comment if status in ("revision_requested", "rejected") else None,
+        "sensitive": status == "in_review" and sensitive,  # медицина, право, финансы, безопасность: ждет клиента
         "content_sha256": art.content_sha256,  # версия, которую видит клиент; в решении можно вернуть для сверки
     }
 
@@ -402,7 +403,7 @@ def get_article(article_id: str, cur: Current = Depends(current), db: Session = 
         return _error("not_found", 404)
     pub = _site_pub(db, art.id)
     return _detail(art, pub, site_target(db, cur.client.id), _repo_name(db, cur.client.id), _cover(db, art),
-                   _automatic(db, art))
+                   _automatic(db, art), service_publication.sensitive(db, art))
 
 
 @router.get("/{article_id}/media/{name}")
@@ -485,4 +486,4 @@ def decide(article_id: str, body: Decision, cur: Current = Depends(owner), db: S
     db.refresh(art)
     pub = _site_pub(db, art.id)
     return _detail(art, pub, site_target(db, cur.client.id), _repo_name(db, cur.client.id), _cover(db, art),
-                   _automatic(db, art))
+                   _automatic(db, art), service_publication.sensitive(db, art))

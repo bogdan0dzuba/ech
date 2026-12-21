@@ -640,6 +640,8 @@ export interface ArticleDetail extends ArticleSummary {
   cover: ArticleCover | null;
   /** Комментарий клиента к последней просьбе о правках. */
   client_comment: string | null;
+  /** Медицина, право, финансы или безопасность: сама статья не выйдет, решает клиент. */
+  sensitive?: boolean;
   /** Версия текста, которую видит клиент. Решение уходит с ней (сервер: 400 version_required без нее). */
   content_sha256: string;
 }

@@ -5,6 +5,7 @@ from datetime import datetime
 from zoneinfo import ZoneInfo
 
 from sqlalchemy import String, and_, cast, select
+from sqlalchemy.orm import aliased
 
 from echo_api import service_activation
 from echo_api.models import Article, AuditLog, Client, Site
@@ -48,11 +49,24 @@ def acceptable():
         AuditLog.detail["merge_sha"].as_string() == Article.merge_sha,
         AuditLog.detail["ymyl"].as_string() == "нет")
     decided = select(AuditLog.id).where(log, AuditLog.action.in_(DECIDED))
+    twin = aliased(Article)  # тот же текст под прежним именем файла клиент уже отклонил или вернул на правки
+    declined = select(twin.id).where(twin.client_id == Article.client_id, twin.id != Article.id,
+                                     twin.content_sha256 == Article.content_sha256,
+                                     twin.status.in_(("rejected", "revision_requested")))
     return and_(
         Article.source == "import", Article.status == "in_review", Article.withdrawn_at.is_(None),
         Article.approved_sha256.is_(None), Article.content_sha256.regexp_match("^[0-9a-f]{64}$"),
         Article.merge_sha.regexp_match("^[0-9a-f]{40}$"),
-        imported.correlate(Article).exists(), ~decided.correlate(Article).exists())
+        imported.correlate(Article).exists(), ~decided.correlate(Article).exists(),
+        ~declined.correlate(Article).exists())
+
+
+def sensitive(db, art) -> bool:
+    """Медицина, право, финансы или безопасность по карточке этой версии. Без записи о категории: нет."""
+    ymyl = db.scalar(select(AuditLog.detail["ymyl"].as_string()).where(
+        AuditLog.client_id == art.client_id, AuditLog.object_id == str(art.id), AuditLog.action == "article_imported",
+        AuditLog.detail["sha"].as_string() == art.content_sha256).order_by(AuditLog.id.desc()).limit(1))
+    return bool(ymyl) and ymyl != "нет"
 
 
 def releases(db, client_id, now: datetime) -> bool:

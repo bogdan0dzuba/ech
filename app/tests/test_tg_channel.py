@@ -36,7 +36,16 @@ from sqlalchemy.orm import Session
 from echo_api import telegram_publisher as tp
 from echo_api import tg_channel
 from echo_api.main import app
-from echo_api.models import AuditLog, ChannelAutopost, Client, NotifyChat, PlatformSecret, TgChannel, now
+from echo_api.models import (
+    AuditLog,
+    ChannelAutopost,
+    Client,
+    Membership,
+    NotifyChat,
+    PlatformSecret,
+    TgChannel,
+    now,
+)
 from echo_api.notify import bot as bot_mod
 from echo_api.publishing.base import NotSent, Outgoing, Published, Rejected, Unknown
 from echo_api.publishing.channels import TelegramChannel
@@ -178,6 +187,10 @@ def row(db):
     if r is not None:
         db.refresh(r)
     return r
+
+
+def owner_of(db, client_id):
+    return db.scalar(select(Membership.user_id).where(Membership.client_id == client_id, Membership.role == "owner"))
 
 
 def past(db, minutes=10):
@@ -486,11 +499,12 @@ def test_new_code_during_check_wins(web, db, bot):
     class Slow(tg_channel.Checker):
         def check(self, token, chat_id):
             with Session(bind=bind) as other:
-                tg_channel.issue_code(other, cid, None)
+                tg_channel.issue_code(other, cid, owner_of(other, cid))
             return tg_channel.Report(None, chat_id=chat_id)
 
     with pytest.raises(tg_channel.ConnectError) as e:
-        tg_channel.confirm(db, Slow(), cid, None, found_at, consent=True, consent_version=VERSION)
+        tg_channel.confirm(db, Slow(), cid, owner_of(db, cid), found_at, consent=True,
+                           consent_version=VERSION)
     assert e.value.code == "code_expired" and row(db).status == "revoked"
 
 
@@ -587,8 +601,8 @@ def test_two_clients_confirm_one_channel_at_once(web, db, bot, gw):
 
     with pytest.MonkeyPatch.context() as mp, pytest.raises(tg_channel.ConnectError) as e:
         mp.setattr(tg_channel, "_audit", rush)
-        tg_channel.confirm(db, tg_channel.Checker(transport=bot.transport), cid, None, found_at, consent=True,
-                           consent_version=VERSION)
+        tg_channel.confirm(db, tg_channel.Checker(transport=bot.transport), cid, owner_of(db, cid), found_at,
+                           consent=True, consent_version=VERSION)
     assert e.value.code == "channel_taken"
     db.expire_all()
     assert db.scalar(select(TgChannel.client_id).where(TgChannel.status == "active")) == rival
@@ -618,8 +632,8 @@ def test_clients_swapping_channels_do_not_deadlock(web, db, bot, gw):
 
     def run(job):
         with Session(bind=bind) as session:
-            tg_channel.confirm(session, Together(transport=bot.transport), job[0], None, job[1], consent=True,
-                               consent_version=VERSION)
+            tg_channel.confirm(session, Together(transport=bot.transport), job[0], owner_of(session, job[0]), job[1],
+                               consent=True, consent_version=VERSION)
 
     with ThreadPoolExecutor(2) as pool:
         for done in [pool.submit(run, job) for job in jobs]:

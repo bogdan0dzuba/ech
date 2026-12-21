@@ -64,3 +64,8 @@ export function tabView(): TabView | null {
 export function setTabView(v: TabView | null): void {
   view = v;
 }
+
+/** Вкладка показывает уже другой кабинет, чем тот, для которого открыт экран (Issue #1269). */
+export function leftView(screen: TabView): boolean {
+  return !view || view.client !== screen.client || view.support !== screen.support;
+}

@@ -1,0 +1,159 @@
+"""Плагин Echo AI Connect на настоящем тестовом WordPress (Issue #1207): установка архива из кабинета, права, вывод на
+страницу, запись под ролью «Автор», отмена, удаление без следа.
+
+Стенд и запуск как у test_wp_stand_live.py (docs/WP-STAND.md): без WP_STAND_LIVE=1 тесты пропускаются.
+    WP_STAND_LIVE=1 DATABASE_URL=... ECHO_TESTS_ALLOW_TRUNCATE=1 pytest -q tests/test_wp_stand_setup_live.py
+Яндекс поддельный (test_site_setup.SiteWorld), WordPress и база настоящие."""
+import io
+import os
+import shutil
+import subprocess
+import zipfile
+
+import httpx
+import pytest
+from test_site_setup import ALL, UIN, SiteWorld, begin, codes, go, make, ops
+from test_wp_stand_live import LIVE, STAND, _ctx, connect_author, factory, live_requirements, pw  # noqa: F401
+
+from echo_api import site_probe
+from echo_api import site_setup as ss
+from echo_api.publishing.wordpress import EditError, WordPressCredentials
+
+pytestmark = pytest.mark.skipif(not LIVE, reason="нужен тестовый WordPress: WP_STAND_LIVE=1")
+WWW = os.environ.get("WP_STAND_WWW", "/tmp/wpstand/www")
+PLUGINS = WWW + "/wp-content/plugins"
+FULL = {"metrika_id": "555001", "yandex_verification": UIN, "google_verification": ""}
+EMPTY = {"metrika_id": "", "yandex_verification": "", "google_verification": ""}
+
+
+def php(code):
+    """Код внутри WordPress стенда: то, что администратор делает на странице плагина."""
+    head = ("$_SERVER['HTTP_HOST']='127.0.0.1:8443';$_SERVER['HTTPS']='on';$_SERVER['REQUEST_URI']='/';"
+            "define('WP_ADMIN',true);require '%s/wp-load.php';require_once ABSPATH.'wp-admin/includes/admin.php';"
+            "wp_set_current_user(get_user_by('login','admin_test')->ID);" % WWW)
+    out = subprocess.run(["php", "-r", head + code], capture_output=True, text=True, timeout=60, check=False)
+    assert out.returncode == 0 and "Fatal" not in out.stdout + out.stderr, out.stderr[-500:]
+    return out.stdout
+
+
+def save_form(user="", **values):
+    """Настоящая форма настроек плагина с проверкой nonce."""
+    fields = {**EMPTY, **values}
+    post = "".join("$_POST['%s']=wp_slash('%s');" % (k, v.replace("'", "\\'")) for k, v in fields.items())
+    who = "get_user_by('login','%s')->ID" % user if user else "0"
+    return php("%s$_POST['echo_ai_user']=%s;$_REQUEST['echo_ai_connect_nonce']=$_POST['echo_ai_connect_nonce']="
+               "wp_create_nonce('echo_ai_connect_save');echo_ai_connect_page();" % (post, who))
+
+
+def home():
+    r = httpx.get(STAND + "/", verify=_ctx(), timeout=30)
+    assert r.status_code == 200
+    return r.text
+
+
+@pytest.fixture
+def plugin(pw):  # noqa: F811
+    """Архив, который отдает кабинет, распакован как при «Загрузить плагин» и включен."""
+    shutil.rmtree(PLUGINS + "/echo-ai-connect", ignore_errors=True)
+    zipfile.ZipFile(io.BytesIO(ss.plugin_zip())).extractall(PLUGINS)
+    php("delete_option('echo_ai_connect');delete_option('echo_ai_connect_user');"
+        "$r=activate_plugin('echo-ai-connect/echo-ai-connect.php');if(is_wp_error($r))exit(3);")
+    yield
+    php("deactivate_plugins('echo-ai-connect/echo-ai-connect.php');"
+        "if(is_dir(WP_PLUGIN_DIR.'/echo-ai-connect'))delete_plugins(['echo-ai-connect/echo-ai-connect.php']);")
+
+
+def adapter(pw, user):  # noqa: F811
+    return factory(WordPressCredentials(STAND, user, pw[user]))
+
+
+def test_author_needs_admin_permission_and_writes_only_three_values(plugin, pw):  # noqa: F811
+    with adapter(pw, "author_test") as a:
+        assert a.connect_state() == {"can_write": False, "values": EMPTY}
+        with pytest.raises(EditError, match="forbidden"):
+            a.connect_write(EMPTY, FULL)
+        assert 'mc.yandex.ru' not in home()
+        assert "Сохранено" in save_form("author_test")
+        assert a.connect_state()["can_write"] is True
+        assert a.connect_write(EMPTY, FULL)["values"] == FULL
+        with pytest.raises(EditError, match="conflict"):  # на сайте уже другое: молча не затираем
+            a.connect_write(EMPTY, {**FULL, "metrika_id": "777777"})
+        for bad in ("1'><script>alert(1)</script>", "123", "55 5001", "5550012345678"):
+            with pytest.raises(EditError, match="unexpected"):
+                a.connect_write(FULL, {**FULL, "metrika_id": bad})
+        assert a.connect_state()["values"] == FULL
+    with adapter(pw, "editor_test") as e:  # разрешение дано одному пользователю, а не роли
+        assert e.connect_state()["can_write"] is False
+    page = home()
+    assert site_probe.find_counters(page)["ids"] == ["555001"]
+    assert '<meta name="yandex-verification" content="%s" />' % UIN in page
+    assert page.index("yandex-verification") < page.index("</head>")
+
+
+def test_admin_form_rejects_code_and_shows_no_input_back_in_notice(plugin):
+    out = save_form(metrika_id="<script>x</script>")
+    assert "Не сохранено" in out and "<script>x" not in out
+    save_form(metrika_id="555001")
+    assert site_probe.find_counters(home())["ids"] == ["555001"]
+    save_form()
+    assert "mc.yandex.ru" not in home() and php("var_dump(get_option('echo_ai_connect'));").strip() == "bool(false)"
+
+
+def test_corrupted_option_never_reaches_the_page(plugin):
+    php("update_option('echo_ai_connect',['metrika_id'=>'1);alert(1);//','yandex_verification'=>'\"><script>']);")
+    page = home()
+    assert "alert(1)" not in page and "yandex-verification" not in page
+
+
+def test_anonymous_cannot_read_or_write(plugin):
+    url = STAND + "/wp-json/echo-ai-connect/v1/settings"
+    assert httpx.get(url, verify=_ctx()).status_code == 401
+    assert httpx.post(url, verify=_ctx(), json={"expected": EMPTY, "values": FULL}).status_code == 401
+
+
+def test_uninstall_leaves_no_trace(plugin):
+    save_form("author_test", **FULL)
+    assert "mc.yandex.ru" in home()
+    php("deactivate_plugins('echo-ai-connect/echo-ai-connect.php');"
+        "$r=delete_plugins(['echo-ai-connect/echo-ai-connect.php']);if($r!==true)exit(3);")
+    left = php("global $wpdb;echo $wpdb->get_var(\"SELECT COUNT(*) FROM $wpdb->options \""
+               ".\"WHERE option_name LIKE '%echo_ai%'\");")
+    assert left.strip() == "0" and "mc.yandex.ru" not in home() and not os.path.exists(PLUGINS + "/echo-ai-connect")
+
+
+class StandWorld(SiteWorld):
+    """Сайт клиента: настоящий WordPress стенда. Пробу главной делает тест (боевая не ходит на внутренние адреса)."""
+
+    def __init__(self):
+        super().__init__("127.0.0.1")
+        self.url = STAND
+
+    def wordpress(self, creds):
+        return factory(creds)
+
+    def meta_tag(self):
+        page = home()
+        return UIN if 'name="yandex-verification" content="%s"' % UIN in page else None
+
+    def on_page(self):
+        return site_probe.find_counters(home())["ids"]
+
+
+def test_whole_path_on_the_stand_and_undo(db, plugin, pw, monkeypatch):  # noqa: F811
+    monkeypatch.setenv("ECHO_METRIKA_WRITE", "on")
+    world = StandWorld()
+    cid, uid = make(db, world)
+    connect_author(db, cid, pw)
+    begin(db, cid, uid, ALL)
+    go(db, cid, world)
+    assert codes(db, cid) == ["allow_plugin"] and world.created == 1 and "mc.yandex.ru" not in home()
+    save_form("author_test")
+    go(db, cid, world)
+    go(db, cid, world)
+    view = ss.view(db, cid)
+    assert view["steps"] == {"counter": True, "webmaster": True, "code": True, "data": False} and view["needs"] == []
+    world.visits[70001] = 1
+    go(db, cid, world)
+    assert ss.view(db, cid)["status"] == "done" and world.created == 1
+    ss.undo(db, cid, ops(db, cid, "install_wordpress")[0].id, user_id=uid, runner=ss.InlineRunner(), deps=world)
+    assert ops(db, cid, "install_wordpress")[0].status == "rolled_back" and "mc.yandex.ru" not in home()

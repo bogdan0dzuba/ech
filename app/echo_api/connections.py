@@ -73,7 +73,8 @@ def save_tokens(db: Session, client_id, user_id, provider_uid: str, tokens,
     if conn is None:
         conn = Connection(client_id=client_id, provider=provider, created_by=user_id)
         db.add(conn)
-    if provider == PROVIDER and conn.provider_uid is not None and conn.provider_uid != provider_uid:
+    replaced = provider == PROVIDER and conn.provider_uid is not None and conn.provider_uid != provider_uid
+    if replaced:
         conn.refresh_token_enc = None  # другой Яндекс-аккаунт: прежний refresh-токен чужой
         # и сайт Вебмастера прежнего аккаунта: «подтвержден» относился к нему, в списке нового его может не быть
         db.execute(
@@ -106,6 +107,11 @@ def save_tokens(db: Session, client_id, user_id, provider_uid: str, tokens,
     conn.updated_at = conn.refreshed_at = now()
     # новое подключение: прежние итоги проверки и отметка оповещения к нему не относятся (новый сбой должен прийти нам)
     conn.check_failures, conn.checked_at, conn.check_result, conn.alert_kind = 0, None, None, None
+    if provider == PROVIDER:
+        from echo_api import site_setup  # site_setup -> connections: импорт на месте, без цикла
+
+        # настройка сайта ждала подключения или права, а законченную новый аккаунт открывает снова (Issue #1207)
+        site_setup.nudge(db, client_id, account_changed=replaced)
     if commit:
         db.commit()
     else:

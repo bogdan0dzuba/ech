@@ -8,7 +8,7 @@ from pydantic import BaseModel, ConfigDict, Field, StrictStr
 from sqlalchemy import delete, func, or_, select, update
 from sqlalchemy.orm import Session
 
-from echo_api import access, access_invites, connections, domain_moves, projects, team_project
+from echo_api import access, access_invites, connections, domain_moves, projects, site_setup, team_project
 from echo_api import support as support_mod
 from echo_api.admin_routes import Admin, require_super, require_super_fresh
 from echo_api.database import get_db
@@ -191,6 +191,7 @@ def handoff(client_id: uuid.UUID, body: Handoff, response: Response, admin: Admi
     for provider in personal:
         # Стираем у себя. Разрешение у Google не отзываем: оно одно на аккаунт, а на нем могут работать другие проекты
         connections.revoke(db, client_id, provider=provider, commit=False)
+    setup_stopped = site_setup.on_owner_changed(db, client_id)  # после строк подключения и сайта, как у прохода
     db.delete(member)
     existing = db.get(Membership, (body.to_user_id, client_id))  # участник без прав владельца становится владельцем
     if existing is not None:
@@ -201,7 +202,7 @@ def handoff(client_id: uuid.UUID, body: Handoff, response: Response, admin: Admi
     chats = _unlink_chats(db, client_id, body.from_user_id)
     support_mod.end_open(db, body.from_user_id, "project_handoff", client_id)
     detail = {"from_user_id": str(body.from_user_id), "to_user_id": str(body.to_user_id), "chats_unlinked": chats,
-              "disconnected": personal}
+              "disconnected": personal, "site_setup_stopped": setup_stopped}
     access.audit(db, admin.user, ACTION, client_id, **detail)
     db.add(AuditLog(client_id=client_id, actor_user_id=admin.user.id, actor_role="admin", action=ACTION,
                     object_id=str(client_id), detail=detail))

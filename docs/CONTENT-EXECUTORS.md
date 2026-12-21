@@ -7,8 +7,8 @@
 Для проверки плана и бюджета RouterAI используйте отдельную команду
 `generate_articles.py router-dry-run --executor routerai` с обычными
 `--repo`, `--client`, `--out` и параметрами `--model`, `--input-tokens`,
-`--output-tokens`, `--input-usd-per-million`, `--output-usd-per-million`,
-`--budget-usd`, `--confirm-budget`. Цены и бюджет подтверждает владелец
+`--output-tokens`, `--input-rub-per-million`, `--output-rub-per-million`,
+`--budget-rub`, `--confirm-budget`. Все цены и бюджет указаны в рублях. Цены и бюджет подтверждает владелец
 до запуска проверки. Верхняя оценка учитывает два запроса на тему и заданные
 пределы токенов на запрос. При превышении бюджета, отсутствии подтверждения
 или ошибке плана задание не записывается.

@@ -791,7 +791,7 @@ def thread_args(ap: argparse.ArgumentParser) -> None:
 
 def router_budget(topics: int, input_tokens: int, output_tokens: int, input_price: str,
                   output_price: str, budget: str, confirmed: bool) -> dict:
-    """Верхняя оценка в USD по подтвержденным ценам за миллион токенов."""
+    """Верхняя оценка в RUB по подтвержденным ценам за миллион токенов."""
     from decimal import Decimal, InvalidOperation
     try:
         pin, pout, cap = map(Decimal, (input_price, output_price, budget))
@@ -804,9 +804,9 @@ def router_budget(topics: int, input_tokens: int, output_tokens: int, input_pric
     estimate = requests * (input_tokens * pin + output_tokens * pout) / Decimal(1000000)
     if estimate > cap:
         raise GenError("верхняя оценка превышает подтвержденный бюджет")
-    return {"currency": "USD", "max_requests": requests, "input_tokens_per_request": input_tokens,
-            "output_tokens_per_request": output_tokens, "input_usd_per_million": str(pin),
-            "output_usd_per_million": str(pout), "budget_usd": str(cap), "estimate_usd": str(estimate)}
+    return {"currency": "RUB", "max_requests": requests, "input_tokens_per_request": input_tokens,
+            "output_tokens_per_request": output_tokens, "input_rub_per_million": str(pin),
+            "output_rub_per_million": str(pout), "budget_rub": str(cap), "estimate_rub": str(estimate)}
 
 
 def main_prepare(argv, router_dry_run=False) -> int:
@@ -821,9 +821,9 @@ def main_prepare(argv, router_dry_run=False) -> int:
         ap.add_argument("--model", required=True)
         ap.add_argument("--input-tokens", type=int, required=True)
         ap.add_argument("--output-tokens", type=int, required=True)
-        ap.add_argument("--input-usd-per-million", required=True)
-        ap.add_argument("--output-usd-per-million", required=True)
-        ap.add_argument("--budget-usd", required=True)
+        ap.add_argument("--input-rub-per-million", required=True)
+        ap.add_argument("--output-rub-per-million", required=True)
+        ap.add_argument("--budget-rub", required=True)
         ap.add_argument("--confirm-budget", action="store_true")
     args = ap.parse_args(argv)
     out = Path(args.out)
@@ -840,11 +840,12 @@ def main_prepare(argv, router_dry_run=False) -> int:
                        dt.date.fromisoformat(args.start) if args.start else None, args.per_day)
         task["executor"] = args.executor
         if router_dry_run:
-            if not args.model.strip():
-                raise GenError("нужна модель RouterAI")
+            if not re.fullmatch(r"(?:google/)?gemini-[a-z0-9.]+-flash(?:-[a-z0-9.-]+)?", args.model, re.I):
+                raise GenError("разрешены только модели Gemini Flash")
+            pick_model([{"id": args.model}], args.model)
             task["router_dry_run"] = {"model": args.model, **router_budget(
-                len(task["topics"]), args.input_tokens, args.output_tokens, args.input_usd_per_million,
-                args.output_usd_per_million, args.budget_usd, args.confirm_budget)}
+                len(task["topics"]), args.input_tokens, args.output_tokens, args.input_rub_per_million,
+                args.output_rub_per_million, args.budget_rub, args.confirm_budget)}
         task["digest"] = task_digest(task)
         out.mkdir(parents=True, exist_ok=True)
         (out / "task.json").write_text(json.dumps(task, ensure_ascii=False, indent=1), encoding="utf-8")

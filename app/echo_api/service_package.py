@@ -259,7 +259,7 @@ def _facts(db: Session, client_id, since: date) -> dict:
         rows = by_article.get(a.id, [])
         if any(r.status == "published" for r in rows):
             continue
-        if a.id in automatic:  # решения клиента не ждет (решение DECISION)
+        if a.id in automatic:  # решения клиента не ждет (решение 1277)
             pipeline["queued"] += 1
         elif a.status == "in_review":
             pipeline["waiting_client"] += 1

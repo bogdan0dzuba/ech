@@ -282,7 +282,7 @@ def _summary(art: Article, site: Publication | None, target: dict | None = None,
         # Ручная строка сайта (mode manual): автоматика ее не берет, «выдайте доступ» было бы ложью, поэтому null
         "publish_target": None if manual or not (automatic or status in ("approved", "scheduled")) else target,
         "site_state": _site_state(site, repo),
-        # выйдет без решения клиента (решение DECISION): режим включен, а по версии еще не было решений и правок
+        # выйдет без решения клиента (решение 1277): режим включен, а по версии еще не было решений и правок
         "auto_accept": automatic,
     }
 
@@ -365,7 +365,7 @@ def _auto_accept(db: Session, client_id) -> dict:
 
 @router.get("/auto-accept")
 def get_auto_accept(cur: Current = Depends(current), db: Session = Depends(get_db)):
-    """Принимаются ли статьи проекта автоматически (решение DECISION)."""
+    """Принимаются ли статьи проекта автоматически (решение 1277)."""
     return _auto_accept(db, cur.client.id)
 
 

@@ -207,3 +207,13 @@ for want in 'ECHO_GH_GUARDED_REPO_IDS в api.env: задан, номеров: 2,
 done
 grep -q '12345\|67890\|24680\|13579' <<< "$red" && fail "redact-status пропустил номер: $red"
 echo "echo-ctl sync-env: все проверки прошли"
+
+# Необязательные реквизиты VK и Threads проходят тем же путем, посторонние имена исключены.
+printf '%s' "$BASE"$'ECHO_VK_APP_ID=123\nTHREADS_APP_ID=456\nTHREADS_APP_SECRET=synthetic-secret\nTHREADS_APP_SECRET_X=extra\nECHO_THREADS_AUTOPOST=on\n' > "$SECRETS_SRC"
+rm -f "$ETC/api.env"
+out=$(sync) || fail "sync-env с VK и Threads завершился ошибкой"
+for entry in ECHO_VK_APP_ID=123 THREADS_APP_ID=456 THREADS_APP_SECRET=synthetic-secret; do
+  grep -qx "$entry" "$ETC/api.env" || fail "реквизит не перенесен"
+done
+! grep -qE 'THREADS_APP_SECRET_X|ECHO_THREADS_AUTOPOST' "$ETC/api.env" || fail "лишние имена перенесены"
+[[ "$out" != *synthetic-secret* ]] || fail "секрет попал в журнал"

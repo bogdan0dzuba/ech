@@ -1,0 +1,22 @@
+{
+  "id": "bing-2026-02-10-ai-performance",
+  "platform": "bing",
+  "event_date": "2026-02-10",
+  "title": "Bing открыл статистику цитирования сайтов в ИИ-ответах",
+  "summary": "В Bing Webmaster Tools появился предварительный отчет AI Performance. Он показывает, какие страницы цитируют в ответах ИИ.",
+  "echo_advice": "Найдите страницы, на которые уже ссылаются, и проверьте актуальность приведенных данных.",
+  "what_to_measure": "Число цитирований и количество уникальных страниц с цитатами.",
+  "source_url": "https://blogs.bing.com/webmaster/2026/2/Introducing-AI-Performance-in-Bing-Webmaster-Tools-Public-Preview/",
+  "category": "ai_search",
+  "importance": "major",
+  "status": "published",
+  "audience": "Владельцам сайтов и редакторам",
+  "interpretation_limit": "Доступность страницы не гарантирует ее цитирование.",
+  "checked_at": "2026-12-21",
+  "end_date": null,
+  "scope": "unspecified",
+  "guide_id": "ai-visibility",
+  "date_basis": "Дата публикации официального сообщения о функции.",
+  "editorial_status": "published",
+  "published_at": "2026-12-21"
+}

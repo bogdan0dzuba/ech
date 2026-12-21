@@ -1,0 +1,22 @@
+{
+  "id": "chatgpt-2024-10-31-search",
+  "platform": "chatgpt",
+  "event_date": "2024-10-31",
+  "title": "ChatGPT запустил поиск со ссылками на источники",
+  "summary": "В ответах ChatGPT появились ссылки на веб-страницы, где можно проверить информацию.",
+  "echo_advice": "Соберите вопросы клиентов и проверьте, на какие источники ссылается поиск.",
+  "what_to_measure": "Упоминания бренда, ссылки на ваш домен и переходы по ним считайте отдельно.",
+  "source_url": "https://openai.com/index/introducing-chatgpt-search/",
+  "category": "ai_search",
+  "importance": "major",
+  "status": "published",
+  "audience": "Владельцам сайтов и редакторам",
+  "interpretation_limit": "Доступность страницы не гарантирует ее цитирование.",
+  "checked_at": "2026-12-21",
+  "end_date": null,
+  "scope": "unspecified",
+  "guide_id": "ai-visibility",
+  "date_basis": "Дата публикации официального сообщения о функции.",
+  "editorial_status": "published",
+  "published_at": "2026-12-21"
+}

@@ -54,11 +54,11 @@ function AutoAccept({ canDecide, onOff }: { canDecide: boolean; onOff: () => voi
   }
   return (
     <section className="card stack" aria-label="Автоматическое принятие статей">
-      <p className="small">Статьи выходят на сайт автоматически после нашей проверки, согласовывать каждую не нужно. До выхода статью можно открыть и вернуть на правки.</p>
+      <p className="small">Статьи выходят на сайт автоматически после нашей проверки, согласовывать каждую не нужно. До выхода статью можно открыть и вернуть на правки. Статьи о медицине, праве, финансах и безопасности ждут вашего решения.</p>
       {error && <Banner kind="crit">{error}</Banner>}
       {canDecide && (ask ? (
         <div className="row">
-          <span className="small">Новые статьи будут ждать вашего решения. Включить автоматический выход обратно сможет команда Echo AI.</span>
+          <span className="small">Статьи, выход которых еще не начат, будут ждать вашего решения. Включить автоматический выход обратно сможет команда Echo AI.</span>
           <button className="btn sm" disabled={busy} onClick={() => void off()}>Да, согласовывать самому</button>
           <button className="btn ghost sm" disabled={busy} onClick={() => setAsk(false)}>Отмена</button>
         </div>

@@ -17,7 +17,7 @@ from sqlalchemy.orm import Session, defer
 from echo_api import repo_access, service_activation, service_package, work_access
 from echo_api.api_routes import Current, current, owner
 from echo_api.database import get_db
-from echo_api.models import Article, ArticleMedia, Client, Publication, Site, now
+from echo_api.models import AppUser, Article, ArticleMedia, Client, Publication, Site, now
 from echo_api.publishing import content, service_publication
 from echo_api.publishing.base import waits_page
 from echo_api.publishing.live import site_target
@@ -378,6 +378,9 @@ class AutoAccept(BaseModel):
 def turn_off_auto_accept(body: AutoAccept, cur: Current = Depends(owner), db: Session = Depends(get_db)):
     """Владелец проекта берет согласование статей на себя. Само обратно не включается: включает сотрудник, потому что
     выключить режим мог и он. Уже начатую отправку это не отменяет."""
+    # строка человека первой, как в put_site: журнал ссылается на нее, иначе одновременная смена адреса дала бы взаимную
+    # блокировку
+    db.execute(select(AppUser.id).where(AppUser.id == cur.user.id).with_for_update())
     content.lock_client(db, cur.client.id)
     db.scalar(select(Client.id).where(Client.id == cur.client.id).with_for_update())
     if not _auto_accept(db, cur.client.id)["turned_off"]:

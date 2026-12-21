@@ -293,6 +293,11 @@ def test_turning_off_returns_unsent_versions_to_client(owner, db, who):
     returned = db.scalars(select(AuditLog.object_id).where(AuditLog.action == "article_service_returned")).all()
     assert returned == [str(accepted)]
     assert service_publication.automatic_ids(db, client.id, T0) == set()  # второй раз сама не принимается
+    # клиент согласовал возвращенную версию: повторное выключение его решение не снимает
+    art = rows[accepted]
+    assert content.approve_article(db, client.id, accepted, art.content_sha256, user_id=rows[by_client].approved_by,
+                                   role="client", now=T0)
+    assert service_publication.return_unsent(db, client.id, T0) == 0
 
 
 def test_revised_version_waits_for_client(owner, db):
@@ -353,6 +358,25 @@ def test_change_during_first_acceptance_is_respected(db, change):
     assert db.get(Article, aid).status == "in_review" and not sa.allowed(db, cid, site_id, DAY)
     row = db.get(sa.ServiceActivation, cid)
     assert row is None if change == "address" else row.enabled is False
+
+
+def test_turning_off_takes_locks_in_same_order_as_site_change(owner, db):
+    """Смена адреса держит строку человека и ждет строку клиента. Выключение в это время клиента занимать не должно."""
+    web, client = owner
+    cid, other, codes = client.id, session_factory()(), []
+    try:
+        other.execute(text("SET LOCAL lock_timeout = '3s'"))
+        other.execute(text("SELECT id FROM app_user FOR UPDATE"))
+        worker = threading.Thread(target=lambda: codes.append(
+            web.put("/api/articles/auto-accept", json={"enabled": False}, headers=HEADERS).status_code))
+        worker.start()
+        waited = waiting_for_lock(db)
+        other.scalar(select(Client.id).where(Client.id == cid).with_for_update())
+        other.commit()
+        worker.join(30)
+    finally:
+        other.close()
+    assert waited and codes == [200]
 
 
 def test_client_choice_before_payment_is_kept(web, gw, db):

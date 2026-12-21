@@ -8,8 +8,9 @@ import pytest
 from sqlalchemy import create_engine, select, text, update
 from sqlalchemy.exc import DBAPIError
 
-from echo_api import connections, crypto, numbers_summary
+from echo_api import brief, connections, crypto, numbers_summary
 from echo_api import google_oauth as go
+from echo_api import site_baseline as sb
 from echo_api import site_health as sh
 from echo_api import yandex_oauth as y
 from echo_api.models import AppUser, Client, Connection, Membership, Site, SiteMetric, WmSync, now
@@ -521,3 +522,62 @@ def test_speed_line_shows_status_counts_and_failure_code_without_values(db):
     db.commit()
     line = lines_of(summary(db), "pagespeed/speed:")[0]
     assert "result=timeout" in line and "data=%s" % today in line, line  # прежний замер и его дата остаются
+
+
+def test_brief_line_tells_never_approved_from_outdated_approval(db):
+    """Строка brief (Issue #625): «не подтверждали» и «подтвердили прежний текст» различимы, хеша и текста брифа нет."""
+    client = full_lida(db)
+    user = AppUser(email="owner-brief@example.invalid", display_name="Проверка")
+    db.add(user)
+    db.flush()
+    line = lines_of(summary(db), "brief:")[0]
+    assert line.strip() == "brief: approval=none approved=- saved=- exported=- plan_approved=-", line
+    data = {"company": "Компания Секретное", "services": "Услуга", "regions": "Россия"}
+    brief.save(db, client.id, user.id, data)
+    db.commit()
+    line = lines_of(summary(db), "brief:")[0]
+    assert "approval=none approved=- saved=20" in line, line
+    sha = brief.public_state(db, client.id)["full_sha"]
+    brief.approve_public(db, client.id, user.id, sha)
+    db.commit()
+    line = lines_of(summary(db), "brief:")[0]
+    assert "approval=current approved=20" in line, line
+    brief.save(db, client.id, user.id, dict(data, services="Другая услуга"))
+    db.commit()
+    out = summary(db)
+    line = lines_of(out, "brief:")[0]
+    assert "approval=stale approved=20" in line, line  # время прежнего подтверждения остается видно
+    assert sha[:12] not in out and "Секретное" not in out and "Другая" not in out
+
+
+def test_brief_line_failure_does_not_hide_the_client(db, monkeypatch):
+    client = full_lida(db)
+    user = AppUser(email="owner-brief@example.invalid", display_name="Проверка")
+    db.add(user)
+    db.flush()
+    brief.save(db, client.id, user.id, {"company": "К", "services": "У", "regions": "Р"})
+    brief.approve_public(db, client.id, user.id, brief.public_state(db, client.id)["full_sha"])
+    db.commit()
+
+    def broken(*a, **kw):
+        raise RuntimeError("секрет в тексте ошибки")
+
+    monkeypatch.setattr(numbers_summary.brief, "public_state", broken)
+    out = summary(db)
+    assert lines_of(out, "brief:")[0].strip() == "brief: failed (runtimeerror)"
+    assert "metrika/goals:" in out and "секрет" not in out
+
+
+def test_baseline_line_shows_state_only(db, monkeypatch):
+    client = full_lida(db)
+    user = AppUser(email="admin-baseline@example.invalid", display_name="Проверка", platform_role="super_admin")
+    db.add(user)
+    db.commit()
+    before = lines_of(summary(db), "baseline:")[0].strip()
+    sb.create(db, client.id, user, control_reason="no_suitable_page")
+    db.commit()
+    after = lines_of(summary(db), "baseline:")[0].strip()
+    assert (before, after) == ("baseline: state=none", "baseline: state=draft")
+    monkeypatch.setattr(numbers_summary.sb, "list_states", lambda *a: 1 / 0)
+    out = summary(db)
+    assert "baseline: state=failed" in out and "metrika/goals:" in out

@@ -59,9 +59,53 @@ async function show(me: Me, path = "/settings", over: Record<string, unknown> = 
 }
 
 describe("настройки: способы входа", () => {
+  it("по ссылке из обзора раскрывает способы входа и прокручивает к ним", async () => {
+    const original = HTMLElement.prototype.scrollIntoView;
+    const scroll = vi.fn();
+    HTMLElement.prototype.scrollIntoView = scroll;
+    try {
+      await show(yandexUser, "/settings#login-methods");
+      const target = document.getElementById("login-methods")!;
+      // заголовок рисуется сразу, а раскрывает группу эффект после отрисовки: на занятой машине он чуть позже
+      await waitFor(() => expect(target.closest("details")?.open).toBe(true));
+      await waitFor(() => expect(scroll.mock.contexts).toContain(target));
+    } finally {
+      HTMLElement.prototype.scrollIntoView = original;
+    }
+  });
+
   beforeEach(() => {
     assign.mockReset();
     Object.defineProperty(window, "location", { value: { ...window.location, assign }, writable: true });
+  });
+
+  it("по ссылке «Выбрать цели-заявки» раскрывает строку «Цели Метрики»", async () => {
+    await show(yandexUser, "/settings#lead-goals");
+    const row = document.querySelector<HTMLDetailsElement>('details[data-setting="lead-goals"]')!;
+    await waitFor(() => expect(row.open).toBe(true));
+  });
+
+  it("свернутые строки называют то, что требует внимания", async () => {
+    const broken = { ...yandexUser, connections: [{ provider: "yandex" as const, status: "action_required" as const, scopes: [], checked_at: null, updated_at: "2026-12-21T10:00:00Z" }] };
+    await show(broken, "/settings", {
+      getDeletionRequest: vi.fn().mockResolvedValue({ request: { status: "new", created_at: "2026-12-20T10:00:00Z", due_on: "2027-01-05", can_withdraw: true, note: null, decided_at: null }, response_working_days: 10, backup_retention_days: 56 }),
+    });
+    const summary = (name: string) => document.querySelector(`details[data-setting="${name}"] > summary`)!.textContent;
+    await waitFor(() => expect(summary("danger")).toContain("Удаление данных: На рассмотрении"));
+    expect(summary("connections")).toContain("Нужно действие: Яндекс");
+  });
+
+  it.each([["revoked", false], ["action_required", true], ["error", true]] as const)("Google в состоянии %s: пометка действия %s; намеренное отключение действия не требует", async (status, warn) => {
+    const me = { ...yandexUser, google_available: true, connections: [{ provider: "google" as const, status, scopes: [], checked_at: null, updated_at: "2026-12-21T10:00:00Z" }] };
+    await show(me);
+    const text = document.querySelector('details[data-setting="connections"] > summary')!.textContent!;
+    expect(text.includes("Нужно действие: Google")).toBe(warn);
+  });
+
+  it("без заявки и сбоев в свернутых строках нет пометок", async () => {
+    await show(yandexUser);
+    expect(document.querySelector('details[data-setting="danger"] > summary')!.textContent).toBe("Опасные действия");
+    expect(document.querySelector('details[data-setting="connections"] > summary')!.textContent).toBe("Связи и разрешения");
   });
 
   it("почтовый пользователь: Яндекс не привязан, почта показана, логина нет", async () => {

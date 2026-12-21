@@ -20,6 +20,7 @@ from echo_api import connections, crypto, first_collect, resource_match
 from echo_api import google_api as ga
 from echo_api import google_oauth as g
 from echo_api import yandex_oauth as y
+from echo_api.access_providers import exclusive_ga4, gsc_exact, restrict_discovery
 from echo_api.api_routes import Current, _site, _site_view, owner
 from echo_api.auth_routes import SESSION_COOKIE, _peek_ref, put_cookie
 from echo_api.config import Settings, get_settings
@@ -74,9 +75,14 @@ def callback(
     db: Session = Depends(get_db),
     settings: Settings = Depends(get_settings),
     gateway: GoogleGateway = Depends(get_google_gateway),
+    api: GoogleApi = Depends(get_google_api),
     collector=Depends(first_collect.get_runner),
     collect_deps=Depends(first_collect.get_deps),
 ):
+    if request.query_params.get("state", "").startswith("access_"):
+        from echo_api import access_routes
+
+        return access_routes.callback(request, db, "google", gateway, api, collector, collect_deps)
     result = _finish(request, dict(request.query_params), request.cookies.get(NONCE_COOKIE, ""), db, settings, gateway,
                      lambda client_id: first_collect.safely(client_id, first_collect.GOOGLE, collector, collect_deps))
     result.delete_cookie(NONCE_COOKIE, path=OAUTH_PATH)
@@ -215,6 +221,7 @@ def discover(
         p["fits"] = resource_match.ga4_fits(p, url, probe_ids)
         p["in_other_project"] = resource_match.ga4_holder(db, others, p)  # занят, если подходит сайту того проекта
         p["selected"] = site is not None and p["property_id"] == site.ga4_property_id
+    restrict_discovery(conn, url, gsc=gsc, ga4=ga4)
     return {"search_console": gsc, "analytics": ga4}
 
 
@@ -266,6 +273,9 @@ def _verify_property(db, cur, gateway, api, property_id, url):
         fits = resource_match.ga4_fits(found, url, probe_ids)
     if fits is None:
         raise HTTPException(409, "resource_unverifiable")
+    if conn.delegated_domain and (conn.delegated_domain != host_of(url)
+                                  or not exclusive_ga4(found, conn.delegated_domain)):
+        raise HTTPException(422, "resource_mismatch")
     if not fits:
         raise HTTPException(422, "resource_mismatch")
     return found
@@ -278,10 +288,12 @@ def disconnect(
     gateway: GoogleGateway = Depends(get_google_gateway),
 ):
     """Стереть токены у нас и отозвать доступ у Google. google_revoked: false, если Google не подтвердил отзыв
-    (сеть, доступ уже отозван): тогда кабинет советует проверить доступы в аккаунте Google."""
+    (сеть, доступ уже отозван): тогда кабинет советует проверить доступы в аккаунте Google. Доступ
+    по ссылке: у Google одно разрешение на аккаунт, а на нем могут быть подключены и другие сайты, поэтому стираем
+    только у себя, разрешение в аккаунте Google убирает тот, кто его дал."""
     conn = connections.get(db, cur.client.id, provider=PROVIDER)
-    secret = None
-    if conn is not None and conn.status != "revoked":
+    secret, by_link = None, conn is not None and conn.status != "revoked" and bool(conn.delegated_domain)
+    if conn is not None and conn.status != "revoked" and not by_link:
         blob, field = conn.refresh_token_enc, "refresh"
         if blob is None:
             blob, field = conn.access_token_enc, "access"
@@ -303,6 +315,14 @@ class GoogleSiteBody(BaseModel):
     ga4_property_id: Annotated[StrictStr, Field(max_length=20)] | None = None
     # принимается для совместимости; с решения владельца 19.12 выбор уже установленного ресурса GA4 согласия не требует
     ga4_consent: StrictBool = False
+
+
+def _check_delegated_gsc(db, client_id, value):
+    """Доступ по ссылке дан для одного домена: свойство родительского домена показало бы и чужие поддомены."""
+    conn = connections.get(db, client_id, provider=PROVIDER)
+    if conn is not None and conn.status != "revoked" and conn.delegated_domain and not gsc_exact(
+            value, conn.delegated_domain):
+        raise HTTPException(422, "host_mismatch")
 
 
 @router.put("/api/site/google")
@@ -335,6 +355,7 @@ def put_site_google(
                 raise HTTPException(422, "bad_gsc_site")
             if not ga.gsc_matches(gsc_value, site.url):
                 raise HTTPException(422, "host_mismatch")
+            _check_delegated_gsc(db, cur.client.id, gsc_value)
     if "ga4_property_id" in fields:
         ga4_value = body.ga4_property_id or None
         if ga4_value is not None and not ga.valid_property(ga4_value):
@@ -357,6 +378,8 @@ def put_site_google(
     if gsc_value is not None and not ga.gsc_matches(gsc_value, site.url):  # адрес могли сменить до блокировки
         db.rollback()
         raise HTTPException(422, "host_mismatch")
+    if gsc_value is not None:
+        _check_delegated_gsc(db, cur.client.id, gsc_value)
     # поле, которое запрос оставляет как было (то же значение), не должно молча вернуть старое, если за время
     # ожидания блокировки его или адрес сайта изменили; явная смена или снятие значения пишется как есть
     kept_ga4 = "ga4_property_id" in fields and ga4_value == snapshot[1]

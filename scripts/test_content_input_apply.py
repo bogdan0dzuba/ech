@@ -6,10 +6,12 @@
 ссылки и грязная рабочая копия отвергаются; в журнал идут только счетчики и фиксированные слова.
 """
 import contextlib
+import datetime as dt
 import hashlib
 import io
 import json
 import os
+import re
 import shutil
 import subprocess
 import tempfile
@@ -266,6 +268,16 @@ NO_PRICE_BRIEF = tca.BRIEF.replace(
 PAGES = "# url\ttitle\th1\nhttps://beta.example/\tБета\tБета\n"
 
 
+def upcoming_article():
+    """Статья с ценой, которая еще не вышла.
+
+    Правила запускаются отдельным процессом и берут дату по Москве с часов, поэтому дата выхода и дата проверки
+    источника считаются от сегодня: с постоянной датой статья однажды станет вышедшей и цена перестанет блокировать."""
+    today = (dt.datetime.now(dt.timezone.utc) + dt.timedelta(hours=3)).date()
+    body = re.sub(r"проверено \d{2}\.\d{2}\.\d{4}", "проверено %s" % today.strftime("%d.%m.%Y"), tca.GOOD_BODY)
+    return tca.article(tca.card(date=(today + dt.timedelta(days=30)).isoformat(), status="published"), body)
+
+
 @unittest.skipUnless(shutil.which("git"), "нужен git")
 class Publish(unittest.TestCase):
     """Проверка и пуш по клиентам настоящими правилами статей и границей клиента (приемка PR 829, С1 и С2)."""
@@ -280,8 +292,7 @@ class Publish(unittest.TestCase):
         subprocess.run(["git", "clone", "-q", str(self.remote), str(self.seed)], check=True, capture_output=True)
         # acme: бриф с ценой и вышедшая статья с этой ценой (дата в будущем: правила ее перепроверяют)
         self.put(self.seed, "content/acme/brief-public.md", tca.BRIEF)
-        self.put(self.seed, "content/acme/2026-12/01-seo-price.md",
-                 tca.article(tca.card(date="2026-12-28", status="published"), tca.GOOD_BODY))
+        self.put(self.seed, "content/acme/2026-12/01-seo-price.md", upcoming_article())
         git(self.seed, "add", "-A")
         git(self.seed, "commit", "-q", "-m", "base")
         git(self.seed, "push", "-q", "origin", "HEAD:main")
@@ -349,8 +360,7 @@ class Publish(unittest.TestCase):
             ok = cia.run_rules(ech, repo, before)
             calls.append(ok)
             if len(calls) == 1:  # слияние PR треда между проверкой и пушем
-                self.put(self.seed, "content/acme/2026-12/01-seo-price.md",
-                         tca.article(tca.card(date="2026-12-28", status="published"), tca.GOOD_BODY))
+                self.put(self.seed, "content/acme/2026-12/01-seo-price.md", upcoming_article())
                 git(self.seed, "add", "-A")
                 git(self.seed, "commit", "-q", "-m", "статья треда")
                 git(self.seed, "push", "-q", "origin", "HEAD:main")

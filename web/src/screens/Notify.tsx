@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import "./Settings.css";
 import { useApi } from "../api/context";
 import { ApiRequestError } from "../api/types";
 import type { NotifyChat, NotifyChatPatch, NotifyCode, NotifyFrequency, NotifyKind, NotifyOverview, NotifyPurpose } from "../api/types";
@@ -116,7 +117,7 @@ function ChatCard({
   const toggle = (k: NotifyKind) => setPicked((xs) => (xs.includes(k) ? xs.filter((x) => x !== k) : [...xs, k]));
 
   return (
-    <article className="card stack" aria-labelledby={h}>
+    <article className="card stack settings-notify-chat" aria-labelledby={h}>
       <div className="panel-title" style={{ marginBottom: 0 }}>
         <h2 id={h}>{chatTitle(chat)}</h2>
         <Badge tone={st.tone}>{st.label}</Badge>
@@ -142,7 +143,7 @@ function ChatCard({
         <>
           <fieldset className="field-group" style={{ border: 0, padding: 0, margin: 0 }}>
             <legend className="access-label">Как часто</legend>
-            <div className="stack" role="radiogroup" aria-label="Как часто присылать">
+            <div className="settings-frequency" role="radiogroup" aria-label="Как часто присылать">
               {frequencies.map((f) => (
                 <label key={f} className="check-row">
                   <input type="radio" name={`freq-${chat.id}`} checked={freq === f} onChange={() => setFreq(f)} />
@@ -154,7 +155,7 @@ function ChatCard({
           </fieldset>
           <fieldset className="field-group" style={{ border: 0, padding: 0, margin: 0 }}>
             <legend className="access-label">Что присылать</legend>
-            <div className="stack">
+            <div className="settings-kinds">
               {kinds.map(({ kind, available }) => (
                 <label key={kind} className="check-row">
                   <input type="checkbox" checked={picked.includes(kind)} disabled={!available} onChange={() => toggle(kind)} />
@@ -431,7 +432,7 @@ function ProjectNotify({ owner }: { owner: boolean }) {
     if (owner) reload();
   }, [owner, reload]);
 
-  const head = <PageHead title="Уведомления" sub="Сводки о статьях и подключениях в Telegram: в личный чат, группу или канал." />;
+  const head = <PageHead title="Уведомления" sub="Сводки в Telegram." />;
   if (!owner)
     return (
       <>

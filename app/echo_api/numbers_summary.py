@@ -34,7 +34,12 @@
   статей. В `cycle` коды шагов (остановка, пакет и источник потолка, бриф, страницы, набор тем, решения по темам,
   план, ymyl, передача в подготовку статей), в `cycle articles` и `cycle pubs` статьи и публикации канала site по
   статусам, в `cycle blocked` шаги, которые мешают дальше, и кто действует (client/team/system). Только коды и числа;
-  строка длиннее предела ops/echo-ctl (300 знаков) заменяется на `too_long`, а не роняет сводку.
+  строка длиннее предела ops/echo-ctl (300 знаков) заменяется на `too_long`, а не роняет сводку;
+- строка `brief` (Issue #625): было ли подтверждение облачного брифа и к какой версии оно относится. `approval=none`
+  не подтверждали ни разу, `current` подтверждена нынешняя версия, `stale` подтверждали прежний текст; времена
+  подтверждения, последней правки анкеты, выгрузки и согласования плана. Хешей и текста нет;
+- строка `baseline` (Issue #625): состояние исходного среза сайта (`site_baseline.list_states`). Нужен `sealed`: без
+  него первая публикация на сайт не пойдет. `late` (первая публикация была раньше среза) выпуск не держит.
 """
 import os
 import re
@@ -45,11 +50,12 @@ from datetime import UTC, datetime
 from sqlalchemy import func, select, text
 from sqlalchemy.orm import Session
 
-from echo_api import client_analysis, repo_access
+from echo_api import brief, client_analysis, repo_access
 from echo_api import client_progress as progress
 from echo_api import connections as conns
 from echo_api import google_oauth as go
 from echo_api import publish_connection as pc
+from echo_api import site_baseline as sb
 from echo_api import site_health as sh
 from echo_api import site_pages as sp
 from echo_api import traffic_sources as ts
@@ -57,6 +63,7 @@ from echo_api import webmaster_sitemap as wms
 from echo_api.database import get_engine
 from echo_api.models import (
     AppUser,
+    Brief,
     Client,
     Connection,
     Membership,
@@ -65,6 +72,7 @@ from echo_api.models import (
     SitePageWindow,
     SiteTrafficDay,
     SiteTrafficState,
+    Strategy,
     WmSync,
     now,
 )
@@ -344,6 +352,8 @@ def client_view(db: Session, number: int, client: Client) -> dict:
     out["fresh"] = _fresh(db, client.id)
     out["analysis"] = _analysis(db, client.id)
     out["cycle"] = _cycle(db, client)
+    out["brief"] = _brief(db, client.id)
+    out["baseline"] = _baseline(db, client.id)
     return out
 
 
@@ -400,6 +410,33 @@ def _cycle(db: Session, client: Client) -> dict:
             "topics": _code(codes["topics"], ("none", "loaded", "stale")), "review_left": int(codes["review_left"]),
             "plan": _code(codes["plan"]), "ymyl_left": int(codes["ymyl_left"]), "handoff": _compound(codes["handoff"]),
             "articles": counts(codes["articles"]), "pubs": counts(codes["pubs"])}
+
+
+def _brief(db: Session, client_id) -> dict:
+    """Подтверждение облачного брифа: «не было» и «было, но текст с тех пор изменился» в `cycle` выглядят одинаково
+    (not_approved), а действие нужно разное. Хеш одобрения код не стирает (brief.approve_public), поэтому пустой хеш
+    означает, что подтверждения не было."""
+    try:
+        row = db.get(Brief, client_id)
+        approval = "none"
+        if row is not None and row.approved_sha:
+            approval = "current" if brief.public_state(db, client_id, row)["approved"] else "stale"
+        plan = db.scalar(select(func.max(Strategy.approved_at)).where(Strategy.client_id == client_id))
+    except Exception as exc:  # noqa: BLE001 - строка необязательна; текст ошибки наружу не идет, только имя класса
+        db.rollback()
+        return {"error": _code(type(exc).__name__.lower())}
+    return {"approval": approval, "approved": _moment(row.approved_at if row else None),
+            "saved": _moment(row.updated_at if row else None), "exported": _moment(row.exported_at if row else None),
+            "plan_approved": _moment(plan)}
+
+
+def _baseline(db: Session, client_id) -> str:
+    """Состояние исходного среза кодом; свой сбой не роняет остальную сводку клиента."""
+    try:
+        return _code(sb.list_states(db, [client_id])[client_id]["state"])
+    except Exception:  # noqa: BLE001 - строка необязательна; текст ошибки наружу не идет
+        db.rollback()
+        return "failed"
 
 
 def _members(db: Session, client_id) -> dict:
@@ -633,6 +670,14 @@ def render(views: list[dict], moment: datetime) -> list[str]:
             lines.append(_fit("  cycle articles: %s" % c["articles"]))
             lines.append(_fit("  cycle pubs: %s" % c["pubs"]))
             lines.append(_fit("  cycle blocked: %s" % c["blocked"]))
+        b = v.get("brief")
+        if b is not None and "error" in b:
+            lines.append("  brief: failed (%s)" % b["error"])
+        elif b is not None:
+            lines.append("  brief: approval=%s approved=%s saved=%s exported=%s plan_approved=%s" % (
+                b["approval"], b["approved"], b["saved"], b["exported"], b["plan_approved"]))
+        if v.get("baseline"):
+            lines.append("  baseline: state=%s" % v["baseline"])
     lines.append("totals (first source of each group: goals, indexing, google_search, google_traffic, speed):")
     for group, _ in GROUPS:
         lines.append("  %s: %s" % (group, " ".join("%s=%d" % kv for kv in sorted(totals[group].items())) or "-"))

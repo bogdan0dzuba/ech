@@ -479,6 +479,32 @@ def _active_state(db, client_id, slug: str) -> tuple[tuple[int, int] | None, boo
             row.content_sha256 if rejected else None)
 
 
+def _in_month(client_id, year: int, month: int) -> tuple:
+    """Условия «неснятая статья клиента занимает место этого месяца» (`publish_after` по Москве)."""
+    start = datetime(year, month, 1, tzinfo=MOSCOW)
+    end = datetime(year + (month == 12), month % 12 + 1, 1, tzinfo=MOSCOW)
+    return (Article.client_id == client_id, Article.withdrawn_at.is_(None),
+            Article.publish_after >= start, Article.publish_after < end)
+
+
+def month_left(db, client_id, year: int, month: int, *, now: datetime) -> int | None:
+    """Сколько новых статей с датой в этом месяце сейчас принял бы импорт: те же потолок месяца, прошедший месяц и
+    остаток после срока тарифа, что у `month_cap_reason` и `delivery_limit`. None: ограничения нет. Только чтение:
+    место не занимает, поэтому импорт все равно решает сам."""
+    from echo_api.service_package import month_cap
+
+    left = None
+    cap, _ = month_cap(db, client_id)
+    if cap is not None:
+        taken = db.scalar(select(func.count()).select_from(Article).where(*_in_month(client_id, year, month)))
+        left = 0 if (year, month) < _month_of(now) else max(0, cap - taken)
+    if work_access.enforcing():
+        slots = service_package.after_term_slots(db, client_id, now.astimezone(MOSCOW).date())
+        if slots is not None:
+            left = slots if left is None else min(left, slots)
+    return left
+
+
 def month_cap_reason(db, client_id, parsed: ParsedArticle, extra_new: int = 0, *, now: datetime) -> str:
     """Потолок статей месяца при импорте (З4). Пусто: принять. Иначе причина отказа: `month_cap_exceeded ГГГГ-ММ N/потолок
     источник` или `month_cap_past_month ГГГГ-ММ` (новая или перенесенная статья с месяцем раньше текущего по Москве, пока
@@ -491,10 +517,7 @@ def month_cap_reason(db, client_id, parsed: ParsedArticle, extra_new: int = 0, *
     cap, source = month_cap(db, client_id)
     if cap is None:
         return ""
-    start = datetime(parsed.date.year, parsed.date.month, 1, tzinfo=MOSCOW)
-    end = datetime(parsed.date.year + (parsed.date.month == 12), parsed.date.month % 12 + 1, 1, tzinfo=MOSCOW)
-    in_month = (Article.client_id == client_id, Article.withdrawn_at.is_(None),
-                Article.publish_after >= start, Article.publish_after < end)
+    in_month = _in_month(client_id, parsed.date.year, parsed.date.month)
     if db.scalar(select(Article.id).where(*in_month, Article.slug == parsed.slug)) is not None:
         return ""  # статья уже занимает место этого месяца
     if _month_of(parsed.publish_after) < _month_of(now):

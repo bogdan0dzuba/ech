@@ -6,7 +6,7 @@ import type { Api, ArticleSummary, HomeResults, Me, MetricDaySource, MetricPerio
 import { SessionProvider, useSession } from "../auth/session";
 import { GA4_SCOPE, GSC_SCOPE } from "../google";
 import Home from "./Home";
-import { homeRangeError } from "./home/V10Period";
+import { homeRangeError, weekEnd } from "./home/V10Period";
 import { emptyHomeResults, homeStubs, pcStub } from "./homeStubs";
 
 // Главная владельца бизнеса (B14.11, решение 134): нет данных не ноль, Google отдельно, «с начала» без контрольного сравнения,
@@ -112,6 +112,14 @@ describe("Обзор: источники здоровья сайта", () => {
 });
 
 describe("Обзор: границы периода и режим поддержки", () => {
+  it("«7 дней» кончаются днем, за который числа уже собраны", () => {
+    // суточный сбор в 06:30 МСК берет дни по «сегодня минус 3»; до 07:00 МСК таких чисел еще нет
+    expect(weekEnd(Date.parse("2026-12-21T12:00:00+03:00"))).toBe("2026-12-18");
+    expect(weekEnd(Date.parse("2026-12-21T07:00:00+03:00"))).toBe("2026-12-18");
+    expect(weekEnd(Date.parse("2026-12-21T06:59:00+03:00"))).toBe("2026-12-17");
+    expect(weekEnd(Date.parse("2026-12-21T00:00:00+03:00"))).toBe("2026-12-17");
+    expect(weekEnd(Date.parse("2027-01-02T12:00:00+03:00"))).toBe("2026-12-30");
+  });
   it("не принимает будущие даты и диапазон длиннее 366 дней", () => {
     expect(homeRangeError("2025-01-01", "2026-01-01", "2026-12-20")).toBeNull();
     expect(homeRangeError("2024-12-31", "2026-01-01", "2026-12-20")).toBe("Диапазон длиннее 366 дней.");
@@ -309,7 +317,7 @@ describe("Главная: что сделал Echo AI и результат ст
     });
     await waitFor(() => expect(tile("site_leads")?.textContent).toContain("цели-заявки не отмечены"));
     expect(tile("site_leads")!.textContent).not.toMatch(/\b0\b/);
-    expect(within(tile("site_leads")!).getByRole("link").getAttribute("href")).toBe("/settings");
+    expect(within(tile("site_leads")!).getByRole("link").getAttribute("href")).toBe("/settings#lead-goals");
   });
 
   it("цели-заявки не выбраны: у лучших статей заявок нет вовсе, даже нулем (приемка F9)", async () => {
@@ -356,7 +364,7 @@ describe("Главная: что сделал Echo AI и результат ст
     await show(base, {
       getHomeResults: vi.fn().mockResolvedValue(res28((r) => { r.planned.edits_waiting = 2; })),
       getInsights: vi.fn((p: MetricPeriod) => Promise.resolve({ period: p, caption: "", status: "ok", changes: [], not_compared: [], context: null, google_hidden: false, nothing_to_do: false,
-        actions: [{ code: "lead_goals", kind: "client", system: "yandex", text: "Отметьте в Метрике цели, которые считаются заявками.", link: "/settings", link_text: "Выбрать цели-заявки" }] })),
+        actions: [{ code: "lead_goals", kind: "client", system: "yandex", text: "Отметьте в Метрике цели, которые считаются заявками.", link: "/settings#lead-goals", link_text: "Выбрать цели-заявки" }] })),
     });
     const need = (await screen.findByRole("heading", { name: "Нужно от вас" })).closest("section")!;
     expect(within(need).getByText("Отметьте цели-заявки")).toBeTruthy();
@@ -440,6 +448,15 @@ describe("Главная: запуск", () => {
 });
 
 describe("Главная: график показателей", () => {
+  it.each([["not_collected_yet", "Собираем первые данные"], ["counter_not_selected", "За этот период нет данных по дням"]])("поясняет отсутствие графика для %s", async (reason, message) => {
+    await show(base, {
+      getMetricPeriods: vi.fn((s: MetricDaySource, p: MetricPeriod) => Promise.resolve(closed(s, p, "no_data", reason))),
+    });
+    const chart = await screen.findByTestId("v10-chart");
+    expect(await within(chart).findByText(message)).toBeTruthy();
+    expect(within(chart).queryByRole("checkbox")).toBeNull();
+  });
+
   it("выбор плитки меняет график, пропуск дня остается пропуском", async () => {
     await show(base, {
       getMetricPeriods: vi.fn((source: MetricDaySource, period: MetricPeriod) => Promise.resolve(ok(source, period,
@@ -461,6 +478,7 @@ describe("Главная: график показателей", () => {
     const chart = screen.getByTestId("v10-chart");
     expect(within(chart).getByRole("heading", { name: "Заявки по дням" })).toBeTruthy();
     expect(chart.querySelector('[data-role="gap"]')).toBeTruthy();
+    expect(within(chart).getByText(/Пока есть данные за один день/)).toBeTruthy();
   });
 
   it("в поддержке не запрашивает показатели Google", async () => {
@@ -519,5 +537,6 @@ describe("Главная: периоды показателей", () => {
     const call = calls.find((c) => c[1] === "custom")!;
     const r = (call[2] as { range: { from: string; to: string } }).range;
     expect((Date.parse(r.to) - Date.parse(r.from)) / 86400_000).toBe(6);
+    expect(r.to).toBe(weekEnd());
   });
 });

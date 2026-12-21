@@ -606,7 +606,23 @@ export interface PublishTarget {
   reason: "no_access" | "needs_attention" | "engine_unknown" | "engine_changed" | "format_pending" | "place_unknown" | "manual_section" | "place_conflict" | "server_pending" | null;
 }
 /** ПРЕДЛОЖЕНИЕ. GET /api/articles/{id}. Текст в простом виде: абзацы и заголовки, без HTML. */
+export interface ArticleVariant {
+  channel: string;
+  body: string;
+  content_sha256: string;
+  approved: boolean;
+  mode: "manual" | "auto";
+  status: string;
+  can_approve: boolean;
+  can_decline: boolean;
+}
+export type VariantDecision = {
+  decision: "approve" | "decline";
+  content_sha256: string;
+  article_sha256: string;
+};
 export interface ArticleDetail extends ArticleSummary {
+  variants?: ArticleVariant[];
   meta_description: string;
   /** Блоки: h2, h3, p, ul, table, image. Текст без разметки, экранируется при показе. */
   blocks: ArticleBlock[];
@@ -3624,6 +3640,7 @@ export interface Api {
   /** Файл картинки версии статьи (Issue #806): с выбранным проектом вкладки, поэтому не адрес для img. */
   getArticleMedia(id: string, name: string): Promise<Blob>;
   decideArticle(id: string, d: ArticleDecision): Promise<ArticleDetail>;
+  decideArticleVariant(id: string, channel: string, d: VariantDecision): Promise<ArticleDetail>;
   /** GET /api/articles/{id}/manual: ручные строки статьи. Читают все участники. */
   getManualState(articleId: string): Promise<ManualState>;
   /** POST .../manual/site/take (только владелец): публиковать статью на сайт вручную, автоматика строку не берет. */

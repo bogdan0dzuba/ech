@@ -902,19 +902,6 @@ def awaits_approval(db: Session, client_id) -> bool:
             and work_access.allows(db, client_id, "approve"))
 
 
-def system_plan(db: Session, client_id, since: datetime, until: datetime) -> int:
-    """Сколько тем в действующем плане, если его согласовала система в промежутке (since, until]. Иначе 0: согласовал
-    клиент, план прежний, или он уже не действует (сменились сайт, бриф, все темы отклонены)."""
-    row_id = db.scalar(select(AuditLog.object_id).where(
-        AuditLog.client_id == client_id, AuditLog.action == APPROVED_BY_SYSTEM, AuditLog.created_at > since,
-        AuditLog.created_at <= until).order_by(AuditLog.id.desc()).limit(1))
-    if row_id is None:
-        return 0
-    plan = approved_plan(db, client_id)
-    row = db.get(Strategy, uuid.UUID(row_id))
-    return len(plan["topics"]) if plan["status"] == "ok" and row is not None and row.version == plan["version"] else 0
-
-
 def approved_plan(db: Session, client_id) -> dict:
     """Вход для боевой генерации (#320): план месяца последней согласованной версии сайта (docs/STRATEGY.md, раздел 6а).
     Не отдается (status no_data с причиной), если сменился адрес сайта или облачный бриф после согласования; тема,

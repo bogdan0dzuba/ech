@@ -99,7 +99,7 @@ describe("экран «Уведомления»", () => {
     const api = await show({ notifyPatchChat: patch });
     const a = within(await screen.findByRole("article", { name: /Команда сайта/ }));
     await userEvent.click(a.getByLabelText("Раз в неделю, в понедельник в 10:00"));
-    await userEvent.click(a.getByLabelText(/Статьи на согласовании и план/));
+    await userEvent.click(a.getByLabelText(/ждут вашего согласования/));
     await userEvent.click(a.getByRole("button", { name: "Сохранить" }));
     await waitFor(() => expect(api.notifyPatchChat).toHaveBeenCalledWith("n1", { frequency: "weekly", kinds: ["published", "awaiting"] }));
     await waitFor(() => expect((a.getByRole("button", { name: "Сохранить" }) as HTMLButtonElement).disabled).toBe(true));

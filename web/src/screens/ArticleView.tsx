@@ -11,6 +11,7 @@ import { articleSiteNote, safePrUrl } from "../repoAccess";
 import { articleBadge, articleDateCaption, formatPending, manualSection, publishBlocked, serverPending, publishBlockLink, publishBlockText } from "../ui/status";
 import { ManualPublishing } from "./ManualPublishing";
 import { heldArticle } from "./articles/heldArticle";
+import { VariantDecisions } from "./articles/VariantDecisions";
 import { promotionHold } from "./home/PromotionHome";
 
 /** Картинка статьи из нашей базы. Запрос идет с выбранным проектом вкладки, поэтому файл берется как Blob, а не адресом img. */
@@ -249,6 +250,10 @@ export default function ArticleView() {
         </Banner>
       )}
       {a.client_comment && <Banner kind="info"><b>Ваш комментарий:</b> {a.client_comment}</Banner>}
+      <VariantDecisions key={a.id} article={a} held={!!saved || !!promotionHold(me)}
+        onDone={(n) => { setNoticeFor(null); setOverride(n); }}
+        onRefresh={(message) => { setNoticeFor({ id, text: message }); setOverride(null); q.retry(); }}
+        articleContent={<>
       <section className="card">
         <p className="small muted" style={{ marginBottom: 12 }}>Описание для поиска: {a.meta_description || "нет данных"}</p>
         <Body a={a} />
@@ -258,6 +263,7 @@ export default function ArticleView() {
         setNoticeFor({ id, held: true, text: "Статья не утверждена. Согласование сейчас недоступно. Текст сохранен для просмотра." });
         void refreshQuiet();
       }} />}
+        </>} />
     </>
   );
 }

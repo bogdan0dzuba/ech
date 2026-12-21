@@ -1,8 +1,9 @@
-import { fireEvent, render, screen } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import { ApiProvider } from "../api/context";
+import { SessionProvider, useSession } from "../auth/session";
 import { normalizeBriefPublic } from "../api/client";
-import { ApiRequestError, type Api, type BriefExports, type BriefPublic } from "../api/types";
+import { ApiRequestError, type Api, type BriefExports, type BriefPublic, type Me } from "../api/types";
 import BriefPublicPanel, { briefPublicErrorText } from "../admin/BriefPublic";
 import { briefExportErrorText } from "../admin/BriefExports";
 import BriefPublicCard, { briefChangedAfterExport, briefPublicProblems } from "./BriefPublicCard";
@@ -85,7 +86,7 @@ describe("облачный бриф: смешение букв", () => {
   });
 });
 
-describe("карточка «Что прочтет ИИ-автор»", () => {
+describe("карточка «Бриф для ИИ-автора»", () => {
   const show = (v: BriefPublic | Error) =>
     render(
       <ApiProvider api={{ getBriefPublic: vi.fn().mockImplementation(() => (v instanceof Error ? Promise.reject(v) : Promise.resolve(v))) } as unknown as Api}>
@@ -95,10 +96,10 @@ describe("карточка «Что прочтет ИИ-автор»", () => {
 
   it("готовый бриф: хеш, выгрузки и проверки еще не было", async () => {
     show(base);
-    expect(await screen.findByText("Готов")).toBeTruthy();
+    expect(await screen.findByText("Ждет подтверждения")).toBeTruthy();
     expect(screen.getByText("abc123def456")).toBeTruthy();
     expect(screen.getByText("еще не было")).toBeTruthy();
-    expect(screen.getByText("этой версии еще не было")).toBeTruthy();
+    expect(screen.getByText("Версия не подтверждена")).toBeTruthy();
     expect(document.body.textContent).not.toMatch(/владел/);
   });
 
@@ -116,11 +117,11 @@ describe("карточка «Что прочтет ИИ-автор»", () => {
 
   it("выгружена текущая версия или выгрузки не было: предупреждения нет", async () => {
     const { unmount } = show({ ...base, exported_sha: "abc123def456", exported_at: "2026-12-14T09:01:00Z" });
-    expect(await screen.findByText("Готов")).toBeTruthy();
+    expect(await screen.findByText("Ждет подтверждения")).toBeTruthy();
     expect(screen.queryByText(/После выгрузки бриф изменился/)).toBeNull();
     unmount();
     show(base);
-    expect(await screen.findByText("Готов")).toBeTruthy();
+    expect(await screen.findByText("Ждет подтверждения")).toBeTruthy();
     expect(screen.queryByText(/После выгрузки бриф изменился/)).toBeNull();
   });
 
@@ -242,5 +243,82 @@ describe("панель владельца: просмотр и выгрузка"
     expect(briefPublicErrorText(new ApiRequestError("pii_found", 409))).toContain("личные данные");
     expect(briefPublicErrorText(new ApiRequestError("not_approved", 409))).toContain("Одобрить");
     expect(briefPublicErrorText(new ApiRequestError("super_admin_only", 403))).toContain("суперадмин");
+  });
+});
+
+describe("бриф наверху настроек: свернутая карточка", () => {
+  const owner: Me = {
+    user: { id: "u", display_name: "Иван", yandex_login: null, email: "i@example.ru", yandex_linked: false },
+    client: { id: "c", name: "ВентПром", slug: "v" },
+    platform_role: "client",
+    membership_role: "owner",
+    admin_sections: [],
+    connections: [],
+    site: null,
+  };
+  const CONSENT = "Подтвердить бриф для ИИ";
+  function Ready({ children }: { children: React.ReactNode }) {
+    return useSession().state.status === "ready" ? <>{children}</> : null;
+  }
+  function show(v: BriefPublic, dirty = false, getBriefPublic = vi.fn().mockResolvedValue(v), compact = true) {
+    const approveBriefPublic = vi.fn();
+    const api = { me: vi.fn().mockResolvedValue(owner), getBriefPublic, approveBriefPublic } as unknown as Api;
+    const tree = (version: string) => (
+      <ApiProvider api={api}>
+        <SessionProvider>
+          <Ready>
+            <BriefPublicCard compact={compact} version={version} dirty={dirty} />
+          </Ready>
+        </SessionProvider>
+      </ApiProvider>
+    );
+    const view = render(tree("v1"));
+    return { approveBriefPublic, reload: () => view.rerender(tree("v2")) };
+  }
+
+  it("согласие и кнопка появляются только после раскрытия, раскрытие ничего не подтверждает", async () => {
+    const { approveBriefPublic } = show(base);
+    const open = await screen.findByRole("button", { name: "Проверить и подтвердить бриф" });
+    expect(screen.queryByRole("button", { name: CONSENT })).toBeNull();
+    fireEvent.click(open);
+    expect(screen.getByRole("button", { name: CONSENT })).toBeTruthy();
+    expect(approveBriefPublic).not.toHaveBeenCalled();
+  });
+
+  it("несохраненные правки: предупреждение видно без раскрытия, подтвердить нельзя", async () => {
+    show(base, true);
+    expect(await screen.findByText(/Есть несохраненные правки/)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Посмотреть бриф" }));
+    expect(screen.queryByRole("button", { name: CONSENT })).toBeNull();
+  });
+
+  it("заявка на удаление: ни раскрытия, ни подтверждения", async () => {
+    show({ ...base, deletion_pending: true });
+    expect(await screen.findByText(/из-за заявки на удаление данных/)).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /бриф/ })).toBeNull();
+  });
+
+  it("заявка на удаление: владелец не может подтвердить и на карточке без раскрытия", async () => {
+    show({ ...base, deletion_pending: true }, false, undefined, false);
+    expect(await screen.findByText(/из-за заявки на удаление данных/)).toBeTruthy();
+    expect(screen.queryByRole("button", { name: CONSENT })).toBeNull();
+  });
+
+  it("бриф изменился после выгрузки: предупреждение не спрятано под раскрытием", async () => {
+    show({ ...base, exported_sha: "old000000000", exported_at: "2026-12-14T09:01:00Z" });
+    const banner = await screen.findByText(/После выгрузки бриф изменился/);
+    expect(banner.closest("#brief-preview")).toBeNull();
+  });
+
+  it("пока перечитываем новую версию, карточка не схлопывается и согласие недоступно", async () => {
+    const get = vi.fn().mockResolvedValueOnce(base).mockReturnValueOnce(new Promise(() => {}));
+    const { reload, approveBriefPublic } = show(base, false, get);
+    fireEvent.click(await screen.findByRole("button", { name: "Проверить и подтвердить бриф" }));
+    reload();
+    await waitFor(() => expect(screen.getByText("Обновляем")).toBeTruthy());
+    const consent = screen.getByRole("button", { name: CONSENT }) as HTMLButtonElement;
+    expect(consent.disabled).toBe(true);
+    fireEvent.click(consent);
+    expect(approveBriefPublic).not.toHaveBeenCalled();
   });
 });

@@ -123,6 +123,7 @@ def _call(c, route, headers=H):
 
 ADMIN_READ = {("/api/admin/ai-keys", "GET"), ("/api/admin/ai-keys/{key_id}/check", "POST"),
               ("/api/admin/telegram-bot", "GET"),  # бот уведомлений: раздел «Ключи ИИ» (решение 51)
+              ("/api/admin/telegram-bot/team-chat", "GET"),  # чат оповещений команды: смотреть (решение 1228)
               ("/api/admin/audit", "GET"),  # журнал: раздел «Журнал действий» (Issue #191)
               ("/api/admin/clients", "GET"),
               # приглашения клиентов: раздел «clients» (миграция 0083)
@@ -220,6 +221,8 @@ SUPER_ONLY = {
     ("/api/admin/admin-invites/{invite_id}", "DELETE"), ("/api/admin/signup", "GET"), ("/api/admin/signup", "PUT"),
     ("/api/admin/signup/allowlist", "POST"), ("/api/admin/signup/allowlist/{grant_id}", "DELETE"),
     ("/api/admin/telegram-bot", "PUT"), ("/api/admin/telegram-bot", "DELETE"),
+    ("/api/admin/telegram-bot/team-chat/code", "POST"), ("/api/admin/telegram-bot/team-chat/test", "POST"),
+    ("/api/admin/telegram-bot/team-chat", "DELETE"),  # привязка чата оповещений команды (решение 1228)
     ("/api/admin/audit-consent", "PUT"), ("/api/admin/audit-consent/off", "POST"),  # сбор контактов (Issue #202)
     ("/api/admin/clients/{client_id}/brief-public/approve", "POST"),  # просмотр и выгрузка облачного брифа:
     ("/api/admin/clients/{client_id}/brief-public/export", "POST"),  # только владелец (Issue #96, решение 20)

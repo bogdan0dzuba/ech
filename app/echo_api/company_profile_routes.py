@@ -171,7 +171,7 @@ def confirm(body: ConfirmIn, cur: Current = Depends(writer), db: Session = Depen
 @router.post("/refresh")
 def refresh(cur: Current = Depends(writer), db: Session = Depends(get_db), tools=Depends(plan_svc.get_tools),
             runner=Depends(plan_svc.get_runner)):
-    """«Обновить информацию с сайта»: новый обход, итог только предложениями изменений (раздел 6.4)."""
+    """«Заполнить с сайта»: новый обход, итог только предложениями изменений (раздел 6.4)."""
     return _run(cur, db, tools, runner, "refresh")
 
 

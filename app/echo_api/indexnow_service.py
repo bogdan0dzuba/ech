@@ -10,10 +10,11 @@
 - включено переменной ECHO_INDEXNOW=1 (по умолчанию выключено, первое включение по слову владельца, решение 98);
 - блог включен, владение именем подтверждено, адрес сайта согласован, блог индексируемый (`indexable`), у клиента нет паузы
   публикации;
-- версия статьи вышла через публикатор в ЭТОТ блог (`blog_export_map`): статус published, согласована, не снята;
+- версия статьи вышла через публикатор в ЭТОТ блог (`blog_export_map(..., published_only=True)`): статус published, то есть
+  живая проверка страницы публикатором прошла (Issue #620; строки awaiting, переданные в блог без страницы, не берутся),
+  согласована, не снята;
 - страница статьи отвечает 200 по https у самого блога, в ней нет noindex (заголовок и метатег), а файл ключа
-  `https://<имя>/<ключ>.txt` отдает ровно ключ. Публикация в базе значит «попала в выгрузку», страница появляется после
-  доставки блога (до часа), поэтому ранний вызов просто ничего не отправляет и повторится на следующем проходе;
+  `https://<имя>/<ключ>.txt` отдает ровно ключ;
 - версия еще не отправлялась: журнал резервирует версию атомарно ДО запроса (повтор того же исхода невозможен).
 
 Независимость: любой сбой здесь не меняет результат публикации; `run_once` не бросает исключений наружу, считает исходы
@@ -193,7 +194,7 @@ def notify_blog(session_factory, blog_id, counts: Counter, *, fetcher=make_fetch
         client_id, host, key = client.id, blog.host, blog.indexnow_key
         from echo_api.publishing.publisher import blog_export_map
 
-        pending = _candidates(db, client_id, host, blog_export_map(db, client_id, host), t)
+        pending = _candidates(db, client_id, host, blog_export_map(db, client_id, host, published_only=True), t)
         last = db.scalar(select(func.max(IndexnowSubmission.reserved_at)).where(
             IndexnowSubmission.client_id == client_id, IndexnowSubmission.host == host))
     if not pending:

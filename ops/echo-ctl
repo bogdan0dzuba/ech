@@ -9,6 +9,7 @@
 #   api-stop                 остановить службу API и снять разрешение на запуск (авария: утечка токенов, неверный релиз)
 #   content-import SHA       импорт статей из content/ ТЕКУЩЕГО релиза в базу (python -m echo_api.publishing import-release); коды 0, 1, 3; успех виден в status
 #   blog-export              настройки блогов ВСЕХ клиентов на поддомене и карты согласованных хешей: одна строка JSON в stdout (Issue #323); имена в журнал не идут; только чтение базы; код 0 или отказ (любой другой код)
+#   blog-articles SLUG       тексты статей блога одного клиента (html из базы, Issue #620): одна строка JSON не больше 64 МБ; только чтение базы; код 0, 3 (блог не готов: тоже JSON) или отказ
 #   content-input            вход для тредов набора тем и статей в ech-content (PR 829, З6, решение 829): из stdin манифест того, что уже лежит в ech-content (строки «slug TAB файл TAB sha256 или manual», до 5000 строк), в stdout одна строка JSON: только отсутствующие или устаревшие brief-public.md, site-pages.tsv, plan.tsv клиентов; пишет журнал выгрузки брифа (получатель ech-content); вывод содержит облачные брифы, workflow пишет его только в файл раннера
 #   numbers                  сводка чисел клиентов без входа в кабинет (Метрика, Вебмастер, Search Console, GA4: статус, даты, итог последней попытки, Issue #553); только счетчики, даты и коды, без значений, имен и адресов; только чтение базы
 #   metrika-probe МЕТКА      проба контентной аналитики Метрики на счетчике разрешенного сайта (Issue #857, решение 866; МЕТКА из закрытого списка кода, сейчас lida): только чтение (GET к Метрике, база READ ONLY, токен читается и НЕ обновляется), пробы по одной с ростом состава полей; в канал только строки кодов (статус, закрытый код ошибки, число строк, признаки), без адресов страниц, значений, номеров счетчика и целей; коды 0 (пробы выполнены, исходы в строках), 3 (запуск невозможен, причина в первой строке)
@@ -24,7 +25,7 @@
 #   gh-app-key               закрытый ключ GitHub App (base64 файла .pem) из stdin прямо в api.env, минуя secrets.env (Issue #757); значение не печатается
 #   work-access [--details [--limit N] [--offset N]]  сверка допуска, только чтение; подробности только в интерактивном терминале
 #   unset-public ECHO_SALES_WORKSPACE  убрать публичное назначение, если прежнее не включает раздел
-#   set-public NAME          несекретная настройка из stdin (ECHO_PAID_ACCESS: observe или enforce, ECHO_SIGNUP, ECHO_SIGNUP_ALLOWLIST, ECHO_GOOGLE_SCOPES: gsc или gsc,ga4, ECHO_ADMIN_INVITE_MAIL и ECHO_SALES_WORKSPACE: on или off, ECHO_COMPANY_PROFILE: off, all или clients:<id клиента>,..., ECHO_GH_PROTECTED_REPO_IDS: номера репозиториев продукта через запятую; действует после перезапуска служб)
+#   set-public NAME          несекретная настройка из stdin (ECHO_PAID_ACCESS: observe или enforce, ECHO_SIGNUP, ECHO_SIGNUP_ALLOWLIST, ECHO_GOOGLE_SCOPES: gsc или gsc,ga4, ECHO_ADMIN_INVITE_MAIL и ECHO_SALES_WORKSPACE: on или off, ECHO_COMPANY_PROFILE: off, all или clients:<id клиента>,..., ECHO_GH_PROTECTED_REPO_IDS: номера репозиториев продукта через запятую, ECHO_MAX_OWNED: предел своих проектов у владельца, число 1-99999; действует после перезапуска служб)
 #   token-health-run         разовый запуск проверки живости токенов и сбора чисел (echo-token-health.service) и ожидание итога до 10 минут; печатает Result, ExecMainStatus, строку «итог:» со счетчиками (Issue #511) и строки счетчиков сборщиков Метрики, Вебмастера, Google, результатов статей, сверки репозиториев и скорости PageSpeed (Issue #454, решение 1021, Issue #38: только закрытые коды и числа); коды 0 (успех или еще идет: служба с новыми сборщиками работает до 30 минут, это не ошибка), 1, 3 (запуск невозможен)
 #   backup-run | backup-verify | backup-protect (защита копий от удаления в хранилище, только чтение)
 #   backup-drill-enable | backup-drill-disable | backup-drill   проверка восстановления боевой копии на сервере (решение 75): включить, выключить, выполнить
@@ -827,62 +828,116 @@ publisher_cond_why() {  # причина отказа по условию слу
   done <<< "$c"
 }
 
-publisher_unit_journal() {  # publisher_unit_journal ВРЕМЯ: что systemd сам написал о службе после ВРЕМЕНИ; в журнал только фиксированные фразы по шаблонам, текст записей не выводится
-  local l n=0 jr
-  jr=$(journalctl -u "$PB_UNIT" --since "$1" -o cat --no-pager 2>/dev/null || true)
+PB_OK=$STATE/publisher-run-ok   # отметка успешного ручного прохода: «ok ВРЕМЯ_epoch РЕЛИЗ»; пишет и стирает только publisher-run (root), читает publisher-enable
+PB_OK_MAXAGE=86400
+publisher_release() {  # имя каталога текущего релиза ($ROOT/current) или «unknown»
+  local r
+  r=$(basename -- "$(readlink -f -- "$ROOT/current" 2>/dev/null)" 2>/dev/null) || r=""
+  [[ "$r" =~ ^[A-Za-z0-9._-]{1,100}$ ]] && printf '%s' "$r" || printf unknown
+}
+publisher_mark() {  # publisher_mark ok РЕЛИЗ|clear: отметка успешного прохода; после успешного oneshot свойства службы у systemd сброшены, поэтому успех хранится у нас (решение 1009)
+  local t
+  rm -f -- "$PB_OK"
+  [[ "$1" == ok ]] || return 0
+  install -d -m 0755 -o root -g root "$STATE" 2>/dev/null || { log "publisher-run: не создан $STATE, отметка успеха не записана"; return 1; }
+  t=$(mktemp "$STATE/.pb-ok.XXXXXX" 2>/dev/null) || { log "publisher-run: отметка успеха не записана"; return 1; }
+  { printf 'ok %s %s\n' "$(date +%s)" "$2" > "$t" && chmod 0644 "$t" && mv -T -- "$t" "$PB_OK"; } || { rm -f -- "$t"; log "publisher-run: отметка успеха не записана"; return 1; }
+}
+
+publisher_jr_since() {  # publisher_jr_since КУРСОР ВРЕМЯ: записи после точки (курсор журнала, иначе время): PB_JR_SYS от самого systemd о службе, PB_JR_APP вывод процесса службы
+  local re='^[A-Za-z0-9=;_-]{1,200}$' a=()
+  journalctl --sync >/dev/null 2>&1 || true
+  if [[ "$1" =~ $re ]]; then a=(--after-cursor="$1"); else a=(--since "$2"); fi
+  # Признаки запуска только из записей systemd (_PID=1 о службе): строки самого процесса («Failed with result» в его выводе) итог не меняют.
+  PB_JR_SYS=$(journalctl _PID=1 UNIT="$PB_UNIT" "${a[@]}" -o cat --no-pager 2>/dev/null || true)
+  PB_JR_APP=$(journalctl _SYSTEMD_UNIT="$PB_UNIT" "${a[@]}" -o cat --no-pager 2>/dev/null || true)
+}
+
+publisher_jr_classify() {  # JR_SKIP, JR_START, JR_OK, JR_FAIL (yes/no) по PB_JR_SYS и JR_COUNTERS (строки «имя число», не больше 40) по PB_JR_APP; текст записей в журнал Actions не идет
+  local l
+  JR_SKIP=no JR_START=no JR_OK=no JR_FAIL=no JR_COUNTERS=()
   while IFS= read -r l; do
-    if [[ "$l" == *"Condition check resulted in"*"being skipped"* ]]; then log "publisher-run: systemd: запуск пропущен по условию (Condition check resulted in ... being skipped)"
-    elif [[ "$l" == "Finished "* || "$l" == *"Deactivated successfully"* ]]; then log "publisher-run: systemd: служба завершилась успешно"
-    elif [[ "$l" == *"Failed with result"* || "$l" == "Failed to start "* ]]; then log "publisher-run: systemd: служба завершилась с ошибкой"
-    elif [[ "$l" == "Starting "* ]]; then log "publisher-run: systemd: служба стартовала"
-    else continue; fi
-    n=$((n+1)); (( n < 8 )) || break
-  done <<< "$jr"
-  (( n > 0 )) || log "publisher-run: после $1 systemd о службе ничего не записал"
+    # Пропуск по условию: systemd 255 и новее пишет «... was skipped because of an unmet condition check (...)», прежние «Condition check resulted in ... being skipped»
+    if [[ "$l" == *" was skipped because "* || "$l" == *"Condition check resulted in"*"being skipped"* ]]; then JR_SKIP=yes
+    elif [[ "$l" == "Finished "* || "$l" == *"Deactivated successfully"* ]]; then JR_OK=yes
+    elif [[ "$l" == *"Failed with result"* || "$l" == "Failed to start "* ]]; then JR_FAIL=yes
+    elif [[ "$l" == "Starting "* ]]; then JR_START=yes; fi
+  done <<< "$PB_JR_SYS"
+  # Только строки счетчиков прохода «имя число» (имена из a-z и _, число до 9 цифр): имен клиентов, адресов и текстов нет.
+  while IFS= read -r l; do
+    [[ "$l" =~ ^[a-z_]{1,40}\ [0-9]{1,9}$ ]] && (( ${#JR_COUNTERS[@]} < 40 )) && JR_COUNTERS+=("$l")
+  done <<< "$PB_JR_APP"
   return 0
 }
 
 publisher_run() {  # publisher_run: один проход службы публикатора вручную и итог; код 0 успех, 1 служба завершилась с ошибкой, 2 еще идет, 3 запуск невозможен
   # Проход делает то же, что таймер: берет только согласованные статьи (approved, хеш согласования равен хешу текста, не снята, срок publish_after наступил),
   # у клиента с выбранным каналом и действующим доступом; без таких статей проход ничего не публикует. Таймер при этом не включается.
-  local rc=0 cond res st inv inv_before jr l ms_before ms_after ran=no t0 act_before joined=no
+  # Свойства службы после успешного завершения oneshot systemd сбрасывает (ConditionResult=no, нулевые метки запуска, Result по умолчанию), поэтому были ли запуск и успех,
+  # решает журнал службы после точки до вызова (курсор): «Starting», «Finished» или «Deactivated successfully», «Failed ...», «Condition check resulted in ... being skipped»;
+  # свойства только дополняют. Что отдано наружу: фиксированные фразы и счетчики «имя число».
+  local rc=0 cond res st inv_before inv_after ms_before ms_after ran=no ok how rel_before l cur="" t0 act_before joined=no p
   publisher_preflight publisher-run || return 3
+  publisher_mark clear   # итог этого прохода еще неизвестен: прежняя отметка успеха недействительна
+  rel_before=$(publisher_release)   # релиз, на котором идет проход: служба работает в его каталоге, автовыкат за время прохода может переключить current
   inv_before=$(systemctl show -p InvocationID --value "$PB_UNIT" 2>/dev/null || true)
-  # ConditionResult у ни разу не запускавшейся службы «no» по умолчанию и сам по себе не доказывает отказ: был ли новый запуск, решает момент старта основного процесса.
   ms_before=$(systemctl show -p ExecMainStartTimestampMonotonic --value "$PB_UNIT" 2>/dev/null || true)
   t0=$(date '+%Y-%m-%d %H:%M:%S')
+  local cre='^--[ ]cursor:[ ]([A-Za-z0-9=;_-]{1,200})$'
+  while IFS= read -r l; do
+    [[ "$l" =~ $cre ]] && cur=${BASH_REMATCH[1]}
+  done <<< "$(journalctl -n 0 --show-cursor -o cat --no-pager 2>/dev/null || true)"
   # Служба уже идет (повтор команды после кода 2 или проход таймера): start присоединяется к идущему заданию и ждет его конца, итог этого прохода и есть ответ.
   act_before=$(systemctl show -p ActiveState --value "$PB_UNIT" 2>/dev/null || true)
   [[ "$act_before" =~ ^(activating|deactivating|reloading)$ ]] && joined=yes
   timeout --kill-after=10 "$PB_WAIT" systemctl start "$PB_UNIT" >/dev/null 2>&1 || rc=$?
   if (( rc == 124 || rc == 137 )); then log "publisher-run: проход еще идет (ждали ${PB_WAIT} с); это не ошибка: итог смотрите позже в «server-verify» или повторите команду"; return 2; fi
-  if (( rc != 0 )) && [[ "$(systemctl show -p InvocationID --value "$PB_UNIT" 2>/dev/null || true)" == "$inv_before" ]]; then
-    log "publisher-run: запуск не удался (код $rc), новой записи запуска нет: итог прошлого прогона не показываю"; return 1
-  fi
+  publisher_jr_since "$cur" "$t0"; publisher_jr_classify
   cond=$(systemctl show -p ConditionResult --value "$PB_UNIT" 2>/dev/null || true)
   res=$(systemctl show -p Result --value "$PB_UNIT" 2>/dev/null || true)
   st=$(systemctl show -p ExecMainStatus --value "$PB_UNIT" 2>/dev/null || true)
+  inv_after=$(systemctl show -p InvocationID --value "$PB_UNIT" 2>/dev/null || true)
+  ms_after=$(systemctl show -p ExecMainStartTimestampMonotonic --value "$PB_UNIT" 2>/dev/null || true)
   [[ "$cond" =~ ^(yes|no)$ ]] || cond=неизвестно
   [[ "$res" =~ ^[a-z-]{1,40}$ ]] || res=неизвестно
   [[ "$st" =~ ^[0-9]{1,3}$ ]] || st=неизвестно
-  ms_after=$(systemctl show -p ExecMainStartTimestampMonotonic --value "$PB_UNIT" 2>/dev/null || true)
+  [[ $JR_START == yes || $JR_OK == yes || $JR_FAIL == yes ]] && ran=yes
   [[ "$ms_after" =~ ^[1-9][0-9]{0,18}$ && "$ms_after" != "$ms_before" ]] && ran=yes
+  [[ "$inv_after" =~ ^[0-9a-f]{32}$ && "$inv_after" != "$inv_before" ]] && ran=yes
   if [[ $joined == yes ]]; then ran=yes; log "publisher-run: служба уже шла (ActiveState до вызова: $act_before), дождались прохода, начатого ранее; итог его"; fi
-  if [[ "$cond" == no && $ran == no ]]; then
-    log "publisher-run: условие службы не выполнено, она не запускалась (Result=$res)"; publisher_cond_why; publisher_unit_journal "$t0"; return 3
+  [[ $JR_SKIP == yes && $JR_START == no && $JR_OK == no && $joined == no ]] && ran=no
+  # Для разбора без SSH: что показали признаки запуска (только да и нет)
+  log "publisher-run: признаки запуска: журнал службы Starting=$JR_START Finished=$JR_OK Failed=$JR_FAIL Skipped=$JR_SKIP; ExecMainStartTimestamp изменился=$([[ "$ms_after" != "$ms_before" ]] && echo да || echo нет); InvocationID изменился=$([[ "$inv_after" != "$inv_before" ]] && echo да || echo нет); ConditionResult=$cond"
+  if [[ $ran == no ]]; then
+    if [[ $JR_SKIP == yes ]]; then
+      log "publisher-run: условие службы не выполнено, она не запускалась (Result=$res)"; publisher_cond_why; return 3
+    fi
+    # ConditionResult=no сам по себе отказа не доказывает (после успешного oneshot он такой же): без записи о пропуске в журнале службы запуск «не подтвержден»
+    if [[ "$cond" == no ]]; then publisher_cond_why; fi
+    if (( rc != 0 )); then log "publisher-run: запуск не удался (код $rc), признаков нового запуска нет: итог прошлого прогона не показываю"; return 1; fi
+    log "publisher-run: запуск не подтвержден: ни записей журнала службы после вызова, ни смены свойств (журнал не прочитан или пуст); итог прошлого прогона не показываю, повторите команду"; return 1
   fi
-  if [[ "$cond" == no ]]; then log "publisher-run: systemd показывает ConditionResult=no, но основной процесс запускался заново: итог по Result и ExecMainStatus"; fi
-  if [[ $ran == no && "$ms_after" == "$ms_before" && "$ms_after" =~ ^[0-9]+$ ]]; then log "publisher-run: нового запуска основного процесса нет (ExecMainStartTimestamp не изменился): итог ниже может относиться к прошлому проходу"; publisher_unit_journal "$t0"; return 1; fi
+  # Итог: ошибка по журналу systemd сильнее успеха; код start не 0 без присоединения к идущему проходу не дает успеха даже при «Finished»/свойствах по умолчанию
+  how=журнал
+  if [[ $JR_FAIL == yes ]]; then ok=no
+  elif (( rc != 0 )) && [[ $joined == no ]]; then ok=no
+  elif [[ $JR_OK == yes ]]; then ok=yes
+  elif [[ "$res" == success && "$st" == 0 ]]; then ok=yes; how=свойства
+  else ok=no; fi
   log "publisher-run: Result=$res ExecMainStatus=$st"
-  # В публичный журнал Actions идут только строки счетчиков прохода «имя число» (имена из a-z и _, число до 9 цифр): имен клиентов, адресов и текстов нет.
-  inv=$(systemctl show -p InvocationID --value "$PB_UNIT" 2>/dev/null || true)
-  if [[ "$inv" =~ ^[0-9a-f]{32}$ ]]; then
-    jr=$(journalctl "_SYSTEMD_INVOCATION_ID=$inv" -o cat --no-pager 2>/dev/null || true)
-    while IFS= read -r l; do
-      [[ "$l" =~ ^[a-z_]{1,40}\ [0-9]{1,9}$ ]] && log "publisher-run: счетчик $l"
-    done <<< "$jr"
+  # Result и ExecMainStatus выше свойства systemd: после успешного oneshot они значения по умолчанию, поэтому итог берется из журнала службы, а по свойствам только без записи о завершении
+  if [[ $ok == yes && $how == журнал ]]; then log "publisher-run: итог по журналу службы: успешно"
+  elif [[ $ok == yes ]]; then log "publisher-run: итог по свойствам systemd: успешно (записи о завершении службы в журнале нет)"
+  else log "publisher-run: итог: ошибка или не подтвержден (журнал службы Failed=$JR_FAIL Finished=$JR_OK, код start $rc)"; fi
+  for p in "${JR_COUNTERS[@]}"; do log "publisher-run: счетчик $p"; done
+  [[ $ok == yes ]] || return 1
+  # Проход начат не этой командой (присоединились к идущему): релиз, на котором он начат, неизвестен (мог смениться между кодом 2 и повтором), отметка не пишется
+  if [[ $joined == yes ]]; then log "publisher-run: проход начат не этой командой: отметка успеха не записана; повторите publisher-run после его завершения"; return 2; fi
+  if [[ "$rel_before" == unknown || "$(publisher_release)" != "$rel_before" ]]; then
+    log "publisher-run: релиз сменился во время прохода (или не определен): отметка успеха не записана, повторите publisher-run"; return 1
   fi
-  [[ "$res" == success && "$st" == 0 ]] || return 1
+  publisher_mark ok "$rel_before" || return 1
+  log "publisher-run: отметка успешного прохода записана (действует ${PB_OK_MAXAGE} с и только для этого релиза)"
   return 0
 }
 
@@ -890,18 +945,20 @@ publisher_enable() {  # publisher_enable: включить таймер публ
   # Условия: общие условия службы; последний проход службы закончился успешно (вручную publisher-run, первый прогон с журналом); публикатор не под запретом
   # после восстановления базы; нет недоставленных оповещений старше часа и публикаций, ждущих решения человека. Проверок по клиентам нет: публикатор сам
   # берет только согласованное и только у клиентов с выбранным каналом.
-  local q inv res st act code n
+  local q act n mk ts rel now age
   publisher_preflight publisher-enable || return 3
-  inv=$(systemctl show -p InvocationID --value "$PB_UNIT" 2>/dev/null || true)
-  res=$(systemctl show -p Result --value "$PB_UNIT" 2>/dev/null || true)
-  st=$(systemctl show -p ExecMainStatus --value "$PB_UNIT" 2>/dev/null || true)
-  # Пока проход идет, systemd уже показывает новый InvocationID, Result=success и ExecMainStatus=0 (итога еще нет): нужна остановленная служба и завершенный главный процесс.
+  # Пока проход идет, служба activating: нужна остановленная служба. Успех прохода по свойствам systemd не проверить (после успешного oneshot они сброшены, решение 1009):
+  # его подтверждает отметка, которую пишет только publisher-run после успешного прохода этого релиза не более суток назад.
   act=$(systemctl show -p ActiveState --value "$PB_UNIT" 2>/dev/null || true)
-  code=$(systemctl show -p ExecMainCode --value "$PB_UNIT" 2>/dev/null || true)
-  [[ "$act" == inactive && "$code" == 1 ]] \
-    || { log "publisher-enable: проход еще идет или не завершен (ActiveState=${act:0:20}): дождитесь итога и повторите; таймер не включен"; return 3; }
-  [[ "$inv" =~ ^[0-9a-f]{32}$ && "$res" == success && "$st" == 0 ]] \
-    || { log "publisher-enable: нет успешного прохода службы (сначала publisher-run, его итог Result=success ExecMainStatus=0): таймер не включен"; return 3; }
+  [[ "$act" == inactive ]] \
+    || { log "publisher-enable: служба не остановлена в чистом состоянии (ActiveState=${act:0:20}): дождитесь итога прохода или повторите publisher-run; таймер не включен"; return 3; }
+  [[ -f $PB_OK && ! -L $PB_OK ]] || { log "publisher-enable: нет отметки успешного прохода (сначала publisher-run): таймер не включен"; return 3; }
+  mk=$(head -c 200 -- "$PB_OK" 2>/dev/null || true)
+  [[ "$mk" =~ ^ok\ ([0-9]{9,11})\ ([A-Za-z0-9._-]{1,100})$ ]] || { log "publisher-enable: отметка успешного прохода неразборчива (повторите publisher-run): таймер не включен"; return 3; }
+  ts=${BASH_REMATCH[1]} rel=${BASH_REMATCH[2]}
+  now=$(date +%s); age=$(( now - ts ))
+  (( age >= -300 && age <= PB_OK_MAXAGE )) || { log "publisher-enable: успешный проход был давно или время отметки неверно (повторите publisher-run): таймер не включен"; return 3; }
+  [[ "$rel" != unknown && "$rel" == "$(publisher_release)" ]] || { log "publisher-enable: успешный проход был на другом релизе (повторите publisher-run после выката): таймер не включен"; return 3; }
   q=$(publisher_queue 2>/dev/null) || { log "publisher-enable: сводка publisher-status не собрана: таймер не включен"; return 3; }
   grep -qxF 'restore_hold no' <<< "$q" || { log "publisher-enable: публикатор под запретом после восстановления базы или состояние неизвестно: таймер не включен"; return 3; }
   grep -qxF 'alerts_overdue no' <<< "$q" || { log "publisher-enable: есть недоставленные оповещения старше часа или данных нет: таймер не включен"; return 3; }
@@ -1159,10 +1216,16 @@ publication_decide() {  # publication_decide КЛИЕНТ ПУБЛИКАЦИЯ �
   return "$rc"
 }
 
-blog_export() {  # blog_export: выгрузка блогов ВСЕХ клиентов для доставки (Issue #323, решение 90). Читает базу от пользователя echo, ничего не меняет.
+blog_export() {  # blog_export [SLUG]: выгрузка блогов ВСЕХ клиентов для доставки (Issue #323, решение 90); со SLUG тексты статей блога
+  # одного клиента (Issue #620, python -m echo_api.blog articles). Читает базу от пользователя echo, ничего не меняет.
   # Журнал Actions публичный (решение 83): в канал SSH уходит только JSON выгрузки (его раннер пишет в файл и не печатает) и фиксированные
   # сообщения без имен; ошибки python с redaction адреса базы только в журнал сервера $LOG.
-  local cur api vid heads work line rc=0
+  local cur api vid heads work line rc=0 slug=${1:-} name=blog-export max=8388608
+  local -a py=(-m echo_api.blog export-all)
+  if [[ $# -gt 0 ]]; then
+    [[ "$slug" =~ ^[a-z0-9][a-z0-9-]{0,62}$ ]] || die "blog-articles: неверное имя клиента"
+    name=blog-articles; max=67108864; py=(-m echo_api.blog articles "$slug")
+  fi
   # Только текущий релиз: выгрузку читает код, который сейчас работает с базой.
   cur=$(basename "$(readlink -f "$ROOT/current" 2>/dev/null || true)")
   api=$(release_api "$cur") || exit 1; vid=$(lock_id "$api") || exit 1   # явный выход: в контексте `|| rc=$?` errexit подавлен, отказ внутри $(...) иначе не остановил бы функцию
@@ -1170,16 +1233,24 @@ blog_export() {  # blog_export: выгрузка блогов ВСЕХ клие�
   heads=$(run_py_as_echo "$vid" "$api" -m alembic current 2>/dev/null || true)   # в переменную: grep -q под pipefail дал бы ложный отказ по SIGPIPE
   [[ "$heads" == *'(head)'* ]] || die "миграции не на head: сначала migrate $cur"
   # функция вызывается и там, где errexit подавлен (|| rc=$?): без явного отказа пустой $work увел бы запись в корень файловой системы
-  work=$(mktemp -d /var/tmp/echo-blog.XXXXXX) || die "blog-export: не удалось создать временный каталог"
-  [[ -n "$work" && -d "$work" && ! -L "$work" ]] || die "blog-export: временный каталог не создан"
-  run_py_as_echo "$vid" "$api" -m echo_api.blog export-all >"$work/out" 2>"$work/err" || rc=$?
-  sed -E 's#(postgresql[^ ]*://)[^ ]*#\1***#' "$work/err" | head -c 4096 | sed 's/^/blog-export: /' >> "$LOG" || true
-  if [[ $rc -ne 0 ]]; then rm -rf -- "$work"; die "blog-export: python завершился с кодом $rc (подробности в журнале сервера)"; fi
-  # stdout: ровно одна строка JSON-объекта не больше 8 МиБ; больше ничего наружу не идет
-  if [[ "$(wc -l < "$work/out")" != 1 || "$(stat -c %s "$work/out")" -gt 8388608 ]]; then rm -rf -- "$work"; die "blog-export: вывод не одна строка"; fi
+  work=$(mktemp -d /var/tmp/echo-blog.XXXXXX) || die "$name: не удалось создать временный каталог"
+  [[ -n "$work" && -d "$work" && ! -L "$work" ]] || die "$name: временный каталог не создан"
+  run_py_as_echo "$vid" "$api" "${py[@]}" >"$work/out" 2>"$work/err" || rc=$?
+  sed -E 's#(postgresql[^ ]*://)[^ ]*#\1***#' "$work/err" | head -c 4096 | sed "s/^/$name: /" >> "$LOG" || true
+  # код 2 у текстов статей: модуль текущего релиза не знает команды articles (системное обновление доставило echo-ctl
+  # раньше выката кода или релиз откатили; имя клиента проверено выше). Это «тексты не готовы», как код 3, а не отказ.
+  if [[ -n "$slug" && $rc -eq 2 ]]; then
+    rm -rf -- "$work"; log "$name: текущий релиз без команды articles, тексты не готовы"
+    printf '%s\n' '{"reason":"release","schema":1,"state":"not_ready"}'; return 3
+  fi
+  # код 3 только у текстов статей (блог не готов: JSON с причиной); у выгрузки всех клиентов любой код кроме 0 это отказ
+  if [[ $rc -ne 0 && ( $rc -ne 3 || -z "$slug" ) ]]; then rm -rf -- "$work"; die "$name: python завершился с кодом $rc (подробности в журнале сервера)"; fi
+  # stdout: ровно одна строка JSON-объекта не больше 8 МБ (тексты одного клиента: 64 МБ); больше ничего наружу не идет
+  if [[ "$(wc -l < "$work/out")" != 1 || "$(stat -c %s "$work/out")" -gt $max ]]; then rm -rf -- "$work"; die "$name: вывод не одна строка"; fi
   line=$(<"$work/out"); rm -rf -- "$work"
-  [[ "$line" == '{'*'}' ]] || die "blog-export: вывод не JSON-объект"
+  [[ "$line" == '{'*'}' ]] || die "$name: вывод не JSON-объект"
   printf '%s\n' "$line"
+  return "$rc"
 }
 
 content_input() {  # content_input: вход для тредов в ech-content (PR 829, решение 829). stdin: манифест, stdout: одна строка JSON.
@@ -1250,7 +1321,9 @@ case "$cmd" in
       pr=$(sed -n 's/^ECHO_GH_PROTECTED_REPO_IDS=//p' "$ETC/api-public.env" | tail -1)
       if [[ "$pr" =~ ^[1-9][0-9]{0,11}(,[1-9][0-9]{0,11}){0,9}$ ]]; then echo "ECHO_GH_PROTECTED_REPO_IDS: задан, номеров: $(tr ',' '\n' <<< "$pr" | grep -c .)"
       elif [[ -n "$pr" ]]; then echo "ECHO_GH_PROTECTED_REPO_IDS: задан"; else echo "ECHO_GH_PROTECTED_REPO_IDS: не задан"; fi
-      echo "прочих строк: $(grep -Evc '^(ECHO_PAID_ACCESS|ECHO_SALES_WORKSPACE|ECHO_SIGNUP|ECHO_SIGNUP_ALLOWLIST|ECHO_GOOGLE_SCOPES|ECHO_ADMIN_INVITE_MAIL|ECHO_COMPANY_PROFILE|ECHO_GH_PROTECTED_REPO_IDS)=|^#|^$' "$ETC/api-public.env" || true)"
+      mo=$(sed -n 's/^ECHO_MAX_OWNED=//p' "$ETC/api-public.env" | tail -1)
+      if [[ "$mo" =~ ^[1-9][0-9]{0,4}$ ]]; then echo "ECHO_MAX_OWNED: $mo"; elif [[ -n "$mo" ]]; then echo "ECHO_MAX_OWNED: задан"; else echo "ECHO_MAX_OWNED: не задан"; fi
+      echo "прочих строк: $(grep -Evc '^(ECHO_PAID_ACCESS|ECHO_SALES_WORKSPACE|ECHO_SIGNUP|ECHO_SIGNUP_ALLOWLIST|ECHO_GOOGLE_SCOPES|ECHO_ADMIN_INVITE_MAIL|ECHO_COMPANY_PROFILE|ECHO_GH_PROTECTED_REPO_IDS|ECHO_MAX_OWNED)=|^#|^$' "$ETC/api-public.env" || true)"
     else echo "нет"; fi
     # Охрана репозиториев GitHub (решения 895, 1021; Issue 1022): номера в api.env пишет root, там номера репозиториев клиентов (решение 83),
     # поэтому только число номеров, которые прочтет gh_guard._ids (через запятую, пробелы по краям, без повторов), и число неверных частей
@@ -1391,6 +1464,11 @@ case "$cmd" in
     [[ $# -eq 1 ]] || die "blog-export без аргументов: выгрузка по всем клиентам"
     rc=0; blog_export || rc=$?
     log "blog-export: код выхода $rc"
+    exit "$rc" ;;
+  blog-articles)
+    [[ $# -eq 2 ]] || die "blog-articles SLUG: тексты статей блога одного клиента"
+    rc=0; blog_export "$2" || rc=$?
+    log "blog-articles: код выхода $rc"   # без имени клиента: строка журнала идет и в канал SSH (stderr)
     exit "$rc" ;;
   site-blog-decide)
     [[ $# -eq 1 ]] || die "site-blog-decide без аргументов: вершина echo-ai-blog читается из stdin"
@@ -1583,6 +1661,7 @@ case "$cmd" in
         # добавляют к зашитому в код ech; пустое значение не принимается (сняло бы прежние номера), повтор номера тоже
         [[ "$value" =~ ^[1-9][0-9]{0,11}(,[1-9][0-9]{0,11}){0,9}$ ]] || die "ECHO_GH_PROTECTED_REPO_IDS: номера репозиториев (числа) через запятую, от 1 до 10"
         [[ -z "$(tr ',' '\n' <<< "$value" | sort | uniq -d)" ]] || die "ECHO_GH_PROTECTED_REPO_IDS: номер повторяется" ;;
+      ECHO_MAX_OWNED) [[ "$value" =~ ^[1-9][0-9]{0,4}$ ]] || die "ECHO_MAX_OWNED: целое число от 1 до 99999 (предел своих проектов у владельца, решение 1213)" ;;
       ECHO_SUPERADMIN_YANDEX_LOGIN) die "ECHO_SUPERADMIN_YANDEX_LOGIN задается только в консоли root (ops/launch-setup.sh): по нему владелец получает роль super_admin при входе (решение 48), поэтому через CI его задавать нельзя" ;;
       *) die "имя не из белого списка" ;;
     esac
@@ -1664,5 +1743,5 @@ case "$cmd" in
     sed -E 's#(postgresql[^ ]*://)[^ ]*#\1***#' "$out" | tee -a "$LOG" || true
     log "backup-token-check $rdb: код выхода $rc (0 прочитано, 1 есть нечитаемые, 2 нет ключа, 3 нет данных)"
     exit "$rc" ;;
-  *) die "команды: status | work-access [--details [--limit N] [--offset N]] | api-install SHA | migrate SHA | api-start SHA | api-stop | content-import SHA | content-ext-prepare | content-import-ext SHA CT | blog-export | content-input | numbers | metrika-probe МЕТКА | publisher-status | publication-decide КЛИЕНТ ПУБЛИКАЦИЯ ИСХОД КТО | sync-env | gh-app-key | publisher-init | publisher-run | publisher-enable | publisher-disable | token-health-run | set-public NAME | unset-public ECHO_SALES_WORKSPACE | backup-run | backup-verify | backup-protect | backup-token-check ИМЯ_БАЗЫ | backup-drill-enable | backup-drill-disable | backup-drill | site-blog-decide | site-live-set ИМЯ ОЖИДАЕМЫЙ | site-live-follow | site-live-status | site-live-gc | sysupdate-apply | sysupdate-check | sysupdate-status" ;;
+  *) die "команды: status | work-access [--details [--limit N] [--offset N]] | api-install SHA | migrate SHA | api-start SHA | api-stop | content-import SHA | content-ext-prepare | content-import-ext SHA CT | blog-export | content-input | blog-articles SLUG | numbers | metrika-probe МЕТКА | publisher-status | publication-decide КЛИЕНТ ПУБЛИКАЦИЯ ИСХОД КТО | sync-env | gh-app-key | publisher-init | publisher-run | publisher-enable | publisher-disable | token-health-run | set-public NAME | unset-public ECHO_SALES_WORKSPACE | backup-run | backup-verify | backup-protect | backup-token-check ИМЯ_БАЗЫ | backup-drill-enable | backup-drill-disable | backup-drill | site-blog-decide | site-live-set ИМЯ ОЖИДАЕМЫЙ | site-live-follow | site-live-status | site-live-gc | sysupdate-apply | sysupdate-check | sysupdate-status" ;;
 esac

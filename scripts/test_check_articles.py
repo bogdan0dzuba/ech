@@ -1385,6 +1385,26 @@ class YmylSource(ContentBase):
         f = self.r.run()
         self.assertNotIn("ymyl-topic", codes(f) + codes(f, "review"))
 
+    def test_preposition_za_is_not_a_finance_word(self):
+        """Стеммер режет «заем» до «за»: предлог в брифе и в title не делает тему финансовой."""
+        self.r.client("acme", BRIEF + "\n## Тематика\n\nРемонт квартир, отвечаем за результат\n")
+        self.plan("нет")
+        self.r.art(meta=card(title="Сколько стоит ремонт квартиры за месяц: цены 2026", ymyl="нет"))
+        f = self.r.run()
+        self.assertNotIn("ymyl-topic", codes(f) + codes(f, "review"))
+
+    def test_za_with_one_finance_word_is_not_a_block(self):
+        self.r.art(meta=card(primary_query="вклад рекламы в продажи",
+                             title="Вклад рекламы в продажи за квартал: как посчитать 2026", ymyl="нет"))
+        f = self.r.run()
+        self.assertNotIn("ymyl-topic", codes(f))
+        self.assertIn("ymyl-topic", codes(f, "review"))
+
+    def test_loan_word_is_still_found_in_every_form(self):
+        for word in ("заем", "заём", "займ", "займа", "займы", "займов", "займом", "заема"):
+            with self.subTest(word):
+                self.assertEqual(ca.ymyl_hits(f"Как получить {word} бизнесу"), {"финансы"})
+
     def test_plan_default_does_not_suppress_sensitive_topic_check(self):
         self.plan("нет")
         self.r.art(meta=card(primary_query="симптомы отравления", title="Симптомы отравления угарным газом: что делать дома 2026",

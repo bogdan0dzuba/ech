@@ -871,15 +871,23 @@ YMYL_WORDS = {
                "заем".split(),
     "безопасность": "пожар угарный мошенник мошенничество взлом охрана утечка уязвимость вирус".split(),
 }
+
+
+def ymyl_stems(words) -> set:
+    """Основы слов для сверки со словарем ymyl. Стеммер режет «заем» до «за», и предлог «за» становился словом раздела
+    «финансы» в любом тексте. Поэтому слово, от которого осталось меньше трех букв, сравнивается целиком."""
+    return {s if len(s) > 2 else w for w, s in ((w, _stemmer.stemWord(w)) for w in words)}
+
+
 # основа слова в начальной форме может не совпасть с основой формы из текста («симптом» и «симптомы»): берем и формы с окончаниями
-_YMYL_STEMSET = {k: set(_stemmer.stemWords([w + e for w in v for e in ("", "ы", "а", "и", "ов", "е", "ом")]))
+_YMYL_STEMSET = {k: ymyl_stems(w + e for w in v for e in ("", "ы", "а", "и", "ов", "е", "ом"))
                  for k, v in YMYL_WORDS.items()}
 
 
 def ymyl_hits(text: str) -> set:
     """Разделы ymyl, слова которых есть в тексте (по основам). Это подсказка, а не диагноз: блок только вместе с темой
     клиента из брифа."""
-    st = set(stems(tokens(flat(text))))
+    st = ymyl_stems(tokens(flat(text)))
     return {cat for cat, words in _YMYL_STEMSET.items() if st & words}
 
 
@@ -1339,7 +1347,7 @@ def check_ymyl_source(doc: Doc, c: Client, slug: str, err, review):
     if card != "нет":  # «нет» в плане может быть значением по умолчанию, проверяем саму тему
         return
     text = " ".join([meta.get("primary_query", ""), meta.get("title", ""), meta.get("description", "")])
-    st = set(stems(tokens(flat(text))))
+    st = ymyl_stems(tokens(flat(text)))
     topic = ymyl_hits(brief_section(c.brief_text, "Тематика", "Услуги и товары", "Компания"))
     hits = ymyl_hits(text)
     for cat in sorted(topic - hits):  # тему без слов словаря («имплантация цена» у клиники) сверяет проверяющий

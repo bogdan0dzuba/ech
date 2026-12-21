@@ -88,7 +88,10 @@ async function journey(width, height, scenario) {
         await dialog.waitFor({ state: "hidden" });
         assert.ok(await page.getByRole("button", { name: "Открыть меню" }).evaluate(el => el === document.activeElement));
       }
-      await header.getByRole("link", { name: "Текущий сайт" }).click();
+      // На широком экране список сайтов открывает боковая панель, на узком кнопка в шапке.
+      const settings = mobile ? header.locator(".v10-sites-button") : side.getByRole("link", { name: "Мои сайты" });
+      await settings.click();
+      await page.getByRole("region", { name: "Мои сайты" }).getByRole("article", { name: "Сайт ВентПром" }).getByRole("button", { name: "Открыть обзор" }).click();
       await heading("ventprom.example");
       assert.equal(new URL(page.url()).pathname, "/overview");
       await page.locator(".v10-chart svg").first().waitFor();
@@ -100,7 +103,6 @@ async function journey(width, height, scenario) {
         assert.equal(new URL(page.url()).pathname, "/overview");
         assert.equal(await nav.getByRole("link", { name: "Обзор" }).getAttribute("aria-current"), "page");
       };
-      const settings = nav.getByRole("link", { name: "Настройки" });
       const sites = page.getByRole("region", { name: "Мои сайты" });
       await settings.click();
       await sites.getByRole("button", { name: "Добавить сайт" }).click();
@@ -110,7 +112,7 @@ async function journey(width, height, scenario) {
       await siteOverview("second.example");
       await snap("settings-create");
       await settings.click();
-      await sites.getByRole("article", { name: "Сайт ВентПром" }).getByRole("button", { name: "Переключиться" }).click();
+      await sites.getByRole("article", { name: "Сайт ВентПром" }).getByRole("button", { name: "Открыть обзор" }).click();
       await siteOverview("ventprom.example");
       await snap("settings-switch");
       await settings.click();
@@ -127,7 +129,7 @@ async function journey(width, height, scenario) {
       await page.getByRole("menuitem", { name: "Добавить сайт" }).click();
       await page.getByLabel("Название сайта или компании").fill("Третий сайт");
       await page.getByLabel(/Адрес сайта/).fill("third.example");
-      await page.getByRole("button", { name: "Создать", exact: true }).click();
+      await page.getByRole("button", { name: "Создать сайт", exact: true }).click();
       await siteOverview("third.example");
       await snap("switcher-create");
       await header.getByRole("link", { name: "В управление" }).click();
@@ -191,7 +193,7 @@ async function journey(width, height, scenario) {
       await page.getByRole("menuitem", { name: "Добавить сайт" }).click();
       await page.getByLabel("Название сайта или компании").fill("Второй сайт");
       await page.getByLabel(/Адрес сайта/).fill("second.example");
-      await page.getByRole("button", { name: "Создать", exact: true }).click();
+      await page.getByRole("button", { name: "Создать сайт", exact: true }).click();
       await heading("second.example");
       await page.locator('[data-launch][data-pending="false"]').first().waitFor();
       assert.match(await project.innerText(), /second\.example/);

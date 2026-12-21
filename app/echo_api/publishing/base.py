@@ -20,6 +20,14 @@ MAX_SLUG = 150
 # может еще дописывать пост (max_execution_time, таймаут nginx/fastcgi), и немедленная сверка дала бы ложное «нет»
 RECONCILE_MIN_DELAY = 600
 TARGET_MAX = 255  # длина publication.target (models.py)
+# назначения, у которых `awaiting` значит «ждем, когда откроется страница», а не слияния PR: запись в потоке Тильды
+# (Issue #807) и статья, переданная в блог на поддомене (Issue #620)
+PAGE_WAIT_PREFIXES = ("tilda:", "blog:")
+
+
+def waits_page(target: str | None) -> bool:
+    """`awaiting` строки с этим назначением ждет страницу (Тильда, блог на поддомене), а не слияния у владельца сайта."""
+    return (target or "").startswith(PAGE_WAIT_PREFIXES)
 
 
 def fit_target(raw: str) -> str:

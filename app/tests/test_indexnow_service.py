@@ -7,7 +7,7 @@ from datetime import timedelta
 import pytest
 from sqlalchemy import func, select
 from test_publisher import FakeClock, make_client, new_article, publisher
-from test_publishing_blog import HOST, SITE, blog_client, live
+from test_publishing_blog import HOST, SITE, blog_client, confirm, live
 
 from echo_api import blog as b
 from echo_api import indexnow_service as ix
@@ -74,6 +74,7 @@ def published(db, **kw):
     db.commit()
     aid = new_article(db, cid)
     publisher(live(), FakeClock(now())).run_once()
+    confirm(db)  # живая проверка страницы прошла: статья вышла (Issue #620)
     return cid, aid
 
 
@@ -154,6 +155,7 @@ def test_blog_without_key_gets_one_and_waits_for_delivery(db):
     cid = blog_client(db)
     new_article(db, cid)
     publisher(live(), FakeClock(now())).run_once()
+    confirm(db)
     assert db.scalar(select(ClientBlog.indexnow_key)) is None
     counts, site, sender = run()
     assert counts["key_issued"] == 1 and sender.sent == [] and site.calls == []
@@ -271,6 +273,7 @@ def test_closed_pages_do_not_starve_open_ones(db, monkeypatch):
         pages["https://%s/%s/" % (HOST, slug)] = Resp(200, "<html></html>", {"x-robots-tag": "noindex"})
     for day in range(1, 4):  # не больше двух статей в сутки на клиента
         publisher(live(), FakeClock(now() + timedelta(days=day))).run_once()
+        confirm(db, minutes=day * 24 * 60 + 16)
     pages[URL] = Resp()
     counts, _, sender = run(Site_(pages=pages))
     assert [p["urlList"] for p in sender.sent] == [[URL]] and counts["page_not_live"] == 3
@@ -300,6 +303,7 @@ def test_one_batch_stops_after_first_non_received(db):
     cid = db.scalar(select(Client.id))
     new_article(db, cid, slug="vtoraya")
     publisher(live(), FakeClock(now())).run_once()
+    confirm(db)
     pages = {URL: Resp(), "https://%s/vtoraya/" % HOST: Resp()}
     counts, _, sender = run(Site_(pages=pages), Sender(429))
     assert len(sender.sent) == 1 and sorted(sender.sent[0]["urlList"]) == sorted(pages)  # одна пачка на оба адреса
@@ -423,6 +427,7 @@ def test_total_budget_stops_probing_and_leaves_rest_for_next_pass(db):
     for i, day in enumerate(range(1, 3)):
         new_article(db, cid, slug="b%02d" % i)
         publisher(live(), FakeClock(now() + timedelta(days=day))).run_once()
+        confirm(db, minutes=day * 24 * 60 + 16)
     site = Site_(pages={URL: Resp(), "https://%s/b00/" % HOST: Resp(), "https://%s/b01/" % HOST: Resp()})
     tick = Tick(step=40.0)  # ключ 40 с, первая страница 80 с, вторая 120 с: срок 100 с истек
     counts = ix.run_once(session_factory(), fetcher=tick.wrap(site), send=(sender := Sender()), budget=100.0, monotonic=tick)

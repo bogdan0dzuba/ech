@@ -9,6 +9,7 @@
 #   api-stop                 остановить службу API и снять разрешение на запуск (авария: утечка токенов, неверный релиз)
 #   content-import SHA       импорт статей из content/ ТЕКУЩЕГО релиза в базу (python -m echo_api.publishing import-release); коды 0, 1, 3; успех виден в status
 #   blog-export              настройки блогов ВСЕХ клиентов на поддомене и карты согласованных хешей: одна строка JSON в stdout (Issue #323); имена в журнал не идут; только чтение базы; код 0 или отказ (любой другой код)
+#   blog-articles SLUG       тексты статей блога одного клиента (html из базы, Issue #620): одна строка JSON не больше 64 МБ; только чтение базы; код 0, 3 (блог не готов: тоже JSON) или отказ
 #   content-input            вход для тредов набора тем и статей в ech-content (PR 829, З6, решение 829): из stdin манифест того, что уже лежит в ech-content (строки «slug TAB файл TAB sha256 или manual», до 5000 строк), в stdout одна строка JSON: только отсутствующие или устаревшие brief-public.md, site-pages.tsv, plan.tsv клиентов; пишет журнал выгрузки брифа (получатель ech-content); вывод содержит облачные брифы, workflow пишет его только в файл раннера
 #   numbers                  сводка чисел клиентов без входа в кабинет (Метрика, Вебмастер, Search Console, GA4: статус, даты, итог последней попытки, Issue #553); только счетчики, даты и коды, без значений, имен и адресов; только чтение базы
 #   metrika-probe МЕТКА      проба контентной аналитики Метрики на счетчике разрешенного сайта (Issue #857, решение 866; МЕТКА из закрытого списка кода, сейчас lida): только чтение (GET к Метрике, база READ ONLY, токен читается и НЕ обновляется), пробы по одной с ростом состава полей; в канал только строки кодов (статус, закрытый код ошибки, число строк, признаки), без адресов страниц, значений, номеров счетчика и целей; коды 0 (пробы выполнены, исходы в строках), 3 (запуск невозможен, причина в первой строке)
@@ -1215,10 +1216,16 @@ publication_decide() {  # publication_decide КЛИЕНТ ПУБЛИКАЦИЯ �
   return "$rc"
 }
 
-blog_export() {  # blog_export: выгрузка блогов ВСЕХ клиентов для доставки (Issue #323, решение 90). Читает базу от пользователя echo, ничего не меняет.
+blog_export() {  # blog_export [SLUG]: выгрузка блогов ВСЕХ клиентов для доставки (Issue #323, решение 90); со SLUG тексты статей блога
+  # одного клиента (Issue #620, python -m echo_api.blog articles). Читает базу от пользователя echo, ничего не меняет.
   # Журнал Actions публичный (решение 83): в канал SSH уходит только JSON выгрузки (его раннер пишет в файл и не печатает) и фиксированные
   # сообщения без имен; ошибки python с redaction адреса базы только в журнал сервера $LOG.
-  local cur api vid heads work line rc=0
+  local cur api vid heads work line rc=0 slug=${1:-} name=blog-export max=8388608
+  local -a py=(-m echo_api.blog export-all)
+  if [[ $# -gt 0 ]]; then
+    [[ "$slug" =~ ^[a-z0-9][a-z0-9-]{0,62}$ ]] || die "blog-articles: неверное имя клиента"
+    name=blog-articles; max=67108864; py=(-m echo_api.blog articles "$slug")
+  fi
   # Только текущий релиз: выгрузку читает код, который сейчас работает с базой.
   cur=$(basename "$(readlink -f "$ROOT/current" 2>/dev/null || true)")
   api=$(release_api "$cur") || exit 1; vid=$(lock_id "$api") || exit 1   # явный выход: в контексте `|| rc=$?` errexit подавлен, отказ внутри $(...) иначе не остановил бы функцию
@@ -1226,16 +1233,24 @@ blog_export() {  # blog_export: выгрузка блогов ВСЕХ клие�
   heads=$(run_py_as_echo "$vid" "$api" -m alembic current 2>/dev/null || true)   # в переменную: grep -q под pipefail дал бы ложный отказ по SIGPIPE
   [[ "$heads" == *'(head)'* ]] || die "миграции не на head: сначала migrate $cur"
   # функция вызывается и там, где errexit подавлен (|| rc=$?): без явного отказа пустой $work увел бы запись в корень файловой системы
-  work=$(mktemp -d /var/tmp/echo-blog.XXXXXX) || die "blog-export: не удалось создать временный каталог"
-  [[ -n "$work" && -d "$work" && ! -L "$work" ]] || die "blog-export: временный каталог не создан"
-  run_py_as_echo "$vid" "$api" -m echo_api.blog export-all >"$work/out" 2>"$work/err" || rc=$?
-  sed -E 's#(postgresql[^ ]*://)[^ ]*#\1***#' "$work/err" | head -c 4096 | sed 's/^/blog-export: /' >> "$LOG" || true
-  if [[ $rc -ne 0 ]]; then rm -rf -- "$work"; die "blog-export: python завершился с кодом $rc (подробности в журнале сервера)"; fi
-  # stdout: ровно одна строка JSON-объекта не больше 8 МиБ; больше ничего наружу не идет
-  if [[ "$(wc -l < "$work/out")" != 1 || "$(stat -c %s "$work/out")" -gt 8388608 ]]; then rm -rf -- "$work"; die "blog-export: вывод не одна строка"; fi
+  work=$(mktemp -d /var/tmp/echo-blog.XXXXXX) || die "$name: не удалось создать временный каталог"
+  [[ -n "$work" && -d "$work" && ! -L "$work" ]] || die "$name: временный каталог не создан"
+  run_py_as_echo "$vid" "$api" "${py[@]}" >"$work/out" 2>"$work/err" || rc=$?
+  sed -E 's#(postgresql[^ ]*://)[^ ]*#\1***#' "$work/err" | head -c 4096 | sed "s/^/$name: /" >> "$LOG" || true
+  # код 2 у текстов статей: модуль текущего релиза не знает команды articles (системное обновление доставило echo-ctl
+  # раньше выката кода или релиз откатили; имя клиента проверено выше). Это «тексты не готовы», как код 3, а не отказ.
+  if [[ -n "$slug" && $rc -eq 2 ]]; then
+    rm -rf -- "$work"; log "$name: текущий релиз без команды articles, тексты не готовы"
+    printf '%s\n' '{"reason":"release","schema":1,"state":"not_ready"}'; return 3
+  fi
+  # код 3 только у текстов статей (блог не готов: JSON с причиной); у выгрузки всех клиентов любой код кроме 0 это отказ
+  if [[ $rc -ne 0 && ( $rc -ne 3 || -z "$slug" ) ]]; then rm -rf -- "$work"; die "$name: python завершился с кодом $rc (подробности в журнале сервера)"; fi
+  # stdout: ровно одна строка JSON-объекта не больше 8 МБ (тексты одного клиента: 64 МБ); больше ничего наружу не идет
+  if [[ "$(wc -l < "$work/out")" != 1 || "$(stat -c %s "$work/out")" -gt $max ]]; then rm -rf -- "$work"; die "$name: вывод не одна строка"; fi
   line=$(<"$work/out"); rm -rf -- "$work"
-  [[ "$line" == '{'*'}' ]] || die "blog-export: вывод не JSON-объект"
+  [[ "$line" == '{'*'}' ]] || die "$name: вывод не JSON-объект"
   printf '%s\n' "$line"
+  return "$rc"
 }
 
 content_input() {  # content_input: вход для тредов в ech-content (PR 829, решение 829). stdin: манифест, stdout: одна строка JSON.
@@ -1449,6 +1464,11 @@ case "$cmd" in
     [[ $# -eq 1 ]] || die "blog-export без аргументов: выгрузка по всем клиентам"
     rc=0; blog_export || rc=$?
     log "blog-export: код выхода $rc"
+    exit "$rc" ;;
+  blog-articles)
+    [[ $# -eq 2 ]] || die "blog-articles SLUG: тексты статей блога одного клиента"
+    rc=0; blog_export "$2" || rc=$?
+    log "blog-articles: код выхода $rc"   # без имени клиента: строка журнала идет и в канал SSH (stderr)
     exit "$rc" ;;
   site-blog-decide)
     [[ $# -eq 1 ]] || die "site-blog-decide без аргументов: вершина echo-ai-blog читается из stdin"
@@ -1723,5 +1743,5 @@ case "$cmd" in
     sed -E 's#(postgresql[^ ]*://)[^ ]*#\1***#' "$out" | tee -a "$LOG" || true
     log "backup-token-check $rdb: код выхода $rc (0 прочитано, 1 есть нечитаемые, 2 нет ключа, 3 нет данных)"
     exit "$rc" ;;
-  *) die "команды: status | work-access [--details [--limit N] [--offset N]] | api-install SHA | migrate SHA | api-start SHA | api-stop | content-import SHA | content-ext-prepare | content-import-ext SHA CT | blog-export | content-input | numbers | metrika-probe МЕТКА | publisher-status | publication-decide КЛИЕНТ ПУБЛИКАЦИЯ ИСХОД КТО | sync-env | gh-app-key | publisher-init | publisher-run | publisher-enable | publisher-disable | token-health-run | set-public NAME | unset-public ECHO_SALES_WORKSPACE | backup-run | backup-verify | backup-protect | backup-token-check ИМЯ_БАЗЫ | backup-drill-enable | backup-drill-disable | backup-drill | site-blog-decide | site-live-set ИМЯ ОЖИДАЕМЫЙ | site-live-follow | site-live-status | site-live-gc | sysupdate-apply | sysupdate-check | sysupdate-status" ;;
+  *) die "команды: status | work-access [--details [--limit N] [--offset N]] | api-install SHA | migrate SHA | api-start SHA | api-stop | content-import SHA | content-ext-prepare | content-import-ext SHA CT | blog-export | content-input | blog-articles SLUG | numbers | metrika-probe МЕТКА | publisher-status | publication-decide КЛИЕНТ ПУБЛИКАЦИЯ ИСХОД КТО | sync-env | gh-app-key | publisher-init | publisher-run | publisher-enable | publisher-disable | token-health-run | set-public NAME | unset-public ECHO_SALES_WORKSPACE | backup-run | backup-verify | backup-protect | backup-token-check ИМЯ_БАЗЫ | backup-drill-enable | backup-drill-disable | backup-drill | site-blog-decide | site-live-set ИМЯ ОЖИДАЕМЫЙ | site-live-follow | site-live-status | site-live-gc | sysupdate-apply | sysupdate-check | sysupdate-status" ;;
 esac

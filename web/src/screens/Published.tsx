@@ -267,7 +267,6 @@ export function PublishedList() {
                         <div className="small muted">
                           {fmtDate(it.published_at)} · {CHANNEL[it.channel] ?? it.channel}{it.host ? ` · ${it.host}` : ""}{it.manual ? " · вручную" : ""}{it.withdrawn && <> · <Badge tone="warn">Снята у нас</Badge></>}
                         </div>
-                        {it.blog && <div className="small muted">Статья передана в блог. Страница откроется после ближайшего обновления блога, обычно в течение часа.</div>}
                         {visitsEnabled && <div className="small muted">Визиты из поиска: {visitCount(it) === null ? "нет данных" : fmtInt(visitCount(it)!)}</div>}
                         {link ? <a href={link} target="_blank" rel="noopener noreferrer" className="small">Открыть: {CHANNEL[it.channel] ?? it.channel}</a> : <span className="small muted">Ссылка не указана</span>}
                       </div>

@@ -94,7 +94,7 @@
       "sources": [
         {
           "label": "Сообщение Bing",
-          "url": "https://blogs.bing.com/webmaster/2026/2/Introducing-AI-Performance-in-Bing-Webmaster-Tools-Public-Preview/"
+          "url": "https://blogs.bing.com/webmaster/February-2026/Introducing-AI-Performance-in-Bing-Webmaster-Tools-Public-Preview"
         }
       ]
     },
@@ -119,19 +119,19 @@
     },
     {
       "id": "chatgpt",
-      "name": "ChatGPT Search",
+      "name": "ChatGPT",
       "group": "ai",
-      "order": 50,
-      "title": "Обновления ChatGPT Search и видимость сайтов в ответах ИИ",
-      "description": "Как меняется ChatGPT Search, что проверять владельцу сайта и как отслеживать упоминания и ссылки в ответах ИИ.",
-      "heading": "Обновления ChatGPT Search",
-      "lead": "Изменения ChatGPT Search по официальным сообщениям. Рекомендации Echo AI помогают проверить видимость сайта и отличать упоминания от переходов.",
+      "order": 100,
+      "title": "ChatGPT: обновления поиска, рекомендаций и видимости",
+      "description": "Хронология изменений ChatGPT: веб-поиск, источники, исследования и ограничения измерения органической видимости в ответах.",
+      "heading": "Обновления ChatGPT",
+      "lead": "Подтвержденные события ChatGPT. Разделяем веб-поиск, исследовательские режимы и персонализацию; не считаем изменение продукта доказательством смены весов ранжирования.",
       "source_prefixes": [
-        "https://openai.com/index/introducing-chatgpt-search/"
+        "https://openai.com/index/"
       ],
       "sources": [
         {
-          "label": "Сообщение OpenAI",
+          "label": "Официальные публикации",
           "url": "https://openai.com/index/introducing-chatgpt-search/"
         }
       ]

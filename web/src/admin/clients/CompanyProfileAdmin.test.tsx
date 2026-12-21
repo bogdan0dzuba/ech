@@ -59,6 +59,10 @@ describe("разбор ответа админки (решение 967): пол�
     const d = normalizeAdminCompanyProfile(raw);
     expect(d.profile.fields.length).toBeGreaterThan(0);
     expect(d.runs[0]).toMatchObject({ status: "done", host: "ventprom.example", pages_read: 3 });
+    expect(d.runs[0].extractor_version).toBe("1");
+    const runs = [3, 0, -1, null, 2.7, "0", "2", undefined].map((extractor_version) => ({ extractor_version }));
+    const versions = normalizeAdminCompanyProfile({ ...raw, admin: { runs } }).runs.map((r) => r.extractor_version);
+    expect(versions).toEqual(["3", null, null, null, null, null, "2", null]);
     expect(d.facts[0].quotes).toEqual(["монтаж вентиляции", "под ключ"]);
     expect(d.confirms[0]).toEqual({ confirmed_at: "2026-12-18T11:00:00Z", fields: ["services"], brief_sha_before: null, brief_sha_after: "abc" });
     expect(d.changes.map((c) => c.id)).toEqual(["c1"]);

@@ -21,7 +21,7 @@ from sqlalchemy import (
 )
 from sqlalchemy.orm import Mapped, Session, mapped_column
 
-from echo_api import access, audit_leads
+from echo_api import access, audit_leads, domain_moves
 from echo_api.audit_leads import LeadError
 from echo_api.database import Base
 from echo_api.models import AdminAccess, AppUser, AuditReport, Client, DeletionRequest, Site, now
@@ -72,7 +72,19 @@ def _active():
 def _projects():
     deleting = select(DeletionRequest.id).where(DeletionRequest.client_id == Client.id,
                                                 DeletionRequest.status.in_(("new", "approved"))).exists()
-    return select(Client.id).where(Client.status.is_distinct_from("deleted"), ~deleting)
+    return select(Client.id).where(Client.status.is_distinct_from("deleted"), ~deleting,
+                                   ~domain_moves.is_unissued(Client.id))
+
+
+def lock_project(db: Session, project_id: uuid.UUID, *, external_only: bool = False) -> bool:
+    # Выдача и отмена тоже блокируют целевую карточку. Проверяем журнал отдельным
+    # запросом после ожидания блокировки, чтобы видеть уже принятое решение.
+    if not db.scalar(select(Client.id).where(Client.id == project_id).with_for_update()):
+        return False
+    query = _projects().where(Client.id == project_id)
+    if external_only:
+        query = query.where(Client.internal.is_(False))
+    return db.scalar(query) is not None
 
 
 def linked_project_id(db: Session, report_id: uuid.UUID) -> uuid.UUID | None:
@@ -210,7 +222,7 @@ def record(db: Session, actor: AppUser, report_id: uuid.UUID, data: dict) -> dic
             project_id = data["project_id"]
             if row.client_id is not None and row.client_id != project_id:
                 raise LeadError("project_unavailable", 409)
-            if not db.scalar(_projects().where(Client.id == project_id).with_for_update()):
+            if not lock_project(db, project_id):
                 raise LeadError("project_unavailable", 409)
             if event.client_id is not None:
                 raise LeadError("already_linked", 409)

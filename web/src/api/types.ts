@@ -1359,6 +1359,9 @@ export interface AdminClientPlan {
 
 /** Список клиентов для админов (GET /api/admin/clients, раздел clients). Нет данных = null, не ноль и не «давно». */
 export interface AdminClient {
+  domain_move?: "pending" | "cancelled";
+  domain_move_source_id?: string;
+  domain_move_source_deleted?: boolean;
   id: string;
   name: string;
   /** Имя папки статей content/<slug>/ (Issue #457). */
@@ -1801,9 +1804,10 @@ export interface FinClient {
   commerce?: FinCommerce | null;
 }
 /** Финансовый статус: назначение тарифа не оплата (awaiting_payment, пока нет оплаты на сегодня). */
-export type FinanceStatus = "no_tariff" | "awaiting_payment" | "paid" | "expiring" | "overdue" | "free" | "ended";
+export type FinanceStatus = "unissued" | "no_tariff" | "awaiting_payment" | "paid" | "expiring" | "overdue" | "free" | "ended";
 export interface FinCommerce {
   finance_status: FinanceStatus;
+  domain_move?: "pending" | "cancelled";
   /** Цена в месяц по пакету клиента; null: цена не задана или пакет не платный. */
   price_minor: number | null;
   paid_until: string | null;
@@ -1901,6 +1905,7 @@ export interface PaymentInput {
   note: string;
   fin_transaction_id?: string;
   allow_overlap: boolean;
+  confirm_other_project?: boolean;
 }
 export interface Reconciliation {
   waiting: { total: number; items: ClientPayment[] };
@@ -3291,8 +3296,8 @@ export type PublishConnectionCheck = PublishConnection & {
   check: { ran: boolean; kind: "repo" | "wordpress" | "blog" | null; error: string | null; problem: string | null };
 };
 
-export type DomainMoveTarget = { id: string; url: string };
-export type DomainMoveAction = { expected_url: string; project_id: string; url: string; confirmed: true };
+export type DomainMoveTarget = { id: string; url: string; display_url?: string };
+export type DomainMoveAction = { cancel_reason?: "client_request" | "duplicate" | "error" | "other"; expected_url: string; project_id: string; url: string; confirmed: true };
 export type DomainMoveRequest = { expected_url: string; url: string; reason: "relocation" | "correction" | "new_site"; confirmed: true };
 export interface OrganizationData {
   today: string;
@@ -3710,7 +3715,7 @@ export interface Api {
   /** GET /api/admin/clients (admin с открытым разделом «Клиенты», super_admin). */
   listClients(query?: AdminClientsQuery): Promise<AdminClientList>;
   /** GET /api/admin/clients/{id}/overview (раздел «Клиенты»): карточка клиента. */
-  getDomainMove(id: string): Promise<{ available: boolean; pending: DomainMoveTarget | null }>;
+  getDomainMove(id: string): Promise<{ available: boolean; pending: DomainMoveTarget | null; source_display_url?: string }>;
   prepareDomainMove(id: string, input: DomainMoveRequest): Promise<DomainMoveTarget>;
   activateDomainMove(id: string, input: DomainMoveAction): Promise<DomainMoveTarget>;
   cancelDomainMove(id: string, input: DomainMoveAction): Promise<DomainMoveTarget>;

@@ -56,9 +56,10 @@ def register(db, admin, mailbox, start):
     return customer, project, org, receipt
 
 
-def pay(admin, project, start, end):
+def pay(admin, project, start, end, *, confirm_other_project=False):
     response = add(admin, project.id, amount_minor=PRICE, paid_on=payments.today().isoformat(),
-                   period_from=start.isoformat(), period_to=end.isoformat())
+                   period_from=start.isoformat(), period_to=end.isoformat(),
+                   confirm_other_project=confirm_other_project)
     assert response.status_code == 200, response.text
     return response.json()["id"]
 
@@ -138,7 +139,11 @@ def test_two_sites_share_reporting_but_not_payments_or_admission(boss, box, db, 
     assert not work_access.allows(db, second.id, "import")
     assert promotions(customer)[str(second.id)] == "awaiting_payment"
 
-    other_receipt = pay(boss, second, TODAY, sp.last_day(package))
+    duplicate = add(boss, second.id, amount_minor=PRICE, paid_on=TODAY.isoformat(),
+                    period_from=TODAY.isoformat(), period_to=sp.last_day(package).isoformat())
+    assert duplicate.status_code == 409 and duplicate.json() == {"error": "similar_project_payment"}
+    assert not work_access.allows(db, second.id, "import")
+    other_receipt = pay(boss, second, TODAY, sp.last_day(package), confirm_other_project=True)
     check_totals(db, boss, sites=2, active=2, covered=2, receipts=2)
     assert all(work_access.allows(db, site.id, "import") for site in (first, second))
     void(boss, receipt)

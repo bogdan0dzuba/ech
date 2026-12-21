@@ -11,6 +11,7 @@ BLOCK=$(sed -n '/^  set-public)$/,/^    if \[\[ "\$name" == ECHO_SIGNUP_ALLOWLIS
 grep -q 'install -T -m 0640 -o root -g echo "\$tmp" "\$stage/api-public.env"' <<< "$BLOCK" || fail "ветка set-public изменилась: проверьте подмену install"
 eval "$(sed -n '/^paid_access_mode() {/,/^}/p' "$here/echo-ctl")"
 eval "$(sed -n '/^sales_workspace_mode() {/,/^}/p' "$here/echo-ctl")"
+eval "$(sed -n '/^public_mode_from_files() {/,/^}/p' "$here/echo-ctl")"
 STATUS=$(sed -n '/^    echo "== несекретные настройки/,/^    echo "== копии"/p' "$here/echo-ctl" | sed '$d')
 grep -q 'ECHO_GOOGLE_SCOPES' <<< "$STATUS" || fail "в status нет ECHO_GOOGLE_SCOPES (или раздел изменился)"
 grep -q 'ECHO_ADMIN_INVITE_MAIL' <<< "$STATUS" || fail "в status нет ECHO_ADMIN_INVITE_MAIL"
@@ -197,6 +198,10 @@ for service in "$here/echo-api.service" "$here/systemd/echo-publisher.service"; 
   [[ "$(grep '^EnvironmentFile=' "$service" | tail -2)" == $'EnvironmentFile=-/etc/echo/api.env\nEnvironmentFile=-/etc/echo/api-public.env' ]] ||
     fail "порядок настроек $service отличается от echo-ctl"
 done
+[[ "$(grep '^EnvironmentFile=' "$here/echo-api.service")" == $'EnvironmentFile=/etc/echo/database.env\nEnvironmentFile=/etc/echo/token.env\nEnvironmentFile=-/etc/echo/api.env\nEnvironmentFile=-/etc/echo/api-public.env' ]] ||
+  fail "порядок файлов echo-api изменился"
+[[ "$(grep '^EnvironmentFile=' "$here/systemd/echo-publisher.service")" == $'EnvironmentFile=/etc/echo/database.env\nEnvironmentFile=/etc/echo/token.env\nEnvironmentFile=/etc/echo/publisher.env\nEnvironmentFile=-/etc/echo/api.env\nEnvironmentFile=-/etc/echo/api-public.env' ]] ||
+  fail "порядок файлов публикатора изменился"
 
 # Прогоняем настоящий запускатель с заменой процессов. Нет доступа к базе, sudo и службам.
 for fn in run_py_as_echo details_terminal work_access_preview; do eval "$(sed -n "/^$fn() {/,/^}/p" "$here/echo-ctl")"; done
@@ -317,6 +322,29 @@ for bad in 'ECHO_SALES_WORKSPACE=private-key' ' ECHO_SALES_WORKSPACE =on' $'ECHO
   grep -qxF 'ECHO_SALES_WORKSPACE: ошибка настройки' <<< "$out" || fail "неверный формат не обнаружен"
   [[ "$out" != *private-key* ]] || fail "постороннее значение выведено"
 done
+# Приоритет файлов совпадает с EnvironmentFile. Чужие значения не выходят в status.
+rm -f "$F" "$ETC/api.env" "$ETC/token.env" "$ETC/database.env" "$ETC/publisher.env"
+printf 'DATABASE_URL=private-key\nECHO_PAID_ACCESS=enforce\nECHO_SALES_WORKSPACE=on\n' > "$ETC/database.env"
+[[ "$(paid_access_mode)" == enforce && "$(sales_workspace_mode)" == on ]] || fail "не прочитан нижний файл службы"
+printf 'TOKEN_ENC_KEY=private-key\nECHO_PAID_ACCESS=observe\nECHO_SALES_WORKSPACE=off\n' > "$ETC/token.env"
+[[ "$(paid_access_mode)" == observe && "$(sales_workspace_mode)" == off ]] || fail "token.env не имеет приоритета"
+printf 'ECHO_MARKER_SECRET=private-key\nECHO_PAID_ACCESS=enforce\n' > "$ETC/publisher.env"
+if out=$(paid_access_mode); then fail "разные режимы API и публикатора приняты"; fi
+[[ -z "$out" ]] || fail "режим или секрет попал в вывод при расхождении"
+printf 'ECHO_PAID_ACCESS=observe\nECHO_SALES_WORKSPACE=on\n' > "$ETC/api.env"
+[[ "$(paid_access_mode)" == observe && "$(sales_workspace_mode)" == on ]] || fail "api.env не имеет приоритета"
+printf 'ECHO_PAID_ACCESS=enforce\nECHO_SALES_WORKSPACE=off\n' > "$F"
+[[ "$(paid_access_mode)" == enforce && "$(sales_workspace_mode)" == off ]] || fail "публичный файл не имеет приоритета"
+out=$(status)
+[[ "$out" != *private-key* ]] || fail "status раскрыл секрет"
+if unsetpub ECHO_SALES_WORKSPACE >/dev/null; then fail "снятие включило старый режим"; fi
+rm -f "$F" "$ETC/api.env" "$ETC/publisher.env"
+printf 'TOKEN_ENC_KEY=private-key\nECHO_PAID_ACCESS=private-key\nECHO_SALES_WORKSPACE=private-key\n' > "$ETC/token.env"
+if out=$(paid_access_mode); then fail "неверный режим token.env принят"; fi
+[[ "$out" != *private-key* ]] || fail "неверное значение раскрыто"
+if out=$(sales_workspace_mode); then fail "неверный режим продаж принят"; fi
+[[ "$out" != *private-key* ]] || fail "неверное значение раскрыто"
+rm -f "$ETC/token.env" "$ETC/database.env"
 printf 'ECHO_PAID_ACCESS=observe\n' > "$F"
 mv "$F" "$T/target"; ln -s "$T/target" "$F"
 if setpub ECHO_PAID_ACCESS observe >/dev/null; then fail "принята ссылка"; fi

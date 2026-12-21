@@ -1,0 +1,62 @@
+import { Link } from "react-router-dom";
+import { useApi } from "../../api/context";
+import type { Me } from "../../api/types";
+import { helpUrl } from "../../help";
+import { fmtDate, PageHead, useAsync } from "../../ui/kit";
+
+/** Только текущее состояние от сервера. Не делаем выводов о допуске по календарю или наличию тарифа. */
+export function promotionHold(me: Me) {
+  if (me.support || me.membership_role !== "owner") return null;
+  const project = me.projects?.find((p) => p.id === me.client.id && p.current && p.role === "owner");
+  return project?.promotion === "scheduled" || project?.promotion === "paused" ? project.promotion : null;
+}
+
+function ScheduledStart() {
+  const api = useApi();
+  const result = useAsync(() => api.getPackage(), [api]);
+  if (result.status === "loading") return <p role="status">Уточняем дату начала работ…</p>;
+  const pkg = result.status === "ready" ? result.data.package : null;
+  const date = pkg && !pkg.closed ? pkg.started_on : null;
+  if (date && /^\d{4}-\d{2}-\d{2}$/.test(date) && Number.isFinite(Date.parse(date)) &&
+    new Date(date).toISOString().slice(0, 10) === date) {
+    return <p>Плановая дата начала работ — <time dateTime={date}>{fmtDate(date)}</time>.</p>;
+  }
+  return (
+    <p>
+      Дата начала работ пока недоступна. Ее можно уточнить у менеджера.{" "}
+      <button type="button" className="btn sm" onClick={result.retry}>Проверить дату еще раз</button>
+    </p>
+  );
+}
+
+export function PromotionHome({ state, name }: { state: "scheduled" | "paused"; name: string }) {
+  const scheduled = state === "scheduled";
+  return (
+    <div className="stack-lg">
+      <PageHead title={name} />
+      <section className="card stack" aria-labelledby="promotion-h">
+        <h2 id="promotion-h">{scheduled ? "Начало продвижения запланировано" : "Продвижение приостановлено"}</h2>
+        {scheduled ? (
+          <>
+            <ScheduledStart />
+            <p>До старта можно подготовить сайт и подключить аналитику. Подготовка и публикация новых статей пока не начались.</p>
+          </>
+        ) : (
+          <p>Новые работы по сайту и публикации остановлены. Чтобы уточнить причину и срок возобновления, свяжитесь с менеджером.</p>
+        )}
+        <div className="row">
+          {scheduled && <Link className="btn primary" to="/connect">Проверить подключения</Link>}
+          <Link className={scheduled ? "btn" : "btn primary"} to={helpUrl("/", "")}>Связаться с менеджером</Link>
+        </div>
+      </section>
+      <section className="stack" aria-labelledby="promotion-history-h">
+        <h2 id="promotion-history-h">Данные сайта</h2>
+        <p>Здесь можно посмотреть собранные показатели и историю публикаций.</p>
+        <div className="row">
+          <Link className="btn" to="/analytics">Аналитика</Link>
+          <Link className="btn" to="/published">Вышедшие материалы</Link>
+        </div>
+      </section>
+    </div>
+  );
+}

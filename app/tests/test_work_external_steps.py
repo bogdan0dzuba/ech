@@ -7,7 +7,7 @@ from sqlalchemy import select
 from test_work_access import START, make_pkg, pay
 
 from echo_api import ai_probe_runner, service_package
-from echo_api.models import AiProbeAnswer, Client, now
+from echo_api.models import AiProbeAnswer, Client, PlatformAuditLog, now
 
 
 def test_probe_checks_payment_before_model_lookup_reserve_and_network(db, monkeypatch):
@@ -42,6 +42,7 @@ def test_probe_preserves_observation_and_authorized_runs(db, monkeypatch, access
     run = probes.new_run(db, cid)
     assert ai_probe_runner.execute_run(db, run, probes.FakeProvider(), notify=probes.Notes()) == "done"
     assert probes.spent_rows(db, run)
+    assert db.scalar(select(PlatformAuditLog.id).where(PlatformAuditLog.action == "ai_probe.work_unavailable")) is None
 
 
 def test_probe_rechecks_after_reserve_and_does_not_count_unsent_attempt(db, monkeypatch, caplog):
@@ -80,6 +81,10 @@ def test_lost_payment_between_questions_keeps_first_answer_and_logs_only_the_rea
     provider = probes.FakeProvider(script=[answer_during_void])
     assert ai_probe_runner.execute_run(db, run, provider, notify=probes.Notes()) == "work_unavailable"
     assert run.status == "failed" and len(provider.calls) == 1
+    event = db.scalars(select(PlatformAuditLog).where(
+        PlatformAuditLog.action == "ai_probe.work_unavailable")).one()
+    assert event.object_id == str(run.id) and event.actor_role == "system"
+    assert event.detail == {"system": run.system}
     assert [row.outcome for row in probes.spent_rows(db, run)] == ["answered"]
     assert list(db.scalars(select(AiProbeAnswer.status).where(AiProbeAnswer.run_id == run.id))) == ["ok"]
     warnings = [r.getMessage() for r in caplog.records if r.name == "echo_api.ai_probe" and r.levelname == "WARNING"]

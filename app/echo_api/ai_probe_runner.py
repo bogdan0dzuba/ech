@@ -32,10 +32,10 @@ from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
+from echo_api import access, alerts, service_hold, work_access
 from echo_api import ai_panel_service as svc
 from echo_api import ai_probe_limits as lim
 from echo_api import ai_probe_store as st
-from echo_api import alerts, service_hold, work_access
 from echo_api.ai_panel import PanelError
 from echo_api.ai_providers import (
     REGISTRY,
@@ -211,6 +211,9 @@ def execute_run(db: Session, run: AiProbeRun, provider: Provider, *, notify=aler
             outcome = result
             break
     st.finish_run(db, run, outcome if outcome in ("done", "limit") else "failed")
+    if outcome == "work_unavailable":
+        # Отдельная причина в журнале платформы в той же транзакции. Не выдаем неполный замер за результат.
+        access.audit(db, None, "ai_probe.work_unavailable", run.id, system=run.system)
     db.commit()
     if outcome == "work_unavailable":
         # Начатый неполный замер закрываем без повторной отправки уже оплаченных вопросов.

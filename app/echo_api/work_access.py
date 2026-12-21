@@ -6,7 +6,7 @@ from datetime import date
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from echo_api import service_hold
+from echo_api import domain_moves, service_hold
 from echo_api import service_package as sp
 from echo_api.finance.finance_db import covers_service, has_payment_history
 from echo_api.models import Client, ServicePackage
@@ -28,12 +28,16 @@ def domain_locked(db: Session, client: Client) -> bool:
 
 
 def _result(db: Session, client_id, on: date, *, delivery: bool, lock: bool = False,
-            setup: bool = False) -> str | None:
+            setup: bool = False, activating: bool = False) -> str | None:
     if service_hold.service_hold(db, client_id) is not None:
         return "service_hold"
-    internal = db.scalar(select(Client.internal).where(Client.id == client_id))
-    if internal is None:
+    check = select(Client.internal, domain_moves.is_unissued(Client.id)).where(Client.id == client_id)
+    found = db.execute(check).one_or_none()
+    if found is None:
         return "missing_project"
+    internal, unissued = found
+    if unissued and not activating:
+        return "unissued"
     if internal:
         return None
     pkg = sp.open_package(db, client_id)
@@ -69,6 +73,12 @@ def paid_access(db: Session, client_id) -> bool:
 def invitation_access(db: Session, client_id) -> bool:
     """Предоплата открывает настройку до старта, но не производство и не создание других проектов."""
     return _reason(db, client_id, sp.today(), delivery=False, lock=True, setup=True) is None
+
+
+def activation_access(db: Session, client_id) -> bool:
+    """Только выдача новой карточки под блокировкой. Обычное приглашение подготовку не обходит."""
+    return (domain_moves.unissued(db, client_id) == "pending" and
+            _result(db, client_id, sp.today(), delivery=False, lock=True, setup=True, activating=True) is None)
 
 
 def project_state(db: Session, client_id) -> str:

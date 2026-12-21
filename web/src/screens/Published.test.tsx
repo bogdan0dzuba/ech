@@ -124,6 +124,28 @@ describe("вышедшие материалы", () => {
     expect(getVisits).toHaveBeenCalledWith("28");
   });
 
+  it("период после выхода и общие даты визитов независимы, сброс возвращает все площадки", async () => {
+    const getVisits = vi.fn().mockImplementation(async (period) => ({
+      period, status: "ok", from: period === "28" ? "2026-11-01" : "2026-08-31", to: "2026-11-28", items: [],
+    }));
+    show({ site_host: "example.test", items: [
+      { article_id: "a1", title: "Текст", channel: "site", manual: false, published_at: "2026-10-01T10:00:00Z", url: "https://example.test/a", host: "example.test", withdrawn: false },
+    ] }, NONE, vi.fn(), getVisits);
+    const search = await screen.findByRole("group", { name: "Показы и переходы из поиска" });
+    await userEvent.click(within(search).getByRole("button", { name: "7 дней" }));
+    expect(getVisits).not.toHaveBeenCalled();
+    await userEvent.click(screen.getByRole("button", { name: "Загрузить визиты" }));
+    expect(await screen.findByText("Визиты с 01.11.2026 по 28.11.2026.")).toBeTruthy();
+    await userEvent.selectOptions(screen.getByLabelText("Период визитов"), "90");
+    expect(await screen.findByText("Визиты с 31.08.2026 по 28.11.2026.")).toBeTruthy();
+    expect(within(search).getByRole("button", { name: "7 дней" }).getAttribute("aria-pressed")).toBe("true");
+    await userEvent.type(screen.getByLabelText("Дата выхода с"), "2026-12-01");
+    expect(screen.queryByText("Текст")).toBeNull();
+    await userEvent.click(screen.getByRole("button", { name: "Сбросить фильтры" }));
+    expect(screen.getByText("Текст")).toBeTruthy();
+    expect(getVisits.mock.calls).toEqual([["28"], ["90"]]);
+  });
+
   it("фильтрует дату по Москве, сохраняя дату снимка UTC для визитов", async () => {
     const url = "https://v.example/late";
     show({ site_host: "v.example", items: [

@@ -118,8 +118,18 @@ export default function ClientCard({ id }: { id: string }) {
       </Section>
 
       <Section title="Действия">
+        {c.row.domain_move && (
+          <Banner kind="warn">
+            {c.row.domain_move === "cancelled" ? "Переход отменен. Доступ не выдан." : "Доступ на новый домен еще не выдан."}
+            {" "}Карточка не входит в число действующих договоров.
+            {c.row.domain_move_source_id && !c.row.domain_move_source_deleted &&
+              <> <Link to={`/admin/clients/${encodeURIComponent(c.row.domain_move_source_id)}`}>Открыть исходную карточку</Link></>}
+          </Banner>
+        )}
         {me && hasSection(me, "clients") && hasSection(me, "finance") && (
-          <DomainMove key={id + ":" + (c.site?.url ?? "")} id={id} url={c.site?.url ?? ""} />
+          c.row.domain_move_source_deleted && c.row.domain_move_source_id
+            ? <DomainMove key={c.row.domain_move_source_id} id={c.row.domain_move_source_id} url="" />
+            : !c.row.domain_move && <DomainMove key={id + ":" + (c.site?.url ?? "")} id={id} url={c.site?.url ?? ""} />
         )}
         <ClientActions row={c.row} canRename={c.can_rename_slug} onChanged={q.retry} />
       </Section>

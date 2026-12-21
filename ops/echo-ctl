@@ -577,50 +577,46 @@ db_url() {
   [[ "$line" =~ ^DATABASE_URL=postgresql\+psycopg://echo_app:[a-f0-9]{64}@127\.0\.0\.1:5432/echo$ ]] || die "неожиданный формат database.env"
   printf '%s' "${line#DATABASE_URL=}"
 }
-paid_access_mode() {
-  # Как у echo-api и echo-publisher: последнее EnvironmentFile имеет приоритет. Не исполняем файлы и
-  # не передаем другие настройки. Старое ручное назначение в api.env действует до первого set-public.
-  local f mode bad
-  for f in "$ETC/api-public.env" "$ETC/api.env"; do
+public_mode_from_files() {
+  # Читаем только два согласованных режима. Файлы не исполняются, чужие значения не выводятся.
+  local name=$1 f mode bad fallback; shift
+  case "$name" in
+    ECHO_PAID_ACCESS) fallback=observe ;;
+    ECHO_SALES_WORKSPACE) fallback=off ;;
+    *) return 1 ;;
+  esac
+  for f in "$@"; do
     [[ -e "$f" || -L "$f" ]] || continue
     [[ -f "$f" && ! -L "$f" ]] || return 1
-    # Однострочный формат sync-env. Не угадываем режим по фрагменту многострочного значения.
     bad=$(tr -cd '\000\r' < "$f" | wc -c) || return 1
     [[ $bad -eq 0 ]] || return 1
-    mode=$(awk '
+    mode=$(awk -v key="$name" '
       /\\$/ {exit 1}
       /^[[:space:]]*([#;]|$)/ {next}
-      # Кавычки у других настроек допустимы. Незакрытый литерал может захватить строку режима.
       /^[^=]*=[[:space:]]*"/ && !/^[^=]*=[[:space:]]*"([^"\\]|\\.)*"[[:space:]]*$/ {exit 1}
       /^[^=]*=[[:space:]]*\047/ && !/^[^=]*=[[:space:]]*\047[^\047]*\047[[:space:]]*$/ {exit 1}
-      /^[[:space:]]*ECHO_PAID_ACCESS[[:space:]]*=/ {
-        if (++seen > 1 || $0 !~ /^ECHO_PAID_ACCESS=(observe|enforce)$/) exit 1
-        print substr($0, index($0, "=") + 1)
+      $0 ~ "^[[:space:]]*" key "[[:space:]]*=" {
+        if (++seen > 1 || index($0, key "=") != 1) exit 1
+        value = substr($0, length(key) + 2)
+        if (key == "ECHO_PAID_ACCESS" && value != "observe" && value != "enforce") exit 1
+        if (key == "ECHO_SALES_WORKSPACE" && value != "on" && value != "off") exit 1
+        print value
       }' "$f") || return 1
     if [[ -n $mode ]]; then printf '%s' "$mode"; return 0; fi
   done
-  printf 'observe'
+  printf '%s' "$fallback"
+}
+paid_access_mode() {
+  # Порядок обратный EnvironmentFile: публичный, API, затем файлы служб.
+  local api publisher
+  api=$(public_mode_from_files ECHO_PAID_ACCESS "$ETC/api-public.env" "$ETC/api.env" "$ETC/token.env" "$ETC/database.env") || return 1
+  publisher=$(public_mode_from_files ECHO_PAID_ACCESS "$ETC/api-public.env" "$ETC/api.env" "$ETC/publisher.env" "$ETC/token.env" "$ETC/database.env") || return 1
+  [[ $api == "$publisher" ]] || return 1
+  printf '%s' "$api"
 }
 sales_workspace_mode() {
-  # Публичное назначение имеет приоритет. Не исполняем файлы и не печатаем посторонние значения.
-  local f mode bad public=${1:-$ETC/api-public.env}
-  for f in "$public" "$ETC/api.env"; do
-    [[ -e "$f" || -L "$f" ]] || continue
-    [[ -f "$f" && ! -L "$f" ]] || return 1
-    bad=$(tr -cd '\000\r' < "$f" | wc -c) || return 1
-    [[ $bad -eq 0 ]] || return 1
-    mode=$(awk '
-      /\\$/ {exit 1}
-      /^[[:space:]]*([#;]|$)/ {next}
-      /^[^=]*=[[:space:]]*"/ && !/^[^=]*=[[:space:]]*"([^"\\]|\\.)*"[[:space:]]*$/ {exit 1}
-      /^[^=]*=[[:space:]]*\047/ && !/^[^=]*=[[:space:]]*\047[^\047]*\047[[:space:]]*$/ {exit 1}
-      /^[[:space:]]*ECHO_SALES_WORKSPACE[[:space:]]*=/ {
-        if (++seen > 1 || $0 !~ /^ECHO_SALES_WORKSPACE=(on|off)$/) exit 1
-        print substr($0, index($0, "=") + 1)
-      }' "$f") || return 1
-    if [[ -n $mode ]]; then printf '%s' "$mode"; return 0; fi
-  done
-  printf 'off'
+  local public=${1:-$ETC/api-public.env}
+  public_mode_from_files ECHO_SALES_WORKSPACE "$public" "$ETC/api.env" "$ETC/token.env" "$ETC/database.env"
 }
 run_py_as_echo() {  # run_py_as_echo VENV_ID APIDIR args...  : python от пользователя echo, пароль базы только в окружении процесса
   local vid=$1 apidir=$2 url; shift 2
@@ -1005,7 +1001,7 @@ work_access_preview() {
   heads=$(PGOPTIONS=$ro run_py_as_echo "$vid" "$api" -m alembic current </dev/null 2>/dev/null) || die "work-access: не удалось проверить миграции"
   [[ "$heads" == *'(head)'* ]] || die "миграции не на head: сначала migrate $cur"
   # Сначала проверяем весь вывод. Ошибки Python и ID не пишем через log().
-  key='allowed|service_hold|missing_project|paid_package_required|not_started|payment_required|ended'
+  key='allowed|service_hold|missing_project|paid_package_required|not_started|payment_required|ended|unissued'
   pair="\"($key)\": [0-9]{1,10}"
   pattern='^\{"day": "[0-9]{4}-[0-9]{2}-[0-9]{2}", "enforcing": '"$flag"', "projects": \{('"$pair"'(, '"$pair"')*)?\}, "unlinked_invites": [0-9]{1,10}\}$'
   if [[ $details == false ]]; then

@@ -347,20 +347,44 @@ describe("Коммерческое предложение", () => {
   it("показывает фактическую дату и ноль страниц отдельно от пропусков в данных новой проверки", async () => {
     const source = { ...draft.source, checked_at: null, page_sample: null, findings: [] };
     const saved = { ...draft, source: { ...draft.source, page_sample: 0,
-      findings: [{ area: "search", status: "no_data", title: "Карта сайта", summary: "" }] } };
+      findings: [{ area: "search", status: "problem", title: "Карта сайта", summary: "" }] } };
     const listAuditProposals = vi.fn().mockResolvedValue({ lead_at: lead.lead_at, enabled: true, items: [saved], source });
     open({ listAuditProposals });
     const article = await screen.findByRole("article");
     expect(article.querySelector("time")?.getAttribute("datetime")).toBe(draft.source.checked_at);
     expect(within(article).getByText("Проверено страниц").nextElementSibling?.textContent).toBe("0");
-    expect(article.textContent).toContain("Нет данных. Источник не указан.");
+    expect(article.textContent).toContain("Требует внимания. Источник не указан.");
     expect(article.textContent).not.toContain("В порядке");
     fireEvent.click(screen.getByText("Подготовить новую версию"));
     fireEvent.click(screen.getByText(/Данные проверки для предложения/));
     expect(screen.getByText("Дата не сохранена")).toBeTruthy();
     expect(screen.getByText("Размер выборки неизвестен")).toBeTruthy();
-    expect(screen.getAllByText("Результаты технических проверок не сохранены.")).toHaveLength(2);
+    expect(screen.getAllByText("Нет данных технических проверок по этому разделу.")).toHaveLength(2);
     expect(screen.getByText(draft.source.limits[0])).toBeTruthy();
+  });
+
+  it("не объявляет отсутствие измерений результатом проверки в документе и при печати", async () => {
+    const child = mockPrintWindow();
+    const source = {
+      ...approved.source, checked_at: null, page_sample: null, findings: [
+        { area: "search", title: "Карта сайта", status: "no_data", summary: "Файл sitemap.xml" },
+        { area: "search", title: "Главная", status: "unknown", summary: "Ответ сервера" },
+        { area: "ai", title: "Правила для роботов", status: "no_data", summary: "Файл robots.txt" },
+      ],
+    };
+    const listAuditProposals = vi.fn().mockResolvedValue({
+      enabled: true, lead_at: lead.lead_at, items: [{ ...approved, source }], source,
+    });
+    open({ listAuditProposals });
+    const article = await screen.findByRole("article");
+    expect(within(article).getAllByText("Нет данных технических проверок по этому разделу.")).toHaveLength(2);
+    fireEvent.click(screen.getByText("Печать или сохранение в PDF"));
+    await waitFor(() => expect(child.print).toHaveBeenCalledOnce());
+    const printed = child.document.body;
+    expect(printed.textContent).toEqual(article.textContent);
+    expect(printed.querySelectorAll("h3")).toHaveLength(7);
+    expect(printed.textContent).not.toMatch(/доступны технические наблюдения|В порядке|Требует внимания|Источник — Файл/);
+    expect(printed.textContent).toContain("регион и список поисковых запросов");
   });
 
   it.each(["новая версия", "без изменений", "смена заявки"])(

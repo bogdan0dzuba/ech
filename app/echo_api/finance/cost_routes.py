@@ -55,6 +55,13 @@ def overview(month: str = Query("", max_length=7), by_articles: bool = False,
     return costs.profitability(db, period.start, min(today, period.end), today, by_articles)
 
 
+def _similar_costs(cost: SiteCost):
+    return select(SiteCost.id).where(
+        SiteCost.client_id == cost.client_id, SiteCost.occurred_on == cost.occurred_on,
+        SiteCost.amount_minor == cost.amount_minor, SiteCost.voided_at.is_(None),
+    )
+
+
 def _new_cost(db, body: CostIn) -> SiteCost:
     day = _date(body.occurred_on, "invalid_cost_date")
     if day > payments.today():
@@ -77,14 +84,12 @@ def _new_cost(db, body: CostIn) -> SiteCost:
     # Проект уже заблокирован в _client. Для подписки без проекта сериализуем ввод за один день.
     if client is None:
         db.execute(select(func.pg_advisory_xact_lock(SHARED_COST_LOCK, day.toordinal())))
-    if body.fin_transaction_id is None and not body.confirm_similar:
-        similar = select(SiteCost.id).where(SiteCost.client_id == cost.client_id, SiteCost.occurred_on == day,
-                                            SiteCost.amount_minor == cost.amount_minor, SiteCost.voided_at.is_(None))
-        if db.scalar(similar.limit(1)) is not None:
-            # Уникальный номер нельзя подтвердить повторно, даже если исходный документ аннулирован.
-            if db.scalar(select(SiteCost.id).where(SiteCost.operation_hash == cost.operation_hash)) is not None:
-                raise HTTPException(409, "duplicate_cost")
-            raise HTTPException(409, "similar_cost")
+    if (body.fin_transaction_id is None and not body.confirm_similar
+            and db.scalar(_similar_costs(cost).limit(1)) is not None):
+        # Уникальный номер нельзя подтвердить повторно, даже если исходный документ аннулирован.
+        if db.scalar(select(SiteCost.id).where(SiteCost.operation_hash == cost.operation_hash)) is not None:
+            raise HTTPException(409, "duplicate_cost")
+        raise HTTPException(409, "similar_cost")
     return cost
 
 
@@ -103,6 +108,14 @@ def record(body: CostIn | CostMatch, admin: Admin = Depends(require_finance_fres
         category = db.get(FinCategory, tx.category_id) if tx and tx.category_id else None
         if not costs.matches(cost, tx, category):
             raise HTTPException(409, "cost_mismatch")
+        if not existing:
+            used = select(SiteCost.id).where(SiteCost.fin_transaction_id == tid, SiteCost.voided_at.is_(None))
+            if db.scalar(used.limit(1)) is not None:
+                raise HTTPException(409, "duplicate_cost")
+            # Удерживаем блокировки проекта (или даты общей подписки) и операции выписки.
+            documents = _similar_costs(cost).where(SiteCost.fin_transaction_id.is_(None))
+            if db.scalar(documents.limit(1)) is not None:
+                raise HTTPException(409, "cost_link_required")
         cost.fin_transaction_id = tid
     db.add(cost)
     try:

@@ -156,4 +156,73 @@ describe("Переход на другой домен", () => {
     expect(screen.getByText("Выдать доступ")).toBeTruthy();
     expect(prepare).toHaveBeenCalledTimes(1);
   });
+
+  it("показывает латинскую запись кириллического домена и предупреждает об изменении карточки", async () => {
+    show();
+    await click("Сменить домен");
+    fill("пример.рф");
+    await click("Подготовить карточку");
+    expect(screen.getByText("https://пример.рф")).toBeTruthy();
+    expect(screen.getByText(/xn--e1afmkfd.xn--p1ai/)).toBeTruthy();
+    expect(screen.getByText(/не меняйте название и короткий адрес/i)).toBeTruthy();
+  });
+
+  it("объясняет приостановку новой карточки отдельно от оплаты", async () => {
+    show({
+      getDomainMove: vi.fn().mockResolvedValue({ available: true, pending: target }),
+      activateDomainMove: vi.fn().mockRejectedValue(new ApiRequestError("service_hold", 409)),
+    });
+    await click("Проверить переход");
+    await click("Выдать доступ");
+    await click("Подтвердить выдачу доступа");
+    expect(await screen.findByText(/Работы по новой карточке приостановлены/)).toBeTruthy();
+    expect(screen.queryByText(/Проверьте платный тариф/)).toBeNull();
+  });
+
+  it("передает выбранную причину отмены и обновляет состояние после отмены", async () => {
+    const load = vi.fn().mockResolvedValueOnce({ available: true, pending: target })
+      .mockResolvedValue({ available: true, pending: null });
+    const { api } = show({ getDomainMove: load });
+    await click("Проверить переход");
+    await click("Отменить подготовку");
+    fireEvent.change(screen.getByLabelText("Причина отмены (необязательно)"), { target: { value: "duplicate" } });
+    await click("Подтвердить отмену");
+    expect(api.cancelDomainMove).toHaveBeenCalledWith("old", { ...action, cancel_reason: "duplicate" });
+    await click("Обновить данные");
+    await click("Сменить домен");
+    expect(screen.queryByText(/Подготовка отменена/)).toBeNull();
+    expect(screen.getByLabelText("Новый домен")).toBeTruthy();
+  });
+
+  it("при исчезновении источника не сообщает об успешной отмене", async () => {
+    show({
+      getDomainMove: vi.fn().mockResolvedValue({ available: false, pending: target }),
+      cancelDomainMove: vi.fn().mockRejectedValue(new ApiRequestError("not_found", 404)),
+    });
+    await click("Проверить переход");
+    await click("Отменить подготовку");
+    await click("Подтвердить отмену");
+    expect(await screen.findByText(/Отмена или выдача не подтверждена/)).toBeTruthy();
+    expect(screen.getByRole("link", { name: "Открыть подготовленную карточку" }).getAttribute("href")).toBe("/admin/clients/new");
+    expect(screen.queryByText(/Подготовка отменена/)).toBeNull();
+  });
+
+  it("при удаленном источнике позволяет отменить без адреса старого сайта", async () => {
+    const { api, switchTo } = show({ getDomainMove: vi.fn().mockResolvedValue({ available: false, pending: target }) });
+    switchTo("old", "");
+    await click("Проверить переход");
+    expect(screen.getByText(/Исходный сайт отсутствует/)).toBeTruthy();
+    await click("Отменить подготовку");
+    await click("Подтвердить отмену");
+    await screen.findByText(/Подготовка отменена/);
+    expect(api.cancelDomainMove).toHaveBeenCalledWith("old", { ...action, expected_url: "" });
+  });
+
+  it("показывает адрес сервера и точную латинскую запись подготовленного домена", async () => {
+    const pending = { id: "new", url: "https://xn--e1afmkfd.xn--p1ai", display_url: "https://пример.рф" };
+    show({ getDomainMove: vi.fn().mockResolvedValue({ available: true, pending }) });
+    await click("Проверить переход");
+    expect(screen.getAllByText(/https:\/\/пример\.рф/).length).toBeGreaterThan(0);
+    expect(screen.getAllByText(/https:\/\/xn--e1afmkfd\.xn--p1ai/).length).toBeGreaterThan(0);
+  });
 });

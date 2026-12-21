@@ -3597,7 +3597,7 @@ export interface Api {
   patchCompanyDraft(version: number, ops: CompanyDraftOp[]): Promise<{ version: number; saved_at: string }>;
   /** POST /api/company-profile/confirm (редактор): одно подтверждение, пишет анкету. 409 version_conflict, field_changed, service_hold; 422 как у анкеты. */
   confirmCompanyProfile(body: CompanyConfirmBody): Promise<CompanyConfirmResult>;
-  /** POST /api/company-profile/refresh (редактор): «Обновить информацию с сайта». 202 {status: run|running}, 429 rate_limited. */
+  /** POST /api/company-profile/refresh (редактор): «Заполнить с сайта». 202 {status: run|running}, 429 rate_limited. */
   refreshCompanyProfile(): Promise<{ status: string }>;
   /** GET /api/company-profile/changes: предложения изменений, ждущие решения. */
   getCompanyChanges(): Promise<CompanyChange[]>;

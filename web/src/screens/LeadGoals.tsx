@@ -30,7 +30,7 @@ export function LeadGoalsCard() {
       <section className="card stack" aria-labelledby="lead-h">
         <div className="panel-title">
           <h2 id="lead-h">Заявки на сайте</h2>
-          <Badge >Цели не выбраны</Badge>
+          <Badge>Цели не выбраны</Badge>
         </div>
         <p className="small">
           {owner ? (
@@ -137,4 +137,3 @@ export function LeadGoalsCard() {
     </section>
   );
 }
-

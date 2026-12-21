@@ -200,7 +200,7 @@ describe("шаг «Блог»: экран «Подключение блога»"
     expect(document.querySelector("[data-manual-publishing]")).toBeNull();
   });
 
-  it("PR сливает владелец или публикатор выключен: «Подключение проверено» с причиной, выход статей не обещаем", async () => {
+  it("PR сливает владелец или публикатор выключен: «Подключено» с причиной, выход статей не обещаем", async () => {
     await show(meWith("static", "path", "https://ventprom.example/blog/"), "/connect?step=access", {
       getPublishConnection: vi.fn().mockResolvedValue(pc({ state: "connected", kind: "repo", reason: null, fix: null, publisher: "off", merge: "manual", checkable: true })),
     });
@@ -338,4 +338,3 @@ describe("шаг «Блог»: экран «Подключение блога»"
     expect(within(more).getByRole("group", { name: "Где будут выходить статьи?" })).toBeTruthy();
   });
 });
-

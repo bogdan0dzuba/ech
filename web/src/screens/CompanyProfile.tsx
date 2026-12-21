@@ -96,7 +96,7 @@ function MarkLine({ item, fresh, inlineQuote }: { item: CompanyItem; fresh: bool
   );
 }
 
-/** Противоречие на сайте: «На сайте разные цены: ... Какую писать в статьях?» с вариантами нажатием. */
+/** Противоречие на сайте: «На сайте разные цены. Какую использовать?», значения списком и варианты нажатием. */
 function ConflictChoice({ field, item, edit, readOnly }: { field: string; item: CompanyItem; edit: Edit; readOnly: boolean }) {
   const q = conflictQuestion(field, item);
   return (

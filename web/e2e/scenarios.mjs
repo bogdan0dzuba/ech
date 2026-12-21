@@ -232,7 +232,7 @@ export const scenarios = {
     const filledAfter = await page.locator(".cp input, .cp textarea").evaluateAll((els) => els.map((e) => e.value));
     check(JSON.stringify(filledBefore) === JSON.stringify(filledAfter), "текст не вводили");
     await click(page.getByRole("button", { name: "Подтвердить и продолжить" }));
-    await page.getByRole("heading", { name: "Что прочтет ИИ-автор" }).waitFor();
+    await page.getByRole("heading", { name: "Бриф для ИИ-автора" }).waitFor();
     await noOverflow("Проверка брифа");
     await noYo("Проверка брифа");
     await click(page.getByRole("button", { name: "Подтвердить бриф для ИИ" }));

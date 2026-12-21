@@ -187,9 +187,8 @@ export function applyOps(state: CompanyProfileState, ops: readonly CompanyDraftO
   return ops.some((o) => o.op !== "rebase") && !next.needs_confirm ? { ...next, needs_confirm: true } : next;
 }
 
-/** Порядковые слова вариантов противоречия: «Первую», «Вторую»... (раздел 6.1). */
-const ORDINAL = ["Первую", "Вторую", "Третью", "Четвертую", "Пятую"];
-export const ordinal = (n: number) => ORDINAL[n] ?? `Вариант ${n + 1}`;
+/** Сколько вариантов противоречия предлагаем кнопками (раздел 6.1). */
+const CONFLICT_OPTIONS = 5;
 
 /** Разделяем длинную цитату только для показа. Исходное значение сохраняется целиком. */
 export function sensitiveLines(text: string): string[] {
@@ -197,12 +196,11 @@ export function sensitiveLines(text: string): string[] {
   return text.split(/(?<=[.!?;])\s+(?=[А-ЯA-Z0-9])/u);
 }
 
+/** Вопрос о противоречии: «На сайте разные цены. Какую использовать?» и кнопки «Вариант 1», «Вариант 2». Сами значения и страницы стоят списком над кнопками. */
 export function conflictQuestion(fieldId: string, item: CompanyItem): { text: string; options: { value: string; label: string }[] } {
   const c = item.conflict ?? [];
   const price = fieldId === "price_note";
-  const options = c.slice(0, ORDINAL.length).map((_, n) => ({
-    value: String(n), label: `Вариант ${n + 1}`,
-  }));
+  const options = c.slice(0, CONFLICT_OPTIONS).map((_, n) => ({ value: String(n), label: `Вариант ${n + 1}` }));
   options.push({ value: "both", label: c.length > 2 ? "Все с пояснением" : price ? "Обе с пояснением" : "Оба с пояснением" },
     { value: "none", label: price ? "Не писать цену" : "Не писать" });
   return { text: price ? "На сайте разные цены. Какую использовать?" : "На сайте разные сведения. Что использовать?", options };
@@ -258,4 +256,3 @@ export function confirmLeftText(left: string[], unseen: string[], extraNames: Se
 
 /** Есть ли что подтверждать: сервер говорит needs_confirm или на экране правки после подтверждения. */
 export const canConfirm = (state: CompanyProfileState, dirty: boolean) => state.needs_confirm || dirty;
-

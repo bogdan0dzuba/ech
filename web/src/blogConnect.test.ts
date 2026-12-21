@@ -137,4 +137,3 @@ describe("статус", () => {
     expect(checkNote(r({ ran: true, kind: "repo", error: null, problem: null }, { state: "connected" }))).toMatch(/доступ работает/);
   });
 });
-

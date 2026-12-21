@@ -70,7 +70,10 @@ def test_owner_probe_returns_short_view_and_stores_it(web, db, gw, prober):
     sign_in(web)
     r = web.post("/api/site/probe", json={"url": "Example.RU"}, headers=H)
     assert r.status_code == 200, r.text
+    assert r.json()["diagnostics"]["metrika"]["state"] == "unknown"
     assert r.json() == {
+        "diagnostics": r.json()["diagnostics"], "freshness": "stale",
+        "next_action": "retry_probe", "diagnostics_current": False,
         "url": "https://example.ru",
         "checked_at": CHECKED,
         "status": "ok",
@@ -568,3 +571,4 @@ def test_claim_foreign_client_gets_result_after_store(db):
         site_check.store(s, a, first.slot, {"status": "ok", "engine": {"value": "tilda"}})
     got = _claim(b)
     assert got.kind == "cached" and got.view["engine"] == {"value": "tilda"}
+

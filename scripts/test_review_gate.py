@@ -689,6 +689,351 @@ class CarryTest(unittest.TestCase):
         self.assertEqual(self.state(c, self.api())[0], "pending")  # роль «сломай» без вердикта на новом head
 
 
+class TestOnlyChangeTest(unittest.TestCase):
+    """Средний уровень по содержанию для правок обычных тестов (REVIEW-TIERS §1в)."""
+
+    PATH = "app/tests/test_mail.py"
+    PATCH = "@@ -1,3 +1,3 @@ def test_a():\n x = 1\n-    assert x == 1\n+    assert x == 1, 'имя'"
+
+    def f(self, name=PATH, patch=PATCH, status="modified", **kw):
+        return {"filename": name, "status": status, "patch": patch, **kw}
+
+    def test_plain_test_edit(self):
+        self.assertTrue(g.test_only_change(self.f()))
+        self.assertTrue(g.test_only_change(self.f(status="added", patch="@@ -0,0 +1,2 @@\n+def test_b():\n+    assert 1")))
+        self.assertTrue(g.test_only_change(self.f(name="web/src/auth/Login.test.tsx", patch="@@ -1 +1 @@\n-expect(a)\n+expect(b)")))
+
+    def test_other_files_are_not_tests(self):
+        for name in ("app/tests/conftest.py", "app/tests/helpers.py", "app/tests/sub/test_mail.py", "app/echo_api/mail.py",
+                     "scripts/test_review_gate.py", "ops/test-echo-ctl.sh", "web/e2e/run.mjs", "web/e2e/shards.test.mjs",
+                     "web/src/test-setup.ts", "web/src/auth/Login.tsx", "app/tests/../echo_api/test_mail.py", ""):
+            self.assertFalse(g.test_only_change(self.f(name=name)), name)
+
+    def test_guard_tests_stay_full(self):
+        for name in ("app/tests/test_google_whitelist.py", "app/tests/test_isolation_clients.py", "app/tests/test_admin_totp_attacks.py",
+                     "app/tests/test_work_access.py", "app/tests/test_gh_guard.py", "web/src/roles.test.ts"):
+            self.assertFalse(g.test_only_change(self.f(name=name)), name)
+
+    def test_weakening_is_not_medium(self):
+        for patch in ("@@ -1,2 +1 @@\n-    assert a\n-    assert b\n+    assert a", "@@ -1 +0,0 @@\n-    assert a",
+                      "@@ -1 +1 @@\n-def test_a():\n+def helper_a():", "@@ -1 +1,2 @@\n+@pytest.mark.skipif(True)\n+    assert a",
+                      "@@ -1 +1,2 @@\n+    pytest.skip('x')\n+    assert a", "@@ -1 +1 @@\n+@pytest.mark.xfail", "@@ -1 +1 @@\n+it.only('x')",
+                      "@@ -1 +1 @@\n+  it.skip('x', f)", "@@ -1 +1 @@\n+  xit('x', f)", "@@ -1 +1 @@\n+// @ts-ignore",
+                      "@@ -1 +1,2 @@\n+    (\"/api/admin/x\", \"GET\"),\n+    assert a",
+                      "@@ -1,2 +1 @@\n-    (\"/api/admin/x\", \"DELETE\"),\n+    assert a", "@@ -1 +1 @@\n x"):
+            self.assertFalse(g.test_only_change(self.f(patch=patch)), patch)
+
+    def test_status_rename_and_missing_patch(self):
+        self.assertFalse(g.test_only_change(self.f(status="removed")))
+        self.assertFalse(g.test_only_change(self.f(status="renamed", previous_filename="app/tests/test_x.py")))
+        self.assertFalse(g.test_only_change(self.f(patch=None)))
+
+    def level(self, *entries, body="Уровень приемки: средний", kind="file", comments=()):
+        api = FakeApi({"/repos/o/r/contents/%s" % e["filename"]: {"type": kind, "path": e["filename"]} for e in entries})
+        commits = [{"sha": HEAD, "commit": {"message": "x"}}]
+        return g.Gate(api, pr_data(body), list(entries), commits, list(comments)).level()[0]
+
+    def test_gate_level(self):
+        doc = {"filename": "docs/X.md", "status": "modified", "patch": "@@ -1 +1 @@\n-a\n+b"}
+        self.assertEqual(self.level(self.f(), doc), "средний")
+        self.assertEqual(self.level(self.f(), body="Уровень приемки: легкий"), "средний")
+        self.assertEqual(self.level(self.f(), body=""), "полный")  # уровень называет автор
+        self.assertEqual(self.level(self.f(), self.f(name="app/echo_api/mail.py")), "полный")
+        self.assertEqual(self.level(self.f(), kind="symlink"), "полный")
+        self.assertEqual(self.level(self.f(), comments=[verdict_comment(1, "сломай", level="полный")]), "полный")
+
+
+M1, FORK, FORK2 = "c" * 40, "d" * 40, "e" * 40
+
+
+def pr_api(changes, compares=None, files_at_head=()):
+    """API с деревьями: changes[sha] = (общий предок, {путь: blob на sha}); у предков каждый путь есть с blob base-<предок>."""
+    paths = {p for _, new in changes.values() for p in new}
+    resp = {}
+    for sha, (fork, new) in changes.items():
+        resp["/repos/o/r/compare/main...%s" % sha] = {"merge_base_commit": {"sha": fork}}
+        base = {p: "base" for p in paths}
+        for key, blobs in ((fork, base), (sha, {**base, **new})):
+            resp["/repos/o/r/git/trees/%s" % key] = {"truncated": False, "tree": [
+                {"path": p, "mode": "100644", "sha": b, "type": "blob"} for p, b in blobs.items()]}
+    for (old, new), entries in (compares or {}).items():
+        resp["/repos/o/r/compare/%s...%s" % (old, new)] = {"status": "ahead", "files": entries}
+    for p in files_at_head:
+        resp["/repos/o/r/contents/%s" % p] = {"type": "file", "path": p}
+    return FakeApi(resp)
+
+
+def commit(sha, *parents):
+    return {"sha": sha, "commit": {"message": "x\nhttps://claude.ai/code/%s" % AUTHOR}, "parents": [{"sha": p} for p in parents]}
+
+
+class SameChangeTest(unittest.TestCase):
+    """У8: после слияния main без правок самого PR вердикты прежнего head действуют."""
+
+    SRC = "app/echo_api/mail.py"
+    COMMITS = [commit(OLD, FORK), commit(HEAD, OLD, FORK2)]
+
+    def both(self, head=OLD):
+        return [verdict_comment(1, "документы", head=head, session=S1), verdict_comment(2, "сломай", head=head, session=S2)]
+
+    def run_gate(self, comments, old=None, new=None, commits=None, api=None, paths=None, forks=(FORK, FORK2)):
+        api = api or pr_api({OLD: (forks[0], old or {self.SRC: "v1"}), HEAD: (forks[1], new or {self.SRC: "v1"})})
+        return gate(comments, paths=paths or (self.SRC,), commits=commits or self.COMMITS, api=api).evaluate()
+
+    def test_merge_of_main_keeps_verdicts(self):
+        res = self.run_gate(self.both())
+        self.assertEqual(res.state, "success", res)
+        self.assertTrue(any("то же изменение на %s" % OLD[:7] in x for x in res.lines))
+
+    def test_changed_file_needs_new_verdicts(self):
+        self.assertEqual(self.run_gate(self.both(), new={self.SRC: "v2"}).state, "pending")
+        self.assertEqual(self.run_gate(self.both(), new={self.SRC: "v1", "app/echo_api/x.py": "n"}).state, "pending")
+        self.assertEqual(self.run_gate(self.both(), old={self.SRC: "v1", "app/echo_api/x.py": "n"}).state, "pending")
+
+    def test_main_edit_dropped_in_merge_is_a_change(self):
+        """main правил тот же файл, при слиянии оставили версию PR: файл на head прежний, но PR отменяет правку main."""
+        api = pr_api({OLD: (FORK, {self.SRC: "v1"}), HEAD: (FORK2, {self.SRC: "v1"})})
+        api.responses["/repos/o/r/git/trees/%s" % FORK2]["tree"][0]["sha"] = "main2"
+        self.assertEqual(self.run_gate(self.both(), api=api).state, "pending")
+
+    def test_mode_change_is_a_change(self):
+        api = pr_api({OLD: (FORK, {self.SRC: "v1"}), HEAD: (FORK2, {self.SRC: "v1"})})
+        api.responses["/repos/o/r/git/trees/%s" % HEAD]["tree"][0]["mode"] = "120000"
+        self.assertEqual(self.run_gate(self.both(), api=api).state, "pending")
+
+    def test_only_merges_after_old_head(self):
+        """Обычный коммит после принятого head: деревья не запрашиваются, вердикты не переносятся."""
+        api = pr_api({OLD: (FORK, {self.SRC: "v1"}), HEAD: (FORK2, {self.SRC: "v1"})})
+        res = self.run_gate(self.both(), api=api, commits=[commit(OLD, FORK), commit(M1, OLD), commit(HEAD, M1, FORK2)])
+        self.assertEqual(res.state, "pending")
+        self.assertFalse([c for c in api.calls if "/git/trees/" in c[1]])
+
+    def test_old_head_outside_pr_does_not_count(self):
+        self.assertEqual(self.run_gate(self.both(), commits=[commit(M1, FORK), commit(HEAD, M1, FORK2)]).state, "pending")
+
+    def test_api_failure_or_truncated_tree_does_not_carry(self):
+        for key in ("/repos/o/r/git/trees/%s" % OLD, "/repos/o/r/compare/main...%s" % OLD):
+            api = pr_api({OLD: (FORK, {self.SRC: "v1"}), HEAD: (FORK2, {self.SRC: "v1"})})
+            api.responses[key] = g.ApiError("x")
+            self.assertEqual(self.run_gate(self.both(), api=api).state, "pending")
+        for bad in (True, None):
+            api = pr_api({OLD: (FORK, {self.SRC: "v1"}), HEAD: (FORK2, {self.SRC: "v1"})})
+            api.responses["/repos/o/r/git/trees/%s" % HEAD]["truncated"] = bad
+            self.assertEqual(self.run_gate(self.both(), api=api).state, "pending")
+
+    def test_negative_and_raised_level_are_kept(self):
+        res = self.run_gate(self.both() + [verdict_comment(3, "сломай", "CHANGES REQUESTED", head=OLD, session=S2)])
+        self.assertEqual(res.state, "failure")
+        light = [verdict_comment(1, "документы", head=OLD, session=S1, level="полный")]
+        api = pr_api({OLD: (FORK, {"docs/X.md": "v1"}), HEAD: (FORK2, {"docs/X.md": "v1"})})
+        res = gate(light, body="Уровень приемки: легкий", commits=self.COMMITS, api=api).evaluate()
+        self.assertEqual(res.state, "pending")
+
+    def test_negative_on_new_head_wins(self):
+        self.assertEqual(self.run_gate(self.both() + [verdict_comment(4, "документы", "CHANGES REQUESTED", session=S3)]).state, "failure")
+
+    def test_migration_pr_is_reviewed_again_after_merge(self):
+        path = "app/migrations/versions/0103_x.py"
+        res = self.run_gate(self.both(), old={path: "v1"}, new={path: "v1"}, paths=(path,))
+        self.assertEqual(res.state, "pending")
+
+    def test_only_five_old_heads_are_compared(self):
+        shas = [("%02d" % i) * 20 for i in range(10, 18)]
+        commits = [commit(shas[0], FORK)] + [commit(b, a, FORK2) for a, b in zip(shas, shas[1:])]
+        api = pr_api({s: (FORK, {self.SRC: "v%d" % (s != shas[-1])}) for s in shas})
+        res = g.Gate(api, pr_data(head=shas[-1]), files(self.SRC), commits,
+                     [verdict_comment(i, "документы", head=s) for i, s in enumerate(shas[:-1], 1)])
+        self.assertEqual(res.same_heads(shas[-1]), [])
+        self.assertEqual(len([c for c in api.calls if "/compare/" in c[1]]), g.MAX_SAME_HEADS + 1)
+
+
+class DeltaTest(unittest.TestCase):
+    """У9: дельту вне ядра принимает одна сессия (строка `дельта=`), вторая роль остается за прежней."""
+
+    SRC, DOC, TEST = "app/echo_api/mail.py", "docs/X.md", "app/tests/test_mail.py"
+    COMMITS = [commit(OLD, FORK), commit(HEAD, OLD)]
+
+    def entry(self, path, patch="@@ -1 +1 @@\n-    assert a\n+    assert b", status="modified", **kw):
+        return {"filename": path, "status": status, "patch": patch, **kw}
+
+    def comments(self, role="сломай", session=S2, old=(("документы", "APPROVED", S1), ("сломай", "CHANGES REQUESTED", S2)),
+                 extra=None, verdict="APPROVED"):
+        c = [verdict_comment(i, r, v, head=OLD, session=s) for i, (r, v, s) in enumerate(old, 1)]
+        return c + [verdict_comment(9, role, verdict, session=session, extra="\nдельта=%s" % OLD if extra is None else extra)]
+
+    def run_gate(self, comments, path=DOC, entries=None, commits=None, api=None):
+        api = api or pr_api({OLD: (FORK, {self.SRC: "v1", path: "p1"}), HEAD: (FORK, {self.SRC: "v1", path: "p2"})},
+                            {(OLD, HEAD): entries if entries is not None else [self.entry(path)]}, files_at_head=(self.TEST,))
+        return gate(comments, paths=(self.SRC, path), commits=commits or self.COMMITS, api=api).evaluate()
+
+    def test_docs_and_test_delta(self):
+        for path in (self.DOC, self.TEST, "web/src/theme.css"):
+            res = self.run_gate(self.comments(), path=path)
+            self.assertEqual(res.state, "success", (path, res))
+        self.assertTrue(any("дельта с %s" % OLD[:7] in x for x in res.lines))
+
+    def test_without_delta_line_nothing_is_carried(self):
+        self.assertEqual(self.run_gate(self.comments(extra="")).state, "pending")
+
+    def test_core_file_in_delta_needs_both_roles(self):
+        for path in ("app/echo_api/x.py", "ops/x.sh", "docs/REVIEW-TIERS.md", "web/src/api/client.ts", "app/tests/conftest.py"):
+            res = self.run_gate(self.comments(), path=path)
+            self.assertEqual(res.state, "pending", path)
+            self.assertTrue(any("относится к полному уровню" in x for x in res.lines), path)
+
+    def test_weakened_test_in_delta(self):
+        self.assertEqual(self.run_gate(self.comments(), path=self.TEST, entries=[
+            self.entry(self.TEST, "@@ -1 +0,0 @@\n-    assert a")]).state, "pending")
+
+    def test_file_not_visible_in_compare(self):
+        self.assertEqual(self.run_gate(self.comments(), entries=[]).state, "pending")
+        self.assertEqual(self.run_gate(self.comments(), entries=[self.entry(self.DOC, previous_filename="ops/x.md")]).state, "pending")
+
+    def test_code_delta_is_for_the_break_role(self):
+        old = (("документы", "CHANGES REQUESTED", S1), ("сломай", "APPROVED", S2))
+        self.assertEqual(self.run_gate(self.comments("документы", S1, old)).state, "success")
+        res = self.run_gate(self.comments("документы", S1, old), path=self.TEST)
+        self.assertEqual(res.state, "pending")
+        self.assertTrue(any("роль «сломай»" in x and "не переносит" in x for x in res.lines))
+
+    def test_same_session_is_not_two(self):
+        self.assertEqual(self.run_gate(self.comments(session=S1)).state, "pending")
+
+    def test_other_role_must_have_approved_old_head(self):
+        for old in ((("документы", "CHANGES REQUESTED", S1), ("сломай", "APPROVED", S2)), (("сломай", "APPROVED", S2),)):
+            self.assertNotEqual(self.run_gate(self.comments(old=old)).state, "success")
+
+    def test_own_role_must_have_seen_old_head(self):
+        """Роль, которая прежний head не смотрела, видела бы только дельту, а не весь PR."""
+        self.assertEqual(self.run_gate(self.comments(old=(("документы", "APPROVED", S1),))).state, "pending")
+
+    def test_refusal_on_a_later_head_is_not_skipped(self):
+        commits = [commit(OLD, FORK), commit(M1, OLD), commit(HEAD, M1)]
+        refusal = verdict_comment(5, "документы", "CHANGES REQUESTED", head=M1, session=S1)
+        self.assertEqual(self.run_gate(self.comments(), commits=commits).state, "success")
+        self.assertEqual(self.run_gate(self.comments() + [refusal], commits=commits).state, "pending")
+
+    def test_refusal_or_withdrawal_on_new_head(self):
+        self.assertEqual(self.run_gate(self.comments() + [verdict_comment(3, "документы", "CHANGES REQUESTED", session=S1)]).state, "failure")
+        self.assertEqual(self.run_gate(self.comments(verdict="INCOMPLETE")).state, "pending")
+        later = [verdict_comment(11, "сломай", "INCOMPLETE", session=S2), verdict_comment(12, "сломай", session=S3)]
+        self.assertEqual(self.run_gate(self.comments() + later).state, "pending")
+
+    def test_two_delta_lines_or_foreign_head(self):
+        self.assertEqual(self.run_gate(self.comments(extra="\nдельта=%s\nдельта=%s" % (OLD, M1))).state, "pending")
+        self.assertEqual(self.run_gate(self.comments(extra="\nдельта=%s" % M1)).state, "pending")
+
+    def test_compare_failure_or_diverged(self):
+        for answer in (g.ApiError("x"), {"status": "diverged", "files": [self.entry(self.DOC)]}):
+            api = pr_api({OLD: (FORK, {self.SRC: "v1", self.DOC: "p1"}), HEAD: (FORK, {self.SRC: "v1", self.DOC: "p2"})})
+            api.responses["/repos/o/r/compare/%s...%s" % (OLD, HEAD)] = answer
+            self.assertEqual(self.run_gate(self.comments(), api=api).state, "pending")
+
+    def test_head_that_left_the_pr(self):
+        """Данные прежнего head API отдает, но в коммитах PR его нет (ветку переписали): вердикты с него не действуют."""
+        self.assertEqual(self.run_gate(self.comments(), commits=[commit(HEAD, FORK)]).state, "pending")
+
+    def test_symlink_and_too_many_files(self):
+        api = pr_api({OLD: (FORK, {self.TEST: "p1"}), HEAD: (FORK, {self.TEST: "p2"})}, {(OLD, HEAD): [self.entry(self.TEST)]})
+        api.responses["/repos/o/r/contents/%s" % self.TEST] = {"type": "symlink", "path": self.TEST}
+        self.assertEqual(self.run_gate(self.comments(), path=self.TEST, api=api).state, "pending")
+        many = ["docs/f%d.md" % i for i in range(g.MAX_CARRY_FILES + 1)]
+        api = pr_api({OLD: (FORK, {p: "1" for p in many}), HEAD: (FORK, {p: "2" for p in many})},
+                     {(OLD, HEAD): [self.entry(p) for p in many]})
+        self.assertEqual(self.run_gate(self.comments(), api=api).state, "pending")
+
+    def test_raised_level_of_old_head_is_kept(self):
+        c = [verdict_comment(1, "документы", head=OLD, session=S1, level="полный"), verdict_comment(2, "сломай", head=OLD, session=S1),
+             verdict_comment(9, "сломай", session=S2, extra="\nдельта=%s" % OLD)]
+        api = pr_api({OLD: (FORK, {self.DOC: "p1"}), HEAD: (FORK, {self.DOC: "p2"})}, {(OLD, HEAD): [self.entry(self.DOC)]})
+        gt = gate(c, body="Уровень приемки: легкий", commits=self.COMMITS, api=api)
+        self.assertEqual(gt.level()[0], "полный")
+        self.assertEqual(gt.evaluate().state, "success")
+
+    def test_delta_then_merge_of_main(self):
+        api = pr_api({OLD: (FORK, {self.SRC: "v1", self.DOC: "p1"}), M1: (FORK, {self.SRC: "v1", self.DOC: "p2"}),
+                      HEAD: (FORK2, {self.SRC: "v1", self.DOC: "p2"})}, {(OLD, M1): [self.entry(self.DOC)]})
+        c = self.comments()
+        c[-1] = verdict_comment(9, "сломай", head=M1, session=S2, extra="\nдельта=%s" % OLD)
+        res = self.run_gate(c, api=api, commits=[commit(OLD, FORK), commit(M1, OLD), commit(HEAD, M1, FORK2)])
+        self.assertEqual(res.state, "success", res)
+
+
+class CodexTest(unittest.TestCase):
+    """Вердикты Codex: одна из ролей и только на PR Claude."""
+
+    def codex(self, cid, role, verdict="APPROVED", session="codex-break-1213-20261221", **kw):
+        return {**verdict_comment(cid, role, verdict, session=session, **kw), "performed_via_github_app": {"slug": g.CODEX_APP_SLUG}}
+
+    def run_gate(self, comments, ref="claude/x", commits=None, body=None):
+        pr = pr_data(body) if body else pr_data()
+        pr["head"]["ref"] = ref
+        return gate(comments, pr=pr, commits=commits).evaluate()
+
+    def test_one_role_by_codex(self):
+        self.assertEqual(self.run_gate([self.codex(1, "сломай"), verdict_comment(2, "документы")]).state, "success")
+
+    def test_two_roles_by_codex_are_not_enough(self):
+        res = self.run_gate([self.codex(1, "сломай"), self.codex(2, "документы", session="codex-docs-1213-20261221")])
+        self.assertEqual(res.state, "pending")
+        self.assertTrue(any("только сессии Codex" in x for x in res.lines))
+        for level in ("легкий", "средний"):
+            res = self.run_gate([self.codex(1, "сломай"), self.codex(2, "документы", session="session_codex_docs")], body="Уровень приемки: " + level)
+            self.assertEqual(res.state, "pending", level)
+
+    def test_codex_after_claude_does_not_cancel_claude(self):
+        c = [verdict_comment(1, "сломай", session=S1), verdict_comment(2, "документы", session=S2),
+             self.codex(3, "сломай"), self.codex(4, "документы", session="codex-docs-1213-20261221")]
+        self.assertEqual(self.run_gate(c).state, "success")
+        self.assertEqual(self.run_gate([self.codex(1, "сломай"), verdict_comment(2, "сломай"), verdict_comment(3, "документы")]).state, "success")
+
+    def test_codex_refusal_counts(self):
+        both = [verdict_comment(1, "сломай", session=S1), verdict_comment(2, "документы", session=S2)]
+        self.assertEqual(self.run_gate(both + [self.codex(3, "сломай", "CHANGES REQUESTED")]).state, "failure")
+        self.assertEqual(self.run_gate(both + [self.codex(3, "сломай", "CHANGES REQUESTED"), self.codex(4, "сломай"),
+                                               self.codex(5, "документы", session="codex-docs-1213-20261221")]).state, "success")
+        self.assertEqual(self.run_gate(both[:1] + [self.codex(3, "сломай", "CHANGES REQUESTED"), self.codex(4, "сломай"),
+                                                   self.codex(5, "документы", session="codex-docs-1213-20261221")]).state, "pending")
+
+    def test_not_counted_on_codex_pr(self):
+        c = [self.codex(1, "сломай"), verdict_comment(2, "документы")]
+        for ref in ("codex/x", "chatgpt/x", "x/claude/", ""):
+            self.assertEqual(self.run_gate(c, ref=ref).state, "pending", ref)
+        for extra in ({"author": {"login": "chatgpt-codex-connector[bot]"}}, {"commit": {"message": "x", "author": {"name": "Codex"}}},
+                      {"commit": {"message": "x\n\nCo-authored-by: Codex <a@b.c>"}}):
+            self.assertEqual(self.run_gate(c, commits=[{"sha": HEAD, "commit": {"message": "x"}, **extra}]).state, "pending", extra)
+
+    def test_session_forms(self):
+        for line in ("session=codex-break-1213-20261221", "session=session_codex_docs1215", "batch=1124-e5 session=b28729e6-de50-42d1-b406-36caf8859816"):
+            v = g.parse_verdict(self.codex(1, "сломай", session=None, extra="\n" + line))
+            self.assertTrue(v.session and v.codex, line)
+            self.assertIsNone(g.parse_verdict(verdict_comment(1, "сломай", session=None, extra="\n" + line)).session, line)
+        for line in ("session=<номер сессии>", "session=abc", "session=codex-break-1213 и еще"):
+            self.assertIsNone(g.parse_verdict(self.codex(1, "сломай", session=None, extra="\n" + line)).session, line)
+
+    def test_codex_cannot_carry(self):
+        v = g.parse_verdict(self.codex(1, "сломай", extra="\nдельта=%s" % OLD))
+        self.assertIsNone(v.delta_from)
+        self.assertIsNone(g.parse_verdict(self.codex(1, "координатор")))
+
+
+class HintTest(unittest.TestCase):
+    def test_hint_is_a_valid_header_when_everything_is_named(self):
+        c = verdict_comment(1, "x", header="Проверка 1 из 2 | head %s | роль: документы | вердикт: APPROVED | уровень: полный" % HEAD)
+        want = "Проверка | head %s | уровень: полный | роль: «документы» | вердикт: APPROVED" % HEAD
+        self.assertEqual(g.header_hint(c), want)
+        self.assertTrue(g.HEADER.match(want))
+        res = gate([c]).evaluate()
+        self.assertTrue(any(want in x for x in res.lines))
+        self.assertIn("есть вердикт не по форме", res.title)
+        self.assertLessEqual(len(res.title), g.STATUS_DESCRIPTION_MAX)
+
+    def test_unknown_parts_are_named(self):
+        c = verdict_comment(1, "x", header="## Приемка (head 07ef3b2) APPROVED")
+        self.assertEqual(g.header_hint(c), "Проверка | head <полный SHA> | роль: <«сломай» или «документы»> | вердикт: APPROVED")
+        self.assertNotIn("не по форме", gate([c]).evaluate().title)  # про другой head
+
+
 class ApiTest(unittest.TestCase):
     def test_pages_are_all_read_and_too_many_is_an_error(self):
         api = g.Api("t", repo="o/r")

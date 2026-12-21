@@ -8,7 +8,9 @@
 
 Что это и чем не является. Ворота проверяют форму вердиктов (правило У6 и форму переноса по У4): на текущем head есть
 вердикты нужных ролей от разных сессий, сессии не из сессий автора, нет более нового отрицательного вердикта, уровень
-не ниже границы по путям файлов, у PR с миграцией main не изменил app/migrations после ответвления. Готовность к
+не ниже границы по путям файлов, у PR с миграцией main не изменил app/migrations после ответвления. Вердикты прежнего
+head действуют на новом, если само изменение PR не поменялось (влит только main) или одна сессия приняла дельту вне ядра
+(строка `дельта=`), см. Gate.same_heads и Gate.delta_error. Готовность к
 приемке (У1), номера (У2) и свежесть ветки (У7) остаются за людьми. Ворота не доказывают независимость: все
 комментарии пишет одна учетная запись, как и раньше; они убирают случайные ошибки (вердикт на старом SHA, одна роль из
 двух), а не злонамеренного участника.
@@ -40,7 +42,9 @@ TRUSTED_LOGINS = frozenset({"bogdan0dzuba"})
 TRUSTED_ASSOCIATIONS = frozenset({"OWNER", "MEMBER", "COLLABORATOR"})
 # Комментарии агентов приходят от имени пользователя через приложение GitHub «Claude» (user-to-server); отметка
 # performed_via_github_app у них slug=claude (проверено на PR 685). Комментарий другого приложения не засчитывается.
-TRUSTED_APP_SLUGS = frozenset({"claude"})
+CODEX_APP_SLUG = "chatgpt-codex-connector"  # Codex: вердикт годится как одна из ролей и только на PR Claude (Gate.codex_ok)
+TRUSTED_APP_SLUGS = frozenset({"claude", CODEX_APP_SLUG})
+CLAUDE_BRANCH = "claude/"
 ROLES = ("сломай", "документы")
 CARRY_ROLE = "координатор"  # перенос вердиктов на head, где изменился только номер решения (У4, раздел 8)
 BOTH = "обе"  # составная роль «документы»+«сломай» легкого и среднего уровней (REVIEW-TIERS §1, §1а)
@@ -49,6 +53,7 @@ RANK = {name: i for i, name in enumerate(LEVELS)}
 APPROVED, CHANGES, INCOMPLETE = "APPROVED", "CHANGES REQUESTED", "INCOMPLETE"
 MAX_CARRY_DEPTH = 4
 MAX_CARRY_FILES = 100
+MAX_SAME_HEADS = 5  # прежних head, чье изменение сверяется с текущим (по три запроса к API на каждый)
 MAX_PAGES = 30
 
 SHA = r"[0-9a-fA-F]{40}"
@@ -58,6 +63,9 @@ HEADER = re.compile(
     r" \| вердикт: (APPROVED|CHANGES REQUESTED|INCOMPLETE)[ \t]*$"
 )
 SESSION_LINE = re.compile(r"^session=(session_[0-9A-Za-z]{8,})(?![0-9A-Za-z])", re.IGNORECASE)
+# Codex пишет номер сессии по-своему: `session=codex-break-1213-...`, `session=session_codex_...`, `batch=... session=<uuid>`
+CODEX_SESSION_LINE = re.compile(r"^(?:batch=\S+[ \t]+)?session=([0-9A-Za-z][0-9A-Za-z_\-]{7,})[ \t]*$", re.IGNORECASE)
+DELTA_LINE = re.compile(r"^дельта=(" + SHA + r")[ \t]*$")
 CARRY_LINE = re.compile(r"^перенос=(" + SHA + r")[ \t]*$")
 NUMBER_LINE = re.compile(r"^номер=(\d{3})->(\d{3})[ \t]*$")
 SESSION_URL = re.compile(r"claude\.ai/code/(session_[0-9A-Za-z]{8,})", re.IGNORECASE)
@@ -68,7 +76,7 @@ SESSION_URL = re.compile(r"claude\.ai/code/(session_[0-9A-Za-z]{8,})", re.IGNORE
 # чувствительный экран по имени, функцию, чей результат уходит наружу, и ослабление теста уровень по пути не определит,
 # это по-прежнему проверяют приемщик и поле «Уровень приемки».
 FULL_FILES = frozenset({
-    "AGENTS.md", "CLAUDE.md", "docs/COORDINATOR.md", "docs/COORDINATION.md", "docs/REVIEW-TIERS.md",
+    "AGENTS.md", "CLAUDE.md", "REVIEW.md", "docs/COORDINATOR.md", "docs/COORDINATION.md", "docs/REVIEW-TIERS.md",
     "docs/DEPLOY-SECURITY.md", "app/pyproject.toml", "app/requirements.in", "app/requirements.lock",
     "web/src/test-setup.ts",
     # документы о доступах, ключах, входе, удалении и копиях (REVIEW-TIERS §1 п. 3 и раздел 2)
@@ -123,6 +131,17 @@ ASSET_VERSION = re.compile(
     r"(\d{1,6})(?=['\"&#)\s>]|$)")
 MAX_VERSION_LINES = 20
 MAX_REGULAR_CHECKS = 30  # проверок режима файла (запросов к API) на один PR; больше файлов: полный уровень
+# Средний уровень по СОДЕРЖАНИЮ для файлов тестов (REVIEW-TIERS §1в): тест не попадает на сервер и в кабинет, риск у него
+# один: ослабить проверку. Файл средний, если patch не убирает проверки и тесты, не пропускает их и не трогает таблицы
+# доступа. Тесты-сторожа (белые списки, изоляция, доступы) и обвязка (conftest, helpers, e2e) остаются полными.
+TEST_FILE = re.compile(r"^(?:app/tests/test_[A-Za-z0-9_]+\.py|web/src/(?:[A-Za-z0-9_\-]+/)*[A-Za-z0-9_\-]+\.test\.tsx?)$")
+GUARD_TEST = re.compile(r"whitelist|allowlist|isolation|attack|access|guard|gate|scope|roles?(?![a-z])", re.IGNORECASE)
+TEST_ASSERT = re.compile(r"\bassert\b|\bassert_\w+|\bexpect\s*\(|\bpytest\.raises\b|\.toThrow\b")
+TEST_CASE = re.compile(r"\bdef test_|(?<![\w.])(?:it|test)(?:\.each)?\s*\(")
+TEST_WEAKENING = re.compile(
+    r"\bskip(?:if|_module)?\b|\bskipIf\b|\brunIf\b|\bxfail\b|\bimportorskip\b|\.only\b|\.todo\b|\.fails\b|\bx(?:it|describe)\b"
+    r"|\b__test__\b|\bcollect_ignore\b|\bpytestmark\b|\beslint-disable|@ts-(?:ignore|nocheck|expect-error)", re.IGNORECASE)
+TEST_ROUTE_TABLE = re.compile(r"[\"']/[^\"']*[\"']\s*,\s*[\"'](?:GET|POST|PUT|PATCH|DELETE)[\"']")
 
 
 def path_floor(path: str) -> str:
@@ -151,12 +170,14 @@ def path_floor(path: str) -> str:
     return "полный"
 
 
-def floor_level(paths: list[str], light: frozenset | set = frozenset()) -> str:
-    """Нижняя граница по всем файлам PR; пустой список (список файлов не получен) это полный. light: пути, которые по
-    содержанию изменения признаны статическими ресурсами (static_asset_change) и получают легкий уровень."""
+def floor_level(paths: list[str], light: frozenset | set = frozenset(), medium: frozenset | set = frozenset()) -> str:
+    """Нижняя граница по всем файлам PR; пустой список (список файлов не получен) это полный. light и medium: пути,
+    которые по содержанию изменения признаны статическими ресурсами (static_asset_change, легкий уровень) и тестами без
+    ослабления (test_only_change, средний уровень)."""
     if not paths:
         return "полный"
-    return max(("легкий" if p in light else path_floor(p) for p in paths), key=RANK.__getitem__)
+    return max(("легкий" if p in light else "средний" if p in medium and path_floor(p) == "полный" else path_floor(p)
+                for p in paths), key=RANK.__getitem__)
 
 
 def _split_versions(line: str) -> tuple[list[str], list[int]] | None:
@@ -232,6 +253,23 @@ def static_asset_change(f: dict) -> bool:
             and version_bump_only(f["patch"]))
 
 
+def test_only_change(f: dict) -> bool:
+    """Один файл PR (запись API pulls/files или compare) это правка обычного теста, которая его не ослабляет: файл
+    добавлен или изменен, patch есть, проверок и тестов не стало меньше, нет пропусков, таблицы «маршрут, метод» не
+    тронуты. Ослабление без этих признаков (`== 5` на `>= 0`) машина не видит: его ищет приемщик."""
+    name, patch = f.get("filename") or "", f.get("patch")
+    if (f.get("previous_filename") or f.get("status") not in ("added", "modified") or not isinstance(patch, str)
+            or not TEST_FILE.match(name) or path_floor(name) != "полный" or GUARD_TEST.search(name.rsplit("/", 1)[-1])):
+        return False
+    lines = patch.split("\n")
+    gone = [x[1:] for x in lines if x.startswith("-")]
+    came = [x[1:] for x in lines if x.startswith("+")]
+    if not came or any(TEST_WEAKENING.search(x) for x in came) or any(TEST_ROUTE_TABLE.search(x) for x in gone + came):
+        return False
+    return all(sum(len(pat.findall(x)) for x in gone) <= sum(len(pat.findall(x)) for x in came)
+               for pat in (TEST_ASSERT, TEST_CASE))
+
+
 def _t(value: str) -> str:
     return value.replace("Z", "+00:00")
 
@@ -280,11 +318,17 @@ class Verdict:
     session: str | None
     carry_from: str | None = None
     number: tuple[int, int] | None = None
+    delta_from: str | None = None  # строка `дельта=`: прежний head, с которого сессия посмотрела изменения
+    codex: bool = False
 
     @property
     def order(self) -> tuple:
         # при равном времени отрицательный вердикт считается более поздним
         return (self.time, 1 if self.verdict == CHANGES else 0, self.cid)
+
+
+def is_codex(comment: dict) -> bool:
+    return (comment.get("performed_via_github_app") or {}).get("slug") == CODEX_APP_SLUG
 
 
 def is_trusted(comment: dict) -> bool:
@@ -308,12 +352,17 @@ def parse_verdict(comment: dict) -> Verdict | None:
     m = HEADER.match(lines[0])
     if not m:
         return None
-    sessions, carries, numbers = set(), set(), set()
+    codex = is_codex(comment)
+    if codex and m.group(5) == CARRY_ROLE:
+        return None  # перенос вердиктов делает координатор Claude
+    sessions, carries, numbers, deltas = set(), set(), set(), set()
     for line in lines[1:12]:
         if not line.strip():
             break
-        if s := SESSION_LINE.match(line):
+        if s := (CODEX_SESSION_LINE if codex else SESSION_LINE).match(line):
             sessions.add(s.group(1).lower())
+        elif d := DELTA_LINE.match(line):
+            deltas.add(d.group(1).lower())
         elif c := CARRY_LINE.match(line):
             carries.add(c.group(1).lower())
         elif n := NUMBER_LINE.match(line):
@@ -324,14 +373,30 @@ def parse_verdict(comment: dict) -> Verdict | None:
             return None  # составная роль только «документы»+«сломай» в любом порядке
         role = BOTH
     level = {"облегченный": "легкий"}.get(m.group(4), m.group(4))
-    # две разные строки session=, перенос= или номер= в одном вердикте не засчитываются: нельзя выбрать удобную
+    # две разные строки session=, перенос=, номер= или дельта= в одном вердикте не засчитываются: нельзя выбрать удобную
     return Verdict(
         cid=int(comment["id"]), time=_t(str(comment.get("updated_at") or comment.get("created_at") or "")),
         head=m.group(3).lower(), role=role, verdict=m.group(7), level=level,
         session=next(iter(sessions)) if len(sessions) == 1 else None,
         carry_from=next(iter(carries)) if len(carries) == 1 else None,
         number=next(iter(numbers)) if len(numbers) == 1 else None,
+        delta_from=next(iter(deltas)) if len(deltas) == 1 and not codex else None, codex=codex,
     )
+
+
+def header_hint(comment: dict) -> str:
+    """Как должна выглядеть первая строка вердикта, который не разобран: из комментария берется то, что в нем нашлось."""
+    first = (comment.get("body") or "").split("\n", 1)[0]
+    low = first.lower()
+    sha = re.search(r"(?<![0-9a-fA-F])" + SHA + r"(?![0-9a-fA-F])", first)
+    roles = [r for r in ("сломай", "документы") if r in low]
+    verdicts = {v for v in (APPROVED, CHANGES, INCOMPLETE) if v in first}
+    level = _levels_in(low.split("уровень", 1)[1].split("|", 1)[0]) if "уровень" in low else set()
+    return "Проверка | head %s%s | роль: %s | вердикт: %s" % (
+        sha.group(0).lower() if sha else "<полный SHA>",
+        " | уровень: %s" % next(iter(level)) if len(level) == 1 else "",
+        "«%s»" % roles[0] if len(roles) == 1 else "<«сломай» или «документы»>",
+        next(iter(verdicts)) if len(verdicts) == 1 else "<%s, %s или %s>" % (APPROVED, CHANGES, INCOMPLETE))
 
 
 def author_sessions(pr: dict, commits: list[dict]) -> set[str]:
@@ -410,7 +475,12 @@ class Role:
     verdict: str  # APPROVED или CHANGES REQUESTED: последний решающий вердикт роли
     session: str | None
     order: tuple
-    via: str  # "прямой" или «перенос с <sha7>»
+    via: str  # "прямой", «перенос с <sha7>», «то же изменение на <sha7>» или «дельта с <sha7>»
+    codex: bool = False
+    alt: "Role | None" = None  # APPROVED другого поставщика (Claude или Codex) после последнего отказа роли
+
+    def options(self) -> list["Role"]:
+        return [self] + ([self.alt] if self.alt else [])
 
 
 class Gate:
@@ -425,18 +495,33 @@ class Gate:
         cand = [f["filename"] for f in files if static_asset_change(f)]
         self.light_paths = frozenset(cand) if len(cand) <= MAX_REGULAR_CHECKS and all(
             self.regular_file(n) for n in cand) else frozenset()
+        tests = [f["filename"] for f in files if test_only_change(f)]
+        # режим файла запрашивается, только если остальные файлы PR не держат полный уровень: иначе ответ ничего не меняет
+        self.medium_paths = frozenset(tests) if (
+            len(tests) <= MAX_REGULAR_CHECKS and floor_level(self.paths, self.light_paths, set(tests)) != "полный"
+            and all(self.regular_file(n) for n in tests)) else frozenset()
         # API отдает не больше 3000 файлов: если список короче числа файлов PR, часть путей не видна, уровень полный
         self.files_complete = len(files) == pr.get("changed_files", len(files))
+        self.commits = commits
         self.commit_shas = {c["sha"].lower() for c in commits}
         self.author = author_sessions(pr, commits)
-        verdicts = [v for v in (parse_verdict(c) for c in comments) if v]
         self.notes: list[str] = []
-        near = [c["id"] for c in comments if is_trusted(c) and parse_verdict(c) is None
+        if not self.codex_ok(pr, commits) and any(is_codex(c) for c in comments):
+            comments = [c for c in comments if not is_codex(c)]
+            self.notes.append("вердикты Codex не засчитываются: это не PR Claude (ветка %s, без коммитов Codex)" % CLAUDE_BRANCH)
+        verdicts = [v for v in (parse_verdict(c) for c in comments) if v]
+        near = [c for c in comments if is_trusted(c) and parse_verdict(c) is None
                 and NEAR_MISS.search((c.get("body") or "").split("\n", 1)[0][:400])]
+        self.near = any(self.head[:7] in (c.get("body") or "").split("\n", 1)[0].lower() for c in near)
         if near:
             self.notes.append("похожи на вердикт, но первая строка не по шаблону COORDINATION §3 (полный SHA, роль, вердикт), "
-                              "не засчитаны: комментарии %s" % ", ".join(str(i) for i in near[-5:]))
+                              "не засчитаны: комментарии %s" % ", ".join(str(c["id"]) for c in near[-5:]))
+            self.notes += ["комментарий %s: первая строка должна быть `%s`, вторая `session=<номер сессии>`" % (
+                c["id"], header_hint(c)) for c in near[-5:]]
         self._carries: dict[str, list] = {}
+        self._same: dict[str, list[str]] = {}
+        self._changes: dict[str, tuple[str, dict] | None] = {}
+        self._deltas: dict[tuple, str | None] = {}
         self.verdicts = []
         for v in verdicts:
             if not v.session:
@@ -445,6 +530,21 @@ class Gate:
                 self.notes.append("вердикт %d от сессии автора PR: не засчитан (самоприемка запрещена)" % v.cid)
             else:
                 self.verdicts.append(v)
+
+    @staticmethod
+    def codex_ok(pr: dict, commits: list[dict]) -> bool:
+        """Codex может принимать этот PR: ветка Claude и ни одного коммита Codex. На своих PR Codex не засчитывается:
+        номер сессии он придумывает сам, и отличить автора от приемщика нельзя."""
+        if not str((pr.get("head") or {}).get("ref") or "").startswith(CLAUDE_BRANCH):
+            return False
+        for c in commits:
+            commit = c.get("commit") or {}
+            who = [str((x or {}).get(k) or "") for x in (commit.get("author"), commit.get("committer"), c.get("author"),
+                                                         c.get("committer")) for k in ("name", "email", "login")]
+            trailers = re.findall(r"(?im)^co-authored-by:.*$", commit.get("message") or "")
+            if re.search(r"codex|chatgpt|openai", " ".join(who + trailers), re.IGNORECASE):
+                return False
+        return True
 
     def regular_file(self, path: str) -> bool:
         """Файл на head PR это обычный файл (`type: file` в contents API), а не симлинк, каталог или подмодуль. Любой
@@ -460,7 +560,7 @@ class Gate:
 
     # --- уровень
     def level(self) -> tuple[str, list[str]]:
-        floor = floor_level(self.paths, self.light_paths) if self.files_complete else "полный"
+        floor = floor_level(self.paths, self.light_paths, self.medium_paths) if self.files_complete else "полный"
         declared = body_level(self.pr.get("body"))
         heads = set(self.lineage(self.head))
         raised = [v.level for v in self.verdicts if v.head in heads and v.level]
@@ -472,6 +572,10 @@ class Gate:
         if lifted and self.files_complete:
             info.append("легкий по содержанию (только статические ресурсы, §1б): %s" % ", ".join(lifted[:10])
                         + (" и еще %d" % (len(lifted) - 10) if len(lifted) > 10 else ""))
+        if self.medium_paths and self.files_complete:
+            tests = sorted(self.medium_paths)
+            info.append("средний по содержанию (только тесты без ослабления, §1в): %s" % ", ".join(tests[:10])
+                        + (" и еще %d" % (len(tests) - 10) if len(tests) > 10 else ""))
         return level, info
 
     # --- принятые переносы и роли на SHA
@@ -491,34 +595,165 @@ class Gate:
 
     def lineage(self, sha: str, depth: int = 0) -> list[str]:
         """sha и все прежние head, с которых вердикты перенесены на него (уровень, повышенный приемщиком, переносится тоже)."""
-        heads = [sha]
+        heads = [sha] + self.same_heads(sha)
         if depth < MAX_CARRY_DEPTH:
-            for _, old in self.carries_at(sha):
-                heads += self.lineage(old, depth + 1)
+            for h in tuple(heads):
+                olds = [old for _, old in self.carries_at(h)]
+                olds += [v.delta_from for v in self.verdicts if v.head == h and self.delta_ok(v)]
+                for old in olds:
+                    heads += self.lineage(old, depth + 1)
         return heads
+
+    # --- само изменение PR на разных head (REVIEW-TIERS раздел 6, У8 и У9)
+    def tree(self, sha: str) -> dict[str, tuple]:
+        data = self.api.get("/repos/%s/git/trees/%s" % (self.api.repo, sha), {"recursive": "1"})
+        if data.get("truncated") is not False:
+            raise ApiError("дерево %s получено не целиком" % sha[:7])
+        return {e["path"]: (e["mode"], e["sha"]) for e in data["tree"] if e["type"] != "tree"}
+
+    def change(self, sha: str) -> tuple[str, dict] | None:
+        """Изменение PR на этом head: общий предок с main и для каждого файла пара (было в предке, стало на head) из
+        режима и blob. Пара, а не только «стало»: если main тоже правил файл, а при слиянии оставили версию PR, файл на
+        head прежний, но PR теперь отменяет правку main. Сбой или неполный ответ API: None, вердикты не переносятся."""
+        if sha not in self._changes:
+            try:
+                base = urllib.parse.quote(self.pr["base"]["ref"], safe="")
+                cmp = self.api.get("/repos/%s/compare/%s...%s" % (self.api.repo, base, sha), {"per_page": 1})
+                fork = cmp["merge_base_commit"]["sha"]
+                was, now = self.tree(fork), self.tree(sha)
+                self._changes[sha] = (fork, {p: (was.get(p), now.get(p)) for p in was.keys() | now.keys()
+                                             if was.get(p) != now.get(p)})
+            except (ApiError, KeyError, TypeError, AttributeError) as e:
+                self._changes[sha] = None
+                self.notes.append("изменение PR на %s не сверено (%s): вердикты с него не переносятся" % (
+                    sha[:7], type(e).__name__))
+        return self._changes[sha]
+
+    def changed_paths(self, old: str, new: str) -> set[str] | None:
+        """Файлы, у которых изменение PR на new отличается от old; None, если сверить нельзя. У PR с миграцией после
+        слияния main сверка всегда отказывает: номер и родителя миграции приемщики смотрят заново."""
+        a, b = self.change(old), self.change(new)
+        if a is None or b is None or not a[1] or not b[1]:
+            return None
+        if a[0] != b[0] and any(p.startswith("app/migrations/") for p in a[1].keys() | b[1].keys()):
+            return None
+        return {p for p in a[1].keys() | b[1].keys() if a[1].get(p) != b[1].get(p)}
+
+    def same_heads(self, sha: str) -> list[str]:
+        """Прежние head с вердиктами, после которых в PR вошли только слияния (коммиты с двумя родителями) и само изменение
+        PR осталось тем же до файла. Их вердикты, и положительные, и отрицательные, действуют на sha (У8)."""
+        if sha not in self._same:
+            order = [c["sha"].lower() for c in self.commits]
+            merges = {c["sha"].lower() for c in self.commits if len(c.get("parents") or []) > 1}
+            found: list[str] = []
+            if sha in merges:
+                end = order.index(sha)
+                judged = {v.head for v in self.verdicts}
+                near: list[str] = []
+                for i in range(end - 1, -1, -1):
+                    if order[i] in judged:
+                        near.append(order[i])
+                    if order[i] not in merges:
+                        break
+                found = [h for h in near[:MAX_SAME_HEADS] if self.changed_paths(h, sha) == set()]
+            self._same[sha] = found
+        return self._same[sha]
+
+    def delta_ok(self, v: Verdict) -> bool:
+        """Вердикт `дельта=` действует: APPROVED одной роли, не отозван той же сессией позже, проверка delta_error пройдена."""
+        if not v.delta_from or v.verdict != APPROVED or v.role not in ROLES:
+            return False
+        if any(x.session == v.session and x.head == v.head and x.verdict != APPROVED and x.order > v.order
+               for x in self.verdicts):
+            return False
+        key = (v.delta_from, v.head, v.role)
+        if key not in self._deltas:
+            self._deltas[key] = why = self.delta_error(*key)
+            if why:
+                self.notes.append("дельта с %s в вердикте %d не переносит вторую роль: %s" % (v.delta_from[:7], v.cid, why))
+        return self._deltas[key] is None
+
+    def refused_after(self, role: str, old: str) -> bool:
+        """Есть ли CHANGES REQUESTED роли на head новее old: его снимает только сама роль, а не чужая дельта."""
+        order = [c["sha"].lower() for c in self.commits]
+        newer = set(order[order.index(old) + 1:])
+        return any(v.head in newer and v.role in (role, BOTH) and v.verdict == CHANGES for v in self.verdicts)
+
+    def delta_error(self, old: str, new: str, role: str) -> str | None:
+        """Почему одной сессии мало для дельты old..new, или None (У9). Одна сессия принимает дельту, если та отдельным PR
+        была бы легкого или среднего уровня: каждый файл PR, чье изменение поменялось, легкий по пути или по содержанию
+        либо тест без ослабления. Код в дельте смотрит роль «сломай»; роли «документы» хватает, когда поменялись только
+        документы."""
+        if old not in self.commit_shas or new not in self.commit_shas or old == new:
+            return "это не прежний head этого PR"
+        paths = self.changed_paths(old, new)
+        if paths is None:
+            return "изменение не сверено, нужны обе роли"
+        if len(paths) > MAX_CARRY_FILES:
+            return "изменилось больше %d файлов" % MAX_CARRY_FILES
+        if role != "сломай" and not all(p.endswith(".md") for p in paths):
+            return "в дельте не только документы, ее принимает роль «сломай»"
+        try:
+            cmp = self.api.get("/repos/%s/compare/%s...%s" % (self.api.repo, old, new))
+            if cmp["status"] != "ahead":
+                return "прежний head не предок нового"
+            entries = {f["filename"]: f for f in cmp["files"]}
+        except (ApiError, KeyError, TypeError) as e:
+            return "файлы дельты не получены: %s" % type(e).__name__
+        for p in sorted(paths):
+            f = entries.get(p)
+            if f is None or f.get("previous_filename"):
+                return "%s: правка не видна в сравнении head или файл переименован, нужны обе роли" % p
+            if path_floor(p) == "легкий":
+                continue
+            if not ((static_asset_change(f) or test_only_change(f)) and self.regular_file(p)):
+                return "%s относится к полному уровню, нужны обе роли" % p
+        return None
 
     def roles_at(self, sha: str, depth: int = 0) -> dict[str, Role]:
         events: dict[str, list[Role]] = {r: [] for r in ROLES}
         incomplete: dict[str, list[Verdict]] = {r: [] for r in ROLES}
+        heads = [sha] + self.same_heads(sha)
         for v in self.verdicts:
-            if v.head != sha or v.role not in ROLES + (BOTH,):
+            if v.head not in heads or v.role not in ROLES + (BOTH,):
                 continue
+            via = "прямой" if v.head == sha else "то же изменение на %s" % v.head[:7]
             for r in (ROLES if v.role == BOTH else (v.role,)):
                 if v.verdict == INCOMPLETE:
                     incomplete[r].append(v)
                 else:
-                    events[r].append(Role(v.verdict, v.session, v.order, "прямой"))
+                    events[r].append(Role(v.verdict, v.session, v.order, via, v.codex))
         direct_negative = {r for r in ROLES if any(e.verdict == CHANGES for e in events[r])}
         if depth < MAX_CARRY_DEPTH:
-            for v, old in self.carries_at(sha):
+            for v, old in (x for h in heads for x in self.carries_at(h)):
                 for role, base in self.roles_at(old, depth + 1).items():
                     # перенос не перекрывает отрицательный вердикт роли на новом head: его снимает только прямой APPROVED
                     if base.verdict == APPROVED and role not in direct_negative:
-                        events[role].append(Role(APPROVED, base.session, (v.time, 0, v.cid), "перенос с %s" % old[:7]))
+                        events[role].append(Role(APPROVED, base.session, (v.time, 0, v.cid), "перенос с %s" % old[:7], base.codex))
+            for v in self.verdicts:  # дельту приняла одна сессия: вторая роль остается за прежней, другой сессией
+                if v.head not in heads or not self.delta_ok(v):
+                    continue
+                other = next(r for r in ROLES if r != v.role)
+                old_roles = self.roles_at(v.delta_from, depth + 1)
+                base = old_roles.get(other)
+                # своя роль уже смотрела прежний head целиком (иначе она видела бы только дельту), вторая приняла его и
+                # не отказала на более новом head
+                if (v.role in old_roles and base and other not in direct_negative and base.verdict == APPROVED
+                        and base.session != v.session and not self.refused_after(other, v.delta_from)):
+                    events[other].append(Role(APPROVED, base.session, (v.time, 0, v.cid), "дельта с %s" % v.delta_from[:7], base.codex))
         for r in ROLES:  # INCOMPLETE той же сессии позже ее APPROVED (прямого или перенесенного) отзывает его
             events[r] = [e for e in events[r] if not (e.verdict == APPROVED and any(
                 i.session == e.session and i.order > e.order for i in incomplete[r]))]
-        return {r: max(e, key=lambda x: x.order) for r, e in events.items() if e}
+        out = {}
+        for r, e in events.items():
+            if not e:
+                continue
+            top = out[r] = max(e, key=lambda x: x.order)
+            if top.verdict == APPROVED:  # Codex и Claude приняли одну роль: годится любой из них, см. evaluate
+                refusals = [x.order for x in e if x.verdict == CHANGES]
+                top.alt = max((x for x in e if x.verdict == APPROVED and x.codex != top.codex
+                               and all(x.order > o for o in refusals)), key=lambda x: x.order, default=None)
+        return out
 
     # --- перенос вердиктов (У4, REVIEW-TIERS раздел 6): новый head это один коммит поверх прежнего, только номер решения
     def carry_error(self, old: str, new: str, number: tuple[int, int]) -> str | None:
@@ -600,12 +835,16 @@ class Gate:
         lines.extend(self.notes)
         if negative:
             return Result("failure", "есть CHANGES REQUESTED: роль «%s»" % "», «".join(negative), lines)
+        # Codex принимает не больше одной роли: на любом уровне нужен хотя бы один APPROVED сессии Claude
+        pairs = [(a, b) for a in approved["сломай"].options() for b in approved["документы"].options()
+                 if not (a.codex and b.codex)] if len(approved) == 2 else []
         if level == "легкий":
-            ok, need = bool(approved), "нужен один APPROVED (любая роль) на head %s" % self.head[:7]
+            ok = any(not x.codex for role in approved.values() for x in role.options())
+            need = "нужен один APPROVED (любая роль) на head %s" % self.head[:7]
         elif level == "средний":
-            ok, need = len(approved) == 2, "нужны APPROVED ролей «сломай» и «документы» (допустима одна сессия) на head %s" % self.head[:7]
+            ok, need = bool(pairs), "нужны APPROVED ролей «сломай» и «документы» (допустима одна сессия) на head %s" % self.head[:7]
         else:
-            ok = len(approved) == 2 and len({x.session for x in approved.values()}) == 2
+            ok = any(a.session != b.session for a, b in pairs)
             need = "нужны APPROVED ролей «сломай» и «документы» от двух разных сессий на head %s" % self.head[:7]
         if ok:
             stale = self.stale_migrations()
@@ -613,7 +852,9 @@ class Gate:
                 lines.append(stale)
                 return Result("pending", "приемка набрана, но " + stale, lines)
             return Result("success", "приемка набрана: уровень «%s»" % level, lines)
-        return Result("pending", "ждет приемки: " + need, lines)
+        if approved and all(x.codex and not x.alt for x in approved.values()):
+            lines.append("приняли только сессии Codex: хотя бы одну роль должна принять сессия Claude")
+        return Result("pending", "ждет приемки: " + need + ("; есть вердикт не по форме" if self.near else ""), lines)
 
 
 # ---------------------------------------------------------------- отчет: статус коммита «Приемка»

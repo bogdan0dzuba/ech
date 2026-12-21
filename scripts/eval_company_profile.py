@@ -42,21 +42,36 @@ def same(a, b):
     return bool(ordered(a)) and ordered(a) == ordered(b) and key(a) == key(b)
 
 
-# Нельзя потерять оговорку даже в начале или конце цитаты, вне совпавшего фрагмента.
-QUALIFIERS = set(query_norm.stems("не ни нет без кроме только если до от not no without only unless except".split()))
-
-
 def quote_covers(value, quotes):
-    target = ordered(value)
-    source = ordered(" ".join(quotes))
-    if not target or [t for t in source if t in QUALIFIERS] != [t for t in target if t in QUALIFIERS]:
+    """По умолчанию нужно все утверждение, а не подстрока без срока или условия."""
+    return same(value, " ".join(quotes))
+
+
+def _reference_excerpt(fact, expected):
+    """Сокращение допустимо только в уже размеченной паре значение и источник."""
+    if fact.get("status") != "found" or not fact.get("quotes"):
         return False
-    if any(source[i : i + len(target)] == target for i in range(len(source))):
-        return True
-    if len(quotes) == 2:
-        # У пары «название / Цены от ...» служебный заголовок цены может отсутствовать в значении.
-        source = ordered(quotes[0]) + ordered(re.sub(r"(?i)^цены\s+", "", quotes[1]))
-    return any(source[i : i + len(target)] == target for i in range(len(source)))
+    value = fact.get("value")
+    quotes = fact["quotes"]
+    for ref in expected.get("facts", []):
+        if not _matches(ref, fact):
+            continue
+        for e in ref.get("evidence", []):
+            if e["page"] != fact.get("page_path"):
+                continue
+            original = [q["text"] for q in e["quotes"]]
+            if len(original) == len(quotes) and all(_contains(src, q) for src, q in zip(original, quotes)):
+                return True
+            # Год основания может быть также записан в JSON-LD как одно число.
+            if (
+                fact["field"] == "experience"
+                and len(original) == len(quotes) == 1
+                and re.fullmatch(r"\d{4}", original[0])
+                and same(value, f"с {original[0]} года")
+                and same(quotes[0], f"Работаем с {original[0]} года")
+            ):
+                return True
+    return False
 
 
 def _contains(text, part):
@@ -171,7 +186,11 @@ def invariant_errors(facts, captures, expected):
         if sensitive and f.get("status") in ("found", "needs_input"):
             vw, vn = key(f.get("value"))
             qw, qn = key(" ".join(quotes))
-            if not vw <= qw or not set(vn) <= set(qn) or not quote_covers(f.get("value"), quotes):
+            if (
+                not vw <= qw
+                or not set(vn) <= set(qn)
+                or not (quote_covers(f.get("value"), quotes) or _reference_excerpt(f, expected))
+            ):
                 errors.append(prefix + " | чувствительное не покрыто цитатами")
     return errors
 

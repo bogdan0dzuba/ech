@@ -112,6 +112,9 @@ def test_thresholds_reject_incomplete_or_inaccurate_results(monkeypatch):
 
 @pytest.mark.parametrize("actual,quoted", [
     ("Гарантия действует", "Гарантия не действует"),
+    ("Гарантия действует", "Гарантия действует при условии оплаты"),
+    ("Гарантия действует", "Гарантия действует в течение 12 месяцев"),
+    ("Монтаж бесплатно", "Монтаж бесплатно по воскресеньям"),
     ("Монтаж с гарантией", "Монтаж без гарантии"),
     ("Выезжаем на дом", "Не выезжаем на дом"),
     ("Доставка до 5 дней", "Доставка от 5 дней"),
@@ -120,6 +123,7 @@ def test_thresholds_reject_incomplete_or_inaccurate_results(monkeypatch):
 ])
 def test_qualifiers_and_negation_must_match(actual, quoted):
     assert not measure.same(actual, quoted)
+    assert not measure.quote_covers(actual, [quoted])
     capture = {"path": "/", "blocks": [{"text": quoted}]}
     item = fact("facts", actual, quotes=[quoted], sensitive=True)
     assert not measure._matches(fact("facts", quoted), item)

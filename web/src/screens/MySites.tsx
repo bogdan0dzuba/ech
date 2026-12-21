@@ -71,6 +71,8 @@ function SitesForAccount() {
   const owned = list?.projects.filter((p) => p.role === "owner") ?? [];
   const member = list?.projects.filter((p) => p.role === "member") ?? [];
   const team = list?.projects.filter((p) => p.team_shared || p.role === "team_viewer") ?? [];
+  const firstSite = me.platform_role === "client" && owned.length === 1 && owned[0].id === me.client.id &&
+    !owned[0].site_url && !member.length;
   const atLimit = list !== null && owned.length >= list.limit;
   const matchingSite = duplicate ?? existingSite(list?.projects ?? [], address);
 
@@ -184,15 +186,16 @@ function SitesForAccount() {
       {!list && !loadError && <p role="status">Загружаем сайты…</p>}
       {loadError && <div role="alert">{loadError} <button type="button" className="btn sm" onClick={() => setAttempt((n) => n + 1)}>Повторить</button></div>}
       {list && <>
-        {!adding && <div><button type="button" className="btn primary" disabled={atLimit || busy} onClick={() => { setAdding(true); setError(null); }}>Добавить сайт</button></div>}
-        {adding && <form className="stack" onSubmit={(e) => void create(e)}>
-          <label>Название сайта или компании
-            <input value={name} onChange={(e) => { setName(e.target.value); setDuplicate(null); }} maxLength={200} required />
-          </label>
+        {firstSite && <div><Link className="btn primary" to="/connect?step=site&guided=1">Подключить сайт</Link></div>}
+        {!firstSite && !adding && <div><button type="button" className="btn primary" disabled={atLimit || busy} onClick={() => { setAdding(true); setError(null); }}>Добавить сайт</button></div>}
+        {!firstSite && adding && <form className="stack site-add-form" onSubmit={(e) => void create(e)}>
           <label>Адрес сайта
-            <input ref={addressInput} value={address} onChange={(e) => { setAddress(e.target.value); setDuplicate(null); }} placeholder="example.ru" maxLength={300} required />
+            <input className="input" inputMode="url" autoCapitalize="none" ref={addressInput} value={address} onChange={(e) => { setAddress(e.target.value); setDuplicate(null); }} placeholder="example.ru" maxLength={300} required />
           </label>
-          <p className="small muted">Новый сайт создается отдельно. Состояние продвижения зависит от подтверждения работ и оплаты.</p>
+          <label>Название сайта или компании
+            <input className="input" value={name} onChange={(e) => { setName(e.target.value); setDuplicate(null); }} maxLength={200} required />
+          </label>
+          <p className="small muted">У каждого сайта свои подключения, статьи и статистика.</p>
           {matchingSite && <div role="alert">
             Сайт уже добавлен как «{matchingSite.name}».
             <button type="button" className="btn sm" disabled={busy} onClick={() => void choose(matchingSite, true)}>Открыть карточку сайта</button>
@@ -205,7 +208,7 @@ function SitesForAccount() {
         <p className="small muted">Сайтов в собственности: {owned.length} из {list.limit}. Участие в других сайтах в предел не входит.</p>
         {team.length > 0 && group("Общий сайт команды", team)}
         {group("Мои сайты как владельца", owned.filter((p) => !p.team_shared))}
-        {group("Сайты, где я участник", member.filter((p) => !p.team_shared))}
+        {member.some((p) => !p.team_shared) && group("Сайты, где я участник", member.filter((p) => !p.team_shared))}
         {error && <div className="err" role="alert">{error}</div>}
         {atLimit && <p className="small muted">Достигнут предел собственных сайтов.</p>}
         {me.platform_role === "super_admin" && <TeamSettings projects={list.projects} onChanged={() => setAttempt((n) => n + 1)} />}

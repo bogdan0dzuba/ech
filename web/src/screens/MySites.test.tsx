@@ -88,6 +88,16 @@ describe("Мои сайты", () => {
     expect(activeProject()).toBe("p1");
   });
 
+  it("для первого адреса из списка открывает подключение без создания еще одного проекта", async () => {
+    const api = fixture();
+    api.listProjects.mockResolvedValueOnce({ projects: [{ ...own, site_url: null }], current: own.id, limit: 10 });
+    mount(api, "/sites?add=1");
+    const link = await screen.findByRole("link", { name: "Подключить сайт" });
+    expect(link.getAttribute("href")).toBe("/connect?step=site&guided=1");
+    expect(screen.queryByRole("button", { name: "Создать сайт" })).toBeNull();
+    expect(api.createProject).not.toHaveBeenCalled();
+  });
+
   it("открывает форму добавления по прямой ссылке", async () => {
     mount(fixture(), "/sites?add=1");
     expect(await screen.findByLabelText("Адрес сайта")).toBeTruthy();

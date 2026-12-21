@@ -137,7 +137,8 @@ export function ProjectSwitcher({ onNavigate }: { onNavigate?: () => void }) {
           }}>Все мои сайты</button>
           <button type="button" role="menuitem" className="it" onClick={() => {
             close(false);
-            navigate("/sites?add=1");
+            const first = me.platform_role === "client" && projects.length === 1 && !me.site && me.membership_role === "owner";
+            navigate(first ? "/connect?step=site&guided=1" : "/sites?add=1");
             onNavigate?.();
           }}>Добавить сайт</button>
         </div>

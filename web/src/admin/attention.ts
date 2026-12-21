@@ -87,6 +87,8 @@ export function attentionErrorText(e: unknown): string {
         return "Адрес: полный, с https://, без логина, до 400 знаков, без # и utm_ (адрес сайта станет ссылкой в анонсах).";
       case "foreign_host":
         return "Адрес не на сайте клиента и не на площадке этого канала.";
+      case "not_material":
+        return "Нужна ссылка на саму публикацию в Дзене (статью, пост или видео), а не на канал или главную страницу.";
       case "super_admin_only":
         return "Правки для автора выгружает только владелец платформы (суперадмин).";
       case "service_hold":

@@ -95,8 +95,25 @@ def test_held_client_is_not_checked(web, db, fake):  # noqa: F811
 def test_out_of_time_counts_not_checked(web, db, fake):  # noqa: F811
     connected(web, db, fake)
     checker = repo_access.Checker(transport=fake.transport(), app=app_gh.get_gateway())
-    counts = repo_health.recheck_all(session_factory(), checker, time.monotonic() - 1, Notes())
-    assert counts == {"not_checked": 1} and repo_health.failed(counts)
+    notes = Notes()
+    counts = repo_health.recheck_all(session_factory(), checker, time.monotonic() - 1, notes)
+    # Issue #1023: не хватило времени, но доступ проверялся недавно: обход по кругу, не сбой и без оповещения
+    assert counts == {"not_checked": 1} and not repo_health.failed(counts) and notes == []
+
+
+def test_access_unchecked_longer_than_stale_days_fails_and_tells_team(web, db, fake):  # noqa: F811
+    connected(web, db, fake)
+    db.execute(text("UPDATE repo_access SET checked_at = now() - interval '4 days', "
+                    "created_at = now() - interval '10 days'"))
+    db.commit()
+    checker = repo_access.Checker(transport=fake.transport(), app=app_gh.get_gateway())
+    notes = Notes()
+    counts = repo_health.recheck_all(session_factory(), checker, time.monotonic() - 1, notes)
+    assert counts == {"not_checked": 1, "stale": 1} and repo_health.failed(counts)
+    assert len(notes) == 1 and "дольше 3 суток" in notes[0] and "RECHECK_LIMIT" in notes[0]
+    db.execute(text("UPDATE repo_access SET checked_at = now() - interval '2 days'"))  # в пределах срока
+    db.commit()
+    assert repo_health.recheck_all(session_factory(), checker, time.monotonic() - 1, Notes()) == {"not_checked": 1}
 
 
 # ---- сверка установок -------------------------------------------------------------------------------------------
@@ -171,9 +188,73 @@ def test_scan_not_configured_and_list_failure(appenv, monkeypatch):  # noqa: F81
 def test_scan_out_of_time(appenv):  # noqa: F811
     f = FakeApp()
     notes = Notes()
-    assert scan(f, notes, deadline=-1) == {"not_checked": 1}
-    assert "не проверено установок: 1" in notes[0]
+    counts = scan(f, notes, deadline=-1)
+    # Д1 приемки PR 1028: срок кончился раньше окна: сдвиг по дням его не догонит, это сбой с находкой
+    assert counts == {"not_checked": 1, "scan_timeout": 1} and repo_health.failed({"app_scan_timeout": 1})
+    assert len(notes) == 1 and "не разобрано установок 1" in notes[0]
+    assert not repo_health.failed({"app_not_checked": 3})  # предел числа установок: окно сдвигается, не сбой
 
+
+class Many:
+    """Шлюз со многими установками: какие установки разобраны, по чтению состава."""
+
+    def __init__(self, n):
+        self.items = [app_gh.Installation(i, 5000 + i, False, False) for i in range(1, n + 1)]
+        self.read = []
+
+    def installations(self):
+        return list(self.items)
+
+    def installation_repos(self, iid):
+        self.read.append(iid)
+        return []
+
+
+def test_installations_by_day_bucket_and_too_many_fails(appenv, monkeypatch):  # noqa: F811
+    """С1 приемки «сломай» PR 1028: сверх предела в прогон берется корзина installation_id % 3 == день % 3, она не
+    зависит от числа установок: каждая разбирается раз в 3 суток и при росте и уходе соседей."""
+    from datetime import date, timedelta
+
+    monkeypatch.setattr(repo_health, "MAX_INSTALLATIONS", 2)
+    day = date(2026, 12, 18)
+    gw = Many(5)  # корзины {3}, {1, 4}, {2, 5}
+    when = {}
+    for k in range(6):
+        if k == 3:
+            gw.items = gw.items[1:] + [app_gh.Installation(9, 5009, False, False)]  # ушла 1, пришла 9
+        gw.read.clear()
+        notes = Notes()
+        counts = repo_health.scan_installations(gw, time.monotonic() + 60, notes, today=day + timedelta(days=k))
+        assert not repo_health.failed({"app_" + key: v for key, v in counts.items()}) and notes == []
+        assert counts["installations"] + counts["not_checked"] == len(gw.items)
+        for iid in gw.read:
+            when.setdefault(iid, []).append(k)
+    for iid in (2, 3, 4, 5):  # каждая ровно раз в 3 суток, сдвиг состава не мешает
+        assert len(when[iid]) == 2 and when[iid][1] - when[iid][0] == 3
+    assert len(when[9]) == 1
+    gw = Many(2)  # не больше предела: все за прогон, корзин нет
+    assert repo_health.scan_installations(gw, time.monotonic() + 60, Notes(), today=day) == {"installations": 2}
+    gw = Many(7)  # корзина {1, 4, 7} больше предела 2
+    notes = Notes()
+    days = [day + timedelta(days=k) for k in range(3)]
+    bad = [repo_health.scan_installations(gw, time.monotonic() + 60, notes, today=d) for d in days]
+    hit = [c for c in bad if c.get("too_many_installations")]
+    assert len(hit) == 1 and hit[0]["installations"] == 2 and hit[0]["not_checked"] == 5
+    assert repo_health.failed({"app_too_many_installations": 1})
+    assert len(notes) == 1 and "корзине дня 3 установок при пределе 2" in notes[0]
+    assert "Шаг команде" in notes[0] and "Configure" not in notes[0]  # С2: шаг у команды, не у владельца
+
+
+def test_scan_timeout_inside_bucket_names_rest_and_goes_to_team(appenv, monkeypatch):  # noqa: F811
+    from datetime import date
+
+    monkeypatch.setattr(repo_health, "MAX_INSTALLATIONS", 2)
+    gw = Many(5)
+    day = next(date(2026, 12, d) for d in range(1, 4) if date(2026, 12, d).toordinal() % 3 == 1)  # корзина {1, 4}
+    notes = Notes()
+    counts = repo_health.scan_installations(gw, time.monotonic() - 1, notes, today=day)
+    assert counts == {"scan_timeout": 1, "not_checked": 5}
+    assert len(notes) == 1 and "не разобрано установок 2" in notes[0] and "Configure" not in notes[0]
 
 def test_run_prefixes_scan_counters(web, db, fake):  # noqa: F811
     connected(web, db, fake)
@@ -218,3 +299,83 @@ def test_token_health_main_runs_repo_health_and_reports_failure(monkeypatch, cap
     assert token_health.main() == 1
     monkeypatch.setattr("echo_api.repo_health.run", lambda *a, **k: 1 / 0)
     assert token_health.main() == 1
+
+
+def test_stale_skips_rows_tried_this_run(web, db, fake, monkeypatch):  # noqa: F811
+    """Д3 приемки PR 1028: reconnect_needed, busy, error времени проверки не ставят; такая строка, пробованная в этом
+    прогоне, в stale не идет (причина не в нехватке времени), непробованная идет."""
+    import types
+
+    connected(web, db, fake)
+    clone(db, 1)
+    old(db)
+    real = time.monotonic
+
+    def broken(*a, **k):
+        monkeypatch.setattr(repo_health, "time", types.SimpleNamespace(monotonic=lambda: real() + 10 ** 6))
+        raise RuntimeError("сбой")
+
+    monkeypatch.setattr(repo_access, "recheck", broken)
+    notes = Notes()
+    counts = repo_health.recheck_all(session_factory(), None, real() + 60, notes)
+    assert counts == {"error": 1, "not_checked": 1, "stale": 1}
+    assert len(notes) == 1 and "1 доступов" in notes[0]
+
+
+def clone(db, n):
+    """Еще n клиентов с копией доступа первого (свой номер репозитория: он уникален)."""
+    import uuid
+
+    from echo_api.models import RepoAccess
+
+    cols = [c.name for c in RepoAccess.__table__.columns if c.name not in ("id", "client_id")]
+    first = db.scalar(text("SELECT client_id FROM repo_access LIMIT 1"))
+    for k in range(1, n + 1):
+        other = Client(name="Другой %d" % k, slug="drugoy-%d" % k)
+        db.add(other)
+        db.flush()
+        sel = ", ".join("repository_id + %d" % k if c == "repository_id" else c for c in cols)
+        db.execute(text("INSERT INTO repo_access (id, client_id, %s) SELECT :id, :cid, %s FROM repo_access "
+                        "WHERE client_id = :first" % (", ".join(cols), sel)),
+                   {"id": uuid.uuid4(), "cid": other.id, "first": first})
+    db.commit()
+
+
+def old(db, where="TRUE"):
+    db.execute(text("UPDATE repo_access SET checked_at = now() - interval '4 days', "
+                    "created_at = now() - interval '10 days' WHERE " + where))
+    db.commit()
+
+
+def nothing_tried(notes):
+    return repo_health.recheck_all(session_factory(), None, time.monotonic() - 1, notes)
+
+
+def test_stale_counts_every_old_row_and_never_checked_by_creation(web, db, fake):  # noqa: F811
+    """Мутации «сломай» PR 1028: сумма, coalesce(checked_at, created_at), alert_failed."""
+    connected(web, db, fake)
+    clone(db, 2)
+    old(db)
+    db.execute(text("UPDATE repo_access SET checked_at = NULL WHERE client_id IN "
+                    "(SELECT id FROM client WHERE slug = 'drugoy-1')"))  # не проверялся ни разу, создан давно
+    db.commit()
+    notes = Notes(ok=False)
+    counts = nothing_tried(notes)
+    assert counts == {"not_checked": 3, "stale": 3, "alert_failed": 1}
+    db.execute(text("UPDATE repo_access SET created_at = now() - interval '1 day' WHERE checked_at IS NULL"))
+    db.commit()  # создан вчера и еще не проверялся: не давний
+    assert nothing_tried(Notes()) == {"not_checked": 3, "stale": 2}
+
+
+def test_stale_ignores_held_clients_and_needs_action(web, db, fake):  # noqa: F811
+    """Обязательные тесты «сломай» PR 1028 (мутации 3 и 4): остановленный клиент и доступ в needs_action не
+    проверяются по кругу и не дают stale, иначе каждый прогон с нехваткой времени был бы красным."""
+    connected(web, db, fake)
+    clone(db, 2)
+    old(db)
+    db.execute(text("UPDATE client SET status = 'closed' WHERE slug = 'drugoy-1'"))
+    db.execute(text("UPDATE repo_access SET status = 'needs_action', reason = 'token_invalid' WHERE client_id IN "
+                    "(SELECT id FROM client WHERE slug = 'drugoy-2')"))
+    db.commit()
+    counts = nothing_tried(Notes())
+    assert counts == {"not_checked": 1, "stale": 1}

@@ -72,27 +72,49 @@ def _file(cdir: Path, name: str) -> Path | None:
 
 
 def branches(repo: Path) -> list:
-    """[(ветка без origin/, время вершины)] всех веток origin. Без git или истории: пусто."""
+    """[(ветка без origin/, время вершины)] всех веток origin. Ошибка Git останавливает очередь."""
     out = _git(repo, "for-each-ref", "--format=%(refname:strip=3) %(committerdate:unix)", "refs/remotes/origin/")
+    if out is None:
+        raise RuntimeError("Не удалось прочитать ветки origin")
     res = []
-    for line in (out or "").splitlines():
+    for line in out.splitlines():
         name, _, ts = line.rpartition(" ")
         if name and ts.isdigit():
             res.append((name, int(ts)))
     return res
 
 
+def _git_merge_probe(repo: Path, *args) -> tuple[int, str]:
+    """Коды 1 у merge-base и merge-tree имеют штатный смысл. Остальные сбои блокируют очередь."""
+    try:
+        r = subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=True, timeout=60, check=False)
+    except (OSError, subprocess.SubprocessError):
+        raise RuntimeError("Не удалось проверить слияние ветки") from None
+    if r.returncode not in (0, 1):
+        raise RuntimeError("Не удалось проверить слияние ветки")
+    return r.returncode, r.stdout
+
+
 def is_merged(repo: Path, ref: str) -> bool:
-    """Ветка уже в main (HEAD клона): в ней есть изменения от общей базы, а слияние с main не меняет дерево main.
-    Пустой захват (только пустые коммиты) не слит. Конфликт или сбой git: не слита."""
-    base = (_git(repo, "merge-base", "HEAD", ref) or "").strip()
+    """Проверяет дерево слияния. Ошибка Git не дает снять ветку как брошенную."""
+    code, base = _git_merge_probe(repo, "merge-base", "HEAD", ref)
+    if code == 1:
+        return False  # общей базы нет
+    base = base.strip()
     if not base:
+        raise RuntimeError("Не удалось проверить слияние ветки")
+    diff = _git(repo, "diff", "--name-only", base, ref)
+    if diff is None:
+        raise RuntimeError("Не удалось проверить слияние ветки")
+    if not diff.strip():
         return False
-    if not (_git(repo, "diff", "--name-only", base, ref) or "").strip():
-        return False
-    merged = (_git(repo, "merge-tree", "--write-tree", "HEAD", ref) or "").strip()
-    head = (_git(repo, "rev-parse", "HEAD^{tree}") or "").strip()
-    return bool(merged) and merged.splitlines()[0] == head
+    code, merged = _git_merge_probe(repo, "merge-tree", "--write-tree", "HEAD", ref)
+    if code == 1:
+        return False  # конфликт с main
+    head = _git(repo, "rev-parse", "HEAD^{tree}")
+    if not merged.strip() or not head or not head.strip():
+        raise RuntimeError("Не удалось проверить слияние ветки")
+    return merged.splitlines()[0].strip() == head.strip()
 
 
 def stamp_time(stamp: str | None) -> int | None:

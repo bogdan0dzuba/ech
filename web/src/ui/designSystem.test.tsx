@@ -102,6 +102,15 @@ describe("мини-график и ряды графика", () => {
 
 describe("DayChart", () => {
   const days = ["2026-12-01", "2026-12-02", "2026-12-03", "2026-12-04"];
+  it("одиночные точки обоих периодов видны и доступны с клавиатуры", () => {
+    const { container } = render(<DayChart days={days} current={[null, null, null, 4]} previous={[3, null, null, null]}
+      label="Визиты людей" ariaLabel="Визиты людей по дням" />);
+    expect(container.querySelector('circle[data-role="current"]')).toBeTruthy();
+    expect(container.querySelector('circle[data-role="previous"]')).toBeTruthy();
+    expect(container.querySelector('[data-role="single-point"]')?.textContent).toContain("04.12: Визиты людей — 4");
+    fireEvent.focus(container.querySelector("svg")!);
+    expect(screen.getByRole("status").textContent).toContain("Визиты людей: 4");
+  });
   it("пунктир прошлого периода, штриховка пропуска, таблица для чтения с экрана", () => {
     const { container } = render(<DayChart days={days} current={[5, null, 7, 8]} previous={[3, 4, 4, 6]} label="Клики" ariaLabel="Клики по дням" />);
     expect(container.querySelectorAll('[data-role="previous"]')).toHaveLength(1);

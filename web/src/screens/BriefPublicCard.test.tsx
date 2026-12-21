@@ -95,10 +95,10 @@ describe("карточка «Что прочтет ИИ-автор»", () => {
 
   it("готовый бриф: хеш, выгрузки и проверки еще не было", async () => {
     show(base);
-    expect(await screen.findByText("Готов")).toBeTruthy();
+    expect(await screen.findByText("Ждет подтверждения")).toBeTruthy();
     expect(screen.getByText("abc123def456")).toBeTruthy();
     expect(screen.getByText("еще не было")).toBeTruthy();
-    expect(screen.getByText("этой версии еще не было")).toBeTruthy();
+    expect(screen.getByText("Версия не подтверждена")).toBeTruthy();
     expect(document.body.textContent).not.toMatch(/владел/);
   });
 
@@ -116,11 +116,11 @@ describe("карточка «Что прочтет ИИ-автор»", () => {
 
   it("выгружена текущая версия или выгрузки не было: предупреждения нет", async () => {
     const { unmount } = show({ ...base, exported_sha: "abc123def456", exported_at: "2026-12-14T09:01:00Z" });
-    expect(await screen.findByText("Готов")).toBeTruthy();
+    expect(await screen.findByText("Ждет подтверждения")).toBeTruthy();
     expect(screen.queryByText(/После выгрузки бриф изменился/)).toBeNull();
     unmount();
     show(base);
-    expect(await screen.findByText("Готов")).toBeTruthy();
+    expect(await screen.findByText("Ждет подтверждения")).toBeTruthy();
     expect(screen.queryByText(/После выгрузки бриф изменился/)).toBeNull();
   });
 

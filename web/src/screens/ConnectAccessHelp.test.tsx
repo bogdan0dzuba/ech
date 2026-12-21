@@ -1,0 +1,163 @@
+// Следующий шаг по доступам и сообщение разработчику (Issue #1219): кто смотрит, состояния подключений, тексты.
+import { render, screen } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { describe, expect, it, vi } from "vitest";
+import type { Connection, Me, Site, SiteProbe } from "../api/types";
+import { GA4_SCOPE, GSC_SCOPE } from "../google";
+import { accessSteps, ConnectAccessHelp, developerCase, developerMessage, viewerOf, type DeveloperCase } from "./ConnectAccessHelp";
+
+const probe = (over: Partial<SiteProbe> = {}): SiteProbe => ({
+  url: "https://a.ru", checked_at: null, status: "ok", reason: null, engine: "tilda",
+  counters: { status: "found", ids: ["12345678"] }, ga4: { status: "not_in_html", ids: [] }, ...over,
+});
+const link = (provider: "yandex" | "google", status: Connection["status"] = "connected", scopes: string[] = []): Connection => ({
+  provider, status, scopes: provider === "google" && scopes.length === 0 ? [GSC_SCOPE] : scopes, updated_at: null,
+});
+const site = (over: Partial<Site> = {}): Site => ({
+  url: "https://a.ru", engine: "tilda", metrika_counter_id: "12345678", webmaster_host_id: "host", ...over,
+});
+const me = (over: Partial<Me> = {}): Me => ({
+  user: { id: "u", display_name: "Иван", yandex_login: "i", email: null, yandex_linked: true },
+  client: { id: "c", name: "А", slug: "a" }, platform_role: "client", membership_role: "owner", admin_sections: [],
+  connections: [link("yandex")], site: site(), google_available: true, google_offered: ["gsc", "ga4"], ...over,
+});
+const team = (over: Partial<Me> = {}) => me({ platform_role: "admin", ...over });
+const text = (p: SiteProbe, m: Me) => accessSteps(p, m).join("\n");
+const empty = { connections: [] as Connection[], site: site({ metrika_counter_id: null, webmaster_host_id: null }) };
+
+describe("Кто смотрит", () => {
+  it("клиент-владелец, сотрудник сопровождения и тот, кто менять не может", () => {
+    expect(viewerOf(me())).toBe("owner");
+    expect(viewerOf(team())).toBe("team");
+    expect(viewerOf(me({ platform_role: "super_admin" }))).toBe("team");
+    expect(viewerOf(me({ membership_role: "member" }))).toBe("readonly");
+    expect(viewerOf(team({ support: { expires_at: "2026-12-22T00:00:00Z" } }))).toBe("readonly");
+    expect(accessSteps(probe(), me({ ...empty, membership_role: "member" }))[0]).toBe("Это делает владелец проекта:");
+  });
+});
+
+describe("Следующий шаг", () => {
+  it("подключения нет: сотруднику запросить доступы ссылкой, а не писать разработчику", () => {
+    const steps = text(probe(), team(empty));
+    expect(steps).toContain("Запросите доступы у клиента ссылкой");
+    expect(steps).toContain("«Запросить доступы»");
+    expect(steps).not.toContain("разработчик");
+  });
+
+  it("подключения нет: клиент подключает сам или отправляет ссылку тому, у кого доступ", () => {
+    const steps = text(probe(), me(empty));
+    expect(steps).toContain("Подключите Яндекс на экране «Подключения»");
+    expect(steps).toContain("отправьте ему ссылку");
+  });
+
+  it("сайт не сохранен или проба про другой сайт: сначала сохранить адрес", () => {
+    for (const m of [me({ site: null }), me({ site: site({ url: "https://other.ru" }) })]) {
+      expect(accessSteps(probe(), m)).toEqual(["Сохраните адрес сайта, затем подключите Яндекс на следующих шагах."]);
+    }
+    expect(text(probe(), team({ site: null }))).toContain("запросите доступы у клиента ссылкой");
+  });
+
+  it.each(["revoked", "action_required", "error"] as const)("Яндекс %s: подключить заново, а не к разработчику", (status) => {
+    const own = text(probe(), me({ connections: [link("yandex", status)] }));
+    expect(own).toContain(status === "revoked" ? "Доступ к Яндексу отозван" : "Доступ к Яндексу перестал работать");
+    expect(own).toContain("Подключите заново");
+    expect(own).not.toContain("разработчик");
+    expect(text(probe(), team({ connections: [link("yandex", status)] }))).toContain("ссылкой еще раз");
+  });
+
+  it("права Вебмастера: ждут подтверждения и сайта нет это шаг, проверка и сбой Яндекса нет", () => {
+    expect(text(probe(), me({ site: site({ webmaster_rights: "needs_confirm" }) }))).toContain("Проверить права");
+    expect(text(probe(), me({ site: site({ webmaster_rights: "host_missing", webmaster_host_id: null }) }))).toContain("Этого сайта нет в Вебмастере");
+    expect(accessSteps(probe(), me({ site: site({ webmaster_rights: "host_missing", webmaster_host_id: null }) }))).toHaveLength(1);
+    for (const webmaster_rights of ["ok", "checking", "unavailable"] as const) {
+      expect(accessSteps(probe(), me({ site: site({ webmaster_rights }) }))).toEqual([]);
+    }
+  });
+
+  it("счетчик на сайте есть, а в проекте не выбран: возможен аккаунт прежнего подрядчика", () => {
+    const m = me({ site: site({ metrika_counter_id: null }) });
+    expect(text(probe(), m)).toContain("у прежнего подрядчика");
+    expect(developerCase(probe(), m)).toBe("contractor");
+  });
+
+  it("ни одного счетчика: сказано только при «не нашли», не при «не определили» и «нет данных»", () => {
+    const none = { status: "not_in_html" as const, ids: [] };
+    const m = me({ site: site({ metrika_counter_id: null }) });
+    expect(text(probe({ counters: none, ga4: none }), m)).toContain("счетчики не нашли");
+    expect(developerCase(probe({ counters: none, ga4: none }), m)).toBe("no_counter");
+    for (const status of ["not_determined", "no_data"] as const) {
+      const p = probe({ counters: { status, ids: [] }, ga4: none });
+      expect(text(p, m)).not.toContain("не нашли");
+      expect(developerCase(p, m)).toBe("analytics");
+    }
+    expect(text(probe({ counters: none, ga4: undefined }), m)).not.toContain("не нашли");
+  });
+
+  it("Google и GA4 не обязательны: без них действий не требуется", () => {
+    expect(accessSteps(probe(), me())).toEqual([]);
+    expect(accessSteps(probe(), me({ connections: [link("yandex"), link("google", "revoked")] }))).toEqual([]);
+    expect(accessSteps(probe(), me({ connections: [link("yandex"), link("google", "not_connected")] }))).toEqual([]);
+    // подключен только Search Console, ресурс GA4 не выбран
+    expect(accessSteps(probe(), me({ connections: [link("yandex"), link("google")], site: site({ gsc_site_url: "https://a.ru/", ga4_property_id: null }) }))).toEqual([]);
+    // права на Search Console не выданы: ради выбора сайта не держим
+    expect(accessSteps(probe(), me({ connections: [link("yandex"), link("google", "connected", [GA4_SCOPE])] }))).toEqual([]);
+    expect(accessSteps(probe(), me({ google_available: false, connections: [link("yandex"), link("google", "action_required")] }))).toEqual([]);
+  });
+
+  it("Google подключен без сайта Search Console или сломан: шаг есть", () => {
+    expect(text(probe(), me({ connections: [link("yandex"), link("google")] }))).toContain("Выберите сайт Search Console");
+    expect(text(probe(), me({ connections: [link("yandex"), link("google", "action_required")] }))).toContain("Доступ к Google перестал работать");
+  });
+});
+
+describe("Сообщение разработчику", () => {
+  it("домен, без паролей и без чужих данных", () => {
+    const kinds: DeveloperCase[] = ["analytics", "no_counter", "contractor", "site_access", "hosting", "platform"];
+    for (const kind of kinds) {
+      const message = developerMessage("a.ru", kind);
+      expect(message).toContain("a.ru");
+      expect(message).toContain("Пароли и ключи передавать не нужно");
+      expect(message).not.toContain("12345678");
+    }
+  });
+
+  it("первым предлагается подходящий случай", () => {
+    expect(developerCase(probe(), me(empty))).toBe("analytics");
+    expect(developerCase(probe({ engine: "unknown" }), me())).toBe("platform");
+    expect(developerCase(probe({ domain: undefined }), me())).toBe("site_access");
+  });
+
+  it("копируется по нажатию, случай можно сменить, при отказе буфера есть подсказка", async () => {
+    const user = userEvent.setup();
+    const writeText = vi.spyOn(navigator.clipboard, "writeText").mockResolvedValue(undefined);
+    render(<ConnectAccessHelp probe={probe({ url: "https://user:secret@a.ru/x?token=1" })} me={team(empty)} />);
+    expect(screen.getByRole("heading", { name: "Следующий шаг" })).toBeTruthy();
+    const details = screen.getByText("Сообщение разработчику сайта").closest("details")!;
+    expect(details.open).toBe(false);
+    await user.click(screen.getByText("Сообщение разработчику сайта"));
+    await user.selectOptions(screen.getByLabelText("Ситуация"), "hosting");
+    await user.click(screen.getByRole("button", { name: "Скопировать сообщение" }));
+    expect(writeText).toHaveBeenCalledWith(developerMessage("a.ru", "hosting"));
+    expect(writeText.mock.calls[0][0]).not.toContain("secret");
+    expect(screen.getByText("Сообщение скопировано.")).toBeTruthy();
+    writeText.mockRejectedValue(new Error("denied"));
+    await user.click(screen.getByRole("button", { name: "Скопировать сообщение" }));
+    expect(screen.getByText(/Не удалось скопировать/)).toBeTruthy();
+  });
+
+  it("все подключено: помощь свернута и говорит, что действий нет; после отзыва шаг виден сразу", () => {
+    const { rerender } = render(<ConnectAccessHelp probe={probe()} me={me()} />);
+    expect(screen.getByText("Нужна помощь с доступом?").closest("details")!.open).toBe(false);
+    expect(screen.getByText("Выбранные ресурсы подключены, действий не требуется.")).toBeTruthy();
+    expect(screen.queryByRole("heading", { name: "Следующий шаг" })).toBeNull();
+    rerender(<ConnectAccessHelp probe={probe()} me={me({ connections: [link("yandex", "revoked")] })} />);
+    expect(screen.queryByText("Нужна помощь с доступом?")).toBeNull();
+    expect(screen.getByRole("heading", { name: "Следующий шаг" })).toBeTruthy();
+  });
+
+  it("без сеанса советов нет, только сообщение", () => {
+    render(<ConnectAccessHelp probe={probe()} />);
+    expect(screen.queryByRole("heading", { name: "Следующий шаг" })).toBeNull();
+    expect(screen.getByText("Сообщение разработчику сайта")).toBeTruthy();
+  });
+});

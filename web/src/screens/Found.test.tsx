@@ -9,7 +9,7 @@ import { SessionProvider, useSession } from "../auth/session";
 import { BlogCard } from "./BlogCard";
 import Connect from "./Connect";
 import { ToastHost } from "../ui/kit";
-import { developerMessage, Found, supportCase, SupportNextStep } from "./Found";
+import { Found } from "./Found";
 
 const domain = (provider: ProbeDomain["provider"], extra: Partial<ProbeDomain> = {}): ProbeDomain => ({
   provider, ns: [], zone: "a.ru", legacy: false, reason: null, domain_connect: { status: "not_found", value: null }, ...extra,
@@ -224,6 +224,12 @@ describe("Connect: «Что мы нашли» после пробы, перед 
       </ApiProvider>,
     );
   }
+  it("под карточкой следующий шаг по подключениям из сеанса", async () => {
+    await open(probe());
+    expect(await screen.findByRole("heading", { name: "Следующий шаг" })).toBeTruthy();
+    expect(screen.getByText(/Подключите Яндекс на экране «Подключения»/)).toBeTruthy();
+  });
+
   it("карточка есть и стоит перед выбором движка", async () => {
     await open(probe({ engine: "unknown" }));
     const card = await screen.findByRole("heading", { name: "Что мы нашли" });
@@ -413,72 +419,4 @@ describe("BlogCard: инструкция под провайдера вмест�
     expect(await screen.findByRole("radio", { name: "Хостинг Timeweb" })).toBeTruthy();
     expect(screen.queryByText(generic)).toBeNull();
   });
-});
-
-describe("Подсказки сопровождения", () => {
-  it("показывает следующий шаг и копирует обращение только для домена пробы", async () => {
-    const writeText = vi.fn().mockResolvedValue(undefined);
-    Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });
-    render(<Found probe={probe({ counters: { status: "not_in_html", ids: [] } })} />);
-    expect(screen.getByRole("heading", { name: "Следующий шаг" })).toBeTruthy();
-    await userEvent.click(screen.getByRole("button", { name: "Скопировать обращение разработчику" }));
-    expect(writeText).toHaveBeenCalledWith(expect.stringContaining("a.ru"));
-    expect(writeText.mock.calls[0][0]).toContain("Проверьте, подключены ли");
-    expect(writeText.mock.calls[0][0]).toContain("Пароли и ключи передавать не нужно");
-  });
-
-  it("позволяет выбрать потерянный доступ, размещение, подрядчика и платформу", async () => {
-    render(<Found probe={probe()} />);
-    await userEvent.click(screen.getByText("Текст обращения и другие случаи"));
-    for (const [label, fragment] of [
-      ["Нет доступа к сайту", "безопасный доступ"],
-      ["Не знаем, где расположен сайт", "где размещен сайт"],
-      ["Сайт вел старый подрядчик", "передать управление"],
-      ["Неизвестна платформа", "на какой платформе"],
-      ["Виден только один сервис", "Если они настроены"],
-    ]) {
-      await userEvent.selectOptions(screen.getByLabelText("Ситуация"), label);
-      expect((screen.getByLabelText("Обращение разработчику") as HTMLTextAreaElement).value).toContain(fragment);
-    }
-  });
-
-  it("учитывает выбранные ресурсы только совпадающего сайта и отзыв доступа", () => {
-    const p = probe({ counters: { status: "not_in_html", ids: [] }, ga4: { status: "not_in_html", ids: [] } });
-    const current = { ...me(), site: { ...me().site!, url: "https://a.ru", metrika_counter_id: "123", ga4_property_id: null, gsc_site_url: null }, connections: [] };
-    expect(supportCase(p, current)).toBe("one");
-    expect(supportCase(p, { ...current, site: { ...current.site, url: "https://other.ru" } })).toBe("analytics");
-    expect(supportCase(p, { ...current, connections: [{ provider: "yandex", status: "revoked", scopes: [], updated_at: null }] })).toBe("access");
-    expect(developerMessage("a.ru", "one")).not.toContain("other.ru");
-  });
-
-  it("открывает текст при отказе буфера обмена", async () => {
-    Object.defineProperty(navigator, "clipboard", { value: { writeText: vi.fn().mockRejectedValue(new Error("denied")) }, configurable: true });
-    render(<Found probe={probe()} />);
-    await userEvent.click(screen.getByRole("button", { name: "Скопировать обращение разработчику" }));
-    expect(await screen.findByText("Скопируйте текст вручную.")).toBeTruthy();
-    expect(screen.getByLabelText("Обращение разработчику")).toBeTruthy();
-  });
-});
-
-it("скрывает помощь при работающем подключении и показывает ее при отзыве", async () => {
-  const current: Me = { ...me(),
-    connections: [{ provider: "yandex", status: "connected", scopes: [], updated_at: null }, { provider: "google", status: "connected", scopes: [], updated_at: null }],
-    site: { ...me().site!, url: "https://a.ru", metrika_counter_id: "123", webmaster_host_id: "host", gsc_site_url: "https://a.ru", ga4_property_id: "456" } };
-  const { rerender } = render(<SupportNextStep probe={probe()} me={current} />);
-  const summary = screen.getByText("Нужна помощь с доступом?");
-  expect(summary.closest("details")?.open).toBe(false);
-  await userEvent.click(summary);
-  expect(summary.closest("details")?.open).toBe(true);
-  rerender(<SupportNextStep probe={probe()} me={{ ...current, connections: [{ ...current.connections[0], status: "revoked" }] }} />);
-  expect(screen.queryByText("Нужна помощь с доступом?")).toBeNull();
-  expect(screen.getByRole("heading", { name: "Следующий шаг" })).toBeTruthy();
-});
-
-it("показывает следующий шаг сразу, если подключен только один провайдер", () => {
-  const current: Me = { ...me(), site: { ...me().site!, url: "https://a.ru", metrika_counter_id: "123", webmaster_host_id: "host", gsc_site_url: null, ga4_property_id: null },
-    connections: [{ provider: "yandex", status: "connected", scopes: [], updated_at: null }] };
-  render(<SupportNextStep probe={probe()} me={current} />);
-  expect(screen.queryByText("Нужна помощь с доступом?")).toBeNull();
-  expect(screen.getByRole("heading", { name: "Следующий шаг" })).toBeTruthy();
-  expect(screen.getByText("Проверьте доступ к оставшемуся сервису, если клиент его использует.")).toBeTruthy();
 });

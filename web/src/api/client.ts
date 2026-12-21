@@ -121,6 +121,7 @@ import {
   type RepoAccessInput,
   type TelegramAccess,
   type TelegramInput,
+  type SocialAutopost,
   type VkAccess,
   type VkGroup,
   type WordPressAccess,
@@ -1417,6 +1418,14 @@ export function normalizeTelegram(raw: unknown): TelegramAccess {
     problem: strOrNull(r.problem),
   };
 }
+export function normalizeSocialAutopost(raw: unknown): SocialAutopost {
+  const r = asObj(raw);
+  if (typeof r.available !== "boolean" || typeof r.enabled !== "boolean" || typeof r.consent_version !== "string") {
+    throw new ApiRequestError("unexpected", 502);
+  }
+  return { available: r.available, enabled: r.enabled, target: strOrNull(r.target), consent_version: r.consent_version };
+}
+
 export function normalizeVk(raw: unknown): VkAccess {
   const r = asObj(raw);
   if (typeof r.available !== "boolean" || !["disconnected", "choose_group", "connected", "needs_action"].includes(String(r.status))) {
@@ -3527,6 +3536,8 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
       const r = asObj(await must<unknown>("DELETE", "/api/connections/telegram"));
       return { disconnected: r.disconnected === true };
     },
+    getSocialAutopost: async (platform) => normalizeSocialAutopost(await must<unknown>("GET", `/api/connections/${platform}/autopost`)),
+    setSocialAutopost: async (platform, input) => normalizeSocialAutopost(await must<unknown>("PUT", `/api/connections/${platform}/autopost`, input)),
     getVkAccess: async () => normalizeVk(await must<unknown>("GET", "/api/connections/vk")),
     startVkAccess: async () => ({ url: vkAuthorizeUrl(asObj(await must<unknown>("POST", "/api/connections/vk/start")).url) }),
     getVkGroups: async () => {

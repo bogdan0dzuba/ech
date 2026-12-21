@@ -4,7 +4,8 @@ import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import { ApiProvider } from "../api/context";
 import { setActiveProject } from "../api/project";
-import { type Api, type Me, type TelegramAccess as Access } from "../api/types";
+import { ApiRequestError, type Api, type Me, type TelegramAccess as Access } from "../api/types";
+import { resetCompanyOnCache } from "./companyProfile/useCompanyOn";
 import { SessionProvider, useSession } from "../auth/session";
 import { TELEGRAM_CONSENT_TEXT, TELEGRAM_CONSENT_VERSION } from "../tgChannel";
 import { TelegramAccess } from "./TelegramAccess";
@@ -37,43 +38,59 @@ async function fill() {
 }
 
 describe("Telegram-канал", () => {
-  it("включает автокросспостинг только после подтверждения и позволяет выключить", async () => {
+  it("ведет к дополнительным каналам в обеих версиях кабинета", async () => {
+    for (const on of [true, false]) {
+      resetCompanyOnCache();
+      const profile = on ? vi.fn().mockResolvedValue({ confirmed_at: null, needs_confirm: false })
+        : vi.fn().mockRejectedValue(new ApiRequestError("feature_off", 404));
+      const view = await show(me, {
+        getCompanyProfile: profile,
+        getTelegramAccess: vi.fn().mockResolvedValue({ ...connected, autopost_enabled: false, connection_version: "v1" }),
+      });
+      const link = await screen.findByRole("link", { name: on ? "Открыть подключения" : "Открыть бриф" });
+      expect(link.getAttribute("href")).toBe(on ? "/connect" : "/brief");
+      view.unmount();
+    }
+    resetCompanyOnCache();
+  });
+
+  it("включает автопубликацию только после подтверждения и позволяет выключить", async () => {
     const access = { ...connected, autopost_enabled: false, connection_version: "v1" };
     const set = vi.fn().mockResolvedValueOnce({ ...access, autopost_enabled: true }).mockResolvedValueOnce(access);
     await show(me, { getTelegramAccess: vi.fn().mockResolvedValue(access), setTelegramAutopost: set });
-    await userEvent.click(screen.getByRole("button", { name: "Включить автокросспостинг" }));
+    await userEvent.click(screen.getByRole("button", { name: "Включить автопубликацию" }));
     expect(set).not.toHaveBeenCalled();
     expect(screen.getByText(/автоматическую отправку анонсов/)).toBeTruthy();
     await userEvent.click(screen.getByRole("button", { name: "Да, включить" }));
-    await screen.findByRole("button", { name: "Выключить автокросспостинг" });
+    await screen.findByRole("button", { name: "Выключить автопубликацию" });
     expect(set).toHaveBeenLastCalledWith({ enabled: true, connection_version: "v1" });
-    await userEvent.click(screen.getByRole("button", { name: "Выключить автокросспостинг" }));
+    await userEvent.click(screen.getByRole("button", { name: "Выключить автопубликацию" }));
     expect(set).toHaveBeenLastCalledWith({ enabled: false, connection_version: "v1" });
   });
 
   it("скрывает управление без версии, при неактивном доступе и для участника", async () => {
     const view = await show(me, { getTelegramAccess: vi.fn().mockResolvedValue(connected) });
-    expect(screen.queryByText(/Автокросспостинг/)).toBeNull();
+    expect(screen.queryByText(/Автопубликация/)).toBeNull();
     view.unmount();
     const other = await show({ ...me, membership_role: "member" }, {
       getTelegramAccess: vi.fn().mockResolvedValue({ ...connected, autopost_enabled: false, connection_version: "v1" }),
     });
-    expect(screen.queryByRole("button", { name: "Включить автокросспостинг" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Включить автопубликацию" })).toBeNull();
     other.unmount();
   });
 
   it("позволяет выключить режим при проблеме доступа", async () => {
     const set = vi.fn().mockResolvedValue({ ...connected, status: "needs_action", autopost_enabled: false, connection_version: "v1" });
     await show(me, { getTelegramAccess: vi.fn().mockResolvedValue({ ...connected, status: "needs_action", autopost_enabled: false, connection_version: "v1" }), setTelegramAutopost: set });
-    await userEvent.click(screen.getByRole("button", { name: "Выключить автокросспостинг" }));
+    await userEvent.click(screen.getByRole("button", { name: "Выключить автопубликацию" }));
     expect(set).toHaveBeenCalledWith({ enabled: false, connection_version: "v1" });
-    expect(screen.queryByRole("button", { name: "Включить автокросспостинг" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Включить автопубликацию" })).toBeNull();
   });
 
   it("не меняет режим при смене проекта до обновления экрана", async () => {
     const set = vi.fn();
     await show(me, { getTelegramAccess: vi.fn().mockResolvedValue({ ...connected, autopost_enabled: false, connection_version: "v1" }), setTelegramAutopost: set });
-    await userEvent.click(screen.getByRole("button", { name: "Включить автокросспостинг" }));
+    await userEvent.click(screen.getByRole("button", { name: "Включить автопубликацию" }));
     setActiveProject("b");
     try {
       await userEvent.click(screen.getByRole("button", { name: "Да, включить" }));

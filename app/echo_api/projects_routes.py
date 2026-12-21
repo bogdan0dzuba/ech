@@ -2,12 +2,15 @@
 
 Маршруты аккаунта, а не проекта: проект здесь не выбирается заголовком. Идентификатор чужого проекта и несуществующий
 дают одинаковый 404 project_not_found. В режиме «поддержка» все четыре закрыты (403 support_forbidden)."""
+from uuid import UUID
+
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel, Field, StrictStr
+from pydantic import BaseModel, ConfigDict, Field, StrictStr
 from sqlalchemy.orm import Session
 
-from echo_api import projects, site_plan_service
+from echo_api import mfa, projects, site_plan_service, team_project
+from echo_api.admin_routes import Admin, require_super, require_super_fresh
 from echo_api.api_routes import Account, _project_of, account, normalize_site_url
 from echo_api.auth_routes import put_cookie
 from echo_api.config import Settings, get_settings
@@ -24,8 +27,8 @@ def _remember(response: Response, project_id, settings: Settings) -> None:
 
 
 def _listing(db: Session, acc: Account, request: Request) -> dict:
-    current_id = _project_of(request, db, acc.user)[0].id
-    return {"projects": projects.listing(db, acc.user, current_id), "current": str(current_id),
+    current_id = _project_of(request, db, acc.user)[0].id if projects.memberships(db, acc.user) else None
+    return {"projects": projects.listing(db, acc.user, current_id), "current": str(current_id) if current_id else None,
             "limit": projects.MAX_OWNED}
 
 
@@ -95,6 +98,36 @@ def select_project(
     response = JSONResponse(projects.view(client, role, urls.get(client.id), client.id), headers=NO_STORE)
     _remember(response, client.id, settings)
     return response
+
+
+class TeamProjectBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    project_id: UUID | None
+
+
+@router.get("/team")
+def get_team_setting(admin: Admin = Depends(require_super), db: Session = Depends(get_db)):
+    project_id = team_project.configured_id(db)
+    return JSONResponse({"project_id": str(project_id) if project_id else None}, headers=NO_STORE)
+
+
+@router.put("/team")
+def set_team_project(body: TeamProjectBody, admin: Admin = Depends(require_super_fresh),
+                     db: Session = Depends(get_db)):
+    """Назначение требует свежего кода приложения и владения выбранным проектом."""
+    if mfa.status(db, admin.user, admin.session) != "ok" or mfa.fresh_until(db, admin.user, admin.session) is None:
+        raise HTTPException(403, "reauth_required")
+    if not team_project.assign(db, admin.user, body.project_id):
+        raise HTTPException(404, "project_not_found")
+    return JSONResponse({"project_id": str(body.project_id) if body.project_id else None}, headers=NO_STORE)
+
+
+@router.get("/team/{project_id}")
+def get_team_project(project_id: UUID, acc: Account = Depends(account), db: Session = Depends(get_db)):
+    shared = team_project.shared(db, acc.user)
+    if shared is None or shared[0].id != project_id:
+        raise HTTPException(404, "project_not_found")
+    return JSONResponse(team_project.overview(db, *shared), headers=NO_STORE)
 
 
 class RenameBody(BaseModel):

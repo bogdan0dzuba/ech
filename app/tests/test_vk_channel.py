@@ -1,4 +1,5 @@
 """ВКонтакте: только имитация HTTP, без ключей и внешних запросов."""
+import threading
 from urllib.parse import parse_qs
 
 import httpx
@@ -20,8 +21,28 @@ def outgoing(**changes):
     return Outgoing(**fields)
 
 
-def channel(handler):
-    return VkChannel(123, "test-token", SECRET, transport=httpx.MockTransport(handler))
+def channel(handler, **kwargs):
+    return VkChannel(123, "test-token", SECRET, transport=httpx.MockTransport(handler), **kwargs)
+
+
+def link(key=KEY):
+    return marker.article_link(URL, "vk", marker.token(SECRET, key))
+
+
+def sent_message(body):
+    """Текст, который ушел в wall.post."""
+    calls = []
+
+    def handler(request):
+        calls.append(parse_qs(request.content.decode())["message"][0])
+        return httpx.Response(200, json={"response": {"post_id": 42}})
+
+    vk = channel(handler)
+    try:
+        vk.publish(outgoing(body=body))
+    finally:
+        vk.close()
+    return calls[0]
 
 
 def test_post_is_exact_and_guid_stable():
@@ -119,3 +140,120 @@ def test_invalid_credentials():
         VkChannel(123, "bad token", SECRET)
     with pytest.raises(RuntimeError):
         VkChannel(123, "test-token", b"short")
+
+
+@pytest.mark.parametrize(("body", "expected"), [
+    ("**Как посчитать** стоимость: {l}", "Как посчитать стоимость: {l}"),
+    ("**Польза**\r\n\r\nЧитать: **{l}**", "Польза\n\nЧитать: {l}"),
+])
+def test_bold_marks_are_not_sent_to_readers(body, expected):
+    assert sent_message(body.format(l=link())) == expected.format(l=link())
+
+
+def test_length_is_counted_without_marks():
+    tail = " " + link()
+    body = "**" + "а" * (1500 - len(tail)) + "**" + tail
+    assert len(sent_message(body)) == 1500
+
+
+@pytest.mark.parametrize("body", [
+    "Читать: {l}.", "Читать: {l}, это важно", "(подробности {l})", "({l}).", "«статья {l}»", "Уже читали {l}?",
+])
+def test_punctuation_after_link_is_accepted(body):
+    assert sent_message(body.format(l=link())) == body.format(l=link())
+
+
+@pytest.mark.parametrize("body", [
+    "Читать {l}.evil", "Читать {l},x=1", "Читать {l})/path", "Читать {l}?utm_content=other", "Читать {l}:8080",
+    "**Польза {l}", "**** {l}", "**две\nстроки** {l}", "ноль \x00 {l}", "наоборот \u202e {l}", "таб\t{l}",
+    "разделитель\u2028{l}",
+])
+def test_bad_text_never_sends(body):
+    vk = channel(lambda _: pytest.fail("запрос не должен отправляться"))
+    try:
+        with pytest.raises(Rejected):
+            vk.publish(outgoing(body=body.format(l=link())))
+    finally:
+        vk.close()
+
+
+@pytest.mark.parametrize("item", [
+    # ссылка собрана именно для этого ключа: отказ дает только проверка формы ключа
+    outgoing(key="echo-other-vk", body="Анонс " + link("echo-other-vk")),
+    outgoing(key="echo-1-2-tg", body="Анонс " + link("echo-1-2-tg")),
+    # вторая копия прилеплена к слову: проверку границ она не задевает, отказ дает только счет ссылок
+    outgoing(body="Анонс " + link() + " x" + link()),
+])
+def test_each_guard_refuses_on_its_own(item):
+    vk = channel(lambda _: pytest.fail("запрос не должен отправляться"))
+    try:
+        with pytest.raises(Rejected):
+            vk.publish(item)
+    finally:
+        vk.close()
+
+
+@pytest.mark.parametrize("status", [201, 302, 500, 503])
+def test_success_body_with_wrong_status_is_unknown_and_not_followed(status):
+    calls = []
+
+    def handler(request):
+        calls.append(1)
+        return httpx.Response(status, json={"response": {"post_id": 42}},
+                              headers={"location": "https://example.org/elsewhere"})
+
+    vk = channel(handler)
+    try:
+        with pytest.raises(Unknown):
+            vk.publish(outgoing())
+        assert len(calls) == 1
+    finally:
+        vk.close()
+
+
+def test_client_ignores_environment_and_redirects():
+    vk = channel(lambda _: httpx.Response(200))
+    try:
+        assert vk._client.trust_env is False and vk._client.follow_redirects is False
+    finally:
+        vk.close()
+
+
+@pytest.mark.parametrize("code", [7, 100, 200, 214, 219, 220, 222, 224])
+def test_refusal_codes_are_rejected(code):
+    vk = channel(lambda _: httpx.Response(200, json={"error": {"error_code": code}}))
+    try:
+        with pytest.raises(Rejected):
+            vk.publish(outgoing())
+    finally:
+        vk.close()
+
+
+@pytest.mark.parametrize("failure", [httpx.ConnectError, httpx.ConnectTimeout])
+def test_no_connection_means_not_sent(failure):
+    def handler(request):
+        raise failure("test-token", request=request)
+
+    vk = channel(handler)
+    try:
+        with pytest.raises(NotSent) as caught:
+            vk.publish(outgoing())
+        assert "test-token" not in str(caught.value)
+    finally:
+        vk.close()
+
+
+def test_whole_call_deadline_is_unknown():
+    release = threading.Event()
+
+    def handler(_):
+        release.wait(10)
+        return httpx.Response(200, json={"response": {"post_id": 42}})
+
+    vk = channel(handler, deadline=0.2)
+    try:
+        with pytest.raises(Unknown, match="срок"):
+            vk.publish(outgoing())
+    finally:
+        release.set()
+        vk.close()

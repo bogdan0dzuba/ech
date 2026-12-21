@@ -29,6 +29,16 @@ describe("API Telegram", () => {
     }
   });
 
+  it("передает версию подключения при изменении автокросспостинга", async () => {
+    const fetch = vi.fn().mockImplementation(async () => json({ ...view, autopost_enabled: true, connection_version: "v1" }));
+    const api = createHttpApi("https://api.test", fetch as unknown as typeof globalThis.fetch);
+    const result = await api.setTelegramAutopost({ enabled: true, connection_version: "v1" });
+    expect(result.autopost_enabled).toBe(true);
+    expect(fetch.mock.calls[0][0]).toBe("https://api.test/api/connections/telegram/autopost");
+    expect(fetch.mock.calls[0][1].method).toBe("PUT");
+    expect(JSON.parse(fetch.mock.calls[0][1].body)).toEqual({ enabled: true, connection_version: "v1" });
+  });
+
   it("отбрасывает секретные поля и отклоняет неизвестный статус", () => {
     expect(normalizeTelegram({ ...view, token: "secret" })).not.toHaveProperty("token");
     expect(() => normalizeTelegram({ status: "unknown" })).toThrow();

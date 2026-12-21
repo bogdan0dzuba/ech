@@ -1,0 +1,668 @@
+"""Почасовой исполнитель статей (Issue #625) на временных репозиториях Git, без сети и ключей. Проверяется порядок денег:
+резерв на GitHub до запроса, ответ сразу после, оплаченное не заказывается снова, лимиты общие, в main только проверенное."""
+import datetime as dt
+import hashlib
+import io
+import json
+import shutil
+import subprocess
+import tempfile
+import unittest
+import urllib.error
+from decimal import Decimal
+from pathlib import Path
+from unittest import mock
+
+import author_cycle as ac
+import author_state as ast_
+import check_articles as ca
+
+NOW = dt.datetime(2026, 12, 21, 21, 35, tzinfo=dt.timezone.utc)
+AUTHOR, EDITOR = "google/gemini-3.8-flash", "anthropic/claude-haiku-5.5"
+CONFIG = """mode = "on"
+clients = ["shop-a", "shop-b"]
+day_rub = 100
+month_rub = 1000
+
+[author]
+model = "google/gemini-3.8-flash"
+max_in = 170
+max_out = 850
+
+[editor]
+model = "anthropic/claude-haiku-5.5"
+max_in = 30
+max_out = 150
+"""
+BRIEF = """# Облачный бриф
+
+domain: %s.example
+
+## Компания
+
+Мастерская делает кухни на заказ.
+
+## Услуги и товары
+
+Кухни на заказ. Срок изготовления 21 день.
+"""
+TOPICS = {  # запрос темы: (заголовок, предмет). Ответы разные, иначе статьи одного клиента были бы повтором друг друга
+    "кухня на заказ": ("Кухня на заказ: размеры модулей и порядок замера дома", "кухни", "трубы", "духовку"),
+    "шкаф для прихожей": ("Шкаф для прихожей: какие размеры снять до заказа мебели", "шкафа", "дверь", "обувь"),
+    "полка для книг": ("Полка для книг: как рассчитать длину и выбрать крепление", "полки", "розетку", "альбомы"),
+}
+BODY = """Перед заказом {0} проверьте размеры стен и отметьте {1}.
+
+## Что измерить для {0}
+
+| Что | Зачем |
+|---|---|
+| Стена под {2} | понять длину {0} |
+
+## Порядок замера {0}
+
+- Измерить стену рядом с местом, где {1} мешает.
+- Отметить {1} на плане и записать, куда встанут {2}.
+
+## Вывод
+
+Срок изготовления {0} 21 день, об остальном скажет замер.
+"""
+
+
+def good(query, extra=""):
+    title, *words = TOPICS[query]
+    return f"# {title}\nОписание: Как снять размеры {words[0]} и что проверить до заказа.\n\n" + BODY.format(*words) + extra
+
+
+def GOOD(query):
+    return good(query)
+
+
+def BAD(query):  # суммы в брифе нет: правило price
+    return good(query).replace("об остальном", "цена 77 000 рублей, об остальном")
+
+
+PASS = json.dumps({"verdict": "пройдено", "notes": [], "checked": []}, ensure_ascii=False)
+
+
+def review(verdict, code="padding"):
+    return lambda query: json.dumps({"verdict": verdict, "checked": [], "notes": [
+        {"code": code, "quote": "Измерить стену рядом с местом", "fix": "Убрать повтор."}]}, ensure_ascii=False)
+
+
+def sh(cwd, *args):
+    return subprocess.run(["git", "-C", str(cwd), "-c", "user.name=t", "-c", "user.email=t@t", *args], check=True,
+                          capture_output=True, text=True).stdout.strip()
+
+
+def plan(slugs, sha="a" * 64):
+    rows = [f"{s}\t{list(TOPICS)[i]}\tобучение\tтаблица размеров модулей\tновая\tнет\tнет данных\tнет"
+            for i, s in enumerate(slugs)]
+    return "# slug\tprimary_query\tintent\tasset\tdecision\tclosest\tdemand\tymyl\n# plan_sha=" + sha + "\n" + "\n".join(rows) + "\n"
+
+
+class Model:
+    """Подставной роутер: каталог и ответы по очереди. Ответ может быть исключением."""
+
+    def __init__(self, *replies):
+        self.replies, self.calls, self.prices = list(replies), [], {AUTHOR: (81, 407), EDITOR: (11, 54)}
+        self.before = None
+
+    def __call__(self, method, path, payload):
+        if path == "/models":
+            return {"data": [{"id": k, "pricing": {"prompt": f"{i / 1e6:.8f}", "completion": f"{o / 1e6:.8f}"}}
+                             for k, (i, o) in self.prices.items()]}
+        self.calls.append(payload)
+        if self.before:
+            self.before()
+        r = self.replies.pop(0)
+        if isinstance(r, BaseException):
+            raise r
+        finish = "stop"
+        if isinstance(r, tuple):
+            r, finish = r
+        if callable(r):
+            text = payload["messages"][1]["content"]
+            r = r(next(q for q in TOPICS if f"Основной запрос: {q}\n" in text or f'"query": "{q}"' in text))
+        return {"model": payload["model"], "usage": {"prompt_tokens": 100, "completion_tokens": 200},
+                "choices": [{"finish_reason": finish, "message": {"content": r}}]}
+
+    def roles(self):
+        return ["editor" if c["model"] == EDITOR else "author" for c in self.calls]
+
+
+def http(code):
+    return urllib.error.HTTPError("https://x.test", code, "x", {}, io.BytesIO(b""))
+
+
+class Base(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        """Заготовка один раз на класс: тест получает ее копию."""
+        tmp = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(tmp.cleanup)
+        cls.template = root = Path(tmp.name) / "t"
+        root.mkdir()
+        subprocess.run(["git", "init", "-q", "--bare", "-b", "main", str(root / "origin.git")], check=True)
+        seed = root / "seed"
+        subprocess.run(["git", "clone", "-q", str(root / "origin.git"), str(seed)], check=True, capture_output=True)
+        (seed / "author.toml").write_text(CONFIG, encoding="utf-8")
+        for c in ("shop-a", "shop-b"):
+            d = seed / "content" / c
+            d.mkdir(parents=True)
+            (d / "brief-public.md").write_text(BRIEF % c, encoding="utf-8")
+            (d / "site-pages.tsv").write_text(f"https://{c}.example/about\tО мастерской\tО мастерской\n", encoding="utf-8")
+            (d / "plan.tsv").write_text(plan(["pervaya", "vtoraya", "tretya"]), encoding="utf-8")
+        sh(seed, "add", "-A")
+        sh(seed, "commit", "-q", "-m", "вход")
+        sh(seed, "push", "-q", "origin", "HEAD:main")
+        ast_.State(seed, root / "state0", create=True)
+        sh(seed, "worktree", "remove", "--force", str(root / "state0"))
+
+    def setUp(self):
+        mock.patch.object(ast_, "PAUSE", 0).start()
+        self.addCleanup(mock.patch.stopall)
+        self.fresh()
+
+    def fresh(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name) / "t"
+        shutil.copytree(self.template, self.root)
+        self.origin, self.seed = self.root / "origin.git", self.root / "seed"
+        sh(self.seed, "remote", "set-url", "origin", str(self.origin))
+        self.n, self.asked, self.answer, self.now = 0, [], ("ok", None), NOW
+
+    def commit(self, message):
+        sh(self.seed, "add", "-A")
+        sh(self.seed, "commit", "-q", "-m", message)
+        sh(self.seed, "push", "-q", "origin", "HEAD:main")
+
+    def clone(self):
+        """Новая машина: чистый клон и каталог журнала, как в каждом запуске Actions."""
+        self.n += 1
+        repo = self.root / f"run{self.n}"
+        subprocess.run(["git", "clone", "-q", str(self.origin), str(repo)], check=True, capture_output=True)
+        return repo, self.root / f"state{self.n}"
+
+    def ask(self, body):
+        self.asked.append(body)
+        return self.answer(body) if callable(self.answer) else self.answer
+
+    def cycle(self, model, **over):
+        repo, path = self.clone()
+        text = (repo / "author.toml").read_text(encoding="utf-8")
+        for k, v in over.items():
+            text = (f"{k} = {json.dumps(v)}\n" if f"\n{k} =" not in "\n" + text else "") + "\n".join(
+                f"{k} = {json.dumps(v)}" if line.startswith(f"{k} =") else line for line in text.split("\n"))
+        (repo / "author.toml").write_text(text, encoding="utf-8")
+        cfg = ac.load_config(repo / "author.toml")
+        self.last = ac.Cycle(repo, ast_.State(repo, path), cfg, ca.load_config(), key="k", ask=self.ask, transport=model,
+                             now=lambda: self.now, sleep=lambda s: None)
+        return self.last
+
+    def run_once(self, *replies, **over):
+        self.model = Model(*replies)
+        self.code = self.cycle(self.model, **over).run()
+        return [e for e in self.last.log]
+
+    def articles(self):
+        return [x for x in sh(self.origin, "ls-tree", "-r", "--name-only", "main").splitlines() if "/2026-12/" in x]
+
+    def works(self):
+        repo, path = self.clone()
+        return ast_.State(repo, path).works()
+
+    def used(self):
+        return Decimal(ac.status(self.last.state, self.last.repo, self.last.cfg, self.now)["month_rub"])
+
+    def reasons(self):
+        return {(e["client"], e["event"]): e.get("reason") for e in self.last.log if e["event"] != "call"}
+
+
+class Path1(Base):
+    def test_article_goes_to_main_after_independent_editor(self):
+        log = self.run_once(GOOD, PASS)
+        self.assertEqual((self.code, self.model.roles()), (0, ["author", "editor"]))
+        self.assertEqual(self.articles(), ["content/shop-a/2026-12/01-pervaya.md"])
+        text = sh(self.origin, "show", "main:content/shop-a/2026-12/01-pervaya.md")
+        meta, _ = ca.parse_front_matter(text)
+        sha = hashlib.sha256((BRIEF % "shop-a").encode()).hexdigest()
+        self.assertEqual((meta["date"], meta["brief_sha"], meta["primary_query"]), ("2026-12-29", sha[:12], "кухня на заказ"))
+        self.assertEqual(sh(self.origin, "diff", "--name-only", "main^", "main"), "content/shop-a/2026-12/01-pervaya.md")
+        # допуск спрошен перед каждым запросом и перед записью в main
+        body = {"kind": "articles", "client": "shop-a", "brief_sha": sha, "plan_sha": "a" * 64, "topics": ["pervaya"],
+                "month": "2026-12"}
+        self.assertEqual(self.asked, [body] * 3)
+        done = [e for e in log if e["event"] == "delivered"][0]
+        cost = Decimal(100 * 81 + 200 * 407 + 100 * 11 + 200 * 54) / 1_000_000
+        self.assertEqual((Decimal(done["cost"]), self.used(), done["commit"]), (cost, cost, sh(self.origin, "rev-parse", "main")))
+
+    def test_output_has_no_texts(self):
+        self.run_once(BAD, GOOD, review("доработка"), GOOD, PASS)
+        out = json.dumps([self.last.log, ac.status(self.last.state, self.last.repo, self.last.cfg, self.now)], ensure_ascii=False)
+        for word in ("кухн", "Кухн", "мастерск", "77 000", "Убрать", "Измерить"):
+            self.assertNotIn(word, out)
+
+    def test_clients_take_turns_and_nothing_repeats(self):
+        for _ in range(6):
+            self.run_once(GOOD, PASS)
+            self.now += dt.timedelta(hours=1)
+        self.assertEqual(sorted(self.articles()), sorted(
+            f"content/shop-{c}/2026-12/0{i}-{s}.md" for c in "ab" for i, s in enumerate(("pervaya", "vtoraya", "tretya"), 1)))
+        before = sh(self.origin, "rev-parse", "main")
+        used = self.used()
+        self.run_once(mode="trial")  # тем больше нет: ни запроса, ни коммита, ни списания
+        self.assertEqual((self.model.calls, sh(self.origin, "rev-parse", "main"), self.used()), ([], before, used))
+
+    def test_rules_then_editor_then_pass(self):
+        self.run_once(BAD, GOOD, review("доработка"), GOOD, PASS)
+        self.assertEqual(self.model.roles(), ["author", "author", "editor", "author", "editor"])
+        self.assertIn("[price]", self.model.calls[1]["messages"][1]["content"])
+        self.assertIn("Убрать повтор.", self.model.calls[3]["messages"][1]["content"])
+        self.assertEqual(len(self.articles()), 1)
+
+    def test_not_written_after_two_revisions_or_block(self):
+        for replies, reason in (((BAD, BAD, BAD), "rule:price"),
+                                ((GOOD, review("доработка"), GOOD, review("доработка"), GOOD, review("доработка")), "editor:padding"),
+                                ((GOOD, review("заблокировано")), "editor_blocked:padding"),
+                                ((GOOD, review("доработка", "ymyl")), "editor_blocked:ymyl"),
+                                (("мусор", "мусор"), "author_bad_answer"), (((GOOD, "length"), (GOOD, "length")), "author_bad_answer"),
+                                ((GOOD, "не json", "не json"), "editor_bad_answer")):
+            with self.subTest(reason=reason):
+                self.fresh()
+                self.run_once(*replies, clients=["shop-a"])
+                self.assertEqual((self.code, self.model.replies, self.articles()), (1, [], []))
+                self.assertEqual(self.reasons()["shop-a", "stopped"], reason)
+                self.now += dt.timedelta(hours=1)
+                self.run_once(GOOD, PASS, clients=["shop-a"])  # остановленная тема не повторяется, идет следующая
+                self.assertEqual(self.articles(), ["content/shop-a/2026-12/01-vtoraya.md"])
+
+    def test_invented_source_does_not_pass_without_editor_noticing(self):
+        self.run_once(lambda q: good(q, "\n## Источники\n\n- https://vydumka.example/tseny, проверено 01.12.2026\n"), GOOD, PASS)
+        self.assertEqual(self.model.roles(), ["author", "author", "editor"])
+
+    def test_first_topic_is_the_named_one(self):
+        (self.seed / "author.toml").write_text(CONFIG + '\n[first]\nshop-a = "vtoraya"\n', encoding="utf-8")
+        self.commit("первая тема")
+        self.run_once(GOOD, PASS)
+        self.assertEqual(self.articles(), ["content/shop-a/2026-12/01-vtoraya.md"])
+
+    def test_named_topic_missing_is_not_replaced(self):
+        (self.seed / "author.toml").write_text(CONFIG + '\n[first]\nshop-a = "drugaya"\n', encoding="utf-8")
+        self.commit("первая тема")
+        self.run_once(GOOD, PASS)
+        self.assertEqual(self.reasons()["shop-a", "skipped"], "first_topic_missing")
+        self.assertEqual(self.articles(), ["content/shop-b/2026-12/01-pervaya.md"])
+
+
+class Money(Base):
+    def test_reserve_is_on_github_before_request(self):
+        model, seen = Model(GOOD, PASS), []
+
+        def look():
+            text = sh(self.origin, "show", "author-state:" + sh(self.origin, "ls-tree", "-r", "--name-only", "author-state",
+                                                                 "works/").splitlines()[0])
+            seen.append([s["status"] for s in json.loads(text)["steps"]])
+
+        model.before = look
+        self.cycle(model).run()
+        self.assertEqual(seen, [["reserved"], ["ok", "reserved"]])
+
+    def test_no_request_when_journal_is_taken_by_other_run(self):
+        model = Model(GOOD, PASS)
+        cycle = self.cycle(model)
+        self.cycle(Model(GOOD, PASS)).run()  # другой запуск успел раньше
+        self.assertEqual(cycle.run(), 1)
+        self.assertEqual((model.calls, cycle.log[-1]["reason"]), ([], "журнал изменил другой запуск"))
+        self.assertEqual(len(self.articles()), 1)
+
+    def test_killed_after_answer_continues_without_paying_again(self):
+        cycle = self.cycle(Model(GOOD, KeyboardInterrupt()), clients=["shop-a"])
+        with self.assertRaises(KeyboardInterrupt):
+            cycle.run()  # машина пропала на втором запросе: ответ автора уже в журнале, второй шаг остался «reserved»
+        self.assertEqual([s["status"] for s in self.works()[0]["steps"]], ["ok", "reserved"])
+        self.run_once(clients=["shop-a"], mode="trial")
+        self.assertEqual((self.code, self.model.calls), (1, []))
+
+    def test_interrupted_between_steps_resumes(self):
+        with mock.patch.object(ac.Cycle, "pay", autospec=True, side_effect=self.pay_once(ac.Cycle.pay)):
+            self.run_once(GOOD, clients=["shop-a"])
+        self.assertEqual(self.reasons()["shop-a", "skipped"], "time_over")
+        self.now += dt.timedelta(hours=1)
+        self.run_once(PASS, clients=["shop-a"])
+        self.assertEqual((self.model.roles(), len(self.articles())), (["editor"], 1))
+
+    @staticmethod
+    def pay_once(real):
+        done = []
+
+        def pay(cycle, *args):
+            if done:
+                raise ac.Refusal("time_over")
+            done.append(1)
+            return real(cycle, *args)
+        return pay
+
+    def test_unknown_outcome_is_not_repeated_until_release(self):
+        self.run_once(TimeoutError(), clients=["shop-a"])
+        self.assertEqual((self.code, len(self.model.calls)), (1, 1))
+        self.assertEqual(self.reasons()["shop-a", "stopped"], "unknown_outcome")
+        held = self.used()
+        self.assertGreater(held, Decimal("3"))  # полный резерв остается расходом
+        self.now += dt.timedelta(hours=1)
+        self.run_once(GOOD, PASS, clients=["shop-a"])
+        self.assertEqual(self.articles(), ["content/shop-a/2026-12/01-vtoraya.md"])
+        ac.release(self.last.state, self.works()[0]["id"][:12], self.now)
+        self.run_once(GOOD, PASS, clients=["shop-a"])
+        self.assertIn("content/shop-a/2026-12/02-pervaya.md", self.articles())
+        self.assertGreater(self.used(), held)  # прежний резерв не снят
+
+    def test_interrupted_request_is_unknown(self):
+        cycle = self.cycle(Model(KeyboardInterrupt()), clients=["shop-a"])
+        with self.assertRaises(KeyboardInterrupt):
+            cycle.run()
+        self.run_once(clients=["shop-a"], trial_articles=1, mode="trial")
+        self.assertEqual((self.code, self.model.calls), (1, []))
+        self.assertEqual(self.reasons()["shop-a", "stopped"], "unknown_outcome")
+        self.assertGreater(self.used(), Decimal("3"))
+
+    def test_refusal_of_router_costs_nothing_and_5xx_holds_reserve(self):
+        self.run_once(http(402))
+        self.assertEqual((self.code, len(self.model.calls), self.used()), (1, 1, Decimal(0)))
+        self.assertEqual(self.reasons()["-", "halt"], "роутер отказал: http_402")
+        self.run_once(http(429), GOOD, PASS)
+        self.assertEqual((self.code, len(self.articles())), (0, 1))
+        base = self.used()
+        self.run_once(http(503), clients=["shop-b"])
+        self.assertGreater(self.used() - base, Decimal("3"))
+        self.run_once(GOOD, PASS, clients=["shop-b"])  # после 5xx следующий запуск пробует еще раз
+        self.assertEqual(len(self.articles()), 2)
+
+    def test_two_5xx_stop_the_topic(self):
+        for _ in range(2):
+            self.run_once(http(503), clients=["shop-a"])
+        self.run_once(GOOD, PASS, clients=["shop-a"])
+        self.assertEqual((self.reasons()["shop-a", "stopped"], self.model.calls), ("router_5xx", []))
+
+    def test_limits_are_common_for_clients(self):
+        self.run_once(GOOD, PASS, day_rub=7)  # резерв автора около 7 руб. не помещается
+        self.assertEqual((self.code, self.model.calls), (0, []))
+        self.assertIn("лимит периода 2026-12-22", self.reasons()["-", "limit"])
+        self.run_once(TimeoutError(), clients=["shop-a"], day_rub=10)
+        self.run_once(GOOD, PASS, clients=["shop-b"], day_rub=10)
+        self.assertEqual(self.model.calls, [])  # расход первого клиента занял общий день
+        self.now += dt.timedelta(days=1)
+        self.run_once(GOOD, PASS, clients=["shop-b"], day_rub=10, month_rub=12)
+        self.assertEqual(self.model.calls, [])  # и общий месяц
+
+    def test_price_above_ceiling_or_model_missing(self):
+        for prices in ({AUTHOR: (171, 407), EDITOR: (11, 54)}, {AUTHOR: (81, 851), EDITOR: (11, 54)}, {EDITOR: (11, 54)},
+                       {AUTHOR: (81, 0), EDITOR: (11, 54)}):
+            model = Model(GOOD, PASS)
+            model.prices = prices
+            self.assertEqual((self.cycle(model).run(), model.calls), (1, []))
+        model.prices = {AUTHOR: (160, 800), EDITOR: (11, 54)}  # цена выросла в пределах потолка: работа идет
+        self.assertEqual(self.cycle(model).run(), 0)
+
+    def test_lost_journal_is_not_recreated(self):
+        sh(self.origin, "update-ref", "-d", "refs/heads/author-state")
+        with self.assertRaises(ast_.StateError):
+            self.cycle(Model())
+        repo, path = self.clone()
+        ast_.State(repo, path, create=True)
+        with self.assertRaises(ast_.StateError):
+            ast_.State(*self.clone(), create=True)
+
+    def test_damaged_journal_stops(self):
+        repo, path = self.clone()
+        st = ast_.State(repo, path)
+        (path / "works" / "shop-a").mkdir(parents=True)
+        (path / "works" / "shop-a" / "x.json").write_text("{}")
+        st.save("порча")
+        with self.assertRaises(ast_.StateError):
+            self.run_once(GOOD, PASS)
+        self.assertEqual(self.model.calls, [])
+
+
+class Admission(Base):
+    def test_refused_client_does_not_block_others(self):
+        self.answer = lambda b: ("service_hold", None) if b["client"] == "shop-a" else ("ok", 5)
+        self.run_once(GOOD, PASS)
+        self.assertEqual(self.reasons()["shop-a", "skipped"], "server:service_hold")
+        self.assertEqual((self.code, self.articles()), (0, ["content/shop-b/2026-12/01-pervaya.md"]))
+
+    def test_refusal_before_delivery_keeps_article_and_costs(self):
+        answers = [("ok", None), ("ok", None), ("stale_brief", None)]
+        self.answer = lambda b: answers.pop(0)
+        self.run_once(GOOD, PASS, clients=["shop-a"])
+        self.assertEqual((self.articles(), self.works()[0]["phase"]), ([], "open"))
+        self.answer = ("ok", None)
+        self.run_once(clients=["shop-a"])  # допуск вернулся: статья уходит без нового запроса
+        self.assertEqual((self.model.calls, len(self.articles())), ([], 1))
+
+    def test_month_place_minus_fresh_articles(self):
+        self.answer = ("ok", 1)
+        self.run_once(GOOD, PASS, clients=["shop-a"])
+        self.assertEqual(len(self.articles()), 1)
+        with mock.patch.object(ac, "RECENT_H", 24 * 3650):
+            self.run_once(GOOD, PASS, clients=["shop-a"])  # статья еще не дошла до сервера, место одно
+        self.assertEqual((self.model.calls, self.reasons()["shop-a", "skipped"]), ([], "server:capped"))
+
+    def test_server_down_stops_before_money(self):
+        def down(body):
+            raise ac.Halt("сервер допуска не ответил")
+        self.answer = down
+        self.run_once(GOOD, PASS)
+        self.assertEqual((self.code, self.model.calls, self.used()), (1, [], Decimal(0)))
+
+    def test_changed_plan_closes_old_work(self):
+        with mock.patch.object(ac.Cycle, "pay", autospec=True, side_effect=Money.pay_once(ac.Cycle.pay)):
+            self.run_once(GOOD, clients=["shop-a"])
+        (self.seed / "content" / "shop-a" / "plan.tsv").write_text(plan(["novaya"], "b" * 64), encoding="utf-8")
+        self.commit("новый план")
+        self.run_once(GOOD, PASS, clients=["shop-a"])
+        self.assertEqual(self.articles(), ["content/shop-a/2026-12/01-novaya.md"])
+        self.assertEqual(sorted(w["phase"] for w in self.works()), ["delivered", "stale"])
+
+    def test_answer_formats(self):
+        class Resp(io.BytesIO):
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                return False
+
+        class Opener:
+            def __init__(self, *bodies):
+                self.bodies, self.seen = list(bodies), []
+
+            def open(self, req, timeout):
+                self.seen.append(req)
+                b = self.bodies.pop(0)
+                if isinstance(b, Exception):
+                    raise b
+                return Resp(b)
+
+        token = b'{"value": "t0k"}'
+        env = {"ACTIONS_ID_TOKEN_REQUEST_URL": "https://gh.test/x?a=1", "ACTIONS_ID_TOKEN_REQUEST_TOKEN": "r"}
+        with mock.patch.dict(ac.os.environ, env):
+            op = Opener(token, b'{"code": "ok", "month_left": 3}')
+            self.assertEqual(ac.ask_server({"kind": "topics"}, op), ("ok", 3))
+            self.assertEqual(op.seen[0].full_url, "https://gh.test/x?a=1&audience=echo-author-admission")
+            self.assertEqual((op.seen[1].full_url, op.seen[1].get_header("Authorization")), (ac.ADMISSION_URL, "Bearer t0k"))
+            for bad in (http(401), http(503), OSError("x"), b"[]", b"{}", b'{"code": "OK!"}', b'{"code": "ok", "month_left": true}',
+                        b"\xff"):
+                with self.subTest(bad=bad), self.assertRaises(ac.Halt) as e:
+                    ac.ask_server({}, Opener(token, bad))
+                self.assertNotIn("t0k", str(e.exception))
+            with self.assertRaises(ac.Halt):
+                ac.ask_server({}, Opener(b"{}"))
+        with mock.patch.dict(ac.os.environ, {}, clear=True), self.assertRaises(ac.Halt):
+            ac.ask_server({}, Opener())
+
+
+class Delivery(Base):
+    def test_main_moved_during_work(self):
+        model = Model(GOOD, PASS)
+
+        def other():
+            (self.seed / "content" / "shop-b" / "prices.md").write_text("Кухня от 90 000 рублей.\n" * len(model.calls), encoding="utf-8")
+            self.commit("вход соседа")
+        model.before = other
+        self.assertEqual(self.cycle(model).run(), 0)
+        self.assertEqual(len(self.articles()), 1)
+        self.assertIn("content/shop-b/prices.md", sh(self.origin, "ls-tree", "-r", "--name-only", "main"))
+
+    def test_brief_changed_during_work_is_not_delivered(self):
+        model = Model(GOOD, PASS)
+
+        def other():
+            (self.seed / "content" / "shop-a" / "brief-public.md").write_text(BRIEF % "shop-a" + f"\nНовое {len(model.calls)}.\n", encoding="utf-8")
+            self.commit("бриф")
+        model.before = other
+        self.cycle(model, clients=["shop-a"]).run()
+        self.assertEqual(self.articles(), [])
+
+    def test_pushed_but_not_recorded_is_found(self):
+        real = ast_.State.save
+
+        def save(state, message):
+            if message.startswith("Итог"):
+                raise ast_.StateError("обрыв")
+            return real(state, message)
+        with mock.patch.object(ast_.State, "save", save):
+            self.run_once(GOOD, PASS, clients=["shop-a"])
+        self.assertEqual((self.code, len(self.articles())), (1, 1))
+        self.run_once(GOOD, PASS, clients=["shop-a"])
+        self.assertEqual(self.articles(), ["content/shop-a/2026-12/01-pervaya.md", "content/shop-a/2026-12/02-vtoraya.md"])
+        self.assertEqual({w["topic"]: w["reason"] for w in self.works()}, {"pervaya": "found_in_main", "vtoraya": None})
+
+    def test_unmarked_plan_is_refused(self):
+        p = self.seed / "content" / "shop-a" / "plan.tsv"
+        p.write_text(plan(["pervaya"]).replace("# plan_sha=", "# x="), encoding="utf-8")
+        self.commit("план руками")
+        self.run_once(clients=["shop-a"])
+        self.assertEqual(self.reasons()["shop-a", "skipped"], "plan_unmarked")
+
+    def test_sensitive_topic_is_left_to_people(self):
+        p = self.seed / "content" / "shop-a" / "plan.tsv"
+        p.write_text(plan(["pervaya", "vtoraya"]).replace("нет\n", "медицина\n", 1), encoding="utf-8")
+        self.commit("план")
+        self.run_once(GOOD, PASS, clients=["shop-a"])
+        self.assertEqual(self.articles(), ["content/shop-a/2026-12/01-vtoraya.md"])
+
+
+def topics(*queries):
+    return json.dumps({"topics": [{"cluster": "Кухни", "query": q, "intent": "обучение", "asset": "таблица размеров по шагам",
+                                   "reason": "нет такой страницы"} for q in queries]}, ensure_ascii=False)
+
+
+class Topics(Base):
+    def setUp(self):
+        super().setUp()
+        for c in ("shop-a", "shop-b"):
+            (self.seed / "content" / c / "plan.tsv").unlink()
+        self.commit("без плана")
+
+    def files(self):
+        return [x for x in sh(self.origin, "ls-tree", "-r", "--name-only", "main").splitlines() if "/topics/" in x]
+
+    def test_new_brief_gets_topic_set(self):
+        self.run_once(topics("как хранить посуду", "чем мыть фасады"), topics("какой выбрать цоколь"), clients=["shop-a"], topics_total=30)
+        self.assertEqual((self.code, self.files()), (0, ["content/shop-a/topics/2026-12-22.json"]))
+        body = json.loads(sh(self.origin, "show", "main:" + self.files()[0]))
+        self.assertEqual((len(body["topics"]), body["source"]), (3, "model"))
+        self.assertIn("как хранить посуду", self.model.calls[1]["messages"][1]["content"])
+        self.assertEqual({b["kind"] for b in self.asked}, {"topics"})
+        self.run_once(clients=["shop-a"])  # ждет согласования плана клиентом
+        self.assertEqual((self.model.calls, self.reasons()["shop-a", "skipped"]), ([], "waiting_plan"))
+
+    def test_bad_portion_repeats_only_itself(self):
+        self.run_once(topics("как хранить посуду"), "мусор", topics("какой выбрать цоколь"), clients=["shop-a"], topics_total=30)
+        self.assertEqual((len(self.model.calls), len(self.files())), (3, 1))
+
+    def test_trial_does_not_order_topics(self):
+        self.run_once(topics("как хранить посуду"), mode="trial")
+        self.assertEqual((self.model.calls, self.files()), ([], []))
+
+    def test_second_month_refill_when_plan_is_written(self):
+        (self.seed / "content" / "shop-a" / "plan.tsv").write_text(plan(["pervaya"]), encoding="utf-8")
+        self.commit("план из одной темы")
+        self.run_once(GOOD, PASS, clients=["shop-a"])
+        self.run_once(topics("как хранить посуду", "чем мыть фасады"), clients=["shop-a"], topics_total=10)
+        self.assertEqual(len(self.files()), 1)
+        self.run_once(clients=["shop-a"])  # тем хватает на следующий план: новый набор не заказывается
+        self.assertEqual((self.model.calls, self.reasons()["shop-a", "skipped"]), ([], "plan_done"))
+
+
+class Settings(Base):
+    def test_config_is_strict(self):
+        p = self.root / "a.toml"
+        for change in (('mode = "on"', 'mode = "yes"'), ('mode = "on"', ""), ("day_rub = 100", "day_rub = 0"),
+                       ("day_rub = 100", 'day_rub = "100"'), ("day_rub = 100", "day_rub = true"), ("month_rub = 1000", ""),
+                       ("day_rub = 100", "day_rub = 100\nlimit = 5"), ("shop-b", "echo-ai"), ("shop-b", "../x"), ("shop-b", "shop-a"),
+                       (AUTHOR, "openai/gpt-9"), (AUTHOR, "google/gemini-3.8-flash-lite"), (EDITOR, AUTHOR),
+                       ("max_in = 170", "max_in = nan"), ("max_in = 170", ""), ("[editor]", "[editor]\nx = 1"),
+                       ("day_rub = 100", "day_rub = 100\narticles_per_run = 9")):
+            p.write_text(CONFIG.replace(*change), encoding="utf-8")
+            with self.subTest(change=change), self.assertRaises(ac.Halt):
+                ac.load_config(p)
+        p.write_text(CONFIG, encoding="utf-8")
+        self.assertEqual(ac.load_config(p).day_rub, "100")
+        with self.assertRaises(ac.Halt):
+            ac.load_config(self.root / "none.toml")
+
+    def main(self, *args, **env):
+        repo, path = self.clone()
+        out = io.StringIO()
+        with mock.patch.dict(ac.os.environ, env), mock.patch("sys.stdout", out), mock.patch.object(
+                ac.Cycle, "run", side_effect=AssertionError("запуск не ожидался")):
+            code = ac.main([*args, "--repo", str(repo), "--state", str(path)])
+        return code, json.loads(out.getvalue())
+
+    def test_off_and_trial_by_schedule_do_nothing(self):
+        for mode, event, want in (("off", "workflow_dispatch", {"mode": "off"}), ("off", "schedule", {"mode": "off"}),
+                                  ("trial", "schedule", {"mode": "trial", "schedule": "skipped"})):
+            (self.seed / "author.toml").write_text(CONFIG.replace('"on"', f'"{mode}"', 1) + f"# {event}\n", encoding="utf-8")
+            self.commit(mode + event)
+            self.assertEqual(self.main("run", GITHUB_EVENT_NAME=event, ROUTER_AI_RU="k"), (0, want))
+
+    def test_no_key_stops(self):
+        self.assertEqual(self.main("run", ROUTER_AI_RU="")[0], 1)
+
+    def test_status_needs_no_key(self):
+        code, data = self.main("status", ROUTER_AI_RU="")
+        self.assertEqual((code, data["month_rub"], data["clients"]["shop-a"]["plan"]), (0, "0", "ok"))
+
+    def test_status_asks_server_without_paying(self):
+        asked = []
+
+        def opened(req, timeout):
+            if req.full_url.startswith("https://token.test/"):
+                return io.BytesIO(b'{"value": "t"}')
+            self.assertEqual(req.full_url, ac.ADMISSION_URL)  # каталог и модель не запрашиваются
+            asked.append(json.loads(req.data))
+            return io.BytesIO(b'{"code": "ok", "month_left": 5}' if asked[-1]["client"] == "shop-a"
+                              else b'{"code": "stale_brief", "month_left": null}')
+
+        before = ac.remote_tip(self.clone()[0], "author-state")
+        with mock.patch.object(ac.ga.OPENER, "open", opened):
+            code, data = self.main("status", ROUTER_AI_RU="k", ACTIONS_ID_TOKEN_REQUEST_URL="https://token.test/?v=1",
+                                   ACTIONS_ID_TOKEN_REQUEST_TOKEN="t")
+        self.assertEqual((code, data["admission"]), (0, {"shop-a": "ok", "shop-b": "server:stale_brief"}))
+        self.assertEqual((len(asked), data["month_rub"], data["works"]), (2, "0", []))
+        self.assertEqual(ac.remote_tip(self.clone()[0], "author-state"), before)
+
+    def test_trial_stops_after_one_article_per_client(self):
+        for _ in range(2):
+            self.run_once(GOOD, PASS, mode="trial")
+            self.now += dt.timedelta(hours=1)
+        self.run_once(GOOD, PASS, mode="trial")
+        self.assertEqual((self.model.calls, len(self.articles())), ([], 2))
+        self.assertEqual(set(self.reasons().values()), {"trial_done"})
+
+
+if __name__ == "__main__":
+    unittest.main()

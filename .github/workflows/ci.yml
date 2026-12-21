@@ -335,6 +335,8 @@ jobs:
       - name: Захват задания автора, бюджет и журнал резервов (без сети и ключей)
         # отдельным шагом, чтобы соседние PR с тестами scripts/ не правили одну строку; snowballstemmer ставит шаг выше
         run: (cd scripts && python -m unittest test_author_claim test_router_budget test_author_run test_author_tick test_author_ledger test_reserved)
+      - name: Почасовой исполнитель статей (подставные модель и сервер, без сети и ключей)
+        run: (cd scripts && python -m unittest test_author_editor test_author_topics test_author_cycle)
   # Браузерные тесты адаптера Тильды (Issue #126): настоящий Chromium против макета tests/fixtures/fake_tilda.py, без сети и без
   # базы. Python playwright НЕ в основном requirements.lock (он едет на сервер в релизе), а в отдельном requirements-tilda.lock:
   # на сервер его поставят только при подключении Тильды (docs/TILDA-PUBLISHER.md). Браузер берется из образа runner (Chrome),

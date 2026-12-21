@@ -1042,11 +1042,17 @@ class Publisher:
         site_url = db.scalar(select(Site.url).where(Site.client_id == client_id)) or ""
         if sha256_text(var.body) != var.body_sha256:
             return "variant_hash_mismatch"
+        images = ()
+        if pub.channel == "tg":
+            media_images = self._images(db, art)
+            if isinstance(media_images, str):
+                return media_images
+            images = tuple(image for image in media_images if image.role == "cover")
         try:
             rendered = render_variant(var.body, article_url=site_pub.url, site_url=site_url,
                                       key=pub.idempotency_key, channel=pub.channel, secret=self._secret)
             item = Outgoing(key=pub.idempotency_key, channel=pub.channel, slug=art.slug, title=art.title,
-                            body=rendered, published_on=published_on, article_url=site_pub.url)
+                            body=rendered, published_on=published_on, article_url=site_pub.url, images=images)
         except (VariantError, ValueError) as e:
             return "variant: " + str(e)[:200]
         return item, sha256_text(rendered)

@@ -52,6 +52,7 @@ MAX_ARTICLES = 3  # потолок статей за запуск: расход 
 RETRY_CODES = (429, 500, 502, 503, 504)
 REQUESTS_PER_ARTICLE = 2  # один вызов и один повтор при сбое сети или кодах RETRY_CODES
 MAX_TOKENS = 8192  # потолок ответа на вызов: статья 700-1000 слов это около 3000 токенов, запас на рассуждение модели
+MESSAGE_OVERHEAD = 256  # запас предела входа на служебное оформление сообщений
 DEADLINE = 1200  # секунд на весь запуск: меньше timeout-minutes работы (30 минут), журнал попыток успевает выгрузиться
 CALL_TIMEOUT = 300
 PLAN_COLS = ("slug", "primary_query", "intent", "asset", "decision", "closest", "demand", "ymyl")
@@ -789,8 +790,14 @@ def thread_args(ap: argparse.ArgumentParser) -> None:
     ap.add_argument("--out", default="gen-out", help="каталог задания и отчета (вне content/, в коммит не добавлять)")
 
 
+def input_token_floor(topics: list) -> int:
+    """Наименьший предел входа на запрос: байты UTF-8 сообщений самой большой темы (токен не короче байта) и запас."""
+    sizes = (len(json.dumps(t["messages"], ensure_ascii=False).encode("utf-8")) for t in topics)
+    return max(sizes, default=0) + MESSAGE_OVERHEAD
+
+
 def router_budget(topics: int, input_tokens: int, output_tokens: int, input_price: str,
-                  output_price: str, budget: str, confirmed: bool) -> dict:
+                  output_price: str, budget: str, confirmed: bool, *, min_input_tokens: int) -> dict:
     """Верхняя оценка в RUB по подтвержденным ценам за миллион токенов."""
     from decimal import Decimal, InvalidOperation
     try:
@@ -800,8 +807,15 @@ def router_budget(topics: int, input_tokens: int, output_tokens: int, input_pric
     if (not confirmed or not all(v.is_finite() and v > 0 for v in (pin, pout, cap))
             or input_tokens <= 0 or output_tokens <= 0 or not 1 <= topics <= MAX_ARTICLES):
         raise GenError("нужны подтвержденные цены, бюджет, лимиты токенов и непустой план")
+    if input_tokens < min_input_tokens:
+        raise GenError(f"--input-tokens меньше сообщений самой большой темы: нужно не меньше {min_input_tokens}")
+    if output_tokens < MAX_TOKENS:
+        raise GenError(f"--output-tokens меньше потолка ответа платного пути: нужно не меньше {MAX_TOKENS}")
     requests = topics * REQUESTS_PER_ARTICLE
-    estimate = requests * (input_tokens * pin + output_tokens * pout) / Decimal(1000000)
+    try:
+        estimate = requests * (input_tokens * pin + output_tokens * pout) / Decimal(1000000)
+    except ArithmeticError:  # например цена 1e999999: переполнение, а не большая сумма
+        raise GenError("некорректные цены или бюджет") from None
     if estimate > cap:
         raise GenError("верхняя оценка превышает подтвержденный бюджет")
     return {"currency": "RUB", "max_requests": requests, "input_tokens_per_request": input_tokens,
@@ -840,17 +854,19 @@ def main_prepare(argv, router_dry_run=False) -> int:
                        dt.date.fromisoformat(args.start) if args.start else None, args.per_day)
         task["executor"] = args.executor
         if router_dry_run:
-            if not re.fullmatch(r"(?:google/)?gemini-[a-z0-9.]+-flash(?:-[a-z0-9.-]+)?", args.model, re.I):
+            if not re.fullmatch(r"(?:google/)?gemini-\d+(?:\.\d+)*-flash(?:-[a-z0-9.-]+)?", args.model, re.I):
                 raise GenError("разрешены только модели Gemini Flash")
             pick_model([{"id": args.model}], args.model)
             task["router_dry_run"] = {"model": args.model, **router_budget(
                 len(task["topics"]), args.input_tokens, args.output_tokens, args.input_rub_per_million,
-                args.output_rub_per_million, args.budget_rub, args.confirm_budget)}
+                args.output_rub_per_million, args.budget_rub, args.confirm_budget,
+                min_input_tokens=input_token_floor(task["topics"]))}
         task["digest"] = task_digest(task)
         out.mkdir(parents=True, exist_ok=True)
-        (out / "task.json").write_text(json.dumps(task, ensure_ascii=False, indent=1), encoding="utf-8")
-        (out / "task.md").write_text(task_text(task), encoding="utf-8")
-        print(f"Задание: {out / 'task.json'} (тем: {len(task['topics'])}); читать {out / 'task.md'}")
+        name = "router-task" if router_dry_run else "task"  # проверка не затирает готовое задание Claude в том же --out
+        (out / f"{name}.json").write_text(json.dumps(task, ensure_ascii=False, indent=1), encoding="utf-8")
+        (out / f"{name}.md").write_text(task_text(task), encoding="utf-8")
+        print(f"Задание: {out / f'{name}.json'} (тем: {len(task['topics'])}); читать {out / f'{name}.md'}")
         if router_dry_run:
             print(f"Верхняя оценка: {task['router_dry_run']['estimate_rub']} RUB; "
                   f"бюджет: {task['router_dry_run']['budget_rub']} RUB")

@@ -87,6 +87,12 @@ def is_held(db: Session) -> bool:
     return held is None or bool(held)
 
 
+def held_readonly(db: Session) -> bool:
+    """То же, что is_held, без блокировки строки: для показа состояния, в том числе в сессии READ ONLY."""
+    held = db.execute(text("SELECT hold_since IS NOT NULL FROM publisher_guard WHERE id = 1")).scalar()
+    return held is None or bool(held)
+
+
 def new_rows_need_check(db: Session) -> bool:
     """Для импорта: новая строка публикации во время запрета помечается на сверку (п. 3 описания модуля). FOR SHARE
     до конца транзакции импорта: включение запрета (FOR UPDATE) ждет коммита импорта и затем помечает его строки, а

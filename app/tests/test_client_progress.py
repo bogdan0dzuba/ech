@@ -3,7 +3,7 @@ echo_api.client_progress). Яндекс и Google не вызываются."""
 import os
 import re
 from collections import Counter
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 
 from helpers import sign_in
 from notify_support import make_article, make_published
@@ -128,13 +128,43 @@ def test_published_step_reasons():
     assert "слияния" not in pub(page)["text"]
     mixed = {**counts_of({"approved": 2}, {"awaiting": 2}), "page_wait": 1}
     assert pub(mixed)["code"] == "waiting_site_merge"
-    for status in ("pending", "publishing"):
-        got = pub(counts_of({"approved": 1}, {status: 1}))
-        assert (got["code"], got["who"]) == ("queued", "system"), status
+    for counts, queue in ((counts_of({"approved": 1}, {"pending": 1}), ("go", None)),
+                          (counts_of({"approved": 1}, {"publishing": 1}), ("", None)),
+                          (counts_of({"approved": 1}, {"publishing": 1}), ("auto_blocked", None))):
+        got = pub(counts, queue=queue)
+        assert (got["code"], got["who"]) == ("queued", "system"), queue
+    # строка pending есть у каждой статьи с импорта: без работы для публикатора это не очередь (964, Д1)
+    got = pub(counts_of({"in_review": 1}, {"pending": 1}))
+    assert (got["code"], got["who"]) == ("waiting_client_approval", "client")
+    got = pub(counts_of({"approved": 1}, {"pending": 1}), queue=("date", datetime(2026, 12, 25, 21, 30, tzinfo=UTC)))
+    assert (got["code"], got["who"], got["waits_date"]) == ("scheduled", None, True)
+    assert got["text"] == "Статья выйдет по календарю 26.12.2026."
+    got = pub(counts_of({"in_review": 1}, {"pending": 1}), queue=("starts", date(2027, 1, 5)))
+    assert (got["code"], got["waits_date"]) == ("scheduled", True) and "05.01.2027" in got["text"]
+    for state, code in (("manual", "manual_pending"), ("auto_blocked", "auto_publish_blocked"),
+                        ("baseline_missing", "baseline_missing"), ("limit_zero", "limit_zero")):
+        got = pub(counts_of({"approved": 1}, {"pending": 1}), queue=(state, None))
+        assert (got["code"], got["who"]) == (code, "team"), state
     assert pub(counts_of({"approved": 1}))["code"] == "approved_no_publication"
     assert pub(counts_of({"in_review": 1}))["who"] == "client"
     assert pub(counts_of({"revision_requested": 1}))["code"] == "revision_requested"
     assert pub(counts_of())["code"] == "nothing_approved"
+
+
+def test_dated_step_waits_without_blocking():
+    """Дата по календарю и начало пакета впереди: действовать некому, это не застой."""
+    steps_ = [client_progress._step(k, True, "ok") for k in client_progress.STEPS[:-1]]  # noqa: SLF001
+    last = client_progress._published(counts_of({"approved": 1}), queue=("date", datetime(2027, 1, 1, tzinfo=UTC)))  # noqa: SLF001
+    client_progress._states(steps_ + [last])  # noqa: SLF001
+    assert (last["state"], last["who"], last["after"]) == ("wait", None, []) and "waits_date" not in last
+    package = client_progress._package({"done": False, "who": "admin", "code": "future",  # noqa: SLF001
+                                        "text": "Тариф начнется позже.", "key": "tariff"})
+    client_progress._states([client_progress._step("service", True, "ok"), package])  # noqa: SLF001
+    assert (package["state"], package["who"]) == ("wait", None)
+    none = client_progress._package({"done": False, "who": "admin", "code": "none", "text": "Нет тарифа",  # noqa: SLF001
+                                     "key": "tariff"})
+    client_progress._states([client_progress._step("service", True, "ok"), none])  # noqa: SLF001
+    assert (none["state"], none["who"]) == ("blocked", "team")
 
 
 def test_articles_step_skips_rejected():

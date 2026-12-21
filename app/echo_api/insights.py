@@ -334,7 +334,7 @@ def _actions(changes: list, health: dict, site: Site | None, hide_google: bool) 
         out.append({"code": "lead_goals", "kind": "client", "system": "yandex", "source": "goals",
                     "text": "Отметьте в Метрике цели, которые считаются заявками: без этого заявки не считаются и "
                             "не сравниваются.",
-                    "link": "/settings", "link_text": "Выбрать цели-заявки"})
+                    "link": "/settings#lead-goals", "link_text": "Выбрать цели-заявки"})
     # DO-3: заметное падение на DROP_PCT и больше: где смотреть, без названия причины
     index_down = any(c["code"] == "indexing" and c["trend"] == "down" for c in changes)
     for ch in changes:

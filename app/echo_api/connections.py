@@ -59,7 +59,8 @@ def get(db: Session, client_id, lock: bool = False, provider: str = PROVIDER) ->
     return db.scalar(query)
 
 
-def save_tokens(db: Session, client_id, user_id, provider_uid: str, tokens, provider: str = PROVIDER) -> Connection:
+def save_tokens(db: Session, client_id, user_id, provider_uid: str, tokens,
+                provider: str = PROVIDER, *, commit: bool = True) -> Connection:
     """Создать или заменить подключение. Права аналитики не выданы полностью: статус needs_action, токены хранятся.
 
     Google: provider_uid пустой (личность в Google не запрашиваем, google_oauth.py), выбор сайта и ресурса при смене
@@ -85,6 +86,7 @@ def save_tokens(db: Session, client_id, user_id, provider_uid: str, tokens, prov
         from echo_api import webmaster_queries
 
         webmaster_queries.erase(db, client_id)
+    conn.delegated_domain = conn.write_consent_at = None  # их ставит access_providers
     conn.provider_uid = provider_uid
     conn.scopes = " ".join(sorted(granted)) if tokens.scope is not None else " ".join(_requested(provider))
     conn.access_token_enc = crypto.encrypt(tokens.access_token, client_id, provider, "access")
@@ -104,7 +106,10 @@ def save_tokens(db: Session, client_id, user_id, provider_uid: str, tokens, prov
     conn.updated_at = conn.refreshed_at = now()
     # новое подключение: прежние итоги проверки и отметка оповещения к нему не относятся (новый сбой должен прийти нам)
     conn.check_failures, conn.checked_at, conn.check_result, conn.alert_kind = 0, None, None, None
-    db.commit()
+    if commit:
+        db.commit()
+    else:
+        db.flush()
     return conn
 
 
@@ -127,6 +132,16 @@ class TemporaryError(RuntimeError):
         self.app = app
 
 
+def _check_delegated_domain(db, conn):
+    """Доступ по ссылке клиент дал для одного домена: после смены домена его токеном не ходим."""
+    domain = conn.delegated_domain
+    if domain:
+        from echo_api.yandex_api import host_of
+
+        if host_of(db.scalar(select(Site.url).where(Site.client_id == conn.client_id))) != domain:
+            raise y.OAuthError("Для нового домена требуется новое согласие")
+
+
 def access_token(db: Session, conn: Connection, gateway) -> str:
     return access(db, conn, gateway)[0]
 
@@ -139,6 +154,7 @@ def access(db: Session, conn: Connection, gateway) -> tuple[str, bytes]:
     Отказ по существу (invalid_grant) переводит подключение в needs_action и бросает OAuthRejected.
     Временный сбой Яндекса или отказ нашему приложению бросает TemporaryError без смены статуса.
     """
+    _check_delegated_domain(db, conn)
     blob = conn.access_token_enc
     if conn.status == "revoked" or blob is None:
         raise y.OAuthError("Подключение отозвано")
@@ -158,6 +174,7 @@ def refresh(db: Session, conn: Connection, gateway, needed, mark_rejected: bool 
     """
     cid, provider = conn.client_id, conn.provider
     db.refresh(conn, with_for_update=True)
+    _check_delegated_domain(db, conn)
     if conn.status == "revoked" or conn.access_token_enc is None:
         db.rollback()
         raise y.OAuthError("Подключение отозвано")
@@ -326,7 +343,7 @@ def erase_google_data(db: Session, client_id) -> None:
     db.execute(update(Site).where(Site.client_id == client_id).values(gsc_site_url=None, ga4_property_id=None))
 
 
-def revoke(db: Session, client_id, provider: str = PROVIDER) -> bool:
+def revoke(db: Session, client_id, provider: str = PROVIDER, *, commit: bool = True) -> bool:
     """Стереть токены у нас. У Яндекса клиент отзывает доступ в настройках Яндекс ID (инструкция в кабинете);
     у Google доступ дополнительно отзывает маршрут отключения (google_routes.py) по прочитанному до стирания токену.
 
@@ -346,7 +363,8 @@ def revoke(db: Session, client_id, provider: str = PROVIDER) -> bool:
         .where(Connection.client_id == client_id, Connection.provider == provider, Connection.status != "revoked")
         .values(
             access_token_enc=None, refresh_token_enc=None, expires_at=None, status="revoked", reason=None,
-            revoked_at=now(), updated_at=now(), alert_kind=None, check_failures=0,
+            delegated_domain=None, write_consent_at=None, revoked_at=now(), updated_at=now(), alert_kind=None,
+            check_failures=0,
         )
     )
     if provider == GOOGLE:
@@ -360,7 +378,8 @@ def revoke(db: Session, client_id, provider: str = PROVIDER) -> bool:
         # чтение статей из контентной аналитики Метрики (Issue #858): недели и строки статей (каскадом) стираются при
         # отключении Яндекса; сборщик пишет под блокировкой строки подключения (article_reading._still_same)
         db.execute(delete(ArticleReadingWeek).where(ArticleReadingWeek.client_id == client_id))
-    db.commit()
+    if commit:
+        db.commit()
     return result.rowcount == 1
 
 
@@ -378,6 +397,8 @@ def summary(*conns: Connection | None):
             "updated_at": _aware(conn.updated_at).isoformat(),
             "reason": conn.reason if conn.status == "needs_action" else None,  # null = нет данных или не нужно
             "checked_at": _aware(conn.checked_at).isoformat() if conn.checked_at else None,
+            # доступ дал клиент по ссылке: заново его дает тоже он, а не сотрудник своим аккаунтом
+            "delegated": conn.delegated_domain is not None and conn.status != "revoked",
         }
         for conn in conns
         if conn is not None

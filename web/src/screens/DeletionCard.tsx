@@ -1,13 +1,13 @@
 import { useEffect, useState } from "react";
 import { useApi } from "../api/context";
-import type { DeletionState } from "../api/types";
+import type { DeletionState, DeletionStatus } from "../api/types";
 import { useMe, useSession } from "../auth/session";
 import { isOwner } from "../roles";
 import { Badge, Banner, fmtDate, toast } from "../ui/kit";
 import { canRequestAgain, CONFIRM_WORD, DELETION_STATUS, deletionErrorText, isConfirmWord, isReauthError } from "./deletion";
 
 /** Заявка на удаление аккаунта и данных (Issue #195, 152-ФЗ). Подача ничего не удаляет: заявку рассматривает владелец Echo AI. */
-export function DeletionCard() {
+export function DeletionCard({ onStatus }: { onStatus?: (pending: DeletionStatus | null) => void } = {}) {
   const api = useApi();
   const { logout } = useSession();
   const owner = isOwner(useMe());
@@ -28,6 +28,10 @@ export function DeletionCard() {
       alive = false;
     };
   }, [api]);
+
+  // строка «Настроек» свернута: незакрытую заявку называет и ее заголовок
+  const pending = state?.request?.status === "new" || state?.request?.status === "approved" ? state.request.status : null;
+  useEffect(() => onStatus?.(pending), [onStatus, pending]);
 
   async function act(run: () => Promise<DeletionState>, done: string) {
     setBusy(true);

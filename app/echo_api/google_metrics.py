@@ -78,7 +78,7 @@ def search_numbers(total: dict, position: bool) -> dict:
     return out
 
 
-def _fetch(api, source: str, token: str, subject: str, start: str, end: str):
+def _fetch(api, source: str, token: str, subject: str, start: str, end: str, domain=None):
     """Одно чтение числами (белый список: gsc_totals, ga4_totals). None = нет строк."""
     if source == "google_search":
         total = api.gsc_totals(token, subject, start, end)
@@ -86,7 +86,7 @@ def _fetch(api, source: str, token: str, subject: str, start: str, end: str):
     if source == "google_genai":
         total = api.gsc_generative_totals(token, subject, start, end)
         return None if total is None else search_numbers(total, position=False)
-    total = api.ga4_totals(token, subject, start, end)
+    total = api.ga4_totals(token, subject, start, end, **({"domain": domain} if domain else {}))
     return None if total is None else {"sessions": total["sessions"], "users": total["users"]}
 
 
@@ -151,6 +151,7 @@ def collect_one(factory, client_id, gateway, api, today: date | None = None, bud
         conn = db.get(Connection, conn_id, populate_existing=True)
         if conn is None or conn.status != "active":
             raise y.OAuthError("подключение не активно")
+        state["domain"] = conn.delegated_domain
         state["token"], state["blob"] = conns.access(db, conn, gateway)
         db.rollback()  # между запросами к Google строка не держится
         return state["token"]
@@ -161,6 +162,7 @@ def collect_one(factory, client_id, gateway, api, today: date | None = None, bud
         if conn is None or conn.status != "active":
             raise y.OAuthError("подключение не активно")
         rejected = state["blob"]
+        state["domain"] = conn.delegated_domain
         state["token"], state["blob"] = conns.refresh(db, conn, gateway, lambda c: c.access_token_enc == rejected)
         db.rollback()
         return state["token"]
@@ -176,12 +178,12 @@ def collect_one(factory, client_id, gateway, api, today: date | None = None, bud
                 try:
                     token = state.get("token") or token_for(db)
                     try:
-                        data = _fetch(api, source, token, subject, start.isoformat(), end.isoformat())
+                        data = _fetch(api, source, token, subject, start.isoformat(), end.isoformat(), state["domain"])
                     except ga.ApiError as e:
                         if e.code != "token_rejected":
                             raise
                         token = reload(db)
-                        data = _fetch(api, source, token, subject, start.isoformat(), end.isoformat())
+                        data = _fetch(api, source, token, subject, start.isoformat(), end.isoformat(), state["domain"])
                 except ga.ApiError as e:
                     db.rollback()
                     if not guard(db, client_id, source, subject):

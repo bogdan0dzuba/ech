@@ -5,7 +5,7 @@ from datetime import timedelta
 
 import pytest
 from helpers import ORIGIN, TOKEN, sign_in, stable_text, state_of
-from sqlalchemy import select, text
+from sqlalchemy import delete, select, text, update
 from sqlalchemy.exc import IntegrityError
 
 from echo_api import connections as conns
@@ -1062,3 +1062,25 @@ def test_clicks_above_zero_impressions_stay_a_check_error(genv, web, db, gw, ggw
     collect(cid, ggw, _RealSearchApi({"rows": [{"clicks": 3, "impressions": 0, "ctr": 0, "position": 0}]}))
     r = row(db, cid, "google_search")
     assert (r.status, r.error) == ("error", "bad_response")  # кликов больше показов: число неверно, не ноль
+
+
+def test_access_by_link_reads_only_its_domain(web, db, gw, genv, ggw):
+    """Доступ по ссылке (решение 1241): числа GA4 только этого домена, и после обновления токена тоже. Обычное
+    подключение читает ресурс целиком."""
+    class Api(FakeApi):
+        domains = []
+
+        def ga4_totals(self, token, property_id, start, end, domain=None):
+            self.domains.append(domain)
+            return super().ga4_totals(token, property_id, start, end)
+
+    cid, api = world(web, db, ggw), Api()
+    collect(cid, ggw, api)
+    assert set(api.domains) == {None}
+    api.domains.clear()
+    db.execute(update(Connection).where(Connection.provider == "google").values(delegated_domain="example.ru"))
+    db.execute(delete(SiteMetric))
+    db.commit()
+    api.ga4_errors = [ApiError("token_rejected")]
+    collect(cid, ggw, api)
+    assert len(api.domains) >= 2 and set(api.domains) == {"example.ru"}

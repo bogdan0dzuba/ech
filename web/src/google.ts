@@ -1,4 +1,5 @@
 import type { Connection, Me } from "./api/types";
+import { accessLostText } from "./accessLink";
 
 /** Права на чтение, которые запрашивает сервер (app/echo_api/google_oauth.py). В Connection.scopes приходят полными адресами. */
 export const GSC_SCOPE = "https://www.googleapis.com/auth/webmasters.readonly";
@@ -151,11 +152,12 @@ function reasonBase(reason: string | null | undefined, offers: GoogleOffers): { 
 }
 
 /** Плашка «нужно действие» для Google: отдельно от Яндекса, свои причины. Подключить заново может только владелец и только пока приложение Google настроено. */
-export function googleReconnectNotice(me: Me): { text: string; canReconnect: boolean } | null {
+export function googleReconnectNotice(me: Me): { text: string; canReconnect: boolean; byLink?: boolean } | null {
   const g = google(me);
   if (g?.status !== "action_required") return null;
   const owner = me.membership_role === "owner";
   const available = me.google_available === true;
+  if (g.delegated) return { text: accessLostText("Google", owner), canReconnect: false, byLink: owner && available };
   // Приложение Google на сервере выключено: «подключите заново» не пишем, иначе рядом «заново подключить нельзя».
   const text = googleReasonText(g.reason, googleAvailable(me), available);
   if (owner && !available) return { text: `${text} Сейчас подключение Google недоступно: заново подключить нельзя. Отключить Google можно в настройках.`, canReconnect: false };
@@ -236,6 +238,12 @@ export const GOOGLE_DISCONNECT_ERASES =
   "Мы сотрем у нас токены, выбор сайта Search Console и ресурса GA4 и собранные числа Google (Search Console и GA4, включая отметки «нет данных») и попросим Google отозвать доступ Echo AI. Данные Яндекса и других сайтов в вашем аккаунте не изменятся. Подключить Google заново можно в любой момент: сайт и ресурс нужно будет выбрать заново, числа соберутся после выбора.";
 export const GOOGLE_REVOKE_UNCONFIRMED =
   "Токены стерты у нас, но Google не подтвердил отзыв доступа. Проверьте доступы в аккаунте Google и, если Echo AI там остался, уберите его вручную.";
+
+/** Отключение доступа, который дал клиент по ссылке: разрешение в его аккаунте Google общее для всех его сайтов, поэтому сами его не отзываем. */
+export const GOOGLE_DISCONNECT_ERASES_LINK =
+  "Мы сотрем у нас токены, выбор сайта Search Console и ресурса GA4 и собранные числа Google. Разрешение для Echo AI в аккаунте Google останется: его убирает тот, кто давал доступ. Чтобы подключить Google снова, отправьте клиенту новую ссылку.";
+export const GOOGLE_REVOKE_LINK =
+  "Google отключен: токены и данные Google стерты у нас. Разрешение для Echo AI в аккаунте Google убирает тот, кто давал доступ.";
 
 /** Подсказка при отказе слияния аккаунтов (merge_needs_support): подключенный Google мешает слиянию. */
 export const GOOGLE_MERGE_HINT = "Если в одном из аккаунтов подключен Google, сначала отключите его: Настройки, раздел Google.";

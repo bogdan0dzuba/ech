@@ -48,7 +48,7 @@ CONTENT = ROOT / "content"
 
 INTENTS = {"обучение", "сравнение", "покупка", "навигация"}
 YMYL = {"нет", "медицина", "право", "финансы", "безопасность"}
-CHANNEL_LIMITS = {"tg": 1000, "max": 1000, "vk": 1500, "ok": 1500, "dzen": 1500}
+CHANNEL_LIMITS = {"tg": 1000, "max": 1000, "vk": 1500, "ok": 1500, "dzen": 1500, "threads": 500}
 CHANNEL_MIN = 200
 ALL_CHANNELS = {"site"} | set(CHANNEL_LIMITS)
 # то, что требует серверный импорт файла (app/echo_api/publishing/importer.py и base.py); тест сверяет значения с исходным текстом
@@ -1455,7 +1455,8 @@ def check_variant(doc: Doc, c: Client, cfg: dict, out: list):
     dlen = len(domain) if domain else v["domain_fallback_len"]
     url_len = len(f"https://{'x' * dlen}/{slug}/") + len(
         f"?utm_source={code}&utm_medium=social&utm_campaign=echo&utm_content={'0' * 24}") + v["slug_reserve"]
-    length = _utf16_len(plain.replace("{{article_url}}", "")) + url_len * n_url
+    measure = threads_size if code == "threads" else _utf16_len
+    length = measure(plain.replace("{{article_url}}", "")) + url_len * n_url
     limit = CHANNEL_LIMITS[code]
     if not CHANNEL_MIN <= length <= limit:
         err("variant-length", f"длина {length} (UTF-16, с адресом и метками), нужно {CHANNEL_MIN}-{limit} для «{code}»")
@@ -1491,6 +1492,12 @@ def check_variant(doc: Doc, c: Client, cfg: dict, out: list):
     for phrase in LINK_PHRASES:
         for mm in re.finditer(phrase, norm_text(body)):
             out.append(Finding("review", doc.rel, "no-source-phrase", f"фраза «{mm.group(0)}» без источника"))
+
+
+def threads_size(text: str) -> int:
+    """Консервативный подсчет как у адаптера Threads."""
+    return sum(len(c.encode("utf-8")) if ord(c) >= 0x1F000 or 0x2600 <= ord(c) <= 0x27BF
+               or ord(c) in (0x200D, 0xFE0F, 0x20E3) else 1 for c in text)
 
 
 def _utf16_len(s: str) -> int:

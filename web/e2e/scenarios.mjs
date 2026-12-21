@@ -11,6 +11,12 @@ const homeHeading = (page) => page.getByRole("heading", { name: /Здравст�
 // Видимость с ожиданием: элемент, который появляется вслед за уже найденным соседом, на занятом runner рисуется позже.
 // Проверка не ослаблена: элемента нет за 10 с -> провал.
 const visible = (locator, timeout = 10000) => locator.waitFor({ state: "visible", timeout }).then(() => true, () => false);
+// Раскрываем только нужную строку настроек перед проверкой ее содержимого.
+const openSetting = async (page, name) => {
+  const row = page.locator(`details[data-setting="${name}"]`);
+  await row.waitFor();
+  if (!(await row.evaluate((el) => el.open))) await row.locator(":scope > summary").click();
+};
 // После изменения размера даем браузеру обработать resize и пересчитать раскладку.
 const afterResize = (page) => page.evaluate(() => new Promise((resolve) =>
   requestAnimationFrame(() => requestAnimationFrame(resolve))));
@@ -145,6 +151,8 @@ export const scenarios = {
     check((await page.getByText(/войдите в Яндекс ID на следующем шаге/).count()) >= 1, "строка про Яндекс для почтового пользователя");
     await noYo("обзор по почте");
     await go("/settings");
+    await openSetting(page, "login-methods");
+    await openSetting(page, "sessions");
     await page.getByRole("heading", { name: "Способы входа" }).waitFor();
     await page.getByRole("button", { name: "Задать пароль" }).waitFor(); // пароль после пропуска задается в настройках
     await page.getByRole("heading", { name: "Сеансы" }).waitFor();
@@ -883,6 +891,7 @@ export const scenarios = {
 
   async revoke({ page, check, go, shot, start }) {
     await start("connected", "/settings");
+    await openSetting(page, "connections");
     await page.getByRole("button", { name: "Отозвать доступ" }).click();
     check(await page.getByText("Отозвать доступ у нас?").isVisible(), "просит подтверждение");
     await shot("11-revoke-confirm");
@@ -903,7 +912,8 @@ export const scenarios = {
     await noYo("подключение для участника");
     await shot("15-member-connect");
     await go("/settings");
-    await page.getByText(/меняет только владелец клиента/).waitFor();
+    await openSetting(page, "connections");
+    await page.getByText("Подключение Яндекса меняет только владелец клиента.", { exact: true }).waitFor();
     check((await page.getByRole("button", { name: "Отозвать доступ" }).count()) === 0, "не владелец не видит «Отозвать доступ»");
     check((await page.getByRole("button", { name: "Подключить Метрику и Вебмастер" }).count()) === 0, "не владелец не видит «Подключить»");
   },
@@ -1860,6 +1870,7 @@ export const scenarios = {
   async siteHealthRevoked({ page, check, go, noOverflow, noYo, start }) {
     // замечание приемки PR 276: после отзыва доступа Вебмастер и Метрика не показывают числа, скорость от Яндекса не зависит
     await start("connected", "/settings");
+    await openSetting(page, "connections");
     await page.getByRole("button", { name: "Отозвать доступ" }).click();
     await page.getByRole("button", { name: "Да, отозвать" }).click();
     await page.getByRole("button", { name: "Подключить Метрику и Вебмастер" }).waitFor();
@@ -1891,6 +1902,7 @@ export const scenarios = {
   // Issue #333: Google (Search Console и GA4) наравне с Яндексом. Режимы демо: ?mock_google=0|connected|partial|denied|expired|failing|unconfirmed|gsc
   async googleConnect({ page, check, go, noOverflow, noYo, shot, start }) {
     await start("connected", "/settings");
+    await openSetting(page, "connections");
     await page.getByRole("heading", { name: "Google: Search Console и GA4" }).waitFor();
     check(await page.getByText("Не подключено").last().isVisible(), "Google не подключен");
     await noOverflow("настройки, Google не подключен");
@@ -1957,6 +1969,7 @@ export const scenarios = {
     await shot("g3b-step-google-ga4");
     // Ресурс GA4 выбран, а при новом подключении доступ к GA4 не выдан: числа GA4 не собираются, это «частично»
     await go("/settings?mock_google=partial");
+    await openSetting(page, "connections");
     await page.getByRole("button", { name: "Подключить Google" }).click();
     await page.getByText(/Google подключен частично\. Ресурс GA4 у вас выбран/).waitFor();
     await go("/connect");
@@ -1975,12 +1988,14 @@ export const scenarios = {
   // Решение 103, быстрый запуск: сервер предлагает только Search Console (?mock_google=gsc). GA4 не ошибка и не «выдайте право».
   async googleGscOnly({ page, check, go, noOverflow, noYo, shot, start }) {
     await start("connected", "/settings?mock_google=gsc");
+    await openSetting(page, "connections");
     await page.getByRole("button", { name: "Подключить Google" }).click();
     await page.getByText(/Google подключен\. Теперь выберите сайт Search Console в мастере подключения/).waitFor();
     check((await page.getByText(/частично/).count()) === 0, "возврат из Google: не «частично», GA4 не предлагается");
     await noOverflow("обзор, Google только Search Console");
     await noYo("обзор, Google только Search Console");
     await go("/settings");
+    await openSetting(page, "connections");
     await page.getByRole("heading", { name: "Google: Search Console и GA4" }).waitFor();
     check(await page.getByText("GA4: пока не подключаем").isVisible(), "в настройках GA4 «пока не подключаем»");
     check((await page.getByText(/отметьте оба права|Выдан доступ только/).count()) === 0, "нет призыва отметить оба права");
@@ -2004,8 +2019,10 @@ export const scenarios = {
   // Решение 103, п. 2: клиент, ранее выдавший GA4, после переключения сервера на `gsc` продолжает работать (демо: connected, затем gsc).
   async googleGscKeptGa4({ page, check, go, noOverflow, start }) {
     await start("connected", "/settings?mock_google=connected");
+    await openSetting(page, "connections");
     await page.getByRole("heading", { name: "Google: Search Console и GA4" }).waitFor();
     await go("/settings?mock_google=gsc");
+    await openSetting(page, "connections");
     await page.getByRole("heading", { name: "Google: Search Console и GA4" }).waitFor();
     check(await page.getByText("GA4: доступ выдан").isVisible(), "GA4 выдан раньше: «доступ выдан»");
     check((await page.getByText(/Пока подключаем только|пока не подключаем/).count()) === 0, "нет «GA4 появится позже» и «пока не подключаем»");
@@ -2018,6 +2035,7 @@ export const scenarios = {
   },
   async googleHidden({ page, check, go, noYo, start }) {
     await start("connected", "/settings?mock_google=0");
+    await openSetting(page, "connections");
     await page.getByRole("heading", { name: "Настройки" }).waitFor();
     check((await page.getByText(/Google: Search Console/).count()) === 0, "Google выключен: карточки в настройках нет");
     check((await page.getByRole("button", { name: /Подключить Google/ }).count()) === 0, "кнопки нет");
@@ -2036,6 +2054,7 @@ export const scenarios = {
   // Выдан только Search Console (клиент снял галочку GA4 в Google): это полное подключение, GA4 необязателен
   async googlePartial({ page, check, go, noOverflow, noYo, shot, start }) {
     await start("connected", "/settings?mock_google=partial");
+    await openSetting(page, "connections");
     await page.getByRole("button", { name: "Подключить Google" }).click();
     await page.getByText(/Google подключен\. Теперь выберите сайт Search Console/).waitFor();
     check((await page.getByText(/частично|Выдан доступ только/).count()) === 0, "без GA4 не «частично»");
@@ -2046,11 +2065,13 @@ export const scenarios = {
     await noYo("только Search Console, GA4 не выдан");
     await shot("g4-partial");
     await go("/settings");
+    await openSetting(page, "connections");
     await page.getByText("GA4: не подключен (только если счетчик уже стоит на сайте)").waitFor();
     await page.getByText("Search Console: доступ выдан").waitFor();
   },
   async googleDenied({ page, check, noYo, start }) {
     await start("connected", "/settings?mock_google=denied");
+    await openSetting(page, "connections");
     await page.getByRole("button", { name: "Подключить Google" }).click();
     await page.getByText(/Вы не дали доступ в Google/).waitFor();
     check(!page.url().includes("connect_error") && !page.url().includes("provider="), "параметры возврата убраны из адреса");
@@ -2060,9 +2081,11 @@ export const scenarios = {
   },
   async googleDisconnect({ page, check, noOverflow, noYo, shot, start }) {
     await start("connected", "/settings?mock_google=unconfirmed");
+    await openSetting(page, "connections");
     await page.getByRole("button", { name: "Подключить Google" }).click();
     await page.getByText(/Google подключен\./).waitFor();
     await page.goto(`${page.url().split("?")[0]}settings`);
+    await openSetting(page, "connections");
     await page.getByRole("heading", { name: "Google: Search Console и GA4" }).waitFor();
     await page.getByRole("button", { name: "Отключить Google" }).click();
     await shot("g5-disconnect-confirm");
@@ -2076,6 +2099,7 @@ export const scenarios = {
   },
   async googleExpired({ page, check, go, noOverflow, noYo, shot, start }) {
     await start("connected", "/settings?mock_google=expired");
+    await openSetting(page, "connections");
     await page.getByRole("button", { name: "Подключить Google заново" }).first().waitFor();
     check((await page.getByRole("button", { name: "Подключить заново", exact: true }).count()) === 0, "Яндекс работает: его плашки нет");
     await go("/brief");

@@ -1,8 +1,11 @@
 import { useEffect, useState } from "react";
-import { Link, useSearchParams } from "react-router-dom";
+import "./Settings.css";
+import { Link, useLocation, useSearchParams } from "react-router-dom";
 import { useApi } from "../api/context";
 import { beginConnect } from "../auth/login";
 import { isOwner } from "../roles";
+import type { DeletionStatus } from "../api/types";
+import { DELETION_STATUS } from "./deletion";
 import { useMe, useSession } from "../auth/session";
 import { errorText, linkErrorText } from "../errors";
 import { GUIDE, guideUrl } from "../guides";
@@ -44,13 +47,43 @@ export default function Settings() {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const owner = isOwner(me);
+  // группы свернуты: то, что требует внимания, называет сама строка
+  const [deletion, setDeletion] = useState<DeletionStatus | null>(null);
+  const broken = me.connections
+    // «отозвано» у Google это и намеренное отключение: действия не требует (Google по желанию, решение 110)
+    .filter((c) => c.provider === "yandex" ? ["action_required", "error", "revoked"].includes(c.status)
+      : c.provider === "google" && googleVisible(me) && ["action_required", "error"].includes(c.status))
+    .map((c) => (c.provider === "yandex" ? "Яндекс" : "Google"));
   // Возврат с привязки Яндекс ID: ?linked=yandex или ?link_error=<код>. Читаем один раз и убираем из адреса.
   const [params, setParams] = useSearchParams();
+  const { hash, key } = useLocation();
+  useEffect(() => {
+    if (!hash) return;
+    const target = document.getElementById(hash.slice(1))
+      ?? Array.from(document.querySelectorAll<HTMLDetailsElement>("details[data-setting]"))
+        .find((el) => el.dataset.setting === hash.slice(1));
+    if (target instanceof HTMLDetailsElement) target.open = true;
+    else if (target) {
+      let parent = target.parentElement;
+      while (parent) {
+        if (parent instanceof HTMLDetailsElement) parent.open = true;
+        parent = parent.parentElement;
+      }
+    }
+    if (!target) return;
+    // Оболочка после смены маршрута прокручивает страницу в начало.
+    const frame = requestAnimationFrame(() => target.scrollIntoView?.({ block: "center" }));
+    return () => cancelAnimationFrame(frame);
+  }, [hash, key]);
   // При отказе слияния аккаунтов подсказываем про Google, только если Google в кабинете есть.
   const googleHint = googleVisible(me);
   const [notice, setNotice] = useState<{ ok: boolean; text: string } | null>(null);
   useEffect(() => {
     const err = params.get("link_error");
+    if (params.has("linked") || err) {
+      const login = document.querySelector<HTMLDetailsElement>('details[data-setting="login-methods"]');
+      if (login) login.open = true;
+    }
     if (params.get("linked") === "yandex" && params.get("merged") === "1") {
       setNotice({
         ok: true,
@@ -99,7 +132,7 @@ export default function Settings() {
     <>
       <PageHead title="Аккаунт и вход" sub="Аккаунт, вход и разрешения." />
       {notice && <Banner kind={notice.ok ? "info" : "crit"}>{notice.text}</Banner>}
-      <section className="card stack" aria-labelledby="acc-h">
+      <section className="card stack settings-account" aria-labelledby="acc-h">
         <div className="panel-title">
           <h2 id="acc-h">Аккаунт</h2>
         </div>
@@ -108,17 +141,20 @@ export default function Settings() {
           <div><dt className="muted">Логин Яндекса</dt><dd style={{ margin: 0 }}>{me.user.yandex_login ?? "не привязан"}</dd></div>
           <div><dt className="muted">Почта</dt><dd style={{ margin: 0 }}>{me.user.email ?? "не привязана"}</dd></div>
           <ProjectName />
-          <div><dt className="muted">Код проекта для поддержки</dt><dd style={{ margin: 0 }}><code>{me.client.slug}</code></dd></div>
+          <div className="settings-account-code"><dt className="muted">Код проекта для поддержки</dt><dd style={{ margin: 0 }}><code>{me.client.slug}</code></dd></div>
         </dl>
       </section>
-      {!me.support && <MySites />}
+      {!me.support && <details className="card settings-detail" data-setting="my-sites"><summary>Список сайтов</summary><MySites /></details>}
       <EmailNudge />
       {/* контактное лицо: здесь при включенном «О компании» (решение 935, раздел 6.5), иначе в анкете */}
       <BriefPartIfMoved section="contact" />
-      <LoginMethodsCard />
-      <PublishingCard />
-      {me.site && <BlogConnect />}
-      <SessionsCard />
+      <details className="card settings-detail" data-setting="login-methods"><summary>Способы входа</summary><LoginMethodsCard /></details>
+      <details className="card settings-detail" data-setting="publishing"><summary>Разрешения на публикацию</summary><PublishingCard /></details>
+      {me.site && <details className="card settings-detail" data-setting="blog-connect"><summary>Подключение блога</summary><BlogConnect /></details>}
+      <details className="card settings-detail" data-setting="sessions"><summary>Активные сеансы</summary><SessionsCard /></details>
+      <details className="card settings-detail" data-setting="connections"><summary><span>Связи и разрешения</span>
+        {broken.length > 0 && <Badge tone="warn">Нужно действие: {broken.join(", ")}</Badge>}
+      </summary>
       <section className="card stack" aria-labelledby="ya-h">
         <div className="panel-title">
           <h2 id="ya-h">Яндекс ID</h2>
@@ -159,11 +195,16 @@ export default function Settings() {
           </Banner>
         )}
       </section>
-      <LeadGoalsCard />
-      <PackageCard />
       <GoogleCard />
+      </details>
+      <details className="card settings-detail" data-setting="lead-goals">
+        <summary><span>Цели Метрики</span><span className="muted small">{me.site?.lead_goal_ids?.length ? `Выбрано: ${me.site.lead_goal_ids.length}` : "Выбрать цели заявок"}</span></summary>
+        <LeadGoalsCard />
+      </details>
+      <PackageCard />
       {/* разрешение нам править сайт живет в «Настройках» (решение 134, раздел 3); сам экран правок у команды */}
       {me.site?.engine === "wordpress" && (
+        <details className="card settings-detail" data-setting="site-edits"><summary>Разрешение на правки сайта</summary>
         <section className="card stack" aria-labelledby="edit-h">
           <div className="panel-title">
             <h2 id="edit-h">Правки наших записей на сайте</h2>
@@ -175,9 +216,14 @@ export default function Settings() {
             </Link>
           </div>
         </section>
+        </details>
       )}
-      <SiteOffCard />
-      <DeletionCard />
+      <details className="card settings-detail" data-setting="danger"><summary><span>Опасные действия</span>
+        {deletion && <Badge tone={DELETION_STATUS[deletion].tone}>Удаление данных: {DELETION_STATUS[deletion].label}</Badge>}
+      </summary>
+        {(me.site || me.client.site_off) && <SiteOffCard />}
+        <DeletionCard onStatus={setDeletion} />
+      </details>
     </>
   );
 }

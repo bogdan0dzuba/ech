@@ -10,7 +10,7 @@ import ArticleView from "../ArticleView";
 
 const variant = (channel: string): ArticleVariant => ({
   channel, body: "Расчет воздухообмена\n{{article_url}}", content_sha256: `hash-${channel}`,
-  approved: false, mode: "auto", status: "pending", can_approve: true, can_decline: true,
+  approved: false, mode: "auto", status: "pending", can_approve: true, can_decline: true, can_request_revision: true,
 });
 
 function Ready() {
@@ -35,7 +35,7 @@ describe("согласование анонсов", () => {
     setup("connected", "", (api) => ({ ...api, decideArticleVariant: async (id, ch, d) => { calls.push([id, ch, d]); return api.decideArticleVariant(id, ch, d); } }));
     await screen.findByRole("button", { name: "Telegram" });
     await userEvent.click(screen.getByRole("button", { name: "Telegram" }));
-    expect(screen.getByText("ссылка на статью", { exact: false })).toBeTruthy();
+    expect(screen.getByText(/Расчет воздухообмена\s+ссылка на статью/)).toBeTruthy();
     expect(screen.getByText("На согласовании")).toBeTruthy();
     await userEvent.click(screen.getByRole("button", { name: "Утвердить анонс" }));
     await screen.findByText("Анонс утвержден");
@@ -85,4 +85,50 @@ describe("согласование анонсов", () => {
     expect(screen.queryByRole("button", { name: "Утвердить анонс" })).toBeNull();
     expect(screen.queryByRole("button", { name: "Не публиковать в этом канале" })).toBeNull();
   });
+});
+
+it("показывает прогнозную ссылку и сохраняет запрос правок только выбранного анонса", async () => {
+  setup("connected", "", (api) => ({ ...api, getArticle: async (id) => {
+    const a = await api.getArticle(id);
+    if (a.variants?.[0]) Object.assign(a.variants[0], { preview_body: "https://example.org/a?utm_source=tg", preview_estimated: true });
+    return a;
+  } }));
+  await screen.findByRole("button", { name: "Telegram" });
+  await userEvent.click(screen.getByRole("button", { name: "Telegram" }));
+  expect(screen.getByText(/utm_source=tg/)).toBeTruthy();
+  expect(screen.getByText(/Ссылка прогнозная/)).toBeTruthy();
+  await userEvent.click(screen.getByRole("button", { name: "Попросить правки" }));
+  await userEvent.click(screen.getByRole("button", { name: "Подтвердить запрос правок" }));
+  await screen.findByText("Правки запрошены");
+  await userEvent.click(screen.getByRole("button", { name: "ВКонтакте" }));
+  expect(screen.queryByText("Правки запрошены")).toBeNull();
+});
+
+it("блокирует смену вкладки до завершения решения", async () => {
+  let release: (() => void) | undefined;
+  setup("connected", "", (api) => ({ ...api, decideArticleVariant: async (id, channel, d) => {
+    const result = await api.decideArticleVariant(id, channel, d);
+    await new Promise<void>((resolve) => { release = resolve; });
+    return result;
+  } }));
+  await screen.findByRole("button", { name: "Telegram" });
+  await userEvent.click(screen.getByRole("button", { name: "Telegram" }));
+  await userEvent.click(screen.getByRole("button", { name: "Утвердить анонс" }));
+  await waitFor(() => expect(release).toBeDefined());
+  expect(screen.getByRole("button", { name: "ВКонтакте" })).toHaveProperty("disabled", true);
+  expect(screen.getByRole("button", { name: "Статья" })).toHaveProperty("disabled", true);
+  release?.();
+  await screen.findByText("Анонс утвержден");
+  await waitFor(() => expect(screen.getByRole("button", { name: "ВКонтакте" })).toHaveProperty("disabled", false));
+});
+
+it("демо содержит три анонса и сохраняет отказ после повторного открытия", async () => {
+  const data = new Map<string, string>();
+  const storage = { getItem: (k: string) => data.get(k) ?? null, setItem: (k: string, v: string) => void data.set(k, v), removeItem: (k: string) => void data.delete(k), clear: () => data.clear(), key: () => null, length: 0 } as Storage;
+  const api = createMockApi(storage, "?mock=connected&mock_variants=1&mock_login=1");
+  const a = await api.getArticle("a1");
+  expect(a.variants?.map((v) => v.channel)).toEqual(["tg", "vk", "dzen"]);
+  await api.decideArticleVariant(a.id, "tg", { decision: "decline", content_sha256: a.variants![0].content_sha256, article_sha256: a.content_sha256 });
+  const reopened = createMockApi(storage, "?mock=connected&mock_variants=1&mock_login=1");
+  expect((await reopened.getArticle("a1")).variants?.map((v) => v.channel)).toEqual(["vk", "dzen"]);
 });

@@ -103,6 +103,7 @@ export const WORK_NAV: NavItem[] = [
 /** Блок «Управление · для админов». Добавляется только для admin и super_admin. */
 export const ADMIN_NAV: NavItem[] = [
   { to: "/admin/overview", label: "Обзор бизнеса", icon: ICONS.overview, section: "finance", alternativeSections: ["clients", "leads"] },
+  { to: "/admin/engine-status", label: "Состояние движка", icon: ICONS.diag, superOnly: true },
   { to: "/admin/clients", label: "Клиенты", icon: ICONS.users, section: "clients" },
   { to: "/admin/attention", label: "Ждет решения", icon: ICONS.bell, section: "clients" },
   // правила улучшения статей на вымышленных примерах (Issue #859): раздел «Клиенты»
@@ -118,7 +119,7 @@ export const ADMIN_NAV: NavItem[] = [
 ];
 
 export function visibleAdminItems(me: Me) {
-  return ADMIN_NAV.filter((it) => (!it.superOnly || me.platform_role === "super_admin")
+  return ADMIN_NAV.filter((it) => (!it.superOnly || (me.platform_role === "super_admin" && !me.support))
     && (!it.section || hasSection(me, it.section) || it.alternativeSections?.some((key) => hasSection(me, key))));
 }
 

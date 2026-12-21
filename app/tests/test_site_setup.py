@@ -1260,6 +1260,31 @@ def test_nudge_with_a_new_counter_reopens_a_finished_setup(db, world):
     assert setup.deadline_at > now() + timedelta(days=1) and setup.next_at <= now()
 
 
+def test_link_that_replaces_the_counter_reopens_a_finished_setup(db, world):
+    """Подключение начали заново (forget), клиент дал доступ новой ссылкой: отметки прежнего счетчика сняты."""
+    cid, uid = ready(db, world)
+    go(db, cid, world)
+    assert ss.view(db, cid)["status"] == "done"
+    db.execute(update(Connection).values(status="needs_action"))
+    site = ss.site_of(db, cid)
+    assert ss.access_providers.forget(db, site, connections.get(db, cid))
+    db.commit()
+    setup = ss.setup_of(db, cid)
+    assert (setup.status, setup.code_seen_at, setup.data_seen_at) == ("active", None, None)
+    db.execute(update(SiteProbe).values(result=None))  # на сайте уже не прежний код
+    db.execute(update(SiteSetup).values(status="done", next_at=None, code_seen_at=now(), data_seen_at=now()))
+    db.commit()
+    found = ss.access_providers.Found(y.Tokens("t3", "r3", 9999999999, READ), "ya-client", {
+        "metrika_counter_id": [{"id": 888001, "name": "Новый", "site": world.host, "mirrors": []}],
+        "webmaster_host_id": []})
+    ss.access_providers.save(db, "yandex", found, cid, db.get(AppUser, uid), connections.get(db, cid), site, True)
+    db.commit()
+    db.expire_all()
+    setup = ss.setup_of(db, cid)
+    assert ss.site_of(db, cid).metrika_counter_id == 888001
+    assert (setup.status, setup.code_seen_at, setup.data_seen_at) == ("active", None, None)
+
+
 def test_done_needs_rights_and_no_open_questions(db, world):
     """Числа идут, но права в Вебмастере не подтверждены или человек еще нужен: это не «готово»."""
     cid, _ = ready(db, world)
@@ -1342,6 +1367,17 @@ def created_then_broken(db, world, monkeypatch):
 
 def test_created_counter_is_taken_from_the_journal_while_the_list_lags(db, world, write_on, monkeypatch):
     cid, _ = created_then_broken(db, world, monkeypatch)
+    go(db, cid, world)
+    assert world.created == 1 and ss.site_of(db, cid).metrika_counter_id == 70001
+
+
+def test_journal_is_believed_until_a_person_presses_again(db, world, write_on, monkeypatch):
+    """Обход вернулся через полчаса, а в списке счетчика все нет: без нового нажатия второй не создаем."""
+    cid, _ = created_then_broken(db, world, monkeypatch)
+    past = func.now() - timedelta(minutes=30)
+    db.execute(update(SiteSetupOp).values(created_at=past))
+    db.execute(update(SiteSetup).values(consent_at=past - timedelta(minutes=1)))
+    db.commit()
     go(db, cid, world)
     assert world.created == 1 and ss.site_of(db, cid).metrika_counter_id == 70001
 
@@ -1505,6 +1541,12 @@ def test_undo_with_a_silent_plugin_sees_the_tag_too(db, world):
     assert undo(db, world, cid, uid, op_id).error == "plugin_silent"  # счетчика нет, метатег подтверждения остался
 
 
+def test_undo_with_a_silent_plugin_sees_the_counter_too(db, world):
+    cid, uid, op_id = installed(db, world)
+    world.wp, world.meta_tag = closed, lambda: None
+    assert undo(db, world, cid, uid, op_id).error == "plugin_silent"
+
+
 def test_undo_with_a_silent_plugin_waits_for_a_free_probe(db, world, monkeypatch):
     cid, uid, op_id = installed(db, world)
     world.wp = closed
@@ -1553,6 +1595,17 @@ def test_repo_code_is_replaced_when_the_rights_came_later(db, world):
     page = world.template()
     assert page.count(site_template.START) == 1 and page.count("ym(555001,") == 1 and UIN in page
     assert ss.view(db, cid)["steps"]["webmaster"] is True and codes(db, cid) == []
+
+
+def test_repo_accepted_code_hidden_by_a_cache_is_not_sent_again(db, world):
+    """Все значения в принятом запросе есть, а на главной кода нет: дело в кэше или сборке, второй запрос не нужен."""
+    cid, uid = repo_site(db, world)
+    begin(db, cid, uid, [*ALL, "install_repo"])
+    go(db, cid, world)
+    world.github.merge(1)
+    world.on_page, world.meta_tag = lambda: [], lambda: None
+    go(db, cid, world, ss.HIDDEN_AFTER + 2)
+    assert codes(db, cid) == ["code_not_visible"] and len(world.github.prs) == 1
 
 
 def merged_with_another_counter(db, world):

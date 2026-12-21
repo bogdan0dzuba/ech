@@ -1,12 +1,22 @@
 """Синтетические проверки редакторской связки без сети."""
+import subprocess
+import unittest
 from dataclasses import replace
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
-import unittest
-import subprocess
 
-from editorial_gate import Blocked, Candidate, RevisionLedger, handoff, revision_request
+import check_articles
+from editorial_gate import (
+    Blocked,
+    Candidate,
+    RevisionLedger,
+    handoff,
+    revision_request,
+    run_quality,
+)
+
+CFG = {"query": {}}
 
 
 class Checker:
@@ -15,6 +25,7 @@ class Checker:
         self.callback = callback
 
     def run(self, content, **kwargs):
+        self.kwargs = kwargs
         self.callback()
         return self.findings
 
@@ -25,14 +36,14 @@ class GateTest(unittest.TestCase):
         self.addCleanup(self.tmp.cleanup)
         self.repo = Path(self.tmp.name)
         self.c = Candidate("shop", "content/shop/2026-12/01-test.md", "a"*64, "b"*64,
-                           "c"*40, b"article", "https://claude.ai/code/author",
-                           ("https://claude.ai/code/author",))
+                           "c"*40, b"article", "https://claude.ai/code/session_author0001",
+                           ("https://claude.ai/code/session_author0001",))
         self.path = self.repo / self.c.article
         self.path.parent.mkdir(parents=True)
         self.path.write_bytes(self.c.source)
         self.git("init", "-q")
         self.commit()
-        self.reviewer = "https://claude.ai/code/editor"
+        self.reviewer = "https://claude.ai/code/session_editor0001"
         self.ci = {"workflow": "content-ci.yml", "head_sha": self.c.head_sha,
                    "status": "completed", "conclusion": "success"}
         self.review = {"context": self.c.context(), "verdict": "пройдено",
@@ -52,8 +63,8 @@ class GateTest(unittest.TestCase):
         self.c = replace(self.c, head_sha=self.git("rev-parse", "HEAD"))
 
     def send(self, **kw):
-        args = dict(candidate=self.c, reviewer=self.reviewer, ci=self.ci, review=self.review,
-                    read_current=self.read, repo=self.repo, checker=self.checker)
+        args = {"candidate": self.c, "reviewer": self.reviewer, "ci": self.ci, "review": self.review,
+                "read_current": self.read, "repo": self.repo, "checker": self.checker, "cfg": CFG}
         return handoff(**(args | kw))
 
     def test_pass_and_reviewed_warning(self):
@@ -95,10 +106,49 @@ class GateTest(unittest.TestCase):
             self.send()
         verify = lambda session, context, role: session in (router, self.reviewer) and context == self.c.context()
         self.assertEqual(self.send(verify_run=verify).candidate, self.c)
-        with self.assertRaises(Blocked):
-            self.send(reviewer=router, verify_run=verify)
+        with self.assertRaisesRegex(Blocked, "^not_independent$"):
+            self.send(reviewer=router, verify_run=lambda *args: True)
+        # текст модели закоммитила сессия Claude: она тоже не может быть редактором ни в какой записи
+        self.c = replace(self.c, commit_sessions=(self.reviewer,))
+        self.current = self.c
+        for reviewer in (self.reviewer, "cse_editor0001"):
+            with self.subTest(reviewer=reviewer), self.assertRaisesRegex(Blocked, "^not_independent$"):
+                self.send(reviewer=reviewer, verify_run=lambda *args: True)
+        self.assertEqual(self.send(reviewer="session_other00001", verify_run=lambda *args: True).candidate, self.c)
         with self.assertRaises(Blocked):
             self.send(verify_run=lambda *args: False)
+
+    def test_config_is_required_and_passed(self):
+        self.send()
+        self.assertEqual(self.checker.kwargs["cfg"], CFG)
+        for cfg in (None, {}):
+            with self.subTest(cfg=cfg), self.assertRaisesRegex(Blocked, "quality_config_missing"):
+                self.send(cfg=cfg)
+
+    def test_real_checker(self):
+        """Штатный check_articles принимает вызов, а его пути и коды совпадают с ожиданиями связки."""
+        cfg = check_articles.load_config()
+        with self.assertRaisesRegex(Blocked, "quality_failed"):  # в статье нет карточки
+            self.send(checker=check_articles, cfg=cfg)
+        findings = run_quality(self.repo, self.c, check_articles, cfg)
+        self.assertIn(("error", self.c.article, "front-matter"), {(f.level, f.file, f.code) for f in findings})
+
+    def test_revision_with_red_ci(self):
+        """Замечания уровня error приходят вместе с красным content-ci, незавершенная проверка не годится."""
+        prepare = lambda: {"client": "shop", "brief_sha": "b"*12, "topics": [
+            {"slug": "test", "file": self.c.article, "messages": [{"role": "user", "content": "user"}]}]}
+        review = {"context": self.c.context(), "verdict": "доработка", "reviewed_sha": self.c.head_sha,
+                  "codes": ["front-matter"]}
+        with TemporaryDirectory() as tmp:
+            ledger = RevisionLedger(Path(tmp) / "revisions.db")
+            def request(**ci):
+                return revision_request(self.c, self.reviewer, self.ci | ci, review, self.read, self.repo,
+                                        check_articles, check_articles.load_config(), ledger, prepare, lambda task: "digest")
+            for ci in ({"status": "in_progress", "conclusion": None}, {"conclusion": "cancelled"},
+                       {"head_sha": "d"*40, "conclusion": "failure"}):
+                with self.subTest(ci=ci), self.assertRaisesRegex(Blocked, "^ci_not_passed_on_head$"):
+                    request(**ci)
+            self.assertIn("начала статьи", request(conclusion="failure")["topics"][0]["messages"][0]["content"])
 
     def test_revisions_limited_and_verified(self):
         ledger = RevisionLedger(Path(self.tmp.name).parent / (self.repo.name + ".db"))
@@ -111,7 +161,7 @@ class GateTest(unittest.TestCase):
             review = {"context": self.c.context(), "verdict": "доработка",
                       "reviewed_sha": self.c.head_sha, "codes": codes}
             return revision_request(self.c, self.reviewer, self.ci, review, self.read,
-                                    self.repo, self.checker, ledger, prepare, lambda task: "digest")
+                                    self.repo, self.checker, CFG, ledger, prepare, lambda task: "digest")
         self.checker.findings = [SimpleNamespace(level="review", code="no-source-phrase", file=self.c.article)]
         with self.assertRaises(ValueError):
             request(["link-contact"])

@@ -3,7 +3,14 @@
 Вызывающий получает current из действующего согласованного плана и проверенного
 кандидата, verified — из независимой проверки именно этого содержимого. Текст PR
 не является доказательством. Функция не запускает автора и не хранит счетчик.
+
+Пределы. Автору передаются только коды из GUIDANCE; любой другой код отклоняет весь
+запрос (invalid_codes), замечания редактора по содержанию этим путем не идут. Путь
+статьи сверяется с проверенной версией, а номер и дату нового задания сверяет
+editorial_gate.revision_request. К очереди модуль не подключен (решение 948, п. 2:
+после отказа следующий запуск пишет тему заново).
 """
+import copy
 import re
 
 MAX_REVISIONS = 2
@@ -57,7 +64,7 @@ def feedback(current, review, verified, attempts):
 def prepare_revision(prepare, digest, current, review, verified, attempts, *args, **kwargs):
     """Обертка штатного prepare. Контекст допуска и счетчик получает доверенный вызывающий."""
     hints = feedback(current, review, verified, attempts)
-    task = prepare(*args, **kwargs)
+    task = copy.deepcopy(prepare(*args, **kwargs))  # повторный вызов с тем же объектом не добавит подсказки дважды
     if task.get("client") != current["client"] or task.get("brief_sha") != current["brief_sha"][:12]:
         raise ValueError("stale")
     name = current["article"].rsplit("/", 1)[-1]

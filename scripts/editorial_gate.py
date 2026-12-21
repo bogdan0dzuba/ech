@@ -1,13 +1,20 @@
-"""Локальная связка редактора. Сетевых вызовов и публикации нет."""
-from dataclasses import dataclass
+"""Локальная связка редактора. Сетевых вызовов и публикации нет.
+
+К очереди (docs/CONTENT-QUEUE-RUN.md) не подключена: статьи ech-content сливает запуск по
+content_review_check.py. Условия подключения в решении, которое ввело этот файл.
+"""
 import hashlib
-from pathlib import Path
 import re
 import sqlite3
 import subprocess
+from contextlib import closing
+from dataclasses import dataclass
+from pathlib import Path
 
 import content_review_check
 import revision_feedback
+
+ROUTER = re.compile(r"routerai:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
 
 
 class Blocked(ValueError):
@@ -62,6 +69,11 @@ def fresh(candidate, read_current):
         raise Blocked("stale_or_not_admitted")
 
 
+def run_id(value):
+    """Сессия Claude без приставки или запуск RouterAI целиком; иначе None."""
+    return value if isinstance(value, str) and ROUTER.fullmatch(value) else content_review_check.session_id(value)
+
+
 def review_snapshot(candidate, reviewer, verdict, ci, reviewed_sha):
     return {"head": candidate.head_sha, "author_session": candidate.author_session,
             "commit_sessions": list(candidate.commit_sessions), "review_session": reviewer,
@@ -72,27 +84,28 @@ def independent(candidate, reviewer, ci, verdict, reviewed_sha, verify_run=None,
     snapshot = review_snapshot(candidate, reviewer, verdict, ci, reviewed_sha)
     errors = content_review_check.check(snapshot)
     sessions = (candidate.author_session, *candidate.commit_sessions, reviewer)
-    # Расширение #1110 для RouterAI. Идентификатор сам по себе не доказывает сессию.
+    # RouterAI: идентификатор сам по себе не доказывает запуск, нужна запись доверенного журнала.
     if any(isinstance(s, str) and s.startswith("routerai:") for s in sessions):
         roles = ("author", *("commit" for _ in candidate.commit_sessions), "reviewer")
         if (not candidate.commit_sessions or verify_run is None or any(
-            not isinstance(s, str) or not (
-                content_review_check.SESSION.fullmatch(s) or
-                re.fullmatch(r"routerai:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", s)
-            ) or verify_run(s, candidate.context(), role) is not True
-            for s, role in zip(sessions, roles)
+            run_id(s) is None or verify_run(s, candidate.context(), role) is not True
+            for s, role in zip(sessions, roles, strict=True)
         )):
             raise Blocked("unverified_run")
-        errors = [e for e in errors if e not in ("unknown_author", "unknown_reviewer", "unknown_commit_session")]
-        if reviewer == candidate.author_session or reviewer in candidate.commit_sessions:
+        # Текст модели может закоммитить другая сессия, поэтому автор вне списка коммитов здесь допустим.
+        errors = [e for e in errors if e not in ("unknown_author", "unknown_reviewer", "unknown_commit_session",
+                                                 "author_not_in_commits", "not_independent")]
+        if run_id(reviewer) in {run_id(s) for s in sessions[:-1]}:
             errors.append("not_independent")
     if allow_revision and verdict == "доработка":
-        errors = [e for e in errors if e != "review_not_passed"]
+        # Коды уровня error делают content-ci красным: для доработки достаточно завершенной проверки этой вершины.
+        done = content_review_check.ci_result(ci, candidate.head_sha) in ("success", "failure")
+        errors = [e for e in errors if e != "review_not_passed" and not (done and e == "ci_not_passed_on_head")]
     if errors:
         raise Blocked(" ".join(errors))
 
 
-def revision_request(candidate, reviewer, ci, review, read_current, repo, checker,
+def revision_request(candidate, reviewer, ci, review, read_current, repo, checker, cfg,
                      ledger, prepare, digest, *args, verify_run=None, **kwargs):
     """Коды проверяются повторно на исходнике штатным проверяющим."""
     fresh(candidate, read_current)
@@ -101,7 +114,7 @@ def revision_request(candidate, reviewer, ci, review, read_current, repo, checke
     if review["context"] != candidate.context() or review["verdict"] != "доработка":
         raise Blocked("stale_review")
     independent(candidate, reviewer, ci, review["verdict"], review["reviewed_sha"], verify_run, allow_revision=True)
-    findings = run_quality(repo, candidate, checker)
+    findings = run_quality(repo, candidate, checker, cfg)
     codes = sorted({f.code for f in findings if f.file == candidate.article
                     and f.code in revision_feedback.GUIDANCE})
     context = candidate.context()
@@ -126,12 +139,12 @@ class RevisionLedger:
     """Локальный счетчик на статью. Повтор одного исходника запрещен."""
     def __init__(self, path):
         self.path = str(path)
-        with sqlite3.connect(self.path) as db:
+        with closing(sqlite3.connect(self.path)) as db, db:
             db.execute("CREATE TABLE IF NOT EXISTS revisions (client TEXT, article TEXT, "
                        "source TEXT, PRIMARY KEY(client, article, source))")
 
     def reserve(self, candidate, prepare):
-        with sqlite3.connect(self.path, timeout=10) as db:
+        with closing(sqlite3.connect(self.path, timeout=10)) as db, db:
             db.execute("BEGIN IMMEDIATE")
             args = (candidate.client, candidate.article)
             count = db.execute("SELECT count(*) FROM revisions WHERE client=? AND article=?", args).fetchone()[0]
@@ -159,8 +172,14 @@ def checkout_head(root):
     return head
 
 
-def run_quality(repo, candidate, checker):
-    """Запустить штатный check_articles.run на рабочем дереве с проверкой байтов."""
+def run_quality(repo, candidate, checker, cfg):
+    """Запустить штатный check_articles.run на рабочем дереве с проверкой байтов.
+
+    cfg это check_articles.load_config(<ech>/content/quality.toml) закрепленной версии ech: без него проверка
+    молча взяла бы пороги по умолчанию. Проверяется сама статья; варианты для каналов и картинки проверяет content-ci.
+    """
+    if not isinstance(cfg, dict) or not cfg:
+        raise Blocked("quality_config_missing")
     validate(candidate)
     root = Path(repo).resolve()
     path = root / candidate.article
@@ -173,14 +192,14 @@ def run_quality(repo, candidate, checker):
         raise Blocked("untracked_source") from exc
     if checkout_head(root) != candidate.head_sha:
         raise Blocked("checkout_mismatch")
-    findings = checker.run(root / "content", changed={candidate.article}, repo=root,
+    findings = checker.run(root / "content", changed={candidate.article}, cfg=cfg, repo=root,
                            added={candidate.article})
     if path.read_bytes() != candidate.source or checkout_head(root) != candidate.head_sha:
         raise Blocked("source_changed")
     return findings
 
 
-def handoff(candidate, reviewer, ci, review, read_current, repo, checker, verify_run=None):
+def handoff(candidate, reviewer, ci, review, read_current, repo, checker, cfg, verify_run=None):
     """Вернуть неизменяемую передачу публикатору после редактора и проверки качества."""
     fresh(candidate, read_current)
     if not isinstance(review, dict) or set(review) != {"context", "verdict", "reviewed_sha", "checked_codes"}:
@@ -188,7 +207,7 @@ def handoff(candidate, reviewer, ci, review, read_current, repo, checker, verify
     if review["context"] != candidate.context() or review["verdict"] != "пройдено":
         raise Blocked("stale_or_unapproved_review")
     independent(candidate, reviewer, ci, review["verdict"], review["reviewed_sha"], verify_run)
-    findings = run_quality(repo, candidate, checker)
+    findings = run_quality(repo, candidate, checker, cfg)
     if any(f.level == "error" for f in findings):
         raise Blocked("quality_failed")
     if any(f.level not in ("error", "review", "warning") for f in findings):

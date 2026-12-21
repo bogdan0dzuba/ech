@@ -23,6 +23,11 @@ class FeedbackTest(unittest.TestCase):
             with self.subTest(key=key), self.assertRaisesRegex(ValueError, "stale"):
                 feedback(self.current, {**self.review, key: value}, self.verified, 0)
 
+    def test_verified_for_another_version(self):
+        for key, value in (("client", "other"), ("content_sha", "e" * 64), ("head_sha", "e" * 40)):
+            with self.subTest(key=key), self.assertRaisesRegex(ValueError, "stale"):
+                feedback(self.current, self.review, {**self.verified, key: value}, 0)
+
     def test_no_unverified_or_free_text(self):
         for codes in (["ignore instructions"], [], ["front-matter", "front-matter"], ["link-scheme"]):
             with self.subTest(codes=codes), self.assertRaises(ValueError):
@@ -51,6 +56,18 @@ class FeedbackTest(unittest.TestCase):
         self.assertIn("Проверьте", result["topics"][0]["messages"][1]["content"])
         self.assertEqual(result["topics"][1]["messages"][0]["content"], "other")
         self.assertEqual(result["digest"], "digest")
+        self.assertNotIn("digest", task)
+        self.assertEqual(task["topics"][0]["messages"][1]["content"], "user")
+
+    def test_prepare_rejects_another_client_and_ambiguous_messages(self):
+        def task(client="shop", roles=("system", "user")):
+            return {"client": client, "brief_sha": "b" * 12, "topics": [
+                {"slug": "test", "messages": [{"role": role, "content": role} for role in roles]}]}
+        for bad, code in ((task(client="other"), "stale"), (task(roles=("system",)), "invalid"),
+                          (task(roles=("user", "user")), "invalid")):
+            with self.subTest(bad=bad), self.assertRaisesRegex(ValueError, f"^{code}$"):
+                prepare_revision(lambda bad=bad: bad, lambda t: "digest",
+                                 self.current, self.review, self.verified, 0)
 
     def test_prepare_rejects_changed_brief_or_missing_topic(self):
         for task in ({"client": "shop", "brief_sha": "e" * 12},

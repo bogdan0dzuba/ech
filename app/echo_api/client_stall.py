@@ -51,7 +51,7 @@ THRESHOLD = {"client": timedelta(hours=72), "team": timedelta(hours=24), "system
 SCAN_EVERY = timedelta(minutes=55)  # таймер раз в 5 минут, расчет хода работы раз в час
 RETRY_FAILED = timedelta(hours=6)
 MAX_LINES = 15
-LOCK_KEY = 964_001  # pg_try_advisory_lock: ручной запуск и таймер не шлют одно сообщение дважды (Н2)
+LOCK_KEY = 1257_001  # pg_try_advisory_lock: ручной запуск и таймер не шлют одно сообщение дважды (Н2)
 WHO_TEXT = {"client": "ждем клиента", "team": "за Echo AI", "system": "ждем сервер"}
 
 

@@ -370,6 +370,11 @@ ${others.length ? html`<p>Другие площадки: ${others.map((x, i) => 
   };
 }
 
+export function alice(r) {
+  return r.platform === 'yandex' && ['ai_search', 'analytics'].includes(r.category)
+    && /(?<![\p{L}\p{N}])алис(?:а|ы|е|у|ой|ою)(?![\p{L}\p{N}])/iu.test(r.title + ' ' + r.summary);
+}
+
 export function hubPage(data) {
   const t = data.taxonomy;
   const s = data.section;
@@ -390,22 +395,21 @@ export function hubPage(data) {
     if (!months.has(key)) months.set(key, []);
     months.get(key).push(r);
   }
-  const alice = r => r.platform === 'yandex' && ['ai_search','analytics'].includes(r.category) && /алис/i.test(r.title + ' ' + r.summary);
   const monthName = new Intl.DateTimeFormat('ru-RU', {month:'long',year:'numeric',timeZone:'UTC'});
   let index = 0;
   const body = html`<section class="radar">
-<div class="radar-head"><h1>Радар <span>поиска</span></h1>
-<p>Что меняется в поиске и ответах ИИ. Что проверить на своем сайте.</p>
+<div class="radar-head"><h1>${s.heading}</h1>
+<p>${s.lead}</p>
 <a href="${BASE}metodika/${data.guides.has('ai-visibility') ? '#ai-visibility' : ''}">Как попасть в ответы ИИ →</a></div>
-<form class="radar-tools" hidden>
+${data.records.length ? html`<form class="radar-tools" hidden>
 <button type="button" data-p="" aria-pressed="true">Все</button>
 ${data.records.some(alice) ? html`<button type="button" data-p="@alice" aria-pressed="false">Алиса AI</button>` : ''}
-${platforms.map(p => html`<button type="button" data-p="${p.id}" aria-pressed="false">${p.name}</button>`)}
+${platforms.map(p => html`<button type="button" data-p="${p.id}" aria-pressed="false">${p.id === 'chatgpt' ? 'ChatGPT Search' : p.name}</button>`)}
 <button type="button" data-p="@ai" aria-pressed="false">✧ Поиск с ИИ</button>
 <select aria-label="Год"><option value="">Все годы</option>${[...new Set(data.records.map(r=>r.event_date.slice(0,4)))].map(y=>html`<option>${y}</option>`)}</select>
 <label><input type="checkbox"> Важное</label><input type="search" placeholder="Найти событие" aria-label="Найти событие">
 </form>
-<p class="radar-empty" role="status" hidden>Нет событий с такими фильтрами. <button type="button">Сбросить</button></p>
+<p class="radar-empty" role="status" hidden>Нет событий с такими фильтрами. <button type="button">Сбросить</button></p>` : ''}
 <div class="radar-line" aria-label="Последние события">
 ${[...months].map(([key, rows]) => html`<section class="radar-month"><h2>${monthName.format(new Date(key + '-01'))}</h2>
 ${rows.map(r => html`<details class="radar-item ${index++ % 2 ? 'right' : ''}" data-platform="${r.platform}" data-yr="${key.slice(0,4)}" data-major="${r.importance}" data-ai="${alice(r) ? 'alice' : r.category === 'ai_search' ? 'ai' : ''}">

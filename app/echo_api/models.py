@@ -328,7 +328,10 @@ class Connection(Base):
     client_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("client.id", ondelete="CASCADE"))
     provider: Mapped[str] = mapped_column(String(32))
     provider_uid: Mapped[str] = mapped_column(String(64))
+    # подключено человеком по ссылке (решение 1214): доступ ограничен ресурсами этого домена; NULL = обычное подключение
     delegated_domain: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    # когда он же разрешил создать в своем аккаунте недостающее для сайта (счетчик, сайт Вебмастера); NULL = не разрешал
+    write_consent_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     scopes: Mapped[str] = mapped_column(String(500), default="")
     access_token_enc: Mapped[bytes | None] = mapped_column(LargeBinary, nullable=True)
     refresh_token_enc: Mapped[bytes | None] = mapped_column(LargeBinary, nullable=True)
@@ -2981,8 +2984,6 @@ access_invite = sa.Table(
     sa.Index("uq_access_invite_open", "client_id", unique=True, postgresql_where=sa.text("revoked_at IS NULL"),
              sqlite_where=sa.text("revoked_at IS NULL")),
     sa.Column("domain", sa.String(255), nullable=False),
-    sa.Column("email_hash", sa.LargeBinary, nullable=False),
-    sa.Column("google_email_hash", sa.LargeBinary),
     sa.Column("secret_hash", sa.LargeBinary, nullable=False, unique=True),
     sa.Column("created_by", sa.Uuid, sa.ForeignKey("app_user.id", ondelete="SET NULL")),
     sa.Column("created_at", sa.DateTime(timezone=True), nullable=False),
@@ -2997,6 +2998,8 @@ access_invite_provider = sa.Table(
                             name="fk_access_invite_step", ondelete="CASCADE"),
     sa.Column("provider", sa.String(16), primary_key=True),
     sa.Column("status", sa.String(16), nullable=False),
+    sa.Column("reason", sa.String(32)),
+    sa.Column("create_allowed", sa.Boolean, nullable=False, server_default=sa.false()),
     sa.CheckConstraint("provider IN ('yandex', 'google')", name="ck_access_invite_provider"),
     sa.CheckConstraint("status IN ('pending', 'connected', 'skipped', 'failed', 'waiting', 'missing')",
                        name="ck_access_invite_status"),

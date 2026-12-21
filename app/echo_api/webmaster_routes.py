@@ -12,6 +12,7 @@ from sqlalchemy.orm import Session
 from echo_api import connections, crypto, first_collect, site_health
 from echo_api import webmaster as wm
 from echo_api import yandex_oauth as y
+from echo_api.access_providers import check_write
 from echo_api.api_routes import Current, _site, current, owner
 from echo_api.database import get_db
 from echo_api.gateway import YandexGateway, get_gateway
@@ -127,7 +128,7 @@ def add_site(
     site = _site_or_409(db, cur)
     url, before = site.url, site.webmaster_host_id
     conn, token, used = _token(db, cur, gateway)
-    if conn.delegated_domain:
+    if not check_write(conn):
         raise HTTPException(403, "write_consent_required")
     _slot(db, site)
     try:
@@ -241,7 +242,7 @@ def verify(
         raise HTTPException(409, "host_mismatch")
     url, host_id = site.url, site.webmaster_host_id
     conn, token, used = _token(db, cur, gateway)
-    if conn.delegated_domain:
+    if not check_write(conn):
         raise HTTPException(403, "write_consent_required")
     _slot(db, site)
     try:
@@ -270,4 +271,3 @@ def verify(
     if result["state"] == "VERIFIED":
         first_collect.safely(cur.client.id, ("webmaster",), collector, collect_deps)
     return view
-

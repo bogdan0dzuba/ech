@@ -433,7 +433,7 @@ def _check_site_domain(db: Session, client: Client, site: Site | None, url: str)
         if db.scalar(select(Connection.id).where(
             Connection.client_id == client.id, Connection.delegated_domain.is_not(None),
             Connection.status != "revoked").limit(1)):
-            raise HTTPException(409, "site_domain_locked")
+            raise HTTPException(409, "access_domain_locked")
     if site is not None and host_of(site.url) != host_of(url) and domain_locked(db, client):
         raise HTTPException(409, "site_domain_locked")
 
@@ -763,4 +763,3 @@ def approve_brief_public(body: BriefApproveBody, cur: Current = Depends(owner), 
         db.rollback()
         return JSONResponse({"error": e.code}, status_code=404 if e.code == "no_brief" else 409)
     return state
-

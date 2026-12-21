@@ -27,6 +27,8 @@ export interface Connection {
   reason?: ConnectionReason | null;
   /** Последняя ежедневная проверка живости токена (ISO). null = еще не проверяли. */
   checked_at?: string | null;
+  /** Доступ дал клиент по ссылке (docs/CABINET.md, «Запросить доступы»): заново его дает он же, а не сотрудник своим аккаунтом. */
+  delegated?: boolean;
 }
 
 export type ConnectionReason = "scopes_missing" | "refresh_rejected" | "no_refresh_token" | "api_rejected";
@@ -3364,12 +3366,16 @@ export interface ServiceActivationBody {
   enabled: boolean;
 }
 
-export type AccessLinkStatus = "pending" | "connected" | "skipped" | "failed" | "waiting" | "missing";
+/** lost: доступ по ссылке был и перестал работать, нужна новая ссылка. */
+export type AccessLinkStatus = "pending" | "connected" | "skipped" | "failed" | "waiting" | "missing" | "lost";
+export type AccessLinkReason = "denied" | "scopes" | "other_account" | "unavailable";
 export interface AccessLink {
   active: boolean;
   domain: string;
   yandex: AccessLinkStatus;
   google: AccessLinkStatus;
+  /** Почему шаг не удался; null = причины нет или она неизвестна. */
+  reasons: Record<"yandex" | "google", AccessLinkReason | null>;
   expires_at: string | null;
   /** Возвращается только при выпуске. */
   url?: string;
@@ -3377,7 +3383,7 @@ export interface AccessLink {
 
 export interface Api {
   getAccessLink(): Promise<AccessLink>;
-  issueAccessLink(input: { email: string; domain: string; google_email?: string }): Promise<AccessLink>;
+  issueAccessLink(domain: string): Promise<AccessLink>;
   revokeAccessLink(domain: string): Promise<AccessLink>;
   listOrganizations(): Promise<OrganizationData>;
   renameOrganization(id: string, input: { label: string; expected_version: string | null }): Promise<OrganizationData>;

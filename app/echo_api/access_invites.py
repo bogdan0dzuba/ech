@@ -1,6 +1,12 @@
-"""Приглашения на подключение сайта. Вызывающий управляет транзакцией."""
+"""Ссылка на подключение аналитики одного сайта (решение 1214). Вызывающий управляет транзакцией.
+
+Почту получателя не спрашиваем и у сервисов не запрашиваем: право дает сама ссылка (секрет 256 бит, срок, отзыв), а
+подключить по ней можно только ресурсы домена, на который она выписана. В базе только хеши секретов.
+
+Порядок блокировок во всех функциях один: строка клиента, затем приглашение и шаги. Маршрут возврата до этого
+блокирует строку сотрудника (`access_routes`), как `put_site`, поэтому встречного ожидания нет.
+"""
 import hashlib
-import hmac
 import secrets
 import uuid
 from datetime import UTC, datetime, timedelta
@@ -8,17 +14,17 @@ from urllib.parse import urlsplit
 
 import sqlalchemy as sa
 
-from echo_api.models import Base
+from echo_api.models import Base, Client, Site
 
-_meta = Base.metadata
-_inv = _meta.tables["access_invite"]
-_step = _meta.tables["access_invite_provider"]
-_client = sa.table("client", sa.column("id", sa.Uuid))
-_site = sa.table("site", sa.column("client_id", sa.Uuid), sa.column("url", sa.String))
+_inv = Base.metadata.tables["access_invite"]
+_step = Base.metadata.tables["access_invite_provider"]
 PROVIDERS = ("yandex", "google")
 STATUSES = ("pending", "connected", "skipped", "failed", "waiting", "missing")
-MAX_TTL = 7 * 86400
+# Почему шаг не удался: закрытый набор, слова для человека на странице клиента и в кабинете
+REASONS = ("denied", "scopes", "other_account", "unavailable")
+TTL = MAX_TTL = 7 * 86400
 STATE_TTL = 600
+STATE_PREFIX = "access_"
 
 
 def _now():
@@ -29,19 +35,17 @@ def _hash(value):
     return hashlib.sha256(value.encode("utf-8")).digest()
 
 
-def _domain(value):
+def domain_of(value):
+    """Имя хоста в punycode и нижнем регистре. Адрес сайта и домен из запроса сравниваются в одном виде."""
     host = urlsplit(value if "://" in value else "//" + value).hostname
     if not host:
         raise ValueError("Некорректный домен")
     return host.rstrip(".").encode("idna").decode("ascii").lower()
 
 
-def _site_domain(db, client_id, lock=False):
-    query = sa.select(_site.c.url).where(_site.c.client_id == client_id)
-    if lock:
-        query = query.with_for_update()
-    value = db.execute(query).scalar_one_or_none()
-    return _domain(value) if value else None
+def _site_domain(db, client_id):
+    value = db.scalar(sa.select(Site.url).where(Site.client_id == client_id))
+    return domain_of(value) if value else None
 
 
 def _provider(provider):
@@ -49,151 +53,144 @@ def _provider(provider):
         raise ValueError("Неизвестный провайдер")
 
 
-def _active(row, now):
-    if row is None or row.revoked_at is not None:
-        return False
-    expires = row.expires_at
-    if expires.tzinfo is None:  # SQLite в тестах возвращает время без зоны
-        expires = expires.replace(tzinfo=UTC)
-    return expires > now
+def _active(row):
+    return row is not None and row.revoked_at is None and row.expires_at > _now()
 
 
-def _valid_site(db, row, lock=False):
-    return _site_domain(db, row.client_id, lock) == row.domain
+def _lock_client(db, client_id):
+    return db.scalar(sa.select(Client.id).where(Client.id == client_id).with_for_update())
 
 
-def issue(db, client_id, domain, email, actor_id, ttl=86400, *, google_email=None):
-    """Отозвать прежнюю ссылку и выдать новую. Возвращает id и секрет один раз."""
+def issue(db, client_id, domain, actor_id, ttl=TTL):
+    """Отозвать прежнюю ссылку и выдать новую. Возвращает id и секрет: секрет показывается один раз."""
     if actor_id is None:
         raise ValueError("Не указан автор приглашения")
     if not 1 <= ttl <= MAX_TTL:
         raise ValueError("Некорректный срок приглашения")
-    domain = _domain(domain)
-    email = email.strip().lower()
-    if not email or len(email) > 254 or "@" not in email:
-        raise ValueError("Некорректная почта")
     # Блокировка клиента сериализует выпуск, в том числе когда приглашений еще нет.
-    found = db.execute(sa.select(_client.c.id).where(_client.c.id == client_id).with_for_update()).scalar_one_or_none()
-    if found is None:
+    if _lock_client(db, client_id) is None:
         raise ValueError("Клиент не найден")
-    revoke(db, client_id)
-    if _site_domain(db, client_id, lock=True) != domain:
+    if _site_domain(db, client_id) != domain_of(domain):
         raise ValueError("Домен сайта изменился")
-    ident, raw = uuid.uuid4(), secrets.token_urlsafe(32)
-    db.execute(_inv.insert().values(id=ident, client_id=client_id, domain=domain, email_hash=_hash(email),
-                                     google_email_hash=_hash(google_email.strip().lower()) if google_email else None,
-                                     secret_hash=_hash(raw), created_by=actor_id, created_at=_now(),
-                                     expires_at=_now() + timedelta(seconds=ttl)))
+    _revoke(db, client_id)
+    ident, raw, at = uuid.uuid4(), secrets.token_urlsafe(32), _now()
+    db.execute(_inv.insert().values(id=ident, client_id=client_id, domain=domain_of(domain), secret_hash=_hash(raw),
+                                    created_by=actor_id, created_at=at, expires_at=at + timedelta(seconds=ttl)))
     db.execute(_step.insert(), [{"invite_id": ident, "client_id": client_id, "provider": p,
-                                 "status": "pending"} for p in PROVIDERS])
+                                 "status": "pending", "create_allowed": False} for p in PROVIDERS])
     return ident, raw
 
 
-def revoke(db, client_id):
-    """Отозвать ссылки клиента. Для выпуска и отзыва используется одна блокировка клиента."""
-    db.execute(sa.select(_client.c.id).where(_client.c.id == client_id).with_for_update())
+def _revoke(db, client_id):
     return db.execute(_inv.update().where(_inv.c.client_id == client_id, _inv.c.revoked_at.is_(None))
                       .values(revoked_at=_now())).rowcount
 
 
-def _find(db, raw, lock=False):
+def revoke(db, client_id):
+    """Отозвать ссылки клиента. Уже подключенные сервисы остаются."""
+    _lock_client(db, client_id)
+    return _revoke(db, client_id)
+
+
+def _find(db, raw):
     if not isinstance(raw, str) or not raw or len(raw) > 256:
         return None
-    query = sa.select(_inv).where(_inv.c.secret_hash == _hash(raw))
-    if lock:
-        query = query.with_for_update()
-    return db.execute(query).one_or_none()
+    return db.execute(sa.select(_inv).where(_inv.c.secret_hash == _hash(raw))).one_or_none()
+
+
+def _locked(db, invite_id, client_id):
+    """Действующее приглашение под блокировкой клиента и строки приглашения, иначе None."""
+    _lock_client(db, client_id)
+    row = db.execute(sa.select(_inv).where(_inv.c.id == invite_id).with_for_update()).one_or_none()
+    return row if _active(row) and _site_domain(db, row.client_id) == row.domain else None
+
+
+def _steps(db, invite_id):
+    return {r.provider: {"status": r.status, "reason": r.reason} for r in db.execute(
+        sa.select(_step.c.provider, _step.c.status, _step.c.reason).where(_step.c.invite_id == invite_id))}
 
 
 def lookup(db, raw_secret):
     row = _find(db, raw_secret)
-    if not _active(row, _now()) or not _valid_site(db, row):
+    if not _active(row) or _site_domain(db, row.client_id) != row.domain:
         return None
-    return {"id": row.id, "client_id": row.client_id, "domain": row.domain,
-            "expires_at": row.expires_at,
-            **dict(db.execute(sa.select(_step.c.provider, _step.c.status)
-                              .where(_step.c.invite_id == row.id)).all())}
+    return {"id": row.id, "client_id": row.client_id, "domain": row.domain, "expires_at": row.expires_at,
+            "steps": _steps(db, row.id)}
 
 
-def begin(db, raw_secret, provider, browser_secret):
-    """Создать одноразовый state для браузера. Новый старт заменяет предыдущий."""
+def begin(db, raw_secret, provider, browser_secret, create_allowed=False):
+    """Создать одноразовый state для браузера. Новый старт заменяет предыдущий. create_allowed: человек разрешил
+    создать в своем аккаунте недостающее для этого сайта (текст согласия на странице, `access_page`)."""
     _provider(provider)
     if not isinstance(browser_secret, str) or not 1 <= len(browser_secret) <= 256:
         raise ValueError("Нет привязки браузера")
-    row = _find(db, raw_secret, lock=True)
-    now = _now()
-    if not _active(row, now) or not _valid_site(db, row, lock=True):
+    found = _find(db, raw_secret)
+    row = _locked(db, found.id, found.client_id) if found is not None else None
+    if row is None:
         return None
-    raw = "access_" + secrets.token_urlsafe(32)
+    raw = STATE_PREFIX + secrets.token_urlsafe(32)
     changed = db.execute(_step.update().where(
         _step.c.invite_id == row.id, _step.c.provider == provider, _step.c.status != "connected")
-               .values(status="waiting", state_hash=_hash(raw), browser_hash=_hash(browser_secret),
-                       state_expires_at=min(row.expires_at.replace(tzinfo=UTC) if row.expires_at.tzinfo is None
-                                            else row.expires_at, now + timedelta(seconds=STATE_TTL)))).rowcount
+               .values(status="waiting", reason=None, create_allowed=bool(create_allowed), state_hash=_hash(raw),
+                       browser_hash=_hash(browser_secret),
+                       state_expires_at=min(row.expires_at, _now() + timedelta(seconds=STATE_TTL)))).rowcount
     return raw if changed == 1 else None
 
 
 def claim(db, raw_state, provider, browser_secret):
-    """Погасить state до обмена кода. Держать транзакцию до завершения привязки."""
+    """Погасить state до обмена кода. Вызывающий сразу фиксирует транзакцию: дальше идут вызовы сервиса, держать во
+    время них блокировки нельзя. Условия проверяются заново при сохранении (`confirm`)."""
     _provider(provider)
-    if (not isinstance(raw_state, str) or not raw_state.startswith("access_") or len(raw_state) > 256
+    if (not isinstance(raw_state, str) or not raw_state.startswith(STATE_PREFIX) or len(raw_state) > 256
             or not isinstance(browser_secret, str) or not 1 <= len(browser_secret) <= 256):
         return None
     digest = _hash(raw_state)
-    invite_id = db.execute(sa.select(_step.c.invite_id).where(
-        _step.c.state_hash == digest, _step.c.provider == provider)).scalar_one_or_none()
-    if invite_id is None:
+    step = db.execute(sa.select(_step).where(_step.c.state_hash == digest, _step.c.provider == provider)).one_or_none()
+    if step is None:
         return None
-    # Как при перевыпуске, клиент блокируется до приглашения и записи аудита.
-    cid = sa.select(_inv.c.client_id).where(_inv.c.id == invite_id).scalar_subquery()
-    db.execute(sa.select(_client.c.id).where(_client.c.id == cid).with_for_update()).scalar_one_or_none()
-    row = db.execute(sa.select(_inv).where(_inv.c.id == invite_id).with_for_update()).one_or_none()
-    now = _now()
-    if not _active(row, now) or not _valid_site(db, row, lock=True):
+    row = _locked(db, step.invite_id, step.client_id)
+    if row is None or row.created_by is None:
         return None
-    # Условный UPDATE защищает от повторного callback и замены state во время ожидания.
-    changed = db.execute(_step.update().where(
-        _step.c.invite_id == invite_id, _step.c.provider == provider,
+    # Условный UPDATE защищает от повторного возврата и от замены state во время ожидания блокировки.
+    done = db.execute(_step.update().where(
+        _step.c.invite_id == row.id, _step.c.provider == provider,
         _step.c.state_hash == digest, _step.c.browser_hash == _hash(browser_secret),
-        _step.c.state_expires_at > now, _step.c.status == "waiting"
-    ).values(state_hash=None, browser_hash=None, state_expires_at=None)).rowcount
-    if changed != 1 or row.created_by is None:
+        _step.c.state_expires_at > _now(), _step.c.status == "waiting"
+    ).values(state_hash=None, browser_hash=None, state_expires_at=None).returning(_step.c.create_allowed)).one_or_none()
+    if done is None:
         return None
-    return {"id": row.id, "client_id": row.client_id, "domain": row.domain,
-            "email": (row.google_email_hash or row.email_hash) if provider == "google" else row.email_hash,
-            "actor_id": row.created_by}
+    return {"id": row.id, "client_id": row.client_id, "domain": row.domain, "actor_id": row.created_by,
+            "create_allowed": done.create_allowed}
 
 
-def email_matches(expected, verified):
-    """Вызывать только для подтвержденной почты, полученной от провайдера."""
-    return bool(isinstance(expected, bytes) and isinstance(verified, str) and verified.strip()
-                and hmac.compare_digest(expected, _hash(verified.strip().lower())))
+def confirm(db, invite_id, client_id):
+    """Ссылка все еще действует (не отозвана, не истекла, домен тот же). Держит блокировку до конца транзакции."""
+    return _locked(db, invite_id, client_id) is not None
 
 
-def finish(db, invite_id, provider, status):
+def finish(db, invite_id, client_id, provider, status, reason=None):
     _provider(provider)
-    if status not in STATUSES or status == "waiting":
+    if status not in STATUSES or status == "waiting" or reason not in (None, *REASONS):
         raise ValueError("Некорректный статус")
-    row = db.execute(sa.select(_inv).where(_inv.c.id == invite_id).with_for_update()).one_or_none()
-    if not _active(row, _now()) or not _valid_site(db, row, lock=True):
+    if _locked(db, invite_id, client_id) is None:
         return False
     return db.execute(_step.update().where(
         _step.c.invite_id == invite_id, _step.c.provider == provider, _step.c.status != "connected")
-                      .values(status=status, state_hash=None, browser_hash=None, state_expires_at=None)).rowcount == 1
+                      .values(status=status, reason=reason, state_hash=None, browser_hash=None,
+                              state_expires_at=None)).rowcount == 1
 
 
 def skip(db, raw_secret, provider):
     _provider(provider)
-    row = _find(db, raw_secret, lock=True)
-    return bool(_active(row, _now()) and finish(db, row.id, provider, "skipped"))
+    row = _find(db, raw_secret)
+    return row is not None and finish(db, row.id, row.client_id, provider, "skipped")
 
 
 def statuses(db, client_id):
-    """Последнее приглашение клиента, включая истекшее или отозванное."""
+    """Последнее приглашение клиента, включая истекшее или отозванное. None: ссылок не было."""
     row = db.execute(sa.select(_inv).where(_inv.c.client_id == client_id)
                      .order_by(_inv.c.created_at.desc()).limit(1)).one_or_none()
     if row is None:
-        return {"active": False, "domain": None, "yandex": "missing", "google": "missing", "expires_at": None}
-    values = dict(db.execute(sa.select(_step.c.provider, _step.c.status).where(_step.c.invite_id == row.id)).all())
-    return {"active": bool(_active(row, _now()) and _valid_site(db, row)), "domain": row.domain,
-            "expires_at": row.expires_at, **values}
+        return None
+    return {"active": _active(row) and _site_domain(db, client_id) == row.domain, "domain": row.domain,
+            "expires_at": row.expires_at, "steps": _steps(db, row.id)}

@@ -417,4 +417,3 @@ def test_client_tables_never_gain_a_project_pointer_on_the_user():
     клиента не задевают выбор (решение 107: заголовок и cookie, миграции нет)."""
     for name in ("app_user", "user_session"):
         assert not [fk for fk in Base.metadata.tables[name].foreign_keys if fk.column.table.name == "client"], name
-

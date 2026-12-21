@@ -279,4 +279,3 @@ _check_token_key()
 @app.get("/health")
 def health() -> dict[str, str]:
     return {"status": "ok", "version": os.getenv("ECHO_VERSION", "development")}
-

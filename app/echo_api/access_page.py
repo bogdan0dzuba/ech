@@ -1,4 +1,4 @@
-"""Мобильная страница подключения доступов."""
+"""Мобильная страница, на которой человек по ссылке подтверждает доступ к аналитике одного сайта (решение о ссылке)."""
 import secrets
 
 from fastapi.responses import HTMLResponse
@@ -31,21 +31,26 @@ button:disabled { opacity: .55; cursor: wait }
 button:focus-visible { outline: 3px solid #e19b22; outline-offset: 2px }
 .muted { color: #46566b; font-size: 14px }
 .status { font-weight: 600 }
+a { color: #2358b8 }
 [hidden] { display: none!important }
 </style>
 </head>
 <body><main>
 <div class="brand">Echo AI</div>
-<h1>Подключение доступов</h1>
-<p id="intro">Подключите сервисы для вашего сайта.
-Вы сами выбираете, какие доступы предоставить.</p>
+<h1>Подключение аналитики</h1>
 <div id="notice" role="status" aria-live="polite" class="card" hidden></div>
 <section id="content" hidden>
-<p class="muted">Сайт: <strong id="domain"></strong></p>
+<p>Сайт: <strong id="domain"></strong></p>
+<p id="intro">Подтвердите доступ, остальное мы настроим сами. Регистрация в Echo AI не нужна.
+Мы берем данные только этого сайта. Пароли нам не передаются.</p>
+<p id="inapp" class="card" hidden>Вы открыли ссылку внутри приложения. Google там не дает войти: откройте страницу в
+обычном браузере или скопируйте ссылку.</p>
 <div id="cards"></div>
-<button class="secondary" id="refresh">Проверить снова</button>
-<p class="muted">После подключения можно закрыть эту страницу
-и вернуться в Telegram.</p>
+<p id="done" class="card status" hidden>Готово. Страницу можно закрыть, дальше все сделаем мы.</p>
+<button class="secondary" id="copy">Скопировать ссылку</button>
+<p class="muted">Отозвать доступ можно в любой момент в настройках аккаунта Яндекса или Google.
+<a href="https://echo-ai.tech/politika-konfidencialnosti/" target="_blank" rel="noopener noreferrer">Как мы
+обращаемся с данными</a></p>
 </section>
 <noscript><p>Для подключения включите JavaScript в браузере.</p></noscript>
 </main>
@@ -54,89 +59,114 @@ button:focus-visible { outline: 3px solid #e19b22; outline-offset: 2px }
  const by = id => document.getElementById(id);
  const key = 'echo_access_token';
  const fragment = location.hash.slice(1);
- let token = '';
- try { token = sessionStorage.getItem(key) || ''; } catch (_) {}
- if (fragment) {
-   token = '';
-   try { sessionStorage.removeItem(key); } catch (_) {}
-   history.replaceState(null, '', location.pathname);
- }
+ let token = fragment, busy = false;
+ // секрет остается в адресе, пока человек не ушел в сервис: иначе «Открыть в браузере» откроет пустую страницу
+ if (fragment) { try { sessionStorage.removeItem(key); } catch (_) {} }
+ else { try { token = sessionStorage.getItem(key) || ''; } catch (_) {} }
+ const inApp = Boolean(window.TelegramWebviewProxy || window.TelegramWebview ||
+   /; wv|Telegram|Instagram|FBAN|FBAV/.test(navigator.userAgent));
  const notice = message => { by('notice').textContent = message; by('notice').hidden = !message; };
- const providers = {yandex:'Яндекс',google:'Google'};
- let busy = false;
+ const services = {
+   yandex: {name:'Яндекс', host:'oauth.yandex.ru', about:'Метрика и Вебмастер: посещения сайта и место в поиске.'},
+   google: {name:'Google', host:'accounts.google.com', about:'Search Console и Analytics, только чтение. ' +
+     'Если сайта в Google нет, пропустите этот шаг.'}
+ };
+ const labels = {connected:'Подключено', skipped:'Пропущено', failed:'Не подключилось',
+   missing:'В этом аккаунте сайта нет'};
+ const reasons = {
+   denied:'Доступ не подтвержден. Если это случайность, попробуйте еще раз.',
+   scopes:'Доступ дан не полностью. Попробуйте еще раз и оставьте все отметки.',
+   other_account:'Сайт уже подключен через другой аккаунт. Войдите в него или напишите тому, кто прислал ссылку.',
+   unavailable:'Сервис не ответил. Попробуйте еще раз через минуту.'
+ };
  async function request(path, data) {
    const response = await fetch('/access-link/' + path, {
      method:'POST', headers:{'Content-Type':'application/json'},
      body:JSON.stringify(data), credentials:'same-origin', cache:'no-store',
      referrerPolicy:'no-referrer'
    });
-   if (!response.ok) throw new Error('request');
+   if (!response.ok) throw new Error(response.status === 410 ? 'gone' : 'request');
    return response.json();
  }
+ function add(parent, tag, text, cls) {
+   const item = document.createElement(tag);
+   item.textContent = text;
+   if (cls) item.className = cls;
+   parent.append(item);
+   return item;
+ }
+ const connect = (id, create) => run(async () => {
+   try { sessionStorage.setItem(key, token); } catch (_) { throw new Error('storage'); }
+   const result = await request('start', {token, provider:id, create});
+   const url = new URL(result.url);
+   if (url.protocol !== 'https:' || url.username || url.password ||
+     url.hostname !== services[id].host || url.port) throw new Error('url');
+   history.replaceState(null, '', location.pathname);
+   location.assign(url.href);
+ });
  function show(data) {
-   by('domain').textContent = data.domain || 'Сайт';
+   by('domain').textContent = data.domain;
    const cards = by('cards'); cards.replaceChildren();
-   for (const [id, name] of Object.entries(providers)) {
-     const raw = data[id];
-     const status = typeof raw === 'string' ? raw : raw && raw.status;
+   let open = 0, connected = 0;
+   for (const [id, service] of Object.entries(services)) {
+     if (id === 'google' && !data.google_available) continue;
+     const {status, reason} = data[id];
      const card = document.createElement('section'); card.className = 'card';
-     const title = document.createElement('h2'); title.textContent = name; card.append(title);
-     const state = document.createElement('p'); state.className = 'status';
-     const labels = {
-       connected:'Подключено',
-       skipped:'Пропущено',
-       failed:'Не удалось подключить',
-       waiting:'Ожидает подтверждения',
-       pending:'Еще не подключено',
-       missing:'Нет подключения'
-     };
-     state.textContent = labels[status] || 'Еще не подключено';
-     card.append(state);
-     if (status !== 'connected') {
-       const connect = document.createElement('button');
-       const retry = ['failed', 'waiting', 'skipped'].includes(status);
-       connect.textContent = retry ? 'Подключить снова' : 'Подключить ' + name;
-       connect.onclick = () => run(async () => {
-         try { sessionStorage.setItem(key, token); } catch (_) {
-           throw new Error('storage');
-         }
-         const result = await request('start', {token, provider:id});
-         const url = new URL(result.url);
-         const host = id === 'google' ? 'accounts.google.com' : 'oauth.yandex.ru';
-         if (url.protocol !== 'https:' || url.username || url.password ||
-           url.hostname !== host || url.port) throw new Error('url');
-         location.assign(url.href);
-       });
-       card.append(connect);
+     add(card, 'h2', service.name);
+     if (labels[status]) add(card, 'p', labels[status], 'status');
+     if (status === 'connected') connected += 1;
+     else {
+       if (status !== 'skipped') open += 1;
+       if (status === 'failed' && reasons[reason]) add(card, 'p', reasons[reason]);
+       if (status === 'missing') add(card, 'p', id === 'yandex'
+         ? 'Войдите в другой аккаунт или разрешите нам создать недостающее в этом.'
+         : 'Войдите в другой аккаунт или пропустите шаг.');
+       add(card, 'p', service.about);
+       if (id === 'yandex') {
+         add(card, 'p', 'Счетчика Метрики или сайта в Вебмастере может еще не быть. Вы можете разрешить нам создать их в вашем ' +
+           'аккаунте. Другие сайты и настройки мы не меняем.');
+         add(card, 'button', 'Подключить и создать недостающее').onclick = () => connect(id, true);
+         add(card, 'button', 'Только чтение, ничего не создавать', 'secondary').onclick = () => connect(id, false);
+       } else {
+         add(card, 'button', 'Подключить ' + service.name).onclick = () => connect(id, false);
+       }
        if (status !== 'skipped') {
-         const skip = document.createElement('button');
-         skip.className = 'secondary'; skip.textContent = 'Пропустить';
-         skip.onclick = () => run(async () => show(await request('skip', {token, provider:id})));
-         card.append(skip);
+         add(card, 'button', 'Пропустить', 'secondary').onclick =
+           () => run(async () => show(await request('skip', {token, provider:id})));
        }
      }
      cards.append(card);
    }
+   by('inapp').hidden = !inApp || !open;
+   by('done').hidden = open > 0 || !connected;
    by('content').hidden = false; notice('');
  }
+ const texts = {
+   gone:'Ссылка больше не действует. Попросите новую у того, кто ее прислал.',
+   storage:'Браузер не дает сохранить данные страницы. Отключите режим инкогнито или откройте другой браузер.'
+ };
  async function run(action) {
    if (busy) return;
    busy = true;
    document.querySelectorAll('button').forEach(b => b.disabled = true);
    try { await action(); }
-   catch (_) {
-     notice('Не удалось продолжить. Попробуйте снова. ' +
-       'Если ссылка устарела, попросите новую.');
+   catch (error) {
+     if (error.message === 'gone') by('content').hidden = true;
+     notice(texts[error.message] || 'Не удалось продолжить. Проверьте интернет и попробуйте снова.');
    }
    finally { busy = false; document.querySelectorAll('button').forEach(b => b.disabled = false); }
  }
+ by('copy').onclick = () => run(async () => {
+   const link = location.origin + location.pathname + '#' + token;
+   try { await navigator.clipboard.writeText(link); notice('Ссылка скопирована. Вставьте ее в обычном браузере.'); }
+   catch (_) { notice('Скопируйте ссылку вручную: ' + link); }
+ });
  const refresh = () => run(async () => show(await request('status', {token})));
- if (fragment) { token = fragment; refresh(); }
- else if (token) { refresh(); }
- else {
-   notice('Откройте персональную ссылку из Telegram. ' +
-     'Если она устарела, попросите новую.');
- }
+ // «Назад» из Яндекса или Google показывает сохраненную страницу: обновляем состояние
+ window.addEventListener('pageshow', event => { if (event.persisted && token) refresh(); });
+ window.addEventListener('hashchange', () => location.reload());
+ if (token) refresh();
+ else notice('Откройте ссылку из сообщения еще раз. Если она не открывается, попросите новую.');
 })();
 </script></body></html>""".replace("NONCE", nonce)
     return HTMLResponse(html, headers={

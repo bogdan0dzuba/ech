@@ -7,6 +7,7 @@ import { hasSection } from "../roles";
 import { useApi } from "../api/context";
 import type { Me } from "../api/types";
 import { errorText, googleErrorText } from "../errors";
+import { ACCESS_INVITE_PATH } from "../accessLink";
 import { reconnectNotice } from "../setup";
 import { GOOGLE_UNVERIFIED_NOTE, googleReconnectNotice } from "../google";
 import { helpUrl } from "../help";
@@ -194,6 +195,7 @@ export function ReconnectBanner() {
               Подключить заново
             </button>
           )}
+          {notice.byLink && <Link className="btn sm primary" to={ACCESS_INVITE_PATH}>Запросить доступ</Link>}
         </Banner>
       )}
       {googleNotice && (
@@ -204,6 +206,7 @@ export function ReconnectBanner() {
               Подключить Google заново
             </button>
           )}
+          {googleNotice.byLink && <Link className="btn sm primary" to={ACCESS_INVITE_PATH}>Запросить доступ</Link>}
           {/* GA4 выбран: сервер попросит и GA4, а на нем Google может показать экран о непроверенном приложении (Issue #557) */}
           {googleNotice.canReconnect && me.site?.ga4_property_id && (
             <p className="small" data-google-unverified>

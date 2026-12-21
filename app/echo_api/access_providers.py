@@ -1,190 +1,199 @@
-"""Делегированное подключение ресурсов сайта. Состояние OAuth проверяет вызывающий маршрут."""
+"""Подключение сервисов по ссылке (решение 1214): что просим у сервиса, что берем из ответа и что сохраняем.
 
+Два шага, чтобы не держать строки базы во время сетевых вызовов: `fetch` только ходит в сервис, `save` только пишет.
+State, привязку браузера и права сотрудника проверяет маршрут (`access_routes`). Прав сверх обычного подключения не
+просим: тот же набор, что у кнопок кабинета (решение 1044), личность в Google не запрашиваем (решение 100, п. 3).
+"""
 import hmac
 import urllib.parse
+from dataclasses import dataclass, field
 
-from sqlalchemy import select
-
-from echo_api import access_invites, connections
-from echo_api import google_api as ga
+from echo_api import connections, lead_goals
 from echo_api import google_oauth as g
 from echo_api import resource_match as match
-from echo_api import yandex_api as ya
+from echo_api import webmaster as wm
 from echo_api import yandex_oauth as y
-from echo_api.models import AppUser, Site
+from echo_api.google_api import ApiError as GoogleApiError
+from echo_api.models import now
+from echo_api.yandex_api import ApiError as YandexApiError
+from echo_api.yandex_api import host_of
 
 
 class AccessError(y.OAuthError):
-    """Подключение не соответствует приглашению."""
+    """Подключение по ссылке не состоялось. reason из `access_invites.REASONS`: слова для клиента и сотрудника."""
+
+    def __init__(self, reason):
+        super().__init__(reason)
+        self.reason = reason
+
+
+@dataclass(frozen=True)
+class Found:
+    """Ответ сервиса до сверки с базой. Список None: сервис не ответил, это не «ресурсов нет»."""
+
+    tokens: y.Tokens = field(repr=False)
+    uid: str
+    lists: dict[str, list | None] = field(repr=False)
 
 
 def start(provider, state):
-    """Адрес OAuth с одноразовым state, созданным и сохраненным маршрутом."""
-    if not isinstance(state, str) or not state:
-        raise AccessError("Нет state")
+    """Адрес согласия с одноразовым state, созданным и сохраненным маршрутом."""
     if provider == "yandex":
-        params = {
-            "response_type": "code",
-            "client_id": y._env("YANDEX_CLIENT_ID"),
-            "redirect_uri": y.REDIRECT_URI,
-            "state": state,
-            "scope": " ".join((*y.SCOPES, y.EMAIL_SCOPE)),
-            "force_confirm": "yes",
-        }
+        params = {"client_id": y._env("YANDEX_CLIENT_ID"), "redirect_uri": y.REDIRECT_URI,
+                  "scope": " ".join(y.SCOPES), "force_confirm": "yes"}
         endpoint = y.AUTHORIZE_URL
-    elif provider == "google":
-        scopes = g.requested_for(True)
-        if not g.configured() or not scopes:
-            raise AccessError("Google не настроен")
-        params = {
-            "response_type": "code",
-            "client_id": y._env("GOOGLE_CLIENT_ID"),
-            "redirect_uri": g.REDIRECT_URI,
-            "state": state,
-            "scope": " ".join(("openid", "email", *scopes)),
-            "access_type": "offline",
-            "prompt": "consent",
-            "include_granted_scopes": "false",
-        }
-        endpoint = g.AUTHORIZE_URL
     else:
-        raise AccessError("Неизвестный сервис")
-    return endpoint + "?" + urllib.parse.urlencode(params)
+        scopes = g.requested_scopes()
+        if not g.configured() or not scopes:
+            raise y.OAuthError("Google не настроен")
+        params = {"client_id": y._env("GOOGLE_CLIENT_ID"), "redirect_uri": g.REDIRECT_URI, "scope": " ".join(scopes),
+                  "access_type": "offline", "prompt": "consent", "include_granted_scopes": "false"}
+        endpoint = g.AUTHORIZE_URL
+    return endpoint + "?" + urllib.parse.urlencode({"response_type": "code", "state": state, **params})
 
 
-def _email(value):
-    return y._email_of({"default_email": value})
+def _read(call, token):
+    try:
+        return call(token)
+    except (YandexApiError, GoogleApiError):
+        return None
 
 
-def _identity(provider, token):
-    if provider == "yandex":
-        user = y.fetch_user_info(token, get=ya._http_get)
-        return user.uid, user.email
-    reply = ga._http("GET", "https://openidconnect.googleapis.com/v1/userinfo", {"Authorization": "Bearer " + token})
-    uid = reply.get("sub")
-    if reply.get("email_verified") is not True or not isinstance(uid, str) or not uid or len(uid) > 64:
-        raise AccessError("Google не подтвердил получателя")
-    return uid, _email(reply.get("email"))
+def fetch(provider, code, gateway, api) -> Found:
+    """Обменять код и прочитать списки ресурсов. База не нужна."""
+    try:
+        if provider == "yandex":
+            tokens = gateway.exchange_code(code, required=y.BASE_SCOPES)
+            uid = gateway.user_info(tokens.access_token).uid
+            lists = {"metrika_counter_id": _read(api.metrika_counters, tokens.access_token),
+                     "webmaster_host_id": _read(api.webmaster_hosts, tokens.access_token)}
+        else:
+            # пустое согласие не отзываем: у этого аккаунта могут быть подключены другие сайты (google_oauth)
+            tokens, uid = gateway.exchange_code(code, revoke_missing=False), ""
+            granted = g.granted_set(tokens.scope) if tokens.scope is not None else set(g.SCOPES)
+            lists = {name: _read(call, tokens.access_token) if scope in granted else [] for name, call, scope in (
+                ("gsc_site_url", api.gsc_sites, g.GSC_SCOPE), ("ga4_property_id", api.ga4_properties, g.GA4_SCOPE))}
+    except y.ScopesMissing:
+        raise AccessError("scopes") from None
+    except y.OAuthError:
+        raise AccessError("unavailable") from None
+    if all(items is None for items in lists.values()):
+        raise AccessError("unavailable")
+    return Found(tokens, uid, lists)
+
+
+def _gsc_host(site_url):
+    return host_of(site_url.removeprefix("sc-domain:"))
+
+
+def gsc_exact(site_url, domain):
+    """Свойство ровно этого домена. Свойство родительского домена показало бы числа чужих поддоменов."""
+    return bool(domain) and _gsc_host(site_url) == domain
 
 
 def exclusive_ga4(prop, domain):
     streams = prop.get("streams")
-    return bool(domain and streams) and all(ya.host_of(s.get("uri")) == domain for s in streams)
+    return bool(domain and streams) and all(host_of(s.get("uri")) == domain for s in streams)
 
 
-def _matches(provider, token, site_url, db, others, scopes):
-    """Возвращает только ресурсы приглашенного сайта, свободные в других проектах."""
-    if not ya.host_of(site_url):
-        raise AccessError("Нет домена сайта")
-    if provider == "yandex":
-        api = ya.YandexApi()
-        counters = [
-            str(c["id"])
-            for c in api.metrika_counters(token)
-            if ya.host_of(c.get("site")) == ya.host_of(site_url) and not match.counter_holder(db, others, c)
-        ]
-        hosts = [
-            h["host_id"] for h in api.webmaster_hosts(token) if h.get("verified") and match.webmaster_fits(h, site_url)
-        ]
-        return {"metrika_counter_id": counters, "webmaster_host_id": hosts}
-    if provider == "google":
-        api = ga.GoogleApi()
-        sites = (
-            [
-                s["site_url"]
-                for s in api.gsc_sites(token)
-                if s.get("verified")
-                and match.gsc_fits(s, site_url)
-                and ya.host_of(s["site_url"].removeprefix("sc-domain:")) == ya.host_of(site_url)
-            ]
-            if scopes is None or g.GSC_SCOPE in scopes
-            else []
-        )
-        props = (
-            [
-                p["property_id"]
-                for p in api.ga4_properties(token)
-                if exclusive_ga4(p, ya.host_of(site_url)) and not match.ga4_holder(db, others, p)
-            ]
-            if scopes is None or g.GA4_SCOPE in scopes
-            else []
-        )
-        return {"gsc_site_url": sites, "ga4_property_id": props}
-    raise AccessError("Неизвестный сервис")
+def _candidates(db, found, client_id, user, site_url):
+    """{поле сайта: подходящие значения, лучшее первым, или None, если список не прочитан}."""
+    domain, others = host_of(site_url), match.other_projects(db, user, client_id)
+    out = {}
+    for name, items in found.lists.items():
+        if items is None:
+            out[name] = None
+        elif name == "metrika_counter_id":
+            out[name] = [c["id"] for c in items
+                         if host_of(c.get("site")) == domain and not match.counter_holder(db, others, c)]
+        elif name == "webmaster_host_id":
+            # http, https и www одного имени: сначала тот вид адреса, что у сайта
+            fits = [h["host_id"] for h in items if h.get("verified") and match.webmaster_fits(h, site_url)]
+            out[name] = sorted(fits, key=lambda h: (wm.origin_of(h) != site_url, not h.startswith("https:")))
+        elif name == "gsc_site_url":
+            fits = [s["site_url"] for s in items if s.get("verified") and gsc_exact(s["site_url"], domain)]
+            out[name] = sorted(fits, key=lambda s: (not s.startswith("sc-domain:"), not s.startswith("https:")))
+        else:
+            out[name] = [p["property_id"] for p in items
+                         if exclusive_ga4(p, domain) and not match.ga4_holder(db, others, p)]
+    return out
 
 
-def is_delegated(conn):
-    return conn is not None and bool(conn.delegated_domain)
+def _choice(name, values, installed):
+    """Что выбрать без вопроса. Вебмастер и Search Console: все варианты про один домен, берется первый. Счетчик и GA4:
+    единственный, а если на сайте уже стоит код, то только тот, что на сайте; иначе решает сотрудник."""
+    if name in ("webmaster_host_id", "gsc_site_url"):
+        return values[0] if values else None
+    if name == "metrika_counter_id" and installed:
+        values = [v for v in values if str(v) in installed]
+    return values[0] if len(values) == 1 else None
 
 
-def finish(db, provider, code, expected_email, client_id, user_id, site_url):
-    """Проверить получателя и ресурсы, сохранить в текущей транзакции. Commit делает маршрут.
+def save(db, provider, found, client_id, user, existing, site, create_allowed):
+    """Сверить с сайтом и сохранить в текущей транзакции. existing: строка подключения или None. Блокировки (человек,
+    клиент, подключение, сайт) и commit за маршрутом.
 
-    При отсутствии совпадений ничего не записывает. При нескольких совпадениях
-    сохраняет доступ, оставляя выбор ресурса сотруднику.
-    """
-    expected = expected_email
-    if not expected or not code or provider not in connections.PROVIDERS:
-        raise AccessError("Неверные данные подключения")
-    if provider == "yandex":
-        tokens = y.exchange_code(code, required=(*y.BASE_SCOPES, y.EMAIL_SCOPE))
-    else:
-        tokens = g.exchange_code(code, revoke_missing=False)
-    uid, email = _identity(provider, tokens.access_token)
-    if not email or not access_invites.email_matches(expected, email):
-        raise AccessError("Аккаунт не совпадает с получателем приглашения")
-
-    user = db.get(AppUser, user_id)
-    if user is None:
-        raise AccessError("Сотрудник не найден")
-    others = match.other_projects(db, user, client_id)
-    scopes = set(tokens.scope.split()) if tokens.scope is not None else None
-    resources = _matches(provider, tokens.access_token, site_url, db, others, scopes)
-    if not any(resources.values()):
+    "connected" или "missing" (для этого сайта в аккаунте ничего нет и создавать не разрешили: доступ не храним).
+    Живое подключение другого аккаунта ссылка не заменяет. Отключенное или потерянное заменяет, прежний выбор, которого
+    новый аккаунт не видит, снимается: так возвращают доступ после прежнего подрядчика."""
+    values = _candidates(db, found, client_id, user, site.url)
+    if not any(values.values()) and not create_allowed:
+        if None in values.values():
+            raise AccessError("unavailable")
         return "missing"
-
-    # Проверяем адрес под блокировкой: его могли сменить во время OAuth.
-    site = db.scalar(
-        select(Site).where(Site.client_id == client_id).with_for_update().execution_options(populate_existing=True)
-    )
-    if site is None or site.url != site_url:
-        raise AccessError("Адрес сайта изменился")
-    for field, values in resources.items():
-        selected = getattr(site, field, None)
-        if selected is not None and str(selected) not in values:
-            raise AccessError("Прежний выбор не подтвержден для этого сайта")
-    existing = connections.get(db, client_id, lock=True, provider=provider)
-    if existing is not None:
-        old_uid = existing.provider_uid or ""
-        if (old_uid and not hmac.compare_digest(old_uid.encode(), uid.encode())) or (
-            not old_uid and existing.status != "revoked"
-        ):
-            raise AccessError("Подключен другой аккаунт")
-    conn = connections.save_tokens(db, client_id, user_id, uid, tokens, provider=provider, commit=False)
+    alive = existing is not None and existing.status == "active"
+    if alive and existing.provider_uid and not hmac.compare_digest(existing.provider_uid.encode(), found.uid.encode()):
+        raise AccessError("other_account")
+    for name, fits in values.items():
+        chosen = getattr(site, name)
+        if chosen is None or (fits is not None and chosen in fits):
+            continue
+        if fits is None:
+            raise AccessError("unavailable")  # не прочитали список: снимать выбор или подтверждать его нечем
+        if alive:
+            raise AccessError("other_account")
+        setattr(site, name, None)
+    conn = connections.save_tokens(db, client_id, user.id, found.uid, found.tokens, provider=provider, commit=False)
     if conn.status != "active":
-        raise AccessError("Требуется повторное согласие")
-    conn.delegated_domain = ya.host_of(site_url)
-    for field, values in resources.items():
-        if len(values) == 1 and getattr(site, field) is None:
-            value = int(values[0]) if field == "metrika_counter_id" else values[0]
-            setattr(site, field, value)
+        raise AccessError("scopes")
+    conn.delegated_domain = host_of(site.url)
+    conn.write_consent_at = now() if create_allowed else None
+    db.refresh(site)  # save_tokens при смене аккаунта Яндекса сбрасывает сайт Вебмастера запросом
+    installed = match.probe_counter_ids(db, client_id, site.url) if provider == "yandex" else frozenset()
+    for name, fits in values.items():
+        if fits and getattr(site, name) is None:
+            value = _choice(name, fits, installed)
+            if value is None:
+                continue
+            if name == "metrika_counter_id":
+                lead_goals.reset_on_counter_change(site, value)
+            elif name == "webmaster_host_id":
+                wm.reset(site)
+            setattr(site, name, value)
+    site.updated_at = now()
     db.flush()
     return "connected"
 
 
+def check_write(conn):
+    """Запись в аккаунт клиента. Обычное подключение: согласие это кнопка владельца. По ссылке: только если человек,
+    который дал доступ, разрешил создавать недостающее."""
+    return not conn.delegated_domain or conn.write_consent_at is not None
+
+
 def restrict_discovery(conn, site_url, **parts):
-    """Учетная запись клиента может обслуживать другие компании. Скрываем и чужие потоки внутри GA4."""
-    domain = getattr(conn, "delegated_domain", None)
+    """Аккаунт клиента может обслуживать и другие компании: при доступе по ссылке их ресурсы сотруднику не видны."""
+    domain = conn.delegated_domain
     if not domain:
         return
     for kind, part in parts.items():
         visible = []
         for item in part["items"]:
-            if domain != ya.host_of(site_url) or item.get("fits") is not True:
+            if domain != host_of(site_url) or item.get("fits") is not True:
                 continue
-            if kind == "metrika" and ya.host_of(item.get("site")) != domain:
+            if kind == "metrika" and host_of(item.get("site")) != domain:
                 continue
-            if kind == "gsc" and ya.host_of(item["site_url"].removeprefix("sc-domain:")) != domain:
+            if kind == "gsc" and not gsc_exact(item["site_url"], domain):
                 continue
             if kind == "ga4" and not exclusive_ga4(item, domain):
                 continue

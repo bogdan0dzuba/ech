@@ -86,7 +86,7 @@ def save_tokens(db: Session, client_id, user_id, provider_uid: str, tokens,
         from echo_api import webmaster_queries
 
         webmaster_queries.erase(db, client_id)
-    conn.delegated_domain = None
+    conn.delegated_domain = conn.write_consent_at = None  # их ставит access_providers
     conn.provider_uid = provider_uid
     conn.scopes = " ".join(sorted(granted)) if tokens.scope is not None else " ".join(_requested(provider))
     conn.access_token_enc = crypto.encrypt(tokens.access_token, client_id, provider, "access")
@@ -133,7 +133,8 @@ class TemporaryError(RuntimeError):
 
 
 def _check_delegated_domain(db, conn):
-    domain = getattr(conn, "delegated_domain", None)
+    """Доступ по ссылке клиент дал для одного домена: после смены домена его токеном не ходим."""
+    domain = conn.delegated_domain
     if domain:
         from echo_api.yandex_api import host_of
 
@@ -362,7 +363,8 @@ def revoke(db: Session, client_id, provider: str = PROVIDER) -> bool:
         .where(Connection.client_id == client_id, Connection.provider == provider, Connection.status != "revoked")
         .values(
             access_token_enc=None, refresh_token_enc=None, expires_at=None, status="revoked", reason=None,
-            delegated_domain=None, revoked_at=now(), updated_at=now(), alert_kind=None, check_failures=0,
+            delegated_domain=None, write_consent_at=None, revoked_at=now(), updated_at=now(), alert_kind=None,
+            check_failures=0,
         )
     )
     if provider == GOOGLE:
@@ -394,8 +396,9 @@ def summary(*conns: Connection | None):
             "updated_at": _aware(conn.updated_at).isoformat(),
             "reason": conn.reason if conn.status == "needs_action" else None,  # null = нет данных или не нужно
             "checked_at": _aware(conn.checked_at).isoformat() if conn.checked_at else None,
+            # доступ дал клиент по ссылке: заново его дает тоже он, а не сотрудник своим аккаунтом
+            "delegated": conn.delegated_domain is not None and conn.status != "revoked",
         }
         for conn in conns
         if conn is not None
     ]
-

@@ -18,6 +18,7 @@ from echo_api.database import get_db
 from echo_api.gateway import YandexGateway, get_gateway
 from echo_api.models import UserSession
 from echo_api.source_limit import sessions as known_sessions
+from echo_api.yandex_api import get_api
 
 router = APIRouter()
 SESSION_COOKIE = "echo_session"
@@ -97,13 +98,14 @@ def callback(
     db: Session = Depends(get_db),
     settings: Settings = Depends(get_settings),
     gateway: YandexGateway = Depends(get_gateway),
+    api=Depends(get_api),
     collector=Depends(first_collect.get_runner),
     collect_deps=Depends(first_collect.get_deps),
 ):
     if request.query_params.get("state", "").startswith("access_"):
         from echo_api import access_routes
 
-        return access_routes.callback(request, db, "yandex", collector, collect_deps)
+        return access_routes.callback(request, db, "yandex", gateway, api, collector, collect_deps)
     query = dict(request.query_params)
     nonce = request.cookies.get(NONCE_COOKIE, "")
     ref = _peek_ref(query.get("state", ""))
@@ -297,4 +299,3 @@ def logout_all(request: Request, db: Session = Depends(get_db), settings: Settin
     response.delete_cookie(SESSION_COOKIE, path="/")
     response.delete_cookie("echo_support", path="/")  # режим поддержки не переживает выход
     return response
-

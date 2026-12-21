@@ -1,19 +1,21 @@
 """Ссылка на подключение аналитики одного сайта. Вход в кабинет здесь не выполняется."""
+import logging
 import secrets
 from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Request
-from fastapi.responses import RedirectResponse
-from pydantic import BaseModel, ConfigDict, Field
+from fastapi.responses import JSONResponse, RedirectResponse
+from pydantic import BaseModel, ConfigDict, Field, StrictBool
 from sqlalchemy import select
 
 from echo_api import access_invites as invites
-from echo_api import access_page, access_providers, connections, first_collect, projects, service_hold
+from echo_api import access_page, access_providers, connections, first_collect, google_oauth, projects, service_hold
 from echo_api.api_routes import Current, _site, owner
 from echo_api.config import get_settings
 from echo_api.database import get_db
-from echo_api.models import AppUser, AuditLog, Membership
+from echo_api.models import AppUser, AuditLog, Membership, Site
 
+log = logging.getLogger("echo_api.access")
 router = APIRouter()
 router.add_api_route("/access-link", access_page.page, methods=["GET"])
 
@@ -21,11 +23,6 @@ router.add_api_route("/access-link", access_page.page, methods=["GET"])
 class Target(BaseModel):
     model_config = ConfigDict(extra="forbid")
     domain: str = Field(min_length=1, max_length=255)
-
-
-class Recipient(Target):
-    google_email: str | None = Field(default=None, max_length=254, pattern=r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
-    email: str = Field(max_length=254, pattern=r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 
 
 class Secret(BaseModel):
@@ -37,6 +34,11 @@ class Step(Secret):
     provider: Literal["yandex", "google"]
 
 
+class Start(Step):
+    # человек на странице разрешил создать в своем аккаунте недостающее для этого сайта; только Яндекс
+    create: StrictBool = False
+
+
 def _project(request: Request, cur: Current = Depends(owner), db=Depends(get_db)):
     # Выбор вкладки обязателен. Cookie могли изменить в другой вкладке.
     if projects.parse_id(request.headers.get(projects.HEADER)) != cur.client.id:
@@ -46,57 +48,71 @@ def _project(request: Request, cur: Current = Depends(owner), db=Depends(get_db)
 
 def _target(db, cur, domain=None):
     site = _site(db, cur.client.id)
-    if not site or (domain and invites._domain(site.url) != domain.lower()):
+    try:
+        own = invites.domain_of(site.url) if site else None
+        same = own is not None and (domain is None or invites.domain_of(domain) == own)
+    except ValueError:  # не имя хоста: UnicodeError из idna тоже ValueError
+        same = False
+    if not same:
         raise HTTPException(409, "site_changed")
-    return invites._domain(site.url)
+    return own
+
+
+def _status(db, cur, domain):
+    """Состояние для сотрудника. `lost`: по ссылке подключали, а доступ больше не работает (клиент отозвал права или
+    сервис отключили): нужна новая ссылка."""
+    last = invites.statuses(db, cur.client.id)
+    if last is None or last["domain"] != domain:
+        last = {"active": False, "expires_at": None, "steps": {}}
+    out = {"active": last["active"], "domain": domain, "expires_at": last["expires_at"], "reasons": {}}
+    for provider in invites.PROVIDERS:
+        step = last["steps"].get(provider, {"status": "missing" if not last["active"] else "pending", "reason": None})
+        conn = connections.get(db, cur.client.id, provider=provider)
+        state = step["status"]
+        if conn is not None and conn.status == "active":
+            state = "connected"
+        elif state == "connected" or (conn is not None and conn.status == "needs_action" and conn.delegated_domain
+                                      and state not in ("waiting", "failed", "missing")):
+            state = "lost"
+        out[provider], out["reasons"][provider] = state, step["reason"] if state == step["status"] else None
+    return out
 
 
 @router.get("/api/access-link")
 def status(cur: Current = Depends(_project), db=Depends(get_db)):
-    domain = _target(db, cur)
-    result = invites.statuses(db, cur.client.id)
-    if result["domain"] != domain:
-        return dict(active=False, domain=domain, yandex="missing", google="missing", expires_at=None)
-    for provider in invites.PROVIDERS:
-        if result[provider] == "connected":
-            conn = connections.get(db, cur.client.id, provider=provider)
-            if not conn or conn.status != "active":
-                result[provider] = "failed"
-    return result
+    return _status(db, cur, _target(db, cur))
 
 
 @router.post("/api/access-link")
-def issue(body: Recipient, cur: Current = Depends(_project), db=Depends(get_db)):
+def issue(body: Target, cur: Current = Depends(_project), db=Depends(get_db)):
     domain = _target(db, cur, body.domain)
     if service_hold.is_held(db, cur.client.id):
         raise HTTPException(409, "service_hold")
     try:
-        ident, token = invites.issue(db, cur.client.id, domain, body.email, cur.user.id,
-                                       google_email=body.google_email)
+        ident, token = invites.issue(db, cur.client.id, domain, cur.user.id)
     except ValueError:
         raise HTTPException(409, "site_changed") from None
     db.add(AuditLog(client_id=cur.client.id, actor_user_id=cur.user.id, actor_role="client",
                     action="access.issue", object_id=str(ident)))
-    result = status(cur, db)
     db.commit()
-    return {**result, "url": get_settings().api_origin + "/access-link#" + token}
+    return {**_status(db, cur, domain), "url": get_settings().api_origin + "/access-link#" + token}
 
 
 @router.post("/api/access-link/revoke")
 def revoke(body: Target, cur: Current = Depends(_project), db=Depends(get_db)):
-    _target(db, cur, body.domain)
+    domain = _target(db, cur, body.domain)
     invites.revoke(db, cur.client.id)
     db.add(AuditLog(client_id=cur.client.id, actor_user_id=cur.user.id, actor_role="client",
                     action="access.revoke"))
     db.commit()
-    return status(cur, db)
+    return _status(db, cur, domain)
 
 
 def _view(db, token):
     data = invites.lookup(db, token)
     if not data:
         raise HTTPException(410, "invalid_link")
-    return {key: data[key] for key in ("domain", "yandex", "google")}
+    return {"domain": data["domain"], **data["steps"], "google_available": google_oauth.configured()}
 
 
 @router.post("/access-link/status")
@@ -108,9 +124,8 @@ def public_status(body: Secret, db=Depends(get_db)):
 def skip(body: Step, db=Depends(get_db)):
     if not invites.skip(db, body.token, body.provider):
         raise HTTPException(410, "invalid_link")
-    result = _view(db, body.token)
     db.commit()
-    return result
+    return _view(db, body.token)
 
 
 def _cookie(provider):
@@ -118,16 +133,14 @@ def _cookie(provider):
 
 
 @router.post("/access-link/start")
-def start(body: Step, db=Depends(get_db)):
-    from fastapi.responses import JSONResponse
-
+def start(body: Start, db=Depends(get_db)):
     browser = secrets.token_urlsafe(32)
-    state = invites.begin(db, body.token, body.provider, browser)
+    state = invites.begin(db, body.token, body.provider, browser, body.create and body.provider == "yandex")
     if not state:
         raise HTTPException(410, "invalid_link")
     try:
         url = access_providers.start(body.provider, state)
-    except (RuntimeError, ValueError, access_providers.AccessError):
+    except (RuntimeError, ValueError):
         raise HTTPException(503, "not_configured") from None
     db.commit()
     response = JSONResponse({"url": url})
@@ -136,39 +149,52 @@ def start(body: Step, db=Depends(get_db)):
     return response
 
 
-def _connect(db, data, provider, code):
-    cid, actor = data["client_id"], data["actor_id"]
-    if not actor or not code or service_hold.is_held(db, cid):
-        return "failed"
-    member = db.scalar(select(Membership).join(AppUser, AppUser.id == Membership.user_id).where(
-        Membership.client_id == cid, Membership.user_id == actor,
-        Membership.role == "owner", AppUser.disabled_at.is_(None)).with_for_update())
-    if not member:
-        return "failed"
-    return access_providers.finish(db, provider, code, data["email"], cid, actor, _site(db, cid).url)
+def _save(db, data, provider, found):
+    """Сохранение после ответа сервиса. Пока он отвечал, могли отозвать ссылку, сменить домен, снять сотрудника с
+    проекта или остановить работу: все проверяется заново под блокировками."""
+    cid = data["client_id"]
+    # порядок блокировок: человек, клиент, ссылка (как в put_site), подключение, сайт (как в connections.revoke)
+    user = db.scalar(select(AppUser).where(AppUser.id == data["actor_id"]).with_for_update())
+    if not invites.confirm(db, data["id"], cid):
+        return None
+    member = db.scalar(select(Membership.user_id).where(
+        Membership.client_id == cid, Membership.user_id == data["actor_id"], Membership.role == "owner")
+        .with_for_update())
+    if user is None or user.disabled_at is not None or member is None or service_hold.is_held(db, cid):
+        return None
+    conn = connections.get(db, cid, lock=True, provider=provider)
+    site = db.scalar(select(Site).where(Site.client_id == cid).with_for_update()
+                     .execution_options(populate_existing=True))
+    return access_providers.save(db, provider, found, cid, user, conn, site, data["create_allowed"])
 
 
-def callback(request, db, provider, collector, deps):
-    """Для делегированного state не читаем и не меняем ни одну сессию кабинета."""
+def callback(request, db, provider, gateway, api, collector, deps):
+    """Возврат из сервиса по ссылке. Сеансы кабинета этого браузера не читаются и не меняются."""
     response = RedirectResponse("/access-link", status_code=303, headers={"Referrer-Policy": "no-referrer"})
     query = request.query_params
     data = invites.claim(db, query.get("state", ""), provider, request.cookies.get(_cookie(provider), ""))
+    db.commit()  # state погашен насовсем; дальше вызовы сервиса, строки базы не держим
     if not data:
         return response
     response.delete_cookie(_cookie(provider), secure=True, httponly=True, samesite="lax")
+    result, reason, code = "failed", None, query.get("code")
     try:
-        # При отказе откатываем только запись токенов, но сохраняем погашение state.
-        with db.begin_nested():
-            result = _connect(db, data, provider, None if "error" in query else query.get("code"))
-            if not invites.finish(db, data["id"], provider, result):
-                raise ValueError("expired")
-    except Exception:
-        # Исключения провайдера могут содержать токен или адрес. В журнал идет только итог.
-        result = "failed"
-        invites.finish(db, data["id"], provider, result)
+        if "error" in query or not code:
+            raise access_providers.AccessError("denied")
+        found = access_providers.fetch(provider, code, gateway, api)
+        result = _save(db, data, provider, found) or "failed"
+    except access_providers.AccessError as e:
+        reason = e.reason
+    except Exception as e:  # noqa: BLE001 - в тексте может быть токен или адрес, в журнал идет только вид сбоя
+        log.warning("подключение по ссылке не сохранено (%s)", type(e).__name__)
+        reason = "unavailable"
+    if result == "failed":
+        db.rollback()  # частично записанные токены не остаются
     cid = data["client_id"]
-    db.add(AuditLog(client_id=cid, actor_role="system", action="access.callback",
-                    object_id=str(data["id"]), detail={"provider": provider, "result": result}))
+    invites.finish(db, data["id"], cid, provider, result, reason)
+    db.add(AuditLog(client_id=cid, actor_role="system", action="access.callback", object_id=str(data["id"]),
+                    detail={"provider": provider, "result": result, "reason": reason,
+                            "create_allowed": data["create_allowed"]}))
     db.commit()
     if result == "connected":
         sources = first_collect.YANDEX if provider == "yandex" else first_collect.GOOGLE

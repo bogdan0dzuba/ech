@@ -191,4 +191,3 @@ PERSON_ORDER: tuple[str, ...] = ("consent", "user_session", "user_totp", "email_
 
 def rule(table: str) -> Rule:
     return DELETION_RULES[table]
-

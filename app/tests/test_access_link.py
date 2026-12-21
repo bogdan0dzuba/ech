@@ -1,0 +1,659 @@
+"""Ссылка, по которой человек без входа в кабинет дает доступ к аналитике одного сайта (Issue #1206).
+
+Сотрудник (web) выпускает ссылку в кабинете, человек (phone) открывает ее в своем браузере. Яндекс и Google поддельные,
+запросов наружу нет.
+"""
+import threading
+import uuid
+from datetime import timedelta
+from urllib.parse import parse_qs, urlsplit
+
+import pytest
+from fastapi.testclient import TestClient
+from helpers import ORIGIN, sign_in
+from sqlalchemy import select, text, update
+from sqlalchemy.exc import OperationalError
+
+from echo_api import access_invites as invites
+from echo_api import access_providers as providers
+from echo_api import connections, crypto, deletion_revoke, first_collect, projects, service_hold
+from echo_api import google_oauth as g
+from echo_api import yandex_oauth as y
+from echo_api.database import session_factory
+from echo_api.google_api import ApiError as GoogleApiError
+from echo_api.google_api import GoogleApi, get_google_api
+from echo_api.google_oauth import get_google_gateway
+from echo_api.main import app
+from echo_api.models import AppUser, AuditLog, Connection, Membership, Site, SiteProbe, now
+from echo_api.yandex_api import ApiError, get_api
+
+API = "https://api.echo-ai.tech"
+H = {"Origin": API}
+HOST = "example.org"
+
+
+class Yandex:
+    def __init__(self):
+        self.counters = [{"id": 11, "name": "", "site": HOST}, {"id": 12, "name": "Чужой", "site": "other.org"}]
+        self.hosts = [{"host_id": "https:example.org:443", "url": "https://example.org", "verified": True},
+                      {"host_id": "https:other.org:443", "url": "https://other.org", "verified": True}]
+        self.fail, self.hook, self.added = set(), None, []
+
+    def metrika_counters(self, token):
+        if self.hook:
+            self.hook()
+        if "metrika" in self.fail:
+            raise ApiError("unavailable")
+        return [dict(c) for c in self.counters]
+
+    def webmaster_hosts(self, token):
+        if "webmaster" in self.fail:
+            raise ApiError("unavailable")
+        return [dict(h) for h in self.hosts]
+
+    def webmaster_add_host(self, token, url):
+        self.added.append(url)
+        return {"host_id": "https:example.org:443"}
+
+    def webmaster_verification(self, token, host_id):
+        return {"state": "NONE", "uin": None, "method": None, "fail_reason": None}
+
+
+class Google:
+    """Обмен кода, отзыв и списки ресурсов."""
+
+    def __init__(self):
+        self.scope = g.GSC_SCOPE + " " + g.GA4_SCOPE
+        self.sites = [{"site_url": "sc-domain:example.org", "verified": True},
+                      {"site_url": "https://other.org/", "verified": True}]
+        self.props = [{"property_id": "111", "streams": [{"uri": "https://www.example.org"}]},
+                      {"property_id": "222", "streams": [{"uri": "https://other.org"}]}]
+        self.revoked, self.asked, self.hook = [], [], None
+
+    def exchange_code(self, code, revoke_missing=True):
+        assert revoke_missing is False  # у аккаунта могут быть подключены сайты других клиентов
+        if self.hook:
+            self.hook()
+        if not g.complete(self.scope):
+            raise y.ScopesMissing("нет прав")
+        return y.Tokens("g-access", "g-refresh", 9999999999, self.scope)
+
+    def revoke(self, token):
+        self.revoked.append(token)
+        return True
+
+    def gsc_sites(self, token):
+        self.asked.append("gsc")
+        return [dict(s) for s in self.sites]
+
+    def ga4_properties(self, token):
+        self.asked.append("ga4")
+        return [dict(p) for p in self.props]
+
+
+@pytest.fixture
+def ya(web):
+    fake = Yandex()
+    app.dependency_overrides[get_api] = lambda: fake
+    return fake
+
+
+@pytest.fixture
+def goo(web, monkeypatch):
+    monkeypatch.setenv("GOOGLE_CLIENT_ID", "test")
+    monkeypatch.setenv("GOOGLE_CLIENT_SECRET", "test")
+    fake = Google()
+    app.dependency_overrides[get_google_gateway] = lambda: fake
+    app.dependency_overrides[get_google_api] = lambda: fake
+    return fake
+
+
+@pytest.fixture
+def staff(web, gw):
+    """Сотрудник вошел через Яндекс без прав на аналитику: собственное подключение к проекту не создается."""
+    gw.scope = "login:info"
+    sign_in(web)
+    gw.scope = None  # дальше Яндекс выдает все запрошенные права
+    gw.info = y.YandexUser("9001", "client", "Клиент")
+    return create(web, HOST)
+
+
+@pytest.fixture
+def phone(web):
+    return browser()
+
+
+def browser():
+    return TestClient(app, base_url=API, follow_redirects=False)
+
+
+def create(web, host):
+    resp = web.post("/api/projects", json={"name": host, "site_url": host}, headers={"Origin": ORIGIN})
+    assert resp.status_code == 201, resp.text
+    return {"Origin": ORIGIN, projects.HEADER: resp.json()["id"]}
+
+
+def issue(web, headers, host=HOST):
+    resp = web.post("/api/access-link", headers=headers, json={"domain": host})
+    assert resp.status_code == 200, resp.text
+    url = urlsplit(resp.json()["url"])
+    assert url.path == "/access-link" and not url.query  # секрет только во фрагменте: на сервер и в журналы не уходит
+    return url.fragment
+
+
+def begin(phone, token, provider="yandex", create=False):
+    resp = phone.post("/access-link/start", headers=H, json={"token": token, "provider": provider, "create": create})
+    assert resp.status_code == 200, resp.text
+    return parse_qs(urlsplit(resp.json()["url"]).query)
+
+
+def back(phone, state, provider="yandex", **params):
+    resp = phone.get(f"/auth/{provider}/callback", params={"state": state, **(params or {"code": "c"})})
+    return resp
+
+
+def give(phone, token, provider="yandex", create=False, **params):
+    resp = back(phone, begin(phone, token, provider, create)["state"][0], provider, **params)
+    assert resp.status_code == 303 and resp.headers["location"] == "/access-link"
+    return seen(phone, token)[provider]
+
+
+def seen(phone, token):
+    resp = phone.post("/access-link/status", headers=H, json={"token": token})
+    assert resp.status_code == 200, resp.text
+    return resp.json()
+
+
+def status(web, headers):
+    resp = web.get("/api/access-link", headers=headers)
+    assert resp.status_code == 200, resp.text
+    return resp.json()
+
+
+def cid(headers):
+    return uuid.UUID(headers[projects.HEADER])
+
+
+def conn(db, headers, provider="yandex"):
+    db.rollback()
+    return connections.get(db, cid(headers), provider=provider)
+
+
+def site(db, headers):
+    db.rollback()
+    return db.scalar(select(Site).where(Site.client_id == cid(headers)).execution_options(populate_existing=True))
+
+
+def change(db, *statements):
+    for item in statements:
+        db.execute(item)
+    db.commit()
+
+
+OK = {"status": "connected", "reason": None}
+
+
+def failed(reason):
+    return {"status": "failed", "reason": reason}
+
+
+# ---- ссылка ---------------------------------------------------------------------------------------------------------
+
+def test_one_link_connects_both_services_without_sign_in(web, staff, phone, ya, goo, db):
+    token = issue(web, staff)
+    assert phone.get("/access-link").status_code == 200
+    assert seen(phone, token) == {"domain": HOST, "google_available": True,
+                                  "yandex": {"status": "pending", "reason": None},
+                                  "google": {"status": "pending", "reason": None}}
+    assert give(phone, token) == OK and give(phone, token, "google") == OK
+    row = site(db, staff)
+    assert (row.metrika_counter_id, row.webmaster_host_id) == (11, "https:example.org:443")
+    assert (row.gsc_site_url, row.ga4_property_id) == ("sc-domain:example.org", "111")
+    for provider in invites.PROVIDERS:
+        got = conn(db, staff, provider)
+        assert got.status == "active" and got.delegated_domain == HOST and got.write_consent_at is None
+        assert phone.post("/access-link/start", headers=H,
+                          json={"token": token, "provider": provider}).status_code == 410  # уже подключено
+    got = status(web, staff)
+    assert got["active"] and got["yandex"] == got["google"] == "connected"
+    assert phone.get("/api/me").status_code == 401  # вход человеку не выдан
+    assert not any("session" in name for name in phone.cookies)
+    seen_by_staff = web.get("/api/me", headers=staff).json()["connections"]
+    assert [c["delegated"] for c in seen_by_staff] == [True, True]
+
+
+def test_asked_rights_are_the_usual_ones(web, staff, phone, ya, goo):
+    token = issue(web, staff)
+    asked = begin(phone, token)
+    assert asked["scope"] == [" ".join(y.SCOPES)] and asked["redirect_uri"] == [y.REDIRECT_URI]
+    asked = begin(phone, token, "google")
+    assert asked["scope"][0].split() == [g.GSC_SCOPE, g.GA4_SCOPE]  # ни почты, ни личности
+    assert asked["access_type"] == ["offline"] and asked["include_granted_scopes"] == ["false"]
+
+
+def test_database_and_journal_keep_no_secret(web, staff, phone, ya, db):
+    token = issue(web, staff)
+    state = begin(phone, token)["state"][0]
+    rows = str(db.execute(text("SELECT row_to_json(i)::text || row_to_json(p)::text FROM access_invite i "
+                               "JOIN access_invite_provider p ON p.invite_id = i.id")).all())
+    back(phone, state)
+    journal = str([(a.action, a.object_id, a.detail) for a in db.scalars(select(AuditLog))])
+    for secret in (token, state, "REFRESH-TOKEN-456"):
+        assert secret not in rows and secret not in journal
+    assert "access.issue" in journal and "'result': 'connected'" in journal
+
+
+def test_state_belongs_to_one_browser_one_service_and_one_return(web, staff, phone, ya, goo, db):
+    token = issue(web, staff)
+    state = begin(phone, token)["state"][0]
+    begin(browser(), token, "google")
+    for other in (web, browser()):
+        back(other, state)
+    back(phone, state, "google")
+    assert conn(db, staff) is None and conn(db, staff, "google") is None
+    assert back(phone, state).status_code == 303
+    assert seen(phone, token)["yandex"] == OK
+    change(db, text("UPDATE access_invite_provider SET status = 'waiting'"))
+    ya.counters = []
+    back(phone, state)  # повтор того же возврата ничего не делает
+    assert seen(phone, token)["yandex"]["status"] == "waiting"
+
+
+def test_new_start_replaces_the_previous_one(web, staff, phone, ya, db):
+    token = issue(web, staff)
+    first = begin(phone, token)["state"][0]
+    second = begin(phone, token)["state"][0]
+    back(phone, first)
+    assert conn(db, staff) is None
+    back(phone, second)
+    assert conn(db, staff).status == "active"
+
+
+def test_state_expires_in_ten_minutes(web, staff, phone, ya, db, monkeypatch):
+    token = issue(web, staff)
+    state = begin(phone, token)["state"][0]
+    clock = now() + timedelta(seconds=invites.STATE_TTL + 1)
+    monkeypatch.setattr(invites, "_now", lambda: clock)
+    back(phone, state)
+    assert conn(db, staff) is None
+
+
+def test_link_expires_in_seven_days(web, staff, phone, monkeypatch):
+    token = issue(web, staff)
+    start = now()
+    monkeypatch.setattr(invites, "_now", lambda: start + timedelta(days=6, hours=23))
+    assert seen(phone, token)["domain"] == HOST
+    monkeypatch.setattr(invites, "_now", lambda: start + timedelta(days=7, seconds=5))
+    assert phone.post("/access-link/status", headers=H, json={"token": token}).status_code == 410
+    assert status(web, staff)["active"] is False
+
+
+def test_reissue_and_revoke_stop_the_old_link(web, staff, phone, ya, db):
+    old = issue(web, staff)
+    state = begin(phone, old)["state"][0]
+    new = issue(web, staff)
+    back(phone, state)
+    assert conn(db, staff) is None
+    for path, body in (("status", {}), ("start", {"provider": "yandex"}), ("skip", {"provider": "yandex"})):
+        assert phone.post("/access-link/" + path, headers=H, json={"token": old, **body}).status_code == 410
+    assert give(phone, new) == OK
+    resp = web.post("/api/access-link/revoke", headers=staff, json={"domain": HOST})
+    assert resp.status_code == 200 and resp.json()["active"] is False
+    assert phone.post("/access-link/status", headers=H, json={"token": new}).status_code == 410
+    assert conn(db, staff).status == "active"  # отзыв ссылки не отключает подключенное
+
+
+def test_skip_and_change_of_mind(web, staff, phone, ya):
+    token = issue(web, staff)
+    resp = phone.post("/access-link/skip", headers=H, json={"token": token, "provider": "google"})
+    assert resp.json()["google"]["status"] == "skipped"
+    assert status(web, staff)["google"] == "skipped"
+    assert give(phone, token) == OK
+    assert phone.post("/access-link/skip", headers=H, json={"token": token, "provider": "yandex"}).status_code == 410
+
+
+def test_guards_of_public_and_cabinet_routes(web, staff, phone):
+    token = issue(web, staff)
+    for path in ("status", "start", "skip"):  # чужая страница не выполнит действие
+        body = {"token": token, "provider": "yandex"} if path != "status" else {"token": token}
+        assert phone.post("/access-link/" + path, json=body).status_code == 403
+        assert phone.post("/access-link/" + path, headers={"Origin": ORIGIN}, json=body).status_code == 403
+    assert phone.get("/api/access-link").status_code == 401
+    bare = {"Origin": ORIGIN}  # без проекта вкладки: выбор мог смениться в другой вкладке
+    assert web.get("/api/access-link", headers=bare).status_code == 409
+    assert web.post("/api/access-link", headers=bare, json={"domain": HOST}).json() == {"error": "select_project"}
+    assert web.post("/api/access-link/revoke", headers=bare, json={"domain": HOST}).status_code == 409
+    for value in ("other.org", "exa mple", "a" * 200):
+        resp = web.post("/api/access-link", headers=staff, json={"domain": value})
+        assert resp.status_code == 409 and resp.json() == {"error": "site_changed"}
+
+
+def test_projects_do_not_see_each_other(web, staff, phone, ya, db):
+    second = create(web, "second.org")
+    token = issue(web, staff)
+    assert status(web, second)["active"] is False
+    assert web.post("/api/access-link/revoke", headers=second, json={"domain": HOST}).status_code == 409
+    assert give(phone, token) == OK
+    assert conn(db, second) is None and site(db, second).metrika_counter_id is None
+    assert status(web, second)["yandex"] == "missing"
+
+
+def test_no_link_while_the_service_is_stopped(web, staff, monkeypatch):
+    monkeypatch.setattr(service_hold, "is_held", lambda *a: True)
+    resp = web.post("/api/access-link", headers=staff, json={"domain": HOST})
+    assert resp.status_code == 409 and resp.json() == {"error": "service_hold"}
+
+
+# ---- что берем из аккаунта ------------------------------------------------------------------------------------------
+
+def test_nothing_about_the_site_saves_nothing(web, staff, phone, ya, goo, db):
+    ya.counters, ya.hosts = ya.counters[1:], ya.hosts[1:]
+    goo.sites, goo.props = goo.sites[1:], goo.props[1:]
+    token = issue(web, staff)
+    for provider in invites.PROVIDERS:
+        assert give(phone, token, provider) == {"status": "missing", "reason": None}
+        assert conn(db, staff, provider) is None
+    assert status(web, staff)["yandex"] == "missing"
+
+
+def test_consent_to_create_keeps_access_without_resources(web, staff, phone, ya, goo, db):
+    ya.counters, ya.hosts = [], []
+    token = issue(web, staff)
+    assert give(phone, token, create=True) == OK
+    got = conn(db, staff)
+    assert got.write_consent_at is not None and got.delegated_domain == HOST
+    assert web.post("/api/site/webmaster/add", headers=staff).status_code == 200 and ya.added == ["https://example.org"]
+    goo.sites, goo.props = [], []
+    assert give(phone, token, "google", create=True)["status"] == "missing"  # в Google ничего не создаем
+
+
+def test_read_only_access_never_writes(web, staff, phone, ya):
+    ya.hosts = []
+    assert give(phone, issue(web, staff)) == OK
+    resp = web.post("/api/site/webmaster/add", headers=staff)
+    assert resp.status_code == 403 and resp.json() == {"error": "write_consent_required"}
+    assert ya.added == []
+
+
+def test_read_only_access_never_starts_verification(web, staff, phone, ya, db):
+    assert give(phone, issue(web, staff)) == OK
+    resp = web.post("/api/site/webmaster/verify", headers=staff, json={"method": "DNS"})
+    assert resp.status_code == 403 and resp.json() == {"error": "write_consent_required"}
+
+
+@pytest.mark.parametrize("installed, expected", [(None, None), (["13"], 13), (["99"], None)])
+def test_several_counters(web, staff, phone, ya, db, installed, expected):
+    """Счетчиков сайта несколько: берем тот, что стоит на сайте. Непонятно, какой нужен: выбирает сотрудник."""
+    ya.counters += [{"id": 13, "name": "", "site": "www.example.org"}]
+    token = issue(web, staff)
+    if installed:
+        change(db, SiteProbe.__table__.delete())
+        view = {"status": "ok", "url": "https://example.org", "counters": {"status": "found", "ids": installed}}
+        db.add(SiteProbe(client_id=cid(staff), host=HOST, result=view, result_at=now()))
+        db.commit()
+    assert give(phone, token) == OK
+    assert site(db, staff).metrika_counter_id == expected
+
+
+def test_partial_google_consent(web, staff, phone, goo, db):
+    goo.scope = g.GSC_SCOPE
+    assert give(phone, issue(web, staff), "google") == OK
+    assert goo.asked == ["gsc"] and site(db, staff).ga4_property_id is None
+
+
+def test_parent_domain_property_is_not_ours(web, phone, gw, staff, goo, db):
+    sub = create(web, "blog.example.org")
+    assert give(phone, issue(web, sub, "blog.example.org"), "google")["status"] == "missing"
+    goo.sites.append({"site_url": "https://blog.example.org/", "verified": True})
+    assert give(phone, issue(web, sub, "blog.example.org"), "google") == OK
+    assert site(db, sub).gsc_site_url == "https://blog.example.org/"
+    resp = web.put("/api/site/google", headers=sub, json={"gsc_site_url": "sc-domain:example.org"})
+    assert resp.status_code == 422 and resp.json() == {"error": "host_mismatch"}
+    change(db, update(Connection).values(delegated_domain=None))  # обычному подключению свойство домена подходит
+    resp = web.put("/api/site/google", headers=sub, json={"gsc_site_url": "sc-domain:example.org"})
+    assert resp.status_code == 200
+
+
+def test_mixed_ga4_property_is_not_ours(web, staff, phone, goo, db):
+    goo.props = [{"property_id": "111", "streams": [{"uri": "https://example.org"}, {"uri": "https://other.org"}]}]
+    assert give(phone, issue(web, staff), "google") == OK
+    assert site(db, staff).ga4_property_id is None
+    resp = web.put("/api/site/google", headers=staff, json={"ga4_property_id": "111"})
+    assert resp.status_code == 422 and resp.json() == {"error": "resource_mismatch"}
+
+
+def test_staff_sees_only_this_site_of_the_account(web, staff, phone, ya, goo, db):
+    ya.counters[1]["mirrors"] = [HOST]  # по зеркалу подходит, но основной адрес другой компании
+    token = issue(web, staff)
+    give(phone, token), give(phone, token, "google")
+    got = web.post("/api/connections/yandex/discover", headers=staff).json()
+    assert [c["id"] for c in got["metrika"]["items"]] in ([11], ["11"]) and "other.org" not in str(got)
+    got = web.post("/api/connections/google/discover", headers=staff).json()
+    assert "other.org" not in str(got) and len(got["search_console"]["items"]) == 1
+    resp = web.put("/api/site", headers=staff, json={"url": HOST, "metrika_counter_id": "12"})
+    assert resp.status_code == 422 and resp.json() == {"error": "resource_mismatch"}
+
+
+# ---- отказы и сбои --------------------------------------------------------------------------------------------------
+
+def test_reasons_for_the_person(web, staff, phone, ya, goo, gw, db):
+    token = issue(web, staff)
+    assert give(phone, token, error="access_denied") == failed("denied")
+    gw.scope = "login:info"
+    assert give(phone, token) == failed("scopes")
+    gw.scope = None
+    ya.fail = {"metrika", "webmaster"}
+    assert give(phone, token) == failed("unavailable")
+    ya.fail, ya.counters = {"webmaster"}, []  # половина ответа не доказывает, что сайта в аккаунте нет
+    assert give(phone, token) == failed("unavailable")
+    goo.scope = ""
+    assert give(phone, token, "google") == failed("scopes")
+    assert conn(db, staff) is None and conn(db, staff, "google") is None
+    got = status(web, staff)
+    assert got["yandex"] == "failed" and got["reasons"] == {"yandex": "unavailable", "google": "scopes"}
+
+
+def test_unexpected_error_saves_nothing_and_leaks_nothing(web, staff, phone, ya, db, monkeypatch, caplog):
+    def boom(*a, **k):
+        raise ValueError("SECRET-ACCESS-TOKEN-123")
+
+    monkeypatch.setattr(providers.lead_goals, "reset_on_counter_change", boom)  # после записи токенов
+    assert give(phone, issue(web, staff)) == failed("unavailable")
+    assert conn(db, staff) is None and site(db, staff).metrika_counter_id is None
+    assert "ValueError" in caplog.text and "SECRET-ACCESS" not in caplog.text
+
+
+@pytest.mark.parametrize("what", ["domain", "revoked", "member", "disabled", "hold", "role"])
+def test_changes_while_the_service_answers(web, staff, phone, ya, db, monkeypatch, what):
+    """Пока Яндекс отвечал, условия изменились: доступ не сохраняется."""
+    token = issue(web, staff)
+
+    def during():
+        owned = Membership.client_id == cid(staff)
+        with session_factory()() as other:
+            if what == "domain":
+                other.execute(update(Site).where(Site.client_id == cid(staff)).values(url="https://other.org"))
+            elif what == "revoked":
+                invites.revoke(other, cid(staff))
+            elif what == "member":
+                other.execute(Membership.__table__.delete().where(owned))
+            elif what == "role":
+                other.execute(update(Membership).where(owned).values(role="member"))
+            elif what == "disabled":
+                other.execute(update(AppUser).values(disabled_at=now()))
+            other.commit()
+        if what == "hold":
+            monkeypatch.setattr(service_hold, "is_held", lambda *a: True)
+
+    ya.hook = during
+    back(phone, begin(phone, token)["state"][0])
+    assert conn(db, staff) is None and site(db, staff).metrika_counter_id is None
+
+
+# ---- повторное подключение ------------------------------------------------------------------------------------------
+
+def test_live_connection_of_another_account_is_kept(web, staff, phone, ya, gw, db):
+    assert give(phone, issue(web, staff)) == OK
+    gw.info = y.YandexUser("777", "contractor", "Подрядчик")
+    assert give(phone, issue(web, staff)) == failed("other_account")
+    assert conn(db, staff).provider_uid == "9001"
+    assert status(web, staff)["yandex"] == "connected"
+
+
+@pytest.mark.parametrize("loss", ["disconnect", "rejected"])
+def test_access_returns_through_another_account(web, staff, phone, ya, goo, gw, db, loss):
+    """Прежний подрядчик пропал: другой аккаунт того же сайта подключается по новой ссылке, старый выбор снимается."""
+    token = issue(web, staff)
+    assert give(phone, token) == OK and give(phone, token, "google") == OK
+    if loss == "disconnect":
+        for provider in invites.PROVIDERS:
+            assert web.delete("/api/connections/" + provider, headers=staff).status_code in (200, 204)
+    else:
+        change(db, update(Connection).values(status="needs_action", reason="refresh_rejected"))
+    assert (status(web, staff)["yandex"], status(web, staff)["google"]) == ("lost", "lost")
+    gw.info = y.YandexUser("777", "new", "Новый")
+    ya.counters = [{"id": 77, "name": "", "site": HOST}]
+    goo.props = [{"property_id": "777", "streams": [{"uri": "https://example.org"}]}]
+    token = issue(web, staff)
+    assert give(phone, token) == OK and give(phone, token, "google") == OK
+    row = site(db, staff)
+    assert (row.metrika_counter_id, row.ga4_property_id) == (77, "777")
+    assert conn(db, staff).provider_uid == "777"
+    assert status(web, staff)["yandex"] == "connected"
+
+
+def test_live_google_selection_is_not_replaced_silently(web, staff, phone, goo, db):
+    """Личность в Google не запрашиваем: другой аккаунт виден по тому, что выбранного ресурса у него нет."""
+    assert give(phone, issue(web, staff), "google") == OK
+    goo.props = [{"property_id": "777", "streams": [{"uri": "https://example.org"}]}]
+    assert give(phone, issue(web, staff), "google") == failed("other_account")
+    assert site(db, staff).ga4_property_id == "111"
+
+
+def test_ordinary_connection_drops_the_link_marks(web, staff, phone, ya, db):
+    assert give(phone, issue(web, staff), create=True) == OK
+    connections.save_tokens(db, cid(staff), None, "9001", y.Tokens("a", "r", 9999999999, None))
+    got = conn(db, staff)
+    assert got.delegated_domain is None and got.write_consent_at is None
+    assert connections.summary(got)[0]["delegated"] is False
+
+
+# ---- домен и отзыв --------------------------------------------------------------------------------------------------
+
+def test_domain_is_locked_while_access_is_given_for_it(web, staff, phone, ya, db, gw):
+    assert give(phone, issue(web, staff)) == OK
+    resp = web.put("/api/site", headers=staff, json={"url": "other.org"})
+    assert resp.status_code == 409 and resp.json() == {"error": "access_domain_locked"}
+    assert web.put("/api/site", headers=staff, json={"url": "www.example.org"}).status_code == 200
+    change(db, update(Site).values(url="https://other.org"))  # обход маршрута: токен прежнего домена не работает
+    with pytest.raises(y.OAuthError):
+        connections.access(db, conn(db, staff), gw)
+    with pytest.raises(y.OAuthError):
+        connections.refresh(db, conn(db, staff), gw, lambda c: True)
+    change(db, update(Site).values(url="https://example.org"))
+    assert web.delete("/api/connections/yandex", headers=staff).status_code in (200, 204)
+    assert web.put("/api/site", headers=staff, json={"url": "other.org"}).status_code == 200
+
+
+def test_disconnect_and_deletion_keep_the_shared_google_grant(web, staff, phone, goo, db):
+    assert give(phone, issue(web, staff), "google") == OK
+    resp = web.delete("/api/connections/google", headers=staff)
+    assert resp.json() == {"google_revoked": False}
+    assert conn(db, staff, "google").access_token_enc is None and conn(db, staff, "google").delegated_domain is None
+    assert give(phone, issue(web, staff), "google") == OK
+    gateways = deletion_revoke.Gateways(google=goo)
+    assert deletion_revoke._google(db, cid(staff), gateways) == "erased_client_must_revoke"
+    assert goo.revoked == [] and conn(db, staff, "google").refresh_token_enc is None
+    connections.save_tokens(db, cid(staff), None, "", y.Tokens("a", "r", 9999999999, g.GSC_SCOPE), provider="google")
+    assert deletion_revoke._google(db, cid(staff), gateways) == "revoked" and goo.revoked == ["r"]
+
+
+def test_tokens_are_encrypted_for_this_project(web, staff, phone, ya, db):
+    assert give(phone, issue(web, staff)) == OK
+    got = conn(db, staff)
+    assert b"SECRET-ACCESS" not in got.access_token_enc
+    assert crypto.decrypt(got.access_token_enc, cid(staff), "yandex", "access") == "SECRET-ACCESS-TOKEN-123"
+
+
+# ---- блокировки -----------------------------------------------------------------------------------------------------
+
+LOCKS = ("SELECT 1 FROM app_user FOR UPDATE NOWAIT", "SELECT 1 FROM client FOR UPDATE NOWAIT",
+         "SELECT 1 FROM site FOR UPDATE NOWAIT", "SELECT 1 FROM access_invite FOR UPDATE NOWAIT",
+         "SELECT 1 FROM access_invite_provider FOR UPDATE NOWAIT")
+
+
+def _free(*names):
+    with session_factory()() as other:
+        for sql in LOCKS:
+            if any(f"FROM {n} " in sql for n in names):
+                try:
+                    other.execute(text(sql))
+                except OperationalError:
+                    return False
+        other.rollback()
+    return True
+
+
+def test_no_row_is_held_while_the_service_answers(web, staff, phone, ya, goo):
+    token, held = issue(web, staff), []
+    everything = ("app_user", "client", "site", "access_invite", "access_invite_provider")
+    ya.hook = goo.hook = lambda: held.append(_free(*everything))
+    give(phone, token), give(phone, token, "google")
+    assert held == [True, True]
+
+
+def test_lock_order_is_the_same_as_in_put_site(web, staff, phone, ya, db):
+    """put_site держит строку человека и ждет клиента. Сохранение по ссылке, ожидая человека, клиента не держит."""
+    token = issue(web, staff)
+    state = begin(phone, token)["state"][0]
+    answered = threading.Event()
+    ya.hook = answered.set
+    with session_factory()() as holder:
+        holder.execute(text("SELECT 1 FROM app_user FOR UPDATE"))
+        thread = threading.Thread(target=back, args=(phone, state))
+        thread.start()
+        assert answered.wait(10)
+        waiting = ("SELECT count(*) FROM pg_stat_activity "
+                   "WHERE datname = current_database() AND wait_event_type = 'Lock'")
+        for _ in range(200):
+            if db.scalar(text(waiting)):
+                break
+            db.rollback()
+            threading.Event().wait(0.05)
+        else:
+            pytest.fail("сохранение не дошло до блокировки человека")
+        assert _free("client", "site", "access_invite")
+        holder.rollback()
+    thread.join(10)
+    assert not thread.is_alive() and conn(db, staff).status == "active"
+
+
+def test_first_numbers_are_collected_at_once(web, staff, phone, ya, monkeypatch):
+    asked = []
+    monkeypatch.setattr(first_collect, "safely", lambda client_id, sources, *a: asked.append((client_id, sources)))
+    token = issue(web, staff)
+    give(phone, token, error="access_denied")
+    assert asked == []
+    give(phone, token)
+    assert asked == [(cid(staff), first_collect.YANDEX)]
+
+
+# ---- чужие адреса в общем ресурсе GA4 -------------------------------------------------------------------------------
+
+@pytest.mark.parametrize("method", ["ga4_daily", "ga4_totals"])
+def test_ga4_numbers_are_filtered_by_domain(method):
+    seen_bodies = []
+    api = GoogleApi(request=lambda *a: seen_bodies.append(a[3]) or {})
+    getattr(api, method)("t", "12345", "2026-01-01", "2026-01-02", domain=HOST)
+    rule = seen_bodies[0]["dimensionFilter"]["filter"]
+    assert rule["fieldName"] == "hostName" and rule["inListFilter"]["values"] == [HOST, "www." + HOST]
+    getattr(api, method)("t", "12345", "2026-01-01", "2026-01-02")
+    assert "dimensionFilter" not in seen_bodies[1]
+
+
+def test_google_error_is_not_absence(web, staff, phone, goo, monkeypatch):
+    def down(token):
+        raise GoogleApiError("unavailable")
+
+    goo.gsc_sites, goo.props = down, []
+    assert give(phone, issue(web, staff), "google") == failed("unavailable")

@@ -667,4 +667,3 @@ def client_for_user(db: Session, user: AppUser, requested=None):
         if requested is None or str(client.id) == str(requested):
             return client, role
     return None
-

@@ -29,7 +29,10 @@ def _error(e: ss.Refused) -> JSONResponse:
 
 @router.get("/api/site/setup")
 def get_setup(cur: Current = Depends(current), db: Session = Depends(get_db)):
-    return ss.view(db, cur.client.id)
+    out = ss.view(db, cur.client.id)
+    if cur.role == "support" and "values" in out:  # код подтверждения сайта поддержке не показываем, как в /connections
+        out["values"].update(verification_code=None, verification_tag=None)
+    return out
 
 
 @router.post("/api/site/setup")

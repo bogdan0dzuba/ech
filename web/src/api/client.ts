@@ -119,6 +119,8 @@ import {
   type PublishConnectionCheck,
   type PublishHandoff,
   type RepoAccessInput,
+  type VkAccess,
+  type VkGroup,
   type WordPressAccess,
   type WordPressInput,
   type WebmasterStatus,
@@ -1387,6 +1389,24 @@ export function normalizeReconciliation(raw: unknown): Reconciliation {
 const WP_STATUSES = ["not_connected", "connected", "action_required", "revoked"] as const;
 
 /** Ответ доступа к WordPress: копируем только известные поля, пароль до экрана не дойдет, даже если сервер его по ошибке пришлет. Неизвестный статус = not_connected. */
+export function normalizeVk(raw: unknown): VkAccess {
+  const r = asObj(raw);
+  if (typeof r.available !== "boolean" || !["disconnected", "choose_group", "connected", "needs_action"].includes(String(r.status))) {
+    throw new ApiRequestError("unexpected", 502);
+  }
+  return { available: r.available, status: r.status as VkAccess["status"],
+    group_id: typeof r.group_id === "number" && Number.isSafeInteger(r.group_id) && r.group_id > 0 ? r.group_id : null,
+    can_publish: false };
+}
+
+export function vkAuthorizeUrl(raw: unknown): string {
+  try {
+    const url = new URL(typeof raw === "string" ? raw : "");
+    if (url.origin === "https://id.vk.com" && url.pathname === "/authorize" && !url.username && !url.password && !url.hash) return url.href;
+  } catch { /* отклоняем неверный адрес */ }
+  throw new ApiRequestError("unexpected", 502);
+}
+
 export function normalizeWordPress(raw: unknown): WordPressAccess {
   const r = asObj(raw);
   const status = (WP_STATUSES as readonly unknown[]).includes(r.status) ? (r.status as WordPressAccess["status"]) : "not_connected";
@@ -3456,6 +3476,19 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
       normalizeRepoAccess(await must<unknown>("POST", "/api/repo-access/consent", { consent: true, consent_version: consentVersion })),
     setRepoAutoMerge: async (enabled: boolean, consentVersion?: string) =>
       normalizeRepoAccess(await must<unknown>("PUT", "/api/repo-access/auto-merge", enabled ? { enabled: true, consent_version: consentVersion ?? "" } : { enabled: false })),
+    getVkAccess: async () => normalizeVk(await must<unknown>("GET", "/api/connections/vk")),
+    startVkAccess: async () => ({ url: vkAuthorizeUrl(asObj(await must<unknown>("POST", "/api/connections/vk/start")).url) }),
+    getVkGroups: async () => {
+      const r = asObj(await must<unknown>("POST", "/api/connections/vk/groups"));
+      const groups: VkGroup[] = Array.isArray(r.groups) ? r.groups.flatMap((g: unknown) => {
+        const v = asObj(g);
+        return typeof v.id === "number" && Number.isSafeInteger(v.id) && v.id > 0 && typeof v.name === "string"
+          ? [{ id: v.id, name: v.name }] : [];
+      }) : [];
+      return { groups };
+    },
+    selectVkGroup: async (groupId) => normalizeVk(await must<unknown>("PUT", "/api/connections/vk/group", { group_id: groupId })),
+    disconnectVk: async () => { await must<unknown>("DELETE", "/api/connections/vk"); },
     getWordPressAccess: async () => normalizeWordPress(await must<unknown>("GET", "/api/connections/wordpress")),
     saveWordPressAccess: async (input: WordPressInput) =>
       normalizeWordPress(await must<unknown>("PUT", "/api/connections/wordpress", { username: input.username, app_password: input.app_password, path: input.path ?? "" })),

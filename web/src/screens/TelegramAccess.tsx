@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
+import { Link } from "react-router-dom";
 import { useApi } from "../api/context";
 import { activeProject } from "../api/project";
 import type { TelegramAccess as Access } from "../api/types";
@@ -19,6 +20,7 @@ export function TelegramAccess() {
   const [notice, setNotice] = useState<string | null>(null);
   const [form, setForm] = useState(false);
   const [confirm, setConfirm] = useState(false);
+  const [autopostConfirm, setAutopostConfirm] = useState(false);
   const [token, setToken] = useState("");
   const [channel, setChannel] = useState("");
   const [consent, setConsent] = useState(false);
@@ -119,6 +121,26 @@ export function TelegramAccess() {
     }
   }
 
+  async function setAutopost(enabled: boolean) {
+    if (!owner || busy || !sameProject() || (data?.status !== "active" && (enabled || data?.status !== "needs_action")) || !data.connection_version ||
+        typeof data.autopost_enabled !== "boolean" || (enabled && !autopostConfirm)) return;
+    setBusy(true);
+    setError(null);
+    setNotice(null);
+    try {
+      const r = await api.setTelegramAutopost({ enabled, connection_version: data.connection_version });
+      if (alive.current) {
+        setData(r);
+        setAutopostConfirm(false);
+        setNotice(enabled ? "Автокросспостинг включен." : "Автокросспостинг выключен.");
+      }
+    } catch (e) {
+      if (alive.current) { setAutopostConfirm(false); setError(telegramError(e)); }
+    } finally {
+      if (alive.current) setBusy(false);
+    }
+  }
+
   const live = data?.status === "active" || data?.status === "needs_action";
   const outdated = data !== null && data.consent_version !== TELEGRAM_CONSENT_VERSION;
   return (
@@ -144,6 +166,24 @@ export function TelegramAccess() {
         {data.reason && <Banner kind={data.status === "needs_action" ? "warn" : "info"}>
           {telegramReason(data.reason) ?? "Состояние подключения изменилось. Проверьте доступ."}
         </Banner>}
+        {live && data.connection_version && typeof data.autopost_enabled === "boolean" && (
+          <div className="stack">
+            <p className="small">{data.status === "needs_action" ? "Для автокросспостинга требуется восстановить доступ." : `Автокросспостинг ${data.autopost_enabled ? "включен" : "выключен"}.`} Только новые статьи после выхода на сайте могут получить анонс в указанном Telegram-канале. Для подготовки анонсов выберите Telegram в дополнительных каналах брифа и согласуйте план месяца. <Link to="/brief">Открыть бриф</Link>.</p>
+            {owner && data.status === "needs_action" && <button className="btn" disabled={busy} onClick={() => void setAutopost(false)}>Выключить автокросспостинг</button>}
+            {owner && data.status === "active" && !autopostConfirm && <div>
+              <button className="btn" disabled={busy} onClick={() => data.autopost_enabled ? void setAutopost(false) : setAutopostConfirm(true)}>
+                {data.autopost_enabled ? "Выключить автокросспостинг" : "Включить автокросспостинг"}
+              </button>
+            </div>}
+            {owner && autopostConfirm && !data.autopost_enabled && <Banner kind="warn">
+              Включить автоматическую отправку анонсов новых статей в Telegram-канал {data.channel_title ?? data.channel ?? "этого подключения"} после выхода на сайте? Для подготовки анонсов Telegram должен быть выбран в брифе.
+              <div className="row">
+                <button className="btn primary" disabled={busy} onClick={() => void setAutopost(true)}>Да, включить</button>
+                <button className="btn" disabled={busy} onClick={() => setAutopostConfirm(false)}>Отмена</button>
+              </div>
+            </Banner>}
+          </div>
+        )}
         {!owner && <p className="small muted">Подключением управляет только владелец клиента.</p>}
         {owner && !form && !confirm && <div className="row">
           {live && <button className="btn" disabled={busy} onClick={() => void check()}>Проверить доступ</button>}

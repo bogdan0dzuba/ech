@@ -198,9 +198,10 @@ def handoff(client_id: uuid.UUID, body: Handoff, response: Response, admin: Admi
         existing.role = "owner"
     else:
         db.add(Membership(client_id=client_id, user_id=body.to_user_id, role="owner"))
+    # строка канала раньше ссылок: событие Telegram берет их в том же порядке, иначе передача и событие ждут друг друга
+    tg_channel.drop_code(db, client_id)  # подключенный канал анонсов остается, начатое прежним подключение нет
     access_invites.revoke(db, client_id)  # ссылка прежнего сотрудника больше не действует, новую выпустит новый
     chats = _unlink_chats(db, client_id, body.from_user_id)
-    tg_channel.drop_code(db, client_id)  # подключенный канал анонсов остается, начатое прежним подключение нет
     support_mod.end_open(db, body.from_user_id, "project_handoff", client_id)
     detail = {"from_user_id": str(body.from_user_id), "to_user_id": str(body.to_user_id), "chats_unlinked": chats,
               "disconnected": personal, "site_setup_stopped": setup_stopped}

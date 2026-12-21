@@ -16,12 +16,14 @@ describe("API Telegram", () => {
       expect((await api.issueTelegramCode()).code).toBe("kanal-x");
       await api.confirmTelegram(input);
       await api.checkTelegramAccess();
+      await api.setTelegramAutopost(false);
       await api.disconnectTelegram();
       const base = "https://api.test/api/connections/telegram";
       expect(fetch.mock.calls.map(([url, init]) => `${init.method} ${url}`)).toEqual([
-        `GET ${base}`, `POST ${base}/code`, `POST ${base}/confirm`, `POST ${base}/check`, `DELETE ${base}`]);
+        `GET ${base}`, `POST ${base}/code`, `POST ${base}/confirm`, `POST ${base}/check`, `PUT ${base}/autopost`, `DELETE ${base}`]);
       for (const [, init] of fetch.mock.calls) expect(init.headers[PROJECT_HEADER]).toBe("project-a");
       expect(JSON.parse(fetch.mock.calls[2][1].body)).toEqual(input);
+      expect(JSON.parse(fetch.mock.calls[4][1].body)).toEqual({ enabled: false });
     } finally {
       setActiveProject(null);
     }
@@ -33,6 +35,11 @@ describe("API Telegram", () => {
     expect(normalizeTelegram({ ...view, add_url: "https://t.me/bot?startchannel" }).add_url).toBe("https://t.me/bot?startchannel");
     expect(normalizeTelegram({ ...view, pending: { state: "new", expires_at: "x" } }).pending).toBeNull();
     expect(normalizeTelegram({ ...view, code: "kanal-x" })).not.toHaveProperty("code");
+  });
+
+  it("анонсы считаются включенными только по явному true", () => {
+    expect(normalizeTelegram({ ...view, autopost: true }).autopost).toBe(true);
+    for (const autopost of [undefined, null, "true", 1]) expect(normalizeTelegram({ ...view, autopost }).autopost).toBe(false);
   });
 
   it("без кода в ответе ошибка, а не пустой код на экране", async () => {

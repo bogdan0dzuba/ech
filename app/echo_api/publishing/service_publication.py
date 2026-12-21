@@ -97,22 +97,6 @@ def _event(db, art, action, field):
     )
 
 
-def service_approval_exists():
-    """Коррелированное условие для исключения вариантов из автоматической очереди."""
-    return (
-        select(AuditLog.id)
-        .where(
-            AuditLog.client_id == Article.client_id,
-            AuditLog.object_id == cast(Article.id, String),
-            AuditLog.actor_role == "system",
-            AuditLog.action == ACTION,
-            AuditLog.detail["sha"].as_string() == Article.content_sha256,
-        )
-        .correlate(Article)
-        .exists()
-    )
-
-
 def service_approved(db, art) -> bool:
     return art.approved_by is None and _event(db, art, ACTION, "sha")
 
@@ -140,9 +124,9 @@ def return_unsent(db, client_id, now: datetime) -> int:
     у статьи, которая не выйдет. Согласованное человеком и начатую отправку не трогаем. Держать content.lock_client."""
     done = 0
     for art in db.scalars(select(Article).where(Article.client_id == client_id, Article.status == "approved",
-                                                Article.approved_by.is_(None), service_approval_exists())
+                                                Article.approved_by.is_(None))
                           .execution_options(populate_existing=True)):
-        if content.site_started(db, art.id):
+        if not service_approved(db, art) or content.site_started(db, art.id):
             continue
         art.status, art.updated_at = "in_review", now
         art.approved_sha256, art.approved_at, art.approved_by = None, None, None

@@ -3227,6 +3227,8 @@ export interface TelegramAccess {
   channel_title: string | null;
   checked_at: string | null;
   pending: TelegramPending | null;
+  /** Анонсы новых статей уходят в канал сами. Выключено, пока сервер прямо не сказал «включено». */
+  autopost: boolean;
   consent_version: string;
   problem: string | null;
 }
@@ -3620,6 +3622,7 @@ export interface Api {
   /** POST /api/connections/telegram/confirm (только владелец): подключить именно тот канал, который видел владелец. */
   confirmTelegram(input: TelegramConfirm): Promise<TelegramAccess>;
   checkTelegramAccess(): Promise<TelegramAccess>;
+  setTelegramAutopost(enabled: boolean): Promise<TelegramAccess>;
   disconnectTelegram(): Promise<{ disconnected: boolean }>;
   /** GET /api/connections/wordpress: статус доступа к WordPress (читают все участники клиента). */
   getWordPressAccess(): Promise<WordPressAccess>;

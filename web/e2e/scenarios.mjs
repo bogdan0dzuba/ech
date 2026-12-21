@@ -918,10 +918,15 @@ export const scenarios = {
     await noOverflow("найденный Telegram-канал");
     await shot("telegram-found");
     await card.getByRole("button", { name: "Да, разрешить и подключить" }).click();
-    await card.getByText("Канал подключен.").waitFor();
-    check(await card.getByText(/Автоматическая отправка анонсов пока не включена/).isVisible(), "автоотправку не обещаем");
+    await card.getByText("Канал подключен, анонсы новых статей включены.").waitFor();
+    const auto = card.getByRole("checkbox", { name: "Публиковать анонсы новых статей автоматически" });
+    check(await auto.isChecked(), "подтверждение канала включает анонсы");
     await noYo("подключенный Telegram-канал");
+    await noOverflow("подключенный Telegram-канал");
     await shot("telegram-connected");
+    await auto.click();
+    await card.getByText(/Анонсы выключены/).waitFor();
+    check(!(await auto.isChecked()), "анонсы выключаются одним нажатием");
     await clientNav(page).getByRole("link", { name: "Настройки" }).click();
     await row.getByText("ВентПром: вентиляция").waitFor();
   },

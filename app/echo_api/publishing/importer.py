@@ -455,7 +455,8 @@ def _stale_brief(db, client_id, parsed: ParsedArticle, *, now: datetime) -> Impo
         return ImportResult("refused", previous.id, "brief_stale")
     wanted = {v.channel: v.content_sha256 for v in parsed.variants}
     have = dict(db.execute(select(ArticleVariant.channel, ArticleVariant.content_sha256).where(
-        ArticleVariant.client_id == client_id, ArticleVariant.article_id == previous.id)).all())
+        ArticleVariant.client_id == client_id, ArticleVariant.article_id == previous.id,
+        ArticleVariant.origin == "import")).all())  # собранного сервером анонса в main нет (решение 1272)
     if have == wanted:
         return ImportResult("skipped", previous.id, "brief_stale_unchanged")
     started = reset_stale_variants(db, client_id, previous.id, wanted, now=now)

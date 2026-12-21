@@ -1446,7 +1446,7 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
   const TELEGRAM_BOT = "echo_ai_demo_bot";
   const telegramEmpty = (): import("./types").TelegramAccess => ({
     status: "none", reason: null, bot: TELEGRAM_BOT, add_url: `https://t.me/${TELEGRAM_BOT}?startchannel&admin=post_messages`,
-    channel: null, channel_title: null, checked_at: null, pending: null, consent_version: TELEGRAM_CONSENT_VERSION, problem: null,
+    channel: null, channel_title: null, checked_at: null, pending: null, autopost: false, consent_version: TELEGRAM_CONSENT_VERSION, problem: null,
   });
   const telegramKey = () => activeProject() ?? "default";
   const handedOver = new Set<string>();
@@ -3339,7 +3339,7 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       if (!input.consent || input.consent_version !== TELEGRAM_CONSENT_VERSION) throw new ApiRequestError("consent_required", 422);
       if (found?.state !== "found" || found.found_at !== input.found_at) throw new ApiRequestError("code_expired", 409);
       const result: import("./types").TelegramAccess = {
-        ...telegramEmpty(), status: "active", channel: found.channel, channel_title: found.channel_title, checked_at: new Date().toISOString(),
+        ...telegramEmpty(), status: "active", channel: found.channel, channel_title: found.channel_title, checked_at: new Date().toISOString(), autopost: true,
       };
       telegramStates.set(telegramKey(), result);
       return { ...result };
@@ -3348,6 +3348,15 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       need();
       if (state.scenario === "member") throw new ApiRequestError("owner_only", 403);
       return { ...(telegramStates.get(telegramKey()) ?? telegramEmpty()) };
+    },
+    async setTelegramAutopost(enabled) {
+      need();
+      if (state.scenario === "member") throw new ApiRequestError("owner_only", 403);
+      const now = telegramStates.get(telegramKey());
+      if (!now || now.status === "none") throw new ApiRequestError("not_connected", 409);
+      const next = { ...now, autopost: enabled };
+      telegramStates.set(telegramKey(), next);
+      return { ...next };
     },
     async disconnectTelegram() {
       need();

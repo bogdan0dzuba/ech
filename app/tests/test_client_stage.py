@@ -4,14 +4,25 @@ import uuid
 from datetime import timedelta
 
 import pytest
-from sqlalchemy import select
+from sqlalchemy import event, select
 
-from echo_api import client_overview
+from echo_api import client_overview, publish_connection
 from echo_api import client_stage as cs
 from echo_api import fresh_numbers as fn
 from echo_api import google_oauth as go
 from echo_api import site_health as sh
-from echo_api.models import AppUser, Client, Connection, Membership, Site, SiteMetricHistory, now
+from echo_api.models import (
+    AppUser,
+    Client,
+    ClientBlog,
+    Connection,
+    Membership,
+    RepoAccess,
+    Site,
+    SiteMetricHistory,
+    WpCredential,
+    now,
+)
 
 
 def make(db, name="Клиент", site=True, yandex=None, google=None, **site_over):
@@ -59,7 +70,7 @@ def test_stages_in_order(db):
     d = make(db, yandex="active", **CHOSEN)
     e = make(db, yandex="active", engine="other", blog_place="path", blog_url="https://x.example.test/blog/",
              **CHOSEN)
-    out = cs.stages(db, [a, b, c, d, e], client_overview.publish_state)
+    out = cs.stages(db, [a, b, c, d, e], publish_connection.states)
     # решение 926: этап это готовность аналитики; публикация отдельно и этап не меняет
     assert [out[x]["stage"] for x in (a, b, c, d, e)] == ["registered", "site_added", "connecting",
                                                           "analytics_connected", "analytics_connected"]
@@ -70,14 +81,14 @@ def test_stages_in_order(db):
     assert out[a]["publish"] is None  # без сайта публикацию не проверяем
     # блог подключен (раздел сайта) раньше аналитики: готовность публикации видна, этап остается «подключает аналитику»
     f = make(db, yandex="active", engine="other", blog_place="path", blog_url="https://y.example.test/blog/")
-    out = cs.stages(db, [b, c, f], client_overview.publish_state)
+    out = cs.stages(db, [b, c, f], publish_connection.states)
     assert out[f]["stage"] == "connecting" and out[f]["publish"] == "manual"
     assert out[f]["ready"] is False and out[f]["status"] == "connecting"  # публикация без аналитики не «готов»
     assert out[b]["publish"] == "action_required" and out[c]["publish"] == "action_required"
     # сайт отключен владельцем (решение 917): «Готов к работе» снимается, этап аналитики прежний (приемка PR 926, С2)
     db.get(Client, e).site_off_at = now()
     db.flush()
-    out = cs.stages(db, [e], client_overview.publish_state)
+    out = cs.stages(db, [e], publish_connection.states)
     assert out[e]["stage"] == "analytics_connected" and out[e]["ready"] is False
     assert out[e]["status"] == "analytics_connected"
 
@@ -174,11 +185,11 @@ def test_tech_error_keeps_analytics_connected_through_full_path(db):
                **CHOSEN)
     rec(db, cid, "goals", {"visits": 5})
     rec(db, cid, "search", {"impressions": 10, "clicks": 1, "avg_position": 3.5})
-    before = cs.stages(db, [cid], client_overview.publish_state)[cid]
+    before = cs.stages(db, [cid], publish_connection.states)[cid]
     assert before["stage"] == "analytics_connected" and before["ready"] is True
     for code in ("yandex_unavailable", "timeout"):
         sh.record_error(db, cid, "goals", "114964106", code)
-        info = cs.stages(db, [cid], client_overview.publish_state)[cid]
+        info = cs.stages(db, [cid], publish_connection.states)[cid]
         assert info["sources"]["metrika"]["state"] == "error"
         assert info["stage"] == "analytics_connected" and info["ready"] is True
         steps = {s["key"]: s for s in cp.build(db, db.get(Client, cid))["steps"]}
@@ -186,7 +197,7 @@ def test_tech_error_keeps_analytics_connected_through_full_path(db):
         assert steps["data"]["code"] == "tech_error_metrika" and steps["data"]["who"] == "team"
     # доступ отклонен: это уже не техника, подключение снова за клиентом
     sh.record_error(db, cid, "goals", "114964106", "token_rejected")
-    info = cs.stages(db, [cid], client_overview.publish_state)[cid]
+    info = cs.stages(db, [cid], publish_connection.states)[cid]
     assert info["stage"] == "connecting" and info["ready"] is False
 
 
@@ -330,3 +341,70 @@ def test_next_publish_separate():
     assert fix == {"code": "publish_action_required", "who": "client", "reason": "connect_blog"}
     assert cs.next_publish(True, {"state": "connected"})["who"] == "none"
     assert cs.next_publish(True, {"state": "manual"})["who"] == "none"
+
+
+def _variants(db):
+    """По клиенту на каждый способ публикации и на его поломку, и клиент без сайта."""
+    ids = {"no_site": make(db, site=False), "none": make(db), "manual": make(db, blog_place="path",
+           blog_url="https://x.example.test/blog/"), "tilda": make(db, engine="tilda", tilda_project_id="7",
+                                                                         tilda_feed_url="https://x.example.test/tilda/"),
+           "engine": make(db)}
+    for key, status, host in (("wp", "active", None), ("wp_broken", "needs_action", None),
+                              ("wp_moved", "active", "https://old.example.test")):
+        ids[key] = make(db, engine="wordpress")
+        url = host or db.scalar(select(Site.url).where(Site.client_id == ids[key]))
+        db.add(WpCredential(client_id=ids[key], site_url=url, username="echo", app_password_enc=b"x", status=status,
+                            reason="credentials" if status == "needs_action" else None))
+    db.add(WpCredential(client_id=ids["engine"], site_url="https://e.example.test", username="echo",
+                        app_password_enc=b"x", status="active"))
+    for key, status in (("repo", "active"), ("repo_broken", "needs_action")):
+        ids[key] = make(db, engine="static")
+        db.add(RepoAccess(client_id=ids[key], repo="owner/" + key, token_enc=b"x", token_last4="0000",
+                          consented_at=now(), status=status))
+    for key, verified in (("blog", now()), ("blog_dns", None)):
+        ids[key] = make(db, blog_place="subdomain")
+        site_host = db.scalar(select(Site.url).where(Site.client_id == ids[key])).removeprefix("https://")
+        db.add(ClientBlog(client_id=ids[key], host="blog." + site_host, enabled=True,
+                          verify_token=key, verified_at=verified))
+    db.commit()
+    return ids
+
+
+def test_publish_states_of_a_list_are_the_same_as_one_by_one(db):
+    ids = _variants(db)
+    many = publish_connection.states(db, ids.values())
+    assert many == {cid: publish_connection.status(db, cid)["state"] for cid in ids.values()}
+    assert len(set(many.values())) >= 4, many  # варианты разные: сравнение не пустое
+
+
+def test_publish_states_do_not_ask_per_client(db):
+    """500 клиентов: список открывался 5 секунд, на каждого уходило по 10 запросов."""
+    ids, seen = list(_variants(db).values()), []
+
+    def asked(n):
+        seen.clear()
+        db.expire_all()
+        publish_connection.states(db, ids[:n])
+        return len(seen)
+
+    def note(*a):
+        seen.append(a[2])
+    event.listen(db.bind, "before_cursor_execute", note)
+    try:
+        assert asked(2) == asked(len(ids)) == 5
+    finally:
+        event.remove(db.bind, "before_cursor_execute", note)
+
+
+def test_one_broken_client_does_not_hide_the_others(db, monkeypatch):
+    ids = _variants(db)
+    real = publish_connection.site_target
+
+    def target(session, cid):
+        if cid == ids["wp"]:
+            raise RuntimeError("сбой")
+        return real(session, cid)
+    expected = publish_connection.states(db, ids.values())
+    monkeypatch.setattr(publish_connection, "site_target", target)
+    assert publish_connection.states(db, ids.values()) == {**expected, ids["wp"]: None}
+    assert "echo_client_rows" not in db.info  # прочитанное заранее не переживает список

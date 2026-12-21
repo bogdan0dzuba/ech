@@ -3337,6 +3337,17 @@ export type PublishConnectionCheck = PublishConnection & {
   check: { ran: boolean; kind: "repo" | "wordpress" | "blog" | null; error: string | null; problem: string | null };
 };
 
+/** Почему проект клиента нельзя передать другому сотруднику. null: можно. */
+export type HandoffReason = "project_unavailable" | "owner_unavailable" | "domain_move_pending" | "personal_connection" | "last_project" | "team_project";
+export type HandoffPerson = { id: string; name: string; login: string };
+export interface ProjectHandoff {
+  reason: HandoffReason | null;
+  owner: HandoffPerson | null;
+  /** Сервисы, подключенные личным аккаунтом сотрудника: только при reason personal_connection. */
+  personal: ("yandex" | "google")[];
+  staff: (HandoffPerson & { problem: "project_limit" | "project_exists" | "staff_unavailable" | null })[];
+}
+export type ProjectHandoffRequest = { expected_url: string; from_user_id: string; to_user_id: string };
 export type DomainMoveTarget = { id: string; url: string; display_url?: string };
 export type DomainMoveAction = { cancel_reason?: "client_request" | "duplicate" | "error" | "other"; expected_url: string; project_id: string; url: string; confirmed: true };
 export type DomainMoveRequest = { expected_url: string; url: string; reason: "relocation" | "correction" | "new_site"; confirmed: true };
@@ -3823,6 +3834,9 @@ export interface Api {
   /** GET /api/admin/clients (admin с открытым разделом «Клиенты», super_admin). */
   listClients(query?: AdminClientsQuery): Promise<AdminClientList>;
   /** GET /api/admin/clients/{id}/overview (раздел «Клиенты»): карточка клиента. */
+  /** Передача проекта клиента другому сотруднику: только суперадмин, запись со свежим входом. */
+  getProjectHandoff(id: string): Promise<ProjectHandoff>;
+  handoffProject(id: string, input: ProjectHandoffRequest): Promise<{ id: string; owner_id: string }>;
   getDomainMove(id: string): Promise<{ available: boolean; pending: DomainMoveTarget | null; source_display_url?: string }>;
   prepareDomainMove(id: string, input: DomainMoveRequest): Promise<DomainMoveTarget>;
   activateDomainMove(id: string, input: DomainMoveAction): Promise<DomainMoveTarget>;

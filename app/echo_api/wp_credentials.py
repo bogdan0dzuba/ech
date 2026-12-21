@@ -26,7 +26,7 @@ from sqlalchemy import func, select, text, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from echo_api import crypto
+from echo_api import client_rows, crypto
 from echo_api.models import AuditLog, Site, WpCredential, now
 from echo_api.publishing.wordpress import WordPressAdapter, WordPressCredentials
 
@@ -214,10 +214,10 @@ def _decrypt(row: WpCredential) -> str:
 
 
 def get(db: Session, client_id, lock: bool = False) -> WpCredential | None:
-    query = select(WpCredential).where(WpCredential.client_id == client_id)
-    if lock:
-        query = query.with_for_update().execution_options(populate_existing=True)
-    return db.scalar(query)
+    if not lock:
+        return client_rows.one(db, WpCredential, client_id)
+    return db.scalar(select(WpCredential).where(WpCredential.client_id == client_id).with_for_update()
+                     .execution_options(populate_existing=True))
 
 
 def site_of(db: Session, client_id) -> Site | None:

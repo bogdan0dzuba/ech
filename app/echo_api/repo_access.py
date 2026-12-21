@@ -29,7 +29,7 @@ from sqlalchemy import func, select, text, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from echo_api import crypto, gh_guard
+from echo_api import client_rows, crypto, gh_guard
 from echo_api import github_app as app_gh
 from echo_api.models import AuditLog, RepoAccess, Site, now
 from echo_api.publishing import github_repo as gh
@@ -121,14 +121,14 @@ def token_for(row: RepoAccess, write: bool, gateway: app_gh.Gateway | None = Non
 
 
 def get(db: Session, client_id, lock: bool = False) -> RepoAccess | None:
-    query = select(RepoAccess).where(RepoAccess.client_id == client_id)
-    if lock:
-        query = query.with_for_update().execution_options(populate_existing=True)
-    return db.scalar(query)
+    if not lock:
+        return client_rows.one(db, RepoAccess, client_id)
+    return db.scalar(select(RepoAccess).where(RepoAccess.client_id == client_id).with_for_update()
+                     .execution_options(populate_existing=True))
 
 
 def site_of(db: Session, client_id) -> Site | None:
-    return db.scalar(select(Site).where(Site.client_id == client_id))
+    return client_rows.one(db, Site, client_id)
 
 
 def _host(url: str) -> str:

@@ -140,17 +140,6 @@ def commerce_of(status: str | None, internal: bool, plan: dict | None, on=None) 
     return "trial" if plan["kind"] == "trial" else "active"
 
 
-def publish_state(db: Session, client_id) -> str | None:
-    """Состояние публикации статей клиента (`publish_connection.status`); сбой проверки не роняет список."""
-    from echo_api import publish_connection as pc  # тяжелый импорт: только когда нужен
-
-    try:
-        return pc.status(db, client_id)["state"]
-    except Exception:  # noqa: BLE001 - одна строка списка не должна ронять остальные
-        db.rollback()
-        return None
-
-
 def _like(text: str) -> str:
     return "%" + text.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
 
@@ -238,7 +227,9 @@ def _derive(db: Session, base: list[tuple]) -> list[dict]:
     источники, публикация, признак проблемы."""
     ids = [r[0] for r in base]
     who = owners(db, ids)
-    infos = stage_mod.stages(db, ids, publish_state)
+    from echo_api import publish_connection as pc  # тяжелый импорт: только когда нужен
+
+    infos = stage_mod.stages(db, ids, pc.states)
     pack = plans(db, ids)
     dups = duplicates(db, ids)
     internal = set(db.scalars(select(Client.id).where(Client.id.in_(ids), Client.internal.is_(True)))) if ids else set()

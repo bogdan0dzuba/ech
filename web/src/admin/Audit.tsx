@@ -46,6 +46,7 @@ export const ACTION_LABEL: Record<string, string> = {
   "domain_move.prepare": "Подготовлена карточка для нового домена",
   "domain_move.activate": "Выдан доступ к новому домену",
   "domain_move.cancel": "Подготовка нового домена отменена",
+  "project.handoff": "Проект передан другому сотруднику",
 };
 
 const GROUPS = [
@@ -59,6 +60,7 @@ const GROUPS = [
   { id: "ai_probe", label: "Замеры нейросетей" },
   { id: "team_project", label: "Общий сайт команды" },
   { id: "domain_move", label: "Переходы на другой домен" },
+  { id: "project", label: "Передача проектов сотрудникам" },
   { id: "role", label: "Роли" },
 ];
 

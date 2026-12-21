@@ -58,6 +58,7 @@ from echo_api import (
     notify_routes,
     own_sites,
     package_routes,
+    project_handoff_routes,
     projects_routes,
     proposal_routes,
     publish_connection_routes,
@@ -227,6 +228,7 @@ app.include_router(credit_routes.router)
 app.include_router(org_routes.router)
 app.include_router(sales_routes.router)
 app.include_router(domain_move_routes.router)
+app.include_router(project_handoff_routes.router)
 app.include_router(proposal_routes.router)
 app.include_router(finance_payment_routes.router)  # статусы и оплаты клиентов (Issue #93)
 app.include_router(finance_ledger_routes.router)  # ДДС, приходы по клиентам, операции, статьи (Issue #69)

@@ -33,7 +33,7 @@ from math import log, sqrt
 from echo_api import company_extract_data as data
 from echo_api import page_capture, pii, query_norm, site_pages
 
-EXTRACTOR_VERSION = 2
+EXTRACTOR_VERSION = 3
 
 MAX_FACTS = 300
 MAX_SERVICES = 30
@@ -572,7 +572,7 @@ def _rule_company(pages: list[Page], home: Page | None, out: Facts):
         if home.og:
             cands.append((home.og, home.og, home, "og_description"))
         h1 = home.h1()
-        if h1:
+        if h1 and not cands:
             cands.append((h1, h1, home, "home_h1"))
     taken = 0
     for value, quote, page, rule in cands:
@@ -603,6 +603,32 @@ def _is_service_heading(text: str) -> bool:
 
 def _service_parent(text) -> bool:
     return isinstance(text, str) and _low(text).strip(" .:") in data.SERVICE_PARENTS
+
+
+_PRICING_HEADING = re.compile(r"(?i)\b(?:цен[аыуе]|цены|стоимост\w*|тариф\w*|prices?|pricing|plans?)\b")
+_DEFERRED_PRICE = re.compile(
+    r"(?i)^(?:после\s+\w+|по\s+(?:запросу|договоренности)|индивидуально|upon\s+request|after\s+\w+)[.!]?$")
+
+
+def _pricing_sections(page: Page):
+    """Группы строк под заголовком цены до следующего заголовка."""
+    current = None
+    for ln in _content_lines(page):
+        if ln.source == "heading":
+            if current:
+                yield current
+            current = [] if _PRICING_HEADING.search(ln.text) else None
+        elif current is not None:
+            current.append(ln)
+    if current:
+        yield current
+
+
+def _deferred_pairs(section):
+    for label, term in zip(section, section[1:]):
+        if (label.tag == "p" and term.tag == "p" and len(_words(label.text)) <= 8
+                and "?" not in label.text and _DEFERRED_PRICE.fullmatch(term.text)):
+            yield label, term
 
 
 def _rule_services(pages: list[Page], home: Page | None, out: Facts):
@@ -645,6 +671,21 @@ def _rule_services(pages: list[Page], home: Page | None, out: Facts):
         for obj in page.ld:
             if obj.get("group") in ("service", "catalog") and obj.get("name") and _is_service_heading(obj["name"]):
                 cands.append((obj["name"], page, "ld_service"))
+    # Списки состава тарифа описывают предложение и на одностраничном сайте.
+    for page in pages:
+        if not page.home or not _usable(page):
+            continue
+        for section in _pricing_sections(page):
+            for _, term in _deferred_pairs(section):
+                start = section.index(term) + 1
+                for ln in section[start:]:
+                    if ln.tag != "li":
+                        break  # следующий блок может относиться уже к другому предложению
+                    if (not ln.boiler and "?" not in ln.text and len(_words(ln.text)) <= 18 and len(ln.text) <= 160):
+                        # После двоеточия часто перечислены варианты оказания услуги.
+                        label = ln.text.split(":", 1)[0].strip()
+                        if label and len(_words(label)) <= 10:
+                            cands.append((label, page, "pricing_services_list"))
     count = 0
     for value, page, rule in cands:
         if count >= MAX_SERVICES:
@@ -940,12 +981,28 @@ def _rule_conditions(pages: list[Page], out: Facts):
         if not _usable(page) or page.kind not in PRICE_KINDS:
             continue
         money_page = bool(page.kinds & {"prices", "payment", "delivery"})
+        for section in _pricing_sections(page):
+            for label, term in _deferred_pairs(section):
+                out.add("price_note", "condition", "%s: %s" % (_bare(label.text), _bare(term.text)),
+                        [label.text, term.text], page, "condition_pair")
         for ln in _content_lines(page, headings=False):
-            for sent in sentences(ln.text):
+            parts = sentences(ln.text)
+            for index, sent in enumerate(parts):
                 if "?" in sent or len(_words(sent)) < 3 or len(sent) > MAX_QUOTE or _GUARANTEE_RE.search(sent):
                     continue
+                # Упоминание доставки само по себе не сообщает условий заказа.
+                if re.search(r"(?i)доставк\w*|\bdelivery\b|\bshipping\b", sent) and not re.search(
+                        r"(?i)\d|бесплатн\w*|\bfree\b|\bпри\b|\bдо\b|\bот\b|день|час|срок|"
+                        r"включ\w*|стоимост\w*|\bwithin\b|\bunder\b", sent):
+                    continue
                 if _CONDITION_RE.search(sent) or (money_page and _FREE_WORD.search(sent)):
-                    out.add("price_note", "condition", _bare(sent), [sent], page, "condition")
+                    following = parts[index + 1] if index + 1 < len(parts) else ""
+                    if (following and _FREE_WORD.search(following) and len(sent + " " + following) <= MAX_QUOTE
+                            and re.search(r"(?i)стоимост\w*\s+зависит|price\s+depends", sent)):
+                        combined = sent + " " + following
+                        out.add("price_note", "condition", _bare(combined), [combined], page, "condition")
+                    else:
+                        out.add("price_note", "condition", _bare(sent), [sent], page, "condition")
 
 
 def _rule_experience(pages: list[Page], home: Page | None, out: Facts):
@@ -966,7 +1023,7 @@ def _rule_experience(pages: list[Page], home: Page | None, out: Facts):
                         years_found.add(year)
                     used.add(sent)
                 m = _YEARS_RE.search(sent)
-                if m:
+                if m and not _SINCE_RE.search(sent):
                     out.add("experience", "experience", _bare(sent), [sent], page, "years_experience",
                             key="years:" + " ".join(numbers(m.group(0))))
                     used.add(sent)
@@ -1018,11 +1075,24 @@ def _rule_facts(pages: list[Page], used: set[str], out: Facts):
         for ln in _fact_lines(page):
             if ln.source == "heading" and len(_words(ln.text)) <= 3:
                 continue
+            if ln.source == "heading" and "," in ln.text:
+                continue  # перечень тем заголовка не подтверждает каждое утверждение
             for sent in sentences(ln.text):
                 if "?" in sent or len(sent) > MAX_QUOTE or len(_words(sent)) < 2 or _DOC_LISTING.search(sent):
                     continue
-                if _RESTRICTION_RE.search(sent):
-                    out.add("facts", "condition", _bare(sent), [sent], page, "restriction")
+                if "©" in sent or sent.lstrip().startswith("("):
+                    continue
+                match = _RESTRICTION_RE.search(sent)
+                if match:
+                    if "(" in sent[:match.start()] or (ln.source == "heading" and ":" not in sent):
+                        continue  # пояснение в скобках и заголовок раздела не являются отдельным фактом
+                    if len(_words(sent[:match.start()])) > 8:
+                        continue
+                    # Не отрываем исключения, сроки и условия от ограничения. Убираем только
+                    # отдельную датировку примера, чтобы не выдавать ее за дату компании.
+                    value = re.split(r"(?i),\s*(?:данные (?:кейса|примера)|информация в примере) на "
+                                     r"\d{1,2}[./-]\d{1,2}[./-]\d{4}\.?$", sent)[0]
+                    out.add("facts", "condition", _bare(value), [sent], page, "restriction")
                     continue
                 if _GUARANTEE_RE.search(sent) or (guarantee_page and ln.source == "block" and len(_words(sent)) >= 4):
                     for part in _guarantee_parts(sent):
@@ -1034,7 +1104,8 @@ def _rule_facts(pages: list[Page], used: set[str], out: Facts):
                     ident = re.search(r"(?i)(ГОСТ\s*[\d.\-]+|ISO\s*[\d:]+|СРО)", sent)
                     key = "license|" + (re.sub(r"\s", "", ident.group(1)).upper() if ident else
                                         " ".join(sorted(stem_key(sent))))
-                    out.add("facts", "license", _bare(sent), [sent], page, "license", key=key)
+                    value = re.sub(r"(?i)^(?:компания|организация|предприятие)\s+является\s+", "", _bare(sent))
+                    out.add("facts", "license", value, [sent], page, "license", key=key)
                     continue
                 m = _ACHIEVEMENT_RE.search(sent)
                 if m and sent not in used:

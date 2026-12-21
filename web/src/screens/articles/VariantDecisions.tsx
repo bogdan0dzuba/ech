@@ -48,7 +48,7 @@ function VariantDecision({ article, variant, held, onDone, onRefresh, onDeclined
   const owner = isOwner(me) && !me.support;
   const name = CHANNEL[variant.channel] ?? variant.channel;
   const status: Record<string, string> = {
-    pending: "Ожидает публикации", publishing: "Отправка началась", published: "Опубликован",
+    pending: variant.approved ? "Ожидает публикации" : "На согласовании", publishing: "Отправка началась", published: "Опубликован",
     unknown: "Нужна сверка", failed: "Ошибка публикации",
   };
 

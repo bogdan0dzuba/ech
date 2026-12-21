@@ -142,16 +142,22 @@ def _ymyl(db: Session, cid, plan: dict) -> tuple[dict, list]:
     topics = [{"key": r["key"], "query": r["primary_query"], "ymyl": cards.get(r["key"], {}).get("ymyl", "нет"),
                "ymyl_source": cards.get(r["key"], {}).get("ymyl_source", "default"),
                "client_note": (notes.get(r["key"]) or {}).get("text")} for r in prep["rows"]]
-    dropped = sum(1 for x in prep["skipped"] if x.get("kind") == "topic_set")
+    # темы сверх оплаченного остатка в число готовых и отсеянных не входят: о них отдельная фраза
+    limited = sum(1 for x in prep["skipped"] if x.get("kind") == "delivery_limit")
+    limit_note = " Тем сверх оплаченного остатка, в передачу не входят: %d." % limited if limited else ""
+    # часть новых тем отсеяна выгрузкой: молча готов шаг не бывает, иначе согласованная тема не будет написана и никто
+    # об этом не узнает (приемка PR #833, С4)
+    dropped = gen.dropped_topics(prep)
     if dropped:
-        note = ("Отсеяно %d из %d тем плана (похоже на ПДн, короткий актив, пустой запрос или нет slug; причины в ручной "
-                "выгрузке): исправьте набор тем." % (dropped, len(plan["topics"])))
-        return _step("ymyl", False, "admin", note, "topics_input", code="topics_dropped"), topics
+        note = ("К передаче автору готова только часть плана. Тем готово к передаче: %d. Отсеяно %d из %d новых тем плана "
+                "(похоже на ПДн, короткий актив, пустой запрос или нет slug; причины в ручной выгрузке): исправьте "
+                "набор тем." % (len(topics), dropped, len(topics) + dropped))
+        return _step("ymyl", False, "admin", note + limit_note, "topics_input", code="topics_dropped"), topics
     text = "План готов к передаче на подготовку статей."
     if any(t["ymyl"] != "нет" for t in topics):
         text = ("Для тем с особыми требованиями в брифе нужна строка «Специалист: <роль>», иначе генератор их "
                  "пропустит.")
-    return _step("ymyl", True, text=text), topics
+    return _step("ymyl", True, text=text + limit_note), topics
 
 
 def build(db: Session, cid, view: dict) -> dict:

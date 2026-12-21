@@ -328,6 +328,28 @@ def test_plan_without_named_ymyl_is_given_with_defaults(web, db, gw, monkeypatch
     assert [x.split("\t")[7] for x in rows] == ["нет", "нет"]
 
 
+def test_partial_plan_gives_only_eligible_new_topics(web, db, gw, monkeypatch):
+    from test_strategy_api import t
+    from test_strategy_steps import steps, view
+
+    boss, cid = ready(web, db, gw, monkeypatch, t("кухонный уголок", demand=3000),
+                      t("шкаф купе на заказ", asset="таблица"), t("столы", asset="таблица"), t("диваны с доставкой"))
+    out = run(db)
+    item = item_of(out)
+    plan = item["files"]["plan.tsv"]
+    assert "кухонный уголок" in plan and "шкаф купе" not in plan and "столы" not in plan and "диваны" not in plan
+    assert out["counts"]["plan_topics_dropped"] == 1  # один частичный план, а не число отсеянных тем
+    step = steps(view(boss, cid))["ymyl"]
+    assert not step["done"] and step["code"] == "topics_dropped" and step["action"] == "topics_input"
+    assert "готова только часть плана. Тем готово к передаче: 1." in step["text"]
+    assert "Отсеяно 2 из 3 новых тем плана" in step["text"]
+    repeated = run(db, manifest_of(item))
+    assert not repeated["items"] and "plan_topics_dropped" not in repeated["counts"]
+    # решение сборного PR, п. (6): клиент видит «передан», исправление набора остается за командой
+    assert gen_state(web)["state"] == "handed"
+    assert steps(view(boss, cid))["ymyl"]["code"] == "topics_dropped"
+
+
 def test_legacy_card_preserves_explicit_sensitive_ymyl(web, db, gw, monkeypatch):
     boss, cid = ready(web, db, gw, monkeypatch)
     give_ymyl(db, cid, "медицина")
@@ -521,7 +543,7 @@ def test_main_refuses_bad_arguments_and_manifest(tmp_path, capsys):
 
 def test_every_count_key_is_whitelisted():
     for k in ("file_brief_public", "file_site_pages", "file_plan", "plan_ymyl_missing", "blocked", "too_large",
-              "deferred_size", "plan_stale_brief"):
+              "deferred_size", "plan_stale_brief", "plan_topics_dropped"):
         assert ci.COUNT_KEY.fullmatch(k)
     for code in list(gen.MESSAGES) + list(brief_mod.BriefError.__dict__.get("codes", [])):
         assert ci.COUNT_KEY.fullmatch("plan_" + code), code

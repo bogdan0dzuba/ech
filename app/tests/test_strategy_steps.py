@@ -241,3 +241,18 @@ def test_partly_filtered_plan_is_not_silently_ready(web, db, gw, monkeypatch):
     s = steps(v)["ymyl"]
     assert (s["done"], s["who"], s["action"]) == (False, "admin", "topics_input") and v["current"] == "ymyl"
     assert "Отсеяно 1 из 2 тем плана" in s["text"] and "набор тем" in s["text"]
+    assert "К передаче автору готова только часть плана" in s["text"]
+
+
+def test_partial_plan_denominator_excludes_updates_and_written(web, db, gw, monkeypatch):
+    boss, cid = ready(web, db, gw, monkeypatch, t("кухонный уголок", demand=3000),
+                      t("шкаф купе на заказ", asset="таблица"), t("диваны с доставкой"),
+                      t("столы деревянные на заказ", asset="калькулятор расхода"))
+    rows = boss.get(gen_url(cid)).json()["topics"]
+    assert len(rows) == 2
+    make_article(db, db.get(Client, cid), title="Статья", slug=rows[0]["slug"])
+    v = view(boss, cid)
+    assert len(v["plan_topics"]) == 1
+    s = steps(v)["ymyl"]
+    assert "Отсеяно 1 из 2" in s["text"] and s["action"] == "ymyl"
+    assert "готова только часть" not in s["text"]

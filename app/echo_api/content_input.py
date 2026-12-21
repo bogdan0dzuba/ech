@@ -125,6 +125,8 @@ def _plan_file(db: Session, client: Client, brief_sha: str, have: str | None, co
     given = {r["key"]: (cards.get(r["key"]) or {}).get("ymyl") for r in prep["rows"]}
     try:
         ymyl = gen.check_ymyl(prep["rows"], given)
+        if have != prep["plan"]["plan_sha"] and gen.dropped_topics(prep):
+            counts["plan_topics_dropped"] += 1  # один частичный план при подготовке, до записи файлов
     except gen.GenerationError as exc:
         counts["plan_" + exc.code] += 1
         if stale:

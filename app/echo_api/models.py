@@ -1019,10 +1019,7 @@ class StrategyTopicReview(Base):
 
 
 class StrategyTopicYmyl(Base):
-    """Тематика ymyl темы, названная человеком Echo AI (PR #833, миграция 0078; решения 119 п. 3 и 734 п. 3: сервер ее
-    не угадывает). По ключу темы и облачному брифу плана (`brief_sha`): тема с тем же ключом в следующем плане под
-    тем же брифом получает ее снова; после смены брифа значение не действует (approved_plan отдает его как
-    `ymyl_prev`, человек подтверждает). План месяца для генерации несет ее в карточке темы."""
+    """Категория ymyl, названная человеком Echo AI. Действует по ключу темы и после смены брифа."""
 
     __tablename__ = "strategy_topic_ymyl"
     __table_args__ = (
@@ -1035,7 +1032,7 @@ class StrategyTopicYmyl(Base):
     site_id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True)
     topic_key: Mapped[str] = mapped_column(String(200), primary_key=True)
     ymyl: Mapped[str] = mapped_column(String(16))
-    # облачный бриф плана, при котором ymyl назван: под другим брифом значение не действует, человек подтверждает его
+    # облачный бриф плана, при котором категория названа
     brief_sha: Mapped[str] = mapped_column(String(64))
     decided_at: Mapped[datetime] = _ts(default=now)
     decided_by: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("app_user.id", ondelete="SET NULL"), nullable=True)
@@ -1809,6 +1806,35 @@ class PlatformAuditLog(Base):
     object_id: Mapped[str] = mapped_column(String(64), default="")
     detail: Mapped[dict] = mapped_column(JSON().with_variant(JSONB(), "postgresql"), default=dict)
     created_at: Mapped[datetime] = _ts(default=now)
+
+
+class TeamAlertChat(Base):
+    """Чат оповещений команды Echo AI (решение 1228, миграция 0103, docs/TELEGRAM-NOTIFY.md).
+
+    Одна строка `team`. Суперадмин в админке получает одноразовый код (в базе только sha256, срок 30 минут), пишет боту
+    `/start team-<код>`, и webhook записывает id чата сюда: искать id вручную и класть его в
+    TELEGRAM_ALERT_CHAT_ID не нужно. echo_api.alerts берет чат отсюда, а если не привязан, из окружения.
+    Клиентского здесь нет.
+    """
+
+    __tablename__ = "team_alert_chat"
+    __table_args__ = (
+        CheckConstraint("name = 'team'", name="ck_team_alert_chat_name"),
+        CheckConstraint("chat_type IS NULL OR chat_type IN ('private', 'group', 'supergroup')",
+                        name="ck_team_alert_chat_type"),
+        CheckConstraint("(tg_chat_id IS NULL) = (chat_type IS NULL) AND (tg_chat_id IS NULL) = (linked_at IS NULL)",
+                        name="ck_team_alert_chat_linked"),
+        CheckConstraint("(code_sha256 IS NULL) = (code_expires_at IS NULL)", name="ck_team_alert_chat_code"),
+    )
+    name: Mapped[str] = mapped_column(String(16), primary_key=True)
+    code_sha256: Mapped[bytes | None] = mapped_column(LargeBinary, nullable=True)
+    code_expires_at: Mapped[datetime | None] = _ts(nullable=True)
+    tg_chat_id: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    chat_type: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    linked_at: Mapped[datetime | None] = _ts(nullable=True)
+    updated_by: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("app_user.id", ondelete="SET NULL"),
+                                                         nullable=True)
+    updated_at: Mapped[datetime] = _ts(default=now)
 
 
 class AccessGrant(Base):

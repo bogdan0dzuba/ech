@@ -258,7 +258,8 @@ def test_preview_does_not_write_journal(web, db, gw, monkeypatch):
 
 def test_failed_export_leaves_no_journal(web, db, gw, monkeypatch):
     boss, cid = ready(web, db, gw, monkeypatch)
-    r = boss.post(url(cid), json={"ymyl": {}, "plan_sha": boss.get(url(cid)).json()["plan_sha"]}, headers=H)
+    view = boss.get(url(cid)).json()
+    r = boss.post(url(cid), json={"ymyl": {view["topics"][0]["key"]: "здоровье"}, "plan_sha": view["plan_sha"]}, headers=H)
     assert r.status_code == 422
     assert db.scalar(select(text("count(*)")).select_from(BriefExport)) == 0
     db.expire_all()
@@ -290,7 +291,7 @@ def test_archive_function_is_pure():
 
 # ---------- ymyl ----------
 
-def test_ymyl_is_required_per_topic_and_never_guessed(web, db, gw, monkeypatch):
+def test_ymyl_defaults_per_topic_and_validates_explicit_values(web, db, gw, monkeypatch):
     boss, cid = ready(web, db, gw, monkeypatch)
     view = boss.get(url(cid)).json()
     keys = [x["key"] for x in view["topics"]]
@@ -299,25 +300,24 @@ def test_ymyl_is_required_per_topic_and_never_guessed(web, db, gw, monkeypatch):
     def post(ymyl):
         return boss.post(url(cid), json={"ymyl": ymyl, "plan_sha": P}, headers=H)
 
+    def values(response):
+        plan = files_of(response)["content/shop-ru/plan.tsv"].decode().splitlines()
+        return [x.split("\t")[7] for x in plan[1:]]
+
     assert len(keys) == 2
-    r = boss.post(url(cid), json={"plan_sha": P}, headers=H)
-    assert r.status_code == 422 and r.json()["error"] == "ymyl_missing" and r.json()["index"] == 0
-    assert "ymyl" in r.json()["message"] and r.json()["query"] == view["topics"][0]["primary_query"]
-    r = post({keys[0]: "нет"})  # у второй темы значения нет
-    assert (r.status_code, r.json()["error"], r.json()["index"]) == (422, "ymyl_missing", 1)
+    assert values(boss.post(url(cid), json={"plan_sha": P}, headers=H)) == ["нет", "нет"]
+    assert values(post({})) == ["нет", "нет"]
+    assert values(post({keys[0]: "финансы"})) == ["финансы", "нет"]
     r = post({keys[0]: "нет", keys[1]: "здоровье"})
     assert (r.status_code, r.json()["error"], r.json()["index"]) == (422, "ymyl_bad", 1)
-    for bad in ("нет\t", "нет\nx", " нет", "НЕТ", "финансы\tнет"):
+    for bad in ("нет\t", "нет\nх", " нет", "НЕТ", "финансы\tнет"):
         assert post({k: bad for k in keys}).json()["error"] == "ymyl_bad", bad
-    for bad in ({k: 1 for k in keys}, {k: None for k in keys}, [["a", "b"]]):
+    for bad in ({k: 1 for k in keys}, [["a", "b"]]):
         assert post(bad).status_code == 422
-    r = post({keys[0]: "нет", keys[1]: "финансы", "zzz": "нет", "../x": "право"})  # лишние ключи строк не добавляют
-    assert r.status_code == 200
-    plan = files_of(r)["content/shop-ru/plan.tsv"].decode().splitlines()
-    assert [x.split("\t")[7] for x in plan[1:]] == ["нет", "финансы"]
+    assert values(post({keys[0]: "нет", keys[1]: "финансы", "zzz": "нет", "../x": "право"})) == ["нет", "финансы"]
     assert boss.post(url(cid), json={"ymyl": "нет", "plan_sha": P}, headers=H).status_code == 422
     assert boss.post(url(cid), json={"other": 1, "plan_sha": P}, headers=H).status_code == 422
-    assert boss.post(url(cid), json={"ymyl": {}}, headers=H).status_code == 422  # plan_sha обязателен
+    assert boss.post(url(cid), json={"ymyl": {}}, headers=H).status_code == 422
 
 
 # ---------- отказы ----------

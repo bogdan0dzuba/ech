@@ -16,7 +16,7 @@ TABLES = (
     "access_invite_provider, access_invite, "
     "audit_proposal, sales_event, "
     "audit_hit, audit_report, notify_tg_update, notify_report_message, notify_message, notify_link_code, notify_chat, "
-    "publisher_guard, "
+    "publisher_guard, team_alert_chat, "
     "email_challenge, password_attempt, user_password, admin_access, access_grant, platform_setting, "
     "platform_audit_log, platform_secret, "
     "wp_credential, repo_blob_approval, repo_access, tg_channel, publication, article_variant, article_media, article, "

@@ -101,6 +101,8 @@ import {
   type Me,
   type Project,
   type NotifyBot,
+  type TeamAlertChat,
+  type TeamAlertCode,
   type NotifyChat,
   type NotifyChatPatch,
   type NotifyCode,
@@ -298,6 +300,8 @@ interface State {
   signup: Omit<SignupSettings, "fresh_until">;
   /** Бот Telegram: настроен ли, имя и маска токена (сам токен в демо нигде не хранится). */
   notifyBot: { bot: string; key_hint: string; status: NotifyBot["status"]; updated_at: string } | null;
+  /** Чат оповещений команды (демо): привязан ли и сколько раз после выдачи кода опрошено состояние (после двух «привязался»). */
+  teamAlert?: { linked_at: string | null; polls: number | null };
   notifyChats: NotifyChat[];
   /** Выданный код: через два обновления списка демо «привязывает» чат. */
   notifyPending: { purpose: NotifyPurpose; polls: number } | null;
@@ -874,13 +878,12 @@ let demoAdminStrategy: AdminStrategyTopics = {
   },
   steps: [],
   current: null,
-  plan_topics: [{ key: "kuhonnyj-ugolok", query: "кухонный уголок", ymyl: null }],
+  plan_topics: [{ key: "kuhonnyj-ugolok", query: "кухонный уголок", ymyl: "нет", ymyl_source: "default" }],
 };
 
 /** Шаги экрана «Стратегия» в демо (PR #833): тот же порядок и смысл, что у сервера (strategy_steps.py), проще расчет. */
 function withDemoSteps(v: AdminStrategyTopics): AdminStrategyTopics {
   const left = v.review.topics.filter((t) => t.rule_decision === "check" && !t.review).length;
-  const noYmyl = v.plan_topics.filter((t) => !t.ymyl).length;
   const raw: Omit<AdminStrategyStep, "state">[] = [
     v.month_articles_source === "none"
       ? { key: "tariff", title: "Тариф и объем", done: false, who: "admin", text: "Нет тарифа: план не строится. Тариф назначает раздел «Финансы».", action: "month_override", at: null }
@@ -894,9 +897,7 @@ function withDemoSteps(v: AdminStrategyTopics): AdminStrategyTopics {
       ? { key: "review", title: "Темы «нужна проверка»", done: false, who: "admin", text: `Тем без решения: ${left}. Решите по каждой ниже.`, action: "review", at: null }
       : { key: "review", title: "Темы «нужна проверка»", done: true, who: null, text: "По всем темам «нужна проверка» есть решение.", action: null, at: null },
     { key: "plan", title: "План месяца согласован клиентом", done: true, who: null, text: "План версии 1 согласован.", action: null, at: null },
-    noYmyl
-      ? { key: "ymyl", title: "Тематика ymyl тем плана", done: false, who: "admin", text: `Тем без ymyl: ${noYmyl}. Назовите по брифу клиента ниже.`, action: "ymyl", at: null }
-      : { key: "ymyl", title: "Тематика ymyl тем плана", done: true, who: null, text: "ymyl назван у всех тем.", action: null, at: null },
+    { key: "ymyl", title: "Передача плана в генерацию", done: true, who: null, text: "Темы готовы к передаче в генерацию.", action: null, at: null },
   ];
   const current = raw.find((x) => !x.done)?.key ?? null;
   return { ...v, current, steps: raw.map((x) => ({ ...x, state: x.done ? "done" : x.key === current ? "current" : "pending" })) };
@@ -3985,7 +3986,7 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       await delay(100);
       if (ymyl !== null && !["нет", "медицина", "право", "финансы", "безопасность"].includes(ymyl)) throw new ApiRequestError("bad_ymyl", 422);
       if (!demoAdminStrategy.plan_topics.some((t) => t.key === key)) throw new ApiRequestError("topic_not_found", 404);
-      demoAdminStrategy = { ...demoAdminStrategy, plan_topics: demoAdminStrategy.plan_topics.map((t) => (t.key === key ? { ...t, ymyl } : t)) };
+      demoAdminStrategy = { ...demoAdminStrategy, plan_topics: demoAdminStrategy.plan_topics.map((t) => (t.key === key ? { ...t, ymyl: ymyl ?? "нет", ymyl_source: ymyl === null ? "default" : "explicit" } : t)) };
       return withDemoSteps(demoAdminStrategy);
     },
     async setClientStrategyMonth(_id: string, value: number | null, reason?: string): Promise<AdminStrategyTopics> {
@@ -4337,6 +4338,53 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       needFresh();
       await delay(250);
       state.notifyBot = null;
+      save();
+    },
+    async getTeamAlertChat(): Promise<TeamAlertChat> {
+      needAdmin();
+      await delay(150);
+      const t = (state.teamAlert ??= { linked_at: null, polls: null });
+      if (t.polls !== null && t.linked_at === null) {
+        t.polls += 1;
+        if (t.polls >= 3) {
+          t.linked_at = new Date().toISOString();
+          t.polls = null;
+          save();
+        }
+      }
+      const linked = t.linked_at !== null;
+      return {
+        linked,
+        chat_type: linked ? "private" : null,
+        linked_at: t.linked_at,
+        code_pending: t.polls !== null && !linked,
+        code_expires_at: t.polls !== null && !linked ? new Date(Date.now() + 25 * 60_000).toISOString() : null,
+        env_fallback: false,
+      };
+    },
+    async issueTeamAlertCode(): Promise<TeamAlertCode> {
+      needFresh();
+      await delay(250);
+      if (!state.notifyBot) throw new ApiRequestError("not_configured", 409);
+      const t = (state.teamAlert ??= { linked_at: null, polls: null });
+      t.polls = 0;
+      save();
+      return {
+        link: "https://t.me/echo_demo_bot?start=team-demo",
+        group_link: "https://t.me/echo_demo_bot?startgroup=team-demo",
+        expires_at: new Date(Date.now() + 30 * 60_000).toISOString(),
+      };
+    },
+    async testTeamAlertChat() {
+      needFresh();
+      await delay(300);
+      if (!state.teamAlert?.linked_at) throw new ApiRequestError("not_linked", 409);
+      return { sent: true };
+    },
+    async unlinkTeamAlertChat() {
+      needFresh();
+      await delay(200);
+      state.teamAlert = { linked_at: null, polls: null };
       save();
     },
     async notifyOverview(): Promise<NotifyOverview> {

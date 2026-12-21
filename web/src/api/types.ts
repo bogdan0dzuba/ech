@@ -950,6 +950,24 @@ export interface NotifyBot {
   webhook: NotifyBotWebhook | null;
 }
 
+/** Админка: чат оповещений команды (решение 1228). Id чата и кода в ответах нет: тип чата и время. */
+export interface TeamAlertChat {
+  linked: boolean;
+  chat_type: "private" | "group" | "supergroup" | null;
+  linked_at: string | null;
+  /** Выдан код, который еще не погашен и не истек. */
+  code_pending: boolean;
+  code_expires_at: string | null;
+  /** Задан старый ручной TELEGRAM_ALERT_CHAT_ID на сервере (запасной путь). */
+  env_fallback: boolean;
+}
+/** Ссылки со вшитым одноразовым кодом: показывать только как кнопки, текстом код не выводить. */
+export interface TeamAlertCode {
+  link: string;
+  group_link: string;
+  expires_at: string;
+}
+
 /** Кабинет: уведомления клиенту в Telegram (docs/TELEGRAM-NOTIFY.md, раздел «API кабинета»). Только владелец клиента. */
 export type NotifyFrequency = "daily1" | "daily2" | "daily3" | "weekly";
 export type NotifyKind = "published" | "awaiting" | "connections" | "weekly_report" | "positions";
@@ -3726,6 +3744,14 @@ export interface Api {
   setNotifyBotToken(token: string): Promise<NotifyBot>;
   /** DELETE /api/admin/telegram-bot: только super_admin со свежим входом. */
   removeNotifyBot(): Promise<void>;
+  /** GET /api/admin/telegram-bot/team-chat (раздел «Ключи ИИ»): привязан ли чат оповещений команды. */
+  getTeamAlertChat(): Promise<TeamAlertChat>;
+  /** POST /api/admin/telegram-bot/team-chat/code: только super_admin со свежим входом; код на 30 минут. */
+  issueTeamAlertCode(): Promise<TeamAlertCode>;
+  /** POST /api/admin/telegram-bot/team-chat/test: пробное сообщение в привязанный чат; sent=false: Telegram не принял. */
+  testTeamAlertChat(): Promise<{ sent: boolean }>;
+  /** DELETE /api/admin/telegram-bot/team-chat: отвязать чат. */
+  unlinkTeamAlertChat(): Promise<void>;
   /** GET /api/notify/telegram (владелец клиента). */
   notifyOverview(): Promise<NotifyOverview>;
   /** POST /api/notify/telegram/codes: одноразовый код привязки (30 минут). */
@@ -4194,8 +4220,8 @@ export interface AdminStrategyTopics {
   steps: AdminStrategyStep[];
   /** Ключ текущего шага (первый неготовый) или null, если готово все. */
   current: string | null;
-  /** Темы согласованного плана, которые уходят в генерацию, и ymyl, названный человеком (null: не назван). ymyl_prev: названо под прежним брифом, не действует, ждет подтверждения. */
-  plan_topics: { key: string; query: string; ymyl: string | null; ymyl_prev?: string | null; client_note?: string | null }[];
+  /** Темы согласованного плана для генерации и категория. ymyl_source различает значение по умолчанию и явную отметку. ymyl_prev оставлено для совместимости со старым сервером. */
+  plan_topics: { key: string; query: string; ymyl: string | null; ymyl_prev?: string | null; ymyl_source?: "default" | "explicit"; client_note?: string | null }[];
 }
 
 export interface AdminStrategyStep {
@@ -4236,8 +4262,8 @@ export interface GenerationInputPreview {
   slug_auto?: string | null;
   /** Причина, по которой выгрузить нельзя (код и текст с сервера), или null. */
   blocked: { code: string; message: string } | null;
-  /** ymyl: названный на экране «Стратегия» (PR #833), подставляется в выгрузку; null: не назван. */
-  topics: { key: string; slug: string; primary_query: string; decision: string; closest: string; demand: string; ymyl?: string | null }[];
+  /** Категория для выгрузки и ее источник. Без отметки используется «нет». */
+  topics: { key: string; slug: string; primary_query: string; decision: string; closest: string; demand: string; ymyl?: string | null; ymyl_source?: "default" | "explicit" }[];
   skipped: { key: string; query: string; reason: string }[];
   /** sha256 согласованного плана из просмотра: уходит в POST, другой план: 409 stale. */
   plan_sha: string;

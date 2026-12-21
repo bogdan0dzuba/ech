@@ -413,17 +413,23 @@ def waiting_ids(db: Session, limit: int = SWEEP_BATCH) -> list:
     """Клиенты, у которых первая диагностика сохраненного адреса еще не запускалась (waiting): строки плана нет, она
     относится к другому адресу или запуск оборван без результата. Полностью остановленные (service_hold FULL: удаление,
     отключенный сайт) не берутся. Сначала те, у кого строки нет, затем по давности прошлого запуска: клиент, которого
-    проход взял и не смог запустить (рано, домен занят), не держит голову очереди вечно."""
+    проход взял и не смог запустить (рано, домен занят), не держит голову очереди вечно. Оставшиеся места
+    доступны сайтам с готовой диагностикой, для которых еще нужна подготовка профиля компании."""
     q = (select(Site.client_id).outerjoin(SitePlan, SitePlan.client_id == Site.client_id)
          .where((SitePlan.client_id.is_(None)) | (SitePlan.site_url != Site.url) | _orphan(),
                 service_hold.not_held(Site.client_id, service_hold.FULL))
          .order_by(SitePlan.started_at.asc().nulls_first(), Site.client_id))
-    result = []
-    for cid in db.scalars(q.execution_options(yield_per=SWEEP_BATCH)):
-        if len(result) >= limit:
-            break
-        if not work_access.enforcing() or work_access.allows(db, cid, "diagnostics"):
-            result.append(cid)
+    enforcing = work_access.enforcing()
+    if not enforcing:
+        result = list(db.scalars(q.limit(limit)))
+    else:
+        # Неоплаченные сайты в начале очереди не должны вытеснять оплаченные из первых limit мест.
+        result = []
+        for cid in db.scalars(q.execution_options(yield_per=SWEEP_BATCH)):
+            if len(result) >= limit:
+                break
+            if work_access.allows(db, cid, "diagnostics"):
+                result.append(cid)
     if len(result) >= limit:
         return result
     # Включение профиля для уже проверенного сайта не меняет строку плана.
@@ -440,7 +446,7 @@ def waiting_ids(db: Session, limit: int = SWEEP_BATCH) -> list:
     for site in db.scalars(sites.order_by(Site.client_id).execution_options(yield_per=SWEEP_BATCH)):
         if len(result) >= limit:
             break
-        if ((not work_access.enforcing() or work_access.allows(db, site.client_id, "diagnostics"))
+        if ((not enforcing or work_access.allows(db, site.client_id, "diagnostics"))
                 and company_profile_service.needs_run(db, site.client_id, site)):
             result.append(site.client_id)
     return result

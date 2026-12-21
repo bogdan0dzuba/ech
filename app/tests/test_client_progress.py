@@ -296,3 +296,14 @@ def test_data_step_knows_no_visits_and_tech_error():
     assert step["code"] == "visits_delayed" and step["done"]
     step = cp._data("analytics_connected", src(webmaster="error"))  # noqa: SLF001
     assert step["code"] == "tech_error_webmaster" and step["who"] == "team"
+
+
+def test_complete_brief_waits_for_project_owner_until_version_approved(web, db, gw, monkeypatch):
+    boss, cid = ready(web, db, gw, monkeypatch, with_brief=False)
+    first = steps(card(boss, cid)["progress"])["company"]
+    assert (first["code"], first["who"]) == ("not_approved", "client")
+    assert "О компании" in first["text"]
+    public = web.get("/api/brief/public").json()
+    response = web.post("/api/brief/public/approve", json={"sha": public["full_sha"]}, headers=H)
+    assert response.status_code == 200
+    assert steps(card(boss, cid)["progress"])["company"]["state"] == "done"

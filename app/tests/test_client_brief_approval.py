@@ -5,7 +5,7 @@ from fastapi.testclient import TestClient
 from helpers import ORIGIN, sign_in
 from sqlalchemy import select
 
-from echo_api import brief
+from echo_api import brief, client_progress, generation_input, strategy_steps
 from echo_api import yandex_oauth as y
 from echo_api.main import app
 from echo_api.models import AuditLog, Brief, Client, CompanyProfileDraft, Membership, now
@@ -112,3 +112,18 @@ def test_support_cannot_approve(web, db, gw, monkeypatch):
     r = approve(web, sha)
     assert (r.status_code, r.json()) == (403, {"error": "support_read_only"})
     assert not owner.get(PATH).json()["approved"]
+
+
+def test_pending_approval_points_to_project_owner(web, db, gw):
+    sign_in(web)
+    save(web, FULL)
+    cid = uuid.UUID(web.get("/api/me").json()["client"]["id"])
+    step = strategy_steps._brief(db, cid)
+    assert (step["code"], step["who"], step["action"]) == ("not_approved", "client", None)
+    assert "О компании" in step["text"] and "Команда также" in step["text"]
+    progress = client_progress._company(step)
+    assert progress["who"] == "client" and progress["text"] == step["text"]
+    assert "О компании" in generation_input.MESSAGES["not_approved_brief"]
+    assert approve(web, web.get(PATH).json()["full_sha"]).status_code == 200
+    db.expire_all()
+    assert strategy_steps._brief(db, cid)["done"]

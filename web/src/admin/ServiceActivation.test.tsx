@@ -65,14 +65,14 @@ describe("Обслуживание сайта", () => {
   });
 
   it("без оплаты не включает публикацию", async () => {
-    panel({ getServiceActivation: vi.fn().mockResolvedValue({ ...activation, eligible: false, reason: "Ожидается оплата." }) });
+    panel({ getServiceActivation: vi.fn().mockResolvedValue({ ...activation, eligible: false, reason: "payment_required" }) });
     await userEvent.selectOptions(await screen.findByLabelText("Сайт клиента"), "s1");
-    expect(screen.getByText("Ожидается оплата.")).toBeTruthy();
+    expect(screen.getByText("Для публикации нужна подтвержденная оплата за текущий период.")).toBeTruthy();
     expect((screen.getByRole("button", { name: "Включить автопубликацию" }) as HTMLButtonElement).disabled).toBe(true);
   });
 
   it("позволяет выключить разрешение при ожидании оплаты", async () => {
-    const api = panel({ getServiceActivation: vi.fn().mockResolvedValue({ ...activation, site_id: "s2", enabled: true, eligible: false, reason: "Ожидается оплата." }) });
+    const api = panel({ getServiceActivation: vi.fn().mockResolvedValue({ ...activation, site_id: "s2", enabled: true, eligible: false, reason: "payment_required" }) });
     expect(await screen.findByText("Разрешение включено, публикация ожидает")).toBeTruthy();
     await userEvent.click(screen.getByRole("button", { name: "Выключить автопубликацию" }));
     expect(api.setServiceActivation).toHaveBeenCalledWith("c1", { site_id: "s2", site_url: "https://two.example", package_id: "k1", enabled: false });

@@ -127,7 +127,7 @@ export default function ServiceActivationPanel({ clientId, name, onClose }: { cl
           </>
         )}
         <p className="small muted">Одна готовая статья в день. Публикация начинается без согласования с клиентом в пределах срока оплаченного пакета.</p>
-        {!activation.eligible && activation.reason && <p className="small">{activation.reason}</p>}
+        {!activation.eligible && activation.reason && <p className="small">{SERVICE_ERRORS[activation.reason] ?? "Условия публикации не выполнены. Обновите карточку."}</p>}
         {activation.enabled && activation.site_id && activation.package_id ? (
           <button className="btn danger sm" disabled={busy} onClick={() => void run(() => api.setServiceActivation(clientId, { site_id: activation.site_id!, site_url: activation.sites.find((s) => s.id === activation.site_id)?.url ?? "", package_id: activation.package_id!, enabled: false }), "Автопубликация выключена.")}>Выключить автопубликацию</button>
         ) : (

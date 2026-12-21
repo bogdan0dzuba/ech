@@ -124,3 +124,39 @@ def test_awaiting_site_blocks_next_even_after_day(db, monkeypatch):
     platform = Platform()
     publisher(Source(site=FakeChannel(platform)), clock).run_once()
     assert platform.calls == 0
+
+
+@pytest.mark.parametrize("change", ["package", "site_url"])
+def test_old_service_approval_cannot_send_under_new_activation(db, monkeypatch, change):
+    from echo_api.publishing import service_publication
+    from echo_api.publishing.publisher import RunReport
+
+    cid = make_client(db)
+    activate(db, monkeypatch, cid)
+    aid = imp(db, cid).article_id
+    platform = Platform()
+    channel = FakeChannel(platform)
+    worker = publisher(Source(site=channel), FakeClock())
+    claim = worker.claim(cid, {"site": channel}, RunReport())
+    assert claim and claim.service_authorized
+    activation = db.get(service_activation.ServiceActivation, cid)
+    if change == "package":
+        pkg = db.get(ServicePackage, activation.package_id)
+        pkg.closed_at, pkg.closed_reason = T0, "replaced"
+        db.flush()
+        replacement = ServicePackage(client_id=cid, plan_title="Новый", articles_per_month=30,
+                                     term_months=1, started_on=T0.date(), kind="paid")
+        db.add(replacement)
+        db.flush()
+        assert not service_publication.enabled(db, cid)
+        activation.package_id = replacement.id
+    else:
+        site = db.get(Site, activation.site_id)
+        site.url = "https://new.example"
+        db.flush()
+        assert not service_publication.enabled(db, cid)
+        activation.site_url = site.url
+    db.commit()
+    assert not service_publication.authorized(db, db.get(Article, aid), T0)
+    worker.publish_claimed(claim, channel, RunReport())
+    assert platform.calls == 0 and pub(db, aid).status == "pending"

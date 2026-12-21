@@ -912,7 +912,7 @@ export const scenarios = {
     await shot("15-member-connect");
     await go("/settings");
     await openSetting(page, "connections");
-    await page.getByText(/меняет только владелец клиента/).waitFor();
+    await page.getByText("Подключение Яндекса меняет только владелец клиента.", { exact: true }).waitFor();
     check((await page.getByRole("button", { name: "Отозвать доступ" }).count()) === 0, "не владелец не видит «Отозвать доступ»");
     check((await page.getByRole("button", { name: "Подключить Метрику и Вебмастер" }).count()) === 0, "не владелец не видит «Подключить»");
   },
@@ -1482,7 +1482,7 @@ export const scenarios = {
   async mySitesSettings({ page, check, go, start, noOverflow, noYo, shot }) {
     // Только демонстрационный API в браузере. Сценарий запускается для компьютера и телефона.
     await start("connected", "/settings");
-      await openSetting(page, "my-sites");
+    await openSetting(page, "my-sites");
     const origin = new URL(page.url()).origin;
     const localOnly = (route) => new URL(route.request().url()).origin === origin ? route.continue() : route.abort();
     await page.route("**/*", localOnly);

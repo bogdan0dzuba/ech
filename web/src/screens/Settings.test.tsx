@@ -59,6 +59,20 @@ async function show(me: Me, path = "/settings", over: Record<string, unknown> = 
 }
 
 describe("настройки: способы входа", () => {
+  it("по ссылке из обзора раскрывает способы входа и прокручивает к ним", async () => {
+    const original = HTMLElement.prototype.scrollIntoView;
+    const scroll = vi.fn();
+    HTMLElement.prototype.scrollIntoView = scroll;
+    try {
+      await show(yandexUser, "/settings#login-methods");
+      const target = document.getElementById("login-methods")!;
+      expect(target.closest("details")?.open).toBe(true);
+      await waitFor(() => expect(scroll.mock.contexts).toContain(target));
+    } finally {
+      HTMLElement.prototype.scrollIntoView = original;
+    }
+  });
+
   beforeEach(() => {
     assign.mockReset();
     Object.defineProperty(window, "location", { value: { ...window.location, assign }, writable: true });

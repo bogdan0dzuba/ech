@@ -47,7 +47,7 @@ export default function Settings() {
   const owner = isOwner(me);
   // Возврат с привязки Яндекс ID: ?linked=yandex или ?link_error=<код>. Читаем один раз и убираем из адреса.
   const [params, setParams] = useSearchParams();
-  const { hash } = useLocation();
+  const { hash, key } = useLocation();
   useEffect(() => {
     if (!hash) return;
     const target = document.getElementById(hash.slice(1))
@@ -61,7 +61,11 @@ export default function Settings() {
         parent = parent.parentElement;
       }
     }
-  }, [hash]);
+    if (!target) return;
+    // Оболочка после смены маршрута прокручивает страницу в начало.
+    const frame = requestAnimationFrame(() => target.scrollIntoView?.({ block: "center" }));
+    return () => cancelAnimationFrame(frame);
+  }, [hash, key]);
   // При отказе слияния аккаунтов подсказываем про Google, только если Google в кабинете есть.
   const googleHint = googleVisible(me);
   const [notice, setNotice] = useState<{ ok: boolean; text: string } | null>(null);

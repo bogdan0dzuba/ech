@@ -14,7 +14,8 @@
 - вход (бриф и страницы) выдается вместе, когда у клиента есть хотя бы одна своя страница: пустой список дал бы каждой
   теме «нужна проверка»; до этого бриф за пределы России не уходит;
 - plan.tsv использует сохраненную категорию `ymyl` или «нет» по умолчанию. Значение по умолчанию не записывается как
-  ручное решение;
+  ручное решение. Если часть новых тем требует исправления набора, идут только подходящие, счетчик
+  `plan_topics_dropped`;
 - файл plan.tsv без отметки `# plan_sha=` считается ручным (его положил человек) и не перезаписывается; файл с отметкой
   заменяется только новым согласованным планом (другой хеш); правки человека в файле того же плана сохраняются;
 - публичный клиент Echo AI, клиент с остановленным обслуживанием, заявкой на удаление, случайным slug без читаемого
@@ -24,8 +25,9 @@
   же, что у выгрузок из админки.
 
 Вход: манифест того, что УЖЕ лежит в ech-content (строки `slug<TAB>файл<TAB>признак`: sha256 файла; у plan.tsv значение
-отметки `# plan_sha=` или `manual`). Выдается только отличающееся: повторный запуск без изменений ничего не выдает и
-не пишет в журнал. Выход одной строкой JSON: {"schema": 1, "items": [{"slug", "files": {имя: текст}}], "counts": {...}}.
+отметки `# plan_sha=` или `manual`). Выдается только отличающееся: повтор без изменений не выдает файлы.
+Первое подтверждение плана пишется один раз в журнал платформы.
+Выход одной строкой JSON: {"schema": 1, "items": [{"slug", "files": {имя: текст}}], "counts": {...}}.
 В счетчиках только фиксированные имена и числа, без имен клиентов: их печатает workflow в публичный журнал.
 """
 import hashlib
@@ -40,6 +42,7 @@ from sqlalchemy.orm import Session
 from echo_api import access, client_slug
 from echo_api import brief as brief_mod
 from echo_api import generation_input as gen
+from echo_api import strategy_service as svc
 from echo_api import topics_input as tin
 from echo_api.models import Client
 
@@ -98,9 +101,9 @@ def plan_text(prep: dict, ymyl: dict) -> str:
 
 
 def _plan_file(db: Session, client: Client, brief_sha: str, have: str | None, counts: Counter,
-               brief_changes: bool = False) -> str | None:
-    """Текст plan.tsv или None (причина в счетчиках). `brief_changes`: в ech-content уйдет новый бриф. Если там лежит
-    план с отметкой, а новый согласованный план под этот бриф не выдать, прежний план остается рядом с новым брифом:
+               brief_changes: bool = False) -> tuple[str | None, str | None]:
+    """Пара (текст для выдачи, подтвержденная отметка плана). `brief_changes`: в ech-content уйдет новый бриф.
+    Если там лежит план с отметкой, а новый план под этот бриф не выдать, прежний остается рядом с новым брифом:
     счетчик `plan_stale_brief` (нить генерации по такому плану не запускать, пока клиент не согласует новый; бриф
     придержать нельзя: набор тем строится на новом брифе, из него и берется новый план)."""
     stale = brief_changes and have not in (None, MANUAL)
@@ -110,27 +113,41 @@ def _plan_file(db: Session, client: Client, brief_sha: str, have: str | None, co
         counts["plan_" + exc.code] += 1
         if stale:
             counts["plan_stale_brief"] += 1
-        return None
+        return None, None
     if prep["plan"]["brief_sha"] != brief_sha:  # план согласован по другому брифу: бриф сменился после согласования
         counts["plan_brief_changed"] += 1
         if stale:
             counts["plan_stale_brief"] += 1
-        return None
+        return None, None
     if have == MANUAL:
         counts["plan_manual"] += 1
-        return None
-    if have == prep["plan"]["plan_sha"]:
-        return None  # этот план уже в ech-content: правки человека в нем сохраняются
+        return None, None
     cards = {t["key"]: t for t in prep["plan"]["topics"]}
     given = {r["key"]: (cards.get(r["key"]) or {}).get("ymyl") for r in prep["rows"]}
     try:
         ymyl = gen.check_ymyl(prep["rows"], given)
+        if have != prep["plan"]["plan_sha"] and gen.dropped_topics(prep):
+            counts["plan_topics_dropped"] += 1  # один частичный план при подготовке, до записи файлов
     except gen.GenerationError as exc:
         counts["plan_" + exc.code] += 1
         if stale:
             counts["plan_stale_brief"] += 1
-        return None
-    return plan_text(prep, ymyl)
+        return None, None
+    if have == prep["plan"]["plan_sha"]:
+        return None, have  # правки человека в том же плане сохраняются
+    return plan_text(prep, ymyl), None
+
+
+def _record_transfer(db: Session, client_id, seen: str | None) -> None:
+    """После export_public под блокировкой брифа. Выдача файлов сама по себе не означает успешный push. Действует
+    последнее событие клиента (подтверждение, его снятие или ручная выгрузка архива)."""
+    last = svc.last_plan_transfer(db, client_id)
+    if seen is not None:
+        if last is None or last.action != svc.PLAN_SEEN or (last.detail or {}).get("plan_sha") != seen:
+            access.audit(db, None, svc.PLAN_SEEN, client_id, plan_sha=seen)
+    elif last is not None and last.action == svc.PLAN_SEEN:
+        # Прежнее подтверждение автоматики больше не действует. Последнюю ручную выдачу архива не отменяем.
+        access.audit(db, None, svc.PLAN_MISSING, client_id)
 
 
 def _size(text: str) -> int:
@@ -168,7 +185,8 @@ def build(db: Session, manifest: dict) -> dict:
         full_sha = view["brief"]["full_sha"]
         files: dict = {}
         pages_text = gen.site_pages_tsv(pages)
-        plan = _plan_file(db, client, full_sha, have.get("plan.tsv"), counts, have.get("brief-public.md") != full_sha)
+        plan, seen = _plan_file(db, client, full_sha, have.get("plan.tsv"), counts,
+                                have.get("brief-public.md") != full_sha)
         if _size(pages_text) > MAX_FILE_BYTES or (plan is not None and _size(plan) > MAX_FILE_BYTES):
             counts["too_large"] += 1
             continue
@@ -193,6 +211,8 @@ def build(db: Session, manifest: dict) -> dict:
             files["plan.tsv"] = plan
         if files:
             access.audit(db, None, "content_input.export", client.id, files=sorted(files))
+        # Передачу плана подтверждают план и бриф, лежащие в ech-content; новый список страниц ее не отменяет.
+        _record_transfer(db, client.id, None if set(files) - {"site-pages.tsv"} else seen)
         db.commit()
         if files:
             items.append({"slug": client.slug, "files": files})

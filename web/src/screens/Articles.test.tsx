@@ -40,6 +40,27 @@ function show(items: ArticleSummary[], path = "/articles") {
 }
 
 describe("список статей", () => {
+  it("черновики показывают материалы до утверждения и сохраняют адрес возврата", async () => {
+    show([
+      a("d", "draft", "Первый материал"),
+      a("r", "in_review", "Второй материал"),
+      a("v", "revision_requested", "Третий материал"),
+      a("p", "approved", "Утвержденная"),
+      a("s", "scheduled", "По расписанию"),
+      a("x", "published", "Вышла"),
+    ]);
+    await userEvent.click(await screen.findByRole("tab", { name: "Черновики" }));
+    expect(await screen.findByText("Первый материал")).toBeTruthy();
+    expect(screen.getByText("Второй материал")).toBeTruthy();
+    expect(screen.getByText("Третий материал")).toBeTruthy();
+    expect(screen.queryByText("Утвержденная")).toBeNull();
+    expect(screen.queryByText("По расписанию")).toBeNull();
+    expect(screen.queryByText("Вышла")).toBeNull();
+    expect(screen.getByText("Первый материал").closest("a")?.getAttribute("href")).toBe("/articles/d?section=drafts");
+    await userEvent.click(screen.getByRole("tab", { name: "В работе" }));
+    await userEvent.selectOptions(await screen.findByLabelText("Статус статьи"), "all");
+    expect(await screen.findByText("Утвержденная")).toBeTruthy();
+  });
   it.each([
     { membership_role: "owner" as const },
     { membership_role: "member" as const },
@@ -81,7 +102,7 @@ describe("список статей", () => {
     show([a("a1", "published", "Вышла"), a("a2", "in_review", "Ждет решения статья"), a("a3", "rejected", "Отклоненная")]);
     expect(await screen.findByRole("option", { name: "Ждут решения (1)" })).toBeTruthy();
     expect(screen.getAllByRole("tablist")).toHaveLength(1);
-    expect(screen.getAllByRole("tab").map((tab) => tab.textContent)).toEqual(["В работе", "Опубликованы"]);
+    expect(screen.getAllByRole("tab").map((tab) => tab.textContent)).toEqual(["В работе", "Черновики", "Опубликованы"]);
     expect(screen.getByRole("option", { name: "Все статусы (2)" })).toBeTruthy();
     expect(screen.queryByRole("option", { name: /Вышедшие/ })).toBeNull();
     await userEvent.selectOptions(screen.getByLabelText("Статус статьи"), "inactive");

@@ -1,6 +1,10 @@
 .v10-home-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px 24px; flex-wrap: wrap; margin-bottom: 18px; }
 .v10-home-head h1 { margin: 0; overflow-wrap: anywhere; }
 .v10-home-head p { margin: 4px 0 0; }
+.v10-home { gap: 16px; }
+.v10-home .v10-metrics { gap: 12px; }
+.v10-home .v10-secondary .sec { padding: 14px 16px; }
+.v10-home .v10-chart .dchart { margin: 0; }
 .v10-home .hm-need { gap: 8px; }
 .v10-home .hm-need .list-item { padding: 8px 12px; }
 .v10-home .v10-metrics { min-width: 0; }

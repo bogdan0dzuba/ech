@@ -5,10 +5,10 @@ import {
   readdirSync, readFileSync, writeFileSync, renameSync, mkdirSync, lstatSync, existsSync,
   rmSync, rmdirSync, readlinkSync, symlinkSync, unlinkSync,
 } from 'node:fs';
-import { createHash, randomBytes } from 'node:crypto';
-import { join, dirname, relative, resolve, sep, basename } from 'node:path';
+import { randomBytes } from 'node:crypto';
+import { join, dirname, resolve } from 'node:path';
 import { esc, html, raw } from './html.mjs';
-import { ARTICLE_BODY_ID, parsePostFile, parseFrontMatter, sortPosts } from './blog.mjs';
+import { ARTICLE_BODY_ID, dateRu, sortPosts, validDate } from './blog.mjs';
 
 const OWN_DOMAIN = 'echo-ai.tech';
 const LABEL = /^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$/;
@@ -80,34 +80,61 @@ export function parseClientConfig(cfg) {
   return out;
 }
 
-// Статьи клиента: рекурсивно все .md (content/<клиент>/<ГГГГ-ММ>/NN-slug.md), ссылки на другие каталоги не читаем.
-function listMarkdown(dir, base = dir, acc = []) {
-  if (!existsSync(dir)) return acc;
-  for (const e of readdirSync(dir, { withFileTypes: true }).sort((a, b) => (a.name < b.name ? -1 : 1))) {
-    const p = join(dir, e.name);
-    if (e.isDirectory()) listMarkdown(p, base, acc);
-    else if (e.isFile() && e.name.endsWith('.md') && e.name.toLowerCase() !== 'readme.md') acc.push({ name: relative(base, p).split(sep).join('/'), path: p });
-  }
-  return acc;
+// Статьи клиента (Issue #620, A12-02, A10-03): тексты из базы сервера, выгрузка `echo-ctl blog-articles` (html статьи тот же,
+// что клиент видел в карточке и что уходит в WordPress). Файлы репозитория содержимого генератор больше не читает: правка
+// или удаление файла после выхода не снимает страницу, а разметку делает один разборщик (mdrender.py на сервере).
+// Статья идет в блог, только если ее sha256 совпал с картой согласованных (approved из blog-export): выгрузки читаются
+// двумя запросами, сменившаяся между ними статья пропускается. Неисправная запись не останавливает блог: она идет в broken.
+const SLUG = /^[a-z0-9]+(-[a-z0-9]+)*$/;
+const MAX_ITEMS = 2000;
+const MAX_HTML = 2 * 1024 * 1024;
+
+function postFromItem(it) {
+  const problems = [];
+  if (typeof it.title !== 'string' || !it.title.trim() || it.title.length > 300 || /[\u0000-\u001f\u007f<>]/.test(it.title)) problems.push('title');
+  if (typeof it.description !== 'string' || it.description.length > 300 || /[\u0000-\u001f\u007f<>]/.test(it.description)) problems.push('description');
+  if (!validDate(it.date)) problems.push('date');
+  if (typeof it.html !== 'string' || !it.html.trim() || it.html.length > MAX_HTML) problems.push('html');
+  if (problems.length) throw new Error(`неверные поля: ${problems.join(', ')}`);
+  const title = it.title.trim();
+  const text = it.html.replace(/<[^>]*>/g, ' ');
+  return {
+    slug: it.slug, title, description: it.description.trim() || title, date: it.date, updated: it.date,
+    dateRu: dateRu(it.date), updatedRu: dateRu(it.date), content: it.html,
+    words: text.split(/\s+/).filter(Boolean).length,
+  };
 }
 
-export function loadClientPosts(articlesDir, cfg, today) {
+export function loadClientPosts(data, cfg) {
+  if (!data || typeof data !== 'object' || Array.isArray(data) || data.schema !== 1 || data.state !== 'ready') {
+    throw new Error('статьи: ожидается выгрузка blog-articles (schema 1, state ready)');
+  }
+  if (data.client_id !== cfg.clientId) throw new Error('статьи: выгрузка другого клиента');
+  if (!Array.isArray(data.items) || data.items.length > MAX_ITEMS) throw new Error(`статьи: items должен быть списком до ${MAX_ITEMS}`);
   const posts = [];
   const skipped = [];
-  const slugs = new Map();
-  for (const f of listMarkdown(articlesDir)) {
-    const text = readFileSync(f.path, 'utf8');
-    // Согласование проверяется до разбора: чужая или неодобренная статья с ошибкой формата не останавливает выгрузку согласованных.
-    let slug = basename(f.name, '.md').replace(/^\d+-/, '');
-    try { slug = parseFrontMatter(text, f.name).meta.slug || slug; } catch { /* неразобранный файл не согласован */ }
-    const sha = createHash('sha256').update(text).digest('hex');
-    if (cfg.approved[slug] !== sha) { skipped.push({ slug, reason: 'не согласована клиентом или текст изменен после согласования' }); continue; }
-    const { post } = parsePostFile(f.name, text, today);
-    if (slugs.has(slug)) throw new Error(`${f.name}: slug «${slug}» уже занят файлом ${slugs.get(slug)}`);
-    slugs.set(slug, f.name);
-    if (post) posts.push(post);
+  const broken = [];
+  const slugs = new Set();
+  for (const it of data.items) {
+    const slug = it && typeof it.slug === 'string' && SLUG.test(it.slug) && it.slug.length <= 150 ? it.slug : '';
+    if (!slug || slugs.has(slug)) { broken.push({ slug: slug || '?', reason: slug ? 'slug повторяется' : 'неверный slug' }); continue; }
+    slugs.add(slug);
+    if (!Object.hasOwn(cfg.approved, slug) || cfg.approved[slug] !== it.sha256) {
+      skipped.push({ slug, reason: 'не согласована или текст изменен между выгрузками' });
+      continue;
+    }
+    try {
+      posts.push(postFromItem(it));
+    } catch (e) {
+      broken.push({ slug, reason: e.message });
+    }
   }
-  return { posts: sortPosts(posts), skipped };
+  // Статьи, которые сервер не выгрузил: html в базе не сходится с хешем при импорте (echo_api.blog.articles, skipped).
+  // Их страницы при сборке пропали бы молча, а строка в базе осталась бы «вышла»: считаем неисправными (запуск краснеет).
+  const lost = data.skipped === undefined ? 0 : data.skipped;
+  if (!Number.isInteger(lost) || lost < 0 || lost > MAX_ITEMS) throw new Error('статьи: skipped должен быть целым от 0');
+  for (let i = 0; i < lost; i++) broken.push({ slug: '?', reason: 'html статьи в базе не сходится с хешем, сервер ее не выгрузил' });
+  return { posts: sortPosts(posts), skipped, broken };
 }
 
 // ---------- Страницы ----------

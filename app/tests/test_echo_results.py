@@ -292,6 +292,9 @@ def test_planned_month_queue_and_revising(web, db, genv, ggw, started_on):  # no
     sched = new_article(db, cid, slug="later", publish_after=at(TODAY + timedelta(days=4)))
     waiting = new_article(db, cid, slug="pr")
     pub(db, waiting).status = "awaiting"
+    for slug, target in (("blog", "blog:blog.shop.ru"), ("tilda", "tilda:5001")):  # ждут страницу, а не слияния (#620)
+        row = pub(db, new_article(db, cid, slug=slug))
+        row.status, row.target = "awaiting", target
     rev = new_article(db, cid, slug="rev")
     db.get(Article, rev).status = "revision_requested"
     stuck = new_article(db, cid, slug="stuck")
@@ -300,7 +303,8 @@ def test_planned_month_queue_and_revising(web, db, genv, ggw, started_on):  # no
     p = view(db, cid)["planned"]
     assert p["month"]["due"] == 4 and p["month"]["published"] == 1 and p["month"]["remaining"] == 3
     states = [q["state"] for q in p["queue"]]
-    assert sorted(states) == ["awaiting_merge", "in_progress", "scheduled"] and p["queue_total"] == 3
+    assert sorted(states) == ["awaiting_merge", "in_progress", "in_progress", "in_progress", "scheduled"]
+    assert p["queue_total"] == 5
     assert p["revising"] == 1
     assert p["queue"][0]["after"] == (TODAY + timedelta(days=4)).isoformat()
     assert sched is not None

@@ -126,6 +126,28 @@ def test_awaiting_site_blocks_next_even_after_day(db, monkeypatch):
     assert platform.calls == 0
 
 
+def test_confirmed_awaiting_row_releases_next_article(db, monkeypatch):
+    """Строка, вышедшая через awaiting (блог на поддомене, Тильда, репозиторий сайта), хранит maybe_posted. Ее исход
+    известен, поэтому следующую статью она держит только сутки, а не навсегда. У failed признак по-прежнему держит."""
+    cid = make_client(db)
+    activate(db, monkeypatch, cid)
+    first = imp(db, cid, slug="first").article_id
+    second = imp(db, cid, slug="second").article_id
+    row = pub(db, first)
+    row.status, row.maybe_posted, row.attempt_started_at = "failed", True, T0
+    db.commit()
+    platform = Platform()
+    clock = FakeClock(T0 + timedelta(days=2))
+    worker = publisher(Source(site=FakeChannel(platform)), clock)
+    worker.run_once()
+    assert platform.calls == 0
+    row = pub(db, first)
+    row.status, row.published_at = "published", T0 + timedelta(hours=1)
+    db.commit()
+    worker.run_once()
+    assert platform.calls == 1 and pub(db, second).status == "published"
+
+
 @pytest.mark.parametrize("change", ["package", "site_url"])
 def test_old_service_approval_cannot_send_under_new_activation(db, monkeypatch, change):
     from echo_api.publishing import service_publication

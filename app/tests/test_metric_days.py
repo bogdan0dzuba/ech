@@ -6,7 +6,7 @@ from urllib.parse import parse_qs, urlsplit
 
 import pytest
 from helpers import ORIGIN, sign_in, stable_text
-from sqlalchemy import select, text
+from sqlalchemy import select, text, update
 from test_google_metrics import FakeGoogle, connect, genv, ggw  # noqa: F401 - фикстуры подключения Google
 
 from echo_api import google_api as ga
@@ -505,6 +505,27 @@ class FakeGoogleDays:
     def ga4_daily(self, token, prop, first, last):
         self._hit("ga4", token, first, last)
         return {last: {"sessions": 9, "users": 8}}
+
+
+def test_google_days_of_access_by_link_are_filtered_by_domain(web, db, gw, genv, ggw):  # noqa: F811
+    """Доступ по ссылке (решение 1241): дневные числа GA4 тоже только этого домена."""
+    class Api(FakeGoogleDays):
+        domains = []
+
+        def ga4_daily(self, token, prop, first, last, domain=None):
+            self.domains.append(domain)
+            return super().ga4_daily(token, prop, first, last)
+
+    sign_in(web)
+    connect(web, None, ggw)
+    cid = cid_of(db)
+    db.add(Site(client_id=cid, url="https://example.ru", engine="wordpress", gsc_site_url="sc-domain:example.ru",
+                ga4_property_id="111"))
+    db.execute(update(Connection).where(Connection.provider == "google").values(delegated_domain="example.ru"))
+    db.commit()
+    api = Api()
+    md.collect_client(session_factory(), cid, None, (ggw, api), Budget(60))
+    assert api.domains and set(api.domains) == {"example.ru"}
 
 
 def test_google_days_backfill_with_one_token_refresh_and_failed_source_isolated(web, db, gw, genv, ggw):  # noqa: F811

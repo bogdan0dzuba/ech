@@ -23,8 +23,9 @@
 import logging
 import time
 from collections import Counter
+from datetime import date, timedelta
 
-from sqlalchemy import select
+from sqlalchemy import func, select, true
 
 from echo_api import alerts, crypto, gh_guard, repo_access, service_hold
 from echo_api import github_app as app_gh
@@ -35,9 +36,14 @@ log = logging.getLogger("echo.repo_health")
 # сроки берутся из общего срока сборщиков чисел echo-token-health (METRICS_DEADLINE от начала прогона), поэтому малые
 RECHECK_LIMIT = 120  # секунд на проверку доступов всех клиентов за прогон (одна проверка до 25 секунд)
 SCAN_LIMIT = 60  # секунд на сверку установок
-MAX_INSTALLATIONS = 200  # установок разбираем не больше; дальше находка too_many (растет число клиентов: поднять)
-# ошибки, после которых прогон считается неудачным (код 1 у echo-token-health)
-BAD = ("key_unavailable", "error", "alert_failed", "scan_failed", "not_checked")
+MAX_INSTALLATIONS = 200  # установок за прогон; больше: корзины по номеру установки, каждая раз в STALE_DAYS суток
+# доступ, не проверенный дольше этого срока (а при росте числа клиентов проверка за прогон идет не по всем: обход по
+# кругу от самых давних), значит, что предела RECHECK_LIMIT не хватает (Issue #1023)
+STALE_DAYS = 3
+# ошибки, после которых прогон считается неудачным (код 1 у echo-token-health). not_checked (не хватило времени
+# прогона) сам по себе не сбой: обход по кругу, сбой это stale (доступ не проверялся дольше STALE_DAYS), корзина дня
+# больше MAX_INSTALLATIONS (too_many_installations) или корзина не успела за SCAN_LIMIT (scan_timeout)
+BAD = ("key_unavailable", "error", "alert_failed", "scan_failed", "stale", "too_many_installations", "scan_timeout")
 
 STEP = ("GitHub, Settings, Applications, Echo-AI-clients, Configure: «Only select repositories» и только репозиторий "
         "статей")
@@ -47,7 +53,8 @@ def recheck_all(factory, checker: repo_access.Checker, deadline: float, notify=a
     """Проверка активных доступов (п. 1). Счетчики: ok, transient, needs_action, recent (клиент проверял сам меньше
     10 секунд назад), busy, gone (отключен во время прогона), reconnect_needed (ключ не расшифровался, статус не
     меняется), key_unavailable (нет ключа шифрования: остальные не проверяются), error, not_checked (не хватило
-    времени)."""
+    времени: проверим в следующих прогонах, первыми идут самые давние), stale (после прогона доступов, не проверенных
+    дольше STALE_DAYS: оповещение команде)."""
     counts: Counter = Counter()
     with factory() as db:
         rows = db.execute(select(RepoAccess.client_id, Client.slug).join(Client, Client.id == RepoAccess.client_id)
@@ -55,10 +62,12 @@ def recheck_all(factory, checker: repo_access.Checker, deadline: float, notify=a
                                  service_hold.not_held(RepoAccess.client_id, service_hold.FULL))
                           .order_by(RepoAccess.checked_at.asc().nulls_first())).all()
     broken: list[str] = []
+    tried: list = []  # клиенты, которых этот прогон пробовал проверить (в том числе с отказом без отметки времени)
     for n, (client_id, slug) in enumerate(rows):
         if time.monotonic() > deadline:
             counts["not_checked"] += len(rows) - n
             break
+        tried.append(client_id)
         with factory() as db:
             try:
                 row, transient = repo_access.recheck(db, checker, client_id, None, role="system")
@@ -87,13 +96,34 @@ def recheck_all(factory, checker: repo_access.Checker, deadline: float, notify=a
                              "клиентов (%s). Клиент видит причину на экране «Подключение блога»; статьи в "
                              "репозиторий не уходят." % (len(broken), "; ".join(broken[:20]))):
         counts["alert_failed"] += 1
+    if counts["not_checked"]:
+        with factory() as db:
+            # пробованные в этом прогоне не считаются: reconnect_needed, busy, error времени проверки не ставят, но
+            # причина у них не в нехватке времени (о reconnect_needed отдельное оповещение выше)
+            stale = db.scalar(select(func.count()).select_from(RepoAccess).where(
+                RepoAccess.status == "active", service_hold.not_held(RepoAccess.client_id, service_hold.FULL),
+                RepoAccess.client_id.not_in(tried) if tried else true(),
+                func.coalesce(RepoAccess.checked_at, RepoAccess.created_at)
+                < func.now() - timedelta(days=STALE_DAYS)))
+        if stale:
+            counts["stale"] += stale
+            if not notify("Echo AI, суточная проверка доступов к репозиторию сайта не успевает: %d доступов не "
+                          "проверялись дольше %d суток (за прогон не проверено %d). Поднимите RECHECK_LIMIT в "
+                          "echo_api/repo_health.py." % (stale, STALE_DAYS, counts["not_checked"])):
+                counts["alert_failed"] += 1
     return counts
 
 
-def scan_installations(gateway: app_gh.Gateway, deadline: float, notify=alerts.send) -> Counter:
+def scan_installations(gateway: app_gh.Gateway, deadline: float, notify=alerts.send,
+                       today: date | None = None) -> Counter:
     """Сверка состава установок (п. 2). Счетчики: installations, guarded (на аккаунтах под охраной), whole_guarded
     (там «All repositories»), outside (репозиториев вне правил gh_guard), suspended, gone (удалена во время прогона),
-    not_configured (у сервера нет ключа приложения: сверка не нужна), scan_failed, not_checked."""
+    not_configured (у сервера нет ключа приложения: сверка не нужна), scan_failed, not_checked (не разобраны в этот
+    прогон; не сбой сам по себе), too_many_installations (корзина дня больше MAX_INSTALLATIONS), scan_timeout
+    (SCAN_LIMIT кончился раньше корзины). Установок больше MAX_INSTALLATIONS: в прогон берется корзина дня,
+    `installation_id % STALE_DAYS == номер дня % STALE_DAYS`: корзина установки не зависит от их числа, порядка и
+    ухода соседей, поэтому каждая разбирается раз в STALE_DAYS суток. Две последние находки уходят команде отдельным
+    оповещением (шаг поднять предел), владельцу установки делать нечего."""
     counts: Counter = Counter()
     if not app_gh.configured():
         counts["not_configured"] += 1
@@ -109,10 +139,23 @@ def scan_installations(gateway: app_gh.Gateway, deadline: float, notify=alerts.s
         return counts
     guarded = gh_guard.guarded_accounts()
     findings: list[str] = []
+    lag: list[str] = []  # отставание самой сверки: шаг у команды, не у владельца установки
+    if len(items) > MAX_INSTALLATIONS:
+        day = (today or date.today()).toordinal() % STALE_DAYS
+        bucket = [i for i in items if i.installation_id % STALE_DAYS == day]
+        counts["not_checked"] += len(items) - len(bucket)  # их корзины в другие сутки
+        items = bucket
+        if len(items) > MAX_INSTALLATIONS:
+            counts["too_many_installations"] += 1
+            counts["not_checked"] += len(items) - MAX_INSTALLATIONS
+            lag.append("в корзине дня %d установок при пределе %d за прогон: поднимите MAX_INSTALLATIONS"
+                       % (len(items), MAX_INSTALLATIONS))
+            items = items[:MAX_INSTALLATIONS]
     for n, inst in enumerate(items):
-        if n >= MAX_INSTALLATIONS or time.monotonic() > deadline:
+        if time.monotonic() > deadline:
+            counts["scan_timeout"] += 1
             counts["not_checked"] += len(items) - n
-            findings.append("не проверено установок: %d" % (len(items) - n))
+            lag.append("не хватило времени (SCAN_LIMIT): не разобрано установок %d" % (len(items) - n))
             break
         counts["installations"] += 1
         on_guarded = inst.account_id in guarded
@@ -145,6 +188,9 @@ def scan_installations(gateway: app_gh.Gateway, deadline: float, notify=alerts.s
     if findings and not notify("Echo AI, сверка установок приложения GitHub: %s. Шаг владельцу аккаунта: %s. Запись "
                                "в эти репозитории сервер и так не делает (gh_guard), сверка о лишнем доступе ключа "
                                "приложения." % ("; ".join(findings[:10]), STEP)):
+        counts["alert_failed"] += 1
+    if lag and not notify("Echo AI, сверка установок приложения GitHub не успевает: %s. Шаг команде: поднять предел в "
+                          "echo_api/repo_health.py; владельцам установок делать ничего не нужно." % "; ".join(lag)):
         counts["alert_failed"] += 1
     return counts
 

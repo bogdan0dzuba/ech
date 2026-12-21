@@ -278,9 +278,9 @@ import {
   type SitePageRow,
   type SitePages,
 } from "./types";
-import { emitProjectLost, emitUnauthorized } from "./events";
+import { emitProjectChanged, emitProjectLost, emitUnauthorized } from "./events";
 import { ACCOUNT_HEADER, emitAccountChanged, expectedAccount } from "./account";
-import { PROJECT_HEADER, activeProject, setActiveProject } from "./project";
+import { CLIENT_HEADER, PROJECT_HEADER, SUPPORT_HEADER, activeProject, setActiveProject, tabView } from "./project";
 
 /** Переходим только на https-адрес Яндекса: ответ сервера не должен уводить клиента на чужой сайт. */
 export function isYandexUrl(u: string): boolean {
@@ -3154,11 +3154,59 @@ export function normalizeBrowserAccounts(raw: unknown): BrowserAccount[] {
   return out;
 }
 
+const WRITE_METHODS = new Set(["POST", "PUT", "PATCH", "DELETE"]);
+/** Ответы, после которых вкладка перечитывает /api/me (A10-01, Issue #623): проект запроса не тот, что на экране. */
+const CHANGED_CODES = new Set(["project_mismatch", "project_required"]);
+
+/** Маршруты без кабинета проекта: выход из поддержки, свой аккаунт (сервер сам решает, что можно в поддержке). */
+const ACCOUNT_PATHS = ["/api/support/", "/api/account/"];
+/** И еще маршруты, которым проект вкладки не нужен: список и создание проектов, админка. */
+const PROJECT_FREE_PATHS = [...ACCOUNT_PATHS, "/api/projects", "/api/admin/"];
+const under = (path: string, prefixes: string[]) => prefixes.some((p) => path.startsWith(p));
+
+/**
+ * Изменяющий запрос кабинета, который вкладка не отправляет (A10-01, Issue #623):
+ * - support_read_only: вкладка в режиме поддержки, кабинет клиента только для просмотра (выход из режима, из аккаунта
+ *   и маршруты своего аккаунта /api/account остаются: их в поддержке разрешает или отклоняет сервер);
+ * - project_changed: вкладка показывает кабинет проекта, а проекта вкладки нет (его сняли после 404 project_not_found,
+ *   /api/me еще не ответил). Без заголовка сервер записал бы данные экрана в оставшийся проект (приемка PR 700, Н1).
+ */
+function blockedWrite(method: string, path: string, project: string | null): "support_read_only" | "project_changed" | null {
+  if (!WRITE_METHODS.has(method) || !path.startsWith("/api/")) return null;
+  const view = tabView();
+  if (!view) return null;
+  if (view.support) return under(path, ACCOUNT_PATHS) ? null : "support_read_only";
+  if (!project && !under(path, PROJECT_FREE_PATHS)) return "project_changed";
+  return null;
+}
+
+function refuse(code: "support_read_only" | "project_changed"): never {
+  if (code === "project_changed") {
+    emitProjectChanged();
+    throw new ApiRequestError(code, 409);
+  }
+  throw new ApiRequestError(code, 403);
+}
+
+/**
+ * Ответ выполнен не по тому клиенту, что показан во вкладке (A10-01, Issue #623): сервер назвал другого клиента или
+ * другой признак поддержки. /api/me не сверяется: он и задает, что показывает вкладка.
+ */
+function servedElsewhere(res: Response, path: string): boolean {
+  const view = tabView();
+  if (!view || path === "/api/me") return false;
+  const client = res.headers?.get?.(CLIENT_HEADER);
+  if (typeof client !== "string" || client === "") return false;
+  return client !== view.client || (res.headers.get(SUPPORT_HEADER) === "1") !== view.support;
+}
+
 /** Боевой клиент: запросы с cookie echo_session (credentials: include), без токенов в коде. */
 export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: typeof fetch = (...a) => fetch(...a)): Api {
-  async function call<T>(method: string, path: string, body?: unknown, opts: { allow401?: boolean } = {}): Promise<T | null> {
+  async function call<T>(method: string, path: string, body?: unknown, opts: { allow401?: boolean; project?: string } = {}): Promise<T | null> {
     let res: Response;
-    const project = activeProject();
+    const project = opts.project ?? activeProject();
+    const refused = blockedWrite(method, path, project);
+    if (refused) refuse(refused);
     try {
       res = await fetchFn(`${origin}${path}`, {
         method,
@@ -3176,6 +3224,10 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
     }
     if (res.status === 401 && opts.allow401) return null;
     if (res.status === 401) emitUnauthorized();
+    if (servedElsewhere(res, path)) {
+      emitProjectChanged();
+      throw new ApiRequestError("project_changed", 409);
+    }
     if (!res.ok) {
       let code = `http_${res.status}`;
       const data: ApiErrorData = {};
@@ -3207,6 +3259,7 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
         if (activeProject() === project) setActiveProject(null);
         emitProjectLost();
       }
+      if (CHANGED_CODES.has(code)) emitProjectChanged();
       throw new ApiRequestError(code, res.status, data);
     }
     if (res.status === 204) return null;
@@ -3218,6 +3271,8 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
   async function raw(method: string, path: string, file?: Blob, json?: unknown, accept?: string): Promise<Response> {
     let res: Response;
     const project = activeProject();
+    const refused = blockedWrite(method, path, project);
+    if (refused) refuse(refused);
     try {
       res = await fetchFn(`${origin}${path}`, {
         method,
@@ -3237,6 +3292,10 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
       throw new ApiRequestError("network", 0);
     }
     if (res.status === 401) emitUnauthorized();
+    if (servedElsewhere(res, path)) {
+      emitProjectChanged();
+      throw new ApiRequestError("project_changed", 409);
+    }
     if (!res.ok) {
       let code = `http_${res.status}`;
       const data: ApiErrorData = {};
@@ -3249,6 +3308,7 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
         /* тело не JSON: остается код по статусу */
       }
       if (res.status === 409 && code === "account_changed") emitAccountChanged();
+      if (CHANGED_CODES.has(code)) emitProjectChanged();
       throw new ApiRequestError(code, res.status, data);
     }
     return res;
@@ -3299,8 +3359,8 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
       if (typeof r.url !== "string" || !isYandexUrl(r.url)) throw new ApiRequestError("bad_login_url", 502);
       return r.url;
     },
-    me: async () => {
-      const raw = await call<unknown>("GET", "/api/me", undefined, { allow401: true });
+    me: async (project?: string) => {
+      const raw = await call<unknown>("GET", "/api/me", undefined, { allow401: true, project });
       return raw ? normalizeMe(raw) : null;
     },
     teamArticle: (id, articleId) => must<TeamArticleSummary & { text: string }>("GET",

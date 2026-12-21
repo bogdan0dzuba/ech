@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { createHttpApi, isGithubUrl, isGoogleUrl, normalizeAppPage, normalizeRepoAccess, normalizeGoogleDiscover, normalizeMe, normalizeProjectList, normalizeRepoFormatSuggestion, normalizeWordPress } from "./client";
-import { onProjectLost, onUnauthorized } from "./events";
-import { PROJECT_HEADER, activeProject, setActiveProject } from "./project";
+import { onProjectChanged, onProjectLost, onUnauthorized } from "./events";
+import { PROJECT_HEADER, activeProject, setActiveProject, setTabView } from "./project";
 import { ApiRequestError } from "./types";
 
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
@@ -701,5 +701,122 @@ describe("предложение формата статьи: клиент и р
   it("429: Retry-After из заголовка попадает в данные ошибки", async () => {
     const f = vi.fn(async () => new Response(JSON.stringify({ error: "rate_limited" }), { status: 429, headers: { "Retry-After": "10" } }));
     await expect(createHttpApi("https://api.test", f as unknown as typeof fetch).detectRepoFormat()).rejects.toMatchObject({ code: "rate_limited", data: { retry_after: 10 } });
+  });
+});
+
+describe("клиент ответа и режим поддержки (A10-01, A10-07, Issue #623)", () => {
+  const served = (body: unknown, client: string, support: boolean, status = 200) =>
+    new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json", "X-Echo-Client": client, "X-Echo-Support": support ? "1" : "0" } });
+
+  it("ответ по другому клиенту или с другим признаком поддержки отбрасывается и подает сигнал перечитать /api/me", async () => {
+    const cb = vi.fn();
+    const off = onProjectChanged(cb);
+    setTabView({ client: "p1", support: false });
+    const f = vi
+      .fn()
+      .mockResolvedValueOnce(served({ data: { company: "чужое" } }, "x", true))
+      .mockResolvedValueOnce(served({ data: { company: "свое, но вкладка в поддержке" } }, "p1", true))
+      .mockResolvedValueOnce(served({ data: { company: "свое" }, updated_at: null }, "p1", false))
+      .mockResolvedValueOnce(json({ data: {}, updated_at: null })); // без заголовка клиента (старый сервер): не сверяется
+    const api = createHttpApi("https://api.test", f as unknown as typeof fetch);
+    await expect(api.getBrief()).rejects.toMatchObject({ code: "project_changed", status: 409 });
+    await expect(api.getBrief()).rejects.toMatchObject({ code: "project_changed" });
+    expect(cb).toHaveBeenCalledTimes(2);
+    await expect(api.getBrief()).resolves.toBeTruthy();
+    await expect(api.getBrief()).resolves.toBeTruthy();
+    expect(cb).toHaveBeenCalledTimes(2);
+    off();
+    setTabView(null);
+  });
+
+  it("поддержка другого клиента (X закрыли, Y открыли в другой вкладке): признак тот же, клиент другой, ответ отбрасывается", async () => {
+    const cb = vi.fn();
+    const off = onProjectChanged(cb);
+    setTabView({ client: "x", support: true });
+    const f = vi.fn().mockImplementation(async () => served({ data: { company: "клиент Y" } }, "y", true));
+    const api = createHttpApi("https://api.test", f as unknown as typeof fetch);
+    await expect(api.getBrief()).rejects.toMatchObject({ code: "project_changed", status: 409 });
+    expect(cb).toHaveBeenCalledTimes(1);
+    off();
+    setTabView(null);
+  });
+
+  it("/api/me не сверяется: он и задает, что показывает вкладка; до первого /api/me сверять не с чем", async () => {
+    const cb = vi.fn();
+    const off = onProjectChanged(cb);
+    const me = { user: { id: "u" }, client: { id: "x", name: "Икс", slug: "x" }, support: { expires_at: "2026-12-16T12:00:00Z" } };
+    const f = vi.fn().mockImplementation(async () => served(me, "x", true));
+    const api = createHttpApi("https://api.test", f as unknown as typeof fetch);
+    setTabView({ client: "p1", support: false });
+    expect((await api.me())?.client.id).toBe("x");
+    setTabView(null);
+    await expect(api.getBrief()).resolves.toBeTruthy();
+    expect(cb).not.toHaveBeenCalled();
+    off();
+  });
+
+  it("409 project_mismatch и 400 project_required подают сигнал перечитать /api/me", async () => {
+    const cb = vi.fn();
+    const off = onProjectChanged(cb);
+    const f = vi.fn().mockResolvedValueOnce(json({ error: "project_mismatch" }, 409)).mockResolvedValueOnce(json({ error: "project_required" }, 400)).mockResolvedValueOnce(json({ error: "not_found" }, 404));
+    const api = createHttpApi("https://api.test", f as unknown as typeof fetch);
+    await expect(api.getBrief()).rejects.toMatchObject({ code: "project_mismatch", status: 409 });
+    await expect(api.saveBrief({} as never)).rejects.toMatchObject({ code: "project_required", status: 400 });
+    await expect(api.getBrief()).rejects.toMatchObject({ code: "not_found" });
+    expect(cb).toHaveBeenCalledTimes(2);
+    off();
+  });
+
+  it("в режиме поддержки изменяющие запросы кабинета не уходят на сервер; выход из режима и из аккаунта уходят", async () => {
+    setTabView({ client: "x", support: true });
+    const f = vi.fn().mockImplementation(async () => json({}));
+    const api = createHttpApi("https://api.test", f as unknown as typeof fetch);
+    await expect(api.saveBrief({} as never)).rejects.toMatchObject({ code: "support_read_only", status: 403 });
+    await expect(api.pausePublishing("r")).rejects.toMatchObject({ code: "support_read_only" });
+    expect(f).not.toHaveBeenCalled();
+    await api.getBrief();
+    await api.endSupport();
+    await api.logout();
+    await api.linkYandex().catch(() => undefined); // свой аккаунт: в поддержке решает сервер
+    expect(f.mock.calls.map((c) => (c as [string])[0])).toEqual([
+      "https://api.test/api/brief",
+      "https://api.test/api/support/end",
+      "https://api.test/auth/logout",
+      "https://api.test/api/account/yandex/link",
+    ]);
+    setTabView(null);
+  });
+
+  it("проект вкладки снят (404 project_not_found), /api/me еще не ответил: запись кабинета не уходит без заголовка (приемка PR 700, Н1)", async () => {
+    const cb = vi.fn();
+    const off = onProjectChanged(cb);
+    setTabView({ client: "p1", support: false });
+    setActiveProject(null);
+    const f = vi.fn().mockImplementation(async () => json({}));
+    const api = createHttpApi("https://api.test", f as unknown as typeof fetch);
+    await expect(api.saveBrief({} as never)).rejects.toMatchObject({ code: "project_changed", status: 409 });
+    expect(f).not.toHaveBeenCalled();
+    expect(cb).toHaveBeenCalledTimes(1);
+    await api.getBrief(); // чтение уходит: сервер назовет проект, сверка ответа сработает
+    await api.createProject({ name: "Новый", site_url: "new.example" }).catch(() => undefined); // проекту вкладки не нужен
+    expect(f.mock.calls.map((c) => (c as [string])[0])).toEqual(["https://api.test/api/brief", "https://api.test/api/projects"]);
+    setActiveProject("p1");
+    await api.saveBrief({} as never).catch(() => undefined);
+    expect(f).toHaveBeenCalledTimes(3);
+    off();
+    setTabView(null);
+    setActiveProject(null);
+  });
+
+  it("me(project) читает кабинет с явным проектом, не трогая проект вкладки", async () => {
+    setActiveProject("p1");
+    const f = vi.fn().mockImplementation(async () => json({ user: { id: "u" }, client: { id: "p2", name: "Лида", slug: "lida" } }));
+    const api = createHttpApi("https://api.test", f as unknown as typeof fetch);
+    await api.me("p2");
+    await api.me();
+    const headers = f.mock.calls.map((c) => ((c as [string, RequestInit])[1].headers as Record<string, string>)[PROJECT_HEADER]);
+    expect(headers).toEqual(["p2", "p1"]);
+    expect(activeProject()).toBe("p1");
+    setActiveProject(null);
   });
 });

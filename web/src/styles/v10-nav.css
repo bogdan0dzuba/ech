@@ -54,7 +54,7 @@
   font-weight: 520;
   text-decoration: none;
 }
-.v10-admin-nav a:hover, .v10-admin-nav a.active, .v10-nav a:hover, .v10-nav a.active, .v10-tools a:hover, .v10-tools a.active { background: var(--v10-tint); color: var(--v10-blue); }
+.v10-admin-nav a:hover, .v10-admin-nav a.active, .v10-nav a:hover, .v10-nav a.active, .v10-tools a:hover, .v10-tools a.active { background: var(--v10-tint); color: var(--v10-blue); text-decoration: none; }
 .v10-side-foot { margin-top: auto; padding-top: 22px; display: grid; gap: 8px; }
 .v10-header {
   position: sticky;
@@ -189,3 +189,5 @@
   .v10-project-bar .proj-pop { top: 100%; min-width: 0; }
   .v10-header-actions .demo-tag { order: 3; }
 }
+/* Подпись переключателя сайта без выделения, как у вспомогательного текста. */
+.v10-project-bar > a, .v10-project-bar > span:first-child { color: var(--muted); font-weight: 400; }

@@ -101,3 +101,10 @@
   }
   .v10-shell .v10-ai-totals dd { margin: 0; font-size: 28px; font-weight: 650; letter-spacing: -.6px; }
 }
+/* Вкладки разделов как в макете v10: активная синяя. */
+.v10-shell .tabs button[aria-selected="true"], .v10-shell .tabs a[aria-current="page"] { color: var(--accent); }
+.cx-days { margin-top: 16px; }
+.cx-days ul { list-style: none; margin: 0; padding: 0; display: grid; gap: 14px; }
+.cx-cells { display: flex; gap: 3px; margin-top: 8px; }
+.cx-cells span { flex: 1; min-width: 0; height: 20px; border-radius: 3px; background: var(--surface-2); }
+.cx-cells span[data-ok="true"] { background: var(--ok); }

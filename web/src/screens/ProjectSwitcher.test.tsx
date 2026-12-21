@@ -61,14 +61,15 @@ describe("переключатель проектов", () => {
       { ...own, promotion: "finishing" }, { ...lida, promotion: "setup" }, { ...shared, promotion: "awaiting_payment" },
     ])) });
     await userEvent.click(screen.getByRole("button", { name: /Сменить сайт/ }));
-    expect(screen.getByRole("menuitemradio", { name: /Echo AI.*Завершаем оплаченные статьи/ })).toBeTruthy();
-    expect(screen.getByRole("menuitemradio", { name: /Лида.*Продвижение не подключено/ })).toBeTruthy();
+    expect(screen.getByRole("menuitemradio", { name: /echo-ai\.tech.*Завершаем оплаченные статьи/ })).toBeTruthy();
+    expect(screen.getByRole("menuitemradio", { name: /lida-ai\.ru.*Продвижение не подключено/ })).toBeTruthy();
     expect(screen.queryByText("Ждем подтверждения оплаты")).toBeNull();
   });
   it("показывает текущий проект и запоминает его для вкладки", async () => {
     await show({ me: vi.fn().mockResolvedValue(meOf(own, [own, lida])) });
-    expect(screen.getByText("Echo AI")).toBeTruthy();
+    // в карточке сам сайт, а не имя проекта
     expect(screen.getByText("echo-ai.tech")).toBeTruthy();
+    expect(screen.queryByText("Echo AI")).toBeNull();
     expect(activeProject()).toBe("p1");
   });
 
@@ -84,12 +85,12 @@ describe("переключатель проектов", () => {
     };
     await show(api);
     await userEvent.click(screen.getByRole("button", { name: /Сменить сайт/ }));
-    expect(screen.getByRole("menuitemradio", { name: /Echo AI/ }).getAttribute("aria-checked")).toBe("true");
+    expect(screen.getByRole("menuitemradio", { name: /echo-ai\.tech/ }).getAttribute("aria-checked")).toBe("true");
     expect(screen.getByText(/Чужой проект/)).toBeTruthy();
     expect(screen.getByText(/вы участник/)).toBeTruthy();
-    await userEvent.click(screen.getByRole("menuitemradio", { name: /Лида/ }));
+    await userEvent.click(screen.getByRole("menuitemradio", { name: /lida-ai\.ru/ }));
     await waitFor(() => expect(api.selectProject).toHaveBeenCalledWith("p2"));
-    await waitFor(() => expect(screen.getByRole("button", { name: /Сайт: Лида/ })).toBeTruthy());
+    await waitFor(() => expect(screen.getByRole("button", { name: /Сайт: lida-ai\.ru/ })).toBeTruthy());
     expect(activeProject()).toBe("p2");
     expect(api.me).toHaveBeenCalledTimes(2);
   });
@@ -110,12 +111,12 @@ describe("переключатель проектов", () => {
     };
     await show(api);
     await userEvent.click(screen.getByRole("button", { name: /Сменить сайт/ }));
-    await userEvent.click(screen.getByRole("menuitemradio", { name: /Лида/ }));
+    await userEvent.click(screen.getByRole("menuitemradio", { name: /lida-ai\.ru/ }));
     await waitFor(() => expect(api.me).toHaveBeenLastCalledWith("p2"));
     // ответ /api/me нового проекта еще не пришел: экран прежнего проекта пишет в прежний проект
     expect(activeProject()).toBe("p1");
     release();
-    await waitFor(() => expect(screen.getByRole("button", { name: /Сайт: Лида/ })).toBeTruthy());
+    await waitFor(() => expect(screen.getByRole("button", { name: /Сайт: lida-ai\.ru/ })).toBeTruthy());
     expect(activeProject()).toBe("p2");
   });
 
@@ -136,10 +137,10 @@ describe("переключатель проектов", () => {
     act(() => emitProjectChanged());
     await waitFor(() => expect(calls).toBe(2));
     await userEvent.click(screen.getByRole("button", { name: /Сменить сайт/ }));
-    await userEvent.click(screen.getByRole("menuitemradio", { name: /Лида/ }));
-    await waitFor(() => expect(screen.getByRole("button", { name: /Сайт: Лида/ })).toBeTruthy());
+    await userEvent.click(screen.getByRole("menuitemradio", { name: /lida-ai\.ru/ }));
+    await waitFor(() => expect(screen.getByRole("button", { name: /Сайт: lida-ai\.ru/ })).toBeTruthy());
     await act(async () => slow());
-    expect(screen.getByRole("button", { name: /Сайт: Лида/ })).toBeTruthy();
+    expect(screen.getByRole("button", { name: /Сайт: lida-ai\.ru/ })).toBeTruthy();
     expect(activeProject()).toBe("p2");
   });
 
@@ -170,7 +171,7 @@ describe("переключатель проектов", () => {
         </SessionProvider>
       </ApiProvider>,
     );
-    await screen.findByRole("button", { name: /Сайт: Echo AI/ });
+    await screen.findByRole("button", { name: /Сайт: echo-ai\.tech/ });
     act(() => void session?.refresh());
     act(() => void session?.switchProject("p2"));
     await waitFor(() => expect(Object.keys(waiting)).toEqual(["refresh", "p2"]));
@@ -183,8 +184,8 @@ describe("переключатель проектов", () => {
   });
 
   it.each([
-    ["сбой сети: повтор открывает выбранный сайт", new ApiRequestError("network", 0), "p2", /Сайт: Лида/],
-    ["выбранный сайт недоступен: повтор открывает доступный", new ApiRequestError("project_not_found", 404), undefined, /Сайт: Echo AI/],
+    ["сбой сети: повтор открывает выбранный сайт", new ApiRequestError("network", 0), "p2", /Сайт: lida-ai\.ru/],
+    ["выбранный сайт недоступен: повтор открывает доступный", new ApiRequestError("project_not_found", 404), undefined, /Сайт: echo-ai\.tech/],
   ])("переключение не дочитало /api/me, %s (приемка PR 1261, Ж2)", async (_name, error, asked, site) => {
     const all = [own, lida];
     let fail = true;
@@ -212,7 +213,7 @@ describe("переключатель проектов", () => {
       </ApiProvider>,
     );
     await userEvent.click(await screen.findByRole("button", { name: /Сменить сайт/ }));
-    await userEvent.click(screen.getByRole("menuitemradio", { name: /Лида/ }));
+    await userEvent.click(screen.getByRole("menuitemradio", { name: /lida-ai\.ru/ }));
     await screen.findByText("Не удалось проверить вход");
     await userEvent.click(screen.getByRole("button", { name: /Повторить|Попробовать/ }));
     expect(await screen.findByRole("button", { name: site })).toBeTruthy();
@@ -235,7 +236,7 @@ describe("переключатель проектов", () => {
     };
     await show(api);
     act(() => emitProjectChanged());
-    await waitFor(() => expect(screen.getByRole("button", { name: /Сайт: Лида/ })).toBeTruthy());
+    await waitFor(() => expect(screen.getByRole("button", { name: /Сайт: lida-ai\.ru/ })).toBeTruthy());
     expect(calls).toBe(3);
     expect(activeProject()).toBe("p2");
   });
@@ -288,7 +289,7 @@ describe("переключатель проектов", () => {
         </SessionProvider>
       </ApiProvider>,
     );
-    expect(await screen.findByText("Лида")).toBeTruthy();
+    expect(await screen.findByText("lida-ai.ru")).toBeTruthy();
     expect(screen.queryByRole("button", { name: /Сменить сайт/ })).toBeNull();
     expect(activeProject()).toBeNull();
   });
@@ -299,5 +300,18 @@ describe("переключатель проектов", () => {
     await userEvent.click(screen.getByRole("button", { name: /Сменить сайт/ }));
     expect(screen.getAllByRole("menuitemradio")).toHaveLength(1);
   });
-});
 
+  it("два сайта с одним адресом различаются по имени проекта", async () => {
+    const twin: Project = { ...own, id: "p9", name: "Копия", current: false };
+    await show({ me: vi.fn().mockResolvedValue(meOf(own, [own, twin])) });
+    await userEvent.click(screen.getByRole("button", { name: /Сменить сайт/ }));
+    expect(screen.getByRole("menuitemradio", { name: /echo-ai\.tech.*Копия/ })).toBeTruthy();
+    expect(screen.getByRole("button", { name: /Сайт: echo-ai\.tech \(Echo AI\)/ })).toBeTruthy();
+  });
+
+  it("кириллический домен показывается буквами", async () => {
+    const rf: Project = { ...own, site_url: "https://xn--80atjc.xn--p1ai/" };
+    await show({ me: vi.fn().mockResolvedValue(meOf(rf, [rf])) });
+    expect(screen.getByRole("button", { name: /Сайт: окна\.рф\./ })).toBeTruthy();
+  });
+});

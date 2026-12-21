@@ -68,7 +68,7 @@ export default function Articles() {
   return (
     <>
       {!hold && <BlogStatusLine />}
-      <PageHead title={drafts ? "Черновики" : "Статьи на согласовании и в работе"} sub={drafts ? "Доступные материалы до утверждения. Откройте статью, чтобы прочитать текст и увидеть ее статус." : sub} />
+      <PageHead title={drafts ? "Черновики" : "Статьи на согласовании и в работе"} sub={drafts ? undefined : sub} />
       {!drafts && <label className="article-filter">Статус статьи <select className="input" value={selected} onChange={(e) => setFilter(e.target.value as Filter)}>
         {FILTERS.map((x) => <option key={x.id} value={x.id}>{hold && x.id === "review" ? "На согласовании" : x.label} ({items.filter((a) => x.match(a.status)).length})</option>)}
       </select></label>}

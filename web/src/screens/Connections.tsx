@@ -1,4 +1,5 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
+import { ConnectionDays } from "./ConnectionDays";
 import { Link } from "react-router-dom";
 import { ACCESS_INVITE_PATH } from "../accessLink";
 import { useApi } from "../api/context";
@@ -234,6 +235,7 @@ export function Connections() {
         </section>
         <SiteSetupCard />
         <AccessInvite />
+        {me.site && <ConnectionDays />}
         {/* ключ: при смене проекта код и найденный канал сбрасываются */}
         <TelegramAccess key={`${me.client.id}:${me.membership_role}:${Boolean(me.support)}`} />
         {/* каналы публикации рядом с подключением блога при включенном «О компании» (решение 935, раздел 6.5) */}

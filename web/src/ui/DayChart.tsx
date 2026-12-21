@@ -214,6 +214,17 @@ export function DayChart(p: DayChartProps) {
               strokeLinejoin="round"
             />
           ))}
+          {/* заливка под линией как в макете v10; у позиции шкала перевернута, там заливки нет */}
+          {!p.lowerIsBetter && cur.lines.filter((seg) => seg.length > 1).map((seg, k) => (
+            <polygon
+              key={`a${k}`}
+              data-role="area"
+              points={`${x(seg[0].i).toFixed(1)},${H - PAD.b} ${seg.map((q) => `${x(q.i).toFixed(1)},${y(q.v).toFixed(1)}`).join(" ")} ${x(seg[seg.length - 1].i).toFixed(1)},${H - PAD.b}`}
+              fill="var(--accent)"
+              fillOpacity={0.08}
+              stroke="none"
+            />
+          ))}
           {cur.lines.map((seg, k) =>
             seg.length === 1 ? (
               <circle key={`c${k}`} data-role="current" cx={x(seg[0].i)} cy={y(seg[0].v)} r={2.5} fill="var(--accent)" />

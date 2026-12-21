@@ -81,7 +81,6 @@ export default function SiteHealth() {
     <>
       <PageHead
         title="Здоровье сайта"
-        sub="Каждый источник отдельно, со своей датой."
       />
       {res.status === "loading" && <LoadingBlock rows={4} />}
       {res.status === "error" && <ErrorState title="Не удалось загрузить страницу" hint={errorText(res.error)} onRetry={res.retry} />}

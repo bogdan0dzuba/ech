@@ -281,11 +281,17 @@ describe("Настройка сайта: тексты и ответ сервер
   });
 
   it("доступ по ссылке: просим клиента, а не сотрудника подключить свой Яндекс", () => {
-    for (const code of ["reconnect_yandex", "grant_webmaster", "write_consent"]) {
+    for (const code of ["reconnect_yandex", "grant_webmaster", "write_consent", "grant_counter_write"]) {
       expect(needText(need(code, { link: true }), active()).act, code).toEqual({ kind: "to", label: "Запросить доступ", to: "/connect#access-invite" });
       if (code !== "write_consent") expect(needText(need(code), active()).act?.kind, code).toBe("yandex");
     }
     expect(needText(need("create_counter", { link: true, reason: "manual" }), active()).text).toContain("в аккаунте клиента");
+    for (const code of ["foreign_counter", "counter_failed"]) {
+      expect(needText(need(code, { link: true }), active()).text, code).toMatch(/клиент/);
+      expect(needText(need(code), active()).text, code).not.toMatch(/клиент/);
+    }
+    // согласия сотрудника на счетчик еще нет: разрешает он сам, клиента не беспокоим
+    expect(needText(need("create_counter", { reason: "consent" }), active())).toMatchObject({ title: "Разрешите создать счетчик", act: null });
     expect(normalizeSiteSetup({ site: "https://a.example", offer: {}, values: {}, steps: {}, journal: [], needs: [{ code: "x", link: true }, { code: "y", link: "да" }] })!.needs.map((n) => n.link)).toEqual([true, false]);
   });
 

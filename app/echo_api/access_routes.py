@@ -163,11 +163,12 @@ def _cookie(provider):
 def start(body: Start, db=Depends(get_db)):
     browser = secrets.token_urlsafe(32)
     create = body.create and body.provider == "yandex"
-    state = invites.begin(db, body.token, body.provider, browser, create)
+    counter = create and body.counter and y.write_enabled()
+    state = invites.begin(db, body.token, body.provider, browser, create, counter)
     if not state:
         raise HTTPException(410, "invalid_link")
     try:
-        url = access_providers.start(body.provider, state, counter=create and body.counter)
+        url = access_providers.start(body.provider, state, counter=counter)
     except (RuntimeError, ValueError):
         raise HTTPException(503, "not_configured") from None
     db.commit()
@@ -209,7 +210,7 @@ def callback(request, db, provider, gateway, api, collector, deps):
     try:
         if "error" in query or not code:
             raise access_providers.AccessError("denied")
-        found = access_providers.fetch(provider, code, gateway, api)
+        found = access_providers.fetch(provider, code, gateway, api, data["counter"])
         result, reason = _save(db, data, provider, found) or ("failed", None)
     except access_providers.AccessError as e:
         reason = e.reason

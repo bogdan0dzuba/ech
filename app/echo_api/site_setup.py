@@ -18,10 +18,10 @@
 - Отмена (`undo`) возвращает только то, что поставили на сайт мы и что с тех пор не изменилось. От срока и отзыва
   согласия не зависит. Созданное в аккаунте клиента (счетчик, сайт в Вебмастере) не удаляется.
 - Подключение по ссылке (поля delegated_domain и write_consent_at, решение 1241): в аккаунт клиента пишем только с
-  write_consent_at и только для этого имени: сайт в Вебмастер, а счетчик Метрики, если клиент разрешил и его
-  (access_providers.may_create_counter). Если связь аккаунта с сайтом не доказана (`_unproven`), сначала сотрудник
-  подтверждает, что это аккаунт клиента (`account_checked`). Подтверждение привязано к аккаунту и к другому аккаунту
-  не переходит.
+  write_consent_at и только для этого имени: сайт в Вебмастер, а счетчик Метрики, если у доступа есть и право
+  metrika:write (его просит только кнопка со словами про счетчик, решение NUM). Если связь аккаунта с сайтом не
+  доказана (`_unproven`), сначала сотрудник подтверждает, что это аккаунт клиента (`account_checked`). Подтверждение
+  привязано к аккаунту и к другому аккаунту не переходит.
 - GA4 не создается и на сайт не ставится (решения 802 и 1044), Search Console ждет проверки приложения Google (#343,
   #357): здесь их нет. Правка записей клиента это другой механизм (site_edit, решение 109), он не используется.
 Журнал службы: id клиента и короткие коды, без номеров, адресов и ответов сервисов."""
@@ -39,7 +39,8 @@ from datetime import timedelta
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
-from sqlalchemy import func, or_, select, text, update
+from sqlalchemy import cast, func, or_, select, text, update
+from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -66,10 +67,11 @@ from echo_api.yandex_api import MAX_ITEMS, UIN_RE, ApiError, clean_text, host_of
 
 log = logging.getLogger("echo_api.site_setup")
 
-CONSENT_VERSION = "2026-12-21.1"  # меняется вместе с любым текстом CONSENT: прежнее согласие новых действий не дает
+CONSENT_VERSION = "2026-12-22.1"  # меняется вместе с любым текстом CONSENT: прежнее согласие новых действий не дает
 CONSENT = {
-    "counter_create": "Создать счетчик Яндекс Метрики в вашем аккаунте, если подходящего нет. Вебвизор будет выключен.",
-    "webmaster_add": "Добавить сайт в Яндекс Вебмастер вашего аккаунта и подтвердить права на него.",
+    "counter_create": ("Создать счетчик Метрики в подключенном аккаунте Яндекса, если подходящего нет. "
+                       "Вебвизор будет выключен."),
+    "webmaster_add": "Добавить сайт в Вебмастер подключенного аккаунта Яндекса и подтвердить права на него.",
     "install_blog": "Поставить счетчик на ваш блог, который ведет Echo AI.",
     "install_wordpress": "Передать номер счетчика и код подтверждения плагину Echo AI на вашем WordPress.",
     "install_repo": ("Отправить в репозиторий сайта из отдельной ветки echo-setup/… запрос на изменение шаблона: код "
@@ -94,6 +96,7 @@ RECONCILE_AFTER = timedelta(minutes=15)  # счетчика нет в списк
 CREATE_PER_DAY = 3  # начатых созданий счетчика на сайт за сутки
 CHECK_INTERVAL = 30  # секунд между нажатиями «Проверить сейчас»
 DATA_DAYS = 7  # за сколько дней смотрим визиты
+RENEWED = "access_renewed"  # в after операции: после нее доступ к Яндексу дали заново, прежний отказ не помеха
 REFUSALS = 2  # отказов записи в плагин за сутки: дальше просим человека, а не повторяем
 HIDDEN_AFTER = 3  # проходов подряд код поставлен, а на главной его нет: просим проверить кэш
 JOURNAL_LIMIT = 30
@@ -330,6 +333,18 @@ class Pass:
         self.need("write_consent")
         return False
 
+    def may_create(self) -> bool:
+        """Можно ли создать счетчик в этом аккаунте. Подключение перечитывается, как в may_write: пока шли вызовы,
+        человек мог дать доступ заново уже без права на счетчик."""
+        with self.factory() as db:
+            setup, conn = db.get(SiteSetup, self.site_id), connections.get(db, self.client_id)
+            if setup is None or setup.status != "active" or conn is None or not self.same_account(db):
+                raise Stopped()
+            if _may_write_account(conn, setup) and y.WRITE_SCOPE in conn.scopes.split():
+                return True
+        self.ask_access("grant_counter_write")
+        return False
+
     def open_op(self, action: str, before: dict, after: dict) -> uuid.UUID | None:
         """Строка журнала до внешней записи. None: незаконченная операция этого вида уже есть."""
         with self.factory() as db:
@@ -478,7 +493,7 @@ class Pass:
         if fits:
             return self.need("counter_in_other_project")
         if full:
-            return self.need("create_counter", reason="list_full")
+            return self.ask_access("create_counter", reason="list_full")
         self.create_counter(ids)
 
     def _created(self, op: SiteSetupOp | None) -> int | None:
@@ -518,10 +533,8 @@ class Pass:
         return True
 
     def create_counter(self, ids: frozenset) -> None:
-        if _by_link(self.conn) and not y.write_enabled():
-            return self.need("create_counter", reason="manual", link=True)
-        if _by_link(self.conn) and not access_providers.may_create_counter(self.conn, self.host):
-            return self.ask_access("grant_counter_write")  # клиент разрешает счетчик на странице новой ссылки
+        """Порядок причин: что на сайте, согласие владельца проекта, право в аккаунте Яндекса. Клиента по ссылке
+        беспокоим последним, когда осталось только его разрешение."""
         if "counter_new" not in self.actions:
             status = self._found("counters").get("status")
             if ids:
@@ -533,23 +546,25 @@ class Pass:
                 return self.ask_access("counter_maybe")
             if status != "not_in_html":
                 return self.need("site_closed")
-        if "counter_create" not in self.actions or not y.write_enabled():
+        if not y.write_enabled():
             return self.ask_access("create_counter", reason="manual")
-        if not self.may_write():
+        if "counter_create" not in self.actions:
+            return self.need("create_counter", reason="consent")
+        if not self.may_create():
             return None
         with self.factory() as db:
             started = db.scalar(select(func.count()).select_from(SiteSetupOp).where(
                 SiteSetupOp.site_id == self.site_id, SiteSetupOp.action == "counter_create",
                 SiteSetupOp.created_at > func.now() - text("interval '1 day'")))
-        if y.WRITE_SCOPE not in self.conn.scopes.split():
-            return self.ask_access("grant_counter_write")
         last = self.last_op("counter_create")
         if (last is not None and last.status == "failed" and last.created_at >= self.consent_at
-                and last.error != "rate_limited"):
-            # отказ по существу: сам сервер не повторяет, повтор только новым нажатием (оно обновляет consent_at)
+                and last.error != "rate_limited"
+                and not (last.error in ("forbidden", "token_rejected") and last.after.get(RENEWED))):
+            # отказ по существу: сам сервер не повторяет, повтор только новым нажатием (оно обновляет consent_at) или
+            # после нового доступа к Яндексу (nudge)
             return self.ask_access("grant_counter_write" if last.error == "forbidden" else "counter_failed")
         if started >= CREATE_PER_DAY:
-            return self.need("counter_failed")
+            return self.ask_access("counter_failed")
         self.guard("counter_create")
         op_id = self.open_op("counter_create", {"account": _account_mark(self.conn)}, {"site": self.host})
         if op_id is None:
@@ -1262,7 +1277,8 @@ def check_now(db: Session, client_id) -> None:
     db.commit()
 
 
-def nudge(db: Session, client_id, *, counter_changed: bool = False, account_changed: bool = False) -> None:
+def nudge(db: Session, client_id, *, counter_changed: bool = False, account_changed: bool = False,
+          access_renewed: bool = False) -> None:
     """Человек сделал свою часть (подключил Яндекс, выбрал счетчик, подключил WordPress или репозиторий): ближайший
     обход пройдет сразу. Без commit. Настройка не запущена: ничего не меняется."""
     values = {"next_at": func.now(), "checks": 0, "updated_at": func.now()}
@@ -1273,6 +1289,11 @@ def nudge(db: Session, client_id, *, counter_changed: bool = False, account_chan
         db.execute(update(SiteSetup).where(SiteSetup.client_id == client_id, SiteSetup.status == "done").values(
             status="active", deadline_at=func.now() + _seconds(DEADLINE)))
     db.execute(update(SiteSetup).where(SiteSetup.client_id == client_id, SiteSetup.status == "active").values(**values))
+    if access_renewed:  # отказ относился к прежнему доступу; идущая запись тоже начата с ним
+        db.execute(update(SiteSetupOp).where(
+            SiteSetupOp.client_id == client_id, SiteSetupOp.action == "counter_create",
+            SiteSetupOp.status.in_(("sent", "failed")))
+            .values(after=SiteSetupOp.after.op("||")(cast({RENEWED: True}, JSONB))))
 
 
 def on_site_changed(db: Session, client_id, new_url: str) -> None:

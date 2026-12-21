@@ -111,7 +111,7 @@ def save_tokens(db: Session, client_id, user_id, provider_uid: str, tokens,
         from echo_api import site_setup  # site_setup -> connections: импорт на месте, без цикла
 
         # настройка сайта ждала подключения или права, а законченную новый аккаунт открывает снова (Issue #1207)
-        site_setup.nudge(db, client_id, account_changed=replaced)
+        site_setup.nudge(db, client_id, account_changed=replaced, access_renewed=True)
     if commit:
         db.commit()
     else:

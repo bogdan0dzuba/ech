@@ -132,6 +132,15 @@ class TemporaryError(RuntimeError):
         self.app = app
 
 
+def _check_delegated_domain(db, conn):
+    domain = getattr(conn, "delegated_domain", None)
+    if domain:
+        from echo_api.yandex_api import host_of
+
+        if host_of(db.scalar(select(Site.url).where(Site.client_id == conn.client_id))) != domain:
+            raise y.OAuthError("Для нового домена требуется новое согласие")
+
+
 def access_token(db: Session, conn: Connection, gateway) -> str:
     return access(db, conn, gateway)[0]
 
@@ -144,6 +153,7 @@ def access(db: Session, conn: Connection, gateway) -> tuple[str, bytes]:
     Отказ по существу (invalid_grant) переводит подключение в needs_action и бросает OAuthRejected.
     Временный сбой Яндекса или отказ нашему приложению бросает TemporaryError без смены статуса.
     """
+    _check_delegated_domain(db, conn)
     blob = conn.access_token_enc
     if conn.status == "revoked" or blob is None:
         raise y.OAuthError("Подключение отозвано")
@@ -163,6 +173,7 @@ def refresh(db: Session, conn: Connection, gateway, needed, mark_rejected: bool 
     """
     cid, provider = conn.client_id, conn.provider
     db.refresh(conn, with_for_update=True)
+    _check_delegated_domain(db, conn)
     if conn.status == "revoked" or conn.access_token_enc is None:
         db.rollback()
         raise y.OAuthError("Подключение отозвано")

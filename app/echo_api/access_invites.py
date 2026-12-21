@@ -8,30 +8,11 @@ from urllib.parse import urlsplit
 
 import sqlalchemy as sa
 
-# Отдельные описания таблиц для запросов. Схему создает миграция 0103.
-_meta = sa.MetaData()
-_inv = sa.Table(
-    "access_invite", _meta,
-    sa.Column("id", sa.Uuid, primary_key=True),
-    sa.Column("client_id", sa.Uuid, nullable=False),
-    sa.Column("domain", sa.String(255), nullable=False),
-    sa.Column("email_hash", sa.LargeBinary, nullable=False),
-    sa.Column("google_email_hash", sa.LargeBinary),
-    sa.Column("secret_hash", sa.LargeBinary, nullable=False),
-    sa.Column("created_by", sa.Uuid),
-    sa.Column("created_at", sa.DateTime(timezone=True), nullable=False),
-    sa.Column("expires_at", sa.DateTime(timezone=True), nullable=False),
-    sa.Column("revoked_at", sa.DateTime(timezone=True)),
-)
-_step = sa.Table(
-    "access_invite_provider", _meta,
-    sa.Column("invite_id", sa.Uuid, primary_key=True),
-    sa.Column("provider", sa.String(16), primary_key=True),
-    sa.Column("status", sa.String(16), nullable=False),
-    sa.Column("state_hash", sa.LargeBinary),
-    sa.Column("browser_hash", sa.LargeBinary),
-    sa.Column("state_expires_at", sa.DateTime(timezone=True)),
-)
+from echo_api.models import Base
+
+_meta = Base.metadata
+_inv = _meta.tables["access_invite"]
+_step = _meta.tables["access_invite_provider"]
 _client = sa.table("client", sa.column("id", sa.Uuid))
 _site = sa.table("site", sa.column("client_id", sa.Uuid), sa.column("url", sa.String))
 PROVIDERS = ("yandex", "google")
@@ -103,7 +84,8 @@ def issue(db, client_id, domain, email, actor_id, ttl=86400, *, google_email=Non
                                      google_email_hash=_hash(google_email.strip().lower()) if google_email else None,
                                      secret_hash=_hash(raw), created_by=actor_id, created_at=_now(),
                                      expires_at=_now() + timedelta(seconds=ttl)))
-    db.execute(_step.insert(), [{"invite_id": ident, "provider": p, "status": "pending"} for p in PROVIDERS])
+    db.execute(_step.insert(), [{"invite_id": ident, "client_id": client_id, "provider": p,
+                                 "status": "pending"} for p in PROVIDERS])
     return ident, raw
 
 

@@ -95,6 +95,8 @@ DELETION_RULES: dict[str, Rule] = {
     "ai_probe_spend": Rule(DELETE, "Б", "расходы на замеры клиента"),
     # пакет услуги (Issue #601, миграция 0054): копия условий тарифа и остаток статей; деньги и метка продукта
     # остаются в оплатах (группа И), договорные документы и их срок решает юрист (вопрос В2)
+    "access_invite_provider": Rule(DELETE, "Б", "состояние доступа к аналитике"),
+    "access_invite": Rule(DELETE, "Б", "ссылка подключения аналитики"),
     "service_activation": Rule(DELETE, "Б", "разрешение автопубликации"),
     "service_package": Rule(DELETE, "Б", "пакет услуги: условия и учет статей"),
     # история изменений тарифа (решение 945, миграция 0092): данные услуги клиента, как и пакет
@@ -168,7 +170,7 @@ DELETE_ORDER: tuple[str, ...] = (
     "company_profile_change", "company_profile_confirm",
     "connection", "index_gate", "indexnow_submission", "membership",
     "notify_link_code", "notify_message", "notify_report_message", "repo_access", "repo_blob_approval",
-    "service_activation", "service_package_event",
+    "access_invite_provider", "access_invite", "service_activation", "service_package_event",
     "service_package", "tg_channel",
     "site_baseline_item", "site_edit_event", "site_edit_setting",
     "site_index_page", "site_index", "site_metric", "site_metric_history", "site_speed_run", "site_plan", "site_probe",
@@ -189,3 +191,4 @@ PERSON_ORDER: tuple[str, ...] = ("consent", "user_session", "user_totp", "email_
 
 def rule(table: str) -> Rule:
     return DELETION_RULES[table]
+

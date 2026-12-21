@@ -16,7 +16,7 @@ def db():
     clients = sa.Table("client", meta, sa.Column("id", sa.Uuid, primary_key=True))
     sites = sa.Table("site", meta, sa.Column("client_id", sa.Uuid), sa.Column("url", sa.String))
     meta.create_all(engine)
-    invites._meta.create_all(engine)
+    invites._meta.create_all(engine, tables=[invites._inv, invites._step])
     with Session(engine) as session:
         cid = uuid.uuid4()
         session.execute(clients.insert().values(id=cid))

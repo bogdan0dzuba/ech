@@ -129,6 +129,7 @@ def test_two_providers_one_link_and_local_disconnect(web, monkeypatch):
     site = web.get("/api/me", headers=headers).json()["site"]
     assert str(site["metrika_counter_id"]) == "125"
     assert site["gsc_site_url"] == "sc-domain:example.org"
+    assert web.post("/api/site/webmaster/add", headers=headers).status_code == 403
     assert web.delete("/api/connections/google", headers=headers).json() == {"google_revoked": False}
     summary = web.get("/api/access-link", headers=headers).json()
     assert summary["yandex"] == "connected" and summary["google"] == "failed"

@@ -127,6 +127,8 @@ def add_site(
     site = _site_or_409(db, cur)
     url, before = site.url, site.webmaster_host_id
     conn, token, used = _token(db, cur, gateway)
+    if conn.delegated_domain:
+        raise HTTPException(403, "write_consent_required")
     _slot(db, site)
     try:
         host_id = api.webmaster_add_host(token, url)["host_id"]
@@ -239,6 +241,8 @@ def verify(
         raise HTTPException(409, "host_mismatch")
     url, host_id = site.url, site.webmaster_host_id
     conn, token, used = _token(db, cur, gateway)
+    if conn.delegated_domain:
+        raise HTTPException(403, "write_consent_required")
     _slot(db, site)
     try:
         current_state = api.webmaster_verification(token, host_id)  # создает код, если его не было
@@ -266,3 +270,4 @@ def verify(
     if result["state"] == "VERIFIED":
         first_collect.safely(cur.client.id, ("webmaster",), collector, collect_deps)
     return view
+

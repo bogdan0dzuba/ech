@@ -14,6 +14,7 @@ def upgrade():
         "access_invite",
         sa.Column("id", sa.Uuid(), primary_key=True),
         sa.Column("client_id", sa.Uuid(), sa.ForeignKey("client.id", ondelete="CASCADE"), nullable=False),
+        sa.UniqueConstraint("id", "client_id", name="uq_access_invite_project"),
         sa.Column("domain", sa.String(255), nullable=False),
         sa.Column("email_hash", sa.LargeBinary(), nullable=False),
         sa.Column("google_email_hash", sa.LargeBinary()),
@@ -28,7 +29,10 @@ def upgrade():
                     postgresql_where=sa.text("revoked_at IS NULL"))
     op.create_table(
         "access_invite_provider",
-        sa.Column("invite_id", sa.Uuid(), sa.ForeignKey("access_invite.id", ondelete="CASCADE"), primary_key=True),
+        sa.Column("invite_id", sa.Uuid(), primary_key=True),
+        sa.Column("client_id", sa.Uuid(), nullable=False),
+        sa.ForeignKeyConstraint(["invite_id", "client_id"], ["access_invite.id", "access_invite.client_id"],
+                                name="fk_access_invite_step", ondelete="CASCADE"),
         sa.Column("provider", sa.String(16), primary_key=True),
         sa.Column("status", sa.String(16), nullable=False),
         sa.Column("state_hash", sa.LargeBinary(), unique=True),

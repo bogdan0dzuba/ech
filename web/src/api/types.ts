@@ -3154,6 +3154,14 @@ export interface SiteEditProposal {
   value: string;
 }
 
+export interface VkAccess {
+  available: boolean;
+  status: "disconnected" | "choose_group" | "connected" | "needs_action";
+  group_id: number | null;
+  can_publish: false;
+}
+export interface VkGroup { id: number; name: string }
+
 /** Доступ к сайту на WordPress (GET /api/connections/wordpress). Пароль приложения обратно не возвращается никогда. */
 export type WordPressStatus = "not_connected" | "connected" | "action_required" | "revoked";
 export interface WordPressAccess {
@@ -3391,6 +3399,11 @@ export interface Api {
   /** POST /api/site/edit/{id}/check (только владелец): сверить правку с неизвестным исходом. */
   checkSiteEdit(id: string): Promise<SiteEditItem>;
   /** GET /api/connections/wordpress: статус доступа к WordPress (читают все участники клиента). */
+  getVkAccess(): Promise<VkAccess>;
+  startVkAccess(): Promise<{ url: string }>;
+  getVkGroups(): Promise<{ groups: VkGroup[] }>;
+  selectVkGroup(groupId: number): Promise<VkAccess>;
+  disconnectVk(): Promise<void>;
   getWordPressAccess(): Promise<WordPressAccess>;
   /** PUT /api/connections/wordpress (только владелец): проверить права и сохранить пароль приложения в зашифрованном виде. */
   saveWordPressAccess(input: WordPressInput): Promise<WordPressAccess>;

@@ -105,11 +105,25 @@ describe("Следующий шаг", () => {
     expect(text(probe(), me({ site: ga, google_offered: ["gsc"], connections: [link("yandex"), link("google", "connected", [GSC_SCOPE])] }))).not.toContain("Google Analytics 4");
   });
 
+  it("доступ по ссылке клиента: новую ссылку, а не «подключите заново»", () => {
+    const byLink = (provider: "yandex" | "google", status: Connection["status"], scopes: string[] = []): Connection => ({ ...link(provider, status, scopes), delegated: true });
+    for (const m of [me({ connections: [byLink("yandex", "action_required")] }), team({ connections: [byLink("yandex", "action_required")] }), me({ site: null, connections: [byLink("yandex", "revoked")] })]) {
+      expect(text(probe(), m)).toContain("по ссылке клиента перестал работать. Отправьте клиенту новую ссылку");
+      expect(text(probe(), m)).not.toContain("заново на экране");
+    }
+    const google = text(probe(), me({ connections: [link("yandex"), byLink("google", "action_required")] }));
+    expect(google).toContain("Доступ к Google по ссылке клиента");
+    const locked = text(probe(), me({ site: site({ ga4_property_id: "123" }), connections: [link("yandex"), byLink("google", "connected", [GSC_SCOPE])] }));
+    expect(locked).toContain("Отправьте клиенту новую ссылку и попросите отметить доступ");
+    expect(locked).not.toContain("подключите Google заново");
+  });
+
   it("без права на оба сервиса Google совет один", () => {
     const both = site({ gsc_site_url: "https://a.ru/", ga4_property_id: "123" });
     const steps = accessSteps(probe(), me({ site: both, connections: [link("yandex"), link("google", "connected", ["openid"])] }));
     expect(steps).toHaveLength(1);
     expect(steps[0]).toContain("Search Console и Google Analytics 4 выбраны, но доступ к ним не выдан");
+    expect(steps[0]).toContain("Чтобы добавить их");
   });
 
   it("выбранный ресурс без права, которого сервер не предлагает: шага нет, но «подключены» не пишем", () => {

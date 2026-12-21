@@ -3,6 +3,7 @@
 import { useState } from "react";
 import { useSkipped, type ServiceId } from "../connections";
 import { platformOf } from "../found";
+import { accessLostText } from "../accessLink";
 import type { Connection, Me, Site, SiteProbe } from "../api/types";
 import { google, googleAddAdvice, googleGrants, googleOffers } from "../google";
 import { WEBMASTER_RIGHTS, yandex } from "../setup";
@@ -22,7 +23,9 @@ function siteOf(probe: SiteProbe, me?: Me) {
   return me?.site && hostOf(me.site.url) === hostOf(probe.url) ? me.site : null;
 }
 
-function brokenText(service: string, c: Connection, viewer: Viewer): string {
+function brokenText(service: "Яндексу" | "Google", c: Connection, viewer: Viewer): string {
+  // Доступ по ссылке клиента заново дает он же: те же слова, что на «Подключениях».
+  if (c.delegated) return accessLostText(service, true);
   const what = c.status === "revoked" ? `Доступ к ${service} отозван.` : `Доступ к ${service} перестал работать.`;
   return viewer === "team"
     ? `${what} Запросите у клиента доступы ссылкой еще раз (экран «Подключения», кнопка «Запросить доступы»). Если подключали свой аккаунт, подключите его заново там же.`
@@ -95,7 +98,10 @@ export function accessSteps(probe: SiteProbe, me: Me, skipped: ReadonlySet<Servi
     const locked = googleWithoutRight(me, site, true);
     if (locked.length > 0) {
       const what = locked.length === 1 ? `${locked[0]} выбран, но доступ к нему не выдан.` : `${locked.join(" и ")} выбраны, но доступ к ним не выдан.`;
-      steps.push(`${what} ${googleAddAdvice(gg, googleOffers(me))}`);
+      const advice = gg.delegated
+        ? "Отправьте клиенту новую ссылку и попросите отметить доступ: экран «Подключения», «Запросить доступ»."
+        : locked.length > 1 ? "Чтобы добавить их, подключите Google заново и отметьте оба права." : googleAddAdvice(gg, googleOffers(me));
+      steps.push(`${what} ${advice}`);
     }
     if (googleOffers(me).gsc && googleGrants(gg).gsc !== false && !site.gsc_site_url && !skipped.has("google")) steps.push("Выберите сайт Search Console на шаге «Google».");
   }

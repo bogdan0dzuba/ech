@@ -26,7 +26,8 @@ from sqlalchemy import func, select, text, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from echo_api import crypto
+from echo_api import auth_service as svc
+from echo_api import client_rows, crypto
 from echo_api.models import AuditLog, Site, WpCredential, now
 from echo_api.publishing.wordpress import WordPressAdapter, WordPressCredentials
 
@@ -214,10 +215,10 @@ def _decrypt(row: WpCredential) -> str:
 
 
 def get(db: Session, client_id, lock: bool = False) -> WpCredential | None:
-    query = select(WpCredential).where(WpCredential.client_id == client_id)
-    if lock:
-        query = query.with_for_update().execution_options(populate_existing=True)
-    return db.scalar(query)
+    if not lock:
+        return client_rows.one(db, WpCredential, client_id)
+    return db.scalar(select(WpCredential).where(WpCredential.client_id == client_id).with_for_update()
+                     .execution_options(populate_existing=True))
 
 
 def site_of(db: Session, client_id) -> Site | None:
@@ -259,6 +260,10 @@ class SiteChanged(Exception):
     """Сайт клиента сменили, пока шла проверка: проверенный доступ относится к прежнему хосту и не сохраняется."""
 
 
+class OwnerChanged(SiteChanged):
+    """Проект передали другому сотруднику, пока шла проверка: доступ прежнего не сохраняется."""
+
+
 def save(db: Session, client_id, user_id, site_url: str, username: str, password: str, result: CheckResult):
     """Сохранить проверенный доступ (result.problem is None). Заменяет прежний доступ клиента целиком.
 
@@ -266,6 +271,9 @@ def save(db: Session, client_id, user_id, site_url: str, username: str, password
     под блокировкой: смена сайта либо закончилась до сверки (SiteChanged), либо ждет и потом сотрет этот доступ."""
     if result.problem is not None:
         raise ValueError("сохраняется только проверенный доступ")
+    if user_id is not None and not svc.lock_owner(db, user_id, client_id):
+        db.rollback()
+        raise OwnerChanged()
     site = db.scalar(select(Site).where(Site.client_id == client_id).with_for_update()
                      .execution_options(populate_existing=True))
     if site is None or not same_site(site_url, site.url):
@@ -334,6 +342,9 @@ def connect(db: Session, checker: Checker, client_id, user_id, url: str, usernam
     try:  # сайт могли сменить, пока шла проверка: сохраняется только доступ к текущему сайту (сверка под блокировкой)
         old = _previous(db, client_id) if issued else None  # сбой базы здесь тоже отзывает выданный пароль (drop)
         row = save(db, client_id, user_id, url, username, password, result)
+    except OwnerChanged:
+        drop()
+        raise ConnectError("owner_only", 403) from None
     except SiteChanged:
         drop()
         raise ConnectError("site_changed", 409) from None

@@ -3861,6 +3861,8 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
       return normalizeAdminClients(await must<unknown>("GET", `/api/admin/clients${qs ? `?${qs}` : ""}`));
     },
     getAdminCompanyProfile: async (clientId) => normalizeAdminCompanyProfile(await must<unknown>("GET", `/api/admin/clients/${encodeURIComponent(clientId)}/company-profile`)),
+    getProjectHandoff: (id) => must("GET", `/api/admin/clients/${encodeURIComponent(id)}/handoff`),
+    handoffProject: (id, body) => must("POST", `/api/admin/clients/${encodeURIComponent(id)}/handoff`, body),
     getDomainMove: (id) => must("GET", `/api/admin/clients/${encodeURIComponent(id)}/domain-move`),
     prepareDomainMove: (id, body) => must("POST", `/api/admin/clients/${encodeURIComponent(id)}/domain-move`, body),
     activateDomainMove: (id, body) => must("POST", `/api/admin/clients/${encodeURIComponent(id)}/domain-move/activate`, body),

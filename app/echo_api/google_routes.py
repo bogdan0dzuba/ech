@@ -120,6 +120,9 @@ def _finish(request, query, nonce, db, settings, gateway, connected=None) -> Res
         existing = connections.get(db, client.id, provider=PROVIDER)
         keep = existing is not None and existing.status != "revoked" and existing.access_token_enc is not None
         tokens = gateway.exchange_code(query["code"], revoke_missing=not keep)
+        if not svc.lock_owner(db, user.id, client.id):  # проект передали, пока отвечал Google
+            db.rollback()
+            return _back(settings, "oauth_failed")
         # личность в Google не запрашиваем (google_oauth.py): provider_uid пустой
         connections.save_tokens(db, client.id, user.id, "", tokens, provider=PROVIDER)
     except y.ScopesMissing:

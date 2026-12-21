@@ -278,6 +278,16 @@ import { emitProjectLost, emitUnauthorized } from "./events";
 import { ACCOUNT_HEADER, emitAccountChanged, expectedAccount } from "./account";
 import { PROJECT_HEADER, activeProject, setActiveProject } from "./project";
 
+/** Адрес согласия Threads должен вести на официальный узел OAuth. */
+export function isThreadsUrl(value: string): boolean {
+  try {
+    const url = new URL(value);
+    return url.origin === "https://threads.com" && url.pathname === "/oauth/authorize" && !url.username && !url.password;
+  } catch {
+    return false;
+  }
+}
+
 /** Переходим только на https-адрес Яндекса: ответ сервера не должен уводить клиента на чужой сайт. */
 export function isYandexUrl(u: string): boolean {
   try {
@@ -3308,6 +3318,13 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
     endSupport: async () => {
       await call("POST", "/api/support/end");
     },
+    getThreadsConnection: () => must<import("./types").ThreadsConnection>("GET", "/api/connections/threads"),
+    startThreadsConnect: async () => {
+      const r = await must<{ url?: unknown }>("POST", "/api/connections/threads/start");
+      if (typeof r.url !== "string" || !isThreadsUrl(r.url)) throw new ApiRequestError("bad_login_url", 502);
+      return r.url;
+    },
+    disconnectThreads: async () => { await call("DELETE", "/api/connections/threads"); },
     getPublishing: async () => normalizePublishing(await must<unknown>("GET", "/api/publishing")),
     pausePublishing: async (reason: string) => normalizePublishing(await must<unknown>("POST", "/api/publishing/pause", { reason })),
     resumePublishing: async () => normalizePublishing(await must<unknown>("POST", "/api/publishing/resume")),

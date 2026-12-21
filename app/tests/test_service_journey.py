@@ -16,7 +16,7 @@ from echo_api.publishing.importer import import_tree
 from echo_api.service_activation import ServiceActivation
 
 
-def test_replacement_requires_explicit_valid_target(db, gw, monkeypatch):
+def test_replacement_with_explicit_target_is_atomic(db, gw, monkeypatch):
     from helpers import ORIGIN
 
     day = date(2026, 12, 19)
@@ -37,11 +37,6 @@ def test_replacement_requires_explicit_valid_target(db, gw, monkeypatch):
     assert owner.put(url, json={**body, "auto_publish": target}, headers=headers).status_code == 200
     old = sp.open_package(db, cid).id
     replacement = {**body, "expected_package_id": str(old), "plan_id": str(plans[1].id)}
-    assert owner.put(url, json=replacement, headers=headers).status_code == 409
-    assert owner.put(url, json={**replacement, "auto_publish": target}, headers=headers).status_code == 409
-    activation = "/api/admin/clients/%s/service-activation" % cid
-    assert owner.put(activation, json={**target, "package_id": str(old), "enabled": False},
-                     headers=headers).status_code == 200
     response = owner.put(url, json={**replacement, "auto_publish": {**target, "site_url": "https://wrong.example"}},
                          headers=headers)
     assert response.status_code == 409
@@ -104,7 +99,7 @@ def test_paid_service_publishes_only_assigned_project(db, gw, monkeypatch, tmp_p
     db.commit()
     r = owner.put(package_url, json={**assignment, "auto_publish": target}, headers=headers)
     assert r.status_code == 200, r.text
-    # Ручное назначение сохраняется и не включает публикацию соседнего проекта.
+    # У соседнего проекта сотрудник режим выключил: автоматического выпуска там нет.
     r = owner.put("/api/admin/clients/%s/service-package" % second, json=assignment, headers=headers)
     assert r.status_code == 200, r.text
     info = owner.get(activation_url).json()
@@ -113,7 +108,11 @@ def test_paid_service_publishes_only_assigned_project(db, gw, monkeypatch, tmp_p
     assert owner.put(activation_url, json={**payload, "site_id": str(site2.id)},
                      headers=headers).status_code == 409
     assert owner.put(activation_url, json=payload, headers=headers).status_code == 200
-    assert owner.get("/api/admin/clients/%s/service-activation" % second).json()["enabled"] is False
+    other_url = "/api/admin/clients/%s/service-activation" % second
+    other = owner.get(other_url).json()
+    assert other["enabled"] and other["by_default"]
+    off = {"site_id": str(site2.id), "site_url": site2.url, "package_id": other["package_id"], "enabled": False}
+    assert owner.put(other_url, json=off, headers=headers).json()["enabled"] is False
 
     for cid, slug in ((first, "kuhni"), (second, "sosed")):
         export_brief(db, cid, slug=slug)

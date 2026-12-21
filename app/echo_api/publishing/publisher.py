@@ -379,7 +379,7 @@ class Publisher:
             or_(Publication.not_before.is_(None), Publication.not_before <= now),
             or_(and_(Article.status == "approved", Article.approved_sha256 == Article.content_sha256),
                 and_(Publication.channel == "site", Article.status == "in_review", Article.source == "import",
-                     service_publication.candidate())),
+                     service_publication.candidate(now))),
             Article.withdrawn_at.is_(None), or_(Article.publish_after.is_(None), Article.publish_after <= now),
             or_(Publication.channel == "site", and_(variant_ready, ~service_publication.service_approval_exists())))  # анонс без согласования варианта работой не считается
         return or_(reconcile, restored, follow, claimable)
@@ -1044,7 +1044,7 @@ class Publisher:
                        Article.client_id == client_id,
                        or_(and_(Article.status == "approved", Article.approved_sha256 == Article.content_sha256),
                            and_(Publication.channel == "site", Article.status == "in_review",
-                                Article.source == "import", service_publication.candidate())),
+                                Article.source == "import", service_publication.candidate(now))),
                        Article.withdrawn_at.is_(None),
                        or_(Article.publish_after.is_(None), Article.publish_after <= now))
                 .order_by(func.coalesce(Article.publish_after, Article.approved_at), Article.created_at,
@@ -1056,7 +1056,7 @@ class Publisher:
                 return None
             used: dict[str, int] = {}
             site_cap = publish_pace.site_limit(db, client, now) if rows else client.site_daily_limit  # решение 959
-            service_enabled = any(pub.channel == "site" for pub, _, _ in rows) and service_publication.enabled(db, client_id)
+            service_enabled = any(pub.channel == "site" for pub, _, _ in rows) and service_publication.enabled(db, client_id, now)
             service_on = service_enabled and service_publication.site_allowed(db, client_id, now)
             if service_on:
                 site_cap = min(site_cap, 1)

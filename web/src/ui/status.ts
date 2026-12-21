@@ -1,4 +1,4 @@
-import type { ArticleStatus, ConnectionStatus, PublishTarget } from "../api/types";
+import type { ArticleStatus, ArticleSummary, ConnectionStatus, PublishTarget } from "../api/types";
 import type { Tone } from "./kit";
 
 export const CONNECTION_STATUS: Record<ConnectionStatus, { label: string; tone?: Tone }> = {
@@ -38,6 +38,10 @@ export const formatPending = (status: ArticleStatus, target: PublishTarget | nul
 /** Тильда подключена, а подключение на сервере еще настраиваем мы (решение 813): ждем мы, клиенту делать нечего, доступ просить не надо. */
 export const serverPending = (status: ArticleStatus, target: PublishTarget | null | undefined): boolean =>
   (status === "approved" || status === "scheduled") && target?.reason === "server_pending";
+
+/** Ждет решения владельца. Статья, которую примут автоматически, решения не ждет, но до выхода его можно принять. */
+export const needsDecision = (a: Pick<ArticleSummary, "status" | "auto_accept">): boolean => a.status === "in_review" && !a.auto_accept;
+export const AUTO_ACCEPT_BADGE: { label: string; tone?: Tone } = { label: "Решение не нужно", tone: "accent" };
 
 /** Бейдж статуса: «В расписании» не показываем статье, которая никуда не выйдет. */
 export function articleBadge(status: ArticleStatus, target: PublishTarget | null | undefined): { label: string; tone?: Tone } {

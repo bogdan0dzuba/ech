@@ -607,6 +607,8 @@ export interface ArticleSummary {
    * особенного.
    */
   site_state?: ArticleSiteState | null;
+  /** Статья на рассмотрении выйдет без решения клиента: включено автоматическое принятие. Нет поля: решение нужно. */
+  auto_accept?: boolean;
 }
 export type ArticleSiteState =
   | { kind: "awaiting"; merged: boolean | null; pr_url: string | null }
@@ -3378,6 +3380,10 @@ export interface ServiceActivation {
   site_id: string | null;
   package_id: string | null;
   enabled: boolean;
+  /** Режим никто не переключал: он включен по умолчанию. */
+  by_default?: boolean;
+  /** Адрес сайта сменили: режим ждет сверки сотрудником. */
+  site_changed?: boolean;
   eligible: boolean;
   reason: string | null;
   sites: { id: string; url: string }[];
@@ -3721,6 +3727,9 @@ export interface Api {
   /** POST /api/brief/public/approve: владелец подтверждает просмотренный полный хеш. */
   approveBriefPublic(sha: string): Promise<BriefPublic>;
   listArticles(): Promise<ArticleSummary[]>;
+  /** Принимаются ли статьи проекта автоматически; выключить может владелец, включает обратно команда Echo AI. */
+  getAutoAccept(): Promise<{ enabled: boolean }>;
+  turnOffAutoAccept(): Promise<{ enabled: boolean }>;
   getArticle(id: string): Promise<ArticleDetail>;
   /** Файл картинки версии статьи (Issue #806): с выбранным проектом вкладки, поэтому не адрес для img. */
   getArticleMedia(id: string, name: string): Promise<Blob>;

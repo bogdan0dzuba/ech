@@ -3,7 +3,7 @@
 // важнее любого подключения по желанию. Блок «Нужно от вас» по решению 134 (docs/SERVICE-CABINET.md): одно действие, только когда оно нужно.
 import type { ArticleSummary } from "./api/types";
 import { type ReadinessTrack, type SetupStep, TRACK } from "./setup";
-import { formatPending, publishBlocked, publishBlockLink, publishBlockText, serverPending } from "./ui/status";
+import { formatPending, needsDecision, publishBlocked, publishBlockLink, publishBlockText, serverPending } from "./ui/status";
 
 /** Ответ сервера со списком статей: loading и failed = нет данных о статьях. */
 export type ArticlesLoad = { status: "loading" } | { status: "failed" } | { status: "ready"; data: ArticleSummary[] };
@@ -125,7 +125,7 @@ export function needFromYou(steps: SetupStep[], articles: ArticlesLoad, pending:
   const todo = step(pick((x) => !x.optional && x.state === "todo"));
   if (todo) return todo;
   if (articles.status === "loading" || pending) return "loading";
-  const review = articles.status === "ready" ? articles.data.filter((a) => a.status === "in_review").length : 0;
+  const review = articles.status === "ready" ? articles.data.filter(needsDecision).length : 0;
   if (review > 0 && canDecide) {
     return { kind: "review", title: `${review} ${plural(review, "статья ждет", "статьи ждут", "статей ждут")} вашего решения`, note: "Прочитайте и утвердите или отправьте на правки.", link: "/articles", linkText: "Открыть статьи" };
   }

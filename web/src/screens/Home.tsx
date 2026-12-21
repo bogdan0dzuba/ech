@@ -12,6 +12,7 @@ import { connectErrorText, githubConnectErrorText } from "../errors";
 import { google as googleConn, googleActive, googleAvailable, googleConnectErrorText, googleOffers, googleVisible } from "../google";
 import { githubReturnText, googleReturnText, markGithubChoose, pathWithReturn, returnProvider, takeReturn, wizardPath, yandexReturnNotice } from "../connectReturn";
 import { Badge, Banner, fmtDate, PageHead, Skeleton, useAsync } from "../ui/kit";
+import { needsDecision } from "../ui/status";
 import { isOwner } from "../roles";
 import { launchMode, launchProgress, PERIOD_LABEL, siteHost, spanText } from "../home";
 import AnalysisSteps from "./AnalysisSteps";
@@ -461,7 +462,7 @@ function ActiveHome({ notice }: { notice: { ok: boolean; text: string } | null }
           results={res}
           resultsFailed={results.status === "error"}
           resultsLoading={results.status === "loading" && !res}
-          waiting={articles.status === "ready" ? articles.data.filter((a) => a.status === "in_review").length : articles.status === "failed" ? null : "loading"}
+          waiting={articles.status === "ready" ? articles.data.filter(needsDecision).length : articles.status === "failed" ? null : "loading"}
           edits={!me.site ? 0 : res && results.status !== "error" ? res.planned.edits_waiting : null}
           periodLabel={PERIOD_LABEL[period]}
           siteOff={Boolean(me.client.site_off)}

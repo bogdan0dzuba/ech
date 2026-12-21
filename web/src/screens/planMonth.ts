@@ -9,7 +9,7 @@ export const STAGE: Record<PlanStage, { text: string; path: [PathState, PathStat
   topic: { text: "Тема ждет вашего согласования плана", path: ["now", "todo", "todo"] },
   queued: { text: "Тема согласована, статью подготовим", path: ["done", "todo", "todo"] },
   preparing: { text: "Статья в подготовке", path: ["done", "now", "todo"] },
-  review: { text: "Статья готова и ждет вашего решения", path: ["done", "now", "todo"] },
+  review: { text: "Статья готова, ее можно прочитать в «Статьях»", path: ["done", "now", "todo"] },
   revision: { text: "Вы попросили правки, статью дорабатывают", path: ["done", "now", "todo"] },
   approved: { text: "Статья утверждена и ждет публикации", path: ["done", "done", "now"] },
   awaiting: { text: "Публикация отправлена, ждем выхода страницы на сайте", path: ["done", "done", "now"] },
@@ -33,7 +33,7 @@ export function paceText(perMonth: number | null, windowDays: number | null): st
 export function scheduleText(s: StrategyPlanView["schedule"], fmt: (iso: string | null) => string): string {
   if (s.status !== "ok" || !s.from) return "Плановые даты пока не рассчитаны: нет плана или числа статей в месяц.";
   const pace = paceText(s.per_month, s.window_days);
-  const lead = s.lead_days ? `${s.lead_days} дн. на подготовку статьи и ваше утверждение` : "время на подготовку и утверждение";
+  const lead = s.lead_days ? `${s.lead_days} дн. на подготовку и утверждение статьи` : "время на подготовку и утверждение";
   const base =
     s.basis === "approved"
       ? `Плановые даты считаем от согласования плана плюс ${lead}: первая ${fmt(s.from)}, дальше ${pace}.`

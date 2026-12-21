@@ -16,7 +16,7 @@ const a = (id: string, status: ArticleSummary["status"], title: string): Article
 
 function show(items: ArticleSummary[], path = "/articles") {
   const api = {
-    listArticles: vi.fn().mockResolvedValue(items),
+    getAutoAccept: vi.fn().mockResolvedValue({ enabled: false }), listArticles: vi.fn().mockResolvedValue(items),
     getArticleCard: vi.fn().mockResolvedValue(card()),
     listPublished: vi.fn().mockResolvedValue({ site_host: "example.test", items: items.filter((x) => x.status === "published").map((x) => ({
       article_id: x.id, title: x.title, channel: "site", published_at: x.publish_at, url: "https://example.test/a/", host: "example.test", withdrawn: false,
@@ -71,7 +71,7 @@ describe("список статей", () => {
       client: { id: "p", name: "Сайт", slug: "site" }, platform_role: "client",
       admin_sections: [], connections: [], site: null, ...role,
     };
-    const api = { me: vi.fn().mockResolvedValue(me), listArticles: vi.fn().mockResolvedValue([a("a", "in_review", "Статья")]) };
+    const api = { me: vi.fn().mockResolvedValue(me), getAutoAccept: vi.fn().mockResolvedValue({ enabled: false }), listArticles: vi.fn().mockResolvedValue([a("a", "in_review", "Статья")]) };
     render(<ApiProvider api={api as unknown as Api}><SessionProvider><MemoryRouter><Articles /></MemoryRouter></SessionProvider></ApiProvider>);
     expect(await screen.findByText("Статья")).toBeTruthy();
     if (role.membership_role === "owner") {
@@ -82,6 +82,29 @@ describe("список статей", () => {
       expect(document.body.textContent).not.toMatch(/вашего решения|Ваше решение/i);
       expect(screen.getByText("На согласовании")).toBeTruthy();
     }
+  });
+  it.each(["owner", "member"] as const)("автоматическое принятие, роль %s: решение не просим, владелец может взять его на себя", async (role) => {
+    const me: Me = {
+      user: { id: "u", display_name: "Иван", yandex_login: "ivan", email: null, yandex_linked: true },
+      client: { id: "p", name: "Сайт", slug: "site" }, platform_role: "client",
+      admin_sections: [], connections: [], site: null, membership_role: role,
+    };
+    const getAutoAccept = vi.fn().mockResolvedValueOnce({ enabled: true }).mockResolvedValue({ enabled: false });
+    const turnOffAutoAccept = vi.fn().mockResolvedValue({ enabled: false });
+    const api = { me: vi.fn().mockResolvedValue(me), getAutoAccept, turnOffAutoAccept, listArticles: vi.fn().mockResolvedValueOnce([{ ...a("a", "in_review", "Статья"), auto_accept: true }]).mockResolvedValue([a("a", "in_review", "Статья")]) };
+    render(<ApiProvider api={api as unknown as Api}><SessionProvider><MemoryRouter><Articles /></MemoryRouter></SessionProvider></ApiProvider>);
+    expect(await screen.findByText("Решение не нужно")).toBeTruthy();
+    expect(await screen.findByText(/Статьи выходят на сайт автоматически/)).toBeTruthy();
+    expect(screen.queryByText(/Без вашего согласия/)).toBeNull();
+    if (role === "member") {
+      expect(screen.queryByRole("button", { name: "Согласовывать статьи самому" })).toBeNull();
+      return;
+    }
+    await userEvent.click(await screen.findByRole("button", { name: "Согласовывать статьи самому" }));
+    expect(turnOffAutoAccept).not.toHaveBeenCalled();
+    await userEvent.click(screen.getByRole("button", { name: "Да, согласовывать самому" }));
+    expect(await screen.findByText("Ждет вашего решения")).toBeTruthy();
+    expect(screen.queryByText(/Статьи выходят на сайт автоматически/)).toBeNull();
   });
   it("карточка результатов только у опубликованной статьи, загружается по запросу", async () => {
     const { getArticleCard, listPublished } = show([a("a1", "published", "Вышла"), a("a2", "in_review", "Ждет решения статья")]);
@@ -141,7 +164,7 @@ describe("список статей", () => {
       admin_sections: [], connections: [], site: null,
       projects: [{ id: "p", name: "Сайт", slug: "site", current: true, role: "owner", site_url: null, promotion }],
     };
-    const api = { me: vi.fn().mockResolvedValue(me), listArticles: vi.fn().mockResolvedValue([
+    const api = { me: vi.fn().mockResolvedValue(me), getAutoAccept: vi.fn().mockResolvedValue({ enabled: false }), listArticles: vi.fn().mockResolvedValue([
       item, a("a3", "scheduled", "Плановая"), { ...a("a4", "approved", "Раздел сайта"), publish_target: { ready: false, reason: "manual_section" } },
     ]) };
     render(

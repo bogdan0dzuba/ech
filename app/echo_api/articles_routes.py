@@ -10,15 +10,15 @@ from typing import Literal
 
 from fastapi import APIRouter, Depends
 from fastapi.responses import JSONResponse, Response
-from pydantic import BaseModel, StrictStr
+from pydantic import BaseModel, ConfigDict, StrictStr
 from sqlalchemy import select
 from sqlalchemy.orm import Session, defer
 
-from echo_api import repo_access, work_access
+from echo_api import repo_access, service_activation, service_package, work_access
 from echo_api.api_routes import Current, current, owner
 from echo_api.database import get_db
-from echo_api.models import Article, ArticleMedia, Client, Publication, now
-from echo_api.publishing import content
+from echo_api.models import Article, ArticleMedia, Client, Publication, Site, now
+from echo_api.publishing import content, service_publication
 from echo_api.publishing.base import waits_page
 from echo_api.publishing.live import site_target
 from echo_api.publishing.media import NAME_RE
@@ -265,7 +265,8 @@ def _site_state(site: Publication | None, repo: str | None) -> dict | None:
     return None
 
 
-def _summary(art: Article, site: Publication | None, target: dict | None = None, repo: str | None = None) -> dict:
+def _summary(art: Article, site: Publication | None, target: dict | None = None, repo: str | None = None,
+             automatic: bool = False) -> dict:
     published = site is not None and site.status == "published" and site.published_at is not None
     when = site.published_at if published else art.publish_after
     status = _status(art, site)
@@ -281,6 +282,8 @@ def _summary(art: Article, site: Publication | None, target: dict | None = None,
         # Ручная строка сайта (mode manual): автоматика ее не берет, «выдайте доступ» было бы ложью, поэтому null
         "publish_target": None if manual or status not in ("approved", "scheduled") else target,
         "site_state": _site_state(site, repo),
+        # выйдет без решения клиента (решение DECISION): режим включен, а по версии еще не было решений и правок
+        "auto_accept": automatic,
     }
 
 
@@ -296,11 +299,11 @@ def _media_blocks(art: Article, cover: ArticleMedia | None) -> tuple[list[dict],
 
 
 def _detail(art: Article, site: Publication | None, target: dict | None = None, repo: str | None = None,
-            cover: ArticleMedia | None = None) -> dict:
+            cover: ArticleMedia | None = None, automatic: bool = False) -> dict:
     status = _status(art, site)
     blocks, cover_json = _media_blocks(art, cover)
     return {
-        **_summary(art, site, target, repo),
+        **_summary(art, site, target, repo, automatic),
         "meta_description": art.meta_description,  # пусто = нет данных (фронтенд показывает «нет данных»)
         "blocks": blocks,
         "cover": cover_json,
@@ -316,6 +319,10 @@ def _site_pub(db: Session, article_id) -> Publication | None:
 def _cover(db: Session, art: Article) -> ArticleMedia | None:
     return db.scalar(select(ArticleMedia).options(defer(ArticleMedia.data)).where(
         ArticleMedia.article_id == art.id, ArticleMedia.client_id == art.client_id, ArticleMedia.role == "cover"))
+
+
+def _automatic(db: Session, art: Article) -> bool:
+    return art.status == "in_review" and art.id in service_publication.automatic_ids(db, art.client_id, now())
 
 
 def _repo_name(db: Session, client_id) -> str | None:
@@ -343,7 +350,34 @@ def list_articles(cur: Current = Depends(current), db: Session = Depends(get_db)
     # один раз на клиента, и только если есть утвержденная статья
     target = site_target(db, cur.client.id) if any(a.status == "approved" for a, _ in rows) else None
     repo = _repo_name(db, cur.client.id) if any(p is not None and p.status == "awaiting" for _, p in rows) else None
-    return [_summary(a, p, target, repo) for a, p in rows]
+    auto = (service_publication.automatic_ids(db, cur.client.id, now())
+            if any(a.status == "in_review" for a, _ in rows) else set())
+    return [_summary(a, p, target, repo, a.id in auto) for a, p in rows]
+
+
+@router.get("/auto-accept")
+def get_auto_accept(cur: Current = Depends(current), db: Session = Depends(get_db)):
+    """Принимаются ли статьи проекта автоматически (решение DECISION)."""
+    return {"enabled": service_activation.enabled(db, cur.client.id, service_package.today())}
+
+
+class AutoAccept(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    enabled: Literal[False]
+
+
+@router.put("/auto-accept")
+def turn_off_auto_accept(body: AutoAccept, cur: Current = Depends(owner), db: Session = Depends(get_db)):
+    """Владелец проекта берет согласование статей на себя. Само обратно не включается: включает сотрудник, потому что
+    выключить режим мог и он. Уже начатую отправку это не отменяет."""
+    content.lock_client(db, cur.client.id)
+    db.scalar(select(Client.id).where(Client.id == cur.client.id).with_for_update())
+    if service_activation.enabled(db, cur.client.id, service_package.today()):
+        site = db.scalar(select(Site).where(Site.client_id == cur.client.id))
+        service_activation.save(db, cur.user, cur.client.id, site, service_package.open_package(db, cur.client.id),
+                                False, by_client=True)
+        db.commit()
+    return {"enabled": False}
 
 
 @router.get("/{article_id}")
@@ -352,7 +386,8 @@ def get_article(article_id: str, cur: Current = Depends(current), db: Session = 
     if art is None:
         return _error("not_found", 404)
     pub = _site_pub(db, art.id)
-    return _detail(art, pub, site_target(db, cur.client.id), _repo_name(db, cur.client.id), _cover(db, art))
+    return _detail(art, pub, site_target(db, cur.client.id), _repo_name(db, cur.client.id), _cover(db, art),
+                   _automatic(db, art))
 
 
 @router.get("/{article_id}/media/{name}")
@@ -434,4 +469,5 @@ def decide(article_id: str, body: Decision, cur: Current = Depends(owner), db: S
     db.commit()
     db.refresh(art)
     pub = _site_pub(db, art.id)
-    return _detail(art, pub, site_target(db, cur.client.id), _repo_name(db, cur.client.id), _cover(db, art))
+    return _detail(art, pub, site_target(db, cur.client.id), _repo_name(db, cur.client.id), _cover(db, art),
+                   _automatic(db, art))

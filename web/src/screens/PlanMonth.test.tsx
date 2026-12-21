@@ -194,7 +194,7 @@ describe("План месяца клиента", () => {
     expect(within(a).getByRole("link", { name: "Статья" }).getAttribute("href")).toBe("/articles/art-1");
     expect(a.querySelectorAll('[data-state="done"]').length).toBe(3);
     const b = row("b");
-    expect(b.textContent).toContain("Статья готова и ждет вашего решения");
+    expect(b.textContent).toContain("Статья готова, ее можно прочитать в «Статьях»");
     expect(within(b).getByRole("link", { name: "Открыть статью" }).getAttribute("href")).toBe("/articles/art-2");
     expect(b.querySelector('[aria-current="step"]')?.textContent).toBe("Статья");
   });

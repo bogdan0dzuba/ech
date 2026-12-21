@@ -30,7 +30,8 @@ from echo_api import client_stage as stage_mod
 from echo_api import service_hold, strategy_steps
 from echo_api import strategy_service as svc
 from echo_api import topics_input as tin
-from echo_api.models import Article, Client, Connection, Publication, ServicePackage, Site
+from echo_api.models import Article, Client, Connection, Publication, ServicePackage, Site, now
+from echo_api.publishing import service_publication
 from echo_api.publishing.base import PAGE_WAIT_PREFIXES
 
 STEPS = ("service", "site", "yandex", "data", "site_study", "company", "package", "strategy", "plan", "handoff",
@@ -207,6 +208,12 @@ def article_counts(db: Session, client_ids) -> dict:
             .where(Article.client_id.in_(ids), Article.withdrawn_at.is_(None))
             .group_by(Article.client_id, Article.status)):
         out[cid]["articles"][status] = n
+    for cid in ids:  # только у кого есть статьи на рассмотрении: режим и оплата считаются по каждому проекту
+        a = out[cid]["articles"]
+        auto = len(service_publication.automatic_ids(db, cid, now())) if a["in_review"] else 0
+        if auto:
+            a["automatic"], a["in_review"] = auto, a["in_review"] - auto
+            out[cid]["articles"] = +a  # без нулей: сводка печатает каждый статус
     for cid, status, human, waits, n in db.execute(
             select(Publication.client_id, Publication.status, Publication.needs_human, page, func.count())
             .join(Article, Article.id == Publication.article_id)

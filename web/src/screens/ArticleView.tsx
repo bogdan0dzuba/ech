@@ -8,7 +8,7 @@ import { ApiRequestError } from "../api/types";
 import { errorText } from "../errors";
 import { Badge, Banner, ErrorState, fmtDate, LoadingBlock, PageHead, toast, useAsync } from "../ui/kit";
 import { articleSiteNote, safePrUrl } from "../repoAccess";
-import { articleBadge, articleDateCaption, formatPending, manualSection, publishBlocked, serverPending, publishBlockLink, publishBlockText } from "../ui/status";
+import { articleBadge, articleDateCaption, AUTO_ACCEPT_BADGE, formatPending, manualSection, publishBlocked, serverPending, publishBlockLink, publishBlockText } from "../ui/status";
 import { ManualPublishing } from "./ManualPublishing";
 import { heldArticle } from "./articles/heldArticle";
 import { promotionHold } from "./home/PromotionHome";
@@ -162,7 +162,7 @@ function Decision({ a, onDone, onStale, onHold }: { a: ArticleDetail; onDone: (a
           </div>
         </div>
       )}
-      <p className="hint">Утвержденная статья уходит в расписание публикации.</p>
+      <p className="hint">{a.auto_accept ? "Решение не обязательно: статья выйдет автоматически. Если нужны правки, отправьте их до выхода." : "Утвержденная статья уходит в расписание публикации."}</p>
     </section>
   );
 }
@@ -195,7 +195,7 @@ export default function ArticleView() {
   }
   const a = shown ?? q.data;
   const saved = (promotionHold(me) || (noticeFor?.id === id && noticeFor.held)) && a.status !== "published" ? heldArticle(a) : null;
-  const st = (!isOwner(me) || me.support) && a.status === "in_review"
+  const st = a.auto_accept ? AUTO_ACCEPT_BADGE : (!isOwner(me) || me.support) && a.status === "in_review"
     ? heldArticle(a).badge
     : saved?.badge ?? articleBadge(a.status, a.publish_target);
   return (

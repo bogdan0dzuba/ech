@@ -14,6 +14,7 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from echo_api.models import Article, Connection, NotifyMessage, Publication
+from echo_api.publishing import service_publication
 from echo_api.telegram_publisher import _BIDI as BIDI  # символы смены направления текста (U+202E и др.)
 from echo_api.telegram_publisher import tg_len
 
@@ -108,7 +109,8 @@ def collect(db: Session, client_id, kinds, window_from: datetime, window_to: dat
             select(Article.title)
             .where(Article.client_id == client_id, Article.status == "in_review", Article.withdrawn_at.is_(None),
                    Article.approved_sha256.is_(None) | (Article.approved_sha256 != Article.content_sha256),
-                   Article.id.not_in(published))
+                   Article.id.not_in(published),
+                   Article.id.not_in(service_publication.automatic_ids(db, client_id, window_to)))
             .order_by(Article.created_at, Article.id)))
         if titles:
             lines.append("Ждут согласования: %d %s" % (len(titles), _plural(len(titles), "статья", "статьи", "статей")))

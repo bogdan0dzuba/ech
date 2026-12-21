@@ -229,7 +229,7 @@ function repoStep(repo: RepoLoad | undefined, skipped: ReadonlySet<string> | und
   if (!repo || repo.status === "loading") return { state: "unknown", note: "Проверяем состояние доступа" };
   if (repo.status === "failed") return skipped?.has("access") ? SKIPPED_PUBLISHING_REPO : { state: "unknown", note: "Состояние доступа получить не удалось" };
   const s = repo.data.status;
-  if (s === "active") return { state: "done", note: "Блог подключен: статьи приходят в файлы сайта на GitHub и выходят после вашего согласия" };
+  if (s === "active") return { state: "done", note: "Блог подключен: статьи приходят в файлы сайта на GitHub" };
   if (s === "needs_action") return { state: "attention", note: "Подключение блога перестало работать: откройте «Подключение блога» и нажмите «Проверить подключение». Пока оно не работает, статьи на сайт не выйдут" };
   // Доступ выдан, дальше ждем нас (команда Echo AI подтверждает формат): шаг клиента сделан, но статьи пока не выходят, и это сказано в заметке
   if (s === "no_format") return { state: "done", waitingUs: true, note: "Доступ сохранен; формат статьи подтверждает команда Echo AI, до этого статьи не выходят" };
@@ -303,7 +303,7 @@ function accessFromServer(s: SetupStep, pc: Exclude<PublishConnectionLoad, { sta
       if (d.publisher === "hold") return { ...plain, state: "done", waitingUs: true, note: "Подключено, но публикация у нас приостановлена для проверки: от вас ничего не нужно, статьи подождут" };
       if (d.publisher === "off") return { ...plain, state: "done", waitingUs: true, note: "Подключено; автоматическую публикацию на нашей стороне еще не запустили: от вас ничего не нужно" };
       if (d.kind === "repo" && d.merge === "manual") return { ...plain, state: "done", note: "Подключено: статьи приходят запросом на слияние в репозиторий и выходят, когда вы его сливаете" };
-      return { ...plain, state: "done", note: s.state === "done" && !s.manual && !s.waitingUs ? s.note : "Подключено: согласованные статьи выходят сами" };
+      return { ...plain, state: "done", note: s.state === "done" && !s.manual && !s.waitingUs ? s.note : "Подключено: статьи выходят сами" };
     }
     default:
       return keepSkip ? s : { ...plain, state: "todo", note: s.state === "todo" ? s.note : "Нужно ваше действие: откройте «Подключение блога»" };

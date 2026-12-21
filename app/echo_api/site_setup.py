@@ -58,7 +58,7 @@ from echo_api import (
 from echo_api import github_app as app_gh
 from echo_api import webmaster as wm
 from echo_api import yandex_oauth as y
-from echo_api.models import AppUser, AuditLog, Client, Site, SiteSetup, SiteSetupOp, now
+from echo_api.models import AppUser, AuditLog, Client, Membership, Site, SiteSetup, SiteSetupOp, now
 from echo_api.publishing import site_template
 from echo_api.publishing.wordpress import EditError, WordPressAdapter
 from echo_api.yandex_api import MAX_ITEMS, UIN_RE, ApiError, clean_text, host_of
@@ -1178,6 +1178,10 @@ def start(db: Session, client_id, *, user_id, actions, version: str, source: str
     # порядок блокировок: человек, клиент, подключение, сайт (_lock_people); клиент целиком, как у сохранения сайта
     _lock_people(db, None, user_id)
     db.execute(select(Client.id).where(Client.id == client_id).with_for_update())
+    if source == "owner" and db.scalar(select(Membership.user_id).where(
+            Membership.user_id == user_id, Membership.client_id == client_id, Membership.role == "owner")) is None:
+        db.rollback()  # пока нажатие ждало блокировку, проект передали другому: согласие уже не его
+        raise Refused("owner_only", 403)
     conn = connections.get(db, client_id)
     site = db.scalar(select(Site).where(Site.client_id == client_id).with_for_update())
     if site is None:
@@ -1269,6 +1273,16 @@ def on_site_changed(db: Session, client_id, new_url: str) -> None:
     if setup is not None and setup.host != host_of(new_url):
         _switch_off(setup)
         setup.host = host_of(new_url)
+
+
+def on_owner_changed(db: Session, client_id) -> bool:
+    """Проект передали другому сотруднику: согласие давал прежний. Журнал и отмена остаются. Без commit (одна
+    транзакция с передачей). True: настройка шла и остановлена."""
+    setup = setup_of(db, client_id, lock=True)
+    if setup is None or setup.status == "off":
+        return False
+    _switch_off(setup)
+    return True
 
 
 def _undo_problem(db: Session, op: SiteSetupOp, host: str | None) -> str | None:

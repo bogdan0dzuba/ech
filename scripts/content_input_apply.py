@@ -228,6 +228,24 @@ def _ident() -> list:
     return ["-c", "user.name=" + AUTHOR[0], "-c", "user.email=" + AUTHOR[1], "-c", "commit.gpgsign=false"]
 
 
+def _input_paths(repo: Path, commit: str) -> list[str]:
+    """apply создает один коммит на клиента. Сверяем и те входные файлы, которых не было в ответе."""
+    raw = git(repo, "diff", "--name-only", "--no-renames", "-z", commit + "^", commit, "--").stdout
+    paths = raw.decode("utf-8", "surrogateescape").removesuffix("\0").split("\0")
+    parts = paths[0].split("/")
+    if len(parts) != 3 or not SLUG_RE.fullmatch(parts[1]):
+        raise Refuse("неверный путь в коммите входа")
+    inputs = [f"content/{parts[1]}/{name}" for name in FILES]
+    if not set(paths).issubset(inputs):
+        raise Refuse("коммит входа вышел за границу клиента")
+    return inputs
+
+
+def _snapshot(repo: Path, revision: str, paths: list[str]) -> bytes:
+    """Имена, режимы и идентификаторы объектов. Отсутствие файла тоже часть снимка."""
+    return git(repo, "ls-tree", "-z", revision, "--", *paths).stdout
+
+
 def publish(repo: Path, ech: Path, base: str, rules=run_rules, clock=time.monotonic) -> dict:
     """Проверить клиентов по одному и запушить прошедших в main. Коммиты запуска (`base..HEAD`, по одному на клиента)
     переносятся на свежую вершину origin/main по очереди; после каждого проверка правил только на нем: блокирующее
@@ -239,12 +257,23 @@ def publish(repo: Path, ech: Path, base: str, rules=run_rules, clock=time.monoto
     if not commits:
         return res
     started = clock()
+    pending = []
+    for commit in commits:
+        paths = _input_paths(repo, commit)
+        pending.append((commit, paths, _snapshot(repo, base, paths), _snapshot(repo, commit, paths)))
     for attempt in range(1, PUSH_ATTEMPTS + 1):
         res.update(attempts=attempt, accepted=0, rules_blocked=0, conflict=0, skipped_time=0)
         git(repo, "fetch", "-q", "origin", "main")
         git(repo, "checkout", "-q", "--detach", "origin/main")
-        for c in commits:
+        for c, paths, original, desired in pending:
             before = git(repo, "rev-parse", "HEAD").stdout.decode().strip()
+            # Git может чисто совместить старый план с новым брифом или правки разных строк плана.
+            current = _snapshot(repo, before, paths)
+            if current == desired:
+                continue
+            if current != original:
+                res["conflict"] += 1
+                continue
             if git(repo, *_ident(), "cherry-pick", c, check=False).returncode != 0:
                 # пустой результат (те же файлы уже лежат в main) не конфликт: изменений в дереве и индексе нет
                 same = (git(repo, "diff", "--quiet", check=False).returncode == 0
@@ -253,6 +282,10 @@ def publish(repo: Path, ech: Path, base: str, rules=run_rules, clock=time.monoto
                 git(repo, "reset", "-q", "--hard", before)
                 if not same:
                     res["conflict"] += 1
+                continue
+            if _snapshot(repo, "HEAD", paths) != desired:
+                git(repo, "reset", "-q", "--hard", before)
+                res["conflict"] += 1
                 continue
             if clock() - started > RULES_BUDGET:
                 git(repo, "reset", "-q", "--hard", before)

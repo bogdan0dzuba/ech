@@ -13,6 +13,7 @@ import { CONNECTION_STATUS } from "../ui/status";
 import { QuickSite } from "./QuickSite";
 import AccessInvite from "./AccessInvite";
 import { BriefPartIfMoved } from "./BriefPart";
+import "./connections-screen.css";
 
 /** Ответ сервера для карточки: загружается, не получен или готов. Сбой не прячет остальные карточки. */
 export function useLoadable<T>(load: () => Promise<T>, enabled: boolean): Loadable<T> & { retry: () => void } {

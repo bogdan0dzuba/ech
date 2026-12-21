@@ -65,7 +65,11 @@ function SitesForAccount() {
   }, [api, attempt]);
 
   useEffect(() => {
-    if (focused && list) cards.current.get(focused)?.focus();
+    if (!focused || !list) return;
+    const card = cards.current.get(focused);
+    const group = card?.closest("details");
+    if (group) group.open = true;
+    card?.focus();
   }, [focused, list]);
 
   const owned = list?.projects.filter((p) => p.role === "owner") ?? [];

@@ -1,0 +1,268 @@
+import { useEffect, useRef, useState } from "react";
+import { useLocation } from "react-router-dom";
+import { useApi } from "../api/context";
+import { activeProject } from "../api/project";
+import { ApiRequestError } from "../api/types";
+import type { AccessLink, AccessLinkReason, AccessLinkStatus } from "../api/types";
+import { useMe, useSession } from "../auth/session";
+import { errorText } from "../errors";
+import { isOwner } from "../roles";
+import { qrMatrix, qrPath } from "../qr/matrix";
+
+const LABEL: Record<AccessLinkStatus, string> = {
+  pending: "ждем клиента",
+  waiting: "клиент открыл страницу входа",
+  connected: "подключено",
+  skipped: "клиент пропустил",
+  failed: "не подключилось",
+  missing: "не подключено",
+  lost: "доступ перестал работать, отправьте новую ссылку",
+};
+
+const REASON: Record<AccessLinkReason, string> = {
+  denied: "клиент не подтвердил доступ",
+  scopes: "клиент снял часть отметок доступа",
+  other_account: "сервис уже подключен. Чтобы сменить аккаунт, сначала отключите сервис в «Настройках»",
+  unavailable: "сервис не ответил, клиенту нужно попробовать еще раз",
+  too_many: "в аккаунте клиента очень много сайтов, этот среди них не нашелся. Попросите войти в аккаунт, где он есть",
+  saved: "сайт был подключен через другой аккаунт, а у этого прав на сайт не видно. Попросите клиента войти в прежний аккаунт",
+  unproven: "прав на этот сайт у аккаунта не видно. Прежде чем добавлять сайт в Вебмастер, убедитесь, что это аккаунт клиента",
+};
+
+const CONFIRM = {
+  revoke: "Отозвать ссылку? Она перестанет открываться, уже подключенное останется.",
+  reissue: "Создать новую ссылку? Прежняя сразу перестанет действовать.",
+  forget: "Начать с нового аккаунта? Снимем прежний счетчик Метрики и сайт Вебмастера, сотрем прежний доступ и создадим новую ссылку. Сотрутся выбранные цели заявок, поисковые запросы Вебмастера и недели чтения статей, итоговые числа останутся. Код на сайте не меняем.",
+};
+
+/** Строка состояния сервиса: причина отказа, если сервер ее назвал. */
+export function stateText(data: AccessLink, service: "yandex" | "google"): string {
+  const reason = data.reasons?.[service];
+  const label = LABEL[data[service]] ?? "нет данных";
+  if (service === "google" && reason === "saved") return `${label}: ${REASON.saved}. Если его больше нет, отключите Google в «Настройках» и отправьте новую ссылку`;
+  if (service === "google" && reason === "unproven") return `${label}: прав на этот сайт у аккаунта не видно. Проверьте, что числа относятся к сайту клиента`;
+  if (reason && REASON[reason]) return `${label}: ${REASON[reason]}`;
+  return data[service] === "missing" && data.active ? `${label}: в аккаунте клиента этого сайта нет` : label;
+}
+
+export function siteDomain(url: string | undefined): string | null {
+  if (!url) return null;
+  try {
+    const parsed = new URL(url);
+    return ["https:", "http:"].includes(parsed.protocol) && !parsed.username && !parsed.password
+      ? parsed.hostname.toLowerCase() : null;
+  } catch {
+    return null;
+  }
+}
+
+export function invitationMessage(domain: string, url: string): string {
+  return `Здравствуйте! Чтобы мы подключили аналитику сайта ${domain}, откройте ссылку и подтвердите доступ в Яндексе и в Google, если он у вас есть. Это одна-две минуты, регистрация в Echo AI не нужна, пароли мы не просим. Ссылка действует 7 дней. ${url}`;
+}
+
+function safeInviteUrl(value: string | undefined): string | null {
+  if (!value) return null;
+  try {
+    const url = new URL(value);
+    if (url.protocol !== "https:" || url.username || url.password) return null;
+    return url.href;
+  } catch {
+    return null;
+  }
+}
+
+function InviteQr({ url }: { url: string }) {
+  let matrix: boolean[][];
+  try {
+    matrix = qrMatrix(url);
+  } catch {
+    return <p role="alert">Не удалось построить QR-код. Используйте ссылку.</p>;
+  }
+  const size = matrix.length + 8;
+  return <svg role="img" aria-label="QR-код приглашения" viewBox={`0 0 ${size} ${size}`} width="240" height="240" style={{ maxWidth: "100%", height: "auto" }} shapeRendering="crispEdges">
+    <rect width={size} height={size} fill="white" />
+    <path d={qrPath(matrix)} fill="black" />
+  </svg>;
+}
+
+export default function AccessInvite() {
+  const me = useMe();
+  const domain = siteDomain(me.site?.url);
+  if (!isOwner(me) || me.support || !domain) return null;
+  return <InviteCard key={`${me.client.id}|${domain}`} project={me.client.id} domain={domain} />;
+}
+
+function InviteCard({ project, domain }: { project: string; domain: string }) {
+  const api = useApi();
+  const { refresh: refreshMe } = useSession();
+  const [data, setData] = useState<AccessLink | null>(null);
+  const [url, setUrl] = useState<string | null>(null);
+  const [confirm, setConfirm] = useState<"revoke" | "reissue" | "forget" | null>(null);
+  const [showQr, setShowQr] = useState(false);
+  const [showMessage, setShowMessage] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+  const alive = useRef(false);
+  const sequence = useRef(0);
+  const working = useRef(false);
+  const expiry = useRef<string | null>(null);
+  const known = useRef<string | null>(null);
+  const card = useRef<HTMLElement>(null);
+
+  // Переход по «Запросить доступ» с других экранов (#access-invite): показываем карточку и ставим на нее фокус.
+  const { hash } = useLocation();
+  useEffect(() => {
+    if (hash !== "#access-invite") return;
+    card.current?.scrollIntoView?.({ block: "start" });
+    card.current?.focus();
+  }, [hash]);
+
+  function validScope() {
+    return alive.current && activeProject() === project;
+  }
+
+  useEffect(() => {
+    alive.current = true;
+    const refresh = async () => {
+      if (!validScope() || working.current || document.visibilityState === "hidden") return;
+      const mine = ++sequence.current;
+      try {
+        const result = await api.getAccessLink();
+        if (!validScope() || mine !== sequence.current) return;
+        if (result.domain.toLowerCase() !== domain) throw new Error("domain");
+        if (!result.active || expiry.current !== result.expires_at) {
+          setUrl(null);
+          setShowQr(false);
+          setShowMessage(false);
+        }
+        expiry.current = result.expires_at;
+        // клиент подключил сервис, пока экран открыт: остальные строки «Подключений» берутся из me, перечитываем его
+        const connected = `${result.yandex === "connected"}|${result.google === "connected"}`;
+        if (known.current !== null && known.current !== connected) void refreshMe().catch(() => undefined);
+        known.current = connected;
+        setData(result);
+        setError(null);
+      } catch {
+        if (validScope() && mine === sequence.current) setError("Не удалось узнать, что подключил клиент. Проверим снова через несколько секунд.");
+      }
+    };
+    void refresh();
+    const interval = window.setInterval(() => void refresh(), 15000);
+    const onVisible = () => { if (document.visibilityState === "visible") void refresh(); };
+    document.addEventListener("visibilitychange", onVisible);
+    return () => {
+      alive.current = false;
+      ++sequence.current;
+      window.clearInterval(interval);
+      document.removeEventListener("visibilitychange", onVisible);
+    };
+    // Проект и домен фиксированы ключом компонента.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [api, project, domain]);
+
+  async function issue(forget = false) {
+    if (!validScope() || working.current) return;
+    working.current = true;
+    ++sequence.current;
+    setBusy(true);
+    setError(null);
+    setNotice(null);
+    try {
+      const result = await api.issueAccessLink(domain, forget);
+      if (!validScope()) return;
+      const link = safeInviteUrl(result.url);
+      if (result.domain.toLowerCase() !== domain || !result.active || !link) throw new Error("invalid");
+      expiry.current = result.expires_at;
+      setData(result);
+      setUrl(link);
+      setConfirm(null);
+      setShowQr(false);
+      setShowMessage(false);
+      setNotice("Ссылка готова. Скопируйте ее сейчас: после закрытия страницы понадобится новая.");
+    } catch (e) {
+      if (validScope()) setError(e instanceof ApiRequestError ? errorText(e) : "Не удалось создать ссылку. Повторите попытку.");
+    } finally {
+      working.current = false;
+      if (validScope()) setBusy(false);
+    }
+  }
+
+  async function revoke() {
+    if (!validScope() || working.current) return;
+    working.current = true;
+    ++sequence.current;
+    setBusy(true);
+    setError(null);
+    try {
+      const result = await api.revokeAccessLink(domain);
+      if (!validScope()) return;
+      if (result.domain.toLowerCase() !== domain) throw new Error("domain");
+      expiry.current = result.expires_at;
+      setData(result);
+      setUrl(null);
+      setShowQr(false);
+      setShowMessage(false);
+      setConfirm(null);
+      setNotice("Ссылка отозвана. Уже подключенное продолжает работать.");
+    } catch {
+      if (validScope()) setError("Не удалось отозвать ссылку. Повторите попытку.");
+    } finally {
+      working.current = false;
+      if (validScope()) setBusy(false);
+    }
+  }
+
+  async function copy(text: string) {
+    try {
+      await navigator.clipboard.writeText(text);
+      if (validScope()) setNotice("Скопировано.");
+    } catch {
+      if (validScope()) {
+        setShowMessage(true);
+        setNotice("Копирование недоступно. Выделите текст и скопируйте вручную.");
+      }
+    }
+  }
+
+  return <section ref={card} id="access-invite" tabIndex={-1} className="card stack" aria-labelledby="access-invite-title">
+    <h2 id="access-invite-title">Запросить доступы у клиента</h2>
+    <p>Сайт: <strong>{domain}</strong>. Отправьте клиенту одну ссылку: он подтвердит доступ к Яндексу и Google со своего телефона, дальше все настроим мы. Регистрация и пароли не нужны.</p>
+    {error && <p role="alert">{error}</p>}
+    {notice && <p role="status">{notice}</p>}
+    {!data && !error && <p role="status">Проверяем…</p>}
+    {data && <>
+      <ul>
+        <li>Яндекс: {stateText(data, "yandex")}</li>
+        <li>Google: {stateText(data, "google")}</li>
+      </ul>
+      {data.active && data.expires_at && <p className="small muted">Ссылка действует до {new Date(data.expires_at).toLocaleString("ru-RU", { dateStyle: "long", timeStyle: "short" })}.</p>}
+      {data.active && !url && <p className="small muted">Ссылку показываем один раз. Если она потерялась, создайте новую: прежняя перестанет действовать.</p>}
+      {url && data.active && <>
+        <label>Ссылка для клиента<input readOnly value={url} onFocus={(event) => event.currentTarget.select()} /></label>
+        <div className="row">
+          <button type="button" className="btn" onClick={() => void copy(invitationMessage(domain, url))}>Скопировать сообщение</button>
+          <button type="button" className="btn" onClick={() => void copy(url)}>Скопировать ссылку</button>
+          <button type="button" className="btn" aria-expanded={showQr} onClick={() => setShowQr(!showQr)}>{showQr ? "Скрыть QR-код" : "Показать QR-код"}</button>
+          <button type="button" className="btn" aria-expanded={showMessage} onClick={() => setShowMessage(!showMessage)}>{showMessage ? "Скрыть текст" : "Текст сообщения"}</button>
+        </div>
+        {showQr && <InviteQr url={url} />}
+        {showMessage && <textarea readOnly rows={5} aria-label="Сообщение клиенту" value={invitationMessage(domain, url)} onFocus={(event) => event.currentTarget.select()} />}
+      </>}
+      {!confirm && <div className="row">
+        {data.active
+          ? <button type="button" className="btn" disabled={busy} onClick={() => setConfirm("reissue")}>Создать новую ссылку</button>
+          : <button type="button" className="btn" disabled={busy} onClick={() => void issue()}>{busy ? "Создаем…" : "Запросить доступы"}</button>}
+        {data.active && data.reasons?.yandex === "saved" && <button type="button" className="btn" disabled={busy} onClick={() => setConfirm("forget")}>Прежнего аккаунта больше нет</button>}
+        {data.active && <button type="button" className="btn" disabled={busy} onClick={() => setConfirm("revoke")}>Отозвать ссылку</button>}
+      </div>}
+      {confirm && <div className="stack" role="group" aria-label="Подтверждение">
+        <p>{CONFIRM[confirm]}</p>
+        <div className="row">
+          <button type="button" className="btn primary" disabled={busy} onClick={() => void (confirm === "revoke" ? revoke() : issue(confirm === "forget"))}>{confirm === "revoke" ? "Да, отозвать" : "Да, создать"}</button>
+          <button type="button" className="btn ghost" disabled={busy} onClick={() => setConfirm(null)}>Отмена</button>
+        </div>
+      </div>}
+    </>}
+  </section>;
+}

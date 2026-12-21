@@ -22,7 +22,7 @@ const body = (over: Partial<Insights> = {}): Insights => ({
   not_compared: [{ source: "goals", system: "yandex", title: "Яндекс Метрика", reason: "history_short", status: "no_data", text: "числа есть только с 10.10.2026: для периода истории мало" }],
   context: { articles_published: 2, text: "В эти даты: вышло статей Echo AI: 2. Совпадение по времени не доказывает причину." },
   actions: [
-    { code: "lead_goals", kind: "client", system: "yandex", text: "Отметьте в Метрике цели, которые считаются заявками.", link: "/settings", link_text: "Выбрать цели-заявки" },
+    { code: "lead_goals", kind: "client", system: "yandex", text: "Отметьте в Метрике цели, которые считаются заявками.", link: "/settings#lead-goals", link_text: "Выбрать цели-заявки" },
     { code: "drop_check", kind: "check", system: "yandex", text: "Переходы из поиска Яндекса снизились на 50%. Причину по собранным данным определить нельзя.", link: "/analytics?tab=indexing", link_text: "Открыть «Индексацию»" },
   ],
   google_hidden: false, nothing_to_do: false, ...over,
@@ -56,7 +56,7 @@ describe("Что изменилось и что делать", () => {
     const items = document.querySelectorAll(".wc-actions > li");
     expect([...items].map((li) => li.getAttribute("data-kind"))).toEqual(["client", "check"]);
     expect(screen.getByText("Нужно от вас")).toBeTruthy();
-    expect(screen.getByRole("link", { name: "Выбрать цели-заявки" }).getAttribute("href")).toBe("/settings");
+    expect(screen.getByRole("link", { name: "Выбрать цели-заявки" }).getAttribute("href")).toBe("/settings#lead-goals");
   });
 
   it("свои даты: пометка «на сегодня» только у шагов не про падение (Х3, Д2)", () => {

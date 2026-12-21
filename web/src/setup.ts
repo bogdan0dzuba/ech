@@ -1,6 +1,7 @@
 import type { BlogView, Connection, Me, PublishConnection, RepoAccess, WebmasterRights, WordPressAccess } from "./api/types";
 import { google, googleAddAdvice, googleGrants, googleNotOfferedText, googleOffers, googleVisible, gscLabel } from "./google";
 import { webmasterHostName } from "./domain/url";
+import { accessLostText } from "./accessLink";
 import { publishKind } from "./blogPlace";
 
 /** unknown: сервер этого не сообщает. Такой шаг не считается ни сделанным, ни оставшимся. */
@@ -160,10 +161,11 @@ const REASON_TEXT: Record<string, string> = {
 };
 
 /** Плашка «Подключить заново» (Issue #111): только когда сервер сказал «нужно действие». Писем клиенту не шлем. */
-export function reconnectNotice(me: Me): { text: string; canReconnect: boolean } | null {
+export function reconnectNotice(me: Me): { text: string; canReconnect: boolean; byLink?: boolean } | null {
   const ya = yandex(me);
   if (ya?.status !== "action_required") return null;
   const owner = me.membership_role === "owner";
+  if (ya.delegated) return { text: accessLostText("Яндексу", owner), canReconnect: false, byLink: owner };
   const text = REASON_TEXT[ya.reason ?? ""] ?? "Доступ к Яндексу перестал работать. Подключите заново.";
   return { text: owner ? text : `${text} Подключить заново может владелец проекта.`, canReconnect: owner };
 }

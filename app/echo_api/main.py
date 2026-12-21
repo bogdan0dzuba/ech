@@ -10,6 +10,7 @@ from starlette.concurrency import run_in_threadpool
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from echo_api import (
+    access_routes,
     account_routes,
     account_switch_routes,
     admin_ai_insights_routes,
@@ -38,6 +39,7 @@ from echo_api import (
     audit_cabinet_routes,
     audit_routes,
     auth_routes,
+    author_admission,
     blog_routes,
     client_analysis_routes,
     client_invite_routes,
@@ -109,17 +111,24 @@ async def lifespan(_app):
 app = FastAPI(title="Echo AI", docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan)
 
 _UNSAFE = {"POST", "PUT", "PATCH", "DELETE"}
+# Машинные маршруты: вход по токену в заголовке Authorization, cookie они не читают, поэтому подделывать нечего и Origin
+# кабинета у них не требуется. Только точная пара (метод, путь).
+_MACHINE = frozenset({("POST", author_admission.PATH)})
 
 
 @app.middleware("http")
 async def guard(request: Request, call_next):
     """CSRF: изменяющие запросы только с Origin кабинета. Ответы входа и API не кэшируются."""
     path = request.url.path
-    if request.method in _UNSAFE and path.startswith(("/api/", "/auth/")):
+    if (request.method in _UNSAFE and path.startswith(("/api/", "/auth/"))
+            and (request.method, path) not in _MACHINE):
         if request.headers.get("origin") != get_settings().app_origin:
             return JSONResponse({"error": "forbidden_origin"}, status_code=403)
+    if path.startswith("/access-link") and request.method in _UNSAFE:
+        if request.headers.get("origin") != get_settings().api_origin:
+            return JSONResponse({"error": "forbidden_origin"}, status_code=403)
     response = await call_next(request)
-    if path.startswith(("/api/", "/auth/")):
+    if path.startswith(("/api/", "/auth/", "/access-link")):
         response.headers["Cache-Control"] = "no-store"
     return response
 
@@ -170,6 +179,7 @@ app.add_middleware(RateLimit)
 app.add_middleware(
     SplitCORS, cabinet_origin=get_settings().app_origin, public_origins=list(get_settings().audit_origins)
 )
+app.include_router(access_routes.router)
 app.include_router(auth_routes.router)
 app.include_router(email_routes.router)
 app.include_router(account_routes.router)  # пароль, отвязка способов входа, сеансы (Issue #889)
@@ -245,6 +255,7 @@ app.include_router(package_routes.client_router)  # пакет услуги в �
 app.include_router(admin_ai_probe_routes.router)  # лимиты расходов на замеры нейросетей, только суперадмин (Issue #661)
 app.include_router(publisher_guard_routes.router)  # запрет публикатора после восстановления (Issue #373)
 app.include_router(admin_publication_routes.router)  # «Ждет решения»: unknown, failed, правки клиента (Issue #621)
+app.include_router(author_admission.router)  # /api/author/admission: допуск автора по токену GitHub (Issue #1111)
 app.include_router(client_analysis_routes.router)  # этапы анализа бизнеса и сайта в кабинете (решение 958)
 
 # проба, план и аудит пускаются на собственный адрес сервера только с именами echo-ai.tech и подтвержденных блогов

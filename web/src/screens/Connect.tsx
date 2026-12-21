@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
+import { ACCESS_INVITE_PATH } from "../accessLink";
 import { useApi } from "../api/context";
 import { ApiRequestError } from "../api/types";
 import type { DiscoverResponse, Engine, Me, SiteProbe, SourceResult, WebmasterStatus } from "../api/types";
@@ -540,9 +541,15 @@ function ConnectWizard({ notice }: { notice: { ok: boolean; text: string } | nul
         {!yaOk && (step === "metrika" || step === "webmaster") && (
           <Banner kind="warn">
             Доступ к Яндексу сейчас не действует ({ya ? (ya.status === "revoked" ? "отозван" : "нужно действие или ошибка") : "не подключен"}).{" "}
-            <button className="btn sm" style={{ marginLeft: 6 }} onClick={() => void beginConnect(api, back).catch((e) => setSaveError(errorText(e)))}>
-              Подключить Яндекс
-            </button>
+            {ya?.delegated ? (
+              <Link className="btn sm" style={{ marginLeft: 6 }} to={ACCESS_INVITE_PATH}>
+                Запросить доступ
+              </Link>
+            ) : (
+              <button className="btn sm" style={{ marginLeft: 6 }} onClick={() => void beginConnect(api, back).catch((e) => setSaveError(errorText(e)))}>
+                Подключить Яндекс
+              </button>
+            )}
             {needsYandexHint(me) && (
               <>
                 <br />
@@ -786,6 +793,7 @@ function ConnectWizard({ notice }: { notice: { ok: boolean; text: string } | nul
             )}
             {showVerify && (
               <WebmasterVerify
+                byLink={Boolean(ya?.delegated)}
                 primary={Boolean(rightsProblem)}
                 onChecked={setRightsCheck}
                 onStatus={setWmStatus}

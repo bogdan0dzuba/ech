@@ -21,6 +21,7 @@ import { PackageCard } from "./PackageCard";
 import { ProjectName } from "./ProjectName";
 import { MySites } from "./MySites";
 import { PublishingCard } from "./PublishingCard";
+import { VkAccess } from "./ConnectVk";
 import { SessionsCard } from "./SessionsCard";
 import { SiteOffCard } from "./SiteOff";
 
@@ -117,6 +118,7 @@ export default function Settings() {
       <BriefPartIfMoved section="contact" />
       <LoginMethodsCard />
       <PublishingCard />
+      <VkAccess key={`${me.client.id}:${me.membership_role}:${Boolean(me.support)}`} />
       {me.site && <BlogConnect />}
       <SessionsCard />
       <section className="card stack" aria-labelledby="ya-h">

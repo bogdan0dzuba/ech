@@ -64,6 +64,7 @@ from echo_api import (
     publishing_routes,
     repo_routes,
     sales_routes,
+    service_activation_routes,
     site_edit_routes,
     site_health_routes,
     site_off_routes,
@@ -238,6 +239,7 @@ app.include_router(admin_site_links_routes.router)  # входящие ссыл�
 app.include_router(admin_strategy_routes.router)  # набор тем стратегии и потолок статей в месяц (Issue #452)
 app.include_router(admin_ai_panel_routes.router)  # панель контрольных вопросов к нейросетям (Issue #658)
 app.include_router(admin_ai_insights_routes.router)  # выводы из замеров нейросетей, только чтение (Issue #972)
+app.include_router(service_activation_routes.router)
 app.include_router(package_routes.admin_router)  # тарифы и пакет услуги, админ (Issue #601)
 app.include_router(package_routes.client_router)  # пакет услуги в кабинете клиента, чтение (Issue #601)
 app.include_router(admin_ai_probe_routes.router)  # лимиты расходов на замеры нейросетей, только суперадмин (Issue #661)

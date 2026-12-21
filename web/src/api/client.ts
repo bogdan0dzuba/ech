@@ -3393,6 +3393,14 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
       normalizePlans(asObj(await must<unknown>("POST", "/api/admin/tariffs", body)).plans),
     updateTariff: async (id: string, body: Record<string, unknown>) =>
       normalizePlans(asObj(await must<unknown>("PATCH", `/api/admin/tariffs/${encodeURIComponent(id)}`, body)).plans),
+    getServicePackage: async (clientId: string) =>
+      must<import("./types").ServicePackageView>("GET", `/api/admin/clients/${encodeURIComponent(clientId)}/service-package`),
+    setServicePackage: async (clientId: string, body: import("./types").ServicePackageBody) =>
+      must<import("./types").ServicePackageView>("PUT", `/api/admin/clients/${encodeURIComponent(clientId)}/service-package`, body),
+    getServiceActivation: async (clientId: string) =>
+      must<import("./types").ServiceActivation>("GET", `/api/admin/clients/${encodeURIComponent(clientId)}/service-activation`),
+    setServiceActivation: async (clientId: string, body: import("./types").ServiceActivationBody) =>
+      must<import("./types").ServiceActivation>("PUT", `/api/admin/clients/${encodeURIComponent(clientId)}/service-activation`, body),
     getClientPackage: async (clientId: string) =>
       normalizePackageView(await must<unknown>("GET", `/api/admin/clients/${encodeURIComponent(clientId)}/package`)),
     assignClientPackage: async (clientId: string, body: AssignPackageBody) =>

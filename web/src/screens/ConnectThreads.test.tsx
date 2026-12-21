@@ -135,6 +135,37 @@ describe("подключение Threads", () => {
     expect(screen.queryByText(/Доступ к Threads отключен/)).toBeNull();
   });
 
+  it("повторяет загрузку после отказа", async () => {
+    const getThreadsConnection = vi.fn().mockRejectedValueOnce(new ApiRequestError("network", 0)).mockResolvedValueOnce(disconnected);
+    show("owner", { getThreadsConnection });
+    await userEvent.click(await screen.findByRole("button", { name: "Повторить загрузку" }));
+    expect(await screen.findByRole("button", { name: "Подключить Threads" })).toBeTruthy();
+    expect(getThreadsConnection).toHaveBeenCalledTimes(2);
+  });
+
+  it("позволяет удалить устаревший доступ при недоступной интеграции", async () => {
+    const stale: ThreadsConnection = { available: false, connected: false, status: "needs_action", username: null };
+    const getThreadsConnection = vi.fn().mockResolvedValueOnce(stale).mockResolvedValueOnce({ ...disconnected, available: false });
+    const disconnectThreads = vi.fn().mockResolvedValue(undefined);
+    show("owner", { getThreadsConnection, disconnectThreads });
+    await userEvent.click(await screen.findByRole("button", { name: "Отключить Threads" }));
+    await userEvent.click(screen.getByRole("button", { name: "Да, отключить" }));
+    expect(await screen.findByText("Не подключен")).toBeTruthy();
+    expect(disconnectThreads).toHaveBeenCalledOnce();
+    expect(screen.queryByRole("button", { name: "Отключить Threads" })).toBeNull();
+  });
+
+  it("игнорирует отказ загрузки после смены проекта", async () => {
+    let reject!: (reason: unknown) => void;
+    const pending = new Promise<ThreadsConnection>((_, fail) => { reject = fail; });
+    show("owner", { getThreadsConnection: vi.fn().mockReturnValue(pending) });
+    await screen.findByText("Загружаем…");
+    act(() => setActiveProject("other"));
+    await act(async () => { reject(new Error("network")); await pending.catch(() => {}); });
+    expect(screen.queryByRole("button", { name: "Повторить загрузку" })).toBeNull();
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
   it("показывает ошибку возврата", async () => {
     show("owner", { getThreadsConnection: vi.fn().mockResolvedValue(disconnected) }, "/settings?threads=error");
     expect(await screen.findByText(/Не удалось подключить Threads/)).toBeTruthy();

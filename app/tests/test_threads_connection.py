@@ -77,7 +77,7 @@ def test_connect_replay_disconnect_and_storage(web, db, monkeypatch):
     db.refresh(row)
     assert row.status == "revoked" and row.access_token_enc is None
     assert web.get(PATH).json()["status"] == "disconnected"
-    logs = db.scalars(select(AuditLog).where(AuditLog.action.like("threads.%"))).all()
+    logs = db.scalars(select(AuditLog).where(AuditLog.action.like("threads.%")).order_by(AuditLog.id)).all()
     assert [entry.action for entry in logs] == ["threads.connect", "threads.disconnect"]
     assert all(entry.detail == {} for entry in logs)
 

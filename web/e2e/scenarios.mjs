@@ -232,7 +232,7 @@ export const scenarios = {
     const filledAfter = await page.locator(".cp input, .cp textarea").evaluateAll((els) => els.map((e) => e.value));
     check(JSON.stringify(filledBefore) === JSON.stringify(filledAfter), "текст не вводили");
     await click(page.getByRole("button", { name: "Подтвердить и продолжить" }));
-    await page.getByRole("heading", { name: "Что прочтет ИИ-автор" }).waitFor();
+    await page.getByRole("heading", { name: "Бриф для ИИ-автора" }).waitFor();
     await noOverflow("Проверка брифа");
     await noYo("Проверка брифа");
     await click(page.getByRole("button", { name: "Подтвердить бриф для ИИ" }));
@@ -257,7 +257,8 @@ export const scenarios = {
     await page.getByText(/На сайте нашли изменения: 2/).waitFor();
     check(await page.getByRole("button", { name: "Подтвердить изменения" }).isDisabled(), "без изменений подтверждать нечего");
     check((await page.getByRole("button", { name: "Сохранить раздел" }).count()) === 0, "кнопок «Сохранить раздел» нет");
-    await page.getByRole("button", { name: "Посмотреть" }).click();
+    await page.getByRole("heading", { name: "Бриф для ИИ-автора" }).waitFor();
+    await page.getByRole("button", { name: "Посмотреть", exact: true }).click();
     await page.getByRole("button", { name: "Принять все" }).click();
     await page.getByText("Новых изменений нет.").waitFor();
     await noOverflow("О компании в настройках");
@@ -453,7 +454,7 @@ export const scenarios = {
   },
 
   // Сайт как у Лиды (Astro, раздел /blog/): проба узнает генератор, «Подключить через GitHub» сам сохраняет движок и раздел
-  // и открывает установку приложения GitHub; после подключения без автослияния «Подключение проверено» (решение 911).
+  // и открывает установку приложения GitHub; после подключения без автослияния «Подключено» (решение 911).
   async blogLida({ page, check, go, noOverflow, noYo, shot, start }) {
     await start("connected", "/connect?step=access&mock_site=astro.example");
     await page.locator('[data-blog-connect="action_required"]').waitFor();
@@ -473,7 +474,7 @@ export const scenarios = {
     await go("/connect?step=access&mock_repo=app");
     await page.locator('[data-blog-connect="connected"]').waitFor();
     // PR статей сливает владелец (автослияние не включено): выход статей не обещаем (решение 911, пункт 8)
-    check(await page.getByText("Подключение проверено").first().isVisible(), "статус «Подключение проверено»");
+    check(await page.locator('[data-blog-connect="connected"]').getByText("Подключено", { exact: true }).first().isVisible(), "статус «Подключено»");
     check((await page.getByText("Автопубликация доступна").count()) === 0, "без автослияния «Автопубликация доступна» нет");
     check((await page.locator("[data-auto]").count()) === 0, "после подключения кнопки подключения нет");
     await page.getByRole("button", { name: "Проверить подключение" }).click();

@@ -1606,6 +1606,14 @@ export interface AdminBaseline {
   /** Итог последнего действия: у capture {источник: added или код пропуска}. */
   result?: unknown;
 }
+/** Состояние подключения Threads текущего проекта. */
+export interface ThreadsConnection {
+  available: boolean;
+  connected: boolean;
+  status: "disconnected" | "connected" | "needs_action";
+  username: string | null;
+}
+
 export interface PublishingState {
   site: { url: string; engine: string } | null;
   paused: { at: string; reason: string; by: "client" | "admin" | null } | null;
@@ -3486,6 +3494,10 @@ export interface Api {
   startSupport(clientId: string, reason: string): Promise<void>;
   /** POST /api/support/end: выйти из режима поддержки. */
   endSupport(): Promise<void>;
+  /** Подключение Threads текущего проекта. */
+  getThreadsConnection(): Promise<ThreadsConnection>;
+  startThreadsConnect(): Promise<string>;
+  disconnectThreads(): Promise<void>;
   /** GET /api/publishing: куда уходят статьи, пауза, пределы в сутки. */
   getPublishing(): Promise<PublishingState>;
   /** POST /api/publishing/pause (только владелец, причина обязательна). */

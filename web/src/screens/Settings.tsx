@@ -20,6 +20,7 @@ import { LoginMethodsCard } from "./LoginMethodsCard";
 import { PackageCard } from "./PackageCard";
 import { ProjectName } from "./ProjectName";
 import { MySites } from "./MySites";
+import { ThreadsAccess } from "./ConnectThreads";
 import { PublishingCard } from "./PublishingCard";
 import { SessionsCard } from "./SessionsCard";
 import { SiteOffCard } from "./SiteOff";
@@ -117,6 +118,7 @@ export default function Settings() {
       <BriefPartIfMoved section="contact" />
       <LoginMethodsCard />
       <PublishingCard />
+      <ThreadsAccess />
       {me.site && <BlogConnect />}
       <SessionsCard />
       <section className="card stack" aria-labelledby="ya-h">

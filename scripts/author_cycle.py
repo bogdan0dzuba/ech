@@ -69,6 +69,10 @@ class Refusal(RuntimeError):
     """Клиент сейчас не в работе. Запрос не отправлялся, очередь идет к следующему."""
 
 
+class TopicGone(Refusal):
+    """Сервер не знает эту тему плана, работа по ней не начата. В сообщении slug темы."""
+
+
 class Halt(RuntimeError):
     """Дальше в этом запуске платить нельзя: настройки, ключ, журнал, сервер."""
 
@@ -448,6 +452,7 @@ class Cycle:
         self.catalog: list | None = None
         self.log: list[dict] = []  # только slug, коды и счетчики
         self.stopped = 0
+        self.denied: set = set()  # (клиент, тема): сервер в этом запуске ответил, что темы в плане уже нет
 
     def note(self, client: str, event: str, **extra) -> None:
         self.log.append({"client": client, "event": event, **extra})
@@ -520,7 +525,7 @@ class Cycle:
         written = {w["topic"] for w in works if w["phase"] == "delivered" and w["kind"] == "articles"}
         plan = inp.queue.get("plan")
         if plan == "ok":
-            todo = [t for t in writable(inp) if t not in inp.have | stopped | written]
+            todo = [t for t in writable(inp) if t not in inp.have | stopped | written and (inp.client, t) not in self.denied]
             want = self.first_topic(inp.client, works)
             if want and want not in inp.have:  # названную владельцем первую тему другой не заменять
                 if want in stopped:
@@ -567,6 +572,8 @@ class Cycle:
         code, left = self.ask(body)
         if code == "ok" and left is not None and month and left - self.recent(inp.client, month) < 1:
             code = "capped"
+        if code == "no_topic" and topic is not None and not work["steps"]:
+            raise TopicGone(topic.slug)
         if code != "ok":
             raise Refusal("server:" + code)
 
@@ -730,7 +737,16 @@ class Cycle:
         raise Halt("main не принял статью: ветка занята")
 
     def advance(self, client: str) -> bool:
-        """Довести одну работу клиента до итога. True: передана в main."""
+        """Довести одну работу клиента до итога. True: передана в main. Тему, которую клиент отклонил после выдачи плана,
+        сервер не допускает (`no_topic`): до следующей выдачи плана берется следующая, если за эту еще не платили."""
+        while True:
+            try:
+                return self._advance(client)
+            except TopicGone as e:
+                self.note(client, "skipped", reason="server:no_topic", topic=str(e))
+                self.denied.add((client, str(e)))
+
+    def _advance(self, client: str) -> bool:
         work, inp = self.pick(client)
         topic = next((t for t in inp.topics if t.slug == work["topic"]), None) if work["kind"] == "articles" else None
         while True:
@@ -759,6 +775,8 @@ class Cycle:
             work, inp = self.pick(client)
             topic = next((t for t in inp.topics if t.slug == work["topic"]), None) if work["kind"] == "articles" else None
             self.admit(work, inp, topic)
+        except TopicGone:
+            return "server:no_topic"
         except (Refusal, Halt) as e:
             return str(e)
         return "ok"

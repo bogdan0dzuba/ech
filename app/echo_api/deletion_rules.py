@@ -111,7 +111,7 @@ DELETION_RULES: dict[str, Rule] = {
     "wp_credential": Rule(DELETE, "Г", "доступ WordPress"),
     "repo_access": Rule(DELETE, "Г", "доступ к репозиторию сайта"),
     "repo_blob_approval": Rule(DELETE, "Г", "решения по файлам репозитория статей: пути и blob SHA, без текста"),
-    "tg_channel": Rule(DELETE, "Г", "бот клиента и его канал Telegram (токен бота)"),
+    "tg_channel": Rule(DELETE, "Г", "канал Telegram клиента для анонсов"),
     "notify_chat": Rule(DELETE, "Г", "чаты Telegram"),
     "notify_link_code": Rule(DELETE, "Г", "коды привязки чатов"),
     "notify_message": Rule(DELETE, "Г", "сводки в Telegram"),

@@ -31,6 +31,7 @@ function api(over: Record<string, unknown> = {}) {
   return {
     ...homeStubs(),
     me: vi.fn().mockResolvedValue(lida),
+    getTelegramAccess: vi.fn().mockResolvedValue({ status: "none", reason: null, bot: "echo_ai_bot", add_url: null, channel: null, channel_title: null, checked_at: null, pending: null, consent_version: "", problem: null }),
     getBrief: vi.fn().mockResolvedValue({ data: { company: "К", services: "У", regions: "Р" }, updated_at: null }),
     listArticles: vi.fn().mockResolvedValue([approvedNoAccess]),
     getSitePlan: vi.fn().mockResolvedValue({ site: null, running: false, started_at: null, finished_at: null, plan: null, outdated: false, retry_after: 0, waiting: false }),

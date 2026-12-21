@@ -64,6 +64,7 @@ export const timings = {
   "projects": {"iphone13": 3685, "desktop": 2766},
   "revoke": {"iphone13": 2952, "desktop": 2001},
   "settingsGroups": {"iphone13": 1500, "desktop": 1200},
+  "telegramChannel": {"iphone13": 10500, "desktop": 10000},
   "siteHealth": {"iphone13": 1851, "desktop": 1276},
   "siteHealthExpired": {"iphone13": 974, "desktop": 1014},
   "siteHealthNoSite": {"iphone13": 1170, "desktop": 1064},

@@ -1044,7 +1044,7 @@ class Publisher:
             return "variant_hash_mismatch"
         images = ()
         if pub.channel == "tg":
-            media_images = self._images(db, art)
+            media_images = self._images(db, art, cover_only=True)
             if isinstance(media_images, str):
                 return media_images
             images = tuple(image for image in media_images if image.role == "cover")
@@ -1078,13 +1078,15 @@ class Publisher:
         return "", True
 
     @staticmethod
-    def _images(db, art) -> tuple | str:
+    def _images(db, art, *, cover_only=False) -> tuple | str:
         """Картинки версии статьи из базы (кортеж Image) или строка причины failed. Байты сверяются с хешем импорта, а
         каждая ссылка `echo-media:` в html должна иметь файл в тексте: иначе статья ушла бы на площадку со сломанной картинкой."""
         rows = db.scalars(select(ArticleMedia).where(ArticleMedia.article_id == art.id, ArticleMedia.client_id == art.client_id)
                           .order_by(ArticleMedia.role, ArticleMedia.name)).all()
+        if cover_only:
+            rows = [r for r in rows if r.role == "cover"]
         inline = {r.name for r in rows if r.role == "inline"}
-        if any(n not in inline for n in media.names_in(art.html)):
+        if not cover_only and any(n not in inline for n in media.names_in(art.html)):
             return "media_missing: в тексте ссылка на картинку, которой нет в базе"
         for r in rows:
             if sha256_bytes(r.data) != r.sha256:

@@ -85,4 +85,11 @@ grep -qxF 'ECHO_SALES_WORKSPACE: on' <<< "$out9" || fail "ECHO_SALES_WORKSPACE: 
 grep -qxF 'ECHO_SALES_WORKSPACE: off' <<< "$out9" || fail "ECHO_SALES_WORKSPACE: off потерян"
 grep -qxF 'ECHO_SALES_WORKSPACE: on (для новых процессов)' <<< "$out9" || fail "режим не показан"
 grep -qxF 'ECHO_SALES_WORKSPACE: ошибка настройки' <<< "$out9" || fail "ошибка настройки потеряна"
+# ECHO_MAX_OWNED (решение 1213): предел своих проектов числом проходит, посторонние значения нет
+in10=$'== несекретные настройки (значения)\nECHO_MAX_OWNED=500\nECHO_MAX_OWNED=fakeowned25\n== несекретные настройки (режим)\nECHO_MAX_OWNED: 500\nECHO_MAX_OWNED: не задан\nECHO_MAX_OWNED: fakeowned26\n'
+out10=$("$here/redact-status.sh" <<< "$in10")
+grep -q 'fakeowned' <<< "$out10" && fail "ECHO_MAX_OWNED: постороннее значение прошло"
+[[ $(grep -cxF 'ECHO_MAX_OWNED: 500' <<< "$out10") -eq 2 ]] || fail "ECHO_MAX_OWNED: число потеряно"
+grep -qxF 'ECHO_MAX_OWNED: не задан' <<< "$out10" || fail "ECHO_MAX_OWNED: «не задан» потерян"
+[[ $(grep -cxF 'ECHO_MAX_OWNED: задан' <<< "$out10") -eq 2 ]] || fail "ECHO_MAX_OWNED: ожидалось 2 строки «задан»"
 echo "redact-status: все проверки прошли"

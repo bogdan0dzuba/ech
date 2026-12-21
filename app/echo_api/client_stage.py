@@ -249,9 +249,9 @@ def stage_of(has_site: bool, has_connection: bool, states: dict) -> str:
     return "analytics_connected"
 
 
-def stages(db: Session, client_ids, publish_state=None) -> dict[uuid.UUID, dict]:
-    """{client_id: {stage, sources, publish}} для списка. `publish_state(db, client_id) -> str | None` вызывается у
-    каждого клиента с сайтом, независимо от аналитики (решение 926): у клиента без сайта `publish` None."""
+def stages(db: Session, client_ids, publish_states=None) -> dict[uuid.UUID, dict]:
+    """{client_id: {stage, sources, publish}} для списка. `publish_states` (`publish_connection.states`) вызывается
+    один раз для клиентов с сайтом, независимо от аналитики (решение 926): у клиента без сайта `publish` None."""
     ids = list(client_ids)
     if not ids:
         return {}
@@ -260,10 +260,10 @@ def stages(db: Session, client_ids, publish_state=None) -> dict[uuid.UUID, dict]
     have_conn = set(db.scalars(select(Connection.client_id).where(Connection.client_id.in_(ids))))
     # сайт отключен владельцем проекта (решение 917): работа стоит, «Готов к работе» не ставим (приемка PR 926, С2)
     site_off = set(db.scalars(select(Client.id).where(Client.id.in_(ids), Client.site_off_at.is_not(None))))
+    published = publish_states(db, [i for i in ids if i in have_site]) if publish_states is not None else {}
     out = {}
     for cid in ids:
-        mine = states[cid]
-        publish = publish_state(db, cid) if cid in have_site and publish_state is not None else None
+        mine, publish = states[cid], published.get(cid)
         stage = stage_of(cid in have_site, cid in have_conn, mine)
         ready = is_ready(stage, publish, site_off=cid in site_off)
         out[cid] = {"stage": stage, "sources": mine, "publish": publish, "ready": ready,

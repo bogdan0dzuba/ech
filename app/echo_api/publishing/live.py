@@ -36,7 +36,7 @@
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from echo_api import github_app, repo_access, tg_channel, wp_credentials
+from echo_api import client_rows, github_app, repo_access, tg_channel, wp_credentials
 from echo_api.blog import blog_channel_for
 from echo_api.config import get_settings
 from echo_api.models import Site
@@ -249,7 +249,7 @@ def site_target(db, client_id) -> dict:
     клиент не ответил, где выходят статьи; manual_section: статьи выходят в разделе сайта, куда ставит их сам клиент;
     place_conflict: подключенный канал kind спорит с ответом клиента, `place_conflict`, публикатор ждет; server_pending: у Тильды
     учетка на сервере еще не объявлена выключателем ECHO_TILDA_SERVER=on, кабинет выход не обещает)."""
-    site = db.scalar(select(Site).where(Site.client_id == client_id))
+    site = client_rows.one(db, Site, client_id)
     engine = site.engine if site is not None else None
     row = wp_credentials.get(db, client_id)
     if row is not None and row.status != "revoked":

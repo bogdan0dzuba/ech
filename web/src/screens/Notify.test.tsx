@@ -129,10 +129,16 @@ describe("экран «Уведомления»", () => {
     const box = a.getByLabelText(/Недельный отчет по сайту/) as HTMLInputElement;
     expect(box.checked).toBe(false);
     expect(a.getByText(/Показы и клики Яндекса, визиты, заявки, вышедшие статьи\. Числа видят все участники чата/)).toBeTruthy();
-    expect(a.getByText(/Их увидят все участники чата/)).toBeTruthy();
+    expect(a.getByText(/Сводки увидят все участники чата/)).toBeTruthy();
     await userEvent.click(box);
     await userEvent.click(a.getByRole("button", { name: "Сохранить" }));
     await waitFor(() => expect(patch).toHaveBeenCalledWith("n1", { kinds: ["published", "weekly_report"] }));
+  });
+
+  it("согласие называет все, что уходит в чат, в том числе числа недельного отчета", async () => {
+    await show({}, owner, overview([chat({ consent_at: null, kinds: [] })]));
+    const text = (await screen.findByText(/вы разрешаете Echo AI присылать/)).textContent!;
+    for (const part of ["названия и адреса статей", "статусы", "показы, клики, визиты и заявки", "все участники чата", "/stop"]) expect(text).toContain(part);
   });
 
   it("пауза и «Включить снова»", async () => {
@@ -170,6 +176,9 @@ describe("экран «Уведомления»", () => {
     await userEvent.click(a.getByRole("button", { name: "Привязать заново" }));
     expect(row("Добавить чат").open).toBe(true);
     expect((screen.getByLabelText("Группа") as HTMLInputElement).checked).toBe(true);
+    row("Добавить чат").open = false; // свернул и нажал еще раз
+    await userEvent.click(a.getByRole("button", { name: "Привязать заново" }));
+    await waitFor(() => expect(row("Добавить чат").open).toBe(true));
   });
 
   it("код привязки: личный чат дает ссылку t.me, группа не получает код в тексте", async () => {

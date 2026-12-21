@@ -131,6 +131,15 @@ describe("Мои сайты", () => {
     expect(within(screen.getByRole("article", { name: "Сайт Без адреса" })).getByText("Адрес не указан")).toBeTruthy();
   });
 
+  it("кириллический адрес показан буквами, предел назван словами", async () => {
+    const api = fixture();
+    api.listProjects.mockResolvedValueOnce({ projects: [{ ...own, site_url: "https://xn--80atjc.xn--p1ai" }], current: own.id, limit: 1 });
+    mount(api);
+    expect(await screen.findByRole("article", { name: "Сайт окна.рф" })).toBeTruthy();
+    expect(screen.getByText("Своих сайтов: 1 из 1. Больше добавить нельзя.")).toBeTruthy();
+    expect(screen.queryByRole("heading", { name: "Вы владелец" })).toBeNull();
+  });
+
   it("создает сайт существующим методом и выбирает новую вкладку", async () => {
     const api = fixture();
     mount(api);

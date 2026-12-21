@@ -4,6 +4,7 @@ import { useApi } from "../api/context";
 import { ApiRequestError, type Project, type ProjectList } from "../api/types";
 import { siteOverviewPath, useMe, useSession } from "../auth/session";
 import { projectErrorText } from "../errors";
+import { decodeHost } from "../domain";
 import { Badge } from "../ui/kit";
 import { promotionLabel } from "./ProjectSwitcher";
 import { TeamOverview, TeamSettings } from "./TeamOverview";
@@ -164,13 +165,14 @@ function SitesForAccount() {
             // Крупно сам сайт: имя проекта часто повторяет почту аккаунта. Имя рядом, только если адрес у двух проектов один
             const address = (x: Project) => x.site_url ? siteHost(x.site_url) ?? x.site_url : null;
             const host = address(p);
+            const shown = host && decodeHost(host);
             const twin = host !== null && (list?.projects ?? []).filter((x) => address(x) === host).length > 1;
             return (
               <article key={p.id} className="site-row" tabIndex={-1}
                 ref={(el) => { if (el) cards.current.set(p.id, el); else cards.current.delete(p.id); }}
-                aria-label={`Сайт ${host ?? p.name}`}>
+                aria-label={`Сайт ${shown ?? p.name}`}>
                 <div className="site-row-text">
-                  <b>{host ?? p.name}</b>
+                  <b>{shown ?? p.name}</b>
                   <span className="small muted">{[host === null ? "Адрес не указан" : twin && p.name, promotion].filter(Boolean).join(" · ")}</span>
                 </div>
                 <div className="site-card-actions">

@@ -462,7 +462,12 @@ function ProjectNotify({ owner }: { owner: boolean }) {
                 botReady
                   ? (p) => {
                       setRelink(p);
-                      requestAnimationFrame(() => document.querySelector('[data-setting="notify-link"]')?.scrollIntoView?.({ behavior: "smooth", block: "center" }));
+                      requestAnimationFrame(() => {
+                        const link = document.querySelector<HTMLDetailsElement>('[data-setting="notify-link"]');
+                        if (!link) return;
+                        link.open = true; // человек мог свернуть строку после первого нажатия
+                        link.scrollIntoView?.({ behavior: "smooth", block: "center" });
+                      });
                     }
                   : undefined
               }

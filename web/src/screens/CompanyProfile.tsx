@@ -608,7 +608,7 @@ export function CompanyProfileForm({ draft, view, mode, onConfirmed, onLater }: 
 
       {showChanges && <ChangesList draft={draft} readOnly={readOnly} onClose={() => setShowChanges(false)} />}
 
-      {folded ? <CompanySummary view={view} onEdit={readOnly ? undefined : () => setOpened(true)} /> : <>
+      {folded ? <CompanySummary view={view} readOnly={readOnly} onOpen={() => setOpened(true)} /> : <>
       <Section title="Главное">
         <div className="stack-lg">
           {lay.main.map((f) => (
@@ -686,7 +686,7 @@ export function CompanyProfileForm({ draft, view, mode, onConfirmed, onLater }: 
 }
 
 /** Подтвержденные сведения строками. */
-function CompanySummary({ view, onEdit }: { view: CompanyProfileState; onEdit?: () => void }) {
+function CompanySummary({ view, readOnly, onOpen }: { view: CompanyProfileState; readOnly: boolean; onOpen: () => void }) {
   return (
     <div className="set set-long">
       <Group title="Сведения для статей">
@@ -695,7 +695,7 @@ function CompanySummary({ view, onEdit }: { view: CompanyProfileState; onEdit?: 
             value={f.items.length ? <span className="set-clip">{f.items.map((i) => i.text).join(", ")}</span> : "Не заполнено"} />
         ))}
       </Group>
-      {onEdit && <div className="row"><button type="button" className="btn" onClick={onEdit}>Изменить сведения</button></div>}
+      <div className="row"><button type="button" className="btn" onClick={onOpen}>{readOnly ? "Показать полностью" : "Изменить сведения"}</button></div>
     </div>
   );
 }

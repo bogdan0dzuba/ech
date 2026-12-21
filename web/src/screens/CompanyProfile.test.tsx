@@ -315,6 +315,24 @@ describe("«О компании»: экран и шаг мастера (реше
     expect(screen.queryByRole("button", { name: /^Убрать/ })).toBeNull();
     expect(start).not.toHaveBeenCalled();
   });
+
+  it("поддержка видит сводку и открывает все сведения, но не меняет их", async () => {
+    setup("changes", { wrap: (api) => ({ me: async () => ({ ...(await api.me())!, support: { expires_at: "2026-12-19T00:00:00Z" } }) }) });
+    await userEvent.click(await screen.findByRole("button", { name: "Показать полностью" }, SLOW));
+    expect(screen.getByRole("heading", { name: "Главное" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Изменить сведения" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Подтвердить изменения" })).toBeNull();
+    expect(screen.queryByRole("button", { name: /^Убрать/ })).toBeNull();
+  });
+
+  it.each([
+    ["ждет подтверждения", { needs_confirm: true }],
+    ["пустое обязательное поле", { required_missing: ["company"] }],
+  ])("%s: сразу форма, а не сводка", async (_, over) => {
+    setup("changes", { wrap: (api) => ({ getCompanyProfile: async () => ({ ...(await api.getCompanyProfile()), ...over }) as Awaited<ReturnType<Api["getCompanyProfile"]>> }) });
+    expect(await screen.findByRole("heading", { name: "Главное" }, SLOW)).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Изменить сведения" })).toBeNull();
+  });
 });
 
 // Совпадение COMPANY_EDITOR_ROLES с EDITOR_ROLES сервера сверяет app/tests/test_company_profile_scaffold.py.

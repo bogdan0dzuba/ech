@@ -385,6 +385,18 @@ describe("меню клиента: подписи и пункты", () => {
     expect(header.getByRole("link", { name: /Мои сайты.*ВентПром/ }).getAttribute("href")).toBe("/sites");
   });
 
+  it("на широком экране выбор сайта находится только под логотипом", async () => {
+    vi.stubGlobal("matchMedia", () => ({ matches: true, addEventListener: vi.fn(), removeEventListener: vi.fn() }));
+    try {
+      await show("admin", ["clients"], undefined, "/overview");
+      const button = screen.getByRole("button", { name: /Сменить сайт/ });
+      expect(button.closest(".v10-sidebar .v10-project")).toBeTruthy();
+      expect(document.querySelector(".v10-project-bar")).toBeNull();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it("обзор сайта активен по адресу /overview, возврат ведет в управление", async () => {
     await show("admin", ["clients"], undefined, "/overview");
     const nav = within(screen.getByRole("navigation", { name: "Разделы кабинета" }));

@@ -343,6 +343,16 @@ export default function Layout() {
   const { logout } = useSession();
   const loc = useLocation();
   const signOut = () => logout().catch(() => toast("Не удалось выйти: нет связи с сервером. Повторите."));
+  // Та же граница, что у боковой панели в v10-nav.css.
+  const [wide, setWide] = useState(() => window.matchMedia?.("(min-width: 1051px)")?.matches ?? false);
+  useEffect(() => {
+    const media = window.matchMedia?.("(min-width: 1051px)");
+    if (!media) return;
+    const sync = () => setWide(media.matches);
+    sync();
+    media.addEventListener?.("change", sync);
+    return () => media.removeEventListener?.("change", sync);
+  }, []);
   const [menu, setMenu] = useState(false);
   const menuButton = useRef<HTMLButtonElement>(null);
   const drawer = useRef<HTMLDivElement>(null);
@@ -409,6 +419,7 @@ export default function Layout() {
           <Link to="/sites" className={loc.pathname === "/sites" ? "v10-site-link active" : "v10-site-link"}>
             {ICONS.overview}<span><b>Мои сайты</b><small>{selected.name}</small><small>{selected.url?.replace(/^https?:\/\//, "") ?? "сайт не указан"}</small></span>
           </Link>
+          {sideSwitcher && <ProjectSwitcher />}
         </div>}
         <AdminNav />
         <div className="v10-side-foot">

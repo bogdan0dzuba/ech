@@ -93,6 +93,14 @@ def import_client_topics(sessions, client_slug: str, client_root: Path, *, merge
                     return [FileReport(rel, "topics_skipped", exc.code)]
                 where = "".join(":%s" % x for x in (exc.extra.get("index"), exc.extra.get("field")) if x is not None)
                 return [FileReport(rel, "topics_refused", exc.code + where)]
+            if new and not dry_run:
+                # Сохраняем набор и первый черновик вместе. Повтор старого файла не запускает сборку.
+                try:
+                    with db.begin_nested():
+                        svc.build(db, client_id, None, delivery=ts)
+                except svc.StrategyError as exc:
+                    if exc.code not in ("draft_not_ready", "rate_limited"):
+                        raise
             if dry_run:
                 db.rollback()
             else:

@@ -22,7 +22,7 @@ export function BriefPart({ section }: { section: "channels" | "contact" }) {
   const def = BRIEF_SECTIONS.find((s) => s.id === section)!;
   if (q.status === "loading") return <LoadingBlock rows={2} label={`Загружаем: ${def.title}`} />;
   if (q.status === "error") return <ErrorState title={`Не удалось загрузить: ${def.title}`} hint={errorText(q.error)} onRetry={q.retry} />;
-  return <Section def={section === "contact" ? { ...def, title: "Контактное лицо" } : def} saved={(override ?? q.data).data} owner={owner} onSaved={setOverride} />;
+  return <Section def={section === "contact" ? { ...def, title: "Контактное лицо" } : def} saved={(override ?? q.data).data} owner={owner} onSaved={setOverride} readOnly={Boolean(me?.support)} />;
 }
 
 /** Раздел показывается здесь, только когда «О компании» включено для клиента; иначе он в прежней анкете. */

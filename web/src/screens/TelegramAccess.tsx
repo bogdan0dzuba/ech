@@ -107,7 +107,7 @@ export function TelegramAccess() {
 
   const accept = (found_at: string) => act(async () => {
     const r = await api.confirmTelegram({ found_at, consent: true, consent_version: TELEGRAM_CONSENT_VERSION });
-    if (alive.current) { setData(r); setNotice("Канал подключен. Пост с кодом можно удалить."); }
+    if (alive.current) { setData(r); setNotice("Канал подключен, анонсы новых статей включены. Пост с кодом можно удалить."); }
   });
 
   const check = () => act(async () => {
@@ -116,6 +116,13 @@ export function TelegramAccess() {
     setData(r);
     if (r.problem) setError(telegramReason(r.problem) ?? telegramError(null));
     else if (r.status === "active") setNotice("Все в порядке.");
+  });
+
+  const autopost = (enabled: boolean) => act(async () => {
+    const r = await api.setTelegramAutopost(enabled);
+    if (!alive.current) return;
+    setData(r);
+    setNotice(r.autopost ? "Анонсы включены: придут для статей, которые выйдут с этого момента." : "Анонсы выключены. Вышедшие посты остаются в канале.");
   });
 
   const disconnect = () => act(async () => {
@@ -150,7 +157,12 @@ export function TelegramAccess() {
         {data.reason && data.reason !== "client" && <Banner kind={data.status === "needs_action" ? "warn" : "info"}>
           {telegramReason(data.reason) ?? "Проверьте подключение канала."}
         </Banner>}
-        {data.status === "active" && !pending && <p className="small muted">Автоматическая отправка анонсов пока не включена.</p>}
+        {live && !pending && (owner
+          ? <label className="check-row tg-auto">
+            <input type="checkbox" checked={data.autopost} disabled={busy} onChange={(e) => void autopost(e.target.checked)} />
+            <span>Публиковать анонсы новых статей автоматически</span>
+          </label>
+          : <p className="small muted">{data.autopost ? "Анонсы новых статей публикуются автоматически." : "Автоматические анонсы выключены."}</p>)}
         {data.status === "none" && !pending && <p className="small muted">
           {data.bot ? "Сюда бот Echo AI будет публиковать анонсы статей." : "Подключение пока недоступно: бот Echo AI не настроен."}
         </p>}

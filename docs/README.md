@@ -51,6 +51,7 @@
 | Независимые копии: схема, объем, стоимость, рекомендация (предложение, Issue #303, #631) | [research/backup-independent-2026-12.md](research/backup-independent-2026-12.md) | предложение |
 | Путь от PR до выката: замер этапов 16.12, причины, предложения (поручение владельца) | [research/pr-to-deploy-2026-12.md](research/pr-to-deploy-2026-12.md) | предложение |
 | Данные Вордстата (замеры 09.12) | [research/wordstat-2026-12-09](research/wordstat-2026-12-09/README.md) | доказательства |
+| Дзен: порядок проверки переноса постов из Telegram через Синхробота | [research/dzen-sync-check.md](research/dzen-sync-check.md) | инструкция |
 | Публикация в Дзен: есть ли официальный способ, RSS, предложение (17.12, вторичные источники, проверка первоисточника по #137)  | [research/dzen-publication-2026-12.md](research/dzen-publication-2026-12.md) | предложение |
 | Вордстат для набора тем клиента: что есть, официальные пути, цена, план (исследование 16.12, Issue #769) | [research/wordstat-topics-2026-12.md](research/wordstat-topics-2026-12.md) | предложение |
 | Яндекс: OAuth и регистрация приложения | [oauth-yandex.md](oauth-yandex.md) | справка |

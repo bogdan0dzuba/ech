@@ -29,6 +29,7 @@ from sqlalchemy.orm import Session
 
 from echo_api.models import AuditLog, TgChannel, now
 from echo_api.notify import bot as platform_bot
+from echo_api.publishing import crosspost
 from echo_api.telegram_publisher import OK, REJECTED, TelegramApi, TelegramConfig
 
 # версия текста согласия из сборки кабинета (web/src/tgChannel.ts): меняется вместе с текстом; подтверждение с другой
@@ -280,6 +281,7 @@ def confirm(db: Session, checker: Checker, client_id, user_id, found_at: str, *,
         setattr(row, name, value)
     _audit(db, client_id, user_id, "tg.connect", replaced=replaced, same_channel=same_channel,
            consent_version=consent_version)
+    crosspost.grant(db, client_id, "tg", chat_id, user_id=user_id, now=now())  # подтверждение канала и есть разрешение
     try:
         db.commit()
     except IntegrityError:  # два клиента одновременно заняли один канал: последний рубеж, уникальный индекс chat_id
@@ -311,6 +313,7 @@ def _release_stale(db: Session, client_id, chat_id: str) -> None:
         db.execute(update(TgChannel).where(TgChannel.id == other.id).values(
             status="revoked", reason="channel_released", revoked_at=now(), updated_at=now(), **_ERASED))
         _audit(db, other.client_id, None, "tg.disconnect", role="system", reason="channel_released")
+        crosspost.revoke(db, other.client_id, "tg", user_id=None, now=now(), role="system")
 
 
 # ---------- действующее подключение ----------
@@ -409,9 +412,24 @@ def revoke(db: Session, client_id, user_id, reason: str = "client") -> bool:
         if had:
             values.update(status="revoked", reason=reason, revoked_at=now(), updated_at=now(), **_ERASED)
             _audit(db, client_id, user_id, "tg.disconnect", reason=reason)
+            crosspost.revoke(db, client_id, "tg", user_id=user_id, now=now())
         db.execute(update(TgChannel).where(TgChannel.id == row.id).values(**values))
     db.commit()
     return had
+
+
+def set_autopost(db: Session, client_id, user_id, on: bool) -> TgChannel:
+    """Переключатель «Публиковать автоматически». Включить можно только у подключенного канала."""
+    row = get(db, client_id, lock=True)
+    if row is None or row.status == "revoked":
+        db.rollback()
+        raise ConnectError("not_connected", 409)
+    if on:
+        crosspost.grant(db, client_id, "tg", row.chat_id, user_id=user_id, now=now())
+    else:
+        crosspost.revoke(db, client_id, "tg", user_id=user_id, now=now())
+    db.commit()
+    return row
 
 
 @dataclass(frozen=True)
@@ -464,5 +482,5 @@ def view(db: Session, row: TgChannel | None) -> dict:
            "pending": _pending(row), "consent_version": CONSENT_VERSION}
     if row is not None and row.status != "revoked":
         out.update(status=row.status, channel=row.chat_username, channel_title=row.chat_title,
-                   checked_at=_iso(row.checked_at))
+                   checked_at=_iso(row.checked_at), autopost=crosspost.enabled(db, row.client_id, "tg"))
     return out

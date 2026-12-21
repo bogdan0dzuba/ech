@@ -16,6 +16,7 @@ from test_publisher import (
     FakeChannel,
     FakeClock,
     Platform,
+    consent,
     imp,
     make_client,
     make_user,
@@ -288,7 +289,8 @@ def test_approved_variant_after_site_publication_is_work(db):
     cid = make_client(db)
     aid = new_article(db, cid, variants=(variant("tg"),))
     var = db.scalar(select(ArticleVariant).where(ArticleVariant.article_id == aid))
-    assert c.approve_variant(db, cid, aid, "tg", var.content_sha256, user_id=None, role="client", now=clock())
+    assert c.approve_variant(db, cid, aid, "tg", var.content_sha256,
+                             user_id=consent(db, cid), role="client", now=clock())
     db.commit()
     src = TgSource(plat)
     publisher(src, clock, page_ok=lambda url: True).run_once()

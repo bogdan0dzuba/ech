@@ -62,7 +62,7 @@ from echo_api.models import (
     Site,
 )
 
-from . import live_page, media, restore_guard, service_publication
+from . import crosspost, live_page, media, restore_guard, service_publication
 from .base import (
     AMBIGUOUS,
     FOUND,
@@ -309,6 +309,8 @@ class Publisher:
     def _run(self, report: RunReport) -> RunReport:
         held = self.guard_check(report)
         self.recover_stale(report)
+        if not held:
+            self.prepare_announcements(report)
         work = self._clients_with_work(held, report)
         for client_id, channels in work:
             if not self._lock_ok(report):  # блокировка потеряна: весь проход по клиентам кончается (оповещения ниже уходят)
@@ -381,7 +383,8 @@ class Publisher:
                 and_(Publication.channel == "site", Article.status == "in_review", Article.source == "import",
                      service_publication.candidate())),
             Article.withdrawn_at.is_(None), or_(Article.publish_after.is_(None), Article.publish_after <= now),
-            or_(Publication.channel == "site", and_(variant_ready, ~service_publication.service_approval_exists())))  # анонс без согласования варианта работой не считается
+            # анонс без согласования варианта или без разрешения клиента на канал работой не считается
+            or_(Publication.channel == "site", and_(variant_ready, crosspost.may_send())))
         return or_(reconcile, restored, follow, claimable)
 
     def _clients_with_work(self, held: bool, report: RunReport) -> list[tuple[uuid.UUID, tuple[str, ...]]]:
@@ -444,6 +447,27 @@ class Publisher:
         if st.held:
             report.add("restore_hold")
         return st.held
+
+    # ---------- 0а. анонсы вышедших статей ----------
+    def prepare_announcements(self, report: RunReport) -> None:
+        """Статьи, вышедшие на сайте, получают анонс в каналах, где клиент разрешил автопубликацию (crosspost.py). Сбой
+        одной статьи не мешает остальным и самой публикации."""
+        now = self._clock()
+        try:
+            with self._sessions() as db:
+                found = crosspost.candidates(db, now)
+        except Exception as e:  # noqa: BLE001 - публикация на сайт важнее анонсов
+            report.add("announce_error:" + type(e).__name__)
+            return
+        for client_id, article_id, channel in found:
+            try:
+                with self._sessions() as db, db.begin():
+                    done = crosspost.prepare(db, client_id, article_id, channel, now)
+            except Exception as e:  # noqa: BLE001 - в журнал только тип: текст статьи не печатаем
+                report.add("announce_error:" + type(e).__name__)
+                continue
+            if done:
+                report.add("announce_" + done)
 
     # ---------- 1. зависшие попытки ----------
     def recover_stale(self, report: RunReport) -> int:
@@ -1082,8 +1106,8 @@ class Publisher:
                     if last_live is not None:
                         report.add("limit")
                         continue
-                if art.status == "approved" and service_publication.service_approved(db, art):
-                    if pub.channel != "site" or not service_publication.authorized(db, art, now):
+                if pub.channel == "site" and art.status == "approved" and service_publication.service_approved(db, art):
+                    if not service_publication.authorized(db, art, now):
                         report.add("service_permission_missing")
                         continue
                 limit = site_cap if pub.channel == "site" else client.channel_daily_limit
@@ -1106,6 +1130,9 @@ class Publisher:
                 target = fit_target(adapter.target())  # без обрезки: длинная площадка идет хешем (A-WP-01)
                 if pub.target and pub.target != target:
                     self._fail_in_claim(db, pub, now, "target_changed: подключение сменили, повтор вручную", report)
+                    continue
+                if pub.channel != "site" and not crosspost.allows(db, pub.id, adapter.target()):
+                    report.add("autopost_off")  # клиент не разрешал анонсы в этом канале, выключил их или сменил канал
                     continue
                 built = self._build(db, client_id, pub, art, var, now)
                 if built is None:
@@ -1136,7 +1163,7 @@ class Publisher:
                 report.add("claimed")
                 return Claimed(pub.id, client_id, attempt_id, now, pub.attempts, pub.page_checks, pub.channel, item,
                                sha, pub.reconcile_first, prev[0], prev[1], prev[2], pub.reconcile_errors,
-                               service_publication.service_approved(db, art))
+                               pub.channel == "site" and service_publication.service_approved(db, art))
             return None
 
     @staticmethod
@@ -1336,6 +1363,8 @@ class Publisher:
                                and service_hold.service_hold(db, c.client_id, self._clock()) is None
                                and not restore_guard.is_held(db)
                                and service_publication.authorized(db, art, self._clock()))
+            else:
+                allowed = allowed and self._channel_allowed(db, c, adapter)
         if not allowed:
             return self._outcome(c, "pending", report, last_reason="work_unavailable", attempt_id=None,
                                  not_before=self._clock() + timedelta(minutes=5))
@@ -1383,6 +1412,19 @@ class Publisher:
         return self._outcome(c, "published", report, external_id=str(post.external_id)[:255], url=post.url[:1000],
                              published_sha256=c.sha256, published_at=self._clock(), last_reason="published",
                              reconcile_first=False)
+
+    def _channel_allowed(self, db, c: Claimed, adapter) -> bool:
+        """Анонс прямо перед отправкой: пока проверяли страницу статьи, клиент мог выключить анонсы, поставить паузу или
+        уйти под остановку, а статью могли снять."""
+        client = db.get(Client, c.client_id)
+        pub = db.get(Publication, c.publication_id)
+        art = db.get(Article, pub.article_id) if pub is not None else None
+        var = db.get(ArticleVariant, pub.variant_id) if pub is not None and pub.variant_id is not None else None
+        return (client is not None and client.publishing_paused_at is None and art is not None and var is not None
+                and pub.status == "publishing" and pub.attempt_id == c.attempt_id
+                and art.withdrawn_at is None and var.approved_sha256 == var.content_sha256
+                and service_hold.service_hold(db, c.client_id, self._clock()) is None and not restore_guard.is_held(db)
+                and crosspost.allows(db, pub.id, adapter.target()))
 
     def _outcome(self, c: Claimed, status: str, report: RunReport, **values) -> str:
         alert = status in ("failed", "unknown")

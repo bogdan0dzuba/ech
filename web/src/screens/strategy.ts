@@ -68,7 +68,7 @@ export function strategyErrorText(e: unknown): string {
   return errorText(e);
 }
 
-/** Ячейка «Похожая страница» без найденной страницы: «не нашли» только при полном списке страниц сайта (E2E #558).
+/** Ячейка «Похожая страница» без найденной страницы: «не нашли» только при полном или почти полном списке страниц сайта (E2E #558, решение 1287).
  * partial бывает и при нуле прочитанных страниц (индекс по карте сайта есть, чтение не началось): тогда тоже «нет данных». */
 export const nearestMissingText = (p: { status: string; checked: number } | null | undefined): string => {
   if (p?.status === "ok") return "не нашли";

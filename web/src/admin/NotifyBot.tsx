@@ -227,7 +227,7 @@ export default function NotifyBot({ canEdit = true }: { canEdit?: boolean }) {
         )}
         {b.configured && confirmRemove ? (
           <Banner kind="warn">
-            <b>Удалить бота?</b> Токен будет стерт на сервере, webhook отключен, все сводки клиентам остановятся. Вернуть токен нельзя: понадобится вставить его заново.
+            <b>Удалить бота?</b> Токен будет стерт на сервере, webhook отключен, сводки клиентам и публикации в их каналы остановятся. Вернуть токен нельзя: понадобится вставить его заново.
             <span className="row" style={{ marginTop: 10 }}>
               <button className="btn danger sm" onClick={() => void remove()} disabled={removing}>
                 {removing ? "Удаляем…" : "Да, удалить"}
@@ -288,7 +288,7 @@ export default function NotifyBot({ canEdit = true }: { canEdit?: boolean }) {
               </span>
               {tokenError && <span className="error-text">{tokenError}</span>}
             </div>
-            {b.configured && <Banner kind="warn">Токен другого бота сломает все привязки клиентов: им придется привязывать чаты заново. Токен того же бота после /revoke привязки не ломает.</Banner>}
+            {b.configured && <Banner kind="warn">Токен другого бота сломает все привязки клиентов: чаты и каналы придется подключать заново. Токен того же бота после /revoke ничего не ломает.</Banner>}
             {formError && <Banner kind="crit">{formError}</Banner>}
             <div className="row">
               <button type="submit" className="btn admin" disabled={saving}>

@@ -157,7 +157,8 @@ def test_length_is_counted_without_marks():
 
 
 @pytest.mark.parametrize("body", [
-    "Читать: {l}.", "Читать: {l}, это важно", "(подробности {l})", "({l}).", "«статья {l}»", "Уже читали {l}?",
+    "Читать: {l}.", "Читать: {l}, это важно", "(подробности {l})", "({l}).", "«статья {l}»", 
+    "“статья {l}”", "'статья {l}'", "Уже читали {l}?",
 ])
 def test_punctuation_after_link_is_accepted(body):
     assert sent_message(body.format(l=link())) == body.format(l=link())

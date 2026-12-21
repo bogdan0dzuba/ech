@@ -525,7 +525,8 @@ def test_channel_post_url_must_be_on_channel_platform(db):
 
 @pytest.mark.parametrize("url", [
     "https://dzen.ru/", "https://dzen.ru/my_channel", "https://dzen.ru/studio",
-    "https://dzen.ru/a/", "https://dzen.ru/a/xyz/other", "https://evil.dzen.ru/a/xyz",
+    "https://dzen.ru/a/", "https://dzen.ru/b/", "https://dzen.ru/b/xyz/other",
+    "https://dzen.ru/a/xyz/other", "https://evil.dzen.ru/a/xyz",
     "https://dzen.ru:443/a/xyz", "https://zen.yandex.ru/", "https://dzen.ru.evil.example/a/xyz",
 ])
 def test_dzen_requires_material_address_in_both_confirmation_paths(url):
@@ -535,7 +536,10 @@ def test_dzen_requires_material_address_in_both_confirmation_paths(url):
     assert e.value.code == "foreign_host"
 
 
-def test_dzen_invalid_address_does_not_mark_or_release_manual_row(db):
+@pytest.mark.parametrize("url", ["https://dzen.ru/a/abc123?from=channel",
+                                  "https://dzen.ru/b/aX4jPP-Vg1CfPOkZ",
+                                  "https://m.dzen.ru/b/aX4jPP-Vg1CfPOkZ"])
+def test_dzen_invalid_address_does_not_mark_or_release_manual_row(db, url):
     cid = make_client(db)
     aid = new_article(db, cid, variants=[variant("dzen")])
     var = db.scalar(select(ArticleVariant).where(ArticleVariant.article_id == aid))
@@ -544,13 +548,13 @@ def test_dzen_invalid_address_does_not_mark_or_release_manual_row(db):
     row.status, row.url, row.attempt_started_at = "published", ART_URL, T0
     db.commit()
     rid = pub(db, aid, "dzen").id
-    with pytest.raises(c.ManualError) as e:
-        c.mark_manual_published(db, cid, rid, url="https://dzen.ru/", user_id=None, role="client",
-                                now=T0, secret=SECRET)
-    assert e.value.code == "foreign_host"
-    db.rollback()
+    for invalid_url in ("https://dzen.ru/", "https://dzen.ru/b/", "https://dzen.ru/b/xyz/other"):
+        with pytest.raises(c.ManualError) as e:
+            c.mark_manual_published(db, cid, rid, url=invalid_url, user_id=None, role="client",
+                                    now=T0, secret=SECRET)
+        assert e.value.code == "foreign_host"
+        db.rollback()
     assert pub(db, aid, "dzen").status == "pending"
-    url = "https://dzen.ru/a/abc123?from=channel"
     assert check_url(db, cid, "dzen", url) == url
     assert c.mark_manual_published(db, cid, rid, url=url, user_id=None, role="client", now=T0, secret=SECRET)
     db.commit()

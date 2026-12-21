@@ -28,7 +28,7 @@ export const HOW_STAGES = [
   {
     id: 'plan', when: 'Неделя 1', title: 'Исследуем и составляем план', tone: 'v',
     we: ['Аудит до 100 страниц, оценки SEO и GEO', 'Темы по реальному спросу аудитории', 'План статей на месяц по тарифу'],
-    you: ['Согласовать темы: принять, убрать, добавить свои'],
+    you: ['Посмотреть темы: убрать или заменить лишние'],
     screen: `<div class="hw-ui-h"><b>Аудит и план</b><span>декабрь</span></div>
 <div class="hw-scores"><span class="hw-ring" style="--p:64"><b>64</b><small>SEO</small></span><span class="hw-ring hw-ring-v" style="--p:41"><b>41</b><small>GEO</small></span></div>
 <ul class="hw-found"><li><b>23</b> страницы без описания</li><li><b>нет</b> карты сайта</li></ul>
@@ -37,7 +37,7 @@ export const HOW_STAGES = [
 <li><span>Сколько стоит монтаж</span><em class="tag">расчет</em></li>
 <li><span>Приточная или вытяжная</span><em class="tag">сравнение</em></li>
 </ul>
-<p class="hw-ui-f"><span>План: 8 тем</span><em class="st st-wait">ждет согласования</em></p>`,
+<p class="hw-ui-f"><span>План: 8 тем</span><em class="st st-ok">готов</em></p>`,
   },
   {
     id: 'publikaciya', when: 'Затем по календарю', title: 'Пишем, проверяем, публикуем', tone: 'p',
@@ -53,7 +53,7 @@ export const HOW_STAGES = [
   {
     id: 'itogi', when: 'Каждый месяц', title: 'Измеряем и уточняем план', tone: 'g',
     we: ['Итог месяца: что вышло и где, со ссылками', 'У каждого числа источник и дата, нет данных значит «нет данных»', 'Уточняем темы следующего месяца'],
-    you: ['Прочитать итог и согласовать новый план'],
+    you: ['Прочитать итог и посмотреть новый план'],
     screen: `<div class="hw-ui-h"><b>Итог месяца</b><span>декабрь</span></div>
 <div class="hw-kpi"><span><small>Вышло статей</small><b>12<i>из 20</i></b></span><span><small>Анонсов</small><b>12</b></span></div>
 <div class="hw-chart"><small>Вышло по неделям</small><span class="hw-bars"><i style="--h:60%"></i><i style="--h:100%"></i><i style="--h:80%"></i><i style="--h:100%"></i></span></div>
@@ -76,5 +76,5 @@ export function howBlock() {
 <ol class="hw-cols">${stages}</ol>
 </div>
 <p class="hw-cap">Под шагами примеры экранов кабинета, данные условные.</p>
-<p class="hw-note">Сроки ориентировочные: зависят от доступов, брифа и того, как быстро вы согласуете темы. Сервис запускается, с первыми клиентами подключаем вместе.</p>`;
+<p class="hw-note">Сроки ориентировочные: зависят от доступов, брифа и того, как быстро вы принимаете статьи. Сервис запускается, с первыми клиентами подключаем вместе.</p>`;
 }

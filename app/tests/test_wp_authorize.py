@@ -165,7 +165,8 @@ def app_log(caplog):
 
 def audit(db, action):
     db.expire_all()
-    return db.scalars(select(AuditLog).where(AuditLog.action == action)).all()
+    return db.scalars(select(AuditLog).where(AuditLog.action == action)
+                      .order_by(AuditLog.created_at, AuditLog.id)).all()
 
 
 def logged_in(db, gw, yandex_id, login, name, site="other.example"):

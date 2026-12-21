@@ -114,7 +114,7 @@ export function dayPoints(p: MetricPeriods, key: string): ChartPoint[] {
 
 export type PlanSummary =
   | { kind: "none"; reason: string | null }
-  | { kind: "ok"; topics: number; approved: boolean; approvedAt: string | null; stale: boolean };
+  | { kind: "ok"; topics: number; approved: boolean; approvedAt: string | null; stale: boolean; auto: boolean };
 
 export function planSummary(s: StrategyState): PlanSummary {
   const st = s.strategy;
@@ -122,7 +122,7 @@ export function planSummary(s: StrategyState): PlanSummary {
   const mp = st.result.month_plan;
   if (mp.status !== "ok") return { kind: "none", reason: mp.reason };
   const keys = new Set(st.result.topics.map((t) => t.key));
-  return { kind: "ok", topics: mp.topics.filter((k) => keys.has(k)).length, approved: st.approved, approvedAt: st.approved_at, stale: s.stale.length > 0 };
+  return { kind: "ok", topics: mp.topics.filter((k) => keys.has(k)).length, approved: st.approved, approvedAt: st.approved_at, stale: s.stale.length > 0, auto: s.auto_approve === true };
 }
 
 // ---------- нейросети ----------

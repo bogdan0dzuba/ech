@@ -6,7 +6,7 @@ export type PathState = "done" | "now" | "todo";
 
 /** Где тема на пути, простыми словами. Состояние статьи не выдумываем: ровно то, что сообщил сервер. */
 export const STAGE: Record<PlanStage, { text: string; path: [PathState, PathState, PathState] }> = {
-  topic: { text: "Тема ждет вашего согласования плана", path: ["now", "todo", "todo"] },
+  topic: { text: "Тема ждет согласования плана", path: ["now", "todo", "todo"] },
   queued: { text: "Тема согласована, статью подготовим", path: ["done", "todo", "todo"] },
   preparing: { text: "Статья в подготовке", path: ["done", "now", "todo"] },
   review: { text: "Статья готова, ее можно прочитать в «Статьях»", path: ["done", "now", "todo"] },

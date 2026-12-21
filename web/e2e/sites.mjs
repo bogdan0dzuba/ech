@@ -6,7 +6,7 @@ const card = (page, name) => sites(page).getByRole("article", { name: `Сайт 
 const heading = (page, name) => page.getByRole("heading", { name, exact: true });
 
 async function teamJourney(h, account) {
-  const { page, start, check, noOverflow, noYo, shot } = h;
+  const { page, start, check, go, noOverflow, noYo, shot } = h;
   await start(account + "&mock_team=1", "/sites");
   const team = card(page, "Общий проект");
   await team.waitFor();
@@ -40,6 +40,31 @@ async function teamJourney(h, account) {
   }
   await page.getByRole("link", { name: "Все мои сайты" }).click();
   await team.waitFor();
+  await wideHeader(h, go);
+}
+
+// Меню прокручивается само, поэтому noOverflow не видит обрезанный пункт: меряем правый край последнего.
+async function wideHeader({ page, check, shot }, go) {
+  const size = page.viewportSize();
+  if (size.width <= 1050) return;
+  await go("/overview");
+  await heading(page, "ventprom.example").waitFor();
+  const choose = page.getByRole("button", { name: /Сменить сайт/ });
+  check(await choose.count() === 1 && await page.locator(".v10-sidebar .proj-btn").count() === 1, "выбор сайта только под логотипом");
+  for (const width of [1280, 1360, 1440]) {
+    await page.setViewportSize({ width, height: size.height });
+    const last = page.locator(".v10-header .v10-nav").getByRole("link", { name: "Настройки" });
+    const [right, edge] = [await last.boundingBox(), await page.locator(".v10-header .v10-nav").boundingBox()];
+    check(right.x + right.width <= edge.x + edge.width + 1, `пункт «Настройки» виден на ${width}`);
+    check((await page.locator(".v10-header").boundingBox()).height < 80, `шапка в одну строку на ${width}`);
+  }
+  await page.setViewportSize({ width: 1280, height: size.height });
+  await choose.click();
+  await page.getByRole("menuitemradio", { name: /Общий проект/ }).waitFor();
+  const [pop, side] = [await page.locator(".proj-pop").boundingBox(), await page.locator(".v10-sidebar").boundingBox()];
+  check(pop.x >= side.x && pop.x + pop.width <= side.x + side.width, "список сайтов помещается в боковой панели");
+  await shot("05-sidebar-1280");
+  await page.setViewportSize(size);
 }
 
 export const siteScenarios = {
@@ -48,6 +73,26 @@ export const siteScenarios = {
   },
   async newAdminSites(h) {
     await teamJourney(h, "staff");
+  },
+  async adminCodeGate({ page, start, check, noOverflow, noYo, shot }) {
+    await start("staff&mock_mfa=verify", "/overview");
+    const enter = page.getByRole("button", { name: "Войти в админку" });
+    await enter.waitFor();
+    const form = await page.locator(".content .card").boundingBox();
+    check(form.x >= 12, `форма кода не прижата к краю: ${form.x}`);
+    check(await page.getByRole("navigation").count() === 0, "до кода разделов нет");
+    await noOverflow("экран кода");
+    await noYo("экран кода");
+    await page.locator(".v10-header .acct").click();
+    await page.getByRole("menuitem", { name: "Выйти", exact: true }).waitFor();
+    await page.getByRole("menuitem", { name: "Добавить аккаунт" }).waitFor();
+    await noOverflow("меню аккаунта на экране кода");
+    await shot("01-gate");
+    await page.keyboard.press("Escape");
+    await page.getByRole("link", { name: "Нужна помощь" }).click();
+    await page.waitForURL("**/help**");
+    await enter.waitFor({ state: "hidden" });
+    await shot("02-help");
   },
   async clientEmptySites({ page, start, check, noOverflow, noYo, shot }) {
     await start("fresh", "/");

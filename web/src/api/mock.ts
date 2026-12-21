@@ -1414,6 +1414,8 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
   state.extraProjects ??= [];
   if (params.get("mock_many") === "1" && !state.extraProjects.length)
     state.extraProjects.push({ id: "p2", name: "Второй сайт", site_url: "https://second.example" });
+  // Демо экрана кода: до верного кода админ видит только его (admin_mfa verify).
+  let codeNeeded = params.get("mock_mfa") === "verify";
   if (params.get("mock_team") === "1") state.teamId = "team-demo";
   state.currentProject ??= "c1";
   state.account ??= { email: null, yandexLinked: true };
@@ -2093,7 +2095,7 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
         support: null,
         admin_sections: state.scenario === "admin" ? [...ALL_SECTIONS] : state.scenario === "staff" ? [...STAFF_SECTIONS] : [],
         // демо: приложение-аутентификатор считается подключенным, код в этой сессии введен
-        admin_mfa: state.scenario === "admin" || state.scenario === "staff" ? "ok" : null,
+        admin_mfa: state.scenario === "admin" || state.scenario === "staff" ? (codeNeeded ? "verify" : "ok") : null,
       };
     },
     async teamOverview(id) {
@@ -3609,6 +3611,7 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       await delay(80);
       if (!/^\d{6}$/.test(code.replace(/\s/g, ""))) throw new ApiRequestError("bad_code", 400, { attempts_left: 4 });
       state.reauth = false;
+      codeNeeded = false;
       save();
       return { method: "totp", fresh_until: new Date(Date.now() + 10 * 60_000).toISOString(), recovery_left: 10 };
     },

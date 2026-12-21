@@ -410,14 +410,31 @@ export default function Layout() {
   const selected = viewedSite(me, loc.pathname, loc.search);
   const promotion = !hasProject || inAdmin || loc.pathname.startsWith("/help") ? undefined : currentPromotion(me);
   const closeMenu = () => setMenu(false);
-  if (mfaGate) return <Suspense fallback={<LoadingBlock rows={3} />}><TotpGate /></Suspense>;
+  const sideSwitcher = admin && wide && hasProject;
+  const siteUrl = selected.url?.replace(/^https?:\/\//, "") ?? "сайт не указан";
+  const help = <Link className="btn sm v10-help" to={helpUrl(loc.pathname, loc.search)} aria-label="Нужна помощь">{ICONS.heart}<span>Нужна помощь</span></Link>;
+  // У админа с подключенным приложением кабинет только после кода (решения 82 и 93): сервер без кода отвечает
+  // 403 totp_required. Разделов и сайтов здесь нет, но выйти, сменить аккаунт (решение 954) и открыть помощь можно.
+  if (mfaGate) return (
+    <div className="v10-shell">
+      <div className="v10-main">
+        <header className="v10-header">
+          <div className="v10-brand"><V10Logo to="/" /></div>
+          <div className="v10-header-actions">{help}<AccountMenu onSignOut={() => void signOut()} /></div>
+        </header>
+        <div className="content">
+          {loc.pathname === "/help" ? <Outlet /> : <Suspense fallback={<LoadingBlock rows={3} />}><TotpGate /></Suspense>}
+        </div>
+      </div>
+    </div>
+  );
   return (
     <div className={`v10-shell${admin ? " v10-managed" : ""}`}>
       {admin && <aside className="v10-sidebar">
         <V10Logo to={adminHome} />
         {hasProject && <div className="v10-project">
           <Link to="/sites" className={loc.pathname === "/sites" ? "v10-site-link active" : "v10-site-link"}>
-            {ICONS.overview}<span><b>Мои сайты</b><small>{selected.name}</small><small>{selected.url?.replace(/^https?:\/\//, "") ?? "сайт не указан"}</small></span>
+            {ICONS.overview}<b>Мои сайты</b>
           </Link>
           {sideSwitcher && <ProjectSwitcher />}
         </div>}
@@ -438,17 +455,18 @@ export default function Layout() {
           {inAdmin && <div className="v10-crumb"><span>Управление</span> / <b>{visibleAdminItems(me).find((item) => loc.pathname === item.to || item.also?.includes(loc.pathname))?.label ?? "Обзор бизнеса"}</b></div>}
           <div className="v10-header-actions">
             {admin && !inAdmin && <Link className="btn sm" to={adminHome}>В управление</Link>}
-            {admin && hasProject && <Link className="btn sm v10-sites-button" to="/sites">
-              <span><b>Мои сайты</b><small>{selected.name} · {selected.url?.replace(/^https?:\/\//, "") ?? "сайт не указан"}</small></span>
+            {/* На широком экране «Мои сайты» уже в боковой панели. Вторая кнопка вытесняла «Настройки» из меню. */}
+            {admin && hasProject && !sideSwitcher && <Link className="btn sm v10-sites-button" to="/sites">
+              <span><b>Мои сайты</b><small>{selected.name} · {siteUrl}</small></span>
             </Link>}
             {(admin || me.support) && hasProject && !selected.team && <SiteTools />}
             {IS_MOCK && inAdmin && <DemoTag label="Демо-режим: данные вымышленные" />}
-            <Link className="btn sm v10-help" to={helpUrl(loc.pathname, loc.search)} aria-label="Нужна помощь">{ICONS.heart}<span>Нужна помощь</span></Link>
+            {help}
             {!admin && <AccountMenu onSignOut={() => void signOut()} />}
           </div>
         </header>
         <div className="content">
-          {!inAdmin && hasProject && <div className="v10-project-bar">
+          {!inAdmin && hasProject && !sideSwitcher && <div className="v10-project-bar">
             {me.support ? <b>Сайт клиента</b> : <Link to="/sites"><b>Мои сайты</b></Link>}<ProjectSwitcher />
             {IS_MOCK && <DemoTag label="Демо-режим: данные вымышленные" />}
           </div>}
@@ -485,7 +503,7 @@ export default function Layout() {
             onKeyDown={onDrawerKeyDown}>
             <div className="v10-drawer-head"><V10Logo to={adminHome} /><button className="btn sm" onClick={dismissMenu} autoFocus>Закрыть</button></div>
             {hasProject && <div className="v10-project">
-              <Link className="v10-site-link" to="/sites" onClick={closeMenu}>{ICONS.overview}<span><b>Мои сайты</b><small>{selected.name}</small><small>{selected.url?.replace(/^https?:\/\//, "") ?? "сайт не указан"}</small></span></Link>
+              <Link className="v10-site-link" to="/sites" onClick={closeMenu}>{ICONS.overview}<span><b>Мои сайты</b><small>{selected.name}</small><small>{siteUrl}</small></span></Link>
               <ProjectSwitcher onNavigate={closeMenu} />
               {!selected.team && <ClientNav onNavigate={closeMenu} />}
               {(admin || me.support) && !selected.team && <SiteTools onNavigate={closeMenu} />}

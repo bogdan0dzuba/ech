@@ -3,7 +3,7 @@ from html.parser import HTMLParser
 
 from sqlalchemy import select
 from sqlalchemy.dialects.postgresql import insert
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, defer
 
 from echo_api import access, projects
 from echo_api.models import (
@@ -68,7 +68,7 @@ def view(client: Client, url: str):
 
 class _PlainText(HTMLParser):
     """Текст статьи без разметки, скриптов и скрытых служебных комментариев."""
-    blocks = {"p", "div", "br", "li", "h1", "h2", "h3", "h4", "h5", "h6", "blockquote", "tr"}
+    blocks = {"p", "div", "br", "li", "h1", "h2", "h3", "h4", "h5", "h6", "blockquote", "tr", "td", "th"}
 
     def __init__(self):
         super().__init__(convert_charrefs=True)
@@ -100,22 +100,22 @@ def plain_text(html: str) -> str:
 
 
 def article_rows(db: Session, client_id, article_id=None):
-    """Выборка ограничена проектом, даже если идентификатор статьи известен."""
-    q = select(Article.id, Article.title, Article.status, Article.publish_after,
-               Publication.id.label("publication_id"), Publication.published_at).outerjoin(Publication, (
+    """Выборка ограничена проектом, даже если идентификатор статьи известен. Порядок и строка сайта как в кабинете."""
+    q = select(Article, Publication).options(defer(Article.html), defer(Article.body_md)).outerjoin(Publication, (
         (Publication.article_id == Article.id) & (Publication.client_id == Article.client_id)
-        & (Publication.channel == "site") & (Publication.status == "published")
+        & (Publication.channel == "site")
     )).where(Article.client_id == client_id)
     if article_id is not None:
         q = q.where(Article.id == article_id)
-    return db.execute(q.order_by(Article.created_at.desc(), Article.id)).all()
+    return db.execute(q.order_by(Article.updated_at.desc(), Article.id)).all()
 
 
 def article_view(row):
-    date = row.published_at if row.publication_id is not None else row.publish_after
-    return {"id": str(row.id), "title": row.title,
-            "status": "published" if row.publication_id is not None else row.status,
-            "publish_at": date.isoformat() if date else None}
+    """Статус и дата из той же функции, что у списка статей кабинета: команда видит то же, что владелец."""
+    from echo_api.articles_routes import _summary
+
+    summary = _summary(*row)
+    return {key: summary[key] for key in ("id", "title", "status", "publish_at")}
 
 
 def overview(db: Session, client: Client, url: str):

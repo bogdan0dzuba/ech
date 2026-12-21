@@ -88,7 +88,9 @@ async function journey(width, height, scenario) {
         await dialog.waitFor({ state: "hidden" });
         assert.ok(await page.getByRole("button", { name: "Открыть меню" }).evaluate(el => el === document.activeElement));
       }
-      await header.locator(".v10-sites-button").click();
+      // На широком экране список сайтов открывает боковая панель, на узком кнопка в шапке.
+      const settings = mobile ? header.locator(".v10-sites-button") : side.getByRole("link", { name: "Мои сайты" });
+      await settings.click();
       await page.getByRole("region", { name: "Мои сайты" }).getByRole("article", { name: "Сайт ВентПром" }).getByRole("button", { name: "Открыть обзор" }).click();
       await heading("ventprom.example");
       assert.equal(new URL(page.url()).pathname, "/overview");
@@ -101,7 +103,6 @@ async function journey(width, height, scenario) {
         assert.equal(new URL(page.url()).pathname, "/overview");
         assert.equal(await nav.getByRole("link", { name: "Обзор" }).getAttribute("aria-current"), "page");
       };
-      const settings = header.locator(".v10-sites-button");
       const sites = page.getByRole("region", { name: "Мои сайты" });
       await settings.click();
       await sites.getByRole("button", { name: "Добавить сайт" }).click();

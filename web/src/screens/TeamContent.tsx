@@ -87,11 +87,21 @@ function ArticleDetail({ projectId, articleId, onBack }: { projectId: string; ar
   );
 }
 
-function Content({ data, children }: { data: Awaited<ReturnType<Api["teamOverview"]>>; children?: ReactNode }) {
-  const [view, setView] = useState<"overview" | "articles">("overview");
-  const [selected, setSelected] = useState<string | null>(null);
-  const open = (id: string) => { setView("articles"); setSelected(id); };
-  const change = (next: "overview" | "articles") => { setView(next); setSelected(null); };
+export interface TeamPlace {
+  view: "overview" | "articles";
+  article: string | null;
+}
+
+/** Просмотр статей общего сайта без действий владельца. Открытое место хранит родитель: оно переживает повторную проверку доступа. */
+export function TeamContent({ data, place, onPlace, children }: {
+  data: Awaited<ReturnType<Api["teamOverview"]>>;
+  place: TeamPlace;
+  onPlace: (place: TeamPlace) => void;
+  children?: ReactNode;
+}) {
+  const { view, article: selected } = place;
+  const open = (id: string) => onPlace({ view: "articles", article: id });
+  const change = (next: TeamPlace["view"]) => onPlace({ view: next, article: null });
   const available = selected !== null && data.articles.some((a) => a.id === selected);
   return (
     <div className="v10-home stack">
@@ -112,13 +122,8 @@ function Content({ data, children }: { data: Awaited<ReturnType<Api["teamOvervie
         </>
       )}
       {view === "articles" && (selected && available
-        ? <ArticleDetail key={`${data.id}:${selected}`} projectId={data.id} articleId={selected} onBack={() => setSelected(null)} />
+        ? <ArticleDetail key={`${data.id}:${selected}`} projectId={data.id} articleId={selected} onBack={() => change("articles")} />
         : <ArticleList articles={data.articles} onOpen={open} />)}
     </div>
   );
-}
-
-/** Просмотр статей общего сайта без действий владельца. */
-export function TeamContent(props: { data: Awaited<ReturnType<Api["teamOverview"]>>; children?: ReactNode }) {
-  return <Content key={props.data.id} {...props} />;
 }

@@ -175,8 +175,8 @@ function SitesForAccount() {
   if (teamId && list) {
     const allowed = list.projects.some((p) => p.id === teamId && p.role === "team_viewer");
     return <section className="stack">
-      <Link className="btn sm" to="/sites">Все мои сайты</Link>
-      {allowed ? <TeamOverview projectId={teamId} /> : <p role="alert">Общий сайт недоступен.</p>}
+      <div><Link className="btn sm" to="/sites">Все мои сайты</Link></div>
+      {allowed ? <TeamOverview key={teamId} projectId={teamId} /> : <p role="alert">Общий сайт недоступен.</p>}
     </section>;
   }
 

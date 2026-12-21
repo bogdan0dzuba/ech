@@ -404,3 +404,121 @@ def test_team_metrics_use_only_current_counter_and_complete_days(boss, db, gw):
     site.metrika_counter_id = 789
     db.commit()
     assert viewer(admin, pid).json()["metrics"]["visits_28d"] is None
+
+
+def staff(boss, gw):
+    admin = login(gw, "3003", "olga")
+    assert boss.post("/api/admin/admins", json={"login": "olga"}, headers=H).status_code == 200
+    return admin
+
+
+def test_team_site_blocks_duplicate_but_not_own_existing_site(boss, db, gw):
+    """Назначение запрещает завести тот же сайт второй раз и не мешает настройке своего прежнего сайта (Issue #1194)."""
+    pid = project(boss, "Рабочий", "work.example")
+    admin = staff(boss, gw)
+    own = project(admin, "Мой такой же", "work.example")
+    another = project(admin, "Другой", "another.example")
+    enroll(boss)
+
+    def save(target, url, engine):
+        return admin.put("/api/site", json={"url": url, "engine": engine}, headers={**H, projects.HEADER: target})
+
+    assert save(own, "https://work.example", "wordpress").status_code == 200
+    assert assign(boss, pid).status_code == 200
+    assert save(own, "https://work.example", "tilda").status_code == 200
+    assert save(own, "https://www.work.example", "tilda").status_code == 200  # www не меняет сайт
+    # Сам владелец настраивает общий сайт как прежде.
+    assert boss.put("/api/site", json={"url": "https://work.example", "engine": "tilda"},
+                    headers={**H, projects.HEADER: pid}).status_code == 200
+
+    # Свой прежний сайт перенесли на другой адрес: занять домен общего сайта заново нельзя.
+    assert save(own, "https://moved.example", "tilda").status_code == 200
+    for response in (save(another, "https://www.work.example", "tilda"), save(own, "https://work.example", "tilda"),
+                     admin.post("/api/projects", json={"name": "Дубль", "site_url": "www.work.example"}, headers=H)):
+        assert (response.status_code, response.json()) == (409, {"error": "project_exists"})
+    # Клиента и снятого назначения запрет не касается.
+    client = login(gw, "4004", "petr")
+    project(client, "Чужой такой же", "work.example")
+    assert assign(boss, None).status_code == 200
+    assert save(own, "https://work.example", "tilda").status_code == 200
+
+
+def test_team_site_blocks_new_domain_move_only(boss, db, gw):
+    """Переход, подготовленный до назначения, завершается: проверка общего сайта действует только для нового."""
+    from echo_api import domain_move_routes
+
+    pid = project(boss, "Рабочий", "work.example")
+    staff(boss, gw)
+    enroll(boss)
+    assert assign(boss, pid).status_code == 200
+    person = db.get(AppUser, user_id(db, "olga"))
+    assert domain_move_routes._limit_error(db, person, "https://work.example") == "project_exists"
+    assert domain_move_routes._limit_error(db, person, "https://free.example") is None
+    assert domain_move_routes._limit_error(db, person, "https://work.example", exclude=str(uuid.uuid4())) is None
+
+
+def test_team_articles_match_cabinet(boss, db, gw):
+    """Порядок, статус и дата каждой статьи те же, что в кабинете владельца; снятая не считается вышедшей."""
+    from notify_support import make_article, make_published
+
+    from echo_api.models import Publication
+
+    pid = project(boss, "Рабочий", "work.example")
+    admin = staff(boss, gw)
+    c = db.get(Client, uuid.UUID(pid))
+    expected = {"Вышла": "published"}
+    make_published(db, c, "Вышла", now())
+    for title, status in (("Снята с согласования", "in_review"), ("Снята утвержденная", "approved")):
+        art = make_article(db, c, title)
+        art.status, art.withdrawn_at = status, now()
+        expected[title] = "withdrawn"
+    make_published(db, c, "Снята вышедшая", now()).withdrawn_at = now()
+    expected["Снята вышедшая"] = "withdrawn"
+    for title, status, target, shown in (
+            ("Сбой", "failed", None, "failed"), ("Без подтверждения", "unknown", None, "failed"),
+            ("Ждет слияния", "awaiting", None, "awaiting_merge"),
+            ("Ждет страницу", "awaiting", "tilda:1", "awaiting_page")):
+        art = make_published(db, c, title, now())
+        db.flush()
+        row = db.scalar(select(Publication).where(Publication.article_id == art.id))
+        row.status, row.published_at = status, None
+        if target:
+            row.target = target
+        expected[title] = shown
+    planned = make_article(db, c, "В расписании")
+    planned.status, planned.publish_after = "approved", now() + timedelta(days=3)
+    db.add(Publication(client_id=c.id, article_id=planned.id, channel="site", status="pending",
+                       idempotency_key="echo-planned"))
+    expected["В расписании"] = "scheduled"
+    db.commit()
+    enroll(boss)
+    assert assign(boss, pid).status_code == 200
+    seen = viewer(admin, pid).json()
+    assert {a["title"]: a["status"] for a in seen["articles"]} == expected
+    assert seen["published_articles"] == 1
+    cabinet = boss.get("/api/articles", headers={projects.HEADER: pid}).json()
+    keys = ("id", "title", "status", "publish_at")
+    assert seen["articles"] == [{k: a[k] for k in keys} for a in cabinet]
+    for item in seen["articles"]:
+        detail = admin.get(f"/api/projects/team/{pid}/articles/{item['id']}").json()
+        assert {k: detail[k] for k in keys} == item
+
+
+def test_paged_search_counts_only_memberships(boss, db, gw):
+    """Общий сайт идет первым в полном списке и не попадает в страницы поиска: иначе он повторялся бы на каждой."""
+    pid = project(boss, "Рабочий", "work.example")
+    admin = staff(boss, gw)
+    enroll(boss)
+    assert assign(boss, pid).status_code == 200
+    assert listed(admin)[0]["id"] == pid
+    page = admin.get("/api/projects?q=work").json()
+    assert (page["projects"], page["total"]) == ([], 0)
+    page = admin.get("/api/projects?limit=1").json()
+    assert len(page["projects"]) == page["total"] == 1 and page["projects"][0]["id"] != pid
+
+
+def test_plain_text_separates_table_cells():
+    from echo_api.team_project import plain_text
+
+    assert plain_text("<table><tr><th>Услуга</th><th>Цена</th></tr><tr><td>Выезд</td><td>100</td></tr></table>") == \
+        "Услуга\nЦена\nВыезд\n100"

@@ -116,7 +116,19 @@ def view(client: Client, role: str, url: str | None, current_id: uuid.UUID | Non
 
 
 def listing(db: Session, user: AppUser, current_id: uuid.UUID) -> list[dict]:
-    return _listing_items(db, memberships(db, user), current_id)
+    from echo_api import team_project
+
+    result = _listing_items(db, memberships(db, user), current_id)
+    # Общий проект остается вне членств и выбора текущего проекта, поэтому поиск по страницам (page) его не считает.
+    shared = team_project.shared(db, user)
+    if shared is None:
+        return result
+    client, url = shared
+    own = next((item for item in result if item["id"] == str(client.id)), None)
+    if own is None:
+        return [{**view(client, "team_viewer", url), "team_shared": True}, *result]
+    own["team_shared"] = True
+    return sorted(result, key=lambda item: item is not own)
 
 
 def _listing_items(db, items, current_id):
@@ -134,20 +146,6 @@ def _listing_items(db, items, current_id):
             if work_access.project_state(db, client.id) not in {"enabled", "finishing"}:
                 item["promotion"] = "paused"
         result.append(item)
-    # Общий проект остается вне членств и выбора текущего проекта.
-    from echo_api import team_project
-    shared = team_project.shared(db, user)
-    if shared is not None:
-        client, url = shared
-        for item in result:
-            if item["id"] == str(client.id):
-                item["team_shared"] = True
-                break
-        else:
-            item = view(client, "team_viewer", url)
-            item["team_shared"] = True
-            return [item, *result]
-        result.sort(key=lambda item: not item.get("team_shared", False))
     return result
 
 
@@ -193,10 +191,10 @@ def site_taken(db: Session, user: AppUser, site_url: str, own_id: uuid.UUID | No
 
     Вызывать после блокировки строки человека (create, put_site): иначе две правки в разных проектах обходят правило.
     """
-    if reserved(db, user, site_url):
-        # После возврата владельца старый резерв не должен мешать настройке уже занятого им домена.
-        stored = db.scalar(select(Site.url).where(Site.client_id == own_id)) if own_id else None
-        if not stored or _host(stored) != _host(site_url):
+    # Адрес своего проекта не меняется: ни старый резерв перехода, ни общий сайт команды не мешают его настройке.
+    stored = db.scalar(select(Site.url).where(Site.client_id == own_id)) if own_id else None
+    if not stored or _host(stored) != _host(site_url):
+        if reserved(db, user, site_url) or team_site(db, user, site_url):
             return True
     return existing_site(db, user, site_url, own_id)
 
@@ -206,13 +204,16 @@ def reserved(db, user, site_url, *, exclude=None) -> bool:
     return any(e.detail.get("host_stamp") == stamp for e in domain_moves.reservations(db, user.id, exclude=exclude))
 
 
-def existing_site(db, user, site_url, own_id=None) -> bool:
+def team_site(db, user, site_url) -> bool:
+    """Адрес занят общим сайтом команды: его открывают из списка, а не заводят второй раз (решение 1196)."""
     from echo_api import team_project
 
-    mine = [c.id for c, _ in memberships(db, user) if c.id != own_id]
     shared = team_project.shared(db, user)
-    if shared is not None and shared[0].id != own_id and _host(shared[1]) == _host(site_url):
-        return True
+    return shared is not None and _host(shared[1]) == _host(site_url)
+
+
+def existing_site(db, user, site_url, own_id=None) -> bool:
+    mine = [c.id for c, _ in memberships(db, user) if c.id != own_id]
     return any(_host(u) == _host(site_url) for u in site_urls(db, mine).values())
 
 

@@ -70,7 +70,7 @@ class Refusal(RuntimeError):
 
 
 class TopicGone(Refusal):
-    """Сервер не знает эту тему плана, работа по ней не начата. В сообщении slug темы."""
+    """Сервер не знает эту тему плана. В сообщении slug темы."""
 
 
 class Halt(RuntimeError):
@@ -152,7 +152,7 @@ def load_config(path: Path) -> Config:
     cfg = Config(mode, tuple(clients), str(money(raw.pop("day_rub", None), "day_rub")),
                  str(money(raw.pop("month_rub", None), "month_rub")), author, editor,
                  whole("articles_per_run", 1, 3, 1), whole("trial_articles", 1, 3, 1), whole("lead_days", 1, 30, 7),
-                 whole("ahead_days", 1, 60, 14), whole("articles_per_day", 1, 3, 1), whole("topics_total", 10, 200, 75), first)
+                 whole("ahead_days", 1, 60, 14), whole("articles_per_day", 1, 2, 1), whole("topics_total", 10, 200, 75), first)
     if cfg.ahead_days < cfg.lead_days:
         raise Halt("author.toml: ahead_days не меньше lead_days")
     if raw:
@@ -580,7 +580,7 @@ class Cycle:
         code, left = self.ask(body)
         if code == "ok" and left is not None and month and left - self.recent(inp.client, month) < 1:
             code = "capped"
-        if code == "no_topic" and topic is not None and not work["steps"]:
+        if code == "no_topic" and topic is not None:
             raise TopicGone(topic.slug)
         if code != "ok":
             raise Refusal("server:" + code)
@@ -746,13 +746,18 @@ class Cycle:
 
     def advance(self, client: str) -> bool:
         """Довести одну работу клиента до итога. True: передана в main. Тему, которую клиент отклонил после выдачи плана,
-        сервер не допускает (`no_topic`): до следующей выдачи плана берется следующая, если за эту еще не платили."""
+        сервер не допускает (`no_topic`): начатая работа закрывается, ее расход остается, берется следующая тема."""
         while True:
             try:
                 return self._advance(client)
             except TopicGone as e:
                 self.note(client, "skipped", reason="server:no_topic", topic=str(e))
                 self.denied.add((client, str(e)))
+                for w in self.state.works(client):
+                    if w["phase"] == "open" and w["kind"] == "articles" and w["topic"] == str(e):
+                        close(w, "stale", "topic_gone")
+                        self.state.put(w, self._now())
+                        self.state.save(f"Темы нет в плане: {client}")
 
     def _advance(self, client: str) -> bool:
         work, inp = self.pick(client)

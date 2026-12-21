@@ -560,10 +560,22 @@ class Admission(Base):
         self.answer = lambda body: ("no_topic", None) if body["topics"] == ["pervaya"] else ("ok", None)
         self.run_once(GOOD, PASS, clients=["shop-a"])
         self.assertEqual((self.code, self.articles()), (0, ["content/shop-a/2026-12/01-vtoraya.md"]))
+        self.assertEqual([(e["event"], e.get("reason"), e.get("topic")) for e in self.last.log if e["event"] != "call"][0],
+                         ("skipped", "server:no_topic", "pervaya"))
         # сервер не знает ни одной темы: запросов к модели нет, проход конечен
         self.answer = lambda body: ("no_topic" if body["kind"] == "articles" else "no_brief", None)
         self.run_once(clients=["shop-a"])
         self.assertEqual((self.model.calls, self.reasons()["shop-a", "skipped"]), ([], "server:no_brief"))
+        self.assertEqual(self.cycle(Model()).probe("shop-a"), "server:no_topic")
+
+    def test_topic_rejected_after_payment_closes_work(self):
+        self.run_once(GOOD, http(502), clients=["shop-a"])  # автор оплачен, редактор не ответил
+        self.answer = lambda body: ("no_topic" if (body["client"], body["topics"]) == ("shop-a", ["pervaya"]) else "ok", None)
+        self.run_once(GOOD, PASS, GOOD, PASS, articles_per_run=2)
+        self.assertEqual((self.code, self.model.replies), (0, []))
+        self.assertEqual(self.articles(), ["content/shop-a/2026-12/01-vtoraya.md", "content/shop-b/2026-12/01-pervaya.md"])
+        old = next(w for w in self.works() if (w["client"], w["topic"]) == ("shop-a", "pervaya"))
+        self.assertEqual((old["phase"], old["reason"], len(old["steps"])), ("stale", "topic_gone", 2))
 
     def test_refusal_before_delivery_keeps_article_and_costs(self):
         answers = [("ok", None), ("ok", None), ("stale_brief", None)]
@@ -839,7 +851,8 @@ class Settings(Base):
                        ("day_rub = 100", "day_rub = 100\nlimit = 5"), ("shop-b", "echo-ai"), ("shop-b", "../x"), ("shop-b", "shop-a"),
                        (AUTHOR, "openai/gpt-9"), (AUTHOR, "google/gemini-3.8-flash-lite"), (EDITOR, AUTHOR),
                        ("max_in = 170", "max_in = nan"), ("max_in = 170", ""), ("[editor]", "[editor]\nx = 1"),
-                       ("day_rub = 100", "day_rub = 100\narticles_per_run = 9"), ("day_rub = 100", "day_rub = 100\nahead_days = 6")):
+                       ("day_rub = 100", "day_rub = 100\narticles_per_run = 9"), ("day_rub = 100", "day_rub = 100\nahead_days = 6"),
+                       ("day_rub = 100", "day_rub = 100\narticles_per_day = 3")):
             p.write_text(CONFIG.replace(*change), encoding="utf-8")
             with self.subTest(change=change), self.assertRaises(ac.Halt):
                 ac.load_config(p)

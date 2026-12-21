@@ -302,6 +302,7 @@ interface State {
   /** Выданный код: через два обновления списка демо «привязывает» чат. */
   notifyPending: { purpose: NotifyPurpose; polls: number } | null;
   /** Дополнительные проекты (демо, решение 107): данные экранов в демо одни на все проекты, различаются название и сайт. */
+  teamId?: string | null;
   extraProjects: { id: string; name: string; site_url: string | null }[];
   /** Выбранный проект: "c1" это «ВентПром», остальные из extraProjects. */
   currentProject: string;
@@ -1413,6 +1414,9 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
   state.notifyChats ??= notifyChatsInitial(state.scenario);
   state.notifyPending ??= null;
   state.extraProjects ??= [];
+  if (params.get("mock_many") === "1" && !state.extraProjects.length)
+    state.extraProjects.push({ id: "p2", name: "Второй сайт", site_url: "https://second.example" });
+  if (params.get("mock_team") === "1") state.teamId = "team-demo";
   state.currentProject ??= "c1";
   state.account ??= { email: null, yandexLinked: true };
   state.pendingEmail ??= null;
@@ -2068,11 +2072,18 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       const now = all.find((p) => p.id === state.currentProject) ?? main;
       const role = state.scenario === "member" ? "member" : "owner";
       const promotion = demoPromotion(params.get("mock_promotion"), role, now.id === main.id);
+      const team = state.scenario === "admin" || state.scenario === "staff" ? state.teamId : null;
+      const projects: Project[] = all.map((p) => ({
+        id: p.id, name: p.name, slug: p.id === "c1" ? "ventprom" : p.id, role, site_url: p.site_url,
+        current: p.id === now.id, ...(team === p.id ? { team_shared: true } : {}),
+        ...(p.id === main.id && promotion ? { promotion } : {}),
+      }));
+      if (team === "team-demo") projects.unshift({ id: team, name: "Общий проект", slug: "team-demo",
+        site_url: "https://team.example", role: "team_viewer", team_shared: true, current: false });
       return {
         user: { id: "u1", display_name: "Иван Петров", yandex_login: state.account.yandexLinked ? "ivan.petrov" : null, email: state.account.email, yandex_linked: state.account.yandexLinked },
         client: { id: now.id, name: now.name, slug: now.id === "c1" ? "ventprom" : now.id, site_off: now.id === "c1" ? siteOff : null },
-        projects: all.map((p) => ({ id: p.id, name: p.name, slug: p.id === "c1" ? "ventprom" : p.id, role, site_url: p.site_url, current: p.id === now.id,
-          ...(p.id === main.id && promotion ? { promotion } : {}) })),
+        projects,
         platform_role: state.scenario === "admin" ? "super_admin" : state.scenario === "staff" ? "admin" : "client",
         membership_role: state.scenario === "member" ? "member" : "owner",
         connections: state.google ? [state.connection, state.google] : [state.connection],
@@ -2085,6 +2096,25 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
         // демо: приложение-аутентификатор считается подключенным, код в этой сессии введен
         admin_mfa: state.scenario === "admin" || state.scenario === "staff" ? "ok" : null,
       };
+    },
+    async teamOverview(id) {
+      need();
+      const p = (await this.me())?.projects?.find((item) => item.id === id && item.team_shared);
+      if (!p?.site_url) throw new ApiRequestError("project_not_found", 404);
+      return { id, name: p.name, site_url: p.site_url, published_articles: 4 };
+    },
+    async teamSetting() {
+      need();
+      if (state.scenario !== "admin") throw new ApiRequestError("super_admin_only", 403);
+      return { project_id: state.teamId ?? null };
+    },
+    async setTeamProject(id) {
+      await this.teamSetting();
+      if (id && !(await this.me())?.projects?.some((p) => p.id === id && p.role === "owner" && p.site_url))
+        throw new ApiRequestError("project_not_found", 404);
+      state.teamId = id;
+      save();
+      return { project_id: id };
     },
     async listProjects() {
       need();

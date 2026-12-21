@@ -170,7 +170,8 @@ export interface Project {
   id: string;
   name: string;
   slug: string;
-  role: MembershipRole;
+  role: MembershipRole | "team_viewer";
+  team_shared?: boolean;
   site_url: string | null;
   current: boolean;
 }
@@ -3439,6 +3440,9 @@ export interface Api {
   me(): Promise<Me | null>;
   /** GET /api/projects: проекты человека (переключатель в шапке). */
   listProjects(): Promise<ProjectList>;
+  teamOverview(id: string): Promise<{ id: string; name: string; site_url: string; published_articles: number }>;
+  teamSetting(): Promise<{ project_id: string | null }>;
+  setTeamProject(id: string | null): Promise<{ project_id: string | null }>;
   /** POST /api/projects: новый проект, человек становится его владельцем. Ошибки: project_limit, project_exists, bad_name, bad_url. */
   createProject(input: ProjectInput): Promise<Project>;
   /** PUT /api/projects/current: проект по умолчанию для этого браузера. Чужой и несуществующий: 404 project_not_found. */

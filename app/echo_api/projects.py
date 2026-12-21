@@ -143,7 +143,7 @@ def page(db, user, current_id, query="", limit=50, offset=0):
     if not 1 <= limit <= MAX_PAGE or offset < 0:
         raise ValueError("bad_page")
     stmt = _members_query(user)
-    term = query.strip()
+    term = query.replace("\x00", "").strip()  # PostgreSQL не принимает NUL в строке: без очистки ?q=%00 дает 500
     if term:
         stmt = stmt.where(
             Client.name.icontains(term, autoescape=True) | Client.slug.icontains(term, autoescape=True)

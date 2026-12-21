@@ -11,7 +11,7 @@ import { errorText, linkErrorText } from "../errors";
 import { GUIDE, guideUrl } from "../guides";
 import { google, googleVisible } from "../google";
 import { EMAIL_USER_YANDEX_HINT, needsYandexHint, yandex } from "../setup";
-import { Badge, Banner, fmtDate, PageHead, toast } from "../ui/kit";
+import { Badge, Banner, fmtDate, PageHead, toast, useAsync } from "../ui/kit";
 import { CONNECTION_STATUS } from "../ui/status";
 import { BlogConnect, type BlogStatus } from "./BlogConnect";
 import { BriefPartIfMoved } from "./BriefPart";
@@ -165,6 +165,7 @@ export default function Settings() {
       </Group>
 
       <Group title="Публикации">
+        <TelegramRow />
         {me.site && <Row id="blog-connect" title="Блог" value={blog && (blog.tone ? <Badge tone={blog.tone}>{blog.title}</Badge> : blog.title)}><BlogConnect onStatus={setBlog} /></Row>}
         <Row id="publishing" title="Пауза публикаций" value={paused === null ? null : paused === "error" ? "Нет данных" : paused ? <Badge tone="warn">На паузе</Badge> : "Выключена"}>
           <PublishingCard onPaused={setPaused} />
@@ -269,4 +270,18 @@ function Row({ id, title, value, children }: { id: string; title: string; value?
       <div className="set-body">{children}</div>
     </details>
   );
+}
+
+/** Канал подключается в «Подключениях»: здесь только состояние и переход. */
+function TelegramRow() {
+  const api = useApi();
+  const me = useMe();
+  const q = useAsync(() => api.getTelegramAccess(), [api, me.client.id]);
+  const value = q.status === "loading" ? "" : q.status === "error" ? "Нет данных"
+    : q.data.status === "active" ? q.data.channel_title ?? q.data.channel ?? "Подключен"
+    : q.data.status === "needs_action" ? <Badge tone="warn">Нужно действие</Badge> : "Не подключен";
+  const head = <><span className="set-name">Telegram-канал</span><span className="set-value">{value}</span></>;
+  // участнику подключения недоступны (решение 101): только состояние
+  if (!isOwner(me)) return <div className="set-row set-plain" data-setting="telegram"><div className="set-head">{head}</div></div>;
+  return <div className="set-row" data-setting="telegram"><Link className="set-head" to="/connect#telegram">{head}</Link></div>;
 }

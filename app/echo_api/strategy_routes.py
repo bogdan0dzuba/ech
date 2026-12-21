@@ -1,12 +1,12 @@
 """Стратегия продвижения сайта в кабинете (Issue #452, решение по docs/STRATEGY.md): чтение, сборка версии, отклонение
-и возврат темы, комментарий к теме, замена темы из резерва, согласование плана месяца.
+и возврат темы, комментарий к теме, замена темы из резерва, согласование плана месяца и кто его согласует.
 
 GET видят все участники проекта и админ в режиме «поддержка» (только чтение, без чисел Google: решение 110, п. 4). Менять может только владелец проекта
 (зависимость owner). Проект выбирается в current (членство человека), каждая выборка ограничена клиентом и его сайтом.
 """
 from fastapi import APIRouter, Depends
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel, ConfigDict, StrictInt, StrictStr
+from pydantic import BaseModel, ConfigDict, StrictBool, StrictInt, StrictStr
 from sqlalchemy.orm import Session
 
 from echo_api import strategy_service as svc
@@ -39,6 +39,11 @@ class ApproveIn(BaseModel):
     model_config = ConfigDict(extra="forbid")
     version: StrictInt
     plan_sha: StrictStr
+
+
+class ApprovalModeIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    auto: StrictBool  # True: планы согласует система, False: владелец проекта сам
 
 
 def _fail(db: Session, exc: svc.StrategyError) -> JSONResponse:
@@ -111,6 +116,16 @@ def swap_topic(body: SwapIn, cur: Current = Depends(owner), db: Session = Depend
 def approve_plan(body: ApproveIn, cur: Current = Depends(owner), db: Session = Depends(get_db)):
     try:
         svc.approve(db, cur.client.id, cur.user.id, body.version, body.plan_sha)
+        db.commit()
+    except svc.StrategyError as exc:
+        return _fail(db, exc)
+    return _ok(db, cur)
+
+
+@router.put("/approval-mode")
+def approval_mode(body: ApprovalModeIn, cur: Current = Depends(owner), db: Session = Depends(get_db)):
+    try:
+        svc.set_approval_mode(db, cur.client.id, cur.user.id, body.auto)
         db.commit()
     except svc.StrategyError as exc:
         return _fail(db, exc)

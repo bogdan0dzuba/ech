@@ -14,6 +14,8 @@ import { CONNECTION_STATUS } from "../ui/status";
 import { QuickSite } from "./QuickSite";
 import AccessInvite from "./AccessInvite";
 import { BriefPartIfMoved } from "./BriefPart";
+import { SiteSetupCard } from "./SiteSetupCard";
+import { TelegramAccess } from "./TelegramAccess";
 import "./connections-screen.css";
 
 /** Ответ сервера для карточки: загружается, не получен или готов. Сбой не прячет остальные карточки. */
@@ -102,7 +104,7 @@ const DOTS = (
   </svg>
 );
 
-const YANDEX_ABOUT = "Один доступ на Метрику и Вебмастер, только чтение. Отозвать можно в «Настройках».";
+const YANDEX_ABOUT = "Один доступ на Метрику и Вебмастер. Мы читаем данные, а меняем только то, что вы разрешили в «Настройке сайта». Отозвать можно в «Настройках».";
 
 /**
  * Экран «Подключения» (Issue #437, решение 101): список шагов и есть мастер. Одна строка на сервис, текущий шаг раскрыт
@@ -188,7 +190,7 @@ export function Connections() {
 
   return (
     <>
-      <PageHead title="Подключения" sub="Основные пароли мы не просим. Доступ к сервисам аналитики только на чтение." />
+      <PageHead title="Подключения" sub="Основные пароли мы не просим. Данные аналитики только читаем: создать счетчик или подтвердить сайт можем лишь после вашего разрешения." />
       {error && <Banner kind="crit">{error}</Banner>}
       <div className="cx-wrap">
         <section className="card stack" aria-labelledby="c-summary">
@@ -231,8 +233,11 @@ export function Connections() {
             ))}
           </ol>
         </section>
+        <SiteSetupCard />
         <AccessInvite />
         {me.site && <ConnectionDays />}
+        {/* ключ: при смене проекта код и найденный канал сбрасываются */}
+        <TelegramAccess key={`${me.client.id}:${me.membership_role}:${Boolean(me.support)}`} />
         {/* каналы публикации рядом с подключением блога при включенном «О компании» (решение 935, раздел 6.5) */}
         <BriefPartIfMoved section="channels" />
       </div>

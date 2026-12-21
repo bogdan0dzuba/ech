@@ -893,7 +893,7 @@ export const scenarios = {
     check((await page.getByText(/Вернули правки/).count()) === 0, "после сохранения и отмены плашек нет");
   },
 
-  // Поручение владельца 21.12.2026: короткие «Настройки», все строки свернуты.
+  // Поручение владельца 21.12.2026: короткие «Настройки».
   async settingsGroups({ page, check, noOverflow, noYo, shot, start }) {
     await start("connected", "/settings");
     await page.locator('details[data-setting="login-methods"]').waitFor();
@@ -901,6 +901,32 @@ export const scenarios = {
     await noOverflow("настройки группами");
     await noYo("настройки группами");
     await shot("settings-groups");
+  },
+
+  // Канал через общего бота Echo AI: из «Настроек» в «Подключения», код, найденный канал, подтверждение.
+  async telegramChannel({ page, check, noOverflow, noYo, shot, start }) {
+    await start("connected", "/settings");
+    const row = page.locator('[data-setting="telegram"]');
+    await row.getByText("Не подключен").waitFor();
+    await row.getByRole("link").click();
+    const card = page.getByRole("region", { name: "Telegram-канал" });
+    await card.getByRole("button", { name: "Подключить Telegram" }).click();
+    await card.getByText("kanal-DemoCodeDemoCodeDemo12").waitFor();
+    check((await card.getByRole("link", { name: "Добавить в Telegram" }).getAttribute("href"))?.startsWith("https://t.me/"), "ссылка на бота ведет в Telegram");
+    await noOverflow("код Telegram-канала");
+    await noYo("код Telegram-канала");
+    await shot("telegram-code");
+    await card.getByText("Это ваш?").waitFor({ timeout: 20_000 });
+    check(await card.getByText("Не подключен").isVisible(), "найденный канал сам не подключается");
+    await noOverflow("найденный Telegram-канал");
+    await shot("telegram-found");
+    await card.getByRole("button", { name: "Да, разрешить и подключить" }).click();
+    await card.getByText("Канал подключен.").waitFor();
+    check(await card.getByText(/Автоматическая отправка анонсов пока не включена/).isVisible(), "автоотправку не обещаем");
+    await noYo("подключенный Telegram-канал");
+    await shot("telegram-connected");
+    await clientNav(page).getByRole("link", { name: "Настройки" }).click();
+    await row.getByText("ВентПром: вентиляция").waitFor();
   },
 
   async revoke({ page, check, go, shot, start }) {

@@ -12,7 +12,19 @@ from test_admin_ai_keys import staff_user
 from test_client_payments import boss, cid, petr, stale  # noqa: F401
 from test_google import genv, ggw  # noqa: F401
 
-from echo_api import access_invites, connections, domain_moves, projects, support, team_project
+from echo_api import (
+    access_invites,
+    connections,
+    domain_moves,
+    github_app,
+    projects,
+    repo_access,
+    site_setup,
+    support,
+    team_project,
+    tg_channel,
+    wp_credentials,
+)
 from echo_api import auth_service as svc
 from echo_api.database import session_factory
 from echo_api.models import (
@@ -29,6 +41,7 @@ from echo_api.models import (
     PlatformSetting,
     RepoAccess,
     Site,
+    SiteSetup,
     SupportSession,
     WpCredential,
     now,
@@ -125,7 +138,7 @@ def test_only_the_owner_changes(boss, db, world):  # noqa: F811
         event = db.scalar(select(log).where(log.action == "project.handoff"))
         assert event.object_id == str(client)
         assert event.detail == {"from_user_id": str(olga), "to_user_id": str(uid(db, "anna")), "chats_unlinked": 0,
-                                "disconnected": []}
+                                "disconnected": [], "site_setup_stopped": False}
     # повтор того же запроса ничего не возвращает прежнему сотруднику
     assert give(boss, db, client).json() == {"error": "owner_changed"}
     assert owners(db, client) == ["anna"]
@@ -460,6 +473,28 @@ def test_neighbour_in_progress_does_not_deadlock(boss, db, world, case):  # noqa
         assert answer.result().status_code == 200
 
 
+def test_site_setup_of_the_previous_person_stops(boss, db, world):  # noqa: F811
+    """Разрешение менять сайт и аккаунт давал прежний сотрудник: сервер больше ничего не ставит, новый нажмет сам."""
+    client, olga = world["client"], uid(db, "olga")
+    site = db.scalar(select(Site).where(Site.client_id == client))
+    db.add(SiteSetup(site_id=site.id, client_id=client, host="client.example", status="active", consent_at=now(),
+                     consent_by=olga, consent_version="1", consent_source="owner",
+                     consent_actions=["install_wordpress"], next_at=now()))
+    db.commit()
+    assert give(boss, db, client).status_code == 200
+    db.expire_all()
+    setup = db.scalar(select(SiteSetup).where(SiteSetup.client_id == client))
+    assert (setup.status, setup.consent_by, setup.consent_actions, setup.next_at) == ("off", None, [], None)
+    event = db.scalar(select(AuditLog).where(AuditLog.action == "project.handoff"))
+    assert event.detail["site_setup_stopped"] is True
+    with pytest.raises(site_setup.Refused, match="owner_only"):  # нажатие прежнего сотрудника дождалось передачи
+        site_setup.start(db, client, user_id=olga, actions=["install_wordpress"], version=site_setup.CONSENT_VERSION)
+    assert site_setup.setup_of(db, client).status == "off"
+    site_setup.start(db, client, user_id=uid(db, "anna"), actions=["install_wordpress"],
+                     version=site_setup.CONSENT_VERSION)
+    assert site_setup.setup_of(db, client).status == "active"
+
+
 def test_waits_for_a_telegram_code_being_issued(boss, db, world):  # noqa: F811
     """Код, который как раз выдают прежнему владельцу, передача дожидается и гасит."""
     client = world["client"]
@@ -557,3 +592,116 @@ def test_wordpress_and_github_finished_after_the_handoff_are_not_saved(boss, db,
                             limit=False)
     assert (wp.value.code, wp.value.status, repo.value.code, repo.value.status) == ("owner_only", 403) * 2
     assert not db.scalar(select(WpCredential.id)) and not db.scalar(select(RepoAccess.id))
+
+
+def test_github_app_and_issued_password_after_the_handoff_are_not_saved(boss, db, world):  # noqa: F811
+    """Приложение GitHub и пароль, который WordPress выдал нам сам: ответ пришел после передачи, пароль отзываем."""
+    client, olga, dropped = world["client"], uid(db, "olga"), []
+    assert give(boss, db, client).status_code == 200
+    report = repo_access.gh.AccessReport(None, base_branch="main")
+
+    class Apps:
+        class app:
+            installation_token = staticmethod(lambda *a, **k: "ghs_x")
+
+        check = staticmethod(lambda *a, **k: report)
+
+        def __getattr__(self, name):
+            return lambda *a, **k: report
+
+    class WordPress:
+        check = staticmethod(lambda creds: wp_credentials.CheckResult(None))
+        discard = staticmethod(lambda creds: dropped.append(creds.username))
+
+        def __getattr__(self, name):
+            return lambda *a, **k: None
+
+    with pytest.raises(repo_access.ConnectError) as e:
+        repo_access.connect_app(db, Apps(), client, olga, github_app.Candidate(1, 2, "owner/site", "owner"),
+                                consent_version=repo_access.APP_CONSENT_VERSION)
+    assert e.value.code == "owner_only" and not db.scalar(select(RepoAccess.id))
+    with pytest.raises(wp_credentials.ConnectError):
+        wp_credentials.connect(db, WordPress(), client, olga, URL, "echo-ai", "abcd efgh ijkl mnop qrst uvwx",
+                               limit=False, issued=True)
+    assert dropped == ["echo-ai"] and not db.scalar(select(WpCredential.client_id))
+
+
+CHANNEL = -1001234567890
+
+
+@pytest.fixture
+def channel_bot(db):
+    from notify_support import FakeTelegram, configure_bot
+    configure_bot(db, FakeTelegram())
+
+
+def found_channel(db, client, user):
+    """Код выдан и опубликован в канале, владелец его еще не подтвердил. Возвращает метку найденного канала."""
+    assert tg_channel.redeem(db, tg_channel.issue_code(db, client, user), CHANNEL, "Канал", None)
+    db.commit()
+    found_at = tg_channel.view(db, tg_channel.get(db, client))["pending"]["found_at"]
+    db.rollback()
+    return found_at
+
+
+class Answers(tg_channel.Checker):
+    """Telegram разрешает публиковать; before выполняется, пока он «отвечает»."""
+
+    def __init__(self, before=lambda: None):
+        super().__init__()
+        self.before = before
+
+    def check(self, token, chat_id):
+        self.before()
+        return tg_channel.Report(None, chat_id=chat_id, chat_title="Канал")
+
+
+def confirm_channel(db, client, user, found_at, checker=None):
+    return tg_channel.confirm(db, checker or Answers(), client, user, found_at, consent=True,
+                              consent_version=tg_channel.CONSENT_VERSION)
+
+
+def test_channel_confirmed_after_the_handoff_is_not_connected(boss, db, world, channel_bot):  # noqa: F811
+    """Telegram отвечал, пока проект передавали: канал прежнего сотрудника новому владельцу не достается."""
+    client, olga = world["client"], uid(db, "olga")
+    found_at = found_channel(db, client, olga)
+
+    def give_now():
+        assert give(boss, db, client).status_code == 200
+
+    with session_factory()() as other, pytest.raises(tg_channel.ConnectError) as refusal:
+        confirm_channel(other, client, olga, found_at, Answers(give_now))
+    assert (refusal.value.code, refusal.value.status) == ("owner_only", 403)
+    db.expire_all()
+    row = tg_channel.get(db, client)
+    assert (row.status, row.chat_id, row.found_chat_id) == ("revoked", None, None)
+
+
+def test_channel_code_of_the_previous_owner_stops(boss, db, world, channel_bot):  # noqa: F811
+    client, olga, anna = world["client"], uid(db, "olga"), uid(db, "anna")
+    other = project(db, olga, "https://other.example")
+    code, kept = tg_channel.issue_code(db, client, olga), tg_channel.issue_code(db, other, olga)
+    assert give(boss, db, client).status_code == 200
+    assert tg_channel.redeem(db, kept, CHANNEL, "Канал", None)  # другой проект того же сотрудника передача не трогает
+    db.rollback()
+    assert not tg_channel.redeem(db, code, CHANNEL, "Канал", None)  # опубликован уже после передачи
+    db.rollback()
+    with pytest.raises(tg_channel.ConnectError) as refusal:  # запрос прошел проверку роли до передачи
+        tg_channel.issue_code(db, client, olga)
+    assert (refusal.value.code, refusal.value.status) == ("owner_only", 403)
+    assert tg_channel.issue_code(db, client, anna)  # новому владельцу интервал прежнего кода не мешает
+
+
+def test_found_channel_is_forgotten_and_connected_one_stays(boss, db, world, channel_bot):  # noqa: F811
+    client, olga = world["client"], uid(db, "olga")
+    confirm_channel(db, client, olga, found_channel(db, client, olga))
+    db.execute(text("UPDATE tg_channel SET last_check_at = NULL"))
+    db.commit()
+    found_at = found_channel(db, client, olga)  # подключение другого канала начато, но не закончено
+    assert give(boss, db, client).status_code == 200
+    db.expire_all()
+    row = tg_channel.get(db, client)
+    assert (row.status, row.chat_id, row.found_chat_id, row.code_expires_at) == ("active", str(CHANNEL), None, None)
+    db.rollback()
+    with pytest.raises(tg_channel.ConnectError, match="code_expired"):
+        confirm_channel(db, client, uid(db, "anna"), found_at)

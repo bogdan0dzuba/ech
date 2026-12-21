@@ -529,7 +529,7 @@ function ConnectWizard({ notice }: { notice: { ok: boolean; text: string } | nul
 
   return (
     <>
-      <PageHead title="Подключения" sub={"Основные пароли мы не просим. Доступ к Яндексу" + (showGoogle ? " и Google" : "") + " только на чтение."}>
+      <PageHead title="Подключения" sub="Основные пароли мы не просим. Данные аналитики только читаем: создать счетчик или подтвердить сайт можем лишь после вашего разрешения.">
         <Link className="btn ghost" to="/connect">
           Все подключения
         </Link>

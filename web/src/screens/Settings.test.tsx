@@ -42,6 +42,7 @@ async function show(me: Me, path = "/settings", over: Record<string, unknown> = 
     startAccountEmail: vi.fn().mockResolvedValue({ resend_after: 60, expires_in: 900 }),
     verifyAccountEmail: vi.fn().mockResolvedValue({ merged: false }),
     getDeletionRequest: vi.fn().mockResolvedValue({ request: null, response_working_days: 10, backup_retention_days: 56 }),
+    getTelegramAccess: vi.fn().mockResolvedValue({ status: "none", reason: null, bot: "echo_ai_bot", add_url: null, channel: null, channel_title: null, checked_at: null, pending: null, consent_version: "", problem: null }),
     getPublishing: vi.fn().mockResolvedValue({ site: null, paused: null, limits: { site_per_day: 2, channel_per_day: 1 }, channels: [] }),
     ...over,
   };
@@ -115,6 +116,24 @@ describe("настройки: способы входа", () => {
     await show({ ...yandexUser, connections: [{ provider: "yandex", status: "connected", scopes: [], checked_at: null, updated_at: "2026-12-21T10:00:00Z" }] });
     expect(document.querySelector('details[data-setting="danger"] > summary')!.textContent).toBe("Удалить аккаунт и данные");
     expect(document.querySelector('details[data-setting="connections"] > summary')!.textContent).toBe("ЯндексПодключено: Яндекс");
+  });
+
+  it.each([
+    ["не подключен", { status: "none" }, "Не подключен"],
+    ["подключен", { status: "active", channel: "ventprom", channel_title: "ВентПром" }, "ВентПром"],
+    ["сломан", { status: "needs_action", reason: "bot_removed" }, "Нужно действие"],
+  ])("Telegram-канал %s: состояние в строке, владельца ведет в «Подключения»", async (_n, state, text) => {
+    await show(yandexUser, "/settings", { getTelegramAccess: vi.fn().mockResolvedValue({ reason: null, channel: null, channel_title: null, ...state }) });
+    const row = document.querySelector('[data-setting="telegram"]')!;
+    await waitFor(() => expect(row.textContent).toBe(`Telegram-канал${text}`));
+    expect(row.querySelector("a")!.getAttribute("href")).toBe("/connect#telegram");
+  });
+
+  it("Telegram-канал: сбой чтения это «Нет данных», участнику ссылки нет", async () => {
+    await show({ ...yandexUser, membership_role: "member" }, "/settings", { getTelegramAccess: vi.fn().mockRejectedValue(new ApiRequestError("network", 0)) });
+    const row = document.querySelector('[data-setting="telegram"]')!;
+    await waitFor(() => expect(row.textContent).toBe("Telegram-каналНет данных"));
+    expect(row.querySelector("a")).toBeNull();
   });
 
   it("свернутые строки показывают паузу, тариф и состояние блога", async () => {

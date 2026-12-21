@@ -490,7 +490,7 @@ export default function Layout() {
               <SupportBanner />
               {unsaved && (
                 <Banner kind="warn">
-                  {unsavedSite ? `Сайт «${unsavedSite}»` : "Прежний кабинет"}: сохранение прервано, потому что открыт другой. Проверьте его, часть изменений могла не сохраниться.{" "}
+                  Кабинет сменился, пока сохранялись изменения {unsavedSite ? `сайта «${unsavedSite}»` : "прежнего"}. Проверьте, все ли там сохранилось.{" "}
                   <button className="btn sm" onClick={() => setUnsaved(null)}>Понятно</button>
                 </Banner>
               )}

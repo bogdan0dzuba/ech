@@ -73,6 +73,10 @@ import {
   type SiteEditProposal,
   type SiteEditState,
   type SiteEditStatus,
+  type SiteSetup,
+  type SiteSetupChannel,
+  type SiteSetupOp,
+  type SiteSetupStatus,
   type SitePlanState,
   type AdminStrategyReview,
   type AdminStrategyStep,
@@ -120,6 +124,9 @@ import {
   type PublishConnectionCheck,
   type PublishHandoff,
   type RepoAccessInput,
+  type TelegramAccess,
+  type TelegramConfirm,
+  type TelegramPending,
   type WordPressAccess,
   type WordPressInput,
   type WebmasterStatus,
@@ -1419,6 +1426,33 @@ export function normalizeReconciliation(raw: unknown): Reconciliation {
 
 const WP_STATUSES = ["not_connected", "connected", "action_required", "revoked"] as const;
 
+/** Подключение Telegram в работе. Незнакомое состояние: подключения в работе нет, владелец получит новый код. */
+function telegramPending(raw: unknown): TelegramPending | null {
+  if (!raw) return null;
+  const r = asObj(raw);
+  if (typeof r.expires_at !== "string") return null;
+  if (r.state === "waiting") return { state: "waiting", expires_at: r.expires_at };
+  if (r.state !== "found" || typeof r.found_at !== "string") return null;
+  return { state: "found", expires_at: r.expires_at, found_at: r.found_at, channel: strOrNull(r.channel), channel_title: strOrNull(r.channel_title) };
+}
+
+/** Принимаем только известные поля. Неизвестный статус не считаем отсутствием подключения. */
+export function normalizeTelegram(raw: unknown): TelegramAccess {
+  const r = asObj(raw);
+  if (r.status !== "none" && r.status !== "active" && r.status !== "needs_action") {
+    throw new ApiRequestError("unexpected", 502);
+  }
+  return {
+    status: r.status, reason: strOrNull(r.reason), bot: strOrNull(r.bot),
+    // адрес уходит в href: только Telegram, что бы ни прислал сервер
+    add_url: typeof r.add_url === "string" && r.add_url.startsWith("https://t.me/") ? r.add_url : null,
+    channel: strOrNull(r.channel), channel_title: strOrNull(r.channel_title), checked_at: strOrNull(r.checked_at),
+    pending: telegramPending(r.pending),
+    consent_version: typeof r.consent_version === "string" ? r.consent_version : "",
+    problem: strOrNull(r.problem),
+  };
+}
+
 /** Ответ доступа к WordPress: копируем только известные поля, пароль до экрана не дойдет, даже если сервер его по ошибке пришлет. Неизвестный статус = not_connected. */
 export function normalizeWordPress(raw: unknown): WordPressAccess {
   const r = asObj(raw);
@@ -2475,6 +2509,64 @@ export function normalizeSiteEdit(raw: unknown): SiteEditState {
   };
 }
 
+const SETUP_STATUSES: SiteSetupStatus[] = ["off", "active", "done", "expired"];
+const SETUP_CHANNELS: SiteSetupChannel[] = ["wordpress", "repo", "tilda", "bitrix", "static", "other"];
+const SETUP_OP_STATUSES: SiteSetupOp["status"][] = ["sent", "unknown", "done", "failed", "rolling_back", "rolled_back"];
+/** Ссылка из журнала и из шага «примите запрос»: только страница запроса на GitHub, иначе ссылки нет. */
+const pullLink = (v: unknown): string | null => (typeof v === "string" && /^https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/pull\/\d{1,10}$/.test(v) ? v : null);
+
+/** Ответ «Настройки сайта» (Issue #1207). Незнакомое состояние записи читается как «исход неизвестен», кнопки без явного true выключены. */
+export function normalizeSiteSetup(raw: unknown): SiteSetup | null {
+  const r = asObj(raw);
+  if (typeof r.site !== "string" || !r.site) return null;
+  const list = (v: unknown): Record<string, unknown>[] => (Array.isArray(v) ? v.filter((x): x is Record<string, unknown> => !!x && typeof x === "object" && !Array.isArray(x)) : []);
+  const consent = r.consent ? asObj(r.consent) : null;
+  const offer = asObj(r.offer);
+  const steps = asObj(r.steps);
+  const values = asObj(r.values);
+  return {
+    site: r.site,
+    host: str(r.host),
+    status: SETUP_STATUSES.includes(r.status as SiteSetupStatus) ? (r.status as SiteSetupStatus) : "off",
+    busy: r.busy === true,
+    held: r.held === true,
+    yandex: r.yandex === true,
+    channel: SETUP_CHANNELS.includes(r.channel as SiteSetupChannel) ? (r.channel as SiteSetupChannel) : "other",
+    consent: consent && { at: strOrNull(consent.at), version: str(consent.version), actions: strings(consent.actions), source: str(consent.source) },
+    offer: { version: str(offer.version), actions: list(offer.actions).map((a) => ({ code: str(a.code), text: str(a.text), separate: a.separate === true })) },
+    steps: { counter: steps.counter === true, webmaster: steps.webmaster === true, code: steps.code === true, data: steps.data === true },
+    needs: list(r.needs).map((n) => ({
+      code: str(n.code),
+      reason: strOrNull(n.reason),
+      counters: list(n.counters).map((c) => ({ id: str(c.id), name: str(c.name), site: str(c.site) })),
+      url: pullLink(n.url),
+      connected: n.connected === true,
+      link: n.link === true,
+    })),
+    values: {
+      counter_id: strOrNull(values.counter_id),
+      counter_code: strOrNull(values.counter_code),
+      verification_code: strOrNull(values.verification_code),
+      verification_tag: strOrNull(values.verification_tag),
+    },
+    checked_at: strOrNull(r.checked_at),
+    next_at: strOrNull(r.next_at),
+    deadline_at: strOrNull(r.deadline_at),
+    journal: list(r.journal).map((o) => ({
+      id: str(o.id),
+      action: str(o.action),
+      status: SETUP_OP_STATUSES.includes(o.status as SiteSetupOp["status"]) ? (o.status as SiteSetupOp["status"]) : "unknown",
+      error: strOrNull(o.error),
+      resource: strOrNull(o.resource),
+      url: pullLink(o.url),
+      undo_pull: typeof o.undo_pull === "number" ? o.undo_pull : null,
+      at: strOrNull(o.at),
+      undone_at: strOrNull(o.undone_at),
+      can_undo: o.can_undo === true,
+    })),
+  };
+}
+
 const PLAN_PRIORITIES: PlanPriority[] = ["high", "medium", "low"];
 const PLAN_ROLES: PlanRole[] = ["client", "developer", "hosting"];
 const count = (v: unknown): number => (typeof v === "number" && Number.isFinite(v) && v >= 0 ? Math.floor(v) : 0);
@@ -2599,6 +2691,7 @@ export function normalizeStrategy(raw: unknown): StrategyState {
       plan_sha: str(s.plan_sha),
       approved: s.approved === true,
       approved_at: strOrNull(s.approved_at),
+      approved_by_system: s.approved_by_system === true,
       // неизвестное или отсутствующее состояние у согласованного плана читается как «ждет»: «передан» только по явному ответу сервера
       generation: isObj(s.generation)
         ? { state: s.generation.state === "handed" ? "handed" : "waiting", handed_at: s.generation.state === "handed" ? strOrNull(s.generation.handed_at) : null }
@@ -2643,6 +2736,7 @@ export function normalizeStrategy(raw: unknown): StrategyState {
   const ts = isObj(r.topic_set) ? r.topic_set : null;
   return {
     site: strOrNull(r.site),
+    ...(typeof r.auto_approve === "boolean" ? { auto_approve: r.auto_approve } : {}),
     strategy,
     versions: list(r.versions).map((v) => ({ version: count(v.version), built_at: strOrNull(v.built_at), approved_at: strOrNull(v.approved_at) })),
     topic_set: ts ? { source: str(ts.source), count: count(ts.count), imported_at: strOrNull(ts.imported_at) } : null,
@@ -3169,6 +3263,7 @@ const PROJECT_FREE_PATHS = [...ACCOUNT_PATHS, "/api/projects", "/api/admin/"];
 export const LOOKUP_PATHS = new Set([
   "/api/audit/claim/check",
   "/api/company-profile/start",
+  "/api/company-profile/refresh",
   "/api/connections/yandex/start",
   "/api/connections/google/start",
   "/api/site/lead-goals/list",
@@ -3181,8 +3276,14 @@ export const LOOKUP_PATHS = new Set([
   "/api/publish-connection/check",
   "/api/repo-access/check",
   "/api/repo-access/format/detect",
+  "/api/repo-access/github-app/start",
+  "/api/site/plan",
+  "/api/site/plan/auto",
+  "/api/notify/telegram/codes",
   "/api/blog/check",
 ]);
+/** То же для путей с id: проверка правки сайта и текст для ручной публикации. */
+const LOOKUP_BY_ID = /^\/api\/(site\/edit\/[^/]+\/check|articles\/[^/]+\/manual\/[^/]+\/text)$/;
 const under = (path: string, prefixes: string[]) => prefixes.some((p) => path.startsWith(p));
 
 /**
@@ -3243,7 +3344,7 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
   /** Запись прежнего экрана прервана либо закончилась уже после смены: код экрана дальше не идет, остальное не сохранено. */
   function leftUnsaved(method: string, path: string): void {
     if (!screen || screen.support || !leftView(screen) || !WRITE_METHODS.has(method)) return;
-    if (!LOOKUP_PATHS.has(path) && !under(path, PROJECT_FREE_PATHS)) emitLeftUnsaved(screen.client);
+    if (!LOOKUP_PATHS.has(path) && !LOOKUP_BY_ID.test(path) && !under(path, PROJECT_FREE_PATHS)) emitLeftUnsaved(screen.client);
   }
 
   async function call<T>(method: string, path: string, body?: unknown, opts: { allow401?: boolean; project?: string } = {}): Promise<T | null> {
@@ -3598,6 +3699,14 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
       normalizeStrategy(await must<unknown>("POST", "/api/strategy/topics/swap", { key, with_key: withKey })),
     approveStrategy: async (version: number, planSha: string) =>
       normalizeStrategy(await must<unknown>("POST", "/api/strategy/approve", { version, plan_sha: planSha })),
+    setStrategyApprovalMode: async (auto: boolean) => normalizeStrategy(await must<unknown>("PUT", "/api/strategy/approval-mode", { auto })),
+    sitePluginUrl: () => `${origin}/api/public/echo-ai-connect.zip`,
+    getSiteSetup: async () => normalizeSiteSetup(await must<unknown>("GET", "/api/site/setup")),
+    startSiteSetup: async (version: string, actions: string[]) =>
+      normalizeSiteSetup(await must<unknown>("POST", "/api/site/setup", { version, actions })),
+    checkSiteSetup: async () => normalizeSiteSetup(await must<unknown>("POST", "/api/site/setup/check")),
+    stopSiteSetup: async () => normalizeSiteSetup(await must<unknown>("DELETE", "/api/site/setup")),
+    undoSiteSetup: async (id: string) => normalizeSiteSetup(await must<unknown>("POST", `/api/site/setup/ops/${encodeURIComponent(id)}/undo`)),
     getSiteEdit: async () => normalizeSiteEdit(await must<unknown>("GET", "/api/site/edit")),
     setSiteEditEnabled: async (enabled: boolean) =>
       normalizeSiteEdit(await must<unknown>("PUT", "/api/site/edit/permission", { enabled, confirm: enabled })),
@@ -3636,6 +3745,19 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
       normalizeRepoAccess(await must<unknown>("POST", "/api/repo-access/consent", { consent: true, consent_version: consentVersion })),
     setRepoAutoMerge: async (enabled: boolean, consentVersion?: string) =>
       normalizeRepoAccess(await must<unknown>("PUT", "/api/repo-access/auto-merge", enabled ? { enabled: true, consent_version: consentVersion ?? "" } : { enabled: false })),
+    getTelegramAccess: async () => normalizeTelegram(await must<unknown>("GET", "/api/connections/telegram")),
+    issueTelegramCode: async () => {
+      const r = await must<unknown>("POST", "/api/connections/telegram/code");
+      const code = asObj(r).code;
+      if (typeof code !== "string") throw new ApiRequestError("unexpected", 502);
+      return { ...normalizeTelegram(r), code };
+    },
+    confirmTelegram: async (input: TelegramConfirm) => normalizeTelegram(await must<unknown>("POST", "/api/connections/telegram/confirm", input)),
+    checkTelegramAccess: async () => normalizeTelegram(await must<unknown>("POST", "/api/connections/telegram/check")),
+    disconnectTelegram: async () => {
+      const r = asObj(await must<unknown>("DELETE", "/api/connections/telegram"));
+      return { disconnected: r.disconnected === true };
+    },
     getWordPressAccess: async () => normalizeWordPress(await must<unknown>("GET", "/api/connections/wordpress")),
     saveWordPressAccess: async (input: WordPressInput) =>
       normalizeWordPress(await must<unknown>("PUT", "/api/connections/wordpress", { username: input.username, app_password: input.app_password, path: input.path ?? "" })),

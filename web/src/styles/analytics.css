@@ -44,3 +44,18 @@
 .an-base li { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; gap: 10px; align-items: center; font-size: 14px; }
 .an-base .num { font-variant-numeric: tabular-nums; white-space: nowrap; }
 @media (max-width: 520px) { .an-base li { grid-template-columns: minmax(0, 1fr) auto; } .an-base li .delta { grid-column: 2; } }
+/* Компактная панель периода и фильтров аналитики. */
+.an-head .v10-period { display: grid; gap: 8px; min-width: 0; }
+.an-head .v10-range-form { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.an-head .v10-range-form label { display: flex; align-items: center; gap: 6px; font-size: 13px; }
+.an-head .v10-range-form input { border: 1px solid var(--line); border-radius: var(--r-sm); background: var(--surface); color: var(--fg); padding: 6px; min-width: 0; }
+.an-head .v10-range-form [role="alert"] { flex-basis: 100%; color: var(--crit); }
+@media (min-width: 761px) {
+  .an-page { gap: 10px; }
+  .an-toolbar { gap: 8px 16px; }
+  .an-page .an-bottom { gap: 10px; }
+  .an-page .an-bars { gap: 6px; }
+}
+
+.an-head { display: flex; align-items: flex-start; justify-content: space-between; flex-wrap: wrap; gap: 12px 24px; margin-bottom: 16px; }
+.an-head h1 { margin: 0; overflow-wrap: anywhere; }

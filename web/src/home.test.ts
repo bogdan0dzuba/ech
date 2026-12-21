@@ -143,7 +143,7 @@ describe("сводка Главной (решение 880)", () => {
     expect(tile(res, "visits").value).toBe("1\u00a0200");
     expect(tile(res, "visits").foot).toMatch(/15\.11 – 12\.12; 12% всех визитов из поиска/);
     expect(tile(res, "leads").value).toBeNull();
-    expect(tile(res, "leads").why).toMatchObject({ text: "Цели-заявки не выбраны", link: "/settings" });
+    expect(tile(res, "leads").why).toMatchObject({ text: "Цели-заявки не выбраны", link: "/settings#lead-goals" });
   });
 
   it("Яндекс по адресам статей: только при ok или partial, с охватом дней", () => {

@@ -39,3 +39,65 @@
 .v10-home-head .seg { background: var(--surface); border: 1px solid var(--line); }
 .v10-home-head .seg button[aria-pressed="true"] { background: var(--accent); color: var(--accent-ink); box-shadow: none; }
 .v10-home-head .seg button:not([aria-pressed="true"]) { color: var(--fg); }
+
+/* Кабинет сайта. Карточки и графики на широком экране. */
+.v10-chart-empty {
+  display: grid;
+  justify-items: center;
+  align-content: center;
+  gap: 6px;
+  min-height: 215px;
+  padding: 24px;
+  text-align: center;
+  border-radius: 12px;
+  background: var(--surface-2);
+}
+.v10-chart-empty strong { font-size: 17px; }
+.v10-chart-empty p { color: var(--muted); margin: 0; }
+.an-chart-pair { display: grid; gap: 16px; grid-template-columns: minmax(0,1fr); }
+.an-chart-pair > * { min-width: 0; }
+.v10-ai-share { background: var(--line); height: 5px; border-radius: 4px; margin-top: 6px; }
+.v10-ai-share span { display: block; background: var(--accent); height: 100%; border-radius: inherit; }
+@media (min-width: 1051px) {
+  .v10-home .hm-need {
+    display: grid;
+    grid-template-columns: max-content minmax(0,1fr);
+    align-items: center;
+    padding: 10px 16px;
+    background: #f0f5ff;
+    border-color: #d5e2fe;
+  }
+  .v10-home .hm-need .panel-title { margin: 0; }
+  .v10-home .hm-need h2 { font-size: 14px; color: var(--accent); letter-spacing: 0; }
+  .v10-home .hm-need .list-item { grid-column: 2; padding: 4px 0 4px 14px; }
+  .v10-shell .v10-home-head { margin-bottom: 0; }
+  .an-head .seg { background: var(--surface); border: 1px solid var(--line); }
+  .an-head .seg button[aria-pressed="true"] { background: var(--accent); color: white; }
+  .v10-shell .an-page .kpi-grid {
+    gap: 10px;
+    border: none;
+    background: transparent;
+    overflow: visible;
+  }
+  .v10-shell .an-page .kpi { background: var(--surface); margin: 0; border-radius: 12px; border: 1px solid var(--line); padding: 14px; }
+  .v10-shell .an-page .kpi[aria-pressed="true"] {
+    border-color: var(--accent);
+    box-shadow: inset 0 0 0 1px var(--accent);
+    background: var(--surface);
+  }
+  .an-chart-pair { grid-template-columns: minmax(0,1.66fr) minmax(338px,1fr); }
+  .an-chart-pair .an-bars li { grid-template-columns: minmax(0,1fr) 50px 70px; gap: 4px 8px; }
+  .an-chart-pair .an-bar-track { grid-column: 1 / -1; grid-row: 2; height: 5px; }
+  .an-chart-pair .an-bar-label { white-space: normal; }
+  .v10-shell .v10-ai-totals { display: grid; grid-template-columns: repeat(auto-fit,minmax(195px,1fr)); gap: 12px; }
+  .v10-shell .v10-ai-totals .health-item {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    padding: 14px 16px;
+    border: 1px solid var(--line);
+    border-radius: 12px;
+    gap: 8px;
+  }
+  .v10-shell .v10-ai-totals dd { margin: 0; font-size: 28px; font-weight: 650; letter-spacing: -.6px; }
+}

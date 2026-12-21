@@ -282,7 +282,7 @@ export function resultTiles(r: HomeResults, google: boolean): SummaryTile[] {
     why: mOk && m!.values.visits !== null ? undefined : mWhy,
     hint: "Визиты людей из Яндекса, Google и других поисковиков, которые пришли на сайт через страницу нашей статьи. Роботы не считаются.",
   });
-  const leadsWhy = m?.leads_reason === "not_chosen" ? { text: "Цели-заявки не выбраны", link: "/settings", linkText: "Выбрать" } : mWhy;
+  const leadsWhy = m?.leads_reason === "not_chosen" ? { text: "Цели-заявки не выбраны", link: "/settings#lead-goals", linkText: "Выбрать" } : mWhy;
   out.push({
     id: "leads",
     label: "Заявки через статьи",

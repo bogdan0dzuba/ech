@@ -64,6 +64,8 @@ export function V10Metrics({ period, range, google, support, onDates }: { period
   const selectable = models.filter((m) => m.model?.chartable);
   const selected = selectable.find((m) => m.def.id === picked) ?? selectable[0];
   const series = selected ? seriesOf(selected.data, selected.def.key) : null;
+  const knownDays = series?.current.filter((v) => v !== null && Number.isFinite(v)).length ?? 0;
+  const collecting = models.some(({ data }) => data?.reason === "not_collected_yet" || data?.reason === "first_collect");
   const tileIds: Record<string, string> = {
     "search:clicks": "site_ya_clicks", "google_search:clicks": "site_g_clicks",
     "goals:visits_no_robots": "site_visits", "goals:leads": "site_leads",
@@ -93,8 +95,8 @@ export function V10Metrics({ period, range, google, support, onDates }: { period
         {models.map(({ def, state, model, data }) => {
           const tile = tileIds[def.id];
           const missingLead = def.id === "goals:leads" && data?.status === "ok" && data.current && data.current.values.leads == null;
-          if (tile && data && (data.status !== "ok" || !data.current || missingLead)) {
-            const reason = missingLead ? { text: "Нет данных: цели-заявки не отмечены или изменились", link: "/settings" } : periodReason(data);
+          if (tile && data && !model?.chartable && (data.status !== "ok" || !data.current || missingLead)) {
+            const reason = missingLead ? { text: "Нет данных: цели-заявки не отмечены или изменились", link: "/settings#lead-goals" } : periodReason(data);
             return <SumTile key={def.id} t={{ id: tile, label: def.label, value: null, foot: def.origin, why: { text: reason.text, link: reason.link ?? undefined, linkText: missingLead ? "Цели" : "Подключения" } }} />;
           }
           return <KpiTile key={def.id} label={def.label} value={model?.value ?? "нет данных"}
@@ -117,20 +119,29 @@ export function V10Metrics({ period, range, google, support, onDates }: { period
       <section className="sec v10-chart" aria-label="График" data-testid="v10-chart">
         <div className="panel-title">
           <h2>{selected ? `${selected.def.label} по дням` : "График по дням"}</h2>
-          {period !== "start" && <label className="v10-previous"><input type="checkbox" checked={previous} onChange={(e) => setPrevious(e.target.checked)} /> Предыдущий период</label>}
+          {selected && period !== "start" && <label className="v10-previous"><input type="checkbox" checked={previous} onChange={(e) => setPrevious(e.target.checked)} /> Предыдущий период</label>}
         </div>
         {selected && series ? <>
-          <DayChart days={series.days} current={series.current}
+          <DayChart days={series.days} current={series.current} height={220}
             previous={period !== "start" && previous ? series.previous : undefined}
             previousDays={period !== "start" && previous ? series.previousDays : undefined}
             label={selected.def.label} ariaLabel={`${selected.def.label} по дням`}
             lowerIsBetter={selected.def.lowerIsBetter}
             markers={marks.status === "ready" ? chartMarkers(marks.data.markers, series.days) : []}
             renderMarkerLink={(m) => <Link to={m.href!}>{m.label}</Link>} />
+          {knownDays > 0 && knownDays < 3 && <p className="small muted" role="status">
+            {knownDays === 1 ? "Пока есть данные за один день." : "Пока есть данные за два дня."} Для оценки динамики нужно больше наблюдений.
+          </p>}
           <p className="small muted">{selected.def.origin}{selected.data?.current ? ` · ${periodRange(selected.data.current, fmtDate)}` : ""}</p>
-        </> : <p className="small muted" role="status">
-          {models.some((m) => m.state.status === "loading") ? "Загружаем график…" : "По дням за выбранный период пока нет данных."}
-        </p>}
+        </> : <div className="v10-chart-empty" role="status">
+          {models.some((m) => m.state.status === "loading") ? "Загружаем график…" : collecting ? <>
+            <strong>Собираем первые данные</strong>
+            <p>График появится, когда источник передаст статистику по дням.</p>
+          </> : <>
+            <strong>За этот период нет данных по дням</strong>
+            <p>Выберите другой период или <Link to="/connect">проверьте подключения</Link>.</p>
+          </>}
+        </div>}
       </section>
       <V10Traffic period={period} range={range} support={support} />
       </div>

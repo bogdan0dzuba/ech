@@ -2942,7 +2942,7 @@ export interface StrategyResult {
 export interface StrategyState {
   site: string | null;
   strategy: { version: number; built_at: string | null; plan_sha: string; approved: boolean; approved_at: string | null; result: StrategyResult;
-    /** Согласованный план: `waiting` (архив для подготовки статей еще не выгружен) или `handed` (выгружен, `handed_at`). Не согласован: null (Issue #548). */
+    /** Передача плана (#548). `waiting` до подтверждения, `handed` после сверки манифеста или ручной выдачи архива (`handed_at`). Без статуса возвращается null. */
     generation?: { state: "waiting" | "handed"; handed_at: string | null } | null;
     /** Плановые даты, этап подготовки по каждой теме и резерв для замены (приоритет 3 владельца 18.12.2026). */
     plan?: StrategyPlanView | null } | null;

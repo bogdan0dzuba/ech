@@ -6,10 +6,12 @@
 ссылки и грязная рабочая копия отвергаются; в журнал идут только счетчики и фиксированные слова.
 """
 import contextlib
+import datetime as dt
 import hashlib
 import io
 import json
 import os
+import re
 import shutil
 import subprocess
 import tempfile
@@ -266,6 +268,16 @@ NO_PRICE_BRIEF = tca.BRIEF.replace(
 PAGES = "# url\ttitle\th1\nhttps://beta.example/\tБета\tБета\n"
 
 
+def upcoming_article():
+    """Статья с ценой, которая еще не вышла.
+
+    Правила запускаются отдельным процессом и берут дату по Москве с часов, поэтому дата выхода и дата проверки
+    источника считаются от сегодня: с постоянной датой статья однажды станет вышедшей и цена перестанет блокировать."""
+    today = (dt.datetime.now(dt.timezone.utc) + dt.timedelta(hours=3)).date()
+    body = re.sub(r"проверено \d{2}\.\d{2}\.\d{4}", "проверено %s" % today.strftime("%d.%m.%Y"), tca.GOOD_BODY)
+    return tca.article(tca.card(date=(today + dt.timedelta(days=30)).isoformat(), status="published"), body)
+
+
 @unittest.skipUnless(shutil.which("git"), "нужен git")
 class Publish(unittest.TestCase):
     """Проверка и пуш по клиентам настоящими правилами статей и границей клиента (приемка PR 829, С1 и С2)."""
@@ -280,8 +292,7 @@ class Publish(unittest.TestCase):
         subprocess.run(["git", "clone", "-q", str(self.remote), str(self.seed)], check=True, capture_output=True)
         # acme: бриф с ценой и вышедшая статья с этой ценой (дата в будущем: правила ее перепроверяют)
         self.put(self.seed, "content/acme/brief-public.md", tca.BRIEF)
-        self.put(self.seed, "content/acme/2026-12/01-seo-price.md",
-                 tca.article(tca.card(date="2026-12-28", status="published"), tca.GOOD_BODY))
+        self.put(self.seed, "content/acme/2026-12/01-seo-price.md", upcoming_article())
         git(self.seed, "add", "-A")
         git(self.seed, "commit", "-q", "-m", "base")
         git(self.seed, "push", "-q", "origin", "HEAD:main")
@@ -349,8 +360,7 @@ class Publish(unittest.TestCase):
             ok = cia.run_rules(ech, repo, before)
             calls.append(ok)
             if len(calls) == 1:  # слияние PR треда между проверкой и пушем
-                self.put(self.seed, "content/acme/2026-12/01-seo-price.md",
-                         tca.article(tca.card(date="2026-12-28", status="published"), tca.GOOD_BODY))
+                self.put(self.seed, "content/acme/2026-12/01-seo-price.md", upcoming_article())
                 git(self.seed, "add", "-A")
                 git(self.seed, "commit", "-q", "-m", "статья треда")
                 git(self.seed, "push", "-q", "origin", "HEAD:main")
@@ -379,6 +389,98 @@ class Publish(unittest.TestCase):
         self.assertEqual((res["pushed"], res["attempts"]), (1, 2))
         self.assertEqual(len(seen), 2)
         self.assertTrue(self.remote_has("content/beta/brief-public.md") and self.remote_has("content/other/note.txt"))
+
+    def test_new_brief_during_push_defers_only_its_pending_plan(self):
+        """Сервер отдал только план. Пока проверяли ответ, из второй копии обновили бриф."""
+        cia.apply(self.chan, resp(("acme", {"plan.tsv": PLAN}),
+                                  ("beta", {"brief-public.md": tca.BRIEF.replace("acme", "beta")})))
+        new_brief = tca.BRIEF + "\nНовая редакция.\n"
+        calls = []
+
+        def racing(ech, repo, before):
+            calls.append(cia.run_rules(ech, repo, before))
+            if len(calls) == 1:
+                self.put(self.seed, "content/acme/brief-public.md", new_brief)
+                git(self.seed, "add", "-A")
+                git(self.seed, "commit", "-q", "-m", "обновлен бриф")
+                git(self.seed, "push", "-q", "origin", "HEAD:main")
+            return calls[-1]
+
+        res = cia.publish(self.chan, ECH, self.base, rules=racing)
+        self.assertEqual((res["attempts"], res["conflict"], res["pushed"]), (2, 1, 1))
+        self.assertEqual(calls, [True, True, True])
+        self.assertEqual(self.remote_text("content/acme/brief-public.md"), new_brief)
+        self.assertFalse(self.remote_has("content/acme/plan.tsv"))
+        self.assertTrue(self.remote_has("content/beta/brief-public.md"))
+
+    def test_independent_lines_in_plan_do_not_mix_with_new_marker(self):
+        path = "content/acme/plan.tsv"
+        plan = PLAN + "".join("t%d\tтема %d\n" % (i, i) for i in range(12))
+        self.put(self.seed, path, plan)
+        git(self.seed, "add", "-A")
+        git(self.seed, "commit", "-q", "-m", "исходный план")
+        git(self.seed, "push", "-q", "origin", "HEAD:main")
+        git(self.chan, "pull", "-q", "--ff-only", "origin", "main")
+        base = git(self.chan, "rev-parse", "HEAD").stdout.strip()
+        cia.apply(self.chan, resp(("acme", {"plan.tsv": plan.replace(H64, "b" * 64)})))
+        edited = plan.replace("тема 11", "ручная правка")
+        self.put(self.seed, path, edited)
+        git(self.seed, "add", "-A")
+        git(self.seed, "commit", "-q", "-m", "правка в конце файла")
+        git(self.seed, "push", "-q", "origin", "HEAD:main")
+        res = cia.publish(self.chan, ECH, base, rules=lambda *a: True)
+        self.assertEqual((res["conflict"], res["pushed"]), (1, 0))
+        self.assertEqual(self.remote_text(path), edited)
+
+    def test_new_site_pages_defer_pending_plan(self):
+        cia.apply(self.chan, resp(("acme", {"plan.tsv": PLAN})))
+        self.put(self.seed, "content/acme/site-pages.tsv", PAGES.replace("beta", "acme"))
+        git(self.seed, "add", "-A")
+        git(self.seed, "commit", "-q", "-m", "появились страницы")
+        git(self.seed, "push", "-q", "origin", "HEAD:main")
+        res = cia.publish(self.chan, ECH, self.base, rules=lambda *a: True)
+        self.assertEqual((res["conflict"], res["pushed"]), (1, 0))
+        self.assertFalse(self.remote_has("content/acme/plan.tsv"))
+
+    def test_mixed_input_commit_refused_before_push(self):
+        self.put(self.chan, "content/acme/plan.tsv", PLAN)
+        self.put(self.chan, "content/beta/plan.tsv", PLAN)
+        git(self.chan, "add", "-A")
+        git(self.chan, "commit", "-q", "-m", "смешанный коммит")
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            rc = cia.main(["publish", "--repo", str(self.chan), "--ech", str(ECH), "--base", self.base])
+        self.assertEqual(rc, 1)
+        self.assertNotIn("acme", out.getvalue())
+        self.assertNotIn("beta", out.getvalue())
+        self.assertEqual(git(self.remote, "rev-parse", "main").stdout.strip(), self.base)
+
+    def test_deletion_conflicts_and_new_export_can_proceed(self):
+        cia.apply(self.chan, resp(("acme", {"plan.tsv": PLAN})))
+        git(self.seed, "rm", "-q", "content/acme/brief-public.md")
+        git(self.seed, "commit", "-q", "-m", "удален бриф")
+        git(self.seed, "push", "-q", "origin", "HEAD:main")
+        res = cia.publish(self.chan, ECH, self.base, rules=lambda *a: True)
+        self.assertEqual((res["conflict"], res["pushed"]), (1, 0))
+        self.assertFalse(self.remote_has("content/acme/plan.tsv"))
+        base = git(self.chan, "rev-parse", "HEAD").stdout.strip()
+        fresh = PLAN.replace(H64, "c" * 64)
+        cia.apply(self.chan, resp(("acme", {"brief-public.md": tca.BRIEF, "plan.tsv": fresh})))
+        res = cia.publish(self.chan, ECH, base, rules=lambda *a: True)
+        self.assertEqual((res["conflict"], res["pushed"]), (0, 1))
+        self.assertEqual(self.remote_text("content/acme/plan.tsv"), fresh)
+
+    def test_removed_client_folder_is_not_recreated(self):
+        """Удаление данных клиента (приемка PR 1094, З2): выгрузка, начатая до удаления, папку не возвращает."""
+        cia.apply(self.chan, resp(("acme", {"brief-public.md": NO_PRICE_BRIEF, "plan.tsv": PLAN}),
+                                  ("beta", {"brief-public.md": tca.BRIEF.replace("acme", "beta")})))
+        git(self.seed, "rm", "-rq", "content/acme")
+        git(self.seed, "commit", "-q", "-m", "удален клиент")
+        git(self.seed, "push", "-q", "origin", "HEAD:main")
+        res = cia.publish(self.chan, ECH, self.base, rules=lambda *a: True)
+        self.assertEqual((res["conflict"], res["accepted"], res["pushed"]), (1, 1, 1))
+        self.assertFalse(self.remote_has("content/acme"))
+        self.assertTrue(self.remote_has("content/beta/brief-public.md"))
 
     def test_conflict_with_human_edit_skips_only_that_client(self):
         cia.apply(self.chan, resp(("acme", {"brief-public.md": NO_PRICE_BRIEF}),

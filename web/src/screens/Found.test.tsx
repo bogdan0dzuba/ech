@@ -224,6 +224,12 @@ describe("Connect: «Что мы нашли» после пробы, перед 
       </ApiProvider>,
     );
   }
+  it("под карточкой следующий шаг по подключениям из сеанса", async () => {
+    await open(probe());
+    expect(await screen.findByRole("heading", { name: "Следующий шаг" })).toBeTruthy();
+    expect(screen.getByText(/Подключите Яндекс на экране «Подключения»/)).toBeTruthy();
+  });
+
   it("карточка есть и стоит перед выбором движка", async () => {
     await open(probe({ engine: "unknown" }));
     const card = await screen.findByRole("heading", { name: "Что мы нашли" });

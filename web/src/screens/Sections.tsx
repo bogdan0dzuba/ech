@@ -51,13 +51,13 @@ export function ArticlesSection() {
     return <Navigate replace to={{ pathname: "/published", search: params.toString(), hash: loc.hash }} />;
   }
   if (strategy) return <div className="stack"><Link to="/articles">К статьям</Link><Outlet /></div>;
-  const selected = published ? "published" : "work";
+  const selected = published ? "published" : params.get("section") === "drafts" ? "drafts" : "work";
   return (
     <div className="stack-lg">
       <PageHead title="Статьи"><Link className="btn sm" to="/strategy">План месяца</Link></PageHead>
       <ScrollTabs label="Раздел статей" idPrefix="articles-section" controls="articles-panel"
-        value={selected} items={[{ id: "work", label: "В работе" }, { id: "published", label: "Опубликованы" }]}
-        onChange={(id) => { if (id !== selected) navigate(id === "work" ? "/articles" : "/published"); }} />
+        value={selected} items={[{ id: "work", label: "В работе" }, { id: "drafts", label: "Черновики" }, { id: "published", label: "Опубликованы" }]}
+        onChange={(id) => { if (id !== selected) navigate(id === "work" ? "/articles" : id === "drafts" ? "/articles?section=drafts" : "/published"); }} />
       <InTabs.Provider value={true}>
         <div id="articles-panel" role="tabpanel" aria-labelledby={`articles-section-${selected}`} className="stack">
           <Outlet />

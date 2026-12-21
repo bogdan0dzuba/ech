@@ -28,6 +28,7 @@ from sqlalchemy.orm import Session
 
 from echo_api import client_stage as stage_mod
 from echo_api import service_hold, strategy_steps
+from echo_api import strategy_service as svc
 from echo_api import topics_input as tin
 from echo_api.models import Article, Client, Connection, Publication, ServicePackage, Site
 from echo_api.publishing.base import PAGE_WAIT_PREFIXES
@@ -44,7 +45,7 @@ TITLES = {
     "package": "Пакет назначен",
     "strategy": "Стратегия готова",
     "plan": "План месяца согласован",
-    "handoff": "План готов к передаче в подготовку статей",
+    "handoff": "План передан в подготовку статей",
     "articles": "Статьи подготовлены",
     "publish_channel": "Публикация на сайт подключена",
     "published": "Статьи выходят на сайте",
@@ -318,7 +319,7 @@ def build(db: Session, client: Client, info: dict | None = None, publish: dict |
         _from_strategy("package", st["tariff"]),
         _strategy(st),
         _from_strategy("plan", st["plan"]),
-        _handoff(db, client, st["ymyl"]),
+        _handoff(db, client, st["ymyl"], view["plan_topics"]),
         _articles(counts),
         _publish_channel(has_site, publish),
         _published(counts, client.publishing_paused_role if client.publishing_paused_at is not None else None),
@@ -330,9 +331,11 @@ def build(db: Session, client: Client, info: dict | None = None, publish: dict |
             "codes": _codes(db, cid, steps, view, counts)}
 
 
-def _handoff(db: Session, client: Client, ymyl: dict) -> dict:
-    """Передача плана в подготовку статей: шаг передачи готов (strategy_steps) и канал входа в ech-content не
-    закрыт для клиента (коды topics_input.preview, те же, что у content-input)."""
+def _handoff(db: Session, client: Client, ymyl: dict, plan_topics: list) -> dict:
+    """Готовность к передаче (шаг `ymyl` в strategy_steps, канал входа не закрыт: коды topics_input.preview, те же, что
+    у content-input) и подтвержденная передача (`plan_handed_at`) различаются: шаг сделан только после подтверждения.
+    Допуск проверяется и после передачи. Частичный план (`topics_dropped`) остается за командой, даже если подходящие
+    темы уже переданы и клиент видит «План передан»."""
     if not ymyl["done"]:
         return _from_strategy("handoff", ymyl)
     blocked = tin.preview(db, client)["blocked"]
@@ -342,7 +345,16 @@ def _handoff(db: Session, client: Client, ymyl: dict) -> dict:
                 "slug_random": "У клиента случайное имя папки: переименуйте клиента вручную, иначе вход не выдается.",
                 }.get(blocked["code"], "Канал входа для подготовки статей закрыт: %s." % blocked["code"])
         return _step("handoff", False, "input_" + blocked["code"], "team", text)
-    return _step("handoff", True, "ok", text=ymyl["text"])
+    if not plan_topics:
+        return _step("handoff", True, "not_required", text=ymyl["text"])
+    plan = svc.approved_plan(db, client.id)
+    handed = svc.plan_handed_at(db, client.id, plan["plan_sha"]) if plan["status"] == "ok" else None
+    if handed is None:
+        return _step("handoff", False, "awaiting_delivery", "system",
+                     "План готов. Ждем подтверждения передачи. Если оно не приходит, проверьте канал входа и не лежит "
+                     "ли в ech-content ручной plan.tsv без отметки: такой файл не перезаписывается и не "
+                     "подтверждается.")
+    return _step("handoff", True, "ok", text="План передан в подготовку статей.", at=handed)
 
 
 def _codes(db: Session, cid, steps: list[dict], view: dict, counts: dict) -> dict:

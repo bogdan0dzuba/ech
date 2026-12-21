@@ -163,7 +163,8 @@ class Outgoing:
     markdown_mismatch: bool = False
 
     def __post_init__(self):
-        if not KEY_RE.match(self.key) or not CHANNEL_RE.match(self.channel):
+        # Threads разрешен только для изолированного контракта адаптера. Реестр импорта остается закрытым.
+        if not KEY_RE.match(self.key) or not (CHANNEL_RE.match(self.channel) or self.channel == "threads"):
             raise ValueError("неверный ключ или канал")
 
 

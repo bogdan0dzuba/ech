@@ -1,18 +1,42 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { useSearchParams } from "react-router-dom";
 import { useApi } from "../api/context";
+import { activeProject, subscribeActiveProject } from "../api/project";
 import { ApiRequestError, type ThreadsConnection } from "../api/types";
 import { useMe } from "../auth/session";
 import { errorText } from "../errors";
 import { isOwner } from "../roles";
-import { Badge, Banner, toast } from "../ui/kit";
+import { Badge, Banner } from "../ui/kit";
+
+const RETURN_KEY = "echo.threads.return.v1";
+const RETURN_TTL = 15 * 60 * 1000;
+
+function rememberThreads(project: string) {
+  try {
+    sessionStorage.setItem(RETURN_KEY, JSON.stringify({ project, at: Date.now() }));
+  } catch { /* Без хранилища результат проверяется вручную. */ }
+}
+
+function takeThreads(project: string): boolean {
+  try {
+    const raw = sessionStorage.getItem(RETURN_KEY);
+    sessionStorage.removeItem(RETURN_KEY);
+    if (!raw) return false;
+    const value = JSON.parse(raw) as { project?: unknown; at?: unknown };
+    return value.project === project && typeof value.at === "number" && Date.now() >= value.at && Date.now() - value.at <= RETURN_TTL;
+  } catch { return false; }
+}
 
 /** Управление доступом к Threads в текущем проекте. */
 export function ThreadsAccess() {
-  return isOwner(useMe()) ? <OwnerThreadsAccess /> : null;
+  const me = useMe();
+  const project = useSyncExternalStore(subscribeActiveProject, activeProject, activeProject);
+  return isOwner(me) && !me.support && project === me.client.id
+    ? <OwnerThreadsAccess key={project} project={project} />
+    : null;
 }
 
-function OwnerThreadsAccess() {
+function OwnerThreadsAccess({ project }: { project: string }) {
   const api = useApi();
   const [params, setParams] = useSearchParams();
   const [state, setState] = useState<ThreadsConnection | null>(null);
@@ -20,50 +44,81 @@ function OwnerThreadsAccess() {
   const [notice, setNotice] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [confirm, setConfirm] = useState(false);
+  const alive = useRef(false);
+  const returning = useRef<"connected" | "error" | null>(null);
+
+  function current() { return alive.current && activeProject() === project; }
 
   useEffect(() => {
-    let alive = true;
-    api.getThreadsConnection().then(
-      (value) => { if (alive) setState(value); },
-      (e: unknown) => { if (alive) setError(errorText(e)); },
-    );
-    return () => { alive = false; };
-  }, [api]);
+    alive.current = true;
+    if (current()) {
+      api.getThreadsConnection().then(
+        (value) => {
+          if (!current()) return;
+          setState(value);
+          if (returning.current === "connected") {
+            setNotice(value.connected && value.status === "connected"
+              ? "Threads подключен. Проверьте состояние ниже."
+              : "Подключение Threads не подтверждено. Проверьте состояние ниже.");
+          }
+        },
+        (e: unknown) => { if (current()) setError(errorText(e)); },
+      );
+    }
+    return () => { alive.current = false; };
+  }, [api, project]);
 
   useEffect(() => {
     const result = params.get("threads");
-    if (result !== "connected" && result !== "error") return;
-    setNotice(result === "connected" ? "Threads подключен. Проверьте состояние ниже." : "Не удалось подключить Threads. Попробуйте еще раз.");
+    if (result === null || !current()) return;
+    const valid = takeThreads(project);
+    if (result === "error") setNotice("Не удалось подключить Threads. Попробуйте еще раз.");
+    else if (result === "connected" && valid) {
+      returning.current = "connected";
+      // Ответ GET мог прийти раньше обработки параметра.
+      if (state) setNotice(state.connected && state.status === "connected"
+        ? "Threads подключен. Проверьте состояние ниже."
+        : "Подключение Threads не подтверждено. Проверьте состояние ниже.");
+    }
     const rest = new URLSearchParams(params);
     rest.delete("threads");
     setParams(rest, { replace: true });
-  }, [params, setParams]);
+  }, [params, setParams, project, state]);
 
   async function connect() {
+    if (!current() || busy) return;
     setBusy(true);
     setError(null);
+    setNotice(null);
     try {
-      window.location.assign(await api.startThreadsConnect());
+      const url = await api.startThreadsConnect();
+      if (!current()) return;
+      rememberThreads(project);
+      window.location.assign(url);
     } catch (e) {
-      setError(e instanceof ApiRequestError && e.status === 503 ? "Подключение Threads сейчас недоступно. Попробуйте позже." : errorText(e));
+      if (current()) setError(e instanceof ApiRequestError && e.status === 503 ? "Подключение Threads сейчас недоступно. Попробуйте позже." : errorText(e));
     } finally {
-      setBusy(false);
+      if (current()) setBusy(false);
     }
   }
 
   async function disconnect() {
+    if (!current() || busy) return;
     setBusy(true);
     setError(null);
+    setNotice(null);
     try {
       await api.disconnectThreads();
+      if (!current()) return;
       setConfirm(false);
       setState((previous) => previous && { ...previous, connected: false, status: "disconnected", username: null });
-      toast("Доступ к Threads отключен у нас");
-      setState(await api.getThreadsConnection());
+      setNotice("Доступ к Threads отключен у нас.");
+      const value = await api.getThreadsConnection();
+      if (current()) setState(value);
     } catch (e) {
-      setError(errorText(e));
+      if (current()) setError(errorText(e));
     } finally {
-      setBusy(false);
+      if (current()) setBusy(false);
     }
   }
 

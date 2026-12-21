@@ -13,6 +13,7 @@ import { Banner, ErrorState, LoadingBlock, PageHead, toast } from "../ui/kit";
 import Brief from "./Brief";
 import BriefPublicCard from "./BriefPublicCard";
 import CompanyDraftDownload from "./CompanyDraftDownload";
+import { Group, Row } from "./SettingRows";
 import { draftErrorText, useCompanyDraft, type SaveStatus } from "./companyProfile/useCompanyDraft";
 import "../styles/company.css";
 
@@ -323,7 +324,7 @@ function Question({ q, edit, readOnly }: { q: CompanyQuestion; edit: Edit; readO
 function SensitiveBlock({ groups, edit, readOnly, fresh }: { groups: ReturnType<typeof layout>["sensitive"]; edit: Edit; readOnly: boolean; fresh: ReadonlySet<string> }) {
   return (
     <Section title="Цены, цифры и обещания">
-      <p className="small muted">Оставьте только то, что можно использовать в статьях. Уберите чужие примеры, устаревшие суммы и условия партнерских программ, если они не относятся к вашим услугам.</p>
+      <p className="small muted">Это попадет в статьи. Уберите чужие примеры, старые суммы и условия партнеров.</p>
       <div className="stack">
         {groups.map(({ field, items }) => (
           <div className="cp-field" key={field.id}>
@@ -490,6 +491,10 @@ export function CompanyProfileForm({ draft, view, mode, onConfirmed, onLater }: 
   const status = analysisLine(view.analysis);
   const extraUnseen = !extraOpen && extraHasItems(view);
   const dirtyNow = draft.dirty() || draft.saveStatus === "saving";
+  // Все подтверждено: в настройках вместо длинной формы сводка. Пока она на экране, менять и подтверждать нечего; новое
+  // с сайта или пустое обязательное поле сразу открывают форму, поэтому непросмотренное подтвердить нельзя.
+  const [opened, setOpened] = useState(false);
+  const folded = mode === "settings" && !opened && !view.needs_confirm && !dirtyNow && view.required_missing.length === 0;
   const canConfirm = mode === "wizard" || view.needs_confirm || dirtyNow;
   const outcomeRef = useRef<HTMLDivElement>(null);
 
@@ -509,6 +514,7 @@ export function CompanyProfileForm({ draft, view, mode, onConfirmed, onLater }: 
     setBusy(true);
     setOutcome(null);
     setChanged(null);
+    setOpened(true); // итог подтверждения показан в форме: не сворачиваем ее под рукой
     const res = await draft.confirm(seenFields(view, extraOpen));
     setBusy(false);
     if (res.kind === "ok") {
@@ -577,16 +583,16 @@ export function CompanyProfileForm({ draft, view, mode, onConfirmed, onLater }: 
               onClick={() => void refresh()}>
               {refreshing || status.running ? "Изучаем сайт…" : "Заполнить с сайта"}
             </button>
-            <span className="small muted">Новые сведения появятся как предложения. Ваши ответы сохранятся.</span>
+            <span className="small muted">Ваши ответы сохранятся.</span>
           </div>}
           <div id="company-brief" tabIndex={-1}>
             <BriefPublicCard compact key={me.client.id} version={version} dirty={dirtyNow || busy} onBusy={setApproving} />
           </div>
         </>}
-        <div className={`cp-status ${status.tone}`} role="status" aria-live="polite">
+        {(!folded || status.running || status.tone === "warn") && <div className={`cp-status ${status.tone}`} role="status" aria-live="polite">
           {status.running && <span className="cp-spin" aria-hidden="true" />}
           <span>{status.text}.</span>
-        </div>
+        </div>}
         {refreshNote && <p className="small muted" role="status">{refreshNote}.</p>}
         {draft.startNote && <Banner kind="warn">{draft.startNote}</Banner>}
         {mode === "settings" && view.changes_pending > 0 && !showChanges && (
@@ -602,6 +608,7 @@ export function CompanyProfileForm({ draft, view, mode, onConfirmed, onLater }: 
 
       {showChanges && <ChangesList draft={draft} readOnly={readOnly} onClose={() => setShowChanges(false)} />}
 
+      {folded ? <CompanySummary view={view} onEdit={readOnly ? undefined : () => setOpened(true)} /> : <>
       <Section title="Главное">
         <div className="stack-lg">
           {lay.main.map((f) => (
@@ -612,7 +619,7 @@ export function CompanyProfileForm({ draft, view, mode, onConfirmed, onLater }: 
 
       {view.questions.length > 0 && (
         <Section title={`Несколько вопросов (${view.questions.length})`}>
-          <p className="small muted">Выберите подходящее нажатием. Писать текст не обязательно.</p>
+          {mode === "wizard" && <p className="small muted">Выберите подходящее нажатием. Писать текст не обязательно.</p>}
           <div className="cp-qs">
             {view.questions.map((q) => (
               <Question key={q.id} q={q} edit={edit} readOnly={readOnly} />
@@ -673,6 +680,22 @@ export function CompanyProfileForm({ draft, view, mode, onConfirmed, onLater }: 
           </span>
         </div>
       </div>
+      </>}
+    </div>
+  );
+}
+
+/** Подтвержденные сведения строками. */
+function CompanySummary({ view, onEdit }: { view: CompanyProfileState; onEdit?: () => void }) {
+  return (
+    <div className="set set-long">
+      <Group title="Сведения для статей">
+        {view.fields.map((f) => (
+          <Row key={f.id} id={`company-${f.id}`} title={fieldLabel(f.id)}
+            value={f.items.length ? <span className="set-clip">{f.items.map((i) => i.text).join(", ")}</span> : "Не заполнено"} />
+        ))}
+      </Group>
+      {onEdit && <div className="row"><button type="button" className="btn" onClick={onEdit}>Изменить сведения</button></div>}
     </div>
   );
 }

@@ -56,7 +56,7 @@ describe("«О компании»: экран и шаг мастера (реше
   it("выключатель не включен для клиента: прежняя анкета с разделами", async () => {
     setup("off");
     expect(await screen.findByRole("heading", { name: "О компании", level: 2 }, SLOW)).toBeTruthy();
-    expect(await screen.findAllByRole("button", { name: "Сохранить раздел" })).not.toHaveLength(0);
+    expect(await screen.findAllByRole("button", { name: "Сохранить" })).not.toHaveLength(0);
   });
 
   it("шаг мастера: тексты раздела 6.1, состояние изучения, одна основная кнопка и «Дополнить позже»", async () => {
@@ -235,6 +235,12 @@ describe("«О компании»: экран и шаг мастера (реше
 
   it("настройки: «Подтвердить изменения» неактивна без изменений, предложения с сайта принимаются", async () => {
     setup("changes");
+    // все подтверждено: вместо формы сводка, подтверждать нечего
+    const edit = await screen.findByRole("button", { name: "Изменить сведения" });
+    expect(document.querySelector('[data-setting="company-services"]')!.textContent).toContain("Монтаж приточной вентиляции");
+    expect(screen.queryByRole("button", { name: "Подтвердить изменения" })).toBeNull();
+    expect(screen.queryByRole("heading", { name: "Главное" })).toBeNull();
+    await userEvent.click(edit);
     const btn = await screen.findByRole("button", { name: "Подтвердить изменения" });
     expect((btn as HTMLButtonElement).disabled).toBe(true);
     expect(screen.getByText(/На сайте нашли изменения: 2/)).toBeTruthy();
@@ -283,6 +289,7 @@ describe("«О компании»: экран и шаг мастера (реше
     });
     await userEvent.click(await screen.findByRole("button", { name: "Посмотреть" }, SLOW));
     expect(await screen.findByRole("button", { name: "Принять: Шумоглушение вентиляции" })).toBeTruthy();
+    await userEvent.click(await screen.findByRole("button", { name: "Изменить сведения" }));
     await userEvent.click(screen.getByRole("button", { name: "Узнаваемость компании" }));
     await waitFor(() => expect(screen.queryByRole("button", { name: "Принять: Шумоглушение вентиляции" })).toBeNull(), SLOW);
     expect(screen.getByRole("button", { name: "Принять: Монтаж от 8 000 руб за точку" })).toBeTruthy();

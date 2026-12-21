@@ -68,7 +68,7 @@ describe("Мои сайты", () => {
 
     it("открывает обзор выбранного сайта", async () => {
       mount(fixture(10, role));
-      const card = await screen.findByRole("article", { name: "Сайт Общий" });
+      const card = await screen.findByRole("article", { name: "Сайт shared.ru" });
       await userEvent.click(within(card).getByRole("button", { name: "Открыть обзор" }));
       await waitFor(() => expect(screen.getByTestId("path").textContent).toBe(path));
       expect(activeProject()).toBe("p2");
@@ -80,7 +80,7 @@ describe("Мои сайты", () => {
     const team: Project = { ...next, role: "team_viewer", team_shared: true };
     api.listProjects.mockResolvedValueOnce({ projects: [own, shared, team], current: own.id, limit: 10 });
     mount(api, "/sites");
-    const card = await screen.findByRole("article", { name: "Сайт Новый" });
+    const card = await screen.findByRole("article", { name: "Сайт new.ru" });
     expect(screen.getAllByRole("article")[0]).toBe(card);
     await userEvent.click(within(card).getByRole("button", { name: "Открыть обзор" }));
     expect(await screen.findByText("Обзор p3")).toBeTruthy();
@@ -111,12 +111,24 @@ describe("Мои сайты", () => {
 
   it("разделяет владельцев и участников и показывает предел сервера", async () => {
     mount(fixture(1));
-    expect(await screen.findByText(/Сайтов в собственности: 1 из 1/)).toBeTruthy();
-    expect(within(screen.getByRole("article", { name: "Сайт Первый" })).getByText("Продвижение подключено")).toBeTruthy();
-    const card = screen.getByRole("article", { name: "Сайт Общий" });
-    expect(within(card).getByText("Вы участник")).toBeTruthy();
-    expect(within(card).queryByText("Работы приостановлены")).toBeNull();
+    expect(await screen.findByText(/Своих сайтов: 1 из 1/)).toBeTruthy();
+    expect(within(screen.getByRole("article", { name: "Сайт example.ru" })).getByText(/Продвижение подключено/)).toBeTruthy();
+    const card = screen.getByRole("article", { name: "Сайт shared.ru" });
+    expect(screen.getByRole("heading", { name: "Вы участник" })).toBeTruthy();
+    expect(within(card).queryByText(/Работы приостановлены/)).toBeNull();
     expect((screen.getByRole("button", { name: "Добавить сайт" }) as HTMLButtonElement).disabled).toBe(true);
+  });
+
+  it("крупно адрес сайта; имя проекта только у двойников и там, где адреса нет", async () => {
+    const api = fixture();
+    const twins = [own, { ...next, site_url: "https://www.example.ru/blog" }, shared, { ...shared, id: "p4", name: "Без адреса", site_url: null }];
+    api.listProjects.mockResolvedValueOnce({ projects: twins, current: own.id, limit: 10 });
+    mount(api);
+    const [first, second] = await screen.findAllByRole("article", { name: "Сайт example.ru" });
+    expect(within(first).getByText(/Первый/)).toBeTruthy();
+    expect(within(second).getByText(/Новый/)).toBeTruthy();
+    expect(within(screen.getByRole("article", { name: "Сайт shared.ru" })).queryByText(/Общий/)).toBeNull();
+    expect(within(screen.getByRole("article", { name: "Сайт Без адреса" })).getByText("Адрес не указан")).toBeTruthy();
   });
 
   it("создает сайт существующим методом и выбирает новую вкладку", async () => {
@@ -140,7 +152,7 @@ describe("Мои сайты", () => {
     await userEvent.click(screen.getByRole("button", { name: "Создать сайт" }));
     await userEvent.click(screen.getByRole("button", { name: "Открыть карточку сайта" }));
     await waitFor(() => expect(api.selectProject).toHaveBeenCalledWith("p2"));
-    await waitFor(() => expect(document.activeElement).toBe(screen.getByRole("article", { name: "Сайт Общий" })));
+    await waitFor(() => expect(document.activeElement).toBe(screen.getByRole("article", { name: "Сайт shared.ru" })));
     expect(api.createProject).not.toHaveBeenCalled();
   });
 
@@ -159,7 +171,7 @@ describe("Мои сайты", () => {
   it("переключает выбранный сайт через сессию и сохраняет выбор вкладки", async () => {
     const api = fixture();
     mount(api);
-    const card = await screen.findByRole("article", { name: "Сайт Общий" });
+    const card = await screen.findByRole("article", { name: "Сайт shared.ru" });
     await userEvent.click(within(card).getByRole("button", { name: "Открыть обзор" }));
     await waitFor(() => expect(api.selectProject).toHaveBeenCalledWith("p2"));
     await waitFor(() => expect(activeProject()).toBe("p2"));
@@ -170,7 +182,7 @@ describe("Мои сайты", () => {
     const api = fixture();
     api.listProjects.mockResolvedValueOnce({ projects: [{ ...own, promotion: undefined }, shared], current: own.id, limit: 10 });
     mount(api);
-    expect(await screen.findByText("Нет данных о продвижении")).toBeTruthy();
+    expect(await screen.findByText(/Нет данных о продвижении/)).toBeTruthy();
   });
 
   it("скрывает список и не запрашивает проекты в режиме поддержки", async () => {

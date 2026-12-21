@@ -16,5 +16,5 @@ Issue #1207, родительская задача #1206. Модуль `access_s
 Проверка без сети
 
 ```sh
-PYTHONPATH=app python3 -m unittest discover -s tests -p 'test_access_setup*.py' -v
+PYTHONPATH=app python3 -m unittest discover -s app/tests -p 'test_access_setup*.py' -v
 ```

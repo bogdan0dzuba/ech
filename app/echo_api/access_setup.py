@@ -88,6 +88,8 @@ def plan_setup(snapshot: Snapshot, now: float, max_age: float = 300, *, allow_ga
         if snapshot.installed_ids:
             raise SetupError("unresolved_installed_resource")
         ops = (Operation("create"), Operation("install"))
+    elif any(i != ids[0] for i in snapshot.installed_ids):
+        raise SetupError("conflicting_installation")
     elif ids[0] not in snapshot.installed_ids:
         if snapshot.installed_ids:
             raise SetupError("conflicting_installation")
@@ -119,10 +121,40 @@ class Journal(Protocol):
     def record(self, key: str, state: str, result: str | None = None) -> None: ...
 
 
+_SEAL = object()
+
+
+class Permit:
+    """Краткоживущее разрешение конкретного этапа внутри исполнителя."""
+
+    def __init__(self, seal, plan, action, resource, expires_at):
+        if seal is not _SEAL:
+            raise SetupError("consent_required")
+        self._seal = seal
+        self.plan = plan
+        self.action = action
+        self.resource = resource
+        self.expires_at = expires_at
+        self.used = False
+
+    def consume(self, context, provider, action, resource, now):
+        if (
+            self._seal is not _SEAL
+            or self.used
+            or now >= self.expires_at
+            or self.plan.context != context
+            or self.plan.provider != provider
+            or self.action != action
+            or self.resource != resource
+        ):
+            raise SetupError("consent_required")
+        self.used = True
+
+
 class SetupPort(Protocol):
     def discover(self, context: Context, provider: str) -> Snapshot: ...
-    def create(self, context: Context, provider: str, idempotency_key: str) -> str: ...
-    def install(self, context: Context, provider: str, resource_id: str, idempotency_key: str) -> str:
+    def create(self, context: Context, provider: str, idempotency_key: str, permit: Permit) -> str: ...
+    def install(self, context: Context, provider: str, resource_id: str, idempotency_key: str, permit: Permit) -> str:
         """Return opaque backup receipt after conditional installation."""
         ...
 
@@ -163,14 +195,18 @@ def execute_setup(
         resource = next((o.resource_id for o in plan.operations if o.resource_id), None)
         for op in plan.operations:
             if op.action == "create":
-                resource = port.create(plan.context, plan.provider, key + ":create")
+                journal.record(key, "creating")
+                permit = Permit(_SEAL, plan, "create", None, consent.expires_at)
+                resource = port.create(plan.context, plan.provider, key + ":create", permit)
                 if not resource:
                     raise SetupError("invalid_resource")
                 journal.record(key, "created", resource)
             elif op.action == "install":
                 if not resource:
                     raise SetupError("invalid_resource")
-                receipt = port.install(plan.context, plan.provider, resource, key + ":install")
+                journal.record(key, "installing", resource)
+                permit = Permit(_SEAL, plan, "install", resource, consent.expires_at)
+                receipt = port.install(plan.context, plan.provider, resource, key + ":install", permit)
                 if not receipt:
                     raise SetupError("backup_required")
                 journal.record(key, "installed", receipt)

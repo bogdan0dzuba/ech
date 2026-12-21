@@ -5,9 +5,10 @@
 """
 
 import re
+import time
 from dataclasses import dataclass, field
 
-from echo_api.access_setup import Context, SetupError, _site
+from echo_api.access_setup import Context, Permit, SetupError, _site
 
 
 @dataclass(frozen=True)
@@ -33,14 +34,19 @@ class CreationApi:
         # request(method, url, headers, body) -> decoded JSON; no automatic retries.
         self.request = request
 
-    def metrika(self, context, grant, name):
+    def metrika(self, context, grant, name, permit=None):
         _require(grant, context, "metrika:write")
+        if not isinstance(permit, Permit):
+            raise SetupError("consent_required")
+        permit.consume(context, "metrika", "create", None, time.time())
+        if dict(permit.plan.context.settings).get("name") != name:
+            raise SetupError("consent_required")
         host = _site(context.site_url)
         data = self.request(
             "POST",
             "https://api-metrika.yandex.net/management/v1/counters",
             {"Authorization": "OAuth " + grant.token},
-            {"counter": {"name": name, "site": host}},
+            {"counter": {"name": name, "site2": {"site": host}}},
         )
         return _id(str((data.get("counter") or {}).get("id") or ""))
 

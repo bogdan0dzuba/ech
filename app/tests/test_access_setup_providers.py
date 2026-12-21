@@ -1,13 +1,13 @@
 import unittest
 from dataclasses import replace
 
-from echo_api.access_setup import Context, SetupError
+from echo_api.access_setup import _SEAL, Context, Permit, Plan, SetupError
 from echo_api.access_setup_providers import CreationApi, Grant
 
 
 class CreationTests(unittest.TestCase):
     def setUp(self):
-        self.context = Context("a", "https://example.org/", "c", "1")
+        self.context = Context("a", "https://example.org/", "c", "1", (("name", "Site"),))
         self.calls = []
 
         def request(*args):
@@ -28,7 +28,13 @@ class CreationTests(unittest.TestCase):
         with self.assertRaises(SetupError):
             self.api.metrika(replace(self.context, client_id="b"), grant, "Site")
         self.assertEqual(self.calls, [])
-        self.assertEqual(self.api.metrika(self.context, grant, "Site"), "123")
+        with self.assertRaises(SetupError):
+            self.api.metrika(self.context, grant, "Site")
+        permit = Permit(_SEAL, Plan(self.context, "metrika", ()), "create", None, 10**12)
+        self.assertEqual(self.api.metrika(self.context, grant, "Site", permit), "123")
+        self.assertEqual(self.calls[0][3]["counter"]["site2"], {"site": "example.org"})
+        with self.assertRaises(SetupError):
+            self.api.metrika(self.context, grant, "Site", permit)
 
     def test_ga4(self):
         grant = Grant(self.context, "secret", frozenset({"https://www.googleapis.com/auth/analytics.edit"}))

@@ -1,10 +1,11 @@
 """Подготовка тегов и условная установка через порт CMS с резервированием."""
 
 import re
+import time
 from hashlib import sha256
 from typing import Protocol
 
-from echo_api.access_setup import Context, SetupError
+from echo_api.access_setup import Context, Permit, SetupError
 
 
 def digest(content: str) -> str:
@@ -46,7 +47,10 @@ class TagInstaller:
     def __init__(self, store: CmsStore):
         self.store = store
 
-    def install(self, context, provider, resource):
+    def install(self, context, provider, resource, permit=None):
+        if not isinstance(permit, Permit):
+            raise SetupError("consent_required")
+        permit.consume(context, provider, "install", resource, time.time())
         tag = render_tag(provider, resource)
         original = self.store.read(context)
         # Консервативно остановиться при любых признаках существующего тега.

@@ -1,6 +1,6 @@
 import unittest
 
-from echo_api.access_setup import Context, SetupError
+from echo_api.access_setup import _SEAL, Context, Permit, Plan, SetupError
 from echo_api.access_setup_install import TagInstaller, digest, render_tag
 
 
@@ -32,17 +32,20 @@ class InstallTests(unittest.TestCase):
         self.store = Store()
         self.installer = TagInstaller(self.store)
 
+    def permit(self, provider, resource):
+        return Permit(_SEAL, Plan(self.context, provider, ()), "install", resource, 10**12)
+
     def test_install_duplicate_and_rollback(self):
         original = self.store.content
-        receipt = self.installer.install(self.context, "metrika", "123")
+        receipt = self.installer.install(self.context, "metrika", "123", self.permit("metrika", "123"))
         self.assertIn("ym(123", self.store.content)
         with self.assertRaisesRegex(SetupError, "existing_tag"):
-            self.installer.install(self.context, "metrika", "123")
+            self.installer.install(self.context, "metrika", "123", self.permit("metrika", "123"))
         self.assertTrue(self.installer.rollback(self.context, receipt))
         self.assertEqual(self.store.content, original)
 
     def test_rollback_preserves_later_edits(self):
-        receipt = self.installer.install(self.context, "ga4", "G-ABC123")
+        receipt = self.installer.install(self.context, "ga4", "G-ABC123", self.permit("ga4", "G-ABC123"))
         self.store.content += "changed"
         self.assertFalse(self.installer.rollback(self.context, receipt))
         self.assertTrue(self.store.content.endswith("changed"))
@@ -52,4 +55,18 @@ class InstallTests(unittest.TestCase):
             render_tag("ga4", 'G-ABC"')
         self.store.content = "<body></body>"
         with self.assertRaisesRegex(SetupError, "unsupported_template"):
-            self.installer.install(self.context, "ga4", "G-ABC123")
+            self.installer.install(self.context, "ga4", "G-ABC123", self.permit("ga4", "G-ABC123"))
+
+
+def test_install_requires_matching_permit():
+    import pytest
+
+    context = Context("a", "https://example.org/", "c", "1")
+    store = Store()
+    installer = TagInstaller(store)
+    with pytest.raises(SetupError):
+        installer.install(context, "metrika", "123")
+    permit = Permit(_SEAL, Plan(context, "metrika", ()), "install", "456", 10**12)
+    with pytest.raises(SetupError):
+        installer.install(context, "metrika", "123", permit)
+    assert store.backups == {}

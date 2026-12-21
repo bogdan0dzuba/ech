@@ -39,11 +39,11 @@ class Port:
     def discover(self, context, provider):
         return self.snapshot
 
-    def create(self, context, provider, key):
+    def create(self, context, provider, key, permit):
         self.calls.append("create")
         return "123"
 
-    def install(self, context, provider, resource, key):
+    def install(self, context, provider, resource, key, permit):
         self.calls.append("install")
         if self.fail_install:
             raise TimeoutError()
@@ -141,3 +141,12 @@ class PolicyTests(unittest.TestCase):
         plan = plan_setup(snapshot, 101)
         other = replace(plan, context=replace(context, settings=(("name", "B"),)))
         self.assertNotEqual(plan_key(plan), plan_key(other))
+
+
+def test_conflicting_installed_ids():
+    import pytest
+
+    context = Context("a", "https://example.org/", "c", "1")
+    snapshot = Snapshot(context, "metrika", 100, True, ("123",), ("123", "456"))
+    with pytest.raises(SetupError, match="conflicting_installation"):
+        plan_setup(snapshot, 101)

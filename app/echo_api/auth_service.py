@@ -308,6 +308,9 @@ MERGE_RULES = {
     "site_edit_setting": BLOCK,
     "site_edit": BLOCK,
     "site_edit_event": BLOCK,
+    # настройка сайта под ключ (Issue #1207): согласие, журнал и отмена установленного на сайт
+    "site_setup": BLOCK,
+    "site_setup_op": BLOCK,
     "client_blog": BLOCK,  # поддомен блога, подтвержденный TXT-записью, и настройки (решение 90)
     "brief": BLOCK,
     "article": BLOCK,

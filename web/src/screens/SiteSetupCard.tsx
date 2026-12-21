@@ -1,0 +1,448 @@
+import { useCallback, useEffect, useRef, useState } from "react";
+import { Link } from "react-router-dom";
+import { useApi } from "../api/context";
+import type { SiteSetup, SiteSetupAction, SiteSetupOp } from "../api/types";
+import { beginConnect } from "../auth/login";
+import { useMe, useSession } from "../auth/session";
+import { CONNECTIONS_PATH } from "../connectReturn";
+import { isOwner } from "../roles";
+import { badge, codeSteps, common, consentStale, developerTask, INSTALL_REPO, missingConsent, needText, opView, pluginSteps, setupErrorText, snippet, startActions, STEPS } from "../siteSetup";
+import { Badge, Banner, fmtDate, toast } from "../ui/kit";
+import { CopyForAi } from "./CopyForAi";
+import { CopyButton } from "./ProviderGuide";
+
+const POLL_MS = 5000;
+
+type Load = { status: "loading" } | { status: "failed" } | { status: "ready"; data: SiteSetup | null };
+
+/**
+ * «Настройка сайта» в «Подключениях» (Issue #1207): что сделано, что делаем сами, что нужно от человека. Одна главная кнопка,
+ * журнал изменений с отменой. Сайт и аккаунт клиента меняет только сервер и только по показанному здесь согласию.
+ */
+export function SiteSetupCard() {
+  const api = useApi();
+  const me = useMe();
+  const { refresh } = useSession();
+  const owner = isOwner(me);
+  const [view, setView] = useState<Load>({ status: "loading" });
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const alive = useRef(true);
+  const known = useRef<string | null>(null);
+  const site = me.site ? `${me.client.id}|${me.site.url}|${me.site.engine}|${me.site.metrika_counter_id}` : null;
+
+  const accept = useCallback(
+    (data: SiteSetup | null) => {
+      if (!alive.current) return;
+      setView({ status: "ready", data });
+      // Сервер нашел счетчик или подтвердил сайт: строки «Подключений» выше берут это из /api/me.
+      const mark = data ? `${data.values.counter_id}|${data.steps.webmaster}` : null;
+      if (known.current !== null && mark !== null && known.current !== mark) void refresh();
+      known.current = mark;
+    },
+    [refresh],
+  );
+  const load = useCallback(async () => {
+    try {
+      accept(await api.getSiteSetup());
+    } catch {
+      if (alive.current) setView((v) => (v.status === "ready" ? v : { status: "failed" }));
+    }
+  }, [api, accept]);
+
+  useEffect(() => {
+    alive.current = true;
+    if (site) void load();
+    return () => {
+      alive.current = false;
+    };
+  }, [load, site]);
+
+  const data = view.status === "ready" ? view.data : null;
+  const working = data?.busy === true;
+  useEffect(() => {
+    if (!working) return;
+    const timer = setTimeout(() => void load(), POLL_MS);
+    return () => clearTimeout(timer);
+  }, [working, view, load]);
+
+  async function act(fn: () => Promise<SiteSetup | null>, done?: string) {
+    setBusy(true);
+    setError(null);
+    try {
+      accept(await fn());
+      if (done) toast(done);
+    } catch (e) {
+      if (alive.current) setError(setupErrorText(e));
+      await load();
+    } finally {
+      if (alive.current) setBusy(false);
+    }
+  }
+
+  if (!site) return null;
+  if (view.status === "loading") return null;
+  if (view.status === "failed")
+    return (
+      <section className="card stack" aria-labelledby="ss-title">
+        <h2 id="ss-title">Настройка сайта</h2>
+        <p className="small muted">Не получилось загрузить ход настройки. Остальные подключения работают.</p>
+        <div className="row">
+          <button type="button" className="btn sm" onClick={() => void load()}>
+            Повторить
+          </button>
+        </div>
+      </section>
+    );
+  if (!data) return null;
+
+  const mark = badge(data);
+  const yandex = () => void beginConnect(api, CONNECTIONS_PATH).catch((e) => setError(setupErrorText(e)));
+  const start = (add: string[]) => void act(() => api.startSiteSetup(data.offer.version, startActions(data, add)), "Начали: работаем дальше сами");
+  const check = () => void act(() => api.checkSiteSetup());
+  const choose = (id: string) =>
+    void act(async () => {
+      const s = me.site!;
+      await api.saveSite({ url: s.url, engine: s.engine, metrika_counter_id: id, webmaster_host_id: s.webmaster_host_id });
+      return api.getSiteSetup();
+    }, "Счетчик выбран");
+  const lock = busy || data.busy || !owner;
+
+  return (
+    <section className="card stack" aria-labelledby="ss-title" data-site-setup={data.status}>
+      <div className="panel-title" style={{ marginBottom: 0 }}>
+        <h2 id="ss-title">Настройка сайта</h2>
+        <Badge tone={mark.tone}>{mark.label}</Badge>
+      </div>
+      {error && <Banner kind="crit">{error}</Banner>}
+      <ol className="ss-steps" aria-label="Ход настройки">
+        {STEPS.map((step) => (
+          <li key={step.id} className={data.steps[step.id] ? "ok" : ""}>
+            <span className="ss-mark" aria-hidden="true">
+              {data.steps[step.id] ? "✓" : ""}
+            </span>
+            <span>
+              {step.title}
+              <span className="small muted">{data.steps[step.id] ? ": готово" : data.status === "done" ? "" : `: ${step.wait}`}</span>
+            </span>
+          </li>
+        ))}
+      </ol>
+      {data.held ? (
+        <Banner kind="info">Обслуживание сайта остановлено, поэтому сейчас мы ничего на нем не меняем.</Banner>
+      ) : data.status === "off" ? (
+        <StartBlock data={data} owner={owner} lock={lock} onYandex={yandex} onStart={start} />
+      ) : data.status === "expired" ? (
+        <div className="stack">
+          <p>За 30 дней настройка не завершилась, и мы перестали проверять сайт. Нажмите «Продолжить», когда будете готовы.</p>
+          {consentStale(data) && <Consent title="Список действий изменился. Нажимая «Продолжить», вы разрешаете нам:" list={common(data)} />}
+          <div className="row">
+            <button type="button" className="btn primary" disabled={lock} onClick={() => start(consentStale(data) ? common(data).map((a) => a.code) : [])}>
+              Продолжить
+            </button>
+          </div>
+        </div>
+      ) : (
+        <Active data={data} plugin={api.sitePluginUrl()} lock={lock} onYandex={yandex} onStart={start} onCheck={check} onChoose={choose} />
+      )}
+      {!owner && <p className="small muted">Запускает и отменяет настройку владелец проекта.</p>}
+      <Journal rows={data.journal} lock={lock || data.held} onUndo={(id) => void act(() => api.undoSiteSetup(id), "Отменяем изменение")} />
+      {data.status === "active" && (
+        <div className="row small" style={{ justifyContent: "space-between" }}>
+          <span className="muted">
+            {data.checked_at ? `Последняя проверка ${fmtDate(data.checked_at)}. ` : ""}Проверяем сами{data.deadline_at ? ` до ${fmtDate(data.deadline_at)}` : ""}.
+          </span>
+          {owner && (
+            <button type="button" className="btn sm ghost" disabled={lock} onClick={() => void act(() => api.stopSiteSetup(), "Настройка остановлена")}>
+              Остановить
+            </button>
+          )}
+        </div>
+      )}
+    </section>
+  );
+}
+
+/** Показанный список: кнопка рядом отправляет ровно его. */
+function Consent({ title, list }: { title: string; list: SiteSetupAction[] }) {
+  if (!list.length) return null;
+  return (
+    <div className="stack small" style={{ gap: 6 }}>
+      <b>{title}</b>
+      <ul style={{ margin: 0, paddingLeft: 18 }}>
+        {list.map((a) => (
+          <li key={a.code}>{a.text}</li>
+        ))}
+      </ul>
+    </div>
+  );
+}
+
+/** До запуска: что именно сделаем и на что человек соглашается. Запрос в репозиторий отмечается отдельно. */
+function StartBlock({ data, owner, lock, onYandex, onStart }: { data: SiteSetup; owner: boolean; lock: boolean; onYandex: () => void; onStart: (add: string[]) => void }) {
+  const [repo, setRepo] = useState(false);
+  const separate = data.offer.actions.find((a) => a.code === INSTALL_REPO);
+  const list = common(data);
+  return (
+    <div className="stack">
+      <p>Найдем счетчик и сайт в вашем Яндексе, поставим счетчик на сайт и проверим, что данные идут. Если понадобитесь вы, скажем, что сделать.</p>
+      {!data.yandex ? (
+        <>
+          <p className="small muted">Начнем с доступа к Яндексу: без него не видно ни счетчика, ни сайта в Вебмастере. Если сайт не ваш, отправьте его владельцу ссылку из карточки «Запросить доступы у клиента».</p>
+          {owner && (
+            <div className="row">
+              <button type="button" className="btn primary" disabled={lock} onClick={onYandex}>
+                Подключить Яндекс
+              </button>
+            </div>
+          )}
+        </>
+      ) : (
+        <>
+          <Consent title="Нажимая «Настроить сайт», вы разрешаете нам:" list={list} />
+          {separate && owner && (
+            <label className="row small" style={{ alignItems: "flex-start", flexWrap: "nowrap" }}>
+              <input type="checkbox" checked={repo} onChange={(e) => setRepo(e.target.checked)} />
+              <span>{separate.text}</span>
+            </label>
+          )}
+          {owner && (
+            <div className="row">
+              <button type="button" className="btn primary" disabled={lock} onClick={() => onStart([...list.map((a) => a.code), ...(repo ? [INSTALL_REPO] : [])])}>
+                Настроить сайт
+              </button>
+            </div>
+          )}
+        </>
+      )}
+    </div>
+  );
+}
+
+function Active({ data, plugin, lock, onYandex, onStart, onCheck, onChoose }: { data: SiteSetup; plugin: string; lock: boolean; onYandex: () => void; onStart: (add: string[]) => void; onCheck: () => void; onChoose: (id: string) => void }) {
+  const needs = data.needs.map((n) => ({ need: n, text: needText(n, data) }));
+  // Главная кнопка одна: у первой причины, где человек может что-то сделать; остальные причины строками ниже.
+  const main = needs.find((x) => x.text.act !== null) ?? needs[0];
+  const rest = needs.filter((x) => x !== main);
+  const extra = missingConsent(data);
+  const stale = consentStale(data); // сначала согласие на новый текст (список ниже), затем кнопки с отдельным действием
+  const [chosen, setChosen] = useState<string | null>(null);
+  const a = main?.text.act ?? null;
+  // список пуст, а действие кнопки отдельное: согласие на него это сама кнопка, прятать ее нельзя, иначе тупик
+  const startable = a?.kind === "start" && (!stale || (extra.length === 0 && Boolean(a.add)));
+  return (
+    <div className="stack">
+      {data.busy && <p role="status">Работаем с сайтом. Страница обновится сама.</p>}
+      {data.status === "done" && !main && <p>Все готово: счетчик работает, данные о посещениях идут. Дальше мы собираем их сами.</p>}
+      {data.status === "active" && !main && !data.busy && <p>Сейчас от вас ничего не нужно. Мы проверяем сайт сами и напишем здесь, если понадобится ваш шаг.</p>}
+      {main && (
+        <div className="stack ss-need" data-need={main.need.code}>
+          <h3>{main.text.title}</h3>
+          <p>{main.text.text}</p>
+          {main.text.plugin && (
+            <ol className="small" style={{ margin: 0, paddingLeft: 18 }}>
+              {pluginSteps(main.need.connected).map((x) => (
+                <li key={x}>{x}</li>
+              ))}
+            </ol>
+          )}
+          {main.text.fields && <PluginFields data={data} />}
+          {a?.kind === "choose" && (
+            <fieldset className="stack" style={{ gap: 6, border: 0, padding: 0, margin: 0 }}>
+              <legend className="sr-only">Счетчики в вашем аккаунте</legend>
+              {main.need.counters.map((c) => (
+                <label key={c.id} className="row small">
+                  <input type="radio" name="ss-counter" value={c.id} checked={chosen === c.id} onChange={() => setChosen(c.id)} /> № {c.id}, {c.name || "без названия"}
+                  {c.site ? `, ${c.site}` : ""}
+                </label>
+              ))}
+            </fieldset>
+          )}
+          {main.text.code &&
+            (a?.kind === "check" ? (
+              <CodeBlock data={data} />
+            ) : (
+              <details>
+                <summary>{main.text.plugin ? "Поставить код без плагина" : "Вставить код самому"}</summary>
+                <div className="stack" style={{ marginTop: 8 }}>
+                  <CodeBlock data={data} />
+                </div>
+              </details>
+            ))}
+          <div className="row">
+            {a?.kind === "yandex" && (
+              <button type="button" className="btn primary" disabled={lock} onClick={onYandex}>
+                {a.label}
+              </button>
+            )}
+            {a?.kind === "to" && (
+              <Link className="btn primary" to={a.to}>
+                {a.label}
+              </Link>
+            )}
+            {a?.kind === "href" && (
+              <a className="btn primary" href={a.href} target="_blank" rel="noopener noreferrer">
+                {a.label}
+              </a>
+            )}
+            {a?.kind === "plugin" && (
+              <a className="btn primary" href={plugin}>
+                {a.label}
+              </a>
+            )}
+            {a?.kind === "start" && startable && (
+              <button type="button" className="btn primary" disabled={lock} onClick={() => onStart(a.add ? [a.add] : [])}>
+                {a.label}
+              </button>
+            )}
+            {a?.kind === "choose" && (
+              <button type="button" className="btn primary" disabled={lock || !chosen} onClick={() => chosen && onChoose(chosen)}>
+                Использовать этот счетчик
+              </button>
+            )}
+            {data.status === "active" && (
+              <button type="button" className={`btn ${a?.kind === "check" && !main.text.code ? "primary" : "ghost"}`} disabled={lock} onClick={onCheck}>
+                Проверить сейчас
+              </button>
+            )}
+          </div>
+        </div>
+      )}
+      {!main && data.status === "active" && !data.busy && (
+        <div className="row">
+          <button type="button" className="btn" disabled={lock} onClick={onCheck}>
+            Проверить сейчас
+          </button>
+        </div>
+      )}
+      {rest.length > 0 && (
+        <div className="stack small" style={{ gap: 6 }}>
+          <b>Затем</b>
+          <ul style={{ margin: 0, paddingLeft: 18 }}>
+            {rest.map((x) => (
+              <li key={x.need.code}>{x.text.title}</li>
+            ))}
+          </ul>
+        </div>
+      )}
+      {extra.length > 0 && (
+        <div className="stack small" style={{ gap: 6 }} data-extra-consent>
+          <Consent title={stale ? "Список действий изменился. Нажимая «Разрешить», вы разрешаете нам:" : "Можем сделать еще, если разрешите"} list={extra} />
+          <div className="row">
+            <button type="button" className="btn sm" disabled={lock} onClick={() => onStart(extra.map((x) => x.code))}>
+              Разрешить
+            </button>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+/** Значения для полей плагина: номер счетчика и код подтверждения без тега. */
+function PluginFields({ data }: { data: SiteSetup }) {
+  const rows = [
+    ["Номер счетчика Яндекс Метрики", data.values.counter_id],
+    ["Код подтверждения Яндекс Вебмастера", data.values.verification_code],
+  ].filter((r): r is [string, string] => r[1] !== null);
+  if (rows.length === 0) return null;
+  return (
+    <ul className="stack small" style={{ gap: 6, margin: 0, padding: 0, listStyle: "none" }}>
+      {rows.map(([title, value]) => (
+        <li key={title} className="row">
+          <span style={{ overflowWrap: "anywhere" }}>
+            {title}: <b className="mono">{value}</b>
+          </span>
+          <CopyButton value={value} what={title.toLowerCase()} />
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+/** Готовый код, шаги под движок сайта и задание тому, кто ведет сайт. */
+function CodeBlock({ data }: { data: SiteSetup }) {
+  const code = snippet(data);
+  const task = developerTask(data);
+  if (!code || !task) return null;
+  return (
+    <>
+      <CopyForAi text={task}>Скопируйте задание с готовым кодом и отправьте в чат с ИИ или тому, кто ведет ваш сайт. Паролей в нем нет.</CopyForAi>
+      <details>
+        <summary>Вставить код самому</summary>
+        <div className="stack" style={{ marginTop: 8 }}>
+          <ol className="small" style={{ margin: 0, paddingLeft: 18 }}>
+            {codeSteps(data.channel).map((x) => (
+              <li key={x}>{x}</li>
+            ))}
+          </ol>
+          <pre className="ai-task-text mono small">{code}</pre>
+          <div className="row">
+            <CopyButton value={code} what="код для сайта" />
+            {data.values.counter_id && <span className="small muted">Номер счетчика: {data.values.counter_id}</span>}
+          </div>
+        </div>
+      </details>
+    </>
+  );
+}
+
+function Journal({ rows, lock, onUndo }: { rows: SiteSetupOp[]; lock: boolean; onUndo: (id: string) => void }) {
+  const [asking, setAsking] = useState<string | null>(null);
+  if (rows.length === 0) return null;
+  return (
+    <details>
+      <summary>Журнал изменений ({rows.length})</summary>
+      <ul className="ss-journal">
+        {rows.map((op) => {
+          const v = opView(op);
+          return (
+            <li key={op.id} data-op={op.action}>
+              <div className="row" style={{ justifyContent: "space-between" }}>
+                <span>
+                  {v.title}
+                  {op.resource && op.action === "counter_create" ? ` № ${op.resource}` : ""}, <span className="muted small">{fmtDate(op.at)}</span>
+                </span>
+                <Badge tone={v.tone}>{v.label}</Badge>
+              </div>
+              {v.note && <p className="small muted">{v.note}</p>}
+              <div className="row small">
+                {op.url && (
+                  <a href={op.url} target="_blank" rel="noopener noreferrer">
+                    Открыть запрос
+                  </a>
+                )}
+                {op.can_undo && asking !== op.id && (
+                  <button type="button" className="btn sm ghost" disabled={lock} onClick={() => setAsking(op.id)}>
+                    Отменить изменение
+                  </button>
+                )}
+              </div>
+              {op.can_undo && asking === op.id && (
+                <div className="stack small" role="group" aria-label="Подтверждение отмены">
+                  <span>Уберем с сайта то, что поставили, и остановим настройку. Счетчик и сайт в Вебмастере останутся в вашем аккаунте.</span>
+                  <div className="row">
+                    <button
+                      type="button"
+                      className="btn sm"
+                      disabled={lock}
+                      onClick={() => {
+                        setAsking(null);
+                        onUndo(op.id);
+                      }}
+                    >
+                      Да, отменить
+                    </button>
+                    <button type="button" className="btn sm ghost" onClick={() => setAsking(null)}>
+                      Оставить
+                    </button>
+                  </div>
+                </div>
+              )}
+            </li>
+          );
+        })}
+      </ul>
+    </details>
+  );
+}

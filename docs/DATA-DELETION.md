@@ -56,6 +56,7 @@
 | Сайты, блог, пробы, план, исходный срез, индекс страниц по карте сайта, синхронизация карты сайта, IndexNow | `site`, `client_blog`, `site_probe`, `site_plan`, `site_baseline`, `site_baseline_item`, `site_index`, `site_index_page`, `wm_sync`, `indexnow_submission` | удалить |
 | Стратегия, наборы тем, отказы от тем, комментарии клиента и замены тем плана, решения человека по темам, ymyl тем | `strategy`, `strategy_topic_set`, `strategy_topic_veto`, `strategy_topic_note`, `strategy_topic_pin`, `strategy_topic_review`, `strategy_topic_ymyl` | удалить |
 | Правки сайта и их события, настройки правок | `site_edit`, `site_edit_event`, `site_edit_setting` | удалить (снимки «до» содержат текст сайта клиента) |
+| Настройка сайта под ключ: согласие, состояние, журнал | `site_setup`, `site_setup_op` | удалить; код на сайте, счетчик и сайт в Вебмастере остаются у клиента |
 
 ### В. Бриф
 | Данные | Где | Действие |

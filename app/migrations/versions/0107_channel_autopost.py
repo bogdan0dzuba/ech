@@ -4,8 +4,8 @@
 (import: анонс из репозитория статей, auto: собран сервером из вышедшей статьи). Прежний код их не читает.
 Откат: таблица и колонка удаляются, разрешения клиент дает заново.
 
-Revision ID: 0106
-Revises: 0105
+Revision ID: 0107
+Revises: 0106
 Create Date: 2026-12-21
 """
 from typing import Sequence, Union
@@ -13,8 +13,8 @@ from typing import Sequence, Union
 import sqlalchemy as sa
 from alembic import op
 
-revision: str = '0106'
-down_revision: Union[str, Sequence[str], None] = '0105'
+revision: str = '0107'
+down_revision: Union[str, Sequence[str], None] = '0106'
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
 

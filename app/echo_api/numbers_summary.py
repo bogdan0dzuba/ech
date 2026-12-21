@@ -37,7 +37,9 @@
   строка длиннее предела ops/echo-ctl (300 знаков) заменяется на `too_long`, а не роняет сводку;
 - строка `brief` (Issue #625): было ли подтверждение облачного брифа и к какой версии оно относится. `approval=none`
   не подтверждали ни разу, `current` подтверждена нынешняя версия, `stale` подтверждали прежний текст; времена
-  подтверждения, последней правки анкеты, выгрузки и согласования плана. Хешей и текста нет.
+  подтверждения, последней правки анкеты, выгрузки и согласования плана. Хешей и текста нет;
+- строка `baseline` (Issue #625): состояние исходного среза сайта (`site_baseline.list_states`). Без `sealed` первая
+  публикация на сайт не пойдет.
 """
 import os
 import re
@@ -53,6 +55,7 @@ from echo_api import client_progress as progress
 from echo_api import connections as conns
 from echo_api import google_oauth as go
 from echo_api import publish_connection as pc
+from echo_api import site_baseline as sb
 from echo_api import site_health as sh
 from echo_api import site_pages as sp
 from echo_api import traffic_sources as ts
@@ -350,6 +353,7 @@ def client_view(db: Session, number: int, client: Client) -> dict:
     out["analysis"] = _analysis(db, client.id)
     out["cycle"] = _cycle(db, client)
     out["brief"] = _brief(db, client.id)
+    out["baseline"] = _baseline(db, client.id)
     return out
 
 
@@ -424,6 +428,15 @@ def _brief(db: Session, client_id) -> dict:
     return {"approval": approval, "approved": _moment(row.approved_at if row else None),
             "saved": _moment(row.updated_at if row else None), "exported": _moment(row.exported_at if row else None),
             "plan_approved": _moment(plan)}
+
+
+def _baseline(db: Session, client_id) -> str:
+    """Состояние исходного среза кодом; свой сбой не роняет остальную сводку клиента."""
+    try:
+        return _code(sb.list_states(db, [client_id])[client_id]["state"])
+    except Exception:  # noqa: BLE001 - строка необязательна; текст ошибки наружу не идет
+        db.rollback()
+        return "failed"
 
 
 def _members(db: Session, client_id) -> dict:
@@ -663,6 +676,8 @@ def render(views: list[dict], moment: datetime) -> list[str]:
         elif b is not None:
             lines.append("  brief: approval=%s approved=%s saved=%s exported=%s plan_approved=%s" % (
                 b["approval"], b["approved"], b["saved"], b["exported"], b["plan_approved"]))
+        if v.get("baseline"):
+            lines.append("  baseline: state=%s" % v["baseline"])
     lines.append("totals (first source of each group: goals, indexing, google_search, google_traffic, speed):")
     for group, _ in GROUPS:
         lines.append("  %s: %s" % (group, " ".join("%s=%d" % kv for kv in sorted(totals[group].items())) or "-"))

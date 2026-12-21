@@ -10,6 +10,7 @@ from sqlalchemy.exc import DBAPIError
 
 from echo_api import brief, connections, crypto, numbers_summary
 from echo_api import google_oauth as go
+from echo_api import site_baseline as sb
 from echo_api import site_health as sh
 from echo_api import yandex_oauth as y
 from echo_api.models import AppUser, Client, Connection, Membership, Site, SiteMetric, WmSync, now
@@ -565,3 +566,18 @@ def test_brief_line_failure_does_not_hide_the_client(db, monkeypatch):
     out = summary(db)
     assert lines_of(out, "brief:")[0].strip() == "brief: failed (runtimeerror)"
     assert "metrika/goals:" in out and "секрет" not in out
+
+
+def test_baseline_line_shows_state_only(db, monkeypatch):
+    client = full_lida(db)
+    user = AppUser(email="admin-baseline@example.invalid", display_name="Проверка", platform_role="super_admin")
+    db.add(user)
+    db.commit()
+    before = lines_of(summary(db), "baseline:")[0].strip()
+    sb.create(db, client.id, user, control_reason="no_suitable_page")
+    db.commit()
+    after = lines_of(summary(db), "baseline:")[0].strip()
+    assert (before, after) == ("baseline: state=none", "baseline: state=draft")
+    monkeypatch.setattr(numbers_summary.sb, "list_states", lambda *a: 1 / 0)
+    out = summary(db)
+    assert "baseline: state=failed" in out and "metrika/goals:" in out

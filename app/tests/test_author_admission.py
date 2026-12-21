@@ -231,6 +231,45 @@ def test_keys_are_cached_and_refreshed_at_most_once_a_minute(github):
     assert github.calls == 2
 
 
+def test_slow_keys_answer_is_cut_by_total_deadline(monkeypatch):
+    """Срок шага не ловит отдачу по кусочкам: весь ответ должен уложиться в DEADLINE."""
+    clock = [0.0]
+
+    class Slow(httpx.SyncByteStream):
+        def __iter__(self):
+            for part in (b'{"keys": [', json.dumps(jwk(KEY, "k1")).encode(), b"]}"):
+                clock[0] += github_oidc.DEADLINE * 0.6
+                yield part
+
+    monkeypatch.setattr(github_oidc, "time", type("T", (), {"monotonic": staticmethod(lambda: clock[0])}))
+    v = github_oidc.Verifier(httpx.MockTransport(lambda r: httpx.Response(200, stream=Slow())), clock=lambda: 1000.0,
+                             wall=time.time)
+    with pytest.raises(github_oidc.KeysUnavailable):
+        v.verify(token())
+
+
+def test_keys_request_ignores_proxy_environment(github, monkeypatch):
+    """Адрес ключей зашит: прокси из окружения службы не должен стоять между сервером и GitHub."""
+    seen, real = [], httpx.Client
+    monkeypatch.setattr(github_oidc.httpx, "Client", lambda **kw: seen.append(kw) or real(**kw))
+    github_oidc.verifier.verify(token())
+    assert [(kw["trust_env"], kw["follow_redirects"]) for kw in seen] == [(False, False)]
+
+
+def test_refused_tokens_log_one_line_a_minute(machine, github, no_db, caplog, monkeypatch):
+    clock = [5000.0]
+    monkeypatch.setattr(author_admission, "time", type("T", (), {"monotonic": staticmethod(lambda: clock[0])}))
+    with caplog.at_level(logging.INFO, logger="echo_api.author_admission"):
+        for _ in range(3):
+            ask(machine, TOPICS_BODY, "abc")
+        assert len(caplog.records) == 1
+        ask(machine, TOPICS_BODY, token(key=OTHER))  # другая причина видна сразу
+        assert len(caplog.records) == 2
+        clock[0] += author_admission.LOG_EVERY
+        ask(machine, TOPICS_BODY, "abc")
+    assert len(caplog.records) == 3
+
+
 def test_stale_keys_are_not_used_when_github_is_down(github):
     v = github_oidc.verifier
     v.verify(token())
@@ -318,6 +357,16 @@ def test_transaction_is_read_only(web, db, gw, monkeypatch, machine, github):
         text("UPDATE client SET name = 'x'")) and "ok")
     r = ask(machine, body)
     assert r.status_code == 503 and r.json() == {"error": "unavailable"}
+
+
+def test_checks_see_one_snapshot(web, db, gw, monkeypatch, machine, github):
+    """Все проверки одного запроса читают один снимок базы, иначе пауза между ними дала бы смешанный ответ."""
+    _, cid = ready(web, db, gw, monkeypatch)
+    seen = []
+    monkeypatch.setattr(author_admission.content_admission, "check", lambda s, *a: seen.append(
+        s.scalar(text("SHOW transaction_isolation"))) or "ok")
+    assert ask(machine, request_of(db, cid)).status_code == 200
+    assert seen == ["repeatable read"]
 
 
 def test_removed_or_other_plan(web, db, gw, monkeypatch, machine, github):

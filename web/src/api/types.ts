@@ -3208,6 +3208,32 @@ export interface SiteEditProposal {
   value: string;
 }
 
+/** Подключение канала в работе: код выдан и ждет поста в канале или канал найден и ждет подтверждения владельца. */
+export type TelegramPending =
+  | { state: "waiting"; expires_at: string }
+  | { state: "found"; expires_at: string; found_at: string; channel: string | null; channel_title: string | null };
+
+/** Telegram-канал клиента, куда публикует общий бот Echo AI (GET /api/connections/telegram). */
+export interface TelegramAccess {
+  status: "none" | "active" | "needs_action";
+  reason: string | null;
+  /** Имя бота Echo AI без @. null: бот не настроен, подключить канал нельзя. */
+  bot: string | null;
+  /** Ссылка Telegram: выбрать канал и добавить бота с правом публиковать. */
+  add_url: string | null;
+  channel: string | null;
+  channel_title: string | null;
+  checked_at: string | null;
+  pending: TelegramPending | null;
+  consent_version: string;
+  problem: string | null;
+}
+export interface TelegramConfirm {
+  found_at: string;
+  consent: boolean;
+  consent_version: string;
+}
+
 /** Доступ к сайту на WordPress (GET /api/connections/wordpress). Пароль приложения обратно не возвращается никогда. */
 export type WordPressStatus = "not_connected" | "connected" | "action_required" | "revoked";
 export interface WordPressAccess {
@@ -3586,6 +3612,13 @@ export interface Api {
   rollbackSiteEdit(id: string): Promise<SiteEditItem>;
   /** POST /api/site/edit/{id}/check (только владелец): сверить правку с неизвестным исходом. */
   checkSiteEdit(id: string): Promise<SiteEditItem>;
+  getTelegramAccess(): Promise<TelegramAccess>;
+  /** POST /api/connections/telegram/code (только владелец): одноразовый код для поста в канале, второй раз его не показать. */
+  issueTelegramCode(): Promise<TelegramAccess & { code: string }>;
+  /** POST /api/connections/telegram/confirm (только владелец): подключить именно тот канал, который видел владелец. */
+  confirmTelegram(input: TelegramConfirm): Promise<TelegramAccess>;
+  checkTelegramAccess(): Promise<TelegramAccess>;
+  disconnectTelegram(): Promise<{ disconnected: boolean }>;
   /** GET /api/connections/wordpress: статус доступа к WordPress (читают все участники клиента). */
   getWordPressAccess(): Promise<WordPressAccess>;
   /** PUT /api/connections/wordpress (только владелец): проверить права и сохранить пароль приложения в зашифрованном виде. */

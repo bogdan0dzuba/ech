@@ -20,7 +20,7 @@ from sqlalchemy import or_, select, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.orm import Session
 
-from echo_api import crypto
+from echo_api import crypto, tg_channel
 from echo_api.database import get_db
 from echo_api.models import Client, NotifyChat, NotifyTgUpdate, TeamAlertChat, now
 from echo_api.notify import bot as bot_mod
@@ -164,15 +164,18 @@ def dispatch(db: Session, update_obj: dict, bot: str) -> Optional[dict]:
 
 
 def on_member(db: Session, member: dict) -> None:
-    """Бот удален из чата или заблокирован пользователем: чат blocked, его сводки cancelled."""
+    """Бот удален из чата или заблокирован пользователем: чат blocked, его сводки cancelled. В канале еще и право
+    публиковать: от него зависит подключенный канал клиента (tg_channel)."""
     chat = _chat(member)
-    status = (member.get("new_chat_member") or {}).get("status") if isinstance(member.get("new_chat_member"), dict) \
-        else None
-    if chat is None or status not in ("kicked", "left"):
+    fresh = member.get("new_chat_member")
+    since = _date(member)
+    # без времени не знаем, не устарело ли обновление (у настоящего обновления Telegram оно есть всегда)
+    if chat is None or not isinstance(fresh, dict) or since is None:
         return
     chat_id, chat_type, _ = chat
-    since = _date(member)
-    if since is None:  # у настоящего обновления Telegram время есть всегда; без него не знаем, не устарело ли оно
+    if chat_type == "channel":
+        tg_channel.on_bot_member(db, chat_id, fresh, since)
+    if fresh.get("status") not in ("kicked", "left"):
         return
     reason = "user_blocked" if chat_type == "private" else "bot_removed"
     block(db, chat_id, reason, since=since)
@@ -255,6 +258,11 @@ def on_message(db: Session, message: dict, bot: str, channel: bool) -> Optional[
         migrate(db, chat_id, migrate_to)
         return None
     text = message.get("text")
+    if channel and (code := tg_channel.code_in(text)) is not None:  # канал для публикации анонсов, а не для сводок
+        # пересланный пост ничего не доказывает: код мог опубликовать у себя посторонний, а админ канала переслать
+        if not any(key in message for key in ("forward_origin", "forward_date", "forward_from_chat")):
+            tg_channel.redeem(db, code, chat_id, title, message["chat"].get("username"))
+        return None
     found = _COMMAND.fullmatch(text.strip()) if isinstance(text, str) else None
     if found is None:
         return None

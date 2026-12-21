@@ -15,6 +15,8 @@
 // Логины для проб: existing.user (пользователь уже есть: права выдаются сразу), disabled.user (учетная запись отключена), любой другой верный логин дает приглашение.
 // ?mock_reauth=1 включает «нужен повторный вход» (изменения дают 403 reauth_required), ?mock_reauth=0 или новый вход выключает.
 // Сами ключи в демо не хранятся и не возвращаются: остается только маска из последних четырех знаков.
+import { TELEGRAM_CONSENT_VERSION } from "../tgChannel";
+import { activeProject } from "./project";
 import { ALL_FIELDS, textLength } from "../brief-fields";
 import { APP_AUTO_MERGE_VERSION, APP_CONSENT_VERSION, AUTO_MERGE_VERSION, CONSENT_VERSION } from "../repoAccess";
 import { createLedgerMock } from "./mockLedger";
@@ -1440,6 +1442,13 @@ function demoPromotion(state: string | null, role: Project["role"], current: boo
 }
 
 export function createMockApi(storage: Storage = sessionStorage, search: string = location.search): Api {
+  const telegramStates = new Map<string, import("./types").TelegramAccess>();
+  const TELEGRAM_BOT = "echo_ai_demo_bot";
+  const telegramEmpty = (): import("./types").TelegramAccess => ({
+    status: "none", reason: null, bot: TELEGRAM_BOT, add_url: `https://t.me/${TELEGRAM_BOT}?startchannel&admin=post_messages`,
+    channel: null, channel_title: null, checked_at: null, pending: null, consent_version: TELEGRAM_CONSENT_VERSION, problem: null,
+  });
+  const telegramKey = () => activeProject() ?? "default";
   const handedOver = new Set<string>();
   const accessLinks = new Map<string, import("./types").AccessLink>();
   const params = new URLSearchParams(search);
@@ -3302,6 +3311,49 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       await delay(150);
       repoAccess = { ...repoAccess, auto_merge: enabled, auto_merge_outdated: false };
       return withApp(repoAccess);
+    },
+    async getTelegramAccess() {
+      need();
+      const key = telegramKey();
+      const now = telegramStates.get(key) ?? telegramEmpty();
+      if (now.pending?.state === "waiting") {
+        // в демо пост с кодом «появляется» в канале к следующему опросу
+        telegramStates.set(key, { ...now, pending: { state: "found", expires_at: now.pending.expires_at, found_at: new Date().toISOString(), channel: "ventprom", channel_title: "ВентПром: вентиляция" } });
+      }
+      return { ...now };
+    },
+    async issueTelegramCode() {
+      need();
+      if (state.scenario === "member") throw new ApiRequestError("owner_only", 403);
+      const next: import("./types").TelegramAccess = {
+        ...(telegramStates.get(telegramKey()) ?? telegramEmpty()),
+        pending: { state: "waiting", expires_at: new Date(Date.now() + 30 * 60_000).toISOString() },
+      };
+      telegramStates.set(telegramKey(), next);
+      return { ...next, code: "kanal-DemoCodeDemoCodeDemo12" };
+    },
+    async confirmTelegram(input) {
+      need();
+      if (state.scenario === "member") throw new ApiRequestError("owner_only", 403);
+      const found = telegramStates.get(telegramKey())?.pending;
+      if (!input.consent || input.consent_version !== TELEGRAM_CONSENT_VERSION) throw new ApiRequestError("consent_required", 422);
+      if (found?.state !== "found" || found.found_at !== input.found_at) throw new ApiRequestError("code_expired", 409);
+      const result: import("./types").TelegramAccess = {
+        ...telegramEmpty(), status: "active", channel: found.channel, channel_title: found.channel_title, checked_at: new Date().toISOString(),
+      };
+      telegramStates.set(telegramKey(), result);
+      return { ...result };
+    },
+    async checkTelegramAccess() {
+      need();
+      if (state.scenario === "member") throw new ApiRequestError("owner_only", 403);
+      return { ...(telegramStates.get(telegramKey()) ?? telegramEmpty()) };
+    },
+    async disconnectTelegram() {
+      need();
+      if (state.scenario === "member") throw new ApiRequestError("owner_only", 403);
+      telegramStates.delete(telegramKey());
+      return { disconnected: true };
     },
     async getWordPressAccess(): Promise<WordPressAccess> {
       need();

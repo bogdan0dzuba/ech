@@ -284,7 +284,7 @@ class TelegramChannel:
     MAX_PHOTO_RATIO = 20  # sendPhoto: отношение сторон не больше 20, иначе 400
 
     def __init__(self, api, chat_id: str, secret: bytes, on_access_problem=None):
-        """api: telegram_publisher.TelegramApi (бот клиента); chat_id: числовой -100... из подключения клиента
+        """api: telegram_publisher.TelegramApi (общий бот); chat_id: числовой -100... из подключения клиента
         (tg_channel). on_access_problem(причина): Telegram отказал по доступу (токен отозван, бот исключен или лишен
         права): публикатор отметит подключение needs_action, и до починки клиентом строки канала ждут."""
         from echo_api import telegram_publisher as tp

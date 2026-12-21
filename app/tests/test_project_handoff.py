@@ -22,6 +22,7 @@ from echo_api import (
     site_setup,
     support,
     team_project,
+    tg_channel,
     wp_credentials,
 )
 from echo_api import auth_service as svc
@@ -623,3 +624,84 @@ def test_github_app_and_issued_password_after_the_handoff_are_not_saved(boss, db
         wp_credentials.connect(db, WordPress(), client, olga, URL, "echo-ai", "abcd efgh ijkl mnop qrst uvwx",
                                limit=False, issued=True)
     assert dropped == ["echo-ai"] and not db.scalar(select(WpCredential.client_id))
+
+
+CHANNEL = -1001234567890
+
+
+@pytest.fixture
+def channel_bot(db):
+    from notify_support import FakeTelegram, configure_bot
+    configure_bot(db, FakeTelegram())
+
+
+def found_channel(db, client, user):
+    """Код выдан и опубликован в канале, владелец его еще не подтвердил. Возвращает метку найденного канала."""
+    assert tg_channel.redeem(db, tg_channel.issue_code(db, client, user), CHANNEL, "Канал", None)
+    db.commit()
+    found_at = tg_channel.view(db, tg_channel.get(db, client))["pending"]["found_at"]
+    db.rollback()
+    return found_at
+
+
+class Answers(tg_channel.Checker):
+    """Telegram разрешает публиковать; before выполняется, пока он «отвечает»."""
+
+    def __init__(self, before=lambda: None):
+        super().__init__()
+        self.before = before
+
+    def check(self, token, chat_id):
+        self.before()
+        return tg_channel.Report(None, chat_id=chat_id, chat_title="Канал")
+
+
+def confirm_channel(db, client, user, found_at, checker=None):
+    return tg_channel.confirm(db, checker or Answers(), client, user, found_at, consent=True,
+                              consent_version=tg_channel.CONSENT_VERSION)
+
+
+def test_channel_confirmed_after_the_handoff_is_not_connected(boss, db, world, channel_bot):  # noqa: F811
+    """Telegram отвечал, пока проект передавали: канал прежнего сотрудника новому владельцу не достается."""
+    client, olga = world["client"], uid(db, "olga")
+    found_at = found_channel(db, client, olga)
+
+    def give_now():
+        assert give(boss, db, client).status_code == 200
+
+    with session_factory()() as other, pytest.raises(tg_channel.ConnectError) as refusal:
+        confirm_channel(other, client, olga, found_at, Answers(give_now))
+    assert (refusal.value.code, refusal.value.status) == ("owner_only", 403)
+    db.expire_all()
+    row = tg_channel.get(db, client)
+    assert (row.status, row.chat_id, row.found_chat_id) == ("revoked", None, None)
+
+
+def test_channel_code_of_the_previous_owner_stops(boss, db, world, channel_bot):  # noqa: F811
+    client, olga, anna = world["client"], uid(db, "olga"), uid(db, "anna")
+    other = project(db, olga, "https://other.example")
+    code, kept = tg_channel.issue_code(db, client, olga), tg_channel.issue_code(db, other, olga)
+    assert give(boss, db, client).status_code == 200
+    assert tg_channel.redeem(db, kept, CHANNEL, "Канал", None)  # другой проект того же сотрудника передача не трогает
+    db.rollback()
+    assert not tg_channel.redeem(db, code, CHANNEL, "Канал", None)  # опубликован уже после передачи
+    db.rollback()
+    with pytest.raises(tg_channel.ConnectError) as refusal:  # запрос прошел проверку роли до передачи
+        tg_channel.issue_code(db, client, olga)
+    assert (refusal.value.code, refusal.value.status) == ("owner_only", 403)
+    assert tg_channel.issue_code(db, client, anna)  # новому владельцу интервал прежнего кода не мешает
+
+
+def test_found_channel_is_forgotten_and_connected_one_stays(boss, db, world, channel_bot):  # noqa: F811
+    client, olga = world["client"], uid(db, "olga")
+    confirm_channel(db, client, olga, found_channel(db, client, olga))
+    db.execute(text("UPDATE tg_channel SET last_check_at = NULL"))
+    db.commit()
+    found_at = found_channel(db, client, olga)  # подключение другого канала начато, но не закончено
+    assert give(boss, db, client).status_code == 200
+    db.expire_all()
+    row = tg_channel.get(db, client)
+    assert (row.status, row.chat_id, row.found_chat_id, row.code_expires_at) == ("active", str(CHANNEL), None, None)
+    db.rollback()
+    with pytest.raises(tg_channel.ConnectError, match="code_expired"):
+        confirm_channel(db, client, uid(db, "anna"), found_at)

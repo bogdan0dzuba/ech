@@ -23,6 +23,12 @@ FUNC=${FUNC//\/etc\/systemd\/system\//$T\/etc-systemd\/}
 SEC=$(printf 'k%.0s' {1..43}); printf 'ECHO_MARKER_SECRET=%s\n' "$SEC" > "$ETC/publisher.env"
 : > "$T/etc-systemd/echo-publisher.service"; : > "$T/etc-systemd/echo-publisher.timer"
 timeout() { shift 2; "$@"; }
+# CI запускает этот тест без root: владельца root:root обычный пользователь назначить не может, права и путь проверяются как есть
+install() {
+  local a=()
+  while (( $# )); do case "$1" in -o|-g) [[ "$2" == root ]] || fail "install: владелец не root"; shift 2 ;; *) a+=("$1"); shift ;; esac; done
+  command install "${a[@]}"
+}
 SC_START_RC=0 SC_COND=yes SC_RESULT=success SC_STATUS=0 SC_INV=0123456789abcdef0123456789abcdef SC_ENABLE_RC=0 SC_TIMER_ENABLED=disabled SC_TIMER_ACTIVE=inactive SC_ACTIVE=inactive SC_CODE=1 SC_NOCHANGE=0 SC_NDR=no SC_STATUS_TXT='' SC_EXEC=100
 systemctl() {
   echo "systemctl $*" >> "$T/calls"

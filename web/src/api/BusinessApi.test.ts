@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { createHttpApi, normalizeProject } from "./client";
+import { createHttpApi, normalizeProject, normalizeStatementDaily } from "./client";
 import { ApiRequestError } from "./types";
 
 /** Проверяем HTTP-контракт на искусственных ответах, без сетевых вызовов. */
@@ -24,6 +24,40 @@ describe("HTTP-контракт управления", () => {
       expect(normalizeProject({ ...row, promotion })?.promotion).toBeUndefined();
       expect(normalizeProject({ ...row, role: "owner", promotion })?.promotion).toBe(promotion);
     }
+  });
+
+  it("принимает только согласованный дневной ряд поступлений", () => {
+    const rows = [{ date: "2026-12-01", amount_minor: 100 }, { date: "2026-12-04", amount_minor: 25 }];
+    expect(normalizeStatementDaily(rows, 125, "2026-12-11")).toEqual(rows);
+    expect(normalizeStatementDaily([], 0, "2026-12-11")).toEqual([]);
+    for (const invalid of [
+      [{ date: "2026-12-32", amount_minor: 125 }],
+      [{ date: "2026-02-30", amount_minor: 125 }],
+      [{ date: "2026-12-12", amount_minor: 125 }],
+      [{ date: "2026-11-01", amount_minor: 125 }],
+      [{ date: "2026-12-01", amount_minor: 125.5 }],
+      [{ date: "2026-12-01", amount_minor: -125 }],
+      [...rows].reverse(),
+      [rows[0], rows[0]],
+    ]) expect(normalizeStatementDaily(invalid, 125, "2026-12-11")).toBeNull();
+    expect(normalizeStatementDaily(rows, 126, "2026-12-11")).toBeNull();
+    expect(normalizeStatementDaily(undefined, 0)).toBeNull();
+  });
+
+  it("отклоняет повтор дня даже при совпадающей сумме", () => {
+    const row = { date: "2026-12-01", amount_minor: 50 };
+    expect(normalizeStatementDaily([row, { ...row }], 100, "2026-12-11")).toBeNull();
+    expect(normalizeStatementDaily([row, { ...row, date: "2026-12-02" }], 100, "2026-12-11")).toHaveLength(2);
+  });
+
+  it("отклоняет нарушенный порядок и отрицательные дни даже при совпадающем итоге", () => {
+    const today = "2026-12-11";
+    const first = { date: "2026-12-01", amount_minor: 100 };
+    const second = { date: "2026-12-04", amount_minor: 25 };
+    expect(normalizeStatementDaily([first, second], 125, today)).toEqual([first, second]);
+    expect(normalizeStatementDaily([second, first], 125, today)).toBeNull();
+    expect(normalizeStatementDaily([first, { ...second, amount_minor: -25 }], 75, today)).toBeNull();
+    expect(normalizeStatementDaily([{ ...first, amount_minor: -100 }, second], -75, today)).toBeNull();
   });
 
   it("различает нули и неполные данные при чтении показателей", async () => {

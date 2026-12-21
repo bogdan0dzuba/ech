@@ -62,7 +62,7 @@ async function show(over: Record<string, unknown> = {}, me: Me = base) {
       </SessionProvider>
     </ApiProvider>,
   );
-  await screen.findByRole("heading", { name: /Здравствуйте/ });
+  await screen.findByRole("heading", { level: 1 });
   return api;
 }
 const fact = (id: string) => document.querySelector(`[data-fact="${id}"]`) as HTMLElement | null;
@@ -99,8 +99,9 @@ describe("Главная: ваш пакет и ход работы", () => {
     await waitFor(() => expect(fact("next")).toBeTruthy());
     expect(fact("next")!.textContent).toContain("21.12");
     expect(fact("next")!.textContent).toContain("Монтаж вентиляции");
-    // блок первый на экране
-    expect(document.querySelector(".home")!.firstElementChild!.contains(fact("plan"))).toBe(true);
+    // Пакет идет после показателей сайта.
+    const metrics = screen.getByTestId("v10-metrics");
+    expect(Boolean(metrics.compareDocumentPosition(fact("plan")!) & Node.DOCUMENT_POSITION_FOLLOWING)).toBe(true);
   });
 
   it("тариф не назначен: так и написано, без нулей и без «сделано»", async () => {

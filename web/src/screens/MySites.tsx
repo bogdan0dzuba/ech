@@ -2,7 +2,7 @@ import { useEffect, useRef, useState, type FormEvent } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
 import { useApi } from "../api/context";
 import { ApiRequestError, type Project, type ProjectList } from "../api/types";
-import { useMe, useSession } from "../auth/session";
+import { siteOverviewPath, useMe, useSession } from "../auth/session";
 import { projectErrorText } from "../errors";
 import { promotionLabel } from "./ProjectSwitcher";
 
@@ -78,7 +78,7 @@ function SitesForAccount() {
         navigate(location.pathname + location.search + location.hash, { replace: true, state: { focusSite: project.id } });
         setAttempt((n) => n + 1);
       } else {
-        navigate("/");
+        navigate(siteOverviewPath(me));
       }
     } catch (e) {
       setError(projectErrorText(e));
@@ -104,7 +104,7 @@ function SitesForAccount() {
       setAdding(false);
       setName("");
       setAddress("");
-      navigate("/");
+      navigate(siteOverviewPath(me));
     } catch (e) {
       if (e instanceof ApiRequestError && e.code === "project_exists") {
         // Другой запрос мог добавить сайт после загрузки списка.

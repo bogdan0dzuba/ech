@@ -1,6 +1,6 @@
 import { useEffect, useId, useRef, useState, type FormEvent, type KeyboardEvent } from "react";
 import { useNavigate } from "react-router-dom";
-import { useMe, useSession } from "../auth/session";
+import { siteOverviewPath, useMe, useSession } from "../auth/session";
 import { projectErrorText } from "../errors";
 import { toast } from "../ui/kit";
 import type { Project } from "../api/types";
@@ -75,7 +75,7 @@ export function ProjectSwitcher() {
     try {
       await switchProject(p.id);
       close(false);
-      navigate("/"); // экраны другого проекта начинают с обзора
+      navigate(siteOverviewPath(me)); // экраны другого проекта начинают с обзора
     } catch (e) {
       toast(projectErrorText(e));
     } finally {
@@ -93,7 +93,7 @@ export function ProjectSwitcher() {
       setName("");
       setSite("");
       close(false);
-      navigate("/");
+      navigate(siteOverviewPath(me));
     } catch (err) {
       setError(projectErrorText(err));
     } finally {

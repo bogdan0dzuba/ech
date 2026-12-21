@@ -1,4 +1,4 @@
-import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Navigate, Outlet, useLocation, useNavigate } from "react-router-dom";
 import { useApi } from "../api/context";
 import { onProjectLost, onUnauthorized } from "../api/events";
@@ -7,6 +7,7 @@ import { leaveAccount, pageNav } from "./accountSwitch";
 import { setActiveProject, settleBeforeProjectSwitch } from "../api/project";
 import type { Me, PlatformRole, Project, ProjectInput } from "../api/types";
 import { ErrorState, LoadingBlock } from "../ui/kit";
+import { hasSection } from "../roles";
 import { errorText } from "../errors";
 import { clearDiscoverCache } from "../discoverCache";
 import { clearBriefDrafts, pruneBriefDrafts } from "../briefDrafts";
@@ -190,6 +191,11 @@ export function isAdmin(role: PlatformRole): boolean {
   return role === "admin" || role === "super_admin";
 }
 
+/** Явный переход на сайт. Корневой адрес при входе администратора может открыть управление. */
+export function siteOverviewPath(me: Me) {
+  return isAdmin(me.platform_role) && !me.support ? "/overview" : "/";
+}
+
 /** Пускает только со входом. Решение о правах всегда у сервера: это лишь удобство интерфейса. */
 export function RequireAuth() {
   const { state, refresh } = useSession();
@@ -197,12 +203,28 @@ export function RequireAuth() {
   const navigate = useNavigate();
   const ready = state.status === "ready";
   const lostLogin = state.status === "anon" && state.reason !== "logout";
+  // Вход в управление не должен перехватывать прямую ссылку, выбор сайта или возврат после подтверждения.
+  const business = state.status === "ready" && !state.me.support &&
+    (hasSection(state.me, "finance") || hasSection(state.me, "clients") || hasSection(state.me, "leads"));
+  const handled = useRef<string | null>(null);
   // Повторный вход из админки (решение 112): после возврата на «/» открываем ту страницу, откуда человек ушел.
   useEffect(() => {
-    if (!ready || location.pathname !== "/") return;
+    if (!ready || location.pathname !== "/") {
+      handled.current = null;
+      return;
+    }
+    if (handled.current === location.key) return;
+    if (business) handled.current = location.key;
+    // После OAuth итог и шаг мастера читает обзор сайта. Передаем параметры до очистки адреса.
+    const params = new URLSearchParams(location.search);
+    if (business && (params.has("connected") || params.has("connect_error"))) {
+      navigate({ pathname: "/overview", search: location.search }, { replace: true });
+      return;
+    }
     const back = takeReturn();
     if (back) navigate(back, { replace: true });
-  }, [ready, location.pathname, navigate]);
+    else if (business) navigate("/admin/overview", { replace: true });
+  }, [ready, business, location.pathname, location.search, location.key, navigate]);
   // Сеанс закончился посреди работы или страницу открыли без входа: после входа вернем на этот экран (Issue #575).
   // Сам выход человека ничего не запоминает.
   const here = location.pathname;
@@ -229,6 +251,7 @@ export function RequireAuth() {
     const to = code ? `/login?${new URLSearchParams({ auth_error: code.slice(0, 64) }).toString()}` : "/login";
     return <Navigate to={to} replace />;
   }
+  if (business && location.pathname === "/") return <LoadingBlock rows={2} />;
   return <Outlet />;
 }
 

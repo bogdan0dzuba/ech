@@ -4127,6 +4127,16 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
             marked_minor: marked.length ? marked.reduce((n, p) => n + p.amount_minor, 0) : null,
             marked_count: marked.length, statement_minor: null, statement_complete: false,
             unassigned_minor: null, difference_minor: null,
+            ...(state.scenario === "admin" && params.get("mock_business_chart") === "1" ? {
+              statement_complete: true, statement_minor: 4500000, unassigned_minor: 0,
+              statement_daily: [
+                { date: "2026-12-01", amount_minor: 1500000 },
+                { date: "2026-12-04", amount_minor: 2000000 },
+                { date: "2026-12-09", amount_minor: 1000000 },
+              ],
+              difference_minor: marked.length ? marked.reduce((n, p) => n + p.amount_minor, 0) - 4500000 : null,
+              estimated_month_minor: Math.floor(monthly * 11 / 31), estimated_debt_minor: 0,
+            } : {}),
           },
           avg_minor: priced.length ? Math.floor(priced.reduce((n, c) => n + (c.commerce.price_minor ?? 0), 0) / priced.length) : null,
           expected_30d_minor: priced.filter((c) => c.commerce.finance_status !== "paid").reduce((n, c) => n + (c.commerce.price_minor ?? 0), 0),

@@ -23,7 +23,7 @@ TITLES = {
     "topics": "Набор тем",
     "review": "Темы «нужна проверка»",
     "plan": "План месяца согласован клиентом",
-    "ymyl": "Тематика ymyl и передача в генерацию",
+    "ymyl": "Передача плана в генерацию",
 }
 
 
@@ -114,10 +114,7 @@ PLAN_REASONS = {
 
 
 def _ymyl(db: Session, cid, plan: dict) -> tuple[dict, list]:
-    """Последний шаг: ymyl тем плана и передача в генерацию. Те же проверки, что у выгрузки (generation_input.prepare):
-    приостановка обслуживания, клиент Echo AI, имя клиента, темы, которые не уходят в генерацию (приемка PR #833, С1, С3).
-    ymyl нужен только темам, которые уходят в генерацию (plan.tsv); обновление страницы и уже написанная тема его не
-    требуют. Названный под прежним брифом не действует: он в `ymyl_prev`, человек подтверждает его (С2)."""
+    """Последний шаг: проверка передачи тем в генерацию по тем же правилам, что и выгрузка."""
     cards = {t["key"]: t for t in plan["topics"]}
     try:
         prep = gen.prepare(db, db.get(Client, cid))
@@ -142,34 +139,23 @@ def _ymyl(db: Session, cid, plan: dict) -> tuple[dict, list]:
                                             "остальное обновления страниц сайта."), []
         return _step("ymyl", True, text="В плане нет тем для новых статей: только обновления страниц сайта."), []
     notes = svc.notes_of(db, cid)  # комментарии клиента к темам (миграция 0097): команда видит их рядом с темой
-    topics = [{"key": r["key"], "query": r["primary_query"], "ymyl": cards.get(r["key"], {}).get("ymyl"),
-               "ymyl_prev": cards.get(r["key"], {}).get("ymyl_prev"),
+    topics = [{"key": r["key"], "query": r["primary_query"], "ymyl": cards.get(r["key"], {}).get("ymyl", "нет"),
+               "ymyl_source": cards.get(r["key"], {}).get("ymyl_source", "default"),
                "client_note": (notes.get(r["key"]) or {}).get("text")} for r in prep["rows"]]
-    left = [t for t in topics if not t["ymyl"]]
-    # часть тем плана отсеяна выгрузкой (похоже на ПДн, короткий актив, пустой запрос, нет slug): молча готов шаг не
-    # бывает, согласованная тема иначе не будет написана и никто об этом не узнает (приемка PR #833, С4)
     dropped = sum(1 for x in prep["skipped"] if x.get("kind") == "topic_set")
-    note = ("Отсеяно %d из %d тем плана (похоже на ПДн, короткий актив, пустой запрос или нет slug; причины в ручной "
-            "выгрузке): исправьте набор тем." % (dropped, len(plan["topics"]))) if dropped else ""
-    if left:
-        prev = sum(1 for t in left if t["ymyl_prev"])
-        text = "Тем без ymyl: %d. Назовите по брифу клиента ниже: без этого план не уходит в генерацию." % len(left)
-        if prev:
-            text += " Из них названо по прежнему брифу и ждет подтверждения: %d." % prev
-        return _step("ymyl", False, "admin", (text + " " + note).strip(), "ymyl", code="ymyl_missing"), topics
     if dropped:
-        return _step("ymyl", False, "admin", "ymyl назван у всех остальных тем. " + note, "topics_input",
-                     code="topics_dropped"), topics
+        note = ("Отсеяно %d из %d тем плана (похоже на ПДн, короткий актив, пустой запрос или нет slug; причины в ручной "
+                "выгрузке): исправьте набор тем." % (dropped, len(plan["topics"])))
+        return _step("ymyl", False, "admin", note, "topics_input", code="topics_dropped"), topics
+    text = "План готов к передаче на подготовку статей."
     if any(t["ymyl"] != "нет" for t in topics):
-        # роль специалиста в брифе проверяют генератор и CI (ymyl-specialist): шаг ее не видит и «готово» не обещает
-        return _step("ymyl", True, text="ymyl назван у всех тем. У темы с ymyl не «нет» в брифе клиента нужна строка "
-                                        "«Специалист: <роль>», иначе генератор ее пропустит, а CI заблокирует "
-                                        "статью."), topics
-    return _step("ymyl", True, text="ymyl назван у всех тем."), topics
+        text = ("Для тем с особыми требованиями в брифе нужна строка «Специалист: <роль>», иначе генератор их "
+                 "пропустит.")
+    return _step("ymyl", True, text=text), topics
 
 
 def build(db: Session, cid, view: dict) -> dict:
-    """Шаги и темы плана для ввода ymyl. `view`: ответ экрана без шагов (набор тем, потолок, решения по темам)."""
+    """Шаги и темы плана для передачи в генерацию. `view`: ответ экрана без шагов (набор тем, потолок, решения по темам)."""
     plan = svc.approved_plan(db, cid)
     steps = [_tariff(view), _brief(db, cid), _site(db, cid), _topics(view), _review(view)]
     topics = []

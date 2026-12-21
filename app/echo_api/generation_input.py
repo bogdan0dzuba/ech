@@ -10,8 +10,8 @@
 Правила (честность, AGENTS.md):
 - в план идут только темы, которые клиент согласовал и не отклонил после; «обновление» страницы сайта это правка
   страницы клиента, «обновление» своей статьи отложено (решение 33): обе в генерацию не идут, причина в `skipped`;
-- slug «новой» темы это транслитерация запроса; `ymyl` сервер не угадывает: его называет человек по каждой теме,
-  без значения отказ с номером темы; запрос и актив темы проходят проверку ПДн (модуль pii), как облачный бриф;
+- slug «новой» темы это транслитерация запроса; `ymyl` по умолчанию «нет», сохраненная категория имеет приоритет;
+  запрос и актив темы проходят проверку ПДн (модуль pii), как облачный бриф;
 - план другого адреса или другого облачного брифа не выгружается; случайный slug `c-xxxxxxxx` выгрузка сама заменяет
   именем из адреса сайта (решение 825), отказ только если имя не назначить и slug свободен от привязок (тогда ручное
   переименование, Issue #457); собственный клиент Echo AI не выгружается: его папка лежит в публичном репозитории;
@@ -55,7 +55,7 @@ MESSAGES = {
                    "варианты заняты: переименуйте клиента вручную в списке клиентов.",
     "public_client": "Это собственный клиент Echo AI: его папка лежит в публичном репозитории, а не в ech-content.",
     "stale": "План изменился после просмотра: откройте выгрузку заново и проверьте темы.",
-    "ymyl_missing": "Для темы не указана тематика ymyl: выберите «нет» или область по брифу клиента.",
+    "ymyl_missing": "Для темы не удалось определить категорию.",
     "ymyl_bad": "Неверное значение ymyl: нет, медицина, право, финансы или безопасность.",
     "no_brief": "У клиента нет брифа: облачный бриф не из чего собрать.",
     "brief_stale": "Облачный бриф изменился после просмотра: откройте бриф клиента и одобрите новую версию.",
@@ -235,18 +235,18 @@ def site_pages_tsv(pages: list) -> str:
 
 
 def stored_ymyl(prep: dict) -> dict:
-    """ymyl, который человек назвал на экране «Стратегия» (PR #833): approved_plan несет его в карточке темы."""
+    """Категории из карточек плана, включая значение по умолчанию."""
     return {t["key"]: t["ymyl"] for t in prep["plan"]["topics"] if t.get("ymyl")}
 
 
 def check_ymyl(rows: list, given) -> dict:
-    """ymyl по ключу темы; нет значения у темы: отказ с номером темы (с нуля, как index в других ответах)."""
+    """Проверить категории по ключам тем. При отсутствии категории используется «нет»."""
     given = given if isinstance(given, dict) else {}
     out = {}
     for i, r in enumerate(rows):
         value = given.get(r["key"])
         if value is None or value == "":
-            raise GenerationError("ymyl_missing", 422, index=i, field="ymyl", query=r["primary_query"])
+            value = "нет"
         if value not in YMYL:
             raise GenerationError("ymyl_bad", 422, index=i, field="ymyl", query=r["primary_query"])
         out[r["key"]] = value
@@ -282,7 +282,10 @@ def preview(db: Session, client: Client) -> dict:
     out["version"], out["approved_at"], out["plan_sha"] = plan["version"], plan["approved_at"], plan["plan_sha"]
     shown = ("key", "slug", "primary_query", "decision", "closest", "demand")
     named = stored_ymyl(prep)
-    out["topics"] = [{**{k: r[k] for k in shown}, "ymyl": named.get(r["key"])} for r in prep["rows"]]
+    cards = {t["key"]: t for t in plan["topics"]}
+    out["topics"] = [{**{k: r[k] for k in shown}, "ymyl": named.get(r["key"], "нет"),
+                      "ymyl_source": cards.get(r["key"], {}).get("ymyl_source",
+                          "explicit" if r["key"] in named else "default")} for r in prep["rows"]]
     out["skipped"] = prep["skipped"]
     code = ("deletion_pending" if state["deletion_pending"] else "incomplete" if state["missing"]
             else "pii_found" if state["findings"] else None if state["approved"] else "not_approved_brief")

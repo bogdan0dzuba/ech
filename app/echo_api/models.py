@@ -1014,10 +1014,7 @@ class StrategyTopicReview(Base):
 
 
 class StrategyTopicYmyl(Base):
-    """Тематика ymyl темы, названная человеком Echo AI (PR #833, миграция 0078; решения 119 п. 3 и 734 п. 3: сервер ее
-    не угадывает). По ключу темы и облачному брифу плана (`brief_sha`): тема с тем же ключом в следующем плане под
-    тем же брифом получает ее снова; после смены брифа значение не действует (approved_plan отдает его как
-    `ymyl_prev`, человек подтверждает). План месяца для генерации несет ее в карточке темы."""
+    """Категория ymyl, названная человеком Echo AI. Действует по ключу темы и после смены брифа."""
 
     __tablename__ = "strategy_topic_ymyl"
     __table_args__ = (
@@ -1030,7 +1027,7 @@ class StrategyTopicYmyl(Base):
     site_id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True)
     topic_key: Mapped[str] = mapped_column(String(200), primary_key=True)
     ymyl: Mapped[str] = mapped_column(String(16))
-    # облачный бриф плана, при котором ymyl назван: под другим брифом значение не действует, человек подтверждает его
+    # облачный бриф плана, при котором категория названа
     brief_sha: Mapped[str] = mapped_column(String(64))
     decided_at: Mapped[datetime] = _ts(default=now)
     decided_by: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("app_user.id", ondelete="SET NULL"), nullable=True)

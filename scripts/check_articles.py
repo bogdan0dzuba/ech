@@ -152,7 +152,7 @@ class Client:
     brief_files: list = field(default_factory=list)
     plan: list = field(default_factory=list)  # (slug, query)
     site_pages: list = field(default_factory=list)  # (url, title, h1)
-    plan_ymyl: dict = field(default_factory=dict)  # slug темы -> ymyl, который назвал человек при выгрузке плана
+    plan_ymyl: dict = field(default_factory=dict)  # slug темы -> категория из плана, включая значение по умолчанию
     brief_text: str = ""  # только brief*.md (без файлов цен)
     forbidden: list = field(default_factory=list)  # фразы раздела брифа «Запретные слова и обещания»
     forbidden_unparsed: bool = False
@@ -1326,29 +1326,34 @@ def check_import_fields(doc: Doc, slug: str, today: dt.date, added: bool, err):
 
 
 def check_ymyl_source(doc: Doc, c: Client, slug: str, err, review):
-    """ymyl называет человек (в плане при выгрузке) и клиент (тематика в брифе), а не только автор карточки: расхождение
-    с планом блокируется; тема статьи из раздела ymyl при `ymyl: нет` и той же теме клиента в брифе блокируется, без темы
-    в брифе идет проверяющему."""
+    """Сверяем категорию карточки с планом, брифом и самой темой. Расхождение
+    с планом блокируется; тема статьи из раздела ymyl при `ymyl: нет` и той же теме клиента в брифе блокируется. Только
+    одно из двух (слово в статье или тематика брифа) идет проверяющему."""
     meta = doc.meta
     card = meta.get("ymyl", "")
     plan = c.plan_ymyl.get(slug) or c.plan_ymyl.get(meta.get("slug", "")) or c.plan_ymyl.get(doc.path.stem)
     if plan and plan not in YMYL:
         err("ymyl-plan", f"ymyl темы в plan.tsv «{plan}»: нужно одно из {', '.join(sorted(YMYL))}")
     elif plan and card and card in YMYL and plan != card:
-        err("ymyl-plan", f"ymyl карточки «{card}» не совпадает с ymyl темы в plan.tsv «{plan}»: его назвал человек при выгрузке плана")
-    if card != "нет" or plan == "нет":  # «нет» назвал человек в плане: ему верим (его ответственность)
+        err("ymyl-plan", f"ymyl карточки «{card}» не совпадает с ymyl темы в plan.tsv «{plan}»")
+    if card != "нет":  # «нет» в плане может быть значением по умолчанию, проверяем саму тему
         return
     text = " ".join([meta.get("primary_query", ""), meta.get("title", ""), meta.get("description", "")])
     st = set(stems(tokens(flat(text))))
     topic = ymyl_hits(brief_section(c.brief_text, "Тематика", "Услуги и товары", "Компания"))
-    for cat in sorted(ymyl_hits(text)):
+    hits = ymyl_hits(text)
+    for cat in sorted(topic - hits):  # тему без слов словаря («имплантация цена» у клиники) сверяет проверяющий
+        review("ymyl-topic", f"тематика клиента в брифе относится к «{cat}», а в карточке ymyl: нет, хотя слов раздела в запросе, "
+                             "title и description нет: оценить тему самому, «нет» в плане может быть значением по умолчанию")
+    for cat in sorted(hits):
         strong = len(st & _YMYL_STEMSET[cat]) >= 2 or cat in topic  # два слова раздела или тема клиента из брифа
         if strong:
             err("ymyl-topic", f"тема статьи относится к «{cat}» (слова раздела в запросе, title или description"
                               + (", тематика клиента в брифе)" if cat in topic else ")") + ", а в карточке ymyl: нет. "
-                              f"Поставьте ymyl «{cat}» (нужна роль специалиста в брифе) или переформулируйте тему")
+                              f"Поставьте ymyl «{cat}» в карточке и в строке темы plan.tsv (нужна роль специалиста в брифе) или переформулируйте тему")
         else:
-            review("ymyl-topic", f"в запросе, title или description слово раздела ymyl «{cat}», а в карточке ymyl: нет: сверить с планом и брифом")
+            review("ymyl-topic", f"в запросе, title или description слово раздела ymyl «{cat}», а в карточке ymyl: нет: "
+                                 "оценить тему самому по брифу, «нет» в плане может быть значением по умолчанию")
 
 
 def check_claims(doc: Doc, c: Client, visible: str, err, review):

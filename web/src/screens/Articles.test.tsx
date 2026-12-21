@@ -1,43 +1,141 @@
 import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { MemoryRouter } from "react-router-dom";
+import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { describe, expect, it, vi } from "vitest";
 import { ApiProvider } from "../api/context";
-import type { Api, ArticleSummary } from "../api/types";
+import type { Api, ArticleSummary, Me } from "../api/types";
+import { SessionProvider } from "../auth/session";
 import { card } from "./articles/cardFixture";
 import Articles from "./Articles";
+import Published from "./Published";
+import { ArticlesSection } from "./Sections";
 
-vi.mock("./BlogConnect", () => ({ BlogStatusLine: () => null }));
+vi.mock("./BlogConnect", () => ({ BlogStatusLine: () => <p>Подключить блог</p> }));
 
 const a = (id: string, status: ArticleSummary["status"], title: string): ArticleSummary => ({ id, slug: id, title, status, publish_at: "2026-11-20T09:00:00Z", updated_at: "2026-11-20T09:00:00Z" });
 
-function show(items: ArticleSummary[]) {
-  const getArticleCard = vi.fn().mockResolvedValue(card());
+function show(items: ArticleSummary[], path = "/articles") {
+  const api = {
+    listArticles: vi.fn().mockResolvedValue(items),
+    getArticleCard: vi.fn().mockResolvedValue(card()),
+    listPublished: vi.fn().mockResolvedValue({ site_host: "example.test", items: items.filter((x) => x.status === "published").map((x) => ({
+      article_id: x.id, title: x.title, channel: "site", published_at: x.publish_at, url: "https://example.test/a/", host: "example.test", withdrawn: false,
+    })) }),
+    listPublishedResults: vi.fn().mockResolvedValue({ google: "ok", min_age_days: 14, items: [] }),
+  };
   render(
-    <ApiProvider api={{ listArticles: vi.fn().mockResolvedValue(items), getArticleCard } as unknown as Api}>
-      <MemoryRouter><Articles /></MemoryRouter>
+    <ApiProvider api={api as unknown as Api}>
+      <MemoryRouter initialEntries={[path]}>
+        <Routes>
+          <Route element={<ArticlesSection />}>
+            <Route path="/articles" element={<Articles />} />
+            <Route path="/published" element={<Published />} />
+            <Route path="/strategy" element={<h1>План месяца</h1>} />
+          </Route>
+        </Routes>
+      </MemoryRouter>
     </ApiProvider>,
   );
-  return getArticleCard;
+  return api;
 }
 
 describe("список статей", () => {
-  it("кнопка «Результаты» только у вышедшей статьи, карточка грузится после нажатия", async () => {
-    const get = show([a("a1", "published", "Вышла"), a("a2", "in_review", "Ждет решения статья")]);
-    await userEvent.click(await screen.findByRole("tab", { name: /Все/ }));
-    expect(screen.getAllByRole("button", { name: /Результаты статьи/ })).toHaveLength(1);
-    expect(get).not.toHaveBeenCalled();
-    await userEvent.click(screen.getByRole("button", { name: /Результаты статьи «Вышла»/ }));
+  it.each([
+    { membership_role: "owner" as const },
+    { membership_role: "member" as const },
+    { membership_role: "member" as const, support: { expires_at: "2026-12-18T20:00:00Z" } },
+  ])("подпись согласования учитывает роль $membership_role", async (role) => {
+    const me: Me = {
+      user: { id: "u", display_name: "Иван", yandex_login: "ivan", email: null, yandex_linked: true },
+      client: { id: "p", name: "Сайт", slug: "site" }, platform_role: "client",
+      admin_sections: [], connections: [], site: null, ...role,
+    };
+    const api = { me: vi.fn().mockResolvedValue(me), listArticles: vi.fn().mockResolvedValue([a("a", "in_review", "Статья")]) };
+    render(<ApiProvider api={api as unknown as Api}><SessionProvider><MemoryRouter><Articles /></MemoryRouter></SessionProvider></ApiProvider>);
+    expect(await screen.findByText("Статья")).toBeTruthy();
+    if (role.membership_role === "owner") {
+      expect(await screen.findByText(/вашего решения. Без вашего согласия/)).toBeTruthy();
+      expect(screen.getByText("Ждет вашего решения")).toBeTruthy();
+    } else {
+      expect(await screen.findByText(/на согласовании у владельца проекта/)).toBeTruthy();
+      expect(document.body.textContent).not.toMatch(/вашего решения|Ваше решение/i);
+      expect(screen.getByText("На согласовании")).toBeTruthy();
+    }
+  });
+  it("карточка результатов только у опубликованной статьи, загружается по запросу", async () => {
+    const { getArticleCard, listPublished } = show([a("a1", "published", "Вышла"), a("a2", "in_review", "Ждет решения статья")]);
+    await userEvent.selectOptions(await screen.findByLabelText("Статус статьи"), "all");
+    expect(screen.queryByText("Вышла")).toBeNull();
+    expect(listPublished).not.toHaveBeenCalled();
+    await userEvent.click(screen.getByRole("tab", { name: "Опубликованы" }));
+    const open = await screen.findByRole("button", { name: /Подробнее про статью «Вышла»/ });
+    expect(getArticleCard).not.toHaveBeenCalled();
+    await userEvent.click(open);
     expect(await screen.findByRole("region", { name: "В поиске: показы и переходы" })).toBeTruthy();
-    expect(get).toHaveBeenCalledWith("a1");
-    await userEvent.click(screen.getByRole("button", { name: /Свернуть результаты/ }));
+    expect(getArticleCard).toHaveBeenCalledWith("a1");
+    await userEvent.click(screen.getByRole("button", { name: /Свернуть про статью/ }));
     expect(screen.queryByRole("region", { name: "В поиске: показы и переходы" })).toBeNull();
   });
 
-  it("вкладки со счетчиками; пустой раздел говорит об этом словами", async () => {
+  it("один ряд вкладок и фильтр со счетчиками без опубликованных, доступны отклоненные статьи", async () => {
+    show([a("a1", "published", "Вышла"), a("a2", "in_review", "Ждет решения статья"), a("a3", "rejected", "Отклоненная")]);
+    expect(await screen.findByRole("option", { name: "Ждут решения (1)" })).toBeTruthy();
+    expect(screen.getAllByRole("tablist")).toHaveLength(1);
+    expect(screen.getAllByRole("tab").map((tab) => tab.textContent)).toEqual(["В работе", "Опубликованы"]);
+    expect(screen.getByRole("option", { name: "Все статусы (2)" })).toBeTruthy();
+    expect(screen.queryByRole("option", { name: /Вышедшие/ })).toBeNull();
+    await userEvent.selectOptions(screen.getByLabelText("Статус статьи"), "inactive");
+    expect(screen.getByText("Отклоненная")).toBeTruthy();
+    await userEvent.selectOptions(screen.getByLabelText("Статус статьи"), "work");
+    expect(screen.getByText("Нет статей с таким статусом")).toBeTruthy();
+  });
+
+  it("вкладка публикаций открывает список, возвращение сохраняет согласование", async () => {
     show([a("a2", "in_review", "Ждет решения статья")]);
-    expect(await screen.findByRole("tab", { name: /Ждут решения 1/ })).toBeTruthy();
-    await userEvent.click(screen.getByRole("tab", { name: /Опубликованные 0/ }));
-    expect(screen.getByText("В этом разделе пусто")).toBeTruthy();
+    await userEvent.click(await screen.findByRole("tab", { name: "Опубликованы" }));
+    expect(await screen.findByText("Пока ничего не вышло")).toBeTruthy();
+    await userEvent.click(screen.getByRole("tab", { name: "В работе" }));
+    expect(await screen.findByText("Ждет решения статья")).toBeTruthy();
+  });
+
+  it.each(["/articles?section=published", "/published"])("ссылка %s открывает опубликованные без запроса рабочих статей", async (path) => {
+    const { listArticles } = show([], path);
+    expect(await screen.findByText("Пока ничего не вышло")).toBeTruthy();
+    expect(screen.getByRole("tab", { name: "Опубликованы" }).getAttribute("aria-selected")).toBe("true");
+    expect(listArticles).not.toHaveBeenCalled();
+  });
+
+  it("из плана можно вернуться к работе, подготовка не скрыта при пустом согласовании", async () => {
+    show([a("a3", "draft", "Черновик статьи")]);
+    await userEvent.click(await screen.findByRole("link", { name: "План месяца" }));
+    await userEvent.click(screen.getByRole("link", { name: "К статьям" }));
+    expect(await screen.findByText("Черновик статьи")).toBeTruthy();
+  });
+
+  it.each(["scheduled", "paused", "setup", "awaiting_payment", "completed"] as const)("при состоянии %s сохраняет статьи, но не призывает принимать новые", async (promotion) => {
+    const item = a("a2", "in_review", "Ждет решения статья");
+    const me: Me = {
+      user: { id: "u", display_name: "Иван", yandex_login: "ivan", email: null, yandex_linked: true },
+      client: { id: "p", name: "Сайт", slug: "site" }, platform_role: "client", membership_role: "owner",
+      admin_sections: [], connections: [], site: null,
+      projects: [{ id: "p", name: "Сайт", slug: "site", current: true, role: "owner", site_url: null, promotion }],
+    };
+    const api = { me: vi.fn().mockResolvedValue(me), listArticles: vi.fn().mockResolvedValue([
+      item, a("a3", "scheduled", "Плановая"), { ...a("a4", "approved", "Раздел сайта"), publish_target: { ready: false, reason: "manual_section" } },
+    ]) };
+    render(
+      <ApiProvider api={api as unknown as Api}>
+        <SessionProvider><MemoryRouter><Articles /></MemoryRouter></SessionProvider>
+      </ApiProvider>,
+    );
+    expect(await screen.findByText("Ждет решения статья")).toBeTruthy();
+    expect(await screen.findByText({
+      scheduled: /сохранены до начала работ/, paused: /сохранены на время паузы/, setup: /Согласование пока недоступно/,
+      awaiting_payment: /только для просмотра/, completed: /сохранена история статей/,
+    }[promotion])).toBeTruthy();
+    expect(screen.getByText("На согласовании")).toBeTruthy();
+    expect(screen.getByText("Запланирована ранее")).toBeTruthy();
+    expect(screen.getByRole("link", { name: /Раздел сайта/ })).toBeTruthy();
+    expect(document.body.textContent).not.toMatch(/вашего решения|Выйдет|Поставьте на сайт|Подключить блог/i);
   });
 });

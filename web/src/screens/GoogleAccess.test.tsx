@@ -7,7 +7,7 @@ import { ApiProvider } from "../api/context";
 import { ApiRequestError, type Api, type Connection, type GoogleDiscoverResponse, type Me } from "../api/types";
 import { SessionProvider, useMe, useSession } from "../auth/session";
 import { LEGAL } from "../config";
-import { GA4_CONSENT_LABEL, GA4_SCOPE, GSC_SCOPE } from "../google";
+import { GA4_SCOPE, GSC_SCOPE } from "../google";
 import { GoogleCard, GoogleStep, initialPick, resetGoogleDiscoverCache, useGoogleDiscover } from "./GoogleAccess";
 
 const site = { url: "https://ventprom.example", engine: "wordpress" as const, metrika_counter_id: null, webmaster_host_id: null, gsc_site_url: null as string | null, ga4_property_id: null as string | null };
@@ -132,7 +132,7 @@ describe("карточка Google в настройках", () => {
   it("выдан только Search Console: это полное подключение, GA4 «по желанию», без «частично» и без совета подключить заново (решение 802)", async () => {
     await show(<GoogleCard />, withConn({ scopes: [GSC_SCOPE] }));
     expect(screen.getByText("Search Console: доступ выдан")).toBeTruthy();
-    expect(screen.getByText("GA4: не подключен (по желанию, только с вашего согласия)")).toBeTruthy();
+    expect(screen.getByText("GA4: не подключен (только если счетчик уже стоит на сайте)")).toBeTruthy();
     expect(screen.queryByText(/Выдан доступ только к Search Console/)).toBeNull();
     expect(screen.queryByText(/отметьте оба права/)).toBeNull();
   });
@@ -142,14 +142,14 @@ describe("карточка Google в настройках", () => {
     expect(screen.getByText(/Выдан доступ только к GA4\. Search Console не подключен/)).toBeTruthy();
   });
 
-  it("подключить заново в настройках: GA4 кабинет сам не просит, даже если право выдано раньше (решение 802; при выбранном ресурсе его добавит сервер)", async () => {
+  it("подключить заново в настройках: просим и GA4 всегда (решение владельца 19.12)", async () => {
     const api = await show(<GoogleCard />, withConn({ status: "action_required", reason: "refresh_rejected", scopes: [GSC_SCOPE] }));
     await userEvent.click(screen.getByRole("button", { name: "Подключить Google заново" }));
-    await waitFor(() => expect(api.startGoogleConnect).toHaveBeenCalledWith(undefined));
+    await waitFor(() => expect(api.startGoogleConnect).toHaveBeenCalledWith({ ga4: true }));
     cleanup();
     const api2 = await show(<GoogleCard />, withConn({ status: "action_required", reason: "refresh_rejected", scopes: [GSC_SCOPE, GA4_SCOPE] }));
     await userEvent.click(screen.getByRole("button", { name: "Подключить Google заново" }));
-    await waitFor(() => expect(api2.startGoogleConnect).toHaveBeenCalledWith(undefined));
+    await waitFor(() => expect(api2.startGoogleConnect).toHaveBeenCalledWith({ ga4: true }));
   });
 
   it("нужно действие: причина и кнопка «Подключить Google заново»", async () => {
@@ -228,7 +228,7 @@ describe("карточка Google: сервер предлагает тольк�
 
   it("предлагаются оба, выдан только Search Console: GA4 «по желанию», совета подключить заново нет", async () => {
     await show(<GoogleCard />, withConn({ scopes: [GSC_SCOPE] }, { google_offered: ["gsc", "ga4"] }));
-    expect(screen.getByText("GA4: не подключен (по желанию, только с вашего согласия)")).toBeTruthy();
+    expect(screen.getByText("GA4: не подключен (только если счетчик уже стоит на сайте)")).toBeTruthy();
     expect(screen.queryByText(/отметьте оба права/)).toBeNull();
     expect(screen.queryByText(/Пока подключаем только/)).toBeNull();
   });
@@ -287,13 +287,12 @@ describe("шаг мастера «Google»", () => {
   }
   const step = () => <Wizard g />;
   // GA4 необязателен (решение 802): блок выбора GA4 открывается согласием клиента
-  const consent = async () => userEvent.click(await screen.findByLabelText(GA4_CONSENT_LABEL));
+  // с решения владельца 19.12 отдельного согласия на GA4 нет: блок GA4 открыт всегда, шаг только ждет его появления
+  const consent = async () => void (await screen.findByText(/Дополнительно: Google Analytics 4/));
 
-  it("шаг мастера: пояснение об экране «не прошло проверку» только при согласии на GA4 (чувствительное право, Issue #557)", async () => {
+  it("шаг мастера: пояснение об экране «не прошло проверку» рядом с подключением, GA4 просится всегда (Issue #557, решение владельца 19.12)", async () => {
     await show(step(), base);
     expect(screen.getByRole("button", { name: "Подключить Google" })).toBeTruthy();
-    expect(screen.queryByText(/не прошло проверку Google/)).toBeNull();
-    await userEvent.click(screen.getByRole("checkbox"));
     expect(screen.getByText(/С доступом к GA4 Google может показать экран/).textContent).toMatch(/«Дополнительные настройки» и ссылку перехода к Echo AI/);
   });
 
@@ -311,7 +310,7 @@ describe("шаг мастера «Google»", () => {
     expect(next).toHaveBeenCalled();
   });
 
-  it("GA4 в блоке «Дополнительно»: объяснено, почему не всем, выбора без согласия нет, новый счетчик ставить не просим (решение 802)", async () => {
+  it("GA4 в блоке «Дополнительно»: объяснено, почему не всем, новый счетчик ставить не просим (решение 802), согласия не нужно (решение владельца 19.12)", async () => {
     const d = discover({ analytics: { status: "none", items: [] } });
     await show(step(), withConn({}, { site: { ...base.site!, gsc_site_url: "sc-domain:ventprom.example" } }), { discoverGoogle: vi.fn().mockResolvedValue(d) });
     await screen.findByRole("radio", { name: /^ventprom\.example/ });
@@ -320,8 +319,6 @@ describe("шаг мастера «Google»", () => {
     expect(document.querySelector("[data-ga4-why]")!.textContent).toMatch(/трансграничной передачей персональных данных/);
     expect(document.querySelector("[data-ga4-why]")!.textContent).toMatch(/решаете вы/);
     expect(document.querySelector("[data-google-now]")!.textContent).toBe("Сейчас: Search Console подключен, GA4 не подключен (по желанию).");
-    expect(screen.queryByRole("group", { name: "Ресурс в GA4" })).toBeNull();
-    expect(screen.queryByText(/В GA4 на этом аккаунте/)).toBeNull();
     await consent();
     await screen.findByText(/В GA4 на этом аккаунте Google ресурсов нет\. Ставить новый счетчик мы не предлагаем/);
     expect(document.querySelector('[data-step="ga4-create"]')).toBeNull();
@@ -329,13 +326,10 @@ describe("шаг мастера «Google»", () => {
     expect(screen.queryByText(/поставьте тег/)).toBeNull();
   });
 
-  it("сбой поиска GA4 до согласия не показывается и «Повторить поиск» не зовет; после согласия виден", async () => {
+  it("сбой поиска GA4 виден сразу, без согласия (решение владельца 19.12), и «Повторить поиск» доступен", async () => {
     const own = { site: { ...base.site!, gsc_site_url: "sc-domain:ventprom.example" } };
     await show(step(), withConn({}, own), { discoverGoogle: vi.fn().mockResolvedValue(discover({ analytics: { status: "error", error: "app_unavailable", items: [] } })) });
     await screen.findByRole("radio", { name: /^ventprom\.example/ });
-    expect(screen.queryByText(/на нашей стороне/)).toBeNull();
-    expect(screen.queryByRole("button", { name: "Повторить поиск" })).toBeNull();
-    await consent();
     await screen.findByText(/на нашей стороне/);
     expect(screen.getByRole("button", { name: "Повторить поиск" })).toBeTruthy();
     expect(screen.queryByText(/создайте ресурс/)).toBeNull();
@@ -349,11 +343,11 @@ describe("шаг мастера «Google»", () => {
     expect(document.querySelector("[data-ga4-skip]")).toBeNull();
   });
 
-  it("шаг: «Подключить Google заново» просит GA4 только по согласию или при выбранном ресурсе, выданное раньше право не в счет (решение 802)", async () => {
+  it("шаг: «Подключить Google заново» всегда просит и GA4 (решение владельца 19.12)", async () => {
     const broken: Partial<Connection> = { status: "action_required", reason: "refresh_rejected", scopes: [GSC_SCOPE, GA4_SCOPE] };
     const api = await show(step(), withConn(broken));
     await userEvent.click(await screen.findByRole("button", { name: "Подключить Google заново" }));
-    await waitFor(() => expect(api.startGoogleConnect).toHaveBeenCalledWith(undefined));
+    await waitFor(() => expect(api.startGoogleConnect).toHaveBeenCalledWith({ ga4: true }));
     cleanup();
     const api2 = await show(step(), withConn(broken));
     await consent();
@@ -365,31 +359,15 @@ describe("шаг мастера «Google»", () => {
     await waitFor(() => expect(api3.startGoogleConnect).toHaveBeenCalledWith({ ga4: true }));
   });
 
-  it("согласие на GA4 переживает переход в Google: после возврата галочка стоит, отмечать заново не нужно; снятие галочки забывает его", async () => {
-    const own = { site: { ...base.site!, gsc_site_url: "sc-domain:ventprom.example" } };
-    const notGranted = () => vi.fn().mockResolvedValue(discover({ analytics: { status: "not_granted", items: [] } }));
-    const api = await show(step(), withConn({ scopes: [GSC_SCOPE] }, own), { discoverGoogle: notGranted() });
-    await consent();
-    await userEvent.click(await screen.findByRole("button", { name: "Подключить Google с доступом к GA4" }));
-    await waitFor(() => expect(api.startGoogleConnect).toHaveBeenCalledWith({ ga4: true }));
-    cleanup();
-    await show(step(), withConn({ scopes: [GSC_SCOPE] }, own), { discoverGoogle: notGranted() });
-    expect(((await screen.findByLabelText(GA4_CONSENT_LABEL)) as HTMLInputElement).checked).toBe(true);
-    await userEvent.click(screen.getByLabelText(GA4_CONSENT_LABEL));
-    cleanup();
-    await show(step(), withConn({ scopes: [GSC_SCOPE] }, own), { discoverGoogle: notGranted() });
-    expect(((await screen.findByLabelText(GA4_CONSENT_LABEL)) as HTMLInputElement).checked).toBe(false);
-  });
-
-  it("согласие отмечено до первого подключения, нажата главная «Подключить Google»: GA4 просится, после возврата галочка стоит и выбор GA4 открыт (решение 802, п. 3)", async () => {
+  it("решение владельца 19.12: галочки согласия на GA4 нет, «Подключить Google» сразу просит и GA4, выбор GA4 открыт после подключения", async () => {
     const api = await show(step(), base);
     await consent();
+    expect(screen.queryByRole("checkbox")).toBeNull();
     expect(screen.getByText("При подключении Google выше мы попросим и доступ к GA4.")).toBeTruthy();
     await userEvent.click(screen.getByRole("button", { name: "Подключить Google" }));
     await waitFor(() => expect(api.startGoogleConnect).toHaveBeenCalledWith({ ga4: true }));
     cleanup();
     await show(step(), withConn({ scopes: [GSC_SCOPE, GA4_SCOPE] }));
-    expect(((await screen.findByLabelText(GA4_CONSENT_LABEL)) as HTMLInputElement).checked).toBe(true);
     expect(await screen.findByRole("group", { name: "Ресурс в GA4" })).toBeTruthy();
   });
 
@@ -421,8 +399,8 @@ describe("шаг мастера «Google»", () => {
     await consent();
     await screen.findByRole("radio", { name: /^ventprom\.example/ });
     expect((screen.getByRole("radio", { name: /^ventprom\.example.*Сайт подтвержден/ }) as HTMLInputElement).checked).toBe(true);
-    // GA4 заранее не выбирается никогда, даже подходящий: только выбором клиента после согласия (решение 802)
-    expect((screen.getByRole("radio", { name: /ВентПром, сайт/ }) as HTMLInputElement).checked).toBe(false);
+    // GA4 (решение владельца 19.12): подходящий уже установленный ресурс выбран заранее, как Search Console
+    expect((screen.getByRole("radio", { name: /ВентПром, сайт/ }) as HTMLInputElement).checked).toBe(true);
     // По умолчанию чужого нет ни в виде выбора, ни в виде текста.
     expect(screen.queryByText(/old\.example/)).toBeNull();
     expect(screen.queryByText(/unverified\.example/)).toBeNull();
@@ -574,17 +552,16 @@ describe("шаг мастера «Google»", () => {
     expect(screen.queryByText(/Сейчас подключен один аккаунт Google/)).toBeNull();
   });
 
-  it("введенный и затем испорченный номер возвращает выбор по умолчанию: у GA4 это «Не выбирать», предвыбора GA4 нет (приемка PR 732, О4; решение 802)", async () => {
+  it("введенный и затем испорченный номер возвращает выбор по умолчанию: у GA4 это подходящий ресурс (приемка PR 732, О4; решение владельца 19.12)", async () => {
     await show(step(), withConn());
     await consent();
     const input = (await screen.findByLabelText(/Номер нужного ресурса/)) as HTMLInputElement;
-    const ga = () => within(screen.getByRole("group", { name: "Ресурс в GA4" }));
-    expect((ga().getByRole("radio", { name: "Не выбирать" }) as HTMLInputElement).checked).toBe(true);
+    const fit = () => screen.getByRole("radio", { name: /ВентПром, сайт/ }) as HTMLInputElement;
+    expect(fit().checked).toBe(true);
     await userEvent.type(input, "555");
-    expect((ga().getByRole("radio", { name: "Не выбирать" }) as HTMLInputElement).checked).toBe(false);
+    expect(fit().checked).toBe(false);
     await userEvent.type(input, "x");
-    expect((ga().getByRole("radio", { name: "Не выбирать" }) as HTMLInputElement).checked).toBe(true);
-    expect((screen.getByRole("radio", { name: /ВентПром, сайт/ }) as HTMLInputElement).checked).toBe(false);
+    expect(fit().checked).toBe(true);
     expect(screen.getByRole("button", { name: "Все верно" })).toBeTruthy(); // Search Console предвыбран
   });
 
@@ -780,9 +757,8 @@ describe("шаг мастера «Google»", () => {
     const api = await show(step(), withConn());
     await consent();
     await screen.findByRole("radio", { name: /^ventprom\.example/ });
-    await userEvent.click(screen.getByRole("radio", { name: /ВентПром, сайт/ }));
-    await userEvent.click(screen.getByRole("button", { name: "Сохранить и дальше" }));
-    // ресурс GA4 уходит с явным согласием клиента (решение 802)
+    // оба подходящих выбраны заранее (решение владельца 19.12): одно действие «Все верно»; флаг ga4_consent для совместимости
+    await userEvent.click(screen.getByRole("button", { name: "Все верно" }));
     await waitFor(() => expect(api.saveGoogleSite).toHaveBeenCalledWith({ gsc_site_url: "sc-domain:ventprom.example", ga4_property_id: "111", ga4_consent: true }));
     await waitFor(() => expect(next).toHaveBeenCalled());
   });
@@ -841,7 +817,7 @@ describe("шаг мастера «Google»", () => {
       discoverGoogle: vi.fn().mockResolvedValue(discover({ analytics: { status: "not_granted", items: [] } })),
     });
     await screen.findByText(/Доступ к GA4 вы не выдали/);
-    expect(screen.queryByLabelText(GA4_CONSENT_LABEL)).toBeNull(); // ресурс уже выбран: блок GA4 открыт без согласия
+    expect(screen.queryByRole("checkbox")).toBeNull(); // согласия на GA4 нет (решение владельца 19.12)
     expect(screen.getByText("№999")).toBeTruthy();
     await userEvent.click(screen.getByRole("radio", { name: /^ventprom\.example/ }));
     await userEvent.click(screen.getByRole("button", { name: "Сохранить и дальше" }));
@@ -853,7 +829,7 @@ describe("шаг мастера «Google»", () => {
     const api = await show(step(), me, { discoverGoogle: vi.fn().mockResolvedValue(discover({ analytics: { status: "not_offered", items: [] } })) });
     await screen.findByRole("radio", { name: /^ventprom\.example/ });
     // сервер GA4 не предлагает: согласие спрашивать не о чем, сразу нейтральный текст
-    expect(screen.queryByLabelText(GA4_CONSENT_LABEL)).toBeNull();
+    expect(screen.queryByRole("checkbox")).toBeNull();
     expect(screen.getByText(/Пока подключаем только Search Console, GA4 появится позже/)).toBeTruthy();
     expect(screen.queryByText(/bad_response/)).toBeNull();
     expect(screen.queryByText(/Не удалось получить данные/)).toBeNull();
@@ -1061,14 +1037,14 @@ describe("шаг мастера «Google»", () => {
     expect(screen.getByText(/не прошло проверку Google/)).toBeTruthy();
   });
 
-  it("409 reconnect_needed при выбранном ресурсе GA4: кнопка просит и GA4, рядом пояснение об экране проверки; без GA4 пояснения нет (Issue #557)", async () => {
+  it("409 reconnect_needed: кнопка просит и GA4, рядом пояснение об экране проверки, с выбранным ресурсом и без (Issue #557, решение владельца 19.12)", async () => {
     await show(step(), withConn({}, { site: { ...site, ga4_property_id: "111" } }), { discoverGoogle: vi.fn().mockRejectedValue(new ApiRequestError("reconnect_needed", 409)) });
     await screen.findByText(/нужно выдать заново/);
     expect(screen.getByText(/не прошло проверку Google/)).toBeTruthy();
     cleanup();
     await show(step(), withConn(), { discoverGoogle: vi.fn().mockRejectedValue(new ApiRequestError("reconnect_needed", 409)) });
     await screen.findByText(/нужно выдать заново/);
-    expect(screen.queryByText(/не прошло проверку Google/)).toBeNull();
+    expect(screen.getByText(/не прошло проверку Google/)).toBeTruthy();
   });
 });
 

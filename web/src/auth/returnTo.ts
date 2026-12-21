@@ -10,7 +10,7 @@ const TTL_MS = 30 * 60 * 1000;
 const MAX_VALUE = 320;
 // Первый сегмент только из экранов кабинета (App.tsx). Вход, выход и «/» сюда не входят: «/» и так открывается после входа.
 // Сегмент из одних точек (.., .) не допускается.
-const PATH = /^\/(?:admin|articles|published|audit|connect|brief|health|plan|strategy|edit|notifications|guides|help|settings)(\/(?!\.+(?:\/|$))[A-Za-z0-9._~-]+)*\/?$/;
+const PATH = /^\/(?:overview|analytics|ai|admin|articles|published|audit|connect|brief|health|plan|strategy|edit|notifications|guides|help|settings)(\/(?!\.+(?:\/|$))[A-Za-z0-9._~-]+)*\/?$/;
 
 interface Saved {
   path: string;

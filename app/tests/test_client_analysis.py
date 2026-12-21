@@ -628,3 +628,36 @@ def test_numbers_line_codes_only_even_for_unknown_reason(db, monkeypatch):
         ids[0]: {k: {"state": "done", "reason": "Секрет lida-ai.ru" if k == "site" else None} for k in ca.KEYS}})
     line = [ln for ln in summary(db).splitlines() if ln.startswith("  analysis: ")][0]
     assert "site=done/other" in line and line.isascii()
+
+
+def test_unpaid_site_not_run_manually_automatically_or_after_logout(web, db, gw, monkeypatch):
+    sign_in(web)
+    save_site(web)
+    monkeypatch.setenv("ECHO_PAID_ACCESS", "enforce")
+    monkeypatch.setenv("ECHO_SITE_AUTO_PLAN", "on")
+    tools = FakeTools()
+    app.dependency_overrides[svc.get_tools] = lambda: tools
+    app.dependency_overrides[svc.get_runner] = lambda: svc.InlineRunner()
+    assert web.post("/api/site/plan", headers=H).status_code == 403
+    assert web.post("/api/site/plan/auto", headers=H).json()["waiting"] is False
+    assert svc.waiting_ids(db) == []
+    assert not any(svc.sweep_once(tools=tools, runner=svc.InlineRunner(), factory=session_factory()).values())
+    assert tools.probe_calls == []
+    assert db.scalar(select(SitePlan.client_id)) is None
+    # Теперь работа разрешена. Пауза между постановкой и стартом снова закрывает обход.
+    client = db.get(Client, client_id(db))
+    client.internal = True
+    db.commit()
+    assert svc.waiting_ids(db) == [client.id]
+    tasks = []
+
+    class Queue:
+        def submit(self, job):
+            tasks.append(job)
+
+    assert svc.sweep_once(tools=tools, runner=Queue(), factory=session_factory())["run"] == 1
+    client.internal = False
+    db.commit()
+    tasks.pop()()
+    assert tools.probe_calls == []
+    assert db.scalar(select(SitePlan.client_id)) is None

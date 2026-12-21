@@ -319,6 +319,7 @@ ISOLATION = {
     # калитка индексации (Issue #609): только админка и суточный расчет, кабинету клиента не отдается
     "index_gate": ADMIN + "; расчет: " + WORKER,
     "notify_chat": ROUTE, "notify_message": WORKER, "notify_report_message": WORKER, "notify_link_code": ROUTE,
+    "sales_event": ADMIN + " (переговоры, связь с проектом не дает членства)",
     "audit_report": ROUTE + " (отчеты проекта по client_id)", "deletion_request": ROUTE, "audit_log": ADMIN,
     "support_session": ADMIN, "connection": ROUTE, "site_probe": ROUTE, "site_plan": ROUTE,
     # стратегия (Issue #452): кабинет по client_id из current и составной ключ (сайт, клиент); набор тем грузит админка
@@ -337,17 +338,23 @@ ISOLATION = {
     "site_index": WORKER + " (дочитывание после плана оптимизации), в кабинете через стратегию",
     "site_index_page": WORKER + " (дочитывание после плана оптимизации), в кабинете через стратегию",
     # пакет услуги (Issue #601): кабинет читает по client_id из current, назначает админ (раздел finance)
+    "service_activation": ADMIN + " (проект, сайт, адрес и пакет проверяются при каждой отправке)",
     "service_package": ROUTE + " (чтение); назначение: " + ADMIN,
     # история тарифа (решение 945): только админка, раздел finance, по client_id из пути; кабинету не отдается
     "service_package_event": ADMIN,
     "wm_sync": WORKER + " (сборщик Вебмастера), в кабинете только через health",
     # популярные запросы Вебмастера (Issue #679): пишет сборщик, читают админка и сборка стратегии по client_id
+    # подробности Вебмастера (Issue #973): пишет сборщик, читает админка по client_id из пути
+    "wm_snapshot": WORKER + " (сборщик Вебмастера); чтение: " + ADMIN + " (webmaster-details)",
     "wm_query": WORKER + " (сборщик Вебмастера); чтение: " + ADMIN + ", стратегия по client_id",
     # история чисел по дням (Issue #602): пишет site_health.record из сборщиков, кабинет читает ряд по client_id
     "site_metric_history": ROUTE + " (health/history); запись: " + WORKER,
     # визиты и заявки по источнику визита (Issue #613): пишет сборщик Метрики, кабинет читает по client_id из current
     "site_traffic_day": ROUTE + " (traffic-sources); запись: " + WORKER,
     "site_traffic_state": ROUTE + " (traffic-sources); запись: " + WORKER,
+    # замеры скорости по страницам (Issue #38, решение 1016): пишет и чистит pagespeed_collect по client_id, читателей
+    # в кабинете пока нет (экран П7)
+    "site_speed_run": WORKER + " (сбор скорости PageSpeed)",
     # страницы сайта по данным Метрики (решение 872): пишет сборщик Метрики, кабинет читает по client_id из current
     "site_page_window": ROUTE + " (site/pages); запись: " + WORKER,
     # недельный отчет клиенту (Issue #719): кабинет читает по client_id из current, запись только сборка отчета

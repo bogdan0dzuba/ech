@@ -107,7 +107,7 @@ def lead_view(row: AuditReport) -> dict:
     expires = row.lead_at + timedelta(days=RETENTION_DAYS) if row.lead_at else None
     contact = None
     readable = None
-    if row.contact_enc is not None:
+    if row.contact_enc is not None and expires and expires > now():
         try:
             contact = mask(row.contact_kind, crypto.decrypt(row.contact_enc, row.id, "audit", "contact"))
             readable = True
@@ -140,11 +140,13 @@ def _cursor(value: str | None):
         raise LeadError("bad_cursor", 422) from None
 
 
-def list_leads(db: Session, status: str | None, before: str | None, limit: int) -> dict:
+def list_leads(db: Session, status: str | None, before: str | None, limit: int, *, scope=None) -> dict:
     if status is not None and status not in STATUSES:
         raise LeadError("bad_status", 422)
     query = (select(AuditReport).where(AuditReport.lead_at.is_not(None))
              .order_by(AuditReport.lead_at.desc(), AuditReport.id.desc()).limit(limit + 1))
+    if scope is not None:
+        query = query.where(AuditReport.id.in_(scope))
     if status:
         query = query.where(AuditReport.lead_status == status)
     cur = _cursor(before)
@@ -161,10 +163,12 @@ def list_leads(db: Session, status: str | None, before: str | None, limit: int) 
     return {"items": [lead_view(r) for r in rows], "next_before": next_cursor}
 
 
-def counts(db: Session) -> dict:
+def counts(db: Session, *, scope=None) -> dict:
     out = {s: 0 for s in STATUSES}
-    for status, n in db.execute(select(AuditReport.lead_status, func.count()).where(AuditReport.lead_at.is_not(None))
-                                .group_by(AuditReport.lead_status)):
+    query = select(AuditReport.lead_status, func.count()).where(AuditReport.lead_at.is_not(None))
+    if scope is not None:
+        query = query.where(AuditReport.id.in_(scope))
+    for status, n in db.execute(query.group_by(AuditReport.lead_status)):
         out[status] = n
     out["total"] = sum(out[s] for s in STATUSES)
     return out
@@ -178,9 +182,29 @@ def _locked(db: Session, report_id) -> AuditReport:
     return row
 
 
-def reveal(db: Session, actor: AppUser, report_id) -> dict:
-    """Контакт целиком, только по явному действию менеджера. Каждый показ пишется в журнал (без значения)."""
+def active_lead(db: Session, report_id) -> AuditReport:
+    """Блокировка до записи в журнал защищает от одновременного отзыва.
+    Не ждем суточной очистки, если срок уже вышел. Удалять по отзыву можно и после срока.
+    Выключение сбора новых заявок не отменяет согласие, данное по этой заявке.
+    """
     row = _locked(db, report_id)
+    if (row.lead_at + timedelta(days=RETENTION_DAYS) <= now()
+            or not row.contact_enc or not row.consent_version or row.consent_version == "off"):
+        raise LeadError("not_found", 404)
+    return row
+
+
+def lead_for_action(db: Session, report_id, expected_lead_at: str | None, *, active: bool = True) -> AuditReport:
+    """Время из списка связывает действие сотрудника с тем контактом, который он выбрал."""
+    row = active_lead(db, report_id) if active else _locked(db, report_id)
+    if expected_lead_at != row.lead_at.isoformat():
+        raise LeadError("lead_changed", 409)
+    return row
+
+
+def reveal(db: Session, actor: AppUser, report_id, *, expected_lead_at: str | None) -> dict:
+    """Контакт целиком, только по явному действию менеджера. Каждый показ пишется в журнал (без значения)."""
+    row = lead_for_action(db, report_id, expected_lead_at)
     try:
         value = crypto.decrypt(row.contact_enc, row.id, "audit", "contact")
     except crypto.KeyUnavailable:
@@ -197,15 +221,18 @@ def reveal(db: Session, actor: AppUser, report_id) -> dict:
 _ORDER = {"new": 0, "in_work": 1, "done": 2}
 
 
-def set_status(db: Session, actor: AppUser, report_id, status: str) -> dict:
+def set_status(db: Session, actor: AppUser, report_id, status: str | None, *, expected_lead_at: str | None) -> dict:
     """new -> in_work -> done, назад не возвращается (заявку со статусом new посетитель еще может заменить)."""
+    row = lead_for_action(db, report_id, expected_lead_at)
     if status not in ("in_work", "done"):
         raise LeadError("bad_status", 422)
-    row = _locked(db, report_id)
     if _ORDER[status] <= _ORDER[row.lead_status or "new"]:
         raise LeadError("bad_transition", 409)
     before = row.lead_status
     row.lead_status = status
+    from echo_api import sales
+
+    sales.stage_changed(db, actor, row)
     _log(db, actor, "audit_lead.status", row.id, before=before, after=status)
     db.commit()
     return lead_view(row)
@@ -242,10 +269,11 @@ def _erase_row(db: Session, row: AuditReport) -> str:
     return "wiped"
 
 
-def erase(db: Session, actor: AppUser, report_id, reason: str, received_on: date | None) -> dict:
+def erase(db: Session, actor: AppUser, report_id, reason: str, received_on: date | None, *,
+          expected_lead_at: str | None) -> dict:
+    row = lead_for_action(db, report_id, expected_lead_at, active=False)
     if reason not in ERASE_REASONS:
         raise LeadError("bad_reason", 422)
-    row = _locked(db, report_id)
     day, worked = _received(received_on)
     rid = row.id
     how = _erase_row(db, row)

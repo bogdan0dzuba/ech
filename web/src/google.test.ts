@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { describe, expect, it } from "vitest";
 import type { Connection, Me } from "./api/types";
 import { GA4_SCOPE, GOOGLE_NOW, GSC_SCOPE, googleAddAdvice, googleConnectErrorText, googleGrants, googleNotOfferedText, googleOffers, googlePartialText, googleReasonText, googleReconnectLoses, googleReconnectNotice, googleReturnNotice, googleSourceErrorText, googleVisible, gscLabel } from "./google";
@@ -192,7 +193,7 @@ describe("набор прав сервера (google_offered)", () => {
 });
 
 describe("GOOGLE_NOW", () => {
-  it("числа выводятся на «Главной» и в «Аналитике» раз в сутки, без старой фразы и без обещаний позиций и трафика", () => {
+  it("числа выводятся в «Обзоре» и в «Аналитике» раз в сутки, без старой фразы и без обещаний позиций и трафика", () => {
     expect(GOOGLE_NOW).toContain("«Аналитике»");
     expect(GOOGLE_NOW).toContain("раз в сутки");
     expect(GOOGLE_NOW).toContain("не обещаем");

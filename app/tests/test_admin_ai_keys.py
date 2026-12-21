@@ -116,7 +116,7 @@ def _admin_routes():
 def _call(c, route, headers=H):
     path, method = route
     for name in ("{key_id}", "{user_id}", "{invite_id}", "{grant_id}", "{client_id}", "{import_id}", "{report_id}",
-                 "{request_id}", "{publication_id}"):
+                 "{request_id}", "{publication_id}", "{proposal_id}", "{cost_id}"):
         path = path.replace(name, "00000000-0000-0000-0000-000000000000")
     return c.request(method, path, headers=headers, json={} if method in ("POST", "PATCH", "PUT") else None)
 
@@ -127,6 +127,7 @@ ADMIN_READ = {("/api/admin/ai-keys", "GET"), ("/api/admin/ai-keys/{key_id}/check
               ("/api/admin/clients", "GET"),
               # приглашения клиентов: раздел «clients» (миграция 0083)
               ("/api/admin/client-invites", "GET"), ("/api/admin/client-invites", "POST"),
+              ("/api/admin/client-invites/prepare", "POST"),
               ("/api/admin/client-invites/{invite_id}/resend", "POST"),
               ("/api/admin/client-invites/{invite_id}", "DELETE"),
               ("/api/admin/clients/{client_id}/overview", "GET"),  # карточка клиента: раздел «clients» (18.12)
@@ -134,6 +135,7 @@ ADMIN_READ = {("/api/admin/ai-keys", "GET"), ("/api/admin/ai-keys/{key_id}/check
               ("/api/admin/clients/{client_id}/publishing/pause", "POST"),  # пауза клиента (Issue #242)
               ("/api/admin/clients/{client_id}/publishing/resume", "POST"),
               ("/api/admin/clients/{client_id}/brief-public", "GET"),  # облачный бриф для просмотра (Issue #96)
+              ("/api/admin/clients/{client_id}/company-profile", "GET"),  # «О компании», вкладка (решение 967)
               ("/api/admin/deletion-requests", "GET"),  # заявки на удаление данных: список (Issue #195)
               ("/api/admin/clients/{client_id}/brief-exports", "GET"),  # журнал выгрузки брифа (Issue #371)
               ("/api/admin/brief-exports", "GET"),  # тот же журнал по client_ref (после удаления клиента)
@@ -153,6 +155,11 @@ ADMIN_READ = {("/api/admin/ai-keys", "GET"), ("/api/admin/ai-keys/{key_id}/check
               # набор тем стратегии и потолок статей в месяц (Issue #452), раздел «clients»
               ("/api/admin/clients/{client_id}/strategy-topics", "GET"),
               ("/api/admin/clients/{client_id}/webmaster-queries", "GET"),
+              # подробности Вебмастера: проблемы сайта, события страниц, внешние ссылки (Issue #973), раздел «clients»
+              ("/api/admin/clients/{client_id}/webmaster-details", "GET"),
+              # входящие ссылки сайта и страницы для ссылок на статью (Issue #971), раздел «clients»
+              ("/api/admin/clients/{client_id}/site-links", "GET"),
+              ("/api/admin/clients/{client_id}/site-links/suggest", "GET"),
               ("/api/admin/clients/{client_id}/strategy-topics", "POST"),
               ("/api/admin/clients/{client_id}/strategy-month", "PUT"),
               ("/api/admin/clients/{client_id}/strategy-reviews", "POST"),
@@ -181,6 +188,7 @@ ADMIN_READ = {("/api/admin/ai-keys", "GET"), ("/api/admin/ai-keys/{key_id}/check
               ("/api/admin/clients/{client_id}/index-gate", "PUT"),
               # «Ждет решения» (Issue #621, решение 150): список и решения по публикациям, раздел «clients»
               ("/api/admin/publications/attention", "GET"),
+              ("/api/admin/publications/files/{file_id}/decision", "POST"),
               ("/api/admin/publications/{client_id}/{publication_id}/decision", "POST"),
               ("/api/admin/publications/{client_id}/{publication_id}/retry", "POST"),
               # правила улучшения статей на вымышленных примерах (Issue #859), раздел «clients»
@@ -191,8 +199,14 @@ FINANCE = {("/api/admin/finance", "GET"), ("/api/admin/finance/accounts", "POST"
            ("/api/admin/finance/imports", "GET"), ("/api/admin/finance/imports/{import_id}/confirm", "POST"),
            ("/api/admin/finance/imports/{import_id}/reject", "POST"),  # счета и выписки (Issues #67, #68)
            # раздел «leads» (Issue #202): закрыт по умолчанию, то же поведение
+           ("/api/admin/audit-leads/{report_id}/proposals", "GET"),
+           ("/api/admin/audit-leads/{report_id}/proposals", "POST"),
+           ("/api/admin/audit-leads/{report_id}/proposals/{proposal_id}/approve", "POST"),
+           ("/api/admin/sales", "GET"), ("/api/admin/sales/{report_id}", "GET"),
+           ("/api/admin/sales/{report_id}", "POST"),
            ("/api/admin/audit-leads", "GET"), ("/api/admin/audit-leads/erase-by-contact", "POST"),
            ("/api/admin/audit-leads/{report_id}/contact", "POST"),
+           ("/api/admin/audit-leads/{report_id}/pdf", "POST"),
            ("/api/admin/audit-leads/{report_id}/status", "POST"),
            ("/api/admin/audit-leads/{report_id}/erase", "POST"), ("/api/admin/audit-consent", "GET")}
 SUPER_ONLY = {
@@ -224,7 +238,22 @@ SUPER_ONLY = {
     ("/api/admin/clients/{client_id}/internal", "POST"),  # внутренний проект вне выручки (решение 945)
 }
 # статусы и оплаты клиентов: тоже раздел «finance» (Issue #93)
-PAYMENTS = {("/api/admin/finance/clients", "GET"), ("/api/admin/finance/clients/{client_id}", "GET"),
+PAYMENTS = {("/api/admin/clients/{client_id}/service-activation", "GET"),
+            ("/api/admin/clients/{client_id}/service-activation", "PUT"),
+            ("/api/admin/clients/{client_id}/service-package", "GET"),
+            ("/api/admin/clients/{client_id}/service-package", "PUT"),
+            ("/api/admin/finance/lead-credit", "GET"), ("/api/admin/finance/lead-credit", "POST"),
+            # Переход на другой домен требует одновременно clients и finance.
+            ("/api/admin/clients/{client_id}/domain-move", "GET"),
+            ("/api/admin/clients/{client_id}/domain-move", "POST"),
+            ("/api/admin/clients/{client_id}/domain-move/activate", "POST"),
+            ("/api/admin/clients/{client_id}/domain-move/cancel", "POST"),
+            ("/api/admin/finance/organizations", "GET"), ("/api/admin/finance/organizations", "POST"),
+            ("/api/admin/finance/organizations/{organization_id}", "PUT"),
+            ("/api/admin/finance/organizations/projects/{client_id}", "PUT"),
+            ("/api/admin/finance/costs", "POST"), ("/api/admin/finance/costs/{cost_id}/void", "POST"),
+            ("/api/admin/finance/profitability", "GET"),
+            ("/api/admin/finance/clients", "GET"), ("/api/admin/finance/clients/{client_id}", "GET"),
             ("/api/admin/finance/clients/{client_id}/status", "POST"),
             ("/api/admin/finance/clients/{client_id}/payments", "POST"),
             ("/api/admin/finance/payments/{payment_id}/void", "POST"),

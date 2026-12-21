@@ -160,31 +160,36 @@ def test_brief_is_stored_as_jsonb(db):
 
 
 def test_first_save_race_is_retried(db, monkeypatch):
-    """Два первых сохранения подряд: у второго при вставке конфликт ключа, повтор находит строку."""
-    from sqlalchemy.exc import IntegrityError
-
-    from echo_api.models import AppUser, Client
+    """Два первых сохранения подряд: соседний запрос вставил строку анкеты между нашим чтением и вставкой. Вставка идет
+    в точке сохранения (brief.locked): откатывается только она, строка читается заново, обе правки на месте, а прочее,
+    сделанное в той же транзакции до записи анкеты (черновик «О компании», журнал), не теряется."""
+    from echo_api.database import session_factory
+    from echo_api.models import AppUser, AuditLog, Client
 
     client = Client(name="K", slug="c-race")
     user = AppUser(yandex_uid="9", yandex_login="u", display_name="U")
     db.add_all([client, user])
     db.commit()
-    real_commit = db.commit
+    real_nested = db.begin_nested
     calls = {"n": 0}
 
-    def commit():
+    def nested():
         calls["n"] += 1
         if calls["n"] == 1:
-            db.rollback()
-            other = Brief(client_id=client.id, data={"company": "Первый"})  # соседний запрос успел вставить
-            db.add(other)
-            real_commit()
-            raise IntegrityError("x", {}, Exception("dup"))
-        return real_commit()
+            with session_factory()() as other:  # соседний запрос успел вставить и зафиксировать
+                other.add(Brief(client_id=client.id, data={"company": "Первый"}))
+                other.commit()
+        return real_nested()
 
-    monkeypatch.setattr(db, "commit", commit)
+    monkeypatch.setattr(db, "begin_nested", nested)
+    db.add(AuditLog(client_id=client.id, actor_role="client", action="test.before"))  # работа той же транзакции
+    db.flush()
     row = brief_svc.save(db, client.id, user.id, {"goal": "Заявки"})
+    assert calls["n"] == 1
     assert row.data == {"company": "Первый", "goal": "Заявки"}  # обе правки на месте
+    db.expire_all()
+    assert db.get(Brief, client.id).data == {"company": "Первый", "goal": "Заявки"}
+    assert db.scalar(select(AuditLog.action).where(AuditLog.client_id == client.id)) == "test.before"
 
 
 def test_view_returns_only_known_fields(db):

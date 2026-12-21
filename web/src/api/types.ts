@@ -1,3 +1,5 @@
+import type { ProfitabilityReport, CostInput } from "../admin/profitabilityTypes";
+import type { SaleDetail, SaleInput, SalesIndex, SalesQuery } from "../admin/salesTypes";
 import type { ArticleOpportunityExamples } from "./articleOpportunities";
 
 // Контракт API кабинета. Источник: docs/CABINET.md, раздел 4 (PR 74) и docs/ADMIN.md.
@@ -164,6 +166,7 @@ export interface GoogleCapabilities {
 }
 /** Проект человека (клиент в базе): название, роль в нем и адрес сайта (null: сайт еще не указан). */
 export interface Project {
+  promotion?: "enabled" | "finishing" | "completed" | "scheduled" | "setup" | "awaiting_payment" | "paused";
   id: string;
   name: string;
   slug: string;
@@ -294,7 +297,7 @@ export interface GoogleDiscoverResponse {
 export interface GoogleSiteInput {
   gsc_site_url?: string | null;
   ga4_property_id?: string | null;
-  /** Явное согласие клиента на GA4: без него новый ресурс GA4 сервер не сохраняет (422 ga4_consent_required, решение 802). */
+  /** Остался для совместимости: с решения владельца 19.12.2026 сервер сохраняет ресурс GA4 без отдельного согласия и поле не проверяет. */
   ga4_consent?: boolean;
 }
 /** DELETE /api/connections/google. google_revoked false: Google не подтвердил отзыв (проверьте доступы в аккаунте Google). */
@@ -675,6 +678,16 @@ export interface PublishedList {
   items: PublishedItem[];
 }
 
+/** Визиты людей из поиска на страницы статей за полное окно Метрики. */
+export interface ArticleVisits {
+  period: "28" | "90";
+  from: string;
+  to: string;
+  status: "ok" | "no_data";
+  reason: string | null;
+  items: { article_id?: string; url: string; published_on: string; visits: number | null }[];
+}
+
 /** GET /api/published/results (Issue #453): результаты по вышедшим на сайт статьям. Эффект статье не приписывается. */
 export type ResultSpan = "before7" | "after7" | "before28" | "after28";
 export interface ResultWindow {
@@ -1053,6 +1066,7 @@ export interface AdminSection {
 export type ClientInviteStatus = "invited" | "expired" | "registered";
 export type ClientInviteMailStatus = "accepted" | "unknown" | "rejected" | "disabled" | "rate_limited" | "inactive";
 export interface ClientInvite {
+  needs_payment_link?: boolean;
   id: string;
   email: string;
   company: string | null;
@@ -1092,7 +1106,14 @@ export interface ClientInvitePlan {
   term_months: number;
   price_minor: number | null;
 }
+export interface PreparedClient {
+  id: string;
+  name: string;
+  slug: string;
+}
 export interface ClientInviteList {
+  paid_only?: boolean;
+  prepared?: PreparedClient[];
   items: ClientInvite[];
   can_set_plan: boolean;
   plans: ClientInvitePlan[];
@@ -1103,6 +1124,7 @@ export interface ClientInviteList {
   signup_closed: boolean;
 }
 export interface ClientInviteInput {
+  prepared_client_id?: string;
   email: string;
   company?: string;
   site_url?: string;
@@ -1152,6 +1174,7 @@ export interface SignupAllowItem {
 }
 /** GET и PUT /api/admin/signup. mode_source: откуда режим (interface: выбран здесь, server: задан ECHO_SIGNUP). */
 export interface SignupSettings {
+  paid_only?: boolean;
   mode: SignupMode;
   mode_source: "interface" | "server";
   /** Сколько логинов разрешено в настройках сервера (их здесь не видно). */
@@ -1210,6 +1233,7 @@ export interface AuditLeadCounts {
   total: number;
 }
 export interface AuditLeadPage {
+  counts_incomplete?: true;
   items: AuditLead[];
   next_before: string | null;
   counts: AuditLeadCounts;
@@ -1335,6 +1359,9 @@ export interface AdminClientPlan {
 
 /** Список клиентов для админов (GET /api/admin/clients, раздел clients). Нет данных = null, не ноль и не «давно». */
 export interface AdminClient {
+  domain_move?: "pending" | "cancelled";
+  domain_move_source_id?: string;
+  domain_move_source_deleted?: boolean;
   id: string;
   name: string;
   /** Имя папки статей content/<slug>/ (Issue #457). */
@@ -1691,10 +1718,43 @@ export interface AdminAttentionArticle {
   updated_at: string;
 }
 
+/** Вид изменения файла блога: новый файл, правка или удаление. */
+export type BlogFileKind = "new" | "edit" | "delete";
+
+/**
+ * Файл блога echo-ai.tech, который держит выкладка (решение 895, часть 5в): его положил не наш публикатор.
+ * Текста у нас нет: человек читает его в репозитории по history_url и решает approve или reject.
+ */
+export interface AdminBlogFile {
+  id: string;
+  client_id: string;
+  client_name: string;
+  client_slug: string;
+  /** Полное имя репозитория статей (владелец/имя), пусто, если подключение снято. */
+  repo: string;
+  path: string;
+  kind: BlogFileKind;
+  /** blob SHA выложенной версии (пусто: файла не было). */
+  base_sha: string;
+  /** blob SHA новой версии (пусто: удаление). */
+  blob_sha: string;
+  first_seen_at: string;
+  last_seen_at: string;
+  /** История файла на GitHub (https), пусто без репозитория. */
+  history_url: string;
+}
+
+/** approve: файл или удаление выходит со следующей сборкой блога; reject: держится и больше не спрашивается. */
+export type BlogFileOutcome = "approve" | "reject";
+
 export interface AdminAttention {
+  counts_incomplete?: true;
+  exhausted?: { client_id: string; client_name: string; title: string; slug: string }[];
   publications: AdminAttentionPublication[];
   articles: AdminAttentionArticle[];
-  counts: { unknown: number; unknown_needs_human: number; failed: number; awaiting_needs_human: number; revision_requested: number; rejected: number };
+  /** Файлы блога echo-ai.tech, которые ждут решения (часть 5в). */
+  files: AdminBlogFile[];
+  counts: { unknown: number; unknown_needs_human: number; failed: number; awaiting_needs_human: number; revision_requested: number; rejected: number; blog_files: number };
   limit: number;
 }
 
@@ -1744,9 +1804,10 @@ export interface FinClient {
   commerce?: FinCommerce | null;
 }
 /** Финансовый статус: назначение тарифа не оплата (awaiting_payment, пока нет оплаты на сегодня). */
-export type FinanceStatus = "no_tariff" | "awaiting_payment" | "paid" | "expiring" | "overdue" | "free" | "ended";
+export type FinanceStatus = "unissued" | "no_tariff" | "awaiting_payment" | "paid" | "expiring" | "overdue" | "free" | "ended";
 export interface FinCommerce {
   finance_status: FinanceStatus;
+  domain_move?: "pending" | "cancelled";
   /** Цена в месяц по пакету клиента; null: цена не задана или пакет не платный. */
   price_minor: number | null;
   paid_until: string | null;
@@ -1756,8 +1817,31 @@ export interface FinCommerce {
   /** Оплачено сверх срока пакета до этой даты (оплата на 3 месяца при пакете на 1); null: переплаты нет. */
   paid_beyond_term_until: string | null;
 }
+/** Сводка раздела «Финансы». Даты относятся к текущему месяцу по Москве. */
+export interface BusinessSummary {
+  history_missing?: number | null;
+  pause_missing?: number | null;
+  paid_organizations?: number | null;
+  covered_without_organization?: number | null;
+  covered_today: number;
+  expected_missing: number;
+  annual_minor: number | null;
+  estimated_month_minor: number | null;
+  estimated_debt_minor: number | null;
+  estimate_missing: number;
+  marked_minor: number | null;
+  marked_count: number;
+  statement_minor: number | null;
+  statement_complete: boolean;
+  /** Дневные поступления по выпискам, только при полном составе. */
+  statement_daily?: { date: string; amount_minor: number }[] | null;
+  unassigned_minor: number | null;
+  difference_minor: number | null;
+}
 /** Показатели по договорам (решение 945, п. 6): обещанные деньги, не поступившие. */
 export interface FinCommerceSummary {
+  business?: BusinessSummary | null;
+  /** Действующие платные договоры, в том числе без оплаты. */
   paying: number;
   mrr_minor: number;
   /** null: нет ни одного платного пакета с ценой (не ноль). */
@@ -1823,6 +1907,7 @@ export interface PaymentInput {
   note: string;
   fin_transaction_id?: string;
   allow_overlap: boolean;
+  confirm_other_project?: boolean;
 }
 export interface Reconciliation {
   waiting: { total: number; items: ClientPayment[] };
@@ -2868,6 +2953,9 @@ export interface CompanyItem {
   conflict: CompanyConflictOption[] | null;
   /** Услуга или регион «в первую очередь» (пример: «В первую очередь: А, Б» в анкете). */
   priority?: boolean;
+  /** Причина одной фразой: у «предложено системой» почему предложено («по словам «для бизнеса» на 3 страницах»),
+   * у «нужно уточнить» что уточнить (пакет П3, раздел 6.1). Нет причины: null или поля нет. */
+  reason?: string | null;
 }
 export interface CompanyField {
   /** Поле анкеты (BriefField): company, services, price_note, experience, audience, regions и другие поля раздела «О компании». */
@@ -2879,11 +2967,26 @@ export interface CompanyField {
   /** Что показать, когда пусто («Не нашли на сайте»). */
   empty_text: string | null;
 }
-export interface CompanyQuestion {
+export interface CompanyQuestionOption {
   id: string;
+  label: string;
+  /** Выбран сейчас: ответ клиента, а пока ответа нет, предвыбор системы (раздел 6.3). */
+  preselected: boolean;
+  /** Вариант предложила система по признакам сайта (аудитория «Компании», найденные отрасли): пометка «Предложено системой». */
+  suggested?: boolean;
+}
+export interface CompanyQuestion {
+  /** Вопросы раздела 6.3: q_services, q_audience, q_regions, q_goal, q_avoid (решение 967). Ответ кабинет шлет операцией
+   * choose ({field: id вопроса, value: id выбранных вариантов через запятую, весь выбор целиком}), свой ответ операцией
+   * set_text ({field: id вопроса, value: текст, без item_id; пустой текст убирает}). */
+  id: string;
+  /** Поле анкеты, куда идет ответ (services, audience, regions, goal, banned_words). */
+  field?: string;
   text: string;
-  options: { id: string; label: string; preselected: boolean }[];
+  options: CompanyQuestionOption[];
   multiple: boolean;
+  /** Свой ответ клиента текстом или пусто. */
+  own?: string;
 }
 export interface CompanyProfileState {
   enabled: boolean;
@@ -2926,6 +3029,9 @@ export interface CompanyConfirmResult {
   /** Поля «нужно уточнить», оставшиеся неподтвержденными. */
   left: string[];
   unseen: string[];
+  /** Элементы новее показанной версии, оставшиеся неподтвержденными (решение 967). */
+  new_items?: string[];
+  version?: number;
 }
 export interface CompanyChange {
   id: string;
@@ -2941,6 +3047,58 @@ export interface CompanySource {
   page_title: string | null;
   quotes: string[];
   captured_at: string;
+}
+
+/** Карточка клиента в админке, раздел «О компании» (решение 935, раздел 6.6): все, что видит клиент, плюс запуски изучения
+ * с кодами причин и версией правил, отброшенное числом, журнал подтверждений (поля без значений) и предложения изменений.
+ * GET /api/admin/clients/{id}/company-profile, админ и поддержка, только чтение. Технические сведения облачного брифа
+ * (хеш, одобрение, выгрузки) по-прежнему в «Действиях» карточки (BriefPublicPanel). */
+export interface AdminCompanyRun {
+  status: CompanyAnalysisStatus;
+  /** Код причины (dns, server_error, robots_closed, script_site...) или null. */
+  reason: string | null;
+  reason_text: string | null;
+  trigger: string | null;
+  pages_read: number;
+  facts: number;
+  extractor_version: string | null;
+  started_at: string | null;
+  finished_at: string | null;
+  /** Хост сайта, для которого шел запуск (решение 967). */
+  host?: string | null;
+}
+export interface AdminCompanyConfirm {
+  confirmed_at: string;
+  fields: string[];
+  /** Короткий хеш облачного брифа до и после подтверждения (решение 967); кто подтвердил, сервер не отдает. */
+  brief_sha_before: string | null;
+  brief_sha_after: string | null;
+}
+/** Факт последнего законченного запуска изучения (таблица company_profile_fact, раздел 5.2): значение, дословная цитата,
+ * страница и правило, которое его нашло. Телефонов, почты и имен нет: они отброшены до записи (раздел 4.3). */
+export interface AdminCompanyFact {
+  field: string;
+  /** Вид факта: service, price, region, experience и т.п. (раздел 4.3). */
+  kind: string;
+  value: string;
+  /** Одна или две дословные цитаты. */
+  quotes: string[];
+  page_path: string;
+  page_title: string | null;
+  /** Имя правила извлечения (версия правил у запуска, extractor_version). */
+  rule: string;
+  sensitive: boolean;
+}
+export interface AdminCompanyProfile {
+  profile: CompanyProfileState;
+  runs: AdminCompanyRun[];
+  /** Отброшено при извлечении числом по причинам, если сервер отдает (необязательно). */
+  dropped: Record<string, number>;
+  confirms: AdminCompanyConfirm[];
+  /** Предложения повторного обхода, ждущие решения клиента. */
+  changes: CompanyChange[];
+  /** Факты последнего запуска для текущего хоста (раздел 8.3а). */
+  facts: AdminCompanyFact[];
 }
 
 /** Безопасная правка сайта (Issue #365, решение 109): GET /api/site/edit и действия. Меняет только заголовок и краткое описание наших записей. */
@@ -3031,6 +3189,29 @@ export interface RepoFormatView {
   dir: string | null;
   url: string | null;
 }
+/** Откуда подтвержденный формат статьи: contract (.echo-ai.json), detect (распознавание), admin (команда). */
+export type RepoFormatSource = "contract" | "detect" | "admin";
+/** Предложение формата статьи (решение 895, часть 4): high подтверждает владелец, team проверяет команда Echo AI. */
+export interface RepoFormatProposal {
+  proposed_at: string;
+  hash: string;
+  source: "contract" | "detect" | null;
+  confidence: "high" | "team";
+  /** Коды причин, почему нужна проверка команды (или предупреждения). */
+  reasons: string[];
+  /** Доступ (ключ или приложение) дает запись во весь репозиторий, в том числе в код продукта. */
+  product_code: boolean;
+  dir: string | null;
+  /** «{slug}.md» или «{slug}/index.md». */
+  file: string | null;
+  /** Шаблон адреса статьи с {slug}. */
+  url: string | null;
+  body: "html" | "markdown" | null;
+  /** Адрес существующей статьи на сайте клиента; только https://. */
+  sample_url: string | null;
+  /** Предложение устарело: нужно изучить репозиторий заново. */
+  stale: boolean;
+}
 export interface RepoAccess {
   status: RepoAccessStatus;
   reason: string | null;
@@ -3041,6 +3222,10 @@ export interface RepoAccess {
   expires_at: string | null;
   checked_at: string | null;
   format: RepoFormatView | null;
+  /** Откуда подтвержденный формат; null: формата нет или источник неизвестен. */
+  format_source: RepoFormatSource | null;
+  /** Предложение формата; null: нет (у статуса none поля нет). */
+  proposal: RepoFormatProposal | null;
   /** Версия текста согласия, которую ждет сервер; кабинет возвращает ее при сохранении. */
   consent_version: string;
   /** Нынешний доступ сохранен с действующим текстом согласия; false: текст обновился, нужно подтвердить заново. */
@@ -3113,7 +3298,88 @@ export type PublishConnectionCheck = PublishConnection & {
   check: { ran: boolean; kind: "repo" | "wordpress" | "blog" | null; error: string | null; problem: string | null };
 };
 
+export type DomainMoveTarget = { id: string; url: string; display_url?: string };
+export type DomainMoveAction = { cancel_reason?: "client_request" | "duplicate" | "error" | "other"; expected_url: string; project_id: string; url: string; confirmed: true };
+export type DomainMoveRequest = { expected_url: string; url: string; reason: "relocation" | "correction" | "new_site"; confirmed: true };
+export interface OrganizationData {
+  today: string;
+  organizations: { id: string; label: string; version?: string | null; sites: number; covered_today: number; mrr_minor: number | null; price_missing: number }[];
+  projects: { id: string; name: string; site_url: string | null; slug: string; organization_id: string | null;
+    link_id: string | null; covered: boolean; mrr_minor: number | null; active: boolean }[];
+  history: { client_id: string; organization_id: string; started_at: string; ended_at: string | null }[];
+}
+export interface AuditProposalContent {
+  package: string; prerequisites: string; validity: string;
+  conclusion: string; terms: string; duration: string; scope: string; price: string; first_month_plan: string;
+}
+export interface AuditProposalSource {
+  site: string; checked_at: string | null; page_sample: number | null;
+  findings: { title: string; status: string; summary: string; area: "search" | "ai" }[];
+  limits: string[];
+}
+export interface AuditProposal {
+  id: string; version: number; status: "draft" | "approved"; created_at: string; author: string;
+  approved_at: string | null; approved_by: string | null; source: AuditProposalSource; content: AuditProposalContent;
+}
+export interface AuditProposalList { enabled: boolean; lead_at: string; items: AuditProposal[]; hidden_versions?: number[]; source: AuditProposalSource }
+export interface LeadAttribution {
+  enabled: boolean;
+  total: number;
+  linked: number;
+  credited: number;
+  items: {
+    client_id: string; name: string; payment_id: string; paid_on: string;
+    selected: string | null; version: string | null;
+    candidates: { report_id: string; host: string; lead_at: string; link_version: string; same_day: boolean }[];
+    history: { report_id: string; reason: string; recorded_at: string }[];
+  }[];
+}
+/** Настройка обслуживания выбранного сайта в админке. */
+export interface ServiceActivation {
+  site_id: string | null;
+  package_id: string | null;
+  enabled: boolean;
+  eligible: boolean;
+  reason: string | null;
+  sites: { id: string; url: string }[];
+}
+
+export interface ServicePackageView {
+  package: { id: string; title: string; articles_per_month: number; term_months: number; started_on: string; ends_on: string | null; kind: PackageKind } | null;
+  plans: { id: string; title: string; articles_per_month: number; term_months: number; active: boolean }[];
+}
+
+export interface ServicePackageBody {
+  expected_package_id: string | null;
+  plan_id: string;
+  started_on: string;
+  carry_over: boolean;
+  auto_publish?: { site_id: string; site_url: string };
+}
+
+export interface ServiceActivationBody {
+  site_id: string;
+  site_url: string;
+  package_id: string;
+  enabled: boolean;
+}
+
 export interface Api {
+  listOrganizations(): Promise<OrganizationData>;
+  renameOrganization(id: string, input: { label: string; expected_version: string | null }): Promise<OrganizationData>;
+  createOrganization(label: string): Promise<OrganizationData>;
+  setOrganization(clientId: string, input: { organization_id: string | null; expected_link_id: string | null; confirmed: boolean }): Promise<OrganizationData>;
+  getProfitability(month: string, byArticles: boolean): Promise<ProfitabilityReport>;
+  recordSiteCost(body: CostInput): Promise<{ id: string }>;
+  voidSiteCost(id: string): Promise<{ id: string }>;
+  getSales(q?: SalesQuery): Promise<SalesIndex>;
+  getSale(id: string): Promise<SaleDetail>;
+  recordSale(id: string, input: SaleInput): Promise<SaleDetail>;
+  listAuditProposals(leadId: string): Promise<AuditProposalList>;
+  createAuditProposal(leadId: string, content: AuditProposalContent, expectedLeadAt: string): Promise<AuditProposal>;
+  approveAuditProposal(leadId: string, proposalId: string): Promise<AuditProposal>;
+  listLeadAttribution(): Promise<LeadAttribution>;
+  assignLeadCredit(input: { expected_link: string; payment_id: string; report_id: string; expected_version: string | null; reason: string }): Promise<{ id: string }>;
   /** GET /api/publish-connection: единый статус подключения публикации (читают все участники клиента). */
   getPublishConnection(): Promise<PublishConnection>;
   /** POST /api/publish-connection/check (только владелец): живая проверка сохраненного доступа и свежий статус. */
@@ -3126,6 +3392,10 @@ export interface Api {
   saveRepoAccess(input: RepoAccessInput): Promise<RepoAccess>;
   /** POST /api/repo-access/check (только владелец): повторная проверка чтением. */
   checkRepoAccess(): Promise<RepoAccessCheck>;
+  /** Изучить репозиторий и составить предложение формата (POST /api/repo-access/format/detect), владелец. */
+  detectRepoFormat(): Promise<RepoAccess>;
+  /** Подтвердить предложение высокой уверенности по его хэшу (POST /api/repo-access/format/confirm), владелец. */
+  confirmRepoFormat(hash: string): Promise<RepoAccess>;
   /** DELETE /api/repo-access (только владелец): стереть токен у нас и отозвать его в GitHub. remote_revoked: GitHub принял отзыв. */
   disconnectRepoAccess(): Promise<{ remote_revoked: boolean; method?: RepoMethod; app_page?: string | null }>;
   /** POST /api/repo-access/github-app/start (только владелец): адрес GitHub. install: установка приложения; authorize: приложение уже установлено. */
@@ -3230,6 +3500,12 @@ export interface Api {
    * Ошибки: reauth_required, section_closed, not_found, not_waiting (уже решено), bad_outcome, confirm_required, invalid_url, foreign_host.
    */
   decidePublication(clientId: string, publicationId: string, outcome: AttentionOutcome, url?: string, confirmed?: boolean): Promise<{ status: string }>;
+  /**
+   * POST /api/admin/publications/files/{fileId}/decision (раздел clients, свежий вход 10 минут): решение по файлу блога.
+   * approve только с confirmed=true (текст прочитан в репозитории). Ошибки: reauth_required, section_closed, not_found,
+   * not_waiting (уже решено), bad_outcome, confirm_required.
+   */
+  decideBlogFile(fileId: string, outcome: BlogFileOutcome, confirmed?: boolean): Promise<{ status: string }>;
   /** POST /api/admin/publications/{clientId}/{publicationId}/retry: повторить попытку. confirmed=true, если прошлая попытка могла выйти (confirm_required). Ошибки как у decision. */
   retryPublication(clientId: string, publicationId: string, confirmed?: boolean): Promise<{ status: string }>;
   /** POST /api/admin/publications/{clientId}/revisions.md: правки клиента для автора, Markdown (только суперадмин со свежим входом: super_admin_only, reauth_required; 409 service_hold). */
@@ -3257,8 +3533,7 @@ export interface Api {
   discover(): Promise<DiscoverResponse>;
   /**
    * POST /api/connections/google/start (только владелец): адрес согласия Google. 503 not_configured, если приложение Google на сервере не настроено.
-   * ga4: клиент явно согласился на GA4 (или право на GA4 уже выдано и его нельзя терять): согласие просит и GA4; без него только Search Console
-   * (решение 802). 422 ga4_consent_required: сервер предлагает только GA4, а согласия нет.
+   * Сервер всегда просит все предложенные права на чтение: Search Console и GA4 (решение владельца 19.12.2026); ga4 остался для совместимости.
    */
   startGoogleConnect(opts?: { ga4?: boolean }): Promise<string>;
   /** POST /api/connections/google/discover (только владелец): сайты Search Console и ресурсы GA4 на доступе клиента. */
@@ -3298,6 +3573,7 @@ export interface Api {
   getTrafficSources(days: 28 | 90, opts?: { range?: DateRange; source?: "all" | "yandex" | "google" }): Promise<TrafficSources>;
   /** GET /api/site/articles-contribution: вклад статей Echo AI за период (решение 864). Режиму поддержки 403. */
   getArticlesContribution(period: AnalyticsPeriod, range?: DateRange): Promise<ArticlesContribution>;
+  getArticleVisits(period: "28" | "90"): Promise<ArticleVisits>;
   getSitePages(period: MetricPeriod): Promise<SitePages>;
   /** GET /api/ai-panel/results: замеры нейросетей по контрольным вопросам. В режиме поддержки 403. */
   getAiResults(): Promise<AiResults>;
@@ -3340,6 +3616,10 @@ export interface Api {
   /** PATCH /api/admin/tariffs/{id}: правка условий или active; назначенные пакеты не меняются. */
   updateTariff(id: string, body: Partial<{ title: string; articles_per_month: number; term_months: number; active: boolean; price_minor: number | null }>): Promise<ServicePlan[]>;
   /** GET /api/admin/clients/{id}/package: пакет клиента, прежние назначения, справочник. */
+  getServicePackage(clientId: string): Promise<ServicePackageView>;
+  setServicePackage(clientId: string, body: ServicePackageBody): Promise<ServicePackageView>;
+  getServiceActivation(clientId: string): Promise<ServiceActivation>;
+  setServiceActivation(clientId: string, body: ServiceActivationBody): Promise<ServiceActivation>;
   getClientPackage(clientId: string): Promise<PackageView>;
   /** PUT /api/admin/clients/{id}/package: назначить тариф с даты (ГГГГ-ММ-ДД); открытый пакет закрывается, остаток переносится при carry_over. 404 plan_not_found, 409 plan_inactive, 422 bad_start. */
   assignClientPackage(clientId: string, body: AssignPackageBody): Promise<PackageView>;
@@ -3375,6 +3655,8 @@ export interface Api {
   saveBrief(patch: BriefData): Promise<Brief>;
   /** GET /api/brief/public: облачный бриф клиента (что читает ИИ-автор), хеш и находки автопроверки ПДн. */
   getBriefPublic(): Promise<BriefPublic>;
+  /** POST /api/brief/public/approve: владелец подтверждает просмотренный полный хеш. */
+  approveBriefPublic(sha: string): Promise<BriefPublic>;
   listArticles(): Promise<ArticleSummary[]>;
   getArticle(id: string): Promise<ArticleDetail>;
   /** Файл картинки версии статьи (Issue #806): с выбранным проектом вкладки, поэтому не адрес для img. */
@@ -3407,7 +3689,7 @@ export interface Api {
   /** POST /api/audit/claim/check (только владелец): какой отчет привязывается, без записи. 404 not_found как у claim. */
   checkAuditClaim(key: string): Promise<AuditClaimCheck>;
   /** GET /api/audit/reports/{id}/pdf: файл PDF полного отчета. */
-  getAuditPdf(id: string): Promise<Blob>;
+  getAuditPdf(id: string, scope?: "preview" | "full"): Promise<Blob>;
   /** GET /api/admin/ai-keys (admin, super_admin). */
   listAiKeys(): Promise<AiKeyList>;
   /** POST /api/admin/ai-keys. Ключ уходит на сервер один раз и обратно не возвращается. */
@@ -3453,11 +3735,13 @@ export interface Api {
   /** GET /api/admin/audit-leads (раздел «Заявки аудита»): список с замаскированными контактами и счетчиками. */
   listAuditLeads(q?: AuditLeadQuery): Promise<AuditLeadPage>;
   /** POST /api/admin/audit-leads/{id}/contact: контакт целиком; каждый показ пишется в журнал действий. */
-  revealAuditLead(id: string): Promise<LeadContact>;
+  revealAuditLead(id: string, expectedLeadAt: string): Promise<LeadContact>;
+  /** Полный PDF по телефонной заявке. Не отправляет файл и не меняет статус. */
+  getAuditLeadPdf(id: string, expectedLeadAt: string): Promise<Blob>;
   /** POST /api/admin/audit-leads/{id}/status: new -> in_work -> done, назад нельзя. */
-  setAuditLeadStatus(id: string, status: "in_work" | "done"): Promise<AuditLead>;
+  setAuditLeadStatus(id: string, status: "in_work" | "done", expectedLeadAt: string): Promise<AuditLead>;
   /** POST /api/admin/audit-leads/{id}/erase: удалить заявку (отзыв согласия). */
-  eraseAuditLead(id: string, input?: LeadEraseInput): Promise<LeadErase>;
+  eraseAuditLead(id: string, input: LeadEraseInput, expectedLeadAt: string): Promise<LeadErase>;
   /** POST /api/admin/audit-leads/erase-by-contact: удалить все заявки человека по его контакту. */
   eraseAuditLeadsByContact(kind: "telegram" | "phone", value: string, receivedOn?: string): Promise<LeadErase>;
   /** GET /api/admin/audit-consent: версия согласия, при которой сбор контактов включен, и чего не хватает. */
@@ -3469,7 +3753,13 @@ export interface Api {
   /** GET /api/admin/clients (admin с открытым разделом «Клиенты», super_admin). */
   listClients(query?: AdminClientsQuery): Promise<AdminClientList>;
   /** GET /api/admin/clients/{id}/overview (раздел «Клиенты»): карточка клиента. */
+  getDomainMove(id: string): Promise<{ available: boolean; pending: DomainMoveTarget | null; source_display_url?: string }>;
+  prepareDomainMove(id: string, input: DomainMoveRequest): Promise<DomainMoveTarget>;
+  activateDomainMove(id: string, input: DomainMoveAction): Promise<DomainMoveTarget>;
+  cancelDomainMove(id: string, input: DomainMoveAction): Promise<DomainMoveTarget>;
   getClientOverview(clientId: string): Promise<AdminClientCard>;
+  /** GET /api/admin/clients/{id}/company-profile (решение 935, раздел 6.6): «О компании» клиента для админа и поддержки. 404 feature_off: не включено для клиента. */
+  getAdminCompanyProfile(clientId: string): Promise<AdminCompanyProfile>;
   /** Контакт для связи по клиенту (решение 949): переданные поля меняются, null стирает. Раздел clients. */
   setClientContacts(clientId: string, patch: Partial<Record<"name" | "email" | "phone", string | null>>): Promise<{ contacts: ClientContacts | null; changed: boolean }>;
   /** POST /api/admin/clients/{id}/publishing/pause (раздел «Клиенты»): пауза публикаций клиента, причина обязательна. */
@@ -3591,6 +3881,7 @@ export interface Api {
   cancelAdminInvite(inviteId: string): Promise<void>;
   /** Приглашения клиентов (раздел «Клиенты», миграция 0083). */
   listClientInvites(): Promise<ClientInviteList>;
+  prepareClient(input: { email: string; company: string; plan_id: string; price_minor?: number; months?: number; start_on: string }): Promise<PreparedClient>;
   createClientInvite(input: ClientInviteInput): Promise<ClientInvite>;
   resendClientInvite(inviteId: string): Promise<ClientInvite>;
   cancelClientInvite(inviteId: string): Promise<void>;
@@ -3629,6 +3920,13 @@ export interface ApiErrorData {
   field?: string;
   /** Предел в знаках при отказе too_long и too_large брифа. */
   limit?: number;
+  /** «О компании», 409 field_changed у подтверждения: значение поля в анкете и в черновике (решение 935, раздел 8.3). */
+  brief_value?: string;
+  draft_value?: string;
+  /** «О компании», 409 version_conflict у подтверждения: элементы черновика новее показанной версии (их подсветить). */
+  new_items?: string[];
+  /** «О компании», 429 у /start и /refresh: время прошлой проверки сайта (раздел 8.3а, решение 967), от него считается предел 10 минут. */
+  last_run_at?: string;
   /** Уточнение кода отказа (формат статьи репозитория сайта: {"error": "format", "code": "format_dir"}). */
   detail?: string;
 }

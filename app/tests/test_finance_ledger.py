@@ -6,7 +6,7 @@ from datetime import date
 
 import pytest
 from fastapi.testclient import TestClient
-from helpers import ORIGIN, sign_in
+from helpers import ORIGIN, sign_in, stable_text
 from sqlalchemy import select, text
 
 from echo_api import yandex_oauth as y
@@ -470,7 +470,7 @@ def test_audit_has_no_amounts_or_names(boss, petr, db):
     tid = ops(boss)["items"][0]["id"]
     label(boss, [tid], category_id=cats["Оплата от клиента"], client_id=cid(petr), note="ТайнаяЗаметка")
     boss.post(f"{F}/accounts/{acct}", json={"opening_balance_minor": 4242}, headers=H)
-    dump = str(db.execute(select(PlatformAuditLog.action, PlatformAuditLog.detail)).all())
+    dump = stable_text(str(db.execute(select(PlatformAuditLog.action, PlatformAuditLog.detail)).all()))
     for secret in ("ТайныйПлательщик", "ТайнаяЗаметка", "12345", "4242"):
         assert secret not in dump, secret
     assert "finance.label" in dump and "finance.account_update" in dump

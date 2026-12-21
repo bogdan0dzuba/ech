@@ -442,6 +442,7 @@ def test_token_health_runs_contribution_after_day_job_and_alerts_only_on_our_fai
                       (metric_days, "d")):
         monkeypatch.setattr(mod, "run", lambda *a, _m=mark, **k: order.append(_m) or Counter())
     monkeypatch.setattr("echo_api.index_gate.run", lambda *a, **k: Counter())
+    monkeypatch.setattr("echo_api.repo_health.run", lambda *a, **k: Counter())  # доступы к репозиторию (#824)
     monkeypatch.setattr("echo_api.article_reading.run", lambda *a, **k: Counter())  # чтение статей (#858)
     monkeypatch.setattr("echo_api.fresh_numbers.run", lambda *a, **k: Counter())  # оперативные числа (937)
     monkeypatch.setattr(ac, "run", lambda *a, **k: order.append("c") or Counter(ok=2, failed_rate_limited=1))
@@ -452,3 +453,22 @@ def test_token_health_runs_contribution_after_day_job_and_alerts_only_on_our_fai
     assert token_health.main() == 1 and len(sent) == 1 and "вклад статей" in sent[0]
     monkeypatch.setattr(ac, "run", lambda *a, **k: 1 / 0)
     assert token_health.main() == 1 and len(sent) == 2
+
+
+def test_support_response_does_not_depend_on_google_snapshot(web, db, gw, genv, ggw, fg, fm, started_on):  # noqa: F811
+    from echo_api import article_days
+
+    cid, a, b = setup(web, db, ggw)
+    fg.pages = {"https://example.ru/blog/b/": (500, 40)}
+    fm.rows = [("https://example.ru/blog/a/", 3, {})]
+    collect(cid, gw, fg, fm, ggw=ggw)
+    body = view(db, cid, hide=True)
+    assert body["google_search"] == ac.hidden_google()
+    assert all(t["clicks"] is None and t["impressions"] is None for t in body["top"])
+    assert body["metrika"]["values"]["visits"] == 3
+    custom = article_days.view(db, cid, LAST - timedelta(days=2), LAST, hide_google=True)
+    assert custom["google_search"] == dict(ac.hidden_google(), days_missing=None)
+    conns.revoke(db, cid, conns.GOOGLE)
+    assert view(db, cid, hide=True)["google_search"] == body["google_search"]
+    second = article_days.view(db, cid, LAST - timedelta(days=2), LAST, hide_google=True)
+    assert second["google_search"] == custom["google_search"]

@@ -1,0 +1,173 @@
+"""Суточная проверка доступов к репозиторию сайта и сверка установок приложения GitHub (Issue #824, п. 1;
+решение 895 (1), docs/SITE-REPO-ISOLATION.md, раздел 3; решение 131, docs/SITE-REPO.md).
+
+Запускается из `echo-token-health` (раз в сутки) после проверки подключений Яндекса и Google.
+
+1. **Доступы клиентов.** Для каждой строки `repo_access` в статусе `active` (клиент не остановлен полностью, решение
+   140) вызывается та же проверка, что у кнопки «Проверить доступ» (`repo_access.recheck`, роль `system` в журнале):
+   тот же предел частоты (одна проверка в 10 секунд на клиента: если клиент только что проверял сам, строка
+   пропускается), временный сбой GitHub статус не меняет, постоянная причина (отозван ключ, удалено приложение,
+   репозиторий перенесен или стал репозиторием продукта Echo AI) переводит доступ в `needs_action`. Без суточной
+   проверки это было видно только при проходе публикатора, кнопке или предложении формата. Команде уходит одно
+   оповещение со slug и кодом причины (без имен репозиториев).
+2. **Состав установок приложения.** Сервер не может отклонить или изменить установку на GitHub, поэтому раз в сутки
+   ключом приложения читает все установки (`GET /app/installations`) и состав каждой (`GET /installation/repositories`,
+   ключ только с правом metadata, без содержимого): установка «All repositories» на аккаунте под охраной или
+   репозиторий, который `gh_guard` не привязал бы (репозиторий продукта по номеру в любом аккаунте, репозиторий аккаунта
+   под охраной вне разрешенного списка), дают оповещение команде с шагом владельцу. Привязка и запись в такие
+   репозитории и так запрещены `gh_guard` перед каждой записью; сверка закрывает остаточный риск утечки закрытого ключа
+   приложения (раздел 8). Имена и номера репозиториев в оповещение не пишутся, только номер установки и число.
+
+Итог в строку «итог сверки репозиториев» `echo-ctl token-health-run`: только коды и числа.
+"""
+import logging
+import time
+from collections import Counter
+
+from sqlalchemy import select
+
+from echo_api import alerts, crypto, gh_guard, repo_access, service_hold
+from echo_api import github_app as app_gh
+from echo_api.models import Client, RepoAccess
+
+log = logging.getLogger("echo.repo_health")
+
+# сроки берутся из общего срока сборщиков чисел echo-token-health (METRICS_DEADLINE от начала прогона), поэтому малые
+RECHECK_LIMIT = 120  # секунд на проверку доступов всех клиентов за прогон (одна проверка до 25 секунд)
+SCAN_LIMIT = 60  # секунд на сверку установок
+MAX_INSTALLATIONS = 200  # установок разбираем не больше; дальше находка too_many (растет число клиентов: поднять)
+# ошибки, после которых прогон считается неудачным (код 1 у echo-token-health)
+BAD = ("key_unavailable", "error", "alert_failed", "scan_failed", "not_checked")
+
+STEP = ("GitHub, Settings, Applications, Echo-AI-clients, Configure: «Only select repositories» и только репозиторий "
+        "статей")
+
+
+def recheck_all(factory, checker: repo_access.Checker, deadline: float, notify=alerts.send) -> Counter:
+    """Проверка активных доступов (п. 1). Счетчики: ok, transient, needs_action, recent (клиент проверял сам меньше
+    10 секунд назад), busy, gone (отключен во время прогона), reconnect_needed (ключ не расшифровался, статус не
+    меняется), key_unavailable (нет ключа шифрования: остальные не проверяются), error, not_checked (не хватило
+    времени)."""
+    counts: Counter = Counter()
+    with factory() as db:
+        rows = db.execute(select(RepoAccess.client_id, Client.slug).join(Client, Client.id == RepoAccess.client_id)
+                          .where(RepoAccess.status == "active",
+                                 service_hold.not_held(RepoAccess.client_id, service_hold.FULL))
+                          .order_by(RepoAccess.checked_at.asc().nulls_first())).all()
+    broken: list[str] = []
+    for n, (client_id, slug) in enumerate(rows):
+        if time.monotonic() > deadline:
+            counts["not_checked"] += len(rows) - n
+            break
+        with factory() as db:
+            try:
+                row, transient = repo_access.recheck(db, checker, client_id, None, role="system")
+            except repo_access.ConnectError as e:
+                code = {"rate_limited": "recent", "not_connected": "gone", "busy": "busy"}.get(e.code, e.code)
+                counts[code] += 1
+                if code == "reconnect_needed":
+                    broken.append("%s: %s" % (slug, code))
+                continue
+            except crypto.KeyUnavailable:
+                counts["key_unavailable"] += 1
+                counts["not_checked"] += len(rows) - n - 1
+                break
+            except Exception as e:  # noqa: BLE001 - один клиент не останавливает остальных
+                log.error("Проверка доступа к репозиторию клиента %s упала: %s", slug, type(e).__name__)
+                counts["error"] += 1
+                continue
+            if transient is not None:
+                counts["transient"] += 1
+            elif row.status == "needs_action":
+                counts["needs_action"] += 1
+                broken.append("%s: %s" % (slug, row.reason))
+            else:
+                counts["ok"] += 1
+    if broken and not notify("Echo AI, суточная проверка доступов к репозиторию сайта: доступ не годится у %d "
+                             "клиентов (%s). Клиент видит причину на экране «Подключение блога»; статьи в "
+                             "репозиторий не уходят." % (len(broken), "; ".join(broken[:20]))):
+        counts["alert_failed"] += 1
+    return counts
+
+
+def scan_installations(gateway: app_gh.Gateway, deadline: float, notify=alerts.send) -> Counter:
+    """Сверка состава установок (п. 2). Счетчики: installations, guarded (на аккаунтах под охраной), whole_guarded
+    (там «All repositories»), outside (репозиториев вне правил gh_guard), suspended, gone (удалена во время прогона),
+    not_configured (у сервера нет ключа приложения: сверка не нужна), scan_failed, not_checked."""
+    counts: Counter = Counter()
+    if not app_gh.configured():
+        counts["not_configured"] += 1
+        return counts
+    try:
+        items = gateway.installations()
+    except app_gh.AppError as e:
+        log.error("Сверка установок: список установок не прочитан (%s)", e.code)
+        counts["scan_failed"] += 1
+        if not notify("Echo AI, сверка установок приложения GitHub не прошла: список установок не прочитан (%s). "
+                      "Повтор в следующем суточном прогоне." % e.code):
+            counts["alert_failed"] += 1
+        return counts
+    guarded = gh_guard.guarded_accounts()
+    findings: list[str] = []
+    for n, inst in enumerate(items):
+        if n >= MAX_INSTALLATIONS or time.monotonic() > deadline:
+            counts["not_checked"] += len(items) - n
+            findings.append("не проверено установок: %d" % (len(items) - n))
+            break
+        counts["installations"] += 1
+        on_guarded = inst.account_id in guarded
+        if on_guarded:
+            counts["guarded"] += 1
+        problems = []
+        if on_guarded and inst.whole_account:
+            counts["whole_guarded"] += 1
+            problems.append("все репозитории аккаунта")
+        if inst.suspended:
+            counts["suspended"] += 1  # ключ приостановленной установки не выпускается: доступа нет
+        else:
+            try:
+                repos = gateway.installation_repos(inst.installation_id)
+            except app_gh.AppError as e:
+                if e.code == app_gh.APP_REMOVED:
+                    counts["gone"] += 1
+                elif e.code == "too_many" and not on_guarded:
+                    counts["too_many"] += 1  # клиент дал «All repositories» большого аккаунта; продукт не там
+                else:
+                    counts["scan_failed"] += 1
+                    problems.append("состав не прочитан (%s)" % e.code)
+                repos = []
+            outside = sum(1 for rid, oid in repos if gh_guard.verdict(rid, oid) is not None)
+            if outside:
+                counts["outside"] += outside
+                problems.append("репозиториев продукта или вне разрешенного списка: %d" % outside)
+        if problems:
+            findings.append("установка %d: %s" % (inst.installation_id, ", ".join(problems)))
+    if findings and not notify("Echo AI, сверка установок приложения GitHub: %s. Шаг владельцу аккаунта: %s. Запись "
+                               "в эти репозитории сервер и так не делает (gh_guard), сверка о лишнем доступе ключа "
+                               "приложения." % ("; ".join(findings[:10]), STEP)):
+        counts["alert_failed"] += 1
+    return counts
+
+
+def run(factory, checker: repo_access.Checker | None = None, gateway: app_gh.Gateway | None = None,
+        notify=alerts.send) -> Counter:
+    """Обе проверки, каждая под своим try и своим сроком. Счетчики сверки установок с приставкой app_."""
+    gateway = gateway or app_gh.get_gateway()
+    checker = checker or repo_access.Checker(app=gateway)
+    counts: Counter = Counter()
+    try:
+        counts.update(recheck_all(factory, checker, time.monotonic() + RECHECK_LIMIT, notify))
+    except Exception as e:  # noqa: BLE001 - база недоступна и т. п.
+        log.error("Проверка доступов к репозиторию упала: %s", type(e).__name__)
+        counts["error"] += 1
+    try:
+        scan = scan_installations(gateway, time.monotonic() + SCAN_LIMIT, notify)
+    except Exception as e:  # noqa: BLE001
+        log.error("Сверка установок упала: %s", type(e).__name__)
+        scan = Counter({"scan_failed": 1})
+    counts.update({"app_" + k: v for k, v in scan.items()})
+    return counts
+
+
+def failed(counts) -> bool:
+    return any(counts.get(k) or counts.get("app_" + k) for k in BAD)

@@ -2,7 +2,7 @@
 // Сценарий выбирается параметром ?mock=<имя> и хранится в sessionStorage:
 //   fresh (по умолчанию) | connected | failing (Метрика не ответила) | empty (счетчиков и сайтов нет) | admin (суперадмин) | staff (обычный админ) | member (не владелец)
 //   | expired (доступ к Яндексу перестал работать: плашка «Подключить заново», Issue #111)
-// «О компании» (решение 935): ?mock_company=researching | ready (по умолчанию) | unavailable | browser_site | changes | price_conflict.
+// «О компании» (решение 935): ?mock_company=off (по умолчанию, прежняя анкета) | researching | ready | unavailable | browser_site | changes | price_conflict.
 // Google (Issue #333): по умолчанию настроен и не подключен; ?mock_google=0 выключает его (кнопки нет, как на сервере без ключей),
 //   connected (уже подключен), partial (выдан только Search Console), expired (нужно действие), denied (отказ в согласии),
 //   failing (GA4 не ответил), empty (сайтов и ресурсов нет), unconfirmed (Google не подтвердил отзыв при отключении),
@@ -21,7 +21,7 @@ import { createLedgerMock } from "./mockLedger";
 import { DEMO_ARTICLE_EXAMPLES, type ArticleOpportunityExamples } from "./articleOpportunities";
 import { demoContribution, demoInsights, demoMarkers, demoFresh, demoPeriods, demoSeries, demoSitePages, demoTrafficSources } from "./mockAnalytics";
 import { demoHomeResults } from "./mockHome";
-import { COMPANY_DEMO_KINDS, type CompanyDemoKind, companyDemoKind, demoCompanyChanges, demoCompanyProfile, demoCompanySource, setCompanyDemoKind } from "./mockCompanyProfile";
+import { companyDemoMode, demoAdminFacts, demoCompanyProfile, demoCompanySource, demoConfirmed, demoDecide, demoGet, demoPendingChanges, demoWrite, isCompanyDemoMode, setCompanyDemoKind } from "./mockCompanyProfile";
 import { GA4_SCOPE, GSC_SCOPE } from "../google";
 import {
   type AnalysisStage,
@@ -34,6 +34,7 @@ import {
   type AdminAttention,
   type AdminAttentionPublication,
   type AttentionOutcome,
+  type BlogFileOutcome,
   type AdminDeletion,
   type AdminDeletionList,
   type ClientStatus,
@@ -59,6 +60,8 @@ import {
   type AiKeyInput,
   type AiKeyPatch,
   type Api,
+  type AuditProposal,
+  type AuditProposalSource,
   type ArticleDecision,
   type ArticleDetail,
   type ManualRow,
@@ -96,6 +99,7 @@ import {
   type GoogleSiteInput,
   type GscSite,
   type Me,
+  type Project,
   type NotifyBot,
   type NotifyChat,
   type NotifyChatPatch,
@@ -169,6 +173,7 @@ import {
   type PublishConnection,
   type PublishConnectionCheck,
   type PublishHandoff,
+  type AdminCompanyProfile,
 } from "./types";
 
 export type MockScenario = "fresh" | "connected" | "failing" | "empty" | "admin" | "staff" | "member" | "expired";
@@ -199,6 +204,11 @@ const demoAttentionArticles: AdminAttention["articles"] = [
   { id: "a4", client_id: "c2", client_name: "Кухни на заказ (демо)", client_slug: "c-3f9a1b2c", slug: "ceny-na-fasady", title: "Цены на фасады для кухни", status: "revision_requested", comment: "Уберите абзац про рассрочку.\nИ поправьте цену на МДФ.", comment_pii: [], content_sha256: "a".repeat(64), updated_at: "2026-12-15T09:00:00Z" },
   { id: "a5", client_id: "c1", client_name: "Мастерская света (демо)", client_slug: "c-77aa10de", slug: "led-lenta", title: "Светодиодная лента: как подобрать", status: "rejected", comment: "Не подходит. Звоните на 8 900 000-00-00.", comment_pii: ["phone"], content_sha256: "b".repeat(64), updated_at: "2026-12-14T09:00:00Z" },
 ];
+// Файлы блога, которые держит выкладка (решение 895, часть 5в): вымышленный репозиторий.
+let demoBlogFiles: AdminAttention["files"] = [
+  { id: "f1", client_id: "c1", client_name: "Мастерская света (демо)", client_slug: "c-77aa10de", repo: "light-example/blog", path: "blog/svet-v-vannoy.md", kind: "new", base_sha: "", blob_sha: "c".repeat(40), first_seen_at: "2026-12-15T10:00:00Z", last_seen_at: "2026-12-15T10:15:00Z", history_url: "https://github.com/light-example/blog/commits/main/blog/svet-v-vannoy.md" },
+  { id: "f2", client_id: "c1", client_name: "Мастерская света (демо)", client_slug: "c-77aa10de", repo: "light-example/blog", path: "blog/led-lenta.md", kind: "delete", base_sha: "d".repeat(40), blob_sha: "", first_seen_at: "2026-12-15T11:00:00Z", last_seen_at: "2026-12-15T11:15:00Z", history_url: "https://github.com/light-example/blog/commits/main/blog/led-lenta.md" },
+];
 const publishingView = (): PublishingState => ({
   site: { url: "https://echo-ai.tech", engine: "unknown" },
   paused: pausedAt,
@@ -209,7 +219,7 @@ const WP_EMPTY: WordPressAccess = { status: "not_connected", site_url: null, use
 /** Демо-доступ к WordPress: в памяти, пароль нигде не хранится. */
 let wpAccess: WordPressAccess = WP_EMPTY;
 const REPO_VERSION = CONSENT_VERSION;
-const REPO_EMPTY: RepoAccess = { status: "none", reason: null, repo: null, token_mask: null, expires_at: null, checked_at: null, format: null, consent_version: REPO_VERSION, consent_current: true, auto_merge: false, auto_merge_outdated: false, auto_merge_version: AUTO_MERGE_VERSION, method: null, app_available: true, app_consent_version: APP_CONSENT_VERSION, app_page: "https://github.com/apps/echo-ai-clients" };
+const REPO_EMPTY: RepoAccess = { status: "none", reason: null, repo: null, token_mask: null, expires_at: null, checked_at: null, format: null, format_source: null, proposal: null, consent_version: REPO_VERSION, consent_current: true, auto_merge: false, auto_merge_outdated: false, auto_merge_version: AUTO_MERGE_VERSION, method: null, app_available: true, app_consent_version: APP_CONSENT_VERSION, app_page: "https://github.com/apps/echo-ai-clients" };
 /** Приложение GitHub в демо (?mock_github=...): on, 0 (не настроено), choose (несколько репозиториев при возврате), denied (клиент не разрешил). */
 let githubMode: "on" | "off" | "choose" | "denied" = "on";
 const GITHUB_CHOICES = [
@@ -261,6 +271,8 @@ interface State {
   /** Подключение Google клиента (Issue #333). null = такой строки у клиента нет. */
   google: Connection | null;
   googleMode: GoogleMode;
+  /** «О компании» (решение 935): выбранный вид демо, ?mock_company=; нет значения: выключено, прежняя анкета. */
+  companyMode?: import("./mockCompanyProfile").CompanyDemoMode;
   probe: SiteProbe | null;
   /** План оптимизации сайта (демо): появляется после «Проверить сайт». */
   plan: OptimizationPlan | null;
@@ -324,6 +336,7 @@ const SECTION_CATALOG: AdminSection[] = [
   { key: "clients", label: "Клиенты", hint: "Сопровождение клиентов: список, статусы, оплаты", default_for_admin: true, grantable: true },
   { key: "articles", label: "Статьи", hint: "Статьи клиентов на проверке и в публикации", default_for_admin: true, grantable: true },
   { key: "ai_keys", label: "Ключи ИИ", hint: "Только просмотр и проверка; менять может только суперадмин", default_for_admin: false, grantable: true },
+  { key: "service_packages", label: "Тарифы и автопубликация", hint: "Назначение тарифа и автопубликации без доступа к финансам", default_for_admin: false, grantable: true },
   { key: "finance", label: "ДДС и финансы", hint: "Счета, выписки, движение денег", default_for_admin: false, grantable: true },
   { key: "api", label: "API и интеграции", hint: "Ключи и подключения внешних сервисов компании", default_for_admin: false, grantable: true },
   { key: "audit", label: "Журнал действий", hint: "Кто что менял в админке", default_for_admin: false, grantable: true },
@@ -1365,6 +1378,16 @@ function applyMockRepo(state: State, mode: string | null, github: string | null 
   );
 }
 
+/** Как в projects.listing, участник получает только общий признак остановки выбранного проекта. */
+function demoPromotion(state: string | null, role: Project["role"], current: boolean): Project["promotion"] {
+  if (state === "enabled" || state === "finishing") return role === "owner" ? state : undefined;
+  if (state === "scheduled" || state === "paused" || state === "setup" || state === "awaiting_payment" || state === "completed") {
+    if (role === "owner") return state;
+    if (current) return "paused";
+  }
+  return undefined;
+}
+
 export function createMockApi(storage: Storage = sessionStorage, search: string = location.search): Api {
   const params = new URLSearchParams(search);
   const asked = params.get("mock") as MockScenario | null;
@@ -1398,9 +1421,13 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
   state.googleMode ??= "on";
   applyMockGoogle(state, params.get("mock_google"));
   applyMockRepo(state, params.get("mock_repo"), params.get("mock_github"));
-  // ?mock_company=researching|ready|unavailable|browser_site|changes|price_conflict: состояние «О компании» (решение 935)
+  // ?mock_company=off|researching|ready|unavailable|browser_site|changes|price_conflict: «О компании» (решение 935).
+  // Выбор помнится в демо-состоянии вкладки: после перезагрузки страницы без параметра вид тот же.
   const mockCompany = params.get("mock_company");
-  if (mockCompany && (COMPANY_DEMO_KINDS as readonly string[]).includes(mockCompany)) setCompanyDemoKind(mockCompany as CompanyDemoKind);
+  if (isCompanyDemoMode(mockCompany)) {
+    state.companyMode = mockCompany;
+    setCompanyDemoKind(mockCompany);
+  } else if (state.companyMode && state.companyMode !== companyDemoMode()) setCompanyDemoKind(state.companyMode);
   // ?mock_site=astro.example: сайт клиента с этим адресом, движок не указан, проба уже есть (как Лида до подключения блога)
   const mockSite = params.get("mock_site");
   if (mockSite && /^[a-z0-9.-]+$/.test(mockSite) && state.site && !state.site.url.includes(mockSite)) {
@@ -1440,7 +1467,33 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
     done: demoLeads.filter((l) => l.status === "done").length,
     total: demoLeads.length,
   });
+  function currentDemoLead(id: string, expectedLeadAt: string) {
+    const lead = demoLeads.find((item) => item.id === id);
+    if (!lead) throw new ApiRequestError("not_found", 404);
+    if (!expectedLeadAt || lead.lead_at !== expectedLeadAt) throw new ApiRequestError("lead_changed", 409);
+    return lead;
+  }
   const publicLead = ({ value: _value, ...l }: AuditLead & { value: string }): AuditLead => ({ ...l });
+  // Изолированный пример для проверки печати в демо. Утверждение и содержимое живут до перезагрузки.
+  const proposalExample = params.get("mock_proposal") === "1";
+  // В двух вкладках демо разделяем только признак отзыва тестовой заявки, без текста и контакта.
+  const revokeKey = proposalExample && params.get("mock_proposal_tabs") === "1" ? "echo.demo.proposal.revoked" : null;
+  const initialRevocation = revokeKey && localStorage.getItem(revokeKey);
+  const moveExample = params.get("mock_domain_move") === "1";
+  let moveTarget: { id: string; url: string } | null = null;
+  const versions: AuditProposal[] = [];
+  function demoEvidence(id: string): AuditProposalSource {
+    needSuper();
+    if (revokeKey && localStorage.getItem(revokeKey) !== initialRevocation) {
+      const index = demoLeads.findIndex((item) => item.id === id && item.contact_kind === "phone");
+      if (index >= 0) demoLeads.splice(index, 1);
+    }
+    const lead = demoLeads.find((item) => item.id === id && item.contact_kind === "phone" && item.status === "in_work");
+    if (!proposalExample || !lead) throw new ApiRequestError("not_found", 404);
+    return { site: lead.domain, checked_at: lead.checked_at, page_sample: 2,
+      findings: [{ title: "Карта сайта", status: "problem", summary: "Файл sitemap.xml", area: "search" }],
+      limits: ["Демонстрационные данные без внешних измерений."] };
+  }
   const demoConsent = { enabled: false, version: null as string | null, retention: true };
   const consentView = (): AuditConsent => ({
     enabled: demoConsent.enabled,
@@ -1569,6 +1622,7 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
     { id: "p2", title: "Рост: 30 статей, 3 месяца", articles_per_month: 30, term_months: 3, price_minor: 1_000_000, active: true },
   ];
   const demoPackages: Record<string, PackageInfo[]> = {};
+  const demoActivations: Record<string, { site_id: string; package_id: string }> = {};
   const demoClientFlags: Record<string, { internal: boolean; status: string | null; status_changed_at: string | null }> = {};
   const demoEvents: Record<string, PackageEvent[]> = {};
   const demoEvent = (clientId: string, action: PackageEvent["action"], reason: string | null = null) => {
@@ -2015,10 +2069,12 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       const all = [main, ...state.extraProjects];
       const now = all.find((p) => p.id === state.currentProject) ?? main;
       const role = state.scenario === "member" ? "member" : "owner";
+      const promotion = demoPromotion(params.get("mock_promotion"), role, now.id === main.id);
       return {
         user: { id: "u1", display_name: "Иван Петров", yandex_login: state.account.yandexLinked ? "ivan.petrov" : null, email: state.account.email, yandex_linked: state.account.yandexLinked },
         client: { id: now.id, name: now.name, slug: now.id === "c1" ? "ventprom" : now.id, site_off: now.id === "c1" ? siteOff : null },
-        projects: all.map((p) => ({ id: p.id, name: p.name, slug: p.id === "c1" ? "ventprom" : p.id, role, site_url: p.site_url, current: p.id === now.id })),
+        projects: all.map((p) => ({ id: p.id, name: p.name, slug: p.id === "c1" ? "ventprom" : p.id, role, site_url: p.site_url, current: p.id === now.id,
+          ...(p.id === main.id && promotion ? { promotion } : {}) })),
         platform_role: state.scenario === "admin" ? "super_admin" : state.scenario === "staff" ? "admin" : "client",
         membership_role: state.scenario === "member" ? "member" : "owner",
         connections: state.google ? [state.connection, state.google] : [state.connection],
@@ -2134,6 +2190,8 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       return {
         publications: demoAttentionPubs,
         articles: demoAttentionArticles,
+        files: demoBlogFiles,
+        exhausted: [],
         counts: {
           unknown: c("unknown").length,
           unknown_needs_human: c("unknown").filter((p) => p.needs_human).length,
@@ -2141,6 +2199,7 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
           awaiting_needs_human: c("awaiting").filter((p) => p.needs_human).length,
           revision_requested: demoAttentionArticles.filter((a) => a.status === "revision_requested").length,
           rejected: demoAttentionArticles.filter((a) => a.status === "rejected").length,
+          blog_files: demoBlogFiles.length,
         },
         limit: 200,
       };
@@ -2154,6 +2213,15 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       if (outcome === "published" && url && !/^https:\/\//.test(url)) throw new ApiRequestError("invalid_url", 400);
       demoAttentionPubs = demoAttentionPubs.filter((x) => x.id !== publicationId);
       return { status: outcome === "published" ? "published" : outcome === "failed" ? "failed" : "queued" };
+    },
+    async decideBlogFile(fileId: string, outcome: BlogFileOutcome, confirmed?: boolean) {
+      needFresh();
+      await delay(120);
+      if (outcome !== "approve" && outcome !== "reject") throw new ApiRequestError("bad_outcome", 400);
+      if (!demoBlogFiles.some((f) => f.id === fileId)) throw new ApiRequestError("not_found", 404);
+      if (outcome === "approve" && !confirmed) throw new ApiRequestError("confirm_required", 409);
+      demoBlogFiles = demoBlogFiles.filter((f) => f.id !== fileId);
+      return { status: outcome === "approve" ? "approved" : "rejected" };
     },
     async retryPublication(clientId: string, publicationId: string, confirmed?: boolean) {
       needFresh();
@@ -2338,16 +2406,15 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       await delay(500);
       return discoverFor(state.scenario, state.site);
     },
-    async startGoogleConnect(opts?: { ga4?: boolean }) {
+    async startGoogleConnect() {
       need();
       if (state.scenario === "member") throw new ApiRequestError("owner_only", 403);
       if (state.googleMode === "off") throw new ApiRequestError("not_configured", 503);
       await delay(100);
       // Демо: Google «выдал» права сразу, возврат на кабинет с ?connected=google (или с отказом).
       if (state.googleMode === "denied") return `${location.origin}/?connect_error=denied&provider=google`;
-      // Как сервер (решение 802): GA4 просится только по согласию клиента или при уже выбранном ресурсе GA4.
-      const askGa4 = Boolean(opts?.ga4) || Boolean(state.site?.ga4_property_id);
-      const scopes = state.googleMode === "partial" || state.googleMode === "gsc" || !askGa4 ? [GSC_SCOPE] : [GSC_SCOPE, GA4_SCOPE];
+      // Как сервер (решение владельца 19.12.2026): подключение сразу просит Search Console и GA4 на чтение; partial: клиент снял галочку GA4 в Google.
+      const scopes = state.googleMode === "partial" || state.googleMode === "gsc" ? [GSC_SCOPE] : [GSC_SCOPE, GA4_SCOPE];
       state.google = { provider: "google", status: "connected", scopes, updated_at: NOW, reason: null, checked_at: null };
       save();
       return `${location.origin}/?connected=google`;
@@ -2382,8 +2449,6 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       if ("ga4_property_id" in input) {
         const v = input.ga4_property_id || null;
         if (v !== null && !/^\d{1,20}$/.test(v)) throw new ApiRequestError("bad_property", 422);
-        // как сервер: новый ресурс GA4 только с явным согласием клиента (решение 802)
-        if (v !== null && v !== site.ga4_property_id && input.ga4_consent !== true) throw new ApiRequestError("ga4_consent_required", 422);
         // как сервер: ресурс чужого сайта и ресурс, которого нет на доступе клиента, не сохраняются (resource_mismatch, Issue #494, #704)
         if (v !== null && v !== site.ga4_property_id && !["123456789", "555000222"].includes(v)) throw new ApiRequestError("resource_mismatch", 422);
         site.ga4_property_id = v;
@@ -2516,11 +2581,14 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       await delay(120);
       return demoInsights({ scenario: state.scenario, site: state.site, connection: state.connection.status, google: state.google }, period, range);
     },
-    // «О компании» (решение 935): демо-состояние выбирает setCompanyDemoKind (mockCompanyProfile.ts); записи не меняют состояния
+    // «О компании» (решение 935): демо-состояние выбирает setCompanyDemoKind (mockCompanyProfile.ts). Версия черновика
+    // проверяется как на сервере (409 version_conflict), подтверждение и решения помнятся до перезагрузки страницы.
     async getCompanyProfile() {
       need();
       await delay(150);
-      return demoCompanyProfile();
+      const s = demoGet();
+      if (s === "off") throw new ApiRequestError("feature_off", 404);
+      return s;
     },
     async startCompanyProfile() {
       need();
@@ -2530,29 +2598,45 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
     async patchCompanyDraft(version: number, _ops: CompanyDraftOp[]) {
       need();
       await delay(120);
-      return { version: version + 1, saved_at: new Date().toISOString() };
+      const v = demoWrite(version);
+      if (v === null) throw new ApiRequestError("version_conflict", 409);
+      return { version: v, saved_at: new Date().toISOString() };
     },
     async confirmCompanyProfile(body: CompanyConfirmBody) {
       need();
       await delay(200);
-      const fields = demoCompanyProfile().fields;
-      const left = fields.filter((f) => f.items.some((i) => i.status === "needs_input")).map((f) => f.id);
-      return { confirmed_at: new Date().toISOString(), fields: body.seen.filter((id) => !left.includes(id)), left, unseen: [] };
+      const fields = demoGet();
+      if (fields === "off") throw new ApiRequestError("feature_off", 404);
+      if (demoWrite(body.version) === null) throw new ApiRequestError("version_conflict", 409);
+      const left = fields.fields.filter((f) => f.items.some((i) => i.status === "needs_input")).map((f) => f.id);
+      const at = new Date().toISOString();
+      demoConfirmed(at);
+      const data = { ...state.brief.data };
+      for (const [key] of DEMO_SECTIONS) {
+        const field = fields.fields.find((f) => f.id === key);
+        if (field && body.seen.includes(key)) data[key] = field.items.filter((i) => i.status !== "needs_input").map((i) => i.text).join("\n");
+      }
+      state.brief = { data, updated_at: at };
+      const unseen = fields.fields.filter((f) => f.collapsed && f.items.length > 0 && !body.seen.includes(f.id)).map((f) => f.id);
+      return { confirmed_at: at, fields: body.seen.filter((id) => !left.includes(id) && fields.fields.some((f) => f.id === id)), left, unseen };
     },
     async refreshCompanyProfile() {
       need();
       await delay(150);
-      return { status: companyDemoKind() === "researching" ? "running" : "run" };
+      return { status: companyDemoMode() === "researching" ? "running" : "run" };
     },
     async getCompanyChanges() {
       need();
       await delay(120);
-      return demoCompanyChanges();
+      return demoPendingChanges();
     },
-    async decideCompanyChanges(version: number, _ids: string[], _accept: boolean) {
+    async decideCompanyChanges(version: number, ids: string[], _accept: boolean) {
       need();
       await delay(150);
-      return { version: version + 1 };
+      const v = demoWrite(version);
+      if (v === null) throw new ApiRequestError("version_conflict", 409);
+      demoDecide(ids);
+      return { version: v };
     },
     async getCompanySource(item: string) {
       need();
@@ -2580,6 +2664,10 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       need();
       await delay(120);
       return demoContribution({ scenario: state.scenario, site: state.site, connection: state.connection.status, google: state.google }, period, range);
+    },
+    async getArticleVisits(period) {
+      need();
+      return { period, from: "", to: "", status: "no_data", reason: "not_collected_yet", items: [] };
     },
     async getSitePages(period) {
       need();
@@ -2675,6 +2763,50 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       if (!demoPlans.some((p) => p.id === id)) throw new ApiRequestError("not_found", 404);
       demoPlans = demoPlans.map((p) => (p.id === id ? { ...p, ...body } : p));
       return demoPlans;
+    },
+    async getServicePackage(clientId: string) {
+      needAdmin();
+      const v = demoPackageView(clientId, true);
+      const p = v.package;
+      return {
+        package: p?.id ? { id: p.id, title: p.title, articles_per_month: p.articles_per_month, term_months: p.term_months, started_on: p.started_on, ends_on: p.ends_on ?? v.ends_on, kind: p.kind ?? "paid" as const } : null,
+        plans: demoPlans.map(({ id, title, articles_per_month, term_months, active }) => ({ id, title, articles_per_month, term_months, active })),
+      };
+    },
+    async setServicePackage(clientId, body) {
+      needAdmin();
+      if (demoActivations[clientId]) throw new ApiRequestError("service_active", 409);
+      if ((demoPackageView(clientId, true).package?.id ?? null) !== body.expected_package_id) throw new ApiRequestError("package_changed", 409);
+      if (body.auto_publish) {
+        const { sites } = await this.getServiceActivation(clientId);
+        if (!sites.some((s) => s.id === body.auto_publish!.site_id && s.url === body.auto_publish!.site_url)) throw new ApiRequestError("site_changed", 409);
+        const payment = demoState(clientId);
+        if (payment.state !== "paid" && payment.state !== "expiring") throw new ApiRequestError("payment_required", 409);
+      }
+      await this.assignClientPackage(clientId, { plan_id: body.plan_id, started_on: body.started_on, carry_over: body.carry_over, kind: "paid" });
+      if (body.auto_publish) {
+        const packageId = demoPackageView(clientId, true).package!.id;
+        demoActivations[clientId] = { site_id: body.auto_publish.site_id, package_id: packageId! };
+      }
+      return this.getServicePackage(clientId);
+    },
+    async getServiceActivation(clientId) {
+      needAdmin();
+      const c = demoClients.find((x) => x.id === clientId);
+      const sites = c?.site_url ? [{ id: "site-" + clientId, url: c.site_url }] : [];
+      const p = demoPackageView(clientId, true).package;
+      const a = demoActivations[clientId];
+      const payment = demoState(clientId);
+      const eligible = !!p && p.kind === "paid" && (payment.state === "paid" || payment.state === "expiring");
+      return { site_id: a?.site_id ?? null, package_id: a?.package_id ?? p?.id ?? null, enabled: !!a, eligible, reason: eligible ? null : "Ожидается оплаченный пакет.", sites };
+    },
+    async setServiceActivation(clientId, body) {
+      const v = await this.getServiceActivation(clientId);
+      const site = v.sites.find((s) => s.id === body.site_id && s.url === body.site_url);
+      if (!site || (body.enabled && (!v.eligible || v.package_id !== body.package_id))) throw new ApiRequestError("service_ineligible", 409);
+      if (body.enabled) demoActivations[clientId] = { site_id: body.site_id, package_id: body.package_id };
+      else delete demoActivations[clientId];
+      return this.getServiceActivation(clientId);
     },
     async getClientPackage(clientId: string): Promise<PackageView> {
       needAdmin();
@@ -2961,6 +3093,25 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       repoAccess = { ...repoAccess, checked_at: new Date().toISOString() };
       return { ...withApp(repoAccess), problem: null };
     },
+    async detectRepoFormat(): Promise<RepoAccess> {
+      need();
+      if (state.scenario === "member") throw new ApiRequestError("owner_only", 403);
+      if (repoAccess.status === "none") throw new ApiRequestError("not_connected", 409);
+      if (repoAccess.status === "active") throw new ApiRequestError("format_confirmed", 409);
+      await delay(300);
+      repoAccess = { ...repoAccess, proposal: { proposed_at: new Date().toISOString(), hash: "demo-hash", source: "detect", confidence: "high", reasons: [], product_code: false, dir: "src/content/blog", file: "{slug}.md", url: "https://example.ru/blog/{slug}/", body: "markdown", sample_url: "https://example.ru/blog/primer/", stale: false } };
+      return withApp(repoAccess);
+    },
+    async confirmRepoFormat(hash: string): Promise<RepoAccess> {
+      need();
+      if (state.scenario === "member") throw new ApiRequestError("owner_only", 403);
+      if (repoAccess.status === "active") throw new ApiRequestError("format_confirmed", 409);
+      if (!repoAccess.proposal) throw new ApiRequestError("no_proposal", 409);
+      if (repoAccess.proposal.hash !== hash) throw new ApiRequestError("proposal_changed", 409);
+      await delay(250);
+      repoAccess = { ...repoAccess, status: "active", format: { dir: repoAccess.proposal.dir, url: repoAccess.proposal.url }, format_source: repoAccess.proposal.source, proposal: null };
+      return withApp(repoAccess);
+    },
     async disconnectRepoAccess() {
       need();
       if (state.scenario === "member") throw new ApiRequestError("owner_only", 403);
@@ -3073,6 +3224,17 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
     async getBriefPublic() {
       need();
       await delay(150);
+      return demoBriefPublic(state.brief.data);
+    },
+    async approveBriefPublic(sha: string) {
+      need();
+      await delay(150);
+      if (state.scenario === "member") throw new ApiRequestError("owner_only", 403);
+      const v = demoBriefPublic(state.brief.data);
+      if (sha !== v.full_sha) throw new ApiRequestError("stale", 409);
+      if (v.missing.length) throw new ApiRequestError("incomplete", 409);
+      if (v.findings.length) throw new ApiRequestError("pii_found", 409);
+      demoBriefMeta = { ...demoBriefMeta, approved_sha: sha, approved_at: new Date().toISOString() };
       return demoBriefPublic(state.brief.data);
     },
     async listArticles() {
@@ -3418,6 +3580,9 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       await delay(80);
       if (!/^\d{6}$/.test(code.replace(/\s/g, ""))) throw new ApiRequestError("bad_code", 400, { attempts_left: 4 });
     },
+    async prepareClient() {
+      throw new ApiRequestError("mode_changed", 409);
+    },
     async listClientInvites(): Promise<ClientInviteList> {
       need();
       if (state.scenario !== "admin") throw new ApiRequestError("admin_only", 403);
@@ -3495,29 +3660,98 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       const items = demoLeads.filter((l) => !q.status || l.status === q.status).map(publicLead);
       return { items, next_before: null, counts: leadCounts(), retention_days: 365, revoke_working_days: 10 };
     },
-    async revealAuditLead(id: string) {
+    async revealAuditLead(id, expectedLeadAt) {
       needAdmin();
       await delay(120);
-      const l = demoLeads.find((x) => x.id === id);
-      if (!l) throw new ApiRequestError("not_found", 404);
+      const l = currentDemoLead(id, expectedLeadAt);
       return { id, kind: l.contact_kind ?? "", value: l.value };
     },
-    async setAuditLeadStatus(id: string, status: "in_work" | "done") {
+    async listOrganizations() {
+      needSuper();
+      const projects = demoFin.clients.filter((c) => c.id !== "c1").map((c) => {
+        const terms = demoCommerce(c.id);
+        return { id: c.id, name: c.name, site_url: c.site_url, slug: c.id, organization_id: null, link_id: null,
+          active: true, covered: ["paid", "expiring"].includes(terms.finance_status ?? ""), mrr_minor: terms.price_minor };
+      });
+      return { today: DEMO_TODAY, organizations: [], projects, history: [] };
+    },
+    async renameOrganization() { throw new ApiRequestError("demo_only", 409); },
+    async createOrganization() { throw new ApiRequestError("demo_only", 409); },
+    async setOrganization() { throw new ApiRequestError("demo_only", 409); },
+    async getProfitability(month, byArticles) {
+      needSuper();
+      if (month && month !== DEMO_TODAY.slice(0, 7)) throw new ApiRequestError("not_found", 404);
+      // Демо содержит отметки оплат. Истории договоров и расходов в нем нет.
+      const sites = demoFin.clients.map((c) => {
+        const internal = c.id === "c1";
+        const payments = demoFin.payments.filter((p) => p.client_id === c.id && !p.voided_at &&
+          p.paid_on >= DEMO_TODAY.slice(0, 7) + "-01" && p.paid_on <= DEMO_TODAY);
+        return { id: c.id, name: c.name, site_url: c.site_url, articles: 0, organization_id: null,
+          organization_state: internal ? "internal" as const : "missing" as const,
+          accrual_state: internal ? "internal" as const : "changed" as const,
+          marked_minor: payments.length ? payments.reduce((sum, p) => sum + p.amount_minor, 0) : null,
+          accrued_minor: null, covered_minor: null, direct_minor: null, models_minor: null,
+          unknown_probes: 0, conflict: false, margin_minor: null, share_minor: null, result_minor: null };
+      });
+      return { month: DEMO_TODAY.slice(0, 7), today: DEMO_TODAY, through: DEMO_TODAY,
+        grouping_until: DEMO_TODAY + "T12:00:00+03:00", by_articles: byArticles,
+        organizations: [], sites, entries: [], transactions: [], subscription_minor: null,
+        allocated_minor: null, direct_minor: null };
+    },
+    async recordSiteCost() { throw new ApiRequestError("demo_only", 409); },
+    async voidSiteCost() { throw new ApiRequestError("demo_only", 409); },
+    async listLeadAttribution() { return { enabled: false, total: 0, linked: 0, credited: 0, items: [] }; },
+    async assignLeadCredit() { throw new ApiRequestError("demo_only", 409); },
+    async getSales(q = {}) {
+      if (!proposalExample) return { enabled: false };
+      needSuper();
+      const items = demoLeads.filter((l) => !q.status || l.status === q.status).map(publicLead);
+      return { enabled: true, today: DEMO_TODAY, me: "demo", staff: ["demo"], summaries: {},
+        page: { items, next_before: null, counts: leadCounts(), retention_days: 365, revoke_working_days: 10 } };
+    },
+    async getSale(id) {
+      demoEvidence(id);
+      return { status: "in_work", lead_at: demoLeads.find((item) => item.id === id)?.lead_at ?? "", events: [], can_link: false };
+    },
+    async recordSale() { throw new ApiRequestError("demo_only", 409); },
+    async listAuditProposals(id) {
+      return { enabled: true, source: demoEvidence(id), lead_at: demoLeads.find((item) => item.id === id)?.lead_at ?? "", items: versions.slice() };
+    },
+    async createAuditProposal(id, content, expectedLeadAt) {
+      const source = demoEvidence(id);
+      if (demoLeads.find((item) => item.id === id)?.lead_at !== expectedLeadAt) throw new ApiRequestError("lead_changed", 409);
+      const item: AuditProposal = { id: String(versions.length + 1), status: "draft", version: versions.length + 1,
+        author: "Менеджер", created_at: NOW, approved_by: null, approved_at: null, source, content: { ...content } };
+      versions.unshift(item);
+      return item;
+    },
+    async approveAuditProposal(id, version) {
+      demoEvidence(id);
+      const at = versions.findIndex((v) => v.id === version);
+      if (at < 0) throw new ApiRequestError("not_found", 404);
+      const approved: AuditProposal = { ...versions[at], status: "approved", approved_by: "Менеджер", approved_at: NOW };
+      versions[at] = approved;
+      return approved;
+    },
+    async getAuditLeadPdf(id, expectedLeadAt) {
+      needAdmin();
+      currentDemoLead(id, expectedLeadAt);
+      throw new ApiRequestError("demo_pdf", 409);
+    },
+    async setAuditLeadStatus(id, status, expectedLeadAt) {
       needAdmin();
       await delay(120);
-      const l = demoLeads.find((x) => x.id === id);
-      if (!l) throw new ApiRequestError("not_found", 404);
+      const l = currentDemoLead(id, expectedLeadAt);
       const order = { new: 0, in_work: 1, done: 2 };
       if (order[status] <= order[l.status ?? "new"]) throw new ApiRequestError("bad_transition", 409);
       l.status = status;
       return publicLead(l);
     },
-    async eraseAuditLead(id: string) {
+    async eraseAuditLead(id, _input, expectedLeadAt) {
       needAdmin();
       await delay(150);
-      const i = demoLeads.findIndex((x) => x.id === id);
-      if (i < 0) throw new ApiRequestError("not_found", 404);
-      demoLeads.splice(i, 1);
+      const lead = currentDemoLead(id, expectedLeadAt);
+      demoLeads.splice(demoLeads.indexOf(lead), 1);
       return { erased: 1, unreadable: 0, incomplete: false, working_days: 0, overdue: false };
     },
     async eraseAuditLeadsByContact(kind: "telegram" | "phone", value: string) {
@@ -3528,6 +3762,7 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       for (let i = demoLeads.length - 1; i >= 0; i--) {
         const l = demoLeads[i];
         if (l.contact_kind === kind && l.value.toLowerCase().replace(/^@/, "") === v) {
+          if (revokeKey && kind === "phone") localStorage.setItem(revokeKey, crypto.randomUUID());
           demoLeads.splice(i, 1);
           erased++;
         }
@@ -3757,7 +3992,7 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       c.slug = slug;
       return { slug, previous };
     },
-    // Облачный бриф клиента (Issue #96): в демо только просмотр и «просмотрено/выгружено» без сервера.
+    // Облачный бриф клиента (Issue #96): в демо только просмотр, одобрение и выгрузка без сервера.
     async getClientBriefPublic(): Promise<BriefPublic> {
       needSuper();
       await delay(120);
@@ -3811,6 +4046,45 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       const have = rows.filter((c) => key(c) !== null).sort((a, b) => sign * String(key(a)).localeCompare(String(key(b))));
       const sorted = [...have, ...rows.filter((c) => key(c) === null)];
       return { total: demoClients.length, with_site: 2, yandex_connected: 1, matched: sorted.length, counts, can_rename_slug: state.scenario === "admin", items: sorted.slice(query.offset ?? 0, (query.offset ?? 0) + 100).map((c) => ({ ...c })) };
+    },
+    async getAdminCompanyProfile(clientId: string): Promise<AdminCompanyProfile> {
+      await delay(120);
+      needAdmin();
+      if (!demoClients.some((x) => x.id === clientId)) throw new ApiRequestError("not_found", 404);
+      // Демо: «О компании» включено у первого клиента (ВентПром) в выбранном виде ?mock_company=, у остальных выключено.
+      const s = clientId === demoClients[0]?.id ? demoGet() : "off";
+      // Вне выключателя сервер отвечает 200 с enabled: false (решение 967, п. 12).
+      if (s === "off") return { profile: { ...demoCompanyProfile("ready"), enabled: false, fields: [], questions: [] }, runs: [], dropped: {}, confirms: [], changes: [], facts: [] };
+      return {
+        profile: s,
+        runs: [{ status: s.analysis.status, reason: s.analysis.status === "partial" ? "script_site" : s.analysis.status === "unavailable" ? "server_error" : null, reason_text: s.analysis.reason_text, trigger: "site_saved", pages_read: s.analysis.pages_read, facts: s.analysis.facts, extractor_version: "1", started_at: NOW, finished_at: s.analysis.finished_at }],
+        dropped: { injection: 0, pii: 2, hidden: 1 },
+        confirms: s.confirmed_at ? [{ confirmed_at: s.confirmed_at, fields: ["company", "services", "regions"], brief_sha_before: "a1b2c3d", brief_sha_after: "d4e5f6a" }] : [],
+        changes: demoPendingChanges(),
+        facts: demoAdminFacts(s),
+      };
+    },
+    async getDomainMove(id) {
+      needAdmin();
+      return moveExample && id === "c2" ? { available: true, pending: moveTarget } : { available: false, pending: null };
+    },
+    async prepareDomainMove(id, body) {
+      needSuper();
+      if (!moveExample || id !== "c2" || moveTarget) throw new ApiRequestError("demo_only", 409);
+      moveTarget = { id: "c-new", url: body.url };
+      return moveTarget;
+    },
+    async activateDomainMove(id, body) {
+      needSuper();
+      if (!moveExample || id !== "c2" || moveTarget?.id !== body.project_id) throw new ApiRequestError("demo_only", 409);
+      throw new ApiRequestError("payment_required", 409);
+    },
+    async cancelDomainMove(id, body) {
+      needSuper();
+      if (!moveExample || id !== "c2" || !moveTarget || moveTarget.id !== body.project_id) throw new ApiRequestError("demo_only", 409);
+      const old = moveTarget;
+      moveTarget = null;
+      return old;
     },
     async getClientOverview(clientId: string): Promise<AdminClientCard> {
       await delay(120);
@@ -3873,6 +4147,9 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       const items = demoFin.clients.map((c) => ({ ...c, payment: demoState(c.id), commerce: demoCommerce(c.id) }));
       const count = (k: string) => items.filter((c) => c.payment.state === k).length;
       const priced = items.filter((c) => c.commerce.price_minor !== null && c.commerce.finance_status !== "free");
+      const marked = demoFin.payments.filter((p) => p.client_id !== "c1" && !p.voided_at &&
+        p.paid_on >= DEMO_TODAY.slice(0, 7) + "-01" && p.paid_on <= DEMO_TODAY);
+      const monthly = priced.reduce((n, c) => n + (c.commerce.price_minor ?? 0), 0);
       return {
         total: items.length,
         active: items.filter((c) => c.status === "active").length,
@@ -3886,7 +4163,27 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
         // демо: выдуманные цены, не тариф владельца
         commerce: {
           paying: priced.length,
-          mrr_minor: priced.reduce((n, c) => n + (c.commerce.price_minor ?? 0), 0),
+          mrr_minor: monthly,
+          business: {
+            paid_organizations: 0,
+            covered_without_organization: priced.filter((c) => ["paid", "expiring"].includes(c.commerce.finance_status ?? "")).length,
+            covered_today: priced.filter((c) => ["paid", "expiring"].includes(c.commerce.finance_status ?? "")).length,
+            expected_missing: 0, annual_minor: monthly * 12,
+            estimated_month_minor: null, estimated_debt_minor: null, estimate_missing: 0,
+            marked_minor: marked.length ? marked.reduce((n, p) => n + p.amount_minor, 0) : null,
+            marked_count: marked.length, statement_minor: null, statement_complete: false,
+            unassigned_minor: null, difference_minor: null,
+            ...(state.scenario === "admin" && params.get("mock_business_chart") === "1" ? {
+              statement_complete: true, statement_minor: 4500000, unassigned_minor: 0,
+              statement_daily: [
+                { date: "2026-12-01", amount_minor: 1500000 },
+                { date: "2026-12-04", amount_minor: 2000000 },
+                { date: "2026-12-09", amount_minor: 1000000 },
+              ],
+              difference_minor: marked.length ? marked.reduce((n, p) => n + p.amount_minor, 0) - 4500000 : null,
+              estimated_month_minor: Math.floor(monthly * 11 / 31), estimated_debt_minor: 0,
+            } : {}),
+          },
           avg_minor: priced.length ? Math.floor(priced.reduce((n, c) => n + (c.commerce.price_minor ?? 0), 0) / priced.length) : null,
           expected_30d_minor: priced.filter((c) => c.commerce.finance_status !== "paid").reduce((n, c) => n + (c.commerce.price_minor ?? 0), 0),
           price_missing: 0,
@@ -4118,7 +4415,7 @@ function demoProgress(hasSite: boolean, analytics: boolean): ClientProgress {
     step("service", "Работа по клиенту не остановлена", "done", null, ""),
     hasSite ? step("site", "Сайт добавлен", "done", null, "") : step("site", "Сайт добавлен", "blocked", "client", "Клиент еще не сохранил адрес сайта в «Подключениях»."),
     analytics ? step("yandex", "Яндекс подключен", "done", null, "Счетчик Метрики и сайт Вебмастера выбраны.") : step("yandex", "Яндекс подключен", hasSite ? "blocked" : "wait", hasSite ? "client" : null, "Клиент не подключил Яндекс.", hasSite ? [] : ["Сайт добавлен"]),
-    step("company", "Информация о компании подтверждена", "blocked", "team", "Клиент заполнил анкету, ждет одобрения облачного брифа командой («Облачный бриф» в «Действиях»)."),
+    step("company", "Информация о компании подтверждена", "blocked", "client", "Владельцу проекта нужно подтвердить облачный бриф в «О компании» («Что прочтет ИИ-автор»). При прежней анкете это «Бриф о компании». Команда также может одобрить бриф в карточке клиента."),
     step("package", "Пакет назначен", "done", null, "30 статей в месяц по тарифу «Демо»."),
     step("plan", "План месяца согласован", "wait", null, "", ["Стратегия готова"]),
     step("published", "Статьи выходят на сайте", "wait", null, "", ["Статьи подготовлены"]),

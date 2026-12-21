@@ -168,7 +168,7 @@ test('главная: форма аудита по адресу сайта, FAQP
   // Без текста согласия нет ни окна контакта, ни страницы /soglasie/; политика честно пишет, что контакты не собираем
   assert.ok(!h.includes('id="lead"'));
   assert.ok(!existsSync(join(out, 'soglasie')));
-  assert.match(read(out, 'politika-konfidencialnosti/index.html'), /Контакты \(Telegram или телефон\) форма пока не собирает/);
+  assert.match(read(out, 'politika-konfidencialnosti/index.html'), /Номера телефонов форма пока не собирает/);
   assert.match(readFileSync(join(root, '..', '.github', 'workflows', 'server-verify.yml'), 'utf8'), /data-api=/);
   // Поля формы без name: без скрипта ничего не уйдет
   assert.ok(!/<input[^>]*\sname=/.test(h));
@@ -196,7 +196,14 @@ test('с текстом согласия: страница /soglasie/ с title 5
     assert.ok(p.title.length >= 50 && p.title.length <= 60, `title ${p.title.length}`);
     assert.match(String(p.body), /Текст согласия/);
     const h = String(homePage([]).body);
-    assert.match(h, /<dialog class="lead-dlg" id="lead"/);
+    const dialog = h.match(/<dialog class="lead-dlg" id="lead"[\s\S]+?<\/dialog>/)?.[0];
+    assert.ok(dialog);
+    assert.match(dialog, /<form[^>]+method="dialog"/);
+    assert.match(dialog, /id="lead-contact" data-f="contact" type="tel" inputmode="tel"/);
+    assert.match(dialog, /<input type="checkbox" data-f="consent">/);
+    assert.match(dialog, /href="\/soglasie\/"/);
+    assert.match(dialog, /Менеджер свяжется с вами и уточнит, куда отправить файл/);
+    assert.doesNotMatch(dialog, /Telegram|\sname=/);
     assert.match(h, /data-consent="2026-12-10"/);
     SITE.auditPrivacy = '';
     assert.throws(() => requireForAudit(), /заполнено не полностью/);
@@ -233,11 +240,13 @@ test('ссылки с ключом отчета не отдаются Метри
 
 test('Вебвизор: ключ отчета аудита не попадает в страницу, поле контакта скрыто от записи, согласие закрыто от индекса', () => {
   const js = readFileSync(join(root, 'assets', 'site.js'), 'utf8');
-  // адрес PDF с ключом: одно вычисление и одно использование (в window.open по нажатию); в атрибуты и текст он не идет
-  assert.equal((js.match(/\bpdf_url\b/g) || []).length, 3); // условие, проверка формата, вычисление pdfUrl
-  assert.equal((js.match(/\bpdfUrl\b/g) || []).length, 2);
-  assert.match(js, /var pdfUrl = api \+ d\.pdf_url;/);
-  assert.match(js, /window\.open\(pdfUrl, '_blank', 'noopener'\)/);
+  // Адрес API с ключом используется только в сетевом запросе. Ссылка скачивания получает локальный адрес файла.
+  const download = js.slice(js.indexOf('function downloadPdf('), js.indexOf('function refreshVisibleReport('));
+  assert.match(download, /fetch\(state\.api \+ auditPath\(state\) \+ '\/pdf\?scope=' \+ scope/);
+  assert.match(download, /var file = URL\.createObjectURL\(blob\)/);
+  assert.match(download, /link\.href = file/);
+  assert.match(download, /URL\.revokeObjectURL\(file\)/);
+  assert.doesNotMatch(download, /window\.open|link\.href = .*\b(state|pdf_url)\b/);
   const pdfBlock = js.slice(js.indexOf("var a = el('button'"), js.indexOf('acts.appendChild(a)'));
   assert.ok(pdfBlock.length > 100);
   assert.ok(!/\ba\.(href|title|src)\b|setAttribute\('(?!data-act|type)/.test(pdfBlock.replace(/setAttribute\('data-act'[^)]*\)/, '')), 'в блоке кнопки PDF нет атрибутов, куда мог бы попасть адрес');

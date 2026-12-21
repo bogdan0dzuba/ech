@@ -6,7 +6,7 @@ import { mkdtempSync, readFileSync, writeFileSync, cpSync, rmSync, mkdirSync, ex
 import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { loadUpdates, recordErrors, plural } from '../lib/updates.mjs';
+import { alice, loadUpdates, recordErrors, plural } from '../lib/updates.mjs';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const fixtures = join(root, 'test', 'fixtures', 'updates');
@@ -49,7 +49,15 @@ test('страницы: раздел, методика, страница пло�
   const m = read(out, 'obnovleniya/metodika/index.html');
   assert.match(hub, /href="\/obnovleniya\/google\/"/);
   assert.match(hub, /href="\/obnovleniya\/yandex\/"/);
-  assert.match(hub, /Последние события/);
+  const { section } = loadUpdates(fixtures, { today: TODAY });
+  assert.ok(hub.includes('<h1>' + section.heading + '</h1>'));
+  assert.ok(hub.includes('<p>' + section.lead + '</p>'));
+  assert.match(hub, /class="radar-month"/);
+  assert.match(hub, /<form class="radar-tools" hidden>/);
+  assert.match(hub, /<script src="\/radar\.js" defer>/);
+  assert.ok(existsSync(join(out, 'radar.js')));
+  assert.equal((hub.match(/<details class="radar-item /g) || []).length, loadUpdates(fixtures, { today: TODAY }).records.length);
+  assert.match(hub, /href="\/obnovleniya\/google\/#google-2026-11-core"/);
   assert.match(g, /<article class="upd" id="google-2026-11-core"/);
   assert.match(g, /data-category="core" data-importance="major" data-status="completed" data-year="2026"/);
   assert.doesNotMatch(g, /google-2026-12-draft|Черновик, который/);
@@ -221,4 +229,13 @@ test('склонение числа событий', () => {
   assert.equal(plural(11, 'событие', 'события', 'событий'), '11 событий');
   assert.equal(plural(92, 'событие', 'события', 'событий'), '92 события');
   assert.equal(plural(56, 'событие', 'события', 'событий'), '56 событий');
+});
+
+test('Алиса в заголовке и описании, без совпадений внутри слов', () => {
+  const r = { platform: 'yandex', category: 'ai_search', title: 'Новый поиск', summary: 'Для специалистов по продвижению' };
+  assert.equal(alice(r), false);
+  assert.equal(alice({ ...r, title: 'Ответы Алисы' }), true);
+  assert.equal(alice({ ...r, category: 'analytics', summary: 'Отчет «Алиса AI»' }), true);
+  assert.equal(alice({ ...r, platform: 'google', title: 'Алиса' }), false);
+  assert.equal(alice({ ...r, category: 'core', title: 'Алиса' }), false);
 });

@@ -4,7 +4,7 @@ from datetime import UTC, date, datetime, timedelta
 
 import pytest
 from helpers import sign_in
-from notify_support import make_article
+from notify_support import make_article, make_client
 from sqlalchemy import select
 from test_strategy_api import H, admin_import, client_of, setup_site, sign_boss, t, topics_body
 
@@ -18,6 +18,7 @@ from echo_api.models import (
     Client,
     Publication,
     ServicePackage,
+    Site,
     StrategyTopicNote,
     StrategyTopicPin,
     StrategyTopicVeto,
@@ -325,3 +326,73 @@ def test_number_in_query_does_not_borrow_another_topics_article(web, db, gw, mon
     # суффикс генерации при совпадении slug в одной выгрузке остается своим
     two = make_article(db, client, title="Кухонный уголок 2", status="in_review", slug=base + "-2")
     assert plan_mod._match(base, [art, two]).slug == base + "-2"
+
+
+def test_apply_pins_keeps_pinned_topic_when_cap_is_below_its_slot():
+    keys = ["a", "b", "c", "d", "e"]
+    # потолок снизили до 2, а закрепление стояло на месте 4: тема не выпадает, встает на последнее место плана
+    assert st.apply_pins(keys, {"e": {"slot": 4}}, 2) == ["a", "e"]
+    assert st.apply_pins(keys, {"e": {"slot": 4}, "d": {"slot": 3}}, 3) == ["a", "d", "e"]
+    assert st.apply_pins(keys, {"e": {"slot": 1}}, 3) == ["a", "e", "b"]
+
+
+def _chain(web, db, gw, monkeypatch):
+    cid, _boss, v = make_plan(web, db, gw, monkeypatch, cap=3)
+    plan = v["strategy"]["result"]["month_plan"]["topics"]
+    reserve = v["strategy"]["plan"]["reserve"]
+    a, b, c = plan[0], reserve[0], reserve[1]
+    assert web.post("/api/strategy/topics/swap", json={"key": a, "with_key": b}, headers=H).status_code == 200
+    web.post("/api/strategy", headers=H)
+    r = web.post("/api/strategy/topics/swap", json={"key": b, "with_key": c}, headers=H)
+    assert r.status_code == 200, r.text
+    pins = {p.topic_key: p.replaces_key for p in db.scalars(select(StrategyTopicPin)).all()}
+    assert pins == {b: a, c: b}  # B осталась закрепленной, но отклонена: сборка плана ее пропускает
+    v3 = web.post("/api/strategy", headers=H).json()
+    assert v3["strategy"]["result"]["month_plan"]["topics"][0] == c
+    return plan, a, b, c
+
+
+def test_restoring_the_first_topic_undoes_the_whole_chain_of_swaps(web, db, gw, monkeypatch):
+    plan, a, b, c = _chain(web, db, gw, monkeypatch)
+    r = web.post("/api/strategy/topics/restore", json={"key": a}, headers=H)
+    assert r.status_code == 200 and db.scalars(select(StrategyTopicPin)).all() == []
+    assert web.post("/api/strategy", headers=H).json()["strategy"]["result"]["month_plan"]["topics"] == plan
+
+
+def test_restoring_the_middle_topic_undoes_only_the_last_swap(web, db, gw, monkeypatch):
+    plan, a, b, c = _chain(web, db, gw, monkeypatch)
+    r = web.post("/api/strategy/topics/restore", json={"key": b}, headers=H)
+    assert r.status_code == 200
+    assert {p.topic_key for p in db.scalars(select(StrategyTopicPin)).all()} == {b}  # замена B на месте A действует
+    new_plan = web.post("/api/strategy", headers=H).json()["strategy"]["result"]["month_plan"]["topics"]
+    assert new_plan[0] == b and c not in new_plan and a not in new_plan
+
+
+def test_restore_unwinds_only_own_pins_not_another_clients(web, db, gw, monkeypatch):
+    plan, a, b, c = _chain(web, db, gw, monkeypatch)
+    other, _owner = make_client(db, name="Чужой", owner="petr")
+    site = Site(client_id=other.id, url="https://other.example", engine="wordpress")
+    db.add(site)
+    db.flush()
+    # у другого клиента те же ключи тем: восстановление первого клиента их не трогает ни в начале, ни по цепочке
+    for key, replaces in ((b, a), (c, b)):
+        db.add(StrategyTopicPin(client_id=other.id, site_id=site.id, topic_key=key, query=key, replaces_key=replaces,
+                                replaces_query=replaces, slot=0, pinned_at=datetime.now(UTC)))
+    db.commit()
+    assert web.post("/api/strategy/topics/restore", json={"key": a}, headers=H).status_code == 200
+    assert db.scalars(select(StrategyTopicPin).where(StrategyTopicPin.client_id == other.id)).all() != []
+    assert len(db.scalars(select(StrategyTopicPin).where(StrategyTopicPin.client_id == other.id)).all()) == 2
+    assert db.scalars(select(StrategyTopicPin).where(StrategyTopicPin.client_id != other.id)).all() == []
+
+
+def test_lone_surrogate_in_note_and_reject_reason_is_cleaned_not_500(web, db, gw, monkeypatch):
+    cid, _boss, v = make_plan(web, db, gw, monkeypatch, cap=2)
+    key = v["strategy"]["result"]["month_plan"]["topics"][0]
+    body = '{"key": "%s", "text": "до \\ud800 после"}' % key
+    r = web.post("/api/strategy/topics/note", content=body, headers={**H, "content-type": "application/json"})
+    assert r.status_code == 200, r.text
+    assert db.scalar(select(StrategyTopicNote)).note == "до  после"
+    body = '{"key": "%s", "reason": "нет \\udfff"}' % key
+    r = web.post("/api/strategy/topics/reject", content=body, headers={**H, "content-type": "application/json"})
+    assert r.status_code == 200, r.text
+    assert db.scalar(select(StrategyTopicVeto).where(StrategyTopicVeto.topic_key == key)).reason == "нет"

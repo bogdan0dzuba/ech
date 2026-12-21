@@ -38,7 +38,7 @@ from sqlalchemy import func, select, text, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from echo_api import crypto, service_hold, wp_credentials
+from echo_api import crypto, service_hold, work_access, wp_credentials
 from echo_api.database import session_factory
 from echo_api.models import Article, Publication, Site, SiteEdit, SiteEditEvent, SiteEditSetting, now
 from echo_api.publishing.base import fit_target
@@ -90,6 +90,12 @@ def _require_serving(db: Session, client_id) -> None:
     if service_hold.service_hold(db, client_id) is not None:
         db.rollback()
         raise Refused("service_hold")
+
+
+def _require_paid_edit(db: Session, client_id) -> None:
+    _require_serving(db, client_id)
+    if not work_access.allows(db, client_id, "edit"):
+        raise Refused("work_unavailable")
 
 
 # ---------- пул действий и слоты ----------
@@ -356,7 +362,7 @@ def _site_error(e: EditError) -> Refused:
 def propose(db: Session, *, client_id, site: Site | None, user_id, publication_id, field: str, value, basis: str, editor) -> SiteEdit:
     """Прочитать запись и сохранить предложение «было / станет». На сайт идет один GET. Ничего не меняется."""
     _require_wordpress(site)
-    _require_serving(db, client_id)
+    _require_paid_edit(db, client_id)
     if field not in EDIT_FIELDS:
         raise Refused("bad_value", 422)
     new = normalize_value(field, value)
@@ -497,7 +503,7 @@ def approve(db: Session, *, client_id, site: Site | None, user_id, edit_id, sha,
 
 
 def _claim_apply(db: Session, client_id, site: Site, user_id, edit_id, sha) -> SiteEdit:
-    _require_serving(db, client_id)
+    _require_paid_edit(db, client_id)
     _lock(db, site.id)
     _sweep(db, site.id)
     edit = _own_edit(db, client_id, site, edit_id, lock=True)
@@ -596,7 +602,7 @@ def _apply(db: Session, edit_id, editor) -> None:
     edit = db.get(SiteEdit, edit_id)
     if edit is None or edit.status != "applying":
         return
-    _require_serving(db, edit.client_id)  # остановка наступила между согласием и записью: на сайт ничего не пишется
+    _require_paid_edit(db, edit.client_id)
     pub = db.get(Publication, edit.publication_id)
     adapter = editor.open(db, edit.client_id)  # Refused: no_access, reconnect_needed
     try:
@@ -612,6 +618,8 @@ def _apply(db: Session, edit_id, editor) -> None:
             return _finish(db, edit_id, "applying", "stale", "changed_on_site", "refused", "read_before")
         if not enabled(db, edit.site_id):  # разрешение сняли после согласия
             return _finish(db, edit_id, "applying", "failed", "permission_off", "refused", "read_before")
+        # Повтор после чтения: оплата могла измениться между согласованием и внешней записью.
+        _require_paid_edit(db, edit.client_id)
         snap = _snapshot(st)
         if not _set(db, edit_id, "applying", snapshot=snap):
             return db.rollback()

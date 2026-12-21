@@ -1,3 +1,5 @@
+import json
+import re
 from urllib.parse import parse_qs, urlparse
 
 from sqlalchemy import func, select
@@ -20,7 +22,8 @@ class FakeGateway:
         self.exchanged.append(code)
         if self.fail:
             raise self.fail
-        if not set(required) <= set((self.scope or "").split()):
+        # как настоящий Яндекс OAuth (_token_call): scope приходит только при неполной выдаче, None = выдано все
+        if self.scope is not None and not set(required) <= set(self.scope.split()):
             raise y.ScopesMissing("Выданы не все нужные права")
         return y.Tokens(TOKEN, "REFRESH-TOKEN-456", 9999999999, self.scope)
 
@@ -77,3 +80,19 @@ def seal_baseline(db, client_id):
     row.sealed_at, row.sealed_role = now(), "admin"
     db.commit()
     return row.id
+
+
+# Метки времени (доли секунды), uuid и длинные хеши в ответе дают случайные цифры. Проверка «числа клиента нет в
+# ответе» подстрокой по всему тексту срабатывала на них сама (выкат 2a94689, PR 1015), поэтому ищем в остальном тексте.
+_UUID = re.compile(r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}")
+_STAMP = re.compile(r"\d{4}-\d{2}-\d{2}(?:[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}(?::?\d{2})?)?)?")
+_HASH = re.compile(r"\b[0-9a-fA-F]{32,}\b")
+
+
+def stable_text(body) -> str:
+    """Текст ответа (строка, JSON или структура) без меток времени, uuid и длинных хешей: остальное проверяется целиком,
+    в том числе поля, которых в тесте не перечислено. Утечка числа клиента в любое такое поле остается видимой."""
+    text = body if isinstance(body, str) else json.dumps(body, ensure_ascii=False, default=str)
+    for pattern in (_UUID, _STAMP, _HASH):
+        text = pattern.sub("~", text)
+    return text

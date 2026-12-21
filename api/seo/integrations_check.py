@@ -2,7 +2,8 @@
 
 Запуск: python3 -I api/seo/integrations_check.py <команда>. Запускает сценарий integrations.yml от echo-deploy.
 Ключи читаются из ~/.config/echo-ai/secrets.env и не печатаются; тела ошибочных ответов не печатаются.
-Платные запросы Вордстата идут только через общий журнал расходов (spend_guard).
+Платные запросы Вордстата идут только через общий журнал расходов (spend_guard), выдачи Яндекса через свой журнал
+serp.sqlite (serp_guard, Issue #976).
 """
 import base64
 import contextlib
@@ -21,7 +22,7 @@ import urllib.parse
 import urllib.request
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from seo import set_secret, spend_guard, wordstat  # noqa: E402
+from seo import serp_guard, set_secret, spend_guard, wordstat, yandex_search  # noqa: E402
 
 CLIENT = 'echo-ai'
 RUSSIA = '225'
@@ -292,6 +293,184 @@ def yandex_live():
         raise CheckError('Не все запросы прошли')
 
 
+SERP_QUERY = 'продвижение сайта в нейросетях'  # нейтральная фраза проверки: без клиентов и их адресов
+SERP_REGION = '225'  # Россия
+SERP_CLIENT = 'echo-ai'
+SERP_POLL = 60  # секунд между опросами операции
+SERP_WAIT = 25 * 60  # сколько ждать результат в одном запуске; дальше serp-poll
+SERP_KEEP = dt.timedelta(hours=12)  # столько Яндекс хранит результат операции
+
+
+def serp_ledger(path=None):
+    path = path or state_dir() / 'serp.sqlite'
+    ledger = serp_guard.open_ledger(path)
+    os.chmod(path, 0o600)
+    return ledger
+
+
+def check_serp_limit():
+    """Ограничитель выдачи на этом сервере без сети. Сначала справка: что ответил бы ограничитель сейчас по копии
+    настоящего журнала (без вызова). Затем каждый предел на временном журнале, добитом ровно до предела: отказ должен
+    случиться до вызова и по нужной причине; контрольный запрос на пустом журнале проходит (вызов подделан)."""
+    now = dt.datetime.now(dt.timezone.utc)
+    with contextlib.closing(serp_ledger().conn) as conn:
+        real = serp_guard.SqliteLedger(conn)
+        month = real.since(serp_guard.month_start(now))
+        used = serp_guard.usage(real, now)
+    print(f'выдача Яндекса, запросов этого месяца по журналу: ночных {used["night"]}, ручных {used["manual"]}; '
+          f'пределы: клиент {serp_guard.CLIENT_MONTH_CAP}, всего {serp_guard.TOTAL_MONTH_CAP}, '
+          f'ручных {serp_guard.MANUAL_MONTH_CAP}; ночной сбор включен: {"да" if serp_guard.NIGHT_ENABLED else "нет"}')
+    old = max(now - dt.timedelta(minutes=5), serp_guard.month_start(now))
+    calls = []
+
+    def fake(method, url, key, body):
+        calls.append(method)
+        return {'id': 'check0limit0' + str(len(calls))}
+
+    def attempt(case, extra, kind, expect):
+        with tempfile.TemporaryDirectory() as tmp:
+            ledger = serp_ledger(Path(tmp) / 'check.sqlite')
+            with ledger.transaction():
+                for client_id, row_kind, count in extra(ledger):
+                    for _ in range(max(count, 0)):
+                        ledger.add(old, client_id, row_kind)
+            client = yandex_search.SearchClient(ledger, 'checkfolder', lambda: 'check', transport=fake,
+                                                clock=lambda: now, authorize=lambda slug: slug == SERP_CLIENT)
+            before = len(calls)
+            try:
+                client.submit(SERP_CLIENT, kind, 'проверка ограничителя', SERP_REGION)
+            except serp_guard.BudgetExceeded as error:
+                if expect is None or str(error) != expect or len(calls) != before:
+                    raise CheckError(f'{case}: отказ не тот или был вызов ({error})')
+                print(f'{case}: отказ до вызова ({error}), вызовов 0')
+            else:
+                if expect is not None:
+                    raise CheckError(f'{case}: ограничитель пропустил запрос')
+                print(f'{case}: запрос пропущен, вызов один (подделанный)')
+            finally:
+                ledger.conn.close()
+
+    with tempfile.TemporaryDirectory() as tmp:
+        with contextlib.closing(serp_ledger(Path(tmp) / 'now.sqlite').conn) as conn:
+            copy = serp_guard.SqliteLedger(conn)
+            with copy.transaction():
+                for _, client_id, row_kind in month:
+                    copy.add(old, client_id, row_kind)
+                reason = serp_guard.check(copy, SERP_CLIENT, 'manual', now)
+    print(f'сейчас ручной запрос {SERP_CLIENT}: {reason or "был бы пропущен"} (справка, вызова нет)')
+    attempt('контроль на пустом журнале', lambda ledger: [], 'manual', None)
+    attempt('предел клиента', lambda ledger: [(SERP_CLIENT, 'night', serp_guard.CLIENT_MONTH_CAP)], 'manual',
+            'Исчерпан предел клиента на месяц')
+    attempt('общий потолок', lambda ledger: [('other-client', 'night', serp_guard.TOTAL_MONTH_CAP)], 'manual',
+            'Исчерпан общий потолок месяца')
+    attempt('предел ручных', lambda ledger: [('other-client', 'manual', serp_guard.MANUAL_MONTH_CAP)], 'manual',
+            'Исчерпан предел ручных запросов месяца')
+    attempt('ночной сбор', lambda ledger: [], 'night', 'Ночной сбор выключен до ответа юриста (#976)')
+    if len(calls) != 1:
+        raise CheckError(f'Подделанных вызовов {len(calls)}, ожидался один')
+    print('сетевых вызовов при отказах: 0')
+
+
+def scope_probe(key, folder):
+    """Ключ не должен открывать ничего, кроме Search API: чтение каталога в Resource Manager обязано получить отказ.
+    Печатается только код ответа."""
+    try:
+        code, _ = fetch('https://resource-manager.api.cloud.yandex.net/resource-manager/v1/folders/'
+                        + urllib.parse.quote(folder, safe=''), {'Authorization': 'Api-Key ' + key})
+    except CheckError:
+        print('проверка области ключа: Resource Manager не ответил, вывод не сделан')
+        return
+    if 200 <= code < 300:
+        raise CheckError(f'Ключ читает каталог в Resource Manager (HTTP {code}): область шире нужной, платный запрос не отправлен')
+    print(f'проверка области ключа: Resource Manager отказал, HTTP {code} (ожидаемо для ключа только Search API)')
+
+
+def serp_report(client, ops):
+    """Опрос операций; печатаются только состояние и счетчики, без адресов и заголовков чужих сайтов."""
+    left = []
+    for row_id, op in ops:
+        try:
+            result = client.fetch(op)
+        except yandex_search.SearchError as error:
+            print(f'операция {row_id}: опрос не удался ({error})')
+            left.append((row_id, op))
+            continue
+        state = result['state']
+        if state == 'pending':
+            left.append((row_id, op))
+            continue
+        client.ledger.mark(row_id, {'done': 'done', 'failed': 'failed', 'expired': 'expired'}[state])
+        if state != 'done':
+            print(f'операция {row_id}: {state} {result.get("error_code", "")}'.rstrip())
+            continue
+        docs = result['docs']
+        ours = yandex_search.position_of(result, 'echo-ai.tech')
+        ours = {None: 'неизвестно', 'absent': 'нет в первых 20'}.get(ours, ours)
+        print(f'операция {row_id}: готово | выдача {result["status"]} | документов {len(docs)} | с адресом '
+              f'{sum(1 for d in docs if d["host"])} | с заголовком {sum(1 for d in docs if d["title"])} | '
+              f'разных сайтов {len(yandex_search.best_positions(docs))} | echo-ai.tech: {ours}')
+    return left
+
+
+def serp_open_ops(ledger):
+    now = dt.datetime.now(dt.timezone.utc)
+    return [(row_id, op) for row_id, _, _, _, outcome, op in ledger.rows(now - SERP_KEEP) if outcome == 'accepted' and op]
+
+
+def serp_client(ledger, *, authorize=None):
+    key = secret('YANDEX_SEARCH_API_KEY')
+    return yandex_search.SearchClient(ledger, secret('YANDEX_SEARCH_FOLDER_ID'), lambda: key, authorize=authorize), key
+
+
+def serp_smoke():
+    with contextlib.closing(serp_ledger().conn) as conn:
+        _serp_smoke(serp_guard.SqliteLedger(conn))
+
+
+def _serp_smoke(ledger):
+    """Один ручной отложенный запрос нейтральной фразы, затем опрос до 25 минут. Подтвержденная цена только у ночного
+    окна (00:00-07:59 МСК), поэтому запускать лучше ночью. Отказ без запроса, если за 12 часов есть ожидающая операция,
+    строка с неясным исходом или строка без исхода (процесс оборвался между резервом и отправкой): сначала разбор.
+    Неясный исход не повторяется. Сырая выдача не сохраняется (хранение ждет юриста, #976)."""
+    # Внутренний служебный запрос: клиент и нейтральная фраза заданы здесь, входных данных клиента нет.
+    client, key = serp_client(ledger, authorize=lambda slug: slug == SERP_CLIENT)
+    scope_probe(key, client.folder_id)
+    pending = serp_open_ops(ledger)
+    if pending:
+        raise CheckError(f'Уже есть ожидающие операции ({len(pending)}): сначала serp-poll, новый запрос не отправлен')
+    unclear = [row for row in ledger.rows(dt.datetime.now(dt.timezone.utc) - SERP_KEEP) if row[4] in (None, 'unknown')]
+    if unclear:
+        raise CheckError(f'За 12 часов есть запросы с неясным исходом ({len(unclear)}): повтор только после разбора, '
+                         'новый запрос не отправлен')
+    try:
+        client.submit(SERP_CLIENT, 'manual', SERP_QUERY, SERP_REGION)
+    except yandex_search.SearchUnknown:
+        raise CheckError('Исход отправки неясен: запрос учтен как оплаченный, повтор вручную только после разбора') from None
+    except yandex_search.SearchAccessDenied:
+        raise CheckError('Запрос отклонен до обращения к выдаче') from None
+    except yandex_search.SearchError as error:
+        raise CheckError(f'Запрос отклонен ({error}); учтен как оплаченный') from None
+    print('запрос принят (отложенный, ручной), номер операции записан в журнал; ждем до 25 минут')
+    ops = serp_open_ops(ledger)
+    deadline = time.monotonic() + SERP_WAIT
+    while ops and time.monotonic() < deadline:
+        time.sleep(SERP_POLL)
+        ops = serp_report(client, ops)
+    if ops:
+        print('результат еще не готов: операция у Яндекса до 12 часов, забрать позже действием serp-poll')
+
+
+def serp_poll():
+    with contextlib.closing(serp_ledger().conn) as conn:
+        ledger = serp_guard.SqliteLedger(conn)
+        client, _ = serp_client(ledger)
+        ops = serp_open_ops(ledger)
+        print(f'ожидающих операций за 12 часов: {len(ops)}')
+        left = serp_report(client, ops)
+        if left:
+            print(f'еще не готовы: {len(left)}')
+
+
 def main(argv=None):
     argv = sys.argv[1:] if argv is None else argv
     commands = {
@@ -304,13 +483,17 @@ def main(argv=None):
         'psi': psi,
         'yandex-app': yandex_app,
         'yandex-live': yandex_live,
+        'serp-limit': check_serp_limit,
+        'serp-smoke': serp_smoke,
+        'serp-poll': serp_poll,
     }
     if len(argv) != 1 or argv[0] not in commands:
         print('Команды: ' + ', '.join(commands), file=sys.stderr)
         return 2
     try:
         commands[argv[0]]()
-    except (CheckError, wordstat.WordstatError, spend_guard.BudgetExceeded, set_secret.SecretError, OSError) as error:
+    except (CheckError, wordstat.WordstatError, spend_guard.BudgetExceeded, serp_guard.BudgetExceeded,
+            yandex_search.SearchError, set_secret.SecretError, OSError) as error:
         print('ОШИБКА:', type(error).__name__ if isinstance(error, OSError) else error, file=sys.stderr)
         return 1
     return 0

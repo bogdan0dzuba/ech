@@ -456,6 +456,18 @@ def test_reconcile_finds_own_pr_or_reports_nothing():
     assert all(m == "GET" for m, _ in gh.calls[-6:])
 
 
+def test_reconcile_marks_access_problem_when_repo_became_guarded():
+    """Своего PR нет, а репозиторий оказался продуктом Echo AI (gh_guard): сверка отмечает доступ клиента
+    (needs_action), как follow и merge, и ничего не пишет (приемка «сломай» PR 944, п. 1)."""
+    gh = FakeGitHub()
+    gh.repo_id = 1488787173  # номер `ech` в запрете gh_guard
+    problems = []
+    ch = channel(gh, problems=problems)
+    r = ch.reconcile(item(), attempt_started_at=NOW, now=NOW)
+    assert r.outcome == AMBIGUOUS and "repo_protected" in r.detail
+    assert problems == ["repo_protected"] and all(m == "GET" for m, _ in gh.calls)
+
+
 def test_merged_pr_found_in_base_when_branch_deleted():
     """Автоудаление веток после слияния: свой слитый PR находится по истории пути и метке."""
     gh = FakeGitHub()
@@ -614,3 +626,12 @@ def test_line_break_in_first_paragraph_matches_page():
     page = "<html><head><title>Кухни</title></head><body><h1>Кухни</h1>%s</body></html>" % html
     assert "кухни вторая" in frag
     assert run_check(Resp(200, page), title="Кухни", fragment=frag) == live_page.OK
+
+
+def test_norm_text_typographer_quotes_and_dashes():
+    """Хвост Н2 приемки PR 919: типограф сборщика (smartypants Astro) не ломает сверку заголовка и первого абзаца."""
+    src = "Don't use \"quotes\" -- or --- dashes"
+    page = "Don’t use “quotes” – or — dashes"
+    assert live_page.norm_text(src) == live_page.norm_text(page)
+    assert live_page.norm_text("a - b") == live_page.norm_text("a – b")
+    assert live_page.norm_text("Кухня") != live_page.norm_text("Кухни")

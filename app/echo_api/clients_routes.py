@@ -14,7 +14,7 @@ from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from echo_api import access, client_contacts, client_overview, client_slug, index_gate
+from echo_api import access, client_contacts, client_overview, client_slug, domain_moves, index_gate
 from echo_api import brief as brief_svc
 from echo_api import site_baseline as sb
 from echo_api.admin_routes import Admin, require_admin, require_section, require_super_fresh
@@ -44,6 +44,11 @@ def _items(db: Session, page: list[dict]) -> list[dict]:
             .where(Client.id.in_(ids))
         ).all()
     } if ids else {}
+    unissued = domain_moves.unissued_ids(db) if ids else {}
+    sources = {uuid.UUID(e.object_id): uuid.UUID(e.detail["client_id"])
+               for e in db.scalars(domain_moves.open_preparations()) if e.detail.get("client_id")} if unissued else {}
+    existing = set(db.scalars(select(Client.id).where(Client.id.in_(list(sources.values())),
+                                                      Client.status.is_distinct_from("deleted")))) if sources else set()
     blocked = client_slug.blocked_ids(db, ids)
     baselines = sb.list_states(db, ids)  # исходный срез: кто ждет его перед первой статьей (#625)
     gate_closed = index_gate.closed_ids(db, ids)  # калитка индексации закрыта (Issue #609)
@@ -83,7 +88,11 @@ def _items(db: Session, page: list[dict]) -> list[dict]:
             "plan": None if r["plan"] is None else {k: r["plan"][k] for k in (
                 "title", "kind", "started_on", "ends_on", "days_left", "articles_per_month")},
             "internal": r["internal"],
-            "commerce": r["commerce"],  # registered, trial, active, suspended, ended, internal (решение 945, п. 4)
+            "commerce": ("registered" if unissued.get(_id) == "pending" else "ended")
+            if _id in unissued else r["commerce"],
+            **({"domain_move": unissued[_id]} if _id in unissued else {}),
+            **({"domain_move_source_id": str(sources[_id]), "domain_move_source_deleted": sources[_id] not in existing}
+               if _id in sources else {}),
             "stage": r["stage"],
             "sources": {k: v["state"] for k, v in r["sources"].items()},  # metrika, webmaster, gsc, ga4
             # подробности значков (решение 946): причина, дата последней проверки, у Метрики визиты последних дней.

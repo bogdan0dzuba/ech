@@ -412,3 +412,10 @@ def test_database_requires_both_tilda_fields(db):
         db.execute(text("UPDATE site SET tilda_feed_url = NULL WHERE client_id = :c"), {"c": cid})
         db.commit()
     db.rollback()
+
+
+def test_merged_waiting_live_has_own_alert_text():
+    """Ж1 приемки «сломай» PR 1013: оповещение после выпуска файла не говорит «ждет слияния PR»."""
+    from echo_api.publishing.publisher import AWAITING_ALERTS
+    text = AWAITING_ALERTS["merged_waiting_live"]
+    assert "слит" in text and "ждет слияния" not in text

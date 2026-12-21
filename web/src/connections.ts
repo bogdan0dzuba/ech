@@ -127,7 +127,7 @@ export interface ServiceView {
   /**
    * Подключено, но не работает то, что клиент выбрал или что нужно для продвижения (у Google: выбран сервис без права, или выбран только GA4,
    * а Search Console нет). Метка «Подключено частично», а не общее «Подключено». GA4, который не выбран, частичным не делает: он необязателен
-   * и подключается только с согласия клиента (решение 802).
+   * (счетчик GA4 есть не у всех сайтов).
    */
   partial?: boolean;
   /** Своя метка вместо общей «Подключено»: у адреса сайта «Адрес указан» (решение 809). */
@@ -289,9 +289,8 @@ function googleState(me: Me): { state: ConnState; note: string; partial?: boolea
   const site = me.site;
   // Что предлагается плюс уже выданное: клиент с GA4 при настройке `gsc` продолжает работать (решение 103, п. 2).
   const offers = googleAvailable(me);
-  // Новое согласие просит GA4 только при выбранном ресурсе (решение 802): по этому и совет «отметьте оба права» или «это право».
-  const askGa4 = Boolean(me.site?.ga4_property_id);
-  const partial = googlePartialText(g, googleOffers(me), askGa4);
+  // Новое согласие просит все предложенные права (решение владельца 19.12.2026): совет «отметьте оба права» при двух предложенных.
+  const partial = googlePartialText(g, googleOffers(me));
   const { gsc, ga4 } = googleGrants(g);
   // Выбор считается, только если право не снято: после переподключения с меньшим набором прав прежний выбор остается в базе, но данные по нему не собираются.
   const chosen: string[] = [];
@@ -317,7 +316,7 @@ function googleState(me: Me): { state: ConnState; note: string; partial?: boolea
     if (ga4 === false) addStale(`GA4: ${what}`, "ga4");
     else chosen.push(ga4 === null ? `GA4: ${what}` : `GA4: подключен, ${what}`);
   }
-  // Невыбранный сервис назван прямо. GA4 необязателен (решение 802): «не подключен, по желанию», карточку не делает частичной.
+  // Невыбранный сервис назван прямо. GA4 необязателен (счетчик есть не у всех): «не подключен», карточку не делает частичной.
   const missing: string[] = [];
   const scOk = Boolean(site?.gsc_site_url) && gsc !== false;
   if (site?.gsc_site_url && !site.ga4_property_id && offers.ga4) missing.push(GA4_NOT_CONNECTED);
@@ -327,14 +326,14 @@ function googleState(me: Me): { state: ConnState; note: string; partial?: boolea
   const incomplete = (offers.gsc && !scOk && gsc !== null) || stale.length > 0;
   // Если есть общий текст про недостающее право (partial), «выбран, но доступ не выдан» не повторяем: тот же сервис дважды.
   if (chosen.length > 0) return { state: "connected", partial: incomplete, longNote: chosen.length + missing.length + stale.length > 1 || Boolean(partial), note: [chosen.join(". "), ...missing, ...(partial ? [] : stale), partial].filter(Boolean).join(". ") };
-  // Выбирать зовем Search Console; ресурс GA4 только если сервер предлагает один GA4 или клиент сам выдал право на GA4 (решение 802).
+  // Выбирать зовем Search Console; ресурс GA4 упоминаем, если право на GA4 выдано (счетчик есть не у всех сайтов).
   const what = offers.gsc && offers.ga4 && ga4 === true ? "сайт Search Console (GA4 по желанию)" : offers.gsc ? "сайт Search Console" : "ресурс GA4";
   if (gsc === null && ga4 === null) return { state: "in_progress", note: `Google подключен, осталось выбрать ${what} (список выданных прав не получен)` };
   // Есть выбор без права: просить «выбрать» нечего, нужен повторный вход с нужным правом (если сервер его предлагает).
   if (stale.length > 0) {
     // Повторное подключение отнимает выданное, чего сервер сейчас не предлагает (Issue #561): так не советуем, говорим честно.
     const lost = googleReconnectLoses(g, asked).map((x) => (x === "gsc" ? "Search Console" : "GA4")).join(" и ");
-    const again = reconnect > 0 ? (lost ? `Недостающий доступ сейчас можно подключить только вместо ${lost}: после повторного подключения ${lost} перестанет собираться` : `Подключите Google заново и отметьте ${asked.gsc && asked.ga4 && askGa4 ? "оба права" : "это право"}`) : "";
+    const again = reconnect > 0 ? (lost ? `Недостающий доступ сейчас можно подключить только вместо ${lost}: после повторного подключения ${lost} перестанет собираться` : `Подключите Google заново и отметьте ${asked.gsc && asked.ga4 ? "оба права" : "это право"}`) : "";
     return { state: "in_progress", note: ["Google подключен", ...stale, ...missing, again].filter(Boolean).join(". ") };
   }
   return { state: "in_progress", note: [`Google подключен, осталось выбрать ${what}`, partial].filter(Boolean).join(". ") };

@@ -59,6 +59,7 @@ DELETION_RULES: dict[str, Rule] = {
     "site_index_page": Rule(DELETE, "Б", "страницы индекса"),
     "wm_sync": Rule(DELETE, "Б", "отправка карты сайта в Вебмастер"),
     "wm_query": Rule(DELETE, "Д", "запросы Яндекс Вебмастера клиента (#679)"),
+    "wm_snapshot": Rule(DELETE, "Д", "подробности Яндекс Вебмастера: проблемы сайта, события страниц, ссылки (#973)"),
     "yandex_qa_day": Rule(DELETE, "Д", "дни мониторинга запросов Яндекса клиента (#608)"),
     "article_search_day": Rule(DELETE, "Д", "показы и клики Яндекса по адресу статьи по дням (#608)"),
     "site_traffic_day": Rule(DELETE, "Д", "визиты и заявки по источнику визита по дням (#613)"),
@@ -94,6 +95,7 @@ DELETION_RULES: dict[str, Rule] = {
     "ai_probe_spend": Rule(DELETE, "Б", "расходы на замеры клиента"),
     # пакет услуги (Issue #601, миграция 0054): копия условий тарифа и остаток статей; деньги и метка продукта
     # остаются в оплатах (группа И), договорные документы и их срок решает юрист (вопрос В2)
+    "service_activation": Rule(DELETE, "Б", "разрешение автопубликации"),
     "service_package": Rule(DELETE, "Б", "пакет услуги: условия и учет статей"),
     # история изменений тарифа (решение 945, миграция 0092): данные услуги клиента, как и пакет
     "service_package_event": Rule(DELETE, "Б", "история изменений тарифа клиента"),
@@ -113,6 +115,7 @@ DELETION_RULES: dict[str, Rule] = {
     # Д. Аналитика
     "site_metric": Rule(DELETE, "Д", "числа Метрики, Вебмастера, Google"),
     "site_metric_history": Rule(DELETE, "Д", "история чисел по дням"),
+    "site_speed_run": Rule(DELETE, "Д", "замеры скорости PageSpeed по страницам сайта"),
     "ai_bot_visit": Rule(DELETE, "Д", "визиты роботов нейросетей на блоге: агрегаты без адресов (Issue 611)"),
     "article_result": Rule(DELETE, "Д", "результаты статей"),
     "article_window": Rule(DELETE, "Д", "снимки вклада статей за период (#604)"),
@@ -121,6 +124,8 @@ DELETION_RULES: dict[str, Rule] = {
     "article_reading_page": Rule(DELETE, "Д", "чтение каждой статьи по неделям: просмотры, прокрутка, дочтения (#858)"),
     "article_day": Rule(DELETE, "Д", "вклад статей по дням для своих дат (остаток #865)"),
     "article_day_page": Rule(DELETE, "Д", "числа статей во вкладе по дням (остаток #865)"),
+    "sales_event": Rule(DELETE, "Д", "события и привязки заявки"),
+    "audit_proposal": Rule(DELETE, "Д", "версии предложения по заявке"),
     "audit_report": Rule(DELETE, "Д", "отчеты бесплатного аудита клиента с контактом"),
     # Е. Статьи и публикации
     "article": Rule(DELETE, "Е", "статьи"),
@@ -147,7 +152,7 @@ DELETION_RULES: dict[str, Rule] = {
 }
 
 DELETION_RULES.update({name: Rule(*rule) for name, rule in DELETION_RULES_FINANCE.items()})
-# таблицы finance с правилом delete: их строки удаляет finance_db.delete_client_counterparty_rules
+# таблицы finance с правилом delete: их строки удаляет finance_db.delete_client_links
 FINANCE_DELETE: tuple[str, ...] = tuple(sorted(n for n, r in DELETION_RULES_FINANCE.items() if r[0] == DELETE))
 
 # Порядок удаления строк клиента в схеме public (правила сопоставления в finance удаляет finance_db): таблица
@@ -158,18 +163,19 @@ DELETE_ORDER: tuple[str, ...] = (
     "ai_brand_alias", "ai_probe_answer", "ai_probe_spend", "article_result", "article_search_day",
     "article_window_page", "article_window", "article_reading_page", "article_reading_week",
     "article_day_page", "article_day", "audit_log",
-    "audit_report", "brief", "client_blog", "company_profile_fact", "company_profile_run", "company_profile_draft",
+    "audit_proposal", "sales_event", "audit_report",
+    "brief", "client_blog", "company_profile_fact", "company_profile_run", "company_profile_draft",
     "company_profile_change", "company_profile_confirm",
     "connection", "index_gate", "indexnow_submission", "membership",
     "notify_link_code", "notify_message", "notify_report_message", "repo_access", "repo_blob_approval",
-    "service_package_event",
+    "service_activation", "service_package_event",
     "service_package", "tg_channel",
     "site_baseline_item", "site_edit_event", "site_edit_setting",
-    "site_index_page", "site_index", "site_metric", "site_metric_history", "site_plan", "site_probe",
+    "site_index_page", "site_index", "site_metric", "site_metric_history", "site_speed_run", "site_plan", "site_probe",
     "site_traffic_day", "site_traffic_state", "site_page_window", "weekly_report_part", "weekly_signal",
     "strategy",
     "strategy_topic_note", "strategy_topic_pin", "strategy_topic_review", "strategy_topic_veto", "strategy_topic_ymyl",
-    "support_session", "wm_query", "wm_sync",
+    "support_session", "wm_query", "wm_snapshot", "wm_sync",
     "wp_credential",
     "yandex_qa_day",
     "ai_panel_question", "ai_probe_run", "notify_chat", "site_baseline", "site_edit", "strategy_topic_set",

@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
-import { Link, useParams } from "react-router-dom";
+import { Link, useParams, useSearchParams } from "react-router-dom";
 import { useApi } from "../api/context";
-import { useMe } from "../auth/session";
+import { useMe, useSession } from "../auth/session";
 import { isOwner } from "../roles";
 import type { ArticleDecisionBody, ArticleDetail } from "../api/types";
 import { ApiRequestError } from "../api/types";
@@ -10,6 +10,8 @@ import { Badge, Banner, ErrorState, fmtDate, LoadingBlock, PageHead, toast, useA
 import { articleSiteNote, safePrUrl } from "../repoAccess";
 import { articleBadge, articleDateCaption, formatPending, manualSection, publishBlocked, serverPending, publishBlockLink, publishBlockText } from "../ui/status";
 import { ManualPublishing } from "./ManualPublishing";
+import { heldArticle } from "./articles/heldArticle";
+import { promotionHold } from "./home/PromotionHome";
 
 /** Картинка статьи из нашей базы. Запрос идет с выбранным проектом вкладки, поэтому файл берется как Blob, а не адресом img. */
 function ArticleImage({ id, name, alt, width, height }: { id: string; name: string; alt: string; width: number; height: number }) {
@@ -78,7 +80,7 @@ function Body({ a }: { a: ArticleDetail }) {
   );
 }
 
-function Decision({ a, onDone, onStale }: { a: ArticleDetail; onDone: (a: ArticleDetail) => void; onStale: (message: string) => void }) {
+function Decision({ a, onDone, onStale, onHold }: { a: ArticleDetail; onDone: (a: ArticleDetail) => void; onStale: (message: string) => void; onHold: () => void }) {
   const api = useApi();
   const me = useMe();
   const [mode, setMode] = useState<"idle" | "revision" | "reject">("idle");
@@ -100,6 +102,8 @@ function Decision({ a, onDone, onStale }: { a: ArticleDetail; onDone: (a: Articl
         onStale("Текст изменился, откройте новую версию. Мы загрузили ее: прочитайте и утвердите заново.");
       } else if (e instanceof ApiRequestError && (e.code === "not_decidable" || e.code === "not_in_review" || e.code === "withdrawn")) {
         onStale("Статья уже не ждет решения. Мы обновили данные.");
+      } else if (e instanceof ApiRequestError && e.code === "work_unavailable") {
+        onHold();
       } else if (e instanceof ApiRequestError && e.code === "owner_only") {
         setError("Решение по статье принимает только владелец кабинета. Попросите его утвердить или отклонить статью.");
       } else setError(errorText(e));
@@ -108,10 +112,10 @@ function Decision({ a, onDone, onStale }: { a: ArticleDetail; onDone: (a: Articl
     }
   }
   const need = comment.trim().length === 0;
-  if (me.membership_role !== "owner") {
+  if (!isOwner(me) || me.support) {
     return (
       <section className="card decision" aria-labelledby="dec-h">
-        <h2 id="dec-h" style={{ fontSize: 16 }}>Ваше решение</h2>
+        <h2 id="dec-h" style={{ fontSize: 16 }}>Согласование</h2>
         <p className="hint">Решение по статье принимает только владелец кабинета. Вы можете читать статью, но утвердить или отклонить ее не можете.</p>
       </section>
     );
@@ -165,11 +169,14 @@ function Decision({ a, onDone, onStale }: { a: ArticleDetail; onDone: (a: Articl
 
 export default function ArticleView() {
   const { id = "" } = useParams();
+  const [params] = useSearchParams();
+  const listPath = params.get("section") === "published" ? "/articles?section=published" : "/articles";
   const api = useApi();
   const me = useMe();
+  const { refreshQuiet } = useSession();
   const q = useAsync(() => api.getArticle(id), [api, id]);
   const [override, setOverride] = useState<ArticleDetail | null>(null);
-  const [noticeFor, setNoticeFor] = useState<{ id: string; text: string } | null>(null);
+  const [noticeFor, setNoticeFor] = useState<{ id: string; text: string; held?: boolean } | null>(null);
   const notice = noticeFor && noticeFor.id === id ? noticeFor.text : null; // предупреждение относится к одной статье
   // Решение относится к одной статье: при смене адреса показываем свежие данные новой статьи.
   const shown = override && override.id === id ? override : null;
@@ -181,19 +188,22 @@ export default function ArticleView() {
       <>
         <PageHead title="Статья" />
         <ErrorState title={notFound ? "Такой статьи нет" : "Не удалось загрузить статью"} hint={notFound ? "Возможно, ссылка устарела." : errorText(q.error)} onRetry={notFound ? undefined : q.retry} />
-        <Link to="/articles">К списку статей</Link>
+        <Link to={listPath}>К списку статей</Link>
       </>
     );
   }
   const a = shown ?? q.data;
-  const st = articleBadge(a.status, a.publish_target);
+  const saved = (promotionHold(me) || (noticeFor?.id === id && noticeFor.held)) && a.status !== "published" ? heldArticle(a) : null;
+  const st = (!isOwner(me) || me.support) && a.status === "in_review"
+    ? heldArticle(a).badge
+    : saved?.badge ?? articleBadge(a.status, a.publish_target);
   return (
     <>
-      <PageHead title={a.title} sub={<span className="row" style={{ gap: 8 }}><Badge tone={st.tone}>{st.label}</Badge><span className="small">{articleDateCaption(a.status, a.publish_at, fmtDate, a.publish_target) ?? `Обновлена: ${fmtDate(a.updated_at)}`}</span></span>}>
-        <Link className="btn sm" to="/articles">К списку</Link>
+      <PageHead title={a.title} sub={<span className="row" style={{ gap: 8 }}><Badge tone={st.tone}>{st.label}</Badge><span className="small">{saved?.caption ?? articleDateCaption(a.status, a.publish_at, fmtDate, a.publish_target) ?? `Обновлена: ${fmtDate(a.updated_at)}`}</span></span>}>
+        <Link className="btn sm" to={listPath}>К списку</Link>
       </PageHead>
       {notice && <Banner kind="warn">{notice}</Banner>}
-      {a.publish_target && publishBlocked(a.status, a.publish_target) && (
+      {!saved && a.publish_target && publishBlocked(a.status, a.publish_target) && (
         <Banner kind="warn">
           <p>{publishBlockText(a.publish_target)}</p>
           <p>
@@ -209,17 +219,17 @@ export default function ArticleView() {
           </p>
         </Banner>
       )}
-      {serverPending(a.status, a.publish_target) && (
+      {!saved && serverPending(a.status, a.publish_target) && (
         <Banner kind="info">
           <p data-server-pending>{publishBlockText({ ready: false, kind: "tilda", reason: "server_pending" })}</p>
         </Banner>
       )}
-      {formatPending(a.status, a.publish_target) && (
+      {!saved && formatPending(a.status, a.publish_target) && (
         <Banner kind="info">
           <p data-format-pending>Доступ к репозиторию сайта сохранен. Статья выйдет, когда команда Echo AI подтвердит формат статьи (папку и адрес страниц). От вас ничего не нужно.</p>
         </Banner>
       )}
-      {manualSection(a.status, a.publish_target) && (
+      {!saved && manualSection(a.status, a.publish_target) && (
         <Banner kind="info">
           <p data-manual-section>Статья утверждена. Сами класть статьи в раздел вашего сайта мы пока не умеем: поставьте ее на сайт по блоку «Публикация статьи» ниже и укажите адрес страницы: мы сверим, что он на вашем сайте, и отметим статью вышедшей.</p>
         </Banner>
@@ -243,8 +253,11 @@ export default function ArticleView() {
         <p className="small muted" style={{ marginBottom: 12 }}>Описание для поиска: {a.meta_description || "нет данных"}</p>
         <Body a={a} />
       </section>
-      {a.publish_target?.kind !== "tilda" && !me.site?.tilda_connected && (a.status === "approved" || a.status === "scheduled" || a.status === "published" || a.status === "failed") && <ManualPublishing key={a.id} articleId={a.id} onPublished={q.retry} />}
-      {a.status === "in_review" && <Decision a={a} onDone={(n) => { setNoticeFor(null); setOverride(n); }} onStale={(m) => { setNoticeFor({ id, text: m }); setOverride(null); q.retry(); }} />}
+      {!saved && a.publish_target?.kind !== "tilda" && !me.site?.tilda_connected && (a.status === "approved" || a.status === "scheduled" || a.status === "published" || a.status === "failed") && <ManualPublishing key={a.id} articleId={a.id} onPublished={q.retry} />}
+      {!saved && a.status === "in_review" && <Decision a={a} onDone={(n) => { setNoticeFor(null); setOverride(n); }} onStale={(m) => { setNoticeFor({ id, text: m }); setOverride(null); q.retry(); }} onHold={() => {
+        setNoticeFor({ id, held: true, text: "Статья не утверждена. Согласование сейчас недоступно. Текст сохранен для просмотра." });
+        void refreshQuiet();
+      }} />}
     </>
   );
 }

@@ -609,7 +609,8 @@ def test_site_target_for_static_site_without_access_asks_for_repository(web, db,
 
 @pytest.mark.parametrize("reason,merged", [
     ("awaiting_merge", False),
-    ("merged_waiting_live", True), ("merged_not_live_48h", True), ("pr_files_foreign", True),
+    ("merged_waiting_live", True), ("merged_held", True), ("merged_held_48h", True), ("merged_not_live_48h", True),
+    ("pr_files_foreign", True),
     # причина не говорит, слит ли PR: «неизвестно», а не «открыт» (PR мог быть слит после 7 суток ожидания)
     ("pr_open_7d", None), ("pr_open_14d", None), ("restore_awaiting", None), ("awaiting_no_access_7d", None),
     ("follow_failing: network", None), ("", None),
@@ -831,3 +832,203 @@ def test_connect_refused_when_client_answered_subdomain_or_no_blog(web, db, remo
     assert saved_nothing(db)
     assert web.put("/api/site/blog-place", json={"place": "path", "url": "/blog/"}, headers=H).status_code == 200
     assert connect(web).status_code == 200
+
+
+# ---- предложение формата и подтверждение клиентом (решение 895 (4), SITE-REPO-ISOLATION, раздел 6) -------------------
+
+CONTRACT = {"generator": "custom", "dir": "blog", "file": "{slug}.md", "url": "https://%s/blog/{slug}/" % SITE_HOST,
+            "fields": {"title": "title", "description": "description", "date": "date", "slug": "slug"},
+            "static": {"status": "published"}, "body": "markdown"}
+DEPLOY = b"name: Deploy\non:\n  push:\n    branches: [main]\njobs:\n  b:\n    runs-on: ubuntu-latest\n"
+
+
+def post_md(slug):
+    return ("---\ntitle: \"T %s\"\ndescription: \"D\"\ndate: 2026-11-01\nslug: %s\nstatus: published\n---\n\nText\n"
+            % (slug, slug)).encode()
+
+
+class Pages:
+    """Живой сайт: открытые адреса."""
+
+    def __init__(self, ok=()):
+        self.ok = set(ok)
+
+    def __call__(self, url, title="", fragment=""):
+        from echo_api.publishing import live_page
+        return live_page.OK if url in self.ok else live_page.NOT_FOUND
+
+
+@pytest.fixture
+def det(remote):
+    import json as _json
+
+    from echo_api import repo_suggest
+    box = {"pages": Pages({"https://%s/blog/beta/" % SITE_HOST})}
+
+    def files(contract=CONTRACT, extra=None, articles=True, deploy=True):
+        base = {".echo-ai.json": _json.dumps(contract).encode(), "blog/.gitkeep": b""}
+        if articles:
+            base.update({"blog/alpha.md": post_md("alpha"), "blog/beta.md": post_md("beta")})
+        if deploy:
+            base[".github/workflows/deploy.yml"] = DEPLOY
+        base.update(extra or {})
+        for p, d in base.items():
+            remote.gh.foreign_file(p, d)
+    box["files"] = files
+    app.dependency_overrides[repo_suggest.get_detector] = lambda: repo_suggest.Detector(
+        transport=httpx.MockTransport(remote), live_check=lambda *a, **k: box["pages"](*a, **k))
+    yield box
+    app.dependency_overrides.pop(repo_suggest.get_detector, None)
+
+
+def detect(web, db):
+    unlimit(db)
+    return web.post(URL + "/format/detect", headers=H)
+
+
+def test_client_confirms_high_confidence_proposal(web, db, remote, det):
+    owner_with_site(web)
+    det["files"](extra={"Dockerfile": b"FROM x\n"})  # код продукта рядом: клиент решает сам, экран предупреждает
+    assert connect(web).status_code == 200
+    r = detect(web, db)
+    assert r.status_code == 200, r.text
+    j = r.json()
+    p = j["proposal"]
+    assert j["status"] == "no_format" and j["format"] is None
+    assert p["confidence"] == "high" and p["reasons"] == [] and p["source"] == "contract" and p["product_code"] is True
+    assert p["dir"] == "blog" and p["file"] == "{slug}.md" and p["body"] == "markdown"
+    assert p["sample_url"] == "https://%s/blog/beta/" % SITE_HOST and p["stale"] is False
+    assert "evidence" not in p and "warnings" not in p and TOKEN not in r.text
+    # подтверждение чужого отпечатка (предложение составлено заново после того, как клиент его видел)
+    bad = web.post(URL + "/format/confirm", json={"proposal": "0" * 16}, headers=H)
+    assert bad.status_code == 409 and bad.json() == {"error": "proposal_changed"}
+    ok = web.post(URL + "/format/confirm", json={"proposal": p["hash"]}, headers=H)
+    assert ok.status_code == 200, ok.text
+    assert ok.json()["status"] == "active" and ok.json()["format"]["dir"] == "blog"
+    assert ok.json()["format_source"] == "contract" and row(db).format_source == "contract"
+    acts = [a.action for a in db.scalars(select(AuditLog).order_by(AuditLog.created_at))]
+    assert "repo.format_propose" in acts and "repo.format_confirm" in acts
+    # подтвержденный формат клиент не меняет: ни новым предложением, ни повторным подтверждением
+    assert detect(web, db).json() == {"error": "format_confirmed"}
+    again = web.post(URL + "/format/confirm", json={"proposal": p["hash"]}, headers=H)
+    assert again.status_code == 409 and again.json() == {"error": "format_confirmed"}
+    assert remote.gh.writes() == []
+
+
+@pytest.mark.parametrize("kw,reason", [
+    ({"articles": False}, "url_unconfirmed"),  # репозиторий статей без статей (как echo-ai-blog): адрес проверить нечем
+    ({"deploy": False}, "no_deploy_workflow"),  # сборки по push нет: статья может не выйти после слияния
+    ({"extra": {".github/workflows/deploy.yml": b"on: push\njobs:\n  b:\n    runs-on: x\n"}}, "deploy_on_any_branch"),
+    ({"contract": dict(CONTRACT, url="https://evil.example/blog/{slug}/")}, "contract_invalid"),
+])
+def test_low_confidence_goes_to_team(web, db, remote, det, kw, reason):
+    owner_with_site(web)
+    det["files"](**kw)
+    connect(web)
+    p = detect(web, db).json()["proposal"]
+    assert p["confidence"] == "team" and reason in p["reasons"]
+    r = web.post(URL + "/format/confirm", json={"proposal": p["hash"]}, headers=H)
+    assert r.status_code == 409 and r.json() == {"error": "team_review"}
+    assert row(db).format_confirmed_at is None
+
+
+def test_member_cannot_detect_or_confirm_and_other_repo_drops_proposal(web, db, remote, det, gw):
+    owner_with_site(web)
+    det["files"]()
+    connect(web)
+    p = detect(web, db).json()["proposal"]
+    from echo_api import yandex_oauth as y
+    from echo_api.models import AppUser
+    user = AppUser(yandex_uid="3004", yandex_login="ivan", display_name="Иван")
+    db.add(user)
+    db.flush()
+    db.add(Membership(user_id=user.id, client_id=row(db).client_id, role="member"))
+    db.commit()
+    gw.info = y.YandexUser("3004", "ivan", "Иван")
+    member = TestClient(app, follow_redirects=False)
+    sign_in(member)
+    assert member.get(URL).json()["proposal"]["hash"] == p["hash"]  # участник видит предложение
+    assert member.post(URL + "/format/detect", headers=H).status_code == 403
+    assert member.post(URL + "/format/confirm", json={"proposal": p["hash"]}, headers=H).status_code == 403
+    # клиент подключил другой репозиторий: предложение относилось к прежнему и стерто
+    remote.gh = FakeGitHub(repo="acme-web/other")
+    unlimit(db)
+    assert connect(web, repo="acme-web/other").status_code == 200
+    assert web.get(URL).json()["proposal"] is None
+    r = web.post(URL + "/format/confirm", json={"proposal": p["hash"]}, headers=H)
+    assert r.status_code == 409 and r.json() == {"error": "no_proposal"}
+
+
+def test_stale_proposal_and_disconnect(web, db, remote, det):
+    owner_with_site(web)
+    det["files"]()
+    connect(web)
+    p = detect(web, db).json()["proposal"]
+    db.execute(text("UPDATE repo_access SET format_proposed_at = now() - interval '8 days'"))
+    db.commit()
+    assert web.get(URL).json()["proposal"]["stale"] is True
+    r = web.post(URL + "/format/confirm", json={"proposal": p["hash"]}, headers=H)
+    assert r.status_code == 409 and r.json() == {"error": "proposal_changed"}
+    assert web.delete(URL, headers=H).status_code == 200
+    db.expire_all()
+    assert row(db).format_proposal is None and row(db).format_proposed_at is None
+
+
+def test_admin_format_marks_source_admin(web, db, remote):
+    owner_with_site(web)
+    connect(web)
+    confirm_format(db)
+    assert row(db).format_source == "admin" and web.get(URL).json()["format_source"] == "admin"
+
+
+def test_confirm_refused_under_service_hold_and_needs_action(web, db, remote, det):
+    """Подтверждение предложения: полная остановка обслуживания 409 service_hold; сломанный доступ 409 needs_action,
+    как у изучения (приемка «сломай» PR 1018, С2 M15 и Ж2)."""
+    owner_with_site(web)
+    det["files"]()
+    connect(web)
+    p = detect(web, db).json()["proposal"]
+    db.execute(text("UPDATE client SET status = 'closed'"))
+    db.commit()
+    r = web.post(URL + "/format/confirm", json={"proposal": p["hash"]}, headers=H)
+    assert (r.status_code, r.json()) == (409, {"error": "service_hold"})
+    db.execute(text("UPDATE client SET status = NULL"))
+    db.execute(text("UPDATE repo_access SET status = 'needs_action', reason = 'token_invalid'"))
+    db.commit()
+    r = web.post(URL + "/format/confirm", json={"proposal": p["hash"]}, headers=H)
+    assert (r.status_code, r.json()) == (409, {"error": "needs_action"})
+    assert row(db).format_confirmed_at is None
+
+
+def test_store_proposal_drops_other_repo_and_revoked(web, db, remote):
+    """Предложение составлено по одному репозиторию, а доступ уже к другому или отключен: не сохраняется
+    (приемка «сломай» PR 1018, С2 M4 и M27)."""
+    from echo_api.models import Client
+
+    owner_with_site(web)
+    connect(web)
+    cid = db.scalar(select(Client.id))
+    body = {"repo": "acme-web/other", "format": None, "warnings": ["no_collection"], "evidence": {"source": "detect"}}
+    assert repo_access.store_proposal(db, cid, None, body, "client") is None
+    assert row(db).format_proposal is None
+    assert repo_access.store_proposal(db, cid, None, dict(body, repo=REPO.upper()), "client") is not None
+    assert row(db).format_proposal["repo"] == REPO  # регистр имени не важен, сохраняется имя из строки доступа
+    assert web.delete(URL, headers=H).status_code == 200
+    assert repo_access.store_proposal(db, cid, None, dict(body, repo=REPO), "client") is None
+    db.expire_all()
+    assert row(db).format_proposal is None
+
+
+def test_admin_format_clears_proposal_and_site_change_clears_source(web, db, remote, det):
+    owner_with_site(web)
+    det["files"]()
+    connect(web)
+    assert detect(web, db).json()["proposal"] is not None
+    confirm_format(db)
+    db.expire_all()
+    assert row(db).format_proposal is None and web.get(URL).json()["proposal"] is None  # «сломай» PR 1018, Ж4
+    assert row(db).format_source == "admin"
+    unlimit(db)
+    assert web.put("/api/site", json={"url": "other.example", "engine": "static"}, headers=H).status_code == 200
+    db.expire_all()
+    assert row(db).format is None and row(db).format_source is None  # Ж3, M13

@@ -3,7 +3,7 @@ import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import { useApi } from "../api/context";
 import { ApiRequestError } from "../api/types";
 import type { DiscoverResponse, Engine, Me, SiteProbe, SourceResult, WebmasterStatus } from "../api/types";
-import { useMe, useSession } from "../auth/session";
+import { siteOverviewPath, useMe, useSession } from "../auth/session";
 import { checkSiteUrl, webmasterHostName } from "../domain/url";
 import { beginConnect } from "../auth/login";
 import { connectErrorText, errorText, githubConnectErrorText, sourceErrorText } from "../errors";
@@ -19,6 +19,8 @@ import { EMAIL_USER_YANDEX_HINT, needsYandexHint, WEBMASTER_RIGHTS, webmasterRea
 import { google, googleConnectErrorText, googleGrants, googleOffers, googleVisible, gscLabel } from "../google";
 import { githubReturnText, googleReturnText, markGithubChoose, returnProvider, RETURN_PARAMS, wizardPath, yandexReturnNotice } from "../connectReturn";
 import { GoogleStep, useGoogleDiscover } from "./GoogleAccess";
+import { CompanyStep } from "./CompanyProfile";
+import { useCompanyOn } from "./companyProfile/useCompanyOn";
 import { Badge, Banner, ErrorState, fmtDate, LoadingBlock, PageHead, sentence, toast } from "../ui/kit";
 import { resourceKind, splitResources, type ResourceFlags } from "../resources";
 import { OtherAccount, OthersToggle, ResourceNote, StaleChoice } from "./ResourceParts";
@@ -30,13 +32,16 @@ const ALL_STEPS = [
   { id: "metrika", title: "Метрика" },
   { id: "webmaster", title: "Вебмастер" },
   { id: "google", title: "Google" },
+  // «О компании» с автозаполнением (решение 935): только при включенном выключателе для клиента
+  { id: "company", title: "О компании" },
   { id: "access", title: "Блог" },
   { id: "done", title: "Готово" },
 ] as const;
 type StepId = (typeof ALL_STEPS)[number]["id"];
-/** Шага «Google» нет, пока Google не настроен на сервере и не подключен: ни кнопки, ни «скоро». */
-const stepsFor = (showGoogle: boolean) =>
-  ALL_STEPS.filter((s) => s.id !== "google" || showGoogle);
+/** Шага «Google» нет, пока Google не настроен на сервере и не подключен: ни кнопки, ни «скоро». Шага «О компании» нет,
+ * пока выключатель ECHO_COMPANY_PROFILE не включен для клиента: тогда анкета прежняя, в «Настройках». */
+const stepsFor = (showGoogle: boolean, showCompany = false) =>
+  ALL_STEPS.filter((s) => (s.id !== "google" || showGoogle) && (s.id !== "company" || showCompany));
 
 const ENGINES: Engine[] = ["wordpress", "tilda", "bitrix", "static", "other", "unknown"];
 
@@ -302,7 +307,7 @@ function GoogleLines({ me }: { me: Me }) {
   // Выбор сервиса, право на который снято, не считаем подключенным (как в карточке «Подключений»).
   const { gsc, ga4 } = googleGrants(g);
   const gscNote = site?.gsc_site_url && gsc === false ? `сайт ${gscLabel(site.gsc_site_url).title} выбран, но доступ не выдан` : site?.gsc_site_url ? `сайт ${gscLabel(site.gsc_site_url).title}` : "сайт не выбран";
-  const ga4Note = site?.ga4_property_id && ga4 === false ? `ресурс №${site.ga4_property_id} выбран, но доступ не выдан` : site?.ga4_property_id ? `ресурс №${site.ga4_property_id}` : "не подключен (по желанию, только с вашего согласия)";
+  const ga4Note = site?.ga4_property_id && ga4 === false ? `ресурс №${site.ga4_property_id} выбран, но доступ не выдан` : site?.ga4_property_id ? `ресурс №${site.ga4_property_id}` : "не подключен (только если счетчик уже стоит на сайте)";
   return (
     <>
       <li>Search Console: {on ? gscNote : "не подключен"}</li>
@@ -320,9 +325,11 @@ function ConnectWizard({ notice }: { notice: { ok: boolean; text: string } | nul
   const showGoogle = googleVisible(me);
   // Пометка пропуска шага «Блог»: blog у сайта без доступа в сайт, access у WordPress и репозитория (Issue #567).
   const otherEngine = Boolean(me.site) && publishKind(me.site?.engine, me.site?.blog_place, me.site?.repo_kept) === "blog";
-  const steps = stepsFor(showGoogle);
+  const company = useCompanyOn();
+  const steps = stepsFor(showGoogle, company.on === true);
   const asked = params.get("step") as StepId | null;
-  const step: StepId = asked && steps.some((s) => s.id === asked) ? asked : "site";
+  // ?step=company, пока не знаем, включено ли «О компании»: ждем ответа, а не уводим на первый шаг.
+  const step: StepId = asked && (steps.some((s) => s.id === asked) || (asked === "company" && company.on === null)) ? asked : "site";
   // «Пройти по шагам» (guided=1): помощник ведет дальше. Без него шаг открыт напрямую и после сохранения возвращает на экран «Подключения».
   const guided = params.get("guided") === "1";
   const skipped = useSkipped(me.client.id);
@@ -416,6 +423,7 @@ function ConnectWizard({ notice }: { notice: { ok: boolean; text: string } | nul
   if (me.site?.webmaster_host_id) done.add("webmaster");
   const grants = googleGrants(google(me));
   if ((me.site?.gsc_site_url && grants.gsc !== false) || (me.site?.ga4_property_id && grants.ga4 !== false)) done.add("google");
+  if (company.confirmed) done.add("company");
 
   async function save(next: { url?: string; engine?: Engine; counter?: string | null; host?: string | null }, to: StepId) {
     setBusy(true);
@@ -483,7 +491,9 @@ function ConnectWizard({ notice }: { notice: { ok: boolean; text: string } | nul
     void save({ url: c.url, engine: engineValue, counter: same ? undefined : null, host: same ? undefined : null }, "metrika");
   }
 
-  const afterWebmaster: StepId = showGoogle ? "google" : "access";
+  // После аналитики и до публикации: «О компании» (решение 935, раздел 6.1), если включено для клиента.
+  const afterGoogle: StepId = company.on ? "company" : "access";
+  const afterWebmaster: StepId = showGoogle ? "google" : afterGoogle;
   const siteHost = me.site ? hostOf(me.site.url) : "";
   const siteProbe = me.site && probeIsFor(probe, me.site.url) ? probe : null;
   const metrikaRes = disc.status === "ready" ? disc.data.metrika : null;
@@ -805,17 +815,22 @@ function ConnectWizard({ notice }: { notice: { ok: boolean; text: string } | nul
           </section>
         )}
 
-        {step === "google" && showGoogle && !me.site && <NeedSite id="s-g" title="Google: Search Console и GA4" skippable onSkip={() => skip("google", "access")} onBack={leave} />}
+        {step === "google" && showGoogle && !me.site && <NeedSite id="s-g" title="Google: Search Console и GA4" skippable onSkip={() => skip("google", afterGoogle)} onBack={leave} />}
         {step === "google" && showGoogle && me.site && (
           <GoogleStep
             key={hostOf(me.site.url)}
             discover={googleDiscover}
             guided={guided}
             back={back}
-            onNext={(saved) => advance("access", saved ? "Сохранено" : "Ничего не изменилось")}
-            onSkip={() => skip("google", "access")}
+            onNext={(saved) => advance(afterGoogle, saved ? "Сохранено" : "Ничего не изменилось")}
+            onSkip={() => skip("google", afterGoogle)}
             onBack={() => (guided ? go("webmaster") : leave())}
           />
+        )}
+
+        {step === "company" && company.on === null && <LoadingBlock rows={4} label="Загружаем сведения о компании" />}
+        {step === "company" && company.on === true && (
+          <CompanyStep onNext={() => advance("access", "Подтверждено")} onLater={() => advance("access", "Сведения о компании можно дополнить в «Настройках»")} />
         )}
 
         {step === "access" && !me.site && <NeedSite id="s4" title="Подключение блога" skippable onSkip={() => skip("access", "done")} onBack={leave} />}
@@ -824,7 +839,7 @@ function ConnectWizard({ notice }: { notice: { ok: boolean; text: string } | nul
             guided={guided}
             onNext={() => advance("done", "Готово")}
             onSkip={() => skip(publishKind(me.site?.engine, me.site?.blog_place, me.site?.repo_kept) === "blog" ? "blog" : "access", "done")}
-            onBack={() => (guided ? go(afterWebmaster === "google" ? "google" : "webmaster") : leave())}
+            onBack={() => (guided ? go(company.on ? "company" : afterWebmaster === "google" ? "google" : "webmaster") : leave())}
           />
         )}
 
@@ -853,7 +868,7 @@ function ConnectWizard({ notice }: { notice: { ok: boolean; text: string } | nul
               <Link className="btn ghost" to="/connect">
                 Все подключения
               </Link>
-              <Link className="btn ghost" to="/">
+              <Link className="btn ghost" to={siteOverviewPath(me)}>
                 На обзор
               </Link>
             </div>

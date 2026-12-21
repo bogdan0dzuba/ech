@@ -19,11 +19,13 @@ SITE_LOCK=$T/run/site-live.lock
 # shellcheck disable=SC2034  # читают функции из echo-ctl
 SWITCH_LOCK=$T/run/deploy-switch.lock
 for f in current_release site_live_name site_live_hash site_deployed_hash site_deployed_set site_list_ok site_build_ok site_point site_locks site_live_follow \
-         site_live_status site_deployed_lines site_blog_decide site_live_set; do
+         site_live_status site_deployed_lines site_blog_decide site_live_set site_live_gc; do
   eval "$(sed -n "/^$f() {/,/^}/p" "$here/echo-ctl")"
   [[ "$(type -t "$f")" == function ]] || fail "функция $f не найдена в echo-ctl"
 done
 site_locks() { exec 7>"$SITE_LOCK"; flock -w 5 7 || die "блокировка"; }
+[[ "$SITE_BUILDS_OWNER" == echo-deploy ]] || fail "очистка не от имени echo-deploy"
+SITE_BUILDS_OWNER=root   # в тесте нет пользователя echo-deploy
 [[ "$SITE_FALLBACK" == "$ROOT/current/site" ]] || fail "сайт релиза не из current"
 
 A=$(printf 'a%.0s' {1..40}); B=$(printf 'b%.0s' {1..40})
@@ -44,7 +46,7 @@ mkbuild() {  # mkbuild КОД «строки перечня»: печатает 
 PYRC=0
 site_py() {
   cp "$sl_work/in" "$T/py.in"; echo "$1" >> "$T/py.calls"
-  if [[ "$1" == decide ]]; then echo '{"held":[],"schema":1}' > "$sl_work/out"; fi
+  if [[ "$1" == decide ]]; then echo '{"decisions":"abc","held":[],"schema":1,"tree":[]}' > "$sl_work/out"; fi
   printf '%s' "$PYRC"
 }
 # Вызов как в echo-ctl на сервере: `f || rc=$?`, поэтому errexit внутри функции выключен (подоболочка только ради die)
@@ -167,7 +169,7 @@ sl_work=""
 printf '%s blog/pervaya.md\n%s README.md\n%s blog/sub/x.md\n%s .github/workflows/check.yml\n%s blog/s probelom.md\n' "$P1" "$P2" "$P2" "$P2" "$P3" > "$T/head"
 try site_blog_decide < "$T/head"
 [[ $rc == 0 ]] || { cat "$T/e"; fail "10: rc=$rc"; }
-[[ "$(head -n1 "$T/o")" == "live=$H2" && "$(sed -n 2p "$T/o")" == '{"held":[],"schema":1}' && $(wc -l < "$T/o") == 2 ]] || fail "10: вывод $(cat "$T/o")"
+[[ "$(head -n1 "$T/o")" == "live=$H2" && "$(sed -n 2p "$T/o")" == '{"decisions":"abc","held":[],"schema":1,"tree":[]}' && $(wc -l < "$T/o") == 2 ]] || fail "10: вывод $(cat "$T/o")"
 [[ "$(grep '^H ' "$T/py.in")" == "H $P1 blog/pervaya.md" ]] || fail "10: в python ушло $(cat "$T/py.in")"
 [[ "$(grep '^D ' "$T/py.in")" == "D $P1 blog/pervaya.md" ]] || fail "10: выложенный перечень не передан: $(cat "$T/py.in")"
 for bad in "zz blog/a.md" "$P1" "$P1 " "$(printf '%s blog/a\tb.md' "$P1")"; do
@@ -176,11 +178,17 @@ for bad in "zz blog/a.md" "$P1" "$P1 " "$(printf '%s blog/a\tb.md' "$P1")"; do
 done
 printf '%s blog/a.md' "$P1" > "$T/head"; try site_blog_decide < "$T/head"; [[ $rc == 1 ]] || fail "10: последняя строка без перевода строки принята"
 : > "$T/head"; try site_blog_decide < "$T/head"; [[ $rc == 0 ]] || fail "10: пустая вершина не принята"
+# Реальный вывод отсортирован по ключам, schema не последняя. Неверная схема и JSON отклоняются.
+for bad_json in '{"schema":2}' '{"schema":true}' '{"nested":{"schema":1}}' '{"schema":1' '[]'; do
+  site_py() { printf '%s\n' "$bad_json" > "$sl_work/out"; printf 0; }
+  try site_blog_decide < "$T/head"
+  [[ $rc == 1 && ! -s "$T/o" ]] || fail "10: принят неверный ответ $bad_json"
+done
 site_py() { echo "Traceback" > "$sl_work/out"; printf 0; }
 printf '%s blog/a.md\n' "$P1" > "$T/head"; try site_blog_decide < "$T/head"; [[ $rc == 1 && ! -s "$T/o" ]] || fail "10: вывод не JSON принят"
 site_py() {
   cp "$sl_work/in" "$T/py.in"; echo "$1" >> "$T/py.calls"
-  if [[ "$1" == decide ]]; then echo '{"held":[],"schema":1}' > "$sl_work/out"; fi
+  if [[ "$1" == decide ]]; then echo '{"decisions":"abc","held":[],"schema":1,"tree":[]}' > "$sl_work/out"; fi
   printf '%s' "$PYRC"
 }
 # 10а. копии выложенного перечня у root нет: решение не считается (иначе все выложенное сочлось бы новым)
@@ -233,15 +241,15 @@ E=$T/echo-ctl
 mkdir -p "$T/bin-real" "$T/log"
 sed -e "s#^export LC_ALL=C PATH=#export LC_ALL=C PATH=$T/bin-real:#" -e "s#^ROOT=/opt/echo\$#ROOT=$ROOT#" \
     -e "s#^LOGDIR=/var/log/echo\$#LOGDIR=$T/log#" -e "s#^STATE=/var/lib/echo-ctl #STATE=$STATE #" -e "s#/run/echo#$T/run#g" \
-    -e "s#^site_py() {#site_py_real() {#" "$here/echo-ctl" > "$E"
-for want in "PATH=$T/bin-real:" "ROOT=$ROOT" "LOGDIR=$T/log" "STATE=$STATE " "site_py_real() {"; do
+    -e "s#^site_py() {#site_py_real() {#" -e "s#^SITE_BUILDS_OWNER=echo-deploy #SITE_BUILDS_OWNER=root #" "$here/echo-ctl" > "$E"
+for want in "PATH=$T/bin-real:" "ROOT=$ROOT" "LOGDIR=$T/log" "STATE=$STATE " "site_py_real() {" "SITE_BUILDS_OWNER=root "; do
   grep -qF -- "$want" "$E" || fail "13: копия echo-ctl без «$want»"
 done
 # заглушка python в копии: перед первой функцией после site_py_real
 cat > "$T/py-stub" <<STUB
 site_py() {
   cp "\$sl_work/in" "$T/py.in"
-  [[ "\$1" != decide ]] || echo '{"held":[],"schema":1}' > "\$sl_work/out"
+  [[ "\$1" != decide ]] || echo '{"decisions":"abc","held":[],"schema":1,"tree":[]}' > "\$sl_work/out"
   printf '%s' "\${TEST_PYRC:-0}"
 }
 STUB
@@ -276,5 +284,110 @@ rc=0; "$E" site-live-set "$N6" "$H5" > "$T/o" 2>"$T/e" || rc=$?
 printf '%s blog/pervaya.md\n' "$P1" > "$T/head"
 rc=0; "$E" site-blog-decide < "$T/head" > "$T/o" 2>"$T/e" || rc=$?
 [[ $rc == 0 && "$(head -n1 "$T/o")" == "live=$H2" ]] || { cat "$T/e"; fail "13: decide rc=$rc $(cat "$T/o")"; }
+
+# 13а. сбой внутри сверки (нет копии выложенного перечня у root) не оставляет скрытую копию нового (Issue #993, Ж9)
+N7=$(mkbuild "$B" "$L4"); H6=${N6#*-}
+mv "$STATE/site-live/lists/$H6.list" "$T/saved.list"
+rc=0; "$E" site-live-set "$N7" "$H6" > "$T/o" 2>"$T/e" || rc=$?
+mv "$T/saved.list" "$STATE/site-live/lists/$H6.list"
+[[ $rc == 1 && "$(live)" == "$ROOT/site-builds/$N6" ]] || { cat "$T/e"; fail "13а: rc=$rc live=$(live)"; }
+[[ -z "$(find "$STATE/site-live/lists" -name '.*')" ]] || fail "13а: скрытая копия перечня осталась: $(ls -a "$STATE/site-live/lists")"
+
+# 14. site-live-gc (приемка «сломай» PR 1001, Н1): под блокировкой выкладки остаются сборка по ссылке, 5 новых, новая под
+# каждый релиз; исходники у оставшихся и у выложенного перечня; старые временные удаляются, свежие нет
+G=$ROOT/site-builds; rm -rf "${G:?}"/*; mkdir -p "$G/blog"
+gname() { printf '%s-%040d' "$1" "$2"; }
+for i in 1 2 3 4 5 6 7 8; do mkdir "$G/$(gname "$A" "$i")"; touch -d "-$((20 - i)) min" "$G/$(gname "$A" "$i")"; : > "$G/blog/$(printf '%040d' "$i").tar"; done
+mkdir "$G/$(gname "$B" 9)"; touch -d '-3 hours' "$G/$(gname "$B" 9)"; : > "$G/blog/$(printf '%040d' 9).tar"
+: > "$G/blog/$(printf '%040d' 10).tar"; : > "$G/blog/$(printf '%040d' 11).tar"
+mkdir "$G/old.tmp.abcdef" "$G/new.tmp.abcdef"; touch -d '-2 hours' "$G/old.tmp.abcdef"
+# остаток прерванного удаления (сборка уже переименована в .gc.): старый убирается, свежий нет (хвост приемки PR 1006)
+mkdir "$G/$(gname "$A" 20).gc.4242" "$G/$(gname "$A" 21).gc.4243"; touch -d '-2 hours' "$G/$(gname "$A" 20).gc.4242"
+: > "$G/blog/x.tar.tmp.abcdef"; touch -d '-2 hours' "$G/blog/x.tar.tmp.abcdef"
+ln -s /etc "$G/$(gname "$A" 12)"
+: > "$STATE/site-live/lists/.$H6.999"; touch -d '-2 hours' "$STATE/site-live/lists/.$H6.999"
+ln -sfn "$G/$(gname "$A" 1)" "$ROOT/site-live"; printf '%040d\n' 10 > "$STATE/site-live/deployed"
+try site_live_gc
+[[ $rc == 0 ]] || { cat "$T/e"; fail "14: rc=$rc"; }
+for i in 1 4 5 6 7 8; do [[ -d "$G/$(gname "$A" "$i")" && -f "$G/blog/$(printf '%040d' "$i").tar" ]] || fail "14: удалена нужная сборка $i"; done
+for i in 2 3; do [[ ! -e "$G/$(gname "$A" "$i")" && ! -e "$G/blog/$(printf '%040d' "$i").tar" ]] || fail "14: осталась старая сборка $i"; done
+[[ -d "$G/$(gname "$B" 9)" && -f "$G/blog/$(printf '%040d' 9).tar" ]] || fail "14: удалена новая сборка релиза B"
+[[ -f "$G/blog/$(printf '%040d' 10).tar" && ! -e "$G/blog/$(printf '%040d' 11).tar" ]] || fail "14: исходник выложенного перечня"
+[[ ! -e "$G/old.tmp.abcdef" && -d "$G/new.tmp.abcdef" && ! -e "$G/blog/x.tar.tmp.abcdef" ]] || fail "14: временные"
+[[ ! -e "$G/$(gname "$A" 20).gc.4242" && -d "$G/$(gname "$A" 21).gc.4243" ]] || fail "14: остаток .gc. (старый удален, свежий цел)"
+[[ -L "$G/$(gname "$A" 12)" && -d /etc ]] || fail "14: симлинк под видом сборки"
+[[ -z "$(find "$STATE/site-live/lists" -name '.*')" ]] || fail "14: старая скрытая копия перечня осталась"
+grep -qx 'site-live-gc: удалено сборок 2, исходников 3, осталось сборок 7' "$T/o" || fail "14: вывод $(cat "$T/o")"
+# ссылка не туда: отказ, ничего не удаляется
+ln -sfn /tmp "$ROOT/site-live"; try site_live_gc; [[ $rc == 1 && -d "$G/$(gname "$A" 4)" ]] || fail "14: gc при чужой ссылке rc=$rc"
+ln -sfn "$G/$(gname "$A" 1)" "$ROOT/site-live"
+# блокировка выкладки занята: gc ждет и не считает, что оставить, пока идет выкладка
+( exec 7>"$SITE_LOCK"; flock 7; sleep 8 ) & lp=$!; sleep 0.5
+try site_live_gc; wait "$lp"
+[[ $rc == 1 ]] || fail "14: gc без блокировки rc=$rc"
+# испорченная запись выложенного перечня: отказ, ничего не удаляется (Н5 приемки «сломай» PR 1006)
+cp "$STATE/site-live/deployed" "$T/dep.saved"; echo zz > "$STATE/site-live/deployed"
+mkdir "$G/$(gname "$A" 13)"; touch -d '-5 hours' "$G/$(gname "$A" 13)"
+try site_live_gc; [[ $rc == 1 && -d "$G/$(gname "$A" 13)" ]] || fail "14: gc с испорченной записью rc=$rc"
+cp "$T/dep.saved" "$STATE/site-live/deployed"
+# настоящий вызов: каждое удаление от имени владельца сборок (заглушка runuser пишет вызовы), сборка сначала
+# переименовывается (С2 и Н3 приемки «сломай» PR 1006)
+cat > "$T/bin-real/runuser" <<STUB
+#!/usr/bin/env bash
+echo "\$*" >> "$T/runuser.log"
+[[ "\$1" == -u && "\$3" == -- ]] || exit 99
+shift 3; exec "\$@"
+STUB
+chmod +x "$T/bin-real/runuser"; : > "$T/runuser.log"
+: > "$G/blog/$(printf '%040d' 13).tar"; mkdir "$G/old2.tmp.abcdef"; touch -d '-2 hours' "$G/old2.tmp.abcdef"
+: > "$G/blog/y.tar.tmp"; touch -d '-2 hours' "$G/blog/y.tar.tmp"
+rc=0; "$E" site-live-gc > "$T/o" 2>"$T/e" || rc=$?
+rm -f "$T/bin-real/runuser"
+[[ $rc == 0 ]] && grep -q '^site-live-gc: удалено сборок 1, исходников 1' "$T/o" || { cat "$T/e"; fail "14: echo-ctl site-live-gc rc=$rc $(cat "$T/o")"; }
+[[ ! -e "$G/$(gname "$A" 13)" && ! -e "$G/blog/$(printf '%040d' 13).tar" && ! -e "$G/old2.tmp.abcdef" && ! -e "$G/blog/y.tar.tmp" ]] \
+  || fail "14: настоящий вызов не удалил"
+grep -qx "\-u root -- mv -T -- $G/$(gname "$A" 13) $G/$(gname "$A" 13).gc.[0-9]*" "$T/runuser.log" \
+  && grep -qx "\-u root -- rm -rf -- $G/$(gname "$A" 13).gc.[0-9]*" "$T/runuser.log" \
+  && grep -qx "\-u root -- rm -f -- $G/blog/$(printf '%040d' 13).tar" "$T/runuser.log" \
+  && grep -q "^-u root -- find $G -mindepth 1" "$T/runuser.log" \
+  && grep -q "^-u root -- find $G/blog -maxdepth 1" "$T/runuser.log" || fail "14: удаление не через runuser: $(cat "$T/runuser.log")"
+[[ -z "$(find "$G" -maxdepth 1 -name "$(gname "$A" 13).gc.*")" ]] || fail "14: остался переименованный каталог"
+rc=0; "$E" site-live-gc лишний > "$T/o" 2>"$T/e" || rc=$?; [[ $rc == 1 ]] || fail "14: лишний аргумент принят"
+
+# 15. site_py передает кругу решения чат оповещений и ключ токена бота (решение 1006 (4), Д1 приемки PR 1006), сверке нет;
+# значения только в окружении процесса, не в аргументах
+(
+  eval "$(sed -n '/^site_py() {/,/^}/p' "$here/echo-ctl")"
+  eval "$(sed -n '/^load_token_env() {/,/^}/p' "$here/echo-ctl")"
+  eval "$(grep -m1 '^die() {' "$here/echo-ctl")"   # как на сервере: «ОШИБКА» в журнал
+  ETC=$T/etc; VENVS=$T/venvs; mkdir -p "$ETC" "$VENVS/v1/bin"; printf '#!/bin/sh\n' > "$VENVS/v1/bin/python"; chmod +x "$VENVS/v1/bin/python"
+  K=$(printf 'k%.0s' {1..43})
+  printf 'TOKEN_ENC_KEY=%s\n' "$K" > "$ETC/token.env"
+  printf 'YANDEX_CLIENT_ID=x\nTELEGRAM_ALERT_CHAT_ID=-1001234567\n' > "$ETC/api.env"
+  current_release() { echo "$A"; }; release_api() { echo "$T/api"; }; lock_id() { echo v1; }
+  run_py_as_echo() {
+    if [[ "$*" == *alembic* ]]; then echo '0095 (head)'; return 0; fi
+    { echo "args=$*"; env | grep -E '^(TOKEN_ENC_KEY|TELEGRAM_ALERT_CHAT_ID)=' | sort || true; } > "$T/py.env"
+  }
+  sl_work=$T/slw; mkdir -p "$sl_work"; : > "$sl_work/in"
+  rc=$(site_py decide); [[ "$rc" == 0 ]] || fail "15: decide rc=$rc"
+  grep -qx "TOKEN_ENC_KEY=$K" "$T/py.env" && grep -qx 'TELEGRAM_ALERT_CHAT_ID=-1001234567' "$T/py.env" || fail "15: decide без окружения: $(cat "$T/py.env")"
+  ! grep -q "$K" <<< "$(grep '^args=' "$T/py.env")" || fail "15: ключ в аргументах"
+  rc=$(site_py verify); [[ "$rc" == 0 ]] || fail "15: verify rc=$rc"
+  ! grep -qE '^(TOKEN_ENC_KEY|TELEGRAM_ALERT_CHAT_ID)=' "$T/py.env" || fail "15: сверке переданы ключи"
+  [[ -z "${TOKEN_ENC_KEY:-}" && -z "${TELEGRAM_ALERT_CHAT_ID:-}" ]] || fail "15: ключи остались в окружении echo-ctl"
+  # чат не того вида не передается; нет файлов: решение идет без оповещения
+  printf 'TELEGRAM_ALERT_CHAT_ID=1; rm -rf /\n' > "$ETC/api.env"; rm -f "$ETC/token.env"
+  rc=$(site_py decide); [[ "$rc" == 0 ]] && ! grep -qE '^(TOKEN_ENC_KEY|TELEGRAM_ALERT_CHAT_ID)=' "$T/py.env" || fail "15: чат не того вида передан"
+  # испорченный token.env (хвост приемки PR 1006, Issue #993): решение идет без ключа, чат передается, запись в журнале,
+  # строки «ОШИБКА» нет; ни одна строка файла (и верная) в окружение не попадает
+  printf 'TELEGRAM_ALERT_CHAT_ID=-1001234567\n' > "$ETC/api.env"
+  printf 'TOKEN_ENC_KEY=%s\nLEAK=1\n' "$K" > "$ETC/token.env"; : > "$LOG"
+  rc=$(site_py decide); [[ "$rc" == 0 ]] || fail "15: испорченный token.env остановил решение rc=$rc"
+  ! grep -qE '^TOKEN_ENC_KEY=' "$T/py.env" && grep -qx 'TELEGRAM_ALERT_CHAT_ID=-1001234567' "$T/py.env" || fail "15: испорченный token.env: $(cat "$T/py.env")"
+  grep -q 'token.env не того вида, оповещение команде пропущено' "$LOG" && ! grep -q 'ОШИБКА' "$LOG" || fail "15: журнал: $(cat "$LOG")"
+  printf 'TOKEN_ENC_KEY=%s\n' "$K" > "$ETC/token.env"
+  rc=$(site_py decide); [[ "$rc" == 0 ]] && grep -qx "TOKEN_ENC_KEY=$K" "$T/py.env" || fail "15: верный token.env после испорченного"
+) || exit 1
 
 echo "echo-ctl site-live: все проверки прошли"

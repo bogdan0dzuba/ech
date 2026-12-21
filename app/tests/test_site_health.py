@@ -5,7 +5,7 @@ import re
 from datetime import UTC, date, datetime, timedelta
 
 import pytest
-from helpers import ORIGIN, TOKEN, sign_in
+from helpers import ORIGIN, TOKEN, sign_in, stable_text
 from sqlalchemy import select, text
 
 from echo_api import site_health as sh
@@ -612,7 +612,7 @@ def test_support_mode_does_not_see_google_numbers(web, db, gw, monkeypatch):
     assert (g["status"], g["reason"], g["items"], g["period"], g["observed_at"]) == (
         "no_data", "support_hidden", [], None, None)
     assert {i["key"]: i["value"] for i in seen["search"]["items"]} == SEARCH  # Яндекс как раньше
-    assert "900" not in json.dumps(seen["google_search"])
+    assert "900" not in stable_text(seen["google_search"])
     # «Google не вернул строк» и дата проверки тоже видны только клиенту
     sh.record_error(db, pid, "google_traffic", "111", "no_rows")
     db.execute(text("UPDATE site SET ga4_property_id = '111'"))

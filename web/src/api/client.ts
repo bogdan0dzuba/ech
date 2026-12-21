@@ -10,7 +10,7 @@ import {
   normalizeOverview,
 } from "./ledger";
 import { normalizeArticleOpportunityExamples } from "./articleOpportunities";
-import { normalizeCompanyChanges, normalizeCompanyConfirm, normalizeCompanyProfile, normalizeCompanySource } from "./companyProfile";
+import { itemIdList, normalizeAdminCompanyProfile, normalizeCompanyChanges, normalizeCompanyConfirm, normalizeCompanyProfile, normalizeCompanySource } from "./companyProfile";
 import {
   ANALYSIS_KEYS,
   ANALYSIS_STATES,
@@ -114,6 +114,7 @@ import {
   type GithubAppChoices,
   type RepoAccess,
   type RepoAccessCheck,
+  type RepoFormatProposal,
   type PublishConnection,
   type PublishConnectionCheck,
   type PublishHandoff,
@@ -155,6 +156,9 @@ import {
   type AdminClientList,
   type AdminAttention,
   type AdminAttentionArticle,
+  type AdminBlogFile,
+  type BlogFileKind,
+  type BlogFileOutcome,
   type AdminAttentionPublication,
   type AttentionAction,
   type AttentionChannel,
@@ -170,6 +174,7 @@ import {
   type ClientStatus,
   type FinClientCard,
   type FinClientList,
+  type BusinessSummary,
   type FinCommerce,
   type FinCommerceSummary,
   type FinanceStatus,
@@ -315,6 +320,10 @@ export function normalizeProject(raw: unknown): Project | null {
     role: r.role === "owner" ? "owner" : "member", // нет сведений о роли = не владелец
     site_url: strOrNull(r.site_url),
     current: r.current === true,
+    ...((r.role === "member" && r.current === true && r.promotion === "paused") ||
+      (r.role === "owner" && typeof r.promotion === "string" &&
+        ["enabled", "finishing", "completed", "scheduled", "setup", "awaiting_payment", "paused"].includes(r.promotion))
+      ? { promotion: r.promotion as Project["promotion"] } : {}),
   };
 }
 
@@ -675,8 +684,13 @@ export function normalizeClientInvite(raw: unknown): ClientInvite {
     mail_sent_at: strOrNull(r.mail_sent_at),
     mail_count: count,
     can_resend: r.can_resend === true,
+    ...(r.needs_payment_link === true ? { needs_payment_link: true } : {}),
     resend_after: strOrNull(r.resend_after),
   };
+}
+function preparedClient(raw: unknown) {
+  const r = asObj(raw);
+  return { id: reqId(r.id), name: str(r.name), slug: str(r.slug) };
 }
 export function normalizeClientInviteList(raw: unknown): ClientInviteList {
   const r = asObj(raw);
@@ -696,6 +710,7 @@ export function normalizeClientInviteList(raw: unknown): ClientInviteList {
     fresh_until: strOrNull(r.fresh_until),
     strict_fresh_until: strOrNull(r.strict_fresh_until),
     signup_closed: r.signup_closed === true,
+    ...(r.paid_only === true ? { paid_only: true, prepared: Array.isArray(r.prepared) ? r.prepared.map(preparedClient) : [] } : {}),
   };
 }
 export function normalizeAdminTeam(raw: unknown): AdminTeam {
@@ -724,6 +739,7 @@ export function normalizeSignup(raw: unknown): SignupSettings {
   const count = typeof r.server_allowlist_count === "number" && Number.isFinite(r.server_allowlist_count) && r.server_allowlist_count > 0 ? Math.floor(r.server_allowlist_count) : 0;
   return {
     mode: r.mode as SignupMode,
+    ...(r.paid_only === true ? { paid_only: true } : {}),
     mode_source: r.mode_source === "server" ? "server" : "interface",
     server_allowlist_count: count,
     allowlist: Array.isArray(r.allowlist) ? r.allowlist.map(normalizeSignupItem) : [],
@@ -826,6 +842,13 @@ export function normalizeAuditLead(raw: unknown): AuditLead {
     claimed: r.claimed === true,
   };
 }
+function completeCounts(raw: unknown, keys: string[]) {
+  const values = asObj(raw);
+  return keys.every((key) => {
+    const n = values[key];
+    return typeof n === "number" && Number.isSafeInteger(n) && n >= 0;
+  });
+}
 export function normalizeLeadCounts(raw: unknown): AuditLeadCounts {
   const r = asObj(raw);
   return { new: countOr0(r.new), in_work: countOr0(r.in_work), done: countOr0(r.done), total: countOr0(r.total) };
@@ -837,6 +860,7 @@ export function normalizeAuditLeadPage(raw: unknown): AuditLeadPage {
     items: r.items.map(normalizeAuditLead),
     next_before: strOrNull(r.next_before),
     counts: normalizeLeadCounts(r.counts),
+    ...(!completeCounts(r.counts, ["new", "in_work", "done", "total"]) ? { counts_incomplete: true as const } : {}),
     retention_days: countOr0(r.retention_days) || 365,
     revoke_working_days: countOr0(r.revoke_working_days) || 10,
   };
@@ -1013,6 +1037,10 @@ function normalizeAdminClient(x: unknown): AdminClient {
         }
       : null,
     internal: o.internal === true,
+    ...(o.domain_move === "pending" || o.domain_move === "cancelled" ? { domain_move: o.domain_move } : {}),
+    ...(o.domain_move === "pending" && typeof o.domain_move_source_id === "string" ? {
+      domain_move_source_id: o.domain_move_source_id, domain_move_source_deleted: o.domain_move_source_deleted === true,
+    } : {}),
     ...(["registered", "trial", "active", "suspended", "ended", "internal"].includes(o.commerce as string) ? { commerce: o.commerce as ClientCommerce } : {}),
     stage: clientStage(o.stage),
     sources: Object.fromEntries(CLIENT_SOURCE_KEYS.map((k) => [k, sourceState(src[k])])) as Record<ClientSourceKey, ClientSourceState>,
@@ -1243,7 +1271,7 @@ function normalizeFinClientBase(o: Record<string, unknown>) {
   };
 }
 
-const FINANCE_STATUSES: FinanceStatus[] = ["no_tariff", "awaiting_payment", "paid", "expiring", "overdue", "free", "ended"];
+const FINANCE_STATUSES: FinanceStatus[] = ["unissued", "no_tariff", "awaiting_payment", "paid", "expiring", "overdue", "free", "ended"];
 
 export function normalizeFinCommerce(raw: unknown): FinCommerce | null {
   if (!raw || typeof raw !== "object") return null;
@@ -1252,6 +1280,7 @@ export function normalizeFinCommerce(raw: unknown): FinCommerce | null {
   if (!st) return null; // незнакомый статус: «нет данных», а не догадка
   return {
     finance_status: st,
+    ...(o.domain_move === "pending" || o.domain_move === "cancelled" ? { domain_move: o.domain_move } : {}),
     price_minor: intOrNull(o.price_minor),
     paid_until: strOrNull(o.paid_until),
     days_paid_left: intOrNull(o.days_paid_left),
@@ -1261,16 +1290,74 @@ export function normalizeFinCommerce(raw: unknown): FinCommerce | null {
   };
 }
 
+/** Проверяем даты, порядок и совпадение суммы со сводкой. Старые ответы без ряда допустимы. */
+export function normalizeStatementDaily(raw: unknown, total: number | null, today?: string): BusinessSummary["statement_daily"] {
+  if (!Array.isArray(raw) || total === null || total < 0 || !Number.isSafeInteger(total)) return null;
+  let sum = 0;
+  let previous = "";
+  const rows: { date: string; amount_minor: number }[] = [];
+  for (const item of raw) {
+    const row = asObj(item);
+    const day = row.date;
+    const amount = intOrNull(row.amount_minor);
+    if (typeof day !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(day) ||
+        !Number.isFinite(Date.parse(day + "T00:00:00Z")) ||
+        new Date(day + "T00:00:00Z").toISOString().slice(0, 10) !== day ||
+        day <= previous || (previous && day.slice(0, 7) !== previous.slice(0, 7)) ||
+        (today !== undefined && (day.slice(0, 7) !== today.slice(0, 7) || day > today)) ||
+        amount === null || amount < 0 || !Number.isSafeInteger(sum + amount)) return null;
+    sum += amount;
+    previous = day;
+    rows.push({ date: day, amount_minor: amount });
+  }
+  return sum === total ? rows : null;
+}
+
+function normalizeBusiness(raw: unknown): BusinessSummary | null {
+  if (!raw || typeof raw !== "object") return null;
+  const b = asObj(raw);
+  const covered = intOrNull(b.covered_today);
+  const due = intOrNull(b.expected_missing);
+  const missing = intOrNull(b.estimate_missing);
+  const count = intOrNull(b.marked_count);
+  if (covered === null || covered < 0 || due === null || due < 0 || missing === null || missing < 0 ||
+      count === null || count < 0 || typeof b.statement_complete !== "boolean") return null;
+  return {
+    covered_today: covered,
+    history_missing: intOrNull(b.history_missing),
+    pause_missing: intOrNull(b.pause_missing),
+    paid_organizations: intOrNull(b.paid_organizations),
+    covered_without_organization: intOrNull(b.covered_without_organization),
+    expected_missing: due,
+    annual_minor: intOrNull(b.annual_minor),
+    estimated_month_minor: intOrNull(b.estimated_month_minor),
+    estimated_debt_minor: intOrNull(b.estimated_debt_minor),
+    estimate_missing: missing,
+    marked_minor: intOrNull(b.marked_minor),
+    marked_count: count,
+    statement_minor: intOrNull(b.statement_minor),
+    statement_complete: b.statement_complete,
+    statement_daily: b.statement_complete && intOrNull(b.unassigned_minor) === 0
+      ? normalizeStatementDaily(b.statement_daily, intOrNull(b.statement_minor)) : null,
+    unassigned_minor: intOrNull(b.unassigned_minor),
+    difference_minor: intOrNull(b.difference_minor),
+  };
+}
+
 export function normalizeFinCommerceSummary(raw: unknown): FinCommerceSummary | null {
   if (!raw || typeof raw !== "object") return null;
-  const o = raw as Record<string, unknown>;
+  const o = asObj(raw);
+  const paying = intOrNull(o.paying);
+  const monthly = intOrNull(o.mrr_minor);
+  const expected = intOrNull(o.expected_30d_minor);
+  const missing = intOrNull(o.price_missing);
+  const internal = intOrNull(o.internal);
+  if (paying === null || paying < 0 || monthly === null || monthly < 0 || expected === null || expected < 0 ||
+      missing === null || missing < 0 || missing > paying || internal === null || internal < 0) return null;
   return {
-    paying: countOr0(o.paying),
-    mrr_minor: countOr0(o.mrr_minor),
-    avg_minor: intOrNull(o.avg_minor),
-    expected_30d_minor: countOr0(o.expected_30d_minor),
-    price_missing: countOr0(o.price_missing),
-    internal: countOr0(o.internal),
+    paying, mrr_minor: monthly, avg_minor: intOrNull(o.avg_minor),
+    expected_30d_minor: expected, price_missing: missing, internal,
+    business: normalizeBusiness(o.business),
   };
 }
 
@@ -1355,6 +1442,8 @@ export function normalizeRepoAccess(raw: unknown): RepoAccess {
     expires_at: strOrNull(r.expires_at),
     checked_at: strOrNull(r.checked_at),
     format: f ? { dir: strOrNull(f.dir), url: strOrNull(f.url) } : null,
+    format_source: r.format_source === "contract" || r.format_source === "detect" || r.format_source === "admin" ? r.format_source : null,
+    proposal: status === "none" ? null : normalizeRepoProposal(r.proposal),
     consent_version: typeof r.consent_version === "string" ? r.consent_version : "",
     // нет поля: считаем подтвержденным (старый сервер), иначе кабинет просил бы подтвердить то, чего сервер не знает
     consent_current: status === "none" ? true : r.consent_current !== false,
@@ -1365,6 +1454,31 @@ export function normalizeRepoAccess(raw: unknown): RepoAccess {
     app_available: r.app_available === true,
     app_consent_version: typeof r.app_consent_version === "string" ? r.app_consent_version : "",
     app_page: normalizeAppPage(r.app_page),
+  };
+}
+
+/** Предложение формата: строгий разбор, неизвестное значение = null, без хэша и времени предложения нет. */
+export function normalizeRepoProposal(raw: unknown): RepoFormatProposal | null {
+  if (!raw || typeof raw !== "object") return null;
+  const p = raw as Record<string, unknown>;
+  const hash = strOrNull(p.hash);
+  const proposed = strOrNull(p.proposed_at);
+  if (!hash || !proposed) return null;
+  const confidence = p.confidence === "high" || p.confidence === "team" ? p.confidence : "team"; // неизвестная уверенность: подтверждать нельзя
+  const sample = strOrNull(p.sample_url);
+  return {
+    proposed_at: proposed,
+    hash,
+    source: p.source === "contract" || p.source === "detect" ? p.source : null,
+    confidence,
+    reasons: Array.isArray(p.reasons) ? p.reasons.filter((x): x is string => typeof x === "string").slice(0, 20).map((x) => x.slice(0, 40)) : [],
+    product_code: p.product_code === true,
+    dir: strOrNull(p.dir),
+    file: strOrNull(p.file),
+    url: strOrNull(p.url),
+    body: p.body === "html" || p.body === "markdown" ? p.body : null,
+    sample_url: sample && sample.length <= 500 && /^https:\/\/[^\s<>"']+$/.test(sample) ? sample : null,
+    stale: p.stale === true,
   };
 }
 
@@ -1535,13 +1649,46 @@ function normalizeAttentionArticle(raw: unknown): AdminAttentionArticle | null {
   };
 }
 
+const BLOG_FILE_KINDS: BlogFileKind[] = ["new", "edit", "delete"];
+
+function normalizeBlogFile(raw: unknown): AdminBlogFile | null {
+  if (!raw || typeof raw !== "object") return null;
+  const r = asObj(raw);
+  if (typeof r.id !== "string" || !r.id || typeof r.client_id !== "string" || !r.client_id) return null;
+  if (!BLOG_FILE_KINDS.includes(r.kind as BlogFileKind)) return null;
+  return {
+    id: r.id,
+    client_id: r.client_id,
+    client_name: str(r.client_name),
+    client_slug: str(r.client_slug),
+    repo: str(r.repo),
+    path: str(r.path),
+    kind: r.kind as BlogFileKind,
+    base_sha: str(r.base_sha),
+    blob_sha: str(r.blob_sha),
+    first_seen_at: str(r.first_seen_at),
+    last_seen_at: str(r.last_seen_at),
+    history_url: str(r.history_url),
+  };
+}
+
 export function normalizeAdminAttention(raw: unknown): AdminAttention {
   const r = asObj(raw);
   const c = asObj(r.counts);
   const nonNull = <T,>(x: T | null): x is T => x !== null;
+  const exhausted = Array.isArray(r.exhausted) ? r.exhausted.flatMap((item) => {
+    if (!item || typeof item !== "object") return [];
+    const row = asObj(item);
+    if (!str(row.client_id) || !str(row.slug) || !str(row.title)) return [];
+    return [{ client_id: str(row.client_id), client_name: str(row.client_name), slug: str(row.slug), title: str(row.title) }];
+  }) : [];
   return {
+    ...(!completeCounts(c, ["unknown", "unknown_needs_human", "failed", "awaiting_needs_human", "revision_requested", "rejected", "blog_files"])
+      || !Array.isArray(r.exhausted) || exhausted.length !== r.exhausted.length ? { counts_incomplete: true as const } : {}),
     publications: Array.isArray(r.publications) ? r.publications.map(normalizeAttentionPublication).filter(nonNull) : [],
     articles: Array.isArray(r.articles) ? r.articles.map(normalizeAttentionArticle).filter(nonNull) : [],
+    exhausted,
+    files: Array.isArray(r.files) ? r.files.map(normalizeBlogFile).filter(nonNull) : [],
     counts: {
       unknown: countOr0(c.unknown),
       unknown_needs_human: countOr0(c.unknown_needs_human),
@@ -1549,6 +1696,7 @@ export function normalizeAdminAttention(raw: unknown): AdminAttention {
       awaiting_needs_human: countOr0(c.awaiting_needs_human),
       revision_requested: countOr0(c.revision_requested),
       rejected: countOr0(c.rejected),
+      blog_files: countOr0(c.blog_files),
     },
     limit: countOr0(r.limit),
   };
@@ -3003,7 +3151,7 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
       let code = `http_${res.status}`;
       const data: ApiErrorData = {};
       try {
-        const j = (await res.json()) as { error?: unknown; attempts_left?: unknown; retry_after?: unknown; reason?: unknown; index?: unknown; field?: unknown; code?: unknown; limit?: unknown };
+        const j = (await res.json()) as { error?: unknown; attempts_left?: unknown; retry_after?: unknown; reason?: unknown; index?: unknown; field?: unknown; code?: unknown; limit?: unknown; brief_value?: unknown; draft_value?: unknown; new_items?: unknown; last_run_at?: unknown };
         if (typeof j.error === "string") code = j.error;
         if (typeof j.code === "string" && /^[a-z0-9_]{1,40}$/.test(j.code)) data.detail = j.code;
         if (typeof j.attempts_left === "number" && Number.isFinite(j.attempts_left)) data.attempts_left = Math.max(0, Math.floor(j.attempts_left));
@@ -3011,9 +3159,18 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
         if (typeof j.reason === "string" && /^[a-z0-9_]{1,40}$/.test(j.reason)) data.reason = j.reason;
         if (typeof j.index === "number" && Number.isInteger(j.index) && j.index >= 0) data.index = j.index;
         if (typeof j.field === "string" && j.field.length <= 40) data.field = j.field;
+        // «О компании» (решение 935): оба значения поля при field_changed и новые элементы при version_conflict подтверждения
+        if (typeof j.brief_value === "string" && j.brief_value.length <= 6000) data.brief_value = j.brief_value;
+        if (typeof j.draft_value === "string" && j.draft_value.length <= 6000) data.draft_value = j.draft_value;
+        if (Array.isArray(j.new_items)) data.new_items = itemIdList(j.new_items); // строки или {field, id} (решение 967)
         if (typeof j.limit === "number" && Number.isInteger(j.limit) && j.limit > 0) data.limit = j.limit;
+        if (typeof j.last_run_at === "string" && j.last_run_at.length <= 40 && Number.isFinite(Date.parse(j.last_run_at))) data.last_run_at = j.last_run_at;
       } catch {
         /* тело не JSON: остается код по статусу */
+      }
+      if (data.retry_after === undefined) {
+        const ra = Number(res.headers?.get?.("Retry-After"));
+        if (Number.isFinite(ra) && ra > 0) data.retry_after = Math.min(60, Math.ceil(ra));
       }
       if (res.status === 409 && code === "account_changed") emitAccountChanged(); // аккаунт сменили в другой вкладке
       if (res.status === 404 && code === "project_not_found" && project) {
@@ -3029,7 +3186,7 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
   const must = async <T>(method: string, path: string, body?: unknown) => (await call<T>(method, path, body)) as T;
 
   /** Файл в теле запроса или в ответе (выписка CSV, выгрузка, шаблон). Ошибки разбираются так же, как у call. */
-  async function raw(method: string, path: string, file?: Blob, json?: unknown): Promise<Response> {
+  async function raw(method: string, path: string, file?: Blob, json?: unknown, accept?: string): Promise<Response> {
     let res: Response;
     const project = activeProject();
     try {
@@ -3038,9 +3195,9 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
         credentials: "include",
         headers: {
           ...(json !== undefined
-            ? { Accept: "application/zip, application/json", "Content-Type": "application/json" }
+            ? { Accept: accept ?? "application/zip, application/json", "Content-Type": "application/json" }
             : file === undefined
-              ? { Accept: "application/json, text/csv" }
+              ? { Accept: accept ?? "application/json, text/csv" }
               : { Accept: "application/json", "Content-Type": "text/csv" }),
           ...(project ? { [PROJECT_HEADER]: project } : {}),
           ...accountHeader(path),
@@ -3148,6 +3305,15 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
       );
       return { status: str(r.status) };
     },
+    decideBlogFile: async (fileId: string, outcome: BlogFileOutcome, confirmed?: boolean) => {
+      const r = asObj(
+        await must<unknown>("POST", `/api/admin/publications/files/${encodeURIComponent(fileId)}/decision`, {
+          outcome,
+          ...(confirmed ? { confirmed: true } : {}),
+        }),
+      );
+      return { status: str(r.status) };
+    },
     retryPublication: async (clientId: string, publicationId: string, confirmed?: boolean) => {
       const r = asObj(
         await must<unknown>("POST", `/api/admin/publications/${encodeURIComponent(clientId)}/${encodeURIComponent(publicationId)}/retry`, confirmed ? { confirmed: true } : {}),
@@ -3218,6 +3384,7 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
     },
     getArticlesContribution: async (period: AnalyticsPeriod, range?: DateRange) =>
       normalizeArticlesContribution(await must<unknown>("GET", `/api/site/articles-contribution?${periodQuery({}, period, range)}`), period),
+    getArticleVisits: (period) => must("GET", `/api/site/article-visits?period=${period}`),
     getSitePages: async (period: MetricPeriod) => normalizeSitePages(await must<unknown>("GET", `/api/site/pages?period=${period}`), period),
     getAiResults: async () => normalizeAiResults(await must<unknown>("GET", "/api/ai-panel/results")),
     getAiAnswers: async (key: string) => normalizeAiAnswers(await must<unknown>("GET", `/api/ai-panel/results/${encodeURIComponent(key)}`)),
@@ -3251,6 +3418,14 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
       normalizePlans(asObj(await must<unknown>("POST", "/api/admin/tariffs", body)).plans),
     updateTariff: async (id: string, body: Record<string, unknown>) =>
       normalizePlans(asObj(await must<unknown>("PATCH", `/api/admin/tariffs/${encodeURIComponent(id)}`, body)).plans),
+    getServicePackage: async (clientId: string) =>
+      must<import("./types").ServicePackageView>("GET", `/api/admin/clients/${encodeURIComponent(clientId)}/service-package`),
+    setServicePackage: async (clientId: string, body: import("./types").ServicePackageBody) =>
+      must<import("./types").ServicePackageView>("PUT", `/api/admin/clients/${encodeURIComponent(clientId)}/service-package`, body),
+    getServiceActivation: async (clientId: string) =>
+      must<import("./types").ServiceActivation>("GET", `/api/admin/clients/${encodeURIComponent(clientId)}/service-activation`),
+    setServiceActivation: async (clientId: string, body: import("./types").ServiceActivationBody) =>
+      must<import("./types").ServiceActivation>("PUT", `/api/admin/clients/${encodeURIComponent(clientId)}/service-activation`, body),
     getClientPackage: async (clientId: string) =>
       normalizePackageView(await must<unknown>("GET", `/api/admin/clients/${encodeURIComponent(clientId)}/package`)),
     assignClientPackage: async (clientId: string, body: AssignPackageBody) =>
@@ -3296,6 +3471,8 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
       const raw = await must<unknown>("POST", "/api/repo-access/check");
       return { ...normalizeRepoAccess(raw), problem: strOrNull(asObj(raw).problem) };
     },
+    detectRepoFormat: async () => normalizeRepoAccess(await must<unknown>("POST", "/api/repo-access/format/detect")),
+    confirmRepoFormat: async (hash: string) => normalizeRepoAccess(await must<unknown>("POST", "/api/repo-access/format/confirm", { proposal: hash })),
     disconnectRepoAccess: async () => {
       const r = asObj(await must<unknown>("DELETE", "/api/repo-access"));
       return { remote_revoked: r.remote_revoked === true, ...(r.method === "app" || r.method === "token" ? { method: r.method } : {}), ...("app_page" in r ? { app_page: normalizeAppPage(r.app_page) } : {}) };
@@ -3332,6 +3509,7 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
     getBrief: () => must<Brief>("GET", "/api/brief"),
     saveBrief: (patch: BriefData) => must<Brief>("PUT", "/api/brief", { data: patch }),
     getBriefPublic: async () => normalizeBriefPublic(await must<unknown>("GET", "/api/brief/public")),
+    approveBriefPublic: async (sha: string) => normalizeBriefPublic(await must<unknown>("POST", "/api/brief/public/approve", { sha })),
     listArticles: () => must<ArticleSummary[]>("GET", "/api/articles"),
     getArticle: (id: string) => must<ArticleDetail>("GET", `/api/articles/${encodeURIComponent(id)}`),
     getArticleMedia: async (id: string, name: string) => {
@@ -3359,28 +3537,10 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
     getAuditReport: (id: string) => must<AuditReportDetail>("GET", `/api/audit/reports/${encodeURIComponent(id)}`),
     checkAuditClaim: (key: string) => must<AuditClaimCheck>("POST", "/api/audit/claim/check", { key }),
     claimAuditReport: (key: string) => must<AuditClaim>("POST", "/api/audit/claim", { key }),
-    getAuditPdf: async (id: string) => {
-      let res: Response;
-      try {
-        const project = activeProject();
-        res = await fetchFn(`${origin}/api/audit/reports/${encodeURIComponent(id)}/pdf`, {
-          credentials: "include",
-          headers: { ...(project ? { [PROJECT_HEADER]: project } : {}), ...accountHeader("/api/") },
-        });
-      } catch {
-        throw new ApiRequestError("network", 0);
-      }
-      if (res.status === 401) emitUnauthorized();
-      if (!res.ok) {
-        let code = `http_${res.status}`;
-        try {
-          const j = (await res.json()) as { error?: unknown };
-          if (typeof j.error === "string") code = j.error;
-        } catch {
-          /* тело не JSON */
-        }
-        throw new ApiRequestError(code, res.status);
-      }
+    getAuditPdf: async (id, scope) => {
+      const path = `/api/audit/reports/${encodeURIComponent(id)}/pdf` + (scope ? `?scope=${scope}` : "");
+      const res = await raw("GET", path, undefined, undefined, "application/pdf, application/json");
+      if (res.headers.get("content-type")?.split(";")[0].trim() !== "application/pdf") throw new ApiRequestError("bad_response", 502);
       return res.blob();
     },
     listAiKeys: async () => normalizeAiKeyList(await must<unknown>("GET", "/api/admin/ai-keys")),
@@ -3424,11 +3584,37 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
       const qs = p.toString();
       return normalizeAuditLeadPage(await must<unknown>("GET", `/api/admin/audit-leads${qs ? `?${qs}` : ""}`));
     },
-    revealAuditLead: async (id: string) => normalizeLeadContact(await must<unknown>("POST", `/api/admin/audit-leads/${encodeURIComponent(id)}/contact`)),
-    setAuditLeadStatus: async (id: string, status: "in_work" | "done") =>
-      normalizeAuditLead(await must<unknown>("POST", `/api/admin/audit-leads/${encodeURIComponent(id)}/status`, { status })),
-    eraseAuditLead: async (id: string, input: LeadEraseInput = {}) =>
-      normalizeLeadErase(await must<unknown>("POST", `/api/admin/audit-leads/${encodeURIComponent(id)}/erase`, input)),
+    revealAuditLead: async (id: string, expectedLeadAt: string) =>
+      normalizeLeadContact(await must<unknown>("POST", `/api/admin/audit-leads/${encodeURIComponent(id)}/contact`, { expected_lead_at: expectedLeadAt })),
+    listOrganizations: () => must("GET", "/api/admin/finance/organizations"),
+    renameOrganization: (id, body) => must("PUT", "/api/admin/finance/organizations/" + encodeURIComponent(id), body),
+    createOrganization: (label) => must("POST", "/api/admin/finance/organizations", { label }),
+    setOrganization: (id, body) => must("PUT", "/api/admin/finance/organizations/projects/" + encodeURIComponent(id), body),
+    getProfitability: (month, byArticles) => must("GET", "/api/admin/finance/profitability?month=" + encodeURIComponent(month) + "&by_articles=" + byArticles),
+    recordSiteCost: (body) => must("POST", "/api/admin/finance/costs", body),
+    voidSiteCost: (id) => must("POST", "/api/admin/finance/costs/" + encodeURIComponent(id) + "/void", {}),
+    listLeadAttribution: () => must("GET", "/api/admin/finance/lead-credit"),
+    assignLeadCredit: (body) => must("POST", "/api/admin/finance/lead-credit", body),
+    getSales: (filters) => {
+      const q = new URLSearchParams();
+      for (const [key, value] of Object.entries(filters ?? {})) if (value) q.set(key, value);
+      return must("GET", "/api/admin/sales" + (q.size ? "?" + q.toString() : ""));
+    },
+    getSale: (id) => must("GET", "/api/admin/sales/" + encodeURIComponent(id)),
+    recordSale: (id, body) => must("POST", "/api/admin/sales/" + encodeURIComponent(id), body),
+    listAuditProposals: (id) => must("GET", "/api/admin/audit-leads/" + encodeURIComponent(id) + "/proposals"),
+    createAuditProposal: (id, body, expectedLeadAt) => must("POST", "/api/admin/audit-leads/" + encodeURIComponent(id) + "/proposals",
+      { ...body, expected_lead_at: expectedLeadAt }),
+    approveAuditProposal: (id, proposalId) => must("POST", "/api/admin/audit-leads/" + encodeURIComponent(id) + "/proposals/" + encodeURIComponent(proposalId) + "/approve"),
+    getAuditLeadPdf: async (id: string, expectedLeadAt: string) => {
+      const res = await raw("POST", `/api/admin/audit-leads/${encodeURIComponent(id)}/pdf`, undefined, { expected_lead_at: expectedLeadAt }, "application/pdf, application/json");
+      if (res.headers.get("content-type")?.split(";")[0].trim() !== "application/pdf") throw new ApiRequestError("not_ready", 409);
+      return res.blob();
+    },
+    setAuditLeadStatus: async (id: string, status: "in_work" | "done", expectedLeadAt: string) =>
+      normalizeAuditLead(await must<unknown>("POST", `/api/admin/audit-leads/${encodeURIComponent(id)}/status`, { status, expected_lead_at: expectedLeadAt })),
+    eraseAuditLead: async (id: string, input: LeadEraseInput, expectedLeadAt: string) =>
+      normalizeLeadErase(await must<unknown>("POST", `/api/admin/audit-leads/${encodeURIComponent(id)}/erase`, { ...input, expected_lead_at: expectedLeadAt })),
     eraseAuditLeadsByContact: async (kind: "telegram" | "phone", value: string, receivedOn?: string) =>
       normalizeLeadErase(await must<unknown>("POST", "/api/admin/audit-leads/erase-by-contact", { kind, value, ...(receivedOn ? { received_on: receivedOn } : {}) })),
     getAuditConsent: async () => normalizeAuditConsent(await must<unknown>("GET", "/api/admin/audit-consent")),
@@ -3520,6 +3706,11 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
       const qs = p.toString();
       return normalizeAdminClients(await must<unknown>("GET", `/api/admin/clients${qs ? `?${qs}` : ""}`));
     },
+    getAdminCompanyProfile: async (clientId) => normalizeAdminCompanyProfile(await must<unknown>("GET", `/api/admin/clients/${encodeURIComponent(clientId)}/company-profile`)),
+    getDomainMove: (id) => must("GET", `/api/admin/clients/${encodeURIComponent(id)}/domain-move`),
+    prepareDomainMove: (id, body) => must("POST", `/api/admin/clients/${encodeURIComponent(id)}/domain-move`, body),
+    activateDomainMove: (id, body) => must("POST", `/api/admin/clients/${encodeURIComponent(id)}/domain-move/activate`, body),
+    cancelDomainMove: (id, body) => must("POST", `/api/admin/clients/${encodeURIComponent(id)}/domain-move/cancel`, body),
     getClientOverview: async (clientId) => normalizeClientCard(await must<unknown>("GET", `/api/admin/clients/${encodeURIComponent(clientId)}/overview`)),
     setClientContacts: async (clientId, patch) => {
       const r = asObj(await must<unknown>("PUT", `/api/admin/clients/${encodeURIComponent(clientId)}/contacts`, patch));
@@ -3586,6 +3777,7 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
     cancelAdminInvite: async (inviteId: string) => {
       await call("DELETE", `/api/admin/admin-invites/${encodeURIComponent(inviteId)}`);
     },
+    prepareClient: async (input: Parameters<Api["prepareClient"]>[0]) => preparedClient(await must<unknown>("POST", "/api/admin/client-invites/prepare", input)),
     listClientInvites: async () => normalizeClientInviteList(await must<unknown>("GET", "/api/admin/client-invites")),
     createClientInvite: async (input: ClientInviteInput) =>
       normalizeClientInvite(asObj(await must<unknown>("POST", "/api/admin/client-invites", input)).item),

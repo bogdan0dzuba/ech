@@ -1,58 +1,75 @@
 #!/usr/bin/env python3
-"""Сверка частей серверных тестов CI (задание backend в .github/workflows/ci.yml).
+"""Проверка полноты частей серверных тестов CI.
 
-Каждая часть (ECHO_TEST_SHARD=k/n, app/tests/conftest.py) пишет JSON: номер части, число частей, сколько тестов
-собрано всего и какие файлы с каким числом тестов достались ей. Итоговая проверка «backend» зеленая, только если
-отчеты есть от всех n частей ровно по одному, все части собрали один и тот же набор (одинаковое total), файлы не
-пересекаются и вместе дают total. Так пропавшая часть, часть с другим набором или файл, не попавший ни в одну
-часть, дают провал, а не «прошло».
-
+Каждая часть сообщает идентификаторы выбранных тестов и хеш полного списка
+до распределения. Проверяются состав, отсутствие повторов и номера частей.
 Запуск: python3 -I scripts/check_test_shards.py <каталог с отчетами> <n>
 """
+import hashlib
 import json
 import sys
+from collections import Counter
 from pathlib import Path
 
 
+def collection_digest(ids):
+    return hashlib.sha256(json.dumps(sorted(ids), separators=(",", ":")).encode()).hexdigest()
+
+
 def check(reports, n):
-    """Список ошибок (пустой = части покрыли весь набор)."""
+    """Список ошибок (пусто, если части покрыли весь набор)."""
+    if type(n) is not int or n < 1:
+        return ["число частей должно быть положительным целым"]
     errors = []
-    if not reports:
-        return ["нет ни одного отчета частей"]
-    seen = {}
+    seen = set()
+    totals = set()
+    digests = set()
+    all_ids = set()
+    file_owner = {}
     for name, r in reports:
-        try:
-            k, of, total, files = r["shard"], r["of"], r["total"], r["files"]
-        except (KeyError, TypeError):
-            errors.append("%s: отчет без полей shard, of, total, files" % name)
+        if not isinstance(r, dict) or not all(
+            key in r for key in ("shard", "of", "total", "files", "nodeids", "collection_sha256")
+        ):
+            errors.append("%s: неполный отчет" % name)
             continue
-        if of != n:
-            errors.append("%s: часть считает, что частей %s, а должно быть %d" % (name, of, n))
+        k, of, total = r["shard"], r["of"], r["total"]
+        files, ids, digest = r["files"], r["nodeids"], r["collection_sha256"]
+        if (type(k) is not int or type(of) is not int or type(total) is not int or total < 1
+                or not isinstance(files, dict) or not isinstance(ids, list)
+                or not ids or not all(isinstance(i, str) and i for i in ids)
+                or not isinstance(digest, str) or len(digest) != 64
+                or any(c not in "0123456789abcdef" for c in digest)
+                or not all(isinstance(f, str) and type(c) is int and c > 0 for f, c in files.items())):
+            errors.append("%s: неверный формат отчета" % name)
+            continue
+        if of != n or not 1 <= k <= n:
+            errors.append("%s: неверный номер части или число частей" % name)
+            continue
         if k in seen:
-            errors.append("%s: часть %s уже была в %s" % (name, k, seen[k][0]))
+            errors.append("%s: часть %s уже была" % (name, k))
             continue
-        seen[k] = (name, total, files)
-    missing = sorted(set(range(1, n + 1)) - set(seen))
-    extra = sorted(set(seen) - set(range(1, n + 1)))
+        seen.add(k)
+        totals.add(total)
+        digests.add(digest)
+        actual_files = Counter(i.split("::", 1)[0] for i in ids)
+        for f in actual_files:
+            if f in file_owner and file_owner[f] != k:
+                errors.append("%s: файл %s сразу в частях %s и %s" % (name, f, file_owner[f], k))
+            file_owner[f] = k
+        if actual_files != files:
+            errors.append("%s: список тестов не совпадает с числами по файлам" % name)
+        if len(set(ids)) != len(ids) or all_ids.intersection(ids):
+            errors.append("%s: повторяющиеся тесты" % name)
+        all_ids.update(ids)
+    missing = sorted(set(range(1, n + 1)) - seen)
     if missing:
         errors.append("нет отчета частей: %s" % ", ".join(map(str, missing)))
-    if extra:
-        errors.append("лишние части: %s" % ", ".join(map(str, extra)))
-    totals = {t for _, t, _ in seen.values()}
-    if len(totals) > 1:
-        errors.append("части собрали разный набор тестов: %s" % sorted(totals))
-    owner = {}
-    covered = 0
-    for k, (name, _, files) in sorted(seen.items()):
-        for f, c in files.items():
-            if f in owner:
-                errors.append("файл %s сразу в частях %s и %s" % (f, owner[f], k))
-            owner[f] = k
-            covered += c
-    if len(totals) == 1 and not missing:
-        total = totals.pop()
-        if covered != total:
-            errors.append("части вместе выполнили %d тестов из %d собранных" % (covered, total))
+    if len(totals) > 1 or len(digests) > 1:
+        errors.append("части собрали разный набор тестов")
+    if len(totals) == 1 and len(all_ids) != next(iter(totals)):
+        errors.append("части вместе покрыли %d тестов из %d собранных" % (len(all_ids), next(iter(totals))))
+    if len(digests) == 1 and collection_digest(all_ids) != next(iter(digests)):
+        errors.append("идентификаторы частей не совпадают с полным набором")
     return errors
 
 
@@ -60,7 +77,11 @@ def main(argv):
     if len(argv) != 3:
         print("запуск: check_test_shards.py <каталог> <n>", file=sys.stderr)
         return 2
-    n = int(argv[2])
+    try:
+        n = int(argv[2])
+    except ValueError:
+        print("число частей должно быть целым", file=sys.stderr)
+        return 2
     reports = []
     for p in sorted(Path(argv[1]).rglob("*.json")):
         try:
@@ -73,8 +94,7 @@ def main(argv):
         print("::error::%s" % e)
     if errors:
         return 1
-    total = reports[0][1]["total"]
-    print("Части серверных тестов покрыли весь набор: %d тестов в %d частях" % (total, n))
+    print("Части серверных тестов покрыли весь набор: %d тестов в %d частях" % (reports[0][1]["total"], n))
     return 0
 
 

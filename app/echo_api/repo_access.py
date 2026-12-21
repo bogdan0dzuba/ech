@@ -18,6 +18,8 @@
 вызова (`token_for`). Правила решения 76 те же: сохраняется только проверенный доступ, с согласием владельца клиента,
 смена сайта и отключение стирают привязку (удалить приложение в GitHub клиент может сам, ссылка в кабинете).
 """
+import hashlib
+import json
 import re
 import threading
 from dataclasses import dataclass
@@ -44,7 +46,7 @@ AUTO_MERGE_VERSION = "2026-12-16.2"
 # версия текста согласия для подключения через GitHub App (блок app-consent-text в web/src/repoAccess.ts, Issue #757)
 APP_CONSENT_VERSION = "2026-12-17.1"
 # версия текста согласия на автослияние для доступа через приложение (блок app-auto-merge-text в web/src/repoAccess.ts)
-APP_AUTO_MERGE_VERSION = "2026-12-17.1"
+APP_AUTO_MERGE_VERSION = "2026-12-18.1"
 CHECK_INTERVAL = 10
 MAX_PARALLEL = 4
 _SLOTS = threading.BoundedSemaphore(MAX_PARALLEL)
@@ -256,7 +258,8 @@ def connect(db: Session, checker: Checker, client_id, user_id, repo_raw: str, to
     row.token_last4 = token[-4:]
     row.token_expires_at = report.expires_at
     if not same_repo:
-        row.format, row.format_confirmed_at = None, None
+        row.format, row.format_confirmed_at, row.format_source = None, None, None
+        row.format_proposal, row.format_proposed_at = None, None  # предложение относилось к прежнему репозиторию
     if not same_repo or method_changed:
         # согласие на автослияние дано для прежнего репозитория или к тексту другого способа (приложение, не ваш ключ)
         row.auto_merge_at, row.auto_merge_version = None, None
@@ -323,7 +326,8 @@ def connect_app(db: Session, checker: Checker, client_id, user_id, cand: app_gh.
     row.base_branch = report.base_branch
     row.token_enc, row.token_last4, row.token_expires_at = None, None, None
     if not same_repo:
-        row.format, row.format_confirmed_at = None, None
+        row.format, row.format_confirmed_at, row.format_source = None, None, None
+        row.format_proposal, row.format_proposed_at = None, None  # предложение относилось к прежнему репозиторию
     if not same_repo or method_changed:
         row.auto_merge_at, row.auto_merge_version = None, None  # согласие давалось к другому репозиторию или тексту
     row.status, row.reason = "active", None
@@ -343,13 +347,14 @@ def connect_app(db: Session, checker: Checker, client_id, user_id, cand: app_gh.
     return row
 
 
-def recheck(db: Session, checker: Checker, client_id, user_id) -> tuple[RepoAccess, str | None]:
+def recheck(db: Session, checker: Checker, client_id, user_id,
+            role: str = "client") -> tuple[RepoAccess, str | None]:
     """Повторная проверка сохраненного доступа чтением (кнопка «Проверить»). Возвращает (строка, временный сбой):
     сбой сети или GitHub (`network`, `unexpected`) статус не меняет и возвращается отдельно, чтобы кабинет не молчал.
     Негодный доступ (токен отозван, репозиторий перенесен или закрыт) переводит строку в needs_action с причиной,
     годный возвращает active. Итог пишется условным UPDATE только если в строке все тот же токен: за время проверки
     клиент мог заменить или отключить доступ. ConnectError: not_connected 409, rate_limited 429, reconnect_needed 409
-    (токен не читается), busy 503; KeyUnavailable идет наружу."""
+    (токен не читается), busy 503; KeyUnavailable идет наружу. role: system у суточной проверки (repo_health)."""
     row = get(db, client_id)
     if row is None or row.status == "revoked":
         raise ConnectError("not_connected", 409)
@@ -400,7 +405,7 @@ def recheck(db: Session, checker: Checker, client_id, user_id) -> tuple[RepoAcce
          & (func.lower(RepoAccess.repo) == (repo or "").lower()))
     db.execute(update(RepoAccess).where(RepoAccess.id == row.id, RepoAccess.status != "revoked", same)
                .values(**values))
-    _audit(db, client_id, user_id, "repo.check", problem=report.problem)
+    _audit(db, client_id, user_id, "repo.check", role=role, problem=report.problem)
     db.commit()
     db.refresh(row)
     return row, transient
@@ -421,7 +426,99 @@ def set_format(db: Session, client_id, raw, admin_user_id, expected_repo: str | 
     fmt = RepoFormat.parse(raw, site.url if site else "")
     row.format = fmt.to_json()
     row.format_confirmed_at = row.updated_at = now()
+    row.format_source = "admin"
+    row.format_proposal, row.format_proposed_at = None, None  # формат решен: прежнее предложение больше не нужно
     _audit(db, client_id, admin_user_id, "repo.format", role="admin", dir=fmt.dir, file=fmt.file)
+    db.commit()
+    return row
+
+
+# Предложение формата (решение 895 (4), docs/SITE-REPO-ISOLATION.md, раздел 6). Владелец клиента подтверждает сам
+# только предложение высокой уверенности: источник договор или распознавание, формат есть, адрес подтвержден живой
+# страницей существующей статьи, сайт собирается по push в ветку по умолчанию, и нет других предупреждений.
+# product_code (код продукта рядом с сайтом) подтверждению не мешает: решает клиент, экран честно предупреждает.
+CLIENT_CONFIRMABLE = frozenset({"product_code"})
+PROPOSAL_TTL = 7 * 24 * 3600  # старше: сайт мог измениться, предложение составляется заново
+
+
+def proposal_confidence(body: dict) -> tuple[str, list[str]]:
+    """("high" | "team", причины для команды): коды предупреждений, кроме тех, что клиент может принять сам."""
+    ev = body.get("evidence") or {}
+    reasons = [w for w in body.get("warnings") or [] if w not in CLIENT_CONFIRMABLE]
+    if body.get("format") is None and "no_format" not in reasons:
+        reasons.append("no_format")
+    if ev.get("source") not in ("contract", "detect"):
+        reasons.append("source_unknown")
+    if ev.get("url_confirmed") is not True and "url_unconfirmed" not in reasons:
+        reasons.append("url_unconfirmed")
+    if not ev.get("deploy_workflows") and "no_deploy_workflow" not in reasons:
+        reasons.append("no_deploy_workflow")
+    return ("team" if reasons else "high"), reasons[:20]
+
+
+def proposal_hash(proposal: dict | None) -> str | None:
+    """Отпечаток предложения: клиент подтверждает именно то, что видел (а не составленное после)."""
+    if not isinstance(proposal, dict):
+        return None
+    raw = json.dumps({"format": proposal.get("format"), "repo": proposal.get("repo")}, sort_keys=True,
+                     ensure_ascii=False)
+    return hashlib.sha256(raw.encode()).hexdigest()[:16]
+
+
+def store_proposal(db: Session, client_id, user_id, body: dict, role: str) -> RepoAccess | None:
+    """Сохранить предложение, если доступ тот же (репозиторий не сменили, пока читали). Подтвержденный формат не
+    трогается. None: доступа нет или репозиторий другой (предложение отброшено)."""
+    row = get(db, client_id, lock=True)
+    if row is None or row.status == "revoked" or (row.repo or "").lower() != (body.get("repo") or "").lower():
+        db.rollback()
+        return None
+    level, reasons = proposal_confidence(body)
+    ev = body.get("evidence") or {}
+    row.format_proposal = {"repo": row.repo, "format": body.get("format"),
+                           "warnings": list(body.get("warnings") or [])[:30], "evidence": ev,
+                           "source": ev.get("source"), "confidence": level, "reasons": reasons}
+    row.format_proposed_at = row.updated_at = now()
+    _audit(db, client_id, user_id, "repo.format_propose", role=role, source=ev.get("source"), confidence=level,
+           ok=body.get("format") is not None)
+    db.commit()
+    return row
+
+
+def confirm_proposal(db: Session, client_id, user_id, seen: str) -> RepoAccess:
+    """Владелец клиента подтверждает предложение высокой уверенности. ConnectError: no_access 409, format_confirmed 409
+    (формат уже подтвержден: менять его через команду), needs_action 409 (доступ сломан: сначала клиент чинит доступ,
+    как у изучения репозитория), no_proposal 409, proposal_changed 409 (отпечаток не тот, что
+    видел клиент, или предложение устарело), team_review 409 (предложение проверяет команда). FormatError: формат не
+    проходит разбор с нынешним адресом сайта."""
+    row = get(db, client_id, lock=True)
+    if row is None or row.status == "revoked":
+        db.rollback()
+        raise ConnectError("no_access", 409)
+    if row.format_confirmed_at is not None and row.format is not None:
+        db.rollback()
+        raise ConnectError("format_confirmed", 409)
+    if row.status == "needs_action":
+        db.rollback()
+        raise ConnectError("needs_action", 409)
+    prop = row.format_proposal
+    if not isinstance(prop, dict) or row.format_proposed_at is None:
+        db.rollback()
+        raise ConnectError("no_proposal", 409)
+    fresh = (now() - row.format_proposed_at).total_seconds() < PROPOSAL_TTL
+    if not fresh or proposal_hash(prop) != seen or (prop.get("repo") or "").lower() != (row.repo or "").lower():
+        db.rollback()
+        raise ConnectError("proposal_changed", 409)
+    level, _ = proposal_confidence({"format": prop.get("format"), "warnings": prop.get("warnings"),
+                                    "evidence": prop.get("evidence")})
+    if level != "high" or prop.get("confidence") != "high":
+        db.rollback()
+        raise ConnectError("team_review", 409)
+    site = site_of(db, client_id)
+    fmt = RepoFormat.parse(prop.get("format"), site.url if site else "")
+    row.format = fmt.to_json()
+    row.format_confirmed_at = row.updated_at = now()
+    row.format_source = prop.get("source")
+    _audit(db, client_id, user_id, "repo.format_confirm", source=row.format_source, dir=fmt.dir, file=fmt.file)
     db.commit()
     return row
 
@@ -494,7 +591,8 @@ def _erase(db: Session, row: RepoAccess, reason: str) -> None:
     db.execute(update(RepoAccess).where(RepoAccess.id == row.id).values(
         status="revoked", reason=reason, repo=None, token_enc=None, token_last4=None, token_expires_at=None,
         installation_id=None, repository_id=None,
-        base_branch=None, auto_merge_at=None, auto_merge_version=None, revoked_at=now(), updated_at=now()))
+        base_branch=None, auto_merge_at=None, auto_merge_version=None, format_proposal=None, format_proposed_at=None,
+        revoked_at=now(), updated_at=now()))
 
 
 def on_site_changed(db: Session, client_id, new_site_url: str, user_id) -> bool:
@@ -510,7 +608,8 @@ def on_site_changed(db: Session, client_id, new_site_url: str, user_id) -> bool:
         return False
     method = row.method
     _erase(db, row, "site_changed")
-    db.execute(update(RepoAccess).where(RepoAccess.id == row.id).values(format=None, format_confirmed_at=None))
+    db.execute(update(RepoAccess).where(RepoAccess.id == row.id).values(
+        format=None, format_confirmed_at=None, format_source=None, format_proposal=None, format_proposed_at=None))
     _audit(db, client_id, user_id, "repo.disconnect", reason="site_changed", method=method)
     return True
 
@@ -635,6 +734,23 @@ def _app_view() -> dict:
             "app_page": app_gh.page_url() if on else None}
 
 
+def _proposal_view(row: RepoAccess) -> dict | None:
+    """Предложение для кабинета простыми полями: где появятся файлы, адрес статьи и пример существующей статьи,
+    источник, уверенность и коды причин для команды. Сведения проверки целиком видит только админка."""
+    prop = row.format_proposal
+    if not isinstance(prop, dict) or row.format_proposed_at is None:
+        return None
+    fmt = prop.get("format") if isinstance(prop.get("format"), dict) else None
+    ev = prop.get("evidence") if isinstance(prop.get("evidence"), dict) else {}
+    return {"proposed_at": _iso(row.format_proposed_at), "hash": proposal_hash(prop), "source": prop.get("source"),
+            "confidence": prop.get("confidence"), "reasons": list(prop.get("reasons") or [])[:20],
+            "product_code": "product_code" in (prop.get("warnings") or []),
+            "dir": fmt.get("dir") if fmt else None, "file": fmt.get("file") if fmt else None,
+            "url": fmt.get("url") if fmt else None, "body": fmt.get("body") if fmt else None,
+            "sample_url": ev.get("sample_url") if isinstance(ev.get("sample_url"), str) else None,
+            "stale": (now() - row.format_proposed_at).total_seconds() >= PROPOSAL_TTL}
+
+
 def view(row: RepoAccess | None, client_state: str, consented: str | None = None) -> dict:
     """Для кабинета: без токена, только маска (у доступа через приложение маски и срока нет). consented: версия согласия
     нынешнего доступа (consent_version): отличается от версии своего способа, значит клиент подтверждает новый текст
@@ -649,6 +765,8 @@ def view(row: RepoAccess | None, client_state: str, consented: str | None = None
             "token_mask": None if app else "…" + (row.token_last4 or ""),
             "expires_at": _iso(row.token_expires_at), "checked_at": _iso(row.checked_at),
             "format": row.format if row.format_confirmed_at else None, "consent_version": expected,
+            "format_source": row.format_source if row.format_confirmed_at else None,
+            "proposal": _proposal_view(row),
             "consent_current": consented == expected,
             # автослияние: действует ли, и было ли согласие с прежним текстом (тогда клиент подтверждает заново)
             "auto_merge": auto_merge_on(row),

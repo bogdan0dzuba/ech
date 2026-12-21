@@ -23,7 +23,11 @@ select = ["E", "F", "I"]
 "tests/test_audit_*.py" = ["E501"]
 # план оптимизации сайта клиента (Issue #364): длинные русские тексты пунктов и пояснений
 "echo_api/site_plan*.py" = ["E501"]
+"echo_api/site_links.py" = ["E501"]  # входящие ссылки сайта (Issue #971): длинные русские строки
+"echo_api/admin_site_links_routes.py" = ["E501"]
 "tests/test_site_plan*.py" = ["E501"]
+"tests/test_site_links.py" = ["E501"]  # входящие ссылки сайта (Issue #971): длинные строки HTML и названий
+"tests/test_admin_site_links.py" = ["E501"]
 "tests/fixtures/badseo_site.py" = ["E501"]  # тестовый сайт с ошибками: длинные строки HTML и русских названий
 # стратегия продвижения (Issue #452): длинные русские причины решений по темам
 "echo_api/strategy*.py" = ["E501"]

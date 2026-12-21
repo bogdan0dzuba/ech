@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { describe, expect, it } from "vitest";
 import type { ArticleStatus } from "../api/types";
 import { articleBadge, articleDateCaption, formatPending, publishBlocked, publishBlockLink, publishBlockText, serverPending } from "./status";

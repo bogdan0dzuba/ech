@@ -11,7 +11,7 @@ from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 
 import pytest
-from helpers import ORIGIN, sign_in
+from helpers import ORIGIN, sign_in, stable_text
 from sqlalchemy import func, select
 
 from echo_api import client_delete as cd
@@ -78,7 +78,10 @@ def test_delete_order_is_explicit_and_children_first():
     assert len(DELETE_ORDER) + len(FINANCE_DELETE) == len(deletes)
     assert not set(DELETE_ORDER) & set(FINANCE_DELETE) and all(n.startswith("finance.") for n in FINANCE_DELETE)
     for name in DELETE_ORDER + FINANCE_DELETE:
-        assert "client_id" in tables[name].c, name
+        if name == "audit_proposal":
+            assert {fk.target_fullname for fk in tables[name].foreign_keys} == {"audit_report.id"}
+        else:
+            assert "client_id" in tables[name].c, name
     pos = {n: i for i, n in enumerate(DELETE_ORDER)}
     for name in DELETE_ORDER:
         for fk in tables[name].foreign_keys:
@@ -487,7 +490,7 @@ def test_approve_with_flag_revokes_external_access(boss, db, monkeypatch):
     conn = db.scalar(select(Connection).where(Connection.client_id == cid))
     assert conn.status == "revoked" and conn.refresh_token_enc is None
     assert {c.status for c in db.scalars(select(NotifyChat).where(NotifyChat.client_id == cid))} == {"unlinked"}
-    assert "g-refresh" not in r.text and "-300" not in r.text
+    assert "g-refresh" not in r.text and "-300" not in stable_text(r.text)
 
 
 def test_revoke_failure_keeps_approval(boss, db, monkeypatch):

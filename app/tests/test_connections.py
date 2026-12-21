@@ -137,7 +137,7 @@ def test_connect_flow_attaches_other_yandex_account_without_changing_login(web, 
     gw.scope = "login:info metrika:read webmaster:hostinfo"
     gw.info = y.YandexUser("9009", "analytics-account", "Аналитика")
     url = connect_start(web)
-    assert parse_qs(urlparse(url).query)["scope"] == ["login:info metrika:read webmaster:hostinfo"]
+    assert parse_qs(urlparse(url).query)["scope"] == ["login:info metrika:read webmaster:hostinfo webmaster:verify"]
     r = web.get("/auth/yandex/callback", params={"code": "c2", "state": state_of(url)})
     assert parse_qs(urlparse(r.headers["location"]).query) == {"connected": ["1"]}
     after = web.get("/api/me").json()

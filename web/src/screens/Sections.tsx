@@ -1,21 +1,16 @@
-import { NavLink, Outlet } from "react-router-dom";
+import { Link, Navigate, NavLink, Outlet, useLocation, useNavigate } from "react-router-dom";
+import { ScrollTabs } from "../ui/ScrollTabs";
 import { InTabs, PageHead } from "../ui/kit";
 
 /**
- * Разделы с вкладками (решение 134, docs/SERVICE-CABINET.md, раздел 3): «Статьи» объединяют статьи на согласовании,
- * план месяца и вышедшие; «Настройки» объединяют аккаунт, анкету о компании и уведомления. Адреса вкладок прежние,
+ * Разделы с вкладками (решение 134, docs/SERVICE-CABINET.md, раздел 3). Из «Статей» можно перейти к плану месяца.
+ * «Настройки» объединяют аккаунт, анкету о компании и уведомления. Адреса вкладок прежние,
  * старые ссылки (письма, помощь, мастер подключения) открываются как раньше.
  */
 interface Tab {
   to: string;
   label: string;
 }
-
-const ARTICLE_TABS: Tab[] = [
-  { to: "/articles", label: "На согласовании и в работе" },
-  { to: "/strategy", label: "План месяца" },
-  { to: "/published", label: "Вышли" },
-];
 
 const SETTINGS_TABS: Tab[] = [
   { to: "/settings", label: "Аккаунт" },
@@ -45,7 +40,31 @@ function Section({ title, tabs }: { title: string; tabs: Tab[] }) {
 }
 
 export function ArticlesSection() {
-  return <Section title="Статьи" tabs={ARTICLE_TABS} />;
+  const loc = useLocation();
+  const navigate = useNavigate();
+  const published = loc.pathname.replace(/\/$/, "") === "/published";
+  const strategy = loc.pathname.replace(/\/$/, "") === "/strategy";
+  const params = new URLSearchParams(loc.search);
+  // Сохраненные ссылки, включая возврат из карточки, открывают тот же список без запроса рабочих статей.
+  if (!published && !strategy && params.get("section") === "published") {
+    params.delete("section");
+    return <Navigate replace to={{ pathname: "/published", search: params.toString(), hash: loc.hash }} />;
+  }
+  if (strategy) return <div className="stack"><Link to="/articles">К статьям</Link><Outlet /></div>;
+  const selected = published ? "published" : "work";
+  return (
+    <div className="stack-lg">
+      <PageHead title="Статьи"><Link className="btn sm" to="/strategy">План месяца</Link></PageHead>
+      <ScrollTabs label="Раздел статей" idPrefix="articles-section" controls="articles-panel"
+        value={selected} items={[{ id: "work", label: "В работе" }, { id: "published", label: "Опубликованы" }]}
+        onChange={(id) => { if (id !== selected) navigate(id === "work" ? "/articles" : "/published"); }} />
+      <InTabs.Provider value={true}>
+        <div id="articles-panel" role="tabpanel" aria-labelledby={`articles-section-${selected}`} className="stack">
+          <Outlet />
+        </div>
+      </InTabs.Provider>
+    </div>
+  );
 }
 
 export function SettingsSection() {

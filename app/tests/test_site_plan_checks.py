@@ -331,8 +331,11 @@ def test_excluded_paths_are_not_requested_and_orphans_become_no_data():
     _plan, crawl = run(site, exclude_paths=["/*"])
     assert bad.HOME in site.calls and crawl["status"] == "ok"
     # без исключений поле нулевое и сироты считаются, как раньше
-    plan, crawl = run(bad.BadSite({k: v for k, v in bad.PAGES.items() if not k.endswith("/shell")}))
+    # (страница защиты и цикл переадресаций это непрочитанные страницы: при них сироты тоже «нет данных», решение 1003)
+    plan, crawl = run(bad.BadSite({k: v for k, v in bad.PAGES.items() if not k.endswith(("/shell", "/wall", "/loop-a", "/loop-b"))}))
     assert crawl["excluded"] == 0 and cover(plan)["orphans"]["status"] != "no_data"
+    plan, crawl = run(bad.BadSite({k: v for k, v in bad.PAGES.items() if not k.endswith("/shell")}))
+    assert cover(plan)["orphans"]["status"] == "no_data" and "не прочитана" in cover(plan)["orphans"]["reason"]
 
 
 # ---- сравнение прогонов ------------------------------------------------------------------------------

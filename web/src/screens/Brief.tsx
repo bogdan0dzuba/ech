@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { useApi } from "../api/context";
 import { useSessionOptional } from "../auth/session";
 import { clearSectionDraft, draftOwner, loadSectionDraft, saveSectionDraft, type FieldDraft, type SectionDraft } from "../briefDrafts";
@@ -32,7 +32,8 @@ function restore(def: SectionDef, saved: BriefData, stored: SectionDraft | null)
   return edits;
 }
 
-function Section({ def, saved, owner, onSaved }: { def: SectionDef; saved: BriefData; owner: string | null; onSaved: (b: BriefDto) => void }) {
+/** Раздел анкеты с кнопкой «Сохранить раздел». Экспорт: каналы и контакт при включенном «О компании» живут на других экранах (BriefPart.tsx). */
+export function Section({ def, saved, owner, onSaved, onDirty }: { def: SectionDef; saved: BriefData; owner: string | null; onSaved: (b: BriefDto) => void; onDirty?: (id: string, dirty: boolean) => void }) {
   const api = useApi();
   const [initial] = useState(() => restore(def, saved, owner ? loadSectionDraft(owner, def.id) : null));
   const [edits, setEdits] = useState<Edits>(initial);
@@ -47,6 +48,8 @@ function Section({ def, saved, owner, onSaved }: { def: SectionDef; saved: Brief
   const shown = (id: BriefField) => live(id)?.value ?? savedOf(id);
   const dirty = def.fields.some((f) => live(f.id) !== null);
   // Правку начинали от одного сохраненного значения, а сейчас сохранено другое: раздел сохранили в другом месте.
+  useEffect(() => { onDirty?.(def.id, dirty || busy); }, [onDirty, def.id, dirty, busy]);
+  useEffect(() => () => { onDirty?.(def.id, false); }, [onDirty, def.id]);
   const conflict = def.fields.some((f) => {
     const e = live(f.id);
     return e !== null && e.base !== savedOf(f.id);
@@ -237,6 +240,10 @@ export default function Brief() {
   const api = useApi();
   const q = useAsync(() => api.getBrief(), [api]);
   const [override, setOverride] = useState<BriefDto | null>(null);
+  const [dirtySections, setDirtySections] = useState<Record<string, boolean>>({});
+  const onDirty = useCallback((id: string, dirty: boolean) => {
+    setDirtySections((prev) => prev[id] === dirty ? prev : { ...prev, [id]: dirty });
+  }, []);
   // Чьи правки помнить: человек и проект. Вне сессии (отдельные тесты экрана) правки во вкладке не храним.
   const session = useSessionOptional();
   // Режим поддержки (админ смотрит клиента): правки во вкладке не храним, иначе после закрытия поддержки они показались бы
@@ -256,9 +263,9 @@ export default function Brief() {
         {filled ? "Обязательные поля заполнены." : "Для запуска нужны поля с пометкой «обязательно»."} Последнее сохранение: {fmtDate(brief.updated_at)}.
       </Banner>
       {BRIEF_SECTIONS.map((s) => (
-        <Section key={s.id} def={s} saved={brief.data} owner={owner} onSaved={setOverride} />
+        <Section key={s.id} def={s} saved={brief.data} owner={owner} onSaved={setOverride} onDirty={onDirty} />
       ))}
-      <BriefPublicCard version={brief.updated_at} />
+      <BriefPublicCard version={brief.updated_at} dirty={Object.values(dirtySections).some(Boolean)} />
     </>
   );
 }

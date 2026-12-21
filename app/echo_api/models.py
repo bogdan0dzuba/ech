@@ -492,6 +492,11 @@ class RepoAccess(Base):
                         "(status <> 'revoked' OR auto_merge_at IS NULL)", name="ck_repo_access_auto_merge"),
         CheckConstraint("reason IS NULL OR reason IN (%s)" % ", ".join("'%s'" % r for r in REPO_REASONS),
                         name="ck_repo_access_reason"),
+        # решение 895 (4), миграция 0099: откуда подтвержденный формат и последнее предложение сервера
+        CheckConstraint("format_source IS NULL OR format_source IN ('contract', 'detect', 'admin')",
+                        name="ck_repo_access_format_source"),
+        CheckConstraint("(format_proposal IS NULL) = (format_proposed_at IS NULL)",
+                        name="ck_repo_access_format_proposal"),
     )
     id: Mapped[uuid.UUID] = _id()
     client_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("client.id", ondelete="CASCADE"))
@@ -506,7 +511,13 @@ class RepoAccess(Base):
     token_last4: Mapped[str | None] = mapped_column(String(4), nullable=True)
     token_expires_at: Mapped[datetime | None] = _ts(nullable=True)  # из заголовка ответа GitHub; пусто: срока нет
     format: Mapped[dict | None] = mapped_column(JSON().with_variant(JSONB(), "postgresql"), nullable=True)
-    format_confirmed_at: Mapped[datetime | None] = _ts(nullable=True)  # формат проверил админ Echo AI
+    format_confirmed_at: Mapped[datetime | None] = _ts(nullable=True)  # формат подтвержден (админ или владелец клиента)
+    # contract или detect: владелец клиента подтвердил предложение этого источника; admin: сохранил админ (0099)
+    format_source: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    # последнее предложение сервера (repo_suggest.propose): формат, предупреждения, сведения, источник, уверенность
+    format_proposal: Mapped[dict | None] = mapped_column(  # None это NULL, а не JSON null (CHECK вместе со временем)
+        JSON(none_as_null=True).with_variant(JSONB(none_as_null=True), "postgresql"), nullable=True)
+    format_proposed_at: Mapped[datetime | None] = _ts(nullable=True)
     status: Mapped[str] = mapped_column(String(16))
     reason: Mapped[str | None] = mapped_column(String(32), nullable=True)
     consented_at: Mapped[datetime | None] = _ts(nullable=True)
@@ -1238,6 +1249,47 @@ class SiteMetricHistory(Base):
     fetched_at: Mapped[datetime] = _ts()
 
 
+class SiteSpeedRun(Base):
+    """Замер скорости страницы сайта клиента по PageSpeed Insights (Issue #38, docs/SEO-INTEGRATIONS.md, раздел «Сбор
+    скорости»): строка на клиента, адрес, стратегию (mobile или desktop) и день замера. Пишет только сборщик
+    pagespeed_collect. Главная и до 5 страниц сайта; числа главной идут и в site_metric (источник speed), сюда ложатся
+    все замеры с провалившимися аудитами Lighthouse и полевыми данными.
+
+    status ok: числа из ответа PSI; нет числа в ответе = NULL («нет данных», не ноль). status error: замер не
+    удался, error это код из site_health.ERROR_CODES, чисел и аудитов нет. field: полевые данные из loadingExperience
+    ответа (отдельный API CrUX не вызывается), NULL = у адреса полевых данных нет. audits: список провалившихся
+    аудитов Lighthouse (id, title, score, savings_ms, savings_bytes, severity critical, warning или info). Сырой ответ
+    PSI не хранится (как у других источников), только разобранные поля. Токенов и ключа здесь нет."""
+
+    __tablename__ = "site_speed_run"
+    __table_args__ = (
+        UniqueConstraint("client_id", "url", "strategy", "day", name="uq_site_speed_run_day"),
+        CheckConstraint("strategy IN ('mobile', 'desktop')", name="ck_site_speed_run_strategy"),
+        CheckConstraint("status IN ('ok', 'error')", name="ck_site_speed_run_status"),
+        CheckConstraint("(status = 'error') = (error IS NOT NULL)", name="ck_site_speed_run_error"),
+        CheckConstraint("score IS NULL OR score BETWEEN 0 AND 100", name="ck_site_speed_run_score"),
+        Index("ix_site_speed_run_client_day", "client_id", "day"),
+    )
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    client_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("client.id", ondelete="CASCADE"))
+    url: Mapped[str] = mapped_column(String(2048))
+    strategy: Mapped[str] = mapped_column(String(7))
+    day: Mapped[date] = mapped_column(Date)  # день замера по Москве
+    fetched_at: Mapped[datetime] = _ts()
+    status: Mapped[str] = mapped_column(String(5))
+    error: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    score: Mapped[int | None] = mapped_column(SmallInteger, nullable=True)  # performance, 0-100
+    lcp_ms: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    cls: Mapped[float | None] = mapped_column(Float, nullable=True)
+    tbt_ms: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    inp_ms: Mapped[int | None] = mapped_column(Integer, nullable=True)  # только полевые данные: в лаборатории INP нет
+    # none_as_null: «нет данных» это SQL NULL, а не JSON null
+    field: Mapped[dict | None] = mapped_column(JSON(none_as_null=True).with_variant(JSONB(none_as_null=True),
+                                                                                    "postgresql"), nullable=True)
+    audits: Mapped[list | None] = mapped_column(JSON(none_as_null=True).with_variant(JSONB(none_as_null=True),
+                                                                                     "postgresql"), nullable=True)
+
+
 class WmSync(Base):
     """Карта сайта клиента в Вебмастере и пауза после 429 (Issue #36, решение 117, миграция 0044). Строка на клиента.
 
@@ -1292,6 +1344,47 @@ class WmQuery(Base):
     period_to: Mapped[date | None] = mapped_column(Date, nullable=True)
     fetched_at: Mapped[datetime | None] = _ts(nullable=True)  # когда получены строки (дата снимка)
     attempted_at: Mapped[datetime] = _ts(default=now)  # последняя попытка сбора (удачная или нет)
+
+
+class WmSnapshot(Base):
+    """Подробности Яндекс Вебмастера сайта клиента (Issue #973, этап 2, пакет П5 направления OpenSEO): последний снимок
+    по виду, строка на (client_id, kind). kind: diagnostics (коды проблем сайта с важностью, состоянием и датой),
+    events (последние события «появилась в поиске» и «исключена из поиска» по страницам с причиной исключения),
+    links_samples (образцы внешних ссылок на сайт), links_history (число внешних ссылок по дням). Пишет только сборщик
+    Вебмастера (webmaster_collect, шаг details и источник diagnostics); читает админка (GET webmaster-details).
+
+    host_id: сайт Вебмастера, к которому относятся данные; не совпал с нынешним сайтом клиента значит снимок устарел
+    (показывается с пометкой stale, при следующем успехе перезаписывается). status ok: items получены, fetched_at задан.
+    status error: последняя попытка не удалась, error это код из site_health.ERROR_CODES; items, fetched_at и api_count
+    прежнего успеха того же сайта остаются (прежние данные не обнуляются). attempted_at: последняя попытка (удачная или
+    нет), по ней считается пауза. api_count: поле count ответа Яндекса, если оно есть (число адресов или ссылок, которые
+    Яндекс предлагал). truncated: прочитали не все, что предлагал Яндекс, из-за нашего предела страниц. items:
+    разобранные поля (не сырой ответ), без токенов; адреса чужих сайтов из ссылок только хранятся для показа и
+    никогда не запрашиваются. Стирается с клиентом (каскад), при удалении данных клиента (DELETE) и при слиянии
+    аккаунтов (DROP: соберется заново)."""
+
+    __tablename__ = "wm_snapshot"
+    __table_args__ = (
+        UniqueConstraint("client_id", "kind", name="uq_wm_snapshot_kind"),
+        CheckConstraint("kind IN ('diagnostics', 'events', 'links_history', 'links_samples')",
+                        name="ck_wm_snapshot_kind"),
+        CheckConstraint("status IN ('ok', 'error')", name="ck_wm_snapshot_status"),
+        CheckConstraint("(status = 'error') = (error IS NOT NULL)", name="ck_wm_snapshot_error"),
+        CheckConstraint("status <> 'ok' OR fetched_at IS NOT NULL", name="ck_wm_snapshot_fetched"),
+    )
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    client_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("client.id", ondelete="CASCADE"))
+    host_id: Mapped[str] = mapped_column(String(300))
+    kind: Mapped[str] = mapped_column(String(16))
+    attempted_at: Mapped[datetime] = _ts()
+    fetched_at: Mapped[datetime | None] = _ts(nullable=True)
+    status: Mapped[str] = mapped_column(String(5))
+    error: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    api_count: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    truncated: Mapped[bool] = mapped_column(Boolean, default=False, server_default=text("false"))
+    # none_as_null: «нет данных» это SQL NULL, а не JSON null
+    items: Mapped[dict | None] = mapped_column(JSON(none_as_null=True).with_variant(JSONB(none_as_null=True),
+                                                                                    "postgresql"), nullable=True)
 
 
 class IndexnowSubmission(Base):

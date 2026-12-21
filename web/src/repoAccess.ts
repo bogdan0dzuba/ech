@@ -45,7 +45,7 @@ export const AUTO_MERGE_RISKS: readonly string[] = [
 export const AUTO_MERGE_LABEL = "Разрешаю Echo AI сливать свои запросы со статьями в основную ветку этого репозитория не раньше чем через час после открытия запроса и после включения.";
 // auto-merge-text:end
 
-// app-consent-text:begin (хеш этого блока закреплен в app/tests/test_repo_routes.py: правка текста требует новой APP_CONSENT_VERSION)
+// app-consent-text:begin (хеш этого блока закреплен в app/tests/test_github_app.py: правка текста требует новой APP_CONSENT_VERSION)
 /** Версия текста согласия на подключение через приложение GitHub: кабинет отправляет ее (сервер сверяет с APP_CONSENT_VERSION в app/echo_api/repo_access.py). */
 export const APP_CONSENT_VERSION = "2026-12-17.1";
 
@@ -62,16 +62,16 @@ export const APP_CONSENT_RISKS: readonly string[] = [
 export const APP_CONSENT_LABEL = "Разрешаю приложению Echo AI читать файлы выбранного мной репозитория, создавать в нем ветки echo/… и открывать запросы на слияние со статьями. В основную ветку Echo AI не пишет. Сливать запросы буду я, если не включу отдельно автоматическое слияние.";
 // app-consent-text:end
 
-// app-auto-merge-text:begin (хеш этого блока закреплен в app/tests/test_repo_routes.py: правка текста требует новой APP_AUTO_MERGE_VERSION)
+// app-auto-merge-text:begin (хеш этого блока закреплен в app/tests/test_github_app.py: правка текста требует новой APP_AUTO_MERGE_VERSION)
 /** Версия текста согласия на автослияние при подключении через приложение: кабинет отправляет ее (сервер сверяет с APP_AUTO_MERGE_VERSION в app/echo_api/repo_access.py). */
-export const APP_AUTO_MERGE_VERSION = "2026-12-17.1";
+export const APP_AUTO_MERGE_VERSION = "2026-12-18.1";
 
 /** Что меняет автослияние при подключении через приложение (Issue #755, SITE-REPO.md, раздел 4а): показывается над галочкой. Выключено по умолчанию. */
 export const APP_AUTO_MERGE_RISKS: readonly string[] = [
   "Не раньше чем через час после открытия запроса со статьей и не раньше чем через час после включения Echo AI сам сольет запрос в основную ветку: слияние выполняет приложение Echo AI (echo-ai-clients[bot]). За это время вы можете посмотреть запрос, поправить или закрыть его.",
   "Сливаем только свой запрос без чужих правок: в нем одни наши коммиты и ровно один файл статьи с тем текстом, который записали мы. Если вы добавили в запрос свой коммит или мы сняли либо изменили статью, пока запрос открыт, сливать будете вы.",
   "Если сборка сайта запускается при слиянии, статья выйдет на сайт без вашего участия. Если поля статьи не подойдут схеме вашего сайта, сборка может упасть уже после слияния.",
-  "Если у основной ветки есть защита или правила (обязательные проверки, одобрение), мы ее не сливаем вовсе, даже если приложению их разрешено обходить: такие запросы сливаете вы. Если GitHub считает запрос не готовым к слиянию или отказывает, после трех отказов по одной статье мы перестаем пробовать, а наша команда получает оповещение.",
+  "Правила основной ветки (Rulesets) с обязательными проверками сборки или с обязательным запросом на слияние без обязательного одобрения нам не мешают, если приложению Echo AI не разрешено их обходить: тогда GitHub сам не даст слить запрос, пока проверки не пройдут. Если у основной ветки есть классическая защита (Branch protection), другие правила, обязательное одобрение или приложению разрешено обходить правила, мы не сливаем вовсе: такие запросы сливаете вы. Если GitHub считает запрос не готовым к слиянию (например, проверки еще идут или упали) или отказывает, после трех отказов по одной статье мы перестаем пробовать, а наша команда получает оповещение.",
   "Слияние идет от имени приложения Echo AI (echo-ai-clients[bot]). Выключить автослияние можно здесь же в любой момент, следующий запрос будет ждать вашего слияния.",
 ];
 
@@ -139,6 +139,7 @@ export function repoStateNote(a: RepoAccess): { state: "not_connected" | "in_pro
     case "active":
       return { state: "connected", note: isApp(a) ? "Репозиторий подключен через приложение GitHub: статьи выходят запросом на слияние, сливаете их вы" : "Доступ к репозиторию сохранен: статьи выходят запросом на слияние, сливаете их вы" };
     case "no_format":
+      if (a.proposal && !a.proposal.stale && a.proposal.confidence === "high") return { state: "action_required", note: "Нужно ваше подтверждение формата статьи: пока статьи не выходят" };
       return { state: "in_progress", note: isApp(a) ? "Репозиторий подключен через приложение GitHub, ждем настройки формата статьи командой Echo AI: пока статьи не выходят" : "Доступ сохранен, ждем настройки формата статьи командой Echo AI: пока статьи не выходят" };
     case "needs_action":
       if (a.reason === "repo_protected" || a.reason === "repo_not_allowed") return { state: "action_required", note: APP_ACTION_NOTE[a.reason] };
@@ -170,3 +171,52 @@ export function articleSiteNote(state: { kind: string; merged?: boolean | null; 
 export function safePrUrl(url: string | null | undefined): string | null {
   return typeof url === "string" && /^https:\/\/github\.com\/[A-Za-z0-9-]{1,39}\/[A-Za-z0-9._-]{1,100}\/pull\/[0-9]{1,9}$/.test(url) ? url : null;
 }
+
+/** Причины проверки команды по кодам предложения формата (решение 895, часть 4). Прочие коды: общая фраза. */
+const FORMAT_REASON_TEXTS: Record<string, string> = {
+  url_unconfirmed: "не нашли опубликованную статью, по которой можно проверить адрес",
+  no_deploy_workflow: "не нашли сборку сайта после слияния в основную ветку",
+  deploy_on_any_branch: "сайт собирается из любой ветки: статья вышла бы до слияния, нужна правка сборки",
+  contract_invalid: "файл .echo-ai.json не прошел проверку",
+  contract_dir_missing: "каталога из .echo-ai.json нет в репозитории",
+  contract_fields_mismatch: "поля статей сайта не совпадают с .echo-ai.json",
+  contract_html_unverified: "сайт собран не на Astro: статью в HTML команда сначала проверит пробным файлом",
+  not_astro: "сайт собран не на Astro, такой формат настраивает команда",
+  no_collection: "не нашли каталог статей",
+  mdx_majority: "статьи в формате MDX",
+  soft_404: "сайт отвечает страницей на любой адрес",
+  no_frontmatter: "у статей нет шапки",
+  no_format: "формат не составлен",
+};
+export const FORMAT_REASON_OTHER = "нужна ручная проверка";
+
+export function formatReasonText(code: string): string {
+  return Object.prototype.hasOwnProperty.call(FORMAT_REASON_TEXTS, code) ? FORMAT_REASON_TEXTS[code] : FORMAT_REASON_OTHER;
+}
+
+/** Причины словами без повторов. */
+export function formatReasonTexts(codes: string[]): string[] {
+  return [...new Set(codes.map(formatReasonText))];
+}
+
+/** Ссылка на существующую статью клиента: только https://, иное не показываем ссылкой. */
+export function safeSampleUrl(url: string | null | undefined): string | null {
+  if (typeof url !== "string" || !/^https:\/\/[^\s<>"']+$/.test(url)) return null;
+  try {
+    return new URL(url).protocol === "https:" ? url : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Пример адреса статьи: {slug} заменен на «nazvanie-stati». */
+export function exampleArticleUrl(template: string | null | undefined): string | null {
+  return typeof template === "string" && template ? template.split("{slug}").join("nazvanie-stati") : null;
+}
+
+export const PRODUCT_CODE_NOTE = "Доступ дает запись во весь репозиторий, в том числе в код. Мы меняем только файл статьи через запрос на слияние.";
+export const PRODUCT_CODE_OPTIONS = [
+  "правило ветки «только через запрос на слияние и обязательная проверка сборки»",
+  "отдельный репозиторий статей",
+  "блог на поддомене",
+];

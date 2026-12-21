@@ -262,7 +262,15 @@ def test_admin_list_has_no_logins_or_emails(boss, petr, db):
                          "revoked_at", "revoke_state", "executed_at"}
     assert item["client_ref"] == cid(petr) and item["brief_copies"] == 0  # копий брифа вне России нет (решение 87)
     # логинов, почт и ключей людей нет; название клиента может совпадать с именем человека (как в списке клиентов)
-    assert "@" not in r.text and "yandex" not in r.text.lower() and "4004" not in r.text and "petr@" not in r.text
+    assert "@" not in r.text and "yandex" not in r.text.lower() and "petr@" not in r.text
+    # код Яндекса ищем в значениях полей, а не подстрокой по тексту: в метках времени и uuid бывают любые цифры
+    assert set(data) == {"counts", "response_working_days", "can_decide", "items"}
+    assert "4004" not in str({k: v for k, v in data.items() if k != "items"})
+    time_or_uuid = {"id", "client_id", "client_ref", "created_at", "due_on", "decided_at", "overdue_from",
+                    "decision_due_on", "revoked_at", "executed_at"}
+    for field, value in item.items():
+        if field not in time_or_uuid:
+            assert "4004" not in str(value), field
     assert listing(boss, status="approved").json()["items"] == []
     assert listing(boss, status="bogus").status_code == 422
 

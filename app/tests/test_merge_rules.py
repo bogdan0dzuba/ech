@@ -85,7 +85,7 @@ def test_only_restorable_tables_are_dropped_with_the_client():
     запросов Вебмастера соберет сборщик (Issue #679)."""
     dropped = {t for t, rule in ALL_RULES.items() if rule == svc.DROP}
     assert dropped == {"connection", "site_probe", "site_plan", "site_index", "site_index_page", "notify_link_code",
-                       "wm_query", "company_profile_run", "company_profile_fact"}
+                       "wm_query", "wm_snapshot", "company_profile_run", "company_profile_fact"}
     for table, _, ondelete in client_foreign_keys():
         if table in dropped:
             assert ondelete == "CASCADE", table

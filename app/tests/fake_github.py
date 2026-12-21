@@ -44,6 +44,8 @@ class FakeGitHub:
         self.mergeable_state = "clean"  # clean, blocked, behind, unstable, dirty, unknown, None
         self.protected = False  # защита ветки по умолчанию (GET branches/<ветка>)
         self.rules = []  # правила наборов для ветки по умолчанию (GET rules/branches/<ветка>)
+        self.branch_json = None  # ответ GET branches/<ветка по умолчанию> целиком (снятый с настоящего GitHub)
+        self.rulesets = {}  # номер набора -> current_user_can_bypass в ответе GET rulesets/<номер> (нет: 404)
         self.repo_flags = {}
         self.merge_refuse = None
         self.merges = []
@@ -149,11 +151,32 @@ class FakeGitHub:
             name = unquote(m.group(1))
             if name not in self.branches:
                 return httpx.Response(404, json={})
-            protected = self.protected if name == self.default else False
-            return httpx.Response(200, json={"name": name, "protected": protected})
+            if self.branch_json is not None and name == self.default:
+                return httpx.Response(200, json=self.branch_json)
+            # как настоящий GitHub: protected учитывает и наборы правил, классическую защиту отличает protection.enabled
+            classic = self.protected if name == self.default else False
+            ruled = bool(self.rules) if name == self.default else False
+            return httpx.Response(200, json={"name": name, "protected": classic or ruled,
+                                             "protection": {"enabled": classic, "required_status_checks": {
+                                                 "enforcement_level": "everyone" if classic else "off",
+                                                 "contexts": [], "checks": []}}})
         m = re.fullmatch(r"/rules/branches/(.+)", rest)
+        if m and method == "GET":  # постранично, как GitHub: per_page по умолчанию 30, максимум 100, ссылка Link
+            rules = self.rules if unquote(m.group(1)) == self.default else []
+            per, page = min(int(params.get("per_page", 30)), 100), int(params.get("page", 1))
+            chunk = rules[(page - 1) * per: page * per]
+            more = {"link": '<https://api.github.com/x?page=%d>; rel="next"' % (page + 1)} \
+                if len(rules) > page * per else {}
+            return httpx.Response(200, json=chunk, headers=more)
+        m = re.fullmatch(r"/rulesets/([0-9]+)", rest)
         if m and method == "GET":
-            return httpx.Response(200, json=self.rules if unquote(m.group(1)) == self.default else [])
+            rid = int(m.group(1))
+            if rid not in self.rulesets:
+                return httpx.Response(404, json={"message": "Not Found"})
+            body = {"id": rid, "enforcement": "active"}
+            if self.rulesets[rid] is not None:
+                body["current_user_can_bypass"] = self.rulesets[rid]
+            return httpx.Response(200, json=body)
         m = re.fullmatch(r"/git/ref/heads/(.+)", rest)
         if m and method == "GET":
             name = unquote(m.group(1))

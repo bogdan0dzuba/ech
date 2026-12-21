@@ -13,7 +13,7 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from echo_api import brief as brief_mod
-from echo_api import pii, site_health, site_index, site_plan_service, webmaster_queries
+from echo_api import pii, site_health, site_index, site_plan_service, webmaster_queries, work_access
 from echo_api import site_index_service as sis
 from echo_api import strategy as st
 from echo_api import strategy_plan as plan_mod
@@ -235,6 +235,8 @@ def _today_count(db: Session, model, column, client_id, site_id) -> int:
 def import_topic_set(db: Session, client_id, admin_user, body) -> StrategyTopicSet:
     """Проверить и сохранить набор тем сайта клиента. Коммит делает вызывающий (вместе с журналом платформы)."""
     site = _site_required(db, client_id)
+    if not work_access.allows(db, client_id, "topics"):
+        raise StrategyError("work_unavailable")
     try:
         clean = st.validate_topic_set(body)
     except st.TopicSetError as exc:
@@ -272,6 +274,8 @@ def import_delivered_topic_set(db: Session, client_id, body, *, merge_sha: str) 
             raise StrategyError("pii", 422, index=i, field="query")
     site = _site_required(db, client_id)
     _lock(db, site)
+    if not work_access.allows(db, client_id, "topics"):
+        raise StrategyError("work_unavailable")
     digest = st.sha(clean)
     known = db.scalar(select(StrategyTopicSet).where(StrategyTopicSet.client_id == client_id,
                                                      StrategyTopicSet.site_id == site.id,
@@ -308,6 +312,8 @@ def build(db: Session, client_id, user_id) -> Strategy:
     делает rollback, а при записи чисел commit, и то и другое снимает транзакционную блокировку (приемка PR 465, B1).
     Дальше одна транзакция под блокировкой сайта: предел сборок и номер версии без гонок."""
     _site_required(db, client_id)
+    if not work_access.allows(db, client_id, "strategy"):
+        raise StrategyError("work_unavailable")
     health = None
     try:
         health = site_health.build(db, client_id)
@@ -317,6 +323,8 @@ def build(db: Session, client_id, user_id) -> Strategy:
     db.expire_all()  # сайт читается заново из базы: адрес мог смениться, пока собиралось здоровье (до сборки записей нет)
     site = _site_required(db, client_id)
     _lock(db, site)
+    if not work_access.allows(db, client_id, "strategy"):
+        raise StrategyError("work_unavailable")
     if _today_count(db, Strategy, Strategy.built_at, client_id, site.id) >= BUILDS_PER_DAY:
         raise StrategyError("rate_limited", 429)
     brief_row = db.get(Brief, client_id)
@@ -539,7 +547,17 @@ def restore(db: Session, client_id, user_id, key) -> None:
         raise StrategyError("topic_not_found", 404)
     for r in rows:
         db.delete(r)
-    _drop_pins(db, client_id, site, replaces=key)  # возврат замененной темы отменяет замену
+    # возврат замененной темы отменяет замену; цепочка (A на B, B на C): закрепление B снято, значит снимается и
+    # замена C, сделанная на месте B
+    pending = [key]
+    while pending:
+        cur = pending.pop()
+        for r in db.scalars(select(StrategyTopicPin).where(StrategyTopicPin.client_id == client_id,
+                                                           StrategyTopicPin.site_id == site.id)).all():
+            if r.replaces_key == cur or st.topic_key(r.replaces_query) == cur:
+                pending.append(r.topic_key)
+                db.delete(r)
+        db.flush()
     db.add(AuditLog(client_id=client_id, actor_user_id=user_id, actor_role="client", action="strategy.topic_restore",
                     detail={"key": key}))
     db.flush()
@@ -589,7 +607,8 @@ def swap(db: Session, client_id, user_id, out_key, in_key) -> None:
                                  reason=reason, rejected_at=now(), rejected_by=user_id))
     else:
         veto.reason = reason
-    _drop_pins(db, client_id, site, key=out_key)  # замененная тема сама могла быть закреплена прежней заменой
+    # закрепление замененной темы не снимается: она отклонена, и сборка плана его пропускает; цепочку замен A на B,
+    # затем B на C разматывает restore (возврат B отменяет замену C, возврат A отменяет обе)
     _drop_pins(db, client_id, site, key=in_key)
     db.flush()
     db.add(StrategyTopicPin(client_id=client_id, site_id=site.id, topic_key=in_key, query=card["query"][:200],
@@ -747,6 +766,8 @@ def approve(db: Session, client_id, user_id, version, plan_sha) -> Strategy:
     site = _site_required(db, client_id)
     _lock(db, site)
     row = latest(db, client_id, site)
+    if not work_access.allows(db, client_id, "approve"):
+        raise StrategyError("work_unavailable")
     if row is None or not isinstance(version, int) or row.version != version or plan_sha != row.plan_sha:
         raise StrategyError("stale")
     if row.approved_sha is not None:
@@ -830,7 +851,7 @@ def set_month(db: Session, client_id, value, reason=None, admin=None) -> None:
         client.strategy_month_articles = None  # зеркало для отката релиза: снятое не воскресает (Н2 PR 827)
         db.flush()
         return
-    text = reason.replace("\x00", "").strip() if isinstance(reason, str) else ""
+    text = st._CONTROL.sub("", reason).strip() if isinstance(reason, str) else ""
     if not text:
         raise StrategyError("reason_required", 422)
     if len(text) > MAX_OVERRIDE_REASON:

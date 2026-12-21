@@ -6,7 +6,7 @@ from datetime import UTC, date, datetime, timedelta
 
 import pytest
 from fastapi.testclient import TestClient
-from helpers import ORIGIN, sign_in
+from helpers import ORIGIN, sign_in, stable_text
 from sqlalchemy import func, select, text
 from test_metrika_collect import FAR
 from test_support_mode import go as support_go
@@ -342,7 +342,7 @@ def test_one_failing_part_does_not_cancel_the_report(db, full, monkeypatch):
     rows = parts_of(db, full)
     assert rows["ai"].status == "no_data" and rows["ai"].body == {"reason": "internal"}
     assert rows["header"].body["failed_parts"] == ["ai"] and rows["header"].body["code"] == 1
-    assert "12345" not in json.dumps([r.body for r in rows.values()])
+    assert "12345" not in stable_text([r.body for r in rows.values()])
     assert rows["summary_yandex"].status == "ok"
 
 

@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Issue 336, 757: echo-ctl sync-env и gh-app-key. sync-env переносит в api.env только разрешенные имена (в том числе ключи приложения Google); Google необязателен.
-# Ветка sync-env выполняется как есть; подменены только stat, install и log (root и боевой каталог не нужны).
+# Issue 336, 757, 1022: echo-ctl sync-env и gh-app-key. sync-env переносит из secrets.env в api.env только разрешенные имена (в том числе ключи
+# приложения Google; Google необязателен), прочие строки api.env (их пишет root) сохраняет. Ветка status с охраной GitHub (Issue 1022).
+# Ветки sync-env и status выполняются как есть; подменены только stat, install и log (root и боевой каталог не нужны).
 set -Eeuo pipefail
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
@@ -20,7 +21,7 @@ eval "$(grep -E '^GH_KEY_NAME=' "$here/echo-ctl" | sed 's/   #.*$//')"
 
 BASE=$'YANDEX_CLIENT_ID=yid\nYANDEX_CLIENT_SECRET=ysecret\nOAUTH_STATE_KEY=0123456789abcdef0123456789abcdef\n'
 GOOGLE=$'GOOGLE_CLIENT_ID=123-abc.apps.googleusercontent.com\nGOOGLE_CLIENT_SECRET=GOCSPX-a_b-c\n'
-EXTRA=$'WORDSTAT_API_KEY=w\nPSI_API_KEY=p\nGOOGLE_CLIENT_SECRET_X=x\nGOOGLE_REFRESH_TOKEN=r\nLD_PRELOAD=/x\nCONNECTION_ENCRYPTION_KEY=k\nTOKEN_ENC_KEY=t\n'
+EXTRA=$'WORDSTAT_API_KEY=w\nYANDEX_SEARCH_API_KEY=ys\nYANDEX_SEARCH_FOLDER_ID=f1\nPSI_API_KEY_X=p\nGOOGLE_CLIENT_SECRET_X=x\nGOOGLE_REFRESH_TOKEN=r\nLD_PRELOAD=/x\nCONNECTION_ENCRYPTION_KEY=k\nTOKEN_ENC_KEY=t\n'
 names() { cut -d= -f1 "$ETC/api.env" | sort | tr '\n' ' '; }
 
 # 1. с ключами Google: оба попадают в api.env, чужие имена нет
@@ -28,6 +29,13 @@ printf '%s' "$BASE$GOOGLE$EXTRA" > "$SECRETS_SRC"; rm -f "$ETC/api.env"
 out=$(sync) || fail "sync-env с Google завершился ошибкой: $out"
 [[ "$(names)" == "GOOGLE_CLIENT_ID GOOGLE_CLIENT_SECRET OAUTH_STATE_KEY YANDEX_CLIENT_ID YANDEX_CLIENT_SECRET " ]] || fail "набор имен: $(names)"
 grep -qx 'GOOGLE_CLIENT_SECRET=GOCSPX-a_b-c' "$ETC/api.env" || fail "значение Google не перенесено"
+
+# 1а. PageSpeed (Issue #38): PSI_API_KEY переносится (бесплатный ключ, нужен echo-token-health), Вордстат нет
+printf '%s' "$BASE"$'PSI_API_KEY=AIza-psi_key-1\nWORDSTAT_API_KEY=w\n' > "$SECRETS_SRC"; rm -f "$ETC/api.env"
+out=$(sync) || fail "sync-env с PSI_API_KEY завершился ошибкой: $out"
+[[ "$(names)" == "OAUTH_STATE_KEY PSI_API_KEY YANDEX_CLIENT_ID YANDEX_CLIENT_SECRET " ]] || fail "PageSpeed: набор имен $(names)"
+grep -qx 'PSI_API_KEY=AIza-psi_key-1' "$ETC/api.env" || fail "значение PSI_API_KEY не перенесено"
+[[ "$out" != *"AIza-psi_key-1"* ]] || fail "sync-env напечатал ключ PageSpeed"
 
 # 2. без ключей Google (подключение Google выключено, google_available=false): sync-env проходит, имен Google в api.env нет
 printf '%s' "$BASE$EXTRA" > "$SECRETS_SRC"; rm -f "$ETC/api.env"
@@ -59,7 +67,7 @@ out=$(sync) || fail "sync-env с GitHub App завершился ошибкой:
 printf 'OLD=1\nECHO_GH_APP_PRIVATE_KEY_B64=%s\n' "$KEYB64" > "$ETC/api.env"
 printf '%s' "$BASE$GHS" > "$SECRETS_SRC"
 out=$(sync) || fail "sync-env при ключе в api.env завершился ошибкой: $out"
-[[ "$(names)" == "ECHO_GH_APP_CLIENT_SECRET ECHO_GH_APP_PRIVATE_KEY_B64 OAUTH_STATE_KEY YANDEX_CLIENT_ID YANDEX_CLIENT_SECRET " ]] || fail "ключ GitHub App не сохранен при sync-env: $(names)"
+[[ "$(names)" == "ECHO_GH_APP_CLIENT_SECRET ECHO_GH_APP_PRIVATE_KEY_B64 OAUTH_STATE_KEY OLD YANDEX_CLIENT_ID YANDEX_CLIENT_SECRET " ]] || fail "ключ GitHub App или прочая строка не сохранены при sync-env: $(names)"
 grep -qx "ECHO_GH_APP_PRIVATE_KEY_B64=$KEYB64" "$ETC/api.env" || fail "ключ GitHub App сохранен не целиком"
 for badline in "ECHO_GH_APP_PRIVATE_KEY_B64=${KEYB64:0:500}" "ECHO_GH_APP_PRIVATE_KEY_B64=$KEYB64"$'\nECHO_GH_APP_PRIVATE_KEY_B64='"$KEYB64"; do
   printf '%s\n' "$badline" > "$ETC/api.env"; before=$(cat "$ETC/api.env")
@@ -94,4 +102,108 @@ ETC=$ETC_SAVE
 # 6. нет обязательных имен Яндекса: Google их не заменяет
 printf '%s' "$GOOGLE" > "$SECRETS_SRC"
 if sync >/dev/null; then fail "принят secrets.env без Яндекса"; fi
+
+# 7. Issue 1022: строки api.env вне списка (их пишет root) sync-env переносит как есть, после имен списка; имена списка только из
+# secrets.env (прежнее значение заменяется, удаленное из secrets.env пропадает); Вордстат и выдача Яндекса (решение 1049), комментарии и пустые строки убираются
+GUARD=$'ECHO_GH_GUARDED_ACCOUNTS=111,222\nECHO_GH_GUARDED_REPO_IDS=333\nECHO_GH_PROTECTED_REPO_IDS=444\n'
+logf=$T/log; log() { echo "log: $*" >> "$logf"; }
+printf '%s' "$BASE$GHS" > "$SECRETS_SRC"
+{ printf '# комментарий root\n\nYANDEX_CLIENT_ID=old-yid\nPOSTBOX_KEY_ID=old-postbox\n%s' "$GUARD"
+  printf 'ECHO_GH_APP_PRIVATE_KEY_B64=%s\nWORDSTAT_API_KEY=w-old\nYANDEX_SEARCH_API_KEY=ys-old\nOTHER_ROOT_X=val1\nECHO_EMPTY=\n  ;другой комментарий\n' "$KEYB64"; } > "$ETC/api.env"
+: > "$logf"; out=$(sync) || fail "sync-env с прежними строками root завершился ошибкой: $out"
+expect="$BASE${GHS}${GUARD}ECHO_GH_APP_PRIVATE_KEY_B64=$KEYB64"$'\nOTHER_ROOT_X=val1\nECHO_EMPTY='
+[[ "$(cat "$ETC/api.env")" == "$expect" ]] || fail "api.env после sync-env с прежними строками: $(cut -c1-60 "$ETC/api.env")"
+grep -q 'old-yid\|old-postbox\|w-old\|ys-old\|YANDEX_SEARCH' "$ETC/api.env" && fail "прежнее значение имени списка или платный ключ (Вордстат, выдача) перенесены"
+[[ "$(command stat -c %a "$ETC/api.env")" == 640 ]] || fail "права api.env: $(command stat -c %a "$ETC/api.env")"
+grep -qF 'сохранены из прежнего api.env: ECHO_GH_GUARDED_ACCOUNTS ECHO_GH_GUARDED_REPO_IDS ECHO_GH_PROTECTED_REPO_IDS ECHO_GH_APP_PRIVATE_KEY_B64 ECHO_EMPTY, прочих имен: 1; убрано строк платных ключей: 2' "$logf" || fail "журнал sync-env: $(cat "$logf")"
+for secret in 111 222 333 444 val1 OTHER_ROOT_X "${KEYB64:0:40}" yid ysecret 0123456789abcdef; do
+  grep -q -- "$secret" "$logf" && fail "sync-env напечатал в журнал значение или чужое имя: $secret"
+done
+# повторный запуск ничего не меняет
+before=$(cat "$ETC/api.env"); sync >/dev/null || fail "повторный sync-env завершился ошибкой"
+[[ "$(cat "$ETC/api.env")" == "$before" ]] || fail "повторный sync-env изменил api.env"
+# повтор имени списка или Вордстата в прежнем api.env не мешает (их значения заменяются или убираются)
+printf 'YANDEX_CLIENT_ID=a\nYANDEX_CLIENT_ID=b\nWORDSTAT_X=1\nWORDSTAT_X=2\n%s' "$GUARD" > "$ETC/api.env"
+sync >/dev/null || fail "повтор имени списка в прежнем api.env отвергнут"
+[[ "$(cat "$ETC/api.env")" == "$BASE$GHS${GUARD%$'\n'}" ]] || fail "api.env при повторе имени списка: $(cat "$ETC/api.env")"
+
+# 7а. отказ без изменения api.env: строка, которую systemd прочел бы иначе (продолжение, кавычки, пробелы), повтор переносимого имени
+bads=(
+  $'ECHO_GH_GUARDED_REPO_IDS=333\\\nECHO_GH_GUARDED_ACCOUNTS=1'
+  $'# выключено \\\nECHO_GH_GUARDED_REPO_IDS=333'
+  $'YANDEX_CLIENT_ID="abc\nECHO_GH_GUARDED_REPO_IDS=333\nYANDEX_CLIENT_SECRET=x"'
+  'ECHO_GH_GUARDED_REPO_IDS="333"'
+  "ECHO_GH_GUARDED_REPO_IDS='333'"
+  $'# выключено\rECHO_GH_GUARDED_REPO_IDS=333\nECHO_GH_GUARDED_ACCOUNTS=1'
+  $';x\rECHO_GH_PROTECTED_REPO_IDS=777'
+  $'ECHO_GH_GUARDED_REPO_IDS=333\tx'
+  ' ECHO_GH_GUARDED_REPO_IDS=333'
+  'ECHO_GH_GUARDED_REPO_IDS =333'
+  'export ECHO_GH_GUARDED_REPO_IDS=333'
+  'ECHO_GH_GUARDED_REPO_IDS'
+  'ECHO_X=$(id)'
+  $'ECHO_GH_GUARDED_REPO_IDS=333\r'
+  $'ECHO_GH_GUARDED_REPO_IDS=333\nECHO_GH_GUARDED_REPO_IDS=444'
+  "ECHO_X=$(printf 'a%.0s' $(seq 1 4097))"
+)
+printf '%s' "$BASE$GHS" > "$SECRETS_SRC"
+for bad in "${bads[@]}"; do
+  printf '%s\n' "$bad" > "$ETC/api.env"; before=$(cat "$ETC/api.env")
+  if sync >/dev/null; then fail "принята строка api.env: ${bad:0:60}"; fi
+  [[ "$(cat "$ETC/api.env")" == "$before" ]] || fail "api.env изменен после отказа: ${bad:0:60}"
+done
+# NUL: bash выбросил бы его и перенес другой номер (33<NUL>3 -> 333)
+printf 'ECHO_GH_GUARDED_REPO_IDS=33\0003\n' > "$ETC/api.env"; cp "$ETC/api.env" "$T/before.bin"
+if sync >/dev/null; then fail "принят api.env с NUL"; fi
+cmp -s "$ETC/api.env" "$T/before.bin" || fail "api.env изменен после отказа на NUL"
+# имена не ECHO_* не попадают в публичный журнал и в отказах
+for bad in $'MY_PRIVATE_X=a"b' $'MY_PRIVATE_X=1\nMY_PRIVATE_X=2'; do
+  printf '%s\n' "$bad" > "$ETC/api.env"
+  if out=$(sync); then fail "принята строка: ${bad:0:30}"; fi
+  [[ "$out" != *MY_PRIVATE_X* ]] || fail "отказ напечатал чужое имя: $out"
+done
+printf 'ECHO_X=%s\n' "$(printf 'a%.0s' $(seq 1 4096))" > "$ETC/api.env"
+sync >/dev/null || fail "значение длиной 4096 отвергнуто"
+# пробелы внутри значения (systemd и gh_guard читают «111, 222») и последняя строка без перевода строки переносятся как есть
+printf 'ECHO_GH_GUARDED_ACCOUNTS=111, 222\nECHO_GH_GUARDED_REPO_IDS=333' > "$ETC/api.env"
+sync >/dev/null || fail "значение с пробелом после запятой или последняя строка без перевода строки отвергнуты"
+[[ "$(cat "$ETC/api.env")" == "$BASE$GHS"$'ECHO_GH_GUARDED_ACCOUNTS=111, 222\nECHO_GH_GUARDED_REPO_IDS=333' ]] || fail "пробелы или последняя строка: $(cat "$ETC/api.env")"
+# api.env ссылка или каталог: отказ, цель ссылки не читается и не меняется
+rm -f "$ETC/api.env"; printf 'ECHO_GH_GUARDED_REPO_IDS=999\n' > "$T/target"; ln -s "$T/target" "$ETC/api.env"
+if sync >/dev/null; then fail "sync-env принял ссылку api.env"; fi
+[[ -L "$ETC/api.env" && "$(cat "$T/target")" == "ECHO_GH_GUARDED_REPO_IDS=999" ]] || fail "ссылка api.env или ее цель изменены"
+rm -f "$ETC/api.env"; mkdir "$ETC/api.env"
+if sync >/dev/null; then fail "sync-env принял каталог api.env"; fi
+rmdir "$ETC/api.env"
+
+# 8. status (Issue 1022): число номеров ECHO_GH_GUARDED_* и ECHO_GH_PROTECTED_REPO_IDS в api.env, без самих номеров
+eval "$(sed -n '/^paid_access_mode() {/,/^}/p' "$here/echo-ctl")"
+STATUS=$(sed -n '/^    echo "== несекретные настройки/,/^    echo "== копии"/p' "$here/echo-ctl" | sed '$d')
+grep -q 'ECHO_GH_GUARDED_REPO_IDS' <<< "$STATUS" || fail "в status нет ECHO_GH_GUARDED_REPO_IDS (или раздел изменился)"
+status() { ( eval "$STATUS" ) 2>&1; }
+printf 'ECHO_GH_GUARDED_ACCOUNTS=111, 222 ,111\nECHO_GH_GUARDED_REPO_IDS=333,abc,,0444,5\nECHO_GH_PROTECTED_REPO_IDS=777\n' > "$ETC/api.env"; rm -f "$ETC/api-public.env"
+out=$(status)
+for want in 'ECHO_GH_GUARDED_ACCOUNTS в api.env: задан, номеров: 2' 'ECHO_GH_GUARDED_REPO_IDS в api.env: задан, номеров: 2, неверных частей: 2' 'ECHO_GH_PROTECTED_REPO_IDS в api.env: задан, номеров: 1'; do
+  grep -qxF "$want" <<< "$out" || fail "status: нет строки «$want»: $out"
+done
+for secret in 111 222 333 0444 777 abc; do grep -q -- "$secret" <<< "$out" && fail "status напечатал номер: $secret"; done
+printf 'ECHO_GH_PROTECTED_REPO_IDS=888\n' > "$ETC/api-public.env"; out=$(status)
+grep -qxF 'ECHO_GH_PROTECTED_REPO_IDS в api.env: задан, номеров: 1 (не действует: задан в api-public.env)' <<< "$out" || fail "status: не отмечено, что api-public.env заменяет значение: $out"
+# повтор строки: как systemd, действует последняя
+printf 'ECHO_GH_GUARDED_ACCOUNTS=1,2,3\nECHO_GH_GUARDED_ACCOUNTS=4\n' > "$ETC/api.env"; out=$(status)
+grep -qxF 'ECHO_GH_GUARDED_ACCOUNTS в api.env: задан, номеров: 1' <<< "$out" || fail "status: при повторе взята не последняя строка: $out"
+# api.env ссылка: status ее не читает
+mv "$ETC/api.env" "$T/real.env"; ln -s "$T/real.env" "$ETC/api.env"; out=$(status)
+grep -qxF 'ECHO_GH_GUARDED_ACCOUNTS в api.env: не задан' <<< "$out" || fail "status прочел api.env через ссылку: $out"
+rm -f "$ETC/api.env"
+printf 'OTHER=1\nECHO_GH_GUARDED_ACCOUNTS=\nECHO_GH_GUARDED_REPO_IDS= , \n' > "$ETC/api.env"; rm -f "$ETC/api-public.env"; out=$(status)
+for n in ECHO_GH_GUARDED_ACCOUNTS ECHO_GH_GUARDED_REPO_IDS ECHO_GH_PROTECTED_REPO_IDS; do
+  grep -qxF "$n в api.env: не задан" <<< "$out" || fail "status: пустое значение $n не «не задан»: $out"
+done
+# строки status проходят фильтр публичного журнала как есть, номера в старом виде NAME=значение нет
+red=$(printf '== несекретные настройки (режим)\nECHO_GH_GUARDED_REPO_IDS в api.env: задан, номеров: 2, неверных частей: 1\nECHO_GH_PROTECTED_REPO_IDS в api.env: задан, номеров: 1 (не действует: задан в api-public.env)\nECHO_GH_PROTECTED_REPO_IDS: задан, номеров: 3\nECHO_GH_GUARDED_ACCOUNTS в api.env: 12345\nECHO_GH_GUARDED_REPO_IDS=67890\nECHO_GH_GUARDED_REPO_IDS в api.env: задан, номеров: 2, 24680\nECHO_GH_PROTECTED_REPO_IDS: задан, номеров: 1 13579\n' | "$here/redact-status.sh")
+for want in 'ECHO_GH_GUARDED_REPO_IDS в api.env: задан, номеров: 2, неверных частей: 1' 'ECHO_GH_PROTECTED_REPO_IDS в api.env: задан, номеров: 1 (не действует: задан в api-public.env)' 'ECHO_GH_PROTECTED_REPO_IDS: задан, номеров: 3'; do
+  grep -qxF "$want" <<< "$red" || fail "redact-status скрыл строку status «$want»: $red"
+done
+grep -q '12345\|67890\|24680\|13579' <<< "$red" && fail "redact-status пропустил номер: $red"
 echo "echo-ctl sync-env: все проверки прошли"

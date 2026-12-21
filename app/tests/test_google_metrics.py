@@ -1,11 +1,10 @@
 """Числа Google в «Здоровье сайта» (Issue #335, решение 110): сборщик google_metrics и ответ GET /api/site/health.
 Google не вызывается: gateway и API подменены. Яндекс-источники записываются синтетическими числами."""
-import json
 import logging
 from datetime import timedelta
 
 import pytest
-from helpers import ORIGIN, TOKEN, sign_in, state_of
+from helpers import ORIGIN, TOKEN, sign_in, stable_text, state_of
 from sqlalchemy import select, text
 from sqlalchemy.exc import IntegrityError
 
@@ -33,6 +32,7 @@ def _index_gate_stub(monkeypatch):
     подменена, поэтому шаг калитки подменен пустым итогом (его проверяет tests/test_index_gate.py)."""
     from collections import Counter as _Counter
     monkeypatch.setattr("echo_api.index_gate.run", lambda *a, **k: _Counter())
+    monkeypatch.setattr("echo_api.repo_health.run", lambda *a, **k: _Counter())  # доступы к репозиторию (#824)
 
 
 
@@ -916,7 +916,7 @@ def test_generative_source_is_hidden_from_support_like_other_google_numbers(genv
     seen = hide_google_numbers(health(web)["google_genai"])
     assert (seen["status"], seen["reason"], seen["items"], seen["period"], seen["observed_at"], seen["note"]) == (
         "no_data", "support_hidden", [], None, None, None)
-    assert "90" not in json.dumps(seen)
+    assert "90" not in stable_text(seen)
 
 
 def test_catalog_keeps_generative_apart_from_search_numbers():

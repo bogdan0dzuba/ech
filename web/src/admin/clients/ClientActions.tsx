@@ -7,6 +7,7 @@ import BaselinePanel, { baselineBadge } from "../Baseline";
 import BriefPublicPanel from "../BriefPublic";
 import RepoFormatPanel from "../RepoFormat";
 import ServicePackagePanel from "../ServicePackage";
+import ServiceActivationPanel from "../ServiceActivation";
 import { SlugCell } from "../SlugCell";
 import StrategyTopicsPanel from "../StrategyTopics";
 import { TotpReauth } from "../Totp";
@@ -16,7 +17,7 @@ import { TotpReauth } from "../Totp";
  * исходный срез, тариф, облачный бриф, стратегия, формат статьи, slug. Каждое действие проверяет сервер на своем
  * маршруте (раздел «Клиенты», свежий вход, режим поддержки закрыт для /api/admin).
  */
-export default function ClientActions({ row, canRename, onChanged }: { row: AdminClient; canRename: boolean; onChanged: () => void }) {
+export default function ClientActions({ row, canRename, canManageFinance, canManageService, onChanged }: { row: AdminClient; canRename: boolean; canManageFinance: boolean; canManageService: boolean; onChanged: () => void }) {
   const api = useApi();
   const c = row;
   const [asking, setAsking] = useState(false);
@@ -27,7 +28,7 @@ export default function ClientActions({ row, canRename, onChanged }: { row: Admi
   const [pauseAsk, setPauseAsk] = useState(false);
   const [pauseReason, setPauseReason] = useState("");
   const [pauseBusy, setPauseBusy] = useState(false);
-  const [panel, setPanel] = useState<"brief" | "package" | "strategy" | "baseline" | "repo" | null>(null);
+  const [panel, setPanel] = useState<"brief" | "package" | "strategy" | "baseline" | "repo" | "activation" | null>(null);
   const [baselineNow, setBaselineNow] = useState<AdminClient["baseline"] | null>(null);
   const baseline = baselineNow ?? c.baseline;
   const bl = baselineBadge(baseline);
@@ -134,18 +135,28 @@ export default function ClientActions({ row, canRename, onChanged }: { row: Admi
         )}
       </div>
 
-      <div className="cl-action">
+      {canManageFinance && <div className="cl-action">
         <div>
           <b>Тариф</b>
           <p className="small muted">{c.plan ? `Назначен: ${c.plan.title}` : "Не назначен"}</p>
         </div>
         <button className="btn sm" onClick={() => setPanel("package")}>Тариф</button>
-      </div>
+      </div>}
+
+      {canManageService && (
+        <div className="cl-action">
+          <div>
+            <b>Автопубликация по тарифу</b>
+            <p className="small muted">Выбрать сайт и оплаченный пакет для ежедневных статей.</p>
+          </div>
+          <button className="btn sm" onClick={() => setPanel("activation")}>Настроить</button>
+        </div>
+      )}
 
       <div className="cl-action">
         <div>
           <b>Облачный бриф</b>
-          <p className="small muted">Текст, который получит автор статей, и журнал выгрузки.</p>
+          <p className="small muted">Текст о клиенте для автора статей. Здесь его одобряют.</p>
         </div>
         <button className="btn sm" onClick={() => setPanel("brief")}>Открыть</button>
       </div>
@@ -176,6 +187,7 @@ export default function ClientActions({ row, canRename, onChanged }: { row: Admi
         <SlugCell client={c} canRename={canRename} onRenamed={onChanged} />
       </div>
 
+      {panel === "activation" && <ServiceActivationPanel key={c.id} clientId={c.id} name={c.name} onClose={() => { setPanel(null); onChanged(); }} />}
       {panel === "brief" && <BriefPublicPanel key={c.id} clientId={c.id} name={c.name} onClose={() => setPanel(null)} />}
       {panel === "repo" && <RepoFormatPanel key={c.id} clientId={c.id} name={c.name} onClose={() => setPanel(null)} />}
       {panel === "package" && <ServicePackagePanel key={c.id} clientId={c.id} name={c.name} onClose={() => { setPanel(null); onChanged(); }} />}

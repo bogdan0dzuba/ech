@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { describe, expect, it } from "vitest";
 import type { Connection, Me, PublishConnection, WordPressAccess } from "./api/types";
 import { GA4_SCOPE, GSC_SCOPE } from "./google";
@@ -138,11 +139,11 @@ describe("шаги запуска: Google и «по желанию»", () => {
     expect(get(me, "ga4").state).toBe("todo");
     expect(get(me, "search_console").state).toBe("not_offered");
   });
-  it("выдан только GA4, предлагаются оба: шаг Search Console советует то, что попросит новое согласие, как карточка (решение 802)", () => {
-    // ресурс GA4 не выбран: новое согласие попросит только Search Console
+  it("выдан только GA4, предлагаются оба: шаг Search Console советует то, что попросит новое согласие, как карточка (решение владельца 19.12.2026)", () => {
+    // новое согласие просит оба права и без выбранного ресурса GA4
     const me: Me = { ...base, google_available: true, connections: [g({ scopes: [GA4_SCOPE] })], site };
-    expect(get(me, "search_console").note).toContain("отметьте это право");
-    // ресурс GA4 выбран: сервер попросит оба права
+    expect(get(me, "search_console").note).toContain("отметьте оба права");
+    // ресурс GA4 выбран: так же
     const both: Me = { ...me, site: { ...site, ga4_property_id: "123" } };
     expect(get(both, "search_console").note).toContain("отметьте оба права");
   });

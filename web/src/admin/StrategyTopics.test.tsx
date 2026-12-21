@@ -110,7 +110,7 @@ describe("Набор тем стратегии (админка)", () => {
     expect(((await screen.findByLabelText(/Причина исключения/)) as HTMLInputElement).value).toBe("по просьбе клиента");
     cleanup();
     open();
-    expect((await screen.findByTestId("month-cap")).textContent).toMatch(/нет данных: нет тарифа/);
+    expect((await screen.findByTestId("month-cap")).textContent).toMatch(/нет данных, нет тарифа/);
   });
 
   it("исключение: целое 1-60 и обязательная причина", async () => {
@@ -156,7 +156,7 @@ describe("Набор тем стратегии (админка)", () => {
   describe("шаги и ymyl плана (PR #833)", () => {
     const steps = [
       step("tariff", "done", { text: "12 статей в месяц по тарифу «Старт»." }),
-      step("brief", "current", { action: "open_brief", text: "Анкета заполнена: просмотрите и одобрите облачный бриф." }),
+      step("brief", "current", { action: "open_brief", text: "В облачном брифе найдены персональные данные: исправьте бриф." }),
       step("site", "pending", { who: "system" }),
     ];
 
@@ -175,7 +175,7 @@ describe("Набор тем стратегии (админка)", () => {
       ]);
       expect(list.querySelector('[aria-current="step"]')?.getAttribute("data-step")).toBe("brief");
       expect(screen.getByText("Сейчас: шаг brief")).toBeTruthy();
-      expect(list.textContent).toContain("Действует: Echo AI (админ).");
+      expect(list.textContent).toContain("Кто делает: команда Echo AI.");
       expect(list.querySelectorAll("button")).toHaveLength(1);
       fireEvent.click(screen.getByRole("button", { name: "Открыть бриф клиента" }));
       expect(openBrief).toHaveBeenCalled();
@@ -202,7 +202,7 @@ describe("Набор тем стратегии (админка)", () => {
         setClientStrategyYmyl: vi.fn().mockResolvedValue(view({ plan_topics: [{ ...plan[0], ymyl: "нет" }, plan[1]], steps: [step("ymyl", "done")] })),
       });
       expect(((await screen.findByLabelText("ymyl плана: кредит на мебель")) as HTMLSelectElement).value).toBe("финансы");
-      expect(screen.getByText(/блок «ymyl тем плана» ниже/)).toBeTruthy();
+      expect(screen.getByText(/блоке «Тематика ymyl тем плана» ниже/)).toBeTruthy();
       fireEvent.change(screen.getByLabelText("ymyl плана: кухонный уголок"), { target: { value: "нет" } });
       await waitFor(() => expect(api.setClientStrategyYmyl).toHaveBeenCalledWith("c1", "k1", "нет"));
       expect(await screen.findByText("ymyl темы сохранен.")).toBeTruthy();
@@ -225,7 +225,7 @@ describe("Набор тем стратегии (админка)", () => {
         setClientStrategyYmyl: vi.fn().mockResolvedValue(view({ plan_topics: [{ key: "k1", query: "кухонный уголок", ymyl: "медицина", ymyl_prev: null }] })),
       });
       expect((await screen.findByTestId("ymyl-prev")).textContent).toContain("По прежнему брифу: медицина");
-      expect(screen.getByText(/туда сама не уходит/)).toBeTruthy();
+      expect(screen.getByText(/правка туда сама не попадет/)).toBeTruthy();
       fireEvent.click(screen.getByRole("button", { name: "Подтвердить «медицина»" }));
       await waitFor(() => expect(api.setClientStrategyYmyl).toHaveBeenCalledWith("c1", "k1", "медицина"));
     });

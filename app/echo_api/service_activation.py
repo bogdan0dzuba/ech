@@ -48,7 +48,8 @@ def _accepted_kind(client: Client, pkg) -> bool:
 
 
 def _site(db: Session, client_id) -> Site | None:
-    return db.scalar(select(Site).where(Site.client_id == client_id))
+    """Свежая строка: адрес могли сменить, пока ждали блокировку клиента."""
+    return db.scalar(select(Site).where(Site.client_id == client_id).execution_options(populate_existing=True))
 
 
 def _bound(activation: ServiceActivation, site: Site) -> bool:

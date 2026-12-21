@@ -106,6 +106,17 @@ describe("список статей", () => {
     expect(await screen.findByText("Ждет вашего решения")).toBeTruthy();
     expect(screen.queryByText(/Статьи выходят на сайт автоматически/)).toBeNull();
   });
+  it.each([[true, 1], [false, 0]])("обещаем «без вашего согласия» только при явном отказе от автоматического выхода: %s", async (turned_off, n) => {
+    const me: Me = {
+      user: { id: "u", display_name: "Иван", yandex_login: "ivan", email: null, yandex_linked: true },
+      client: { id: "p", name: "Сайт", slug: "site" }, platform_role: "client",
+      admin_sections: [], connections: [], site: null, membership_role: "owner",
+    };
+    const api = { me: vi.fn().mockResolvedValue(me), getAutoAccept: vi.fn().mockResolvedValue({ enabled: false, turned_off }), listArticles: vi.fn().mockResolvedValue([a("a", "in_review", "Статья")]) };
+    render(<ApiProvider api={api as unknown as Api}><SessionProvider><MemoryRouter><Articles /></MemoryRouter></SessionProvider></ApiProvider>);
+    expect(await screen.findByText(/1 статья ждет вашего решения/)).toBeTruthy();
+    expect(screen.queryAllByText(/Без вашего согласия ничего не публикуется/)).toHaveLength(n);
+  });
   it("карточка результатов только у опубликованной статьи, загружается по запросу", async () => {
     const { getArticleCard, listPublished } = show([a("a1", "published", "Вышла"), a("a2", "in_review", "Ждет решения статья")]);
     await userEvent.selectOptions(await screen.findByLabelText("Статус статьи"), "all");

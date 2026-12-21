@@ -86,7 +86,7 @@ describe("блок «Нужно от вас»", () => {
 describe("шапка «Обзора»", () => {
   it("«все пройдены» только когда известно: шаги сделаны и статьи загружены без стоящих", () => {
     expect(headline(allDone, ready(), false)).toBe("Все обязательные шаги запуска пройдены.");
-    expect(headline(allDone, ready(art("approved", noAccess)), false)).toBe("Утвержденные статьи не выходят: 1.");
+    expect(headline(allDone, ready(art("approved", noAccess)), false)).toBe("Готовые статьи не выходят: 1.");
     expect(headline(allDone, { status: "failed" }, false)).toBe("Нет данных о статьях.");
     // Тильда: подключение к блогу еще настраиваем мы (решение 813): не «не выходят», не просим доступ
     const pending = ready(art("approved", { ready: false, kind: "tilda", reason: "server_pending" }));

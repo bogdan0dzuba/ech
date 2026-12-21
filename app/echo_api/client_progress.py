@@ -196,7 +196,8 @@ def _strategy(steps: dict) -> dict:
 
 def article_counts(db: Session, client_ids) -> dict:
     """{client_id: {"articles": {статус: число}, "pubs": {статус: число}}} по каналу site, без снятых статей. Пакетно:
-    два запроса на любое число клиентов. Нет строк: пустые счетчики (у клиента статей нет, это не «нет данных»)."""
+    два запроса на любое число клиентов и проверка режима у тех, у кого есть статьи на
+    рассмотрении. Нет строк: пустые счетчики (у клиента статей нет, это не «нет данных»)."""
     ids = list(client_ids)
     out = {cid: {"articles": Counter(), "pubs": Counter(), "needs_human": 0, "page_wait": 0} for cid in ids}
     page = and_(Publication.status == "awaiting", or_(*(Publication.target.startswith(p) for p in PAGE_WAIT_PREFIXES)))
@@ -263,7 +264,7 @@ def _published(counts: dict, paused: str | None = None) -> dict:
         return _step("published", False, "waiting_site_merge", "client",
                      "Статья отправлена на сайт клиента и ждет слияния или сборки на его стороне.")
     if p["pending"] or p["publishing"]:
-        return _step("published", False, "queued", "system", "Согласованная статья в очереди публикации.")
+        return _step("published", False, "queued", "system", "Статья в очереди публикации.")
     if a["approved"]:
         return _step("published", False, "approved_no_publication", "team",
                      "Согласованная статья есть, а публикации по ней нет: проверьте публикатор.")

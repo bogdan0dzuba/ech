@@ -1544,7 +1544,7 @@ export const scenarios = {
     await page.getByRole("heading", { name: /Как проверить вентиляцию склада/ }).waitFor();
     await page.getByRole("heading", { name: "Публикация статьи" }).waitFor();
     // Площадки нет (Issue #574): честное состояние и ссылка на шаг «Доступ», даты «Выйдет» нет
-    await page.getByText(/Статья утверждена, но не выйдет, пока нет доступа к сайту/).waitFor();
+    await page.getByText(/Статья готова, но не выйдет, пока нет доступа к сайту/).waitFor();
     check(await page.getByRole("link", { name: "Подключить доступ к сайту" }).isVisible(), "у статьи без площадки есть кнопка на шаг «Доступ»");
     check((await page.getByText(/Выйдет:/).count()) === 0, "без площадки дата «Выйдет» не показывается");
     await noOverflow("карточка согласованной статьи");

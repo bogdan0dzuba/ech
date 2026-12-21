@@ -7,7 +7,7 @@ import { isOwner } from "../roles";
 import { errorText } from "../errors";
 import { articleSiteNote } from "../repoAccess";
 import { Badge, Banner, EmptyState, ErrorState, fmtDate, LoadingBlock, PageHead, plural, useAsync } from "../ui/kit";
-import { articleBadge, articleDateCaption, AUTO_ACCEPT_BADGE, needsDecision } from "../ui/status";
+import { articleDateCaption, needsDecision, releaseStatus, workBadge } from "../ui/status";
 import "../styles/articles.css";
 import { BlogStatusLine } from "./BlogConnect";
 import { heldArticle } from "./articles/heldArticle";
@@ -23,7 +23,7 @@ const FILTERS: { id: Filter; label: string; match: (a: ArticleSummary) => boolea
 
 const caption = (a: ArticleSummary) =>
   (a.status === "awaiting_merge" || a.status === "awaiting_page" || a.site_state?.kind === "published_note" ? articleSiteNote(a.site_state) : null) ??
-  articleDateCaption(a.status, a.publish_at, fmtDate, a.publish_target) ??
+  articleDateCaption(releaseStatus(a), a.publish_at, fmtDate, a.publish_target) ??
   `Обновлена: ${fmtDate(a.updated_at)}`;
 
 const draftStatus = (s: ArticleStatus) => ["draft", "in_review", "revision_requested"].includes(s);
@@ -71,7 +71,7 @@ function AutoAccept({ canDecide, onOff }: { canDecide: boolean; onOff: () => voi
 export default function Articles() {
   const api = useApi();
   const q = useAsync(() => api.listArticles(), [api]);
-  const auto = useAsync(() => api.getAutoAccept().catch(() => ({ enabled: false })), [api]);
+  const auto = useAsync(() => api.getAutoAccept().catch(() => null), [api]);
   const session = useSessionOptional();
   const [params] = useSearchParams();
   const drafts = params.get("section") === "drafts";
@@ -84,7 +84,8 @@ export default function Articles() {
   const waiting = items.filter(needsDecision).length;
   const hold = session?.state.status === "ready" ? promotionHold(session.state.me) : null;
   const canDecide = session?.state.status === "ready" && isOwner(session.state.me) && !session.state.me.support;
-  const autoOn = auto.status === "ready" && auto.data.enabled;
+  const autoOn = auto.status === "ready" && auto.data?.enabled === true;
+  const turnedOff = auto.status === "ready" && auto.data?.turned_off === true;
   const selected = filter ?? (waiting && !hold ? "review" : "all");
   const f = FILTERS.find((x) => x.id === selected)!;
   const shown = items.filter((a) => drafts ? draftStatus(a.status) : f.match(a));
@@ -98,7 +99,7 @@ export default function Articles() {
     }[hold]
     : waiting > 0
         ? canDecide
-          ? `${plural(waiting, "статья ждет", "статьи ждут", "статей ждут")} вашего решения.${autoOn ? "" : " Без вашего согласия ничего не публикуется."}`
+          ? `${plural(waiting, "статья ждет", "статьи ждут", "статей ждут")} вашего решения.${turnedOff ? " Без вашего согласия ничего не публикуется." : ""}`
           : `${plural(waiting, "статья", "статьи", "статей")} на согласовании у владельца проекта.`
         : autoOn ? "Здесь видны статьи, которые готовятся к выходу."
         : canDecide ? "Вы утверждаете статью, потом она выходит по расписанию." : "Здесь видны статьи и их статусы.";
@@ -119,7 +120,7 @@ export default function Articles() {
           <ul className="arows">
             {shown.map((a) => {
               const saved = hold ? heldArticle(a) : null;
-              const st = a.auto_accept ? AUTO_ACCEPT_BADGE : !canDecide && a.status === "in_review" ? heldArticle(a).badge : saved?.badge ?? articleBadge(a.status, a.publish_target);
+              const st = saved?.badge ?? (!canDecide && needsDecision(a) ? heldArticle(a).badge : workBadge(a));
               return (
                 <li key={a.id} className="arow">
                   <div className="wrow">

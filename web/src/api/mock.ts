@@ -3308,11 +3308,11 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
     },
     async getAutoAccept() {
       need();
-      return { enabled: false }; // в демо владелец согласует статьи сам: видны все действия
+      return { enabled: false, turned_off: true }; // в демо владелец согласует статьи сам: видны все действия
     },
     async turnOffAutoAccept() {
       need();
-      return { enabled: false };
+      return { enabled: false, turned_off: true };
     },
     async getArticle(id) {
       need();

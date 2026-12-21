@@ -610,6 +610,11 @@ export interface ArticleSummary {
   /** Статья на рассмотрении выйдет без решения клиента: включено автоматическое принятие. Нет поля: решение нужно. */
   auto_accept?: boolean;
 }
+/** enabled: статьи выходят без решения клиента. turned_off: режим выключен явно, сам он не включится. */
+export interface AutoAccept {
+  enabled: boolean;
+  turned_off: boolean;
+}
 export type ArticleSiteState =
   | { kind: "awaiting"; merged: boolean | null; pr_url: string | null }
   // страница не открылась; place: блог на Тильде (по умолчанию) или на поддомене; mismatch: открылась, но текст не тот; stuck: решает команда (Тильда 6 часов, поддомен 48 часов)
@@ -3728,8 +3733,8 @@ export interface Api {
   approveBriefPublic(sha: string): Promise<BriefPublic>;
   listArticles(): Promise<ArticleSummary[]>;
   /** Принимаются ли статьи проекта автоматически; выключить может владелец, включает обратно команда Echo AI. */
-  getAutoAccept(): Promise<{ enabled: boolean }>;
-  turnOffAutoAccept(): Promise<{ enabled: boolean }>;
+  getAutoAccept(): Promise<AutoAccept>;
+  turnOffAutoAccept(): Promise<AutoAccept>;
   getArticle(id: string): Promise<ArticleDetail>;
   /** Файл картинки версии статьи (Issue #806): с выбранным проектом вкладки, поэтому не адрес для img. */
   getArticleMedia(id: string, name: string): Promise<Blob>;

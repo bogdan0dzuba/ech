@@ -1,11 +1,13 @@
 """Автоматическое принятие статей включено по умолчанию: порядок событий, выключение, внутренние проекты, кабинет."""
 import itertools
+import threading
+import time
 from datetime import date, timedelta
 
 import pytest
 from helpers import ORIGIN, sign_in
 from notify_support import HEADERS, client_of
-from sqlalchemy import select
+from sqlalchemy import select, text
 from test_admin_ai_keys import staff_user
 from test_articles_api import add_article
 from test_publisher import T0, FakeChannel, FakeClock, Platform, Source, imp, make_client, pub, publisher
@@ -15,13 +17,15 @@ from test_work_access import pay
 from echo_api import client_progress
 from echo_api import service_activation as sa
 from echo_api import service_package as sp
-from echo_api.models import Article, Client, PlatformAuditLog, Publication, Site
+from echo_api.database import session_factory
+from echo_api.models import Article, AuditLog, Client, PlatformAuditLog, Publication, Site
 from echo_api.notify import digest
-from echo_api.publishing import service_publication
+from echo_api.publishing import content, service_publication
 
 DAY = T0.date()
 START, END = date(2026, 12, 1), date(2026, 12, 31)
 H = {"Origin": ORIGIN}
+OFF = {"enabled": False, "turned_off": True}
 
 
 @pytest.fixture(autouse=True)
@@ -250,11 +254,11 @@ def test_cabinet_does_not_ask_client_and_client_can_take_over(owner, db, monkeyp
         monkeypatch.setattr(module, "now", lambda: T0)
     assert web.get("/api/articles").json()[0]["auto_accept"] is True
     assert web.get("/api/articles/" + aid).json()["auto_accept"] is True
-    assert web.get("/api/articles/auto-accept").json() == {"enabled": True}
+    assert web.get("/api/articles/auto-accept").json() == {"enabled": True, "turned_off": False}
     assert asked() == (False, 0, 1, {"automatic": 1})
     assert web.put("/api/articles/auto-accept", json={"enabled": True}, headers=HEADERS).status_code == 422
-    assert web.put("/api/articles/auto-accept", json={"enabled": False}, headers=HEADERS).json() == {"enabled": False}
-    assert web.get("/api/articles/auto-accept").json() == {"enabled": False}
+    assert web.put("/api/articles/auto-accept", json={"enabled": False}, headers=HEADERS).json() == OFF
+    assert web.get("/api/articles/auto-accept").json() == OFF
     assert web.get("/api/articles").json()[0]["auto_accept"] is False
     assert asked() == (True, 1, 0, {"in_review": 1})
     log = db.scalars(select(PlatformAuditLog).where(PlatformAuditLog.action == "service.activation")).all()
@@ -264,7 +268,6 @@ def test_cabinet_does_not_ask_client_and_client_can_take_over(owner, db, monkeyp
 def test_revised_version_waits_for_client(owner, db):
     web, client = owner
     aid = add_article(db, client)
-    from echo_api.publishing import content
     assert content.request_revision(db, client.id, aid, "Уточнить", user_id=None, role="client", now=T0)
     add_article(db, client, html="<p>Исправлено</p>")
     db.commit()
@@ -273,9 +276,167 @@ def test_revised_version_waits_for_client(owner, db):
 
 
 def test_only_project_owner_turns_mode_off(owner, db):
-    from sqlalchemy import text
     web, client = owner
     db.execute(text("UPDATE membership SET role = 'member'"))
     db.commit()
     assert web.put("/api/articles/auto-accept", json={"enabled": False}, headers=HEADERS).status_code == 403
     assert db.get(sa.ServiceActivation, client.id) is None
+
+
+def waiting_for_lock(db):
+    """Другое соединение этой базы ждет блокировку."""
+    for _ in range(200):
+        db.rollback()
+        if db.scalar(text("SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() "
+                          "AND wait_event_type = 'Lock'")):
+            return True
+        time.sleep(0.05)
+    return False
+
+
+@pytest.mark.parametrize("change", ["address", "off"])
+def test_change_during_first_acceptance_is_respected(db, change):
+    """Публикатор уже выбрал статью, а адрес сайта меняют или режим выключают в открытой транзакции."""
+    client, pkg, site = project(db)
+    cid, site_id, aid = client.id, site.id, imp(db, client.id).article_id
+    platform, other = Platform(), session_factory()()
+    try:
+        if change == "off":
+            content.lock_client(other, cid)
+        other.scalar(select(Client.id).where(Client.id == cid).with_for_update())
+        fresh = other.get(Site, site_id)
+        if change == "address":
+            fresh.url = "https://new.example"
+            sa.on_site_changed(other, cid, None, "client")
+        else:
+            sa.save(other, None, cid, fresh, sp.open_package(other, cid), False)
+        other.flush()
+        worker = threading.Thread(target=run, args=(platform,))
+        worker.start()
+        waited = waiting_for_lock(db)
+        other.commit()
+        worker.join(30)
+    finally:
+        other.close()
+    assert waited and not worker.is_alive() and platform.calls == 0
+    db.expire_all()
+    assert db.get(Article, aid).status == "in_review" and not sa.allowed(db, cid, site_id, DAY)
+    row = db.get(sa.ServiceActivation, cid)
+    assert row is None if change == "address" else row.enabled is False
+
+
+def test_client_choice_before_payment_is_kept(web, gw, db):
+    sign_in(web)
+    client = client_of(db, "ivan")
+    url = "/api/articles/auto-accept"
+
+    def off():
+        return web.put(url, json={"enabled": False}, headers=HEADERS)
+
+    assert (off().status_code, off().json()["error"]) == (409, "auto_accept_unavailable")
+    db.add(Site(client_id=client.id, url="https://ivan.example"))
+    db.commit()
+    assert off().status_code == 409
+    make_pkg(db, client, START, apm=30, term=1)
+    add_article(db, client)
+    assert web.get(url).json() == {"enabled": False, "turned_off": False}
+    assert off().json() == OFF and off().json() == OFF
+    pay(db, client)
+    assert web.get(url).json() == OFF and service_publication.automatic_ids(db, client.id, T0) == set()
+    log = db.scalars(select(PlatformAuditLog).where(PlatformAuditLog.action == "service.activation")).all()
+    assert len(log) == 1  # повтор ничего не пишет
+
+
+def test_site_filled_by_client_keeps_decision(owner, db, monkeypatch):
+    """Статьи ставит на сайт сам клиент: система их не выпустит, поэтому решение остается за ним."""
+    from echo_api import articles_routes
+    monkeypatch.setattr(articles_routes, "now", lambda: T0)
+    web, client = owner
+    add_article(db, client)
+    item = web.get("/api/articles").json()[0]
+    assert item["auto_accept"] and item["publish_target"]["ready"] is False  # чего не хватает для выхода, видно сразу
+    site = db.scalar(select(Site).where(Site.client_id == client.id))
+    site.blog_place, site.blog_url = "path", "https://ivan.example/blog"
+    db.commit()
+    item = web.get("/api/articles").json()[0]
+    assert (item["auto_accept"], item["publish_target"]) == (False, None)
+    assert web.get("/api/articles/auto-accept").json() == {"enabled": False, "turned_off": False}
+
+
+@pytest.mark.parametrize("event", service_publication.DECIDED)
+def test_any_earlier_decision_keeps_version_for_client(owner, db, event):
+    _, client = owner
+    aid = add_article(db, client)
+    assert service_publication.automatic_ids(db, client.id, T0) == {aid}
+    content.audit(db, client.id, event, role="system", object_id=aid, now=T0)
+    db.commit()
+    assert service_publication.automatic_ids(db, client.id, T0) == set()
+
+
+@pytest.mark.parametrize("broken", ["sha", "merge_sha", "role", "source", "withdrawn", "approved_sha256"])
+def test_only_proven_first_import_is_accepted(owner, db, broken):
+    _, client = owner
+    aid = add_article(db, client)
+    art = db.get(Article, aid)
+    log = db.scalar(select(AuditLog).where(AuditLog.action == "article_imported", AuditLog.object_id == str(aid)))
+    if broken in ("sha", "merge_sha"):
+        log.detail = {**log.detail, broken: "0" * len(log.detail[broken])}
+    elif broken == "role":
+        log.actor_role = "admin"
+    elif broken == "source":
+        art.source = "api"
+    elif broken == "withdrawn":
+        art.withdrawn_at = T0
+    else:
+        art.approved_sha256 = art.content_sha256
+    db.commit()
+    assert service_publication.automatic_ids(db, client.id, T0) == set()
+
+
+def test_projects_do_not_affect_each_other(db):
+    first, _, _ = project(db)
+    second, _, site = project(db, slug="okna")
+    one, two = imp(db, first.id).article_id, imp(db, second.id).article_id
+    assert service_publication.automatic_ids(db, first.id, T0) == {one}
+    sa.on_site_changed(db, first.id, None, "client")
+    content.audit(db, first.id, "article_rejected", role="client", object_id=two, now=T0)  # чужая запись о статье
+    db.commit()
+    assert service_publication.automatic_ids(db, first.id, T0) == set()
+    assert service_publication.automatic_ids(db, second.id, T0) == {two}
+    assert sa.allowed(db, second.id, site.id, DAY)
+    empty = db.get(Client, make_client(db, slug="empty", site="https://empty.ru"))
+    sa.on_site_changed(db, empty.id, None, "client")
+    db.commit()
+    assert not sa._address_changed(db, empty.id)  # статьи есть только у соседей
+
+
+def test_payment_end_after_acceptance_keeps_mode_but_stops_release(db):
+    """Режим остается включенным и ждет оплаты: клиента решение не спрашиваем, без оплаты статья не выходит."""
+    from echo_api.finance.models import ClientPayment
+    client, _, _ = project(db)
+    imp(db, client.id, slug="first")
+    platform, _ = run()
+    second = imp(db, client.id, slug="second").article_id
+    payment = db.scalar(select(ClientPayment))
+    payment.voided_at, payment.void_reason = T0, "ошибка"
+    db.commit()
+    run(platform, T0 + timedelta(days=2))
+    assert platform.calls == 1 and service_publication.automatic_ids(db, client.id, T0) == {second}
+
+
+def test_staff_cannot_confirm_new_address_by_repeat_or_new_package(db, gw):
+    client, pkg, site = project(db)
+    sa.remember(db, client.id)
+    site.url = "https://new.example"
+    db.commit()
+    helper = staff_user(gw, db, sections=("service_packages",))
+    mode, package = urls(client)
+    body = {"site_id": str(site.id), "site_url": site.url, "package_id": str(pkg.id), "enabled": True}
+    r = helper.put(mode, json=body, headers=H)
+    assert (r.status_code, r.json()["error"]) == (409, "site_changed")
+    r = helper.put(package, headers=H, json={
+        "plan_id": str(plan_of(db).id), "started_on": START.isoformat(), "expected_package_id": str(pkg.id),
+        "auto_publish": {"site_id": str(site.id), "site_url": site.url}})
+    assert (r.status_code, r.json()["error"]) == (409, "site_changed")
+    db.expire_all()
+    assert sp.open_package(db, client.id).id == pkg.id and not sa.enabled(db, client.id, DAY)

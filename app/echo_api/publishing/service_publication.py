@@ -7,9 +7,10 @@ from zoneinfo import ZoneInfo
 from sqlalchemy import String, and_, cast, select
 
 from echo_api import service_activation
-from echo_api.models import Article, AuditLog, Site
+from echo_api.models import Article, AuditLog, Client, Site
 
 from . import content
+from .live import site_target
 
 MSK = ZoneInfo("Europe/Moscow")
 ACTION = "article_service_approved"
@@ -51,10 +52,15 @@ def acceptable():
         imported.correlate(Article).exists(), ~decided.correlate(Article).exists())
 
 
+def releases(db, client_id, now: datetime) -> bool:
+    """Выходят ли статьи сами, для кабинета. Если на сайт их ставит сам клиент, решение по статье остается за ним."""
+    return enabled(db, client_id, now) and site_target(db, client_id)["reason"] != "manual_section"
+
+
 def automatic_ids(db, client_id, now: datetime) -> set:
     """Статьи на рассмотрении, которые выйдут без решения клиента: для кабинета, сводки и учета пакета."""
     ids = set(db.scalars(select(Article.id).where(Article.client_id == client_id, acceptable())))
-    return ids if ids and enabled(db, client_id, now) else set()
+    return ids if ids and releases(db, client_id, now) else set()
 
 
 def _event(db, art, action, field):
@@ -114,6 +120,8 @@ def authorized(db, art, now: datetime) -> bool:
 
 def approve(db, art, now: datetime) -> bool:
     """Вызывается под блокировкой клиента. Решения клиента и варианты каналов не меняются."""
+    # смена адреса сайта держит строку клиента: ждем ее до проверки, иначе новый адрес запомнился бы без сверки
+    db.scalar(select(Client.id).where(Client.id == art.client_id).with_for_update(read=True))
     if not site_allowed(db, art.client_id, now):
         return False
     if db.scalar(select(Article.id).where(Article.id == art.id, acceptable())) is None:

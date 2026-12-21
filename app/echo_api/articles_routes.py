@@ -280,7 +280,7 @@ def _summary(art: Article, site: Publication | None, target: dict | None = None,
         "updated_at": art.updated_at.isoformat(),
         # Есть ли куда выйти: только у утвержденной и запланированной статьи, у остальных площадка не важна (Issue #574)
         # Ручная строка сайта (mode manual): автоматика ее не берет, «выдайте доступ» было бы ложью, поэтому null
-        "publish_target": None if manual or status not in ("approved", "scheduled") else target,
+        "publish_target": None if manual or not (automatic or status in ("approved", "scheduled")) else target,
         "site_state": _site_state(site, repo),
         # выйдет без решения клиента (решение DECISION): режим включен, а по версии еще не было решений и правок
         "auto_accept": automatic,
@@ -347,18 +347,26 @@ def list_articles(cur: Current = Depends(current), db: Session = Depends(get_db)
         .where(Article.client_id == cur.client.id)
         .order_by(Article.updated_at.desc(), Article.id)
     ).all()
-    # один раз на клиента, и только если есть утвержденная статья
-    target = site_target(db, cur.client.id) if any(a.status == "approved" for a, _ in rows) else None
     repo = _repo_name(db, cur.client.id) if any(p is not None and p.status == "awaiting" for _, p in rows) else None
     auto = (service_publication.automatic_ids(db, cur.client.id, now())
             if any(a.status == "in_review" for a, _ in rows) else set())
+    # один раз на клиента, и только если есть статья, которой предстоит выйти
+    target = site_target(db, cur.client.id) if auto or any(a.status == "approved" for a, _ in rows) else None
     return [_summary(a, p, target, repo, a.id in auto) for a, p in rows]
+
+
+def _auto_accept(db: Session, client_id) -> dict:
+    """turned_off: режим выключен явно, без клиента статьи не выйдут.
+    Оба false: не хватает условий, сейчас решает клиент."""
+    row = db.get(service_activation.ServiceActivation, client_id, populate_existing=True)
+    return {"enabled": service_publication.releases(db, client_id, now()),
+            "turned_off": row is not None and not row.enabled}
 
 
 @router.get("/auto-accept")
 def get_auto_accept(cur: Current = Depends(current), db: Session = Depends(get_db)):
     """Принимаются ли статьи проекта автоматически (решение DECISION)."""
-    return {"enabled": service_activation.enabled(db, cur.client.id, service_package.today())}
+    return _auto_accept(db, cur.client.id)
 
 
 class AutoAccept(BaseModel):
@@ -372,12 +380,15 @@ def turn_off_auto_accept(body: AutoAccept, cur: Current = Depends(owner), db: Se
     выключить режим мог и он. Уже начатую отправку это не отменяет."""
     content.lock_client(db, cur.client.id)
     db.scalar(select(Client.id).where(Client.id == cur.client.id).with_for_update())
-    if service_activation.enabled(db, cur.client.id, service_package.today()):
+    if not _auto_accept(db, cur.client.id)["turned_off"]:
+        # выключение сохраняем и тогда, когда режим еще ждет оплаты: иначе он включился бы вопреки ответу клиента
         site = db.scalar(select(Site).where(Site.client_id == cur.client.id))
-        service_activation.save(db, cur.user, cur.client.id, site, service_package.open_package(db, cur.client.id),
-                                False, by_client=True)
+        pkg = service_package.open_package(db, cur.client.id)
+        if site is None or pkg is None:
+            return _error("auto_accept_unavailable", 409)
+        service_activation.save(db, cur.user, cur.client.id, site, pkg, False, by_client=True)
         db.commit()
-    return {"enabled": False}
+    return _auto_accept(db, cur.client.id)
 
 
 @router.get("/{article_id}")

@@ -87,6 +87,8 @@ def _status(db, cur, domain):
         reason = step["reason"] if state == step["status"] else None
         if provider == "yandex" and state == "connected":
             reason = "unproven" if access_providers.unproven(db, conn, site) else None  # сайт могли уже добавить
+        elif state == "connected" and not conn.delegated_domain:
+            reason = None  # сотрудник подключил сервис сам, предупреждение о ссылке устарело
         out[provider], out["reasons"][provider] = state, reason
     return out
 

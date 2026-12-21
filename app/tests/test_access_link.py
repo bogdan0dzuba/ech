@@ -616,15 +616,19 @@ def probe(db, headers, **blocks):
         client_id=cid(headers), host=HOST, result=view, result_at=now()))
 
 
+@pytest.mark.parametrize("added", [False, True])
 @pytest.mark.parametrize("installed", [False, True])
-def test_typed_address_is_not_a_proof(web, staff, phone, ya, goo, gw, db, installed):
-    """Посторонний завел у себя счетчик и GA4 с адресом сайта клиента: прежний выбор и аккаунт остаются."""
+def test_typed_address_is_not_a_proof(web, staff, phone, ya, goo, gw, db, installed, added):
+    """Посторонний завел у себя счетчик и GA4 с адресом сайта клиента, а сайт добавил в Вебмастер и Search Console без
+    подтверждения (номер у них составлен из адреса и тот же, что выбран): прежний выбор и аккаунт остаются."""
     token = issue(web, staff)
     assert give(phone, token) == OK and give(phone, token, "google") == OK
     if installed:
         probe(db, staff, counters=["11"])
     change(db, update(Connection).values(status="needs_action", reason="refresh_rejected"))
-    gw.info, ya.hosts, goo.sites = y.YandexUser("666", "x", "X"), [], []
+    gw.info = y.YandexUser("666", "x", "X")
+    ya.hosts = [{**ya.hosts[0], "verified": False}] if added else []
+    goo.sites = [{**goo.sites[0], "verified": False}] if added else []
     ya.counters, goo.props = typed()
     token = issue(web, staff)
     assert give(phone, token, create=True) == SAVED and give(phone, token, "google") == SAVED
@@ -639,6 +643,31 @@ def test_typed_address_is_not_a_proof(web, staff, phone, ya, goo, gw, db, instal
     row = site(db, staff)
     assert (row.metrika_counter_id, row.webmaster_host_id, row.gsc_site_url, row.ga4_property_id) == (
         666, None, None, "666")
+
+
+def test_chosen_counter_and_ga4_are_a_proof(web, staff, phone, ya, goo, gw, db):
+    """Номер счетчика и ресурса GA4 выдает сервис: другой сотрудник клиента с доступом к ним возвращает подключение."""
+    token = issue(web, staff)
+    assert give(phone, token) == OK and give(phone, token, "google") == OK
+    change(db, update(Connection).values(status="needs_action", reason="refresh_rejected"))
+    gw.info, ya.hosts, goo.sites = y.YandexUser("777", "new", "Новый"), [], []
+    token = issue(web, staff)
+    assert give(phone, token) == OK and give(phone, token, "google") == OK
+    assert conn(db, staff).provider_uid == "777"
+    row = site(db, staff)
+    assert (row.metrika_counter_id, row.ga4_property_id) == (11, "111")
+
+
+def test_own_connection_has_no_link_warning(web, staff, phone, ya, goo, db):
+    """После ссылки сотрудник подключил сервисы сам: предупреждение относилось к прежнему аккаунту."""
+    ya.hosts, goo.sites = [], []
+    ya.counters, goo.props = typed()
+    token = issue(web, staff)
+    assert give(phone, token) == UNPROVEN and give(phone, token, "google") == UNPROVEN
+    for provider in invites.PROVIDERS:
+        connections.save_tokens(db, cid(staff), None, "", y.Tokens("own", "own-r", 9999999999, None), provider=provider)
+    assert status(web, staff)["reasons"] == {"yandex": None, "google": None}
+    assert web.get("/api/site/webmaster", headers=staff).json().get("unproven") is None
 
 
 def test_first_unproven_access_warns_until_the_site_is_added(web, staff, phone, ya, goo, db):

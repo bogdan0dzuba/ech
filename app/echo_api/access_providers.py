@@ -162,10 +162,12 @@ def _choice(name, values, installed):
 def _proven(db, found, site, values):
     """Аккаунт имеет отношение к самому сайту. Адрес счетчика и потока GA4 владелец аккаунта пишет сам, поэтому они
     ничего не доказывают. Доказывают права на сайт (Вебмастер, Search Console), ресурс, код которого стоит на сайте,
-    и ресурс, который уже выбран в проекте."""
+    и счетчик или ресурс GA4, который уже выбран в проекте. Выбранные сайт Вебмастера и свойство Search Console без
+    прав не доказательство: их номер составлен из адреса и одинаков у всех, кто добавил сайт к себе."""
     if values.get("webmaster_host_id") or values.get("gsc_site_url"):
         return True
-    if any(getattr(site, name) in {i[_KEYS[name]] for i in items or ()} for name, items in found.lists.items()):
+    if any(getattr(site, name) in {i[_KEYS[name]] for i in found.lists.get(name) or ()}
+           for name in ("metrika_counter_id", "ga4_property_id")):
         return True
     counters = match.probe_counter_ids(db, site.client_id, site.url)
     if any(str(v) in counters for v in values.get("metrika_counter_id", ())):

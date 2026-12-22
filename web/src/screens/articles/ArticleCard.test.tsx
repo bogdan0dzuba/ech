@@ -4,6 +4,7 @@ import { MemoryRouter } from "react-router-dom";
 import { describe, expect, it, vi } from "vitest";
 import { ApiProvider } from "../../api/context";
 import type { Api, ArticleCard as Card } from "../../api/types";
+import { SessionProvider } from "../../auth/session";
 import ArticleCard from "./ArticleCard";
 import { block, card, cardItem } from "./cardFixture";
 import { reading } from "./readingFixture";
@@ -18,9 +19,25 @@ function show(c: Card | Error) {
   );
   return getArticleCard;
 }
+/** Карточка внутри настоящего сеанса с этой ролью. */
+function showAs(platform_role: string) {
+  const api = { me: vi.fn().mockResolvedValue({ user: { id: "u" }, client: { id: "c" }, platform_role, membership_role: "owner", connections: [], admin_sections: [], site: null }), getArticleCard: vi.fn().mockResolvedValue(card()), getArticleReading: vi.fn().mockResolvedValue(reading({ status: "no_data", reason: "not_collected_yet", weeks: [] })) };
+  render(<ApiProvider api={api as unknown as Api}><SessionProvider><MemoryRouter><ArticleCard articleId="a1" /></MemoryRouter></SessionProvider></ApiProvider>);
+}
 const region = (name: string) => screen.getByRole("region", { name });
 
 describe("карточка статьи", () => {
+  it("«Что можно улучшить» и «После улучшений» видит команда, клиент нет", async () => {
+    showAs("admin");
+    expect(await screen.findByRole("region", { name: "Что можно улучшить" })).toBeTruthy();
+    expect(region("После улучшений")).toBeTruthy();
+    document.body.innerHTML = "";
+    showAs("client");
+    await screen.findByRole("region", { name: "Что менялось" });
+    expect(screen.queryByRole("region", { name: "Что можно улучшить" })).toBeNull();
+    expect(screen.queryByRole("region", { name: "После улучшений" })).toBeNull();
+  });
+
   it("шапка: дата выхода, площадка, возраст, ссылки на сайт и на текст", async () => {
     const get = show(card());
     await screen.findByRole("region", { name: "В поиске: показы и переходы" });

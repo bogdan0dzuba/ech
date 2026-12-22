@@ -125,6 +125,19 @@ describe("сводка Главной (решение 880)", () => {
     expect(tile(w, "published").why?.text).toMatch(/Дата начала работы/);
   });
 
+  it("правки сайта не включены или недоступны: клиенту плитки «Улучшено статей» нет, команде есть; с числом и при сбое видят все", () => {
+    const ids = (improved: Partial<ReturnType<typeof base>["work"]["improved"]>, team: boolean) => {
+      const r = base();
+      return workTiles({ ...r, work: { ...r.work, improved: { ...r.work.improved, ...improved } } }, true, team).map((t) => t.id);
+    };
+    for (const reason of ["not_enabled", "not_available"]) {
+      expect(ids({ status: "no_data", reason }, false)).not.toContain("improved");
+      expect(ids({ status: "no_data", reason }, true)).toContain("improved");
+    }
+    expect(ids({ status: "no_data", reason: "failed" }, false)).toContain("improved");
+    expect(ids({ status: "ok", reason: null, period: 2 }, false)).toContain("improved");
+  });
+
   it("Google без подключения: плиток Google нет вовсе; подключен: число из N", () => {
     const r = base();
     expect(workTiles(r, false).map((t) => t.id)).not.toContain("in_search_google");

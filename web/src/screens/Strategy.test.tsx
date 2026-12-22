@@ -173,6 +173,16 @@ describe("Стратегия продвижения", () => {
       expect(screen.getAllByRole("button", { name: "Отклонить" }).length).toBeGreaterThan(0); // лишнюю тему по-прежнему можно убрать
     });
 
+    it("собирать план клиенту не предлагаем, сотруднику да", async () => {
+      show(auto({ strategy: null }));
+      await screen.findByText(/Соберем ее сами, когда будут готовы темы/);
+      expect(document.body.textContent).not.toMatch(/Собрать стратегию|Собрать заново/);
+      document.body.innerHTML = "";
+      show(auto({ strategy: null }), "owner", "admin");
+      expect(await screen.findByRole("button", { name: "Собрать стратегию" })).toBeTruthy();
+      expect(document.body.textContent).toContain("Можно не ждать и нажать «Собрать стратегию».");
+    });
+
     it("согласованная системой версия подписана, согласованная владельцем нет", async () => {
       const done = (approved_by_system: boolean) => ({ ...state().strategy!, approved: true, approved_at: "2026-12-15T11:00:00Z", approved_by_system });
       show(auto({ strategy: done(true) }));

@@ -515,6 +515,7 @@ describe("«Подключения» глазами сотрудника (Issue 
 
   it("с подключенным Яндексом первым стоит список; у клиента порядок прежний", async () => {
     await show(staff, "/connect", days);
+    days.getMetricPeriods.mockClear();
     expect(order()[0]).toMatch(/^Подключено/);
     expect(screen.queryByText(/Основные пароли мы не просим/)).toBeNull();
     document.body.innerHTML = "";
@@ -522,6 +523,21 @@ describe("«Подключения» глазами сотрудника (Issue 
     expect(order()[0]).toMatch(/Подключ/);
     expect(screen.getByText(/Основные пароли мы не просим/)).toBeTruthy();
     expect(document.querySelector("details.cx-days")).toBeNull();
+    expect(days.getMetricPeriods).not.toHaveBeenCalled();
+    expect(order()).not.toContain("Запросить доступы у клиента");
+    expect(order()).not.toContain("Данные по дням");
+  });
+
+  it("клиент видит карточку ссылки, только если доступ выдан по ней или к ней ведет плашка", async () => {
+    const client: Me = { ...staff, platform_role: "client" };
+    await show({ ...client, connections: [{ ...ya, delegated: true }] });
+    expect(order()).toContain("Запросить доступы у клиента");
+    document.body.innerHTML = "";
+    await show({ ...client, connections: [ya] }, "/connect#access-invite");
+    expect(order()).toContain("Запросить доступы у клиента");
+    document.body.innerHTML = "";
+    await show({ ...client, connections: [ya] });
+    expect(order()).not.toContain("Запросить доступы у клиента");
   });
 });
 

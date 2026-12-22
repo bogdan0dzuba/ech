@@ -37,11 +37,13 @@ CODES = {
     "no_topics": "в наборе нет тем",
     "too_many": "тем больше %d" % st.MAX_TOPICS,
     "too_large": "набор больше %d КБ" % (st.MAX_BYTES // 1024),
-    "bad_topic": "неверная тема: разрешены только cluster, query, intent, asset, reason, demand",
+    "bad_topic": "неверная тема: разрешены только cluster, query, intent, asset, reason, demand, pages",
     "bad_intent": "намерение должно быть одним из: %s" % ", ".join(st.INTENTS),
     "required": "поле обязательно",
     "too_long": "поле длиннее допустимого",
     "bad_demand": "неверный спрос",
+    "bad_pages": "pages это список до %d полных адресов страниц сайта (http или https, до %d знаков)" % (
+        st.MAX_TOPIC_PAGES, st.MAX_PAGE_URL),
     "demand_from_model": "в наборе от модели спрос не принимается: число модели не проверить",
     "not_model": "набор треда пишется с source: model (manual только для набора сотрудника, флаг --manual)",
     "brief_mismatch": "brief_sha не равен sha256 файла brief-public.md входа: набор сделан не по этому брифу",
@@ -120,11 +122,20 @@ def check(body_bytes: bytes, brief: bytes | None, pages: list, manual: bool = Fa
         stems = st.stemset(title)
         if stems:
             page_keys.append(("статью %s «%s»" % (path, title), stems))
+    known, groups = {url for url, _, _ in pages}, {}
+    for t in clean["topics"]:
+        for url in t.get("pages", ()):
+            groups.setdefault(url, set()).add(st.topic_key(t["cluster"]))
     seen, kept = {}, []
     for i, t in enumerate(clean["topics"], 1):
         found = sorted(set(pii.kinds(t["query"], names=False) + pii.kinds(t["asset"], names=False)))
         if found:
             errors.append((i, "query", "%s (%s)" % (CODES["pii"], ", ".join(found))))
+        for url in t.get("pages", ()):
+            if url not in known:
+                notes.append((i, "pages", "страницы %s нет в site-pages.tsv: ее визиты, скорее всего, не учтутся" % url))
+            elif len(groups[url]) > 1:
+                notes.append((i, "pages", "страница %s названа у разных кластеров: сервер ее не учтет" % url))
         key, stems = st.topic_key(t["query"]), st.stemset(t["query"])
         if not key:
             notes.append((i, "query", "в запросе нет значимых слов: сервер поставит отказ"))

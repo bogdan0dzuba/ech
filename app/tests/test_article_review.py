@@ -32,6 +32,7 @@ from echo_api import (
     article_results,
     lead_goals,
     search_updates,
+    site_pages,
 )
 from echo_api import article_review as rv
 from echo_api import connections as conns
@@ -45,6 +46,7 @@ from echo_api.models import (
     ArticleSearchDay,
     Publication,
     Site,
+    SitePageWindow,
     StrategyTopicSet,
     YandexQaDay,
 )
@@ -622,3 +624,89 @@ def test_telegram_does_not_call_a_technical_check_an_edit():
                      "нет данных (неполно: не хватает данных за дни недели)",
                      "Разбор статей: нужна техническая проверка 2, оставляем как есть 1"]
     assert report._article_lines({"published_total": 0}, {"counts": {}}) == []
+
+
+# ---- прежние страницы сайта ----------------------------------------------------------------------------------------
+
+NAME = "example.ru"
+
+
+def put_pages(db, cid, *rows, leads_set=None, fetched=NOW):  # noqa: F811
+    site = db.scalar(select(Site).where(Site.client_id == cid))
+    total = [sum(r[i] or 0 for r in rows) for i in (1, 2)] + [None if leads_set is None else 0]
+    snap = {"rows": [list(r) for r in rows], "rest": None, "cut": None, "other": [0, 0, None],
+            "no_page": [0, 0, None], "total": total, "pages": len(rows)}
+    db.add(SitePageWindow(client_id=cid, site_id=site.id, period="90", subject=str(COUNTER), status="ok",
+                          first_day=FIRST90, last_day=END, data={"cur": snap, "prev": None}, leads_set=leads_set,
+                          fetched_at=fetched, tried_at=fetched))
+    db.commit()
+
+
+def linked(cluster, *paths):
+    return dict(topic("запрос " + cluster, cluster=cluster), pages=["https://%s%s" % (NAME, p) for p in paths])
+
+
+@pytest.fixture
+def pages_clock(monkeypatch):
+    monkeypatch.setattr(site_pages, "now", lambda: NOW)
+
+
+def verdicts(got):
+    return {k: v["verdict"] for k, v in got["clusters"].items()}
+
+
+def test_old_pages_raise_their_group_by_search_visits_only(db, full, pages_clock):  # noqa: F811
+    fp = pick_goals(db, full)
+    put_pages(db, full, [NAME + "/a", 9, 6, 0], [NAME + "/b", 5, 4, 1], [NAME + "/c", 10, 10, 0],
+              [NAME + "/d", 90, 9, 9], leads_set=fp)
+    got = rv.page_feedback(db, full, [linked("Котлы", "/a/", "/b"), linked("Насосы", "/c"), linked("Реклама", "/d"),
+                                      linked("Тихо", "/net"), topic("без страниц", cluster="Пусто")])
+    assert (got["status"], got["from"], got["to"]) == ("ok", FIRST90.isoformat(), END.isoformat())
+    assert verdicts(got) == {st.topic_key("Котлы"): "leads", st.topic_key("Насосы"): "visits"}
+    assert not any("визит" in v["reason"] for v in got["clusters"].values())
+
+
+def test_pages_that_say_nothing_about_one_group_are_skipped(db, full, pages_clock):  # noqa: F811
+    published(db, full, "nasha", FIRST90 - DAY)
+    ours = site_pages.page_key(article_results.site_pages(db, full)[0][1])
+    put_pages(db, full, [NAME, 50, 50, None], [NAME + "/obshaya", 50, 50, None], [NAME + "/z/*", 50, 50, None],
+              [ours, 50, 50, None])
+    got = rv.page_feedback(db, full, [linked("Главная", "/"), linked("Котлы", "/obshaya"),
+                                      linked("Насосы", "/obshaya"), linked("Скрытая", "/z/12345678"),
+                                      linked("Наша", ours.removeprefix(NAME))])
+    assert (got["status"], got["clusters"]) == ("ok", {})
+
+
+def test_old_pages_without_links_or_fresh_numbers_give_no_data(db, full, pages_clock):  # noqa: F811
+    assert rv.page_feedback(db, full, [topic("без страниц")])["reason"] == "no_page_links"
+    assert rv.page_feedback(db, full, [linked("Котлы", "/a")])["reason"] == "not_collected_yet"
+    put_pages(db, full, [NAME + "/a", 50, 50, None], fetched=NOW - 10 * DAY)
+    got = rv.page_feedback(db, full, [linked("Котлы", "/a")])
+    assert (got["status"], got["reason"], got["clusters"]) == ("no_data", "stale", {})
+
+
+def test_old_pages_of_another_client_do_not_count(db, full, pages_clock):  # noqa: F811
+    other = make_client(db, n=2, counter=COUNTER)
+    put_pages(db, full, [NAME + "/a", 50, 50, None])
+    assert rv.page_feedback(db, full, [linked("Котлы", "/a")])["clusters"]
+    assert rv.page_feedback(db, other, [linked("Котлы", "/a")])["clusters"] == {}
+
+
+def test_strategy_prefers_own_articles_over_old_pages(db, full, old, pages_clock, monkeypatch):  # noqa: F811
+    monkeypatch.setattr(svc, "now", lambda: NOW)
+    topic_set(db, full, linked("Насосы", "/c"))
+    put_pages(db, full, [NAME + "/c", 10, 10, None])
+    site = db.scalar(select(Site).where(Site.client_id == full))
+    result, listed, _ = svc.calculate(db, full, site, db.scalar(select(StrategyTopicSet)))
+    assert result["page_feedback"]["groups"] == {"leads": 0, "visits": 1}
+    assert result["article_feedback"]["groups"] == {"leads": 0, "visits": 0, "silent": 0}
+    assert any("прежние страницы" in r for r in result["topics"][0]["reasons"])
+    assert next(i for i in listed if i["name"] == "page_feedback")["status"] == "ok"
+    key = st.topic_key("Насосы")
+
+    def learned(verdict, points, reason):
+        return {"status": "ok", "clusters": {key: {"verdict": verdict, "points": points, "reason": reason}}}
+
+    both = build_strategy(topic("замена насоса", cluster="Насосы"), feedback=learned("silent", -1.0, "по статьям"),
+                          page_feedback=learned("visits", 0.5, "по страницам"))["topics"][0]["reasons"]
+    assert "по статьям" in both and "по страницам" not in both

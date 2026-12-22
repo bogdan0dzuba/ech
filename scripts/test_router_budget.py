@@ -111,13 +111,14 @@ class BudgetTests(unittest.TestCase):
             {"n": 8}, {"models": ["other"]}, {"tools": []}, {"max_completion_tokens": 1000000}, {"plugins": []},
             {"stream": True}, {"future_field": 1}, {"max_tokens": 8192.0}, {"temperature": True},
             {"temperature": float("nan")}, {"messages": []}, {"messages": "Тема"}, {"messages": [dict(text, name="x")]},
-            {"messages": [dict(text, role="tool")]},
+            {"messages": [dict(text, role="tool")]}, {"reasoning": None}, {"reasoning": {}},
+            {"reasoning": {"effort": "high"}}, {"reasoning": {"effort": "low", "max_tokens": 100000}},
             {"messages": [dict(text, content=[{"type": "image_url", "image_url": {"url": "https://example.invalid"}}])]})]
         for data in bad + [None]:
             with self.subTest(data=data), self.assertRaises(BudgetError):
                 b.reserve(data)
         self.assertEqual(b.requests, 0)
-        b.reserve(dict(payload(), temperature=0.5))
+        b.reserve(dict(payload(), temperature=0.5, reasoning={"effort": "low"}))
 
     def test_missing_budget_never_sends(self):
         r = Router(key="", max_requests=4, transport=lambda *args: self.fail("network"))

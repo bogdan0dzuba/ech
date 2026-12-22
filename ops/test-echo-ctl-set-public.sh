@@ -13,9 +13,11 @@ eval "$(sed -n '/^paid_access_mode() {/,/^}/p' "$here/echo-ctl")"
 eval "$(sed -n '/^sales_workspace_mode() {/,/^}/p' "$here/echo-ctl")"
 eval "$(sed -n '/^public_mode_from_files() {/,/^}/p' "$here/echo-ctl")"
 STATUS=$(sed -n '/^    echo "== несекретные настройки/,/^    echo "== копии"/p' "$here/echo-ctl" | sed '$d')
-grep -q 'ECHO_GOOGLE_SCOPES' <<< "$STATUS" || fail "в status нет ECHO_GOOGLE_SCOPES (или раздел изменился)"
-grep -q 'ECHO_ADMIN_INVITE_MAIL' <<< "$STATUS" || fail "в status нет ECHO_ADMIN_INVITE_MAIL"
+grep -q 'done <<< "\$PUBLIC_SWITCHES"' <<< "$STATUS" || fail "status не обходит перечень PUBLIC_SWITCHES (или раздел изменился)"
 grep -q 'ECHO_COMPANY_PROFILE' <<< "$STATUS" || fail "в status нет ECHO_COMPANY_PROFILE"
+SW=$(sed -n '/^# BEGIN PUBLIC_SWITCHES$/,/^switch_value_ok() /p' "$here/echo-ctl")
+grep -q '^switch_value_ok() ' <<< "$SW" || fail "перечень PUBLIC_SWITCHES или switch_value_ok не найдены в echo-ctl"
+eval "$SW"
 # shellcheck disable=SC2034  # ETC читают выполняемые через eval ветки
 ETC=$T/etc; mkdir "$ETC"
 log() { echo "log: $*" >> "$T/log"; }
@@ -78,7 +80,7 @@ grep -qxF 'ECHO_GOOGLE_SCOPES: gsc,ga4' <<< "$out" || fail "status: gsc,ga4 не
 grep -qxF 'прочих строк: 0' <<< "$out" || fail "status: ECHO_GOOGLE_SCOPES посчитан как прочая строка: $out"
 printf 'ECHO_GOOGLE_SCOPES=gsc\n' > "$F"; out=$(status)
 grep -qxF 'ECHO_GOOGLE_SCOPES: gsc' <<< "$out" || fail "status: gsc не показан: $out"
-printf 'ECHO_GOOGLE_SCOPES=fakevalue99\nECHO_EMAIL_LOGIN=off\n' > "$F"; out=$(status)
+printf 'ECHO_GOOGLE_SCOPES=fakevalue99\nECHO_COOKIE_SECURE=0\n' > "$F"; out=$(status)
 grep -q fakevalue99 <<< "$out" && fail "status напечатал недопустимое значение"
 grep -qxF 'ECHO_GOOGLE_SCOPES: задан' <<< "$out" || fail "status: недопустимое значение не помечено «задан»: $out"
 grep -qxF 'прочих строк: 1' <<< "$out" || fail "status: счетчик прочих строк: $out"
@@ -212,6 +214,120 @@ grep -q fakevalue96 <<< "$out" && fail "status напечатал недопус
 grep -qxF 'ECHO_MAX_OWNED: задан' <<< "$out" || fail "status: недопустимое значение не помечено: $out"
 printf 'ECHO_SIGNUP=allowlist\n' > "$F"; out=$(status)
 grep -qxF 'ECHO_MAX_OWNED: не задан' <<< "$out" || fail "status без строки: $out"
+
+# 9. Issue 636: каждый выключатель перечня ставится, виден в status и в журнале после фильтра, снимается unset-public
+UNSET=$(sed -n '/^  unset-public)$/,/^    log "unset-public: \$name убран/p' "$here/echo-ctl" | sed '1d; $ s/ ;;$//')
+[[ -n "$UNSET" ]] || fail "нет unset-public"
+unsetpub() { ( set -- unset-public "$1"; eval "$UNSET" ) 2>&1; }
+declare -A ok=( [ECHO_ADMIN_INVITE_MAIL]='on off' [ECHO_AI_PROBE_MODE]='off' [ECHO_BLOG_CNAME]='on off'
+  [ECHO_CLIENT_DELETE_APPLY]='0' [ECHO_EMAIL_LOGIN]='on off' [ECHO_FIRST_COLLECT]='on off' [ECHO_FRESH_NUMBERS]='on off'
+  [ECHO_GOOGLE_SCOPES]='gsc gsc,ga4' [ECHO_INDEXNOW]='1 0' [ECHO_MAX_OWNED]='1 500 99999' [ECHO_METRIKA_WRITE]='on off'
+  [ECHO_SITE_AUTO_PLAN]='on off' [ECHO_SITE_PLAN_SWEEP]='on off' [ECHO_SITE_SETUP_SWEEP]='on off' [ECHO_WM_DETAILS]='on off'
+  [ECHO_WM_QUERIES]='1 0' [ECHO_YANDEX_ARTICLE_SEARCH]='on off' )
+declare -A no=( [ECHO_ADMIN_INVITE_MAIL]='1' [ECHO_AI_PROBE_MODE]='live fake on' [ECHO_BLOG_CNAME]='1'
+  [ECHO_CLIENT_DELETE_APPLY]='1 on off' [ECHO_EMAIL_LOGIN]='OFF' [ECHO_FIRST_COLLECT]='0' [ECHO_FRESH_NUMBERS]='0'
+  [ECHO_GOOGLE_SCOPES]='ga4' [ECHO_INDEXNOW]='on' [ECHO_MAX_OWNED]='0 100000' [ECHO_METRIKA_WRITE]='1'
+  [ECHO_SITE_AUTO_PLAN]='no' [ECHO_SITE_PLAN_SWEEP]='0' [ECHO_SITE_SETUP_SWEEP]='0' [ECHO_WM_DETAILS]='0'
+  [ECHO_WM_QUERIES]='on' [ECHO_YANDEX_ARTICLE_SEARCH]='1' )
+names=$(awk '{ print $1 }' <<< "$PUBLIC_SWITCHES")
+[[ "$(sort <<< "$names")" == "$(printf '%s\n' "${!ok[@]}" | sort)" ]] || fail "тест не покрывает перечень: $names"
+rm -f "$ETC/api.env"
+base=$'ECHO_SIGNUP=allowlist\nECHO_SIGNUP_ALLOWLIST=fake-a'
+for n in $names; do
+  for v in ${ok[$n]}; do
+    echo "$base" > "$F"; : > "$T/log"
+    setpub "$n" "$v" >/dev/null || fail "$n=$v отвергнуто"
+    [[ "$(cat "$F")" == "$base"$'\n'"$n=$v" ]] || fail "$n: файл после $v: $(cat "$F")"
+    grep -qxF "log: set-public: $n=$v" "$T/log" || fail "нет строки журнала для $n: $(cat "$T/log")"
+    st=$(status)
+    grep -qxF "$n: $v" <<< "$st" || fail "status не показал $n: $st"
+    grep -qxF 'прочих строк: 0' <<< "$st" || fail "status: $n посчитан как прочая строка: $st"
+    grep -qxF "$n: $v" <<< "$("$here/redact-status.sh" <<< "$st")" || fail "redact-status.sh скрыл допустимое значение $n=$v"
+    grep -qxF "$n: $v" <<< "$("$here/redact-status.sh" <<< $'== несекретные настройки\n'"$n=$v")" || fail "redact-status.sh: строка $n=$v старой echo-ctl"
+  done
+  before=$(cat "$F")
+  for v in ${no[$n]} '' ' on' 'on ' 'on;x' 'fakelogin31'; do
+    if out=$(setpub "$n" "$v"); then fail "$n: принято значение «$v»: $out"; fi
+    [[ "$(cat "$F")" == "$before" ]] || fail "$n: файл изменен после отказа для «$v»"
+  done
+  printf '%s\n%s=fakelogin32\n' "$base" "$n" > "$F"
+  st=$(status); [[ "$st" != *fakelogin32* ]] || fail "status напечатал недопустимое значение $n"
+  grep -qxF "$n: задан" <<< "$st" || fail "status: недопустимое значение $n не помечено «задан»: $st"
+  red=$("$here/redact-status.sh" <<< $'== несекретные настройки (значения)\n'"$n=fakelogin32"$'\n== несекретные настройки (режим)\n'"$n: fakelogin32")
+  [[ "$red" != *fakelogin32* ]] || fail "redact-status.sh пропустил недопустимое значение $n"
+  [[ $(grep -cxF "$n: задан" <<< "$red") -eq 2 ]] || fail "redact-status.sh: пометка «задан» для $n: $red"
+  printf '%s\n%s=%s\n' "$base" "$n" "${ok[$n]%% *}" > "$F"; : > "$T/log"; before=$(cat "$F")
+  case $n in
+    ECHO_AI_PROBE_MODE|ECHO_CLIENT_DELETE_APPLY)
+      unsetpub "$n" >/dev/null && fail "unset-public снял выключающее значение $n"
+      [[ "$(cat "$F")" == "$before" ]] || fail "отказ unset-public $n изменил файл" ;;
+    *)
+      unsetpub "$n" >/dev/null || fail "unset-public $n отвергнут"
+      [[ "$(cat "$F")" == "$base" ]] || fail "unset-public $n: $(cat "$F")"
+      grep -qxF "log: unset-public: $n убран из api-public.env; перезапустите echo-api" "$T/log" || fail "нет строки журнала unset-public $n"
+      grep -qxF "$n: не задан" <<< "$(status)" || fail "status после снятия $n" ;;
+  esac
+done
+# вне перечня и имена-шаблоны: ни set-public, ни unset-public не меняют файл. Экранированные имена (\137 = «_») awk -v раскрыл бы.
+printf 'ECHO_SUPERADMIN_YANDEX_LOGIN=fakeowner\n%s\nECHO_BLOG_CNAME=off\n' "$base" > "$F"; before=$(cat "$F")
+for n in 'ECHO\137BLOG_CNAME' 'ECHO\x5fBLOG_CNAME' 'ECHO_BLOG_CNAME\' 'ECHO_BLOG_[C]NAME' 'ECHO_BLOG_CNAME.*' 'ECHO_BLOG_CNAM' 'echo_blog_cname' \
+    'on|off' '.*' '' ECHO_BLOG_IP ECHO_DNS_RESOLVERS ECHO_CONSENT_VERSION ECHO_YANDEX_EMAIL ECHO_TILDA_SERVER ECHO_GH_GUARDED_REPO_IDS TOKEN_ENC_KEY; do
+  setpub "$n" on >/dev/null && fail "set-public принял имя «$n»"
+  unsetpub "$n" >/dev/null && fail "unset-public принял имя «$n»"
+  [[ "$(cat "$F")" == "$before" ]] || fail "имя «$n» изменило файл: $(cat "$F")"
+done
+switch_rule 'ECHO\137BLOG_CNAME' >/dev/null && fail "switch_rule опознал экранированное имя"
+for n in ECHO_SIGNUP ECHO_SIGNUP_ALLOWLIST ECHO_SUPERADMIN_YANDEX_LOGIN ECHO_PAID_ACCESS ECHO_COMPANY_PROFILE ECHO_GH_PROTECTED_REPO_IDS; do
+  unsetpub "$n" >/dev/null && fail "unset-public принял «$n»"
+  [[ "$(cat "$F")" == "$before" ]] || fail "unset-public «$n» изменил файл"
+done
+# без файла: снятие не ошибка и файл не создает
+rm -f "$F"; unsetpub ECHO_BLOG_CNAME >/dev/null || fail "unset-public без файла завершился ошибкой"
+[[ ! -e "$F" ]] || fail "unset-public создал файл"
+# ссылка вместо файла и сбой чтения: отказ без замены
+printf 'ECHO_BLOG_CNAME=off\n' > "$T/target2"; ln -s "$T/target2" "$F"
+unsetpub ECHO_BLOG_CNAME >/dev/null && fail "unset-public принял ссылку"
+[[ -L "$F" && "$(cat "$T/target2")" == ECHO_BLOG_CNAME=off ]] || fail "ссылка заменена"
+rm -f "$F"; ln -s "$T/no-such-file" "$F"
+unsetpub ECHO_BLOG_CNAME >/dev/null && fail "unset-public принял битую ссылку"
+[[ -L "$F" ]] || fail "битая ссылка заменена"
+rm -f "$F"; echo "$base" > "$F"
+( awk() { [[ $1 != -v ]] || return 2; command awk "$@"; }; unsetpub ECHO_BLOG_CNAME >/dev/null ) && fail "unset-public прошел при сбое чтения"
+[[ "$(cat "$F")" == "$base" ]] || fail "unset-public при сбое чтения изменил файл"
+ls -d "$ETC"/.api-public.* >/dev/null 2>&1 && fail "остался временный каталог"
+
+# 10. один перечень: echo-ctl и redact-status.sh буква в букву, launch-api.yml предлагает все имена и значения
+blk() { sed -n '/^# BEGIN PUBLIC_SWITCHES$/,/^# END PUBLIC_SWITCHES$/p' "$1"; }
+[[ -n "$(blk "$here/redact-status.sh")" && "$(blk "$here/echo-ctl")" == "$(blk "$here/redact-status.sh")" ]] ||
+  fail "перечень PUBLIC_SWITCHES в redact-status.sh отличается от echo-ctl"
+wf=$here/../.github/workflows/launch-api.yml
+if [[ -f $wf ]]; then
+  wfopt() { sed -n "/^      $1:\$/,/^        required:/{s/^ *options: \[\(.*\)\]\$/\1/p}" "$wf" | sed "s/', /'\n/g; s/, /\n/g" | tr -d "' "; }
+  [[ "$(wfopt public_name | sort)" == "$(printf '%s\n' ECHO_SIGNUP ECHO_COMPANY_PROFILE ECHO_GH_PROTECTED_REPO_IDS $names | sort)" ]] ||
+    fail "public_name в launch-api.yml не совпадает с перечнем: $(wfopt public_name)"
+  # ветки set-public и unset-public из workflow выполняются как есть, ssh подменен: чужие имена не доходят до сервера
+  WFC=$(sed -n '/^            set-public)$/,/^            migrate) /p' "$wf" | sed '$d')
+  [[ -n "$WFC" ]] || fail "ветки set-public и unset-public в launch-api.yml не найдены"
+  wfrun() {  # wfrun ДЕЙСТВИЕ ИМЯ ЗНАЧЕНИЕ: печатает команду, ушедшую на сервер
+    # shellcheck disable=SC2034,SC2329
+    ( ssh() { echo "ssh: ${*: -1}"; }; ACTION=$1 PUBLIC_NAME=$2 PUBLIC_VALUE=$3 SSH_OPTS='' ctl=echo-ctl COMPANY_CLIENTS='' REPO_IDS=''
+      eval "case \"\$ACTION\" in"$'\n'"$WFC"$'\n'"esac" ) 2>&1; }
+  [[ "$(wfrun set-public ECHO_BLOG_CNAME on)" == 'ssh: echo-ctl set-public ECHO_BLOG_CNAME' ]] || fail "workflow: set-public не дошел до сервера"
+  [[ "$(wfrun unset-public ECHO_BLOG_CNAME '')" == 'ssh: echo-ctl unset-public ECHO_BLOG_CNAME' ]] || fail "workflow: unset-public не дошел до сервера"
+  for n in ECHO_PAID_ACCESS ECHO_SALES_WORKSPACE ECHO_SIGNUP_ALLOWLIST ECHO_SUPERADMIN_YANDEX_LOGIN 'ECHO_X;id' TOKEN_ENC_KEY; do
+    out=$(wfrun set-public "$n" on) && fail "workflow: set-public принял «$n»"
+    [[ "$out" != *'ssh: '* ]] || fail "workflow: «$n» ушло на сервер: $out"
+  done
+  for n in ECHO_SIGNUP ECHO_SIGNUP_ALLOWLIST ECHO_PAID_ACCESS ECHO_SALES_WORKSPACE ECHO_COMPANY_PROFILE ECHO_GH_PROTECTED_REPO_IDS 'ECHO_X;id' TOKEN_ENC_KEY; do
+    out=$(wfrun unset-public "$n" '') && fail "workflow: unset-public принял «$n»"
+    [[ "$out" != *'ssh: '* ]] || fail "workflow: «$n» ушло на сервер: $out"
+  done
+  values=$(wfopt public_value)
+  for n in $names; do
+    [[ $n == ECHO_MAX_OWNED ]] && continue
+    for v in ${ok[$n]}; do grep -qxF "$v" <<< "$values" || fail "launch-api.yml: нет значения $v для $n"; done
+  done
+fi
 
 # Режим проверяется в тех же ветках set-public, status и run_py_as_echo, что на сервере.
 rm -f "$F"; : > "$T/log"

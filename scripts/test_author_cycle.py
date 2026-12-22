@@ -272,11 +272,15 @@ class Path1(Base):
         self.assertEqual(self.model.roles(), ["author", "author", "editor", "author", "editor"])
         self.assertIn("[price]", self.model.calls[1]["messages"][1]["content"])
         self.assertIn("Убрать повтор.", self.model.calls[3]["messages"][1]["content"])
+        # автор и доработка: рассуждение сокращено, предел ответа с запасом; редактор думает как раньше
+        self.assertEqual([(c.get("reasoning"), c["max_tokens"]) for c in self.model.calls[:4]],
+                         [({"effort": "low"}, ac.AUTHOR_MAX_TOKENS)] * 2 + [(None, ac.ae.EDITOR_MAX_TOKENS)]
+                         + [({"effort": "low"}, ac.AUTHOR_MAX_TOKENS)])
         self.assertEqual(len(self.articles()), 1)
 
-    def test_not_written_after_two_revisions_or_block(self):
-        for replies, reason in (((BAD, BAD, BAD), "rule:price"),
-                                ((GOOD, review("доработка"), GOOD, review("доработка"), GOOD, review("доработка")), "editor:padding"),
+    def test_not_written_after_last_revision_or_block(self):
+        for replies, reason in (((BAD,) * (ac.MAX_REVISIONS + 1), "rule:price"),
+                                ((GOOD, review("доработка")) * (ac.MAX_REVISIONS + 1), "editor:padding"),
                                 ((GOOD, review("заблокировано")), "editor_blocked:padding"),
                                 ((GOOD, review("доработка", "ymyl")), "editor_blocked:ymyl"),
                                 (("мусор", "мусор"), "author_bad_answer"), (((GOOD, "length"), (GOOD, "length")), "author_bad_answer"),
@@ -391,13 +395,28 @@ class Money(Base):
         self.assertEqual((self.reasons()["shop-a", "stopped"], self.model.calls), ("router_refused", []))
 
     def test_step_limit(self):
-        steps = [{"status": "ok"}] * ac.MAX_STEPS
-        self.assertEqual(ac.guard_steps({"steps": steps}).reason, "too_many_steps")
-        self.assertIsNone(ac.guard_steps({"steps": steps[1:]}))
+        steps, call = [{"status": "ok"}] * ac.MAX_STEPS, ac.Call("author", [], 1, 0)
+        self.assertEqual(ac.within_steps({"steps": steps}, call).reason, "too_many_steps")
+        self.assertIs(ac.within_steps({"steps": steps[1:] + [{"status": "refused"}] * 5}, call), call)
+
+    def test_refusals_do_not_eat_the_full_path(self):
+        """Бесплатные отказы, негодный ответ каждой роли и все доработки: статья все равно выходит, ответ не пропадает."""
+        for _ in range(4):
+            self.run_once(http(402), clients=["shop-a"])
+        self.assertEqual(ac.MAX_REVISIONS, 4)  # решение 1264, дополнение 22.12.2026
+        path = ["мусор"] + [GOOD, review("доработка")] * ac.MAX_REVISIONS + [GOOD, "не json", PASS]
+        self.run_once(*path, clients=["shop-a"])
+        self.assertEqual((self.code, self.model.replies, len(self.articles())), (0, [], 1))
+        self.assertEqual(self.model.calls[-1]["max_tokens"], 12288)
+
+    def test_ready_answer_of_last_step_is_used(self):
+        with mock.patch.object(ac, "MAX_STEPS", 2):
+            self.run_once(GOOD, PASS, clients=["shop-a"])
+        self.assertEqual(len(self.articles()), 1)
 
     def test_no_new_request_near_deadline(self):
         cycle = self.cycle(Model(GOOD, PASS), clients=["shop-a"])
-        cycle.deadline = ac.time.monotonic() + 30
+        cycle.deadline = ac.time.monotonic() + ac.ga.CALL_TIMEOUT - 5
         self.assertEqual((cycle.run(), cycle.transport.calls, cycle.log[-1]["reason"]), (0, [], "time_over"))
         self.assertEqual(cycle.state.works(), [])
 
@@ -802,6 +821,7 @@ class Topics(Base):
         body = json.loads(sh(self.origin, "show", "main:" + self.files()[0]))
         self.assertEqual((len(body["topics"]), body["source"]), (3, "model"))
         self.assertIn("как хранить посуду", self.model.calls[1]["messages"][1]["content"])
+        self.assertEqual((self.model.calls[0]["reasoning"], self.model.calls[0]["max_tokens"]), ({"effort": "low"}, 12288))
         self.assertEqual({b["kind"] for b in self.asked}, {"topics"})
         self.run_once(clients=["shop-a"])  # ждет согласования плана клиентом
         self.assertEqual((self.model.calls, self.reasons()["shop-a", "skipped"]), ([], "waiting_plan"))

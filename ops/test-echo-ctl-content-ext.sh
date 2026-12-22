@@ -25,7 +25,7 @@ eval "$(grep -E '^(CT|EXT)_MAX_ENTRIES=[0-9]+ (CT|EXT)_MAX_BYTES=[0-9]+$' "$here
 SUBUID_FILE=$T/no-subuid; SUBGID_FILE=$T/no-subgid; NSSWITCH_FILE=$T/no-nsswitch
 for fn in check_sha release_api lock_id check_content_tree id_taken subid_taken subid_files_only content_resolves content_id as_content \
           live_content_procs kill_content_procs snapshot_content content_clients_check ext_marker_file ext_marker ext_marker_write \
-          content_ext_prepare stale_work_clean content_import_ext; do
+          db_ext_marker content_ext_prepare stale_work_clean content_import_ext; do
   def=$(sed -n "/^$fn() {/,/^}/p" "$here/echo-ctl")
   [[ -n $def ]] || def=$(grep -E "^$fn\(\) \{.*\}$" "$here/echo-ctl" || true)
   [[ -n $def ]] || fail "в echo-ctl нет функции $fn"
@@ -93,13 +93,16 @@ mkdir -p "$ROOT/releases/$R/api/echo_api" "$ROOT/releases/$R/api/migrations" "$R
 ln -sfn "releases/$R" "$ROOT/current"
 vid=$(lock_id "$ROOT/releases/$R/api"); mkdir -p "$VENVS/$vid/bin"; : > "$VENVS/$vid/bin/python"; chmod +x "$VENVS/$vid/bin/python"
 PY_RC=0; PY_SUMMARY="итого: created 2, skipped 1"
+DB_MARK=""; DB_MARK_RC=2   # отметка ech-content в базе (Issue #622): по умолчанию как у старого релиза без import-mark (код 2)
 run_py_as_echo() {  # подставной python: alembic на head; импорт печатает отчет с именами клиентов и файлов, как настоящий
   shift 2
   if [[ "$*" == "-m alembic current" ]]; then echo "abc123 (head)"; return 0; fi
+  if [[ "$*" == "-m echo_api.publishing import-mark ext" ]]; then printf '%s\n' "$DB_MARK"; return "$DB_MARK_RC"; fi
   [[ $1 == -m && $2 == echo_api.publishing && $3 == import-release && $5 == --merge-sha && $7 == --topic-sets && $# == 7 ]] || { echo "неожиданный вызов: $*"; return 9; }
   # источник снимка (Issue #619): без него клиенты ech-content без каталога (удалены все статьи) не сверялись бы
   [[ "${ECHO_IMPORT_SOURCE:-}" == ext ]] || { echo "импорт без ECHO_IMPORT_SOURCE=ext"; return 9; }
   printf '%s %s\n' "$6" "$(find "$4" -type f | sort | tr '\n' ' ')" >> "$T/py-calls"
+  printf '%s %s\n' "${ECHO_IMPORT_SOURCE:-нет}" "${ECHO_IMPORT_COMMIT_TIME:-нет}" > "$T/py-env"   # отметку в базу python пишет по ним
   # во время импорта снимок в /var/tmp (1777) не открыт соседям: ни список клиентов, ни текст статьи
   if runuser -u daemon -- ls "$4" >/dev/null 2>&1 || runuser -u daemon -- ls "${4%/content}" >/dev/null 2>&1; then echo daemon >> "$T/probe-leak"; fi
   [[ "$(stat -c '%U %G %a' "${4%/content}")" == "root echo 710" ]] || echo "рабочий каталог: $(stat -c '%U %G %a' "${4%/content}")" >> "$T/probe-leak"
@@ -144,6 +147,7 @@ grep -q "^$A /var/tmp/echo-content\.[A-Za-z0-9]*/content/" "$T/py-calls" || fail
 grep -q 'kuhni/2026-12/01-kak-vybrat.md' "$T/py-calls" || fail "в снимке нет статьи"
 grep -q $'created\tkuhni\t2026-12/01-kak-vybrat.md' "$LOG" || fail "подробный отчет не попал в журнал сервера"
 [[ "$(ext_marker)" == "$A $((now - 100)) 1 0" ]] || fail "отметка после импорта: $(ext_marker)"
+[[ "$(cat "$T/py-env")" == "ext $((now - 100))" ]] || fail "импорт ech-content без ECHO_IMPORT_SOURCE=ext и времени коммита: $(cat "$T/py-env")"
 [[ -z "$(find /var/tmp -maxdepth 1 -name 'echo-content.*' -newer "$T/fake" 2>/dev/null)" ]] || fail "рабочий каталог не убран"
 # повтор того же коммита идет в импорт (клиента могли завести позже)
 run "$A" $((now - 100)); [[ $rc == 0 && -s $T/py-calls ]] || fail "повтор того же коммита не импортирован"
@@ -290,6 +294,25 @@ run "$C" "$now"; [[ ! -e /var/tmp/echo-content.STALEtest ]] || fail "стары�
 mkdir -m 0700 /var/tmp/echo-content.STALEprep
 ( content_ext_prepare ) >/dev/null 2>&1 || fail "prepare не прошел"
 [[ ! -e /var/tmp/echo-content.STALEprep ]] || fail "старый снимок не убран в content-ext-prepare"
+# отметка из базы (Issue #622): после восстановления копии она старше отметки на диске, workflow должен снова импортировать вершину
+ext_marker_write "$B" 1700000100 0 0
+prep() { ( set -e; content_ext_prepare ) 2>/dev/null; }
+DB_MARK="content-ext=$A ct=1700000000 missing=0 rc=0"; DB_MARK_RC=0
+[[ "$(prep)" == "$DB_MARK" ]] || fail "prepare не берет отметку из базы: $(prep)"
+DB_MARK="content-ext=нет"; [[ "$(prep)" == "content-ext=нет" ]] || fail "в базе отметки нет, а prepare печатает диск: $(prep)"
+# старый релиз (код 2), сбой базы (код 1), ответ неожиданного вида: отметка с диска, как раньше
+for case in "2|content-ext=нет" "1|" "0|content-ext=$A ct=1 missing=0 rc=1" "0|content-ext=$A ct=1 missing=0 rc=0 kuhni" "0|мусор"; do
+  DB_MARK_RC=${case%%|*}; DB_MARK=${case#*|}
+  [[ "$(prep)" == "content-ext=$B ct=1700000100 missing=0 rc=0" ]] || fail "prepare при ответе базы «$case»: $(prep)"
+done
+grep -q 'отметка ech-content из базы не прочитана' "$LOG" || fail "откат на отметку с диска не записан в журнал сервера"
+# нет текущего релиза или окружения python: тоже диск, python не вызывается
+DB_MARK="content-ext=$A ct=1700000000 missing=0 rc=0"; DB_MARK_RC=0
+rm "$ROOT/current"; [[ "$(prep)" == "content-ext=$B ct=1700000100 missing=0 rc=0" ]] || fail "prepare без текущего релиза"; ln -sfn "releases/$R" "$ROOT/current"
+mv "$VENVS/$vid" "$VENVS/x"; [[ "$(prep)" == "content-ext=$B ct=1700000100 missing=0 rc=0" ]] || fail "prepare без окружения python"; mv "$VENVS/x" "$VENVS/$vid"
+DB_MARK=""; DB_MARK_RC=2
+sed -n '/^  content-import)/,/exit "\$rc"/p' "$here/echo-ctl" | grep -q 'ECHO_IMPORT_SOURCE=release run_py_as_echo .* import-release' \
+  || fail "content-import релиза без ECHO_IMPORT_SOURCE=release (отметка импорта в базе)"
 # граница размера: ровно предел принят, на байт больше отказ (сумма размеров файлов)
 mkdir -p "$T/sz/k/2026-12"; head -c 60 /dev/zero > "$T/sz/k/2026-12/01-a.md"; head -c 40 /dev/zero > "$T/sz/k/2026-12/02-b.md"
 ( set -e; CT_MAX_BYTES=100; check_content_tree "$T/sz" ) >/dev/null 2>&1 || fail "сумма ровно в предел отвергнута"

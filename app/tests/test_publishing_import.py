@@ -1235,3 +1235,332 @@ def test_cli_import_release_exit_codes(db, cid, tmp_path, capsys):
     assert cli.main(["import-release", d, "--merge-sha", MERGE]) == 3
     assert cli.main(["import-release", d, "--merge-sha", MERGE, "--dry-run"]) == 3
     assert cli.main(["import-release"]) == 2
+
+
+def test_cli_import_release_writes_import_mark_in_db(db, cid, tmp_path, capsys, monkeypatch):
+    """Отметка полного импорта в базе (Issue #622, решение 1259): пишет только import-release с
+    ECHO_IMPORT_SOURCE (его ставит echo-ctl) и только при коде 0 или 3; import-mark ext печатает ее для echo-ctl."""
+    from echo_api.models import ContentImportMark
+    from echo_api.publishing import restore_guard as rg
+
+    def mark(source):
+        db.expire_all()
+        return db.get(ContentImportMark, source)
+
+    write(tmp_path)
+    d = str(tmp_path / "content")
+    assert cli.main(["import-release", d, "--merge-sha", MERGE]) == 0
+    assert mark("release") is None and mark("ext") is None, "без ECHO_IMPORT_SOURCE отметки нет (ручной запуск)"
+    assert cli.main(["import-mark", "ext"]) == 0 and capsys.readouterr().out.endswith("content-ext=нет\n")
+
+    monkeypatch.setenv("ECHO_IMPORT_SOURCE", "release")
+    assert cli.main(["import-release", d, "--merge-sha", MERGE, "--dry-run"]) == 0
+    assert mark("release") is None, "проба отметку не пишет"
+    other = tmp_path / "content" / "neznakomyy" / "2026-12"
+    other.mkdir(parents=True)
+    (other / "01-x.md").write_text(card() + BODY, encoding="utf-8")
+    assert cli.main(["import-release", d, "--merge-sha", MERGE]) == 0
+    m = mark("release")
+    assert (m.sha, m.rc, m.missing, m.commit_time) == (MERGE, 0, 1, None) and m.started_at <= m.finished_at
+    assert rg.imports(db)["release"].sha == MERGE
+
+    # ext: без времени коммита (прежний echo-ctl) импорт идет, отметки нет; код 1 отметку не меняет; код 3 пишет rc=3
+    monkeypatch.setenv("ECHO_IMPORT_SOURCE", "ext")
+    capsys.readouterr()
+    assert cli.main(["import-release", d, "--merge-sha", MERGE]) == 0 and mark("ext") is None
+    assert "отметка импорта в базу не пишется" in capsys.readouterr().err
+    monkeypatch.setenv("ECHO_IMPORT_COMMIT_TIME", "сегодня")
+    assert cli.main(["import-release", d, "--merge-sha", MERGE]) == 2, "время коммита не число"
+    monkeypatch.setenv("ECHO_IMPORT_COMMIT_TIME", "1765000000")
+    assert cli.main(["import-release", d, "--merge-sha", "zzz"]) == 2, "для отметки --merge-sha 40 hex"
+    assert cli.main(["import-release", d, "--merge-sha", MERGE]) == 0
+    assert (mark("ext").sha, mark("ext").commit_time, mark("ext").rc) == (MERGE, 1765000000, 0)
+    capsys.readouterr()
+    assert cli.main(["import-mark", "ext"]) == 0
+    assert capsys.readouterr().out == "content-ext=%s ct=1765000000 missing=1 rc=0\n" % MERGE
+    first = mark("ext").started_at
+    db.execute(ContentImportMark.__table__.update().where(ContentImportMark.source == "ext").values(commit_time=None))
+    db.commit()
+    assert cli.main(["import-mark", "ext"]) == 0
+    assert capsys.readouterr().out == "content-ext=нет\n", "без времени коммита echo-ctl вершину не сравнит"
+    write(tmp_path, name="02-bad.md", date="нет")
+    assert cli.main(["import-release", d, "--merge-sha", "c" * 40]) == 1
+    assert (mark("ext").sha, mark("ext").started_at) == (MERGE, first), "код 1: отметка прежняя"
+    (tmp_path / "content" / "kuhni" / "2026-12" / "02-bad.md").unlink()
+    a = art(db)
+    approve(db, cid, a.id)
+    db.execute(Publication.__table__.update().where(Publication.article_id == a.id).values(status="unknown"))
+    db.commit()
+    write(tmp_path, body="другой текст\n")
+    assert cli.main(["import-release", d, "--merge-sha", "c" * 40]) == 3
+    assert (mark("ext").sha, mark("ext").rc) == ("c" * 40, 3)
+
+    monkeypatch.setenv("ECHO_IMPORT_SOURCE", "release")
+    assert cli.main(["import-release", d, "--merge-sha", MERGE]) == 2, "у релиза времени коммита нет"
+    monkeypatch.setenv("ECHO_IMPORT_SOURCE", "other")
+    monkeypatch.delenv("ECHO_IMPORT_COMMIT_TIME")
+    assert cli.main(["import-release", d, "--merge-sha", MERGE]) == 1, "неизвестный источник снимка"
+    monkeypatch.setenv("ECHO_IMPORT_SOURCE", "release")
+    # начало отметки раньше чтения файлов: импорт, начатый до включения запрета, иначе засчитался бы как начатый после
+    from echo_api.publishing import importer
+
+    real, called = importer.import_release, []
+    monkeypatch.setattr(importer, "import_release", lambda *a, **kw: (called.append(cli.utcnow()), real(*a, **kw))[1])
+    assert cli.main(["import-release", d, "--merge-sha", "d" * 40]) == 3
+    assert mark("release").sha == "d" * 40 and mark("release").started_at <= called[0]
+    monkeypatch.setenv("ECHO_IMPORT_COMMIT_TIME", "1765000001")
+    assert cli.main(["import-release", d, "--merge-sha", "e" * 40, "--source", "ext"]) == 3
+    assert mark("ext").sha == "c" * 40, "ключ разошелся с окружением echo-ctl: отметки нет"
+    assert cli.main(["import-mark"]) == 2 and cli.main(["import-mark", "release"]) == 2
+
+
+def test_article_not_accepted_during_hold_is_checked_when_accepted_after_release(db, cid, tmp_path):
+    """Issue #622: во время запрета потолок месяца не пустил потерянную статью (рост потолка пропал вместе с базой), импорт
+    при этом полный и запрет снят. Когда потолок вернут, статья приходит новой строкой без следов первого выхода. Ее дата
+    не позже снятия, поэтому строка помечается на сверку, а статья с датой позже снятия выходит обычным порядком."""
+    from echo_api.publishing import restore_guard as rg
+
+    held, released = datetime(2026, 12, 21, 9, 0, tzinfo=UTC), datetime(2026, 12, 21, 9, 30, tzinfo=UTC)
+    set_cap(db, cid, override=1)
+    rg.hold(db, held, window_from=held - timedelta(hours=30))
+    db.commit()
+    write(tmp_path, name="01-a.md", slug="vyshla-do-kopii", date="2026-12-15", title="Первая статья про кухни и расчет цены")
+    write(tmp_path, name="02-b.md", slug="vyshla-posle-kopii", date="2026-12-20", title="Вторая статья про кухни и расчет цены")
+    write(tmp_path, name="03-c.md", slug="eshche-ne-vyhodila", date="2026-12-25", title="Третья статья про кухни и расчет цены")
+    assert [r.status for r in run_import(tmp_path)] == ["created", "capped", "capped"]
+    for source in ("release", "ext"):
+        rg.record_import(db, source, sha=MERGE, commit_time=None, missing=0, rc=3, started_at=held, finished_at=held)
+    assert rg.release(db, released, user_id=None, note="проверено по BACKUP.md", confirmed=True)
+    db.commit()
+    set_cap(db, cid, override=3)
+    assert [r.status for r in run_import(tmp_path)] == ["unchanged", "created", "created"]
+    marks = {a.slug: p.restore_check for a, p in db.execute(
+        select(Article, Publication).join(Publication, Publication.article_id == Article.id))}
+    assert marks == {"vyshla-do-kopii": True, "vyshla-posle-kopii": True, "eshche-ne-vyhodila": False}
+
+
+# ---------- приемка «сломай» PR 1259: статья, не принятая во время запрета, вернулась с новой датой ----------
+
+LOST = "vyshla-posle-kopii"
+LOST_TITLE = "Вторая статья про кухни и расчет цены"
+
+
+class _Release:
+    """Полный импорт обоих источников настоящей командой echo-ctl (`import-release`) по поддельным часам."""
+
+    def __init__(self, monkeypatch, root, clock):
+        self.root, self.clock, self.patch = root, clock, monkeypatch
+        monkeypatch.setattr(cli, "utcnow", lambda: clock())
+
+    def __call__(self) -> list[int]:
+        out = []
+        for source in ("release", "ext"):
+            self.patch.setenv("ECHO_IMPORT_SOURCE", source)
+            if source == "ext":
+                self.patch.setenv("ECHO_IMPORT_COMMIT_TIME", "1765000000")
+            else:
+                self.patch.delenv("ECHO_IMPORT_COMMIT_TIME", raising=False)
+            out.append(cli.main(["import-release", str(self.root / "content"), "--merge-sha", MERGE]))
+        return out
+
+
+def _unaccepted(db) -> set[str]:
+    from echo_api.models import RestoreUnaccepted
+
+    db.rollback()
+    return set(db.scalars(select(RestoreUnaccepted.key)))
+
+
+@pytest.mark.parametrize("case", ["capped", "past_month", "draft"])
+def test_lost_article_returned_with_new_date_is_not_posted_twice(db, cid, tmp_path, monkeypatch, case):
+    """Статья вышла после копии, строк в восстановленной базе нет. Полный импорт во время запрета ее не принял, запрет снят.
+    Потом статью вернули с датой позже снятия: прежний потолок поднят (capped), месяц сменился и прежнюю дату импорт с
+    потолком не примет никогда (past_month), черновик снова опубликован (draft). Второго поста нет, решает человек."""
+    from sqlalchemy import text
+
+    from echo_api.publishing import restore_guard as rg
+
+    clock, alerts = FakeClock(datetime(2026, 12, 21, 9, 0, tzinfo=UTC)), Alerts()
+    plat = Platform()
+    adapters = Source(site=FakeChannel(plat))
+    full = _Release(monkeypatch, tmp_path, clock)
+    f = write(tmp_path, name="02-b.md", slug=LOST, date="2026-12-20", title=LOST_TITLE)
+    assert [r.status for r in run_import(tmp_path, now=clock())] == ["created"]
+    approve(db, cid, art(db, LOST).id)
+    publisher(adapters, clock, alerts).run_once()
+    assert plat.count() == 1
+    db.execute(text("DELETE FROM publication"))
+    db.execute(text("DELETE FROM article"))
+    db.commit()
+    plat.similar = True  # пост со slug статьи на площадке есть, ключ маркера у новой строки другой
+
+    if case == "draft":
+        write(tmp_path, name="02-b.md", slug=LOST, date="2026-12-20", title=LOST_TITLE, status="draft")
+    else:
+        write(tmp_path, name="01-a.md", slug="zanimaet-mesto", date="2026-12-31", title="Первая статья про кухни и расчет цены")
+        set_cap(db, cid, override=1)
+    clock.advance(minutes=5)
+    rg.hold(db, clock(), window_from=clock() - timedelta(hours=30))
+    db.commit()
+    clock.advance(minutes=5)
+    assert full() == ([0, 0] if case == "draft" else [3, 3]) and art(db, LOST) is None
+    assert _unaccepted(db) == {rg.article_key("kuhni", LOST)}
+    assert rg.release(db, clock(), user_id=None, note="проверено по BACKUP.md", confirmed=True)
+    db.commit()
+
+    set_cap(db, cid, override=5)
+    if case == "past_month":
+        clock.advance(days=12)
+        run_import(tmp_path, now=clock())
+        assert art(db, LOST) is None, "прежнюю дату импорт с потолком не примет: остается только новая"
+    new_date = (clock() + timedelta(days=2)).date().isoformat()
+    f.write_text(f.read_text(encoding="utf-8").replace("date: 2026-12-20", "date: " + new_date)
+                 .replace("status: draft", "status: published"), encoding="utf-8")
+    run_import(tmp_path, now=clock())
+    a = art(db, LOST)
+    p = db.scalar(select(Publication).where(Publication.article_id == a.id))
+    assert p.restore_check
+    approve(db, cid, a.id)
+    for _ in range(4):
+        clock.advance(days=1)
+        publisher(adapters, clock, alerts).run_once()
+    db.refresh(p)
+    assert plat.count() == 1 and p.status == "unknown" and p.needs_human
+
+
+def test_full_import_during_hold_records_unaccepted_articles(db, cid, tmp_path, monkeypatch):
+    """Что записывает полный импорт: клиент без записи в базе (по файлам, slug из front matter или имени файла), статья
+    сверх потолка; принятая не записывается. Без запрета и в пробе записей нет; чужая статья с тем же slug не задета."""
+    from echo_api.publishing import restore_guard as rg
+
+    clock = FakeClock(datetime(2026, 12, 21, 9, 0, tzinfo=UTC))
+    full = _Release(monkeypatch, tmp_path, clock)
+    write(tmp_path, name="01-a.md", slug="prinyata", date="2026-12-15", title="Первая статья про кухни и расчет цены")
+    write(tmp_path, name="02-b.md", slug=LOST, date="2026-12-25", title=LOST_TITLE)
+    set_cap(db, cid, override=1)
+    other = tmp_path / "content" / "okna" / "2026-12"
+    other.mkdir(parents=True)
+    (other / "01-iz-imeni.md").write_text(card() + BODY, encoding="utf-8")
+    (other / "02-x.md").write_text(card(slug="iz-polya") + BODY, encoding="utf-8")
+    (other / "03-bez-kartochki.md").write_text("текст", encoding="utf-8")
+    assert full() == [3, 3] and _unaccepted(db) == set(), "запрета нет: записывать нечего"
+    rg.hold(db, clock(), window_from=clock())
+    db.commit()
+    monkeypatch.setenv("ECHO_IMPORT_SOURCE", "release")
+    monkeypatch.delenv("ECHO_IMPORT_COMMIT_TIME")
+    assert cli.main(["import-release", str(tmp_path / "content"), "--merge-sha", MERGE, "--dry-run"]) == 3
+    assert _unaccepted(db) == set(), "проба ничего не пишет"
+    assert full() == [3, 3] and full() == [3, 3], "повтор не падает на тех же записях"
+    assert _unaccepted(db) == {rg.article_key("kuhni", LOST), rg.article_key("okna", "iz-imeni"),
+                               rg.article_key("okna", "iz-polya"), rg.article_key("okna", "bez-kartochki")}
+    assert rg.release(db, clock(), user_id=None, note="проверено по BACKUP.md", confirmed=True)
+    db.commit()
+    okna = make_client(db, slug="okna")
+    after = clock() + timedelta(days=9)
+    assert rg.new_rows_need_check(db, okna, "iz-polya", after) and rg.new_rows_need_check(db, cid, LOST, after)
+    assert not rg.new_rows_need_check(db, cid, "iz-polya", after), "тот же slug у другого клиента не задет"
+    assert not rg.new_rows_need_check(db, okna, "novaya", after)
+
+
+def test_import_mark_failure_gives_code_1(db, cid, tmp_path, monkeypatch, capsys):
+    """Записать отметку или непринятые статьи не удалось: код 1 и нет ни того, ни другого. Код 0 или 3 означал бы для
+    echo-ctl «импортировано», и снятие запрета ждало бы отметку, которой нет."""
+    from echo_api.publishing import restore_guard as rg
+
+    clock = FakeClock(datetime(2026, 12, 21, 9, 0, tzinfo=UTC))
+    full = _Release(monkeypatch, tmp_path, clock)
+    write(tmp_path, status="draft")
+    rg.hold(db, clock(), window_from=clock())
+    db.commit()
+
+    def broken(*a, **kw):
+        raise RuntimeError("нет базы")
+
+    with monkeypatch.context() as m:
+        m.setattr(rg, "record_import", broken)
+        assert full() == [1, 1]
+    assert "отметку импорта записать не удалось: RuntimeError" in capsys.readouterr().err
+    assert _unaccepted(db) == set() and set(rg.imports(db).values()) == {None}, "одна транзакция: не записано ничего"
+    assert full() == [0, 0] and len(_unaccepted(db)) == 1
+
+
+def test_brief_lost_with_database_blocks_release_until_exported_again(db, tmp_path, monkeypatch):
+    """Порядок BACKUP.md: бриф клиента выгрузили после копии, запись о выгрузке пропала вместе с базой. Импорт дает
+    brief_mismatch и код 1, отметки нет, отказ снятия называет причину; после новой выгрузки того же брифа код 0."""
+    from echo_api.publishing import restore_guard as rg
+
+    clock = FakeClock(datetime(2026, 12, 21, 9, 0, tzinfo=UTC))
+    full = _Release(monkeypatch, tmp_path, clock)
+    write(tmp_path)
+    kuhni = make_client(db, slug="kuhni")
+    rg.hold(db, clock(), window_from=clock())
+    db.commit()
+    assert full() == [1, 1] and set(rg.imports(db).values()) == {None}
+    with pytest.raises(rg.GuardError, match="кодом 1.*brief_mismatch"):
+        rg.release(db, clock(), user_id=None, note="проверено по BACKUP.md", confirmed=True)
+    db.rollback()
+    export_brief(db, kuhni)
+    assert full() == [0, 0]
+    assert rg.release(db, clock(), user_id=None, note="проверено по BACKUP.md", confirmed=True)
+
+
+@pytest.mark.parametrize("case", ["with_article", "next_import", "accepted", "absent"])
+def test_new_channel_of_restored_article_is_checked(db, cid, tmp_path, monkeypatch, case):
+    """Статья есть в копии, а вариант канала добавили и выпустили после нее. Во время запрета статья черновик, после
+    снятия вернулась с новой датой: новая строка варианта тоже идет на сверку, а не вторым анонсом. Вариант могли
+    вернуть и отдельным импортом, когда сама статья уже принята. accepted: статья при запрете принята, дату сдвинули;
+    absent: файла при запрете не было, статью вернули после снятия с прежней датой, вариант добавили еще позже."""
+    from echo_api.publishing import restore_guard as rg
+
+    clock = FakeClock(datetime(2026, 12, 21, 9, 0, tzinfo=UTC))
+    full = _Release(monkeypatch, tmp_path, clock)
+    f = write(tmp_path, date="2026-12-20")
+    if case == "absent":
+        f.unlink()
+    run_import(tmp_path, now=clock())
+    rg.hold(db, clock(), window_from=clock() - timedelta(hours=30))
+    db.commit()
+    if case in ("with_article", "next_import"):
+        write(tmp_path, date="2026-12-20", status="draft")
+    assert full() == [0, 0]
+    assert rg.release(db, clock(), user_id=None, note="проверено по BACKUP.md", confirmed=True)
+    db.commit()
+    if case == "next_import":
+        write(tmp_path, date="2026-12-28")
+        assert [r.status for r in run_import(tmp_path, now=clock())] == ["updated"]
+    if case == "absent":
+        clock.advance(minutes=5)
+        write(tmp_path, date="2026-12-20")
+        assert [r.status for r in run_import(tmp_path, now=clock())] == ["created"]
+    write_variant(write(tmp_path, date="2026-12-20" if case == "absent" else "2026-12-28", channels="site, tg"))
+    run_import(tmp_path, now=clock())
+    rows = {p.channel: p.restore_check for p in db.scalars(select(Publication))}
+    assert rows == {"site": True, "tg": True}
+
+
+def test_unaccepted_articles_by_report_status(tmp_path):
+    """Непринятой считается статья с любым итогом, кроме принятого: отказ, снятие, потолок, остановка (в том числе всего
+    клиента, когда отчет без slug). Принятые статьи (и тот же файл при устаревшем брифе), наборы тем и строка о
+    пропуске сверки файлов не попадают."""
+    from echo_api.publishing.importer import HOLD_REASON, FileReport, unaccepted_articles
+
+    write(tmp_path, name="01-ostanovlen.md")
+    reports = [FileReport("p", s, "", "s-" + s) for s in ("created", "updated", "readmitted", "unchanged", "skipped",
+                                                          "capped", "refused", "withdrawn", "topics_refused")]
+    reports.append(FileReport("-", "skipped", "file_removed_check"))
+    reports.append(FileReport("p", "skipped", "brief_stale_unchanged", "tot-zhe-fayl"))  # статья уже в базе (решение 1256)
+    root = tmp_path / "content"
+    assert unaccepted_articles(root, {"okna": reports}) == {
+        ("okna", "s-" + s) for s in ("skipped", "capped", "refused", "withdrawn")}
+    held = {"kuhni": [FileReport("2026-12/01-ostanovlen.md", "skipped", HOLD_REASON)]}
+    assert unaccepted_articles(root, held) == {("kuhni", "ostanovlen")}
+
+
+def test_import_release_uses_start_time_for_month_cap(db, cid, tmp_path, monkeypatch):
+    """Дата импорта это время его начала по часам команды: от нее же считается прошлый месяц для потолка."""
+    full = _Release(monkeypatch, tmp_path, FakeClock(datetime(2031, 5, 2, 9, 0, tzinfo=UTC)))
+    write(tmp_path, date="2031-05-20", month="2031-05")
+    write(tmp_path, name="02-b.md", slug="proshlyy-mesyac", date="2031-04-20", month="2031-04", title=LOST_TITLE)
+    set_cap(db, cid, override=5)
+    assert full() == [3, 3]
+    assert art(db) is not None and art(db, "proshlyy-mesyac") is None

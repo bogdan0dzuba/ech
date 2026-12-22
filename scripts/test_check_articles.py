@@ -122,6 +122,25 @@ class ArticleCard(Base):
         self.r.art(meta=card(title="SEO продвижения сайта: цены, состав работ и сроки 2026"))
         self.assertNotIn("title-key", codes(self.r.run()))
 
+    def test_long_query_is_shortened_in_title(self):
+        """Ключ длиннее 60 знаков: целиком он нарушал бы длину title, сокращенный нарушал бы title-key."""
+        query = "Силикатная краска или акриловая штукатурка для кирпичного фасада"
+        for title, bad in (("Силикатная краска или акриловая штукатурка: что выбрать", []),
+                           ("Силикатная краска или акриловая штукатурка для дома и дачи", []),
+                           (query, ["title"]),
+                           ("Акриловая штукатурка или краска для кирпичного фасада дома", ["title-key"]),  # нет первого слова
+                           ("Силикатная краска и фасад: что проверить перед ремонтом", ["title-key"]),
+                           ("Какой материал выбрать для дома: силикатная краска или акриловая", ["title", "title-key"])):
+            with self.subTest(title):
+                self.r.art(meta=card(title=title, primary_query=query))
+                self.assertEqual(sorted(c for c in codes(self.r.run()) if c.startswith("title")), bad)
+
+    def test_query_that_fits_must_stand_whole(self):
+        query = "Силикатная краска или акриловая штукатурка для дачи в Томске"
+        self.assertEqual(len(query), ca.DEFAULTS["title"]["max"])
+        self.r.art(meta=card(title="Силикатная краска или акриловая штукатурка: что выбрать", primary_query=query))
+        self.assertIn("title-key", codes(self.r.run()))
+
     def test_yo_and_h1_blocked(self):
         self.r.art(body=GOOD_BODY + "\nЕщё один абзац.\n\n# Заголовок\n")
         c = codes(self.r.run())
@@ -430,6 +449,18 @@ class Variants(Base):
                      VARIANT_TG + "https://acme.example/x", VARIANT_TG + "t.me/acme", VARIANT_TG + "acme.example/x", VARIANT_TG + "www.acme.example"]:
             self.variant(body)
             self.assertIn("variant-url", codes(self.r.run()), body[-30:])
+
+    def test_link_must_not_grow_into_another_address(self):
+        for tail in ["/other", "?x=1", ".evil", " и еще", "—", "а"]:
+            self.variant(VARIANT_TG.replace("{{article_url}}", "{{article_url}}" + tail))
+            self.assertEqual("variant-url" in codes(self.r.run()), tail != " и еще", tail)
+        self.variant(VARIANT_TG.replace("Читать: ", "Читать:"))
+        self.assertIn("variant-url", codes(self.r.run()))
+
+    def test_link_with_punctuation_or_bold_passes(self):
+        for wrap in ["%s.", "(%s).", "«%s»", '"%s"', "%s…", "**%s**"]:
+            self.variant(VARIANT_TG.replace("{{article_url}}", wrap % "{{article_url}}"))
+            self.assertNotIn("variant-url", codes(self.r.run()), wrap)
 
     def test_length_limits(self):
         self.variant("**Короткий анонс**\n\nЧитать: {{article_url}}\n")

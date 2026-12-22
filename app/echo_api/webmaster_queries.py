@@ -108,9 +108,9 @@ def _day(value: str | None) -> date | None:
         return None
 
 
-def _status(db: Session, client_id) -> str | None:
-    return db.scalar(select(Connection.status).where(Connection.client_id == client_id,
-                                                     Connection.provider == "yandex").with_for_update(read=True))
+def _status(db: Session, client_id, *, lock: bool = True) -> str | None:
+    query = select(Connection.status).where(Connection.client_id == client_id, Connection.provider == "yandex")
+    return db.scalar(query.with_for_update(read=True) if lock else query)
 
 
 def generation(db: Session, client_id, blob: bytes | None = None) -> tuple | None:
@@ -333,15 +333,17 @@ def view(db: Session, client_id) -> dict:
     return out
 
 
-def by_key(db: Session, client_id) -> dict | None:
+def by_key(db: Session, client_id, *, lock: bool = True) -> dict | None:
     """Для стратегии: {"keys": ключ темы (strategy.topic_key) -> {"shows", "clicks", "queries", "position"}, "meta":
     период, дата и статус снимка} по запросам последнего снимка нынешнего сайта. Запросы с одним ключом (словоформы,
     город, «цена») складываются: клики только если они известны у всех; позиция средняя, взвешенная показами, по
     запросам, где она известна (нет ни одной = None). Текст запросов Яндекса в стратегию не попадает (только ключ темы
     из набора). None: снимка нет или он старше STALE_DAYS (стратегия пишет «нет данных», а не старые числа), или
     Яндекс отключен. Строка подключения читается под блокировкой, как в record: отзыв, начатый во время сборки
-    стратегии, ждет ее записи и стирает следы запросов и в новой версии (erase)."""
-    if _status(db, client_id) not in ("active", "needs_action"):  # needs_action: снимок собран, пока доступ был
+    стратегии, ждет ее записи и стирает следы запросов и в новой версии (erase).
+    `lock=False`: расчет без записи (экран, сводка чисел в сеансе READ ONLY, где блокировка запрещена)."""
+    # needs_action: снимок собран, пока доступ был
+    if _status(db, client_id, lock=lock) not in ("active", "needs_action"):
         return None
     row, _why = _current(db, client_id)
     if row is None or row.status == "error" and not row.rows:

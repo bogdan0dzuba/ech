@@ -675,6 +675,26 @@ def source_of(client_slug: str) -> str:
     return "release" if client_slug in PUBLIC_REPO_CLIENTS else "ext"
 
 
+UNACCEPTED = ("skipped", "capped", "refused", "withdrawn")  # итоги, при которых файл статьи в базу не принят
+
+
+def unaccepted_articles(content_dir: Path, result: dict[str, list[FileReport]]) -> set[tuple[str, str]]:
+    """Статьи снимка (каталог клиента, slug), которых этот импорт не принял (restore_guard, п. 5): по отчету, а у клиента
+    без записи в базе и остановленного по самим файлам. Файл, slug которого не прочитан, берется по имени файла. Наборы тем не статьи."""
+    found = set()
+    for client_slug, reports in result.items():
+        root = Path(os.path.abspath(content_dir)) / client_slug
+        for r in reports:
+            if r.status not in UNACCEPTED or r.reason == "brief_stale_unchanged":  # тот же файл уже в базе: принят
+                continue
+            if r.slug:
+                found.add((client_slug, r.slug))
+            elif r.reason in ("client_missing", HOLD_REASON) and root.is_dir():
+                found |= {(client_slug, _slug_of(p, root) or re.sub(r"^\d+-", "", p.stem))
+                          for p in article_files(root)}
+    return found
+
+
 def import_release(sessions, content_dir: Path, *, merge_sha: str, dry_run: bool = False, source: str | None = None,
                    now: datetime | None = None, topic_sets: bool = False) -> dict[str, list[FileReport]]:
     """Импорт всех клиентов из каталога `content/` релиза (сервер без git: происхождение гарантирует релиз, собранный

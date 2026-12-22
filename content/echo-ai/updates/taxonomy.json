@@ -135,6 +135,235 @@
           "url": "https://openai.com/index/introducing-chatgpt-search/"
         }
       ]
+    },
+    {
+      "id": "telegram",
+      "name": "Telegram",
+      "group": "social",
+      "order": 30,
+      "title": "Обновления Telegram: поиск, рекомендации и развитие каналов",
+      "description": "Хронология изменений поиска публикаций, рекомендаций каналов и пересказов с ИИ в Telegram по официальным сообщениям платформы.",
+      "heading": "Обновления Telegram",
+      "lead": "Изменения внутреннего поиска и рекомендаций Telegram по официальным сообщениям. Внутренняя видимость и индексация внешними поисковиками оцениваются раздельно.",
+      "source_prefixes": [
+        "https://telegram.org/blog/"
+      ],
+      "sources": [
+        {
+          "label": "Официальный блог Telegram",
+          "url": "https://telegram.org/blog/"
+        }
+      ]
+    },
+    {
+      "id": "gemini",
+      "name": "Gemini",
+      "group": "ai",
+      "order": 110,
+      "title": "Gemini: обновления поиска, рекомендаций и видимости",
+      "description": "Хронология изменений Gemini: веб-поиск, источники, исследования и ограничения измерения органической видимости в ответах.",
+      "heading": "Обновления Gemini",
+      "lead": "Подтвержденные события Gemini. Разделяем веб-поиск, исследовательские режимы и персонализацию; не считаем изменение продукта доказательством смены весов ранжирования.",
+      "source_prefixes": [
+        "https://blog.google/products-and-platforms/products/gemini/",
+        "https://blog.google/innovation-and-ai/products/gemini-app/",
+        "https://blog.google/innovation-and-ai/models-and-research/gemini-models/"
+      ],
+      "sources": [
+        {
+          "label": "Официальные публикации",
+          "url": "https://blog.google/products-and-platforms/products/gemini/"
+        }
+      ]
+    },
+    {
+      "id": "perplexity",
+      "name": "Perplexity",
+      "group": "ai",
+      "order": 120,
+      "title": "Perplexity: обновления поиска, рекомендаций и видимости",
+      "description": "Хронология изменений Perplexity: веб-поиск, источники, исследования и ограничения измерения органической видимости в ответах.",
+      "heading": "Обновления Perplexity",
+      "lead": "Подтвержденные события Perplexity. Разделяем веб-поиск, исследовательские режимы и персонализацию; не считаем изменение продукта доказательством смены весов ранжирования.",
+      "source_prefixes": [
+        "https://www.perplexity.ai/en-GB/hub/blog/",
+        "https://www.perplexity.ai/changelog/",
+        "https://www.perplexity.ai/en-GB/changelog/"
+      ],
+      "sources": [
+        {
+          "label": "Официальные публикации",
+          "url": "https://www.perplexity.ai/en-GB/hub/blog/"
+        }
+      ]
+    },
+    {
+      "id": "max",
+      "name": "MAX",
+      "group": "social",
+      "order": 40,
+      "title": "MAX: обновления поиска, каналов и видимости контента",
+      "description": "Хронология изменений площадки MAX: поиск и рекомендации, форматы публикаций, метрики и ограничения измерения видимости.",
+      "heading": "Обновления MAX",
+      "lead": "Подтвержденные события площадки MAX. Разделяем внутренний поиск, рекомендации, внешнюю индексацию и изменения форматов контента.",
+      "source_prefixes": [
+        "https://max.ru/max_news/",
+        "https://dev.max.ru/docs-api/changelog-api/"
+      ],
+      "sources": [
+        {
+          "label": "Официальный источник",
+          "url": "https://dev.max.ru/docs-api/changelog-api/"
+        }
+      ]
+    },
+    {
+      "id": "vk",
+      "name": "ВКонтакте",
+      "group": "social",
+      "order": 50,
+      "title": "ВКонтакте: обновления поиска, рекомендаций и видимости",
+      "description": "Хронология изменений площадки ВКонтакте: поиск и рекомендации, форматы публикаций, метрики и ограничения измерения видимости.",
+      "heading": "Обновления ВКонтакте",
+      "lead": "Подтвержденные события площадки ВКонтакте. Разделяем внутренний поиск, рекомендации, внешнюю индексацию и изменения форматов контента.",
+      "source_prefixes": [
+        "https://vk.company.ru/ru/press/releases/"
+      ],
+      "sources": [
+        {
+          "label": "Официальный источник",
+          "url": "https://vk.company.ru/ru/press/releases/"
+        }
+      ]
+    },
+    {
+      "id": "vk-video",
+      "name": "VK Видео",
+      "group": "media",
+      "order": 60,
+      "title": "VK Видео: обновления поиска, рекомендаций и видимости",
+      "description": "Хронология изменений площадки VK Видео: поиск и рекомендации, форматы публикаций, метрики и ограничения измерения видимости.",
+      "heading": "Обновления VK Видео",
+      "lead": "Подтвержденные события площадки VK Видео. Разделяем внутренний поиск, рекомендации, внешнюю индексацию и изменения форматов контента.",
+      "source_prefixes": [
+        "https://vk.company.ru/ru/press/releases/"
+      ],
+      "sources": [
+        {
+          "label": "Официальный источник",
+          "url": "https://vk.company.ru/ru/press/releases/"
+        }
+      ]
+    },
+    {
+      "id": "dzen",
+      "name": "Дзен",
+      "group": "media",
+      "order": 70,
+      "title": "Дзен: обновления поиска, рекомендаций и видимости контента",
+      "description": "Хронология изменений площадки Дзен: поиск и рекомендации, форматы публикаций, метрики и ограничения измерения видимости.",
+      "heading": "Обновления Дзена",
+      "lead": "Подтвержденные события площадки Дзен. Разделяем внутренний поиск, рекомендации, внешнюю индексацию и изменения форматов контента.",
+      "source_prefixes": [
+        "https://t.me/s/zenforcreators/1989",
+        "https://t.me/s/zenforcreators/1990",
+        "https://education.yandex.ru/knowledge/kak-nastroit-algoritm-rekomendatelnoi-sistemi-chtobi-podderzhat-novikh-avtorov"
+      ],
+      "sources": [
+        {
+          "label": "Официальное сообщение о метриках",
+          "url": "https://t.me/s/zenforcreators/1989"
+        },
+        {
+          "label": "Официальное сообщение о редизайне",
+          "url": "https://t.me/s/zenforcreators/1990"
+        }
+      ]
+    },
+    {
+      "id": "rutube",
+      "name": "RUTUBE",
+      "group": "media",
+      "order": 80,
+      "title": "RUTUBE: обновления поиска, рекомендаций и видимости",
+      "description": "Хронология изменений площадки RUTUBE: поиск и рекомендации, форматы публикаций, метрики и ограничения измерения видимости.",
+      "heading": "Обновления RUTUBE",
+      "lead": "Подтвержденные события площадки RUTUBE. Разделяем внутренний поиск, рекомендации, внешнюю индексацию и изменения форматов контента.",
+      "source_prefixes": [
+        "https://rutube.ru/video/9f304dd5eed9f5cf5793da2a6549d267/",
+        "https://rutube.ru/info/recommendations/"
+      ],
+      "sources": [
+        {
+          "label": "Официальный источник",
+          "url": "https://rutube.ru/info/recommendations/"
+        }
+      ]
+    },
+    {
+      "id": "youtube",
+      "name": "YouTube",
+      "group": "media",
+      "order": 90,
+      "title": "YouTube: обновления поиска, рекомендаций и видимости",
+      "description": "Хронология изменений площадки YouTube: поиск и рекомендации, форматы публикаций, метрики и ограничения измерения видимости.",
+      "heading": "Обновления YouTube",
+      "lead": "Подтвержденные события площадки YouTube. Разделяем внутренний поиск, рекомендации, внешнюю индексацию и изменения форматов контента.",
+      "source_prefixes": [
+        "https://blog.youtube/inside-youtube/",
+        "https://blog.youtube/news-and-events/",
+        "https://support.google.com/youtube/answer/9082582"
+      ],
+      "sources": [
+        {
+          "label": "Официальный источник",
+          "url": "https://blog.youtube/inside-youtube/"
+        }
+      ]
+    },
+    {
+      "id": "yandex-maps",
+      "name": "Яндекс Карты",
+      "group": "search",
+      "order": 130,
+      "title": "Яндекс Карты: обновления поиска и рекомендаций мест",
+      "description": "Хронология изменений Яндекс Карт: поиск организаций, рекомендации мест, карточки компаний и ограничения измерения локальной видимости.",
+      "heading": "Обновления Яндекс Карт",
+      "lead": "Подтвержденные события Яндекс Карт. Отдельно рассматриваем пользовательский поиск, персональные рекомендации, ответы помощников и программные интерфейсы.",
+      "source_prefixes": [
+        "https://yandex.ru/company/news/",
+        "https://ir.yandex.ru/press-releases"
+      ],
+      "sources": [
+        {
+          "label": "Официальный источник",
+          "url": "https://yandex.ru/company/news/"
+        }
+      ]
+    },
+    {
+      "id": "2gis",
+      "name": "2ГИС",
+      "group": "search",
+      "order": 140,
+      "title": "2ГИС: обновления поиска, карточек и рекомендаций мест",
+      "description": "Хронология изменений 2ГИС: поиск организаций, рекомендации мест, карточки компаний и ограничения измерения локальной видимости.",
+      "heading": "Обновления 2ГИС",
+      "lead": "Подтвержденные события 2ГИС. Отдельно рассматриваем пользовательский поиск, персональные рекомендации, ответы помощников и программные интерфейсы.",
+      "source_prefixes": [
+        "https://docs.2gis.com/api/search/places/",
+        "https://help.2gis.ru/question/po-kakomu-principu-sortiruyutsya-kompanii-v-poiskovoy-vydache",
+        "https://dostavili.2gis.ru/public/research/date/",
+        "https://dostavili.2gis.ru/public/0925/vibesearch/",
+        "https://dostavili.2gis.ru/public/1126/mcp/",
+        "https://dostavili.2gis.ru/public/0526/one-line/"
+      ],
+      "sources": [
+        {
+          "label": "Официальный источник",
+          "url": "https://docs.2gis.com/api/search/places/releases"
+        }
+      ]
     }
   ],
   "categories": [

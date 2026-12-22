@@ -48,6 +48,8 @@ CONTENT = ROOT / "content"
 
 INTENTS = {"обучение", "сравнение", "покупка", "навигация"}
 YMYL = {"нет", "медицина", "право", "финансы", "безопасность"}
+# границы ссылки в анонсе: те же, что у публикатора (app/echo_api/publishing/marker.py, LINK_START и LINK_END)
+VARIANT_LINK = re.compile(r"""(?<![0-9A-Za-z/._~%?&=:;,+!*@$#-])\{\{article_url\}\}(?=[.,;:!?)\]»"'”“’…]*(?:\s|$))""")
 CHANNEL_LIMITS = {"tg": 1000, "max": 1000, "vk": 1500, "ok": 1500, "dzen": 1500}
 CHANNEL_MIN = 200
 ALL_CHANNELS = {"site"} | set(CHANNEL_LIMITS)
@@ -1212,8 +1214,13 @@ def check_article(doc: Doc, c: Client, cfg: dict, today: dt.date, others: list, 
         if q:
             qs = stems(t for t in tokens(q) if t not in STOP_WORDS)
             head = stems(tokens(title))[: len(qs) + 3]
-            if qs and not all(s in head for s in qs):
-                err("title-key", f"ключ «{q}» должен стоять в начале title (первые {len(qs) + 3} слов)")
+            if len(q) <= cfg["title"]["max"]:
+                if qs and not all(s in head for s in qs):
+                    err("title-key", f"ключ «{q}» должен стоять в начале title (первые {len(qs) + 3} слов)")
+            elif qs and (qs[0] not in head or 3 * sum(s in head for s in qs) < 2 * len(qs)):
+                # ключ целиком в title не помещается: иначе title и title-key требуют несовместимого
+                err("title-key", f"ключ «{q}» длиннее title: сократите его, в начале title (первые {len(qs) + 3} слов) "
+                    "нужно не меньше двух третей значимых слов ключа, включая первое")
     if re.search(r"[<>]", title + meta.get("description", "")):
         err("title", "в title и description не должно быть знаков < и > (заголовок уходит на площадку как есть, импорт такой файл отклонит)")
     if "description" not in meta or not meta["description"]:
@@ -1456,6 +1463,8 @@ def check_variant(doc: Doc, c: Client, cfg: dict, out: list):
     n_url = body.count("{{article_url}}")
     if n_url != 1:
         err("variant-url", f"метка {{{{article_url}}}} должна быть ровно одна, найдено {n_url}")
+    elif not VARIANT_LINK.search(body.replace("**", "")):
+        err("variant-url", "вокруг метки {{article_url}} нужны пробелы, после нее допустим и знак препинания: иначе площадка прочтет другой адрес")
     rest = body.replace("{{article_url}}", " ")
     if re.search(r"https?://|\bwww\.|\bt\.me/|\b[a-z0-9-]+\.[a-z]{2,}/", rest, re.I):
         err("variant-url", "в варианте есть адрес кроме метки {{article_url}}")

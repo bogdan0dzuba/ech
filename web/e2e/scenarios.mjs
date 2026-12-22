@@ -931,6 +931,21 @@ export const scenarios = {
     await noYo("подключенный Telegram-канал");
     await noOverflow("подключенный Telegram-канал");
     await shot("telegram-connected");
+    // анонс статьи виден до выхода, согласовывать его не нужно, снять можно
+    await clientNav(page).getByRole("link", { name: "Статьи" }).click();
+    await page.getByRole("link", { name: /Расчет воздухообмена/ }).first().click();
+    const news = page.locator('[data-announcement="tg"]');
+    await news.getByText("Выйдет после статьи").click();
+    await news.getByText(/Разбираем расчет по шагам/).waitFor();
+    await noOverflow("анонс статьи");
+    await noYo("анонс статьи");
+    await shot("article-announcement");
+    await news.getByRole("button", { name: "Не публиковать анонс" }).click();
+    await news.getByRole("button", { name: "Да, не публиковать" }).click();
+    await news.getByText("Не публикуем").waitFor();
+    check(await page.locator(".decision").getByRole("button", { name: "Утвердить" }).isVisible(), "статья по-прежнему ждет решения");
+    await clientNav(page).getByRole("link", { name: "Настройки" }).click();
+    await row.getByRole("link").click();
     await auto.click();
     await card.getByText(/Анонсы выключены/).waitFor();
     check(!(await auto.isChecked()), "анонсы выключаются одним нажатием");

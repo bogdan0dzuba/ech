@@ -3,6 +3,7 @@
 Настоящий PostgreSQL, поддельный Bot API (функция-транспорт, сети нет), настоящая сессия клиента и настоящий webhook.
 Главное: канал получает только клиент, чей код опубликован в этом канале и кто подтвердил найденное.
 """
+import io
 import json
 import logging
 import re
@@ -29,6 +30,7 @@ from notify_support import (
     tg_now,
     web_user,
 )
+from PIL import Image
 from sqlalchemy import select, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
@@ -1040,7 +1042,7 @@ def test_cover_telegram_would_refuse_falls_back_to_text(bot, kw):
     assert [m for m, _ in bot.calls] == ["sendMessage"]  # не failed: анонс выходит без картинки
 
 
-@pytest.mark.parametrize("name,mime", [("a b.png", "image/png"), ("x\r\ny.png", "image/png"), ("a.png", "text/html"),
+@pytest.mark.parametrize("name,mime", [("a b.png", "image/png"), ("x\r\ny.png", "image/png"),
                                        ("../a.png", "image/png")])
 def test_photo_refuses_bad_file_name_or_type_without_request(bot, name, mime):
     with pytest.raises(Rejected):
@@ -1300,3 +1302,59 @@ def test_revoke_all_includes_the_channel(web, db, bot):
     assert state["tg_channel"] == "not_confirmed"  # ответа Telegram нет: бота из канала убирает клиент
     db.expire_all()
     assert row(db).status == "revoked" and row(db).chat_id is None
+
+
+@pytest.mark.parametrize("kw", [
+    dict(width=6000, height=5000),
+    dict(mime="image/webp"),
+    dict(mime="image/jpeg"),
+    dict(data=b"not a photo"),
+])
+def test_unusable_cover_uses_one_text_request(bot, kw):
+    channel(bot).publish(with_images(item(), cover_image(**kw)))
+    assert [method for method, _ in bot.calls] == ["sendMessage"]
+
+
+@pytest.mark.parametrize("suffix", ["/other", "?extra=1", "&extra=1", "#fragment", "%2fother", ".evil"])
+def test_link_with_suffix_is_rejected_before_photo_or_message(bot, suffix):
+    it = item()
+    with pytest.raises(Rejected):
+        channel(bot).publish(with_images(replace(it, body=it.body + suffix), cover_image()))
+    assert bot.calls == []
+
+
+@pytest.mark.parametrize("suffix", [".", ").", "!", "»", ", и еще", "\"", "”", "…"])
+def test_link_followed_by_punctuation_is_sent(bot, suffix):
+    it = item()
+    channel(bot).publish(with_images(replace(it, body=it.body + suffix), cover_image()))
+    assert [m for m, _ in bot.calls] == ["sendPhoto"]
+
+
+def test_long_text_is_rejected_before_request(bot):
+    it = item()
+    with pytest.raises(Rejected):
+        channel(bot).publish(with_images(replace(it, body=it.body + "я" * 1024), cover_image()))
+    assert bot.calls == []
+
+
+@pytest.mark.parametrize("mime,data,method", [
+    ("image/png", b"\x89PNG\r\n\x1a\nphoto", "sendPhoto"),
+    ("image/jpeg", b"\xff\xd8\xffphoto", "sendPhoto"),
+    ("image/webp", b"RIFFxxxxWEBPphoto", "sendMessage"),  # поврежденный файл: анонс уходит текстом
+])
+def test_cover_formats(bot, mime, data, method):
+    channel(bot).publish(with_images(item(), cover_image(mime=mime, data=data)))
+    assert [m for m, _ in bot.calls] == [method]
+
+
+def test_webp_cover_goes_as_jpeg(bot):
+    """Обложки статей обычно WebP: в Telegram уходит JPEG тех же размеров, прозрачное белым."""
+    out = io.BytesIO()
+    Image.new("RGBA", (1200, 630), (0, 0, 0, 0)).save(out, "WEBP")
+    ch = channel(bot)
+    cover = ch._cover(with_images(item(), cover_image(name="cover.webp", mime="image/webp", data=out.getvalue())))
+    img = Image.open(io.BytesIO(cover.data))
+    assert (cover.name, cover.mime, img.format, img.size) == ("cover.jpg", "image/jpeg", "JPEG", (1200, 630))
+    assert img.getpixel((5, 5)) == (255, 255, 255)
+    ch.publish(with_images(item(), cover_image(name="cover.webp", mime="image/webp", data=out.getvalue())))
+    assert [m for m, _ in bot.calls] == ["sendPhoto"]

@@ -186,7 +186,8 @@ def state(db, cid):
 
 def journal(db, cid, action):
     db.expire_all()
-    return list(db.scalars(select(AuditLog).where(AuditLog.client_id == cid, AuditLog.action == action)))
+    return list(db.scalars(select(AuditLog).where(AuditLog.client_id == cid, AuditLog.action == action)
+                           .order_by(AuditLog.id)))
 
 
 # ---- сбор источников -------------------------------------------------------------------------------------------

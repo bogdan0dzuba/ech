@@ -2618,7 +2618,7 @@ function strategyReview(raw: unknown): StrategyReview | null {
 function pageIndex(raw: unknown): StrategyPageIndex | null {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
   const o = raw as Record<string, unknown>;
-  return { complete: o.complete === true, total: count(o.total), read: count(o.read), unreadable: count(o.unreadable),
+  return { complete: o.complete === true, near: o.near === true, total: count(o.total), read: count(o.read), unreadable: count(o.unreadable),
     pending: count(o.pending), sitemap_state: strOrNull(o.sitemap_state), running: o.running === true,
     lost: count(o.lost), cut: o.cut === true };
 }
@@ -3811,6 +3811,7 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
       return res.blob();
     },
     decideArticle: (id: string, d: ArticleDecision) => must<ArticleDetail>("POST", `/api/articles/${encodeURIComponent(id)}/decision`, d),
+    declineAnnouncement: (id: string, channel: string) => must<ArticleDetail>("POST", `/api/articles/${encodeURIComponent(id)}/announcements/${encodeURIComponent(channel)}/decline`),
     getManualState: (articleId: string) => must<ManualState>("GET", `/api/articles/${encodeURIComponent(articleId)}/manual`),
     takeManual: async (articleId: string, channel: string) => {
       await must<unknown>("POST", `/api/articles/${encodeURIComponent(articleId)}/manual/${encodeURIComponent(channel)}/take`);

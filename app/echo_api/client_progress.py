@@ -485,13 +485,19 @@ def _codes(db: Session, cid, steps: list[dict], view: dict, counts: dict) -> dic
         "service": by["service"]["code"],
         "blocked": ",".join("%s/%s" % (s["key"], s["who"]) for s in steps if s["state"] == "blocked") or "-",
         "package": package_state(db, cid), "cap": by["package"]["code"], "articles_per_month": view["month_articles"],
-        "brief": by["company"]["code"], "pages": by["site_study"]["code"],
+        "brief": by["company"]["code"], "pages": by["site_study"]["code"], "index": _index(db, cid),
         "topics": "none" if ts is None else ("stale" if ts["brief_sha"] != view["brief_sha"] else "loaded"),
         "review_left": left, "plan": by["plan"]["code"], "ymyl_left": ymyl_left, "handoff": by["handoff"]["code"],
         "articles": ",".join("%s:%d" % (k, counts["articles"][k]) for k in ARTICLE_STATUSES if counts["articles"][k])
         or "0",
         "pubs": ",".join("%s:%d" % (k, counts["pubs"][k]) for k in PUB_STATUSES if counts["pubs"][k]) or "0",
     }
+
+
+def _index(db: Session, cid) -> str:
+    """Полнота списка страниц кодом: от нее зависит, допустит ли стратегия новую тему."""
+    site = svc.site_of(db, cid)
+    return "none" if site is None else svc.pages_state(db, cid, site)
 
 
 def package_state(db: Session, client_id) -> str:

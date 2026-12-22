@@ -4,7 +4,7 @@ import { useApi } from "../api/context";
 import type { StrategyPlanItem, StrategyState, StrategyTopic } from "../api/types";
 import { Badge, fmtDate, plural } from "../ui/kit";
 import { safeHttps } from "./ManualPublishing";
-import { dateCaption, NOTE_MAX, PATH_STEPS, scheduleText, STAGE } from "./planMonth";
+import { dateCaption, NOTE_MAX, PATH_STEPS, scheduleText, STAGE, stageText } from "./planMonth";
 import { DECISION } from "./strategy";
 
 type Act = (fn: () => Promise<StrategyState>) => void;
@@ -39,7 +39,7 @@ function StagePath({ item, held }: { item: StrategyPlanItem | undefined; held: b
         ))}
       </ol>
       <div className="small" style={{ marginTop: 4 }}>
-        {held ? HELD_STAGE[item.stage] ?? s.text : s.text}
+        {(held && HELD_STAGE[item.stage]) || stageText(item)}
       </div>
       {item.article_id && item.stage !== "published" && (
         <Link className="small" to={`/articles/${item.article_id}`}>

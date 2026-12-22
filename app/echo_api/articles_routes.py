@@ -10,15 +10,15 @@ from typing import Literal
 
 from fastapi import APIRouter, Depends
 from fastapi.responses import JSONResponse, Response
-from pydantic import BaseModel, StrictStr
+from pydantic import BaseModel, ConfigDict, StrictBool, StrictStr
 from sqlalchemy import select
 from sqlalchemy.orm import Session, defer
 
-from echo_api import repo_access, work_access
+from echo_api import repo_access, service_activation, service_package, work_access
 from echo_api.api_routes import Current, current, owner
 from echo_api.database import get_db
-from echo_api.models import Article, ArticleMedia, Client, Publication, now
-from echo_api.publishing import content, crosspost
+from echo_api.models import AppUser, Article, ArticleMedia, Client, Publication, Site, now
+from echo_api.publishing import content, crosspost, service_publication
 from echo_api.publishing.base import waits_page
 from echo_api.publishing.live import site_target
 from echo_api.publishing.media import NAME_RE
@@ -204,7 +204,8 @@ def _status(art: Article, site: Publication | None) -> str:
     пока ее не вернет новый импорт."""
     if art.withdrawn_at is not None:
         return "withdrawn"
-    if art.status != "approved":
+    # отправка начата, а согласование потеряно вместе с базой (сверка после восстановления): решать уже поздно
+    if art.status != "approved" and not (art.status == "in_review" and content._started(site)):
         return art.status
     if site is None:
         return "approved"
@@ -265,7 +266,8 @@ def _site_state(site: Publication | None, repo: str | None) -> dict | None:
     return None
 
 
-def _summary(art: Article, site: Publication | None, target: dict | None = None, repo: str | None = None) -> dict:
+def _summary(art: Article, site: Publication | None, target: dict | None = None, repo: str | None = None,
+             automatic: bool = False) -> dict:
     published = site is not None and site.status == "published" and site.published_at is not None
     when = site.published_at if published else art.publish_after
     status = _status(art, site)
@@ -279,8 +281,10 @@ def _summary(art: Article, site: Publication | None, target: dict | None = None,
         "updated_at": art.updated_at.isoformat(),
         # Есть ли куда выйти: только у утвержденной и запланированной статьи, у остальных площадка не важна (Issue #574)
         # Ручная строка сайта (mode manual): автоматика ее не берет, «выдайте доступ» было бы ложью, поэтому null
-        "publish_target": None if manual or status not in ("approved", "scheduled") else target,
+        "publish_target": None if manual or not (automatic or status in ("approved", "scheduled")) else target,
         "site_state": _site_state(site, repo),
+        # выйдет без решения клиента (решение 1277): режим включен, а по версии еще не было решений и правок
+        "auto_accept": automatic,
     }
 
 
@@ -296,15 +300,16 @@ def _media_blocks(art: Article, cover: ArticleMedia | None) -> tuple[list[dict],
 
 
 def _detail(art: Article, site: Publication | None, target: dict | None = None, repo: str | None = None,
-            cover: ArticleMedia | None = None) -> dict:
+            cover: ArticleMedia | None = None, automatic: bool = False, sensitive: bool = False) -> dict:
     status = _status(art, site)
     blocks, cover_json = _media_blocks(art, cover)
     return {
-        **_summary(art, site, target, repo),
+        **_summary(art, site, target, repo, automatic),
         "meta_description": art.meta_description,  # пусто = нет данных (фронтенд показывает «нет данных»)
         "blocks": blocks,
         "cover": cover_json,
         "client_comment": art.client_comment if status in ("revision_requested", "rejected") else None,
+        "sensitive": status == "in_review" and sensitive,  # медицина, право, финансы, безопасность: ждет клиента
         "content_sha256": art.content_sha256,  # версия, которую видит клиент; в решении можно вернуть для сверки
     }
 
@@ -318,6 +323,10 @@ def _cover(db: Session, art: Article) -> ArticleMedia | None:
         ArticleMedia.article_id == art.id, ArticleMedia.client_id == art.client_id, ArticleMedia.role == "cover"))
 
 
+def _automatic(db: Session, art: Article) -> bool:
+    return art.status == "in_review" and art.id in service_publication.automatic_ids(db, art.client_id, now())
+
+
 def _repo_name(db: Session, client_id) -> str | None:
     """Репозиторий сайта клиента для ссылки на PR: только пока доступ не отключен."""
     row = repo_access.get(db, client_id)
@@ -326,7 +335,8 @@ def _repo_name(db: Session, client_id) -> str | None:
 
 def _card(db: Session, cur: Current, art: Article) -> dict:
     cid = cur.client.id
-    return {**_detail(art, _site_pub(db, art.id), site_target(db, cid), _repo_name(db, cid), _cover(db, art)),
+    return {**_detail(art, _site_pub(db, art.id), site_target(db, cid), _repo_name(db, cid), _cover(db, art),
+                      _automatic(db, art), service_publication.sensitive(db, art)),
             "announcements": crosspost.for_article(db, art, now())}
 
 
@@ -346,10 +356,57 @@ def list_articles(cur: Current = Depends(current), db: Session = Depends(get_db)
         .where(Article.client_id == cur.client.id)
         .order_by(Article.updated_at.desc(), Article.id)
     ).all()
-    # один раз на клиента, и только если есть утвержденная статья
-    target = site_target(db, cur.client.id) if any(a.status == "approved" for a, _ in rows) else None
     repo = _repo_name(db, cur.client.id) if any(p is not None and p.status == "awaiting" for _, p in rows) else None
-    return [_summary(a, p, target, repo) for a, p in rows]
+    auto = (service_publication.automatic_ids(db, cur.client.id, now())
+            if any(a.status == "in_review" for a, _ in rows) else set())
+    # один раз на клиента, и только если есть статья, которой предстоит выйти
+    target = site_target(db, cur.client.id) if auto or any(a.status == "approved" for a, _ in rows) else None
+    return [_summary(a, p, target, repo, a.id in auto) for a, p in rows]
+
+
+def _auto_accept(db: Session, client_id) -> dict:
+    """turned_off: режим выключен явно, без клиента статьи не выйдут. can_enable: включить может сам владелец проекта.
+    Все false: не хватает условий или решает сотрудник, сейчас статьи согласует клиент."""
+    row = db.get(service_activation.ServiceActivation, client_id, populate_existing=True)
+    return {"enabled": service_publication.releases(db, client_id, now()),
+            "turned_off": row is not None and not row.enabled,
+            "can_enable": service_publication.client_can_enable(db, client_id, now())}
+
+
+@router.get("/auto-accept")
+def get_auto_accept(cur: Current = Depends(current), db: Session = Depends(get_db)):
+    """Принимаются ли статьи проекта автоматически (решение 1277)."""
+    return _auto_accept(db, cur.client.id)
+
+
+class AutoAccept(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    enabled: StrictBool
+
+
+@router.put("/auto-accept")
+def put_auto_accept(body: AutoAccept, cur: Current = Depends(owner), db: Session = Depends(get_db)):
+    """Владелец проекта берет согласование статей на себя или отдает его системе. Выключенное сотрудником он включить не
+    может. Уже начатую отправку выключение не отменяет."""
+    # строка человека первой, как в put_site: журнал ссылается на нее, иначе одновременная смена адреса дала бы взаимную
+    # блокировку. Только KEY SHARE: решение по статье держит блокировку клиента и тоже пишет журнал с этим человеком
+    db.execute(select(AppUser.id).where(AppUser.id == cur.user.id).with_for_update(read=True, key_share=True))
+    content.lock_client(db, cur.client.id)
+    db.scalar(select(Client.id).where(Client.id == cur.client.id).with_for_update())
+    state = _auto_accept(db, cur.client.id)
+    if body.enabled and not state["enabled"] and not state["can_enable"]:
+        return _error("auto_accept_unavailable", 409)
+    if not state["enabled" if body.enabled else "turned_off"]:
+        # выключение сохраняем и тогда, когда режим еще ждет оплаты: иначе он включился бы вопреки ответу клиента
+        site = db.scalar(select(Site).where(Site.client_id == cur.client.id))
+        pkg = service_package.open_package(db, cur.client.id)
+        if site is None or pkg is None:
+            return _error("auto_accept_unavailable", 409)
+        service_activation.save(db, cur.user, cur.client.id, site, pkg, body.enabled, by_client=True)
+        if not body.enabled:
+            service_publication.return_unsent(db, cur.client.id, now())
+        db.commit()
+    return _auto_accept(db, cur.client.id)
 
 
 @router.get("/{article_id}")

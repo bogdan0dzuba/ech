@@ -32,6 +32,7 @@ def activate(db, monkeypatch, cid):
             (a := session.get(service_activation.ServiceActivation, client, populate_existing=True))
             and a.enabled
             and a.site_id == site_id
+            and a.site_url == session.scalar(select(Site.url).where(Site.id == site_id))
         ),
     )
 
@@ -149,7 +150,7 @@ def test_confirmed_awaiting_row_releases_next_article(db, monkeypatch):
 
 
 @pytest.mark.parametrize("change", ["package", "site_url"])
-def test_old_service_approval_cannot_send_under_new_activation(db, monkeypatch, change):
+def test_accepted_version_survives_new_package_but_not_new_address(db, monkeypatch, change):
     from echo_api.publishing import service_publication
     from echo_api.publishing.publisher import RunReport
 
@@ -166,18 +167,18 @@ def test_old_service_approval_cannot_send_under_new_activation(db, monkeypatch, 
         pkg = db.get(ServicePackage, activation.package_id)
         pkg.closed_at, pkg.closed_reason = T0, "replaced"
         db.flush()
-        replacement = ServicePackage(client_id=cid, plan_title="Новый", articles_per_month=30,
-                                     term_months=1, started_on=T0.date(), kind="paid")
-        db.add(replacement)
-        db.flush()
-        assert not service_publication.enabled(db, cid)
-        activation.package_id = replacement.id
-    else:
-        site = db.get(Site, activation.site_id)
-        site.url = "https://new.example"
-        db.flush()
-        assert not service_publication.enabled(db, cid)
-        activation.site_url = site.url
+        db.add(ServicePackage(client_id=cid, plan_title="Новый", articles_per_month=30,
+                              term_months=1, started_on=T0.date(), kind="paid"))
+        db.commit()
+        assert service_publication.enabled(db, cid, T0)
+        worker.publish_claimed(claim, channel, RunReport())
+        assert platform.calls == 1 and pub(db, aid).status == "published"
+        return
+    site = db.get(Site, activation.site_id)
+    site.url = "https://new.example"
+    db.commit()
+    assert not service_publication.enabled(db, cid, T0)
+    activation.site_url = site.url  # сотрудник сверил новый адрес: версия, принятая для прежнего, сама не выходит
     db.commit()
     assert not service_publication.authorized(db, db.get(Article, aid), T0)
     worker.publish_claimed(claim, channel, RunReport())

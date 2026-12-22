@@ -116,6 +116,7 @@ class ImportedArticle:
     publish_after: datetime | None = None  # дата календаря (`date` статьи, начало дня по Москве); пусто: как позволит предел
     body_md: str = ""    # текст статьи после front matter, как в файле (каналы, где тело уходит в markdown)
     media: tuple[ImportedMedia, ...] = field(default_factory=tuple)  # картинки версии (Issue #806)
+    ymyl: str = ""       # категория карточки; автоматически принимается только «нет», пусто решает клиент
 
     def __post_init__(self):
         if not SLUG_RE.match(self.slug) or len(self.slug) > MAX_SLUG:
@@ -153,6 +154,11 @@ def _pub(db, article_id, channel):
     return db.scalar(select(Publication).where(Publication.article_id == article_id, Publication.channel == channel))
 
 
+def site_started(db, article_id) -> bool:
+    """Выход статьи на сайт начат: снимать согласование поздно."""
+    return _started(_pub(db, article_id, "site"))
+
+
 def import_article(db: Session, client_id, item: ImportedArticle, *, now: datetime) -> ImportResult:
     """Правила раздела 6 CONTENT-QUALITY.md: тот же хеш ничего не делает; другой хеш до публикации возвращает статью
     в in_review и сбрасывает согласование статьи и всех вариантов; статья в publishing, unknown или published новый
@@ -188,7 +194,9 @@ def import_article(db: Session, client_id, item: ImportedArticle, *, now: dateti
                            alert_pending=False, restore_check=need_check,
                            created_at=now, updated_at=now))
         audit(db, client_id, "article_imported", role="system", object_id=art.id, now=now, sha=item.content_sha256,
-              merge_sha=item.merge_sha)
+              merge_sha=item.merge_sha, ymyl=item.ymyl)
+        if restore_guard.was_unaccepted(db, client_id, item.slug):  # решение клиента могло пропасть вместе с базой
+            audit(db, client_id, restore_guard.CLIENT_DECIDES, role="system", object_id=art.id, now=now)
         refused = _sync_variants(db, client_id, art, item, now, article_changed=False, need_check=need_check)
         return ImportResult("created", art.id, refused_channels=refused)
 

@@ -45,7 +45,7 @@ describe("статья в канале Тильды", () => {
     const wait = articleSiteNote({ kind: "awaiting_page", mismatch: false, stuck: false })!;
     expect(wait).toMatch(/ждем, когда ее страница откроется/);
     expect(wait).not.toMatch(/слиян|репозитор/);
-    expect(articleSiteNote({ kind: "awaiting_page", mismatch: true, stuck: false })).toMatch(/не такие, как в согласованной/);
+    expect(articleSiteNote({ kind: "awaiting_page", mismatch: true, stuck: false })).toMatch(/не такие, как в готовой/);
     expect(articleSiteNote({ kind: "awaiting_page", mismatch: false, stuck: true })).toMatch(/за 6 часов не подтвердилась/);
   });
 });
@@ -57,7 +57,7 @@ describe("статья в блоге на поддомене (Issue #620)", () =
     const stuck = articleSiteNote({ kind: "awaiting_page", place: "blog", mismatch: false, stuck: true })!;
     expect(stuck).toMatch(/команда Echo AI уже знает/);
     for (const t of [wait, stuck]) expect(t).not.toMatch(/Тильд|слиян|репозитор|вышла/i);
-    expect(articleSiteNote({ kind: "awaiting_page", place: "blog", mismatch: true, stuck: false })).toMatch(/не такие, как в согласованной/);
+    expect(articleSiteNote({ kind: "awaiting_page", place: "blog", mismatch: true, stuck: false })).toMatch(/не такие, как в готовой/);
   });
 });
 

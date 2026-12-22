@@ -8,7 +8,7 @@ from sqlalchemy.orm import Session
 
 from echo_api import domain_moves, service_hold
 from echo_api import service_package as sp
-from echo_api.finance.finance_db import covers_service, has_payment_history
+from echo_api.finance.finance_db import covers_service, has_payment_history, paid_on_day
 from echo_api.models import Client, ServicePackage
 
 log = logging.getLogger(__name__)
@@ -31,6 +31,11 @@ def payment_covers_day(db: Session, pkg: ServicePackage, on: date, *, lock: bool
     """До старта проверяем первый день, при сдаче остатка — весь срок пакета."""
     through = max(pkg.started_on, min(on, sp.last_day(pkg)))
     return covers_service(db, pkg, through, on, lock=lock)
+
+
+def paid_projects(on: date):
+    """Подзапрос проектов с оплатой за этот день: только для предварительного отбора, решает payment_covers_day."""
+    return paid_on_day(on)
 
 
 def _result(db: Session, client_id, on: date, *, delivery: bool, lock: bool = False,

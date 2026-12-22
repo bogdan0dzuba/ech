@@ -9,7 +9,16 @@ from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictStr
 from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
 
-from echo_api import access, auth_service, client_slug, domain_moves, projects, service_hold, work_access
+from echo_api import (
+    access,
+    auth_service,
+    client_slug,
+    domain_moves,
+    projects,
+    service_activation,
+    service_hold,
+    work_access,
+)
 from echo_api.admin_routes import Admin, fresh_until, require_admin, require_section
 from echo_api.api_routes import normalize_site_url
 from echo_api.audit_service import display_domain
@@ -211,7 +220,9 @@ def prepare(client_id: uuid.UUID, body: Preparation, admin: Admin = Depends(_fre
     db.add(target)
     db.flush()
     access.audit(db, admin.user, PREPARE, target.id, client_id=str(client_id), owner_id=str(owner.id),
-                 reason=body.reason, source_stamp=_digest(site.id, site.url),
+                 reason=body.reason,
+                 client_approves=service_activation.client_approves(db, db.get(Client, client_id)),
+                 source_stamp=_digest(site.id, site.url),
                  target_stamp=_digest(target.id, target.slug, target.name), host_stamp=_digest(projects._host(url)))
     result = {"id": str(target.id), "url": url, **_display(url)}
     db.commit()

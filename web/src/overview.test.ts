@@ -17,13 +17,13 @@ describe("блок «Нужно от вас»", () => {
   it("утвержденная статья без доступа важнее всего: и шагов по желанию, и статей на решении", () => {
     const steps = [st("site", "done"), st("metrika", "todo", true), st("access", "todo"), st("brief", "done")];
     const need = needFromYou(steps, ready(art("approved", noAccess), art("in_review")), false);
-    expect(need).toMatchObject({ kind: "blocked", title: "1 утвержденная статья не выйдет", link: "/connect?step=access", linkText: "Подключить доступ к сайту" });
+    expect(need).toMatchObject({ kind: "blocked", title: "1 готовая статья не выйдет", link: "/connect?step=access", linkText: "Подключить доступ к сайту" });
   });
   it("блог: ведет на шаг доступа с текстом про блог; движок не определен: на шаг «Сайт»", () => {
     const blog = needFromYou(allDone, ready(art("scheduled", { ready: false, kind: "blog", reason: "no_access" })), false);
     expect(blog).toMatchObject({ kind: "blocked", linkText: "Подключить блог", link: "/connect?step=access" });
     const engine = needFromYou(allDone, ready(art("approved", { ready: false, kind: "wordpress", reason: "engine_unknown" }), art("approved", noAccess)), false);
-    expect(engine).toMatchObject({ title: "2 утвержденные статьи не выйдут", link: "/connect?step=site", linkText: "Открыть шаг «Сайт»" });
+    expect(engine).toMatchObject({ title: "2 готовые статьи не выйдут", link: "/connect?step=site", linkText: "Открыть шаг «Сайт»" });
     expect((engine as { note: string }).note).toMatch(/движок/);
     const changed = needFromYou(allDone, ready(art("approved", { ready: false, kind: "wordpress", reason: "engine_changed" })), false);
     expect(changed).toMatchObject({ link: "/connect?step=site", linkText: "Открыть шаг «Сайт»" });
@@ -86,7 +86,7 @@ describe("блок «Нужно от вас»", () => {
 describe("шапка «Обзора»", () => {
   it("«все пройдены» только когда известно: шаги сделаны и статьи загружены без стоящих", () => {
     expect(headline(allDone, ready(), false)).toBe("Все обязательные шаги запуска пройдены.");
-    expect(headline(allDone, ready(art("approved", noAccess)), false)).toBe("Утвержденные статьи не выходят: 1.");
+    expect(headline(allDone, ready(art("approved", noAccess)), false)).toBe("Готовые статьи не выходят: 1.");
     expect(headline(allDone, { status: "failed" }, false)).toBe("Нет данных о статьях.");
     // Тильда: подключение к блогу еще настраиваем мы (решение 813): не «не выходят», не просим доступ
     const pending = ready(art("approved", { ready: false, kind: "tilda", reason: "server_pending" }));

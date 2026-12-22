@@ -216,7 +216,8 @@ def consent(db, client_id, target="kuhni.ru", channel="tg", now=T0):
 
 def imp(db, client_id, slug="kak-vybrat", body="v1", variants=(), now=T0):
     item = c.ImportedArticle(slug=slug, title="Как выбрать кухню: таблица размеров", html="<p>%s</p>" % body,
-                             content_sha256=sha(slug + body), merge_sha=MERGE, variants=tuple(variants))
+                             content_sha256=sha(slug + body), merge_sha=MERGE, variants=tuple(variants),
+                             ymyl="нет")
     r = c.import_article(db, client_id, item, now=now)
     db.commit()
     return r

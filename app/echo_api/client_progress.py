@@ -32,9 +32,10 @@ from echo_api import publish_pace, service_activation, service_hold, site_baseli
 from echo_api import service_package as sp
 from echo_api import strategy_service as svc
 from echo_api import topics_input as tin
-from echo_api.models import Article, Client, Connection, Publication, ServicePackage, Site
+from echo_api.models import Article, Client, Connection, Publication, ServicePackage, Site, now
 from echo_api.publishing import restore_guard, service_publication
 from echo_api.publishing.base import PAGE_WAIT_PREFIXES
+from echo_api.publishing.live import site_target
 
 STEPS = ("service", "site", "yandex", "data", "site_study", "company", "package", "strategy", "plan", "handoff",
          "articles", "publish_channel", "published")
@@ -199,7 +200,8 @@ def _strategy(steps: dict) -> dict:
 
 def article_counts(db: Session, client_ids) -> dict:
     """{client_id: {"articles": {статус: число}, "pubs": {статус: число}}} по каналу site, без снятых статей. Пакетно:
-    два запроса на любое число клиентов. Нет строк: пустые счетчики (у клиента статей нет, это не «нет данных»)."""
+    два запроса на любое число клиентов и проверка режима у тех, у кого есть статьи на
+    рассмотрении. Нет строк: пустые счетчики (у клиента статей нет, это не «нет данных»)."""
     ids = list(client_ids)
     out = {cid: {"articles": Counter(), "pubs": Counter(), "needs_human": 0, "page_wait": 0} for cid in ids}
     page = and_(Publication.status == "awaiting", or_(*(Publication.target.startswith(p) for p in PAGE_WAIT_PREFIXES)))
@@ -211,6 +213,12 @@ def article_counts(db: Session, client_ids) -> dict:
             .where(Article.client_id.in_(ids), Article.withdrawn_at.is_(None))
             .group_by(Article.client_id, Article.status)):
         out[cid]["articles"][status] = n
+    for cid in ids:  # только у кого есть статьи на рассмотрении: режим и оплата считаются по каждому проекту
+        a = out[cid]["articles"]
+        auto = len(service_publication.automatic_ids(db, cid, now())) if a["in_review"] else 0
+        if auto:
+            a["automatic"], a["in_review"] = auto, a["in_review"] - auto
+            out[cid]["articles"] = +a  # без нулей: сводка печатает каждый статус
     for cid, status, human, waits, n in db.execute(
             select(Publication.client_id, Publication.status, Publication.needs_human, page, func.count())
             .join(Article, Article.id == Publication.article_id)
@@ -239,8 +247,10 @@ def site_queue(db: Session, client: Client, now: datetime) -> tuple[str, date | 
                              Article.withdrawn_at.is_(None))).all()
     if not rows:
         return "", None
-    activation = db.get(service_activation.ServiceActivation, client.id)
-    auto_on = activation is not None and activation.enabled  # service_publication.candidate()
+    today = now.astimezone(service_publication.MSK).date()
+    # тот же отбор, что service_publication.candidate; статьи, которые клиент ставит на сайт сам, ждут его решения
+    selected = select(Client.id).where(Client.id == client.id, service_activation.candidate(Client.id, today))
+    auto_on = db.scalar(selected) is not None and site_target(db, client.id)["reason"] != "manual_section"
     due, later = [], []
     for pub, art in rows:
         if art.status == "approved" and art.approved_sha256 == art.content_sha256:
@@ -264,19 +274,19 @@ def site_queue(db: Session, client: Client, now: datetime) -> tuple[str, date | 
         return "work_access", None
     if publish_pace.site_limit(db, client, now) <= 0:
         return "limit_zero", None
-    enabled = service_publication.enabled(db, client.id)
+    enabled = service_publication.enabled(db, client.id, now)
     if enabled and not service_publication.site_allowed(db, client.id, now):
         # при включенной автопубликации публикатор пропускает и статьи, согласованные клиентом
-        today = now.astimezone(service_publication.MSK).date()
         pkg = sp.open_package(db, client.id)
+        site_id = db.scalar(select(Site.id).where(Site.client_id == client.id))
         if pkg is not None and pkg.started_on > today and service_activation.eligibility(
-                db, client.id, activation.site_id, activation.package_id, today) is None:
+                db, client.id, site_id, pkg.id, today) is None:
             return "starts", pkg.started_on
         return "auto_blocked", None
 
     def takes(art, auto: bool) -> bool:
         if auto:
-            return enabled  # пакет или адрес сменились: автосогласование откажет
+            return enabled  # адрес сменился: автосогласование откажет
         return not service_publication.service_approved(db, art) or service_publication.authorized(db, art, now)
 
     if not any(takes(art, auto) for _, art, auto in due):

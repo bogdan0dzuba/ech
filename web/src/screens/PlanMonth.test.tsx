@@ -180,6 +180,13 @@ describe("План месяца клиента", () => {
     expect(screen.queryByRole("button", { name: "Заменить" })).toBeNull();
   });
 
+  it("готовая статья ждет решения клиента: план говорит об этом прямо", async () => {
+    const items = [item("a", { stage: "review", article_id: "art-1", needs_client: true }), item("b")];
+    show({ getStrategy: vi.fn().mockResolvedValue(state({}, planView({ items, swap: false }), true)) });
+    await screen.findByRole("table", { name: "План месяца" });
+    expect(row("a").textContent).toContain("Статья готова и ждет вашего решения в «Статьях»");
+  });
+
   it("путь темы: от темы до опубликованной страницы со ссылками", async () => {
     const items = [
       item("a", { stage: "published", date: "2027-01-12", date_kind: "published", article_id: "art-1", url: "https://shop.ru/kuhonnyj-ugolok" }),
@@ -194,7 +201,7 @@ describe("План месяца клиента", () => {
     expect(within(a).getByRole("link", { name: "Статья" }).getAttribute("href")).toBe("/articles/art-1");
     expect(a.querySelectorAll('[data-state="done"]').length).toBe(3);
     const b = row("b");
-    expect(b.textContent).toContain("Статья готова и ждет вашего решения");
+    expect(b.textContent).toContain("Статья готова, ее можно прочитать в «Статьях»");
     expect(within(b).getByRole("link", { name: "Открыть статью" }).getAttribute("href")).toBe("/articles/art-2");
     expect(b.querySelector('[aria-current="step"]')?.textContent).toBe("Статья");
   });

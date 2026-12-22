@@ -291,6 +291,20 @@ def test_one_bad_file_does_not_stop_others(db, cid, tmp_path):
     assert got == {"2026-12/01-kak-vybrat.md": "created", "2026-12/02-bad.md": "error", "2026-12/03-tretya.md": "created"}
 
 
+def test_category_from_file_decides_automatic_acceptance(db, cid, tmp_path):
+    """Категория карточки доходит от файла до условия автоматического принятия (решение 1277)."""
+    from echo_api.publishing.service_publication import acceptable
+
+    write(tmp_path)
+    write(tmp_path, name="02-lechenie.md", ymyl="медицина", title="Как лечить спину: таблица упражнений и сроков",
+          primary_query="как лечить спину")
+    write(tmp_path, name="03-bez-otmetki.md", ymyl=None, title="Как хранить посуду: таблица сроков и правил",
+          primary_query="как хранить посуду")
+    run_import(tmp_path)
+    assert db.scalar(select(func.count()).select_from(Article)) >= 2
+    assert set(db.scalars(select(Article.slug).where(acceptable()))) == {"kak-vybrat"}
+
+
 def test_client_isolation(db, cid, tmp_path):
     make_client(db, slug="drugoy")
     write(tmp_path)

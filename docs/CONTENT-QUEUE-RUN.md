@@ -21,7 +21,7 @@
 4. Головные ветки открытых PR, все страницы: `gh api "repos/bogdan0dzuba/ech-content/pulls?state=open&per_page=100&page=N" --jq '.[].head.ref'`, N = 1, 2, ... до пустого ответа.
 5. `/tmp/v/bin/python -E -s /tmp/ech/scripts/content_queue.py --repo /tmp/q --pr <ветка> ... --json`. Запомнить `next`, `stuck`, `needs_specialist`, `plan_error`, `expired` и `tips` (SHA вершин веток из `cleanup` и `expired`), затем `rm -rf /tmp/q`.
 6. `expired` (ветки `rejected/...` старше 7 дней: срок хранения текстов клиента вне main): удалить каждую (раздел 3, «Удаление ветки»). Удалять только ветки из этого списка и только начинающиеся с `rejected/`. Ветка не удалилась: код `delete_failed` в Issue застрявших (раздел 4) и дальше по порядку, запуск из-за этого не заканчивать.
-7. Обновить Issue застрявших по разделу 4: если не пуст хотя бы один из списков `stuck`, `needs_specialist`, `plan_error`, и при пустых списках тоже, если в Issue остались отметки `stuck`, `needs_specialist` или `plan_error`. Затем, если `next` пуст, закончить запуск.
+7. Обновить Issue застрявших по разделу 4: если не пуст хотя бы один из списков `stuck`, `needs_specialist`, `plan_error`, и при пустых списках тоже, если в Issue остались отметки `stuck`, `needs_specialist`, `plan_error` или `delete_failed`. Затем, если `next` пуст, закончить запуск.
 
 ## 2. Рабочий клон одного клиента
 

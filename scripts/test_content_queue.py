@@ -254,6 +254,17 @@ class Queue(Base):
             nxt = self.run_queue(prs)["next"]
             self.assertEqual((nxt["action"], nxt["code"], nxt["branch"]), ("cleanup", "moved", b))
 
+    def test_same_commit_rejected_for_other_client_or_kind_is_not_moved(self):
+        for slug in ("kuhni", "shkafy"):
+            self.client(slug)
+        self.commit()
+        b = "topics/kuhni/2026-12-18"
+        self.branch(b, age_h=7)
+        for other in ("topics/shkafy", "gen/kuhni"):
+            self.git("update-ref", f"refs/remotes/origin/rejected/{other}/{self.stamp(1)}-2026-12-18",
+                     f"refs/remotes/origin/{b}")
+        self.assertEqual(self.run_queue()["next"]["code"], "abandoned")
+
     def test_branch_that_cannot_be_deleted_does_not_hold_other_clients(self):
         for slug in ("kuhni", "shkafy"):
             self.client(slug)

@@ -325,6 +325,7 @@ export const PROGRESS_WHO: Record<"client" | "team" | "system", { label: string;
 /** Статусы статей и публикаций словами для строки счетчиков хода работы. */
 export const ARTICLE_STATUS: Record<string, string> = {
   in_review: "ждут клиента",
+  automatic: "выйдут без решения клиента",
   approved: "согласованы",
   revision_requested: "на доработке",
   rejected: "отклонены",

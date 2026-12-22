@@ -34,7 +34,7 @@ def sha(s):
 def add_article(db, client, slug="kak-vybrat", html=HTML, title="Как выбрать кухню: таблица размеров",
                 description=""):
     item = c.ImportedArticle(slug=slug, title=title, html=html, meta_description=description,
-                             content_sha256=sha(slug + html + description), merge_sha=MERGE)
+                             content_sha256=sha(slug + html + description), merge_sha=MERGE, ymyl="нет")
     r = c.import_article(db, client.id, item, now=T0)
     db.commit()
     return r.article_id
@@ -91,7 +91,7 @@ def test_list_and_detail_shape(owner, db):
     items = web.get(URL).json()
     assert items == [{"id": str(aid), "slug": "kak-vybrat", "title": "Как выбрать кухню: таблица размеров",
                       "status": "in_review", "publish_at": None, "updated_at": items[0]["updated_at"],
-                      "publish_target": None, "site_state": None}]
+                      "publish_target": None, "site_state": None, "auto_accept": False}]
     d = web.get(f"{URL}/{aid}").json()
     assert d["blocks"] == [
         {"type": "h2", "text": "Размеры"},

@@ -6,7 +6,7 @@ import { useMe } from "../auth/session";
 import { briefFilled } from "../brief-fields";
 import { applyPublishConnection, computeSteps, EMAIL_USER_YANDEX_HINT, needsYandexHint, readiness, type BlogLoad, type Readiness, type SetupStep } from "../setup";
 import { badgeOf as connBadge, connectionsSummary, publishKind, serviceViews, useSkipped } from "../connections";
-import { type ArticlesLoad, headline, needFromYou, publishNotes, STEP_LINKS } from "../overview";
+import { type ArticlesLoad, headline, needFromYou, publishNotes, PUBLISHING_SETUP_NOTE, STEP_LINKS } from "../overview";
 import { useLoadable } from "./Connections";
 import { connectErrorText, githubConnectErrorText } from "../errors";
 import { google as googleConn, googleActive, googleAvailable, googleConnectErrorText, googleOffers, googleVisible } from "../google";
@@ -425,7 +425,7 @@ function ActiveHome({ notice }: { notice: { ok: boolean; text: string } | null }
           </section>
         )}
         {v10 && (stopNote || notes.length > 0) && (
-          <Banner kind="warn"><span data-testid="home-publish-notes">Выпуск статей. {[stopNote, ...notes].filter(Boolean).join(" ")}</span></Banner>
+          <Banner kind="warn"><span data-testid="home-publish-notes">Выпуск статей. {[stopNote, ...notes.filter((n) => !(n === PUBLISHING_SETUP_NOTE && (stop === "publisher_off" || stop === "publisher_hold")))].filter(Boolean).join(" ")}</span></Banner>
         )}
         {v10 && (results.status === "error" || insights.status === "error") && (
           <BlockError what="не удалось загрузить часть сводки" onRetry={() => { results.retry(); insights.retry(); }} />

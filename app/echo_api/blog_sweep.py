@@ -2,9 +2,9 @@
 
 Поток в процессе API (служба одна). Пока имя не подтверждено или у адреса есть замечания, запись проверяется через
 5 минут, 15 минут и час, затем раз в 6 часов до 48 часов от момента, когда клиент получил записи (создал блог, сменил
-имя или включил заново: время берется из audit_log). Дальше только кнопка «Проверить запись». Проверка та же, что у
-кнопки: тот же предел частоты на клиента и те же слоты одновременных проверок. Клиенты с остановленным обслуживанием
-не проверяются.
+имя или включил заново: время берется из audit_log) или нажал на своей странице «Запись добавлена, проверить» (asked).
+Дальше только кнопка «Проверить запись». Проверка та же, что у кнопки: тот же предел частоты на клиента и те же слоты
+одновременных проверок. Клиенты с остановленным обслуживанием не проверяются.
 """
 import logging
 import sys
@@ -27,7 +27,18 @@ GRACE = timedelta(hours=1)  # последняя точка не теряетс�
 BATCH = 10  # за один проход: предел нагрузки на резолверы
 SWEEP_INTERVAL = 60
 SWEEP_FIRST = 120
-STARTS = ("blog_created", "blog_host_changed", "blog_enabled")
+ASKED = "blog_record_added"
+ASK_PAUSE = timedelta(minutes=30)  # чаще отсчет не начинаем: частые нажатия не копят записей и проверок
+STARTS = ("blog_created", "blog_host_changed", "blog_enabled", ASKED)
+
+
+def asked(db: Session, client_id, user_id) -> None:
+    """Клиент сказал, что добавил запись: отсчет проверок начинается заново, даже если первые 48 часов прошли."""
+    if db.scalar(select(AuditLog.id).where(
+            AuditLog.client_id == client_id, AuditLog.action.in_(STARTS),
+            AuditLog.created_at > func.now() - ASK_PAUSE).limit(1)) is None:
+        db.add(AuditLog(client_id=client_id, actor_user_id=user_id, actor_role="client", action=ASKED, detail={}))
+        db.commit()
 
 
 def is_due(started: datetime, checked: datetime | None, now: datetime) -> bool:

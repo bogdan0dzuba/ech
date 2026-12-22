@@ -608,7 +608,8 @@ def build(*, brief: dict, site_url: str, health: dict | None, plan_row: dict | N
                 "groups": {v: sum(1 for c in by_articles.values() if c["verdict"] == v) for v in ("leads", "visits", "silent")}},
             "page_feedback": {k: (page_feedback or {}).get(k) for k in ("reason", "from", "to")} | {
                 "status": (page_feedback or {}).get("status") or "no_data",
-                "groups": {v: sum(1 for c in by_pages.values() if c["verdict"] == v) for v in ("leads", "visits")}},
+                "groups": {v: sum(1 for k, c in by_pages.items() if c["verdict"] == v and k not in by_articles)
+                           for v in ("leads", "visits")}},
             "clusters": cluster_list, "topics": topics_out,
             "month_plan": plan, "brief_sha": brief_sha, "topic_set": None if topic_set is None else {
                 "source": topic_set.get("source"), "generator": topic_set.get("generator") or None,

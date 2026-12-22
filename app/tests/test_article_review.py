@@ -711,5 +711,7 @@ def test_strategy_prefers_own_articles_over_old_pages(db, full, old, pages_clock
         return {"status": "ok", "clusters": {key: {"verdict": verdict, "points": points, "reason": reason}}}
 
     both = build_strategy(topic("замена насоса", cluster="Насосы"), feedback=learned("silent", -1.0, "по статьям"),
-                          page_feedback=learned("visits", 0.5, "по страницам"))["topics"][0]["reasons"]
+                          page_feedback=learned("visits", 0.5, "по страницам"))
+    assert both["page_feedback"]["groups"] == {"leads": 0, "visits": 0}  # группа посчитана один раз, по статьям
+    both = both["topics"][0]["reasons"]
     assert "по статьям" in both and "по страницам" not in both

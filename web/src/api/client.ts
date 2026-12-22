@@ -301,6 +301,7 @@ import {
   type SitePageGroupSum,
   type SitePageRow,
   type SitePages,
+  type PageCycle,
   type PageTaskKind,
   type PageTaskStatus,
   type PageEditItem,
@@ -2453,6 +2454,22 @@ function pageTrial(raw: unknown): PageWatch["trial"] {
   };
 }
 
+const CYCLE_LINKS = ["links_start", "links_wait", "links_on", "links_stop", "links_unproven", "links_again", "google_back"] as const;
+function pageCycle(raw: unknown): PageCycle | null {
+  if (!isRec(raw) || typeof raw.from !== "string" || typeof raw.to !== "string") return null;
+  const edge = (v: unknown) => {
+    if (!isRec(v)) return null;
+    const read = finiteOrNull(v.read), indexed = finiteOrNull(v.indexed), total = finiteOrNull(v.total);
+    return read !== null && indexed !== null && total !== null ? { day: str(v.day), read, indexed, total } : null;
+  };
+  const t = isRec(raw.topics) && typeof raw.topics.at === "string" ? raw.topics : null;
+  return {
+    from: raw.from, to: raw.to, before: edge(raw.before), after: edge(raw.after),
+    topics: t && { at: str(t.at), raised: finiteOrNull(t.raised) ?? 0, lowered: finiteOrNull(t.lowered) ?? 0 },
+    links: CYCLE_LINKS.find((x) => x === raw.links) ?? null, pace: finiteOrNull(raw.pace),
+  };
+}
+
 /** Проверка страниц в поиске (решение 1344). Битая строка и неизвестный вид работы пропускаются. */
 export function normalizePageWatch(raw: unknown): PageWatch {
   const r = asObj(raw);
@@ -2487,6 +2504,7 @@ export function normalizePageWatch(raw: unknown): PageWatch {
       base_visits: finiteOrNull(t.base_visits), base_to: strOrNull(t.base_to), visits: finiteOrNull(t.visits),
     })),
     trial: pageTrial(r.trial),
+    cycle: pageCycle(r.cycle),
     history: recs(r.history).filter((d) => typeof d.day === "string").map((d) => ({
       day: str(d.day), total: finiteOrNull(d.total) ?? 0, checked: finiteOrNull(d.checked) ?? 0, indexed: finiteOrNull(d.indexed) ?? 0, yandex_in_search: finiteOrNull(d.yandex_in_search),
     })),

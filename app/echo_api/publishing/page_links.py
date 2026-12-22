@@ -33,8 +33,12 @@ _WORD = re.compile(r"[^\W_]+(?:-[^\W_]+)*")
 _FIRST = re.compile(r"[0-9A-Za-zА-Яа-яЁё«„“(]|\*\*?[0-9A-Za-zА-Яа-яЁё«„“]")
 _LIST = re.compile(r"\d{1,9}[.)](?:[ \t]|$)")
 _FENCE = re.compile(r" {0,3}(`{3,}|~{3,})")
-_HEADING = re.compile(r" {0,3}#{1,6}[ \t]+(.*)")
-_SOURCES = re.compile(r"(источник|литератур|ссылки|sources|references)", re.I)
+_HEADING = re.compile(r" {0,3}(#{1,6})[ \t]+(.*)")
+_UNDERLINE = re.compile(r" {0,3}(=+|-+)[ \t]*")  # заголовок подчеркиванием
+_HTML_HEADING = re.compile(r" {0,3}<h([1-6])\b[^<>]*>(.*)", re.I)
+_BOLD_LINE = re.compile(r"(\*\*|__)(.+)\1:?|(.{1,40}):")  # «**Источники**» и «Источники:» вместо заголовка
+# раздел источников: слово в любом месте заголовка («Список литературы», «Полезные ссылки»)
+_SOURCES = re.compile(r"источник|литератур|ссылк|sources|references|bibliography", re.I)
 # знаки, с которыми абзац не «простой»: ссылки, код, теги, вставки шаблонизаторов, таблицы, формулы, экранирование
 _NOT_PLAIN = re.compile(r"[\[\]<>{}|$`\\]|://|www\.|@")
 # вне блоков кода: разметка, внутри которой пустая строка не заканчивает блок
@@ -73,13 +77,24 @@ def page_id(url: str) -> str:
         return ""
     if parts.scheme not in ("http", "https") or not host:
         return ""
-    return host + (unquote(parts.path).rstrip("/") or "/")
+    try:  # `%2F` и байты не в UTF-8 оставляем как есть: раскрытые, они сошлись бы с другой страницей
+        path = unquote(re.sub("%2f", "%252F", parts.path, flags=re.I), errors="strict")
+    except UnicodeDecodeError:
+        path = parts.path
+    return host + (path.rstrip("/") or "/")
 
 
 def href_of(url: str) -> str:
     """Адрес в файле: от корня сайта, чтобы сборщик не принял ссылку за внешнюю. Только знаки, которые markdown не
-    разбирает; кириллица кодируется."""
-    path = quote(unquote(urlsplit(url).path), safe="/-._~")
+    разбирает; кириллица кодируется. Адрес не в UTF-8 (старые сайты на cp1251) и с `%2F` без потерь не перекодировать:
+    PageFileError bad_target."""
+    raw = urlsplit(url).path
+    try:
+        path = quote(unquote(raw, errors="strict"), safe="/-._~")
+    except UnicodeError:
+        raise PageFileError("bad_target") from None
+    if "%2f" in raw.lower():
+        raise PageFileError("bad_target")
     if not path.startswith("/") or path.startswith("//") or len(path) > 3000:
         raise PageFileError("bad_target")
     return path
@@ -99,10 +114,20 @@ def paragraphs(text: str) -> list[Para]:
     которой границы абзацев неизвестны."""
     pos, out = body_start(text), []
     block: list[tuple[int, str]] = []
-    fence, sources = "", False
+    fence, sources = "", 0  # sources: уровень заголовка, открывшего раздел источников; подзаголовок раздел не закрывает
     depth = 0  # открытых блочных тегов: одни сборщики разбирают markdown внутри <div>, другие показывают его как есть
 
+    def heading(level, title):
+        nonlocal sources
+        if not sources or level <= sources:
+            sources = level if _SOURCES.search(title) else 0
+
     def close():
+        lines = [line.strip() for _, line in block]
+        if len(lines) == 1 and _BOLD_LINE.fullmatch(lines[0]) and _SOURCES.search(lines[0]):
+            heading(7, lines[0])
+        elif len(lines) > 1 and _UNDERLINE.fullmatch(block[-1][1]):
+            heading(1 if lines[-1][0] == "=" else 2, " ".join(lines[:-1]))
         if block and not sources and not depth and _plain(block):
             first, (last, line) = block[0][0], block[-1]
             end = last + len(line.rstrip(" \t"))
@@ -125,9 +150,10 @@ def paragraphs(text: str) -> list[Para]:
         else:
             if _OPAQUE.search(line) and (line.count("`") > 200 or _OPAQUE.search(_CODE_SPAN.sub("", line))):
                 raise PageFileError("unclear_body")
-            heading = _HEADING.match(line)
-            if heading and not block:
-                sources = bool(_SOURCES.match(heading.group(1).strip()))
+            title = _HEADING.match(line) or _HTML_HEADING.match(line)
+            if title:
+                level = title.group(1)
+                heading(len(level) if level[0] == "#" else int(level), title.group(2))
             block.append((pos, line))
             if depth or line.lstrip(" ").startswith("<"):
                 for end, name, rest, closed in _TAG.findall(line):
@@ -228,9 +254,15 @@ def shown(text: str) -> str:
     return " ".join(html.unescape(re.sub(r"<[^<>]*>", "", _MD.render(text))).split())
 
 
+def clean(value: str) -> str:
+    """Чужой текст без невидимых знаков: мягкий перенос и знаки направления убираются, остальные станут пробелом."""
+    value = "".join(ch for ch in value if unicodedata.category(ch) != "Cf")
+    return " ".join("".join(ch if ch.isprintable() else " " for ch in value).split())
+
+
 def line_text(raw: str) -> str:
     """Текст ссылки нового абзаца: заголовок страницы без знаков разметки."""
-    text = " ".join(_BAD_TEXT.sub(" ", re.sub(r"[\"`*]", "", raw or "")).split())
+    text = " ".join(_BAD_TEXT.sub(" ", re.sub(r"[\"`*]", "", clean(raw or ""))).split())
     return text[:MAX_ANCHOR].rstrip(" .")
 
 

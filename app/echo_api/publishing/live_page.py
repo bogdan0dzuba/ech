@@ -23,6 +23,7 @@ LIMIT = 2 * 1024 * 1024
 MIN_FRAGMENT = 40
 MAX_FRAGMENT = 200
 ESCAPED_TAG = re.compile(r"</?([a-z][a-z0-9-]*)(?:\s[^<>]*|/?)>", re.I)
+_ROBOT = re.compile(r"[a-z][a-z0-9_-]*")  # имя робота перед двоеточием в X-Robots-Tag
 BLOCK_TAGS = frozenset(("p", "h1", "h2", "h3", "h4", "h5", "h6", "li", "ul", "ol", "div",
                         "section", "article", "blockquote"))
 
@@ -145,7 +146,7 @@ class _Text(html.parser.HTMLParser):
         if tag in ("code", "pre"):
             self._code_depth += 1
         if tag in self.BLOCK:
-            self.chunks.append(" ")
+            self._gap()
         if tag in self.SKIP:
             self._skip += 1
         elif tag == "title":
@@ -172,7 +173,7 @@ class _Text(html.parser.HTMLParser):
         if tag in ("code", "pre") and self._code_depth:
             self._code_depth -= 1
         if tag in self.BLOCK:
-            self.chunks.append(" ")
+            self._gap()
         if tag in self.SKIP and self._skip:
             self._skip -= 1
         elif tag == "title":
@@ -185,6 +186,12 @@ class _Text(html.parser.HTMLParser):
             if self._para.strip():
                 self.paragraphs.append(self._para.strip())
             self._para = None
+
+    def _gap(self):
+        """Граница блока или <br>: слова по ее сторонам не склеиваются, в том числе внутри <h1>."""
+        self.chunks.append(" ")
+        if self._in_h1 and not self._skip:
+            self.h1[-1] += " "
 
     def handle_data(self, data):
         if self._skip:
@@ -276,6 +283,8 @@ def _rules(value: str):
         name, colon, rule = (x.strip() for x in part.partition(":"))
         if colon and (name.startswith("max-") or name == "unavailable_after"):
             continue
+        if colon and not _ROBOT.fullmatch(name):
+            continue  # время внутри даты: «25 jun 2030 15:00:00 gmt»
         if colon:
             ours = name == "googlebot"
         if ours and (rule if colon else name):

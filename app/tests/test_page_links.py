@@ -114,6 +114,24 @@ def test_text_after_closed_html_is_fine():
     assert spots(body)[0] == ("wrap", "письмо поставщику")
 
 
+TAIL = "\n\nИванов И. И. Письмо поставщику, 2020."
+
+
+@pytest.mark.parametrize("title", [
+    "## Источники", "## Список литературы", "### Использованные источники:", "Полезные ссылки\n---", "Источники\n===",
+    "## Источники\n\n### Письмо и книги", "<h2 class='x'>Источники</h2>", "**Источники**", "__Источники:__",
+    "Источники:", "Абзац\n## Источники", "## References"])
+def test_section_of_sources_is_not_a_place(title):
+    found = pl.places(doc("Кухни.\n\n" + title + TAIL), TOPIC)
+    assert [(p.mode, p.before) for p in found] == [("line", "Кухни.")]
+
+
+@pytest.mark.parametrize("title", ["## Источники\n\n## Как писать", "### Источники\n\n## Как писать", "## Цены",
+                                   "## Источники\n\nКак писать\n---", "Мы проверили **источники** сами."])
+def test_text_after_the_sources_is_a_place(title):
+    assert spots(title + TAIL)[0] == ("wrap", "Письмо поставщику")
+
+
 def test_new_paragraph_does_not_split_a_definition():
     data = doc("Письмо поставщику\n\n: определение")
     assert [p.mode for p in pl.places(data, TOPIC)] == ["wrap"]
@@ -144,6 +162,20 @@ def test_preview_shows_what_the_reader_sees():
     para = pl.paragraphs(data.decode())[0]
     place = pl._place(para, para.text.rindex("письмо"), para.text.rindex("письмо") + 17)
     assert (place.before, place.after) == ("Письмо поставщику и еще ", " за ~5 минут, цена* дана \u2014 send_mail_now.")
+
+
+def test_size_limit_counts_the_link():
+    data = doc("Письмо поставщику.\n\n")
+    data += b"\n" * (pl.MAX_BYTES - len(data))
+    with pytest.raises(PageFileError) as e:
+        pl.add(data, pl.places(data, TOPIC)[0], TARGET)
+    assert e.value.code == "too_big"
+    with pytest.raises(PageFileError):
+        pl.put(data, [[0, "а"]])
+
+
+def test_file_of_a_header_alone():
+    assert pl.places(b"---\ntitle: a\n---", TOPIC) == []
 
 
 def test_code_that_shows_tags_does_not_hide_the_text():
@@ -189,6 +221,17 @@ def test_known_link(text, found):
     assert pl.has(doc(text), TARGET) is found
 
 
+@pytest.mark.parametrize("path", ["/uslugi/%EF%F0%EE/", "/a%2Fb/", "/a%2fb/"])
+def test_address_that_cannot_be_rewritten(st, path):
+    """Старая кодировка и `%2F` при перекодировании стали бы другой страницей, а сверка этого не заметила бы."""
+    with pytest.raises(PageFileError) as e:
+        pl.href_of(SITE + path)
+    assert e.value.code == "bad_target"
+    refused("bad_target", find, st, url=SITE + path)
+    refused("bad_target", propose, st, url=SITE + path)
+    assert len({pl.page_id(SITE + p) for p in (path, "/uslugi/%EF%BF%BD%EF%BF%BD%EF%BF%BD/", "/a/b/")}) == 3
+
+
 def test_cyrillic_address():
     url = "https://xn--e1afmkfd.xn--p1ai/блог/письмо/"
     assert re.fullmatch(r"[/%A-F0-9]+", pl.href_of(url)) and pl.has(doc("[a](%s)" % pl.href_of(url)), url)
@@ -211,8 +254,11 @@ def test_place_from_the_request_is_not_trusted():
         with pytest.raises(PageFileError) as e:
             pl.locate(FILE, mode, where, words)
         assert e.value.code == "bad_place", (mode, where, words)
+    lines = doc("Письмо\nпоставщику тут.")
+    with pytest.raises(PageFileError):
+        pl.locate(lines, "wrap", lines.decode().index("Письмо"), "Письмо\nпоставщику")
     end = text.index("ответа.") + len("ответа.")
-    for words in ("[x](javascript:1)", "", "а\nб", " а"):
+    for words in ("[x](javascript:1)", "", "а\nб", " а", "а\u202eб", "а\u200bб", "а\x01б"):
         with pytest.raises(PageFileError) as e:
             pl.locate(FILE, "line", end, words)
         assert e.value.code == "bad_value"
@@ -226,6 +272,17 @@ def head_of(html, headers=()):
     return live_page.head(SOURCE, fetcher_factory=lambda hosts: fetcher)
 
 
+@pytest.mark.parametrize("h1", ["Письмо<br>поставщику", "Письмо<br/>поставщику",
+                                "<div>Письмо</div><div>поставщику</div>",
+                                "<p>Письмо<p>поставщику", "Пись&shy;мо постав\u200bщику",
+                                "<span>Пись</span>мо поставщику"])
+def test_heading_is_read_as_seen(st, h1):
+    st.deps.heads[TARGET] = head_of("<h1>%s</h1>" % h1)
+    found = find(st)
+    assert found["title"] == "Письмо поставщику"
+    assert [p["text"] for p in found["sources"][0]["places"]] == ["письмо поставщику", "Письмо поставщику"]
+
+
 def test_live_page_links_and_robots():
     head = head_of('<h1>Кухни  и  цены</h1><a href="../pismo-postavshchiku">а</a><a rel="nofollow" href="/b/">б</a>'
                    '<a href="//[x">в</a><a href="https://other.example/c/?q=1#z">г</a>'
@@ -234,6 +291,8 @@ def test_live_page_links_and_robots():
     assert head.links == {"acme.example/blog/pismo-postavshchiku", "other.example/c"}
     assert {"noindex", "nofollow"} <= head.robots and head.h1 == "Кухни и цены"
     assert head_of('<base href="/d/"><a href="e/">x</a>').links == {"acme.example/d/e"}
+    assert head_of('<base href="/d/"><base href="/z/"><a href="e/">x</a>').links == {"acme.example/d/e"}
+    assert head_of('<meta name="googlebot" content="noindex">').robots == {"noindex"}
     assert head_of('<base href="http://[x"><a href="/e/">x</a>').links == {"acme.example/e"}
     assert head_of('<link rel="canonical" href="http://[x">').state == "mismatch"
     hidden = '<noscript><a href="/e/">x</a></noscript><template><a href="/f/">x</a></template>'
@@ -244,7 +303,8 @@ def test_live_page_links_and_robots():
     ("index, follow, max-image-preview:none, max-snippet:-1", "", {"index", "follow"}),
     ("none", "", {"none"}), ("", "yandex: noindex, nofollow", set()),
     ("", "googlebot: noindex, nofollow", {"noindex", "nofollow"}),
-    ("", "noindex", {"noindex"}), ("", "unavailable_after: 25 Jun 2030 15:00:00 PST, noindex", {"noindex"})])
+    ("", "noindex", {"noindex"}), ("", "unavailable_after: 25 Jun 2030 15:00:00 PST, noindex", {"noindex"}),
+    ("", "unavailable_after: Fri, 25 Jun 2030 15:00:00 GMT, noindex", {"noindex"})])
 def test_robots_rules_that_apply_to_google(meta, header, rules):
     assert head_of('<meta name="robots" content="%s">' % meta, [("X-Robots-Tag", header)]).robots == rules
 
@@ -368,6 +428,19 @@ def test_owner_merges_and_edits(st, change, status):
     assert again(st, edit).status == status
 
 
+@pytest.mark.parametrize("change, status", [
+    (lambda f: f + "Еще абзац".encode(), "verified"),
+    (lambda f: f + ("[а](%s)" % HREF).encode(), "diverged")])
+def test_owner_changes_the_rollback(st, change, status):
+    edit = propose(st)
+    approve(st, edit)
+    st.gh.protected = True
+    back = rollback(st, edit)
+    st.gh.merge(2)
+    st.gh.foreign_file(PATH, change(main_file(st)))
+    assert again(st, back).status == status
+
+
 def test_two_links_of_one_page_do_not_replace_each_other(st):
     st.deps.built = False
     st.deps.shown = {PATH: FILE}
@@ -442,6 +515,12 @@ def test_source_page_that_gives_nothing(st, over, code):
 def test_text_must_come_from_this_file(st):
     st.deps.heads[SOURCE] = live_page.Head("ok", "Кухни", text="совсем другой текст")
     refused("text_not_used", propose, st)
+    refused("text_not_used", find, st)
+    st.deps.heads[SOURCE] = live_page.Head("ok", "Кухни", text=live_page.norm_text(
+        "Перед заказом отправьте короткое письмо поставщику и дождитесь ответа."))
+    st.gh.foreign_file(PATH, doc(BODY.replace("## Источники", "Письмо поставщику, еще не на сайте.\n\n## Источники")))
+    [place] = find(st)["sources"][0]["places"]
+    assert (place["mode"], place["before"]) == ("wrap", "Перед заказом отправьте короткое ")
 
 
 def test_file_that_already_links(db):
@@ -559,6 +638,14 @@ def test_source_with_an_open_edit_or_many_links_is_not_offered(st, monkeypatch):
     watch(st, "kak-vybrat", "Письмо поставщику")
     edit = propose(st)
     assert find(st, source=None)["sources"] == []
+    other = make_client(st.db, slug="page-links-owner")  # такая же правка чужого сайта подбору не мешает
+    own = edit.client_id, edit.site_id
+    site = st.db.scalar(select(Site.id).where(Site.client_id == other))
+    st.db.execute(update(PageEdit).values(client_id=other, site_id=site))
+    st.db.commit()
+    assert len(find(st, source=None)["sources"]) == 1
+    st.db.execute(update(PageEdit).values(client_id=own[0], site_id=own[1]))
+    st.db.commit()
     approve(st, edit)
     st.db.execute(update(PageEdit).values(links=[{**edit.links[0], "url": SITE + "/x/"}]))
     st.db.commit()

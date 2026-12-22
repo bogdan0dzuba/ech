@@ -501,7 +501,8 @@ def _target(fmt: RepoFormat, url: str) -> str:
         same = same and not got.query and not got.fragment
         parts = unquote(got.path).split("/")
         same = same and not {".", ".."} & set(parts) and "" not in parts[1:-1]
-    except ValueError:
+        page_links.href_of(got.geturl())  # адрес, который не записать в файл без потерь
+    except (ValueError, PageFileError):
         same = False
     if not same or not got.path.strip("/") or len(url) > 500:
         raise Refused("bad_target", 422)
@@ -515,12 +516,7 @@ def _target_topic(deps, address: str) -> str:
         raise Refused("target_" + head.state, 502 if head.state == live_page.NOT_READY else 409)
     if head.robots & {"noindex", "none"}:
         raise Refused("target_closed")
-    return _clean(head.h1 or head.title)[:500]
-
-
-def _clean(value: str) -> str:
-    """Текст чужой страницы перед записью в базу: без NUL и других непечатаемых знаков."""
-    return " ".join("".join(ch if ch.isprintable() else " " for ch in value).split())
+    return page_links.clean(head.h1 or head.title)[:500]
 
 
 def _source_head(deps, address: str, target: str) -> live_page.Head:
@@ -623,24 +619,32 @@ def _source_places(repo, deps, fmt: RepoFormat, slug: str, title: str, target: s
     page = _source_file(repo, slug)
     if page_links.has(page.data, target):
         raise Refused("already_linked")
-    places = [p for p in page_links.places(page.data, topic) if _place_works(page.data, p, target)]
-    if not places:
+    works = [(p, _place_works(page.data, p, target)) for p in page_links.places(page.data, topic)]
+    if not any(para for _, para in works):
         raise Refused("no_place")
     address = fmt.page_url(slug)
     head = _source_head(deps, address, target)
+    places = [p for p, para in works if para and _on_page(para, head)]
+    if not places:
+        raise Refused("text_not_used")
     return {"url": address, "title": title or head.h1 or head.title, "file_sha": page.blob,
             "places": [{"mode": p.mode, "at": p.at, "text": p.text, "before": p.before, "after": p.after}
                        for p in places]}
 
 
-def _place_works(data: bytes, place: page_links.Place, target: str) -> bool:
-    """Показываем только место, которое потом примет propose_link."""
+def _place_works(data: bytes, place: page_links.Place, target: str) -> str | None:
+    """Абзац места, которое потом примет propose_link; None: такое место не показываем."""
     try:
-        page_links.locate(data, place.mode, place.at, place.text)
+        para = page_links.locate(data, place.mode, place.at, place.text)[1]
         page_links.add(data, place, target)
     except PageFileError:
-        return False
-    return True
+        return None
+    return para
+
+
+def _on_page(para: str, head: live_page.Head) -> bool:
+    """Живая страница показывает этот абзац файла."""
+    return live_page.norm_text(page_links.shown(para))[:live_page.MAX_FRAGMENT] in head.text
 
 
 def propose_link(db: Session, *, client_id, user_id, url: str, source: str, file_sha: str, mode: str, at: int,
@@ -671,10 +675,9 @@ def propose_link(db: Session, *, client_id, user_id, url: str, source: str, file
         except PageFileError as e:
             raise Refused(e.code, 422 if e.code == "bad_value" else 409) from None
         head = _source_head(deps, address, target)
-    visible = live_page.norm_text(page_links.shown(para))[:live_page.MAX_FRAGMENT]
-    if visible not in head.text:
+    if not _on_page(para, head):
         raise Refused("text_not_used")
-    label = _clean(head.h1 or head.title)[:500]  # только подпись карточки: шапку файла ссылка не трогает
+    label = page_links.clean(head.h1 or head.title)[:500]  # только подпись карточки: шапку файла ссылка не трогает
     edit = PageEdit(
         id=uuid.uuid4(), client_id=client_id, site_id=site_id, kind="edit", url=address, slug=slug, repo=name,
         path=page.path, before_title=label, after_title=label, before_tokens={}, after_tokens={},

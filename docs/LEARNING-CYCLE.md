@@ -1,6 +1,6 @@
 # Итог за две недели
 
-Обновлено: 22.12.2026. Issue #861, #862, решение __PR__, карта B5.19. Код: `app/echo_api/learning_cycle.py`, блок `cycle` ответа `GET /api/site/page-watch`, `web/src/screens/PageCycle.tsx`. Тесты: `app/tests/test_learning_cycle.py`, `web/src/screens/PageCycle.test.tsx`. Своей таблицы нет.
+Обновлено: 22.12.2026. Issue #861, #862, решение 1387, карта B5.19. Код: `app/echo_api/learning_cycle.py`, блок `cycle` ответа `GET /api/site/page-watch`, `web/src/screens/PageCycle.tsx`. Тесты: `app/tests/test_learning_cycle.py`, `web/src/screens/PageCycle.test.tsx`. Своей таблицы нет.
 
 ## 1. Зачем
 

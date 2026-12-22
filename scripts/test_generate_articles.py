@@ -656,7 +656,7 @@ class Thread(Base):
         (base / "google" / "bare.json").write_text('{"platform": "google"}', encoding="utf-8")
         (base / "google" / "dir.json").mkdir()
         found = ga.search_rules(TODAY, base)
-        self.assertEqual((found.lines(), found.checked), ([], dt.date(2026, 12, 10)))
+        self.assertEqual((found.lines(), found.checked), ([], {"Google": dt.date(2026, 12, 10)}))
 
     def test_messages_use_the_given_day(self):
         base, topic, cfg = self.updates({}), ga.load_plan(self.cdir)[0][0], self.cfg()
@@ -675,17 +675,27 @@ class Thread(Base):
         еженедельная проверка меняет только записи и не должна упираться в этот тест."""
         self.assertTrue(ga.UPDATES_DIR.is_dir())
         found = ga.search_rules(dt.date(2027, 1, 1))
-        self.assertIsNotNone(found.checked)
+        self.assertEqual(set(found.checked), {"Google", "Яндекс"})
         system = ga.messages_for("б", ga.load_plan(self.cdir)[0][0], self.cfg(),
                                  dt.date(2027, 1, 1))[0]["content"]
         for line in found.lines():
             self.assertIn(line, system)
 
+    def test_fresh_record_of_one_platform_does_not_hide_the_other(self):
+        base = self.updates({"checked_at": "2026-12-14"}, {"checked_at": "2026-11-01", "platform": "yandex"})
+        said = ga.search_rules(TODAY, base).stale(TODAY)
+        self.assertIn("Яндекс с 01.11.2026", said)
+        self.assertNotIn("Google", said)
+
+    def test_announced_change_is_not_called_done(self):
+        lines = ga.search_rules(TODAY, self.updates({"status": "announced"}, {"status": "completed"})).lines()
+        self.assertEqual(["анонс" in x for x in lines], [True, False])
+
     def test_stale_or_missing_directory_is_a_note(self):
         fresh, old = {"checked_at": "2026-11-24"}, {"checked_at": "2026-11-23"}
         self.assertEqual(self.prepare(updates=self.updates(fresh, old))["notes"], [])
         task = self.prepare(updates=self.updates(old))
-        self.assertEqual(len([n for n in task["notes"] if "не проверяли с 23.11.2026" in n]), 1)
+        self.assertEqual(len([n for n in task["notes"] if "не проверяли: Google с 23.11.2026" in n]), 1)
         task = self.prepare(updates=self.updates())
         self.assertEqual(len([n for n in task["notes"] if "справочник обновлений поиска не найден" in n]), 1)
         ga.load_task(self.task_path)  # заметка проходит проверку формата заметок при приеме
@@ -711,7 +721,7 @@ class Thread(Base):
     def test_paid_run_reports_a_stale_directory(self):
         with mock.patch.object(ga, "UPDATES_DIR", self.updates({"checked_at": "2026-10-01"})):
             res, _, _ = self.run_gen([ok()])
-        self.assertTrue(any("не проверяли с 01.10.2026" in n for n in res["notes"]))
+        self.assertTrue(any("не проверяли: Google с 01.10.2026" in n for n in res["notes"]))
 
     # --- prepare ---
     def test_prepare_calls_no_model_no_network_no_key(self):

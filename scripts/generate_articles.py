@@ -62,7 +62,7 @@ DEMAND_RE = re.compile(r"\d[\d\s]*,\s*Вордстат,\s*[^,]+,\s*[^,]+,\s*\d{2
 # Справочник обновлений поиска (решения 63 и 1327): правила для текста, которые следуют из изменений Google и Яндекса.
 UPDATES_DIR = Path(__file__).resolve().parents[1] / "content" / "echo-ai" / "updates" / "records"
 UPDATES_PLATFORMS = {"google": "Google", "yandex": "Яндекс"}
-UPDATES_DAYS = 365  # старше года правило либо уже в общих правилах ниже, либо повторено новым событием
+UPDATES_DAYS = 365  # до этого срока правило переносят в общие правила или снимают (docs/SEARCH-UPDATES-RUN.md, шаг 7)
 UPDATES_MAX = 6
 UPDATES_PER_PLATFORM = 3  # столько мест держится за каждой площадкой: частые обновления Google не вытесняют правила Яндекса
 UPDATES_STALE_DAYS = 21  # справочник проверяют раз в неделю (docs/SEARCH-UPDATES-RUN.md): дольше молчит, значит проверка встала
@@ -347,27 +347,28 @@ def next_path(cdir: Path, day: dt.date, slug: str, taken=()) -> Path:
 
 @dataclass(frozen=True)
 class SearchRules:
-    """Правила из справочника обновлений поиска и дата его последней проверки (None: справочника нет)."""
-    rules: list  # (площадка, дата события, правило)
-    checked: dt.date | None
+    """Правила из справочника обновлений поиска и дата последней проверки каждой площадки (пусто: справочника нет)."""
+    rules: list  # (площадка, дата события, правило, это анонс)
+    checked: dict  # площадка -> дата: свежая запись одной площадки не скрывает, что другую не смотрели
 
     def lines(self) -> list:
-        return [f"- {name}, {day:%d.%m.%Y}: {rule}" for name, day, rule in self.rules]
+        return [f"- {name}, {'анонс ' if announced else ''}{day:%d.%m.%Y}: {rule}"
+                for name, day, rule, announced in self.rules]
 
     def stale(self, today: dt.date) -> str | None:
-        if self.checked is None:
+        if not self.checked:
             return "справочник обновлений поиска не найден: автор пишет без правил из новых изменений Google и Яндекса"
-        if (today - self.checked).days > UPDATES_STALE_DAYS:
-            return (f"справочник обновлений поиска не проверяли с {self.checked:%d.%m.%Y}: новых изменений Google и Яндекса "
-                    "автор может не знать")
-        return None
+        old = [f"{name} с {day:%d.%m.%Y}" for name, day in sorted(self.checked.items())
+               if (today - day).days > UPDATES_STALE_DAYS]
+        return (f"справочник обновлений поиска не проверяли: {', '.join(old)}. Новых изменений автор может не знать"
+                if old else None)
 
 
 def search_rules(today: dt.date, base: Path | None = None) -> SearchRules:
     """Действующие правила для текста: опубликованные события Google и Яндекса за UPDATES_DAYS с полем article_advice,
     существенные первыми, затем новые, до UPDATES_PER_PLATFORM мест за каждой площадкой. Формат записей проверяет сборка сайта (site/lib/updates.mjs); непонятная запись
     здесь пропускается: испорченный файл справочника не должен остановить статьи всех клиентов."""
-    found, checked = [], None
+    found, checked = [], {}
     for path in sorted((base or UPDATES_DIR).glob("*/*.json")):
         try:
             rec = json.loads(path.read_text(encoding="utf-8"))
@@ -380,13 +381,14 @@ def search_rules(today: dt.date, base: Path | None = None) -> SearchRules:
             advice = rec.get("article_advice")
         except (OSError, ValueError, KeyError, TypeError):
             continue
-        checked = max(checked or seen, seen)
+        name = UPDATES_PLATFORMS[rec["platform"]]
+        checked[name] = max(checked.get(name, seen), seen)
         if isinstance(advice, str) and advice.strip() and (today - day).days <= UPDATES_DAYS:
             found.append((rec.get("importance") != "major", -day.toordinal(), str(rec.get("id")),
-                          (UPDATES_PLATFORMS[rec["platform"]], day, clean_line(advice)[:250])))
+                          (name, day, clean_line(advice)[:250], rec.get("status") == "announced")))
     found = [x[3] for x in sorted(found, key=lambda x: x[:3])]
-    own = {i for name in UPDATES_PLATFORMS.values()
-           for i in [i for i, x in enumerate(found) if x[0] == name][:UPDATES_PER_PLATFORM]}
+    own = {i for platform in UPDATES_PLATFORMS.values()
+           for i in [i for i, x in enumerate(found) if x[0] == platform][:UPDATES_PER_PLATFORM]}
     rest = [i for i in range(len(found)) if i not in own][:UPDATES_MAX - len(own)]
     return SearchRules([found[i] for i in sorted(own.union(rest))], checked)
 

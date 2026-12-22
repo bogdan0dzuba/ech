@@ -532,8 +532,9 @@ def test_strategy_reads_feedback_and_names_the_input(db, full, old, monkeypatch)
 def test_telegram_does_not_call_a_technical_check_an_edit():
     from echo_api.notify import report
 
-    lines = report._article_lines({"published_total": 3, "contribution": {"status": "no_data", "reason": "days_missing"}},
-                                  {"counts": {"technical": 2, "keep": 1}})
+    lines = report._article_lines(
+        {"published_total": 3, "contribution": {"status": "no_data", "reason": "days_missing"}},
+        {"counts": {"technical": 2, "keep": 1}})
     assert lines == ["Визиты из поиска на наши статьи (Метрика): нет данных (неполно: не хватает данных за дни недели)",
                      "Разбор статей: нужна техническая проверка 2, оставляем как есть 1"]
     assert report._article_lines({"published_total": 0}, {"counts": {}}) == []

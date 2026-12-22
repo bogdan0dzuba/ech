@@ -375,14 +375,17 @@ def working(db, monkeypatch, user, role="admin", **site):
     return cid
 
 
-@pytest.mark.parametrize(("code", "reason", "who"), [
-    ("review_review_left", "topics", "team"), ("review_waits_pages", "pages", "me"), ("topics_none", None, None),
-    ("awaiting_delivery", None, None), ("input_slug_random", "folder", "team")])
-def test_silent_stop_before_first_article(web, db, monkeypatch, code, reason, who):
+@pytest.mark.parametrize(("code", "by", "reason", "who"), [
+    ("review_review_left", "team", "topics", "team"), ("review_waits_pages", "team", "pages", "me"),
+    ("review_waits_pages", "system", None, None), ("topics_none", "team", None, None),
+    ("awaiting_delivery", "system", None, None), ("slug_random", "team", "folder", "team"),
+    ("review_no_new_topics", "team", "no_topics", "team"), ("review_limit", "team", "limit", "team")])
+def test_silent_stop_before_first_article(web, db, monkeypatch, code, by, reason, who):
     """Подготовка ждет человека: сотрудник видит причину, клиент прежние слова. Ожидание системы не остановка."""
     user, _ = me(web, db)
     cid = working(db, monkeypatch, user)
-    steps = [{"key": "plan", "state": "wait", "code": "review_error"}, {"key": "x", "state": "blocked", "code": code}]
+    steps = [{"key": "plan", "state": "wait", "who": "team", "code": "review_error"},
+             {"key": "x", "state": "blocked", "who": by, "code": code}]
     monkeypatch.setattr(so.client_progress, "build", lambda *a, **kw: {"steps": steps})
     row = by_id(web)[str(cid)]
     if reason is None:
@@ -397,7 +400,7 @@ def test_silent_stop_before_first_article(web, db, monkeypatch, code, reason, wh
 def test_real_progress_codes_and_failure(web, db, monkeypatch):
     """Коды остановок настоящие, а сбой расчета не роняет список."""
     source = Path(so.__file__).parent
-    text = (source / "strategy_steps.py").read_text() + (source / "topics_input.py").read_text()
+    text = "".join((source / f).read_text() for f in ("strategy_steps.py", "topics_input.py", "generation_input.py"))
     for code in so._STUCK:
         bare = code.removeprefix("input_") if code.startswith("input_") else code.replace("review_", "", 1)
         assert '"%s"' % bare in text, code

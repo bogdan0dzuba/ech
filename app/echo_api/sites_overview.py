@@ -57,10 +57,11 @@ GROUPS = ("act", "wait", "run", "stopped")
 _ASK_ACCESS = ("connect_yandex", "reconnect_metrika", "reconnect_webmaster")  # доступ дает хозяин аккаунта
 _SYSTEM = ("wait_first_data", "visits_delayed", "data_stale", "tech_error_metrika", "tech_error_webmaster")
 _PLAN_AFTER = ("ok", "preparing", "nothing_approved", "scheduled", "queued")
-# Остановки до первой статьи, которые сами не пройдут: код шага client_progress и слово для экрана. Набор тем, план и
-# передачу делают система и исполнители, их ожидание остановкой не считается.
+# Остановки до первой статьи, которые сами не пройдут: код шага client_progress и слово для экрана. Берутся только шаги
+# команды: набор тем, план и передачу делают система и исполнители, их ожидание остановкой не считается.
 _STUCK = {"review_review_left": "topics", "review_waits_pages": "pages", "review_error": "error",
-          "topics_dropped": "topics", "input_slug_random": "folder"}
+          "review_no_new_topics": "no_topics", "topics_dropped": "topics", "review_limit": "limit",
+          "slug_random": "folder", "input_slug_random": "folder"}
 RENEW_DAYS = 14  # за столько дней до конца тарифа (но не больше трети срока) пора договариваться о продлении
 _LINK_OPEN = ("pending", "waiting")  # клиент по ссылке еще не ответил
 
@@ -288,7 +289,7 @@ def _stuck(db: Session, client, info: dict, count: dict) -> tuple[str, dict] | N
         log.warning("ход подготовки сайта не прочитан (%s)", type(exc).__name__)
         return None
     for s in steps:
-        if s["state"] == "blocked" and s["code"] in _STUCK:
+        if s["state"] == "blocked" and s["who"] == "team" and s["code"] in _STUCK:
             reason = _STUCK[s["code"]]
             return "act", {"code": "prepare_stuck", "who": "me" if reason == "pages" else "team", "reason": reason}
     return None

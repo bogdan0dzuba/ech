@@ -25,7 +25,7 @@ const REASON: Record<string, string> = {
   yandex_low_quality: "Яндекс исключил: малоценная", both: "не взяли ни Google, ни Яндекс", not_crawled: "Google еще не читал",
 };
 const STATUS: Record<PageTaskStatus, string> = { in_work: "В работе", done: "Сделано", dismissed: "Не нужно" };
-const NOT_READY: Record<string, string> = {
+export const NOT_READY: Record<string, string> = {
   not_connected: "Подключите Google Search Console, чтобы видеть, какие страницы есть в поиске.",
   action_required: "Google просит подключить доступ заново.",
   no_permission: "Нет доступа к Search Console: подключите Google заново и разрешите чтение.",

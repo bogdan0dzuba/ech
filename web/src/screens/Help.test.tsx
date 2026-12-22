@@ -6,6 +6,7 @@ import { ApiProvider } from "../api/context";
 import type { Api, Connection, Me } from "../api/types";
 import { SessionProvider, useSession } from "../auth/session";
 import { CONTACT_URL } from "../config";
+import { TOPICS } from "../help";
 import { ToastHost } from "../ui/kit";
 import Help from "./Help";
 import Layout from "./Layout";
@@ -191,5 +192,20 @@ describe("Кнопка «Нужна помощь» в шапке", () => {
     expect(screen.getByTestId("where").textContent).toBe("/help?from=%2Fconnect%3Fstep%3Dgoogle");
     // на самой странице помощи кнопка не вкладывает адрес в адрес
     expect(screen.getByRole("link", { name: "Нужна помощь" }).getAttribute("href")).toBe("/help");
+  });
+});
+
+describe("Помощь: темы команды", () => {
+  it("тему про правки сайта в списке видит команда, клиент только по прямой ссылке с экрана правок", async () => {
+    const title = TOPICS.find((t) => t.id === "sitework")!.title;
+    show(base, "/help");
+    await screen.findByTestId("where");
+    expect(document.body.textContent).not.toContain(title);
+    document.body.innerHTML = "";
+    show(base, "/help?from=%2Fedit");
+    await waitFor(() => expect(document.body.textContent).toContain(title));
+    document.body.innerHTML = "";
+    show({ ...base, platform_role: "admin" }, "/help");
+    await waitFor(() => expect(document.body.textContent).toContain(title));
   });
 });

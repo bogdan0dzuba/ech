@@ -13,7 +13,7 @@
 .v10-home .v10-chart > p { margin-top: 8px; }
 .v10-home .v10-secondary { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; align-items: start; }
 .v10-home .v10-secondary > * { min-width: 0; }
-.v10-home .v10-secondary > :last-child { grid-column: 1 / -1; }
+.v10-home .v10-secondary > :nth-child(odd):last-child { grid-column: 1 / -1; }
 @media (max-width: 720px) {
   .v10-home .v10-secondary { grid-template-columns: minmax(0, 1fr); }
   .v10-home-head { gap: 10px; }

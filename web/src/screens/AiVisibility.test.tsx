@@ -20,9 +20,11 @@ function Ready({ children }: { children: React.ReactNode }) {
   return state.status === "ready" ? <>{children}</> : null;
 }
 
-function setup(scenario = "connected", wrap?: (api: Api) => Api) {
+function setup(scenario = "connected", wrap?: (api: Api) => Api, team = false) {
   const base = createMockApi(memoryStorage(), `?mock=${scenario}&mock_login=1`);
-  const api = wrap ? wrap(base) : base;
+  const wrapped = wrap ? wrap(base) : base;
+  // «Роботы на ваших статьях» видит только команда (roles.ts, isTeam)
+  const api: Api = team ? { ...wrapped, me: async () => ({ ...(await wrapped.me())!, platform_role: "admin" }) } : wrapped;
   const { unmount } = render(
     <ApiProvider api={api}>
       <SessionProvider>
@@ -36,6 +38,8 @@ function setup(scenario = "connected", wrap?: (api: Api) => Api) {
   );
   return { ...api, unmount };
 }
+
+const open = setup;
 
 /** Строка таблицы замеров по названию системы. */
 const probe = async (name: string) => (await screen.findByText(name, { selector: "td b" })).closest("tr") as HTMLElement;
@@ -364,7 +368,7 @@ describe("Нейросети: люди из нейросетей", () => {
   });
 
   it("ошибка запроса: свое сообщение, остальные блоки на месте", async () => {
-    setup("connected", (api) => ({ ...api, getTrafficAi: () => Promise.reject(new Error("boom")) }));
+    setup("connected", (api) => ({ ...api, getTrafficAi: () => Promise.reject(new Error("boom")) }), true);
     const people = await section("Люди из нейросетей");
     expect(await within(people).findByText("Не удалось загрузить")).toBeTruthy();
     const robots = await section("Роботы на ваших статьях");
@@ -401,6 +405,16 @@ describe("Нейросети: люди из нейросетей", () => {
 });
 
 describe("Нейросети: роботы на статьях", () => {
+  const setup = (scenario?: string, wrap?: (api: Api) => Api) => open(scenario, wrap, true);
+
+  it("клиенту блока нет, и журнал роботов не запрашивается", async () => {
+    const getAiBots = vi.fn();
+    open("connected", (api) => ({ ...api, getAiBots }));
+    await screen.findByRole("heading", { name: "Люди из нейросетей" });
+    expect(screen.queryByText("Роботы на ваших статьях")).toBeNull();
+    expect(getAiBots).not.toHaveBeenCalled();
+  });
+
   it("заходы по группам, поисковые отдельно, подделки не входят, подпись про цитирование", async () => {
     setup();
     const robots = await section("Роботы на ваших статьях");

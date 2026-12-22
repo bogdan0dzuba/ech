@@ -58,6 +58,10 @@ class CheckTests(unittest.TestCase):
             self.assertTrue(any("неверен" in e for e in check(rs[:-1] + [("full", {"full": bad})], 4)), bad)
         # часть с ключом full не заменяет полный список собой
         self.assertTrue(check(rs[1:-1] + [("x", {**rs[0][1], "full": rs[-1][1]["full"]})], 4))
+        self.assertTrue(check(rs + [("x", {**rs[0][1], "full": ["a"]})], 4))
+        rs[0] = ("x", {**rs[0][1], "full": rs[0][1]["nodeids"]})
+        self.assertTrue(any("неверен" in e or "повторяется" in e for e in check(rs, 4)))
+        rs = reports()
         rs[-1][1]["full"] = rs[-1][1]["full"] + ["tests/test_new.py::test_a"]
         self.assertTrue(any("test_new.py" in e and "не достались" in e for e in check(rs, 4)))
         rs = reports()
@@ -65,7 +69,7 @@ class CheckTests(unittest.TestCase):
         self.assertTrue(any("не в полном списке" in e for e in check(rs, 4)))
 
     def test_bad_reports(self):
-        for key, value in (("shard", True), ("of", 2), ("files", []), ("nodeids", [None])):
+        for key, value in (("shard", True), ("of", 2), ("files", []), ("nodeids", [None]), ("nodeids", [])):
             with self.subTest(key=key):
                 rs = reports()
                 rs[0][1][key] = value

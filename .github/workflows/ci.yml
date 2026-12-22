@@ -68,7 +68,7 @@ jobs:
           python -m pip install -q --require-hashes -r requirements.lock
           mkdir -p "$(dirname "$ECHO_TEST_FULL_REPORT")"
           set -o pipefail
-          pytest -q --collect-only | tail -1
+          pytest -q --collect-only | tail -40  # при ошибке сбора видно файл и причину
           test -s "$ECHO_TEST_FULL_REPORT"
       - name: Отчет с полным списком
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
@@ -318,7 +318,7 @@ jobs:
           npm test
           npm run build
   # Итоговая проверка с прежним именем «backend»: оно записано в обязательных проверках main и в scripts/wait-checks.sh.
-  # Зеленая, если все восемь частей, задания backend-check (проверки workflow и unittest scripts) и backend-types (mypy)
+  # Зеленая, если все восемь частей, задания backend-check (проверки workflow, unittest scripts и полный список тестов) и backend-types (mypy)
   # прошли (backend-types только в PR), а части вместе покрыли весь собранный набор (scripts/check_test_shards.py), либо если
   # в PR изменены только документы и эти задания пропущены по решению задания «changes».
   backend:

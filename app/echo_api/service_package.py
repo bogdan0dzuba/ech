@@ -26,8 +26,8 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from echo_api.models import (
-    AccessGrant,
     PACKAGE_EVENT_ACTIONS,
+    AccessGrant,
     AppUser,
     Article,
     Client,

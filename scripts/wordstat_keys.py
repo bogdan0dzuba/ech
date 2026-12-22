@@ -265,9 +265,12 @@ def _stems(text: str) -> frozenset:
 def related(query: str, rows: list, limit: int = KEYS_PER_TOPIC) -> list[tuple[str, int]]:
     """Запросы людей, близкие к теме: общих слов не меньше двух, это большая часть слов запроса и заметная часть темы
     (иначе «сайт» и «Яндекс» роднят разные темы). Сначала больше общих слов, затем частота. Словоформы, города и «цена»
-    одного запроса дают одну строку, самую частую."""
+    одного запроса дают одну строку, самую частую. Похожие (similar) не входят, как и в top: на первом живом замере
+    22.12.2026 они давали «проверить сайт» и вопросы не по теме."""
     topic, best = _stems(query), {}
-    for _, phrase, count in rows:
+    for kind, phrase, count in rows:
+        if kind == "similar":
+            continue
         stems = _stems(phrase)
         common = len(stems & topic)
         if common < 2 or common / len(stems) < 0.6 or common / len(topic) < 0.4:

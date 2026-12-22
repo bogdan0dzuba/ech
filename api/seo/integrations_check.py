@@ -276,13 +276,14 @@ def client_keys():
     ledger = open_ledger(state_dir() / 'wordstat.sqlite')
     client = wordstat.WordstatClient(ledger, secret('WORDSTAT_FOLDER_ID'), lambda: key)
     counts = {'paid': 0, 'cached': 0, 'rejected': 0}
-    done, stop, cut = [], None, False
+    done, stop, cut, accepted = [], None, False, False
     for item in items:
         answers, refused = [], 0
         for seed in item['seeds']:
             record = paid_before.get((seed, item['region']))
             if record:
                 counts['cached'] += 1
+                accepted = True
             elif refused >= KEYS_MAX_REJECTED:
                 record = {'fetched_at': now.isoformat(), 'data': {'response': {}}}
             else:
@@ -305,7 +306,7 @@ def client_keys():
                 record = {'fetched_at': dt.datetime.now(dt.timezone.utc).isoformat(),
                           'data': {'request': params, 'response': response or {}}}
                 if response is not None:
-                    refused = 0
+                    refused, accepted = 0, True
                     save(KEYS_FOLDER, 'GetTop', record['data'])
                     paid_before[(seed, item['region'])] = record
             response = record['data']['response']
@@ -318,6 +319,9 @@ def client_keys():
         cut = cut or refused >= KEYS_MAX_REJECTED
         done.append({'slug': item['slug'], 'region': item['region'], 'answers': answers})
     counts['spent_kopecks'] = round(spend_guard.spent_rub(ledger, dt.datetime.now(dt.timezone.utc)) * 100)
+    if counts['rejected'] and not accepted:
+        # Не принято ничего: похоже на сбой настроек, а не фраз. Пустые снимки закрыли бы заказы всех клиентов.
+        done, stop = [], stop or 'Яндекс не принял ни одной фразы, снимки не пишутся'
     if cut and not stop:
         stop = 'Яндекс отклонил несколько фраз подряд, у клиента замерены не все'
     print(json.dumps({'schema': 1, 'items': done, 'counts': counts, 'stop': stop}))

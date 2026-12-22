@@ -1,4 +1,5 @@
 """Синтетический проход очереди от брифа до завершения статьи. Только локальный Git."""
+import calendar
 import json
 import unittest
 
@@ -34,7 +35,7 @@ class QueueWalkthrough(Base):
         self.put(article_path, ARTICLE)
         self.commit("simulate reviewed article squash")
         self.git("update-ref", "-d", "refs/remotes/origin/" + article_branch)
-        result = build(self.repo, [], now=self.now)
+        result = build(self.repo, [], now=calendar.timegm((2026, 12, 20, 9, 0, 0)))  # набору два дня: новый не нужен
         self.assertIsNone(result["next"])
         self.assertEqual(self.one(result)["reason"], "plan_done")
 

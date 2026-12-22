@@ -254,7 +254,8 @@ def _site_state(site: Publication | None, repo: str | None) -> dict | None:
         # needs_human: ждем решения команды (Тильда 6 часов без страницы, блог на поддомене 48 часов или блог выключен)
         reason = site.last_reason or ""
         return {"kind": "awaiting_page", "place": "tilda" if _is_tilda(site) else "blog",
-                "mismatch": reason in ("tilda_page_mismatch", "blog_page_mismatch"), "stuck": bool(site.needs_human)}
+                "mismatch": reason in ("tilda_page_mismatch", "blog_page_mismatch", "blog_mismatch_48h"),
+                "stuck": bool(site.needs_human)}
     if site.status == "awaiting":
         number = site.external_id if (site.external_id or "").isdigit() else None
         # номер PR относится к репозиторию из target строки, а не к нынешнему: после смены репозитория ссылки нет

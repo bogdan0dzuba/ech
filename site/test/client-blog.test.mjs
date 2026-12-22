@@ -235,6 +235,24 @@ test('неисправная запись выгрузки не останавл
   assert.ok(existsSync(join(r.site, 'kak-vybrat-kuhnyu', 'index.html')));
 });
 
+test('границы заголовка и описания те же, что у импорта: табуляция и 151 эмодзи выходят, 301 знак нет (Issue #1244)', () => {
+  const base = pick('materialy-fasadov')[0];
+  const emoji = '🙂'.repeat(151); // 151 знак для Python, 302 единицы UTF-16
+  const items = [
+    { ...base, slug: 'tab', title: 'Фасады\tдля кухни', description: 'Что выбрать\tи почему' },
+    { ...base, slug: 'emodzi', title: emoji, description: '🙂'.repeat(300) },
+    { ...base, slug: 'dlinnyi', title: 'а'.repeat(301) },
+    { ...base, slug: 'dlinnoe-opisanie', description: '🙂'.repeat(301) },
+    { ...base, slug: 'upravlyayushchiy', title: 'Фасады\u0001' },
+  ];
+  const r = run(cfgA, items);
+  assert.deepEqual(r.posts.map((p) => p.slug).sort(), ['emodzi', 'tab']);
+  assert.deepEqual(r.broken.map((x) => x.slug).sort(), ['dlinnoe-opisanie', 'dlinnyi', 'upravlyayushchiy']);
+  const tab = r.posts.find((p) => p.slug === 'tab');
+  assert.equal(tab.title, 'Фасады для кухни');
+  assert.equal(tab.description, 'Что выбрать и почему');
+});
+
 test('выгрузка другого клиента или не той схемы останавливает сборку и ничего не пишет', () => {
   const cfg = parseClientConfig({ ...cfgA, approved: approveAll(articles) });
   assert.throws(() => loadClientPosts(exportOf('c-bbbb2222', articles), cfg), /другого клиента/);

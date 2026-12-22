@@ -1275,7 +1275,7 @@ blog_export() {  # blog_export [SLUG]: выгрузка блогов ВСЕХ к
   # одного клиента (Issue #620, python -m echo_api.blog articles). Читает базу от пользователя echo, ничего не меняет.
   # Журнал Actions публичный (решение 83): в канал SSH уходит только JSON выгрузки (его раннер пишет в файл и не печатает) и фиксированные
   # сообщения без имен; ошибки python с redaction адреса базы только в журнал сервера $LOG.
-  local cur api vid heads work line rc=0 slug=${1:-} name=blog-export max=8388608
+  local cur api vid heads line rc=0 slug=${1:-} name=blog-export max=8388608
   local -a py=(-m echo_api.blog export-all)
   if [[ $# -gt 0 ]]; then
     [[ "$slug" =~ ^[a-z0-9][a-z0-9-]{0,62}$ ]] || die "blog-articles: неверное имя клиента"
@@ -1287,22 +1287,23 @@ blog_export() {  # blog_export [SLUG]: выгрузка блогов ВСЕХ к
   [[ -x $VENVS/$vid/bin/python ]] || die "сначала api-install $cur"
   heads=$(run_py_as_echo "$vid" "$api" -m alembic current 2>/dev/null || true)   # в переменную: grep -q под pipefail дал бы ложный отказ по SIGPIPE
   [[ "$heads" == *'(head)'* ]] || die "миграции не на head: сначала migrate $cur"
-  # функция вызывается и там, где errexit подавлен (|| rc=$?): без явного отказа пустой $work увел бы запись в корень файловой системы
-  work=$(mktemp -d /var/tmp/echo-blog.XXXXXX) || die "$name: не удалось создать временный каталог"
-  [[ -n "$work" && -d "$work" && ! -L "$work" ]] || die "$name: временный каталог не создан"
-  run_py_as_echo "$vid" "$api" "${py[@]}" >"$work/out" 2>"$work/err" || rc=$?
-  sed -E 's#(postgresql[^ ]*://)[^ ]*#\1***#' "$work/err" | head -c 4096 | sed "s/^/$name: /" >> "$LOG" || true
+  # blog_work не local: ловушка EXIT ветки case убирает каталог с текстами клиента и при сигнале (Issue #1244)
+  # функция вызывается и там, где errexit подавлен (|| rc=$?): без явного отказа пустой $blog_work увел бы запись в корень файловой системы
+  blog_work=$(mktemp -d /var/tmp/echo-blog.XXXXXX) || die "$name: не удалось создать временный каталог"
+  [[ -n "$blog_work" && -d "$blog_work" && ! -L "$blog_work" ]] || die "$name: временный каталог не создан"
+  run_py_as_echo "$vid" "$api" "${py[@]}" >"$blog_work/out" 2>"$blog_work/err" || rc=$?
+  sed -E 's#(postgresql[^ ]*://)[^ ]*#\1***#' "$blog_work/err" | head -c 4096 | sed "s/^/$name: /" >> "$LOG" || true
   # код 2 у текстов статей: модуль текущего релиза не знает команды articles (системное обновление доставило echo-ctl
   # раньше выката кода или релиз откатили; имя клиента проверено выше). Это «тексты не готовы», как код 3, а не отказ.
   if [[ -n "$slug" && $rc -eq 2 ]]; then
-    rm -rf -- "$work"; log "$name: текущий релиз без команды articles, тексты не готовы"
+    rm -rf -- "$blog_work"; log "$name: текущий релиз без команды articles, тексты не готовы"
     printf '%s\n' '{"reason":"release","schema":1,"state":"not_ready"}'; return 3
   fi
   # код 3 только у текстов статей (блог не готов: JSON с причиной); у выгрузки всех клиентов любой код кроме 0 это отказ
-  if [[ $rc -ne 0 && ( $rc -ne 3 || -z "$slug" ) ]]; then rm -rf -- "$work"; die "$name: python завершился с кодом $rc (подробности в журнале сервера)"; fi
+  if [[ $rc -ne 0 && ( $rc -ne 3 || -z "$slug" ) ]]; then rm -rf -- "$blog_work"; die "$name: python завершился с кодом $rc (подробности в журнале сервера)"; fi
   # stdout: ровно одна строка JSON-объекта не больше 8 МБ (тексты одного клиента: 64 МБ); больше ничего наружу не идет
-  if [[ "$(wc -l < "$work/out")" != 1 || "$(stat -c %s "$work/out")" -gt $max ]]; then rm -rf -- "$work"; die "$name: вывод не одна строка"; fi
-  line=$(<"$work/out"); rm -rf -- "$work"
+  if [[ "$(wc -l < "$blog_work/out")" != 1 || "$(stat -c %s "$blog_work/out")" -gt $max ]]; then rm -rf -- "$blog_work"; die "$name: вывод не одна строка"; fi
+  line=$(<"$blog_work/out"); rm -rf -- "$blog_work"
   [[ "$line" == '{'*'}' ]] || die "$name: вывод не JSON-объект"
   printf '%s\n' "$line"
   return "$rc"
@@ -1517,11 +1518,13 @@ case "$cmd" in
     exit "$rc" ;;
   blog-export)
     [[ $# -eq 1 ]] || die "blog-export без аргументов: выгрузка по всем клиентам"
+    blog_work=""; trap 'rm -rf -- "${blog_work:-}"' EXIT; trap 'exit 1' HUP INT TERM   # тексты клиента не остаются при сигнале
     rc=0; blog_export || rc=$?
     log "blog-export: код выхода $rc"
     exit "$rc" ;;
   blog-articles)
     [[ $# -eq 2 ]] || die "blog-articles SLUG: тексты статей блога одного клиента"
+    blog_work=""; trap 'rm -rf -- "${blog_work:-}"' EXIT; trap 'exit 1' HUP INT TERM   # тексты клиента не остаются при сигнале
     rc=0; blog_export "$2" || rc=$?
     log "blog-articles: код выхода $rc"   # без имени клиента: строка журнала идет и в канал SSH (stderr)
     exit "$rc" ;;

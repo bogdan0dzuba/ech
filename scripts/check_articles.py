@@ -353,13 +353,21 @@ def key_text(text: str) -> str:
     return norm_text(flat(text))
 
 
+def word_stems(words) -> list:
+    """Основы для поиска слов и фраз. Стеммер режет «заем» и «заему» до «за», и предлог «за» становился этим словом
+    (Issue #1245). Поэтому короткая (до двух букв) основа, срезанная с более длинного слова, помечается «~»: «заем» и
+    «заему» равны между собой и не равны предлогу «за», а «еда» и «еды», «Юрий» и «Юрия» остаются одним словом."""
+    words = list(words)
+    return [s + "~" if len(s) < 3 and s != w else s for w, s in zip(words, stems(words))]
+
+
 def _stem_line(text: str) -> str:
     """Основы слов через пробел с пробелами по краям: поиск фразы по целым словам и любым окончаниям."""
-    return " " + " ".join(stems(tokens(flat(text)))) + " "
+    return " " + " ".join(word_stems(tokens(flat(text)))) + " "
 
 
 def phrase_in(stem_line: str, phrase: str) -> bool:
-    ps = stems(tokens(flat(phrase)))
+    ps = word_stems(tokens(flat(phrase)))
     return bool(ps) and " " + " ".join(ps) + " " in stem_line
 
 
@@ -870,26 +878,21 @@ YMYL_WORDS = {
     "право": "суд судебный закон юрист штраф наследство развод алименты увольнение гражданство адвокат нотариус "
              "арбитраж иск".split(),
     "финансы": "кредит ипотека займ инвестиция вклад страхование налог банкротство пенсия акция облигация криптовалюта "
-               "заем".split(),
+               "заем микрозайм микрозаем микрокредит заемщик заемный займодавец займодавца заимодавец "
+               "заимодавца".split(),
     "безопасность": "пожар угарный мошенник мошенничество взлом охрана утечка уязвимость вирус".split(),
 }
 
 
-def ymyl_stems(words) -> set:
-    """Основы слов для сверки со словарем ymyl. Стеммер режет «заем» до «за», и предлог «за» становился словом раздела
-    «финансы» в любом тексте. Поэтому слово, от которого осталось меньше трех букв, сравнивается целиком."""
-    return {s if len(s) > 2 else w for w, s in ((w, _stemmer.stemWord(w)) for w in words)}
-
-
 # основа слова в начальной форме может не совпасть с основой формы из текста («симптом» и «симптомы»): берем и формы с окончаниями
-_YMYL_STEMSET = {k: ymyl_stems(w + e for w in v for e in ("", "ы", "а", "и", "ов", "е", "ом"))
+_YMYL_STEMSET = {k: set(word_stems(w + e for w in v for e in ("", "ы", "а", "и", "ов", "е", "ом")))
                  for k, v in YMYL_WORDS.items()}
 
 
 def ymyl_hits(text: str) -> set:
     """Разделы ymyl, слова которых есть в тексте (по основам). Это подсказка, а не диагноз: блок только вместе с темой
     клиента из брифа."""
-    st = ymyl_stems(tokens(flat(text)))
+    st = set(word_stems(tokens(flat(text))))
     return {cat for cat, words in _YMYL_STEMSET.items() if st & words}
 
 
@@ -1354,7 +1357,7 @@ def check_ymyl_source(doc: Doc, c: Client, slug: str, err, review):
     if card != "нет":  # «нет» в плане может быть значением по умолчанию, проверяем саму тему
         return
     text = " ".join([meta.get("primary_query", ""), meta.get("title", ""), meta.get("description", "")])
-    st = ymyl_stems(tokens(flat(text)))
+    st = set(word_stems(tokens(flat(text))))
     topic = ymyl_hits(brief_section(c.brief_text, "Тематика", "Услуги и товары", "Компания"))
     hits = ymyl_hits(text)
     for cat in sorted(topic - hits):  # тему без слов словаря («имплантация цена» у клиники) сверяет проверяющий

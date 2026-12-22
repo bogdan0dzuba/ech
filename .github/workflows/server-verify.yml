@@ -206,7 +206,7 @@ jobs:
               # только счетчики: строки очереди с id клиентов и публикаций печатает ручной запуск launch-api publisher-status
               grep -vE '^(publication|article) ' <<< "$pq" || true
               if grep -qx 'alerts_overdue yes' <<< "$pq"; then
-                bad "оповещения о сбоях публикации не доставлены дольше часа (alerts_pending): нет TELEGRAM_ALERT_CHAT_ID в api.env (шаг владельца, решение 95) или Telegram не принимает; docs/TELEGRAM.md"
+                bad "оповещения о сбоях публикации не доставлены дольше часа (alerts_pending): чат оповещений не подключен (админка, Telegram-бот, «Подключить оповещения»; запасной путь TELEGRAM_ALERT_CHAT_ID в api.env, решение 95) или Telegram не принимает; docs/TELEGRAM.md"
               elif ! grep -qx 'alerts_overdue no' <<< "$pq"; then
                 bad "сводка публикатора без строки alerts_overdue: проверка оповещений не выполнена"
               fi

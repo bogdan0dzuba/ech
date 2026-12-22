@@ -130,6 +130,90 @@ class GenerateTemplate(unittest.TestCase):
         self.assertIn("github.base_ref || 'main'", ci)
 
 
+BRANCH_DELETE = Path(__file__).resolve().parent / "content-repo" / "branch-delete.yml"
+
+
+class BranchDelete(unittest.TestCase):
+    """Удаление ветки очереди: только ветки очереди и только на названной вершине. gh подменен."""
+
+    def setUp(self):
+        import yaml
+        self.doc = yaml.safe_load(BRANCH_DELETE.read_text(encoding="utf-8"))
+        self.step = self.doc["jobs"]["delete"]["steps"][0]
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.dir = Path(tmp.name)
+        self.git("init", "-q", "--bare", str(self.dir / "o" / "r"))
+        tree = self.git("mktree", stdin="")
+        self.old, self.new = (self.git("commit-tree", tree, "-m", m) for m in ("old", "new"))
+        self.runs = 0
+
+    def git(self, *args, stdin=None):
+        env = {**os.environ, **{f"GIT_{who}_{k}": v for who in ("AUTHOR", "COMMITTER")
+                                for k, v in (("NAME", "t"), ("EMAIL", "t@example.invalid"))}}
+        where = [] if args[0] == "init" else ["-C", str(self.dir / "o" / "r")]
+        return subprocess.run(["git", *where, *args], env=env, input=stdin, check=True, capture_output=True,
+                              text=True).stdout.strip()
+
+    def refs(self):
+        return self.git("for-each-ref", "--format=%(refname:strip=2)").split()
+
+    def run_step(self, branch, sha=None, repo="o/r", path=None):
+        self.runs += 1
+        temp = self.dir / f"t{self.runs}"
+        temp.mkdir()
+        env = {"PATH": f"{path}:{os.environ['PATH']}" if path else os.environ["PATH"], "HOME": str(self.dir), "REPO": repo,
+               "BRANCH": branch, "SHA": sha or self.old, "RUNNER_TEMP": str(temp), "GITHUB_SERVER_URL": f"file://{self.dir}"}
+        return subprocess.run(["bash", "-e", "-o", "pipefail", "-c", self.step["run"]], env=env, cwd=temp,
+                              capture_output=True, text=True).returncode
+
+    def test_manual_only_main_only_minimal_rights(self):
+        self.assertEqual(list(self.doc[True]), ["workflow_dispatch"])  # YAML читает ключ on как True
+        job = self.doc["jobs"]["delete"]
+        self.assertEqual((self.doc["permissions"], job["permissions"]), ({}, {"contents": "write"}))
+        self.assertEqual(job["if"], "${{ github.ref == 'refs/heads/main' }}")
+        self.assertNotIn("${{", self.step["run"])  # ввод только через окружение
+
+    def test_queue_branches_are_deleted_and_namesakes_stay(self):
+        rejected = "rejected/gen/shop-a/20261222T101500Z-2026-12-22-1"
+        mine = ("gen/shop-a/2026-12-22-1", "topics/shop-a/2026-12-22", rejected)
+        for b in ("main", "gen/shop-a/2026-12-22-10", "x/gen/shop-a/2026-12-22-1", *mine):
+            self.git("update-ref", f"refs/heads/{b}", self.old)
+        for b in mine:
+            self.assertEqual(self.run_step(b), 0, b)
+        self.assertEqual(self.refs(), ["gen/shop-a/2026-12-22-10", "main", "x/gen/shop-a/2026-12-22-1"])
+
+    def test_other_branches_and_bad_sha_refused(self):
+        real = ("main", "author-state", "plan/shop-a/2026-12-22", "claude/x", "gen/shop-a/x/y", "rejected/plan/shop-a/x")
+        for b in real:
+            self.git("update-ref", f"refs/heads/{b}", self.old)
+        for b in (*real, "gen/shop-a", "gen/shop-a/../../main", "gen/shop-a/x\nmain", ""):
+            self.assertEqual(self.run_step(b), 1, b)
+        self.assertEqual(self.run_step("gen/shop-a/x", sha="abc"), 1)
+        self.assertEqual(self.refs(), sorted(real))
+
+    def test_moved_missing_or_unread_branch(self):
+        b = "gen/shop-a/x"
+        self.assertEqual(self.run_step(b), 0)  # ветки уже нет
+        self.git("update-ref", f"refs/heads/{b}", self.new)
+        self.assertEqual(self.run_step(b), 1)
+        self.assertNotEqual(self.run_step(b, repo="o/none"), 0)
+        self.assertEqual(self.refs(), [b])
+
+    def test_commit_between_read_and_delete_keeps_branch(self):
+        """Вершина сдвинулась после чтения: ls-remote подменен старым ответом, удаление отклоняет сам Git."""
+        b = "gen/shop-a/x"
+        self.git("update-ref", f"refs/heads/{b}", self.new)
+        real = shutil.which("git")
+        fake = self.dir / "bin"
+        fake.mkdir()
+        (fake / "git").write_text(f'#!/bin/bash\nif [ "$1" = ls-remote ]; then printf "%s\\t%s\\n" {self.old} refs/heads/{b}; '
+                                  f'else exec {real} "$@"; fi\n', encoding="utf-8")
+        (fake / "git").chmod(0o755)
+        self.assertNotEqual(self.run_step(b, path=fake), 0)
+        self.assertEqual(self.refs(), [b])
+
+
 ECH_GENERATE = Path(__file__).resolve().parent.parent / ".github" / "workflows" / "content-generate.yml"
 ECH_CONTENT_CI = Path(__file__).resolve().parent.parent / ".github" / "workflows" / "content-ci.yml"
 REPO = Path(__file__).resolve().parent.parent

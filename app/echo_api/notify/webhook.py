@@ -40,7 +40,9 @@ TEXT_BAD_CODE = "Код не подошел или устарел. Получи�
 TEXT_LIMIT = "К кабинету уже привязано максимум чатов (%d). Отвяжите лишний в кабинете: Уведомления" % link.MAX_CHATS
 TEXT_TEAM_OK = ("Готово. Сюда будут приходить оповещения команды Echo AI: сбои публикации и сбора данных, заявки "
                 "на удаление, входы админов. Отключить можно в админке: Telegram-бот.")
-TEXT_TEAM_BAD = "Код не подошел или устарел. Получите новый в админке Echo AI: Telegram-бот, «Подключить оповещения»."
+TEXT_TEAM_TOPIC = " Оповещения будут приходить в общий чат группы, а не в эту тему."
+TEXT_TEAM_BAD = ("Код не подошел или устарел. Получите новый в админке Echo AI: Telegram-бот, «Подключить оповещения» "
+                 "(если чат уже подключен, «Подключить другой чат»).")
 TEXT_TEAM_STATUS = "Этот чат получает оповещения команды Echo AI. Отключить можно в админке: Telegram-бот."
 TEXT_STOPPED = "Сводки в этот чат остановлены. Включить снова можно новым кодом из кабинета"
 TEXT_NOTHING = "К этому чату ничего не привязано."
@@ -286,7 +288,10 @@ def on_message(db: Session, message: dict, bot: str, channel: bool) -> Optional[
 def _start(db: Session, chat_id: int, chat_type: str, title: Optional[str], code: str,
            thread: Optional[int] = None) -> str:
     if team.is_team_code(code):  # оповещения команды, а не сводки клиента (решение 1228)
-        return TEXT_TEAM_OK if team.redeem(db, code, chat_id, chat_type) else TEXT_TEAM_BAD
+        if not team.redeem(db, code, chat_id, chat_type):
+            return TEXT_TEAM_BAD
+        # тему мы не храним (Issue #1239): подтверждение отвечает в ней, а оповещения идут в общий чат группы
+        return TEXT_TEAM_OK + (TEXT_TEAM_TOPIC if thread is not None else "")
     result = link.redeem(db, code, chat_id, chat_type, title, thread)
     if result.status == "ok":
         return (TEXT_LINKED % digest.clean(result.client_name, 100)) + (TEXT_TOPIC if thread is not None else "")

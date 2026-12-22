@@ -2677,20 +2677,20 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       need();
       const siteUrl = state.currentProject && state.currentProject !== "c1" ? state.extraProjects.find((p) => p.id === state.currentProject)?.site_url : state.site?.url;
       const domain = siteUrl ? new URL(siteUrl).hostname : "";
-      return accessLinks.get(state.currentProject ?? "c1") ?? { active: false, domain, yandex: "missing", google: "missing", reasons: { yandex: null, google: null }, expires_at: null };
+      return accessLinks.get(state.currentProject ?? "c1") ?? { active: false, domain, yandex: "missing", google: "missing", telegram: "missing", reasons: { yandex: null, google: null }, expires_at: null };
     },
     async issueAccessLink(domain) {
       need();
       const siteUrl = state.currentProject && state.currentProject !== "c1" ? state.extraProjects.find((p) => p.id === state.currentProject)?.site_url : state.site?.url;
       if (!siteUrl || new URL(siteUrl).hostname !== domain) throw new ApiRequestError("site_changed", 409);
-      const result: import("./types").AccessLink = { active: true, domain, yandex: "pending", google: "pending", reasons: { yandex: null, google: null }, expires_at: new Date(Date.now() + 7 * 86400000).toISOString() };
+      const result: import("./types").AccessLink = { active: true, domain, yandex: "pending", google: "pending", telegram: "pending", reasons: { yandex: null, google: null }, expires_at: new Date(Date.now() + 7 * 86400000).toISOString() };
       accessLinks.set(state.currentProject ?? "c1", result);
       return { ...result, url: `https://api.echo-ai.tech/access-link#demo-${encodeURIComponent(state.currentProject ?? "c1")}` };
     },
     async revokeAccessLink(domain) {
       need();
       accessLinks.delete(state.currentProject ?? "c1");
-      return { active: false, domain, yandex: "missing", google: "missing", reasons: { yandex: null, google: null }, expires_at: null };
+      return { active: false, domain, yandex: "missing", google: "missing", telegram: "missing", reasons: { yandex: null, google: null }, expires_at: null };
     },
     async getProbe() {
       need();

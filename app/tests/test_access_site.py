@@ -410,6 +410,38 @@ def test_wordpress_in_a_folder_is_offered_at_its_address(web, owner, phone, wp, 
     assert seen(phone, token)["site"]["wordpress"]["upload_url"].startswith("https://client.example/wp-admin/")
 
 
+@pytest.mark.parametrize("path, code", [("/shop", None), ("shop", "bad_path"), ("//evil.example", "bad_path"),
+                                        ("/../x", "bad_path"), ("other.ru/shop", "bad_path"),
+                                        ("/@evil.example", "bad_path")])
+def test_first_access_to_wordpress_in_a_folder(web, owner, phone, wp, db, path, code):  # noqa: F811
+    """Прежнего доступа нет: папку называет человек, хост остается наш."""
+    token = issue(web, owner, WP_HOST)
+    wp.base, wp.endpoint = "/shop", "https://client.example/shop/wp-admin/authorize-application.php"
+    resp = phone.post("/access-link/site/wordpress", headers=H, json={"token": token, "path": path})
+    if code:
+        assert (resp.status_code, resp.json()) == (422, {"error": code})
+        return
+    assert resp.json()["url"].startswith("https://client.example/shop/wp-admin/options-general.php?")
+    state = parse_qs(urlsplit(resp.json()["url"]).query)["echo_state"][0]
+    assert allow(phone, state, site_url="https://client.example") == "host_mismatch"  # ответила другая установка
+    unlimit(db)
+    resp = phone.post("/access-link/site/wordpress", headers=H, json={"token": token, "path": path})
+    state = parse_qs(urlsplit(resp.json()["url"]).query)["echo_state"][0]
+    assert allow(phone, state, site_url="https://client.example/shop") == "ok"
+    assert row(db).site_url == "https://client.example/shop"
+    assert seen(phone, token)["site"]["wordpress"]["settings_url"].startswith("https://client.example/shop/wp-admin/")
+
+
+def test_wordpress_moved_from_a_folder_to_the_root(web, owner, phone, wp, db):  # noqa: F811
+    token = issue(web, owner, WP_HOST)
+    assert allow(phone, state_of(press(phone, token))) == "ok"
+    change(db, text("UPDATE wp_credential SET status = 'needs_action', site_url = 'https://client.example/shop'"))
+    token = issue(web, owner, WP_HOST)
+    unlimit(db)
+    resp = phone.post("/access-link/site/wordpress", headers=H, json={"token": token, "path": "/"})
+    assert allow(phone, state_of(resp)) == "ok" and row(db).site_url == "https://client.example"
+
+
 def test_blog_record_is_shown_and_checked(web, owner, phone, db, dns):  # noqa: F811
     engine(db, owner, "tilda")
     token = issue(web, owner, WP_HOST)

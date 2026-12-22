@@ -71,6 +71,10 @@ class Secret(BaseModel):
     token: str = Field(min_length=32, max_length=80)
 
 
+class Folder(Secret):
+    path: str = Field(default="", max_length=200)  # папка, где стоит WordPress, если человек ее назвал
+
+
 def page_state(db: Session, client_id) -> dict | None:
     """Для страницы клиента: {wordpress, code, dns}, каждого может не быть (None). review: сотрудник еще не подтвердил,
     что доступ дал клиент. checking: настройка идет, что понадобится от человека, пока неизвестно. Оба значат «страница
@@ -214,9 +218,10 @@ def _open(db: Session, token: str) -> tuple[dict | None, JSONResponse | None]:
 
 
 @subrouter.post("/wordpress")
-def wordpress(body: Secret, db: Session = Depends(get_db), settings: Settings = Depends(get_settings),
+def wordpress(body: Folder, db: Session = Depends(get_db), settings: Settings = Depends(get_settings),
               checker: wpc.Checker = Depends(wpc.get_checker)):
-    """Адрес страницы плагина с кнопкой «Разрешить». Плагина еще нет: {error: no_plugin}."""
+    """Адрес страницы плагина с кнопкой «Разрешить». Плагина еще нет: {error: no_plugin}.
+    path: WordPress стоит в папке сайта; без него берем папку прежнего доступа (`_install`)."""
     link, refusal = _open(db, body.token)
     if refusal is not None:
         return refusal
@@ -225,11 +230,11 @@ def wordpress(body: Secret, db: Session = Depends(get_db), settings: Settings = 
         return _error("already_connected", 409)
     site = wpc.site_of(db, link["client_id"])
     try:
-        url = wpc.wp_url(site.url, urlsplit(_install(row, site.url)).path)
+        url = wpc.wp_url(site.url, body.path or urlsplit(_install(row, site.url)).path)
         address, nonce = begin(db, settings, checker, link["client_id"], url, wa.link_ref(link["id"], url), link["id"],
                                plugin_only=True)
     except wpc.InputError as e:
-        return _error(e.code, 422)
+        return _error("bad_path" if body.path else e.code, 422)
     except BeginError as e:
         return _error(e.code, e.status)
     response = JSONResponse({"url": address, "host": urlsplit(address).hostname})

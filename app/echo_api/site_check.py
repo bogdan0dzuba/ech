@@ -170,14 +170,14 @@ class Claim:
         self.kind, self.slot, self.view = kind, slot, view
 
 
-def claim(db: Session, client_id, host: str, url: str) -> Claim:
+def claim(db: Session, client_id, host: str, url: str, keep: bool = False) -> Claim:
     """Занять запуск: не чаще раза в PROBE_INTERVAL на клиента и на домен (счетчик в базе, работает при нескольких
     процессах и потоках: запросы по одному домену идут через advisory-блокировку до конца транзакции).
 
     Свежий результат другого клиента по тому же домену (младше интервала) отдается без нового обхода сайта:
     чужие запуски не закрывают клиенту проверку собственного сайта, а сайт не получает лишней нагрузки. Если
     чужая проба этого домена идет прямо сейчас (не дольше RUNNING_WINDOW), ответ limited. Слот занимается до запроса
-    к сайту."""
+    к сайту. keep: чужая неудача прежний результат клиента не заменяет (`refresh`)."""
     interval = text("interval '%d seconds'" % PROBE_INTERVAL)
     db.execute(select(func.pg_advisory_xact_lock(LOCK_KEY, func.hashtext(host))))
     others = (SiteProbe.host == host, SiteProbe.client_id != client_id)
@@ -207,7 +207,8 @@ def claim(db: Session, client_id, host: str, url: str) -> Claim:
     update_set = {"host": host, "probed_at": func.now(), "running": shared is None}
     if view is not None:
         values |= {"result": view, "result_at": shared.result_at}
-        update_set |= {"result": view, "result_at": shared.result_at}
+        if not keep or view.get("status") == "ok":
+            update_set |= {"result": view, "result_at": shared.result_at}
     claimed = db.scalar(
         insert(SiteProbe)
         .values(**values)
@@ -247,18 +248,17 @@ def refresh(db: Session, client_id, host: str, url: str, prober: Prober) -> str:
     if not try_acquire():
         return "busy"
     try:
-        slot = claim(db, client_id, host, url)
+        before = last(db, client_id)
+        db.rollback()
+        keep = before is not None and before.get("status") == "ok" and host_of(before.get("url")) == host_of(url)
+        slot = claim(db, client_id, host, url, keep)
         if slot.kind != "run" or slot.slot is None:
             return slot.kind
         try:
             view = view_of(prober(url), url)
         except Exception:  # noqa: BLE001 - проба не роняет вызвавшего: нет данных
             view = view_of({"status": "unavailable", "reason": "Внутренняя ошибка пробы"}, url)
-        before = last(db, client_id)
-        db.rollback()
-        keep = view["status"] != "ok" and before is not None and before.get("status") == "ok" and (
-            host_of(before.get("url")) == host_of(url))
-        store(db, client_id, slot.slot, None if keep else view)
+        store(db, client_id, slot.slot, None if keep and view["status"] != "ok" else view)
         return "run"
     finally:
         release()

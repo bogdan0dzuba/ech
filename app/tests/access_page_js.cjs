@@ -604,6 +604,53 @@ const CREATE = 'Подключить и добавить сайт в Вебма�
   assert.match(renew.elements.notice.textContent, /Плагин на сайте не найден/);
   await button(last(renew), 'Подключить сайт повторно').onclick();
   assert.equal(last(renew).children[1].textContent, 'Подключено');
+  // WordPress в папке сайта: блок раскрывается, когда на главной плагина нет; адрес уходит на сервер и в кнопку загрузки
+  const nested = setup('#secret', {storage:{echo_wp_folder:'other-secret /old'}, replies: [{...both, site:wordpress('pending')}, {error:'no_plugin'},
+    {url:'https://example.org/blog/wp-admin/options-general.php?page=echo-ai-connect&echo_state=s', host:'example.org'}]});
+  await settle();
+  const deep = node => [node, ...node.children.flatMap(deep)];
+  const folderBox = page => last(page).children.filter(c => c.tag === 'details').at(-1);
+  const upload = page => deep(last(page)).find(n => n.tag === 'a' && n.textContent === 'Открыть загрузку плагинов').href;
+  assert.equal(folderBox(nested).open, false);
+  await button(last(nested), 'Подключить сайт').onclick();
+  assert.deepEqual(nested.calls.at(-1)[1], {token:'secret'}); // новая ссылка чужую папку не помнит
+  assert.equal(folderBox(nested).open, true);
+  const typed = folderBox(nested).children.find(c => c.tag === 'input');
+  const latest = page => folderBox(page).children.find(c => c.tag === 'input');
+  for (const [text, path] of [['HTTPS://www.Example.org//blog//', '/blog'], ['/[', ''], ['other.ru/blog', ''], ['blog.example.org', ''], ['https://example.org/blog/', '/blog'], ['example.org/a/blog/wp-admin/index.php?x=1', '/a/blog'],
+    ['example.org', ''], ['', ''], ['/blog/wp-login.php', '/blog'], [' blog ', '/blog']]) {
+    typed.value = text; typed.oninput();
+    assert.equal(upload(nested), 'https://example.org' + path + '/wp-admin/plugin-install.php?tab=upload', text);
+  }
+  typed.value = 'https://example.org/blog'; typed.oninput();
+  await button(last(nested), 'Подключить сайт').onclick();
+  assert.deepEqual(nested.calls.at(-1)[1], {token:'secret', path:'/blog'});
+  assert.equal(nested.visits.length, 1);
+  assert.equal(nested.storage.echo_wp_folder, 'secret https://example.org/blog');
+  const back = setup('', {search:'?site=rejected', storage:nested.storage, replies: [{...both, site:wordpress('pending')}, {error:'bad_path'}]});
+  await settle(); await settle();
+  assert.match(upload(back), /example\.org\/blog\//);
+  await button(last(back), 'Подключить сайт').onclick();
+  assert.match(back.elements.notice.textContent, /Проверьте адрес WordPress/);
+  assert.equal(latest(back).value, 'https://example.org/blog'); // перерисовка введенное не меняет
+  const reload = setup('#secret', {storage:{echo_wp_folder:'secret /blog'}, replies: [{...both, site:wordpress('pending')}]}); // перезагрузка
+  await settle();
+  assert.equal(latest(reload).value, '/blog');
+  // прежняя папка известна, а WordPress переехал на главную: пустое поле значит «на главной»; чужой домен отклонит сервер
+  const moved = setup('#secret', {replies: [{...both, site:{code:null, dns:null, wordpress:{status:'pending', again:true,
+    upload_url:'https://example.org/shop/wp-admin/plugin-install.php?tab=upload'}}}, {error:'redirect'}, {error:'bad_path'}]});
+  await settle();
+  assert.equal(latest(moved).value, '/shop');
+  await button(last(moved), 'Подключить сайт повторно').onclick();
+  assert.deepEqual(moved.calls.at(-1)[1], {token:'secret'});
+  assert.equal(folderBox(moved).open, true);
+  latest(moved).value = ''; latest(moved).oninput();
+  assert.equal(upload(moved), 'https://example.org/wp-admin/plugin-install.php?tab=upload');
+  await button(last(moved), 'Подключить сайт повторно').onclick();
+  assert.deepEqual(moved.calls.at(-1)[1], {token:'secret', path:'/'});
+  latest(moved).value = 'other.ru/shop'; latest(moved).oninput();
+  await button(last(moved), 'Подключить сайт повторно').onclick();
+  assert.deepEqual(moved.calls.at(-1)[1], {token:'secret', path:'other.ru/shop'});
   // канал подключился сам: «опубликуйте код» рядом с «Подключено» не остается
   const joined = setup('#secret', {replies: [{...ready, telegram:tg('none')}, {...tg('waiting', {expires_at:'1'}), code:'kanal-new'},
     {...ready, telegram:{status:'connected', channel:'kuhni', channel_title:'Кухни', autopost:true}}]});

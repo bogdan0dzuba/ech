@@ -1490,6 +1490,24 @@ def test_silent_site_does_not_erase_what_was_found(web, staff, phone, goo, db):
     assert site(db, staff).ga4_property_id is None
 
 
+def test_failure_seen_by_another_project_does_not_erase_our_codes(web, staff, phone, goo, db):
+    goo.sites, goo.props = [], [stream("222", LIVE)]
+    looked(db, staff, checked_at="2026-01-01T00:00:00Z", ga4={"status": "found", "ids": [LIVE]})
+    other = create(web, "shop.example.net")
+    change(db, SiteProbe.__table__.insert().values(
+        client_id=cid(other), host=HOST, running=False, probed_at=now(), result_at=now(),
+        result={"status": "no_data", "url": "https://example.org", "checked_at": stamp()}))
+    assert give(phone, issue(web, staff), "google") == OK
+    assert db.scalar(select(SiteProbe.result).where(SiteProbe.client_id == cid(staff)))["ga4"]["ids"] == [LIVE]
+
+
+def test_codes_of_the_previous_address_are_not_kept(web, staff, phone, goo, db):
+    goo.props = [stream("111", OLD)]
+    looked(db, staff, url="https://old.example", ga4={"status": "found", "ids": [OLD]})
+    assert give(phone, issue(web, staff), "google") == OK
+    assert db.scalar(select(SiteProbe.result).where(SiteProbe.client_id == cid(staff)))["url"] == "https://example.org"
+
+
 @pytest.mark.parametrize("ga4, props", [("111", True), (None, False)])
 def test_site_is_not_checked_when_there_is_no_ga4_to_choose(web, staff, phone, goo, db, ga4, props):
     goo.props, look = [stream("111", OLD)] if props else [], Prober([LIVE])

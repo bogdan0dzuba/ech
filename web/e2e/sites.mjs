@@ -166,6 +166,8 @@ export const siteScenarios = {
     check(await sites(page).getByRole("article").count() === 1, "поиск сайта");
     await card(page, "dental.example").getByRole("button", { name: "Запросить доступы" }).click();
     await at("/connect#access-invite");
+    // Карточка ссылки ставит фокус на себя, когда загрузится: открытое раньше меню от этого закрылось бы.
+    await page.waitForFunction(() => document.activeElement?.id === "access-invite");
     await page.getByRole("button", { name: /Сайт: dental\.example/ }).click();
     await page.getByRole("searchbox", { name: "Найти сайт" }).fill("avto");
     check(await page.getByRole("menuitemradio").count() === 1, "поиск в переключателе");

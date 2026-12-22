@@ -257,11 +257,18 @@ def stages(db: Session, client_ids, publish_states=None) -> dict[uuid.UUID, dict
     if not ids:
         return {}
     states = source_states(db, ids)
-    have_site = dict(db.execute(select(Site.client_id, Site.url).where(Site.client_id.in_(ids))).all())
+    have_site, verified = {}, set()
+    for cid, url, wm_state in db.execute(
+            select(Site.client_id, Site.url, Site.wm_state).where(Site.client_id.in_(ids))):
+        have_site[cid] = url
+        if wm_state == "VERIFIED":
+            verified.add(cid)
     # идущая настройка нынешнего сайта (решение 1247): что ей сейчас нужно от человека. Прежний адрес не в счет
-    setups = {cid: {"needs": needs or []} for cid, host, needs in db.execute(
-        select(SiteSetup.client_id, SiteSetup.host, SiteSetup.needs).where(
-            SiteSetup.client_id.in_(ids), SiteSetup.status == "active"))
+    # verified: права на сайт были подтверждены, заново настройка их не проверяет. expired: перестала смотреть
+    setups = {cid: {"needs": needs or [], "expired": state == "expired", "verified": cid in verified}
+              for cid, host, needs, state in db.execute(
+        select(SiteSetup.client_id, SiteSetup.host, SiteSetup.needs, SiteSetup.status).where(
+            SiteSetup.client_id.in_(ids), SiteSetup.status.in_(("active", "expired"))))
         if cid in have_site and host_of(have_site[cid]) == host}
     have_conn = set(db.scalars(select(Connection.client_id).where(Connection.client_id.in_(ids))))
     # сайт отключен владельцем проекта (решение 917): работа стоит, «Готов к работе» не ставим (приемка PR 926, С2)
@@ -291,10 +298,15 @@ def is_ready(stage: str, publish: str | None, site_off: bool = False) -> bool:
 # пустого аккаунта это «подтвердите, что доступ дал клиент», а не поиск счетчика (Issue #1206). Код `site_setup`,
 # причина в `reason`; `urgent`: без этого шага аналитики не будет. `setup_running`: человек не нужен.
 _SETUP_SELF = ("counter_unknown",)  # настройка разберется сама
-_SETUP_PAST = ("connect_yandex", "reconnect_yandex")  # доступ виден по подключению: отметка прошлого прохода устарела
+_SETUP_PAST = ("connect_yandex",)  # доступ виден по подключению: отметка прошлого прохода устарела
 _SETUP_CLIENT = ("write_consent", "install_code", "webmaster_other_code", "install_plugin", "allow_plugin",
                  "reconnect_wordpress", "approve_repo_pr")  # делает клиент или тот, кто ведет его сайт
 _RIGHTS = ("verification_needed", "verification_failed")
+
+
+def _rights_by_setup(setup: dict, wm_row: dict) -> bool:
+    """Права на сайт в Вебмастере подтверждает настройка. Уже подтвержденные и потерянные она не проверяет."""
+    return wm_row["reason"] in _RIGHTS and not setup.get("verified")
 
 
 def _setup_step(setup: dict | None, sources: dict) -> dict | None:
@@ -302,17 +314,22 @@ def _setup_step(setup: dict | None, sources: dict) -> dict | None:
     if setup is None:
         return None
     counter, wm_row = sources["metrika"]["state"] == "todo", sources["webmaster"]
-    waits = counter or wm_row["state"] == "todo" or (wm_row["state"] == "problem" and wm_row["reason"] in _RIGHTS)
+    waits = counter or wm_row["state"] == "todo" or (wm_row["state"] == "problem" and _rights_by_setup(setup, wm_row))
+    if setup.get("expired"):  # за 30 дней не закончилась и больше не смотрит: продолжить может только сотрудник
+        return {"code": "site_setup", "who": "team", "reason": "expired", "urgent": True} if waits else None
     needs = [n for n in setup["needs"] if n["code"] not in _SETUP_PAST]
     for need in needs:
         if need["code"] in _SETUP_SELF:
             continue
+        if need["code"] == "reconnect_yandex":  # токен отвергнут, а подключение еще числится рабочим
+            return {"code": "reconnect_metrika", "who": "client", "reason": None}
         if need["code"] == "choose_counter":  # подходящих счетчиков правда несколько
             if counter:
                 return {"code": "pick_counter", "who": "client"}
             continue
         who = "client" if need["code"] in _SETUP_CLIENT or need.get("link") else "team"
-        return {"code": "site_setup", "who": who, "reason": need["code"], "urgent": waits}
+        by_link = need["code"] == "write_consent" or bool(need.get("link"))
+        return {"code": "site_setup", "who": who, "reason": need["code"], "urgent": waits, "by_link": by_link}
     return {"code": "setup_running", "who": "team"} if waits else None
 
 
@@ -327,7 +344,8 @@ def next_action(stage: str, sources: dict, setup: dict | None = None) -> dict:
     for state, code in (("reauth", "reconnect_"), ("problem", "fix_")):
         if state in (s["metrika"], s["webmaster"]):
             which = "metrika" if s["metrika"] == state else "webmaster"
-            if step and state == "problem" and which == "webmaster" and r[which] in _RIGHTS:
+            if step and setup and state == "problem" and which == "webmaster" \
+                    and _rights_by_setup(setup, sources[which]):
                 break  # права подтверждает настройка: называем ее шаг
             return {"code": code + which, "who": "client", "reason": r[which]}
     if step:

@@ -106,7 +106,8 @@ a { color: #2358b8 }
      'прислал ссылку.',
    unproven:'',
    expired:'Вход не завершился. Нажмите кнопку еще раз и не меняйте браузер: на вход есть 10 минут. Ссылка действует.',
-   disconnected:'Сервис отключили, пока вы входили. Если он нужен, попросите новую ссылку у того, кто ее прислал.'
+   disconnected:'Сервис отключили, пока вы входили. Если он нужен, попросите новую ссылку у того, кто ее прислал.',
+   unproven_kept:'Добавить этот доступ не получилось: в аккаунте не видно прав на сайт или доступ дан не полностью.'
  };
  async function request(path, data, known = texts) {
    const response = await fetch('/access-link/' + path, {
@@ -289,8 +290,8 @@ a { color: #2358b8 }
  const siteCheck = () => run(async () => {
    const result = await siteAsk('site/check');
    if (!result) return;
-   show({...last, ...result});
-   notice(siteNote = siteWait());
+   show({...last, site:result.site});
+   notice(siteNote = result.soon ? 'Мы только что проверяли. Нажмите еще раз через полминуты.' : siteWait());
  });
  const noPlugin = 'Плагина на сайте нет';
  const siteOpen = () => run(async () => {
@@ -484,7 +485,8 @@ a { color: #2358b8 }
          else {
            open += 1;
            if (reasons[reason]) add(card, 'p', reason === 'other_account'
-             ? 'Войдите в тот же аккаунт Google, что и в первый раз.' : reasons[reason]);
+             ? 'В этом аккаунте не видно прав на сайт. Войдите в тот же аккаунт ' +
+              'Google, что и в первый раз.' : reasons[reason]);
            add(card, 'p', 'Не дан доступ: ' + names + '. На странице Google поставьте все отметки. То, что уже ' +
              'подключено, продолжит работать. Если вы этим не пользуетесь, пропустите.');
            add(card, 'button', 'Дать недостающий доступ').onclick = () => connect(id, false);
@@ -556,7 +558,9 @@ a { color: #2358b8 }
    }
    sitePoll();
    const rest = later.length ? 'Осталось ' + later.join(' и ') + ': это делает тот, кто ведет сайт. ' : '';
-   by('done').textContent = data.site && data.site.review ? 'Доступ получен. Теперь тот, кто прислал ссылку, ' +
+   by('done').textContent = data.site && data.site.stopped ? 'Доступ получен, но настройка сайта ' +
+     'остановилась. Напишите тому, кто прислал ссылку: он ее продолжит.' : data.site && data.site.review ?
+     'Доступ получен. Теперь тот, кто прислал ссылку, ' +
      'подтвердит, что его дали вы: напишите ему. ' + rest + 'Страница обновится сама. Если понадобится код для ' +
      'сайта, он появится здесь и у него.' : checking ? 'Доступ получен, проверяем сайт. ' + rest +
      'Если понадобится код, он появится здесь и у того, кто прислал ссылку.' : rest

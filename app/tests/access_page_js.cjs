@@ -459,6 +459,15 @@ const CREATE = 'Подключить и добавить сайт в Вебма�
     assert.equal(last(page).children[1].textContent, 'Подключено');
     assert.equal(page.elements.done.hidden, false);
   }
+  // только что проверяли: минуту не обещаем
+  const soon = setup('#secret', {replies: [plugin('install_plugin'), {site:plugin('install_plugin').site, soon:true}]});
+  await settle();
+  await button(last(soon), 'Сделано, проверить').onclick();
+  assert.match(soon.elements.notice.textContent, /только что проверяли.*через полминуты/);
+  // настройка перестала смотреть сайт: «дальше все сделаем мы» неправда
+  const stopped = setup('#secret', {replies: [{...both, site:{wordpress:null, code:null, dns:null, stopped:true}}]});
+  await settle();
+  assert.match(stopped.elements.done.textContent, /настройка сайта остановилась\. Напишите/);
   // проверку остановили: слова о сайте, а не о Telegram-канале
   const held = setup('#secret', {replies: [code('ready', given), {error:'service_hold'}]});
   await settle();

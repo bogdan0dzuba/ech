@@ -120,12 +120,17 @@ def _yandex(stage: str, sources: dict, setup: dict | None) -> dict:
     return _step("yandex", False, code, action["who"], text)
 
 
-def _data(stage: str, sources: dict) -> dict:
+def _data(stage: str, sources: dict, setup: dict | None = None) -> dict:
     """Данные Метрики и Вебмастера. Правило и исполнитель те же, что у `client_stage.next_action` карточки (решение
     926): ждем первые данные и данные давние за командой (сбор на нашей стороне), остальное шаг «Яндекс подключен»."""
     if stage != "analytics_connected":
         return _step("data", False, "after_yandex", "client", "После подключения Метрики и Вебмастера.")
-    code = stage_mod.next_action(stage, sources)["code"]
+    action = stage_mod.next_action(stage, sources, setup)
+    code = action["code"]
+    if code == "site_setup" and sources["metrika"]["state"] == "no_visits":  # визитов нет, и причина известна
+        return _step("data", False, "%s.%s" % (code, action["reason"]), action["who"], _YANDEX_TEXT[code])
+    if code == "site_setup":  # данные это не держит
+        code = stage_mod.next_action(stage, sources)["code"]
     if code == "wait_first_data":
         return _step("data", False, code, "team", "Ждем первые данные Метрики или Вебмастера: сбор идет раз в сутки. "
                                                  "Если данных нет больше суток, причина в «Что подключено».")
@@ -512,7 +517,7 @@ def build(db: Session, client: Client, info: dict | None = None, publish: dict |
         _step("site", has_site, "ok" if has_site else "no_site", "client",
               "" if has_site else "Клиент еще не сохранил адрес сайта в «Подключениях»."),
         _yandex(stage, sources, info["setup"]),
-        _data(stage, sources),
+        _data(stage, sources, info["setup"]),
         _from_strategy("site_study", st["site"]),
         _company(st["brief"]),
         _package(st["tariff"]),

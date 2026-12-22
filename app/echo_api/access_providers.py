@@ -214,6 +214,8 @@ def save(db, provider, found, client_id, user, existing, site, create_allowed):
     if empty and not proven:
         if gap := next(filter(None, gaps.values()), None):
             raise AccessError(gap)
+        if provider == "google" and g.GSC_SCOPE in set(g.requested_scopes() or ()) - g.granted_set(found.tokens.scope):
+            raise AccessError("scopes")  # Search Console не показали: что сайта там нет, сказать нельзя
         if not create_allowed:
             return "missing", None
     if not proven and (empty or not same):

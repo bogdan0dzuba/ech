@@ -83,6 +83,8 @@ def page_state(db: Session, client_id) -> dict | None:
     out["review"] = running and any(n["code"] == "check_account" for n in data["needs"])
     out["checking"] = (running and data["channel"] not in CODE_STEPS and not data["needs"]  # остальным скажет _code
                        and not all(data["steps"][k] for k in ("code", "webmaster")))
+    # настройка за 30 дней не закончилась и больше не смотрит: «дальше все сделаем мы» неправда
+    out["stopped"] = data["status"] == "expired" and data["yandex"]
     return out if any(out.values()) else None
 
 
@@ -104,6 +106,9 @@ def _install(row, site_url: str) -> str:
     if row is not None and row.site_url and wpc.same_site(row.site_url, site_url):
         return row.site_url.rstrip("/")
     return site_url.rstrip("/")
+
+
+STAFF_REASONS = ("metrika_silent", "other_site", "site_unknown")
 
 
 STAFF_REASONS = ("metrika_silent", "other_site", "site_unknown")
@@ -221,19 +226,19 @@ def check(body: Secret, db: Session = Depends(get_db), resolver=Depends(blog.get
     if refusal is not None:
         return refusal
     cid = link["client_id"]
-    state = page_state(db, cid) or {}
+    state, soon = page_state(db, cid) or {}, False
     if (state.get("code") or {}).get("status") in ("ready", "check") or (
             state.get("wordpress") or {}).get("status") in PLUGIN_NEEDS:
         try:
             if site_setup.check_now(db, cid):
                 site_setup.submit(cid, runner, deps)
-        except site_setup.Refused:
-            pass
+        except site_setup.Refused as e:
+            soon = e.code == "rate_limited"
     if (state.get("dns") or {}).get("status") == "pending":
         publish_connection.check_blog(db, cid, link["created_by"], resolver, blog.get(db, cid),
                                       site_setup.site_of(db, cid))
     db.expire_all()
-    return {"site": page_state(db, cid)}
+    return {"site": page_state(db, cid), "soon": soon}  # soon: только что проверяли, нового прохода не будет
 
 
 def callback(request: Request, db: Session, checker: wpc.Checker, resume) -> RedirectResponse:

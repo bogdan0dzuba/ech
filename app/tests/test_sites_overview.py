@@ -52,8 +52,8 @@ YANDEX = {"code": "connect_yandex", "who": "client"}
 AGAIN = {"code": "reconnect_metrika", "who": "client", "reason": "refresh_rejected"}
 
 
-def setup(reason, urgent=True):
-    return {"code": "site_setup", "who": "client", "reason": reason, "urgent": urgent}
+def setup(reason, urgent=True, by_link=True):
+    return {"code": "site_setup", "who": "client", "reason": reason, "urgent": urgent, "by_link": by_link}
 
 
 @pytest.mark.parametrize(("over", "group", "code", "who"), [
@@ -79,6 +79,8 @@ def setup(reason, urgent=True):
     ({"analytics": setup("check_account")}, "act", "site_setup", "me"),
     ({"analytics": setup("check_account"), "link": "pending"}, "act", "site_setup", "me"),
     ({"analytics": setup("write_consent"), "link": "pending"}, "wait", "wait_access", "client"),
+    # право нужно от аккаунта сотрудника: клиент по ссылке его не даст
+    ({"analytics": setup("grant_counter_write", by_link=False), "link": "pending"}, "act", "site_setup", "me"),
     ({"analytics": setup("write_consent")}, "act", "site_setup", "me"),
     # счетчик и сайт выбраны: недостающий код не прячет остановку статей
     ({"analytics": setup("install_code", urgent=False), "publish": "error"}, "act", "publish_error", "me"),
@@ -474,6 +476,23 @@ def test_article_facts_come_from_database(web, db, monkeypatch):
     db.add(VkChannelAccess(client_id=cid, status="needs_action", group_id=77, token_enc=b"x"))
     db.commit()
     assert row()["services"]["vk"] == "act"
+
+
+def test_code_on_site_does_not_hide_the_stopped_article(web, db, monkeypatch):
+    """Аналитика работает, на сайте не хватает кода: готовая статья и план месяца важнее. Без аналитики наоборот."""
+    user, _ = me(web, db)
+    cid = working(db, monkeypatch, user)
+    make_article(db, db.get(Client, cid), "Готова", status="approved")
+    db.commit()
+    monkeypatch.setattr(so, "_queue", lambda *_: ("act", {"code": "manual_ready", "who": "me"}))
+    for urgent, code in ((False, "manual_ready"), (True, "site_setup")):
+        monkeypatch.setattr(so.stage_mod, "next_action", lambda *_, u=urgent: setup("install_code", urgent=u))
+        assert by_id(web)[str(cid)]["next"]["code"] == code
+    monkeypatch.setattr(so, "_queue", lambda *_: None)
+    monkeypatch.setattr(so.strategy_service, "awaits_approval", lambda *_: True)
+    for urgent, code in ((False, "approve_plan"), (True, "site_setup")):
+        monkeypatch.setattr(so.stage_mod, "next_action", lambda *_, u=urgent: setup("install_code", urgent=u))
+        assert by_id(web)[str(cid)]["next"]["code"] == code
 
 
 def test_site_absent_in_google_is_a_step_for_the_employee(web, db, monkeypatch):

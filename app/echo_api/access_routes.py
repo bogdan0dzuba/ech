@@ -115,7 +115,8 @@ def _status(db, cur, domain):
             state = "lost"
         elif not last["active"] and state in ("pending", "waiting"):
             state = "missing"
-        reason = step["reason"] if state == step["status"] or step["reason"] == "unproven" else None
+        known = "unproven" if step["reason"] == "unproven_kept" else step["reason"]
+        reason = known if state == step["status"] or (state == "connected" and known == "unproven") else None
         if off:
             state, reason = "lost", "disconnected"
         if provider == "yandex" and state == "connected":
@@ -214,9 +215,10 @@ def _step(db, data, provider):
         more = provider == "yandex" and _extendable(db, data["client_id"])
         ask = more and step["status"] in ("pending", "waiting")
         # «попробуйте еще раз» говорим, только когда на странице есть кнопка; о чужом аккаунте всегда
-        failed = step["status"] == "failed" or step["reason"] == "expired"
+        failed = step["reason"] not in (None, "unproven")
         tried = step["reason"] if failed and (more or step["reason"] == "other_account") else None
-        return {"status": "connected", "reason": step["reason"] if step["status"] == "connected" else None,
+        doubt = step["reason"] in ("unproven", "unproven_kept")
+        return {"status": "connected", "reason": "unproven" if doubt else None,
                 **({"tried": tried} if tried else {}), **({"ask": True} if ask else {})}
     if _disconnected(conn, data["created_at"]):
         return {"status": "off", "reason": None}
@@ -304,7 +306,7 @@ def start(body: Start, db=Depends(get_db)):
     if not (step.get("gap") or create and step["status"] == "connected" and _extendable(db, data["client_id"])):
         _refuse_done(step)
     state = invites.begin(db, body.token, body.provider, browser, create, counter,
-                          again=step["status"] in ("connected", "lost"))
+                          again=step["status"] in ("connected", "lost"), live=bool(step.get("gap")))
     if not state:
         _late(db, body)
     try:
@@ -366,8 +368,11 @@ def callback(request, db, provider, gateway, api, collector, deps, resume=None):
     if result == "failed":
         db.rollback()  # частично записанные токены не остаются
     cid = data["client_id"]
+    # доступ работает и после неудачи: это был дозапрос недостающего права, прежний остался
+    live = connections.get(db, cid, provider=provider)
+    again = result == "connected" or (live is not None and live.status == "active")
     if reason != "superseded" and not invites.finish(db, data["id"], cid, provider, result, reason,
-                                                     attempt=data["attempt"]) and result == "failed":
+                                                     again=again, attempt=data["attempt"]) and result == "failed":
         reason = "superseded"  # клиент тем временем начал вход заново: ответ прежнего ничего не меняет
     if reason == "superseded":
         response.headers["location"] = "/access-link?login=" + provider

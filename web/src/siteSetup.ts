@@ -181,8 +181,9 @@ export const SITE_SETUP_PATH = "/connect#site-setup";
 /** Шаг настройки одной строкой: сводка «Мои сайты» и карточка клиента. Порядок и причину выбирает сервер (client_stage). */
 const STEP_LINE: Record<string, string> = {
   check_account: "Подтвердите, что доступ дал клиент",
-  grant_counter_write: "Клиент не разрешил создать счетчик",
-  grant_webmaster: "Клиент не разрешил работать с Вебмастером",
+  expired: "Настройка остановилась, нажмите «Продолжить»",
+  grant_counter_write: "Нет разрешения создать счетчик",
+  grant_webmaster: "Нет разрешения работать с Вебмастером",
   write_consent: "Нужно разрешение клиента добавить счетчик и сайт",
   create_counter: "Счетчика Метрики нет, его нужно создать",
   counter_in_other_project: "Счетчик занят другим вашим сайтом",

@@ -285,6 +285,18 @@ describe("«Запросить доступы» (Issue #1206)", () => {
     expect(mocks.refreshQuiet).toHaveBeenCalledTimes(1);
   });
 
+  it("/api/me не ответил: повторяем при следующем опросе, после удачи не спрашиваем", async () => {
+    mocks.refreshQuiet.mockResolvedValueOnce(false);
+    mocks.api.getAccessLink.mockResolvedValue({ ...issued, url: undefined, yandex: "connected" });
+    draw();
+    for (const [polls, asked] of [[1, 1], [2, 2], [3, 2]]) {
+      if (polls > 1) fireEvent(document, new Event("visibilitychange"));
+      await waitFor(() => expect(mocks.api.getAccessLink).toHaveBeenCalledTimes(polls));
+      await new Promise((done) => setTimeout(done, 0));
+      expect(mocks.refreshQuiet).toHaveBeenCalledTimes(asked);
+    }
+  });
+
   it("код сервера показывается словами", async () => {
     mocks.api.issueAccessLink.mockRejectedValue(new ApiRequestError("too_many_requests", 429, { retry_after: 60 }));
     draw();

@@ -457,7 +457,8 @@ def test_confirmed_domain_that_waits_for_us_asks_nothing(web, owner, phone, db, 
     db.execute(text("UPDATE client_blog SET verified_at = now(), dns_status = :s, dns_problems = CAST(:p AS jsonb)"),
                {"s": status, "p": problems})
     db.commit()
-    assert seen(phone, token)["site"]["dns"] == {"status": "wait", "host": "blog.client.example", "name": "blog.client.example"}
+    wait = {"status": "wait", "host": "blog.client.example", "name": "blog.client.example"}
+    assert seen(phone, token)["site"]["dns"] == wait
     phone.post("/access-link/site/check", headers=H, json={"token": token})
     assert dns.asked
 

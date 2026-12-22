@@ -388,7 +388,7 @@ def test_action_is_tied_to_the_link_on_the_screen(web, staff, phone, db):
     resp = web.post("/api/access-link/revoke", headers=staff, json={"domain": HOST, "link": second})
     assert resp.status_code == 200 and resp.json()["id"] is None and alive() == 410
     # ссылка с экрана уже кончилась: новой никто не лишается, выпуск проходит
-    resp = web.post("/api/access-link", headers=staff, json={"domain": HOST, "link": second})
+    resp = web.post("/api/access-link", headers=staff, json={"domain": HOST, "link": first})
     assert resp.status_code == 200 and resp.json()["id"] not in (None, first, second)
 
 

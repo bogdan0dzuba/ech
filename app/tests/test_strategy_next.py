@@ -1,16 +1,24 @@
 """Планы статей без кнопок (strategy_next): следующий план, согласование системой, условия, изоляция, гонки, сводка."""
 import json
+import os
 from datetime import UTC, date, datetime, timedelta
 
 import pytest
 from notify_support import make_article, make_published
-from sqlalchemy import delete, select, text
+from sqlalchemy import create_engine, delete, select, text
 from sqlalchemy.exc import OperationalError
 from test_delivery_draft import builds, prepare, versions
 from test_publisher import make_client
 from test_strategy_api import H
 
-from echo_api import client_progress, content_input, service_package, strategy_next, strategy_steps
+from echo_api import (
+    client_progress,
+    content_input,
+    numbers_summary,
+    service_package,
+    strategy_next,
+    strategy_steps,
+)
 from echo_api import strategy_service as svc
 from echo_api.database import session_factory
 from echo_api.models import (
@@ -775,6 +783,8 @@ def test_steps_name_what_the_next_plan_needs(auto, db, monkeypatch):
     assert (got["code"], got["who"], got["action"]) == ("no_new_topics", "admin", "topics_input")
     with monkeypatch.context() as m:
         m.setattr(strategy_next, "due", lambda *a: (None, "limit"))
+        assert step(db, cid)["done"] is True  # отработанный пакет: обычное состояние, не задержка команды
+        m.setattr(svc, "approved_plan", lambda *a: {"status": "none", "reason": "not_approved", "topics": []})
         assert (step(db, cid)["code"], step(db, cid)["who"]) == ("limit", "admin")
     svc.set_approval_mode(db, cid, None, False)
     db.commit()
@@ -809,6 +819,13 @@ def test_topics_waiting_for_a_decision_are_not_a_reason_for_a_new_set(web, db, g
     assert versions(db, cid) == [] and counts(db)["counts"]["no_draft_review"] == 1
     got = step(db, cid)
     assert (got["code"], got["who"], got["action"]) == ("review_left", "admin", None)
+    veto = StrategyTopicVeto(client_id=cid, site_id=svc.site_of(db, cid).id, topic_key=svc.st.topic_key(QUERIES[0]),
+                             query=QUERIES[0], reason="")
+    db.add(veto)
+    db.commit()
+    assert counts(db)["counts"]["no_draft_no_new_topics"] == 1  # отклоненную клиентом тему решать незачем
+    db.delete(veto)
+    db.commit()
     row = svc.build(db, cid, None)  # кнопка в кабинете: тема появилась на экране команды
     db.add(StrategyTopicReview(client_id=cid, site_id=row.site_id, topic_key=svc.st.topic_key(QUERIES[0]),
                                query=QUERIES[0], decision="new"))
@@ -828,6 +845,43 @@ def test_limit_is_named_only_when_a_plan_is_needed(auto, db):
         a.withdrawn_at = PAST
     db.commit()
     assert counts(db)["counts"]["no_draft_limit"] == 1
+
+
+def test_numbers_work_when_the_plan_is_about_to_be_built(auto, db, caplog):
+    """Приемка 1287, С1: сводка чисел идет в сеансе READ ONLY, проверка для шагов не берет блокировок."""
+    cid, row = auto
+    write(db, cid, planned(row))
+    site = svc.site_of(db, cid)
+    assert strategy_next.due(db, cid, site, svc.topic_set_of(db, cid, site))[0] is not None
+    db.commit()
+    lines = [x for x in numbers_summary.run(create_engine(os.environ["DATABASE_URL"])) if x.startswith("  cycle")]
+    assert not any("failed" in x for x in lines) and any(" index=full " in x for x in lines), lines
+    assert not any("strategy/" in x for x in lines)  # сбой расчета сделал бы шаг неготовым
+    assert not [r for r in caplog.records if r.name == "echo_api.strategy_steps"]
+
+
+def test_broken_calculation_does_not_hide_the_steps(auto, db, monkeypatch, caplog):
+    cid, row = auto
+    write(db, cid, planned(row))
+
+    def broken(**k):
+        db.execute(text("SELECT 1 / 0"))
+    monkeypatch.setattr(svc.st, "build", broken)
+    assert (step(db, cid)["code"], step(db, cid)["who"]) == ("error", "admin")
+    assert step(db, cid, "ymyl")["done"] is True
+    assert any("DataError" in r.getMessage() for r in caplog.records)
+
+
+def test_delivery_with_unread_pages_does_not_build(web, db, gw, monkeypatch, tmp_path):
+    """Решение «новая» человека дает тему и при неполном списке, но при доставке система такой план не собирает."""
+    cid = prepare(web, db, gw, monkeypatch)
+    set_index(db, cid, unread=4)
+    for q in QUERIES:
+        db.add(StrategyTopicReview(client_id=cid, site_id=svc.site_of(db, cid).id, topic_key=svc.st.topic_key(q),
+                                   query=q, decision="new"))
+    db.commit()
+    deliver(db, tmp_path, cid)
+    assert versions(db, cid) == []
 
 
 def test_steps_for_a_stale_version_and_without_topics(web, db, gw, monkeypatch, tmp_path):

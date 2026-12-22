@@ -598,7 +598,7 @@ def test_summary_requires_sitemap_and_every_own_link():
 
 def _state(n, rows=None, **over):
     """Сайт из n адресов карты: все прочитаны, кроме перечисленных в rows {номер: строка}."""
-    urls = ["https://shop.ru/p%d" % i for i in range(n)]
+    urls = [over.pop("first", "https://shop.ru/p0"), *("https://shop.ru/p%d" % i for i in range(1, n))]
     out = {u: {"kind": "page", "links": [], "lost": 0, "title": "Страница"} for u in urls}
     for i, row in (rows or {}).items():
         out[urls[i]] = {**out[urls[i]], **row}
@@ -631,6 +631,15 @@ def test_nearly_full_index_limits(n, rows, over, near):
     assert got["near"] is near and got["complete"] is (not rows and not over)
     code = st.pages_state(None, got)
     assert (code == "near") is near and (code == "full") is got["complete"]
+
+
+def test_cut_home_page_needs_a_bigger_site():
+    """На главной ссылки всего сайта: ее хвост на маленьком сайте это не малый пробел."""
+    for home in ("https://shop.ru", "https://www.shop.ru/"):
+        assert _state(1, {0: LOST}, first=home)["near"] is False
+        assert _state(19, {0: LOST}, first=home)["near"] is False
+        assert _state(19, {1: LOST}, first=home)["near"] is True
+        assert _state(20, {0: LOST}, first=home)["near"] is True
 
 
 def test_pages_state_codes():

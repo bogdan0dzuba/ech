@@ -134,12 +134,13 @@ def accept(db: Session, client_id, result: dict, known: frozenset) -> None:
 
 def missing(db: Session, client_id, site: Site, ts: StrategyTopicSet | None) -> str | None:
     """Чего не хватает новому плану (код WHY) для шагов админки. None: план есть или система соберет его ближайшим
-    проходом. Тот же расчет, что у сборки, без записи."""
+    проходом. Тот же расчет, что у сборки, без записи и блокировок: годится и для сеанса READ ONLY."""
     known, why = due(db, client_id, site, ts)
     if known is None:
         return why
     try:
-        accept(db, client_id, svc.calculate(db, client_id, site, ts, writable=writable(db, client_id, ts))[0], known)
+        result = svc.calculate(db, client_id, site, ts, writable=writable(db, client_id, ts), lock=False)[0]
+        accept(db, client_id, result, known)
     except svc.StrategyError as exc:
         return exc.extra.get("why")
     return None

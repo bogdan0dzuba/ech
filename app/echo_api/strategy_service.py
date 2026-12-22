@@ -342,9 +342,9 @@ def _check_first_draft(db: Session, site: Site, delivery: StrategyTopicSet) -> N
 
 
 def calculate(db: Session, client_id, site: Site, ts: StrategyTopicSet | None, *, health: dict | None = None,
-              writable: frozenset | None = None) -> tuple[dict, list, str]:
+              writable: frozenset | None = None, lock: bool = True) -> tuple[dict, list, str]:
     """Расчет стратегии по сохраненным данным без записи: (результат, входы, хеш отклонений). Им пользуются сборка и
-    проверка `strategy_next.missing`."""
+    проверка `strategy_next.missing`; она ничего не сохранит и идет без блокировки строк (`lock=False`)."""
     brief_row = db.get(Brief, client_id)
     brief = dict(brief_row.data or {}) if brief_row else {}
     if health is not None and health.get("site") != site.url:
@@ -365,7 +365,7 @@ def calculate(db: Session, client_id, site: Site, ts: StrategyTopicSet | None, *
     if month is None and tariff is not None and not tariff["started"]:
         month_note = "тариф начнется %s: потолок статей в месяц берется из тарифа клиента" % ".".join(
             reversed(tariff["started_on"].split("-")))
-    yandex = webmaster_queries.by_key(db, client_id)
+    yandex = webmaster_queries.by_key(db, client_id, lock=lock)
     result = st.build(brief=brief, site_url=site.url, health=health, plan_row=plan_row, topic_set=topic_set,
                       articles=_articles(db, client_id), vetoes=vetoes, month_articles=month,
                       brief_sha=cloud_brief_sha(db, client_id),

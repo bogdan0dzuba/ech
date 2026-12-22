@@ -7,6 +7,8 @@
 Числа Google в шаги не входят (решение 110), запросы Яндекса тоже (#679, решение 153 предв.): только состояние и
 причина словами.
 """
+import logging
+
 from sqlalchemy.orm import Session
 
 from echo_api import brief as brief_mod
@@ -15,6 +17,8 @@ from echo_api import strategy_next
 from echo_api import strategy_service as svc
 from echo_api.models import Client
 from echo_api.service_package import month_cap_view
+
+log = logging.getLogger("echo_api.strategy_steps")
 
 STEPS = ("tariff", "brief", "site", "topics", "review", "plan", "ymyl")
 TITLES = {
@@ -109,18 +113,24 @@ def _no_draft(db: Session, cid) -> dict | None:
     site = svc.site_of(db, cid)
     if site is None:
         return None
-    why = strategy_next.missing(db, cid, site, svc.topic_set_of(db, cid, site))
+    try:
+        with db.begin_nested():
+            why = strategy_next.missing(db, cid, site, svc.topic_set_of(db, cid, site))
+    except Exception as exc:  # noqa: BLE001 - сбой расчета не прячет остальные шаги, в журнале только тип ошибки
+        log.warning("причина простоя плана не определена (%s)", type(exc).__name__)
+        return _step("review", False, "admin", "Расчет плана завершился ошибкой: нужна помощь разработчика, причина в "
+                     "журнале сервера.", code="error")
     if why == "pages":
         code = svc.pages_state(db, cid, site)
         text = "Система пока не соберет план: список страниц сайта неполный (%s)." % PAGES_GAPS.get(
             code, "страницы не прочитаны")
         if code == "reading":
             return _step("review", False, "system", text, code="waits_pages")
-        return _step("review", False, "admin", text + " Обновите план оптимизации. Если не помогло, соберите стратегию "
-                     "в кабинете клиента и решите темы «нужна проверка» вручную.", code="waits_pages")
+        return _step("review", False, "admin", text + " Обновите план оптимизации. Если не помогло, попросите "
+                     "владельца проекта собрать стратегию в кабинете, затем решите темы «нужна проверка» здесь.", code="waits_pages")
     if why == "review":
         return _step("review", False, "admin", "Система не соберет новый план: темы набора ждут решения «нужна "
-                     "проверка». Соберите стратегию в кабинете клиента и решите темы ниже.", code="review_left")
+                     "проверка». Попросите владельца проекта собрать стратегию в кабинете, затем решите темы здесь.", code="review_left")
     if why in ("no_new_topics", "empty"):
         return _step("review", False, "admin", "Система не соберет новый план: в наборе не осталось тем для новых "
                      "статей. Нужен новый набор.", "topics_input", code="no_new_topics")
@@ -240,7 +250,9 @@ def build(db: Session, cid, view: dict) -> dict:
     review = STEPS.index("review")
     if auto and steps[review]["done"] and (steps[-1]["done"] or plan["status"] != "ok"):
         # план написан (или последняя версия пустая), а новый собрать не из чего; шаги действующего плана важнее
-        steps[review] = _no_draft(db, cid) or steps[review]
+        gap = _no_draft(db, cid)
+        if gap is not None and not (gap["code"] == "limit" and plan["status"] == "ok"):
+            steps[review] = gap  # отработанный объем при действующем плане это обычный конец пакета, а не простой
     current = next((s["key"] for s in steps if not s["done"]), None)
     for s in steps:
         s["state"] = "done" if s["done"] else "current" if s["key"] == current else "pending"

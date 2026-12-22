@@ -40,6 +40,9 @@ MAX_TOPICS = 200
 MAX_BYTES = 256 * 1024
 LIMITS = {"cluster": 100, "query": 200, "asset": 300, "reason": 300, "region": 100, "snapshot": 200}
 MAX_DEMAND = 100_000_000
+MAX_TOPIC_PAGES = 5  # своих страниц сайта у одной темы (поле pages)
+MAX_PAGE_URL = 300
+_PAGE_URL = re.compile(r"https?://[^\s<>\"|\\]{3,}")
 HIGH, MEDIUM = 4.0, 2.0
 MAX_SITE_ACTIONS = 10
 NOTE = ("Стратегия собрана правилами из анкеты, данных подключенных сервисов, плана оптимизации и набора тем. Она не обещает "
@@ -136,6 +139,21 @@ def _demand(raw, index: int, today: date, source_set: str):
             "snapshot": snapshot}
 
 
+def page_url_ok(value) -> bool:
+    return isinstance(value, str) and len(value) <= MAX_PAGE_URL and bool(_PAGE_URL.fullmatch(value)) \
+        and not _CONTROL.search(value)
+
+
+def _pages(raw, index: int) -> dict:
+    """Необязательное поле темы pages: адреса своих страниц сайта о той же услуге. Пустое поле в набор не пишется: хеш
+    наборов без него остается прежним, и повторная доставка старого файла не создает второй набор."""
+    if raw is None or raw == []:
+        return {}
+    if not isinstance(raw, list) or len(raw) > MAX_TOPIC_PAGES or not all(page_url_ok(u) for u in raw):
+        raise TopicSetError("bad_pages", index, "pages")
+    return {"pages": list(dict.fromkeys(raw))}
+
+
 def validate_topic_set(body, today: date | None = None) -> dict:
     """Проверить набор тем (формат docs/STRATEGY.md, раздел 4). Возвращает чистый набор; ошибка: TopicSetError.
     Неверное поле отклоняет весь набор: частично загруженный набор выдавал бы пропуски за отказ темы."""
@@ -159,7 +177,7 @@ def validate_topic_set(body, today: date | None = None) -> dict:
         raise TopicSetError("too_many", None, "topics")
     clean = []
     for i, raw in enumerate(topics):
-        if not isinstance(raw, dict) or set(raw) - {"cluster", "query", "intent", "asset", "reason", "demand"}:
+        if not isinstance(raw, dict) or set(raw) - {"cluster", "query", "intent", "asset", "reason", "demand", "pages"}:
             raise TopicSetError("bad_topic", i)
         intent = raw.get("intent")
         if intent not in INTENTS:
@@ -171,6 +189,7 @@ def validate_topic_set(body, today: date | None = None) -> dict:
             "asset": _text(raw.get("asset"), "asset", i, False),
             "reason": _text(raw.get("reason"), "reason", i, False),
             "demand": _demand(raw.get("demand"), i, today, source),
+            **_pages(raw.get("pages"), i),
         })
     out = {"source": source, "generator": generator, "brief_sha": brief_sha, "topics": clean}
     if len(canonical(out)) > MAX_BYTES:
@@ -386,7 +405,7 @@ def _points(topic: dict, services: frozenset, yandex: dict | None = None, meta: 
         if not _first_page(yandex):
             score += YANDEX_POINTS
         reasons.append(_shown_text(yandex, meta or {}))
-    if learned is not None:  # что дали уже вышедшие статьи той же группы тем (article_review.topic_feedback)
+    if learned is not None:  # что дали статьи и прежние страницы той же группы тем (article_review)
         score += learned["points"]
         reasons.append(learned["reason"])
     return score, reasons
@@ -460,7 +479,8 @@ def build(*, brief: dict, site_url: str, health: dict | None, plan_row: dict | N
           articles: list, vetoes: dict, month_articles: int | None, brief_sha: str | None,
           google: dict | None = None, now: datetime | None = None, page_index: dict | None = None,
           reviews: dict | None = None, yandex: dict | None = None, month_note: str | None = None,
-          pins: dict | None = None, writable: frozenset | None = None, feedback: dict | None = None) -> dict:
+          pins: dict | None = None, writable: frozenset | None = None, feedback: dict | None = None,
+          page_feedback: dict | None = None) -> dict:
     """Собрать стратегию. brief: данные анкеты; brief_sha: полный sha256 текущего облачного брифа; plan_row: {"plan":
     result плана того же адреса} или {"plan": None, "reason"}; topic_set: проверенный набор (validate_topic_set) с
     imported_at или None; articles: [{"title", "url"}] статей клиента; vetoes: ключ темы -> {"reason", "rejected_at"};
@@ -473,6 +493,7 @@ def build(*, brief: dict, site_url: str, health: dict | None, plan_row: dict | N
     writable: ключи тем, по которым выгрузка даст задание автору (`strategy_next.writable`); новая тема вне них место в
     плане не занимает. None: без этой проверки (сборка клиента).
     feedback: выводы по группам тем из вышедших статей (article_review.topic_feedback) или None: меняют только очередность.
+    page_feedback: то же по прежним страницам сайта (article_review.page_feedback); вывод по своим статьям важнее.
     Не бросает исключений на неожиданный вид входных данных плана и чисел."""
     stamp = (now or datetime.now(UTC)).strftime("%Y-%m-%dT%H:%M:%SZ")
     brief = brief if isinstance(brief, dict) else {}
@@ -481,7 +502,9 @@ def build(*, brief: dict, site_url: str, health: dict | None, plan_row: dict | N
     reviews = reviews or {}
     y_keys = (yandex or {}).get("keys") or {}
     y_meta = (yandex or {}).get("meta") or {}
-    learned = (feedback or {}).get("clusters") or {}
+    by_articles = (feedback or {}).get("clusters") or {}
+    by_pages = (page_feedback or {}).get("clusters") or {}
+    learned = {**by_pages, **by_articles}
     topics_out, clusters = [], {}
     seen = {}  # ключ темы -> индекс в topics_out (дубли внутри набора)
     kept = []  # (карточка, основы) тем с уникальным ключом: близкие запросы
@@ -582,7 +605,10 @@ def build(*, brief: dict, site_url: str, health: dict | None, plan_row: dict | N
                 "count": y_meta.get("count"), "matched": sum(1 for c in topics_out if c.get("yandex"))},
             "article_feedback": {k: (feedback or {}).get(k) for k in ("reason", "from", "to")} | {
                 "status": (feedback or {}).get("status") or "no_data",
-                "groups": {v: sum(1 for c in learned.values() if c["verdict"] == v) for v in ("leads", "visits", "silent")}},
+                "groups": {v: sum(1 for c in by_articles.values() if c["verdict"] == v) for v in ("leads", "visits", "silent")}},
+            "page_feedback": {k: (page_feedback or {}).get(k) for k in ("reason", "from", "to")} | {
+                "status": (page_feedback or {}).get("status") or "no_data",
+                "groups": {v: sum(1 for c in by_pages.values() if c["verdict"] == v) for v in ("leads", "visits")}},
             "clusters": cluster_list, "topics": topics_out,
             "month_plan": plan, "brief_sha": brief_sha, "topic_set": None if topic_set is None else {
                 "source": topic_set.get("source"), "generator": topic_set.get("generator") or None,

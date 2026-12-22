@@ -105,6 +105,13 @@ def test_topic_set_validation():
     assert code(body(topic("x", demand=demand(source="model")))) == ("bad_demand", "demand.source")
     assert code(body(topic("x", intent="informational"))) == ("bad_intent", "intent")
     assert code(body(topic("x", extra=1)))[0] == "bad_topic"
+    plain, empty = (st.validate_topic_set(body(t), today=TODAY) for t in (topic("x"), topic("x", pages=[])))
+    assert st.sha(plain) == st.sha(empty) and "pages" not in empty["topics"][0]  # хеш прежних наборов не меняется
+    twice = st.validate_topic_set(body(topic("x", pages=["https://a.ru/x"] * 2)), today=TODAY)
+    assert twice["topics"][0]["pages"] == ["https://a.ru/x"]
+    for bad in ("https://a.ru/x", ["/x"], ["https://a.ru/x y"], ["https://a.ru/x\u200b"], ["https://a.ru/" + "x" * 300], [1],
+                ["https://a.ru/%d" % i for i in range(6)]):
+        assert code(body(topic("x", pages=bad))) == ("bad_pages", "pages")
     assert code(body(topic("")))[0] == "required"
     assert code(body(topic("я" * 201)))[0] == "too_long"
     assert code(body(topic("x"), brief_sha="abc")) == ("bad_value", "brief_sha")
@@ -125,7 +132,7 @@ def site_plan_row():
 
 
 def build(*topics, plan_row="default", month=5, vetoes=None, articles=(), brief=None, brief_sha=BRIEF_SHA,
-          health=None, feedback=None):
+          health=None, feedback=None, page_feedback=None):
     ts = st.validate_topic_set(body(*topics), today=TODAY) if topics else None
     if ts:
         ts["imported_at"] = "2026-12-15T09:00:00Z"
@@ -134,7 +141,7 @@ def build(*topics, plan_row="default", month=5, vetoes=None, articles=(), brief=
                     site_url="https://shop.ru", health=health,
                     plan_row=site_plan_row() if plan_row == "default" else plan_row, topic_set=ts,
                     articles=list(articles), vetoes=vetoes or {}, month_articles=month, brief_sha=brief_sha,
-                    feedback=feedback)
+                    feedback=feedback, page_feedback=page_feedback)
 
 
 def card(result, query):

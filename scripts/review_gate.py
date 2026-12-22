@@ -116,7 +116,7 @@ SCREEN_SENSITIVE = frozenset({
     # настройка сайта под ключ: согласие на запись в аккаунт и на сайт, запуск, отмена (Issue #1207)
     "sitesetupcard",
     # Общий доступ команды и чтение статей выбранного сайта (решение 1240).
-    "teamoverview", "teamcontent", "mysites",
+    "teamoverview", "teamcontent", "mysites", "siteconnections",
     # отправка недельного отчета в чат клиента из списка сайтов (решение 1323)
     "sitereport",
     # согласование всех ждущих статей разом (решение 1329)

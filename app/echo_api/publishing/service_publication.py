@@ -68,10 +68,18 @@ def acceptable():
 
 
 def topic(db, art) -> str | None:
-    """Категория этой версии по карточке темы: «нет», медицина, право, финансы или безопасность. None: не записана."""
-    return db.scalar(select(AuditLog.detail["ymyl"].as_string()).where(
-        AuditLog.client_id == art.client_id, AuditLog.object_id == str(art.id), AuditLog.action == "article_imported",
-        AuditLog.detail["sha"].as_string() == art.content_sha256).order_by(AuditLog.id.desc()).limit(1)) or None
+    """Категория этой версии по карточке темы: «нет», медицина, право, финансы или безопасность. None: не записана.
+    Обновления текста, принятые до решения 1329, категории не несут. Тогда смотрим последнюю известную у статьи:
+    чувствительная сохраняется, а прежнее «нет» новую версию не описывает и ответом не служит."""
+    known = db.execute(select(AuditLog.action, AuditLog.detail).where(
+        AuditLog.client_id == art.client_id, AuditLog.object_id == str(art.id), AuditLog.actor_role == "system",
+        AuditLog.action.in_(("article_imported", "article_content_changed"))).order_by(AuditLog.id.desc())).all()
+    rows = [(d.get("sha" if a == "article_imported" else "new_sha"), d.get("ymyl")) for a, d in known if d]
+    exact = next((y for sha, y in rows if sha == art.content_sha256 and y), None)
+    if exact:
+        return exact
+    last = next((y for _, y in rows if y), None)
+    return last if last != "нет" else None
 
 
 def releases(db, client_id, now: datetime) -> bool:

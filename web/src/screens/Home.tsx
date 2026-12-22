@@ -20,7 +20,7 @@ import AnalysisSteps from "./AnalysisSteps";
 import FirstDiagnostics from "./FirstDiagnostics";
 import { EmailNudge } from "./EmailNudge";
 import { BlockError, useBlock } from "./home/block";
-import { nextFact, stopReason } from "./home/packageNow";
+import { nextFact, stopReason } from "./home/packageFacts";
 import { AiBlock, PlanBlock } from "./home/PlanAndAi";
 import { PromotionHome, promotionHold } from "./home/PromotionHome";
 import { PackageNow } from "./home/PackageNow";

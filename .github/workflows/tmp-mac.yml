@@ -1,0 +1,33 @@
+name: Временная проверка на Mac
+on:
+  push:
+    branches: [claude/project-thread-wyunah]
+permissions:
+  contents: read
+jobs:
+  web:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, ubuntu-latest]
+        ref: [e5a417ec4820fb0d2916349f996095dfd2df8fa8, "${{ github.sha }}"]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: web
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ matrix.ref }}
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version-file: .nvmrc
+      - run: npm ci --ignore-scripts
+      - if: always()
+        run: npx tsc --noEmit
+      - if: always()
+        run: npx vitest run --reporter=json --outputFile=/tmp/r.json > /dev/null 2>&1; node -e 'const r=require("/tmp/r.json");console.log("ИТОГ",r.numPassedTests,r.numFailedTests,r.numTotalTests);for(const f of r.testResults){const n=f.assertionResults.filter(a=>a.status=="failed").length;if(n||f.status=="failed")console.log("ПАДАЕТ",f.name.split("/web/")[1],n,"из",f.assertionResults.length)}'
+      - if: always()
+        run: npx vite build 2>&1 | tail -15

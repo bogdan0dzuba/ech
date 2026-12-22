@@ -3,7 +3,7 @@ import { useApi } from "../../api/context";
 import type { HomeResults, PublishConnection } from "../../api/types";
 import { Section } from "../../ui/Hint";
 import { BlockError, useBlock } from "./block";
-import { approveFact, doneFact, nextFact, nowFact, planFact, resultFact, stopReason, type PackageFact } from "./packageNow";
+import { approveFact, doneFact, nextFact, nowFact, planFact, resultFact, stopReason, type PackageFact } from "./packageFacts";
 
 function Fact({ f }: { f: PackageFact }) {
   return (

@@ -1395,7 +1395,7 @@ export const scenarios = {
     await page.getByLabel("Логин Яндекса или e-mail", { exact: true }).fill("new.person");
     await page.getByRole("button", { name: "Добавить админа" }).click();
     check(await page.getByLabel("Код из приложения").isVisible(), "после отказа плашка остается");
-    check(await page.getByRole("alert").filter({ hasText: "Ничего не изменено: с последнего входа или ввода кода" }).isVisible(), "рядом с кнопкой текст отказа, его слышит программа чтения");
+    check(await page.getByRole("alert").filter({ hasText: "Ничего не изменено: сервер просит подтвердить вход" }).isVisible(), "рядом с кнопкой текст отказа, его слышит программа чтения");
     check(await page.getByRole("button", { name: "Добавить админа" }).isVisible(), "кнопка на месте, введенный логин не потерян");
     check((await page.getByLabel("Логин Яндекса или e-mail", { exact: true }).inputValue()) === "new.person", "введенный логин остался в поле");
     const accessBar = page.getByRole("group", { name: "Доступы: anna.sidorova" });

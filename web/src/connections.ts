@@ -178,6 +178,19 @@ export function webmasterState(me: Me, base: { state: ConnState; note: string })
   return { state: "action_required", note };
 }
 
+/** Строки «Метрика» и «Вебмастер» в перечнях подключенного: выбранное, а если доступа или прав нет, то и это. null: не выбрано. */
+export function metrikaLine(me: Me): string | null {
+  const id = me.site?.metrika_counter_id;
+  return id ? [`счетчик ${id}`, viaYandex(me, true, "").note].filter(Boolean).join(". ") : null;
+}
+export function webmasterLine(me: Me): string | null {
+  const id = me.site?.webmaster_host_id;
+  if (!id) return null;
+  const rights = me.site?.webmaster_rights;
+  const problem = viaYandex(me, true, "").note || (rights && rights !== "ok" ? WEBMASTER_RIGHTS[rights].what : "");
+  return [webmasterHostName(id) ?? "сайт выбран", problem].filter(Boolean).join(". ");
+}
+
 /** Клиент отложил сервис: так показываем только то, что еще не подключено (подключенное и проблемное не прячем). */
 function withSkip(id: ServiceId, v: { state: ConnState; note: string }, skipped: ReadonlySet<ServiceId>) {
   if (skipped.has(id) && (v.state === "not_connected" || v.state === "no_data" || v.state === "in_progress")) {

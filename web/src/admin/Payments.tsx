@@ -5,11 +5,11 @@ import { ApiRequestError } from "../api/types";
 import type { ClientPayment, ClientStatus, FinClientCard, FinTx, PaymentInput } from "../api/types";
 import { Badge, Banner, EmptyState, ErrorState, fmtDate, LoadingBlock, PageHead, useAsync } from "../ui/kit";
 import { AdminOnlyNotice, SectionClosedNotice } from "./AdminOnly";
-import { isAdminOnly, isReauth, isSectionClosed } from "./aiKeys";
+import { isAdminOnly, isReauth, isSectionClosed } from "./aiKeysModel";
 import { ActionError } from "./Totp";
-import { REAUTH_TEXT } from "./totp";
+import { REAUTH_TEXT } from "./totpModel";
 import { BusinessFigures } from "./BusinessFinance";
-import { financeText, fmtDay, fmtMoney, LINK_LABEL, overlapping, parseRubles, paymentErrorText, plusMonthsMinusDay, stateText, STATUS_LABEL, STATUSES } from "./payments";
+import { financeText, fmtDay, fmtMoney, LINK_LABEL, overlapping, parseRubles, paymentErrorText, plusMonthsMinusDay, stateText, STATUS_LABEL, STATUSES } from "./paymentsModel";
 
 // «Оплаты клиентов» (Issue #93, docs/ADMIN.md 4а): раздел «ДДС и финансы». Оплаты вносятся вручную, платежей и
 // списаний здесь нет. Оплата описывает период и в ДДС не входит: деньги считаются только по операциям выписок.

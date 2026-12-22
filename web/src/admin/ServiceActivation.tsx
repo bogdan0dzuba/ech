@@ -2,7 +2,7 @@ import { useState } from "react";
 import { useApi } from "../api/context";
 import { ApiRequestError } from "../api/types";
 import { Badge, Banner, ErrorState, fmtDate, LoadingBlock, useAsync } from "../ui/kit";
-import { aiKeyErrorText, isReauth } from "./aiKeys";
+import { aiKeyErrorText, isReauth } from "./aiKeysModel";
 import { todayMsk } from "./ServicePackage";
 import { TotpReauth } from "./Totp";
 

@@ -2,7 +2,7 @@ import { Link } from "react-router-dom";
 import { useApi } from "../../api/context";
 import type { AnalyticsPeriod, DateRange } from "../../api/types";
 import { fmtDate } from "../../ui/kit";
-import { fmtValue, periodRange, trafficBlocked } from "../analytics";
+import { fmtValue, periodRange, trafficBlocked } from "../analyticsModel";
 import { BlockLoading, useBlock } from "./block";
 
 export function V10Traffic({ period, range, support }: { period: AnalyticsPeriod; range: DateRange | null; support: boolean }) {

@@ -3,10 +3,10 @@ import { useApi } from "../api/context";
 import type { BriefExports, BriefPublic, BriefRecipient } from "../api/types";
 import { briefPublicProblems } from "../screens/BriefPublicCard";
 import { Badge, Banner, ErrorState, fmtDate, LoadingBlock, useAsync } from "../ui/kit";
-import { aiKeyErrorText } from "./aiKeys";
+import { aiKeyErrorText } from "./aiKeysModel";
 import { ActionError } from "./Totp";
 import { BriefExportsTable } from "./BriefExports";
-import { REAUTH_TEXT } from "./totp";
+import { REAUTH_TEXT } from "./totpModel";
 
 /** Коды отказов просмотра и выгрузки (409 с сервера) словами. */
 export function briefPublicErrorText(e: unknown): string {

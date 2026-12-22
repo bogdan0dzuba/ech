@@ -16,11 +16,11 @@ import { TrafficWindow, VisitComparison } from "./analytics/VisitComparison";
 import { ENGINE_ROW, SCOPE_LABEL, type GoogleShown, type Scope } from "./analytics/overviewModel";
 import { MonthlyReportList } from "./MonthlyReport";
 import { SourceCard } from "./SiteHealth";
-import { needsConnectLink } from "./siteHealth";
+import { needsConnectLink } from "./siteHealthModel";
 import {
   blockedText, periodLabel, SYSTEM_LABEL, fmtValue, hasNumbers, indexingLines, indexingNotes, lineChangeText, trafficBlocked, trafficNotes,
   type System,
-} from "./analytics";
+} from "./analyticsModel";
 
 type Tab = "overview" | "sources" | "pages" | "indexing" | "months";
 const TABS: { id: Tab; label: string }[] = [

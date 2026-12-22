@@ -4,8 +4,8 @@
 import type { AiResults, HomeDone, HomeResults, MetricPeriod, MetricPeriods, StrategyState } from "./api/types";
 import type { SetupStep } from "./setup";
 import type { ChartPoint } from "./ui/LineChart";
-import { reasonText } from "./screens/siteHealth";
-import { systemTitle } from "./screens/aiVisibility";
+import { reasonText } from "./screens/siteHealthModel";
+import { systemTitle } from "./screens/aiVisibilityModel";
 
 // ---------- запуск ----------
 

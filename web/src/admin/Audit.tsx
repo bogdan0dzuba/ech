@@ -3,7 +3,7 @@ import { useApi } from "../api/context";
 import type { AuditEntry, AuditValue } from "../api/types";
 import { Banner, EmptyState, ErrorState, LoadingBlock, PageHead } from "../ui/kit";
 import { AdminOnlyNotice, SectionClosedNotice } from "./AdminOnly";
-import { aiKeyErrorText, fmtDateTime, isAdminOnly, isSectionClosed } from "./aiKeys";
+import { aiKeyErrorText, fmtDateTime, isAdminOnly, isSectionClosed } from "./aiKeysModel";
 
 /** Понятные названия действий. Незнакомое действие показываем как есть: журнал не прячет записи. */
 export const ACTION_LABEL: Record<string, string> = {

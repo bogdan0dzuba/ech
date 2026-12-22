@@ -6,9 +6,9 @@ import { useMe } from "../auth/session";
 import { errorText } from "../errors";
 import { Hint } from "../ui/Hint";
 import { Badge, ErrorState, fmtDate, LoadingBlock, PageHead, useAsync } from "../ui/kit";
-import { botsEmptyText, botsTotals, flagText, hitsText, modelText, noteText, otherQuestions, pct, regionText, safeHref, systemTitle, trafficReasonText } from "./aiVisibility";
+import { botsEmptyText, botsTotals, flagText, hitsText, modelText, noteText, otherQuestions, pct, regionText, safeHref, systemTitle, trafficReasonText } from "./aiVisibilityModel";
 import { SourceCard } from "./SiteHealth";
-import { HEALTH_STATUS, needsConnectLink, setupReason } from "./siteHealth";
+import { HEALTH_STATUS, needsConnectLink, setupReason } from "./siteHealthModel";
 import "../styles/ai.css";
 import "./connections-screen.css";
 

@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { ArticlesContribution, MetricPeriods, MetricSeries, TrafficSources } from "../api/types";
-import { blockedText, chartLines, chartSources, compareCaption, dayNote, fmtChange, fmtValue, gapsText, hasDays, hasNumbers, indexingLines, lineFor, periodNotes, tilesFor, trafficBlocked, trafficNotes, unionDays } from "./analytics";
-import { reasonByCode } from "./siteHealth";
+import { blockedText, chartLines, chartSources, compareCaption, dayNote, fmtChange, fmtValue, gapsText, hasDays, hasNumbers, indexingLines, lineFor, periodNotes, tilesFor, trafficBlocked, trafficNotes, unionDays } from "./analyticsModel";
+import { reasonByCode } from "./siteHealthModel";
 import { contribConnect, contribReason, pct, scopeTiles } from "./analytics/overviewModel";
 
 const series = (source: string, rows: (Record<string, number | null> | null)[], over: Partial<MetricSeries> = {}): MetricSeries => ({

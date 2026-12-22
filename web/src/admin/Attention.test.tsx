@@ -4,9 +4,9 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { normalizeAdminAttention } from "../api/client";
 import { ApiProvider } from "../api/context";
 import { ApiRequestError, type AdminAttention, type AdminAttentionArticle, type AdminAttentionPublication, type AdminBlogFile, type Api } from "../api/types";
-import * as ledger from "./ledger";
+import * as ledger from "./ledgerModel";
 import Attention from "./Attention";
-import { REAUTH_TEXT } from "./totp";
+import { REAUTH_TEXT } from "./totpModel";
 
 let role = "super_admin";
 vi.mock("../auth/session", () => ({

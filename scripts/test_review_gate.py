@@ -204,6 +204,11 @@ class ParseTest(unittest.TestCase):
 
 
 class LevelTest(unittest.TestCase):
+    def test_logic_of_sensitive_screens_is_full(self):
+        """Логика экрана называется с Model (имя, отличное от экрана не только регистром): уровень от этого не падает."""
+        for name in ("notify", "planMonth", "siteEdit", "sitePlan", "strategy"):
+            self.assertEqual(g.path_floor("web/src/screens/%sModel.ts" % name), "полный", name)
+
     def test_screens_with_mutating_api_are_full(self):
         """REVIEW-TIERS §1 п. 2: файл кабинета, который вызывает или передает изменяющий метод api, чувствительный
         (полный). Список строится той же логикой, что команда §1: метод client.ts с отступом 4 пробела, в теле которого

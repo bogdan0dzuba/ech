@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it } from "vitest";
-import type { Connection, Me } from "./api/types";
+import type { Connection, Me, WebmasterRights } from "./api/types";
 import { GA4_SCOPE, GSC_SCOPE } from "./google";
 import { clearGithubChoose, githubChoosePending, githubReturnText, googleReturnText, markGithubChoose, pathWithReturn, rememberReturn, returnProvider, takeReturn, wizardPath, yandexReturnNotice } from "./connectReturn";
 
@@ -80,6 +80,14 @@ describe("плашка после подключения: выбор проси�
     const all = yandexReturnNotice(me({ metrika_counter_id: "1", webmaster_host_id: "h" }), "home").text;
     expect(all).toContain("выбирать их заново не нужно");
     expect(all).not.toContain("Теперь выберите");
+  });
+
+  it("права на сайт Вебмастера не подтверждены: говорим об этом, а не «выбирать не нужно»", () => {
+    const at = (webmaster_rights: WebmasterRights) => yandexReturnNotice(me({ metrika_counter_id: "1", webmaster_host_id: "h", webmaster_rights }), "home").text;
+    expect(at("ok")).toContain("выбирать их заново не нужно");
+    expect(at("needs_confirm")).toContain("Нет доступа к данным сайта в Вебмастере");
+    expect(at("host_missing")).toContain("Этого сайта нет в Вебмастере");
+    expect(at("needs_confirm")).not.toContain("не нужно");
   });
 
   it("Яндекс в мастере: короткая строка, мастер сам показывает выбор", () => {

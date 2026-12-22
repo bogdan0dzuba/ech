@@ -385,6 +385,7 @@ table.t tbody tr.clickable:hover { background: var(--surface-2); }
 .wiz-steps li { display: grid; gap: 4px; font-size: 12px; color: var(--muted); }
 .wiz-steps li::before { content: ''; height: 4px; border-radius: 2px; background: var(--line); }
 .wiz-steps li.done::before { background: var(--ok); }
+.wiz-steps li.warn::before { background: var(--warn); }
 .wiz-steps li.cur::before { background: var(--accent); }
 .wiz-steps li.cur { color: var(--fg); font-weight: 600; }
 @media (max-width: 640px) { .wiz-steps li span { display: none; } .wiz-steps li.cur span { display: block; grid-column: 1 / -1; } }

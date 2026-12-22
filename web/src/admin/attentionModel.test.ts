@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { publicationStatusView } from "./attention";
+import { publicationStatusView } from "./attentionModel";
 
 describe("метка строки «Ждет решения» (решение 813)", () => {
   it("строка Тильды ждет страницу, а не слияние PR; причина словами", () => {

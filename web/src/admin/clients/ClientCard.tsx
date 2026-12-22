@@ -7,7 +7,7 @@ import { hasSection } from "../../roles";
 import { Section } from "../../ui/Hint";
 import { Badge, Banner, ErrorState, fmtDate, LoadingBlock, PageHead, useAsync } from "../../ui/kit";
 import { AdminOnlyNotice, SectionClosedNotice } from "../AdminOnly";
-import { aiKeyErrorText, isAdminOnly, isSectionClosed } from "../aiKeys";
+import { aiKeyErrorText, isAdminOnly, isSectionClosed } from "../aiKeysModel";
 import ClientActions from "./ClientActions";
 import { ContactsEditor, Duplicates } from "./ClientOwner";
 import { PlanCell, PublishBadge, sourceLines, StageBadge } from "./parts";

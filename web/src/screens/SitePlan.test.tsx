@@ -7,7 +7,7 @@ import { normalizeSitePlan } from "../api/client";
 import { ApiRequestError, type Api, type Me, type OptimizationPlan, type PlanItem, type SitePlanState } from "../api/types";
 import { SessionProvider } from "../auth/session";
 import SitePlan from "./SitePlan";
-import { planErrorText, stopText, whereText } from "./sitePlan";
+import { planErrorText, stopText, whereText } from "./sitePlanModel";
 
 const src = { name: "Обход сайта Echo AI", kind: "crawl", checked_at: "2026-12-15T10:00:00Z" };
 const item = (over: Partial<PlanItem> = {}): PlanItem => ({

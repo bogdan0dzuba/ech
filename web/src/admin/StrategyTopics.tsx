@@ -2,8 +2,8 @@ import { useState } from "react";
 import { useApi } from "../api/context";
 import { ApiRequestError, type AdminStrategyStep, type AdminStrategyTopics, type GenerationInputPreview, type TopicsInputPreview } from "../api/types";
 import { Badge, Banner, ErrorState, fmtDate, LoadingBlock, plural, useAsync } from "../ui/kit";
-import { aiKeyErrorText } from "./aiKeys";
-import { saveBlob } from "./ledger";
+import { aiKeyErrorText } from "./aiKeysModel";
+import { saveBlob } from "./ledgerModel";
 import { ActionError } from "./Totp";
 import WebmasterQueries from "./WebmasterQueries";
 
@@ -15,11 +15,12 @@ const CODES: Record<string, string> = {
   no_topics: "В наборе нет тем",
   too_many: "Тем больше 200",
   too_large: "Набор больше 256 КБ",
-  bad_topic: "Неверная тема: разрешены только cluster, query, intent, asset, reason, demand",
+  bad_topic: "Неверная тема: разрешены только cluster, query, intent, asset, reason, demand, pages",
   bad_intent: "Намерение должно быть одним из: обучение, сравнение, покупка, навигация",
   required: "Поле обязательно",
   too_long: "Поле длиннее допустимого",
   bad_demand: "Неверный спрос: нужны count, month, checked_at, source wordstat и snapshot путь@sha256",
+  bad_pages: "pages: список до 5 полных адресов страниц сайта (http или https, до 300 знаков)",
   demand_from_model: "В наборе от модели спрос не принимается: число модели не проверить",
   brief_mismatch: "Набор сделан не по текущему облачному брифу клиента: brief_sha не совпал",
   rate_limited: "Слишком много загрузок за сутки",

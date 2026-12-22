@@ -4,7 +4,7 @@ import type { AdminInvite, AdminSection, AdminUser, SignupAllowItem, SignupMode,
 import { Badge, Banner, ErrorState, LoadingBlock, PageHead, toast } from "../ui/kit";
 import { registerDraft, takeDraft } from "../auth/returnTo";
 import { SuperAdminOnlyNotice } from "./AdminOnly";
-import { fmtDateTime, isReauth } from "./aiKeys";
+import { fmtDateTime, isReauth } from "./aiKeysModel";
 import {
   ACCESS_TITLE,
   ALL_SECTIONS_TEXT,
@@ -33,7 +33,7 @@ import {
   TEAM_STRICT_NEAR_TEXT,
   teamErrorText,
   toggleSection,
-} from "./team";
+} from "./teamModel";
 import { TotpReauth } from "./Totp";
 
 type Load = { status: "loading" } | { status: "error"; error: unknown } | { status: "ready" };

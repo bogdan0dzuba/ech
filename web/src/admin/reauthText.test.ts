@@ -3,8 +3,8 @@ import { ApiRequestError } from "../api/types";
 import { emailErrorText } from "../errors";
 import { briefPublicErrorText } from "./BriefPublic";
 import { deletionAdminErrorText } from "./deletion";
-import { ledgerErrorText } from "./ledger";
-import { REAUTH_TEXT } from "./totp";
+import { ledgerErrorText } from "./ledgerModel";
+import { REAUTH_TEXT } from "./totpModel";
 
 // 403 reauth_required во всех экранах админки ведет к вводу кода (ActionError показывает поле по REAUTH_TEXT), а не к «войдите заново».
 describe("тексты reauth_required", () => {

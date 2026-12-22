@@ -7,7 +7,7 @@ import { ApiProvider } from "../api/context";
 import { ApiRequestError, type Api, type Me, type StrategyState, type StrategyTopic } from "../api/types";
 import { SessionProvider } from "../auth/session";
 import Strategy from "./Strategy";
-import { nearestMissingText, staleText, strategyErrorText } from "./strategy";
+import { nearestMissingText, staleText, strategyErrorText } from "./strategyModel";
 
 const topic = (over: Partial<StrategyTopic> = {}): StrategyTopic => ({
   key: "калькулятор котл",
@@ -372,7 +372,7 @@ describe("normalizeStrategy", () => {
 
 describe("список страниц и решения Echo AI (Issue #624)", () => {
   it("пишет, сколько адресов карты сайта прочитано", async () => {
-    const { pagesText, staleText, noDataText } = await import("./strategy");
+    const { pagesText, staleText, noDataText } = await import("./strategyModel");
     expect(pagesText({ status: "ok", checked: 431, index: null })).toBe("");
     expect(pagesText({ status: "partial", checked: 100, index: { complete: false, total: 431, read: 100, unreadable: 0, pending: 331, sitemap_state: "complete", running: false } })).toMatch(
       /прочитано 100 из 431, остальное прочитает следующий запуск плана/,

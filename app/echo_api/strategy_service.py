@@ -376,13 +376,14 @@ def calculate(db: Session, client_id, site: Site, ts: StrategyTopicSet | None, *
             reversed(tariff["started_on"].split("-")))
     yandex = webmaster_queries.by_key(db, client_id, lock=lock)
     feedback = article_review.topic_feedback(db, client_id, now().date())
+    page_feedback = article_review.page_feedback(db, client_id, ts.topics if ts is not None else [])
     result = st.build(brief=brief, site_url=site.url, health=health, plan_row=plan_row, topic_set=topic_set,
                       articles=_articles(db, client_id), vetoes=vetoes, month_articles=month,
                       brief_sha=cloud_brief_sha(db, client_id),
                       google={"gsc": bool(site.gsc_site_url), "ga4": bool(site.ga4_property_id)},
                       page_index=index, reviews=reviews, yandex=yandex, month_note=month_note,
                       pins=_open_pins(db, client_id, site), feedback=feedback,
-                      writable=writable)
+                      page_feedback=page_feedback, writable=writable)
     inputs = [
         {"name": "brief", "status": "ok" if brief_row and brief_row.data else "no_data",
          "at": _iso(brief_row.updated_at) if brief_row else None, "ref": result["brief_sha"]},
@@ -402,6 +403,8 @@ def calculate(db: Session, client_id, site: Site, ts: StrategyTopicSet | None, *
          "at": (yandex or {}).get("meta", {}).get("fetched_at")},
         # выводы из вышедших статей: тоже снимок на момент сборки, новые дни версию устаревшей не делают
         {"name": "article_feedback", "status": feedback["status"], "at": feedback["to"], "reason": feedback["reason"]},
+        {"name": "page_feedback", "status": page_feedback["status"], "at": page_feedback["to"],
+         "reason": page_feedback["reason"]},
     ]
     return result, inputs, _veto_sha(vetoes, pins)
 

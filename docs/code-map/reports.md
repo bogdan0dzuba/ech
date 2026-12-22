@@ -1,8 +1,8 @@
 # Отчеты и оповещения
 
 Назначение: Недельный и месячный отчет, результаты статей и Echo AI, сводки клиентам в Telegram, оповещения команде.
-Сервер: `notify/` `notify_routes` `alerts` `weekly_*` `monthly_report*` `echo_results*` `site_report` `team_metrics`
-Кабинет: `screens/MonthlyReport*` `screens/monthlyReport*` `screens/Notify*` `screens/notify*` `screens/SiteReport*` `admin/NotifyBot*` `admin/notifyBot*` `admin/TeamAlert*` `admin/Attention*` `admin/attention*`
+Сервер: `notify/` `notify_routes` `alerts` `weekly_*` `monthly_report*` `echo_results*` `site_report` `team_metrics` `search_updates`
+Кабинет: `screens/MonthlyReport*` `screens/monthlyReport*` `screens/Notify*` `screens/notify*` `screens/SiteReport*` `admin/NotifyBot*` `admin/notifyBot*` `admin/TeamAlert*`
 Документы: `WEEKLY-REPORT.md` `MONTHLY-REPORT.md` `TELEGRAM-NOTIFY.md`
 Тесты: `test_notify_*` `test_weekly_*` `test_monthly_report` `test_echo_results` `test_site_report` `test_team_metrics` `test_team_alert_chat`
 

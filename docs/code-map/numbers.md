@@ -2,11 +2,11 @@
 
 Назначение: Сбор Метрики, Вебмастера, Google и PageSpeed, история по дням, экраны «Аналитика» и «Здоровье сайта».
 Сервер: `metrika_*` `metric_*` `webmaster_collect` `webmaster_probe` `webmaster_queries` `webmaster_sitemap` `google_metrics` `pagespeed_collect` `first_collect` `fresh_numbers` `collect_budget` `numbers_summary` `analytics_*` `lead_goals*` `traffic_sources*` `insights` `site_health*` `site_pages*` `site_baseline` `admin_baseline_routes` `wm_*` `admin_wm_details_routes`
-Кабинет: `screens/Analytics*` `screens/analytics*` `screens/analytics/` `screens/Home*` `screens/home*` `screens/home/` `screens/SiteHealth*` `screens/siteHealth*` `screens/SitePages*` `screens/sitePages*` `screens/siteSearch*` `screens/siteNext*` `screens/WhatChanged*` `screens/FreshNow*` `screens/LeadGoals*` `screens/results*` `screens/emptyScreens*` `analysis*` `fresh*` `home*` `overview*` `admin/Baseline*` `admin/Webmaster*`
+Кабинет: `screens/Analytics*` `screens/analytics*` `screens/analytics/` `screens/Home*` `screens/home*` `screens/home/` `screens/SiteHealth*` `screens/siteHealth*` `screens/SitePages*` `screens/sitePages*` `screens/siteSearch*` `screens/siteNext*` `screens/WhatChanged*` `screens/FreshNow*` `screens/LeadGoals*` `screens/results*` `screens/emptyScreens*` `fresh*` `home*` `overview*` `admin/Baseline*` `admin/Webmaster*`
 Документы: `ANALYTICS-FILTERS.md` `HOME-RESULTS.md` `WHAT-CHANGED.md`
 Тесты: `test_metrika_*` `test_metric_*` `test_webmaster_collect` `test_webmaster_queries` `test_webmaster_sitemap_api` `test_google_metrics` `test_pagespeed_collect` `test_first_collect` `test_fresh_numbers` `test_yandex_numbers_daily` `test_collect_budget` `test_numbers_summary` `test_analytics_scope` `test_lead_*` `test_traffic_sources` `test_insights` `test_site_health` `test_site_pages` `test_site_baseline` `test_auto_baseline` `test_wm_*`
 
-Входы: суточные сборщики (таймер `echo-token-health`), `/api/site/*`, `/api/home/*`.
+Входы: суточные сборщики запускает `token_health` (область «Подключения», таймер `echo-token-health`), `/api/site/*`. Блок результатов Главной `/api/home/results` в области «Отчеты».
 
 Не ломать:
 - Нет данных не равно нулю: пропуск и сбой сборщика не пишут ноль.

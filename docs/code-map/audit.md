@@ -1,8 +1,8 @@
 # Бесплатный аудит
 
 Назначение: Открытый аудит сайта на лендинге, отчет и PDF, заявки и срок их хранения, привязка отчета к кабинету.
-Сервер: `audit_*`
-Кабинет: `screens/Audit*` `auditKey*` `admin/Audit*` 
+Сервер: `audit_*` `admin_leads_routes`
+Кабинет: `screens/Audit*` `auditKey*` `admin/Leads.*` `admin/leads.*`
 Документы: `AUDIT-PUBLIC.md` `AUDIT-CABINETS.md` `AUDIT-AI.md`
 Тесты: `test_audit_*`
 

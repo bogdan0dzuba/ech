@@ -26,6 +26,7 @@ HEAD = """# Карта кода
 Собрана скриптом `scripts/code_map.py` из файлов `docs/code-map/`: правь их, потом запусти скрипт.
 Найди область задачи, открой ее файл (там входы и что нельзя ломать), читай только названные пути.
 Пути сервера от `app/echo_api/`, кабинета от `web/src/`, документов от `docs/`. Звездочка: любое окончание имени.
+Общие для всех областей и названы только в «Ядре»: `web/src/api/`, `models.py`; миграции в `app/migrations/`.
 Тесты сервера требуют базу: `app/README.md`, раздел «Проверки».
 """
 
@@ -52,6 +53,11 @@ def load(root=ROOT):
 
 def patterns(value):
     return re.findall(r"`([^`]+)`", value)
+
+
+def bare(value):
+    """Текст вне обратных кавычек в строке с путями: такой шаблон молча не читался бы."""
+    return "" if value == "-" else re.sub(r"`[^`]+`", "", value).strip()
 
 
 def server_files(root=ROOT):
@@ -118,6 +124,9 @@ def problems(areas, root=ROOT):
         errors += ["две области у %s %s: %s" % (key, n, ", ".join(o)) for n, o in owners.items() if len(o) > 1]
         unlisted += ["%s: %s" % (key, n) for n, o in owners.items() if not o]
     for area in areas:
+        for key in ("Сервер", "Кабинет", "Документы", "Тесты"):
+            if bare(area[key]):
+                errors.append("%s: %s: вне обратных кавычек: %s" % (area["slug"], key, bare(area[key])))
         for doc in patterns(area["Документы"]):
             if not (root / "docs" / doc).is_file():
                 errors.append("%s: нет документа docs/%s" % (area["slug"], doc))

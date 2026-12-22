@@ -1,6 +1,6 @@
 # Ядро
 
-Назначение: Запуск API, настройки, база и модели, шифрование, предел запросов, общие правила удаления и остановки.
+Назначение: Запуск API, настройки, база и модели, шифрование, предел запросов, остановка фоновых процессов клиента.
 Сервер: `__init__` `__main__` `main` `api_routes` `config` `database` `models` `crypto` `rewrap` `body_limit` `source_limit` `gateway` `service_hold` `backup_check` `assets/`
 Кабинет: `App*` `main*` `api/` `ui/` `styles*` `admin/v10-business.css` `config*` `errors*` `appVersion*` `VersionWatch*` `change*` `brand*` `saveBlob*` `domain*` `domain/` `generated/` `qr/` `styles/` `test-setup*` `vite-env*`
 Документы: `ARCHITECTURE.md` `DATA-INTEGRITY.md` `BACKUP.md` `DESIGN-SYSTEM.md`

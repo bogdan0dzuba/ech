@@ -145,7 +145,12 @@ def test_published_step_reasons():
                         ("baseline_missing", "baseline_missing"), ("limit_zero", "limit_zero")):
         got = pub(counts_of({"approved": 1}, {"pending": 1}), queue=(state, None))
         assert (got["code"], got["who"]) == (code, "team"), state
-    assert pub(counts_of({"approved": 1}))["code"] == "approved_no_publication"
+        # после вышедшей статьи шаг сделан (без оповещения), но причину остановки следующей называет (1320, Д1)
+        after = pub(counts_of({"approved": 3}, {"published": 2, "pending": 1}), queue=(state, None))
+        assert (after["done"], after["code"]) == (True, "ok")
+        assert after["text"] == "Вышло статей на сайте: 2. " + got["text"]
+    assert pub(counts_of({"approved": 1}), queue=("no_publication", None))["code"] == "approved_no_publication"
+    assert pub(counts_of({"approved": 2}, {"published": 1}), queue=("go", None))["text"] == "Вышло статей на сайте: 1."
     assert pub(counts_of({"in_review": 1}))["who"] == "client"
     assert pub(counts_of({"revision_requested": 1}))["code"] == "revision_requested"
     assert pub(counts_of())["code"] == "nothing_approved"
@@ -159,7 +164,7 @@ def test_restore_check_step_waits_for_the_server():
 
 def test_access_stop_texts_do_not_name_payment():
     """1257-Д3: в разделе «Клиенты» статусов оплат нет, текст не должен отправлять проверять оплату."""
-    for code, text in client_progress._QUEUE_STOP.values():  # noqa: SLF001
+    for code, text in client_progress.QUEUE_STOP.values():
         assert "оплат" not in text, code
 
 

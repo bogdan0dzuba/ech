@@ -373,9 +373,9 @@ export function normalizeSites(raw: unknown): SiteSummary[] {
     const state = (key: SiteService) => SERVICE_STATES.find((s) => s === services[key]) ?? "unknown";
     return [{
       id: str(r.id), group,
-      next: { code: str(next.code), who: str(next.who), reason: str(next.reason) || null, count: count(next.count) || null },
+      next: { code: str(next.code), who: str(next.who), reason: str(next.reason) || null, count: count(next.count) || null, date: str(next.date) || null },
       services: { yandex: state("yandex"), google: state("google"), site: state("site"), telegram: state("telegram"), vk: state("vk") },
-      articles: { published: count(articles.published), in_review: count(articles.in_review), ready: count(articles.ready) },
+      articles: { published: count(articles.published), in_review: count(articles.in_review) },
     }];
   });
 }

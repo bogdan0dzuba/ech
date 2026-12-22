@@ -197,9 +197,9 @@ describe("Мои сайты", () => {
   });
 
   const site = (id: string, group: SiteSummary["group"], code: string, more: Partial<SiteSummary["next"]> = {}): SiteSummary => ({
-    id, group, next: { code, who: "me", reason: null, count: null, ...more },
+    id, group, next: { code, who: "me", reason: null, count: null, date: null, ...more },
     services: { yandex: "act", google: "off", site: "on", telegram: "off", vk: "off" },
-    articles: { published: 0, in_review: 0, ready: 0 },
+    articles: { published: 0, in_review: 0 },
   });
 
   it("показывает, что мешает сайту, и ведет одной кнопкой в нужное место этого сайта", async () => {

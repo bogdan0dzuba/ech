@@ -2,8 +2,9 @@
 
 Только чтение и только членства человека. Своих правил здесь нет: состояния источников и публикации берутся из
 `client_stage` и `publish_connection`, счетчики статей из `client_progress`, готовность брифа из `brief`, причина
-остановки из `service_hold`. Модуль выбирает из них одно следующее действие и группу сайта. Списки читаются пакетно:
-число запросов не растет с числом сайтов, кроме брифа с нехваткой данных и статей на согласовании.
+остановки из `service_hold`, очередь публикатора из `client_progress.queue_state`. Модуль выбирает из них одно
+следующее действие и группу сайта. Списки читаются пакетно: число запросов не растет с числом сайтов, кроме брифа с
+нехваткой данных, статей на согласовании и очереди сайта, где больше ничего не мешает.
 
 Группы (`GROUPS`): act (нужно действие того, кто ведет сайт), wait (ждем клиента или его помощника), run (дальше все
 делает Echo AI), stopped (работа по сайту остановлена). Необязательное (Google, соцсети) группу не меняет: его видно
@@ -13,6 +14,8 @@
 off (не подключено), unknown (прочитать не удалось: это «нет данных», а не «не подключено»).
 
 Чисел здесь нет, у Google только состояние (решение 110): ответ одинаков для любой роли в проекте."""
+
+from datetime import datetime
 
 import sqlalchemy as sa
 from sqlalchemy.orm import Session
@@ -102,6 +105,32 @@ def _brief(db: Session, cid, row: Brief | None) -> str | None:
     return None if state["approved"] else "approve_brief"
 
 
+def _queue(db: Session, client, publish: str | None, publisher: str, ours: str) -> tuple[str, dict] | None:
+    """Согласованная статья, которая сама не выйдет, это не «все работает»: причина та же, что в карточке клиента.
+    None: готовых к выходу статей нет. Остановку сразу у всех сайтов снимает команда на сервере, поэтому «Нужно
+    действие» она не ставит ни одному."""
+    state, when = client_progress.queue_state(db, client, now())
+    if not state:
+        return None
+
+    def stopped(group, reason):
+        return group, {"code": "queue_stopped", "who": "team", "reason": reason}
+
+    by_hand = publish == "manual"  # статьи ставит человек: таймер публикатора на них не влияет
+    if state in ("date", "starts") and (by_hand or publisher == "on"):
+        day = when.astimezone(service_package.MSK).date() if isinstance(when, datetime) else when
+        return "run", {"code": "scheduled" if state == "date" else "starts", "who": "none", "date": day.isoformat()}
+    if state == "manual" or (by_hand and state != "no_publication"):
+        return "act", {"code": "manual_ready", "who": "me"}
+    if publisher == "hold" or state == "restore_hold":
+        return stopped("run", "restore_hold")
+    if state in client_progress.QUEUE_STOP:
+        return stopped(ours, state)
+    if publisher != "on":
+        return stopped("run", "publisher_off")
+    return "run", {"code": "queued", "who": "system"}
+
+
 def _next(facts: dict, staff: bool) -> tuple[str, dict]:
     """(группа, следующее действие). Порядок: остановка, адрес сайта, сбой публикации, доступы и данные, пауза,
     публикация на сайте, компания, пакет, статьи. Сбой публикации и пакет решает сотрудник: у него это «Нужно
@@ -181,6 +210,7 @@ def build(db: Session, user: AppUser) -> list[dict]:
     packages = client_overview.plans(db, ids)
     sites = {s.client_id: s for s in db.scalars(sa.select(Site).where(Site.client_id.in_(ids)))}
     briefs = {b.client_id: b for b in db.scalars(sa.select(Brief).where(Brief.client_id.in_(ids)))}
+    publisher = pc.publisher_state(db)
     channels = {m: dict(db.execute(sa.select(m.client_id, m.status).where(m.client_id.in_(ids))).all())
                 for m in (TgChannel, VkChannelAccess)}
     # Ссылка просит доступ у клиента. Сам клиент подключает сервис кнопкой, ждать ему некого.
@@ -196,6 +226,11 @@ def build(db: Session, user: AppUser) -> list[dict]:
             "brief": _brief(db, cid, briefs.get(cid)),
             "no_package": client.strategy_month_override is None and packages.get(cid, _ENDED)["ends_on"] < today,
         }, staff)
+        if step["code"] == "ok" or step["code"] in _SYSTEM:
+            queue = _queue(db, client, publish, publisher, "act" if staff else "run")
+            # ожидание данных важнее обещания «выйдет такого-то числа», но не важнее остановленной публикации
+            if queue and (step["code"] == "ok" or queue[1]["code"] in ("manual_ready", "queue_stopped")):
+                group, step = queue
         out.append({
             "id": str(cid), "group": group, "next": step,
             "services": {
@@ -205,8 +240,7 @@ def build(db: Session, user: AppUser) -> list[dict]:
                 "telegram": _CHANNEL.get(channels[TgChannel].get(cid), "off"),
                 "vk": _CHANNEL.get(channels[VkChannelAccess].get(cid), "off"),
             },
-            "articles": {"published": count["pubs"]["published"], "in_review": count["articles"]["in_review"],
-                         "ready": count["articles"]["approved"] + count["articles"]["automatic"]},
+            "articles": {"published": count["pubs"]["published"], "in_review": count["articles"]["in_review"]},
         })
     return out
 

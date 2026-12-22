@@ -3,7 +3,7 @@
 import { ACCESS_INVITE_PATH } from "../accessLink";
 import type { Me, Project, SiteService, SiteServiceState, SiteSummary } from "../api/types";
 import { hasSection } from "../roles";
-import { plural } from "../ui/kit";
+import { fmtDate, plural } from "../ui/kit";
 
 export interface SiteStep {
   text: string;
@@ -20,6 +20,20 @@ const LINK_ANSWER: Record<string, string> = {
   missing: "В Яндексе клиента нет этого сайта",
 };
 
+/** Почему согласованная статья не выходит: коды очереди (client_progress.QUEUE_STOP) и работа публикатора. */
+const QUEUE_STOP: Record<string, string> = {
+  no_publication: "Согласованная статья не встала в очередь",
+  auto_blocked: "Статья принята, но ее выпуск сейчас не разрешен",
+  baseline_missing: "Нет исходного среза сайта, без него статья не выйдет",
+  baseline_unsealed: "Исходный срез сайта не зафиксирован, без него статья не выйдет",
+  limit_zero: "Дневной предел публикаций равен нулю",
+  work_access: "Публикация остановлена: нет допуска к работе",
+  restore_hold: "Статьи готовы, публикации остановлены после восстановления базы",
+  publisher_off: "Статьи готовы, автоматическая публикация пока выключена",
+};
+/** Остановки на сервере: карточка клиента их не снимает, вести туда незачем. */
+const SERVER_STOP = ["restore_hold", "publisher_off"];
+
 /** Место действия у сотрудника с нужным разделом; без раздела остается только текст. */
 function inAdmin(me: Me, section: string, label: string, to: string): SiteStep["action"] {
   return hasSection(me, section) ? { label, to, account: true } : undefined;
@@ -27,7 +41,7 @@ function inAdmin(me: Me, section: string, label: string, to: string): SiteStep["
 
 export function siteStep(site: SiteSummary, project: Project, me: Me): SiteStep {
   const staff = me.platform_role !== "client";
-  const { code, reason, count, who } = site.next;
+  const { code, reason, count, who, date } = site.next;
   const card = `/admin/clients/${encodeURIComponent(project.id)}`;
   const steps: Record<string, () => SiteStep> = {
     site_off: () => ({ text: "Сайт отключен", action: { label: "Включить сайт", to: "/settings#site-off" } }),
@@ -80,6 +94,14 @@ export function siteStep(site: SiteSummary, project: Project, me: Me): SiteStep 
       text: count ? `${plural(count, "статья", "статьи", "статей")} на согласовании` : "Статьи на согласовании",
       action: { label: "Согласовать", to: "/articles" },
     }),
+    manual_ready: () => ({ text: "Статья готова, ее нужно выложить на сайт", action: { label: "Открыть статьи", to: "/articles" } }),
+    queue_stopped: () => ({
+      text: staff ? (reason && QUEUE_STOP[reason]) || "Согласованная статья не выходит" : "Публикация статьи задержалась, мы разбираемся",
+      action: reason && SERVER_STOP.includes(reason) ? undefined : inAdmin(me, "clients", "Разобрать", card),
+    }),
+    scheduled: () => ({ text: date ? `Следующая статья выйдет ${fmtDate(date)}` : "Статья выйдет по календарю" }),
+    starts: () => ({ text: date ? `Статьи начнут выходить ${fmtDate(date)}, с начала пакета` : "Статьи начнут выходить с начала пакета" }),
+    queued: () => ({ text: "Статья в очереди на публикацию" }),
     wait_first_data: () => ({ text: "Ждем первые данные" }),
     visits_delayed: () => ({ text: "Метрика задерживает данные, проверяем сами" }),
     data_stale: () => ({ text: "Данные обновятся сами" }),

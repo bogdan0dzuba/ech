@@ -42,6 +42,7 @@ export function ProjectSwitcher({ onNavigate }: { onNavigate?: () => void }) {
   const wrap = useRef<HTMLDivElement>(null);
   const button = useRef<HTMLButtonElement>(null);
   const search = useRef<HTMLInputElement>(null);
+  const tabbing = useRef(false);
   const popId = useId();
   // В карточке сам сайт, а не имя проекта: оно часто повторяет почту аккаунта (замечание владельца 22.12).
   const host = readableSite(selected.url);
@@ -85,6 +86,7 @@ export function ProjectSwitcher({ onNavigate }: { onNavigate?: () => void }) {
     if (refocus) button.current?.focus();
   };
   const onKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
+    tabbing.current = e.key === "Tab";
     if (!open) return;
     if (e.key === "Escape") {
       e.stopPropagation();
@@ -93,8 +95,11 @@ export function ProjectSwitcher({ onNavigate }: { onNavigate?: () => void }) {
   };
 
   // Уход клавишей Tab закрывает список, как в меню аккаунта: иначе фокус попадал на пункты, которые он закрывает.
+  // Фокус, который забрал сам экран (карточка ссылки после загрузки), список не закрывает.
   const onBlur = (e: FocusEvent<HTMLDivElement>) => {
-    if (open && e.relatedTarget && !wrap.current?.contains(e.relatedTarget as Node)) setOpen(false);
+    const left = tabbing.current;
+    tabbing.current = false;
+    if (open && left && e.relatedTarget && !wrap.current?.contains(e.relatedTarget as Node)) setOpen(false);
   };
 
   async function choose(p: Project) {

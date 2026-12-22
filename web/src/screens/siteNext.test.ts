@@ -6,7 +6,7 @@ import { siteMatches } from "./siteSearch";
 
 const project = { id: "p1", name: "Сайт", slug: "s", role: "owner", site_url: "https://example.ru", current: true } as Project;
 const me = (role: Me["platform_role"], sections: string[] = []) => ({ platform_role: role, admin_sections: sections }) as unknown as Me;
-const row = (code: string, next: Partial<SiteSummary["next"]> = {}) => ({ id: "p1", group: "act", next: { code, who: "me", reason: null, count: null, ...next }, services: { yandex: "on", google: "on", site: "on", telegram: "off", vk: "off" } }) as unknown as SiteSummary;
+const row = (code: string, next: Partial<SiteSummary["next"]> = {}) => ({ id: "p1", group: "act", next: { code, who: "me", reason: null, count: null, date: null, ...next }, services: { yandex: "on", google: "on", site: "on", telegram: "off", vk: "off" } }) as unknown as SiteSummary;
 
 describe("следующее действие по сайту", () => {
   it("незнакомый код не показывается человеку и не дает кнопки", () => {
@@ -47,6 +47,22 @@ describe("следующее действие по сайту", () => {
   });
 });
 
+describe("готовая статья, которая не выходит", () => {
+  const stopped = (reason: string) => row("queue_stopped", { who: "team", reason });
+  it("сотруднику названа причина, клиенту без внутренних слов", () => {
+    expect(siteStep(stopped("limit_zero"), project, me("admin", ["clients"]))).toEqual({ text: "Дневной предел публикаций равен нулю", action: { label: "Разобрать", to: "/admin/clients/p1", account: true } });
+    expect(siteStep(stopped("limit_zero"), project, me("client")).text).toBe("Публикация статьи задержалась, мы разбираемся");
+    expect(siteStep(stopped("new_reason"), project, me("admin")).text).toBe("Согласованная статья не выходит");
+  });
+  it("остановку на сервере карточка клиента не снимает: кнопки нет", () => {
+    for (const r of ["publisher_off", "restore_hold"]) expect(siteStep(stopped(r), project, me("admin", ["clients"])).action).toBeUndefined();
+  });
+  it("дата выхода и начало пакета названы днем", () => {
+    expect(siteStep(row("scheduled", { date: "2026-12-29" }), project, me("admin")).text).toBe("Следующая статья выйдет 29.12.2026");
+    expect(siteStep(row("starts", { date: "2027-01-05" }), project, me("admin")).text).toBe("Статьи начнут выходить 05.01.2027, с начала пакета");
+  });
+});
+
 describe("раздел при смене сайта", () => {
   it("сохраняет раздел и отбрасывает адрес записи прежнего сайта", () => {
     expect(sectionFor("/connect", "/overview")).toBe("/connect");
@@ -69,7 +85,7 @@ describe("разбор сводки", () => {
     const [site, ...rest] = normalizeSites({ sites: [raw, { ...raw, group: "other" }] });
     expect(rest).toEqual([]);
     expect(site.services).toEqual({ yandex: "on", google: "unknown", site: "unknown", telegram: "unknown", vk: "unknown" });
-    expect(site.articles).toEqual({ published: 2, in_review: 0, ready: 0 });
+    expect(site.articles).toEqual({ published: 2, in_review: 0 });
     expect(() => normalizeSites({})).toThrow();
   });
 });

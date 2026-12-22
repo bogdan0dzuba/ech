@@ -1440,9 +1440,9 @@ function applyMockRepo(state: State, mode: string | null, github: string | null 
 function demoSite(group: SiteGroup, code: string, yandex: SiteServiceState, google: SiteServiceState, site: SiteServiceState, count: number | null = null): Omit<SiteSummary, "id"> {
   return {
     group,
-    next: { code, who: group === "wait" ? "client" : code === "ok" ? "none" : "me", reason: null, count },
+    next: { code, who: group === "wait" ? "client" : code === "ok" ? "none" : "me", reason: null, count, date: null },
     services: { yandex, google, site, telegram: group === "run" ? "on" : "off", vk: "off" },
-    articles: { published: code === "ok" ? 4 : 0, in_review: count ?? 0, ready: 0 },
+    articles: { published: code === "ok" ? 4 : 0, in_review: count ?? 0 },
   };
 }
 

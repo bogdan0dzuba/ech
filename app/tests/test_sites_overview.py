@@ -157,7 +157,7 @@ def test_overview_lists_only_memberships_with_state(web, db):
     assert got[own]["next"] == {"code": "add_site", "who": "me"} and got[own]["services"]["site"] == "off"
     row = got[str(ready)]
     assert row["services"] == {"yandex": "act", "google": "act", "site": "off", "telegram": "on", "vk": "off"}
-    assert row["next"]["code"] == "pick_host" and row["articles"] == {"published": 0, "in_review": 0, "ready": 0}
+    assert row["next"]["code"] == "pick_host" and row["articles"] == {"published": 0, "in_review": 0}
     assert got[str(asked)]["group"] == "wait" and got[str(asked)]["next"] == {"code": "wait_access", "who": "client"}
     # ни адреса доступа, ни имен ресурсов в ответе нет
     assert set(row) == {"id", "group", "next", "services", "articles"}
@@ -280,6 +280,66 @@ def test_article_facts_come_from_database(web, db, monkeypatch):
     assert row()["services"]["vk"] == "act"
 
 
+def test_approved_article_that_will_not_go_out_is_not_ok(web, db, monkeypatch):
+    """1320-Д1: согласованная статья стоит, строка называет причину, как карточка клиента, а не «Все работает»."""
+    user, _ = me(web, db)
+    cid = working(db, monkeypatch, user)
+    client = db.get(Client, cid)
+    make_published(db, client, "Вышла раньше", now())
+    db.commit()
+    row = lambda: (lambda r: (r["group"], r["next"]))(by_id(web)[str(cid)])  # noqa: E731
+    stopped = lambda group, why: (group, {"code": "queue_stopped", "who": "team", "reason": why})  # noqa: E731
+    publisher = lambda state: monkeypatch.setattr(so.pc, "publisher_state", lambda _db: state)  # noqa: E731
+    states = lambda state: monkeypatch.setattr(so.pc, "states", lambda _db, ids: dict.fromkeys(ids, state))  # noqa: E731
+    publisher("on")
+    assert row()[1]["code"] == "ok"
+    article = make_article(db, client, "Готова", status="approved")
+    db.commit()
+    assert row() == stopped("act", "no_publication")
+    pub = Publication(client_id=cid, article_id=article.id, channel="site", status="pending", mode="manual",
+                      idempotency_key="k1")
+    db.add(pub)
+    db.commit()
+    assert row() == stopped("act", "no_publication")  # текст не тот, что согласован: публикатор ее не возьмет
+    article.approved_sha256 = article.content_sha256
+    db.commit()
+    assert row() == ("act", {"code": "manual_ready", "who": "me"})
+    monkeypatch.setattr(so.stage_mod, "next_action", lambda *_: {"code": "wait_first_data", "who": "team"})
+    assert row()[1]["code"] == "manual_ready"  # ожидание данных готовую статью не прячет
+    article.publish_after = now() + timedelta(days=9)
+    db.commit()
+    assert row()[1]["code"] == "wait_first_data"  # а дата в календаре ждать может
+    monkeypatch.setattr(so.stage_mod, "next_action", lambda *_: NONE)
+    day = article.publish_after.astimezone(sp.MSK).date().isoformat()
+    dated = ("run", {"code": "scheduled", "who": "none", "date": day})
+    assert row() == dated
+    publisher("off")
+    assert row() == stopped("run", "publisher_off")  # даты не обещаем, пока публикатор не работает
+    states("manual")
+    assert row() == dated  # раздел сайта: статью ставит человек, публикатор ни при чем
+    article.publish_after = None
+    pub.mode = "auto"
+    db.commit()
+    assert row() == ("act", {"code": "manual_ready", "who": "me"})
+    states("connected")
+    monkeypatch.setattr(so.client_progress, "queue_state", lambda *_: ("starts", sp.today()))
+    assert row() == stopped("run", "publisher_off")
+    publisher("on")
+    assert row() == ("run", {"code": "starts", "who": "none", "date": sp.today().isoformat()})
+    for state, want in (("go", ("run", "queued")), ("baseline_wait", ("run", "queued")),
+                        ("limit_zero", ("act", "queue_stopped")), ("restore_hold", ("run", "queue_stopped"))):
+        monkeypatch.setattr(so.client_progress, "queue_state", lambda *_, s=state: (s, None))
+        group, step = row()
+        assert (group, step["code"]) == want
+    publisher("hold")
+    assert row() == stopped("run", "restore_hold")
+    publisher("on")
+    monkeypatch.setattr(so.client_progress, "queue_state", lambda *_: ("limit_zero", None))
+    db.get(AppUser, user).platform_role = "client"
+    db.commit()
+    assert row() == stopped("run", "limit_zero")  # остановку снимает команда, а не клиент
+
+
 def test_client_connects_yandex_himself_even_with_a_link(web, db):
     user, _ = me(web, db)
     cid = make(db, url="https://asked.example.test")
@@ -334,6 +394,7 @@ def test_web_names_every_code():
     root = Path(__file__).resolve().parents[2]
     source = (root / "app/echo_api/sites_overview.py").read_text(encoding="utf-8")
     codes = set(re.findall(r'step\((?:ours|"\w+"), "(\w+[a-z])", ', source))
+    codes |= set(re.findall(r'"code": "(\w+)"', source)) | {"scheduled", "starts"}
     codes |= {*so._SYSTEM, *service_hold.REASONS, "ask_access", "ask_access_again", "fix_metrika", "fix_webmaster",
               "pick_counter", "pick_host", "publish_action_required", "publish_error", "fill_company", "fix_company",
               "approve_brief"}

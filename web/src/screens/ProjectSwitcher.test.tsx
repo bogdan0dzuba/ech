@@ -293,6 +293,19 @@ describe("переключатель проектов", () => {
     }
   });
 
+  it("фокус, который забрал сам экран, список не закрывает", async () => {
+    await show({ me: vi.fn().mockResolvedValue(meOf(own, [own])) });
+    const outside = document.body.appendChild(document.createElement("button"));
+    try {
+      await userEvent.click(screen.getByRole("button", { name: /Сменить сайт/ }));
+      await userEvent.tab();
+      act(() => outside.focus());
+      expect(screen.getByRole("menu", { name: "Сайты" })).toBeTruthy();
+    } finally {
+      outside.remove();
+    }
+  });
+
   it("открывает общий обзор без выбора проекта в сессии", async () => {
     const team: Project = { ...shared, role: "team_viewer", team_shared: true };
     const api = { me: vi.fn().mockResolvedValue(meOf(own, [own, team])), selectProject: vi.fn() };

@@ -206,9 +206,9 @@ export type SiteGroup = "act" | "wait" | "run" | "stopped";
 export interface SiteSummary {
   id: string;
   group: SiteGroup;
-  next: { code: string; who: string; reason: string | null; count: number | null };
+  next: { code: string; who: string; reason: string | null; count: number | null; date: string | null };
   services: Record<SiteService, SiteServiceState>;
-  articles: { published: number; in_review: number; ready: number };
+  articles: { published: number; in_review: number };
 }
 export interface ProjectInput {
   name: string;

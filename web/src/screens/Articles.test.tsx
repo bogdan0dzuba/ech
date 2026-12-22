@@ -8,6 +8,7 @@ import type { Api, ArticleSummary, Me } from "../api/types";
 import { SessionProvider } from "../auth/session";
 import { ApproveAll } from "./articles/ApproveAll";
 import { card } from "./articles/cardFixture";
+import { ToastHost } from "../ui/kit";
 import Articles from "./Articles";
 import Published from "./Published";
 import { ArticlesSection } from "./Sections";
@@ -169,6 +170,9 @@ describe("список статей", () => {
     [new ApiRequestError("work_unavailable", 409), 1, /согласование сейчас недоступно/],
     [new ApiRequestError("network", 0), 2, /ответа нет, проверьте статус в списке/],
     [new ApiRequestError("not_decidable", 409), 2, /решения уже не ждет/],
+    [new ApiRequestError("server_error", 500), 2, /ответа нет, проверьте статус в списке/],
+    [new ApiRequestError("not_authenticated", 401), 1, /[^.]\.$/],
+    [new ApiRequestError("forbidden", 403), 1, /[^.]\.$/],
   ])("«Согласовать все»: %s", async (error, calls, text) => {
     const list = [a("one", "in_review", "Первая"), a("two", "in_review", "Вторая")];
     const decideArticle = vi.fn().mockRejectedValue(error), onDone = vi.fn();
@@ -178,6 +182,22 @@ describe("список статей", () => {
     await userEvent.click(await screen.findByRole("button", { name: "Да, согласовать" }));
     await vi.waitFor(() => expect(onDone).toHaveBeenCalledWith(expect.stringMatching(text)));
     expect(decideArticle).toHaveBeenCalledTimes(calls);
+  });
+  it.each([false, true])("«Согласовать все»: сайт сменили посреди работы, остальные статьи не трогаем (ответ пришел уже другому сайту: %s)", async (elsewhere) => {
+    const list = [a("one", "in_review", "Первая"), a("two", "in_review", "Вторая")];
+    let release: () => void = () => {};
+    const decideArticle = vi.fn(() => new Promise<void>((ok, no) => { release = () => (elsewhere ? no(new ApiRequestError("project_changed_done", 409)) : ok()); })), onDone = vi.fn();
+    const api = { getArticle: vi.fn(async (id: string) => ({ ...list.find((x) => x.id === id)!, content_sha256: "s" })), decideArticle };
+    const { unmount } = render(<ApiProvider api={api as unknown as Api}><MemoryRouter><ApproveAll items={list} onDone={onDone} /></MemoryRouter></ApiProvider>);
+    const host = render(<ToastHost />);
+    await userEvent.click(screen.getByRole("button", { name: "Согласовать все (2)" }));
+    await userEvent.click(await screen.findByRole("button", { name: "Да, согласовать" }));
+    unmount();
+    release();
+    expect(await screen.findByText("Согласовано 1 из 2, остальные ждут решения")).toBeTruthy();
+    expect(decideArticle).toHaveBeenCalledTimes(1);
+    expect(onDone).not.toHaveBeenCalled();
+    host.unmount();
   });
   it("«Согласовать все»: статьи уже решены в другом окне, список обновляется", async () => {
     const onDone = vi.fn(), one = a("one", "in_review", "Первая");

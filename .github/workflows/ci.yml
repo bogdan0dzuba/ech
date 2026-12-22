@@ -361,7 +361,7 @@ jobs:
         if: ${{ needs.changes.outputs.code != 'false' }}
         run: |
           python -m pip install --require-hashes -r scripts/requirements-articles.txt
-          (cd scripts && python -m unittest test_check_public_content test_content_repo_template test_content_ext_pack test_check_content_range test_check_gen_branch test_generate_articles test_check_topic_set test_content_input_apply test_key_diagnose test_content_queue test_content_queue_walkthrough test_content_capacity test_content_cost test_content_review_check test_revision_feedback test_editorial_gate)
+          (cd scripts && python -m unittest test_check_public_content test_content_repo_template test_content_ext_pack test_check_content_range test_check_gen_branch test_generate_articles test_check_topic_set test_content_input_apply test_key_diagnose test_content_queue test_content_queue_walkthrough test_content_capacity test_content_cost test_content_review_check test_revision_feedback test_editorial_gate test_wordstat_keys)
       - name: Проверка индекса git
         run: |
           if [ "$EVENT" = pull_request ]; then

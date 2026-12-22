@@ -516,9 +516,11 @@ describe("«Подключения» глазами сотрудника (Issue 
   it("с подключенным Яндексом первым стоит список; у клиента порядок прежний", async () => {
     await show(staff, "/connect", days);
     expect(order()[0]).toMatch(/^Подключено/);
+    expect(screen.queryByText(/Основные пароли мы не просим/)).toBeNull();
     document.body.innerHTML = "";
     await show({ ...staff, platform_role: "client", connections: [] }, "/connect", days);
     expect(order()[0]).toMatch(/Подключ/);
+    expect(screen.getByText(/Основные пароли мы не просим/)).toBeTruthy();
     expect(document.querySelector("details.cx-days")).toBeNull();
   });
 });

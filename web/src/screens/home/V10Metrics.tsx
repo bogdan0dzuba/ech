@@ -144,7 +144,6 @@ export function V10Metrics({ period, range, google, support, onDates, onEmpty }:
           {knownDays > 0 && knownDays < 3 && <p className="small muted" role="status">
             {knownDays === 1 ? "Пока есть данные за один день." : "Пока есть данные за два дня."} Для оценки динамики нужно больше наблюдений.
           </p>}
-          <p className="small muted">{selected.def.origin}</p>
         </> : <div className="v10-chart-empty" role="status">
           {models.some((m) => m.state.status === "loading") ? "Загружаем график…" : collecting ? <>
             <strong>Собираем первые данные</strong>

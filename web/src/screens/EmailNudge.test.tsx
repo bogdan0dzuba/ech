@@ -1,4 +1,4 @@
-import { render, screen } from "@testing-library/react";
+import { cleanup, render, screen } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { describe, expect, it, vi } from "vitest";
 import { ApiProvider } from "../api/context";
@@ -23,12 +23,12 @@ function Ready({ children }: { children: React.ReactNode }) {
   return state.status === "ready" ? <>{children}</> : null;
 }
 
-function show(me: Me, email: boolean) {
+function show(me: Me, email: boolean, at = "/") {
   const api = { me: vi.fn().mockResolvedValue(me), authMethods: vi.fn().mockResolvedValue({ yandex: true, email, password: false }) };
   render(
     <ApiProvider api={api as unknown as Api}>
       <SessionProvider>
-        <MemoryRouter>
+        <MemoryRouter initialEntries={[at]}>
           <Ready>
             <p>экран</p>
             <EmailNudge />
@@ -52,6 +52,16 @@ describe("EmailNudge", () => {
     const api = show(base, false);
     await screen.findByText("экран");
     await vi.waitFor(() => expect(api.authMethods).toHaveBeenCalled());
+    expect(screen.queryByText(/Привяжите почту/)).toBeNull();
+  });
+
+  it("сотруднику о его почте напоминают «Настройки», а не каждый сайт", async () => {
+    show({ ...base, platform_role: "admin" }, true, "/settings");
+    expect(await screen.findByText(/Привяжите почту/)).toBeTruthy();
+    cleanup();
+    const api = show({ ...base, platform_role: "admin" }, true, "/overview");
+    await screen.findByText("экран");
+    expect(api.authMethods).not.toHaveBeenCalled();
     expect(screen.queryByText(/Привяжите почту/)).toBeNull();
   });
 

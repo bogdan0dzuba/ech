@@ -11,7 +11,7 @@ on:
         description: 'Что сделать'
         type: choice
         required: true
-        options: [limit, install-secrets, seed-ledger, wordstat-smoke, wordstat-pilot, wordstat-batch2, wordstat-export, psi, yandex-app, yandex-live, mail-check, serp-limit, serp-smoke, serp-poll]
+        options: [limit, install-secrets, seed-ledger, wordstat-smoke, wordstat-pilot, wordstat-batch2, wordstat-export, wordstat-forget, psi, yandex-app, yandex-live, mail-check, serp-limit, serp-smoke, serp-poll]
 
 permissions:
   contents: read

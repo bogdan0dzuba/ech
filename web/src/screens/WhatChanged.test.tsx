@@ -51,6 +51,22 @@ describe("Что изменилось и что делать", () => {
     expect(document.querySelectorAll(".wc-grid > div:first-child > .wc-list > li")).toHaveLength(3);
   });
 
+  it("ни изменений, ни шагов: одна строка вместо двух колонок; без данных или с несравненным источником так не пишем", () => {
+    const flat = [change({ trend: "flat", text: "Переходы: без заметных изменений." })];
+    const quiet = () => document.querySelector('[data-role="quiet"]');
+    const over = { changes: flat, not_compared: [], actions: [], nothing_to_do: true };
+    const { unmount } = draw(body(over));
+    expect(quiet()?.textContent).toMatch(/Заметных изменений нет, делать ничего не нужно\./);
+    expect(quiet()?.textContent).toMatch(/Совпадение по времени не доказывает причину/);
+    expect(screen.getByText("Остальное без заметных изменений (1)")).toBeTruthy();
+    unmount();
+    for (const other of [{ changes: [] }, { changes: [change({})] }, { not_compared: body().not_compared }, { nothing_to_do: false }]) {
+      const view = draw(body({ ...over, ...other }));
+      expect(quiet()).toBeNull();
+      view.unmount();
+    }
+  });
+
   it("что делать: от клиента и что проверить, со ссылками", () => {
     draw(body());
     const items = document.querySelectorAll(".wc-actions > li");

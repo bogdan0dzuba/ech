@@ -427,7 +427,7 @@ describe("Главная: план и нейросети", () => {
       expect(el).toBeTruthy();
       return el!;
     });
-    expect(line.textContent).toBe("Алиса AI: упомянули сайт в 1 из 2 ответов (замер 14.12.2026)");
+    expect(line.textContent).toBe("Алиса AI: упомянули сайт в 1 из 2 ответов 14.12.2026");
     expect(document.querySelector('[data-ai-system="perplexity"]')).toBeNull();
   });
 

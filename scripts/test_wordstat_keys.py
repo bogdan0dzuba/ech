@@ -1,0 +1,287 @@
+"""Ключи клиента из Вордстата (Issue #769): запрос, снимок, отбор ключей к теме. Без сети."""
+import datetime as dt
+import io
+import json
+import subprocess
+import tempfile
+import unittest
+from contextlib import redirect_stdout
+from pathlib import Path
+from unittest import mock
+
+import generate_articles as ga
+import wordstat_keys as wk
+
+TODAY = dt.date(2026, 12, 22)
+SEEDS = "# region=Москва\nбаза компаний\nпоиск клиентов\n"
+
+
+def answer(slug, seeds, region="213", date="2026-12-22", stop=None, top=(("база компаний москва", 700), ("база компаний", 900))):
+    return {"schema": 1, "stop": stop, "counts": {"paid": len(seeds)}, "items": [{
+        "slug": slug, "region": region, "answers": [
+            {"seed": s, "date": date, "total": 1000 if n == 0 else None, "top": [list(x) for x in top], "similar": [["список фирм", 40]]}
+            for n, s in enumerate(seeds)]}]}
+
+
+GOOD = answer("client-a", ["база компаний", "поиск клиентов"])
+
+
+class Base(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.repo = self.root / "repo"
+        self.git("init", "-q", "--bare", "-b", "main", str(self.root / "origin.git"), cwd=self.root)
+        self.git("clone", "-q", str(self.root / "origin.git"), str(self.repo), cwd=self.root)
+        self.write("wordstat-clients.txt", "# кому\nclient-a auto\nclient-b once\n")
+        self.write("content/client-a/wordstat/seeds.txt", SEEDS)
+        self.commit()
+
+    def git(self, *args, cwd=None):
+        return subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", *args],
+                              cwd=cwd or self.repo, check=True, capture_output=True, text=True).stdout
+
+    def write(self, rel, text, repo=None):
+        path = (repo or self.repo) / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+
+    def commit(self, repo=None):
+        self.git("add", "-A", cwd=repo)
+        self.git("commit", "-q", "-m", "x", cwd=repo)
+        self.git("push", "-q", "origin", "HEAD:main", cwd=repo)
+
+
+class RequestTests(Base):
+    def request(self):
+        return wk.build_request(self.repo)
+
+    def test_only_allowed_clients_with_good_seeds(self):
+        self.write("content/client-c/wordstat/seeds.txt", SEEDS)  # нет в списке разрешенных
+        self.write("content/client-b/wordstat/seeds.txt", "!оператор\n")
+        body, counts = self.request()
+        self.assertEqual(body["items"], [{"slug": "client-a", "region": "213", "seeds": ["база компаний", "поиск клиентов"]}])
+        self.assertEqual(counts["bad_seeds"], 1)
+
+    def test_no_list_means_nobody(self):
+        (self.repo / "wordstat-clients.txt").unlink()
+        self.assertEqual(self.request()[0]["items"], [])
+
+    def test_same_seeds_file_is_paid_once_forever(self):
+        """once это один замер: снимок любой давности, в том числе не последний, закрывает свой файл фраз."""
+        wk.apply(self.repo, GOOD, dt.date(2024, 1, 1))
+        self.assertEqual((self.request()[0]["items"], self.request()[1]["done"]), ([], 1))
+        again = SEEDS + "# замер=2026-12-22\n"
+        self.write("content/client-a/wordstat/seeds.txt", again)
+        self.assertEqual(self.request()[0]["items"][0]["seeds"], ["база компаний", "поиск клиентов"])
+        wk.apply(self.repo, GOOD, TODAY)
+        self.assertEqual(self.request()[0]["items"], [])
+        self.write("content/client-a/wordstat/seeds.txt", SEEDS)
+        self.assertEqual(self.request()[0]["items"], [])
+
+    def test_symlinks_and_public_clients_are_not_measured(self):
+        seeds = self.repo / "content/client-a/wordstat/seeds.txt"
+        (self.root / "s.txt").write_text(SEEDS, encoding="utf-8")
+        seeds.unlink()
+        seeds.symlink_to(self.root / "s.txt")
+        self.assertEqual(self.request()[0]["items"], [])
+        for bad in (sorted(wk.PUBLIC_CLIENTS)[0] + " auto\n", "client-a always\n", "client-a once\nclient-a auto\n", "Client once\n"):
+            self.write("wordstat-clients.txt", bad)
+            with self.assertRaises(wk.Refuse):
+                self.request()
+
+    def test_run_limit_leaves_client_for_next_run(self):
+        self.write("wordstat-clients.txt", "client-a auto\nclient-b auto\nclient-c auto\n")
+        for slug in "abc":
+            self.write(f"content/client-{slug}/wordstat/seeds.txt", "".join(f"фраза {slug}{n}\n" for n in range(25)))
+        body, counts = self.request()
+        self.assertEqual(([i["slug"] for i in body["items"]], counts["waiting"]), (["client-a", "client-b"], 1))
+
+    def test_seed_rules(self):
+        for text in ("", "# region=Марс\nраз\n", "раз\nраз\n", "звонить 79991234567\n", "а б в г д е ж з\n", "\"фраза\"\n",
+                     "купить -бу\n", "купить +в москве\n", "-бу\n", "# регион=Москва\nраз два\n", "#раз\nраз два\n", "# замер=завтра\nраз два\n",
+                     "".join(f"фраза {n}\n" for n in range(31))):
+            self.assertTrue(wk.parse_seeds(text)[2], text)
+        self.assertEqual(wk.parse_seeds("  Учет  Ёлок \nc++ для бизнес-задач 1.5\n"), ("Россия", ["учет елок", "c++ для бизнес-задач 1.5"], []))
+
+
+class ApplyTests(Base):
+    CDIR = "content/client-a"
+
+    def apply(self, data=GOOD, today=TODAY):
+        return wk.apply(self.repo, data, today)
+
+    def names(self):
+        return [p.name for p in wk.snapshots(self.repo / self.CDIR)]
+
+    def test_snapshot_commit_per_client_and_public_output_has_no_names(self):
+        path = self.root / "a.json"
+        path.write_text(json.dumps(GOOD), encoding="utf-8")
+        with redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(wk.main(["deliver", "--repo", str(self.repo), "--json", str(path)]), 0)
+        self.assertEqual(out.getvalue(), "снимков записано 1, из них без чисел 0; пропущено, фразы изменились 0; сервер: paid=2\n")
+        self.assertEqual(self.git("show", "--name-only", "--format=").split(), [f"{self.CDIR}/wordstat/{self.names()[0]}"])
+        head, rows = wk.client_rows(self.repo / self.CDIR)
+        self.assertEqual((head["region"], head["checked_at"]), ("Москва", "2026-12-22"))
+        self.assertEqual(rows, [("total", "база компаний", 1000), ("top", "база компаний москва", 700),
+                                ("top", "база компаний", 900), ("similar", "список фирм", 40)])
+
+    def test_name_is_day_of_writing_and_head_is_oldest_answer(self):
+        """Ответ из памяти сервера старше снимка: новый снимок все равно последний, а шапка называет старую дату."""
+        data = answer("client-a", ["база компаний", "поиск клиентов"], date="2026-12-20")
+        data["items"][0]["answers"][0]["date"] = "2026-12-02"
+        self.apply(today=dt.date(2026, 12, 21))
+        for _ in range(11):
+            self.apply(data)
+        self.assertEqual(self.names(), ["2026-12-21.tsv", "2026-12-22.tsv"] + [f"2026-12-22-{n}.tsv" for n in range(2, 12)])
+        self.assertEqual(wk.client_rows(self.repo / self.CDIR)[0]["checked_at"], "2026-12-02")
+
+    def test_bad_answer_is_refused(self):
+        for data in (answer("../x", ["раз"]), answer("client-a", ["база компаний", "поиск клиентов"], region="999"), [], {}):
+            with self.assertRaises(wk.Refuse):
+                self.apply(data)
+
+    def test_changed_client_is_skipped_and_others_are_written(self):
+        """Клиент не из списка, другие фразы и другой регион не роняют снимок соседа."""
+        self.write("content/client-c/wordstat/seeds.txt", SEEDS)
+        self.write("content/client-b/wordstat/seeds.txt", SEEDS)
+        seeds = ["база компаний", "поиск клиентов"]
+        for other in (answer("client-c", seeds), answer("client-b", seeds[:1]), answer("client-b", seeds, region="225")):
+            got = self.apply({**GOOD, "items": other["items"] + GOOD["items"]})
+            self.assertEqual(got, {"written": 1, "changed": 1, "empty": 0})
+        for slug in "bc":
+            self.assertEqual(wk.snapshots(self.repo / f"content/client-{slug}"), [])
+        self.assertEqual(len(self.names()), 3)
+
+    def test_empty_answer_closes_seeds_and_keeps_old_keys(self):
+        """Яндекс не дал чисел: файл фраз закрыт, в каждый запуск не идет, ключи берутся из прежнего снимка."""
+        self.apply(today=dt.date(2026, 11, 1))
+        self.write(f"{self.CDIR}/wordstat/seeds.txt", SEEDS + "# замер=2026-12-22\n")
+        empty = answer("client-a", ["база компаний", "поиск клиентов"], top=())
+        for a in empty["items"][0]["answers"]:
+            a.update(total=None, similar=[])
+        self.assertEqual(self.apply(empty), {"written": 1, "changed": 0, "empty": 1})
+        self.assertEqual(wk.build_request(self.repo)[1]["done"], 1)
+        self.assertEqual(len(wk.client_rows(self.repo / self.CDIR)[1]), 4)
+
+    def test_control_characters_and_phones_do_not_reach_snapshot(self):
+        self.apply(answer("client-a", ["база компаний", "поиск клиентов"],
+                          top=(("один\tдва\nтри", 5), ("фирма 79991234567", 9), ("# seeds_sha=0", 3))))
+        _, rows = wk.client_rows(self.repo / self.CDIR)
+        self.assertEqual([r[1] for r in rows if r[0] == "top"], ["один два три"])
+
+    def test_big_snapshot_drops_rarest(self):
+        with mock.patch.object(wk, "MAX_FILE", 600):
+            self.apply(answer("client-a", ["база компаний", "поиск клиентов"], top=[(f"запрос номер {n}", n) for n in range(100)]))
+        path = wk.snapshots(self.repo / self.CDIR)[0]
+        rows = [r for r in wk.read_snapshot(path)[1] if r[0] == "top"]
+        self.assertLessEqual(path.stat().st_size, 600)
+        self.assertEqual(rows, [("top", f"запрос номер {n}", n) for n in range(100 - len(rows), 100)])
+        self.assertTrue(rows)
+
+
+class DeliverTests(Base):
+    def setUp(self):
+        super().setUp()
+        self.other = self.root / "other"
+        self.git("clone", "-q", str(self.root / "origin.git"), str(self.other), cwd=self.root)
+
+    def main_files(self):
+        return self.git("ls-tree", "-r", "--name-only", "main", cwd=self.root / "origin.git").split()
+
+    def test_moved_main_is_kept(self):
+        self.write("README.md", "x", repo=self.other)
+        self.commit(repo=self.other)
+        self.assertEqual(wk.deliver(self.repo, GOOD, TODAY)["written"], 1)
+        self.assertLessEqual({"README.md", "content/client-a/wordstat/2026-12-22.tsv"}, set(self.main_files()))
+
+    def test_push_race_is_rebuilt_from_new_main(self):
+        """main сдвинулся между чтением и отправкой, и клиента в нем уже нет: первый коммит со снимком не уходит."""
+        real, raced = wk.git, []
+
+        def git(repo, *args, **kw):
+            if args[0] == "push" and not raced:
+                raced.append(1)
+                self.git("rm", "-rq", "content/client-a", cwd=self.other)
+                self.git("commit", "-q", "--amend", "-m", "чистая история", cwd=self.other)
+                self.git("push", "-qf", "origin", "HEAD:main", cwd=self.other)
+            return real(repo, *args, **kw)
+        with mock.patch.object(wk, "git", git):
+            self.assertEqual(wk.deliver(self.repo, GOOD, TODAY), {"written": 0, "changed": 1, "empty": 0})
+        self.assertEqual((raced, self.main_files()), ([1], ["wordstat-clients.txt"]))
+        self.assertEqual(self.git("rev-list", "--count", "main", cwd=self.root / "origin.git").strip(), "1")
+
+    def test_rewritten_history_does_not_return(self):
+        self.write("content/client-b/old.md", "удаленное", repo=self.other)
+        self.commit(repo=self.other)
+        self.git("pull", "-q", "origin", "main")
+        self.git("reset", "-q", "--hard", "HEAD~1", cwd=self.other)
+        self.git("push", "-qf", "origin", "HEAD:main", cwd=self.other)
+        wk.deliver(self.repo, GOOD, TODAY)
+        self.assertNotIn("content/client-b/old.md", self.git("log", "--name-only", "--format=", "main", cwd=self.root / "origin.git"))
+
+    def test_push_refused_three_times_is_an_error(self):
+        hook = self.root / "origin.git/hooks/pre-receive"
+        hook.write_text("#!/bin/sh\nexit 1\n", encoding="utf-8")
+        hook.chmod(0o755)
+        with self.assertRaises(wk.Refuse):
+            wk.deliver(self.repo, GOOD, TODAY)
+
+
+class RelatedTests(unittest.TestCase):
+    ROWS = [("top", "собрать базу компаний", 300), ("top", "собрать базу компании москва", 500), ("top", "база компаний b2b", 90),
+            ("top", "компании", 90000), ("top", "база отдыха компаний недорого рядом", 800), ("similar", "купить гараж", 999999)]
+
+    def test_close_queries_without_word_forms_and_foreign(self):
+        self.assertEqual(wk.related("Как собрать базу компаний b2b", self.ROWS),
+                         [("собрать базу компании москва", 500), ("база компаний b2b", 90)])
+
+    def test_common_words_do_not_make_topics_close(self):
+        rows = [("top", "как продвигать сайт в яндексе", 343)]
+        self.assertEqual(wk.related("Google Search Console или Яндекс Вебмастер для российского сайта", rows), [])
+
+    def test_two_common_words_are_required(self):
+        """Одно общее слово это еще не тема, даже когда оно и весь запрос, и половина темы."""
+        self.assertEqual(wk.related("Аудит сайта", [("top", "аудит", 900), ("top", "аудит сайта", 5)]), [("аудит сайта", 5)])
+
+    def test_top_is_sorted_and_deduplicated(self):
+        self.assertEqual(wk.top(self.ROWS, 100, 2), [("компании", 90000), ("база отдыха компаний недорого рядом", 800)])
+
+
+class WriterTests(unittest.TestCase):
+    TOPIC = ("t", "база компаний", "обучение", "таблица отбора компаний", "новая", "нет", "нет данных", "нет")
+
+    def test_keys_in_task_only_when_known(self):
+        plain = ga.writer_messages("бриф", ga.Topic(*self.TOPIC), 50, 70, 160)[1]["content"]
+        self.assertNotIn("ищут", plain)
+        self.assertTrue(plain.endswith("\nНапиши статью."))
+        text = ga.writer_messages("бриф", ga.Topic(*self.TOPIC, keys=["собрать базу компаний", "список фирм"]), 50, 70, 160)[1]["content"]
+        self.assertIn("собрать базу компаний; список фирм.", text)
+
+    def test_prepare_takes_keys_from_last_snapshot(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            cdir = Path(tmp) / "content" / "client-a"
+            (cdir / "wordstat").mkdir(parents=True)
+            (cdir / "brief-public.md").write_text("# Бриф\n\nБазы компаний.\n", encoding="utf-8")
+            (cdir / "plan.tsv").write_text("\t".join(("baza", "Как собрать базу компаний") + self.TOPIC[2:]) + "\n", encoding="utf-8")
+            for day, phrase in (("2026-11-01", "старая база компаний собрать"), ("2026-12-22", "собрать базу компаний")):
+                (cdir / "wordstat" / f"{day}.tsv").write_text(f"top\t{phrase}\t10\n", encoding="utf-8")
+            task = ga.prepare(Path(tmp), "client-a", 1, Path(__file__).resolve().parents[1] / "content" / "quality.toml", today=TODAY)
+        text = task["topics"][0]["messages"][1]["content"]
+        self.assertIn("собрать базу компаний.", text)
+        self.assertNotIn("старая", text)
+
+    def test_plan_itself_carries_keys_for_hourly_author(self):
+        """author_cycle.py берет темы из load_plan и строит задание сам."""
+        with tempfile.TemporaryDirectory() as tmp:
+            cdir = Path(tmp)
+            (cdir / "wordstat").mkdir()
+            (cdir / "plan.tsv").write_text("\t".join(("baza", "Как собрать базу компаний") + self.TOPIC[2:]) + "\n", encoding="utf-8")
+            self.assertEqual(ga.load_plan(cdir)[0][0].keys, [])
+            (cdir / "wordstat/2026-12-22.tsv").write_text("top\tсобрать базу компаний\t10\n", encoding="utf-8")
+            self.assertEqual(ga.load_plan(cdir)[0][0].keys, ["собрать базу компаний"])
+
+
+if __name__ == "__main__":
+    unittest.main()

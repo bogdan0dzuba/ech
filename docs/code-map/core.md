@@ -1,0 +1,14 @@
+# Ядро
+
+Назначение: Запуск API, настройки, база и модели, шифрование, предел запросов, остановка фоновых процессов клиента.
+Сервер: `__init__` `__main__` `main` `api_routes` `config` `database` `models` `crypto` `rewrap` `body_limit` `source_limit` `gateway` `service_hold` `backup_check` `assets/`
+Кабинет: `App*` `main*` `api/` `ui/` `styles*` `admin/v10-business.css` `config*` `errors*` `appVersion*` `VersionWatch*` `change*` `brand*` `saveBlob*` `domain*` `domain/` `generated/` `qr/` `styles/` `test-setup*` `vite-env*`
+Документы: `CABINET.md` `ARCHITECTURE.md` `DATA-INTEGRITY.md` `BACKUP.md` `DESIGN-SYSTEM.md`
+Тесты: `test_body_*` `test_database_cleanup` `test_enc_coverage` `test_health` `test_rate_limit` `test_schema_isolation` `test_migrations_expanding` `test_backup_check` `test_stable_text` `test_service_hold*`
+
+Входы: `python -m echo_api` (`__main__`), приложение FastAPI в `main.py`: там подключаются все маршруты.
+
+Не ломать:
+- Клиентская таблица обязана иметь `client_id NOT NULL`, схема меняется только миграцией в `app/migrations`.
+- Ключ `TOKEN_ENC_KEY` только из окружения: не из базы и не из репозитория.
+- Журнал доступа службы выключен: в адресах возврата входа есть `code` и `state`.

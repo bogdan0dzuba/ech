@@ -269,7 +269,8 @@ def _stop_auto_merge(db: Session, client_id, site, now: datetime, reason: str) -
     if site.status not in ("publishing", "awaiting", "unknown") or (site.merge_tries or 0) >= MERGE_STOPPED:
         return
     site.merge_tries = MERGE_STOPPED
-    if site.status == "awaiting" and site.last_reason in ("awaiting_merge", "auto_merge_wait", "auto_merge_refused"):
+    if site.status == "awaiting" and site.last_reason in ("awaiting_merge", "auto_merge_wait", "auto_merge_refused",
+                                                              "index_share_hold"):
         site.last_reason = "auto_merge_stopped"
     site.updated_at = now
     audit(db, client_id, "auto_merge_stopped", role="system", object_id=site.id, now=now, reason=reason)

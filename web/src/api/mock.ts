@@ -22,6 +22,7 @@ import { ALL_FIELDS, textLength } from "../brief-fields";
 import { APP_AUTO_MERGE_VERSION, APP_CONSENT_VERSION, AUTO_MERGE_VERSION, CONSENT_VERSION } from "../repoAccess";
 import { createLedgerMock } from "./mockLedger";
 import { DEMO_ARTICLE_EXAMPLES, type ArticleOpportunityExamples } from "./articleOpportunities";
+import { demoPageWatch, type DemoPageWatch } from "./mockPageWatch";
 import { demoContribution, demoInsights, demoMarkers, demoFresh, demoPeriods, demoSeries, demoSitePages, demoTrafficSources } from "./mockAnalytics";
 import { demoMonthlyReport, demoMonthlyReports } from "./mockMonthly";
 import { demoHomeResults } from "./mockHome";
@@ -327,6 +328,7 @@ interface State {
   signedIn: boolean;
   /** Подключение Google клиента (Issue #333). null = такой строки у клиента нет. */
   google: Connection | null;
+  pageWatch?: DemoPageWatch;
   googleMode: GoogleMode;
   /** «О компании» (решение 935): выбранный вид демо, ?mock_company=; нет значения: выключено, прежняя анкета. */
   companyMode?: import("./mockCompanyProfile").CompanyDemoMode;
@@ -2940,6 +2942,24 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       need();
       await delay(120);
       return demoSitePages({ scenario: state.scenario, site: state.site, connection: state.connection.status, google: state.google }, period);
+    },
+    async getPageWatch() {
+      need();
+      await delay(120);
+      return demoPageWatch(state.google?.status === "connected", state.pageWatch);
+    },
+    async savePageWatch(input) {
+      need();
+      await delay(120);
+      state.pageWatch = { ...input, decided: state.pageWatch?.decided ?? [] };
+      return demoPageWatch(state.google?.status === "connected", state.pageWatch);
+    },
+    async decidePage(input) {
+      need();
+      await delay(120);
+      const rest = (state.pageWatch?.decided ?? []).filter((d) => d.url !== input.url || d.kind !== input.kind);
+      state.pageWatch = { enabled: true, hold_new: state.pageWatch?.hold_new ?? true, decided: input.status ? [...rest, { url: input.url, kind: input.kind, status: input.status }] : rest };
+      return demoPageWatch(state.google?.status === "connected", state.pageWatch);
     },
     async getAiResults(): Promise<AiResults> {
       need();

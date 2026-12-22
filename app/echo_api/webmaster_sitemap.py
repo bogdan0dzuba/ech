@@ -15,7 +15,7 @@ unreadable, а не срез). XML-парсера нет (как в audit_crawl)
 import hashlib
 import html
 import urllib.parse
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 
 from sqlalchemy import or_, update
@@ -50,6 +50,7 @@ class Sitemap:
     url: str  # адрес карты, которую отправляем (корневая: индекс или список адресов)
     count: int  # сколько разных адресов страниц в ней
     digest: str  # sha256 отсортированного списка адресов
+    urls: tuple = field(default=(), compare=False, repr=False)  # сами адреса: их берет page_watch
 
 
 def default_fetch(host: str):
@@ -187,7 +188,7 @@ def _read_one(fetch, address: str, host: str) -> Sitemap | None:
     if not urls:
         raise SitemapError("empty")
     digest = hashlib.sha256("\n".join(sorted(urls)).encode()).hexdigest()
-    return Sitemap(url=address, count=len(urls), digest=digest)
+    return Sitemap(url=address, count=len(urls), digest=digest, urls=tuple(sorted(urls)))
 
 
 # ---------------------------------------------------------------- состояние и решение

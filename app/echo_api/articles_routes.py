@@ -14,7 +14,7 @@ from pydantic import BaseModel, ConfigDict, StrictBool, StrictStr
 from sqlalchemy import select
 from sqlalchemy.orm import Session, defer
 
-from echo_api import repo_access, service_activation, service_package, work_access
+from echo_api import page_watch_gate, repo_access, service_activation, service_package, work_access
 from echo_api.api_routes import Current, current, owner
 from echo_api.database import get_db
 from echo_api.models import AppUser, Article, ArticleMedia, Client, Publication, Site, now
@@ -231,7 +231,7 @@ _PR_MERGED = frozenset({"merged_waiting_live", "merged_held", "merged_held_48h",
 # в main: PR открыт. auto_merge_failed (needs_human)
 # как pr_open_7d: после ручного слияния причина остается прежней, поэтому «неизвестно»
 _PR_OPEN = frozenset({"awaiting_merge", "auto_merge_wait", "auto_merge_refused", "auto_merge_edited",
-                      "auto_merge_protected", "auto_merge_stopped"})
+                      "auto_merge_protected", "auto_merge_stopped", page_watch_gate.HOLD_REASON})
 
 
 def _pr_merged(reason: str | None) -> bool | None:
@@ -244,7 +244,8 @@ def _site_state(site: Publication | None, repo: str | None) -> dict | None:
     """Что клиенту сказать о строке сайта канала «репозиторий сайта» (решение 131, SITE-REPO.md, раздел 5).
 
     awaiting: PR открыт (`merged` false) или слит и ждем выкладку сайта (`merged` true); `pr_url` только пока у нас
-    есть доступ к тому же репозиторию, где открыт PR (после отключения или смены репозитория: null).
+    есть доступ к тому же репозиторию, где открыт PR (после отключения или смены репозитория: null). `held`: PR
+    держит запрет новых статей (решение 1344), сливаем его мы, от клиента ничего не нужно.
     published_note: статья вышла не согласованной версией (`owner_edited`: правка владельца сайта в PR,
     `version_unchecked`: версию нечем сравнить). Остальным строкам null."""
     if site is None:
@@ -261,7 +262,8 @@ def _site_state(site: Publication | None, repo: str | None) -> dict | None:
         # номер PR относится к репозиторию из target строки, а не к нынешнему: после смены репозитория ссылки нет
         same = bool(repo) and (site.target or "").startswith("repo:github:%s/" % repo.lower())
         url = "https://github.com/%s/pull/%s" % (repo, number) if same and number else None
-        return {"kind": "awaiting", "merged": _pr_merged(site.last_reason), "pr_url": url}
+        return {"kind": "awaiting", "merged": _pr_merged(site.last_reason), "pr_url": url,
+                "held": site.last_reason == page_watch_gate.HOLD_REASON}
     if site.status == "published" and site.last_reason in ("owner_edited", "version_unchecked"):
         return {"kind": "published_note", "note": site.last_reason}
     return None

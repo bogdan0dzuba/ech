@@ -744,6 +744,7 @@ def test_new_link_does_not_ask_for_a_working_yandex(web, staff, phone, ya, goo, 
     token = issue(web, staff)
     got = seen(phone, token)
     assert got["yandex"] == OK and got["google"]["status"] == "pending" and got["yandex_extend"] is False
+    assert invites.statuses(db, cid(staff))["steps"]["yandex"]["status"] == "connected"  # и «Мои сайты» его не ждут
     resp = press(phone, token, create=False)  # «только чтение» разрешения не снимет
     assert (resp.status_code, resp.json()) == (409, {"error": "step_done"})
     assert conn(db, staff).write_consent_at == consent

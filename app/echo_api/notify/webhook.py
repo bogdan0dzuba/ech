@@ -148,8 +148,10 @@ def _thread(message, chat_type: str) -> Optional[int]:
     return thread if thread is not None and thread > 0 else None
 
 
-def _say(chat_id: int, text: str, thread: Optional[int] = None) -> dict:
-    reply = {"method": "sendMessage", "chat_id": chat_id, "text": text}
+def _say(chat_id: int, text, thread: Optional[int] = None) -> dict:
+    """text: строка или готовые поля ответа (приветствие с разметкой и кнопкой)."""
+    fields = text if isinstance(text, dict) else {"text": text}
+    reply = {"method": "sendMessage", "chat_id": chat_id, **fields}
     if thread is not None:
         reply["message_thread_id"] = thread  # ответ остается в той же теме
     return reply
@@ -289,7 +291,7 @@ def on_message(db: Session, message: dict, bot: str, channel: bool) -> Optional[
 
 
 def _start(db: Session, chat_id: int, chat_type: str, title: Optional[str], code: str,
-           thread: Optional[int] = None) -> str:
+           thread: Optional[int] = None) -> str | dict:
     if not code:  # открыл бота сам, без ссылки из кабинета
         return profile.welcome()
     if team.is_team_code(code):  # оповещения команды, а не сводки клиента (решение 1228)

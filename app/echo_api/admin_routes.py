@@ -370,8 +370,7 @@ def team_chat_test(response: Response, admin: Admin = Depends(require_super_fres
     if notify_team.chat_id(db) is None:
         return _error(response, "not_linked", 409)
     api = notify_bot.api_for(row, transport)
-    sent = alerts.send("Echo AI: проверка оповещений команды. Если вы видите это сообщение, оповещения подключены.",
-                       api_provider=lambda: api)
+    sent = alerts.send(alerts.check_message(), api_provider=lambda: api)
     return {"sent": sent}
 
 

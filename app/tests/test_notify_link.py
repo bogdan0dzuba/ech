@@ -161,6 +161,9 @@ def test_start_without_code_and_help_send_instruction(web, db, bot):
         said = say(post_update(web, private_msg(i + 1, text_)))["text"]
         assert "«Подключить Telegram»" in said and "«Уведомления»" in said and "%s" not in said
     assert "«Подключить Telegram»" in say(post_update(web, group_msg(9, "/start@%s" % BOT)))["text"]
+    for i, text_ in ((20, "/start"), (21, "/help")):  # разметка и кнопка доходят до ответа webhook
+        body = say(post_update(web, private_msg(i, text_)))
+        assert body["parse_mode"] == "HTML" and body["reply_markup"]["inline_keyboard"][0][0]["url"].endswith("/")
     assert say(post_update(web, group_msg(10, "/help"))) == {"ok": True}  # в группе /help может звать другого бота
     assert chats(db) == []
 

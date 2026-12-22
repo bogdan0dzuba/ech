@@ -12,7 +12,7 @@ from test_strategy_generation_input import H
 
 from echo_api import alerts, client_stall, domain_moves
 from echo_api.database import session_factory
-from echo_api.models import Client, PlatformAuditLog, TeamAlertChat
+from echo_api.models import Client, PlatformAuditLog, Site, TeamAlertChat
 from echo_api.notify import sender
 
 T0 = datetime(2026, 12, 18, 12, 0, tzinfo=UTC)
@@ -543,6 +543,19 @@ def test_daily_summary_once_a_day_in_moscow_hours(web, db, gw, monkeypatch):
     assert message.startswith("Очередь на сегодня: 3.") and slug in message and "Секретная" not in message
     daily(box, datetime(2026, 12, 20, 7, 0, tzinfo=UTC))
     assert len(box.sent) == 2
+
+
+def test_daily_summary_marks_only_clients_without_site(web, db, gw, monkeypatch):
+    with_site = new_client(web, db)
+    other = fake_clients(db, 1)[0]
+    go(Box(), T0)
+    db.add(Site(client_id=with_site, url="https://example.test/", engine="unknown"))
+    db.commit()
+    box = Box()
+    daily(box, datetime(2026, 12, 19, 8, 0, tzinfo=UTC))
+    slugs = dict(db.execute(select(Client.id, Client.slug).where(Client.id.in_([with_site, other]))).all())
+    assert slugs[other] + ", сайт не добавлен" in box.sent[0]
+    assert slugs[with_site] in box.sent[0] and slugs[with_site] + ", сайт" not in box.sent[0]
 
 
 def test_daily_summary_empty_queue_or_no_chat_is_silent(web, db, gw, monkeypatch):

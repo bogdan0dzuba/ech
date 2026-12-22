@@ -64,6 +64,7 @@ UPDATES_DIR = Path(__file__).resolve().parents[1] / "content" / "echo-ai" / "upd
 UPDATES_PLATFORMS = {"google": "Google", "yandex": "Яндекс"}
 UPDATES_DAYS = 365  # старше года правило либо уже в общих правилах ниже, либо повторено новым событием
 UPDATES_MAX = 6
+UPDATES_PER_PLATFORM = 3  # столько мест держится за каждой площадкой: частые обновления Google не вытесняют правила Яндекса
 UPDATES_STALE_DAYS = 21  # справочник проверяют раз в неделю (docs/SEARCH-UPDATES-RUN.md): дольше молчит, значит проверка встала
 
 
@@ -364,7 +365,7 @@ class SearchRules:
 
 def search_rules(today: dt.date, base: Path | None = None) -> SearchRules:
     """Действующие правила для текста: опубликованные события Google и Яндекса за UPDATES_DAYS с полем article_advice,
-    существенные первыми, затем новые. Формат записей проверяет сборка сайта (site/lib/updates.mjs); непонятная запись
+    существенные первыми, затем новые, до UPDATES_PER_PLATFORM мест за каждой площадкой. Формат записей проверяет сборка сайта (site/lib/updates.mjs); непонятная запись
     здесь пропускается: испорченный файл справочника не должен остановить статьи всех клиентов."""
     found, checked = [], None
     for path in sorted((base or UPDATES_DIR).glob("*/*.json")):
@@ -383,7 +384,11 @@ def search_rules(today: dt.date, base: Path | None = None) -> SearchRules:
         if isinstance(advice, str) and advice.strip() and (today - day).days <= UPDATES_DAYS:
             found.append((rec.get("importance") != "major", -day.toordinal(), str(rec.get("id")),
                           (UPDATES_PLATFORMS[rec["platform"]], day, clean_line(advice)[:250])))
-    return SearchRules([x[3] for x in sorted(found, key=lambda x: x[:3])[:UPDATES_MAX]], checked)
+    found = [x[3] for x in sorted(found, key=lambda x: x[:3])]
+    own = {i for name in UPDATES_PLATFORMS.values()
+           for i in [i for i, x in enumerate(found) if x[0] == name][:UPDATES_PER_PLATFORM]}
+    rest = [i for i in range(len(found)) if i not in own][:UPDATES_MAX - len(own)]
+    return SearchRules([found[i] for i in sorted(own.union(rest))], checked)
 
 
 def writer_messages(brief: str, t: Topic, title_min: int, title_max: int, desc_max: int, rules: list = ()) -> list:
@@ -520,6 +525,8 @@ def run(repo: Path, client: str, max_articles: int, model: str, cfg_path: Path |
               "articles": [], "failed": [], "findings": []}
     if not todo:
         return result
+    if stale := search_rules(today).stale(today):
+        notes.append(stale)
     chosen = pick_model(router.models(), model)
     price = find_price(chosen)
     result["model"] = chosen["id"]

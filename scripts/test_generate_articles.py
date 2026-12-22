@@ -611,6 +611,9 @@ class Thread(Base):
             path.write_text(json.dumps(full, ensure_ascii=False), encoding="utf-8")
         return base
 
+    def cfg(self):
+        return ca.load_config(Path(__file__).resolve().parents[1] / "content" / "quality.toml")
+
     def tmp_updates(self):
         d = tempfile.TemporaryDirectory()
         self.addCleanup(d.cleanup)
@@ -637,6 +640,28 @@ class Thread(Base):
         lines = ga.search_rules(TODAY, base).lines()
         self.assertEqual(len(lines), ga.UPDATES_MAX)
         self.assertTrue(all("\n" not in x and len(x) < 300 for x in lines))
+        lines = ga.search_rules(TODAY, self.updates({"article_advice": " Ещё <b>раз</b>.\n"})).lines()
+        self.assertEqual(lines, ["- Google, 01.12.2026: Еще bраз/b."])
+
+    def test_frequent_google_updates_do_not_push_yandex_out(self):
+        base = self.updates(*[{"article_advice": f"Г{i}."} for i in range(9)],
+                            *[{"article_advice": f"Я{i}.", "platform": "yandex", "importance": "minor",
+                               "event_date": f"2026-02-0{i + 1}"} for i in range(5)])
+        self.assertEqual([x.split(": ")[1] for x in ga.search_rules(TODAY, base).lines()], ["Г0.", "Г1.", "Г2.", "Я4.", "Я3.", "Я2."])
+        base = self.updates(*[{"article_advice": f"Г{i}."} for i in range(9)], {"article_advice": "Я.", "platform": "yandex"})
+        self.assertEqual([x.split(": ")[1] for x in ga.search_rules(TODAY, base).lines()], ["Г0.", "Г1.", "Г2.", "Г3.", "Г4.", "Я."])
+
+    def test_search_rules_skip_unusable_records_but_count_the_check(self):
+        base = self.updates({"article_advice": None, "checked_at": "2026-12-10"}, {"article_advice": "  "}, {"article_advice": 5})
+        (base / "google" / "bare.json").write_text('{"platform": "google"}', encoding="utf-8")
+        (base / "google" / "dir.json").mkdir()
+        found = ga.search_rules(TODAY, base)
+        self.assertEqual((found.lines(), found.checked), ([], dt.date(2026, 12, 10)))
+
+    def test_messages_use_the_given_day(self):
+        base, topic, cfg = self.updates({}), ga.load_plan(self.cdir)[0][0], self.cfg()
+        self.assertNotIn("Правило 0.", ga.messages_for("б", topic, cfg, dt.date(2026, 12, 1), base)[0]["content"])
+        self.assertIn("Правило 0.", ga.messages_for("б", topic, cfg, dt.date(2026, 12, 2), base)[0]["content"])
 
     def test_writer_gets_search_rules_and_prepare_accepts_newer_directory(self):
         base = self.updates({"article_advice": "Отвечать сразу."})
@@ -645,11 +670,16 @@ class Thread(Base):
         self.assertIn("в тексте не упоминай", system)
         self.assertNotIn("Что изменилось в поиске", ga.writer_messages("б", ga.load_plan(self.cdir)[0][0], 40, 60, 160)[0]["content"])
 
-    def test_real_directory_reaches_the_writer_for_both_engines(self):
-        """Настоящий справочник рядом со скриптом: правила обеих поисковых систем доходят до автора без настроек."""
-        text = "\n".join(ga.search_rules(dt.date(2026, 12, 22)).lines())
-        self.assertIn("- Google, ", text)
-        self.assertIn("- Яндекс, ", text)
+    def test_real_directory_reaches_the_writer(self):
+        """Настоящий справочник рядом со скриптом доходит до автора без настроек. Какие в нем правила, тест не решает:
+        еженедельная проверка меняет только записи и не должна упираться в этот тест."""
+        self.assertTrue(ga.UPDATES_DIR.is_dir())
+        found = ga.search_rules(dt.date(2027, 1, 1))
+        self.assertIsNotNone(found.checked)
+        system = ga.messages_for("б", ga.load_plan(self.cdir)[0][0], self.cfg(),
+                                 dt.date(2027, 1, 1))[0]["content"]
+        for line in found.lines():
+            self.assertIn(line, system)
 
     def test_stale_or_missing_directory_is_a_note(self):
         fresh, old = {"checked_at": "2026-11-24"}, {"checked_at": "2026-11-23"}
@@ -664,7 +694,24 @@ class Thread(Base):
         base = self.updates({"article_advice": "Отвечать сразу."})
         with mock.patch.object(ga, "today_moscow", return_value=TODAY), mock.patch("sys.stdout", new_callable=io.StringIO) as out:
             self.assertEqual(ga.main(["updates", "--updates", str(base)]), 0)
-        self.assertEqual(out.getvalue(), "- Google, 01.12.2026: Отвечать сразу.\n")
+            self.assertEqual(ga.main(["updates", "--updates", str(self.updates())]), 0)
+        first, empty, warning = out.getvalue().splitlines()
+        self.assertEqual((first, empty), ("- Google, 01.12.2026: Отвечать сразу.", "Правил нет"))
+        self.assertIn("Внимание: справочник обновлений поиска не найден", warning)
+
+    def test_cli_prepare_passes_the_newer_directory(self):
+        args = ["prepare", "--repo", str(self.repo), "--client", "c-1a2b3c4d", "--out", str(self.out), "--updates"]
+        with mock.patch.object(ga, "today_moscow", return_value=TODAY), redirect_stdout(io.StringIO()), \
+                redirect_stderr(io.StringIO()) as err:
+            self.assertEqual(ga.main([*args, str(self.updates({"article_advice": "Отвечать сразу."}))]), 0)
+            self.assertIn("Отвечать сразу.", (self.out / "task.md").read_text(encoding="utf-8"))
+            self.assertEqual(ga.main([*args, str(self.repo / "net")]), 1)
+        self.assertIn("нет каталога справочника", err.getvalue())
+
+    def test_paid_run_reports_a_stale_directory(self):
+        with mock.patch.object(ga, "UPDATES_DIR", self.updates({"checked_at": "2026-10-01"})):
+            res, _, _ = self.run_gen([ok()])
+        self.assertTrue(any("не проверяли с 01.10.2026" in n for n in res["notes"]))
 
     # --- prepare ---
     def test_prepare_calls_no_model_no_network_no_key(self):

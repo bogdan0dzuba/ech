@@ -157,6 +157,7 @@ test('проверка формата: ошибки записи роняют с
     [(r) => { const x = { ...r }; delete x.article_advice; return x; }, /нет поля «article_advice»/],
     [(r) => { const x = { ...r, event_date: '2026-01-01' }; delete x.article_advice; return x; }, /нет поля «article_advice»/],
     [(r) => ({ ...r, article_advice: 'Коротко.' }), /article_advice: длина 8, нужно 20-250/],
+    [(r) => ({ ...r, article_advice: 'а'.repeat(251) }), /article_advice: длина 251, нужно 20-250/],
     [(r) => ({ ...r, article_advice: 7 }), /article_advice: нужна строка или null/],
     [(r) => ({ ...r, summary: null }), /summary: нужна строка/],
     [(r) => ({ ...r, scope: 'US only' }), /scope: код из taxonomy\.json или текст по-русски/],
@@ -169,6 +170,9 @@ test('проверка формата: ошибки записи роняют с
   const old = { ...base, event_date: '2025-12-31' };
   delete old.article_advice;
   assert.deepEqual(recordErrors(old, { ...data, today: TODAY }), [], 'до 2026 года поле необязательно');
+  const yandex = rec(ctxDir, 'yandex', 'yandex-2026-10-webmaster');
+  delete yandex.article_advice;
+  assert.match(recordErrors(yandex, { ...data, today: TODAY }).join('; '), /нет поля «article_advice»/);
   for (const [mut, re] of cases) {
     const errs = recordErrors(mut(base), { ...data, today: TODAY }).join('; ');
     assert.match(errs, re, `ожидалась ошибка ${re}, получено: ${errs}`);

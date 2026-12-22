@@ -37,6 +37,7 @@ import zipfile
 from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
 from pathlib import Path
+from typing import Any
 from zoneinfo import ZoneInfo
 
 from sqlalchemy import cast, func, or_, select, text, update
@@ -286,7 +287,8 @@ class Pass:
         self.progress = self.soon = False
         self.unsettled = False  # судьбу нашего запроса на изменение узнать не вышло: «готово» не пишем
         self.view = None  # свежая проба главной или None (нет данных)
-        self.token = self.token_enc = self.api = self.conn = None  # token_enc: шифртекст этого же токена
+        self.token = self.token_enc = self.conn = None  # token_enc: шифртекст этого же токена
+        self.api: Any = None  # клиент Яндекса (в тестах поддельный)
         self.counter: int | None = site.metrika_counter_id
         self.uin = self.wm_state = None
         self.wm_waiting = False  # код подтверждения еще не получен, но может появиться
@@ -1723,44 +1725,45 @@ def view(db: Session, client_id) -> dict:
     if not isinstance(probe, dict) or host_of(probe.get("url")) != host_of(site.url):
         probe = None
     channel, host = channel_of(db, client_id, site, probe), host_of(site.url)
-    same = setup is not None and setup.host == host
+    if setup is not None and setup.host != host:
+        setup = None  # настройка прежнего адреса к этому сайту не относится
     verified = site.wm_state == "VERIFIED" and wm.host_matches(site)
     ops = db.scalars(select(SiteSetupOp).where(SiteSetupOp.client_id == client_id)
                      .order_by(SiteSetupOp.created_at.desc()).limit(JOURNAL_LIMIT)).all()
     conn = connections.get(db, client_id)
     connected = conn is not None and conn.status == "active"
-    needs = _needs_now(db, client_id, setup, conn) if same and setup.status in ("active", "done") else []
+    needs = _needs_now(db, client_id, setup, conn) if setup is not None and setup.status in ("active", "done") else []
     # просим проверить или поставить счетчик: прежняя отметка о коде уже ничего не доказывает
     asked = any(n["code"] == "install_code" and n.get("reason") in COUNTER_REASONS for n in needs)
     # «данные идут» это последняя проверка, а не «когда-то были»: ноль, сбой и потеря доступа отметку прячут
-    flowing = bool(same and setup.data_seen_at and (
+    flowing = bool(setup is not None and setup.data_seen_at and (
         setup.status == "done" or setup.checked_at is None or setup.data_seen_at >= setup.checked_at))
     return {
         "site": site.url,
         "host": host,
-        "status": setup.status if same else "off",
-        "busy": bool(same and setup.lease_until is not None and setup.lease_until > now()),
+        "status": setup.status if setup is not None else "off",
+        "busy": bool(setup is not None and setup.lease_until is not None and setup.lease_until > now()),
         "held": service_hold.is_held(db, client_id),
         "yandex": connected,
         "channel": channel,
-        "consent": None if not same or setup.consent_at is None else {
+        "consent": None if setup is None or setup.consent_at is None else {
             "at": _iso(setup.consent_at), "version": setup.consent_version, "actions": setup.consent_actions,
             "source": setup.consent_source},
         "offer": {"version": CONSENT_VERSION, "actions": [
             {"code": a, "text": CONSENT[a], "separate": a in SEPARATE}
-            for a in _offer(db, client_id, site, channel, conn, setup if same else None)]},
+            for a in _offer(db, client_id, site, channel, conn, setup)]},
         "steps": {
             "counter": site.metrika_counter_id is not None,
             "webmaster": verified,
-            "code": bool(same and (setup.code_seen_at or setup.data_seen_at) and not asked),
+            "code": bool(setup is not None and (setup.code_seen_at or setup.data_seen_at) and not asked),
             # «данные идут» говорит о настоящем: без доступа мы их не получаем. Отметка остается, с доступом вернется
             "data": connected and flowing,
         },
         "needs": needs,
         "values": values_of(site),
-        "checked_at": _iso(setup.checked_at) if same else None,
-        "next_at": _iso(setup.next_at) if same else None,
-        "deadline_at": _iso(setup.deadline_at) if same else None,
+        "checked_at": _iso(setup.checked_at) if setup is not None else None,
+        "next_at": _iso(setup.next_at) if setup is not None else None,
+        "deadline_at": _iso(setup.deadline_at) if setup is not None else None,
         "journal": [_op_view(db, op, host) for op in ops],
     }
 

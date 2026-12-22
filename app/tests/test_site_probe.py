@@ -1,4 +1,5 @@
 import datetime as dt
+import base64
 import socket
 import ssl
 import threading
@@ -415,6 +416,20 @@ class CommentedCodeTests(ProbeCase):
         self.check('<script src="https://mc.yandex.ru/metrika/tag.js"></script><script src="/init.js"></script>',
                    [], None, 'number')
         self.check('<script>ym(n,"init")</script>' + _LIVE, ['12345678'], None, 'number')
+        self.check('<script>new Ya.Metrika({params:{a:1,id:12345678}})</script>', [], None, 'number')
+        self.check('<script>%s</script>' % ('new Ya.Metrika({id:12345678});' * (sp.MAX_CONSTRUCTORS + 1)), ['12345678'],
+                   None, 'number')
+        # работающий загрузчик рядом со спящим номером: какой счетчик он включает, не видно
+        self.check('<script src="https://mc.yandex.ru/metrika/tag.js"></script>'
+                   '<script type="text/plain">ym(12345678,"init")</script>', ['12345678'], ['12345678'], 'number')
+
+    def test_code_kept_in_a_data_address(self):
+        code = base64.b64encode(b'ym(12345678,"init",{}) // ym(7654321,"init")').decode()
+        page = '<script src="data:text/javascript;base64,%s" defer></script>'
+        self.check(page % code, ['12345678', '7654321'], ['7654321'])
+        self.check(page.replace('defer', 'type="text/plain"') % code, [])
+        self.check('<script src="data:text/javascript,ym(12345678%2C%22init%22)"></script>', ['12345678'])
+        self.check(page % '!!!', [])
 
     def test_unread_part_is_reported_next_to_a_found_number(self):
         gtm = '<script src="https://www.googletagmanager.com/gtm.js?id=GTM-A"></script>'

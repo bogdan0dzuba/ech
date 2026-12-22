@@ -17,7 +17,7 @@ from helpers import FakeGateway
 from sqlalchemy import func, select, text, update
 from test_publisher import make_client
 
-from echo_api import connections, repo_access, site_check, site_probe
+from echo_api import access_site, connections, repo_access, site_check, site_probe
 from echo_api import github_app as app_gh
 from echo_api import site_setup as ss
 from echo_api import wp_credentials as wpc
@@ -61,7 +61,8 @@ class SiteWorld:
         self.engine = "wordpress"
         self.created = self.added = self.started = 0
         self.create_mode = self.add_mode = None  # ApiError до записи: "no:<код>", после: "yes:<код>"
-        self.totals_error = None
+        self.totals_error = self.table_error = self.domains_total = None
+        self.domains = {}  # адрес страницы входа -> визиты общего счетчика
         self.plugin = None  # None: не установлен; иначе dict значений
         self.plugin_can_write = True
         self.plugin_mode = None  # "lost" ответ потерян после записи, "drop" потерян до записи, число: код ответа
@@ -97,6 +98,13 @@ class SiteWorld:
         if self.totals_error:
             raise ApiError(self.totals_error)
         return {"values": [self.visits.get(counter)], "sampled": False}
+
+    def metrika_table(self, token, counter, dimensions, metrics, date_from, date_to, limit, sort):
+        assert (dimensions, metrics, sort) == (["ym:s:startURLDomain"], ["ym:s:visits"], "visits")
+        if self.table_error:
+            raise ApiError(self.table_error)
+        rows = [{"dims": [{"id": None, "name": d}], "values": [n]} for d, n in self.domains.items()]
+        return {"rows": rows[:limit], "total_rows": self.domains_total or len(rows), "totals": None, "sampled": False}
 
     def webmaster_hosts(self, token):
         return [{"host_id": h, "url": self.url, "verified": s == "VERIFIED"} for h, s in self.hosts.items()]
@@ -1030,7 +1038,8 @@ def test_commented_counter_asks_to_install_and_working_one_does_not(db, world, e
 @pytest.mark.parametrize("seen_now, kept", [("<script src='https://www.googletagmanager.com/gtm.js'></script>", True),
                                             (None, True), ("", False)])
 def test_code_mark_is_dropped_only_when_the_page_was_read(db, world, seen_now, kept):
-    """Тег-менеджер (not_determined) и непрочитанный сайт отметку не снимают, пустая прочитанная страница снимает."""
+    """Тег-менеджер (not_determined) и непрочитанный сайт отметку не снимают, пустая прочитанная страница снимает.
+    Но с просьбой проверить счетчик «код работает» рядом не показываем."""
     cid, uid = with_counter(db, world, engine="tilda")
     world.engine, page = "tilda", ['<script>ym(555001,"init",{})</script>']
     real_scan(world, page)
@@ -1042,7 +1051,8 @@ def test_code_mark_is_dropped_only_when_the_page_was_read(db, world, seen_now, k
     else:
         page[0] = seen_now
     go(db, cid, world)
-    assert ss.view(db, cid)["steps"]["code"] is kept
+    assert (ss.setup_of(db, cid).code_seen_at is not None) is kept
+    assert ss.view(db, cid)["steps"]["code"] is (seen_now is None)
 
 
 @pytest.mark.parametrize("engine", ["tilda", "wordpress", "unknown"])
@@ -1171,9 +1181,117 @@ def test_visits_of_another_domain_do_not_prove_anything(db, world):
     go(db, cid, world)
     view = ss.view(db, cid)
     assert (view["steps"]["code"], view["steps"]["data"], reasons(db, cid)) == (False, False, ["other_site"])
-    world.counters[0]["mirrors"] = [world.host]  # адрес добавили в настройках счетчика
+    world.counters[0]["mirrors"] = [world.host]  # адрес добавили в настройках счетчика, но визитов отсюда нет
+    world.domains = {"other.example": 123}
+    go(db, cid, world)
+    assert ss.view(db, cid)["steps"]["data"] is False and reasons(db, cid) == ["inactive"]
+    world.domains["www." + world.host] = 1
     go(db, cid, world)
     assert ss.view(db, cid)["steps"]["data"] is True
+
+
+def test_visits_of_the_main_domain_do_not_finish_an_empty_mirror(db, world):
+    """Отчет #1206: общий счетчик, все визиты с основного адреса, на подключаемом зеркале кода нет."""
+    cid, uid = with_counter(db, world, engine="tilda")
+    world.engine, world.visits, world.html_meta = "tilda", {555001: 15}, True
+    world.counters[0].update(site="other.example", mirrors=[world.host])
+    world.domains = {"other.example": 15}
+    begin(db, cid, uid)
+    go(db, cid, world, 2)
+    view = ss.view(db, cid)
+    assert (view["status"], view["steps"]["code"], view["steps"]["data"]) == ("active", False, False)
+    assert reasons(db, cid) == [None]  # счетчик наш, кода нет: его и просим поставить
+    for broken in ({"table_error": "unavailable"}, {"domains_total": 5000}):  # чьи визиты, неизвестно
+        for name, value in broken.items():
+            setattr(world, name, value)
+        go(db, cid, world)
+        assert ss.view(db, cid)["steps"]["data"] is False and None not in reasons(db, cid)
+        world.table_error = world.domains_total = None
+    world.domains[world.host] = 2
+    go(db, cid, world)
+    view = ss.view(db, cid)
+    assert view["status"] == "done" and all(view["steps"].values())
+
+
+@pytest.mark.parametrize("error", ["not_found", "token_rejected"])
+@pytest.mark.parametrize("engine", ["wordpress", "tilda"])
+def test_counter_without_access_is_not_spread(db, world, error, engine):
+    """Отчет #1206: выбранный счетчик аккаунту больше не виден. Его номер не ставим ни сами, ни чужими руками."""
+    cid, uid = with_counter(db, world, engine=engine)
+    if engine == "wordpress":
+        wp_access(db, cid, uid, world)
+        world.plugin = dict(EMPTY)
+    world.engine, world.totals_error = engine, error
+    begin(db, cid, uid)
+    go(db, cid, world, 2)
+    assert "counter_no_access" in codes(db, cid) and "metrika_silent" not in reasons(db, cid)
+    if engine == "wordpress":
+        assert world.plugin == {**EMPTY, "yandex_verification": UIN}  # Вебмастеру потеря счетчика не мешает
+    else:
+        code = access_site._code(ss.view(db, cid))
+        assert code["counter"] is False and "555001" not in code["text"] and UIN in code["text"]
+
+
+def test_metrika_failure_never_offers_the_counter_code(db, world):
+    """Счетчик работал из внешнего файла, метатега нет, Метрика не отвечает: просим только метатег."""
+    cid, uid = with_counter(db, world, engine="tilda")
+    world.engine, world.visits = "tilda", {555001: 9}
+    begin(db, cid, uid)
+    go(db, cid, world)
+    db.execute(update(SiteSetup).values(data_seen_at=now() - timedelta(days=1)))  # отметка прежней версии: первый раз
+    db.commit()
+    view = ss.view(db, cid)
+    assert (view["steps"]["code"], view["steps"]["data"]) == (True, False)
+    world.totals_error = "unavailable"
+    go(db, cid, world)
+    view = ss.view(db, cid)
+    code = access_site._code(view)
+    assert view["steps"]["code"] is True and code["counter"] is False and UIN in code["text"]
+
+
+def test_long_metrika_failure_is_told(db, world):
+    cid, uid = with_counter(db, world, engine="tilda")
+    world.engine, world.html_meta, world.totals_error = "tilda", True, "bad_response"
+    begin(db, cid, uid)
+    go(db, cid, world)
+    assert ss.setup_of(db, cid).needs == []
+    go(db, cid, world, ss.HIDDEN_AFTER + 1)
+    assert reasons(db, cid) == ["metrika_silent"]
+    assert access_site._code(ss.view(db, cid))["status"] == "check"
+
+
+@pytest.mark.parametrize("page, reason", [
+    ("", "not_determined"),
+    ('<script type="text/plain">ym(555001,"init",{})</script>', "inactive"),
+    ('<script>ym(o.id,"init",{})</script>', "unread"),
+])
+def test_removed_code_next_to_a_tag_manager(db, world, page, reason):
+    """Код убрали, тег-менеджер остался: прежнее «работает» не держим ни в кабинете, ни у клиента."""
+    gtm = '<script src="https://www.googletagmanager.com/gtm.js?id=GTM-ABC123"></script>'
+    cid, uid = with_counter(db, world, engine="tilda")
+    world.engine, world.visits, world.html_meta, body = "tilda", {555001: 9}, True, [CALL + gtm]
+    world.hosts["https:client.example:443"] = "NONE"
+    real_scan(world, body)
+    begin(db, cid, uid)
+    go(db, cid, world)
+    body[0], world.visits = page + gtm, {}
+    db.execute(update(SiteSetup).values(status="active", next_at=now()))
+    db.commit()
+    go(db, cid, world)
+    view = ss.view(db, cid)
+    assert (view["steps"]["code"], view["steps"]["data"], reasons(db, cid)) == (False, False, [reason])
+    assert access_site._code(view)["status"] in ("check", "ready")
+
+
+def test_our_new_counter_is_installed_next_to_an_unread_one(db, world, write_on):
+    """Человек решил завести новый счетчик рядом с чужим, номер которого лежит в переменной: ставим, а не ходим по кругу."""
+    cid, uid = make(db, world)
+    wp_access(db, cid, uid, world)
+    world.plugin = dict(EMPTY)
+    real_scan(world, ['<script>var i=getId();ym(i,"init",{})</script>'])
+    begin(db, cid, uid, [*ALL, "counter_new"])
+    go(db, cid, world, 3)
+    assert world.created == 1 and world.plugin["metrika_id"] == "70001"
 
 
 @pytest.mark.parametrize("later", ["zero", "error", "lost"])
@@ -2601,3 +2719,107 @@ def test_no_secrets_in_the_journal(db, world, write_on):
     go(db, cid, world)
     dump = json.dumps([[o.before, o.after, o.resource, o.error] for o in ops(db, cid)]) + json.dumps(ss.view(db, cid))
     assert TOKEN not in dump and "tok-" not in dump and WP_PASS not in dump and "ya-kuhni" not in dump
+
+
+# ---------- репозиторий сайта: не ломаем файл и не дублируем код (отчет #1206) ----------
+
+FAKE_END = [
+    '<script>const text="</head>";</script>',
+    "<script>const text='</head>', other=\"<!-- \";</script>",
+    "<!-- sample </head> -->",
+    "<style>a::after{content:'</head>'}</style>",
+    "<textarea></head></textarea>",
+    "<noscript></head></noscript>",
+    '<div data-x="</head>" title=\'</head>\'></div>',
+    "{# </head> #}",
+    "{% comment %}</head>{% endcomment %}",
+    "{%- raw -%}</head>{%- endraw -%}",
+    "{{!-- </head> --}}",
+    '{{ "</head>" }}',
+    '<% x = "</head>" %>',
+    '{cond && "</head>"}',
+    "{/* </head> */}",
+]
+
+
+@pytest.mark.parametrize("fake", FAKE_END)
+def test_code_never_lands_inside_a_string_or_a_comment(fake):
+    code = site_template.block("555001", UIN, "index.html")
+    with pytest.raises(site_template.TemplateError, match="template_unclear"):
+        site_template.insert("<html><body>%s</body></html>" % fake, code)
+    page = "<html><head>%s</head><body>%s</body></html>" % (fake, fake)
+    changed = site_template.insert(page, code)
+    assert changed == page.replace("</head><body>", code + "\n</head><body>")
+    assert site_template.remove(changed, code) == page
+
+
+def test_astro_front_matter_is_not_the_page():
+    code = site_template.block("555001", "", "src/layouts/Base.astro")
+    page = '---\nconst end = "</head>";\n---\n<html><head>\n</head><slot /></html>'
+    assert site_template.insert(page, code) == page.replace("\n</head><slot", "\n" + code + "\n</head><slot")
+
+
+def test_search_of_the_head_end_is_quick():
+    for piece in ("<script>", "<!--", "{{", "{%", "<a x='", '<a "', "<a ", "{# ", "<%", "{% raw %}", "---\n"):
+        began = time.perf_counter()
+        with pytest.raises(site_template.TemplateError):
+            site_template.insert(piece * (195_000 // len(piece)), "x")
+        assert time.perf_counter() - began < 1, piece
+
+
+@pytest.mark.parametrize("page", [
+    "<html><head><title>demo</title></head><body>ok</body></html>",
+    "<html><head>\n    <title>demo</title>  </head><body>ok</body></html>",
+    "<html>\r\n  <head>\r\n  </head>\r\n</html>\r\n",
+])
+def test_undo_returns_the_file_byte_for_byte(page):
+    code = site_template.block("555001", UIN, "index.html")
+    assert site_template.remove(site_template.insert(page, code), code) == page
+
+
+def repo_pass(db, world, files, passes=2):
+    cid, uid = repo_site(db, world)
+    world.on_page, world.meta_tag = lambda: [], lambda: None  # опубликована прежняя сборка, кода в ней нет
+    world.github.branches["main"]["files"].clear()
+    for path, text_ in files.items():
+        world.github.branches["main"]["files"][path] = text_.encode()
+    begin(db, cid, uid, [*ALL, "install_repo"])
+    go(db, cid, world, passes)
+    return cid
+
+
+@pytest.mark.parametrize("inside", [
+    '<script>ym(555001,"init",{})</script>',
+    '<script type="text/plain">ym(555001,"init",{})</script>',
+    '<script>ym({{ site.metrika }},"init",{})</script>',
+    '<meta name="yandex-verification" content="fedcba9876543210">',
+])
+def test_code_already_in_the_file_is_not_added_again(db, world, inside):
+    """На сайте кода еще не видно, а в ветке по умолчанию он уже есть: просим опубликовать."""
+    page = PAGE.decode().replace("<title>", inside + "<title>")
+    cid = repo_pass(db, world, {"index.html": page})
+    assert world.github.prs == {} and reasons(db, cid) == ["in_template"]
+    assert ops(db, cid, "install_repo") == [] and ss.view(db, cid)["steps"]["code"] is False
+
+
+def test_code_of_another_counter_in_the_file_does_not_stop_ours(db, world):
+    page = PAGE.decode().replace("<title>", '<script>ym(999111,"init",{})</script><title>')
+    repo_pass(db, world, {"index.html": page})
+    assert len(world.github.prs) == 1
+
+
+@pytest.mark.parametrize("files, prs", [
+    ({"index.html": PAGE.decode(), "about.html": PAGE.decode()}, 0),
+    ({"index.html": PAGE.decode(), **{"p%d.html" % i: "<p>x</p>" for i in range(16)}}, 0),
+    ({"index.html": PAGE.decode(), "404.html": PAGE.decode(), "yandex_0123456789abcdef.html": PAGE.decode()}, 1),
+    ({"index.html": PAGE.decode(), "parts/menu.html": "<nav></nav>"}, 1),
+    ({"index.html": PAGE.decode()}, 1),
+    ({"_layouts/default.html": PAGE.decode().replace("<body>", "<body>{{ content }}"), "promo.html": PAGE.decode()}, 1),
+])
+def test_separate_pages_are_not_a_template(db, world, files, prs):
+    """Несколько готовых страниц со своим head: счетчик на одной из них это не установка на сайт."""
+    cid = repo_pass(db, world, files)
+    assert len(world.github.prs) == prs
+    assert codes(db, cid) == (["approve_repo_pr"] if prs else ["install_code"])
+    if not prs:
+        assert reasons(db, cid) == ["template_unclear"]

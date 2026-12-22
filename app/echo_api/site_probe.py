@@ -18,6 +18,7 @@ status «no_data» и причина. Счетчик через тег-мене�
 открытия адресов из чужих страниц: ссылка с главной и адрес из карты сайта только записываются (и только на этом же
 домене), а новый запрос к сайту один: /wp-json/wp/v2/posts у WordPress, через ту же защиту от SSRF.
 """
+import base64
 import datetime as dt
 import html.parser
 import http.client
@@ -711,6 +712,20 @@ _JS_TYPES = frozenset(('text/javascript', 'application/javascript', 'application
                        'text/javascript1.5', 'text/jscript', 'text/livescript', 'text/x-ecmascript', 'text/x-javascript'))
 
 
+def _data_code(src):
+    """Код из src="data:...": так оптимизаторы скорости (LiteSpeed и другие) откладывают встроенные скрипты."""
+    head, comma, body = src.strip().partition(',')
+    if not comma or not head.lower().startswith('data:'):
+        return ''
+    body = urllib.parse.unquote(body)
+    if not head.lower().rstrip().endswith(';base64'):
+        return body
+    try:
+        return base64.b64decode(body + '=' * (-len(body) % 4)).decode('utf-8', 'replace')
+    except ValueError:
+        return ''
+
+
 def _tag_end(text, at):
     """(позиция за «>» тега, его атрибуты: имя -> значение, закрыт ли тег). Кавычка открывает значение только сразу после
     «=»: внутри значения без кавычек это обычный знак. «>» и «<!--» внутри значения в кавычках тег не заканчивают и
@@ -855,6 +870,10 @@ def read_code(text):
                 runs = _runs(attrs) and not asleep and end is not None  # незакрытый script браузер не выполняет
                 if attrs.get('src'):
                     (active if runs else latent).append(attrs['src'])
+                    if runs:
+                        inline, notes = _split_js(_data_code(attrs['src']))
+                        active.append(inline)
+                        latent.extend(notes)
                 if runs and 'src' not in attrs:
                     code, notes = _split_js(body)
                     active.append(code)

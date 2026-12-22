@@ -288,6 +288,7 @@ describe("Настройка сайта: что нужно от человека
   it.each([
     ["unread", "Проверьте счетчик, который уже стоит на сайте"],
     ["other_site", "Счетчик заведен для другого адреса"],
+    ["in_template", "Опубликуйте изменения сайта"],
   ])("%s: второй код не показываем ни на экране, ни в задании", async (reason, title) => {
     const s = active({ needs: [need("install_code", { reason })], values });
     show(s);
@@ -295,6 +296,28 @@ describe("Настройка сайта: что нужно от человека
     expect(screen.queryByText("Вставить код самому")).toBeNull();
     expect(snippet(s) ?? "").not.toContain(values.counter_code);
     expect(developerTask(s) ?? "").not.toContain(values.counter_code);
+  });
+
+  it("доступ к счетчику потерян: его номер не раздаем, метатег даем", () => {
+    const s = active({ needs: [need("counter_no_access"), need("install_code", { tag: true })], values });
+    expect(snippet(s)).toBe(values.verification_tag);
+    expect(pluginValues(s).rows.map((r) => r[1])).toEqual([values.verification_code]);
+    expect(needText(s.needs[1], s).text).not.toMatch(/уже есть/);
+  });
+
+  it("Метрика не ответила: даем только метатег", async () => {
+    const s = active({ needs: [need("install_code", { reason: "metrika_silent", tag: true })], values });
+    show(s);
+    expect(await screen.findByText("Метрика пока не отвечает")).toBeTruthy();
+    expect(snippet(s)).toBe(values.verification_tag);
+  });
+
+  it("репозиторий при сомнении: причину говорим и запрос не предлагаем", () => {
+    const offer = { version: "1", actions: [{ code: "install_repo", text: "x", separate: true }] };
+    const s = active({ channel: "repo", offer, needs: [need("install_code", { reason: "not_determined" })], values });
+    const t = needText(s.needs[0], s);
+    expect(t.text).toMatch(/тег-менеджер/);
+    expect(t.act?.kind).not.toBe("start");
   });
 
   it("страница прочитана не вся: причина своя, а не тег-менеджер", async () => {

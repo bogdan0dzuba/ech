@@ -632,7 +632,8 @@ def _yandex_reasons(db: Session, client_id) -> dict:
     """{ключ адреса: причина исключения} из последних событий Вебмастера (события читает webmaster_collect)."""
     snap = db.scalar(select(WmSnapshot).where(WmSnapshot.client_id == client_id, WmSnapshot.kind == "events"))
     out = {}
-    for item in (snap.items if snap is not None else None) or ():
+    # снимок событий это {"rows": [...], счетчики} (webmaster_collect._read_events), а не список
+    for item in ((snap.items if snap is not None else None) or {}).get("rows") or ():
         if item.get("url") and item.get("event") == "REMOVED_FROM_SEARCH" and item.get("excluded_url_status"):
             out.setdefault(url_key(item["url"]), item["excluded_url_status"])
     return out

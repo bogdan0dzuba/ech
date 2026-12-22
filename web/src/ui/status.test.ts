@@ -72,6 +72,12 @@ describe("статья, которой некуда выйти (Issue #574)", ()
     expect(publishBlockLink(unknown)).toBe("/connect?step=site");
     expect(publishBlockLink(none)).toBe("/connect?step=access");
   });
+  it("адрес платформы: про поддомен говорим, что его завести нельзя, остальные причины прежние (№1206)", () => {
+    const blog = { ready: false, kind: "blog" as const, reason: "no_access" as const };
+    expect(publishBlockText(blog, "https://client.tilda.ws")).toMatch(/^Статья готова, но не выйдет\. .*нет своего домена/);
+    expect(publishBlockText(blog, "https://example.ru")).toBe(publishBlockText(blog));
+    expect(publishBlockText(none, "https://client.tilda.ws")).toBe(publishBlockText(none));
+  });
 });
 
 describe("канал Тильды: статусы и подписи (Issue #807)", () => {

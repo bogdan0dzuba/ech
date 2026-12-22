@@ -20,6 +20,15 @@ describe("следующее действие по сайту", () => {
     expect(siteStep(row("ask_access"), project, me("client")).action?.to).toBe("/connect?step=metrika");
   });
 
+  it("ссылка клиенту: «создана», а не «отправлена», пока клиент не входил (№1206)", () => {
+    const step = (reason: string | null) => siteStep(row("wait_access", { reason }), project, me("admin"));
+    for (const reason of [null, "pending", "constructor"]) expect(step(reason).text).toBe("Ссылка создана, клиент по ней еще не входил");
+    expect(step("pending").action).toEqual({ label: "Передать клиенту", to: "/connect#access-invite" });
+    expect(step("opened").text).toMatch(/^Клиент открыл ссылку/);
+    expect(step("waiting")).toEqual({ text: "Клиент начал вход в Яндекс, ждем доступ", action: { label: "Карточка ссылки", to: "/connect#access-invite" } });
+    expect(step("expired").text).toMatch(/не закончил: попросите войти еще раз по той же ссылке/);
+  });
+
   it("кнопка в управление есть только у того, кому открыт раздел", () => {
     expect(siteStep(row("no_package"), project, me("admin")).action).toBeUndefined();
     expect(siteStep(row("no_package"), project, me("admin", ["clients", "finance"])).action).toEqual({ label: "Назначить", to: "/admin/clients/p1", account: true });

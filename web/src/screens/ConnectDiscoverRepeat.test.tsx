@@ -1,5 +1,5 @@
 // Повторное открытие шагов «Метрика» и «Вебмастер»: найденное не пропадает за сбой 429 (Issue #576, найдено в E2E #558).
-import { render, screen, waitFor } from "@testing-library/react";
+import { cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { useState } from "react";
 import { MemoryRouter } from "react-router-dom";
@@ -43,9 +43,9 @@ function Reopen({ path }: { path: string }) {
     </>
   );
 }
-async function show(path: string, discover: ReturnType<typeof vi.fn>) {
+async function show(path: string, discover: ReturnType<typeof vi.fn>, session = vi.fn().mockResolvedValue(me)) {
   const api = {
-    me: vi.fn().mockResolvedValue(me),
+    me: session,
     getProbe: vi.fn().mockResolvedValue(null),
     discover,
     saveSite: vi.fn().mockResolvedValue(site),
@@ -63,6 +63,32 @@ async function show(path: string, discover: ReturnType<typeof vi.fn>) {
   await screen.findByRole("button", { name: "открыть шаг заново" });
 }
 const limited = () => new ApiRequestError("rate_limited", 429);
+
+describe("список Яндекса опроверг права на выбранный сайт (№1206)", () => {
+  const chosen = (webmaster_rights: "ok" | "needs_confirm" | null): Me => ({ ...me, site: { ...site, webmaster_host_id: "https:ventprom.example:443", webmaster_rights } as Me["site"] });
+  const list = (verified: boolean): DiscoverResponse => ({ ...found, webmaster: { status: "ok", items: [{ ...found.webmaster.items[0], verified, selected: true }] } });
+
+  it.each(["ok", null] as const)("было %s: перечитываем проект один раз, даже если ответ прежний", async (rights) => {
+    const session = vi.fn().mockResolvedValue(chosen(rights));
+    await show("/connect?step=webmaster&guided=1", vi.fn().mockResolvedValue(list(false)), session);
+    await waitFor(() => expect(session).toHaveBeenCalledTimes(2));
+    await new Promise((r) => setTimeout(r, 50));
+    expect(session).toHaveBeenCalledTimes(2);
+  });
+
+  it("права подтверждены или отказ уже записан: лишнего запроса нет", async () => {
+    for (const [rights, verified] of [["ok", true], ["needs_confirm", false]] as const) {
+      const session = vi.fn().mockResolvedValue(chosen(rights));
+      const discover = vi.fn().mockResolvedValue(list(verified));
+      await show("/connect?step=webmaster&guided=1", discover, session);
+      await waitFor(() => expect(discover).toHaveBeenCalled());
+      await new Promise((r) => setTimeout(r, 50));
+      expect(session).toHaveBeenCalledTimes(1);
+      cleanup();
+      sessionStorage.clear();
+    }
+  });
+});
 
 describe("повторное открытие шага подключения", () => {
   it.each([

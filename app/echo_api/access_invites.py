@@ -22,7 +22,7 @@ _step = Base.metadata.tables["access_invite_provider"]
 PROVIDERS = ("yandex", "google")
 STATUSES = ("pending", "connected", "skipped", "failed", "waiting", "missing")
 # Почему шаг не удался: закрытый набор, слова для человека на странице клиента и в кабинете
-REASONS = ("denied", "scopes", "other_account", "unavailable", "too_many", "saved", "unproven")
+REASONS = ("denied", "scopes", "other_account", "unavailable", "too_many", "saved", "unproven", "disconnected")
 TTL = MAX_TTL = 7 * 86400
 STATE_TTL = 600
 STATE_PREFIX = "access_"
@@ -81,15 +81,16 @@ def issue(db, client_id, domain, actor_id, ttl=TTL):
     ident, raw, at = uuid.uuid4(), secrets.token_urlsafe(32), _now()
     db.execute(_inv.insert().values(id=ident, client_id=client_id, domain=domain_of(domain), secret_hash=_hash(raw),
                                     created_by=actor_id, created_at=at, expires_at=at + timedelta(seconds=ttl)))
-    # живой Google ссылка не заменяет (`access_providers.save`): клиента о нем не просим, чтобы не вести к отказу
-    google = db.scalar(sa.select(Connection.id).where(
-        Connection.client_id == client_id, Connection.provider == "google", Connection.status == "active"))
-    last = previous["steps"]["google"] if previous else {"status": None}
-    doubt = last["reason"] if last["status"] == "connected" else None  # предупреждение сотруднику не теряется
+    # о том, что уже работает, клиента не просим: повторный вход ничего не дает, а «только чтение» снял бы разрешение
+    # создавать недостающее, данное раньше (#1206)
+    alive = set(db.scalars(sa.select(Connection.provider).where(
+        Connection.client_id == client_id, Connection.provider.in_(PROVIDERS), Connection.status == "active")))
+    last = previous["steps"] if previous else {}
+    doubt = {p: s["reason"] for p, s in last.items() if s["status"] == "connected"}  # предупреждение не теряется
     db.execute(_step.insert(), [
         {"invite_id": ident, "client_id": client_id, "provider": p, "create_allowed": False,
-         "status": "connected" if p == "google" and google else "pending",
-         "reason": doubt if p == "google" and google else None} for p in PROVIDERS])
+         "status": "connected" if p in alive else "pending",
+         "reason": doubt.get(p) if p in alive else None} for p in PROVIDERS])
     return ident, raw
 
 
@@ -117,9 +118,16 @@ def _locked(db, invite_id, client_id):
     return row if _active(row) and _site_domain(db, row.client_id) == row.domain else None
 
 
+def login_expired(status, state_expires_at):
+    """Вход начат, но за отведенное время не завершен. Сама ссылка при этом действует."""
+    return status == "waiting" and state_expires_at is not None and state_expires_at <= _now()
+
+
 def _steps(db, invite_id):
-    return {r.provider: {"status": r.status, "reason": r.reason} for r in db.execute(
-        sa.select(_step.c.provider, _step.c.status, _step.c.reason).where(_step.c.invite_id == invite_id))}
+    return {r.provider: {"status": r.status,
+                         "reason": "expired" if login_expired(r.status, r.state_expires_at) else r.reason}
+            for r in db.execute(sa.select(_step.c.provider, _step.c.status, _step.c.reason, _step.c.state_expires_at)
+                                .where(_step.c.invite_id == invite_id))}
 
 
 def lookup(db, raw_secret):
@@ -142,10 +150,11 @@ def _opened(db, row):
             "created_by": row.created_by, "steps": _steps(db, row.id)}
 
 
-def begin(db, raw_secret, provider, browser_secret, create_allowed=False, counter=False):
+def begin(db, raw_secret, provider, browser_secret, create_allowed=False, counter=False, again=False):
     """Создать одноразовый state для браузера. Новый старт заменяет предыдущий. create_allowed: человек разрешил
     создать в своем аккаунте недостающее для этого сайта (текст согласия на странице, `access_page`). counter: просим
-    право на счетчик. Отметка внутри state: в базе хеш всей строки, подменить отметку нельзя."""
+    право на счетчик. Отметка внутри state: в базе хеш всей строки, подменить отметку нельзя.
+    again: шаг уже был завершен, но доступ потерян или клиент добавляет разрешение; решает маршрут."""
     _provider(provider)
     if not isinstance(browser_secret, str) or not 1 <= len(browser_secret) <= 256:
         raise ValueError("Нет привязки браузера")
@@ -155,7 +164,7 @@ def begin(db, raw_secret, provider, browser_secret, create_allowed=False, counte
         return None
     raw = STATE_PREFIX + secrets.token_urlsafe(32) + (COUNTER_MARK if counter else "")
     changed = db.execute(_step.update().where(
-        _step.c.invite_id == row.id, _step.c.provider == provider, _step.c.status != "connected")
+        _step.c.invite_id == row.id, _step.c.provider == provider, sa.true() if again else _step.c.status != "connected")
                .values(status="waiting", reason=None, create_allowed=bool(create_allowed), state_hash=_hash(raw),
                        browser_hash=_hash(browser_secret),
                        state_expires_at=min(row.expires_at, _now() + timedelta(seconds=STATE_TTL)))).rowcount
@@ -181,11 +190,13 @@ def claim(db, raw_state, provider, browser_secret):
         _step.c.invite_id == row.id, _step.c.provider == provider,
         _step.c.state_hash == digest, _step.c.browser_hash == _hash(browser_secret),
         _step.c.state_expires_at > _now(), _step.c.status == "waiting"
-    ).values(state_hash=None, browser_hash=None, state_expires_at=None).returning(_step.c.create_allowed)).one_or_none()
+    ).values(state_hash=None, browser_hash=None).returning(  # срок остается: оборвавшийся вход не «ждет» вечно
+        _step.c.create_allowed, _step.c.state_expires_at)).one_or_none()
     if done is None:
         return None
     return {"id": row.id, "client_id": row.client_id, "domain": row.domain, "actor_id": row.created_by,
-            "create_allowed": done.create_allowed, "counter": raw_state.endswith(COUNTER_MARK)}
+            "create_allowed": done.create_allowed, "counter": raw_state.endswith(COUNTER_MARK),
+            "began_at": done.state_expires_at - timedelta(seconds=STATE_TTL)}
 
 
 def confirm(db, invite_id, client_id):
@@ -212,10 +223,12 @@ def skip(db, raw_secret, provider):
 
 
 def statuses(db, client_id):
-    """Последнее приглашение клиента, включая истекшее или отозванное. None: ссылок не было."""
+    """Последнее приглашение клиента, включая истекшее или отозванное. None: ссылок не было.
+    ended: почему ссылка больше не действует (revoked, expired); None, если действует или сменился домен."""
     row = db.execute(sa.select(_inv).where(_inv.c.client_id == client_id)
                      .order_by(_inv.c.created_at.desc()).limit(1)).one_or_none()
     if row is None:
         return None
     return {"active": _active(row) and _site_domain(db, client_id) == row.domain, "domain": row.domain,
+            "ended": "revoked" if row.revoked_at is not None else "expired" if row.expires_at <= _now() else None,
             "expires_at": row.expires_at, "steps": _steps(db, row.id)}

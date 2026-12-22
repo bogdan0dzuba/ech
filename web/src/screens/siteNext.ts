@@ -20,6 +20,14 @@ const LINK_ANSWER: Record<string, string> = {
   missing: "В Яндексе клиента нет этого сайта",
 };
 
+/** Ссылка клиенту действует: что по ней уже было. Коды: sites_overview._LINK_OPEN. */
+const LINK_WAIT: Record<string, string> = {
+  pending: "Ссылка создана, клиент по ней еще не входил",
+  opened: "Клиент открыл ссылку, но Яндекс еще не подключил",
+  waiting: "Клиент начал вход в Яндекс, ждем доступ",
+  expired: "Клиент начал вход в Яндекс и не закончил: попросите войти еще раз по той же ссылке",
+};
+
 /** Почему согласованная статья не выходит: коды очереди (client_progress.QUEUE_STOP) и работа публикатора. */
 const QUEUE_STOP: Record<string, string> = {
   no_publication: "Согласованная статья не встала в очередь",
@@ -63,7 +71,11 @@ export function siteStep(site: SiteSummary, project: Project, me: Me): SiteStep 
       text: staff ? "Публикация статьи не прошла" : "Публикация статьи задержалась, мы разбираемся",
       action: inAdmin(me, "clients", "Разобрать", "/admin/attention"),
     }),
-    wait_access: () => ({ text: "Ссылка отправлена, ждем доступ к Яндексу", action: { label: "Карточка ссылки", to: ACCESS_INVITE_PATH } }),
+    // отправил ли сотрудник ссылку, сервер не знает: говорим только «создана» (№1206)
+    wait_access: () => ({
+      text: LINK_WAIT[reason && Object.hasOwn(LINK_WAIT, reason) ? reason : "pending"],
+      action: { label: !reason || reason === "pending" ? "Передать клиенту" : "Карточка ссылки", to: ACCESS_INVITE_PATH },
+    }),
     ask_access: () => staff
       ? { text: (reason && LINK_ANSWER[reason]) ?? "Нет доступа к Яндексу", action: { label: "Запросить доступы", to: ACCESS_INVITE_PATH } }
       : { text: "Яндекс не подключен", action: { label: "Подключить", to: METRIKA } },

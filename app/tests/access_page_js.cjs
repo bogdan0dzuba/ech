@@ -6,7 +6,7 @@ const vm = require('node:vm');
 const source = fs.readFileSync(process.argv[2], 'utf8');
 
 function setup(hash, {storage = {}, replies = [], agent = 'Mozilla/5.0', noStorage = false, noClipboard = false, search = ''} = {}) {
-  const calls = [], visits = [], replaced = [], copied = [], timers = [];
+  const calls = [], visits = [], replaced = [], copied = [], timers = [], heard = {};
   class Element {
     constructor(tag) { this.tag = tag; this.children = []; this.hidden = true; }
     append(child) { this.children.push(child); }
@@ -18,7 +18,8 @@ function setup(hash, {storage = {}, replies = [], agent = 'Mozilla/5.0', noStora
   const document = {
     getElementById: id => elements[id],
     createElement: tag => new Element(tag),
-    querySelectorAll: () => []
+    querySelectorAll: () => [],
+    addEventListener: (name, run) => { heard[name] = run; }
   };
   const sessionStorage = {
     getItem: key => storage[key],
@@ -41,7 +42,8 @@ function setup(hash, {storage = {}, replies = [], agent = 'Mozilla/5.0', noStora
     setTimeout: run => timers.push(run), clearTimeout: id => { timers[id - 1] = null; }});
   const card = index => elements.cards.children[index];
   return {
-    storage, calls, visits, replaced, copied, elements, card,
+    storage, calls, visits, replaced, copied, elements, card, document,
+    back: () => heard.visibilitychange(),
     tick: async () => { const run = timers.filter(Boolean).at(-1); timers.length = 0; if (run) await run(); return Boolean(run); },
     text: index => card(index).children.map(c => c.textContent).join(' | '),
     press: (index, label) => card(index).children.find(c => c.tag === 'button' && c.textContent === label).onclick()
@@ -334,5 +336,77 @@ const CREATE = 'Подключить и добавить сайт в Вебма�
   assert.match(dns.elements.done.textContent, /Осталось добавить запись домена:/);
   await button(last(dns), 'Скопировать задание с записью').onclick();
   assert.match(dns.copied[1], /blog\.example\.org[^]*Тип: CNAME\nИмя: blog \(полное blog\.example\.org\)\nЗначение: x\.b\.echo-ai\.tech$/);
+  // ---- раунд 6 (№1206) ----
+  const buttons = item => { const all = n => [n, ...n.children.flatMap(all)]; return all(item).filter(n => n.tag === 'button').map(n => n.textContent); };
+  // доступ пропал: не «Готово», вернуть можно той же ссылкой, пропускать нечего
+  const lost = setup('#secret', {replies: [{...both, yandex:step('lost'), google:step('lost')}]});
+  await settle();
+  assert.equal(lost.elements.done.hidden, true);
+  for (const index of [0, 1]) {
+    assert.match(lost.text(index), /Доступ перестал работать.*больше не принимает/);
+    assert.equal(buttons(lost.card(index)).includes('Пропустить'), false);
+    assert.ok(buttons(lost.card(index)).length);
+  }
+  // отключили в кабинете: кнопок нет, «Готово» нет, следующий шаг назван
+  const switched = setup('#secret', {replies: [{...both, yandex:step('off')}]});
+  await settle();
+  assert.match(switched.text(0), /Отключено.*попросите новую ссылку/);
+  assert.deepEqual(buttons(switched.card(0)), []);
+  assert.equal(switched.elements.done.hidden, true);
+  // Яндекс уже работает: подключать заново не просим, расширение отдельной кнопкой с согласием
+  const working = setup('#secret', {replies: [{...status, yandex:step('connected'), yandex_extend:true, counter_offered:true}, {url:'https://oauth.yandex.ru/authorize'}]});
+  await settle();
+  assert.deepEqual(buttons(working.card(0)), ['Разрешить и войти']);
+  assert.match(working.card(0).children.find(c => c.tag === 'details').children[1].textContent, /только читаем.*счетчик Метрики/);
+  await button(working.card(0), 'Разрешить и войти').onclick();
+  assert.deepEqual(working.calls[1], ['/access-link/start', {token:'secret', provider:'yandex', create:true, counter:true}]);
+  // отказ от расширения работающий доступ не портит
+  const kept = setup('#secret', {replies: [{...both, yandex:{...step('connected'), tried:'denied'}}]});
+  await settle();
+  assert.match(kept.text(0), /Подключено.*Прежний доступ работает.*Доступ не подтвержден/);
+  assert.equal(kept.elements.done.hidden, false);
+  // шаг закончили в другом браузере: экран остается, шаги перечитаны, причина названа
+  for (const [label, path] of [['Подключить Google', 'start'], ['Пропустить', 'skip']]) {
+    const old = setup('#secret', {replies: [status, {error:'step_done'}, {...status, google:step('connected')}]});
+    await settle();
+    await old.press(1, label);
+    assert.deepEqual(old.calls.map(c => c[0]), ['/access-link/status', '/access-link/' + path, '/access-link/status']);
+    assert.equal(old.elements.content.hidden, false);
+    assert.equal(old.text(1), 'Google | Подключено');
+    assert.match(old.elements.notice.textContent, /Этот шаг уже завершен\. Ссылка действует/);
+  }
+  // вернулись на вкладку: состояние перечитано; без перемен и во время скрытой вкладки экран не трогаем
+  const tab = setup('#secret', {replies: [status, half, half, 410]});
+  await settle();
+  tab.document.hidden = true; await tab.back(); await settle();
+  assert.equal(tab.calls.length, 1);
+  tab.document.hidden = false; await tab.back(); await settle();
+  assert.equal(tab.text(0), 'Яндекс | Подключено');
+  const drawn = tab.card(0);
+  await tab.back(); await settle();
+  assert.equal(tab.card(0), drawn);
+  await tab.back(); await settle();
+  assert.match(tab.elements.notice.textContent, /Ссылка больше не действует/);
+  assert.equal(tab.elements.content.hidden, true);
+  // вход не завершен: сказано что делать; просрочен: названа причина
+  for (const [reason, words] of [[null, /Вход начат, но не завершен/], ['expired', /Вход не завершился.*10 минут.*Ссылка действует/]]) {
+    const wait = setup('#secret', {replies: [{...status, yandex:step('waiting', reason)}]});
+    await settle();
+    assert.match(wait.text(0), words);
+  }
+  // вход вернулся не туда: об этом сказано, адрес очищен; шаг тем временем закончен: молчим
+  const strayed = setup('', {search:'?login=yandex', storage: {echo_access_token:'secret'}, replies: [{...status, yandex:step('waiting')}]});
+  await settle(); await settle();
+  assert.match(strayed.elements.notice.textContent, /Яндекс/);
+  assert.deepEqual(strayed.replaced, ['/access-link']);
+  const settled = setup('', {search:'?login=yandex', storage: {echo_access_token:'secret'}, replies: [half]});
+  await settle(); await settle();
+  assert.equal(settled.elements.notice.textContent, '');
+  // анонсы выключены: страница их не обещает
+  for (const [autopost, words] of [[true, /будут выходить сами/], [false, /сейчас выключены, сами они выходить не будут/]]) {
+    const channel = setup('#secret', {replies: [{...ready, telegram:{status:'connected', channel:'kuhni', channel_title:'Кухни', autopost}}]});
+    await settle();
+    assert.match(channel.text(2), words);
+  }
   console.log('Переходы страницы проверены');
 })().catch(error => { console.error(error); process.exitCode = 1; });

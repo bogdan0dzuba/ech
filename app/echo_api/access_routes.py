@@ -94,22 +94,29 @@ def _lock_actor(db, cur):
 
 
 def _status(db, cur, domain):
-    """Состояние для сотрудника. `lost`: по ссылке подключали, а доступ больше не работает (клиент отозвал права или
-    сервис отключили): нужна новая ссылка."""
+    """Состояние для сотрудника. `lost`: по ссылке подключали, а доступ больше не работает: клиент отозвал права (вернуть
+    можно и по той же ссылке) или сервис отключили в кабинете (причина `disconnected`, нужна новая ссылка). Ссылка
+    кончилась (`ended`): незавершенные шаги это «не подключено», клиента по ним никто не ждет."""
     last, site = invites.statuses(db, cur.client.id), _site(db, cur.client.id)
     if last is None or last["domain"] != domain:
-        last = {"active": False, "expires_at": None, "steps": {}}
-    out = {"active": last["active"], "domain": domain, "expires_at": last["expires_at"], "reasons": {}}
+        last = {"active": False, "ended": None, "expires_at": None, "steps": {}}
+    out = {"active": last["active"], "ended": last["ended"], "domain": domain, "expires_at": last["expires_at"],
+           "reasons": {}}
     for provider in invites.PROVIDERS:
         step = last["steps"].get(provider, {"status": "missing" if not last["active"] else "pending", "reason": None})
         conn = connections.get(db, cur.client.id, provider=provider)
         state = step["status"]
+        busy = ("waiting", "failed", "missing") if last["active"] else ("failed", "missing")
         if conn is not None and conn.status == "active":
             state = "connected"
-        elif state == "connected" or (conn is not None and conn.status == "needs_action" and conn.delegated_domain
-                                      and state not in ("waiting", "failed", "missing")):
+        elif state == "connected" or step["reason"] == "disconnected" or (
+                conn is not None and conn.status == "needs_action" and conn.delegated_domain and state not in busy):
             state = "lost"
+        elif not last["active"] and state in ("pending", "waiting"):
+            state = "missing"
         reason = step["reason"] if state == step["status"] else None
+        if state == "lost" and _disconnected(conn):
+            reason = "disconnected"
         if provider == "yandex" and state == "connected":
             reason = "unproven" if access_providers.unproven(db, conn, site) else None  # сайт могли уже добавить
         elif state == "connected" and not conn.delegated_domain:
@@ -175,11 +182,49 @@ def revoke(body: Target, cur: Current = Depends(_project), db=Depends(get_db)):
     return _status(db, cur, domain)
 
 
-def _view(db, token):
+def _disconnected(conn):
+    """Сервис отключили в кабинете, а не потеряли доступ: само такое подключение не возобновляется."""
+    return conn is None or conn.status == "revoked"
+
+
+def _step(db, client_id, provider, step):
+    """Шаг для страницы клиента по настоящему состоянию доступа, а не по отметке ссылки. connected: доступ работает,
+    кто бы его ни дал (`tried`: почему не удалась последняя попытка его изменить); lost: права пропали, клиент может
+    вернуть их здесь же; off: сервис отключили в кабинете, нужна новая ссылка."""
+    conn = connections.get(db, client_id, provider=provider)
+    if conn is not None and conn.status == "active":
+        tried = step["reason"] if step["status"] == "failed" else None
+        return {"status": "connected", "reason": step["reason"] if step["status"] == "connected" else None,
+                **({"tried": tried} if tried else {})}
+    if step["status"] == "connected" or step["reason"] == "disconnected":
+        return {"status": "off" if _disconnected(conn) else "lost", "reason": None}
+    return step
+
+
+def _extendable(db, client_id):
+    """Доступ к Яндексу дан по ссылке только на чтение, а сайту не хватает того, что мы создали бы с разрешения."""
+    conn, site = connections.get(db, client_id), _site(db, client_id)
+    if conn is None or conn.status != "active" or not conn.delegated_domain or site is None:
+        return False
+    if conn.write_consent_at is None and (site.webmaster_host_id is None
+                                          or site.wm_state in ("NONE", "VERIFICATION_FAILED")):
+        return True
+    return (y.write_enabled() and site.metrika_counter_id is None
+            and (conn.write_consent_at is None or y.WRITE_SCOPE not in (conn.scopes or "").split()))
+
+
+def _opened(db, token):
     data = invites.lookup(db, token)
     if not data:
         raise HTTPException(410, "invalid_link")
-    return {"domain": data["domain"], **data["steps"], "google_available": google_oauth.configured(),
+    return data
+
+
+def _view(db, token):
+    data = _opened(db, token)
+    steps = {p: _step(db, data["client_id"], p, s) for p, s in data["steps"].items()}
+    return {"domain": data["domain"], **steps, "yandex_extend": _extendable(db, data["client_id"]),
+            "google_available": google_oauth.configured(),
             "counter_offered": y.write_enabled(), "telegram": access_telegram.page_state(db, data["client_id"]),
             "site": access_site.page_state(db, data["client_id"])}
 
@@ -189,8 +234,18 @@ def public_status(body: Secret, db=Depends(get_db)):
     return _view(db, body.token)
 
 
+def _refuse_done(step):
+    """Шаг завершили раньше, например в другом браузере: ссылка при этом действует, страница перечитает шаги."""
+    if step["status"] == "connected":
+        raise HTTPException(409, "step_done")
+    if step["status"] == "off":
+        raise HTTPException(409, "disconnected")
+
+
 @router.post("/access-link/skip")
 def skip(body: Step, db=Depends(get_db)):
+    data = _opened(db, body.token)
+    _refuse_done(_step(db, data["client_id"], body.provider, data["steps"][body.provider]))
     if not invites.skip(db, body.token, body.provider):
         raise HTTPException(410, "invalid_link")
     db.commit()
@@ -206,7 +261,12 @@ def start(body: Start, db=Depends(get_db)):
     browser = secrets.token_urlsafe(32)
     create = body.create and body.provider == "yandex"
     counter = create and body.counter and y.write_enabled()
-    state = invites.begin(db, body.token, body.provider, browser, create, counter)
+    data = _opened(db, body.token)
+    now_ = _step(db, data["client_id"], body.provider, data["steps"][body.provider])
+    if not (create and now_["status"] == "connected" and _extendable(db, data["client_id"])):
+        _refuse_done(now_)
+    state = invites.begin(db, body.token, body.provider, browser, create, counter,
+                          again=now_["status"] in ("connected", "lost"))
     if not state:
         raise HTTPException(410, "invalid_link")
     try:
@@ -234,6 +294,8 @@ def _save(db, data, provider, found):
     if user is None or user.disabled_at is not None or member is None or service_hold.is_held(db, cid):
         return None
     conn = connections.get(db, cid, lock=True, provider=provider)
+    if conn is not None and conn.status == "revoked" and conn.revoked_at and conn.revoked_at > data["began_at"]:
+        raise access_providers.AccessError("disconnected")  # отключили, пока клиент входил: сами не возобновляем
     site = db.scalar(select(Site).where(Site.client_id == cid).with_for_update()
                      .execution_options(populate_existing=True))
     return access_providers.save(db, provider, found, cid, user, conn, site, data["create_allowed"])
@@ -246,7 +308,8 @@ def callback(request, db, provider, gateway, api, collector, deps, resume=None):
     query = request.query_params
     data = invites.claim(db, query.get("state", ""), provider, request.cookies.get(_cookie(provider), ""))
     db.commit()  # state погашен насовсем; дальше вызовы сервиса, строки базы не держим
-    if not data:
+    if not data:  # вход устарел или начат в другом браузере: страница объяснит, что ссылка действует и вход повторяют
+        response.headers["location"] = "/access-link?login=" + provider
         return response
     response.delete_cookie(_cookie(provider), secure=True, httponly=True, samesite="lax")
     result, reason, code = "failed", None, query.get("code")

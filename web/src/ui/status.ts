@@ -1,4 +1,5 @@
 import type { ArticleStatus, ArticleSummary, ConnectionStatus, PublishTarget } from "../api/types";
+import { platformOf } from "../found";
 import type { Tone } from "./kit";
 
 export const CONNECTION_STATUS: Record<ConnectionStatus, { label: string; tone?: Tone }> = {

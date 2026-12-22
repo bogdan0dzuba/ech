@@ -171,7 +171,8 @@ def test_overview_lists_only_memberships_with_state(web, db):
     row = got[str(ready)]
     assert row["services"] == {"yandex": "act", "google": "act", "site": "off", "telegram": "on", "vk": "off"}
     assert row["next"]["code"] == "pick_host" and row["articles"] == {"published": 0, "in_review": 0}
-    assert got[str(asked)]["group"] == "wait" and got[str(asked)]["next"] == {"code": "wait_access", "who": "client"}
+    assert got[str(asked)]["group"] == "wait" and got[str(asked)]["next"] == {
+        "code": "wait_access", "who": "client", "reason": "waiting"}
     # ни адреса доступа, ни имен ресурсов в ответе нет
     assert set(row) == {"id", "group", "next", "services", "articles", "package", "visits", "report"}
     assert row["package"] is None and row["visits"] is None
@@ -715,6 +716,28 @@ def test_member_does_not_see_the_start_date(web, db, monkeypatch):
     assert row()["next"] == {"code": "no_access", "who": "team"} and row()["package"] is None
     monkeypatch.setattr(so.work_access, "project_state", lambda *_: "enabled")
     assert row()["next"]["code"] == "review_articles" and row()["package"] is not None
+
+
+def test_link_state_separates_created_from_opened(web, db):
+    """№1206: пока клиент не входил, мы знаем только, что ссылка создана, и не пишем «отправлена»."""
+    user, _ = me(web, db)
+    db.get(AppUser, user).platform_role = "admin"
+    late, p = now() - timedelta(minutes=1), access_invite_provider
+    cases = {"pending": {}, "opened": {"google": ("waiting", None)}, "waiting": {"yandex": ("waiting", None)},
+             "expired": {"yandex": ("waiting", late)}}
+    ids = {}
+    for want, steps in cases.items():
+        cid = ids[want] = make(db, url=f"https://{want}.example.test")
+        join(db, user, cid, "member")
+        link(db, cid, want + ".example.test")
+        invite = db.scalar(select(access_invite.c.id).where(access_invite.c.client_id == cid))
+        for provider, (status, until) in steps.items():
+            db.execute(insert(p).values(invite_id=invite, client_id=cid, provider=provider, status=status,
+                                        state_expires_at=until))
+    db.commit()
+    got = by_id(web)
+    for want, cid in ids.items():
+        assert got[str(cid)]["next"] == {"code": "wait_access", "who": "client", "reason": want}
 
 
 def test_client_connects_yandex_himself_even_with_a_link(web, db):

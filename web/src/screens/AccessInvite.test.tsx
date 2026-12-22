@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
-import AccessInvite, { invitationMessage, senderLine, siteDomain, stateText } from "./AccessInvite";
+import AccessInvite, { invitationMessage, endedText, senderLine, siteDomain, stateText } from "./AccessInvite";
 import { onSetupChanged, setupChanged } from "../siteSetup";
 import { setActiveProject } from "../api/project";
 import { ApiRequestError } from "../api/types";
@@ -43,6 +43,26 @@ describe("«Запросить доступы» (Issue #1206)", () => {
     expect(siteDomain("javascript:alert(1)")).toBeNull();
     expect(siteDomain("https://user@example.com")).toBeNull();
     expect(invitationMessage("Это Дарья из Echo AI.", "example.com", issued.url)).toContain(issued.url);
+  });
+
+  it("ссылка кончилась: причина названа, клиента не ждем, подключенное видно (№1206)", async () => {
+    mocks.api.getAccessLink.mockResolvedValue({ ...empty, ended: "expired", yandex: "connected", expires_at: "2026-01-01T00:00:00Z" });
+    draw();
+    await screen.findByText(/^Срок ссылки истек, клиент по ней ничего подключить не может/);
+    screen.getByText("Яндекс: подключено");
+    expect(document.body.textContent).not.toMatch(/ждем клиента|открыл страницу входа/);
+    expect(endedText({ ...empty, ended: "revoked" })).toMatch(/^Ссылка отозвана/);
+    expect(endedText({ ...empty, ended: null })).toBeNull();
+    expect(endedText({ ...issued, ended: null })).toBeNull();
+  });
+
+  it("незаконченный вход и потерянный доступ: что попросить у клиента (№1206)", () => {
+    const say = (yandex: "waiting" | "lost", reason: "expired" | "disconnected" | null, active = true) => stateText({ ...issued, active, yandex, reasons: { yandex: reason, google: null } }, "yandex");
+    expect(say("waiting", null)).toBe("клиент открыл страницу входа");
+    expect(say("waiting", "expired")).toMatch(/начал вход и не закончил.*ту же ссылку/);
+    expect(say("lost", null)).toMatch(/по той же ссылке/);
+    expect(say("lost", null, false)).toMatch(/отправьте новую ссылку/);
+    expect(say("lost", "disconnected")).toMatch(/отключен в кабинете.*отправьте новую/);
   });
 
   it("сообщение называет отправителя: имя, а не логин или начало почты", () => {
@@ -199,7 +219,7 @@ describe("«Запросить доступы» (Issue #1206)", () => {
     expect(stateText({ ...issued, yandex: "missing" }, "yandex")).toBe("не подключено: в аккаунте клиента этого сайта нет");
     expect(stateText({ ...issued, yandex: "connected", reasons: { yandex: "unproven", google: null } }, "yandex")).toContain("убедитесь, что это аккаунт клиента");
     expect(stateText({ ...issued, google: "missing", reasons: { yandex: null, google: "saved" } }, "google")).toContain("отключите Google в «Настройках»");
-    expect(stateText({ ...failed, yandex: "lost" }, "yandex")).toContain("отправьте новую ссылку");
+    expect(stateText({ ...failed, yandex: "lost" }, "yandex")).toMatch(/^доступ перестал работать.*по той же ссылке/);
     expect(stateText({ ...issued, yandex: "unknown" as never }, "yandex")).toBe("нет данных");
   });
 

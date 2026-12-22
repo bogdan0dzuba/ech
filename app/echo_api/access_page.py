@@ -92,7 +92,7 @@ a { color: #2358b8 }
      'пропустите этот шаг.'}
  };
  const labels = {connected:'Подключено', skipped:'Пропущено', failed:'Не подключилось',
-   missing:'В этом аккаунте сайта нет'};
+   missing:'В этом аккаунте сайта нет', lost:'Доступ перестал работать', off:'Отключено'};
  const reasons = {
    denied:'Доступ не подтвержден. Если это случайность, попробуйте еще раз.',
    scopes:'Доступ дан не полностью. Попробуйте еще раз и оставьте все отметки.',
@@ -102,7 +102,9 @@ a { color: #2358b8 }
      'тому, кто прислал ссылку.',
    saved:'Раньше сайт был подключен через другой аккаунт. Войдите в него. Если его больше нет, напишите тому, кто ' +
      'прислал ссылку.',
-   unproven:''
+   unproven:'',
+   expired:'Вход не завершился. Нажмите кнопку еще раз и не меняйте браузер: на вход есть 10 минут. Ссылка действует.',
+   disconnected:'Сервис отключили, пока вы входили. Если он нужен, попросите новую ссылку у того, кто ее прислал.'
  };
  async function request(path, data, known = texts) {
    const response = await fetch('/access-link/' + path, {
@@ -132,7 +134,15 @@ a { color: #2358b8 }
    add(item, 'summary', title);
    return item;
  };
- const connect = (id, create) => run(async () => {
+ // шаг тем временем завершили в другом браузере или отключили в кабинете: ссылка действует, показываем, как стало
+ const stepRun = action => run(async () => {
+   try { await action(); }
+   catch (error) {
+     if (['step_done', 'disconnected'].includes(error.message)) show(await request('status', {token}));
+     throw error;
+   }
+ });
+ const connect = (id, create) => stepRun(async () => {
    try { sessionStorage.setItem(key, token); } catch (_) { throw new Error('storage'); }
    const result = await request('start', {token, provider:id, create, counter: create && counter});
    const url = new URL(result.url);
@@ -192,7 +202,9 @@ a { color: #2358b8 }
    add(card, 'h2', 'Telegram-канал');
    if (tgStatus === 'connected') {
      add(card, 'p', 'Подключено', 'status');
-     add(card, 'p', 'Канал ' + tgName(tg) + ': анонсы новых статей будут выходить сами. Пост с кодом можно удалить.');
+     add(card, 'p', 'Канал ' + tgName(tg) + ' подключен. ' + (tg.autopost === false
+       ? 'Автоматические анонсы сейчас выключены, сами они выходить не будут. '
+       : 'Анонсы новых статей будут выходить сами. ') + 'Пост с кодом можно удалить.');
      return {open:false, connected:true};
    }
    if (tgStatus === 'found') {
@@ -374,16 +386,33 @@ a { color: #2358b8 }
    by('domain').textContent = data.domain;
    counter = data.counter_offered === true;
    const cards = by('cards'); cards.replaceChildren();
-   let open = 0, connected = 0, later = [], checking = false;
+   let open = 0, connected = 0, later = [], checking = false, off = false;
    for (const [id, service] of Object.entries(services)) {
      if (id === 'google' && !data.google_available) continue;
-     const {status, reason} = data[id];
+     const {status, reason, tried} = data[id];
      const card = document.createElement('section'); card.className = 'card';
      add(card, 'h2', service.name);
      if (labels[status]) add(card, 'p', labels[status], 'status');
-     if (status === 'connected') connected += 1;
-     else {
+     if (status === 'connected') {
+       connected += 1;
+       if (tried) add(card, 'p', 'Прежний доступ работает, последняя попытка его не изменила. ' + (reasons[tried] || ''));
+       if (id === 'yandex' && data.yandex_extend === true) {
+         const more = fold(card, 'Разрешить добавить недостающее');
+         add(more, 'p', 'Сейчас мы только читаем данные. По вашему желанию можем добавить ' + (counter
+           ? 'недостающее для этого сайта: счетчик Метрики или сайт в Вебмастер. '
+           : 'этот сайт в ваш Вебмастер. ') + 'Войдите в тот же аккаунт Яндекса. Другие сайты и счетчики мы не меняем.');
+         add(more, 'button', 'Разрешить и войти', 'secondary').onclick = () => connect(id, true);
+       }
+     } else if (status === 'off') {
+       off = true;
+       add(card, 'p', 'Этот сервис отключили в нашем кабинете. Если он снова нужен, попросите новую ссылку у того, кто ' +
+         'прислал эту.');
+     } else {
        if (status !== 'skipped') open += 1;
+       if (status === 'lost') add(card, 'p', 'Раньше доступ был, но ' + service.name + ' его больше не принимает. ' +
+         'Подключите сервис еще раз, лучше тем же аккаунтом.');
+       if (status === 'waiting') add(card, 'p', reason === 'expired' ? reasons.expired
+         : 'Вход начат, но не завершен. Если окно входа закрылось, нажмите кнопку еще раз.');
        if (status === 'failed' && reasons[reason]) add(card, 'p', reasons[reason]);
        if (status === 'missing' && reasons[reason]) add(card, 'p', reasons[reason]);
        else if (status === 'missing') add(card, 'p', id === 'yandex'
@@ -416,9 +445,9 @@ a { color: #2358b8 }
            'Сомневаетесь: пропустите шаг.', 'muted');
          add(card, 'button', 'Подключить ' + service.name).onclick = () => connect(id, false);
        }
-       if (status !== 'skipped') {
+       if (!['skipped', 'lost'].includes(status)) {
          add(card, 'button', 'Пропустить', 'secondary').onclick =
-           () => run(async () => show(await request('skip', {token, provider:id})));
+           () => stepRun(async () => show(await request('skip', {token, provider:id})));
        }
      }
      cards.append(card);
@@ -439,7 +468,7 @@ a { color: #2358b8 }
    by('done').textContent = checking ? 'Доступ получен, проверяем сайт. ' + rest + 'Если понадобится код, он ' +
      'появится здесь и у того, кто прислал ссылку.' : rest ? 'От вас здесь больше ничего не нужно. ' + rest +
      'Страницу можно закрыть.' : 'Готово. Страницу можно закрыть, дальше все сделаем мы.';
-   by('done').hidden = open > 0 || !connected;
+   by('done').hidden = open > 0 || off || !connected; // отключенный сервис это не «готово»
    by('content').hidden = false; notice('');
  }
  const texts = {
@@ -449,6 +478,8 @@ a { color: #2358b8 }
    busy:'Сейчас много проверок. Повторите через 10 секунд.',
    network:'Telegram не отвечает. Повторите позже.',
    bot_unavailable:'Бот Echo AI сейчас недоступен. Повторите позже.',
+   step_done:'Этот шаг уже завершен. Ссылка действует, ниже то, что осталось.',
+   disconnected:'Этот сервис отключили. Если он снова нужен, попросите новую ссылку.',
    service_hold:'Подключить канал сейчас нельзя. Напишите тому, кто прислал ссылку.',
    already_connected:'Канал уже подключен. Чтобы сменить его, напишите тому, кто прислал ссылку.',
    code_expired:'Код устарел. Получите новый.',
@@ -501,13 +532,30 @@ a { color: #2358b8 }
  const refresh = () => run(async () => show(await request('status', {token})));
  // «Назад» из Яндекса или Google показывает сохраненную страницу: обновляем состояние
  window.addEventListener('pageshow', event => { if (event.persisted && token) refresh(); });
+ // вернулись на вкладку: за это время шаг могли завершить в другом браузере, а ссылку отозвать
+ document.addEventListener('visibilitychange', async () => {
+   if (document.hidden || !token || !last || busy) return;
+   const before = last;
+   let gone = false; // остальные сбои не показываем: на экране прежнее состояние
+   const data = await request('status', {token}).catch(error => { gone = error.message === 'gone'; });
+   if (busy || last !== before) return;
+   if (gone) return refuse('gone');
+   if (data && JSON.stringify(data) !== JSON.stringify(before)) { const text = by('notice').textContent; show(data); notice(text); }
+ });
  window.addEventListener('hashchange', () => location.reload());
- const back = new URLSearchParams(location.search).get('site'); // возврат из WordPress: только код результата
- if (back) history.replaceState(null, '', location.pathname + location.hash);
+ const query = new URLSearchParams(location.search);
+ const back = query.get('site'); // возврат из WordPress: только код результата
+ // вход, который сервер не принял: устарел, начат в другом браузере или в другой вкладке. Ссылка при этом действует
+ const login = Object.hasOwn(services, query.get('login') || '') ? query.get('login') : '';
+ if (back || login) history.replaceState(null, '', location.pathname + location.hash);
  if (token) refresh().then(() => {
    if (back && back !== 'ok' && last) notice(Object.hasOwn(siteTexts, back) ? siteTexts[back] : siteTexts.failed);
+   if (login && last && ['pending', 'waiting', 'failed', 'lost'].includes(last[login].status)) notice('Вход в ' +
+     services[login].name + ' не завершился: прошло больше 10 минут или его начали в другом окне или браузере. ' +
+     'Нажмите кнопку на этой странице еще раз, ссылка действует.');
  });
- else notice('Откройте ссылку из сообщения еще раз. Если она не открывается, попросите новую.');
+ else notice(login ? 'Вход не завершился: его начали в другом браузере или окне. Откройте ссылку из сообщения еще раз и ' +
+   'пройдите вход в том же браузере, ссылка действует.' :'Откройте ссылку из сообщения еще раз. Если она не открывается, попросите новую.');
 })();
 </script></body></html>""".replace("NONCE", nonce).replace("TGVERSION", tg_channel.CONSENT_VERSION).replace(
         "TGCONSENT", access_telegram.CONSENT_TEXT)

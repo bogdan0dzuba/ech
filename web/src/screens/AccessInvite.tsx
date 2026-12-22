@@ -45,6 +45,8 @@ const REASON: Record<AccessLinkReason, string> = {
   unavailable: "сервис не ответил, клиенту нужно попробовать еще раз",
   too_many: "в аккаунте клиента очень много сайтов, этот среди них не нашелся. Попросите войти в аккаунт, где он есть",
   saved: "сайт был подключен через другой аккаунт, а у этого прав на сайт не видно. Попросите клиента войти в прежний аккаунт",
+  expired: "клиент начал вход и не закончил. Попросите открыть ту же ссылку и войти еще раз",
+  disconnected: "сервис отключен в кабинете, по прежней ссылке он не вернется. Если он нужен, отправьте новую",
   unproven: "прав на этот сайт у аккаунта не видно. Прежде чем добавлять сайт в Вебмастер, убедитесь, что это аккаунт клиента",
 };
 
@@ -58,10 +60,19 @@ const CONFIRM = {
 export function stateText(data: AccessLink, service: "yandex" | "google"): string {
   const reason = data.reasons?.[service];
   const label = LABEL[data[service]] ?? "нет данных";
+  if (reason === "expired" || reason === "disconnected") return REASON[reason];
+  // права пропали, а ссылка действует: клиент вернет доступ по ней же
+  if (data[service] === "lost" && data.active) return "доступ перестал работать. Попросите клиента войти еще раз по той же ссылке или отправьте новую";
   if (service === "google" && reason === "saved") return `${label}: ${REASON.saved}. Если его больше нет, отключите Google в «Настройках» и отправьте новую ссылку`;
   if (service === "google" && reason === "unproven") return `${label}: прав на этот сайт у аккаунта не видно. Проверьте, что числа относятся к сайту клиента`;
   if (reason && REASON[reason]) return `${label}: ${REASON[reason]}`;
   return data[service] === "missing" && data.active ? `${label}: в аккаунте клиента этого сайта нет` : label;
+}
+
+/** Почему прежняя ссылка больше не действует. Подключенное по ней работает, остального от клиента уже никто не ждет. */
+export function endedText(data: AccessLink): string | null {
+  if (data.active || !data.ended) return null;
+  return `${data.ended === "revoked" ? "Ссылка отозвана" : "Срок ссылки истек"}, клиент по ней ничего подключить не может. Чего не хватает, запросите новой ссылкой.`;
 }
 
 export function siteDomain(url: string | undefined): string | null {
@@ -319,6 +330,7 @@ function InviteCard({ project, domain, sender, yandexNow, shown }: { project: st
     {!data && !error && <p role="status">Проверяем…</p>}
     {data && <>
       {rows.length > 0 && <ul>{rows.map((row) => <li key={row}>{row}</li>)}</ul>}
+      {endedText(data) && !(notice && data.ended === "revoked") && <p>{endedText(data)}</p>}
       {data.active && data.expires_at && <p className="small muted">Ссылка действует до {new Date(data.expires_at).toLocaleString("ru-RU", { dateStyle: "long", timeStyle: "short" })}.</p>}
       {data.active && !url && <p className="small muted">Ссылку показываем один раз. Если она потерялась, создайте новую: прежняя перестанет действовать.</p>}
       {url && data.active && <>

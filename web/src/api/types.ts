@@ -3879,9 +3879,11 @@ export interface SiteSetup {
 
 /** lost: доступ по ссылке был и перестал работать, нужна новая ссылка. */
 export type AccessLinkStatus = "pending" | "connected" | "skipped" | "failed" | "waiting" | "missing" | "lost";
-export type AccessLinkReason = "denied" | "scopes" | "other_account" | "unavailable" | "too_many" | "saved" | "unproven";
+export type AccessLinkReason = "denied" | "scopes" | "other_account" | "unavailable" | "too_many" | "saved" | "unproven" | "expired" | "disconnected";
 export interface AccessLink {
   active: boolean;
+  /** Почему ссылка больше не действует; null: действует, ссылок не было или сменился домен. */
+  ended?: "revoked" | "expired" | null;
   domain: string;
   yandex: AccessLinkStatus;
   google: AccessLinkStatus;

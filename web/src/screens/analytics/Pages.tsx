@@ -3,6 +3,7 @@ import type { MetricPeriod } from "../../api/types";
 import { EmptyState } from "../../ui/kit";
 import { PERIOD_LABEL } from "../analyticsModel";
 import { PageEditPanel, type EditRequest } from "../PageEdit";
+import type { LinkBatchRequest } from "../PageLinkBatch";
 import { PageWatchPanel } from "../PageWatch";
 import { PublishedList } from "../Published";
 import { SitePagesPanel } from "../SitePages";
@@ -17,13 +18,15 @@ export function Pages({ period, custom = false, week = false, support }: { perio
   const [canEdit, setCanEdit] = useState(false);
   const [request, setRequest] = useState<EditRequest | null>(null);
   const edit = useCallback((url: string, what: EditRequest["what"]) => setRequest((r) => ({ url, what, n: (r?.n ?? 0) + 1 })), []);
+  const [batch, setBatch] = useState<LinkBatchRequest | null>(null);
+  const links = useCallback((urls: string[]) => setBatch((b) => ({ urls, n: (b?.n ?? 0) + 1 })), []);
   return (
     <div className="stack-lg">
       {/* /api/site/pages считается за 28, 90 дней и с начала работы: за свои даты страниц нет, показан прежний период */}
       {custom && <p className="small" role="note">Страницы сайта за {week ? "7 дней" : "свои даты"} пока не считаются: показан период «{PERIOD_LABEL[period]}».</p>}
       {/* числа Google по страницам режиму поддержки не показываются (решение 110): маршрут ответил бы 403 */}
-      {!support && <PageWatchPanel onEdit={canEdit ? edit : undefined} />}
-      <PageEditPanel request={request} onReady={setCanEdit} />
+      {!support && <PageWatchPanel onEdit={canEdit ? edit : undefined} onLinks={canEdit ? links : undefined} />}
+      <PageEditPanel request={request} batch={batch} onReady={setCanEdit} />
       <SitePagesPanel period={period} />
       <section className="stack" aria-label="Статьи Echo AI после выхода">
         <h2 className="an-h">Статьи Echo AI: что стало после выхода</h2>

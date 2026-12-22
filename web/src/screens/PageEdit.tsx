@@ -8,6 +8,7 @@ import { PAGE_EDIT_LABEL, PAGE_EDIT_STATUS, PAGE_EDIT_TERMS, PAGE_EDIT_VERSION, 
 import { isOwner } from "../roles";
 import { Badge, ErrorState, fmtDate, useAsync } from "../ui/kit";
 import { LinkForm, LinkPreview } from "./PageLink";
+import { LinkBatch, type LinkBatchRequest } from "./PageLinkBatch";
 
 const POLL_MS = 5000;
 const POLL_MAX = 36; // три минуты: дальше состояние покажет кнопка «Проверить» или новый заход
@@ -46,7 +47,7 @@ function EditCard({ item, owner, enabled, busy, act }: { item: PageEditItem; own
       {item.status === "proposed" && <p className="small muted">Пока ничего не менялось. Согласовать можно до {fmtDate(item.expires_at)}.{!enabled && " Правка страниц выключена."}</p>}
       <div className="row" style={{ gap: 8 }}>
         {owner && item.can_approve && enabled && <button type="button" className="btn primary" disabled={busy} onClick={() => act("approve", item)}>Согласовать и внести на сайт</button>}
-        {owner && item.can_reject && <button type="button" className="btn" disabled={busy} onClick={() => act("reject", item)}>Отклонить</button>}
+        {owner && item.can_reject && <button type="button" className="btn" disabled={busy} onClick={() => act("reject", item)}>{item.status === "queued" ? "Убрать из очереди" : "Отклонить"}</button>}
         {owner && item.can_check && <button type="button" className="btn sm" disabled={busy} onClick={() => act("check", item)}>Проверить</button>}
         {owner && item.can_rollback && <button type="button" className="btn sm" disabled={busy} onClick={() => act("rollback", item)}>{item.link ? "Убрать ссылку" : "Вернуть прежний текст"}</button>}
         {item.pr_url && <a className="small" href={item.pr_url} target="_blank" rel="noopener noreferrer">Запрос на GitHub</a>}
@@ -112,7 +113,7 @@ function Form({ state, request, served, onDone }: { state: PageEditState; reques
 }
 
 /** «Правка страниц» (Issue #1359): заголовок, описание и внутренние ссылки вышедших страниц через репозиторий сайта. */
-export function PageEditPanel({ request = null, onReady }: { request?: EditRequest | null; onReady?: (can: boolean) => void }) {
+export function PageEditPanel({ request = null, batch = null, onReady }: { request?: EditRequest | null; batch?: LinkBatchRequest | null; onReady?: (can: boolean) => void }) {
   const api = useApi();
   const q = useAsync(() => api.getPageEdit(), [api]);
   // раздел только для сайтов в репозитории: остальным он ничего не дает, поэтому и при загрузке его не видно
@@ -122,12 +123,12 @@ export function PageEditPanel({ request = null, onReady }: { request?: EditReque
     <section className="stack" aria-label="Правка страниц" data-role="page-edit">
       <h2 className="an-h">Правка страниц</h2>
       {q.status === "error" ? <ErrorState title="Не удалось загрузить правки страниц" hint={errorText(q.error)} onRetry={q.retry} />
-        : <Body first={q.data} request={request} onReady={onReady} />}
+        : <Body first={q.data} request={request} batch={batch} onReady={onReady} />}
     </section>
   );
 }
 
-function Body({ first, request, onReady }: { first: PageEditState; request: EditRequest | null; onReady?: (can: boolean) => void }) {
+function Body({ first, request, batch, onReady }: { first: PageEditState; request: EditRequest | null; batch: LinkBatchRequest | null; onReady?: (can: boolean) => void }) {
   const api = useApi();
   const session = useSessionOptional();
   const me = session?.state.status === "ready" ? session.state.me : null;
@@ -139,6 +140,7 @@ function Body({ first, request, onReady }: { first: PageEditState; request: Edit
   const [all, setAll] = useState(false);
   const polls = useRef(0);
   const served = useRef(0);
+  const batchServed = useRef(0);
 
   const can = owner && s.available && s.enabled && s.reason === null;
   useEffect(() => { onReady?.(can); }, [can, onReady]);
@@ -156,9 +158,17 @@ function Body({ first, request, onReady }: { first: PageEditState; request: Edit
     try { setS(await fn()); } catch (e) { setProblem(pageEditError(e)); } finally { setBusy(false); }
   };
   const act = (kind: Act, e: PageEditItem) => run(() => (kind === "approve" ? api.approvePageEdit(e.id, e.preview_sha) : api.actPageEdit(e.id, kind)));
+  // отказ по списку: перечитываем, чтобы истекшая или уже решенная ссылка из него ушла
+  const approveLinks = (items: { id: string; preview_sha: string }[]) => run(async () => {
+    try { return await api.approvePageLinks(items); } catch (e) {
+      await api.getPageEdit().then(setS, () => undefined);
+      throw e;
+    }
+  });
   const done = (next: PageEditState) => { polls.current = 0; setS(next); };
   const blocked = pageEditBlocked(s.reason);
-  const shown = all ? s.edits : s.edits.slice(0, FIRST);
+  // ссылки, которые согласуют списком, видны все: согласие относится к показанному
+  const shown = all ? s.edits : s.edits.filter((e, n) => n < FIRST || (e.link !== null && e.can_approve));
   return (
     <>
       <p className="small">Echo AI меняет заголовок и описание вышедших страниц и ставит в тексте ссылки на другие страницы сайта через его репозиторий. Каждую правку согласует владелец проекта.</p>
@@ -175,12 +185,13 @@ function Body({ first, request, onReady }: { first: PageEditState; request: Edit
       {can && <Form state={s} request={request} served={served} onDone={done} />}
       {can && <LinkForm state={s} request={request} served={served} onDone={done} />}
       {problem && <p className="small" role="alert">{problem}</p>}
+      {can && <LinkBatch state={s} request={batch} served={batchServed} busy={busy} onState={done} onApprove={approveLinks} />}
       {shown.length > 0 && <ul className="stack" style={{ listStyle: "none", padding: 0, margin: 0 }}>{shown.map((e) => <EditCard key={e.id} item={e} owner={owner} enabled={s.enabled} busy={busy} act={act} />)}</ul>}
       {s.edits.length > shown.length && <div><button type="button" className="btn sm" onClick={() => setAll(true)}>Показать все ({s.edits.length})</button></div>}
       {owner && s.enabled && (
         <div className="row" style={{ gap: 8 }}>
           <button type="button" className="btn sm" disabled={busy} onClick={() => run(() => api.setPageEditPermission(false))}>Выключить правку страниц</button>
-          <span className="small muted">Предложения без согласия снимутся, вернуть прежнее можно и после.</span>
+          <span className="small muted">Предложения без согласия и ссылки в очереди снимутся, вернуть прежнее можно и после.</span>
         </div>
       )}
     </>

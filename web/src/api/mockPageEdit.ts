@@ -37,6 +37,11 @@ export function demoPageEditApi(connected: () => boolean) {
   let s = demoPageEdit({ enabled: false });
   const view = () => (connected() ? s : demoPageEdit({ available: false, reason: "no_access", enabled: false, edits: [], url_pattern: null }));
   const change = (id: string, over: Partial<PageEditItem>) => { s = { ...s, edits: s.edits.map((e) => (e.id === id ? { ...e, can_approve: false, can_reject: false, ...over } : e)) }; return view(); };
+  const linkFrom = (source: string, url: string, mode: "wrap" | "line", text: string) => {
+    const was = demoReadPage(source), place = demoLinks(url, source).sources[0].places.find((p) => p.mode === mode);
+    s = { ...s, edits: [demoEdit({ id: `e${s.edits.length + 1}`, url: source, status: "proposed", before_title: was.title, after_title: was.title, before_description: null, after_description: null, link: { url, title: "Фасады для кухни", mode, text, before: place?.before ?? "", after: place?.after ?? "" }, pr_url: null, can_approve: true, can_reject: true, can_rollback: false }), ...s.edits] };
+    return view();
+  };
   return {
     getPageEdit: async () => view(),
     setPageEditPermission: async (enabled: boolean) => { s = { ...s, enabled }; return view(); },
@@ -47,11 +52,9 @@ export function demoPageEditApi(connected: () => boolean) {
       return view();
     },
     findPageLinks: async (url: string, source: string | null) => demoLinks(url, source),
-    proposePageLink: async (i: { url: string; source: string; mode: "wrap" | "line"; text: string; at: number }) => {
-      const was = demoReadPage(i.source), place = demoLinks(i.url, i.source).sources[0].places.find((p) => p.mode === i.mode);
-      s = { ...s, edits: [demoEdit({ id: `e${s.edits.length + 1}`, url: i.source, status: "proposed", before_title: was.title, after_title: was.title, before_description: null, after_description: null, link: { url: i.url, title: "Фасады для кухни", mode: i.mode, text: i.text, before: place?.before ?? "", after: place?.after ?? "" }, pr_url: null, can_approve: true, can_reject: true, can_rollback: false }), ...s.edits] };
-      return view();
-    },
+    proposePageLink: async (i: { url: string; source: string; mode: "wrap" | "line"; text: string; at: number }) => linkFrom(i.source, i.url, i.mode, i.text),
+    autoPageLink: async (url: string) => linkFrom(`${SITE}sovet-${s.edits.length + 1}/`, url, "wrap", "фасады для кухни"),
+    approvePageLinks: async (items: { id: string }[]) => { items.forEach((i, n) => change(i.id, n < 3 ? { status: "opening", can_check: true } : { status: "queued", can_reject: true })); return view(); },
     approvePageEdit: async (id: string) => change(id, { status: "merged", pr_url: "https://github.com/example/site/pull/13", can_check: true, can_rollback: true }),
     actPageEdit: async (id: string, kind: "reject" | "rollback" | "check") => change(id, kind === "reject" ? { status: "rejected" } : kind === "check" ? { status: "verified", can_check: false } : { status: "rolled_back", can_rollback: false, can_check: false }),
   };

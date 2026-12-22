@@ -1,4 +1,5 @@
 """Запасной канал оповещений без базы и ключа, оповещение о 500 и код выхода echo-notify (Issue #628)."""
+import asyncio
 import os
 import stat
 
@@ -179,3 +180,38 @@ def test_error_meter_repeats_after_window_with_count(monkeypatch):
     meter.note("POST", "/api/x", "ValueError")
     assert len(sent) == 2
     assert "Ошибок с прошлого сообщения: 3, с запуска: 4" in sent[1]
+
+
+def test_dropped_request_body_is_not_an_api_error(broken):
+    """Оборвать тело может любой без входа: это не сбой сервиса, и окно оповещений настоящих ошибок оно не занимает."""
+    _client, sent = broken
+    messages = [{"type": "http.request", "body": b"{", "more_body": True}, {"type": "http.disconnect"}]
+    scope = {"type": "http", "asgi": {"version": "3.0"}, "http_version": "1.1", "method": "POST", "scheme": "http",
+             "path": "/api/author/admission", "raw_path": b"/api/author/admission", "query_string": b"",
+             "root_path": "", "headers": [(b"host", b"testserver"), (b"content-length", b"100")],
+             "client": ("127.0.0.1", 50000), "server": ("testserver", 80)}
+
+    async def receive():
+        return messages.pop(0) if messages else {"type": "http.disconnect"}
+
+    async def send(message):
+        pass
+
+    asyncio.run(main.app(scope, receive, send))
+    assert messages == []  # тело действительно читали и дошли до обрыва
+    assert sent == [] and main._errors.total == 0
+
+
+@pytest.mark.parametrize("path", ["/api/admin/telegram-bot/team-chat", "/api/admin/telegram-bot"])
+def test_cabinet_change_during_refresh_leaves_no_old_token(admin, db, monkeypatch, path):
+    """Чат отвязали или бота удалили, пока echo-notify уже прочитал кабинет и еще не записал файл."""
+    link_team(admin)
+    real_write = alert_channel.write
+
+    def change_then_write(token, chat):
+        assert admin.delete(path, headers=HEADERS).status_code == 200
+        return real_write(token, chat)
+
+    monkeypatch.setattr(alert_channel, "write", change_then_write)
+    assert alert_channel.refresh() == "changed"
+    assert alert_channel.read() == ("", "")

@@ -170,10 +170,10 @@ if (( dry )); then
 План (изменения не выполняются):
 - Копия прежних файлов в /var/backups/echo-root-apply/<время>.
 - /opt/echo/bin/deploy-switch (переключение релизов, Issue #392): замена атомарная (rename), перед ней ожидание окончания идущего выката (блокировка /run/echo/deploy-switch.lock), после нее проверка от echo-deploy (status отвечает, неизвестная команда отвергается), при отказе возвращается прежний файл.
-- /opt/echo/bin/echo-ctl и /opt/echo/bin/echo-backup (root-скрипт копий; unit-файлы и таймер копий ставит launch-setup.sh), unit-файлы echo-notify, echo-token-health и echo-audit-retention в /etc/systemd/system (только если отличаются).
+- /opt/echo/bin/echo-ctl и /opt/echo/bin/echo-backup (root-скрипт копий; таймер копий ставит launch-setup.sh), unit-файлы echo-notify, echo-token-health и echo-audit-retention в /etc/systemd/system (только если отличаются).
 - /etc/caddy/Caddyfile из архива после проверки caddy validate; reload; при ошибке прежний Caddyfile возвращается.
 - /opt/echo/bin/echo-watch и unit-файлы echo-watch (сторож служб и оповещения о сбоях, Issue #628): таймер echo-watch.timer включается.
-- unit-файлы echo-api и echo-backup в /etc/systemd/system (Issue #314): echo-api НЕ перезапускается, новый файл начинает действовать со следующего выката.
+- unit-файлы echo-api и echo-backup в /etc/systemd/system (Issue #314): echo-api НЕ перезапускается, настройки запуска и песочницы действуют со следующего выката.
 - systemctl daemon-reload, включение echo-notify.timer (сводки в Telegram; без токена бота ничего не отправляют).
 - Включение echo-audit-retention.timer (раз в сутки очистка заявок аудита старше 365 дней; пока нет заявок, ничего не удаляет).
 - Включение и запуск echo-ai-bots.socket (держит адрес журнала роботов 127.0.0.1:9124) до замены Caddyfile; не поднялся: Caddyfile не меняется.

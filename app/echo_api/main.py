@@ -2,12 +2,13 @@ import logging
 import os
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI, Request
+from fastapi import FastAPI, Request, Response
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from starlette.concurrency import run_in_threadpool
 from starlette.exceptions import HTTPException as StarletteHTTPException
+from starlette.requests import ClientDisconnect
 
 from echo_api import (
     access_routes,
@@ -161,6 +162,12 @@ async def storage_unavailable(request: Request, exc: KeyUnavailable):
 
 
 _errors = api_errors.ErrorMeter()
+
+
+@app.exception_handler(ClientDisconnect)
+async def client_gone(request: Request, exc: ClientDisconnect):
+    """Тело запроса оборвано (это может сделать любой, и без входа): не сбой сервиса, команду не зовем."""
+    return Response(status_code=400)
 
 
 @app.exception_handler(Exception)

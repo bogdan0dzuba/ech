@@ -71,20 +71,36 @@ def forget() -> None:
 
 
 def refresh(factory=None) -> Optional[str]:
-    """Обновить файл из кабинета. "saved", "same", "no_bot", "no_chat", "invalid". Сбой базы или ключа: исключение,
-    файл цел."""
+    """Обновить файл из кабинета. "saved", "same", "changed", "no_bot", "no_chat", "invalid". Сбой базы или ключа:
+    исключение, файл цел."""
     from echo_api.database import session_factory
+
+    factory = factory or session_factory()
+    state, token, chat = _cabinet(factory)
+    if state:
+        return state
+    if not write(token, chat):
+        return "same"
+    # пока писали, бота или чат могли сменить: стирание после их фиксации прошло бы раньше записи
+    if _cabinet(factory) != (None, token, chat):
+        forget()
+        return "changed"
+    return "saved"
+
+
+def _cabinet(factory) -> tuple:
+    """(None, токен, чат) из кабинета или (причина, "", ""), если записывать нечего."""
     from echo_api.notify import bot, team
 
-    with (factory or session_factory())() as db:
+    with factory() as db:
         row = bot.get_row(db)
         if row is None:
-            return "no_bot"
+            return "no_bot", "", ""
         token = bot.open_token(row)
         linked = team.chat_id(db)
     chat = str(linked) if linked is not None else (os.getenv("TELEGRAM_ALERT_CHAT_ID") or "").strip()
     if not chat:
-        return "no_chat"
+        return "no_chat", "", ""
     if not TOKEN_RE.fullmatch(token) or not _CHAT_RE.fullmatch(chat):
-        return "invalid"
-    return "saved" if write(token, chat) else "same"
+        return "invalid", "", ""
+    return None, token, chat

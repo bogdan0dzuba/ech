@@ -214,7 +214,7 @@ function ActiveHome({ notice }: { notice: { ok: boolean; text: string } | null }
   const pending = briefLoading || (Boolean(me.site) && ((kind === "wordpress" ? wordpress : kind === "repo" ? repo : blogRaw).status === "loading" || pc.status === "loading"));
   const canDecide = isOwner(me) && !me.support;
   const firstSite = !me.site && canDecide;
-  const suggested = needFromYou(steps, articles, pending, canDecide);
+  const suggested = needFromYou(steps, articles, pending, canDecide, me.site?.url);
   // Адрес уже запрашиваем отдельной кнопкой в начале обзора.
   const need = firstSite && suggested && suggested !== "loading" && suggested.stepId === "site" ? null : suggested;
   const sum = connectionsSummary(me, views);

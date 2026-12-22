@@ -205,6 +205,16 @@ UNPROVEN = {"status": "connected", "reason": "unproven"}
 SAVED = {"status": "missing", "reason": "saved"}
 
 
+def save_own(db, headers, uid="", provider="yandex"):
+    """Сервис подключили кнопкой кабинета, не по ссылке."""
+    connections.save_tokens(db, cid(headers), None, uid, y.Tokens("own", "own-r", 9999999999, None), provider=provider)
+
+
+def lose(db):
+    """Сервис отверг доступ: клиент отозвал права у себя."""
+    change(db, update(Connection).values(status="needs_action", reason="refresh_rejected"))
+
+
 def failed(reason):
     return {"status": "failed", "reason": reason}
 
@@ -214,8 +224,8 @@ def failed(reason):
 def test_one_link_connects_both_services_without_sign_in(web, staff, phone, ya, goo, db):
     token = issue(web, staff)
     assert phone.get("/access-link").status_code == 200
-    assert seen(phone, token) == {"domain": HOST, "google_available": True, "counter_offered": False,
-                                  "yandex": {"status": "pending", "reason": None},
+    assert seen(phone, token) == {"domain": HOST, "name": HOST, "google_available": True, "counter_offered": False,
+                                  "yandex": {"status": "pending", "reason": None}, "yandex_extend": False,
                                   "google": {"status": "pending", "reason": None},
                                   "telegram": {"status": "off"},  # общий бот в этом тесте не настроен
                                   "site": None}  # на чем сайт, неизвестно, настройку не запускали
@@ -227,7 +237,7 @@ def test_one_link_connects_both_services_without_sign_in(web, staff, phone, ya, 
         got = conn(db, staff, provider)
         assert got.status == "active" and got.delegated_domain == HOST and got.write_consent_at is None
         assert phone.post("/access-link/start", headers=H,
-                          json={"token": token, "provider": provider}).status_code == 410  # уже подключено
+                          json={"token": token, "provider": provider}).json() == {"error": "step_done"}
     got = status(web, staff)
     assert got["active"] and got["yandex"] == got["google"] == "connected"
     assert phone.get("/api/me").status_code == 401  # вход человеку не выдан
@@ -321,7 +331,8 @@ def test_state_belongs_to_one_browser_one_service_and_one_return(web, staff, pho
     change(db, text("UPDATE access_invite_provider SET status = 'waiting'"))
     ya.counters = []
     back(phone, state)  # повтор того же возврата ничего не делает
-    assert seen(phone, token)["yandex"]["status"] == "waiting"
+    db.rollback()
+    assert db.scalar(text("SELECT status FROM access_invite_provider WHERE provider = 'yandex'")) == "waiting"
 
 
 def test_new_start_replaces_the_previous_one(web, staff, phone, ya, db):
@@ -368,6 +379,42 @@ def test_reissue_and_revoke_stop_the_old_link(web, staff, phone, ya, db):
     assert conn(db, staff).status == "active"  # отзыв ссылки не отключает подключенное
 
 
+def test_action_is_tied_to_the_link_on_the_screen(web, staff, phone, db):
+    """Другое окно уже заменило ссылку: отзыв и перевыпуск с прежнего экрана новую не трогают."""
+    issue(web, staff)
+    first = status(web, staff)["id"]
+    new = issue(web, staff)
+    second = status(web, staff)["id"]
+    assert first and second and first != second
+    alive = lambda: phone.post("/access-link/status", headers=H, json={"token": new}).status_code  # noqa: E731
+    for path in ("", "/revoke"):
+        for old in (first, None):  # null: на экране ссылки не было
+            resp = web.post("/api/access-link" + path, headers=staff, json={"domain": HOST, "link": old})
+            assert (resp.status_code, resp.json()) == (409, {"error": "link_changed"})
+            assert alive() == 200
+        assert web.post("/api/access-link" + path, headers=staff,
+                        json={"domain": HOST, "link": "x"}).status_code == 422
+    resp = web.post("/api/access-link/revoke", headers=staff, json={"domain": HOST, "link": second})
+    assert resp.status_code == 200 and resp.json()["id"] is None and alive() == 410
+    # ссылка с экрана уже кончилась: новой никто не лишается, выпуск проходит
+    resp = web.post("/api/access-link", headers=staff, json={"domain": HOST, "link": first})
+    assert resp.status_code == 200 and resp.json()["id"] not in (None, first, second)
+
+
+def test_staff_sees_that_google_is_off(web, staff, phone, goo, monkeypatch):
+    token = issue(web, staff)
+    assert status(web, staff)["google_available"] is seen(phone, token)["google_available"] is True
+    monkeypatch.setattr(g, "configured", lambda: False)
+    assert status(web, staff)["google_available"] is seen(phone, token)["google_available"] is False
+
+
+def test_cyrillic_domain_is_shown_in_letters(web, staff, phone):
+    headers = create(web, "окна.рф")
+    got = seen(phone, issue(web, headers, "xn--80atjc.xn--p1ai"))
+    assert (got["domain"], got["name"]) == ("xn--80atjc.xn--p1ai", "окна.рф")
+    assert invites.readable("localhost") == "localhost"
+
+
 def test_link_stops_when_the_site_domain_changes(web, staff, phone):
     token = issue(web, staff)
     assert web.put("/api/site", headers=staff, json={"url": "other.org"}).status_code == 200
@@ -382,7 +429,8 @@ def test_skip_and_change_of_mind(web, staff, phone, ya):
     assert resp.json()["google"]["status"] == "skipped"
     assert status(web, staff)["google"] == "skipped"
     assert give(phone, token) == OK
-    assert phone.post("/access-link/skip", headers=H, json={"token": token, "provider": "yandex"}).status_code == 410
+    resp = phone.post("/access-link/skip", headers=H, json={"token": token, "provider": "yandex"})
+    assert (resp.status_code, resp.json()) == (409, {"error": "step_done"})
 
 
 def test_guards_of_public_and_cabinet_routes(web, staff, phone):
@@ -489,7 +537,7 @@ def test_partial_google_consent(web, staff, phone, goo, db):
     assert (site(db, staff).gsc_site_url, site(db, staff).ga4_property_id) == ("sc-domain:example.org", "111")
     assert status(web, staff)["google_gap"] == []
     resp = phone.post("/access-link/start", headers=H, json={"token": token, "provider": "google", "create": False})
-    assert resp.status_code == 410  # все выдано: живой доступ больше не меняем
+    assert (resp.status_code, resp.json()) == (409, {"error": "step_done"})  # живой доступ больше не меняем
 
 
 def test_missing_search_console_right_is_asked(web, staff, phone, goo, db):
@@ -610,7 +658,7 @@ def test_own_partial_google_is_not_asked_of_the_client(web, staff, phone, goo, d
     token = issue(web, staff)
     assert seen(phone, token)["google"] == OK and status(web, staff)["google_gap"] == []
     resp = phone.post("/access-link/skip", headers=H, json={"token": token, "provider": "google"})
-    assert resp.status_code == 410 or resp.json()["google"] == OK
+    assert (resp.status_code, resp.json()) == (409, {"error": "step_done"})
 
 
 def test_hidden_search_console_is_not_an_absent_site(web, staff, phone, goo, db):
@@ -749,12 +797,295 @@ def test_changes_while_the_service_answers(web, staff, phone, ya, db, monkeypatc
     assert conn(db, staff) is None and site(db, staff).metrika_counter_id is None
 
 
+# ---- раунд 6 (#1206): шаг ссылки против настоящего состояния доступа ------------------------------------------------
+
+LOST, OFF = {"status": "lost", "reason": None}, {"status": "off", "reason": None}
+
+
+def press(phone, token, path="start", provider="yandex", **more):
+    return phone.post("/access-link/" + path, headers=H, json={"token": token, "provider": provider, **more})
+
+
+def later(monkeypatch, **delta):
+    clock = now() + timedelta(**delta)
+    monkeypatch.setattr(invites, "_now", lambda: clock)
+
+
+def test_lost_access_is_not_ready_and_returns_by_the_same_link(web, staff, phone, ya, goo, db):
+    token = issue(web, staff)
+    assert give(phone, token) == OK and give(phone, token, "google") == OK
+    lose(db)
+    got = seen(phone, token)
+    assert (got["yandex"], got["google"]) == (LOST, LOST)
+    assert (status(web, staff)["yandex"], status(web, staff)["reasons"]["yandex"]) == ("lost", None)
+    assert give(phone, token) == OK and seen(phone, token)["google"] == LOST  # возвращаем только затронутый сервис
+    assert conn(db, staff).status == "active" and conn(db, staff, "google").status == "needs_action"
+
+
+def test_explicit_disconnect_is_not_undone_by_the_old_link(web, staff, phone, ya, goo, db):
+    token = issue(web, staff)
+    assert give(phone, token) == OK and give(phone, token, "google") == OK
+    for provider in invites.PROVIDERS:
+        assert web.delete("/api/connections/" + provider, headers=staff).status_code in (200, 204)
+        assert seen(phone, token)[provider] == OFF
+        for path in ("start", "skip"):
+            resp = press(phone, token, path, provider)
+            assert (resp.status_code, resp.json()) == (409, {"error": "disconnected"})
+    got = status(web, staff)
+    assert got["yandex"] == "lost" and got["reasons"] == {"yandex": "disconnected", "google": "disconnected"}
+    assert give(phone, issue(web, staff)) == OK  # новая ссылка возвращает
+
+
+def test_disconnect_during_the_login_wins(web, staff, phone, ya, db):
+    """Клиент возвращает потерянный доступ, а сотрудник тем временем отключил сервис."""
+    token = issue(web, staff)
+    assert give(phone, token) == OK
+    lose(db)
+    state = begin(phone, token)["state"][0]
+    assert web.delete("/api/connections/yandex", headers=staff).status_code in (200, 204)
+    back(phone, state)
+    assert conn(db, staff).status == "revoked" and seen(phone, token)["yandex"] == OFF
+    assert press(phone, token).json() == {"error": "disconnected"}
+    assert status(web, staff)["reasons"]["yandex"] == "disconnected"
+
+
+def test_new_link_does_not_ask_for_a_working_yandex(web, staff, phone, ya, goo, db):
+    assert give(phone, issue(web, staff), create=True) == OK
+    consent = conn(db, staff).write_consent_at
+    assert consent is not None
+    token = issue(web, staff)
+    got = seen(phone, token)
+    assert got["yandex"] == OK and got["google"]["status"] == "pending" and got["yandex_extend"] is False
+    assert invites.statuses(db, cid(staff))["steps"]["yandex"]["status"] == "connected"  # и «Мои сайты» его не ждут
+    resp = press(phone, token, create=False)  # «только чтение» разрешения не снимет
+    assert (resp.status_code, resp.json()) == (409, {"error": "step_done"})
+    assert conn(db, staff).write_consent_at == consent
+
+
+def test_read_only_client_can_add_the_permission(web, staff, phone, ya, gw, db):
+    ya.hosts = []
+    probe(db, staff, counters=["11"])
+    token = issue(web, staff)
+    assert give(phone, token) == OK and seen(phone, token)["yandex_extend"] is True
+    assert press(phone, token).status_code == 409  # без разрешения создавать повторять нечего
+    # отказ на странице Яндекса работающий доступ не портит
+    back(phone, begin(phone, token, create=True)["state"][0], error="access_denied")
+    assert seen(phone, token)["yandex"] == {**OK, "tried": "denied"} and conn(db, staff).status == "active"
+    assert status(web, staff)["yandex"] == "connected"
+    assert give(phone, token, create=True) == OK
+    assert conn(db, staff).write_consent_at is not None and seen(phone, token)["yandex_extend"] is False
+
+
+def test_new_link_asks_a_read_only_client_for_the_permission(web, staff, phone, ya, db):
+    """Дарья дала новую ссылку ради разрешения: шаг ждет ответа, доступ при этом работает и отказ его не снимает."""
+    token = issue(web, staff)
+    assert give(phone, token) == OK
+    change(db, update(Site).values(wm_state="NONE"))
+    assert "ask" not in seen(phone, token)["yandex"]  # по прежней ссылке клиент уже ответил
+    token = issue(web, staff)
+    assert seen(phone, token)["yandex"] == {**OK, "ask": True}
+    assert status(web, staff)["yandex"] == "connected"
+    assert press(phone, token, create=False).status_code == 409
+    assert press(phone, token, "skip").json()["yandex"] == OK
+    assert conn(db, staff).status == "active" and press(phone, token, "skip").status_code == 409
+    token = issue(web, staff)
+    assert give(phone, token, create=True) == OK and conn(db, staff).write_consent_at is not None
+
+
+def test_disconnect_after_an_unfinished_login_stays(web, staff, phone, ya, db):
+    """Вход начали, бросили, сотрудник отключил сервис: второе нажатие по той же ссылке его не возобновит."""
+    token = issue(web, staff)
+    assert give(phone, token) == OK
+    lose(db)
+    begin(phone, token)
+    assert web.delete("/api/connections/yandex", headers=staff).status_code in (200, 204)
+    assert seen(phone, token)["yandex"] == OFF
+    assert press(phone, token).json() == {"error": "disconnected"}
+
+
+def test_extension_is_offered_only_when_something_is_missing(web, staff, phone, ya, db, monkeypatch):
+    token = issue(web, staff)
+    assert give(phone, token) == OK and seen(phone, token)["yandex_extend"] is False
+    change(db, update(Site).values(wm_state="NONE"))
+    assert seen(phone, token)["yandex_extend"] is True
+    # настройка идет: просим ровно то, чего ждет она, даже если разрешение было, а права у Яндекса не хватило
+    real, needs = site_setup.view, []
+    monkeypatch.setattr(site_setup, "view", lambda *a: {**real(*a), "status": "active", "needs": needs})
+    # настройка ждет другого, но без согласия «Добавить» и «Проверить» в кабинете ответят write_consent_required
+    for code in ("add_webmaster", "install_code"):
+        needs[:] = [{"code": code}]
+        change(db, update(Site).values(wm_state="NONE"))
+        assert seen(phone, token)["yandex_extend"] is True
+        change(db, update(Site).values(wm_state="VERIFIED"))
+        assert seen(phone, token)["yandex_extend"] is False
+    change(db, update(Site).values(wm_state="NONE"))
+    change(db, update(Connection).values(write_consent_at=now()))
+    for code, want in (("choose_counter", False), ("write_consent", True), ("grant_counter_write", True),
+                       ("grant_webmaster", True)):
+        needs[:] = [{"code": code}]
+        assert seen(phone, token)["yandex_extend"] is want
+    change(db, update(Connection).values(delegated_domain=None))  # подключил сам владелец проекта
+    assert seen(phone, token)["yandex_extend"] is False
+
+
+@pytest.mark.parametrize("provider", invites.PROVIDERS)
+def test_step_finished_in_another_browser_is_not_a_dead_link(web, staff, phone, ya, goo, provider):
+    token = issue(web, staff)
+    assert give(browser(), token, provider) == OK
+    for path in ("start", "skip"):
+        resp = press(phone, token, path, provider)
+        assert (resp.status_code, resp.json()) == (409, {"error": "step_done"})
+    assert seen(phone, token)[provider] == OK
+    web.post("/api/access-link/revoke", headers=staff, json={"domain": HOST})
+    for path in ("start", "skip"):
+        assert press(phone, token, path, provider).status_code == 410
+
+
+@pytest.mark.parametrize("provider", invites.PROVIDERS)
+def test_expired_login_is_named_and_can_be_repeated(web, staff, phone, ya, goo, db, monkeypatch, provider):
+    token = issue(web, staff)
+    state = begin(phone, token, provider)["state"][0]
+    assert seen(phone, token)[provider] == {"status": "waiting", "reason": None}
+    with monkeypatch.context() as m:
+        later(m, seconds=601)
+        assert back(phone, state, provider).headers["location"] == "/access-link?login=" + provider
+        assert seen(phone, token)[provider] == {"status": "waiting", "reason": "expired"}
+        got = status(web, staff)
+        assert (got[provider], got["reasons"][provider], got["ended"]) == ("waiting", "expired", None)
+        assert conn(db, staff, provider) is None
+    assert give(phone, token, provider) == OK
+
+
+def test_late_return_does_not_cancel_a_fresh_login(web, staff, phone, ya, db):
+    token = issue(web, staff)
+    old = begin(phone, token)["state"][0]
+    fresh = begin(phone, token)["state"][0]
+    assert back(phone, old).headers["location"] == "/access-link?login=yandex"
+    assert back(phone, fresh).headers["location"] == "/access-link" and seen(phone, token)["yandex"] == OK
+
+
+@pytest.mark.parametrize("answer", ["failed", "read_only"])
+def test_late_answer_does_not_touch_a_newer_login(web, staff, phone, ya, db, monkeypatch, answer):
+    """Обмен первого входа затянулся, клиент начал и закончил второй с разрешением: ответ первого ничего не меняет."""
+    token, second, real = issue(web, staff), browser(), providers.fetch
+    first = begin(phone, token)["state"][0]
+
+    def slow(*args):
+        monkeypatch.setattr(providers, "fetch", real)
+        assert give(second, token, create=True) == OK
+        if answer == "failed":
+            raise providers.AccessError("unavailable")
+        return real(*args)
+
+    monkeypatch.setattr(providers, "fetch", slow)
+    assert back(phone, first).headers["location"] == "/access-link?login=yandex"
+    assert seen(phone, token)["yandex"] == OK and conn(db, staff).write_consent_at is not None
+
+
+def test_logins_differ_in_the_last_minutes_of_the_link(web, staff, phone, ya, db, monkeypatch):
+    """Ссылка кончится раньше входа. Оба входа на обмене: ответ первого, с разрешением, за второй не принимаем."""
+    token, real = issue(web, staff), providers.fetch
+    change(db, invites._inv.update().values(expires_at=now() + timedelta(minutes=5)))
+    first = begin(phone, token, create=True)["state"][0]
+
+    def slow(*args):
+        begin(browser(), token)
+        change(db, invites._step.update().where(invites._step.c.provider == "yandex")
+               .values(state_hash=None, browser_hash=None))  # второй вернулся из Яндекса, его обмен еще идет
+        return real(*args)
+
+    monkeypatch.setattr(providers, "fetch", slow)
+    assert back(phone, first).headers["location"] == "/access-link?login=yandex"
+    assert conn(db, staff) is None and seen(phone, token)["yandex"]["status"] == "waiting"
+
+
+def test_late_failure_does_not_cancel_a_started_login(web, staff, phone, ya, db, monkeypatch):
+    token, second, real, states = issue(web, staff), browser(), providers.fetch, []
+    first = begin(phone, token)["state"][0]
+
+    def slow(*args):
+        monkeypatch.setattr(providers, "fetch", real)
+        states.append(begin(second, token)["state"][0])
+        raise providers.AccessError("unavailable")
+
+    monkeypatch.setattr(providers, "fetch", slow)
+    back(phone, first)
+    back(second, states[0])
+    assert seen(phone, token)["yandex"] == OK
+
+
+@pytest.mark.parametrize("path", ["start", "skip"])
+def test_step_finished_during_the_request_is_not_a_dead_link(web, staff, phone, ya, monkeypatch, path):
+    token, name = issue(web, staff), "begin" if path == "start" else "skip"
+    real = getattr(invites, name)
+
+    def raced(*args, **kw):
+        monkeypatch.setattr(invites, name, real)
+        assert give(browser(), token) == OK
+        return real(*args, **kw)
+
+    monkeypatch.setattr(invites, name, raced)
+    resp = press(phone, token, path)
+    assert (resp.status_code, resp.json()) == (409, {"error": "step_done"})
+
+
+def test_two_projects_in_two_tabs_do_not_mix(web, staff, phone, ya, db):
+    """Один браузер, две ссылки: вход первой вкладки не принимается, но она об этом узнает и повторяет."""
+    second = create(web, "second.org")
+    one, two = issue(web, staff), issue(web, second, "second.org")
+    ya.counters.append({"id": 22, "name": "", "site": "second.org"})
+    ya.hosts.append({"host_id": "https:second.org:443", "url": "https://second.org", "verified": True})
+    first, other = begin(phone, one)["state"][0], begin(phone, two)["state"][0]
+    assert back(phone, first).headers["location"] == "/access-link?login=yandex"
+    assert back(phone, other).headers["location"] == "/access-link"
+    assert conn(db, staff) is None and conn(db, second).delegated_domain == "second.org"
+    assert give(phone, one) == OK and site(db, staff).metrika_counter_id == 11
+
+
+def test_broken_off_exchange_does_not_wait_for_ever(web, staff, phone, ya, db, monkeypatch):
+    token = issue(web, staff)
+    state = begin(phone, token)["state"][0]
+    with session_factory()() as other:  # сервер упал между погашением входа и ответом Яндекса
+        assert invites.claim(other, state, "yandex", phone.cookies["__Host-echo-access-yandex"])
+        other.commit()
+    later(monkeypatch, seconds=601)
+    assert seen(phone, token)["yandex"]["reason"] == "expired"
+
+
+@pytest.mark.parametrize("end", ["revoked", "expired"])
+def test_dead_link_does_not_wait_for_the_client(web, staff, phone, ya, goo, db, monkeypatch, end):
+    token = issue(web, staff)
+    begin(phone, token)
+    assert (status(web, staff)["yandex"], status(web, staff)["google"]) == ("waiting", "pending")
+    if end == "revoked":
+        assert web.post("/api/access-link/revoke", headers=staff, json={"domain": HOST}).json()["ended"] == "revoked"
+    else:
+        later(monkeypatch, days=7, seconds=5)
+    got = status(web, staff)
+    assert (got["active"], got["ended"], got["yandex"], got["google"]) == (False, end, "missing", "missing")
+    assert got["reasons"] == {"yandex": None, "google": None}
+    assert got["google_missing"] is False  # клиент в Google не входил: про его аккаунт ничего не известно
+
+
+def test_dead_link_keeps_what_works_and_what_is_lost(web, staff, phone, ya, goo, db):
+    token = issue(web, staff)
+    assert give(phone, token) == OK and give(phone, token, "google") == OK
+    change(db, update(Connection).where(Connection.provider == "google").values(status="needs_action"))
+    begin(phone, token, "google")
+    web.post("/api/access-link/revoke", headers=staff, json={"domain": HOST})
+    got = status(web, staff)
+    assert (got["yandex"], got["google"], got["ended"]) == ("connected", "lost", "revoked")
+
+
 # ---- повторное подключение ------------------------------------------------------------------------------------------
 
 def test_live_connection_of_another_account_is_kept(web, staff, phone, ya, gw, db):
-    assert give(phone, issue(web, staff)) == OK
+    token = issue(web, staff)
+    late = begin(phone, token)["state"][0]
+    save_own(db, staff, uid="9001")  # подключили в кабинете, пока человек был на странице Яндекса
     gw.info = y.YandexUser("777", "contractor", "Подрядчик")
-    assert give(phone, issue(web, staff)) == failed("other_account")
+    back(phone, late)
+    assert seen(phone, token)["yandex"] == {**OK, "tried": "other_account"}
     assert conn(db, staff).provider_uid == "9001"
     assert status(web, staff)["yandex"] == "connected"
 
@@ -789,13 +1120,13 @@ def test_live_google_is_never_replaced(web, staff, phone, goo, db):
                             provider="google")  # подключили в кабинете, пока человек был на странице Google
     before = conn(db, staff, "google").refresh_token_enc
     back(phone, state, "google")
-    assert seen(phone, early)["google"] == failed("other_account")
+    assert seen(phone, early)["google"] == {**OK, "tried": "other_account"}
     assert conn(db, staff, "google").refresh_token_enc == before
     # новая ссылка о живом Google уже не просит, о потерянном просит снова
     token = issue(web, staff)
     assert seen(phone, token)["google"] == OK
     resp = phone.post("/access-link/start", headers=H, json={"token": token, "provider": "google", "create": False})
-    assert resp.status_code == 410
+    assert (resp.status_code, resp.json()) == (409, {"error": "step_done"})
     change(db, update(Connection).values(status="needs_action", reason="refresh_rejected"))
     assert give(phone, issue(web, staff), "google") == OK
 
@@ -962,6 +1293,26 @@ def test_first_unproven_access_warns_until_the_site_is_added(web, staff, phone, 
     assert status(web, staff)["reasons"]["yandex"] is None
 
 
+def test_abandoned_login_keeps_the_warning_for_the_next_link(web, staff, phone, ya, db, monkeypatch):
+    ya.hosts = []
+    ya.counters, _ = typed()
+    assert give(phone, issue(web, staff)) == UNPROVEN
+    token = issue(web, staff)  # разрешения добавить сайт нет: новая ссылка его просит
+    begin(phone, token, create=True)
+    with monkeypatch.context() as m:
+        later(m, seconds=601)
+        token = issue(web, staff)
+
+    def step(token):
+        return db.execute(select(invites._step.c.status, invites._step.c.reason).where(
+            invites._step.c.provider == "yandex",
+            invites._step.c.invite_id == invites.lookup(db, token)["id"])).one()
+
+    assert step(token) == ("pending", "unproven")
+    lose(db)  # предупреждение относится к работающему доступу: новый вход может быть другим аккаунтом
+    assert step(issue(web, staff)) == ("pending", None)
+
+
 def test_hidden_proof_is_not_a_refusal(web, staff, phone, ya, gw, db):
     """Доказательство могло остаться в непрочитанном списке: «другой аккаунт» не говорим."""
     assert give(phone, issue(web, staff)) == OK
@@ -1125,6 +1476,20 @@ def test_old_check_with_a_code_is_repeated(web, staff, phone, goo, db, answers, 
     assert site(db, staff).ga4_property_id == want
 
 
+def test_silent_site_does_not_erase_what_was_found(web, staff, phone, goo, db):
+    """Прежние коды остаются: и вторая попытка старый поток не привяжет, и доказательство связи цело."""
+    goo.sites, goo.props = [], [stream("222", LIVE)]
+    looked(db, staff, checked_at="2026-01-01T00:00:00Z", ga4={"status": "found", "ids": [LIVE]})
+    assert give(phone, issue(web, staff), "google") == OK
+    row = db.scalar(select(SiteProbe).where(SiteProbe.client_id == cid(staff)))
+    assert row.running is False and now() - row.probed_at < timedelta(minutes=1)
+    goo.props = [stream("111", OLD)]
+    change(db, update(Connection).values(status="needs_action"),
+           update(SiteProbe).values(probed_at=now() - timedelta(minutes=5)))
+    give(phone, issue(web, staff), "google")
+    assert site(db, staff).ga4_property_id is None
+
+
 @pytest.mark.parametrize("ga4, props", [("111", True), (None, False)])
 def test_site_is_not_checked_when_there_is_no_ga4_to_choose(web, staff, phone, goo, db, ga4, props):
     goo.props, look = [stream("111", OLD)] if props else [], Prober([LIVE])
@@ -1280,6 +1645,7 @@ def test_cut_list_is_not_absence(web, staff, phone, ya, goo, db, create):
     goo.sites, goo.props = [{"site_url": f"https://s{i}.org/", "verified": True} for i in range(100)], []
     assert give(phone, issue(web, staff), "google") == failed("too_many")
     ya.counters = many  # счетчик мог остаться за пределом: выбор не снимаем и чужим аккаунт не считаем
+    change(db, update(Connection).values(status="needs_action", reason="refresh_rejected"))
     assert give(phone, issue(web, staff)) == OK
     assert site(db, staff).metrika_counter_id == 11
 

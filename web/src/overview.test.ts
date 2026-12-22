@@ -28,6 +28,15 @@ describe("блок «Нужно от вас»", () => {
     const changed = needFromYou(allDone, ready(art("approved", { ready: false, kind: "wordpress", reason: "engine_changed" })), false);
     expect(changed).toMatchObject({ link: "/connect?step=site", linkText: "Открыть шаг «Сайт»" });
   });
+  it("сайт на адресе платформы: поддомен не советуем, на своем домене прежний текст (№1206)", () => {
+    const blog = { ready: false, kind: "blog" as const, reason: "no_access" as const };
+    for (const url of ["https://client.tilda.ws", "https://name.github.io"]) {
+      const need = needFromYou(allDone, ready(art("approved", blog)), false, true, url);
+      expect(need).toMatchObject({ linkText: "Открыть «Подключение блога»", link: "/connect?step=access" });
+      expect((need as { note: string }).note).toMatch(/нет своего домена/);
+    }
+    for (const url of ["https://example.ru", null, undefined]) expect(needFromYou(allDone, ready(art("approved", blog)), false, true, url)).toMatchObject({ linkText: "Подключить блог" });
+  });
   it("доступ действует, но для другого адреса (needs_attention): «Обновить доступ», текст про проверку, не «подключить»", () => {
     const need = needFromYou(allDone, ready(art("approved", { ready: false, kind: "wordpress", reason: "needs_attention" })), false);
     expect(need).toMatchObject({ linkText: "Обновить доступ к сайту", link: "/connect?step=access" });

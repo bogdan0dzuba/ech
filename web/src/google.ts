@@ -157,7 +157,7 @@ export function googleReconnectNotice(me: Me): { text: string; canReconnect: boo
   if (g?.status !== "action_required") return null;
   const owner = me.membership_role === "owner";
   const available = me.google_available === true;
-  if (g.delegated) return { text: accessLostText("Google", owner), canReconnect: false, byLink: owner && available };
+  if (g.delegated) return { text: accessLostText("Google", owner, !owner || me.google_available !== false), canReconnect: false, byLink: owner && available };
   // Приложение Google на сервере выключено: «подключите заново» не пишем, иначе рядом «заново подключить нельзя».
   const text = googleReasonText(g.reason, googleAvailable(me), available);
   if (owner && !available) return { text: `${text} Сейчас подключение Google недоступно: заново подключить нельзя. Отключить Google можно в настройках.`, canReconnect: false };

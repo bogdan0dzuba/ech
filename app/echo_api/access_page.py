@@ -42,6 +42,7 @@ li { margin-bottom: 14px }
 code {
   display: block; padding: 10px; border-radius: 8px; background: #f3f5f8; overflow-wrap: anywhere; user-select: all
 }
+textarea { font: inherit; width: 100%; margin-top: 8px; padding: 10px; border: 1px solid #dce2ea; border-radius: 8px }
 button:disabled { opacity: .55; cursor: wait }
 button:focus-visible { outline: 3px solid #e19b22; outline-offset: 2px }
 .muted { color: #46566b; font-size: 14px }
@@ -92,7 +93,7 @@ a { color: #2358b8 }
      'пропустите этот шаг.'}
  };
  const labels = {connected:'Подключено', skipped:'Пропущено', failed:'Не подключилось',
-   missing:'В этом аккаунте сайта нет'};
+   missing:'В этом аккаунте сайта нет', lost:'Доступ перестал работать', off:'Отключено'};
  const rightNames = {gsc:'Search Console', ga4:'Google Analytics'};
  const reasons = {
    denied:'Доступ не подтвержден. Если это случайность, попробуйте еще раз.',
@@ -104,6 +105,8 @@ a { color: #2358b8 }
    saved:'Раньше сайт был подключен через другой аккаунт. Войдите в него. Если его больше нет, напишите тому, кто ' +
      'прислал ссылку.',
    unproven:'',
+   expired:'Вход не завершился. Нажмите кнопку еще раз и не меняйте браузер: на вход есть 10 минут. Ссылка действует.',
+   disconnected:'Сервис отключили, пока вы входили. Если он нужен, попросите новую ссылку у того, кто ее прислал.',
    unproven_kept:'Добавить этот доступ не получилось: в аккаунте не видно прав на сайт или доступ дан не полностью.'
  };
  async function request(path, data, known = texts) {
@@ -134,7 +137,22 @@ a { color: #2358b8 }
    add(item, 'summary', title);
    return item;
  };
- const connect = (id, create) => run(async () => {
+ // шаг тем временем завершили в другом браузере или отключили в кабинете: ссылка действует, показываем, как стало
+ const stepRun = action => run(async () => {
+   try { await action(); }
+   catch (error) {
+     if (['step_done', 'disconnected'].includes(error.message)) show(await request('status', {token}));
+     throw error;
+   }
+ });
+ let warned = false;
+ const connect = (id, create) => stepRun(async () => {
+   // шаг Google пропущен, и совета сменить браузер на экране нет: предупреждаем до ухода, второе нажатие ведет дальше
+   if (id === 'google' && inApp && by('inapp').hidden && !warned) {
+     warned = true;
+     return notice('Вы открыли ссылку внутри приложения, Google там обычно не дает войти. Откройте страницу в ' +
+       'обычном браузере или скопируйте ссылку кнопкой внизу.');
+   }
    try { sessionStorage.setItem(key, token); } catch (_) { throw new Error('storage'); }
    const result = await request('start', {token, provider:id, create, counter: create && counter});
    const url = new URL(result.url);
@@ -144,7 +162,7 @@ a { color: #2358b8 }
    location.assign(url.href);
  });
  // Telegram-канал: бот в администраторы, код в канал, подтверждение. Правила канала на сервере (access_telegram)
- let tgCode = '', tgTimer = 0, tgStatus = '', tgSkipped = false;
+ let tgCode = '', tgUntil, tgTimer = 0, tgStatus = '', tgSkipped = false;
  try { tgSkipped = sessionStorage.getItem(tgSkip) === '1'; } catch (_) {} // переживает уход в Яндекс и обратно
  const tgSetSkip = value => {
    tgSkipped = value;
@@ -162,7 +180,7 @@ a { color: #2358b8 }
  });
  const tgAsk = () => tgRun(async () => {
    const {code, ...tg} = await request('telegram/code', {token});
-   tgSetSkip(false); tgCode = code; show({...last, telegram: tg});
+   tgSetSkip(false); tgCode = code; tgUntil = tg.expires_at; show({...last, telegram: tg});
  });
  const tgAccept = found_at => tgRun(async () => show({...last, telegram: await request('telegram/confirm',
    {token, found_at, consent:true, consent_version:'TGVERSION'})}));
@@ -170,23 +188,15 @@ a { color: #2358b8 }
    clearTimeout(tgTimer);
    if (tgStatus !== 'waiting') return;
    tgTimer = setTimeout(async () => {
-     if (!busy && !document.hidden) {
-       let gone = false; // остальные сбои опроса не показываем: повторим
-       const data = await request('status', {token}).catch(error => { gone = error.message === 'gone'; });
-       if (gone) return refuse('gone');
-       // пока шел ответ, человек мог нажать «Пропустить» или другую кнопку; код могли перевыпустить в кабинете
-       const now = data && data.telegram, was = last.telegram;
-       if (!busy && tgStatus === 'waiting' && now &&
-           (now.status !== 'waiting' || now.expires_at !== was.expires_at)) {
-         tgCode = ''; show(data);
-         if (['none', 'waiting'].includes(tgStatus)) notice(texts.code_expired);
-       }
-     }
+     if (!busy && !document.hidden) await reread();
      tgPoll();
    }, 4000);
  };
+ const tgSkipButton = card => {
+   add(card, 'button', 'Пропустить', 'secondary').onclick = () => { tgSetSkip(true); show(last); };
+ };
  function telegramCard(cards, tg) {
-   tgStatus = tg.status === 'waiting' && tgSkipped ? 'none' : tg.status;
+   tgStatus = tg.status === 'waiting' && tgSkipped ? 'none' : tg.status; tgUntil = tg.expires_at;
    if (tgStatus !== 'waiting') tgCode = '';
    if (tgStatus === 'off') return {open:false, connected:false};
    const card = document.createElement('section'); card.className = 'card';
@@ -194,14 +204,20 @@ a { color: #2358b8 }
    add(card, 'h2', 'Telegram-канал');
    if (tgStatus === 'connected') {
      add(card, 'p', 'Подключено', 'status');
-     add(card, 'p', 'Канал ' + tgName(tg) + ': анонсы новых статей будут выходить сами. Пост с кодом можно удалить.');
+     add(card, 'p', 'Канал ' + tgName(tg) + ' подключен. ' + (tg.autopost === false
+       ? 'Автоматические анонсы сейчас выключены, сами они выходить не будут. '
+       : 'Анонсы новых статей будут выходить сами. ') + 'Пост с кодом можно удалить.');
      return {open:false, connected:true};
    }
    if (tgStatus === 'found') {
-     add(card, 'p', 'Нашли канал ' + tgName(tg) + '. Это ваш?', 'status');
+     if (tgSkipped) add(card, 'p', labels.skipped, 'status');
+     add(card, 'p', 'Нашли канал ' + tgName(tg) + '. Это ваш?' + (tgSkipped
+       ? ' Подключить его можно и сейчас. Без вашего разрешения анонсов не будет.' : ''), 'status');
      add(card, 'p', 'TGCONSENT', 'muted');
      add(card, 'button', 'Да, разрешить и подключить').onclick = () => tgAccept(tg.found_at);
      add(card, 'button', 'Нет, другой канал', 'secondary').onclick = tgAsk;
+     if (tgSkipped) return {open:false, connected:false}; // найденный канал еще не согласие: пропуск остается в силе
+     tgSkipButton(card);
      return {open:true, connected:false};
    }
    if (tgStatus === 'waiting') {
@@ -226,40 +242,73 @@ a { color: #2358b8 }
      add(card, 'button', 'Подключить Telegram').onclick = tgAsk;
      if (tgSkipped) return {open:false, connected:false};
    }
-   add(card, 'button', 'Пропустить', 'secondary').onclick = () => { tgSetSkip(true); show(last); };
+   tgSkipButton(card);
    return {open:true, connected:false};
+ }
+ // состояние без действия человека: опрос, возврат на вкладку
+ async function reread() {
+   const before = last;
+   let gone = false; // остальные сбои не показываем: на экране прежнее состояние, повторим
+   const data = await request('status', {token}).catch(error => { gone = error.message === 'gone'; });
+   if (busy || last !== before) return; // пока шел ответ, человек нажал кнопку
+   if (gone) return refuse('gone');
+   if (!data || JSON.stringify(data) === JSON.stringify(before)) return;
+   const text = by('notice').textContent, own = text && text === siteNote;
+   // остальные слова на экране относятся к тому, что было: переживают только перемены в коде и записи домена
+   const parts = d => JSON.stringify([d.yandex, d.google, d.telegram, d.site && d.site.wordpress]);
+   const same = parts(data) === parts(before);
+   show(data);
+   if (own) siteNote = siteWait();
+   if (by('notice').hidden || !by('notice').textContent) notice(own ? siteNote : same ? text : '');
  }
  // Сайт: WordPress подключает плагин с кнопкой «Разрешить», остальным готовый код и запись домена (access_site)
  let siteTimer = 0;
- // box: где тот же текст лежит свернутым, если браузер не дал скопировать
- const copyButton = (parent, label, text, box = () => null) => add(parent, 'button', label, 'secondary').onclick =
-   () => run(async () => {
+ const copyButton = (parent, label, text) => {
+   const button = add(parent, 'button', label, 'secondary');
+   const whole = add(parent, 'div', ''); // браузер не дал скопировать: тот же текст целиком одним полем
+   button.onclick = () => run(async () => {
      try { await navigator.clipboard.writeText(text); notice('Скопировано.'); }
-     catch (_) { if (box()) box().open = true; notice('Выделите текст и скопируйте вручную.'); }
+     catch (_) {
+       if (!whole.children.length) {
+         const field = add(whole, 'textarea', '');
+         field.value = text; field.readOnly = true; field.rows = Math.min(12, text.split('\\n').length + 2);
+         field.ariaLabel = label;
+       }
+       whole.children[0].focus(); whole.children[0].select();
+       notice('Браузер не дал скопировать. Весь текст выделен под кнопкой, скопируйте его вручную.');
+     }
    });
+ };
  const pluginNeeds = ['install_plugin', 'allow_plugin'];
  // отказ по сайту словами о сайте: у канала те же коды значат другое
  const siteAsk = async path => {
    try { return await request(path, {token}, siteTexts); }
    catch (error) {
      if (!siteTexts[error.message]) throw error;
+     if (error.message === 'no_plugin') { unfolded.add(noPlugin); show(last); }
+     if (error.message === 'already_connected') show(await request('status', {token}));
      notice(siteTexts[error.message]);
      return null;
    }
+ };
+ // чего ждем после проверки: называем только то, что еще не подтвердилось
+ let siteNote = '';
+ const siteWait = () => {
+   const s = last.site || {};
+   if (s.wordpress && pluginNeeds.includes(s.wordpress.status))
+     return 'Проверяем плагин, обычно это минута. Страница обновится сама.';
+   const waits = [...(s.code && ['ready', 'check'].includes(s.code.status) ? ['Код виден обычно через минуту.'] : []),
+     ...(s.dns && s.dns.status === 'pending' ? ['Запись домена видна через несколько минут, иногда до суток.'] : [])];
+   if (waits.length) return 'Проверяем. ' + waits.join(' ') + ' Страницу можно закрыть: мы проверим сами.';
+  return s.dns && s.dns.status === 'wait' ? 'Адрес пока не открылся. Страницу можно закрыть: мы проверим сами.' : '';
  };
  const siteCheck = () => run(async () => {
    const result = await siteAsk('site/check');
    if (!result) return;
    show({...last, site:result.site});
-   if (result.soon) return notice('Мы только что проверяли. Нажмите еще раз через полминуты.');
-   const s = last.site || {};
-   notice(s.wordpress && pluginNeeds.includes(s.wordpress.status)
-     ? 'Проверяем плагин, обычно это минута. Страница обновится сама.'
-     : (s.code && ['ready', 'check'].includes(s.code.status)) || (s.dns && s.dns.status === 'pending')
-     ? 'Проверяем. Код виден обычно через минуту, запись домена от нескольких минут до суток. Страницу можно закрыть: '
-       + 'мы проверим сами.' : s.dns && s.dns.status === 'wait'
-     ? 'Адрес пока не открылся. Страницу можно закрыть: мы проверим сами.' : '');
+   notice(siteNote = result.soon ? 'Мы только что проверяли. Нажмите еще раз через полминуты.' : siteWait());
  });
+ const noPlugin = 'Плагина на сайте нет';
  const siteOpen = () => run(async () => {
    const result = await siteAsk('site/wordpress');
    if (!result) return;
@@ -273,6 +322,9 @@ a { color: #2358b8 }
  const techWork = 'Это делает тот, кто ведет сайт. Если это не вы, перешлите ему задание или напишите тому, ' +
    'кто прислал ссылку: он видит то же у себя и поможет.';
  // счетчик на сайте уже есть или может быть: второй код не даем, просим проверить тот, что стоит
+ // специалисту оба написания: в панели домена и в коде сайта бывает любое
+ const bothNames = (name, host) => name && name !== host ? name + ' (' + host + ')' : host;
+ const siteName = () => bothNames(last.name, last.domain);
  const checkText = code => (code.check === 'off'
    ? 'На сайте есть код счетчика № ' + code.counter_id + ', но сам он не включается: так бывает, когда счетчик ждет ' +
      'согласия посетителя или отключен. Проверьте, что он включается.'
@@ -281,7 +333,7 @@ a { color: #2358b8 }
  const counterCheck = (item, code) => {
    add(item, 'p', checkText(code));
    add(item, 'p', techWork);
-   copyButton(item, 'Скопировать задание', 'Проверить счетчик Яндекс Метрики на сайте ' + last.domain + '.\\n\\n' +
+   copyButton(item, 'Скопировать задание', 'Проверить счетчик Яндекс Метрики на сайте ' + siteName() + '.\\n\\n' +
      checkText(code) + ' Другие счетчики и настройки сайта не менять.');
    add(item, 'button', 'Проверено, посмотреть еще раз').onclick = siteCheck;
  };
@@ -320,6 +372,16 @@ a { color: #2358b8 }
        page.href = wp.settings_url; page.target = '_blank'; page.rel = 'noopener noreferrer';
        add(add(steps, 'li', 'Вернитесь сюда: дальше мы проверим сами.'), 'button', 'Сделано, проверить')
          .onclick = siteCheck;
+     } else if (wp.again) { // доступ был и пропал: плагин обычно на месте, начинаем с кнопки
+       open += 1;
+       add(item, 'p', labels.lost, 'status');
+       add(item, 'p', 'Нужен тот, кто входит в админку сайта. Если это не вы, перешлите ему ссылку кнопкой внизу. ' +
+         'Нажмите кнопку и на своем сайте выберите «Разрешить». Плагин заново ставить не нужно, если вы его ' +
+         'не удаляли.');
+       add(item, 'button', 'Подключить сайт повторно').onclick = siteOpen;
+       const steps = add(fold(item, noPlugin), 'ol', '');
+       upload(steps);
+       add(steps, 'li', 'Вернитесь сюда и нажмите «Подключить сайт повторно».');
      } else {
        open += 1;
        add(item, 'p', 'Нужен тот, кто входит в админку сайта. Если это не вы, перешлите ему ссылку кнопкой ' +
@@ -346,11 +408,11 @@ a { color: #2358b8 }
          add(item, 'p', 'Смотрим, стоит ли он уже. Если нет, код появится здесь через минуту или две.');
        else {
          add(item, 'p', techWork);
-         copyButton(item, 'Скопировать задание с кодом', 'Поставить код на сайт ' + last.domain + '.\\n\\n' +
+         copyButton(item, 'Скопировать задание с кодом', 'Поставить код на сайт ' + siteName() + '.\\n\\n' +
            code.text + '\\n\\n' + code.steps.map((text, i) => (i + 1) + '. ' + text).join('\\n') +
            (code.replace ? '\\n\\n' + (code.empty ? 'Пустую строку' : 'Прежний код') +
              ' yandex-verification заменить.' : '') +
-           '\\n\\nДругие счетчики и настройки сайта не менять.', () => own);
+           '\\n\\nДругие счетчики и настройки сайта не менять.');
          const own = fold(item, 'Поставить код самому');
          if (code.replace) add(own, 'p', code.empty ? 'На сайте есть пустая строка yandex-verification. Замените ее.' :
            'На сайте стоит прежний код (yandex-verification). Замените его.');
@@ -365,24 +427,26 @@ a { color: #2358b8 }
    }
    if (dns) {
      const item = card('Адрес для статей');
-     if (dns.status === 'done') { add(item, 'p', 'Подключено: ' + dns.host, 'status'); connected += 1; }
+     const dnsName = dns.name || dns.host, readable = last.name || last.domain;
+     if (dns.status === 'done') { add(item, 'p', 'Подключено: ' + dnsName, 'status'); connected += 1; }
      else if (dns.status === 'wait') {
-       add(item, 'p', 'Домен ' + dns.host + ' подтвержден, проверяем, открывается ли он. Делать ничего не нужно.');
+       add(item, 'p', 'Домен ' + dnsName + ' подтвержден, проверяем, открывается ли он. Делать ничего не нужно.');
        add(item, 'button', 'Проверить еще раз').onclick = siteCheck;
      }
      else {
        const fix = (dns.fix || []).join(' ');
        later.push(fix ? 'исправить запись домена' : 'добавить запись домена');
-       add(item, 'p', fix ? 'Домен ' + dns.host + ' подтвержден, но статьи на нем не откроются. ' + fix +
-         ' Это делают там, где управляют доменом ' + last.domain + '.'
-         : 'Статьи будут выходить по адресу ' + dns.host + ', это отдельный адрес внутри вашего домена. ' +
-         'Чтобы он открылся, там, где управляют доменом ' + last.domain + ', нужна новая запись. Сайт и почту она ' +
+       add(item, 'p', fix ? 'Домен ' + dnsName + ' подтвержден, но статьи на нем не откроются. ' + fix +
+         ' Это делают там, где управляют доменом ' + readable + '.'
+         : 'Статьи будут выходить по адресу ' + dnsName + ', это отдельный адрес внутри вашего домена. ' +
+         'Чтобы он открылся, там, где управляют доменом ' + readable + ', нужна новая запись. Сайт и почту она ' +
          'не меняет.');
        add(item, 'p', techWork);
-       copyButton(item, 'Скопировать задание с записью', (fix ? 'Исправить адрес ' + dns.host + '. ' + fix +
-         ' Другие записи домена не менять.' : 'Добавить запись домена для ' + dns.host + ', другие записи ' +
-         'не менять.') + '\\n\\n' + dns.records.map(r => 'Тип: ' + r.type + '\\nИмя: ' + r.short +
-         ' (полное ' + r.name + ')\\nЗначение: ' + r.value).join('\\n\\n'), () => own);
+       copyButton(item, 'Скопировать задание с записью', (fix ? 'Исправить адрес ' +
+         bothNames(dns.name, dns.host) + '. ' + fix + ' Другие записи домена не менять.'
+         : 'Добавить запись домена для ' + bothNames(dns.name, dns.host) +
+         ', другие записи не менять.') + '\\n\\n' + dns.records.map(r => 'Тип: ' + r.type + '\\nИмя: ' + r.short +
+         ' (полное ' + r.name + ')\\nЗначение: ' + r.value).join('\\n\\n'));
        const own = fold(item, fix ? 'Исправить самому' : 'Добавить запись самому');
        dns.records.forEach(record => {
          const list = add(own, 'ol', '');
@@ -408,31 +472,45 @@ a { color: #2358b8 }
      (site.wordpress && pluginNeeds.includes(site.wordpress.status))));
    if (!wait(last && last.site)) return;
    siteTimer = setTimeout(async () => {
-     if (!busy && !document.hidden) {
-       const before = last, data = await request('status', {token}).catch(() => null);
-       if (!busy && last === before && data && JSON.stringify(data.site) !== JSON.stringify(before.site)) {
-         const text = by('notice').textContent, dns = site => site && site.dns && site.dns.status;
-         show(data); notice(dns(data.site) === dns(before.site) ? text : '');
-       }
-     }
+     if (!busy && !document.hidden) await reread();
      sitePoll();
    }, 8000);
  };
  function show(data) {
+   const tg = data.telegram || {};
+   // код погашен или перевыпущен в другом месте: откуда бы ни пришло состояние, прежний код с экрана убираем
+   const codeGone = tgStatus === 'waiting' && (tg.status === 'none' ||
+     (tg.status === 'waiting' && tg.expires_at !== tgUntil));
+   const codeNote = codeGone && (tgCode || tg.status === 'none');
+   if (codeGone) tgCode = '';
    last = data;
-   by('domain').textContent = data.domain;
+   by('domain').textContent = data.name || data.domain;
    counter = data.counter_offered === true;
-   const cards = by('cards'); cards.replaceChildren();
-   let open = 0, connected = 0, later = [], checking = false;
+   const cards = by('cards'); cards.replaceChildren(); by('inapp').hidden = true;
+   let open = 0, connected = 0, later = [], checking = false, off = false;
    for (const [id, service] of Object.entries(services)) {
      if (id === 'google' && !data.google_available) continue;
-     const {status, reason, gap, gap_skipped: gapSkipped} = data[id];
+     const before = open;
+     const {status, reason, tried, gap, gap_skipped: gapSkipped, ask} = data[id];
      const card = document.createElement('section'); card.className = 'card';
      add(card, 'h2', service.name);
      if (labels[status]) add(card, 'p', labels[status], 'status');
      const other = id === 'google' && status === 'missing' && !reason; // Google необязателен: клиента не держим
      if (status === 'connected') {
        connected += 1;
+       if (tried) add(card, 'p', 'Прежний доступ работает, последняя попытка его не изменила. ' +
+         (reasons[tried] || ''));
+       if (id === 'yandex' && data.yandex_extend === true) {
+         if (ask) open += 1;
+         const more = ask ? card : fold(card, 'Разрешить добавить недостающее');
+         add(more, 'p', 'Данные мы уже читаем. По вашему желанию можем добавить ' + (counter
+           ? 'недостающее для этого сайта: счетчик Метрики или сайт в Вебмастер. '
+           : 'этот сайт в ваш Вебмастер. ') + 'Войдите в тот же аккаунт Яндекса и оставьте все отметки. ' +
+           'Другие сайты и счетчики мы не меняем.');
+         add(more, 'button', 'Разрешить и войти', ask ? '' : 'secondary').onclick = () => connect(id, true);
+         if (ask) add(more, 'button', 'Оставить только чтение', 'secondary').onclick =
+           () => stepRun(async () => show(await request('skip', {token, provider:id})));
+       }
        if (gap) {
          const names = gap.map(name => rightNames[name]).join(' и ');
          if (gapSkipped) {
@@ -447,11 +525,19 @@ a { color: #2358b8 }
              'подключено, продолжит работать. Если вы этим не пользуетесь, пропустите.');
            add(card, 'button', 'Дать недостающий доступ').onclick = () => connect(id, false);
            add(card, 'button', 'Пропустить', 'secondary').onclick =
-             () => run(async () => show(await request('skip', {token, provider:id})));
+             () => stepRun(async () => show(await request('skip', {token, provider:id})));
          }
        }
+     } else if (status === 'off') {
+       off = true;
+       add(card, 'p', 'Этот сервис отключили в нашем кабинете. Если он снова нужен, попросите новую ссылку у того, ' +
+         'кто прислал эту.');
      } else {
        if (status !== 'skipped' && !other) open += 1;
+       if (status === 'lost') add(card, 'p', 'Раньше доступ был, но ' + service.name + ' его больше не принимает. ' +
+         'Подключите сервис еще раз, лучше тем же аккаунтом.');
+       if (status === 'waiting') add(card, 'p', reason === 'expired' ? reasons.expired
+         : 'Вход начат, но не завершен. Если окно входа закрылось, нажмите кнопку еще раз.');
        if (status === 'failed' && reasons[reason]) add(card, 'p', reasons[reason]);
        if (status === 'missing' && reasons[reason]) add(card, 'p', reasons[reason]);
        else if (status === 'missing') add(card, 'p', id === 'yandex'
@@ -486,14 +572,14 @@ a { color: #2358b8 }
          add(card, 'button', other ? 'Войти в другой аккаунт' : 'Подключить ' + service.name, other ? 'secondary' : '')
            .onclick = () => connect(id, false);
        }
-       if (status !== 'skipped' && !other) {
+       if (!['skipped', 'lost'].includes(status) && !other) {
          add(card, 'button', 'Пропустить', 'secondary').onclick =
-           () => run(async () => show(await request('skip', {token, provider:id})));
+           () => stepRun(async () => show(await request('skip', {token, provider:id})));
        }
      }
      cards.append(card);
+     if (id === 'google') by('inapp').hidden = !inApp || open === before; // Google еще ждет входа
    }
-   by('inapp').hidden = !inApp || !open;
    if (data.telegram) {
      const tg = telegramCard(cards, data.telegram);
      if (tg.open) open += 1;
@@ -515,8 +601,8 @@ a { color: #2358b8 }
      'ничего не нужно. ' + rest + 'Страницу можно закрыть.' : data.site && data.site.dns &&
      data.site.dns.status === 'wait' ? 'Доступ получен, проверяем адрес для статей. Страницу можно закрыть.' :
      'Готово. Страницу можно закрыть, дальше все сделаем мы.';
-   by('done').hidden = open > 0 || !connected;
-   by('content').hidden = false; notice('');
+   by('done').hidden = open > 0 || off || !connected; // отключенный сервис это не «готово»
+   by('content').hidden = false; notice(codeNote ? texts.code_expired : '');
  }
  const texts = {
    gone:'Ссылка больше не действует. Попросите новую у того, кто ее прислал.',
@@ -525,6 +611,8 @@ a { color: #2358b8 }
    busy:'Сейчас много проверок. Повторите через 10 секунд.',
    network:'Telegram не отвечает. Повторите позже.',
    bot_unavailable:'Бот Echo AI сейчас недоступен. Повторите позже.',
+   step_done:'Этот шаг уже завершен. Ссылка действует, ниже то, что осталось.',
+   disconnected:'Этот сервис отключили. Если он снова нужен, попросите новую ссылку.',
    service_hold:'Подключить канал сейчас нельзя. Напишите тому, кто прислал ссылку.',
    already_connected:'Канал уже подключен. Чтобы сменить его, напишите тому, кто прислал ссылку.',
    code_expired:'Код устарел. Получите новый.',
@@ -558,7 +646,10 @@ a { color: #2358b8 }
      'прислал ссылку.'
  };
  function refuse(code) {
-   if (code === 'gone') by('content').hidden = true;
+   if (code === 'gone') {  // больше не опрашиваем
+     by('content').hidden = true; tgStatus = ''; last = null;
+     clearTimeout(tgTimer); clearTimeout(siteTimer);
+   }
    notice(texts[code] || 'Не удалось продолжить. Проверьте интернет и попробуйте снова.');
  }
  async function run(action) {
@@ -577,13 +668,25 @@ a { color: #2358b8 }
  const refresh = () => run(async () => show(await request('status', {token})));
  // «Назад» из Яндекса или Google показывает сохраненную страницу: обновляем состояние
  window.addEventListener('pageshow', event => { if (event.persisted && token) refresh(); });
+ // вернулись на вкладку: за это время шаг могли завершить в другом браузере, а ссылку отозвать
+ document.addEventListener('visibilitychange', () => { if (!document.hidden && token && last && !busy) reread(); });
  window.addEventListener('hashchange', () => location.reload());
- const back = new URLSearchParams(location.search).get('site'); // возврат из WordPress: только код результата
- if (back) history.replaceState(null, '', location.pathname + location.hash);
+ const query = new URLSearchParams(location.search);
+ const back = query.get('site'); // возврат из WordPress: только код результата
+ // вход, который сервер не принял: устарел, начат в другом браузере или в другой вкладке. Ссылка при этом действует
+ const login = Object.hasOwn(services, query.get('login') || '') ? query.get('login') : '';
+ if (back || login) history.replaceState(null, '', location.pathname + location.hash);
  if (token) refresh().then(() => {
    if (back && back !== 'ok' && last) notice(Object.hasOwn(siteTexts, back) ? siteTexts[back] : siteTexts.failed);
+   const step = login && last && last[login];
+   if (step && (['pending', 'waiting', 'failed', 'lost'].includes(step.status) || step.ask || step.tried ||
+     (step.gap && !step.gap_skipped))) notice('Вход в ' +
+     services[login].name + ' не завершился: прошло больше 10 минут или его начали в другом окне или браузере. ' +
+     'Нажмите кнопку на этой странице еще раз, ссылка действует.');
  });
- else notice('Откройте ссылку из сообщения еще раз. Если она не открывается, попросите новую.');
+ else notice(login ? 'Вход не завершился: его начали в другом браузере или окне. Откройте ссылку из сообщения ' +
+   'еще раз и пройдите вход в том же браузере, ссылка действует.'
+   : 'Откройте ссылку из сообщения еще раз. Если она не открывается, попросите новую.');
 })();
 </script></body></html>""".replace("NONCE", nonce).replace("TGVERSION", tg_channel.CONSENT_VERSION).replace(
         "TGCONSENT", access_telegram.CONSENT_TEXT)

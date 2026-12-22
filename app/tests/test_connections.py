@@ -11,6 +11,7 @@ from sqlalchemy import func, select, text, update
 from echo_api import connections as conn_svc
 from echo_api import crypto
 from echo_api import yandex_oauth as y
+from echo_api.database import session_factory
 from echo_api.main import app
 from echo_api.models import AppUser, Client, Connection, Membership, Site, UserSession, now
 from echo_api.yandex_api import ApiError, YandexApi, get_api, host_of
@@ -197,6 +198,55 @@ def test_discover_finds_and_suggests(web, db, gw, api):
     assert [c["id"] for c in body["metrika"]["items"] if c["suggested"]] == ["11"]  # id строкой, как в типах web/
     assert [h["id"] for h in body["webmaster"]["items"] if h["suggested"]] == ["https:example.ru:443"]
     assert TOKEN not in r.text
+
+
+def chosen_host(web, db, api, state, verified, host="https:example.ru:443"):
+    sign_in(web)
+    web.put("/api/site", json={"url": "https://example.ru", "engine": "tilda"}, headers=H)
+    db.execute(update(Site).values(webmaster_host_id=host, wm_state=state, wm_checked_at=now()))
+    db.commit()
+    api.hosts[0]["verified"] = verified
+
+
+def after_discover(web, db):
+    assert web.post("/api/connections/yandex/discover", headers=H).status_code == 200
+    db.expire_all()
+    return db.scalar(select(Site.wm_state)), web.get("/api/me").json()["site"]["webmaster_rights"]
+
+
+@pytest.mark.parametrize("state", ["VERIFIED", None])
+def test_discover_writes_down_lost_webmaster_rights(web, db, gw, api, state):
+    """#1206: шаг мастера видел «не подтвержден», а полоса и «Подключения» писали «Готово»."""
+    chosen_host(web, db, api, state, verified=False)
+    assert after_discover(web, db) == ("NONE", "needs_confirm")
+
+
+@pytest.mark.parametrize(("state", "verified", "host"), [
+    ("VERIFIED", True, "https:example.ru:443"),  # права на месте
+    ("IN_PROGRESS", False, "https:example.ru:443"),  # проверку прав ведем не мы
+    ("VERIFICATION_FAILED", False, "https:example.ru:443"),  # причина отказа точнее
+    ("VERIFIED", False, "https:www.example.ru:443"),  # сайта в списке нет: ничего не утверждаем
+    ("VERIFIED", True, "https:other.ru:443"),  # чужой сайт, в списке он не подтвержден
+])
+def test_discover_keeps_what_the_list_does_not_refute(web, db, gw, api, state, verified, host):
+    chosen_host(web, db, api, state, verified, host)
+    assert after_discover(web, db)[0] == state
+
+
+def test_discover_list_older_than_the_check_changes_nothing(web, db, gw, api, monkeypatch):
+    """Пока шел список, человек подтвердил права кнопкой: старый список их не отнимает."""
+    chosen_host(web, db, api, None, verified=False)
+    real = api.webmaster_hosts
+
+    def slow(token):
+        got = real(token)
+        with session_factory()() as other:
+            other.execute(update(Site).values(wm_state="VERIFIED", wm_checked_at=now()))
+            other.commit()
+        return got
+
+    monkeypatch.setattr(api, "webmaster_hosts", slow)
+    assert after_discover(web, db) == ("VERIFIED", "ok")
 
 
 def test_discover_partial_failure_does_not_hide_other_source(web, db, gw, api):

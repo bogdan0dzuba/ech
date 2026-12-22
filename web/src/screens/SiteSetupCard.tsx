@@ -24,7 +24,7 @@ type Load = { status: "loading" } | { status: "failed" } | { status: "ready"; da
 export function SiteSetupCard() {
   const api = useApi();
   const me = useMe();
-  const { refresh } = useSession();
+  const { refreshQuiet } = useSession();
   const owner = isOwner(me);
   const [view, setView] = useState<Load>({ status: "loading" });
   const [busy, setBusy] = useState(false);
@@ -45,6 +45,17 @@ export function SiteSetupCard() {
   const acts = useRef(0);
   const missed = useRef(false);
 
+  // Без смены экрана: сбой /api/me стер бы выданную ссылку клиенту рядом (№1206). Не вышло: повторяем сами, карточка
+  // законченной настройки сервер больше не опрашивает.
+  const again = useRef<number | undefined>(undefined);
+  const sync = useCallback(() => {
+    window.clearTimeout(again.current);
+    void refreshQuiet().then((done) => {
+      if (!done && alive.current) again.current = window.setTimeout(sync, 15000);
+    });
+  }, [refreshQuiet]);
+  useEffect(() => () => window.clearTimeout(again.current), []);
+
   const accept = useCallback(
     (data: SiteSetup | null) => {
       if (!alive.current) return;
@@ -55,10 +66,10 @@ export function SiteSetupCard() {
       setView({ status: "ready", data });
       // Сервер нашел счетчик или подтвердил сайт: строки «Подключений» выше берут это из /api/me.
       const mark = data ? `${data.values.counter_id}|${data.steps.webmaster}` : null;
-      if (known.current !== null && mark !== null && known.current !== mark) void refresh();
+      if (known.current !== null && mark !== null && known.current !== mark) sync();
       known.current = mark;
     },
-    [refresh],
+    [sync],
   );
   const read = useCallback(async () => {
     const mine = acts.current;
@@ -181,7 +192,7 @@ export function SiteSetupCard() {
       await api.saveSite({ url: s.url, engine: s.engine, metrika_counter_id: id, webmaster_host_id: s.webmaster_host_id });
       if (alive.current) setWritten({ place, id });
       toast("Счетчик выбран");
-      void refresh(); // остальные карточки отправляют номер из /api/me: старый стер бы новый
+      sync(); // остальные карточки отправляют номер из /api/me: старый стер бы новый
       return reread();
     });
   const lock = busy || data.busy || !owner;

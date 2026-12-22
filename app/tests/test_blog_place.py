@@ -1,4 +1,6 @@
 """Где выходят статьи по ответу клиента (решение 768): PUT /api/site/blog-place, поля site.blog_place и site.blog_url."""
+import time
+from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime
 
 import pytest
@@ -319,3 +321,31 @@ def test_long_site_and_path_is_refused_not_500(web, db):
     r = web.put(URL, json={"place": "path", "url": "/" + "c" * 190}, headers=H)
     assert r.status_code == 422 and r.json()["error"] == "bad_blog_url"
     assert len(blog_path_url("https://" + host, "/" + "c" * 160)) <= 300
+
+
+@pytest.mark.parametrize(("path", "body"), [
+    ("/api/site/blog-place", {"place": "none"}),
+    ("/api/blog", {"enabled": True, "host": "blog.lida-ai.ru", "place": "subdomain"}),
+])
+def test_place_waits_for_the_person_before_taking_the_site(web, db, path, body):
+    """#1206: держа строку сайта, ответ ждал человека для журнала, а сохранение сайта держит человека и ждет сайт.
+    Пока человек занят другим запросом, строка сайта должна оставаться свободной."""
+    cid = owner_with_site(web, db)
+    user = db.scalar(select(Membership.user_id).where(Membership.client_id == cid))
+    db.rollback()
+    with session_factory()() as busy, ThreadPoolExecutor(1) as pool:
+        busy.execute(select(AppUser.id).where(AppUser.id == user).with_for_update())
+        call = pool.submit(lambda: web.put(path, json=body, headers=H))
+        waiting = text("SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() "
+                       "AND wait_event_type = 'Lock'")
+        for _ in range(100):
+            with session_factory()() as look:
+                if look.scalar(waiting):
+                    break
+            time.sleep(0.05)
+        else:
+            pytest.fail("запрос не дошел до ожидания человека")
+        busy.execute(text("SET LOCAL lock_timeout = '2s'"))
+        busy.execute(update(Site).where(Site.client_id == cid).values(engine="tilda"))  # раньше: взаимная блокировка
+        busy.commit()
+        assert call.result(timeout=20).status_code == 200

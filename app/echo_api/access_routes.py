@@ -1,6 +1,7 @@
 """Ссылка на подключение аналитики одного сайта. Вход в кабинет здесь не выполняется."""
 import logging
 import secrets
+import uuid
 from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Request
@@ -47,7 +48,15 @@ class Setup(BaseModel):
     actions: list[str] = Field(max_length=len(site_setup.CONSENT))
 
 
-class Issue(Target):
+class Seen(Target):
+    # номер действующей ссылки с экрана, null: ее не было. Нет поля: вкладка с прежней версией кабинета, не сверяем
+    link: uuid.UUID | None = None
+
+    def seen(self):
+        return self.link if "link" in self.model_fields_set else invites.ANY
+
+
+class Issue(Seen):
     # настройка начнется сама, как только клиент подтвердит доступ (Issue #1206). null: только ссылка
     setup: Setup | None = None
     # прежний доступ к Яндексу потерян насовсем: снять выбранные счетчик и сайт Вебмастера (`access_providers.forget`)
@@ -95,23 +104,32 @@ def _lock_actor(db, cur):
 
 
 def _status(db, cur, domain):
-    """Состояние для сотрудника. `lost`: по ссылке подключали, а доступ больше не работает (клиент отозвал права или
-    сервис отключили): нужна новая ссылка."""
+    """Состояние для сотрудника. `lost`: по ссылке подключали, а доступ больше не работает: клиент отозвал права
+    (вернуть можно и по той же ссылке) или сервис отключили в кабинете (причина `disconnected`, нужна новая ссылка).
+    Ссылка кончилась (`ended`): незавершенные шаги это «не подключено», клиента по ним никто не ждет."""
     last, site = invites.statuses(db, cur.client.id), _site(db, cur.client.id)
     if last is None or last["domain"] != domain:
-        last = {"active": False, "expires_at": None, "steps": {}}
-    out = {"active": last["active"], "domain": domain, "expires_at": last["expires_at"], "reasons": {}}
+        last = {"id": None, "active": False, "ended": None, "created_at": None, "expires_at": None, "steps": {}}
+    out = {"id": str(last["id"]) if last["active"] else None, "active": last["active"],
+           "ended": last["ended"], "domain": domain, "expires_at": last["expires_at"],
+           "reasons": {}, "google_available": google_oauth.configured()}
     for provider in invites.PROVIDERS:
         step = last["steps"].get(provider, {"status": "missing" if not last["active"] else "pending", "reason": None})
         conn = connections.get(db, cur.client.id, provider=provider)
         state = step["status"]
+        off = _disconnected(conn, last["created_at"])
+        busy = ("waiting", "failed", "missing") if last["active"] else ("failed", "missing")
         if conn is not None and conn.status == "active":
             state = "connected"
-        elif state == "connected" or (conn is not None and conn.status == "needs_action" and conn.delegated_domain
-                                      and state not in ("waiting", "failed", "missing")):
+        elif state == "connected" or (
+                conn is not None and conn.status == "needs_action" and conn.delegated_domain and state not in busy):
             state = "lost"
+        elif not last["active"] and state in ("pending", "waiting"):
+            state = "missing"
         known = "unproven" if step["reason"] == "unproven_kept" else step["reason"]
         reason = known if state == step["status"] or (state == "connected" and known == "unproven") else None
+        if off:
+            state, reason = "lost", "disconnected"
         if provider == "yandex" and state == "connected":
             reason = "unproven" if access_providers.unproven(db, conn, site) else None  # сайт могли уже добавить
         elif state == "connected" and not conn.delegated_domain:
@@ -122,7 +140,8 @@ def _status(db, cur, domain):
             out["google_gap_skipped"] = bool(out["google_gap"]) and step["status"] == "skipped"
             out["google_notes"] = access_providers.google_notes(conn, site, site_check.last(db, cur.client.id))
             # клиент вошел, а сайта в его аккаунте нет; «missing» без шага значит, что его еще не спрашивали
-            out["google_missing"] = state == "missing" and reason is None and provider in last["steps"]
+            asked = provider in last["steps"] and step["status"] == "missing"
+            out["google_missing"] = asked and state == "missing" and reason is None
     out.update(access_telegram.staff_state(db, cur.client.id, last["active"]))
     out.update(access_site.staff_state(db, cur.client.id, last["active"]))
     return out
@@ -154,7 +173,11 @@ def issue(body: Issue, cur: Current = Depends(_project), db=Depends(get_db),
         raise HTTPException(422, "bad_action")  # эти действия спрашивают отдельной кнопкой
     _lock_actor(db, cur)
     try:
-        ident, token = invites.issue(db, cur.client.id, domain, cur.user.id)
+        ident, token = invites.issue(db, cur.client.id, domain, cur.user.id,
+                                     ask=("yandex",) if _extendable(db, cur.client.id) else (),
+                                     seen=body.seen())
+    except invites.Changed:
+        raise HTTPException(409, "link_changed") from None
     except ValueError:
         raise HTTPException(409, "site_changed") from None
     if body.forget:
@@ -163,6 +186,7 @@ def issue(body: Issue, cur: Current = Depends(_project), db=Depends(get_db),
                          .execution_options(populate_existing=True))
         if not access_providers.forget(db, site, conn):
             raise HTTPException(409, "still_connected")
+        invites.restart(db, ident)  # это отключение сделано ради новой ссылки, она действует после него
     started = body.setup is not None and _begin_setup(db, cur, body.setup)
     db.add(AuditLog(client_id=cur.client.id, actor_user_id=cur.user.id, actor_role="client",
                     action="access.issue", object_id=str(ident), detail={"forget": body.forget}))
@@ -173,35 +197,83 @@ def issue(body: Issue, cur: Current = Depends(_project), db=Depends(get_db),
 
 
 @router.post("/api/access-link/revoke")
-def revoke(body: Target, cur: Current = Depends(_project), db=Depends(get_db)):
+def revoke(body: Seen, cur: Current = Depends(_project), db=Depends(get_db)):
     domain = _target(db, cur, body.domain)
     _lock_actor(db, cur)
-    invites.revoke(db, cur.client.id)
+    try:
+        invites.revoke(db, cur.client.id, body.seen())
+    except invites.Changed:
+        raise HTTPException(409, "link_changed") from None
     db.add(AuditLog(client_id=cur.client.id, actor_user_id=cur.user.id, actor_role="client",
                     action="access.revoke"))
     db.commit()
     return _status(db, cur, domain)
 
 
+def _disconnected(conn, created_at):
+    """Сервис отключили в кабинете уже после выпуска ссылки: сама ссылка такое подключение не возобновляет."""
+    return (conn is not None and conn.status == "revoked" and conn.revoked_at is not None
+            and created_at is not None and conn.revoked_at > created_at)
+
+
 def _gap(db, client_id):
     return access_providers.google_gap(connections.get(db, client_id, provider="google"))
 
 
-def _again(db, body):
-    """Просят дать недостающее право Google к уже подключенному доступу."""
-    data = invites.lookup(db, body.token) if body.provider == "google" else None
-    return data is not None and bool(_gap(db, data["client_id"]))
+def _step(db, data, provider):
+    """Шаг для страницы клиента по настоящему состоянию доступа, а не по отметке ссылки. connected: доступ работает,
+    кто бы его ни дал (`tried`: почему не удалась последняя попытка его изменить; `gap`: каких прав Google не хватает;
+    `ask`: Яндекс работает на чтение, и ссылка просит разрешить добавить недостающее);
+    lost: права пропали, клиент может вернуть их здесь же; off: сервис отключили в кабинете, нужна новая ссылка."""
+    step, conn = data["steps"][provider], connections.get(db, data["client_id"], provider=provider)
+    if conn is not None and conn.status == "active":
+        if gap := _gap(db, data["client_id"]) if provider == "google" else []:
+            return {"status": "connected", "reason": step["reason"], "gap": gap,
+                    "gap_skipped": step["status"] == "skipped"}
+        more = provider == "yandex" and _extendable(db, data["client_id"])
+        ask = more and step["status"] in ("pending", "waiting")
+        # «попробуйте еще раз» говорим, только когда на странице есть кнопка; о чужом аккаунте всегда
+        failed = step["reason"] not in (None, "unproven")
+        tried = step["reason"] if failed and (more or step["reason"] == "other_account") else None
+        doubt = step["reason"] in ("unproven", "unproven_kept")
+        return {"status": "connected", "reason": "unproven" if doubt else None,
+                **({"tried": tried} if tried else {}), **({"ask": True} if ask else {})}
+    if _disconnected(conn, data["created_at"]):
+        return {"status": "off", "reason": None}
+    if step["status"] == "connected":
+        return {"status": "lost", "reason": None}
+    return step
 
 
-def _view(db, token):
+_GRANTS = {"write_consent", "grant_counter_write", "grant_webmaster"}  # разрешения, которых ждет настройка сайта
+
+
+def _extendable(db, client_id):
+    """Доступ к Яндексу дан по ссылке и работает, а разрешения клиента не хватает: его ждет настройка сайта либо сайт
+    не подтвержден в Вебмастере, а добавлять его клиент не разрешал (кнопки кабинета ответят write_consent_required)."""
+    conn, site = connections.get(db, client_id), _site(db, client_id)
+    if conn is None or conn.status != "active" or not conn.delegated_domain or site is None:
+        return False
+    setup = site_setup.view(db, client_id)
+    if setup["status"] == "active" and any(n["code"] in _GRANTS for n in setup["needs"]):
+        return True
+    return conn.write_consent_at is None and (site.webmaster_host_id is None
+                                              or site.wm_state in ("NONE", "VERIFICATION_FAILED"))
+
+
+def _opened(db, token):
     data = invites.lookup(db, token)
     if not data:
         raise HTTPException(410, "invalid_link")
-    if gap := _gap(db, data["client_id"]):  # доступ работает, что бы ни вышло с дозапросом
-        step = data["steps"]["google"]
-        data["steps"]["google"] = {"status": "connected", "reason": step["reason"], "gap": gap,
-                                   "gap_skipped": step["status"] == "skipped"}
-    return {"domain": data["domain"], **data["steps"], "google_available": google_oauth.configured(),
+    return data
+
+
+def _view(db, token):
+    data = _opened(db, token)
+    steps = {p: _step(db, data, p) for p in data["steps"]}
+    return {"domain": data["domain"], "name": invites.readable(data["domain"]), **steps,
+            "yandex_extend": _extendable(db, data["client_id"]),
+            "google_available": google_oauth.configured(),
             "counter_offered": y.write_enabled(), "telegram": access_telegram.page_state(db, data["client_id"]),
             "site": access_site.page_state(db, data["client_id"])}
 
@@ -211,10 +283,30 @@ def public_status(body: Secret, db=Depends(get_db)):
     return _view(db, body.token)
 
 
+def _late(db, body):
+    """Шаг не изменился: пока шел запрос, его завершили в другом браузере или кончилась ссылка. Называем, что именно."""
+    db.rollback()
+    data = _opened(db, body.token)
+    _refuse_done(_step(db, data, body.provider))
+    raise HTTPException(410, "invalid_link")
+
+
+def _refuse_done(step):
+    """Шаг завершили раньше, например в другом браузере: ссылка при этом действует, страница перечитает шаги."""
+    if step["status"] == "connected":
+        raise HTTPException(409, "step_done")
+    if step["status"] == "off":
+        raise HTTPException(409, "disconnected")
+
+
 @router.post("/access-link/skip")
 def skip(body: Step, db=Depends(get_db)):
-    if not invites.skip(db, body.token, body.provider, again=_again(db, body)):
-        raise HTTPException(410, "invalid_link")
+    data = _opened(db, body.token)
+    step = _step(db, data, body.provider)
+    if not (step.get("gap") or step.get("ask")):  # от недостающего разрешения можно отказаться, доступ останется
+        _refuse_done(step)
+    if not invites.skip(db, body.token, body.provider, again=step["status"] in ("connected", "lost")):
+        _late(db, body)
     db.commit()
     return _view(db, body.token)
 
@@ -228,9 +320,14 @@ def start(body: Start, db=Depends(get_db)):
     browser = secrets.token_urlsafe(32)
     create = body.create and body.provider == "yandex"
     counter = create and body.counter and y.write_enabled()
-    state = invites.begin(db, body.token, body.provider, browser, create, counter, again=_again(db, body))
+    data = _opened(db, body.token)
+    step = _step(db, data, body.provider)
+    if not (step.get("gap") or create and step["status"] == "connected" and _extendable(db, data["client_id"])):
+        _refuse_done(step)
+    state = invites.begin(db, body.token, body.provider, browser, create, counter,
+                          again=step["status"] in ("connected", "lost"), live=bool(step.get("gap")))
     if not state:
-        raise HTTPException(410, "invalid_link")
+        _late(db, body)
     try:
         url = access_providers.start(body.provider, state, counter=counter)
     except (RuntimeError, ValueError):
@@ -250,12 +347,16 @@ def _save(db, data, provider, found):
     user = db.scalar(select(AppUser).where(AppUser.id == data["actor_id"]).with_for_update())
     if not invites.confirm(db, data["id"], cid):
         return None
+    if not invites.current(db, data["id"], provider, data["attempt"]):
+        raise access_providers.AccessError("superseded")
     member = db.scalar(select(Membership.user_id).where(
         Membership.client_id == cid, Membership.user_id == data["actor_id"], Membership.role == "owner")
         .with_for_update())
     if user is None or user.disabled_at is not None or member is None or service_hold.is_held(db, cid):
         return None
     conn = connections.get(db, cid, lock=True, provider=provider)
+    if _disconnected(conn, data["created_at"]):  # отключили, пока клиент входил: сами не возобновляем
+        raise access_providers.AccessError("disconnected")
     site = db.scalar(select(Site).where(Site.client_id == cid).with_for_update()
                      .execution_options(populate_existing=True))
     # доступ потерян и дан заново по другой ссылке: сомнение относилось к нему же
@@ -271,7 +372,8 @@ def callback(request, db, provider, gateway, api, collector, deps, resume=None, 
     query = request.query_params
     data = invites.claim(db, query.get("state", ""), provider, request.cookies.get(_cookie(provider), ""))
     db.commit()  # state погашен насовсем; дальше вызовы сервиса, строки базы не держим
-    if not data:
+    if not data:  # вход устарел или начат в другом браузере: страница объяснит, что ссылка действует и вход повторяют
+        response.headers["location"] = "/access-link?login=" + provider
         return response
     response.delete_cookie(_cookie(provider), secure=True, httponly=True, samesite="lax")
     result, reason, code = "failed", None, query.get("code")
@@ -290,9 +392,14 @@ def callback(request, db, provider, gateway, api, collector, deps, resume=None, 
     if result == "failed":
         db.rollback()  # частично записанные токены не остаются
     cid = data["client_id"]
-    # Google подключен и после неудачи: это был дозапрос недостающего права, прежний доступ остался
-    again = provider == "google" and (result == "connected" or bool(_gap(db, cid)))
-    invites.finish(db, data["id"], cid, provider, result, reason, again=again)
+    # доступ работает и после неудачи: это был дозапрос недостающего права, прежний остался
+    live = connections.get(db, cid, provider=provider)
+    again = result == "connected" or (live is not None and live.status == "active")
+    if reason != "superseded" and not invites.finish(db, data["id"], cid, provider, result, reason,
+                                                     again=again, attempt=data["attempt"]) and result == "failed":
+        reason = "superseded"  # клиент тем временем начал вход заново: ответ прежнего ничего не меняет
+    if reason == "superseded":
+        response.headers["location"] = "/access-link?login=" + provider
     db.add(AuditLog(client_id=cid, actor_role="system", action="access.callback", object_id=str(data["id"]),
                     detail={"provider": provider, "result": result, "reason": reason,
                             "create_allowed": data["create_allowed"], "counter": data["counter"]}))

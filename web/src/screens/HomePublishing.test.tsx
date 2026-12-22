@@ -185,4 +185,11 @@ describe("«Обзор» и публикация (Issue #568)", () => {
     await waitFor(() => expect(note.textContent).toContain("статьи сами не выйдут"));
     expect(note.textContent).not.toContain("еще настраиваем мы");
   });
+
+  it("Тильду настраиваем мы: строка «еще настраиваем» остается, плашка не пустая", async () => {
+    const tilda: Me = { ...lida, site: { ...lida.site!, engine: "tilda" } };
+    show(api({ me: vi.fn().mockResolvedValue(tilda), getPublishConnection: vi.fn().mockResolvedValue({ ...pcStub("team_pending", "tilda"), publisher: "off" }), listArticles: vi.fn().mockResolvedValue([]) }), "home");
+    const note = await screen.findByTestId("home-publish-notes");
+    await waitFor(() => expect(note.textContent).toContain("еще настраиваем"));
+  });
 });

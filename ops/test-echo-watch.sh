@@ -1,0 +1,138 @@
+#!/usr/bin/env bash
+# Сторож служб echo-watch (Issue #628): копия скрипта с путями во временном каталоге и заглушками systemctl, curl, runuser.
+# Главное: сообщение уходит при закрытой базе (канал из файла, без базы и ключа), упавшая служба видна сразу, повторы редки,
+# токен не попадает в аргументы curl и в вывод, файл канала не исполняется.
+# shellcheck disable=SC2034,SC2016  # переменные используются в eval проверок chk
+set -Eeuo pipefail
+here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
+mkdir -p "$T/stubs" "$T/state" "$T/down" "$T/sent"
+TOKEN='1234567890:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA'
+
+sed -e "s#^export LC_ALL=C.UTF-8 PATH=.*#export LC_ALL=C.UTF-8 PATH=$T/stubs:/usr/bin:/bin#" \
+    -e "s#^CHANNEL=.*#CHANNEL=$T/channel.env#" -e "s#^STATE=.*#STATE=$T/state#" -e "s#^API_FLAG=.*#API_FLAG=$T/api-enabled#" \
+    -e "s#^TOKEN_ENV=.*#TOKEN_ENV=$T/token.env#" -e "s#^BACKUP_CONF=.*#BACKUP_CONF=$T/backup.env#" -e "s#^BACKUP_OK=.*#BACKUP_OK=$T/last-ok#" \
+    "$here/echo-watch" > "$T/echo-watch"
+grep -q "^CHANNEL=$T/channel.env" "$T/echo-watch" && grep -q "PATH=$T/stubs" "$T/echo-watch" || { echo "подстановка путей не прошла"; exit 1; }
+
+# $T/down/ИМЯ: что сломано в этом проходе
+cat > "$T/stubs/runuser" <<EOF
+#!/bin/bash
+[[ -e $T/down/db ]] && { echo "could not connect" >&2; exit 2; }
+echo 1
+EOF
+cat > "$T/stubs/systemctl" <<EOF
+#!/bin/bash
+args=(); for a in "\$@"; do [[ \$a == --quiet ]] || args+=("\$a"); done
+verb=\${args[0]}; unit=\${args[1]}
+case "\$verb" in
+  is-failed) [[ -e $T/down/failed-\$unit ]] ;;
+  is-enabled) [[ \$unit == *.timer ]] ;;
+  is-active) [[ ! -e $T/down/stopped-\$unit ]] ;;
+  *) echo "неожиданно: \$*" >> $T/unexpected ;;
+esac
+EOF
+cat > "$T/stubs/curl" <<EOF
+#!/bin/bash
+if [[ " \$* " == *" -K - "* ]]; then
+  echo "\$*" >> $T/curl.args
+  cfg=\$(cat)
+  [[ -e $T/down/telegram ]] && exit 7
+  [[ -e $T/down/reject ]] && { echo '{"ok":false,"error_code":401}'; exit 0; }
+  n=\$(ls $T/sent | wc -l); printf '%s\n' "\$cfg" > $T/sent/\$(printf '%03d' \$n)
+  echo '{"ok":true}'
+else
+  [[ -e $T/down/api ]] && { printf 000; exit 7; }
+  printf 200
+fi
+EOF
+chmod +x "$T/stubs"/*
+
+fails=0
+chk() { if eval "$1"; then echo "  ok: $2"; else echo "  ПРОВАЛ: $2"; fails=$((fails+1)); echo "--- вывод:"; cat "$T/out"; fi; }
+run() { bash "$T/echo-watch" run > "$T/out" 2>&1; }
+count() { ls "$T/sent" | wc -l; }
+last() { cat "$T/sent/$(ls "$T/sent" | tail -n 1)"; }
+channel() { printf 'TOKEN=%s\nCHAT=-1001234567890\n' "$TOKEN" > "$T/channel.env"; }
+reset() { rm -rf "$T/state" "$T/down" "$T/sent"; mkdir -p "$T/state" "$T/down" "$T/sent"; : > "$T/curl.args"; channel; }
+age() { local f=$T/state/$1 a b c d; read -r a b c d < "$f"; echo "$a $b $c $((d - $2))" > "$f"; }   # отодвинуть время отправки
+echo 'TOKEN_ENC_KEY=x' > "$T/token.env"; : > "$T/api-enabled"; : > "$T/backup.env"
+echo "$(date +%s) db=x" > "$T/last-ok"
+
+echo "== все в порядке: тишина"
+reset; run; run
+chk '[[ $(count) == 0 ]]' "сообщений нет"
+
+echo "== база закрыта: сообщение уходит без базы, после двух проходов подряд"
+reset; : > "$T/down/db"; run
+chk '[[ $(count) == 0 ]]' "один сбой еще не сообщается"
+run
+chk '[[ $(count) == 1 ]] && last | grep -q "база PostgreSQL не отвечает" && last | grep -q "chat_id=-1001234567890"' "второй проход: сообщение в чат команды"
+chk 'last | grep -q "bot$TOKEN/sendMessage" && ! grep -q "$TOKEN" "$T/curl.args" && ! grep -q "$TOKEN" "$T/out"' "токен только в stdin curl"
+run; run
+chk '[[ $(count) == 1 ]]' "пока беда держится, повтора нет"
+age db 90000; run
+chk '[[ $(count) == 2 ]]' "через сутки напоминание"
+rm "$T/down/db"; run
+chk '[[ $(count) == 2 ]]' "один хороший проход еще не восстановление"
+run
+chk '[[ $(count) == 3 ]] && last | grep -q "снова в порядке: база"' "два хороших прохода: снова в порядке"
+: > "$T/down/db"; run; run
+chk '[[ $(count) == 3 ]]' "сразу после восстановления тот же сбой не пишет чаще раза в 6 часов"
+age db 30000; run
+chk '[[ $(count) == 4 ]]' "после 6 часов пишет снова"
+
+echo "== упавшие суточные службы: сразу, одним проходом"
+reset; : > "$T/down/failed-echo-token-health.service"; run
+chk '[[ $(count) == 1 ]] && last | grep -q "служба echo-token-health завершилась со сбоем"' "echo-token-health"
+: > "$T/down/failed-echo-notify.service"; run
+chk '[[ $(count) == 2 ]] && last | grep -q "служба echo-notify завершилась со сбоем"' "echo-notify"
+run
+chk '[[ $(count) == 2 ]]' "без повторов"
+
+echo "== API, остановленный таймер, ключ, копия"
+reset; : > "$T/down/api"; : > "$T/down/stopped-echo-notify.timer"; run; run
+chk '[[ $(count) == 2 ]] && grep -rq "API кабинета не отвечает" "$T/sent" && grep -rq "таймер echo-notify включен, но остановлен" "$T/sent"' "API и таймер"
+reset; rm "$T/api-enabled"; : > "$T/down/api"; run; run
+chk '[[ $(count) == 0 ]]' "API выключен намеренно (нет api-enabled): тишина"
+: > "$T/api-enabled"
+reset; : > "$T/token.env"; run
+chk '[[ $(count) == 1 ]] && last | grep -q "token.env"' "пустой файл ключа"
+echo 'TOKEN_ENC_KEY=x' > "$T/token.env"
+reset; echo "$(( $(date +%s) - 40 * 3600 )) db=x" > "$T/last-ok"; run
+chk '[[ $(count) == 1 ]] && last | grep -q "резервной копии за последние 36 часов"' "старая копия"
+reset; rm "$T/last-ok"; run
+chk '[[ $(count) == 1 ]]' "нет отметки копии"
+reset; rm "$T/backup.env"; run; chk '[[ $(count) == 0 ]]' "копии не настроены: тишина"
+: > "$T/backup.env"; echo "$(date +%s) db=x" > "$T/last-ok"
+
+echo "== не доставлено: повтор следующим проходом"
+for how in telegram reject; do
+  reset; : > "$T/down/failed-echo-backup.service"; : > "$T/down/$how"; run
+  chk '[[ $(count) == 0 ]] && grep -q "не отправлено" "$T/out"' "$how: в журнале «не отправлено»"
+  rm "$T/down/$how"; run
+  chk '[[ $(count) == 1 ]]' "$how: следующий проход доставил"
+done
+reset; rm "$T/channel.env"; : > "$T/down/failed-echo-backup.service"; run
+chk '[[ $(count) == 0 ]] && grep -q "запасного канала нет" "$T/out" && [[ ! -s $T/curl.args ]]' "нет канала: не шлем и пишем почему"
+channel; run
+chk '[[ $(count) == 1 ]]' "канал появился: доставлено"
+
+echo "== файл канала только данные"
+reset; : > "$T/down/failed-echo-backup.service"
+printf 'TOKEN=$(touch %s/pwned)\nCHAT=`touch %s/pwned`\ntouch %s/pwned\n' "$T" "$T" "$T" > "$T/channel.env"; run
+chk '[[ $(count) == 0 && ! -e $T/pwned ]]' "команды из файла не выполнены и не использованы"
+reset; : > "$T/down/failed-echo-backup.service"; printf 'TOKEN=%s\nCHAT=-100\nurl = "https://evil.example"\n' "$TOKEN" > "$T/channel.env"
+printf 'CHAT=1" \nurl = "x\n' >> "$T/channel.env"; run
+chk '[[ $(count) == 1 ]] && ! last | grep -q evil && [[ $(last | grep -c "^url = ") == 1 ]]' "лишние строки не попадают в настройки curl"
+reset; : > "$T/down/failed-echo-backup.service"; mv "$T/channel.env" "$T/real.env"; ln -s "$T/real.env" "$T/channel.env"; run
+chk '[[ $(count) == 0 ]]' "симлинк вместо файла канала не читается"
+rm "$T/channel.env"
+
+echo "== только известная команда"
+rc=0; bash "$T/echo-watch" nonsense > "$T/out" 2>&1 || rc=$?
+chk '[[ $rc == 2 ]]' "неизвестная команда отвергнута"
+chk '[[ ! -e $T/unexpected ]]' "сторож только читает состояние служб"
+
+(( fails == 0 )) || { echo "test-echo-watch: провалов $fails"; exit 1; }
+echo "test-echo-watch: все проверки прошли"

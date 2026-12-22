@@ -4,6 +4,8 @@
 # Второй одновременный запуск выходит сразу (pg_try_advisory_lock(97, 0)).
 [Unit]
 Description=Echo AI: сводки клиентам в Telegram
+# Сбой службы сразу запускает сторожа, он сообщает команде в Telegram (Issue #628, ops/echo-watch).
+OnFailure=echo-watch.service
 After=network-online.target postgresql.service
 Wants=network-online.target postgresql.service
 ConditionPathExists=/var/lib/echo/api-enabled
@@ -26,6 +28,8 @@ NoNewPrivileges=true
 PrivateTmp=true
 PrivateDevices=true
 ProtectSystem=strict
+# запись запасного канала оповещений /var/lib/echo/alert-channel.env (Issue #628)
+ReadWritePaths=/var/lib/echo
 ProtectHome=true
 ProtectKernelTunables=true
 ProtectKernelModules=true

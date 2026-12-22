@@ -19,6 +19,7 @@ from sqlalchemy import select, text, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.orm import Session
 
+from echo_api import alert_channel
 from echo_api.models import AppUser, PlatformAuditLog, TeamAlertChat, now
 
 NAME = "team"
@@ -169,6 +170,7 @@ def unlink_returning(db: Session, actor=None) -> tuple[bool, Optional[int]]:
         return False, None
     previous = row.tg_chat_id
     had = previous is not None or row.code_sha256 is not None
+    alert_channel.forget()  # отвязанный чат не должен получать и запасные оповещения (Issue #628)
     db.delete(row)
     if had:
         _audit(db, actor, "team_alert.unlink")

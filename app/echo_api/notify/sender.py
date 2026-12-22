@@ -32,7 +32,7 @@ from typing import Callable, Optional
 from sqlalchemy import delete, select, text, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 
-from echo_api import crypto, service_hold, site_health
+from echo_api import alert_channel, crypto, service_hold, site_health
 from echo_api.models import NotifyChat, NotifyMessage, NotifyReportMessage, NotifyTgUpdate
 from echo_api.notify import bot as bot_mod
 from echo_api.notify import digest, report
@@ -478,5 +478,16 @@ def main() -> int:
         print("описание бота: ошибка %s" % type(e).__name__, file=sys.stderr)
     if rc:
         return rc
+    # запасной канал оповещений команде на случай потери базы или ключа (Issue #628); свой сбой сводки не останавливает
+    try:
+        if alert_channel.refresh() == "saved":
+            counts["alert_channel_saved"] += 1
+    except Exception as e:  # noqa: BLE001 - только тип, без текста
+        print("запасной канал оповещений: ошибка %s" % type(e).__name__, file=sys.stderr)
+        counts["alert_channel_error"] += 1
     print("итог: " + (", ".join("%s=%d" % kv for kv in sorted(counts.items())) or "ничего не сделано"))
+    # мертвый бот: запуск должен считаться сбоем (раньше код 0, аудит A8-03), тогда срабатывает OnFailure службы
+    if any(counts[k] for k in ("unauthorized", "rpt_unauthorized", "token_unreadable")):
+        print("ошибка: бот не принят Telegram или токен не читается", file=sys.stderr)
+        return 1
     return 0

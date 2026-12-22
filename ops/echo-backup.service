@@ -1,6 +1,8 @@
 # Управляется ops/launch-setup.sh.
 [Unit]
 Description=Echo AI: резервная копия базы и файлов клиентов (шифрование age, Beget S3)
+# Сбой службы сразу запускает сторожа, он сообщает команде в Telegram (Issue #628, ops/echo-watch).
+OnFailure=echo-watch.service
 After=network-online.target postgresql.service
 Wants=network-online.target
 ConditionPathExists=/etc/echo/backup.env

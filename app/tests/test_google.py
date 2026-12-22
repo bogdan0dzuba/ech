@@ -1843,7 +1843,8 @@ def test_connect_chooses_the_only_match_itself(genv, web, db, gw, ggw, gapi):
 
 def found_code(db, code):
     db.execute(delete(SiteProbe))
-    view = {"status": "ok", "url": "https://example.ru", "ga4": {"status": "found", "ids": [code]}}
+    view = {"status": "ok", "url": "https://example.ru", "checked_at": now().strftime("%Y-%m-%dT%H:%M:%SZ"),
+            "ga4": {"status": "found", "ids": [code]}}
     db.add(SiteProbe(client_id=db.scalar(select(Site.client_id)), host="example.ru", result=view, result_at=now()))
     db.commit()
 

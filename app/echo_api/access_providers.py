@@ -163,6 +163,8 @@ def _choice(name, values, found, installed):
     items = found.lists[name]
     if name == "gsc_site_url":
         return values[0] if values and not gsc_part(values[0]) else None
+    if name == "ga4_property_id" and not found.site_known:
+        return None  # какой код сейчас на сайте, неизвестно: наш ли ресурс, сказать нельзя
     if name == "webmaster_host_id":
         return values[0] if values else None
     if name == "metrika_counter_id" and installed:
@@ -170,8 +172,8 @@ def _choice(name, values, found, installed):
     elif name == "ga4_property_id" and installed:
         values = [p["property_id"] for p in items or () if p["property_id"] in values
                   and any(s.get("measurement_id") in installed for s in p["streams"])]
-    elif name == "ga4_property_id" and (not found.site_known or any(p.get("streams") is None for p in items or ())):
-        return None  # код на сайте или часть ресурсов не прочитаны: наш ли он и единственный ли, неизвестно
+    elif name == "ga4_property_id" and any(p.get("streams") is None for p in items or ()):
+        return None  # часть ресурсов не прочитана: единственный ли он, неизвестно
     return values[0] if len(values) == 1 else None
 
 
@@ -268,22 +270,29 @@ def save(db, provider, found, client_id, user, existing, site, create_allowed, d
     return "connected", None if proven else "unproven"
 
 
+def _checked(view, url):
+    """Проба удалась, свежая и про этот сайт."""
+    return (view is not None and view.get("status") == "ok" and view.get("freshness") == "fresh"
+            and host_of(view.get("url")) == host_of(url))
+
+
 def look_at_site(db, client_id, found, prober):
     """found с ответом, известен ли код GA4 на сайте: он решает, какой ресурс наш. Доступ могли дать раньше первой
     проверки сайта, а прошлая могла не удаться или устареть: тогда смотрим сайт сейчас, до выбора. Проверка уже идет:
-    ждем ее. Найденный раньше код повторно не ищем. GA4 выбирать незачем: сайт не трогаем."""
+    ждем ее. Раньше код был, а сейчас сайт не ответил: какой он теперь, неизвестно. GA4 выбирать незачем: сайт не
+    трогаем."""
     site = db.scalar(select(Site).where(Site.client_id == client_id))
     view = site_check.last(db, client_id)
     url = site.url if site is not None and site.ga4_property_id is None and found.lists.get("ga4_property_id") else None
     db.rollback()
-    if url is None or match.view_ga4_ids(view, url) or (
-            view is not None and view.get("status") == "ok" and view.get("freshness") == "fresh"
-            and host_of(view.get("url")) == host_of(url)):
+    if url is None or _checked(view, url):
         return found
     for _ in range(PROBE_WAIT):
         kind = site_check.refresh(db, client_id, host_of(url), url, prober)
         if kind not in ("busy", "limited") or (kind == "limited" and not site_check.running(db, host_of(url))):
-            return found
+            known = not match.view_ga4_ids(view, url) or _checked(site_check.last(db, client_id), url)
+            db.rollback()
+            return replace(found, site_known=known)
         time.sleep(1)
     return replace(found, site_known=False)
 

@@ -850,8 +850,12 @@ def typed(site_host=HOST):
             [{"property_id": "666", "streams": [{"uri": "https://" + site_host, "measurement_id": "G-STRANGER"}]}])
 
 
+def stamp():
+    return now().strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
 def probe(db, headers, asleep=False, **blocks):
-    view = {"status": "ok", "url": "https://example.org",
+    view = {"status": "ok", "url": "https://example.org", "checked_at": stamp(),
             **{k: {"status": "found", "ids": ids, **({"inactive": ids} if asleep else {})}
                for k, ids in blocks.items()}}
     change(db, SiteProbe.__table__.delete(), SiteProbe.__table__.insert().values(
@@ -1060,7 +1064,7 @@ class Prober:
 
     def __call__(self, url):
         self.asked.append(url)
-        return {"status": self.status, "ga4": {"status": "found", "ids": self.codes}}
+        return {"status": self.status, "checked_at": stamp(), "ga4": {"status": "found", "ids": self.codes}}
 
 
 def test_access_given_before_the_site_was_checked(web, staff, phone, goo, db):
@@ -1083,7 +1087,7 @@ def looked(db, headers, running=False, **view):
     change(db, SiteProbe.__table__.delete(), SiteProbe.__table__.insert().values(
         client_id=cid(headers), host=HOST, running=running, probed_at=now() if running else now() - timedelta(hours=1),
         result_at=now(), result={"status": "ok", "url": "https://example.org",
-                                 "checked_at": now().strftime("%Y-%m-%dT%H:%M:%SZ"), **view}))
+                                 "checked_at": stamp(), **view}))
 
 
 @pytest.mark.parametrize("view, asks", [
@@ -1095,6 +1099,17 @@ def test_failed_or_old_check_is_repeated_before_the_choice(web, staff, phone, go
     looked(db, staff, **view)
     assert give(phone, issue(web, staff), "google") == OK
     assert len(look.asked) == asks and site(db, staff).ga4_property_id == (None if asks else "111")
+
+
+@pytest.mark.parametrize("answers, want", [(True, "222"), (False, None)])
+def test_old_check_with_a_code_is_repeated(web, staff, phone, goo, db, answers, want):
+    """Код в прошлой пробе устарел: берем нынешний. Сайт молчит: старому коду уже не верим, GA4 не привязываем."""
+    goo.props = [stream("111", OLD), stream("222", LIVE)][:2 if answers else 1]
+    if answers:
+        app.dependency_overrides[site_check.get_prober] = lambda: Prober([LIVE])
+    looked(db, staff, checked_at="2026-01-01T00:00:00Z", ga4={"status": "found", "ids": [OLD]})
+    assert give(phone, issue(web, staff), "google") == OK
+    assert site(db, staff).ga4_property_id == want
 
 
 @pytest.mark.parametrize("ga4, props", [("111", True), (None, False)])

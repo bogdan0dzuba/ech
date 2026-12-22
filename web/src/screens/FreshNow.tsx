@@ -15,7 +15,7 @@ const POLL_MS = 15_000;
  * от чисел для анализа (28, 90 дней), которые кончаются за несколько дней до сегодня. Пустого места без объяснения нет:
  * у каждого источника либо числа, либо причина.
  */
-export function FreshNow({ compact = false, system = "all", google = { gsc: true, ga4: true } }: { compact?: boolean; system?: "all" | "yandex" | "google"; google?: { gsc: boolean; ga4: boolean } }) {
+export function FreshNow({ system = "all", google = { gsc: true, ga4: true } }: { system?: "all" | "yandex" | "google"; google?: { gsc: boolean; ga4: boolean } }) {
   const api = useApi();
   const [state, setState] = useState<{ data: FreshNumbers | null; error: unknown }>({ data: null, error: null });
   const [n, setN] = useState(0);
@@ -55,11 +55,11 @@ export function FreshNow({ compact = false, system = "all", google = { gsc: true
     if (s.source === "goals") return system === "all";
     return system !== "google";
   });
-  if (!sources.length) return null;
+  if (!sources.length) return <p className="small muted">По выбранной системе свежих чисел нет, причина выше на странице.</p>;
   return (
     <div className="stack fresh-now" data-role="fresh-now">
       {sources.map((s) => (
-        <FreshSourceBlock key={s.source} s={s} today={data.today} compact={compact} />
+        <FreshSourceBlock key={s.source} s={s} today={data.today} />
       ))}
       {refreshing && tries.current < POLL_TRIES && <p className="small muted" role="status">Обновляем числа: блок обновится сам.</p>}
       {refreshing && tries.current >= POLL_TRIES && <p className="small muted" role="status">Обновление идет дольше обычного: откройте страницу позже.</p>}
@@ -67,7 +67,7 @@ export function FreshNow({ compact = false, system = "all", google = { gsc: true
   );
 }
 
-function FreshSourceBlock({ s, today, compact }: { s: FreshSource; today: string; compact: boolean }) {
+function FreshSourceBlock({ s, today }: { s: FreshSource; today: string }) {
   const all = (FRESH_ROWS[s.source] ?? []).filter((r) => s.metrics.some((m) => m.key === r.key));
   // роботов не было: «все» и «без роботов» совпали, вторая одинаковая строка ничего не добавляет
   const cells = (key: string) => [dayValue(s.today, key).text, dayValue(s.yesterday, key).text, weekValue(s, key).text].join();
@@ -120,7 +120,7 @@ function FreshSourceBlock({ s, today, compact }: { s: FreshSource; today: string
           )}
         </p>
       )}
-      {(hasNumbers || s.fetched_at) && <p className="small muted" data-role="fresh-foot">{freshFoot(s, compact)}</p>}
+      {(hasNumbers || s.fetched_at) && <p className="small muted" data-role="fresh-foot">{freshFoot(s)}</p>}
       {hasNumbers && (s.today?.state === "empty" || s.yesterday?.state === "empty") && (
         <p className="small muted">«Не зафиксировано»: сервис за этот день строк не прислал, это не ноль.</p>
       )}

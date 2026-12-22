@@ -73,7 +73,8 @@ export function ApproveAll({ items, onDone }: { items: ArticleSummary[]; onDone:
         if (stops(e)) break;
       }
     }
-    if (!shown.current && done + failed.length < ready.length) return void toast(`Согласовано ${done} из ${ready.length}, остальные ждут решения`);
+    // сообщение об отказах показывает список, а он уже закрыт: говорим всплывающей строкой, даже если статья была последней
+    if (!shown.current && done < ready.length) return void toast(`Согласовано ${done} из ${ready.length}, остальные проверьте в «Статьях»`);
     if (done) toast(`Согласовано: ${plural(done, "статья", "статьи", "статей")}`);
     onDone(failed.length ? `Согласовано ${done} из ${ready.length}. ${failed.map((f) => f.replace(/\.$/, "")).join("; ")}.` : null);
   }
@@ -88,6 +89,7 @@ export function ApproveAll({ items, onDone }: { items: ArticleSummary[]; onDone:
       {unmarked.length > 0 && <p className="small">Тема не отмечена, проверьте, нет ли здесь медицины, права, финансов или безопасности: {titles(unmarked)}.</p>}
       {sensitive.length > 0 && <p className="small">Медицина, право, финансы или безопасность, откройте и согласуйте отдельно: {titles(sensitive)}.</p>}
       {list.length === 0 && <p className="small">Статьи уже не ждут решения.</p>}
+      {step !== null && <p className="small muted" role="status">Не закрывайте «Статьи», пока идет согласование: после ухода остальные останутся ждать.</p>}
       <div className="row">
         {ready.length > 0 && <button className="btn primary sm" disabled={step !== null} onClick={() => void run()}>{step === null ? "Да, согласовать" : `Согласуем ${step} из ${ready.length}`}</button>}
         <button className="btn ghost sm" disabled={step !== null} onClick={() => (list.length ? setList(null) : onDone(null))}>{ready.length ? "Отмена" : "Закрыть"}</button>

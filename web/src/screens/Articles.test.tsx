@@ -194,9 +194,40 @@ describe("список статей", () => {
     await userEvent.click(await screen.findByRole("button", { name: "Да, согласовать" }));
     unmount();
     release();
-    expect(await screen.findByText("Согласовано 1 из 2, остальные ждут решения")).toBeTruthy();
+    expect(await screen.findByText("Согласовано 1 из 2, остальные проверьте в «Статьях»")).toBeTruthy();
     expect(decideArticle).toHaveBeenCalledTimes(1);
     expect(onDone).not.toHaveBeenCalled();
+    host.unmount();
+  });
+  it("«Согласовать все»: ушли на последней статье, и она не согласовалась: об этом сказано", async () => {
+    const one = a("one", "in_review", "Первая");
+    let fail: () => void = () => {};
+    const decideArticle = vi.fn(() => new Promise<void>((_, no) => { fail = () => no(new ApiRequestError("stale_version", 409)); })), onDone = vi.fn();
+    const api = { getArticle: vi.fn().mockResolvedValue({ ...one, content_sha256: "s" }), decideArticle };
+    const { unmount } = render(<ApiProvider api={api as unknown as Api}><MemoryRouter><ApproveAll items={[one]} onDone={onDone} /></MemoryRouter></ApiProvider>);
+    const host = render(<ToastHost />);
+    await userEvent.click(screen.getByRole("button", { name: "Согласовать все (1)" }));
+    await userEvent.click(await screen.findByRole("button", { name: "Да, согласовать" }));
+    expect(screen.getByText(/Не закрывайте «Статьи»/)).toBeTruthy();
+    unmount();
+    fail();
+    expect(await screen.findByText("Согласовано 0 из 1, остальные проверьте в «Статьях»")).toBeTruthy();
+    expect(onDone).not.toHaveBeenCalled();
+    host.unmount();
+  });
+  it("«Согласовать все»: ушли на последней статье, и она согласовалась: сказано «Согласовано», проверять нечего", async () => {
+    const one = a("one", "in_review", "Первая");
+    let release: () => void = () => {};
+    const decideArticle = vi.fn(() => new Promise<void>((ok) => { release = ok; }));
+    const api = { getArticle: vi.fn().mockResolvedValue({ ...one, content_sha256: "s" }), decideArticle };
+    const { unmount } = render(<ApiProvider api={api as unknown as Api}><MemoryRouter><ApproveAll items={[one]} onDone={vi.fn()} /></MemoryRouter></ApiProvider>);
+    const host = render(<ToastHost />);
+    await userEvent.click(screen.getByRole("button", { name: "Согласовать все (1)" }));
+    await userEvent.click(await screen.findByRole("button", { name: "Да, согласовать" }));
+    unmount();
+    release();
+    expect(await screen.findByText("Согласовано: 1 статья")).toBeTruthy();
+    expect(screen.queryByText(/остальные проверьте/)).toBeNull();
     host.unmount();
   });
   it("«Согласовать все»: статьи уже решены в другом окне, список обновляется", async () => {

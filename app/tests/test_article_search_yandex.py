@@ -505,9 +505,9 @@ def test_decided_span_is_not_recomputed_and_other_site_rows_ignored(web, db, gw,
 
 def test_old_days_are_cleaned(web, db, gw):
     cid, _ = setup_client(web, db, gw)
-    published(db, cid, "Наша", date(2026, 10, 1), SITE + "/a")
-    record(db, cid, listing({SITE + "/a": days(date(2026, 10, 1), date(2026, 10, 10))}),
-           datetime(2026, 10, 12, 6, tzinfo=UTC))
+    published(db, cid, "Наша", date(2026, 9, 1), SITE + "/a")
+    record(db, cid, listing({SITE + "/a": days(date(2026, 9, 1), date(2026, 9, 10))}),
+           datetime(2026, 9, 12, 6, tzinfo=UTC))
     assert db.scalars(select(ArticleSearchDay)).first() is not None
     record(db, cid, listing({SITE + "/a": days(date(2026, 12, 7), date(2026, 12, 16))}))
     db.expire_all()

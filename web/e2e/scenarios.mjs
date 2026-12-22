@@ -1975,6 +1975,26 @@ export const scenarios = {
     await noOverflow("здоровье сайта");
     await noYo("здоровье сайта");
     await shot("38-site-health");
+    // подсказки «?» у края экрана сдвигаются внутрь и не прокручивают страницу (решение 1335)
+    await go("/ai");
+    await page.getByRole("heading", { name: "Роботы на ваших статьях" }).waitFor();
+    // пока блоки грузятся, экран сдвигается под указателем, и подсказка закрывается сама
+    await page.locator('[data-block="robots"]').waitFor();
+    await page.waitForFunction(() => !document.querySelector('.ai-page [aria-busy="true"], .ai-page .skel'));
+    for (const label of ["Люди из нейросетей", "Что отвечают нейросети", "Роботы на ваших статьях"]) {
+      const hint = page.getByRole("region", { name: label }).locator(".hint-btn").first();
+      await hint.scrollIntoViewIfNeeded();
+      const spot = () => page.evaluate(() => `${Math.round(scrollX)}, ${Math.round(scrollY)}`);
+      const before = await spot();
+      await hint.click();
+      await page.getByRole("tooltip").waitFor();
+      const after = await spot();
+      check(after === before, `подсказка «${label}» не прокручивает страницу: было ${before}, стало ${after}`);
+      const [left, right, width] = await page.getByRole("tooltip").evaluate((el) => { const r = el.getBoundingClientRect(); return [r.left, r.right, innerWidth]; });
+      check(left >= 0 && right <= width, `подсказка «${label}» на экране целиком: ${left}-${right} из ${width}`);
+      await noOverflow(`подсказка «${label}»`);
+      await page.keyboard.press("Escape");
+    }
     // меню ведет в «Аналитику» (решение 134): «Здоровье сайта» ушло клиенту из меню в «Работу по сайту» команды
     await go("/");
     await homeHeading(page).waitFor();

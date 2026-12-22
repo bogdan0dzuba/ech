@@ -5,10 +5,14 @@ name: Блог echo-ai.tech
 # файлу (наш blob SHA, одобрено человеком или держится в «Ждет решения»), проверка и сборка страниц кодом текущего релиза
 # в задании без секретов, выкладка site-live-set (сервер заново сверяет код релиза и решения, сравнение с заменой).
 # Ничего не изменилось (страницы уже «текущий код + тот же перечень»): выход без сборки. Одобрение удержанного файла
-# меняет перечень и тоже дает сборку. Своя очередь site-live, не deploy-production: синхронизация не вытесняет
+# меняет перечень и тоже дает сборку. Правка текстовой страницы (site/pages/*.md, docs/REVIEW-TIERS.md, раздел 1в)
+# запускает синхронизацию сразу после слияния: страница выходит без CI main и без выката продукта. Своя очередь site-live, не deploy-production: синхронизация не вытесняет
 # ожидающий выкат или откат. Стоп-кран выката deploy-freeze ее не останавливает (код она не меняет, а после отката без
 # нее статьи отдавали бы 404); свой стоп-кран blog-freeze: новое не читается, выложенный перечень собирается под текущий код.
 on:
+  push:
+    branches: [main]
+    paths: ['site/pages/**']
   schedule:
     - cron: '4-59/15 * * * *'
   workflow_dispatch:
@@ -44,6 +48,15 @@ jobs:
             scripts/site-live
             scripts/content-repo
           sparse-checkout-cone-mode: false
+      - name: Текстовые страницы сайта (site/pages) из вершины main
+        uses: actions/checkout@v4
+        with:
+          # именно вершина main, а не коммит запуска: повтор старого запуска не вернет прежний текст
+          ref: main
+          path: pages-src
+          persist-credentials: false
+          sparse-checkout: site/pages
+          sparse-checkout-cone-mode: false
       - name: Стоп-кран блога (открытая Issue с меткой blog-freeze)
         env:
           GH_TOKEN: ${{ github.token }}
@@ -58,6 +71,8 @@ jobs:
         run: bash scripts/site-live/ssh-setup.sh
       - name: Вершина echo-ai-blog и решение сервера по файлам
         id: fetch
+        env:
+          PAGES_SRC: pages-src/site/pages
         run: |
           rc=0
           bash scripts/site-live/fetch.sh "$RUNNER_TEMP/blog" || rc=$?

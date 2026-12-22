@@ -322,4 +322,80 @@ grep -q 'путь не blog/<slug>.md' "$T/o" || { cat "$T/o"; fail "10 newline:
 pr_case 1 nested 'mkdir -p blog/x && article dva BBBBB > blog/x/dva.md'
 grep -q 'не blog/<slug>.md' "$T/o" || { cat "$T/o"; fail "10 nested: причина"; }
 
-echo "site-live: fetch, build, deliver, check-pr: все проверки прошли"
+# 11. текстовые страницы (site/pages, REVIEW-TIERS §1в): правка выходит под тем же кодом и теми же статьями
+tar_ok() { rm -rf "$O/site-builds" "$O/site-live" "$T/state/deployed" "$T/state/lists"; mkdir -p "$O/site-builds"; }
+tar_ok; export PAGES_SRC=$T/pages; mkdir -p "$PAGES_SRC"
+page() {  # page ИМЯ ТЕКСТ
+  printf -- '---\ntitle: "Проверка текстовой страницы сайта echo-ai.tech: тест"\ndescription: "Описание текстовой страницы для проверки быстрого пути, не меньше семидесяти знаков."\nheading: "Проверка"\nshort: "Проверка"\nupdated: 2026-12-22\n---\n%s\n' "$2" > "$PAGES_SRC/$1.md"
+}
+go() { : > "$T/go"; GITHUB_OUTPUT=$T/go bash "$here/need-build.sh" "$T/in/meta" >/dev/null; sed -n 's/^go=//p' "$T/go"; }
+live_pages() { sed -n 's/^pages=//p' "$O/site-live/site-version.txt"; }
+page raz ODIN; page dva DVA
+run_all; [[ $rf == 0 && $rb == 0 && $rd == 0 ]] || { cat "$T/fetch.out" "$T/build.out" "$T/deliver.out"; fail "11: коды $rf $rb $rd"; }
+grep -q ODIN "$O/site-live/raz/index.html" && [[ "$(live_pages)" == "$(bash "$here/pages-hash.sh" "$PAGES_SRC")" ]] || fail "11: страница не вышла"
+bash "$here/fetch.sh" "$T/in" > "$T/o" 2>&1; [[ "$(go)" == false ]] || fail "11: лишняя сборка"
+# правка, новая и убранная страницы: имя сборки то же, файлы заменены на месте
+n1=$(readlink "$O/site-live"); ino=$(stat -c %i "$O/site-live/kontakty/index.html")
+page raz ODINDVA; page tri TRI; rm "$PAGES_SRC/dva.md"
+bash "$here/fetch.sh" "$T/in" > "$T/o" 2>&1; [[ "$(go)" == true ]] || fail "11: правка страницы не дала сборку"
+run_all; [[ $rf == 0 && $rb == 0 && $rd == 0 ]] || { cat "$T/build.out" "$T/deliver.out"; fail "11: правка, коды $rf $rb $rd"; }
+[[ "$(readlink "$O/site-live")" == "$n1" ]] || fail "11: имя сборки сменилось"
+grep -q ODINDVA "$O/site-live/raz/index.html" && grep -q TRI "$O/site-live/tri/index.html" && [[ ! -e "$O/site-live/dva/index.html" ]] || fail "11: правка не вышла"
+grep -q '/tri/' "$O/site-live/sitemap.xml" && ! grep -q '/dva/' "$O/site-live/sitemap.xml" || fail "11: карта сайта прежняя"
+[[ "$(stat -c %i "$O/site-live/kontakty/index.html")" == "$ino" ]] || fail "11: заменен файл без изменений"
+diff -r "$T/b/site" "$O/site-live/" > /dev/null || { rmdir "$O/site-live/dva" 2>/dev/null; diff -r "$T/b/site" "$O/site-live/" || fail "11: на сайте не вся сборка"; }
+[[ "$(stat -c %a "$O/site-live/tri")" == 755 && "$(stat -c %a "$O/site-live/tri/index.html")" == 644 ]] || fail "11: права новых файлов"
+[[ -z "$(find "$O/site-builds" -name '*.tmp.*')" ]] || fail "11: остались временные"
+# прерванная замена: файлы новые, site-version.txt прежний: следующий запуск доводит до конца
+sed -i 's/^pages=.*/pages=none/' "$O/site-live/site-version.txt"; : > "$O/site-live/raz/index.html"
+bash "$here/fetch.sh" "$T/in" > "$T/o" 2>&1; [[ "$(go)" == true ]] || fail "11: прерванная замена не замечена"
+run_all; [[ $rd == 0 ]] && grep -q ODINDVA "$O/site-live/raz/index.html" || { cat "$T/o"; fail "11: прерванная замена не доведена"; }
+# на сайте сборка, сделанная до появления отпечатка: первая правка выходит
+sed -i '/^pages=/d' "$O/site-live/site-version.txt"; page raz PERVYI; run_all
+[[ $rf$rb$rd == 000 ]] && grep -q PERVYI "$O/site-live/raz/index.html" || { cat "$T/deliver.out"; fail "11: сборка без отпечатка, коды $rf $rb $rd"; }
+# повтор упавшего старого задания: на сайте уже другие страницы, прежний текст не возвращается
+cp -R "$T/b" "$T/bold"; page raz PYAT; run_all; [[ $rd == 0 ]] && grep -q PYAT "$O/site-live/raz/index.html" || fail "11: новая правка не вышла"
+rc=0; bash "$here/deliver.sh" "$T/bold" > "$T/o" 2>&1 || rc=$?
+[[ $rc == 3 ]] && grep -q 'уже сменил другой запуск' "$T/o" && grep -q PYAT "$O/site-live/raz/index.html" || { cat "$T/o"; fail "11: повтор вернул прежний текст, rc=$rc"; }
+# замена ждет блокировку, чужой состав статей под тем же именем не трогает, а сайт с другим отпечатком не считается выложенным
+page raz SHEST; bash "$here/fetch.sh" "$T/in" > "$T/o" 2>&1; bash "$here/build.sh" "$site" "$T/in" "$CODE" "$T/b" > "$T/o" 2>&1
+cp "$O/site-live/blog.list" "$T/list"; echo x >> "$O/site-live/blog.list"
+if bash "$here/deliver.sh" "$T/b" > "$T/o" 2>&1; then fail "11: заменены страницы сборки с другим перечнем"; fi
+grep -q PYAT "$O/site-live/raz/index.html" || fail "11: страницы сборки с другим перечнем изменены"; cp "$T/list" "$O/site-live/blog.list"
+exec 7>"$O/site-builds/.pages.lock"; flock 7; bash "$here/deliver.sh" "$T/b" > "$T/o" 2>&1 7>&- & dp=$!
+sleep 2; grep -q PYAT "$O/site-live/raz/index.html" || fail "11: замена не ждет блокировку"
+exec 7>&-; wait "$dp" && grep -q SHEST "$O/site-live/raz/index.html" || { cat "$T/o"; fail "11: замена после блокировки"; }
+printf '#!/usr/bin/env bash\nsed "s/^pages=.*/pages=none/" %q\n' "$O/site-live/site-version.txt" > "$T/bin/curl-old"; chmod +x "$T/bin/curl-old"
+if CURL_BIN=$T/bin/curl-old bash "$here/deliver.sh" "$T/b" > "$T/o" 2>&1; then fail "11: снаружи прежние страницы, а выкладка зеленая"; fi
+page raz ODINDVA; run_all
+# страница не разбирается: под текущим кодом сборки нет и сайт прежний; под новый код собраны тексты кода, статьи не пропали
+page raz '<script>x</script>'; run_all
+[[ $rf == 0 && $rb == 1 ]] && grep -q 'HTML в тексте' "$T/build.out" && grep -q ODINDVA "$O/site-live/raz/index.html" || { cat "$T/build.out"; fail "11: негодная страница rb=$rb"; }
+NEW=$(printf 'd%.0s' {1..40}); rc=0; bash "$here/build.sh" "$site" "$T/in" "$NEW" "$T/b3" > "$T/o" 2>&1 || rc=$?
+[[ $rc == 0 && -f "$T/b3/site/oferta/index.html" && ! -e "$T/b3/site/raz" && -f "$T/b3/site/blog/index.html" ]] || { cat "$T/o"; fail "11: запасные тексты rc=$rc"; }
+grep -qx "pages=$(bash "$here/pages-hash.sh" "$site/pages")" "$T/b3/site/site-version.txt" || fail "11: отпечаток запасных текстов"
+# страницы на сайте не под текущий релиз (match=no): под него собираются тексты кода, статьи не пропадают
+sed -i 's/^match=.*/match=no/' "$T/in/meta"; rc=0; bash "$here/build.sh" "$site" "$T/in" "$CODE" "$T/b3" > "$T/o" 2>&1 || rc=$?
+[[ $rc == 0 && -f "$T/b3/site/oferta/index.html" ]] || { cat "$T/o"; fail "11: match=no, rc=$rc"; }
+# адрес занят страницей, которую этот код собирает сам (откат на код до переезда страницы): тексты кода, статьи не пропадают
+page raz ODIN; page kontakty TRI; bash "$here/fetch.sh" "$T/in" > "$T/o" 2>&1
+rc=0; bash "$here/build.sh" "$site" "$T/in" "$NEW" "$T/b3" > "$T/o" 2>&1 || rc=$?
+[[ $rc == 0 && -f "$T/b3/site/blog/index.html" ]] && grep -q 'адрес.*занят' "$T/o" || { cat "$T/o"; fail "11: занятый адрес rc=$rc"; }
+rm "$PAGES_SRC/kontakty.md"
+# ссылка из репозитория в артефакт не попадает
+ln -s /etc/passwd "$PAGES_SRC/ssylka.md"; bash "$here/fetch.sh" "$T/in" > "$T/o" 2>&1
+[[ ! -e "$T/in/pages/ssylka.md" && ! -L "$T/in/pages/ssylka.md" && -f "$T/in/pages/raz.md" ]] || fail "11: ссылка в выводе fetch.sh"; rm "$PAGES_SRC/ssylka.md"
+# код без текстовых страниц (прежний релиз): сборка идет, отпечаток записан, повторов нет
+page raz ODIN; cp -R "$site" "$T/oldsite"; rm "$T/oldsite/lib/text-pages.mjs"; bash "$here/fetch.sh" "$T/in" > "$T/o" 2>&1
+sed -i '/text-pages/d; s/loadTextPages(pagesDir)/[]/' "$T/oldsite/build.mjs"
+rc=0; bash "$here/build.sh" "$T/oldsite" "$T/in" "$CODE" "$T/b4" > "$T/o" 2>&1 || rc=$?
+[[ $rc == 0 ]] && grep -q 'еще не знает' "$T/o" && grep -qx "pages=$(bash "$here/pages-hash.sh" "$PAGES_SRC")" "$T/b4/site/site-version.txt" || { cat "$T/o"; fail "11: прежний код rc=$rc"; }
+# сверка после выката: совпало, разошлось, нет ответа
+printf '#!/usr/bin/env bash\necho "$*" >> %q\n' "$T/gh.log" > "$T/bin/gh"; chmod +x "$T/bin/gh"
+catchup() { : > "$T/gh.log"; GH_BIN=$T/bin/gh GITHUB_REPOSITORY=o/r bash "$here/pages-catchup.sh" "$PAGES_SRC" > "$T/o" 2>&1 || fail "11: catchup"; wc -l < "$T/gh.log"; }
+run_all; [[ "$(catchup)" == 0 ]] || { cat "$T/o"; fail "11: лишний запуск синхронизации"; }
+page raz TRIDVA; [[ "$(catchup)" == 1 ]] && grep -q 'site-blog-sync.yml/dispatches -f ref=main' "$T/gh.log" || fail "11: синхронизация не запущена"
+mv "$O/site-live" "$O/x"; [[ "$(catchup)" == 1 ]] || fail "11: нет site-version.txt, а синхронизация не запущена"; mv "$O/x" "$O/site-live"
+unset PAGES_SRC
+
+echo "site-live: fetch, build, deliver, текстовые страницы, check-pr: все проверки прошли"

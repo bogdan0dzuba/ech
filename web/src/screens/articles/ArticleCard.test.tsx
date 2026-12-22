@@ -119,11 +119,13 @@ describe("карточка статьи", () => {
   });
 
   it("рекомендация с действием: правка, конкурирующее объяснение и ограничения", async () => {
-    show(card({ recommendation: { inputs: "age_only", rules_version: 1, status: "recommendation", status_text: "Одна правка", reason: { code: "x", text: "доля кликов снижается" }, action: { code: "retitle", text: "Уточнить заголовок" }, competing: { code: "ctr_drop", text: "Мог измениться состав запросов" }, limitations: [{ code: "no_segments", text: "разбивки по устройствам нет" }] } }));
+    show(card({ recommendation: { inputs: "numbers", rules_version: 1, status: "recommendation", status_text: "Одна правка", reason: { code: "x", text: "доля кликов снижается" }, action: { code: "retitle", text: "Уточнить заголовок" }, competing: { code: "ctr_drop", text: "Мог измениться состав запросов" }, limitations: [{ code: "no_segments", text: "разбивки по устройствам нет" }] } }));
     const r = await screen.findByRole("region", { name: "Что можно улучшить" });
     expect(r.textContent).toContain("Что сделать: Уточнить заголовок");
     expect(r.textContent).toContain("Что еще могло повлиять: Мог измениться состав запросов");
     expect(r.textContent).toContain("Ограничение: разбивки по устройствам нет");
+    expect(r.textContent).toContain("сама статья не меняется"); // предложение не выдается за сделанную правку
+    expect(r.textContent).not.toContain("правку предложим");
   });
 
   it("не вышла, снята и вне сбора: числовых блоков нет, причина названа", async () => {

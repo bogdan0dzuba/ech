@@ -1,0 +1,57 @@
+// Текстовые страницы сайта: site/pages/<slug>.md это данные, а не код. Файл отдает /<slug>/, сам попадает в карту сайта,
+// llms.txt и (footer: yes) в подвал. Такой файл выходит на сайт быстрым путем: с одной короткой приемкой и без выката
+// продукта (docs/REVIEW-TIERS.md, раздел 1в), поэтому разбор строгий: только текст Markdown, без HTML, картинок и
+// неизвестных полей, имя не занимает адрес страницы, которую собирает код (политика, согласие, главная и другие).
+import { existsSync, lstatSync, readdirSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { html, raw } from './html.mjs';
+import { parseFrontMatter, renderMarkdown, validDate } from './blog.mjs';
+
+const NAME = /^([a-z0-9]+(?:-[a-z0-9]+)*)\.md$/;
+const REQUIRED = ['title', 'description', 'heading', 'short', 'updated'];
+const OPTIONAL = ['updated_label', 'footer'];
+// Согласие и политика о персональных данных меняются только с приемкой полного уровня; страница согласия собирается не при всех
+// настройках, поэтому проверки занятых адресов в build.mjs мало.
+const RESERVED = ['soglasie', 'politika-konfidencialnosti'];
+
+export function parseTextPage(name, text) {
+  const { meta, body } = parseFrontMatter(text, name);
+  const errors = [];
+  const slug = (name.match(NAME) || [])[1];
+  if (!slug) errors.push('имя файла: латиница, цифры, дефисы и .md');
+  if (RESERVED.includes(slug)) errors.push('адрес уже занят страницей о персональных данных, она меняется только с приемкой полного уровня');
+  for (const k of REQUIRED) if (!meta[k]) errors.push(`нет ${k}`);
+  for (const k of Object.keys(meta)) if (!REQUIRED.includes(k) && !OPTIONAL.includes(k)) errors.push(`неизвестное поле ${k}`);
+  if (meta.updated && !validDate(meta.updated)) errors.push('updated: существующая дата в формате ГГГГ-ММ-ДД');
+  if (meta.footer && !['yes', 'no'].includes(meta.footer)) errors.push('footer: yes или no');
+  if (meta.title && (meta.title.length < 50 || meta.title.length > 60)) errors.push(`title ${meta.title.length} символов, нужно 50-60`);
+  if (meta.description && (meta.description.length < 70 || meta.description.length > 160)) errors.push(`description ${meta.description.length} символов, нужно 70-160`);
+  if (/ё/i.test(text)) errors.push('буква «ё» не используется');
+  if (!body.trim()) errors.push('нет текста');
+  if (/^ {0,3}#\s/m.test(body) || /^ {0,3}=+\s*$/m.test(body)) errors.push('заголовок первого уровня берется из heading, в тексте начинайте с ##');
+  if (/<[a-z!/?]/i.test(body)) errors.push('HTML в тексте не допускается');
+  const content = renderMarkdown(body);
+  if (content.includes('<img')) errors.push('картинки на текстовой странице не допускаются');
+  if (/<(h1|input)\b/.test(content)) errors.push('заголовок первого уровня и флажки на текстовой странице не допускаются');
+  if (errors.length) throw new Error(`site/pages/${name}: ${errors.join('; ')}`);
+  const path = `/${slug}/`;
+  const page = html`
+<article class="wrap prose">
+<nav class="crumbs" aria-label="Хлебные крошки"><a href="/">Главная</a> / ${meta.short}</nav>
+<h1>${meta.heading}</h1>
+${meta.updated_label ? html`<p class="muted small">${meta.updated_label} ${meta.updated.split('-').reverse().join('.')}.</p>` : ''}
+${raw(content.replaceAll('<ul>', '<ul class="check">'))}</article>`;
+  return {
+    path, lastmod: meta.updated, title: meta.title, description: meta.description, body: page, nav: '',
+    short: meta.short, footer: meta.footer === 'yes',
+    breadcrumbs: [{ name: 'Главная', path: '/' }, { name: meta.short, path }],
+  };
+}
+
+export function loadTextPages(dir) {
+  if (!existsSync(dir)) return [];
+  return readdirSync(dir).sort().map((f) => {
+    if (!lstatSync(join(dir, f)).isFile()) throw new Error(`site/pages/${f}: только обычные файлы .md (не ссылка и не каталог)`);
+    return parseTextPage(f, readFileSync(join(dir, f), 'utf8'));
+  });
+}

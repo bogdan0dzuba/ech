@@ -91,10 +91,12 @@ def _code(data) -> dict | None:
     if steps is None or data["status"] == "off":
         return None
     if data["status"] == "active" and data["yandex"]:
-        asked = [n.get("reason") for n in data["needs"] if n["code"] == "install_code"]
+        code_needs = [n for n in data["needs"] if n["code"] == "install_code"]
+        asked = [n.get("reason") for n in code_needs]
         other = any(n["code"] == "webmaster_other_code" for n in data["needs"])  # на главной прежний код, нужен новый
         values, done = data["values"], data["steps"]
-        tag = values["verification_tag"] if (None in asked or other) and not done["webmaster"] else None
+        no_tag = None in asked or other or any(n.get("tag") for n in code_needs)
+        tag = values["verification_tag"] if no_tag and not done["webmaster"] else None
         # not_determined: счетчик может стоять в тег-менеджере
         counter = values["counter_code"] if asked and not any(asked) and not done["code"] else None
         if tag or counter:
@@ -186,8 +188,8 @@ def check(body: Secret, db: Session = Depends(get_db), resolver=Depends(blog.get
     state = page_state(db, cid) or {}
     if (state.get("code") or {}).get("status") == "ready":
         try:
-            site_setup.check_now(db, cid)
-            site_setup.submit(cid, runner, deps)
+            if site_setup.check_now(db, cid):
+                site_setup.submit(cid, runner, deps)
         except site_setup.Refused:
             pass
     if (state.get("dns") or {}).get("status") == "pending":

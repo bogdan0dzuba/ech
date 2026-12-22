@@ -13,9 +13,9 @@
 - Яндекс и Google не складываются, у каждой системы свой источник и свои даты;
 - визиты, цели и показы Google хранятся снимками по периодам (28, 90, с начала): они отвечают «что принесла статья за
   период», а числа результатов отвечают «что было в первые 7 и 28 дней после выхода»; экран подписывает обе основы;
-- рекомендации: правила получают пока только возраст и охват статьи (адаптер чисел поиска, целей и чтения подключается
-  отдельным шагом, решение 869), поэтому «Одна правка» из них не выходит: ответ «нет данных» или «наблюдение» с
-  причиной, а `inputs` говорит, что именно правила видели;
+- рекомендации: правила получают те же сохраненные числа, что недельный разбор статей (article_review), за два соседних
+  окна по 28 дней; `inputs` говорит, видели они числа (`numbers`) или только возраст статьи (`age_only`). В режиме
+  «поддержка» вывод считается без Google;
 - улучшений после выхода журнал не хранит (хранение карточек и правок #860): `optimizations.status = none_recorded`,
   а не «правок не было»;
 - режим «поддержка»: числа Google скрыты (решение 110), статусы остаются;
@@ -31,8 +31,8 @@ from sqlalchemy.orm import Session
 from echo_api import article_contribution as ac
 from echo_api import article_opportunities as ao
 from echo_api import article_results as ar
+from echo_api import article_review, lead_goals, metric_days
 from echo_api import connections as conns
-from echo_api import lead_goals, metric_days
 from echo_api.models import (
     Article,
     ArticleWindow,
@@ -138,14 +138,16 @@ def _period(db: Session, client_id, pid, published_on: date | None, published_at
             "google": blocks["google_search"], "metrika": blocks["metrika"]}
 
 
-def _recommendation(article: Article, age: int | None, withdrawn: bool) -> dict:
-    """Карточка правил PR 869. Правила видят только возраст и охват: чисел поиска, целей и чтения адаптер еще не
-    подает, поэтому «Одна правка» из этого ответа не выходит (честно: inputs = age_only)."""
-    card = ao.decide(ao.ArticleInput(subject=article.title[:200], age_days=age,
-                                     coverage=ao.Coverage(withdrawn=withdrawn)))
-    return {"inputs": "age_only", "rules_version": card["rules_version"], "status": card["status"],
-            "status_text": card["status_text"], "reason": card["reason"], "action": card["action"],
-            "competing": card["competing"], "limitations": card["limitations"]}
+def _recommendation(db: Session, client_id, article: Article, pub_id, age: int | None, withdrawn: bool, today: date,
+                    hide_google: bool) -> dict:
+    """Вывод правил улучшения. pub_id: вышедшая на сайт публикация или None. Правила получают сохраненные числа
+    (article_review.Inputs): inputs = numbers; чисел нет или статья не вышла: только возраст и охват, age_only."""
+    card = article_review.for_card(db, client_id, pub_id, age, today, hide_google) if pub_id and not withdrawn else None
+    if card is None:
+        card = dict(ao.decide(ao.ArticleInput(subject=str(article.id), age_days=age,
+                                              coverage=ao.Coverage(withdrawn=withdrawn))), inputs="age_only")
+    return {k: card[k] for k in ("inputs", "rules_version", "status", "status_text", "reason", "action", "competing",
+                                 "limitations")}
 
 
 def build(db: Session, client_id, article_id: UUID, hide_google: bool = False,
@@ -197,7 +199,8 @@ def build(db: Session, client_id, article_id: UUID, hide_google: bool = False,
                               hide_google, start if p == "start" else None) for p in PERIODS}
     card["periods"] = periods
     card["history"] = _history(db, client_id, article, pubs)
-    card["recommendation"] = _recommendation(article, age, withdrawn)
+    card["recommendation"] = _recommendation(db, client_id, article, site_pub.id if on_site else None, age, withdrawn,
+                                              today, hide_google)
     # улучшения после выхода журнал не хранит (#860): не «не было», а «не записано»
     card["optimizations"] = {"status": "none_recorded", "items": []}
     # читатели: время, прокрутка, дочтения (#858) пока не собираются

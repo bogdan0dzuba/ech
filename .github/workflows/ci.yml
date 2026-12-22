@@ -51,6 +51,8 @@ jobs:
           (cd scripts && python3 -m unittest test_check_workflow_secrets test_check_test_shards test_shard_distribution test_ci_paths test_deploy_auto_gate test_migration_gate test_review_gate)
           python3 -I scripts/check_workflow_secrets.py
           scripts/test-wait-checks.sh
+  # Быстрый путь текстовых страниц (docs/REVIEW-TIERS.md, раздел 1в): файлы site/pages/<имя>.md не считаются кодом, их
+  # проверяет задание site-pages (pages=true, входит в обязательную backend).
   # Что изменено в PR (Issue 490). code=false только если база PR это main, КАЖДЫЙ измененный файл это документ .md
   # в docs/ или в корне и ни один из них не читается кодом тестов (список read_by_code, его сверяет
   # scripts/test_ci_paths.py). Тогда тяжелые задания пропускаются, а обязательные итоговые проверки (backend,
@@ -64,6 +66,7 @@ jobs:
     timeout-minutes: 3
     outputs:
       code: ${{ steps.diff.outputs.code }}
+      pages: ${{ steps.diff.outputs.pages }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -85,16 +88,21 @@ jobs:
             echo "code=true" >> "$GITHUB_OUTPUT"; echo "Список файлов не получен или пуст: полная проверка"; exit 0
           fi
           echo "Изменены файлы:"; echo "$files"
+          # Текстовые страницы сайта: данные со строгим разбором (site/lib/text-pages.mjs), кабинет и сервер их не читают.
+          page='^site/pages/[a-z0-9]+(-[a-z0-9]+)*\.md$'
+          if [ -n "$(printf '%s\n' "$files" | grep -E '^site/pages/' || true)" ]; then
+            echo "pages=true" >> "$GITHUB_OUTPUT"; echo "Есть текстовые страницы сайта: их проверяет задание site-pages"
+          fi
           # Документы, которые читает код тестов: их правка идет с полной проверкой.
           read_by_code='^docs/ADMIN\.md$'
           # Без досрочного выхода из конвейера (grep -q): при pipefail SIGPIPE первого grep дал бы ложное «только документы».
-          nondoc=$(printf '%s\n' "$files" | grep -Ev '^(docs/.+|[^/]+)\.md$' || true)
+          nondoc=$(printf '%s\n' "$files" | grep -Ev '^(docs/.+|[^/]+)\.md$' | grep -Ev "$page" || true)
           readdoc=$(printf '%s\n' "$files" | grep -E "$read_by_code" || true)
           if [ -n "$nondoc" ] || [ -n "$readdoc" ]; then
             echo "code=true" >> "$GITHUB_OUTPUT"
           else
             echo "code=false" >> "$GITHUB_OUTPUT"
-            echo "Только документы: тесты сервера, кабинета и браузерные пропущены (проверка документов идет)"
+            echo "Только документы и текстовые страницы: тесты сервера, кабинета и браузерные пропущены"
           fi
   # Серверные тесты четырьмя машинами (ECHO_TEST_SHARD=k/4, app/tests/conftest.py): файл тестов целиком в одной части,
   # раскладка по времени файлов с учетом миграций. Внутри части 4 процесса pytest-xdist, у каждого своя база из шаблона.
@@ -203,12 +211,35 @@ jobs:
           path: ${{ runner.temp }}/shard/shard.json
           if-no-files-found: error
           retention-days: 3
+  # Текстовые страницы сайта (site/pages/*.md): разбор, тесты и сборка сайта. Отдельного обязательного имени в ruleset нет,
+  # результат требует итоговое задание backend.
+  site-pages:
+    name: Текстовые страницы сайта
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.pages == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    defaults:
+      run:
+        working-directory: site
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+      - run: npm ci
+      - name: Тесты и сборка сайта
+        run: |
+          npm test
+          npm run build
   # Итоговая проверка с прежним именем «backend»: оно записано в обязательных проверках main и в scripts/wait-checks.sh.
   # Зеленая, если все четыре части и задание backend-check (проверки workflow и unittest scripts) прошли, а части вместе
   # покрыли весь собранный набор (scripts/check_test_shards.py), либо если в PR изменены только документы и части
   # и backend-check пропущены по решению задания «changes».
   backend:
-    needs: [changes, backend-part, backend-check]
+    needs: [changes, backend-part, backend-check, site-pages]
     if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -220,10 +251,13 @@ jobs:
           CODE: ${{ needs.changes.outputs.code }}
           PARTS: ${{ needs.backend-part.result }}
           CHECK: ${{ needs.backend-check.result }}
+          HAS_PAGES: ${{ needs.changes.outputs.pages }}
+          PAGES: ${{ needs.site-pages.result }}
         run: |
-          echo "Задание changes: $CHANGES, code=$CODE; части backend: $PARTS; проверка workflow: $CHECK"
+          echo "Задание changes: $CHANGES, code=$CODE; части backend: $PARTS; проверка workflow: $CHECK; текстовые страницы: $PAGES"
+          if [ "$HAS_PAGES" = true ] && [ "$PAGES" != success ]; then echo "::error::текстовые страницы сайта: $PAGES"; exit 1; fi
           if [ "$CHANGES" = success ] && [ "$CODE" = false ] && [ "$PARTS" = skipped ] && [ "$CHECK" = skipped ]; then
-            echo "Только документы: серверные тесты не нужны"; echo "run=false" >> "$GITHUB_OUTPUT"; exit 0
+            echo "Только документы и текстовые страницы: серверные тесты не нужны"; echo "run=false" >> "$GITHUB_OUTPUT"; exit 0
           fi
           [ "$PARTS" = success ] || { echo "::error::части backend: $PARTS"; exit 1; }
           [ "$CHECK" = success ] || { echo "::error::проверка workflow: $CHECK"; exit 1; }
@@ -309,6 +343,9 @@ jobs:
   # rebase остался бы в истории main. Работу нужно сделать обязательной в правиле main (шаг владельца, docs/CONTENT-REPO.md, раздел 6).
   public-content:
     name: Нет содержимого внешних клиентов
+    needs: changes
+    # сама проверка индекса идет всегда; тесты скриптов не нужны, если изменены только документы и текстовые страницы
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -319,11 +356,14 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.14'
-      - name: Тесты и проверка индекса git
+      - name: Тесты скриптов содержимого
         # тест шаблона закрытого репозитория импортирует check_articles.py, ему нужна snowballstemmer
+        if: ${{ needs.changes.outputs.code != 'false' }}
         run: |
           python -m pip install --require-hashes -r scripts/requirements-articles.txt
           (cd scripts && python -m unittest test_check_public_content test_content_repo_template test_content_ext_pack test_check_content_range test_check_gen_branch test_generate_articles test_check_topic_set test_content_input_apply test_key_diagnose test_content_queue test_content_queue_walkthrough test_content_capacity test_content_cost test_content_review_check test_revision_feedback test_editorial_gate test_wordstat_keys)
+      - name: Проверка индекса git
+        run: |
           if [ "$EVENT" = pull_request ]; then
             python -I scripts/check_public_content.py --commits "origin/${BASE_REF}"
           else
@@ -333,9 +373,11 @@ jobs:
           EVENT: ${{ github.event_name }}
           BASE_REF: ${{ github.base_ref }}
       - name: Захват задания автора, бюджет и журнал резервов (без сети и ключей)
+        if: ${{ needs.changes.outputs.code != 'false' }}
         # отдельным шагом, чтобы соседние PR с тестами scripts/ не правили одну строку; snowballstemmer ставит шаг выше
         run: (cd scripts && python -m unittest test_author_claim test_router_budget test_author_run test_author_tick test_author_ledger test_reserved)
       - name: Почасовой исполнитель статей (подставные модель и сервер, без сети и ключей)
+        if: ${{ needs.changes.outputs.code != 'false' }}
         run: (cd scripts && python -m unittest test_author_editor test_author_topics test_author_cycle)
   # Браузерные тесты адаптера Тильды (Issue #126): настоящий Chromium против макета tests/fixtures/fake_tilda.py, без сети и без
   # базы. Python playwright НЕ в основном requirements.lock (он едет на сервер в релизе), а в отдельном requirements-tilda.lock:

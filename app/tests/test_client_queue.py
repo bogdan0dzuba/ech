@@ -168,3 +168,17 @@ def test_auto_approved_article_needs_its_permission(db, monkeypatch):
     assert taken(db) == 0  # публикатор отказывает той же проверкой
     monkeypatch.setattr(client_progress.service_publication, "authorized", lambda *a: True)
     assert queue(db, cid) == ("go", None)
+
+
+def test_card_names_why_taken_article_is_stuck(db, monkeypatch):
+    """1326-Е1: статью взяли на ручную публикацию, а среза уже нет (сменили адрес сайта): карточка называет срез."""
+    cid = make_client(db)
+    aid = imp(db, cid).article_id
+    approve(db, cid, aid)
+    manual(db, cid, aid)
+    db.commit()
+    code = lambda: next(s["code"] for s in client_progress.build(db, db.get(Client, cid))["steps"]  # noqa: E731
+                        if s["key"] == "published")
+    assert code() == "manual_pending"
+    monkeypatch.setattr(client_progress.site_baseline, "publish_gate", lambda *_: "baseline_missing")
+    assert code() == "baseline_missing"

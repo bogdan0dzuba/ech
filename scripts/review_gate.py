@@ -145,6 +145,10 @@ ASSET_VERSION = re.compile(
     r"(['\"(])(/?[A-Za-z0-9_\-][A-Za-z0-9_\-./]*\.(?:png|jpe?g|webp|gif|ico|svg|css|js|mjs|webmanifest|woff2?)\?v=)"
     r"(\d{1,6})(?=['\"&#)\s>]|$)")
 MAX_VERSION_LINES = 20
+# Текстовая страница сайта `site/pages/<slug>.md` (REVIEW-TIERS §1в) это данные со строгим разбором (site/lib/text-pages.mjs:
+# без HTML и картинок), их проверяет обязательный CI (ci.yml, site-pages): легкий уровень, одна приемка. Удаление и
+# переименование страницы ломают ссылки на нее и остаются полными.
+TEXT_PAGE = re.compile(r"^site/pages/[a-z0-9]+(?:-[a-z0-9]+)*\.md$")
 MAX_REGULAR_CHECKS = 30  # проверок режима файла (запросов к API) на один PR; больше файлов: полный уровень
 # Правка обычного теста в дельте (У9, test_only_change): тест не попадает на сервер и в кабинет, риск у него один, ослабить
 # проверку. Поэтому прежние проверки и объявления тестов должны остаться нетронутыми строка в строку, а тесты тем раздела 2
@@ -191,7 +195,8 @@ def path_floor(path: str) -> str:
 
 def floor_level(paths: list[str], light: frozenset | set = frozenset()) -> str:
     """Нижняя граница по всем файлам PR; пустой список (список файлов не получен) это полный. light: пути, которые по
-    содержанию изменения признаны статическими ресурсами (static_asset_change) и получают легкий уровень."""
+    содержанию изменения признаны статическими ресурсами (static_asset_change) или текстовыми страницами сайта
+    (text_page_change) и получают легкий уровень."""
     if not paths:
         return "полный"
     return max(("легкий" if p in light else path_floor(p) for p in paths), key=RANK.__getitem__)
@@ -268,6 +273,13 @@ def static_asset_change(f: dict) -> bool:
         return not f.get("patch")  # двоичный файл patch не получает; текст и симлинк под видом картинки получают
     return (status == "modified" and name.startswith(VERSION_DIRS) and isinstance(f.get("patch"), str)
             and version_bump_only(f["patch"]))
+
+
+def text_page_change(f: dict) -> bool:
+    """Один файл PR (запись API pulls/files) это новая или измененная текстовая страница сайта с видимой правкой. Режим
+    файла (не симлинк) проверяет вызывающий, см. Gate.regular_file."""
+    return (bool(TEXT_PAGE.fullmatch(f.get("filename") or "")) and f.get("status") in ("added", "modified")
+            and not f.get("previous_filename") and isinstance(f.get("patch"), str) and bool(f["patch"]))
 
 
 def test_only_change(f: dict) -> bool:
@@ -509,7 +521,7 @@ class Gate:
         self.paths = sorted({p for f in files for p in (f.get("filename"), f.get("previous_filename")) if p})
         # пути, легкие по содержанию (статические ресурсы, REVIEW-TIERS §1б); у переименованного файла прежний путь не входит
         self._regular: dict[str, bool] = {}
-        cand = [f["filename"] for f in files if static_asset_change(f)]
+        cand = [f["filename"] for f in files if static_asset_change(f) or text_page_change(f)]
         self.light_paths = frozenset(cand) if len(cand) <= MAX_REGULAR_CHECKS and all(
             self.regular_file(n) for n in cand) else frozenset()
         # API отдает не больше 3000 файлов: если список короче числа файлов PR, часть путей не видна, уровень полный
@@ -744,7 +756,7 @@ class Gate:
                 return "%s: правка не видна в сравнении head или файл переименован, нужны обе роли" % p
             if path_floor(p) == "легкий":
                 continue
-            if not ((static_asset_change(f) or test_only_change(f)) and self.regular_file(p)):
+            if not ((static_asset_change(f) or text_page_change(f) or test_only_change(f)) and self.regular_file(p)):
                 return "%s относится к полному уровню, нужны обе роли" % p
         return None
 

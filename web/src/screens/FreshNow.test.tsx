@@ -107,6 +107,9 @@ describe("Сейчас на сайте (решение 937)", () => {
     await screen.findByText("Визиты без роботов");
     expect(screen.queryByText("Google Analytics 4")).toBeNull();
     cleanup();
+    show({ getFreshNumbers: vi.fn().mockResolvedValue(body([goals(), g])) }, { system: "google" });
+    expect(await screen.findByText(/По выбранной системе свежих чисел нет/)).toBeTruthy();  // не пустая карточка с одним заголовком
+    cleanup();
     show({ getFreshNumbers: vi.fn().mockRejectedValue(new Error("x")) });
     expect(await screen.findByText("Не удалось загрузить свежие числа")).toBeTruthy();
   });
@@ -125,7 +128,6 @@ describe("тексты оперативных чисел", () => {
     expect(freshReason(goals({ last_error: "rate_limited" }))).toMatch(/попросил подождать.*прежние числа/);
     expect(freshReason(goals({ status: "error", reason: "forbidden", fetched_at: null }))).toMatch(/нет доступа/);
     expect(freshFoot({ ...goals(), source: "google_search", lag_days: 3 })).toMatch(/часовому поясу/);
-    expect(freshFoot(goals(), true)).not.toMatch(/В анализ/);
   });
 
   it("нормализация: неизвестный статус = no_data без чисел, битые числа = null", () => {

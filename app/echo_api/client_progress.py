@@ -346,8 +346,11 @@ def hand_queue(db: Session, client: Client, now: datetime) -> str:
 
 
 def queue_state(db: Session, client: Client, now: datetime) -> tuple[str, date | datetime | None]:
-    """`site_queue`, а при пустой очереди еще "no_publication" (`unqueued`)."""
+    """`site_queue`, а при пустой очереди еще "no_publication" (`unqueued`). У взятой на ручную публикацию вместо
+    "manual" причина, по которой сервер ее пока не выдаст (`hand_queue`)."""
     state, when = site_queue(db, client, now)
+    if state == "manual":
+        state = hand_queue(db, client, now) or state
     return (state, when) if state or not unqueued(db, client) else ("no_publication", None)
 
 

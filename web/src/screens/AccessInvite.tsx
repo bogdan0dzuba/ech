@@ -285,19 +285,26 @@ function InviteCard({ project, domain, yandexNow, shown }: { project: string; do
     }
   }
 
+  // Ссылки нет и сервис не подключен: об этом уже говорит список подключений выше.
+  const said = (status: string) => !data?.active && status === "missing";
+  const rows = data ? [
+    said(data.yandex) && !data.reasons?.yandex ? null : `Яндекс: ${stateText(data, "yandex")}`,
+    said(data.google) && !data.reasons?.google ? null : `Google: ${stateText(data, "google")}`,
+    !data.wordpress || said(data.wordpress) ? null : `Сайт на WordPress: ${WORDPRESS[data.wordpress] ?? "нет данных"}`,
+    !data.telegram || said(data.telegram) ? null
+      : `Telegram-канал: ${TELEGRAM[data.telegram] ?? "нет данных"}${data.telegram_channel ? `, «${data.telegram_channel}». Проверьте, что это канал клиента` : ""}`,
+  ].filter((row): row is string => row !== null) : [];
+
+  const asks = ["Яндекс", "Google", data?.wordpress && "сайт", data?.telegram && "Telegram-канал"].filter(Boolean);
+
   return <section ref={card} id="access-invite" tabIndex={-1} className="card stack" aria-labelledby="access-invite-title">
     <h2 id="access-invite-title">Запросить доступы у клиента</h2>
-    <p>Сайт: <strong>{domain}</strong>. Отправьте клиенту одну ссылку: он подтвердит доступ к Яндексу и Google{data?.wordpress ? ", подключит сайт" : ""}{data?.telegram ? ", подключит Telegram-канал" : ""}, дальше все настроим мы. Регистрация и пароли не нужны.</p>
+    <p>Сайт: <strong>{domain}</strong>. Отправьте клиенту одну ссылку: он подключит {asks.slice(0, -1).join(", ")} и {asks[asks.length - 1]}. Регистрация и пароли не нужны.</p>
     {error && <p role="alert">{error}</p>}
     {notice && <p role="status">{notice}</p>}
     {!data && !error && <p role="status">Проверяем…</p>}
     {data && <>
-      <ul>
-        <li>Яндекс: {stateText(data, "yandex")}</li>
-        <li>Google: {stateText(data, "google")}</li>
-        {data.wordpress && <li>Сайт на WordPress: {WORDPRESS[data.wordpress] ?? "нет данных"}</li>}
-        {data.telegram && <li>Telegram-канал: {TELEGRAM[data.telegram] ?? "нет данных"}{data.telegram_channel ? `, «${data.telegram_channel}». Проверьте, что это канал клиента` : ""}</li>}
-      </ul>
+      {rows.length > 0 && <ul>{rows.map((row) => <li key={row}>{row}</li>)}</ul>}
       {data.active && data.expires_at && <p className="small muted">Ссылка действует до {new Date(data.expires_at).toLocaleString("ru-RU", { dateStyle: "long", timeStyle: "short" })}.</p>}
       {data.active && !url && <p className="small muted">Ссылку показываем один раз. Если она потерялась, создайте новую: прежняя перестанет действовать.</p>}
       {url && data.active && <>

@@ -133,10 +133,9 @@ export function freshNeedsConnect(s: FreshSource): boolean {
 }
 
 /** Подпись под числами источника: предварительные, когда обновлено, до какого дня идут числа для анализа и почему. */
-export function freshFoot(s: FreshSource, short = false): string {
+export function freshFoot(s: FreshSource): string {
   const svc = SERVICE[s.source] ?? s.origin;
   const when = s.fetched_at ? `Предварительные данные, обновлено ${momentText(s.fetched_at)}.` : "Предварительные данные.";
-  if (short) return when;
   const settled = s.settled_through
     ? ` В анализ входят дни по ${dayText(s.settled_through)}: свежее ${svc} еще дорабатывает.`
     : "";

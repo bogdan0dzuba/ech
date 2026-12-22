@@ -858,8 +858,8 @@ export interface ArticleHistoryItem {
   text: string;
 }
 export interface ArticleRecommendation {
-  /** age_only: правила видят только возраст и охват статьи; числа поиска, целей и чтения к ним еще не подключены. */
-  inputs: "age_only";
+  /** numbers: правила видели сохраненные числа статьи; age_only: только возраст и охват (чисел нет или статья не вышла). */
+  inputs: "numbers" | "age_only";
   rules_version: number;
   status: "recommendation" | "technical" | "keep" | "observe" | "no_data" | "out_of_scope";
   status_text: string;

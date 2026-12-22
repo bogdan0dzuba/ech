@@ -2,7 +2,7 @@ import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { describe, expect, it, vi } from "vitest";
 import { ApiProvider } from "../api/context";
-import { normalizeClientPayment, normalizeFinClients } from "../api/client";
+import { normalizeAddedPayment, normalizeClientPayment, normalizeFinClientCard, normalizeFinClients } from "../api/client";
 import { ApiRequestError, type Api, type ClientPayment, type FinClientCard } from "../api/types";
 import { BusinessFinance } from "./BusinessFinance";
 import Payments, { Reconciliation } from "./Payments";
@@ -85,6 +85,35 @@ describe("Оплаты клиентов (админка)", () => {
     fireEvent.click(screen.getByText("Сохранить оплату"));
     await waitFor(() => expect(add).toHaveBeenCalledTimes(1));
     expect(add.mock.calls[0][1]).toMatchObject({ amount_minor: 4300000, period_from: "2026-12-11", period_to: "2027-03-10" });
+  });
+
+  it("единственный тариф: срок подставлен, после оплаты сказано, что тариф назначен", async () => {
+    const add = vi.fn().mockResolvedValue({ ...pay(), tariff: { code: "assigned", title: "Старт" } });
+    at("/admin/finance/payments/c1", { getPaymentClient: vi.fn().mockResolvedValue(card({ only_plan: { title: "Старт", term_months: 3, price_minor: 100_000 } })), addClientPayment: add });
+    fireEvent.click(await screen.findByText("Внести оплату"));
+    expect(screen.getByText(/Тариф «Старт» назначится сам, если оплачен весь срок \(3 мес\.\)/)).toBeTruthy();
+    fireEvent.change(screen.getByLabelText("Сумма, рублей"), { target: { value: "3000" } });
+    fireEvent.click(screen.getByText("Сохранить оплату"));
+    expect(await screen.findByText(/тариф «Старт» назначен/)).toBeTruthy();
+    expect(add.mock.calls[0][1]).toMatchObject({ amount_minor: 300_000, period_from: "2026-12-11", period_to: "2027-03-10" });
+  });
+
+  it("тариф сам не назначился: причина и ссылка на карточку", async () => {
+    const add = vi.fn().mockResolvedValue({ ...pay(), tariff: { code: "amount", title: null } });
+    at("/admin/finance/payments/c1", { getPaymentClient: vi.fn().mockResolvedValue(card()), addClientPayment: add });
+    fireEvent.click(await screen.findByText("Внести оплату"));
+    fireEvent.change(screen.getByLabelText("Сумма, рублей"), { target: { value: "100" } });
+    fireEvent.click(screen.getByText("Сохранить оплату"));
+    expect(await screen.findByText(/тариф не назначен: сумма не равна цене тарифа/)).toBeTruthy();
+    expect(screen.getByRole("link", { name: "Карточка клиента" }).getAttribute("href")).toBe("/admin/clients/c1");
+  });
+
+  it("ответ сервера: тариф из оплаты и единственный тариф карточки не теряются", () => {
+    expect(normalizeAddedPayment({ ...pay(), tariff: { code: "period", title: null } }).tariff).toEqual({ code: "period", title: null });
+    expect(normalizeAddedPayment(pay()).tariff).toBeUndefined();
+    const plan = { title: "Старт", term_months: 3, price_minor: null };
+    expect(normalizeFinClientCard({ ...card(), only_plan: plan }).only_plan).toEqual(plan);
+    expect(normalizeFinClientCard(card()).only_plan).toBeNull();
   });
 
   it("ввод оплаты: сумма в копейках, пересечение требует подтверждения", async () => {

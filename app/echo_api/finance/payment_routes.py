@@ -24,7 +24,7 @@ from echo_api.database import get_db
 from echo_api.finance import commerce
 from echo_api.finance import payments as pay
 from echo_api.finance.models import ClientPayment, FinTransaction
-from echo_api.models import Client, Membership, PlatformAuditLog, now
+from echo_api.models import Client, Membership, PlatformAuditLog, ServicePackage, now
 
 router = APIRouter(prefix="/api/admin/finance", dependencies=[Depends(require_admin)])
 require_finance = require_section("finance")
@@ -231,8 +231,18 @@ def client_card(client_id: str, admin: Admin = Depends(require_finance), db: Ses
         "payments": [_payment_view(p, txs.get(p.fin_transaction_id)) for p in history],
         "candidates": [_tx_view(t) for t in pay.candidate_transactions(db, client.id)],
         "commerce": commerce.build(db, on, [client.id])[1].get(client.id),
+        "only_plan": _only_plan(db, client),
         "today": on.isoformat(),
     }
+
+
+def _only_plan(db: Session, client: Client) -> dict | None:
+    """Чем заполнить форму первой оплаты: единственный тариф, пока у проекта не было пакета."""
+    if client.internal or db.scalar(select(ServicePackage.id).where(ServicePackage.client_id == client.id).limit(1)):
+        return None
+    plan = sp.only_plan(db)
+    return None if plan is None else {"title": plan.title, "term_months": plan.term_months,
+                                      "price_minor": plan.price_minor}
 
 
 @router.post("/clients/{client_id}/status")
@@ -339,8 +349,17 @@ def create_payment(client_id: str, body: PaymentIn, admin: Admin = Depends(requi
     access.audit(db, admin.user, "payment.create", payment.id, client_id=str(client.id), overlap=bool(overlap),
                  linked=tx is not None, mismatch=link.state == "mismatch",
                  **({"other_project_confirmed": True} if similar else {}))
+    if link.state == "mismatch":  # в выписке другая сумма: что оплачено, решает человек
+        pkg, code = None, "amount"
+    else:
+        pkg, code = sp.assign_by_payment(db, client, admin.user, amount_minor=body.amount_minor,
+                                         currency=body.currency, start=start, end=end)
+    if pkg is not None:
+        access.audit(db, admin.user, "package.assign", object_id=client.id, package=str(pkg.id), plan=str(pkg.plan_id),
+                     started_on=pkg.started_on.isoformat(), carried=0, kind=pkg.kind, payment=str(payment.id))
     db.commit()
-    return {**_payment_view(payment, tx), "overlap": bool(overlap)}
+    return {**_payment_view(payment, tx), "overlap": bool(overlap),
+            "tariff": {"code": code, "title": pkg.plan_title if pkg is not None else None}}
 
 
 @router.post("/payments/{payment_id}/void")

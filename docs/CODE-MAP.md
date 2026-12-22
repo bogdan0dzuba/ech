@@ -10,10 +10,10 @@
 
 Запуск API, настройки, база и модели, шифрование, предел запросов, остановка фоновых процессов клиента.
 
-- Сервер: `__init__` `__main__` `main` `api_routes` `config` `database` `models` `crypto` `rewrap` `body_limit` `source_limit` `gateway` `service_hold` `backup_check` `assets/`
+- Сервер: `__init__` `__main__` `main` `routers` `api_routes` `config` `database` `models` `crypto` `rewrap` `body_limit` `source_limit` `gateway` `service_hold` `backup_check` `assets/`
 - Кабинет: `App*` `main*` `api/` `ui/` `styles*` `admin/v10-business.css` `config*` `errors*` `appVersion*` `VersionWatch*` `change*` `brand*` `saveBlob*` `domain*` `domain/` `generated/` `qr/` `styles/` `test-setup*` `vite-env*`
 - Документы: `CABINET.md` `ARCHITECTURE.md` `DATA-INTEGRITY.md` `BACKUP.md` `DESIGN-SYSTEM.md`
-- Тесты сервера: `cd app && pytest -q tests/test_body_*.py tests/test_database_cleanup.py tests/test_enc_coverage.py tests/test_health.py tests/test_rate_limit.py tests/test_schema_isolation.py tests/test_migrations_expanding.py tests/test_backup_check.py tests/test_stable_text.py tests/test_service_hold*.py`
+- Тесты сервера: `cd app && pytest -q tests/test_body_*.py tests/test_database_cleanup.py tests/test_enc_coverage.py tests/test_health.py tests/test_rate_limit.py tests/test_schema_isolation.py tests/test_migrations_expanding.py tests/test_routers.py tests/test_backup_check.py tests/test_stable_text.py tests/test_service_hold*.py`
 - Тесты кабинета: `cd web && npx vitest run src/App src/main src/api/ src/ui/ src/styles src/config src/errors src/appVersion src/VersionWatch src/change src/brand src/saveBlob src/domain src/domain/ src/generated/ src/qr/ src/styles/ src/test-setup src/vite-env`
 
 ## [Вход и доступ](code-map/access.md)

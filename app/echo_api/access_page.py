@@ -421,8 +421,10 @@ a { color: #2358b8 }
        connected += 1;
        if (gap) {
          const names = gap.map(name => rightNames[name]).join(' и ');
-         if (gapSkipped) add(card, 'p', 'Без ' + names + ': этот доступ вы пропустили.');
-         else {
+         if (gapSkipped) {
+           add(card, 'p', 'Без ' + names + ': этот доступ вы пропустили.');
+           add(card, 'button', 'Дать доступ', 'secondary').onclick = () => connect(id, false);
+         } else {
            open += 1;
            if (reasons[reason]) add(card, 'p', reason === 'other_account'
              ? 'В этом аккаунте не видно прав на сайт. Войдите в тот же аккаунт ' +

@@ -401,6 +401,7 @@ const CREATE = 'Подключить и добавить сайт в Вебма�
   await partial.press(1, 'Пропустить');
   assert.deepEqual(partial.calls.at(-1), ['/access-link/skip', {token:'secret', provider:'google'}]);
   assert.match(partial.text(1), /Без Google Analytics: этот доступ вы пропустили/);
+  assert.match(partial.text(1), /Дать доступ/); // передумать можно
   assert.equal(partial.elements.done.hidden, false);
   const more = setup('#secret', {replies: [{...both, google:gap(['gsc'], {reason:'other_account'})}, {url:'https://accounts.google.com/o/oauth2/v2/auth'}]});
   await settle();

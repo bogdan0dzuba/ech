@@ -200,7 +200,8 @@ def claim(db, raw_state, provider, browser_secret):
     if done is None:
         return None
     return {"id": row.id, "client_id": row.client_id, "domain": row.domain, "actor_id": row.created_by,
-            "create_allowed": done.create_allowed, "counter": raw_state.endswith(COUNTER_MARK)}
+            "create_allowed": done.create_allowed, "counter": raw_state.endswith(COUNTER_MARK),
+            "doubt": step.reason in _DOUBT}
 
 
 def confirm(db, invite_id, client_id):

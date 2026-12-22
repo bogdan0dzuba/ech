@@ -549,6 +549,21 @@ def test_refused_top_up_keeps_the_warning_about_the_account(web, staff, phone, g
     assert status(web, staff)["reasons"]["google"] == "unproven"
 
 
+@pytest.mark.parametrize("sites", [[], [{"site_url": "https://example.org/", "verified": True}]])
+def test_top_up_lifts_the_warning_only_with_a_new_proof(web, staff, phone, goo, db, sites):
+    """GA4 выбран по этому же непроверенному доступу: сам себя он не доказывает, подтвержденный Search Console может."""
+    goo.scope, goo.sites = g.GA4_SCOPE, []
+    token = issue(web, staff)
+    assert give(phone, token, "google") == gap("gsc", reason="unproven")
+    assert site(db, staff).ga4_property_id == "111"
+    goo.scope, goo.sites = g.GSC_SCOPE + " " + g.GA4_SCOPE, sites
+    want = None if sites else "unproven"
+    assert give(phone, token, "google")["reason"] == want
+    assert status(web, staff)["reasons"]["google"] == want
+    issue(web, staff)  # с новой ссылкой не пропадает и не появляется
+    assert status(web, staff)["reasons"]["google"] == want
+
+
 def test_unread_list_does_not_replace_the_partial_access(web, staff, phone, goo, db, monkeypatch):
     goo.scope = g.GSC_SCOPE
     token = issue(web, staff)

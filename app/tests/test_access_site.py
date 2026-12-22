@@ -350,6 +350,16 @@ def test_page_does_not_promise_when_the_setup_stopped(web, owner, phone, db, mon
     assert seen(phone, token)["site"]["stopped"] is False
 
 
+def test_page_waits_while_the_setup_finds_out_itself(web, owner, phone, db, monkeypatch):  # noqa: F811
+    """`counter_unknown` настройка разберет сама и может попросить плагин: «Готово» рано, страница обновляется."""
+    token = issue(web, owner, WP_HOST)
+    real = site_setup.view
+    monkeypatch.setattr(site_setup, "view", lambda *a, **kw: {**real(*a, **kw), "yandex": True})
+    for needs, want in (([], True), ([{"code": "counter_unknown"}], True), ([{"code": "write_consent"}], False)):
+        setup_state(db, owner, needs=needs)
+        assert seen(phone, token)["site"]["checking"] is want
+
+
 def test_plugin_step_is_shown_when_access_is_given(web, owner, phone, wp, db, queue):  # noqa: F811
     """Доступ для статей есть, а счетчик ждет плагина: «Подключено» неправда, шаг администратора виден там же."""
     setup_state(db, owner, needs=[])

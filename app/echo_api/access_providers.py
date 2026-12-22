@@ -171,15 +171,16 @@ def _choice(name, values, installed):
     return values[0] if len(values) == 1 else None
 
 
-def _proven(db, found, site, values):
+def _proven(db, found, site, values, chosen=True):
     """Аккаунт имеет отношение к самому сайту. Адрес счетчика и потока GA4 владелец аккаунта пишет сам, поэтому они
     ничего не доказывают. Доказывают права на сайт (Вебмастер, Search Console), ресурс, код которого стоит на сайте,
     и счетчик или ресурс GA4, который уже выбран в проекте. Выбранные сайт Вебмастера и свойство Search Console без
-    прав не доказательство: их номер составлен из адреса и одинаков у всех, кто добавил сайт к себе."""
+    прав не доказательство: их номер составлен из адреса и одинаков у всех, кто добавил сайт к себе.
+    chosen=False: без уже выбранного, оно могло попасть в проект из этого же непроверенного аккаунта."""
     if values.get("webmaster_host_id") or values.get("gsc_site_url"):
         return True
-    if any(getattr(site, name) in {i[_KEYS[name]] for i in found.lists.get(name) or ()}
-           for name in ("metrika_counter_id", "ga4_property_id")):
+    if chosen and any(getattr(site, name) in {i[_KEYS[name]] for i in found.lists.get(name) or ()}
+                      for name in ("metrika_counter_id", "ga4_property_id")):
         return True
     counters = match.probe_counter_ids(db, site.client_id, site.url, running=True)
     if any(str(v) in counters for v in values.get("metrika_counter_id", ())):
@@ -189,7 +190,7 @@ def _proven(db, found, site, values):
                if p["property_id"] in values["ga4_property_id"] for s in p["streams"])
 
 
-def save(db, provider, found, client_id, user, existing, site, create_allowed):
+def save(db, provider, found, client_id, user, existing, site, create_allowed, doubt=False):
     """Сверить с сайтом и сохранить в текущей транзакции. existing: строка подключения или None. Блокировки (человек,
     клиент, подключение, сайт) и commit за маршрутом.
 
@@ -200,7 +201,8 @@ def save(db, provider, found, client_id, user, existing, site, create_allowed):
     Живое подключение другого аккаунта ссылка не заменяет. Личность в Google не запрашиваем, поэтому свой аккаунт от
     чужого там не отличить и живое подключение Google не заменяется, кроме дозапроса права (`_tops_up`). Отключенное
     или потерянное заменяет аккаунт с доказанной связью, прежний выбор, которого он не видит, снимается: так
-    возвращают доступ после подрядчика."""
+    возвращают доступ после подрядчика. doubt: прежний доступ по ссылке был "unproven". Уже выбранный ресурс узнает
+    прежний аккаунт, но сомнение снимает только новое доказательство."""
     values, before = _candidates(db, found, client_id, user, site.url), site.metrika_counter_id
     gaps = {name: _gap(name, items) for name, items in found.lists.items()}
     same = (existing is not None and existing.status != "revoked" and bool(existing.provider_uid)
@@ -253,6 +255,8 @@ def save(db, provider, found, client_id, user, existing, site, create_allowed):
     if site.metrika_counter_id != before:
         _new_counter(db, client_id)
     db.flush()
+    if doubt and proven:
+        proven = _proven(db, found, site, values, chosen=False)
     return "connected", None if proven else "unproven"
 
 

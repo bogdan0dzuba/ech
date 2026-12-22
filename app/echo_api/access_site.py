@@ -81,7 +81,8 @@ def page_state(db: Session, client_id) -> dict | None:
     out: dict = {"wordpress": _wordpress(db, client_id, data), "code": _code(data), "dns": _dns(db, client_id, data)}
     running = data["status"] == "active" and data["yandex"]
     out["review"] = running and any(n["code"] == "check_account" for n in data["needs"])
-    out["checking"] = (running and data["channel"] not in CODE_STEPS and not data["needs"]  # остальным скажет _code
+    out["checking"] = (running and data["channel"] not in CODE_STEPS  # остальным скажет _code
+                       and all(n["code"] == "counter_unknown" for n in data["needs"])  # разберемся сами
                        and not all(data["steps"][k] for k in ("code", "webmaster")))
     # настройка за 30 дней не закончилась и больше не смотрит: «дальше все сделаем мы» неправда
     out["stopped"] = data["status"] == "expired" and data["yandex"]
@@ -105,9 +106,6 @@ def _install(row, site_url: str) -> str:
     if row is not None and row.site_url and wpc.same_site(row.site_url, site_url):
         return row.site_url.rstrip("/")
     return site_url.rstrip("/")
-
-
-STAFF_REASONS = ("metrika_silent", "other_site", "site_unknown")
 
 
 STAFF_REASONS = ("metrika_silent", "other_site", "site_unknown")

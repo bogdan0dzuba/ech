@@ -170,8 +170,11 @@ def test_profile_is_sent_once_and_retried_after_failure(db, bot, tg):
     tg.on("setMyCommands", (500, {"ok": False, "error_code": 500, "description": "x"}))
     assert profile.sync(session_factory(), tg.transport) == "failed"
     assert profile.sync(session_factory(), tg.transport) == "ok"
-    assert [m for m, _ in tg.calls] == ["setMyDescription", "setMyShortDescription", "setMyCommands"] * 2
-    assert profile.sync(session_factory(), tg.transport) == "same" and len(tg.calls) == 6
+    assert [m for m, _ in tg.calls] == ["setMyDescription", "setMyShortDescription", "setMyCommands",
+                                         "setMyDescription", "setMyShortDescription", "setMyCommands", "setMyCommands"]
+    assert [(p["scope"]["type"], p["commands"][0]["command"]) for m, p in tg.calls[-2:]] == [
+        ("all_private_chats", "help"), ("all_group_chats", "status")]
+    assert profile.sync(session_factory(), tg.transport) == "same" and len(tg.calls) == 7
 
 
 def test_group_start_with_bot_name_and_foreign_bot_ignored(web, db, bot):

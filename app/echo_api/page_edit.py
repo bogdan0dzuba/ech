@@ -47,10 +47,20 @@ from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from echo_api import access, crypto, github_app, page_trials, query_norm, repo_access, service_hold, site_blog, work_access
+from echo_api import (
+    access,
+    crypto,
+    github_app,
+    page_trials,
+    query_norm,
+    repo_access,
+    service_hold,
+    site_blog,
+    work_access,
+)
 from echo_api.models import (
-    Article,
     AppUser,
+    Article,
     AuditLog,
     Client,
     Membership,
@@ -859,7 +869,8 @@ def reject(db: Session, *, client_id, user_id, edit_id, staff: bool = False) -> 
 
 
 def approve(db: Session, *, client_id, user_id, edit_id, sha: str, deps, runner, staff: bool = False) -> PageEdit:
-    """Согласие владельца или сотрудника на именно этот предпросмотр. PR открывает поток, файл перед этим читается заново."""
+    """Согласие владельца или сотрудника на именно этот предпросмотр. PR открывает поток, файл перед этим
+    читается заново."""
     edit = _own(db, client_id, edit_id)
     try:
         _agreeable(db, client_id, edit, sha, staff)

@@ -203,7 +203,8 @@ def offer(staff, base, db):
 SOME = str(uuid.uuid4())
 CALLS = (("GET", "", None), ("POST", "/read", {"url": URL}),
          ("POST", "/proposals", {"url": URL, "title": "Новый", "file_sha": "0"}), ("POST", "/links", {"url": URL}),
-         ("POST", "/links/proposals", {"url": URL, "source": URL, "file_sha": "0", "mode": "wrap", "at": 0, "text": "x"}),
+         ("POST", "/links/proposals",
+          {"url": URL, "source": URL, "file_sha": "0", "mode": "wrap", "at": 0, "text": "x"}),
          ("POST", "/links/auto", {"url": URL}),
          ("POST", "/links/approve", {"items": [{"id": SOME, "preview_sha": ""}]}),
          ("POST", "/%s/approve" % SOME, {"preview_sha": ""}), ("POST", "/%s/reject" % SOME, None),

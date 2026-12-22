@@ -543,6 +543,8 @@ def detect_engine(text, headers, meta, wp_json=None, origin=None):
         weak['tilda'].append('ресурсы tildacdn')
     if 't-records' in low:
         weak['tilda'].append('класс t-records')
+    if (urllib.parse.urlsplit(origin or '').hostname or '').lower().endswith('.tilda.ws'):
+        strong['tilda'].append('адрес на tilda.ws')
 
     if 'bitrix' in generator.lower():
         strong['bitrix'].append('generator: ' + _short(generator))

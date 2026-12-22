@@ -82,6 +82,13 @@ describe("Настройка сайта: запуск", () => {
     expect(await screen.findByText(/Сейчас от вас ничего не нужно/)).toBeTruthy();
   });
 
+  it("незнакомые слова объяснены рядом, в свернутом блоке", async () => {
+    show(setup());
+    const words = (await screen.findByText("Что значат эти слова")).closest("details")!;
+    expect(words.open).toBe(false);
+    for (const word of ["Яндекс Метрика", "Счетчик", "Яндекс Вебмастер", "Код подтверждения (метатег)", "Поддомен"]) expect(within(words).getByText(word)).toBeTruthy();
+  });
+
   it("новый счетчик поверх чужого в общее согласие не входит и заранее не показан", async () => {
     show(setup());
     await screen.findByText("Создать счетчик в вашем аккаунте.");

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { useApi } from "../api/context";
 import type { Engine, PublishConnection, PublishHandoff, SiteProbe } from "../api/types";
@@ -7,6 +7,7 @@ import { AUTO_LABEL, autoAvailable, bestMethod, blogAddress, checkNote, connectC
 import { placeHint } from "../blogPlace";
 import { agentConnectPrompt, developerSpec, handoffLink, selfSteps } from "../connectPrompts";
 import { githubChoosePending } from "../connectReturn";
+import { loadProbe } from "../loadProbe";
 import { errorText } from "../errors";
 import { ENGINE_LABEL } from "../guides";
 import { isOwner } from "../roles";
@@ -83,6 +84,11 @@ export function BlogConnect({ onLater, onStatus }: { onLater?: () => void; onSta
   const owner = isOwner(me);
   const site = me.site;
   const [probe, setProbe] = useState<SiteProbe | null>(null);
+  const [looking, setLooking] = useState(false);
+  const siteNow = useRef(site);
+  siteNow.current = site;
+  const siteUrl = site?.url;
+  const canProbe = owner && !me.support;
   const [pc, setPc] = useState<PublishConnection | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [panel, setPanel] = useState<Panel>(null);
@@ -104,14 +110,11 @@ export function BlogConnect({ onLater, onStatus }: { onLater?: () => void; onSta
 
   useEffect(() => {
     let alive = true;
-    api.getProbe().then(
-      (p) => alive && setProbe(p),
-      () => undefined, // нет пробы: просто без подсказки
-    );
+    void loadProbe(api, siteNow.current, canProbe, (p) => alive && setProbe(p), (on) => alive && setLooking(on));
     return () => {
       alive = false;
     };
-  }, [api]);
+  }, [api, siteUrl, canProbe]);
 
   // статус перечитываем при каждой смене данных сайта (сохранили ответ, доступ, движок)
   useEffect(load, [load, me.site]);
@@ -252,6 +255,7 @@ export function BlogConnect({ onLater, onStatus }: { onLater?: () => void; onSta
           </button>
         </p>
       )}
+      {looking && !connected && primary === "engine" && <p className="small muted" role="status" style={{ margin: 0 }}>Смотрим, на чем сделан сайт: до полуминуты. Если знаете, выберите сами.</p>}
       {owner && !connected && panel !== "auto" && primary === "engine" && <EngineChooser busy={busy !== null} current={null} onPick={(e) => void pickEngine(e)} />}
       {owner && !connected && panel !== "auto" && (
         <div className="row" style={{ flexWrap: "wrap" }} data-blog-actions>

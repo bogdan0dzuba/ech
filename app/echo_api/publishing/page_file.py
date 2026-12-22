@@ -105,7 +105,8 @@ def replace(data: bytes, keys: dict[str, str], tokens: dict[str, str]) -> bytes:
 def _header(text: str) -> list[tuple[int, str]]:
     """Строки шапки между двумя `---`: (место начала строки в тексте, строка без перевода строки)."""
     pos = 1 if text.startswith("\ufeff") else 0
-    lines, opened = [], False
+    lines: list[tuple[int, str]] = []
+    opened = False
     while pos < len(text):
         end = text.find("\n", pos)
         stop = len(text) if end < 0 else end
@@ -132,8 +133,10 @@ def _header(text: str) -> list[tuple[int, str]]:
 def _quoted(value: str):
     """Совпадение значения в кавычках, если после него только пробелы или комментарий."""
     m = (_DOUBLE if value[0] == '"' else _SINGLE).match(value)
-    rest = value[m.end():] if m else ""
-    return m if m and (not rest.strip() or re.match(r"[ \t]+#", rest)) else None
+    if m is None:
+        return None
+    rest = value[m.end():]
+    return m if not rest.strip() or re.match(r"[ \t]+#", rest) else None
 
 
 def _field(lines: list[tuple[int, str]], i: int) -> Field:
@@ -144,6 +147,8 @@ def _field(lines: list[tuple[int, str]], i: int) -> Field:
                 raise PageFileError("unclear_value")
             break
     m = _KEY.match(line)
+    if m is None:
+        raise PageFileError("unclear_header")
     begin = m.end() + len(line[m.end():]) - len(line[m.end():].lstrip(" \t"))
     raw = line[begin:].rstrip(" \t")
     if not raw or raw[0] == "#":

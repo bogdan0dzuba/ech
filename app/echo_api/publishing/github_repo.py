@@ -347,7 +347,7 @@ class RepoChannel:
 
     def _same_base(self, path: str, base_branch: str, blob: str) -> bool:
         there = self._contents(path, base_branch)
-        return bool(there) and there.get("sha") == blob
+        return there is not None and there.get("sha") == blob
 
     def merge_own(self, number: int, branch: str, path: str, mark: str, expected_blob: str, title: str, allowed=None,
                   base_blob: str | None = None) -> MergeResult:

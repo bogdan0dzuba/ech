@@ -5,7 +5,7 @@ const fs = require('node:fs');
 const vm = require('node:vm');
 const source = fs.readFileSync(process.argv[2], 'utf8');
 
-function setup(hash, {storage = {}, replies = [], agent = 'Mozilla/5.0', noStorage = false, search = ''} = {}) {
+function setup(hash, {storage = {}, replies = [], agent = 'Mozilla/5.0', noStorage = false, noClipboard = false, search = ''} = {}) {
   const calls = [], visits = [], replaced = [], copied = [], timers = [];
   class Element {
     constructor(tag) { this.tag = tag; this.children = []; this.hidden = true; }
@@ -27,7 +27,7 @@ function setup(hash, {storage = {}, replies = [], agent = 'Mozilla/5.0', noStora
   };
   const location = {hash, search, pathname:'/access-link', origin:'https://api.test', assign: url => visits.push(url)};
   const history = {replaceState: (_, __, url) => replaced.push(url)};
-  const navigator = {userAgent: agent, clipboard: {writeText: async text => { copied.push(text); }}};
+  const navigator = {userAgent: agent, clipboard: {writeText: async text => { if (noClipboard) throw Error('denied'); copied.push(text); }}};
   const fetch = async (url, options) => {
     calls.push([url, JSON.parse(options.body)]);
     const reply = replies.shift();
@@ -50,6 +50,12 @@ function setup(hash, {storage = {}, replies = [], agent = 'Mozilla/5.0', noStora
 const settle = () => new Promise(resolve => setImmediate(resolve));
 const step = (status, reason = null) => ({status, reason});
 const status = {domain:'example.org', yandex:step('pending'), google:step('pending'), google_available:true};
+// права Яндекса названы до ухода на его страницу
+const rights = page => {
+  const box = page.card(0).children.find(c => c.tag === 'details');
+  assert.equal(box.children[0].textContent, 'Какие права попросит Яндекс');
+  return box.children[1].children.map(c => c.textContent).join(' ');
+};
 const CREATE = 'Подключить и добавить сайт в Вебмастер', READ = 'Только чтение, ничего не добавлять';
 
 (async () => {
@@ -63,7 +69,7 @@ const CREATE = 'Подключить и добавить сайт в Вебма�
     assert.equal(first.elements.done.hidden, true);
     await first.press(0, label);
     assert.deepEqual(first.calls[1], ['/access-link/start', {token:'secret', provider:'yandex', create, counter:false}]);
-    assert.doesNotMatch(first.text(0), /счетчик/);
+    assert.doesNotMatch(first.text(0) + rights(first), /счетчик/i);
     assert.equal(first.storage.echo_access_token, 'secret');
     assert.deepEqual(first.replaced, ['/access-link']);
     assert.deepEqual(first.visits, ['https://oauth.yandex.ru/authorize']);
@@ -72,10 +78,15 @@ const CREATE = 'Подключить и добавить сайт в Вебма�
   for (const [label, create] of [['Подключить и добавить недостающее', true], [READ, false]]) {
     const offered = setup('#secret', {replies: [{...status, counter_offered:true}, {url:'https://oauth.yandex.ru/authorize'}]});
     await settle();
-    assert.match(offered.text(0), /разрешить нам создать счетчик и добавить сайт/);
+    assert.match(offered.text(0), /Счетчик это небольшой код.*разрешить нам создать счетчик и добавить сайт/);
+    assert.match(rights(offered), /Имя и логин.*Чтение чисел Метрики.*Изменение Метрики, только с первой кнопкой/);
     await offered.press(0, label);
     assert.deepEqual(offered.calls[1], ['/access-link/start', {token:'secret', provider:'yandex', create, counter:create}]);
   }
+  // предупреждение Google о непроверенном приложении: до кнопки, а не после нее
+  const warned = setup('#secret', {replies: [status]});
+  await settle();
+  assert.match(warned.text(1), /не прошло его проверку.*Дополнительные настройки.*Подключить Google/);
   // возврат из Яндекса: ссылка берется из памяти вкладки, Google можно пропустить, затем «Готово»
   const half = {...status, yandex:step('connected')};
   const returned = setup('', {storage: {echo_access_token:'secret'}, replies: [half, {...half, google:step('skipped')}]});
@@ -262,22 +273,44 @@ const CREATE = 'Подключить и добавить сайт в Вебма�
   const given = {counter:true, text:'<script>77</script>', steps:['Откройте проект в Тильде.', 'Вставьте код.']};
   const tilda = setup('#secret', {replies: [code('preparing'), code('ready', given), {site:code('done').site}]});
   await settle();
-  assert.match(last(tilda).children[1].textContent, /Готовим код/);
-  assert.equal(tilda.elements.done.hidden, true); // «Готово» раньше кода: его никто не вставил бы
+  assert.match(last(tilda).children[2].textContent, /Смотрим, стоит ли он уже/);
+  // настройка еще не смотрела сайт: нужен ли код, неизвестно, поэтому не просим его ставить и не отпускаем словом «Готово»
+  assert.equal(tilda.elements.done.hidden, false);
+  assert.match(tilda.elements.done.textContent, /^Доступ получен, проверяем сайт\. Если понадобится код/);
   await tilda.tick();
-  assert.equal(last(tilda).children.find(c => c.tag === 'code').textContent, given.text);
+  assert.match(tilda.elements.done.textContent, /^От вас здесь больше ничего не нужно\. Осталось поставить код на сайт:/);
+  const own = () => last(tilda).children.find(c => c.tag === 'details');
+  assert.equal(last(tilda).children.find(c => c.tag === 'code'), undefined); // код свернут, клиенту он не нужен
+  assert.match(last(tilda).children[2].textContent, /Если это не вы, перешлите ему задание/);
+  assert.equal(own().children.find(c => c.tag === 'code').textContent, given.text);
+  own().open = true; own().ontoggle();
   await button(last(tilda), 'Скопировать задание с кодом').onclick();
   assert.match(tilda.copied[0], /example\.org[^]*<script>77<\/script>[^]*2\. Вставьте код\./);
   await button(last(tilda), 'Код вставлен, проверить').onclick();
   assert.deepEqual(tilda.calls.at(-1), ['/access-link/site/check', {token:'secret'}]);
   assert.equal(last(tilda).children[1].textContent, 'Работает');
   assert.equal(tilda.elements.done.hidden, false);
+  assert.match(tilda.elements.done.textContent, /^Готово\./);
+  // проверили, а кода еще нет: раскрытые шаги не сворачиваются; копирование не вышло: раскрываем текст
+  const still = setup('#secret', {replies: [code('ready', given), {site:code('ready', given).site}], noClipboard: true});
+  await settle();
+  const box = () => last(still).children.find(c => c.tag === 'details');
+  assert.equal(box().open, false);
+  await button(last(still), 'Скопировать задание с кодом').onclick();
+  assert.equal(box().open, true);
+  box().ontoggle();
+  await button(last(still), 'Код вставлен, проверить').onclick();
+  assert.equal(box().open, true);
+  // Яндекс не подключен: «больше ничего не нужно» не пишем
+  const early = setup('#secret', {replies: [{...code('ready', given), yandex:step('pending')}]});
+  await settle();
+  assert.equal(early.elements.done.hidden, true);
   // счетчик уже стоит, нужен только код Вебмастера: это не «Готово»
   const tag = setup('#secret', {replies: [code('ready', {counter:false, replace:true, text:'<meta name="yandex-verification">', steps:given.steps})]});
   await settle();
   assert.equal(last(tag).children[0].textContent, 'Подтверждение сайта в Яндексе');
-  assert.match(last(tag).children[2].textContent, /Замените его/);
-  assert.equal(tag.elements.done.hidden, true);
+  assert.match(last(tag).children.find(c => c.tag === 'details').children[1].textContent, /Замените его/);
+  assert.match(tag.elements.done.textContent, /Осталось поставить код/);
   assert.equal(tag.elements.wpoff.hidden, true);
   assert.equal(site.elements.wpoff.hidden, false);
   // запись домена для блога
@@ -287,6 +320,8 @@ const CREATE = 'Подключить и добавить сайт в Вебма�
   assert.equal(last(dns).children[0].textContent, 'Адрес для статей');
   await button(last(dns), 'Скопировать значение').onclick();
   assert.deepEqual(dns.copied, ['x.b.echo-ai.tech']);
-  assert.equal(dns.elements.done.hidden, true);
+  assert.match(dns.elements.done.textContent, /Осталось добавить запись домена:/);
+  await button(last(dns), 'Скопировать задание с записью').onclick();
+  assert.match(dns.copied[1], /blog\.example\.org[^]*Тип: CNAME\nИмя: blog \(полное blog\.example\.org\)\nЗначение: x\.b\.echo-ai\.tech$/);
   console.log('Переходы страницы проверены');
 })().catch(error => { console.error(error); process.exitCode = 1; });

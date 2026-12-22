@@ -29,6 +29,7 @@ import time
 import uuid
 from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
+from typing import Any
 from urllib.parse import urlsplit
 
 from sqlalchemy import func, or_, select, text, update
@@ -187,6 +188,8 @@ def _access(db: Session, client_id):
     if state != "active":
         raise Refused("no_access" if state == "none" else state)
     row = repo_access.get(db, client_id)
+    if row is None:
+        raise Refused("no_access")
     return row, RepoFormat.parse(row.format, site.url)
 
 
@@ -439,9 +442,9 @@ def preview_sha(e: PageEdit) -> str:
 
 def _limits(db: Session, site_id) -> None:
     mine = select(func.count()).select_from(PageEdit).where(PageEdit.site_id == site_id, PageEdit.kind == "edit")
-    if db.scalar(mine.where(PageEdit.created_at > func.now() - text("interval '1 hour'"))) >= MAX_PER_HOUR:
+    if (db.scalar(mine.where(PageEdit.created_at > func.now() - text("interval '1 hour'"))) or 0) >= MAX_PER_HOUR:
         raise Refused("hourly_limit", 429, retry_after=600)
-    if db.scalar(mine.where(PageEdit.status == "proposed", PageEdit.expires_at > func.now())) >= MAX_OPEN:
+    if (db.scalar(mine.where(PageEdit.status == "proposed", PageEdit.expires_at > func.now())) or 0) >= MAX_OPEN:
         raise Refused("too_many_open")
 
 
@@ -461,8 +464,8 @@ def _own(db: Session, client_id, edit_id) -> PageEdit:
         raise Refused("not_found", 404)
     _lock(db, site_id)
     _sweep_expired(db, site_id)
-    return db.scalar(select(PageEdit).where(PageEdit.id == eid, PageEdit.client_id == client_id).with_for_update()
-                     .execution_options(populate_existing=True))
+    return db.scalars(select(PageEdit).where(PageEdit.id == eid, PageEdit.client_id == client_id).with_for_update()
+                      .execution_options(populate_existing=True)).one()
 
 
 def reject(db: Session, *, client_id, user_id, edit_id) -> PageEdit:
@@ -492,7 +495,7 @@ def approve(db: Session, *, client_id, user_id, edit_id, sha: str, deps, runner)
         used = db.scalar(select(func.count()).select_from(PageEdit).where(
             PageEdit.site_id == edit.site_id, PageEdit.kind == "edit",
             PageEdit.approved_at > func.now() - text("interval '24 hours'")))
-        if used >= MAX_PER_DAY:
+        if (used or 0) >= MAX_PER_DAY:
             raise Refused("daily_limit", 429, retry_after=3600)
     except Refused:
         db.commit()  # отметки expired сохраняются
@@ -511,8 +514,9 @@ def _require_repo(db: Session, client_id, edit: PageEdit) -> None:
 
 
 def _require_slot(db: Session, site_id) -> None:
-    if db.scalar(select(func.count()).select_from(PageEdit).where(
-            PageEdit.site_id == site_id, PageEdit.status.in_(ACTIVE))) >= MAX_ACTIVE:
+    moving = db.scalar(select(func.count()).select_from(PageEdit).where(
+        PageEdit.site_id == site_id, PageEdit.status.in_(ACTIVE)))
+    if (moving or 0) >= MAX_ACTIVE:
         raise Refused("in_progress")
 
 
@@ -581,12 +585,12 @@ def advance(edit_id, deps) -> str:
     оставляет состояние, следующий проход повторит (все шаги находят уже сделанное)."""
     try:
         with deps.factory()() as db:
-            got = db.execute(update(PageEdit).where(
+            got = db.scalar(update(PageEdit).where(
                 PageEdit.id == edit_id, PageEdit.status.in_(MOVING),
                 or_(PageEdit.lease_until.is_(None), PageEdit.lease_until < func.now()))
-                .values(lease_until=func.now() + _seconds(LEASE), checked_at=func.now())).rowcount
+                .values(lease_until=func.now() + _seconds(LEASE), checked_at=func.now()).returning(PageEdit.id))
             db.commit()
-            if not got:
+            if got is None:
                 return "busy"
             try:
                 return _Pass(db, edit_id, deps).run()
@@ -608,7 +612,7 @@ class _Pass:
 
     def _load(self) -> None:
         self.db.expire_all()
-        self.edit = self.db.get(PageEdit, self.id)
+        self.edit = self.db.scalars(select(PageEdit).where(PageEdit.id == self.id)).one()
         self.db.expunge(self.edit)
         self.db.rollback()
 
@@ -618,9 +622,9 @@ class _Pass:
         e = self.edit
         values.update(status=status, error=error,
                       next_at=None if delay is None else func.now() + text("interval '%d seconds'" % delay))
-        done = self.db.execute(update(PageEdit).where(PageEdit.id == self.id, PageEdit.status == e.status)
-                               .values(**values)).rowcount
-        if not done:
+        done = self.db.scalar(update(PageEdit).where(PageEdit.id == self.id, PageEdit.status == e.status)
+                              .values(**values).returning(PageEdit.id))
+        if done is None:
             self.db.rollback()
         elif status != e.status:
             _audit(self.db, e.client_id, None, status, e, error=error, pr=values.get("pr_number") or e.pr_number)
@@ -632,6 +636,7 @@ class _Pass:
         """Почему сейчас нельзя писать в репозиторий: перечитывается перед каждой записью."""
         e = self.edit
         self.db.rollback()
+        stopped: str | None
         if self.db.scalar(select(PageEdit.status).where(PageEdit.id == self.id)) != e.status:
             stopped = "cancelled"
         else:
@@ -744,15 +749,16 @@ class _Pass:
             repo = self._repo()
         except Refused as r:
             return self._wait(r.code)
+        number = e.pr_number or 0  # у открытой правки номер есть всегда, номера 0 на GitHub нет
         try:
-            seen = repo.pull(e.pr_number, e.mark, e.path)
+            seen = repo.pull(number, e.mark, e.path)
             if seen.state == "open":
-                if now() - e.approved_at > PR_MAX_AGE:
+                if now() - (e.approved_at or e.created_at) > PR_MAX_AGE:
                     return self._to("open", "pr_old")
                 stop = self._write_stop()
                 if stop is not None:
                     return self._wait(stop)
-                res = repo.merge_edit(e.pr_number, mark=e.mark, path=e.path, before_blob=e.before_blob,
+                res = repo.merge_edit(number, mark=e.mark, path=e.path, before_blob=e.before_blob,
                                       after_blob=e.after_blob, title=_pull_text(e)[0],
                                       allowed=lambda: self._write_stop() is None)
                 if res.code == "base_changed":  # согласие было для прежней версии файла
@@ -760,7 +766,7 @@ class _Pass:
                 if not res.merged:
                     # GitHub еще считает или PR только что изменился: решит следующий проход
                     return self._wait(None if res.code in ("not_open", "pending", "sha_changed") else res.code)
-                seen = repo.pull(e.pr_number, e.mark, e.path)
+                seen = repo.pull(number, e.mark, e.path)
             if seen.state == "closed":
                 return self._to("closed")
             if seen.state != "merged":  # слито, а чтение отстало: решит следующий проход
@@ -821,7 +827,7 @@ class _Pass:
             done = self._to("verified", verified_at=now())
             _task_done(self.db, e.id)
             return done
-        age = now() - e.merged_at
+        age = now() - (e.merged_at or e.created_at)
         if age > LIVE_MAX:
             return self._to("merged", "not_live")
         n = min(e.tries, len(LIVE_DELAYS) - 1)
@@ -896,7 +902,7 @@ def _spellings(url: str) -> tuple[str, str]:
 
 def _task_done(db: Session, edit_id) -> None:
     edit = db.get(PageEdit, edit_id, populate_existing=True)
-    if edit.kind != "edit" or edit.status != "verified":
+    if edit is None or edit.kind != "edit" or edit.status != "verified":
         return
     db.execute(update(PageTask).where(PageTask.client_id == edit.client_id, PageTask.url.in_(_spellings(edit.url)),
                                       PageTask.kind == "title", PageTask.status == "in_work").values(status="done"))
@@ -906,10 +912,10 @@ def _task_done(db: Session, edit_id) -> None:
 # ---------- обход ----------
 
 def due(db: Session, limit: int = SWEEP_BATCH) -> list:
-    return db.scalars(select(PageEdit.id).where(
+    return list(db.scalars(select(PageEdit.id).where(
         PageEdit.status.in_(MOVING), PageEdit.next_at <= func.now(),
         or_(PageEdit.lease_until.is_(None), PageEdit.lease_until < func.now()))
-        .order_by(PageEdit.next_at).limit(limit)).all()
+        .order_by(PageEdit.next_at).limit(limit)))
 
 
 def sweep_once(deps=None) -> int:
@@ -973,8 +979,10 @@ def edit_view(e: PageEdit, *, current_repo: str | None) -> dict:
 
 def view(db: Session, client_id) -> dict:
     """GET /api/site/page-edit. Ни сайт, ни GitHub не вызываются."""
-    out = {"available": False, "reason": None, "enabled": False, "version": PERMISSION_VERSION, "url_pattern": None,
-           "limits": {"per_day": MAX_PER_DAY, **{k + "_max": v for k, v in page_file.LIMITS.items()}}, "edits": []}
+    out: dict[str, Any] = {"available": False, "reason": None, "enabled": False, "version": PERMISSION_VERSION,
+                           "url_pattern": None,
+                           "limits": {"per_day": MAX_PER_DAY, **{k + "_max": v for k, v in page_file.LIMITS.items()}},
+                           "edits": []}
     site, repo = site_of(db, client_id), None
     try:
         row, fmt = _access(db, client_id)
@@ -989,12 +997,12 @@ def view(db: Session, client_id) -> dict:
     rows = db.scalars(select(PageEdit).where(PageEdit.site_id == site.id, PageEdit.client_id == client_id)
                       .order_by(PageEdit.status.in_(("proposed", *MOVING)).desc(), PageEdit.created_at.desc())
                       .limit(LIST_LIMIT).execution_options(populate_existing=True)).all()
-    last = {}  # файл -> последняя слитая правка: вернуть можно только ее
-    for e in rows:
-        if e.kind == "edit" and e.status in ("merged", "verified"):
-            last[e.path] = max(last.get(e.path, e), e, key=lambda x: x.created_at)
-    for e in rows:
-        item = edit_view(e, current_repo=repo)
-        item["can_rollback"] = item["can_rollback"] and last.get(e.path) is e
+    last: dict[str, PageEdit] = {}  # файл -> последняя слитая правка: вернуть можно только ее
+    for edit in rows:
+        if edit.kind == "edit" and edit.status in ("merged", "verified"):
+            last[edit.path] = max(last.get(edit.path, edit), edit, key=lambda x: x.created_at)
+    for edit in rows:
+        item = edit_view(edit, current_repo=repo)
+        item["can_rollback"] = item["can_rollback"] and last.get(edit.path) is edit
         out["edits"].append(item)
     return out

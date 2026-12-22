@@ -7,7 +7,7 @@ import { demoEdit, demoPageEdit, demoReadPage } from "../api/mockPageEdit";
 import { demoPageWatch } from "../api/mockPageWatch";
 import { ApiRequestError, type Api, type Me, type PageEditState } from "../api/types";
 import { SessionProvider } from "../auth/session";
-import { PAGE_EDIT_LABEL, PAGE_EDIT_VERSION } from "../pageEdit";
+import { PAGE_EDIT_LABEL, PAGE_EDIT_VERSION, pageEditReason } from "../pageEdit";
 import { Pages } from "./analytics/Pages";
 import { PageEditPanel } from "./PageEdit";
 
@@ -56,7 +56,7 @@ describe("Правка страниц", () => {
     expect(send.disabled).toBe(true); // ничего не изменено
     fireEvent.change(title, { target: { value: "Фасады для кухни: 7 видов" } });
     fireEvent.click(send);
-    await waitFor(() => expect(api.proposePageEdit).toHaveBeenCalledWith({ url: URL, title: "Фасады для кухни: 7 видов", description: "Виды фасадов", file_sha: "b".repeat(40) }));
+    await waitFor(() => expect(api.proposePageEdit).toHaveBeenCalledWith({ url: URL, title: "Фасады для кухни: 7 видов", description: null, file_sha: "b".repeat(40) }));
     fireEvent.click(await screen.findByRole("button", { name: "Согласовать и внести на сайт" }));
     await waitFor(() => expect(api.approvePageEdit).toHaveBeenCalledWith("p1", proposed.preview_sha));
     expect(await screen.findByText("Открываем запрос на слияние")).toBeTruthy();
@@ -78,9 +78,16 @@ describe("Правка страниц", () => {
     });
     fireEvent.change(await screen.findByLabelText("Адрес страницы"), { target: { value: URL } });
     fireEvent.click(screen.getByRole("button", { name: "Открыть страницу" }));
-    expect((await screen.findByRole("alert")).textContent).toContain("его задает что-то другое");
+    expect((await screen.findByRole("alert")).textContent).toContain("задает не этот файл");
     fireEvent.click(screen.getByRole("button", { name: "Согласовать и внести на сайт" }));
     expect(await screen.findByText(/больше правок за сутки мы не вносим/)).toBeTruthy();
+  });
+
+  it("причина зависит от состояния: слить нечего, если запроса нет; выключенное разрешение прежний запрос не возвращает", () => {
+    expect(pageEditReason(demoEdit({ status: "failed", error: "forbidden" }))).toContain("нет права писать");
+    expect(pageEditReason(demoEdit({ status: "open", error: "forbidden" }))).toContain("Слейте запрос сами");
+    expect(pageEditReason(demoEdit({ status: "open", error: "permission_off" }))).toContain("сами мы этот запрос не сольем");
+    expect(pageEditReason(demoEdit({ status: "failed", error: "token_invalid" }))).toContain("«Подключениях»");
   });
 
   it("запрос сливает владелец: причина и ссылка видны", async () => {

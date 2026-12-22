@@ -2,9 +2,14 @@
 
 Настоящий PostgreSQL, поддельный GitHub и поддельная страница сайта. Имен клиентов здесь нет (решение 83).
 """
+import base64
+import json
+import re
 import threading
+import time
 import uuid
 from datetime import timedelta
+from types import SimpleNamespace
 
 import pytest
 from fake_github import REPO, TOKEN, FakeGitHub
@@ -13,8 +18,8 @@ from sqlalchemy import select, text, update
 from test_publisher import make_client, new_article, pub
 from test_site_repo_publisher import FORMAT, PATH, SITE, setup_client
 
+from echo_api import github_app, page_watch, repo_access, site_blog, support
 from echo_api import page_edit as pe
-from echo_api import page_watch, repo_access, site_blog, support
 from echo_api.main import app
 from echo_api.models import (
     AppUser,
@@ -30,9 +35,11 @@ from echo_api.models import (
     Site,
     now,
 )
-from echo_api.publishing import live_page
+from echo_api.publishing import live_page, page_repo
 from echo_api.publishing import page_file as pf
-from echo_api.publishing.github_repo import blob_sha
+from echo_api.publishing.github_repo import GitHubClient, blob_sha
+from echo_api.publishing.page_repo import PageRepo, PageRepoError
+from echo_api.publishing.repo_format import RepoFormat
 
 URL = SITE + "/blog/kak-vybrat/"
 FILE = """---
@@ -456,8 +463,7 @@ def test_stopped_client_gets_nothing(st, monkeypatch):
         assert r.value.code == "service_hold"
     st.db.execute(update(PageEdit).values(status="opening", next_at=now()))
     st.db.commit()
-    n = len(st.gh.calls)
-    assert (again(st, edit).status, edit.error) == ("failed", "service_hold") and len(st.gh.calls) == n
+    assert (again(st, edit).status, edit.error) == ("failed", "service_hold") and st.gh.writes() == []
 
 
 def test_restored_database_writes_nothing(st):
@@ -558,6 +564,401 @@ def test_double_approve_is_one_approval(st):
     refused("not_proposed", approve, st, edit)
 
 
+# ---------- гонки с кабинетом ----------
+
+def during(st, rx, fn, times=1):
+    """Вмешаться, когда проход дошел до этого запроса к GitHub."""
+    left = [times]
+
+    def hook(method, path):
+        if left[0] and re.search(rx, "%s %s" % (method, path)):
+            left[0] -= 1
+            with st.deps.factory()() as db:
+                fn(db)
+                db.commit()
+    st.gh.on_request = hook
+
+
+def second_repo():
+    gh = FakeGitHub(repo="acme-web/second")
+    gh.repo_id = 7002
+    gh.foreign_file(PATH, FILE)
+    return gh
+
+
+def connect_second(st, gh, db):
+    repo_access.connect(db, repo_access.Checker(transport=gh.transport()), st.cid, st.uid, "acme-web/second",
+                        "github_pat_" + "B2" * 20, consent=True, limit=False,
+                        consent_version=repo_access.CONSENT_VERSION)
+
+
+@pytest.mark.parametrize("rx", [r"GET .*/pulls/1/files$", r"POST .*/pulls$"])
+def test_repository_replaced_during_the_pass(st, rx):
+    """Снятая правка не оживает, а новый исправный доступ не получает чужой номер PR."""
+    edit, second = propose(st), second_repo()
+    during(st, rx, lambda db: connect_second(st, second, db))
+    approve(st, edit)
+    assert (fresh(st, edit).status, edit.error) == ("failed", "repo_changed") and st.gh.merges == []
+    st.gh.on_request = None
+    st.db.execute(text("UPDATE repo_access SET format = :f, format_confirmed_at = now()"), {"f": json.dumps(FORMAT)})
+    st.db.execute(update(PageEdit).values(status="open", pr_number=1, next_at=now()))  # даже если бы ожила
+    st.db.commit()
+    second.calls.clear()
+    st.deps.transport = second.transport()
+    assert again(st, edit).status == "open" and second.calls == []
+    assert repo_access.state(st.db, st.cid) == "active"
+
+
+def test_disconnect_during_the_pass(st):
+    edit = propose(st)
+    during(st, r"GET .*/pulls/1/files$", lambda db: repo_access.revoke(db, st.cid, st.uid))
+    approve(st, edit)
+    assert (fresh(st, edit).status, edit.error) == ("failed", "disconnected") and st.gh.merges == []
+
+
+def test_permission_off_while_reading_opens_no_pr(st):
+    edit = propose(st)
+    during(st, r"GET .*/contents/", lambda db: pe.set_permission(
+        db, client_id=st.cid, user_id=st.uid, on=False, version=None))
+    approve(st, edit)
+    assert (fresh(st, edit).status, edit.error) == ("failed", "permission_off") and st.gh.writes() == []
+
+
+def test_permission_turned_on_again_does_not_revive_old_approvals(st):
+    edit = propose(st)
+    st.gh.mergeable_state = "blocked"
+    approve(st, edit)
+    for on in (False, True):
+        pe.set_permission(st.db, client_id=st.cid, user_id=st.uid, on=on, version=pe.PERMISSION_VERSION)
+    st.gh.mergeable_state = "clean"
+    assert (again(st, edit).status, edit.error) == ("open", "permission_off") and st.gh.merges == []
+    st.gh.merge(1)  # владелец слил сам: ведем дальше
+    assert again(st, edit).status == "verified"
+
+
+def test_turning_on_twice_keeps_approvals(st):
+    edit = propose(st)
+    st.gh.mergeable_state = "blocked"
+    approve(st, edit)
+    pe.set_permission(st.db, client_id=st.cid, user_id=st.uid, on=True, version=pe.PERMISSION_VERSION)
+    st.gh.mergeable_state = "clean"
+    assert again(st, edit).status == "verified"
+
+
+def test_connect_and_proposals_do_not_deadlock(st):
+    """Подключение и предложение берут строки в одном порядке: клиент, сайт, доступ, правка."""
+    errors, gate = [], threading.Barrier(2)
+
+    def both(fn):
+        def go():
+            gate.wait()
+            for _ in range(6):
+                try:
+                    with st.deps.factory()() as db:
+                        fn(db)
+                        db.commit()
+                except (pe.Refused, repo_access.ConnectError):
+                    pass
+                except Exception as e:  # noqa: BLE001
+                    errors.append(repr(e))
+        return threading.Thread(target=go)
+
+    def locked(db):
+        pe._lock(db, st.site)
+        time.sleep(0.05)
+        n = uuid.uuid4().hex
+        db.add(PageEdit(client_id=st.cid, site_id=st.site, kind="edit", url=URL, slug="a", repo="a/b", path=n,
+                        before_title="a", after_title="b", before_tokens={}, after_tokens={}, before_blob="0" * 40,
+                        after_blob="1" * 40, preview_sha="", mark=n, status="closed", expires_at=now()))
+        db.flush()
+
+    def connect(db):
+        db.execute(select(Site.id).where(Site.client_id == st.cid).with_for_update())
+        time.sleep(0.05)
+        pe.on_access_lost(db, st.cid, st.uid, "repo_changed")
+    threads = [both(locked), both(connect)]
+    [t.start() for t in threads]
+    [t.join() for t in threads]
+    assert errors == []
+
+
+def test_revoke_takes_the_site_first(st):
+    """Отключение не держит доступ, ожидая сайт: connect берет их в обратном порядке."""
+    with st.deps.factory()() as held:
+        held.execute(select(Site.id).where(Site.client_id == st.cid).with_for_update())
+
+        def revoke():
+            with st.deps.factory()() as db:
+                repo_access.revoke(db, st.cid, st.uid)
+        t = threading.Thread(target=revoke)
+        t.start()
+        time.sleep(0.4)
+        held.execute(text("SET LOCAL lock_timeout = '2s'"))
+        held.execute(select(RepoAccess.id).where(RepoAccess.client_id == st.cid).with_for_update())
+        held.rollback()
+        t.join()
+    assert repo_access.state(st.db, st.cid) == "none"
+
+
+def test_lease_keeps_the_second_pass_out(st):
+    edit = propose(st)
+    st.runner = Hold()
+    approve(st, edit)
+    seen = []
+    during(st, r"POST .*/pulls$", lambda db: seen.append((pe.advance(edit.id, st.deps), pe.due(db))))
+    pe.advance(edit.id, st.deps)
+    assert seen == [("busy", [])] and fresh(st, edit).status == "verified" and edit.lease_until is None
+
+
+def test_file_replaced_between_reading_and_writing(st):
+    edit = propose(st)
+    st.gh.on_request = lambda method, path: st.gh.branches["main"]["files"].update({PATH: FILE + b"x"}) \
+        if method == "POST" and path.endswith("/git/refs") else None
+    approve(st, edit)
+    assert fresh(st, edit).status in ("failed", "stale") and st.gh.merges == [] and main_file(st) == FILE + b"x"
+
+
+# ---------- PR, который уже есть, а мы о нем не знаем ----------
+
+def test_lost_pr_is_closed_when_the_file_changed(st):
+    edit = propose(st)
+    st.gh.fail_after.append(("POST", r"/pulls$", 502))
+    approve(st, edit)
+    st.gh.fail_after.clear()
+    st.gh.foreign_file(PATH, FILE + b"x")
+    assert (again(st, edit).status, edit.pr_number) == ("stale", 1) and st.gh.prs[1]["state"] == "closed"
+
+
+def test_lost_pr_is_shown_when_permission_is_off(st):
+    edit = propose(st)
+    st.gh.fail_after.append(("POST", r"/pulls$", 502))
+    approve(st, edit)
+    st.gh.fail_after.clear()
+    pe.set_permission(st.db, client_id=st.cid, user_id=st.uid, on=False, version=None)
+    assert (again(st, edit).status, edit.error, edit.pr_number) == ("open", "permission_off", 1)
+    assert st.gh.merges == []
+
+
+@pytest.mark.parametrize("block", [{"mergeable_state": "dirty", "mergeable": False}, {"protected": True},
+                                   {"mergeable_state": "blocked"}])
+def test_changed_file_needs_a_new_preview_even_if_the_pr_is_not_mergeable(st, block):
+    edit = propose(st)
+    st.gh.mergeable_state = "blocked"
+    approve(st, edit)
+    for key, value in block.items():
+        setattr(st.gh, key, value)
+    st.gh.foreign_file(PATH, FILE.replace("Кухни".encode(), "Правка человека".encode()))
+    assert (again(st, edit).status, edit.error) == ("stale", "changed") and st.gh.prs[1]["state"] == "closed"
+
+
+def test_owner_commit_is_not_closed_when_the_file_changed(st):
+    edit = propose(st)
+    st.gh.mergeable_state = "blocked"
+    approve(st, edit)
+    st.gh.owner_edit(1, PATH, FILE + b"y")
+    st.gh.foreign_file(PATH, FILE + b"x")
+    assert (again(st, edit).status, edit.error) == ("open", "edited") and st.gh.prs[1]["state"] == "open"
+
+
+def test_stale_read_after_the_merge_is_repeated(st):
+    edit = propose(st)
+    st.gh.protected = True
+    approve(st, edit)
+    st.gh.merge(1, at=now().isoformat())
+    merged = main_file(st)
+    st.gh.branches["main"]["files"][PATH] = FILE
+    assert (again(st, edit).status, edit.error) == ("open", None) and edit.next_at is not None
+    st.gh.branches["main"]["files"][PATH] = merged
+    assert again(st, edit).status == "verified"
+
+
+def test_owner_returned_the_old_file_long_ago(st):
+    edit = propose(st)
+    st.gh.protected = True
+    approve(st, edit)
+    st.gh.merge(1)
+    st.gh.foreign_file(PATH, FILE)
+    assert again(st, edit).status == "diverged"
+
+
+# ---------- остановки перед возвратом и предложением ----------
+
+def rollback(st, edit):
+    return pe.start_rollback(st.db, client_id=st.cid, user_id=st.uid, edit_id=edit.id, deps=st.deps, runner=st.runner)
+
+
+def test_rollback_respects_stops_and_limits(st, monkeypatch):
+    edit = propose(st)
+    approve(st, edit)
+    after = main_file(st)
+    monkeypatch.setattr(pe, "MAX_ACTIVE", 0)
+    refused("in_progress", rollback, st, edit)
+    monkeypatch.setattr(pe, "MAX_ACTIVE", 3)
+    st.db.execute(update(PageEdit).values(repo="acme-web/drugoy"))
+    st.db.commit()
+    refused("repo_changed", rollback, st, edit)
+    st.db.execute(update(PageEdit).values(repo="acme-web/site"))
+    st.db.execute(update(Client).values(site_off_at=now()))
+    st.db.commit()
+    refused("service_hold", rollback, st, edit)
+    assert main_file(st) == after
+
+
+def test_unpaid_project_gets_nothing(st, monkeypatch):
+    edit = propose(st)
+    monkeypatch.setenv("ECHO_PAID_ACCESS", "enforce")
+    refused("work_unavailable", propose, st)
+    refused("work_unavailable", approve, st, edit)
+    assert pe.view(st.db, st.cid)["reason"] == "work_unavailable" and st.gh.writes() == []
+
+
+def test_state_changed_while_reading_for_the_preview(st, monkeypatch):
+    during(st, r"GET .*/contents/", lambda db: pe.set_permission(
+        db, client_id=st.cid, user_id=st.uid, on=False, version=None))
+    refused("permission_off", propose, st)
+    assert st.db.scalar(select(PageEdit.id)) is None
+
+
+def test_repository_replaced_while_reading_for_the_preview(st):
+    second = second_repo()
+
+    def swap(db):
+        connect_second(st, second, db)
+        repo_access.set_format(db, st.cid, FORMAT, None)
+        pe.set_permission(db, client_id=st.cid, user_id=st.uid, on=True, version=pe.PERMISSION_VERSION)
+    during(st, r"GET .*/contents/", swap)
+    refused("needs_action", propose, st)
+    assert st.db.scalar(select(PageEdit.id)) is None
+
+
+def test_app_connection_to_another_repository_turns_permission_off(st):
+    edit, second = propose(st), second_repo()
+
+    class Apps:
+        def installation_token(self, *a, **kw):
+            return "ghs_" + "A1" * 20
+
+        def forget(self, *a):
+            pass
+    checker = repo_access.Checker(transport=second.transport(), app=Apps())
+    found = github_app.Candidate(1, 7002, "acme-web/second", "acme-web")
+    repo_access.connect_app(st.db, checker, st.cid, st.uid, found,
+                            consent_version=repo_access.APP_CONSENT_VERSION)
+    assert not pe.enabled(st.db, st.site) and (fresh(st, edit).status, edit.error) == ("rejected", "repo_changed")
+
+
+def test_pages_of_the_previous_site_are_not_read(st):
+    st.deps.head(URL)
+    st.deps.built = False
+    edit = propose(st)
+    approve(st, edit)
+    assert fresh(st, edit).status == "merged"
+    st.db.execute(update(Site).where(Site.id == st.site).values(url="https://new.example"))
+    st.db.commit()
+    n = len(st.deps.seen)
+    assert (again(st, edit).status, edit.error) == ("failed", "site_changed") and len(st.deps.seen) == n
+
+
+def test_title_the_page_already_shows_is_refused(st):
+    """Заголовок страницы задан не этим полем: «проверено» было бы ложным."""
+    st.deps.heads[URL] = live_page.Head("ok", "Кухни на заказ в Москве | Сайт", "Старое описание")
+    refused("title_not_used", propose, st, title="Кухни на заказ")
+    assert propose(st, title="Как выбрать кухню").status == "proposed"
+
+
+def test_shorter_title_is_allowed(st):
+    st.gh.foreign_file(PATH, FILE.replace("Кухни".encode(), "Кухни на заказ: цены".encode()))
+    edit = propose(st, title="Кухни на заказ")
+    approve(st, edit)
+    assert fresh(st, edit).status == "verified"
+
+
+def test_cyrillic_and_punycode_host_are_one_site():
+    fmt = RepoFormat.parse({**FORMAT, "url": "https://xn--e1aybc.example/blog/{slug}/"}, "https://xn--e1aybc.example")
+    assert pe.slug_of(fmt, "https://тест.example/blog/kak-vybrat/") == "kak-vybrat"
+
+
+def test_check_button_is_rate_limited(st):
+    edit = propose(st)
+    st.gh.protected = True
+    approve(st, edit)
+    refused("rate_limited", pe.check, st.db, client_id=st.cid, edit_id=edit.id, deps=st.deps, runner=st.runner)
+
+
+def test_unfinished_edits_are_always_listed(st, monkeypatch):
+    first = propose(st)
+    st.gh.foreign_file(PATH.replace("kak-vybrat", "drugaya"), FILE)
+    st.deps.heads[SITE + "/blog/drugaya/"] = live_page.Head("ok", "Кухни", "Старое описание")
+    second = propose(st, url=SITE + "/blog/drugaya/", sha=blob_sha(FILE))
+    pe.reject(st.db, client_id=st.cid, user_id=st.uid, edit_id=second.id)
+    monkeypatch.setattr(pe, "LIST_LIMIT", 1)
+    assert [e["id"] for e in pe.view(st.db, st.cid)["edits"]] == [str(first.id)]
+
+
+def test_only_the_last_edit_can_be_rolled_back(st):
+    one = propose(st)
+    approve(st, one)
+    two = propose(st, title="Еще лучше", description=None)
+    approve(st, two)
+    assert fresh(st, two).status == "verified"
+    shown = {e["id"]: e["can_rollback"] for e in pe.view(st.db, st.cid)["edits"]}
+    assert shown == {str(one.id): False, str(two.id): True}
+
+
+# ---------- адаптер репозитория и живая страница ----------
+
+def repo_of(st):
+    return PageRepo(GitHubClient(TOKEN, REPO, transport=st.gh.transport()), RepoFormat.parse(FORMAT, SITE))
+
+
+def test_other_branches_and_files_are_out_of_reach(st):
+    repo = repo_of(st)
+    st.gh.commit("feature", PATH, FILE + b"x", "чужая ветка")
+    st.gh.prs[5] = {"number": 5, "state": "open", "merged_at": None, "head": "feature", "base": "main", "commits": []}
+    for fn in (lambda: repo.pull(5, "a" * 32, PATH),
+               lambda: repo.merge_edit(5, mark="a" * 32, path=PATH, before_blob=blob_sha(FILE), after_blob="0" * 40,
+                                       title="x", allowed=lambda: True)):
+        with pytest.raises(PageRepoError):
+            fn()
+    repo.withdraw(5, "a" * 32)
+    assert st.gh.prs[5]["state"] == "open" and st.gh.merges == []
+    with pytest.raises(PageRepoError) as e:
+        repo.propose(mark="b" * 32, path=PATH, before_blob="0" * 40, data=b"x", title="x", body="x")
+    assert e.value.code == "stale" and st.gh.writes() == []
+
+
+@pytest.mark.parametrize("answer", [
+    {"type": "symlink", "path": PATH, "sha": "0" * 40}, {"type": "file", "path": "src/other.md", "sha": blob_sha(FILE)},
+    {"type": "file", "path": PATH, "sha": "0" * 40}])
+def test_symlink_and_unreadable_file_are_refused(answer):
+    with pytest.raises(PageRepoError) as e:
+        page_repo._file(PATH, {"content": base64.b64encode(FILE).decode(), **answer})
+    assert e.value.code == "file_unsupported"
+
+
+def test_mdx_is_not_edited(st):
+    st.gh.branches["main"]["files"] = {PATH.replace(".md", ".mdx"): FILE}
+    refused("file_unsupported", propose, st, sha=blob_sha(FILE))
+
+
+def head_of(html, status=200, url=URL):
+    class Fetcher:
+        def get(self, asked, limit):
+            return SimpleNamespace(status=status, url=url, text=html)
+    return live_page.head(URL, fetcher_factory=lambda hosts: Fetcher())
+
+
+def test_live_head():
+    page = """<head><title>Кухни &amp; фасады | Сайт</title><meta name="Description" content="Описание &quot;а&quot;">
+    <meta name="description" content="второе">%s</head><body><svg><title>Значок</title></svg></body>"""
+    assert head_of(page % "") == live_page.Head("ok", "Кухни & фасады | Сайт", 'Описание "а"')
+    assert head_of(page % '<link rel="canonical" href="%s">' % URL).state == "ok"
+    assert head_of(page % '<link rel="canonical" href="%s/blog/drugaya/">' % SITE).state == "mismatch"
+    assert head_of("", status=404).state == "not_found" and head_of("", status=500).state == "not_ready"
+    assert head_of("<p>x</p>") == live_page.Head("ok", "", None)
+    assert head_of("", url=SITE + "/").state == "mismatch"
+
+
 # ---------- пределы ----------
 
 def test_one_open_edit_per_page(st):
@@ -575,7 +976,7 @@ def test_limits(st, monkeypatch):
     monkeypatch.setattr(pe, "MAX_OPEN", 1)
     refused("too_many_open", propose, st)
     monkeypatch.setattr(pe, "MAX_PER_HOUR", 1)
-    refused("rate_limited", propose, st)
+    refused("hourly_limit", propose, st)
     assert st.gh.writes() == []
 
 
@@ -608,8 +1009,9 @@ def test_own_blog_delivery_accepts_the_agreed_version(db, monkeypatch):
                                          token_last4=None))
     db.commit()
     for _ in range(2):  # повтор прохода ничего не ломает
-        pe._Pass(db, edit.id, e.deps)._known_file()
-        db.commit()
+        with e.deps.factory()() as own:
+            pe._Pass(own, edit.id, e.deps)._known_file()
+            own.commit()
     fresh(e, edit)
     row = db.scalar(select(RepoBlobApproval))
     assert (row.state, row.path, row.base_sha, row.blob_sha, row.decided_by) == (

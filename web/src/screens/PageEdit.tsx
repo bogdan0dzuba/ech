@@ -76,26 +76,28 @@ function Form({ state, request, onDone }: { state: PageEditState; request: EditR
     void open(request.url);
   }, [request, open]);
 
+  const sameTitle = page !== null && title.trim() === page.title.trim();
+  const sameText = page !== null && (!page.description_editable || description.trim() === (page.description ?? "").trim());
   const send = async () => {
     if (!page) return;
     setBusy(true); setProblem(null);
     try {
-      onDone(await api.proposePageEdit({ url: page.url, title, description: page.description_editable ? description : null, file_sha: page.file_sha }));
+      // нетронутое поле не отправляем: прежний текст с кавычками или длинный не должен мешать правке соседнего
+      onDone(await api.proposePageEdit({ url: page.url, title: sameTitle ? null : title, description: sameText ? null : description, file_sha: page.file_sha }));
       setPage(null); setUrl("");
     } catch (e) { setProblem(pageEditError(e)); } finally { setBusy(false); }
   };
-  const same = page !== null && title.trim() === page.title && (!page.description_editable || description.trim() === (page.description ?? ""));
   return (
     <form ref={box} className="card stack" aria-label="Новая правка" onSubmit={(e) => { e.preventDefault(); void (page ? send() : open(url)); }}>
       <label className="stack small">Адрес страницы<input className="input" type="url" placeholder={state.url_pattern?.replace("{slug}", "...") ?? ""} value={url} disabled={busy} onChange={(e) => { setUrl(e.target.value); setPage(null); }} /></label>
       {!page && <div><button type="submit" className="btn" disabled={busy || !url.trim()}>{busy ? "Читаем страницу" : "Открыть страницу"}</button></div>}
       {page && (
         <>
-          <label className="stack small">Заголовок, до {state.limits.title_max} знаков<textarea className="input" rows={2} maxLength={state.limits.title_max} value={title} disabled={busy} onChange={(e) => setTitle(e.target.value)} /></label>
+          <label className="stack small">Заголовок, до {state.limits.title_max} знаков<textarea className="input" rows={2} maxLength={Math.max(state.limits.title_max, page.title.length)} value={title} disabled={busy} onChange={(e) => setTitle(e.target.value)} /></label>
           {page.description_editable
-            ? <label className="stack small">Описание, до {state.limits.description_max} знаков<textarea className="input" rows={3} maxLength={state.limits.description_max} value={description} disabled={busy} onChange={(e) => setDescription(e.target.value)} /></label>
+            ? <label className="stack small">Описание, до {state.limits.description_max} знаков<textarea className="input" rows={3} maxLength={Math.max(state.limits.description_max, page.description?.length ?? 0)} value={description} disabled={busy} onChange={(e) => setDescription(e.target.value)} /></label>
             : <p className="small muted">{page.description === null ? "Описания в файле нет, поэтому меняем только заголовок." : "Описание на странице берется не из файла, поэтому меняем только заголовок."}</p>}
-          <div className="row" style={{ gap: 8 }}><button type="submit" className="btn primary" disabled={busy || same || !title.trim()}>{busy ? "Готовим" : "Показать предпросмотр"}</button><span className="small muted">На сайте пока ничего не изменится.</span></div>
+          <div className="row" style={{ gap: 8 }}><button type="submit" className="btn primary" disabled={busy || (sameTitle && sameText) || !title.trim()}>{busy ? "Готовим" : "Показать предпросмотр"}</button><span className="small muted">На сайте пока ничего не изменится.</span></div>
         </>
       )}
       {problem && <p className="small" role="alert">{problem}</p>}

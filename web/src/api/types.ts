@@ -4102,8 +4102,8 @@ export interface Api {
   setPageEditPermission(enabled: boolean, version?: string): Promise<PageEditState>;
   /** POST /api/site/page-edit/read: файл и живая страница сейчас, ничего не меняет. 429 rate_limited. */
   readPageForEdit(url: string): Promise<PageEditPage>;
-  /** POST /api/site/page-edit/proposals: предпросмотр. description null: описание не меняем. */
-  proposePageEdit(input: { url: string; title: string; description: string | null; file_sha: string }): Promise<PageEditState>;
+  /** POST /api/site/page-edit/proposals: предпросмотр. null: это поле не меняем. */
+  proposePageEdit(input: { url: string; title: string | null; description: string | null; file_sha: string }): Promise<PageEditState>;
   approvePageEdit(id: string, previewSha: string): Promise<PageEditState>;
   actPageEdit(id: string, kind: "reject" | "rollback" | "check"): Promise<PageEditState>;
   /** GET /api/reports/monthly: собранные отчеты по месяцам и ближайший следующий. */

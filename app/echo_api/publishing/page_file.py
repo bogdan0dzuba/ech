@@ -1,4 +1,4 @@
-"""Точечная правка шапки файла статьи (Issue #1359, решение о правке вышедших страниц, docs/PAGE-EDIT.md).
+"""Точечная правка шапки файла статьи (Issue #1359, docs/PAGE-EDIT.md).
 
 Файл принадлежит клиенту, поэтому он не пересобирается: меняется только само значение ключа (заголовок, описание) в его
 строке, остальные байты те же (переводы строк, BOM, порядок ключей, комментарии, тело). Разбор намеренно строгий: все,
@@ -11,6 +11,7 @@ from dataclasses import dataclass
 from .repo_format import MAX_FILE_BYTES, _bad_chars, _template_syntax
 
 LIMITS = {"title": 200, "description": 500}
+MAX_VALUE = 5000  # прежнее значение хранится в строке правки: длиннее это уже не заголовок и не описание
 _KEY = re.compile(r"([A-Za-z_][A-Za-z0-9_-]*)[ \t]*:(?=[ \t]|$)")
 _DOUBLE = re.compile(r'"((?:[^"\\]|\\.)*)"')
 _SINGLE = re.compile(r"'((?:[^']|'')*)'")
@@ -156,7 +157,7 @@ def _field(lines: list[tuple[int, str]], i: int) -> Field:
         if token[0] in "|>&*!{}[]%@`,#" or re.match(r"[-?:]([ \t]|$)", token) or re.search(r":([ \t]|$)", token):
             raise PageFileError("unclear_value")
         value = token
-    if not value.strip():
+    if not value.strip() or len(value) > MAX_VALUE or "\x00" in value:
         raise PageFileError("unclear_value")
     return Field(value, token, at + begin, at + begin + len(token))
 

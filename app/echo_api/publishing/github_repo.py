@@ -345,6 +345,10 @@ class RepoChannel:
                               mark_for(self._secret, item.key, item.repo_round), expected_blob,
                               _one_line(item.title)[:200] or item.slug, allowed)
 
+    def _same_base(self, path: str, base_branch: str, blob: str) -> bool:
+        there = self._contents(path, base_branch)
+        return bool(there) and there.get("sha") == blob
+
     def merge_own(self, number: int, branch: str, path: str, mark: str, expected_blob: str, title: str, allowed=None,
                   base_blob: str | None = None) -> MergeResult:
         """Проверки и слияние своего PR: общие для статьи (merge) и правки вышедшей страницы (page_repo, Issue #1359).
@@ -376,6 +380,8 @@ class RepoChannel:
             current = self._contents(path, head_sha)
             if not SHA_RE.match(expected_blob or "") or not current or current.get("sha") != expected_blob:
                 return MergeResult(False, "edited")  # в вершине не наш текст статьи
+            if base_blob is not None and not self._same_base(path, base_branch, base_blob):
+                return MergeResult(False, "base_changed")  # раньше защиты и конфликта: сливать этот PR уже незачем никому
             if self._base_protected(base_branch):
                 return MergeResult(False, "protected")
             mergeable, state = pr.get("mergeable"), pr.get("mergeable_state")
@@ -396,8 +402,7 @@ class RepoChannel:
                 body["commit_title"] = title
                 body["commit_message"] = mark_line(mark)
             if base_blob is not None:  # последним чтением: между ним и слиянием остается только один запрос
-                there = self._contents(path, base_branch)
-                if not there or there.get("sha") != base_blob:
+                if not self._same_base(path, base_branch, base_blob):
                     return MergeResult(False, "base_changed")
             if allowed is not None and not allowed():
                 return MergeResult(False, "not_allowed")

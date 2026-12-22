@@ -127,6 +127,12 @@ class PageRepo(RepoChannel):
         return PullState(state, _parse_time(pr.get("merged_at")), _file(path, current) if current else None)
 
     @_guarded
+    def find(self, mark: str, path: str) -> tuple[int, str] | None:
+        """Свой PR этой правки, если он успел появиться (ответ на создание потерялся): (номер, open|merged|closed)."""
+        found = self._find_pr(branch_of(mark), path, mark)
+        return None if found is None else (found[1], found[0])
+
+    @_guarded
     def withdraw(self, number: int, mark: str) -> None:
         """Закрыть свой открытый PR без слияния: файл в ветке по умолчанию уже другой, правку согласуют заново."""
         path = self._gh.repo_path("/pulls/%d" % number)

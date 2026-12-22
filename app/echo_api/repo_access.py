@@ -567,6 +567,7 @@ def revoke(db: Session, client_id, user_id, reason: str = "client") -> str | Non
 
 def _revoke(db: Session, client_id, user_id, reason: str) -> tuple[bool, str | None, str | None]:
     """(был ли доступ, токен, способ). «Был ли» решается под блокировкой строки: два отключения подряд дают одно."""
+    _hold_site(db, client_id)
     row = get(db, client_id, lock=True)
     if row is None or row.status == "revoked":
         db.rollback()
@@ -609,6 +610,11 @@ def disconnect(db: Session, checker: Checker, client_id, user_id) -> dict:
     return {"disconnected": True, "remote_revoked": remote}
 
 
+def _hold_site(db: Session, client_id) -> None:
+    """Порядок строк один на все пути: сначала сайт, потом доступ (так берут connect и правка страниц)."""
+    db.execute(select(Site.id).where(Site.client_id == client_id).with_for_update(key_share=True))
+
+
 def _page_edits_lost(db: Session, client_id, user_id, reason: str) -> None:
     from echo_api import page_edit  # page_edit -> repo_access: импорт на месте, без цикла
 
@@ -627,6 +633,7 @@ def _erase(db: Session, row: RepoAccess, reason: str) -> None:
 def on_site_changed(db: Session, client_id, new_site_url: str, user_id) -> bool:
     """Хост сайта в кабинете изменился: доступ и формат относятся к прежнему сайту и стираются.
     Вызывается до сохранения нового адреса и без commit, как у WordPress: сайт и стирание в одной транзакции."""
+    _hold_site(db, client_id)
     row = get(db, client_id, lock=True)
     if row is None or row.status == "revoked":
         return False

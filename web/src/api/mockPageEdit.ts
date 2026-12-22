@@ -30,9 +30,9 @@ export function demoPageEditApi(connected: () => boolean) {
     getPageEdit: async () => view(),
     setPageEditPermission: async (enabled: boolean) => { s = { ...s, enabled }; return view(); },
     readPageForEdit: async (url: string) => demoReadPage(url),
-    proposePageEdit: async (i: { url: string; title: string; description: string | null }) => {
+    proposePageEdit: async (i: { url: string; title: string | null; description: string | null }) => {
       const was = demoReadPage(i.url);
-      s = { ...s, edits: [demoEdit({ id: `e${s.edits.length + 1}`, url: i.url, status: "proposed", before_title: was.title, after_title: i.title, before_description: was.description, after_description: i.description ?? was.description, pr_url: null, can_approve: true, can_reject: true, can_rollback: false }), ...s.edits] };
+      s = { ...s, edits: [demoEdit({ id: `e${s.edits.length + 1}`, url: i.url, status: "proposed", before_title: was.title, after_title: i.title ?? was.title, before_description: was.description, after_description: i.description ?? was.description, pr_url: null, can_approve: true, can_reject: true, can_rollback: false }), ...s.edits] };
       return view();
     },
     approvePageEdit: async (id: string) => change(id, { status: "merged", pr_url: "https://github.com/example/site/pull/13", can_check: true, can_rollback: true }),

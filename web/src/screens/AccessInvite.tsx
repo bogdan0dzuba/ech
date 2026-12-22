@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { useLocation } from "react-router-dom";
+import { Link, useLocation } from "react-router-dom";
 import { useApi } from "../api/context";
 import { activeProject } from "../api/project";
 import { ApiRequestError } from "../api/types";
@@ -56,6 +56,17 @@ const CONFIRM = {
   forget: "Начать с нового аккаунта? Снимем прежний счетчик Метрики и сайт Вебмастера, сотрем прежний доступ и создадим новую ссылку. Сотрутся выбранные цели заявок, поисковые запросы Вебмастера и недели чтения статей, итоговые числа останутся. Код на сайте не меняем.",
 };
 
+/** Google подключен, но часть прав клиент не отметил: какого не хватает и кто делает следующий шаг. */
+function gapText(data: AccessLink, gap: ("gsc" | "ga4")[]): string {
+  const names = gap.map((x) => (x === "gsc" ? "Search Console" : "GA4")).join(" и ");
+  const reason = data.reasons?.google;
+  const last = reason === "other_account" ? ". Клиент вошел в другой аккаунт, прежний доступ остался"
+    : reason === "unproven" ? ". Прав на этот сайт у аккаунта не видно, проверьте, что числа относятся к сайту клиента" : "";
+  const next = data.google_gap_skipped ? "Клиент это право пропустил" + (gap.includes("gsc") ? ", без него не видно запросов из Google" : ", для работы оно не обязательно")
+    : data.active ? "Клиент может добавить его по той же ссылке" : "Чтобы добавить его, отправьте клиенту новую ссылку";
+  return `подключено не полностью, нет доступа к ${names}${last}. ${next}`;
+}
+
 /** Строка состояния сервиса: причина отказа, если сервер ее назвал. */
 export function stateText(data: AccessLink, service: "yandex" | "google"): string {
   const reason = data.reasons?.[service];
@@ -63,6 +74,7 @@ export function stateText(data: AccessLink, service: "yandex" | "google"): strin
   if (reason === "expired" || reason === "disconnected") return REASON[reason];
   // права пропали, а ссылка действует: клиент вернет доступ по ней же
   if (data[service] === "lost" && data.active) return "доступ перестал работать. Попросите клиента войти еще раз по той же ссылке или отправьте новую";
+  if (service === "google" && data.google === "connected" && data.google_gap?.length) return gapText(data, data.google_gap);
   if (service === "google" && reason === "saved") return `${label}: ${REASON.saved}. Если его больше нет, отключите Google в «Настройках» и отправьте новую ссылку`;
   if (service === "google" && reason === "unproven") return `${label}: прав на этот сайт у аккаунта не видно. Проверьте, что числа относятся к сайту клиента`;
   if (reason && REASON[reason]) return `${label}: ${REASON[reason]}`;
@@ -331,6 +343,9 @@ function InviteCard({ project, domain, sender, yandexNow, shown }: { project: st
     {data && <>
       {rows.length > 0 && <ul>{rows.map((row) => <li key={row}>{row}</li>)}</ul>}
       {endedText(data) && !(notice && data.ended === "revoked") && <p>{endedText(data)}</p>}
+      {data.google_missing && <p className="small" data-google-missing>
+        В аккаунте клиента этого сайта нет. Google необязателен, остальное работает и без него. Чтобы видеть запросы из Google, сайт нужно один раз добавить в Search Console: подключите Google своим рабочим аккаунтом, дальше покажем шаги. <Link to="/connect?step=google">Добавить сайт в Google</Link>
+      </p>}
       {data.active && data.expires_at && <p className="small muted">Ссылка действует до {new Date(data.expires_at).toLocaleString("ru-RU", { dateStyle: "long", timeStyle: "short" })}.</p>}
       {data.active && !url && <p className="small muted">Ссылку показываем один раз. Если она потерялась, создайте новую: прежняя перестанет действовать.</p>}
       {url && data.active && <>

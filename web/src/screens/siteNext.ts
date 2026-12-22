@@ -3,6 +3,7 @@
 import { ACCESS_INVITE_PATH } from "../accessLink";
 import type { Me, Project, SiteService, SiteServiceState, SiteSummary } from "../api/types";
 import { hasSection } from "../roles";
+import { setupLine, SITE_SETUP_PATH } from "../siteSetup";
 import { fmtDate, plural } from "../ui/kit";
 
 export interface SiteStep {
@@ -97,6 +98,9 @@ export function siteStep(site: SiteSummary, project: Project, me: Me): SiteStep 
       text: reason === "verification_needed" ? "Сайт не подтвержден в Вебмастере" : "Вебмастер не отдает данные",
       action: { label: "Исправить", to: WEBMASTER },
     }),
+    // настройка сайта знает, чего не хватает: слова и кнопка той же причины стоят в ее карточке
+    site_setup: () => ({ text: setupLine(reason), action: { label: "Что сделать", to: SITE_SETUP_PATH } }),
+    setup_running: () => ({ text: "Настраиваем счетчик и Вебмастер сами" }),
     pick_counter: () => ({ text: "Не выбран счетчик Метрики", action: { label: "Выбрать счетчик", to: METRIKA } }),
     pick_host: () => ({ text: "Не выбран сайт в Вебмастере", action: { label: "Выбрать сайт", to: WEBMASTER } }),
     check_counter: () => ({ text: "Метрика не видит посещений сайта", action: { label: "Проверить счетчик", to: METRIKA } }),
@@ -146,7 +150,9 @@ export function siteStep(site: SiteSummary, project: Project, me: Me): SiteStep 
     // Google и соцсети необязательны и группу сайта не меняют, но «все работает» при их сбое неправда.
     ok: () => {
       const broken = SERVICES.find((s) => site.services[s.key] === "act");
-      return broken ? { text: `${broken.name}: нужно действие`, action: { label: "Проверить", to: broken.to } } : { text: "Все работает" };
+      return broken ? { text: `${broken.name}: нужно действие`, action: { label: "Проверить", to: broken.to } }
+        : reason === "google_missing" ? { text: "Все работает, но сайта нет в Google Search Console", action: { label: "Как добавить", to: ACCESS_INVITE_PATH } }
+          : { text: "Все работает" };
     },
   };
   const step = Object.prototype.hasOwnProperty.call(steps, code) ? steps[code]() : { text: "Нет данных о следующем шаге" };

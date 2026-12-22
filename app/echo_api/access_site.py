@@ -62,17 +62,27 @@ CODE_STEPS = {
 }
 
 
+# Причины настройки (`site_setup.needs`), которые закрывает администратор WordPress по той же ссылке
+PLUGIN_NEEDS = ("install_plugin", "allow_plugin")
+
+
 class Secret(BaseModel):
     model_config = ConfigDict(extra="forbid")
     token: str = Field(min_length=32, max_length=80)
 
 
 def page_state(db: Session, client_id) -> dict | None:
-    """Для страницы клиента: {wordpress, code, dns}, каждого может не быть (None). None: показывать нечего."""
+    """Для страницы клиента: {wordpress, code, dns}, каждого может не быть (None). review: сотрудник еще не подтвердил,
+    что доступ дал клиент. checking: настройка идет, что понадобится от человека, пока неизвестно. Оба значат «страница
+    обновится сама». None: показывать нечего."""
     data = site_setup.view(db, client_id)
     if data["site"] is None or data["held"]:
         return None
-    out = {"wordpress": _wordpress(db, client_id, data), "code": _code(data), "dns": _dns(db, client_id, data)}
+    out: dict = {"wordpress": _wordpress(db, client_id, data), "code": _code(data), "dns": _dns(db, client_id, data)}
+    running = data["status"] == "active" and data["yandex"]
+    out["review"] = running and any(n["code"] == "check_account" for n in data["needs"])
+    out["checking"] = (running and data["channel"] not in CODE_STEPS and not data["needs"]  # остальным скажет _code
+                       and not all(data["steps"][k] for k in ("code", "webmaster")))
     return out if any(out.values()) else None
 
 
@@ -80,8 +90,23 @@ def _wordpress(db, client_id, data) -> dict | None:
     if data["channel"] != "wordpress":
         return None
     row = wpc.get(db, client_id)
-    return {"status": "connected" if row is not None and row.status == "active" else "pending",
-            "upload_url": data["site"].rstrip("/") + "/wp-admin/plugin-install.php?tab=upload"}
+    base = _install(row, data["site"])
+    status = "connected" if row is not None and row.status == "active" else "pending"
+    if status == "connected":  # доступ для статей есть, а плагин со счетчиком еще ждет администратора сайта
+        status = next((n["code"] for n in data["needs"] if n["code"] in PLUGIN_NEEDS), status)
+    again = row is not None and row.status == "needs_action"  # доступ был: плагин, скорее всего, на месте
+    return {"status": status, "again": again, "upload_url": base + "/wp-admin/plugin-install.php?tab=upload",
+            "settings_url": base + wa.PLUGIN_FILE + "?page=echo-ai-connect"}
+
+
+def _install(row, site_url: str) -> str:
+    """Адрес установки WordPress. Подкаталог известен из прежнего доступа к этому же сайту."""
+    if row is not None and row.site_url and wpc.same_site(row.site_url, site_url):
+        return row.site_url.rstrip("/")
+    return site_url.rstrip("/")
+
+
+STAFF_REASONS = ("metrika_silent", "other_site", "site_unknown")
 
 
 def _code(data) -> dict | None:
@@ -101,13 +126,18 @@ def _code(data) -> dict | None:
         no_access = any(n["code"] == "counter_no_access" for n in data["needs"])  # такой счетчик не раздаем
         counter = values["counter_code"] if asked and not any(asked) and not done["code"] and not no_access else None
         # вставка на сайте уже есть или может быть, но работает ли она, не видно: второй код не даем, просим проверить
-        check = None if done["code"] or counter or not any(asked) else "off" if "inactive" in asked else "unseen"
+        # Метрика не ответила или счетчик заведен для другого адреса: это разбирает сотрудник, клиенту искать нечего
+        wait = not done["code"] and any(r in STAFF_REASONS for r in asked)
+        known = done["code"] or counter or wait or not any(asked)
+        check = None if known else "off" if "inactive" in asked else "unseen"
         extra = {"check": check, "counter_id": values["counter_id"]} if check else {}
         if tag or counter:
             return {**extra, "status": "ready", "text": "\n".join(v for v in (tag, counter) if v), "steps": list(steps),
                     "counter": bool(counter), "replace": other}
         if check:
             return {**extra, "status": "check"}
+        if wait:
+            return {"status": "wait"}
         if not data["needs"] and not done["code"]:
             return {"status": "preparing"}
     return {"status": "done"} if data["steps"]["code"] else None
@@ -170,7 +200,7 @@ def wordpress(body: Secret, db: Session = Depends(get_db), settings: Settings = 
         return _error("already_connected", 409)
     site = wpc.site_of(db, link["client_id"])
     try:
-        url = wpc.wp_url(site.url)
+        url = wpc.wp_url(site.url, urlsplit(_install(row, site.url)).path)
         address, nonce = begin(db, settings, checker, link["client_id"], url, wa.link_ref(link["id"], url), link["id"],
                                plugin_only=True)
     except wpc.InputError as e:
@@ -192,7 +222,8 @@ def check(body: Secret, db: Session = Depends(get_db), resolver=Depends(blog.get
         return refusal
     cid = link["client_id"]
     state = page_state(db, cid) or {}
-    if (state.get("code") or {}).get("status") == "ready":
+    if (state.get("code") or {}).get("status") in ("ready", "check") or (
+            state.get("wordpress") or {}).get("status") in PLUGIN_NEEDS:
         try:
             if site_setup.check_now(db, cid):
                 site_setup.submit(cid, runner, deps)

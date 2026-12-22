@@ -133,6 +133,8 @@ export function needText(n: SiteSetupNeed, s: SiteSetup): NeedText {
     case "install_code":
       if (n.reason === "other_site")
         return { title: "Счетчик заведен для другого адреса", text: `Счетчик № ${s.values.counter_id} в Метрике относится к другому адресу, а его работающего кода на сайте ${s.host} не видно. Визиты могли прийти с того адреса, поэтому мы их не засчитываем и код сами не ставим. Если сайт считает именно этот счетчик, добавьте в его настройках в Метрике адрес ${s.host}. Если нет, выберите другой.`, act: { kind: "to", label: "Выбрать другой счетчик", to: "/connect?step=metrika" } };
+      if (n.reason === "site_unknown")
+        return { title: "Укажите адрес сайта у счетчика", text: `Мы не видим, для какого адреса заведен счетчик № ${s.values.counter_id}, поэтому сами его на сайт не ставим и чужие визиты за ваши не принимаем. Откройте в Метрике его настройки и проверьте, что адрес сайта указан: ${s.host}. Если это счетчик другого сайта, выберите другой.`, act: { kind: "to", label: "Выбрать другой счетчик", to: "/connect?step=metrika" } };
       if (n.reason === "inactive" || n.reason === "unread") {
         const tag = !s.steps.webmaster && s.values.verification_tag ? ` Для Вебмастера проверьте еще строку в head: ${s.values.verification_tag}` : "";
         if (n.reason === "unread")
@@ -172,6 +174,39 @@ export function needText(n: SiteSetupNeed, s: SiteSetup): NeedText {
       return { title: "Настройка ждет вас", text: "Обновите страницу. Если надпись не исчезнет, напишите нам.", act: null };
   }
 }
+
+/** Карточка «Настройка сайта» на экране «Подключения»: сюда ведет следующий шаг из «Моих сайтов». */
+export const SITE_SETUP_PATH = "/connect#site-setup";
+
+/** Шаг настройки одной строкой: сводка «Мои сайты» и карточка клиента. Порядок и причину выбирает сервер (client_stage). */
+const STEP_LINE: Record<string, string> = {
+  check_account: "Подтвердите, что доступ дал клиент",
+  grant_counter_write: "Клиент не разрешил создать счетчик",
+  grant_webmaster: "Клиент не разрешил работать с Вебмастером",
+  write_consent: "Нужно разрешение клиента добавить счетчик и сайт",
+  create_counter: "Счетчика Метрики нет, его нужно создать",
+  counter_in_other_project: "Счетчик занят другим вашим сайтом",
+  foreign_counter: "На сайте стоит чужой счетчик Метрики",
+  counter_maybe: "На сайте может стоять чужой счетчик",
+  counter_shared: "Сайт считает общий счетчик клиента",
+  counter_failed: "Счетчик не создался",
+  counter_no_access: "Счетчик больше не доступен",
+  site_closed: "Сайт не открылся для проверки",
+  webmaster_limit: "В Вебмастере достигнут предел числа сайтов",
+  webmaster_other_code: "На сайте стоит другой код подтверждения",
+  add_webmaster: "Сайта нет в Яндекс Вебмастере",
+  install_code: "Счетчик на сайте не поставлен или не работает",
+  install_plugin: "На сайте нет плагина Echo AI",
+  allow_plugin: "Плагину на сайте не разрешены изменения",
+  plugin_blocked: "Сайт не дает записать номера в плагин",
+  plugin_other_values: "В плагине стоят другие номера",
+  reconnect_wordpress: "Доступ к WordPress перестал работать",
+  reconnect_repo: "Доступ к репозиторию перестал работать",
+  close_repo_pr: "Закройте лишний запрос в репозитории",
+  approve_repo_pr: "Запрос в репозитории сайта ждет принятия",
+  code_not_visible: "Код поставлен, но на сайте его не видно",
+};
+export const setupLine = (code: string | null | undefined): string => (code && Object.prototype.hasOwnProperty.call(STEP_LINE, code) ? STEP_LINE[code] : "Настройка сайта ждет вас");
 
 /** Где вставить код: точные шаги под движок. Названия пунктов сверены со справкой Тильды и Яндекс Метрики 21.12.2026. */
 export function codeSteps(channel: SiteSetupChannel): string[] {
@@ -218,7 +253,7 @@ export function pluginSteps(connected: boolean): string[] {
 
 const TAG_TITLE = "Добавьте на сайт код подтверждения Вебмастера";
 /** Причины, при которых готовый код счетчика не показываем: вставка на сайте уже есть, второй код даст дубль. */
-const KEEP_COUNTER = ["inactive", "unread", "other_site", "metrika_silent", "in_template"];
+const KEEP_COUNTER = ["inactive", "unread", "other_site", "site_unknown", "metrika_silent", "in_template"];
 /** Выбранный счетчик аккаунту не виден: его код никому не предлагаем, пока доступ не вернут. */
 const noAccess = (s: SiteSetup): boolean => s.needs.some((n) => n.code === "counter_no_access");
 /** Ставить ли еще счетчик. Нет: он работает или вставка уже есть. */

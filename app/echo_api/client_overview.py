@@ -422,7 +422,7 @@ def card(db: Session, client: Client) -> dict:
         "publish": None if publish is None else {
             k: publish.get(k) for k in ("state", "kind", "reason", "fix", "handoff", "blog_place")},
         "problems": problems,
-        "next_action": stage_mod.next_action(stage, info["sources"]),
+        "next_action": stage_mod.next_action(stage, info["sources"], info["setup"]),
         "next_publish": stage_mod.next_publish(site is not None, publish),
         # ход работы от сайта до вышедших статей и что мешает дальше (поручение 18.12, направление 6): тот же расчет,
         # что у строки cycle в echo-ctl numbers и у экрана «Стратегия»

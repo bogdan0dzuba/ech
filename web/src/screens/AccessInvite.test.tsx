@@ -223,6 +223,29 @@ describe("«Запросить доступы» (Issue #1206)", () => {
     expect(stateText({ ...issued, yandex: "unknown" as never }, "yandex")).toBe("нет данных");
   });
 
+  it("Google подключен не полностью: какого права нет и что делать дальше", () => {
+    const part = { ...issued, active: true, google: "connected" as const, google_gap: ["gsc" as const] };
+    expect(stateText(part, "google")).toBe("подключено не полностью, нет доступа к Search Console. Клиент может добавить его по той же ссылке");
+    expect(stateText({ ...part, active: false }, "google")).toContain("отправьте клиенту новую ссылку");
+    expect(stateText({ ...part, google_gap: ["ga4"], google_gap_skipped: true }, "google")).toBe("подключено не полностью, нет доступа к GA4. Клиент это право пропустил, для работы оно не обязательно");
+    expect(stateText({ ...part, google_gap_skipped: true }, "google")).toContain("без него не видно запросов из Google");
+    expect(stateText({ ...part, reasons: { yandex: null, google: "other_account" } }, "google")).toContain("прежний доступ остался");
+    expect(stateText({ ...part, reasons: { yandex: null, google: "unproven" } }, "google")).toContain("проверьте, что числа относятся к сайту клиента");
+    expect(stateText({ ...part, google_gap: [] }, "google")).toBe("подключено");
+  });
+
+  it("сайта нет в Google клиента: шаг сотрудника виден и после закрытия ссылки, а до ответа клиента его нет", async () => {
+    mocks.api.getAccessLink.mockResolvedValue({ ...empty, google: "missing", google_missing: true });
+    draw();
+    expect((await screen.findByRole("link", { name: "Добавить сайт в Google" })).getAttribute("href")).toBe("/connect?step=google");
+    expect(screen.getByText(/Google необязателен, остальное работает и без него/)).toBeTruthy();
+    cleanup();
+    mocks.api.getAccessLink.mockResolvedValue({ ...empty, google: "missing", google_missing: false });
+    draw();
+    await screen.findByRole("button", { name: "Запросить доступы" });
+    expect(screen.queryByRole("link", { name: "Добавить сайт в Google" })).toBeNull();
+  });
+
   it("прежнего аккаунта больше нет: выбор снимается только после подтверждения", async () => {
     mocks.api.getAccessLink.mockResolvedValue({ ...issued, url: undefined, yandex: "missing", reasons: { yandex: "saved", google: null } });
     draw();

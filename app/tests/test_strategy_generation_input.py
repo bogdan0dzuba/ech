@@ -148,6 +148,23 @@ def test_plan_tsv_is_read_by_generate_articles_load_plan(web, db, gw, monkeypatc
     assert "Мебель Плюс" in text_
 
 
+def test_segment_reaches_the_writer_task(web, db, gw, monkeypatch, tmp_path):
+    """Отрасль темы доходит до задания автору; остальные строки плана прежние, проверка статей читает ymyl на месте."""
+    boss, cid = ready(web, db, gw, monkeypatch,
+                      t("кухонный уголок для гостиницы", asset="таблица размеров уголка", intent="покупка", segment="гостиницы"),
+                      t("обеденный стол раздвижной", asset="таблица размеров стола"))
+    cdir, files = unpack(tmp_path, export(boss, cid))
+    ga = load_script("generate_articles")
+    topics, notes = ga.load_plan(cdir)
+    assert notes == [] and {x.query: (x.segment, x.ymyl, x.date) for x in topics} == {
+        "кухонный уголок для гостиницы": ("гостиницы", "нет", None), "обеденный стол раздвижной": ("", "нет", None)}
+    lines = files["content/shop-ru/plan.tsv"].decode().splitlines()
+    assert sorted(len(x.split("\t")) for x in lines if not x.startswith("#")) == [8, 10]
+    asked = {x.query: ga.writer_messages("бриф", x, 40, 60, 160)[1]["content"] for x in topics}
+    assert "для одной отрасли" in asked["кухонный уголок для гостиницы"] and "гостиницы. Читатель" in asked["кухонный уголок для гостиницы"]
+    assert "отрасл" not in asked["обеденный стол раздвижной"]
+
+
 def test_site_pages_and_plan_read_by_check_articles(web, db, gw, monkeypatch, tmp_path):
     boss, cid = ready(web, db, gw, monkeypatch)
     cdir, files = unpack(tmp_path, export(boss, cid))
@@ -562,6 +579,8 @@ def test_pii_in_topic_query_or_asset_is_not_exported(web, db, gw, monkeypatch):
     blob = "\n".join(plan_lines(export(boss, cid, v)))
     for leaked in ("912", "secret.person", "Сидоров"):
         assert leaked not in blob
+    dirty = {**card(0, "кухни для гостиницы"), "segment": "гостиницы ivan@example.org"}
+    assert gen.rows_of(FakeDb(), "cid", [dirty])[0] == []
     # обычные запросы с именем, цифрами и маркой находок не дают
     rows, skipped = gen.rows_of(FakeDb(), "cid", [card(0, "iPhone 15 чехол"), card(1, "ГОСТ 12345-67 сталь"),
                                                   card(2, "Петр Первый биография")])

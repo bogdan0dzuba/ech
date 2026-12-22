@@ -104,18 +104,20 @@ _YANDEX_TEXT = {
     "fix_webmaster": "Подключение Вебмастера требует действия клиента: права на сайт или выбор сайта.",
     "pick_counter": "Клиент не выбрал счетчик Метрики в «Подключениях».",
     "pick_host": "Клиент не выбрал сайт в Вебмастере в «Подключениях».",
+    "site_setup": "Настройка сайта ждет шага: он назван в «Подключениях», карточка «Настройка сайта».",
+    "setup_running": "Настройка сайта идет: счетчик и права в Вебмастере проверяются сами.",
 }
 
 
-def _yandex(stage: str, sources: dict) -> dict:
+def _yandex(stage: str, sources: dict, setup: dict | None) -> dict:
     if stage == "analytics_connected":
         return _step("yandex", True, "ok", text="Счетчик Метрики и сайт Вебмастера выбраны.")
-    action = stage_mod.next_action(stage, sources)
+    action = stage_mod.next_action(stage, sources, setup)
     code = action["code"]
     text = _YANDEX_TEXT.get(code, "Подключение Яндекса не закончено.")
     if action.get("reason"):
         code = "%s.%s" % (code, action["reason"])
-    return _step("yandex", False, code, "client", text)
+    return _step("yandex", False, code, action["who"], text)
 
 
 def _data(stage: str, sources: dict) -> dict:
@@ -509,7 +511,7 @@ def build(db: Session, client: Client, info: dict | None = None, publish: dict |
         _service(db, client),
         _step("site", has_site, "ok" if has_site else "no_site", "client",
               "" if has_site else "Клиент еще не сохранил адрес сайта в «Подключениях»."),
-        _yandex(stage, sources),
+        _yandex(stage, sources, info["setup"]),
         _data(stage, sources),
         _from_strategy("site_study", st["site"]),
         _company(st["brief"]),

@@ -55,12 +55,12 @@ function Ready() {
   reload = refresh;
   return state.status === "ready" ? <SiteSetupCard /> : null;
 }
-function show(first: SiteSetup | null, over: Record<string, unknown> = {}, who = me()) {
+function show(first: SiteSetup | null, over: Record<string, unknown> = {}, who = me(), path = "/connect") {
   const api = { me: vi.fn().mockResolvedValue(who), getSiteSetup: vi.fn().mockResolvedValue(first), sitePluginUrl: () => "https://api.example/plugin.zip", ...over };
   render(
     <ApiProvider api={api as unknown as Api}>
       <SessionProvider>
-        <MemoryRouter>
+        <MemoryRouter initialEntries={[path]}>
           <Ready />
         </MemoryRouter>
       </SessionProvider>
@@ -72,6 +72,15 @@ function show(first: SiteSetup | null, over: Record<string, unknown> = {}, who =
 const primary = () => [...document.querySelectorAll(".btn.primary")].filter((b) => !b.closest("details:not([open])"));
 
 afterEach(() => vi.useRealTimers());
+
+describe("Настройка сайта: переход из «Моих сайтов»", () => {
+  it.each([["/connect#site-setup", true], ["/connect", false]])("адрес %s: фокус на карточке %s", async (path, led) => {
+    show(active({ needs: [need("check_account", { link: true })] }), {}, me(), path);
+    await screen.findByText("Проверьте, что доступ дал клиент");
+    const card = document.getElementById("site-setup")!;
+    expect(document.activeElement === card).toBe(led);
+  });
+});
 
 describe("Настройка сайта: запуск", () => {
   it("показывает, на что человек соглашается, и отправляет ровно этот список", async () => {
@@ -288,6 +297,7 @@ describe("Настройка сайта: что нужно от человека
   it.each([
     ["unread", "Проверьте счетчик, который уже стоит на сайте"],
     ["other_site", "Счетчик заведен для другого адреса"],
+    ["site_unknown", "Укажите адрес сайта у счетчика"],
     ["in_template", "Опубликуйте изменения сайта"],
   ])("%s: второй код не показываем ни на экране, ни в задании", async (reason, title) => {
     const s = active({ needs: [need("install_code", { reason })], values });

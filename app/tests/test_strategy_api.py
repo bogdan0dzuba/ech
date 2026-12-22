@@ -66,8 +66,8 @@ def topics_body(db, cid, *topics, source="manual"):
     return {"source": source, "generator": "сотрудник", "brief_sha": svc.cloud_brief_sha(db, cid), "topics": list(topics)}
 
 
-def t(query, intent="покупка", asset="таблица размеров", demand=None):
-    out = {"cluster": "Мебель", "query": query, "intent": intent, "asset": asset, "reason": "есть спрос"}
+def t(query, intent="покупка", asset="таблица размеров", demand=None, **over):
+    out = {"cluster": "Мебель", "query": query, "intent": intent, "asset": asset, "reason": "есть спрос", **over}
     if demand is not None:
         out["demand"] = {"count": demand, "month": "2026-11", "region": "Москва", "checked_at": "2026-12-09",
                          "source": "wordstat", "snapshot": SNAP}

@@ -65,8 +65,9 @@ def _lock_client(db, client_id):
     return db.scalar(sa.select(Client.id).where(Client.id == client_id).with_for_update(key_share=True))
 
 
-def issue(db, client_id, domain, actor_id, ttl=TTL):
-    """Отозвать прежнюю ссылку и выдать новую. Возвращает id и секрет: секрет показывается один раз."""
+def issue(db, client_id, domain, actor_id, ttl=TTL, ask=()):
+    """Отозвать прежнюю ссылку и выдать новую. Возвращает id и секрет: секрет показывается один раз. ask: сервисы, где
+    доступ есть, но от клиента ждем разрешения добавить недостающее: шаг остается открытым."""
     if actor_id is None:
         raise ValueError("Не указан автор приглашения")
     if not 1 <= ttl <= MAX_TTL:
@@ -85,11 +86,11 @@ def issue(db, client_id, domain, actor_id, ttl=TTL):
     # создавать недостающее, данное раньше (#1206)
     alive = set(db.scalars(sa.select(Connection.provider).where(
         Connection.client_id == client_id, Connection.provider.in_(PROVIDERS), Connection.status == "active")))
-    last = previous["steps"] if previous else {}
-    doubt = {p: s["reason"] for p, s in last.items() if s["status"] == "connected"}  # предупреждение не теряется
+    last = previous["steps"] if previous else {}  # предупреждение сотруднику не теряется
+    doubt = {p: "unproven" for p, s in last.items() if s["reason"] == "unproven"}
     db.execute(_step.insert(), [
         {"invite_id": ident, "client_id": client_id, "provider": p, "create_allowed": False,
-         "status": "connected" if p in alive else "pending",
+         "status": "connected" if p in alive and p not in ask else "pending",
          "reason": doubt.get(p) if p in alive else None} for p in PROVIDERS])
     return ident, raw
 
@@ -147,14 +148,30 @@ def _opened(db, row):
     if not _active(row) or _site_domain(db, row.client_id) != row.domain:
         return None
     return {"id": row.id, "client_id": row.client_id, "domain": row.domain, "expires_at": row.expires_at,
-            "created_by": row.created_by, "steps": _steps(db, row.id)}
+            "created_by": row.created_by, "created_at": row.created_at,
+            "steps": _steps(db, row.id)}
+
+
+def _open_step(again):
+    """Какой шаг можно менять: неподключенный, а при `again` и подключенный (доступ потерян или клиент добавляет
+    недостающее право, решает маршрут)."""
+    return sa.true() if again else _step.c.status != "connected"
+
+
+def _keep_doubt(reason):
+    """«Аккаунт с сайтом не связан» относится к подключенному доступу: отказ при дозапросе его не снимает."""
+    return sa.case((_step.c.reason == "unproven", "unproven"), else_=sa.cast(reason, _step.c.reason.type))
+
+
+def restart(db, invite_id):
+    """Отсчитать ссылку заново: доступ, отключенный раньше этого момента, по ней можно дать снова."""
+    db.execute(_inv.update().where(_inv.c.id == invite_id).values(created_at=_now()))
 
 
 def begin(db, raw_secret, provider, browser_secret, create_allowed=False, counter=False, again=False):
     """Создать одноразовый state для браузера. Новый старт заменяет предыдущий. create_allowed: человек разрешил
     создать в своем аккаунте недостающее для этого сайта (текст согласия на странице, `access_page`). counter: просим
-    право на счетчик. Отметка внутри state: в базе хеш всей строки, подменить отметку нельзя.
-    again: шаг уже был завершен, но доступ потерян или клиент добавляет разрешение; решает маршрут."""
+    право на счетчик. Отметка внутри state: в базе хеш всей строки, подменить отметку нельзя. again: `_open_step`."""
     _provider(provider)
     if not isinstance(browser_secret, str) or not 1 <= len(browser_secret) <= 256:
         raise ValueError("Нет привязки браузера")
@@ -164,9 +181,9 @@ def begin(db, raw_secret, provider, browser_secret, create_allowed=False, counte
         return None
     raw = STATE_PREFIX + secrets.token_urlsafe(32) + (COUNTER_MARK if counter else "")
     changed = db.execute(_step.update().where(
-        _step.c.invite_id == row.id, _step.c.provider == provider, sa.true() if again else _step.c.status != "connected")
-               .values(status="waiting", reason=None, create_allowed=bool(create_allowed), state_hash=_hash(raw),
-                       browser_hash=_hash(browser_secret),
+        _step.c.invite_id == row.id, _step.c.provider == provider, _open_step(again))
+               .values(status="waiting", reason=_keep_doubt(None), create_allowed=bool(create_allowed),
+                       state_hash=_hash(raw), browser_hash=_hash(browser_secret),
                        state_expires_at=min(row.expires_at, _now() + timedelta(seconds=STATE_TTL)))).rowcount
     return raw if changed == 1 else None
 
@@ -191,12 +208,12 @@ def claim(db, raw_state, provider, browser_secret):
         _step.c.state_hash == digest, _step.c.browser_hash == _hash(browser_secret),
         _step.c.state_expires_at > _now(), _step.c.status == "waiting"
     ).values(state_hash=None, browser_hash=None).returning(  # срок остается: оборвавшийся вход не «ждет» вечно
-        _step.c.create_allowed, _step.c.state_expires_at)).one_or_none()
+        _step.c.create_allowed)).one_or_none()
     if done is None:
         return None
     return {"id": row.id, "client_id": row.client_id, "domain": row.domain, "actor_id": row.created_by,
             "create_allowed": done.create_allowed, "counter": raw_state.endswith(COUNTER_MARK),
-            "began_at": done.state_expires_at - timedelta(seconds=STATE_TTL)}
+            "created_at": row.created_at}
 
 
 def confirm(db, invite_id, client_id):
@@ -204,22 +221,22 @@ def confirm(db, invite_id, client_id):
     return _locked(db, invite_id, client_id) is not None
 
 
-def finish(db, invite_id, client_id, provider, status, reason=None):
+def finish(db, invite_id, client_id, provider, status, reason=None, again=False):
     _provider(provider)
     if status not in STATUSES or status == "waiting" or reason not in (None, *REASONS):
         raise ValueError("Некорректный статус")
     if _locked(db, invite_id, client_id) is None:
         return False
     return db.execute(_step.update().where(
-        _step.c.invite_id == invite_id, _step.c.provider == provider, _step.c.status != "connected")
-                      .values(status=status, reason=reason, state_hash=None, browser_hash=None,
-                              state_expires_at=None)).rowcount == 1
+        _step.c.invite_id == invite_id, _step.c.provider == provider, _open_step(again))
+                      .values(status=status, reason=reason if status == "connected" else _keep_doubt(reason),
+                              state_hash=None, browser_hash=None, state_expires_at=None)).rowcount == 1
 
 
-def skip(db, raw_secret, provider):
+def skip(db, raw_secret, provider, again=False):
     _provider(provider)
     row = _find(db, raw_secret)
-    return row is not None and finish(db, row.id, row.client_id, provider, "skipped")
+    return row is not None and finish(db, row.id, row.client_id, provider, "skipped", again=again)
 
 
 def statuses(db, client_id):
@@ -231,4 +248,5 @@ def statuses(db, client_id):
         return None
     return {"active": _active(row) and _site_domain(db, client_id) == row.domain, "domain": row.domain,
             "ended": "revoked" if row.revoked_at is not None else "expired" if row.expires_at <= _now() else None,
+            "created_at": row.created_at,
             "expires_at": row.expires_at, "steps": _steps(db, row.id)}

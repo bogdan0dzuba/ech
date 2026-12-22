@@ -94,34 +94,40 @@ def _lock_actor(db, cur):
 
 
 def _status(db, cur, domain):
-    """Состояние для сотрудника. `lost`: по ссылке подключали, а доступ больше не работает: клиент отозвал права (вернуть
-    можно и по той же ссылке) или сервис отключили в кабинете (причина `disconnected`, нужна новая ссылка). Ссылка
-    кончилась (`ended`): незавершенные шаги это «не подключено», клиента по ним никто не ждет."""
+    """Состояние для сотрудника. `lost`: по ссылке подключали, а доступ больше не работает: клиент отозвал права
+    (вернуть можно и по той же ссылке) или сервис отключили в кабинете (причина `disconnected`, нужна новая ссылка).
+    Ссылка кончилась (`ended`): незавершенные шаги это «не подключено», клиента по ним никто не ждет."""
     last, site = invites.statuses(db, cur.client.id), _site(db, cur.client.id)
     if last is None or last["domain"] != domain:
-        last = {"active": False, "ended": None, "expires_at": None, "steps": {}}
+        last = {"active": False, "ended": None, "created_at": None, "expires_at": None, "steps": {}}
     out = {"active": last["active"], "ended": last["ended"], "domain": domain, "expires_at": last["expires_at"],
            "reasons": {}}
     for provider in invites.PROVIDERS:
         step = last["steps"].get(provider, {"status": "missing" if not last["active"] else "pending", "reason": None})
         conn = connections.get(db, cur.client.id, provider=provider)
         state = step["status"]
+        off = _disconnected(conn, last["created_at"])
         busy = ("waiting", "failed", "missing") if last["active"] else ("failed", "missing")
         if conn is not None and conn.status == "active":
             state = "connected"
-        elif state == "connected" or step["reason"] == "disconnected" or (
+        elif state == "connected" or (
                 conn is not None and conn.status == "needs_action" and conn.delegated_domain and state not in busy):
             state = "lost"
         elif not last["active"] and state in ("pending", "waiting"):
             state = "missing"
-        reason = step["reason"] if state == step["status"] else None
-        if state == "lost" and _disconnected(conn):
-            reason = "disconnected"
+        reason = step["reason"] if state == step["status"] or step["reason"] == "unproven" else None
+        if off:
+            state, reason = "lost", "disconnected"
         if provider == "yandex" and state == "connected":
             reason = "unproven" if access_providers.unproven(db, conn, site) else None  # сайт могли уже добавить
         elif state == "connected" and not conn.delegated_domain:
             reason = None  # сотрудник подключил сервис сам, предупреждение о ссылке устарело
         out[provider], out["reasons"][provider] = state, reason
+        if provider == "google":
+            out["google_gap"] = access_providers.google_gap(conn)
+            out["google_gap_skipped"] = bool(out["google_gap"]) and step["status"] == "skipped"
+            # клиент вошел, а сайта в его аккаунте нет; «missing» без шага значит, что его еще не спрашивали
+            out["google_missing"] = state == "missing" and reason is None and provider in last["steps"]
     out.update(access_telegram.staff_state(db, cur.client.id, last["active"]))
     out.update(access_site.staff_state(db, cur.client.id, last["active"]))
     return out
@@ -153,7 +159,8 @@ def issue(body: Issue, cur: Current = Depends(_project), db=Depends(get_db),
         raise HTTPException(422, "bad_action")  # эти действия спрашивают отдельной кнопкой
     _lock_actor(db, cur)
     try:
-        ident, token = invites.issue(db, cur.client.id, domain, cur.user.id)
+        ident, token = invites.issue(db, cur.client.id, domain, cur.user.id,
+                                     ask=("yandex",) if _extendable(db, cur.client.id) else ())
     except ValueError:
         raise HTTPException(409, "site_changed") from None
     if body.forget:
@@ -162,6 +169,7 @@ def issue(body: Issue, cur: Current = Depends(_project), db=Depends(get_db),
                          .execution_options(populate_existing=True))
         if not access_providers.forget(db, site, conn):
             raise HTTPException(409, "still_connected")
+        invites.restart(db, ident)  # это отключение сделано ради новой ссылки, она действует после него
     started = body.setup is not None and _begin_setup(db, cur, body.setup)
     db.add(AuditLog(client_id=cur.client.id, actor_user_id=cur.user.id, actor_role="client",
                     action="access.issue", object_id=str(ident), detail={"forget": body.forget}))
@@ -182,22 +190,34 @@ def revoke(body: Target, cur: Current = Depends(_project), db=Depends(get_db)):
     return _status(db, cur, domain)
 
 
-def _disconnected(conn):
-    """Сервис отключили в кабинете, а не потеряли доступ: само такое подключение не возобновляется."""
-    return conn is None or conn.status == "revoked"
+def _disconnected(conn, created_at):
+    """Сервис отключили в кабинете уже после выпуска ссылки: сама ссылка такое подключение не возобновляет."""
+    return (conn is not None and conn.status == "revoked" and conn.revoked_at is not None
+            and created_at is not None and conn.revoked_at > created_at)
 
 
-def _step(db, client_id, provider, step):
+def _gap(db, client_id):
+    return access_providers.google_gap(connections.get(db, client_id, provider="google"))
+
+
+def _step(db, data, provider):
     """Шаг для страницы клиента по настоящему состоянию доступа, а не по отметке ссылки. connected: доступ работает,
-    кто бы его ни дал (`tried`: почему не удалась последняя попытка его изменить); lost: права пропали, клиент может
-    вернуть их здесь же; off: сервис отключили в кабинете, нужна новая ссылка."""
-    conn = connections.get(db, client_id, provider=provider)
+    кто бы его ни дал (`tried`: почему не удалась последняя попытка его изменить; `gap`: каких прав Google не хватает;
+    `ask`: Яндекс работает на чтение, и ссылка просит разрешить добавить недостающее);
+    lost: права пропали, клиент может вернуть их здесь же; off: сервис отключили в кабинете, нужна новая ссылка."""
+    step, conn = data["steps"][provider], connections.get(db, data["client_id"], provider=provider)
     if conn is not None and conn.status == "active":
-        tried = step["reason"] if step["status"] == "failed" else None
+        if gap := _gap(db, data["client_id"]) if provider == "google" else []:
+            return {"status": "connected", "reason": step["reason"], "gap": gap,
+                    "gap_skipped": step["status"] == "skipped"}
+        tried = step["reason"] if step["status"] == "failed" or step["reason"] == "expired" else None
+        ask = provider == "yandex" and step["status"] in ("pending", "waiting") and _extendable(db, data["client_id"])
         return {"status": "connected", "reason": step["reason"] if step["status"] == "connected" else None,
-                **({"tried": tried} if tried else {})}
-    if step["status"] == "connected" or step["reason"] == "disconnected":
-        return {"status": "off" if _disconnected(conn) else "lost", "reason": None}
+                **({"tried": tried} if tried else {}), **({"ask": True} if ask else {})}
+    if _disconnected(conn, data["created_at"]):
+        return {"status": "off", "reason": None}
+    if step["status"] == "connected":
+        return {"status": "lost", "reason": None}
     return step
 
 
@@ -222,7 +242,7 @@ def _opened(db, token):
 
 def _view(db, token):
     data = _opened(db, token)
-    steps = {p: _step(db, data["client_id"], p, s) for p, s in data["steps"].items()}
+    steps = {p: _step(db, data, p) for p in data["steps"]}
     return {"domain": data["domain"], **steps, "yandex_extend": _extendable(db, data["client_id"]),
             "google_available": google_oauth.configured(),
             "counter_offered": y.write_enabled(), "telegram": access_telegram.page_state(db, data["client_id"]),
@@ -245,8 +265,10 @@ def _refuse_done(step):
 @router.post("/access-link/skip")
 def skip(body: Step, db=Depends(get_db)):
     data = _opened(db, body.token)
-    _refuse_done(_step(db, data["client_id"], body.provider, data["steps"][body.provider]))
-    if not invites.skip(db, body.token, body.provider):
+    step = _step(db, data, body.provider)
+    if not (step.get("gap") or step.get("ask")):  # от недостающего разрешения можно отказаться, доступ останется
+        _refuse_done(step)
+    if not invites.skip(db, body.token, body.provider, again=step["status"] in ("connected", "lost")):
         raise HTTPException(410, "invalid_link")
     db.commit()
     return _view(db, body.token)
@@ -262,11 +284,11 @@ def start(body: Start, db=Depends(get_db)):
     create = body.create and body.provider == "yandex"
     counter = create and body.counter and y.write_enabled()
     data = _opened(db, body.token)
-    now_ = _step(db, data["client_id"], body.provider, data["steps"][body.provider])
-    if not (create and now_["status"] == "connected" and _extendable(db, data["client_id"])):
-        _refuse_done(now_)
+    step = _step(db, data, body.provider)
+    if not (step.get("gap") or create and step["status"] == "connected" and _extendable(db, data["client_id"])):
+        _refuse_done(step)
     state = invites.begin(db, body.token, body.provider, browser, create, counter,
-                          again=now_["status"] in ("connected", "lost"))
+                          again=step["status"] in ("connected", "lost"))
     if not state:
         raise HTTPException(410, "invalid_link")
     try:
@@ -294,8 +316,8 @@ def _save(db, data, provider, found):
     if user is None or user.disabled_at is not None or member is None or service_hold.is_held(db, cid):
         return None
     conn = connections.get(db, cid, lock=True, provider=provider)
-    if conn is not None and conn.status == "revoked" and conn.revoked_at and conn.revoked_at > data["began_at"]:
-        raise access_providers.AccessError("disconnected")  # отключили, пока клиент входил: сами не возобновляем
+    if _disconnected(conn, data["created_at"]):  # отключили, пока клиент входил: сами не возобновляем
+        raise access_providers.AccessError("disconnected")
     site = db.scalar(select(Site).where(Site.client_id == cid).with_for_update()
                      .execution_options(populate_existing=True))
     return access_providers.save(db, provider, found, cid, user, conn, site, data["create_allowed"])

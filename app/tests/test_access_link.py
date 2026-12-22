@@ -474,10 +474,104 @@ def test_several_counters(web, staff, phone, ya, db, installed, expected):
     assert site(db, staff).metrika_counter_id == expected
 
 
+def gap(*names, reason=None, skipped=False):
+    return {**OK, "reason": reason, "gap": list(names), "gap_skipped": skipped}
+
+
 def test_partial_google_consent(web, staff, phone, goo, db):
+    """Клиент снял одну отметку: доступ работает, недостающее право просят по той же ссылке, согласие его добавляет."""
     goo.scope = g.GSC_SCOPE
-    assert give(phone, issue(web, staff), "google") == OK
+    token = issue(web, staff)
+    assert give(phone, token, "google") == gap("ga4")
     assert goo.asked == ["gsc"] and site(db, staff).ga4_property_id is None
+    seen_by_staff = status(web, staff)
+    assert (seen_by_staff["google"], seen_by_staff["google_gap"]) == ("connected", ["ga4"])
+    assert not seen_by_staff["google_gap_skipped"] and not seen_by_staff["google_missing"]
+    goo.scope = g.GSC_SCOPE + " " + g.GA4_SCOPE
+    assert give(phone, token, "google") == OK
+    assert (site(db, staff).gsc_site_url, site(db, staff).ga4_property_id) == ("sc-domain:example.org", "111")
+    assert status(web, staff)["google_gap"] == []
+    resp = phone.post("/access-link/start", headers=H, json={"token": token, "provider": "google", "create": False})
+    assert (resp.status_code, resp.json()) == (409, {"error": "step_done"})  # живой доступ больше не меняем
+
+
+def test_missing_search_console_right_is_asked(web, staff, phone, goo, db):
+    goo.scope = g.GA4_SCOPE
+    token = issue(web, staff)
+    assert give(phone, token, "google")["gap"] == ["gsc"]
+    goo.scope = g.GSC_SCOPE + " " + g.GA4_SCOPE
+    assert give(phone, issue(web, staff), "google") == OK  # и по новой ссылке тоже
+    assert site(db, staff).gsc_site_url == "sc-domain:example.org"
+
+
+def test_missing_right_can_be_skipped(web, staff, phone, goo, db):
+    goo.scope = g.GSC_SCOPE
+    token = issue(web, staff)
+    give(phone, token, "google")
+    resp = phone.post("/access-link/skip", headers=H, json={"token": token, "provider": "google"})
+    assert resp.status_code == 200 and resp.json()["google"] == gap("ga4", skipped=True)
+    got = status(web, staff)
+    assert (got["google"], got["google_gap"], got["google_gap_skipped"]) == ("connected", ["ga4"], True)
+    assert conn(db, staff, "google").status == "active"
+    goo.scope = g.GSC_SCOPE + " " + g.GA4_SCOPE
+    assert give(phone, token, "google") == OK  # передумал
+
+
+@pytest.mark.parametrize("case, reason", [("denied", "denied"), ("same", "scopes"), ("swap", "scopes"),
+                                          ("foreign", "other_account"), ("empty", "other_account")])
+def test_failed_top_up_keeps_the_working_access(web, staff, phone, goo, db, case, reason):
+    """Дозапрос не удался или вошли в другой аккаунт: прежний доступ и выбор целы."""
+    goo.scope = g.GSC_SCOPE
+    token = issue(web, staff)
+    give(phone, token, "google")
+    before, params = conn(db, staff, "google").refresh_token_enc, {}
+    goo.scope = {"same": g.GSC_SCOPE, "swap": g.GA4_SCOPE}.get(case, g.GSC_SCOPE + " " + g.GA4_SCOPE)
+    if case == "denied":
+        params = {"error": "access_denied"}
+    if case == "foreign":  # к сайту доступ есть, а выбранного ресурса не видно: это другой аккаунт
+        goo.sites = [{"site_url": "https://example.org/", "verified": True}]
+    if case == "empty":
+        goo.sites, goo.props = [], []
+    assert give(phone, token, "google", **params) == gap("ga4", reason=reason)
+    assert conn(db, staff, "google").refresh_token_enc == before
+    assert site(db, staff).gsc_site_url == "sc-domain:example.org" and site(db, staff).ga4_property_id is None
+    got = status(web, staff)
+    assert (got["google"], got["google_gap"]) == ("connected", ["ga4"])
+
+
+def test_unread_list_does_not_replace_the_partial_access(web, staff, phone, goo, db, monkeypatch):
+    goo.scope = g.GSC_SCOPE
+    token = issue(web, staff)
+    give(phone, token, "google")
+    before = conn(db, staff, "google").refresh_token_enc
+    goo.scope = g.GSC_SCOPE + " " + g.GA4_SCOPE
+
+    def broken(token):
+        raise ApiError("unavailable")
+    monkeypatch.setattr(goo, "ga4_properties", broken)
+    assert give(phone, token, "google") == gap("ga4", reason="unavailable")
+    assert conn(db, staff, "google").refresh_token_enc == before
+
+
+def test_own_partial_google_is_not_asked_of_the_client(web, staff, phone, goo, db):
+    """Сотрудник подключил Google сам: просить недостающее право у клиента не о чем."""
+    connections.save_tokens(db, cid(staff), None, "", y.Tokens("own", "own-r", 9999999999, g.GSC_SCOPE),
+                            provider="google")
+    db.commit()
+    token = issue(web, staff)
+    assert seen(phone, token)["google"] == OK and status(web, staff)["google_gap"] == []
+    resp = phone.post("/access-link/skip", headers=H, json={"token": token, "provider": "google"})
+    assert (resp.status_code, resp.json()) == (409, {"error": "step_done"})
+
+
+def test_staff_learns_that_the_site_is_not_in_google(web, staff, phone, goo, db):
+    token = issue(web, staff)
+    assert status(web, staff)["google_missing"] is False  # клиента еще не спросили
+    goo.sites, goo.props = [], []
+    assert give(phone, token, "google") == {"status": "missing", "reason": None}
+    assert status(web, staff)["google_missing"] is True
+    web.post("/api/access-link/revoke", headers=staff, json={"domain": HOST})
+    assert status(web, staff)["google_missing"] is True  # срок ссылки ответа клиента не отменяет
 
 
 def test_parent_domain_property_is_not_ours(web, phone, gw, staff, goo, db):
@@ -645,6 +739,33 @@ def test_read_only_client_can_add_the_permission(web, staff, phone, ya, gw, db):
     assert status(web, staff)["yandex"] == "connected"
     assert give(phone, token, create=True) == OK
     assert conn(db, staff).write_consent_at is not None and seen(phone, token)["yandex_extend"] is False
+
+
+def test_new_link_asks_a_read_only_client_for_the_permission(web, staff, phone, ya, db):
+    """Дарья дала новую ссылку ради разрешения: шаг ждет ответа, доступ при этом работает и отказ его не снимает."""
+    token = issue(web, staff)
+    assert give(phone, token) == OK
+    change(db, update(Site).values(wm_state="NONE"))
+    assert "ask" not in seen(phone, token)["yandex"]  # по прежней ссылке клиент уже ответил
+    token = issue(web, staff)
+    assert seen(phone, token)["yandex"] == {**OK, "ask": True}
+    assert status(web, staff)["yandex"] == "connected"
+    assert press(phone, token, create=False).status_code == 409
+    assert press(phone, token, "skip").json()["yandex"] == OK
+    assert conn(db, staff).status == "active" and press(phone, token, "skip").status_code == 409
+    token = issue(web, staff)
+    assert give(phone, token, create=True) == OK and conn(db, staff).write_consent_at is not None
+
+
+def test_disconnect_after_an_unfinished_login_stays(web, staff, phone, ya, db):
+    """Вход начали, бросили, сотрудник отключил сервис: второе нажатие по той же ссылке его не возобновит."""
+    token = issue(web, staff)
+    assert give(phone, token) == OK
+    lose(db)
+    begin(phone, token)
+    assert web.delete("/api/connections/yandex", headers=staff).status_code in (200, 204)
+    assert seen(phone, token)["yandex"] == OFF
+    assert press(phone, token).json() == {"error": "disconnected"}
 
 
 def test_extension_is_offered_only_when_something_is_missing(web, staff, phone, ya, db, monkeypatch):

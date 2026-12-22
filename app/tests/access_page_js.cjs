@@ -11,6 +11,8 @@ function setup(hash, {storage = {}, replies = [], agent = 'Mozilla/5.0', noStora
     constructor(tag) { this.tag = tag; this.children = []; this.hidden = true; }
     append(child) { this.children.push(child); }
     replaceChildren() { this.children = []; }
+    focus() {}
+    select() { this.selected = true; }
   }
   const elements = Object.fromEntries(
     ['notice', 'domain', 'cards', 'content', 'copy', 'inapp', 'done', 'wpoff'].map(id => [id, new Element()])
@@ -293,14 +295,20 @@ const CREATE = 'Подключить и добавить сайт в Вебма�
   assert.equal(last(tilda).children[1].textContent, 'Работает');
   assert.equal(tilda.elements.done.hidden, false);
   assert.match(tilda.elements.done.textContent, /^Готово\./);
-  // проверили, а кода еще нет: раскрытые шаги не сворачиваются; копирование не вышло: раскрываем текст
+  // проверили, а кода еще нет: раскрытые шаги не сворачиваются; копирование не вышло: все задание одним полем
   const still = setup('#secret', {replies: [code('ready', given), {site:code('ready', given).site}], noClipboard: true});
   await settle();
   const box = () => last(still).children.find(c => c.tag === 'details');
   assert.equal(box().open, false);
   await button(last(still), 'Скопировать задание с кодом').onclick();
-  assert.equal(box().open, true);
-  box().ontoggle();
+  await button(last(still), 'Скопировать задание с кодом').onclick();
+  const fields = page => { const all = n => [n, ...n.children.flatMap(all)]; return all(last(page)).filter(n => n.tag === 'textarea'); };
+  assert.equal(fields(still).length, 1); // второе нажатие не добавляет второе поле
+  assert.match(fields(still)[0].value, /^Поставить код на сайт example\.org\.[^]*<script>77<\/script>[^]*2\. Вставьте код\./);
+  assert.doesNotMatch(fields(still)[0].value, /secret|access-link/);
+  assert.equal(fields(still)[0].selected, true);
+  assert.match(still.elements.notice.textContent, /Весь текст выделен/);
+  box().open = true; box().ontoggle();
   await button(last(still), 'Код вставлен, проверить').onclick();
   assert.equal(box().open, true);
   // Яндекс не подключен: «больше ничего не нужно» не пишем
@@ -326,6 +334,13 @@ const CREATE = 'Подключить и добавить сайт в Вебма�
     assert.match(page.copied[0], /example\.org[^]*Второй раз код не вставляйте/);
     assert.equal(await page.tick(), true);  // состояние перечитываем
   }
+  // проверяем сами: клиенту искать нечего, заданий нет
+  const wait = setup('#secret', {replies: [code('wait'), code('done')]});
+  await settle();
+  assert.match(last(wait).children[1].textContent, /проверяем сами: от вас сейчас ничего не нужно/);
+  assert.equal(last(wait).children.length, 2);
+  assert.match(wait.elements.done.textContent, /^Доступ получен, проверяем сайт/);
+  assert.equal(await wait.tick(), true);
   // запись домена для блога
   const dns = setup('#secret', {replies: [{...both, site:{wordpress:null, code:null, dns:{status:'pending', host:'blog.example.org', checked:false,
     records:[{type:'CNAME', name:'blog.example.org', short:'blog', value:'x.b.echo-ai.tech'}]}}}]});
@@ -407,6 +422,139 @@ const CREATE = 'Подключить и добавить сайт в Вебма�
     const channel = setup('#secret', {replies: [{...ready, telegram:{status:'connected', channel:'kuhni', channel_title:'Кухни', autopost}}]});
     await settle();
     assert.match(channel.text(2), words);
+  }
+  // доступ дан, но кто его дал, подтверждает сотрудник: это не «Готово», и после ответа страница обновляется сама
+  const reviewed = {...both, site:{wordpress:null, code:null, dns:null, review:true}};
+  const waits = setup('#secret', {replies: [reviewed, code('ready', given), code('done')]});
+  await settle();
+  assert.match(waits.elements.done.textContent, /подтвердит, что его дали вы: напишите ему/);
+  assert.doesNotMatch(waits.elements.done.textContent, /Готово|больше ничего не нужно/);
+  assert.equal(await waits.tick(), true);
+  assert.equal(last(waits).children[0].textContent, 'Счетчик на сайте');
+  // сайт еще смотрим, карточки нет: страница тоже ждет сама
+  const looks = setup('#secret', {replies: [{...both, site:{wordpress:null, code:null, dns:null, checking:true}}, both]});
+  await settle();
+  assert.match(looks.elements.done.textContent, /^Доступ получен, проверяем сайт/);
+  assert.equal(await looks.tick(), true);
+  assert.match(looks.elements.done.textContent, /^Готово\./);
+  assert.equal(await looks.tick(), false);
+  // WordPress: доступ есть, а плагина или его разрешения нет. Шаг виден, заново подключать не просим
+  const plugin = state => ({...both, site:{code:null, dns:null, wordpress:{status:state,
+    upload_url:'https://example.org/wp-admin/plugin-install.php?tab=upload',
+    settings_url:'https://example.org/wp-admin/options-general.php?page=echo-ai-connect'}}});
+  for (const [state, hrefs] of [
+    ['install_plugin', ['/api/public/echo-ai-connect.zip', 'https://example.org/wp-admin/plugin-install.php?tab=upload',
+      'https://example.org/wp-admin/options-general.php?page=echo-ai-connect']],
+    ['allow_plugin', ['https://example.org/wp-admin/options-general.php?page=echo-ai-connect']]]) {
+    const page = setup('#secret', {replies: [plugin(state), {site:plugin(state).site}, plugin('connected')]});
+    await settle();
+    assert.equal(page.elements.done.hidden, true);
+    const steps = last(page).children.find(c => c.tag === 'ol').children;
+    assert.deepEqual(steps.flatMap(li => li.children).filter(c => c.tag === 'a').map(a => a.href), hrefs);
+    assert.equal(button(last(page), 'Подключить сайт'), undefined);
+    await button(last(page), 'Сделано, проверить').onclick();
+    assert.deepEqual(page.calls.at(-1), ['/access-link/site/check', {token:'secret'}]);
+    assert.match(page.elements.notice.textContent, /Проверяем плагин/);
+    assert.equal(await page.tick(), true);
+    assert.equal(last(page).children[1].textContent, 'Подключено');
+    assert.equal(page.elements.done.hidden, false);
+  }
+  // проверку остановили: слова о сайте, а не о Telegram-канале
+  const held = setup('#secret', {replies: [code('ready', given), {error:'service_hold'}]});
+  await settle();
+  await button(last(held), 'Код вставлен, проверить').onclick();
+  assert.match(held.elements.notice.textContent, /Работа с сайтом сейчас приостановлена/);
+  assert.doesNotMatch(held.elements.notice.textContent, /канал/i);
+  // Google дал не все права: просим недостающее, «Пропустить» отпускает, подключенное остается подключенным
+  const gap = (names, extra = {}) => ({...step('connected'), gap:names, gap_skipped:false, ...extra});
+  const partial = setup('#secret', {replies: [{...both, google:gap(['ga4'])}, {...both, google:gap(['ga4'], {gap_skipped:true})}]});
+  await settle();
+  assert.match(partial.text(1), /Подключено.*Не дан доступ: Google Analytics\./);
+  assert.equal(partial.elements.done.hidden, true);
+  await partial.press(1, 'Пропустить');
+  assert.deepEqual(partial.calls.at(-1), ['/access-link/skip', {token:'secret', provider:'google'}]);
+  assert.match(partial.text(1), /Без Google Analytics: этот доступ вы пропустили/);
+  assert.equal(partial.elements.done.hidden, false);
+  const more = setup('#secret', {replies: [{...both, google:gap(['gsc'], {reason:'other_account'})}, {url:'https://accounts.google.com/o/oauth2/v2/auth'}]});
+  await settle();
+  assert.match(more.text(1), /Войдите в тот же аккаунт Google.*Не дан доступ: Search Console/);
+  await more.press(1, 'Дать недостающий доступ');
+  assert.deepEqual(more.calls.at(-1), ['/access-link/start', {token:'secret', provider:'google', create:false, counter:false}]);
+  assert.equal(more.visits.length, 1);
+  // сайта в Google нет: для клиента это не задача, страница его отпускает
+  const nogoogle = setup('#secret', {replies: [{...both, google:step('missing')}]});
+  await settle();
+  assert.match(nogoogle.text(1), /Создавать ничего не нужно/);
+  assert.equal(nogoogle.elements.done.hidden, false);
+  assert.ok(nogoogle.card(1).children.some(c => c.tag === 'button' && c.textContent === 'Войти в другой аккаунт'));
+  // от клиента ждут разрешения добавить недостающее: просьба на виду, «Готово» после ответа, отказ оставляет доступ
+  const asks = setup('#secret', {replies: [{...both, yandex:{...step('connected'), ask:true}, yandex_extend:true}, {...both, yandex_extend:true}]});
+  await settle();
+  assert.deepEqual(buttons(asks.card(0)), ['Разрешить и войти', 'Оставить только чтение']);
+  assert.equal(asks.elements.done.hidden, true);
+  await asks.press(0, 'Оставить только чтение');
+  assert.deepEqual(asks.calls.at(-1), ['/access-link/skip', {token:'secret', provider:'yandex'}]);
+  assert.equal(asks.elements.done.hidden, false);
+  // ---- раунд 7 (№1206) ----
+  // ссылку отозвали, пока на экране задание: оно убрано, следующий шаг назван, опрос закончен. Сбой сети ничего не меняет
+  const revoked = setup('#secret', {replies: [code('ready', given), 500, 410]});
+  await settle();
+  await revoked.tick();
+  assert.equal(revoked.elements.content.hidden, false);
+  await revoked.tick();
+  assert.equal(revoked.elements.content.hidden, true);
+  assert.match(revoked.elements.notice.textContent, /Ссылка больше не действует\. Попросите новую/);
+  assert.equal(await revoked.tick(), false);
+  // код Telegram перевыпустили, а узнали об этом опросом сайта: прежний код убран
+  const swapped = setup('#secret', {replies: [{...code('preparing'), telegram:tg('none')}, {...tg('waiting', {expires_at:'1'}), code:'kanal-old'},
+    {...code('ready', given), telegram:tg('waiting', {expires_at:'2'})}]});
+  await settle();
+  await swapped.press(2, 'Подключить Telegram');
+  await swapped.tick(); // последним поставлен опрос сайта
+  assert.equal(last(swapped).children[0].textContent, 'Счетчик на сайте');
+  const shownCodes = page => { const all = n => [n, ...n.children.flatMap(all)]; return all(page.card(2)).filter(n => n.tag === 'code').map(n => n.textContent); };
+  assert.deepEqual(shownCodes(swapped), []);
+  assert.ok(buttons(swapped.card(2)).includes('Показать новый код'));
+  assert.match(swapped.elements.notice.textContent, /Код устарел/);
+  // срок прежний: код остается, сообщения нет
+  const same = setup('#secret', {replies: [{...code('preparing'), telegram:tg('none')}, {...tg('waiting', {expires_at:'1'}), code:'kanal-ok'},
+    {...code('ready', given), telegram:tg('waiting', {expires_at:'1'})}]});
+  await settle();
+  await same.press(2, 'Подключить Telegram');
+  await same.tick();
+  assert.deepEqual(shownCodes(same), ['kanal-ok']);
+  assert.equal(same.elements.notice.textContent, '');
+  // код подтвердился сам: «Проверяем» рядом с «Готово» не остается; осталась запись домена: названа только она
+  const dnsWait = {status:'pending', host:'blog.example.org', checked:true, records:[]};
+  for (const [dnsPart, words] of [[null, /^$/], [dnsWait, /^Проверяем\. Запись домена/]]) {
+    const withDns = (state, extra) => { const data = code(state, extra); return {...data, site:{...data.site, dns:dnsPart}}; };
+    const confirmed = setup('#secret', {replies: [withDns('ready', given), {site:withDns('ready', given).site}, withDns('done')]});
+    await settle();
+    await button(confirmed.card(2), 'Код вставлен, проверить').onclick();
+    assert.match(confirmed.elements.notice.textContent, /^Проверяем\. Код виден/);
+    await confirmed.tick();
+    assert.match(confirmed.elements.notice.textContent, words);
+  }
+  // доступ к WordPress пропал: начинаем с кнопки, установка плагина свернута и раскрывается, если его и правда нет
+  const relost = {...both, site:{code:null, dns:null, wordpress:{status:'pending', again:true, upload_url:'https://example.org/wp-admin/plugin-install.php?tab=upload'}}};
+  const renew = setup('#secret', {replies: [relost, {error:'no_plugin'}, {error:'already_connected'}, {...both, site:wordpress('connected')}]});
+  await settle();
+  const setupBox = () => last(renew).children.find(c => c.tag === 'details');
+  assert.equal(buttons(last(renew))[0], 'Подключить сайт повторно');
+  assert.equal(setupBox().open, false);
+  assert.equal(last(renew).children.some(c => c.tag === 'ol'), false);
+  await button(last(renew), 'Подключить сайт повторно').onclick();
+  assert.equal(setupBox().open, true);
+  assert.match(renew.elements.notice.textContent, /Плагин на сайте не найден/);
+  await button(last(renew), 'Подключить сайт повторно').onclick();
+  assert.equal(last(renew).children[1].textContent, 'Подключено');
+  // встроенный браузер: о Google говорим, только пока он ждет входа
+  for (const [google, more, hidden] of [[step('pending'), {}, false], [step('lost'), {}, false], [gap(['ga4']), {}, false],
+    [step('skipped'), {}, true], [step('connected'), {}, true], [step('missing'), {}, true], [step('off'), {}, true], [step('pending'), {google_available:false}, true]]) {
+    const page = setup('#secret', {replies: [{...status, google, ...more}], agent: 'Mozilla/5.0 Telegram'});
+    await settle();
+    assert.equal(page.elements.inapp.hidden, hidden);
+    assert.ok(buttons(page.card(0)).length);
   }
   console.log('Переходы страницы проверены');
 })().catch(error => { console.error(error); process.exitCode = 1; });

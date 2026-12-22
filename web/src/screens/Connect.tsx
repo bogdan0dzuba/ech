@@ -64,7 +64,7 @@ const STALE_NOTE = "Показываем результат прошлого п�
 function useDiscover(enabled: boolean, cacheKey: string, site: Me["site"]) {
   const api = useApi();
   const [state, setState] = useState<DiscoverState>({ status: "idle" });
-  const started = useRef(false);
+  const started = useRef<string | null>(null);
   const keyRef = useRef(cacheKey);
   keyRef.current = cacheKey;
   const siteRef = useRef(site);
@@ -106,12 +106,20 @@ function useDiscover(enabled: boolean, cacheKey: string, site: Me["site"]) {
     },
     [api],
   );
+  // Ключ сменился (другой сайт или аккаунт): прежний список, предвыбор и поздний ответ к новому не относятся, ищем заново.
   useEffect(() => {
-    if (enabled && !started.current) {
-      started.current = true;
+    if (started.current === null || started.current === cacheKey) return;
+    started.current = null;
+    seq.current++;
+    if (timer.current) clearTimeout(timer.current);
+    setState({ status: "idle" });
+  }, [cacheKey]);
+  useEffect(() => {
+    if (enabled && started.current === null) {
+      started.current = cacheKey;
       run(false);
     }
-  }, [enabled, run]);
+  }, [enabled, cacheKey, run]);
   const retry = useCallback(() => run(true), [run]);
   return { state, retry };
 }
@@ -399,6 +407,8 @@ function ConnectWizard({ notice }: { notice: { ok: boolean; text: string } | nul
   const [wmStatus, setWmStatus] = useState<WebmasterStatus | null>(null);
   const [busy, setBusy] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
+  // Отказ относится к шагу, где он случился: на другом шаге, в том числе после «Назад», его не показываем.
+  useEffect(() => setSaveError(null), [step]);
   const [probe, setProbe] = useStoredProbe(me.site);
   const [probeBusy, setProbeBusy] = useState(false);
   const [probeNote, setProbeNote] = useState<{ host: string; text: string } | null>(null);

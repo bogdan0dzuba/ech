@@ -32,7 +32,7 @@ const adminChunks = readdirSync(dir).filter((x) => x.startsWith("AdminApp-") && 
 if (!adminChunks.length) { console.error("нет отдельного чанка AdminApp-*.js"); process.exit(1); }
 const adminText = adminChunks.map((f) => readFileSync(join(dir, f), "utf8")).join("\n");
 for (const m of keyScreen) if (!adminText.includes(m)) { console.error(`строки «${m}» нет в чанке AdminApp: экран админки потерян или проверка устарела`); process.exit(1); }
-// Белая страница (решение 1328): надпись загрузки стоит раньше стилей, в <head> стилей нет, файл стилей один.
+// Белая страница (решение 1331): надпись загрузки стоит раньше стилей, в <head> стилей нет, файл стилей один.
 const html = readFileSync(join(dir, "../index.html"), "utf8");
 const styles = [...html.matchAll(/<link rel="stylesheet"/g)].map((m) => m.index);
 const note = html.indexOf("Загружаем кабинет");

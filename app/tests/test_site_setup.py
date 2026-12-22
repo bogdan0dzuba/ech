@@ -1561,6 +1561,58 @@ def blog_with(db, world, number=None):
     return cid, uid
 
 
+def moved_counter(db, world, new, hidden=False):
+    """Раунд 8, п. 1: счетчик создали мы, а потом его адрес в Метрике сменили. Плагин подключают уже после этого."""
+    cid, uid = make(db, world)
+    db.add(ClientBlog(client_id=cid, host="blog.client.example", verify_token="t" * 32))
+    db.commit()
+    begin(db, cid, uid)
+    go(db, cid, world)
+    assert world.created == 1 and ss.site_of(db, cid).metrika_counter_id == 70001
+    mine = world.counters.pop()
+    (world.hidden if hidden else world.counters).append({**mine, "site": new, "mirrors": []})
+    wp_access(db, cid, uid, world)
+    world.plugin = dict(EMPTY)
+    db.execute(update(ClientBlog).values(verified_at=now()))
+    db.commit()
+    go(db, cid, world, 2)
+    return cid
+
+
+@pytest.mark.parametrize("new, reason", [("other.example", "other_site"), ("", "site_unknown")])
+def test_our_counter_moved_to_another_site_goes_nowhere(db, world, write_on, new, reason):
+    cid = moved_counter(db, world, new)
+    assert in_blog(db) is None and world.plugin["metrika_id"] == ""
+    assert reasons(db, cid) == [reason]
+    world.counters[0]["site"] = world.host  # адрес вернули: установка продолжается сама
+    go(db, cid, world)
+    assert in_blog(db) == 70001 and world.plugin["metrika_id"] == "70001"
+
+
+def test_our_moved_counter_outside_the_list_goes_nowhere(db, world, write_on):
+    cid = moved_counter(db, world, "other.example", hidden=True)
+    assert in_blog(db) is None and world.plugin["metrika_id"] == "" and reasons(db, cid) == ["site_unknown"]
+
+
+def test_our_new_counter_without_an_address_yet_is_ours(db, world, write_on):
+    """Только что созданного счетчика нет в списке, а в одиночном ответе еще нет адреса: это задержка, а не чужой."""
+    cid = moved_counter(db, world, "", hidden=True)
+    assert in_blog(db) == 70001 and world.plugin["metrika_id"] == "70001" and reasons(db, cid) == []
+
+
+def test_blog_gets_the_working_counter_before_the_first_visit(db, world):
+    """Раунд 8, п. 4: код на главной уже стоит, визитов еще ноль. Блог ждать первого визита не должен."""
+    cid, uid = with_counter(db, world, engine="tilda")
+    world.engine, world.html_meta, world.html_ids, world.visits = "tilda", True, ["555001"], {555001: 0}
+    db.add(ClientBlog(client_id=cid, host="blog.client.example", verify_token="t" * 32, verified_at=now()))
+    db.commit()
+    begin(db, cid, uid)
+    go(db, cid, world)
+    view = ss.view(db, cid)
+    assert in_blog(db) == 555001 and view["steps"]["code"] is True
+    assert view["steps"]["data"] is False and view["status"] == "active"  # «данные идут» только с визитами
+
+
 def in_blog(db):
     db.expire_all()
     return db.scalar(select(ClientBlog.metrika_id))
@@ -3175,6 +3227,14 @@ def test_code_of_another_counter_in_the_file_does_not_stop_ours(db, world):
     ({"index.html": PAGE.decode(), "404.html": PAGE.decode(), "yandex_0123456789abcdef.html": PAGE.decode()}, 1),
     ({"index.html": PAGE.decode(), "parts/menu.html": "<nav></nav>"}, 1),
     ({"index.html": PAGE.decode()}, 1),
+    *(({"index.html": PAGE.decode().replace("<body>", "<body>" + sign), "about.html": PAGE.decode()}, 0)
+      for sign in ("<!-- {{example}} -->", "<script>const a='{%x%}'</script>", "<style>/*<%x%>*/</style>",
+                   "{{ msg }}")),
+    *(({"layout.html": PAGE.decode().replace("<body>", "<body>" + sign), "about.html": PAGE.decode()}, 0)
+      for sign in ("<!-- {{example}} -->", "<!-- {%x%} -->", "<!-- <%x%> -->", "<script>const a='{{x}}'</script>",
+                   "<script>const a='<slot>'</script>")),
+    ({"layout.html": PAGE.decode().replace("<title>", "<title>{{ title }} "), "about.html": PAGE.decode()}, 1),
+    ({"index.html": PAGE.decode().replace("<body>", "<body>{{ content }}")}, 1),
     ({"_layouts/default.html": PAGE.decode().replace("<body>", "<body>{{ content }}"), "promo.html": PAGE.decode()}, 1),
 ])
 def test_separate_pages_are_not_a_template(db, world, files, prs):
@@ -3184,6 +3244,36 @@ def test_separate_pages_are_not_a_template(db, world, files, prs):
     assert codes(db, cid) == (["approve_repo_pr"] if prs else ["install_code"])
     if not prs:
         assert reasons(db, cid) == ["template_unclear"]
+
+
+@pytest.mark.parametrize("counter, tag, title, adds", [
+    (True, True, "Echo AI: счетчик Метрики и код подтверждения", ["counter", "tag"]),
+    (True, False, "Echo AI: счетчик Метрики", ["counter"]),
+    (False, True, "Echo AI: код подтверждения", ["tag"])])
+def test_request_says_what_is_inside(db, world, counter, tag, title, adds):
+    """Раунд 8, п. 13: заголовок, описание и карточка называют только то, что есть в запросе."""
+    cid, uid = repo_site(db, world)
+    if not counter:
+        world.html_ids = ["555001"]
+    if not tag:
+        world.html_meta = True
+    begin(db, cid, uid, [*ALL, "install_repo"])
+    for _ in range(3):  # карточка та же и в проходе, который запрос отправил, и в следующих
+        go(db, cid, world)
+        if world.github.prs:
+            assert ss.setup_of(db, cid).needs[0]["adds"] == adds
+    [pr] = world.github.prs.values()
+    assert pr["title"] == title
+    assert ("код Яндекс Метрики" in pr["body"], "метатег" in pr["body"]) == (counter, tag)
+    assert ("Счетчик Метрики этот запрос не добавляет" in pr["body"]) is not counter
+
+
+def test_words_of_a_replacing_request():
+    both, tag = ss.site_template.block("1", UIN, "a.html"), ss.site_template.block("", UIN, "a.html")
+    assert ss._pr_words(both, tag)[0] == "Echo AI: счетчик Метрики"  # метатег уже стоял
+    assert ss._pr_words(both, ss.site_template.block("2", UIN, "a.html"))[0] == "Echo AI: счетчик Метрики"
+    title, body = ss._pr_words(tag, both)
+    assert title == "Echo AI: обновить код на сайте" and "добавить" not in body
 
 
 @pytest.mark.parametrize("error", ["unavailable", "not_found"])

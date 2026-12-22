@@ -19,7 +19,7 @@ from sqlalchemy.orm import Session
 
 from echo_api import access_invites as invites
 from echo_api import auth_service as svc
-from echo_api import blog, crypto, publish_connection, service_hold, site_setup
+from echo_api import blog, blog_sweep, crypto, publish_connection, service_hold, site_setup
 from echo_api import wp_authorize as wa
 from echo_api import wp_credentials as wpc
 from echo_api import yandex_oauth as y
@@ -255,6 +255,7 @@ def check(body: Secret, db: Session = Depends(get_db), resolver=Depends(blog.get
     if (state.get("dns") or {}).get("status") in ("pending", "wait"):
         publish_connection.check_blog(db, cid, link["created_by"], resolver, blog.get(db, cid),
                                       site_setup.site_of(db, cid))
+        blog_sweep.asked(db, cid, link["created_by"])  # страница обещает: дальше проверим сами
     db.expire_all()
     return {"site": page_state(db, cid), "soon": soon}  # soon: только что проверяли, нового прохода не будет
 

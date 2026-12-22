@@ -3833,6 +3833,8 @@ export interface SiteSetupNeed {
   tag?: boolean;
   /** На главной есть строка yandex-verification без кода: ее заменить, а не ставить вторую. */
   empty_tag?: boolean;
+  /** Что добавляет на сайт запрос в репозиторий: counter, tag. */
+  adds?: string[];
 }
 export interface SiteSetupAction {
   code: string;

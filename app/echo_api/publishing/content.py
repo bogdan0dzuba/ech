@@ -159,8 +159,9 @@ def import_article(db: Session, client_id, item: ImportedArticle, *, now: dateti
     хеш не принимает. Вариант с новым хешем сбрасывает только себя и не принимается, если его канал уже начат."""
     lock_client(db, client_id)
     # блокировка строки запрета до правок строк: тот же порядок, что у включения запрета (запрет, затем строки)
-    restore_guard.new_rows_need_check(db)
     art = db.scalar(select(Article).where(Article.client_id == client_id, Article.slug == item.slug))
+    need_check = restore_guard.new_rows_need_check(db, client_id, item.slug, item.publish_after,
+                                                   art.created_at if art is not None else None)
     if art is None:
         # тот же файл байт в байт под другим slug (файл вышедшей или уходящей статьи переименовали): новая статья
         # вышла бы второй записью с тем же текстом; отказ, решает человек (Issue #619)
@@ -184,11 +185,11 @@ def import_article(db: Session, client_id, item: ImportedArticle, *, now: dateti
         db.add(Publication(client_id=client_id, article_id=art.id, channel="site", mode="auto",
                            idempotency_key=channel_key(client_id, art.id, "site"), status="pending",
                            attempts=0, auto_retries_from_unknown=0, last_reason="", needs_human=False,
-                           alert_pending=False, restore_check=restore_guard.new_rows_need_check(db),
+                           alert_pending=False, restore_check=need_check,
                            created_at=now, updated_at=now))
         audit(db, client_id, "article_imported", role="system", object_id=art.id, now=now, sha=item.content_sha256,
               merge_sha=item.merge_sha)
-        refused = _sync_variants(db, client_id, art, item, now, article_changed=False)
+        refused = _sync_variants(db, client_id, art, item, now, article_changed=False, need_check=need_check)
         return ImportResult("created", art.id, refused_channels=refused)
 
     site = _pub(db, art.id, "site")
@@ -222,7 +223,7 @@ def import_article(db: Session, client_id, item: ImportedArticle, *, now: dateti
         art.withdrawn_at, art.updated_at = None, now
         audit(db, client_id, "article_readmitted", role="system", object_id=art.id, now=now, sha=item.content_sha256,
               merge_sha=item.merge_sha)
-    refused = _sync_variants(db, client_id, art, item, now, article_changed=article_changed)
+    refused = _sync_variants(db, client_id, art, item, now, article_changed=article_changed, need_check=need_check)
     if article_changed:
         return ImportResult("updated", art.id, refused_channels=refused)
     if refused:  # вариант в начатом канале не принят: нужен человек, код выхода 3, как и без снятия
@@ -351,7 +352,7 @@ def _file_removed_published(db: Session, client_id, art, now: datetime) -> Impor
     return ImportResult("refused", art.id, "file_removed_article_published")
 
 
-def _sync_variants(db, client_id, art, item, now, *, article_changed) -> tuple[str, ...]:
+def _sync_variants(db, client_id, art, item, now, *, article_changed, need_check) -> tuple[str, ...]:
     refused = []
     current = {v.channel: v for v in db.scalars(select(ArticleVariant).where(ArticleVariant.article_id == art.id))}
     wanted = {v.channel: v for v in item.variants}
@@ -403,7 +404,7 @@ def _sync_variants(db, client_id, art, item, now, *, article_changed) -> tuple[s
         db.add(Publication(client_id=client_id, article_id=art.id, variant_id=var.id, channel=channel,
                            mode="manual" if channel in MANUAL_CHANNELS else "auto", idempotency_key=channel_key(client_id, art.id, channel), status="pending", attempts=0,
                            auto_retries_from_unknown=0, last_reason="", needs_human=False, alert_pending=False,
-                           restore_check=channel not in MANUAL_CHANNELS and restore_guard.new_rows_need_check(db),
+                           restore_check=channel not in MANUAL_CHANNELS and need_check,
                            created_at=now, updated_at=now))
         audit(db, client_id, "variant_imported", role="system", object_id=var.id, now=now, channel=channel)
     return tuple(sorted(refused))

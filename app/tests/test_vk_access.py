@@ -22,6 +22,7 @@ from echo_api import crypto, deletion_revoke, projects, rewrap, vk_access
 from echo_api.backup_check import check as backup_check
 from echo_api.main import app
 from echo_api.models import (
+    Article,
     AuditLog,
     ChannelAutopost,
     Client,
@@ -516,22 +517,28 @@ def test_text_given_to_person_is_never_followed_by_server_post(web, db, fake, re
         assert (p.id, p.mode, p.status, fake.posts()) == (pid, "manual", "pending", [])
 
 
-def test_ready_announcement_lost_in_restore_goes_to_human(web, db, fake, ready):
-    """База из копии: готовый анонс мог уже уйти, решает человек."""
+@pytest.mark.parametrize("resent", [False, True])
+@pytest.mark.parametrize("own_text", [False, True])
+def test_announcement_lost_in_restore_goes_to_human(web, db, fake, ready, own_text, resent):
+    """База из копии: анонс (готовый или собранный сервером) мог уже уйти, решает человек. resent: после снятия запрета
+    дату сдвинули и статья отправлена на сайт заново (решение 1259)."""
     cid, article, run = ready
     web.put(URL + "/autopost", json={"enabled": False}, headers=H)
-    aid = article(variants=(READY_VARIANT,))
+    aid = article(variants=(READY_VARIANT,) if own_text else ())
     db.execute(update(ChannelAutopost).values(enabled=True))
+    at = now()
+    released = at - timedelta(minutes=1) if resent else at + timedelta(minutes=1)
+    if resent:
+        db.execute(update(Article).values(created_at=at - timedelta(days=1), publish_after=at))
     db.commit()
     site = pub(db, aid, "site")
-    at = now()
     db.execute(update(Publication).where(Publication.id == site.id).values(
         status="published", url="https://kuhni.ru/kak-vybrat/", published_at=at, attempt_started_at=at))
-    db.execute(update(PublisherGuard).values(released_at=at + timedelta(minutes=1)))
+    db.execute(update(PublisherGuard).values(released_at=released))
     if db.get(PublisherGuard, 1) is None:
-        db.add(PublisherGuard(id=1, released_at=at + timedelta(minutes=1)))
+        db.add(PublisherGuard(id=1, released_at=released))
     db.commit()
-    assert crosspost.prepare(db, cid, aid, "vk", now()) == "approved"
+    assert crosspost.prepare(db, cid, aid, "vk", now()) == ("approved" if own_text else "created")
     db.commit()
     p = pub(db, aid, "vk")
     assert (p.mode, p.restore_check) == ("auto", True)

@@ -24,6 +24,13 @@ echo-ctl content-import-ext) после статей клиента загруж
 базы); вручную нужно, если базу восстановили так, что ее oid не поменялся. Снимает запрет только человек в админке.
 `status` печатает и состояние запрета.
 
+`import-release` с переменной окружения ECHO_IMPORT_SOURCE=release|ext (ее ставит echo-ctl; у ext еще
+ECHO_IMPORT_COMMIT_TIME, время коммита ech-content) после полного прохода (код 0 или 3) пишет отметку импорта в базу
+(`content_import_mark`, Issue #622, решение 1259): по ней снятие запрета проверяет повторный импорт, а доставка
+ech-content решает, импортировать ли вершину. Без переменной отметки нет (ручной запуск, проба).
+`import-mark ext`: строка отметки для echo-ctl content-ext-prepare: `content-ext=<sha> ct=<время> missing=<N> rc=<0|3>`
+или `content-ext=нет`.
+
 Очередь «Ждет решения» (Issue #621, решение 150, attention.py) без админки: `attention` печатает счетчики и
 строки очереди (только id, канал, статус, признаки и код причины, без адресов, названий и текстов: вывод идет в
 журнал Actions публичного репозитория); `decide КЛИЕНТ ПУБЛИКАЦИЯ published|not_published|failed [--confirm]` (адрес
@@ -33,6 +40,7 @@ echo-ctl content-import-ext) после статей клиента загруж
 """
 import argparse
 import os
+import re
 import sys
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -55,6 +63,7 @@ def status() -> int:
             Publication.status == "unknown", Publication.attempt_started_at < utcnow() - timedelta(hours=24)))
         st = restore_guard.state(db)
         cnt = restore_guard.counts(db)
+        need = restore_guard.missing_imports(db, st.hold_since, utcnow()) if st.held else []
         n, since, tries = db.execute(select(func.count(), func.min(func.coalesce(Publication.alert_since, Publication.updated_at)),
                                             func.coalesce(func.max(Publication.alert_tries), 0))
                                      .where(Publication.alert_pending.is_(True))).one()
@@ -65,6 +74,8 @@ def status() -> int:
     print("restore_hold %s%s" % ("yes" if st.held else "no",
                                  " reason=%s window_from=%s" % (st.hold_reason, st.window_from.isoformat()
                                                                 if st.window_from else "нет данных") if st.held else ""))
+    if st.held:  # до снятия нужен полный импорт после включения запрета (Issue #622)
+        print("restore_missing_imports %s" % (",".join(need) or "none"))  # ASCII: белый список знаков publisher-status
     print("restore_check %d" % sum(cnt["restore_check"].values()))
     print("alerts_pending %d oldest_age_s %s max_tries %d" % alerts)
     with session_factory()() as db:
@@ -257,10 +268,29 @@ def _print_reports(reports_by_client: dict, dry_run: bool) -> int:
     return 3 if counts["refused"] or counts["capped"] or counts["topics_refused"] else 0
 
 
+def _mark_source(source: str | None) -> tuple[str, int | None]:
+    """Источник отметки импорта: только из окружения echo-ctl и только если он совпал с источником снимка `source`;
+    ('', None): импорт идет как обычно, отметки не будет (ручной запуск; прежний echo-ctl не передает время коммита
+    ech-content, без него доставка не сравнит вершину). ValueError при неверном времени коммита."""
+    if source not in restore_guard.IMPORT_SOURCES or source != os.environ.get("ECHO_IMPORT_SOURCE", ""):
+        return "", None
+    raw = os.environ.get("ECHO_IMPORT_COMMIT_TIME", "")
+    if source == "release":
+        if raw:
+            raise ValueError("ECHO_IMPORT_COMMIT_TIME только у ext")
+        return source, None
+    if not raw:
+        print("import-release: нет ECHO_IMPORT_COMMIT_TIME, отметка импорта в базу не пишется", file=sys.stderr)
+        return "", None
+    if not re.fullmatch(r"[1-9][0-9]{8,10}", raw):
+        raise ValueError("ECHO_IMPORT_COMMIT_TIME: время коммита ech-content в секундах")
+    return source, int(raw)
+
+
 def import_release_cmd(argv) -> int:
     """`import-release <каталог content релиза> --merge-sha SHA [--dry-run]`: все клиенты каталога (сервер, echo-ctl)."""
     from .content import ContentError
-    from .importer import ImportFileError, import_release
+    from .importer import ImportFileError, import_release, unaccepted_articles
 
     ap = argparse.ArgumentParser(prog="python -m echo_api.publishing import-release")
     ap.add_argument("content", type=Path, help="каталог content/ релиза")
@@ -278,13 +308,46 @@ def import_release_cmd(argv) -> int:
     except SystemExit as e:
         return int(e.code or 0)
     try:
+        source, commit_time = _mark_source(args.source)
+    except ValueError as e:
+        print("import-release: %s" % e, file=sys.stderr)
+        return 2
+    if source and not re.fullmatch(r"[0-9a-f]{40}", args.merge_sha):
+        print("import-release: для отметки импорта --merge-sha 40 hex", file=sys.stderr)
+        return 2
+    started = utcnow()  # до чтения файлов: для снятия запрета считается импорт, начатый после его включения
+    try:
         reports = import_release(session_factory(), args.content, merge_sha=args.merge_sha, dry_run=args.dry_run,
-                                 topic_sets=args.topic_sets,
-                                 source=args.source)
+                                 topic_sets=args.topic_sets, source=args.source, now=started)
     except (ContentError, ImportFileError) as e:
         print("import-release: %s" % e, file=sys.stderr)
         return 1
-    return _print_reports(reports, args.dry_run)
+    rc = _print_reports(reports, args.dry_run)
+    if source and not args.dry_run and rc in (0, 3):
+        missing = sum(1 for rs in reports.values() for r in rs if r.status == "skipped" and r.reason == "client_missing")
+        try:
+            with session_factory()() as db, db.begin():
+                restore_guard.record_unaccepted(db, unaccepted_articles(args.content, reports), utcnow())
+                restore_guard.record_import(db, source, sha=args.merge_sha, commit_time=commit_time, missing=missing,
+                                            rc=rc, started_at=started, finished_at=utcnow())
+        except Exception as e:  # noqa: BLE001 - без отметки импорт для запрета и доставки не засчитан: код 1, повтор
+            print("import-release: отметку импорта записать не удалось: %s" % type(e).__name__, file=sys.stderr)
+            return 1
+    return rc
+
+
+def import_mark_cmd(argv) -> int:
+    """`import-mark ext`: отметка последнего импорта ech-content из базы одной строкой (для echo-ctl)."""
+    if argv != ["ext"]:
+        print("python -m echo_api.publishing import-mark ext", file=sys.stderr)
+        return 2
+    with session_factory()() as db:
+        m = restore_guard.imports(db)["ext"]
+    if m is None or m.commit_time is None:
+        print("content-ext=нет")
+    else:
+        print("content-ext=%s ct=%d missing=%d rc=%d" % (m.sha, m.commit_time, m.missing, m.rc))
+    return 0
 
 
 def main(argv=None) -> int:
@@ -299,11 +362,13 @@ def main(argv=None) -> int:
         return restore_hold_cmd(argv[1:])
     if argv and argv[0] == "import-release":
         return import_release_cmd(argv[1:])
+    if argv and argv[0] == "import-mark":
+        return import_mark_cmd(argv[1:])
     if argv == ["attention"]:
         return attention_cmd()
     if argv and argv[0] in ("decide", "retry"):
         return decide_cmd(argv[1:], argv[0])
-    print("python -m echo_api.publishing status|run|import|import-release|restore-hold|attention|decide|retry",
+    print("python -m echo_api.publishing status|run|import|import-release|import-mark|restore-hold|attention|decide|retry",
           file=sys.stderr)
     return 2
 

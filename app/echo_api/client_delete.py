@@ -71,6 +71,7 @@ from echo_api.models import (
     PlatformAuditLog,
     SupportSession,
 )
+from echo_api.publishing import restore_guard
 
 FLAG_ENV = "ECHO_CLIENT_DELETE_APPLY"
 RECIPIENT_ENV = "ECHO_DELETION_AGE_RECIPIENT"
@@ -457,6 +458,7 @@ def apply(db: Session, client_ref: str, *, backup_at: datetime, overdue: bool = 
         text("UPDATE platform_audit_log SET detail = '{}'::jsonb WHERE " + _AUDIT_MATCH), {"cid": str(cid)}).rowcount
     done["deletion_request"] = db.execute(update(DeletionRequest).where(
         (DeletionRequest.client_id == cid) | (DeletionRequest.client_ref == client_ref)).values(note=None)).rowcount
+    restore_guard.forget_client(db, slugs)
     req.status, req.executed_at = "done", at
     client.name = "Клиент удален %s" % at.astimezone(UTC).date().isoformat()
     # читаемое имя (решение 825) не освобождается без следа: другой клиент с тем же сайтом получил бы папку

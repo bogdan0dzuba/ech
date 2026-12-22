@@ -290,12 +290,13 @@ def compose(art: Article, article_url: str, site_url: str, channel: str) -> str:
 
 
 def _maybe_lost(db: Session, art: Article, site: Publication) -> bool:
-    """Базу восстанавливали из копии: анонс статьи, отправленной на сайт до снятия запрета, мог уже уйти, а строка о нем
-    пропала. Смотрим начало отправки, а не дату выхода: ее человек мог проставить и через несколько дней после запрета.
-    Такая строка помечается на сверку (restore_check), дубль без человека не уходит."""
+    """Базу восстанавливали из копии: анонс статьи мог уйти до аварии, а строка о нем пропала. Такая строка помечается на
+    сверку (restore_check), дубль без человека не уходит. Правило то же, что у импорта, и еще одно: сверка сайта отнесла
+    отправку статьи ко времени до снятия запрета (решение 1259). Отправка после снятия пометку не отменяет: блог после
+    сверки отправляет статью заново, а у ручной публикации это нажатие «Вышло»."""
     released = db.scalar(select(PublisherGuard.released_at).where(PublisherGuard.id == 1))
-    return released is not None and art.created_at <= released and (
-        site.attempt_started_at is None or site.attempt_started_at <= released)
+    before = released is not None and site.attempt_started_at is not None and site.attempt_started_at <= released
+    return before or restore_guard.new_rows_need_check(db, art.client_id, art.slug, art.publish_after, art.created_at)
 
 
 # ---------- анонсы в карточке статьи ----------

@@ -302,7 +302,7 @@ printf 'junk ok %s %s\n' "$(date +%s)" "$(publisher_release)" > "$PB_OK"; bad_en
 publisher_release() { printf unknown; }
 mark 60 unknown; bad_enable "и в отметке, и сейчас релиз неизвестен"
 unset -f publisher_release; eval "$(sed -n '/^publisher_release() {/,/^}/p' "$here/echo-ctl")"
-mark 90000; bad_enable "проход старше суток"
+mark 2460; bad_enable "проход старше 40 минут: первый проход таймера дал бы запрет run_gap (Issue #622)"
 mark -3000; bad_enable "время отметки в будущем"
 mark 60 other-release; bad_enable "проход был на другом релизе"
 mark 60 unknown; bad_enable "релиз отметки unknown"

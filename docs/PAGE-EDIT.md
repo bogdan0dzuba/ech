@@ -1,6 +1,6 @@
 # Правка вышедших страниц через репозиторий сайта
 
-Обновлено: 22.12.2026. Решение __PR__, Issue #1359, этап 1 (заголовок и описание). Код: `app/echo_api/page_edit.py` (правила, проход, кабинет), `page_edit_routes.py`, `publishing/page_file.py` (точечная правка шапки), `publishing/page_repo.py` (GitHub), `publishing/github_repo.py` (`merge_own`, общие проверки слияния), `publishing/live_page.py` (`head`), `web/src/screens/PageEdit.tsx`, тексты `web/src/pageEdit.ts`. Миграция 0113. Тесты: `app/tests/test_page_edit.py`, `test_page_file.py`, `web/src/screens/PageEdit.test.tsx`.
+Обновлено: 22.12.2026. Решение 1367, Issue #1359, этап 1 (заголовок и описание). Код: `app/echo_api/page_edit.py` (правила, проход, кабинет), `page_edit_routes.py`, `publishing/page_file.py` (точечная правка шапки), `publishing/page_repo.py` (GitHub), `publishing/github_repo.py` (`merge_own`, общие проверки слияния), `publishing/live_page.py` (`head`), `web/src/screens/PageEdit.tsx`, тексты `web/src/pageEdit.ts`. Миграция 0113. Тесты: `app/tests/test_page_edit.py`, `test_page_file.py`, `web/src/screens/PageEdit.test.tsx`.
 
 ## 1. Зачем
 

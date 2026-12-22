@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { Link } from "react-router-dom";
 import { useApi } from "../../api/context";
 import { ApiRequestError, type Announcement, type ArticleDetail } from "../../api/types";
 import { useMe } from "../../auth/session";
@@ -12,7 +13,8 @@ const nameOf = (channel: string) => CHANNEL[channel] ?? channel;
 /** Состояние анонса. Незнакомое состояние сервера не выдаем за успех. */
 export function announcementBadge(a: Announcement, articleOut: boolean): { tone?: Tone; label: string } {
   switch (a.state) {
-    case "planned": return { tone: "accent", label: articleOut ? "Скоро выйдет" : "Выйдет после статьи" };
+    case "planned": if (a.waits_channel) return { tone: "warn", label: "Ждет канала" };
+      return { tone: "accent", label: articleOut ? "Скоро выйдет" : "Выйдет после статьи" };
     case "declined": return { label: "Не публикуем" };
     case "no_text": return { label: "Не выйдет" };
     case "publishing": return { tone: "accent", label: "Отправляется" };
@@ -72,6 +74,7 @@ function Row({ article, a, onDone, onStale }: { article: ArticleDetail; a: Annou
       <summary>{head}<span className="small muted" style={{ marginLeft: "auto" }}>{open ? "Свернуть" : "Посмотреть"}</span></summary>
       <div className="stack">
         <p style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>{a.body.replaceAll("**", "").replaceAll("{{article_url}}", "[ссылка на статью]")}</p>
+        {a.waits_channel && <p>Канал не принимает посты. <Link to="/connections#telegram">Проверить подключение</Link></p>}
         {a.url && <p><a href={a.url} target="_blank" rel="noopener noreferrer">Открыть пост</a></p>}
         {error && <Banner kind="crit">{error}</Banner>}
         {a.state === "planned" && isOwner(me) && !me.support && (confirm ? (

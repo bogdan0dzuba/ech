@@ -644,6 +644,8 @@ export interface Announcement {
   state: "planned" | "declined" | "no_text" | "publishing" | "published" | "failed" | "unknown";
   body: string | null;
   url: string | null;
+  /** Анонс ждет, пока владелец починит подключение канала. */
+  waits_channel: boolean;
 }
 /** content_sha256: версия из карточки. Сервер отвечает 409 stale_version, если текст успел измениться. */
 /** Блок карточки. table: rows по строкам, header = первая строка заголовок. Адреса ссылок идут в скобках в тексте. */

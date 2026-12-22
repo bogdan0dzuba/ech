@@ -19,14 +19,14 @@ function Ready({ children }: { children: React.ReactNode }) {
   return state.status === "ready" ? <>{children}</> : null;
 }
 
-const planned: Announcement = { channel: "tg", state: "planned", body: "**Заголовок**\n\nТекст анонса.\n\nЧитать статью: {{article_url}}", url: null };
+const planned: Announcement = { channel: "tg", state: "planned", body: "**Заголовок**\n\nТекст анонса.\n\nЧитать статью: {{article_url}}", url: null, waits_channel: false };
 
 function setup(items: Announcement[], { extra = {}, scenario = "connected", promotion, id = "a1" }: { extra?: Partial<Api>; scenario?: string; promotion?: Project["promotion"]; id?: string } = {}) {
   const base = createMockApi(memoryStorage(), `?mock=${scenario}&mock_login=1${promotion ? "&mock_promotion=" + promotion : ""}`);
   let now = items;
   const getArticle = vi.fn(async (a: string) => ({ ...(await base.getArticle(a)), announcements: now }));
   const declineAnnouncement = vi.fn(async (a: string) => {
-    now = [{ channel: "tg", state: "declined", body: null, url: null }];
+    now = [{ channel: "tg", state: "declined", body: null, url: null, waits_channel: false }];
     return getArticle(a);
   });
   const api: Api = { ...base, getArticle, declineAnnouncement, ...extra };
@@ -91,8 +91,17 @@ describe("анонс статьи", () => {
     expect(within(b).queryByRole("button")).toBeNull();
   });
 
+  it("при сломанном подключении не обещает выход и ведет к каналу", async () => {
+    setup([{ ...planned, waits_channel: true }]);
+    const b = await block();
+    expect(within(b).getByText("Ждет канала")).toBeTruthy();
+    expect(b.textContent).not.toMatch(/Выйдет после статьи/);
+    expect(b.querySelector("a")?.getAttribute("href")).toBe("/connections#telegram");
+    expect(within(b).getByRole("button", { name: "Не публиковать анонс" })).toBeTruthy();
+  });
+
   it("называет причину, когда анонса не будет", async () => {
-    setup([{ channel: "tg", state: "no_text", body: null, url: null }]);
+    setup([{ channel: "tg", state: "no_text", body: null, url: null, waits_channel: false }]);
     expect((await block()).textContent).toMatch(/Не выйдет.*мало текста, подходящего для анонса/);
   });
 

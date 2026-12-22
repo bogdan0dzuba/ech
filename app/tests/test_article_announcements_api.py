@@ -11,7 +11,7 @@ from test_articles_api import MERGE, URL, actions, sha
 from test_crosspost import CHAT, World, article
 from test_publisher import T0, consent, pub, variant
 
-from echo_api.models import Article, ArticleVariant, Publication, Site, now
+from echo_api.models import Article, ArticleVariant, Publication, Site, TgChannel, now
 from echo_api.publishing import content, crosspost, restore_guard
 
 
@@ -60,7 +60,8 @@ def test_preview_is_the_text_the_server_will_send(sample, db):
 def test_decline_before_anything_is_queued(sample, db):
     web, client, aid = sample
     card = decline(web, aid).json()
-    assert card["announcements"] == [{"channel": "tg", "state": "declined", "body": None, "url": None}]
+    assert card["announcements"] == [{"channel": "tg", "state": "declined", "body": None, "url": None,
+                                      "waits_channel": False}]
     assert decline(web, aid).status_code == 200  # повтор нажатия
     assert actions(db, client).count("channel_declined") == 1
     assert db.get(Article, aid, populate_existing=True).status == "in_review"  # статья остается
@@ -114,7 +115,8 @@ def test_article_without_suitable_text_says_so(sample, db):
         slug="kitchen", title="Цены", html="<p>2</p>", content_sha256=sha("2"), merge_sha=MERGE,
         meta_description="", body_md="- 1000 руб."), now=T0)
     db.commit()
-    assert shown(web, aid) == [{"channel": "tg", "state": "no_text", "body": None, "url": None}]
+    assert shown(web, aid) == [{"channel": "tg", "state": "no_text", "body": None, "url": None,
+                                      "waits_channel": False}]
     assert decline(web, aid).status_code == 409
 
 
@@ -208,3 +210,15 @@ def test_restore_guard_blocks_nothing_in_the_card(sample, db):
     restore_guard.hold(db, now(), window_from=T0)
     db.commit()
     assert decline(web, aid).status_code == 200
+
+
+def test_broken_channel_is_named_and_decline_still_works(sample, db):
+    web, client, aid = sample
+    db.add(TgChannel(client_id=client.id, chat_id=CHAT, status="active"))
+    db.commit()
+    assert shown(web, aid)[0]["waits_channel"] is False
+    db.execute(update(TgChannel).values(status="needs_action", reason="bot_removed"))
+    db.commit()
+    [a] = shown(web, aid)
+    assert (a["state"], a["waits_channel"]) == ("planned", True)
+    assert decline(web, aid).json()["announcements"][0]["waits_channel"] is False

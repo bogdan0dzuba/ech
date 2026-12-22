@@ -27,6 +27,7 @@ from echo_api.models import (
     Publication,
     PublisherGuard,
     Site,
+    TgChannel,
 )
 
 from . import announce, restore_guard
@@ -307,10 +308,16 @@ def _draft(db: Session, art: Article, channel: str) -> str | None:
         return None
 
 
+def _broken(db: Session, client_id, channel: str) -> bool:
+    """Подключение канала требует починки: разрешение есть, анонс ждет."""
+    return channel == "tg" and db.scalar(select(TgChannel.id).where(
+        TgChannel.client_id == client_id, TgChannel.status == "needs_action")) is not None
+
+
 def for_article(db: Session, art: Article, now: datetime) -> list[dict]:
     """Анонсы статьи для карточки: только каналы, где анонс уже есть, уйдет сам или снят клиентом.
     state: planned (уйдет после выхода статьи), declined, no_text (собрать не из чего), publishing, published, failed,
-    unknown (нужна сверка команды). body: текст с меткой {{article_url}}."""
+    unknown (нужна сверка команды). body: текст с меткой {{article_url}}. waits_channel: анонс ждет починки подключения."""
     out = []
     for channel in CHANNELS:
         pub = _own_row(db, art, channel)
@@ -329,7 +336,8 @@ def for_article(db: Session, art: Article, now: datetime) -> list[dict]:
         else:
             body = None if _logged(db, art, "announce_skipped", channel) else _draft(db, art, channel)
             state = "planned" if body else "no_text"
-        out.append({"channel": channel, "state": state, "body": body, "url": url})
+        out.append({"channel": channel, "state": state, "body": body, "url": url,
+                    "waits_channel": state == "planned" and _broken(db, art.client_id, channel)})
     return out
 
 

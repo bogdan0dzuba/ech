@@ -107,6 +107,8 @@ describe("Главная: пакет и ход работы", () => {
     expect(stopReason({ ...none, connection: { state: "error" as const } })).toBe("no_publish_target");
     expect(stopReason({ ...none, connection: { state: "developer_pending" as const } })).toBe("no_publish_target");
     expect(stopReason({ ...none, connection: { state: "team_pending" as const } })).toBe("tilda_setup_pending");
+    expect(stopReason({ ...none, connection: { state: "error" as const, fix: "blog_dns" } })).toBe("blog_dns");
+    expect(stopReason({ ...none, connection: { state: "team_pending" as const, reason: "blog_address" } })).toBe("blog_address");
     // приемка PR 947 (С1, вторая): раздел сайта без доступа и неработающий публикатор тоже останавливают выпуск
     const manual = stopReason({ ...none, connection: { state: "manual" as const, publisher: "on" as const } });
     expect(manual).toBe("manual_section");

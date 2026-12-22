@@ -108,7 +108,7 @@ export function siteStep(site: SiteSummary, project: Project, me: Me): SiteStep 
       ? { text: "Публикации на паузе", action: { label: "Снять паузу", to: "/settings#publishing" } }
       : { text: who === "team" ? "Публикации приостановила команда Echo AI" : "Публикации приостановил другой владелец сайта", action: inAdmin(me, "clients", "Карточка клиента", card) },
     publish_action_required: () => ({ text: "Некуда публиковать статьи", action: { label: "Подключить сайт", to: BLOG } }),
-    publish_error: () => ({ text: "Сайт не принимает статьи", action: { label: "Исправить", to: BLOG } }),
+    publish_error: () => ({ text: "Подключение блога нужно исправить", action: { label: "Исправить", to: BLOG } }),
     wait_helper: () => ({ text: "Ждем настройку блога на сайте", action: { label: "Что осталось", to: BLOG } }),
     wait_merge: () => ({ text: staff ? "Статья отправлена, ждем сборку на сайте клиента" : "Статья отправлена на ваш сайт и ждет сборки", action: { label: "Открыть статьи", to: "/articles" } }),
     publish_unknown: () => ({ text: "Нет данных о публикации", action: { label: "Проверить", to: BLOG } }),

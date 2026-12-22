@@ -285,6 +285,20 @@ def caa_allows(records):
     return False
 
 
+CAA_KNOWN = ("issue", "issuewild", "iodef", "issuemail", "issuevmc")  # теги, которые понимает Let's Encrypt
+
+
+# чинить нам, а не клиенту (решение 129): запись клиента на месте, а наше имя не готово
+TEAM_PROBLEMS = frozenset({"cname_target_missing", "cname_target_wrong", "target_caa_blocks"})
+
+
+def caa_problems(records):
+    """Что в наборе CAA не даст выпустить сертификат. caa_critical: тег центру незнаком и помечен критическим, тогда он
+    обязан отказать (RFC 8659, раздел 4.1). Кроме 128 Let's Encrypt считает пометкой и 1 (boulder, va/caa.go)."""
+    critical = any(tag not in CAA_KNOWN and flags & (128 | 1) for flags, tag, _value in records)
+    return ({"caa_critical"} if critical else set()) | (set() if caa_allows(records) else {"caa_blocks"})
+
+
 def parent_names(host):
     """host, его родитель и так далее, пока остается не меньше двух меток (домен вида example.ru, не зона ru)."""
     labels = host.split(".")
@@ -333,16 +347,16 @@ def _ownership(host, token, resolver):
 
 
 def _caa_walk(resolver, names):
-    """Первый непустой набор CAA среди names по порядку: (известно, набор найден, набор не разрешает letsencrypt.org).
+    """Первый непустой набор CAA среди names по порядку: (известно, набор найден, его проблемы `caa_problems`).
     Известно False, если на вопрос об очередном имени не ответил ни один резолвер."""
     for name in names:
         got = _answers(resolver.lookup(name, "CAA"))
         if not got:
-            return False, False, False
+            return False, False, set()
         found = [r.value for a in got for r in a.records if r.rtype == "CAA"]
         if found:
-            return True, True, not caa_allows(found)
-    return True, False, False
+            return True, True, caa_problems(found)
+    return True, False, set()
 
 
 def check_dns(host, ip, token, resolver):
@@ -392,12 +406,10 @@ def check_dns(host, ip, token, resolver):
         elif caa_known:
             # у цели набора CAA нет: вопрос идет к родителям имени host (сам host со своим CNAME набора иметь не может)
             caa_known, _found, blocked = _caa_walk(resolver, names[1:])
-            if caa_known and blocked:
-                problems.add("caa_blocks")
+            problems |= blocked
     else:
         caa_known, _found, blocked = _caa_walk(resolver, names)
-        if caa_known and blocked:
-            problems.add("caa_blocks")
+        problems |= blocked
     res.detail["caa_checked"] = caa_known
     if not caa_known and not problems:
         return res  # адрес проверен, CAA нет данных: общий итог «нет данных», а не «все в порядке»

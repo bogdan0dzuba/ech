@@ -14,7 +14,10 @@
    (`github.event_name == 'workflow_dispatch'` без `||`), либо зависит (`needs`, цепочкой) от такого задания и не
    снимает зависимость функциями `always()`, `failure()`, `cancelled()`. С такой функцией зависимость засчитывается, только
    если условие без `||` и отрицаний скобок само требует успеха такого задания: `needs.<задание>.result == 'success'`
-   (решение 1001: выкат не ждет успеха всей цепочки, например сбоя чтения блога).
+   (решение 1001: выкат не ждет успеха всей цепочки, например сбоя чтения блога);
+6. сторонний код в `uses` закреплен: действие только из ACTION_OWNERS и по полному SHA коммита (40 знаков), а не по метке
+   вроде v4, которую владелец действия или взломщик может переставить на другой код. Из своего разрешены только workflow
+   (`./.github/workflows/...`): их проверяет этот же скрипт, а составное действие `./...` могло бы вызвать чужое.
 Запуск: python3 -I scripts/check_workflow_secrets.py [каталог workflow]. Код 0: нарушений нет, 1: есть.
 """
 from __future__ import annotations
@@ -40,6 +43,23 @@ WR_CONDS = (
 DISPATCH_ONLY = re.compile(r"(?<![!\w.])github\.event_name\s*==\s*'workflow_dispatch'")
 STATUS_FN = re.compile(r"\b(always|failure|cancelled)\s*\(", re.IGNORECASE)
 NEED_OK = re.compile(r"(?<![!\w.])needs\s*\.\s*([A-Za-z_][\w-]*)\s*\.\s*result\s*==\s*'success'", re.IGNORECASE)
+
+# п. 6: кто может поставлять действия. Новый владелец это новый внешний код рядом с секретами: только PR полного уровня
+ACTION_OWNERS = {"actions"}
+LOCAL_WORKFLOW = re.compile(r"\./\.github/workflows/[\w-]+\.ya?ml")
+PINNED = re.compile(r"([A-Za-z0-9-]+)/[\w.-]+(?:/[\w./-]+)?@[0-9a-f]{40}")
+
+
+def _uses_error(ref) -> str | None:
+    """Почему ссылка `uses` не закреплена; None, если закреплена или это workflow этого же коммита."""
+    if isinstance(ref, str) and LOCAL_WORKFLOW.fullmatch(ref):
+        return None
+    m = PINNED.fullmatch(ref) if isinstance(ref, str) else None
+    if not m:
+        return "нужен полный SHA коммита (40 знаков), метка в комментарии рядом"
+    if m.group(1).lower() not in ACTION_OWNERS:
+        return f"владелец не из {sorted(ACTION_OWNERS)}"
+    return None
 
 
 def _triggers(doc: dict) -> set[str]:
@@ -144,6 +164,11 @@ def check_workflow(path: Path) -> list[str]:
         if not isinstance(job, dict):
             continue
         where = f"{name}: задание {job_id}"
+        steps = job.get("steps") if isinstance(job.get("steps"), list) else []
+        for ref in [x["uses"] for x in [job, *steps] if isinstance(x, dict) and "uses" in x]:
+            why = _uses_error(ref)
+            if why:
+                errors.append(f"{where}: uses {ref!r}: {why}")
         if job.get("secrets") == "inherit":
             errors.append(f"{where}: secrets: inherit запрещен")
         used = _secret_names({k: v for k, v in job.items() if k != "if"})

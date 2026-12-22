@@ -220,11 +220,11 @@ REPO = Path(__file__).resolve().parent.parent
 
 
 def steps_of(job_text: str) -> dict:
-    """Шаги работы: имя (или uses:) -> текст шага."""
+    """Шаги работы: имя (или uses: без версии, она в ech по SHA, в шаблоне по метке) -> текст шага."""
     out = {}
     for chunk in re.split(r"\n      - ", job_text)[1:]:
         m = re.search(r"(?m)^(?:name|uses): (.+)$", chunk)
-        out[m.group(1).strip()] = chunk
+        out[re.sub(r"^(actions/[\w-]+)@.*$", r"\1", m.group(1).strip())] = chunk
     return out
 
 
@@ -290,17 +290,18 @@ class EchGenerate(unittest.TestCase):
 
     def test_persist_credentials_false_where_key_or_gate(self):
         for name, job in (("generate", self.gen), ("gate", self.gate)):
-            for m in re.finditer(r"uses: actions/checkout@v4\n        with:\n((?:          .+\n)+)", job):
+            self.assertRegex(job, r"uses: actions/checkout@\S+(?: # \S+)?\n        with:\n", name)
+            for m in re.finditer(r"uses: actions/checkout@\S+(?: # \S+)?\n        with:\n((?:          .+\n)+)", job):
                 self.assertIn("persist-credentials: false", m.group(1), name)
         self.assertEqual(self.gen.count("persist-credentials: false"), 1)
         self.assertEqual(self.gate.count("persist-credentials: false"), 1)
 
     def test_steps_differ_from_template_only_by_listed_ones(self):
-        common_uses = {"actions/checkout@v4"}
+        common_uses = {"actions/checkout"}
         self.assertEqual(set(self.gsteps) - set(self.tsteps) - common_uses, self.ECH_ONLY)
         self.assertEqual(set(self.tsteps) - set(self.gsteps) - common_uses, self.TEMPLATE_ONLY)
         self.assertEqual(set(self.psteps) - {"Ветка со статьями"}, set(self.tpsteps) - {"Ветка и PR"})
-        self.assertEqual(set(self.gatesteps) - {"actions/checkout@v4"},
+        self.assertEqual(set(self.gatesteps) - {"actions/checkout"},
                          {self.MAIN, "Проверить ввод", self.GATE, self.CLEAN})
 
     def test_common_steps_identical(self):
@@ -632,7 +633,7 @@ esac
 
     def test_gate_fetches_full_history(self):
         """Без fetch-depth: 0 ветки gen/ не попадают в клон, и невлитая ветка не остановила бы оплачиваемую генерацию."""
-        co = re.search(r"uses: actions/checkout@v4\n        with:\n((?:          .+\n)+)", self.gate).group(1)
+        co = re.search(r"uses: actions/checkout@\S+(?: # \S+)?\n        with:\n((?:          .+\n)+)", self.gate).group(1)
         self.assertIn("fetch-depth: 0", co)
 
     def test_cleanup_deletes_nothing_for_other_prefix(self):

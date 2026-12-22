@@ -1,0 +1,16 @@
+# Обновления действий GitHub Actions: они закреплены по SHA (scripts/check_workflow_secrets.py, п. 6), новый SHA предлагает
+# Dependabot одним PR в месяц. cooldown: версия моложе 14 дней не предлагается, чтобы подмененный выпуск успели отозвать.
+# Обновления npm и Python здесь не заводятся намеренно (очередь PR); уязвимые версии показывает Dependabot alerts
+# (Settings -> Advanced Security, docs/DEPLOY-SECURITY.md, раздел «Настройки GitHub»).
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: monthly
+    cooldown:
+      default-days: 14
+    open-pull-requests-limit: 1
+    groups:
+      actions:
+        patterns: ['*']

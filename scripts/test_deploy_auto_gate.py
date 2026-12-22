@@ -856,7 +856,7 @@ class WorkflowTests(unittest.TestCase):
             self.assertIn("if", s)
         names = [s.get("name") or s.get("uses") for s in b["steps"]]
         # сборка блога после архива релиза: сбой блога не меняет release.tgz
-        self.assertLess(names.index("actions/upload-artifact@v4"), names.index(blog_steps[0]["name"]))
+        self.assertLess(next(i for i, n in enumerate(names) if (n or "").startswith("actions/upload-artifact@")), names.index(blog_steps[0]["name"]))
         d = self.jobs["deploy"]
         self.assertIn("verify", d["needs"])
         self.assertIn("build", d["needs"])

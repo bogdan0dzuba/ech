@@ -83,7 +83,7 @@ jobs:
       go: ${{ github.event_name == 'workflow_dispatch' && 'true' || steps.auto.outputs.go }}
     steps:
       # скрипты выбора, ожидания и гейта берутся из вершины main (github.sha), а не из выкатываемого коммита
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
@@ -156,7 +156,7 @@ jobs:
     outputs:
       ok: ${{ steps.upload.outcome == 'success' }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         continue-on-error: true
         timeout-minutes: 2
         with:
@@ -169,7 +169,7 @@ jobs:
       - name: Текстовые страницы сайта (site/pages) из вершины main
         continue-on-error: true
         timeout-minutes: 1
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           # именно вершина main, а не коммит запуска: повтор старого запуска не вернет прежний текст
           ref: main
@@ -207,7 +207,7 @@ jobs:
         if: ${{ steps.fetch.outcome == 'success' }}
         continue-on-error: true
         timeout-minutes: 2
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: blog-tree
           path: ${{ runner.temp }}/blog
@@ -229,7 +229,7 @@ jobs:
       mtime: ${{ steps.rev.outputs.mtime }}
       blog: ${{ steps.liveup.outcome == 'success' }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           ref: ${{ needs.verify.outputs.sha }}
           persist-credentials: false
@@ -238,7 +238,7 @@ jobs:
           [ "$(git rev-parse HEAD)" = "${{ needs.verify.outputs.sha }}" ] || { echo "::error::получен не тот коммит"; exit 1; }
           echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
           echo "mtime=$(git log -1 --format=%ct)" >> "$GITHUB_OUTPUT"
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version-file: .nvmrc
           cache: npm
@@ -272,7 +272,7 @@ jobs:
           fi
           npm run build
           npm run check:bundle
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with:
           python-version: '3.14'
       - name: API (код и wheelhouse под Python 3.14 для сервера, только wheel, хэши из requirements.lock)
@@ -310,7 +310,7 @@ jobs:
           # Детерминированный архив (порядок, время коммита, владелец 0, gzip -n): одинаковое содержимое дает одинаковый хэш,
           # поэтому куски, уже загруженные на сервер, переживают перезапуск (ops/upload-chunks.sh, Issue 263)
           tar --sort=name --mtime="@$(git log -1 --format=%ct)" --owner=0 --group=0 --numeric-owner -cf - -C release site web api content | gzip -n > release.tgz
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: release
           path: release.tgz
@@ -322,7 +322,7 @@ jobs:
         if: ${{ needs.blog-fetch.outputs.ok == 'true' }}
         continue-on-error: true
         timeout-minutes: 2
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: blog-tree
           path: ${{ runner.temp }}/blog
@@ -331,7 +331,7 @@ jobs:
         if: ${{ steps.blogdl.outcome == 'success' }}
         continue-on-error: true
         timeout-minutes: 2
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           ref: ${{ github.sha }}
           path: tools
@@ -356,7 +356,7 @@ jobs:
         if: ${{ steps.blogbuild.outcome == 'success' }}
         continue-on-error: true
         timeout-minutes: 2
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: site-live
           path: ${{ runner.temp }}/site-live
@@ -392,11 +392,11 @@ jobs:
     steps:
       # Скрипты задания (upload-chunks, check-health, check-api, deploy-recover) из вершины main, а не из выкатываемого
       # коммита (Issue 617): выкатываемый коммит входит в main (задание verify), но может быть старше ее вершины.
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: release
       - name: 'Блог echo-ai.tech: сборка site-live'
@@ -404,7 +404,7 @@ jobs:
         if: ${{ needs.build.outputs.blog == 'true' }}
         continue-on-error: true
         timeout-minutes: 2
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: site-live
           path: ${{ runner.temp }}/site-live
@@ -626,7 +626,7 @@ jobs:
       contents: read
       actions: write
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           ref: main
           persist-credentials: false
@@ -653,7 +653,7 @@ jobs:
       queue: max
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
       - name: SSH

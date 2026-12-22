@@ -43,7 +43,7 @@ jobs:
       REIMPORT: ${{ inputs.reimport || false }}
       PURGE: ${{ inputs.purge || false }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
       - name: Ключ чтения ech-content и вершина main
@@ -120,7 +120,7 @@ jobs:
           fi
           # код 3 этого же коммита уже показан красным запуском: повтор ради нового клиента (missing > 0) снова красным не делаем
           if [[ "$last" == "$TIP" && "$lastrc" == 3 ]]; then echo "seen3=1" >> "$GITHUB_OUTPUT"; else echo "seen3=0" >> "$GITHUB_OUTPUT"; fi
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         if: ${{ steps.mark.outputs.run == '1' }}
         with:
           python-version: '3.14'

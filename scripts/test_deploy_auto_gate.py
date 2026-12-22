@@ -584,18 +584,18 @@ class OpsAppliedTests(unittest.TestCase):
             return {"jobs": self.jobs[int(path.split("/")[5])]}
         return self.base(path)
 
-    def decide(self, sleep=None):
+    def decide(self, sleep=None, stage="verify"):
         with mock.patch.object(g.time, "sleep", sleep or self.slept.append):
             try:
-                return ("true", 0, g.decide(B, A, self.api, REPO, "999", "verify"))
+                return ("true", 0, g.decide(B, A, self.api, REPO, "999", stage))
             except g.Stop as s:
                 return (s.go, s.code, s.msg)
 
     def assertGo(self, res):
         self.assertEqual(res[:2], ("true", 0), res)
 
-    def assertManual(self, part):
-        r = self.decide()
+    def assertManual(self, part, stage="verify"):
+        r = self.decide(stage=stage)
         self.assertEqual(r[:2], ("false", 1), r)
         self.assertIn(part, r[2])
 
@@ -650,6 +650,23 @@ class OpsAppliedTests(unittest.TestCase):
         self.assertManual("не закончилось")
         self.assertEqual(len(self.slept), g.OPS_WAIT_TRIES - 1)
 
+    def test_deploy_stage_never_waits(self):
+        """Ожидание в очереди выката задержало бы ручной откат, а стоп-кран, поставленный за это время, остался бы незамеченным."""
+        running = self.sysupdate(id=33, run_number=33, head_sha=A, status="in_progress", conclusion=None)
+        for self.newer, self.runs in (([running], [self.sysupdate()]), ([], [self.sysupdate(status="queued", conclusion=None)]), ([], [])):
+            self.assertManual("не закончилось", stage="deploy")
+        self.assertEqual(self.slept, [])
+
+    def test_additive_migration_does_not_hide_ops(self):
+        path = VERSIONS + "0200_a.py"
+        self.files.append({"filename": path, "status": "added"})
+        self.base.contents["%s?ref=%s" % (path, B)] = content(ADDITIVE)
+        r = self.decide()
+        self.assertGo(r)
+        self.assertIn("0200_a.py; ops/ уже применены", r[2])
+        self.runs = [self.sysupdate(conclusion="failure")]
+        self.assertManual("не прошло")
+
     def test_unknown_is_manual(self):
         for part in ("commits?path=ops", "sysupdate.yml/runs", "runs/31/jobs"):
             self.fail = part
@@ -660,7 +677,7 @@ class OpsAppliedTests(unittest.TestCase):
         self.assertManual("не удалось узнать")
 
     def test_files_sysupdate_does_not_install_are_manual(self):
-        for name in ("sudoers-echo-deploy", "fix-sudoers.sh", "bootstrap.sh", "launch-setup.sh", "sysupdate-policy", "echo-backup.timer",
+        for name in ("sudoers-echo-deploy", "fix-sudoers.sh", "bootstrap.sh", "launch-setup.sh", "sysupdate-policy", "echo-backup.timer", "echo-api.service",
                      "upload-chunks.sh", "deploy-recover.sh", "check-health.sh", "README.md.sh", "systemd/new.service", "test-x.sh/y", "echo-ctl.bak"):
             self.files[1] = {"filename": "ops/" + name, "status": "modified"}
             self.assertManual("ops/" + name)
@@ -694,8 +711,8 @@ class OpsAppliedTests(unittest.TestCase):
         units = re.search(r"^units=\((.*)\)$", text, re.M)[1].split()
         self.assertEqual(set(units), set(g.OPS_UNITS))
         beside = set(re.search(r'^for f in (.*); do \[\[ -f "\$src/\$f"', text, re.M)[1].split())
-        # политику доверия автоматика не меняет никогда; root-apply.sh исполняется из архива
-        self.assertEqual({"ops/" + f for f in beside - {"sysupdate-policy"}} | {"ops/root-apply.sh"},
+        # политику доверия автоматика не меняет никогда; echo-api.service первым запускает выкат; root-apply.sh исполняется из архива
+        self.assertEqual({"ops/" + f for f in beside - {"sysupdate-policy", "echo-api.service"}} | {"ops/root-apply.sh"},
                          {f for f in g.OPS_APPLIED if "/systemd/" not in f})
         pack = (ROOT / "ops" / "pack-ops.sh").read_text(encoding="utf-8")
         packed = set(re.search(r"^files=\((.*?)\)$", pack, re.M | re.S)[1].split())

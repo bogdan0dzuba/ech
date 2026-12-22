@@ -63,11 +63,12 @@ RELEASE_PATHS = [
 # Что из ops/ sysupdate.yml ставит на сервер сам после слияния (docs/SYSUPDATE.md): изменение этих файлов автовыкат не держит,
 # если последний коммит с правкой ops/ уже успешно применен. Состав сверяет с ops/root-apply.sh scripts/test_deploy_auto_gate.py.
 # Остальное (sudoers, fix-sudoers.sh, bootstrap.sh, launch-setup.sh, политика доверия, скрипты выката) sysupdate.yml не
-# ставит или не должен ставить без человека: по-прежнему ручной выкат.
+# ставит или не должен ставить без человека: по-прежнему ручной выкат. echo-api.service он только кладет: первым с новым
+# файлом запустит API сам выкат, а откат релиза файл не вернет, поэтому и здесь нужен человек.
 OPS_UNITS = ("echo-notify.service", "echo-notify.timer", "echo-token-health.service", "echo-token-health.timer",
              "echo-audit-retention.service", "echo-audit-retention.timer", "echo-publisher.service", "echo-publisher.timer",
              "echo-ai-bots.service", "echo-ai-bots.socket", "echo-watch.service", "echo-watch.timer")
-OPS_APPLIED = {"ops/" + f for f in ("root-apply.sh", "deploy-switch", "echo-ctl", "echo-backup", "echo-watch", "echo-api.service",
+OPS_APPLIED = {"ops/" + f for f in ("root-apply.sh", "deploy-switch", "echo-ctl", "echo-backup", "echo-watch",
                                     "echo-backup.service", "Caddyfile", "echo-sysupdate", "sysupdate_verify.py")
                } | {"ops/systemd/" + f for f in OPS_UNITS}
 # На сервер не попадают вовсе (их нет в архиве ops/pack-ops.sh): тесты, описание и то, что исполняет сам sysupdate.yml в Actions
@@ -75,7 +76,8 @@ OPS_GITHUB_RE = re.compile(r"^ops/(test-[\w-]+\.sh|test_\w+\.py|README\.md|pack-
 SYSUPDATE_WORKFLOW = "sysupdate.yml"
 SYSUPDATE_JOB = "apply"
 SYSUPDATE_STEP = "Применить или проверить на сервере"
-# Применение идет рядом с CI main (медиана 41 с) и может еще не закончиться: ждать столько, дальше решает человек
+# Применение идет рядом с CI main (медиана 41 с) и может еще не закончиться: --stage verify ждет столько, дальше решает
+# человек. --stage deploy не ждет: он держит очередь, в которой стоит и ручной откат, а стоп-кран и откат уже проверил
 OPS_WAIT_TRIES, OPS_WAIT_DELAY = 20, 15.0
 # compare отдает не больше 300 файлов: при 300 и больше список может быть неполным
 MAX_FILES = 300
@@ -246,7 +248,7 @@ def sysupdate_state(api, repo, query):
     return "ok" if steps == [(SYSUPDATE_JOB, "success", "success")] else "bad", run["head_sha"]
 
 
-def ops_not_applied(api, repo, sha):
+def ops_not_applied(api, repo, sha, tries):
     """Почему нельзя считать, что ops/ коммита sha уже стоит на сервере; пустая строка: стоит (docs/SYSUPDATE.md).
 
     Архив ops/ полный, поэтому хватает последнего коммита истории sha, менявшего ops/: его запуск sysupdate.yml от push в
@@ -258,7 +260,7 @@ def ops_not_applied(api, repo, sha):
         if not SHA_RE.match(last):
             raise RuntimeError("неожиданный ответ")
         for query in ("head_sha=%s&" % last, ""):
-            for left in reversed(range(OPS_WAIT_TRIES)):
+            for left in reversed(range(tries)):
                 state, commit = sysupdate_state(api, repo, query)
                 if query and commit not in ("", last):
                     raise RuntimeError("неожиданный ответ")
@@ -274,7 +276,7 @@ def ops_not_applied(api, repo, sha):
     return ""
 
 
-def manual_changes(api, repo, sha, files):
+def manual_changes(api, repo, sha, files, ops_tries=1):
     """(ручные пути с причинами, новые миграции только с добавляющими операциями, примененные ops/) от релиза до sha."""
     manual, additive, ops = {}, [], []
     for f in files:
@@ -301,7 +303,7 @@ def manual_changes(api, repo, sha, files):
         else:
             additive.append(name)
     if ops and not manual:  # при другой ручной причине ждать применения незачем
-        why = ops_not_applied(api, repo, sha)
+        why = ops_not_applied(api, repo, sha, ops_tries)
         if why:
             manual.update((n, why) for n in ops)
     return manual, sorted(additive), sorted(ops)
@@ -336,7 +338,7 @@ def decide(sha, prev, api, repo, own_run, stage):
     # фильтр путей события push; ops/ без путей релиза доставляет sysupdate.yml, выкат его не ждет (решение 932 (3)).
     if not any(is_release_path(n) for n in names):
         raise Stop("false", 0, "с релиза %s не менялся ни один путь релиза: выкатывать нечего" % prev)
-    manual, additive, ops = manual_changes(api, repo, sha, files)
+    manual, additive, ops = manual_changes(api, repo, sha, files, OPS_WAIT_TRIES if stage == "verify" else 1)
     if manual:
         raise Stop("false", 1, "с релиза %s изменены зависимости, alembic.ini, ops/ или миграции не только с добавляющими "
                    "операциями, нужен ручной выкат: %s" % (prev, ", ".join(

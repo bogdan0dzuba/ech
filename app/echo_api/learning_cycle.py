@@ -85,7 +85,7 @@ def view(db: Session, row: PageWatch, trial: dict | None, at: datetime) -> dict:
     if first is not None and last is not None:
         before, after = _numbers(first), _numbers(last)
         # доли хватает: совет не нужен; стоит запрет: новые статьи и так не выходят, экран говорит об этом выше
-        if row.gate_state == "closed" and row.gate_reason == "low" and not holds(row, at):
+        if row.gate_reason == "low" and not holds(row, at):
             if links in ("links_start", "links_wait"):
                 pace = 0  # сначала узнать, помогает ли прием
             else:

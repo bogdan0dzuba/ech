@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import type { ArticleSummary, MetricPeriod } from "../api/types";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import { useApi } from "../api/context";
@@ -6,7 +6,7 @@ import { useMe } from "../auth/session";
 import { briefFilled } from "../brief-fields";
 import { applyPublishConnection, computeSteps, EMAIL_USER_YANDEX_HINT, needsYandexHint, readiness, type BlogLoad, type Readiness, type SetupStep } from "../setup";
 import { badgeOf as connBadge, connectionsSummary, publishKind, serviceViews, useSkipped } from "../connections";
-import { type ArticlesLoad, headline, needFromYou, STEP_LINKS } from "../overview";
+import { type ArticlesLoad, headline, needFromYou, publishNotes, STEP_LINKS } from "../overview";
 import { useLoadable } from "./Connections";
 import { connectErrorText, githubConnectErrorText } from "../errors";
 import { google as googleConn, googleActive, googleAvailable, googleConnectErrorText, googleOffers, googleVisible } from "../google";
@@ -14,11 +14,13 @@ import { githubReturnText, googleReturnText, markGithubChoose, pathWithReturn, r
 import { Badge, Banner, fmtDate, PageHead, Skeleton, useAsync } from "../ui/kit";
 import { needsDecision } from "../ui/status";
 import { isOwner } from "../roles";
-import { launchMode, launchProgress, PERIOD_LABEL, siteHost, spanText } from "../home";
+import { launchMode, launchProgress, PERIOD_LABEL, planSummary, siteHost, spanText } from "../home";
+import { decodeHost } from "../domain";
 import AnalysisSteps from "./AnalysisSteps";
 import FirstDiagnostics from "./FirstDiagnostics";
 import { EmailNudge } from "./EmailNudge";
-import { useBlock } from "./home/block";
+import { BlockError, useBlock } from "./home/block";
+import { nextFact, stopReason } from "./home/packageNow";
 import { AiBlock, PlanBlock } from "./home/PlanAndAi";
 import { PromotionHome, promotionHold } from "./home/PromotionHome";
 import { PackageNow } from "./home/PackageNow";
@@ -105,6 +107,17 @@ function ReadinessRows({ steps, pending }: { steps: SetupStep[]; pending: boolea
   );
 }
 
+/** «Обзор» v10: на первом экране числа и действия, остальное открывается по нажатию. */
+function More({ wrap, children }: { wrap: boolean; children: ReactNode }) {
+  if (!wrap) return <>{children}</>;
+  return (
+    <details className="v10-more" data-testid="home-more">
+      <summary>Ход работы и пакет</summary>
+      <div className="stack-lg">{children}</div>
+    </details>
+  );
+}
+
 export default function Home() {
   const me = useMe();
   // Возврат с подключения Яндекса (?connected=1) или Google (?connected=google) и ошибка ?connect_error=<код> (у Google еще &provider=google).
@@ -148,7 +161,7 @@ export default function Home() {
   if (hold) return (
     <>
       {notice && <Banner kind={notice.ok ? "info" : "crit"}>{notice.text}</Banner>}
-      <PromotionHome key={me.client.id} state={hold} name={siteHost(me.site?.url) || me.client.name} />
+      <PromotionHome key={me.client.id} state={hold} name={decodeHost(siteHost(me.site?.url) ?? "") || me.client.name} />
     </>
   );
   return <ActiveHome notice={notice} />;
@@ -207,7 +220,7 @@ function ActiveHome({ notice }: { notice: { ok: boolean; text: string } | null }
   const mode = launchMode(steps, pending);
   const progress = launchProgress(steps);
   const head = headline(steps, articles, pending);
-  const host = siteHost(me.site?.url);
+  const host = decodeHost(siteHost(me.site?.url) ?? "") || null;
   const support = Boolean(me.support);
   // Google в числах Главной: экран Google есть и Search Console предлагается или уже выдана (иначе тупик «подключите» без кнопки).
   // Режим поддержки чисел Google не видит (решение 110): адреса google_* не запрашиваем вовсе.
@@ -221,6 +234,7 @@ function ActiveHome({ notice }: { notice: { ok: boolean; text: string } | null }
   const [period, setPeriod] = useState<MetricPeriod>("28");
   const [metricRange, setMetricRange] = useState<HomeRange>({ choice: "28", period: "28", range: null });
   const [sourceDates, setSourceDates] = useState<SourceDates | null>(null);
+  const [noNumbers, setNoNumbers] = useState(false);
   const rangeKey = `${metricRange.period}:${metricRange.range ? `${metricRange.range.from}/${metricRange.range.to}` : ""}`;
   const dates = sourceDates?.key === rangeKey ? sourceDates : null;
   const changeMetricRange = (v: HomeRange) => {
@@ -245,9 +259,27 @@ function ActiveHome({ notice }: { notice: { ok: boolean; text: string } | null }
     const n = res.planned.edits_waiting;
     extra.push({ key: "edits", title: `Правки статей ждут вашего согласия: ${n}`, note: "Посмотрите, что изменится на сайте, и согласуйте или отклоните.", link: "/edit", linkText: "Открыть правки" });
   }
-  const needResolved = need !== "loading" && results.status !== "loading" && insights.status !== "loading";
+  // Статьи на согласовании не прячутся в раскрытии: если первым действием стоит другое, они идут отдельной строкой.
+  const inReview = articles.status === "ready" ? articles.data.filter((a) => a.status === "in_review").length : 0;
+  if (canDecide && inReview > 0 && need !== "loading" && need?.kind !== "review") {
+    extra.push({ key: "review", title: `Статьи ждут вашего решения: ${inReview}`, note: "Прочитайте и утвердите или отправьте на правки.", link: "/articles", linkText: "Открыть статьи" });
+  }
+  // План тем без согласования не дает писать статьи: когда согласует клиент (не система, решение 1267), это его действие и оно не прячется в раскрытии.
+  const strategy = useBlock(() => api.getStrategy(), [api], Boolean(me.site) && canDecide);
+  const plan = strategy.status === "ready" ? planSummary(strategy.data) : null;
+  if (plan?.kind === "ok" && !plan.approved && !plan.auto) {
+    // устаревший план согласовать нельзя: сначала владелец собирает его заново
+    if (plan.stale) extra.push({ key: "plan", title: "План тем нужно собрать заново", note: "После сборки изменились данные. Соберите план и согласуйте: пока он не согласован, статьи по нему не пишутся.", link: "/strategy", linkText: "Открыть план" });
+    else if (plan.topics > 0) extra.push({ key: "plan", title: "План тем ждет вашего согласования", note: "Пока план не согласован, статьи по нему не пишутся.", link: "/strategy", linkText: "Согласовать план" });
+  }
+  // Остановка выпуска и ожидание на нашей стороне не прячутся в раскрытии.
+  const pub = useBlock(() => api.getPublishing(), [api], Boolean(me.site) && !support);
+  const stop = stopReason({ siteOff: false, paused: pub.status === "ready" ? pub.data.paused : undefined, connection: pc.status === "ready" ? { state: pc.data.state, publisher: pc.data.publisher } : undefined, reasons: undefined });
+  const stopNote = stop && ["publishing_paused", "publishing_paused_client", "publisher_hold", "publisher_off"].includes(stop) ? nextFact(null, "", stop).note : null;
+  const notes = pending || articles.status === "loading" ? [] : publishNotes(steps, articles);
+  const needResolved = need !== "loading" && results.status !== "loading" && insights.status !== "loading" && !(canDecide && me.site && strategy.status === "loading");
   // выводы или сводка не ответили: нужно ли что-то от клиента, неизвестно (нет данных), «ничего не нужно» не пишем
-  const needFailed = needResolved && (insights.status === "error" || results.status === "error");
+  const needFailed = needResolved && (insights.status === "error" || results.status === "error" || strategy.status === "error");
   const needCount = needResolved && !needFailed ? (need ? 1 : 0) + extra.length : null;
   const summaryLine = (
     <p className="small muted" data-testid="conn-summary">
@@ -311,6 +343,12 @@ function ActiveHome({ notice }: { notice: { ok: boolean; text: string } | null }
   ) : null;
 
   const v10 = Boolean(me.site && !me.client.site_off);
+  const month = res?.planned.month;
+  const freshNow = (
+    <Section title="Сейчас на сайте" aside={<Link className="small" to="/analytics">Числа для анализа в «Аналитике»</Link>}>
+      <FreshNow google={freshGoogle} />
+    </Section>
+  );
   return (
     <>
       {v10 ? <header className="v10-home-head" data-testid="v10-home-head">
@@ -385,7 +423,16 @@ function ActiveHome({ notice }: { notice: { ok: boolean; text: string } | null }
             ))}
           </section>
         )}
-        {v10 && <V10Metrics key={me.client.id} period={metricRange.period} range={metricRange.range} onDates={setSourceDates} google={{ gsc: googleNums, ga4: freshGoogle.ga4 }} support={support} />}
+        {v10 && (stopNote || notes.length > 0) && (
+          <Banner kind="warn"><span data-testid="home-publish-notes">Выпуск статей. {[stopNote, ...notes].filter(Boolean).join(" ")}</span></Banner>
+        )}
+        {v10 && (results.status === "error" || insights.status === "error") && (
+          <BlockError what="не удалось загрузить часть сводки" onRetry={() => { results.retry(); insights.retry(); }} />
+        )}
+        {v10 && pub.status === "error" && <BlockError what="не удалось проверить паузу выпуска" onRetry={pub.retry} />}
+        {v10 && Boolean(me.site) && pc.status === "failed" && steps.find((s) => s.id === "access")?.state !== "skipped" && <BlockError what="не удалось проверить место публикации" onRetry={pc.retry} />}
+        {v10 && strategy.status === "error" && <BlockError what="не удалось проверить согласование плана" onRetry={strategy.retry} />}
+        {v10 && <V10Metrics key={me.client.id} period={metricRange.period} range={metricRange.range} onDates={setSourceDates} onEmpty={setNoNumbers} google={{ gsc: googleNums, ga4: freshGoogle.ga4 }} support={support} />}
         {v10 && insights.status === "ready" && (() => {
           const changes = insights.data.changes.filter((c) => c.trend === "up" || c.trend === "down").slice(0, 2);
           const checks = insights.data.actions.filter((a) => a.kind === "check").slice(0, 1);
@@ -399,6 +446,12 @@ function ActiveHome({ notice }: { notice: { ok: boolean; text: string } | null }
         })()}
         {v10 && <div className="v10-secondary">
           <Section title="Статьи" aside={<Link className="small" to="/published">Все материалы</Link>}>
+            {month && month.due !== null && month.published !== null && month.due > 0 && (
+              <div className="v10-month" data-testid="home-month">
+                <span className="small">В этом месяце вышло {month.published} из {month.due}</span>
+                <span className="v10-month-bar" aria-hidden="true"><span style={{ width: `${Math.min(100, Math.round((month.published / month.due) * 100))}%` }} /></span>
+              </div>
+            )}
             {articles.status === "loading" ? <Skeleton h={14} w="60%" /> : articles.status === "failed" ? <p className="small muted">Не удалось загрузить статьи.</p> :
               recent.length ? (
                 <ul className="hm-list">{recent.map(({ article: a, time }) => (
@@ -409,13 +462,13 @@ function ActiveHome({ notice }: { notice: { ok: boolean; text: string } | null }
           <AiBlock support={support} />
           <V10Health google={{ gsc: googleNums, ga4: freshGoogle.ga4 }} />
         </div>}
+        {v10 && noNumbers && freshNow}
+        <More wrap={v10}>
         {v10 && <p className="small muted" data-testid="home-launch-summary">{head}</p>}
         {!me.site && launchCard}
         {me.site ? (
           <>
-            <Section title="Сейчас на сайте" aside={<Link className="small" to="/analytics">Числа для анализа в «Аналитике»</Link>}>
-              <FreshNow google={freshGoogle} />
-            </Section>
+            {!(v10 && noNumbers) && freshNow}
             {v10 && (metricRange.choice === "7" || metricRange.choice === "custom") && <p className="small muted" data-testid="home-summary-period">Сводка работ ниже за отдельный период: {PERIOD_LABEL[period]}.</p>}
             <Section
               title="Работа и результаты"
@@ -486,6 +539,7 @@ function ActiveHome({ notice }: { notice: { ok: boolean; text: string } | null }
             </div>
           </div>
         )}
+        </More>
       </div>
     </>
   );

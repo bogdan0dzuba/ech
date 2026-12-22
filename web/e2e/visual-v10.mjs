@@ -118,7 +118,7 @@ async function journey(width, height, scenario) {
       await settings.click();
       await sites.waitFor();
       await page.getByRole("button", { name: /Сменить сайт/ }).click();
-      await page.getByRole("menuitemradio", { name: /Второй сайт/ }).click();
+      await page.getByRole("menuitemradio", { name: /second\.example/ }).click();
       await siteOverview("second.example");
       await page.goto(origin + "/connect?step=done&guided=1");
       await page.getByRole("link", { name: "На обзор", exact: true }).click();
@@ -195,12 +195,12 @@ async function journey(width, height, scenario) {
       await page.getByLabel(/Адрес сайта/).fill("second.example");
       await page.getByRole("button", { name: "Создать сайт", exact: true }).click();
       await heading("second.example");
-      await page.locator('[data-launch][data-pending="false"]').first().waitFor();
+      await page.locator('[data-launch][data-pending="false"]').first().waitFor({ state: "attached" });
       assert.match(await project.innerText(), /second\.example/);
       await snap("second");
       assert.equal(await page.locator(".v10-home-head").getByText("ventprom.example").count(), 0);
       await project.click();
-      await page.getByRole("menuitemradio", { name: /ВентПром/ }).click();
+      await page.getByRole("menuitemradio", { name: /ventprom\.example/ }).click();
       await heading("ventprom.example");
       await page.goto(origin + "/admin/overview");
       await heading("ventprom.example");

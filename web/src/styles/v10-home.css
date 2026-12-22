@@ -100,3 +100,8 @@
 .v10-range-form label { display: flex; align-items: center; gap: 6px; font-size: 13px; }
 .v10-range-form input { border: 1px solid var(--line); border-radius: var(--r-sm); background: var(--surface); color: var(--fg); padding: 6px; min-width: 0; }
 .v10-range-form [role="alert"] { flex-basis: 100%; color: var(--crit); }
+.v10-month { display: grid; gap: 6px; margin-bottom: 10px; }
+.v10-month-bar { height: 6px; background: var(--surface-2); border-radius: var(--pill); overflow: hidden; }
+.v10-month-bar span { display: block; height: 100%; background: var(--accent); }
+.v10-more > summary { cursor: pointer; padding: 14px 16px; border: 1px solid var(--line); border-radius: var(--r); background: var(--surface); font-weight: 600; }
+.v10-more > .stack-lg { margin-top: 16px; }

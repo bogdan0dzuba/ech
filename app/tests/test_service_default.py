@@ -10,6 +10,7 @@ from notify_support import HEADERS, client_of
 from sqlalchemy import select, text
 from test_admin_ai_keys import staff_user
 from test_articles_api import add_article
+from test_crosspost import BODY, DESC, World
 from test_publisher import T0, FakeChannel, FakeClock, Platform, Source, imp, make_client, pub, publisher
 from test_service_package import make_pkg, plan_of, publish
 from test_work_access import pay
@@ -324,6 +325,32 @@ def test_card_says_why_sensitive_article_waits(owner, db, ymyl, sensitive):
     log.detail = {**{k: v for k, v in log.detail.items() if k != "ymyl"}, **({"ymyl": ymyl} if ymyl else {})}
     db.commit()
     assert web.get("/api/articles/" + aid).json()["sensitive"] is sensitive
+
+
+@pytest.mark.parametrize("waits", [None, "off", "ymyl"])
+def test_announcement_does_not_overtake_client_decision(db, waits):
+    """Канал подключен и анонсы разрешены (решение 1272): анонс идет только за вышедшей статьей."""
+    w = World(db)
+    client = db.get(Client, w.cid)
+    pkg = make_pkg(db, client, START, apm=30, term=1)
+    pay(db, client)
+    w.allow()
+    item = content.ImportedArticle(slug="kak-vybrat", title="Как выбрать кухню", html="<p>v1</p>", merge_sha="a" * 40,
+                                   content_sha256="b" * 64, meta_description=DESC, body_md=BODY,
+                                   ymyl="финансы" if waits == "ymyl" else "нет")
+    aid = content.import_article(db, w.cid, item, now=T0).article_id
+    if waits == "off":
+        sa.save(db, None, w.cid, db.scalar(select(Site).where(Site.client_id == w.cid)), pkg, False)
+    db.commit()
+    w.run(times=4)
+    assert (w.site.calls, w.tg_platform.calls) == ((1, 1) if waits is None else (0, 0))
+    if waits is None:
+        return
+    art = db.get(Article, aid, populate_existing=True)
+    assert content.approve_article(db, w.cid, aid, art.content_sha256, user_id=None, role="client", now=T0)
+    db.commit()
+    w.run(times=4)
+    assert (w.site.calls, w.tg_platform.calls) == (1, 1)
 
 
 def test_revised_version_waits_for_client(owner, db):

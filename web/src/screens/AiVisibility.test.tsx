@@ -126,6 +126,7 @@ describe("Нейросети: экран", () => {
     const card = await probe("neuro_x без поиска");
     expect(within(screen.getByText("Прошлые замеры: neuro_x без поиска").closest("details") as HTMLElement).getByText("(другие вопросы)")).toBeTruthy();
     expect(within(card).queryByText(/модель/)).toBeNull();
+    expect(within(card).getByText("не спрашивали")).toBeTruthy(); // вопросов о компании не было: это не «нет данных»
     expect(within(card).queryByText(/Замер по прежнему списку вопросов\./)).toBeNull();
     expect(screen.queryByText(/Следующий замер/)).toBeNull();
   });

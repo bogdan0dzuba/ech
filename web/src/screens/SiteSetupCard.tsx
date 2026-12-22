@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { useApi } from "../api/context";
-import type { SiteSetup, SiteSetupAction, SiteSetupOp } from "../api/types";
+import { ApiRequestError, type SiteSetup, type SiteSetupAction, type SiteSetupOp } from "../api/types";
 import { beginConnect } from "../auth/login";
 import { useMe, useSession } from "../auth/session";
 import { CONNECTIONS_PATH } from "../connectReturn";
@@ -33,9 +33,20 @@ export function SiteSetupCard() {
   const known = useRef<string | null>(null);
   const site = me.site ? `${me.client.id}|${me.site.url}|${me.site.engine}|${me.site.metrika_counter_id}` : null;
 
+  const status = useRef<string | null>(null);
+  const passing = useRef(false); // ошибка кнопки «Проверить сейчас» о ходе проверки, а не о том, что не сделано
+  // Ответ чтения, начатого до нажатия, старше ответа на нажатие: его не показываем. Во время нажатия новых чтений нет,
+  // но не дольше WAIT_MS: зависший запрос не должен остановить обновление. acting: когда нажали, 0 значит «не ждем».
+  const acting = useRef(0);
+  const acts = useRef(0);
+  const missed = useRef(false);
+
   const accept = useCallback(
     (data: SiteSetup | null) => {
       if (!alive.current) return;
+      // «Не запущена» или «только что проверяли» рядом с «Готово» спорят. Отказы остальных кнопок остаются.
+      if (passing.current && status.current !== null && data !== null && status.current !== data.status) setError(null);
+      status.current = data?.status ?? null;
       setView({ status: "ready", data });
       // Сервер нашел счетчик или подтвердил сайт: строки «Подключений» выше берут это из /api/me.
       const mark = data ? `${data.values.counter_id}|${data.steps.webmaster}` : null;
@@ -44,13 +55,19 @@ export function SiteSetupCard() {
     },
     [refresh],
   );
-  const load = useCallback(async () => {
+  const read = useCallback(async () => {
+    const mine = acts.current;
     try {
-      accept(await api.getSiteSetup());
+      const fresh = await api.getSiteSetup();
+      if (mine === acts.current) accept(fresh);
     } catch {
       if (alive.current) setView((v) => (v.status === "ready" ? v : { status: "failed" }));
     }
   }, [api, accept]);
+  const load = useCallback(async () => {
+    if (acting.current && Date.now() - acting.current < WAIT_MS) missed.current = true;
+    else await read();
+  }, [read]);
 
   useEffect(() => {
     alive.current = true;
@@ -85,15 +102,23 @@ export function SiteSetupCard() {
   async function act(fn: () => Promise<SiteSetup | null>, done?: string): Promise<boolean> {
     setBusy(true);
     setError(null);
+    acting.current = Date.now();
+    acts.current += 1;
     try {
       accept(await fn());
       if (done) toast(done);
       return true;
     } catch (e) {
+      passing.current = e instanceof ApiRequestError && (e.code === "not_active" || e.code === "rate_limited");
       if (alive.current) setError(setupErrorText(e));
-      await load();
+      await read();
       return false;
     } finally {
+      acting.current = 0;
+      if (missed.current) {
+        missed.current = false;
+        void read();
+      }
       if (alive.current) setBusy(false);
     }
   }
@@ -115,7 +140,10 @@ export function SiteSetupCard() {
   if (!data) return null;
 
   const mark = badge(data);
-  const yandex = () => void beginConnect(api, CONNECTIONS_PATH).catch((e) => setError(setupErrorText(e)));
+  const yandex = () => void beginConnect(api, CONNECTIONS_PATH).catch((e) => {
+    passing.current = false;
+    setError(setupErrorText(e));
+  });
   const start = (add: string[]) => void act(() => api.startSiteSetup(data.offer.version, startActions(data, add)), "Начали: работаем дальше сами").then((ok) => ok && setupChanged("setup"));
   // Согласие и доступ одним нажатием: настройка запущена и продолжится сама, когда Яндекс вернет доступ.
   const connectAndStart = (add: string[]) => void act(() => api.startSiteSetup(data.offer.version, startActions(data, add))).then((ok) => ok && (setupChanged("setup"), yandex()));

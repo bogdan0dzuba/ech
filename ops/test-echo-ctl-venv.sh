@@ -39,7 +39,8 @@ chmod -R go+rX "$work/src"
 
 # процесс того же идентификатора, оставшийся «с прошлого раза»: после сборки он не должен пережить передачу окружения root
 setpriv --reuid="$CONTENT_ID" --regid="$CONTENT_ID" --clear-groups -- sleep 300 & leftover=$!
-(umask 022; build_venv "$work" "$T/venv") || fail "окружение не собралось"
+# umask 000: пакет и venv создают файлы, открытые на запись всем; после передачи root таких остаться не должно
+(umask 000; build_venv "$work" "$T/venv") || fail "окружение не собралось"
 [[ "$("$T/venv/bin/python" -I -c 'import probe; print(probe.VALUE)')" == 7 ]] || fail "пакет из wheel не установлен"
 [[ "$(stat -c '%u:%g' "$T/venv")" == 0:0 ]] || fail "окружение не принадлежит root"
 [[ -z "$(find "$T/venv" ! -uid 0 -print -quit)" ]] || fail "в окружении остались чужие файлы"

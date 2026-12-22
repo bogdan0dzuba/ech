@@ -330,7 +330,7 @@ release_api() {  # печатает каталог api релиза после �
 }
 # B1: каталог релиза пишет echo-deploy, а pip работал бы от root. Поэтому: снимок api релиза в каталог root, проверка снимка
 # (только обычные файлы, wheelhouse только *.whl, в requirements.lock только закрепленные пакеты с хэшами, без опций pip),
-# сборка окружения от пользователя nobody, root только переносит готовый каталог.
+# сборка окружения числовым идентификатором без учетной записи (build_venv, Issue #315), root только переносит готовый каталог.
 snapshot_api() {  # snapshot_api RELEASE_API_DIR DEST
   local api=$1 dest=$2 line n=0
   mkdir -p "$dest"

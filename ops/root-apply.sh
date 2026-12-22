@@ -431,13 +431,14 @@ else
   check_timer echo-notify.timer
   notifymsg="таймер echo-notify включен"
 fi
-# Сторож служб (Issue #628): сбой его включения не останавливает обновление остального, только пишется в итог.
+# Сторож служб (Issue #628): как у остальных таймеров, сбой включения останавливает запуск (иначе следующее обновление
+# приняло бы невключенный таймер за выключенный владельцем и не включило бы его никогда).
 if (( watch_keep_off )); then
   watchmsg="таймер echo-watch выключен владельцем и не тронут"; log "$watchmsg"
-elif systemctl enable --now echo-watch.timer && systemctl is-active --quiet echo-watch.timer; then
-  watchmsg="сторож служб включен"
 else
-  watchmsg="сторож служб НЕ включен (systemctl status echo-watch.timer), нужен агент"; log "ВНИМАНИЕ: $watchmsg"
+  systemctl enable --now echo-watch.timer || fail "не удалось включить echo-watch.timer"
+  check_timer echo-watch.timer
+  watchmsg="сторож служб включен"
 fi
 # Очистка заявок по сроку хранения (Issue #202): включается всегда; автоматика не включает ее повторно, если владелец выключил таймер.
 if (( audit_keep_off )); then

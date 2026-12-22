@@ -9,7 +9,7 @@ from notify_support import HEADERS, TOKEN, post_update, private_msg
 
 from echo_api import admin_routes, alert_channel, alerts, api_errors, main
 from echo_api.database import session_factory
-from echo_api.notify import sender
+from echo_api.notify import sender, team
 
 CHAT = "-1001234567890"
 
@@ -94,6 +94,29 @@ def test_unlink_and_removal_drop_the_cache(admin, db):
     link_team(admin)
     alert_channel.refresh()
     assert admin.delete("/api/admin/telegram-bot", headers=HEADERS).status_code == 200
+    assert alert_channel.read() == ("", "")
+
+
+@pytest.mark.parametrize("action", ["replace", "remove"])
+def test_bot_change_alone_drops_the_cache(admin, db, action):
+    """Без привязанного чата: стирает само действие с ботом, а не отвязка чата."""
+    assert admin.put("/api/admin/telegram-bot", json={"token": TOKEN}, headers=HEADERS).status_code == 200
+    alert_channel.write(TOKEN, CHAT)
+    if action == "replace":
+        reply = admin.put("/api/admin/telegram-bot", json={"token": TOKEN}, headers=HEADERS)
+    else:
+        reply = admin.delete("/api/admin/telegram-bot", headers=HEADERS)
+    assert reply.status_code == 200, reply.text
+    assert alert_channel.read() == ("", "")
+
+
+def test_blocked_team_chat_drops_the_cache_only_after_commit(admin, db):
+    link_team(admin)
+    alert_channel.refresh()
+    with session_factory()() as s:
+        assert team.drop_blocked(s, 555, team.now()) is True
+        assert alert_channel.read() == (TOKEN, "555")  # до фиксации действия файл цел
+        s.commit()
     assert alert_channel.read() == ("", "")
 
 

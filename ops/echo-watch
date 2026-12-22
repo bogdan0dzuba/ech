@@ -5,7 +5,7 @@
 # Токен бота и чат берутся из запасного канала /var/lib/echo/alert-channel.env (пишет echo_api.alert_channel, пока база и
 # ключ целы). Файл принадлежит echo: root читает его только как данные, строгим разбором, и никогда не исполняет. Токен не
 # попадает ни в аргументы процессов (curl получает его через stdin), ни в журнал. В сообщениях только имена служб.
-# Повторы: пока беда держится, не чаще раза в сутки; о той же беде после восстановления не чаще раза в 6 часов.
+# Повторы: пока беда держится, не чаще раза в сутки; после «прошло» та же беда сообщается снова сразу.
 set +x
 set -uo pipefail
 umask 077
@@ -19,8 +19,9 @@ TOKEN_ENV=/etc/echo/token.env
 BACKUP_CONF=/etc/echo/backup.env
 BACKUP_OK=/var/backups/echo/last-ok
 BACKUP_MAX_AGE=129600   # 36 часов, как в scripts/check_backup_status.py
+CONFIRM=540    # база, Caddy, API, таймер: сообщать, если беда держится до следующего планового прохода
+CALM=1800      # «прошло» после получаса порядка: мигающая беда не пишет «прошло» и снова о себе по кругу
 REPEAT=86400
-QUIET=21600
 UNITS="echo-api echo-backup echo-notify echo-token-health echo-audit-retention echo-publisher echo-ai-bots"
 TIMERS="echo-backup echo-notify echo-token-health echo-audit-retention echo-publisher"
 
@@ -41,7 +42,8 @@ send() {  # send ТЕКСТ: код 0, только если Telegram приня
   log "отправлено: $1"
 }
 
-# Состояние одной беды: «плохо_подряд хорошо_подряд сообщено последняя_отправка».
+# Состояние одной беды: «плохо_с хорошо_с сообщено последняя_отправка» (время в секундах, 0 значит «нет»).
+# Подтверждение и восстановление считаются по времени, а не по числу проходов: OnFailure запускает проходы когда угодно часто.
 st_read() {
   bad=0 ok=0 told=0 sent=0
   [[ -f $STATE/$1 ]] && read -r bad ok told sent < "$STATE/$1"
@@ -49,32 +51,42 @@ st_read() {
 }
 st_write() { printf '%s %s %s %s\n' "$bad" "$ok" "$told" "$sent" > "$STATE/$1.tmp" && mv -f "$STATE/$1.tmp" "$STATE/$1"; }
 
-problem() {  # problem КЛЮЧ СКОЛЬКО_РАЗ_ПОДРЯД ТЕКСТ: сообщить, когда беда подтвердилась
-  local key=$1 need=$2 text=$3 bad ok told sent now wait
+problem() {  # problem КЛЮЧ ПОДТВЕРЖДЕНИЕ_СЕКУНД ТЕКСТ: сообщить, когда беда держится не меньше заданного
+  local key=$1 need=$2 text=$3 bad ok told sent now
   st_read "$key"; now=$(date +%s)
-  ok=0; (( bad < 1000 )) && bad=$((bad+1))
-  wait=$QUIET; (( told )) && wait=$REPEAT
-  if (( bad >= need && now - sent >= wait )) && send "Echo AI, сервер: $text"; then told=1; sent=$now; fi
+  ok=0; (( bad > 0 )) || bad=$now
+  if (( now - bad >= need && (told == 0 || now - sent >= REPEAT) )) && send "Echo AI, сервер: $text"; then told=1; sent=$now; fi
   st_write "$key"
 }
-fine() {  # fine КЛЮЧ ТЕКСТ: два хороших прохода подряд после сообщения о беде
-  local key=$1 bad ok told sent
+fine() {  # fine КЛЮЧ ТЕКСТ: «прошло», когда после сообщения о беде порядок держится CALM секунд
+  local key=$1 bad ok told sent now
   [[ -f $STATE/$key ]] || return 0
-  st_read "$key"
-  bad=0; (( ok < 1000 )) && ok=$((ok+1))
-  if (( told && ok >= 2 )) && send "Echo AI, сервер: снова в порядке: $2"; then told=0; fi
+  st_read "$key"; now=$(date +%s)
+  bad=0; (( ok > 0 )) || ok=$now
+  if (( told && now - ok >= CALM )) && send "Echo AI, сервер: прошло: $2"; then told=0; fi
   st_write "$key"
 }
-check() {  # check КЛЮЧ СКОЛЬКО_РАЗ ТЕКСТ_БЕДЫ КОМАНДА...: код 0 команды = порядок
-  local key=$1 need=$2 text=$3; shift 3
-  if "$@"; then fine "$key" "$text"; else problem "$key" "$need" "$text"; fi
+check() {  # check КЛЮЧ ПОДТВЕРЖДЕНИЕ_СЕКУНД ТЕКСТ_БЕДЫ КОМАНДА...: код 0 порядок, 2 пока неясно (ничего не менять), иначе беда
+  local key=$1 need=$2 text=$3 rc=0; shift 3
+  "$@" || rc=$?
+  case $rc in
+    0) fine "$key" "$text" ;;
+    2) ;;
+    *) problem "$key" "$need" "$text" ;;
+  esac
 }
 
 db_ok() { [[ "$(timeout 20 runuser -u postgres -- psql -XAtq -d echo -c 'SELECT 1' 2>/dev/null)" == 1 ]]; }
 caddy_ok() { systemctl is-active --quiet caddy.service; }
 api_ok() { [[ "$(curl -sS -m 10 -o /dev/null -w '%{http_code}' "$API_HEALTH" 2>/dev/null)" == 200 ]]; }
 key_ok() { [[ -s $TOKEN_ENV ]]; }
-unit_ok() { ! systemctl is-failed --quiet "$1"; }
+unit_ok() {  # пока служба снова выполняется, прошлый сбой не снят и новый еще не известен
+  case "$(systemctl show -p ActiveState --value "$1" 2>/dev/null)" in
+    failed) return 1 ;;
+    activating|deactivating|reloading) return 2 ;;
+    *) return 0 ;;
+  esac
+}
 timer_ok() { ! systemctl is-enabled --quiet "$1" 2>/dev/null || systemctl is-active --quiet "$1"; }
 backup_ok() {
   local at=""
@@ -84,13 +96,13 @@ backup_ok() {
 
 run() {
   local u
-  check db 2 "база PostgreSQL не отвечает" db_ok
-  check caddy 2 "Caddy (сайты и HTTPS) не работает" caddy_ok
-  [[ ! -f $API_FLAG ]] || check api 2 "API кабинета не отвечает на /health" api_ok
-  check key 1 "нет файла ключа шифрования token.env" key_ok
-  [[ ! -f $BACKUP_CONF ]] || check backup 1 "нет успешной резервной копии за последние 36 часов" backup_ok
-  for u in $UNITS; do check "unit_$u" 1 "служба $u завершилась со сбоем (journalctl -u $u)" unit_ok "$u.service"; done
-  for u in $TIMERS; do check "timer_$u" 2 "таймер $u включен, но остановлен" timer_ok "$u.timer"; done
+  check db "$CONFIRM" "база PostgreSQL не отвечает" db_ok
+  check caddy "$CONFIRM" "Caddy (сайты и HTTPS) не работает" caddy_ok
+  [[ ! -f $API_FLAG ]] || check api "$CONFIRM" "API кабинета не отвечает на /health" api_ok
+  check key 0 "нет файла ключа шифрования token.env" key_ok
+  [[ ! -f $BACKUP_CONF ]] || check backup 0 "нет успешной резервной копии за последние 36 часов" backup_ok
+  for u in $UNITS; do check "unit_$u" 0 "служба $u завершилась со сбоем (journalctl -u $u)" unit_ok "$u.service"; done
+  for u in $TIMERS; do check "timer_$u" "$CONFIRM" "таймер $u включен, но остановлен" timer_ok "$u.timer"; done
   [[ -f $CHANNEL ]] || log "запасной канал еще не записан (его пишет echo-notify после ввода токена бота и чата в админке)"
 }
 

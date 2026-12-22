@@ -26,7 +26,8 @@ cat > "$T/stubs/systemctl" <<EOF
 args=(); for a in "\$@"; do [[ \$a == --quiet ]] || args+=("\$a"); done
 verb=\${args[0]}; unit=\${args[1]}
 case "\$verb" in
-  is-failed) [[ -e $T/down/failed-\$unit ]] ;;
+  show) u=\${args[\$((\${#args[@]} - 1))]}
+        if [[ -e $T/down/failed-\$u ]]; then echo failed; elif [[ -e $T/down/running-\$u ]]; then echo activating; else echo inactive; fi ;;
   is-enabled) [[ \$unit == *.timer ]] ;;
   is-active) [[ ! -e $T/down/stopped-\$unit ]] ;;
   *) echo "неожиданно: \$*" >> $T/unexpected ;;
@@ -55,7 +56,10 @@ count() { ls "$T/sent" | wc -l; }
 last() { cat "$T/sent/$(ls "$T/sent" | tail -n 1)"; }
 channel() { printf 'TOKEN=%s\nCHAT=-1001234567890\n' "$TOKEN" > "$T/channel.env"; }
 reset() { rm -rf "$T/state" "$T/down" "$T/sent"; mkdir -p "$T/state" "$T/down" "$T/sent"; : > "$T/curl.args"; channel; }
-age() { local f=$T/state/$1 a b c d; read -r a b c d < "$f"; echo "$a $b $c $((d - $2))" > "$f"; }   # отодвинуть время отправки
+age() {  # age КЛЮЧ СЕКУНДЫ: будто все, что записано о беде, случилось раньше
+  local f=$T/state/$1 a b c d; read -r a b c d < "$f"
+  (( a == 0 )) || a=$((a - $2)); (( b == 0 )) || b=$((b - $2)); (( d == 0 )) || d=$((d - $2)); echo "$a $b $c $d" > "$f"
+}
 echo 'TOKEN_ENC_KEY=x' > "$T/token.env"; : > "$T/api-enabled"; : > "$T/backup.env"
 echo "$(date +%s) db=x" > "$T/last-ok"
 
@@ -63,24 +67,22 @@ echo "== все в порядке: тишина"
 reset; run; run
 chk '[[ $(count) == 0 ]]' "сообщений нет"
 
-echo "== база закрыта: сообщение уходит без базы, после двух проходов подряд"
-reset; : > "$T/down/db"; run
-chk '[[ $(count) == 0 ]]' "один сбой еще не сообщается"
-run
-chk '[[ $(count) == 1 ]] && last | grep -q "база PostgreSQL не отвечает" && last | grep -q "chat_id=-1001234567890"' "второй проход: сообщение в чат команды"
+echo "== база закрыта: сообщение уходит без базы, когда беда держится"
+reset; : > "$T/down/db"; run; run; run
+chk '[[ $(count) == 0 ]]' "частые проходы за секунды не подтверждают беду"
+age db 600; run
+chk '[[ $(count) == 1 ]] && last | grep -q "база PostgreSQL не отвечает" && last | grep -q "chat_id=-1001234567890"' "держится 10 минут: сообщение в чат команды"
 chk 'last | grep -q "bot$TOKEN/sendMessage" && ! grep -q "$TOKEN" "$T/curl.args" && ! grep -q "$TOKEN" "$T/out"' "токен только в stdin curl"
 run; run
 chk '[[ $(count) == 1 ]]' "пока беда держится, повтора нет"
 age db 90000; run
 chk '[[ $(count) == 2 ]]' "через сутки напоминание"
-rm "$T/down/db"; run
-chk '[[ $(count) == 2 ]]' "один хороший проход еще не восстановление"
-run
-chk '[[ $(count) == 3 ]] && last | grep -q "снова в порядке: база"' "два хороших прохода: снова в порядке"
-: > "$T/down/db"; run; run
-chk '[[ $(count) == 3 ]]' "сразу после восстановления тот же сбой не пишет чаще раза в 6 часов"
-age db 30000; run
-chk '[[ $(count) == 4 ]]' "после 6 часов пишет снова"
+rm "$T/down/db"; run; run
+chk '[[ $(count) == 2 ]]' "короткий порядок еще не «прошло»"
+age db 2000; run
+chk '[[ $(count) == 3 ]] && last | grep -q "прошло: база"' "полчаса порядка: прошло"
+: > "$T/down/db"; run; age db 600; run
+chk '[[ $(count) == 4 ]] && last | grep -q "база PostgreSQL не отвечает"' "после «прошло» новый сбой сообщается, без тихих часов"
 
 echo "== упавшие суточные службы: сразу, одним проходом"
 reset; : > "$T/down/failed-echo-token-health.service"; run
@@ -89,12 +91,16 @@ chk '[[ $(count) == 1 ]] && last | grep -q "служба echo-token-health за�
 chk '[[ $(count) == 2 ]] && last | grep -q "служба echo-notify завершилась со сбоем"' "echo-notify"
 run
 chk '[[ $(count) == 2 ]]' "без повторов"
+rm "$T/down/failed-echo-token-health.service"; : > "$T/down/running-echo-token-health.service"; run; age unit_echo-token-health 4000; run
+chk '[[ $(count) == 2 ]]' "пока упавшая служба снова выполняется, «прошло» не пишется"
+rm "$T/down/running-echo-token-health.service"; run; age unit_echo-token-health 4000; run
+chk '[[ $(count) == 3 ]] && last | grep -q "прошло: служба echo-token-health"' "успешный запуск и полчаса порядка: прошло"
 
 echo "== API, остановленный таймер, ключ, копия"
-reset; : > "$T/down/api"; : > "$T/down/stopped-echo-notify.timer"; run; run
+reset; : > "$T/down/api"; : > "$T/down/stopped-echo-notify.timer"; run; age api 600; age timer_echo-notify 600; run
 chk '[[ $(count) == 2 ]] && grep -rq "API кабинета не отвечает" "$T/sent" && grep -rq "таймер echo-notify включен, но остановлен" "$T/sent"' "API и таймер"
-reset; rm "$T/api-enabled"; : > "$T/down/api"; run; run
-chk '[[ $(count) == 0 ]]' "API выключен намеренно (нет api-enabled): тишина"
+reset; rm "$T/api-enabled"; : > "$T/down/api"; run
+chk '[[ $(count) == 0 && ! -e $T/state/api ]]' "API выключен намеренно (нет api-enabled): не проверяется"
 : > "$T/api-enabled"
 reset; : > "$T/token.env"; run
 chk '[[ $(count) == 1 ]] && last | grep -q "token.env"' "пустой файл ключа"

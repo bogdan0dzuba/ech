@@ -480,8 +480,9 @@ def main() -> int:
         return rc
     # запасной канал оповещений команде на случай потери базы или ключа (Issue #628); свой сбой сводки не останавливает
     try:
-        if alert_channel.refresh() == "saved":
-            counts["alert_channel_saved"] += 1
+        state = alert_channel.refresh()
+        if state in ("saved", "invalid"):
+            counts["alert_channel_" + state] += 1
     except Exception as e:  # noqa: BLE001 - только тип, без текста
         print("запасной канал оповещений: ошибка %s" % type(e).__name__, file=sys.stderr)
         counts["alert_channel_error"] += 1

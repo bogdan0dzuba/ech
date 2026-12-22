@@ -1,6 +1,7 @@
 # Сводки клиентам в Telegram (решение 51, app/echo_api/notify/sender.py). Запускает таймер echo-notify.timer раз в 5 минут.
 # Окружение и окружение python как у echo-api.service: те же файлы, тот же выбор venv по хэшу requirements.lock.
-# Токен бота уведомлений лежит в базе зашифрованным (админка, решение 48), отдельного файла с ним нет.
+# Токен бота уведомлений лежит в базе зашифрованным (админка, решение 48); его копию для оповещений без базы этот запуск
+# кладет в /var/lib/echo/alert-channel.env (0600, echo_api.alert_channel, Issue #628).
 # Второй одновременный запуск выходит сразу (pg_try_advisory_lock(97, 0)).
 [Unit]
 Description=Echo AI: сводки клиентам в Telegram

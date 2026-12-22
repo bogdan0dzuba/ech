@@ -13,6 +13,8 @@ import re
 import tempfile
 from typing import Optional
 
+from sqlalchemy import event
+
 from echo_api.telegram_publisher import TOKEN_RE
 
 DEFAULT_PATH = "/var/lib/echo/alert-channel.env"
@@ -54,6 +56,11 @@ def write(token: str, chat: str) -> bool:
     return True
 
 
+def forget_after_commit(db) -> None:
+    """Стереть после фиксации действия кабинета: до нее echo-notify еще видит прежние значения и записал бы их снова."""
+    event.listen(db, "after_commit", lambda _session: forget(), once=True)
+
+
 def forget() -> None:
     try:
         os.unlink(path())
@@ -64,7 +71,8 @@ def forget() -> None:
 
 
 def refresh(factory=None) -> Optional[str]:
-    """Обновить файл из кабинета. "saved", "same", "no_bot", "no_chat". Сбой базы или ключа: исключение, файл цел."""
+    """Обновить файл из кабинета. "saved", "same", "no_bot", "no_chat", "invalid". Сбой базы или ключа: исключение,
+    файл цел."""
     from echo_api.database import session_factory
     from echo_api.notify import bot, team
 
@@ -77,4 +85,6 @@ def refresh(factory=None) -> Optional[str]:
     chat = str(linked) if linked is not None else (os.getenv("TELEGRAM_ALERT_CHAT_ID") or "").strip()
     if not chat:
         return "no_chat"
+    if not TOKEN_RE.fullmatch(token) or not _CHAT_RE.fullmatch(chat):
+        return "invalid"
     return "saved" if write(token, chat) else "same"

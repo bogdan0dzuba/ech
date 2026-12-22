@@ -46,13 +46,14 @@ from author_claim import work_digest
 from author_ledger import LedgerError, periods
 from author_state import SCHEMA, State, StateError, git, push, stamp
 from check_public_content import PUBLIC_CLIENTS
-from router_budget import Budget, BudgetError, GuardedRouter, MODELS
+from router_budget import LOW_REASONING, Budget, BudgetError, GuardedRouter, MODELS
 
 ca, cts = ga.ca, at.cts
 
 ADMISSION_URL = "https://api.echo-ai.tech/api/author/admission"
 AUDIENCE = "echo-author-admission"
 ATTEMPTS = ga.REQUESTS_PER_ARTICLE  # запрос и один повтор только при HTTP 429 (router_budget)
+AUTHOR_MAX_TOKENS = 12288  # статья около 3000, остальное рассуждение: в испытании 8192 дважды оборвали ответ
 MAX_REVISIONS = 2  # доработок на статью (решение 1235)
 MAX_BAD = 2  # столько негодных ответов одной роли на один и тот же вход
 MAX_REFUSED = 6  # отказов роутера 4xx на одну работу
@@ -323,6 +324,7 @@ class Call:
     messages: list
     max_tokens: int
     temperature: float
+    reasoning: dict | None = None
 
 
 @dataclass
@@ -356,7 +358,7 @@ def next_article_move(work: dict, inp: Input, topic: ga.Topic, cfg: dict, evalua
     if stop:
         return stop
     first = ga.messages_for(inp.brief, topic, cfg)
-    call = Call("author", first, ga.MAX_TOKENS, 0.5)
+    call = Call("author", first, AUTHOR_MAX_TOKENS, 0.5, LOW_REASONING)
     raw, article, findings, review, revisions, bad = None, None, [], None, 0, 0
     for step in answers(work, "author", "revision", "editor"):
         good = step["finish"] == "stop"
@@ -401,7 +403,8 @@ def next_article_move(work: dict, inp: Input, topic: ga.Topic, cfg: dict, evalua
             return Done(reason="editor_blocked:" + codes)
         if revisions >= MAX_REVISIONS:
             return Done(reason=("editor:" if review else "rule:") + codes)
-        call = Call("revision", ae.revision_messages(inp.brief, topic, cfg, raw, review, findings), ga.MAX_TOKENS, 0.3)
+        call = Call("revision", ae.revision_messages(inp.brief, topic, cfg, raw, review, findings), AUTHOR_MAX_TOKENS,
+                    0.3, LOW_REASONING)
     return call
 
 
@@ -639,6 +642,8 @@ class Cycle:
                                sleep=self.sleep, deadline=self.deadline)
         payload = {"model": role.model, "messages": call.messages, "max_tokens": call.max_tokens,
                    "temperature": call.temperature}
+        if call.reasoning:
+            payload["reasoning"] = call.reasoning
         error = None
         try:
             resp = router.chat(payload, f"{work['id'][:12]}-{n}")

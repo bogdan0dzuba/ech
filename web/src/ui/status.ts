@@ -60,8 +60,13 @@ export function articleBadge(status: ArticleStatus, target: PublishTarget | null
   return publishBlocked(status, target) ? { label: "Ждет доступа к сайту", tone: "warn" } : ARTICLE_STATUS[status];
 }
 
+/** Сайт на адресе платформы (client.tilda.ws, name.github.io): своего домена нет, блог на поддомене подключить нельзя (№1206). */
+export const noSubdomain = (target: PublishTarget, siteUrl?: string | null): boolean => target.kind === "blog" && target.reason === "no_access" && Boolean(siteUrl && platformOf(siteUrl));
+export const NO_SUBDOMAIN_NOTE = "Блог не подключен: у сайта нет своего домена, поэтому поддомен для статей завести нельзя. Способы для такого сайта на экране «Подключение блога».";
+
 /** Почему статья не выйдет и что сделать. Без обещаний сверх известного: пауза и другие условия публикатора здесь не видны. */
-export function publishBlockText(target: PublishTarget): string {
+export function publishBlockText(target: PublishTarget, siteUrl?: string | null): string {
+  if (noSubdomain(target, siteUrl)) return `Статья готова, но не выйдет. ${NO_SUBDOMAIN_NOTE}`;
   if (target.kind === "tilda") {
     if (target.reason === "server_pending") return "Подключение к блогу на Тильде мы еще настраиваем. От вас ничего не нужно, ставить статью самим не надо: она выйдет, когда мы закончим настройку.";
     if (target.reason === "place_conflict") return "Статья готова, но не выйдет: вы ответили, что статьи выходят не в разделе вашего сайта, а подключение к блогу на Тильде включено. Мы ждем: поменяйте ответ на «В разделе моего сайта» на экране «Подключение блога» (раздел «Другие способы и настройки») или напишите нам, и мы отключим Тильду.";

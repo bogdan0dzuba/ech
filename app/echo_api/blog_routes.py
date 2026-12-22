@@ -51,6 +51,7 @@ def _refuse_on_path(site) -> None:
 def put_blog(body: BlogBody, cur: Current = Depends(owner), db: Session = Depends(get_db)):
     site = _site(db, cur.client.id)
     if site is not None and body.place:
+        repo_access.hold_place(db, cur.client.id, cur.user.id)
         db.refresh(site, with_for_update=True)  # порядок блокировок как у PUT /api/site/blog-place: сайт, затем блог
     if site is not None and body.place and site.blog_place != "none":
         # ответ и блог сохраняются вместе: отказ (имя занято, чужой домен) прежний ответ не меняет

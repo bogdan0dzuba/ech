@@ -3,7 +3,7 @@
 // важнее любого подключения по желанию. Блок «Нужно от вас» по решению 134 (docs/SERVICE-CABINET.md): одно действие, только когда оно нужно.
 import type { ArticleSummary } from "./api/types";
 import { type ReadinessTrack, type SetupStep, TRACK } from "./setup";
-import { formatPending, needsDecision, publishBlocked, publishBlockLink, publishBlockText, releaseStatus, serverPending } from "./ui/status";
+import { formatPending, needsDecision, NO_SUBDOMAIN_NOTE, noSubdomain, publishBlocked, publishBlockLink, publishBlockText, releaseStatus, serverPending } from "./ui/status";
 
 /** Ответ сервера со списком статей: loading и failed = нет данных о статьях. */
 export type ArticlesLoad = { status: "loading" } | { status: "failed" } | { status: "ready"; data: ArticleSummary[] };
@@ -58,8 +58,9 @@ export interface Need {
 }
 
 /** Почему статьи не выходят, коротко: подробно и с кнопкой на странице статьи. */
-function blockedNote(a: ArticleSummary): string {
+function blockedNote(a: ArticleSummary, siteUrl?: string | null): string {
   const t = a.publish_target;
+  if (t && noSubdomain(t, siteUrl)) return NO_SUBDOMAIN_NOTE;
   if (t?.kind === "tilda" && t.reason !== null) return publishBlockText(t); // у Тильды конфликт и «нужно внимание» значат другое (решение 813)
   if (t?.reason === "place_conflict") return t.kind === "repo" ? "Ответ «на поддомене» спорит с подключенным блогом на GitHub: отключите его или поменяйте ответ на экране «Подключение блога». До этого статьи ждут." : "Ответ «в разделе сайта» спорит с включенным блогом на поддомене: выключите блог или поменяйте ответ. До этого статьи ждут.";
   if (t?.reason === "engine_unknown" || t?.reason === "engine_changed") return "Не совпадает движок сайта и доступ: проверьте шаг «Сайт».";
@@ -74,7 +75,8 @@ function blockedNote(a: ArticleSummary): string {
   return "Нет доступа к сайту. Выдайте доступ WordPress, и статьи встанут в очередь публикации.";
 }
 
-function blockedLinkText(t: ArticleSummary["publish_target"]): string {
+function blockedLinkText(t: ArticleSummary["publish_target"], siteUrl?: string | null): string {
+  if (t && noSubdomain(t, siteUrl)) return "Открыть «Подключение блога»";
   if (t?.kind === "tilda" && t.reason === "needs_attention") return "Открыть «Подключение блога»";
   if (t?.reason === "place_conflict") return "Открыть «Подключение блога»";
   if (t?.reason === "engine_unknown" || t?.reason === "engine_changed") return "Открыть шаг «Сайт»";
@@ -99,7 +101,7 @@ const isSkippedPublishing = (s: SetupStep) => s.id === "access" && s.state === "
  * null: от клиента ничего не нужно. Пока идут ответы (статьи, бриф, доступ или блог: pending), после известных «нужно действие»
  * и «не сделано» решения не принимаем (loading): шапка в это время пишет «Загружаем…», блок не должен ее опережать.
  */
-export function needFromYou(steps: SetupStep[], articles: ArticlesLoad, pending: boolean, canDecide = true): Need | null | "loading" {
+export function needFromYou(steps: SetupStep[], articles: ArticlesLoad, pending: boolean, canDecide = true, siteUrl?: string | null): Need | null | "loading" {
   const blocked = blockedArticles(articles);
   if (blocked.length > 0) {
     const first = blocked[0];
@@ -107,9 +109,9 @@ export function needFromYou(steps: SetupStep[], articles: ArticlesLoad, pending:
     return {
       kind: "blocked",
       title: `${n} ${plural(n, "готовая статья не выйдет", "готовые статьи не выйдут", "готовых статей не выйдут")}`,
-      note: blockedNote(first),
+      note: blockedNote(first, siteUrl),
       link: first.publish_target ? publishBlockLink(first.publish_target) : "/connect?step=access",
-      linkText: blockedLinkText(first.publish_target),
+      linkText: blockedLinkText(first.publish_target, siteUrl),
     };
   }
   const step = (s: SetupStep | undefined): Need | null =>

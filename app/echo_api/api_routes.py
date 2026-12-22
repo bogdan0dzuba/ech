@@ -332,6 +332,7 @@ def discover(
         raise
     except (y.OAuthError, crypto.CryptoError):
         return JSONResponse({"error": "reconnect_needed"}, status_code=409)
+    before = wm.snapshot(_site(db, cur.client.id))
     if not connections.allow_discover(db, cur.client.id):  # слот занимает только запрос, дошедший до Яндекса
         return JSONResponse(
             {"error": "rate_limited"}, status_code=429, headers={"Retry-After": str(connections.DISCOVER_INTERVAL)}
@@ -355,6 +356,8 @@ def discover(
     if conn.status == "revoked":  # «Отключить» нажато, пока шел запрос: результат по отозванному токену не отдаем
         return JSONResponse({"error": "not_connected"}, status_code=409)
     site = _site(db, cur.client.id)
+    if site is not None and before is not None and conn.access_token_enc == used:  # список того же доступа
+        wm.note_unverified(db, site, webmaster["items"], before)
     wanted = host_of(site.url) if site else ""
     url = site.url if site else None
     # fits: единое правило resource_match (домен или зеркало счетчика, номер в коде главной по последней пробе);
@@ -646,6 +649,7 @@ def put_blog_place(body: BlogPlaceBody, cur: Current = Depends(owner), db: Sessi
     правило, какой канал действует при каком ответе, одно: publishing/live.py, place_conflict. place=null убирает ответ
     (№1206) и начатый неподтвержденный блог, кроме работающего блога на поддомене (409 blog_active);
     422 bad_blog_url, blog_url_other_site (адрес раздела на другом сайте), blog_url_needed."""
+    repo_access.hold_place(db, cur.client.id, cur.user.id)
     site = db.scalar(
         select(Site).where(Site.client_id == cur.client.id).with_for_update().execution_options(populate_existing=True)
     )

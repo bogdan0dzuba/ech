@@ -379,6 +379,12 @@ function ConnectWizard({ notice }: { notice: { ok: boolean; text: string } | nul
   const ya = yandex(me);
   const yaOk = ya?.status === "connected";
   const { state: disc, retry } = useDiscover(Boolean(me.site) && yaOk && (step === "metrika" || step === "webmaster"), `${me.client.id}|${ya?.updated_at ?? ""}|${me.site?.url ?? ""}`, me.site);
+  // Список Яндекса опроверг права на выбранный сайт: сервер это уже записал, перечитываем me, чтобы полоса шагов и
+  // «Подключения» сказали то же самое (№1206). Один раз на ответ: если сервер другого мнения, по кругу не ходим.
+  const refuted = disc.status === "ready" && disc.staleNote === null && (me.site?.webmaster_rights ?? "ok") === "ok" && disc.data.webmaster.items.some((h) => h.id === me.site?.webmaster_host_id && !h.verified);
+  useEffect(() => {
+    if (refuted) void refreshQuiet().catch(() => undefined);
+  }, [refuted, refreshQuiet]);
   const googleDiscover = useGoogleDiscover(Boolean(me.site) && showGoogle && step === "google" && google(me)?.status === "connected", me.site ? hostOf(me.site.url) : null);
 
   const [url, setUrl] = useState(me.site?.url ?? "");

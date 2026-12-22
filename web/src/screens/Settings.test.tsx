@@ -35,6 +35,7 @@ async function show(me: Me, path = "/settings", over: Record<string, unknown> = 
   const api = {
     me: vi.fn().mockResolvedValue(me),
     listProjects: vi.fn().mockResolvedValue({ projects: [], current: me.client.id, limit: 10 }),
+    sitesOverview: vi.fn().mockResolvedValue([]),
     authMethods: vi.fn().mockResolvedValue({ yandex: true, email: true }),
     getPackage: vi.fn().mockResolvedValue({ package: null, ends_on: null, months: [], totals: null, after_term: null, pipeline: null, reasons: [], previous: [], plans: [] }),
     getPackageHistory: vi.fn().mockResolvedValue({ items: [], total: 0 }),

@@ -282,6 +282,12 @@ export function siteOverviewPath(me: Me) {
   return isAdmin(me.platform_role) && !me.support ? "/overview" : "/";
 }
 
+/** Первый экран управления: сотрудник, который ведет несколько сайтов, начинает со своего списка (Issue #1316). */
+export function staffStartPath(me: Me) {
+  const own = me.projects?.filter((p) => p.role === "owner").length ?? 0;
+  return me.platform_role === "admin" && own > 1 ? "/sites" : "/admin/overview";
+}
+
 /** Пускает только со входом. Решение о правах всегда у сервера: это лишь удобство интерфейса. */
 export function RequireAuth() {
   const { state, refresh } = useSession();
@@ -292,6 +298,7 @@ export function RequireAuth() {
   // Вход в управление не должен перехватывать прямую ссылку, выбор сайта или возврат после подтверждения.
   const business = state.status === "ready" && !state.me.support &&
     (hasSection(state.me, "finance") || hasSection(state.me, "clients") || hasSection(state.me, "leads"));
+  const startPath = state.status === "ready" ? staffStartPath(state.me) : "/admin/overview";
   const handled = useRef<string | null>(null);
   // Повторный вход из админки (решение 112): после возврата на «/» открываем ту страницу, откуда человек ушел.
   useEffect(() => {
@@ -309,8 +316,8 @@ export function RequireAuth() {
     }
     const back = takeReturn();
     if (back) navigate(back, { replace: true });
-    else if (business) navigate("/admin/overview", { replace: true });
-  }, [ready, business, location.pathname, location.search, location.key, navigate]);
+    else if (business) navigate(startPath, { replace: true });
+  }, [ready, business, startPath, location.pathname, location.search, location.key, navigate]);
   // Сеанс закончился посреди работы или страницу открыли без входа: после входа вернем на этот экран (Issue #575).
   // Сам выход человека ничего не запоминает.
   const here = location.pathname;

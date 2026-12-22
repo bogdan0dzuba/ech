@@ -37,11 +37,11 @@ function Ready() {
   return state.status === "ready" ? <ProjectSwitcher /> : null;
 }
 
-async function show(api: Partial<Api>) {
+async function show(api: Partial<Api>, at = "/") {
   render(
     <ApiProvider api={api as Api}>
       <SessionProvider>
-        <MemoryRouter>
+        <MemoryRouter initialEntries={[at]}>
           <CurrentPath />
           <Ready />
         </MemoryRouter>
@@ -239,6 +239,34 @@ describe("переключатель проектов", () => {
     await waitFor(() => expect(screen.getByRole("button", { name: /Сайт: lida-ai\.ru/ })).toBeTruthy());
     expect(calls).toBe(3);
     expect(activeProject()).toBe("p2");
+  });
+
+  it("при смене сайта остается в том же разделе", async () => {
+    let current = own;
+    const all = [own, lida];
+    await show({
+      me: vi.fn().mockImplementation(async () => meOf(current, all)),
+      selectProject: vi.fn().mockImplementation(async (id: string) => (current = all.find((p) => p.id === id) as Project)),
+    }, "/connect?step=metrika");
+    await userEvent.click(screen.getByRole("button", { name: /Сменить сайт/ }));
+    await userEvent.click(screen.getByRole("menuitemradio", { name: /lida-ai\.ru/ }));
+    await waitFor(() => expect(activeProject()).toBe("p2"));
+    await waitFor(() => expect(screen.getByTestId("path").textContent).toBe("/connect"));
+  });
+
+  it("поиск есть только у длинного списка; Enter открывает единственный найденный сайт", async () => {
+    let current = own;
+    const all = [own, lida, ...Array.from({ length: 4 }, (_, i): Project => ({ ...lida, id: `x${i}`, name: `Сайт ${i}`, site_url: `https://site${i}.ru` }))];
+    const selectProject = vi.fn().mockImplementation(async (id: string) => (current = all.find((p) => p.id === id) as Project));
+    await show({ me: vi.fn().mockImplementation(async () => meOf(current, all)), selectProject });
+    await userEvent.click(screen.getByRole("button", { name: /Сменить сайт/ }));
+    const search = screen.getByRole("searchbox", { name: "Найти сайт" });
+    expect(document.activeElement).toBe(search);
+    await userEvent.type(search, "site{Enter}");
+    expect(screen.getAllByRole("menuitemradio")).toHaveLength(4);
+    expect(selectProject).not.toHaveBeenCalled();
+    await userEvent.type(search, "3{Enter}");
+    await waitFor(() => expect(selectProject).toHaveBeenCalledWith("x3"));
   });
 
   it("открывает форму добавления в списке сайтов", async () => {

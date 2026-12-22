@@ -125,7 +125,7 @@ export const siteScenarios = {
     await card(page, "ventprom.example").waitFor();
     check(await list.getByRole("article").count() === 1, "один сайт");
     await list.getByRole("button", { name: "Добавить сайт" }).waitFor();
-    await card(page, "ventprom.example").getByRole("link", { name: "Подключения" }).waitFor();
+    await card(page, "ventprom.example").getByRole("button", { name: /^Яндекс: / }).waitFor();
     await noOverflow("один сайт");
     await shot("01-one");
     await list.getByRole("button", { name: "Добавить сайт" }).click();
@@ -142,12 +142,42 @@ export const siteScenarios = {
     await second.waitFor();
     check(await sites(page).getByRole("article").count() === 2, "два сайта");
     await sites(page).getByRole("button", { name: "Добавить сайт" }).waitFor();
-    await second.getByRole("link", { name: "Подключения" }).waitFor();
+    await second.getByRole("button", { name: /^Яндекс: / }).waitFor();
     await noOverflow("несколько сайтов");
     await shot("01-many");
     await second.getByRole("button", { name: "Открыть обзор" }).click();
     await heading(page, "second.example").waitFor();
     assert.ok(["/", "/overview"].includes(new URL(page.url()).pathname));
     await shot("02-selected");
+  },
+  // Сотрудник ведет много клиентов (Issue #1316): видит, что мешает, отбирает, ищет и переходит в нужное место сайта.
+  async staffManySites({ page, start, check, noOverflow, noYo, shot }) {
+    const at = path => page.waitForURL(url => url.pathname + url.hash === path);
+    await start("staff&mock_many=agency", "/");
+    await at("/sites");
+    await card(page, "dental.example").getByText("Нет доступа к Яндексу").waitFor();
+    check(await sites(page).getByRole("article").count() === 8, "видны все сайты сотрудника");
+    await noOverflow("много сайтов");
+    await noYo("много сайтов");
+    await shot("01-desk");
+    await sites(page).getByRole("button", { name: /^Нужно действие/ }).click();
+    check(await sites(page).getByRole("article").count() === 4, "отбор по действию");
+    await sites(page).getByRole("searchbox", { name: "Найти сайт" }).fill("dental");
+    check(await sites(page).getByRole("article").count() === 1, "поиск сайта");
+    await card(page, "dental.example").getByRole("button", { name: "Запросить доступы" }).click();
+    await at("/connect#access-invite");
+    await page.getByRole("button", { name: /Сайт: dental\.example/ }).click();
+    await page.getByRole("searchbox", { name: "Найти сайт" }).fill("avto");
+    check(await page.getByRole("menuitemradio").count() === 1, "поиск в переключателе");
+    await noOverflow("переключатель с поиском");
+    await shot("02-switcher");
+    await page.getByRole("menuitemradio", { name: /avto\.example/ }).click();
+    await page.getByRole("button", { name: /Сайт: avto\.example/ }).waitFor();
+    check(new URL(page.url()).pathname === "/connect", "смена сайта сохраняет раздел");
+    await page.goto(new URL("/sites?add=1", page.url()).href);
+    await page.getByLabel("Адрес сайта", { exact: true }).fill("https://novyj.example/price");
+    await page.getByRole("button", { name: "Создать сайт" }).click();
+    await at("/connect#access-invite");
+    await page.getByRole("button", { name: /Сайт: novyj\.example/ }).waitFor();
   },
 };

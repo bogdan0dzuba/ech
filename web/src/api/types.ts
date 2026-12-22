@@ -198,6 +198,18 @@ export interface ProjectList {
   current: string;
   limit: number;
 }
+/** Состояние сервиса сайта в сводке: работает, ждем, нужно действие, не подключено, прочитать не удалось. */
+export type SiteServiceState = "on" | "wait" | "act" | "off" | "unknown";
+export type SiteService = "yandex" | "google" | "site" | "telegram" | "vk";
+export type SiteGroup = "act" | "wait" | "run" | "stopped";
+/** GET /api/projects/overview: что подключено на сайте, что мешает и что делать дальше (Issue #1316). Чисел сервисов нет. */
+export interface SiteSummary {
+  id: string;
+  group: SiteGroup;
+  next: { code: string; who: string; reason: string | null; count: number | null };
+  services: Record<SiteService, SiteServiceState>;
+  articles: { published: number; in_review: number; ready: number };
+}
 export interface ProjectInput {
   name: string;
   site_url?: string;
@@ -3715,6 +3727,8 @@ export interface Api {
   me(project?: string): Promise<Me | null>;
   /** GET /api/projects: проекты человека (переключатель в шапке). */
   listProjects(): Promise<ProjectList>;
+  /** Сводка по сайтам, где человек состоит. Общего сайта команды без членства в ней нет. */
+  sitesOverview(): Promise<SiteSummary[]>;
   teamOverview(id: string): Promise<TeamSite>;
   teamArticle(id: string, articleId: string): Promise<TeamArticleSummary & { text: string }>;
   teamSetting(): Promise<{ project_id: string | null }>;

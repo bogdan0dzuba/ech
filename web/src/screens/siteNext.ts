@@ -1,0 +1,114 @@
+// Что делать дальше по каждому сайту: тексты и адреса для сводки «Мои сайты» (Issue #1316).
+// Решение принимает сервер (app/echo_api/sites_overview.py), здесь только слова и место, где это делается.
+import { ACCESS_INVITE_PATH } from "../accessLink";
+import type { Me, Project, SiteService, SiteServiceState, SiteSummary } from "../api/types";
+import { hasSection } from "../roles";
+import { plural } from "../ui/kit";
+
+export interface SiteStep {
+  text: string;
+  /** Одна кнопка к нужному месту. `account`: экран управления, а не кабинет сайта, переключать сайт не нужно. */
+  action?: { label: string; to: string; account?: boolean };
+}
+
+const METRIKA = "/connect?step=metrika", WEBMASTER = "/connect?step=webmaster", BLOG = "/connect?step=access";
+
+/** Ответ клиента по ссылке, после которого нужна новая ссылка. */
+const LINK_ANSWER: Record<string, string> = {
+  skipped: "Клиент отложил доступ к Яндексу",
+  failed: "Клиент не смог дать доступ к Яндексу",
+  missing: "В Яндексе клиента нет этого сайта",
+};
+
+/** Место действия у сотрудника с нужным разделом; без раздела остается только текст. */
+function inAdmin(me: Me, section: string, label: string, to: string): SiteStep["action"] {
+  return hasSection(me, section) ? { label, to, account: true } : undefined;
+}
+
+export function siteStep(site: SiteSummary, project: Project, me: Me): SiteStep {
+  const staff = me.platform_role !== "client";
+  const { code, reason, count, who } = site.next;
+  const card = `/admin/clients/${encodeURIComponent(project.id)}`;
+  const steps: Record<string, () => SiteStep> = {
+    site_off: () => ({ text: "Сайт отключен", action: { label: "Включить сайт", to: "/settings#site-off" } }),
+    suspended: () => ({ text: "Работы приостановлены", action: inAdmin(me, "clients", "Карточка клиента", card) }),
+    closed: () => ({ text: "Договор закрыт" }),
+    deleted: () => ({ text: "Данные удалены" }),
+    deletion_request: () => ({ text: "Подана заявка на удаление данных", action: inAdmin(me, "clients", "Открыть заявку", "/admin/clients") }),
+    deletion_overdue: () => ({ text: "Заявка на удаление ждет решения", action: inAdmin(me, "clients", "Открыть заявку", "/admin/clients") }),
+    deletion_approved: () => ({ text: "Данные готовятся к удалению" }),
+    add_site: () => ({ text: "Адрес сайта не указан", action: { label: "Указать адрес", to: "/connect?step=site&guided=1" } }),
+    publish_problem: () => ({
+      text: staff ? "Публикация статьи не прошла" : "Публикация статьи задержалась, мы разбираемся",
+      action: inAdmin(me, "clients", "Разобрать", "/admin/attention"),
+    }),
+    wait_access: () => ({ text: "Ссылка отправлена, ждем доступ к Яндексу", action: { label: "Карточка ссылки", to: ACCESS_INVITE_PATH } }),
+    ask_access: () => staff
+      ? { text: (reason && LINK_ANSWER[reason]) ?? "Нет доступа к Яндексу", action: { label: "Запросить доступы", to: ACCESS_INVITE_PATH } }
+      : { text: "Яндекс не подключен", action: { label: "Подключить", to: METRIKA } },
+    ask_access_again: () => ({
+      text: "Доступ к Яндексу перестал работать",
+      action: staff ? { label: "Запросить снова", to: ACCESS_INVITE_PATH } : { label: "Восстановить", to: "/connect" },
+    }),
+    fix_metrika: () => ({ text: "Метрика не отдает данные", action: { label: "Исправить", to: METRIKA } }),
+    fix_webmaster: () => ({
+      text: reason === "verification_needed" ? "Сайт не подтвержден в Вебмастере" : "Вебмастер не отдает данные",
+      action: { label: "Исправить", to: WEBMASTER },
+    }),
+    pick_counter: () => ({ text: "Не выбран счетчик Метрики", action: { label: "Выбрать счетчик", to: METRIKA } }),
+    pick_host: () => ({ text: "Не выбран сайт в Вебмастере", action: { label: "Выбрать сайт", to: WEBMASTER } }),
+    check_counter: () => ({ text: "Метрика не видит посещений сайта", action: { label: "Проверить счетчик", to: METRIKA } }),
+    paused: () => who === "me"
+      ? { text: "Публикации на паузе", action: { label: "Снять паузу", to: "/settings#publishing" } }
+      : { text: "Публикации приостановила команда Echo AI", action: inAdmin(me, "clients", "Карточка клиента", card) },
+    publish_action_required: () => ({ text: "Некуда публиковать статьи", action: { label: "Подключить сайт", to: BLOG } }),
+    publish_error: () => ({ text: "Сайт не принимает статьи", action: { label: "Исправить", to: BLOG } }),
+    wait_helper: () => ({ text: "Ждем настройку блога на сайте", action: { label: "Что осталось", to: BLOG } }),
+    publish_team_pending: () => ({ text: "Проверяем публикацию на сайте" }),
+    fill_company: () => ({ text: "Не заполнены сведения о компании", action: { label: "Заполнить", to: "/brief" } }),
+    fix_company: () => ({ text: "Уберите личные данные из сведений о компании", action: { label: "Исправить", to: "/brief" } }),
+    approve_brief: () => ({ text: "Сведения о компании не подтверждены", action: { label: "Проверить", to: "/brief" } }),
+    no_package: () => ({
+      text: staff ? "Нет оплаченного пакета статей" : "Пакет статей не подключен, свяжитесь с менеджером",
+      action: inAdmin(me, "clients", "Открыть карточку", card),
+    }),
+    review_articles: () => ({
+      text: count ? `${plural(count, "статья", "статьи", "статей")} на согласовании` : "Статьи на согласовании",
+      action: { label: "Согласовать", to: "/articles" },
+    }),
+    wait_first_data: () => ({ text: "Ждем первые данные" }),
+    visits_delayed: () => ({ text: "Метрика задерживает данные, проверяем сами" }),
+    data_stale: () => ({ text: "Данные обновятся сами" }),
+    tech_error_metrika: () => ({ text: "Метрика не ответила, повторим сами" }),
+    tech_error_webmaster: () => ({ text: "Вебмастер не ответил, повторим сами" }),
+    preparing: () => ({ text: "Готовим первые статьи" }),
+    ok: () => ({ text: "Все работает" }),
+  };
+  const step = Object.prototype.hasOwnProperty.call(steps, code) ? steps[code]() : { text: "Нет данных о следующем шаге" };
+  // Менять подключения и согласовывать может только владелец проекта: участнику остается текст.
+  return project.role === "owner" || step.action?.account ? step : { text: step.text };
+}
+
+export const SERVICES: { key: SiteService; name: string; to: string }[] = [
+  { key: "yandex", name: "Яндекс", to: "/connect" },
+  { key: "google", name: "Google", to: "/connect?step=google" },
+  { key: "site", name: "Публикация", to: BLOG },
+  { key: "telegram", name: "Telegram", to: "/connect#telegram" },
+  { key: "vk", name: "ВКонтакте", to: "/connect#vk" },
+];
+
+export const SERVICE_STATE: Record<SiteServiceState, { mark: string; text: string }> = {
+  on: { mark: "✓", text: "работает" },
+  wait: { mark: "…", text: "ждем" },
+  act: { mark: "!", text: "нужно действие" },
+  off: { mark: "+", text: "не подключено" },
+  unknown: { mark: "?", text: "нет данных" },
+};
+
+const SITE_SCREENS = ["/overview", "/analytics", "/ai", "/articles", "/strategy", "/published", "/settings", "/brief", "/notifications",
+  "/connect", "/audit", "/health", "/plan", "/edit"];
+
+/** Раздел, который остается открытым при смене сайта. Адрес записи и шаг мастера относятся к прежнему сайту и отбрасываются. */
+export function sectionFor(pathname: string, home: string): string {
+  return SITE_SCREENS.find((s) => s !== "/overview" && (pathname === s || pathname.startsWith(`${s}/`))) ?? home;
+}

@@ -123,7 +123,19 @@ def _steps(db, invite_id):
 
 
 def lookup(db, raw_secret):
-    row = _find(db, raw_secret)
+    return _opened(db, _find(db, raw_secret))
+
+
+def lookup_id(db, invite_id):
+    """То же по номеру приглашения из подписанного state (`access_site`)."""
+    try:
+        ident = uuid.UUID(str(invite_id))
+    except ValueError:
+        return None
+    return _opened(db, db.execute(sa.select(_inv).where(_inv.c.id == ident)).one_or_none())
+
+
+def _opened(db, row):
     if not _active(row) or _site_domain(db, row.client_id) != row.domain:
         return None
     return {"id": row.id, "client_id": row.client_id, "domain": row.domain, "expires_at": row.expires_at,

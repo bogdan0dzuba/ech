@@ -208,7 +208,7 @@ def _check_wordpress(db, client_id, user_id, checker) -> dict:
     return {"ran": True, "kind": "wordpress", "error": None, "problem": None}
 
 
-def _check_blog(db, client_id, user_id, resolver, blog, site) -> dict:
+def check_blog(db, client_id, user_id, resolver, blog, site) -> dict:
     """Та же логика, что у POST /api/blog/check: слот, ограничение частоты, проверка DNS и владения."""
     from echo_api import blog_routes  # слоты проверок общие с маршрутом блога
 
@@ -254,5 +254,5 @@ def check(db: Session, client_id, user_id, *, repo_checker, wp_checker, blog_res
     elif repo_row is not None and repo_row.status != "revoked":
         live = _check_repo(db, client_id, user_id, repo_checker)
     elif blog is not None and blog.enabled:
-        live = _check_blog(db, client_id, user_id, blog_resolver, blog, site)
+        live = check_blog(db, client_id, user_id, blog_resolver, blog, site)
     return {**status(db, client_id), "check": live}

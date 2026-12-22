@@ -26,7 +26,10 @@ REF_PREFIX = "wp|"  # client_ref в state: подключение WordPress, н�
 CALLBACK_PATH = "/api/connections/wordpress/callback"
 COOKIE_PATH = "/api/connections/wordpress"
 NONCE_COOKIE = "echo_wp_nonce"
+LINK_PREFIX = "wplink|"  # то же по ссылке, без входа в кабинет
+LINK_COOKIE = "echo_wp_link_nonce"
 AUTHORIZE_FILE = "/wp-admin/authorize-application.php"
+PLUGIN_FILE = "/wp-admin/options-general.php"  # страница настроек плагина Echo AI Connect (решение 1325)
 
 
 def ref(client_id, wp_url: str) -> str:
@@ -41,6 +44,19 @@ def parse_ref(value) -> tuple[str, str] | None:
         return None
     client_id, sep, url = value[len(REF_PREFIX):].partition("|")
     return (client_id, url) if sep and client_id and url else None
+
+
+def link_ref(invite_id, wp_url: str) -> str:
+    """client_ref в state подключения по ссылке клиента (`access_site`): приглашение вместо клиента и сессии."""
+    return "%s%s|%s" % (LINK_PREFIX, invite_id, wp_url)
+
+
+def parse_link_ref(value) -> tuple[str, str] | None:
+    """(id приглашения, адрес WordPress) до проверки подписи, как `parse_ref`."""
+    if not isinstance(value, str) or not value.startswith(LINK_PREFIX):
+        return None
+    invite_id, sep, url = value[len(LINK_PREFIX):].partition("|")
+    return (invite_id, url) if sep and invite_id and url else None
 
 
 def _host(parts) -> str:
@@ -65,7 +81,7 @@ def _https_plain(parts) -> bool:
 
 def valid_endpoint(raw, wp_url: str) -> str | None:
     """Адрес страницы «Разрешить», найденный на сайте, если он годится: https, без логина, параметров и якоря,
-    хост как у сайта клиента, путь ровно `<подкаталог>/wp-admin/authorize-application.php`.
+    хост как у сайта клиента, путь ровно `<подкаталог>/wp-admin/authorize-application.php` или страница плагина.
     Иначе None (кабинет оставляет инструкцию)."""
     try:
         got, base = urlsplit(raw), urlsplit(wp_url)
@@ -73,7 +89,7 @@ def valid_endpoint(raw, wp_url: str) -> str | None:
         return None
     if not _https_plain(got) or got.query or _host(got) != _host(base):
         return None
-    if got.path != base.path.rstrip("/") + AUTHORIZE_FILE:
+    if got.path not in (base.path.rstrip("/") + AUTHORIZE_FILE, base.path.rstrip("/") + PLUGIN_FILE):
         return None
     return "https://%s%s" % (_host(got), got.path)
 
@@ -107,6 +123,8 @@ def callback_urls(api_origin: str, state: str) -> tuple[str, str] | None:
             base + "?" + urlencode({"state": state, "rejected": "1"}))
 
 
-def authorize_url(endpoint: str, success_url: str, reject_url: str) -> str:
+def authorize_url(endpoint: str, success_url: str, reject_url: str, state: str) -> str:
+    if endpoint.endswith(PLUGIN_FILE):  # адрес возврата зашит в плагин, передаем только state
+        return endpoint + "?" + urlencode({"page": "echo-ai-connect", "echo_state": state})
     return endpoint + "?" + urlencode({"app_name": APP_NAME, "app_id": APP_ID,
                                        "success_url": success_url, "reject_url": reject_url})

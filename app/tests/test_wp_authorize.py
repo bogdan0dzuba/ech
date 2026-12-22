@@ -44,6 +44,7 @@ class AuthSite(FakeSite):
         self.uuids = []   # uuid паролей приложения по порядку входов (introspect)
         self.valid = set()  # пары (логин, пароль), которые сайт считает действующими; пусто: одна пара expect_auth
         self.issued = 0
+        self.plugin = False  # стоит плагин Echo AI Connect с кнопкой «Разрешить»
 
     def __call__(self, request):
         path, q = request.url.path, dict(request.url.params)
@@ -75,7 +76,8 @@ class AuthSite(FakeSite):
             return httpx.Response(404, json={"code": "rest_no_route"})
         if mode == "disabled":
             return httpx.Response(200, json={"name": "x", "authentication": []})
-        index = {"name": "x", "routes": {}, "authentication": {"application-passwords": {"endpoints": {
+        routes = {"/echo-ai-connect/v1/connect": {}} if self.plugin else {}
+        index = {"name": "x", "routes": routes, "authentication": {"application-passwords": {"endpoints": {
             "authorization": self.endpoint}}}}
         return httpx.Response(200, json=index)
 

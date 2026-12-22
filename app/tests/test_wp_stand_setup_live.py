@@ -157,3 +157,88 @@ def test_whole_path_on_the_stand_and_undo(db, plugin, pw, monkeypatch):  # noqa:
     assert ss.view(db, cid)["status"] == "done" and world.created == 1
     ss.undo(db, cid, ops(db, cid, "install_wordpress")[0].id, user_id=uid, runner=ss.InlineRunner(), deps=world)
     assert ops(db, cid, "install_wordpress")[0].status == "rolled_back" and "mc.yandex.ru" not in home()
+
+
+def allow(state="s" * 60, user="admin_test"):
+    """Нажатие «Разрешить» в браузере администратора: настоящий вход, страница плагина, форма с nonce."""
+    import re
+    php("wp_set_password('stand-pass-1', get_user_by('login','%s')->ID);" % user)
+    with httpx.Client(base_url=STAND, verify=_ctx(), timeout=30) as browser:
+        browser.cookies.set("wordpress_test_cookie", "WP%20Cookie%20check")
+        assert browser.post("/wp-login.php", data={"log": user, "pwd": "stand-pass-1", "wp-submit": "1",
+                                                   "testcookie": "1"}).status_code == 302
+        page = browser.get("/wp-admin/options-general.php", params={"page": "echo-ai-connect", "echo_state": state})
+        ours = page.text.partition('admin-post.php"><input type="hidden" name="action" value="echo_ai_connect_allow"')
+        form = dict(re.findall(r'<input type="hidden" (?:id="\w+" )?name="(\w+)" value="([^"]*)"',
+                               ours[2].split("</form>", 1)[0])) if ours[1] else {}
+        if form:
+            form["action"] = "echo_ai_connect_allow"
+        return page, browser.post("/wp-admin/admin-post.php", data=form) if form else None
+
+
+def test_allow_button_creates_an_author_and_returns_only_to_us(plugin):
+    from urllib.parse import parse_qs, urlsplit
+    index = httpx.get(STAND + "/wp-json/", verify=_ctx(), timeout=30).json()
+    assert "/echo-ai-connect/v1/connect" in index["routes"]
+    page, done = allow()
+    assert "Подключить сайт к Echo AI" in page.text and done.status_code == 303
+    where = urlsplit(done.headers["location"])
+    assert where.scheme + "://" + where.netloc + where.path == (
+        "https://api.echo-ai.tech/api/connections/wordpress/callback")
+    got = {k: v[0] for k, v in parse_qs(where.query).items()}
+    assert got["state"] == "s" * 60 and got["site_url"] == STAND
+    creds = WordPressCredentials(STAND, got["user_login"], got["password"])
+    with factory(creds) as adapter:
+        report = adapter.check_access()
+        assert report.ok and report.can_publish and not report.can_reconcile  # «Автор», лишних прав нет
+        assert adapter.introspect()[0] == "app_password"
+    # этому же пользователю открыты три поля плагина
+    r = httpx.get(STAND + "/wp-json/echo-ai-connect/v1/settings", auth=(got["user_login"], got["password"]),
+                  verify=_ctx(), timeout=30)
+    assert r.json()["can_write"] is True
+    # повторное нажатие: тот же пользователь, новый пароль
+    again = {k: v[0] for k, v in parse_qs(urlsplit(allow()[1].headers["location"]).query).items()}
+    assert again["user_login"] == got["user_login"] and again["password"] != got["password"]
+
+
+def test_allow_needs_admin_state_and_untouched_author_role(plugin, pw):  # noqa: F811
+    page, done = allow(state="короткая<script>")
+    assert done is None and "Подключить сайт к Echo AI" not in page.text and "короткая" not in page.text
+    page, done = allow(user="author_test")
+    assert done is None and page.status_code == 403
+    php("get_role('author')->add_cap('unfiltered_html');")
+    try:
+        page, done = allow()
+        assert done is None and "Роль «Автор» на сайте изменена" in page.text
+    finally:
+        php("get_role('author')->remove_cap('unfiltered_html');")
+    # выбранный раньше пользователь права писать поля не теряет
+    creds = pw["author_test"]
+    php("update_option('echo_ai_connect_user', get_user_by('login','author_test')->ID);")
+    allow()
+    r = httpx.get(STAND + "/wp-json/echo-ai-connect/v1/settings", auth=("author_test", creds),
+                  verify=_ctx(), timeout=30)
+    assert r.json()["can_write"] is True
+    # пароль, которым за час ни разу не вошли, следующее нажатие убирает, свежий и рабочий остаются
+    listed = ("$u=get_users(array('role'=>'author','meta_key'=>'echo_ai_connect_created','meta_value'=>'1'))[0];"
+              "$p=WP_Application_Passwords::get_user_application_passwords($u->ID);")
+    save = "update_user_meta($u->ID,WP_Application_Passwords::USERMETA_KEY_APPLICATION_PASSWORDS,$p);"
+    php(listed + "$p=array_slice($p,-1);$old=$p[0];$old['created']-=7200;$old['name']='old';"
+        "$old['uuid']='00000000-0000-4000-8000-000000000001';$used=$old;$used['uuid'][35]='2';$used['name']='used';$used['last_used']=1;"
+        "$p=array($old,$used,$p[0]);" + save)
+    page, done = allow()
+    assert done.status_code == 303, done.text[-300:]
+    left = php(listed + "echo implode(',',array_column($p,'uuid'));")
+    assert "000000000001" not in left and "000000000002" in left and left.count(",") == 2
+    # лишнее право у роли или у самого пользователя, сеть чужих записей не открываем
+    php("get_role('author')->add_cap('edit_others_posts');")
+    try:
+        assert allow()[1] is None
+    finally:
+        php("get_role('author')->remove_cap('edit_others_posts');")
+    # пользователь плагина получил другую роль: чужими правами не пользуемся, создаем нового
+    first = allow()[1].headers["location"]
+    php("foreach(get_users(array('meta_key'=>'echo_ai_connect_created','meta_value'=>'1')) as $x){"
+        "$x->set_role('editor');}")
+    second = allow()[1].headers["location"]
+    assert first.split("user_login=")[1].split("&")[0] != second.split("user_login=")[1].split("&")[0]

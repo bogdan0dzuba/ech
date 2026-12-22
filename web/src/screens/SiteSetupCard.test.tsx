@@ -1,4 +1,4 @@
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -6,7 +6,7 @@ import { createHttpApi, normalizeSiteSetup } from "../api/client";
 import { ApiProvider } from "../api/context";
 import { ApiRequestError, type Api, type Me, type SiteSetup } from "../api/types";
 import { SessionProvider, useSession } from "../auth/session";
-import { codeSteps, developerTask, needText, snippet, startActions } from "../siteSetup";
+import { codeSteps, developerTask, needText, onSetupChanged, setupChanged, snippet, startActions } from "../siteSetup";
 import { SiteSetupCard } from "./SiteSetupCard";
 
 const ACTIONS = [
@@ -49,8 +49,10 @@ const me = (role: "owner" | "member" = "owner"): Me => ({
   site: { url: "https://shop.example", engine: "tilda", metrika_counter_id: null, webmaster_host_id: "h1" },
 });
 
+let reload: () => Promise<unknown>;
 function Ready() {
-  const { state } = useSession();
+  const { state, refresh } = useSession();
+  reload = refresh;
   return state.status === "ready" ? <SiteSetupCard /> : null;
 }
 function show(first: SiteSetup | null, over: Record<string, unknown> = {}, who = me()) {
@@ -109,6 +111,41 @@ describe("Настройка сайта: запуск", () => {
     await userEvent.click(button);
     expect(startSiteSetup).toHaveBeenCalledWith("v1", ["counter_create", "webmaster_add"]);
     await waitFor(() => expect(calls).toEqual(["setup", "yandex"]));
+  });
+
+  it("клиент подтвердил Яндекс, пока экран открыт: карточка сама предлагает запуск", async () => {
+    let connected = false;
+    const who = async () => ({ ...me(), connections: [{ provider: "yandex", status: connected ? "connected" : "not_connected", delegated: connected }] });
+    const getSiteSetup = vi.fn(async () => setup({ yandex: connected }));
+    show(null, { me: who, getSiteSetup });
+    await screen.findByRole("button", { name: "Подключить Яндекс и настроить сайт" });
+    connected = true;
+    await act(async () => void (await reload()));
+    expect(await screen.findByRole("button", { name: "Настроить сайт" })).toBeTruthy();
+    expect(getSiteSetup).toHaveBeenCalledTimes(2);
+  });
+
+  it("настройка идет: карточка обновляется сама; запуск и остановка будят соседнюю", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const heard = vi.fn();
+    const off = onSetupChanged("setup", heard);
+    const getSiteSetup = vi.fn().mockResolvedValueOnce(active()).mockResolvedValue(active({ needs: [need("connect_yandex", { link: true })] }));
+    show(null, { getSiteSetup, stopSiteSetup: vi.fn().mockResolvedValue(setup()), startSiteSetup: vi.fn().mockResolvedValue(active()) });
+    const stop = await screen.findByRole("button", { name: "Остановить" });
+    await act(async () => void (await vi.advanceTimersByTimeAsync(15000)));
+    expect(screen.getByText("Ждем, когда клиент подтвердит доступ")).toBeTruthy();
+    fireEvent.click(stop);
+    fireEvent.click(await screen.findByRole("button", { name: "Настроить сайт" }));
+    await waitFor(() => expect(heard).toHaveBeenCalledTimes(2));
+    off();
+    vi.useRealTimers();
+  });
+
+  it("соседняя карточка выдала ссылку: перечитываем настройку", async () => {
+    const api = show(setup());
+    await screen.findByRole("button", { name: "Настроить сайт" });
+    act(() => setupChanged("invite"));
+    await waitFor(() => expect(api.getSiteSetup).toHaveBeenCalledTimes(2));
   });
 
   it("согласие не принято: в Яндекс не уводим", async () => {

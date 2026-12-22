@@ -272,12 +272,15 @@ def choose_google(db, client_id, user_id, tokens, api, used):
         db.rollback()
         return
     installed = match.probe_ga4_ids(db, client_id, url)
+    unread = any(p.get("streams") is None for p in found.lists["ga4_property_id"] or ())
     for name, fits in _candidates(db, found, client_id, user, url).items():
         if getattr(site, name) is not None:
             continue
         if name == "ga4_property_id" and installed:  # код GA4 уже на сайте: берем только его ресурс
-            fits = [p["property_id"] for p in found.lists[name] if p["property_id"] in fits
+            fits = [p["property_id"] for p in found.lists[name] or () if p["property_id"] in fits
                     and any(s.get("measurement_id") in installed for s in p["streams"])]
+        elif name == "ga4_property_id" and unread:  # часть ресурсов не прочитана: единственный ли он, неизвестно
+            fits = []
         if (value := _choice(name, fits, frozenset())) is not None:
             setattr(site, name, value)
             site.updated_at = now()

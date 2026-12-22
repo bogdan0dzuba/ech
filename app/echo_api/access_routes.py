@@ -119,26 +119,25 @@ def status(cur: Current = Depends(_project), db=Depends(get_db)):
     return _status(db, cur, _target(db, cur))
 
 
-def _prepare(db, cur, consent):
-    """Запустить настройку сайта до выпуска ссылки. Идущую или законченную не трогаем: у нее свое согласие. Действия,
-    которые спрашивают отдельно, этой кнопкой не принимаются."""
-    if set(consent.actions) & set(site_setup.SEPARATE):
-        raise HTTPException(422, "bad_action")
-    if site_setup.view(db, cur.client.id).get("status") != "off":
-        return
+def _begin_setup(db, cur, consent):
+    """Запустить настройку сайта в той же транзакции, что и ссылка (решение 1318). Идущую или законченную не трогаем.
+    Возвращает, запущена ли."""
     try:
-        site_setup.start(db, cur.client.id, user_id=cur.user.id, actions=consent.actions, version=consent.version)
+        return site_setup.start(db, cur.client.id, user_id=cur.user.id, actions=consent.actions,
+                                version=consent.version, with_link=True) is not None
     except site_setup.Refused as e:
+        db.rollback()
         raise HTTPException(e.status, e.code) from None
 
 
 @router.post("/api/access-link")
-def issue(body: Issue, cur: Current = Depends(_project), db=Depends(get_db)):
+def issue(body: Issue, cur: Current = Depends(_project), db=Depends(get_db),
+          runner=Depends(site_setup.get_runner), deps=Depends(site_setup.get_deps)):
     domain = _target(db, cur, body.domain)
     if service_hold.is_held(db, cur.client.id):
         raise HTTPException(409, "service_hold")
-    if body.setup is not None:
-        _prepare(db, cur, body.setup)
+    if body.setup is not None and set(body.setup.actions) & set(site_setup.SEPARATE):
+        raise HTTPException(422, "bad_action")  # эти действия спрашивают отдельной кнопкой
     _lock_actor(db, cur)
     try:
         ident, token = invites.issue(db, cur.client.id, domain, cur.user.id)
@@ -150,9 +149,12 @@ def issue(body: Issue, cur: Current = Depends(_project), db=Depends(get_db)):
                          .execution_options(populate_existing=True))
         if not access_providers.forget(db, site, conn):
             raise HTTPException(409, "still_connected")
+    started = body.setup is not None and _begin_setup(db, cur, body.setup)
     db.add(AuditLog(client_id=cur.client.id, actor_user_id=cur.user.id, actor_role="client",
                     action="access.issue", object_id=str(ident), detail={"forget": body.forget}))
     db.commit()
+    if started:
+        site_setup.submit(cur.client.id, runner, deps)
     return {**_status(db, cur, domain), "url": get_settings().api_origin + "/access-link#" + token}
 
 

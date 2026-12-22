@@ -6,12 +6,13 @@ import { beginConnect } from "../auth/login";
 import { useMe, useSession } from "../auth/session";
 import { CONNECTIONS_PATH } from "../connectReturn";
 import { isOwner } from "../roles";
-import { badge, codeSteps, common, consentStale, developerTask, INSTALL_REPO, missingConsent, needText, onSetupChanged, opView, pluginSteps, setupChanged, setupErrorText, snippet, startActions, STEPS } from "../siteSetup";
+import { badge, codeSteps, common, consentStale, developerTask, INSTALL_REPO, missingConsent, needText, connectionMark, onSetupChanged, opView, pluginSteps, setupChanged, setupErrorText, snippet, startActions, STEPS } from "../siteSetup";
 import { Badge, Banner, fmtDate, toast } from "../ui/kit";
 import { CopyForAi } from "./CopyForAi";
 import { CopyButton } from "./ProviderGuide";
 
 const POLL_MS = 5000;
+const WAIT_MS = 15000; // настройка идет сама: ждем клиента или обхода сервера
 
 type Load = { status: "loading" } | { status: "failed" } | { status: "ready"; data: SiteSetup | null };
 
@@ -63,13 +64,22 @@ export function SiteSetupCard() {
     return onSetupChanged("invite", () => void load());
   }, [load, site]);
 
-  const data = view.status === "ready" ? view.data : null;
-  const working = data?.busy === true;
+  // Клиент подтвердил Яндекс по ссылке, пока экран открыт: /api/me уже новый, карточка перечитывает и себя.
+  const yandexNow = connectionMark(me);
+  const yandexSeen = useRef(yandexNow);
   useEffect(() => {
-    if (!working) return;
-    const timer = setTimeout(() => void load(), POLL_MS);
-    return () => clearTimeout(timer);
-  }, [working, view, load]);
+    if (yandexSeen.current === yandexNow) return;
+    yandexSeen.current = yandexNow;
+    void load();
+  }, [load, yandexNow]);
+
+  const data = view.status === "ready" ? view.data : null;
+  const pause = data?.busy ? POLL_MS : data?.status === "active" ? WAIT_MS : null;
+  useEffect(() => {
+    if (pause === null) return;
+    const timer = setInterval(() => document.visibilityState !== "hidden" && void load(), pause);
+    return () => clearInterval(timer);
+  }, [pause, load]);
 
   async function act(fn: () => Promise<SiteSetup | null>, done?: string): Promise<boolean> {
     setBusy(true);

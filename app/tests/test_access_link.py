@@ -17,7 +17,7 @@ from sqlalchemy.exc import OperationalError
 
 from echo_api import access_invites as invites
 from echo_api import access_providers as providers
-from echo_api import connections, crypto, deletion_revoke, first_collect, projects, service_hold
+from echo_api import connections, crypto, deletion_revoke, first_collect, projects, service_hold, site_setup
 from echo_api import google_oauth as g
 from echo_api import yandex_oauth as y
 from echo_api.database import session_factory
@@ -982,6 +982,24 @@ def test_staff_row_is_locked_before_the_client(web, staff, db, path):
 
 # ---- согласие на настройку вместе со ссылкой ------------------------------------------------------------------------
 
+class Queue:
+    """Проходы настройки сайта: запоминаем, не выполняем."""
+
+    def __init__(self):
+        self.jobs = []
+
+    def submit(self, fn):
+        self.jobs.append(fn)
+
+
+@pytest.fixture
+def queue(web, monkeypatch):
+    fake = Queue()
+    monkeypatch.setattr(site_setup, "_queued", set())
+    app.dependency_overrides[site_setup.get_runner] = lambda: fake
+    return fake
+
+
 def offer(web, headers):
     data = web.get("/api/site/setup", headers=headers).json()
     return {"version": data["offer"]["version"], "actions": [a["code"] for a in data["offer"]["actions"]
@@ -998,12 +1016,13 @@ def row(db, headers):
                      .execution_options(populate_existing=True))
 
 
-def test_link_with_consent_starts_the_setup(web, staff, phone, ya, db):
+def test_link_with_consent_starts_the_setup(web, staff, phone, ya, db, queue):
     consent = offer(web, staff)
     assert consent["actions"]
     resp = ask(web, staff, consent)
     assert resp.status_code == 200 and "#" in resp.json()["url"]
     setup = row(db, staff)
+    assert len(queue.jobs) == 1  # первый проход сразу: карточка скажет, чего ждем
     assert (setup.status, setup.consent_source, setup.consent_actions) == ("active", "owner", consent["actions"])
     db.execute(update(SiteSetup).values(next_at=now() + timedelta(days=1)))
     db.commit()
@@ -1011,7 +1030,7 @@ def test_link_with_consent_starts_the_setup(web, staff, phone, ya, db):
     assert row(db, staff).next_at <= now()  # клиент подтвердил доступ: ближайший обход продолжит сам
 
 
-def test_setup_waits_for_the_client_while_the_link_is_alive(web, staff, phone, db):
+def test_setup_waits_for_the_client_while_the_link_is_alive(web, staff, phone, ya, db, queue):
     def needs():
         return web.get("/api/site/setup", headers=staff).json()["needs"]
 
@@ -1024,9 +1043,21 @@ def test_setup_waits_for_the_client_while_the_link_is_alive(web, staff, phone, d
     issue(web, staff)
     web.post("/api/access-link/revoke", headers=staff, json={"domain": HOST})
     assert needs() == [{"code": "connect_yandex"}]
+    assert give(phone, issue(web, staff), create=True)["status"] == "connected"
+    assert web.delete("/api/connections/yandex", headers=staff).status_code == 204
+    db.execute(update(SiteSetup).values(needs=[{"code": "connect_yandex"}]))
+    db.commit()
+    assert needs() == [{"code": "connect_yandex"}]  # ссылка действует, но использована: ждать клиента нечего
 
 
-def test_link_does_not_touch_a_running_setup(web, staff, db):
+def test_refused_link_does_not_start_the_setup(web, staff, phone, ya, db, queue):
+    assert give(phone, issue(web, staff), create=True)["status"] == "connected"
+    body = {"domain": HOST, "forget": True, "setup": offer(web, staff)}
+    assert web.post("/api/access-link", headers=staff, json=body).json() == {"error": "still_connected"}
+    assert row(db, staff) is None and queue.jobs == []
+
+
+def test_link_does_not_touch_a_running_setup(web, staff, db, queue):
     consent = offer(web, staff)
     ask(web, staff, {**consent, "actions": ["webmaster_add"]})
     first = row(db, staff).consent_at
@@ -1038,7 +1069,7 @@ def test_link_does_not_touch_a_running_setup(web, staff, db):
 @pytest.mark.parametrize("change, status, code", [
     ({"version": "old"}, 409, "consent_outdated"), ({"actions": ["nope"]}, 422, "bad_action"),
     ({"actions": ["account_checked"]}, 422, "bad_action"), ({"actions": ["counter_new"]}, 422, "bad_action")])
-def test_bad_consent_issues_no_link(web, staff, db, change, status, code):
+def test_bad_consent_issues_no_link(web, staff, db, queue, change, status, code):
     resp = ask(web, staff, {**offer(web, staff), **change})
     assert (resp.status_code, resp.json()["error"]) == (status, code)
     assert row(db, staff) is None and invites.statuses(db, cid(staff)) is None

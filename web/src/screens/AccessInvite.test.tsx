@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import AccessInvite, { invitationMessage, siteDomain, stateText } from "./AccessInvite";
+import { onSetupChanged, setupChanged } from "../siteSetup";
 import { setActiveProject } from "../api/project";
 import { ApiRequestError } from "../api/types";
 
@@ -75,6 +76,46 @@ describe("«Запросить доступы» (Issue #1206)", () => {
     expect(mocks.api.issueAccessLink).toHaveBeenCalledWith("www.example.com", false, { version: "v1", actions: ["webmaster_add"] });
     fireEvent.click(screen.getByText("Создать новую ссылку"));
     expect(screen.queryByText("Добавить сайт в Вебмастер.")).toBeNull();
+  });
+
+  it("новая ссылка при незапущенной настройке: список показан до подтверждения", async () => {
+    mocks.api.getAccessLink.mockResolvedValue({ ...issued, url: undefined });
+    mocks.api.getSiteSetup.mockResolvedValue({ status: "off", held: false, yandex: true, offer });
+    draw();
+    const again = await screen.findByText("Создать новую ссылку");
+    expect(screen.queryByText("Добавить сайт в Вебмастер.")).toBeNull();
+    fireEvent.click(again);
+    await screen.findByText("Добавить сайт в Вебмастер.");
+    screen.getByText("Этой же кнопкой вы разрешаете нам:"); // Яндекс уже подключен: начнем сразу, клиента не ждем
+    fireEvent.click(screen.getByText("Да, создать"));
+    await waitFor(() => expect(mocks.api.issueAccessLink).toHaveBeenCalledWith("www.example.com", false, { version: "v1", actions: ["webmaster_add"] }));
+  });
+
+  it("пока список не загружен, ссылку не выдаем; не загрузился: говорим, что будет только ссылка", async () => {
+    let fail!: (e: Error) => void;
+    mocks.api.getSiteSetup.mockReturnValue(new Promise((_, no) => { fail = no; }));
+    draw();
+    const button = await screen.findByRole("button", { name: "Запросить доступы" });
+    expect(button).toHaveProperty("disabled", true);
+    fail(new Error("сеть"));
+    await screen.findByText(/Не удалось узнать, запущена ли настройка сайта/);
+    fireEvent.click(button);
+    await waitFor(() => expect(mocks.api.issueAccessLink).toHaveBeenCalledWith("www.example.com", false, undefined));
+  });
+
+  it("выдача и отзыв ссылки будят карточку настройки, ее запуск перечитывает согласие", async () => {
+    const heard = vi.fn();
+    const off = onSetupChanged("invite", heard);
+    draw();
+    await waitFor(() => expect(mocks.api.getSiteSetup).toHaveBeenCalledTimes(1));
+    setupChanged("setup");
+    await waitFor(() => expect(mocks.api.getSiteSetup).toHaveBeenCalledTimes(2));
+    fireEvent.click(await screen.findByRole("button", { name: "Запросить доступы" }));
+    await waitFor(() => expect(heard).toHaveBeenCalledTimes(1));
+    fireEvent.click(await screen.findByText("Отозвать ссылку"));
+    fireEvent.click(screen.getByText("Да, отозвать"));
+    await waitFor(() => expect(heard).toHaveBeenCalledTimes(2));
+    off();
   });
 
   it("настройка уже идет или клиент остановлен: согласие не просим и не отправляем", async () => {

@@ -2358,7 +2358,7 @@ export const scenarios = {
     await start("connected", "/connect");
     const card = page.getByRole("region", { name: "Запросить доступы у клиента" });
     const button = (name) => card.getByRole("button", { name, exact: true });
-    const consent = card.getByText("Этой же кнопкой вы разрешаете нам, как только клиент подтвердит доступ:");
+    const consent = card.getByText("Этой же кнопкой вы разрешаете нам:");
     await consent.waitFor();
     await noOverflow("список согласия у кнопки ссылки");
     await button("Запросить доступы").click();

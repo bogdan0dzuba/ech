@@ -1194,10 +1194,13 @@ def submit(client_id, runner=None, deps=None) -> None:
 
 # ---------- действия человека ----------
 
-def start(db: Session, client_id, *, user_id, actions, version: str, source: str = "owner") -> SiteSetup:
+def start(db: Session, client_id, *, user_id, actions, version: str, source: str = "owner",
+          with_link: bool = False) -> SiteSetup | None:
     """Согласие на список действий для текущего сайта и запуск. Повторное нажатие заменяет список и срок.
     source link: согласие дал владелец сайта по персональной ссылке (вызывает обработчик ссылки).
-    account_checked относится к подключенному сейчас аккаунту и держится, пока аккаунт и сайт те же."""
+    account_checked относится к подключенному сейчас аккаунту и держится, пока аккаунт и сайт те же.
+    with_link: вместе с выпуском ссылки (решение 1318). Только из состояния «не запущена», иначе None: у идущей свое
+    согласие. Фиксирует транзакцию вызвавший: отказ в ссылке не оставляет запущенную настройку."""
     if version != CONSENT_VERSION:
         raise Refused("consent_outdated")
     chosen = set(actions)
@@ -1224,6 +1227,8 @@ def start(db: Session, client_id, *, user_id, actions, version: str, source: str
         raise Refused("service_hold")
     setup = setup_of(db, client_id, lock=True)
     host = host_of(site.url)
+    if with_link and setup is not None and setup.host == host and setup.status != "off":
+        return None
     if setup is None:
         setup = SiteSetup(site_id=site.id, client_id=client_id, host=host)
         db.add(setup)
@@ -1245,7 +1250,8 @@ def start(db: Session, client_id, *, user_id, actions, version: str, source: str
     setup.updated_at = moment
     db.add(AuditLog(client_id=client_id, actor_user_id=user_id, actor_role="client", action="site_setup.start",
                     detail={"actions": setup.consent_actions, "consent_version": version, "source": source}))
-    db.commit()
+    if not with_link:
+        db.commit()
     return setup
 
 
@@ -1585,11 +1591,13 @@ def _op_view(db: Session, op: SiteSetupOp, host: str) -> dict:
 
 
 def _needs_now(db: Session, client_id, setup: SiteSetup) -> list[dict]:
-    """Причины последнего прохода. Яндекс ждем от клиента: ему отправлена ссылка, сотрудника подключать не просим."""
+    """Причины последнего прохода. Клиент еще может подтвердить Яндекс по действующей ссылке: ждем его, сотрудника
+    подключать не просим. После «Пропустить», отключения и отказа `missing` нужен сотрудник."""
     if not any(n["code"] == "connect_yandex" for n in setup.needs):
         return setup.needs
     link = access_invites.statuses(db, client_id)
-    waits = link is not None and link["active"] and link["steps"]["yandex"]["status"] != "skipped"
+    waits = link is not None and link["active"] and (
+        link["steps"]["yandex"]["status"] in ("pending", "waiting", "failed"))
     return [{**n, "link": True} if waits and n["code"] == "connect_yandex" else n for n in setup.needs]
 
 

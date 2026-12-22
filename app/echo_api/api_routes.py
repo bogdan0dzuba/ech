@@ -663,7 +663,7 @@ def put_blog_place(body: BlogPlaceBody, cur: Current = Depends(owner), db: Sessi
                          .execution_options(populate_existing=True))
         if live is not None and live.enabled and live.verified_at is not None:
             raise HTTPException(409, "blog_active")
-    if body.place == "path":
+    if body.place == "path" and body.url:  # пустой адрес отклонен выше
         try:
             blog_url = blog_path_url(site.url, body.url)
         except ValueError as e:

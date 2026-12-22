@@ -8,7 +8,7 @@ from urllib.parse import parse_qs, urlparse
 import pytest
 from helpers import ORIGIN, count, sign_in, state_of
 from notify_support import web_user
-from sqlalchemy import func, select, text
+from sqlalchemy import delete, func, select, text, update
 
 from echo_api import backup_check, connections, crypto, token_health
 from echo_api import google_api as ga
@@ -18,7 +18,7 @@ from echo_api.database import session_factory
 from echo_api.google_api import ApiError, GoogleApi, get_google_api
 from echo_api.google_oauth import get_google_gateway
 from echo_api.main import app
-from echo_api.models import AppUser, Client, Connection, Membership, Site
+from echo_api.models import AppUser, Client, Connection, Membership, Site, SiteProbe, now
 
 H = {"Origin": ORIGIN}
 G_ACCESS, G_REFRESH = "ya29.G-ACCESS-SECRET", "1//G-REFRESH-SECRET"
@@ -549,7 +549,7 @@ def test_discover_suggests_and_selects(genv, web, db, gw, ggw, gapi):
     assert [s["selected"] for s in sites] == [True, False, False]
     props = body["analytics"]["items"]
     assert [p["suggested"] for p in props] == [True, False]
-    assert gapi.tokens == [G_ACCESS, G_ACCESS]
+    assert gapi.tokens == [G_ACCESS] * 4  # выбор сразу после подключения и сам поиск
 
 
 def test_discover_skips_not_granted_service(genv, web, db, gw, ggw, gapi):
@@ -1805,3 +1805,102 @@ def test_yandex_disconnect_keeps_google_numbers_and_selection(genv, web, db, gw,
     assert web.delete("/api/connections/yandex", headers=H).status_code == 204
     assert _google_state(db, cid) == {"tokens": True, "metrics": ["google_search", "google_traffic"],
                                       "gsc": "sc-domain:example.ru", "ga4": "111"}
+
+
+# ---- выбор сразу после подключения (choose_google) -----------------------------------------------------------------
+
+def chosen(db):
+    db.rollback()
+    site = db.scalar(select(Site).execution_options(populate_existing=True))
+    return site.gsc_site_url, site.ga4_property_id
+
+
+def test_connect_chooses_the_only_match_itself(genv, web, db, gw, ggw, gapi):
+    sign_in(web)
+    put_site(web)
+    gapi.props[1]["streams"] = [{"measurement_id": "G-ZZZ", "uri": "https://other.ru"}]
+    connect(web)
+    assert chosen(db) == ("sc-domain:example.ru", "111")
+
+
+def found_code(db, code):
+    db.execute(delete(SiteProbe))
+    view = {"status": "ok", "url": "https://example.ru", "ga4": {"status": "found", "ids": [code]}}
+    db.add(SiteProbe(client_id=db.scalar(select(Site.client_id)), host="example.ru", result=view, result_at=now()))
+    db.commit()
+
+
+def test_code_on_the_site_settles_the_doubt(genv, web, db, gw, ggw, gapi):
+    sign_in(web)
+    put_site(web)
+    gapi.props.append({**gapi.props[0], "property_id": "333", "streams": [
+        {"measurement_id": "G-THIRD33", "uri": "https://example.ru"}]})
+    found_code(db, "G-THIRD33")
+    connect(web)
+    assert chosen(db) == ("sc-domain:example.ru", "333")
+
+
+@pytest.mark.parametrize("case", ["two", "unread", "other_code", "parent", "error", "code_and_error", "crash",
+                                  "unverified"])
+def test_connect_leaves_doubts_to_the_person(genv, web, db, gw, ggw, gapi, case):
+    sign_in(web)
+    put_site(web)
+    want = ("sc-domain:example.ru", None)
+    if case != "unread":  # поток второго ресурса не прочитан: единственный ли первый, неизвестно
+        gapi.props[1]["streams"] = [{"measurement_id": "G-ZZZ", "uri": "https://other.ru"}]
+    if case == "unread":
+        pass
+    elif case == "code_and_error":
+        found_code(db, "G-ABC1234")
+        gapi.ga_error = "unavailable"
+    elif case == "two":
+        gapi.props.append({**gapi.props[0], "property_id": "333"})
+    elif case == "other_code":  # на сайте стоит код другого ресурса
+        found_code(db, "G-OTHER99")
+    elif case == "parent":
+        gapi.props[0]["streams"].append({"measurement_id": "G-ZZZ", "uri": "https://other.ru"})
+    elif case == "error":
+        gapi.ga_error = "unavailable"
+    elif case == "crash":
+        gapi.gsc_sites = lambda token: 1 / 0
+        want = (None, None)
+    else:
+        gapi.sites = gapi.sites[1:]
+        want = (None, "111")
+    connect(web)
+    assert gconn(db).status == "active" and chosen(db) == want
+
+
+def test_connect_keeps_the_previous_choice(genv, web, db, gw, ggw, gapi):
+    sign_in(web)
+    put_site(web)
+    db.execute(update(Site).values(gsc_site_url="https://example.ru/", ga4_property_id="999"))
+    db.commit()
+    connect(web)
+    assert chosen(db) == ("https://example.ru/", "999") and gapi.tokens == []
+
+
+@pytest.mark.parametrize("what", ["moved", "disconnected", "replaced", "handed_over", "chosen"])
+def test_connect_chooses_nothing_when_things_changed_meanwhile(genv, web, db, gw, ggw, gapi, what):
+    sign_in(web)
+    put_site(web)
+    real = gapi.gsc_sites
+
+    def meanwhile(token):
+        with session_factory()() as other:
+            if what == "moved":
+                other.execute(update(Site).values(url="https://www.example.ru"))
+            elif what == "disconnected":
+                other.execute(update(Connection).where(Connection.provider == "google").values(status="revoked"))
+            elif what == "handed_over":
+                other.execute(update(Membership).values(role="member"))
+            elif what == "chosen":  # человек успел выбрать сам
+                other.execute(update(Site).values(gsc_site_url="https://example.ru/", ga4_property_id="999"))
+            else:
+                other.execute(update(Connection).where(Connection.provider == "google").values(access_token_enc=b"x"))
+            other.commit()
+        return real(token)
+
+    gapi.gsc_sites = meanwhile
+    connect(web)
+    assert chosen(db) == (("https://example.ru/", "999") if what == "chosen" else (None, None))

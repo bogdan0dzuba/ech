@@ -3,7 +3,7 @@
 // Сервер отдает коды причин, слова здесь. На экране одна главная кнопка: ее дает первая причина, где от человека что-то
 // нужно. В тексты для разработчика и ИИ попадают только код счетчика и код подтверждения: после установки они видны
 // всем в коде страницы. Паролей, ключей и доступов в них нет.
-import { ApiRequestError, type SiteSetup, type SiteSetupAction, type SiteSetupChannel, type SiteSetupNeed, type SiteSetupOp, type SiteSetupStep } from "./api/types";
+import { ApiRequestError, type Me, type SiteSetup, type SiteSetupAction, type SiteSetupChannel, type SiteSetupNeed, type SiteSetupOp, type SiteSetupStep } from "./api/types";
 import { ACCESS_INVITE_PATH } from "./accessLink";
 import { errorText, waitText } from "./errors";
 import { GUIDE, guideUrl } from "./guides";
@@ -64,6 +64,7 @@ export function needText(n: SiteSetupNeed, s: SiteSetup): NeedText {
   const agreed = (code: string) => s.consent?.actions.includes(code) === true;
   switch (n.code) {
     case "connect_yandex":
+      if (n.link) return { title: "Ждем, когда клиент подтвердит доступ", text: "Ссылка для клиента действует. Как только он подтвердит доступ к Яндексу, настройка продолжится сама. Как идет подтверждение, видно в карточке «Запросить доступы у клиента».", act: null };
       return { title: "Подключите Яндекс", text: "Без доступа к Яндексу мы не увидим счетчик и сайт в Вебмастере. Если сайт не ваш, отправьте его владельцу ссылку из карточки «Запросить доступы у клиента».", act: { kind: "yandex", label: "Подключить Яндекс" } };
     case "check_account":
       return { title: "Проверьте, что доступ дал клиент", text: "Доступ к Яндексу дан по ссылке, но прав на этот сайт у аккаунта не видно, а открыть ссылку мог не только клиент. Спросите его, он ли подтвердил доступ: владелец этого аккаунта получит права на сайт в Вебмастере.", act: { kind: "start", label: "Это аккаунт клиента", add: ACCOUNT_CHECKED } };
@@ -238,6 +239,22 @@ export const consentStale = (s: SiteSetup): boolean => s.consent !== null && s.c
 export function startActions(s: SiteSetup, add: string[]): string[] {
   const kept = s.consent && !consentStale(s) ? s.consent.actions.filter((a) => a !== COUNTER_NEW && a !== ACCOUNT_CHECKED) : [];
   return [...new Set([...kept, ...add])];
+}
+
+/** Состояние Яндекса из /api/me: сменилось, значит карточкам настройки пора перечитать себя. */
+export function connectionMark(me: { connections?: Me["connections"] }): string {
+  const y = me.connections?.find((c) => c.provider === "yandex");
+  return `${y?.status}|${y?.delegated === true}`;
+}
+
+/** Настройку запустили или остановили на одной карточке экрана, другая перечитывает состояние. */
+export type SetupCard = "setup" | "invite";
+const SETUP_CHANGED = "echo:site-setup";
+export const setupChanged = (from: SetupCard) => void window.dispatchEvent(new CustomEvent(SETUP_CHANGED, { detail: from }));
+export function onSetupChanged(from: SetupCard, load: () => void): () => void {
+  const listen = (e: Event) => { if ((e as CustomEvent).detail === from) load(); };
+  window.addEventListener(SETUP_CHANGED, listen);
+  return () => window.removeEventListener(SETUP_CHANGED, listen);
 }
 
 const ACTION: Record<string, string> = {

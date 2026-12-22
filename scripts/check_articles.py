@@ -48,6 +48,8 @@ CONTENT = ROOT / "content"
 
 INTENTS = {"обучение", "сравнение", "покупка", "навигация"}
 YMYL = {"нет", "медицина", "право", "финансы", "безопасность"}
+# границы ссылки в анонсе: те же, что у публикатора (app/echo_api/publishing/marker.py, LINK_START и LINK_END)
+VARIANT_LINK = re.compile(r"""(?<![0-9A-Za-z/._~%?&=:;,+!*@$#-])\{\{article_url\}\}(?=[.,;:!?)\]»"'”“’…]*(?:\s|$))""")
 CHANNEL_LIMITS = {"tg": 1000, "max": 1000, "vk": 1500, "ok": 1500, "dzen": 1500}
 CHANNEL_MIN = 200
 ALL_CHANNELS = {"site"} | set(CHANNEL_LIMITS)
@@ -1456,6 +1458,8 @@ def check_variant(doc: Doc, c: Client, cfg: dict, out: list):
     n_url = body.count("{{article_url}}")
     if n_url != 1:
         err("variant-url", f"метка {{{{article_url}}}} должна быть ровно одна, найдено {n_url}")
+    elif not VARIANT_LINK.search(body.replace("**", "")):
+        err("variant-url", "вокруг метки {{article_url}} нужны пробелы, после нее допустим и знак препинания: иначе площадка прочтет другой адрес")
     rest = body.replace("{{article_url}}", " ")
     if re.search(r"https?://|\bwww\.|\bt\.me/|\b[a-z0-9-]+\.[a-z]{2,}/", rest, re.I):
         err("variant-url", "в варианте есть адрес кроме метки {{article_url}}")

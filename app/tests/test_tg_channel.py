@@ -1323,7 +1323,7 @@ def test_link_with_suffix_is_rejected_before_photo_or_message(bot, suffix):
     assert bot.calls == []
 
 
-@pytest.mark.parametrize("suffix", [".", ").", "!", "»", ", и еще"])
+@pytest.mark.parametrize("suffix", [".", ").", "!", "»", ", и еще", "\"", "”", "…"])
 def test_link_followed_by_punctuation_is_sent(bot, suffix):
     it = item()
     channel(bot).publish(with_images(replace(it, body=it.body + suffix), cover_image()))

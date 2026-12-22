@@ -11,7 +11,7 @@ from test_articles_api import MERGE, URL, actions, sha
 from test_crosspost import CHAT, World, article
 from test_publisher import T0, consent, pub, variant
 
-from echo_api.models import Article, ArticleVariant, Publication, Site, TgChannel, VkChannelAccess, now
+from echo_api.models import Article, ArticleVariant, Client, Publication, Site, TgChannel, VkChannelAccess, now
 from echo_api.publishing import content, crosspost, restore_guard
 
 
@@ -130,7 +130,7 @@ def test_project_without_a_site_promises_nothing(web, gw, db):
 
 
 @pytest.mark.parametrize("case", ["withdrawn", "rejected", "site_moved", "manual_shown", "stale_brief", "old",
-                                  "before"])
+                                  "before", "channel_stopped", "foreign_page", "file_removed"])
 def test_announcement_that_will_not_go_is_not_promised(sample, db, case):
     web, client, aid = sample
     if case == "withdrawn":
@@ -148,6 +148,13 @@ def test_announcement_that_will_not_go_is_not_promised(sample, db, case):
         row(db, client, aid)
         content.audit(db, client.id, "variant_approval_reset", role="system", now=now(),
                       object_id=db.scalar(select(ArticleVariant.id)))
+    elif case == "channel_stopped":
+        db.execute(update(Client).where(Client.id == client.id).values(channel_daily_limit=0))
+    elif case == "foreign_page":
+        db.execute(update(Publication).where(Publication.article_id == aid, Publication.channel == "site").values(
+            status="published", url="https://chuzhoy.ru/kitchen/", published_at=now()))
+    elif case == "file_removed":
+        content.audit(db, client.id, content.PUBLISHED_FILE_REMOVED, role="system", object_id=aid, now=now())
     else:
         moment = now() - timedelta(days=8 if case == "old" else 2)
         if case == "old":
@@ -251,3 +258,11 @@ def test_vk_ready_text_of_an_old_article_is_left_to_a_person(sample, db):
         status="published", url="https://kuhni.ru/kitchen/", published_at=now() - timedelta(days=8)))
     db.commit()
     assert "vk" not in {a["channel"] for a in shown(web, aid)}
+
+
+def test_skipped_announcement_is_not_promised_again(sample, db):
+    """Сервер уже не смог собрать анонс: в карточке не обещаем, даже если текст с тех пор стал годным."""
+    web, client, aid = sample
+    content.audit(db, client.id, "announce_skipped", role="system", object_id=aid, now=now(), channel="tg")
+    db.commit()
+    assert shown(web, aid)[0]["state"] == "no_text"

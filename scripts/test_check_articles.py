@@ -431,6 +431,18 @@ class Variants(Base):
             self.variant(body)
             self.assertIn("variant-url", codes(self.r.run()), body[-30:])
 
+    def test_link_must_not_grow_into_another_address(self):
+        for tail in ["/other", "?x=1", ".evil", " и еще", "—", "а"]:
+            self.variant(VARIANT_TG.replace("{{article_url}}", "{{article_url}}" + tail))
+            self.assertEqual("variant-url" in codes(self.r.run()), tail != " и еще", tail)
+        self.variant(VARIANT_TG.replace("Читать: ", "Читать:"))
+        self.assertIn("variant-url", codes(self.r.run()))
+
+    def test_link_with_punctuation_or_bold_passes(self):
+        for wrap in ["%s.", "(%s).", "«%s»", '"%s"', "%s…", "**%s**"]:
+            self.variant(VARIANT_TG.replace("{{article_url}}", wrap % "{{article_url}}"))
+            self.assertNotIn("variant-url", codes(self.r.run()), wrap)
+
     def test_length_limits(self):
         self.variant("**Короткий анонс**\n\nЧитать: {{article_url}}\n")
         self.assertIn("variant-length", codes(self.r.run()))

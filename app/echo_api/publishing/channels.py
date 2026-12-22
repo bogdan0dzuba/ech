@@ -19,7 +19,7 @@ import sys
 from dataclasses import replace
 from urllib.parse import urlsplit
 
-from . import media
+from . import marker, media
 from .base import (
     AMBIGUOUS,
     FOUND,
@@ -335,9 +335,8 @@ class TelegramChannel:
             preview = tp.article_link(item.article_url, tp.idempotency_token(item.key, self._secret))
         except tp.PostError as e:
             raise Rejected("telegram: пост не принят к отправке: %s" % e) from None
-        # ссылка не вложена в чужой адрес: перед ней не символ адреса (эмодзи, «:», «→», скобка допустимы), после нее
-        # пробел, конец текста или знаки препинания перед ними
-        boundary = r"(?<![0-9A-Za-z/._~%?&=:;,+!*$@#-])" + re.escape(preview) + r"(?=[.,:;!?)\]»]*(?:\s|$))"
+        # ссылка не вложена в чужой адрес и не продолжена текстом (правило общее с ВКонтакте и check_articles.py)
+        boundary = marker.LINK_START + re.escape(preview) + marker.LINK_END
         if plain.count(preview) != 1 or len(re.findall(boundary, plain)) != 1:
             raise Rejected("telegram: в тексте нет ровно одной ссылки статьи с токеном")
         # обложка статьи (контракт картинок, Issue #806, раздел 6): sendPhoto с текстом варианта подписью

@@ -317,7 +317,8 @@ def _own_row(db: Session, art: Article, channel: str) -> Publication | None:
 
 def _will_go(db: Session, art: Article, pub: Publication | None, var: ArticleVariant | None, channel: str,
              now: datetime) -> bool:
-    """Уйдет ли анонс статьи по нынешнему разрешению. Паузу и остановку не смотрим: после них анонс уйдет."""
+    """Уйдет ли анонс статьи по нынешнему разрешению. Паузу клиента и остановку
+    обслуживания не смотрим: после них анонс уйдет. Предел канала 0 смотрим."""
     if not enabled(db, art.client_id, channel) or not _site(db, art.client_id) or art.withdrawn_at is not None or art.source != "import" \
             or art.status not in ("in_review", "approved") or _logged(db, art, PUBLISHED_FILE_REMOVED):
         return False
@@ -328,9 +329,13 @@ def _will_go(db: Session, art: Article, pub: Publication | None, var: ArticleVar
                 AuditLog.client_id == art.client_id, AuditLog.object_id == str(var.id),
                 AuditLog.action == "variant_approval_reset", AuditLog.created_at >= var.updated_at).limit(1)) is not None:
             return False
+    if db.scalar(select(Client.channel_daily_limit).where(Client.id == art.client_id)) == 0:
+        return False  # предел 0 останавливает канал (publish_pace.channel_limit)
     site = db.scalar(select(Publication).where(Publication.article_id == art.id, Publication.channel == "site"))
     if site is None or site.status != "published":
         return True
+    if not host_belongs(site.url or "", _site(db, art.client_id)):
+        return False  # статья вышла не на сайте клиента: ссылку на чужой адрес публикатор не отправит
     if pub is not None and pub.mode == "auto" and var.approved_by is not None:
         return True
     row = get(db, art.client_id, channel)

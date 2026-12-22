@@ -102,6 +102,7 @@ RENEWED = "access_renewed"  # в after операции: после нее до�
 REFUSALS = 2  # отказов записи в плагин за сутки: дальше просим человека, а не повторяем
 # причины install_code, которые говорят о самом счетчике: его работающего кода на сайте сейчас не видно
 COUNTER_REASONS = ("other_site", "site_unknown", "inactive", "unread", "truncated", "not_determined", "hidden")
+PLUGIN_STOPS = ("install_plugin", "allow_plugin", "plugin_blocked", "plugin_other_values")  # плагин значения не принял
 DOMAINS_MAX = 1000  # адресов в отчете общего счетчика; больше бывает только от подделанных визитов
 HIDDEN_AFTER = 3  # проходов подряд код поставлен, а на главной его нет: просим проверить кэш
 JOURNAL_LIMIT = 30
@@ -782,6 +783,14 @@ class Pass:
         выключен). Установкой это не считаем и второй счетчик сами не ставим."""
         return str(self.counter) in (self._found("counters").get("inactive") or ())
 
+    def _ask_tag(self, missing: dict) -> None:
+        """Сами метатег не поставили, а на странице его точно нет (None: прочитана не вся): просим поставить руками,
+        даже если про счетчик еще сомневаемся (он может стоять в тег-менеджере)."""
+        if "yandex_verification" in missing and self._found("verification").get("yandex") is False:
+            for need in self.needs:
+                if need["code"] == "install_code":
+                    need.update({"tag": True, **self._empty_tag()})
+
     def _empty_tag(self) -> dict:
         """На главной есть yandex-verification без кода: вместо второго тега просим заполнить или убрать этот."""
         empty = isinstance(self.view, dict) and self.view.get("yandex_tag_empty")
@@ -849,18 +858,19 @@ class Pass:
             channel = channel_of(db, self.client_id, site_of(db, self.client_id), self.view)
         if channel == "wordpress" and "install_wordpress" in self.actions and (missing or open_wp):
             self.install_wordpress(missing)
+            if any(n["code"] in PLUGIN_STOPS for n in self.needs):
+                self._ask_tag(missing)
         elif channel == "repo" and "install_repo" in self.actions and (missing or open_repo):
             self.install_repo(missing)
             open_repo = False
         elif missing:
             self.need("install_code")
-            # счетчик может стоять в тег-менеджере, а метатега на странице нет (None: страница прочитана не вся)
-            if "yandex_verification" in missing and self._found("verification").get("yandex") is False:
-                next(n for n in self.needs if n["code"] == "install_code").update({"tag": True, **self._empty_tag()})
+            self._ask_tag(missing)
         # код теперь ставится другим путем (сайт перенесли на Тильду или WordPress): прежний запрос в репозиторий
         # никто не ждет, а его позднее принятие дало бы второй счетчик
         if open_repo and channel != "repo":
             self.install_repo({}, leave=True)
+            self.needs.sort(key=lambda n: n["code"] != "close_repo_pr")  # сначала закрыть запрос, потом ставить код
 
     def _created_by_us(self) -> bool:
         op = self.last_op("counter_create")
@@ -876,10 +886,11 @@ class Pass:
                 return
             old = row.metrika_id
             # другой номер меняем, только если поставили его сами: номер, который вписал человек, остается
-            ours = db.scalars(select(SiteSetupOp).where(
+            ours = db.scalar(select(SiteSetupOp).where(
                 SiteSetupOp.site_id == self.site_id, SiteSetupOp.host == self.host,
-                SiteSetupOp.action == "install_blog", SiteSetupOp.status == "done")).all()
-            if old is not None and all(op.after.get("metrika_id") != str(old) for op in ours):
+                SiteSetupOp.action == "install_blog", SiteSetupOp.status == "done")
+                .order_by(SiteSetupOp.created_at.desc()).limit(1))
+            if old is not None and (ours is None or ours.after.get("metrika_id") != str(old)):
                 return
         self.guard("install_blog")
         op_id = self.open_op("install_blog", {"metrika_id": str(old or "")}, {"metrika_id": str(self.counter)})
@@ -984,6 +995,8 @@ class Pass:
                 self.need("close_repo_pr", number=int(op.resource), url=_pull_url(name, int(op.resource)))
             elif missing and e.code not in ("unavailable", "rate_limited"):
                 self.need("install_code", reason=e.code)
+                if e.code not in ("in_template", "template_has_block"):  # там метатег уже может лежать
+                    self._ask_tag(missing)
         finally:
             repo.close()
 
@@ -1009,7 +1022,10 @@ class Pass:
             if state == "closed" and op.status == "done":
                 with self.factory() as db:
                     _finish_op(db, op.id, ("done",), "failed", error="pr_closed")
-                return self.need("install_code", reason="pr_closed") if missing else None
+                if missing:
+                    self.need("install_code", reason="pr_closed")
+                    self._ask_tag(missing)
+                return None
             if state == "open":
                 if missing:
                     self.need("approve_repo_pr", number=pull.number, url=_pull_url(name, pull.number))
@@ -1027,7 +1043,10 @@ class Pass:
             return None
         if (op is not None and op.status == "failed" and op.error not in ("outdated", "in_template")
                 and op.created_at >= self.consent_at):
-            return self.need("install_code", reason=op.error)
+            self.need("install_code", reason=op.error)
+            if op.error != "template_has_block":
+                self._ask_tag(missing)
+            return None
         if op is not None and op.status in ("failed", "rolled_back"):  # замена не состоялась: прежняя вставка на месте
             old = op.before.get("code", "")
         if op is None or op.status not in OPEN:

@@ -343,9 +343,9 @@ const CREATE = 'Подключить и добавить сайт в Вебма�
   assert.match(dns.copied[1], /blog\.example\.org[^]*Тип: CNAME\nИмя: blog \(полное blog\.example\.org\)\nЗначение: x\.b\.echo-ai\.tech$/);
   // домен подтвержден, а запись пропала: это не «Готово», просим исправить только ее
   const broken = setup('#secret', {replies: [{...both, site:{wordpress:null, code:null, dns:{status:'pending', host:'blog.example.org', checked:true,
-    fix:['Запись, которая ведет на наш сервер, пропала. Добавьте ее снова.'], records:[{type:'A', name:'blog.example.org', short:'blog', value:'192.0.2.1'}]}}}]});
+    fix:['Записи, которая ведет на наш сервер, нет. Добавьте ее.'], records:[{type:'A', name:'blog.example.org', short:'blog', value:'192.0.2.1'}]}}}]});
   await settle();
-  assert.match(last(broken).children[1].textContent, /подтвержден, но статьи на нем не откроются\. Запись, которая/);
+  assert.match(last(broken).children[1].textContent, /подтвержден, но статьи на нем не откроются\. Записи, которая/);
   assert.match(broken.elements.done.textContent, /Осталось исправить запись домена:/);
   await button(last(broken), 'Скопировать задание с записью').onclick();
   assert.match(broken.copied[0], /^Исправить адрес blog\.example\.org[^]*Тип: A\n[^]*192\.0\.2\.1$/);

@@ -352,19 +352,25 @@ class WordPressAdapter:
         if not auth or self._plain is not None or got[0] not in (200, 404) or _is_json(got[2]):
             return got
         try:
-            self._plain = not self._rest_root("/wp-json", None, deadline) and self._rest_root(
-                "", {"rest_route": "/"}, deadline)
+            pretty = self._rest_root("/wp-json", None, deadline)
+            plain = pretty is False and self._rest_root("", {"rest_route": "/"}, deadline)
         except Exception:  # узнать не вышло: первый ответ остается в силе
             return got
+        if pretty is None or plain is None:  # отказ, предел частоты, сбой: есть ли там REST API, не знаем
+            return got
+        self._plain = plain
         return send() if self._plain else got
 
     def _rest_root(self, api, params, deadline):
-        """Отвечает ли по этому виду адреса корень REST API. Без пароля."""
+        """Отвечает ли по этому виду адреса корень REST API. Без пароля. False: ответила страница сайта, REST API там
+        нет. None: по ответу не понять, и повторять запрос другим видом адреса нельзя."""
         status, _, raw = self._send("GET", "/", params=params, deadline=deadline, api=api, auth=False)
-        try:
-            return status == 200 and isinstance(_loads(raw).get("namespaces"), list)
-        except (ValueError, AttributeError):
+        if status not in (200, 404):
+            return None
+        if not _is_json(raw):
             return False
+        root = _loads(raw)
+        return True if status == 200 and isinstance(root, dict) and isinstance(root.get("namespaces"), list) else None
 
     def _send(self, method, route, *, params=None, payload=None, deadline=None, api="/wp-json/wp/v2", auth=True,
               abs_path=None, max_body=MAX_BODY, content=None, extra_headers=None):

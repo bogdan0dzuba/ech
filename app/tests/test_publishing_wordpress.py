@@ -783,7 +783,7 @@ class PlainSite(FakeWordPress):
     def __init__(self, page=404, base=""):
         super().__init__()
         self.page, self.base, self.seen, self.values = page, base, [], {k: "" for k in wordpress.CONNECT_KEYS}
-        self.pretty_root = False
+        self.pretty_root = None
 
     def __call__(self, request):
         route = request.url.params.get("rest_route")
@@ -791,7 +791,7 @@ class PlainSite(FakeWordPress):
         assert request.url.path.startswith(self.base + "/")
         if route is None:
             if self.pretty_root and request.url.path == self.base + "/wp-json/":
-                return httpx.Response(200, json={"namespaces": ["wp/v2"]})
+                return self.pretty_root
             return httpx.Response(self.page, text="<html>Тема</html>")
         assert request.url.path == self.base + "/"
         if route == "/":
@@ -830,10 +830,14 @@ def test_first_write_on_plain_permalinks_is_done_once(page):
     assert len(fake.posts) == 1
 
 
-def test_page_instead_of_an_answer_is_not_a_reason_to_write_again():
-    """REST API по /wp-json/ есть, а на запись ответила страница (защита сайта): исход неизвестен, не повторяем."""
+@pytest.mark.parametrize("root", [
+    httpx.Response(200, json={"namespaces": ["wp/v2"]}), httpx.Response(401, json={"code": "rest_not_logged_in"}),
+    httpx.Response(403, text="<html>"), httpx.Response(429), httpx.Response(503, text="<html>"),
+    httpx.Response(404, json={"code": "rest_no_route"}), httpx.Response(200, json=[])])
+def test_page_instead_of_an_answer_is_not_a_reason_to_write_again(root):
+    """На запись ответила страница, а корень /wp-json/ отвечает или закрыт: запись могла пройти, не повторяем."""
     fake = PlainSite(200)
-    fake.pretty_root = True
+    fake.pretty_root = root
     with make(fake) as a, pytest.raises(Unknown):
         a.publish(art())
     assert [s[2] for s in fake.seen if s[0] == "POST"] == [None] and fake.posts == []

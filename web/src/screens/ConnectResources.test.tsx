@@ -209,6 +209,15 @@ describe("отчет #1206: инструкция и выбор говорят о
     for (const a of screen.queryAllByRole("link")) expect(a.getAttribute("href")).not.toContain("metrika-create-counter");
   });
 
+  it.each([
+    ["аккаунт пуст", { metrika: { status: "none", items: [] }, webmaster: { status: "none", items: [] } } as DiscoverResponse],
+    ["на аккаунте только чужой счетчик", metrika([foreignCounter])],
+  ])("на сайте тег-менеджер, %s: сначала проверить, потом создавать", async (_name, d) => {
+    await show(meWith(), "/connect?step=metrika", d, probe({ status: "not_determined", ids: [], unsure: "manager" }));
+    expect(await screen.findByText(/Сначала проверьте, не стоит ли на сайте другой счетчик/)).toBeTruthy();
+    expect(screen.queryByText(/установите его на сайт/)).toBeNull();
+  });
+
   it("сменили адрес сайта: счетчик и сайт Вебмастера прежнего адреса больше не отправляются", async () => {
     const me = meWith({ metrika_counter_id: "111", webmaster_host_id: "https:ventprom.example:443" });
     const next = counter({ id: "333", name: "Новый сайт", site: "new.example" });

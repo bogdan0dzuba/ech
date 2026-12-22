@@ -36,8 +36,9 @@ export type MetrikaVerdict =
    * установлен). choose: подходят несколько, ни один не выбран. busy: подходящий занят другим проектом. */
   | { kind: "not_found"; accountCounterId: string | null; choose?: true; busy?: true }
   /** Проверить не удалось (сайт недоступен, закрыт от ботов, тег-менеджер, проверку не запускали): нет данных.
-   * installed: вставка Метрики на сайте есть, но включена ли она или чья она, не видно: создавать счетчик не советуем. */
-  | { kind: "no_data"; reason: string; installed?: true };
+   * installed: вставка Метрики на сайте есть, но включена ли она или чья она, не видно: создавать счетчик не советуем.
+   * maybe: счетчик может стоять там, где его не видно: сначала просим проверить. */
+  | { kind: "no_data"; reason: string; installed?: true; maybe?: true };
 
 export function metrikaVerdict(probe: SiteProbe | null, account: SourceResult<MetrikaCounter> | null, siteHost: string, picked: string | null = null): MetrikaVerdict {
   if (!probe) return { kind: "no_data", reason: "Сайт еще не проверяли." };
@@ -45,7 +46,7 @@ export function metrikaVerdict(probe: SiteProbe | null, account: SourceResult<Me
   const c = probe.counters;
   if (c.status === "no_data") return { kind: "no_data", reason: "Счетчик по коду страницы определить не удалось." };
   if (c.status === "not_determined" && c.unsure === "number") return { kind: "no_data", installed: true, reason: "На сайте уже есть код Метрики, но номер счетчика прочитать не получилось. Второй счетчик не ставьте, пока не проверите эту вставку." };
-  if (c.status === "not_determined") return { kind: "no_data", reason: "Счетчик может стоять через тег-менеджер или страница прочитана не полностью: по коду его не видно." };
+  if (c.status === "not_determined") return { kind: "no_data", maybe: true, reason: "Счетчик может стоять через тег-менеджер или страница прочитана не полностью: по коду его не видно." };
   if (c.status === "found" && c.ids.length > 0) {
     const ids = c.ids.filter((id) => !c.inactive?.includes(id));
     if (!ids.length) return { kind: "no_data", installed: true, reason: `В коде есть номер счетчика ${c.ids.join(", ")}, но работающего скрипта с ним на странице не видно: установка не подтверждена. Второй счетчик не ставьте, пока не проверите эту вставку.` };

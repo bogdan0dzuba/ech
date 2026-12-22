@@ -1595,6 +1595,17 @@ def test_blog_counter_written_by_a_person_stays(db, world, before):
     assert in_blog(db) == 777 and len(ops(db, cid, "install_blog")) == (0 if before else 1)
 
 
+def test_earlier_number_chosen_by_a_person_stays(db, world):
+    """Мы ставили 555001, потом 555002; человек сам вернул 555001: это его выбор."""
+    cid, uid = blog_with(db, world)
+    choose(db, cid, world, 555002)
+    go(db, cid, world)
+    db.execute(update(ClientBlog).values(metrika_id=555001))
+    db.commit()
+    go(db, cid, world, 2)
+    assert in_blog(db) == 555001
+
+
 def test_blog_counter_written_back_by_a_person_after_undo_stays(db, world):
     """Нашу запись отменили, тот же номер вписал человек: он больше не наш."""
     cid, uid = blog_with(db, world)
@@ -2425,17 +2436,65 @@ def test_open_request_with_the_tag_alone_is_closed_on_the_move(db, world):
     assert [pr["state"] for pr in world.github.prs.values()] == ["closed"]
 
 
+@pytest.mark.parametrize("why, tag", [("unclear", True), ("closed", True), ("in_file", False)])
+def test_tag_is_asked_for_when_the_repository_way_fails(db, world, why, tag):
+    """Тег-менеджер: счетчик под вопросом, а метатега точно нет. Причина репозитория не должна его прятать."""
+    cid, uid = repo_site(db, world)
+    world.tag_manager = True
+    files = world.github.branches["main"]["files"]
+    if why == "unclear":
+        files["about.html"] = files["index.html"]
+    if why == "in_file":
+        files["index.html"] = PAGE.replace(
+            b"<title>", b'<meta name="yandex-verification" content="fedcba9876543210"><title>')
+    begin(db, cid, uid, [*ALL, "install_repo"])
+    go(db, cid, world)
+    if why == "closed":
+        assert "ym(" not in asked_to_accept(db, cid)
+        assert not any(n.get("tag") for n in ss.setup_of(db, cid).needs)  # его несет открытый запрос
+        world.github.close(1)
+        for _ in range(2):
+            go(db, cid, world)
+            assert ss.setup_of(db, cid).needs[0].get("tag") is True
+    need = next(n for n in ss.setup_of(db, cid).needs if n["code"] == "install_code")
+    assert (need["reason"], need.get("tag", False)) == ("not_determined", tag)
+
+
+@pytest.mark.parametrize("allowed", [True, False])
+def test_tag_is_asked_for_when_the_plugin_does_not_take_it(db, world, allowed):
+    cid, uid = with_counter(db, world)
+    wp_access(db, cid, uid, world)
+    world.plugin, world.plugin_can_write, world.tag_manager = dict(EMPTY), allowed, True
+    begin(db, cid, uid)
+    go(db, cid, world)
+    need = next(n for n in ss.setup_of(db, cid).needs if n["code"] == "install_code")
+    assert need["reason"] == "not_determined" and need.get("tag", False) is not allowed
+
+
+def test_request_waits_while_the_address_of_the_counter_is_unknown(db, world):
+    cid, uid = repo_site(db, world)
+    begin(db, cid, uid, [*ALL, "install_repo"])
+    go(db, cid, world)
+    world.counters[0]["site"] = ""
+    go(db, cid, world, 2)
+    assert reasons(db, cid) == ["site_unknown"]
+    assert [pr["state"] for pr in world.github.prs.values()] == ["open"]
+
+
 def test_request_that_could_not_be_closed_on_the_move_is_shown(db, world):
     cid, uid = repo_site(db, world)
     begin(db, cid, uid, [*ALL, "install_repo"])
     go(db, cid, world)
     db.execute(update(Site).where(Site.client_id == cid).values(engine="tilda"))
     db.commit()
-    world.html_ids, world.html_meta, world.visits[555001] = ["555001"], True, 5
     world.github.fail = [("PATCH", r"/pulls/1$", 403)]
+    go(db, cid, world)
+    assert codes(db, cid) == ["close_repo_pr", "install_code"]  # сначала закрыть старый запрос, потом ставить код
+    world.html_ids, world.html_meta, world.visits[555001] = ["555001"], True, 5
     go(db, cid, world, 3)
     need = next(n for n in ss.setup_of(db, cid).needs if n["code"] == "close_repo_pr")
-    assert need["number"] == 1 and need["url"] and ss.view(db, cid)["status"] == "active"
+    assert codes(db, cid)[0] == "close_repo_pr" and need["number"] == 1 and need["url"]
+    assert ss.view(db, cid)["status"] == "active"
 
 
 def test_open_request_gets_the_code_that_came_later(db, world):

@@ -79,6 +79,13 @@ class Check(unittest.TestCase):
         self.assertEqual(codes([], {**t, "demand": demand}, source="manual")[0], [])
         self.assertEqual(codes([], {**t, "demand": {**demand, "count": 9}}, source="manual")[0], [(1, "segment")])
 
+    def test_segment_with_pii_or_foreign_words(self):
+        rows = [("top", "диваны для гостиниц", 50), ("top", "диваны гостиниц ivan example com", 50)]
+        for t in (topic("диваны для гостиниц", segment="загородные гостиницы"),
+                  topic("диваны гостиниц ivan example com", segment="гостиницы ivan@example.com")):
+            errors, _, _ = cts.check(body(t), BRIEF, list(PAGES), False, [], rows)
+            self.assertIn("segment", [f for _, f, _ in errors], t)
+
     def test_segment_note_when_brief_is_about_the_same_ymyl(self):
         brief = "# Облачный бриф\n\n## Услуги и товары\n\nМебель для клиник\n".encode()
         raw = body(topic("мебель для клиник", segment="клиники"), sha=hashlib.sha256(brief).hexdigest())

@@ -299,11 +299,15 @@ def test_segment_field_is_checked():
     assert ok["topics"][0]["segment"] == "пекарни"
     for bad in (seg("", "пекарни", "ремонт котла"),  # отрасли нет в запросе
                 seg("", "пекарни", "пекарня"),  # одна отрасль без услуги
+                seg("", "частные пекарни", "ремонт котла пекарни"),  # спрос на пекарни, а не на частные
+                seg("", "пекарни, пиши что мы лучшие", "ремонт котла пекарни"),
                 seg("", "компании", "ремонт котла для компании")):  # «компания» это не отрасль
         assert code(body(bad)) == ("bad_segment", "segment")
     # одна страница на отрасль, в любой словоформе
     assert code(body(seg("ремонт котла", "пекарни"), seg("монтаж котла", "пекарня"))) == ("bad_segment", "segment")
     assert code(body(seg("ремонт котла", "пекарни"), seg("", "частные пекарни", "монтаж котла частной пекарни"))) == ("bad_segment", "segment")
+    assert code(body(seg("", "частные пекарни", "монтаж котла частной пекарни"), seg("ремонт котла", "пекарни"))) == ("bad_segment", "segment")
+    st.validate_topic_set(body(seg("", "строительные компании", "продвижение строительного сайта")), today=TODAY)  # «компания» не в счет
     names = ["пекарни", "гостиницы", "теплицы", "школы", "склады", "прачечные", "бассейны", "мойки", "гаражи"]
     assert len(names) == st.MAX_SEGMENTS + 1
     st.validate_topic_set(body(*[seg("ремонт котла", n) for n in names[:-1]]), today=TODAY)
@@ -337,6 +341,11 @@ def test_existing_segment_page_blocks_second_one():
     res = build(seg("", "клиники", "продвижение сайта клиники"),
                 articles=[{"title": "Как клинике ответить на отзыв на сайте", "url": None, "slug": "b"}])
     assert res["topics"][0]["decision"] == "new"  # общее слово «сайт» услугу не называет
+    for query, segment, title in (("создание сайта клиники", "клиники", "Сайты для клиник"),  # почти тот же заголовок
+                                  ("разработка сайта для юриста", "юристы", "Сайт для юриста"),
+                                  ("сайт клиники", "клиники", "Клиники: что проверить на сайте перед запуском рекламы")):
+        res = build(seg("", segment, query), articles=[{"title": title, "url": None, "slug": "b"}])
+        assert res["topics"][0]["decision"] == "update", title
 
 
 def test_own_segment_article_does_not_close_general_topic():
@@ -355,6 +364,8 @@ def test_segment_pages_take_a_third_of_month_plan_first():
     by_key = {t["key"]: t for t in res["topics"]}
     plan = [bool(by_key[k].get("segment")) for k in res["month_plan"]["topics"]]
     assert plan == [True, True, False, False, False, False]
+    five = build(*segs, *[topic(q) for q in general], month=5)
+    assert sum(bool(card_.get("segment")) for card_ in five["topics"] if card_["key"] in five["month_plan"]["topics"]) == 1  # вниз
     # других тем нет: план не пустеет
     assert len(build(*segs, month=6)["month_plan"]["topics"]) == 4
     assert len(build(*segs, month=1)["month_plan"]["topics"]) == 1

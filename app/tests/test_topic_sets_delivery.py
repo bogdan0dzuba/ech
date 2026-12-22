@@ -150,9 +150,9 @@ def test_pii_in_query_or_asset_is_refused(db, tmp_path):
     cid = make(db)
     put(tmp_path, "kuhni", "2026-12-17.json", body_of(db, cid, topic("кухни, звоните ivan@example.com")))
     assert status(run(tmp_path)) == [("topics_refused", "pii:0:query")]
-    mail = topic("кухни для кафе", segment="кафе ivan@example.com")
+    mail = topic("кухни для кафе ivan example com", segment="кафе ivan@example.com")  # в запросе не адрес
     put(tmp_path, "kuhni", "2026-12-17.json", body_of(db, cid, mail))
-    assert run(tmp_path)[0].reason == "pii:0:query"
+    assert run(tmp_path)[0].reason == "pii:0:segment"
     phone = topic("как выбрать кухню", asset="мой телефон +7 916 123-45-67")
     put(tmp_path, "kuhni", "2026-12-18.json", body_of(db, cid, phone))
     assert run(tmp_path)[0].reason == "pii:0:query"

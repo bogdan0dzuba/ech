@@ -9,7 +9,7 @@
 Ошибки (код выхода 1) это то, на чем сервер откажет при загрузке: формат проверяет та же функция, что
 `POST /api/admin/clients/{id}/strategy-topics` (`app/echo_api/strategy.py::validate_topic_set`), brief_sha сверяется с
 sha256 файла brief-public.md (сервер сверяет с текущим облачным брифом). Сверх сервера: набор треда только `source:
-model`, и в запросе и активе не должно быть похожего на ПДн (тема с ПДн не выгрузится в генерацию, модуль pii).
+model`, и в запросе, активе и отрасли не должно быть похожего на ПДн (тема с ПДн не выгрузится в генерацию, модуль pii).
 Замечания (код выхода 0) предсказывают решение правил сервера: дубль внутри набора, близкие темы, нет актива или он
 короче 10 знаков, похожая своя страница или статья (заголовки статей из каталогов месяцев входа), нет списка страниц. Решает все равно сервер при сборке стратегии, а не скрипт.
 
@@ -48,7 +48,7 @@ CODES = {
     "bad_demand": "неверный спрос",
     "bad_pages": "pages это список до %d полных адресов страниц сайта (http или https, до %d знаков)" % (
         st.MAX_TOPIC_PAGES, st.MAX_PAGE_URL),
-    "bad_segment": "segment: отрасль покупателя должна быть названа в запросе вместе с услугой, одна тема на отрасль",
+    "bad_segment": "segment: все слова отрасли должны быть в запросе вместе с услугой, одна тема на отрасль",
     "too_many_segments": "страниц под отрасли больше %d: оставить отрасли, которые ищут чаще" % st.MAX_SEGMENTS,
     "no_segment_demand": "отрасль без доказанного спроса: такого запроса нет в снимке Вордстата или его ищут реже %d раз в "
                          "месяц (словоформа и порядок слов не важны)" % SEGMENT_SHOWS,
@@ -56,7 +56,7 @@ CODES = {
     "not_model": "набор треда пишется с source: model (manual только для набора сотрудника, флаг --manual)",
     "brief_mismatch": "brief_sha не равен sha256 файла brief-public.md входа: набор сделан не по этому брифу",
     "no_brief": "во входе нет brief-public.md",
-    "pii": "в запросе или активе похоже на персональные данные",
+    "pii": "в запросе, активе или отрасли похоже на персональные данные",
     "bad_json": "файл не разбирается как JSON",
 }
 
@@ -143,10 +143,10 @@ def check(body_bytes: bytes, brief: bytes | None, pages: list, manual: bool = Fa
     brief_ymyl = ca.ymyl_hits(ca.brief_section((brief or b"").decode("utf-8", "replace"), "Тематика", "Услуги и товары", "Компания"))
     seen, kept = {}, []
     for i, t in enumerate(clean["topics"], 1):
-        found = sorted(set(pii.kinds(t["query"], names=False) + pii.kinds(t["asset"], names=False)
-                           + pii.kinds(t.get("segment", ""), names=False)))
-        if found:
-            errors.append((i, "query", "%s (%s)" % (CODES["pii"], ", ".join(found))))
+        for value, name in ((t["query"], "query"), (t["asset"], "query"), (t.get("segment", ""), "segment")):
+            found = sorted(set(pii.kinds(value, names=False)))
+            if found:
+                errors.append((i, name, "%s (%s)" % (CODES["pii"], ", ".join(found))))
         segment = st.segment_stems(t.get("segment"), t["query"])
         if segment:
             shows = t["demand"]["count"] if t["demand"] else wk.asked(t["query"], keys)

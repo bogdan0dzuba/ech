@@ -9,8 +9,8 @@
   prices*          устаревшие файлы цен (необязательно, новые check_articles.py блокирует: цены только в brief-public.md,
                    решение 734), уходят в модель вместе с брифом, как их читает check_articles.py
   plan.tsv         план тем, первая версия ручная. Колонки через TAB:
-                   slug, primary_query, intent, asset, decision, closest, demand, ymyl[, date]
-                   Первые две колонки те же, что читает check_articles.py (конфликт запросов). Строка только из
+                   slug, primary_query, intent, asset, decision, closest, demand, ymyl[, date[, segment]]
+                   (segment: отрасль покупателя, docs/STRATEGY.md, 5а; date перед ней может быть пустой). Первые две колонки те же, что читает check_articles.py (конфликт запросов). Строка только из
                    двух колонок это идея темы: в генерацию не идет. Строки с # пропускаются.
 Выход:
   content/<slug>/<ГГГГ-ММ>/NN-<slug темы>.md  новые статьи (существующие файлы не перезаписываются), status: published;

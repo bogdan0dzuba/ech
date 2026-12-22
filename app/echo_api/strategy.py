@@ -171,7 +171,9 @@ def _segment(raw, index: int, query: str, taken: set) -> dict:
     if not value:
         return {}
     stems = segment_stems(value, query)
-    if not stems or not stemset(query) - stems or any(stems <= x or x <= stems for x in taken):
+    # каждое слово отрасли есть в запросе: иначе спрос доказан для «клиник», а страница пишется для «ветеринарных клиник»
+    whole = stemset(value) - _SEGMENT_COMMON <= stems
+    if not stems or not whole or not stemset(query) - stems or any(stems <= x or x <= stems for x in taken):
         raise TopicSetError("bad_segment", index, "segment")
     taken.add(stems)
     if len(taken) > MAX_SEGMENTS:
@@ -191,10 +193,10 @@ def covers(stems: frozenset, segment: frozenset, page: frozenset, page_segment: 
     """Своя страница уже отвечает на запрос. Для страницы отрасли это любая страница, где названы и отрасль, и хоть что-то
     еще из запроса («Клиенты для юристов: компании под вашу практику» для «поиск клиентов для юристов»); общая страница
     услуги без отрасли ее не заменяет. Обратно тоже: наша статья под отрасль (page_segment) общую тему услуги не закрывает.
-    Слова «сайт», «услуга», «компания» сами по себе услугу не называют, если в запросе есть другие."""
+    Слова «сайт», «услуга», «компания» сами по себе услугу не называют; но почти тот же
+    заголовок («Сайты для клиник» для «создание сайта клиники») это та же страница, как и у обычной темы."""
     if segment:
-        rest = stems - segment
-        return segment <= page and bool(((rest - _SEGMENT_COMMON) or rest) & page)
+        return segment <= page and (bool((stems - segment - _SEGMENT_COMMON) & page) or _similar(stems, page))
     if not page_segment <= stems:
         return False
     return _similar(stems, page)

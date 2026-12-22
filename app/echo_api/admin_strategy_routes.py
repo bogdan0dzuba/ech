@@ -130,7 +130,7 @@ def month_set(client_id: str, body: MonthIn, admin: Admin = Depends(require_clie
     if "month_articles" not in body.model_fields_set:  # снятие только явным null, пустое тело не снимает
         return _reply({"error": "bad_body"}, 422)
     if body.month_articles is not None:
-        # исключение сильнее тарифа, а тариф назначает раздел «finance» со свежим входом: так же и исключение
+        # исключение сильнее тарифа, а тариф назначает раздел «finance»: так же и исключение
         # (приемка PR 827); снятие исключения (возврат к тарифу) остается за «clients»
         if admin.user.platform_role != "super_admin" and "finance" not in access.sections_of(db, admin.user):
             return _reply({"error": "section_closed"}, 403)
@@ -222,7 +222,7 @@ def generation_preview(client_id: str, admin: Admin = Depends(require_clients), 
 def generation_export(client_id: str, body: GenerationIn, admin: Admin = Depends(require_super_fresh),
                       db: Session = Depends(get_db)):
     """Архив `content/<slug>/` для закрытого репозитория содержимого: plan.tsv, site-pages.tsv, brief-public.md.
-    Только владелец (super_admin) со свежим входом: в архиве облачный бриф, он уходит за пределы России (решение 87), и
+    Только владелец (super_admin): в архиве облачный бриф, он уходит за пределы России (решение 87), и
     выгрузка пишется в тот же журнал, что `brief-public/export`. Отказ: {"error": код, "message": причина по-русски}."""
     cid = _client_id(db, client_id)
     if cid is None:
@@ -261,8 +261,8 @@ def topics_input_preview(client_id: str, admin: Admin = Depends(require_clients)
 @router.post("/{client_id}/topics-input")
 def topics_input_export(client_id: str, body: TopicsInputIn, admin: Admin = Depends(require_super_fresh),
                         db: Session = Depends(get_db)):
-    """Архив `content/<slug>/` для треда набора тем: brief-public.md и site-pages.tsv. Только владелец (super_admin) со
-    свежим входом, как `brief-public/export` и `generation-input`: облачный бриф уходит за пределы России (решение 87),
+    """Архив `content/<slug>/` для треда набора тем: brief-public.md и site-pages.tsv. Только владелец
+    (super_admin), как `brief-public/export` и `generation-input`: облачный бриф уходит за пределы России (решение 87),
     выгрузка пишется в журнал копий брифа. Отказ: {"error": код, "message": причина по-русски}."""
     cid = _client_id(db, client_id)
     if cid is None:

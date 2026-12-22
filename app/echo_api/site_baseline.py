@@ -65,6 +65,7 @@ REASONS = {
     "site_new": "Сайт новый, данных еще нет",
     "not_applicable": "Показатель для этого сайта не применим",
     "no_rows": "Сервис ответил, что данных за период нет",
+    "history_stalled": "Сервис давно не обновлял эти данные",
     "not_collected": "Числа не собрались до первой публикации",  # пишет система, когда ожидание кончилось
 }
 CONTROL_REASONS = {"no_suitable_page": "Нет подходящей страницы", "single_page_site": "На сайте одна страница"}
@@ -73,9 +74,8 @@ TARGET_VERSION = re.compile(r"[\w.:@/+-]{1,64}")
 _CONTROL = re.compile(r"[\x00-\x1f\x7f]")
 MAX_URL = 500
 WAIT = timedelta(hours=26)  # сколько первая статья ждет чисел подключенного источника: суточный сбор и запас
-GRACE = timedelta(hours=6)  # сколько еще ждем остальных после первого числа источника: один проход суточного сбора
-# события журнала клиента, без адресов и чисел: ждем число источника, число появилось, срез запечатан
-WAITING, ARRIVED, SEALED = "baseline_waiting", "baseline_arrived", "baseline_sealed"
+GRACE = timedelta(hours=6)  # столько после сбора одного источника ждем остальных: один проход суточного сбора
+WAITING, SEALED = "baseline_waiting", "baseline_sealed"  # события журнала клиента, без адресов и чисел
 NO_ACCESS = ("token_rejected", "forbidden", "scope_missing")  # коды сбора, при которых нет прав на данные
 FUTURE_SLACK = sh.FUTURE_SLACK
 
@@ -416,17 +416,22 @@ def _mark(site: Site, source: str) -> str:
     return hashlib.sha256("\0".join(parts).encode()).hexdigest()
 
 
-def _noted(db: Session, client_id, site: Site, source: str, action: str, row: SiteMetric | None) -> datetime | None:
-    """Когда событие источника записано впервые. Ожидание, начатое до последнего числа источника, закончилось этим
-    числом: если оно успело устареть, ждем заново."""
+def _waits_since(db: Session, client_id, site: Site, source: str, row: SiteMetric | None) -> datetime | None:
+    """Когда статья начала ждать число источника. None: еще не начинала. Ожидание, начатое до числа, которое пришло и
+    успело устареть, закончилось этим числом: ждем заново. Число младше fresh_days срок не сдвигает, иначе источник,
+    который отвечает через раз, держал бы статью без конца."""
     query = select(func.min(AuditLog.created_at)).where(
-        AuditLog.client_id == client_id, AuditLog.action == action,
+        AuditLog.client_id == client_id, AuditLog.action == WAITING,
         AuditLog.detail["mark"].as_string() == _mark(site, source))
-    if action == WAITING and row is not None and row.data is not None and row.subject == sh.norm_subject(
-            sh.subject_of(source, site)):
+    if (row is not None and row.data is not None and row.subject == sh.norm_subject(sh.subject_of(source, site))
+            and _outdated(source, row.fetched_at)):
         query = query.where(AuditLog.created_at > row.fetched_at)
     at = db.scalar(query)
     return None if at is None else _aware(at)
+
+
+def _outdated(source: str, at: datetime) -> bool:
+    return now() - _aware(at) > timedelta(days=sh.SOURCES[source]["fresh_days"])
 
 
 def _absence(site: Site, source: str, row: SiteMetric | None) -> tuple[str, bool]:
@@ -434,11 +439,12 @@ def _absence(site: Site, source: str, row: SiteMetric | None) -> tuple[str, bool
     subject = sh.subject_of(source, site)
     if subject is None:
         return "not_connected", False
-    if row is not None and row.status == "error" and row.subject == sh.norm_subject(subject):
-        recent = now() - _aware(row.attempted_at) <= timedelta(days=sh.SOURCES[source]["fresh_days"])
-        if row.error == "no_rows" and recent:
+    if row is not None and row.subject == sh.norm_subject(subject):
+        if row.status == "ok" and sh.history_stalled(sh.SOURCES[source], row):
+            return "history_stalled", False  # сбор свежий, а наблюдение давнее: новый сбор вернет то же самое
+        if row.status == "error" and row.error == "no_rows" and not _outdated(source, row.attempted_at):
             return "no_rows", False  # проверка была, данных за период нет: ждать нечего
-        if row.error in NO_ACCESS:
+        if row.status == "error" and row.error in NO_ACCESS:
             return "no_access", True
     return "not_collected", True
 
@@ -447,8 +453,8 @@ def auto_plan(db: Session, client_id, moment: datetime) -> tuple[str, dict[str, 
     """Что auto_seal сделает сейчас, только чтение: (состояние, {источник без числа: причина «нет данных»}).
     open: стопа нет. seal: снимет и запечатает. wait: ждет чисел подключенного источника.
     manual: решает человек (срез уже начат человеком, нет сайта или чисел нет ни по одному показателю, решение 157).
-    Каждый источник ждем WAIT от начала его ожидания. Когда появилось первое число другого источника, остальным дается
-    еще GRACE: сборщики после сбоя пишут источники по очереди."""
+    Каждый источник ждем WAIT от начала его ожидания. Если другой источник собран меньше GRACE назад, ждем и дольше:
+    сборщики пишут источники по очереди, и после сбоя недостающее число может прийти следом."""
     if publish_gate(db, client_id) is None:
         return "open", {}
     site = db.scalar(select(Site).where(Site.client_id == client_id))
@@ -464,24 +470,20 @@ def auto_plan(db: Session, client_id, moment: datetime) -> tuple[str, dict[str, 
         if waits:
             pending[source] = row
     if pending:
-        for rows, action, term in ((pending, WAITING, WAIT), (ready, ARRIVED, GRACE)):
-            since = [_noted(db, client_id, site, source, action, row) for source, row in rows.items()]
-            if any(at is None or moment - at < term for at in since):
-                return "wait", absent
+        since = [_waits_since(db, client_id, site, source, row) for source, row in pending.items()]
+        if any(at is None or moment - at < WAIT for at in since):
+            return "wait", absent
+        if any(now() - _aware(row.fetched_at) < GRACE for row in ready.values()):
+            return "wait", absent
     return ("seal" if ready else "manual"), absent
 
 
-def _unnoted(db: Session, client_id, absent: dict[str, str]) -> list[tuple[str, str, str]]:
-    """Чего нет в журнале ожидания: [(событие, источник, отпечаток)]."""
-    site, out = db.scalar(select(Site).where(Site.client_id == client_id)), []
-    for source in REQUIRED_SOURCES:
-        row = _metric(db, client_id, source)
-        if source in absent and not _absence(site, source, row)[1]:
-            continue
-        action = WAITING if source in absent else ARRIVED
-        if _noted(db, client_id, site, source, action, row) is None:
-            out.append((action, source, _mark(site, source)))
-    return out
+def _unnoted(db: Session, client_id, absent: dict[str, str]) -> list[str]:
+    """Источники, ожидание которых еще не записано в журнал."""
+    site = db.scalar(select(Site).where(Site.client_id == client_id))
+    rows = {source: _metric(db, client_id, source) for source in absent}
+    return [source for source, row in rows.items() if _absence(site, source, row)[1]
+            and _waits_since(db, client_id, site, source, row) is None]
 
 
 def manual_state(db: Session, client_id, moment: datetime) -> str:
@@ -491,13 +493,14 @@ def manual_state(db: Session, client_id, moment: datetime) -> str:
 
 
 def note_wait(db: Session, client_id, moment: datetime) -> None:
-    """Записать в журнал, чего ждем и что уже собрано. Повторно то же не пишется."""
+    """Записать в журнал, каких источников ждем. Повторно то же не пишется."""
     content.lock_client(db, client_id)
     state, absent = auto_plan(db, client_id, moment)
     if state == "wait":
-        for action, source, mark in _unnoted(db, client_id, absent):
-            content.audit(db, client_id, action, role="system", object_id=client_id, now=moment, source=source,
-                          mark=mark)
+        site = db.scalar(select(Site).where(Site.client_id == client_id))
+        for source in _unnoted(db, client_id, absent):
+            content.audit(db, client_id, WAITING, role="system", object_id=client_id, now=moment, source=source,
+                          mark=_mark(site, source))
         db.flush()
 
 

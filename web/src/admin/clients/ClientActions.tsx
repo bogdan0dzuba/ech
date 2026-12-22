@@ -15,7 +15,7 @@ import { TotpReauth } from "../Totp";
 /**
  * Действия над клиентом в карточке (раньше стояли в строке таблицы): вход в кабинет на просмотр, пауза публикаций,
  * исходный срез, тариф, облачный бриф, стратегия, формат статьи, slug. Каждое действие проверяет сервер на своем
- * маршруте (раздел «Клиенты», свежий вход, режим поддержки закрыт для /api/admin).
+ * маршруте (раздел «Клиенты», режим поддержки закрыт для /api/admin).
  */
 export default function ClientActions({ row, canRename, canManageFinance, canManageService, onChanged }: { row: AdminClient; canRename: boolean; canManageFinance: boolean; canManageService: boolean; onChanged: () => void }) {
   const api = useApi();

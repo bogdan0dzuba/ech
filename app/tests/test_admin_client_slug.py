@@ -176,7 +176,7 @@ def test_public_repo_client_is_locked(web, db, gw, monkeypatch, public):
     assert slug_of(db, own.id) == public
 
 
-def test_roles_fresh_login_and_unknown_client(web, db, gw, monkeypatch):
+def test_roles_and_unknown_client(web, db, gw, monkeypatch):
     admin, petr, cid = two(web, gw, monkeypatch)
     # клиент и аноним
     assert petr.post(url(cid), json={"slug": "lida"}, headers=H).json() == {"error": "admin_only"}
@@ -189,12 +189,6 @@ def test_roles_fresh_login_and_unknown_client(web, db, gw, monkeypatch):
     r = olga.post(url(cid), json={"slug": "lida"}, headers=H)
     assert (r.status_code, r.json()) == (403, {"error": "super_admin_only"})
     assert olga.get("/api/admin/clients").json()["can_rename_slug"] is False
-    # окно свежего входа
-    db.execute(text("UPDATE user_session SET created_at = now() - make_interval(mins => 11) "
-                    "WHERE user_id = (SELECT id FROM app_user WHERE yandex_login = 'ivan')"))
-    db.commit()
-    r = rename(admin, cid, "lida")
-    assert (r.status_code, r.json()) == (403, {"error": "reauth_required"})
     assert slug_of(db, cid) != "lida"
     # неизвестный и неверный id
     fresh = TestClient(app, follow_redirects=False)

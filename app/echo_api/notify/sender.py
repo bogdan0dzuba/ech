@@ -468,6 +468,12 @@ def main() -> int:
     except Exception as e:  # noqa: BLE001 - только тип, без текста
         print("застой клиентов: ошибка %s" % type(e).__name__, file=sys.stderr)
         counts["stall_error"] += 1
+    try:  # описание и команды бота: отправляются, только когда сменился бот или текст
+        from echo_api.notify import profile
+
+        counts["profile_" + profile.sync(factory or session_factory())] += 1
+    except Exception as e:  # noqa: BLE001 - только тип, без текста; сводкам не мешает
+        print("описание бота: ошибка %s" % type(e).__name__, file=sys.stderr)
     if rc:
         return rc
     print("итог: " + (", ".join("%s=%d" % kv for kv in sorted(counts.items())) or "ничего не сделано"))

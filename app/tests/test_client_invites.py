@@ -3,7 +3,7 @@
 Инварианты: приглашение допускает регистрацию ровно своему адресу при закрытой регистрации; ссылка в письме доступа
 не дает (вход кодом на адрес); существующий аккаунт не приглашается и не меняется; при регистрации переносятся
 название компании и тариф; повторная отправка с паузой и пределом, общий предел писем в час; отмена закрывает допуск;
-доступ по разделу «clients», тариф только с разделом «finance» и окном 10 минут; журнал без адресов.
+доступ по разделу «clients», тариф только с разделом «finance»; журнал без адресов.
 """
 import uuid
 from datetime import timedelta
@@ -106,11 +106,6 @@ def plan(db, title="Старт", active=True):
     db.add(p)
     db.commit()
     return p
-
-
-def age_sessions(db, minutes):
-    db.execute(text("UPDATE user_session SET created_at = now() - make_interval(mins => :m)"), {"m": minutes})
-    db.commit()
 
 
 def actions(db):
@@ -382,19 +377,6 @@ def test_closed_signup_admits_only_super_admin_invites(boss, box, db, gw, monkey
     assert r is None
 
 
-def test_fresh_windows(boss, box, db):
-    p = plan(db)
-    age_sessions(db, 11)  # старше 10 минут: без тарифа можно, с тарифом нет
-    assert invite(boss, "a@mail.ru").status_code == 201
-    r = invite(boss, "b@mail.ru", plan_id=str(p.id))
-    assert (r.status_code, r.json()) == (403, {"error": "reauth_required"})
-    age_sessions(db, 12 * 60 + 5)
-    item = boss.get(URL).json()["items"][0]
-    for r in (invite(boss, "c@mail.ru"), boss.post(f"{URL}/{item['id']}/resend", headers=H),
-              boss.delete(f"{URL}/{item['id']}", headers=H)):
-        assert (r.status_code, r.json()) == (403, {"error": "reauth_required"})
-
-
 def test_plan_errors(boss, db):
     p = plan(db, active=False)
     assert invite(boss, plan_id=str(p.id)).json() == {"error": "plan_inactive"}
@@ -572,7 +554,7 @@ def test_paid_access_preserves_old_invites_but_does_not_open_signup(boss, box, d
     assert boss.delete(f"{URL}/{iid}", headers=H).status_code == 204
 
 
-def test_paid_invitation_only_for_explicit_preparation_and_fresh_finance(boss, box, db, gw, monkeypatch):
+def test_paid_invitation_only_for_explicit_preparation_and_finance(boss, box, db, gw, monkeypatch):
     monkeypatch.setenv("ECHO_PAID_ACCESS", "enforce")
     other = Client(name="Карточка без участников", slug="test-no-members")
     db.add(other)
@@ -583,8 +565,6 @@ def test_paid_invitation_only_for_explicit_preparation_and_fresh_finance(boss, b
     staff = other_admin(gw, db)
     assert staff.get(URL).json()["prepared"] == []
     assert invite(staff, prepared_client_id=cid).status_code == 403
-    age_sessions(db, 15)
-    assert invite(boss, prepared_client_id=cid).json() == {"error": "reauth_required"}
     assert not box.sent
 
 

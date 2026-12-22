@@ -16,11 +16,15 @@ from echo_api import site_health as sh
 from echo_api.models import AuditLog, Client, Site, SiteBaseline, SiteBaselineItem
 
 
-def collect(db, cid, *sources):
+def collect(db, cid, *sources, hours=7):
+    """Числа источников, собранные `hours` часов назад: по умолчанию раньше, чем GRACE."""
     site = db.scalar(select(Site).where(Site.client_id == cid))
     for source in sources:
         period = {"period_from": ago(days=31), "period_to": ago(days=2)} if sh.SOURCES[source].get("period") else {}
         sh.record(db, cid, source, sh.subject_of(source, site), numbers(source), **period)
+        db.execute(text("UPDATE site_metric SET fetched_at = :t, attempted_at = :t "
+                        "WHERE client_id = :c AND source = :s"),
+                   {"t": ago(hours=hours), "c": cid, "s": source})
     db.commit()
 
 
@@ -211,13 +215,33 @@ def test_collectors_revived_after_failure_are_given_time(db):
     run(platform)
     late = T0 + timedelta(days=3)
     assert run(platform, late)["baseline_missing"] == 1
-    collect(db, cid, "goals")
+    collect(db, cid, "goals", hours=0)
     assert run(platform, late)["baseline_wait"] == 1
-    assert run(platform, late + sb.GRACE - timedelta(minutes=1))["baseline_wait"] == 1
-    assert sb.auto_plan(db, cid, late + sb.GRACE)[0] == "seal"  # дольше не ждем
-    collect(db, cid, "speed", "indexing", "search")
-    run(platform, late + timedelta(minutes=5))
+    collect(db, cid, "goals", hours=6)
+    assert sb.auto_plan(db, cid, late)[0] == "seal"  # дольше не ждем
+    collect(db, cid, "speed", "indexing", "search", hours=0)
+    run(platform, late)
     assert platform.count() == 1 and {v[0] for v in items(db, cid).values()} == {"ok"}
+
+
+@pytest.mark.parametrize("case", ["stalled", "every_other_day"])
+def test_daily_collection_does_not_prolong_wait_forever(db, case):
+    """Сбор каждый день пишет строку, непригодную для среза: статья не ждет его без конца (1313-С4)."""
+    cid, _ = ready(db)
+    platform = Platform()
+    collect(db, cid, *sb.REQUIRED_SOURCES)
+    if case == "stalled":
+        db.execute(text("UPDATE site_metric SET period_to = :d WHERE source = 'indexing'"), {"d": ago(days=60)})
+    else:
+        db.execute(text("UPDATE site_metric SET status = 'error', error = 'timeout' WHERE source = 'indexing'"))
+        db.commit()
+        assert run(platform)["baseline_wait"] == 1  # вчера число было, сегодня сбой
+        collect(db, cid, "indexing")
+        db.execute(text("UPDATE site_metric SET status = 'error', error = 'timeout' WHERE source = 'indexing'"))
+    db.commit()
+    run(platform, T0 + (timedelta(0) if case == "stalled" else sb.WAIT))
+    reason = "history_stalled" if case == "stalled" else "not_collected"
+    assert platform.count() == 1 and items(db, cid)["indexing"] == ("unavailable", reason, None)
 
 
 def test_number_that_went_stale_is_awaited_again(db):
@@ -322,3 +346,56 @@ def test_another_counter_is_awaited_anew(db):
     db.scalar(select(Site).where(Site.client_id == cid)).metrika_counter_id = 99
     db.commit()
     assert sb.auto_plan(db, cid, T0 + sb.WAIT)[0] == "wait"
+
+
+def test_sources_of_one_object_wait_separately(db):
+    """У индексации и поиска один объект Вебмастера, но срок у каждого свой."""
+    cid, _ = ready(db)
+    collect(db, cid, "speed", "indexing", "goals")
+    run(Platform())  # ждем поиск
+    db.execute(text("DELETE FROM site_metric WHERE source = 'indexing'"))
+    db.commit()
+    assert sb.auto_plan(db, cid, T0 + sb.WAIT)[0] == "wait"
+
+
+@pytest.mark.parametrize("change", ["attempted_at = now() - interval '40 days'", "subject = '55'"])
+def test_old_or_foreign_empty_period_is_still_awaited(db, change):
+    cid, _ = ready(db)
+    collect(db, cid, "speed", "indexing", "search")
+    site = db.scalar(select(Site).where(Site.client_id == cid))
+    sh.record_error(db, cid, "goals", sh.subject_of("goals", site), "no_rows")
+    db.execute(text("UPDATE site_metric SET %s WHERE source = 'goals'" % change))
+    db.commit()
+    assert queue(db, cid) == "baseline_wait"
+
+
+def test_number_of_another_object_does_not_restart_wait(db):
+    cid, _ = ready(db)
+    collect(db, cid, "speed", "indexing", "search")
+    run(Platform(), T0 - timedelta(days=60))  # ждем цели
+    collect(db, cid, "goals")
+    db.execute(text("UPDATE site_metric SET subject = '55', fetched_at = :t WHERE source = 'goals'"),
+               {"t": T0 - timedelta(days=40)})
+    db.commit()
+    assert sb.auto_plan(db, cid, T0)[0] == "seal"
+
+
+def test_manual_button_checks_article_before_baseline(by_hand, db):
+    """Срез печатается последним: статья, которую вручную не выпустить, его не трогает и ожидания не начинает."""
+    cid, _, state, take = by_hand
+    db.execute(text("UPDATE article SET html = html || ' '"))
+    db.commit()
+    assert take().json()["error"] == "text_changed" and state() == (False, "text_changed")
+    assert db.scalar(text("SELECT count(*) FROM audit_log WHERE action LIKE 'baseline_%'")) == 0
+
+
+def test_manual_button_is_offered_once_while_numbers_arrive(by_hand, db):
+    """Числа приходят по очереди: кнопка не зовет нажать снова, пока срез не готов (1313-С5)."""
+    cid, clock, state, take = by_hand
+    collect(db, cid, "speed")
+    assert take().json()["error"] == "baseline_wait"
+    clock["now"] = T0 + timedelta(hours=20)
+    collect(db, cid, "goals")
+    assert state() == (False, "baseline_wait")
+    collect(db, cid, "indexing", "search")
+    assert state() == (True, None) and take().json() == {"taken": True}

@@ -2,7 +2,7 @@
 (раздел «finance», решение 52: по умолчанию закрыт обычному админу), учет пакета по месяцам в кабинете клиента (только
 чтение). Тариф клиент не выбирает и не меняет. Цен в ответах кабинета нет. Журнал платформы: tariff.create,
 tariff.update, package.assign, package.end; только id, числа и дата, без названий и текстов.
-Изменения требуют свежего кода TOTP (ADMIN.md, правило 5), чтение нет.
+Повторный вход для изменений не нужен (ADMIN.md, правило 5).
 """
 import re
 import uuid
@@ -30,8 +30,7 @@ _DATE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")  # только ASCII-цифр
 
 
 def require_finance_fresh(admin: Admin = Depends(require_finance)) -> Admin:
-    """Изменение тарифов и назначение: свежий код TOTP не старше 10 минут, как у остальных изменений раздела «finance»
-    (docs/ADMIN.md, правило 5)."""
+    """Изменение тарифов и назначение, как у остальных изменений раздела «finance»."""
     if fresh_until(admin.session) is None:
         raise HTTPException(403, "reauth_required")
     return admin
@@ -279,7 +278,7 @@ def service_resume(client_id: str, body: ReasonIn, admin: Admin = Depends(requir
 @admin_router.post("/clients/{client_id}/internal")
 def client_internal(client_id: str, body: InternalIn, admin: Admin = Depends(require_super),
                     db: Session = Depends(get_db)):
-    """Отметить клиента внутренним проектом или снять отметку (решение 945): только super_admin со свежим входом,
+    """Отметить клиента внутренним проектом или снять отметку (решение 945): только super_admin,
     отметка убирает клиента из выручки. Отметить нельзя при открытом платном или пробном пакете: сначала заменить
     его бесплатным, чтобы история цены не пропала молча."""
     if fresh_until(admin.session) is None:

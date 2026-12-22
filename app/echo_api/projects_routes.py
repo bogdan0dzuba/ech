@@ -136,8 +136,8 @@ def get_team_setting(admin: Admin = Depends(require_super), acc: Account = Depen
 @router.put("/team")
 def set_team_project(body: TeamProjectBody, admin: Admin = Depends(require_super_fresh),
                      acc: Account = Depends(account), db: Session = Depends(get_db)):
-    """Назначение требует свежего кода приложения и владения выбранным проектом."""
-    if mfa.status(db, admin.user, admin.session) != "ok" or mfa.fresh_until(db, admin.user, admin.session) is None:
+    """Назначение требует подключенного приложения с кодом в этой сессии и владения выбранным проектом."""
+    if mfa.status(db, admin.user, admin.session) != "ok":
         raise HTTPException(403, "reauth_required")
     if not team_project.assign(db, admin.user, body.project_id):
         raise HTTPException(404, "project_not_found")

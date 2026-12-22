@@ -3,7 +3,7 @@
 Проверяется: выгрузка работает до плана и до набора тем; в архиве ровно облачный бриф и список своих страниц, которые
 читает `scripts/check_articles.py::load_client`; brief_sha, посчитанный по файлу, принимает загрузка набора тем;
 скрипт `scripts/check_topic_set.py` проверяет набор тем тем же правилом, что сервер; журнал выгрузки брифа; отказы с
-причиной; права (раздел «clients» на просмотр, свежий вход владельца на выгрузку); изоляция клиентов; в архиве нет
+причиной; права (раздел «clients» на просмотр, владелец на выгрузку); изоляция клиентов; в архиве нет
 контактов, чисел Google и запросов. Сеть не вызывается.
 """
 import hashlib
@@ -342,7 +342,7 @@ def test_body_requires_brief_sha(web, db, gw, monkeypatch):
     assert journal(db) == 0
 
 
-# ---------- права, свежий вход, изоляция ----------
+# ---------- права, изоляция ----------
 
 def test_rights_and_foreign_client(web, db, gw, monkeypatch):
     boss, cid = ready(web, db, gw, monkeypatch)
@@ -367,18 +367,6 @@ def test_rights_and_foreign_client(web, db, gw, monkeypatch):
     missing = "00000000-0000-0000-0000-000000000001"
     assert boss.get(url(missing)).json() == {"error": "not_found"}
     assert boss.post(url(missing), json={"brief_sha": SHA0}, headers=H).status_code == 404
-
-
-def test_stale_login_is_refused_without_journal(web, db, gw, monkeypatch):
-    boss, cid = ready(web, db, gw, monkeypatch)
-    db.execute(text("UPDATE user_session SET created_at = now() - make_interval(mins => 11), mfa_at = NULL "
-                    "WHERE user_id = (SELECT id FROM app_user WHERE yandex_uid = '9009')"))
-    db.commit()
-    view = boss.get(url(cid))
-    assert view.status_code == 200
-    r = export(boss, cid, view.json())
-    assert (r.status_code, r.json()) == (403, {"error": "reauth_required"})
-    assert journal(db) == 0
 
 
 def test_isolation_between_clients(web, db, gw, monkeypatch):

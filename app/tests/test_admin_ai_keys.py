@@ -487,24 +487,6 @@ def test_delete_and_not_found(admin, db):
     assert db.scalar(select(PlatformAuditLog.action).order_by(PlatformAuditLog.id.desc()).limit(1)) == "ai_key.delete"
 
 
-# ---- повторный вход для изменений ---------------------------------------------------------------
-
-def _age_session(db, minutes=11):
-    db.execute(text("UPDATE user_session SET created_at = now() - make_interval(mins => :m)"), {"m": minutes})
-    db.commit()
-
-
-def test_changes_need_fresh_login_reads_and_check_do_not(admin, db, fetcher):
-    kid = create(admin).json()["id"]
-    _age_session(db)
-    listed = admin.get("/api/admin/ai-keys").json()
-    assert listed["fresh_until"] is None and len(listed["items"]) == 1
-    for r in (create(admin, name="X"), admin.patch(f"/api/admin/ai-keys/{kid}", json={"model": "m"}, headers=H),
-              admin.delete(f"/api/admin/ai-keys/{kid}", headers=H)):
-        assert (r.status_code, r.json()) == (403, {"error": "reauth_required"})
-    assert admin.post(f"/api/admin/ai-keys/{kid}/check", headers=H).status_code == 200
-
-
 # ---- проверка ключа ----------------------------------------------------------------------------
 
 def test_check_ok_lists_models_and_sends_key_only_to_base_url(admin, db, fetcher, caplog):
@@ -861,3 +843,17 @@ def test_downgrade_0009_refuses_to_drop_keys(admin, db):
             mod.downgrade()
     db.rollback()
     assert db.scalar(select(func.count()).select_from(PlatformSecret)) == 1
+
+
+STRICT = {("/api/admin/admins/{user_id}/totp/reset", "POST"),  # снимает второй фактор другого админа
+          ("/api/admin/deletion-requests/{request_id}/approve", "POST")}  # отзывает доступы клиента без возврата
+
+
+def test_old_session_changes_everything_except_strict(admin, db):
+    """Повторный вход нужен только строгим действиям, остальная админка работает всю сессию (решение 1312).
+    Видны маршруты с проверкой в зависимостях; проверки в теле закрыты тестами разделов."""
+    db.execute(text("UPDATE user_session SET created_at = now() - interval '20 days'"))
+    db.commit()
+    refused = {r for r in _admin_routes()
+               if r[1] != "GET" and _call(admin, r).json() == {"error": "reauth_required"}}
+    assert refused == STRICT

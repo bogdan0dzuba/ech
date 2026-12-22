@@ -5,12 +5,12 @@ from datetime import date, timedelta
 import pytest
 from helpers import ORIGIN, sign_in
 from notify_support import make_client
-from sqlalchemy import select, text
+from sqlalchemy import select
 from test_service_package import boss_of, make_pkg, plan_of
 from test_strategy_api import client_of
 
 from echo_api import service_package as sp
-from echo_api.models import Client, PlatformAuditLog, ServicePackage, ServicePackageEvent
+from echo_api.models import Client, PlatformAuditLog, ServicePackageEvent
 
 H = {"Origin": ORIGIN}
 
@@ -149,20 +149,6 @@ def test_internal_toggle_is_super_admin_only(db):
     route = next(r for r in package_routes.admin_router.routes if r.path.endswith("/internal"))
     deps = {d.call.__name__ for d in route.dependant.dependencies}
     assert "require_super" in deps
-
-
-def test_stale_session_cannot_change(web, db, gw, monkeypatch):
-    sign_in(web)
-    cid = client_of(db)
-    b = boss_of(gw, monkeypatch)
-    db.execute(text("UPDATE user_session SET created_at = now() - make_interval(mins => 11)"))
-    db.commit()
-    url = "/api/admin/clients/%s" % cid
-    for path, body in (("/package/extend", {"months": 1}), ("/service/suspend", {"reason": "x"}),
-                       ("/service/resume", {"reason": "x"}), ("/internal", {"internal": True})):
-        r = b.post(url + path, json=body, headers=H)
-        assert r.status_code == 403 and r.json() in ({"detail": "reauth_required"}, {"error": "reauth_required"}), path
-    assert db.scalar(select(ServicePackage.id)) is None
 
 
 def test_old_status_route_also_writes_history(web, db, gw, monkeypatch):

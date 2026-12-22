@@ -526,11 +526,11 @@ def test_admin_routes(db, web, gw, monkeypatch):
     assert "publisher_hold" in acts and "publisher_release" in acts
     detail = db.scalar(select(PlatformAuditLog.detail).where(PlatformAuditLog.action == "publisher_release"))
     assert detail["without_ext"] is True, "снятие без ech-content видно в журнале"
-    # несвежий вход: изменения закрыты
+    # давняя сессия: изменения доступны (решение 1312)
     db.execute(text("UPDATE user_session SET created_at = now() - interval '2 hours'"))
     db.commit()
     r = web.post("/api/admin/publisher/guard/hold", json={"window_from": "2026-12-01T00:00:00+00:00"}, headers=h)
-    assert r.status_code == 403
+    assert r.status_code == 200
 
 
 # ---------- находки приемки «сломай» PR 399 ----------

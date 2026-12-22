@@ -52,11 +52,14 @@ describe("админка: оповещения команды", () => {
     const api = makeApi();
     await show(api);
     await userEvent.click(screen.getByRole("button", { name: "Подключить оповещения" }));
-    const start = await screen.findByRole("link", { name: /Открыть Telegram и нажать Start/ });
+    const start = await screen.findByRole("link", { name: "В личные сообщения" });
     expect(start.getAttribute("href")).toBe(CODE.link);
-    expect(screen.getByRole("link", { name: "эта ссылка" }).getAttribute("href")).toBe(CODE.group_link);
+    expect(screen.getByRole("link", { name: "В группу" }).getAttribute("href")).toBe(CODE.group_link);
     expect(document.body.textContent).not.toContain("AbCdEfGhIjKlMnOpQrStUv");
     expect(api.issueTeamAlertCode).toHaveBeenCalledTimes(1);
+    await userEvent.click(screen.getByRole("button", { name: "Отмена" }));
+    expect(screen.queryByRole("link", { name: "В группу" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Подключить оповещения" })).toBeTruthy();
   });
 
   it("после выдачи кода страница сама видит чат и убирает шаги", async () => {
@@ -65,13 +68,13 @@ describe("админка: оповещения команды", () => {
     const api = makeApi({ getTeamAlertChat: vi.fn().mockResolvedValueOnce(off).mockResolvedValue(fresh) });
     await show(api);
     await userEvent.click(screen.getByRole("button", { name: "Подключить оповещения" }));
-    await screen.findByText(/Осталось два шага/);
+    await screen.findByText(/Куда присылать/);
     await act(async () => {
       await vi.advanceTimersByTimeAsync(3100);
     });
-    await waitFor(() => expect(screen.queryByText(/Осталось два шага/)).toBeNull());
+    await waitFor(() => expect(screen.queryByText(/Куда присылать/)).toBeNull());
     expect(screen.getByText("Подключены")).toBeTruthy();
-    expect(screen.getByText(/личный чат/)).toBeTruthy();
+    expect(screen.getByText("личный чат")).toBeTruthy();
     expect(screen.getByRole("button", { name: "Отправить проверку" })).toBeTruthy();
   });
 
@@ -80,13 +83,13 @@ describe("админка: оповещения команды", () => {
     const issue = vi.fn().mockResolvedValue({ ...CODE, expires_at: new Date(Date.now() + 5_000).toISOString() });
     await show(makeApi({ getTeamAlertChat: vi.fn().mockResolvedValue({ ...on, linked_at: "2020-01-01T00:00:00Z" }), issueTeamAlertCode: issue }));
     await userEvent.click(screen.getByRole("button", { name: "Подключить другой чат" }));
-    await screen.findByText(/Осталось два шага/);
+    await screen.findByText(/Куда присылать/);
     await act(async () => {
       await vi.advanceTimersByTimeAsync(9_000);
     });
     // чат уже привязан: называем ту кнопку, которая на экране (Issue #1239)
     expect(await screen.findByText(/Время кода вышло. Нажмите «Подключить другой чат» еще раз/)).toBeTruthy();
-    expect(screen.queryByText(/Осталось два шага/)).toBeNull();
+    expect(screen.queryByText(/Куда присылать/)).toBeNull();
   });
 
   it("первое подключение, код истек: названа кнопка «Подключить оповещения»", async () => {
@@ -94,7 +97,7 @@ describe("админка: оповещения команды", () => {
     const issue = vi.fn().mockResolvedValue({ ...CODE, expires_at: new Date(Date.now() + 5_000).toISOString() });
     await show(makeApi({ issueTeamAlertCode: issue }));
     await userEvent.click(screen.getByRole("button", { name: "Подключить оповещения" }));
-    await screen.findByText(/Осталось два шага/);
+    await screen.findByText(/Куда присылать/);
     await act(async () => {
       await vi.advanceTimersByTimeAsync(9_000);
     });

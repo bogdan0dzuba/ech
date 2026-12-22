@@ -129,7 +129,7 @@ def test_separate_paid_project_preserves_the_original_and_only_grants_its_owner(
     assert ".example" not in str([e.detail for e in events]) and "@" not in str([e.detail for e in events])
 
 
-def test_permissions_fresh_login_and_observation(boss, petr, source, gw, db, monkeypatch):  # noqa: F811
+def test_permissions_and_observation(boss, petr, source, gw, db, monkeypatch):  # noqa: F811
     monkeypatch.setenv("ECHO_PAID_ACCESS", "observe")
     one = staff_user(gw, db, sections=("clients",))
     two = staff_user(gw, db, uid="7719", login="leo", sections=("finance",))
@@ -144,10 +144,6 @@ def test_permissions_fresh_login_and_observation(boss, petr, source, gw, db, mon
         assert decide(who, source, card).status_code == 403
         assert decide(who, source, card, "cancel").status_code == 403
     assert boss.get(path(source)).json()["pending"] == card
-    stale(db)
-    assert boss.post(path(source), headers=H, json=BODY).json() == {"error": "reauth_required"}
-    for action in ("activate", "cancel"):
-        assert decide(boss, source, card, action).json() == {"error": "reauth_required"}
 
 
 def test_explicit_decisions_and_no_retargeting(boss, source, db):  # noqa: F811

@@ -520,26 +520,6 @@ def test_package_tables_money_only_price(db):
     assert money == {"price_minor"}
 
 
-def test_changes_need_fresh_totp_reads_do_not(web, db, gw, monkeypatch):
-    sign_in(web)
-    cid = client_of(db)
-    b = boss_of(gw, monkeypatch)
-    pid = str(plan_of(db).id)
-    db.execute(text("UPDATE user_session SET created_at = now() - make_interval(mins => 11)"))
-    db.commit()
-    url = "/api/admin/clients/%s/package" % cid
-    stale_calls = [("post", "/api/admin/tariffs", {"title": "Т", "articles_per_month": 1, "term_months": 1}),
-                   ("patch", "/api/admin/tariffs/%s" % pid, {"active": False}),
-                   ("put", url, {"plan_id": pid, "started_on": sp.today().isoformat()}),
-                   ("post", url + "/end", None)]
-    for method, path, body in stale_calls:
-        r = getattr(b, method)(path, headers=H, **({"json": body} if body is not None else {}))
-        assert (r.status_code, r.json()) == (403, {"error": "reauth_required"}), path
-    assert b.get("/api/admin/tariffs").status_code == 200  # чтение свежего кода не требует
-    assert b.get(url).status_code == 200
-    assert db.scalar(select(ServicePackage.id)) is None
-
-
 def test_support_mode_reads_package_without_internal_ids(web, db, gw, monkeypatch):
     from echo_api import yandex_oauth as y
 

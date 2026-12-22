@@ -4,6 +4,8 @@ import { useApi } from "../api/context";
 import { ApiRequestError, type Project, type ProjectList } from "../api/types";
 import { siteOverviewPath, useMe, useSession } from "../auth/session";
 import { projectErrorText } from "../errors";
+import { decodeHost } from "../domain";
+import { Badge } from "../ui/kit";
 import { promotionLabel } from "./ProjectSwitcher";
 import { TeamOverview, TeamSettings } from "./TeamOverview";
 import "./MySites.css";
@@ -152,26 +154,37 @@ function SitesForAccount() {
     }
   }
 
-  function group(title: string, projects: Project[]) {
+  function group(title: string | null, projects: Project[]) {
     return (
       <div className="stack">
-        <h3>{title}</h3>
+        {title && <h3>{title}</h3>}
         {projects.length === 0 && <p className="small muted">Сайтов нет.</p>}
-        {projects.map((p) => (
-          <article key={p.id} className="card stack" tabIndex={-1}
-            ref={(el) => { if (el) cards.current.set(p.id, el); else cards.current.delete(p.id); }}
-            aria-label={`Сайт ${p.name}`}>
-            <div className="panel-title"><b>{p.name}</b>{p.id === me.client.id && <span className="small">Текущий сайт</span>}</div>
-            <span className="small muted">{p.site_url ?? "Адрес не указан"}</span>
-            {p.role !== "team_viewer" && <span className="small">{p.role === "owner" ? "Вы владелец" : "Вы участник"}</span>}
-            {p.role === "owner" && <span className="small">{p.promotion ? promotionLabel[p.promotion] : "Нет данных о продвижении"}</span>}
-            <div className="site-card-actions">
-              <button type="button" className="btn sm" disabled={busy} onClick={() => void choose(p)}>Открыть обзор</button>
-              {p.role !== "team_viewer" && <Link className="btn sm" to="/connect" aria-disabled={busy}
-                onClick={(e) => { e.preventDefault(); if (!busy) void choose(p, false, true); }}>Подключения</Link>}
-            </div>
-          </article>
-        ))}
+        <div className="site-rows">
+          {projects.map((p) => {
+            const promotion = p.role === "owner" && (p.promotion ? promotionLabel[p.promotion] : "Нет данных о продвижении");
+            // Крупно сам сайт: имя проекта часто повторяет почту аккаунта. Имя рядом, только если адрес у двух проектов один
+            const address = (x: Project) => x.site_url ? siteHost(x.site_url) ?? x.site_url : null;
+            const host = address(p);
+            const shown = host && decodeHost(host);
+            const twin = host !== null && (list?.projects ?? []).filter((x) => address(x) === host).length > 1;
+            return (
+              <article key={p.id} className="site-row" tabIndex={-1}
+                ref={(el) => { if (el) cards.current.set(p.id, el); else cards.current.delete(p.id); }}
+                aria-label={`Сайт ${shown ?? p.name}`}>
+                <div className="site-row-text">
+                  <b>{shown ?? p.name}</b>
+                  <span className="small muted">{[host === null ? "Адрес не указан" : twin && p.name, promotion].filter(Boolean).join(" · ")}</span>
+                </div>
+                <div className="site-card-actions">
+                  {p.id === me.client.id && <Badge tone="ok">Выбран</Badge>}
+                  <button type="button" className="btn sm" disabled={busy} onClick={() => void choose(p)}>Открыть обзор</button>
+                  {p.role !== "team_viewer" && <Link className="btn ghost sm" to="/connect" aria-disabled={busy}
+                    onClick={(e) => { e.preventDefault(); if (!busy) void choose(p, false, true); }}>Подключения</Link>}
+                </div>
+              </article>
+            );
+          })}
+        </div>
       </div>
     );
   }
@@ -191,7 +204,7 @@ function SitesForAccount() {
       {loadError && <div role="alert">{loadError} <button type="button" className="btn sm" onClick={() => setAttempt((n) => n + 1)}>Повторить</button></div>}
       {list && <>
         {firstSite && <div><Link className="btn primary" to="/connect?step=site&guided=1">Подключить сайт</Link></div>}
-        {!firstSite && !adding && <div><button type="button" className="btn primary" disabled={atLimit || busy} onClick={() => { setAdding(true); setError(null); }}>Добавить сайт</button></div>}
+        {!firstSite && !adding && <div><button type="button" className="btn" disabled={atLimit || busy} onClick={() => { setAdding(true); setError(null); }}>Добавить сайт</button></div>}
         {!firstSite && adding && <form className="stack site-add-form" onSubmit={(e) => void create(e)}>
           <label>Адрес сайта
             <input className="input" inputMode="url" autoCapitalize="none" ref={addressInput} value={address} onChange={(e) => { setAddress(e.target.value); setDuplicate(null); }} placeholder="example.ru" maxLength={300} required />
@@ -201,7 +214,7 @@ function SitesForAccount() {
           </label>
           <p className="small muted">У каждого сайта свои подключения, статьи и статистика.</p>
           {matchingSite && <div role="alert">
-            Сайт уже добавлен как «{matchingSite.name}».
+            Этот сайт уже добавлен.
             <button type="button" className="btn sm" disabled={busy} onClick={() => void choose(matchingSite, true)}>Открыть карточку сайта</button>
           </div>}
           <div className="row">
@@ -209,12 +222,11 @@ function SitesForAccount() {
             <button type="button" className="btn" disabled={busy} onClick={() => { setAdding(false); setDuplicate(null); setError(null); }}>Отмена</button>
           </div>
         </form>}
-        <p className="small muted">Сайтов в собственности: {owned.length} из {list.limit}. Участие в других сайтах в предел не входит.</p>
         {team.length > 0 && group("Общий сайт команды", team)}
-        {group("Мои сайты как владельца", owned.filter((p) => !p.team_shared))}
-        {member.some((p) => !p.team_shared) && group("Сайты, где я участник", member.filter((p) => !p.team_shared))}
+        {group(team.length > 0 || member.some((p) => !p.team_shared) ? "Вы владелец" : null, owned.filter((p) => !p.team_shared))}
+        {member.some((p) => !p.team_shared) && group("Вы участник", member.filter((p) => !p.team_shared))}
         {error && <div className="err" role="alert">{error}</div>}
-        {atLimit && <p className="small muted">Достигнут предел собственных сайтов.</p>}
+        <p className="small muted">Своих сайтов: {owned.length} из {list.limit}.{atLimit ? " Больше добавить нельзя." : ""}</p>
         {me.platform_role === "super_admin" && <TeamSettings projects={list.projects} onChanged={() => setAttempt((n) => n + 1)} />}
       </>}
     </section>

@@ -109,7 +109,8 @@ def _status(db, cur, domain):
         elif state == "connected" or (conn is not None and conn.status == "needs_action" and conn.delegated_domain
                                       and state not in ("waiting", "failed", "missing")):
             state = "lost"
-        reason = step["reason"] if state == step["status"] or step["reason"] == "unproven" else None
+        known = "unproven" if step["reason"] == "unproven_kept" else step["reason"]
+        reason = known if state == step["status"] or (state == "connected" and known == "unproven") else None
         if provider == "yandex" and state == "connected":
             reason = "unproven" if access_providers.unproven(db, conn, site) else None  # сайт могли уже добавить
         elif state == "connected" and not conn.delegated_domain:
@@ -282,7 +283,9 @@ def callback(request, db, provider, gateway, api, collector, deps, resume=None):
     if result == "failed":
         db.rollback()  # частично записанные токены не остаются
     cid = data["client_id"]
-    invites.finish(db, data["id"], cid, provider, result, reason)
+    # Google подключен и после неудачи: это был дозапрос недостающего права, прежний доступ остался
+    again = provider == "google" and (result == "connected" or bool(_gap(db, cid)))
+    invites.finish(db, data["id"], cid, provider, result, reason, again=again)
     db.add(AuditLog(client_id=cid, actor_role="system", action="access.callback", object_id=str(data["id"]),
                     detail={"provider": provider, "result": result, "reason": reason,
                             "create_allowed": data["create_allowed"], "counter": data["counter"]}))

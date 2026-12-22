@@ -543,7 +543,8 @@ def test_refused_top_up_keeps_the_warning_about_the_account(web, staff, phone, g
     goo.scope, goo.sites = g.GA4_SCOPE, []
     token = issue(web, staff)
     assert give(phone, token, "google") == gap("gsc", reason="unproven")
-    assert give(phone, token, "google", error="access_denied") == gap("gsc", reason="unproven")
+    assert give(phone, token, "google", error="access_denied") == gap("gsc", reason="unproven_kept")
+    assert status(web, staff)["reasons"]["google"] == "unproven"
     phone.post("/access-link/skip", headers=H, json={"token": token, "provider": "google"})
     assert status(web, staff)["reasons"]["google"] == "unproven"
 
@@ -571,6 +572,39 @@ def test_own_partial_google_is_not_asked_of_the_client(web, staff, phone, goo, d
     assert seen(phone, token)["google"] == OK and status(web, staff)["google_gap"] == []
     resp = phone.post("/access-link/skip", headers=H, json={"token": token, "provider": "google"})
     assert resp.status_code == 410 or resp.json()["google"] == OK
+
+
+def test_hidden_search_console_is_not_an_absent_site(web, staff, phone, goo, db):
+    """Отметку Search Console сняли: сайт там может быть, «сайта нет в Google» говорить нельзя."""
+    goo.scope, goo.props = g.GA4_SCOPE, []
+    token = issue(web, staff)
+    assert give(phone, token, "google") == failed("scopes")
+    assert status(web, staff)["google_missing"] is False and goo.asked == ["ga4"]
+    goo.scope, goo.sites = g.GSC_SCOPE, []
+    assert give(phone, token, "google") == {"status": "missing", "reason": None}  # GA4 необязателен
+
+
+@pytest.mark.parametrize("how", ["denied", "left"])
+def test_loss_after_a_failed_top_up_is_seen(web, staff, phone, goo, db, how):
+    goo.scope = g.GSC_SCOPE
+    token = issue(web, staff)
+    give(phone, token, "google")
+    if how == "denied":
+        give(phone, token, "google", error="access_denied")
+    else:
+        begin(phone, token, "google")  # ушел на страницу Google и не вернулся
+    change(db, update(Connection).values(status="needs_action", reason="refresh_rejected"))
+    got = status(web, staff)
+    assert (got["google"], got["reasons"]["google"]) == ("lost", None)
+
+
+def test_successful_top_up_clears_the_former_refusal(web, staff, phone, goo, db):
+    goo.scope = g.GSC_SCOPE
+    token = issue(web, staff)
+    give(phone, token, "google")
+    give(phone, token, "google", error="access_denied")
+    goo.scope = g.GSC_SCOPE + " " + g.GA4_SCOPE
+    assert give(phone, token, "google") == OK and status(web, staff)["reasons"]["google"] is None
 
 
 def test_staff_learns_that_the_site_is_not_in_google(web, staff, phone, goo, db):

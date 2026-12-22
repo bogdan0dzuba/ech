@@ -195,11 +195,20 @@ def test_data_step_follows_card_next_action(monkeypatch):
     data = client_progress._data  # noqa: SLF001
     assert (data("site_added", {})["code"], data("site_added", {})["who"]) == ("after_yandex", "client")
     for code in ("wait_first_data", "data_stale"):
-        monkeypatch.setattr(client_progress.stage_mod, "next_action", lambda stage, sources, c=code: {"code": c})
+        monkeypatch.setattr(client_progress.stage_mod, "next_action", lambda stage, sources, setup, c=code: {"code": c})
         got = data("analytics_connected", {})
         assert (got["done"], got["code"], got["who"]) == (False, code, "team")
-    monkeypatch.setattr(client_progress.stage_mod, "next_action", lambda stage, sources: {"code": "fix_google"})
+    monkeypatch.setattr(client_progress.stage_mod, "next_action", lambda stage, sources, setup: {"code": "fix_google"})
     assert data("analytics_connected", {})["done"] is True
+
+
+def test_data_step_names_the_missing_code_only_without_visits():
+    row = lambda state: {"state": state, "reason": None}  # noqa: E731
+    setup = {"needs": [{"code": "install_code"}]}
+    sources = {"metrika": row("no_visits"), "webmaster": row("ok"), "gsc": row("off"), "ga4": row("off")}
+    got = client_progress._data("analytics_connected", sources, setup)  # noqa: SLF001
+    assert (got["done"], got["code"], got["who"]) == (False, "site_setup.install_code", "client")
+    assert client_progress._data("analytics_connected", {**sources, "metrika": row("ok")}, setup)["done"]  # noqa: SLF001
 
 
 def test_service_hold_stops_everything_else(web, db, gw, monkeypatch):

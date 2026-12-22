@@ -260,7 +260,8 @@ def _next(facts: dict, staff: bool) -> tuple[str, dict]:
         return step("act", "ask_access" if code == "connect_yandex" else "ask_access_again", "me", reason=link)
     if code in ("fix_metrika", "fix_webmaster", "pick_counter", "pick_host"):
         return step("act", code, "me", reason=analytics.get("reason"))
-    if code == "site_setup" and facts["link"] in _LINK_OPEN and analytics["reason"] in _BY_LINK:
+    if code == "site_setup" and facts["link"] in _LINK_OPEN and analytics["reason"] in _BY_LINK \
+            and analytics.get("by_link"):
         return step("wait", "wait_access", "client")
     if code == "site_setup" and analytics["urgent"]:
         return step("act", code, "me", reason=analytics["reason"])
@@ -360,22 +361,26 @@ def build(db: Session, user: AppUser) -> list[dict]:
         sources, publish, plan = info["sources"], info["publish"], packages.get(cid)
         own_limit = client.strategy_month_override is not None  # объем задан вручную: статьи пишутся и без пакета
         access, informed = _access(db, cid), staff or cid in owned
+        analytics = stage_mod.next_action(info["stage"], sources, info["setup"])
         group, step = _next({
             "hold": holds[cid], "has_site": cid in sites, "counts": count, "link": links.get(cid),
-            "analytics": stage_mod.next_action(info["stage"], sources, info["setup"]), "publish": publish,
+            "analytics": analytics, "publish": publish,
             "paused": _paused(client, user.id),
             "merge": count["pubs"]["awaiting"] > count["page_wait"] + count["index_wait"],
             "brief": _brief(db, cid, briefs.get(cid)),
             "package": _package(plan, own_limit, access, informed), "access": access,
             "starts": plan and plan["started_on"],
         }, staff)
-        if step["code"] == "ok" or step["code"] in _SYSTEM:
+        # недостающий код на сайте подождет: аналитика уже есть, а готовая статья стоит
+        later = step["code"] == "site_setup" and not analytics.get("urgent")
+        if step["code"] == "ok" or step["code"] in _SYSTEM or later:
             queue = _queue(db, client, publish, publisher, "act" if staff else "run")
             # ожидание данных важнее обещания «выйдет такого-то числа», но не важнее остановленной публикации
             if queue and (step["code"] == "ok" or queue[1]["code"] in ("manual_ready", "queue_stopped")):
                 group, step = queue
         # план месяца согласует система; если владелец взял это на себя, без него следующие статьи не напишут
-        if step["code"] in _PLAN_AFTER and strategy_service.awaits_approval(db, cid):
+        before = _PLAN_AFTER + (("site_setup",) if later else ())
+        if step["code"] in before and strategy_service.awaits_approval(db, cid):
             group, step = "act", {"code": "approve_plan", "who": "me"}
         google = _google(sources)
         if step["code"] == "ok" and google == "off" and cid in no_google:

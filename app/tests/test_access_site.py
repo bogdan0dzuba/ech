@@ -319,7 +319,10 @@ def test_check_button_asks_for_a_pass(web, owner, phone, db, queue, monkeypatch)
     resp = phone.post("/access-link/site/check", headers=H, json={"token": token})
     assert resp.status_code == 200 and resp.json()["site"]["code"]["status"] == "ready"
     assert len(queue.jobs) == 1
+    assert resp.json()["soon"] is False
+    change(db, text("UPDATE site_setup SET checked_at = now()"))
     again = phone.post("/access-link/site/check", headers=H, json={"token": token})  # слишком часто: просто состояние
+    assert again.json()["soon"] is True
     assert again.status_code == 200 and again.json()["site"]["code"]["status"] == "ready"
 
 
@@ -335,6 +338,16 @@ def test_page_waits_for_the_answer_of_the_employee(web, owner, phone, db, monkey
     setup_state(db, owner, needs=[])
     got = seen(phone, token)["site"]
     assert got["review"] is False and got["code"] == {"status": "preparing"}
+
+
+def test_page_does_not_promise_when_the_setup_stopped(web, owner, phone, db, monkeypatch):  # noqa: F811
+    token = issue(web, owner, WP_HOST)
+    setup_state(db, owner, status="expired")
+    real = site_setup.view
+    monkeypatch.setattr(site_setup, "view", lambda *a, **kw: {**real(*a, **kw), "yandex": True})
+    assert seen(phone, token)["site"]["stopped"] is True
+    setup_state(db, owner, status="active")
+    assert seen(phone, token)["site"]["stopped"] is False
 
 
 def test_plugin_step_is_shown_when_access_is_given(web, owner, phone, wp, db, queue):  # noqa: F811

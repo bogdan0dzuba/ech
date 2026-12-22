@@ -22,7 +22,7 @@ _step = Base.metadata.tables["access_invite_provider"]
 PROVIDERS = ("yandex", "google")
 STATUSES = ("pending", "connected", "skipped", "failed", "waiting", "missing")
 # Почему шаг не удался: закрытый набор, слова для человека на странице клиента и в кабинете
-REASONS = ("denied", "scopes", "other_account", "unavailable", "too_many", "saved", "unproven")
+REASONS = ("denied", "scopes", "other_account", "unavailable", "too_many", "saved", "unproven", "unproven_kept")
 TTL = MAX_TTL = 7 * 86400
 STATE_TTL = 600
 STATE_PREFIX = "access_"
@@ -85,7 +85,7 @@ def issue(db, client_id, domain, actor_id, ttl=TTL):
     google = db.scalar(sa.select(Connection.id).where(
         Connection.client_id == client_id, Connection.provider == "google", Connection.status == "active"))
     last = previous["steps"]["google"] if previous else {"status": None}
-    doubt = "unproven" if last.get("reason") == "unproven" else None  # предупреждение сотруднику не теряется
+    doubt = "unproven" if last.get("reason") in _DOUBT else None  # предупреждение сотруднику не теряется
     db.execute(_step.insert(), [
         {"invite_id": ident, "client_id": client_id, "provider": p, "create_allowed": False,
          "status": "connected" if p == "google" and google else "pending",
@@ -147,9 +147,14 @@ def _open_step(again):
     return sa.true() if again else _step.c.status != "connected"
 
 
+_DOUBT = ("unproven", "unproven_kept")
+
+
 def _keep_doubt(reason):
-    """«Аккаунт с сайтом не связан» относится к подключенному доступу: отказ при дозапросе его не снимает."""
-    return sa.case((_step.c.reason == "unproven", "unproven"), else_=sa.cast(reason, _step.c.reason.type))
+    """«Аккаунт с сайтом не связан» относится к подключенному доступу: отказ при дозапросе его не снимает.
+    unproven_kept: к тому же последний дозапрос не удался, клиенту об этом говорит страница."""
+    return sa.case((_step.c.reason.in_(_DOUBT), "unproven" if reason is None else "unproven_kept"),
+                   else_=sa.cast(reason, _step.c.reason.type))
 
 
 def begin(db, raw_secret, provider, browser_secret, create_allowed=False, counter=False, again=False):
@@ -166,8 +171,8 @@ def begin(db, raw_secret, provider, browser_secret, create_allowed=False, counte
     raw = STATE_PREFIX + secrets.token_urlsafe(32) + (COUNTER_MARK if counter else "")
     changed = db.execute(_step.update().where(
         _step.c.invite_id == row.id, _step.c.provider == provider, _open_step(again))
-               .values(status="waiting", reason=_keep_doubt(None), create_allowed=bool(create_allowed),
-                       state_hash=_hash(raw), browser_hash=_hash(browser_secret),
+               .values(status="connected" if again else "waiting", reason=_keep_doubt(None),
+                       create_allowed=bool(create_allowed), state_hash=_hash(raw), browser_hash=_hash(browser_secret),
                        state_expires_at=min(row.expires_at, _now() + timedelta(seconds=STATE_TTL)))).rowcount
     return raw if changed == 1 else None
 
@@ -190,7 +195,7 @@ def claim(db, raw_state, provider, browser_secret):
     done = db.execute(_step.update().where(
         _step.c.invite_id == row.id, _step.c.provider == provider,
         _step.c.state_hash == digest, _step.c.browser_hash == _hash(browser_secret),
-        _step.c.state_expires_at > _now(), _step.c.status == "waiting"
+        _step.c.state_expires_at > _now(), _step.c.status.in_(("waiting", "connected"))
     ).values(state_hash=None, browser_hash=None, state_expires_at=None).returning(_step.c.create_allowed)).one_or_none()
     if done is None:
         return None
@@ -204,15 +209,21 @@ def confirm(db, invite_id, client_id):
 
 
 def finish(db, invite_id, client_id, provider, status, reason=None, again=False):
+    """Итог шага. Неудачный дозапрос (again) подключенного не отменяет: шаг остается connected, меняется причина. Иначе
+    позднейшая потеря доступа выглядела бы как давний отказ."""
     _provider(provider)
     if status not in STATUSES or status == "waiting" or reason not in (None, *REASONS):
         raise ValueError("Некорректный статус")
     if _locked(db, invite_id, client_id) is None:
         return False
+    if again and status in ("failed", "missing"):
+        status, value = "connected", _keep_doubt(reason)
+    else:
+        value = reason if status == "connected" else _keep_doubt(reason)
     return db.execute(_step.update().where(
         _step.c.invite_id == invite_id, _step.c.provider == provider, _open_step(again))
-                      .values(status=status, reason=reason if status == "connected" else _keep_doubt(reason),
-                              state_hash=None, browser_hash=None, state_expires_at=None)).rowcount == 1
+                      .values(status=status, reason=value, state_hash=None, browser_hash=None,
+                              state_expires_at=None)).rowcount == 1
 
 
 def skip(db, raw_secret, provider, again=False):

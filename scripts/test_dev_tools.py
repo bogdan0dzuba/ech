@@ -1,0 +1,272 @@
+"""Инструменты исполнителя: отбор затронутых тестов, мутации, открытие PR. Без сети и без базы."""
+import contextlib
+import io
+import json
+import os
+import signal
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+from pathlib import Path
+from unittest import mock
+
+import dev_check as dc
+import mutate
+import open_pr
+
+
+def make_repo(tmp, files):
+    root = Path(tmp) / "repo"
+    root.mkdir()
+    for name, text in files.items():
+        (root / name).parent.mkdir(parents=True, exist_ok=True)
+        (root / name).write_text(text, encoding="utf-8")
+    for c in (["init", "-q", "-b", "main"], ["add", "-A"], ["-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-qm", "1"],
+              ["update-ref", "refs/remotes/origin/main", "HEAD"]):
+        subprocess.run(["git", *c], cwd=root, check=True)
+    return root
+
+
+class SelectTests(unittest.TestCase):
+    FILES = {
+        "app/echo_api/reports/weekly.py": '@router.get("/clients/{cid}/weekly-report")\ndef f(): pass\n',
+        "app/echo_api/reports/__init__.py": "",
+        "app/echo_api/main.py": "from echo_api.reports import weekly\n",
+        "app/tests/helpers.py": "import echo_api.main\n",
+        "app/tests/test_direct.py": "from echo_api.reports.weekly import f\n",
+        "app/tests/test_package.py": "from echo_api.reports import weekly\n",
+        "app/tests/test_route.py": 'def test(client): client.get("/api/clients/1/weekly-report")\n',
+        "app/tests/test_other.py": "from echo_api.main import app\n",
+        "scripts/a.py": "import json\n",
+        "scripts/b.py": "from a import x\n",
+        "scripts/test_b.py": "import b\n",
+        "scripts/test_reader.py": 'open("ci.yml")\n',
+        "scripts/test_far.py": "import json\n",
+    }
+
+    def pick(self, *changed):
+        return dc.select_python(list(changed), self.FILES)
+
+    def test_server_change(self):
+        self.assertEqual(self.pick("app/echo_api/reports/weekly.py"),
+                         ["app/tests/test_direct.py", "app/tests/test_package.py", "app/tests/test_route.py"])
+
+    def test_scripts_follow_imports_through_modules(self):
+        self.assertEqual(self.pick("scripts/a.py"), ["scripts/test_b.py"])
+        longer = dict(self.FILES, **{"scripts/0.py": "import b\n", "scripts/test_0.py": "__import__('0')\nfrom d import y\n", "scripts/d.py": "import c0\n",
+                                     "scripts/c0.py": "import b\n"})
+        self.assertEqual(dc.select_python(["scripts/a.py"], longer), ["scripts/test_0.py", "scripts/test_b.py"])
+
+    def test_readers_and_changed_tests(self):
+        self.assertEqual(self.pick(".github/workflows/ci.yml"), ["scripts/test_reader.py"])
+        self.assertEqual(self.pick("app/tests/test_other.py", "app/tests/test_deleted.py"), ["app/tests/test_other.py"])
+
+    def test_relative_import(self):
+        self.assertIn("echo_api.reports.weekly", dc.imports("from .weekly import f", "echo_api.reports.x"))
+        self.assertIn("echo_api.db", dc.imports("from .. import db", "echo_api.reports.x"))
+
+    def test_shared_test_code_is_reported(self):
+        self.assertEqual(self.pick("app/tests/helpers.py"), [])
+        for path in ("app/tests/conftest.py", "app/requirements.lock", "app/pyproject.toml"):
+            self.assertRegex(path, dc.SHARED)
+        self.assertNotRegex("app/tests/test_a.py", dc.SHARED)
+
+    def test_changed_files_see_commits_edits_new_and_deleted(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = make_repo(tmp, {"a": "1", "b": "1", "c": "1", ".gitignore": "skip\n"})
+            (root / "a").write_text("2")
+            subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-qam", "2"], cwd=root, check=True)
+            (root / "b").unlink()
+            (root / "новый").write_text("1")
+            (root / "skip").write_text("1")
+            self.assertEqual(dc.changed_files(root=root), ["a", "b", "новый"])
+
+    def test_new_test_file_is_read(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = make_repo(tmp, {"scripts/a.py": "1", "app/tests/x": "", "app/echo_api/x": ""})
+            (root / "scripts/test_new.py").write_text("import a")
+            self.assertEqual(dc.read_python(root), {"scripts/a.py": "1", "scripts/test_new.py": "import a"})
+
+
+class PlanTests(unittest.TestCase):
+    def names(self, *changed):
+        return [j[0] for j in dc.plan(list(changed), {})]
+
+    def test_by_area(self):
+        self.assertEqual(self.names("docs/STATUS.md"), ["документы"])
+        self.assertEqual(self.names("app/migrations/versions/1.py"), ["ruff", "миграции вверх и вниз"])
+        self.assertEqual(self.names("web/src/main.tsx"), ["кабинет: типы", "кабинет: связанные тесты"])
+        self.assertEqual(self.names("web/package.json", "web/src/main.tsx"), ["кабинет: типы", "кабинет: все тесты"])
+        self.assertEqual(self.names("site/lib/x.mjs"), ["сайт"])
+        self.assertEqual(self.names("ops/deploy-switch"), [])
+
+    def test_execute_reports_every_failure(self):
+        with tempfile.TemporaryDirectory() as tmp, contextlib.redirect_stdout(io.StringIO()):
+            jobs = [("да", ".", ["true"], 1), ("нет", ".", ["false"], 9), ("нет команды", ".", ["net-takoj-komandy"], 1)]
+            self.assertEqual(sorted(dc.execute(jobs, None, 2, Path(tmp))), ["нет", "нет команды"])
+            with mock.patch.object(dc, "LIMIT", 0.2):
+                self.assertEqual(dc.execute([("завис", ".", ["sleep", "5"], 1)], None, 2, Path(tmp)), ["завис"])
+
+    def test_interrupt_ends_running_and_queued(self):
+        """Ctrl+C и SIGTERM: идущее завершено вместе с потомками, очередь не стартует."""
+        code = ("import dev_check as d, pathlib, sys; d.catch_signals(); t = pathlib.Path(sys.argv[1]); print('go', flush=True)\n"
+                "d.execute([('a', '.', ['sh', '-c', f'sleep 7.5 & echo $! > {t}/pid; wait'], 2), ('b', '.', ['touch', f'{t}/b'], 2)], None, 2, t)")
+        for sig in (signal.SIGINT, signal.SIGTERM):
+            with tempfile.TemporaryDirectory() as tmp:
+                p = subprocess.Popen([sys.executable, "-c", code, tmp], cwd=dc.ROOT / "scripts", stdout=subprocess.PIPE)
+                pid = Path(tmp, "pid")
+                while not (pid.exists() and pid.read_text().strip()):
+                    time.sleep(0.02)
+                p.send_signal(sig)
+                p.communicate(timeout=5)
+                self.assertEqual(p.returncode, 128 + sig)
+                self.assertFalse(Path(tmp, "b").exists())
+                stat = Path("/proc", pid.read_text().strip(), "stat")
+                self.assertTrue(not stat.exists() or " Z " in stat.read_text())
+
+    def test_abandoned_databases(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            for name in (f"echo-dev-db.{os.getpid()}.a", "echo-dev-db.99999999.b", "echo-dev-db.old", "other.99999999.c"):
+                Path(tmp, name).mkdir()
+            self.assertEqual([d.name for d in dc.abandoned(Path(tmp))], ["echo-dev-db.99999999.b"])
+
+    def test_failed_reruns_only_failed_and_never_nothing(self):
+        jobs = [("а", ".", ["true"], 1), ("б", ".", ["true"], 1)]
+        for last, expect in ((["б"], ["б"]), (["в"], ["а", "б"]), ([], [])):
+            with tempfile.TemporaryDirectory() as tmp, contextlib.redirect_stdout(io.StringIO()), \
+                    mock.patch.multiple(dc, CACHE=Path(tmp), changed_files=lambda _: ["x"], read_python=dict, plan=lambda *_: list(jobs),
+                                        catch_signals=lambda: None, execute=mock.Mock(return_value=["б"])) as _:
+                self.assertEqual(dc.main([]), 1)
+                state = next(Path(tmp).glob("failed-*"))
+                state.write_text(json.dumps(last), encoding="utf-8")
+                dc.execute.reset_mock()
+                dc.main(["--failed"])
+                got = [j[0] for j in dc.execute.call_args[0][0]] if dc.execute.called else []
+                self.assertEqual(got, expect)
+
+
+class MutateTests(unittest.TestCase):
+    CODE = "def allowed(n):\n    if n < 0:\n        return False\n    return n < 10\n"
+    TEST = "from m import allowed\nassert allowed(5)\nassert not allowed(10)\n"
+
+    def run_check(self, mutations, command=(sys.executable, "t.py"), dirty=None, limit=30):
+        with tempfile.TemporaryDirectory() as tmp, contextlib.redirect_stdout(io.StringIO()):
+            root = make_repo(tmp, {"m.py": self.CODE, "t.py": self.TEST})
+            for name, text in (dirty or {}).items():
+                (root / name).write_text(text, encoding="utf-8")
+            before = {p.name: p.read_bytes() for p in root.iterdir() if p.is_file()}
+            result = [v for _, v in mutate.check(mutations, list(command), 2, limit, root)]
+            self.assertEqual({p.name: p.read_bytes() for p in root.iterdir() if p.is_file()}, before)
+            return result
+
+    def test_verdicts(self):
+        self.assertEqual(self.run_check([["m.py", "n < 10", "n < 11"], ["m.py", "n < 0", "n < -1"], ["m.py", "n < 10", "True"]]),
+                         ["поймана", "выжила", "поймана"])
+
+    def test_bad_mutations_are_not_counted_as_caught(self):
+        got = self.run_check([["m.py", "нет такого", "x"], ["m.py", "return", "x"], ["m.py", "n < 10", "n <"], ["net.py", "a", "b"],
+                              ["m.py", "n < 10", "n < 10"], ["/etc/hostname", "a", "b"]])
+        self.assertTrue(all(v.startswith("негодная") for v in got), got)
+
+    def test_path_outside_copy_is_refused(self):
+        with tempfile.TemporaryDirectory() as tmp, contextlib.redirect_stdout(io.StringIO()):
+            root = make_repo(tmp, {"m.py": self.CODE})
+            got = mutate.check([[str(root / "m.py"), "n < 10", "n < 11"]], ["true"], 1, 5, root)
+            self.assertTrue(got[0][1].startswith("негодная"), got)
+
+    def test_sees_uncommitted_code(self):
+        self.assertEqual(self.run_check([["m.py", "n < 5", "n < 6"]], dirty={"m.py": self.CODE.replace("10", "5"), "t.py": "from m import "
+                                        "allowed\nassert not allowed(5)\n"}), ["поймана"])
+
+    def test_broken_baseline_stops(self):
+        with self.assertRaises(SystemExit):
+            self.run_check([["m.py", "n < 10", "n < 11"]], command=("false",))
+
+    def test_shared_resource_is_not_a_catch(self):
+        """Копии мешают друг другу: это видно до мутаций, а не засчитано как «поймана»."""
+        with tempfile.TemporaryDirectory() as tmp:
+            busy = ("sh", "-c", f"mkdir {tmp}/lock && sleep 0.5 && rmdir {tmp}/lock")
+            with self.assertRaisesRegex(SystemExit, "-j 1"):
+                self.run_check([["m.py", "n < 10", "n < 11"], ["m.py", "n < 10", "n < 12"]], command=busy)
+
+    def test_hang_and_crash_count_as_caught(self):
+        self.assertEqual(self.run_check([["m.py", "n < 10", "__import__('time').sleep(30)"], ["m.py", "n < 10", "__import__('os')._exit(3)"]],
+                                        limit=2), ["поймана", "поймана"])
+
+    def test_hang_is_caught_with_children(self):
+        started = time.time()
+        code, _ = mutate.run(["sh", "-c", "sleep 30 & wait"], "/", 0.3)
+        self.assertIsNone(code)
+        self.assertLess(time.time() - started, 10)
+
+
+class OpenPrTests(unittest.TestCase):
+    BODY = "Refs #931\nКарта: нет\n## Уровень приемки\nполный\n## Как проверено\nтесты\n"
+
+    def test_body(self):
+        self.assertEqual(open_pr.body_errors(self.BODY), [])
+        self.assertEqual(len(open_pr.body_errors("")), 4)
+        for word in ("Closes #1", "fixes: #1", "Resolved #1"):
+            self.assertTrue(open_pr.body_errors(self.BODY + word), word)
+
+    def test_number_goes_to_names_and_text(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            mark = open_pr.MARK
+            (root / "docs").mkdir()
+            (root / f"docs/{mark}.md").write_text(f"{mark}. Решение {mark}", encoding="utf-8")
+            (root / "docs/x.md").write_text("без номера", encoding="utf-8")
+            self.assertEqual(open_pr.fill_number(77, [f"docs/{mark}.md", "docs/x.md", "docs/deleted.md"], root), [f"docs/{mark}.md"])
+            made = root / f"docs/{77}.md"
+            self.assertEqual(made.read_text(encoding="utf-8"), "77. Решение 77")
+            self.assertFalse((root / f"docs/{mark}.md").exists())
+            (root / f"docs/{mark}.md").write_text("второй", encoding="utf-8")
+            with self.assertRaises(SystemExit):
+                open_pr.fill_number(77, [f"docs/{mark}.md"], root)
+            # код с заглушкой (эти инструменты и их проверка) не меняется
+            (root / "x.py").write_text(mark, encoding="utf-8")
+            self.assertEqual(open_pr.fill_number(77, ["x.py"], root), [])
+
+    def open(self, changed, *extra, branch="claude/x", dirty="", opened=(), base="1"):
+        calls = []
+
+        def api(method, path, **fields):
+            calls.append((method, path))
+            return list(opened) if method == "GET" else {"number": 77}
+
+        def git(*args, **_):
+            if args[0] == "merge-base":
+                return base
+            return "1" if args[-1] == "origin/main" else {"rev-parse": branch + "\n", "status": dirty}.get(args[0], "")
+
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.multiple(open_pr, api=api, git=git, changed_files=lambda: changed), \
+                mock.patch.object(open_pr.subprocess, "run", return_value=mock.Mock(returncode=0)), contextlib.redirect_stdout(io.StringIO()):
+            body = Path(tmp) / "b.md"
+            body.write_text(self.BODY, encoding="utf-8")
+            open_pr.main(["--title", "т", "--body", str(body), *extra])
+        return calls
+
+    def test_auto_merge_only_when_ready_and_without_migrations(self):
+        merge, ready = ("PUT", "pulls/77/ccr/auto_merge"), ("POST", "pulls/77/ccr/ready_for_review")
+        self.assertEqual(self.open(["site/x"])[-2:], [ready, merge])
+        calls = self.open(["app/migrations/versions/1.py"])
+        self.assertIn(ready, calls)
+        self.assertNotIn(merge, calls)
+        self.assertFalse({merge, ready} & set(self.open(["site/x"], "--draft")))
+
+    def test_continues_opened_pr(self):
+        calls = self.open(["site/x"], opened=[{"number": 78}])
+        self.assertNotIn(("POST", "pulls"), calls)
+        self.assertEqual(calls[-1], ("PUT", "pulls/78/ccr/auto_merge"))
+        self.assertIn(("PATCH", "pulls/78"), calls)
+
+    def test_refuses_before_touching_github(self):
+        for bad in ({"branch": "main"}, {"branch": "HEAD"}, {"dirty": " M x"}, {"base": "0"}):
+            with self.assertRaisesRegex(SystemExit, "PR не открыт"):
+                self.open([], **bad)
+
+
+if __name__ == "__main__":
+    unittest.main()

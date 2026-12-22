@@ -60,7 +60,9 @@ def _active(row):
 
 
 def _lock_client(db, client_id):
-    return db.scalar(sa.select(Client.id).where(Client.id == client_id).with_for_update())
+    # key_share: вставки с внешним ключом на клиента (журнал) не ждут, иначе webhook, который держит tg_channel и пишет
+    # журнал, и подключение канала по ссылке ждали бы друг друга
+    return db.scalar(sa.select(Client.id).where(Client.id == client_id).with_for_update(key_share=True))
 
 
 def issue(db, client_id, domain, actor_id, ttl=TTL):
@@ -125,7 +127,7 @@ def lookup(db, raw_secret):
     if not _active(row) or _site_domain(db, row.client_id) != row.domain:
         return None
     return {"id": row.id, "client_id": row.client_id, "domain": row.domain, "expires_at": row.expires_at,
-            "steps": _steps(db, row.id)}
+            "created_by": row.created_by, "steps": _steps(db, row.id)}
 
 
 def begin(db, raw_secret, provider, browser_secret, create_allowed=False, counter=False):

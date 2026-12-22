@@ -12,6 +12,7 @@ from echo_api import access_invites as invites
 from echo_api import (
     access_page,
     access_providers,
+    access_telegram,
     connections,
     first_collect,
     google_oauth,
@@ -28,6 +29,7 @@ from echo_api.models import AppUser, AuditLog, Membership, Site
 log = logging.getLogger("echo_api.access")
 router = APIRouter()
 router.add_api_route("/access-link", access_page.page, methods=["GET"])
+router.include_router(access_telegram.router)
 
 
 class Target(BaseModel):
@@ -111,6 +113,7 @@ def _status(db, cur, domain):
         elif state == "connected" and not conn.delegated_domain:
             reason = None  # сотрудник подключил сервис сам, предупреждение о ссылке устарело
         out[provider], out["reasons"][provider] = state, reason
+    out.update(access_telegram.staff_state(db, cur.client.id, last["active"]))
     return out
 
 
@@ -120,7 +123,7 @@ def status(cur: Current = Depends(_project), db=Depends(get_db)):
 
 
 def _begin_setup(db, cur, consent):
-    """Запустить настройку сайта в той же транзакции, что и ссылка (решение 1318). Идущую или законченную не трогаем.
+    """Запустить настройку сайта в той же транзакции, что и ссылка (решение 1322). Идущую или законченную не трогаем.
     Возвращает, запущена ли."""
     try:
         return site_setup.start(db, cur.client.id, user_id=cur.user.id, actions=consent.actions,
@@ -174,7 +177,7 @@ def _view(db, token):
     if not data:
         raise HTTPException(410, "invalid_link")
     return {"domain": data["domain"], **data["steps"], "google_available": google_oauth.configured(),
-            "counter_offered": y.write_enabled()}
+            "counter_offered": y.write_enabled(), "telegram": access_telegram.page_state(db, data["client_id"])}
 
 
 @router.post("/access-link/status")

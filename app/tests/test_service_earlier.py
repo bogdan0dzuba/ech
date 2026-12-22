@@ -196,25 +196,43 @@ def test_row_of_package_closed_before_the_decision_does_not_revive(owner, gw, db
     assert put(web, True).json() == ON and sa.allowed(db, client.id, site.id, DAY)
 
 
-@pytest.mark.parametrize(("row", "goes"), [(None, False), (True, True), (False, False)])
-def test_domain_move_keeps_who_approves(owner, gw, db, monkeypatch, row, goes):
-    """Переезд создает новую карточку, но клиент тот же (1277-Д30 второй приемки)."""
+@pytest.mark.parametrize(("before", "after", "goes"), [(None, None, False), (True, None, True), (False, True, True),
+                                                       (True, False, False)])
+def test_domain_move_keeps_who_approves(owner, gw, db, monkeypatch, before, after, goes):
+    """Переезд создает новую карточку, но клиент тот же. Решает режим прежнего проекта в момент выдачи (1277-С5)."""
     web, client = owner
-    if row is not None:
-        put(web, row)
+    if before is not None:
+        put(web, before)
     admin = staff_user(gw, db, sections=("clients", "finance"))
     monkeypatch.setenv("ECHO_PAID_ACCESS", "enforce")  # после входа: новых людей этот режим не пускает
-    body = {"expected_url": "https://ivan.example", "url": "https://novyi.example", "reason": "relocation",
-            "confirmed": True}
-    r = admin.post("/api/admin/clients/%s/domain-move" % client.id, json=body, headers=H)
+    move, new = "/api/admin/clients/%s/domain-move" % client.id, "https://novyi.example"
+    body = {"expected_url": "https://ivan.example", "url": new, "confirmed": True}
+    r = admin.post(move, json=body | {"reason": "relocation"}, headers=H)
     assert r.status_code == 201, r.text
     target = db.get(Client, uuid.UUID(r.json()["id"]))
     target.created_at = SINCE
-    db.add(Site(client_id=target.id, url="https://novyi.example"))
     make_pkg(db, target, START, apm=30, term=1)
     pay(db, target)
+    if after is not None:
+        put(web, after)
+    r = admin.post(move + "/activate", json=body | {"project_id": str(target.id)}, headers=H)
+    assert r.status_code == 200, r.text
     assert sa.enabled(db, target.id, DAY) is goes
     assert sa.client_can_enable(db, target.id, DAY) is not goes
-    db.execute(text("UPDATE platform_audit_log SET detail = '{}' WHERE action = 'domain_move.prepare'"))
+    db.execute(text("UPDATE platform_audit_log SET detail = '{}' WHERE action LIKE 'domain_move.%'"))
     db.commit()  # так удаление прежнего проекта стирает подробности
     assert not sa.enabled(db, target.id, DAY)
+
+
+def test_progress_does_not_blame_us_while_client_approves(owner, db):
+    """Старая включенная строка не действует: статья ждет клиента, а не проверки пакета (1277-Д37)."""
+    _, client = owner
+    add_article(db, client)
+    site = db.scalar(select(Site).where(Site.client_id == client.id))
+    old = sp.open_package(db, client.id)
+    sa.save(db, None, client.id, site, old, True)
+    old.closed_at, old.closed_reason = SINCE - timedelta(days=1), "replaced"
+    db.commit()
+    make_pkg(db, client, START, apm=30, term=1)
+    pay(db, client)
+    assert client_progress.site_queue(db, client, T0) == ("", None)

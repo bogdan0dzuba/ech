@@ -1647,6 +1647,9 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
     provider_no_history: "Поставщик не отдает прошлые данные",
     site_new: "Сайт новый, данных еще нет",
     not_applicable: "Показатель для этого сайта не применим",
+    no_rows: "Сервис ответил, что данных за период нет",
+    history_stalled: "Сервис давно не обновлял эти данные",
+    not_collected: "Числа не собрались до первой публикации",
   };
   const BASELINE_CONTROL: Record<string, string> = { no_suitable_page: "Нет подходящей страницы", single_page_site: "На сайте одна страница" };
   const BL_SOURCES: BaselineSource[] = ["indexing", "search", "goals", "speed"];

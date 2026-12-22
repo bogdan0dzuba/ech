@@ -15,18 +15,32 @@
 - печать ставится, когда по каждому источнику есть наблюдение (число или недоступность) и задана контрольная страница
   или причина; после печати срез неизменен, а печать после первого изменения сайта нашей стороной невозможна;
 - первая публикация на сайт без запечатанного среза не идет (gate, его вызывает публикатор под блокировкой клиента);
+- перед первой публикацией срез снимает и печатает система (auto_seal, решение 1313), если человек его не начал: числа
+  копируются из проекции, остальное записывается как «нет данных» с причиной; чисел подключенных источников ждем WAIT;
 - в срез не пишутся токены, ответы поставщиков и персональные данные: только числа и закрытые списки.
 """
+import hashlib
 import re
 import uuid
 from datetime import datetime, timedelta
+from typing import NamedTuple
 from urllib.parse import urlsplit
 
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from echo_api import site_health as sh
-from echo_api.models import Article, Client, Publication, Site, SiteBaseline, SiteBaselineItem, SiteMetric, now
+from echo_api.models import (
+    Article,
+    AuditLog,
+    Client,
+    Publication,
+    Site,
+    SiteBaseline,
+    SiteBaselineItem,
+    SiteMetric,
+    now,
+)
 from echo_api.publishing import content
 
 REQUIRED_SOURCES = ("indexing", "search", "goals", "speed")  # по каждому нужно наблюдение или недоступность
@@ -51,12 +65,20 @@ REASONS = {
     "provider_no_history": "Поставщик не отдает прошлые данные",
     "site_new": "Сайт новый, данных еще нет",
     "not_applicable": "Показатель для этого сайта не применим",
+    "no_rows": "Сервис ответил, что данных за период нет",
+    "history_stalled": "Сервис давно не обновлял эти данные",
+    "not_collected": "Числа не собрались до первой публикации",  # пишет система, когда ожидание кончилось
 }
 CONTROL_REASONS = {"no_suitable_page": "Нет подходящей страницы", "single_page_site": "На сайте одна страница"}
 DIMENSION_SOURCES = ("search", "goals")  # у них регион, запрос и устройство обязательны (значение all = все)
 TARGET_VERSION = re.compile(r"[\w.:@/+-]{1,64}")
 _CONTROL = re.compile(r"[\x00-\x1f\x7f]")
 MAX_URL = 500
+WAIT = timedelta(hours=26)  # сколько первая статья ждет чисел подключенного источника: суточный сбор и запас
+GRACE = timedelta(hours=6)  # столько после первого числа источника ждем остальных: один проход суточного сбора
+# события журнала клиента, без адресов и чисел: ждем число источника, число источника появилось, срез запечатан
+WAITING, ARRIVED, SEALED = "baseline_waiting", "baseline_arrived", "baseline_sealed"
+NO_ACCESS = ("token_rejected", "forbidden", "scope_missing")  # коды сбора, при которых нет прав на данные
 FUTURE_SLACK = sh.FUTURE_SLACK
 
 
@@ -139,7 +161,8 @@ def create(db: Session, client_id, user, control_url=None, control_reason=None) 
         raise BaselineError("exists", 409)
     if site_changed(db, client_id):
         raise BaselineError("already_changed", 409)  # после первого изменения среза «до» уже не бывает
-    row = SiteBaseline(client_id=client_id, site_url=norm_url(site.url), created_by=user.id)
+    row = SiteBaseline(client_id=client_id, site_url=norm_url(site.url),
+                       created_by=user.id if user is not None else None)
     _set_control(row, control_url, control_reason)
     db.add(row)
     db.flush()
@@ -281,27 +304,36 @@ def default_target_version(site: Site, data) -> str | None:
     return "metrika-%d-visits" % site.metrika_counter_id
 
 
+def _metric(db: Session, client_id, source: str) -> SiteMetric | None:
+    return db.scalar(select(SiteMetric).where(SiteMetric.client_id == client_id, SiteMetric.source == source)
+                     .execution_options(populate_existing=True))
+
+
+def _not_fresh(site: Site, source: str, row: SiteMetric | None) -> str | None:
+    """Почему число проекции нельзя скопировать в срез. None: можно."""
+    spec, expected = sh.SOURCES[source], sh.subject_of(source, site)
+    if row is None or row.status != "ok" or row.data is None:
+        return "no_data"
+    if expected is None or row.subject != sh.norm_subject(expected):
+        return "subject_changed"
+    if now() - _aware(row.fetched_at) > timedelta(days=spec["fresh_days"]) or sh.history_stalled(spec, row):
+        return "stale"  # застывшая история Вебмастера (Issue #607) тоже не свежая
+    return None
+
+
 def capture_projection(db: Session, client_id, user, target_version: str | None = None) -> dict[str, str]:
     """Скопировать в срез текущие числа «Здоровья сайта» (то, что собрали сборщики). Источник без свежих чисел по
-    выбранному объекту пропускается с причиной: «нет данных» записывает человек отдельно, автоматически не пишется.
+    выбранному объекту пропускается с причиной: «нет данных» отдельно записывает человек или auto_seal.
     Версия целей без явной: default_target_version (счетчик и набор целей-заявок, Issue #625).
     Возвращает {источник: added или код причины}."""
     content.lock_client(db, client_id)
     site = _site(db, client_id)
     out: dict[str, str] = {}
     for source in REQUIRED_SOURCES:
-        row = db.scalar(select(SiteMetric).where(SiteMetric.client_id == client_id, SiteMetric.source == source)
-                        .execution_options(populate_existing=True))
-        spec = sh.SOURCES[source]
-        expected = sh.subject_of(source, site)
-        if row is None or row.status != "ok" or row.data is None:
-            out[source] = "no_data"
-            continue
-        if expected is None or row.subject != sh.norm_subject(expected):
-            out[source] = "subject_changed"
-            continue
-        if now() - _aware(row.fetched_at) > timedelta(days=spec["fresh_days"]) or sh.history_stalled(spec, row):
-            out[source] = "stale"  # застывшая история Вебмастера (Issue #607) тоже не свежая
+        row, spec = _metric(db, client_id, source), sh.SOURCES[source]
+        code = _not_fresh(site, source, row)
+        if code is not None:
+            out[source] = code
             continue
         data = sh.goals_for_capture(site, row.data) if source == "goals" else row.data
         version = (target_version or default_target_version(site, data)) if source == "goals" else None
@@ -360,7 +392,8 @@ def seal(db: Session, client_id, user) -> SiteBaseline:
         raise BaselineError("incomplete", 409)
     if row.control_url is None and row.control_reason is None:
         raise BaselineError("control_missing", 409)
-    row.sealed_at, row.sealed_by, row.sealed_role = now(), user.id, user.platform_role
+    row.sealed_at = now()
+    row.sealed_by, row.sealed_role = (user.id, user.platform_role) if user is not None else (None, "system")
     db.flush()
     return row
 
@@ -377,6 +410,143 @@ def publish_gate(db: Session, client_id) -> str | None:
     if row.sealed_at is None:
         return "baseline_unsealed"
     return None
+
+
+def _mark(site: Site, source: str) -> str:
+    """Источник вместе с его объектом и адресом сайта. В журнал клиента сами адреса не пишем."""
+    parts = (norm_url(site.url), source, sh.subject_of(source, site) or "")
+    return hashlib.sha256("\0".join(parts).encode()).hexdigest()
+
+
+def _first_event(client_id, site: Site, source: str, action: str):
+    return select(func.min(AuditLog.created_at)).where(
+        AuditLog.client_id == client_id, AuditLog.action == action,
+        AuditLog.detail["mark"].as_string() == _mark(site, source))
+
+
+def _waits_since(db: Session, client_id, site: Site, source: str, row: SiteMetric | None) -> datetime | None:
+    """Когда статья начала ждать число источника. None: еще не начинала. Ожидание, начатое до числа, которое пришло и
+    успело устареть, закончилось этим числом: ждем заново. Число младше fresh_days срок не сдвигает, иначе источник,
+    который отвечает через раз, держал бы статью без конца."""
+    query = _first_event(client_id, site, source, WAITING)
+    if (row is not None and row.data is not None and row.subject == sh.norm_subject(sh.subject_of(source, site))
+            and _outdated(source, row.fetched_at)):
+        query = query.where(AuditLog.created_at > row.fetched_at)
+    at = db.scalar(query)
+    return None if at is None else _aware(at)
+
+
+def _outdated(source: str, at: datetime) -> bool:
+    return now() - _aware(at) > timedelta(days=sh.SOURCES[source]["fresh_days"])
+
+
+def _absence(site: Site, source: str, row: SiteMetric | None) -> tuple[str, bool]:
+    """(причина «нет данных», ждать ли число) для источника без свежего числа."""
+    subject = sh.subject_of(source, site)
+    if subject is None:
+        return "not_connected", False
+    if row is not None and row.subject == sh.norm_subject(subject):
+        if row.status == "ok" and sh.history_stalled(sh.SOURCES[source], row):
+            return "history_stalled", False  # сбор свежий, а наблюдение давнее: новый сбор вернет то же самое
+        if row.status == "error" and row.error == "no_rows" and not _outdated(source, row.attempted_at):
+            return "no_rows", False  # проверка была, данных за период нет: ждать нечего
+        if row.status == "error" and row.error in NO_ACCESS:
+            return "no_access", True
+    return "not_collected", True
+
+
+class _Plan(NamedTuple):
+    state: str  # open, seal, wait или manual: смысл в auto_plan
+    absent: dict[str, str] = {}  # источник без числа: причина «нет данных»
+    notes: tuple[tuple[str, str], ...] = ()  # (событие, источник), которых еще нет в журнале ожидания
+    start: bool = False  # срок ожидания начнет только запись в журнал
+
+
+def _plan(db: Session, client_id, moment: datetime) -> _Plan:
+    if publish_gate(db, client_id) is None:
+        return _Plan("open")
+    site = db.scalar(select(Site).where(Site.client_id == client_id))
+    if site is None or baseline_of(db, client_id) is not None:
+        return _Plan("manual")
+    absent, pending, ready = {}, {}, {}
+    for source in REQUIRED_SOURCES:
+        row = _metric(db, client_id, source)
+        if _not_fresh(site, source, row) is None:
+            ready[source] = row
+            continue
+        absent[source], waits = _absence(site, source, row)
+        if waits:
+            pending[source] = row
+    if pending:
+        since = {source: _waits_since(db, client_id, site, source, row) for source, row in pending.items()}
+        came = {source: db.scalar(_first_event(client_id, site, source, ARRIVED)) for source in ready}
+        new = tuple((WAITING, s) for s, at in since.items() if at is None)
+        seen = tuple((ARRIVED, s) for s, at in came.items() if at is None)
+        if new or any(moment - at < WAIT for at in since.values()):
+            return _Plan("wait", absent, new + seen, bool(new))
+        # первое число источника дает остальным GRACE один раз: дальше сборы того же источника срок не сдвигают
+        if any(moment - _aware(at) < GRACE if at is not None else now() - _aware(ready[s].fetched_at) < GRACE
+               for s, at in came.items()):
+            return _Plan("wait", absent, seen, bool(seen))
+    return _Plan("seal" if ready else "manual", absent)
+
+
+def auto_plan(db: Session, client_id, moment: datetime) -> tuple[str, dict[str, str]]:
+    """Что auto_seal сделает сейчас, только чтение: (состояние, {источник без числа: причина «нет данных»}).
+    open: стопа нет. seal: снимет и запечатает. wait: ждет чисел подключенного источника.
+    manual: решает человек (срез уже начат человеком, нет сайта или чисел нет ни по одному показателю, решение 157).
+    Каждый источник ждем WAIT от начала его ожидания и GRACE от первого числа каждого другого источника: сборщики
+    пишут источники по очереди, и после сбоя недостающее число может прийти следом."""
+    return _plan(db, client_id, moment)[:2]
+
+
+def manual_state(db: Session, client_id, moment: datetime) -> str:
+    """Для кнопки ручной публикации, только чтение: состояние auto_plan или start, если ожидание начнет нажатие."""
+    plan = _plan(db, client_id, moment)
+    return "start" if plan.start else plan.state
+
+
+def note_wait(db: Session, client_id, moment: datetime) -> None:
+    """Записать в журнал, каких источников ждем и какие уже есть. Повторно то же не пишется."""
+    content.lock_client(db, client_id)
+    site = db.scalar(select(Site).where(Site.client_id == client_id))
+    for action, source in _plan(db, client_id, moment).notes:
+        content.audit(db, client_id, action, role="system", object_id=client_id, now=moment, source=source,
+                      mark=_mark(site, source))
+    db.flush()
+
+
+def auto_seal(db: Session, client_id, moment: datetime) -> str | None:
+    """Снять и запечатать срез перед первой публикацией на сайт (решение 1313). None: публиковать можно, иначе wait или
+    manual (auto_plan). Начатый человеком и запечатанный срез не меняется. Система черновиков не оставляет: срез
+    создается и печатается в одной транзакции. Контрольная страница: главная, статьями мы ее не меняем."""
+    content.lock_client(db, client_id)
+    state, absent = auto_plan(db, client_id, moment)
+    if state == "open":
+        return None
+    site = db.scalar(select(Site).where(Site.client_id == client_id))
+    if state == "seal":
+        try:
+            with db.begin_nested():
+                create(db, client_id, None, control_url=site.url)
+                got = capture_projection(db, client_id, None)
+                for source in REQUIRED_SOURCES:
+                    if got[source] == "added":
+                        continue
+                    add_item(db, client_id, None, source=source, origin=PROJECTION_ORIGIN[source], status="unavailable",
+                             subject=sh.subject_of(source, site) or norm_url(site.url), method="projection",
+                             captured_at=now(), reason=absent.get(source, "not_collected"))
+                if "added" not in got.values():
+                    raise BaselineError("incomplete", 409)  # числа не прошли проверку каталога: решает человек
+                seal(db, client_id, None)
+                content.audit(db, client_id, SEALED, role="system", object_id=client_id, now=moment,
+                              no_data=sorted(s for s in got if got[s] != "added"))
+            return None
+        except BaselineError:
+            return "manual"
+    if state == "wait":
+        note_wait(db, client_id, moment)
+    return state
 
 
 def _changed_filter():
@@ -437,7 +607,8 @@ def list_states(db: Session, client_ids: list) -> dict:
 def hints(site: Site | None) -> dict:
     """Подсказки экрана среза по каждому источнику (Issue #625): объект, выбранный в кабинете (None: не выбран), с
     каким объектом записывать «нет данных» и предложенная причина. Причину выбирает человек: экран только
-    подставляет not_connected, если объект источника в кабинете не выбран (решение 85: «нет данных» пишет человек)."""
+    подставляет not_connected, если объект источника в кабинете не выбран (здесь «нет данных» пишет человек,
+    решение 85; срез системы: auto_seal)."""
     if site is None:
         return {}
     out = {}

@@ -18,7 +18,7 @@ from sqlalchemy.orm import Mapped, Session, mapped_column
 from echo_api import access, service_hold
 from echo_api import service_package as sp
 from echo_api.database import Base
-from echo_api.domain_moves import PREPARE
+from echo_api.domain_moves import ACTIVATE, PREPARE
 from echo_api.models import Article, AuditLog, Client, PlatformAuditLog, Publication, ServicePackage, Site
 from echo_api.work_access import paid_projects, payment_covers_day
 
@@ -71,11 +71,14 @@ def _address_changed(db: Session, client_id) -> bool:
 
 def by_default(db: Session, client: Client) -> bool:
     """Новый проект: режим включен, пока его не выключили. Прежний клиент подключался при согласовании каждой статьи,
-    и переезд на другой домен (новая карточка) этого не меняет. Удаление прежнего проекта стирает подробности события,
-    поэтому без явной отметки согласует клиент."""
-    return client.created_at >= NEW_SINCE and db.scalar(select(PlatformAuditLog.id).where(
-        PlatformAuditLog.action == PREPARE, PlatformAuditLog.object_id == str(client.id),
-        PlatformAuditLog.detail["client_approves"].as_string().is_distinct_from("false")).limit(1)) is None
+    и переезд на другой домен (новая карточка) этого не меняет: выдача карточки отмечает, кто согласовал статьи
+    прежнего проекта. Удаление прежнего проекта отметку стирает, тогда согласует клиент."""
+    if client.created_at < NEW_SINCE:
+        return False
+    moved = dict(db.execute(select(PlatformAuditLog.action, PlatformAuditLog.detail["client_approves"].as_string())
+                            .where(PlatformAuditLog.action.in_((PREPARE, ACTIVATE)),
+                                   PlatformAuditLog.object_id == str(client.id))).all())
+    return PREPARE not in moved or moved.get(ACTIVATE) == "false"
 
 
 def current(db: Session, client_id) -> ServiceActivation | None:

@@ -221,7 +221,6 @@ def prepare(client_id: uuid.UUID, body: Preparation, admin: Admin = Depends(_fre
     db.flush()
     access.audit(db, admin.user, PREPARE, target.id, client_id=str(client_id), owner_id=str(owner.id),
                  reason=body.reason,
-                 client_approves=service_activation.client_approves(db, db.get(Client, client_id)),
                  source_stamp=_digest(site.id, site.url),
                  target_stamp=_digest(target.id, target.slug, target.name), host_stamp=_digest(projects._host(url)))
     result = {"id": str(target.id), "url": url, **_display(url)}
@@ -251,7 +250,8 @@ def _decision(db, admin, cid, body, *, cancel):
         db.add(Site(client_id=target.id, url=body.url, engine="unknown"))
         db.add(Membership(client_id=target.id, user_id=owner.id, role="owner"))
         db.flush()
-        access.audit(db, admin.user, ACTIVATE, event.object_id, client_id=str(cid), preparation=event.id)
+        access.audit(db, admin.user, ACTIVATE, event.object_id, client_id=str(cid), preparation=event.id,
+                     client_approves=service_activation.client_approves(db, db.get(Client, cid)))
         db.flush()  # завершенная подготовка больше не блокирует автоматическое имя новой карточки
         client_slug.auto_assign(db, target.id, body.url)
     else:

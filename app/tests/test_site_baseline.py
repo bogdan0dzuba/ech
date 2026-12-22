@@ -107,13 +107,14 @@ def test_history_survives_replacement_of_projection_and_gate_follows_baseline(db
         sh.record(db, cid, source, sh.subject_of(source, site), numbers(source), **(
             {"period_from": ago(days=31), "period_to": ago(days=2)} if source != "indexing" else {}))
     sh.record(db, cid, "speed", sh.subject_of("speed", site), numbers("speed"))
-    # 1. срез не снят: первая публикация не идет
+    # 1. срез начал человек и не запечатал: первая публикация не идет, система его не трогает (решение 1313)
+    sb.create(db, cid, u, control_url="https://srez.ru/kontakty")
+    db.commit()
     clock = FakeClock()
     plat = Platform()
     report = publisher(Source(site=FakeChannel(plat)), clock).run_once()
     assert report.counts["baseline_missing"] == 1 and plat.count() == 0 and pub(db, aid).status == "pending"
     # 2. срез: копия проекции и печать
-    sb.create(db, cid, u, control_url="https://srez.ru/kontakty")
     res = sb.capture_projection(db, cid, u, target_version="114964106:v1")
     assert res == {s: "added" for s in sb.REQUIRED_SOURCES}
     db.commit()

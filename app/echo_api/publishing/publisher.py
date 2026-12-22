@@ -1140,8 +1140,8 @@ class Publisher:
                 if used[pub.channel] - own >= limit:
                     report.add("limit")
                     continue
-                if pub.channel == "site" and site_baseline.publish_gate(db, client_id) is not None:
-                    report.add("baseline_missing")  # первая публикация на сайт без исходного среза не идет (#377)
+                if art.status == "in_review" and not service_publication.approvable(db, art):
+                    report.add("service_approval_missing")  # ждет клиента
                     continue
                 adapter = adapters[pub.channel]
                 max_open = getattr(adapter, "max_open", None)
@@ -1167,6 +1167,12 @@ class Publisher:
                 if item.images and not getattr(adapter, "supports_media", False):
                     # площадка не умеет картинки: статья ушла бы без них или со сломанными ссылками (Issue #806)
                     self._fail_in_claim(db, pub, now, "media_unsupported: площадка не принимает картинки статьи", report)
+                    continue
+                # первая публикация на сайт без исходного среза не идет (#377): система снимает его здесь (решение 1313),
+                # когда остальные проверки пройдены: срез запечатывается навсегда
+                held = site_baseline.auto_seal(db, client_id, now) if pub.channel == "site" else None
+                if held is not None:
+                    report.add("baseline_wait" if held == "wait" else "baseline_missing")
                     continue
                 if art.status == "in_review" and not service_publication.approve(db, art, now):
                     report.add("service_approval_missing")

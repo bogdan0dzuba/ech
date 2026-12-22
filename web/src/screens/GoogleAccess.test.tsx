@@ -296,6 +296,43 @@ describe("шаг мастера «Google»", () => {
     expect(screen.getByText(/С доступом к GA4 Google может показать экран/).textContent).toMatch(/«Дополнительные настройки» и ссылку перехода к Echo AI/);
   });
 
+  describe("сайту подходят два ресурса GA4", () => {
+    const ga = (id: string) => ({ property_id: id, name: `Ресурс ${id}`, account: "ВентПром", streams: [{ measurement_id: `G-${id}`, uri: "https://ventprom.example" }], suggested: true, fits: true, in_other_project: null, selected: false });
+    const two = () => ({ discoverGoogle: vi.fn().mockResolvedValue(discover({ analytics: { status: "ok", items: [ga("111"), ga("222")] } })) });
+    const none = () => within(document.querySelector("[data-ga4-extra]") as HTMLElement).getByRole("radio", { name: "Не выбирать" }) as HTMLInputElement;
+
+    it("не выбрано ничего: сказано, что подключится только Search Console, «Все верно» нет", async () => {
+      const api = await show(step(), withConn(), two());
+      await screen.findByText(/подходит несколько ресурсов GA4.*Сейчас сохранится только Search Console/);
+      expect(none().checked).toBe(false);
+      expect(screen.queryByRole("button", { name: "Все верно" })).toBeNull();
+      await userEvent.click(screen.getByRole("button", { name: "Сохранить только Search Console" }));
+      expect(api.saveGoogleSite).toHaveBeenCalledWith({ gsc_site_url: "sc-domain:ventprom.example" });
+    });
+
+    it("выбран ресурс или «Не выбирать»: напоминание уходит", async () => {
+      const api = await show(step(), withConn(), two());
+      await screen.findByText(/подходит несколько ресурсов GA4/);
+      await userEvent.click(none());
+      expect(none().checked).toBe(true);
+      expect(screen.queryByText(/подходит несколько ресурсов GA4/)).toBeNull();
+      await userEvent.click(screen.getByRole("radio", { name: /Ресурс 222/ }));
+      await userEvent.click(screen.getByRole("button", { name: "Сохранить и дальше" }));
+      expect(api.saveGoogleSite).toHaveBeenCalledWith(expect.objectContaining({ ga4_property_id: "222" }));
+    });
+
+    it("ушли с шага и вернулись: выбор на месте; сменился доступ: выбор прежнего аккаунта не переносится", async () => {
+      const api = await show(step(), withConn(), two());
+      await userEvent.click(await screen.findByRole("radio", { name: /Ресурс 222/ }));
+      await userEvent.click(screen.getByText("переключить шаг"));
+      await userEvent.click(screen.getByText("переключить шаг"));
+      expect(((await screen.findByRole("radio", { name: /Ресурс 222/ })) as HTMLInputElement).checked).toBe(true);
+      api.me.mockResolvedValue(withConn({ updated_at: "2026-12-22T12:00:00Z" }));
+      await userEvent.click(screen.getByText("перечитать"));
+      await waitFor(() => expect((screen.getByRole("radio", { name: /Ресурс 222/ }) as HTMLInputElement).checked).toBe(false));
+    });
+  });
+
   it("не подключен: объяснение, что шаг необязательный, и кнопка подключения; поиска нет", async () => {
     const api = await show(step(), base);
     expect(screen.getByText("По желанию")).toBeTruthy();
@@ -1061,7 +1098,7 @@ describe("ссылка на политику конфиденциальност�
     check();
   });
   it("на шаге Google в мастере подключений", async () => {
-    await show(<GoogleStep discover={{ state: { status: "idle" } } as never} onNext={vi.fn()} onBack={vi.fn()} />, base);
+    await show(<GoogleStep discover={{ state: { status: "idle" }, picks: {} } as never} onNext={vi.fn()} onBack={vi.fn()} />, base);
     check();
   });
 });

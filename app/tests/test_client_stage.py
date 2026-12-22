@@ -4,9 +4,9 @@ import uuid
 from datetime import timedelta
 
 import pytest
-from sqlalchemy import event, select, text
+from sqlalchemy import event, select, text, update
 
-from echo_api import client_overview, client_rows, publish_connection
+from echo_api import client_overview, client_rows, publish_connection, site_setup
 from echo_api import client_stage as cs
 from echo_api import fresh_numbers as fn
 from echo_api import google_oauth as go
@@ -20,6 +20,7 @@ from echo_api.models import (
     RepoAccess,
     Site,
     SiteMetricHistory,
+    SiteSetup,
     WpCredential,
     now,
 )
@@ -416,3 +417,82 @@ def test_client_outside_the_list_is_still_read(db):
     with client_rows.reading(db, [known], Site):
         assert client_rows.one(db, Site, outside).client_id == outside
         assert client_rows.one(db, WpCredential, known) is None  # таблица не прочитана заранее: обычный запрос
+
+
+def _sources(metrika="todo", webmaster="todo", reason=None, **rest):
+    rows = {"metrika": metrika, "webmaster": webmaster, "gsc": "off", "ga4": "off", **rest}
+    return {k: {"state": v, "reason": reason if k == "webmaster" else None} for k, v in rows.items()}
+
+
+@pytest.mark.parametrize(("needs", "sources", "want"), [
+    # пустой аккаунт клиента: ждут подтверждения аккаунта, а не выбора счетчика, которого нет (Issue #1206)
+    (["check_account"], {},
+     {"code": "site_setup", "who": "team", "reason": "check_account", "urgent": True, "by_link": False}),
+    (["install_plugin"], {},
+     {"code": "site_setup", "who": "client", "reason": "install_plugin", "urgent": True, "by_link": False}),
+    (["counter_unknown", "write_consent"], {},
+     {"code": "site_setup", "who": "client", "reason": "write_consent", "urgent": True, "by_link": True}),
+    ([], {}, {"code": "setup_running", "who": "team"}),
+    (["counter_unknown"], {}, {"code": "setup_running", "who": "team"}),
+    (["connect_yandex"], {}, {"code": "setup_running", "who": "team"}),  # доступ уже дали, отметка устарела
+    # токен отвергнут, подключение еще числится рабочим: «делать ничего не нужно» неправда
+    (["reconnect_yandex"], {}, {"code": "reconnect_metrika", "who": "client", "reason": None}),
+    (["choose_counter"], {}, {"code": "pick_counter", "who": "client"}),
+    (["choose_counter"], {"metrika": "ok", "webmaster": "ok"}, None),
+    (["install_code"], {"metrika": "no_visits", "webmaster": "ok"},
+     {"code": "site_setup", "who": "client", "reason": "install_code", "urgent": False, "by_link": False}),
+    (["install_plugin"], {"metrika": "ok", "webmaster": "problem", "reason": "verification_needed"},
+     {"code": "site_setup", "who": "client", "reason": "install_plugin", "urgent": True, "by_link": False}),
+    (["install_code"], {"metrika": "reauth"}, {"code": "reconnect_metrika", "who": "client", "reason": None}),
+    (["install_code"], {"metrika": "ok", "webmaster": "problem", "reason": "host_mismatch"},
+     {"code": "fix_webmaster", "who": "client", "reason": "host_mismatch"}),
+])
+def test_running_setup_names_the_step(needs, sources, want):
+    got = cs.next_action("connecting", _sources(**sources), {"needs": [{"code": c} for c in needs]})
+    assert got == want if want else got["code"] == "none"
+
+
+def _code_of(sources, **setup):
+    return cs.next_action("connecting", sources, {"needs": [], **setup})["code"]
+
+
+def test_setup_does_not_hide_lost_webmaster_rights():
+    """Права были подтверждены и пропали: настройка их заново не проверяет, шаг называет Вебмастер."""
+    sources = _sources(metrika="ok", webmaster="problem", reason="verification_needed")
+    assert _code_of(sources, verified=True) == "fix_webmaster"
+    assert _code_of(sources, verified=False) == "setup_running"
+
+
+def test_expired_setup_asks_to_continue():
+    setup = {"needs": [{"code": "check_account"}], "expired": True}
+    got = cs.next_action("connecting", _sources(), setup)
+    assert (got["code"], got["who"], got["reason"], got["urgent"]) == ("site_setup", "team", "expired", True)
+    assert cs.next_action("connecting", _sources(metrika="ok", webmaster="ok"), setup)["code"] == "none"
+
+
+def test_without_setup_the_former_step_stays():
+    assert cs.next_action("connecting", _sources()) == {"code": "pick_counter", "who": "client"}
+
+
+def test_stage_carries_only_the_running_setup_of_this_address(db):
+    cid = make(db, yandex="active")
+    site = db.scalar(select(Site).where(Site.client_id == cid))
+    user = db.scalar(select(Membership.user_id).where(Membership.client_id == cid))
+    setup = lambda: cs.stages(db, [cid], publish_connection.states)[cid]["setup"]  # noqa: E731
+    assert setup() is None
+    site_setup.start(db, cid, user_id=user, actions=["counter_create"], version=site_setup.CONSENT_VERSION)
+    db.execute(update(SiteSetup).values(needs=[{"code": "check_account"}]))
+    db.commit()
+    assert [n["code"] for n in setup()["needs"]] == ["check_account"]
+    assert (setup()["expired"], setup()["verified"]) == (False, False)
+    db.execute(update(SiteSetup).values(status="expired"))
+    site.wm_state = "VERIFIED"
+    db.commit()
+    assert (setup()["expired"], setup()["verified"]) == (True, True)
+    db.execute(update(SiteSetup).values(status="done"))
+    db.commit()
+    assert setup() is None
+    db.execute(update(SiteSetup).values(status="active"))
+    site.url = "https://moved.example.test"
+    db.commit()
+    assert setup() is None  # настраивали прежний адрес

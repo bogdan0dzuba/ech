@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Link } from "react-router-dom";
+import { Link, useLocation } from "react-router-dom";
 import { useApi } from "../api/context";
 import { ApiRequestError, type SiteSetup, type SiteSetupAction, type SiteSetupOp } from "../api/types";
 import { beginConnect } from "../auth/login";
@@ -92,6 +92,17 @@ export function SiteSetupCard() {
   }, [load, yandexNow]);
 
   const data = view.status === "ready" ? view.data : null;
+  // Переход из «Моих сайтов» (#site-setup): карточка появляется после ответа сервера, тогда к ней и подводим, один раз.
+  const { hash, key } = useLocation();
+  const card = useRef<HTMLElement>(null);
+  const led = useRef<string | null>(null);
+  const shown = data !== null;
+  useEffect(() => {
+    if (!shown || hash !== "#site-setup" || led.current === key) return;
+    led.current = key;
+    card.current?.scrollIntoView?.({ block: "start" });
+    card.current?.focus();
+  }, [shown, hash, key]);
   const pause = data?.busy ? POLL_MS : data && (data.status === "active" || !data.yandex) ? WAIT_MS : null;
   useEffect(() => {
     if (pause === null) return;
@@ -157,7 +168,7 @@ export function SiteSetupCard() {
   const lock = busy || data.busy || !owner;
 
   return (
-    <section className="card stack" aria-labelledby="ss-title" data-site-setup={data.status}>
+    <section className="card stack" aria-labelledby="ss-title" data-site-setup={data.status} ref={card} id="site-setup" tabIndex={-1}>
       <div className="panel-title" style={{ marginBottom: 0 }}>
         <h2 id="ss-title">Настройка сайта</h2>
         <Badge tone={mark.tone}>{mark.label}</Badge>

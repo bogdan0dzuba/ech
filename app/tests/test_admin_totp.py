@@ -328,15 +328,6 @@ def test_own_cabinet_of_admin_needs_code(owner, gw):
     assert client_user(gw).get("/api/brief").status_code != 403  # клиента это не касается
 
 
-def test_statement_upload_needs_fresh_code(owner, db):
-    enroll(owner)
-    age(db, 11, "mfa_at")
-    r = owner.post("/api/admin/finance/imports?account_id=%s" % uuid.uuid4(), content=b"x", headers=H)
-    assert (r.status_code, r.json()) == (403, {"error": "reauth_required"})
-    r = owner.post("/api/admin/finance/imports/%s/confirm" % uuid.uuid4(), headers=H)
-    assert (r.status_code, r.json()) == (403, {"error": "reauth_required"})
-
-
 def test_recovery_code_works_once(owner, gw, db):
     _, codes = enroll(owner)
     second = new_session(gw)
@@ -367,17 +358,11 @@ def test_dangerous_actions_need_code_within_ten_minutes(owner, db, monkeypatch):
     secret, _ = enroll(owner)
     assert owner.put("/api/admin/signup", json={"mode": "allowlist"}, headers=H).status_code == 200
     age(db, 11, "mfa_at")
-    r = owner.post("/api/admin/ai-keys", headers=H, json={  # ключи ИИ остаются на окне 10 минут
-        "name": "Роутер", "base_url": "https://routerai.ru/api/v1", "model": "m", "key": "k" * 40, "is_primary": True})
-    assert (r.status_code, r.json()) == (403, {"error": "reauth_required"})
-    r = owner.put("/api/admin/signup", json={"mode": "open"}, headers=H)  # «открыта всем» тоже (решение 112)
+    r = owner.put("/api/admin/signup", json={"mode": "open"}, headers=H)  # «открыта всем»: строгое действие
     assert (r.status_code, r.json()) == (403, {"error": "reauth_required"})
     assert owner.get("/api/admin/signup").json()["strict_fresh_until"] is None
-    assert owner.get("/api/admin/signup").json()["fresh_until"] is not None  # обычные изменения «Команды»: 12 часов
-    age(db, 12 * 60 + 5, "mfa_at")
-    r = owner.put("/api/admin/signup", json={"mode": "closed"}, headers=H)
-    assert (r.status_code, r.json()) == (403, {"error": "reauth_required"})
-    assert owner.get("/api/admin/signup").json()["fresh_until"] is None
+    assert owner.get("/api/admin/signup").json()["fresh_until"] is not None  # обычные изменения: вся сессия
+    assert owner.put("/api/admin/signup", json={"mode": "closed"}, headers=H).status_code == 200
     later(monkeypatch, 30)
     assert owner.post("/api/account/totp/verify", json={"code": code_now(secret)}, headers=H).status_code == 200
     assert owner.put("/api/admin/signup", json={"mode": "open"}, headers=H).status_code == 200

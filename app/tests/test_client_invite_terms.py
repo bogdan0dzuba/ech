@@ -8,7 +8,7 @@
 from datetime import timedelta
 
 from sqlalchemy import select, text
-from test_client_invites import URL, H, actions, age_sessions, boss, box, email_login, invite, other_admin, plan  # noqa: F401
+from test_client_invites import URL, H, actions, boss, box, email_login, invite, other_admin, plan  # noqa: F401
 
 from echo_api import client_invites as ci
 from echo_api import service_package as sp
@@ -246,17 +246,6 @@ def test_signup_mode_with_refused_plan_is_not_waiting(boss, box, db):  # noqa: F
     email_login(box, "shop@mail.ru")
     cid = owned_client(db, "shop@mail.ru")
     assert boss.get(f"/api/admin/clients/{cid}/package").json()["pending_activation"] is None
-
-
-def test_activation_needs_login_within_ten_minutes(boss, box, db):  # noqa: F811 - фикстуры из импорта
-    p = plan(db)
-    assert invite(boss, plan_id=str(p.id), start_mode="admin").status_code == 201
-    email_login(box, "shop@mail.ru")
-    cid = owned_client(db, "shop@mail.ru")
-    age_sessions(db, 11)
-    r = boss.post(f"/api/admin/clients/{cid}/package/activate", headers=H)
-    assert (r.status_code, r.json()) == (403, {"error": "reauth_required"})
-    assert package(db, cid) is None
 
 
 def test_resend_by_clients_section_hides_price(boss, box, db, gw):  # noqa: F811 - фикстуры из импорта

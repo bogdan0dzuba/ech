@@ -59,7 +59,7 @@ const GROUPS = [
   { id: "admin", label: "Админы и доступы" },
   { id: "signup", label: "Регистрация" },
   { id: "ai_key", label: "Ключи ИИ" },
-  { id: "notify_bot", label: "Бот уведомлений" },
+  { id: "notify_bot", label: "Telegram-бот" },
   { id: "audit_lead", label: "Заявки аудита" },
   { id: "audit_consent", label: "Согласие на сбор контактов" },
   { id: "ai_probe", label: "Замеры нейросетей" },

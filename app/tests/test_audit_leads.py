@@ -16,7 +16,7 @@ import pytest
 from fastapi.testclient import TestClient
 from helpers import ORIGIN, sign_in
 from sqlalchemy import select, text
-from test_admin_team import actions, age, login_as
+from test_admin_team import actions, login_as
 from test_audit_api import Prober, lead, start  # noqa: F401  (вспомогательные для публичной части)
 
 from echo_api import admin_leads_routes, audit_leads, audit_pdf, audit_retention, audit_service, crypto
@@ -494,13 +494,6 @@ def test_enable_needs_every_condition(boss, db, monkeypatch):
     monkeypatch.delenv("TOKEN_ENC_KEY")
     assert put(boss).json() == {"error": "key_unavailable"}
     assert db.get(PlatformSetting, audit_leads.CONSENT_SETTING) is None and not log_rows(db)
-
-
-def test_enable_requires_fresh_login(boss, db):
-    ready(db)
-    age(db)
-    assert put(boss).json() == {"error": "reauth_required"}
-    assert boss.post("/api/admin/audit-consent/off", headers=H).status_code == 200  # выключить можно и без свежего входа
 
 
 def test_enable_then_public_lead_then_disable(boss, db, monkeypatch):

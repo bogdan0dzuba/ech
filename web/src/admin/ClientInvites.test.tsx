@@ -181,7 +181,7 @@ describe("Пригласить клиента (админка)", () => {
     await userEvent.click(await screen.findByRole("button", { name: "Пригласить клиента" }));
     await userEvent.type(screen.getByLabelText("Электронная почта клиента"), "a@b.ru");
     await userEvent.click(screen.getByRole("button", { name: "Отправить приглашение" }));
-    expect((await screen.findByRole("alert")).textContent).toMatch(/нужен более свежий вход/);
+    expect((await screen.findByRole("alert")).textContent).toMatch(/сервер просит подтвердить вход/);
     expect(screen.getByText("Чтобы приглашать клиентов, подтвердите вход.")).toBeTruthy();
   });
 

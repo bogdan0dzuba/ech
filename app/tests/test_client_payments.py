@@ -109,16 +109,6 @@ def test_only_finance_section_and_no_bytes_to_client(boss, petr, db, gw):
     assert olga.get("/api/admin/finance/clients").status_code == 200
 
 
-def test_changes_need_fresh_login(boss, petr, db):
-    target = cid(petr)
-    stale(db)
-    for r in (add(boss, target),
-              boss.post(f"/api/admin/finance/clients/{target}/status", json={"status": "active"}, headers=H)):
-        assert (r.status_code, r.json()) == (403, {"error": "reauth_required"})
-    assert boss.get("/api/admin/finance/clients").status_code == 200  # чтение без свежего входа
-    assert db.scalar(select(func.count()).select_from(ClientPayment)) == 0
-
-
 # --- статус ---
 
 def test_status_unset_by_default_then_changed_with_audit(boss, petr, db):

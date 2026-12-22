@@ -4,8 +4,8 @@
 назад), видит состояние, отзывает заявку, пока ее не рассмотрели. Участник без роли владельца видит состояние, подать и
 отозвать не может. В режиме «поддержка» маршруты закрыты целиком (support.DENIED_GET и проверка в зависимости member).
 
-Админ (/api/admin/deletion-requests): список видит раздел «clients»; решение (одобрить, отклонить) только super_admin со
-свежим входом: удаление данных клиентов разрешает владелец платформы (AGENTS.md). Одобрение это только отметка: данные
+Админ (/api/admin/deletion-requests): список видит раздел «clients»; решение (одобрить, отклонить) только
+super_admin: удаление данных клиентов разрешает владелец платформы (AGENTS.md). Одобрение это только отметка: данные
 остаются на месте до отдельного шага исполнения по разрешению владельца по каждой заявке (python -m
 echo_api.client_delete, Issue #627). С включенным флагом исполнения (ECHO_CLIENT_DELETE_APPLY=1, по умолчанию
 выключен) одобрение сразу отзывает внешние доступы клиента (deletion_revoke, docs/DATA-DELETION.md, раздел 5.1).
@@ -25,7 +25,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from echo_api import access, mfa
-from echo_api.admin_routes import Admin, require_admin, require_section, require_super_fresh
+from echo_api.admin_routes import Admin, require_admin, require_section, require_strict, require_super_fresh
 from echo_api.api_routes import Current, current
 from echo_api.client_delete import execution_enabled
 from echo_api.database import get_db
@@ -271,7 +271,7 @@ def get_revoke_gateways() -> Gateways:
 
 
 @admin_router.post("/deletion-requests/{request_id}/approve")
-def approve(request_id: str, body: DecisionIn, admin: Admin = Depends(require_super_fresh),
+def approve(request_id: str, body: DecisionIn, admin: Admin = Depends(require_strict),
             db: Session = Depends(get_db), gateways: Gateways = Depends(get_revoke_gateways)):
     """Одобрение: заявка признана обоснованной. Ничего не удаляет; исполнение отдельным шагом по разрешению.
     С включенным флагом исполнения сразу отзывает внешние доступы клиента (раздел 5.1, шаг 1): отзыв необратим и
@@ -298,7 +298,7 @@ def decline(request_id: str, body: DecisionIn, admin: Admin = Depends(require_su
 @admin_router.post("/deletion-requests/{request_id}/reopen")
 def reopen(request_id: str, admin: Admin = Depends(require_super_fresh), db: Session = Depends(get_db)):
     """Возврат одобренной заявки в рассмотрение (docs/DATA-DELETION.md, раздел 4.2): снимает остановку
-    `deletion_approved`, пока исполнения не было. Только суперадмин со свежим входом; в журнале платформы и в журнале
+    `deletion_approved`, пока исполнения не было. Только суперадмин; в журнале платформы и в журнале
     клиента. Отозванные при одобрении доступы не возвращаются (revoke_state остается историей): клиент подключает их
     заново. Срок ответа считается от подачи, поэтому давняя заявка сразу снова `deletion_overdue`."""
     try:

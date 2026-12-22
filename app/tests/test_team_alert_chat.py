@@ -55,20 +55,13 @@ def test_state_is_off_by_default(admin):
                                      "code_expires_at": None, "env_fallback": False}
 
 
-def test_code_needs_bot_and_super_admin_with_fresh_login(admin, db, gw):
+def test_code_needs_bot_and_super_admin(admin, db, gw):
     assert admin.post(URL + "/code", headers=HEADERS).json() == {"error": "not_configured"}
     admin.put(BOT_URL, json={"token": TOKEN}, headers=HEADERS)
     other = web_user(gw, "2002", "petr")
     assert other.post(URL + "/code", headers=HEADERS).status_code in (401, 403)
     assert other.get(URL).json() == {"error": "admin_only"}
-    db.execute(text("UPDATE user_session SET created_at = now() - interval '11 minutes'"))
-    db.commit()
-    for method in ("post", "delete"):
-        suffix = "/code" if method == "post" else ""
-        r = getattr(admin, method)(URL + suffix, headers=HEADERS)
-        assert (r.status_code, r.json()) == (403, {"error": "reauth_required"})
-    assert admin.post(URL + "/test", headers=HEADERS).status_code == 403
-    assert admin.get(URL).status_code == 200  # смотреть можно без свежего входа
+    assert admin.get(URL).status_code == 200
 
 
 def test_link_by_code_stores_chat_and_hides_it(admin, db, tg):

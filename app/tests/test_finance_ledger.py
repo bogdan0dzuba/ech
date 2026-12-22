@@ -130,18 +130,6 @@ def test_client_and_closed_section_get_nothing(boss, petr, db, gw):
     assert (r.status_code, r.json()) == (403, {"error": "section_closed"})
 
 
-def test_writes_need_fresh_login(boss, db):
-    acct = account(boss)
-    stale(db)
-    for path, body in ((f"{F}/categories", {"name": "А", "direction": "in"}), (f"{F}/categories/seed", None),
-                       (f"{F}/accounts/{acct}", {"name": "Б"}),
-                       (f"{F}/transactions/label", {"ids": [acct], "note": ""}),
-                       (f"{F}/accounts", {"name": "В", "kind": "bank"}), (f"{F}/imports?account_id={acct}", None)):
-        r = boss.post(path, json=body, headers=H)
-        assert (r.status_code, r.json()) == (403, {"error": "reauth_required"}), path
-    assert boss.get(f"{F}/dds").status_code == 200  # чтение без свежего входа
-
-
 # --- статьи ----------------------------------------------------------------------------------------------------
 
 def test_seed_once_and_category_rules(boss):

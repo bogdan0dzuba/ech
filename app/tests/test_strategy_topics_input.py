@@ -369,18 +369,6 @@ def test_rights_and_foreign_client(web, db, gw, monkeypatch):
     assert boss.post(url(missing), json={"brief_sha": SHA0}, headers=H).status_code == 404
 
 
-def test_stale_login_is_refused_without_journal(web, db, gw, monkeypatch):
-    boss, cid = ready(web, db, gw, monkeypatch)
-    db.execute(text("UPDATE user_session SET created_at = now() - make_interval(mins => 11), mfa_at = NULL "
-                    "WHERE user_id = (SELECT id FROM app_user WHERE yandex_uid = '9009')"))
-    db.commit()
-    view = boss.get(url(cid))
-    assert view.status_code == 200
-    r = export(boss, cid, view.json())
-    assert (r.status_code, r.json()) == (403, {"error": "reauth_required"})
-    assert journal(db) == 0
-
-
 def test_isolation_between_clients(web, db, gw, monkeypatch):
     boss, cid = ready(web, db, gw, monkeypatch)
     gw.info = y.YandexUser("3003", "petr", "Петр")

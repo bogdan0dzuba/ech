@@ -112,7 +112,7 @@ describe("экран «Команда»: админы", () => {
     await show(api);
     await userEvent.type(screen.getByLabelText("Логин Яндекса или e-mail"), "new.person@example.com");
     await userEvent.click(screen.getByRole("button", { name: "Добавить админа" }));
-    await screen.findByText(/Ничего не изменено: с последнего входа или ввода кода прошло больше 12 часов/);
+    await screen.findByText(/Ничего не изменено: сервер просит подтвердить вход/);
     expect(screen.getByLabelText("Код из приложения")).toBeTruthy();
     expect(screen.queryByLabelText(/Отменить приглашение «new.person@example.com»/)).toBeNull();
     expect(document.body.textContent).not.toMatch(/reauth_required/);
@@ -346,7 +346,7 @@ describe("экран «Команда»: доступы", () => {
     await show(api);
     expect(screen.queryByLabelText("Код из приложения")).toBeNull();
     await userEvent.click(bar("anna.sidorova").getByRole("checkbox", { name: "Ключи ИИ" }));
-    await screen.findByText("Чтобы менять, подтвердите вход кодом из приложения.");
+    await screen.findByText("Подтвердите вход кодом из приложения.");
     expect(screen.getByLabelText("Код из приложения")).toBeTruthy();
     expect((bar("anna.sidorova").getByRole("checkbox", { name: "Ключи ИИ" }) as HTMLInputElement).checked).toBe(false);
     expect(document.body.textContent).not.toMatch(/reauth_required/);
@@ -456,11 +456,11 @@ describe("свежий вход", () => {
   it("fresh_until пуст: плашка с полем кода, код снимает плашку без нового входа", async () => {
     const totpVerify = vi.fn().mockResolvedValue({ method: "totp", fresh_until: FUTURE(), recovery_left: 10 });
     await show(makeApi({ totpVerify }, null));
-    expect(screen.getByText("Чтобы менять, подтвердите вход кодом из приложения.")).toBeTruthy();
-    expect(screen.getByText(/доступны 12 часов после входа или ввода кода/)).toBeTruthy();
+    expect(screen.getByText("Подтвердите вход кодом из приложения.")).toBeTruthy();
+    expect(screen.getByText(/требуют входа или кода не старше 10 минут/)).toBeTruthy();
     await userEvent.type(screen.getByLabelText("Код из приложения"), "123456");
     await userEvent.click(screen.getByRole("button", { name: "Подтвердить" }));
-    await waitFor(() => expect(screen.queryByText("Чтобы менять, подтвердите вход кодом из приложения.")).toBeNull());
+    await waitFor(() => expect(screen.queryByText("Подтвердите вход кодом из приложения.")).toBeNull());
     expect(assign).not.toHaveBeenCalled();
   });
 
@@ -475,7 +475,7 @@ describe("свежий вход", () => {
     await show(api);
     expect(screen.queryByLabelText("Код из приложения")).toBeNull();
     await userEvent.click(screen.getByRole("radio", { name: "Закрыта" }));
-    await screen.findByText("Чтобы менять, подтвердите вход кодом из приложения.");
+    await screen.findByText("Подтвердите вход кодом из приложения.");
     expect(screen.getByLabelText("Код из приложения")).toBeTruthy();
     expect(document.body.textContent).not.toMatch(/reauth_required/);
   });
@@ -587,7 +587,7 @@ describe("отключение входа админа", () => {
 });
 
 
-// Приемка PR 482 и решение 112: окно «Команды» 12 часов, опасное 10 минут, текст у кнопки слышит программа чтения,
+// Приемка PR 482 и решение 112: строгие действия 10 минут, текст у кнопки слышит программа чтения,
 // к плашке прокручивает на каждый отказ, повторный вход возвращает на страницу с введенным логином.
 describe("отказ по повторному входу (решение 112)", () => {
   const scroll = vi.fn();
@@ -635,7 +635,7 @@ describe("отказ по повторному входу (решение 112)",
     await waitFor(() => expect(row.getByRole("alert").textContent).toMatch(/Ничего не изменено/));
   });
 
-  it("опасное действие: текст про 10 минут, обычное: про 12 часов", async () => {
+  it("опасное действие: текст про 10 минут, обычное: просьба подтвердить вход", async () => {
     const api = makeApi();
     const denied = new ApiRequestError("reauth_required", 403);
     api.setSignupMode.mockRejectedValue(denied);
@@ -644,12 +644,12 @@ describe("отказ по повторному входу (решение 112)",
     await userEvent.click(screen.getByRole("radio", { name: "Открыта всем" }));
     await screen.findByText(/для этого действия вход или ввод кода должен быть не старше 10 минут/);
     await userEvent.click(screen.getByRole("radio", { name: "Закрыта" }));
-    await screen.findByText(/прошло больше 12 часов/);
+    await screen.findByText(/сервер просит подтвердить вход/);
     const row = within(screen.getByRole("group", { name: "Доступы: anna.sidorova" }));
     await userEvent.click(row.getByRole("checkbox", { name: "ДДС и финансы" }));
     await waitFor(() => expect(row.getByRole("alert").textContent).toMatch(/не старше 10 минут/));
     await userEvent.click(row.getByRole("checkbox", { name: "Статьи" }));
-    await waitFor(() => expect(row.getByRole("alert").textContent).toMatch(/больше 12 часов/));
+    await waitFor(() => expect(row.getByRole("alert").textContent).toMatch(/сервер просит подтвердить вход/));
   });
 
   it("сброс приложения админа при отказе: текст про 10 минут", async () => {
@@ -676,7 +676,7 @@ describe("отказ по повторному входу (решение 112)",
     );
     await screen.findByRole("heading", { name: "Команда" });
     await userEvent.type(await screen.findByLabelText("Логин Яндекса или e-mail"), "new.person@example.com");
-    expect((await screen.findByText(/вы вернетесь на эту страницу/)).textContent).toMatch(/не старше 12 часов/);
+    expect((await screen.findByText(/вы вернетесь на эту страницу/)).textContent).toMatch(/не старше 10 минут/);
     await userEvent.click(screen.getByRole("button", { name: "Войти заново" }));
     await waitFor(() => expect(assign).toHaveBeenCalled());
     expect(takeReturn()).toBe("/admin/team");
@@ -701,7 +701,7 @@ describe("отказ по повторному входу (решение 112)",
     expect((await screen.findByLabelText("Логин Яндекса или e-mail") as HTMLInputElement).value).toBe(""); // второй раз не подставляется
   });
 
-  it("включить вход админу с разделом сверх умолчаний: текст про 10 минут; без таких разделов про 12 часов", async () => {
+  it("включить вход админу с разделом сверх умолчаний: текст про 10 минут; без таких разделов просьба подтвердить вход", async () => {
     const denied = new ApiRequestError("reauth_required", 403);
     const off1 = { ...anna, disabled: true, sections: ["clients", "finance"] };
     const off2 = { ...maksim, disabled: true, sections: ["clients"] };
@@ -710,7 +710,7 @@ describe("отказ по повторному входу (решение 112)",
     await userEvent.click(screen.getByRole("button", { name: /Включить вход.*anna.sidorova/ }));
     await screen.findByText(/для этого действия вход или ввод кода должен быть не старше 10 минут/);
     await userEvent.click(screen.getByRole("button", { name: /Включить вход.*maksim.kuznetsov/ }));
-    await screen.findByText(/прошло больше 12 часов/);
+    await screen.findByText(/сервер просит подтвердить вход/);
   });
 });
 

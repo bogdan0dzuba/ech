@@ -11,15 +11,15 @@ import { TotpReauth } from "./Totp";
 type Load = { status: "loading" } | { status: "error"; error: unknown } | { status: "ready" };
 
 /**
- * Админка: токен бота уведомлений Telegram (docs/TELEGRAM-NOTIFY.md). Видит раздел «Ключи ИИ» (решение 52), менять токен может
- * только суперадмин в окне 10 минут после входа. Токен живет только в поле формы, пока его вводят: после сохранения форма
+ * Админка: токен общего бота, анонсы в каналы и сводки (docs/TELEGRAM.md, docs/TELEGRAM-NOTIFY.md). Видит раздел «Ключи ИИ» (решение 52), менять токен может
+ * только суперадмин. Токен живет только в поле формы, пока его вводят: после сохранения форма
  * пересоздается, обратно сервер его не отдает (имя бота и последние 4 знака).
  */
 export default function NotifyBot({ canEdit = true }: { canEdit?: boolean }) {
   const api = useApi();
   const [load, setLoad] = useState<Load>({ status: "loading" });
   const [bot, setBot] = useState<Bot | null>(null);
-  // Свежесть входа берем у списка ключей ИИ: окно 10 минут общее для всей админки, у ответа бота своего поля нет.
+  // До какого времени доступны изменения, берем у списка ключей ИИ: у ответа бота своего поля нет.
   const [reauth, setReauth] = useState(false);
   const [checking, setChecking] = useState(false);
   const [editing, setEditing] = useState(false);
@@ -149,7 +149,7 @@ export default function NotifyBot({ canEdit = true }: { canEdit?: boolean }) {
   };
 
   const head = (
-    <PageHead title="Telegram-бот" sub="Бот присылает клиентам сводки в чаты, которые клиент сам привязал. Токен хранится на сервере зашифрованным и после сохранения не показывается." />
+    <PageHead title="Telegram-бот" sub="Бот публикует анонсы статей в каналы клиентов и присылает им сводки. Каналы и чаты клиент подключает сам. Токен хранится на сервере зашифрованным и после сохранения не показывается." />
   );
 
   if (load.status === "loading")

@@ -245,21 +245,6 @@ def test_owner_variable_change_does_not_hand_over_super_admin(boss, db, gw, monk
     assert user(db, "ivan").platform_role == "super_admin"
 
 
-def test_changes_need_fresh_login(boss, db):
-    """Окно «Команды» 12 часов (решение 112): старше него любое изменение закрыто."""
-    age(db)
-    assert boss.get("/api/admin/admins").json()["fresh_until"] is None
-    assert boss.get("/api/admin/signup").json()["fresh_until"] is None
-    for r in (boss.post("/api/admin/admins", json={"login": "petr"}, headers=H),
-              boss.delete("/api/admin/admins/00000000-0000-0000-0000-000000000000", headers=H),
-              boss.delete("/api/admin/admin-invites/00000000-0000-0000-0000-000000000000", headers=H),
-              boss.put("/api/admin/signup", json={"mode": "open"}, headers=H),
-              boss.post("/api/admin/signup/allowlist", json={"login": "petr"}, headers=H),
-              boss.delete("/api/admin/signup/allowlist/00000000-0000-0000-0000-000000000000", headers=H)):
-        assert (r.status_code, r.json()) == (403, {"error": "reauth_required"})
-    assert db.scalar(select(AccessGrant.id).limit(1)) is None
-
-
 # ---- регистрация ---------------------------------------------------------------------------------------
 
 def test_signup_mode_from_interface_overrides_server(boss, db, gw, monkeypatch):
@@ -639,14 +624,12 @@ def test_mail_rate_limit_survives_cancel(boss, db, invitation_mailbox):
     assert len(invitation_mailbox) == admin_invite_mail.MAX_ATTEMPTS_PER_HOUR + 1
 
 
-def test_mail_not_sent_without_permissions_or_fresh_session(boss, db, gw, monkeypatch, invitation_mailbox):
+def test_mail_not_sent_without_permissions(boss, db, gw, monkeypatch, invitation_mailbox):
     open_signup(db, monkeypatch)
     other, _ = login_as(gw, "4004", "other")
     boss.post("/api/admin/admins", json={"login": "other"}, headers=H)
     body = {"login": "new@example.test"}
     assert other.post("/api/admin/admins", json=body, headers=H).status_code == 403
-    age(db)
-    assert boss.post("/api/admin/admins", json=body, headers=H).json() == {"error": "reauth_required"}
     assert invitation_mailbox == []
 
 
@@ -804,30 +787,17 @@ def test_disable_admin_guards(boss, db, gw, monkeypatch):
     assert user(db, "olga").disabled_at is None
 
 
-def test_disable_needs_fresh_login_and_audit_has_no_login(boss, db, gw, monkeypatch):
+def test_disable_works_in_old_session_and_audit_has_no_login(boss, db, gw, monkeypatch):
     open_signup(db, monkeypatch)
     login_as(gw, "3003", "olga")
     boss.post("/api/admin/admins", json={"login": "olga"}, headers=H)
     uid = str(user(db, "olga").id)
     age(db)
-    assert boss.post(f"/api/admin/admins/{uid}/disable", headers=H).json() == {"error": "reauth_required"}
+    assert boss.post(f"/api/admin/admins/{uid}/disable", headers=H).status_code == 200
     assert "olga" not in json.dumps([r.detail for r in db.scalars(select(PlatformAuditLog))])
 
 
-# ---- окно «Команды» 12 часов, опасное на 10 минутах (решение 112, поручение владельца 15.12.2026) -----------------
-
-def test_team_window_is_twelve_hours_not_ten_minutes(boss, db):
-    for minutes, allowed in ((11, True), (6 * 60, True), (12 * 60 - 2, True), (12 * 60 + 2, False)):
-        db.execute(text("DELETE FROM access_grant"))
-        db.commit()
-        age(db, minutes)
-        t = boss.get("/api/admin/admins").json()
-        assert (t["fresh_until"] is not None) is allowed
-        r = boss.post("/api/admin/admins", json={"login": "new.person@example.test"}, headers=H)
-        assert (r.status_code == 201) is allowed, (minutes, r.status_code, r.text)
-        if not allowed:
-            assert r.json() == {"error": "reauth_required"}
-
+# ---- обычные изменения всю сессию, строгие 10 минут ---------------------------------------------------------------
 
 def test_team_info_reports_both_windows(boss, db):
     t = boss.get("/api/admin/admins").json()
@@ -865,7 +835,7 @@ def test_ordinary_team_actions_work_after_ten_minutes(boss, db, gw, monkeypatch)
 
 
 def test_dangerous_team_actions_stay_on_ten_minutes(boss, db, gw, monkeypatch):
-    """Опасное остается на окне 10 минут: сброс приложения админа, разделы сверх умолчания (деньги, ключи,
+    """Строгие действия: вход не старше 10 минут. Сброс приложения админа, разделы сверх умолчания (деньги, ключи,
     интеграции, журнал, заявки, настройки), режим регистрации «open»."""
     _, oid = _staff(boss, db, gw, monkeypatch)
     age(db, 11)
@@ -921,23 +891,14 @@ def test_super_admin_cannot_be_granted_or_changed_at_any_age(boss, db, gw, monke
     assert [u.platform_role for u in db.scalars(select(AppUser)) if u.platform_role == "super_admin"] == ["super_admin"]
 
 
-def test_other_sections_keep_ten_minutes(boss, db):
-    """Окно в 12 часов только у «Команды»: ключи ИИ остаются на 10 минутах."""
-    age(db, 11)
-    r = boss.post("/api/admin/ai-keys", headers=H, json={
-        "name": "Роутер", "base_url": "https://routerai.ru/api/v1", "model": "m", "key": "k" * 40, "is_primary": True})
-    assert (r.status_code, r.json()) == (403, {"error": "reauth_required"})
-    assert boss.get("/api/admin/ai-keys").json()["fresh_until"] is None
-
-
 def test_enable_login_with_sensitive_sections_needs_ten_minutes(boss, db, gw, monkeypatch):
-    """Отключение хранит роль и разделы: включение такому админу возвращало бы деньги и ключи, поэтому окно 10 минут
-    (решение 112). Без разделов сверх умолчаний включение идет в окне «Команды»; отключить можно в окне 12 часов."""
+    """Отключение хранит роль и разделы: включение такому админу возвращало бы деньги и ключи, поэтому нужен
+    вход не старше 10 минут. Без разделов сверх умолчаний включить и отключить можно всю сессию."""
     _, oid = _staff(boss, db, gw, monkeypatch)
     assert boss.put(f"/api/admin/admins/{oid}/sections", json={"sections": ["clients", "finance"]},
                     headers=H).status_code == 200
     age(db, 11)
-    assert boss.post(f"/api/admin/admins/{oid}/disable", headers=H).status_code == 200  # отключение в окне 12 часов
+    assert boss.post(f"/api/admin/admins/{oid}/disable", headers=H).status_code == 200
     r = boss.post(f"/api/admin/admins/{oid}/enable", headers=H)
     assert (r.status_code, r.json()) == (403, {"error": "reauth_required"})
     assert user(db, "olga").disabled_at is not None and "admin.enable" not in actions(db)
@@ -974,8 +935,6 @@ def test_no_alert_when_nothing_changed_or_login_only_invited(boss, db, gw, monke
     assert boss.post("/api/admin/admins", json={"login": "ivan"}, headers=H).status_code == 409  # суперадмин
     assert boss.post("/api/admin/admins", json={"login": "!!"}, headers=H).status_code == 400
     assert boss.post("/api/admin/admins", json={"login": "new.person"}, headers=H).status_code == 201  # приглашение
-    age(db)
-    assert boss.post("/api/admin/admins", json={"login": "other"}, headers=H).status_code == 403
     assert owner_alerts == []
 
 

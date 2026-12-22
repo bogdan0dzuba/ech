@@ -25,10 +25,10 @@ from echo_api.notify import bot as notify_bot
 from echo_api.notify import team as notify_team
 
 ADMIN_ROLES = ("admin", "super_admin")
-FRESH_LOGIN = timedelta(minutes=10)  # изменения только в первые 10 минут после входа (ADMIN.md, правило 5)
-# Окно для обычных действий раздела «Команда» (решение 112, поручение владельца 15.12.2026): 12 часов. Опасные действия
-# «Команды» (team_routes.STRICT_NOTE) и все остальные разделы остаются на FRESH_LOGIN.
-TEAM_FRESH_LOGIN = timedelta(hours=12)
+# Повторного входа ради обычных изменений в админке нет (указание владельца 22.12.2026): они доступны, пока действует
+# сессия. Десять минут после входа или кода остались у действий, которые снимают чужую защиту или открывают доступ
+# к деньгам, ключам и регистрации: сброс приложения админа и другие строгие действия «Команды» (require_strict).
+STRICT_LOGIN = timedelta(minutes=10)
 
 
 class Admin:
@@ -66,12 +66,12 @@ def admin_any_mode(request: Request, response: Response, db: Session, settings: 
     return Admin(user, sess)
 
 
-def fresh_until(sess, window: timedelta = FRESH_LOGIN):
-    """Конец окна опасных действий (window: обычно FRESH_LOGIN, для «Команды» TEAM_FRESH_LOGIN). У админа с
-    подключенным приложением отсчет от последнего ввода кода TOTP в этой сессии (Issue #64): такому админу без кода
-    в админку не попасть (check_session), поэтому mfa_at задан. Без приложения (решение 93) mfa_at пуст (mfa.reset
-    снимает отметки) и отсчет от входа, как у клиента (решение 48). Для людей с подключенным приложением вне
-    админки: mfa.fresh_until."""
+def fresh_until(sess, window: timedelta | None = None):
+    """До какого времени доступны изменения: без window до конца сессии, со STRICT_LOGIN десять минут. У админа с
+    подключенным приложением строгий отсчет идет от последнего ввода кода TOTP в этой сессии (Issue #64), без
+    приложения (решение 93) от входа. Для людей с подключенным приложением вне админки: mfa.fresh_until."""
+    if window is None:
+        return svc._aware(sess.expires_at)
     base = sess.mfa_at if sess.mfa_at is not None else sess.created_at
     until = svc._aware(base) + window
     return until if until > now() else None
@@ -104,17 +104,15 @@ require_ai_keys = require_section("ai_keys")
 
 
 def require_super_fresh(admin: Admin = Depends(require_super)) -> Admin:
-    """Повторный ввод кода TOTP вместо пароля (пароля нет, решения 29 и 50; Issue #64): изменения только в первые
-    10 минут после ввода кода в этой сессии."""
+    """Изменения суперадмина: в течение всей сессии, повторный вход не нужен. Окно задает только fresh_until."""
     if fresh_until(admin.session) is None:
         raise HTTPException(403, "reauth_required")
     return admin
 
 
-def require_team_fresh(admin: Admin = Depends(require_super)) -> Admin:
-    """Обычные изменения в «Команде»: вход (или код TOTP) не старше 12 часов (TEAM_FRESH_LOGIN, решение 112). Опасные
-    действия раздела дополнительно проверяют окно в 10 минут сами (team_routes.require_strict)."""
-    if fresh_until(admin.session, TEAM_FRESH_LOGIN) is None:
+def require_strict(admin: Admin = Depends(require_super)) -> Admin:
+    """Снятие чужой защиты и открытие доступа: вход или код не старше 10 минут (STRICT_LOGIN)."""
+    if fresh_until(admin.session, STRICT_LOGIN) is None:
         raise HTTPException(403, "reauth_required")
     return admin
 
@@ -315,7 +313,7 @@ def get_notify_transport():
 def bot_info(response: Response, admin: Admin = Depends(require_ai_keys), db: Session = Depends(get_db),
              settings: Settings = Depends(get_settings), transport=Depends(get_notify_transport)):
     """Настроен ли бот, его имя, последние 4 знака токена и состояние webhook (getWebhookInfo). Токена нет.
-    Видит раздел «Ключи ИИ» (ключи компании, решение 52); менять токен может только super_admin со свежим входом."""
+    Видит раздел «Ключи ИИ» (ключи компании, решение 52); менять токен может только super_admin."""
     return notify_bot.info(db, settings.api_origin, transport)
 
 

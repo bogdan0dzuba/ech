@@ -1388,7 +1388,7 @@ export const scenarios = {
     // Без свежего кода: плашка с полем кода, а изменения дают reauth_required
     await start("admin", "/?mock_reauth=1"); // ждем готовый кабинет: вторая навигация сразу после первой давала гонку (флак)
     await go("/admin/team");
-    await page.getByText("Чтобы менять, подтвердите вход кодом из приложения.").first().waitFor();
+    await page.getByText("Подтвердите вход кодом из приложения.").first().waitFor();
     check(await page.getByLabel("Код из приложения").isVisible(), "есть поле кода");
     await noYo("повторный ввод кода в команде");
     await shot("26-admin-team-reauth");

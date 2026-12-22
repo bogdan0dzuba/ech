@@ -34,7 +34,7 @@ class StartIn(BaseModel):
 def start(body: StartIn, request: Request, response: Response, admin: Admin = Depends(_admin),
           db: Session = Depends(get_db), settings: Settings = Depends(get_settings)):
     if fresh_until(admin.session) is None:
-        raise HTTPException(403, "reauth_required")  # вход в режим поддержки только после свежего входа (ADMIN.md 3а)
+        raise HTTPException(403, "reauth_required")
     reason = sup.clean_reason(body.reason)
     if admin.user.platform_role != "super_admin" and "clients" not in access.sections_of(db, admin.user):
         raise HTTPException(403, "section_closed")

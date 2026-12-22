@@ -100,9 +100,9 @@ export function inviteInput(v: InviteFormValues): ClientInviteInput | string {
 }
 export const COMPANY_HINT = "Станет названием клиента в кабинете и в этом списке.";
 export const REAUTH_TEXT = "Чтобы приглашать клиентов, подтвердите вход.";
-export const REAUTH_HINT = "Приглашать, отправлять повторно и отменять можно 12 часов после входа или ввода кода; приглашение с тарифом требует входа не старше 10 минут.";
-export const REAUTH_OFF = "Нужен свежий вход: для приглашения не старше 12 часов, для приглашения с тарифом не старше 10 минут. Войдите заново: вы вернетесь на эту страницу.";
-export const REAUTH_NEAR = "Ничего не отправлено: нужен более свежий вход. Подтвердите вход в плашке над формой и повторите.";
+export const REAUTH_HINT = "После этого повторите отправку.";
+export const REAUTH_OFF = "Подтвердите вход: войдите заново, вы вернетесь на эту страницу.";
+export const REAUTH_NEAR = "Ничего не отправлено: сервер просит подтвердить вход. Подтвердите его в плашке над формой и повторите.";
 
 export const STATUS: Record<ClientInvite["status"], { label: string; tone?: "ok" | "warn" }> = {
   invited: { label: "Приглашен" },

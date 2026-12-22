@@ -32,7 +32,7 @@ def create_version(
 
 
 def require_leads_fresh(admin: Admin = Depends(require_leads)) -> Admin:
-    """Утверждение условий и цены требует того же свежего входа, что и запись платежа."""
+    """Утверждение условий и цены: те же права, что у списка заявок."""
     if fresh_until(admin.session) is None:
         raise HTTPException(403, "reauth_required")
     return admin

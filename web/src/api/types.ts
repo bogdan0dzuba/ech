@@ -967,7 +967,7 @@ export interface NotifyBotWebhook {
 }
 export interface NotifyBot {
   configured: boolean;
-  /** Имя бота с @ (например @echo_ai_notify_bot). null: бот не настроен. */
+  /** Имя бота с @ (например @echo_ai_publisher_bot). null: бот не настроен. */
   bot: string | null;
   /** Маска вида «…a1b2». */
   key_hint: string;
@@ -1198,7 +1198,7 @@ export interface AdminInvite {
   /** Прием почтовым сервисом, не подтверждение доставки; старый API может не вернуть поле. */
   mail_status?: AdminInviteMailStatus;
 }
-/** GET /api/admin/admins. fresh_until: до какого времени (ISO) можно менять без повторного входа (12 часов, решение 112);
+/** GET /api/admin/admins. fresh_until: до какого времени (ISO) можно менять без повторного входа (конец сессии);
  * null = нужен повторный вход. strict_fresh_until: то же для опасных действий (10 минут). */
 export interface AdminTeam {
   items: AdminUser[];
@@ -3727,24 +3727,24 @@ export interface Api {
   /** GET /api/admin/publications/attention (раздел clients): публикации, исход которых неясен или не вышел, и статьи на правках и отказах клиента. */
   listAttention(): Promise<AdminAttention>;
   /**
-   * POST /api/admin/publications/{clientId}/{publicationId}/decision (раздел clients, свежий вход 10 минут): человек решает исход.
+   * POST /api/admin/publications/{clientId}/{publicationId}/decision (раздел clients): человек решает исход.
    * published (адрес https на сайте клиента или площадке канала), not_published (только confirmed=true), failed.
    * Ошибки: reauth_required, section_closed, not_found, not_waiting (уже решено), bad_outcome, confirm_required, invalid_url, foreign_host, not_material.
    */
   decidePublication(clientId: string, publicationId: string, outcome: AttentionOutcome, url?: string, confirmed?: boolean): Promise<{ status: string }>;
   /**
-   * POST /api/admin/publications/files/{fileId}/decision (раздел clients, свежий вход 10 минут): решение по файлу блога.
+   * POST /api/admin/publications/files/{fileId}/decision (раздел clients): решение по файлу блога.
    * approve только с confirmed=true (текст прочитан в репозитории). Ошибки: reauth_required, section_closed, not_found,
    * not_waiting (уже решено), bad_outcome, confirm_required.
    */
   decideBlogFile(fileId: string, outcome: BlogFileOutcome, confirmed?: boolean): Promise<{ status: string }>;
   /** POST /api/admin/publications/{clientId}/{publicationId}/retry: повторить попытку. confirmed=true, если прошлая попытка могла выйти (confirm_required). Ошибки как у decision. */
   retryPublication(clientId: string, publicationId: string, confirmed?: boolean): Promise<{ status: string }>;
-  /** POST /api/admin/publications/{clientId}/revisions.md: правки клиента для автора, Markdown (только суперадмин со свежим входом: super_admin_only, reauth_required; 409 service_hold). */
+  /** POST /api/admin/publications/{clientId}/revisions.md: правки клиента для автора, Markdown (только суперадмин: super_admin_only, reauth_required; 409 service_hold). */
   downloadRevisions(clientId: string): Promise<Blob>;
-  /** POST /api/admin/deletion-requests/{id}/approve|decline (только суперадмин со свежим входом; отказ с причиной). Ничего не удаляет. */
+  /** POST /api/admin/deletion-requests/{id}/approve|decline (только суперадмин; отказ с причиной). Ничего не удаляет. */
   decideDeletion(id: string, decision: "approve" | "decline", note: string): Promise<AdminDeletion>;
-  /** POST /api/admin/deletion-requests/{id}/reopen (только суперадмин со свежим входом): вернуть одобренную заявку в рассмотрение, пока исполнения не было. Доступы, отозванные при одобрении, не возвращаются. */
+  /** POST /api/admin/deletion-requests/{id}/reopen (только суперадмин): вернуть одобренную заявку в рассмотрение, пока исполнения не было. Доступы, отозванные при одобрении, не возвращаются. */
   reopenDeletion(id: string): Promise<AdminDeletion>;
   /** POST /api/support/start (админ с разделом «Клиенты»): открыть кабинет клиента на просмотр, 30 минут; причина обязательна, нужен свежий вход. */
   startSupport(clientId: string, reason: string): Promise<void>;

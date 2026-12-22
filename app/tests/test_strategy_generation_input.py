@@ -592,19 +592,6 @@ def test_suffix_slug_through_api(web, db, gw, monkeypatch):
     assert "mer-goroda-2" not in slugs and len(slugs) == len(set(slugs))
 
 
-def test_stale_login_is_refused_without_journal(web, db, gw, monkeypatch):
-    """Свежий вход: сессия старше 10 минут без кода TOTP: 403 reauth_required, журнал пуст, просмотр доступен."""
-    boss, cid = ready(web, db, gw, monkeypatch)
-    db.execute(text("UPDATE user_session SET created_at = now() - make_interval(mins => 11), mfa_at = NULL "
-                    "WHERE user_id = (SELECT id FROM app_user WHERE yandex_uid = '9009')"))
-    db.commit()
-    view = boss.get(url(cid))
-    assert view.status_code == 200
-    r = export(boss, cid, view.json())
-    assert (r.status_code, r.json()) == (403, {"error": "reauth_required"})
-    assert journal(db) == 0
-
-
 def test_plan_sha_binds_post_to_viewed_plan(web, db, gw, monkeypatch):
     boss, cid = ready(web, db, gw, monkeypatch)
     v = boss.get(url(cid)).json()

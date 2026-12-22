@@ -109,7 +109,7 @@ describe("Обслуживание сайта", () => {
     await userEvent.selectOptions(await screen.findByLabelText("Сайт клиента"), "s1");
     await userEvent.click(screen.getByRole("button", { name: "Включить автопубликацию" }));
     expect(await screen.findByRole("button", { name: "Войти заново" })).toBeTruthy();
-    expect(screen.getByText(/Изменения доступны 10 минут после входа/)).toBeTruthy();
+    expect(screen.getByText(/нужен вход не старше 10 минут/)).toBeTruthy();
     expect(screen.queryByLabelText("Код из приложения")).toBeNull();
   });
 

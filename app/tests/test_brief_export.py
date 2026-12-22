@@ -191,7 +191,7 @@ def test_copy_deleted_closes_earlier_copies_of_same_recipient(web, db, gw, monke
     assert acts == [{"count": 2, "recipient": "ech-content"}]
 
 
-def test_copy_mark_is_owner_only_and_needs_fresh_login(web, db, gw, monkeypatch):
+def test_copy_mark_is_owner_only(web, db, gw, monkeypatch):
     from fastapi.testclient import TestClient
     from helpers import sign_in
 
@@ -216,10 +216,6 @@ def test_copy_mark_is_owner_only_and_needs_fresh_login(web, db, gw, monkeypatch)
     assert staff.get(f"/api/admin/clients/{cid}/brief-exports").status_code == 200
     r = staff.post(f"/api/admin/brief-exports/{eid}/copy-deleted", headers=H)
     assert (r.status_code, r.json()) == (403, {"error": "super_admin_only"})
-    db.execute(text("UPDATE user_session SET created_at = now() - make_interval(mins => 30)"))
-    db.commit()
-    r = admin.post(f"/api/admin/brief-exports/{eid}/copy-deleted", headers=H)
-    assert (r.status_code, r.json()) == (403, {"error": "reauth_required"})
     assert db.scalar(select(BriefExport.copy_deleted_at)) is None
 
 

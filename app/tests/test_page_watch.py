@@ -15,6 +15,7 @@ from test_publisher import FakeChannel, FakeClock, Platform, Source, make_client
 from test_repo_auto_merge import opened
 from test_webmaster_collect import FakeSite, FakeWm, resp, urlset
 from test_webmaster_collect import collect as wm_collect
+from test_wm_details import DWm, ev, paged
 
 from echo_api import connections as conns
 from echo_api import google_api as ga
@@ -568,18 +569,42 @@ def test_switching_off_erases_google_pages(cid, web, db, ggw):  # noqa: F811
     assert body["enabled"] is True and body["gate"]["blocked"] is True
 
 
-def test_yandex_reason_comes_from_webmaster_events(cid, web, db):
+def removed(*found):
+    """Ответ Вебмастера с исключенными страницами: снимок из него собирает настоящий сборщик."""
+    api = DWm()
+    api.ev = paged([ev(SITE + path, excluded_url_status="LOW_QUALITY") for path in found])
+    return api
+
+
+def test_yandex_reason_comes_from_webmaster_events(cid, web, db, gw, monkeypatch):
+    monkeypatch.setenv("ECHO_WM_DETAILS", "on")
     seed(db, cid)
-    at = now()
+    db.execute(update(Site).values(wm_state="VERIFIED", wm_checked_at=now()))
+    db.commit()
+    wm_collect(gw, removed("/strong"))
     db.execute(update(PageWatchPage).where(PageWatchPage.url == SITE + "/strong/").values(
-        yandex_in_search=False, yandex_at=at))
-    db.add(WmSnapshot(client_id=cid, host_id="https:example.ru:443", kind="events", attempted_at=at, fetched_at=at,
-                      status="ok", items=[{"url": SITE + "/strong", "event": "REMOVED_FROM_SEARCH",
-                                           "excluded_url_status": "LOW_QUALITY"}]))
+        yandex_in_search=False, yandex_at=now()))
     db.commit()
     body = web.get("/api/site/page-watch").json()
     assert groups(body)["rework"] == ["/strong/", "/twin/"]
     assert body["groups"][3]["rows"][0]["reason"] == "yandex_low_quality"
+
+
+def test_watch_is_switched_on_after_webmaster_events_were_collected(cid, web, db, gw, monkeypatch):
+    """События Вебмастера собраны раньше, чем включена проверка: включение и перезагрузка экрана отвечают 200."""
+    monkeypatch.setenv("ECHO_WM_DETAILS", "on")
+    db.execute(update(Site).values(wm_state="VERIFIED", wm_checked_at=now()))
+    db.execute(update(PageWatch).values(enabled=False, hold_new=False))
+    db.commit()
+    wm_collect(gw, removed("/old"))
+    assert db.scalar(select(WmSnapshot.status).where(WmSnapshot.kind == "events")) == "ok"
+    r = web.put("/api/site/page-watch/settings", headers=H, json={"enabled": True, "hold_new": True})
+    assert r.status_code == 200 and r.json()["enabled"] is True
+    r = web.get("/api/site/page-watch")
+    assert r.status_code == 200 and r.json()["enabled"] is True and r.json()["gate"]["hold_new"] is True
+    db.execute(update(WmSnapshot).values(items=None, fetched_at=None, status="error", error="error"))  # чтения не было
+    db.commit()
+    assert web.get("/api/site/page-watch").status_code == 200
 
 
 def test_support_mode_does_not_see_google_pages():
@@ -788,8 +813,9 @@ def neighbour(db):
     db.flush()
     db.add(SiteIndexPage(client_id=c.id, site_id=site.id, url=SITE + "/twin/", kind="page", h1="Заголовок соседа"))
     db.add(WmSnapshot(client_id=c.id, host_id="https:example.ru:443", kind="events", attempted_at=at, fetched_at=at,
-                      status="ok", items=[{"url": SITE + p, "event": "REMOVED_FROM_SEARCH",
-                                           "excluded_url_status": "LOW_QUALITY"} for p in ("/ctr/", "/twin/")]))
+                      status="ok", items={"rows": [{"url": SITE + p, "event": "REMOVED_FROM_SEARCH",
+                                                    "excluded_url_status": "LOW_QUALITY"}
+                                                   for p in ("/ctr/", "/twin/")]}))
     db.commit()
     return c.id
 

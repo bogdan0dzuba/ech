@@ -252,7 +252,7 @@ class MutateTests(unittest.TestCase):
     def test_exit_code(self):
         for verdicts, code in ((["поймана"], 0), (["поймана", "выжила"], 1), (["негодная: x"], 1), ([], 1)):
             with tempfile.TemporaryDirectory() as tmp, contextlib.redirect_stdout(io.StringIO()), \
-                    mock.patch.multiple(mutate, check=lambda *_: [("m", v) for v in verdicts], catch_signals=lambda: None):  # noqa: B023
+                    mock.patch.multiple(mutate, check=lambda *_, **__: [("m", v) for v in verdicts], catch_signals=lambda: None):  # noqa: B023
                 Path(tmp, "m.json").write_text("[]")
                 self.assertEqual(mutate.main([f"{tmp}/m.json", "--", "true"]), code)
 

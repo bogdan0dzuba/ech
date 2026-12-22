@@ -669,17 +669,81 @@ def test_discover_after_refresh_uses_new_scopes(genv, web, db, gw, ggw, gapi):
 
 
 def test_streams_budget_leaves_rest_unread(monkeypatch):
-    clock = iter([0.0, 0.0, 100.0, 100.0, 100.0])
-    monkeypatch.setattr(ga.time, "monotonic", lambda: next(clock))
+    spent = []  # каждое чтение потоков занимает 100 секунд
+    monkeypatch.setattr(ga.time, "monotonic", lambda: 100.0 * len(spent))
 
     def request(method, url, headers, body=None):
         if url.startswith(ga.GA_ACCOUNTS):
             return {"accountSummaries": [{"propertySummaries": [
                 {"property": "properties/1"}, {"property": "properties/2"}, {"property": "properties/3"}]}]}
+        spent.append(url)
         return {"dataStreams": []}
 
     props = GoogleApi(request=request).ga4_properties("T")
-    assert [p["streams"] for p in props] == [[], None, None]
+    assert [p["streams"] for p in props] == [[], None, None] and len(spent) == 1
+
+
+def paged(streams, accounts):
+    """Настоящий GoogleApi: списки потоков и ресурсов разложены по страницам."""
+    asked = []
+
+    def request(method, url, headers, body=None):
+        asked.append(url)
+        kind, pages = ("accountSummaries", accounts) if url.startswith(ga.GA_ACCOUNTS) else ("dataStreams", streams)
+        n = int(parse_qs(urlparse(url).query).get("pageToken", ["0"])[0])
+        return {kind: pages[n], **({"nextPageToken": str(n + 1)} if n + 1 < len(pages) else {})}
+
+    return GoogleApi(request=request), asked
+
+
+def web_stream(uri):
+    return {"type": "WEB_DATA_STREAM", "webStreamData": {"measurementId": "G-ABC1234", "defaultUri": uri}}
+
+
+def summary(pid):
+    return [{"displayName": "A", "propertySummaries": [{"property": "properties/%s" % pid, "displayName": "P"}]}]
+
+
+def test_streams_on_the_next_page_belong_to_the_property_too():
+    from echo_api.access_providers import exclusive_ga4
+    api, asked = paged([[web_stream("https://example.ru")], [web_stream("https://other.ru")]], [summary(111)])
+    prop = api.ga4_property("T", "111")
+    assert [s["uri"] for s in prop["streams"]] == ["https://example.ru", "https://other.ru"]
+    assert exclusive_ga4(prop, "example.ru") is False and len(asked) == 2
+
+
+def test_property_on_the_fourth_page_can_be_chosen(genv, web, db, gw, ggw, gapi):
+    sign_in(web)
+    put_site(web)
+    connect(web)
+    db.execute(update(Site).values(ga4_property_id=None))
+    db.commit()
+    api, _ = paged([[web_stream("https://example.ru")]], [summary(n) for n in (1, 2, 3, 4)])
+    app.dependency_overrides[get_google_api] = lambda: api
+    assert web.put("/api/site/google", headers={"Origin": ORIGIN}, json={"ga4_property_id": "4"}).status_code == 200
+
+
+@pytest.mark.parametrize("slow", [False, True])
+def test_list_that_does_not_end_is_a_failure(monkeypatch, slow):
+    """Не дочитали: не «ресурса нет» и не «все потоки одного сайта»."""
+    endless = [[web_stream("https://example.ru")]] * (3 if slow else ga.MAX_PAGES + 1)
+    api, asked = paged(endless, [summary(111)] * len(endless))
+    if slow:
+        monkeypatch.setattr(ga, "STREAMS_BUDGET", -1)
+    for read in (lambda: api.ga4_property("T", "111"), lambda: api.ga4_properties("T")):
+        asked.clear()
+        with pytest.raises(ApiError) as e:
+            read()
+        assert e.value.code == "unavailable" and len(asked) == (1 if slow else ga.MAX_PAGES)
+    api, _ = paged(endless, [summary(111)])
+    assert slow or api.ga4_properties("T")[0]["streams"] is None
+
+
+def test_long_list_is_cut_without_reading_the_rest():
+    many = [{"propertySummaries": [{"property": "properties/%d" % n} for n in range(1, ga.MAX_ITEMS + 5)]}]
+    api, asked = paged([[]], [many] * 3)
+    assert len(api.ga4_properties("T")) == ga.MAX_ITEMS
+    assert len([u for u in asked if u.startswith(ga.GA_ACCOUNTS)]) == 1
 
 
 def test_yandex_disconnect_keeps_google(genv, web, db, gw, ggw):

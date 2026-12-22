@@ -618,7 +618,7 @@ const CREATE = 'Подключить и добавить сайт в Вебма�
   const typed = folderBox(nested).children.find(c => c.tag === 'input');
   const latest = page => folderBox(page).children.find(c => c.tag === 'input');
   for (const [text, path] of [['HTTPS://www.Example.org//blog//', '/blog'], ['/[', ''], ['other.ru/blog', ''], ['blog.example.org', ''], ['https://example.org/blog/', '/blog'], ['example.org/a/blog/wp-admin/index.php?x=1', '/a/blog'],
-    ['example.org', ''], ['', ''], ['/blog/wp-login.php', '/blog'], [' blog ', '/blog']]) {
+    ['example.org', ''], ['', ''], ['/blog/wp-login.php', '/blog'], ['/blog/wp-admin', '/blog'], ['https://example.org/wp-admin-blog', '/wp-admin-blog'], ['/wp-admin2/wp-admin/', '/wp-admin2'], ['/wp-login.php5', '/wp-login.php5'], [' blog ', '/blog']]) {
     typed.value = text; typed.oninput();
     assert.equal(upload(nested), 'https://example.org' + path + '/wp-admin/plugin-install.php?tab=upload', text);
   }

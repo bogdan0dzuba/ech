@@ -225,6 +225,10 @@ export default function Login() {
             </Banner>
           )}
           {startError && <Banner kind="crit">{startError}</Banner>}
+          {/* Сервер вход принял, а следующий запрос ушел без него: браузер не сохранил cookie */}
+          {accepted === "checked" && state.status === "anon" && (
+            <Banner kind="crit">Вход принят, но браузер его не сохранил. Разрешите cookie для этого сайта или откройте кабинет в обычном окне, затем войдите снова.</Banner>
+          )}
           <label className="check-row">
             <input
               type="checkbox"

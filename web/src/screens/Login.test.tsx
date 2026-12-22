@@ -102,6 +102,16 @@ describe("экран входа", () => {
     await slowCheck(user, wait);
   });
 
+  it("код принят, а браузер вход не сохранил: форма объясняет это", async () => {
+    await setup("/login", {});
+    const user = userEvent.setup();
+    await toCodeStep(user);
+    expect(screen.queryByText(/браузер его не сохранил/)).toBeNull();
+    await user.type(screen.getByLabelText("Код из письма"), "123456");
+    await user.click(screen.getByRole("button", { name: "Войти" }));
+    expect((await screen.findByRole("alert")).textContent).toContain("Разрешите cookie");
+  });
+
   it("первая проверка упала, входа еще не было: форма на месте", async () => {
     await setup("/login", { me: vi.fn().mockRejectedValue(new ApiRequestError("network", 0)) });
     expect(screen.queryByText("Не удалось проверить вход")).toBeNull();

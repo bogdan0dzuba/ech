@@ -217,7 +217,7 @@ describe("переключатель проектов", () => {
     await screen.findByText("Не удалось проверить вход");
     await userEvent.click(screen.getByRole("button", { name: /Повторить|Попробовать/ }));
     expect(await screen.findByRole("button", { name: site })).toBeTruthy();
-    expect(api.me).toHaveBeenLastCalledWith(asked);
+    expect(api.me).toHaveBeenLastCalledWith(asked, true);
   });
 
   it("проект вкладки пропал во время перечитывания: кабинет перечитывается еще раз и открывает доступный (Issue #623)", async () => {

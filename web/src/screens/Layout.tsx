@@ -18,6 +18,7 @@ import { AccountSwitchItems } from "./AccountSwitcher";
 import { ProjectSwitcher, viewedSite } from "./ProjectSwitcher";
 import { currentPromotion } from "./home/PromotionHome";
 import { SiteOffBanner } from "./SiteOff";
+import { CrashGuard } from "../ui/CrashGuard";
 import { Banner, DemoTag, LoadingBlock, toast } from "../ui/kit";
 import "../styles/v10-nav.css";
 import "./MySites.css";
@@ -529,9 +530,12 @@ export default function Layout() {
                   кабинета не остаются на странице (решение 107, Issue #623) */}
               {/* Ключ проекта перемонтирует экраны при смене проекта: на нем держится и изоляция черновиков анкеты (Issue #694). */}
               {/* Код экрана, который вкладка уже не показывает, запросов в новый сайт не шлет (Issue #1269). */}
-              <ScreenApi client={me.client?.id} support={Boolean(me.support)}>
-                <Outlet key={me.support ? `${me.client?.id}:support` : me.client?.id} />
-              </ScreenApi>
+              {/* Ошибка одного экрана не уносит меню: можно перейти в другой раздел. */}
+              <CrashGuard resetKey={`${me.client?.id}|${Boolean(me.support)}|${loc.pathname}`}>
+                <ScreenApi client={me.client?.id} support={Boolean(me.support)}>
+                  <Outlet key={me.support ? `${me.client?.id}:support` : me.client?.id} />
+                </ScreenApi>
+              </CrashGuard>
             </>
         </div>
       </div>

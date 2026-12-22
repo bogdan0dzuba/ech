@@ -2,6 +2,7 @@
 export const timings = {
   "proposalRevokedInAnotherTab": {"iphone13": 5000, "desktop": 5000},
   "promotionHold": {"iphone13": 5000, "desktop": 5000},
+  "bootStuck": {"iphone13": 1300, "desktop": 1300},
   "publicAuditPdf": {"iphone13": 5000, "desktop": 5000},
   "domainMove": {"iphone13": 5000, "desktop": 5000},
   "admin": {"iphone13": 3966, "desktop": 3384},

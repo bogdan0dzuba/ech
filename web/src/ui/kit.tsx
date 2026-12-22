@@ -66,9 +66,11 @@ export function Skeleton({ h = 16, w = "100%" }: { h?: number; w?: number | stri
   return <div className="skel" style={{ height: h, width: w }} aria-hidden="true" />;
 }
 
-export function LoadingBlock({ rows = 4, label = "Загружаем" }: { rows?: number; label?: string }) {
+/** visible: подпись видна всем. Нужна там, где кроме заставки на экране ничего нет: бледные полоски выглядят пустой страницей. */
+export function LoadingBlock({ rows = 4, label = "Загружаем", visible = false }: { rows?: number; label?: string; visible?: boolean }) {
   return (
     <div className="card stack" role="status" aria-busy="true" aria-label={label}>
+      {visible && <p>{label}…</p>}
       <Skeleton h={20} w="40%" />
       {Array.from({ length: rows }, (_, i) => (
         <Skeleton key={i} h={14} w={`${90 - i * 12}%`} />

@@ -379,6 +379,7 @@ table.t tbody tr.clickable:hover { background: var(--surface-2); }
 
 /* ============ Вход: сплит ============ */
 .login { min-height: 100vh; display: grid; place-items: center; padding: 24px 16px; }
+.login > .card, .login > .state { width: min(440px, 100%); }
 .login-split { min-height: 100vh; display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
 .login-brand { --logo-a: #ffffff; --logo-b: #ffffff; color: #fff; display: flex; flex-direction: column; justify-content: space-between; gap: 40px; padding: clamp(32px, 6vw, 80px); background: radial-gradient(ellipse 90% 70% at 0% 0%, var(--brand-1) 0%, rgba(33, 70, 224, 0) 70%), linear-gradient(180deg, #14267f 0%, var(--brand-2) 55%, #091650 100%); }
 .login-brand .logo { color: #fff; }

@@ -73,6 +73,10 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     else if (state.status === "anon") rememberProject(null);
   }, [state]);
 
+  // Кабинет уже на экране: предел ожидания /api/me его не закрывает, введенное в полях не пропадает.
+  const shown = useRef(false);
+  shown.current = state.status === "ready";
+
   // Номер последнего чтения /api/me для смены кабинета: ответ чтения, начатого раньше, его итог не заменяет.
   const epoch = useRef(0);
   // Цель переключения, пока /api/me нового проекта не показан: ее читает и refresh() экрана прежнего сайта, начатый во
@@ -85,7 +89,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
       const target = project ?? wanted.current?.id;
       wanted.current = target ? { id: target, reading: true } : null;
       try {
-        const me = await api.me(target);
+        const me = await (shown.current ? api.me(target) : api.me(target, true));
         // Правки, введенные до ответа, дописываются в прежний проект: заголовок вкладки еще прежний
         if (target) await settleBeforeProjectSwitch();
         if (epoch.current !== mine) return;
@@ -326,7 +330,7 @@ export function RequireAuth() {
   if (state.status === "loading") {
     return (
       <div className="login">
-        <LoadingBlock rows={3} label="Проверяем вход" />
+        <LoadingBlock rows={3} label="Проверяем вход" visible />
       </div>
     );
   }

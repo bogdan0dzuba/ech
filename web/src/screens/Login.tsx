@@ -113,7 +113,7 @@ export default function Login() {
   if (state.status === "loading") {
     return (
       <main className="login">
-        <LoadingBlock rows={3} label="Проверяем вход" />
+        <LoadingBlock rows={3} label="Проверяем вход" visible />
       </main>
     );
   }

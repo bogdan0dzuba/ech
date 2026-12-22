@@ -253,6 +253,19 @@ describe("Мои сайты", () => {
     expect(screen.getAllByRole("article").map((a) => a.getAttribute("aria-label"))).toEqual(["Сайт окна.рф"]);
   });
 
+  it("отбор не прячет сайты, когда сводка перестала отвечать", async () => {
+    const api = fixture();
+    api.sitesOverview.mockResolvedValueOnce([site("p1", "act", "ask_access"), site("p2", "run", "ok")]).mockRejectedValueOnce(new Error("нет связи"));
+    api.createProject.mockRejectedValueOnce(new ApiRequestError("project_limit", 409));
+    mount(api, "/sites?add=1");
+    await userEvent.click(await screen.findByRole("button", { name: "Нужно действие 1" }));
+    expect(screen.getAllByRole("article")).toHaveLength(1);
+    await userEvent.type(screen.getByLabelText("Адрес сайта"), "new.ru");
+    await userEvent.click(screen.getByRole("button", { name: "Создать сайт" }));
+    expect(await screen.findByText(/Не удалось узнать состояние сайтов/)).toBeTruthy();
+    expect(screen.getAllByRole("article")).toHaveLength(2);
+  });
+
   it("сбой сводки оставляет список рабочим и называет отсутствие данных", async () => {
     const api = fixture();
     api.sitesOverview.mockRejectedValueOnce(new Error("нет связи"));

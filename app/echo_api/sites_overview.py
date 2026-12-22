@@ -45,19 +45,19 @@ def _source(states: list[str]) -> str:
     """Одно состояние на аккаунт сервиса: действие важнее ожидания, ожидание важнее работающего."""
     if all(s == "off" for s in states):
         return "off"
-    if any(s in ("reauth", "problem") for s in states):
+    if any(s in ("reauth", "problem", "todo") for s in states):  # todo: подключено, но счетчик или сайт не выбран
         return "act"
-    if any(s in ("todo", "waiting", "error") for s in states):
+    if any(s in ("waiting", "error") for s in states):
         return "wait"
     return "on"
 
 
 def _google(sources: dict) -> str:
-    """Search Console и GA4 необязательны порознь: невыбранный GA4 при работающем Search Console не ожидание."""
+    """Search Console и GA4 необязательны порознь: невыбранный GA4 при работающем Search Console не действие."""
     states = [s for s in (sources["gsc"]["state"], sources["ga4"]["state"]) if s not in ("off", "todo")]
     if states:
         return _source(states)
-    return "wait" if "todo" in (sources["gsc"]["state"], sources["ga4"]["state"]) else "off"
+    return "act" if "todo" in (sources["gsc"]["state"], sources["ga4"]["state"]) else "off"
 
 
 _PUBLISH = {"connected": "on", "manual": "on", "action_required": "off", "developer_pending": "wait",
@@ -103,8 +103,9 @@ def _brief(db: Session, cid, row: Brief | None) -> str | None:
 
 
 def _next(facts: dict, staff: bool) -> tuple[str, dict]:
-    """(группа, следующее действие). Порядок: остановка, сбой публикации, доступы, сайт, компания, пакет, статьи.
-    Действие команды (who team) у сотрудника Echo AI в «Нужно действие», у клиента это ожидание нас."""
+    """(группа, следующее действие). Порядок: остановка, адрес сайта, сбой публикации, доступы и данные, пауза,
+    публикация на сайте, компания, пакет, статьи. Сбой публикации и пакет решает сотрудник: у него это «Нужно
+    действие», у клиента ожидание нас."""
     ours = "act" if staff else "run"
 
     def step(group, code, who, **extra):
@@ -128,7 +129,7 @@ def _next(facts: dict, staff: bool) -> tuple[str, dict]:
     if code in ("fix_metrika", "fix_webmaster", "pick_counter", "pick_host"):
         return step("act", code, "me", reason=analytics.get("reason"))
     if facts["paused"]:
-        return step("stopped", "paused", "me" if facts["paused"] == "client" else "team")
+        return step("stopped", "paused", facts["paused"])
     publish = facts["publish"]
     if publish in ("action_required", "error"):
         return step("act", "publish_" + publish, "me")
@@ -142,13 +143,30 @@ def _next(facts: dict, staff: bool) -> tuple[str, dict]:
         return step("wait", "wait_helper", "client")
     if code == "check_counter":
         return step("act", "check_counter", "me")
+    if facts["merge"]:  # статья отправлена, ее слияние или сборка на стороне сайта клиента
+        return step("wait", "wait_merge", "client")
+    if publish is None:
+        return step("act", "publish_unknown", "me")
     if publish == "team_pending":
         return step("run", "publish_team_pending", "team")
     if code in _SYSTEM:
         return step("run", code, "system")
+    if articles["revision_requested"] and not articles["approved"] + articles["automatic"]:
+        return step("run", "revision_requested", "team")
     if not sum(articles.values()):
         return step("run", "preparing", "system")
+    if sum(articles.values()) == articles["rejected"]:
+        return step("run", "nothing_approved", "team")
     return step("run", "ok", "none")
+
+
+def _paused(client, user_id) -> str | None:
+    """Кто снимает паузу: сам человек, другой владелец проекта или команда (правило `content.resume_client`)."""
+    if client.publishing_paused_at is None:
+        return None
+    if client.publishing_paused_role != "client":
+        return "team"
+    return "me" if client.publishing_paused_by == user_id else "client"
 
 
 def build(db: Session, user: AppUser) -> list[dict]:
@@ -165,7 +183,8 @@ def build(db: Session, user: AppUser) -> list[dict]:
     briefs = {b.client_id: b for b in db.scalars(sa.select(Brief).where(Brief.client_id.in_(ids)))}
     channels = {m: dict(db.execute(sa.select(m.client_id, m.status).where(m.client_id.in_(ids))).all())
                 for m in (TgChannel, VkChannelAccess)}
-    links, holds = _links(db, sites), _holds(db, clients)
+    # Ссылка просит доступ у клиента. Сам клиент подключает сервис кнопкой, ждать ему некого.
+    links, holds = _links(db, sites) if staff else {}, _holds(db, clients)
     out = []
     for cid in ids:
         client, info, count = clients[cid], infos[cid], counts[cid]
@@ -173,7 +192,7 @@ def build(db: Session, user: AppUser) -> list[dict]:
         group, step = _next({
             "hold": holds[cid], "has_site": cid in sites, "counts": count, "link": links.get(cid),
             "analytics": stage_mod.next_action(info["stage"], sources), "publish": publish,
-            "paused": client.publishing_paused_role if client.publishing_paused_at is not None else None,
+            "paused": _paused(client, user.id), "merge": count["pubs"]["awaiting"] > count["page_wait"],
             "brief": _brief(db, cid, briefs.get(cid)),
             "no_package": client.strategy_month_override is None and packages.get(cid, _ENDED)["ends_on"] < today,
         }, staff)

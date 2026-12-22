@@ -200,6 +200,8 @@ describe("Начальная страница кабинета", () => {
     [{ ...me, platform_role: "admin", admin_sections: ["leads"] }, "/admin/overview"],
     [{ ...me, platform_role: "admin", admin_sections: ["clients"], projects: sites("owner", "member", "team_viewer") }, "/admin/overview"],
     [{ ...me, platform_role: "admin", admin_sections: ["clients"], projects: sites("owner", "owner") }, "/sites"],
+    [{ ...me, platform_role: "admin", admin_sections: [], projects: sites("owner", "owner") }, "/sites"],
+    [{ ...me, platform_role: "admin", projects: sites("owner", "owner"), support: { expires_at: "2030-01-01" } }, "/"],
     [{ ...owner, projects: sites("owner", "owner") }, "/admin/overview"],
     [{ ...me, platform_role: "admin", admin_sections: ["finance"] }, "/admin/overview"],
     [{ ...me, platform_role: "admin", admin_sections: ["team"] }, "/"],

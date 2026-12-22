@@ -144,10 +144,11 @@ export function ProjectSwitcher({ onNavigate }: { onNavigate?: () => void }) {
         <span className="proj-caret" aria-hidden="true">▾</span>
       </button>
       {open && (
-        <div className="pop proj-pop" id={popId} role="menu" aria-label="Сайты">
+        <div className="pop proj-pop">
           {projects.length >= SEARCH_FROM && <input ref={search} className="input proj-search" type="search" aria-label="Найти сайт"
             placeholder="Найти сайт" value={query} onChange={(e) => setQuery(e.target.value)} maxLength={200}
             onKeyDown={(e) => { if (e.key === "Enter" && found.length === 1 && !busy) void choose(found[0]); }} />}
+          <div id={popId} role="menu" aria-label="Сайты">
           {found.length === 0 && <p className="small muted proj-none" role="status">Таких сайтов нет.</p>}
           {found.map((p) => {
             const site = domain(p);
@@ -179,6 +180,7 @@ export function ProjectSwitcher({ onNavigate }: { onNavigate?: () => void }) {
             navigate(first ? "/connect?step=site&guided=1" : "/sites?add=1");
             onNavigate?.();
           }}>Добавить сайт</button>
+          </div>
         </div>
       )}
     </div>

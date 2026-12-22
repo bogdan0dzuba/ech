@@ -47,7 +47,7 @@ export function siteStep(site: SiteSummary, project: Project, me: Me): SiteStep 
       ? { text: (reason && LINK_ANSWER[reason]) ?? "Нет доступа к Яндексу", action: { label: "Запросить доступы", to: ACCESS_INVITE_PATH } }
       : { text: "Яндекс не подключен", action: { label: "Подключить", to: METRIKA } },
     ask_access_again: () => ({
-      text: "Доступ к Яндексу перестал работать",
+      text: (staff && reason && LINK_ANSWER[reason]) || "Доступ к Яндексу перестал работать",
       action: staff ? { label: "Запросить снова", to: ACCESS_INVITE_PATH } : { label: "Восстановить", to: "/connect" },
     }),
     fix_metrika: () => ({ text: "Метрика не отдает данные", action: { label: "Исправить", to: METRIKA } }),
@@ -60,10 +60,14 @@ export function siteStep(site: SiteSummary, project: Project, me: Me): SiteStep 
     check_counter: () => ({ text: "Метрика не видит посещений сайта", action: { label: "Проверить счетчик", to: METRIKA } }),
     paused: () => who === "me"
       ? { text: "Публикации на паузе", action: { label: "Снять паузу", to: "/settings#publishing" } }
-      : { text: "Публикации приостановила команда Echo AI", action: inAdmin(me, "clients", "Карточка клиента", card) },
+      : { text: who === "team" ? "Публикации приостановила команда Echo AI" : "Публикации приостановил другой владелец сайта", action: inAdmin(me, "clients", "Карточка клиента", card) },
     publish_action_required: () => ({ text: "Некуда публиковать статьи", action: { label: "Подключить сайт", to: BLOG } }),
     publish_error: () => ({ text: "Сайт не принимает статьи", action: { label: "Исправить", to: BLOG } }),
     wait_helper: () => ({ text: "Ждем настройку блога на сайте", action: { label: "Что осталось", to: BLOG } }),
+    wait_merge: () => ({ text: staff ? "Статья отправлена, ждем сборку на сайте клиента" : "Статья отправлена на ваш сайт и ждет сборки", action: { label: "Открыть статьи", to: "/articles" } }),
+    publish_unknown: () => ({ text: "Нет данных о публикации", action: { label: "Проверить", to: BLOG } }),
+    revision_requested: () => ({ text: "Статья на доработке" }),
+    nothing_approved: () => ({ text: "Согласованных статей нет" }),
     publish_team_pending: () => ({ text: "Проверяем публикацию на сайте" }),
     fill_company: () => ({ text: "Не заполнены сведения о компании", action: { label: "Заполнить", to: "/brief" } }),
     fix_company: () => ({ text: "Уберите личные данные из сведений о компании", action: { label: "Исправить", to: "/brief" } }),
@@ -82,7 +86,11 @@ export function siteStep(site: SiteSummary, project: Project, me: Me): SiteStep 
     tech_error_metrika: () => ({ text: "Метрика не ответила, повторим сами" }),
     tech_error_webmaster: () => ({ text: "Вебмастер не ответил, повторим сами" }),
     preparing: () => ({ text: "Готовим первые статьи" }),
-    ok: () => ({ text: "Все работает" }),
+    // Google и соцсети необязательны и группу сайта не меняют, но «все работает» при их сбое неправда.
+    ok: () => {
+      const broken = SERVICES.find((s) => site.services[s.key] === "act");
+      return broken ? { text: `${broken.name}: нужно действие`, action: { label: "Проверить", to: broken.to } } : { text: "Все работает" };
+    },
   };
   const step = Object.prototype.hasOwnProperty.call(steps, code) ? steps[code]() : { text: "Нет данных о следующем шаге" };
   // Менять подключения и согласовывать может только владелец проекта: участнику остается текст.

@@ -2242,7 +2242,7 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       // Вымышленные состояния по кругу: на стенде видны все виды строк.
       const samples: Omit<SiteSummary, "id">[] = [
         demoSite("act", "ask_access", "off", "off", "off"),
-        demoSite("wait", "wait_access", "wait", "wait", "off"),
+        demoSite("wait", "wait_access", "off", "off", "off"),
         demoSite("act", "review_articles", "on", "on", "on", 3),
         demoSite("act", "publish_action_required", "on", "off", "off"),
         demoSite("run", "ok", "on", "on", "on"),

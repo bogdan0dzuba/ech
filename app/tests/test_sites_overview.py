@@ -7,6 +7,7 @@ from pathlib import Path
 
 import pytest
 from helpers import sign_in
+from notify_support import make_article, make_published
 from sqlalchemy import event, insert, select
 from test_client_stage import make, rec
 
@@ -17,10 +18,13 @@ from echo_api.models import (
     AppUser,
     Brief,
     Client,
+    DeletionRequest,
     Membership,
+    Publication,
     ServicePackage,
     Site,
     TgChannel,
+    VkChannelAccess,
     access_invite,
     access_invite_provider,
     now,
@@ -32,9 +36,9 @@ NONE = {"code": "none", "who": "none"}
 def facts(**over):
     """Сайт, у которого все готово: каждый тест портит одно."""
     counts = {"articles": Counter(over.pop("articles", {"approved": 1})), "pubs": Counter(over.pop("pubs", {})),
-              "needs_human": over.pop("human", 0), "page_wait": 0}
+              "needs_human": over.pop("human", 0), "page_wait": over.pop("page", 0)}
     return {"hold": None, "has_site": True, "counts": counts, "link": None, "analytics": NONE, "publish": "connected",
-            "paused": None, "brief": None, "no_package": False, **over}
+            "paused": None, "brief": None, "no_package": False, "merge": False, **over}
 
 
 YANDEX = {"code": "connect_yandex", "who": "client"}
@@ -59,8 +63,8 @@ AGAIN = {"code": "reconnect_metrika", "who": "client", "reason": "refresh_reject
     ({"analytics": {"code": "fix_webmaster", "who": "client", "reason": "host_mismatch"}},
      "act", "fix_webmaster", "me"),
     ({"analytics": {"code": "pick_counter", "who": "client"}}, "act", "pick_counter", "me"),
-    ({"paused": "client", "publish": "error"}, "stopped", "paused", "me"),
-    ({"paused": "admin"}, "stopped", "paused", "team"),
+    ({"paused": "me", "publish": "error"}, "stopped", "paused", "me"),
+    ({"paused": "team"}, "stopped", "paused", "team"),
     ({"publish": "action_required", "brief": "fill_company"}, "act", "publish_action_required", "me"),
     ({"publish": "error"}, "act", "publish_error", "me"),
     ({"brief": "approve_brief", "no_package": True}, "act", "approve_brief", "me"),
@@ -71,7 +75,11 @@ AGAIN = {"code": "reconnect_metrika", "who": "client", "reason": "refresh_reject
     ({"analytics": {"code": "check_counter", "who": "client"}}, "act", "check_counter", "me"),
     ({"analytics": {"code": "wait_first_data", "who": "team"}}, "run", "wait_first_data", "system"),
     ({"articles": {}}, "run", "preparing", "system"),
-    ({"publish": None}, "run", "ok", "none"),  # статус публикации не прочитался: действия не выдумываем
+    ({"publish": None}, "act", "publish_unknown", "me"),  # не прочиталось: это не «работает»
+    ({"merge": True}, "wait", "wait_merge", "client"),
+    ({"articles": {"revision_requested": 1}}, "run", "revision_requested", "team"),
+    ({"articles": {"revision_requested": 1, "approved": 1}}, "run", "ok", "none"),
+    ({"articles": {"rejected": 2}}, "run", "nothing_approved", "team"),
     ({"analytics": {"code": "fix_google", "who": "client"}}, "run", "ok", "none"),  # Google необязателен
 ])
 def test_next_step(over, group, code, who):
@@ -88,14 +96,14 @@ def test_team_step_is_not_clients_action():
 @pytest.mark.parametrize(("states", "want"), [
     (("off", "off"), "off"), (("ok", "off"), "on"), (("ok", "stale"), "on"), (("no_visits", "ok"), "on"),
     (("ok", "reauth"), "act"), (("problem", "waiting"), "act"), (("waiting", "ok"), "wait"), (("ok", "error"), "wait"),
-    (("todo", "off"), "wait"),
+    (("todo", "off"), "act"),
 ])
 def test_source_state(states, want):
     assert so._source(list(states)) == want
 
 
 @pytest.mark.parametrize(("gsc", "ga4", "want"), [
-    ("ok", "todo", "on"), ("todo", "todo", "wait"), ("off", "off", "off"), ("todo", "off", "wait"),
+    ("ok", "todo", "on"), ("todo", "todo", "act"), ("off", "off", "off"), ("todo", "off", "act"),
     ("reauth", "reauth", "act"), ("ok", "problem", "act"),
 ])
 def test_google_state(gsc, ga4, want):
@@ -132,7 +140,9 @@ def by_id(web):
 
 def test_overview_lists_only_memberships_with_state(web, db):
     user, own = me(web, db)
-    foreign = make(db, yandex="active")
+    db.get(AppUser, user).platform_role = "admin"
+    foreign = make(db, url="https://foreign.example.test")
+    link(db, foreign, "foreign.example.test", "waiting")
     ready = make(db, yandex="active", google="needs_action", metrika_counter_id="11", url="https://ready.example.test")
     asked = make(db, url="https://asked.example.test")
     for cid in (ready, asked):
@@ -146,7 +156,7 @@ def test_overview_lists_only_memberships_with_state(web, db):
     assert set(got) == {own, str(ready), str(asked)} and str(foreign) not in got
     assert got[own]["next"] == {"code": "add_site", "who": "me"} and got[own]["services"]["site"] == "off"
     row = got[str(ready)]
-    assert row["services"] == {"yandex": "wait", "google": "act", "site": "off", "telegram": "on", "vk": "off"}
+    assert row["services"] == {"yandex": "act", "google": "act", "site": "off", "telegram": "on", "vk": "off"}
     assert row["next"]["code"] == "pick_host" and row["articles"] == {"published": 0, "in_review": 0, "ready": 0}
     assert got[str(asked)]["group"] == "wait" and got[str(asked)]["next"] == {"code": "wait_access", "who": "client"}
     # ни адреса доступа, ни имен ресурсов в ответе нет
@@ -182,6 +192,11 @@ def test_brief_and_package_steps(web, db, monkeypatch):
     db.add(row)
     db.commit()
     assert step() == "approve_brief"
+    row.data = {**row.data, so.brief_mod.REQUIRED[-1]: "Звоните Ивану Петрову: +7 916 123-45-67"}
+    db.commit()
+    assert step() == "fix_company"
+    row.data = {k: "Окна и двери" for k in so.brief_mod.REQUIRED}
+    db.commit()
     row.approved_sha = so.brief_mod.public_state(db, cid, row)["full_sha"]
     db.commit()
     assert step() == "no_package"
@@ -194,6 +209,95 @@ def test_brief_and_package_steps(web, db, monkeypatch):
     pack.started_on = start - timedelta(days=90)  # срок пакета прошел: статьи больше не пишутся
     db.commit()
     assert step() == "no_package"
+    client = db.get(Client, cid)  # исключение из тарифа: месяц стратегии задан вручную
+    client.strategy_month_override, client.strategy_month_override_reason = 1, "проверка"
+    client.strategy_month_override_at = now()
+    db.commit()
+    assert step() == "preparing"
+
+
+def working(db, monkeypatch, user, role="admin", **site):
+    """Сайт человека, где до статей все готово: дальше факты берутся из базы."""
+    cid = make(db, **site)
+    join(db, user, cid)
+    db.get(AppUser, user).platform_role = role
+    db.commit()
+    monkeypatch.setattr(so.pc, "states", lambda _db, ids: dict.fromkeys(ids, "connected"))
+    monkeypatch.setattr(so.stage_mod, "next_action", lambda *_: NONE)
+    monkeypatch.setattr(so, "_brief", lambda *_: None)
+    monkeypatch.setattr(so.client_overview, "plans", lambda _db, ids: {i: {"ends_on": "2999-01-01"} for i in ids})
+    return cid
+
+
+def test_stopped_sites_name_the_reason(web, db, monkeypatch):
+    user, _ = me(web, db)
+    cid = working(db, monkeypatch, user)
+    client = db.get(Client, cid)
+    got = lambda: (lambda r: (r["group"], r["next"]["code"], r["next"]["who"]))(by_id(web)[str(cid)])  # noqa: E731
+    assert got() == ("run", "preparing", "system")
+    client.publishing_paused_at, client.publishing_paused_role, client.publishing_paused_by = now(), "client", user
+    db.commit()
+    assert got() == ("stopped", "paused", "me")
+    client.publishing_paused_by = db.scalar(select(Membership.user_id).where(Membership.client_id == cid,
+                                                                            Membership.user_id != user))
+    db.commit()
+    assert got() == ("stopped", "paused", "client")  # чужую паузу сервер снять не даст: paused_by_other
+    client.publishing_paused_role = "admin"
+    db.commit()
+    assert got() == ("stopped", "paused", "team")
+    db.add(DeletionRequest(client_id=cid, client_ref=str(cid), status="new"))
+    db.commit()
+    assert got() == ("stopped", "deletion_request", "team")
+    client.site_off_at = now()
+    db.commit()
+    assert got() == ("stopped", "site_off", "me")
+    client.site_off_at, client.status = None, "closed"
+    db.commit()
+    assert got() == ("stopped", "closed", "team")
+
+
+def test_article_facts_come_from_database(web, db, monkeypatch):
+    user, _ = me(web, db)
+    cid = working(db, monkeypatch, user)
+    client = db.get(Client, cid)
+    row = lambda: by_id(web)[str(cid)]  # noqa: E731
+    make_published(db, client, "Вышла", now())
+    db.commit()
+    assert row()["next"]["code"] == "ok" and row()["articles"]["published"] == 1
+    make_article(db, client, "На согласовании", status="in_review")
+    db.commit()
+    assert row()["next"] == {"code": "review_articles", "who": "me", "count": 1} and row()["articles"]["in_review"] == 1
+    sent = make_published(db, client, "Ждет", now())
+    pub = db.scalar(select(Publication).where(Publication.article_id == sent.id))
+    pub.status, pub.target = "failed", "wordpress"
+    db.commit()
+    assert row()["group"] == "act" and row()["next"]["code"] == "publish_problem"
+    db.get(AppUser, user).platform_role = "client"  # сбой публикации разбираем мы, а не клиент
+    db.commit()
+    assert row()["group"] == "run" and row()["next"]["code"] == "publish_problem"
+    db.add(VkChannelAccess(client_id=cid, status="needs_action", group_id=77, token_enc=b"x"))
+    db.commit()
+    assert row()["services"]["vk"] == "act"
+
+
+def test_client_connects_yandex_himself_even_with_a_link(web, db):
+    user, _ = me(web, db)
+    cid = make(db, url="https://asked.example.test")
+    join(db, user, cid)
+    link(db, cid, "asked.example.test", "waiting")
+    assert by_id(web)[str(cid)]["next"] == {"code": "ask_access", "who": "me"}
+    db.get(AppUser, user).platform_role = "admin"
+    db.commit()
+    assert by_id(web)[str(cid)]["next"]["code"] == "wait_access"
+
+
+def test_unreadable_site_address_does_not_break_the_list(web, db):
+    user, _ = me(web, db)
+    db.get(AppUser, user).platform_role = "admin"
+    cid = make(db, url="https://[")
+    join(db, user, cid)
+    link(db, cid, "asked.example.test", "waiting")
+    assert by_id(web)[str(cid)]["next"]["code"] == "ask_access"
 
 
 def test_query_count_does_not_grow(web, db):

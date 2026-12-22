@@ -21,5 +21,7 @@ export const SEARCH_FROM = 6;
 export function siteMatches(p: Project, query: string): boolean {
   const q = query.trim().toLowerCase();
   const host = p.site_url ? siteHost(p.site_url) : null;
-  return !q || [p.name, host, host && decodeHost(host)].some((v) => v?.toLowerCase().includes(q));
+  // вставленный из браузера адрес целиком тоже находит сайт
+  const asked = q.includes("/") || q.startsWith("www.") ? siteHost(q) ?? q : q;
+  return !q || [p.name, host, host && decodeHost(host)].some((v) => v?.toLowerCase().includes(asked));
 }

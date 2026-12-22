@@ -20,9 +20,9 @@ export function existingSite(projects: Project[], address: string): Project | un
   return host ? projects.find((p) => p.site_url && siteHost(p.site_url) === host) : undefined;
 }
 
-const FILTERS: { id: SiteGroup; label: string; short: string }[] = [
+const FILTERS: { id: SiteGroup; label: string; short: string; client?: string }[] = [
   { id: "act", label: "Нужно действие", short: "Действие" },
-  { id: "wait", label: "Ждем клиента", short: "Ждем" },
+  { id: "wait", label: "Ждем клиента", short: "Ждем", client: "Ждем" },
   { id: "run", label: "Работает", short: "Работает" },
   { id: "stopped", label: "Остановлены", short: "Стоп" },
 ];
@@ -86,7 +86,7 @@ function SitesForAccount() {
   const atLimit = list !== null && owned.length >= list.limit;
   const states = summary instanceof Map ? summary : null;
   const inGroup = (g: SiteGroup) => (list?.projects ?? []).filter((p) => states?.get(p.id)?.group === g).length;
-  const visible = (p: Project) => siteMatches(p, query) && (filter === "all" || states?.get(p.id)?.group === filter);
+  const visible = (p: Project) => siteMatches(p, query) && (!states || filter === "all" || states.get(p.id)?.group === filter);
   const nothing = Boolean(list?.projects.length) && !list?.projects.some(visible);
   const matchingSite = duplicate ?? existingSite(list?.projects ?? [], address);
 
@@ -262,7 +262,7 @@ function SitesForAccount() {
           {states && <Segmented label="Какие сайты показать" size="sm" value={filter} onChange={setFilter} options={[
             { id: "all" as const, label: `Все ${list.projects.length}` },
             ...FILTERS.filter((f) => f.id === filter || inGroup(f.id) > 0)
-              .map((f) => ({ id: f.id, label: `${f.label} ${inGroup(f.id)}`, short: `${f.short} ${inGroup(f.id)}` })),
+              .map((f) => ({ id: f.id, label: `${me.platform_role === "client" && f.client ? f.client : f.label} ${inGroup(f.id)}`, short: `${f.short} ${inGroup(f.id)}` })),
           ]} />}
           {list.projects.length >= SEARCH_FROM && <input className="input" type="search" aria-label="Найти сайт" placeholder="Найти сайт"
             value={query} onChange={(e) => setQuery(e.target.value)} maxLength={200} />}

@@ -2,10 +2,11 @@ import { describe, expect, it } from "vitest";
 import { normalizeSites } from "../api/client";
 import type { Me, Project, SiteSummary } from "../api/types";
 import { sectionFor, siteStep } from "./siteNext";
+import { siteMatches } from "./siteSearch";
 
 const project = { id: "p1", name: "Сайт", slug: "s", role: "owner", site_url: "https://example.ru", current: true } as Project;
 const me = (role: Me["platform_role"], sections: string[] = []) => ({ platform_role: role, admin_sections: sections }) as unknown as Me;
-const row = (code: string, next: Partial<SiteSummary["next"]> = {}) => ({ id: "p1", group: "act", next: { code, who: "me", reason: null, count: null, ...next } }) as unknown as SiteSummary;
+const row = (code: string, next: Partial<SiteSummary["next"]> = {}) => ({ id: "p1", group: "act", next: { code, who: "me", reason: null, count: null, ...next }, services: { yandex: "on", google: "on", site: "on", telegram: "off", vk: "off" } }) as unknown as SiteSummary;
 
 describe("следующее действие по сайту", () => {
   it("незнакомый код не показывается человеку и не дает кнопки", () => {
@@ -25,6 +26,18 @@ describe("следующее действие по сайту", () => {
     expect(siteStep(row("publish_problem"), project, me("client")).action).toBeUndefined();
   });
 
+  it("«Все работает» не говорит, если Google или соцсеть требует внимания", () => {
+    expect(siteStep(row("ok"), project, me("admin")).text).toBe("Все работает");
+    const broken = { ...row("ok"), services: { ...row("ok").services, telegram: "act" as const } };
+    expect(siteStep(broken, project, me("admin"))).toEqual({ text: "Telegram: нужно действие", action: { label: "Проверить", to: "/connect#telegram" } });
+  });
+
+  it("снять паузу предлагает только тому, кто ее поставил", () => {
+    expect(siteStep(row("paused"), project, me("client")).action?.to).toBe("/settings#publishing");
+    expect(siteStep(row("paused", { who: "client" }), project, me("client"))).toEqual({ text: "Публикации приостановил другой владелец сайта", action: undefined });
+    expect(siteStep(row("paused", { who: "team" }), project, me("admin", ["clients"])).action?.to).toBe("/admin/clients/p1");
+  });
+
   it("участнику остается текст без кнопки", () => {
     expect(siteStep(row("pick_counter"), { ...project, role: "member" }, me("client"))).toEqual({ text: "Не выбран счетчик Метрики" });
   });
@@ -40,6 +53,13 @@ describe("раздел при смене сайта", () => {
     expect(sectionFor("/articles/a1", "/overview")).toBe("/articles");
     expect(sectionFor("/aircraft", "/overview")).toBe("/overview");
     for (const path of ["/", "/overview", "/sites", "/admin/clients", "/help"]) expect(sectionFor(path, "/overview")).toBe("/overview");
+  });
+});
+
+describe("поиск сайта", () => {
+  it("находит по вставленному адресу, домену и названию", () => {
+    for (const q of ["https://www.example.ru/page", "https://example.ru", "www.example.ru", "EXAMPLE", "сайт", " "]) expect(siteMatches(project, q), q).toBe(true);
+    expect(siteMatches(project, "other.ru")).toBe(false);
   });
 });
 

@@ -60,8 +60,8 @@ def _links(trial: dict | None) -> str | None:
         return can_start
     if last["result"] == "not_proven" and last["control"]["read"] * 2 >= last["control"]["pages"]:
         return "google_back"  # читает и страницы без ссылок: дело было не в них
-    return {"helped": "links_on", "worse": "links_stop", "not_proven": "links_unproven", "no_data": can_start and "links_again"}[
-        last["result"]]
+    return {"helped": "links_on", "worse": "links_stop", "not_proven": "links_unproven",
+            "no_data": can_start and "links_again"}[last["result"]]
 
 
 def _topics(db: Session, client_id) -> dict | None:

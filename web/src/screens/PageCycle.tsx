@@ -1,6 +1,6 @@
 import type { PageCycle } from "../api/types";
 import { fmtDate } from "../ui/kit";
-import { fmtValue } from "./analytics";
+import { fmtValue } from "./analyticsModel";
 
 const LINKS: Record<NonNullable<PageCycle["links"]>, string> = {
   links_start: "Узнайте, помогают ли здесь внутренние ссылки: начните проверку в «Поставить ссылки».",

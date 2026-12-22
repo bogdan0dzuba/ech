@@ -34,8 +34,8 @@ def trial(result=None, control=0, running=None, can_start=False):
 
 @pytest.fixture
 def on(db, cid):  # noqa: F811
-    db.merge(PageWatch(client_id=cid, enabled=True, hold_new=False, min_share=60, gate_state="closed", gate_reason="low",
-                       gate_at=AT))
+    db.merge(PageWatch(client_id=cid, enabled=True, hold_new=False, min_share=60, gate_state="closed",
+                       gate_reason="low", gate_at=AT))
     db.commit()
     return cid
 

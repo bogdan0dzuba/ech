@@ -194,6 +194,7 @@ class Revision(unittest.TestCase):
         self.assertIn("Раздел «Источники», ссылки-подтверждения и даты проверки не пиши", writer)
         editor = ae.editor_messages(BRIEF, CARD, article(), [], [])[0]["content"]
         self.assertIn("не проси добавить источник", editor)
+        self.assertIn("достаточно сомнения", editor)  # название раздела чужого сервиса редактор не проверит, значит сомнение снимает
         self.assertNotIn("в разделе «Источники» статьи", editor)
         self.assertNotIn("без источника", ae.NOTE_CODES["external"])
         text = ae.revision_messages(BRIEF, TOPIC, self.CFG, ANSWER, None, [ERROR])[1]["content"]

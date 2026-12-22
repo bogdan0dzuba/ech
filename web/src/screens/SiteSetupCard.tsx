@@ -171,7 +171,7 @@ export function SiteSetupCard() {
             </span>
             <span>
               {step.title}
-              <span className="small muted">{data.steps[step.id] ? ": готово" : data.status === "done" ? "" : `: ${step.wait}`}</span>
+              <span className="small muted">{data.steps[step.id] ? ": готово" : step.id === "data" && !data.yandex && (data.status === "done" || data.status === "active") ? ": без доступа к Яндексу мы их не получаем" : data.status === "done" ? "" : `: ${step.wait}`}</span>
             </span>
           </li>
         ))}

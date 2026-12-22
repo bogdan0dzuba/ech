@@ -254,6 +254,27 @@ describe("Настройка сайта: что нужно от человека
 
   const closed = { status: "done" as const, steps: { counter: true, webmaster: true, code: true, data: true } };
 
+  it("законченная настройка без доступа к Яндексу не обещает сбор и предлагает подключить", async () => {
+    show(active({ ...closed, yandex: false, steps: { ...closed.steps, data: false }, needs: [need("connect_yandex")] }));
+    expect(await screen.findByRole("button", { name: "Подключить Яндекс" })).toBeTruthy();
+    expect(screen.getByText("Нужен ваш шаг")).toBeTruthy();
+    expect(screen.getByText(": без доступа к Яндексу мы их не получаем")).toBeTruthy();
+    expect(screen.queryByText(/Все готово/)).toBeNull();
+    expect(screen.queryByText("Готово")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Проверить сейчас" })).toBeNull();
+  });
+
+  it("доступ отозван, ждем клиента по ссылке: кнопки нет, подпись не зовет к действию", async () => {
+    show(active({ ...closed, yandex: false, steps: { ...closed.steps, data: false }, needs: [need("connect_yandex", { link: true })] }));
+    expect(await screen.findByText("Ждем клиента")).toBeTruthy();
+    expect(screen.queryByText("Нужен ваш шаг")).toBeNull();
+  });
+
+  it("идущая настройка без доступа не обещает, что данные придут в течение суток", async () => {
+    show(active({ yandex: false, needs: [need("connect_yandex")] }));
+    expect(await screen.findByText(": без доступа к Яндексу мы их не получаем")).toBeTruthy();
+  });
+
   it("настройка закончилась, пока кнопка была на экране: «Готово» без «не запущена»", async () => {
     const getSiteSetup = vi.fn().mockResolvedValueOnce(active()).mockResolvedValue(active(closed));
     show(null, { getSiteSetup, checkSiteSetup: vi.fn().mockRejectedValue(new ApiRequestError("not_active", 409)) });

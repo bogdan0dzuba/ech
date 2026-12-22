@@ -89,17 +89,23 @@ const SLUG = /^[a-z0-9]+(-[a-z0-9]+)*$/;
 const MAX_ITEMS = 2000;
 const MAX_HTML = 2 * 1024 * 1024;
 
+// Заголовок и описание: те же границы, что у импорта сервера (content.py, importer.py; Issue #1244). Длина в знаках, как
+// считает Python (эмодзи это один знак, а не два), табуляция импортом принимается и здесь читается как пробел.
+const headText = (value) => (typeof value === 'string' ? value.replace(/\t/g, ' ').trim() : null);
+const badHeadText = (value) => value === null || [...value].length > 300 || /[\u0000-\u001f\u007f<>]/.test(value);
+
 function postFromItem(it) {
   const problems = [];
-  if (typeof it.title !== 'string' || !it.title.trim() || it.title.length > 300 || /[\u0000-\u001f\u007f<>]/.test(it.title)) problems.push('title');
-  if (typeof it.description !== 'string' || it.description.length > 300 || /[\u0000-\u001f\u007f<>]/.test(it.description)) problems.push('description');
+  const title = headText(it.title);
+  const description = headText(it.description);
+  if (badHeadText(title) || !title) problems.push('title');
+  if (badHeadText(description)) problems.push('description');
   if (!validDate(it.date)) problems.push('date');
   if (typeof it.html !== 'string' || !it.html.trim() || it.html.length > MAX_HTML) problems.push('html');
   if (problems.length) throw new Error(`неверные поля: ${problems.join(', ')}`);
-  const title = it.title.trim();
   const text = it.html.replace(/<[^>]*>/g, ' ');
   return {
-    slug: it.slug, title, description: it.description.trim() || title, date: it.date, updated: it.date,
+    slug: it.slug, title, description: description || title, date: it.date, updated: it.date,
     dateRu: dateRu(it.date), updatedRu: dateRu(it.date), content: it.html,
     words: text.split(/\s+/).filter(Boolean).length,
   };

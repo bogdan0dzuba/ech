@@ -317,6 +317,26 @@ def test_updates_directory_events_overlap_week_and_respect_publication(tmp_path)
     assert search_updates.week_events(date(2026, 12, 21), date(2026, 12, 27), TODAY, empty) == []
 
 
+def test_updates_directory_keeps_only_google_and_yandex_before_the_limit(tmp_path):
+    """Issue #1294: под словами «обновления поиска» не идут события других площадок, и они не вытесняют нужные из
+    предела MAX_EVENTS (чужие здесь существенные и раньше по дате, то есть в общей сортировке первые)."""
+    def rec(platform, name, **kw):
+        folder = tmp_path / platform
+        folder.mkdir(exist_ok=True)
+        data = {"id": name, "platform": platform, "title": name, "event_date": "2026-12-22",
+                "editorial_status": "published", "published_at": "2026-12-23", "importance": "major"} | kw
+        (folder / (name + ".json")).write_text(json.dumps(data), encoding="utf-8")
+
+    for i in range(search_updates.MAX_EVENTS):
+        rec("max", "max%d" % i, event_date="2026-12-21")
+    for platform in ("yandex-maps", "chatgpt", "telegram"):
+        rec(platform, platform + "-news", event_date="2026-12-21")
+    rec("google", "g1", importance="minor")
+    rec("yandex", "y1", importance="minor")
+    got = search_updates.week_events(date(2026, 12, 21), date(2026, 12, 27), TODAY, tmp_path)
+    assert [e["id"] for e in got] == ["g1", "y1"]
+
+
 def test_updates_directory_reads_the_repository_source_and_deploy_packs_it():
     assert search_updates.available() is True
     assert isinstance(search_updates.week_events(date(2026, 12, 21), date(2026, 12, 27), TODAY), list)

@@ -151,6 +151,18 @@ def test_published_step_reasons():
     assert pub(counts_of())["code"] == "nothing_approved"
 
 
+def test_restore_check_step_waits_for_the_server():
+    got = client_progress._published(counts_of({"approved": 1}, {"pending": 1}),  # noqa: SLF001
+                                     queue=("restore_check", None))
+    assert (got["done"], got["code"], got["who"]) == (False, "restore_check", "system")
+
+
+def test_access_stop_texts_do_not_name_payment():
+    """1257-Д3: в разделе «Клиенты» статусов оплат нет, текст не должен отправлять проверять оплату."""
+    for code, text in client_progress._QUEUE_STOP.values():  # noqa: SLF001
+        assert "оплат" not in text, code
+
+
 def test_dated_step_waits_without_blocking():
     """Дата по календарю и начало пакета впереди: действовать некому, это не застой."""
     steps_ = [client_progress._step(k, True, "ok") for k in client_progress.STEPS[:-1]]  # noqa: SLF001

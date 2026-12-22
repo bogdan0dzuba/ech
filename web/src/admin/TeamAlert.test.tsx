@@ -82,13 +82,26 @@ describe("админка: оповещения команды", () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     const issue = vi.fn().mockResolvedValue({ ...CODE, expires_at: new Date(Date.now() + 5_000).toISOString() });
     await show(makeApi({ getTeamAlertChat: vi.fn().mockResolvedValue({ ...on, linked_at: "2020-01-01T00:00:00Z" }), issueTeamAlertCode: issue }));
-    await userEvent.click(screen.getByRole("button", { name: "Сменить чат" }));
+    await userEvent.click(screen.getByRole("button", { name: "Подключить другой чат" }));
     await screen.findByText(/Куда присылать/);
     await act(async () => {
       await vi.advanceTimersByTimeAsync(9_000);
     });
-    expect(await screen.findByText(/Время кода вышло/)).toBeTruthy();
+    // чат уже привязан: называем ту кнопку, которая на экране (Issue #1239)
+    expect(await screen.findByText(/Время кода вышло. Нажмите «Подключить другой чат» еще раз/)).toBeTruthy();
     expect(screen.queryByText(/Куда присылать/)).toBeNull();
+  });
+
+  it("первое подключение, код истек: названа кнопка «Подключить оповещения»", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const issue = vi.fn().mockResolvedValue({ ...CODE, expires_at: new Date(Date.now() + 5_000).toISOString() });
+    await show(makeApi({ issueTeamAlertCode: issue }));
+    await userEvent.click(screen.getByRole("button", { name: "Подключить оповещения" }));
+    await screen.findByText(/Куда присылать/);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(9_000);
+    });
+    expect(await screen.findByText(/Время кода вышло. Нажмите «Подключить оповещения» еще раз/)).toBeTruthy();
   });
 
   it("подключен: проверка и отключение с подтверждением", async () => {
@@ -118,7 +131,7 @@ describe("админка: оповещения команды", () => {
   it("Telegram не принял проверку: говорит, что делать", async () => {
     await show(makeApi({ getTeamAlertChat: vi.fn().mockResolvedValue(on), testTeamAlertChat: vi.fn().mockResolvedValue({ sent: false }) }));
     await userEvent.click(screen.getByRole("button", { name: "Отправить проверку" }));
-    expect(await screen.findByText(/Telegram не принял сообщение/)).toBeTruthy();
+    expect(await screen.findByText(/Telegram не принял сообщение.*«Подключить другой чат» и Start/)).toBeTruthy();
   });
 
   it("нужен свежий вход: просит родителя показать плашку кода, не пишет ошибку", async () => {

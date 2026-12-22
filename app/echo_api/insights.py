@@ -293,7 +293,7 @@ def context(db: Session, client_id, first: date, last: date, today: date) -> dic
     текст это говорит прямо."""
     published = _published_in(db, client_id, first, last)
     events = search_updates.week_events(first, last, today)
-    major = [e for e in (events or []) if e["importance"] == "major" and e["platform"] in ("google", "yandex")]
+    major = [e for e in (events or []) if e["importance"] == "major"]  # площадки отобраны в week_events
     parts = []
     if published:
         parts.append("вышло статей Echo AI: %s" % _n(published))

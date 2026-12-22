@@ -250,11 +250,14 @@ def test_blog_row_without_live_page_stays_awaiting_and_alerts_once_after_48h(db,
     alerts = Alerts()
     publisher(live(), FakeClock(now() + timedelta(hours=49)), alerts, live_check=Page(answer)).run_once()
     p = pub(db, aid)
-    assert p.status == "awaiting" and p.needs_human and p.last_reason == "blog_not_live_48h"
-    assert len(alerts) == 1 and "страницы на поддомене нет" in alerts[0]
+    late, text = (("blog_mismatch_48h", "страница открывается, но заголовок") if answer == "mismatch"
+                  else ("blog_not_live_48h", "страницы на поддомене нет"))
+    assert p.status == "awaiting" and p.needs_human and p.last_reason == late
+    assert len(alerts) == 1 and text in alerts[0]
+    assert ("страницы на поддомене нет" in alerts[0]) == (answer != "mismatch")
     publisher(live(), FakeClock(now() + timedelta(days=9)), Alerts(), live_check=Page(answer)).run_once()
     p = pub(db, aid)
-    assert p.status == "awaiting" and p.last_reason == "blog_not_live_48h"
+    assert p.status == "awaiting" and p.last_reason == late
     assert set(blog_export_map(db, cid, HOST)) == {"kak-vybrat"}
     # страница появилась после починки доставки: вышла, needs_human снят
     confirm(db, minutes=60 * 24 * 10)
@@ -335,6 +338,80 @@ def test_blog_switched_off_after_export_is_one_alert_not_48h_wait(db):
     confirm(db, minutes=60 * 14)
     p = pub(db, aid)
     assert p.status == "published" and not p.needs_human
+
+
+def test_blog_late_reason_follows_page_answer_without_second_alert(db):
+    """Страница начала открываться с чужим текстом после оповещения «нет страницы» (Issue #1244): причина меняется,
+    второго оповещения нет; «нет данных» причину не трогает; неотправленное оповещение уходит с новой причиной."""
+    cid = blog_client(db)
+    aid = new_article(db, cid)
+    run(db, cid)
+    failed = Alerts()
+    failed.refuse = True
+
+    def step(hours, answer, alerts):
+        publisher(live(), FakeClock(now() + timedelta(hours=hours)), alerts, live_check=Page(answer)).run_once()
+        db.expire_all()
+        p = pub(db, aid)
+        return p.last_reason, p.needs_human, p.alert_pending
+
+    assert step(49, "not_found", failed) == ("blog_not_live_48h", True, True)
+    assert step(60, "not_ready", failed) == ("blog_not_live_48h", True, True)
+    alerts = Alerts()
+    assert step(70, "mismatch", alerts) == ("blog_mismatch_48h", True, False)
+    assert len(alerts) == 1 and "страница открывается, но заголовок" in alerts[0]
+    assert step(80, "not_found", alerts) == ("blog_not_live_48h", True, False) and len(alerts) == 1
+    from echo_api.articles_routes import _site_state
+
+    assert step(90, "mismatch", alerts) == ("blog_mismatch_48h", True, False)
+    assert step(100, "not_ready", alerts) == ("blog_mismatch_48h", True, False) and len(alerts) == 1
+    assert _site_state(pub(db, aid), None) == {"kind": "awaiting_page", "place": "blog", "mismatch": True, "stuck": True}
+
+
+def test_blog_site_silent_at_48h_keeps_seen_mismatch(db):
+    """Страница показывала чужой текст, а на 48-м часу сайт не ответил: оповещение о расхождении, а не «страницы нет»."""
+    cid = blog_client(db)
+    aid = new_article(db, cid)
+    run(db, cid)
+    confirm(db, answer="mismatch")
+    confirm(db, minutes=60, answer="not_ready")
+    assert pub(db, aid).last_reason == "blog_page_mismatch"
+    alerts = Alerts()
+    publisher(live(), FakeClock(now() + timedelta(hours=49)), alerts, live_check=Page("not_ready")).run_once()
+    assert pub(db, aid).last_reason == "blog_mismatch_48h"
+    assert len(alerts) == 1 and "страница открывается, но заголовок" in alerts[0]
+
+
+def test_blog_late_alert_is_not_repeated_when_reason_changes_during_send(db):
+    """Параллельный проход сменил причину, пока оповещение уходило: второго сообщения нет."""
+    cid = blog_client(db)
+    aid = new_article(db, cid)
+    run(db, cid)
+    sent = []
+
+    def notify(message):
+        sent.append(message)
+        db.execute(Publication.__table__.update().where(Publication.article_id == aid)
+                   .values(last_reason="blog_mismatch_48h"))
+        db.commit()
+        return True
+
+    publisher(live(), FakeClock(now() + timedelta(hours=49)), notify, live_check=Page("not_found")).run_once()
+    db.expire_all()
+    assert len(sent) == 1 and not pub(db, aid).alert_pending
+
+
+@pytest.mark.parametrize("column,value", [("verified_at", None), ("enabled", False)])
+def test_blog_must_be_both_enabled_and_verified_for_page_check(db, column, value):
+    """Блог включен, но не подтвержден (и наоборот): страницу не проверяем и «вышла» не ставим (Issue #1244)."""
+    cid = blog_client(db)
+    aid = new_article(db, cid)
+    run(db, cid)
+    setattr(db.scalar(select(ClientBlog).where(ClientBlog.client_id == cid)), column, value)
+    db.commit()
+    page = confirm(db)
+    p = pub(db, aid)
+    assert page.calls == [] and p.status == "awaiting" and p.needs_human and p.last_reason == "blog_target_gone"
 
 
 def test_blog_live_check_is_not_due_before_its_time(db):

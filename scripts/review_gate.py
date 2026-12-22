@@ -157,6 +157,21 @@ MAX_VERSION_LINES = 20
 # переименование страницы ломают ссылки на нее и остаются полными.
 TEXT_PAGE = re.compile(r"^site/pages/[a-z0-9]+(?:-[a-z0-9]+)*\.md$")
 MAX_REGULAR_CHECKS = 30  # проверок режима файла (запросов к API) на один PR; больше файлов: полный уровень
+# Только русский текст на экране вне ядра (решение владельца 22.12.2026, REVIEW-TIERS §1г): эти чувствительные экраны по
+# пути остаются полными, но правка одних слов получает легкий уровень. Экраны денег, доступов, данных клиентов, записи на
+# сайты и сообщений людям сюда не входят, как и согласование плана и статей (Strategy, PlanMonth, Articles) и общий доступ
+# команды (MySites); сомнение решается в пользу двух приемок.
+TEXT_SCREENS = ("SitePlan", "FirstDiagnostics", "ProjectName")
+TEXT_SCREEN = re.compile(r"^web/src/screens/(?:%s)\.tsx$" % "|".join(TEXT_SCREENS))
+RU_TEXT = re.compile(r"[А-Яа-яЁё]+(?:[ \u00a0,.:;!?«»—–\-]+[А-Яа-яЁё]+)*[.!?…]*")
+CORE_LINE = re.compile(
+    r"===|!==|==|!=|\bcase\b|includes\(|indexOf\(|\.has\(|startsWith|endsWith|\.match\(|RegExp"  # русская строка в логике
+    r"|[{,]\s*[\"'][^\"']*[\"']\s*:"  # ключ объекта
+    r"|публик|выход|выйд|выйт|вышл|вышед|выпуск|утвер|решени|реша|меня|измен|исправ|запис|снят|снима"  # запись на сайт
+    r"|цен|деньг|денег|спис|стоим|стоит|плат|счет|покуп"  # деньги
+    r"|соглас|оплат|руб|₽|ндс|тариф|удал|отозв|отзыв|отзов|парол|ключ|токен|доступ|персональн|оферт|возврат|договор|письм"
+    r"|отправ|telegram|разреш|подтвер", re.IGNORECASE)
+MAX_TEXT_LINES = 60
 # Правка обычного теста в дельте (У9, test_only_change): тест не попадает на сервер и в кабинет, риск у него один, ослабить
 # проверку. Поэтому прежние проверки и объявления тестов должны остаться нетронутыми строка в строку, а тесты тем раздела 2
 # REVIEW-TIERS (вход, деньги, данные клиентов, миграции, публикация и другие, по имени файла) в дельте смотрят обе роли.
@@ -202,8 +217,8 @@ def path_floor(path: str) -> str:
 
 def floor_level(paths: list[str], light: frozenset | set = frozenset()) -> str:
     """Нижняя граница по всем файлам PR; пустой список (список файлов не получен) это полный. light: пути, которые по
-    содержанию изменения признаны статическими ресурсами (static_asset_change) или текстовыми страницами сайта
-    (text_page_change) и получают легкий уровень."""
+    содержанию изменения признаны статическими ресурсами (static_asset_change), текстовыми страницами сайта
+    (text_page_change) или правкой только текста экрана (screen_text_change) и получают легкий уровень."""
     if not paths:
         return "полный"
     return max(("легкий" if p in light else path_floor(p) for p in paths), key=RANK.__getitem__)
@@ -222,49 +237,62 @@ def _split_versions(line: str) -> tuple[list[str], list[int]] | None:
     return parts, nums
 
 
-def version_bump_only(patch: str) -> bool:
-    """True, если в patch файла изменены только номера версии ссылки на ресурс `/имя.ext?v=N` (N растет), а остальное в
-    строках то же и стоит на том же месте. Разбор по ханкам: изменение это блок из k строк `-`, сразу за ним k строк `+`,
-    строки блока сопоставляются по порядку; между блоками только контекст. Перенос строки в другое место, строка без
-    пары, пометка «нет перевода строки», больше MAX_VERSION_LINES строк и patch без изменений дают False."""
-    lines = patch.split("\n")
+def _line_pairs(patch: str) -> list[tuple[str, str]] | None:
+    """Пары «было, стало» из patch, разобранного по ханкам: изменение это блок из k строк `-`, сразу за ним k строк `+`,
+    строки блока сопоставляются по порядку; между блоками только контекст. Строка без пары (добавление, удаление,
+    перенос в другое место) и пометка «нет перевода строки» дают None."""
+    pairs: list[tuple[str, str]] = []
     minus: list[str] = []
     plus: list[str] = []
-    state, total = "ctx", 0  # ctx: вне блока, minus: идут `-`, plus: идут `+`
-
-    def close() -> bool:
-        nonlocal total
-        if len(minus) != len(plus):
-            return False
-        for was, now in zip(minus, plus):
-            a, b = _split_versions(was), _split_versions(now)
-            if not a or not b or a[0] != b[0] or len(a[1]) != len(b[1]):
-                return False
-            if any(y < x for x, y in zip(a[1], b[1])) or not any(y > x for x, y in zip(a[1], b[1])):
-                return False
-        total += len(minus)
-        minus.clear()
-        plus.clear()
-        return True
-
-    for line in lines:
+    state = "ctx"  # ctx: вне блока, minus: идут `-`, plus: идут `+`
+    for line in patch.split("\n") + [""]:  # пустая строка в конце закрывает последний блок
         if line.startswith("\\"):
-            return False
+            return None
         if line.startswith("-"):
             if state == "plus":
-                return False  # `+` и сразу `-`: не блок «было, стало»
+                return None  # `+` и сразу `-`: не блок «было, стало»
             state = "minus"
             minus.append(line[1:])
         elif line.startswith("+"):
             state = "plus"
             plus.append(line[1:])
         else:  # контекст или заголовок ханка закрывает блок
-            if state != "ctx" and not close():
-                return False
-            state = "ctx"
-    if state != "ctx" and not close():
+            if len(minus) != len(plus):
+                return None
+            pairs += zip(minus, plus)
+            minus, plus, state = [], [], "ctx"
+    return pairs
+
+
+def version_bump_only(patch: str) -> bool:
+    """True, если в patch файла изменены только номера версии ссылки на ресурс `/имя.ext?v=N` (N растет), а остальное в
+    строках то же и стоит на том же месте (_line_pairs). Больше MAX_VERSION_LINES строк и patch без изменений: False."""
+    pairs = _line_pairs(patch)
+    if not pairs or len(pairs) > MAX_VERSION_LINES:
         return False
-    return 0 < total <= MAX_VERSION_LINES
+    for was, now in pairs:
+        a, b = _split_versions(was), _split_versions(now)
+        if not a or not b or a[0] != b[0] or len(a[1]) != len(b[1]):
+            return False
+        if any(y < x for x, y in zip(a[1], b[1])) or not any(y > x for x, y in zip(a[1], b[1])):
+            return False
+    return True
+
+
+def screen_text_change(f: dict) -> bool:
+    """Один файл PR (запись API pulls/files) это правка только русского текста на экране вне ядра (REVIEW-TIERS §1г):
+    файл из TEXT_SCREENS изменен, в каждой паре строк «было, стало» отличается только русский текст, в паре нет
+    сравнения строк и слов ядра (CORE_LINE). Цифры, разметка и код входят в остаток и должны совпасть."""
+    patch = f.get("patch")
+    if f.get("status") != "modified" or f.get("previous_filename") or not isinstance(patch, str):
+        return False
+    if not TEXT_SCREEN.fullmatch(f.get("filename") or ""):
+        return False
+    pairs = _line_pairs(patch)
+    if not pairs or len(pairs) > MAX_TEXT_LINES:
+        return False
+    return all(RU_TEXT.sub("Т", was) == RU_TEXT.sub("Т", now) and not CORE_LINE.search(was)
+               and not CORE_LINE.search(now) for was, now in pairs)
 
 
 def static_asset_change(f: dict) -> bool:
@@ -528,7 +556,8 @@ class Gate:
         self.paths = sorted({p for f in files for p in (f.get("filename"), f.get("previous_filename")) if p})
         # пути, легкие по содержанию (статические ресурсы, REVIEW-TIERS §1б); у переименованного файла прежний путь не входит
         self._regular: dict[str, bool] = {}
-        cand = [f["filename"] for f in files if static_asset_change(f) or text_page_change(f)]
+        cand = [f["filename"] for f in files
+                if static_asset_change(f) or text_page_change(f) or screen_text_change(f)]
         self.light_paths = frozenset(cand) if len(cand) <= MAX_REGULAR_CHECKS and all(
             self.regular_file(n) for n in cand) else frozenset()
         # API отдает не больше 3000 файлов: если список короче числа файлов PR, часть путей не видна, уровень полный
@@ -597,7 +626,7 @@ class Gate:
             ", приемщики: " + ", ".join(sorted(set(raised))) if raised else "")]
         lifted = sorted(p for p in self.light_paths if path_floor(p) != "легкий")
         if lifted and self.files_complete:
-            info.append("легкий по содержанию (только статические ресурсы, §1б): %s" % ", ".join(lifted[:10])
+            info.append("легкий по содержанию (статические ресурсы §1б, страницы §1в, тексты экранов §1г): %s" % ", ".join(lifted[:10])
                         + (" и еще %d" % (len(lifted) - 10) if len(lifted) > 10 else ""))
         return level, info
 
@@ -763,7 +792,8 @@ class Gate:
                 return "%s: правка не видна в сравнении head или файл переименован, нужны обе роли" % p
             if path_floor(p) == "легкий":
                 continue
-            if not ((static_asset_change(f) or text_page_change(f) or test_only_change(f)) and self.regular_file(p)):
+            if not ((static_asset_change(f) or text_page_change(f) or screen_text_change(f)
+                     or test_only_change(f)) and self.regular_file(p)):
                 return "%s относится к полному уровню, нужны обе роли" % p
         return None
 

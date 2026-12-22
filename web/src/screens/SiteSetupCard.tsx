@@ -12,7 +12,7 @@ import { CopyForAi } from "./CopyForAi";
 import { CopyButton } from "./ProviderGuide";
 
 const POLL_MS = 5000;
-const WAIT_MS = 15000; // настройка идет сама: ждем клиента или обхода сервера
+const WAIT_MS = 15000; // ждем клиента (Яндекс еще не подключен) или обхода сервера (настройка идет сама)
 
 type Load = { status: "loading" } | { status: "failed" } | { status: "ready"; data: SiteSetup | null };
 
@@ -74,7 +74,7 @@ export function SiteSetupCard() {
   }, [load, yandexNow]);
 
   const data = view.status === "ready" ? view.data : null;
-  const pause = data?.busy ? POLL_MS : data?.status === "active" ? WAIT_MS : null;
+  const pause = data?.busy ? POLL_MS : data && (data.status === "active" || !data.yandex) ? WAIT_MS : null;
   useEffect(() => {
     if (pause === null) return;
     const timer = setInterval(() => document.visibilityState !== "hidden" && void load(), pause);

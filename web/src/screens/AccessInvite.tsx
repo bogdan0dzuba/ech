@@ -108,10 +108,12 @@ export default function AccessInvite() {
   const me = useMe();
   const domain = siteDomain(me.site?.url);
   if (!isOwner(me) || me.support || !domain) return null;
-  return <InviteCard key={`${me.client.id}|${domain}`} project={me.client.id} domain={domain} yandexNow={connectionMark(me)} />;
+  return <InviteCard key={`${me.client.id}|${domain}`} project={me.client.id} domain={domain} yandexNow={connectionMark(me)}
+    shown={["yandex", "google"].map((p) => me.connections?.some((c) => c.provider === p && c.status === "connected") === true).join("|")} />;
 }
 
-function InviteCard({ project, domain, yandexNow }: { project: string; domain: string; yandexNow: string }) {
+/** shown: что /api/me говорит о Яндексе и Google (подключены ли). */
+function InviteCard({ project, domain, yandexNow, shown }: { project: string; domain: string; yandexNow: string; shown: string }) {
   const api = useApi();
   const { refresh: refreshMe } = useSession();
   const [data, setData] = useState<AccessLink | null>(null);
@@ -128,6 +130,8 @@ function InviteCard({ project, domain, yandexNow }: { project: string; domain: s
   const working = useRef(false);
   const expiry = useRef<string | null>(null);
   const known = useRef<string | null>(null);
+  const shownNow = useRef(shown);
+  shownNow.current = shown;
   const telegram = useRef<AccessLink["telegram"]>(undefined);
   const card = useRef<HTMLElement>(null);
 
@@ -159,8 +163,10 @@ function InviteCard({ project, domain, yandexNow }: { project: string; domain: s
         }
         expiry.current = result.expires_at;
         // клиент подключил сервис, пока экран открыт: остальные строки «Подключений» берутся из me, перечитываем его
-        const connected = `${result.yandex === "connected"}|${result.google === "connected"}|${result.wordpress === "connected"}`;
-        if (known.current !== null && known.current !== connected) void refreshMe().catch(() => undefined);
+        const services = `${result.yandex === "connected"}|${result.google === "connected"}`;
+        const connected = `${services}|${result.wordpress === "connected"}`;
+        // первый ответ сверяем с me: клиент мог подтвердить доступ, пока экран загружался
+        if (known.current === null ? services !== shownNow.current : known.current !== connected) void refreshMe().catch(() => undefined);
         known.current = connected;
         // карточка «Telegram-канал» стоит на том же экране и сама не опрашивает сервер
         if (telegram.current !== undefined && telegram.current !== result.telegram) window.dispatchEvent(new Event(TELEGRAM_CHANGED));

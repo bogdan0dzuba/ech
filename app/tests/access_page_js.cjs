@@ -13,7 +13,7 @@ function setup(hash, {storage = {}, replies = [], agent = 'Mozilla/5.0', noStora
     replaceChildren() { this.children = []; }
   }
   const elements = Object.fromEntries(
-    ['notice', 'domain', 'cards', 'content', 'copy', 'inapp', 'done'].map(id => [id, new Element()])
+    ['notice', 'domain', 'cards', 'content', 'copy', 'inapp', 'done', 'wpoff'].map(id => [id, new Element()])
   );
   const document = {
     getElementById: id => elements[id],
@@ -259,7 +259,7 @@ const CREATE = 'Подключить и добавить сайт в Вебма�
   assert.equal(fine.elements.done.hidden, false);
   // Тильда: код появляется сам, когда настройка его подготовила; проверка по кнопке
   const code = (state, extra = {}) => ({...both, site:{wordpress:null, dns:null, code:{status:state, ...extra}}});
-  const given = {text:'<script>77</script>', steps:['Откройте проект в Тильде.', 'Вставьте код.']};
+  const given = {counter:true, text:'<script>77</script>', steps:['Откройте проект в Тильде.', 'Вставьте код.']};
   const tilda = setup('#secret', {replies: [code('preparing'), code('ready', given), {site:code('done').site}]});
   await settle();
   assert.match(last(tilda).children[1].textContent, /Готовим код/);
@@ -272,6 +272,14 @@ const CREATE = 'Подключить и добавить сайт в Вебма�
   assert.deepEqual(tilda.calls.at(-1), ['/access-link/site/check', {token:'secret'}]);
   assert.equal(last(tilda).children[1].textContent, 'Работает');
   assert.equal(tilda.elements.done.hidden, false);
+  // счетчик уже стоит, нужен только код Вебмастера: это не «Готово»
+  const tag = setup('#secret', {replies: [code('ready', {counter:false, replace:true, text:'<meta name="yandex-verification">', steps:given.steps})]});
+  await settle();
+  assert.equal(last(tag).children[0].textContent, 'Подтверждение сайта в Яндексе');
+  assert.match(last(tag).children[2].textContent, /Замените его/);
+  assert.equal(tag.elements.done.hidden, true);
+  assert.equal(tag.elements.wpoff.hidden, true);
+  assert.equal(site.elements.wpoff.hidden, false);
   // запись домена для блога
   const dns = setup('#secret', {replies: [{...both, site:{wordpress:null, code:null, dns:{status:'pending', host:'blog.example.org', checked:false,
     records:[{type:'CNAME', name:'blog.example.org', short:'blog', value:'x.b.echo-ai.tech'}]}}}]});

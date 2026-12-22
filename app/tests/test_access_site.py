@@ -10,6 +10,7 @@ import pytest
 from sqlalchemy import select, text, update
 from test_access_link import H, browser, change, cid, create, issue, phone, seen, staff, status  # noqa: F401
 from test_blog import dns  # noqa: F401
+from test_site_setup import UIN, begin, codes, go, with_counter, world  # noqa: F401
 from test_wp_authorize import wp  # noqa: F401
 from test_wp_credentials import PASSWORD, PLAIN, UUID, row, unlimit
 
@@ -249,6 +250,35 @@ def test_tilda_gets_the_code_only_when_the_setup_asks_for_it(web, owner, phone, 
     for needs in ([{"code": "site_closed"}], [{"code": "install_code", "reason": "tag_manager"}]):
         setup_state(db, owner, needs=needs)  # счетчик может стоять внутри тег-менеджера: второй не предлагаем
         assert code() is None
+
+
+def test_client_gets_only_what_is_missing(db, world):  # noqa: F811
+    """Настоящие проходы: счетчик на главной уже стоит, а кода Вебмастера нет. Это еще не «готово»."""
+    client, user = with_counter(db, world, engine="tilda")
+    begin(db, client, user)
+    go(db, client, world)
+    code = lambda: access_site.page_state(db, client)["code"]  # noqa: E731
+    both = code()
+    assert both["counter"] and "555001" in both["text"] and "yandex-verification" in both["text"]
+    world.html_ids = ["555001"]  # вставили только счетчик
+    go(db, client, world)
+    left = code()
+    assert (left["status"], left["counter"], left["replace"]) == ("ready", False, False)
+    assert left["text"] == '<meta name="yandex-verification" content="%s" />' % UIN
+    world.html_meta = True
+    go(db, client, world, 3)
+    assert code() == {"status": "done"}
+
+
+def test_old_verification_tag_has_to_be_replaced(db, world):  # noqa: F811
+    client, user = with_counter(db, world, engine="tilda")
+    world.html_ids, world.html_meta = ["555001"], "other"
+    world.hosts["https:client.example:443"] = "VERIFICATION_FAILED"
+    begin(db, client, user)
+    go(db, client, world, 2)
+    assert codes(db, client) == ["webmaster_other_code"]
+    got = access_site.page_state(db, client)["code"]
+    assert got["replace"] and not got["counter"] and "ym(" not in got["text"] and UIN in got["text"]
 
 
 def test_check_button_asks_for_a_pass(web, owner, phone, db, queue, monkeypatch):  # noqa: F811

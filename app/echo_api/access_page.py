@@ -61,9 +61,9 @@ a { color: #2358b8 }
 <div id="cards"></div>
 <p id="done" class="card status" hidden>Готово. Страницу можно закрыть, дальше все сделаем мы.</p>
 <button class="secondary" id="copy">Скопировать ссылку</button>
-<p class="muted">Отозвать доступ можно в любой момент: на сайте удалите пользователя «Echo AI», передав его записи
-другому, доступ к данным закройте в настройках аккаунта Яндекса или Google,
-а бота убрать из администраторов канала.
+<p class="muted">Отозвать доступ можно в любой момент в настройках аккаунта Яндекса или Google,
+а бота убрать из администраторов канала. <span id="wpoff" hidden>Доступ к сайту закроется, когда вы удалите на нем
+пользователя «Echo AI», его записи передайте другому.</span>
 <a href="https://echo-ai.tech/politika-konfidencialnosti/" target="_blank" rel="noopener noreferrer">Как мы
 обращаемся с данными</a></p>
 </section>
@@ -249,6 +249,7 @@ a { color: #2358b8 }
    };
    let open = 0, connected = 0;
    const {wordpress: wp, code, dns} = site;
+   by('wpoff').hidden = !wp;
    if (wp) {
      const item = card('Сайт на WordPress');
      if (wp.status === 'connected') { add(item, 'p', labels.connected, 'status'); connected += 1; }
@@ -269,7 +270,7 @@ a { color: #2358b8 }
      }
    }
    if (code) {
-     const item = card('Счетчик на сайте');
+     const item = card(code.status === 'ready' && !code.counter ? 'Подтверждение сайта в Яндексе' : 'Счетчик на сайте');
      if (code.status === 'done') { add(item, 'p', 'Работает', 'status'); connected += 1; }
      else if (code.status === 'preparing') {
        open += 1;
@@ -277,13 +278,16 @@ a { color: #2358b8 }
      }
      else {
        open += 1;
-       add(item, 'p', 'Вставьте этот код на сайт один раз или перешлите тому, кто ведет сайт:');
+       add(item, 'p', code.counter ? 'Вставьте этот код на сайт один раз или перешлите тому, кто ведет сайт:'
+         : 'Осталось подтвердить сайт в Яндекс Вебмастере. Вставьте эту строку или перешлите тому, кто ведет сайт:');
+       if (code.replace) add(item, 'p', 'На сайте стоит прежний код (yandex-verification). Замените его.');
        add(item, 'code', code.text);
        copyButton(item, 'Скопировать код', code.text);
        const steps = add(item, 'ol', '');
        code.steps.forEach(text => add(steps, 'li', text));
        copyButton(item, 'Скопировать задание с кодом', 'Поставить код на сайт ' + last.domain + '.\\n\\n' + code.text +
          '\\n\\n' + code.steps.map((text, i) => (i + 1) + '. ' + text).join('\\n') +
+         (code.replace ? '\\n\\nПрежний код yandex-verification заменить этим.' : '') +
          '\\n\\nДругие счетчики и настройки сайта не менять.');
        add(item, 'button', 'Код вставлен, проверить').onclick = siteCheck;
      }

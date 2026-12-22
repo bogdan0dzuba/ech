@@ -85,22 +85,24 @@ def _wordpress(db, client_id, data) -> dict | None:
 
 
 def _code(data) -> dict | None:
-    """Код для вставки. Только когда настройка сайта сама просит его поставить: иначе счетчиков стало бы два."""
+    """Код для вставки. Только то, чего ждет настройка сайта: второй счетчик рядом с работающим не предлагаем, а
+    работающий счетчик без кода подтверждения Вебмастера это еще не «готово»."""
     steps = CODE_STEPS.get(data["channel"])
     if steps is None or data["status"] == "off":
         return None
-    if data["steps"]["code"]:
-        return {"status": "done"}
-    if data["status"] != "active" or not data["yandex"]:
-        return None
-    if not data["needs"]:
-        return {"status": "preparing"}
-    values = data["values"]
-    text = "\n".join(v for v in (None if data["steps"]["webmaster"] else values["verification_tag"],
-                                 values["counter_code"]) if v)
-    if not text or not any(n["code"] == "install_code" and not n.get("reason") for n in data["needs"]):
-        return None
-    return {"status": "ready", "text": text, "steps": list(steps)}
+    if data["status"] == "active" and data["yandex"]:
+        asked = [n.get("reason") for n in data["needs"] if n["code"] == "install_code"]
+        other = any(n["code"] == "webmaster_other_code" for n in data["needs"])  # на главной прежний код, нужен новый
+        values, done = data["values"], data["steps"]
+        tag = values["verification_tag"] if (None in asked or other) and not done["webmaster"] else None
+        # not_determined: счетчик может стоять в тег-менеджере
+        counter = values["counter_code"] if asked and not any(asked) and not done["code"] else None
+        if tag or counter:
+            return {"status": "ready", "text": "\n".join(v for v in (tag, counter) if v), "steps": list(steps),
+                    "counter": bool(counter), "replace": other}
+        if not data["needs"] and not done["code"]:
+            return {"status": "preparing"}
+    return {"status": "done"} if data["steps"]["code"] else None
 
 
 def _dns(db, client_id, data) -> dict | None:

@@ -1,4 +1,5 @@
 """Редактор и доработка статьи (Issue #625): сообщения, строгий разбор ответа, механическая проверка фактов. Без сети."""
+import dataclasses
 import json
 import re
 import unittest
@@ -170,6 +171,12 @@ class Revision(unittest.TestCase):
             self.assertIn(text, msgs[1]["content"])
         self.assertNotIn("число 60", msgs[1]["content"])  # замечания уровня review решает редактор, а не автор
         self.assertEqual(ga.parse_answer(ae.article_view(article()))[0], TITLE)
+
+    def test_author_is_told_to_shorten_long_query(self):
+        limit = self.CFG["title"]["max"]
+        for query, told in (("з" * limit, False), ("з" * (limit + 1), True)):
+            text = ga.messages_for(BRIEF, dataclasses.replace(TOPIC, query=query), self.CFG)[1]["content"]
+            self.assertEqual("Запрос длиннее заголовка" in text, told)
 
     def test_sample_name_is_not_a_claim_about_client(self):
         """Имя для примеров из задания автору: число рядом с ним остается замечанием редактору, а не ошибкой."""

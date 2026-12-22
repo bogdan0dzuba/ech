@@ -1214,8 +1214,13 @@ def check_article(doc: Doc, c: Client, cfg: dict, today: dt.date, others: list, 
         if q:
             qs = stems(t for t in tokens(q) if t not in STOP_WORDS)
             head = stems(tokens(title))[: len(qs) + 3]
-            if qs and not all(s in head for s in qs):
-                err("title-key", f"ключ «{q}» должен стоять в начале title (первые {len(qs) + 3} слов)")
+            if len(q) <= cfg["title"]["max"]:
+                if qs and not all(s in head for s in qs):
+                    err("title-key", f"ключ «{q}» должен стоять в начале title (первые {len(qs) + 3} слов)")
+            elif qs and (qs[0] not in head or 3 * sum(s in head for s in qs) < 2 * len(qs)):
+                # ключ целиком в title не помещается: иначе title и title-key требуют несовместимого
+                err("title-key", f"ключ «{q}» длиннее title: сократите его, в начале title (первые {len(qs) + 3} слов) "
+                    "нужно не меньше двух третей значимых слов ключа, включая первое")
     if re.search(r"[<>]", title + meta.get("description", "")):
         err("title", "в title и description не должно быть знаков < и > (заголовок уходит на площадку как есть, импорт такой файл отклонит)")
     if "description" not in meta or not meta["description"]:

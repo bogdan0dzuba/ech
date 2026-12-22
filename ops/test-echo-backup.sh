@@ -10,7 +10,8 @@ age-keygen -o "$T/key" 2>/dev/null
 rec=$(age-keygen -y "$T/key")
 printf 'BACKUP_AGE_RECIPIENT=%s\nBACKUP_REMOTE=%s\n' "$rec" "$T/remote" > "$T/backup.env"; chmod 600 "$T/backup.env"
 sed -e "s#^CONF=.*#CONF=$T/backup.env#" -e "s#^DIR=.*#DIR=$T/dir#" -e "s#^CLIENTS_ROOT=.*#CLIENTS_ROOT=$T/clients#" -e "s#^SECRET_DIR=.*#SECRET_DIR=$T/etc#" \
-    -e "s#install -d -m 0750 -o echo -g echo#install -d -m 0750#" "$here/echo-backup" > "$T/eb"
+    -e "s#^PRUNE_KEEP=7 .*#PRUNE_KEEP=2#" -e "s#install -d -m 0750 -o echo -g echo#install -d -m 0750#" "$here/echo-backup" > "$T/eb"
+grep -qx 'PRUNE_KEEP=2' "$T/eb" || { echo "ПРОВАЛ: предел PRUNE_KEEP не подменен"; exit 1; }   # разделы 1-6 проверяют удаление старых комплектов на малом их числе; боевой предел в разделе 7
 chmod +x "$T/eb"
 fail() { echo "ПРОВАЛ: $*" >&2; exit 1; }
 pgq() { runuser -u postgres -- psql -X -qAt -d postgres -c "$1"; }
@@ -508,5 +509,81 @@ setn=$(sed -n 's/.* set=\([0-9TZ]*\) .*/\1/p' "$T/dir6/last-ok")
 [[ "$(cd "$T/dir6" && printf '%s\n' set-2*.manifest | grep -vc '^set-20261399')" == 3 && -e "$T/remote6/sets/set-$setn.manifest" ]] \
   || fail "A5-06: после успешного запуска локальные комплекты не прорежены до предела или манифест не в хранилище: $(cd "$T/dir6" && printf '%s ' set-*)"
 no_leftovers "после возвращения хранилища"
+# 7. Аудит A5-05 (Issue #631): сдвинутые часы не удаляют последние комплекты; минимум PRUNE_KEEP=7 остается при любом возрасте
+mkdir -p "$T/dir7" "$T/remote7/sets" "$T/remote7/db" "$T/remote7/files" "$T/bin7"
+printf 'BACKUP_AGE_RECIPIENT=%s\nBACKUP_REMOTE=%s\nBACKUP_S3_ENDPOINT=https://s3.test.invalid\n' "$rec" "$T/remote7" > "$T/backup7.env"; chmod 600 "$T/backup7.env"
+cat > "$T/bin7/date" <<SHIM
+#!/bin/bash
+# часы сервера сдвинуты на число секунд из файла; разбор даты (-d) не меняется
+for a in "\$@"; do [[ "\$a" == -d ]] && exec /usr/bin/date "\$@"; done
+exec /usr/bin/date -d "@\$(( \$(/usr/bin/date +%s) + \$(cat "$T/shift7") ))" "\$@"
+SHIM
+cat > "$T/bin7/curl" <<SHIM
+#!/bin/bash
+# хранилище: верное время в заголовке Date; пустой ответ, если есть noclock7
+[[ -e "$T/noclock7" ]] && { echo "нет связи" >&2; exit 7; }
+printf 'HTTP/1.1 403 Forbidden\r\nDate: %s\r\nServer: test\r\n\r\n' "\$(LC_ALL=C /usr/bin/date -u '+%a, %d %b %Y %H:%M:%S GMT')"
+SHIM
+cat > "$T/bin7/rclone" <<SHIM
+#!/bin/bash
+[[ -e "$T/nolist7" && "\$1" == lsf && "\$*" == */sets* ]] && { echo "список не отдан" >&2; exit 1; }
+exec /usr/bin/rclone "\$@"
+SHIM
+chmod 755 "$T/bin7" "$T/bin7"/*
+sed -e "s#^CONF=.*#CONF=$T/backup7.env#" -e "s#^DIR=.*#DIR=$T/dir7#" -e "s#^LIVE_DB=.*#LIVE_DB=\"$L\"#" -e "s#^CURL=.*#CURL=$T/bin7/curl#" -e "s#^PRUNE_KEEP=2\$#PRUNE_KEEP=7#" \
+    -e "s#^export LC_ALL=C PATH=.*#export LC_ALL=C PATH=$T/bin7:/usr/sbin:/usr/bin:/sbin:/bin#" "$T/eb" > "$T/eb7"; chmod +x "$T/eb7"
+eb7() { sleep 1.1; "$T/eb7" "$@" 2>"$T/err7"; }
+day() { date -u -d "$1" +%Y%m%d; }
+seed7() { local d; for d in "$@"; do : > "$T/remote7/sets/set-${d}T020000Z.manifest"; : > "$T/remote7/sets/set-${d}T020000Z.manifest.sha256"; : > "$T/remote7/db/db-${d}T020000Z.dump.age"; : > "$T/remote7/files/files-${d}T020000Z.tar.age"; done; }
+snap7() { (cd "$T/remote7" && find . -type f | sort); }
+whole7() { local d; for d in "$@"; do [[ -e "$T/remote7/sets/set-${d}T020000Z.manifest" && -e "$T/remote7/db/db-${d}T020000Z.dump.age" && -e "$T/remote7/files/files-${d}T020000Z.tar.age" ]] || fail "A5-05: комплект $d удален или разобран"; done; }
+gone7() { local d; for d in "$@"; do [[ ! -e "$T/remote7/sets/set-${d}T020000Z.manifest" && ! -e "$T/remote7/db/db-${d}T020000Z.dump.age" && ! -e "$T/remote7/files/files-${d}T020000Z.tar.age" ]] || fail "A5-05: комплект $d не удален"; done; }
+reset7() { rm -rf "$T/remote7" "$T/dir7"; mkdir -p "$T/remote7/sets" "$T/remote7/db" "$T/remote7/files" "$T/dir7"; rm -f "$T/noclock7" "$T/nolist7"; echo 0 > "$T/shift7"; }
+daily=(); for i in 1 2 3 4 5 6 7 8 9 10; do daily+=("$(day "-$i days")"); done
+# 7а. часы сверены и ушли вперед на 60 суток или назад на 40: копия не делается, ни в хранилище, ни на диске ничего не удалено
+for sh7 in 5184000 -3456000; do
+  reset7; seed7 "${daily[@]}"; eb7 run || { cat "$T/err7" >&2; fail "A5-05: run при верных часах"; }
+  touch "$T/dir7/db-20260105T020000Z.dump.age"; snap7 > "$T/before7"; ls "$T/dir7" > "$T/before7l"; echo "$sh7" > "$T/shift7"
+  eb7 run && fail "A5-05: копия сделана при часах, сдвинутых на $sh7 с" || true
+  grep -q 'часы сервера расходятся с хранилищем' "$T/err7" || { cat "$T/err7" >&2; fail "A5-05: нет сообщения о сдвиге часов"; }
+  snap7 | cmp -s - "$T/before7" || fail "A5-05: хранилище изменено при сдвиге часов $sh7"
+  ls "$T/dir7" | cmp -s - "$T/before7l" || fail "A5-05: локальные копии изменены при сдвиге часов $sh7"
+done
+# 7б. время хранилища не получено, часы ушли вперед: запуск идет, прореживание пропущено (разрыв между новой и прежними метками)
+reset7; seed7 "${daily[@]}"; touch "$T/noclock7"; echo 5184000 > "$T/shift7"
+eb7 run || { cat "$T/err7" >&2; fail "A5-05: run без времени хранилища"; }
+grep -q 'прореживание пропущено' "$T/err7" || fail "A5-05: прореживание не пропущено при неизвестном времени"
+whole7 "${daily[@]}"
+# второй и дальнейшие запуски с теми же часами: разрыв остается среди последних семи, прежние комплекты целы
+for i in 1 2 3; do eb7 run || fail "A5-05: повторный run $i при неизвестном времени"; done
+whole7 "${daily[@]}"
+# часы исправлены: метки из будущего названы и не удаляются, прежние комплекты целы
+echo 0 > "$T/shift7"; rm -f "$T/noclock7"; eb7 run || { cat "$T/err7" >&2; fail "A5-05: run после исправления часов"; }
+grep -q 'комплектов с меткой из будущего: 4' "$T/err7" || { cat "$T/err7" >&2; fail "A5-05: метки из будущего не названы"; }
+whole7 "${daily[@]}"
+[[ "$("$T/eb7" sets 2>/dev/null | grep -c 'из будущего$')" == 4 && "$("$T/eb7" sets 2>/dev/null | grep -vc 'из будущего$')" == 11 ]] || fail "A5-05: команда sets: $("$T/eb7" sets 2>&1 | tr '\n' ' ')"
+# 7в. минимум: часы верны, но копий давно не было. Новая копия и шесть прежних остаются при любом возрасте, более старые удаляются
+reset7; old=(); for i in 100 101 102 103 104 105 106 107; do old+=("$(day "-$i days")"); done; seed7 "${old[@]}"
+eb7 run || { cat "$T/err7" >&2; fail "A5-05: run после долгого простоя"; }
+whole7 "${old[@]:0:6}"; gone7 "${old[@]:6}"
+# 7г. обычный режим не изменился: старше 14 суток остаются только воскресенья, старше 56 суток ничего
+reset7; seed7 "${daily[@]}"; sun=$(day 'last sunday -3 weeks'); sat=$(day "$sun -1 day"); seed7 "$sun" "$sat" "$(day '-60 days')"
+eb7 run || fail "A5-05: обычный run"
+whole7 "${daily[@]}" "$sun"; gone7 "$sat" "$(day '-60 days')"
+# 7д. список комплектов не получен: ничего не удаляется (ошибка чтения это не «комплектов нет»), команда sets отвечает ошибкой
+reset7; seed7 "${daily[@]}" "$(day '-60 days')"; touch "$T/nolist7"
+eb7 run || fail "A5-05: run без списка комплектов"
+grep -q 'список комплектов хранилища не получен' "$T/err7" || fail "A5-05: нет предупреждения о списке комплектов"
+whole7 "${daily[@]}" "$(day '-60 days')"
+eb7 sets && fail "A5-05: sets при ошибке списка вернул успех" || true
+rm -f "$T/nolist7"; rm -rf "$T/remote7/sets"; [[ -z "$("$T/eb7" sets 2>/dev/null)" ]] || fail "A5-05: sets пустого хранилища не пуст"
+# 7е. Аудит A5-04: пока восстановление сервера не закончено, копия пустой базы не делается; после переключения баз делается
+reset7; seed7 "${daily[@]}"; snap7 > "$T/before7"
+printf 'set=20260101T020000Z\nrestored=1\n' > "$T/etc/restore-pending"
+eb7 run && fail "A5-04: копия сделана во время восстановления сервера" || true
+grep -q 'идет восстановление сервера из копии' "$T/err7" || fail "A5-04: нет сообщения о незаконченном восстановлении"
+snap7 | cmp -s - "$T/before7" || fail "A5-04: хранилище изменено во время восстановления"
+echo 'switched=1' >> "$T/etc/restore-pending"; eb7 run || { cat "$T/err7" >&2; fail "A5-04: копия после переключения баз"; }
+rm -f "$T/etc/restore-pending"
 drop_test_dbs
 echo "echo-backup: все проверки прошли"

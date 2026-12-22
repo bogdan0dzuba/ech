@@ -5,7 +5,8 @@
 записывается, значения токенов и ключей не печатаются, только счетчики по видам.
 Копия базы без ключа бесполезна (клиенты подключают Яндекс заново), поэтому проверка восстановления на боевых данных
 должна расшифровать реальные значения (токены Яндекса, ключи ИИ, токен бота, контакты заявок аудита,
-пароли приложений WordPress, пароли входа по решению 900) тем же ключом, что стоит на сервере.
+пароли приложений WordPress, пароли входа по решению 900, секреты второго фактора админов) тем же ключом, что стоит на
+сервере. Новое поле *_enc в моделях обязано попасть и сюда, и в rewrap: сторож app/tests/test_enc_coverage.py.
 Коды выхода: 0 все прочитано и данные были; 1 есть нечитаемые поля (ключ не тот); 2 ключа нет или он неверной формы
 (проверяется до чтения базы, пустая база не скрывает неверный ключ); 3 нет данных для проверки: в базе нет зашифрованных
 значений ИЛИ сама проверка не удалась (нет подключения, схема копии не совпадает с кодом релиза): печатается только имя
@@ -24,6 +25,7 @@ from echo_api.models import (
     PlatformSecret,
     RepoAccess,
     UserPassword,
+    UserTotp,
     VkChannelAccess,
     WpCredential,
 )
@@ -34,7 +36,8 @@ def check(db) -> dict:
     """Счетчики {вид: (проверено, нечитаемо)}. KeyUnavailable поднимается наружу."""
     db.execute(text("SET TRANSACTION READ ONLY"))
     out = {"yandex": [0, 0], "google": [0, 0], "ai_gateway": [0, 0], "telegram_notify": [0, 0], "audit_contact": [0, 0],
-           "wordpress": [0, 0], "repo_token": [0, 0], "password": [0, 0], "vk_group": [0, 0]}
+           "wordpress": [0, 0], "repo_token": [0, 0], "password": [0, 0], "vk_group": [0, 0],
+           "totp": [0, 0]}
 
     def probe(kind, blob, client, provider, field):
         out[kind][0] += 1
@@ -65,6 +68,10 @@ def check(db) -> dict:
         probe("vk_group", row.token_enc, row.client_id, vk_access.PROVIDER, vk_access._field(row.group_id))
     for row in db.scalars(select(UserPassword)):  # пароли входа (решение 900): строка argon2id под ключом
         probe("password", row.hash_enc, row.user_id, "password", "hash")
+    for row in db.scalars(select(UserTotp)):  # второй фактор админов (Issue #64, аудит A3-06)
+        for blob in (row.secret_enc, row.pending_enc):
+            if blob is not None:
+                probe("totp", blob, row.user_id, "totp", "secret")
     for row in db.scalars(select(PlatformSecret)):
         if row.kind == ai_keys.KIND:
             probe("ai_gateway", row.key_enc, ai_keys.AAD_CLIENT, ai_keys.KIND, ai_keys._field(row.id, row.base_url))

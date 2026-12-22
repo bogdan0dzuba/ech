@@ -178,6 +178,7 @@ rmdir "$ETC/api.env"
 
 # 8. status (Issue 1022): число номеров ECHO_GH_GUARDED_* и ECHO_GH_PROTECTED_REPO_IDS в api.env, без самих номеров
 eval "$(sed -n '/^paid_access_mode() {/,/^}/p' "$here/echo-ctl")"
+eval "$(sed -n '/^# BEGIN PUBLIC_SWITCHES$/,/^switch_value_ok() /p' "$here/echo-ctl")"   # перечень выключателей: status обходит его
 STATUS=$(sed -n '/^    echo "== несекретные настройки/,/^    echo "== копии"/p' "$here/echo-ctl" | sed '$d')
 grep -q 'ECHO_GH_GUARDED_REPO_IDS' <<< "$STATUS" || fail "в status нет ECHO_GH_GUARDED_REPO_IDS (или раздел изменился)"
 status() { ( eval "$STATUS" ) 2>&1; }

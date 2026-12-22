@@ -6,7 +6,7 @@ import { beginConnect } from "../auth/login";
 import { useMe, useSession } from "../auth/session";
 import { CONNECTIONS_PATH } from "../connectReturn";
 import { isOwner } from "../roles";
-import { badge, codeSteps, common, consentStale, developerTask, INSTALL_REPO, missingConsent, needText, connectionMark, onSetupChanged, opView, pluginSteps, setupChanged, setupErrorText, snippet, startActions, STEPS } from "../siteSetup";
+import { badge, codeSteps, common, consentStale, developerTask, INSTALL_REPO, missingConsent, needText, connectionMark, onSetupChanged, opView, pluginSteps, setupChanged, setupErrorText, snippet, startActions, STEPS, WORDS } from "../siteSetup";
 import { Badge, Banner, fmtDate, toast } from "../ui/kit";
 import { CopyForAi } from "./CopyForAi";
 import { CopyButton } from "./ProviderGuide";
@@ -176,6 +176,16 @@ export function SiteSetupCard() {
           </li>
         ))}
       </ol>
+      <details>
+        <summary className="small">Что значат эти слова</summary>
+        <ul className="small" style={{ margin: "8px 0 0", paddingLeft: 18 }}>
+          {WORDS.map(([word, text]) => (
+            <li key={word}>
+              <b>{word}</b>: {text}.
+            </li>
+          ))}
+        </ul>
+      </details>
       {data.held ? (
         <Banner kind="info">Обслуживание сайта остановлено, поэтому сейчас мы ничего на нем не меняем.</Banner>
       ) : data.status === "off" ? (

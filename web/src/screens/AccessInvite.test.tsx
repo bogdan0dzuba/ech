@@ -1,13 +1,13 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
-import AccessInvite, { invitationMessage, siteDomain, stateText } from "./AccessInvite";
+import AccessInvite, { invitationMessage, senderLine, siteDomain, stateText } from "./AccessInvite";
 import { onSetupChanged, setupChanged } from "../siteSetup";
 import { setActiveProject } from "../api/project";
 import { ApiRequestError } from "../api/types";
 
 const mocks = vi.hoisted(() => ({
-  me: { client: { id: "p1" }, site: { url: "https://www.example.com/path" }, membership_role: "owner", support: null as null | object },
+  me: { client: { id: "p1" }, platform_role: "admin", user: { id: "u1", display_name: "Дарья", yandex_login: "darya-k", email: null, yandex_linked: true }, site: { url: "https://www.example.com/path" }, membership_role: "owner", support: null as null | object },
   refresh: vi.fn().mockResolvedValue(undefined),
   api: {
     getAccessLink: vi.fn(),
@@ -42,7 +42,16 @@ describe("«Запросить доступы» (Issue #1206)", () => {
     expect(siteDomain("https://www.example.com/path")).toBe("www.example.com");
     expect(siteDomain("javascript:alert(1)")).toBeNull();
     expect(siteDomain("https://user@example.com")).toBeNull();
-    expect(invitationMessage("example.com", issued.url)).toContain(issued.url);
+    expect(invitationMessage("Это Дарья из Echo AI.", "example.com", issued.url)).toContain(issued.url);
+  });
+
+  it("сообщение называет отправителя: имя, а не логин или начало почты", () => {
+    const user = mocks.me.user;
+    expect(senderLine({ user, platform_role: "admin" })).toBe("Это Дарья из Echo AI.");
+    for (const other of [{ display_name: "darya-k" }, { display_name: "d.k", email: "d.k@example.com" }, { display_name: "d@example.com" }, { display_name: " " }])
+      expect(senderLine({ user: { ...user, ...other }, platform_role: "super_admin" })).toBe("Пишет команда Echo AI.");
+    expect(senderLine({ user, platform_role: "client" })).toBe("Это Дарья. Сайтом займется сервис Echo AI."); // клиент не сотрудник
+    expect(senderLine({ user: { ...user, display_name: "darya-k" }, platform_role: "client" })).not.toMatch(/darya-k|команда/);
   });
 
   it("одна кнопка выдает ссылку, сообщение и QR; отзыв с подтверждением", async () => {
@@ -53,7 +62,9 @@ describe("«Запросить доступы» (Issue #1206)", () => {
     fireEvent.click(screen.getByText("Показать QR-код"));
     expect(screen.getByRole("img", { name: "QR-код приглашения" }).tagName.toLowerCase()).toBe("svg");
     fireEvent.click(screen.getByText("Текст сообщения"));
-    expect(screen.getByLabelText("Сообщение клиенту")).toHaveProperty("value", expect.stringContaining(issued.url));
+    const message = (screen.getByLabelText("Сообщение клиенту") as HTMLTextAreaElement).value;
+    expect(message).toContain(issued.url);
+    expect(message).toMatch(/^Здравствуйте! Это Дарья из Echo AI\. /);
     fireEvent.click(screen.getByText("Отозвать ссылку"));
     expect(mocks.api.revokeAccessLink).not.toHaveBeenCalled();
     fireEvent.click(screen.getByText("Да, отозвать"));

@@ -35,7 +35,9 @@ a.button {
   display: block; text-align: center; text-decoration: none; font-weight: 600; min-height: 48px; border-radius: 10px;
   padding: 12px 16px; background: #edf1f7; color: #253c60
 }
-ol { margin: 8px 0; padding-left: 22px }
+ol, ul { margin: 8px 0; padding-left: 22px }
+summary { cursor: pointer; padding: 12px 0; min-height: 48px; color: #2358b8; font-weight: 600 }
+summary:focus-visible { outline: 3px solid #e19b22; outline-offset: 2px }
 li { margin-bottom: 14px }
 code {
   display: block; padding: 10px; border-radius: 8px; background: #f3f5f8; overflow-wrap: anywhere; user-select: all
@@ -59,7 +61,7 @@ a { color: #2358b8 }
 <p id="inapp" class="card" hidden>Вы открыли ссылку внутри приложения. Google там не дает войти: откройте страницу в
 обычном браузере или скопируйте ссылку.</p>
 <div id="cards"></div>
-<p id="done" class="card status" hidden>Готово. Страницу можно закрыть, дальше все сделаем мы.</p>
+<p id="done" class="card status" hidden></p>
 <button class="secondary" id="copy">Скопировать ссылку</button>
 <p class="muted">Отозвать доступ можно в любой момент в настройках аккаунта Яндекса или Google,
 а бота убрать из администраторов канала. <span id="wpoff" hidden>Доступ к сайту закроется, когда вы удалите на нем
@@ -83,9 +85,11 @@ a { color: #2358b8 }
    /; wv|Telegram|Instagram|FBAN|FBAV/.test(navigator.userAgent));
  const notice = message => { by('notice').textContent = message; by('notice').hidden = !message; };
  const services = {
-   yandex: {name:'Яндекс', host:'oauth.yandex.ru', about:'Метрика и Вебмастер: посещения сайта и место в поиске.'},
-   google: {name:'Google', host:'accounts.google.com', about:'Search Console и Analytics, только чтение. ' +
-     'Если сайта в Google нет, пропустите этот шаг.'}
+   yandex: {name:'Яндекс', host:'oauth.yandex.ru', about:'Метрика считает, сколько людей зашло на ' +
+     'сайт. Вебмастер показывает, как сайт виден в поиске Яндекса.'},
+   google: {name:'Google', host:'accounts.google.com', about:'Search Console показывает, как сайт виден в ' +
+     'поиске Google, Analytics считает посещения. Мы только читаем. Если сайта там нет или вы о них не слышали, ' +
+     'пропустите этот шаг.'}
  };
  const labels = {connected:'Подключено', skipped:'Пропущено', failed:'Не подключилось',
    missing:'В этом аккаунте сайта нет'};
@@ -120,6 +124,14 @@ a { color: #2358b8 }
    parent.append(item);
    return item;
  }
+ const unfolded = new Set(); // после проверки карточки рисуются заново: раскрытое остается раскрытым
+ const fold = (parent, title) => {
+   const item = add(parent, 'details', '');
+   item.open = unfolded.has(title);
+   item.ontoggle = () => unfolded[item.open ? 'add' : 'delete'](title);
+   add(item, 'summary', title);
+   return item;
+ };
  const connect = (id, create) => run(async () => {
    try { sessionStorage.setItem(key, token); } catch (_) { throw new Error('storage'); }
    const result = await request('start', {token, provider:id, create, counter: create && counter});
@@ -217,10 +229,12 @@ a { color: #2358b8 }
  }
  // Сайт: WordPress подключает плагин с кнопкой «Разрешить», остальным готовый код и запись домена (access_site)
  let siteTimer = 0;
- const copyButton = (parent, label, text) => add(parent, 'button', label, 'secondary').onclick = () => run(async () => {
-   try { await navigator.clipboard.writeText(text); notice('Скопировано.'); }
-   catch (_) { notice('Выделите текст и скопируйте вручную.'); }
- });
+ // box: где тот же текст лежит свернутым, если браузер не дал скопировать
+ const copyButton = (parent, label, text, box = () => null) => add(parent, 'button', label, 'secondary').onclick =
+   () => run(async () => {
+     try { await navigator.clipboard.writeText(text); notice('Скопировано.'); }
+     catch (_) { if (box()) box().open = true; notice('Выделите текст и скопируйте вручную.'); }
+   });
  const siteCheck = () => run(async () => {
    show({...last, ...await request('site/check', {token})});
    const s = last.site || {};
@@ -242,12 +256,15 @@ a { color: #2358b8 }
    history.replaceState(null, '', location.pathname);
    location.assign(url.href);
  });
+ const techWork = 'Это делает тот, кто ведет сайт. Если это не вы, перешлите ему задание или напишите тому, ' +
+   'кто прислал ссылку: он видит то же у себя и поможет.';
  function siteCards(cards, site) {
    const card = title => {
      const item = document.createElement('section'); item.className = 'card';
      cards.append(item); add(item, 'h2', title); return item;
    };
    let open = 0, connected = 0;
+   const later = []; // работа того, кто ведет сайт: доступов от человека она не требует
    const {wordpress: wp, code, dns} = site;
    by('wpoff').hidden = !wp;
    if (wp) {
@@ -272,45 +289,53 @@ a { color: #2358b8 }
    if (code) {
      const item = card(code.status === 'ready' && !code.counter ? 'Подтверждение сайта в Яндексе' : 'Счетчик на сайте');
      if (code.status === 'done') { add(item, 'p', 'Работает', 'status'); connected += 1; }
-     else if (code.status === 'preparing') {
-       open += 1;
-       add(item, 'p', 'Готовим код для сайта. Он появится здесь через минуту или две, не закрывайте страницу.');
-     }
      else {
-       open += 1;
-       add(item, 'p', code.counter ? 'Вставьте этот код на сайт один раз или перешлите тому, кто ведет сайт:'
-         : 'Осталось подтвердить сайт в Яндекс Вебмастере. Вставьте эту строку или перешлите тому, кто ведет сайт:');
-       if (code.replace) add(item, 'p', 'На сайте стоит прежний код (yandex-verification). Замените его.');
-       add(item, 'code', code.text);
-       copyButton(item, 'Скопировать код', code.text);
-       const steps = add(item, 'ol', '');
-       code.steps.forEach(text => add(steps, 'li', text));
-       copyButton(item, 'Скопировать задание с кодом', 'Поставить код на сайт ' + last.domain + '.\\n\\n' + code.text +
-         '\\n\\n' + code.steps.map((text, i) => (i + 1) + '. ' + text).join('\\n') +
-         (code.replace ? '\\n\\nПрежний код yandex-verification заменить этим.' : '') +
-         '\\n\\nДругие счетчики и настройки сайта не менять.');
-       add(item, 'button', 'Код вставлен, проверить').onclick = siteCheck;
+       later.push('поставить код на сайт');
+       add(item, 'p', code.status === 'ready' && !code.counter
+         ? 'Яндекс просит подтвердить, что сайт ваш: для этого на сайт ставят одну невидимую строку.'
+         : 'Чтобы посещения считались, на сайт ставят небольшой код. Посетители его не видят.');
+       if (code.status === 'preparing') add(item, 'p', 'Готовим код, он появится здесь через минуту или две.');
+       else {
+         add(item, 'p', techWork);
+         copyButton(item, 'Скопировать задание с кодом', 'Поставить код на сайт ' + last.domain + '.\\n\\n' +
+           code.text + '\\n\\n' + code.steps.map((text, i) => (i + 1) + '. ' + text).join('\\n') +
+           (code.replace ? '\\n\\nПрежний код yandex-verification заменить этим.' : '') +
+           '\\n\\nДругие счетчики и настройки сайта не менять.', () => own);
+         const own = fold(item, 'Поставить код самому');
+         if (code.replace) add(own, 'p', 'На сайте стоит прежний код (yandex-verification). Замените его.');
+         add(own, 'code', code.text);
+         copyButton(own, 'Скопировать код', code.text);
+         const steps = add(own, 'ol', '');
+         code.steps.forEach(text => add(steps, 'li', text));
+         add(own, 'button', 'Код вставлен, проверить').onclick = siteCheck;
+       }
      }
    }
    if (dns) {
      const item = card('Адрес для статей');
      if (dns.status === 'done') { add(item, 'p', 'Подключено: ' + dns.host, 'status'); connected += 1; }
      else {
-       open += 1;
-       add(item, 'p', 'Статьи будут выходить по адресу ' + dns.host + '. Добавьте запись там, где управляют доменом ' +
-         last.domain + '. Сайт и почту она не меняет.');
+       later.push('добавить запись домена');
+       add(item, 'p', 'Статьи будут выходить по адресу ' + dns.host + ', это отдельный адрес внутри вашего домена. ' +
+         'Чтобы он открылся, там, где управляют доменом ' + last.domain + ', нужна новая запись. Сайт и почту она ' +
+         'не меняет.');
+       add(item, 'p', techWork);
+       copyButton(item, 'Скопировать задание с записью', 'Добавить запись домена для ' + dns.host + ', другие записи ' +
+         'не менять.\\n\\n' + dns.records.map(r => 'Тип: ' + r.type + '\\nИмя: ' + r.short + ' (полное ' + r.name +
+         ')\\nЗначение: ' + r.value).join('\\n\\n'), () => own);
+       const own = fold(item, 'Добавить запись самому');
        dns.records.forEach(record => {
-         const list = add(item, 'ol', '');
+         const list = add(own, 'ol', '');
          add(list, 'li', 'Тип записи: ' + record.type);
          const name = add(list, 'li', 'Имя (если панель просит полное, ' + record.name + '):');
          add(name, 'code', record.short);
          const value = add(list, 'li', 'Значение:'); add(value, 'code', record.value);
          copyButton(value, 'Скопировать значение', record.value);
        });
-       add(item, 'button', 'Запись добавлена, проверить').onclick = siteCheck;
+       add(own, 'button', 'Запись добавлена, проверить').onclick = siteCheck;
      }
    }
-   return {open, connected};
+   return {open, connected, later};
  }
  // код появляется после первого прохода настройки, его установку сервер замечает сам: перечитываем, пока ждем
  const sitePoll = () => {
@@ -332,7 +357,7 @@ a { color: #2358b8 }
    by('domain').textContent = data.domain;
    counter = data.counter_offered === true;
    const cards = by('cards'); cards.replaceChildren();
-   let open = 0, connected = 0;
+   let open = 0, connected = 0, later = [];
    for (const [id, service] of Object.entries(services)) {
      if (id === 'google' && !data.google_available) continue;
      const {status, reason} = data[id];
@@ -350,15 +375,27 @@ a { color: #2358b8 }
        add(card, 'p', service.about);
        if (id === 'yandex') {
          add(card, 'p', counter
-           ? 'Если у этого сайта в вашем аккаунте еще нет своего счетчика Метрики или его нет в Вебмастере, вы ' +
+           ? 'Счетчик это небольшой код на сайте, он считает посещения. ' +
+             'Если у этого сайта в вашем аккаунте еще нет своего счетчика Метрики или его нет в Вебмастере, вы ' +
              'можете разрешить нам создать счетчик и добавить сайт. На странице Яндекса оставьте отметку об ' +
              'изменении Метрики. Другие сайты и счетчики мы не меняем.'
            : 'Если сайта еще нет в Вебмастере, вы можете разрешить нам добавить его в вашем ' +
              'аккаунте. Другие сайты и настройки мы не меняем.');
+         const rights = fold(card, 'Какие права попросит Яндекс');
+         const list = add(rights, 'ul', '');
+         ['Имя и логин: увидим, какой аккаунт подключен.', 'Чтение чисел Метрики.',
+           'Вебмастер: список сайтов, их показатели и подтверждение, что сайт ваш.',
+           ...(counter ? ['Изменение Метрики, только с первой кнопкой: чтобы создать счетчик. Отметку ' +
+             'можно снять.'] : [])
+         ].forEach(text => add(list, 'li', text));
+         add(rights, 'p', 'Прав на почту, файлы и платежи мы не просим.');
          add(card, 'button', counter ? 'Подключить и добавить недостающее' : 'Подключить и добавить сайт в Вебмастер')
            .onclick = () => connect(id, true);
          add(card, 'button', 'Только чтение, ничего не добавлять', 'secondary').onclick = () => connect(id, false);
        } else {
+         add(card, 'p', 'Google может предупредить, что приложение не прошло его проверку: мы ее еще не прошли. ' +
+           'Чтобы продолжить, нажмите «Дополнительные настройки» и ссылку перехода к Echo AI. ' +
+           'Сомневаетесь: пропустите шаг.', 'muted');
          add(card, 'button', 'Подключить ' + service.name).onclick = () => connect(id, false);
        }
        if (status !== 'skipped') {
@@ -377,9 +414,11 @@ a { color: #2358b8 }
    }
    if (data.site) {
      const site = siteCards(cards, data.site);
-     open += site.open; connected += site.connected;
+     open += site.open; connected += site.connected; later = site.later;
    }
    sitePoll();
+   by('done').textContent = later.length ? 'Ваша часть готова. Осталось ' + later.join(' и ') + ': это делает ' +
+     'тот, кто ведет сайт. Страницу можно закрыть.' : 'Готово. Страницу можно закрыть, дальше все сделаем мы.';
    by('done').hidden = open > 0 || !connected;
    by('content').hidden = false; notice('');
  }

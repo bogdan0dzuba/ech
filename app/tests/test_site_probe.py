@@ -853,6 +853,12 @@ class BlogTests(ProbeCase):
         self.assertEqual(result['blog'], {'status': 'found', 'url': 'http://site.test/blog/', 'via': 'link'})
         self.assertEqual(self.wp_posts_requests(), [])
 
+    def test_tilda_ws_address_is_tilda_without_signs(self):
+        """Новая страница на tilda.ws без единого блока: движок известен по адресу (отчет TERO, Issue #1206)."""
+        for host, want in (('tero.tilda.ws', 'tilda'), ('tilda.ws.evil.test', 'unknown'), ('nottilda.ws', 'unknown')):
+            self.home(html('<body>пусто</body>'), host=host)
+            self.assertEqual(self.run_probe('http://%s/' % host)['engine']['value'], want, host)
+
     def test_engine_from_blog_section_when_home_has_no_signs(self):
         """Лида: лендинг без признаков, блог /blog/ из Astro: движок static по странице раздела (одним запросом)."""
         self.home(html('<body><a href="/blog/">Блог</a></body>'))

@@ -3,7 +3,7 @@ import { useLocation } from "react-router-dom";
 import { useApi } from "../api/context";
 import { activeProject } from "../api/project";
 import { ApiRequestError } from "../api/types";
-import type { AccessLink, AccessLinkReason, AccessLinkStatus } from "../api/types";
+import type { AccessLink, AccessLinkReason, AccessLinkStatus, Me } from "../api/types";
 import { useMe, useSession } from "../auth/session";
 import { errorText } from "../errors";
 import { isOwner } from "../roles";
@@ -75,8 +75,20 @@ export function siteDomain(url: string | undefined): string | null {
   }
 }
 
-export function invitationMessage(domain: string, url: string): string {
-  return `Здравствуйте! Чтобы мы начали работу с сайтом ${domain}, откройте ссылку и пройдите короткие шаги. Чего у вас нет, пропустите. Регистрация в Echo AI не нужна, пароли мы не просим. Ссылка действует 7 дней. ${url}`;
+/**
+ * Кто пишет клиенту (отчет TERO: без отправителя письмо похоже на мошенническое). Имя из Яндекса; логин и начало почты
+ * вместо имени не подходят, тогда называем команду. Не сотрудник отправляет ссылку от себя, а не от Echo AI.
+ */
+export function senderLine(me: Pick<Me, "user" | "platform_role">): string {
+  const { display_name, yandex_login, email } = me.user;
+  const name = display_name?.trim();
+  const real = name && !name.includes("@") && name !== yandex_login && name !== email?.split("@")[0] ? name : null;
+  if (me.platform_role === "client") return real ? `Это ${real}. Сайтом займется сервис Echo AI.` : "Пишу по поводу сервиса Echo AI, который займется сайтом.";
+  return real ? `Это ${real} из Echo AI.` : "Пишет команда Echo AI.";
+}
+
+export function invitationMessage(sender: string, domain: string, url: string): string {
+  return `Здравствуйте! ${sender} Чтобы мы начали работу с сайтом ${domain}, откройте ссылку и пройдите короткие шаги. Чего у вас нет, пропустите. Регистрация в Echo AI не нужна, пароли мы не просим. Ссылка действует 7 дней. ${url}`;
 }
 
 function safeInviteUrl(value: string | undefined): string | null {
@@ -108,12 +120,12 @@ export default function AccessInvite() {
   const me = useMe();
   const domain = siteDomain(me.site?.url);
   if (!isOwner(me) || me.support || !domain) return null;
-  return <InviteCard key={`${me.client.id}|${domain}`} project={me.client.id} domain={domain} yandexNow={connectionMark(me)}
+  return <InviteCard key={`${me.client.id}|${domain}`} project={me.client.id} domain={domain} sender={senderLine(me)} yandexNow={connectionMark(me)}
     shown={["yandex", "google"].map((p) => me.connections?.some((c) => c.provider === p && c.status === "connected") === true).join("|")} />;
 }
 
 /** shown: что /api/me говорит о Яндексе и Google (подключены ли). */
-function InviteCard({ project, domain, yandexNow, shown }: { project: string; domain: string; yandexNow: string; shown: string }) {
+function InviteCard({ project, domain, sender, yandexNow, shown }: { project: string; domain: string; sender: string; yandexNow: string; shown: string }) {
   const api = useApi();
   const { refresh: refreshMe } = useSession();
   const [data, setData] = useState<AccessLink | null>(null);
@@ -310,13 +322,13 @@ function InviteCard({ project, domain, yandexNow, shown }: { project: string; do
       {url && data.active && <>
         <label>Ссылка для клиента<input readOnly value={url} onFocus={(event) => event.currentTarget.select()} /></label>
         <div className="row">
-          <button type="button" className="btn" onClick={() => void copy(invitationMessage(domain, url))}>Скопировать сообщение</button>
+          <button type="button" className="btn" onClick={() => void copy(invitationMessage(sender, domain, url))}>Скопировать сообщение</button>
           <button type="button" className="btn" onClick={() => void copy(url)}>Скопировать ссылку</button>
           <button type="button" className="btn" aria-expanded={showQr} onClick={() => setShowQr(!showQr)}>{showQr ? "Скрыть QR-код" : "Показать QR-код"}</button>
           <button type="button" className="btn" aria-expanded={showMessage} onClick={() => setShowMessage(!showMessage)}>{showMessage ? "Скрыть текст" : "Текст сообщения"}</button>
         </div>
         {showQr && <InviteQr url={url} />}
-        {showMessage && <textarea readOnly rows={5} aria-label="Сообщение клиенту" value={invitationMessage(domain, url)} onFocus={(event) => event.currentTarget.select()} />}
+        {showMessage && <textarea readOnly rows={5} aria-label="Сообщение клиенту" value={invitationMessage(sender, domain, url)} onFocus={(event) => event.currentTarget.select()} />}
       </>}
       {!confirm && !data.active && consent}
       {!confirm && <div className="row">

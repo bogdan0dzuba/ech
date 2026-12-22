@@ -7,6 +7,7 @@ import { fmtDate, useAsync } from "../ui/kit";
 /**
  * «Данные по дням» на «Подключениях» (макет v10, решение о сверке): за какие из 28 дней периода сервис отдал числа.
  * Ряд тот же, что у графиков «Аналитики»; день без числа это «нет данных», не ноль (решение 805).
+ * Сервис подключен, а дней еще нет (первые трое суток): строка говорит об этом, иначе блок просто не найти (отчет TERO).
  * `folded`: строкой со сводкой, раскрывается по нажатию (у сотрудника, Issue #1316).
  */
 export function ConnectionDays({ folded = false }: { folded?: boolean }) {
@@ -25,15 +26,22 @@ export function ConnectionDays({ folded = false }: { folded?: boolean }) {
     [api, gsc, me.site?.metrika_counter_id, me.site?.webmaster_host_id, me.site?.gsc_site_url],
   );
   if (q.status !== "ready") return null;
-  const names = ["Яндекс Метрика", "Яндекс Вебмастер", "Google Search Console"];
-  const all = q.data.map((r, i) => ({ name: names[i], failed: r.status === "rejected", days: r.status === "fulfilled" ? (r.value.days ?? []) : [] }));
-  const rows = all.filter((r) => r.failed || r.days.length > 0);
+  const sources = [
+    { name: "Яндекс Метрика", on: Boolean(me.site?.metrika_counter_id) },
+    { name: "Яндекс Вебмастер", on: Boolean(me.site?.webmaster_host_id) },
+    { name: "Google Search Console", on: Boolean(me.site?.gsc_site_url) },
+  ];
+  const all = q.data.map((r, i) => ({ ...sources[i], failed: r.status === "rejected", days: r.status === "fulfilled" ? (r.value.days ?? []) : [] }));
+  const rows = all.filter((r) => r.failed || r.on || r.days.length > 0);
   if (!rows.length) return null;
   const list = (
     <ul>
       {rows.map((r) => {
         if (r.failed) return (
           <li key={r.name} data-days={r.name}><b className="small">{r.name}</b> <span className="small muted">Нет данных: не удалось загрузить.</span></li>
+        );
+        if (!r.days.length) return (
+          <li key={r.name} data-days={r.name}><b className="small">{r.name}</b> <span className="small muted">Дневных чисел пока нет. Числа за день появляются здесь не раньше чем через трое суток.</span></li>
         );
         const got = r.days.filter((d) => d.state === "ok").length;
         return (
@@ -53,7 +61,7 @@ export function ConnectionDays({ folded = false }: { folded?: boolean }) {
     </ul>
   );
   if (!folded) return <Section title="Данные по дням" className="cx-days">{list}</Section>;
-  const short = rows.map((r) => `${r.name}: ${r.failed ? "нет данных" : `${r.days.filter((d) => d.state === "ok").length} из ${r.days.length}`}`).join(", ");
+  const short = rows.map((r) => `${r.name}: ${r.failed ? "нет данных" : !r.days.length ? "дневных чисел пока нет" : `${r.days.filter((d) => d.state === "ok").length} из ${r.days.length}`}`).join(", ");
   return (
     <details className="card cx-days cx-fold">
       <summary><b>Данные по дням</b> <span className="small muted">{short}</span></summary>

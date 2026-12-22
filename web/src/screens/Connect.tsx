@@ -18,6 +18,7 @@ import { QuickSite } from "./QuickSite";
 import { ENGINE_LABEL, GUIDE, guideUrl } from "../guides";
 import { EMAIL_USER_YANDEX_HINT, needsYandexHint, WEBMASTER_RIGHTS, webmasterReadRefused, yandex } from "../setup";
 import { google, googleConnectErrorText, googleGrants, googleOffers, googleVisible, gscLabel } from "../google";
+import { loadProbe } from "../loadProbe";
 import { githubReturnText, googleReturnText, markGithubChoose, returnProvider, RETURN_PARAMS, wizardPath, yandexReturnNotice } from "../connectReturn";
 import { GoogleStep, useGoogleDiscover } from "./GoogleAccess";
 import { CompanyStep } from "./CompanyProfile";
@@ -117,20 +118,16 @@ function useDiscover(enabled: boolean, cacheKey: string, site: Me["site"]) {
 }
 
 /** Последняя проба сайта: с сервера при открытии мастера (не проверять сайт заново при каждом заходе). */
-function useStoredProbe(site: Me["site"]) {
+function useStoredProbe(site: Me["site"], canRun: boolean) {
   const api = useApi();
   const [probe, setProbe] = useState<SiteProbe | null>(null);
   const asked = useRef(false);
   useEffect(() => {
     if (!site || asked.current) return;
     asked.current = true;
-    api.getProbe().then(
-      (p) => p && setProbe(p),
-      () => {
-        /* нет сохраненной пробы: мастер работает без нее, «нет данных» */
-      },
-    );
-  }, [api, site]);
+    // пока смотрели сохраненный сайт, человек мог проверить другой адрес: его результат не заменяем
+    void loadProbe(api, site, canRun, (p) => setProbe((now) => (now && !probeIsFor(now, site.url) ? now : p)));
+  }, [api, site, canRun]);
   return [probe, setProbe] as const;
 }
 
@@ -390,7 +387,7 @@ function ConnectWizard({ notice }: { notice: { ok: boolean; text: string } | nul
   const [wmStatus, setWmStatus] = useState<WebmasterStatus | null>(null);
   const [busy, setBusy] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
-  const [probe, setProbe] = useStoredProbe(me.site);
+  const [probe, setProbe] = useStoredProbe(me.site, !me.support);
   const [probeBusy, setProbeBusy] = useState(false);
   const [probeNote, setProbeNote] = useState<{ host: string; text: string } | null>(null);
   const [manualEngine, setManualEngine] = useState(false);

@@ -1,6 +1,6 @@
 # Настройка сайта под ключ
 
-Обновлено: 22.12.2026, Claude. Задача: Issue #1207 (часть #1206), решения 1247, 1284, 1322, 1325, 1342. Код: `app/echo_api/site_setup.py`, `site_setup_routes.py`, `publishing/site_template.py`, плагин `app/echo_api/assets/wp-plugin/echo-ai-connect/`, карточка `web/src/screens/SiteSetupCard.tsx` с текстами в `web/src/siteSetup.ts`. Таблицы `site_setup` и `site_setup_op`, миграция 0105.
+Обновлено: 22.12.2026, Claude. Задача: Issue #1207 (часть #1206), решения 1247, 1284, 1322, 1325, 1342, __PR__. Код: `app/echo_api/site_setup.py`, `site_setup_routes.py`, `publishing/site_template.py`, плагин `app/echo_api/assets/wp-plugin/echo-ai-connect/`, карточка `web/src/screens/SiteSetupCard.tsx` с текстами в `web/src/siteSetup.ts`. Таблицы `site_setup` и `site_setup_op`, миграция 0105.
 
 ## 1. Что делает
 Владелец проекта один раз дает согласие в «Подключениях»: кнопкой «Запросить доступы» (вместе со ссылкой клиенту), кнопкой «Подключить Яндекс и настроить сайт» (она сначала открывает список, согласие дает следующая, «Разрешить и перейти в Яндекс») или, если Яндекс уже подключен, «Настроить сайт». Дальше сервер сам доводит сайт до «данные идут»:

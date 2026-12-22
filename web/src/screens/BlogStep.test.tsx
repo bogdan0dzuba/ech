@@ -239,6 +239,22 @@ describe("шаг «Блог»: экран «Подключение блога»"
     expect(api.saveBlogPlace).not.toHaveBeenCalledWith("none", null);
   });
 
+  it("сайт заведен по адресу и еще не проверен: кабинет сам узнает Тильду, вручную выбирать не нужно (отчет TERO)", async () => {
+    let done = (_: SiteProbe) => {};
+    const probeSite = vi.fn(() => new Promise<SiteProbe>((resolve) => { done = resolve; }));
+    const api = await show(meWith("unknown", null), "/connect?step=access", {
+      probeSite,
+      getPublishConnection: vi.fn().mockResolvedValue(pc({ state: "action_required", tilda_ready: false })),
+    });
+    await screen.findByText(/Смотрим, на чем сделан сайт/);
+    done({ ...astroProbe, engine: "tilda", generator: undefined });
+    await screen.findByRole("button", { name: "Подключить блог на поддомене" });
+    expect(screen.queryByText(/Смотрим, на чем сделан сайт/)).toBeNull();
+    expect(document.querySelector("[data-blog-connect] > [data-engine-chooser]")).toBeNull();
+    expect(api.saveSite).not.toHaveBeenCalled();
+    expect(probeSite).toHaveBeenCalledTimes(1); // мастер и карточка блога на одном экране: проба одна
+  });
+
   it("как echo-ai.tech 18.12: движок «не знаю», блог найден: причина, выбор движка, после «Сайт из репозитория GitHub» главное действие GitHub", async () => {
     const unknownProbe: SiteProbe = { ...astroProbe, engine: "unknown", generator: undefined };
     const me1 = meWith("unknown", null);

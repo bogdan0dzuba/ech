@@ -22,6 +22,15 @@ export const STEPS: { id: SiteSetupStep; title: string; wait: string }[] = [
   { id: "data", title: "Данные о посещениях идут", wait: "проверяем сами, обычно в течение суток после установки" },
 ];
 
+/** Слова этого экрана без терминов (отчет TERO): их видит и сотрудник, которому объяснять клиенту. */
+export const WORDS: [string, string][] = [
+  ["Яндекс Метрика", "сервис Яндекса, который считает, сколько людей зашло на сайт и откуда"],
+  ["Счетчик", "небольшой код Метрики на сайте. Посетители его не видят"],
+  ["Яндекс Вебмастер", "сервис Яндекса, который показывает, как сайт виден в поиске"],
+  ["Код подтверждения (метатег)", "невидимая строка на сайте, по которой Яндекс понимает, что сайт ваш"],
+  ["Поддомен", "отдельный адрес внутри вашего домена, например blog.ваш-сайт.ru. На нем может жить блог"],
+];
+
 export type NeedAct =
   | { kind: "yandex"; label: string }
   | { kind: "to"; label: string; to: string }
@@ -121,7 +130,7 @@ export function needText(n: SiteSetupNeed, s: SiteSetup): NeedText {
     case "install_code":
       if (s.channel === "repo" && offered(INSTALL_REPO) && !agreed(INSTALL_REPO))
         return { title: "Поставьте счетчик на сайт", text: "Мы можем предложить изменение в репозитории сайта: на сайт оно попадет, только когда вы его примете. Или вставьте код сами.", act: { kind: "start", label: "Отправить запрос в репозиторий", add: INSTALL_REPO }, code: true };
-      return { title: "Поставьте счетчик на сайт", text: [n.reason && REPO_REASON[n.reason], "Вставьте готовый код или отправьте его тому, кто ведет сайт. Установку мы заметим сами."].filter(Boolean).join(" "), act: CHECK, code: true };
+      return { title: "Поставьте счетчик на сайт", text: [n.reason && REPO_REASON[n.reason], "Это работа того, кто ведет сайт. Есть вход в сайт: вставьте готовый код сами. Нет: отправьте задание. Установку мы заметим сами."].filter(Boolean).join(" "), act: CHECK, code: true };
     case "install_plugin":
       return { title: "Поставьте плагин Echo AI на WordPress", text: n.connected ? "Доступ к сайту есть, не хватает только плагина. Номер счетчика мы передадим ему сами." : "Плагин поставит на сайт счетчик и код подтверждения, менять тему не придется.", act: { kind: "plugin", label: "Скачать плагин" }, plugin: true, fields: !n.connected, code: !n.connected };
     case "allow_plugin":

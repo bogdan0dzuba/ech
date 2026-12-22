@@ -538,6 +538,18 @@ describe("«Подключения» глазами сотрудника (Issue 
     document.body.innerHTML = "";
     await show({ ...client, connections: [ya] });
     expect(order()).not.toContain("Запросить доступы у клиента");
+    expect(screen.queryByRole("link", { name: "Отправить ссылку владельцу" })).toBeNull();
+    document.body.innerHTML = "";
+    // ссылка, созданная раньше, еще действует: ее можно отозвать
+    await show({ ...client, connections: [] }, "/connect", { getAccessLink: vi.fn(async () => ({ active: true, domain: "ventprom.example", yandex: "pending", google: "pending", expires_at: "2030-01-01T00:00:00Z" })) });
+    await waitFor(() => expect(order()).toContain("Запросить доступы у клиента"));
+    expect(screen.getByRole("button", { name: "Отозвать ссылку" })).toBeTruthy();
+    document.body.innerHTML = "";
+    // счетчик у другого человека: карточку открывает сам клиент
+    await show({ ...client, connections: [] });
+    expect(order()).not.toContain("Запросить доступы у клиента");
+    await userEvent.click(screen.getByRole("link", { name: "Отправить ссылку владельцу" }));
+    expect(order()).toContain("Запросить доступы у клиента");
   });
 });
 

@@ -3,7 +3,7 @@ import { Link } from "react-router-dom";
 import { useApi } from "../api/context";
 import { ApiRequestError, type SiteSetup, type SiteSetupAction, type SiteSetupOp } from "../api/types";
 import { beginConnect } from "../auth/login";
-import { useMe, useSession } from "../auth/session";
+import { useMe, useSession, useTeam } from "../auth/session";
 import { CONNECTIONS_PATH } from "../connectReturn";
 import { isOwner } from "../roles";
 import { badge, codeSteps, common, consentStale, developerTask, INSTALL_REPO, missingConsent, needText, connectionMark, onSetupChanged, opView, pluginSteps, setupChanged, setupErrorText, snippet, startActions, STEPS, WORDS } from "../siteSetup";
@@ -238,6 +238,7 @@ export function Consent({ title, list }: { title: string; list: SiteSetupAction[
 
 /** До запуска: что именно сделаем и на что человек соглашается. Запрос в репозиторий отмечается отдельно. */
 function StartBlock({ data, owner, lock, onYandex, onStart }: { data: SiteSetup; owner: boolean; lock: boolean; onYandex: (add: string[]) => void; onStart: (add: string[]) => void }) {
+  const team = useTeam();
   const [repo, setRepo] = useState(false);
   const [asking, setAsking] = useState(false); // список согласия открывает кнопка: такой же уже стоит у «Запросить доступы»
   const separate = data.offer.actions.find((a) => a.code === INSTALL_REPO);
@@ -247,7 +248,7 @@ function StartBlock({ data, owner, lock, onYandex, onStart }: { data: SiteSetup;
       <p>После запуска работаем сами. Если понадобитесь вы, скажем, что сделать.</p>
       {!data.yandex ? (
         <>
-          <p className="small muted">Если сайт не ваш, создайте для клиента ссылку в карточке «Запросить доступы у клиента»: вместе с ней начнется и настройка.</p>
+          <p className="small muted">{team ? "Если сайт не ваш, создайте для клиента ссылку в карточке «Запросить доступы у клиента»" : "Если счетчик и сайт на аккаунте другого человека, отправьте ему ссылку с этого экрана"}: вместе с ней начнется и настройка.</p>
           {owner && !asking && (
             <div className="row">
               <button type="button" className="btn" disabled={lock} onClick={() => (list.length ? setAsking(true) : onYandex([]))}>

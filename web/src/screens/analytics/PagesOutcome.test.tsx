@@ -1,5 +1,5 @@
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { MemoryRouter } from "react-router-dom";
+import { Link, MemoryRouter } from "react-router-dom";
 import { describe, expect, it, vi } from "vitest";
 import { ApiProvider } from "../../api/context";
 import { createMockApi } from "../../api/mock";
@@ -27,12 +27,12 @@ function show(watch: PageWatch, who: Partial<Me> = {}, over: Partial<Api> = {}, 
     ...base, me: async () => ({ ...(await base.me())!, ...who }), getPageWatch: vi.fn(async () => watch),
     getPageEdit: vi.fn(async () => demoPageEdit({ edits: [] })), savePageWatch: vi.fn(async (i) => demoPageWatch(true, { ...i, decided: [] })), ...over,
   };
-  render(<MemoryRouter initialEntries={[path]}><ApiProvider api={api}><SessionProvider><Ready /></SessionProvider></ApiProvider></MemoryRouter>);
+  render(<MemoryRouter initialEntries={[path]}><ApiProvider api={api}><SessionProvider><Ready /></SessionProvider><Link to="/analytics?tab=pages#team-tools">проверка якоря</Link></ApiProvider></MemoryRouter>);
   return api;
 }
 const on = (hold_new = false) => demoPageWatch(true, { enabled: true, hold_new, decided: [] });
 const outcome = () => screen.findByRole("region", { name: "Сайт в поиске" });
-const SERVICE = /Переписать заголовок|Переделать текст|Поставить ссылки|Слить с похожей|Исправить адрес|Правка страниц|Выключить проверку|Не выпускать статьи|Что делать дальше|Инструменты команды/;
+const SERVICE = /Переписать заголовок|Переделать текст|Поставить ссылки|Слить с похожей|Исправить адрес|Правка страниц|Не выпускать статьи|Что делать дальше|Инструменты команды/;
 
 describe("Страницы и статьи: клиент и команда", () => {
   it.each(["owner", "member"] as const)("клиент (%s) видит итог без служебных списков, кнопок и правки страниц", async (membership_role) => {
@@ -47,8 +47,15 @@ describe("Страницы и статьи: клиент и команда", () 
     expect(document.querySelector('[data-role="search-updates"]')).toBeNull();
   });
 
+  it("якорь на уже открытой вкладке раскрывает инструменты", async () => {
+    show(on(), { platform_role: "admin" }, {}, "/analytics?tab=pages");
+    await outcome();
+    fireEvent.click(screen.getByText("проверка якоря"));
+    expect(await screen.findByText("Переписать заголовок")).toBeTruthy();
+  });
+
   it("проверка не включена: клиенту не предлагаем ее включать", async () => {
-    show(demoPageWatch(true, undefined));
+    show(demoPageWatch(true, undefined), {}, { getPageEdit: vi.fn(async () => demoPageEdit({ enabled: false, edits: [] })) });
     await waitFor(() => expect(document.querySelector('[data-role="site-pages"]')).toBeTruthy());
     expect(screen.queryByRole("region", { name: "Сайт в поиске" })).toBeNull();
     expect(document.body.textContent).not.toMatch(/Включить проверку/);
@@ -79,7 +86,7 @@ describe("Страницы и статьи: клиент и команда", () 
   it("запрет новых статей: клиент видит паузу словами, а владелец может ее снять", async () => {
     const api = show(on(true));
     const box = await outcome();
-    expect(box.textContent).toContain("Новые статьи на паузе, пока Google не возьмет в поиск не меньше 60%");
+    expect(box.textContent).toContain("Новые статьи на паузе. Выпускаем, когда в Google есть не меньше 60% страниц сайта, сейчас меньше.");
     fireEvent.click(within(box).getByRole("button", { name: "Возобновить выпуск" }));
     await waitFor(() => expect(api.savePageWatch).toHaveBeenCalledWith({ enabled: true, hold_new: false }));
     await waitFor(() => expect(screen.queryByText(/на паузе/)).toBeNull());
@@ -95,6 +102,52 @@ describe("Страницы и статьи: клиент и команда", () 
     await waitFor(() => expect(api.savePageWatch).toHaveBeenCalledWith({ enabled: false, hold_new: false }));
   });
 
+  it("причина паузы словами: проверка выключена или еще не закончена", async () => {
+    show(demoPageWatch(true, { enabled: false, hold_new: true, decided: [] }));
+    expect((await outcome()).textContent).toContain("проверка страниц выключена, поэтому сама пауза не снимется");
+    document.body.innerHTML = "";
+    const w = on(true);
+    show({ ...w, indexed: 110, gate: { ...w.gate, reason: "unchecked" } });
+    expect((await outcome()).textContent).toMatch(/91%.*свежей проверки по всем страницам пока нет/);
+  });
+
+  it("проверены не все страницы: сказано сколько, рост с неполной проверки не показываем", async () => {
+    const w = on();
+    show({ ...w, checked: 60 });
+    expect((await outcome()).textContent).toContain("54 из 120, проверено пока 60");
+    expect((await outcome()).textContent).not.toContain("было 49");
+    document.body.innerHTML = "";
+    show({ ...w, history: [{ ...w.history[0], checked: 10 }, w.history[1]] });
+    expect((await outcome()).textContent).not.toMatch(/было 49|проверено пока/);
+    document.body.innerHTML = "";
+    show(w);
+    expect((await outcome()).textContent).toContain("было 49 из 120");
+  });
+
+  it("владелец-клиент отзывает разрешения сам; участник и команда этих кнопок здесь не видят", async () => {
+    const api = show(on(), {}, { setPageEditPermission: vi.fn(async () => demoPageEdit({ enabled: false, edits: [] })) });
+    fireEvent.click(within(await outcome()).getByRole("button", { name: "Выключить правку страниц" }));
+    await waitFor(() => expect(api.setPageEditPermission).toHaveBeenCalledWith(false));
+    await waitFor(() => expect(screen.queryByRole("button", { name: "Выключить правку страниц" })).toBeNull());
+    fireEvent.click(screen.getByRole("button", { name: "Выключить проверку" }));
+    await waitFor(() => expect(api.savePageWatch).toHaveBeenCalledWith({ enabled: false, hold_new: false }));
+    for (const who of [{ membership_role: "member" }, { platform_role: "admin" }] as Partial<Me>[]) {
+      document.body.innerHTML = "";
+      show(on(), who);
+      await outcome();
+      expect(screen.queryByText("Ваши разрешения")).toBeNull();
+    }
+  });
+
+  it("список правок полон (30): число улучшенных страниц «не меньше»", async () => {
+    const many = (n: number) => ({ getPageEdit: vi.fn(async () => demoPageEdit({ edits: Array.from({ length: n }, (_, i) => edit({ id: `e${i}`, url: `${SITE}/p${i}/`, status: "verified", link: null, kind: "edit" })) })) });
+    show(on(), {}, many(30));
+    expect((await outcome()).textContent).toContain("Улучшили страниц: не меньше 30.");
+    document.body.innerHTML = "";
+    show(on(), {}, many(29));
+    expect((await outcome()).textContent).toContain("Улучшили страниц: 29.");
+  });
+
   it("вкладка «Индексация» только у команды, прямой адрес клиенту открывает «Обзор»", async () => {
     show(on(), {}, {}, "/analytics?tab=indexing");
     expect(await screen.findByRole("tab", { name: "Обзор", selected: true })).toBeTruthy();
@@ -104,9 +157,10 @@ describe("Страницы и статьи: клиент и команда", () 
     expect(await screen.findByRole("tab", { name: "Индексация", selected: true })).toBeTruthy();
   });
 
-  it("режим поддержки: числа Google не запрашиваем, правки страниц видны команде", async () => {
+  it("режим поддержки: числа Google не запрашиваем, правка страниц стоит без пустых инструментов", async () => {
     const api = show(on(), { platform_role: "admin", support: { expires_at: "2027-01-01T00:00:00Z" } });
-    await waitFor(() => expect(document.querySelector("#team-tools")).toBeTruthy());
+    await waitFor(() => expect(screen.queryByRole("heading", { name: "Правка страниц" })).toBeTruthy());
+    expect(document.querySelector("#team-tools")).toBeNull();
     expect(api.getPageWatch).not.toHaveBeenCalled();
   });
 });

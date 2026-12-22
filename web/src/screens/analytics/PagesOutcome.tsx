@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { useApi } from "../../api/context";
-import type { PageEditItem, PageTaskDone, PageTaskKind, PageWatch } from "../../api/types";
+import type { PageEditItem, PageEditState, PageTaskDone, PageTaskKind, PageWatch } from "../../api/types";
 import { useSessionOptional } from "../../auth/session";
 import { errorText } from "../../errors";
 import { isOwner, isTeam } from "../../roles";
@@ -54,6 +54,17 @@ export function pageWorks(decided: PageTaskDone[], edits: PageEditItem[]): PageW
   return [...pages.values()].map(({ base: _, ...row }) => row);
 }
 
+/** Сервер отдает последние 30 правок (LIST_LIMIT в app/echo_api/page_edit.py): при полном списке часть сделанного могла не попасть. */
+const EDIT_LIMIT = 30;
+
+/** Почему новые статьи стоят: словами, без обещания, что пауза снимется сама, когда проверка выключена. */
+function pauseText(w: PageWatch): string {
+  if (!w.enabled) return "Новые статьи на паузе: стоит запрет на выпуск, а проверка страниц выключена, поэтому сама пауза не снимется.";
+  const need = `Выпускаем, когда в Google есть не меньше ${w.gate.min_share}% страниц сайта`;
+  if (w.gate.reason === "low") return `Новые статьи на паузе. ${need}, сейчас меньше.`;
+  return `Новые статьи на паузе. ${need}, а ${w.gate.reason === "unchecked" ? "свежей проверки по всем страницам пока нет" : "проверки еще не было"}.`;
+}
+
 const path = (url: string) => { try { return decodeURI(url.replace(/^https?:\/\/[^/]+/i, "")) || "/"; } catch { return url; } };
 const share = (part: number | null, total: number | null) => (part !== null && total ? `${Math.floor((part * 100) / total)}%` : null);
 
@@ -62,17 +73,19 @@ export function PagesOutcome() {
   const api = useApi();
   const watch = useAsync(() => api.getPageWatch(), [api]);
   // правок у сайта может не быть вовсе: их сбой не прячет числа поиска
-  const edits = useAsync(() => api.getPageEdit().then((s) => s.edits), [api]);
+  const edits = useAsync(() => api.getPageEdit(), [api]);
   if (watch.status === "loading" || edits.status === "loading") return <LoadingBlock rows={2} label="Загружаем состояние страниц" />;
   if (watch.status === "error") return <ErrorState title="Не удалось загрузить состояние страниц" hint={errorText(watch.error)} onRetry={watch.retry} />;
   return <Outcome first={watch.data} edits={edits.status === "ready" ? edits.data : null} />;
 }
 
-function Outcome({ first, edits }: { first: PageWatch; edits: PageEditItem[] | null }) {
+function Outcome({ first, edits: firstEdits }: { first: PageWatch; edits: PageEditState | null }) {
   const api = useApi();
   const session = useSessionOptional();
   const me = session?.state.status === "ready" ? session.state.me : null;
   const [w, setW] = useState(first);
+  const [permission, setPermission] = useState(firstEdits);
+  const edits = permission?.edits ?? null;
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
   const works = pageWorks(w.decided, edits ?? []);
@@ -80,16 +93,20 @@ function Outcome({ first, edits }: { first: PageWatch; edits: PageEditItem[] | n
   const sum = (f: "before" | "now") => measured.reduce((n, x) => n + (x[f] ?? 0), 0);
   const active = new Set(w.decided.filter((t) => t.status === "in_work").map((t) => pageKey(t.url))).size;
   const google = w.enabled ? share(w.indexed, w.total) : null;
-  const start = w.history.length > 1 ? w.history[0] : null;
+  // неполная проверка занижает долю: рост с нее был бы ходом проверки, а не поиска
+  const full = w.checked !== null && w.checked === w.total;
+  const start = full && w.history.length > 1 && w.history[0].checked === w.history[0].total ? w.history[0] : null;
   const yandex = w.enabled ? w.yandex_in_search : null;
   const paused = w.gate.hold_new && (w.gate.blocked || !w.enabled);
-  if (!w.enabled && !paused && !works.length && !active) return null;
+  // разрешения давал владелец проекта: отозвать их он может и без инструментов команды
+  const ownerClient = me !== null && isOwner(me) && !isTeam(me);
+  const allowed = ownerClient && (w.enabled || permission?.enabled === true);
+  if (!w.enabled && !paused && !works.length && !active && !allowed) return null;
 
-  // запрет включал владелец проекта: снять его он должен и без списков команды
-  const resume = async () => {
+  const run = async (act: () => Promise<void>) => {
     if (busy) return;
     setBusy(true); setProblem(null);
-    try { setW(await api.savePageWatch({ enabled: w.enabled, hold_new: false })); } catch (e) { setProblem(errorText(e)); } finally { setBusy(false); }
+    try { await act(); } catch (e) { setProblem(errorText(e)); } finally { setBusy(false); }
   };
   return (
     <section className="stack" aria-label="Сайт в поиске" data-role="pages-outcome">
@@ -100,7 +117,7 @@ function Outcome({ first, edits }: { first: PageWatch; edits: PageEditItem[] | n
             <div className="an-tile">
               <div className="small muted">Страниц сайта в Google</div>
               <div className="an-val">{google}</div>
-              <div className="small muted">{fmtValue(w.indexed)} из {fmtValue(w.total)}{start && `; ${fmtDate(start.day)} было ${fmtValue(start.indexed)} из ${fmtValue(start.total)}`}</div>
+              <div className="small muted">{fmtValue(w.indexed)} из {fmtValue(w.total)}{!full && w.checked !== null && `, проверено пока ${fmtValue(w.checked)}`}{start && `; ${fmtDate(start.day)} было ${fmtValue(start.indexed)} из ${fmtValue(start.total)}`}</div>
             </div>
           )}
           {yandex !== null && <div className="an-tile"><div className="small muted">Страниц сайта в Яндексе</div><div className="an-val">{fmtValue(yandex)}</div></div>}
@@ -110,15 +127,15 @@ function Outcome({ first, edits }: { first: PageWatch; edits: PageEditItem[] | n
       {w.enabled && w.not_ready && google && <p className="small muted">Google сейчас не передает данные: показаны прежние числа.</p>}
       {paused && (
         <p className="small" data-role="paused">
-          Новые статьи на паузе, пока Google не возьмет в поиск не меньше {w.gate.min_share}% страниц сайта. Оплаченные статьи не сгорают.{" "}
-          {me !== null && isOwner(me) && !isTeam(me) && <button type="button" className="btn sm" disabled={busy} onClick={() => void resume()}>Возобновить выпуск</button>}
+          {pauseText(w)} Оплаченные статьи не сгорают.{" "}
+          {ownerClient && <button type="button" className="btn sm" disabled={busy} onClick={() => void run(async () => setW(await api.savePageWatch({ enabled: w.enabled, hold_new: false })))}>Возобновить выпуск</button>}
         </p>
       )}
       {problem && <p className="small" role="alert">{problem}</p>}
       {works.length > 0 && (
         <>
           <p>
-            <b>Улучшили страниц: {fmtValue(works.length)}.</b>{" "}
+            <b>Улучшили страниц: {(edits?.length ?? 0) >= EDIT_LIMIT && "не меньше "}{fmtValue(works.length)}.</b>{" "}
             {measured.length > 0
               ? <>Визиты из поиска за 28 дней{measured.length < works.length && ` (по ${fmtValue(measured.length)} из них есть данные)`}: было {fmtValue(sum("before"))}, сейчас {fmtValue(sum("now"))}.</>
               : "Визиты на них покажем, когда накопятся данные."}
@@ -138,6 +155,25 @@ function Outcome({ first, edits }: { first: PageWatch; edits: PageEditItem[] | n
         </>
       )}
       {active > 0 && <p className="small">Сейчас улучшаем страниц: {fmtValue(active)}.</p>}
+      {allowed && (
+        <details data-role="permissions">
+          <summary>Ваши разрешения</summary>
+          <div className="stack" style={{ marginTop: 8 }}>
+            {w.enabled && (
+              <div className="row" style={{ gap: 8 }}>
+                <span className="small">Проверка страниц в Google и Яндексе. Выключите, и собранные состояния и числа по страницам сотрутся.</span>
+                <button type="button" className="btn sm" disabled={busy} onClick={() => void run(async () => setW(await api.savePageWatch({ enabled: false, hold_new: w.gate.hold_new })))}>Выключить проверку</button>
+              </div>
+            )}
+            {permission?.enabled && (
+              <div className="row" style={{ gap: 8 }}>
+                <span className="small">Правка заголовков, описаний и ссылок на страницах сайта. Выключите, и предложения без согласия снимутся.</span>
+                <button type="button" className="btn sm" disabled={busy} onClick={() => void run(async () => setPermission(await api.setPageEditPermission(false)))}>Выключить правку страниц</button>
+              </div>
+            )}
+          </div>
+        </details>
+      )}
       {edits === null && <p className="small muted">Часть сведений о правках не загрузилась.</p>}
     </section>
   );

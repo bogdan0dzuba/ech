@@ -83,7 +83,10 @@ describe("Что изменилось и что делать", () => {
     expect(document.body.innerHTML).not.toContain("tab=indexing");
     cleanup();
     render(<MemoryRouter><WhatChangedBody data={{ ...body(), actions: body().actions.filter((a) => a.kind === "check") }} team={false} /></MemoryRouter>);
-    expect(screen.getByText("От вас ничего не нужно.")).toBeTruthy();
+    expect(screen.getByText("По этим числам от вас ничего не нужно.")).toBeTruthy();
+    cleanup();
+    render(<MemoryRouter><WhatChangedBody data={{ ...body(), actions: [], not_compared: [{ ...body().not_compared[0], status: "error" }] }} team={false} /></MemoryRouter>);
+    expect(screen.getByText(/Часть чисел сейчас не читается/)).toBeTruthy();
   });
 
   it("свои даты: пометка «на сегодня» только у шагов не про падение (Х3, Д2)", () => {

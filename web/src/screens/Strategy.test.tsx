@@ -195,8 +195,13 @@ describe("Стратегия продвижения", () => {
 
     it("устаревшая версия: согласовывать владельцу не предлагаем", async () => {
       show(auto({ stale: ["brief_changed"] }));
-      expect((await screen.findByText(/изменилась анкета компании/)).textContent).toContain("согласуем его сами");
+      const text = (await screen.findByText(/изменилась анкета компании/)).textContent;
+      expect(text).toContain("План обновит команда Echo AI, от вас ничего не нужно");
+      expect(text).not.toContain("Соберите");
       expect(screen.queryByTestId("auto-approve")).toBeNull();
+      cleanup();
+      show(auto({ stale: ["brief_changed"] }), "owner", "admin");
+      expect((await screen.findByText(/изменилась анкета компании/)).textContent).toContain("Соберите стратегию заново");
     });
 
     it("владелец берет согласование на себя: режим уходит на сервер, появляется кнопка", async () => {

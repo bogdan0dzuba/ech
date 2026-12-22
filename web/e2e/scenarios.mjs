@@ -1999,7 +1999,7 @@ export const scenarios = {
       await page.keyboard.press("Escape");
     }
     // меню ведет в «Аналитику» (решение 134): «Здоровье сайта» ушло клиенту из меню в «Работу по сайту» команды
-    await go("/");
+    await start("connected", "/");
     await homeHeading(page).waitFor();
     const nav = clientNav(page);
     check((await nav.getByRole("link", { name: "Здоровье сайта" }).count()) === 0, "клиенту «Здоровья сайта» в меню нет");

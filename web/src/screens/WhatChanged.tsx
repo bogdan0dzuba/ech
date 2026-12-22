@@ -113,7 +113,9 @@ export function WhatChangedBody({ data: all, team = true }: { data: Insights; te
               </li>
             ))}
           </ol>
-        ) : !team ? <p className="small">От вас ничего не нужно.</p> : (
+        ) : !team ? (
+          <p className="small">{data.not_compared.some((m) => m.status === "error") ? "Часть чисел сейчас не читается (см. «Не сравнивали»), по остальным от вас ничего не нужно." : "По этим числам от вас ничего не нужно."}</p>
+        ) : (
           <p className="small">
             {data.nothing_to_do
               ? "Ничего делать не нужно: по собранным числам поводов нет."

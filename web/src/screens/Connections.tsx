@@ -197,9 +197,10 @@ export function Connections() {
     }
   }
 
-  // Ссылку клиенту отправляет сотрудник. Владельцу-клиенту карточка нужна, только если к ней ведет плашка: доступ по ссылке перестал работать.
+  // Ссылку клиенту отправляет сотрудник. Владелец-клиент видит карточку, когда она ему нужна: ссылка еще действует (решает сама карточка),
+  // доступ по ней уже выдан или он пришел за ней сам (плашка, «Отправить ссылку владельцу»).
   const invited = Boolean(ya?.delegated || google(me)?.delegated) || hash === "#access-invite";
-  const access = (isTeam(me) || invited) && <AccessInvite key="access" />;
+  const access = <AccessInvite key="access" onlyActive={!isTeam(me) && !invited} />;
   const days = isTeam(me) && me.site && <ConnectionDays key="days" folded={staff} />;
   const channels = [
     // ключ: при смене проекта код и найденный канал сбрасываются
@@ -252,9 +253,14 @@ export function Connections() {
       </ol>
     </section>
   );
+  const other = !isTeam(me) && !invited && isOwner(me) && me.site && ya?.status !== "connected" && (
+    <p key="other" className="small muted">
+      Метрика и Вебмастер на аккаунте другого человека? <Link to={ACCESS_INVITE_PATH}>Отправить ссылку владельцу</Link>
+    </p>
+  );
   const setup = <SiteSetupCard key="setup" />;
   // Сотрудник начинает со ссылки клиенту, а «Данные по дням» ему нужны редко: строкой внизу (Issue #1316).
-  const order = !staff ? [list, setup, access, days, ...channels]
+  const order = !staff ? [list, other, setup, access, days, ...channels]
     : accessFirst ? [access, list, setup, ...channels, days] : [list, setup, access, ...channels, days];
 
   return (

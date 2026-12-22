@@ -38,9 +38,10 @@ export function Pages({ period, custom = false, week = false, support }: { perio
         <h2 className="an-h">Статьи Echo AI: что стало после выхода</h2>
         {support ? <EmptyState title="В режиме поддержки не показываются">Эти данные видит только клиент.</EmptyState> : <PublishedList />}
       </section>
-      {team && (
+      {/* в режиме поддержки очереди нет: остается одна «Правка страниц», если сайт ее допускает */}
+      {support ? <PageEditPanel request={request} onReady={setCanEdit} /> : team && (
         <TeamTools onClose={() => setClosed((n) => n + 1)}>
-          {!support && <PageWatchPanel onEdit={canEdit ? edit : undefined} />}
+          <PageWatchPanel onEdit={canEdit ? edit : undefined} />
           <PageEditPanel request={request} onReady={setCanEdit} />
         </TeamTools>
       )}
@@ -54,6 +55,8 @@ function TeamTools({ children, onClose }: { children: ReactNode; onClose: () => 
   const box = useRef<HTMLDetailsElement>(null);
   const [opened, setOpened] = useState(asked);
   const [open, setOpen] = useState(asked);
+  // ссылка с якорем могла прийти и на уже открытую вкладку
+  useEffect(() => { if (asked) { setOpened(true); setOpen(true); } }, [asked]);
   useEffect(() => { if (asked) box.current?.scrollIntoView?.({ block: "start" }); }, [asked]);
   return (
     <details id={TOOLS} ref={box} className="card" data-role="team-tools" open={open} onToggle={(e) => {

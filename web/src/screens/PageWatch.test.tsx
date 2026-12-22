@@ -26,7 +26,9 @@ describe("Страницы в поиске", () => {
   it("выключено: владелец включает проверку вместе с запретом новых статей", async () => {
     const api = show(demoPageWatch(true, undefined));
     const button = await screen.findByRole("button", { name: "Включить проверку" });
-    expect((screen.getByRole("checkbox") as HTMLInputElement).checked).toBe(true);
+    expect((screen.getByRole("checkbox") as HTMLInputElement).checked).toBe(false);
+    expect(screen.getByText(/статьи стоят и тогда, когда доля неизвестна/)).toBeTruthy();
+    fireEvent.click(screen.getByRole("checkbox"));
     expect(screen.getByText(/будет хранить состояние, показы и клики Google по всем страницам/)).toBeTruthy();
     fireEvent.click(button);
     await waitFor(() => expect(api.savePageWatch).toHaveBeenCalledWith({ enabled: true, hold_new: true }));

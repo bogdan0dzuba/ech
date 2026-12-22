@@ -93,7 +93,7 @@ describe("готовая статья, которая не выходит", () =
     for (const r of ["publisher_off", "restore_hold"]) expect(siteStep(stopped(r), project, me("admin", ["clients"])).action).toBeUndefined();
   });
   it("запрет по доле страниц в индексе: причина и место видны и клиенту", () => {
-    for (const role of ["client", "admin"] as const) expect(siteStep(stopped("index_share_hold"), project, me(role))).toEqual({ text: "Новые статьи ждут: в индексе Google мало страниц сайта", action: { label: "Страницы в поиске", to: "/analytics?tab=pages" } });
+    for (const role of ["client", "admin"] as const) expect(siteStep(stopped("index_share_hold"), project, me(role))).toEqual({ text: "Новые статьи ждут: доля страниц в индексе Google ниже порога или пока неизвестна", action: { label: "Страницы в поиске", to: "/analytics?tab=pages" } });
   });
   it("дата выхода и начало пакета названы днем", () => {
     expect(siteStep(row("scheduled", { date: "2026-12-29" }), project, me("admin")).text).toBe("Следующая статья выйдет 29.12.2026");

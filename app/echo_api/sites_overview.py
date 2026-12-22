@@ -252,6 +252,8 @@ def _next(facts: dict, staff: bool) -> tuple[str, dict]:
         return step("act", "check_counter", "me")
     if facts["merge"]:  # статья отправлена, ее слияние или сборка на стороне сайта клиента
         return step("wait", "wait_merge", "client")
+    if facts["counts"]["index_wait"]:  # PR открыт, но держим его мы: запрет новых статей (решение 1344)
+        return step("run", "queue_stopped", "team", reason="index_share_hold")
     if publish is None:
         return step("act", "publish_unknown", "me")
     if publish == "team_pending":
@@ -306,7 +308,8 @@ def build(db: Session, user: AppUser) -> list[dict]:
         group, step = _next({
             "hold": holds[cid], "has_site": cid in sites, "counts": count, "link": links.get(cid),
             "analytics": stage_mod.next_action(info["stage"], sources), "publish": publish,
-            "paused": _paused(client, user.id), "merge": count["pubs"]["awaiting"] > count["page_wait"],
+            "paused": _paused(client, user.id),
+            "merge": count["pubs"]["awaiting"] > count["page_wait"] + count["index_wait"],
             "brief": _brief(db, cid, briefs.get(cid)),
             "package": _package(plan, own_limit, access, informed), "access": access,
             "starts": plan and plan["started_on"],

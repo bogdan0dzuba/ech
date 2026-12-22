@@ -73,7 +73,6 @@ WORKERS, BATCH = 4, 8  # одновременных вопросов к Google �
 BREAKER = 10  # подряд неотвеченных адресов: Google не отвечает, проход останавливается
 MIN_GAP = timedelta(hours=20)  # проверенный адрес раньше не переспрашиваем (таймер суточный)
 FRESH = timedelta(days=7)  # состояние старше в долю не входит
-MIN_TOTAL = 20  # адресов в карте, меньше доля ничего не говорит (как у index_gate)
 MAX_URL = 1000  # байт в адресе page_watch_page; длиннее считаются в карте, но не проверяются
 PERIOD_DAYS = google_metrics.PERIOD_DAYS
 LAG_DAYS = google_metrics.LAG_DAYS["google_search"]
@@ -357,9 +356,7 @@ def _evaluate(db: Session, row: PageWatch, at: datetime) -> None:
     fresh = [p for p in pages if p.bucket is not None and p.inspected_at >= at - FRESH]
     row.checked, row.indexed = len(fresh), sum(1 for p in fresh if p.bucket == INDEXED)
     total, need = row.total or 0, row.min_share
-    if total < MIN_TOTAL:
-        state, reason = "closed", "few_pages"
-    elif row.indexed * 100 >= need * total:
+    if total and row.indexed * 100 >= need * total:
         state, reason = "open", None
     elif (row.indexed + total - row.checked) * 100 >= need * total:
         state, reason = "closed", "unchecked"

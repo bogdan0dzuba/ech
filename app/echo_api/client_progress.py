@@ -213,8 +213,12 @@ def article_counts(db: Session, client_ids) -> dict:
     два запроса на любое число клиентов и проверка режима у тех, у кого есть статьи на
     рассмотрении. Нет строк: пустые счетчики (у клиента статей нет, это не «нет данных»)."""
     ids = list(client_ids)
-    out = {cid: {"articles": Counter(), "pubs": Counter(), "needs_human": 0, "page_wait": 0} for cid in ids}
+    out = {cid: {"articles": Counter(), "pubs": Counter(), "needs_human": 0, "page_wait": 0, "index_wait": 0}
+           for cid in ids}
     page = and_(Publication.status == "awaiting", or_(*(Publication.target.startswith(p) for p in PAGE_WAIT_PREFIXES)))
+    # PR держим мы сами: запрет новых статей по доле страниц в индексе (решение 1344)
+    held = and_(Publication.status == "awaiting", func.coalesce(Publication.last_reason, "") == "index_share_hold")
+    held = held.label("held")
     page = func.coalesce(page, False).label("page")  # ждет страницу (Тильда, блог на поддомене), а не слияния у клиента
     if not ids:
         return out
@@ -229,14 +233,16 @@ def article_counts(db: Session, client_ids) -> dict:
         if auto:
             a["automatic"], a["in_review"] = auto, a["in_review"] - auto
             out[cid]["articles"] = +a  # без нулей: сводка печатает каждый статус
-    for cid, status, human, waits, n in db.execute(
-            select(Publication.client_id, Publication.status, Publication.needs_human, page, func.count())
+    for cid, status, human, waits, stands, n in db.execute(
+            select(Publication.client_id, Publication.status, Publication.needs_human, page, held, func.count())
             .join(Article, Article.id == Publication.article_id)
             .where(Publication.client_id.in_(ids), Publication.channel == "site", Article.withdrawn_at.is_(None))
-            .group_by(Publication.client_id, Publication.status, Publication.needs_human, page)):
+            .group_by(Publication.client_id, Publication.status, Publication.needs_human, page, held)):
         out[cid]["pubs"][status] += n
         if waits:
             out[cid]["page_wait"] += n
+        if stands:
+            out[cid]["index_wait"] += n
         if human:
             out[cid]["needs_human"] += n
     return out
@@ -364,9 +370,9 @@ QUEUE_STOP = {
     "limit_zero": ("limit_zero", "Дневной предел публикаций на сайт равен нулю: статьи не выходят."),
     "auto_blocked": ("auto_publish_blocked", "Статью приняла система, но выпуск сейчас не разрешен: проверьте, "
                                              "включена ли автопубликация, пакет, допуск к работе и адрес сайта."),
-    "index_share_hold": ("index_share_hold", "Новые статьи стоят, пока в индексе Google мало страниц сайта: запрет "
-                                             "включил владелец проекта, доля и причина в «Аналитика», «Страницы и "
-                                             "статьи»."),
+    "index_share_hold": ("index_share_hold", "Новые статьи стоят: доля страниц сайта в индексе Google ниже порога или "
+                                             "пока неизвестна. Запрет включил владелец проекта, причина в "
+                                             "«Аналитика», «Страницы и статьи»."),
     "baseline_missing": ("baseline_missing", "Исходный срез сайта система снять не смогла: снимите его кнопкой "
                                              "«Срез», без него первая статья не выйдет."),
     "baseline_unsealed": ("baseline_unsealed", "Исходный срез сайта не зафиксирован: без этого первая статья не "
@@ -424,6 +430,8 @@ def _published(counts: dict, paused: str | None = None, queue: tuple = ("", None
     if p["awaiting"] and p["awaiting"] == counts.get("page_wait", 0):
         return _step("published", False, "waiting_page", "system",
                      "Статья передана в блог, ждем, когда откроется ее страница: проверяем сами.")
+    if p["awaiting"] and p["awaiting"] == counts.get("index_wait", 0):
+        return _step("published", False, "index_share_hold", None, QUEUE_STOP["index_share_hold"][1])
     if p["awaiting"]:
         return _step("published", False, "waiting_site_merge", "client",
                      "Статья отправлена на сайт клиента и ждет слияния или сборки на его стороне.")

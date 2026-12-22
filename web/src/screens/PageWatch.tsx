@@ -37,7 +37,7 @@ const RUN_ERROR: Record<string, string> = {
   property_mismatch: "выбранный сайт Search Console не покрывает адреса карты сайта, выберите другой в «Подключениях»",
 };
 const GATE_REASON: Record<string, string> = {
-  low: "сейчас меньше", unchecked: "проверены еще не все адреса", few_pages: "в карте сайта меньше 20 адресов, доля ничего не говорит", no_data: "проверки еще не было",
+  low: "сейчас меньше", unchecked: "проверены еще не все адреса", no_data: "проверки еще не было",
 };
 
 const watchError = (e: unknown) => (e instanceof ApiRequestError && (e.code === "not_in_queue" ? "Этой страницы уже нет в списке. Обновите экран." : NOT_READY[e.code])) || errorText(e);
@@ -133,7 +133,7 @@ function Body({ first }: { first: PageWatch }) {
   const me = session?.state.status === "ready" ? session.state.me : null;
   const owner = me !== null && isOwner(me) && !me.support;
   const [w, setW] = useState(first);
-  const [hold, setHold] = useState(true);
+  const [hold, setHold] = useState(false);
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
 
@@ -157,6 +157,7 @@ function Body({ first }: { first: PageWatch }) {
           <>
             <p className="small muted">Для этого Echo AI будет хранить состояние, показы и клики Google по всем страницам сайта. Выключите проверку или отключите Google, и мы их сотрем.</p>
             <label className="row small" style={{ gap: 8 }}><input type="checkbox" checked={hold} onChange={(e) => setHold(e.target.checked)} />Не выпускать новые статьи, пока в индексе Google меньше {w.gate.min_share}% страниц</label>
+            <p className="small muted">С запретом статьи стоят и тогда, когда доля неизвестна: до первой полной проверки, без доступа к Google или карте сайта. Оплаченные статьи не сгорают, переносятся на следующий месяц. Снять запрет можно в любой день.</p>
             <div><button type="button" className="btn primary" disabled={busy} onClick={() => save(true, hold)}>Включить проверку</button></div>
           </>
         ) : <p className="small">Включить проверку может владелец проекта.</p>}

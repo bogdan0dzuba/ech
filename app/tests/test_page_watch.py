@@ -198,13 +198,22 @@ def test_gate_opens_at_sixty_percent_exactly(cid, db, ggw):  # noqa: F811
     assert row(db, cid).gate_state == "closed"
 
 
-def test_small_site_and_unchecked_pages_keep_gate_closed(cid, db, ggw):  # noqa: F811
-    go(cid, ggw, Api(), site_of(*paths(10)))
-    assert (row(db, cid).gate_state, row(db, cid).gate_reason) == ("closed", "few_pages")
+def test_small_site_goes_by_the_same_share(cid, db, ggw):  # noqa: F811
+    """Карта из нескольких адресов не держит выпуск навсегда: порог тот же, 60% от всей карты."""
+    items = paths(5)
+    go(cid, ggw, Api({items[4]: UNKNOWN, items[3]: UNKNOWN}), site_of(*items))
+    assert row(db, cid).gate_state == "open"  # 3 из 5 = 60%
+    db.execute(update(PageWatchPage).values(inspected_at=now() - timedelta(days=1)))
+    db.commit()
+    go(cid, ggw, Api({p: UNKNOWN for p in items[2:]}), site_of(*items))
+    assert (row(db, cid).gate_state, row(db, cid).gate_reason) == ("closed", "low")
+
+
+def test_unchecked_pages_keep_gate_closed(cid, db, ggw):  # noqa: F811
     api = Api({p: ApiError("unavailable", 500) for p in paths(40)[10:]})
     counts = go(cid, ggw, api, site_of(*paths(40)))
     r = row(db, cid)
-    assert counts["stopped_unavailable"] == 1 and (r.run_status, r.run_error) == ("error", "unavailable")
+    assert counts["stopped_unavailable"] == 1 and (r.run_status, r.run_error) == ("partial", "unavailable")
     assert (r.gate_state, r.gate_reason) == ("closed", "unchecked")
     assert len(api.asked) <= pw.BREAKER + 2 * pw.BATCH  # серия сбоев останавливает проход
 
@@ -878,6 +887,30 @@ def test_long_hold_does_not_bury_open_pr(db):
     hold(db, cid, env.clock(), gate_state="open", gate_reason=None)
     env.run(minutes=31)
     assert len(gh.merges) == 1
+
+
+def test_held_pr_is_not_shown_as_waiting_for_client(db):
+    from echo_api import client_progress
+    cid, aid, gh, env = opened(db)
+    db.add(PageWatch(client_id=cid, hold_new=True))
+    db.commit()
+    env.run(hours=2)
+    counts = client_progress.article_counts(db, [cid])[cid]
+    step = client_progress._published(counts)
+    assert pub(db, aid).last_reason == "index_share_hold" and counts["index_wait"] == 1
+    assert (step["code"], step["who"]) == ("index_share_hold", None)  # никого не ждем: оповещения о застое нет
+
+
+def test_pr_left_to_human_ages_under_hold(db):
+    """Автослияние уже отказалось: PR сливает человек, запрет его не касается, сроки 7 и 14 суток идут."""
+    cid, aid, gh, env = opened(db)
+    db.execute(text("UPDATE publication SET merge_tries = 3, last_reason = 'auto_merge_edited' WHERE article_id = :a"),
+               {"a": aid})
+    db.add(PageWatch(client_id=cid, hold_new=True))
+    db.commit()
+    env.run(days=7, minutes=1)
+    p = pub(db, aid)
+    assert p.last_reason == "pr_open_7d" and p.needs_human
 
 
 def test_announcement_goes_under_hold(db):

@@ -982,9 +982,10 @@ class Publisher:
         if fr.state != PR_MERGED:
             age = now - started
             # запрет новых статей (решение 1344) держит PR, который сливаем мы: это не забытый PR. Первая проверка после
-            # запрета еще сливает и PR старше 14 суток
-            held = age >= PR_OPEN_ALERT and getattr(adapter, "auto_merge", False) and self._index_held(pub.client_id, now)
-            if held and not pub.needs_human:
+            # запрета еще сливает и PR старше 14 суток. PR, который остался человеку (отказы, правка владельца), не держит
+            held = (getattr(adapter, "auto_merge", False) and not pub.needs_human
+                    and (pub.merge_tries or 0) < MERGE_TRIES and self._index_held(pub.client_id, now))
+            if held:
                 self._set_awaiting(pub, now, reconcile_after=now + FOLLOW_OPEN, reconcile_errors=0,
                                    last_reason=INDEX_HOLD)
                 report.add("follow_open")

@@ -2485,7 +2485,7 @@ export function normalizePageEdit(raw: unknown): PageEditState {
   if (typeof r.enabled !== "boolean" || !Array.isArray(r.edits)) throw new ApiRequestError("bad_response", 502);
   const limits = isRec(r.limits) ? r.limits : {};
   return {
-    available: r.available === true, reason: strOrNull(r.reason), enabled: r.enabled, version: strOrNull(r.version), url_pattern: httpUrl(r.url_pattern),
+    available: r.available === true, reason: strOrNull(r.reason), enabled: r.enabled, renew: r.renew === true, version: strOrNull(r.version), url_pattern: httpUrl(r.url_pattern),
     limits: { per_day: finiteOrNull(limits.per_day) ?? 10, title_max: finiteOrNull(limits.title_max) ?? 200, description_max: finiteOrNull(limits.description_max) ?? 500 },
     edits: recs(r.edits).filter((e) => httpUrl(e.url) && typeof e.id === "string" && PAGE_EDIT_STATUSES.includes(e.status as PageEditStatus)).map((e): PageEditItem => ({
       id: str(e.id), kind: e.kind === "rollback" ? "rollback" : "edit", url: str(e.url), status: e.status as PageEditStatus, error: strOrNull(e.error),

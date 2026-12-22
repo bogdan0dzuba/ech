@@ -90,7 +90,8 @@ def test_missing_description_is_one_new_line_under_the_title(data):
 
 
 @pytest.mark.parametrize("head, tokens", [
-    ("description: a", {"title": '"x"'}), ("title: a\ndescription: b", {"title": None}), ("title: a", {"description": None}),
+    ("description: a", {"title": '"x"'}), ("title: a\ndescription: b", {"title": None}),
+    ("title: a", {"description": None}),
     ("title: a", {"other": '"x"'}), ("description: a", {"title": None})])
 def test_title_is_never_added_or_removed(head, tokens):
     with pytest.raises(pf.PageFileError) as e:

@@ -206,6 +206,25 @@ describe("Внутренние ссылки", () => {
     expect(screen.queryByRole("button", { name: "Вернуть прежний текст" })).toBeNull();
   });
 
+  it("файл изменился: прежние места убираем; повторное включение прежний подбор не повторяет", async () => {
+    const find = vi.fn(async (u: string, s: string | null) => demoLinks(u, s));
+    const api = makeApi(demoPageEdit({ edits: [] }), "owner", { ...over(), findPageLinks: find, proposePageLink: vi.fn(async () => { throw new ApiRequestError("stale", 409); }) });
+    render(<MemoryRouter><ApiProvider api={api as unknown as Api}><SessionProvider><PageEditPanel request={{ url: TARGET, what: "link", n: 1 }} /></SessionProvider></ApiProvider></MemoryRouter>);
+    fireEvent.click(await screen.findByRole("button", { name: "Поставить здесь" }));
+    expect((await screen.findByRole("alert")).textContent).toContain("Подберите место заново");
+    expect(screen.queryByRole("button", { name: "Поставить здесь" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Выключить правку страниц" }));
+    fireEvent.click(await screen.findByLabelText(PAGE_EDIT_LABEL));
+    fireEvent.click(screen.getByRole("button", { name: "Включить правку страниц" }));
+    expect(await screen.findByRole("form", { name: "Новая ссылка" })).toBeTruthy();
+    expect(find).toHaveBeenCalledTimes(1);
+  });
+
+  it("разрешение с прежним текстом: просим прочитать новый", async () => {
+    show(demoPageEdit({ enabled: false, renew: true, edits: [] }));
+    expect(await screen.findByText(/текст разрешения дополнился/)).toBeTruthy();
+  });
+
   it("ответ сервера с мусором не доходит до экрана", () => {
     const place = { mode: "wrap", at: 1, text: "а", before: "", after: "" };
     const got = normalizePageLinks({ url: TARGET, title: "Т", sources: [{ url: URL_SOURCE, title: "И", file_sha: "x", places: [place, { ...place, mode: "raw" }, { ...place, at: "1" }] }, { url: "javascript:1", file_sha: "x", places: [place] }, { url: URL_SOURCE, file_sha: "x", places: [] }] });

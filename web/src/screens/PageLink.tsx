@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useApi } from "../api/context";
-import type { PageEditItem, PageEditState, PageLinkOptions, PageLinkPlace, PageLinkSource } from "../api/types";
+import { ApiRequestError, type PageEditItem, type PageEditState, type PageLinkOptions, type PageLinkPlace, type PageLinkSource } from "../api/types";
 import { pageEditError } from "../pageEdit";
-import type { EditRequest } from "./PageEdit";
+import type { EditRequest, Served } from "./PageEdit";
 
 const wrap = { overflowWrap: "anywhere" as const };
 
@@ -37,7 +37,7 @@ function Source({ source, target, busy, pick }: { source: PageLinkSource; target
 }
 
 /** Внутренняя ссылка (Issue #1359, этап 2): страница, которую Google не читал, и место на странице, которую он читает. */
-export function LinkForm({ state, request, onDone }: { state: PageEditState; request: EditRequest | null; onDone: (s: PageEditState) => void }) {
+export function LinkForm({ state, request, served, onDone }: { state: PageEditState; request: EditRequest | null; served: Served; onDone: (s: PageEditState) => void }) {
   const api = useApi();
   const [url, setUrl] = useState("");
   const [from, setFrom] = useState("");
@@ -52,11 +52,12 @@ export function LinkForm({ state, request, onDone }: { state: PageEditState; req
   }, [api]);
 
   useEffect(() => {
-    if (request?.what !== "link") return;
+    if (request?.what !== "link" || request.n <= served.current) return;
+    served.current = request.n;
     setUrl(request.url); setFrom("");
     box.current?.scrollIntoView?.({ block: "center" });
     void find(request.url, "");
-  }, [request, find]);
+  }, [request, served, find]);
 
   const pick = async (source: PageLinkSource, p: PageLinkPlace) => {
     if (!found) return;
@@ -64,7 +65,11 @@ export function LinkForm({ state, request, onDone }: { state: PageEditState; req
     try {
       onDone(await api.proposePageLink({ url: found.url, source: source.url, file_sha: source.file_sha, mode: p.mode, at: p.at, text: p.text }));
       setFound(null); setUrl(""); setFrom("");
-    } catch (e) { setProblem(pageEditError(e)); } finally { setBusy(false); }
+    } catch (e) {
+      const stale = e instanceof ApiRequestError && e.code === "stale";
+      if (stale) setFound(null); // места найдены в прежней версии файла
+      setProblem(stale ? "Файл страницы изменился. Подберите место заново." : pageEditError(e));
+    } finally { setBusy(false); }
   };
   const example = state.url_pattern?.replace("{slug}", "...") ?? "";
   return (

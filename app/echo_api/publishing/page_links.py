@@ -9,7 +9,9 @@
 переводится в HTML разборщиком markdown, и отличаться они обязаны ровно на эту ссылку (_same_but_link).
 Слова сравниваются по основам (query_norm), как у стратегии и подсказки ссылок решения 1003; моделей нет (решение 2).
 """
+import html
 import re
+import unicodedata
 from dataclasses import dataclass
 from urllib.parse import quote, unquote, urlsplit
 
@@ -19,15 +21,15 @@ from markdown_it.common.utils import escapeHtml
 from echo_api import query_norm
 
 from .page_file import PageFileError, body_start
-from .repo_format import MAX_FILE_BYTES
 
 WRAP, LINE = "wrap", "line"
 LEAD = "Читайте также: "
 MIN_SHARE = 1 / 3  # доля основ темы, которая должна быть в словах ссылки (как MIN_SHARE решения 1003)
 MAX_WORDS = 8
 MAX_ANCHOR = 200
+MAX_BYTES = 256 * 1024  # длиннее: ссылку не ставим, разбор markdown на таком файле идет секундами
 CONTEXT = 120  # знаков абзаца вокруг ссылки, которые видит владелец
-_WORD = re.compile(r"[0-9A-Za-zА-Яа-яЁё]+(?:-[0-9A-Za-zА-Яа-яЁё]+)*")
+_WORD = re.compile(r"[^\W_]+(?:-[^\W_]+)*")
 _FIRST = re.compile(r"[0-9A-Za-zА-Яа-яЁё«„“(]|\*\*?[0-9A-Za-zА-Яа-яЁё«„“]")
 _LIST = re.compile(r"\d{1,9}[.)](?:[ \t]|$)")
 _FENCE = re.compile(r" {0,3}(`{3,}|~{3,})")
@@ -37,6 +39,9 @@ _SOURCES = re.compile(r"(источник|литератур|ссылки|source
 _NOT_PLAIN = re.compile(r"[\[\]<>{}|$`\\]|://|www\.|@")
 # вне блоков кода: разметка, внутри которой пустая строка не заканчивает блок
 _OPAQUE = re.compile(r"<!--|<(?:pre|script|style|textarea)\b|\{%|\{\{|\$\$|<!\[CDATA\[|<\?", re.I)
+_TAG = re.compile(r"<(/?)([a-z][a-z0-9-]*)([^<>]*)(>?)", re.I)
+_VOID = frozenset("area base br col embed hr img input link meta source track wbr".split())
+_DEFINITION = re.compile(r"\s*:")  # «Термин» и под ним «: определение»
 _CODE_SPAN = re.compile(r"(`+)(?!`).*?(?<!`)\1(?!`)")
 _BAD_TEXT = re.compile(r"[\[\]<>{}|$`\\*_~\"^=]")
 _SPACES = "\t\u00a0\u00ad\u2009\u202f"  # невидимые знаки обычного текста
@@ -55,7 +60,7 @@ class Place:
     mode: str
     at: int  # место в тексте файла: начало слов ссылки (wrap) или конец абзаца (line)
     text: str  # слова ссылки
-    before: str  # текст абзаца перед ссылкой и после нее, для предпросмотра
+    before: str  # что читатель видит перед ссылкой и после нее, для предпросмотра
     after: str
 
 
@@ -75,13 +80,13 @@ def href_of(url: str) -> str:
     """Адрес в файле: от корня сайта, чтобы сборщик не принял ссылку за внешнюю. Только знаки, которые markdown не
     разбирает; кириллица кодируется."""
     path = quote(unquote(urlsplit(url).path), safe="/-._~")
-    if not path.startswith("/") or path.startswith("//") or len(path) > 500:
+    if not path.startswith("/") or path.startswith("//") or len(path) > 3000:
         raise PageFileError("bad_target")
     return path
 
 
 def decode(data: bytes) -> str:
-    if len(data) > MAX_FILE_BYTES:
+    if len(data) > MAX_BYTES:
         raise PageFileError("too_big")
     try:
         return data.decode("utf-8")
@@ -95,9 +100,10 @@ def paragraphs(text: str) -> list[Para]:
     pos, out = body_start(text), []
     block: list[tuple[int, str]] = []
     fence, sources = "", False
+    depth = 0  # открытых блочных тегов: одни сборщики разбирают markdown внутри <div>, другие показывают его как есть
 
     def close():
-        if block and not sources and _plain(block):
+        if block and not sources and not depth and _plain(block):
             first, (last, line) = block[0][0], block[-1]
             end = last + len(line.rstrip(" \t"))
             out.append(Para(first, end, text[first:end]))
@@ -114,15 +120,19 @@ def paragraphs(text: str) -> list[Para]:
         elif mark:
             close()
             fence = mark.group(1)
-        elif not line.strip():
+        elif not line.strip(" \t"):
             close()
         else:
-            if _OPAQUE.search(_CODE_SPAN.sub("", line)):
+            if _OPAQUE.search(line) and (line.count("`") > 200 or _OPAQUE.search(_CODE_SPAN.sub("", line))):
                 raise PageFileError("unclear_body")
             heading = _HEADING.match(line)
             if heading and not block:
                 sources = bool(_SOURCES.match(heading.group(1).strip()))
             block.append((pos, line))
+            if depth or line.lstrip(" ").startswith("<"):
+                for end, name, rest, closed in _TAG.findall(line):
+                    if name.lower() not in _VOID and not (closed and rest.endswith("/")):
+                        depth = max(0, depth + (-1 if end else 1))
         pos = stop + 1
     close()
     return out
@@ -145,7 +155,8 @@ def places(data: bytes, topic: str, limit: int = 2) -> list[Place]:
     for para in paragraphs(text):
         words = [(m.start(), m.end(), _stem(m.group())) for m in _WORD.finditer(para.text)]
         common = len({s for _, _, s in words} & want)
-        near.append((common, para.end, para))
+        if not _DEFINITION.match(text, para.end):
+            near.append((common, para.end, para))
         best = _best(para.text, words, want)
         if best is not None:
             score, start, end = best
@@ -154,7 +165,7 @@ def places(data: bytes, topic: str, limit: int = 2) -> list[Place]:
     out = [f[2] for f in found[:limit]]
     if near:
         para = max(near, key=lambda n: n[:2])[2]  # больше общих слов, при равенстве ближе к концу
-        out.append(Place(LINE, para.end, line_text(topic), _tail(para.text), ""))
+        out.append(Place(LINE, para.end, line_text(topic), _tail(shown(para.text)), ""))
     return out
 
 
@@ -169,7 +180,7 @@ def _best(text: str, words, want) -> tuple[int, int, int] | None:
     need = max(min(2, len(want)), 1)
     best = None
     for i, (start, _, stem) in enumerate(words):
-        if stem not in want or text[start - 1:start] in ("!", "^"):  # `![` это картинка
+        if stem not in want:
             continue
         seen, strange = {stem}, 0
         for j in range(i, min(i + MAX_WORDS, len(words))):
@@ -186,34 +197,41 @@ def _best(text: str, words, want) -> tuple[int, int, int] | None:
                 else:
                     continue
             key = (len(seen), -(j - i), -start)
-            if len(seen) >= need and len(seen) >= MIN_SHARE * len(want) and (best is None or key > best[0]):
+            if len(seen) >= need and len(seen) >= MIN_SHARE * len(want) and (best is None or key > best[0]) \
+                    and _free(text, start, words[j][1]):
                 best = (key, start, words[j][1])
     return None if best is None else (best[0][0], best[1], best[2])
 
 
+def _free(text: str, start: int, end: int) -> bool:
+    """Скобки ссылки не разрежут слово (знак ударения, мягкий перенос) и не станут картинкой `![` или сноской."""
+    near = text[start - 1:start], text[end:end + 1]
+    return near[0] not in ("!", "^", "\u00ad") and near[1] != "\u00ad" and not (near[1] and unicodedata.combining(near[1]))
+
+
 def _tail(text: str) -> str:
-    text = " ".join(shown(text).split())
     return text if len(text) <= CONTEXT else "..." + text[-CONTEXT:]
 
 
 def _place(para: Para, start: int, end: int) -> Place:
-    after = " ".join(shown(para.text[end:]).split())
-    lead = _tail(para.text[:start])
-    return Place(WRAP, para.start + start, para.text[start:end],
-                 lead + (" " if lead and para.text[start - 1].isspace() else ""),
-                 (" " if after and para.text[end].isspace() else "")
-                 + (after if len(after) <= CONTEXT else after[:CONTEXT] + "..."))
+    words, seen = para.text[start:end], shown(para.text)
+    plain, at = " ".join(words.split()), -1
+    for _ in range(" ".join(para.text[:start].split()).count(plain) + 1):  # те же слова могли встретиться раньше
+        at = seen.find(plain, at + 1)
+    after = seen[at + len(plain):]
+    return Place(WRAP, para.start + start, words, _tail(seen[:max(at, 0)]),
+                 after if len(after) <= CONTEXT else after[:CONTEXT] + "...")
 
 
 def shown(text: str) -> str:
-    """Абзац, каким его видит читатель: простой абзац отличается от него только звездочками и подчерками выделения."""
-    return re.sub(r"[*_~]", "", text)
+    """Абзац, каким его видит читатель: без разметки выделения, сущности раскрыты, пробелы одиночные."""
+    return " ".join(html.unescape(re.sub(r"<[^<>]*>", "", _MD.render(text))).split())
 
 
 def line_text(raw: str) -> str:
     """Текст ссылки нового абзаца: заголовок страницы без знаков разметки."""
-    text = " ".join(_BAD_TEXT.sub(" ", re.sub(r"[\"`*]", "", raw or "")).split()).rstrip(" .")
-    return text[:MAX_ANCHOR].rstrip()
+    text = " ".join(_BAD_TEXT.sub(" ", re.sub(r"[\"`*]", "", raw or "")).split())
+    return text[:MAX_ANCHOR].rstrip(" .")
 
 
 def locate(data: bytes, mode: str, at: int, words: str) -> tuple[Place, str]:
@@ -221,10 +239,10 @@ def locate(data: bytes, mode: str, at: int, words: str) -> tuple[Place, str]:
     PageFileError bad_place, bad_value."""
     text = decode(data)
     for para in paragraphs(text):
-        if mode == LINE and at == para.end:
+        if mode == LINE and at == para.end and not _DEFINITION.match(text, para.end):
             if not words or words != line_text(words):
                 raise PageFileError("bad_value")
-            return Place(LINE, at, words, _tail(para.text), ""), para.text
+            return Place(LINE, at, words, _tail(shown(para.text)), ""), para.text
         if mode == WRAP and para.start <= at < para.end:
             start, end = at - para.start, at - para.start + len(words)
             if (not 1 <= len(words) <= MAX_ANCHOR or para.text[start:end] != words or not _whole(para.text, start, end)
@@ -235,10 +253,10 @@ def locate(data: bytes, mode: str, at: int, words: str) -> tuple[Place, str]:
 
 
 def _whole(text: str, start: int, end: int) -> bool:
-    """Кусок из целых слов, перед которым нет знака, меняющего смысл скобки."""
+    """Кусок из целых слов, вокруг которого нет знаков, меняющих смысл скобок."""
     inside = [m for m in _WORD.finditer(text) if m.start() < end and m.end() > start]
     return bool(inside) and inside[0].start() == start and inside[-1].end() == end \
-        and text[start - 1:start] not in ("!", "^")
+        and _free(text, start, end)
 
 
 def inserts(data: bytes, place: Place, href: str) -> list[list]:
@@ -260,7 +278,7 @@ def put(data: bytes, ops: list[list]) -> bytes:
             raise PageFileError("bad_place")
         text = text[:at] + piece + text[at:]
     out = text.encode("utf-8")
-    if len(out) > MAX_FILE_BYTES:
+    if len(out) > MAX_BYTES:
         raise PageFileError("too_big")
     return out
 
@@ -275,15 +293,23 @@ def take(data: bytes, ops: list[list]) -> bytes:
     return text.encode("utf-8")
 
 
-def has(data: bytes, href: str) -> bool:
-    """В файле есть этот путь (с косой чертой в конце или без, кириллица кодирована или нет)."""
-    text, path = decode(data), href.rstrip("/")
-    return any(re.search(re.escape(p) + r"/?(?![\w/%.~-])", text) is not None for p in {path, unquote(path)})
+def has(data: bytes, url: str) -> bool:
+    """В файле есть адрес этой страницы: от корня или полный, с косой чертой в конце или без, кириллица кодирована или
+    нет. Такой же путь на чужом сайте или внутри другого пути не считается."""
+    text, host = decode(data), page_id(url).partition("/")[0]
+    path = href_of(url).rstrip("/")
+    try:
+        hosts = {host, host.encode().decode("idna")}
+    except UnicodeError:
+        hosts = {host}
+    before = r"(?:(?<![\w/%%.~-])|//(?:www\.)?(?:%s))" % "|".join(map(re.escape, sorted(hosts)))
+    return any(re.search(before + re.escape(p) + r"/?(?![\w/%.~-])", text, re.I) is not None for p in {path, unquote(path)})
 
 
-def add(data: bytes, place: Place, href: str) -> tuple[bytes, list[list]]:
-    """Файл со ссылкой и вставки. PageFileError: already_linked, bad_place (место меняет не только ссылку)."""
-    if has(data, href):
+def add(data: bytes, place: Place, url: str) -> tuple[bytes, list[list]]:
+    """Файл со ссылкой на url и вставки. PageFileError: already_linked, bad_place (место меняет не только ссылку)."""
+    href = href_of(url)
+    if has(data, url):
         raise PageFileError("already_linked")
     ops = inserts(data, place, href)
     out = put(data, ops)

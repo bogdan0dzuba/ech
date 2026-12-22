@@ -2861,6 +2861,8 @@ export interface PageEditState {
   available: boolean;
   reason: string | null;
   enabled: boolean;
+  /** Включали с прежним текстом разрешения: нужно прочитать новый и включить заново. */
+  renew: boolean;
   version: string | null;
   url_pattern: string | null;
   limits: { per_day: number; title_max: number; description_max: number };

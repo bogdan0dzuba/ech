@@ -127,7 +127,7 @@ const LOST = new Set(["disconnected", "repo_changed", "site_changed"]);
 export function pageEditReason(e: PageEditItem): string | null {
   if (e.status === "diverged") return "В основной ветке другой текст, чем вы согласовали. Мы его не трогаем.";
   if (!e.error) return null;
-  if (e.status === "open" && e.error === "permission_off") return "Разрешение выключали после вашего согласия, поэтому сами мы этот запрос не сольем. " + OWNER_MERGES;
+  if (e.status === "open" && e.error === "permission_off") return "После вашего согласия разрешение выключали или обновился его текст, поэтому сами мы этот запрос не сольем. " + OWNER_MERGES;
   if (e.status === "failed" && e.pr_url && LOST.has(e.error)) return `${REASON[e.error]} Проверьте запрос на GitHub: он мог остаться открытым или уже слиться.`;
   if (e.status === "failed" && e.error === "forbidden") return "У доступа нет права писать в этот репозиторий. Проверьте его в «Подключениях».";
   if (e.status === "failed" && e.error.startsWith("github_")) return "GitHub не принял правку или долго не отвечал. Сделайте новое предложение.";

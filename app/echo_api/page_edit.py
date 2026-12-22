@@ -1,7 +1,7 @@
 """Правка вышедших страниц сайта через его репозиторий (Issue #1359, docs/PAGE-EDIT.md).
 
-Echo AI сам меняет `title` и `description` в файле уже вышедшей страницы или ставит в ее тексте ссылку на другую страницу
-сайта, которую Google еще не читал: предложение «было / станет», согласие владельца, запрос на слияние (PR) в
+Echo AI сам меняет `title` и `description` в файле уже вышедшей страницы или ставит в ее тексте ссылку на другую
+страницу сайта, которую Google еще не читал: предложение «было / станет», согласие владельца, запрос на слияние (PR) в
 репозиторий сайта, слияние, проверка живой страницы, откат.
 
 Правила:
@@ -12,8 +12,8 @@ Echo AI сам меняет `title` и `description` в файле уже выш
 - Править можно только страницу по адресу формата статей (`format.url`), файл которой есть в каталоге формата. Главная,
   другие страницы, чужой хост и другие файлы невозможны. Живая страница должна показывать то же, что в файле: иначе
   правка файла не изменила бы то, что видит поиск.
-- Ссылка (page_links) ставится только в простой абзац файла и только на открытую для поиска страницу того же сайта; место
-  сервер подбирает по словам и проверяет заново, что бы ни прислал кабинет. Моделей нет (решение 2).
+- Ссылка (page_links) ставится только в простой абзац файла и только на открытую для поиска страницу того же сайта;
+  место сервер подбирает по словам и проверяет заново, что бы ни прислал кабинет. Моделей нет (решение 2).
 - Сливает Echo AI только PR, где один наш коммит, один файл и ровно согласованный текст (RepoChannel.merge_own). Коммит
   владельца в PR, защита ветки или отказ GitHub: сливает он сам, мы только следим.
 - Откат это второй PR с прежними байтами и только если файл все еще такой, каким сделали его мы. Разрешение для отката
@@ -36,7 +36,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from datetime import timedelta
 from typing import Any
-from urllib.parse import urlsplit
+from urllib.parse import unquote, urlsplit
 
 from sqlalchemy import func, or_, select, text, update
 from sqlalchemy.dialects.postgresql import insert
@@ -82,6 +82,8 @@ LIVE_ALERT = timedelta(hours=48)  # слито, а страница прежня
 LIVE_MAX = timedelta(days=14)
 MAX_READS = 4  # одновременных чтений для предпросмотра на процесс: поток запроса ждет GitHub и сайт
 CHECK_INTERVAL = 10  # секунд между нажатиями «Проверить»
+LINK_PAUSE = 3.0  # секунд между предложениями ссылок одного клиента
+LINK_SHOWN = ("url", "title", "mode", "text", "before", "after")  # что из links видит кабинет
 SOURCES = 3  # страниц с местом для ссылки в одном ответе
 SOURCES_READ = 6  # и сколько файлов ради них читаем
 SOURCES_TIME = 30.0  # секунд на подбор: дальше отдаем то, что нашли
@@ -138,6 +140,8 @@ class InlineRunner:
 
 _runner, _deps = Runner(), Deps()
 _READS = threading.BoundedSemaphore(MAX_READS)
+_LINK_AT: dict[uuid.UUID, float] = {}  # клиент -> когда было прошлое предложение ссылки (процесс API один)
+_LINK_LOCK = threading.Lock()
 
 
 def get_runner():
@@ -327,12 +331,31 @@ def _reading(db: Session, client_id):
     """Чтение для предпросмотра: не чаще раза в CHECK_INTERVAL секунд на клиента и не больше MAX_READS сразу."""
     if not repo_access.allow_call(db, client_id):
         raise Refused("rate_limited", 429, retry_after=repo_access.CHECK_INTERVAL)
+    with _slot():
+        yield
+
+
+@contextmanager
+def _slot():
     if not _READS.acquire(blocking=False):
         raise Refused("busy", 503, retry_after=5)
     try:
         yield
     finally:
         _READS.release()
+
+
+@contextmanager
+def _reading_place(db: Session, client_id):
+    """Чтение для предложения ссылки: место выбирают щелчком сразу после подбора, поэтому пауза своя и короткая."""
+    db.rollback()
+    with _LINK_LOCK:
+        at = time.monotonic()
+        if at - _LINK_AT.get(client_id, -LINK_PAUSE) < LINK_PAUSE:
+            raise Refused("busy", 503, retry_after=int(LINK_PAUSE))
+        _LINK_AT[client_id] = at
+    with _slot():
+        yield
 
 
 def _read(db: Session, client_id, url: str, deps):
@@ -433,8 +456,9 @@ def propose(db: Session, *, client_id, user_id, url: str, title: str | None, des
         path=page.path, before_title=before["title"], after_title=want.get("title", before["title"]),
         before_description=before.get("description"),
         after_description=want.get("description", before.get("description")),
-        before_tokens={name: fields[name].token if name in fields else None for name in want}, after_tokens=tokens, before_blob=page.blob,
-        after_blob=blob_sha(after), mark=uuid.uuid4().hex, status="proposed", proposed_by=user_id, preview_sha="",
+        before_tokens={name: fields[name].token if name in fields else None for name in want},
+        after_tokens=tokens, before_blob=page.blob, after_blob=blob_sha(after), mark=uuid.uuid4().hex,
+        status="proposed", proposed_by=user_id, preview_sha="",
         expires_at=now() + PROPOSAL_TTL)
     return _save(db, edit, user_id, fields=sorted(want))
 
@@ -473,7 +497,10 @@ def _target(fmt: RepoFormat, url: str) -> str:
         pass
     try:
         got = urlsplit((url or "").strip())
-        same = got.scheme == "https" and _netloc(got) == _netloc(urlsplit(fmt.url)) and not got.query and not got.fragment
+        same = got.scheme == "https" and _netloc(got) == _netloc(urlsplit(fmt.url))
+        same = same and not got.query and not got.fragment
+        parts = unquote(got.path).split("/")
+        same = same and not {".", ".."} & set(parts) and "" not in parts[1:-1]
     except ValueError:
         same = False
     if not same or not got.path.strip("/") or len(url) > 500:
@@ -488,7 +515,12 @@ def _target_topic(deps, address: str) -> str:
         raise Refused("target_" + head.state, 502 if head.state == live_page.NOT_READY else 409)
     if head.robots & {"noindex", "none"}:
         raise Refused("target_closed")
-    return (head.h1 or head.title)[:500]
+    return _clean(head.h1 or head.title)[:500]
+
+
+def _clean(value: str) -> str:
+    """Текст чужой страницы перед записью в базу: без NUL и других непечатаемых знаков."""
+    return " ".join("".join(ch if ch.isprintable() else " " for ch in value).split())
 
 
 def _source_head(deps, address: str, target: str) -> live_page.Head:
@@ -517,14 +549,15 @@ def _sources(db: Session, client_id, site_id, fmt: RepoFormat, target: str, topi
     from echo_api import page_watch
 
     titles = page_watch._titles(db, client_id)
-    taken = Counter()
+    taken: Counter[str] = Counter()
     for path_slug, status, links in db.execute(select(PageEdit.slug, PageEdit.status, PageEdit.links).where(
             PageEdit.site_id == site_id, PageEdit.kind == "edit",
             PageEdit.status.in_(("proposed", "opening", "open", "merged", "verified")))):
         taken[path_slug] += LINKS_FROM if status in ("proposed", "opening", "open") else 1 if links else 0
     found = {}
     for url in db.scalars(select(PageWatchPage.url).where(
-            PageWatchPage.client_id == client_id, PageWatchPage.bucket == page_watch.INDEXED).order_by(PageWatchPage.url)):
+            PageWatchPage.client_id == client_id, PageWatchPage.bucket == page_watch.INDEXED)
+            .order_by(PageWatchPage.url)):
         title = titles.get(page_watch.url_key(url))
         try:
             slug = slug_of(fmt, url)
@@ -588,9 +621,9 @@ def find_links(db: Session, *, client_id, url: str, source: str | None, deps) ->
 
 def _source_places(repo, deps, fmt: RepoFormat, slug: str, title: str, target: str, topic: str) -> dict:
     page = _source_file(repo, slug)
-    if page_links.has(page.data, page_links.href_of(target)):
+    if page_links.has(page.data, target):
         raise Refused("already_linked")
-    places = page_links.places(page.data, topic)
+    places = [p for p in page_links.places(page.data, topic) if _place_works(page.data, p, target)]
     if not places:
         raise Refused("no_place")
     address = fmt.page_url(slug)
@@ -600,8 +633,18 @@ def _source_places(repo, deps, fmt: RepoFormat, slug: str, title: str, target: s
                        for p in places]}
 
 
-def propose_link(db: Session, *, client_id, user_id, url: str, source: str, file_sha: str, mode: str, at: int, text: str,
-                 deps) -> PageEdit:
+def _place_works(data: bytes, place: page_links.Place, target: str) -> bool:
+    """Показываем только место, которое потом примет propose_link."""
+    try:
+        page_links.locate(data, place.mode, place.at, place.text)
+        page_links.add(data, place, target)
+    except PageFileError:
+        return False
+    return True
+
+
+def propose_link(db: Session, *, client_id, user_id, url: str, source: str, file_sha: str, mode: str, at: int,
+                 text: str, deps) -> PageEdit:
     """Предпросмотр ссылки со страницы source на страницу url. Место назвал кабинет, проверяем его заново."""
     site_id = _require_on(db, client_id).id
     _limits(db, site_id)
@@ -611,7 +654,7 @@ def propose_link(db: Session, *, client_id, user_id, url: str, source: str, file
     if page_links.page_id(address) == page_links.page_id(target):
         raise Refused("same_page", 422)
     _source_read_by_google(db, client_id, address)
-    with _reading(db, client_id):
+    with _reading_place(db, client_id):
         topic = _target_topic(deps, target)
         repo, name, fmt = _open(db, client_id, deps, write=False)
         try:
@@ -623,23 +666,22 @@ def propose_link(db: Session, *, client_id, user_id, url: str, source: str, file
         if page.blob != file_sha:
             raise Refused("stale")
         try:
-            title = page_file.read(page.data, _keys(fmt)).get("title")
             place, para = page_links.locate(page.data, mode, at, text)
-            href = page_links.href_of(target)
-            after, ops = page_links.add(page.data, place, href)
+            after, ops = page_links.add(page.data, place, target)
         except PageFileError as e:
             raise Refused(e.code, 422 if e.code == "bad_value" else 409) from None
         head = _source_head(deps, address, target)
     visible = live_page.norm_text(page_links.shown(para))[:live_page.MAX_FRAGMENT]
     if visible not in head.text:
         raise Refused("text_not_used")
-    label = title.value if title is not None else head.title[:page_file.MAX_VALUE]
+    label = _clean(head.h1 or head.title)[:500]  # только подпись карточки: шапку файла ссылка не трогает
     edit = PageEdit(
         id=uuid.uuid4(), client_id=client_id, site_id=site_id, kind="edit", url=address, slug=slug, repo=name,
         path=page.path, before_title=label, after_title=label, before_tokens={}, after_tokens={},
-        links=[{"url": target, "title": topic, "href": href, "mode": place.mode, "text": place.text,
+        links=[{"url": target, "title": topic, "mode": place.mode, "text": place.text,
                 "before": place.before, "after": place.after, "ops": ops}],
-        before_blob=page.blob, after_blob=blob_sha(after), mark=uuid.uuid4().hex, status="proposed",
+        before_blob=page.blob, after_blob=blob_sha(after), mark=uuid.uuid4().hex,
+        status="proposed",
         proposed_by=user_id, preview_sha="", expires_at=now() + PROPOSAL_TTL)
     return _save(db, edit, user_id, fields=["link"])
 
@@ -1077,8 +1119,8 @@ def _holds(file, e: PageEdit, keys) -> bool:
     if file.blob == e.after_blob:
         return True
     try:
-        fields = page_file.read(file.data, keys)
-        linked = all(page_links.has(file.data, link["href"]) == (e.kind == "edit") for link in e.links or ())
+        fields = page_file.read(file.data, keys) if e.after_tokens else {}
+        linked = all(page_links.has(file.data, link["url"]) == (e.kind == "edit") for link in e.links or ())
     except PageFileError:
         return False
     return linked and all((fields[name].token if name in fields else None) == token
@@ -1122,7 +1164,8 @@ def _link_pull_text(e: PageEdit, back: bool) -> tuple[str, str]:
     for link in e.links or ():
         lines += ["Ссылка ведет на: %s" % link["url"], "Слова ссылки: %s" % _quote(link["text"]), ""]
         if link["mode"] == page_links.LINE:
-            lines += ["Абзац «%s...» %s целиком." % (page_links.LEAD.strip(": "), "убирается" if back else "добавляется"), ""]
+            what = "убирается" if back else "добавляется"
+            lines += ["Абзац «%s...» %s целиком." % (page_links.LEAD.strip(": "), what), ""]
     lines.append("Остальной текст файла не меняется. Если правка не нужна, закройте запрос без слияния.")
     return ("Убрать ссылку: %s" if back else "Внутренняя ссылка: %s") % e.slug, "\n".join(lines)
 
@@ -1230,7 +1273,7 @@ def edit_view(e: PageEdit, *, current_repo: str | None) -> dict:
     return {"id": str(e.id), "kind": e.kind, "url": e.url, "status": status, "error": e.error,
             "before_title": e.before_title, "after_title": e.after_title,
             "before_description": e.before_description, "after_description": e.after_description,
-            "link": {k: e.links[0][k] for k in ("url", "title", "mode", "text", "before", "after")} if e.links else None,
+            "link": {k: e.links[0][k] for k in LINK_SHOWN} if e.links else None,
             "preview_sha": e.preview_sha,
             "pr_url": "https://github.com/%s/pull/%d" % (e.repo, e.pr_number) if e.pr_number else None,
             "created_at": _iso(e.created_at), "expires_at": _iso(e.expires_at), "approved_at": _iso(e.approved_at),
@@ -1242,8 +1285,8 @@ def edit_view(e: PageEdit, *, current_repo: str | None) -> dict:
 
 def view(db: Session, client_id) -> dict:
     """GET /api/site/page-edit. Ни сайт, ни GitHub не вызываются."""
-    out: dict[str, Any] = {"available": False, "reason": None, "enabled": False, "version": PERMISSION_VERSION,
-                           "url_pattern": None,
+    out: dict[str, Any] = {"available": False, "reason": None, "enabled": False, "renew": False,
+                           "version": PERMISSION_VERSION, "url_pattern": None,
                            "limits": {"per_day": MAX_PER_DAY, **{k + "_max": v for k, v in page_file.LIMITS.items()}},
                            "edits": []}
     site, repo = site_of(db, client_id), None
@@ -1256,6 +1299,8 @@ def view(db: Session, client_id) -> dict:
     if site is None:
         return out
     out["enabled"] = enabled(db, site.id)
+    row_on = db.get(PageEditSetting, site.id)
+    out["renew"] = not out["enabled"] and row_on is not None and row_on.enabled  # включали с прежним текстом
     # незаконченное первым: оно ждет человека или держит место на странице
     rows = db.scalars(select(PageEdit).where(PageEdit.site_id == site.id, PageEdit.client_id == client_id)
                       .order_by(PageEdit.status.in_(("proposed", *MOVING)).desc(), PageEdit.created_at.desc())

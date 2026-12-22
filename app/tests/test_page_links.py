@@ -2,19 +2,30 @@
 
 Настоящий PostgreSQL, поддельный GitHub; живая страница это файл ветки main, переведенный в HTML."""
 import re
+import time
 import uuid
 from types import SimpleNamespace
 
 import pytest
 from markdown_it import MarkdownIt
 from sqlalchemy import select, update
-from test_page_edit import H, Deps, again, approve, cabinet, fresh, main_file, make_env, refused, rollback, slot  # noqa: F401
+from test_page_edit import Deps, H, again, approve, cabinet, fresh, main_file, make_env, refused, rollback, slot  # noqa: F401
 from test_publisher import make_client
 from test_site_repo_publisher import PATH, SITE
 
 from echo_api import page_edit as pe
 from echo_api import page_watch
-from echo_api.models import AuditLog, Membership, PageEdit, PageTask, PageWatchPage, Site, SiteIndexPage, now
+from echo_api.models import (
+    AuditLog,
+    Membership,
+    PageEdit,
+    PageEditSetting,
+    PageTask,
+    PageWatchPage,
+    Site,
+    SiteIndexPage,
+    now,
+)
 from echo_api.publishing import live_page
 from echo_api.publishing import page_links as pl
 from echo_api.publishing.github_repo import blob_sha
@@ -54,11 +65,11 @@ def test_words_of_the_paragraph_become_the_link():
     wrap, line = pl.places(FILE, TOPIC)
     assert (wrap.mode, wrap.text) == ("wrap", "письмо поставщику")
     assert (wrap.before, wrap.after) == ("Перед заказом отправьте короткое ", " и дождитесь ответа.")
-    out, ops = pl.add(FILE, wrap, HREF)
+    out, ops = pl.add(FILE, wrap, TARGET)
     assert out.decode() == FILE.decode().replace("** письмо поставщику", "** " + WRAPPED)
     assert pl.take(out, ops) == FILE and pl.put(FILE, ops) == out
     assert (line.mode, line.text) == ("line", TOPIC) and line.before.endswith("дождитесь ответа.")
-    out, ops = pl.add(FILE, line, HREF)
+    out, ops = pl.add(FILE, line, TARGET)
     assert out.decode() == FILE.decode().replace(
         "дождитесь ответа.\n", "дождитесь ответа.\n\nЧитайте также: [%s](%s).\n" % (TOPIC, HREF))
     assert pl.take(out, ops) == FILE
@@ -69,18 +80,22 @@ def test_words_of_the_paragraph_become_the_link():
 def test_other_bytes_stay(change):
     data = change(doc("Отправьте письмо поставщику сегодня."))
     for place in pl.places(data, TOPIC):
-        out, ops = pl.add(data, place, HREF)
+        out, ops = pl.add(data, place, TARGET)
         assert pl.take(out, ops) == data
         assert out.count(b"\r\n") == (0 if b"\r\n" not in data else out.count(b"\n"))
 
 
 @pytest.mark.parametrize("body", [
-    "- письмо поставщику", "1. письмо поставщику", "> письмо поставщику", "    письмо поставщику", "# Письмо поставщику",
-    "Письмо поставщику\n===", "| письмо поставщику | да |", "Наше [письмо поставщику](/x/) тут", "Смотри `письмо поставщику`",
+    "- письмо поставщику", "1. письмо поставщику", "> письмо поставщику", "    письмо поставщику",
+    "# Письмо поставщику",
+    "Письмо поставщику\n===", "| письмо поставщику | да |", "Наше [письмо поставщику](/x/) тут",
+    "Смотри `письмо поставщику`",
     "```\nписьмо поставщику\n\nписьмо поставщику\n```", "~~~\nписьмо поставщику\n\n```\n\nписьмо поставщику\n~~~",
     "Письмо поставщику {.cls}", "Письмо поставщику \\\\ и", "Письмо поставщику a@b.ru", "Письмо поставщику https://a.ru",
     "Письмо поставщику:", "Письмо поставщику <b>да</b>", "## Литература\n\nПисьмо поставщику", "[ref]: /письмо",
-    "<div>\nПисьмо поставщику\n</div>", "Письмо поставщику\n- пункт", "Письмо $поставщику$"])
+    "<div>\nПисьмо поставщику\n</div>", '<div class="x">\n\nПисьмо поставщику\n\n</div>',
+    "<details>\n  <summary>а</summary>\n\nПисьмо поставщику\n\n</details>", "Письмо поставщику\n- пункт",
+    "Письмо $поставщику$"])
 def test_places_that_are_not_plain_text_are_skipped(body):
     assert spots(body) == []
 
@@ -92,6 +107,43 @@ def test_unclear_body_is_refused(body):
     with pytest.raises(PageFileError) as e:
         pl.places(doc(body), TOPIC)
     assert e.value.code == "unclear_body"
+
+
+def test_text_after_closed_html_is_fine():
+    body = '<div>\n\n<p>а</p>\n<img src="a.png">\n</div>\n\n<br/>\n\nГотовое письмо поставщику тут.'
+    assert spots(body)[0] == ("wrap", "письмо поставщику")
+
+
+def test_new_paragraph_does_not_split_a_definition():
+    data = doc("Письмо поставщику\n\n: определение")
+    assert [p.mode for p in pl.places(data, TOPIC)] == ["wrap"]
+    with pytest.raises(PageFileError):
+        pl.locate(data, "line", len(data.decode().split("\n\n:")[0]), "Письмо")
+
+
+@pytest.mark.parametrize("line", ["`" * 100_000 + "<!--", "а " + "`" * 20_000 + "<!--", "{{" + "`a" * 60_000,
+    "`" * 200_000, "а " * 60_000, "<" * 200_000,
+                                  "![a" * 60_000])
+def test_hostile_file_is_read_quickly(line):
+    began = time.monotonic()
+    try:
+        pl.places(doc(line), TOPIC)
+    except PageFileError:
+        pass
+    assert time.monotonic() - began < 3
+
+
+def test_huge_file_is_refused():
+    with pytest.raises(PageFileError) as e:
+        pl.places(doc("а" * pl.MAX_BYTES), TOPIC)
+    assert e.value.code == "too_big"
+
+
+def test_preview_shows_what_the_reader_sees():
+    data = doc("Письмо поставщику и *еще*\nписьмо поставщику за ~5 минут, цена* дана &mdash; send_mail_now.")
+    para = pl.paragraphs(data.decode())[0]
+    place = pl._place(para, para.text.rindex("письмо"), para.text.rindex("письмо") + 17)
+    assert (place.before, place.after) == ("Письмо поставщику и еще ", " за ~5 минут, цена* дана \u2014 send_mail_now.")
 
 
 def test_code_that_shows_tags_does_not_hide_the_text():
@@ -106,6 +158,8 @@ def test_code_that_shows_tags_does_not_hide_the_text():
     ("Просто письмо.", TOPIC, None),  # одно слово из трех: не о том
     ("Ответ!письмо поставщику", TOPIC, None),  # `![` стало бы картинкой
     ("Наш SDR-менеджер звонит.", "SDR-менеджер", "SDR-менеджер"),
+    ("Два cafés рядом.", "caf", None),
+    ("Два cafe\u0301 рядом.", "cafe", None),  # ударение отдельным знаком
 ])
 def test_which_words_are_taken(body, topic, words):
     assert [t for m, t in spots(body, topic) if m == "wrap"] == ([words] if words else [])
@@ -115,26 +169,30 @@ def test_link_that_breaks_the_markup_is_refused():
     data = doc("Это **письмо поставщику**ом важно.")
     place = next(p for p in pl.places(doc("Это **письмо поставщику** ом важно."), TOPIC) if p.mode == "wrap")
     with pytest.raises(PageFileError) as e:
-        pl.add(data, place, HREF)
+        pl.add(data, place, TARGET)
     assert e.value.code == "bad_place"
 
 
 def test_line_text_and_final_stop():
     assert pl.line_text('Как "писать" [письма] | Сайт.') == "Как писать письма Сайт"
     place = next(p for p in pl.places(doc("Абзац текста."), "Что такое SDR?") if p.mode == "line")
-    assert pl.add(doc("Абзац текста."), place, HREF)[0].decode().endswith("Читайте также: [Что такое SDR?](%s)" % HREF)
+    out = pl.add(doc("Абзац текста."), place, TARGET)[0].decode()
+    assert out.endswith("Читайте также: [Что такое SDR?](%s)" % HREF)
 
 
 @pytest.mark.parametrize("text, found", [
     ("[a](%s)" % HREF, True), ("[a](%s%s)" % (SITE, HREF.rstrip("/")), True), ("[a](%s#x)" % HREF, True),
-    ("[a](/blog/pismo-postavshchiku-2/)", False), ("[a](%sdalshe/)" % HREF, False), ("текст", False)])
+    ("[a](/blog/pismo-postavshchiku-2/)", False), ("[a](%sdalshe/)" % HREF, False), ("текст", False),
+    ("[a](/en%s)" % HREF, False), ("[a](https://other.example%s)" % HREF, False),
+    ("[a](https://www.acme.example%s)" % HREF, True)])
 def test_known_link(text, found):
-    assert pl.has(doc(text), HREF) is found
+    assert pl.has(doc(text), TARGET) is found
 
 
 def test_cyrillic_address():
-    href = pl.href_of("https://xn--e1afmkfd.xn--p1ai/блог/письмо/")
-    assert re.fullmatch(r"[/%A-F0-9]+", href) and pl.has(doc("[a](/блог/письмо/)"), href)
+    url = "https://xn--e1afmkfd.xn--p1ai/блог/письмо/"
+    assert re.fullmatch(r"[/%A-F0-9]+", pl.href_of(url)) and pl.has(doc("[a](%s)" % pl.href_of(url)), url)
+    assert pl.has(doc("[a](/блог/письмо/)"), url) and pl.has(doc("[a](https://пример.рф/блог/письмо)"), url)
     assert pl.page_id("https://www.пример.рф/блог/") == pl.page_id("http://xn--e1afmkfd.xn--p1ai/%D0%B1%D0%BB%D0%BE%D0%B3")
     assert pl.page_id("mailto:a@b.ru") == pl.page_id("https://[x") == ""
 
@@ -144,10 +202,12 @@ def test_place_from_the_request_is_not_trusted():
     at = text.index("письмо поставщику и")
     assert pl.locate(FILE, "wrap", at, "письмо поставщику")[0].text == "письмо поставщику"
     for mode, where, words in [
-            ("wrap", at, "письмо"[:3]), ("wrap", at + 1, "исьмо"), ("wrap", at, "письмо покупателю"), ("wrap", 0, "---"),
-            ("wrap", text.index("письмо поставщику в списке"), "письмо поставщику"), ("wrap", text.index("Кухни"), "Кухни"),
+            ("wrap", at, "письмо"[:3]), ("wrap", at + 1, "исьмо"), ("wrap", at, "письмо покупателю"),
+            ("wrap", 0, "---"),
+            ("wrap", text.index("письмо поставщику в списке"), "письмо поставщику"),
+            ("wrap", text.index("Кухни"), "Кухни"),
             ("wrap", text.index("Письмо поставщику из"), "Письмо"), ("line", 5, "Текст"), ("wrap", 10 ** 6, "x"),
-            ("wrap", text.index("**короткое"), "**короткое**")]:
+            ("wrap", text.index("**короткое"), "**короткое**"), ("wrap", text.index("короткое"), "короткое** письмо")]:
         with pytest.raises(PageFileError) as e:
             pl.locate(FILE, mode, where, words)
         assert e.value.code == "bad_place", (mode, where, words)
@@ -168,11 +228,25 @@ def head_of(html, headers=()):
 
 def test_live_page_links_and_robots():
     head = head_of('<h1>Кухни  и  цены</h1><a href="../pismo-postavshchiku">а</a><a rel="nofollow" href="/b/">б</a>'
-                   '<a href="//[x">в</a><a href="https://other.example/c/?q=1#z">г</a><meta name="robots" content="noindex, follow">',
+                   '<a href="//[x">в</a><a href="https://other.example/c/?q=1#z">г</a>'
+                   '<meta name="robots" content="noindex, follow">',
                    [("X-Robots-Tag", "googlebot: nofollow")])
     assert head.links == {"acme.example/blog/pismo-postavshchiku", "other.example/c"}
     assert {"noindex", "nofollow"} <= head.robots and head.h1 == "Кухни и цены"
     assert head_of('<base href="/d/"><a href="e/">x</a>').links == {"acme.example/d/e"}
+    assert head_of('<base href="http://[x"><a href="/e/">x</a>').links == {"acme.example/e"}
+    assert head_of('<link rel="canonical" href="http://[x">').state == "mismatch"
+    hidden = '<noscript><a href="/e/">x</a></noscript><template><a href="/f/">x</a></template>'
+    assert head_of(hidden).links == frozenset()
+
+
+@pytest.mark.parametrize("meta, header, rules", [
+    ("index, follow, max-image-preview:none, max-snippet:-1", "", {"index", "follow"}),
+    ("none", "", {"none"}), ("", "yandex: noindex, nofollow", set()),
+    ("", "googlebot: noindex, nofollow", {"noindex", "nofollow"}),
+    ("", "noindex", {"noindex"}), ("", "unavailable_after: 25 Jun 2030 15:00:00 PST, noindex", {"noindex"})])
+def test_robots_rules_that_apply_to_google(meta, header, rules):
+    assert head_of('<meta name="robots" content="%s">' % meta, [("X-Robots-Tag", header)]).robots == rules
 
 
 # ---------- путь правки ----------
@@ -194,7 +268,7 @@ class LinkDeps(Deps):
         if data is None:
             return live_page.Head("not_found")
         text = data.decode()
-        html = "<title>Кухни</title>" + MarkdownIt().render(text[pl.body_start(text):])
+        html = "<title>Кухни</title>" + MarkdownIt().enable("strikethrough").render(text[pl.body_start(text):])
         if self.nofollow:
             html = html.replace("<a ", '<a rel="nofollow" ')
         fetcher = SimpleNamespace(get=lambda u, limit: SimpleNamespace(status=200, url=url, text=html, headers=[]))
@@ -219,13 +293,15 @@ def find(e, source=SOURCE, url=TARGET):
 
 
 def propose(e, n=0, url=TARGET, source=SOURCE, **over):
+    pe._LINK_AT.clear()  # в тестах время не идет
     place = over.pop("place", None)
     if place is None:
         data = main_file(e)
         p = pl.places(data, TOPIC)[n]
         place = {"mode": p.mode, "at": p.at, "text": p.text, "file_sha": blob_sha(data)}
     slot(e.db)
-    return pe.propose_link(e.db, client_id=e.cid, user_id=e.uid, url=url, source=source, deps=e.deps, **{**place, **over})
+    return pe.propose_link(e.db, client_id=e.cid, user_id=e.uid, url=url, source=source, deps=e.deps,
+                           **{**place, **over})
 
 
 def test_owner_agrees_and_the_link_is_on_the_page(st):
@@ -281,7 +357,8 @@ def test_changed_file_is_not_merged(st):
 
 
 @pytest.mark.parametrize("change, status", [
-    (lambda f: f + "Еще абзац".encode(), "verified"), (lambda f: f.replace(HREF.encode(), b"/blog/other/"), "diverged")])
+    (lambda f: f + "Еще абзац".encode(), "verified"),
+    (lambda f: f.replace(HREF.encode(), b"/blog/other/"), "diverged")])
 def test_owner_merges_and_edits(st, change, status):
     edit = propose(st)
     st.gh.protected = True
@@ -320,7 +397,9 @@ def propose_other(st):
 # ---------- отказы ----------
 
 @pytest.mark.parametrize("url", ["https://other.example/blog/a/", SITE + "/", SITE, "http://acme.example/blog/a/",
-                                 SITE + "/blog/a/?x=1", SITE + "/a/#b", "javascript:alert(1)", "https://[x", ""])
+                                 SITE + "/blog/a/?x=1", SITE + "/a/#b",
+                                 SITE + "/a/../b/", SITE + "/a/%2E%2e/b/", SITE + "/a//b/",
+                                 "javascript:alert(1)", "https://[x", ""])
 def test_target_is_a_page_of_the_same_site(st, url):
     refused("bad_target", find, st, url=url)
     refused("bad_target", propose, st, url=url)
@@ -390,8 +469,63 @@ def test_without_permission_nothing_is_read(db):
 def test_reads_are_rate_limited(st):
     find(st)
     refused("rate_limited", pe.find_links, st.db, client_id=st.cid, url=TARGET, source=SOURCE, deps=st.deps)
-    refused("rate_limited", pe.propose_link, st.db, client_id=st.cid, user_id=st.uid, url=TARGET, source=SOURCE,
-            file_sha="0", mode="wrap", at=0, text="x", deps=st.deps)
+
+
+def test_place_is_taken_right_after_the_search(st):
+    """Между подбором и щелчком проходит секунда: пауза чтений (10 секунд) выбору не мешает, частым повторам мешает."""
+    pe._LINK_AT.clear()
+    source = find(st)["sources"][0]
+    p = source["places"][0]
+    ask = {"client_id": st.cid, "user_id": st.uid, "url": TARGET, "source": SOURCE, "file_sha": source["file_sha"],
+           "mode": p["mode"], "at": p["at"], "text": p["text"], "deps": st.deps}
+    assert pe.propose_link(st.db, **ask).status == "proposed"
+    st.gh.calls.clear()
+    refused("busy", pe.propose_link, st.db, **ask)
+    assert st.gh.calls == []
+
+
+@pytest.mark.parametrize("head", ["title: 'К'\ndescription: >-\n  две\n  строки", "description: ''", "title:\n  - x"])
+def test_header_does_not_matter_for_a_link(db, head):
+    e = link_env(db, data=doc(BODY, head))
+    edit = propose(e)
+    approve(e, edit)
+    assert fresh(e, edit).status == "verified" and edit.before_title == "Кухни"
+
+
+def test_header_changed_after_the_merge_is_not_a_difference(st):
+    edit = propose(st)
+    st.gh.protected = True
+    approve(st, edit)
+    st.gh.merge(1)
+    st.gh.foreign_file(PATH, main_file(st).replace("description: Старое".encode(),
+        "description: >-\n  Старое".encode()))
+    assert again(st, edit).status == "verified"
+
+
+@pytest.mark.parametrize("text", ["за ~5 минут", "цена* дана", "через send_mail_now", "письма &mdash; да",
+    "~~было~~ стало"])
+def test_ordinary_marks_in_the_paragraph(db, text):
+    e = link_env(db, data=doc("Отправьте письмо поставщику %s." % text))
+    assert propose(e).status == "proposed"
+
+
+def test_only_places_that_will_be_accepted_are_shown(st):
+    st.deps.heads[TARGET] = live_page.Head("ok", "", h1="Письмо\x00 поставщику &copy; 2026")
+    found = find(st)
+    assert found["title"] == "Письмо поставщику &copy; 2026"
+    assert [p["mode"] for p in found["sources"][0]["places"]] == ["wrap"]
+    assert propose(st).links[0]["title"] == found["title"]
+    st.deps.heads[TARGET] = live_page.Head("ok", "")  # заголовка нет совсем: подставить нечего
+    refused("no_place", find, st)
+
+
+def test_previous_permission_asks_to_read_the_new_text(st):
+    assert pe.view(st.db, st.cid)["renew"] is False
+    st.db.execute(update(PageEditSetting).values(version="2026-12-22.1"))
+    st.db.commit()
+    seen = pe.view(st.db, st.cid)
+    assert (seen["enabled"], seen["renew"]) == (False, True)
+    refused("permission_off", find, st)
 
 
 # ---------- подбор страниц ----------
@@ -415,6 +549,8 @@ def test_sources_are_read_pages_closest_by_topic(st):
     other = make_client(st.db, slug="page-links-other")
     site = st.db.scalar(select(Site.id).where(Site.client_id == other))
     watch(st, "sosed", "Письмо поставщику: образец", cid=other, site=site)
+    st.db.add(SiteIndexPage(client_id=st.cid, site_id=st.site, url=SITE + "/blog/sosed/", kind="page", title=TOPIC))
+    st.db.commit()  # у нас эта страница не проверена, а в индексе она только у соседа
     found = find(st, source=None)["sources"]
     assert [s["url"] for s in found] == [best, SOURCE] and found[0]["title"] == "Как написать письмо поставщику"
 

@@ -127,8 +127,8 @@ class _Text(html.parser.HTMLParser):
         self.head_title = None  # первый <title>: следующие бывают у картинок SVG
         self.description = None  # первый <meta name="description"> (сверка правки страницы, Issue #1359)
         self.base = None  # <base href>: от него считаются относительные ссылки страницы
-        self.hrefs = []  # адреса <a>, по которым поиск может пройти (без nofollow)
-        self.robots = []  # <meta name="robots"> и "googlebot"
+        self.hrefs: list[str] = []  # адреса <a>, по которым поиск может пройти (без nofollow)
+        self.robots: list[str] = []  # <meta name="robots"> и "googlebot"
         self.chunks = []
         self.paragraphs = []
         self._para = None
@@ -161,7 +161,7 @@ class _Text(html.parser.HTMLParser):
             self.robots.append(data.get("content", ""))
         elif tag == "base" and self.base is None:
             self.base = data.get("href", "")
-        elif tag == "a" and data.get("href") and "nofollow" not in data.get("rel", "").lower().split():
+        elif tag == "a" and not self._skip and data.get("href") and "nofollow" not in data.get("rel", "").lower().split():
             self.hrefs.append(data["href"])
         elif tag == "p" and self._want_paragraphs:
             self._para = ""
@@ -201,7 +201,10 @@ class _Text(html.parser.HTMLParser):
 
 
 def _same_page(a: str, b: str) -> bool:
-    pa, pb = urlsplit(a or ""), urlsplit(b or "")
+    try:
+        pa, pb = urlsplit(a or ""), urlsplit(b or "")
+    except ValueError:  # битый адрес в canonical
+        return False
     return (pa.scheme == pb.scheme == "https" and (pa.hostname or "").lower() == (pb.hostname or "").lower()
             and pa.path.rstrip("/") == pb.path.rstrip("/"))
 
@@ -253,13 +256,30 @@ def head(url: str, *, fetcher_factory=None) -> Head:
         return Head(MISMATCH)
     if parser.canonical is not None and not _same_page(parser.canonical, url):
         return Head(MISMATCH)
-    base = urljoin(url, parser.base) if parser.base else url
+    try:
+        base = urljoin(url, parser.base) if parser.base else url
+    except ValueError:
+        base = url
     rules = parser.robots + [value for name, value in getattr(response, "headers", None) or ()
                              if name.lower() == "x-robots-tag"]
     return Head(OK, (parser.head_title or "").strip(), parser.description,
                 h1=" ".join(parser.h1[0].split()) if parser.h1 else "", text=norm_text("".join(parser.chunks)),
-                robots=frozenset(re.split(r"[\s,:]+", " ".join(rules).lower())) - {""},
+                robots=frozenset(rule for one in rules for rule in _rules(one)),
                 links=frozenset(_targets(base, parser.hrefs)))
+
+
+def _rules(value: str):
+    """Запреты из robots для всех роботов и googlebot. `max-image-preview:none` это не запрет, `yandex: noindex` в
+    заголовке ответа относится не к Google."""
+    ours = True
+    for part in value.lower().split(","):
+        name, colon, rule = (x.strip() for x in part.partition(":"))
+        if colon and (name.startswith("max-") or name == "unavailable_after"):
+            continue
+        if colon:
+            ours = name == "googlebot"
+        if ours and (rule if colon else name):
+            yield rule if colon else name
 
 
 def _targets(base: str, hrefs: list[str]):

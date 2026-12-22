@@ -1246,8 +1246,8 @@ class PageEditSetting(Base):
 
 
 class PageEdit(Base):
-    """Одна правка вышедшей страницы (Issue #1359): что было, что станет, версии файла до и после (blob SHA), PR и итог на
-    живой странице. Правка это заголовок с описанием или внутренняя ссылка в тексте (links). Файла здесь нет:
+    """Одна правка вышедшей страницы (Issue #1359): что было, что станет, версии файла до и после (blob SHA), PR и итог
+    на живой странице. Правка это заголовок с описанием или внутренняя ссылка в тексте (links). Файла здесь нет:
     before_tokens хранит прежнюю запись двух значений, links вставки и соседние слова, по ним откат возвращает файл байт
     в байт. Откат это отдельная строка kind = rollback."""
 
@@ -1279,9 +1279,9 @@ class PageEdit(Base):
     after_description: Mapped[str | None] = mapped_column(Text, nullable=True)
     before_tokens: Mapped[dict] = mapped_column(JSON().with_variant(JSONB(), "postgresql"))
     after_tokens: Mapped[dict] = mapped_column(JSON().with_variant(JSONB(), "postgresql"))
-    # ссылки правки: [{url, title, mode, text, before, after, href, ops}] (page_edit.propose_link); пусто: правка шапки
-    links: Mapped[list | None] = mapped_column(JSON(none_as_null=True).with_variant(JSONB(none_as_null=True), "postgresql"),
-                                               nullable=True)
+    # ссылки правки: [{url, title, mode, text, before, after, ops}] (page_edit.propose_link); пусто: правка шапки
+    links: Mapped[list | None] = mapped_column(
+        JSON(none_as_null=True).with_variant(JSONB(none_as_null=True), "postgresql"), nullable=True)
     before_blob: Mapped[str] = mapped_column(String(40))
     after_blob: Mapped[str] = mapped_column(String(40))
     preview_sha: Mapped[str] = mapped_column(String(64))

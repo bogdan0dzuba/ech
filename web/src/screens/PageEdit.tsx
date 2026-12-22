@@ -15,6 +15,8 @@ const FIRST = 5;
 
 /** Страница, которую просят открыть в форме (кнопки очереди «Переписать заголовок» и «Поставить ссылки»). n растет с каждым нажатием. */
 export type EditRequest = { url: string; what: "title" | "link"; n: number };
+/** Номер последнего выполненного нажатия: форма, открытая заново, прежнее не повторяет. */
+export type Served = { current: number };
 type Act = "approve" | "reject" | "rollback" | "check";
 
 function Change({ label, before, after }: { label: string; before: string | null; after: string | null }) {
@@ -53,7 +55,7 @@ function EditCard({ item, owner, enabled, busy, act }: { item: PageEditItem; own
   );
 }
 
-function Form({ state, request, onDone }: { state: PageEditState; request: EditRequest | null; onDone: (s: PageEditState) => void }) {
+function Form({ state, request, served, onDone }: { state: PageEditState; request: EditRequest | null; served: Served; onDone: (s: PageEditState) => void }) {
   const api = useApi();
   const [url, setUrl] = useState("");
   const [page, setPage] = useState<PageEditPage | null>(null);
@@ -72,11 +74,12 @@ function Form({ state, request, onDone }: { state: PageEditState; request: EditR
   }, [api]);
 
   useEffect(() => {
-    if (request?.what !== "title") return;
+    if (request?.what !== "title" || request.n <= served.current) return;
+    served.current = request.n;
     setUrl(request.url);
     box.current?.scrollIntoView?.({ block: "center" });
     void open(request.url);
-  }, [request, open]);
+  }, [request, served, open]);
 
   const sameTitle = page !== null && title.trim() === page.title.trim();
   const sameText = page !== null && (!page.description_editable || description.trim() === (page.description ?? "").trim());
@@ -135,6 +138,7 @@ function Body({ first, request, onReady }: { first: PageEditState; request: Edit
   const [problem, setProblem] = useState<string | null>(null);
   const [all, setAll] = useState(false);
   const polls = useRef(0);
+  const served = useRef(0);
 
   const can = owner && s.available && s.enabled && s.reason === null;
   useEffect(() => { onReady?.(can); }, [can, onReady]);
@@ -161,14 +165,15 @@ function Body({ first, request, onReady }: { first: PageEditState; request: Edit
       {blocked && <p className="small" role="status">{blocked} {!s.available && <Link to="/connect">Открыть «Подключения»</Link>}</p>}
       {s.available && !s.enabled && (owner ? (
         <div className="card stack">
+          {s.renew && <p className="small" role="status">Вы уже включали правку страниц, но текст разрешения дополнился. Прочитайте его и включите заново.</p>}
           <ul className="small stack" style={{ margin: 0, paddingLeft: 18 }}>{PAGE_EDIT_TERMS.map((t) => <li key={t}>{t}</li>)}</ul>
           {s.url_pattern && <p className="small muted" style={{ overflowWrap: "anywhere" }}>Раздел статей: {s.url_pattern.replace("{slug}", "...")}</p>}
           <label className="row small" style={{ gap: 8, flexWrap: "nowrap", alignItems: "flex-start" }}><input type="checkbox" checked={agree} onChange={(e) => setAgree(e.target.checked)} />{PAGE_EDIT_LABEL}</label>
           <div><button type="button" className="btn primary" disabled={busy || !agree} onClick={() => run(async () => { const next = await api.setPageEditPermission(true, PAGE_EDIT_VERSION); setAgree(false); return next; })}>Включить правку страниц</button></div>
         </div>
       ) : <p className="small">Включить правку страниц может владелец проекта.</p>)}
-      {can && <Form state={s} request={request} onDone={done} />}
-      {can && <LinkForm state={s} request={request} onDone={done} />}
+      {can && <Form state={s} request={request} served={served} onDone={done} />}
+      {can && <LinkForm state={s} request={request} served={served} onDone={done} />}
       {problem && <p className="small" role="alert">{problem}</p>}
       {shown.length > 0 && <ul className="stack" style={{ listStyle: "none", padding: 0, margin: 0 }}>{shown.map((e) => <EditCard key={e.id} item={e} owner={owner} enabled={s.enabled} busy={busy} act={act} />)}</ul>}
       {s.edits.length > shown.length && <div><button type="button" className="btn sm" onClick={() => setAll(true)}>Показать все ({s.edits.length})</button></div>}

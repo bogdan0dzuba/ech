@@ -798,8 +798,12 @@ def test_next_edit_leaves_other_sites_pages_and_live_values_alone(st):
     for x in (foreign, neighbor):
         x.status, x.after_blob = "replaced", two.before_blob
     st.db.commit()
+    later = copy()  # заменена позже, но файл был другим
+    later.status, later.after_blob, later.merged_at = "replaced", "f" * 40, now()
+    gone.merged_at = now() - timedelta(days=1)
+    st.db.commit()
     rollback(st, two)
-    assert [fresh(st, x).status for x in (foreign, neighbor)] == ["replaced", "replaced"]
+    assert [fresh(st, x).status for x in (foreign, neighbor, later, gone)] == ["replaced"] * 3 + ["merged"]
 
 
 def test_lease_keeps_the_second_pass_out(st):

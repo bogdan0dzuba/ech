@@ -12,7 +12,7 @@ export const demoEdit = (over: Partial<PageEditItem> = {}): PageEditItem => ({
 });
 
 export const demoPageEdit = (over: Partial<PageEditState> = {}): PageEditState => ({
-  available: true, reason: null, enabled: true, version: "2026-12-22.2", url_pattern: `${SITE}{slug}/`,
+  available: true, reason: null, enabled: true, renew: false, version: "2026-12-22.2", url_pattern: `${SITE}{slug}/`,
   limits: { per_day: 10, title_max: 200, description_max: 500 }, edits: [demoEdit()], ...over,
 });
 

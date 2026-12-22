@@ -276,6 +276,8 @@ describe("бриф наверху настроек: свернутая карт�
     return { approveBriefPublic, reload: () => view.rerender(tree("v2")) };
   }
 
+  const consentButton = (name = CONSENT) => screen.getByRole("button", { name }) as HTMLButtonElement;
+
   it("согласие и кнопка появляются только после раскрытия, раскрытие ничего не подтверждает", async () => {
     const { approveBriefPublic } = show(base);
     const open = await screen.findByRole("button", { name: "Проверить и подтвердить бриф" });
@@ -285,11 +287,40 @@ describe("бриф наверху настроек: свернутая карт�
     expect(approveBriefPublic).not.toHaveBeenCalled();
   });
 
-  it("несохраненные правки: предупреждение видно без раскрытия, подтвердить нельзя", async () => {
-    show(base, true);
+  it("несохраненные правки: предупреждение видно без раскрытия, блок согласия на месте, подтвердить нельзя", async () => {
+    const { approveBriefPublic } = show(base, true);
     expect(await screen.findByText(/Есть несохраненные правки/)).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Посмотреть бриф" }));
+    expect(consentButton().disabled).toBe(true);
+    fireEvent.click(consentButton());
+    expect(approveBriefPublic).not.toHaveBeenCalled();
+  });
+
+  it("несохраненные правки на проверке брифа в мастере: кнопки согласия нет", async () => {
+    show(base, true, undefined, false);
+    expect(await screen.findByText(/Сначала сохраните все правки/)).toBeTruthy();
     expect(screen.queryByRole("button", { name: CONSENT })).toBeNull();
+  });
+
+  it("версия подтверждена: блок в настройках не пропадает, кнопка выключена", async () => {
+    const { approveBriefPublic } = show({ ...base, approved: true, approved_at: "2026-12-14T09:00:00Z" });
+    fireEvent.click(await screen.findByRole("button", { name: "Посмотреть бриф" }));
+    expect(consentButton("Бриф подтвержден").disabled).toBe(true);
+    fireEvent.click(consentButton("Бриф подтвержден"));
+    expect(approveBriefPublic).not.toHaveBeenCalled();
+  });
+
+  it("участник проекта не видит блока согласия", async () => {
+    owner.membership_role = "member";
+    try {
+      show(base);
+      fireEvent.click(await screen.findByRole("button", { name: "Посмотреть бриф" }));
+      expect(screen.getByText("Подтвердить эту версию может владелец проекта.")).toBeTruthy();
+      expect(screen.queryByRole("button", { name: CONSENT })).toBeNull();
+      expect(screen.queryByText(/закрытый репозиторий GitHub/)).toBeNull();
+    } finally {
+      owner.membership_role = "owner";
+    }
   });
 
   it("незаполненные обязательные поля названы один раз, без второго предупреждения", async () => {

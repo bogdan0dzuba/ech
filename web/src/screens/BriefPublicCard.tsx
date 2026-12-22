@@ -64,9 +64,11 @@ export default function BriefPublicCard({ version, dirty = false, onDone, onBusy
   if (!data) return <LoadingBlock rows={2} label="Загружаем текст для ИИ-автора" />;
   const stale = q.status !== "ready";
   const v = result?.base === data ? result.value : data;
-  const permitted = owner && !dirty && v.ready && !v.deletion_pending && !v.approved && /^[a-f0-9]{64}$/.test(v.full_sha);
+  // Есть что подтверждать (кнопка «Проверить и подтвердить»). Подтвердить можно только перечитанную версию.
+  const offer = owner && !dirty && v.ready && !v.deletion_pending && !v.approved && /^[a-f0-9]{64}$/.test(v.full_sha);
+  const permitted = offer && !stale;
   async function approve() {
-    if (!permitted || (activeProject() && activeProject() !== project) || flight.current || q.status !== "ready") return;
+    if (!permitted || (activeProject() && activeProject() !== project) || flight.current) return;
     flight.current = true;
     setBusy(true);
     onBusy?.(true);
@@ -74,7 +76,7 @@ export default function BriefPublicCard({ version, dirty = false, onDone, onBusy
     try {
       const value = await api.approveBriefPublic(v.full_sha);
       if (!value.approved || value.full_sha !== v.full_sha) throw new ApiRequestError("stale", 409);
-      setResult({ base: q.data, value });
+      setResult({ base: data!, value });
       if (!activeProject() || activeProject() === project) onDone?.();
     } catch (e) {
       setError(approvalError(e));
@@ -102,9 +104,9 @@ export default function BriefPublicCard({ version, dirty = false, onDone, onBusy
       {compact && !v.deletion_pending && <p className="small muted">{hint}</p>}
       {compact && !v.deletion_pending && (
         <div className="row">
-          <button type="button" className={permitted ? "btn primary" : "btn"} aria-expanded={expanded}
+          <button type="button" className={offer ? "btn primary" : "btn"} aria-expanded={expanded}
             aria-controls="brief-preview" disabled={busy} onClick={() => setExpanded(!expanded)}>
-            {expanded ? "Свернуть бриф" : permitted ? "Проверить и подтвердить бриф" : "Посмотреть бриф"}
+            {expanded ? "Свернуть бриф" : offer ? "Проверить и подтвердить бриф" : "Посмотреть бриф"}
           </button>
         </div>
       )}
@@ -142,10 +144,12 @@ export default function BriefPublicCard({ version, dirty = false, onDone, onBusy
         <BriefDownload brief={v} />
       </>}
       {error && <Banner kind="crit">{error}</Banner>}
-      {permitted && <div className="stack">
+      {/* В настройках карточка стоит над анкетой: блок согласия не пропадает при наборе и сохранении (Issue #1246),
+          когда подтверждать нечего, кнопка выключена. */}
+      {(compact ? owner && !v.deletion_pending : offer) && <div className="stack">
         <p className="small">Подтверждая бриф, вы разрешаете передать показанный текст в закрытый репозиторий GitHub за пределами России и внешнему ИИ-автору для подбора тем и подготовки статей.</p>
-        <button type="button" className="btn primary" disabled={busy || stale} onClick={() => void approve()}>
-          {busy ? "Подтверждаем…" : "Подтвердить бриф для ИИ"}
+        <button type="button" className="btn primary" disabled={busy || !permitted} onClick={() => void approve()}>
+          {busy ? "Подтверждаем…" : v.approved && !dirty ? "Бриф подтвержден" : "Подтвердить бриф для ИИ"}
         </button>
       </div>}
       </div>

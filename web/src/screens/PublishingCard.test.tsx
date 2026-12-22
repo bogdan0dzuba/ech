@@ -58,7 +58,7 @@ describe("PublishingCard", () => {
     await userEvent.type(screen.getByLabelText(/Причина/), "ремонт");
     await userEvent.click(screen.getByRole("button", { name: "Поставить на паузу" }));
     await waitFor(() => expect(pausePublishing).toHaveBeenCalledWith("ремонт"));
-    expect(await screen.findByText("На паузе")).toBeTruthy();
+    expect((await screen.findByText("На паузе")).className).toMatch(/\bwarn\b/);
     expect(screen.getByRole("button", { name: "Снять паузу" })).toBeTruthy();
   });
 

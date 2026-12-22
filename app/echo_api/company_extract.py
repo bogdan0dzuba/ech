@@ -33,7 +33,7 @@ from math import log, sqrt
 from echo_api import company_extract_data as data
 from echo_api import page_capture, pii, query_norm, site_pages
 
-EXTRACTOR_VERSION = 4
+EXTRACTOR_VERSION = 5
 
 MAX_FACTS = 300
 MAX_SERVICES = 30
@@ -294,11 +294,16 @@ _PARTNER_SECTION = re.compile(
     r"партнерск\w*\s+(?:программ|сет[ьи]|вознагражден|выплат|бонус|услови)|"
     r"(?:выплат\w*|вознагражден\w*|бонус\w*)\s+(?:для\s+)?партнер|"
     r"как\s+(?:\w+\s+)?зараб\w+\s+(?:с\s+нами|вместе|на\s+рекомендац)|"
+    r"зараб(?:атывай|отай)(?:те)?\s+(?:с\s+нами|вместе|на\s+рекомендац)|"
     r"реферальн\w*\s+программ|affiliate program\b|referral program\b)"
 )
 _EXAMPLE_SECTION = re.compile(
     r"^(?:(?:наш|наши|наша|нашего|живые|готовые|реальные)\s+)?"
-    r"(?:примеры?\b|образец|образцы\b|кейсы?\b|истории успеха\b|партнерам\b|examples?\b|case studies\b)"
+    r"(?:примеры?\b|истории успеха\b|партнерам\b|examples?\b|case studies\b|"
+    # «образцы» и «кейсы» бывают товаром («Образцы керамики», «Кейсы для телефонов»): пример это слово
+    # без продолжения либо с продолжением про работы, клиентов и документы
+    r"(?:образец|образцы|кейсы?)(?=$|\s*[^\w\s]|\s+(?:(?:наш\w*|из|по|и)\b|работ|клиент|проект|компани|"
+    r"внедрени|документ|смет|договор|отчет|расчет|письм|писем|текст|баз|данных|сайт|коммерческ)))"
 )
 _SECTION_PRICES = re.compile(
     r"\b(?:цен(?:а|ы|е|у|ам|ах|ами)?|тариф\w*|прайс\w*|расцен\w*|стоимост\w*|prices?|pricing)\b")
@@ -307,19 +312,23 @@ _TARIFF_HEADING = re.compile(
 # «Тарифы» внутри партнерской программы это ставки выплат, поэтому там нужен явный признак своих цен
 _OWN_TARIFF_HEADING = re.compile(
     r"^наш\w*\s|\b(?:услуг\w*|сервис\w*|компани\w*|для\s+клиентов)\b")
+# «Партнерская программа и тарифы»: в разделе есть и свой прайс, вложенный заголовок «Тарифы» это он
+_MIXED_HEADING = re.compile(
+    r"\sи\s+(?:наш\w*\s+)?(?:тарифы|цены)[.!: ]*$|^(?:наш\w*\s+)?(?:тарифы|цены)\s+и\s")
 _CALCULATION = re.compile(r"\bрасчет\w*\b")
 
 
 def _section_kind(text: str, outer: str | None) -> str | None:
-    """Вид раздела по заголовку: partner, example, own (свои тарифы внутри чужого раздела) или None."""
+    """Вид раздела по заголовку: partner, mixed (партнерская программа вместе с тарифами), example,
+    own (свои тарифы внутри чужого раздела) или None."""
     low = _low(text)
     if _PARTNER_SECTION.match(low) or _foreign_offer(text):
-        return "partner"
+        return "mixed" if _MIXED_HEADING.search(low) else "partner"
     if _EXAMPLE_SECTION.match(low):
         # «Примеры работ и цены» это прайс, «Примеры расчета стоимости» нет
         return None if _SECTION_PRICES.search(low) and not _CALCULATION.search(low) else "example"
-    if outer in ("partner", "example") and _TARIFF_HEADING.match(low) \
-            and (outer == "example" or _OWN_TARIFF_HEADING.search(low)):
+    if outer in ("partner", "mixed", "example") and _TARIFF_HEADING.match(low) \
+            and (outer != "partner" or _OWN_TARIFF_HEADING.search(low)):
         return "own"
     return None
 
@@ -983,7 +992,7 @@ _PAYOUT = re.compile(
 )
 # шапка колонки целиком: «Выплата», «Вознаграждение партнера, ₽», но не «Выплата частями»
 _PAYOUT_COLUMN = re.compile(
-    r"^(?:выплат[аы]?|вознаграждение|ваш\s+(?:доход|заработок)|заработок)"
+    r"^(?:(?:размер|сумма)\s+(?:выплат[аы]?|вознаграждения)|выплат[аы]?|вознаграждение|ваш\s+(?:доход|заработок)|заработок)"
     r"(?:\s+(?:партнер\w*|агент\w*|за\s+\w+(?:\s+\w+)?))?(?:\s*,?\s*\(?(?:₽|руб\w*\.?|%)\)?)?$")
 _FOREIGN_SUBJECTS = tuple(re.compile(p) for p in (
     r"^(?:партнер(?:ы|ам|у)?|реферер(?:ы|ам|у)?|вознаграждение|выплаты?)[.:!? ]*$",
@@ -995,11 +1004,15 @@ _FOREIGN_SUBJECTS = tuple(re.compile(p) for p in (
     r"\b(?:комисси\w*|вознагражден\w*|выплат\w*)\s+за\s+(?:кажд\w*|привлеч\w*)\b",
     r"\b(?:заработок|вознаграждение|бонус|выплат[аы])\s+за\s+(?:кажд\w*|клиента|приглашение|привлеч\w*)\b",
     r"\b(?:вознаграждение|выплаты?)\s+(?:кредитами|баллами|деньгами)\b",
-    r"\b(?:выплат\w*|вознагражден\w*|комисси\w*|скидк\w*)\s+(?:для\s+)?"
+    r"\b(?:выплат\w*|вознагражден\w*|комисси\w*)\s+(?:для\s+)?"
     r"(?:партнер\w*|агентам|исполнител\w*|сотрудник\w*)\b",
     r"\b(?:выплат\w*|вознагражден\w*)\s*[:—–-]\s*(?:от\s+)?\d",
     r"\bпартнерск\w*\s+(?:вознагражден\w*|комисси\w*|выплат\w*)\b",
     r"\b(?:реферальн\w*|партнерск\w*)\s+(?:бонус\w*|программ\w*|ссылк\w*)\b",
+    # «Заработок до 70 000 рублей», «Доход партнера до 70 000»: сумма стоит сразу за словами о заработке
+    r"^(?:(?:ваш|наш)\s+)?заработок\s*[:—–-]?\s*(?:(?:от|до)\s+)?\d",
+    r"^(?:доход|заработок)\s+(?:наш\w*\s+)?(?:партнер\w*|реферер\w*|агент\w*)\s*[:—–-]?\s*(?:(?:от|до)\s+)?\d",
+    r"^(?:допустим|предположим)(?:\s*[,:—–-]|\s+что\b)",
     r"\b(?:affiliate (?:payout|commission)|referral (?:bonus|reward)|revenue threshold)\b",
     r"\bденьги\s+выплачива\w*\b",
     r"\b(?:первая|первичная)\s*/\s*повторн\w*\s+оплат\w*",
@@ -1010,6 +1023,13 @@ _FOREIGN_SUBJECTS = tuple(re.compile(p) for p in (
     r"^(?:пример|образец|кейс|например|к\s+примеру|example)\s*[:—–,-]",
     r"\b(?:пример|образец|демонстрация)\s+(?:базы|расчета|сметы|данных|кейса)\b",
 ))
+# Скидка партнерам или сотрудникам чужая, только когда до нее нет своей суммы:
+# в «Монтаж — 5 000 ₽, скидка сотрудникам МЧС 10%» это приписка к цене.
+_STAFF_DISCOUNT = re.compile(r"\bскидк\w*\s+(?:для\s+)?(?:партнер\w*|агентам|исполнител\w*|сотрудник\w*)\b")
+# «комиссии нет» и «бонус — аудит» (подарок без суммы) не делают строку выплатой за клиента
+_NO_PAYOUT = re.compile(
+    r"\bбез\s+комисси\w*|\bкомисси\w*\s+(?:нет\b|отсутству\w*|не\s+(?:бер\w*|взима\w*|удержива\w*))|"
+    r"(?<=,)\s*бонус\s*[—–:-]\s*[^\d,;.!]+(?=$|[,;.!])")
 # сама услуга про выплаты, программы и требования: «Разработка партнерской программы — 50 000 ₽»
 _SERVICE_VERB = re.compile(
     r"\b(?:расчет\w*|учет\w*|автоматизаци\w*|проверк\w*|сопровождени\w*|разработк\w*|создани\w*|настройк\w*|"
@@ -1039,7 +1059,11 @@ _THRESHOLD = re.compile(
 def _foreign_offer(text: str) -> bool:
     """Предмет строки это выплата партнеру, пример или порог отбора, а не услуга компании."""
     normalized = _low(text)
-    if _REFERRAL.search(normalized) and _PAYOUT.search(normalized):
+    if _REFERRAL.search(normalized) and _PAYOUT.search(_NO_PAYOUT.sub(" ", normalized)):
+        return True
+    discount = _STAFF_DISCOUNT.search(normalized)
+    if discount and not PRICE_RE.search(normalized[:discount.start()]) \
+            and not _SERVICE_VERB.search(normalized[:discount.start()]):
         return True
     return any(not _SERVICE_VERB.search(normalized[:match.start()])
                for pattern in _FOREIGN_SUBJECTS for match in pattern.finditer(normalized))

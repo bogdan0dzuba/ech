@@ -393,6 +393,11 @@ export interface ProbeCounters {
   ids: string[];
   /** Номера из ids, которые браузер при открытии страницы не выполняет: установка не подтверждена. */
   inactive?: string[];
+  /**
+   * На сайте может стоять еще один счетчик, которого проба не видит. number: Метрика включается, а номер не прочитан.
+   * manager: есть тег-менеджер. truncated: страница прочитана не вся.
+   */
+  unsure?: "number" | "manager" | "truncated";
 }
 export interface SiteProbe {
   url: string;
@@ -405,7 +410,7 @@ export interface SiteProbe {
   generator?: string | null;
   counters: ProbeCounters;
   /** Потоки GA4 (G-...) в коде главной (Issue #338), статусы как у counters. Нет поля: проба старой версии. */
-  ga4?: { status: ProbeCounters["status"]; ids: string[] };
+  ga4?: { status: ProbeCounters["status"]; ids: string[]; inactive?: string[] };
   /** Метатеги подтверждения прав на главной. null: нет данных. Метатег не доказывает подтверждение у аккаунта. */
   verification?: { google: boolean | null; yandex: boolean | null } | null;
   /** Домен клиента по DNS (Issue #496). Нет поля: проба до #496. */

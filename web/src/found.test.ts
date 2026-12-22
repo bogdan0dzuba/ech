@@ -200,6 +200,9 @@ describe("Движок, Метрика, Google, подтверждения", () 
     expect(none.status).toBe("not_found");
     expect(none.text).toContain("тег-менеджер");
     expect(row(probe({ counters: { status: "not_determined", ids: [] } }), "metrika").status).toBe("unknown");
+    const unread = row(probe({ counters: { status: "not_determined", ids: [], unsure: "number" } }), "metrika");
+    expect(unread).toMatchObject({ status: "unknown" });
+    expect(unread.text).not.toContain("тег-менеджер");
     expect(row(probe({ counters: { status: "no_data", ids: [] } }), "metrika")).toMatchObject({ status: "unknown", label: "Не удалось проверить" });
   });
   it("неизвестный статус счетчика: «Не удалось определить», не «Не нашли»", () => {

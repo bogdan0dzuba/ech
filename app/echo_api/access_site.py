@@ -119,10 +119,16 @@ def _code(data) -> dict | None:
         no_tag = None in asked or other or any(n.get("tag") for n in code_needs)
         tag = values["verification_tag"] if no_tag and not done["webmaster"] else None
         # not_determined: счетчик может стоять в тег-менеджере
-        counter = values["counter_code"] if asked and not any(asked) and not done["code"] else None
+        no_access = any(n["code"] == "counter_no_access" for n in data["needs"])  # такой счетчик не раздаем
+        counter = values["counter_code"] if asked and not any(asked) and not done["code"] and not no_access else None
+        # вставка на сайте уже есть или может быть, но работает ли она, не видно: второй код не даем, просим проверить
+        check = None if done["code"] or counter or not any(asked) else "off" if "inactive" in asked else "unseen"
+        extra = {"check": check, "counter_id": values["counter_id"]} if check else {}
         if tag or counter:
-            return {"status": "ready", "text": "\n".join(v for v in (tag, counter) if v), "steps": list(steps),
+            return {**extra, "status": "ready", "text": "\n".join(v for v in (tag, counter) if v), "steps": list(steps),
                     "counter": bool(counter), "replace": other}
+        if check:
+            return {**extra, "status": "check"}
         if not data["needs"] and not done["code"]:
             return {"status": "preparing"}
     return {"status": "done"} if data["steps"]["code"] else None

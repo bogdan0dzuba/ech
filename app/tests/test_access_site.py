@@ -248,9 +248,12 @@ def test_tilda_gets_the_code_only_when_the_setup_asks_for_it(web, owner, phone, 
     setup_state(db, owner, needs=[{"code": "install_code"}])
     got = code()
     assert got["status"] == "ready" and "77" in got["text"] and len(got["steps"]) == 4
-    for needs in ([{"code": "site_closed"}], [{"code": "install_code", "reason": "tag_manager"}]):
-        setup_state(db, owner, needs=needs)  # счетчик может стоять внутри тег-менеджера: второй не предлагаем
-        assert code() is None
+    setup_state(db, owner, needs=[{"code": "site_closed"}])
+    assert code() is None
+    # счетчик может стоять внутри тег-менеджера или ждать согласия: второй не предлагаем, но и «готово» не пишем
+    for reason, check in (("not_determined", "unseen"), ("unread", "unseen"), ("inactive", "off")):
+        setup_state(db, owner, needs=[{"code": "install_code", "reason": reason}])
+        assert code() == {"status": "check", "check": check, "counter_id": "77"}
 
 
 def test_client_gets_only_what_is_missing(db, world):  # noqa: F811
@@ -284,10 +287,13 @@ def test_tag_manager_hides_the_counter_but_not_the_tag(db, world, monkeypatch): 
     with monkeypatch.context() as m:  # страница прочитана не вся: есть ли метатег, неизвестно, вставлять не просим
         m.setattr(site_setup.Pass, "_found", lambda self, block: {} if block == "verification" else found(self, block))
         go(db, client, world)
-        assert access_site.page_state(db, client) is None
+        assert access_site.page_state(db, client)["code"]["status"] == "check"
     world.html_meta = True
     go(db, client, world, 3)
-    assert access_site.page_state(db, client) is None  # от клиента больше ничего не нужно
+    assert access_site.page_state(db, client)["code"]["status"] == "check"  # счетчик еще не подтвержден
+    world.visits = {555001: 4}
+    go(db, client, world, 3)
+    assert access_site.page_state(db, client)["code"] == {"status": "done"}
 
 
 def test_old_verification_tag_has_to_be_replaced(db, world):  # noqa: F811

@@ -1,11 +1,12 @@
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 import { Link } from "react-router-dom";
 import { useApi } from "../api/context";
-import { ApiRequestError, type PageTaskDone, type PageTaskKind, type PageTaskStatus, type PageWatch, type PageWatchRow } from "../api/types";
+import { ApiRequestError, type PageTaskDone, type PageTaskKind, type PageTaskStatus, type PageTrial, type PageWatch, type PageWatchRow } from "../api/types";
 import { useSessionOptional } from "../auth/session";
 import { errorText } from "../errors";
 import { isOwner } from "../roles";
 import { Badge, ErrorState, fmtDate, LoadingBlock, useAsync } from "../ui/kit";
+import { PageTrialBlock, TRIAL_ERROR } from "./PageTrial";
 import { fmtValue } from "./analytics";
 
 const FIRST_ROWS = 10;
@@ -44,7 +45,7 @@ const GATE_REASON: Record<string, string> = {
 /** Что значит запрет: одинаково при первом включении и у кнопки, когда проверка уже идет. */
 const HOLD_MEANS = "С запретом статьи стоят и тогда, когда доля неизвестна: до первой полной проверки, без доступа к Google или карте сайта. Оплаченные статьи не сгорают, переносятся на следующий месяц. Снять запрет можно в любой день.";
 
-const watchError = (e: unknown) => (e instanceof ApiRequestError && (e.code === "not_in_queue" ? "Этой страницы уже нет в списке. Обновите экран." : NOT_READY[e.code])) || errorText(e);
+const watchError = (e: unknown) => (e instanceof ApiRequestError && (e.code === "not_in_queue" ? "Этой страницы уже нет в списке. Обновите экран." : NOT_READY[e.code] ?? TRIAL_ERROR[e.code])) || errorText(e);
 const runError = (code: string, known: boolean) => (code.startsWith("sitemap_") ? `карта сайта не прочиталась${known ? ", список адресов прежний" : ""}` : RUN_ERROR[code] ?? "проверка прервалась, продолжим завтра");
 const path = (url: string) => { try { return decodeURI(url.replace(/^https?:\/\/[^/]+/i, "")) || "/"; } catch { return url; } };
 export const sharePct = (w: Pick<PageWatch, "indexed" | "total">) => (w.indexed !== null && w.total ? Math.floor((w.indexed * 100) / w.total) : null);
@@ -60,7 +61,7 @@ function Page({ url, title }: { url: string; title: string | null }) {
 
 type OnEdit = (url: string, what: "title" | "link") => void;
 
-function Group({ kind, count, rows, decide, onEdit }: { kind: PageTaskKind; count: number; rows: PageWatchRow[]; decide: ((r: PageWatchRow, s: PageTaskStatus) => void) | null; onEdit?: OnEdit }) {
+function Group({ kind, count, rows, decide, onEdit, trial }: { kind: PageTaskKind; count: number; rows: PageWatchRow[]; trial?: ReactNode; decide: ((r: PageWatchRow, s: PageTaskStatus) => void) | null; onEdit?: OnEdit }) {
   const [all, setAll] = useState(false);
   const shown = all ? rows : rows.slice(0, FIRST_ROWS);
   return (
@@ -68,6 +69,7 @@ function Group({ kind, count, rows, decide, onEdit }: { kind: PageTaskKind; coun
       <summary><b>{KIND_TEXT[kind].title}</b> ({count})</summary>
       <div className="stack" style={{ marginTop: 8 }}>
         <p className="small muted">{KIND_TEXT[kind].what}</p>
+        {trial}
         <div className="table-wrap cards-sm">
           <table className="t t-cards">
             <thead><tr><th>Страница</th><th>Почему</th><th>Показы Google</th><th>Визиты из поиска</th>{decide && <th>Решение</th>}</tr></thead>
@@ -75,10 +77,10 @@ function Group({ kind, count, rows, decide, onEdit }: { kind: PageTaskKind; coun
               {shown.map((r) => (
                 <tr key={r.url} data-row={path(r.url)}>
                   <td className="card-title"><Page url={r.url} title={r.title} />{r.target_url && <div className="small">Слить с: <a href={r.target_url} target="_blank" rel="noopener noreferrer" style={{ overflowWrap: "anywhere" }}>{path(r.target_url)}</a></div>}</td>
-                  <td data-label="Почему">{REASON[r.reason] ?? "нет данных"}{kind === "title" && <div className="small muted">кликов {fmtValue(r.clicks)}, позиция {fmtValue(r.position, "dec")}</div>}</td>
+                  <td data-label="Почему">{REASON[r.reason] ?? "нет данных"}{r.trial && <div className="small muted">{r.trial === "link" ? "в проверке: нужна ссылка" : "контрольная: не трогаем"}</div>}{kind === "title" && <div className="small muted">кликов {fmtValue(r.clicks)}, позиция {fmtValue(r.position, "dec")}</div>}</td>
                   <td data-label="Показы Google">{fmtValue(r.impressions)}</td>
                   <td data-label="Визиты из поиска">{fmtValue(r.visits)}</td>
-                  {decide && <td className="wide" data-label="Решение"><div className="row" style={{ gap: 6 }}>{onEdit && kind === "title" && <button type="button" className="btn sm primary" onClick={() => onEdit(r.url, "title")}>Предложить текст</button>}{onEdit && kind === "links" && <button type="button" className="btn sm primary" onClick={() => onEdit(r.url, "link")}>Подобрать место</button>}<button type="button" className="btn sm" onClick={() => decide(r, "in_work")}>В работу</button><button type="button" className="btn sm" onClick={() => decide(r, "dismissed")}>Не нужно</button></div></td>}
+                  {decide && <td className="wide" data-label="Решение">{r.trial !== "control" && <div className="row" style={{ gap: 6 }}>{onEdit && kind === "title" && <button type="button" className="btn sm primary" onClick={() => onEdit(r.url, "title")}>Предложить текст</button>}{onEdit && kind === "links" && <button type="button" className="btn sm primary" onClick={() => onEdit(r.url, "link")}>Подобрать место</button>}{!r.trial && <><button type="button" className="btn sm" onClick={() => decide(r, "in_work")}>В работу</button><button type="button" className="btn sm" onClick={() => decide(r, "dismissed")}>Не нужно</button></>}</div>}</td>}
                 </tr>
               ))}
             </tbody>
@@ -161,7 +163,7 @@ function Body({ first, onEdit }: { first: PageWatch; onEdit?: OnEdit }) {
           <p className="small">{NOT_READY[w.not_ready] ?? "Проверка пока недоступна."} <Link to="/connect">Открыть «Подключения»</Link></p>
         ) : owner ? (
           <>
-            <p className="small muted">Для этого Echo AI будет хранить состояние, показы и клики Google по всем страницам сайта. Выключите проверку или отключите Google, и мы их сотрем.</p>
+            <p className="small muted">Для этого Echo AI будет хранить состояние, показы и клики Google по всем страницам сайта. Выключите проверку или отключите Google, и мы их сотрем вместе с проверкой ссылок.</p>
             <label className="row small" style={{ gap: 8 }}><input type="checkbox" checked={hold} onChange={(e) => setHold(e.target.checked)} />Не выпускать новые статьи, пока в индексе Google меньше {w.gate.min_share}% страниц</label>
             <p className="small muted">{HOLD_MEANS}</p>
             <div><button type="button" className="btn primary" disabled={busy} onClick={() => save(true, hold)}>Включить проверку</button></div>
@@ -179,6 +181,7 @@ function Body({ first, onEdit }: { first: PageWatch; onEdit?: OnEdit }) {
   const checked = w.checked ?? 0;
   const all = w.total !== null && checked >= w.total;
   const groups = w.groups.filter((g) => g.count > 0);
+  const trialBlock = (t: PageTrial) => <PageTrialBlock trial={t} busy={busy} onLink={onEdit ? (url) => onEdit(url, "link") : null} onSet={owner ? (on) => run(() => api.setPageTrial(on)) : null} />;
   return (
     <>
       {w.not_ready && <p className="small" role="status" data-role="not-ready">Проверка стоит, числа ниже прежние. {NOT_READY[w.not_ready] ?? "Проверка пока недоступна."} <Link to="/connect">Открыть «Подключения»</Link></p>}
@@ -194,8 +197,10 @@ function Body({ first, onEdit }: { first: PageWatch; onEdit?: OnEdit }) {
             : <><Badge tone="ok">Новые статьи выходят</Badge> В индексе Google не меньше {w.gate.min_share}% страниц. Опустится ниже: выпуск остановится сам.</>
           : <>Выпуск новых статей от доли страниц в индексе не зависит.</>}
       </p>
-      {groups.length > 0 ? groups.map((g) => <Group key={g.kind} kind={g.kind} count={g.count} rows={g.rows} decide={decide && ((r, s) => decide(r, g.kind, s))} onEdit={onEdit} />)
+      {groups.length > 0 ? groups.map((g) => <Group key={g.kind} kind={g.kind} count={g.count} rows={g.rows} decide={decide && ((r, s) => decide(r, g.kind, s))} onEdit={onEdit}
+          trial={g.kind === "links" && w.trial ? trialBlock(w.trial) : undefined} />)
         : checked > 0 && <p className="small">{all ? "Страниц, с которыми нужно что-то делать, сейчас нет." : "Среди проверенных страниц нет тех, с которыми нужно что-то делать."}</p>}
+      {w.trial && !groups.some((g) => g.kind === "links") && trialBlock(w.trial)}
       <Decided items={w.decided} decide={canDecide ? (t, status) => run(() => api.decidePage({ url: t.url, kind: t.kind, status })) : null} />
       {failure}
       <p className="small muted">

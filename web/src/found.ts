@@ -177,7 +177,10 @@ function codeRow(id: FoundRowId, title: string, what: string, c: ProbeCounters |
   if (c.status === "found" && c.ids.length === 0) {
     return { id, title, status: "unknown", label: LABEL.unknown, text: `Не удалось определить: ${what} как будто есть, но его номер прочитать не получилось.` };
   }
-  if (c.status === "found") return { id, title, status: "found", label: LABEL.found, text: idsText(c.ids) };
+  if (c.status === "found" && c.inactive?.length === c.ids.length) {
+    return { id, title, status: "unknown", label: LABEL.unknown, text: `В коде есть номер ${c.ids.join(", ")}, но скрипт с ним не выполняется при открытии страницы: установка не подтверждена.` };
+  }
+  if (c.status === "found") return { id, title, status: "found", label: LABEL.found, text: idsText(c.ids.filter((i) => !c.inactive?.includes(i))) };
   if (c.status === "not_determined") {
     return { id, title, status: "unknown", label: LABEL.unknown, text: `Не удалось определить: ${what} может быть подключен через тег-менеджер или страница прочитана не полностью.` };
   }

@@ -79,6 +79,9 @@ def _view_of(result: dict, url: str) -> dict:
     ids = [i for i in (counters.get("ids") or []) if isinstance(i, str) and _DIGITS.match(i)][:MAX_COUNTERS]
     if status == "found" and ids:
         counters_view = {"status": "found", "ids": ids}
+        inactive = [i for i in (counters.get("inactive") or []) if i in ids]
+        if inactive:  # номер в коде есть, а выполняется ли он, неизвестно: это не подтверждение установки
+            counters_view["inactive"] = inactive
     elif status in ("not_found_in_html", "not_determined"):
         counters_view = {"status": "not_in_html" if status == "not_found_in_html" else "not_determined", "ids": []}
     else:

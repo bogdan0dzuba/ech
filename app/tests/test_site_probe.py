@@ -334,6 +334,36 @@ class CommentedCodeTests(ProbeCase):
                        '<noscript><!--</noscript>'):
             self.assertEqual(sp.find_counters(before + wrapped + '<!-- конец -->')['ids'], ['12345678'], before)
 
+    def test_script_that_does_not_run_is_detected_but_not_confirmed(self):
+        call = 'ym(12345678,"init",{})'
+        for engine, home in _SITES.items():
+            for code in ('<script type="text/plain">%s</script>' % call,
+                         "<script data-cookieconsent='statistics' type=text/plain>%s</script>" % call,
+                         '<script type="rocketlazyloadscript">%s</script>' % call,
+                         '<script nomodule>%s</script>' % call,
+                         '<template><script>%s</script></template>' % call,
+                         '<script type="text/plain">%s</script><noscript><img src="https://mc.yandex.ru/watch/12345678">'
+                         '</noscript>' % call):
+                found = self.metrika(home, code)
+                self.assertEqual((found['engine']['value'], found['metrika']['ids'], found['metrika'].get('inactive')),
+                                 (engine, ['12345678'], ['12345678']), code)
+                both = self.metrika(home, code + _LIVE)['metrika']
+                self.assertEqual((both['ids'], both.get('inactive')), (['12345678'], None), code)
+
+    def test_running_types_are_confirmed(self):
+        for attrs in ('', ' type=""', ' type="text/javascript"', ' TYPE=" Application/JavaScript "', ' type=module',
+                      ' type="text&#47;javascript"', ' data-type="text/plain"', ' data-x=\'type="text/plain"\'',
+                      ' type="text/javascript" type="text/plain"',
+                      ' type="8f3a1c2b9d4e5f60-text/javascript"'):
+            found = sp.find_counters('<script%s>ym(12345678,"init",{})</script>' % attrs)
+            self.assertEqual((found['ids'], found.get('inactive')), (['12345678'], None), attrs)
+
+    def test_long_type_is_read_quickly(self):
+        page = '<script type="%s">ym(12345678,"init",{})</script>' % ('a' * 500_000)
+        started = time.monotonic()
+        self.assertEqual(sp.find_counters(page).get('inactive'), ['12345678'])
+        self.assertLess(time.monotonic() - started, 2)
+
     def test_commented_in_other_forms_is_not_found(self):
         for code in ('<!--' + _LIVE, '<!--[if IE]>' + _LIVE + '<![endif]-->', '<a title=">"><!--' + _LIVE + '-->',
                      '<noscript><!-- <img src="https://mc.yandex.ru/watch/12345678"> --></noscript>',

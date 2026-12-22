@@ -704,7 +704,8 @@ class Pass:
         ни то ни другое кабинет не выдает за «данные идут»."""
         if self.counter is None:
             return
-        self.code_seen = str(self.counter) in (self._found("counters").get("ids") or ())
+        self.code_seen = (str(self.counter) in (self._found("counters").get("ids") or ())
+                          and not self._inactive())
         today = now().astimezone(MSK).date()
         try:
             got = self.api.metrika_totals(self.token, self.counter, ["ym:s:visits"],
@@ -716,9 +717,16 @@ class Pass:
         visits = got["values"][0]
         self.data_seen = visits is not None and visits > 0 and not self._maybe_preview()
 
+    def _inactive(self) -> bool:
+        """Номер нашего счетчика есть в коде, но только там, где браузер его не выполняет (ждет согласия посетителя или
+        выключен). Установкой это не считаем и второй счетчик сами не ставим."""
+        return str(self.counter) in (self._found("counters").get("inactive") or ())
+
     def _maybe_preview(self) -> bool:
         """Визиты мог дать предпросмотр нашего запроса (Vercel, Netlify, ветка на компьютере владельца): счетчик в нем
-        работает, а на сайте его еще нет. Пока счетчика не видно на главной, такие визиты установку не доказывают."""
+        работает, а на сайте его еще нет. Пока счетчика не видно на главной, такие визиты установку не доказывают.
+        Запрос принят и номер на главной есть, пусть и в невыполняемой вставке: это уже не предпросмотр."""
+        on_page = str(self.counter) in (self._found("counters").get("ids") or ())
         if self.code_seen:
             return False
         with self.factory() as db:
@@ -727,7 +735,8 @@ class Pass:
                 SiteSetupOp.action == "install_repo",
                 or_(SiteSetupOp.status.not_in(("failed", "rolled_back")),
                     SiteSetupOp.updated_at > func.now() - _seconds(timedelta(days=DATA_DAYS))))).all()
-            return any(site_template.has_value(op.after["code"], "metrika_id", str(self.counter)) for op in rows)
+            return any(site_template.has_value(op.after["code"], "metrika_id", str(self.counter))
+                       and not (on_page and op.after.get("merged")) for op in rows)
 
     # --- код на сайте ---
 
@@ -744,7 +753,9 @@ class Pass:
             self.unsettled = open_repo
             return
         if self.counter is not None and not self.code_seen and not self.data_seen:
-            if found == "not_determined" and not self._created_by_us():
+            if self._inactive():
+                self.need("install_code", reason="inactive")  # вставка уже есть: ни плагином, ни запросом не дублируем
+            elif found == "not_determined" and not self._created_by_us():
                 self.need("install_code", reason="not_determined")  # может стоять в тег-менеджере: второй раз не ставим
             else:
                 missing["metrika_id"] = str(self.counter)

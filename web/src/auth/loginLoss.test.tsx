@@ -46,6 +46,7 @@ function setup(path: string, api: Partial<Api>) {
               <Route path="sites" element={<p>список сайтов</p>} />
               <Route path="overview" element={<p>сайт</p>} />
               <Route path="brief" element={<p>анкета</p>} />
+              <Route path="connect" element={<p>мастер</p>} />
               <Route path="articles/:id" element={<p>статья</p>} />
               <Route path="admin/team" element={<p>команда</p>} />
             </Route>
@@ -101,6 +102,28 @@ describe("истекший сеанс (#575)", () => {
     expect(screen.getByText(/не успели сохранить, не сохранилось/)).toBeTruthy();
     expect(where()).toBe("/login");
     expect(JSON.parse(sessionStorage.getItem("echo.returnTo") ?? "{}").path).toBe("/brief");
+  });
+
+  it.each([["c", "/connect?step=metrika&guided=1"], ["other", "/connect"]])("сеанс истек на шаге мастера, вошли в проект %s: адрес %s (№1206)", async (id, want) => {
+    let answer: Me | null = me;
+    const api = { me: vi.fn().mockImplementation(async () => answer) };
+    setup("/connect?step=metrika&guided=1", api);
+    await screen.findByText("мастер");
+    answer = null;
+    emitUnauthorized();
+    await screen.findByText(/Сеанс закончился. Войдите снова/);
+    document.body.innerHTML = "";
+    answer = { ...me, client: { ...me.client!, id } };
+    setup("/", api);
+    await screen.findByText("мастер");
+    expect(where()).toBe(want);
+  });
+
+  it("страницу мастера перезагрузили с истекшим сеансом: проект вкладки помним, в другом проекте шаг не открываем (№1206)", async () => {
+    sessionStorage.setItem("echo_project", "c");
+    setup("/connect?step=metrika&guided=1", { me: vi.fn().mockResolvedValue(null) });
+    await screen.findByRole("heading", { name: "Вход в кабинет" });
+    expect(JSON.parse(sessionStorage.getItem("echo.returnTo") ?? "{}")).toMatchObject({ step: "metrika", guided: true, project: "c" });
   });
 
   it("после повторного входа на «/» открывается экран, где был человек, один раз", async () => {

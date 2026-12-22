@@ -55,15 +55,15 @@ export function placeExamples(siteUrl: string | null | undefined): { path: strin
   return host ? { path: `${host}/blog/`, subdomain: `blog.${host}` } : { path: "ваш-сайт.ru/blog/", subdomain: "blog.ваш-сайт.ru" };
 }
 
-/** Короткий итог ответа для строки «Статьи выходят: …». */
-export function placeSummary(site: Site | null): string | null {
+/** Короткий итог ответа для строки «Статьи выходят: …». connected: блог на поддомене работает; без него блога не обещаем. */
+export function placeSummary(site: Site | null, connected = false): string | null {
   switch (site?.blog_place) {
     case "path":
       return site.blog_url ? `в разделе вашего сайта ${site.blog_url}` : "в разделе вашего сайта";
     case "subdomain":
       return "в блоге на поддомене вашего домена";
     case "none":
-      return "блога на сайте нет: блог на поддомене ведем мы";
+      return connected ? "в блоге на поддомене вашего домена" : "блога на сайте пока нет";
     default:
       return null;
   }

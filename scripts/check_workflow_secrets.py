@@ -16,7 +16,8 @@
    если условие без `||` и отрицаний скобок само требует успеха такого задания: `needs.<задание>.result == 'success'`
    (решение 1001: выкат не ждет успеха всей цепочки, например сбоя чтения блога);
 6. сторонний код в `uses` закреплен: действие только из ACTION_OWNERS и по полному SHA коммита (40 знаков), а не по метке
-   вроде v4, которую владелец действия или взломщик может переставить на другой код. Свое (`./...`) разрешено.
+   вроде v4, которую владелец действия или взломщик может переставить на другой код. Из своего разрешены только workflow
+   (`./.github/workflows/...`): их проверяет этот же скрипт, а составное действие `./...` могло бы вызвать чужое.
 Запуск: python3 -I scripts/check_workflow_secrets.py [каталог workflow]. Код 0: нарушений нет, 1: есть.
 """
 from __future__ import annotations
@@ -45,12 +46,13 @@ NEED_OK = re.compile(r"(?<![!\w.])needs\s*\.\s*([A-Za-z_][\w-]*)\s*\.\s*result\s
 
 # п. 6: кто может поставлять действия. Новый владелец это новый внешний код рядом с секретами: только PR полного уровня
 ACTION_OWNERS = {"actions"}
+LOCAL_WORKFLOW = re.compile(r"\./\.github/workflows/[\w-]+\.ya?ml")
 PINNED = re.compile(r"([A-Za-z0-9-]+)/[\w.-]+(?:/[\w./-]+)?@[0-9a-f]{40}")
 
 
 def _uses_error(ref) -> str | None:
-    """Почему ссылка `uses` не закреплена; None, если закреплена или это код этого же коммита (`./...`)."""
-    if isinstance(ref, str) and ref.startswith("./") and ".." not in ref:
+    """Почему ссылка `uses` не закреплена; None, если закреплена или это workflow этого же коммита."""
+    if isinstance(ref, str) and LOCAL_WORKFLOW.fullmatch(ref):
         return None
     m = PINNED.fullmatch(ref) if isinstance(ref, str) else None
     if not m:

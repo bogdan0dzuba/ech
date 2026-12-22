@@ -206,10 +206,10 @@ class T(unittest.TestCase):
         sha = "11d5960a326750d5838078e36cf38b85af677262"
         def step(ref):
             return errs(GOOD + f"  p:\n    runs-on: x\n    steps:\n      - uses: {ref}\n")
-        for ok in (f"actions/checkout@{sha}", f"actions/checkout@{sha} # v4.4.0", f"actions/cache/save@{sha}", "./.github/actions/x"):
+        for ok in (f"actions/checkout@{sha}", f"actions/checkout@{sha} # v4.4.0", f"actions/cache/save@{sha}", f"Actions/checkout@{sha}"):
             self.assertEqual(step(ok), [], ok)
         for bad in ("actions/checkout@v4", "actions/checkout@main", f"actions/checkout@{sha[:12]}", f"actions/checkout@{sha}0",
-                    "actions/checkout", "docker://alpine:3", "./../x", "''"):
+                    "actions/checkout", "docker://alpine:3", "./../x", "./.github/actions/x", "./.github/workflows/../x.yml", "''", "", "5"):
             self.assertTrue(any("нужен полный SHA" in x for x in step(bad)), bad)
         for bad in (f"evil/checkout@{sha}", f"actions-x/checkout@{sha}"):
             self.assertTrue(any("владелец не из" in x for x in step(bad)), bad)

@@ -410,9 +410,18 @@ jobs:
         env:
           EVENT: ${{ github.event_name }}
           BASE_REF: ${{ github.base_ref }}
-      # PR только из документов не запускает backend-check, а это задание обязательное и идет всегда
+      # PR только из документов не запускает backend-check, а это задание обязательное и идет всегда. Отказ только в PR,
+      # который меняет саму карту: на push в main и в чужом PR устаревшая карта предупреждает и не держит выкат.
       - name: Карта кода свежая (scripts/code_map.py)
-        run: python3 -I scripts/code_map.py --check
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE_REF: ${{ github.base_ref }}
+        run: |
+          if [ "$EVENT" = pull_request ] && ! git diff --quiet "origin/${BASE_REF}...HEAD" -- docs/CODE-MAP.md docs/code-map scripts/code_map.py; then
+            python3 -I scripts/code_map.py --check
+          else
+            python3 -I scripts/code_map.py --check || echo "::warning::карта кода устарела: запусти python3 -I scripts/code_map.py"
+          fi
       - name: Захват задания автора, бюджет и журнал резервов (без сети и ключей)
         if: ${{ needs.changes.outputs.code != 'false' }}
         # отдельным шагом, чтобы соседние PR с тестами scripts/ не правили одну строку; snowballstemmer ставит шаг выше

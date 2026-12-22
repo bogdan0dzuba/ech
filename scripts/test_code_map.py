@@ -1,9 +1,13 @@
 """Карта кода (scripts/code_map.py): разбор областей, владение файлами и свежесть docs/CODE-MAP.md."""
 import io
+import os
+import subprocess
 import tempfile
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
+
+import yaml
 
 import code_map
 
@@ -142,9 +146,25 @@ class CodeMapTests(unittest.TestCase):
             self.assertEqual(code_map.main(["--chek"]), 2)
 
 
-class RepositoryMapTests(unittest.TestCase):
-    def test_repository_map_is_fresh_and_patterns_exist(self):
-        self.assertEqual(code_map.check(), [])
+class CiStepTests(unittest.TestCase):
+    """Шаг ci.yml: устаревшая карта роняет только PR, который меняет карту."""
+
+    def step(self, event, diff_rc, check_rc):
+        ci = yaml.safe_load((code_map.ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8"))
+        run = next(s["run"] for s in ci["jobs"]["public-content"]["steps"] if "code_map.py" in s.get("run", ""))
+        with tempfile.TemporaryDirectory() as d:
+            for name, rc in (("git", diff_rc), ("python3", check_rc)):
+                (Path(d) / name).write_text("#!/bin/sh\nexit %d\n" % rc, encoding="utf-8")
+                (Path(d) / name).chmod(0o755)
+            env = dict(os.environ, PATH=d + os.pathsep + os.environ["PATH"], EVENT=event, BASE_REF="main")
+            return subprocess.run(["bash", "-e", "-c", run], env=env, capture_output=True).returncode
+
+    def test_step_fails_only_for_pull_request_touching_map(self):
+        self.assertEqual(self.step("pull_request", 1, 1), 1)
+        self.assertEqual(self.step("pull_request", 128, 1), 1)  # git не смог сравнить: строгая проверка
+        self.assertEqual(self.step("pull_request", 0, 1), 0)
+        self.assertEqual(self.step("push", 1, 1), 0)
+        self.assertEqual(self.step("pull_request", 1, 0), 0)
 
 
 if __name__ == "__main__":

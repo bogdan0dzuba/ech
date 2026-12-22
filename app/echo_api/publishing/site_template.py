@@ -37,6 +37,10 @@ _NOT_MARKUP = re.compile(
     r"|<(script|style|textarea|title|xmp|iframe|noscript|template|noembed|noframes)\b.*?(?:</\2\s*>|\Z)"
     r"|<[a-z][^\s>\"']*+(?:\"[^\"]*+(?:\"|\Z)|'[^']*+(?:'|\Z)|[^>\"'])*+(?:>|\Z)", re.I | re.S | re.M)
 _TEMPLATED = re.compile(r"\{\{|\{%|<%|<slot\b", re.I)  # страница собирается из шаблона, а не лежит готовой
+# в комментарии, скрипте и стилях те же знаки ничего не доказывают: пример, строка JS, шаблон для браузера
+_NOT_TEMPLATED = re.compile(r"<!--.*?(?:-->|\Z)|<(script|style|template|noscript|textarea)\b.*?(?:</\1\s*>|\Z)",
+                            re.I | re.S)
+_PAGE = re.compile(r"(?:^|/)index\.html?\Z", re.I)  # страница, а не обертка: другим страницам head не дает
 # страницы, которым счетчик не нужен: ошибки и файлы подтверждения прав
 _NO_COUNTER = re.compile(r"(?:^|/)(?:[45]\d\d|50x|offline|google[0-9a-f]+|yandex_[0-9a-f]+)\.html?\Z", re.I)
 
@@ -45,6 +49,29 @@ def _head_ends(text: str) -> list[int]:
     """Где в файле кончается head. Служебное закрывается пробелами той же длины, поэтому места не сдвигаются."""
     clean = _NOT_MARKUP.sub(lambda m: " " * len(m.group()), text)
     return [m.start() for m in _HEAD_END.finditer(clean) if clean[m.end():m.end() + 1] not in ('"', "'", "`")]
+
+
+def _wraps_pages(template: "Template") -> bool:
+    """Это общая обертка сайта: файл назван как обертка и собирается шаблонизатором. Готовая страница и index.html
+    отвечают только за себя."""
+    if not template.path.lower().endswith((".html", ".htm")):
+        return True
+    return not _PAGE.search(template.path) and bool(_TEMPLATED.search(_NOT_TEMPLATED.sub(" ", template.text)))
+
+
+def contents(code: str, old: str = "") -> list[str]:
+    """Что вставка добавляет на сайт сверх прежней: counter, tag. Ничего нового (только убираем лишнее): пусто."""
+    new, had = _values(code), _values(old)
+    return [k for k in ("counter", "tag") if new[k] and new[k] != had[k]]
+
+
+def dropped_counter(code: str, old: str) -> str:
+    """Номер счетчика прежней вставки, которого в новой нет: запрос убирает его с сайта. Пусто: не убирает."""
+    return next((c for c in _values(old)["counter"] if c not in _values(code)["counter"]), "")
+
+
+def _values(code: str) -> dict:
+    return {"tag": re.findall(r'content="([^"]*)"', code), "counter": re.findall(r'ym\((\d+),"init"', code)}
 
 
 class TemplateError(Exception):
@@ -210,8 +237,8 @@ class TemplateRepo:
             raise TemplateError("template_unclear") from None
 
     def find_template(self, branch: str) -> Template:
-        """Единственный шаблон с одним </head> в ветке по умолчанию. Готовая страница (без разметки шаблонизатора)
-        годится, только если других страниц со своим head нет: иначе счетчик встал бы на одну из них."""
+        """Единственный шаблон с одним </head> в ветке по умолчанию. Готовая страница и index.html (_wraps_pages)
+        годятся, только если других страниц со своим head нет: иначе счетчик встал бы на одну из них."""
         tree = self._call("GET", "/git/trees/" + quote(branch, safe=""), params={"recursive": 1})
         if not isinstance(tree, dict) or not isinstance(tree.get("tree"), list) or tree.get("truncated"):
             raise TemplateError("template_unclear")
@@ -229,7 +256,7 @@ class TemplateRepo:
                 found.append(Template(path, text))
         if len(found) != 1:
             raise TemplateError("template_unclear")
-        if found[0].path.lower().endswith((".html", ".htm")) and not _TEMPLATED.search(found[0].text):
+        if START not in found[0].text and not _wraps_pages(found[0]):  # свою вставку меняем и убираем, где она стоит
             others = [f for f in files if f["path"] not in paths and not _NO_COUNTER.search(f["path"])
                       and f["path"].lower().endswith((".html", ".htm"))]
             if len(others) > MAX_CANDIDATES or any(

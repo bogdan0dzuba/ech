@@ -299,7 +299,8 @@ a { color: #2358b8 }
      return 'Проверяем плагин, обычно это минута. Страница обновится сама.';
    const waits = [...(s.code && ['ready', 'check'].includes(s.code.status) ? ['Код виден обычно через минуту.'] : []),
      ...(s.dns && s.dns.status === 'pending' ? ['Запись домена видна через несколько минут, иногда до суток.'] : [])];
-   return waits.length ? 'Проверяем. ' + waits.join(' ') + ' Страницу можно закрыть: мы проверим сами.' : '';
+   if (waits.length) return 'Проверяем. ' + waits.join(' ') + ' Страницу можно закрыть: мы проверим сами.';
+  return s.dns && s.dns.status === 'wait' ? 'Адрес пока не открылся. Страницу можно закрыть: мы проверим сами.' : '';
  };
  const siteCheck = () => run(async () => {
    const result = await siteAsk('site/check');
@@ -460,12 +461,14 @@ a { color: #2358b8 }
    }
    return {open, connected, later, checking};
  }
- // код появляется после первого прохода настройки, его установку сервер замечает сам: перечитываем, пока ждем.
+ // код появляется после первого прохода настройки, его установку и запись домена сервер замечает сам: перечитываем,
+ // пока ждем.
  // То же с подтверждением аккаунта сотрудником и с плагином WordPress
  const sitePoll = () => {
    clearTimeout(siteTimer);
    const wait = site => Boolean(site && (site.review || site.checking ||
      (site.code && ['preparing', 'ready', 'check', 'wait'].includes(site.code.status)) ||
+     (site.dns && ['pending', 'wait'].includes(site.dns.status)) ||
      (site.wordpress && pluginNeeds.includes(site.wordpress.status))));
    if (!wait(last && last.site)) return;
    siteTimer = setTimeout(async () => {

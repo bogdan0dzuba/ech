@@ -305,6 +305,7 @@ import {
   type PageCycle,
   type PageTaskKind,
   type PageTaskStatus,
+  type PageEditApi,
   type PageEditItem,
   type PageEditPage,
   type PageEditState,
@@ -2537,7 +2538,7 @@ export function normalizePageEdit(raw: unknown): PageEditState {
   if (typeof r.enabled !== "boolean" || !Array.isArray(r.edits)) throw new ApiRequestError("bad_response", 502);
   const limits = isRec(r.limits) ? r.limits : {};
   return {
-    available: r.available === true, reason: strOrNull(r.reason), enabled: r.enabled, renew: r.renew === true, version: strOrNull(r.version), url_pattern: httpUrl(r.url_pattern),
+    available: r.available === true, reason: strOrNull(r.reason), enabled: r.enabled, staff: r.staff === true, renew: r.renew === true, version: strOrNull(r.version), url_pattern: httpUrl(r.url_pattern),
     limits: { per_day: finiteOrNull(limits.per_day) ?? 10, title_max: finiteOrNull(limits.title_max) ?? 200, description_max: finiteOrNull(limits.description_max) ?? 500 },
     edits: recs(r.edits).filter((e) => httpUrl(e.url) && typeof e.id === "string" && PAGE_EDIT_STATUSES.includes(e.status as PageEditStatus)).map((e): PageEditItem => ({
       id: str(e.id), kind: e.kind === "rollback" ? "rollback" : "edit", url: str(e.url), status: e.status as PageEditStatus, error: strOrNull(e.error),
@@ -2888,6 +2889,8 @@ export function normalizeSiteSetup(raw: unknown): SiteSetup | null {
       link: n.link === true,
       ...(n.tag === true ? { tag: true } : {}),
       ...(n.empty_tag === true ? { empty_tag: true } : {}),
+      ...(Array.isArray(n.adds) ? { adds: strings(n.adds).filter((a) => a === "counter" || a === "tag") } : {}),
+      ...(typeof n.drops === "string" && /^\d+$/.test(n.drops) ? { drops: n.drops } : {}),
     })),
     values: {
       counter_id: strOrNull(values.counter_id),
@@ -3811,6 +3814,20 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
     return res;
   }
 
+  /** «Правка страниц» по одному адресу для владельца и по другому для сотрудника: действия и ответы одинаковы. */
+  const pageEditApi = (base: string): PageEditApi => ({
+    getPageEdit: async () => normalizePageEdit(await must<unknown>("GET", base)),
+    setPageEditPermission: async (enabled, version) => normalizePageEdit(await must<unknown>("PUT", `${base}/permission`, { enabled, version: version ?? null })),
+    readPageForEdit: async (url) => normalizePageEditPage(await must<unknown>("POST", `${base}/read`, { url })),
+    proposePageEdit: async (input) => normalizePageEdit(await must<unknown>("POST", `${base}/proposals`, input)),
+    findPageLinks: async (url, source) => normalizePageLinks(await must<unknown>("POST", `${base}/links`, { url, source })),
+    proposePageLink: async (input) => normalizePageEdit(await must<unknown>("POST", `${base}/links/proposals`, input)),
+    autoPageLink: async (url) => normalizePageEdit(await must<unknown>("POST", `${base}/links/auto`, { url })),
+    approvePageLinks: async (items) => normalizePageEdit(await must<unknown>("POST", `${base}/links/approve`, { items })),
+    approvePageEdit: async (id, previewSha) => normalizePageEdit(await must<unknown>("POST", `${base}/${encodeURIComponent(id)}/approve`, { preview_sha: previewSha })),
+    actPageEdit: async (id, kind) => normalizePageEdit(await must<unknown>("POST", `${base}/${encodeURIComponent(id)}/${kind}`)),
+  });
+
   return {
     forScreen: (view) => createHttpApi(origin, fetchFn, view),
     startLogin: async () => {
@@ -4001,16 +4018,8 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
     savePageWatch: async (input) => normalizePageWatch(await must<unknown>("PUT", "/api/site/page-watch/settings", input)),
     decidePage: async (input) => normalizePageWatch(await must<unknown>("POST", "/api/site/page-watch/tasks", input)),
     setPageTrial: async (on) => normalizePageWatch(await must<unknown>("PUT", "/api/site/page-watch/trial", { on })),
-    getPageEdit: async () => normalizePageEdit(await must<unknown>("GET", "/api/site/page-edit")),
-    setPageEditPermission: async (enabled, version) => normalizePageEdit(await must<unknown>("PUT", "/api/site/page-edit/permission", { enabled, version: version ?? null })),
-    readPageForEdit: async (url) => normalizePageEditPage(await must<unknown>("POST", "/api/site/page-edit/read", { url })),
-    proposePageEdit: async (input) => normalizePageEdit(await must<unknown>("POST", "/api/site/page-edit/proposals", input)),
-    findPageLinks: async (url, source) => normalizePageLinks(await must<unknown>("POST", "/api/site/page-edit/links", { url, source })),
-    proposePageLink: async (input) => normalizePageEdit(await must<unknown>("POST", "/api/site/page-edit/links/proposals", input)),
-    autoPageLink: async (url) => normalizePageEdit(await must<unknown>("POST", "/api/site/page-edit/links/auto", { url })),
-    approvePageLinks: async (items) => normalizePageEdit(await must<unknown>("POST", "/api/site/page-edit/links/approve", { items })),
-    approvePageEdit: async (id, previewSha) => normalizePageEdit(await must<unknown>("POST", `/api/site/page-edit/${encodeURIComponent(id)}/approve`, { preview_sha: previewSha })),
-    actPageEdit: async (id, kind) => normalizePageEdit(await must<unknown>("POST", `/api/site/page-edit/${encodeURIComponent(id)}/${kind}`)),
+    ...pageEditApi("/api/site/page-edit"),
+    clientPageEdit: (clientId) => pageEditApi(`/api/admin/clients/${encodeURIComponent(clientId)}/page-edit`),
     listMonthlyReports: async () => normalizeMonthlyReports(await must<unknown>("GET", "/api/reports/monthly")),
     getMonthlyReport: async (month: string) => normalizeMonthlyReport(await must<unknown>("GET", `/api/reports/monthly/${encodeURIComponent(month)}`)),
     getAiResults: async () => normalizeAiResults(await must<unknown>("GET", "/api/ai-panel/results")),

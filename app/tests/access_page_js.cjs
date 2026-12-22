@@ -372,6 +372,7 @@ const CREATE = 'Подключить и добавить сайт в Вебма�
   assert.match(dns.elements.done.textContent, /Осталось добавить запись домена:/);
   await button(last(dns), 'Скопировать задание с записью').onclick();
   assert.match(dns.copied[1], /blog\.example\.org[^]*Тип: CNAME\nИмя: blog \(полное blog\.example\.org\)\nЗначение: x\.b\.echo-ai\.tech$/);
+  assert.equal(await dns.tick(), true);  // запись увидели без кнопки: открытая страница обновится сама
   // ---- раунд 6 (№1206) ----
   const buttons = item => { const all = n => [n, ...n.children.flatMap(all)]; return all(item).filter(n => n.tag === 'button').map(n => n.textContent); };
   // доступ пропал: не «Готово», вернуть можно той же ссылкой, пропускать нечего
@@ -459,6 +460,15 @@ const CREATE = 'Подключить и добавить сайт в Вебма�
   assert.match(last(ours).children[1].textContent, /Делать ничего не нужно/);
   assert.ok(button(last(ours), 'Проверить еще раз'));
   assert.match(ours.elements.done.textContent, /проверяем адрес для статей/);
+  assert.equal(await ours.tick(), true);
+  const idle = {wordpress:null, code:null, dns:{status:'wait', host:'blog.example.org'}};
+  const silent = setup('#secret', {replies: [{...both, site:idle}, {site:idle},
+    {...both, site:{...idle, dns:{status:'done', host:'blog.example.org'}}}]});
+  await settle();
+  await button(last(silent), 'Проверить еще раз').onclick();
+  assert.match(silent.elements.notice.textContent, /пока не открылся/);  // ответ прежний, но нажатие не молчит
+  await silent.tick();
+  assert.equal(silent.elements.notice.textContent, '');  // подключили: прежняя подсказка уже неправда
   // доступ дан, но кто его дал, подтверждает сотрудник: это не «Готово», и после ответа страница обновляется сама
   const reviewed = {...both, site:{wordpress:null, code:null, dns:null, review:true}};
   const waits = setup('#secret', {replies: [reviewed, code('ready', given), code('done')]});

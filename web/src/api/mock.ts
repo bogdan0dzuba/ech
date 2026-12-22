@@ -2067,6 +2067,7 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
     return { google: "ok", yandex: "ok", min_age_days: 14, items };
   };
 
+  const clientPages = demoPageEditApi(() => true, true);
   return {
     ...ledger,
     startLogin: async () => `${location.origin}/?mock_login=1`,
@@ -2977,6 +2978,7 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       return demoPageWatch(state.google?.status === "connected", state.pageWatch);
     },
     ...demoPageEditApi(() => repoAccess.status === "active"),
+    clientPageEdit: () => clientPages,
     async getAiResults(): Promise<AiResults> {
       need();
       await delay(120);

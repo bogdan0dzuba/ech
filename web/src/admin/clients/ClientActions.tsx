@@ -5,6 +5,7 @@ import { Badge, Banner } from "../../ui/kit";
 import { aiKeyErrorText, isReauth } from "../aiKeysModel";
 import BaselinePanel, { baselineBadge } from "../Baseline";
 import BriefPublicPanel from "../BriefPublic";
+import ClientPagesPanel from "../ClientPages";
 import RepoFormatPanel from "../RepoFormat";
 import ServicePackagePanel from "../ServicePackage";
 import ServiceActivationPanel from "../ServiceActivation";
@@ -28,7 +29,7 @@ export default function ClientActions({ row, canRename, canManageFinance, canMan
   const [pauseAsk, setPauseAsk] = useState(false);
   const [pauseReason, setPauseReason] = useState("");
   const [pauseBusy, setPauseBusy] = useState(false);
-  const [panel, setPanel] = useState<"brief" | "package" | "strategy" | "baseline" | "repo" | "activation" | null>(null);
+  const [panel, setPanel] = useState<"brief" | "package" | "strategy" | "baseline" | "repo" | "pages" | "activation" | null>(null);
   const [baselineNow, setBaselineNow] = useState<AdminClient["baseline"] | null>(null);
   const baseline = baselineNow ?? c.baseline;
   const bl = baselineBadge(baseline);
@@ -179,6 +180,16 @@ export default function ClientActions({ row, canRename, canManageFinance, canMan
         </div>
       )}
 
+      {c.site_url && (
+        <div className="cl-action">
+          <div>
+            <b>Правка страниц</b>
+            <p className="small muted">Заголовки, описания и ссылки на вышедших страницах. Согласуете вы, если клиент это разрешил.</p>
+          </div>
+          <button className="btn sm" onClick={() => setPanel("pages")}>Править страницы</button>
+        </div>
+      )}
+
       <div className="cl-action">
         <div>
           <b>Папка статей (slug)</b>
@@ -190,6 +201,7 @@ export default function ClientActions({ row, canRename, canManageFinance, canMan
       {panel === "activation" && <ServiceActivationPanel key={c.id} clientId={c.id} name={c.name} onClose={() => { setPanel(null); onChanged(); }} />}
       {panel === "brief" && <BriefPublicPanel key={c.id} clientId={c.id} name={c.name} onClose={() => setPanel(null)} />}
       {panel === "repo" && <RepoFormatPanel key={c.id} clientId={c.id} name={c.name} onClose={() => setPanel(null)} />}
+      {panel === "pages" && <ClientPagesPanel key={c.id} clientId={c.id} name={c.name} onClose={() => setPanel(null)} />}
       {panel === "package" && <ServicePackagePanel key={c.id} clientId={c.id} name={c.name} onClose={() => { setPanel(null); onChanged(); }} />}
       {panel === "baseline" && <BaselinePanel key={c.id} clientId={c.id} name={c.name} onClose={() => setPanel(null)} onChanged={(b) => setBaselineNow(b)} />}
       {panel === "strategy" && <StrategyTopicsPanel key={c.id} clientId={c.id} name={c.name} onClose={() => setPanel(null)} onOpenBrief={() => setPanel("brief")} />}

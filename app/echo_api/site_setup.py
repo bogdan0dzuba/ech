@@ -760,7 +760,7 @@ class Pass:
             return True
         if got["total_rows"] > len(got["rows"]):  # адресов больше, чем прочитали: нашего могли не увидеть
             raise ApiError("bad_response")
-        self.other_site = not self.code_seen and not resource_match.counter_fits(mine, self.url)
+        self.other_site = not resource_match.counter_fits(mine, self.url)
         return False
 
     def _inactive(self) -> bool:

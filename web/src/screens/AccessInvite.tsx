@@ -197,7 +197,7 @@ function InviteCard({ project, domain, yandexNow }: { project: string; domain: s
   const actions = plan ? common(plan) : [];
   const consent = setup === "failed"
     ? <p className="small muted">Не удалось узнать, запущена ли настройка сайта. Ссылку можно выдать, а настройку запустите на этой же странице, в карточке «Настройка сайта».</p>
-    : <Consent title={plan?.yandex ? "Этой же кнопкой вы разрешаете нам:" : "Этой же кнопкой вы разрешаете нам, как только клиент подтвердит доступ:"} list={actions} />;
+    : <Consent title={plan?.yandex ? "Этой же кнопкой вы разрешаете нам:" : "Этой же кнопкой вы разрешаете нам, как только появится доступ к Яндексу:"} list={actions} />;
 
   async function issue(forget = false) {
     if (!validScope() || working.current) return;
@@ -207,7 +207,7 @@ function InviteCard({ project, domain, yandexNow }: { project: string; domain: s
     setError(null);
     setNotice(null);
     try {
-      const result = await api.issueAccessLink(domain, forget, plan && actions.length ? { version: plan.offer.version, actions: actions.map((a) => a.code) } : undefined);
+      const result = await api.issueAccessLink(domain, forget, plan ? { version: plan.offer.version, actions: actions.map((a) => a.code) } : undefined);
       if (!validScope()) return;
       const link = safeInviteUrl(result.url);
       if (result.domain.toLowerCase() !== domain || !result.active || !link) throw new Error("invalid");
@@ -217,7 +217,7 @@ function InviteCard({ project, domain, yandexNow }: { project: string; domain: s
       setConfirm(null);
       setShowQr(false);
       setShowMessage(false);
-      if (actions.length) setSetup(null); // настройка запущена, второй раз согласие не нужно
+      if (plan) setSetup(null); // настройка запущена, второй раз согласие не нужно
       setupChanged("invite");
       setNotice("Ссылка готова. Скопируйте ее сейчас: после закрытия страницы понадобится новая.");
     } catch (e) {

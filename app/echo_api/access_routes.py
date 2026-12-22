@@ -235,8 +235,9 @@ def _save(db, data, provider, found):
     return access_providers.save(db, provider, found, cid, user, conn, site, data["create_allowed"])
 
 
-def callback(request, db, provider, gateway, api, collector, deps):
-    """Возврат из сервиса по ссылке. Сеансы кабинета этого браузера не читаются и не меняются."""
+def callback(request, db, provider, gateway, api, collector, deps, resume=None):
+    """Возврат из сервиса по ссылке. Сеансы кабинета этого браузера не читаются и не меняются.
+    resume(client_id): продолжить настройку сайта после Яндекса."""
     response = RedirectResponse("/access-link", status_code=303, headers={"Referrer-Policy": "no-referrer"})
     query = request.query_params
     data = invites.claim(db, query.get("state", ""), provider, request.cookies.get(_cookie(provider), ""))
@@ -266,4 +267,6 @@ def callback(request, db, provider, gateway, api, collector, deps):
     if result == "connected":
         sources = first_collect.YANDEX if provider == "yandex" else first_collect.GOOGLE
         first_collect.safely(cid, sources, collector, deps)
+        if resume is not None:
+            resume(cid)
     return response

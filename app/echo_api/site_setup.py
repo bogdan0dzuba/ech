@@ -1297,6 +1297,8 @@ def nudge(db: Session, client_id, *, counter_changed: bool = False, account_chan
     """Человек сделал свою часть (подключил Яндекс, выбрал счетчик, подключил WordPress или репозиторий): ближайший
     обход пройдет сразу. Без commit. Настройка не запущена: ничего не меняется."""
     values = {"next_at": func.now(), "checks": 0, "updated_at": func.now()}
+    if access_renewed:  # причины прошлого прохода относились к прежнему доступу: не просим подключить уже подключенное
+        values["needs"] = []
     if counter_changed or account_changed:  # «код найден» и «данные идут» относились к прежнему счетчику; код на сайте
         # от аккаунта не зависит, а данные и права в Вебмастере видны не каждому: законченную настройку проверяем снова
         db.execute(update(SiteSetup).where(SiteSetup.client_id == client_id).values(
@@ -1309,6 +1311,15 @@ def nudge(db: Session, client_id, *, counter_changed: bool = False, account_chan
             SiteSetupOp.client_id == client_id, SiteSetupOp.action == "counter_create",
             SiteSetupOp.status.in_(("sent", "failed")))
             .values(after=SiteSetupOp.after.op("||")(cast({RENEWED: True}, JSONB))))
+
+
+def resume(db: Session, client_id, runner=None, deps=None) -> None:
+    """После возврата из Яндекса: запущенная настройка продолжается сразу, не дожидаясь обхода."""
+    setup = setup_of(db, client_id)
+    active = setup is not None and setup.status == "active"
+    db.rollback()
+    if active:
+        submit(client_id, runner, deps)
 
 
 def on_site_changed(db: Session, client_id, new_url: str) -> None:
@@ -1590,11 +1601,14 @@ def _op_view(db: Session, op: SiteSetupOp, host: str) -> dict:
             "can_undo": _undo_problem(db, op, host) is None}
 
 
-def _needs_now(db: Session, client_id, setup: SiteSetup) -> list[dict]:
-    """Причины последнего прохода. Клиент еще может подтвердить Яндекс по действующей ссылке: ждем его, сотрудника
-    подключать не просим. После «Пропустить», отключения и отказа `missing` нужен сотрудник."""
+def _needs_now(db: Session, client_id, setup: SiteSetup, connected: bool) -> list[dict]:
+    """Причины последнего прохода. Яндекс уже подключен: подключать не просим, даже если проход еще не прошел заново.
+    Клиент еще может подтвердить его по действующей ссылке: ждем клиента, сотрудника подключать не просим. После
+    «Пропустить», отключения и отказа `missing` нужен сотрудник."""
     if not any(n["code"] == "connect_yandex" for n in setup.needs):
         return setup.needs
+    if connected:
+        return [n for n in setup.needs if n["code"] != "connect_yandex"]
     link = access_invites.statuses(db, client_id)
     waits = link is not None and link["active"] and (
         link["steps"]["yandex"]["status"] in ("pending", "waiting", "failed"))
@@ -1635,7 +1649,8 @@ def view(db: Session, client_id) -> dict:
             "code": bool(same and (setup.code_seen_at or setup.data_seen_at)),
             "data": bool(same and setup.data_seen_at),
         },
-        "needs": _needs_now(db, client_id, setup) if same and setup.status == "active" else [],
+        "needs": _needs_now(db, client_id, setup, conn is not None and conn.status == "active") if (
+            same and setup.status == "active") else [],
         "values": values_of(site),
         "checked_at": _iso(setup.checked_at) if same else None,
         "next_at": _iso(setup.next_at) if same else None,

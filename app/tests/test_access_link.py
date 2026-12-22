@@ -1051,6 +1051,52 @@ def test_setup_waits_for_the_client_while_the_link_is_alive(web, staff, phone, y
     assert needs() == [{"code": "connect_yandex"}]  # ссылка действует, но использована: ждать клиента нечего
 
 
+class NoNetwork(site_setup.Deps):
+    """Настоящий проход без обращений наружу: Яндекса нет, сайт не читается."""
+
+    @staticmethod
+    def yandex():
+        return None, None  # любое обращение уронит проход
+
+    @staticmethod
+    def probe(url):
+        raise AssertionError("сайт не читаем")
+
+
+def test_confirmed_access_clears_the_request_before_the_next_pass(web, staff, phone, ya, gw, db, queue):
+    """Живая проверка 22.12.2026, шаг 10: первый проход настоящий, клиент подтвердил, проход еще не прошел заново."""
+    app.dependency_overrides[site_setup.get_deps] = NoNetwork
+
+    def card():
+        return web.get("/api/site/setup", headers=staff).json()
+
+    token = urlsplit(ask(web, staff, offer(web, staff)).json()["url"]).fragment
+    queue.jobs.pop()()
+    assert [(n["code"], n.get("link")) for n in card()["needs"]] == [("connect_yandex", True)]
+    assert give(phone, token, create=True)["status"] == "connected"
+    now_ = card()
+    assert (now_["yandex"], now_["needs"]) == (True, []) and len(queue.jobs) == 1  # новый проход уже поставлен
+    # причину дописал проход, начатый до подтверждения: подключенный Яндекс подключать не просим
+    db.execute(update(SiteSetup).values(needs=[{"code": "connect_yandex"}, {"code": "site_closed"}]))
+    db.commit()
+    assert card()["needs"] == [{"code": "site_closed"}]
+
+
+def test_own_yandex_continues_the_setup_at_once(web, staff, ya, gw, db, queue):
+    body = offer(web, staff)
+    assert web.post("/api/site/setup", headers=staff, json=body).status_code == 202
+    db.execute(update(SiteSetup).values(needs=[{"code": "connect_yandex"}]))
+    db.commit()
+    queue.jobs.clear()
+    site_setup._queued.clear()
+    start = web.post("/api/connections/yandex/start", headers=staff)
+    assert start.status_code == 200, start.text
+    state = parse_qs(urlsplit(start.json()["url"]).query)["state"][0]
+    done = web.get("/auth/yandex/callback", params={"code": "own", "state": state})
+    assert "connected=1" in done.headers["location"]
+    assert row(db, staff).needs == [] and len(queue.jobs) == 1
+
+
 def test_refused_link_does_not_start_the_setup(web, staff, phone, ya, db, queue):
     assert give(phone, issue(web, staff), create=True)["status"] == "connected"
     body = {"domain": HOST, "forget": True, "setup": offer(web, staff)}

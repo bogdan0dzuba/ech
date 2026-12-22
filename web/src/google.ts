@@ -181,7 +181,7 @@ export function googleReturnNotice(me: Me): { ok: boolean; text: string } {
   // Ресурс GA4 выбрать не зовем: счетчик GA4 есть не у всех сайтов, подходящий ресурс шаг Google выбирает сам.
   // Исключение: сервер предлагает только GA4, Search Console нет.
   const left = [offers.gsc && !me.site?.gsc_site_url ? "сайт Search Console" : null, !offers.gsc && offers.ga4 && !me.site?.ga4_property_id ? "ресурс GA4" : null].filter((x): x is string => x !== null);
-  if (left.length === 0) return { ok: true, text: me.site?.gsc_site_url || me.site?.ga4_property_id ? `Google подключен. Берем числа: ${[me.site.gsc_site_url && `Search Console ${gscLabel(me.site.gsc_site_url).title}`, me.site.ga4_property_id && `GA4 №${me.site.ga4_property_id}`].filter(Boolean).join(", ")}. Изменить выбор можно на шаге Google.` : "Google подключен." };
+  if (left.length === 0) return { ok: true, text: me.site?.gsc_site_url || me.site?.ga4_property_id ? `Google подключен. Выбрано: ${[me.site.gsc_site_url && `Search Console ${gscLabel(me.site.gsc_site_url).title}`, me.site.ga4_property_id && `GA4 №${me.site.ga4_property_id}`].filter(Boolean).join(", ")}. Изменить выбор можно на шаге Google.` : "Google подключен." };
   return { ok: true, text: `Google подключен. Теперь выберите ${left.join(" и ")} в мастере подключения.` };
 }
 

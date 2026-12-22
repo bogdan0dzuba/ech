@@ -3,7 +3,7 @@
 Назначение: Статьи в кабинете, согласование, вклад и чтение статей, улучшения, исполнитель авторских статей.
 Сервер: `articles_routes` `article_*` `author_admission` `content_admission` `content_input`
 Кабинет: `screens/Article*` `screens/articles/` `admin/ArticleRules*`
-Документы: `CONTENT-QUALITY.md` `CONTENT-GENERATION.md` `AUTHOR-CYCLE.md` `AUTHOR-RUN.md` `CONTENT-REPO.md` `ARTICLE-MEDIA.md`
+Документы: `CABINET.md` `CONTENT-QUALITY.md` `CONTENT-GENERATION.md` `AUTHOR-CYCLE.md` `AUTHOR-RUN.md` `CONTENT-REPO.md` `ARTICLE-MEDIA.md`
 Тесты: `test_articles_api` `test_article_*` `test_author_*` `test_content_*` `test_delivery_*`
 
 Входы: `/api/articles*`, `POST /api/author/admission`. Исполнитель и проверки в `scripts/`: `author_*.py`, `check_articles.py`, `editorial_gate.py`.

@@ -64,6 +64,7 @@ describe("статья в блоге на поддомене (Issue #620)", () =
 describe("статья в канале репозитория", () => {
   it("открытый и слитый запрос, правки владельца", () => {
     expect(articleSiteNote({ kind: "awaiting", merged: false })).toBe("Ждет слияния в вашем репозитории");
+    expect(articleSiteNote({ kind: "awaiting", merged: false, held: true })).toMatch(/Сливать запрос не нужно, выпустим сами/); // решение 1344
     expect(articleSiteNote({ kind: "awaiting", merged: true })).toBe("Слито, ждем выкладку сайта");
     expect(articleSiteNote({ kind: "published_note", note: "owner_edited" })).toMatch(/правками владельца сайта/);
     expect(articleSiteNote({ kind: "published_note", note: "version_unchecked" })).toMatch(/сверить не с чем/);

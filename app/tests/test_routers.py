@@ -64,3 +64,11 @@ def test_no_route_depends_on_module_order():
     bad = [(a, b) for a, b in combinations(_routes(), 2)
            if a[0] == b[0] and _overlap(a[1], b[1]) and (a[2] != b[2] or a[1] == b[1])]
     assert not bad
+
+
+def test_every_handler_is_served_once():
+    """Двойное подключение открыло бы маршрут второй раз, возможно мимо защиты родителя: вложенный роутер с именем
+    *_router или ручной include_router в main.py рядом с обходом."""
+    seen = [(method, dependant.call) for _, methods, dependant in api_routes(app) for method in methods]
+    twice = sorted({"%s %s.%s" % (m, f.__module__, f.__qualname__) for m, f in seen if seen.count((m, f)) > 1})
+    assert not twice

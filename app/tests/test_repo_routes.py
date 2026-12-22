@@ -548,7 +548,8 @@ def test_article_awaiting_merge_shows_pr_link_and_then_merged(web, db, remote):
     aid = _article_with_pub(db, "awaiting", "awaiting_merge")
     item = web.get("/api/articles").json()[0]
     assert item["status"] == "awaiting_merge"
-    assert item["site_state"] == {"kind": "awaiting", "merged": False, "pr_url": "https://github.com/%s/pull/7" % REPO}
+    assert item["site_state"] == {"kind": "awaiting", "merged": False, "pr_url": "https://github.com/%s/pull/7" % REPO,
+                                  "held": False}
     assert item["publish_target"] is None
     db.execute(text("UPDATE publication SET last_reason = 'merged_waiting_live'"))
     db.commit()

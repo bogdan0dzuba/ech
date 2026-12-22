@@ -36,6 +36,7 @@ from echo_api.models import (
     ServicePlan,
     now,
 )
+from echo_api.page_watch_gate import HOLD_REASON
 from echo_api.publishing.base import waits_page
 from echo_api.publishing.live import site_target
 from echo_api.site_health import MSK
@@ -243,7 +244,7 @@ def _facts(db: Session, client_id, since: date) -> dict:
     arts = db.execute(select(Article.id, Article.created_at, Article.approved_at, Article.status).where(
         Article.client_id == client_id, Article.withdrawn_at.is_(None))).all()
     pubs = db.execute(select(Publication.article_id, Publication.published_at, Publication.status,
-                             Publication.needs_human, Publication.target)
+                             Publication.needs_human, Publication.target, Publication.last_reason)
                       .join(Article, Article.id == Publication.article_id).where(
         Publication.client_id == client_id, Publication.channel == "site", Article.withdrawn_at.is_(None))).all()
     published = [local_day(p.published_at) for p in pubs if p.status == "published" and p.published_at is not None]
@@ -269,8 +270,9 @@ def _facts(db: Session, client_id, since: date) -> dict:
             pipeline["revision"] += 1
         elif a.status == "approved":
             # слияние ждет только канал «репозиторий сайта»; запись Тильды в потоке (Issue #807) и статья, переданная
-            # в блог на поддомене (Issue #620), ждут страницу: это очередь
-            if any(r.status == "awaiting" and not waits_page(r.target) for r in rows):
+            # в блог на поддомене (Issue #620), ждут страницу: это очередь. PR под запретом новых статей (решение 1344)
+            # сольем мы сами: тоже очередь
+            if any(r.status == "awaiting" and not waits_page(r.target) and r.last_reason != HOLD_REASON for r in rows):
                 pipeline["awaiting_site_merge"] += 1
             elif any(r.status in ("failed", "unknown") or r.needs_human for r in rows):
                 pipeline["publish_problem"] += 1

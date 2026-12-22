@@ -1276,6 +1276,16 @@ class BannedWords(ContentBase):
     def test_words_not_in_row_pass(self):
         self.assertNotIn("forbidden-phrase", self.check("Дешевый ремонт бывает разным, самый важный шаг один.", brief=BAN_BRIEF))
 
+    def test_short_stem_is_compared_as_whole_word(self):
+        """Стеммер режет «заем» и «заему» до «за»: предлог «за» не считается запретным словом (Issue #1245)."""
+        brief = BRIEF + "\n## Запретные слова и обещания\n\n- заем\n- выдаем заем\n"
+        for text in ("Отвечаем за результат ремонта.", "Выдаем за один день готовую смету."):
+            with self.subTest(text):
+                self.assertNotIn("forbidden-phrase", self.check(text, brief=brief))
+        for text in ("Нужен заем на ремонт.", "Мы выдаем заем клиентам."):
+            with self.subTest(text):
+                self.assertIn("forbidden-phrase", self.check(text, brief=brief))
+
     def test_no_section_no_finding(self):
         self.assertNotIn("forbidden-phrase", self.check("У нас самый дешевый ремонт."))
 
@@ -1431,10 +1441,21 @@ class YmylSource(ContentBase):
         self.assertNotIn("ymyl-topic", codes(f))
         self.assertIn("ymyl-topic", codes(f, "review"))
 
+    def test_loan_pair_without_brief_topic_blocks(self):
+        """Два слова раздела блокируют и без темы клиента в брифе: «заем» считается словом, хотя основа у него короткая."""
+        self.plan("нет")
+        self.r.art(meta=card(primary_query="заем или вклад", title="Заем или вклад: что выбрать бизнесу в этом году 2026",
+                             ymyl="нет"))
+        self.assertIn("ymyl-topic", codes(self.r.run()))
+
     def test_loan_word_is_still_found_in_every_form(self):
-        for word in ("заем", "заём", "займ", "займа", "займы", "займов", "займом", "заема"):
+        for word in ("заем", "заём", "займ", "займа", "займы", "займов", "займом", "заема", "заему", "займу", "зубами",
+                     "микрозайм", "микрозаймы", "микрозаймом", "микрозаем", "микрозаема", "микрозаему", "микрокредит",
+                     "микрокредиты", "заемщик", "заемщика", "заемные", "займодавец", "займодавца", "займодавцу",
+                     "заимодавец", "заимодавца", "заимодавцу"):
             with self.subTest(word):
-                self.assertEqual(ca.ymyl_hits(f"Как получить {word} бизнесу"), {"финансы"})
+                self.assertEqual(ca.ymyl_hits(f"Как получить {word} бизнесу"),
+                                 {"медицина"} if word == "зубами" else {"финансы"})
 
     def test_plan_default_does_not_suppress_sensitive_topic_check(self):
         self.plan("нет")

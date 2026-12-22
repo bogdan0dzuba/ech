@@ -1,6 +1,8 @@
 # Управляется ops/launch-setup.sh. Правки только через репозиторий; unit принадлежит root, CI его не меняет.
 [Unit]
 Description=Echo AI API (FastAPI, только 127.0.0.1:8000, журнала доступа нет)
+# Сбой службы сразу запускает сторожа, он сообщает команде в Telegram (Issue #628, ops/echo-watch).
+OnFailure=echo-watch.service
 After=network.target postgresql.service
 Wants=postgresql.service
 # Служба запускается только после успешных миграций (файл создает echo-ctl migrate). Restart без файла ничего не запускает.

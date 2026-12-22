@@ -1,7 +1,8 @@
 #!/bin/bash
 # Обновление root-частей сервера БЕЗ вопросов и БЕЗ секретов (после запуска кабинета, launch-setup.sh уже выполнен).
-# Что делает: кладет deploy-switch (Issue #392), echo-ctl и echo-backup, unit-файлы echo-notify и echo-token-health, обновляет Caddyfile (с проверкой и откатом),
-# включает таймер echo-notify. Не трогает ключи, базу, sudoers, пользователей, SSH, брандмауэр, данные клиентов.
+# Что делает: кладет deploy-switch (Issue #392), echo-ctl, echo-backup и сторож echo-watch (Issue #628), unit-файлы (в том числе
+# echo-api и echo-backup, Issue #314: без перезапуска службы, новый файл echo-api подхватывает следующий выкат), обновляет Caddyfile
+# (с проверкой и откатом), включает таймеры echo-notify и echo-watch. Не трогает ключи, базу, sudoers, пользователей, SSH, брандмауэр, данные клиентов.
 # Безопасно повторять: файл без изменений не перезаписывается. Запускает владелец от root: `bash ops/root-apply.sh`
 # (одна короткая команда из «Передать ops на сервер», хэш архива сверяется до запуска). `--dry-run`: только план.
 # `--enable-token-health`: вручную включить таймер проверки токенов (echo-token-health) и записать отметку «включен» (решение 57).
@@ -48,13 +49,16 @@ for d in /opt/echo /opt/echo/bin; do
 done
 src=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 [[ $(stat -c '%u' "$src") == 0 && $(stat -c '%a' "$src") =~ ^[0-7][0-5][0-5]$ ]] || fail "каталог $src должен принадлежать root и быть закрыт для записи другим (используйте короткую команду из «Передать ops на сервер»)"
-units=(echo-notify.service echo-notify.timer echo-token-health.service echo-token-health.timer echo-audit-retention.service echo-audit-retention.timer echo-publisher.service echo-publisher.timer echo-ai-bots.service echo-ai-bots.socket)
-for f in deploy-switch echo-ctl echo-backup Caddyfile echo-sysupdate sysupdate_verify.py sysupdate-policy; do [[ -f "$src/$f" && ! -L "$src/$f" ]] || fail "рядом нет $f (нужен весь каталог ops)"; done
+units=(echo-notify.service echo-notify.timer echo-token-health.service echo-token-health.timer echo-audit-retention.service echo-audit-retention.timer echo-publisher.service echo-publisher.timer echo-ai-bots.service echo-ai-bots.socket echo-watch.service echo-watch.timer)
+# unit-файлы, которые в архиве лежат рядом со скриптом (их первым ставил launch-setup.sh)
+root_units=(echo-api.service echo-backup.service)
+for f in deploy-switch echo-ctl echo-backup echo-watch echo-api.service echo-backup.service Caddyfile echo-sysupdate sysupdate_verify.py sysupdate-policy; do [[ -f "$src/$f" && ! -L "$src/$f" ]] || fail "рядом нет $f (нужен весь каталог ops)"; done
 for f in "${units[@]}"; do [[ -f "$src/systemd/$f" && ! -L "$src/systemd/$f" ]] || fail "рядом нет systemd/$f"; done
 bash -n "$src/deploy-switch"
 [[ "$(head -n 1 "$src/deploy-switch")" == '#!/bin/bash' ]] || fail "deploy-switch из архива: первая строка не #!/bin/bash"
 bash -n "$src/echo-ctl"
 bash -n "$src/echo-backup"
+bash -n "$src/echo-watch"
 bash -n "$src/echo-sysupdate"
 command -v python3 >/dev/null || fail "нет python3"
 command -v openssl >/dev/null || fail "нет openssl (проверка подписи обновлений)"
@@ -76,11 +80,11 @@ grep -q 'echo-managed\|Управляется ops/bootstrap.sh' "$caddyfile" || 
 if [[ -e /opt/echo/lib || -L /opt/echo/lib ]]; then
   [[ -d /opt/echo/lib && ! -L /opt/echo/lib && $(stat -c '%u' /opt/echo/lib) == 0 && $(stat -c '%a' /opt/echo/lib) =~ ^[0-7][0-5][0-5]$ ]] || fail "/opt/echo/lib должен быть каталогом root, закрытым для записи другим"
 fi
-for f in /opt/echo/bin/deploy-switch /opt/echo/bin/echo-ctl /opt/echo/bin/echo-backup /opt/echo/bin/echo-sysupdate /opt/echo/lib/sysupdate_verify.py "$policy" "${units[@]/#/\/etc\/systemd\/system\/}"; do
+for f in /opt/echo/bin/deploy-switch /opt/echo/bin/echo-ctl /opt/echo/bin/echo-backup /opt/echo/bin/echo-watch /opt/echo/bin/echo-sysupdate /opt/echo/lib/sysupdate_verify.py "$policy" "${units[@]/#/\/etc\/systemd\/system\/}" "${root_units[@]/#/\/etc\/systemd\/system\/}"; do
   [[ ! -L "$f" ]] || fail "симлинк на заменяемом файле: $f"
 done
 [[ -d "$src/systemd" && ! -L "$src/systemd" && $(stat -c '%u' "$src/systemd") == 0 && $(stat -c '%a' "$src/systemd") =~ ^[0-7][0-5][0-5]$ ]] || fail "каталог $src/systemd должен принадлежать root и быть закрыт для записи другим"
-for f in "$src/deploy-switch" "$src/echo-ctl" "$src/echo-backup" "$src/Caddyfile" "$src/echo-sysupdate" "$src/sysupdate_verify.py" "$src/sysupdate-policy" "${units[@]/#/$src\/systemd\/}"; do
+for f in "$src/deploy-switch" "$src/echo-ctl" "$src/echo-backup" "$src/echo-watch" "${root_units[@]/#/$src\/}" "$src/Caddyfile" "$src/echo-sysupdate" "$src/sysupdate_verify.py" "$src/sysupdate-policy" "${units[@]/#/$src\/systemd\/}"; do
   [[ $(stat -c '%u' "$f") == 0 && $(stat -c '%a' "$f") =~ ^[0-7][0-5][0-5]$ ]] || fail "файл $f должен принадлежать root и быть закрыт для записи другим"
 done
 if [[ -e /var/lib/echo-blogs || -L /var/lib/echo-blogs ]]; then
@@ -106,6 +110,10 @@ fi
 # в режиме --from-sysupdate уже установленный и выключенный echo-notify.timer остается выключенным.
 notify_keep_off=0
 if (( fs )) && [[ -f /etc/systemd/system/echo-notify.timer ]] && ! systemctl is-enabled --quiet echo-notify.timer 2>/dev/null; then notify_keep_off=1; fi
+
+# Сторож служб (Issue #628): выключенный владельцем таймер автоматика тоже не включает.
+watch_keep_off=0
+if (( fs )) && [[ -f /etc/systemd/system/echo-watch.timer ]] && ! systemctl is-enabled --quiet echo-watch.timer 2>/dev/null; then watch_keep_off=1; fi
 
 # То же для очистки заявок аудита (Issue #202): определяется до установки unit-файлов, иначе новый (еще не включенный) таймер принимался бы за выключенный владельцем.
 audit_keep_off=0
@@ -162,8 +170,10 @@ if (( dry )); then
 План (изменения не выполняются):
 - Копия прежних файлов в /var/backups/echo-root-apply/<время>.
 - /opt/echo/bin/deploy-switch (переключение релизов, Issue #392): замена атомарная (rename), перед ней ожидание окончания идущего выката (блокировка /run/echo/deploy-switch.lock), после нее проверка от echo-deploy (status отвечает, неизвестная команда отвергается), при отказе возвращается прежний файл.
-- /opt/echo/bin/echo-ctl и /opt/echo/bin/echo-backup (root-скрипт копий; unit-файлы и таймер копий ставит launch-setup.sh), unit-файлы echo-notify, echo-token-health и echo-audit-retention в /etc/systemd/system (только если отличаются).
+- /opt/echo/bin/echo-ctl и /opt/echo/bin/echo-backup (root-скрипт копий; таймер копий ставит launch-setup.sh), unit-файлы echo-notify, echo-token-health и echo-audit-retention в /etc/systemd/system (только если отличаются).
 - /etc/caddy/Caddyfile из архива после проверки caddy validate; reload; при ошибке прежний Caddyfile возвращается.
+- /opt/echo/bin/echo-watch и unit-файлы echo-watch (сторож служб и оповещения о сбоях, Issue #628): таймер echo-watch.timer включается.
+- unit-файлы echo-api и echo-backup в /etc/systemd/system (Issue #314): echo-api НЕ перезапускается, настройки запуска и песочницы действуют со следующего выката.
 - systemctl daemon-reload, включение echo-notify.timer (сводки в Telegram; без токена бота ничего не отправляют).
 - Включение echo-audit-retention.timer (раз в сутки очистка заявок аудита старше 365 дней; пока нет заявок, ничего не удаляет).
 - Включение и запуск echo-ai-bots.socket (держит адрес журнала роботов 127.0.0.1:9124) до замены Caddyfile; не поднялся: Caddyfile не меняется.
@@ -181,6 +191,9 @@ PLAN
   if cmp -s "$src/deploy-switch" /opt/echo/bin/deploy-switch; then log "без изменений: deploy-switch"; else log "изменится: deploy-switch"; fi
   if cmp -s "$src/echo-ctl" /opt/echo/bin/echo-ctl; then log "без изменений: echo-ctl"; else log "изменится: echo-ctl"; fi
   if cmp -s "$src/echo-backup" /opt/echo/bin/echo-backup 2>/dev/null; then log "без изменений: echo-backup"; else log "изменится: echo-backup"; fi
+  if cmp -s "$src/echo-watch" /opt/echo/bin/echo-watch 2>/dev/null; then log "без изменений: echo-watch"; else log "изменится: echo-watch"; fi
+  for f in "${root_units[@]}"; do cmp -s "$src/$f" "/etc/systemd/system/$f" 2>/dev/null && log "без изменений: $f" || log "изменится: $f"; done
+  if (( watch_keep_off )); then log "echo-watch.timer выключен владельцем: автоматика его не включает"; fi
   if (( notify_keep_off )); then log "echo-notify.timer выключен владельцем: автоматика его не включает"; fi
   if (( audit_keep_off )); then log "echo-audit-retention.timer выключен владельцем: автоматика его не включает"; fi
   if [[ -e /etc/echo/ai-bots.off ]]; then log "счет роботов выключен владельцем (/etc/echo/ai-bots.off): служба ждет, сокет держит адрес"; fi
@@ -291,6 +304,7 @@ put "$src/echo-ctl" /opt/echo/bin/echo-ctl 0755
 # echo-backup (Issue #18): новые команды копий (protect-check) должны доходить до сервера без консоли; файл заменяется атомарно,
 # запущенная копия дочитывает прежнюю версию; при отказе проверки после обновления снимок sysupdate возвращает и его (/opt/echo/bin).
 put "$src/echo-backup" /opt/echo/bin/echo-backup 0755
+put "$src/echo-watch" /opt/echo/bin/echo-watch 0755   # до unit-файлов: OnFailure и echo-watch.timer зовут его
 restore_ctl() {  # возвращает прежний echo-ctl только если этот запуск его менял (копия своя, каталог уникален)
   if (( ctl_changed )) && [[ -s "$bk/echo-ctl" ]]; then
     atomic_install "$bk/echo-ctl" /opt/echo/bin/echo-ctl 0755 || fail "прежний echo-ctl не возвращен (копия $bk/echo-ctl): нужен агент"
@@ -343,6 +357,7 @@ sys.exit(1)' "$1"; }
 
 log "2/4. Unit-файлы"
 for f in "${units[@]}"; do put "$src/systemd/$f" "/etc/systemd/system/$f" 0644; done
+for f in "${root_units[@]}"; do put "$src/$f" "/etc/systemd/system/$f" 0644; done   # без перезапуска служб (Issue #314)
 systemctl daemon-reload
 
 # Адрес журнала роботов занимается до замены Caddyfile: Caddy с журналом роботов без держателя адреса пишет записи в journald.
@@ -416,6 +431,15 @@ else
   check_timer echo-notify.timer
   notifymsg="таймер echo-notify включен"
 fi
+# Сторож служб (Issue #628): как у остальных таймеров, сбой включения останавливает запуск (иначе следующее обновление
+# приняло бы невключенный таймер за выключенный владельцем и не включило бы его никогда).
+if (( watch_keep_off )); then
+  watchmsg="таймер echo-watch выключен владельцем и не тронут"; log "$watchmsg"
+else
+  systemctl enable --now echo-watch.timer || fail "не удалось включить echo-watch.timer"
+  check_timer echo-watch.timer
+  watchmsg="сторож служб включен"
+fi
 # Очистка заявок по сроку хранения (Issue #202): включается всегда; автоматика не включает ее повторно, если владелец выключил таймер.
 if (( audit_keep_off )); then
   log "echo-audit-retention.timer выключен владельцем: не включаю (автоматический режим)"
@@ -482,4 +506,4 @@ if systemctl is-active --quiet echo-api.service; then apimsg="echo-api active"; 
 if (( pb )); then pbmsg="echo-publisher.timer включен"
 elif systemctl is-enabled --quiet echo-publisher.timer 2>/dev/null; then pbmsg="echo-publisher.timer включен (ранее: --enable-publisher или echo-ctl publisher-enable, решение 963), этот запуск его не менял"
 else pbmsg="echo-publisher.timer установлен, но не включен (параметр --enable-publisher или echo-ctl publisher-enable, решения 98 и 963)"; fi
-log "Готово. Службы: caddy active, $apimsg, $notifymsg, $auditmsg, $aibotsmsg, $thmsg, $pbmsg. Системные обновления: echo-sysupdate установлен, дальше workflow «Системные обновления сервера» без консоли. Дальше: агент запускает «Запуск API» -> status и sync-env, владелец жмет Start у бота и вводит токен в «Админка -> Telegram-бот»."
+log "Готово. Службы: caddy active, $apimsg, $notifymsg, $watchmsg, $auditmsg, $aibotsmsg, $thmsg, $pbmsg. Системные обновления: echo-sysupdate установлен, дальше workflow «Системные обновления сервера» без консоли. Дальше: агент запускает «Запуск API» -> status и sync-env, владелец жмет Start у бота и вводит токен в «Админка -> Telegram-бот»."

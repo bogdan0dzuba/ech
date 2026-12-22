@@ -163,7 +163,7 @@ jobs:
             echo "echo-ctl еще нет: запуск кабинета не выполнялся"
           fi
           echo "== таймеры приложения (только сведения, не провал: включение решает решение 57 и root-apply.sh)"
-          for t in echo-token-health echo-publisher echo-notify echo-audit-retention echo-backup; do
+          for t in echo-token-health echo-publisher echo-notify echo-audit-retention echo-backup echo-watch; do
             e=$(systemctl is-enabled $t.timer 2>&1); a=$(systemctl is-active $t.timer 2>&1)
             last=$(systemctl show -p LastTriggerUSec --value $t.timer 2>&1); next=$(systemctl show -p NextElapseUSecRealtime --value $t.timer 2>&1)
             res=$(systemctl show -p Result --value $t.service 2>&1); code=$(systemctl show -p ExecMainStatus --value $t.service 2>&1)

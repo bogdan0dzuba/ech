@@ -2,12 +2,13 @@ import logging
 import os
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI, Request
+from fastapi import FastAPI, Request, Response
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from starlette.concurrency import run_in_threadpool
 from starlette.exceptions import HTTPException as StarletteHTTPException
+from starlette.requests import ClientDisconnect
 
 from echo_api import (
     access_routes,
@@ -29,6 +30,7 @@ from echo_api import (
     admin_wm_details_routes,
     ai_bots_routes,
     ai_panel_routes,
+    api_errors,
     api_routes,
     article_card_routes,
     article_contribution_routes,
@@ -162,6 +164,24 @@ async def http_error(request: Request, exc: StarletteHTTPException):
 async def storage_unavailable(request: Request, exc: KeyUnavailable):
     """Ключа шифрования токенов нет или он неверный: это сбой сервера, а не вина клиента."""
     return JSONResponse({"error": "storage_unavailable"}, status_code=503)
+
+
+_errors = api_errors.ErrorMeter()
+
+
+@app.exception_handler(ClientDisconnect)
+async def client_gone(request: Request, exc: ClientDisconnect):
+    """Тело запроса оборвано (это может сделать любой, и без входа): не сбой сервиса, команду не зовем."""
+    return Response(status_code=400)
+
+
+@app.exception_handler(Exception)
+async def unhandled(request: Request, exc: Exception):
+    """Все, что не поймали выше: ответ 500 и оповещение команде (Issue #628). Starlette после ответа пробрасывает
+    исключение дальше, поэтому подробности остаются в журнале службы, как раньше."""
+    route = getattr(request.scope.get("route"), "path", None) or "(маршрут не определен)"
+    _errors.note(request.method, route, type(exc).__name__)
+    return JSONResponse({"error": "internal_error"}, status_code=500)
 
 
 @app.exception_handler(RequestValidationError)

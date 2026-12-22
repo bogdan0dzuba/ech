@@ -19,8 +19,16 @@ import os
 import threading
 from typing import Callable, Optional
 
-from echo_api import alert_channel
-from echo_api.telegram_publisher import OK, TelegramApi, TelegramConfig, TelegramError, normalize_chat_id, redact
+from echo_api import alert_channel, tg_format
+from echo_api.telegram_publisher import (
+    OK,
+    REJECTED,
+    TelegramApi,
+    TelegramConfig,
+    TelegramError,
+    normalize_chat_id,
+    redact,
+)
 
 MAX_TEXT = 3500  # предел Telegram 4096 символов
 log = logging.getLogger("echo_api.alerts")
@@ -91,11 +99,30 @@ def send_to(chat: str, text: str, api_provider: Optional[Callable[[], Optional[T
     if api is None:
         log.warning("Оповещение не отправлено: токен бота не введен в кабинете (админка, Telegram). Текст: %s", text)
         return False
-    reply = api.send_message(chat, text[:MAX_TEXT])
+    reply = None
+    if isinstance(text, tg_format.Alert):
+        reply = api.send_rich(chat, text.rich, tg_format.keyboard(text.button))
+        if reply.kind == REJECTED:  # явный отказ: сообщение не вышло, шлем простым текстом. Неясный исход не повторяем
+            log.warning("Оформленное оповещение не принято (%s): шлю простым текстом", reply.reason)
+            reply = None
+    if reply is None:
+        reply = api.send_message(chat, str(text[:MAX_TEXT]))
     if reply.kind != OK:
         log.error("Оповещение не отправлено: %s. Текст: %s", reply.reason, text)
         return False
     return True
+
+
+def check_message() -> str:
+    """Пробное сообщение из админки: заодно видно, как Telegram этого человека показывает оформление."""
+    text = "Echo AI: проверка оповещений команды. Если вы видите это сообщение, оповещения подключены."
+    return tg_format.Alert(
+        text,
+        "<h3>Оповещения подключены</h3><p>Это проверка оповещений команды Echo AI.</p>" + tg_format.table(
+            ["Что будет приходить", "Когда"],
+            [["Сбои публикации и сбора данных", "сразу"], ["Заявки на удаление, входы админов", "сразу"],
+             ["Застой клиента", "раз на причину"], ["Очередь на сегодня", "раз в день"]]),
+        ("Открыть настройки бота", "/admin/telegram-bot"))
 
 
 def send_async_to(chat: str, text: str) -> None:

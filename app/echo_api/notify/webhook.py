@@ -148,8 +148,10 @@ def _thread(message, chat_type: str) -> Optional[int]:
     return thread if thread is not None and thread > 0 else None
 
 
-def _say(chat_id: int, text: str, thread: Optional[int] = None) -> dict:
-    reply = {"method": "sendMessage", "chat_id": chat_id, "text": text}
+def _say(chat_id: int, text, thread: Optional[int] = None) -> dict:
+    """text: строка или готовые поля ответа (приветствие с разметкой и кнопкой)."""
+    fields = text if isinstance(text, dict) else {"text": text}
+    reply = {"method": "sendMessage", "chat_id": chat_id, **fields}
     if thread is not None:
         reply["message_thread_id"] = thread  # ответ остается в той же теме
     return reply

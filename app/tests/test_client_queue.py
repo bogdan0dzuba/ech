@@ -20,7 +20,7 @@ from test_publisher import (
 from test_service_publication import activate
 
 from echo_api import client_progress, service_activation
-from echo_api.models import Article, Client, Publication, ServicePackage
+from echo_api.models import Article, Client, PageWatch, Publication, ServicePackage
 from echo_api.publishing import content
 
 
@@ -51,11 +51,12 @@ def block_payment(monkeypatch):
 
 CASES = ("approved", "in_review", "auto", "auto_reimported", "auto_unpaid_approved", "auto_package_changed",
          "auto_package_changed_approved", "manual", "no_baseline", "restore_hold", "later", "limit_zero",
-         "content_changed_in_db")
+         "content_changed_in_db", "index_share_hold")
 EXPECTED = {"approved": "go", "in_review": "", "auto": "go", "auto_reimported": "",
             "auto_unpaid_approved": "auto_blocked", "auto_package_changed": "auto_blocked",
             "auto_package_changed_approved": "go", "manual": "manual", "no_baseline": "baseline_wait",
-            "restore_hold": "restore_hold", "later": "date", "limit_zero": "limit_zero", "content_changed_in_db": ""}
+            "restore_hold": "restore_hold", "later": "date", "limit_zero": "limit_zero", "content_changed_in_db": "",
+            "index_share_hold": "index_share_hold"}
 
 
 @pytest.mark.parametrize("case", CASES)
@@ -65,7 +66,7 @@ def test_queue_matches_publisher(db, monkeypatch, case):
         activate(db, monkeypatch, cid)
     aid = imp(db, cid).article_id
     if case in ("approved", "auto_unpaid_approved", "auto_package_changed_approved", "manual", "no_baseline",
-                "restore_hold", "later", "limit_zero", "content_changed_in_db"):
+                "restore_hold", "later", "limit_zero", "content_changed_in_db", "index_share_hold"):
         approve(db, cid, aid)
     if case == "auto_reimported":
         imp(db, cid, body="v2")
@@ -85,6 +86,8 @@ def test_queue_matches_publisher(db, monkeypatch, case):
         later(db, cid, aid)
     if case == "content_changed_in_db":
         db.get(Article, aid).approved_sha256 = "0" * 64
+    if case == "index_share_hold":  # запрет новых статей по доле страниц в индексе (решение 1344)
+        db.add(PageWatch(client_id=cid, hold_new=True))
     db.commit()
     state = queue(db, cid)[0]
     assert state == EXPECTED[case]

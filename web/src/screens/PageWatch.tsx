@@ -14,7 +14,7 @@ export const KIND_TEXT: Record<PageTaskKind, { title: string; what: string }> = 
   fix: { title: "Исправить адрес", what: "Адрес стоит в карте сайта, но в поиск попасть не может. Открыть страницу для поиска или убрать адрес из карты." },
   title: { title: "Переписать заголовок", what: "Google показывает страницу на первой странице, а кликают реже 2%. Переписать title и описание." },
   merge: { title: "Слить с похожей", what: "Поиск страницу не берет, и есть похожая сильная. Перенести полезное туда и поставить переадресацию 301. Переадресацию ставит человек." },
-  rework: { title: "Переделать текст", what: "Поиск обошел страницу и не взял. Похожей сильной страницы не нашли: дополнить фактами и ответами на вопрос." },
+  rework: { title: "Переделать текст", what: "Поиск страницу не берет, а сливать ее не с чем, или на нее приходят из поиска, или о визитах нет данных. Дополнить фактами и ответами на вопрос." },
   links: { title: "Поставить ссылки", what: "Google страницу еще не читал. О качестве текста это ничего не говорит: поставить на нее ссылки с читаемых страниц." },
 };
 const REASON: Record<string, string> = {
@@ -33,13 +33,15 @@ const RUN_ERROR: Record<string, string> = {
   timeout: "не хватило времени, остальные адреса проверим завтра", daily_limit: "проверили предел Google за сутки, остальные завтра",
   rate_limited: "Google ограничил число запросов, продолжим завтра", unavailable: "Google не отвечал, продолжим завтра",
   action_required: "Google просит подключить доступ заново",
+  property_partial: "выбранный сайт Search Console покрывает не все адреса карты, остальные считаем непроверенными",
+  property_mismatch: "выбранный сайт Search Console не покрывает адреса карты сайта, выберите другой в «Подключениях»",
 };
 const GATE_REASON: Record<string, string> = {
   low: "сейчас меньше", unchecked: "проверены еще не все адреса", few_pages: "в карте сайта меньше 20 адресов, доля ничего не говорит", no_data: "проверки еще не было",
 };
 
 const watchError = (e: unknown) => (e instanceof ApiRequestError && (e.code === "not_in_queue" ? "Этой страницы уже нет в списке. Обновите экран." : NOT_READY[e.code])) || errorText(e);
-const runError = (code: string) => (code.startsWith("sitemap_") ? "карта сайта не прочиталась, список адресов прежний" : RUN_ERROR[code] ?? "проверка прервалась, продолжим завтра");
+const runError = (code: string, known: boolean) => (code.startsWith("sitemap_") ? `карта сайта не прочиталась${known ? ", список адресов прежний" : ""}` : RUN_ERROR[code] ?? "проверка прервалась, продолжим завтра");
 const path = (url: string) => { try { return decodeURI(url.replace(/^https?:\/\/[^/]+/i, "")) || "/"; } catch { return url; } };
 export const sharePct = (w: Pick<PageWatch, "indexed" | "total">) => (w.indexed !== null && w.total ? Math.floor((w.indexed * 100) / w.total) : null);
 
@@ -167,11 +169,14 @@ function Body({ first }: { first: PageWatch }) {
   const start = w.history[0];
   const canDecide = me !== null && !me.support;
   const decide = canDecide ? (r: PageWatchRow, kind: PageTaskKind, status: PageTaskStatus) => run(() => api.decidePage({ url: r.url, kind, status })) : null;
+  const checked = w.checked ?? 0;
+  const all = w.total !== null && checked >= w.total;
   const groups = w.groups.filter((g) => g.count > 0);
   return (
     <>
+      {w.not_ready && <p className="small" role="status" data-role="not-ready">Проверка стоит, числа ниже прежние. {NOT_READY[w.not_ready] ?? "Проверка пока недоступна."} <Link to="/connect">Открыть «Подключения»</Link></p>}
       <div className="an-tiles">
-        <div className="an-tile"><div className="small muted">В индексе Google</div><div className="an-val">{share === null ? "нет данных" : `${share}%`}</div><div className="small muted">{w.total === null ? "первая проверка впереди" : `${fmtValue(w.indexed)} из ${fmtValue(w.total)} адресов карты`}{w.checked !== null && w.total !== null && w.checked < w.total ? `, проверено ${fmtValue(w.checked)}` : ""}</div></div>
+        <div className="an-tile"><div className="small muted">В индексе Google</div><div className="an-val">{share === null ? "нет данных" : `${share}%`}</div><div className="small muted">{w.total === null ? "первая проверка впереди" : checked === 0 ? `адресов в карте ${fmtValue(w.total)}, проверенных пока нет` : `${fmtValue(w.indexed)} из ${fmtValue(w.total)} адресов карты${all ? "" : `, проверено ${fmtValue(checked)}`}`}</div></div>
         <div className="an-tile"><div className="small muted">В поиске Яндекса</div><div className="an-val">{fmtValue(w.yandex_in_search)}</div><div className="small muted">адресов карты</div></div>
         <div className="an-tile"><div className="small muted">Визиты из поиска, 28 дней</div><div className="an-val">{fmtValue(w.visits.search)}</div><div className="small muted">Метрика; прошлые 28 дней: {fmtValue(w.visits.previous)}</div></div>
       </div>
@@ -183,11 +188,11 @@ function Body({ first }: { first: PageWatch }) {
           : <>Выпуск новых статей от доли страниц в индексе не зависит.</>}
       </p>
       {groups.length > 0 ? groups.map((g) => <Group key={g.kind} kind={g.kind} count={g.count} rows={g.rows} decide={decide && ((r, s) => decide(r, g.kind, s))} />)
-        : w.run.at && <p className="small">Страниц, с которыми нужно что-то делать, сейчас нет.</p>}
+        : checked > 0 && <p className="small">{all ? "Страниц, с которыми нужно что-то делать, сейчас нет." : "Среди проверенных страниц нет тех, с которыми нужно что-то делать."}</p>}
       <Decided items={w.decided} decide={canDecide ? (t, status) => run(() => api.decidePage({ url: t.url, kind: t.kind, status })) : null} />
       {failure}
       <p className="small muted">
-        {w.run.at ? `Проверка: ${fmtDate(w.run.at)}${w.run.error ? `, ${runError(w.run.error)}` : ""}. ` : "Первая проверка пройдет в ближайшие сутки. "}
+        {w.run.at ? `Проверка: ${fmtDate(w.run.at)}${w.run.error ? `, ${runError(w.run.error, w.total !== null)}` : ""}. ` : "Первая проверка пройдет в ближайшие сутки. "}
         {w.numbers && `Показы Google: ${fmtDate(w.numbers.from)} – ${fmtDate(w.numbers.to)}. `}
         {start && w.history.length > 1 && `${fmtDate(start.day)} в индексе было ${fmtValue(start.indexed)} из ${fmtValue(start.total)}. `}
         Главную страницу в список не включаем.

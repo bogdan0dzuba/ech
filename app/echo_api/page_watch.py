@@ -13,8 +13,8 @@
 - fix: адрес стоит в карте, но закрыт (noindex, редирект, 404, ошибка доступа) или Google выбрал главным другой адрес;
 - title: Google показывает страницу на первой странице выдачи, а кликают мало (TITLE_*);
 - merge и rework: слабая страница, то есть Яндекс исключил ее алгоритмом качества (LOW_QUALITY) или Google обошел и не
-  взял. Есть похожая по заголовку страница, которая не слабая: предложение слить с ней, иначе переделать. Страницу,
-  на которую уже приходят из поиска, сливать не предлагаем;
+  взял. Есть похожая по заголовку страница, которая не слабая: предложение слить с ней, иначе переделать. Слияние
+  предлагаем, только если точно известно, что из поиска на страницу не приходят: ноль визитов и ноль кликов;
 - links: Google адреса не знает или нашел и не обошел. О качестве текста это ничего не говорит: нужны внутренние ссылки.
 Главную страницу (/) очередь не предлагает никогда. Сайт этот модуль не меняет: решение и правку делает человек, здесь
 хранится только отметка о решении с визитами из поиска по Метрике на его дату, чтобы сравнить результат.
@@ -31,6 +31,7 @@ import time
 from collections import Counter, defaultdict
 from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime, timedelta
+from typing import NamedTuple
 from urllib.parse import urlsplit
 
 from sqlalchemy import delete, or_, select, text, update
@@ -58,7 +59,7 @@ from echo_api.models import (
     WmSnapshot,
     now,
 )
-from echo_api.page_watch_gate import holds
+from echo_api.page_watch_gate import forget, holds
 from echo_api.webmaster import origin_of
 from echo_api.webmaster_collect import url_key
 from echo_api.yandex_api import host_of
@@ -73,7 +74,7 @@ BREAKER = 10  # подряд неотвеченных адресов: Google н�
 MIN_GAP = timedelta(hours=20)  # проверенный адрес раньше не переспрашиваем (таймер суточный)
 FRESH = timedelta(days=7)  # состояние старше в долю не входит
 MIN_TOTAL = 20  # адресов в карте, меньше доля ничего не говорит (как у index_gate)
-MAX_URL = 500  # длина адреса в page_watch_page; длиннее считаются в карте, но проверить их нельзя
+MAX_URL = 1000  # байт в адресе page_watch_page; длиннее считаются в карте, но не проверяются
 PERIOD_DAYS = google_metrics.PERIOD_DAYS
 LAG_DAYS = google_metrics.LAG_DAYS["google_search"]
 HISTORY_DAYS = 90
@@ -82,6 +83,7 @@ INDEXED = "indexed"
 FIX_BUCKETS = ("noindex", "redirect", "not_found", "blocked", "canonical")
 BUCKETS = (INDEXED, "not_crawled", "crawled_not_indexed", *FIX_BUCKETS, "other")
 KINDS = ("fix", "title", "merge", "rework", "links")
+WEAK_KINDS = ("merge", "rework")  # один вопрос о слабой странице: решение по одному виду закрывает и другой
 STATUSES = ("in_work", "done", "dismissed")
 TITLE_SHOWS, TITLE_POSITION, TITLE_CTR = 50, 10.0, 0.02  # показов за 28 дней, средняя позиция, доля кликов
 SIMILAR = 0.6  # доля общих слов заголовков с весом редкости, с которой страницы похожи
@@ -130,13 +132,14 @@ def _in_property(url: str, subject: str) -> bool:
 
 
 def _read_sitemap(site: Site, subject: str, fetch, budget: Budget) -> dict:
-    """{ключ адреса: адрес} страниц карты сайта клиента. SitemapError, если карту не прочитать."""
+    """{ключ адреса: адрес} страниц карты сайта клиента, в том числе вне выбранного сайта Search Console: доля
+    считается от всей карты. SitemapError, если карту не прочитать."""
     parts = urlsplit(site.url)
     origins = ["%s://%s" % (parts.scheme, parts.netloc)]
     other = origin_of(site.webmaster_host_id) if site.webmaster_host_id else None
     if other and other not in origins and host_of(other) == host_of(site.url):
         origins.append(other)  # например, карта открывается только на имени с www
-    error = None
+    error, outside = None, None
     for origin in origins:
         try:
             found = sm.read(origin, fetch, budget)
@@ -145,11 +148,14 @@ def _read_sitemap(site: Site, subject: str, fetch, budget: Budget) -> dict:
             continue
         urls = {}
         for url in found.urls:
-            if host_of(url) == host_of(origin) and _in_property(url, subject) and "\x00" not in url:
+            if host_of(url) == host_of(origin) and "\x00" not in url:
                 urls.setdefault(url_key(url), url)
-        if urls:
+        if any(_in_property(url, subject) for url in urls.values()):
             return urls
+        outside = outside or urls
         error = error or sm.SitemapError("empty")
+    if outside:
+        return outside  # карта есть, но выбранный сайт Search Console ее адреса не покрывает
     raise error
 
 
@@ -196,17 +202,26 @@ class _Google:
             return method(self.token, *args)
 
 
+class _Target(NamedTuple):
+    """Чей проход: сменился сайт Search Console или адрес сайта клиента, собранное уже не о нем."""
+    factory: object
+    client_id: object
+    subject: str
+    site_url: str
+
+
 class _Gone(Exception):
     """Google отключен, выбран другой сайт или владелец выключил проверку: ничего не пишем."""
 
 
-def _write(factory, client_id, subject: str, change) -> None:
-    """Одна запись под guard: change(db) в той же транзакции, где проверены подключение, сайт и согласие."""
-    with factory() as db:
-        if not google_metrics.guard(db, client_id, "google_search", subject):
+def _write(to: _Target, change) -> None:
+    """Одна запись под guard: change(db, row) в той же транзакции, где проверены подключение, сайт и согласие."""
+    with to.factory() as db:
+        if not google_metrics.guard(db, to.client_id, "google_search", to.subject):
             raise _Gone()
-        row = db.get(PageWatch, client_id, populate_existing=True, with_for_update=True)
-        if row is None or not row.enabled:
+        row = db.get(PageWatch, to.client_id, populate_existing=True, with_for_update=True)
+        site_url = db.scalar(select(Site.url).where(Site.client_id == to.client_id))
+        if row is None or not row.enabled or host_of(site_url or "") != host_of(to.site_url):
             db.rollback()
             raise _Gone()
         change(db, row)
@@ -216,11 +231,10 @@ def _write(factory, client_id, subject: str, change) -> None:
 def _sync_pages(db: Session, row: PageWatch, urls: dict, subject: str) -> None:
     """Список адресов карты: новые добавить, ушедшие из карты удалить. Другой сайт Search Console: начать заново."""
     if row.subject != subject:
-        db.execute(delete(PageWatchPage).where(PageWatchPage.client_id == row.client_id))
-        db.execute(delete(PageWatchDay).where(PageWatchDay.client_id == row.client_id))
-        row.numbers_from = row.numbers_to = row.numbers_at = row.gate_state = row.gate_reason = row.gate_at = None
+        forget(db, row.client_id)
+        db.refresh(row)
         row.subject = subject
-    keep = {u for u in urls.values() if len(u) <= MAX_URL}
+    keep = {u for u in urls.values() if len(u.encode()) <= MAX_URL and _in_property(u, subject)}
     have = set(db.scalars(select(PageWatchPage.url).where(PageWatchPage.client_id == row.client_id)))
     gone = have - keep
     if gone:
@@ -230,14 +244,16 @@ def _sync_pages(db: Session, row: PageWatch, urls: dict, subject: str) -> None:
     row.total = len(urls)
 
 
-def _inspect(factory, client_id, subject: str, google: _Google, api, budget: Budget, counts: Counter) -> str | None:
-    """Спросить Google об адресах. Код причины, по которой проход остановлен раньше конца, или None."""
-    with factory() as db:
+def _inspect(to: _Target, google: _Google, api, budget: Budget, counts: Counter) -> str | None:
+    """Спросить Google об адресах. Код причины, по которой проход остановлен раньше конца, или None. Адрес без ответа
+    уходит в конец очереди (tried_at): несколько таких адресов не останавливают проверку остальных навсегда."""
+    client_id, subject = to.client_id, to.subject
+    with to.factory() as db:
         todo = list(db.scalars(
             select(PageWatchPage.url).where(
                 PageWatchPage.client_id == client_id,
                 or_(PageWatchPage.inspected_at.is_(None), PageWatchPage.inspected_at < now() - MIN_GAP))
-            .order_by(PageWatchPage.inspected_at.asc().nulls_first(), PageWatchPage.url).limit(DAILY_LIMIT + 1)))
+            .order_by(PageWatchPage.tried_at.asc().nulls_first(), PageWatchPage.url).limit(DAILY_LIMIT + 1)))
         db.rollback()
     cut, todo = len(todo) > DAILY_LIMIT, todo[:DAILY_LIMIT]
     streak = 0
@@ -259,13 +275,13 @@ def _inspect(factory, client_id, subject: str, google: _Google, api, budget: Bud
                 google.renew()  # второй отказ поднимет ApiError: проход остановлен
                 answers = [a if a[2] is None or a[2].code != "token_rejected" else ask(a[0]) for a in answers]
             at += BATCH
-            rows, stop = [], None
+            rows, silent, stop = [], [], None
             for url, status, error in answers:
                 if error is None:
                     streak = 0
                     rows.append((url, bucket_of(status, url), status))
-                elif error.status == 400:
-                    streak = 0  # Google не принял сам адрес (например, вне ресурса): состояние «другое», а не сбой
+                elif error.status == 400 or error.code == "bad_id":
+                    streak = 0  # сам адрес не принят (Google или нашей проверкой): состояние «другое», а не сбой
                     rows.append((url, "other", {}))
                     counts["refused"] += 1
                 else:
@@ -274,17 +290,22 @@ def _inspect(factory, client_id, subject: str, google: _Google, api, budget: Bud
                     if error.rate or error.code in ("rate_limited", "forbidden", "scope_missing", "app_unavailable",
                                                     "token_rejected"):
                         stop = "rate_limited" if error.rate else error.code
+                    else:
+                        silent.append(url)
             stamp = now()
 
-            def save(db, _row, rows=rows, stamp=stamp):
+            def save(db, _row, rows=rows, silent=silent, stamp=stamp):
                 for url, bucket, status in rows:
                     db.execute(update(PageWatchPage).where(
                         PageWatchPage.client_id == client_id, PageWatchPage.url == url).values(
                         bucket=bucket, coverage=status.get("coverage"), canonical=status.get("google_canonical"),
-                        last_crawl=status.get("last_crawl"), inspected_at=stamp))
+                        last_crawl=status.get("last_crawl"), inspected_at=stamp, tried_at=stamp))
+                if silent:
+                    db.execute(update(PageWatchPage).where(
+                        PageWatchPage.client_id == client_id, PageWatchPage.url.in_(silent)).values(tried_at=stamp))
 
-            if rows:
-                _write(factory, client_id, subject, save)
+            if rows or silent:
+                _write(to, save)
                 counts["inspected"] += len(rows)
             if stop is not None or streak >= BREAKER:
                 return stop or "unavailable"
@@ -303,13 +324,14 @@ def _by_key(rows) -> dict:
     return {k: (s, c, round(p / s, 2) if s else None) for k, (s, c, p) in out.items()}
 
 
-def _numbers(factory, client_id, subject: str, google: _Google, api, today: date) -> None:
+def _numbers(to: _Target, google: _Google, api, today: date, check) -> None:
+    client_id, subject = to.client_id, to.subject
     end = today - timedelta(days=LAG_DAYS)
     start = end - timedelta(days=PERIOD_DAYS - 1)
     before = start - timedelta(days=1)
-    cur, cur_full = google.call(api.gsc_all_pages, subject, start.isoformat(), end.isoformat())
+    cur, cur_full = google.call(api.gsc_all_pages, subject, start.isoformat(), end.isoformat(), check)
     old, old_full = google.call(api.gsc_all_pages, subject, (before - timedelta(days=PERIOD_DAYS - 1)).isoformat(),
-                                before.isoformat())
+                                before.isoformat(), check)
     # строк нет совсем: Google еще не считал этот ресурс, а не «ни одного показа» (как no_rows в google_metrics)
     cur_none = (0, 0, None) if cur_full and cur else (None, None, None)
     old_none = (0, 0, None) if old_full and old else (None, None, None)
@@ -325,7 +347,7 @@ def _numbers(factory, client_id, subject: str, google: _Google, api, today: date
                                prev_clicks=old_clicks))
         row.numbers_from, row.numbers_to, row.numbers_at = start, end, now()
 
-    _write(factory, client_id, subject, save)
+    _write(to, save)
 
 
 def _evaluate(db: Session, row: PageWatch, at: datetime) -> None:
@@ -344,6 +366,8 @@ def _evaluate(db: Session, row: PageWatch, at: datetime) -> None:
     else:
         state, reason = "closed", "low"
     row.gate_state, row.gate_reason, row.gate_at = state, reason, at
+    if not fresh:  # Google ничего не ответил: дня в истории нет, а не «0 в индексе»
+        return
     seen = [p for p in pages if p.yandex_in_search is not None and p.yandex_at >= at - FRESH]
     values = {"total": total, "checked": row.checked, "indexed": row.indexed,
               "yandex_in_search": sum(1 for p in seen if p.yandex_in_search) if seen else None,
@@ -370,12 +394,15 @@ def collect_one(factory, client_id, gateway, api, fetch=None, today: date | None
         counts["skipped"] += 1
         return counts
     subject = site.gsc_site_url
+    to = _Target(factory, client_id, subject, site.url)
     google = _Google(factory, gateway, conn.id)
-    stop, sitemap_failed = None, None
+    stop, sitemap_failed, outside = None, None, None
     try:
         try:
             urls = _read_sitemap(site, subject, fetch, budget.child(SITEMAP_LIMIT))
-            _write(factory, client_id, subject, lambda db, row: _sync_pages(db, row, urls, subject))
+            covered = sum(1 for u in urls.values() if _in_property(u, subject))
+            outside = None if covered == len(urls) else "property_partial" if covered else "property_mismatch"
+            _write(to, lambda db, row: _sync_pages(db, row, urls, subject))
         except sm.SitemapError as e:  # прежний список адресов остается, состояния обновляем по нему
             sitemap_failed = "sitemap_" + e.code
         try:
@@ -383,12 +410,12 @@ def collect_one(factory, client_id, gateway, api, fetch=None, today: date | None
             budget.check()
             numbers_failed = None
             try:
-                _numbers(factory, client_id, subject, google, api, today or now().date())
+                _numbers(to, google, api, today or now().date(), budget.check)
             except ga.ApiError as e:
                 if e.code not in ("unavailable", "bad_response") or e.rate:
                     raise  # отказ доступа или предел запросов: обход адресов получит то же самое
                 numbers_failed = e.code  # прежние числа остаются со своим периодом
-            stop = _inspect(factory, client_id, subject, google, api, budget, counts) or numbers_failed
+            stop = _inspect(to, google, api, budget, counts) or numbers_failed
         except ga.ApiError as e:
             stop = "rate_limited" if e.rate else e.code
         except conns.TemporaryError as e:
@@ -400,7 +427,7 @@ def collect_one(factory, client_id, gateway, api, fetch=None, today: date | None
     except _Gone:
         counts["skipped"] += 1
         return counts
-    code = sitemap_failed or stop
+    code = sitemap_failed or stop or outside
 
     def finish(db, row):
         if row.subject == subject:  # карта этого сайта читалась хотя бы раз: доля считается по известному списку
@@ -409,7 +436,7 @@ def collect_one(factory, client_id, gateway, api, fetch=None, today: date | None
         row.run_status = "ok" if code is None else "partial" if counts["inspected"] else "error"
 
     try:
-        _write(factory, client_id, subject, finish)
+        _write(to, finish)
     except _Gone:
         counts["skipped"] += 1
         return counts
@@ -539,7 +566,7 @@ def classify(pages: list[dict]) -> list[dict]:
             out.append({**p, "kind": "links", "reason": bucket})
     weak_keys = {p["key"] for p in weak}
     strong = [p["key"] for p in pages if p["key"] not in weak_keys and p["bucket"] == INDEXED]
-    twins = _twins([p["key"] for p in weak if not p["visits"] and not p["clicks"]], strong,
+    twins = _twins([p["key"] for p in weak if p["visits"] == 0 and p["clicks"] == 0], strong,
                    {p["key"]: p["title"] for p in pages})
     by_key = {p["key"]: p for p in pages}
     for p in weak:
@@ -610,15 +637,22 @@ def queue(db: Session, client_id, site: Site | None, visits: dict | None = None)
     reasons, titles = _yandex_reasons(db, client_id), _titles(db, client_id)
     pages = []
     for p in db.scalars(select(PageWatchPage).where(PageWatchPage.client_id == client_id).order_by(PageWatchPage.url)):
-        key, metrika = url_key(p.url), site_pages.page_key(p.url)
+        key = url_key(p.url)
         pages.append({"key": key, "url": p.url, "title": titles.get(key), "bucket": p.bucket, "coverage": p.coverage,
                       "canonical": p.canonical, "impressions": p.impressions, "clicks": p.clicks,
                       "position": p.position, "prev_impressions": p.prev_impressions, "prev_clicks": p.prev_clicks,
                       "yandex_in_search": p.yandex_in_search, "yandex_reason": reasons.get(key),
-                      "visits": visits["pages"].get(metrika, visits["missing"]),
-                      "prev_visits": visits["prev_pages"].get(metrika, visits["prev_missing"]),
+                      "visits": _of(visits, p.url),
+                      "prev_visits": _of(visits, p.url, "prev_pages", "prev_missing"),
                       "target_url": None, "target_title": None})
     return classify(pages)
+
+
+def _of(visits: dict, url: str, pages="pages", missing="missing") -> int | None:
+    """Визиты страницы. Страницы с номером или почтой в адресе Метрика у нас хранит одной суммой (site_pages.MASK):
+    у отдельной такой страницы визитов не знаем."""
+    key = site_pages.page_key(url)
+    return None if key is None or site_pages.MASK in key else visits[pages].get(key, visits[missing])
 
 
 def _iso(value):
@@ -634,15 +668,16 @@ def view(db: Session, client_id) -> dict:
     items = queue(db, client_id, site, visits) if row.enabled else []
     groups = []
     for kind in KINDS:
-        rows = [i for i in items if i["kind"] == kind and (i["url"], kind) not in tasks]
+        same = WEAK_KINDS if kind in WEAK_KINDS else (kind,)
+        rows = [i for i in items if i["kind"] == kind and not any((i["url"], k) in tasks for k in same)]
         groups.append({"kind": kind, "count": len(rows), "rows": [
             {k: v for k, v in i.items() if k not in ("key", "kind")} for i in rows[:ROWS_MAX]]})
     decided = [{"url": t.url, "kind": t.kind, "status": t.status, "target_url": t.target_url,
                 "base_visits": t.base_visits, "base_to": _iso(t.base_to), "decided_at": _iso(t.decided_at),
-                "visits": visits["pages"].get(site_pages.page_key(t.target_url if t.kind == "merge" and t.target_url
-                                                                  else t.url), visits["missing"])}
+                "visits": _of(visits, t.target_url if t.kind == "merge" and t.target_url else t.url)}
                for t in sorted(tasks.values(), key=lambda t: t.decided_at, reverse=True)]
-    last = db.scalar(select(PageWatchDay).where(PageWatchDay.client_id == client_id)
+    last = db.scalar(select(PageWatchDay).where(PageWatchDay.client_id == client_id,
+                                                PageWatchDay.day >= (now() - FRESH).date())
                      .order_by(PageWatchDay.day.desc()).limit(1))
     days = db.scalars(select(PageWatchDay).where(PageWatchDay.client_id == client_id,
                                                  PageWatchDay.day >= now().date() - timedelta(days=HISTORY_DAYS))
@@ -650,7 +685,8 @@ def view(db: Session, client_id) -> dict:
     return {
         "enabled": row.enabled, "not_ready": google_ready(site, conns.get(db, client_id, provider=conns.GOOGLE)),
         "run": {"at": _iso(row.run_at), "status": row.run_status, "error": row.run_error},
-        "total": row.total, "checked": row.checked, "indexed": row.indexed,
+        # ни один адрес не проверен: доля неизвестна, а не ноль
+        "total": row.total, "checked": row.checked, "indexed": row.indexed if row.checked else None,
         "yandex_in_search": last.yandex_in_search if last else None, "buckets": last.buckets if last else {},
         "gate": {"hold_new": row.hold_new, "min_share": row.min_share, "blocked": holds(row, now()),
                  "reason": row.gate_reason if row.gate_state else "no_data", "at": _iso(row.gate_at)},
@@ -679,11 +715,8 @@ def configure(db: Session, client_id, enabled: bool, hold_new: bool, user_id) ->
             db.rollback()
             raise WatchError(why, 409)
     if row.enabled and not enabled:
-        db.execute(delete(PageWatchPage).where(PageWatchPage.client_id == client_id))
-        db.execute(delete(PageWatchDay).where(PageWatchDay.client_id == client_id))
-        row.subject = row.run_at = row.run_status = row.run_error = row.total = row.checked = row.indexed = None
-        row.gate_state = row.gate_reason = row.gate_at = None
-        row.numbers_from = row.numbers_to = row.numbers_at = None
+        forget(db, client_id)
+        db.refresh(row)
     row.enabled, row.hold_new, row.updated_by, row.updated_at = enabled, hold_new, user_id, now()
     _journal(db, client_id, user_id, "client", "page_watch.settings", {"enabled": enabled, "hold_new": hold_new})
     db.commit()
@@ -707,7 +740,7 @@ def decide(db: Session, client_id, url: str, kind: str, status: str | None, user
             raise WatchError("not_in_queue", 409)
         base = found["visits"]
         if kind == "merge":  # результат слияния виден на странице, с которой слили
-            base = visits["pages"].get(site_pages.page_key(found["target_url"]), visits["missing"])
+            base = _of(visits, found["target_url"])
         db.execute(insert(PageTask).values(
             client_id=client_id, url=url, kind=kind, status=status, target_url=found["target_url"], base_visits=base,
             base_to=visits["to"], decided_by=user_id, decided_at=now()).on_conflict_do_nothing())

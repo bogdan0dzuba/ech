@@ -3224,12 +3224,13 @@ class PageWatchPage(Base):
         CheckConstraint("yandex_in_search IS NULL OR yandex_at IS NOT NULL", name="ck_page_watch_page_yandex"),
     )
     client_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("client.id", ondelete="CASCADE"), primary_key=True)
-    url: Mapped[str] = mapped_column(String(500), primary_key=True)
+    url: Mapped[str] = mapped_column(String(1000), primary_key=True)
     bucket: Mapped[str | None] = mapped_column(String(24), nullable=True)
     coverage: Mapped[str | None] = mapped_column(String(160), nullable=True)
     canonical: Mapped[str | None] = mapped_column(String(2048), nullable=True)  # адрес, который Google выбрал главным
     last_crawl: Mapped[str | None] = mapped_column(String(40), nullable=True)
     inspected_at: Mapped[datetime | None] = _ts(nullable=True)
+    tried_at: Mapped[datetime | None] = _ts(nullable=True)  # последний вопрос к Google, в том числе без ответа
     impressions: Mapped[int | None] = mapped_column(Integer, nullable=True)
     clicks: Mapped[int | None] = mapped_column(Integer, nullable=True)
     position: Mapped[float | None] = mapped_column(Float, nullable=True)
@@ -3264,10 +3265,10 @@ class PageTask(Base):
         CheckConstraint("status IN ('in_work', 'done', 'dismissed')", name="ck_page_task_status"),
     )
     client_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("client.id", ondelete="CASCADE"), primary_key=True)
-    url: Mapped[str] = mapped_column(String(500), primary_key=True)
+    url: Mapped[str] = mapped_column(String(1000), primary_key=True)
     kind: Mapped[str] = mapped_column(String(8), primary_key=True)
     status: Mapped[str] = mapped_column(String(12))
-    target_url: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    target_url: Mapped[str | None] = mapped_column(String(1000), nullable=True)
     base_visits: Mapped[int | None] = mapped_column(Integer, nullable=True)
     base_to: Mapped[date | None] = mapped_column(Date, nullable=True)  # последний день периода base_visits
     decided_by: Mapped[uuid.UUID | None] = mapped_column(

@@ -9,7 +9,7 @@ import time
 from sqlalchemy import delete, func, select, text, update
 from sqlalchemy.orm import Session
 
-from echo_api import crypto
+from echo_api import crypto, page_watch_gate
 from echo_api import google_oauth as g
 from echo_api import yandex_oauth as y
 from echo_api.models import (
@@ -19,9 +19,6 @@ from echo_api.models import (
     ArticleWindow,
     Connection,
     MonthlyReportPart,
-    PageWatch,
-    PageWatchDay,
-    PageWatchPage,
     Site,
     SiteMetric,
     SiteMetricHistory,
@@ -352,15 +349,11 @@ def erase_google_data(db: Session, client_id) -> None:
     db.execute(delete(ArticleWindow).where(ArticleWindow.client_id == client_id,
                                            ArticleWindow.source == "google_search"))
     db.execute(delete(ArticleDay).where(ArticleDay.client_id == client_id, ArticleDay.source == "google_search"))
-    # проверка страниц (решение 1344): состояния и показы Google стираются, согласие снимается; запрет новых статей
-    # (hold_new) остается, иначе отключение Google молча открыло бы выпуск
-    db.execute(delete(PageWatchPage).where(PageWatchPage.client_id == client_id))
-    db.execute(delete(PageWatchDay).where(PageWatchDay.client_id == client_id))
-    db.execute(update(PageWatch).where(PageWatch.client_id == client_id).values(
-        enabled=False, subject=None, run_at=None, run_status=None, run_error=None, total=None, checked=None,
-        indexed=None, gate_state=None, gate_reason=None, gate_at=None, numbers_from=None, numbers_to=None,
-        numbers_at=None))
     db.execute(update(Site).where(Site.client_id == client_id).values(gsc_site_url=None, ga4_property_id=None))
+    # проверка страниц (решение 1344): состояния и показы Google стираются, согласие снимается; запрет новых статей
+    # (hold_new) остается, иначе отключение Google молча открыло бы выпуск. После Site: тот же порядок блокировок,
+    # что у смены адреса сайта
+    page_watch_gate.forget(db, client_id, enabled=False)
 
 
 def revoke(db: Session, client_id, provider: str = PROVIDER, *, commit: bool = True) -> bool:

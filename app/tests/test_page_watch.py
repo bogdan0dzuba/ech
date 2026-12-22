@@ -1,11 +1,12 @@
 """Проверка страниц сайта в поиске (решение 1344): разбор ответа Google, проход сборщика, запрет новых статей в
 публикаторе, очередь слабых страниц, кабинет и стирание. Google, Яндекс и сайт клиента подменены."""
+import uuid
 from collections import Counter
 from datetime import timedelta
 
 import pytest
 from helpers import ORIGIN
-from sqlalchemy import func, select, update
+from sqlalchemy import func, select, text, update
 from test_google_metrics import FakeGoogle, genv, ggw  # noqa: F401  (фикстуры)
 from test_google_metrics import world as gworld
 from test_publisher import FakeChannel, FakeClock, Platform, Source, new_article, pub, publisher
@@ -23,6 +24,7 @@ from echo_api.database import session_factory
 from echo_api.google_api import ApiError
 from echo_api.models import (
     AuditLog,
+    Client,
     Connection,
     Membership,
     PageTask,
@@ -62,7 +64,7 @@ class Api:
             raise got
         return {"google_canonical": None, "last_crawl": None, **got}
 
-    def gsc_all_pages(self, token, site_url, start, end):
+    def gsc_all_pages(self, token, site_url, start, end, check=None):
         self.windows.append((start, end))
         if self.numbers_error:
             raise self.numbers_error
@@ -587,3 +589,380 @@ def test_connection_must_be_active(cid, db, ggw):  # noqa: F811
     db.execute(update(Connection).where(Connection.provider == "google").values(status="needs_action"))
     db.commit()
     assert go(cid, ggw, Api(), site_of(*paths(25)))["skipped"] == 1
+
+
+# ---------- смена сайта, адреса без ответа, охват (самопроверка PR 1344) ----------
+
+def test_new_site_address_forgets_old_share(cid, web, db, ggw):  # noqa: F811
+    """Доля прежнего сайта не открывает выпуск новому, а его адреса не остаются."""
+    go(cid, ggw, Api(), site_of(*paths(25)))
+    assert not gate.blocked(db, cid, now())
+    r = web.put("/api/site", headers=H, json={"url": "https://drugoy.ru", "engine": "wordpress"})
+    assert r.status_code == 200, r.text
+    r = row(db, cid)
+    assert (r.enabled, r.hold_new, r.gate_state, r.total, r.subject) == (True, True, None, None, None)
+    assert db.scalar(select(func.count()).select_from(PageWatchPage)) == 0
+    assert db.scalar(select(func.count()).select_from(PageWatchDay)) == 0
+    assert gate.blocked(db, cid, now())
+
+
+def test_other_search_console_choice_forgets_share_at_once(cid, web, db, ggw):  # noqa: F811
+    go(cid, ggw, Api(), site_of(*paths(25)))
+    r = web.put("/api/site/google", headers=H, json={"gsc_site_url": None})
+    assert r.status_code == 200, r.text
+    assert row(db, cid).gate_state is None and page(db, cid, "/p01/") is None and gate.blocked(db, cid, now())
+
+
+def test_site_changed_during_pass_writes_nothing(cid, db, ggw):  # noqa: F811
+    """Ресурс домена покрывает и прежний, и новый поддомен: guard Google этого не видит, проверяет сама запись."""
+    def move(token):
+        with session_factory()() as other:
+            other.execute(update(Site).values(url="https://shop.example.ru"))
+            other.commit()
+        return GOOD
+
+    assert go(cid, ggw, Api({"/p01/": move}), site_of(*paths(25)))["skipped"] == 1
+    assert row(db, cid).gate_state is None and page(db, cid, "/p01/").bucket is None
+
+
+def test_switched_off_during_pass_writes_nothing(cid, db, ggw):  # noqa: F811
+    def off(token):
+        with session_factory()() as other:
+            other.execute(update(PageWatch).values(enabled=False))
+            other.commit()
+        return GOOD
+
+    assert go(cid, ggw, Api({"/p01/": off}), site_of(*paths(25)))["skipped"] == 1
+    assert row(db, cid).gate_state is None
+
+
+def test_silent_addresses_do_not_block_the_rest(cid, db, ggw):  # noqa: F811
+    items = paths(60)
+    dead = {p: ApiError("unavailable", 500) for p in items[1:25]}
+    go(cid, ggw, Api(dead), site_of(*items))
+    assert row(db, cid).run_error == "unavailable"
+    for _ in range(3):
+        go(cid, ggw, Api(dead), site_of(*items))
+    r = row(db, cid)
+    assert r.checked == 36 and r.indexed == 36  # все отвечающие адреса проверены, немые остались непроверенными
+
+
+def test_address_not_accepted_by_our_check_is_other(cid, db, ggw):  # noqa: F811
+    items = paths(25)
+    counts = go(cid, ggw, Api({p: ApiError("bad_id") for p in items[5:]}), site_of(*items))
+    assert counts["ok"] == 1 and page(db, cid, items[6]).bucket == "other"
+
+
+def test_long_address_is_asked():
+    answer = {"inspectionResult": {"indexStatusResult": {"verdict": "PASS", "coverageState": "Submitted and indexed"}}}
+    api = ga.GoogleApi(request=lambda *a: answer)
+    assert api.gsc_inspect("T", "sc-domain:example.ru", SITE + "/" + "%D0%B0" * 150 + "/")["verdict"] == "PASS"
+
+
+def test_share_counts_whole_map_when_property_covers_part(cid, db, ggw):  # noqa: F811
+    db.execute(update(Site).values(gsc_site_url=SITE + "/blog/"))
+    db.commit()
+    blog = ["/blog/p%02d/" % i for i in range(20)]
+    api = Api()
+    counts = go(cid, ggw, api, site_of(*blog, *paths(80)))
+    r = row(db, cid)
+    assert (r.total, r.checked, r.indexed, r.gate_state) == (100, 20, 20, "closed")
+    assert counts["stopped_property_partial"] == 1 and len(api.asked) == 20
+    db.execute(update(Site).values(gsc_site_url="https://www.example.ru/"))
+    db.commit()
+    counts = go(cid, ggw, Api(), site_of(*paths(25)))
+    r = row(db, cid)
+    assert counts["stopped_property_mismatch"] == 1 and (r.total, r.checked, r.gate_state) == (25, 0, "closed")
+
+
+def test_nothing_checked_is_unknown_not_zero(cid, web, db, ggw):  # noqa: F811
+    go(cid, ggw, Api(default=ApiError("rate_limited", 429)), site_of(*paths(25)))
+    body = web.get("/api/site/page-watch").json()
+    assert (body["total"], body["checked"], body["indexed"], body["history"]) == (25, 0, None, [])
+
+
+def test_numbers_stop_when_time_is_up(monkeypatch):
+    monkeypatch.setattr(ga, "PAGES_MAX_ROWS", 1)
+    asked = []
+    rows = [{"keys": [SITE + "/"], "impressions": 1, "clicks": 0, "ctr": 0.0, "position": 3.0}]
+
+    def check():
+        if asked:
+            raise TimeoutError
+    with pytest.raises(TimeoutError):
+        ga.GoogleApi(request=lambda *a: asked.append(1) or {"rows": rows}).gsc_all_pages(
+            "T", "sc-domain:example.ru", "2026-01-01", "2026-01-28", check)
+    assert len(asked) == 1
+
+
+def test_run_survives_one_broken_client_and_respects_lock(cid, db, ggw, monkeypatch):  # noqa: F811
+    other = neighbour(db)
+    seen = []
+
+    def one(factory, client_id, *a, **k):
+        seen.append(client_id)
+        if len(seen) == 1:
+            raise RuntimeError
+        return Counter(ok=1)
+
+    monkeypatch.setattr(pw, "collect_one", one)
+    counts = pw.run(session_factory(), ggw, Api())
+    assert set(seen) == {cid, other} and (counts["client_failed"], counts["ok"]) == (1, 1) and pw.failed(counts)
+    assert pw.run(session_factory(), ggw, Api(), deadline=0)["not_collected"] == 2
+    with session_factory().kw["bind"].connect() as held:
+        held.execute(text("SELECT pg_advisory_lock(:k)"), {"k": pw.LOCK_KEY})
+        assert pw.run(session_factory(), ggw, Api()) == Counter(busy=1)
+        held.execute(text("SELECT pg_advisory_unlock(:k)"), {"k": pw.LOCK_KEY})
+
+
+def test_service_hold_stops_collection(cid, db, ggw):  # noqa: F811
+    db.execute(update(Client).where(Client.id == cid).values(status="closed"))
+    db.commit()
+    api = Api()
+    assert go(cid, ggw, api, site_of(*paths(25)))["service_hold"] == 1 and api.asked == []
+
+
+@pytest.mark.parametrize("change, why", [
+    ({"status": "revoked"}, "not_connected"), ({"status": "needs_action"}, "action_required"),
+    ({"scopes": []}, "no_permission"), (None, "no_site"),
+])
+def test_not_ready_reason(cid, web, db, change, why):
+    if change is None:
+        db.execute(update(Site).values(gsc_site_url=None))
+    else:
+        db.execute(update(Connection).where(Connection.provider == "google").values(**change))
+    db.commit()
+    assert web.get("/api/site/page-watch").json()["not_ready"] == why
+
+
+def test_token_health_runs_page_watch_and_reports_failure(monkeypatch):
+    from echo_api import alerts
+    from echo_api import token_health as th
+    sent = []
+    monkeypatch.setattr(alerts, "send", sent.append)
+    monkeypatch.setattr(pw, "run", lambda *a, **k: Counter(ok=1))
+    assert th._collect_pages(session_factory, 0.0, Counter()) is False and sent == []
+    monkeypatch.setattr(pw, "run", lambda *a, **k: Counter(client_failed=1))
+    assert th._collect_pages(session_factory, 0.0, Counter()) is True and len(sent) == 1
+
+    def broken(*a, **k):
+        raise RuntimeError
+    monkeypatch.setattr(pw, "run", broken)
+    assert th._collect_pages(session_factory, 0.0, Counter()) is True and len(sent) == 2
+    import inspect
+    assert "_collect_pages(session_factory" in inspect.getsource(th._collect_numbers)
+
+
+# ---------- сосед: ни одна запись и ни одно чтение не задевают другого клиента ----------
+
+def neighbour(db):
+    """Второй клиент с тем же сайтом и своими строками во всех таблицах проверки."""
+    at = now() - timedelta(hours=1)
+    c = Client(id=uuid.uuid4(), name="Сосед", slug="sosed")
+    db.add(c)
+    db.flush()
+    site = Site(client_id=c.id, url=SITE, engine="wordpress", metrika_counter_id=114964106,
+                gsc_site_url="sc-domain:example.ru", webmaster_host_id="https:example.ru:443")
+    db.add(site)
+    db.add(PageWatch(client_id=c.id, enabled=True, hold_new=True, subject="sc-domain:example.ru", run_at=at,
+                     run_status="ok", total=77, checked=77, indexed=70, gate_state="open", gate_at=at,
+                     numbers_from=at.date(), numbers_to=at.date(), numbers_at=at))
+    for path in ("/", "/p01/", "/twin/", "/sosed/"):
+        db.add(PageWatchPage(client_id=c.id, url=SITE + path, bucket="crawled_not_indexed", inspected_at=at,
+                             tried_at=at, impressions=5, clicks=4, position=3.0, yandex_in_search=True, yandex_at=at))
+    db.add(PageWatchPage(client_id=c.id, url=SITE + "/novyy/"))  # еще не проверена: в чужой проход попасть не должна
+    db.add(PageWatchDay(client_id=c.id, day=at.date(), total=77, checked=77, indexed=70, yandex_in_search=66,
+                        buckets={"indexed": 70}))
+    db.add(PageTask(client_id=c.id, url=SITE + "/twin/", kind="merge", status="done", base_visits=5, decided_at=at))
+    db.flush()
+    db.add(SiteIndexPage(client_id=c.id, site_id=site.id, url=SITE + "/twin/", kind="page", h1="Заголовок соседа"))
+    db.add(WmSnapshot(client_id=c.id, host_id="https:example.ru:443", kind="events", attempted_at=at, fetched_at=at,
+                      status="ok", items=[{"url": SITE + p, "event": "REMOVED_FROM_SEARCH",
+                                           "excluded_url_status": "LOW_QUALITY"} for p in ("/ctr/", "/twin/")]))
+    db.commit()
+    return c.id
+
+
+def kept(db, client_id):
+    db.expire_all()
+    out = []
+    for model in (PageWatch, PageWatchPage, PageWatchDay, PageTask):
+        rows = db.scalars(select(model).where(model.client_id == client_id)).all()
+        out += sorted(str([(c.key, getattr(r, c.key)) for c in model.__table__.columns]) for r in rows)
+    return out
+
+
+def test_neighbour_is_untouched_by_collection_and_erasure(cid, web, db, gw, ggw):  # noqa: F811
+    other = neighbour(db)
+    before = kept(db, other)
+    api = Api({"/p01/": UNKNOWN})
+    go(cid, ggw, api, site_of(*paths(25)))
+    r = row(db, cid)
+    assert (r.total, r.checked, r.indexed) == (25, 25, 24) and kept(db, other) == before
+    assert SITE + "/novyy/" not in api.asked
+    go(cid, ggw, Api(), site_of("/", *paths(25)[2:]))  # адрес ушел из карты у нас, у соседа он остается
+    assert page(db, cid, "/p01/") is None and kept(db, other) == before
+    go(cid, ggw, Api({"/p01/": ApiError("unavailable", 500)}), site_of(*paths(25)))
+    assert page(db, cid, "/p01/").tried_at is not None and kept(db, other) == before
+    db.execute(update(PageWatchPage).where(PageWatchPage.client_id == cid).values(inspected_at=None, bucket=None))
+    db.commit()
+    go(cid, ggw, Api(), site_of(*paths(25)))
+    pw.record_yandex(db, cid, set(), "example.ru", now())
+    assert page(db, cid, "/p01/").yandex_in_search is False and kept(db, other) == before
+    pw.record_yandex(db, cid, {pw.url_key(SITE + "/p01/")}, "drugoy.ru", now())  # выборка другого сайта
+    assert page(db, cid, "/p01/").yandex_in_search is False
+    r = web.put("/api/site/page-watch/settings", headers=H, json={"enabled": False, "hold_new": True})
+    assert r.status_code == 200 and kept(db, other) == before
+    assert not pw.watched(db, cid) and pw.watched(db, other)
+    web.put("/api/site/page-watch/settings", headers=H, json={"enabled": True, "hold_new": True})
+    go(cid, ggw, Api(), site_of(*paths(25)))
+    assert not gate.blocked(db, cid, now())
+    conns.revoke(db, cid, provider=conns.GOOGLE)
+    r = row(db, cid)
+    assert (r.enabled, r.gate_state, r.numbers_from, r.total) == (False, None, None, None)
+    assert db.scalar(select(func.count()).select_from(PageWatchDay).where(PageWatchDay.client_id == cid)) == 0
+    assert kept(db, other) == before
+
+
+def test_neighbour_is_not_seen_in_cabinet(cid, web, db):
+    seed(db, cid)
+    alone = web.get("/api/site/page-watch").json()
+    other = neighbour(db)
+    before = kept(db, other)
+    assert web.get("/api/site/page-watch").json() == alone
+    r = web.post("/api/site/page-watch/tasks", headers=H, json={"url": SITE + "/twin/", "kind": "merge",
+                                                                "status": "in_work"})
+    assert r.json()["decided"][0]["status"] == "in_work"
+    web.post("/api/site/page-watch/tasks", headers=H, json={"url": SITE + "/twin/", "kind": "merge"})
+    assert kept(db, other) == before
+
+
+def test_neighbour_hold_does_not_stop_publisher(db):
+    """Запрет одного клиента в выборке публикатора не задевает другого; анонсы под запретом идут."""
+    from test_publisher import make_client
+    clock, plat = FakeClock(), Platform()
+    held, free = make_client(db), make_client(db, slug="free", site="https://free.ru")
+    db.add(PageWatch(client_id=held, hold_new=True))
+    db.commit()
+    a, b = new_article(db, held), new_article(db, free)
+    counts = publisher(Source(site=FakeChannel(plat)), clock).run_once().counts
+    assert (pub(db, a).status, pub(db, b).status) == ("pending", "published")
+    assert counts["clients_selected"] == 1 and counts["clients_index_share_hold"] == 1
+
+
+@pytest.mark.parametrize("values, held", [
+    ({}, True), ({"gate_state": "open"}, False), ({"gate_state": None, "gate_at": None}, True),
+    ({"gate_state": None}, True), ({"gate_state": "open", "gate_at": "old"}, True), ({"hold_new": False}, False),
+])
+def test_sql_hold_equals_python_hold(db, values, held):
+    from test_publisher import make_client
+    cid, at = make_client(db), now()
+    db.add(PageWatch(client_id=cid))
+    db.commit()
+    if values.get("gate_at") == "old":
+        values = {**values, "gate_at": at - gate.GATE_FRESH - timedelta(minutes=1)}
+    hold(db, cid, at, **values)
+    assert gate.blocked(db, cid, at) is held
+    assert bool(db.scalar(select(Client.id).where(Client.id == cid, gate.blocking(Client.id, at)))) is held
+
+
+def test_long_hold_does_not_bury_open_pr(db):
+    """PR, который сливаем мы, ждет доли, а не человека: сроки 7 и 14 суток под запретом не идут."""
+    cid, aid, gh, env = opened(db)
+    db.add(PageWatch(client_id=cid, hold_new=True))
+    db.commit()
+    for days in (8, 8):
+        env.run(days=days)
+        p = pub(db, aid)
+        assert (p.status, p.last_reason, p.needs_human) == ("awaiting", "index_share_hold", False)
+    hold(db, cid, env.clock(), gate_state="open", gate_reason=None)
+    env.run(minutes=31)
+    assert len(gh.merges) == 1
+
+
+def test_announcement_goes_under_hold(db):
+    from test_publisher import T0, consent, make_client, variant
+
+    from echo_api.models import ArticleVariant
+    from echo_api.publishing import content
+    cid = make_client(db)
+    aid = new_article(db, cid, variants=[variant("tg")])
+    var = db.scalar(select(ArticleVariant).where(ArticleVariant.article_id == aid))
+    content.approve_variant(db, cid, aid, "tg", var.content_sha256, user_id=consent(db, cid), role="client", now=T0)
+    p = pub(db, aid)
+    p.status, p.url, p.attempt_started_at = "published", "https://kuhni.ru/a", T0 - timedelta(days=2)
+    db.add(PageWatch(client_id=cid, hold_new=True))
+    db.commit()
+    tg = FakeChannel(Platform(), channel="tg", auto=False)
+    publisher(Source(tg=tg), FakeClock(), page_ok=lambda u: True).run_once()
+    assert pub(db, aid, "tg").status == "published"
+
+
+# ---------- очередь: чего не знаем, того не предлагаем ----------
+
+def test_merge_needs_known_zero_visits_and_clicks():
+    title = "Как настроить обработку заявок в мессенджере"
+    others = [item("/o%d/" % i, title="Совсем другая тема номер%d" % i) for i in range(8)]
+    for over, kind in (({}, "merge"), ({"visits": None}, "rework"), ({"clicks": None, "shows": None}, "rework")):
+        got = kinds(item("/a/", title=title), item("/b/", "crawled_not_indexed", title=title, **over), *others)
+        assert got["/b/"][0] == kind, over
+    # похожая страница сама не в индексе Google: сливать не с чем
+    got = kinds(item("/a/", "other", title=title), item("/b/", "crawled_not_indexed", title=title), *others)
+    assert got["/b/"][0] == "rework"
+
+
+def test_dismissed_weak_page_does_not_return_as_other_kind(cid, web, db):
+    seed(db, cid)
+    web.post("/api/site/page-watch/tasks", headers=H, json={"url": SITE + "/twin/", "kind": "merge",
+                                                            "status": "dismissed"})
+    db.execute(update(PageWatchPage).where(PageWatchPage.url == SITE + "/twin/").values(clicks=1))
+    db.commit()
+    assert groups(web.get("/api/site/page-watch").json())["rework"] == []
+
+
+def test_visits_of_masked_or_cut_pages_are_unknown(cid, web, db):
+    seed(db, cid)
+    db.add(PageWatchPage(client_id=cid, url=SITE + "/p/79001234567", bucket="noindex", inspected_at=now()))
+    snap = db.scalar(select(SitePageWindow.data))["cur"]
+    snap = {**snap, "rows": [*snap["rows"], ["example.ru/p/*", 90, 80, None]]}
+    db.execute(update(SitePageWindow).values(data={"cur": snap, "prev": None}))
+    db.commit()
+
+    def visits():
+        return {r["url"][len(SITE):]: r["visits"] for g in web.get("/api/site/page-watch").json()["groups"]
+                for r in g["rows"]}
+
+    assert visits()["/p/79001234567"] is None and visits()["/twin/"] == 0
+    db.execute(update(SitePageWindow).values(data={"cur": {**snap, "rest": [5, 5, None]}, "prev": None}))
+    db.commit()
+    assert visits()["/twin/"] is None and visits()["/ctr/"] == 4  # снимок обрезан: страницы в нем может не быть
+    db.execute(update(Site).where(Site.client_id == cid).values(metrika_counter_id=5))
+    db.commit()
+    assert visits()["/ctr/"] is None  # снимок прежнего счетчика
+
+
+def test_member_decides_other_roles_do_not(cid, web, db):
+    seed(db, cid)
+    body = {"url": SITE + "/ctr/", "kind": "title", "status": "in_work"}
+    db.execute(update(Membership).where(Membership.client_id == cid).values(role="member"))
+    db.commit()
+    assert web.post("/api/site/page-watch/tasks", headers=H, json=body).status_code == 200
+    db.execute(update(Membership).where(Membership.client_id == cid).values(role="owner"))
+    db.commit()
+    r = web.put("/api/site/page-watch/settings", headers=H, json={"enabled": "true", "hold_new": True})
+    assert r.status_code == 422  # согласие только явным true
+
+
+def test_time_ends_between_batches(cid, db, ggw):  # noqa: F811
+    api = Api()
+
+    class Short(Budget):
+        def expired(self):
+            return len(api.asked) >= pw.BATCH
+
+        def check(self):
+            pass
+
+    assert go(cid, ggw, api, site_of(*paths(25)), budget=Short(60))["stopped_timeout"] == 1
+    r = row(db, cid)
+    assert (len(api.asked), r.checked, r.run_status) == (pw.BATCH, pw.BATCH, "partial")

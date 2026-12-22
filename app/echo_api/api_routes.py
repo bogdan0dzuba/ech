@@ -21,6 +21,7 @@ from echo_api import (
     google_oauth,
     lead_goals,
     mfa,
+    page_watch_gate,
     projects,
     repo_access,
     resource_match,
@@ -566,6 +567,7 @@ def put_site(
             site.gsc_site_url = None
         if host_of(site.url) != host_of(url):
             site.ga4_property_id = None
+            page_watch_gate.forget(db, cur.client.id)  # доля страниц прежнего сайта не открывает выпуск (решение 1344)
     if site.url != url or site.webmaster_host_id != new_host:
         wm.reset(site)  # состояние подтверждения относилось к прежнему сайту (счетчик wm_last_call_at не сбрасывается)
     if host_of(site.url or "") != host_of(url):

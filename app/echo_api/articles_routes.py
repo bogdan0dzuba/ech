@@ -231,7 +231,7 @@ _PR_MERGED = frozenset({"merged_waiting_live", "merged_held", "merged_held_48h",
 # в main: PR открыт. auto_merge_failed (needs_human)
 # как pr_open_7d: после ручного слияния причина остается прежней, поэтому «неизвестно»
 _PR_OPEN = frozenset({"awaiting_merge", "auto_merge_wait", "auto_merge_refused", "auto_merge_edited",
-                      "auto_merge_protected", "auto_merge_stopped"})
+                      "auto_merge_protected", "auto_merge_stopped", "index_share_hold"})
 
 
 def _pr_merged(reason: str | None) -> bool | None:

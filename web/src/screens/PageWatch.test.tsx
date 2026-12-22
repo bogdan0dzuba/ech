@@ -71,6 +71,32 @@ describe("Страницы в поиске", () => {
     expect((await screen.findByRole("alert")).textContent).toContain("уже нет в списке");
   });
 
+  it("ничего не проверено: нет данных, а не ноль и не «все в порядке»", async () => {
+    const w = demoPageWatch(true, on);
+    show({ ...w, indexed: null, checked: 0, groups: [], history: [], run: { ...w.run, error: "rate_limited" } });
+    expect(await screen.findByText(/адресов в карте 120, проверенных пока нет/)).toBeTruthy();
+    expect(document.querySelector(".an-tile .an-val")?.textContent).toBe("нет данных");
+    expect(screen.queryByText(/что-то делать/)).toBeNull();
+  });
+
+  it("проверена часть: вывод только о проверенных", async () => {
+    show({ ...demoPageWatch(true, on), indexed: 10, checked: 40, groups: [] });
+    expect(await screen.findByText(/Среди проверенных страниц нет тех/)).toBeTruthy();
+    expect(screen.getByText(/10 из 120 адресов карты, проверено 40/)).toBeTruthy();
+  });
+
+  it("карту ни разу не прочитали: о прежнем списке не говорим", async () => {
+    const w = demoPageWatch(true, on);
+    show({ ...w, total: null, checked: null, indexed: null, groups: [], history: [], run: { ...w.run, error: "sitemap_not_found" } });
+    expect((await screen.findByText(/карта сайта не прочиталась/)).textContent).not.toContain("прежний");
+  });
+
+  it("включено, но доступ Google пропал: причина и ссылка видны", async () => {
+    show({ ...demoPageWatch(true, on), not_ready: "action_required" });
+    const note = await screen.findByText(/Google просит подключить доступ заново/);
+    expect(within(note).getByRole("link").getAttribute("href")).toBe("/connect");
+  });
+
   it("доля вниз, без округления до порога; нет данных это не ноль", () => {
     expect(sharePct({ indexed: 599, total: 1000 })).toBe(59);
     expect(sharePct({ indexed: null, total: 10 })).toBeNull();

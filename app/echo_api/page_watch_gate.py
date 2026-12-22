@@ -6,12 +6,23 @@
 что доля неизвестна. Ручную публикацию и уже вышедшие статьи запрет не трогает."""
 from datetime import datetime, timedelta
 
-from sqlalchemy import or_, select
+from sqlalchemy import delete, or_, select, update
 from sqlalchemy.orm import Session
 
-from echo_api.models import PageWatch
+from echo_api.models import PageWatch, PageWatchDay, PageWatchPage
 
 GATE_FRESH = timedelta(days=3)  # проход суточный; три дня без итога значат, что доля неизвестна
+
+
+def forget(db: Session, client_id, **values) -> None:
+    """Стереть собранное проверкой страниц (без commit): адреса, историю, числа и итог запрета. Зовут при отключении
+    Google, выключении проверки, смене адреса сайта и сайта Search Console: доля прежнего сайта не открывает выпуск
+    новому. Согласие (enabled) и запрет (hold_new) меняет только вызывающий через values."""
+    db.execute(delete(PageWatchPage).where(PageWatchPage.client_id == client_id))
+    db.execute(delete(PageWatchDay).where(PageWatchDay.client_id == client_id))
+    db.execute(update(PageWatch).where(PageWatch.client_id == client_id).values(
+        subject=None, run_at=None, run_status=None, run_error=None, total=None, checked=None, indexed=None,
+        gate_state=None, gate_reason=None, gate_at=None, numbers_from=None, numbers_to=None, numbers_at=None, **values))
 
 
 def holds(row: PageWatch | None, now: datetime) -> bool:

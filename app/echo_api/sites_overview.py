@@ -188,7 +188,7 @@ def _queue(db: Session, client, publish: str | None, publisher: str, ours: str) 
         return group, {"code": "queue_stopped", "who": "team", "reason": reason}
 
     by_hand = publish == "manual"  # статьи ставит человек: таймер публикатора на них не влияет
-    if hand == "manual" or (by_hand and state in ("go", "auto_blocked", "limit_zero")):
+    if hand == "manual" or (by_hand and state in ("go", "auto_blocked", "limit_zero", "index_share_hold")):
         return "act", {"code": "manual_ready", "who": "me"}
     if client_progress.unqueued(db, client):
         return stopped(ours, "no_publication")
@@ -200,6 +200,8 @@ def _queue(db: Session, client, publish: str | None, publisher: str, ours: str) 
         return "run", {"code": "scheduled" if state == "date" else "starts", "who": "none", "date": day.isoformat()}
     if publisher == "hold" or state == "restore_hold":
         return stopped("run", "restore_hold")
+    if state == "index_share_hold":  # включил владелец проекта, пройдет само: действия ни от кого не нужно
+        return stopped("run", state)
     if state in client_progress.QUEUE_STOP:
         return stopped(ours, state)
     if publisher != "on":

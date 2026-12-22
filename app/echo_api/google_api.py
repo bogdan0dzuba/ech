@@ -176,6 +176,7 @@ def gsc_matches(site_url, client_url):
 
 
 _PAGE_URL = re.compile(r"https?://[^\s<>\"'#]{1,400}", re.IGNORECASE)
+_INSPECT_URL = re.compile(r"https?://[^\s<>\"#]{1,2000}", re.IGNORECASE)  # адрес уходит в теле запроса, а не в фильтре
 _PCT = re.compile(r"%[0-9a-fA-F]{2}")
 
 
@@ -533,16 +534,19 @@ class GoogleApi:
             raise ApiError("unavailable") from None
         return out
 
-    def gsc_all_pages(self, token, site_url, start, end):
+    def gsc_all_pages(self, token, site_url, start, end, check=None):
         """Показы, клики и средняя позиция ВСЕХ страниц сайта за start..end: разрез dimensions=["page"] без фильтра
         (проверка страниц, решение 1344). Поисковых фраз нет. Возвращает (строки, полный ли список): строка это
         (адрес, показы, клики, позиция), страницы без показов Google не присылает. Больше ALL_PAGES_CALLS ответов не
-        читаем: список тогда неполный, и отсутствие адреса в нем не ноль показов."""
+        читаем: список тогда неполный, и отсутствие адреса в нем не ноль показов. check: проверка времени клиента перед
+        каждым ответом (collect_budget), бросает свое исключение."""
         if not valid_site_url(site_url):
             raise ApiError("bad_id")
         url = GSC_QUERY % urllib.parse.quote(site_url, safe="")
         out = []
         for call in range(ALL_PAGES_CALLS):
+            if check is not None:
+                check()
             body = {"startDate": start, "endDate": end, "dataState": "final", "dimensions": ["page"],
                     "rowLimit": PAGES_MAX_ROWS, "startRow": call * PAGES_MAX_ROWS}
             rows = self.request("POST", url, self._auth(token), body).get("rows") or []
@@ -567,7 +571,7 @@ class GoogleApi:
         чтобы текст состояния не зависел от языка аккаунта. Возвращает строки verdict, coverage, fetch, robots,
         last_crawl, google_canonical, user_canonical (чего Google не прислал: None). Ответ без indexStatusResult
         непонятен (unavailable). Адрес вне сайта Search Console Google отклоняет кодом 400: ApiError.status 400."""
-        if not valid_site_url(site_url) or not isinstance(page_url, str) or not _PAGE_URL.fullmatch(page_url):
+        if not valid_site_url(site_url) or not isinstance(page_url, str) or not _INSPECT_URL.fullmatch(page_url):
             raise ApiError("bad_id")
         data = self.request("POST", GSC_INSPECT, self._auth(token),
                             {"inspectionUrl": page_url, "siteUrl": site_url, "languageCode": "en-US"})

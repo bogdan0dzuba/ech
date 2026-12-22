@@ -26,6 +26,7 @@ const QUEUE_STOP: Record<string, string> = {
   auto_blocked: "Статья принята, но ее выпуск сейчас не разрешен",
   baseline_missing: "Нет исходного среза сайта, без него статья не выйдет",
   baseline_unsealed: "Исходный срез сайта не зафиксирован, без него статья не выйдет",
+  index_share_hold: "Новые статьи ждут: в индексе Google мало страниц сайта",
   limit_zero: "Дневной предел публикаций равен нулю",
   work_access: "Публикация остановлена: нет допуска к работе",
   restore_hold: "Статьи готовы, публикации остановлены после восстановления базы",
@@ -102,7 +103,8 @@ export function siteStep(site: SiteSummary, project: Project, me: Me): SiteStep 
     package_ended: () => staff ? tariffStep(me, "Тариф закончился", "Продлить", card) : { text: "Срок тарифа закончился, свяжитесь с менеджером" },
     renew_package: () => tariffStep(me, (site.package?.days_left ?? 1) > 0 ? "Тариф скоро закончится" : "Тариф закончился", "Продлить", card),
     manual_ready: () => ({ text: "Статья готова, ее нужно выложить на сайт", action: { label: "Открыть статьи", to: "/articles" } }),
-    queue_stopped: () => ({
+    // запрет включил владелец проекта (решение 1344): причина и доля видны ему самому
+    queue_stopped: () => reason === "index_share_hold" ? { text: QUEUE_STOP[reason], action: { label: "Страницы в поиске", to: "/analytics?tab=pages" } } : ({
       text: staff ? (reason && QUEUE_STOP[reason]) || "Согласованная статья не выходит" : "Публикация статьи задержалась, напишите нам",
       action: reason && SERVER_STOP.includes(reason) ? undefined : inAdmin(me, "clients", "Разобрать", card),
     }),

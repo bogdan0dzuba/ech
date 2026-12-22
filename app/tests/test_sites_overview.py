@@ -470,7 +470,8 @@ def test_approved_article_that_will_not_go_out_is_not_ok(web, db, monkeypatch):
     publisher("on")
     assert row() == ("run", {"code": "starts", "who": "none", "date": sp.today().isoformat()})
     for state, want in (("go", ("run", "queued")), ("baseline_wait", ("run", "queued")),
-                        ("limit_zero", ("act", "queue_stopped")), ("restore_hold", ("run", "queue_stopped"))):
+                        ("limit_zero", ("act", "queue_stopped")), ("restore_hold", ("run", "queue_stopped")),
+                        ("index_share_hold", ("run", "queue_stopped"))):
         monkeypatch.setattr(so.client_progress, "queue_state", lambda *_, s=state: (s, None))
         group, step = row()
         assert (group, step["code"]) == want

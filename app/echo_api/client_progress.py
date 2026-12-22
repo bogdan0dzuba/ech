@@ -30,7 +30,15 @@ from sqlalchemy import and_, func, or_, select
 from sqlalchemy.orm import Session
 
 from echo_api import client_stage as stage_mod
-from echo_api import publish_pace, service_activation, service_hold, site_baseline, strategy_steps, work_access
+from echo_api import (
+    page_watch_gate,
+    publish_pace,
+    service_activation,
+    service_hold,
+    site_baseline,
+    strategy_steps,
+    work_access,
+)
 from echo_api import service_package as sp
 from echo_api import strategy_service as svc
 from echo_api import topics_input as tin
@@ -241,8 +249,9 @@ def site_queue(db: Session, client: Client, now: datetime) -> tuple[str, date | 
     ("", None): брать нечего (нет согласованной или допустимой к автосогласованию статьи). ("go", None): возьмет.
     ("date", когда): дата по календарю впереди. ("starts", день): оплаченный пакет еще не начался. Остальное без
     человека не выйдет: "manual" (взята на ручную публикацию), "restore_hold", "work_access", "limit_zero",
-    "auto_blocked", "baseline_missing", "baseline_unsealed". "restore_check": все наступившие строки помечены после
-    восстановления базы, публикатор сначала сверяет, не вышли ли они, и до этого не отправляет (решение 86).
+    "auto_blocked", "index_share_hold" (решение 1344: снимется само по доле страниц), "baseline_missing",
+    "baseline_unsealed". "restore_check": все наступившие строки помечены после восстановления базы, публикатор сначала
+    сверяет, не вышли ли они, и до этого не отправляет (решение 86).
     ("baseline_wait", None): первая статья ждет чисел для среза (site_baseline.auto_plan). Паузу клиента и
     service_hold проверяют отдельные шаги.
     Паузы повтора (`not_before`) и суточный предел после вышедших статей не учитываются: они короче порога застоя."""
@@ -283,6 +292,8 @@ def site_queue(db: Session, client: Client, now: datetime) -> tuple[str, date | 
         return "work_access", None
     if publish_pace.site_limit(db, client, now) <= 0:
         return "limit_zero", None
+    if page_watch_gate.blocked(db, client.id, now):
+        return "index_share_hold", None
     enabled = service_publication.enabled(db, client.id, now)
     if enabled and not service_publication.site_allowed(db, client.id, now):
         # при включенной автопубликации публикатор пропускает и статьи, согласованные клиентом
@@ -350,6 +361,9 @@ QUEUE_STOP = {
     "limit_zero": ("limit_zero", "Дневной предел публикаций на сайт равен нулю: статьи не выходят."),
     "auto_blocked": ("auto_publish_blocked", "Статью приняла система, но выпуск сейчас не разрешен: проверьте, "
                                              "включена ли автопубликация, пакет, допуск к работе и адрес сайта."),
+    "index_share_hold": ("index_share_hold", "Новые статьи стоят, пока в индексе Google мало страниц сайта: запрет "
+                                             "включил владелец проекта, доля и причина в «Аналитика», «Страницы и "
+                                             "статьи»."),
     "baseline_missing": ("baseline_missing", "Исходный срез сайта система снять не смогла: снимите его кнопкой "
                                              "«Срез», без него первая статья не выйдет."),
     "baseline_unsealed": ("baseline_unsealed", "Исходный срез сайта не зафиксирован: без этого первая статья не "
@@ -423,6 +437,8 @@ def _published(counts: dict, paused: str | None = None, queue: tuple = ("", None
         return _step("published", False, "restore_check", "system",
                      "После восстановления базы сервер сверяет, не вышла ли статья раньше: до этого он ее не "
                      "отправляет.")
+    if state == "index_share_hold":  # запрет поставил владелец проекта, снимется сам по доле: не застой
+        return _step("published", False, state, None, QUEUE_STOP[state][1])
     if state:
         code, text = QUEUE_STOP[state]
         return _step("published", False, code, "team", text)

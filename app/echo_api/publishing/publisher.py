@@ -127,7 +127,8 @@ TILDA_PREFIX = "tilda:"
 AUTO_MERGE_AFTER = timedelta(hours=1, minutes=5)
 AUTO_MERGE_REASONS = ("auto_merge_wait", "auto_merge_refused", "auto_merge_edited", "auto_merge_protected",
                       "auto_merge_stopped", "auto_merge_failed")
-OPEN_REASONS = ("awaiting_merge", "pr_open_7d", "restore_awaiting") + AUTO_MERGE_REASONS
+INDEX_HOLD = "index_share_hold"  # решение 1344: PR ждет доли страниц в индексе, сроки 7 и 14 суток не идут
+OPEN_REASONS = ("awaiting_merge", "pr_open_7d", "restore_awaiting", INDEX_HOLD) + AUTO_MERGE_REASONS
 AWAITING_ALERTS = {
     "pr_open_7d": "PR со статьей открыт 7 суток, владелец сайта его не слил",
     "pr_open_14d": "PR со статьей не слит 14 суток: публикация остановлена, PR стоит закрыть",
@@ -437,6 +438,15 @@ class Publisher:
                 report.add("clients_batch_full")
             if nxt != cursor:
                 db.execute(update(PublisherGuard).where(PublisherGuard.id == 1).values(client_cursor=nxt))
+            waiting = db.scalar(
+                select(func.count(distinct(Publication.client_id)))
+                .join(Article, Article.id == Publication.article_id)
+                .where(Publication.status == "pending", Publication.mode == "auto", Publication.channel == "site",
+                       Article.status == "approved", Article.withdrawn_at.is_(None),
+                       or_(Article.publish_after.is_(None), Article.publish_after <= now),
+                       page_watch_gate.blocking(Publication.client_id, now)))
+            if waiting:  # их статьи стоят по запрету (решение 1344), в выборку они не попали
+                report.add("clients_index_share_hold", waiting)
         report.add("clients_selected", len(rows))
         return [(cid, tuple(sorted(chs))) for cid, chs in rows]
 
@@ -865,6 +875,10 @@ class Publisher:
         self._set_awaiting(pub, now, reconcile_after=now + LIVE_SLOW, last_reason="awaiting_no_access")
         report.add("follow_no_access")
 
+    def _index_held(self, client_id, now) -> bool:
+        with self._sessions() as db:
+            return page_watch_gate.blocked(db, client_id, now)
+
     def _merge_allowed(self, pub, now) -> datetime | None:
         """Перед каждым слиянием заново: согласие клиента действует (выключение действует сразу), клиент не на паузе и
         не под остановкой обслуживания, нет запрета после восстановления, статья не снята и ее согласование действует.
@@ -965,13 +979,21 @@ class Publisher:
             return
         if fr.state != PR_MERGED:
             age = now - started
-            if age >= PR_OPEN_MAX:  # до автослияния: PR старше 14 суток не сливаем, а останавливаем
+            # запрет новых статей (решение 1344) держит PR, который сливаем мы: это не забытый PR. Первая проверка после
+            # запрета еще сливает и PR старше 14 суток
+            held = age >= PR_OPEN_ALERT and getattr(adapter, "auto_merge", False) and self._index_held(pub.client_id, now)
+            if held and not pub.needs_human:
+                self._set_awaiting(pub, now, reconcile_after=now + FOLLOW_OPEN, reconcile_errors=0,
+                                   last_reason=INDEX_HOLD)
+                report.add("follow_open")
+                return
+            if age >= PR_OPEN_MAX and pub.last_reason != INDEX_HOLD:  # до автослияния: PR старше 14 суток не сливаем, а останавливаем
                 self._awaiting_to(pub, now, report, "failed", "pr_open_14d", needs_human=True, maybe_posted=True)
                 return
             done, note, extra, until = self._auto_merge(pub, adapter, item, now, report)
             if done:
                 return
-            if age >= PR_OPEN_ALERT and not pub.needs_human:
+            if age >= PR_OPEN_ALERT and not pub.needs_human and pub.last_reason != INDEX_HOLD:
                 self._awaiting_to(pub, now, report, "awaiting", "pr_open_7d", needs_human=True,
                                   reconcile_after=now + FOLLOW_OPEN, reconcile_errors=0, **extra)
             else:
@@ -1114,7 +1136,8 @@ class Publisher:
             service_on = service_enabled and service_publication.site_allowed(db, client_id, now)
             if service_on:
                 site_cap = min(site_cap, 1)
-            index_hold = bool(rows) and page_watch_gate.blocked(db, client_id, now)  # мало страниц в индексе Google (решение 1344)
+            # мало страниц в индексе Google (решение 1344)
+            index_hold = bool(rows) and page_watch_gate.blocked(db, client_id, now)
             for pub, art, var in rows:
                 if pub.channel == "site" and index_hold:
                     report.add("index_share_hold")

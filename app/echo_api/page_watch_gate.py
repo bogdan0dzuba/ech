@@ -11,13 +11,17 @@ from sqlalchemy.orm import Session
 
 from echo_api.models import PageWatch, PageWatchDay, PageWatchPage
 
+HOLD_REASON = "index_share_hold"  # publication.last_reason: PR статьи ждет доли страниц, а не человека
 GATE_FRESH = timedelta(days=3)  # проход суточный; три дня без итога значат, что доля неизвестна
 
 
 def forget(db: Session, client_id, **values) -> None:
     """Стереть собранное проверкой страниц (без commit): адреса, историю, числа и итог запрета. Зовут при отключении
     Google, выключении проверки, смене адреса сайта и сайта Search Console: доля прежнего сайта не открывает выпуск
-    новому. Согласие (enabled) и запрет (hold_new) меняет только вызывающий через values."""
+    новому. Согласие (enabled) и запрет (hold_new) меняет только вызывающий через values.
+    Строка клиента блокируется первой, как у сборщиков (page_watch._write, record_yandex): иначе они держат ее и ждут
+    адрес, а мы держим адрес и ждем ее."""
+    db.execute(select(PageWatch.client_id).where(PageWatch.client_id == client_id).with_for_update())
     db.execute(delete(PageWatchPage).where(PageWatchPage.client_id == client_id))
     db.execute(delete(PageWatchDay).where(PageWatchDay.client_id == client_id))
     db.execute(update(PageWatch).where(PageWatch.client_id == client_id).values(
@@ -33,6 +37,10 @@ def holds(row: PageWatch | None, now: datetime) -> bool:
 
 def blocked(db: Session, client_id, now: datetime) -> bool:
     return holds(db.get(PageWatch, client_id, populate_existing=True), now)
+
+
+def released_at(db: Session, client_id) -> datetime | None:
+    return db.scalar(select(PageWatch.released_at).where(PageWatch.client_id == client_id))
 
 
 def blocking(column, now: datetime):

@@ -1,5 +1,7 @@
 """Проверка страниц сайта в поиске (решение 1344): разбор ответа Google, проход сборщика, запрет новых статей в
 публикаторе, очередь слабых страниц, кабинет и стирание. Google, Яндекс и сайт клиента подменены."""
+import threading
+import time
 import uuid
 from collections import Counter
 from datetime import timedelta
@@ -884,9 +886,54 @@ def test_long_hold_does_not_bury_open_pr(db):
         env.run(days=days)
         p = pub(db, aid)
         assert (p.status, p.last_reason, p.needs_human) == ("awaiting", "index_share_hold", False)
-    hold(db, cid, env.clock(), gate_state="open", gate_reason=None)
+    hold(db, cid, env.clock(), gate_state="open", gate_reason=None, released_at=env.clock())
     env.run(minutes=31)
     assert len(gh.merges) == 1
+
+
+@pytest.mark.parametrize("trouble", ["not_counted", "refused"])
+def test_released_old_pr_gets_its_term_again(db, trouble):
+    """PR старше 14 суток после снятия запрета не хоронит первая неудача: сроки 7 и 14 суток идут от снятия."""
+    cid, aid, gh, env = opened(db)
+    db.add(PageWatch(client_id=cid, hold_new=True))
+    db.commit()
+    env.run(days=16)
+    assert pub(db, aid).last_reason == "index_share_hold"
+    released = env.clock()
+    hold(db, cid, released, gate_state="open", gate_reason=None, released_at=released)
+    if trouble == "not_counted":
+        gh.mergeable = None  # GitHub еще не посчитал
+    else:
+        gh.merge_refuse = 405
+    for _ in range(2):
+        env.run(minutes=31)
+        p = pub(db, aid)
+        assert (p.status, p.needs_human) == ("awaiting", False) and p.last_reason != "pr_open_14d", p.last_reason
+    gh.mergeable, gh.merge_refuse = True, None
+    env.run(minutes=31)
+    assert len(gh.merges) == 1
+
+
+def test_released_pr_still_ends_after_fourteen_days(db):
+    """Отказы после снятия: 7 суток до «нужен человек», 14 до остановки, оба срока от снятия запрета."""
+    cid, aid, gh, env = opened(db)
+    db.add(PageWatch(client_id=cid, hold_new=True))
+    db.commit()
+    env.run(days=16)
+    gh.mergeable = None
+
+    def later(**kw):
+        db.execute(update(PageWatch).values(gate_at=env.clock() + timedelta(**kw)))  # проход проверки идет каждый день
+        db.commit()
+        env.run(**kw)
+        p = pub(db, aid)
+        return p.status, p.last_reason, p.needs_human
+
+    hold(db, cid, env.clock(), gate_state="open", gate_reason=None, released_at=env.clock())
+    assert later(days=6)[0::2] == ("awaiting", False)
+    assert later(days=1, minutes=1) == ("awaiting", "pr_open_7d", True)
+    assert later(days=1) == ("awaiting", "pr_open_7d", True)  # отсчет от снятия и у строки, которую ждет человек
+    assert later(days=6) == ("failed", "pr_open_14d", True)
 
 
 def test_held_pr_is_not_shown_as_waiting_for_client(db):
@@ -999,3 +1046,178 @@ def test_time_ends_between_batches(cid, db, ggw):  # noqa: F811
     assert go(cid, ggw, api, site_of(*paths(25)), budget=Short(60))["stopped_timeout"] == 1
     r = row(db, cid)
     assert (len(api.asked), r.checked, r.run_status) == (pw.BATCH, pw.BATCH, "partial")
+
+
+# ---------- приемка PR 1344: блокировки, снятие запрета, защита от устаревшей записи ----------
+
+def _wait_for_lock(thread):
+    with session_factory()() as watch:
+        for _ in range(200):
+            if watch.scalar(text("SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() "
+                                 "AND wait_event_type = 'Lock'")):
+                return
+            assert thread.is_alive(), "запрос кабинета прошел, не дождавшись записи сборщика"
+            watch.rollback()
+            time.sleep(0.05)
+    pytest.fail("запрос кабинета не дошел до блокировки")
+
+
+@pytest.mark.parametrize("collector", ["google", "new_page", "yandex"])
+@pytest.mark.parametrize("path, body", [
+    ("/api/site", {"url": "https://drugoy.ru", "engine": "wordpress"}),
+    ("/api/site/google", {"gsc_site_url": None}),
+    ("revoke", None),
+])
+def test_erasure_waits_for_collector_without_deadlock(
+        cid, web, db, ggw, monkeypatch, collector, path, body):  # noqa: F811
+    """Сборщик держит page_watch и меняет адреса, кабинет в это время стирает их: ждет, а не падает (DeadlockDetected),
+    и после обоих от прежнего сайта ничего не остается."""
+    go(cid, ggw, Api(), site_of(*paths(25)))
+    db.rollback()
+    got = []
+
+    def erase():
+        if path == "revoke":
+            with session_factory()() as other:
+                got.append(200 if conns.revoke(other, cid, conns.GOOGLE) else 500)
+        else:
+            got.append(web.put(path, headers=H, json=body).status_code)
+
+    worker = threading.Thread(target=erase)
+
+    def start():
+        worker.start()
+        _wait_for_lock(worker)
+
+    try:
+        if collector == "yandex":
+            real = pw.url_key
+            monkeypatch.setattr(pw, "url_key", lambda url: (worker.ident is None and start(), real(url))[1])
+            with session_factory()() as other:
+                pw.record_yandex(other, cid, set(), "example.ru", now())
+        else:
+            def change(other, _row):
+                start()
+                if collector == "google":
+                    other.execute(update(PageWatchPage).where(PageWatchPage.client_id == cid).values(clicks=1))
+                else:
+                    other.add(PageWatchPage(client_id=cid, url=SITE + "/new/"))
+                    other.flush()
+
+            pw._write(pw._Target(session_factory(), cid, "sc-domain:example.ru", SITE), change)
+    finally:
+        worker.join(30)
+    assert got == [200]
+    assert row(db, cid).gate_state is None
+    assert db.scalar(select(func.count()).select_from(PageWatchPage)) == 0
+
+
+def test_settings_and_new_site_address_do_not_deadlock(cid, web, db, monkeypatch):
+    """Настройка владельца пишет журнал (внешний ключ клиента) после page_watch, смена адреса берет их наоборот."""
+    got = []
+    worker = threading.Thread(target=lambda: got.append(web.put(
+        "/api/site", headers=H, json={"url": "https://drugoy.ru", "engine": "wordpress"}).status_code))
+    real = pw._journal
+
+    def journal(*args):
+        worker.start()
+        _wait_for_lock(worker)
+        real(*args)
+
+    monkeypatch.setattr(pw, "_journal", journal)
+    with session_factory()() as other:
+        pw.configure(other, cid, True, True, None)
+    worker.join(30)
+    assert got == [200]
+
+
+def test_choice_dropped_in_base_during_pass_writes_nothing(cid, db, ggw):  # noqa: F811
+    """guard Google: выбор сайта Search Console снят, пока шел вопрос, и запись этого выбора уже не касается."""
+    def drop(token):
+        with session_factory()() as other:
+            other.execute(update(Site).values(gsc_site_url=None))
+            other.commit()
+        return GOOD
+
+    assert go(cid, ggw, Api({"/p01/": drop}), site_of(*paths(25)))["skipped"] == 1
+    assert row(db, cid).gate_state is None and page(db, cid, "/p01/").bucket is None
+
+
+def test_release_date_is_set_only_when_hold_lets_go(cid, web, db, ggw):  # noqa: F811
+    items = paths(25)
+    go(cid, ggw, Api({p: UNKNOWN for p in items[5:]}), site_of(*items))
+    assert row(db, cid).released_at is None
+    db.execute(update(PageWatchPage).values(inspected_at=now() - timedelta(days=1)))
+    db.commit()
+    go(cid, ggw, Api(), site_of(*items))
+    first = row(db, cid).released_at
+    assert first is not None and row(db, cid).gate_state == "open"
+    go(cid, ggw, Api(), site_of(*items))
+    assert row(db, cid).released_at == first  # запрет и так не держал
+    hold(db, cid, now())
+    for enabled, hold_new in ((True, True), (False, False)):
+        assert row(db, cid).released_at == first
+        r = web.put("/api/site/page-watch/settings", headers=H, json={"enabled": enabled, "hold_new": hold_new})
+        assert r.status_code == 200, r.text
+    assert row(db, cid).released_at > first
+
+
+def test_empty_map_never_opens_gate(cid, db):
+    r = row(db, cid)
+    r.total = 0
+    pw._evaluate(db, r, now())
+    assert r.gate_state == "closed"
+
+
+def test_human_reason_survives_hold(db):
+    """Строку ждет человек (отказ по 7 суткам): запрет причину не затирает."""
+    cid, aid, gh, env = opened(db)
+    db.execute(text("UPDATE publication SET needs_human = true, last_reason = 'pr_open_7d' WHERE article_id = :a"),
+               {"a": aid})
+    db.add(PageWatch(client_id=cid, hold_new=True))
+    db.commit()
+    env.run(minutes=31)
+    p = pub(db, aid)
+    assert (p.status, p.last_reason, p.needs_human) == ("awaiting", "pr_open_7d", True)
+
+
+def test_all_silent_or_some_silent_is_not_a_good_pass(cid, db, ggw):  # noqa: F811
+    items = paths(5)
+    go(cid, ggw, Api(default=ApiError("unavailable", 500)), site_of(*items))
+    r = row(db, cid)
+    assert (r.run_status, r.run_error) == ("error", "unavailable")
+    go(cid, ggw, Api({"/p01/": ApiError("unavailable", 500)}), site_of(*items))
+    r = row(db, cid)
+    assert (r.run_status, r.run_error, r.checked) == ("partial", "unanswered", 4)
+
+
+def test_nul_in_address_is_a_bad_request(cid, web, db):
+    for status in ("done", None):
+        r = web.post("/api/site/page-watch/tasks", headers=H,
+                     json={"url": SITE + "/a\x00/", "kind": "links", "status": status})
+        assert r.status_code == 422, r.text
+
+
+def test_decisions_about_former_site_are_not_shown(cid, web, db):
+    seed(db, cid)
+    db.add(PageTask(client_id=cid, url="https://prezhniy.ru/a/", kind="links", status="done", decided_at=now()))
+    db.add(PageTask(client_id=cid, url="https://www.example.ru/b/", kind="links", status="done", decided_at=now()))
+    db.commit()
+    got = web.get("/api/site/page-watch").json()["decided"]
+    assert [t["url"] for t in got] == ["https://www.example.ru/b/"]
+
+
+def test_held_pr_is_our_queue_in_card_and_package(db):
+    from echo_api import articles_routes, service_package
+    cid, aid, gh, env = opened(db)
+    since = now().date() - timedelta(days=3650)
+    env.run(minutes=1)
+    assert service_package._facts(db, cid, since)["pipeline"]["awaiting_site_merge"] == 1
+    db.add(PageWatch(client_id=cid, hold_new=True))
+    db.commit()
+    env.run(hours=2)
+    p = pub(db, aid)
+    pipe = service_package._facts(db, cid, since)["pipeline"]
+    assert (pipe["awaiting_site_merge"], pipe["queued"]) == (0, 1)
+    state = articles_routes._site_state(p, None)
+    assert (state["kind"], state["held"], state["merged"]) == ("awaiting", True, False)

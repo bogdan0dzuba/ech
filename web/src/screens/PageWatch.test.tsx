@@ -55,6 +55,21 @@ describe("Страницы в поиске", () => {
     await waitFor(() => expect(api.savePageWatch).toHaveBeenCalledWith({ enabled: false, hold_new: false }));
   });
 
+  it("запрет при уже включенной проверке: рядом сказано, что он значит", async () => {
+    const api = show(demoPageWatch(true, { ...on, hold_new: false }));
+    const button = await screen.findByRole("button", { name: /^Не выпускать статьи, пока/ });
+    expect(screen.getByText(/статьи стоят и тогда, когда доля неизвестна.*переносятся на следующий месяц/)).toBeTruthy();
+    fireEvent.click(button);
+    await waitFor(() => expect(api.savePageWatch).toHaveBeenCalledWith({ enabled: true, hold_new: true }));
+    await waitFor(() => expect(screen.queryByText(/статьи стоят и тогда, когда доля неизвестна/)).toBeNull());
+  });
+
+  it("Google ответил не обо всех адресах: проход не выглядит успешным", async () => {
+    const w = demoPageWatch(true, on);
+    show({ ...w, run: { ...w.run, status: "partial", error: "unanswered" } });
+    expect(await screen.findByText(/на часть адресов Google не ответил/)).toBeTruthy();
+  });
+
   it("решение убирает страницу из очереди и показывает визиты до и сейчас", async () => {
     const api = show(demoPageWatch(true, on));
     await screen.findAllByRole("button", { name: "В работу", hidden: true });

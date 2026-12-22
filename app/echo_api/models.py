@@ -3179,13 +3179,15 @@ class ArticleDayPage(Base):
 
 
 class PageWatch(Base):
-    """Проверка страниц сайта в поиске (решение 1344, B5.19, миграция 0111): строка на клиента.
+    """Проверка страниц сайта в поиске (решение 1344, B5.19, миграция 0112): строка на клиента.
 
     enabled: владелец проекта разрешил читать и хранить состояние и показы Google по каждой странице карты сайта (по
     умолчанию выключено; числа Google по чужим страницам без этого согласия не хранятся). hold_new: владелец проекта
     запретил выпускать новые статьи, пока в индексе Google меньше min_share процентов адресов карты; публикатор читает
     hold_new, gate_state и gate_at (page_watch_gate). Отключение Google выключает enabled и стирает числа, но
-    hold_new остается: молча открывать выпуск нельзя. subject: сайт Search Console последнего прохода.
+    hold_new остается: молча открывать выпуск нельзя. released_at: когда запрет в последний раз перестал держать
+    выпуск: от этой даты публикатор считает сроки 7 и 14 суток у PR, которые он сливает сам. subject: сайт Search
+    Console последнего прохода.
     run_*: последний проход (ok, partial, error с кодом). total, checked, indexed: адресов в карте, проверено за
     последние дни, из них в индексе. numbers_*: период показов и кликов."""
 
@@ -3210,6 +3212,7 @@ class PageWatch(Base):
     gate_state: Mapped[str | None] = mapped_column(String(8), nullable=True)
     gate_reason: Mapped[str | None] = mapped_column(String(16), nullable=True)
     gate_at: Mapped[datetime | None] = _ts(nullable=True)
+    released_at: Mapped[datetime | None] = _ts(nullable=True)
     numbers_from: Mapped[date | None] = mapped_column(Date, nullable=True)
     numbers_to: Mapped[date | None] = mapped_column(Date, nullable=True)
     numbers_at: Mapped[datetime | None] = _ts(nullable=True)

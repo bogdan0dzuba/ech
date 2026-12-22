@@ -426,6 +426,20 @@ def test_article_facts_come_from_database(web, db, monkeypatch):
     assert row()["services"]["vk"] == "act"
 
 
+def test_pr_under_index_hold_is_not_a_merge_for_the_client(web, db, monkeypatch):
+    """PR, который держит запрет новых статей (решение 1344), сольем сами: клиента о слиянии не просим."""
+    user, _ = me(web, db)
+    cid = working(db, monkeypatch, user)
+    sent = make_published(db, db.get(Client, cid), "Ждет", now())
+    pub = db.scalar(select(Publication).where(Publication.article_id == sent.id))
+    pub.status, pub.target, pub.last_reason = "awaiting", "repo:github:o/r/blog", "awaiting_merge"
+    db.commit()
+    assert by_id(web)[str(cid)]["next"]["code"] == "wait_merge"
+    pub.last_reason = "index_share_hold"
+    db.commit()
+    assert by_id(web)[str(cid)]["next"]["code"] != "wait_merge"
+
+
 def test_approved_article_that_will_not_go_out_is_not_ok(web, db, monkeypatch):
     """1320-Д1: согласованная статья стоит, строка называет причину, как карточка клиента, а не «Все работает»."""
     user, _ = me(web, db)

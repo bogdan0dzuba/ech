@@ -127,7 +127,7 @@ TILDA_PREFIX = "tilda:"
 AUTO_MERGE_AFTER = timedelta(hours=1, minutes=5)
 AUTO_MERGE_REASONS = ("auto_merge_wait", "auto_merge_refused", "auto_merge_edited", "auto_merge_protected",
                       "auto_merge_stopped", "auto_merge_failed")
-INDEX_HOLD = "index_share_hold"  # решение 1344: PR ждет доли страниц в индексе, сроки 7 и 14 суток не идут
+INDEX_HOLD = page_watch_gate.HOLD_REASON  # решение 1344: PR ждет доли страниц в индексе
 OPEN_REASONS = ("awaiting_merge", "pr_open_7d", "restore_awaiting", INDEX_HOLD) + AUTO_MERGE_REASONS
 AWAITING_ALERTS = {
     "pr_open_7d": "PR со статьей открыт 7 суток, владелец сайта его не слил",
@@ -877,9 +877,10 @@ class Publisher:
         self._set_awaiting(pub, now, reconcile_after=now + LIVE_SLOW, last_reason="awaiting_no_access")
         report.add("follow_no_access")
 
-    def _index_held(self, client_id, now) -> bool:
+    def _index_held(self, client_id, now) -> tuple[bool, datetime | None]:
+        """Держит ли запрет решения 1344 выпуск сейчас и когда он перестал держать в последний раз."""
         with self._sessions() as db:
-            return page_watch_gate.blocked(db, client_id, now)
+            return page_watch_gate.blocked(db, client_id, now), page_watch_gate.released_at(db, client_id)
 
     def _merge_allowed(self, pub, now) -> datetime | None:
         """Перед каждым слиянием заново: согласие клиента действует (выключение действует сразу), клиент не на паузе и
@@ -981,22 +982,25 @@ class Publisher:
             return
         if fr.state != PR_MERGED:
             age = now - started
-            # запрет новых статей (решение 1344) держит PR, который сливаем мы: это не забытый PR. Первая проверка после
-            # запрета еще сливает и PR старше 14 суток. PR, который остался человеку (отказы, правка владельца), не держит
-            held = (getattr(adapter, "auto_merge", False) and not pub.needs_human
-                    and (pub.merge_tries or 0) < MERGE_TRIES and self._index_held(pub.client_id, now))
+            # запрет новых статей (решение 1344) держит PR, который сливаем мы: это не забытый PR, и сроки 7 и 14 суток
+            # после запрета идут заново от его снятия. PR, который остался человеку (отказы, правка владельца), не держит
+            held = False
+            if getattr(adapter, "auto_merge", False):
+                held, released = self._index_held(pub.client_id, now)
+                held = held and not pub.needs_human and (pub.merge_tries or 0) < MERGE_TRIES
+                age = now - max(started, released or started)
             if held:
                 self._set_awaiting(pub, now, reconcile_after=now + FOLLOW_OPEN, reconcile_errors=0,
                                    last_reason=INDEX_HOLD)
                 report.add("follow_open")
                 return
-            if age >= PR_OPEN_MAX and pub.last_reason != INDEX_HOLD:  # до автослияния: PR старше 14 суток не сливаем, а останавливаем
+            if age >= PR_OPEN_MAX:  # до автослияния: PR старше 14 суток не сливаем, а останавливаем
                 self._awaiting_to(pub, now, report, "failed", "pr_open_14d", needs_human=True, maybe_posted=True)
                 return
             done, note, extra, until = self._auto_merge(pub, adapter, item, now, report)
             if done:
                 return
-            if age >= PR_OPEN_ALERT and not pub.needs_human and pub.last_reason != INDEX_HOLD:
+            if age >= PR_OPEN_ALERT and not pub.needs_human:
                 self._awaiting_to(pub, now, report, "awaiting", "pr_open_7d", needs_human=True,
                                   reconcile_after=now + FOLLOW_OPEN, reconcile_errors=0, **extra)
             else:

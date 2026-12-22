@@ -3,8 +3,8 @@
 Только добавляющая: четыре новые таблицы. Прежний код их не знает и не трогает. Откат удаляет таблицы: состояния
 соберутся заново после повторного включения, решения людей по страницам и запрет новых статей пропадут.
 
-Revision ID: 0111
-Revises: 0110
+Revision ID: 0112
+Revises: 0111
 Create Date: 2026-12-22
 """
 from typing import Sequence, Union
@@ -13,8 +13,8 @@ import sqlalchemy as sa
 from alembic import op
 from sqlalchemy.dialects import postgresql
 
-revision: str = '0111'
-down_revision: Union[str, Sequence[str], None] = '0110'
+revision: str = '0112'
+down_revision: Union[str, Sequence[str], None] = '0111'
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
 
@@ -36,6 +36,7 @@ def upgrade() -> None:
         sa.Column('gate_state', sa.String(length=8), nullable=True),
         sa.Column('gate_reason', sa.String(length=16), nullable=True),
         sa.Column('gate_at', sa.DateTime(timezone=True), nullable=True),
+        sa.Column('released_at', sa.DateTime(timezone=True), nullable=True),
         sa.Column('numbers_from', sa.Date(), nullable=True),
         sa.Column('numbers_to', sa.Date(), nullable=True),
         sa.Column('numbers_at', sa.DateTime(timezone=True), nullable=True),

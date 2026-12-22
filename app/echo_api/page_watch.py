@@ -48,6 +48,7 @@ from echo_api import yandex_oauth as y
 from echo_api.collect_budget import CLIENT_LIMIT, SITEMAP_LIMIT, Budget, ClientTimeout
 from echo_api.models import (
     AuditLog,
+    Client,
     Connection,
     PageTask,
     PageWatch,
@@ -213,9 +214,16 @@ class _Gone(Exception):
     """Google отключен, выбран другой сайт или владелец выключил проверку: ничего не пишем."""
 
 
+def _key_share(db: Session, client_id) -> None:
+    db.execute(select(Client.id).where(Client.id == client_id).with_for_update(read=True, key_share=True))
+
+
 def _write(to: _Target, change) -> None:
-    """Одна запись под guard: change(db, row) в той же транзакции, где проверены подключение, сайт и согласие."""
+    """Одна запись под guard: change(db, row) в той же транзакции, где проверены подключение, сайт и согласие.
+    Порядок блокировок: клиент, подключение, page_watch, адреса. Клиента берем заранее и слабо (KEY SHARE, как внешний
+    ключ новой строки адреса): PUT /api/site держит его целиком и потом ждет page_watch."""
     with to.factory() as db:
+        _key_share(db, to.client_id)
         if not google_metrics.guard(db, to.client_id, "google_search", to.subject):
             raise _Gone()
         row = db.get(PageWatch, to.client_id, populate_existing=True, with_for_update=True)
@@ -255,7 +263,7 @@ def _inspect(to: _Target, google: _Google, api, budget: Budget, counts: Counter)
             .order_by(PageWatchPage.tried_at.asc().nulls_first(), PageWatchPage.url).limit(DAILY_LIMIT + 1)))
         db.rollback()
     cut, todo = len(todo) > DAILY_LIMIT, todo[:DAILY_LIMIT]
-    streak = 0
+    streak, silent_total = 0, 0
 
     def ask(url):
         try:
@@ -303,11 +311,14 @@ def _inspect(to: _Target, google: _Google, api, budget: Budget, counts: Counter)
                     db.execute(update(PageWatchPage).where(
                         PageWatchPage.client_id == client_id, PageWatchPage.url.in_(silent)).values(tried_at=stamp))
 
+            silent_total += len(silent)
             if rows or silent:
                 _write(to, save)
                 counts["inspected"] += len(rows)
             if stop is not None or streak >= BREAKER:
                 return stop or "unavailable"
+    if silent_total:  # очередь прошли, но часть адресов без ответа: это не успешный проход
+        return "unanswered" if counts["inspected"] else "unavailable"
     return "daily_limit" if cut else None
 
 
@@ -362,6 +373,8 @@ def _evaluate(db: Session, row: PageWatch, at: datetime) -> None:
         state, reason = "closed", "unchecked"
     else:
         state, reason = "closed", "low"
+    if state == "open" and holds(row, at):  # запрет держал выпуск до этого итога: сроки ждавших PR идут отсюда
+        row.released_at = at
     row.gate_state, row.gate_reason, row.gate_at = state, reason, at
     if not fresh:  # Google ничего не ответил: дня в истории нет, а не «0 в индексе»
         return
@@ -672,7 +685,8 @@ def view(db: Session, client_id) -> dict:
     decided = [{"url": t.url, "kind": t.kind, "status": t.status, "target_url": t.target_url,
                 "base_visits": t.base_visits, "base_to": _iso(t.base_to), "decided_at": _iso(t.decided_at),
                 "visits": _of(visits, t.target_url if t.kind == "merge" and t.target_url else t.url)}
-               for t in sorted(tasks.values(), key=lambda t: t.decided_at, reverse=True)]
+               for t in sorted(tasks.values(), key=lambda t: t.decided_at, reverse=True)
+               if site is not None and host_of(t.url) == host_of(site.url)]  # адрес сайта сменили: решения о прежнем
     last = db.scalar(select(PageWatchDay).where(PageWatchDay.client_id == client_id,
                                                 PageWatchDay.day >= (now() - FRESH).date())
                      .order_by(PageWatchDay.day.desc()).limit(1))
@@ -703,6 +717,7 @@ def _journal(db: Session, client_id, user_id, role: str, action: str, detail: di
 
 def configure(db: Session, client_id, enabled: bool, hold_new: bool, user_id) -> None:
     """Настройка владельца проекта. Выключение проверки стирает состояния и показы Google по страницам."""
+    _key_share(db, client_id)  # запись журнала возьмет ту же блокировку позже, когда page_watch уже наш (см. _write)
     site = db.scalar(select(Site).where(Site.client_id == client_id))
     db.execute(insert(PageWatch).values(client_id=client_id, updated_at=now()).on_conflict_do_nothing())
     row = db.get(PageWatch, client_id, populate_existing=True, with_for_update=True)
@@ -711,6 +726,9 @@ def configure(db: Session, client_id, enabled: bool, hold_new: bool, user_id) ->
         if why is not None:
             db.rollback()
             raise WatchError(why, 409)
+    if holds(row, now()) and not hold_new:
+        row.released_at = now()
+        db.flush()
     if row.enabled and not enabled:
         forget(db, client_id)
         db.refresh(row)
@@ -721,7 +739,7 @@ def configure(db: Session, client_id, enabled: bool, hold_new: bool, user_id) ->
 
 def decide(db: Session, client_id, url: str, kind: str, status: str | None, user_id) -> None:
     """Решение по странице. status None: вернуть в очередь. Новое решение только о том, что сейчас в очереди."""
-    if kind not in KINDS or (status is not None and status not in STATUSES):
+    if kind not in KINDS or (status is not None and status not in STATUSES) or "\x00" in url:
         raise WatchError("bad_request")
     row = db.get(PageTask, (client_id, url, kind), with_for_update=True)
     if status is None:

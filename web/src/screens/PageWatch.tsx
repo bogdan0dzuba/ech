@@ -32,6 +32,7 @@ const NOT_READY: Record<string, string> = {
 const RUN_ERROR: Record<string, string> = {
   timeout: "не хватило времени, остальные адреса проверим завтра", daily_limit: "проверили предел Google за сутки, остальные завтра",
   rate_limited: "Google ограничил число запросов, продолжим завтра", unavailable: "Google не отвечал, продолжим завтра",
+  unanswered: "на часть адресов Google не ответил, спросим еще раз завтра",
   action_required: "Google просит подключить доступ заново",
   property_partial: "выбранный сайт Search Console покрывает не все адреса карты, остальные считаем непроверенными",
   property_mismatch: "выбранный сайт Search Console не покрывает адреса карты сайта, выберите другой в «Подключениях»",
@@ -39,6 +40,9 @@ const RUN_ERROR: Record<string, string> = {
 const GATE_REASON: Record<string, string> = {
   low: "сейчас меньше", unchecked: "проверены еще не все адреса", no_data: "проверки еще не было",
 };
+
+/** Что значит запрет: одинаково при первом включении и у кнопки, когда проверка уже идет. */
+const HOLD_MEANS = "С запретом статьи стоят и тогда, когда доля неизвестна: до первой полной проверки, без доступа к Google или карте сайта. Оплаченные статьи не сгорают, переносятся на следующий месяц. Снять запрет можно в любой день.";
 
 const watchError = (e: unknown) => (e instanceof ApiRequestError && (e.code === "not_in_queue" ? "Этой страницы уже нет в списке. Обновите экран." : NOT_READY[e.code])) || errorText(e);
 const runError = (code: string, known: boolean) => (code.startsWith("sitemap_") ? `карта сайта не прочиталась${known ? ", список адресов прежний" : ""}` : RUN_ERROR[code] ?? "проверка прервалась, продолжим завтра");
@@ -157,7 +161,7 @@ function Body({ first }: { first: PageWatch }) {
           <>
             <p className="small muted">Для этого Echo AI будет хранить состояние, показы и клики Google по всем страницам сайта. Выключите проверку или отключите Google, и мы их сотрем.</p>
             <label className="row small" style={{ gap: 8 }}><input type="checkbox" checked={hold} onChange={(e) => setHold(e.target.checked)} />Не выпускать новые статьи, пока в индексе Google меньше {w.gate.min_share}% страниц</label>
-            <p className="small muted">С запретом статьи стоят и тогда, когда доля неизвестна: до первой полной проверки, без доступа к Google или карте сайта. Оплаченные статьи не сгорают, переносятся на следующий месяц. Снять запрет можно в любой день.</p>
+            <p className="small muted">{HOLD_MEANS}</p>
             <div><button type="button" className="btn primary" disabled={busy} onClick={() => save(true, hold)}>Включить проверку</button></div>
           </>
         ) : <p className="small">Включить проверку может владелец проекта.</p>}
@@ -198,6 +202,7 @@ function Body({ first }: { first: PageWatch }) {
         {start && w.history.length > 1 && `${fmtDate(start.day)} в индексе было ${fmtValue(start.indexed)} из ${fmtValue(start.total)}. `}
         Главную страницу в список не включаем.
       </p>
+      {owner && !w.gate.hold_new && <p className="small muted">{HOLD_MEANS}</p>}
       {owner && (
         <div className="row" style={{ gap: 8 }}>
           <button type="button" className="btn sm" disabled={busy} onClick={() => save(true, !w.gate.hold_new)}>{w.gate.hold_new ? "Снять запрет новых статей" : `Не выпускать статьи, пока в индексе меньше ${w.gate.min_share}%`}</button>

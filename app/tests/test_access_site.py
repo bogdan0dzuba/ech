@@ -338,7 +338,7 @@ def test_page_waits_for_the_answer_of_the_employee(web, owner, phone, db, monkey
 
 
 def test_plugin_step_is_shown_when_access_is_given(web, owner, phone, wp, db, queue):  # noqa: F811
-    """Доступ для статей есть, а счетчик ждет плагина: «Подключено» неправда, шаг администратора виден по той же ссылке."""
+    """Доступ для статей есть, а счетчик ждет плагина: «Подключено» неправда, шаг администратора виден там же."""
     setup_state(db, owner, needs=[])
     token = issue(web, owner, WP_HOST)
     assert allow(phone, state_of(press(phone, token))) == "ok"

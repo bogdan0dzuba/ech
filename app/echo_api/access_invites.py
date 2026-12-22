@@ -166,8 +166,8 @@ def begin(db, raw_secret, provider, browser_secret, create_allowed=False, counte
     raw = STATE_PREFIX + secrets.token_urlsafe(32) + (COUNTER_MARK if counter else "")
     changed = db.execute(_step.update().where(
         _step.c.invite_id == row.id, _step.c.provider == provider, _open_step(again))
-               .values(status="waiting", reason=_keep_doubt(None), create_allowed=bool(create_allowed), state_hash=_hash(raw),
-                       browser_hash=_hash(browser_secret),
+               .values(status="waiting", reason=_keep_doubt(None), create_allowed=bool(create_allowed),
+                       state_hash=_hash(raw), browser_hash=_hash(browser_secret),
                        state_expires_at=min(row.expires_at, _now() + timedelta(seconds=STATE_TTL)))).rowcount
     return raw if changed == 1 else None
 
@@ -211,8 +211,8 @@ def finish(db, invite_id, client_id, provider, status, reason=None, again=False)
         return False
     return db.execute(_step.update().where(
         _step.c.invite_id == invite_id, _step.c.provider == provider, _open_step(again))
-                      .values(status=status, reason=reason if status == "connected" else _keep_doubt(reason), state_hash=None, browser_hash=None,
-                              state_expires_at=None)).rowcount == 1
+                      .values(status=status, reason=reason if status == "connected" else _keep_doubt(reason),
+                              state_hash=None, browser_hash=None, state_expires_at=None)).rowcount == 1
 
 
 def skip(db, raw_secret, provider, again=False):

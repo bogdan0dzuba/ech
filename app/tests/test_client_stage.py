@@ -6,12 +6,11 @@ from datetime import timedelta
 import pytest
 from sqlalchemy import event, select, text, update
 
-from echo_api import client_overview, client_rows, publish_connection
+from echo_api import client_overview, client_rows, publish_connection, site_setup
 from echo_api import client_stage as cs
 from echo_api import fresh_numbers as fn
 from echo_api import google_oauth as go
 from echo_api import site_health as sh
-from echo_api import site_setup
 from echo_api.models import (
     AppUser,
     Client,

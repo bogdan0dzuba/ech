@@ -57,7 +57,8 @@ log = logging.getLogger("echo_api.sites_overview")
 
 GROUPS = ("act", "wait", "run", "stopped")
 _ASK_ACCESS = ("connect_yandex", "reconnect_metrika", "reconnect_webmaster")  # доступ дает хозяин аккаунта
-_SYSTEM = ("setup_running", "wait_first_data", "visits_delayed", "data_stale", "tech_error_metrika", "tech_error_webmaster")
+_SYSTEM = ("setup_running", "wait_first_data", "visits_delayed", "data_stale", "tech_error_metrika",
+           "tech_error_webmaster")
 _PLAN_AFTER = ("ok", "preparing", "nothing_approved", "scheduled", "queued")
 # Остановки до первой статьи, которые сами не пройдут: код шага client_progress и слово для экрана. Берутся только шаги
 # команды: набор тем, план и передачу делают система и исполнители, их ожидание остановкой не считается.

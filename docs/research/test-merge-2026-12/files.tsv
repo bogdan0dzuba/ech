@@ -1,0 +1,267 @@
+файл	строк	функций тестов	тестов измерено	без своих дуг	из них параметризованные	без измерения	A: функций	A: минус строк	B: функций	B: минус строк (верх)	неприкосновенный
+tests/test_brief_public.py	705	56	221	201	181	1	18	85	0	0	персональные данные, секреты, чужой ввод
+tests/test_company_price_regression.py	311	17	163	120	120	0	5	49	0	0	тестов: 8
+tests/test_publishing_blog.py	885	52	58	35	8	0	0	0	6	28	запреты публикатора
+tests/test_site_health.py	1072	69	100	51	24	0	2	6	4	16	тестов: 11
+tests/test_site_probe.py	1446	158	158	58	0	0	12	22	0	0	персональные данные, секреты, чужой ввод
+tests/test_blog.py	889	52	77	37	24	0	0	0	4	20	тестов: 22
+tests/test_article_target.py	194	16	16	9	0	0	0	0	4	17	тестов: 1
+tests/test_email_login.py	1002	62	67	27	6	0	0	0	2	16	доступ и роли
+tests/test_google_metrics.py	1086	68	90	46	24	2	0	0	4	15	тестов: 10
+tests/test_google.py	1906	96	137	58	38	0	0	0	2	14	тестов: 34
+tests/test_wp_authorize.py	941	62	105	60	44	0	0	0	4	13	доступ и роли
+tests/test_client_commerce.py	274	14	17	5	4	1	0	0	2	11	деньги и расходы
+tests/test_client_slug_auto.py	212	14	34	22	17	0	0	0	2	11	тестов: 4
+tests/test_insights.py	484	34	44	13	8	0	0	0	2	11	тестов: 3
+tests/test_import_removed_full_month.py	82	4	4	2	0	0	0	0	2	9	удаление и снятие
+tests/test_metric_history.py	641	36	42	24	7	2	0	0	2	9	тестов: 7
+tests/test_service_package.py	688	42	42	11	0	1	0	0	2	8	тестов: 11
+tests/test_payment_monthly_reference.py	30	3	3	3	0	0	3	7	0	0	деньги и расходы
+tests/test_resource_match.py	1013	56	73	31	18	0	0	0	2	7	тестов: 16
+tests/test_site_setup.py	2351	140	203	56	30	0	0	0	2	7	тестов: 33
+tests/test_strategy_plan.py	413	19	20	9	2	0	0	0	2	7	тестов: 3
+tests/test_traffic_sources.py	986	52	118	57	42	1	2	7	0	0	тестов: 9
+tests/test_deletion_request.py	542	35	35	9	0	0	0	0	2	6	удаление и снятие
+tests/test_monthly_report.py	671	49	49	15	0	1	0	0	2	6	тестов: 24
+tests/test_strategy.py	663	43	60	23	17	0	0	0	2	6	тестов: 11
+tests/test_company_capture_prices.py	36	6	6	2	0	0	5	5	0	0	тестов: 1
+tests/test_team_alert_chat.py	375	28	31	19	3	0	0	0	2	5	тестов: 13
+tests/test_ai_answer.py	313	34	88	61	55	1	2	4	0	0	тестов: 1
+tests/test_company_extract.py	818	51	168	103	93	6	2	4	0	0	тестов: 13
+tests/test_repo_detect.py	773	50	155	77	66	0	2	4	0	0	тестов: 9
+tests/test_site_edit.py	1321	88	129	71	41	1	2	4	0	0	тестов: 32
+tests/test_publishing_live.py	432	29	33	13	3	1	2	3	0	0	запреты публикатора
+tests/test_own_sites.py	487	29	29	8	0	3	2	1	0	0	персональные данные, секреты, чужой ввод
+tests/test_access_link.py	1145	65	92	36	26	0	0	0	0	0	доступ и роли
+tests/test_access_page.py	49	4	4	4	0	0	0	0	0	0	доступ и роли
+tests/test_access_site.py	344	19	23	1	1	1	0	0	0	0	доступ и роли
+tests/test_access_telegram.py	232	13	16	2	1	1	0	0	0	0	доступ и роли
+tests/test_account_switch.py	355	24	24	10	0	0	0	0	0	0	доступ и роли
+tests/test_account_switch_totp.py	23	1	1	0	0	0	0	0	0	0	доступ и роли
+tests/test_admin_ai_keys.py	859	46	59	26	13	1	0	0	0	0	деньги и расходы
+tests/test_admin_ai_probe_api.py	58	3	3	1	0	0	0	0	0	0	тестов: 2
+tests/test_admin_audit.py	72	5	5	0	0	0	0	0	0	0	тестов: 2
+tests/test_admin_client_slug.py	393	21	54	41	35	0	0	0	0	0	тестов: 8
+tests/test_admin_clients.py	79	4	4	1	0	0	0	0	0	0	тестов: 3
+tests/test_admin_clients_overview.py	247	13	13	1	0	0	0	0	0	0	тестов: 4
+tests/test_admin_pause.py	89	5	5	0	0	0	0	0	0	0	тестов: 4
+tests/test_admin_site_links.py	235	11	11	3	0	0	0	0	0	0	тестов: 5
+tests/test_admin_team.py	982	60	85	40	28	0	0	0	0	0	доступ и роли
+tests/test_admin_totp.py	631	36	41	13	6	1	0	0	0	0	доступ и роли
+tests/test_admin_totp_attacks.py	378	25	25	3	0	2	0	0	0	0	доступ и роли
+tests/test_ai_bots.py	465	25	51	30	26	1	0	0	0	0	тестов: 2
+tests/test_ai_insights.py	537	36	36	11	0	0	0	0	0	0	тестов: 11
+tests/test_ai_panel.py	398	19	19	4	0	0	0	0	0	0	тестов: 7
+tests/test_ai_panel_api.py	184	7	10	5	4	0	0	0	0	0	тестов: 4
+tests/test_ai_probe_runner.py	805	43	46	9	3	0	0	0	0	0	деньги и расходы
+tests/test_ai_probe_store.py	457	21	21	3	0	1	0	0	0	0	деньги и расходы
+tests/test_ai_results.py	214	10	10	2	0	0	0	0	0	0	тестов: 4
+tests/test_analytics_scope.py	642	34	44	12	6	0	0	0	0	0	тестов: 6
+tests/test_announce.py	131	12	68	59	57	0	0	0	0	0	тестов: 2
+tests/test_article_announcements_api.py	268	18	33	13	10	0	0	0	0	0	тестов: 5
+tests/test_article_card.py	224	14	14	4	0	0	0	0	0	0	тестов: 6
+tests/test_article_contribution.py	474	23	34	14	12	0	0	0	0	0	тестов: 5
+tests/test_article_days.py	315	14	14	2	0	0	0	0	0	0	тестов: 2
+tests/test_article_media.py	674	44	83	47	34	0	0	0	0	0	тестов: 8
+tests/test_article_media_api.py	114	7	7	2	0	0	0	0	0	0	тестов: 2
+tests/test_article_opportunities.py	542	46	61	40	21	1	0	0	0	0	тестов: 5
+tests/test_article_reading.py	905	47	62	15	3	1	0	0	0	0	тестов: 9
+tests/test_article_results.py	567	34	37	9	4	1	0	0	0	0	тестов: 15
+tests/test_article_review.py	624	43	55	17	10	1	0	0	0	0	тестов: 6
+tests/test_article_scope_keys.py	266	12	15	9	0	6	0	0	0	0	изоляция
+tests/test_article_search_yandex.py	657	42	63	22	13	0	0	0	0	0	тестов: 13
+tests/test_article_visits.py	67	2	2	0	0	0	0	0	0	0	
+tests/test_article_withdrawal.py	182	11	11	2	0	0	0	0	0	0	удаление и снятие
+tests/test_articles_api.py	391	24	24	7	0	0	0	0	0	0	тестов: 7
+tests/test_audit_ai.py	116	10	10	2	0	1	0	0	0	0	тестов: 2
+tests/test_audit_api.py	669	48	72	31	20	0	0	0	0	0	тестов: 22
+tests/test_audit_cabinet.py	499	31	37	11	7	0	0	0	0	0	тестов: 16
+tests/test_audit_checks.py	122	10	10	3	0	0	0	0	0	0	
+tests/test_audit_claim_token.py	221	13	13	1	0	1	0	0	0	0	персональные данные, секреты, чужой ввод
+tests/test_audit_crawl.py	348	26	26	4	0	0	0	0	0	0	тестов: 7
+tests/test_audit_hardening.py	213	17	29	16	13	0	0	0	0	0	персональные данные, секреты, чужой ввод
+tests/test_audit_leads.py	575	33	36	13	3	0	0	0	0	0	тестов: 16
+tests/test_audit_pages.py	121	7	7	3	0	0	0	0	0	0	тестов: 1
+tests/test_audit_v2.py	193	11	11	2	0	1	0	0	0	0	тестов: 3
+tests/test_author_admission.py	557	28	94	62	58	0	0	0	0	0	доступ и роли
+tests/test_author_cabinet.py	157	1	1	0	0	0	0	0	0	0	тестов: 1
+tests/test_author_cycle.py	111	1	1	0	0	0	0	0	0	0	
+tests/test_auto_baseline.py	438	29	34	9	1	0	0	0	0	0	тестов: 5
+tests/test_backup_check.py	159	13	14	5	2	0	0	0	0	0	копии и восстановление
+tests/test_blog_dns.py	588	39	52	27	12	0	0	0	0	0	тестов: 5
+tests/test_blog_place.py	268	18	48	35	30	0	0	0	0	0	тестов: 4
+tests/test_blog_place_channels.py	154	10	20	14	12	0	0	0	0	0	
+tests/test_blog_samples.py	63	3	3	3	0	0	0	0	0	0	тестов: 1
+tests/test_body_budget.py	315	14	14	3	0	1	0	0	0	0	доступ и роли
+tests/test_body_limit.py	228	17	17	3	0	1	0	0	0	0	доступ и роли
+tests/test_brief.py	203	17	21	7	5	3	0	0	0	0	тестов: 8
+tests/test_brief_channels.py	155	14	32	21	19	1	0	0	0	0	тестов: 1
+tests/test_brief_deletion.py	173	10	10	3	0	0	0	0	0	0	удаление и снятие
+tests/test_brief_export.py	343	21	21	6	0	3	0	0	0	0	персональные данные, секреты, чужой ввод
+tests/test_cabinet_integration.py	274	6	6	0	0	0	0	0	0	0	тестов: 6
+tests/test_client_analysis.py	663	34	34	5	0	0	0	0	0	0	тестов: 10
+tests/test_client_brief_approval.py	129	7	7	1	0	0	0	0	0	0	тестов: 4
+tests/test_client_contacts.py	417	23	23	6	0	2	0	0	0	0	тестов: 9
+tests/test_client_delete.py	654	26	27	5	0	4	0	0	0	0	удаление и снятие
+tests/test_client_invite_terms.py	260	14	14	2	0	1	0	0	0	0	доступ и роли
+tests/test_client_invites.py	610	28	31	6	4	0	0	0	0	0	доступ и роли
+tests/test_client_payments.py	385	19	39	21	16	0	0	0	0	0	деньги и расходы
+tests/test_client_progress.py	391	19	19	3	0	1	0	0	0	0	тестов: 5
+tests/test_client_queue.py	181	7	19	1	1	0	0	0	0	0	тестов: 3
+tests/test_client_stage.py	418	16	30	3	1	0	0	0	0	0	
+tests/test_client_stall.py	488	29	29	10	0	0	0	0	0	0	тестов: 9
+tests/test_collect_budget.py	377	19	19	5	0	2	0	0	0	0	тестов: 9
+tests/test_company_draft.py	559	33	87	35	30	0	0	0	0	0	тестов: 7
+tests/test_company_price_overlay.py	73	5	5	2	0	0	0	0	0	0	тестов: 3
+tests/test_company_profile.py	811	41	41	2	0	0	0	0	0	0	тестов: 11
+tests/test_company_profile_corpus.py	316	15	159	22	22	124	0	0	0	0	тестов: 5
+tests/test_company_profile_scaffold.py	394	18	38	25	21	4	0	0	0	0	тестов: 8
+tests/test_connections.py	758	57	75	29	15	1	0	0	0	0	тестов: 30
+tests/test_content_admission.py	93	6	6	2	0	0	0	0	0	0	изоляция
+tests/test_content_input.py	648	43	55	29	14	1	0	0	0	0	тестов: 11
+tests/test_crosspost.py	685	36	51	16	7	0	0	0	0	0	тестов: 12
+tests/test_database_cleanup.py	84	4	4	0	0	4	0	0	0	0	удаление и снятие
+tests/test_deletion_alerts.py	188	13	20	14	8	0	0	0	0	0	удаление и снятие
+tests/test_delivery_draft.py	324	18	25	8	5	0	0	0	0	0	тестов: 5
+tests/test_delivery_limit.py	162	6	8	1	1	0	0	0	0	0	запреты публикатора
+tests/test_domain_info.py	563	47	82	54	38	2	0	0	0	0	тестов: 10
+tests/test_domain_move.py	464	15	27	9	8	0	0	0	0	0	тестов: 8
+tests/test_echo_results.py	409	19	19	3	0	0	0	0	0	0	тестов: 4
+tests/test_enc_coverage.py	72	2	3	0	0	1	0	0	0	0	доступ и роли
+tests/test_eval_company_profile.py	138	11	22	17	13	4	0	0	0	0	тестов: 3
+tests/test_finance_commerce.py	554	34	41	16	9	0	0	0	0	0	деньги и расходы
+tests/test_finance_import.py	231	16	16	7	0	0	0	0	0	0	деньги и расходы
+tests/test_finance_ledger.py	560	26	26	3	0	0	0	0	0	0	деньги и расходы
+tests/test_finance_org.py	224	10	10	0	0	0	0	0	0	0	деньги и расходы
+tests/test_finance_schema.py	180	9	14	9	6	2	0	0	0	0	деньги и расходы
+tests/test_first_collect.py	343	17	17	0	0	0	0	0	0	0	тестов: 3
+tests/test_fresh_numbers.py	456	26	26	5	0	1	0	0	0	0	тестов: 3
+tests/test_gh_guard.py	126	6	6	1	0	0	0	0	0	0	изоляция
+tests/test_github_app.py	555	23	26	4	3	2	0	0	0	0	персональные данные, секреты, чужой ввод
+tests/test_google_scopes.py	338	29	44	31	17	0	0	0	0	0	доступ и роли
+tests/test_google_whitelist.py	352	13	17	0	0	16	0	0	0	0	доступ и роли
+tests/test_health.py	15	2	2	2	0	0	0	0	0	0	
+tests/test_import_removed_files.py	402	21	21	3	0	1	0	0	0	0	удаление и снятие
+tests/test_index_gate.py	431	26	34	19	9	0	0	0	0	0	запреты публикатора
+tests/test_indexnow.py	105	9	29	22	21	0	0	0	0	0	тестов: 2
+tests/test_indexnow_service.py	593	36	60	35	26	0	0	0	0	0	тестов: 17
+tests/test_lead_credit.py	157	6	7	2	2	0	0	0	0	0	деньги и расходы
+tests/test_lead_goals.py	414	25	42	20	15	0	0	0	0	0	тестов: 10
+tests/test_live_page_escaped.py	64	7	13	10	6	0	0	0	0	0	персональные данные, секреты, чужой ввод
+tests/test_live_page_fragment.py	45	3	7	4	4	0	0	0	0	0	тестов: 1
+tests/test_login.py	381	31	34	8	0	0	0	0	0	0	доступ и роли
+tests/test_logout_all.py	38	3	3	0	0	0	0	0	0	0	доступ и роли
+tests/test_mail.py	197	17	37	28	23	0	0	0	0	0	тестов: 3
+tests/test_manual_publication.py	717	33	56	29	26	0	0	0	0	0	тестов: 10
+tests/test_merge_rules.py	270	16	22	15	8	4	0	0	0	0	доступ и роли
+tests/test_metric_days.py	1021	57	59	11	0	0	0	0	0	0	тестов: 8
+tests/test_metrika_collect.py	976	50	102	58	48	0	0	0	0	0	тестов: 16
+tests/test_metrika_probe.py	476	33	48	26	12	0	0	0	0	0	тестов: 6
+tests/test_migrations_expanding.py	140	6	6	0	0	6	0	0	0	0	миграции
+tests/test_month_override.py	345	17	17	5	0	1	0	0	0	0	тестов: 2
+tests/test_notify_api.py	309	16	16	2	0	0	0	0	0	0	тестов: 8
+tests/test_notify_bot.py	194	10	10	2	0	0	0	0	0	0	тестов: 6
+tests/test_notify_digest.py	241	15	28	20	12	0	0	0	0	0	тестов: 5
+tests/test_notify_link.py	468	32	34	11	3	0	0	0	0	0	персональные данные, секреты, чужой ввод
+tests/test_notify_report.py	633	47	57	25	10	3	0	0	0	0	тестов: 16
+tests/test_notify_sender.py	451	30	52	32	23	0	0	0	0	0	тестов: 11
+tests/test_notify_topic.py	186	14	15	9	2	0	0	0	0	0	тестов: 4
+tests/test_numbers_summary.py	583	31	31	7	0	0	0	0	0	0	тестов: 6
+tests/test_owner_from_code.py	152	12	12	4	0	1	0	0	0	0	доступ и роли
+tests/test_pagespeed_collect.py	771	60	110	72	49	1	0	0	0	0	тестов: 17
+tests/test_password_attacks.py	236	14	14	2	0	0	0	0	0	0	доступ и роли
+tests/test_password_login.py	412	27	27	3	0	0	0	0	0	0	доступ и роли
+tests/test_project_handoff.py	705	30	53	23	18	0	0	0	0	0	тестов: 16
+tests/test_projects.py	565	28	28	5	0	0	0	0	0	0	тестов: 21
+tests/test_projects_isolation.py	429	12	24	17	15	2	0	0	0	0	изоляция
+tests/test_projects_page.py	77	5	5	0	0	0	0	0	0	0	тестов: 4
+tests/test_projects_scale.py	61	1	3	3	3	0	0	0	0	0	тестов: 1
+tests/test_proposals.py	311	9	11	5	3	0	0	0	0	0	тестов: 1
+tests/test_publication_attention.py	431	14	14	1	0	0	0	0	0	0	тестов: 4
+tests/test_publish_connection.py	430	27	27	5	0	0	0	0	0	0	запреты публикатора
+tests/test_publisher.py	1893	95	113	43	14	1	0	0	0	0	запреты публикатора
+tests/test_publisher_alerts.py	314	18	20	9	2	0	0	0	0	0	запреты публикатора
+tests/test_publisher_restore.py	953	34	38	10	2	0	0	0	0	0	запреты публикатора, копии и восстановление
+tests/test_publisher_scale.py	298	13	13	5	0	0	0	0	0	0	запреты публикатора
+tests/test_publisher_telegram_cover.py	99	2	5	0	0	0	0	0	0	0	запреты публикатора
+tests/test_publishing_api.py	106	9	9	2	0	0	0	0	0	0	запреты публикатора
+tests/test_publishing_import.py	1566	95	126	63	28	0	0	0	0	0	запреты публикатора
+tests/test_publishing_wordpress.py	775	62	125	88	60	0	0	0	0	0	запреты публикатора
+tests/test_publishing_wordpress_media.py	309	23	33	20	8	0	0	0	0	0	запреты публикатора
+tests/test_rate_limit.py	546	34	43	25	10	0	0	0	0	0	доступ и роли
+tests/test_repo_auto_merge.py	476	31	31	2	0	1	0	0	0	0	запреты публикатора
+tests/test_repo_auto_merge_app.py	289	18	47	35	30	0	0	0	0	0	запреты публикатора
+tests/test_repo_health.py	381	20	20	3	0	0	0	0	0	0	тестов: 5
+tests/test_repo_routes.py	1034	66	101	46	33	3	0	0	0	0	тестов: 39
+tests/test_rev427_break.py	492	29	55	35	27	0	0	0	0	0	изоляция
+tests/test_sales_workspace.py	185	6	6	0	0	0	0	0	0	0	деньги и расходы
+tests/test_schema_isolation.py	50	3	3	0	0	3	0	0	0	0	изоляция
+tests/test_service_activation.py	178	7	7	0	0	0	0	0	0	0	тестов: 6
+tests/test_service_default.py	697	31	91	57	56	0	0	0	0	0	тестов: 13
+tests/test_service_earlier.py	238	11	23	7	6	1	0	0	0	0	тестов: 2
+tests/test_service_hold.py	260	14	42	38	33	0	0	0	0	0	запреты публикатора
+tests/test_service_hold_collectors.py	205	11	44	26	24	0	0	0	0	0	запреты публикатора
+tests/test_service_hold_light.py	314	15	57	49	46	0	0	0	0	0	запреты публикатора
+tests/test_service_journey.py	180	3	4	0	0	0	0	0	0	0	тестов: 1
+tests/test_service_publication.py	185	6	11	3	3	0	0	0	0	0	тестов: 2
+tests/test_site_baseline.py	744	32	55	17	8	0	0	0	0	0	тестов: 15
+tests/test_site_blog.py	480	32	32	16	0	0	0	0	0	0	тестов: 15
+tests/test_site_check.py	574	38	48	24	6	2	0	0	0	0	тестов: 12
+tests/test_site_costs.py	600	27	53	28	27	0	0	0	0	0	деньги и расходы
+tests/test_site_diagnostics.py	75	6	6	2	0	0	0	0	0	0	тестов: 1
+tests/test_site_domain_lock.py	86	4	4	0	0	0	0	0	0	0	тестов: 1
+tests/test_site_edit_api.py	212	10	10	0	0	0	0	0	0	0	тестов: 5
+tests/test_site_index.py	824	38	57	25	21	0	0	0	0	0	тестов: 15
+tests/test_site_links.py	326	25	31	8	2	0	0	0	0	0	тестов: 8
+tests/test_site_off.py	115	6	6	0	0	0	0	0	0	0	запреты публикатора
+tests/test_site_pages.py	745	47	78	34	25	0	0	0	0	0	тестов: 9
+tests/test_site_plan.py	434	31	31	5	0	0	0	0	0	0	тестов: 5
+tests/test_site_plan_api.py	362	23	23	5	0	1	0	0	0	0	тестов: 8
+tests/test_site_plan_auto.py	202	13	13	2	0	0	0	0	0	0	тестов: 3
+tests/test_site_plan_changes_api.py	127	5	5	1	0	0	0	0	0	0	
+tests/test_site_plan_checks.py	608	50	74	39	25	0	0	0	0	0	тестов: 9
+tests/test_site_repo_adapter.py	638	43	127	86	80	0	0	0	0	0	тестов: 10
+tests/test_site_repo_publisher.py	910	47	49	11	2	1	0	0	0	0	запреты публикатора
+tests/test_site_report.py	261	16	24	12	9	0	0	0	0	0	тестов: 6
+tests/test_site_setup_api.py	293	13	27	11	11	0	0	0	0	0	тестов: 5
+tests/test_sites_overview.py	764	29	98	61	61	1	0	0	0	0	тестов: 10
+tests/test_stable_text.py	22	2	2	0	0	2	0	0	0	0	тестов: 1
+tests/test_strategy_api.py	482	17	17	3	0	0	0	0	0	0	тестов: 13
+tests/test_strategy_generation_input.py	805	48	67	15	0	20	0	0	0	0	тестов: 7
+tests/test_strategy_next.py	1058	56	77	25	17	0	0	0	0	0	тестов: 15
+tests/test_strategy_steps.py	274	14	14	1	0	0	0	0	0	0	тестов: 3
+tests/test_strategy_topics_input.py	484	26	28	8	2	1	0	0	0	0	тестов: 6
+tests/test_support_mode.py	275	17	17	4	0	0	0	0	0	0	изоляция
+tests/test_support_tab_project.py	205	8	11	0	0	0	0	0	0	0	изоляция
+tests/test_team_metrics.py	58	2	2	0	0	0	0	0	0	0	
+tests/test_team_project.py	527	18	26	9	9	0	0	0	0	0	тестов: 15
+tests/test_telegram_publisher.py	851	56	76	36	20	0	0	0	0	0	запреты публикатора
+tests/test_tg_channel.py	1360	82	136	79	55	0	0	0	0	0	тестов: 38
+tests/test_tilda_browser.py	284	18	0	0	0	0	0	0	0	0	тестов: 13
+tests/test_tilda_config.py	539	40	65	31	25	0	0	0	0	0	тестов: 16
+tests/test_tilda_limits.py	379	19	22	8	4	1	0	0	0	0	тестов: 6
+tests/test_tilda_live_channel.py	422	24	34	5	4	2	0	0	0	0	тестов: 11
+tests/test_tilda_publisher.py	206	16	19	7	3	0	0	0	0	0	запреты публикатора
+tests/test_tilda_session.py	489	31	34	13	4	1	0	0	0	0	персональные данные, секреты, чужой ввод
+tests/test_token_health.py	879	55	60	18	3	1	0	0	0	0	тестов: 13
+tests/test_topic_sets_delivery.py	323	23	30	9	5	0	0	0	0	0	тестов: 5
+tests/test_turnkey_journey.py	159	2	2	0	0	0	0	0	0	0	
+tests/test_vk_access.py	585	32	50	20	15	0	0	0	0	0	доступ и роли
+tests/test_vk_channel.py	282	18	80	72	70	0	0	0	0	0	тестов: 1
+tests/test_webmaster.py	1103	75	136	85	62	0	0	0	0	0	тестов: 13
+tests/test_webmaster_collect.py	1701	97	108	37	11	1	0	0	0	0	тестов: 29
+tests/test_webmaster_queries.py	723	41	55	21	11	0	0	0	0	0	тестов: 16
+tests/test_webmaster_rights.py	183	15	21	15	8	0	0	0	0	0	доступ и роли
+tests/test_webmaster_sitemap_api.py	448	33	88	57	50	0	0	0	0	0	тестов: 8
+tests/test_weekly_report.py	293	13	16	6	4	0	0	0	0	0	тестов: 2
+tests/test_weekly_report_api.py	699	41	41	7	0	0	0	0	0	0	тестов: 17
+tests/test_weekly_signals.py	879	44	51	16	8	0	0	0	0	0	тестов: 13
+tests/test_wm_candidates.py	263	19	19	9	0	0	0	0	0	0	тестов: 3
+tests/test_wm_details.py	975	48	89	41	28	1	0	0	0	0	тестов: 16
+tests/test_work_access.py	311	13	21	10	10	0	0	0	0	0	доступ и роли
+tests/test_work_external_steps.py	165	8	10	0	0	0	0	0	0	0	тестов: 2
+tests/test_wp_credentials.py	539	42	54	22	9	1	0	0	0	0	доступ и роли
+tests/test_wp_stand_live.py	457	14	0	0	0	0	0	0	0	0	тестов: 6
+tests/test_wp_stand_setup_live.py	244	8	0	0	0	0	0	0	0	0	тестов: 5
+tests/test_yandex_numbers_daily.py	261	18	18	6	0	0	0	0	0	0	тестов: 3
+tests/test_yandex_oauth.py	196	22	22	9	0	0	0	0	0	0	доступ и роли

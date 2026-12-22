@@ -330,7 +330,7 @@ release_api() {  # печатает каталог api релиза после �
 }
 # B1: каталог релиза пишет echo-deploy, а pip работал бы от root. Поэтому: снимок api релиза в каталог root, проверка снимка
 # (только обычные файлы, wheelhouse только *.whl, в requirements.lock только закрепленные пакеты с хэшами, без опций pip),
-# сборка окружения от пользователя nobody, root только переносит готовый каталог.
+# сборка окружения числовым идентификатором без учетной записи (build_venv, Issue #315), root только переносит готовый каталог.
 snapshot_api() {  # snapshot_api RELEASE_API_DIR DEST
   local api=$1 dest=$2 line n=0
   mkdir -p "$dest"
@@ -622,6 +622,28 @@ snapshot_content() {  # snapshot_content SRC DEST; каталог выше DEST 
   [[ -z "$(find "$hold/r" \( ! -uid 0 -o ! -gid 0 \) -print -quit)" ]] || die "content: в копии остались файлы не root"
   mv -T "$hold/r" "$dest" || die "не удалось перенести копию content"      # открывается для чтения только после проверки
   rm -rf -- "$hold" || die "не удалось убрать рабочий каталог content"
+}
+build_venv() {  # build_venv РАБОЧИЙ_КАТАЛОГ КУДА : окружение из $1/src, готовое переезжает в $2 владельцем root (Issue #315)
+  # Собирает тот же числовой идентификатор без учетной записи, что копирует content: чужого процесса с этим uid на сервере нет,
+  # поэтому подменить окружение во время сборки нечем (под nobody это мог любой процесс nobody, пока каталог не перешел root).
+  # Порядок после сборки: каталог сборки переходит root (0700), оставшиеся процессы идентификатора убиваются, только потом права.
+  local work=$1 dest=$2 cu
+  cu=$(content_id) || exit 1
+  [[ "$cu" =~ ^[0-9]+$ ]] || die "идентификатор сборки окружения не определен"
+  install -d -m 0700 -o "$cu" -g "$cu" "$work/build" || die "не удалось создать каталог сборки окружения"
+  [[ "$(stat -c '%u:%g' "$work/build")" == "$cu:$cu" ]] || die "каталог сборки окружения получил не того владельца"
+  as_content python3 -m venv "$work/build/venv" || die "не удалось создать окружение python"
+  # Только готовые wheel из снимка и проверка хэшей; сеть не используется; от непривилегированного идентификатора.
+  as_content env HOME=/nonexistent "$work/build/venv/bin/python" -I -m pip install \
+    --no-index --only-binary=:all: --require-hashes --no-input --no-cache-dir --disable-pip-version-check \
+    --find-links "$work/src/wheelhouse" -r "$work/src/requirements.lock" >/dev/null || die "зависимости окружения не установились"
+  chown -h root:root "$work/build" || die "не удалось передать каталог сборки root"; chmod 0700 "$work/build" || die "не удалось закрыть каталог сборки"
+  [[ -d $work/build && ! -L $work/build && "$(stat -c '%u:%g %a' "$work/build")" == "0:0 700" ]] || die "каталог сборки не перешел root"
+  kill_content_procs "$cu"
+  [[ -d $work/build/venv && ! -L $work/build/venv ]] || die "окружение подменено"
+  chown -hR root:root "$work/build/venv" || die "не удалось передать окружение root"
+  chmod -R go-w "$work/build/venv" || die "не удалось закрыть окружение от записи"
+  rm -rf -- "${dest:?}"; mv -T "$work/build/venv" "$dest" || die "не удалось перенести окружение"
 }
 lock_id() {  # окружение python привязано к хэшу requirements.lock: одинаковые зависимости не ставятся заново
   sha256sum "$1/requirements.lock" | cut -c1-40
@@ -1437,17 +1459,7 @@ case "$cmd" in
     chmod 755 "$work"
     snapshot_api "$api" "$work/src"
     vid=$(lock_id "$work/src")
-    if [[ ! -x $VENVS/$vid/bin/python ]]; then
-      nb=$(id -gn nobody)
-      install -d -m 0755 -o nobody -g "$nb" "$work/build"
-      runuser -u nobody -- python3 -m venv "$work/build/venv"
-      # Только готовые wheel из снимка и проверка хэшей; сеть не используется; от непривилегированного пользователя.
-      runuser -u nobody -- env -i HOME=/nonexistent PATH=/usr/bin:/bin "$work/build/venv/bin/python" -I -m pip install \
-        --no-index --only-binary=:all: --require-hashes --no-input --no-cache-dir --disable-pip-version-check \
-        --find-links "$work/src/wheelhouse" -r "$work/src/requirements.lock" >/dev/null
-      chown -R root:root "$work/build/venv"
-      rm -rf -- "${VENVS:?}/${vid:?}"; mv -T "$work/build/venv" "$VENVS/$vid"
-    fi
+    [[ -x $VENVS/$vid/bin/python ]] || build_venv "$work" "$VENVS/$vid"
     # Проверка: приложение импортируется. Код релиза выполняется только от пользователя echo и без секретов, не от root.
     imp=$(runuser -u echo -- env -i PATH=/usr/bin:/bin PYTHONDONTWRITEBYTECODE=1 "$VENVS/$vid/bin/python" -I -c "import sys; sys.path.insert(0, '$api'); import echo_api.main" 2>&1) \
       || { printf '%s\n' "$imp" | tail -5 >&2; die "приложение релиза не импортируется"; }

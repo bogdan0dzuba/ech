@@ -131,9 +131,9 @@ load_snapshot() {
   api_before=$(<"$snap/api")
 }
 
-applied_files_ok() {  # только после применения: установленные deploy-switch, echo-ctl и echo-backup совпадают с проверенным архивом (обрезка или порча после замены, Н1)
+applied_files_ok() {  # только после применения: установленные deploy-switch, echo-ctl, echo-backup и echo-watch совпадают с проверенным архивом (обрезка или порча после замены, Н1)
   local f
-  for f in deploy-switch echo-ctl echo-backup; do
+  for f in deploy-switch echo-ctl echo-backup echo-watch; do
     cmp -s "$src/ops/$f" "/opt/echo/bin/$f" || { echo "$f на сервере не совпадает с проверенным архивом"; return 1; }
   done
 }

@@ -1223,6 +1223,81 @@ class SiteEditEvent(Base):
     detail: Mapped[dict] = mapped_column(JSON().with_variant(JSONB(), "postgresql"), default=dict)
 
 
+PAGE_EDIT_STATUSES = ("proposed", "opening", "open", "merged", "verified", "diverged", "closed", "failed", "stale",
+                      "rejected", "expired", "rolled_back")
+
+
+class PageEditSetting(Base):
+    """Разрешение владельца на правку вышедших страниц через репозиторий сайта (Issue #1359, docs/PAGE-EDIT.md): одна
+    строка на сайт. Нет строки, enabled = false или прежняя версия текста: ни предложений, ни PR. Отдельное от согласий
+    на подключение и автослияние (решения 131, 755): те давались на новые статьи."""
+
+    __tablename__ = "page_edit_setting"
+    __table_args__ = (
+        ForeignKeyConstraint(["site_id", "client_id"], ["site.id", "site.client_id"], ondelete="CASCADE",
+                             name="fk_page_edit_setting_site"),
+    )
+    site_id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True)
+    client_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("client.id", ondelete="CASCADE"))
+    enabled: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
+    version: Mapped[str | None] = mapped_column(String(32), nullable=True)  # версия текста разрешения
+    changed_by: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("app_user.id", ondelete="SET NULL"), nullable=True)
+    changed_at: Mapped[datetime] = _ts(default=now)
+
+
+class PageEdit(Base):
+    """Одна правка заголовка и описания вышедшей страницы (Issue #1359): что было, что станет, версии файла до и после
+    (blob SHA), PR и итог на живой странице. Текста файла здесь нет: before_tokens хранит только прежнюю запись двух
+    значений, по ней откат возвращает файл байт в байт. Откат это отдельная строка kind = rollback."""
+
+    __tablename__ = "page_edit"
+    __table_args__ = (
+        ForeignKeyConstraint(["site_id", "client_id"], ["site.id", "site.client_id"], ondelete="CASCADE",
+                             name="fk_page_edit_site"),
+        CheckConstraint("status IN %s" % (PAGE_EDIT_STATUSES,), name="ck_page_edit_status"),
+        CheckConstraint("kind IN ('edit', 'rollback')", name="ck_page_edit_kind"),
+        CheckConstraint("(kind = 'rollback') = (rollback_of IS NOT NULL)", name="ck_page_edit_rollback"),
+        # на одну страницу одна незаконченная правка
+        Index("ux_page_edit_active", "site_id", "path", unique=True,
+              postgresql_where=text("status IN ('proposed', 'opening', 'open')")),
+        Index("ix_page_edit_site_created", "site_id", "created_at"),
+        Index("ix_page_edit_next", "next_at", postgresql_where=text("next_at IS NOT NULL")),
+    )
+    id: Mapped[uuid.UUID] = _id()
+    client_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("client.id", ondelete="CASCADE"))
+    site_id: Mapped[uuid.UUID] = mapped_column(Uuid)
+    kind: Mapped[str] = mapped_column(String(10), default="edit")
+    rollback_of: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("page_edit.id", ondelete="CASCADE"), nullable=True)
+    url: Mapped[str] = mapped_column(String(500))
+    slug: Mapped[str] = mapped_column(String(150))
+    repo: Mapped[str] = mapped_column(String(141))  # репозиторий предпросмотра: в другой правка не уйдет
+    path: Mapped[str] = mapped_column(String(600))
+    before_title: Mapped[str] = mapped_column(Text)
+    after_title: Mapped[str] = mapped_column(Text)
+    before_description: Mapped[str | None] = mapped_column(Text, nullable=True)  # пусто: ключа в файле нет
+    after_description: Mapped[str | None] = mapped_column(Text, nullable=True)
+    before_tokens: Mapped[dict] = mapped_column(JSON().with_variant(JSONB(), "postgresql"))
+    after_tokens: Mapped[dict] = mapped_column(JSON().with_variant(JSONB(), "postgresql"))
+    before_blob: Mapped[str] = mapped_column(String(40))
+    after_blob: Mapped[str] = mapped_column(String(40))
+    preview_sha: Mapped[str] = mapped_column(String(64))
+    mark: Mapped[str] = mapped_column(String(32))  # случайная метка ветки и коммитов
+    pr_number: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    status: Mapped[str] = mapped_column(String(16), default="proposed")
+    error: Mapped[str | None] = mapped_column(String(40), nullable=True)
+    tries: Mapped[int] = mapped_column(SmallInteger, default=0, server_default="0")
+    proposed_by: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("app_user.id", ondelete="SET NULL"), nullable=True)
+    approved_by: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("app_user.id", ondelete="SET NULL"), nullable=True)
+    created_at: Mapped[datetime] = _ts(default=now)
+    expires_at: Mapped[datetime] = _ts()
+    approved_at: Mapped[datetime | None] = _ts(nullable=True)
+    merged_at: Mapped[datetime | None] = _ts(nullable=True)
+    verified_at: Mapped[datetime | None] = _ts(nullable=True)
+    checked_at: Mapped[datetime | None] = _ts(nullable=True)
+    next_at: Mapped[datetime | None] = _ts(nullable=True)  # когда проверить снова; пусто: сами не проверяем
+    lease_until: Mapped[datetime | None] = _ts(nullable=True)  # один проход по правке за раз
+
+
 SETUP_STATUSES = ("off", "active", "done", "expired")
 SETUP_ACTIONS = ("counter_create", "webmaster_add", "install_blog", "install_wordpress", "install_repo")
 SETUP_OP_STATUSES = ("sent", "unknown", "done", "failed", "rolling_back", "rolled_back")

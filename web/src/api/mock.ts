@@ -22,6 +22,7 @@ import { ALL_FIELDS, textLength } from "../brief-fields";
 import { APP_AUTO_MERGE_VERSION, APP_CONSENT_VERSION, AUTO_MERGE_VERSION, CONSENT_VERSION } from "../repoAccess";
 import { createLedgerMock } from "./mockLedger";
 import { DEMO_ARTICLE_EXAMPLES, type ArticleOpportunityExamples } from "./articleOpportunities";
+import { demoPageEditApi } from "./mockPageEdit";
 import { demoPageWatch, type DemoPageWatch } from "./mockPageWatch";
 import { demoContribution, demoInsights, demoMarkers, demoFresh, demoPeriods, demoSeries, demoSitePages, demoTrafficSources } from "./mockAnalytics";
 import { demoMonthlyReport, demoMonthlyReports } from "./mockMonthly";
@@ -2961,6 +2962,7 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       state.pageWatch = { enabled: true, hold_new: state.pageWatch?.hold_new ?? true, decided: input.status ? [...rest, { url: input.url, kind: input.kind, status: input.status }] : rest };
       return demoPageWatch(state.google?.status === "connected", state.pageWatch);
     },
+    ...demoPageEditApi(() => repoAccess.status === "active"),
     async getAiResults(): Promise<AiResults> {
       need();
       await delay(120);

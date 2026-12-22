@@ -60,11 +60,11 @@
 
 Проба и диагностика сайта, план оптимизации, безопасная правка, настройка под ключ, блог на поддомене, IndexNow.
 
-- Сервер: `blog*` `domain_info` `domain_names` `indexnow*` `own_sites` `site_blog` `site_check` `site_connections` `site_diagnostics` `site_edit*` `site_index*` `site_links` `admin_site_links_routes` `site_plan*` `site_probe` `site_setup*` `ai_bots*`
-- Кабинет: `screens/Blog*` `screens/QuickSite*` `screens/SiteConnections*` `screens/SiteEdit*` `screens/siteEdit*` `screens/SitePlan*` `screens/sitePlan*` `screens/SiteSetupCard*` `screens/Found*` `screens/FirstDiagnostics*` `blogConnect*` `blogPlace*` `siteSetup*` `setupTasks*` `found*`
-- Документы: `CABINET.md` `SITE-SETUP.md` `CLIENT-BLOG.md` `CONNECT-BLOG.md` `INDEXNOW.md` `AI-BOTS.md`
-- Тесты сервера: `cd app && pytest -q tests/test_blog*.py tests/test_domain_info.py tests/test_indexnow*.py tests/test_own_sites.py tests/test_site_blog.py tests/test_site_check.py tests/test_site_diagnostics.py tests/test_site_domain_lock.py tests/test_site_edit*.py tests/test_site_index.py tests/test_site_links.py tests/test_admin_site_links.py tests/test_site_plan*.py tests/test_site_probe.py tests/test_site_setup*.py tests/test_ai_bots.py`
-- Тесты кабинета: `cd web && npx vitest run src/screens/Blog*.test.ts* src/screens/SiteEdit*.test.ts* src/screens/SitePlan*.test.ts* src/screens/SiteSetupCard*.test.ts* src/screens/Found*.test.ts* src/screens/FirstDiagnostics*.test.ts* src/blogConnect*.test.ts* src/blogPlace*.test.ts* src/setupTasks*.test.ts* src/found*.test.ts*`
+- Сервер: `blog*` `domain_info` `domain_names` `indexnow*` `own_sites` `site_blog` `site_check` `site_connections` `site_diagnostics` `site_edit*` `site_index*` `site_links` `admin_site_links_routes` `site_plan*` `page_edit*` `site_probe` `site_setup*` `ai_bots*`
+- Кабинет: `screens/Blog*` `screens/QuickSite*` `screens/SiteConnections*` `screens/SiteEdit*` `screens/siteEdit*` `screens/PageEdit*` `pageEdit*` `screens/SitePlan*` `screens/sitePlan*` `screens/SiteSetupCard*` `screens/Found*` `screens/FirstDiagnostics*` `blogConnect*` `blogPlace*` `siteSetup*` `setupTasks*` `found*`
+- Документы: `CABINET.md` `SITE-SETUP.md` `CLIENT-BLOG.md` `CONNECT-BLOG.md` `INDEXNOW.md` `AI-BOTS.md` `PAGE-EDIT.md`
+- Тесты сервера: `cd app && pytest -q tests/test_blog*.py tests/test_domain_info.py tests/test_indexnow*.py tests/test_own_sites.py tests/test_site_blog.py tests/test_site_check.py tests/test_site_diagnostics.py tests/test_site_domain_lock.py tests/test_site_edit*.py tests/test_site_index.py tests/test_site_links.py tests/test_admin_site_links.py tests/test_site_plan*.py tests/test_page_edit.py tests/test_page_file.py tests/test_site_probe.py tests/test_site_setup*.py tests/test_ai_bots.py`
+- Тесты кабинета: `cd web && npx vitest run src/screens/Blog*.test.ts* src/screens/SiteEdit*.test.ts* src/screens/PageEdit*.test.ts* src/screens/SitePlan*.test.ts* src/screens/SiteSetupCard*.test.ts* src/screens/Found*.test.ts* src/screens/FirstDiagnostics*.test.ts* src/blogConnect*.test.ts* src/blogPlace*.test.ts* src/setupTasks*.test.ts* src/found*.test.ts*`
 
 ## [Компания и бриф](code-map/company.md)
 

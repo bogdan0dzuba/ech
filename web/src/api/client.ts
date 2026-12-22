@@ -303,6 +303,10 @@ import {
   type SitePages,
   type PageTaskKind,
   type PageTaskStatus,
+  type PageEditItem,
+  type PageEditPage,
+  type PageEditState,
+  type PageEditStatus,
   type PageWatch,
 } from "./types";
 import { emitLeftUnsaved, emitProjectChanged, emitProjectLost, emitUnauthorized } from "./events";
@@ -2468,6 +2472,33 @@ export function normalizePageWatch(raw: unknown): PageWatch {
   };
 }
 
+const PAGE_EDIT_STATUSES: PageEditStatus[] = ["proposed", "opening", "open", "merged", "verified", "diverged", "closed", "failed", "stale", "rejected", "expired", "rolled_back"];
+const githubUrl = (v: unknown): string | null => (typeof v === "string" && /^https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/pull\/\d+$/.test(v) ? v : null);
+
+/** Правка вышедших страниц (Issue #1359). Правка с неизвестным состоянием пропускается: показать ее честно нельзя. */
+export function normalizePageEdit(raw: unknown): PageEditState {
+  const r = asObj(raw);
+  if (typeof r.enabled !== "boolean" || !Array.isArray(r.edits)) throw new ApiRequestError("bad_response", 502);
+  const limits = isRec(r.limits) ? r.limits : {};
+  return {
+    available: r.available === true, reason: strOrNull(r.reason), enabled: r.enabled, version: strOrNull(r.version), url_pattern: httpUrl(r.url_pattern),
+    limits: { per_day: finiteOrNull(limits.per_day) ?? 10, title_max: finiteOrNull(limits.title_max) ?? 200, description_max: finiteOrNull(limits.description_max) ?? 500 },
+    edits: recs(r.edits).filter((e) => httpUrl(e.url) && typeof e.id === "string" && PAGE_EDIT_STATUSES.includes(e.status as PageEditStatus)).map((e): PageEditItem => ({
+      id: str(e.id), kind: e.kind === "rollback" ? "rollback" : "edit", url: str(e.url), status: e.status as PageEditStatus, error: strOrNull(e.error),
+      before_title: str(e.before_title), after_title: str(e.after_title), before_description: strOrNull(e.before_description), after_description: strOrNull(e.after_description),
+      preview_sha: str(e.preview_sha), pr_url: githubUrl(e.pr_url), created_at: strOrNull(e.created_at), expires_at: strOrNull(e.expires_at), approved_at: strOrNull(e.approved_at),
+      merged_at: strOrNull(e.merged_at), verified_at: strOrNull(e.verified_at), checked_at: strOrNull(e.checked_at),
+      can_approve: e.can_approve === true, can_reject: e.can_reject === true, can_check: e.can_check === true, can_rollback: e.can_rollback === true,
+    })),
+  };
+}
+
+function normalizePageEditPage(raw: unknown): PageEditPage {
+  const r = asObj(raw);
+  if (typeof r.title !== "string" || typeof r.file_sha !== "string" || !httpUrl(r.url)) throw new ApiRequestError("bad_response", 502);
+  return { url: str(r.url), file_sha: r.file_sha, title: r.title, page_title: str(r.page_title), description: strOrNull(r.description), description_editable: r.description_editable === true };
+}
+
 /** Визиты и заявки по источнику. Битая строка пропускается; неизвестный статус = no_data без строк. */
 const shareMap = (v: unknown): Record<string, number | null> => {
   const out: Record<string, number | null> = {};
@@ -3900,6 +3931,12 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
     getPageWatch: async () => normalizePageWatch(await must<unknown>("GET", "/api/site/page-watch")),
     savePageWatch: async (input) => normalizePageWatch(await must<unknown>("PUT", "/api/site/page-watch/settings", input)),
     decidePage: async (input) => normalizePageWatch(await must<unknown>("POST", "/api/site/page-watch/tasks", input)),
+    getPageEdit: async () => normalizePageEdit(await must<unknown>("GET", "/api/site/page-edit")),
+    setPageEditPermission: async (enabled, version) => normalizePageEdit(await must<unknown>("PUT", "/api/site/page-edit/permission", { enabled, version: version ?? null })),
+    readPageForEdit: async (url) => normalizePageEditPage(await must<unknown>("POST", "/api/site/page-edit/read", { url })),
+    proposePageEdit: async (input) => normalizePageEdit(await must<unknown>("POST", "/api/site/page-edit/proposals", input)),
+    approvePageEdit: async (id, previewSha) => normalizePageEdit(await must<unknown>("POST", `/api/site/page-edit/${encodeURIComponent(id)}/approve`, { preview_sha: previewSha })),
+    actPageEdit: async (id, kind) => normalizePageEdit(await must<unknown>("POST", `/api/site/page-edit/${encodeURIComponent(id)}/${kind}`)),
     listMonthlyReports: async () => normalizeMonthlyReports(await must<unknown>("GET", "/api/reports/monthly")),
     getMonthlyReport: async (month: string) => normalizeMonthlyReport(await must<unknown>("GET", `/api/reports/monthly/${encodeURIComponent(month)}`)),
     getAiResults: async () => normalizeAiResults(await must<unknown>("GET", "/api/ai-panel/results")),

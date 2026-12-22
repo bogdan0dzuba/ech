@@ -2814,6 +2814,54 @@ export interface SitePages {
   notes: string[];
 }
 
+export type PageEditStatus = "proposed" | "opening" | "open" | "merged" | "verified" | "diverged" | "closed" | "failed" | "stale" | "rejected" | "expired" | "rolled_back";
+/** Правка заголовка и описания вышедшей страницы через репозиторий сайта (Issue #1359). */
+export interface PageEditItem {
+  id: string;
+  /** rollback: возврат прежнего текста отдельным запросом. */
+  kind: "edit" | "rollback";
+  url: string;
+  status: PageEditStatus;
+  /** Код причины; текст строит экран (pageEdit.ts). */
+  error: string | null;
+  before_title: string;
+  after_title: string;
+  /** null: описания в файле нет. */
+  before_description: string | null;
+  after_description: string | null;
+  /** Метка предпросмотра: согласие относится к тому, что видел владелец. */
+  preview_sha: string;
+  pr_url: string | null;
+  created_at: string | null;
+  expires_at: string | null;
+  approved_at: string | null;
+  merged_at: string | null;
+  verified_at: string | null;
+  checked_at: string | null;
+  can_approve: boolean;
+  can_reject: boolean;
+  can_check: boolean;
+  can_rollback: boolean;
+}
+export interface PageEditState {
+  available: boolean;
+  reason: string | null;
+  enabled: boolean;
+  version: string | null;
+  url_pattern: string | null;
+  limits: { per_day: number; title_max: number; description_max: number };
+  edits: PageEditItem[];
+}
+/** Страница, прочитанная для формы: file_sha это версия файла, которую видел человек. */
+export interface PageEditPage {
+  url: string;
+  file_sha: string;
+  title: string;
+  page_title: string;
+  description: string | null;
+  description_editable: boolean;
+}
+
 export type PageTaskKind = "fix" | "title" | "merge" | "rework" | "links";
 export type PageTaskStatus = "in_work" | "done" | "dismissed";
 /** Страница очереди «Страницы в поиске» (решение 1344). null = нет данных, не ноль. */
@@ -4048,6 +4096,16 @@ export interface Api {
   savePageWatch(input: { enabled: boolean; hold_new: boolean }): Promise<PageWatch>;
   /** POST /api/site/page-watch/tasks: решение по странице; status null возвращает ее в очередь. 409 not_in_queue. */
   decidePage(input: { url: string; kind: PageTaskKind; status: PageTaskStatus | null }): Promise<PageWatch>;
+  /** GET /api/site/page-edit: разрешение и правки вышедших страниц (Issue #1359). */
+  getPageEdit(): Promise<PageEditState>;
+  /** PUT /api/site/page-edit/permission: только владелец. Включение с версией прочитанного текста; 409 consent_outdated. */
+  setPageEditPermission(enabled: boolean, version?: string): Promise<PageEditState>;
+  /** POST /api/site/page-edit/read: файл и живая страница сейчас, ничего не меняет. 429 rate_limited. */
+  readPageForEdit(url: string): Promise<PageEditPage>;
+  /** POST /api/site/page-edit/proposals: предпросмотр. description null: описание не меняем. */
+  proposePageEdit(input: { url: string; title: string; description: string | null; file_sha: string }): Promise<PageEditState>;
+  approvePageEdit(id: string, previewSha: string): Promise<PageEditState>;
+  actPageEdit(id: string, kind: "reject" | "rollback" | "check"): Promise<PageEditState>;
   /** GET /api/reports/monthly: собранные отчеты по месяцам и ближайший следующий. */
   listMonthlyReports(): Promise<MonthlyReports>;
   /** GET /api/reports/monthly/{ГГГГ-ММ}: отчет месяца. 404 report_not_found, 422 bad_month. */

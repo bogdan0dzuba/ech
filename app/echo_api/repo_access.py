@@ -286,6 +286,8 @@ def connect(db: Session, checker: Checker, client_id, user_id, repo_raw: str, to
            consent_version=consent_version,  # без версии (вызов из кода) запись не считается согласием с текстом
            expires=row.token_expires_at.isoformat() if row.token_expires_at else None)
     _nudge_setup(db, client_id)
+    if not same_repo:
+        _page_edits_lost(db, client_id, user_id, "repo_changed")
     db.commit()
     return row
 
@@ -356,6 +358,8 @@ def connect_app(db: Session, checker: Checker, client_id, user_id, cand: app_gh.
            consent_version=consent_version)
     _nudge_setup(db, client_id)
     try:
+        if not same_repo:
+            _page_edits_lost(db, client_id, user_id, "repo_changed")
         db.commit()
     except IntegrityError:  # другой клиент подключил тот же репозиторий в ту же секунду (uq_repo_access_repository)
         db.rollback()
@@ -605,7 +609,14 @@ def disconnect(db: Session, checker: Checker, client_id, user_id) -> dict:
     return {"disconnected": True, "remote_revoked": remote}
 
 
+def _page_edits_lost(db: Session, client_id, user_id, reason: str) -> None:
+    from echo_api import page_edit  # page_edit -> repo_access: импорт на месте, без цикла
+
+    page_edit.on_access_lost(db, client_id, user_id, reason)  # разрешение на правку страниц было к этому репозиторию
+
+
 def _erase(db: Session, row: RepoAccess, reason: str) -> None:
+    _page_edits_lost(db, row.client_id, None, "site_changed" if reason == "site_changed" else "disconnected")
     db.execute(update(RepoAccess).where(RepoAccess.id == row.id).values(
         status="revoked", reason=reason, repo=None, token_enc=None, token_last4=None, token_expires_at=None,
         installation_id=None, repository_id=None,

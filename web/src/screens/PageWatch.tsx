@@ -58,7 +58,7 @@ function Page({ url, title }: { url: string; title: string | null }) {
   );
 }
 
-function Group({ kind, count, rows, decide }: { kind: PageTaskKind; count: number; rows: PageWatchRow[]; decide: ((r: PageWatchRow, s: PageTaskStatus) => void) | null }) {
+function Group({ kind, count, rows, decide, onEdit }: { kind: PageTaskKind; count: number; rows: PageWatchRow[]; decide: ((r: PageWatchRow, s: PageTaskStatus) => void) | null; onEdit?: (url: string) => void }) {
   const [all, setAll] = useState(false);
   const shown = all ? rows : rows.slice(0, FIRST_ROWS);
   return (
@@ -76,7 +76,7 @@ function Group({ kind, count, rows, decide }: { kind: PageTaskKind; count: numbe
                   <td data-label="Почему">{REASON[r.reason] ?? "нет данных"}{kind === "title" && <div className="small muted">кликов {fmtValue(r.clicks)}, позиция {fmtValue(r.position, "dec")}</div>}</td>
                   <td data-label="Показы Google">{fmtValue(r.impressions)}</td>
                   <td data-label="Визиты из поиска">{fmtValue(r.visits)}</td>
-                  {decide && <td className="wide" data-label="Решение"><div className="row" style={{ gap: 6 }}><button type="button" className="btn sm" onClick={() => decide(r, "in_work")}>В работу</button><button type="button" className="btn sm" onClick={() => decide(r, "dismissed")}>Не нужно</button></div></td>}
+                  {decide && <td className="wide" data-label="Решение"><div className="row" style={{ gap: 6 }}>{onEdit && kind === "title" && <button type="button" className="btn sm primary" onClick={() => onEdit(r.url)}>Предложить текст</button>}<button type="button" className="btn sm" onClick={() => decide(r, "in_work")}>В работу</button><button type="button" className="btn sm" onClick={() => decide(r, "dismissed")}>Не нужно</button></div></td>}
                 </tr>
               ))}
             </tbody>
@@ -118,7 +118,7 @@ function Decided({ items, decide }: { items: PageTaskDone[]; decide: ((t: PageTa
 }
 
 /** «Страницы в поиске» (решение 1344): доля карты сайта в индексе Google, запрет новых статей и очередь слабых страниц. */
-export function PageWatchPanel() {
+export function PageWatchPanel({ onEdit }: { onEdit?: (url: string) => void } = {}) {
   const api = useApi();
   const q = useAsync(() => api.getPageWatch(), [api]);
   return (
@@ -126,12 +126,12 @@ export function PageWatchPanel() {
       <h2 className="an-h">Страницы в поиске</h2>
       {q.status === "loading" ? <LoadingBlock rows={3} label="Загружаем состояние страниц" />
         : q.status === "error" ? <ErrorState title="Не удалось загрузить состояние страниц" hint={errorText(q.error)} onRetry={q.retry} />
-        : <Body first={q.data} />}
+        : <Body first={q.data} onEdit={onEdit} />}
     </section>
   );
 }
 
-function Body({ first }: { first: PageWatch }) {
+function Body({ first, onEdit }: { first: PageWatch; onEdit?: (url: string) => void }) {
   const api = useApi();
   const session = useSessionOptional();
   const me = session?.state.status === "ready" ? session.state.me : null;
@@ -192,7 +192,7 @@ function Body({ first }: { first: PageWatch }) {
             : <><Badge tone="ok">Новые статьи выходят</Badge> В индексе Google не меньше {w.gate.min_share}% страниц. Опустится ниже: выпуск остановится сам.</>
           : <>Выпуск новых статей от доли страниц в индексе не зависит.</>}
       </p>
-      {groups.length > 0 ? groups.map((g) => <Group key={g.kind} kind={g.kind} count={g.count} rows={g.rows} decide={decide && ((r, s) => decide(r, g.kind, s))} />)
+      {groups.length > 0 ? groups.map((g) => <Group key={g.kind} kind={g.kind} count={g.count} rows={g.rows} decide={decide && ((r, s) => decide(r, g.kind, s))} onEdit={onEdit} />)
         : checked > 0 && <p className="small">{all ? "Страниц, с которыми нужно что-то делать, сейчас нет." : "Среди проверенных страниц нет тех, с которыми нужно что-то делать."}</p>}
       <Decided items={w.decided} decide={canDecide ? (t, status) => run(() => api.decidePage({ url: t.url, kind: t.kind, status })) : null} />
       {failure}

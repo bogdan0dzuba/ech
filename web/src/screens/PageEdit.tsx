@@ -1,0 +1,176 @@
+import { useCallback, useEffect, useRef, useState } from "react";
+import { Link } from "react-router-dom";
+import { useApi } from "../api/context";
+import type { PageEditItem, PageEditPage, PageEditState } from "../api/types";
+import { useSessionOptional } from "../auth/session";
+import { errorText } from "../errors";
+import { PAGE_EDIT_LABEL, PAGE_EDIT_STATUS, PAGE_EDIT_TERMS, PAGE_EDIT_VERSION, pageEditBlocked, pageEditBusy, pageEditError, pageEditReason } from "../pageEdit";
+import { isOwner } from "../roles";
+import { Badge, ErrorState, fmtDate, useAsync } from "../ui/kit";
+
+const POLL_MS = 5000;
+const POLL_MAX = 36; // три минуты: дальше состояние покажет кнопка «Проверить» или новый заход
+const FIRST = 5;
+
+/** Страница, которую просят открыть в форме (кнопка в очереди «Переписать заголовок»). n растет с каждым нажатием. */
+export type EditRequest = { url: string; n: number };
+type Act = "approve" | "reject" | "rollback" | "check";
+
+function Change({ label, before, after }: { label: string; before: string | null; after: string | null }) {
+  if (before === after) return null;
+  return (
+    <div className="grid-2 small">
+      <div style={{ minWidth: 0, overflowWrap: "anywhere" }}><div className="muted">{label}, было</div>{before}</div>
+      <div style={{ minWidth: 0, overflowWrap: "anywhere" }}><div className="muted">станет</div><b>{after}</b></div>
+    </div>
+  );
+}
+
+function EditCard({ item, owner, enabled, busy, act }: { item: PageEditItem; owner: boolean; enabled: boolean; busy: boolean; act: (kind: Act, e: PageEditItem) => void }) {
+  const status = PAGE_EDIT_STATUS[item.status];
+  const reason = pageEditReason(item);
+  return (
+    <li className="card stack" data-edit={item.id} data-status={item.status}>
+      <div className="row" style={{ gap: 8, justifyContent: "space-between" }}>
+        <a href={item.url} target="_blank" rel="noopener noreferrer" style={{ overflowWrap: "anywhere" }}>{item.url}</a>
+        <Badge tone={status.tone}>{status.label}</Badge>
+      </div>
+      {item.kind === "rollback" && <p className="small muted">Возврат прежнего текста</p>}
+      <Change label="Заголовок" before={item.before_title} after={item.after_title} />
+      <Change label="Описание" before={item.before_description} after={item.after_description} />
+      {reason && <p className="small" data-role="reason">{reason}</p>}
+      {item.status === "proposed" && <p className="small muted">Пока ничего не менялось. Согласие действует до {fmtDate(item.expires_at)}.{!enabled && " Правка страниц выключена."}</p>}
+      <div className="row" style={{ gap: 8 }}>
+        {owner && item.can_approve && enabled && <button type="button" className="btn primary" disabled={busy} onClick={() => act("approve", item)}>Согласовать и внести на сайт</button>}
+        {owner && item.can_reject && <button type="button" className="btn" disabled={busy} onClick={() => act("reject", item)}>Отклонить</button>}
+        {owner && item.can_check && <button type="button" className="btn sm" disabled={busy} onClick={() => act("check", item)}>Проверить</button>}
+        {owner && item.can_rollback && <button type="button" className="btn sm" disabled={busy} onClick={() => act("rollback", item)}>Вернуть прежний текст</button>}
+        {item.pr_url && <a className="small" href={item.pr_url} target="_blank" rel="noopener noreferrer">Запрос на GitHub</a>}
+      </div>
+    </li>
+  );
+}
+
+function Form({ state, request, onDone }: { state: PageEditState; request: EditRequest | null; onDone: (s: PageEditState) => void }) {
+  const api = useApi();
+  const [url, setUrl] = useState("");
+  const [page, setPage] = useState<PageEditPage | null>(null);
+  const [title, setTitle] = useState("");
+  const [description, setDescription] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [problem, setProblem] = useState<string | null>(null);
+  const box = useRef<HTMLFormElement>(null);
+
+  const open = useCallback(async (address: string) => {
+    setBusy(true); setProblem(null); setPage(null);
+    try {
+      const got = await api.readPageForEdit(address.trim());
+      setPage(got); setTitle(got.title); setDescription(got.description ?? "");
+    } catch (e) { setProblem(pageEditError(e)); } finally { setBusy(false); }
+  }, [api]);
+
+  useEffect(() => {
+    if (!request) return;
+    setUrl(request.url);
+    box.current?.scrollIntoView?.({ block: "center" });
+    void open(request.url);
+  }, [request, open]);
+
+  const send = async () => {
+    if (!page) return;
+    setBusy(true); setProblem(null);
+    try {
+      onDone(await api.proposePageEdit({ url: page.url, title, description: page.description_editable ? description : null, file_sha: page.file_sha }));
+      setPage(null); setUrl("");
+    } catch (e) { setProblem(pageEditError(e)); } finally { setBusy(false); }
+  };
+  const same = page !== null && title.trim() === page.title && (!page.description_editable || description.trim() === (page.description ?? ""));
+  return (
+    <form ref={box} className="card stack" aria-label="Новая правка" onSubmit={(e) => { e.preventDefault(); void (page ? send() : open(url)); }}>
+      <label className="stack small">Адрес страницы<input className="input" type="url" placeholder={state.url_pattern?.replace("{slug}", "...") ?? ""} value={url} disabled={busy} onChange={(e) => { setUrl(e.target.value); setPage(null); }} /></label>
+      {!page && <div><button type="submit" className="btn" disabled={busy || !url.trim()}>{busy ? "Читаем страницу" : "Открыть страницу"}</button></div>}
+      {page && (
+        <>
+          <label className="stack small">Заголовок, до {state.limits.title_max} знаков<textarea className="input" rows={2} maxLength={state.limits.title_max} value={title} disabled={busy} onChange={(e) => setTitle(e.target.value)} /></label>
+          {page.description_editable
+            ? <label className="stack small">Описание, до {state.limits.description_max} знаков<textarea className="input" rows={3} maxLength={state.limits.description_max} value={description} disabled={busy} onChange={(e) => setDescription(e.target.value)} /></label>
+            : <p className="small muted">{page.description === null ? "Описания в файле нет, поэтому меняем только заголовок." : "Описание на странице берется не из файла, поэтому меняем только заголовок."}</p>}
+          <div className="row" style={{ gap: 8 }}><button type="submit" className="btn primary" disabled={busy || same || !title.trim()}>{busy ? "Готовим" : "Показать предпросмотр"}</button><span className="small muted">На сайте пока ничего не изменится.</span></div>
+        </>
+      )}
+      {problem && <p className="small" role="alert">{problem}</p>}
+    </form>
+  );
+}
+
+/** «Правка страниц» (Issue #1359): заголовок и описание вышедших страниц через репозиторий сайта, с согласием на каждую. */
+export function PageEditPanel({ request = null, onReady }: { request?: EditRequest | null; onReady?: (can: boolean) => void }) {
+  const api = useApi();
+  const q = useAsync(() => api.getPageEdit(), [api]);
+  // раздел только для сайтов в репозитории: остальным он ничего не дает, поэтому и при загрузке его не видно
+  if (q.status === "loading") return null;
+  if (q.status === "ready" && !q.data.available && !q.data.edits.length && (q.data.reason === "no_access" || q.data.reason === "no_site")) return null;
+  return (
+    <section className="stack" aria-label="Правка страниц" data-role="page-edit">
+      <h2 className="an-h">Правка страниц</h2>
+      {q.status === "error" ? <ErrorState title="Не удалось загрузить правки страниц" hint={errorText(q.error)} onRetry={q.retry} />
+        : <Body first={q.data} request={request} onReady={onReady} />}
+    </section>
+  );
+}
+
+function Body({ first, request, onReady }: { first: PageEditState; request: EditRequest | null; onReady?: (can: boolean) => void }) {
+  const api = useApi();
+  const session = useSessionOptional();
+  const me = session?.state.status === "ready" ? session.state.me : null;
+  const owner = me !== null && isOwner(me) && !me.support;
+  const [s, setS] = useState(first);
+  const [agree, setAgree] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [problem, setProblem] = useState<string | null>(null);
+  const [all, setAll] = useState(false);
+  const polls = useRef(0);
+
+  const can = owner && s.available && s.enabled && s.reason === null;
+  useEffect(() => { onReady?.(can); }, [can, onReady]);
+
+  const working = s.edits.some(pageEditBusy);
+  useEffect(() => {
+    if (!working || busy || polls.current >= POLL_MAX) return;
+    const timer = setTimeout(() => { polls.current += 1; api.getPageEdit().then(setS, () => setS((x) => ({ ...x }))); }, POLL_MS);
+    return () => clearTimeout(timer);
+  }, [s, working, busy, api]);
+
+  const run = async (fn: () => Promise<PageEditState>) => {
+    if (busy) return;
+    setBusy(true); setProblem(null); polls.current = 0;
+    try { setS(await fn()); } catch (e) { setProblem(pageEditError(e)); } finally { setBusy(false); }
+  };
+  const act = (kind: Act, e: PageEditItem) => run(() => (kind === "approve" ? api.approvePageEdit(e.id, e.preview_sha) : api.actPageEdit(e.id, kind)));
+  const blocked = pageEditBlocked(s.reason);
+  const shown = all ? s.edits : s.edits.slice(0, FIRST);
+  return (
+    <>
+      <p className="small">Echo AI меняет заголовок и описание вышедших страниц через репозиторий сайта. Каждую правку согласует владелец проекта.</p>
+      {blocked && <p className="small" role="status">{blocked} {!s.available && <Link to="/connect">Открыть «Подключения»</Link>}</p>}
+      {s.available && !s.enabled && (owner ? (
+        <div className="card stack">
+          <ul className="small stack" style={{ margin: 0, paddingLeft: 18 }}>{PAGE_EDIT_TERMS.map((t) => <li key={t}>{t}</li>)}</ul>
+          {s.url_pattern && <p className="small muted" style={{ overflowWrap: "anywhere" }}>Раздел статей: {s.url_pattern.replace("{slug}", "...")}</p>}
+          <label className="row small" style={{ gap: 8, flexWrap: "nowrap", alignItems: "flex-start" }}><input type="checkbox" checked={agree} onChange={(e) => setAgree(e.target.checked)} />{PAGE_EDIT_LABEL}</label>
+          <div><button type="button" className="btn primary" disabled={busy || !agree} onClick={() => run(async () => { const next = await api.setPageEditPermission(true, PAGE_EDIT_VERSION); setAgree(false); return next; })}>Включить правку страниц</button></div>
+        </div>
+      ) : <p className="small">Включить правку страниц может владелец проекта.</p>)}
+      {can && <Form state={s} request={request} onDone={(next) => { polls.current = 0; setS(next); }} />}
+      {problem && <p className="small" role="alert">{problem}</p>}
+      {shown.length > 0 && <ul className="stack" style={{ listStyle: "none", padding: 0, margin: 0 }}>{shown.map((e) => <EditCard key={e.id} item={e} owner={owner} enabled={s.enabled} busy={busy} act={act} />)}</ul>}
+      {s.edits.length > shown.length && <div><button type="button" className="btn sm" onClick={() => setAll(true)}>Показать все ({s.edits.length})</button></div>}
+      {owner && s.enabled && (
+        <div className="row" style={{ gap: 8 }}>
+          <button type="button" className="btn sm" disabled={busy} onClick={() => run(() => api.setPageEditPermission(false))}>Выключить правку страниц</button>
+          <span className="small muted">Предложения без согласия снимутся, вернуть прежний текст можно и после.</span>
+        </div>
+      )}
+    </>
+  );
+}

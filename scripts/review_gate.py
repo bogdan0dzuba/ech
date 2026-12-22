@@ -88,7 +88,7 @@ FULL_PREFIXES = (".github/", "ops/", "scripts/", "app/migrations/", "docs/securi
                  "web/src/admin/", "web/src/api/", "web/src/auth/", "web/src/guides/")
 FULL_BASENAMES = frozenset({"conftest.py", "package.json", "package-lock.json", "requirements.txt"})
 # чувствительные файлы web/src (REVIEW-TIERS §1 п. 2); совпадение по имени до первой точки, тесты тех же файлов тоже
-ROOT_SENSITIVE = frozenset({"app", "layout", "roles", "setup", "config", "connections", "google", "errors"})
+ROOT_SENSITIVE = frozenset({"app", "layout", "roles", "setup", "config", "connections", "google", "errors", "pageedit"})
 SCREEN_SENSITIVE = frozenset({
     "accessinvite",  # создание и отзыв ссылки на подключение одного сайта (решение 1241)
     "layout", "googleaccess", "wordpressaccess", "webmasterverify", "publishingcard", "manualpublishing", "published", "siteedit",
@@ -101,6 +101,8 @@ SCREEN_SENSITIVE = frozenset({
     "telegramaccess",
     # Проверка страниц в поиске: согласие хранить числа Google, запрет новых статей, решения по страницам (решение 1344).
     "pagewatch",
+    # Правка вышедших страниц: разрешение и согласие на запись в репозиторий сайта (Issue #1359).
+    "pageedit",
     # отказ от анонса статьи до отправки (решение 1288)
     "announcements",
     # сообщество ВКонтакте клиента: ключ сообщества, согласие на публикации и отключение (решение 1286)
@@ -161,7 +163,7 @@ FULL_TEST = re.compile(
     r"|csrf|token|secret|crypt|rewrap|cred|key|invite|team|account|admin|support|pay|billing|financ|ledger|tariff|commerce|packag"
     r"|profit|sales|proposal|activation|budget|cost|limit|delet|erase|retention|consent|contact|lead|pii|personal|client|brief"
     r"|compan|project|migrat|model|database|config|backup|restore|hold|publi|wordpress|wp_|tilda|telegram|tg_|threads|vk|social"
-    r"|crosspost|site_edit|siteedit|site_off|siteoff|blog|repo|github|mail|notify|alert|google|yandex|webmaster|metrika|connect"
+    r"|crosspost|site_edit|siteedit|page_?edit|page_?file|site_off|siteoff|blog|repo|github|mail|notify|alert|google|yandex|webmaster|metrika|connect"
     r"|content|import|article|generat|author|settings|audit|manual|probe|fetch|gateway|indexnow", re.IGNORECASE)
 TEST_ASSERT = re.compile(r"\bassert|\bexpect\b|\braises\b|\btoThrow\b")
 TEST_CASE = re.compile(r"\bdef test|\bclass Test|\b(?:it|test|describe)\b[\w.]*\s*\(")

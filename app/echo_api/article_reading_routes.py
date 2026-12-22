@@ -17,7 +17,7 @@ from echo_api.api_routes import Current, current
 from echo_api.database import get_db
 
 router = APIRouter(prefix="/api/site")
-by_article = APIRouter(prefix="/api/articles")
+by_article_router = APIRouter(prefix="/api/articles")
 
 
 @router.get("/articles/{publication_id}/reading")
@@ -39,7 +39,7 @@ def get_articles_reading(weeks: int = 4, cur: Current = Depends(current), db: Se
         raise HTTPException(422, str(exc)) from None
 
 
-@by_article.get("/{article_id}/reading")
+@by_article_router.get("/{article_id}/reading")
 def get_reading_by_article(article_id: uuid.UUID, weeks: int = article_reading.HISTORY_WEEKS,
                            cur: Current = Depends(current), db: Session = Depends(get_db)):
     """Чтение статьи для карточки кабинета (знает article_id). Префикс /api/articles у поддержки открыт, поэтому

@@ -30,7 +30,7 @@ from echo_api.models import Membership
 from echo_api.wp_routes import BeginError, begin, drop_issued, outcome
 
 log = logging.getLogger("echo_api.access")
-router = APIRouter(prefix="/access-link/site")
+subrouter = APIRouter(prefix="/access-link/site")
 
 # Те же шаги, что в кабинете (web/src/siteSetup.ts, codeSteps): совпадение проверяет test_access_site.
 CODE_STEPS = {
@@ -152,7 +152,7 @@ def _open(db: Session, token: str) -> tuple[dict | None, JSONResponse | None]:
     return link, None
 
 
-@router.post("/wordpress")
+@subrouter.post("/wordpress")
 def wordpress(body: Secret, db: Session = Depends(get_db), settings: Settings = Depends(get_settings),
               checker: wpc.Checker = Depends(wpc.get_checker)):
     """Адрес страницы плагина с кнопкой «Разрешить». Плагина еще нет: {error: no_plugin}."""
@@ -176,7 +176,7 @@ def wordpress(body: Secret, db: Session = Depends(get_db), settings: Settings = 
     return response
 
 
-@router.post("/check")
+@subrouter.post("/check")
 def check(body: Secret, db: Session = Depends(get_db), resolver=Depends(blog.get_resolver),
           runner=Depends(site_setup.get_runner), deps=Depends(site_setup.get_deps)):
     """Человек вставил код или добавил запись: проверить сейчас. Частота та же, что у кнопок кабинета; слишком часто:

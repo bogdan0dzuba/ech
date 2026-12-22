@@ -32,9 +32,6 @@ LIMIT = 214  # «запись сейчас запрещена»: чаще все
 _MENTION = re.compile(r"\[[^\[\]|\n]+\|[^\]\n]*\]|[*@](?:id|club|public|event)\d|(?<![\w.])@[A-Za-z]")
 _UUID = r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"
 _KEY = re.compile(r"echo-(?:%s-%s|[0-9]{1,18}-[0-9]{1,18})-vk" % (_UUID, _UUID))
-_BEFORE = r"(?<![0-9A-Za-z/._~%?&=:;,+!*@$#-])"
-# после ссылки допустим только знак препинания перед пробелом или концом текста: продолжить адрес им нельзя
-_AFTER = r"""(?=[.,;:!?)\]»"'”“’…]*(?:\s|$))"""
 
 
 def _plain(text: str) -> str:
@@ -121,7 +118,7 @@ class VkChannel:
         except (ValueError, UnicodeError):
             raise Rejected("vk: неверная ссылка или текст") from None
         if not 1 <= length <= MAX_TEXT or text.count(link) != 1 \
-                or len(re.findall(_BEFORE + re.escape(link) + _AFTER, text)) != 1:
+                or len(re.findall(marker.LINK_START + re.escape(link) + marker.LINK_END, text)) != 1:
             raise Rejected("vk: неверная длина или ссылка статьи")
         if _MENTION.search(text):
             raise Rejected("vk: упоминание страницы в тексте")

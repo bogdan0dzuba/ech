@@ -1,16 +1,24 @@
 """Планы статей без кнопок (strategy_next): следующий план, согласование системой, условия, изоляция, гонки, сводка."""
 import json
+import os
 from datetime import UTC, date, datetime, timedelta
 
 import pytest
 from notify_support import make_article, make_published
-from sqlalchemy import select, text
+from sqlalchemy import create_engine, delete, select, text
 from sqlalchemy.exc import OperationalError
 from test_delivery_draft import builds, prepare, versions
 from test_publisher import make_client
 from test_strategy_api import H
 
-from echo_api import content_input, service_package, strategy_next, strategy_steps
+from echo_api import (
+    client_progress,
+    content_input,
+    numbers_summary,
+    service_package,
+    strategy_next,
+    strategy_steps,
+)
 from echo_api import strategy_service as svc
 from echo_api.database import session_factory
 from echo_api.models import (
@@ -19,6 +27,8 @@ from echo_api.models import (
     Brief,
     Client,
     Membership,
+    SiteIndex,
+    SiteIndexPage,
     SitePlan,
     Strategy,
     StrategyTopicPin,
@@ -206,7 +216,7 @@ def test_stops(cycle, db, monkeypatch, stop):
     else:
         site.url = "https://other-shop.ru"
     db.commit()
-    assert strategy_next.run(db, cid) == strategy_next.Step()
+    assert strategy_next.run(db, cid) == strategy_next.Step(why="topics" if stop == "site" else "limit")
     db.commit()
     assert len(versions(db, cid)) == 1
 
@@ -214,7 +224,7 @@ def test_stops(cycle, db, monkeypatch, stop):
 def is_due(db, cid):
     db.expire_all()
     site = svc.site_of(db, cid)
-    return strategy_next.due(db, cid, site, svc.topic_set_of(db, cid, site)) is not None
+    return strategy_next.due(db, cid, site, svc.topic_set_of(db, cid, site))[0] is not None
 
 
 @pytest.mark.parametrize("stop", ["set_site", "set_brief", "not_approved", "no_data", "deletion", "no_topics"])
@@ -652,6 +662,122 @@ def test_digest_is_silent_when_the_system_approves(cycle, db):
     assert digest.collect(db, cid, ["awaiting"], *window) == []
 
 
+def test_digest_names_a_plan_approved_by_the_system_once(auto, db):
+    """Issue #1276: строка о готовом плане приходит в одной сводке, соседние окна ее не повторяют и не теряют."""
+    cid, row = auto
+    other = make_client(db, slug="second-shop", site="https://second-shop.ru", baseline=False)
+    [log] = approvals(db, cid)
+    line = "Готов план на месяц, новых статей: 3. Лишние темы можно убрать: кабинет Echo AI, «Статьи», «План месяца»"
+
+    def lines(client_id, start, end, kinds=("awaiting",)):
+        at = log.created_at + timedelta(hours=1)  # окно сдвинуто на час назад
+        return digest.collect(db, client_id, list(kinds), at + timedelta(minutes=start), at + timedelta(minutes=end))
+
+    assert lines(cid, -30, 0) == [line]
+    assert lines(cid, 0, 30) == [] and lines(cid, -60, -1) == []
+    assert lines(cid, -30, 30, ("published", "connections")) == [] and lines(other, -30, 30) == []
+    svc.reject(db, cid, None, row.result["month_plan"]["topics"][0], "")
+    db.commit()
+    assert lines(cid, -30, 30) == [line.replace(": 3.", ": 2.")]
+    db.get(Brief, cid).data = {**db.get(Brief, cid).data, "company": "Другая компания"}
+    db.commit()
+    db.expire_all()
+    assert lines(cid, -30, 30) == []  # план уже не действует
+
+
+def around(db, cid):
+    """Окно сводки, в которое попали все согласования системой."""
+    logs = approvals(db, cid)
+    return (logs[0].created_at + timedelta(minutes=59), logs[-1].created_at + timedelta(minutes=61))
+
+
+def test_digest_tells_only_the_owner_of_the_plan(auto, db):
+    """У соседа свой действующий план той же версии, но согласовал его не сервер: чужая запись журнала не считается."""
+    cid, row = auto
+    other = make_client(db, slug="second-shop", site="https://second-shop.ru", baseline=False)
+    site = svc.site_of(db, other)
+    db.add(Strategy(client_id=other, site_id=site.id, site_url=site.url, version=row.version, veto_sha=row.veto_sha,
+                    inputs=[], result={**row.result, "brief_sha": svc.cloud_brief_sha(db, other)},
+                    plan_sha=row.plan_sha, approved_sha=row.plan_sha, approved_at=row.approved_at))
+    db.commit()
+    assert svc.approved_plan(db, other)["status"] == "ok"
+    assert len(digest.collect(db, cid, ["awaiting"], *around(db, cid))) == 1
+    assert digest.collect(db, other, ["awaiting"], *around(db, cid)) == []
+
+
+def test_digest_names_the_latest_plan_of_the_window(auto, db):
+    cid, row = auto
+    write(db, cid, planned(row))
+    assert tick(db) == 1
+    assert len(approvals(db, cid)) == 2
+    topics = len(fresh(versions(db, cid)[-1]))
+    [line] = digest.collect(db, cid, ["awaiting"], *around(db, cid))
+    assert line.startswith("Готов план на месяц, новых статей: %d." % topics)
+
+
+def test_digest_after_the_client_took_over_the_approval(auto, db):
+    """Первый план согласовала система, второй ждет клиента: одна строка о том, что ждет. Согласовал сам: ни одной."""
+    cid, row = auto
+    window = around(db, cid)
+    svc.set_approval_mode(db, cid, None, False)
+    db.commit()
+    write(db, cid, planned(row))
+    assert tick(db) == 1
+    [line] = digest.collect(db, cid, ["awaiting"], *window)
+    assert line.startswith("Ждет согласования план")
+    approve_last(db, cid)
+    assert digest.collect(db, cid, ["awaiting"], *window) == []
+
+
+def test_digest_counts_only_topics_for_new_articles(auto, db):
+    cid, row = auto
+    cards = [{**t, "decision": "update"} for t in row.result["topics"]]
+    first = next(i for i, t in enumerate(cards) if t["key"] in row.result["month_plan"]["topics"])
+    row.result = {**row.result, "topics": [*cards[:first], {**cards[first], "decision": "new"}, *cards[first + 1:]]}
+    db.commit()
+    [line] = digest.collect(db, cid, ["awaiting"], *around(db, cid))
+    assert line.startswith("Готов план на месяц, новых статей: 1.")
+    row.result = {**row.result, "topics": cards}
+    db.commit()
+    assert digest.collect(db, cid, ["awaiting"], *around(db, cid)) == []
+
+
+def test_digest_is_silent_without_access_to_work(auto, db, monkeypatch):
+    """Допуска нет: убрать тему в кабинете нельзя, поэтому и не зовем."""
+    cid, _ = auto
+    db.get(Client, cid).internal = False
+    db.commit()
+    assert len(digest.collect(db, cid, ["awaiting"], *around(db, cid))) == 1
+    monkeypatch.setenv("ECHO_PAID_ACCESS", "enforce")
+    assert digest.collect(db, cid, ["awaiting"], *around(db, cid)) == []
+
+
+def test_digest_is_silent_when_the_service_is_stopped(auto, db):
+    cid, _ = auto
+    db.get(Client, cid).status = "suspended"
+    db.commit()
+    assert digest.collect(db, cid, ["awaiting"], *around(db, cid)) == []
+
+
+def test_digest_does_not_call_a_plan_ready_when_the_client_approved_it(cycle, db):
+    cid, _ = cycle
+    window = (datetime.now(UTC) - timedelta(days=1), datetime.now(UTC) + timedelta(hours=2))
+    assert digest.collect(db, cid, ["awaiting"], *window) == []
+
+
+def test_client_who_approves_may_swap_a_written_topic(auto, db):
+    """Приемка 1267: запрет замены написанной темы действует, только когда планы согласует система."""
+    cid, row = auto
+    site = svc.site_of(db, cid)
+    write(db, cid, planned(row)[:1], published=False)
+    svc.set_approval_mode(db, cid, None, False)
+    row.approved_sha = row.approved_at = None
+    db.commit()
+    done, spare = svc.st.topic_key(planned(row)[0]), svc.plan_mod.reserve(row.result, {})[0]
+    svc.swap(db, cid, None, done, spare)
+    assert done in svc._vetoes(db, cid, site)
+
+
 @pytest.mark.parametrize("mode", [True, False])
 def test_team_sees_who_acts(cycle, db, mode):
     cid, first = cycle
@@ -661,3 +787,272 @@ def test_team_sees_who_acts(cycle, db, mode):
     db.commit()
     plan = next(s for s in strategy_steps.screen(db, cid)["steps"] if s["key"] == "plan")
     assert (plan["code"], plan["who"]) == ("not_approved", "system" if mode else "client")
+
+
+# ---------------------------------------------------------------- почему плана нет, почти полный список страниц
+
+def set_index(db, cid, *, lost=0, unread=0, total=10):
+    """Обход плана неполный, список страниц держится на индексе по карте сайта: total адресов, у первой страницы не
+    видно lost ссылок, последние unread адресов не прочитаны."""
+    db.expire_all()
+    site, row = svc.site_of(db, cid), db.get(SitePlan, cid)
+    row.result = {**row.result, "crawl": {**row.result["crawl"], "links_dropped": 1}}
+    urls = ["https://shop.ru/i%d" % i for i in range(total)]
+    db.execute(delete(SiteIndexPage).where(SiteIndexPage.client_id == cid))
+    db.execute(delete(SiteIndex).where(SiteIndex.client_id == cid))
+    db.add(SiteIndex(client_id=cid, site_id=site.id, site_url=site.url, targets=urls, sitemap_count=total,
+                     sitemap_state="complete", targets_cut=False, running=False))
+    db.flush()
+    for i, u in enumerate(urls[:total - unread]):
+        db.add(SiteIndexPage(client_id=cid, site_id=site.id, url=u, kind="page", status=200, title="Заметка %d" % i,
+                             links=[], links_lost=lost if i == 0 else 0))
+    db.commit()
+
+
+def step(db, cid, key="review"):
+    db.expire_all()
+    return next(s for s in strategy_steps.screen(db, cid)["steps"] if s["key"] == key)
+
+
+def test_plan_with_one_page_not_read_to_the_end(web, db, gw, monkeypatch, tmp_path):
+    """Случай Echo AI целиком: пришел набор, у списка страниц один невидимый хвост: план собран и согласован сразу."""
+    cid = prepare(web, db, gw, monkeypatch)
+    set_index(db, cid, lost=1)
+    deliver(db, tmp_path, cid)
+    [row] = versions(db, cid)
+    assert current(db, cid) == ("ok", 1) and len(planned(row)) == 3
+    card = next(t for t in row.result["topics"] if t["query"] == planned(row)[0])
+    assert card["decision"] == "new" and "почти полный" in card["decision_reason"]
+    write(db, cid, planned(row))
+    got = counts(db)["counts"]  # следующий план: тем же правилом, одним проходом
+    assert (got["next_draft"], got["plan_approved"]) == (1, 1) and not [k for k in got if k.startswith("no_draft")]
+    assert client_progress.build(db, db.get(Client, cid))["codes"]["index"] == "near"
+
+
+def test_missing_pages_are_named_and_do_not_build(web, db, gw, monkeypatch, tmp_path):
+    cid = prepare(web, db, gw, monkeypatch)
+    set_index(db, cid, unread=4)
+    deliver(db, tmp_path, cid)
+    assert versions(db, cid) == []
+    monkeypatch.setattr(svc.st, "build", lambda **k: pytest.fail("лишний расчет на каждом проходе"))
+    assert counts(db)["counts"]["no_draft_pages"] == 1
+    monkeypatch.undo()
+    got = step(db, cid)
+    assert (got["code"], got["who"]) == ("waits_pages", "admin") and "еще не прочитана" in got["text"]
+    assert "система соберет" not in got["text"]
+    db.get(SiteIndex, cid).running, db.get(SiteIndex, cid).heartbeat_at = True, datetime.now(UTC)
+    db.commit()
+    assert (step(db, cid)["code"], step(db, cid)["who"]) == ("waits_pages", "system")
+    assert client_progress.build(db, db.get(Client, cid))["codes"]["index"] == "reading"
+    set_index(db, cid)
+    assert step(db, cid)["code"] == "not_built"
+    got = counts(db)["counts"]
+    assert (got["next_draft"], got["plan_approved"]) == (1, 1) and "no_draft_pages" not in got
+
+
+def test_empty_version_does_not_hold_the_system(web, db, gw, monkeypatch, tmp_path):
+    """Клиент нажал кнопку, пока страницы не прочитаны: пустой план согласовать нельзя, и он не держит следующий."""
+    cid = prepare(web, db, gw, monkeypatch)
+    set_index(db, cid, unread=4)
+    deliver(db, tmp_path, cid)
+    row = svc.build(db, cid, None)
+    db.commit()
+    assert row.result["month_plan"]["status"] == "no_data"
+    monkeypatch.setattr(svc, "_stale", lambda *a: [])  # версия не устарела: держала бы очередь без конца
+    assert counts(db)["counts"]["no_draft_pages"] == 1
+    monkeypatch.undo()
+    set_index(db, cid)
+    assert counts(db)["counts"]["next_draft"] == 1 and current(db, cid) == ("ok", 2)
+
+
+def test_reasons_are_counted_only_when_a_plan_is_needed(auto, db, tmp_path, monkeypatch):
+    cid, row = auto
+
+    def reasons():
+        return {k: v for k, v in counts(db)["counts"].items() if k.startswith("no_draft")}
+
+    assert reasons() == {}  # план есть и не написан
+    write(db, cid, QUERIES)
+    assert reasons() == {"no_draft_no_new_topics": 1}
+    ts = svc.topic_set_of(db, cid, svc.site_of(db, cid))
+    ts.brief_sha = "0" * 64
+    db.commit()
+    assert reasons() == {"no_draft_topics": 1}
+    svc.set_month(db, cid, None)
+    db.commit()
+    assert reasons() == {"no_draft_limit": 1}
+
+    def broken(*a):
+        raise RuntimeError("сбой")
+    monkeypatch.setattr(strategy_next, "due", broken)
+    assert reasons() == {"no_draft_error": 1}
+
+
+def test_steps_name_what_the_next_plan_needs(auto, db, monkeypatch):
+    """Первый план написан: админка называет то же, что счетчики, а не «готово»."""
+    cid, row = auto
+    assert step(db, cid)["done"] is True
+    write(db, cid, planned(row))
+    assert step(db, cid)["done"] is True  # следующий план система соберет сама
+    write(db, cid, sorted(set(QUERIES) - set(planned(row))))
+    got = step(db, cid)
+    assert (got["code"], got["who"], got["action"]) == ("no_new_topics", "admin", "topics_input")
+    with monkeypatch.context() as m:
+        m.setattr(strategy_next, "due", lambda *a: (None, "limit"))
+        assert step(db, cid)["done"] is True  # отработанный пакет: обычное состояние, не задержка команды
+        m.setattr(svc, "approved_plan", lambda *a: {"status": "none", "reason": "not_approved", "topics": []})
+        assert (step(db, cid)["code"], step(db, cid)["who"]) == ("limit", "admin")
+    svc.set_approval_mode(db, cid, None, False)
+    db.commit()
+    assert step(db, cid)["done"] is True  # планы согласует клиент: следующий ход за ним, шаг прежний
+
+
+def test_topics_covered_by_own_pages_are_not_promised(web, db, gw, monkeypatch, tmp_path):
+    """Все темы набора уже закрыты страницами сайта: расчет пуст, счетчик и админка говорят об этом одинаково."""
+    cid = prepare(web, db, gw, monkeypatch)
+    set_index(db, cid)
+    for page, query in zip(db.scalars(select(SiteIndexPage).where(SiteIndexPage.client_id == cid)).all(), QUERIES,
+                           strict=False):
+        page.title = query
+    db.commit()
+    deliver(db, tmp_path, cid)
+    assert versions(db, cid) == [] and counts(db)["counts"]["no_draft_empty"] == 1
+    got = step(db, cid)
+    assert (got["code"], got["who"]) == ("no_new_topics", "admin")
+    assert "когда готовы шаги выше" in step(db, cid, "plan")["text"]
+    assert versions(db, cid) == []  # проверка для экрана ничего не записала
+
+
+def test_topics_waiting_for_a_decision_are_not_a_reason_for_a_new_set(web, db, gw, monkeypatch, tmp_path):
+    """Похожие страницы есть, но намерение другое: решает человек. После решения план собирается сам."""
+    cid = prepare(web, db, gw, monkeypatch)
+    set_index(db, cid)
+    page = db.scalar(select(SiteIndexPage).where(SiteIndexPage.client_id == cid).limit(1))
+    page.title = QUERIES[0]
+    db.commit()
+    monkeypatch.setattr(svc.st, "PAGE_UPDATE_INTENTS", ())
+    deliver(db, tmp_path, cid, QUERIES[:1])
+    assert versions(db, cid) == [] and counts(db)["counts"]["no_draft_review"] == 1
+    got = step(db, cid)
+    assert (got["code"], got["who"], got["action"]) == ("review_left", "admin", None)
+    veto = StrategyTopicVeto(client_id=cid, site_id=svc.site_of(db, cid).id, topic_key=svc.st.topic_key(QUERIES[0]),
+                             query=QUERIES[0], reason="")
+    db.add(veto)
+    db.commit()
+    assert counts(db)["counts"]["no_draft_no_new_topics"] == 1  # отклоненную клиентом тему решать незачем
+    db.delete(veto)
+    db.commit()
+    row = svc.build(db, cid, None)  # кнопка в кабинете: тема появилась на экране команды
+    db.add(StrategyTopicReview(client_id=cid, site_id=row.site_id, topic_key=svc.st.topic_key(QUERIES[0]),
+                               query=QUERIES[0], decision="new"))
+    db.commit()
+    got = counts(db)["counts"]
+    assert (got["next_draft"], got["plan_approved"]) == (1, 1) and planned(versions(db, cid)[-1]) == [QUERIES[0]]
+
+
+def test_topic_rejected_by_the_client_does_not_wait_for_a_decision(web, db, gw, monkeypatch, tmp_path):
+    """Одна тема закрыта своей страницей, вторую («нужна проверка») клиент отклонил: решать нечего, нужен новый набор."""
+    cid = prepare(web, db, gw, monkeypatch)
+    set_index(db, cid)
+    pages = db.scalars(select(SiteIndexPage).where(SiteIndexPage.client_id == cid).limit(2)).all()
+    pages[0].title, pages[1].title = QUERIES[:2]
+    db.add(StrategyTopicVeto(client_id=cid, site_id=svc.site_of(db, cid).id, topic_key=svc.st.topic_key(QUERIES[1]),
+                             query=QUERIES[1], reason=""))
+    db.commit()
+    decide = svc.st._decide
+
+    def mixed(card, *args):
+        decide(card, *args)
+        if card["query"] == QUERIES[1]:
+            card["decision"] = "check"
+    monkeypatch.setattr(svc.st, "_decide", mixed)
+    deliver(db, tmp_path, cid, QUERIES[:2])
+    assert counts(db)["counts"]["no_draft_empty"] == 1
+    db.execute(delete(StrategyTopicVeto).where(StrategyTopicVeto.client_id == cid))
+    db.commit()
+    assert counts(db)["counts"]["no_draft_review"] == 1
+
+
+def test_limit_is_named_only_when_a_plan_is_needed(auto, db):
+    cid, row = auto
+    svc.set_month(db, cid, None)
+    db.commit()
+    assert not [k for k in counts(db)["counts"] if k.startswith("no_draft")]  # план еще не написан
+    write(db, cid, planned(row), published=False)
+    assert not [k for k in counts(db)["counts"] if k.startswith("no_draft")]  # статьи ждут выхода
+    for a in db.scalars(select(Article).where(Article.client_id == cid)):
+        a.withdrawn_at = PAST
+    db.commit()
+    assert counts(db)["counts"]["no_draft_limit"] == 1
+
+
+def test_numbers_work_when_the_plan_is_about_to_be_built(auto, db, caplog):
+    """Приемка 1287, С1: сводка чисел идет в сеансе READ ONLY, проверка для шагов не берет блокировок."""
+    cid, row = auto
+    write(db, cid, planned(row))
+    site = svc.site_of(db, cid)
+    assert strategy_next.due(db, cid, site, svc.topic_set_of(db, cid, site))[0] is not None
+    db.commit()
+    lines = [x for x in numbers_summary.run(create_engine(os.environ["DATABASE_URL"])) if x.startswith("  cycle")]
+    assert not any("failed" in x for x in lines) and any(" index=full " in x for x in lines), lines
+    assert not any("strategy/" in x for x in lines)  # сбой расчета сделал бы шаг неготовым
+    assert not [r for r in caplog.records if r.name == "echo_api.strategy_steps"]
+
+
+def test_broken_calculation_does_not_hide_the_steps(auto, db, monkeypatch, caplog):
+    cid, row = auto
+    write(db, cid, planned(row))
+
+    def broken(**k):
+        db.execute(text("SELECT 1 / 0"))
+    monkeypatch.setattr(svc.st, "build", broken)
+    assert (step(db, cid)["code"], step(db, cid)["who"]) == ("error", "admin")
+    assert step(db, cid, "ymyl")["done"] is True
+    assert any("DataError" in r.getMessage() for r in caplog.records)
+
+
+def test_delivery_with_unread_pages_does_not_build(web, db, gw, monkeypatch, tmp_path):
+    """Решение «новая» человека дает тему и при неполном списке, но при доставке система такой план не собирает."""
+    cid = prepare(web, db, gw, monkeypatch)
+    set_index(db, cid, unread=4)
+    for q in QUERIES:
+        db.add(StrategyTopicReview(client_id=cid, site_id=svc.site_of(db, cid).id, topic_key=svc.st.topic_key(q),
+                                   query=q, decision="new"))
+    db.commit()
+    deliver(db, tmp_path, cid)
+    assert versions(db, cid) == []
+
+
+def test_steps_for_a_stale_version_and_without_topics(web, db, gw, monkeypatch, tmp_path):
+    cid = prepare(web, db, gw, monkeypatch)
+    assert step(db, cid)["code"] == "not_built" and "бриф и набор тем" in step(db, cid)["text"]
+    set_index(db, cid, unread=4)
+    deliver(db, tmp_path, cid)
+    row = svc.build(db, cid, None)
+    row.result = {**row.result, "topics": []}  # решать по темам нечего
+    db.commit()
+    with monkeypatch.context() as m:
+        m.setattr(svc, "_stale", lambda *a: [])  # версия не устарела, но пустая: согласовать нечего
+        assert step(db, cid)["code"] == "waits_pages"
+    set_index(db, cid, unread=5)
+    assert step(db, cid)["code"] == "waits_pages"
+
+
+def test_empty_version_of_a_client_who_approves_stays(cycle, db):
+    """Планы согласует клиент: его пустую версию сервер сам не заменяет."""
+    cid, first = cycle
+    write(db, cid, planned(first))
+    row = svc.build(db, cid, db.scalar(select(Membership.user_id).where(Membership.client_id == cid)))
+    row.result = {**row.result, "month_plan": {**row.result["month_plan"], "status": "no_data", "topics": []}}
+    db.commit()
+    assert not is_due(db, cid) and tick(db) == 0
+
+
+def test_incomplete_pages_are_refused_after_the_calculation(cycle, db):
+    """Решения Echo AI «новая» дают план и при неполном списке страниц, но система такой план не собирает."""
+    cid, first = cycle
+    result = {**first.result, "pages": {**first.result["pages"], "status": "partial"}}
+    strategy_next.accept(db, cid, first.result, frozenset())
+    with pytest.raises(svc.StrategyError) as exc:
+        strategy_next.accept(db, cid, result, frozenset())
+    assert exc.value.extra["why"] == "pages"

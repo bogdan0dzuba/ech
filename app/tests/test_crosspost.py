@@ -34,21 +34,25 @@ from echo_api.models import (
     AuditLog,
     ChannelAutopost,
     Client,
+    ClientBlog,
     Publication,
     PublisherGuard,
     Site,
 )
-from echo_api.publishing import attention, crosspost, restore_guard
+from echo_api.publishing import attention, crosspost, live_page, restore_guard
 from echo_api.publishing import content as c
+from echo_api.publishing.channels import BlogChannel
 
 CHAT = "-1001234567890"
 DAY = timedelta(days=1)
 
 
-def article(db, cid, slug="kak-vybrat", body=BODY, desc=DESC, title="Как выбрать кухню: таблица размеров", variants=()):
+def article(db, cid, slug="kak-vybrat", body=BODY, desc=DESC, title="Как выбрать кухню: таблица размеров", variants=(),
+            publish_after=None, now=T0):
     item = c.ImportedArticle(slug=slug, title=title, html="<p>%s</p>" % slug, content_sha256=sha(slug + body + title),
-                             merge_sha=MERGE, meta_description=desc, body_md=body, variants=tuple(variants))
-    r = c.import_article(db, cid, item, now=T0)
+                             merge_sha=MERGE, meta_description=desc, body_md=body, variants=tuple(variants),
+                             publish_after=publish_after)
+    r = c.import_article(db, cid, item, now=now)
     db.commit()
     approve(db, cid, r.article_id)
     return r.article_id
@@ -78,6 +82,14 @@ class World:
 
     def tg_row(self, aid):
         return pub(self.db, aid, "tg")
+
+
+def release(db, now, user_id):
+    """Снятие запрета по порядку: сначала полный импорт обоих источников (решение 1259)."""
+    for source in ("release", "ext"):
+        restore_guard.record_import(db, source, sha="a" * 40, commit_time=None, missing=0, rc=0, started_at=now,
+                                    finished_at=now)
+    assert restore_guard.release(db, now, user_id=user_id, note="сверено по порядку", confirmed=True)
 
 
 def log(db, action):
@@ -330,7 +342,7 @@ def test_late_human_decision_about_site_still_counts_as_restore_window(db):
     restore_guard.check(db, w.clock())
     restore_guard.hold(db, w.clock(), window_from=T0)
     db.commit()
-    assert restore_guard.release(db, w.clock(), user_id=make_user(db), note="сверено по порядку", confirmed=True)
+    release(db, w.clock(), make_user(db))
     w.clock.advance(days=5)
     db.execute(update(Publication).values(published_at=w.clock()))
     db.commit()
@@ -545,15 +557,111 @@ def test_nothing_is_prepared_under_restore_hold_and_lost_row_goes_to_human(db):
     w.run(times=2)
     assert w.tg_row(aid) is None
     user = make_user(db)
-    assert restore_guard.release(db, w.clock(), user_id=user, note="сверено по порядку", confirmed=True)
+    release(db, w.clock(), user)
     db.commit()
     w.run(times=4)
     row = w.tg_row(aid)
     assert w.tg_platform.calls == 0 and row.status == "unknown" and row.needs_human
     w.clock.advance(days=3)
-    fresh = article(db, w.cid, slug="novaya")
+    fresh = article(db, w.cid, slug="novaya", publish_after=w.clock(), now=w.clock())
     w.run(times=3)
     assert w.tg_row(fresh).status in ("pending", "published") and not w.tg_row(fresh).restore_check
+
+
+@pytest.mark.parametrize("absent", [False, True])
+def test_announcement_of_article_returned_after_release_goes_to_human(db, absent):
+    """Статья и анонс вышли до аварии, строк в копии нет. Импорт во время запрета статью не принял, ее вернули после
+    снятия с новой датой, человек отметил «вышла»: анонс мог уйти раньше, второй сам не уходит (решение 1259).
+    absent: файла при запрете не было, вернули с прежней датой, а дату сдвинули уже после сверки сайта."""
+    w = World(db)
+    w.allow()
+    restore_guard.check(db, w.clock())
+    restore_guard.hold(db, w.clock(), window_from=T0)
+    restore_guard.record_unaccepted(db, set() if absent else {("kuhni", "kak-vybrat")}, w.clock())
+    db.commit()
+    w.clock.advance(minutes=5)
+    user = make_user(db)
+    release(db, w.clock(), user)
+    db.commit()
+    w.clock.advance(days=1)
+    aid = article(db, w.cid, publish_after=T0 if absent else w.clock(), now=w.clock())
+    w.site.similar = True
+    w.run(times=2)
+    db.execute(update(Article).values(publish_after=w.clock()))
+    db.commit()
+    site = pub(db, aid)
+    assert w.site.calls == 0 and site.status == "unknown" and site.needs_human
+    assert c.resolve_unknown(db, w.cid, site.id, "published", user_id=user, role="admin", now=w.clock(),
+                             url="https://kuhni.ru/kak-vybrat/")
+    db.commit()
+    w.run(times=4)
+    row = w.tg_row(aid)
+    assert w.tg_platform.calls == 0 and row.status == "unknown" and row.needs_human
+
+
+@pytest.mark.parametrize("case", ["in_copy", "returned"])
+def test_announcement_of_blog_article_sent_again_after_release_goes_to_human(db, case):
+    """Блог на сверку всегда отвечает «не найдено», и статья уходит на сайт заново уже после снятия. Страница та же, а
+    анонс мог уйти до аварии: ждет человека. in_copy: статья ждала в копии, после снятия дату сдвинули вперед; returned:
+    импорт при запрете ее не принял, вернули после снятия."""
+    w = World(db)
+    db.add(ClientBlog(client_id=w.cid, host="blog.kuhni.ru", verify_token="b" * 32, verified_at=w.clock(),
+                      enabled=True))
+    db.commit()
+    w.allow()
+    aid = article(db, w.cid, publish_after=T0 + DAY) if case == "in_copy" else None
+
+    def run(times):
+        for _ in range(times):
+            publisher(Source(site=BlogChannel("blog.kuhni.ru"), tg=w.tg), w.clock, w.alerts, page_ok=lambda url: True,
+                      live_check=lambda *a: live_page.OK).run_once()
+            w.clock.advance(minutes=20)
+
+    restore_guard.check(db, w.clock())
+    restore_guard.hold(db, w.clock(), window_from=T0)
+    restore_guard.record_unaccepted(db, {("kuhni", "kak-vybrat")} if case == "returned" else set(), w.clock())
+    db.commit()
+    run(2)
+    release(db, w.clock(), make_user(db))
+    db.commit()
+    w.clock.advance(days=3)
+    if case == "returned":
+        aid = article(db, w.cid, publish_after=w.clock(), now=w.clock())
+    else:
+        db.execute(update(Article).values(publish_after=w.clock()))
+        db.commit()
+    run(6)
+    row = w.tg_row(aid)
+    assert pub(db, aid).status == "published" and pub(db, aid).attempt_started_at > w.clock() - DAY
+    assert w.tg_platform.calls == 0 and row.status == "unknown" and row.needs_human
+
+
+@pytest.mark.parametrize("restored", [False, True])
+def test_announcement_of_manual_article_after_restore_goes_to_human(db, restored):
+    """Ручная статья: копия снята, пока она ждала; потом ее вставили на сайт, ушел анонс, случилась авария. Человек
+    снова отмечает «Вышло» уже после снятия запрета: второй анонс сам не уходит. Без восстановления
+    уходит, как обычно."""
+    w = World(db)
+    w.allow()
+    aid, user = article(db, w.cid), make_user(db)
+    assert c.take_manual(db, w.cid, pub(db, aid).id, user_id=user, role="admin", now=w.clock())
+    db.commit()
+    w.clock.advance(hours=1)
+    if restored:
+        restore_guard.check(db, w.clock())
+        restore_guard.hold(db, w.clock(), window_from=T0)
+        db.commit()
+        w.run()
+        release(db, w.clock(), user)
+        db.commit()
+    w.clock.advance(hours=1)
+    assert c.mark_manual_published(db, w.cid, pub(db, aid).id, url="https://kuhni.ru/kak-vybrat/", user_id=user,
+                                   role="admin", now=w.clock())
+    db.commit()
+    w.run(times=4)
+    row = w.tg_row(aid)
+    assert (w.tg_platform.calls, row.status, row.needs_human) == ((0, "unknown", True) if restored
+                                                                  else (1, "published", False))
 
 
 def test_article_of_paid_package_is_announced_too(db):

@@ -12,7 +12,9 @@ from decimal import Decimal, InvalidOperation
 
 # Разрешенные поля запроса. Остальные (n, models, tools, max_completion_tokens, plugins, stream и новые поля роутера)
 # меняют цену мимо резерва, поэтому отклоняются до захвата, а не перечисляются запретом.
-PAYLOAD_KEYS = frozenset(("model", "messages", "max_tokens", "temperature"))
+PAYLOAD_KEYS = frozenset(("model", "messages", "max_tokens", "temperature", "reasoning"))
+# Рассуждение модели входит в max_tokens и оплачивается как ответ. Разрешено только сократить его.
+LOW_REASONING = {"effort": "low"}
 ROLES = ("system", "user", "assistant")
 # Автор Gemini Flash, независимый редактор Claude Haiku. Конкретную версию и цену согласует владелец (author.json).
 MODELS = re.compile(r"(?:google/gemini-[0-9]+(?:[.][0-9]+)*-flash|anthropic/claude-haiku-[0-9]+(?:[.][0-9]+)*)")
@@ -93,6 +95,8 @@ class Budget:
         temperature = payload.get("temperature", 0)
         if type(temperature) not in (int, float) or not 0 <= temperature <= 2:
             raise BudgetError("некорректная temperature")
+        if payload.get("reasoning", LOW_REASONING) != LOW_REASONING:
+            raise BudgetError("рассуждение модели можно только сократить")
         messages = payload.get("messages")
         # Только текст: ссылка на картинку или файл коротка в байтах, но дорога в токенах.
         if type(messages) is not list or not messages or any(

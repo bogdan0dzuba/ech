@@ -359,6 +359,12 @@ describe("Набор тем стратегии (админка)", () => {
       ],
     };
 
+    it("почти полный список: новые темы разрешены, пробел назван", async () => {
+      const pages = { complete: false, near: true, total: 13, read: 13, unreadable: 0, pending: 0, lost: 1, sitemap_state: "complete", running: false };
+      open({ getClientStrategyTopics: vi.fn().mockResolvedValue(view({ review: { ...review, pages } })) });
+      expect(await screen.findByText(/список почти полный, новые темы разрешены: прочитано 13 из 13, на прочитанных страницах видны не все ссылки/)).toBeTruthy();
+    });
+
     it("показывает полноту списка страниц и ставит «новая» только теме «нужна проверка»", async () => {
       const api = open({
         getClientStrategyTopics: vi.fn().mockResolvedValue(view({ review })),

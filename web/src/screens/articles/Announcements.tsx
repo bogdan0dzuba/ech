@@ -1,0 +1,94 @@
+import { useState } from "react";
+import { Link } from "react-router-dom";
+import { useApi } from "../../api/context";
+import { ApiRequestError, type Announcement, type ArticleDetail } from "../../api/types";
+import { useMe } from "../../auth/session";
+import { errorText } from "../../errors";
+import { isOwner } from "../../roles";
+import { Badge, Banner, toast, type Tone } from "../../ui/kit";
+import { CHANNEL } from "../PublishingCard";
+
+const nameOf = (channel: string) => CHANNEL[channel] ?? channel;
+
+/** Состояние анонса. Незнакомое состояние сервера не выдаем за успех. */
+export function announcementBadge(a: Announcement, articleOut: boolean): { tone?: Tone; label: string } {
+  switch (a.state) {
+    case "planned": if (a.waits_channel) return { tone: "warn", label: "Ждет канала" };
+      return { tone: "accent", label: articleOut ? "Скоро выйдет" : "Выйдет после статьи" };
+    case "declined": return { label: "Не публикуем" };
+    case "no_text": return { label: "Не выйдет" };
+    case "publishing": return { tone: "accent", label: "Отправляется" };
+    case "published": return { tone: "ok", label: "Вышел" };
+    case "failed": return { tone: "crit", label: "Не вышел" };
+    default: return { tone: "warn", label: "Проверяем, вышел ли" };
+  }
+}
+
+/** Анонсы статьи: посмотреть текст и, пока он не ушел, снять. Согласовывать их не нужно (решение 1272). */
+export function Announcements({ article, onDone, onStale }: { article: ArticleDetail; onDone: (a: ArticleDetail) => void; onStale: () => void }) {
+  const items = article.announcements ?? [];
+  if (!items.length) return null;
+  return (
+    <section className="help-qs" aria-label="Анонсы статьи">
+      {items.map((a) => <Row key={a.channel} article={article} a={a} onDone={onDone} onStale={onStale} />)}
+    </section>
+  );
+}
+
+function Row({ article, a, onDone, onStale }: { article: ArticleDetail; a: Announcement; onDone: (a: ArticleDetail) => void; onStale: () => void }) {
+  const api = useApi();
+  const me = useMe();
+  const [open, setOpen] = useState(false);
+  const [confirm, setConfirm] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const name = nameOf(a.channel);
+  const badge = announcementBadge(a, article.status === "published");
+  const head = <><span>Анонс: {name}</span><Badge tone={badge.tone}>{badge.label}</Badge></>;
+
+  async function decline() {
+    setBusy(true);
+    setError(null);
+    try {
+      const next = await api.declineAnnouncement(article.id, a.channel);
+      toast("Анонс снят");
+      onDone(next);
+    } catch (e) {
+      if (e instanceof ApiRequestError && e.code === "not_decidable") onStale();
+      else setError(errorText(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  if (!a.body) {
+    return (
+      <div className="card" data-announcement={a.channel}>
+        <div className="row">{head}</div>
+        {a.state === "no_text" && <p className="small muted">В статье мало текста, подходящего для анонса.</p>}
+      </div>
+    );
+  }
+  return (
+    <details className="help-q" data-announcement={a.channel} onToggle={(e) => setOpen(e.currentTarget.open)}>
+      <summary style={{ flexWrap: "wrap", gap: 8, padding: "8px 0" }}>{head}<span className="small muted" style={{ marginLeft: "auto" }}>{open ? "Свернуть" : "Посмотреть"}</span></summary>
+      <div className="stack">
+        <p style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>{a.body.replaceAll("**", "").replaceAll("{{article_url}}", "[ссылка на статью]")}</p>
+        {a.waits_channel && <p>Канал не принимает посты. <Link to={a.channel === "vk" ? "/connect#vk" : "/connect#telegram"}>Проверить подключение</Link></p>}
+        {a.url && <p><a href={a.url} target="_blank" rel="noopener noreferrer">Открыть пост</a></p>}
+        {error && <Banner kind="crit">{error}</Banner>}
+        {a.state === "planned" && isOwner(me) && !me.support && (confirm ? (
+          <>
+            <p>Не публиковать анонс этой статьи? Вернуть его нельзя. Сама статья выйдет.</p>
+            <div className="row">
+              <button type="button" className="btn danger" disabled={busy} onClick={() => void decline()}>Да, не публиковать</button>
+              <button type="button" className="btn ghost" disabled={busy} onClick={() => setConfirm(false)}>Отмена</button>
+            </div>
+          </>
+        ) : (
+          <div className="row"><button type="button" className="btn" onClick={() => setConfirm(true)}>Не публиковать анонс</button></div>
+        ))}
+      </div>
+    </details>
+  );
+}

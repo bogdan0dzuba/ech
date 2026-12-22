@@ -280,19 +280,39 @@ def _index_why(index: dict | None, crawl: dict, checked: int) -> str:
     elif index["sitemap_state"] != "complete" or not index["sitemap"]:
         parts.append("карта сайта прочитана не вся")
     if index.get("lost"):
-        parts.append("на прочитанных страницах %d своих ссылок не видно (страница прочитана не вся или адрес глубже "
-                     "предела)" % index["lost"])
+        parts.append("на прочитанных страницах видны не все свои ссылки (не видно: %d, страница прочитана не вся или "
+                     "адрес глубже предела)" % index["lost"])
     if index["cut"]:
         parts.append("адресов больше предела списка")
-    return "список страниц сайта неполный (%s)" % ", ".join(parts)
+    return "список страниц сайта %s (%s)" % ("почти полный" if index.get("near") else "неполный", ", ".join(parts))
+
+
+def pages_state(plan_row: dict | None, index: dict | None) -> str:
+    """Список страниц одним кодом (numbers, шаги, счетчики передачи): full, near (почти полный), none или почему
+    неполный. Первые два допускают новые темы, как в `_own_pages`."""
+    _, status, _, why = _own_pages(plan_row, [], index)
+    if status == "ok":
+        return "near" if why else "full"
+    if status == "none" or not index:
+        return "none" if status == "none" else "crawl_partial"
+    if index["pending"]:
+        return "reading" if index.get("running") else "unread"
+    if index["sitemap_state"] == "none" or not index["sitemap"]:
+        return "no_sitemap"
+    if index["sitemap_state"] != "complete":
+        return "sitemap_partial"
+    if index["cut"]:
+        return "list_cut"
+    return "unanswered" if index["unreadable"] else "links_lost" if index["lost"] else "no_pages"
 
 
 def _own_pages(plan_row: dict | None, articles: list, index: dict | None = None):
     """Свои страницы для проверки дублей: индекс страниц сайта (карта сайта целиком и дочитывание, Issue #624), индекс
     обхода плана оптимизации того же адреса и статьи клиента. status: ok (список полный: индекс по карте сайта полный
-    или полный обход), partial (что-то прочитано, но не все), none (списка страниц нет). Только ok допускает «новую»
-    статью (приемка схемы, Д1). Страницы под noindex тоже свои (Issue #624). why: причина для «нужна проверка»."""
-    pages, seen, full = [], set(), False
+    или почти полный, либо обход полный), partial (что-то прочитано, но не все), none (списка страниц нет). Только ok
+    допускает «новую» статью (приемка схемы, Д1). Страницы под noindex тоже свои (Issue #624). why: чего не хватает в
+    списке: причина для «нужна проверка», а при ok пробелы почти полного индекса (их видно в карточке темы)."""
+    pages, seen, full, near = [], set(), False, False
     plan = (plan_row or {}).get("plan") if plan_row else None
     plan_ok = isinstance(plan, dict) and plan.get("status") == "ok"
     crawl = plan.get("crawl") if plan_ok and isinstance(plan.get("crawl"), dict) else {}
@@ -303,6 +323,7 @@ def _own_pages(plan_row: dict | None, articles: list, index: dict | None = None)
         listed.extend(plan_index)
     if index:
         full = full or bool(index.get("complete"))
+        near = not full and bool(index.get("near"))
         listed.extend(index.get("pages") or [])
     for p in listed:
         if not isinstance(p, dict) or not isinstance(p.get("url"), str):
@@ -317,8 +338,8 @@ def _own_pages(plan_row: dict | None, articles: list, index: dict | None = None)
                 pages.append({"url": p["url"], "slug": None, "title": p.get("title") or p.get("h1"), "key": stems,
                               "kind": "page", "noindex": bool(p.get("noindex"))})
     checked = len(seen)
-    status = "ok" if full and checked else "partial" if checked or index else "none"
-    why = None if status == "ok" else ("нет списка страниц сайта" if status == "none" else _index_why(index, crawl, checked))
+    status = "ok" if (full or near) and checked else "partial" if checked or index else "none"
+    why = None if status == "ok" and not near else ("нет списка страниц сайта" if status == "none" else _index_why(index, crawl, checked))
     for a in articles:
         k = stemset(a.get("title"))
         if k:
@@ -407,7 +428,8 @@ def _decide(card: dict, stems: frozenset, pages: list, page_status: str, why: st
         card["decision"] = "check"
         card["decision_reason"] = "%s: своей страницы среди прочитанных нет, но она может быть среди остальных" % why
     else:
-        card["decision"], card["decision_reason"] = "new", "своей страницы под этот запрос не нашли"
+        card["decision"] = "new"
+        card["decision_reason"] = "своей страницы под этот запрос не нашли" + ("; %s" % why if why else "")
 
 
 def _apply_review(card: dict, review: dict | None) -> None:
@@ -545,7 +567,7 @@ def build(*, brief: dict, site_url: str, health: dict | None, plan_row: dict | N
     return {"v": VERSION, "built_at": stamp, "site_url": site_url, "goals": _goals(brief),
             "state": _state(health, google or {}), "site_actions": _site_actions(plan_row),
             "pages": {"status": page_status, "checked": pages_checked, "index": None if not page_index else {
-                k: page_index.get(k) for k in ("complete", "total", "sitemap", "sitemap_state", "cut", "read",
+                k: page_index.get(k) for k in ("complete", "near", "total", "sitemap", "sitemap_state", "cut", "read",
                                                "unreadable", "lost", "pending", "running", "finished_at")}},
             "yandex_queries": {"status": "no_data"} if yandex is None else {
                 "status": y_meta.get("status"), "period_from": y_meta.get("period_from"),

@@ -50,7 +50,8 @@ class Site:
                 continue
             status, body = item[0], item[1]
             kind = item[2] if len(item) > 2 else "text/html"
-            return Response(current, status, [("content-type", kind)], body.encode(), False, chain, 100)
+            raw = body.encode()
+            return Response(current, status, [("content-type", kind)], raw[:limit], len(raw) > limit, chain, 100)
         raise ProbeError("too_many_redirects", "много переадресаций")
 
 

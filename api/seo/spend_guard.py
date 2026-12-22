@@ -2,7 +2,8 @@
 
 Платный Yandex Search API: GetTop и GetDynamics 20 руб. за 1000 запросов, регионы 50 руб. (с НДС,
 https://aistudio.yandex.ru/ru/docs/search-api/pricing, 08.12.2026). Потолок проверяется ДО запроса.
-Предел 5 запросов в минуту общий для всех клиентов (защита от всплесков), не на клиента.
+Пределы 5 запросов в минуту и 100 в час общие для всех клиентов, не на клиента. Часовой это квота Яндекса на методы Вордстата
+(страница «Квоты и лимиты» Search API, сверено по выдаче 22.12.2026): отказ до вызова не тратит деньги на ответ 429.
 Бюджет: общий потолок 100 руб. за месяц (решение владельца, Issue #37); баланс Yandex Cloud может быть ниже потолка, пополнять нельзя без согласия.
 """
 import contextlib
@@ -12,6 +13,7 @@ import sqlite3
 PRICE_RUB_PER_1000 = {'GetTop': 20, 'GetDynamics': 20, 'GetRegionsDistribution': 50}
 # Деньги в милли-рублях (целые): цена за 1000 запросов в рублях = цена одного запроса в милли-рублях.
 MINUTE_CAP = 5         # запросов в минуту
+HOUR_CAP = 100         # запросов в час: квота Яндекса на аккаунт
 RUB_CAP_MILLI = 100000  # решение владельца 08.12.2026: 100 рублей в календарный месяц на Echo AI и всех клиентов вместе
 
 
@@ -76,7 +78,7 @@ def _month_start(now):
 
 def reserve(ledger, method, client_id, now):
     """Записать запрос ДО обращения к API. Отказ при выходе за общий бюджет месяца (100 руб. на всех клиентов
-    и Echo AI вместе) или за предел в минуту; повторы тоже учитываются, расход ведется по client_id.
+    и Echo AI вместе) или за предел в минуту или в час; повторы тоже учитываются, расход ведется по client_id.
     Рабочий код обязан передавать постоянный журнал (SqliteLedger или таблицу PostgreSQL), не MemoryLedger.
     client_id: клиент, ради которого сделан запрос; для самого Echo AI фиксированное значение 'echo-ai'."""
     if method not in PRICE_RUB_PER_1000:
@@ -86,10 +88,12 @@ def reserve(ledger, method, client_id, now):
     now = _utc(now)
     with ledger.transaction():
         month = ledger.since(_month_start(now))
-        if len(ledger.since(now - dt.timedelta(minutes=1))) >= MINUTE_CAP:
-            raise BudgetExceeded('Предел запросов в минуту')
         if sum(PRICE_RUB_PER_1000[r[0]] for r in month) + PRICE_RUB_PER_1000[method] > RUB_CAP_MILLI:
             raise BudgetExceeded('Исчерпан общий бюджет месяца')
+        if len(ledger.since(now - dt.timedelta(minutes=1))) >= MINUTE_CAP:
+            raise BudgetExceeded('Предел запросов в минуту')
+        if len(ledger.since(now - dt.timedelta(hours=1))) >= HOUR_CAP:
+            raise BudgetExceeded('Предел запросов в час')
         ledger.add(method, now, client_id)
 
 

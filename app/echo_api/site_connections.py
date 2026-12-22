@@ -17,12 +17,18 @@ STATE = {"off": "off", "todo": "act", "reauth": "act", "problem": "act", "waitin
 PUBLISH = {"connected": "on", "manual": "on", "action_required": "off", "developer_pending": "wait",
            "team_pending": "wait", "error": "act"}
 CHANNEL = {"active": "on", "needs_action": "act"}
+# отправку отменил человек или остановка работ, причины пишет notify.link.cancel_pending: это не сбой
+CHOSEN = ("paused", "kind_removed", "stopped", "unlinked", "service_hold")
 
 
 def _gsc(value: str | None) -> str | None:
     """Ресурс Search Console как адрес: sc-domain:имя или адрес-префикс."""
-    return None if not value else value.removeprefix("sc-domain:") if value.startswith("sc-domain:") \
-        else urlsplit(value).hostname
+    if not value or value.startswith("sc-domain:"):
+        return value.removeprefix("sc-domain:") if value else None
+    try:
+        return urlsplit(value).hostname
+    except ValueError:  # адрес приходит от Google: нечитаемый оставляет сервис без имени, а не роняет список
+        return None
 
 
 def google(sources: dict) -> dict:
@@ -81,14 +87,14 @@ def reports(db: Session, ids: list) -> dict:
     auto = set(db.scalars(select(NotifyChat.client_id).where(NotifyChat.client_id.in_(ids), *notify_report.weekly())))
     rows = {cid: {} for cid in ids}
     m = NotifyReportMessage
-    # Отмена в отвязанном, остановленном или выключенном чате это выбор человека, а не сбой. Последняя строка каждого
-    # состояния на сайт: число строк не растет с числом недель.
+    # Отмена человеком (CHOSEN) и все в отвязанном, остановленном или выключенном чате это не сбой. Последняя строка
+    # каждого состояния на сайт: число строк не растет с числом недель.
     listens = or_(and_(*notify_report.weekly()), NotifyChat.status == "blocked")
     for cid, status, week, at in db.execute(
             select(m.client_id, m.status, m.week_start, m.send_started_at).join(NotifyChat, NotifyChat.id == m.chat_id)
             .where(m.client_id.in_(ids), or_(
                 m.status == "sent", and_(m.status.in_(("failed", "unknown")), listens),
-                and_(m.status == "cancelled", listens, m.error.is_distinct_from("service_hold"))))
+                and_(m.status == "cancelled", listens, or_(m.error.is_(None), m.error.not_in(CHOSEN)))))
             .ext(distinct_on(m.client_id, m.status))
             .order_by(m.client_id, m.status, m.week_start.desc(), m.send_started_at.desc().nulls_last())):
         rows[cid][status] = (week, at)

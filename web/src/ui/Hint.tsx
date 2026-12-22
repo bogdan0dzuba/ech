@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState, type ReactNode } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 
 /**
  * Подсказка «?» рядом с названием: методика расчета и сложные определения уходят сюда, а не в текст экрана (Issue 865).
@@ -9,6 +9,15 @@ export function Hint({ children, label = "Как считаем" }: { children: 
   const id = useId();
   const ref = useRef<HTMLSpanElement>(null);
   const hovered = useRef(false);
+  const pop = useRef<HTMLSpanElement>(null);
+  // узкий экран: подсказка у края сдвигается внутрь, а не уходит за него с прокруткой вбок
+  useLayoutEffect(() => {
+    const el = pop.current;
+    if (!open || !el) return;
+    const { left, right } = el.getBoundingClientRect(), edge = document.documentElement.clientWidth - 8;
+    if (right > edge) el.style.marginLeft = `${Math.max(edge - right, 8 - left)}px`;
+    else if (left < 8) el.style.marginLeft = `${8 - left}px`;
+  }, [open]);
   useEffect(() => {
     if (!open) return;
     const off = (e: Event) => {
@@ -42,7 +51,7 @@ export function Hint({ children, label = "Как считаем" }: { children: 
         ?
       </button>
       {open && (
-        <span role="tooltip" id={id} className="hint-pop">
+        <span role="tooltip" ref={pop} id={id} className="hint-pop">
           {children}
         </span>
       )}

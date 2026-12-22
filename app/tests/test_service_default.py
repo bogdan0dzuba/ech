@@ -362,6 +362,17 @@ def test_changed_text_keeps_sensitive_topic(owner, db, before, after, logged, se
     assert service_publication.automatic_ids(db, client.id, T0) == set()  # после правки решает человек
 
 
+def test_topic_of_returned_text_is_the_latest_one(db):
+    """Вернулись к прежнему тексту: действует последняя запись о нем, а не первая."""
+    client, _, _ = project(db)
+    item = lambda n, ymyl: content.ImportedArticle(slug="tema", title="Тема", html="<p>%s</p>" % n,  # noqa: E731
+                                                   content_sha256=n * 64, merge_sha=MERGE, ymyl=ymyl)
+    for n, ymyl in (("b", "нет"), ("c", "нет"), ("b", "право")):
+        aid = content.import_article(db, client.id, item(n, ymyl), now=T0).article_id
+    db.commit()
+    assert service_publication.topic(db, db.get(Article, aid)) == "право"
+
+
 @pytest.mark.parametrize("waits", [None, "off", "ymyl"])
 def test_announcement_does_not_overtake_client_decision(db, waits):
     """Канал подключен и анонсы разрешены (решение 1272): анонс идет только за вышедшей статьей."""

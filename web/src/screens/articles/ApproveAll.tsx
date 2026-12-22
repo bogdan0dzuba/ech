@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { useApi } from "../../api/context";
 import { ApiRequestError, type ArticleDetail, type ArticleSummary } from "../../api/types";
@@ -32,6 +32,12 @@ export function ApproveAll({ items, onDone }: { items: ArticleSummary[]; onDone:
   const [list, setList] = useState<ArticleDetail[] | null>(null);
   const [loading, setLoading] = useState(false);
   const [step, setStep] = useState<number | null>(null);
+  // открыли другой сайт или экран: оставшиеся статьи уже не этого экрана, перебор прекращаем
+  const shown = useRef(true);
+  useEffect(() => {
+    shown.current = true;
+    return () => void (shown.current = false);
+  }, []);
 
   async function prepare() {
     setLoading(true);
@@ -52,17 +58,24 @@ export function ApproveAll({ items, onDone }: { items: ArticleSummary[]; onDone:
     const failed: string[] = [];
     let done = 0;
     for (const [i, a] of ready.entries()) {
+      if (!shown.current) break;
       setStep(i + 1);
       try {
         await api.decideArticle(a.id, { decision: "approve", content_sha256: a.content_sha256 });
         done += 1;
       } catch (e) {
+        // сайт сменили, пока ждали ответа, но решение записано: это согласованная статья, а не отказ
+        if (e instanceof ApiRequestError && e.code === "project_changed_done") {
+          done += 1;
+          break;
+        }
         failed.push(`«${a.title}»: ${failure(e)}`);
         if (stops(e)) break;
       }
     }
+    if (!shown.current && done + failed.length < ready.length) return void toast(`Согласовано ${done} из ${ready.length}, остальные ждут решения`);
     if (done) toast(`Согласовано: ${plural(done, "статья", "статьи", "статей")}`);
-    onDone(failed.length ? `Согласовано ${done} из ${ready.length}. ${failed.join("; ")}.` : null);
+    onDone(failed.length ? `Согласовано ${done} из ${ready.length}. ${failed.map((f) => f.replace(/\.$/, "")).join("; ")}.` : null);
   }
 
   if (!list) {

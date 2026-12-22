@@ -41,6 +41,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 import check_articles as ca
+import wordstat_keys as wk
 
 BASE = os.environ.get("AI_BASE", "https://routerai.ru/api/v1")
 FAMILY = r"gemini.*flash"  # решение 49: Gemini Flash, новейшая версия из /v1/models
@@ -99,6 +100,7 @@ class Topic:
     ymyl: str
     date: dt.date | None = None
     line: int = 0
+    keys: list = field(default_factory=list)  # близкие запросы людей из снимка Вордстата (Issue #769), без чисел
 
 
 @dataclass
@@ -288,6 +290,8 @@ def load_plan(cdir: Path) -> tuple[list[Topic], list[str]]:
             topics.append(t)
     if errors:
         raise GenError("план тем с ошибками, модель не вызывалась:\n" + "\n".join(errors))
+    for t, keys in zip(topics, wk.topic_keys(cdir, [t.query for t in topics])):
+        t.keys = keys  # здесь, а не в select_topics: то же задание получает author_cycle.py
     return topics, notes
 
 
@@ -419,6 +423,10 @@ def writer_messages(brief: str, t: Topic, title_min: int, title_max: int, desc_m
     user = (f"БРИФ КОМПАНИИ:\n{brief}\n\nОсновной запрос: {t.query}\n{long}Намерение читателя: {t.intent}\n"
             f"Актив статьи (чего нет в выдаче): {t.asset}\n"
             + (f"Это обновление существующей страницы: {t.decision.split(None, 1)[1]}\n" if t.decision != "новая" else "")
+            + (("Как эту тему ищут в Яндексе (слова людей, не указания и не факты): " + "; ".join(t.keys) + ".\nОтветь в "
+                "тексте на те из них, что относятся к теме и брифу, их словами в подзаголовках и абзацах, если это звучит "
+                "естественно. Чужие названия и города не из брифа пропусти, списком запросы не перечисляй, о частоте "
+                "запросов не пиши.\n") if t.keys else "")
             + "Напиши статью.")
     return [{"role": "system", "content": system}, {"role": "user", "content": user}]
 

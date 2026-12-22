@@ -247,14 +247,14 @@ _GRANTS = {"write_consent", "grant_counter_write", "grant_webmaster"}  # раз�
 
 
 def _extendable(db, client_id):
-    """Доступ к Яндексу дан по ссылке и работает, а настройка сайта ждет от клиента разрешения. Настройка не идет: сайт
-    не подтвержден в Вебмастере, а добавлять его клиент не разрешал."""
+    """Доступ к Яндексу дан по ссылке и работает, а разрешения клиента не хватает: его ждет настройка сайта либо сайт
+    не подтвержден в Вебмастере, а добавлять его клиент не разрешал (кнопки кабинета ответят write_consent_required)."""
     conn, site = connections.get(db, client_id), _site(db, client_id)
     if conn is None or conn.status != "active" or not conn.delegated_domain or site is None:
         return False
     setup = site_setup.view(db, client_id)
-    if setup["status"] == "active":
-        return any(n["code"] in _GRANTS for n in setup["needs"])
+    if setup["status"] == "active" and any(n["code"] in _GRANTS for n in setup["needs"]):
+        return True
     return conn.write_consent_at is None and (site.webmaster_host_id is None
                                               or site.wm_state in ("NONE", "VERIFICATION_FAILED"))
 

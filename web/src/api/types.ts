@@ -3882,7 +3882,7 @@ export interface SiteSetup {
   journal: SiteSetupOp[];
 }
 
-/** lost: доступ по ссылке был и перестал работать, нужна новая ссылка. */
+/** lost: доступ по ссылке был и перестал работать; клиент вернет его по ней же, а отключенное в кабинете (disconnected) по новой. */
 export type AccessLinkStatus = "pending" | "connected" | "skipped" | "failed" | "waiting" | "missing" | "lost";
 export type AccessLinkReason = "denied" | "scopes" | "other_account" | "unavailable" | "too_many" | "saved" | "unproven" | "expired" | "disconnected";
 export interface AccessLink {

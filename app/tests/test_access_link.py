@@ -884,6 +884,14 @@ def test_extension_is_offered_only_when_something_is_missing(web, staff, phone, 
     # настройка идет: просим ровно то, чего ждет она, даже если разрешение было, а права у Яндекса не хватило
     real, needs = site_setup.view, []
     monkeypatch.setattr(site_setup, "view", lambda *a: {**real(*a), "status": "active", "needs": needs})
+    # настройка ждет другого, но без согласия «Добавить» и «Проверить» в кабинете ответят write_consent_required
+    for code in ("add_webmaster", "install_code"):
+        needs[:] = [{"code": code}]
+        change(db, update(Site).values(wm_state="NONE"))
+        assert seen(phone, token)["yandex_extend"] is True
+        change(db, update(Site).values(wm_state="VERIFIED"))
+        assert seen(phone, token)["yandex_extend"] is False
+    change(db, update(Site).values(wm_state="NONE"))
     change(db, update(Connection).values(write_consent_at=now()))
     for code, want in (("choose_counter", False), ("write_consent", True), ("grant_counter_write", True),
                        ("grant_webmaster", True)):
@@ -945,6 +953,23 @@ def test_late_answer_does_not_touch_a_newer_login(web, staff, phone, ya, db, mon
     monkeypatch.setattr(providers, "fetch", slow)
     assert back(phone, first).headers["location"] == "/access-link?login=yandex"
     assert seen(phone, token)["yandex"] == OK and conn(db, staff).write_consent_at is not None
+
+
+def test_logins_differ_in_the_last_minutes_of_the_link(web, staff, phone, ya, db, monkeypatch):
+    """Ссылка кончится раньше входа. Оба входа на обмене: ответ первого, с разрешением, за второй не принимаем."""
+    token, real = issue(web, staff), providers.fetch
+    change(db, invites._inv.update().values(expires_at=now() + timedelta(minutes=5)))
+    first = begin(phone, token, create=True)["state"][0]
+
+    def slow(*args):
+        begin(browser(), token)
+        change(db, invites._step.update().where(invites._step.c.provider == "yandex")
+               .values(state_hash=None, browser_hash=None))  # второй вернулся из Яндекса, его обмен еще идет
+        return real(*args)
+
+    monkeypatch.setattr(providers, "fetch", slow)
+    assert back(phone, first).headers["location"] == "/access-link?login=yandex"
+    assert conn(db, staff) is None and seen(phone, token)["yandex"]["status"] == "waiting"
 
 
 def test_late_failure_does_not_cancel_a_started_login(web, staff, phone, ya, db, monkeypatch):
@@ -1215,6 +1240,20 @@ def test_first_unproven_access_warns_until_the_site_is_added(web, staff, phone, 
     change(db, SiteProbe.__table__.delete())
     assert web.post("/api/site/webmaster/add", headers=staff).status_code == 200
     assert status(web, staff)["reasons"]["yandex"] is None
+
+
+def test_abandoned_login_keeps_the_warning_for_the_next_link(web, staff, phone, ya, db, monkeypatch):
+    ya.hosts = []
+    ya.counters, _ = typed()
+    assert give(phone, issue(web, staff)) == UNPROVEN
+    token = issue(web, staff)  # разрешения добавить сайт нет: новая ссылка его просит
+    begin(phone, token, create=True)
+    with monkeypatch.context() as m:
+        later(m, seconds=601)
+        token = issue(web, staff)
+    row = db.execute(invites._step.select().where(invites._step.c.provider == "yandex",
+                                                  invites._step.c.invite_id == invites.lookup(db, token)["id"])).one()
+    assert (row.status, row.reason) == ("pending", "unproven")
 
 
 def test_hidden_proof_is_not_a_refusal(web, staff, phone, ya, gw, db):

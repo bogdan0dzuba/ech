@@ -109,12 +109,13 @@ def issue(db, client_id, domain, actor_id, ttl=TTL, ask=(), seen=ANY):
     # создавать недостающее, данное раньше (#1206)
     alive = set(db.scalars(sa.select(Connection.provider).where(
         Connection.client_id == client_id, Connection.provider.in_(PROVIDERS), Connection.status == "active")))
-    last = previous["steps"] if previous else {}  # предупреждение сотруднику не теряется
-    doubt = {p: "unproven" for p, s in last.items() if s["reason"] in _DOUBT}
+    # предупреждение сотруднику не теряется; берем сохраненную причину: у брошенного входа `_steps` отдает «expired»
+    doubt = set(db.scalars(sa.select(_step.c.provider).where(
+        _step.c.invite_id == previous["id"], _step.c.reason.in_(_DOUBT)))) if previous else set()
     db.execute(_step.insert(), [
         {"invite_id": ident, "client_id": client_id, "provider": p, "create_allowed": False,
          "status": "connected" if p in alive and p not in ask else "pending",
-         "reason": doubt.get(p) if p in alive else None} for p in PROVIDERS])
+         "reason": "unproven" if p in alive & doubt else None} for p in PROVIDERS])
     return ident, raw
 
 
@@ -201,7 +202,8 @@ def begin(db, raw_secret, provider, browser_secret, create_allowed=False, counte
     """Создать одноразовый state для браузера. Новый старт заменяет предыдущий. create_allowed: человек разрешил
     создать в своем аккаунте недостающее для этого сайта (текст согласия на странице, `access_page`). counter: просим
     право на счетчик. Отметка внутри state: в базе хеш всей строки, подменить отметку нельзя. again: `_open_step`.
-    live: дозапрос прав у работающего доступа, шаг остается подключенным и клиента не держит."""
+    live: дозапрос прав у работающего доступа, шаг остается подключенным и клиента не держит. Срок входа сроком
+    ссылки не обрезаем: по нему входы различают (`_attempt`), а кончившуюся ссылку не примет `_locked`."""
     _provider(provider)
     if not isinstance(browser_secret, str) or not 1 <= len(browser_secret) <= 256:
         raise ValueError("Нет привязки браузера")
@@ -214,7 +216,7 @@ def begin(db, raw_secret, provider, browser_secret, create_allowed=False, counte
         _step.c.invite_id == row.id, _step.c.provider == provider, _open_step(again))
                .values(status="connected" if live else "waiting", reason=_keep_doubt(None),
                        create_allowed=bool(create_allowed), state_hash=_hash(raw), browser_hash=_hash(browser_secret),
-                       state_expires_at=min(row.expires_at, _now() + timedelta(seconds=STATE_TTL)))).rowcount
+                       state_expires_at=_now() + timedelta(seconds=STATE_TTL))).rowcount
     return raw if changed == 1 else None
 
 

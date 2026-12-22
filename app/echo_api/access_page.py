@@ -238,7 +238,7 @@ a { color: #2358b8 }
  const siteCheck = () => run(async () => {
    show({...last, ...await request('site/check', {token})});
    const s = last.site || {};
-   notice((s.code && s.code.status === 'ready') || (s.dns && s.dns.status === 'pending')
+   notice((s.code && ['ready', 'check'].includes(s.code.status)) || (s.dns && s.dns.status === 'pending')
      ? 'Проверяем. Код виден обычно через минуту, запись домена от нескольких минут до суток. Страницу можно закрыть: '
        + 'мы проверим сами.' : '');
  });
@@ -258,6 +258,19 @@ a { color: #2358b8 }
  });
  const techWork = 'Это делает тот, кто ведет сайт. Если это не вы, перешлите ему задание или напишите тому, ' +
    'кто прислал ссылку: он видит то же у себя и поможет.';
+ // счетчик на сайте уже есть или может быть: второй код не даем, просим проверить тот, что стоит
+ const checkText = code => (code.check === 'off'
+   ? 'На сайте есть код счетчика № ' + code.counter_id + ', но сам он не включается: так бывает, когда счетчик ждет ' +
+     'согласия посетителя или отключен. Проверьте, что он включается.'
+   : 'На сайте уже может стоять счетчик, но снаружи его не видно. Проверьте, стоит ли на сайте счетчик № ' +
+     code.counter_id + '.') + ' Второй раз код не вставляйте, если он уже есть.';
+ const counterCheck = (item, code) => {
+   add(item, 'p', checkText(code));
+   add(item, 'p', techWork);
+   copyButton(item, 'Скопировать задание', 'Проверить счетчик Яндекс Метрики на сайте ' + last.domain + '.\\n\\n' +
+     checkText(code) + ' Другие счетчики и настройки сайта не менять.');
+   add(item, 'button', 'Проверено, посмотреть еще раз').onclick = siteCheck;
+ };
  function siteCards(cards, site) {
    const card = title => {
      const item = document.createElement('section'); item.className = 'card';
@@ -290,6 +303,7 @@ a { color: #2358b8 }
    if (code) {
      const item = card(code.status === 'ready' && !code.counter ? 'Подтверждение сайта в Яндексе' : 'Счетчик на сайте');
      if (code.status === 'done') { add(item, 'p', 'Работает', 'status'); connected += 1; }
+     else if (code.status === 'check') { later.push('проверить счетчик на сайте'); counterCheck(item, code); }
      else {
        if (code.status === 'preparing') checking = true; else later.push('поставить код на сайт');
        add(item, 'p', code.status === 'ready' && !code.counter
@@ -310,6 +324,7 @@ a { color: #2358b8 }
          const steps = add(own, 'ol', '');
          code.steps.forEach(text => add(steps, 'li', text));
          add(own, 'button', 'Код вставлен, проверить').onclick = siteCheck;
+         if (code.check) add(item, 'p', checkText(code));
        }
      }
    }
@@ -342,7 +357,7 @@ a { color: #2358b8 }
  // код появляется после первого прохода настройки, его установку сервер замечает сам: перечитываем, пока ждем
  const sitePoll = () => {
    clearTimeout(siteTimer);
-   const wait = site => Boolean(site && site.code && ['preparing', 'ready'].includes(site.code.status));
+   const wait = site => Boolean(site && site.code && ['preparing', 'ready', 'check'].includes(site.code.status));
    if (!wait(last && last.site)) return;
    siteTimer = setTimeout(async () => {
      if (!busy && !document.hidden) {

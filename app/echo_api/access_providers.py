@@ -181,10 +181,10 @@ def _proven(db, found, site, values):
     if any(getattr(site, name) in {i[_KEYS[name]] for i in found.lists.get(name) or ()}
            for name in ("metrika_counter_id", "ga4_property_id")):
         return True
-    counters = match.probe_counter_ids(db, site.client_id, site.url)
+    counters = match.probe_counter_ids(db, site.client_id, site.url, running=True)
     if any(str(v) in counters for v in values.get("metrika_counter_id", ())):
         return True
-    streams = match.probe_ga4_ids(db, site.client_id, site.url)
+    streams = match.probe_ga4_ids(db, site.client_id, site.url, running=True)
     return any(s.get("measurement_id") in streams for p in found.lists.get("ga4_property_id") or ()
                if p["property_id"] in values["ga4_property_id"] for s in p["streams"])
 
@@ -232,7 +232,8 @@ def save(db, provider, found, client_id, user, existing, site, create_allowed):
     conn.delegated_domain = host_of(site.url)
     conn.write_consent_at = now() if create_allowed else None
     db.refresh(site)  # save_tokens при смене аккаунта Яндекса сбрасывает сайт Вебмастера запросом
-    installed = match.probe_counter_ids(db, client_id, site.url) if provider == "yandex" else frozenset()
+    installed = (match.probe_counter_ids(db, client_id, site.url, running=True) if provider == "yandex"
+                 else frozenset())
     for name, fits in values.items():
         if fits and getattr(site, name) is None:
             value = _choice(name, fits, installed)
@@ -292,7 +293,8 @@ def unproven(db, conn, site):
     должен убедиться, что это аккаунт клиента: после подтверждения владелец аккаунта получит права на сайт."""
     if conn is None or conn.status != "active" or not conn.delegated_domain or site is None or site.webmaster_host_id:
         return False
-    return str(site.metrika_counter_id) not in match.probe_counter_ids(db, site.client_id, site.url)
+    return str(site.metrika_counter_id) not in match.probe_counter_ids(
+        db, site.client_id, site.url, running=True)
 
 
 def _new_counter(db, client_id):

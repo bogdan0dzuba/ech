@@ -42,10 +42,11 @@ export function metrikaVerdict(probe: SiteProbe | null, account: SourceResult<Me
   if (probe.status !== "ok") return { kind: "no_data", reason: probe.reason ?? "Сайт не удалось проверить." };
   const c = probe.counters;
   if (c.status === "no_data") return { kind: "no_data", reason: "Счетчик по коду страницы определить не удалось." };
+  if (c.status === "not_determined" && c.unsure === "number") return { kind: "no_data", reason: "На сайте уже есть код Метрики, но номер счетчика прочитать не получилось. Второй счетчик не ставьте, пока не проверите эту вставку." };
   if (c.status === "not_determined") return { kind: "no_data", reason: "Счетчик может стоять через тег-менеджер или страница прочитана не полностью: по коду его не видно." };
   if (c.status === "found" && c.ids.length > 0) {
     const ids = c.ids.filter((id) => !c.inactive?.includes(id));
-    if (!ids.length) return { kind: "no_data", reason: `В коде есть номер счетчика ${c.ids.join(", ")}, но скрипт с ним не выполняется при открытии страницы: установка не подтверждена. Второй счетчик не ставьте, пока не проверите эту вставку.` };
+    if (!ids.length) return { kind: "no_data", reason: `В коде есть номер счетчика ${c.ids.join(", ")}, но работающего скрипта с ним на странице не видно: установка не подтверждена. Второй счетчик не ставьте, пока не проверите эту вставку.` };
     if (!account || account.status === "error") return { kind: "found_unchecked", counterId: ids[0] };
     const mine = new Set(account.items.map((i) => i.id));
     const hit = ids.find((id) => mine.has(id));

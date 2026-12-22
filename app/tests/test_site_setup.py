@@ -1069,6 +1069,165 @@ def test_inactive_script_is_not_installed_and_not_duplicated(db, world, engine):
     assert "install_code" not in codes(db, cid) and ss.view(db, cid)["steps"]["code"] is True
 
 
+CALL = '<script>ym(555001,"init",{})</script>'
+
+
+def scanned(db, world, page, engine="wordpress", truncated=False, plugin=True):
+    """Выбран счетчик 555001 без визитов, на WordPress стоит пустой плагин, главная это page[0]."""
+    cid, uid = with_counter(db, world, engine=engine)
+    world.engine = engine
+    if engine == "wordpress" and plugin:
+        wp_access(db, cid, uid, world)
+        world.plugin = dict(EMPTY)
+    real_scan(world, page)
+    if truncated:
+        whole = world.probe
+        world.probe = lambda url: {**whole(url), "metrika": site_probe.find_counters(page[0], truncated=True)}
+    begin(db, cid, uid)
+    go(db, cid, world)
+    return cid
+
+
+def reasons(db, cid):
+    return [n.get("reason") for n in ss.setup_of(db, cid).needs if n["code"] == "install_code"]
+
+
+OTHER = '<script>ym(999111,"init",{})</script>'
+
+
+@pytest.mark.parametrize("page, truncated, reason", [
+    ('<script>ym(settings.counter,"init",{})</script>', False, "unread"),
+    ('<script>ym(settings.counter,"init",{})</script>' + OTHER, False, "unread"),
+    ('<script>new Ya.Metrika(options)</script>', False, "unread"),
+    (OTHER, True, "truncated"), ("", True, "truncated"),
+    (OTHER + "<script src='https://www.googletagmanager.com/gtm.js'></script>", False, "not_determined"),
+])
+def test_uncertain_page_is_never_written_to(db, world, page, truncated, reason):
+    """Отчеты #1206: наш номер может стоять там, где его не видно, и чужой видимый номер этого не отменяет."""
+    cid = scanned(db, world, [page], truncated=truncated)
+    assert world.plugin_writes == 0 and ops(db, cid, "install_wordpress") == []
+    assert reasons(db, cid) == [reason] and ss.view(db, cid)["steps"]["code"] is False
+
+
+@pytest.mark.parametrize("page, writes", [
+    ('<script>const counterId=555001; ym(counterId,"init",{})</script>', 0), (CALL, 0),
+    ("<pre>ym(555001,&quot;init&quot;)</pre>", 1), ("", 1), (OTHER, 1)])
+def test_counter_is_installed_only_when_it_is_really_absent(db, world, page, writes):
+    cid = scanned(db, world, [page])
+    assert world.plugin_writes == writes
+    assert ss.view(db, cid)["steps"]["code"] is (writes == 0)
+
+
+@pytest.mark.parametrize("call", ["new Ya.Metrika({id:999111})", 'new Ya.Metrika({"id":999111,clickmap:true})',
+                                  "new Ya.Metrika2({'id':999111})", "new Ya.Metrika({params:{a:1},id:999111})",
+                                  "new Ya.Metrika(options)"])
+def test_old_code_of_another_account_does_not_create_a_counter(db, world, call):
+    cid, uid = make(db, world)
+    world.engine = "wordpress"
+    real_scan(world, ["<script>%s</script>" % call])
+    begin(db, cid, uid)
+    go(db, cid, world)
+    assert world.created == 0
+    assert {"foreign_counter", "counter_maybe"} & set(codes(db, cid))
+
+
+OFF_OTHER = '<script type="text/plain">ym(555002,"init",{})</script>'
+OURS = {"id": 555001, "name": "Наш", "site": "client.example", "mirrors": []}
+THEIRS = {"id": 555002, "name": "Чужой", "site": "other.example", "mirrors": []}
+
+
+@pytest.mark.parametrize("page, counters, chosen, need", [
+    (OFF_OTHER, [OURS, THEIRS], 555001, None),
+    (CALL + OFF_OTHER, [OURS, THEIRS], 555001, None),
+    ("", [OURS, THEIRS], 555001, None),
+    (OFF_OTHER, [THEIRS], None, "choose_counter"),
+    ('<script>ym(555002,"init",{})</script>', [OURS, THEIRS], None, "choose_counter"),
+    ('<script>ym(555002,"init",{})</script>', [THEIRS], 555002, None),
+    ('<script type="text/plain">ym(555001,"init",{})</script>', [OURS], 555001, None),
+])
+def test_switched_off_code_does_not_bind_a_counter_of_another_domain(db, world, page, counters, chosen, need):
+    cid, uid = make(db, world, engine="tilda")
+    world.engine, world.counters = "tilda", [dict(c) for c in counters]
+    world.visits = {555002: 123}
+    real_scan(world, [page])
+    begin(db, cid, uid)
+    go(db, cid, world, 2)
+    db.expire_all()
+    assert db.scalar(select(Site.metrika_counter_id).where(Site.client_id == cid)) == chosen and world.created == 0
+    if need:
+        assert need in codes(db, cid)
+    if chosen != 555002:
+        assert ss.view(db, cid)["steps"]["data"] is False
+
+
+def test_visits_of_another_domain_do_not_prove_anything(db, world):
+    """Человек выбрал счетчик другого адреса, работающего кода на сайте нет: 123 визита пришли оттуда."""
+    cid, uid = with_counter(db, world, engine="tilda")
+    world.engine, world.visits = "tilda", {555001: 123}
+    world.counters[0]["site"] = "other.example"
+    page = ['<script type="text/plain">ym(555001,"init",{})</script>']
+    real_scan(world, page)
+    begin(db, cid, uid)
+    go(db, cid, world)
+    view = ss.view(db, cid)
+    assert (view["steps"]["code"], view["steps"]["data"], reasons(db, cid)) == (False, False, ["other_site"])
+    world.counters[0]["mirrors"] = [world.host]  # адрес добавили в настройках счетчика
+    go(db, cid, world)
+    assert ss.view(db, cid)["steps"]["data"] is True
+
+
+@pytest.mark.parametrize("later", ["zero", "error", "lost"])
+def test_old_visits_do_not_finish_the_setup(db, world, later):
+    """Отчет #1206: визиты были, к концу настройки их нет или Метрика не отвечает. «Все готово» не пишем."""
+    cid, uid = with_counter(db, world, engine="tilda")
+    world.html_ids, world.visits = ["555001"], {555001: 9}
+    begin(db, cid, uid)
+    go(db, cid, world)
+    assert ss.view(db, cid)["steps"]["data"] is True and ss.setup_of(db, cid).status == "active"
+    world.html_meta = True
+    if later == "zero":
+        world.visits = {}
+    else:
+        world.totals_error = "unavailable" if later == "error" else "not_found"
+    go(db, cid, world, 3)
+    view = ss.view(db, cid)
+    assert (view["status"], view["steps"]["data"], view["steps"]["code"]) == ("active", False, True)
+    world.visits, world.totals_error = {555001: 1}, None
+    go(db, cid, world)
+    view = ss.view(db, cid)
+    assert view["status"] == "done" and all(view["steps"].values())
+
+
+@pytest.mark.parametrize("page", ["", '<script type="text/plain">ym(555001,"init",{})</script>'])
+def test_removed_code_clears_the_steps(db, world, page):
+    cid, uid = with_counter(db, world, engine="tilda")
+    world.engine, world.visits, body = "tilda", {555001: 9}, [CALL]
+    real_scan(world, body)
+    begin(db, cid, uid)
+    go(db, cid, world)
+    body[0], world.visits = page, {}
+    go(db, cid, world)
+    view = ss.view(db, cid)
+    assert (view["steps"]["code"], view["steps"]["data"]) == (False, False)
+    assert reasons(db, cid) == [None if page == "" else "inactive"]
+
+
+def test_code_that_was_never_visible_is_not_installed_after_visits_stop(db, world):
+    """Визиты шли, а кода на главной не видно (внешний файл). Ноль или сбой Метрики не повод ставить второй."""
+    cid, uid = with_counter(db, world)
+    wp_access(db, cid, uid, world)
+    world.plugin, world.visits = dict(EMPTY), {555001: 9}
+    begin(db, cid, uid)
+    go(db, cid, world)
+    assert ss.view(db, cid)["steps"]["code"] is True
+    world.totals_error = "unavailable"
+    go(db, cid, world)
+    assert world.plugin["metrika_id"] == ""
+    world.totals_error, world.visits = None, {}
+    go(db, cid, world, 2)
+    assert world.plugin["metrika_id"] == "" and reasons(db, cid) == ["hidden"]
+
+
 def test_code_is_not_installed_twice(db, world):
     """Счетчик уже на главной или визиты уже идут (код внутри тег-менеджера): второй раз не ставим."""
     cid, uid = with_counter(db, world)

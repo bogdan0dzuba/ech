@@ -6,7 +6,7 @@ import { createHttpApi, normalizeSiteSetup } from "../api/client";
 import { ApiProvider } from "../api/context";
 import { ApiRequestError, type Api, type Me, type SiteSetup } from "../api/types";
 import { SessionProvider, useSession } from "../auth/session";
-import { codeSteps, developerTask, needText, onSetupChanged, setupChanged, snippet, startActions } from "../siteSetup";
+import { codeSteps, pluginValues, developerTask, needText, onSetupChanged, setupChanged, snippet, startActions } from "../siteSetup";
 import { SiteSetupCard } from "./SiteSetupCard";
 
 const ACTIONS = [
@@ -283,6 +283,51 @@ describe("Настройка сайта: что нужно от человека
     const waits = active({ needs: [need("webmaster_other_code"), need("install_code", { reason: "inactive" })], values });
     expect(snippet(waits)).toBe(values.verification_tag);
     expect(developerTask(waits)).not.toContain(values.counter_code);
+  });
+
+  it.each([
+    ["unread", "Проверьте счетчик, который уже стоит на сайте"],
+    ["other_site", "Счетчик заведен для другого адреса"],
+  ])("%s: второй код не показываем ни на экране, ни в задании", async (reason, title) => {
+    const s = active({ needs: [need("install_code", { reason })], values });
+    show(s);
+    expect(await screen.findByText(title)).toBeTruthy();
+    expect(screen.queryByText("Вставить код самому")).toBeNull();
+    expect(snippet(s) ?? "").not.toContain(values.counter_code);
+    expect(developerTask(s) ?? "").not.toContain(values.counter_code);
+  });
+
+  it("страница прочитана не вся: причина своя, а не тег-менеджер", async () => {
+    show(active({ needs: [need("install_code", { reason: "truncated" })], values }));
+    expect(await screen.findByText(/целиком мы ее не прочитали/)).toBeTruthy();
+    expect(screen.queryByText(/тег-менеджер/)).toBeNull();
+  });
+
+  it.each(["tilda", "other", "repo"] as const)("%s: не хватает только метатега, счетчик ставить не просим", async (channel) => {
+    const s = active({ channel, needs: [need("install_code")], values, steps: { counter: true, webmaster: false, code: true, data: false } });
+    show(s);
+    expect(await screen.findByText("Добавьте на сайт код подтверждения Вебмастера")).toBeTruthy();
+    expect(screen.queryByText("Поставьте счетчик на сайт")).toBeNull();
+    expect(snippet(s)).toBe(values.verification_tag);
+  });
+
+  it.each(["install_plugin", "plugin_blocked", "plugin_other_values"])("%s: работающий счетчик второй раз вписать не предлагаем", async (code) => {
+    show(active({ channel: "wordpress", needs: [need(code)], values, steps: { counter: true, webmaster: false, code: true, data: false } }));
+    expect(await screen.findByText(/Номер счетчика вписывать не нужно/)).toBeTruthy();
+    expect(screen.queryByText(values.counter_id)).toBeNull();
+    expect(screen.getByText(values.verification_code)).toBeTruthy();
+    const tagDone = active({ needs: [need(code)], values, steps: { counter: true, webmaster: true, code: false, data: false } });
+    expect(pluginValues(tagDone)).toEqual({ rows: [["Номер счетчика Яндекс Метрики", values.counter_id]], keep: false });
+  });
+
+  it("код без плагина: шаги WordPress не отправляют обратно к плагину Echo AI", () => {
+    expect(codeSteps("wordpress").join(" ")).not.toMatch(/Echo AI|[Пп]лагины/);
+  });
+
+  it("выключенная вставка другого адреса: выбирает человек", async () => {
+    show(active({ needs: [need("choose_counter", { reason: "inactive", counters: [{ id: "555002", name: "Другой", site: "other.example" }] })] }));
+    expect(await screen.findByText("Проверьте, ваш ли это счетчик")).toBeTruthy();
+    expect(screen.getByRole("radio")).toBeTruthy();
   });
 
   it("настройка закончилась, пока кнопка была на экране: «Готово» без «не запущена»", async () => {

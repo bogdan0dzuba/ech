@@ -128,7 +128,7 @@ def test_counter_ids_are_digits_only_and_capped():
     ids = ["12345", "<script>", "1", "x" * 8, "22222", "33333", "44444", "55555", "66666"]
     result = probe_result(metrika={"status": "found", "ids": ids})
     view = site_check.view_of(result, "https://example.ru")
-    assert view["counters"] == {"status": "found", "ids": ["12345", "22222", "33333", "44444", "55555"]}
+    assert view["counters"] == {"status": "found", "ids": ["12345", "22222", "33333", "44444", "55555"], "unsure": "truncated"}  # шестой не показан
 
 
 def test_unknown_engine_stays_unknown_and_garbage_is_no_data():

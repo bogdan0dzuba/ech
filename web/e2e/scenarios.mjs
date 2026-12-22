@@ -1151,7 +1151,8 @@ export const scenarios = {
     ]) {
       await go(path);
       await page.getByRole("heading", { name: head, level: 1 }).waitFor();
-      await page.getByText(hold).first().waitFor();
+      await page.getByRole("link", { name: hold }).first().waitFor();
+      await page.evaluate(() => { for (const d of document.querySelectorAll("details.cl-fold")) d.open = true; }); // свернутые заявки меряем тоже
       for (const w of widths) {
         await page.setViewportSize({ width: w, height: 900 });
         await afterResize(page);

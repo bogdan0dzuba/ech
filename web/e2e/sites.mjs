@@ -125,7 +125,7 @@ export const siteScenarios = {
     await card(page, "ventprom.example").waitFor();
     check(await list.getByRole("article").count() === 1, "один сайт");
     await list.getByRole("button", { name: "Добавить сайт" }).waitFor();
-    await card(page, "ventprom.example").getByRole("button", { name: /^Яндекс: / }).waitFor();
+    await card(page, "ventprom.example").getByText(/✓ Яндекс/).waitFor();
     await noOverflow("один сайт");
     await shot("01-one");
     await list.getByRole("button", { name: "Добавить сайт" }).click();

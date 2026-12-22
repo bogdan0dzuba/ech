@@ -423,6 +423,47 @@ class CommentedCodeTests(ProbeCase):
         self.check('<script src="https://mc.yandex.ru/metrika/tag.js"></script>'
                    '<script type="text/plain">ym(12345678,"init")</script>', ['12345678'], ['12345678'], 'number')
 
+    def test_call_through_another_name(self):
+        """Отчет #1206: init выполняется, хотя ym( рядом с номером нет."""
+        for call in ('window.ym.call(window,12345678,"init",{})', 'ym.apply(window,[12345678,"init",{}])',
+                     'window["ym"].apply(null, ["12345678", "init"])', 'ym?.call(null,12345678,`init`)'):
+            self.check('<script>%s</script>' % call, ['12345678'])
+        # короткое имя: Метрика ли это, не доказано, но номер на сайте есть
+        for call in ('const track=window.ym;track(12345678,"init",{})', 'q.push([12345678,"init",{}])'):
+            self.check('<script>%s</script>' % call, ['12345678'], ['12345678'])
+        self.check('<script>ym.call(window,cfg.id,"init",{})</script>', [], None, 'number')
+
+    def test_call_inside_a_string_or_an_unused_function_is_not_running(self):
+        call = 'ym(12345678, "init", {})'
+        for code in ("const example = 'ym(12345678, \"init\", {})'", "dataLayer.push({sample: `%s`})" % call,
+                     'function afterConsent(){ if (a) { %s } }' % call, 'const later = () => { %s };' % call,
+                     'var later = async function(x){ %s }' % call, 'function later(){ var f = function(){ %s } }' % call,
+                     'function later(){ %s; var f = function(){ g() } }' % call):
+            self.check('<script>%s</script>' % code, ['12345678'], ['12345678'])
+        for code in ('function start(){ %s } start()' % call, 'const go = () => { %s }; addEventListener("load", go)' % call,
+                     'window.onload = function(){ %s }' % call, 'onload = function(){ %s }' % call,
+                     'var a = function(){ %s }()' % call, '(function boot(){ %s })()' % call,
+                     'document.addEventListener("DOMContentLoaded", function(){ %s })' % call,
+                     'var s = "}"; function f(){ return "{" } %s' % call, 'init("a(b"); %s' % call):
+            self.check('<script>%s</script>' % code, ['12345678'])
+        self.check('<body onload="start()"><script>function start(){ %s }</script>' % call, ['12345678'])
+
+    def test_counter_started_by_another_file(self):
+        """Приемка 1395: счетчик включает внешний файл, на странице только его следы."""
+        app = '<script src="/app.js"></script>'
+        for rel in ('preload', 'prefetch', 'ModulePreload', 'x preload'):
+            link = '<link rel="%s" as="script" href="https://mc.yandex.ru/metrika/tag.js%s">' + app
+            self.check(link % (rel, '?id=12345678'), ['12345678'], ['12345678'])
+            self.check(link % (rel, ''), [], None, 'number')
+        self.check('<link rel="nopreload" href="https://mc.yandex.ru/metrika/tag.js?id=12345678">', [])
+        self.check('<script src="https://cdn.jsdelivr.net/npm/yandex-metrica-watch/tag.js"></script>', [], None, 'number')
+        for call in ('ym(12345678,"reachGoal","buy")', 'ym(12345678, "hit")'):
+            self.check('<script>%s</script>' % call, ['12345678'], ['12345678'])
+            self.check('<a onclick=\'%s\'>x</a>' % call, ['12345678'], ['12345678'])
+
+    def test_unclosed_script_does_not_run(self):
+        self.check('<script>ym(12345678,"init",{})', ['12345678'], ['12345678'])
+
     def test_code_kept_in_a_data_address(self):
         code = base64.b64encode(b'ym(12345678,"init",{}) // ym(7654321,"init")').decode()
         page = '<script src="data:text/javascript;base64,%s" defer></script>'
@@ -443,7 +484,8 @@ class CommentedCodeTests(ProbeCase):
 
     def test_hostile_page_is_read_quickly(self):
         size = 300_000
-        for piece in ('\\', '/*', '(/[', 'ym(', 'ym(a,"init")', 'Ya.Metrika({id:a})', '"\\', '`'):
+        for piece in ('\\', '/*', '(/[', 'ym(', 'ym(a,"init")', 'Ya.Metrika({id:a})', '"\\', '`', 'init function a(', 'init a=(', 'init a=a=>{', 'init {',
+                      'init function a(){}', 'ym.call(', '1234567,'):
             started = time.monotonic()
             sp.find_counters('<script>' + piece * (size // len(piece)) + '</script>')
             self.assertLess(time.monotonic() - started, 5, piece)

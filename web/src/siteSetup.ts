@@ -133,6 +133,8 @@ export function needText(n: SiteSetupNeed, s: SiteSetup): NeedText {
     case "install_code":
       if (n.reason === "other_site")
         return { title: "Счетчик заведен для другого адреса", text: `Счетчик № ${s.values.counter_id} в Метрике относится к другому адресу, а его работающего кода на сайте ${s.host} не видно. Визиты могли прийти с того адреса, поэтому мы их не засчитываем и код сами не ставим. Если сайт считает именно этот счетчик, добавьте в его настройках в Метрике адрес ${s.host}. Если нет, выберите другой.`, act: { kind: "to", label: "Выбрать другой счетчик", to: "/connect?step=metrika" } };
+      if (n.reason === "site_unknown")
+        return { title: "Укажите адрес сайта у счетчика", text: `Мы не видим, для какого адреса заведен счетчик № ${s.values.counter_id}, поэтому сами его на сайт не ставим и чужие визиты за ваши не принимаем. Откройте в Метрике его настройки и проверьте, что адрес сайта указан: ${s.host}. Если это счетчик другого сайта, выберите другой.`, act: { kind: "to", label: "Выбрать другой счетчик", to: "/connect?step=metrika" } };
       if (n.reason === "inactive" || n.reason === "unread") {
         const tag = !s.steps.webmaster && s.values.verification_tag ? ` Для Вебмастера проверьте еще строку в head: ${s.values.verification_tag}` : "";
         if (n.reason === "unread")
@@ -218,7 +220,7 @@ export function pluginSteps(connected: boolean): string[] {
 
 const TAG_TITLE = "Добавьте на сайт код подтверждения Вебмастера";
 /** Причины, при которых готовый код счетчика не показываем: вставка на сайте уже есть, второй код даст дубль. */
-const KEEP_COUNTER = ["inactive", "unread", "other_site", "metrika_silent", "in_template"];
+const KEEP_COUNTER = ["inactive", "unread", "other_site", "site_unknown", "metrika_silent", "in_template"];
 /** Выбранный счетчик аккаунту не виден: его код никому не предлагаем, пока доступ не вернут. */
 const noAccess = (s: SiteSetup): boolean => s.needs.some((n) => n.code === "counter_no_access");
 /** Ставить ли еще счетчик. Нет: он работает или вставка уже есть. */

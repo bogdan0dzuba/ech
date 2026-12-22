@@ -1,12 +1,16 @@
 """Автоматическое принятие статей для конкретного проекта и адреса сайта (решение 1124, по умолчанию включено
 решением 1277).
 
-Строки service_activation нет: режим включен по умолчанию и действует, пока у проекта есть подключенный сайт и
-действующий пакет (оплаченный, у внутреннего проекта бесплатный). Первое автоматическое принятие запоминает адрес
+Строки service_activation нет: у нового проекта режим включен по умолчанию и действует, пока есть подключенный сайт
+и действующий пакет (оплаченный, у внутреннего проекта бесплатный). Первое автоматическое принятие запоминает адрес
 сайта (`remember`). Строка с enabled = false это явное выключение сотрудником или клиентом: само оно не снимается.
-Замена пакета режим не меняет, смена адреса сайта останавливает его до сверки сотрудником."""
+Замена пакета режим не меняет, смена адреса сайта останавливает его до сверки сотрудником.
+
+По умолчанию режим включен только у новых проектов, созданных не раньше NEW_SINCE. Прежние согласуют каждую статью,
+пока режим не включит владелец проекта или сотрудник (выбор владельца Echo AI 22.12.2026)."""
 import uuid
 from datetime import date, datetime, time, timedelta
+from zoneinfo import ZoneInfo
 
 from sqlalchemy import Boolean, ForeignKey, String, and_, func, or_, select
 from sqlalchemy.orm import Mapped, Session, mapped_column
@@ -14,10 +18,12 @@ from sqlalchemy.orm import Mapped, Session, mapped_column
 from echo_api import access, service_hold
 from echo_api import service_package as sp
 from echo_api.database import Base
-from echo_api.models import Article, AuditLog, Client, Publication, ServicePackage, Site
+from echo_api.models import Article, AuditLog, Client, PlatformAuditLog, Publication, ServicePackage, Site
 from echo_api.work_access import paid_projects, payment_covers_day
 
 ADDRESS_CHANGED = "site_address_changed"
+SAVED = "service.activation"  # событие журнала платформы: режим включили или выключили
+NEW_SINCE = datetime(2026, 12, 23, tzinfo=ZoneInfo("Europe/Moscow"))  # с этой даты создания проекта режим по умолчанию
 
 
 class ServiceActivation(Base):
@@ -60,6 +66,11 @@ def _address_changed(db: Session, client_id) -> bool:
     """Адрес сменили, когда статьи уже были (on_site_changed). Нужно, пока строки режима нет."""
     return db.scalar(select(AuditLog.id).where(AuditLog.client_id == client_id,
                                                AuditLog.action == ADDRESS_CHANGED).limit(1)) is not None
+
+
+def by_default(client: Client) -> bool:
+    """Новый проект: режим включен, пока его не выключили. Прежний клиент подключался при согласовании каждой статьи."""
+    return client.created_at >= NEW_SINCE
 
 
 def site_changed(db: Session, client_id, site: Site) -> bool:
@@ -128,7 +139,25 @@ def enabled(db: Session, client_id, on: date) -> bool:
         return False
     if activation is not None:
         return activation.enabled
-    return pkg.started_on <= on and _contract(db, client, site, pkg, on) is None
+    return by_default(client) and pkg.started_on <= on and _contract(db, client, site, pkg, on) is None
+
+
+def client_can_enable(db: Session, client_id, on: date) -> bool:
+    """Может ли владелец проекта сам включить режим: это прежний клиент или он сам режим и выключил. Выключенное
+    сотрудником и остановленное сменой адреса включает только сотрудник."""
+    client, site = db.get(Client, client_id), _site(db, client_id)
+    pkg = sp.open_package(db, client_id)
+    if client is None or site is None or site_changed(db, client_id, site):
+        return False
+    activation = db.get(ServiceActivation, client_id, populate_existing=True)
+    if activation is None:
+        off = not by_default(client)
+    else:
+        last = db.scalar(select(PlatformAuditLog.detail).where(
+            PlatformAuditLog.action == SAVED, PlatformAuditLog.object_id == str(client_id))
+            .order_by(PlatformAuditLog.id.desc()).limit(1))
+        off = not activation.enabled and bool(last and last.get("by_client"))
+    return off and _contract(db, client, site, pkg, on) is None
 
 
 def allowed(db: Session, client_id, site_id, on: date) -> bool:
@@ -145,6 +174,7 @@ def candidate(column, on: date):
     known = select(ServiceActivation.client_id)
     default = (select(ServicePackage.client_id).join(Client, Client.id == ServicePackage.client_id)
                .where(ServicePackage.closed_at.is_(None), ServicePackage.started_on <= on,
+                      Client.created_at >= NEW_SINCE,
                       or_(and_(ServicePackage.kind == "paid", ServicePackage.client_id.in_(paid_projects(on))),
                           and_(ServicePackage.kind == "free", Client.internal.is_(True)))))
     return or_(column.in_(known.where(ServiceActivation.enabled.is_(True))),
@@ -159,7 +189,7 @@ def save(db: Session, actor, client_id, site: Site, pkg, on: bool, **detail) -> 
         db.add(activation)
     activation.site_id, activation.package_id = site.id, pkg.id
     activation.site_url, activation.enabled = site.url, on
-    access.audit(db, actor, "service.activation", object_id=client_id, site=str(site.id), package=str(pkg.id),
+    access.audit(db, actor, SAVED, object_id=client_id, site=str(site.id), package=str(pkg.id),
                  enabled=on, **detail)
 
 

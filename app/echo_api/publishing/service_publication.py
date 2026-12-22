@@ -80,6 +80,12 @@ def releases(db, client_id, now: datetime) -> bool:
     return enabled(db, client_id, now) and site_target(db, client_id)["reason"] != "manual_section"
 
 
+def client_can_enable(db, client_id, now: datetime) -> bool:
+    """Владелец проекта может включить режим сам. Статьи на сайт ставит он сам: включать нечего."""
+    return (service_activation.client_can_enable(db, client_id, _day(now))
+            and site_target(db, client_id)["reason"] != "manual_section")
+
+
 def automatic_ids(db, client_id, now: datetime) -> set:
     """Статьи на рассмотрении, которые выйдут без решения клиента: для кабинета, сводки и учета пакета. Уже вышедшие и
     начатые (найдены сверкой после восстановления базы) сюда не входят."""

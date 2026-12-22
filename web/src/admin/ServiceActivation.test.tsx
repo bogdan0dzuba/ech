@@ -131,6 +131,12 @@ describe("Обслуживание сайта", () => {
     expect(api.setServicePackage).not.toHaveBeenCalled();
   });
 
+  it("прежний клиент: объясняет, кто включает режим", async () => {
+    panel({ getServiceActivation: vi.fn().mockResolvedValue({ ...activation, site_id: "s1", sites: [activation.sites[0]], earlier_client: true }) });
+    expect(await screen.findByText(/Клиент подключился раньше и согласует статьи сам/)).toBeTruthy();
+    expect((screen.getByRole("button", { name: "Включить автопубликацию" }) as HTMLButtonElement).disabled).toBe(false);
+  });
+
   it("после смены адреса просит проверить его и включить режим", async () => {
     panel({ getServiceActivation: vi.fn().mockResolvedValue({ ...activation, site_id: "s1", sites: [activation.sites[0]], by_default: true, site_changed: true }) });
     expect(await screen.findByText("Адрес сайта изменился. Проверьте адрес и включите автопубликацию.")).toBeTruthy();

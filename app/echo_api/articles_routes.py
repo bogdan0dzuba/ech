@@ -10,7 +10,7 @@ from typing import Literal
 
 from fastapi import APIRouter, Depends
 from fastapi.responses import JSONResponse, Response
-from pydantic import BaseModel, ConfigDict, StrictStr
+from pydantic import BaseModel, ConfigDict, StrictBool, StrictStr
 from sqlalchemy import select
 from sqlalchemy.orm import Session, defer
 
@@ -365,11 +365,12 @@ def list_articles(cur: Current = Depends(current), db: Session = Depends(get_db)
 
 
 def _auto_accept(db: Session, client_id) -> dict:
-    """turned_off: режим выключен явно, без клиента статьи не выйдут.
-    Оба false: не хватает условий, сейчас решает клиент."""
+    """turned_off: режим выключен явно, без клиента статьи не выйдут. can_enable: включить может сам владелец проекта.
+    Все false: не хватает условий или решает сотрудник, сейчас статьи согласует клиент."""
     row = db.get(service_activation.ServiceActivation, client_id, populate_existing=True)
     return {"enabled": service_publication.releases(db, client_id, now()),
-            "turned_off": row is not None and not row.enabled}
+            "turned_off": row is not None and not row.enabled,
+            "can_enable": service_publication.client_can_enable(db, client_id, now())}
 
 
 @router.get("/auto-accept")
@@ -380,26 +381,30 @@ def get_auto_accept(cur: Current = Depends(current), db: Session = Depends(get_d
 
 class AutoAccept(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    enabled: Literal[False]
+    enabled: StrictBool
 
 
 @router.put("/auto-accept")
-def turn_off_auto_accept(body: AutoAccept, cur: Current = Depends(owner), db: Session = Depends(get_db)):
-    """Владелец проекта берет согласование статей на себя. Само обратно не включается: включает сотрудник, потому что
-    выключить режим мог и он. Уже начатую отправку это не отменяет."""
+def put_auto_accept(body: AutoAccept, cur: Current = Depends(owner), db: Session = Depends(get_db)):
+    """Владелец проекта берет согласование статей на себя или отдает его системе. Выключенное сотрудником он включить не
+    может. Уже начатую отправку выключение не отменяет."""
     # строка человека первой, как в put_site: журнал ссылается на нее, иначе одновременная смена адреса дала бы взаимную
     # блокировку. Только KEY SHARE: решение по статье держит блокировку клиента и тоже пишет журнал с этим человеком
     db.execute(select(AppUser.id).where(AppUser.id == cur.user.id).with_for_update(read=True, key_share=True))
     content.lock_client(db, cur.client.id)
     db.scalar(select(Client.id).where(Client.id == cur.client.id).with_for_update())
-    if not _auto_accept(db, cur.client.id)["turned_off"]:
+    state = _auto_accept(db, cur.client.id)
+    if body.enabled and not state["enabled"] and not state["can_enable"]:
+        return _error("auto_accept_unavailable", 409)
+    if not state["enabled" if body.enabled else "turned_off"]:
         # выключение сохраняем и тогда, когда режим еще ждет оплаты: иначе он включился бы вопреки ответу клиента
         site = db.scalar(select(Site).where(Site.client_id == cur.client.id))
         pkg = service_package.open_package(db, cur.client.id)
         if site is None or pkg is None:
             return _error("auto_accept_unavailable", 409)
-        service_activation.save(db, cur.user, cur.client.id, site, pkg, False, by_client=True)
-        service_publication.return_unsent(db, cur.client.id, now())
+        service_activation.save(db, cur.user, cur.client.id, site, pkg, body.enabled, by_client=True)
+        if not body.enabled:
+            service_publication.return_unsent(db, cur.client.id, now())
         db.commit()
     return _auto_accept(db, cur.client.id)
 

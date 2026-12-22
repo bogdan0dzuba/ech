@@ -35,34 +35,40 @@ const draftNote = (s: ArticleStatus) => ({
 
 const AUTO_NOTE = "Выйдет сама после автоматической проверки. До выхода ее можно вернуть на правки.";
 
-/** Автоматическое принятие и отказ от него. Обратно режим включает команда: выключить его могла и она. */
-function AutoAccept({ canDecide, onOff }: { canDecide: boolean; onOff: () => void }) {
+/** Автоматический выход статей: владелец проекта включает и выключает его сам. */
+function AutoAccept({ on, canDecide, onChange }: { on: boolean; canDecide: boolean; onChange: () => void }) {
   const api = useApi();
   const [busy, setBusy] = useState(false);
   const [ask, setAsk] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  async function off() {
+  async function change() {
     setBusy(true);
     setError(null);
     try {
-      await api.turnOffAutoAccept();
-      onOff();
+      await api.setAutoAccept(!on);
+      setAsk(false);
+      onChange();
     } catch (e) {
       setError(errorText(e));
+    } finally {
       setBusy(false);
     }
   }
   return (
     <section className="card stack" aria-label="Автоматическое принятие статей">
-      <p className="small">Статьи выходят на сайт сами после автоматической проверки, согласовывать каждую не нужно. До выхода статью можно открыть и вернуть на правки. Статьи о медицине, праве, финансах и безопасности ждут вашего решения.</p>
+      <p className="small">{on
+        ? "Статьи выходят на сайт сами после автоматической проверки, согласовывать каждую не нужно. До выхода статью можно открыть и вернуть на правки. Статьи о медицине, праве, финансах и безопасности ждут вашего решения."
+        : "Сейчас каждую статью утверждаете вы. Можно включить автоматический выход: статьи будут выходить на сайт сами после проверки, а вы сможете открыть их до выхода и вернуть на правки."}</p>
       {error && <Banner kind="crit">{error}</Banner>}
       {canDecide && (ask ? (
         <div className="row">
-          <span className="small">Статьи, выход которых еще не начат, будут ждать вашего решения. Включить автоматический выход обратно сможет команда Echo AI.</span>
-          <button className="btn sm" disabled={busy} onClick={() => void off()}>Да, согласовывать самому</button>
+          <span className="small">{on
+            ? "Статьи, выход которых еще не начат, будут ждать вашего решения. Включить автоматический выход снова можно здесь же."
+            : "Сами начнут выходить и готовые статьи, по которым вы еще не принимали решения. Статьи о медицине, праве, финансах и безопасности по-прежнему ждут вас. Вернуть согласование можно здесь же."}</span>
+          <button className="btn sm" disabled={busy} onClick={() => void change()}>{on ? "Да, согласовывать самому" : "Да, включить"}</button>
           <button className="btn ghost sm" disabled={busy} onClick={() => setAsk(false)}>Отмена</button>
         </div>
-      ) : <div className="row"><button className="btn ghost sm" onClick={() => setAsk(true)}>Согласовывать статьи самому</button></div>)}
+      ) : <div className="row"><button className="btn ghost sm" onClick={() => setAsk(true)}>{on ? "Согласовывать статьи самому" : "Включить автоматический выход"}</button></div>)}
     </section>
   );
 }
@@ -85,7 +91,8 @@ export default function Articles() {
   const hold = session?.state.status === "ready" ? promotionHold(session.state.me) : null;
   const canDecide = session?.state.status === "ready" && isOwner(session.state.me) && !session.state.me.support;
   const autoOn = auto.status === "ready" && auto.data?.enabled === true;
-  const turnedOff = auto.status === "ready" && auto.data?.turned_off === true;
+  const canEnable = auto.status === "ready" && auto.data?.can_enable === true;
+  const clientDecides = canEnable || (auto.status === "ready" && auto.data?.turned_off === true);
   const selected = filter ?? (waiting && !hold ? "review" : "all");
   const f = FILTERS.find((x) => x.id === selected)!;
   const shown = items.filter((a) => drafts ? draftStatus(a.status) : f.match(a));
@@ -99,7 +106,7 @@ export default function Articles() {
     }[hold]
     : waiting > 0
         ? canDecide
-          ? `${plural(waiting, "статья ждет", "статьи ждут", "статей ждут")} вашего решения.${turnedOff ? " Без вашего согласия ничего не публикуется." : ""}`
+          ? `${plural(waiting, "статья ждет", "статьи ждут", "статей ждут")} вашего решения.${clientDecides ? " Без вашего согласия ничего не публикуется." : ""}`
           : `${plural(waiting, "статья", "статьи", "статей")} на согласовании у владельца проекта.`
         : autoOn ? "Здесь видны статьи, которые готовятся к выходу."
         : canDecide ? "Вы утверждаете статью, потом она выходит по расписанию." : "Здесь видны статьи и их статусы.";
@@ -107,7 +114,7 @@ export default function Articles() {
     <>
       {!hold && <BlogStatusLine />}
       <PageHead title={drafts ? "Черновики" : "Статьи на согласовании и в работе"} sub={drafts ? undefined : sub} />
-      {autoOn && !hold && <AutoAccept canDecide={canDecide} onOff={() => { auto.retry(); q.retry(); }} />}
+      {(autoOn || (canEnable && canDecide)) && !hold && <AutoAccept on={autoOn} canDecide={canDecide} onChange={() => { auto.retry(); q.retry(); }} />}
       {!drafts && <label className="article-filter">Статус статьи <select className="input" value={selected} onChange={(e) => setFilter(e.target.value as Filter)}>
         {FILTERS.map((x) => <option key={x.id} value={x.id}>{hold && x.id === "review" ? "На согласовании" : x.label} ({items.filter((a) => x.match(a)).length})</option>)}
       </select></label>}

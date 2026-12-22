@@ -3517,11 +3517,11 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
     },
     async getAutoAccept() {
       need();
-      return { enabled: false, turned_off: true }; // в демо владелец согласует статьи сам: видны все действия
+      return { enabled: false, turned_off: true, can_enable: false }; // в демо владелец согласует статьи сам: видны все действия
     },
-    async turnOffAutoAccept() {
+    async setAutoAccept() {
       need();
-      return { enabled: false, turned_off: true };
+      return { enabled: false, turned_off: true, can_enable: false };
     },
     async getArticle(id) {
       need();

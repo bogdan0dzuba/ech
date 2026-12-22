@@ -13,7 +13,7 @@ from echo_api import service_activation as sa
 from echo_api import service_package as sp
 from echo_api.admin_routes import Admin, fresh_until, require_admin
 from echo_api.database import get_db
-from echo_api.models import ServicePlan, Site, now
+from echo_api.models import Client, ServicePlan, Site, now
 from echo_api.package_routes import _DATE, _client_id, _locked
 from echo_api.publishing import content, service_publication
 
@@ -62,13 +62,16 @@ def _view(db, cid):
     reason = (sa.eligibility(db, cid, site.id, pkg.id, sp.today()) if site and pkg else
               "site_not_found" if not site else "paid_package_required")
     changed = bool(site) and sa.site_changed(db, cid, site)
-    # строки нет: режим включен по умолчанию, reason говорит, чего не хватает; после смены адреса его включает человек
-    enabled = activation.enabled if activation else not changed
+    # строки нет: у нового проекта режим включен по умолчанию, reason говорит, чего не хватает; у прежнего клиента
+    # и после смены адреса его включает человек
+    earlier = activation is None and not sa.by_default(db.get(Client, cid))
+    enabled = activation.enabled if activation else not changed and not earlier
     if enabled and changed:
         reason = "site_changed"
     return {"site_id": str(site.id) if site else None, "package_id": str(pkg.id) if pkg else None,
             "sites": [{"id": str(s.id), "url": s.url} for s in sites], "enabled": enabled,
-            "by_default": activation is None, "site_changed": changed, "eligible": reason is None, "reason": reason}
+            "by_default": activation is None and not earlier, "earlier_client": earlier,
+            "site_changed": changed, "eligible": reason is None, "reason": reason}
 
 
 @router.get("/clients/{client_id}/service-activation")

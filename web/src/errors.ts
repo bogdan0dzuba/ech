@@ -209,7 +209,6 @@ const MANUAL_REASONS: Record<string, string> = {
   site_not_published: "Сначала статья должна выйти на сайте.",
   variant_not_approved: "Анонс для этого канала еще не утвержден.",
   media_manual_unsupported: "В статье есть картинки, а вручную они на сайт не попадут. Напишите нам, решим, как выпустить статью.",
-  auto_accept_unavailable: "Сначала укажите сайт и дождитесь назначения тарифа, затем повторите.",
   text_changed: "Текст изменился после утверждения. Откройте статью и утвердите заново.",
   not_due: "Дата выхода статьи по календарю еще не наступила: опубликовать ее можно в этот день.",
   restore_hold: "Идет проверка после восстановления данных: публикации временно остановлены. Мы напишем, когда можно продолжать.",
@@ -259,6 +258,7 @@ export function errorText(e: unknown): string {
     if (e.code === "blog_url_needed") return "Укажите адрес раздела, например ваш-сайт.ru/blog/.";
     if (e.code === "reason_required") return "Укажите причину паузы.";
     if (e.code === "reason_too_long") return "Причина слишком длинная: до 500 символов.";
+    if (e.code === "auto_accept_unavailable") return "Сейчас это недоступно: проверьте сайт, тариф и оплату. Если все в порядке, напишите команде Echo AI.";
     if (e.code === "already_paused") return "Публикации уже на паузе.";
     if (e.code === "not_paused") return "Пауза уже снята.";
     if (e.code === "paused_by_other") return "Паузу поставил другой владелец клиента. Снять ее может он или администратор Echo AI.";

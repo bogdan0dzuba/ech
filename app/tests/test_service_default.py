@@ -26,7 +26,7 @@ from echo_api.publishing import content, restore_guard, service_publication
 DAY = T0.date()
 START, END = date(2026, 12, 1), date(2026, 12, 31)
 H = {"Origin": ORIGIN}
-OFF = {"enabled": False, "turned_off": True}
+OFF = {"enabled": False, "turned_off": True, "can_enable": True}
 
 
 @pytest.fixture(autouse=True)
@@ -255,9 +255,8 @@ def test_cabinet_does_not_ask_client_and_client_can_take_over(owner, db, monkeyp
         monkeypatch.setattr(module, "now", lambda: T0)
     assert web.get("/api/articles").json()[0]["auto_accept"] is True
     assert web.get("/api/articles/" + aid).json()["auto_accept"] is True
-    assert web.get("/api/articles/auto-accept").json() == {"enabled": True, "turned_off": False}
+    assert web.get("/api/articles/auto-accept").json() == {"enabled": True, "turned_off": False, "can_enable": False}
     assert asked() == (False, 0, 1, {"automatic": 1})
-    assert web.put("/api/articles/auto-accept", json={"enabled": True}, headers=HEADERS).status_code == 422
     assert web.put("/api/articles/auto-accept", json={"enabled": False}, headers=HEADERS).json() == OFF
     assert web.get("/api/articles/auto-accept").json() == OFF
     assert web.get("/api/articles").json()[0]["auto_accept"] is False
@@ -465,8 +464,9 @@ def test_client_choice_before_payment_is_kept(web, gw, db):
     assert off().status_code == 409
     make_pkg(db, client, START, apm=30, term=1)
     add_article(db, client)
-    assert web.get(url).json() == {"enabled": False, "turned_off": False}
-    assert off().json() == OFF and off().json() == OFF
+    assert web.get(url).json() == {"enabled": False, "turned_off": False, "can_enable": False}
+    unpaid = {**OFF, "can_enable": False}  # включать пока нечего: нет оплаты
+    assert off().json() == unpaid and off().json() == unpaid
     pay(db, client)
     assert web.get(url).json() == OFF and service_publication.automatic_ids(db, client.id, T0) == set()
     log = db.scalars(select(PlatformAuditLog).where(PlatformAuditLog.action == "service.activation")).all()
@@ -486,7 +486,7 @@ def test_site_filled_by_client_keeps_decision(owner, db, monkeypatch):
     db.commit()
     item = web.get("/api/articles").json()[0]
     assert (item["auto_accept"], item["publish_target"]) == (False, None)
-    assert web.get("/api/articles/auto-accept").json() == {"enabled": False, "turned_off": False}
+    assert web.get("/api/articles/auto-accept").json() == {"enabled": False, "turned_off": False, "can_enable": False}
 
 
 @pytest.mark.parametrize(("found", "shown", "problem"), [("published", "published", 0), ("unknown", "failed", 1)])

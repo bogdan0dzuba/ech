@@ -3,6 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { describe, expect, it, vi } from "vitest";
 import { ApiProvider } from "../api/context";
+import { ApiRequestError } from "../api/types";
 import type { Api, ArticleSummary, Me } from "../api/types";
 import { SessionProvider } from "../auth/session";
 import { card } from "./articles/cardFixture";
@@ -90,8 +91,8 @@ describe("список статей", () => {
       admin_sections: [], connections: [], site: null, membership_role: role,
     };
     const getAutoAccept = vi.fn().mockResolvedValueOnce({ enabled: true }).mockResolvedValue({ enabled: false });
-    const turnOffAutoAccept = vi.fn().mockResolvedValue({ enabled: false });
-    const api = { me: vi.fn().mockResolvedValue(me), getAutoAccept, turnOffAutoAccept, listArticles: vi.fn().mockResolvedValueOnce([{ ...a("a", "in_review", "Статья"), auto_accept: true }]).mockResolvedValue([a("a", "in_review", "Статья")]) };
+    const setAutoAccept = vi.fn().mockResolvedValue({ enabled: false });
+    const api = { me: vi.fn().mockResolvedValue(me), getAutoAccept, setAutoAccept, listArticles: vi.fn().mockResolvedValueOnce([{ ...a("a", "in_review", "Статья"), auto_accept: true }]).mockResolvedValue([a("a", "in_review", "Статья")]) };
     render(<ApiProvider api={api as unknown as Api}><SessionProvider><MemoryRouter><Articles /></MemoryRouter></SessionProvider></ApiProvider>);
     expect(await screen.findByText("Решение не нужно")).toBeTruthy();
     expect(await screen.findByText(/Статьи выходят на сайт сами/)).toBeTruthy();
@@ -101,10 +102,37 @@ describe("список статей", () => {
       return;
     }
     await userEvent.click(await screen.findByRole("button", { name: "Согласовывать статьи самому" }));
-    expect(turnOffAutoAccept).not.toHaveBeenCalled();
+    expect(setAutoAccept).not.toHaveBeenCalled();
     await userEvent.click(screen.getByRole("button", { name: "Да, согласовывать самому" }));
     expect(await screen.findByText("Ждет вашего решения")).toBeTruthy();
+    expect(setAutoAccept).toHaveBeenCalledWith(false);
     expect(screen.queryByText(/Статьи выходят на сайт сами/)).toBeNull();
+  });
+  it.each(["owner", "member"] as const)("прежний клиент, роль %s: статьи согласует сам, владелец включает автоматический выход", async (role) => {
+    const me: Me = {
+      user: { id: "u", display_name: "Иван", yandex_login: "ivan", email: null, yandex_linked: true },
+      client: { id: "p", name: "Сайт", slug: "site" }, platform_role: "client",
+      admin_sections: [], connections: [], site: null, membership_role: role,
+    };
+    const getAutoAccept = vi.fn().mockResolvedValueOnce({ enabled: false, turned_off: false, can_enable: true }).mockResolvedValue({ enabled: true, turned_off: false, can_enable: false });
+    const setAutoAccept = vi.fn().mockRejectedValueOnce(new ApiRequestError("auto_accept_unavailable", 409)).mockResolvedValue({ enabled: true });
+    const api = { me: vi.fn().mockResolvedValue(me), getAutoAccept, setAutoAccept, listArticles: vi.fn().mockResolvedValueOnce([a("a", "in_review", "Статья")]).mockResolvedValue([{ ...a("a", "in_review", "Статья"), auto_accept: true }]) };
+    render(<ApiProvider api={api as unknown as Api}><SessionProvider><MemoryRouter><Articles /></MemoryRouter></SessionProvider></ApiProvider>);
+    if (role === "member") {
+      expect(await screen.findByText(/на согласовании у владельца проекта/)).toBeTruthy();
+      expect(screen.queryByRole("button", { name: "Включить автоматический выход" })).toBeNull();
+      return;
+    }
+    expect(await screen.findByText(/Без вашего согласия ничего не публикуется/)).toBeTruthy();
+    await userEvent.click(await screen.findByRole("button", { name: "Включить автоматический выход" }));
+    expect(screen.getByText(/Сами начнут выходить и готовые статьи/)).toBeTruthy();
+    expect(setAutoAccept).not.toHaveBeenCalled();
+    await userEvent.click(screen.getByRole("button", { name: "Да, включить" }));
+    expect(await screen.findByText(/Сейчас это недоступно/)).toBeTruthy();
+    await userEvent.click(screen.getByRole("button", { name: "Да, включить" }));
+    expect(await screen.findByText("Решение не нужно")).toBeTruthy();
+    expect(setAutoAccept).toHaveBeenLastCalledWith(true);
+    expect(await screen.findByRole("button", { name: "Согласовывать статьи самому" })).toBeTruthy();
   });
   it.each([[true, 1], [false, 0]])("обещаем «без вашего согласия» только при явном отказе от автоматического выхода: %s", async (turned_off, n) => {
     const me: Me = {

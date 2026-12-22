@@ -610,10 +610,11 @@ export interface ArticleSummary {
   /** Статья на рассмотрении выйдет без решения клиента: включено автоматическое принятие. Нет поля: решение нужно. */
   auto_accept?: boolean;
 }
-/** enabled: статьи выходят без решения клиента. turned_off: режим выключен явно, сам он не включится. */
+/** enabled: статьи выходят без решения клиента. turned_off: режим выключен явно, сам он не включится. can_enable: включить может владелец проекта. */
 export interface AutoAccept {
   enabled: boolean;
   turned_off: boolean;
+  can_enable?: boolean;
 }
 export type ArticleSiteState =
   | { kind: "awaiting"; merged: boolean | null; pr_url: string | null }
@@ -3469,6 +3470,8 @@ export interface ServiceActivation {
   enabled: boolean;
   /** Режим никто не переключал: он включен по умолчанию. */
   by_default?: boolean;
+  /** Прежний клиент: статьи согласует сам, режим ему еще не включали. */
+  earlier_client?: boolean;
   /** Адрес сайта сменили: режим ждет сверки сотрудником. */
   site_changed?: boolean;
   eligible: boolean;
@@ -3909,7 +3912,7 @@ export interface Api {
   listArticles(): Promise<ArticleSummary[]>;
   /** Принимаются ли статьи проекта автоматически; выключить может владелец, включает обратно команда Echo AI. */
   getAutoAccept(): Promise<AutoAccept>;
-  turnOffAutoAccept(): Promise<AutoAccept>;
+  setAutoAccept(enabled: boolean): Promise<AutoAccept>;
   getArticle(id: string): Promise<ArticleDetail>;
   /** Файл картинки версии статьи (Issue #806): с выбранным проектом вкладки, поэтому не адрес для img. */
   getArticleMedia(id: string, name: string): Promise<Blob>;

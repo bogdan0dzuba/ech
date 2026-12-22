@@ -118,16 +118,17 @@ def _no_draft(db: Session, cid) -> dict | None:
             why = strategy_next.missing(db, cid, site, svc.topic_set_of(db, cid, site))
     except Exception as exc:  # noqa: BLE001 - сбой расчета не прячет остальные шаги, в журнале только тип ошибки
         log.warning("причина простоя плана не определена (%s)", type(exc).__name__)
-        return _step("review", False, "admin", "Расчет плана завершился ошибкой: нужна помощь разработчика, причина в "
-                     "журнале сервера.", code="error")
+        return _step("review", False, "admin", "Расчет плана завершился ошибкой: нужна помощь разработчика, тип "
+                     "ошибки в журнале сервера.", code="error")
     if why == "pages":
         code = svc.pages_state(db, cid, site)
         text = "Система пока не соберет план: список страниц сайта неполный (%s)." % PAGES_GAPS.get(
             code, "страницы не прочитаны")
         if code == "reading":
             return _step("review", False, "system", text, code="waits_pages")
-        return _step("review", False, "admin", text + " Обновите план оптимизации. Если не помогло, попросите "
-                     "владельца проекта собрать стратегию в кабинете, затем решите темы «нужна проверка» здесь.", code="waits_pages")
+        return _step("review", False, "admin", text + " Попросите владельца проекта заново проверить сайт в "
+                     "кабинете. Если не помогло, пусть он соберет стратегию; решите темы «нужна проверка» здесь, и он "
+                     "соберет ее еще раз.", code="waits_pages")
     if why == "review":
         return _step("review", False, "admin", "Система не соберет новый план: темы набора ждут решения «нужна "
                      "проверка». Попросите владельца проекта собрать стратегию в кабинете, затем решите темы здесь.", code="review_left")

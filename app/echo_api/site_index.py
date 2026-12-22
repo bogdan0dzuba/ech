@@ -245,7 +245,8 @@ def summary(state: dict | None, rows: dict) -> dict | None:
             unreadable += 1
         if kind == "page":
             lost += int(row.get("lost") or 0)
-            home_cut = home_cut or (bool(row.get("lost")) and key(url).endswith("/"))  # слеш в конце только у главной
+            # главная; адрес вида «/p?next=/» тоже считается ею, это осторожная сторона
+            home_cut = home_cut or (bool(row.get("lost")) and key(url).endswith("/"))
             outside += sum(1 for u in _links(row) if key(u) not in listed)
             address = row.get("final_url") or url
             k = key(address)

@@ -1,11 +1,11 @@
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import { ApiProvider } from "../api/context";
 import { normalizeBlog } from "../api/client";
 import { ApiRequestError, type Api, type BlogView, type Me } from "../api/types";
 import { SessionProvider, useSession } from "../auth/session";
 import { MemoryRouter } from "react-router-dom";
-import { BlogCard } from "./BlogCard";
+import { AUTO_CHECK_MS, BlogCard } from "./BlogCard";
 
 const none: BlogView = {
   configured: false, state: "not_configured", site_url: "https://a.ru", suggested_host: "blog.a.ru", enabled: false, host: null, description: "", metrika_id: null, indexable: true,
@@ -371,5 +371,49 @@ describe("меньше текста (замечание владельца 16.12
     expect(await screen.findByText(/Блог подключен: https:\/\/blog\.a\.ru\//)).toBeTruthy();
     expect(screen.getByText("Записи домена").closest("details")!.open).toBe(false);
     expect(document.querySelector("[data-ai-task]")).toBeNull();
+  });
+});
+
+describe("Проверка записи без кнопки (Issue #499)", () => {
+  const tick = () => act(() => vi.advanceTimersByTimeAsync(AUTO_CHECK_MS));
+
+  it("раз в 15 секунд, пока домен не подтвержден; после подтверждения перестает", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      const ready: BlogView = { ...saved, state: "ready" };
+      const check = vi.fn().mockRejectedValueOnce(new ApiRequestError("rate_limited", 429)).mockResolvedValue(ready);
+      await open({ getBlog: vi.fn().mockResolvedValue(saved), checkBlog: check });
+      expect(await screen.findByText("Ждет подтверждения домена")).toBeTruthy();
+      expect(check).not.toHaveBeenCalled();
+      await tick();
+      expect(check).toHaveBeenCalledTimes(1);
+      expect(screen.queryByRole("alert")).toBeNull(); // отказ по частоте молчит
+      await tick();
+      expect(check).toHaveBeenCalledTimes(2);
+      await tick();
+      await tick();
+      expect(check).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("участник без права менять настройки сам ничего не запускает; владелец не дольше 5 минут", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      const member = vi.fn().mockResolvedValue(saved);
+      await open({ getBlog: vi.fn().mockResolvedValue(saved), checkBlog: member }, "member");
+      expect(await screen.findByText("Ждет подтверждения домена")).toBeTruthy();
+      await tick();
+      expect(member).not.toHaveBeenCalled();
+      cleanup();
+      const check = vi.fn().mockResolvedValue(saved);
+      await open({ getBlog: vi.fn().mockResolvedValue(saved), checkBlog: check });
+      expect(await screen.findByText("Ждет подтверждения домена")).toBeTruthy();
+      for (let i = 0; i < 25; i++) await tick();
+      expect(check).toHaveBeenCalledTimes(20);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

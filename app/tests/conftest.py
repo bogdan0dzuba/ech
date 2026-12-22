@@ -217,6 +217,7 @@ def env(monkeypatch):
     monkeypatch.setenv("TOKEN_ENC_KEY", "A" * 43)  # 32 нулевых байта в base64url: только для тестов
     monkeypatch.setenv("ECHO_SITE_AUTO_PLAN", "off")  # автозапуск диагностики (Issue #439) включают только его тесты
     monkeypatch.setenv("ECHO_SITE_SETUP_SWEEP", "off")  # обход настройки сайтов (Issue #1207): тесты зовут его сами
+    monkeypatch.setenv("ECHO_BLOG_SWEEP", "off")  # проверка записи блога (Issue #499): тесты зовут sweep_once сами
     monkeypatch.setenv("ECHO_FIRST_COLLECT", "off")  # первый сбор после подключения включают только его тесты
     monkeypatch.setenv("ECHO_WM_QUERIES", "0")  # запросы Вебмастера (в коде on, решение 958): только их тесты
     monkeypatch.setenv("ECHO_WM_DETAILS", "off")  # подробности Вебмастера (в коде on, Issue #973): только их тесты

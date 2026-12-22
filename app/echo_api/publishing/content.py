@@ -195,6 +195,8 @@ def import_article(db: Session, client_id, item: ImportedArticle, *, now: dateti
                            created_at=now, updated_at=now))
         audit(db, client_id, "article_imported", role="system", object_id=art.id, now=now, sha=item.content_sha256,
               merge_sha=item.merge_sha, ymyl=item.ymyl)
+        if restore_guard.was_unaccepted(db, client_id, item.slug):  # решение клиента могло пропасть вместе с базой
+            audit(db, client_id, restore_guard.CLIENT_DECIDES, role="system", object_id=art.id, now=now)
         refused = _sync_variants(db, client_id, art, item, now, article_changed=False, need_check=need_check)
         return ImportResult("created", art.id, refused_channels=refused)
 

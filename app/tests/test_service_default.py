@@ -10,7 +10,7 @@ from notify_support import HEADERS, client_of
 from sqlalchemy import select, text
 from test_admin_ai_keys import staff_user
 from test_articles_api import add_article
-from test_crosspost import BODY, DESC, World
+from test_crosspost import BODY, DESC, World, release
 from test_publisher import T0, FakeChannel, FakeClock, Platform, Source, imp, make_client, pub, publisher
 from test_service_package import make_pkg, plan_of, publish
 from test_work_access import pay
@@ -21,7 +21,7 @@ from echo_api import service_package as sp
 from echo_api.database import session_factory
 from echo_api.models import Article, AuditLog, Client, PlatformAuditLog, Publication, Site
 from echo_api.notify import digest
-from echo_api.publishing import content, service_publication
+from echo_api.publishing import content, restore_guard, service_publication
 
 DAY = T0.date()
 START, END = date(2026, 12, 1), date(2026, 12, 31)
@@ -487,6 +487,43 @@ def test_site_filled_by_client_keeps_decision(owner, db, monkeypatch):
     item = web.get("/api/articles").json()[0]
     assert (item["auto_accept"], item["publish_target"]) == (False, None)
     assert web.get("/api/articles/auto-accept").json() == {"enabled": False, "turned_off": False}
+
+
+def _gap(db, now):
+    """Запрет из-за разрыва по времени: последний запуск публикатора был два часа назад."""
+    restore_guard.check(db, now - timedelta(hours=2), run_gap=None)
+    assert restore_guard.check(db, now).hold_reason == "run_gap"
+
+
+def _by_hand(db, now):
+    restore_guard.hold(db, now, window_from=now - timedelta(hours=1))
+
+
+def _by_hand_then_gap(db, now):
+    """restore-hold, затем проход публикатора позже чем через час: причина запрета остается прежней."""
+    restore_guard.hold(db, now - timedelta(hours=2), window_from=now - timedelta(hours=3))
+    assert restore_guard.check(db, now).hold_since == now
+
+
+@pytest.mark.parametrize(("hold", "waits"), [(_by_hand, True), (_by_hand_then_gap, True), (_gap, False)])
+def test_after_restore_articles_wait_for_client(owner, db, hold, waits):
+    """Отказ клиента после копии пропал вместе с базой: статья на рассмотрении сама не выходит (1277-Д25, С3).
+    Простой публикатора базу не меняет, после него режим работает как прежде."""
+    _, client = owner
+    old = add_article(db, client)
+    hold(db, T0)
+    during = add_article(db, client, slug="vo-vremya", html="<p>во время запрета</p>")  # пропала и импортирована снова
+    restore_guard.record_unaccepted(db, {(client.slug, "ne-prinyata")}, T0)
+    release(db, T0, user_id=None)
+    db.commit()
+    assert service_publication.automatic_ids(db, client.id, T0) == (set() if waits else {old, during})
+    late = add_article(db, client, slug="ne-prinyata", html="<p>принята позже</p>")
+    fresh = add_article(db, client, slug="novaya", html="<p>новая</p>")
+    ids = service_publication.automatic_ids(db, client.id, T0)
+    assert late not in ids and fresh in ids
+    if waits:  # решение клиента по-прежнему действует
+        art = db.get(Article, old)
+        assert content.approve_article(db, client.id, old, art.content_sha256, user_id=None, role="client", now=T0)
 
 
 @pytest.mark.parametrize("event", service_publication.DECIDED)

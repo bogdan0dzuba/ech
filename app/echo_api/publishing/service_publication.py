@@ -10,13 +10,15 @@ from sqlalchemy.orm import aliased
 from echo_api import service_activation
 from echo_api.models import Article, AuditLog, Client, Site
 
-from . import content
+from . import content, restore_guard
 from .live import site_target
 
 MSK = ZoneInfo("Europe/Moscow")
 ACTION = "article_service_approved"
-# После этих событий версия ждет человека: клиент уже решил, текст меняли или система уже принимала
-DECIDED = ("article_content_changed", "article_revision_requested", "article_rejected", "article_approved", ACTION)
+# После этих событий версия ждет человека: клиент уже решил, текст меняли, система уже принимала или базу восстановили
+# из копии, и решение клиента могло пропасть
+DECIDED = ("article_content_changed", "article_revision_requested", "article_rejected", "article_approved", ACTION,
+           restore_guard.CLIENT_DECIDES)
 
 
 def candidate(now: datetime):

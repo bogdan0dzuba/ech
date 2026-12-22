@@ -28,6 +28,7 @@
 - в причинах темы стратегии чисел нет, только вывод, источник и даты: стирать при отключении Яндекса нечего.
 Клиенты изолированы по client_id в каждом запросе."""
 from datetime import date, timedelta
+from typing import Any
 
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
@@ -463,8 +464,8 @@ def page_feedback(db: Session, client_id, topics) -> dict:
     не считаются: их визиты нельзя отнести к одной группе.
     Вывод только в плюс. Страница без визитов ничего не говорит о теме: ее возраст неизвестен, и поиск мог ее не
     прочитать. Заявки Метрика отдает по всем визитам на страницу, не только из поиска."""
-    out = {"status": "no_data", "reason": None, "from": None, "to": None, "clusters": {}}
-    groups = {}  # ключ страницы: ключи групп, которые ее назвали
+    out: dict[str, Any] = {"status": "no_data", "reason": None, "from": None, "to": None, "clusters": {}}
+    groups: dict[str, set] = {}  # ключ страницы: ключи групп, которые ее назвали
     for t in topics or []:
         cluster = st.topic_key(t.get("cluster") or "")
         for url in t.get("pages") or []:
@@ -482,7 +483,7 @@ def page_feedback(db: Session, client_id, topics) -> dict:
     # и снятые статьи: их визиты остаются в снимке 90 дней, а страницей «до нас» они не были
     ours = {site_pages.page_key(url) for url in db.scalars(select(Publication.url).where(
         Publication.client_id == client_id, Publication.channel == "site", Publication.url.is_not(None)))}
-    sums = {}
+    sums: dict[str, list[int]] = {}
     for row in report["rows"]:
         mine = groups.get(row["key"], ())
         if row["key"] in ours or len(mine) != 1:

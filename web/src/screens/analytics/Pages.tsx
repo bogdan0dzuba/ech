@@ -5,6 +5,7 @@ import { useTeam } from "../../auth/session";
 import { EmptyState } from "../../ui/kit";
 import { PERIOD_LABEL } from "../analyticsModel";
 import { PageEditPanel, type EditRequest } from "../PageEdit";
+import type { LinkBatchRequest } from "../PageLinkBatch";
 import { PageWatchPanel } from "../PageWatch";
 import { PublishedList } from "../Published";
 import { SitePagesPanel } from "../SitePages";
@@ -27,6 +28,8 @@ export function Pages({ period, custom = false, week = false, support }: { perio
   const [canEdit, setCanEdit] = useState(false);
   const [request, setRequest] = useState<EditRequest | null>(null);
   const edit = useCallback((url: string, what: EditRequest["what"]) => setRequest((r) => ({ url, what, n: (r?.n ?? 0) + 1 })), []);
+  const [batch, setBatch] = useState<LinkBatchRequest | null>(null);
+  const links = useCallback((urls: string[]) => setBatch((b) => ({ urls, n: (b?.n ?? 0) + 1 })), []);
   return (
     <div className="stack-lg">
       {/* /api/site/pages считается за 28, 90 дней и с начала работы: за свои даты страниц нет, показан прежний период */}
@@ -39,10 +42,10 @@ export function Pages({ period, custom = false, week = false, support }: { perio
         {support ? <EmptyState title="В режиме поддержки не показываются">Эти данные видит только клиент.</EmptyState> : <PublishedList />}
       </section>
       {/* в режиме поддержки очереди нет: остается одна «Правка страниц», если сайт ее допускает */}
-      {support ? <PageEditPanel request={request} onReady={setCanEdit} /> : team && (
+      {support ? <PageEditPanel request={request} batch={batch} onReady={setCanEdit} /> : team && (
         <TeamTools onClose={() => setClosed((n) => n + 1)}>
-          <PageWatchPanel onEdit={canEdit ? edit : undefined} />
-          <PageEditPanel request={request} onReady={setCanEdit} />
+          <PageWatchPanel onEdit={canEdit ? edit : undefined} onLinks={canEdit ? links : undefined} />
+          <PageEditPanel request={request} batch={batch} onReady={setCanEdit} />
         </TeamTools>
       )}
     </div>

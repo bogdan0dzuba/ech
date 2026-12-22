@@ -53,6 +53,14 @@ class ApproveIn(Strict):
     preview_sha: str = Field(max_length=64)
 
 
+class ListedIn(ApproveIn):
+    id: str = Field(max_length=36)
+
+
+class ApproveListIn(Strict):
+    items: list[ListedIn] = Field(min_length=1, max_length=pe.MAX_OPEN)
+
+
 def _error(e: pe.Refused) -> JSONResponse:
     headers = {"Retry-After": str(e.extra["retry_after"])} if "retry_after" in e.extra else None
     return JSONResponse({"error": e.code, **e.extra}, status_code=e.status, headers=headers)
@@ -107,6 +115,19 @@ def post_find_links(body: LinkFindIn, cur: Current = Depends(owner), db: Session
 def post_link(body: LinkIn, cur: Current = Depends(owner), db: Session = Depends(get_db), deps=Depends(pe.get_deps)):
     return _run(cur, db, pe.propose_link, user_id=cur.user.id, url=body.url, source=body.source,
                 file_sha=body.file_sha, mode=body.mode, at=body.at, text=body.text, deps=deps)
+
+
+@router.post("/links/auto")
+def post_auto_link(body: PageIn, cur: Current = Depends(owner), db: Session = Depends(get_db),
+                   deps=Depends(pe.get_deps)):
+    return _run(cur, db, pe.auto_link, user_id=cur.user.id, url=body.url, deps=deps)
+
+
+@router.post("/links/approve")
+def post_approve_links(body: ApproveListIn, cur: Current = Depends(owner), db: Session = Depends(get_db),
+                       deps=Depends(pe.get_deps), runner=Depends(pe.get_runner)):
+    return _run(cur, db, pe.approve_links, user_id=cur.user.id, items=[(i.id, i.preview_sha) for i in body.items],
+                deps=deps, runner=runner)
 
 
 @router.post("/{edit_id}/approve")

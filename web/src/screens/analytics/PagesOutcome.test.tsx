@@ -8,7 +8,7 @@ import { demoPageWatch } from "../../api/mockPageWatch";
 import type { Api, Me, PageEditItem, PageTaskDone, PageWatch } from "../../api/types";
 import { SessionProvider, useSession } from "../../auth/session";
 import Analytics from "../Analytics";
-import { pageWorks } from "./PagesOutcome";
+import { pageWorks as works3 } from "./PagesOutcome";
 
 const SITE = "https://example.ru";
 const task = (path: string, over: Partial<PageTaskDone> = {}): PageTaskDone => ({ url: SITE + path, kind: "title", status: "done", target_url: null, base_visits: 4, base_to: "2026-12-01", visits: 9, ...over });
@@ -118,6 +118,33 @@ describe("Страницы и статьи: клиент и команда", () 
     expect((await outcome()).textContent).toContain("а проверки еще не было.");
   });
 
+  it("проверка стоит из-за Google: причина и ссылка, первую проверку не обещаем", async () => {
+    const w = on(true);
+    show({ ...w, not_ready: "no_site", total: null, checked: null, indexed: null, yandex_in_search: null, history: [], gate: { ...w.gate, reason: "no_data" } });
+    let box = await outcome();
+    expect(box.textContent).toContain("Проверка страниц стоит. Выберите сайт Search Console.");
+    expect(within(box).getByRole("link", { name: "Открыть «Подключения»" }).getAttribute("href")).toBe("/connect");
+    expect(box.textContent).not.toContain("после первой проверки");
+    expect(box.textContent).toContain("Новые статьи на паузе");
+    document.body.innerHTML = "";
+    show({ ...w, not_ready: "action_required" });
+    box = await outcome();
+    expect(box.textContent).toContain("Проверка страниц стоит, числа прежние. Google просит подключить доступ заново.");
+  });
+
+  it("правки не загрузились при выключенной проверке: владелец видит сбой, а не пустоту", async () => {
+    show(demoPageWatch(true, undefined), {}, { getPageEdit: vi.fn(async () => { throw new Error("x"); }) });
+    expect((await outcome()).textContent).toContain("разрешении на них не загрузились");
+  });
+
+  it("страница без «было» в сумму визитов нулем не входит; выключение проверки запрет выпуска не снимает", async () => {
+    const w = on(true);
+    const api = show({ ...w, decided: [task("/a/"), task("/b/", { base_visits: null, visits: 50 })] });
+    expect((await outcome()).textContent).toContain("(по 1 из них есть данные): было 4, сейчас 9.");
+    fireEvent.click(screen.getByRole("button", { name: "Выключить проверку" }));
+    await waitFor(() => expect(api.savePageWatch).toHaveBeenCalledWith({ enabled: false, hold_new: true }));
+  });
+
   it("проверены не все страницы: сказано сколько, рост с неполной проверки не показываем", async () => {
     const w = on();
     show({ ...w, checked: 60 });
@@ -194,6 +221,8 @@ describe("Страницы и статьи: клиент и команда", () 
 });
 
 describe("Что сделано со страницами", () => {
+  const pageWorks = (d: PageTaskDone[], e: PageEditItem[], to: string | null = "2026-12-20") => works3(d, e, to);
+
   it("одна страница с двумя работами считается один раз, «было» до первой из них", () => {
     const works = pageWorks([task("/a/", { kind: "links", base_visits: 7, base_to: "2026-12-10" }), task("/a", { base_visits: 2, base_to: "2026-12-01" })], []);
     expect(works).toEqual([{ url: `${SITE}/a/`, done: ["поставили ссылки с других страниц сайта", "обновили заголовок и описание"], before: 2, now: 9 }]);
@@ -211,7 +240,7 @@ describe("Что сделано со страницами", () => {
   it("возвращенную правку не засчитываем, а сделанную заново засчитываем", () => {
     const back = edit({ url: `${SITE}/a/`, status: "rolled_back", link: null });
     expect(pageWorks([task("/a/")], [back])).toEqual([]);
-    expect(pageWorks([task("/a/")], [back, edit({ url: `${SITE}/a/`, status: "verified", link: null })])).toHaveLength(1);
+    expect(pageWorks([task("/a/")], [back, edit({ url: `${SITE}/a/`, status: "verified", link: null })])).toMatchObject([{ before: 4, now: 9 }]);
   });
 
   it("слияние показывает страницу, с которой слили; ненужное и незаконченное не считается, нет данных не ноль", () => {
@@ -219,5 +248,12 @@ describe("Что сделано со страницами", () => {
       task("/old/", { kind: "merge", target_url: `${SITE}/main/` }), task("/x/", { status: "dismissed" }), task("/y/", { status: "in_work" }), task("/z/", { base_visits: null }),
     ], []);
     expect(works.map((x) => [x.url, x.before, x.now])).toEqual([[`${SITE}/main/`, 4, 9], [`${SITE}/z/`, null, null]]);
+  });
+
+  it("после решения новых дней в числах нет: «было» и «сейчас» не сравниваем", () => {
+    const t = task("/a/", { base_visits: 120, base_to: "2026-12-20", visits: 120 });
+    expect(pageWorks([t], [], "2026-12-20")).toMatchObject([{ before: null, now: null }]);
+    expect(pageWorks([t], [], null)).toMatchObject([{ before: null, now: null }]);
+    expect(pageWorks([t], [], "2026-12-21")).toMatchObject([{ before: 120, now: 120 }]);
   });
 });

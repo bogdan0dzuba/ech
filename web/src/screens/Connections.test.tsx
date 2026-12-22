@@ -555,6 +555,21 @@ describe("«Подключения» глазами сотрудника (Issue 
     await waitFor(() => expect(order()).toContain("Запросить доступы у клиента"));
     expect(screen.getByRole("button", { name: "Отозвать ссылку" })).toBeTruthy();
     document.body.innerHTML = "";
+    // после отзыва карточка остается: видно, что ссылка больше не действует
+    let active = true;
+    await show({ ...client, connections: [] }, "/connect", {
+      getAccessLink: vi.fn(async () => ({ active, domain: "ventprom.example", yandex: "pending", google: "pending", expires_at: active ? "2030-01-01T00:00:00Z" : null })),
+      revokeAccessLink: vi.fn(async () => { active = false; }),
+    });
+    await userEvent.click(await screen.findByRole("button", { name: "Отозвать ссылку" }));
+    await userEvent.click(screen.getByRole("button", { name: "Да, отозвать" }));
+    await waitFor(() => expect(screen.queryByRole("button", { name: "Отозвать ссылку" })).toBeNull());
+    expect(order()).toContain("Запросить доступы у клиента");
+    document.body.innerHTML = "";
+    // участнику карточку не открыть: и ссылки на нее нет
+    await show({ ...client, membership_role: "member", connections: [] });
+    expect(screen.queryByRole("link", { name: "Отправить ссылку владельцу" })).toBeNull();
+    document.body.innerHTML = "";
     // счетчик у другого человека: карточку открывает сам клиент
     await show({ ...client, connections: [] });
     expect(order()).not.toContain("Запросить доступы у клиента");

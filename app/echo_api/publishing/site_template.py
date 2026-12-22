@@ -3,8 +3,10 @@
 Это не канал статей (github_repo.RepoChannel): право публиковать статьи не дает права менять шаблон, поэтому нужно
 отдельное согласие `install_repo`, ветка своя (`echo-setup/<метка>`), автослияния нет никогда: сливает владелец сайта.
 
-Меняется один файл: единственный в репозитории шаблон, где ровно один `</head>`. Не нашелся или их несколько: код
-`template_unclear`, ничего не пишем, человек ставит код сам по инструкции. Вставка стоит между метками START и END;
+Меняется один файл: единственный в репозитории шаблон, где ровно один настоящий `</head>` (не в строке скрипта, не в
+комментарии и не в служебном блоке шаблонизатора). Не нашелся, их несколько или рядом с обычной страницей лежат другие
+страницы со своим head: код `template_unclear`, ничего не пишем, человек ставит код сам по инструкции. Код уже есть в
+файле, а на сайте его не видно: `in_template`, второй раз не ставим. Вставка стоит между метками START и END;
 отмена удаляет ровно этот блок. Все шаги повторяемы: ветка и запрос ищутся по метке операции, второй не создается.
 """
 import base64
@@ -12,7 +14,7 @@ import re
 from dataclasses import dataclass
 from urllib.parse import quote
 
-from echo_api import gh_guard
+from echo_api import gh_guard, site_probe
 from echo_api.publishing.github_repo import MOVED, GitHubClient, _Limited, _segments, _Transport, blob_sha
 
 START, END = "<!-- echo-ai-setup:start -->", "<!-- echo-ai-setup:end -->"
@@ -24,6 +26,25 @@ _SKIP = re.compile(r"(?:^|/)(?:node_modules|dist|build|out|vendor|coverage|tests
 # отступ перед тегом берется отдельно (insert): «[ \t]*</head» квадратично по длине пробелов, а re не отпускает GIL,
 # и один файл клиента остановил бы все потоки API
 _HEAD_END = re.compile(r"</head\s*>", re.I)
+# Здесь </head> это текст, а не конец head. Незакрытое тянется до конца файла: так время линейное, а место вставки в
+# непонятом файле просто не находится
+_NOT_MARKUP = re.compile(
+    r"\A---[ \t]*\r?\n.*?(?:^---[ \t]*$|\Z)"  # заголовок Astro и Jekyll
+    r"|<!--.*?(?:-->|\Z)"
+    r"|\{#.*?(?:#\}|\Z)|\{\{!--.*?(?:--\}\}|\Z)|\{/\*.*?(?:\*/\}|\Z)"
+    r"|\{%-?\s*(comment|raw|verbatim)\b.*?(?:\{%-?\s*end\1\s*-?%\}|\Z)"
+    r"|\{%.*?(?:%\}|\Z)|\{\{.*?(?:\}\}|\Z)|<%.*?(?:%>|\Z)|<\?.*?(?:\?>|\Z)"
+    r"|<(script|style|textarea|title|xmp|iframe|noscript|template|noembed|noframes)\b.*?(?:</\2\s*>|\Z)"
+    r"|<[a-z][^\s>\"']*+(?:\"[^\"]*+(?:\"|\Z)|'[^']*+(?:'|\Z)|[^>\"'])*+(?:>|\Z)", re.I | re.S | re.M)
+_TEMPLATED = re.compile(r"\{\{|\{%|<%|<slot\b", re.I)  # страница собирается из шаблона, а не лежит готовой
+# страницы, которым счетчик не нужен: ошибки и файлы подтверждения прав
+_NO_COUNTER = re.compile(r"(?:^|/)(?:[45]\d\d|50x|offline|google[0-9a-f]+|yandex_[0-9a-f]+)\.html?\Z", re.I)
+
+
+def _head_ends(text: str) -> list[int]:
+    """Где в файле кончается head. Служебное закрывается пробелами той же длины, поэтому места не сдвигаются."""
+    clean = _NOT_MARKUP.sub(lambda m: " " * len(m.group()), text)
+    return [m.start() for m in _HEAD_END.finditer(clean) if clean[m.end():m.end() + 1] not in ('"', "'", "`")]
 
 
 class TemplateError(Exception):
@@ -74,13 +95,23 @@ def insert(text: str, code: str) -> str:
     """Шаблон с блоком перед </head>. TemplateError: блок уже есть (template_has_block) или </head> не один."""
     if START in text or END in text:
         raise TemplateError("template_has_block")
-    found = list(_HEAD_END.finditer(text))
+    found = _head_ends(text)
     if len(found) != 1:
         raise TemplateError("template_unclear")
+    if _already(text, code):
+        raise TemplateError("in_template")
     eol = "\r\n" if "\r\n" in text else "\n"
-    at = len(text[:found[0].start()].rstrip(" \t"))
-    lead = "" if at == 0 or text[at - 1] == "\n" else eol
-    return text[:at] + lead + code.replace("\n", eol) + eol + text[at:]
+    at = len(text[:found[0]].rstrip(" \t"))
+    return text[:at] + code.replace("\n", eol) + eol + text[at:]  # своего переноса до блока нет: remove вернет все как было
+
+
+def _already(text: str, code: str) -> bool:
+    """В файле уже есть то, что мы ставим, хотя на сайте этого не видно: правку не опубликовали или вставка выключена.
+    Метрика без видимого номера (переменная шаблона) тоже может быть нашей."""
+    counters = site_probe.find_counters(text)
+    ours = [i for i in counters["ids"] if has_value(code, "metrika_id", i)]
+    return (has_counter(code) and (bool(ours) or counters.get("unsure") == "number")
+            or 'name="yandex-verification"' in code and bool(site_probe.find_verification(site_probe.parse_meta(text))["yandex"]))
 
 
 def has_value(code: str, key: str, value: str) -> bool:
@@ -179,23 +210,31 @@ class TemplateRepo:
             raise TemplateError("template_unclear") from None
 
     def find_template(self, branch: str) -> Template:
-        """Единственный шаблон с одним </head> в ветке по умолчанию."""
+        """Единственный шаблон с одним </head> в ветке по умолчанию. Готовая страница (без разметки шаблонизатора)
+        годится, только если других страниц со своим head нет: иначе счетчик встал бы на одну из них."""
         tree = self._call("GET", "/git/trees/" + quote(branch, safe=""), params={"recursive": 1})
         if not isinstance(tree, dict) or not isinstance(tree.get("tree"), list) or tree.get("truncated"):
             raise TemplateError("template_unclear")
-        paths = [f["path"] for f in tree["tree"]
-                 if isinstance(f, dict) and f.get("type") == "blob" and isinstance(f.get("path"), str)
-                 and isinstance(f.get("size"), int) and f["size"] <= MAX_FILE and _EXT.search(f["path"])
-                 and not _SKIP.search(f["path"]) and (_NAME.search(f["path"]) or "layout" in f["path"].lower())]
+        files = [f for f in tree["tree"] if isinstance(f, dict) and f.get("type") == "blob"
+                 and isinstance(f.get("path"), str) and isinstance(f.get("size"), int) and _EXT.search(f["path"])
+                 and not _SKIP.search(f["path"])]
+        paths = [f["path"] for f in files if f["size"] <= MAX_FILE
+                 and (_NAME.search(f["path"]) or "layout" in f["path"].lower())]
         if not 1 <= len(paths) <= MAX_CANDIDATES:
             raise TemplateError("template_unclear")
         found = []
         for path in paths:
             text = self._file(path, branch)
-            if text is not None and _HEAD_END.search(text):
+            if text is not None and _head_ends(text):
                 found.append(Template(path, text))
         if len(found) != 1:
             raise TemplateError("template_unclear")
+        if found[0].path.lower().endswith((".html", ".htm")) and not _TEMPLATED.search(found[0].text):
+            others = [f for f in files if f["path"] not in paths and not _NO_COUNTER.search(f["path"])
+                      and f["path"].lower().endswith((".html", ".htm"))]
+            if len(others) > MAX_CANDIDATES or any(
+                    f["size"] > MAX_FILE or _head_ends(self._file(f["path"], branch) or "") for f in others):
+                raise TemplateError("template_unclear")
         return found[0]
 
     def pull(self, mark: str) -> Pull | None:

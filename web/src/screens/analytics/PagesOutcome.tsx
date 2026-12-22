@@ -1,10 +1,12 @@
 import { useState } from "react";
+import { Link } from "react-router-dom";
 import { useApi } from "../../api/context";
 import type { PageEditItem, PageEditState, PageTaskDone, PageTaskKind, PageWatch } from "../../api/types";
 import { useSessionOptional } from "../../auth/session";
 import { errorText } from "../../errors";
 import { isOwner, isTeam } from "../../roles";
 import { ErrorState, fmtDate, LoadingBlock, useAsync } from "../../ui/kit";
+import { NOT_READY } from "../PageWatch";
 import { fmtValue } from "../analyticsModel";
 
 const DONE: Record<PageTaskKind, string> = {
@@ -28,9 +30,10 @@ const pageKey = (url: string) => url.replace(/\/+$/, "");
 
 /**
  * Что сделано со страницами: решения «сделано» и проверенные на живой странице правки, одна строка на страницу.
+ * visitsTo: последний день нынешних визитов. Если после решения новых дней нет, «было» и «сейчас» это одно окно: не сравниваем.
  * Возвращенные и незаконченные правки сюда не попадают; возвращенную не засчитываем, даже если решение осталось «сделано».
  */
-export function pageWorks(decided: PageTaskDone[], edits: PageEditItem[]): PageWork[] {
+export function pageWorks(decided: PageTaskDone[], edits: PageEditItem[], visitsTo: string | null): PageWork[] {
   const target = (e: PageEditItem) => ({ url: e.link?.url ?? e.url, kind: (e.link ? "links" : "title") as PageTaskKind });
   const id = (url: string, kind: PageTaskKind) => `${kind} ${pageKey(url)}`;
   const own = edits.filter((e) => e.kind === "edit");
@@ -42,8 +45,8 @@ export function pageWorks(decided: PageTaskDone[], edits: PageEditItem[]): PageW
     const row = pages.get(key) ?? { url, done: [], before: null, now: null, base: "" };
     if (!row.done.includes(DONE[kind])) row.done.push(DONE[kind]);
     // у страницы с двумя работами «было» берем до первой из них
-    if (t && t.base_visits !== null && t.visits !== null && (row.before === null || (t.base_to ?? "") < row.base)) {
-      Object.assign(row, { before: t.base_visits, now: t.visits, base: t.base_to ?? "" });
+    if (t && t.base_visits !== null && t.visits !== null && t.base_to !== null && visitsTo !== null && visitsTo > t.base_to && (row.before === null || t.base_to < row.base)) {
+      Object.assign(row, { before: t.base_visits, now: t.visits, base: t.base_to });
     }
     pages.set(key, row);
   };
@@ -90,7 +93,7 @@ function Outcome({ first, edits: firstEdits }: { first: PageWatch; edits: PageEd
   const edits = permission?.edits ?? null;
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
-  const works = pageWorks(w.decided, edits ?? []);
+  const works = pageWorks(w.decided, edits ?? [], w.visits.to);
   const measured = works.filter((x) => x.before !== null && x.now !== null);
   const sum = (f: "before" | "now") => measured.reduce((n, x) => n + (x[f] ?? 0), 0);
   const active = new Set(w.decided.filter((t) => t.status === "in_work").map((t) => pageKey(t.url))).size;
@@ -99,11 +102,11 @@ function Outcome({ first, edits: firstEdits }: { first: PageWatch; edits: PageEd
   const full = w.checked !== null && w.checked === w.total;
   const start = full && w.history.length > 1 && w.history[0].checked === w.history[0].total ? w.history[0] : null;
   const yandex = w.enabled ? w.yandex_in_search : null;
-  const paused = w.gate.hold_new && (w.gate.blocked || !w.enabled);
+  const paused = w.gate.hold_new && w.gate.blocked;
   // разрешения давал владелец проекта: отозвать их он может и без инструментов команды
   const ownerClient = me !== null && isOwner(me) && !isTeam(me);
   const allowed = ownerClient && (w.enabled || permission?.enabled === true);
-  if (!w.enabled && !paused && !works.length && !active && !allowed) return null;
+  if (!w.enabled && !paused && !works.length && !active && !allowed && !(ownerClient && edits === null)) return null;
 
   const run = async (act: () => Promise<void>) => {
     if (busy) return;
@@ -125,8 +128,12 @@ function Outcome({ first, edits: firstEdits }: { first: PageWatch; edits: PageEd
           {yandex !== null && <div className="an-tile"><div className="small muted">Страниц сайта в Яндексе</div><div className="an-val">{fmtValue(yandex)}</div></div>}
         </div>
       )}
-      {w.enabled && !google && <p className="small muted">Сколько страниц сайта есть в Google, покажем после первой проверки.</p>}
-      {w.enabled && w.not_ready && google && <p className="small muted">Google сейчас не передает данные: показаны прежние числа.</p>}
+      {w.enabled && !google && !w.not_ready && <p className="small muted">Сколько страниц сайта есть в Google, покажем после первой проверки.</p>}
+      {w.enabled && w.not_ready && (
+        <p className="small" role="status" data-role="not-ready">
+          Проверка страниц стоит{google && ", числа прежние"}. {NOT_READY[w.not_ready] ?? "Проверка пока недоступна."} <Link to="/connect">Открыть «Подключения»</Link>
+        </p>
+      )}
       {paused && (
         <p className="small" data-role="paused">
           {pauseText(w)} Оплаченные статьи не сгорают.{" "}
@@ -176,7 +183,7 @@ function Outcome({ first, edits: firstEdits }: { first: PageWatch; edits: PageEd
           </div>
         </details>
       )}
-      {edits === null && <p className="small muted">Часть сведений о правках не загрузилась.</p>}
+      {edits === null && <p className="small muted">Сведения о правках страниц и разрешении на них не загрузились. Обновите экран.</p>}
     </section>
   );
 }

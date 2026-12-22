@@ -2,8 +2,8 @@
 
 Зачем. Правка «до и после» ничего не доказывает: Google мог прочитать страницу и без нее. Поэтому непрочитанные
 страницы одного сайта делятся жребием на две равные группы: на страницы первой Echo AI ставит внутренние ссылки
-(page_edit, каждую согласует владелец), вторую до конца проверки не трогаем. Прием помог, если из первой группы Google
-прочитал заметно больше страниц, чем из второй за то же время.
+(page_edit, согласует их владелец, по одной или списком), вторую до конца проверки не трогаем.
+Прием помог, если из первой группы Google прочитал заметно больше страниц, чем из второй за то же время.
 
 Правила записаны до начала и по ходу не меняются:
 - пары подобраны заранее (то же состояние у Google и тот же раздел сайта), кто в паре получит ссылку, решает жребий;
@@ -87,6 +87,11 @@ def _links(db: Session, client_id) -> dict:
             state = True if status == "verified" else None if status in (*LEFT, "diverged") else False
             out[key] = max((out.get(key), state), key=(None, False, True).index)
     return out
+
+
+def has_link(db: Session, client_id, url: str) -> bool:
+    """На эту страницу уже ведет или вот-вот поведет наша ссылка."""
+    return _links(db, client_id).get(url_key(url)) is not None
 
 
 def candidates(db: Session, client_id, rows: list[dict], at: datetime) -> list[tuple[str, tuple]]:

@@ -2526,7 +2526,7 @@ export function normalizePageWatch(raw: unknown): PageWatch {
   };
 }
 
-const PAGE_EDIT_STATUSES: PageEditStatus[] = ["proposed", "opening", "open", "merged", "verified", "diverged", "closed", "failed", "stale", "rejected", "expired", "rolled_back", "replaced"];
+const PAGE_EDIT_STATUSES: PageEditStatus[] = ["proposed", "queued", "opening", "open", "merged", "verified", "diverged", "closed", "failed", "stale", "rejected", "expired", "rolled_back", "replaced"];
 const githubUrl = (v: unknown): string | null => (typeof v === "string" && /^https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/pull\/\d+$/.test(v) ? v : null);
 
 const linkText = (r: Record<string, unknown>) => ({ mode: r.mode === "line" ? ("line" as const) : ("wrap" as const), text: str(r.text), before: str(r.before), after: str(r.after) });
@@ -4005,6 +4005,8 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
     proposePageEdit: async (input) => normalizePageEdit(await must<unknown>("POST", "/api/site/page-edit/proposals", input)),
     findPageLinks: async (url, source) => normalizePageLinks(await must<unknown>("POST", "/api/site/page-edit/links", { url, source })),
     proposePageLink: async (input) => normalizePageEdit(await must<unknown>("POST", "/api/site/page-edit/links/proposals", input)),
+    autoPageLink: async (url) => normalizePageEdit(await must<unknown>("POST", "/api/site/page-edit/links/auto", { url })),
+    approvePageLinks: async (items) => normalizePageEdit(await must<unknown>("POST", "/api/site/page-edit/links/approve", { items })),
     approvePageEdit: async (id, previewSha) => normalizePageEdit(await must<unknown>("POST", `/api/site/page-edit/${encodeURIComponent(id)}/approve`, { preview_sha: previewSha })),
     actPageEdit: async (id, kind) => normalizePageEdit(await must<unknown>("POST", `/api/site/page-edit/${encodeURIComponent(id)}/${kind}`)),
     listMonthlyReports: async () => normalizeMonthlyReports(await must<unknown>("GET", "/api/reports/monthly")),

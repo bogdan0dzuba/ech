@@ -661,9 +661,10 @@ def typed(site_host=HOST):
             [{"property_id": "666", "streams": [{"uri": "https://" + site_host, "measurement_id": "G-STRANGER"}]}])
 
 
-def probe(db, headers, **blocks):
+def probe(db, headers, asleep=False, **blocks):
     view = {"status": "ok", "url": "https://example.org",
-            **{k: {"status": "found", "ids": ids} for k, ids in blocks.items()}}
+            **{k: {"status": "found", "ids": ids, **({"inactive": ids} if asleep else {})}
+               for k, ids in blocks.items()}}
     change(db, SiteProbe.__table__.delete(), SiteProbe.__table__.insert().values(
         client_id=cid(headers), host=HOST, result=view, result_at=now()))
 
@@ -688,6 +689,10 @@ def test_typed_address_is_not_a_proof(web, staff, phone, ya, goo, gw, db, instal
     assert (row.metrika_counter_id, row.webmaster_host_id) == (11, "https:example.org:443")
     assert (row.gsc_site_url, row.ga4_property_id) == ("sc-domain:example.org", "111")
     assert conn(db, staff).provider_uid == "9001"
+    # номер только в выключенной вставке ничего не доказывает (отчет #1206)
+    probe(db, staff, asleep=True, counters=["666"], ga4=["G-STRANGER"])
+    token = issue(web, staff)
+    assert give(phone, token, create=True) == SAVED and give(phone, token, "google") == SAVED
     # код счетчика и потока стоит на сайте: это уже доказательство
     probe(db, staff, counters=["666"], ga4=["G-STRANGER"])
     token = issue(web, staff)
@@ -732,6 +737,8 @@ def test_first_unproven_access_warns_until_the_site_is_added(web, staff, phone, 
     assert web.get("/api/site/webmaster", headers=staff).json()["unproven"] is True
     issue(web, staff)  # новая ссылка предупреждение не теряет
     assert status(web, staff)["reasons"] == {"yandex": "unproven", "google": "unproven"}
+    probe(db, staff, asleep=True, counters=["666"])
+    assert web.get("/api/site/webmaster", headers=staff).json()["unproven"] is True
     probe(db, staff, counters=["666"])
     assert web.get("/api/site/webmaster", headers=staff).json().get("unproven") is None
     change(db, SiteProbe.__table__.delete())

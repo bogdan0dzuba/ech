@@ -6,7 +6,7 @@ import { beginConnect } from "../auth/login";
 import { useMe, useSession, useTeam } from "../auth/session";
 import { CONNECTIONS_PATH } from "../connectReturn";
 import { isOwner } from "../roles";
-import { badge, codeSteps, common, consentStale, developerTask, INSTALL_REPO, missingConsent, needText, connectionMark, onSetupChanged, opView, pluginSteps, setupChanged, setupErrorText, snippet, startActions, STEPS, WORDS } from "../siteSetup";
+import { badge, codeSteps, common, consentStale, developerTask, INSTALL_REPO, missingConsent, needText, connectionMark, onSetupChanged, opView, pluginSteps, pluginValues, setupChanged, setupErrorText, snippet, startActions, STEPS, WORDS } from "../siteSetup";
 import { Badge, Banner, fmtDate, toast } from "../ui/kit";
 import { CopyForAi } from "./CopyForAi";
 import { CopyButton } from "./ProviderGuide";
@@ -414,12 +414,11 @@ function Active({ data, plugin, lock, onYandex, onStart, onCheck, onChoose }: { 
 
 /** Значения для полей плагина: номер счетчика и код подтверждения без тега. */
 function PluginFields({ data }: { data: SiteSetup }) {
-  const rows = [
-    ["Номер счетчика Яндекс Метрики", data.values.counter_id],
-    ["Код подтверждения Яндекс Вебмастера", data.values.verification_code],
-  ].filter((r): r is [string, string] => r[1] !== null);
+  const { rows, keep } = pluginValues(data);
   if (rows.length === 0) return null;
   return (
+    <>
+    {keep && <p className="small">Номер счетчика вписывать не нужно: счетчик на сайте уже есть. Поле с номером оставьте как есть.</p>}
     <ul className="stack small" style={{ gap: 6, margin: 0, padding: 0, listStyle: "none" }}>
       {rows.map(([title, value]) => (
         <li key={title} className="row">
@@ -430,6 +429,7 @@ function PluginFields({ data }: { data: SiteSetup }) {
         </li>
       ))}
     </ul>
+    </>
   );
 }
 

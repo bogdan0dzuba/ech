@@ -393,6 +393,11 @@ export interface ProbeCounters {
   ids: string[];
   /** Номера из ids, которые браузер при открытии страницы не выполняет: установка не подтверждена. */
   inactive?: string[];
+  /**
+   * На сайте может стоять еще один счетчик, которого проба не видит. number: Метрика включается, а номер не прочитан.
+   * manager: есть тег-менеджер. truncated: страница прочитана не вся.
+   */
+  unsure?: "number" | "manager" | "truncated";
 }
 export interface SiteProbe {
   url: string;
@@ -405,7 +410,7 @@ export interface SiteProbe {
   generator?: string | null;
   counters: ProbeCounters;
   /** Потоки GA4 (G-...) в коде главной (Issue #338), статусы как у counters. Нет поля: проба старой версии. */
-  ga4?: { status: ProbeCounters["status"]; ids: string[] };
+  ga4?: { status: ProbeCounters["status"]; ids: string[]; inactive?: string[] };
   /** Метатеги подтверждения прав на главной. null: нет данных. Метатег не доказывает подтверждение у аккаунта. */
   verification?: { google: boolean | null; yandex: boolean | null } | null;
   /** Домен клиента по DNS (Issue #496). Нет поля: проба до #496. */
@@ -2826,7 +2831,8 @@ export interface SitePages {
   notes: string[];
 }
 
-export type PageEditStatus = "proposed" | "opening" | "open" | "merged" | "verified" | "diverged" | "closed" | "failed" | "stale" | "rejected" | "expired" | "rolled_back" | "replaced";
+/** queued: согласовано списком, ждет очереди. */
+export type PageEditStatus = "proposed" | "queued" | "opening" | "open" | "merged" | "verified" | "diverged" | "closed" | "failed" | "stale" | "rejected" | "expired" | "rolled_back" | "replaced";
 /** Место для ссылки в тексте страницы: wrap - слова абзаца становятся ссылкой, line - новый абзац «Читайте также». */
 export interface PageLinkPlace {
   mode: "wrap" | "line";
@@ -4173,6 +4179,10 @@ export interface Api {
   findPageLinks(url: string, source: string | null): Promise<PageLinkOptions>;
   /** POST /api/site/page-edit/links/proposals: предпросмотр ссылки со страницы source на url. */
   proposePageLink(input: { url: string; source: string; file_sha: string; mode: "wrap" | "line"; at: number; text: string }): Promise<PageEditState>;
+  /** POST /api/site/page-edit/links/auto: сервер сам выбирает страницу и место и готовит предпросмотр. 409 no_sources, link_exists. */
+  autoPageLink(url: string): Promise<PageEditState>;
+  /** POST /api/site/page-edit/links/approve: одно согласие на все показанные ссылки или ни на одну. */
+  approvePageLinks(items: { id: string; preview_sha: string }[]): Promise<PageEditState>;
   approvePageEdit(id: string, previewSha: string): Promise<PageEditState>;
   actPageEdit(id: string, kind: "reject" | "rollback" | "check"): Promise<PageEditState>;
   /** GET /api/reports/monthly: собранные отчеты по месяцам и ближайший следующий. */
